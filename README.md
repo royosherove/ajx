@@ -265,7 +265,7 @@ all four platforms. Successful `main` builds also keep development packages as
 CI artifacts. See [manual downloads](docs/GO-CLI.md#download-and-install)
 and [installation options](docs/INSTALL.md).
 
-To build it yourself with Go 1.25 or newer:
+To build it yourself with Go 1.26.12 or newer:
 
 ```sh
 go build -o bin/ajx ./cmd/ajx
