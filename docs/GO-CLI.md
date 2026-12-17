@@ -76,7 +76,7 @@ does not use them.
 
 ## Build from source
 
-You need Go 1.25.8 or newer. Dependencies are vendored, so no network access is
+You need Go 1.26.12 or newer. Dependencies are vendored, so no network access is
 needed to build.
 
 ```sh

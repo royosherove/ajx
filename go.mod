@@ -1,6 +1,6 @@
 module github.com/royosherove/ajx
 
-go 1.25.8
+go 1.26.12
 
 require (
 	charm.land/huh/v2 v2.0.3
