@@ -32,3 +32,23 @@ func TestSecondsBetweenRoundsLikePython(t *testing.T) {
 		t.Errorf("SecondsBetween = %v, want 0.003", got)
 	}
 }
+
+func TestRoundToTensAndHundredsLikePython(t *testing.T) {
+	cases := []struct {
+		value  float64
+		places int
+		want   float64
+	}{
+		{125, -1, 120},
+		{135, -1, 140},
+		{-125, -1, -120},
+		{1250, -2, 1200},
+		{149, -2, 100},
+		{4, -1, 0},
+	}
+	for _, tc := range cases {
+		if got := Round(tc.value, tc.places); got != tc.want {
+			t.Errorf("Round(%v, %d) = %v, want %v", tc.value, tc.places, got, tc.want)
+		}
+	}
+}
