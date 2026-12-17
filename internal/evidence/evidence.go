@@ -100,19 +100,7 @@ func secondsBetween(a, b any) any {
 	if !ok1 || !ok2 {
 		return nil
 	}
-	return pyRound(float64(tb.Sub(ta).Microseconds())/1e6, 3)
-}
-
-// pyRound is Python's round(x, n) for floats (correctly rounded, ties to even).
-func pyRound(f float64, places int) float64 {
-	if math.IsInf(f, 0) || math.IsNaN(f) {
-		return f
-	}
-	r, err := strconv.ParseFloat(strconv.FormatFloat(f, 'f', places, 64), 64)
-	if err != nil {
-		return f
-	}
-	return r
+	return util.Round(float64(tb.Sub(ta).Microseconds())/1e6, 3)
 }
 
 // AssignIDs sorts events by time (stable for equal timestamps), numbers
@@ -403,7 +391,7 @@ func TaskSummary(state, tel M) M {
 		}
 		idle := float64(cat.Sub(prevEnd).Microseconds()) / 1e6
 		if idle >= 60 {
-			gaps = append(gaps, pyRound(idle, 1))
+			gaps = append(gaps, util.Round(idle, 1))
 		}
 	}
 	tokens, integral := 0.0, true
@@ -808,7 +796,7 @@ func AskCosts(asks []M, tel M) []M {
 					sum += f
 				}
 			}
-			toolSeconds = pyRound(sum, 1)
+			toolSeconds = util.Round(sum, 1)
 		}
 		var span any
 		if len(starts) > 0 && len(ends) > 0 {
@@ -823,7 +811,7 @@ func AskCosts(asks []M, tel M) []M {
 					hi = t
 				}
 			}
-			span = pyRound(float64(hi.Sub(lo).Microseconds())/1e6, 1)
+			span = util.Round(float64(hi.Sub(lo).Microseconds())/1e6, 1)
 		}
 		shared := []string{}
 		for _, r := range refs {
