@@ -8,6 +8,7 @@ import (
 	"os"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -71,10 +72,18 @@ func SecondsBetween(a, b string) *float64 {
 	return &v
 }
 
-// Round rounds half to even at the given number of decimals (Python round()).
+// Round is Python's round(f, places) for floats: the exact binary value is
+// rounded, ties to even. Scaling by a power of ten first would move values
+// such as 0.0025 across the tie.
 func Round(f float64, places int) float64 {
-	p := math.Pow(10, float64(places))
-	return math.RoundToEven(f*p) / p
+	if math.IsInf(f, 0) || math.IsNaN(f) {
+		return f
+	}
+	r, err := strconv.ParseFloat(strconv.FormatFloat(f, 'f', places, 64), 64)
+	if err != nil {
+		return f
+	}
+	return r
 }
 
 // Sha256Bytes is the hex SHA-256 of data.
