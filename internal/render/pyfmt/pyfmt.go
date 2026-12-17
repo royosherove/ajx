@@ -362,17 +362,7 @@ func Commas(digits string) string {
 }
 
 // Round is Python's round(f, ndigits): correctly rounded, half to even.
-func Round(f float64, ndigits int) float64 {
-	if math.IsInf(f, 0) || math.IsNaN(f) {
-		return f
-	}
-	s := strconv.FormatFloat(f, 'f', ndigits, 64)
-	out, err := strconv.ParseFloat(s, 64)
-	if err != nil {
-		return f
-	}
-	return out
-}
+func Round(f float64, ndigits int) float64 { return util.Round(f, ndigits) }
 
 // IsFloat reports whether v is a Python float (not an int).
 func IsFloat(v any) bool {
