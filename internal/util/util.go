@@ -79,6 +79,12 @@ func Round(f float64, places int) float64 {
 	if math.IsInf(f, 0) || math.IsNaN(f) {
 		return f
 	}
+	if places < 0 {
+		// FormatFloat reads a negative precision as "shortest", not as tens.
+		// shortcut: the division is exact only below 2^52, upgrade if larger values need tens.
+		p := math.Pow(10, float64(-places))
+		return math.RoundToEven(f/p) * p
+	}
 	r, err := strconv.ParseFloat(strconv.FormatFloat(f, 'f', places, 64), 64)
 	if err != nil {
 		return f
