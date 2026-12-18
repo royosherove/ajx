@@ -102,6 +102,35 @@ func TestUsageErrorsMatchArgparse(t *testing.T) {
 	}
 }
 
+// argparse never lets "--" stand between an option and its value.
+func TestDoubleDashIsNotPartOfAnOptionValue(t *testing.T) {
+	offline(t)
+	cases := []struct {
+		args []string
+		want string
+	}{
+		{[]string{"status", "x", "--tail", "--", "3"}, "ajx status: error: argument --tail: expected one argument\n"},
+		{[]string{"export", "x", "--run", "--", "r"}, "ajx export: error: argument --run: expected one argument\n"},
+		{[]string{"validate", "--cells", "--", "x"}, "ajx validate: error: argument --cells: expected one argument\n"},
+		{[]string{"status", "x", "--tail", "3", "--"}, "ajx: error: unrecognized arguments: --\n"},
+	}
+	for _, c := range cases {
+		code, out, errText := run(t, c.args...)
+		if code != 2 || out != "" || !strings.HasSuffix(errText, c.want) {
+			t.Errorf("%v: code=%d out=%q err=%q, want suffix %q", c.args, code, out, errText, c.want)
+		}
+	}
+}
+
+func TestDoubleDashStillEndsTheOptions(t *testing.T) {
+	offline(t)
+	code, _, errText := run(t, "status", "--tail", "3", "--", "--tail")
+	if code != 2 || !strings.Contains(errText, "--tail") || strings.Contains(errText, "usage:") {
+		// "--tail" after "--" is the trial path, so the trial is looked up
+		t.Errorf("code=%d err=%q, want a missing-path error for --tail", code, errText)
+	}
+}
+
 func TestHelpAndVersion(t *testing.T) {
 	offline(t)
 	code, out, _ := run(t, "--version")
