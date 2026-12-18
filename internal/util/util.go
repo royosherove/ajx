@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"fmt"
 	"math"
+	"math/big"
 	"os"
 	"regexp"
 	"sort"
@@ -81,15 +82,40 @@ func Round(f float64, places int) float64 {
 	}
 	if places < 0 {
 		// FormatFloat reads a negative precision as "shortest", not as tens.
-		// shortcut: the division is exact only below 2^52, upgrade if larger values need tens.
-		p := math.Pow(10, float64(-places))
-		return math.RoundToEven(f/p) * p
+		return roundToPowerOfTen(f, -places)
 	}
 	r, err := strconv.ParseFloat(strconv.FormatFloat(f, 'f', places, 64), 64)
 	if err != nil {
 		return f
 	}
 	return r
+}
+
+// maxDecimalExponent is the decimal exponent of the largest float64 (1.8e308).
+const maxDecimalExponent = 308
+
+// roundToPowerOfTen rounds f to a multiple of 10^exponent, ties to even. It
+// works on the exact value: a float64 division drops low bits above 2^52.
+func roundToPowerOfTen(f float64, exponent int) float64 {
+	if exponent > maxDecimalExponent {
+		// Half of 10^exponent is above every float64, so all of them round to zero.
+		return math.Copysign(0, f)
+	}
+	unit := new(big.Int).Exp(big.NewInt(10), big.NewInt(int64(exponent)), nil)
+	units := new(big.Rat).SetFloat64(f)
+	units.Quo(units, new(big.Rat).SetInt(unit))
+
+	whole, rest := new(big.Int).DivMod(units.Num(), units.Denom(), new(big.Int))
+	twiceRest := rest.Lsh(rest, 1)
+	if c := twiceRest.Cmp(units.Denom()); c > 0 || (c == 0 && whole.Bit(0) == 1) {
+		whole.Add(whole, big.NewInt(1))
+	}
+	if whole.Sign() == 0 {
+		return math.Copysign(0, f)
+	}
+	// shortcut: a result above the largest float64 becomes infinity; Python raises OverflowError.
+	rounded, _ := new(big.Float).SetInt(whole.Mul(whole, unit)).Float64()
+	return rounded
 }
 
 // Sha256Bytes is the hex SHA-256 of data.
