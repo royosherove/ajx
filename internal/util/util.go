@@ -82,6 +82,10 @@ func Round(f float64, places int) float64 {
 	}
 	if places < 0 {
 		// FormatFloat reads a negative precision as "shortest", not as tens.
+		if places < -maxDecimalExponent {
+			// Half of the unit is above every float64, so all of them round to zero.
+			return math.Copysign(0, f)
+		}
 		return roundToPowerOfTen(f, -places)
 	}
 	r, err := strconv.ParseFloat(strconv.FormatFloat(f, 'f', places, 64), 64)
@@ -97,10 +101,6 @@ const maxDecimalExponent = 308
 // roundToPowerOfTen rounds f to a multiple of 10^exponent, ties to even. It
 // works on the exact value: a float64 division drops low bits above 2^52.
 func roundToPowerOfTen(f float64, exponent int) float64 {
-	if exponent > maxDecimalExponent {
-		// Half of 10^exponent is above every float64, so all of them round to zero.
-		return math.Copysign(0, f)
-	}
 	unit := new(big.Int).Exp(big.NewInt(10), big.NewInt(int64(exponent)), nil)
 	units := new(big.Rat).SetFloat64(f)
 	units.Quo(units, new(big.Rat).SetInt(unit))
