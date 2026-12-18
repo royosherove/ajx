@@ -1,6 +1,9 @@
 package util
 
-import "testing"
+import (
+	"math"
+	"testing"
+)
 
 // Expected values are Python's round(value, places).
 var roundCases = []struct {
@@ -49,6 +52,35 @@ func TestRoundToTensAndHundredsLikePython(t *testing.T) {
 	for _, tc := range cases {
 		if got := Round(tc.value, tc.places); got != tc.want {
 			t.Errorf("Round(%v, %d) = %v, want %v", tc.value, tc.places, got, tc.want)
+		}
+	}
+}
+
+// Above 2^52 a float64 division by ten drops low bits; Python rounds the
+// exact value.
+func TestRoundToTensKeepsLargeValuesExact(t *testing.T) {
+	cases := []struct {
+		value  float64
+		places int
+		want   float64
+	}{
+		{1.0000000000000005e17, -1, 1.0000000000000005e17},
+		{-1.0000000000000005e17, -1, -1.0000000000000005e17},
+		{5.000000000000001, -1, 10},
+		{1e300, -290, 1e300},
+		{4, -400, 0},
+	}
+	for _, tc := range cases {
+		if got := Round(tc.value, tc.places); got != tc.want {
+			t.Errorf("Round(%v, %d) = %v, want %v", tc.value, tc.places, got, tc.want)
+		}
+	}
+}
+
+func TestRoundToTensKeepsTheSignOfZero(t *testing.T) {
+	for _, places := range []int{-1, -400} {
+		if got := Round(-4, places); got != 0 || !math.Signbit(got) {
+			t.Errorf("Round(-4, %d) = %v, want -0", places, got)
 		}
 	}
 }
