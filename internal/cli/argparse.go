@@ -476,21 +476,13 @@ func (p *Parser) parseKnown(argv []string, ns *Namespace) ([]string, error) {
 		if !takesValue {
 			return start + 1, take(a, nil, false)
 		}
-		next := start + 1
-		// '-*A-*': skip a leading "--" marker, then one positional string
-		i := next
-		for i < len(pattern) && pattern[i] == '-' {
-			i++
-		}
-		if i >= len(pattern) || pattern[i] != 'A' {
+		// 'A': argparse drops the "--" markers from an option's pattern, so the
+		// value must be the very next string.
+		valueAt := start + 1
+		if valueAt >= len(pattern) || pattern[valueAt] != 'A' {
 			return 0, argErr(p, a, "expected one argument")
 		}
-		val := argv[i]
-		end := i + 1
-		for end < len(pattern) && pattern[end] == '-' {
-			end++
-		}
-		return end, take(a, []string{val}, false)
+		return valueAt + 1, take(a, []string{argv[valueAt]}, false)
 	}
 
 	maxOpt := -1
