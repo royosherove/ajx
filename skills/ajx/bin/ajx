@@ -154,8 +154,11 @@ def cmd_init(args):
             print(f"wrote {path}")
     if args.task_file is not None:
         print(f"task-prompt.md sha256: {hashlib.sha256(prompt.read_bytes()).hexdigest()}")
-    print(f"Next: describe the task in task-prompt.md and add a [[verify]] check, then review and start it in the "
-          f"browser with: ajx console {consolemod._short(d)}")
+    short = consolemod._short(d)
+    print(f"Next: describe the task in task-prompt.md and add a [[verify]] check of the requested outcome to trial.toml. "
+          f"Validate with ajx validate {short}/trial.toml, then check readiness with ajx doctor {short}/trial.toml. "
+          f"When ready and authorized: if a person is present, hand off with ajx console {short} --no-open and give "
+          f"them the link; if unattended, use ajx run {short}/trial.toml.")
     return 0
 
 
