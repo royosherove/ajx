@@ -265,8 +265,10 @@ JSON, as in the Python CLI.
 including spaces, and `next_argv` supplies argument arrays for direct execution.
 The order is given once: fill what `missing` lists, `ajx validate`, `ajx doctor`,
 then `ajx console <dir> --no-open` when a person is present or `ajx run` when
-unattended. `next_when` has one entry per command: `always`, `person_present`
-or `unattended`; run only one of the last two, as `next_note` says in words.
+unattended. In `next` and `next_argv` the commands are validate, doctor, run,
+console; `next_when` has one entry per command (`always`, `always`,
+`unattended`, `person_present`). Run only one of the last two, as `next_note`
+says in words.
 `doctor --json` includes `coordinator` readiness for local process control,
 with specific problems and remediation when a sandbox prevents it.
 `status --json` includes the observed `runner` state and a

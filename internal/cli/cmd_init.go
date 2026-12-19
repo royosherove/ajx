@@ -110,12 +110,13 @@ func cmdInit(ns *Namespace) (int, error) {
 		missing = append(missing, "add a [[verify]] check of the requested outcome to "+r.TrialFile)
 	}
 	// The whole order, once: validate, doctor, then the console when a person
-	// is present (the skill's default hand-off) or run when unattended.
+	// is present (the skill's default hand-off) or run when unattended. In the
+	// JSON, run keeps its old place (next[2]) and the console follows it.
 	nextArgv := [][]string{{"ajx", "validate", r.TrialFile}, {"ajx", "doctor", r.TrialFile},
-		{"ajx", "console", r.Dir, "--no-open"}, {"ajx", "run", r.TrialFile}}
-	nextWhen := []string{"always", "always", "person_present", "unattended"}
-	nextNote := "Run the commands in order. The last two are alternatives, run only one: the console when a person is present " +
-		"(the default hand-off), or run when unattended or when the person asked to stay in chat."
+		{"ajx", "run", r.TrialFile}, {"ajx", "console", r.Dir, "--no-open"}}
+	nextWhen := []string{"always", "always", "unattended", "person_present"}
+	nextNote := "Run validate, then doctor. The last two are alternatives, run only one: the console when a person is present " +
+		"(the default hand-off), or run when unattended (also when the person asked to stay in chat)."
 	nextCommands := []string{}
 	for _, argv := range nextArgv {
 		nextCommands = append(nextCommands, initCommand(argv[1], argv[2], argv[3:]...))
@@ -136,11 +137,11 @@ func cmdInit(ns *Namespace) (int, error) {
 	if r.Valid {
 		next += "Validate with " + nextCommands[0] + ", then check readiness with " + nextCommands[1] + ". When ready and authorized: "
 		if headless {
-			next += "if a person is present, hand off with " + nextCommands[2] + " and give them the link; if unattended, use " +
-				nextCommands[3] + " (" + initCommand("ci", r.TrialFile) + " for acceptance checks)."
+			next += "if a person is present, hand off with " + nextCommands[3] + " and give them the link; if unattended, use " +
+				nextCommands[2] + " (" + initCommand("ci", r.TrialFile) + " for acceptance checks)."
 		} else {
 			next += "review and start it in the browser with " + initCommand("console", r.Dir) + "; for an unattended run use " +
-				nextCommands[3] + " instead."
+				nextCommands[2] + " instead."
 		}
 	}
 	if ns.Bool("json") {

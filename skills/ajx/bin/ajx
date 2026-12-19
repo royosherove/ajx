@@ -154,13 +154,16 @@ def cmd_init(args):
             print(f"wrote {path}")
     if args.task_file is not None:
         print(f"task-prompt.md sha256: {hashlib.sha256(prompt.read_bytes()).hexdigest()}")
-    def quoted(path):  # the absolute path, as the Go CLI prints it: a quoted "~" would not expand
-        return "'" + str(path).replace("'", "'\"'\"'") + "'"
     print(f"Next: describe the task in task-prompt.md and add a [[verify]] check of the requested outcome to trial.toml. "
-          f"Validate with ajx validate {quoted(trial)}, then check readiness with ajx doctor {quoted(trial)}. "
-          f"When ready and authorized: if a person is present, hand off with ajx console {quoted(d)} --no-open and give "
-          f"them the link; if unattended, use ajx run {quoted(trial)}.")
+          f"Validate with ajx validate {_quoted(trial)}, then check readiness with ajx doctor {_quoted(trial)}. "
+          f"When ready and authorized: if a person is present, hand off with ajx console {_quoted(d)} --no-open and give "
+          f"them the link; if unattended, use ajx run {_quoted(trial)}.")
     return 0
+
+
+def _quoted(path):
+    """The absolute path in single quotes, as the Go CLI prints it (a quoted "~" would not expand)."""
+    return "'" + str(path).replace("'", "'\"'\"'") + "'"
 
 
 def _trial_id(name):
