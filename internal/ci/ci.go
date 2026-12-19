@@ -87,7 +87,8 @@ type Session struct {
 	mu             sync.Mutex
 	result         util.M
 	paths          struct{ result, junit, out string }
-	written        struct{ result, junit string }
+	written        struct{ result, junit, summary string }
+	summary        string // the Markdown last published
 	lock           *runner.MatrixLock
 	suppressWrites bool
 	sp             util.M
@@ -199,6 +200,14 @@ func (s *Session) Result() util.M {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return util.DeepCopy(s.result).(util.M)
+}
+
+// Claimed is the output folder and the result and JUnit paths this invocation
+// asked for, written or not: files a refused invocation must still not touch.
+func (s *Session) Claimed() []string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return []string{s.paths.out, s.paths.result, s.paths.junit}
 }
 
 // Paths returns where the result and JUnit files are written ("" = not written).

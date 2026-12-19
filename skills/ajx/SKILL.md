@@ -25,8 +25,9 @@ as `bin/ajx-python`: use `python3 <skill-dir>/bin/ajx-python ...` only when the
 trial requires Python plugins. Native AJX does not execute Python plugins.
 Never replace an installed native CLI with a source launcher as a setup fix.
 
-Use `ajx docs` to list the bundled references without network access. Read
-`ajx docs briefing` for planning, `ajx docs environments` for explicit profiles,
+For a first console trial, read `ajx docs first-trial` first: one short page
+with the exact commands in order. Use `ajx docs` to list the bundled references
+without network access. Read `ajx docs briefing` for planning, `ajx docs environments` for explicit profiles,
 `ajx docs console` for console handoffs, and `ajx docs artifacts` when inspecting
 saved results.
 
@@ -165,6 +166,8 @@ Per run the stages are: prepare (fresh directories, environment/profile checks, 
 One `ajx run` per matrix directory: a `.lock` file refuses a second concurrent run (which would otherwise mark live workers interrupted). A stale lock from a dead process is replaced automatically.
 
 ### 4. Deliver
+
+Start with `ajx results trial.toml --json` (native CLI): one small document with each run's verified outcome, cleanup, report completeness, top asks and report files.
 
 Open `<output>/index.html` (asks by matrix configuration), `runs/<run>/report.html` (asks and verification), and `runs/<run>/pretty-journey.html` (event map, happenings table, and first-person account). Lead with whether the requested outcome was verified, whether cleanup/reporting completed, and the top supported asks. Link each ask to evidence and explain one useful next action. Then summarize details as needed: verified vs declared outcome per run, wall clock, tool calls, failed calls, tokens (with their coverage status), gates, teardown status, and the top asks with their IDs and evidence anchors. A verify check that printed credential errors measured ajx's credentials, not the agent's work; say so next to its result. Quote the comparability notes (prompt hash, versions, concurrency, tokenizers). State what was not measured. Point to `pretty-journey.html`, `journey.md`, `asks.md`, `run.json`, `measurements.json` per run and `matrix.md`/`matrix.json`.
 

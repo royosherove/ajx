@@ -10,6 +10,7 @@ import (
 )
 
 var documentationTopics = []struct{ name, path string }{
+	{"first-trial", "references/first-trial.md"},
 	{"guide", "SKILL.md"},
 	{"trial", "examples/trial.toml"},
 	{"briefing", "references/briefing.md"},

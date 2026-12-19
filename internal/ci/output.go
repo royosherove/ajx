@@ -80,6 +80,7 @@ func (s *Session) checkArtifactPaths() error {
 	for _, item := range []struct{ name, path string }{
 		{"result", s.paths.result}, {"junit", s.paths.junit},
 		{"doctor", filepath.Join(s.paths.out, "ci-doctor.txt")},
+		{"summary", filepath.Join(s.paths.out, SummaryFile)},
 	} {
 		if item.path == "" {
 			continue
