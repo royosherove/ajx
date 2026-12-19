@@ -221,3 +221,17 @@ func TestAFailedSummaryWriteRemovesTheOlderFileAndKeepsTheDecision(t *testing.T)
 		t.Errorf("nothing was said: %v", said)
 	}
 }
+
+func TestSummarySaysWhenTheTargetOrTheCellsWereNarrowed(t *testing.T) {
+	trial := writeTrial(t, 2, oneCheck)
+	runs := map[string]attempt{"a-r1": {outcome: "succeeded", teardown: "ok"}, "a-r2": {outcome: "failed", teardown: "ok"}}
+	half := 0.5
+	s := New(Options{Trial: trial, Output: filepath.Join(t.TempDir(), "out"), MinSuccessRate: &half, Cells: []string{"a"}}, hooks(0, fakeRun(runs, nil)))
+	if code := s.Run(context.Background()); code != ExitPassed {
+		t.Fatalf("exit %d", code)
+	}
+	md := SummaryMarkdown(s.Result())
+	if !strings.Contains(md, "1 of 2 runs passed") || !strings.Contains(md, "target for `a`: 0.5 of its runs") || !strings.Contains(md, "only cells a") {
+		t.Errorf("head:\n%s", strings.SplitN(md, "###", 2)[0])
+	}
+}

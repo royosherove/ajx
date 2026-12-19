@@ -434,7 +434,7 @@ your own that does it. These are the parts of a job, not a whole workflow:
       - name: Agent usability check
         run: ajx ci usability/trial.toml --output "$RUNNER_TEMP/ajx" --timeout-grace 60 </dev/null
       - name: Comment the summary on the pull request
-        if: ${{ !cancelled() && github.event_name == 'pull_request' }}
+        if: ${{ !cancelled() && github.event.pull_request.head.repo.full_name == github.repository }}
         env:
           GH_TOKEN: ${{ github.token }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
@@ -446,8 +446,8 @@ your own that does it. These are the parts of a job, not a whole workflow:
 
 Each run of the step adds a new comment.
 
-On a pull request from a fork the token cannot comment; the step summary still
-works. The file names local paths and whatever the checks and asks say. Review what a
+The condition skips pull requests from forks, where the token cannot comment;
+the step summary still works there. The file names local paths and whatever the checks and asks say. Review what a
 public comment would show before you turn the step on. A refused invocation
 (busy or used output folder) leaves an earlier `ci-summary.md` as it is and
 still appends its refusal to the step summary. If the summary cannot be written,

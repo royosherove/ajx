@@ -105,6 +105,14 @@ func SummaryMarkdown(result util.M) string {
 			fmt.Sprintf("cleanup confirmed for %d of %d", util.Int(cov["cleanup_confirmed"], 0), planned),
 			fmt.Sprintf("reports complete for %d of %d", util.Int(cov["reports_complete"], 0), planned))
 	}
+	for _, c := range util.Maps(result["cells"]) {
+		if target, ok := util.Num(c["target"]); ok && target < 1 {
+			head = append(head, fmt.Sprintf("target for %s: %s of its runs", mdCode(c["cell"]), rateText(target)))
+		}
+	}
+	if only := util.Strings(util.Get(result, "plan", "only_cells")); len(only) > 0 {
+		head = append(head, "only cells "+mdText(strings.Join(only, ", "), summaryText))
+	}
 	if len(head) > 0 {
 		line("%s", strings.Join(head, " · "))
 	}
@@ -257,7 +265,7 @@ func SummaryMarkdown(result util.M) string {
 			}
 		}
 		if len(asks) == 0 {
-			line("No asks were recorded.")
+			line("No asks are recorded. A run whose report is incomplete has none yet.")
 		} else {
 			line("| Ask | Seen in | Status | Evidence |")
 			line("|---|---|---|---|")
