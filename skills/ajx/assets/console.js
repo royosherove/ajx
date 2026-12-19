@@ -2030,7 +2030,7 @@
         : warnLines(w).map((line) => h("div", { text: line })))));
       const ask = h("button", { type: "button", class: "link", onclick: () => askAgent(`About this readiness warning: “${String(warns[0]).slice(0, 300)}” What does it mean for this run, and what should I do? `) }, "Ask my agent what this means for this run");
       const warnBox = !warns.length ? null : ack
-        ? h("div", { class: "warnbox" }, h("b", { text: `${warns.length === 1 ? "One thing" : `${warns.length} things`} to read before you start` }),
+        ? h("div", { class: "warnbox" }, h("b", { text: `${warns.length === 1 ? "A warning" : `${warns.length} warnings`} to read before you start` }),
             h("div", { class: "cp-h2" }, "The setup itself is in order. This trial names an account the task works in (",
               h("button", { type: "button", class: "link", onclick: () => openNode("account", { force: true }) }, "Task account"),
               "), so AJX shows you what it noticed about accounts and starts only when you accept it."),
