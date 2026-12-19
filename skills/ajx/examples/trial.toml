@@ -39,6 +39,7 @@ name = "an agent project was created"
 type = "file_exists"
 path = "**/pyproject.toml"
 
+# A shell check runs in the run's workspace (where the agent worked) on the machine running ajx, or inside the environment with location = "environment"; $AJX_TRIAL_DIR is the folder holding this file (a host path a container cannot read).
 [[verify]]
 name = "local invoke response was saved"
 type = "shell"
