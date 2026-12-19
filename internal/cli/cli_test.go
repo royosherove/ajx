@@ -36,6 +36,7 @@ func offline(t *testing.T) string {
 	t.Setenv("COLUMNS", "80")
 	t.Setenv("CI", "1")
 	t.Setenv("AJX_DEMO_PACE", "0")
+	t.Setenv("GITHUB_STEP_SUMMARY", "") // ajx ci appends to it: never the real job page
 	for _, v := range []string{"CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX", "CLAUDE_CODE_USE_FOUNDRY"} {
 		t.Setenv(v, "")
 	}

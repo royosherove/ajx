@@ -184,7 +184,8 @@ func TestRenderWithoutExtrasIsThePythonScaffold(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := strings.NewReplacer("{id}", "my-trial", "{product}", "jq", "{harness}", "codex", "{reporter}", "codex").Replace(trialTemplate)
+	want := strings.NewReplacer("{id}", "my-trial", "{product}", "jq", "{harness}", "codex", "{reporter}", "codex",
+		"{budget_line}", budgetLine("codex", nil)).Replace(trialTemplate)
 	if trial != want {
 		t.Fatalf("trial differs")
 	}

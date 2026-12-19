@@ -19,7 +19,9 @@ tokens and gates are not in it.
 
 Do not infer task success from a process exit code. `ajx run` can complete
 successfully while task checks fail. For an unattended acceptance decision, use
-the native CLI's `ajx ci` and inspect `ci-result.json` and `junit.xml`.
+the native CLI's `ajx ci` and inspect `ci-result.json` and `junit.xml`;
+`ci-summary.md` beside them is the same result as Markdown for a job page or a
+pull request comment.
 
 ## Files and field paths
 
