@@ -15,7 +15,12 @@ func TestConsoleDemoFinishedGivesAFinishedTrialToRead(t *testing.T) {
 	old := openConsole
 	openConsole = func(trial string, _ consoleOpenOpts) (int, error) { opened = trial; return 0, nil }
 	defer func() { openConsole = old }()
-	dir := filepath.Join(t.TempDir(), "demo")
+	// The command reports resolved paths; a temporary folder can sit behind a link (macOS /var).
+	tmp, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := filepath.Join(tmp, "demo")
 	code, out, errText := run(t, "console", "demo", dir, "--finished", "--no-open")
 	if code != 0 || opened != filepath.Join(dir, "trial.toml") {
 		t.Fatalf("code=%d opened=%q out=%q err=%q", code, opened, out, errText)
