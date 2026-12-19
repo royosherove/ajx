@@ -121,7 +121,7 @@ func TestSummaryNeutralisesMarkdownInReportedText(t *testing.T) {
 	trial := writeTrial(t, 1, oneCheck)
 	out := filepath.Join(t.TempDir(), "out")
 	evil := "Fix | this\n## now @octocat [click](https://example.com) see http://example.org www.example.net #12 GH-7 " +
-		"c0e7648051a84c9fc89e5634c654f4e15a065385 c0e7648 royosherove/ajx/pull/35 CVE-2024-1234 :octocat: $x^2$ <img src=x> `tick` " + strings.Repeat("long ", 80)
+		"c0e7648051a84c9fc89e5634c654f4e15a065385 c0e7648 defafbd GHSA-c2qf-rxjj-qqgw ghsa-c2qf-rxjj-qqgw royosherove/ajx/pull/35 CVE-2024-1234 :octocat: $x^2$ <img src=x> `tick` " + strings.Repeat("long ", 80)
 	s := New(Options{Trial: trial, Output: out}, hooks(0, withAsks(fakeRun(map[string]attempt{
 		"a-r1": {outcome: "failed", teardown: "ok"}, "b-r1": {outcome: "succeeded", teardown: "ok"}}, nil), evil)))
 	s.Run(context.Background())
@@ -137,7 +137,7 @@ func TestSummaryNeutralisesMarkdownInReportedText(t *testing.T) {
 		t.Fatalf("ask row is broken: %q", row)
 	}
 	for _, bad := range []string{"@octocat", "[click](", "<img", "## now", "`tick`", "://example", "www.example", "#12", "GH-7",
-		"c0e7648", "ajx/pull/35", "CVE-2024", ":octocat:", "$x^2$"} {
+		"c0e7648", "ajx/pull/35", "CVE-2024", ":octocat:", "$x^2$", "defafbd", "GHSA-c2qf", "ghsa-c2qf"} {
 		if strings.Contains(mdText(evil, 400), bad) {
 			t.Errorf("mdText leaves %q", bad)
 		}
@@ -181,7 +181,7 @@ func TestSummaryNeverReplacesAnEarlierEvaluationsFile(t *testing.T) {
 // checks failed and however long the reported text is.
 func TestSummaryLeavesPlainProseAlone(t *testing.T) {
 	for _, plain := range []string{"cell demo: 0 of 2 attempt(s) verified succeeded; the target is 1",
-		"List the valid columns when --columns is missing", "out.csv has the three orders, in order (exit=1)", "a defaced facade"} {
+		"List the valid columns when --columns is missing", "out.csv has the three orders, in order (exit=1)", "a decade of feedback"} {
 		if got := mdText(plain, 200); got != plain {
 			t.Errorf("mdText(%q) = %q", plain, got)
 		}
@@ -201,7 +201,7 @@ func TestSummaryStaysUnderTheCommentLimit(t *testing.T) {
 	}
 	md := SummaryMarkdown(util.M{"decision": Failed, "reasons": reasons, "runs": runs,
 		"artifacts": util.M{"output_dir": "/out", "result": "/out/ci-result.json"}})
-	if len(md) > 60000 {
+	if len(md) > summaryBytes {
 		t.Fatalf("summary is %d bytes", len(md))
 	}
 	for _, want := range []string{"## AJX: ❌ failed\n", "more reasons are in `ci-result.json`", "more failed checks are in `ci-result.json`",

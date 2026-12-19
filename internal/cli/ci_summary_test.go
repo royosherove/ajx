@@ -68,6 +68,15 @@ func TestCIWritesAMarkdownSummaryAndAppendsItToTheStepSummary(t *testing.T) {
 		t.Errorf("step summary inside the output folder: exit=%d valid=%v\n%s", code, json.Valid(raw), text)
 	}
 
+	// A refused invocation must not append into the earlier evaluation's files either.
+	t.Setenv("GITHUB_STEP_SUMMARY", filepath.Join(out5, "ci-result.json"))
+	before, _ := os.ReadFile(filepath.Join(out5, "ci-result.json"))
+	code, text, _ = run(t, "ci", dir, "--output", out5)
+	after, _ := os.ReadFile(filepath.Join(out5, "ci-result.json"))
+	if code != 2 || string(after) != string(before) || !strings.Contains(text, "ci: step summary not written: ") {
+		t.Errorf("refused run with the step summary on the old result: exit=%d changed=%v\n%s", code, string(after) != string(before), text)
+	}
+
 	// No step summary file: nothing is created, and an unwritable one is said, not fatal.
 	t.Setenv("GITHUB_STEP_SUMMARY", "")
 	if code, _, _ = run(t, "ci", dir, "--output", filepath.Join(t.TempDir(), "out2")); code != 0 {
