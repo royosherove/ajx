@@ -43,6 +43,35 @@ type Options struct {
 	Force                      bool
 }
 
+// DefaultTimeout is the worker time limit the scaffold writes, in seconds.
+// The bundled first-trial examples use 300 and their recorded runs took
+// under two minutes; 900 leaves room for a slower first task.
+const DefaultTimeout = 900
+
+// DefaultBudgetUSD is the worker spend cap the scaffold writes for a harness
+// that enforces one (the value examples/trial.toml and headless.md use).
+const DefaultBudgetUSD = 5
+
+// EnforcesBudget reports whether the harness stops a worker at
+// [trial] max_budget_usd.
+// shortcut: only claude-code forwards it (builtin/claude_code.go Execute);
+// make it a harness capability when a second harness enforces one.
+func EnforcesBudget(harness string) bool { return harness == "claude-code" }
+
+// budgetLine is the scaffold's max_budget_usd line: written for a harness
+// that enforces it or when asked for, otherwise left as a labeled comment.
+func budgetLine(harness string, budget *float64) string {
+	value, note := float64(DefaultBudgetUSD), "# worker spend cap per run in USD, enforced by "+harness+"; narration and reporter calls are extra"
+	prefix := ""
+	if !EnforcesBudget(harness) {
+		prefix, note = "# ", "# not enforced by "+harness+": timeout_seconds is the only limit on a run"
+	}
+	if budget != nil {
+		prefix, value = "", *budget
+	}
+	return fmt.Sprintf("%-33s %s", prefix+"max_budget_usd = "+strconv.FormatFloat(value, 'g', -1, 64), note)
+}
+
 // Check is one parsed success check.
 type Check struct {
 	Type, Name, Value string
@@ -366,15 +395,12 @@ func Render(o Options, trialDir string) (string, string, error) {
 	quote := tomlString
 	t := strings.NewReplacer("\"{id}\"", quote(id), "\"{product}\"", quote(product),
 		"\"{harness}-default\"", quote(o.Harness+"-default"), "\"{harness}\"", quote(o.Harness),
-		"\"{reporter}\"", quote(o.Reporter)).Replace(trialTemplate)
+		"\"{reporter}\"", quote(o.Reporter), "{budget_line}", budgetLine(o.Harness, o.MaxBudgetUSD)).Replace(trialTemplate)
 	if o.Repetitions > 0 {
 		t = replaceLine(t, "repetitions = ", "repetitions = "+strconv.Itoa(o.Repetitions), false)
 	}
 	if o.Timeout > 0 {
-		t = replaceLine(t, "timeout_seconds = ", "timeout_seconds = "+strconv.Itoa(o.Timeout), false)
-	}
-	if o.MaxBudgetUSD != nil {
-		t = replaceLine(t, "# max_budget_usd = ", "max_budget_usd = "+strconv.FormatFloat(*o.MaxBudgetUSD, 'g', -1, 64), true)
+		t = replaceLine(t, "timeout_seconds = ", "timeout_seconds = "+strconv.Itoa(o.Timeout), true)
 	}
 	if o.ProductVersionCmd != "" {
 		t = replaceLine(t, "product_version_cmd = ", "product_version_cmd = "+tomlString(o.ProductVersionCmd), true)
@@ -596,9 +622,9 @@ product_version_cmd = ""          # e.g. "mytool --version"; recorded before and
 workspace_root = "/tmp"           # fresh unnamed workspace per run is created here (outside the report dir)
 repetitions = 1
 parallel = 1                      # >1 makes wall-clock incomparable (recorded)
-timeout_seconds = 1800
+timeout_seconds = 900             # worker time limit per run, in seconds; a run that reaches it is stopped
 narrate_timeout_seconds = 900     # for the resumed self-narration and reporter calls
-# max_budget_usd = 5              # enforced by harnesses that support it (claude-code)
+{budget_line}
 order_seed = 0
 cache = "isolated"                # isolated | shared package caches
 shell_startup = "inherit"         # skip: redirect ZDOTDIR and unset BASH_ENV/ENV (legacy local runs; not a file-read boundary)

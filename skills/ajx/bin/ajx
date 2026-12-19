@@ -49,9 +49,9 @@ product_version_cmd = ""          # e.g. "mytool --version"; recorded before and
 workspace_root = "/tmp"           # fresh unnamed workspace per run is created here (outside the report dir)
 repetitions = 1
 parallel = 1                      # >1 makes wall-clock incomparable (recorded)
-timeout_seconds = 1800
+timeout_seconds = 900             # worker time limit per run, in seconds; a run that reaches it is stopped
 narrate_timeout_seconds = 900     # for the resumed self-narration and reporter calls
-# max_budget_usd = 5              # enforced by harnesses that support it (claude-code)
+{budget_line}
 order_seed = 0
 cache = "isolated"                # isolated | shared package caches
 shell_startup = "inherit"         # skip: redirect ZDOTDIR and unset BASH_ENV/ENV (legacy local runs; not a file-read boundary)
@@ -143,9 +143,8 @@ def cmd_init(args):
     d.mkdir(parents=True, exist_ok=True)
     tid = args.id or _trial_id(d.name)
     trial, prompt = d / "trial.toml", d / "task-prompt.md"
-    trial_text = TRIAL_TEMPLATE.format(id=tid, product=args.product, harness=args.harness, reporter=reporter_name)
-    if budget is not None:
-        trial_text = trial_text.replace("# max_budget_usd = 5", f"max_budget_usd = {budget}", 1)
+    trial_text = TRIAL_TEMPLATE.format(id=tid, product=args.product, harness=args.harness, reporter=reporter_name,
+                                       budget_line=_budget_line(args.harness, budget))
     for path, data in ((trial, trial_text.encode("utf-8")), (prompt, prompt_bytes)):
         if path.exists() and not args.force:
             print(f"exists, not overwritten: {path}")
@@ -157,6 +156,18 @@ def cmd_init(args):
     print(f"Next: describe the task in task-prompt.md and add a [[verify]] check, then review and start it in the "
           f"browser with: ajx console {consolemod._short(d)}")
     return 0
+
+
+def _budget_line(harness, budget):
+    """The scaffold's max_budget_usd line: written for a harness that enforces it or when asked for,
+    otherwise left as a labeled comment.
+    shortcut: only claude-code forwards it (builtin/claude_code.py execute); make it a harness
+    capability when a second harness enforces one."""
+    enforced = harness == "claude-code"
+    note = (f"# worker spend cap per run in USD, enforced by {harness}; narration and reporter calls are extra" if enforced
+            else f"# not enforced by {harness}: timeout_seconds is the only limit on a run")
+    prefix = "" if enforced or budget is not None else "# "
+    return f"{prefix}max_budget_usd = {5 if budget is None else budget}".ljust(33) + " " + note
 
 
 def _trial_id(name):

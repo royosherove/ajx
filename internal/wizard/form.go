@@ -267,7 +267,7 @@ func Ask(o *Options, x IO) error {
 		}
 	}
 	if err := run(
-		huh.NewInput().Title("Time limit for the worker (seconds)").Placeholder("1800").
+		huh.NewInput().Title("Time limit for the worker (seconds)").Placeholder(strconv.Itoa(DefaultTimeout)).
 			Value(&timeout).Validate(intValidator("the time limit", true)),
 		huh.NewInput().Title("Attempts per cell").Placeholder("1").
 			Value(&reps).Validate(intValidator("attempts", true)),
@@ -451,14 +451,25 @@ func Summary(o Options, color bool) string {
 		{"worker", o.Harness + " model=" + orDefault(o.Model, "harness default")},
 		{"reporter", orDefault(o.Reporter, o.Harness) + " model=" + orDefault(o.ReporterModel, "harness default")},
 		{"check", checks},
-		{"time limit", orDefault(itoa(o.Timeout), "1800") + "s"},
+		{"time limit", orDefault(itoa(o.Timeout), strconv.Itoa(DefaultTimeout)) + "s"},
 		{"attempts", orDefault(itoa(o.Repetitions), "1")},
 		{"start files", orDefault(o.Fixture, "none")},
 		{"runs in", where},
 	}
-	if o.MaxBudgetUSD != nil {
-		rows = append(rows, [2]string{"budget", "$" + strconv.FormatFloat(*o.MaxBudgetUSD, 'g', -1, 64) +
-			" per worker; harness-dependent, excludes reporting"})
+	budget := o.MaxBudgetUSD
+	if budget == nil && EnforcesBudget(o.Harness) {
+		value := float64(DefaultBudgetUSD)
+		budget = &value
+	}
+	switch {
+	case budget != nil && EnforcesBudget(o.Harness):
+		rows = append(rows, [2]string{"budget", "$" + strconv.FormatFloat(*budget, 'g', -1, 64) +
+			" per worker run, enforced by " + o.Harness + "; excludes reporting"})
+	case budget != nil:
+		rows = append(rows, [2]string{"budget", "$" + strconv.FormatFloat(*budget, 'g', -1, 64) +
+			" per worker run, recorded only: not enforced by " + o.Harness})
+	default:
+		rows = append(rows, [2]string{"budget", "none: not enforced by " + o.Harness + "; the time limit is the only limit"})
 	}
 	var b strings.Builder
 	for _, r := range rows {
