@@ -1449,5 +1449,46 @@ class PublicReportViewTest(unittest.TestCase):
         self.assertEqual(render._comparability_md(True), "yes")
         self.assertEqual(render._comparability_md([False, "a"]), "no, a")
 
+    def test_run_card_leads_with_the_verdict_and_folds_unknown_profiles(self):
+        from ajx import report_ui
+
+        def card(**row):
+            row.update(dir="r1", run_id="r1", harness="codex", gates=0, asks=0)
+            body = report_ui.matrix_body({"trial": {"product": "P"}}, [row], [],
+                                         {"wall_clock_comparable": True, "product_versions": []}, {"r1": {}}, "")
+            return body[body.index('<article class="run-card"'):body.index("</header>")]
+
+        plain = card(verified="succeeded", runner={"type": "local"})
+        self.assertIn('<header><p class="run-verdict"><span class="badge good">Verified success</span></p>', plain)
+        self.assertEqual(plain.count("Verified success"), 1)
+        self.assertIn('Backend: local (legacy runner; capabilities unknown)<br>'
+                      '<span class="run-unknown">Unknown: Environment profile, Agent profile, Skills mode / selection (declared)</span></div>', plain)
+        self.assertNotIn(": unknown", plain)
+        missing = card(verified=None)
+        self.assertIn('<header><p class="run-verdict"><span class="badge ">Unknown</span></p>', missing)
+        self.assertIn("Unknown: Environment profile, Backend, Agent profile, Skills mode / selection (declared)</span>", missing)
+        known = card(verified="failed", execution_environment={"profile_id": "<env>", "backend": "container"},
+                     agent_configuration={"profile_id": "lean", "skills": {"mode": "selected", "selected": ["a"]}})
+        self.assertIn('<header><p class="run-verdict"><span class="badge bad">Verification failed</span></p>', known)
+        self.assertIn("Environment profile: &lt;env&gt;<br>Backend: container (reported)<br>Agent profile: lean<br>"
+                      "Skills mode / selection (declared): selected; a</div>", known)
+        self.assertNotIn("run-unknown", known)
+        one = card(verified="succeeded", execution_environment={"profile_id": "e", "backend": "container"},
+                   agent_configuration={"profile_id": "lean"})
+        self.assertIn('Agent profile: lean<br><span class="run-unknown">Unknown: Skills mode / selection (declared)</span></div>', one)
+
+    def test_technical_comparison_table_can_be_reached_at_any_width(self):
+        from ajx import report_ui
+        body = report_ui.matrix_body({"trial": {"product": "P"}}, [], [], {"wall_clock_comparable": True, "product_versions": []}, {}, "")
+        self.assertIn('<p class="scroll-hint" data-scroll-hint>Scroll the table sideways to see all 12 columns.</p>'
+                      '<div class="table-wrap" tabindex="0" role="region" aria-label="Technical comparison table"><table>', body)
+        self.assertEqual(body.count('<th scope="col">'), 12)
+        page = report_ui.page("T", body, view="matrix")
+        # In print the box cannot scroll, so the table is tightened to fit the paper.
+        for rule in ("#measurements th { white-space: normal }", ".scroll-hint {", "[data-scroll-hint]",
+                     "  #measurements table { min-width: 0; font-size: 10px }"):
+            self.assertIn(rule, page)
+
+
 if __name__ == "__main__":
     unittest.main()

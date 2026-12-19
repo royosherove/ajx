@@ -1,6 +1,7 @@
 """Fictional report fixtures generated offline through the production renderer."""
 
 import json
+import os
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -204,3 +205,44 @@ def generate(output):
         "was executed. These pages demonstrate the renderer, not benchmark results.\n",
         encoding="utf-8")
     return out
+
+
+def finish(trial_file):
+    """Run a copied console demo trial to the end in this process, as `ajx run` would, with the simulated
+    worker's pauses switched off. Returns the output directory. No agent, model or network is used. A run
+    that did not finish cleanly (a stage not done, or the check not passed) is an error: a folder whose
+    earlier attempt was cut off is only resumed."""
+    from . import console, runner, spec as specmod
+    spec = specmod.load(trial_file)
+    old = os.environ.get("AJX_DEMO_PACE")
+    os.environ["AJX_DEMO_PACE"] = "0"
+    try:
+        runner.run_matrix(spec, log=lambda _message: None)
+    finally:
+        if old is None:
+            os.environ.pop("AJX_DEMO_PACE", None)
+        else:
+            os.environ["AJX_DEMO_PACE"] = old
+    out = Path(spec["trial"]["output_dir"])
+    problem = _unclean(out, runner.STAGES)
+    if problem:
+        raise console.ConsoleError(f"the simulated run did not finish cleanly ({problem}); choose a new folder, "
+                                   f"or see: ajx status {Path(trial_file).parent}")
+    return out
+
+
+def _unclean(out, stage_names):
+    """The first run stage that is not done, or a check that did not pass; "" when every run is verified."""
+    runs = sorted(out.glob("runs/*/state.json"))
+    if not runs:
+        return "no run was recorded"
+    for state in runs:
+        stages = read_json(state, {}).get("stages") or {}
+        for stage in stage_names:
+            status = (stages.get(stage) or {}).get("status")
+            if status != "done":
+                return f"{state.parent.name}: {stage} {status or 'not run'}"
+        outcome = read_json(state.parent / "verify.json", {}).get("outcome")
+        if outcome != "succeeded":
+            return f"{state.parent.name}: verified {outcome or 'unknown'}"
+    return ""

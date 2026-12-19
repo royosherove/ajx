@@ -185,3 +185,76 @@ print(json.dumps([r.plain(v) for v in json.loads(sys.argv[2])]))`,
 		}
 	}
 }
+
+// TestRunCardLeadsWithTheVerdictAndFoldsUnknownProfiles: on the compare page
+// the verdict is the first thing in each run card, and profile facts that
+// are unknown share one quiet line instead of a line each.
+func TestRunCardLeadsWithTheVerdictAndFoldsUnknownProfiles(t *testing.T) {
+	card := func(row M) string {
+		for k, v := range (M{"dir": "r1", "run_id": "r1", "harness": "codex", "gates": int64(0), "asks": int64(0)}) {
+			row[k] = v
+		}
+		body := MatrixBody(M{"trial": M{"product": "P"}}, []M{row}, nil, M{}, map[string]M{"r1": {}}, "", nil)
+		start, end := strings.Index(body, `<article class="run-card"`), strings.Index(body, `</header>`)
+		if start < 0 || end < start {
+			t.Fatalf("no run card header:\n%s", body)
+		}
+		return body[start:end]
+	}
+	plain := card(M{"verified": "succeeded", "runner": M{"type": "local"}})
+	verdict := `<header><p class="run-verdict"><span class="badge good">Verified success</span></p>`
+	if !strings.Contains(plain, verdict) || strings.Count(plain, "Verified success") != 1 {
+		t.Errorf("the verdict is not the first thing in the card:\n%s", plain)
+	}
+	want := `Backend: local (legacy runner; capabilities unknown)<br>` +
+		`<span class="run-unknown">Unknown: Environment profile, Agent profile, Skills mode / selection (declared)</span></div>`
+	if !strings.Contains(plain, want) {
+		t.Errorf("unknown profile facts are not folded into one line:\n%s", plain)
+	}
+	if strings.Contains(plain, ": unknown") {
+		t.Errorf("an unknown fact still has a line of its own:\n%s", plain)
+	}
+	if missing := card(M{"verified": nil}); !strings.Contains(missing, `<header><p class="run-verdict"><span class="badge ">Unknown</span></p>`) ||
+		!strings.Contains(missing, `Unknown: Environment profile, Backend, Agent profile, Skills mode / selection (declared)</span>`) {
+		t.Errorf("a run without a verdict or any profile:\n%s", missing)
+	}
+	known := card(M{"verified": "failed", "execution_environment": M{"profile_id": "<env>", "backend": "container"},
+		"agent_configuration": M{"profile_id": "lean", "skills": M{"mode": "selected", "selected": []any{"a"}}}})
+	for _, want := range []string{`<header><p class="run-verdict"><span class="badge bad">Verification failed</span></p>`,
+		`Environment profile: &lt;env&gt;<br>Backend: container (reported)<br>Agent profile: lean<br>Skills mode / selection (declared): selected; a</div>`} {
+		if !strings.Contains(known, want) {
+			t.Errorf("known card lacks %s:\n%s", want, known)
+		}
+	}
+	if strings.Contains(known, "run-unknown") {
+		t.Errorf("nothing is unknown, yet the card says so:\n%s", known)
+	}
+	one := card(M{"verified": "succeeded", "execution_environment": M{"profile_id": "e", "backend": "container"},
+		"agent_configuration": M{"profile_id": "lean"}})
+	if !strings.Contains(one, `Agent profile: lean<br><span class="run-unknown">Unknown: Skills mode / selection (declared)</span></div>`) {
+		t.Errorf("a single unknown fact left the card:\n%s", one)
+	}
+}
+
+// TestTechnicalComparisonTableCanBeReachedAtAnyWidth: the wide table sits in
+// its own keyboard-focusable scroll region with a visible hint that the
+// script hides when every column fits.
+func TestTechnicalComparisonTableCanBeReachedAtAnyWidth(t *testing.T) {
+	body := MatrixBody(M{"trial": M{"product": "P"}}, nil, nil, M{}, nil, "", nil)
+	want := `<p class="scroll-hint" data-scroll-hint>Scroll the table sideways to see all 12 columns.</p>` +
+		`<div class="table-wrap" tabindex="0" role="region" aria-label="Technical comparison table"><table>`
+	if !strings.Contains(body, want) {
+		t.Fatalf("matrix body lacks the scroll hint and region:\n%s", body)
+	}
+	if got := strings.Count(body, `<th scope="col">`); got != 12 {
+		t.Fatalf("the hint names 12 columns, the table has %d", got)
+	}
+	page := Page("T", body, "", "matrix", false)
+	// In print the box cannot scroll, so the table is tightened to fit the paper.
+	for _, rule := range []string{"#measurements th { white-space: normal }", ".scroll-hint {", "[data-scroll-hint]",
+		"  #measurements table { min-width: 0; font-size: 10px }"} {
+		if !strings.Contains(page, rule) {
+			t.Errorf("page lacks %q", rule)
+		}
+	}
+}
