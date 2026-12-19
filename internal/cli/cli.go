@@ -131,6 +131,7 @@ func BuildParser() *Parser {
 	s = on(sub.Add("doctor", ""), cmdDoctor)
 	s.OptPos("trial", "")
 	jsonFlag(s, "the readiness report")
+	s.Flag("--offline", "check configuration only: skip sign-in, identity, preflight and container checks, and list each one skipped")
 
 	s = on(sub.Add("validate", ""), cmdValidate)
 	s.Pos("trial", "")
