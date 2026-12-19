@@ -412,6 +412,15 @@ func TestParityValidateAndDoctor(t *testing.T) {
 			gov.stdout = strings.ReplaceAll(gov.stdout, "    PROBLEMS: ['model identity check failed: exit 97']\n", "")
 		}
 		same(t, "doctor "+path, py, gov, nil)
+		// --offline runs no identity, preflight or container command in either CLI.
+		py, gov = runCLI(t, "py", dir, "doctor", path, "--offline"), runCLI(t, "go", dir, "doctor", path, "--offline")
+		for _, r := range []*result{&py, &gov} {
+			r.stdout = strings.SplitN(strings.TrimPrefix(r.stdout, banner), "\n", 2)[1]
+			if strings.Contains(r.stdout, "READY: the checked") || !strings.Contains(r.stdout, "SIGN-IN NOT CHECKED") && r.code == 0 {
+				t.Fatalf("doctor --offline %s claimed readiness: %s", path, r.stdout)
+			}
+		}
+		same(t, "doctor --offline "+path, py, gov, nil)
 	}
 }
 

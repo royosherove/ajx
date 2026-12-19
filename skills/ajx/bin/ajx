@@ -154,9 +154,16 @@ def cmd_init(args):
             print(f"wrote {path}")
     if args.task_file is not None:
         print(f"task-prompt.md sha256: {hashlib.sha256(prompt.read_bytes()).hexdigest()}")
-    print(f"Next: describe the task in task-prompt.md and add a [[verify]] check, then review and start it in the "
-          f"browser with: ajx console {consolemod._short(d)}")
+    print(f"Next: describe the task in task-prompt.md and add a [[verify]] check of the requested outcome to trial.toml. "
+          f"Validate with ajx validate {_quoted(trial)}, then check readiness with ajx doctor {_quoted(trial)}. "
+          f"When ready and authorized: if a person is present, hand off with ajx console {_quoted(d)} --no-open and give "
+          f"them the link; if unattended, use ajx run {_quoted(trial)}.")
     return 0
+
+
+def _quoted(path):
+    """The absolute path in single quotes, as the Go CLI prints it (a quoted "~" would not expand)."""
+    return "'" + str(path).replace("'", "'\"'\"'") + "'"
 
 
 def _trial_id(name):
@@ -225,7 +232,15 @@ def cmd_plugins(args):
     return 0
 
 
+def _skip(skipped, scope, label):
+    """Record one check that --offline did not run."""
+    skipped.append((scope, label))
+    print(f"    SKIPPED (--offline) {scope}: {label}")
+
+
 def cmd_doctor(args):
+    offline = getattr(args, "offline", False)
+    skipped = []
     spec = specmod.load(args.trial) if args.trial else None
     plugins.load(Path(spec["path"]).parent if spec else None)
     print(banner(), end="")
@@ -252,25 +267,37 @@ def cmd_doctor(args):
         for warning in envcheck.shell_syntax_warnings(spec):
             print(f"    WARNING {warning}")
         with tempfile.TemporaryDirectory() as tmp:
-            ok &= _doctor_cells(spec, Path(tmp))
+            ok &= _doctor_cells(spec, Path(tmp), skipped if offline else None)
         for cmd in spec["verify"]:
             print(f"verify  {cmd['type']:10s} {cmd['name']}")
         print(f"workspace_root={spec['trial']['workspace_root']} output_dir={spec['trial']['output_dir']}")
         print("Review the declared permissions and TASK identity before running. Model authentication and "
               "task access are separate. Environment profiles report which restrictions are enforced.")
+    if offline:
+        # Readiness needs the skipped checks: a passing offline run is not READY.
+        not_run = f"Sign-in, identity and preflight checks were not run ({len(skipped)} marked SKIPPED above)."
+        print(f"CONFIG OK, SIGN-IN NOT CHECKED: the configuration checks passed. {not_run} "
+              "Run `ajx doctor` without --offline before `ajx run`." if ok else
+              f"NOT READY (offline): fix the FAILED/PROBLEMS or missing harnesses above. {not_run}")
+        return 0 if ok else 1
     print("READY: the checked prerequisites passed. Run only within the authorized scope." if ok else
           "NOT READY: fix the FAILED/PROBLEMS or missing harnesses above before `ajx run`.")
     return 0 if ok else 1
 
 
-def _doctor_cells(spec, tmp):
+def _doctor_cells(spec, tmp, skipped=None):
     """Per cell: model credentials, the worker's tool-shell identity and env warnings; then, per distinct
-    verify/teardown environment, the same identity under /bin/sh and the [[preflight]] results."""
+    verify/teardown environment, the same identity under /bin/sh and the [[preflight]] results.
+    A `skipped` list means --offline: sign-in, identity, preflight and container checks are listed, not run."""
+    offline = skipped is not None
     ok, memo, groups = True, {}, {}
     rep = spec["reporter"]
     reporter_auth = specmod.auth_for(spec, {"id": "reporter", "harness": rep["harness"], "auth": rep.get("auth")})
     print(f"reporter harness={rep['harness']} model={rep.get('model') or 'harness default'} auth={reporter_auth.profile}")
-    reporter_problems = reporter_auth.problems()
+    if offline:
+        _skip(skipped, "reporter", "model sign-in and credentials")
+        _skip(skipped, "reporter", "model identity")
+    reporter_problems = [] if offline else reporter_auth.problems()
     if reporter_problems:
         print(f"    PROBLEMS: {reporter_problems}")
         ok = False
@@ -289,15 +316,19 @@ def _doctor_cells(spec, tmp):
         harness = specmod.harness_for(spec, cell["harness"])
         auth = specmod.auth_for(spec, cell)
         rn = specmod.runner_for(spec, cell)
-        probs = auth.problems()
+        probs = [] if offline else auth.problems()
         profile = specmod.environment_for(spec, cell)
         if profile:
             print(f"cell {cell['id']:16s} harness={cell['harness']} model={cell.get('model') or 'harness default'}")
             print(f"    environment={cell.get('environment') or 'ajx-local'} backend={profile['backend']} "
                   f"agent_configuration={cell.get('agent_configuration') or 'legacy clean settings'}")
-            backend_check = rn.doctor({"spec": spec, "cell": cell})
-            healthy = backend_check.get("status") == "available"
-            print("    backend prerequisites: " + ("available" if healthy else "FAILED"))
+            if offline and profile["backend"] != "local":
+                _skip(skipped, cell["id"], "container backend prerequisites and bind-mount probe")
+                backend_check, healthy = {}, True
+            else:
+                backend_check = rn.doctor({"spec": spec, "cell": cell})
+                healthy = backend_check.get("status") == "available"
+                print("    backend prerequisites: " + ("available" if healthy else "FAILED"))
             probe = backend_check.get("mount_probe") or {}
             if probe.get("status") == "ok":
                 print(f"    workspace bind-mount probe: ok ({probe.get('workspace_root')})")
@@ -308,6 +339,8 @@ def _doctor_cells(spec, tmp):
             if backend_check.get("error"):
                 print(f"    {backend_check['error']}")
             ok &= healthy
+            if offline:
+                _skip(skipped, cell["id"], "model sign-in and credentials")
             if probs:
                 print(f"    PROBLEMS: {probs}")
                 ok = False
@@ -318,7 +351,8 @@ def _doctor_cells(spec, tmp):
         ctx = envcheck.placeholder_ctx(spec, cell, auth, rn, tmp)
         checks, view = envcheck.inspect_cell(spec, cell, harness, auth, rn, ws, ctx)
         eff = view["effective"]
-        checks["auth_identity"] = once(("auth", auth.profile, sig(eff)), lambda: envcheck.auth_identity(auth, eff))
+        checks["auth_identity"] = None if offline else once(
+            ("auth", auth.profile, sig(eff)), lambda: envcheck.auth_identity(auth, eff))
         print(f"cell {cell['id']:16s} harness={cell['harness']} model={cell.get('model') or 'harness default'} "
               f"config={cell['config']}")
         print(f"    auth={auth.profile} ({auth.name}) env={sorted(auth.env())} unset={auth.unset()} "
@@ -329,12 +363,18 @@ def _doctor_cells(spec, tmp):
                 print(f"    {label}: {note}")
         for s in checks["harness_settings"]:
             print(f"    harness settings env applied over the worker env: {s['source']} sets {', '.join(s['names'])}")
-        print(f"    harness auth identity (model credentials): {checks['auth_identity'] or 'n/a'}")
+        if offline:
+            _skip(skipped, cell["id"], "model sign-in and credentials")
+            _skip(skipped, cell["id"], "model identity")
+        else:
+            print(f"    harness auth identity (model credentials): {checks['auth_identity'] or 'n/a'}")
         if checks["auth_identity"] and envcheck.auth_error_lines(checks["auth_identity"]):
             print("    FAILED the model credentials above do not authenticate; every model call would fail")
             ok = False
         checks["task_identity"] = None
-        if ident_cmd and checks["local_runner"]:
+        if ident_cmd and checks["local_runner"] and offline:
+            _skip(skipped, cell["id"], "task identity")
+        elif ident_cmd and checks["local_runner"]:
             checks["task_identity"] = once(("tool", ident_cmd, view["shell"], sig(eff)),
                                            lambda: envcheck.identity_result(ident_cmd, ws, eff, view["shell"]))
             label = f"task identity (worker tool shell, {checks['tool_shell']}): "
@@ -353,7 +393,9 @@ def _doctor_cells(spec, tmp):
             checks["aws_profile_source"] = next(
                 (source for name in ("AWS_PROFILE", "AWS_DEFAULT_PROFILE")
                  if (source := envcheck.startup_source(name, eff))), None)
-        if checks["local_runner"] and envcheck.uses_aws(spec, auth, view):
+        if checks["local_runner"] and envcheck.uses_aws(spec, auth, view) and offline:
+            _skip(skipped, cell["id"], "default AWS identity")
+        elif checks["local_runner"] and envcheck.uses_aws(spec, auth, view):
             checks["default_aws_identity"] = once(
                 ("tool", envcheck.DEFAULT_AWS_IDENTITY, view["shell"], sig(eff)),
                 lambda: envcheck.identity_result(envcheck.DEFAULT_AWS_IDENTITY, ws, eff, view["shell"]))
@@ -376,6 +418,13 @@ def _doctor_cells(spec, tmp):
     for group in groups.values():
         print(f"verify/teardown/preflight shell (/bin/sh -c, ajx env only; no harness settings, no shell startup "
               f"files) for cells {', '.join(group['cells'])}")
+        if offline:
+            scope = ", ".join(group["cells"])
+            if ident_cmd:
+                _skip(skipped, scope, "task identity in the verify/teardown shell")
+            for cmd in spec["preflight"]:
+                _skip(skipped, scope, f"preflight {cmd['name']}")
+            continue
         if ident_cmd:
             res = envcheck.identity_result(ident_cmd, ws, group["env"])
             if not res["ok"]:
@@ -777,6 +826,9 @@ def main(argv=None):
     s.add_argument("topic", nargs="?", choices=DOCUMENTATION_TOPICS); s.set_defaults(fn=cmd_docs)
     s = sub.add_parser("plugins"); s.set_defaults(fn=cmd_plugins)
     s = sub.add_parser("doctor"); s.add_argument("trial", nargs="?"); s.set_defaults(fn=cmd_doctor)
+    s.add_argument("--offline", action="store_true",
+                   help="check configuration only: skip sign-in, identity, preflight and container checks, "
+                        "and list each one skipped")
     s = sub.add_parser("validate"); s.add_argument("trial"); s.add_argument("--cells"); s.set_defaults(fn=cmd_validate)
     s = sub.add_parser("run"); s.add_argument("trial"); s.add_argument("--cells"); s.add_argument("--stages")
     s.add_argument("--dry-run", action="store_true"); s.add_argument("--keep-workspace", action="store_true")
