@@ -219,6 +219,22 @@ func TestFirstTrialPageIsShortListedAndInOrder(t *testing.T) {
 		}
 		at += next
 	}
+	// The page's init command and its check block must give a valid trial with one check.
+	const initLine = `ajx init trials/my-cli --product my-cli --harness claude-code --task "Use my-cli to export the orders to out.csv."`
+	const block = "[[verify]]\nname = \"out.csv is not empty\"\ntype = \"shell\"\nrun = \"test -s out.csv\"\n"
+	if !strings.Contains(page, initLine) || !strings.Contains(page, block) || strings.Contains(page, "--check ") {
+		t.Fatalf("page lacks the init command or the check block that both CLIs accept")
+	}
+	trial := filepath.Join(t.TempDir(), "trials", "my-cli")
+	if code, _, errText := run(t, "init", trial, "--product", "my-cli", "--harness", "claude-code", "--task", "Use my-cli to export the orders to out.csv."); code != 0 {
+		t.Fatalf("init: %d %s", code, errText)
+	}
+	file := filepath.Join(trial, "trial.toml")
+	body, _ := os.ReadFile(file)
+	os.WriteFile(file, []byte(strings.Replace(string(body), "\n[reporter]", "\n"+block+"\n[reporter]", 1)), 0o644)
+	if code, out, errText := run(t, "validate", file); code != 0 || !strings.Contains(out, "verify checks=1 ") {
+		t.Fatalf("validate: %d %s %s", code, out, errText)
+	}
 	guide, _ := os.ReadFile(filepath.Join(repoRoot(t), "skills", "ajx", "SKILL.md"))
 	first, briefing := strings.Index(string(guide), "ajx docs first-trial"), strings.Index(string(guide), "ajx docs briefing")
 	if first < 0 || first > briefing {

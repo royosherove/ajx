@@ -142,6 +142,22 @@ class OnboardingTest(unittest.TestCase):
                      "examples/jq-smoke"):
             self.assertIn(step, page[at:])
             at += page[at:].index(step)
+        # The page's init command and its check block must give a valid trial with one check here too.
+        block = '[[verify]]\nname = "out.csv is not empty"\ntype = "shell"\nrun = "test -s out.csv"\n'
+        self.assertIn('ajx init trials/my-cli --product my-cli --harness claude-code '
+                      '--task "Use my-cli to export the orders to out.csv."', page)
+        self.assertIn(block, page)
+        self.assertNotIn("--check ", page)
+        with tempfile.TemporaryDirectory() as tmp:
+            trial = Path(tmp) / "trials" / "my-cli"
+            output = io.StringIO()
+            with contextlib.redirect_stdout(output):
+                self.assertEqual(cli.main(["init", str(trial), "--product", "my-cli", "--harness", "claude-code",
+                                           "--task", "Use my-cli to export the orders to out.csv."]), 0)
+                file = trial / "trial.toml"
+                file.write_text(file.read_text().replace("\n[reporter]", "\n" + block + "\n[reporter]", 1))
+                self.assertEqual(cli.main(["validate", str(file)]), 0)
+            self.assertIn("verify checks=1 ", output.getvalue())
         guide = (SKILL / "SKILL.md").read_text()
         self.assertIn("ajx docs first-trial", guide)
         self.assertLess(guide.index("ajx docs first-trial"), guide.index("ajx docs briefing"))
