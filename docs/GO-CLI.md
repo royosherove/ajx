@@ -16,7 +16,7 @@ The Go CLI adds:
 - `--json` output on `init`, `validate`, `doctor`, `run`, `status`, `report`,
   `export` and `plugins`;
 - `ajx ci`, a headless evaluation that decides `passed`, `failed` or
-  `inconclusive` and writes `ci-result.json` and `junit.xml`;
+  `inconclusive` and writes `ci-result.json`, `junit.xml` and `ci-summary.md`;
 - `ajx version` and `ajx completion bash|zsh|fish`;
 - `ajx update`, with separate CLI and skill choices and a read-only update check;
 - a trial folder wherever a trial file is expected: `ajx validate trials/my-cli`,
@@ -294,7 +294,7 @@ It performs these steps, in order:
 5. Runs the planned matrix like `ajx run`, with the same lifecycle, cleanup and
    evidence.
 6. Evaluates each planned attempt from its recorded files and writes
-   `ci-result.json` and `junit.xml`.
+   `ci-result.json`, `junit.xml` and `ci-summary.md`.
 
 | Option | Meaning |
 |---|---|
@@ -409,6 +409,45 @@ One `testsuites` document with two suites:
 A policy may tolerate some failed attempts. JUnit still reports those individual
 failures, so configure your CI publisher accordingly when the acceptance target
 is below 100%. The CLI exit and `ci-result.json` hold the policy decision.
+
+### `ci-summary.md`
+
+A Markdown view of the result, written in the output folder after
+`ci-result.json`: the verdict first, then the reasons, the checks per attempt,
+time and cost, the top asks, and where the files are. Check names, ask titles
+and messages are cut to one line and escaped, so reported text cannot add
+links, HTML or `@mentions`. It lists at most 25 attempts and 5 asks;
+`ci-result.json` has everything.
+
+When `GITHUB_STEP_SUMMARY` is set, as it is in GitHub Actions, `ajx ci` appends
+the same text to that file, so the job page shows it. `ajx ci` posts nothing and
+reads no token. To post the summary as a pull request comment, add a step of
+your own that does it:
+
+```yaml
+permissions:
+  contents: read
+  pull-requests: write
+
+steps:
+  - name: Agent usability check
+    run: ajx ci usability/trial.toml --output "$RUNNER_TEMP/ajx" --timeout-grace 60 </dev/null
+  - name: Comment the summary on the pull request
+    if: ${{ !cancelled() && github.event_name == 'pull_request' }}
+    env:
+      GH_TOKEN: ${{ github.token }}
+    run: |
+      test -f "$RUNNER_TEMP/ajx/ci-summary.md" || exit 0
+      gh pr comment "${{ github.event.pull_request.number }}" --repo "$GITHUB_REPOSITORY" \
+        --body-file "$RUNNER_TEMP/ajx/ci-summary.md"
+```
+
+On a pull request from a fork the token cannot comment; the step summary still
+works. The file names local paths and whatever the checks and asks say. Review what a
+public comment would show before you turn the step on. A refused invocation
+(busy or used output folder) leaves an earlier `ci-summary.md` as it is and
+still appends its refusal to the step summary. If the summary cannot be written,
+`ajx ci` says so and keeps its decision and exit code.
 
 ### What `ajx ci` does not cover
 

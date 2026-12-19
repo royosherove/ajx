@@ -87,7 +87,7 @@ type Session struct {
 	mu             sync.Mutex
 	result         util.M
 	paths          struct{ result, junit, out string }
-	written        struct{ result, junit string }
+	written        struct{ result, junit, summary string }
 	lock           *runner.MatrixLock
 	suppressWrites bool
 	sp             util.M

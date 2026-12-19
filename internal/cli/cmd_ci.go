@@ -18,6 +18,25 @@ import (
 // exit is replaceable in tests.
 var exit = os.Exit
 
+// stepSummary appends the evaluation's Markdown summary to the file that
+// GitHub Actions names in GITHUB_STEP_SUMMARY, when it is set. It writes
+// that local file only: ajx ci posts nothing and reads no token.
+func stepSummary(result util.M) error {
+	path := os.Getenv("GITHUB_STEP_SUMMARY")
+	if path == "" {
+		return nil
+	}
+	f, err := os.OpenFile(path, os.O_APPEND|os.O_WRONLY|os.O_CREATE, 0o644)
+	if err != nil {
+		return err
+	}
+	if _, err = f.WriteString(ci.SummaryMarkdown(result)); err != nil {
+		f.Close()
+		return err
+	}
+	return f.Close()
+}
+
 func cmdCI(ns *Namespace) (int, error) {
 	var rate *float64
 	if v := ns.Str("min_success_rate"); v != "" {
@@ -77,6 +96,9 @@ func cmdCI(ns *Namespace) (int, error) {
 						if p, _ := sess.Paths(); p != "" {
 							fmt.Fprintln(Stderr, "ci: result "+p)
 						}
+						if err := stepSummary(sess.Result()); err != nil {
+							fmt.Fprintln(Stderr, "ci: step summary not written: "+err.Error())
+						}
 						exit(code)
 					})
 				}
@@ -112,6 +134,12 @@ func cmdCI(ns *Namespace) (int, error) {
 	}
 	if junitPath != "" {
 		say("ci: junit  " + junitPath)
+	}
+	if p := sess.SummaryPath(); p != "" {
+		say("ci: summary " + p)
+	}
+	if err := stepSummary(result); err != nil {
+		say("ci: step summary not written: " + err.Error())
 	}
 	if code == ci.ExitInterrupted {
 		fmt.Fprintln(Stderr, "ajx: interrupted. Captured evidence is kept; rerun the same command to finish the remaining stages.")
