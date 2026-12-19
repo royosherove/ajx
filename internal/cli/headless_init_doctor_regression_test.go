@@ -72,6 +72,11 @@ func TestHeadlessInitNextCommandsRoundTripAndUseEffectiveMetadata(t *testing.T) 
 			t.Fatalf("next[%d] = %q, want %q...: %s", i, next[i], prefix, out)
 		}
 	}
+	// The JSON itself says the last two are alternatives; no other doc is needed.
+	if note := util.S(doc["next_note"]); !strings.Contains(note, "only one") || !strings.Contains(note, "person is present") ||
+		!strings.Contains(note, "unattended") {
+		t.Fatalf("next_note does not say to run only one of the last two: %q", note)
+	}
 	consoleArgv := util.Strings(util.List(doc["next_argv"])[2])
 	if strings.Join(consoleArgv, "\x00") != strings.Join([]string{"ajx", "console", dir, "--no-open"}, "\x00") {
 		t.Fatalf("console hand-off argv: %q", consoleArgv)

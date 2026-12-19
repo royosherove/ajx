@@ -39,6 +39,24 @@ class OnboardingTest(unittest.TestCase):
         for command in ("ajx validate ", "ajx doctor ", "ajx console ", "ajx run "):
             self.assertEqual(lines[0].count(command), 1, lines[0])
 
+    def test_init_next_commands_survive_a_path_with_spaces_and_quotes(self):
+        import shlex
+        import tempfile
+        cli = load_cli()
+        with tempfile.TemporaryDirectory() as tmp:
+            trial = Path(tmp).resolve() / "my dir it's"
+            output = io.StringIO()
+            with contextlib.redirect_stdout(output):
+                self.assertEqual(cli.main(["init", str(trial), "--product", "demo"]), 0)
+        line = next(line for line in output.getvalue().splitlines() if line.startswith("Next: "))
+        words = shlex.split(line)
+        for action, path, after in (("validate", trial / "trial.toml", ","), ("doctor", trial / "trial.toml", "."),
+                                    ("console", trial, "--no-open"), ("run", trial / "trial.toml", ".")):
+            at = words.index(action)
+            self.assertEqual(words[at - 1], "ajx", line)
+            self.assertIn(words[at + 1], (str(path), str(path) + after), line)
+            self.assertIn(f"ajx {action} '", line)
+
     def test_root_help_entry_points_share_banner(self):
         cli = load_cli()
         prefix = (SKILL / "assets/logo.txt").read_text(encoding="utf-8") + f"v{cli.__version__}\n\n"
