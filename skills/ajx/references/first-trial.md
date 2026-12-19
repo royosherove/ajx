@@ -13,7 +13,7 @@ ajx console stop trials/demo-finished
 ```
 
 `since` prints a `headline` and, per run, `verified`, `cleanup`, `review_status`, `asks` and
-the report `files`. Your own trial ends the same way. Use a new folder each time.
+the report `files`. Your own trial ends the same way. Each demo needs a new folder.
 
 ## 1. Scaffold the trial
 
@@ -73,11 +73,11 @@ ajx console since trials/my-cli --cursor 0
 ```
 
 Run it before each reply about the trial, with the `cursor` it returned last time. Answer
-`messages_for_agent`. The trial is done when `headline` says `1 of 1 attempts finished`; a run's `error` says why
-it stopped early.
-Then tell the user, in this order, from `runs[]`: was the outcome verified (`verified`), did
-cleanup and reporting finish (`cleanup`, `review_status`), and the top asks from the file
-`files.asks`. Point to `files.report`.
+`messages_for_agent`. The trial is done when `headline` starts with `1 of 1 attempts
+finished`; a run's `error` says why it stopped early. Then tell the user, in this order,
+from `runs[]`: was the outcome verified (`verified`), did cleanup and reporting finish
+(`cleanup`, `review_status`), and the top asks from the file `files.asks`. Point to
+`files.report`.
 
 ## More
 
