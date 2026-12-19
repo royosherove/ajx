@@ -60,18 +60,29 @@ const DefaultBudgetUSD = 5
 // make it a harness capability when a second harness enforces one.
 func EnforcesBudget(harness string) bool { return harness == "claude-code" }
 
+// budgetNote says what happens to max_budget_usd with this harness. A plugin
+// harness may forward the cap or not, so nothing is claimed for it.
+func budgetNote(harness string) string {
+	switch {
+	case EnforcesBudget(harness):
+		return "worker spend cap per run in USD, enforced by " + harness + "; narration and reporter calls are extra"
+	case plugin.Source("harness", harness) == "builtin":
+		return "not enforced by " + harness + ": timeout_seconds is what limits a run"
+	}
+	return "ajx cannot tell whether " + harness + " enforces this: count on timeout_seconds to limit a run"
+}
+
 // budgetLine is the scaffold's max_budget_usd line: written for a harness
 // that enforces it or when asked for, otherwise left as a labeled comment.
 func budgetLine(harness string, budget *float64) string {
-	value, note := float64(DefaultBudgetUSD), "# worker spend cap per run in USD, enforced by "+harness+"; narration and reporter calls are extra"
-	prefix := ""
+	value, prefix := float64(DefaultBudgetUSD), ""
 	if !EnforcesBudget(harness) {
-		prefix, note = "# ", "# not enforced by "+harness+": timeout_seconds is the only limit on a run"
+		prefix = "# "
 	}
 	if budget != nil {
 		prefix, value = "", *budget
 	}
-	return fmt.Sprintf("%-33s %s", prefix+"max_budget_usd = "+strconv.FormatFloat(value, 'g', -1, 64), note)
+	return fmt.Sprintf("%-33s # %s", prefix+"max_budget_usd = "+strconv.FormatFloat(value, 'g', -1, 64), budgetNote(harness))
 }
 
 // Check is one parsed success check.

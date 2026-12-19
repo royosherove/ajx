@@ -11,6 +11,18 @@ import (
 	"github.com/royosherove/ajx/internal/util"
 )
 
+// A plugin harness that wraps claude-code. Registered once for the package:
+// the registry has no removal, and a fixed set keeps test order irrelevant.
+func init() {
+	plugin.RegisterHarness("team-agent", "/plugins/team.py", func() plugin.Harness {
+		h, err := plugin.NewHarness("claude-code")
+		if err != nil {
+			panic(err)
+		}
+		return h
+	})
+}
+
 func scaffold(t *testing.T, o Options) (string, util.M) {
 	t.Helper()
 	o.Dir = filepath.Join(t.TempDir(), "trial")
@@ -65,7 +77,7 @@ func TestScaffoldDefaultsLimitTimeAndSpend(t *testing.T) {
 
 func TestScaffoldSaysWhenTheHarnessCannotEnforceASpendCap(t *testing.T) {
 	for _, h := range Harnesses(false) {
-		if EnforcesBudget(h.Name) {
+		if EnforcesBudget(h.Name) || plugin.Source("harness", h.Name) != "builtin" {
 			continue
 		}
 		reporter := ""
@@ -92,13 +104,6 @@ func TestScaffoldSaysWhenTheHarnessCannotEnforceASpendCap(t *testing.T) {
 // A plugin harness may or may not forward the cap (one that wraps claude-code does), so the
 // scaffold does not claim either way.
 func TestScaffoldDoesNotGuessForAPluginHarness(t *testing.T) {
-	plugin.RegisterHarness("team-agent", "/plugins/team.py", func() plugin.Harness {
-		h, err := plugin.NewHarness("claude-code")
-		if err != nil {
-			t.Fatal(err)
-		}
-		return h
-	})
 	text, sp := scaffold(t, Options{Harness: "team-agent"})
 	line := lineWith(t, text, "max_budget_usd")
 	if util.Get(sp, "trial", "max_budget_usd") != nil || !strings.HasPrefix(line, "# max_budget_usd = 5 ") ||

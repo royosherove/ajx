@@ -170,10 +170,14 @@ def _budget_line(harness, budget):
     shortcut: only claude-code forwards it (builtin/claude_code.py execute); make it a harness
     capability when a second harness enforces one."""
     enforced = harness == "claude-code"
-    note = (f"# worker spend cap per run in USD, enforced by {harness}; narration and reporter calls are extra" if enforced
-            else f"# not enforced by {harness}: timeout_seconds is the only limit on a run")
+    if enforced:
+        note = f"worker spend cap per run in USD, enforced by {harness}; narration and reporter calls are extra"
+    elif plugins.get("harness", harness).__module__.startswith("ajx.builtin."):
+        note = f"not enforced by {harness}: timeout_seconds is what limits a run"
+    else:   # a plugin harness may forward the cap or not
+        note = f"ajx cannot tell whether {harness} enforces this: count on timeout_seconds to limit a run"
     prefix = "" if enforced or budget is not None else "# "
-    return f"{prefix}max_budget_usd = {5 if budget is None else _go_float(budget)}".ljust(33) + " " + note
+    return f"{prefix}max_budget_usd = {5 if budget is None else _go_float(budget)}".ljust(33) + " # " + note
 
 
 def _go_float(value):
