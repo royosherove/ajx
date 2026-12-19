@@ -44,8 +44,10 @@ type Options struct {
 }
 
 // DefaultTimeout is the worker time limit the scaffold writes, in seconds.
-// The bundled first-trial examples use 300 and their recorded runs took
-// under two minutes; 900 leaves room for a slower first task.
+// The small bundled examples (jq-smoke, console-demo, environment-profiles)
+// use 300 and the example report's runs took under two minutes; 900 leaves
+// room for a slower first task. Larger tasks (examples/trial.toml 1800,
+// aws-cloud 3600) pass --timeout.
 const DefaultTimeout = 900
 
 // DefaultBudgetUSD is the worker spend cap the scaffold writes for a harness
