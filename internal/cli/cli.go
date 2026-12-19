@@ -49,7 +49,7 @@ Commands:
   console since|wait|note|start|again|state <trial>   the coordinating agent's view of the same trial
   plugins                          list registered harness/auth/runner/check plugins
   ci <trial.toml> [--output DIR]   validate, doctor, run and decide passed|failed|inconclusive;
-                                   writes ci-result.json and junit.xml (never waits for input)
+                                   writes ci-result.json, junit.xml and ci-summary.md (never waits for input)
   version | completion bash|zsh|fish
   update [--check] [--with-skills | --cli-only]   update from public releases; no GitHub login
 

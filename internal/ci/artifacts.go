@@ -72,6 +72,25 @@ func (s *Session) artifactErrorLocked(err error, code int) {
 	s.result["finished_at"] = util.Now()
 }
 
+// writeSummaryLocked renders the result that was just published as Markdown
+// in the output folder this session holds. The summary is a view of the
+// result, never part of the decision: failing to write it is said, not fatal.
+func (s *Session) writeSummaryLocked() {
+	if s.paths.out == "" || s.lock == nil {
+		return
+	}
+	path := filepath.Join(s.paths.out, SummaryFile)
+	s.summary = SummaryMarkdown(s.result)
+	if err := writeArtifact(path, []byte(s.summary), true); err != nil {
+		// An older summary must not stay behind and contradict the result.
+		os.Remove(path)
+		s.written.summary = ""
+		s.o.Say("ci: summary not written: " + err.Error())
+		return
+	}
+	s.written.summary = path
+}
+
 // writeLocked writes JUnit first and JSON last. The JSON decision is the commit
 // record: it cannot say passed after a known JUnit write failure. A JSON write
 // failure also updates any writable JUnit file to report the infrastructure
@@ -120,6 +139,8 @@ func (s *Session) writeLocked(failureCode int) error {
 		} else {
 			s.written.result = s.paths.result
 		}
+		// Also after a failed result write: the summary must say what the session now holds.
+		s.writeSummaryLocked()
 	}
 	return errors.Join(errs...)
 }
