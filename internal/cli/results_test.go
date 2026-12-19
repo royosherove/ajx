@@ -238,3 +238,74 @@ func TestResultsNamesRunningFailedAndUncleanRuns(t *testing.T) {
 		t.Errorf("table: exit %d, raw escape %v", code, strings.ContainsRune(table, '\x1b'))
 	}
 }
+
+// Saved files are data from elsewhere: nothing in them may reach the terminal
+// raw, grow the document without limit, or print as Go's own formatting.
+func TestResultsBoundsAndCleansEverySavedValue(t *testing.T) {
+	offline(t)
+	tf := threeRunDemo(t)
+	out := filepath.Join(filepath.Dir(tf), "ajx-reports", "orders-cli", "console-demo")
+	edit := func(run, file string, change func(util.M)) {
+		path := filepath.Join(out, "runs", run, file)
+		doc := util.ReadMap(path)
+		change(doc)
+		if err := util.WriteJSON(path, doc); err != nil {
+			t.Fatal(err)
+		}
+	}
+	hostile := "x\x1b[31mRED\a\nNEWLINE\r" + strings.Repeat("y", 3000)
+	edit("demo-r1", "verify.json", func(d util.M) {
+		d["outcome"] = hostile
+		names := []any{}
+		for i := 0; i < 500; i++ {
+			names = append(names, strings.Repeat("n", 2000))
+		}
+		d["checks_with_auth_errors"] = names
+	})
+	edit("demo-r1", "state.json", func(d util.M) { d["teardown"] = util.M{"status": hostile} })
+	edit("demo-r1", "run.json", func(d util.M) { d["review_status"] = util.M{"a": strings.Repeat("z", 3000)} })
+	edit("demo-r1", "asks.json", func(d util.M) {
+		a := util.Maps(d["asks"])[0]
+		a["id"], a["title"], a["verification"], a["event_refs"] = util.M{"q": 1}, []any{1, nil}, util.M{"x": nil}, []any{util.M{"a": 1}, nil, "E-001"}
+	})
+	os.Remove(filepath.Join(out, "runs", "demo-r2", "report.html"))
+	os.WriteFile(filepath.Join(out, "runs", "demo-r3", "run.json"), []byte("{"), 0o644)
+	evil := filepath.Join(out, "runs", "zz\x1b[2J\nforged")
+	if err := os.Rename(filepath.Join(out, "runs", "demo-r3"), evil); err != nil {
+		t.Fatal(err)
+	}
+	code, text, _ := run(t, "results", tf, "--json")
+	doc := decode(t, text)
+	runs := util.Maps(doc["runs"])
+	if code != 0 || len(runs) != 3 || len(text) > 8000 {
+		t.Fatalf("exit %d, %d bytes", code, len(text))
+	}
+	for _, leak := range []string{"map[", "<nil>", "%!", "yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy"} {
+		if strings.Contains(text, leak) {
+			t.Errorf("document contains %q", leak)
+		}
+	}
+	problems := func(i int) string { return strings.Join(util.Strings(runs[i]["problems"]), "; ") }
+	if len(util.List(runs[0]["checks_with_auth_errors"])) != 9 || runs[0]["review_status"] != "(not text)" {
+		t.Errorf("hostile run: %v", runs[0])
+	}
+	first := util.Maps(runs[0]["asks"])[0]
+	if first["id"] != "(not text)" || first["title"] != "(not text)" || strings.Join(util.Strings(first["evidence"]), ",") != "(not text),E-001" {
+		t.Errorf("wrong-typed ask: %v", first)
+	}
+	if !strings.Contains(problems(1), "report files are missing: report.html") {
+		t.Errorf("missing report: %v", runs[1])
+	}
+	if !strings.Contains(problems(2), "run.json is missing or unreadable") || strings.ContainsAny(util.S(runs[2]["run_id"]), "\x1b\n") {
+		t.Errorf("unreadable run.json: %v", runs[2])
+	}
+	_, table, _ := run(t, "results", tf)
+	if strings.ContainsAny(table, "\x1b\a\r") || len(strings.Split(table, "\n")) > 40 {
+		t.Errorf("table has raw control characters or forged rows:\n%q", table)
+	}
+	for _, line := range strings.Split(table, "\n") {
+		if len(line) > 400 {
+			t.Errorf("table line of %d bytes", len(line))
+		}
+	}
+}
