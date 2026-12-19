@@ -118,3 +118,24 @@ print(json.dumps([[safe(r.number, v), safe(r.duration, v), r.esc(v), r._value(v)
 		}
 	}
 }
+
+// TestTechnicalComparisonTableCanBeReachedAtAnyWidth: the wide table sits in
+// its own keyboard-focusable scroll region with a visible hint that the
+// script hides when every column fits.
+func TestTechnicalComparisonTableCanBeReachedAtAnyWidth(t *testing.T) {
+	body := MatrixBody(M{"trial": M{"product": "P"}}, nil, nil, M{}, nil, "", nil)
+	want := `<p class="scroll-hint" data-scroll-hint>Scroll the table sideways to see all 12 columns.</p>` +
+		`<div class="table-wrap" tabindex="0" role="region" aria-label="Technical comparison table"><table>`
+	if !strings.Contains(body, want) {
+		t.Fatalf("matrix body lacks the scroll hint and region:\n%s", body)
+	}
+	if got := strings.Count(body, `<th scope="col">`); got != 12 {
+		t.Fatalf("the hint names 12 columns, the table has %d", got)
+	}
+	page := Page("T", body, "", "matrix", false)
+	for _, rule := range []string{"#measurements th { white-space: normal }", ".scroll-hint {", "[data-scroll-hint]"} {
+		if !strings.Contains(page, rule) {
+			t.Errorf("page lacks %q", rule)
+		}
+	}
+}

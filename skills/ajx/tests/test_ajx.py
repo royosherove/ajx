@@ -1385,5 +1385,15 @@ class PublicReportViewTest(unittest.TestCase):
             self.assertIn('href="#"', mdlite.inline(f"[unsafe]({url})"))
 
 
+    def test_technical_comparison_table_can_be_reached_at_any_width(self):
+        from ajx import report_ui
+        body = report_ui.matrix_body({"trial": {"product": "P"}}, [], [], {"wall_clock_comparable": True, "product_versions": []}, {}, "")
+        self.assertIn('<p class="scroll-hint" data-scroll-hint>Scroll the table sideways to see all 12 columns.</p>'
+                      '<div class="table-wrap" tabindex="0" role="region" aria-label="Technical comparison table"><table>', body)
+        self.assertEqual(body.count('<th scope="col">'), 12)
+        page = report_ui.page("T", body, view="matrix")
+        for rule in ("#measurements th { white-space: normal }", ".scroll-hint {", "[data-scroll-hint]"):
+            self.assertIn(rule, page)
+
 if __name__ == "__main__":
     unittest.main()

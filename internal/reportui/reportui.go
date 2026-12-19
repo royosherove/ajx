@@ -1378,7 +1378,8 @@ func MatrixBody(spec M, rows, cells []M, consistency M, registers map[string]M, 
 	out = append(out, `<section class="section" id="measurements"><h2>Technical comparison</h2>`+
 		`<p class="section-intro">Complete run measurements. Missing telemetry stays unavailable. `+
 		`Output tokens use each model’s tokenizer; provider dollars and credits keep separate units.</p>`+
-		`<div class="table-wrap"><table><thead><tr>`)
+		`<p class="scroll-hint" data-scroll-hint>Scroll the table sideways to see all 12 columns.</p>`+
+		`<div class="table-wrap" tabindex="0" role="region" aria-label="Technical comparison table"><table><thead><tr>`)
 	headings := []string{"Run / product version", "Harness / model", "Environment / backend", "Agent profile / extensions",
 		"Environment cleanup", "Verified", "Task time", "Calls / failed", "Output tokens", "Asks", "Provider USD", "Credits"}
 	var th strings.Builder

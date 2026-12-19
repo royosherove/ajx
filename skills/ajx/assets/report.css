@@ -106,6 +106,12 @@ tbody tr:last-child td { border-bottom: 0 }
 tbody tr:hover { background: #f6f9fd }
 td.numeric { font-variant-numeric: tabular-nums; white-space: nowrap }
 td small { display: block; color: var(--muted); font-size: 10px; margin-top: 3px }
+.scroll-hint { color: var(--muted); font-size: 12px; margin: 0 }
+.scroll-hint::before { content: "\2194\00a0" }
+#measurements table { min-width: 940px }
+#measurements th { white-space: normal }
+#measurements td, #measurements th { padding: 12px 9px }
+#measurements td:nth-child(7), #measurements td:nth-child(8) { white-space: nowrap }
 .happenings { min-width: 720px }
 .happenings .event-identity { width: 115px; white-space: nowrap }
 .happenings .event-kind { width: 175px }
@@ -196,7 +202,7 @@ td small { display: block; color: var(--muted); font-size: 10px; margin-top: 3px
 @media print {
   :root { font-size: 11px }
   body { background: white }
-  .rail, .toolbar, .js-only, .skip { display: none !important }
+  .rail, .toolbar, .js-only, .skip, .scroll-hint { display: none !important }
   main { margin: 0; max-width: none; padding: 0 }
   .ask, .panel, .run-card { break-inside: avoid; box-shadow: none }
   .ask-main { grid-template-columns: 40px 1fr 140px }
