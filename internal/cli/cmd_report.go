@@ -19,11 +19,8 @@ import (
 
 var demoGenerate = demo.Generate
 
-// demoFinish and openConsole are replaceable in tests.
-var (
-	demoFinish  = demo.Finish
-	openConsole = consoleOpen
-)
+// openConsole is replaceable in tests.
+var openConsole = consoleOpen
 
 func cmdReport(ns *Namespace) (int, error) {
 	sp, err := spec.Load(ns.Str("trial"), spec.LoadOpts{})
@@ -233,11 +230,13 @@ func cmdConsole(ns *Namespace) (int, error) {
 			shortHome(filepath.Dir(tf)))
 		if ns.Bool("finished") {
 			var out string
-			if _, err := WithSignals(func(ctx context.Context) (int, error) {
-				out, err = demoFinish(ctx, tf)
+			_, failed := WithSignals(func(ctx context.Context) (int, error) {
+				var err error
+				out, err = demo.Finish(ctx, tf)
 				return 0, err
-			}); err != nil {
-				return 1, err
+			})
+			if failed != nil {
+				return 1, failed
 			}
 			outf("Ran it to the end without pauses. Reports: %s\n", filepath.Join(out, "index.html"))
 		}

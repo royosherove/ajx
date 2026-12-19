@@ -11,6 +11,7 @@ import (
 	"time"
 
 	ajx "github.com/royosherove/ajx"
+	"github.com/royosherove/ajx/internal/console"
 	"github.com/royosherove/ajx/internal/evidence"
 	"github.com/royosherove/ajx/internal/plugin"
 	"github.com/royosherove/ajx/internal/render"
@@ -333,7 +334,9 @@ func Generate(output string) (string, error) {
 
 // Finish runs a copied console demo trial to the end in this process, as
 // `ajx run` would, with the simulated worker's pauses switched off. It
-// returns the output directory. No agent, model or network is used.
+// returns the output directory. No agent, model or network is used. A run
+// that did not finish cleanly (a stage not done, or the check not passed) is
+// an error: a folder whose earlier attempt was cut off is only resumed.
 func Finish(ctx context.Context, trialFile string) (string, error) {
 	sp, err := spec.Load(trialFile, spec.LoadOpts{})
 	if err != nil {
@@ -344,9 +347,38 @@ func Finish(ctx context.Context, trialFile string) (string, error) {
 	} else {
 		defer os.Unsetenv("AJX_DEMO_PACE")
 	}
-	os.Setenv("AJX_DEMO_PACE", "0")
+	if err := os.Setenv("AJX_DEMO_PACE", "0"); err != nil {
+		return "", err
+	}
 	if _, err := runner.RunMatrix(ctx, sp, runner.MatrixOpts{Synthesize: true, Log: func(string) {}}); err != nil {
 		return "", err
 	}
-	return util.S(util.Get(sp, "trial", "output_dir")), nil
+	out := util.S(util.Get(sp, "trial", "output_dir"))
+	if problem := unclean(out); problem != "" {
+		return "", console.Errorf("the simulated run did not finish cleanly (%s); choose a new folder, or see: ajx status %s",
+			problem, filepath.Dir(trialFile))
+	}
+	return out, nil
+}
+
+// unclean names the first run stage that is not done, or a check that did
+// not pass; "" when every run finished and was verified.
+func unclean(out string) string {
+	runs, _ := filepath.Glob(filepath.Join(out, "runs", "*", "state.json"))
+	if len(runs) == 0 {
+		return "no run was recorded"
+	}
+	for _, state := range runs {
+		dir := filepath.Dir(state)
+		stages := util.MapOr(pyfmt.ReadMap(state)["stages"])
+		for _, stage := range runner.Stages {
+			if status := util.S(util.Get(stages, stage, "status")); status != "done" {
+				return fmt.Sprintf("%s: %s %s", filepath.Base(dir), stage, util.OrStr(status, "not run"))
+			}
+		}
+		if outcome := util.S(pyfmt.ReadMap(filepath.Join(dir, "verify.json"))["outcome"]); outcome != "succeeded" {
+			return fmt.Sprintf("%s: verified %s", filepath.Base(dir), util.OrStr(outcome, "unknown"))
+		}
+	}
+	return ""
 }

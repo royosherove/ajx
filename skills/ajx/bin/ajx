@@ -448,6 +448,10 @@ def _hangup(signum, frame):
 
 
 def cmd_run(args):
+    return _with_signals(_run, args)
+
+
+def _with_signals(fn, *args):
     previous = {}
     if threading.current_thread() is threading.main_thread():
         # A launcher can leave SIGINT ignored (a background job of a non-interactive shell), and SIGTERM or
@@ -457,7 +461,7 @@ def cmd_run(args):
                              (signal.SIGHUP, _hangup)):
             previous[sig] = signal.signal(sig, handler)
     try:
-        return _run(args)
+        return fn(*args)
     finally:
         for sig, handler in previous.items():
             signal.signal(sig, handler)
@@ -680,7 +684,7 @@ def cmd_console(args):
               "no agent, model or network is used.")
         if args.finished:
             from ajx.demo import finish
-            print(f"Ran it to the end without pauses. Reports: {finish(trial) / 'index.html'}")
+            print(f"Ran it to the end without pauses. Reports: {_with_signals(finish, trial) / 'index.html'}")
         return _console_open(trial, args)
     if act == "open":
         return _console_open(args.trial, args)
