@@ -34,6 +34,14 @@ func TestConsoleDemoFinishedGivesAFinishedTrialToRead(t *testing.T) {
 	if code != 0 || !strings.HasPrefix(doc["headline"].(string), "1 of 1 attempts finished; demo-r1: succeeded") {
 		t.Errorf("since: %d %v", code, doc["headline"])
 	}
+	// A run that did not finish cleanly exits non-zero and opens nothing.
+	os.WriteFile(filepath.Join(os.Getenv("HOME"), "bin", "cmp"), []byte("#!/bin/sh\nexit 1\n"), 0o755)
+	opened = ""
+	code, out, errText = run(t, "console", "demo", filepath.Join(t.TempDir(), "demo"), "--finished", "--no-open")
+	if code != 2 || opened != "" || strings.Contains(out, "Ran it") || !strings.Contains(errText, "did not finish cleanly (demo-r1: verified failed)") {
+		t.Errorf("unclean run: code=%d opened=%q out=%q err=%q", code, opened, out, errText)
+	}
+	os.Remove(filepath.Join(os.Getenv("HOME"), "bin", "cmp"))
 	// Without the flag nothing runs.
 	plain := filepath.Join(t.TempDir(), "demo")
 	if code, out, _ = run(t, "console", "demo", plain, "--no-open"); code != 0 || strings.Contains(out, "Ran it") {

@@ -413,19 +413,54 @@ class ServerTest(ServerCase):
 
 
 class FinishedDemoTest(DemoCase):
-    pace = "30"
+    pace = "1"   # about half a minute of pauses if finish() kept them
 
     def test_finish_runs_the_demo_to_the_end_without_pauses_or_a_person(self):
         from ajx import demo
         began = time.monotonic()
         out = demo.finish(self.trial)
-        self.assertLess(time.monotonic() - began, 30)
-        self.assertEqual(os.environ["AJX_DEMO_PACE"], "30")
+        self.assertLess(time.monotonic() - began, 15)
+        self.assertEqual(os.environ["AJX_DEMO_PACE"], "1")
         self.assertEqual(read_json(out / "runs" / "demo-r1" / "run.json")["task_outcome_verified"], "succeeded")
         for name in ("index.html", "runs/demo-r1/report.html", "runs/demo-r1/asks.md", "runs/demo-r1/journey.md"):
             self.assertTrue((out / name).is_file(), name)
         view = console.since(self.trial)
         self.assertTrue(view["headline"].startswith("1 of 1 attempts finished; demo-r1: succeeded"), view["headline"])
+
+    def test_finish_refuses_to_call_an_unclean_run_finished(self):
+        from ajx import demo
+        out = demo.finish(self.trial)
+        state = out / "runs" / "demo-r1" / "state.json"
+        data = read_json(state)
+        data["stages"]["verify"]["status"] = "interrupted"
+        write_json(state, data)
+        with self.assertRaisesRegex(console.ConsoleError, r"did not finish cleanly \(demo-r1: verify interrupted\)"):
+            demo.finish(self.trial)
+        fake = self.tmp / "fakebin"
+        fake.mkdir()
+        (fake / "cmp").write_text("#!/bin/sh\nexit 1\n")
+        (fake / "cmp").chmod(0o755)
+        other = console.copy_demo(self.tmp / "other")
+        other.write_text(console.set_value(other.read_text(), "trial", "workspace_root", str(self.tmp / "ws")))
+        with mock.patch.dict(os.environ, {"PATH": f"{fake}{os.pathsep}{os.environ['PATH']}"}), \
+                self.assertRaisesRegex(console.ConsoleError, r"did not finish cleanly \(demo-r1: verified failed\)"):
+            demo.finish(other)
+
+    def test_finish_stops_cleanly_on_sigterm_like_ajx_run(self):
+        fake, marker = self.tmp / "slowbin", self.tmp / "verify-started"
+        fake.mkdir()
+        (fake / "cmp").write_text(f"#!/bin/sh\ntouch '{marker}'\nsleep 20\n")
+        (fake / "cmp").chmod(0o755)
+        proc = subprocess.Popen([sys.executable, "-I", str(AJX), "console", "demo", str(self.tmp / "term"),
+                                 "--finished", "--no-open"], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                                env={**os.environ, "PATH": f"{fake}{os.pathsep}{os.environ['PATH']}"})
+        self.procs.append(proc)
+        self.assertTrue(_until(marker.exists, 60))
+        proc.send_signal(signal.SIGTERM)
+        _, err = proc.communicate(timeout=60)
+        self.assertEqual(proc.returncode, 130, err)
+        self.assertIn("ajx: interrupted", err)
+        self.assertFalse((self.tmp / "term" / "ajx-reports" / "orders-cli" / "console-demo" / ".lock").exists())
 
     def test_console_demo_finished_flag_runs_before_it_opens(self):
         cli = _cli()

@@ -111,7 +111,7 @@ func TestExampleParityWithPython(t *testing.T) {
 // A finished console demo needs no person and no pause: Finish runs the
 // simulated worker to the end even when AJX_DEMO_PACE asks for slow pauses.
 func TestFinishRunsTheConsoleDemoToTheEndWithoutPauses(t *testing.T) {
-	t.Setenv("AJX_DEMO_PACE", "30")
+	t.Setenv("AJX_DEMO_PACE", "1") // about half a minute of pauses if Finish kept them
 	tf, err := console.CopyDemo(filepath.Join(t.TempDir(), "demo"), false)
 	if err != nil {
 		t.Fatal(err)
@@ -125,10 +125,10 @@ func TestFinishRunsTheConsoleDemoToTheEndWithoutPauses(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if time.Since(began) > 30*time.Second {
+	if time.Since(began) > 15*time.Second {
 		t.Errorf("Finish paused: %s", time.Since(began))
 	}
-	if os.Getenv("AJX_DEMO_PACE") != "30" {
+	if os.Getenv("AJX_DEMO_PACE") != "1" {
 		t.Errorf("Finish left AJX_DEMO_PACE=%q", os.Getenv("AJX_DEMO_PACE"))
 	}
 	run := filepath.Join(out, "runs", "demo-r1")
@@ -143,5 +143,40 @@ func TestFinishRunsTheConsoleDemoToTheEndWithoutPauses(t *testing.T) {
 	snap, err := console.Since(tf, 0, false)
 	if err != nil || !strings.HasPrefix(util.S(snap["headline"]), "1 of 1 attempts finished") {
 		t.Errorf("since headline %v (%v)", snap["headline"], err)
+	}
+}
+
+// A run that did not finish cleanly is an error, never "finished": a failed
+// check, and a folder whose earlier attempt was cut off and is only resumed.
+func TestFinishRefusesToCallAnUncleanRunFinished(t *testing.T) {
+	bin := t.TempDir()
+	os.WriteFile(filepath.Join(bin, "cmp"), []byte("#!/bin/sh\nexit 1\n"), 0o755)
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	demoAt := func() string {
+		tf, err := console.CopyDemo(filepath.Join(t.TempDir(), "demo"), false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		text := strings.Replace(read(t, tf), `workspace_root = "/tmp"`, `workspace_root = "`+t.TempDir()+`"`, 1)
+		os.WriteFile(tf, []byte(text), 0o644)
+		return tf
+	}
+	_, err := Finish(context.Background(), demoAt())
+	if err == nil || !strings.Contains(err.Error(), "did not finish cleanly (demo-r1: verified failed)") {
+		t.Errorf("failed check: err %v", err)
+	}
+	t.Setenv("PATH", os.Getenv("PATH")[len(bin)+1:])
+	tf := demoAt()
+	out, err := Finish(context.Background(), tf)
+	if err != nil {
+		t.Fatal(err)
+	}
+	state := filepath.Join(out, "runs", "demo-r1", "state.json")
+	doc := pyfmt.ReadMap(state)
+	util.MapOr(util.MapOr(doc["stages"])["verify"])["status"] = "interrupted"
+	pyfmt.WriteJSON(state, doc)
+	_, err = Finish(context.Background(), tf)
+	if err == nil || !strings.Contains(err.Error(), "did not finish cleanly (demo-r1: verify interrupted)") {
+		t.Errorf("cut-off attempt: err %v", err)
 	}
 }
