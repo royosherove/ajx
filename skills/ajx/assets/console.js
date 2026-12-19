@@ -839,13 +839,15 @@
     const dirty = () => Boolean(P.cur) && stable(P.cur) !== P.savedSig;
     // A box can show in two places (a worker is a row of the short list and a card in its environment):
     // the editor points at the one the person used, or else at the first one that is on screen.
+    // Under a closed fold a box can still report a size in some browsers, so ask the fold itself.
+    const onScreen = (a) => a.getClientRects().length > 0 && !a.closest("details:not([open])");
     function anchor(id) {
       if (!P.el || !id) return null;
-      const all = [...P.el.querySelectorAll(`[data-n="${CSS.escape(id)}"]`)], seen = all.filter((a) => a.getClientRects().length);
+      const all = [...P.el.querySelectorAll(`[data-n="${CSS.escape(id)}"]`)], seen = all.filter(onScreen);
       return seen.find((a) => P.from && P.from.contains(a)) || seen[0] || all[0] || null;
     }
     function reveal(id) {  // a box under the folded "More settings" opens that fold first
-      const a = anchor(id), fold = a && !a.getClientRects().length ? a.closest("details") : null;
+      const a = anchor(id), fold = a && !onScreen(a) ? a.closest("details:not([open])") : null;
       if (fold) { fold.open = true; ui.openState[fold.dataset.key] = true; }
     }
     const minutes = (v) => (v === "" || v === null || v === undefined ? "?" : `${+v} min`);
@@ -2052,7 +2054,7 @@
       const running = s.process.state === "running" || s.process.state === "stopping", done = !active && s.output.blocker_kind === "complete";
       swap(P.startEl, [
         h("div", { class: "cp-srow" }, h("h3", { text: running ? "Running" : done ? "Finished" : "Start" })),
-        done ? null : head, done ? null : warnBox,
+        head, warnBox,
         // one main button: Start; while it runs, the way to the Live tab; when all is done, the way to the results
         running || done
           ? h("button", { type: "button", class: "cp-btn", "data-fk": "start", "aria-describedby": "cp-why", onclick: () => setTab(running ? "live" : "results") }, running ? "Follow it on the Live tab" : "See the results")
@@ -2060,7 +2062,6 @@
                           onclick: (e) => { e.currentTarget.disabled = true; act("/api/start", { plan: P.snap.plan.sha, accept_warnings: ui.acceptWarnings }, "Checking the setup, then starting…"); } }, st.label),
         h("div", { id: "cp-why", class: "cp-why" + (st.disabled && !running && !done ? " cp-block" : ""), text: running ? `${st.reason.replace(/ Watch it in Live\.$/, "")} Stop is on the Live tab.` : st.reason }),
         done ? runAgainBox(s) : null,
-        done && warnBox ? warnBox : null,
         running ? null : [h("div", { class: "cp-gh", text: done ? "When it runs again" : "Before you start" }), facts],
         h("div", { class: "cp-small cp-checkrow" },
           h("button", { type: "button", class: "link", disabled: active || s.trial.error || P.stale || null, onclick: () => act("/api/check", {}, "Checking the setup…") }, "Check now"),
@@ -2076,7 +2077,7 @@
       const ch = d ? changeList(P.saved, P.cur) : [], nodes = [...new Set(ch.map((c) => c.node))];
       const pv = P.preview, fresh = pv && pv.sig === sig, blockers = d ? clientProblems(P.cur).filter((x) => x.block).map((x) => x.msg) : [];
       const probs = [...blockers, ...(d && pv ? pv.problems || [] : [])];
-      const prevBtn = h("button", { type: "button", "aria-expanded": String(P.prev), onclick: () => { P.prev = !P.prev; paintBar(); paintPrev(); } },
+      const prevBtn = h("button", { type: "button", "aria-expanded": String(P.prev), onclick: () => { P.prev = !P.prev; if (P.prev) P.full = false; paintBar(); paintPrev(); } },
         `What this writes ${P.prev ? "▾" : "▴"}`);
       let kids;
       if (P.stale) {
@@ -2182,7 +2183,7 @@
       const pop = P.popEl;
       if (!pop || !P.el || !P.el.isConnected) return;
       const a = anchor(P.open);
-      if (!a || !a.getClientRects().length) { pop.hidden = true; return; }
+      if (!a || !onScreen(a)) { pop.hidden = true; return; }
       pop.hidden = false;
       const page = P.el.getBoundingClientRect(), r = a.getBoundingClientRect(), W = pop.offsetWidth, H = pop.offsetHeight;
       const right = r.left + r.width / 2 < innerWidth * 0.45, TOP = 112, BOTTOM = 84;
@@ -2312,7 +2313,7 @@
       P.prevEl = h("div", { class: "cp-prev", role: "region", "aria-label": "What this writes", hidden: true });
       P.barEl = h("div", { class: "cp-bar", role: "region", "aria-label": "Unsaved changes", hidden: true });
       P.more = h("details", { class: "cp-card cp-more", "data-key": "cp-more", "data-more": "", "data-zone": "more",
-                             ontoggle: () => { if (P.open && !P.more.open && !(anchor(P.open) || { getClientRects: () => [] }).getClientRects().length) closePop(); else placePop(); } },
+                             ontoggle: () => { const a = P.open && anchor(P.open); if (P.open && !P.more.open && !(a && onScreen(a))) closePop(); else placePop(); } },
         h("summary", {}, "More settings", h("small", { text: "the reporter, accounts, where the worker runs, the output folder, the trial file" })),
         P.moreEl,
         h("section", { class: "cp-where", "aria-label": "Where the worker runs" }, h("h3", { text: "Where the worker runs" }), P.mapEl,
