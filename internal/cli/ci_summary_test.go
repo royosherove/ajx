@@ -60,6 +60,13 @@ func TestCIWritesAMarkdownSummaryAndAppendsItToTheStepSummary(t *testing.T) {
 	if code != 0 || !json.Valid(raw) || !strings.Contains(text, "ci: step summary not written: ") {
 		t.Errorf("step summary on the result file: exit=%d valid=%v\n%s", code, json.Valid(raw), text)
 	}
+	out5 := filepath.Join(t.TempDir(), "out5")
+	t.Setenv("GITHUB_STEP_SUMMARY", filepath.Join(out5, "matrix.json"))
+	code, text, _ = run(t, "ci", dir, "--output", out5)
+	raw, _ = os.ReadFile(filepath.Join(out5, "matrix.json"))
+	if code != 0 || !json.Valid(raw) || !strings.Contains(text, "ci: step summary not written: ") {
+		t.Errorf("step summary inside the output folder: exit=%d valid=%v\n%s", code, json.Valid(raw), text)
+	}
 
 	// No step summary file: nothing is created, and an unwritable one is said, not fatal.
 	t.Setenv("GITHUB_STEP_SUMMARY", "")

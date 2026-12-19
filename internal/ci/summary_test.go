@@ -120,7 +120,8 @@ func TestSummaryOfAFailedEvaluationNamesReasonsAndFailedChecks(t *testing.T) {
 func TestSummaryNeutralisesMarkdownInReportedText(t *testing.T) {
 	trial := writeTrial(t, 1, oneCheck)
 	out := filepath.Join(t.TempDir(), "out")
-	evil := "Fix | this\n## now @octocat [click](https://example.com) see http://example.org www.example.net #12 GH-7 <img src=x> `tick` " + strings.Repeat("long ", 80)
+	evil := "Fix | this\n## now @octocat [click](https://example.com) see http://example.org www.example.net #12 GH-7 " +
+		"c0e7648051a84c9fc89e5634c654f4e15a065385 c0e7648 royosherove/ajx/pull/35 CVE-2024-1234 :octocat: $x^2$ <img src=x> `tick` " + strings.Repeat("long ", 80)
 	s := New(Options{Trial: trial, Output: out}, hooks(0, withAsks(fakeRun(map[string]attempt{
 		"a-r1": {outcome: "failed", teardown: "ok"}, "b-r1": {outcome: "succeeded", teardown: "ok"}}, nil), evil)))
 	s.Run(context.Background())
@@ -135,15 +136,16 @@ func TestSummaryNeutralisesMarkdownInReportedText(t *testing.T) {
 	if row == "" || strings.Count(strings.ReplaceAll(row, `\|`, ""), "|") != 5 {
 		t.Fatalf("ask row is broken: %q", row)
 	}
-	for _, bad := range []string{"@octocat", "[click](", "<img", "## now", "`tick`", "://example", "www.example", "#12", "GH-7"} {
+	for _, bad := range []string{"@octocat", "[click](", "<img", "## now", "`tick`", "://example", "www.example", "#12", "GH-7",
+		"c0e7648", "ajx/pull/35", "CVE-2024", ":octocat:", "$x^2$"} {
 		if strings.Contains(md, bad) {
 			t.Errorf("summary still contains %q", bad)
 		}
 	}
-	if !strings.Contains(row, "...") || len(row) > 500 {
+	if !strings.Contains(row, "...") || len(row) > 900 {
 		t.Errorf("long title not cut: %d bytes", len(row))
 	}
-	if strings.Contains(md, "<b>x</b>") || !strings.Contains(md, "- `a-r1`: ok \\| &lt;b&gt;x&lt;/b&gt; (exit=1)") {
+	if strings.Contains(md, "<b>x</b>") || !strings.Contains(md, "- `a-r1`: ok \\| &lt;b&gt;x&lt;/&#8203;b&gt; (exit=1)") {
 		t.Errorf("check name not neutralised:\n%s", section(t, md, "Checks"))
 	}
 }
