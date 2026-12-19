@@ -36,7 +36,7 @@ func TestItemsMatchTheConsolePage(t *testing.T) {
 	}
 	var page []string
 	seen := map[string]bool{}
-	for _, m := range regexp.MustCompile(`\bid: "([^"]+)"`).FindAllStringSubmatch(body[:end], -1) {
+	for _, m := range regexp.MustCompile(`\bid\s*:\s*["'`+"`"+`]([^"'`+"`"+`]+)["'`+"`"+`]`).FindAllStringSubmatch(body[:end], -1) {
 		if !seen[m[1]] {
 			seen[m[1]] = true
 			page = append(page, m[1])
@@ -44,6 +44,11 @@ func TestItemsMatchTheConsolePage(t *testing.T) {
 	}
 	if !reflect.DeepEqual(page, IDs) {
 		t.Fatalf("coach items drifted:\n  console.js: %d %v\n  advice.IDs: %d %v", len(page), page, len(IDs), IDs)
+	}
+	// An item can also arrive without a literal id (I.push(make(m))): the
+	// page pushes its ten items in this many places.
+	if pushes := strings.Count(body[:end], "I.push("); pushes != 18 {
+		t.Fatalf("the coach now pushes items in %d places, not 18: check for a new or removed item, then update this count", pushes)
 	}
 }
 
@@ -64,6 +69,17 @@ func TestPromptLintMatchesTheConsole(t *testing.T) {
 			t.Errorf("lint rule %d drifted: console %q %q, advice %q %q", i, m[1], m[2], PromptLint[i].Re, PromptLint[i].Why)
 		}
 	}
+}
+
+// consoleProblem is the pattern the console page uses to pick problem lines
+// out of `ajx validate` output (internal/console check).
+func consoleProblem(t *testing.T) *regexp.Regexp {
+	t.Helper()
+	m := regexp.MustCompile("var problemRe = regexp\\.MustCompile\\(`([^`]+)`\\)").FindStringSubmatch(read(t, "internal", "console", "journal.go"))
+	if m == nil {
+		t.Fatal("internal/console has no problemRe: the readiness check moved; point this test at it")
+	}
+	return regexp.MustCompile(m[1])
 }
 
 const scaffold = "[trial]\nid = \"t\"\nproduct = \"p\"\n%TRIAL%\n[task]\nprompt_file = \"task-prompt.md\"\n%TASK%\n"
@@ -103,6 +119,9 @@ func load(t *testing.T, trial, task, rest, prompt string) map[string]Item {
 		if item.Fix != nil && (item.Fix.Change == "" || !filepath.IsAbs(item.Fix.File)) {
 			t.Fatalf("a fix names a file and a change: %+v", item)
 		}
+		if item.Fix != nil && (consoleProblem(t).MatchString(item.Line()) || strings.Contains(item.Line(), "\n")) {
+			t.Fatalf("the console would read this line as a problem: %q", item.Line())
+		}
 		out[item.ID] = item
 	}
 	return out
@@ -130,6 +149,9 @@ func TestRules(t *testing.T) {
 		{"fresh scaffold", "", "", oneCell, "Install it.\n", []string{"checks", "rep"}},
 		{"all done", "", "", good, "Install it.\n", nil},
 		{"prompt says it is observed", "", "", good, "This is a test of AJX.\n", []string{"neutral"}},
+		{"prompt with the console's problem words", "", "", good, "Avoid the known problems. WARNING: FAILED error: x\n", []string{"neutral"}},
+		{"bash-only command over several lines", "", "", good + "[[teardown]]\nrun = \"\"\"\nif [[ -f x ]]; then\n  rm x\nfi\n\"\"\"\n", "x\n",
+			[]string{"acct"}},
 		{"personal setup on the machine", "", "", verify + strong + oneCell + "config = \"user\"\n", "x\n", []string{"clean"}},
 		{"weak reporter", "", "", verify + "[reporter]\nharness = \"claude-code\"\nmodel = \"claude-haiku-4-5\"\n" + oneCell, "x\n",
 			[]string{"rep"}},
@@ -174,6 +196,14 @@ func TestFixNamesTheFileToEdit(t *testing.T) {
 	}
 	if fix := items["neutral"].Fix; filepath.Base(fix.File) != "task-prompt.md" {
 		t.Fatalf("neutral fix: %+v", fix)
+	}
+	// The container fix names all a container cell needs: following it must not leave a trial that fails to load.
+	boxed := load(t, "", "identity_cmd = \"true\"", oneCell+"[[preflight]]\nrun = \"true\"\n[[teardown]]\nrun = \"true\"\n", "x\n")
+	if change := boxed["box"].Fix.Change; !strings.Contains(change, "pinned image") || !strings.Contains(change, "[auth.*]") {
+		t.Fatalf("box fix: %s", change)
+	}
+	if got := quoted([]string{"a", "b", "c", "d", "e"}); got != "“a”, “b”, “c” and 2 more" {
+		t.Fatalf("long id lists are cut: %s", got)
 	}
 	if doc := items["checks"].JSON(); doc["id"] != "checks" || doc["state"] != "todo" || doc["fix"] == nil ||
 		items["valid"].JSON()["fix"] != nil {

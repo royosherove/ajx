@@ -36,7 +36,7 @@ func TestValidateCarriesAdvice(t *testing.T) {
 			if fix["file"] != trial || util.S(fix["change"]) == "" {
 				t.Fatalf("fix of %v must name the file to edit and the change", item)
 			}
-			todo = append(todo, "  TODO "+util.S(item["id"])+": "+util.S(item["text"]))
+			todo = append(todo, "  TODO "+util.S(item["id"])+": "+util.S(item["title"])+": "+util.S(fix["change"]))
 		}
 	}
 	if len(todo) == 0 {
@@ -59,5 +59,5 @@ func TestValidateCarriesAdvice(t *testing.T) {
 }
 
 func plainCount(todo, all int) string {
-	return util.Str(todo) + " of " + util.Str(all) + " to do for the best result (each fix: ajx validate --json)"
+	return util.Str(todo) + " of " + util.Str(all) + " to do for the best result (why, and the file to edit: ajx validate --json)"
 }

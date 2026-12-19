@@ -55,6 +55,13 @@ var PromptLint = []struct {
 	{regexp.MustCompile(`(?i)\bwork-?arounds?\b`), "suggests a workaround"},
 }
 
+// Line is a todo item for plain `ajx validate`: the goal and what to change.
+// It leaves out Text, which can quote the task prompt: the console reads
+// validate's lines for words such as "problems".
+func (i Item) Line() string {
+	return fmt.Sprintf("  TODO %s: %s: %s", i.ID, i.Title, i.Fix.Change)
+}
+
 // JSON is the item as `validate --json` carries it.
 func (i Item) JSON() util.M {
 	var fix any
@@ -71,7 +78,14 @@ func plural(n int, word string) string {
 	return fmt.Sprintf("%d %ss", n, word)
 }
 
-func quoted(ids []string) string { return "“" + strings.Join(ids, "”, “") + "”" }
+// quoted names up to three ids, so one line stays short for any trial.
+func quoted(ids []string) string {
+	more := ""
+	if len(ids) > 3 {
+		more, ids = fmt.Sprintf(" and %d more", len(ids)-3), ids[:3]
+	}
+	return "“" + strings.Join(ids, "”, “") + "”" + more
+}
 
 // worker is one [[cells]] entry as written: a `models = [...]` cell is one
 // worker, though it loads as one cell per model.
@@ -289,7 +303,8 @@ func For(sp util.M) []Item {
 	const acctTitle = "Account, preflight and cleanup"
 	switch syntax := envcheck.ShellSyntaxWarnings(sp); {
 	case len(syntax) > 0:
-		add("acct", acctTitle, edit("use POSIX shell syntax, or wrap the command in bash -c '...'"), syntax[0])
+		add("acct", acctTitle, edit("use POSIX shell syntax in the commands that validate warns about"), plural(len(syntax), "setup, preflight, cleanup or check command")+
+			" may not run: AJX runs them with /bin/sh -c, which may not support bash-only syntax.")
 	case !account:
 		add("acct", acctTitle, nil, "No task account. Set identity_cmd under [task] if the task acts in a cloud or SaaS account.")
 	case preflight == 0:
@@ -305,7 +320,9 @@ func For(sp util.M) []Item {
 	const boxTitle = "“On your machine” is not a sandbox"
 	switch {
 	case len(mine) > 0 && account:
-		add("box", boxTitle, edit(`add an [environments.<name>] profile with backend = "container" and set environment = "<name>" on `+quoted(mine)),
+		add("box", boxTitle, edit(`add an [environments.<name>] profile with backend = "container" and a pinned image, `+
+			`give those cells an [auth.*] profile that supplies credentials, and set environment = "<name>" on `+quoted(mine)+
+			" (ajx docs environments)"),
 			quoted(mine)+" runs as you while the task acts in an account: it can read your files and use the accounts "+
 				"you are signed in to. Run it in a container instead.")
 	case len(mine) > 0:

@@ -182,9 +182,9 @@ func validate(trial string, cells []string, r *report) (int, error) {
 		}
 	}
 	if len(todo) > 0 {
-		r.line("ADVICE %d of %d to do for the best result (each fix: ajx validate --json)", len(todo), len(items))
+		r.line("ADVICE %d of %d to do for the best result (why, and the file to edit: ajx validate --json)", len(todo), len(items))
 		for _, item := range todo {
-			r.line("  TODO %s: %s", item.ID, item.Text)
+			r.line("%s", item.Line())
 		}
 	}
 	return 0, nil
