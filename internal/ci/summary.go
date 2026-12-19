@@ -27,11 +27,15 @@ const (
 var (
 	decisionMark = map[string]string{Passed: "✅", Failed: "❌", Inconclusive: "⚠️"}
 	mdSpace      = regexp.MustCompile(`\s+`)
-	// A zero-width space after @ and # stops mentions and issue links; the
-	// entities stop bare addresses from becoming links.
+	// GitHub turns many plain forms into links after Markdown: mentions, issue
+	// and commit references, addresses, advisories, emoji and math. A zero-width
+	// space (or an entity) inside each form keeps the text as text.
 	mdEscape = strings.NewReplacer(`\`, `\\`, "`", "\\`", `*`, `\*`, `_`, `\_`, `[`, `\[`, `]`, `\]`, `|`, `\|`,
-		`~`, `\~`, `&`, `&amp;`, `<`, `&lt;`, `>`, `&gt;`, `@`, `@&#8203;`, `#`, `#&#8203;`, `://`, `:&#47;&#47;`)
-	mdAutolink = regexp.MustCompile(`(?i)(www)\.|(gh)-`)
+		`~`, `\~`, `&`, `&amp;`, `<`, `&lt;`, `>`, `&gt;`, `@`, `@&#8203;`, `#`, `#&#8203;`, `://`, `:&#47;&#47;`,
+		`/`, `/&#8203;`, `:`, `:&#8203;`, `$`, `<span>$</span>`)
+	mdWWW    = regexp.MustCompile(`(?i)www\.`)
+	mdHyphen = regexp.MustCompile(`([A-Za-z0-9])-([0-9])`) // GH-1, CVE-2024-1, GHSA-4x..
+	mdHex    = regexp.MustCompile(`[0-9a-fA-F]{7,}`)
 )
 
 // mdText makes reported text (check names, ask titles, messages: written by
@@ -42,11 +46,18 @@ func mdText(v any, limit int) string {
 	if util.Clip(s, limit) != s {
 		s = strings.TrimRight(util.Clip(s, limit-3), " ") + "..."
 	}
-	return mdAutolink.ReplaceAllStringFunc(mdEscape.Replace(s), func(m string) string {
-		if strings.HasSuffix(m, ".") {
-			return m[:len(m)-1] + "&#46;"
+	s = mdEscape.Replace(s)
+	s = mdWWW.ReplaceAllStringFunc(s, func(m string) string { return m[:3] + "&#46;" })
+	s = mdHyphen.ReplaceAllString(s, "$1-&#8203;$2")
+	return mdHex.ReplaceAllStringFunc(s, func(m string) string { // a commit id: break it into short pieces
+		var b strings.Builder
+		for i := 0; i < len(m); i += 6 {
+			if i > 0 {
+				b.WriteString("&#8203;")
+			}
+			b.WriteString(m[i:min(i+6, len(m))])
 		}
-		return m + "&#8203;"
+		return b.String()
 	})
 }
 
@@ -55,7 +66,7 @@ func mdCode(v any) string {
 	if util.Str(v) == "" {
 		return "n/a"
 	}
-	return "`" + strings.ReplaceAll(mdSpace.ReplaceAllString(util.Str(v), " "), "`", "'") + "`"
+	return "`" + strings.NewReplacer("`", "'", "|", "¦").Replace(mdSpace.ReplaceAllString(util.Str(v), " ")) + "`"
 }
 
 func orNA(v any) string {
@@ -90,8 +101,11 @@ func SummaryMarkdown(result util.M) string {
 		return mdCode(path)
 	}
 
+	resultFile := "the result file"
+	if p := util.Get(result, "artifacts", "result"); p != nil {
+		resultFile = rel(p)
+	}
 	line("## AJX: %s %s", decisionMark[decision], decision)
-	line("")
 	head := []string{}
 	if product := util.S(util.Get(result, "trial", "product")); product != "" {
 		head = append(head, "**"+mdText(product, summaryText)+"**")
@@ -114,6 +128,7 @@ func SummaryMarkdown(result util.M) string {
 		head = append(head, "only cells "+mdText(strings.Join(only, ", "), summaryText))
 	}
 	if len(head) > 0 {
+		line("")
 		line("%s", strings.Join(head, " · "))
 	}
 	if reasons := util.Maps(result["reasons"]); len(reasons) > 0 {
@@ -124,7 +139,7 @@ func SummaryMarkdown(result util.M) string {
 		})
 		for i, r := range reasons {
 			if i == summaryReasons {
-				line("- %d more reasons are in %s.", len(reasons)-i, rel(util.Get(result, "artifacts", "result")))
+				line("- %d more reasons are in %s.", len(reasons)-i, resultFile)
 				break
 			}
 			where := util.OrStr(util.S(r["run_id"]), util.S(r["cell"]))
@@ -143,7 +158,7 @@ func SummaryMarkdown(result util.M) string {
 	more := func() {
 		if len(runs) > len(shown) {
 			line("")
-			line("%d more runs are in %s.", len(runs)-len(shown), rel(util.Get(result, "artifacts", "result")))
+			line("%d more runs are in %s.", len(runs)-len(shown), resultFile)
 		}
 	}
 	if len(runs) > 0 {
@@ -185,7 +200,7 @@ func SummaryMarkdown(result util.M) string {
 			line("")
 			if len(failed) > summaryFailed {
 				failed = append(failed[:summaryFailed:summaryFailed], fmt.Sprintf("- %d more failed checks are in %s.",
-					len(failed)-summaryFailed, rel(util.Get(result, "artifacts", "result"))))
+					len(failed)-summaryFailed, resultFile))
 			}
 			line("%s", strings.Join(failed, "\n"))
 		}
@@ -206,7 +221,7 @@ func SummaryMarkdown(result util.M) string {
 			if task["output_tokens"] != nil {
 				tokens = fmt.Sprint(util.Int(task["output_tokens"], 0))
 			}
-			line("| %s | %s | %s | %s | %s |", mdCode(r["run_id"]), orNA(model), seconds(r["execute_seconds"]), calls, tokens)
+			line("| %s | %s | %s | %s | %s |", mdCode(r["run_id"]), mdCode(util.Clip(model, 60)), seconds(r["execute_seconds"]), calls, tokens)
 		}
 		more()
 		line("")
@@ -261,7 +276,7 @@ func SummaryMarkdown(result util.M) string {
 						evidence: strings.Join(util.Strings(a["event_refs"]), ", ")}
 					asks = append(asks, byTitle[title])
 				}
-				byTitle[title].seen = append(byTitle[title].seen, mdCode(r["run_id"])+" "+mdText(a["id"], 20))
+				byTitle[title].seen = append(byTitle[title].seen, mdCode(r["run_id"])+" "+mdCode(util.Clip(util.Str(a["id"]), 20)))
 			}
 		}
 		if len(asks) == 0 {
@@ -274,7 +289,8 @@ func SummaryMarkdown(result util.M) string {
 				if len(seen) > 3 {
 					seen = append(seen[:3:3], fmt.Sprintf("and %d more", len(a.seen)-3))
 				}
-				line("| %s | %s | %s | %s |", mdText(a.title, summaryText), strings.Join(seen, ", "), orNA(a.status), orNA(a.evidence))
+				line("| %s | %s | %s | %s |", mdText(a.title, summaryText), strings.Join(seen, ", "),
+					mdCode(util.Clip(a.status, 40)), mdCode(util.Clip(a.evidence, summaryText)))
 			}
 			line("")
 			line("Asks recorded: %d, in %d of %d runs. Each run's `asks.md` has the full text and the evidence.", total, withAsks, len(shown))
@@ -315,7 +331,7 @@ func SummaryMarkdown(result util.M) string {
 	if len(md) > summaryBytes {
 		md = md[:summaryBytes]
 		md = md[:strings.LastIndex(md, "\n")+1] + "\nThe summary was cut here to fit a comment; " +
-			rel(util.Get(result, "artifacts", "result")) + " has the rest.\n"
+			resultFile + " has the rest.\n"
 	}
 	return md
 }

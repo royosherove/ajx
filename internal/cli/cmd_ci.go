@@ -33,7 +33,24 @@ func stepSummary(sess *ci.Session) error {
 	art := util.MapOr(sess.Result()["artifacts"])
 	own := []string{util.S(art["result"]), util.S(art["junit"]), util.S(art["doctor"]), sess.SummaryPath()}
 	if out := util.S(art["output_dir"]); out != "" {
-		own = append(own, filepath.Join(out, ci.SummaryFile), filepath.Join(out, "ci-result.json"), filepath.Join(out, "junit.xml"))
+		// Nothing in the output folder is a step summary: appending would spoil a saved file.
+		resolved := filepath.Clean(path)
+		if abs, err := filepath.Abs(path); err == nil {
+			resolved = abs
+		}
+		if dir, err := filepath.EvalSymlinks(filepath.Dir(resolved)); err == nil {
+			resolved = filepath.Join(dir, filepath.Base(resolved))
+		}
+		if real, err := filepath.EvalSymlinks(resolved); err == nil {
+			resolved = real
+		}
+		root := out
+		if real, err := filepath.EvalSymlinks(out); err == nil {
+			root = real
+		}
+		if rel, err := filepath.Rel(root, resolved); err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+			return fmt.Errorf("GITHUB_STEP_SUMMARY is inside this evaluation's output folder: %s", path)
+		}
 	}
 	for _, p := range own {
 		if p == "" {

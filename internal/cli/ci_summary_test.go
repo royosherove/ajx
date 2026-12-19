@@ -30,7 +30,7 @@ func TestCIWritesAMarkdownSummaryAndAppendsItToTheStepSummary(t *testing.T) {
 	}
 	md := string(data)
 	if !strings.HasPrefix(md, "## AJX: ✅ passed\n\n**orders-cli** · trial `console-demo` · 1 of 1 runs passed") ||
-		!strings.Contains(md, "| List the valid columns when --columns is missing | `demo-r1` ASK-001 | observed\\_friction | E-003, E-004, E-005 |") ||
+		!strings.Contains(md, "| List the valid columns when --columns is missing | `demo-r1` `ASK-001` | `observed_friction` | `E-003, E-004, E-005` |") ||
 		!strings.Contains(md, "`runs/demo-r1/report.html`") || strings.Contains(md, "must-not-be-read") {
 		t.Errorf("summary:\n%s", md)
 	}

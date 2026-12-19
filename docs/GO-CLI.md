@@ -419,7 +419,9 @@ A Markdown view of the result, written in the output folder after
 `ci-result.json`: the verdict first, then the reasons, the checks per attempt,
 time and cost, the top asks, and where the files are. Check names, ask titles
 and messages are cut to one line and escaped, so reported text cannot add
-links, HTML, issue references or `@mentions`. It lists at most 25 attempts, 12
+links, HTML, images, issue or commit references or `@mentions`. The escaping
+puts invisible characters into such text: copy commands from `asks.md`, not
+from the summary. It lists at most 25 attempts, 12
 reasons, 12 failed checks and 5 asks, and is cut at 60,000 bytes so that it
 fits a comment. `ci-result.json` has every attempt, reason and check; each
 run's `asks.md` has its asks.
@@ -450,13 +452,14 @@ your own that does it. These are the parts of a job, not a whole workflow:
 Each run of the step adds a new comment.
 
 The condition skips pull requests from forks, where the token cannot comment;
-the step summary still works there. The file names local paths and whatever the checks and asks say. Review what a
+the step summary still works there. Dependabot pull requests also get a
+read-only token. The file names local paths and whatever the checks and asks say. Review what a
 public comment would show before you turn the step on. A refused invocation
 (busy or used output folder) leaves an earlier `ci-summary.md` as it is and
 still appends its refusal to the step summary. If the summary cannot be written,
 `ajx ci` says so, removes an older `ci-summary.md` and keeps its decision and
-exit code. A `GITHUB_STEP_SUMMARY` that names one of the evaluation's own files
-is refused.
+exit code. A `GITHUB_STEP_SUMMARY` inside the output folder, or one that names
+the result, JUnit or doctor file, is refused.
 
 ### What `ajx ci` does not cover
 

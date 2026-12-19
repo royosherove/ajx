@@ -79,11 +79,11 @@ func TestSummaryIsWrittenBesideTheResultVerdictFirst(t *testing.T) {
 	if got := section(t, md, "Checks"); !strings.Contains(got, "| `a-r1` | passed | 1 of 1 | ok | complete |") {
 		t.Errorf("checks:\n%s", got)
 	}
-	if got := section(t, md, "Time and cost"); !strings.Contains(got, "| `a-r1` | example-model | 5.0 s | 5 (1) | 2862 |") ||
+	if got := section(t, md, "Time and cost"); !strings.Contains(got, "| `a-r1` | `example-model` | 5.0 s | 5 (1) | 2862 |") ||
 		!strings.Contains(got, "| `b-r1` | n/a | 5.0 s | n/a | n/a |") {
 		t.Errorf("time and cost:\n%s", got)
 	}
-	if got := section(t, md, "Top asks"); !strings.Contains(got, "| List the valid columns | `a-r1` ASK-001 | observed\\_friction | E-003, E-004 |") ||
+	if got := section(t, md, "Top asks"); !strings.Contains(got, "| List the valid columns | `a-r1` `ASK-001` | `observed_friction` | `E-003, E-004` |") ||
 		strings.Index(got, "List the valid") > strings.Index(got, "Say what was written") {
 		t.Errorf("top asks:\n%s", got)
 	}
@@ -133,11 +133,14 @@ func TestSummaryNeutralisesMarkdownInReportedText(t *testing.T) {
 			row = line
 		}
 	}
-	if row == "" || strings.Count(strings.ReplaceAll(row, `\|`, ""), "|") != 5 {
+	if row == "" || strings.Count(strings.ReplaceAll(row, `\|`, ""), "|") != 5 || !strings.Contains(row, "Fix \\| this") {
 		t.Fatalf("ask row is broken: %q", row)
 	}
 	for _, bad := range []string{"@octocat", "[click](", "<img", "## now", "`tick`", "://example", "www.example", "#12", "GH-7",
 		"c0e7648", "ajx/pull/35", "CVE-2024", ":octocat:", "$x^2$"} {
+		if strings.Contains(mdText(evil, 400), bad) {
+			t.Errorf("mdText leaves %q", bad)
+		}
 		if strings.Contains(md, bad) {
 			t.Errorf("summary still contains %q", bad)
 		}

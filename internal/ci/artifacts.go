@@ -138,8 +138,9 @@ func (s *Session) writeLocked(failureCode int) error {
 			}
 		} else {
 			s.written.result = s.paths.result
-			s.writeSummaryLocked()
 		}
+		// Also after a failed result write: the summary must say what the session now holds.
+		s.writeSummaryLocked()
 	}
 	return errors.Join(errs...)
 }
