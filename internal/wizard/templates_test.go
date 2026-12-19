@@ -14,24 +14,22 @@ import (
 // Words a task prompt or a check name must never hold (SKILL.md, "Rules that
 // keep the trial honest"): evaluation, observation, expected trouble, a way round it.
 var dishonest = regexp.MustCompile(`(?i)ajx|evaluat|benchmark|observ|friction|difficult|confus|struggl|workaround|` +
-	`\b(trial|harness|tests?|tested|testing|fails?|failed|failure|problems?|issues?|bugs?|instead|report)\b`)
+	`new users?|\b(trial|harness|tests?|tested|testing|fails?|failed|failure|problems?|issues?|bugs?|instead|report)\b`)
 
 // The shipped shapes, word for word: a change to what the worker reads, or to
 // what counts as success, has to be made here too.
 var shipped = map[string][4]string{
 	"cli-quickstart": {
-		"Install {product} and use it for the first thing a new user would do with it. Save what it prints to\n" +
-			"result.txt in this folder.",
+		"Install {product} and get a first result from it. Save what it prints to result.txt in this folder.",
 		"test -s result.txt", "result.txt holds the output",
 		"proves result.txt exists and is not empty; does not prove its content is right"},
 	"sdk-first-call": {
-		"Write a short program that uses {product} to make the first call a new user would make. Run it and\n" +
-			"save what the call returns to result.txt in this folder.",
+		"Write a short program that makes a first call with {product}. Run it and save what the call returns to\n" +
+			"result.txt in this folder.",
 		"test -s result.txt", "result.txt holds what the call returned",
 		"proves result.txt exists and is not empty; does not prove its content is right"},
 	"api-first-request": {
-		"Make a first request to {product}, the way a new user would, and save the response body to\n" +
-			"response.json in this folder.",
+		"Make a first request to {product} and save the response body to response.json in this folder.",
 		"test -s response.json", "response.json holds the response body",
 		"proves response.json exists and is not empty; does not prove its content is right"},
 }
