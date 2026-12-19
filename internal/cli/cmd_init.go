@@ -33,16 +33,6 @@ func initOptions(ns *Namespace) (wizard.Options, error) {
 		Fixture: ns.Str("fixture"), Environment: ns.Str("environment"), Image: ns.Str("image"),
 		Template: ns.Str("template"),
 	}
-	if ns.Has("template") {
-		switch {
-		case !util.Contains(wizard.TemplateNames(), o.Template):
-			return o, usageErr(ns, "--template must be one of "+strings.Join(wizard.TemplateNames(), ", "))
-		case ns.Has("task") || ns.Has("task_file"):
-			return o, usageErr(ns, "--template writes the task shape; fill its blanks in task-prompt.md instead of passing --task or --task-file")
-		case ns.Bool("wizard"):
-			return o, usageErr(ns, "--template is not asked in the wizard; pass the settings as flags")
-		}
-	}
 	if ns.Has("task_file") {
 		path := ns.Str("task_file")
 		info, err := os.Stat(path)
@@ -70,6 +60,16 @@ func initOptions(ns *Namespace) (wizard.Options, error) {
 
 func cmdInit(ns *Namespace) (int, error) {
 	plugin.Load("")
+	if ns.Has("template") {
+		switch {
+		case !util.Contains(wizard.TemplateNames(), ns.Str("template")):
+			return 2, usageErr(ns, "--template must be one of "+strings.Join(wizard.TemplateNames(), ", "))
+		case ns.Has("task") || ns.Has("task_file"):
+			return 2, usageErr(ns, "--template writes the task; replace its <...> block in task-prompt.md instead of passing --task or --task-file")
+		case ns.Bool("wizard"):
+			return 2, usageErr(ns, "--template is not asked in the wizard; pass the settings as flags")
+		}
+	}
 	noInput := ns.Bool("no_input") || ns.Bool("yes") || ns.Bool("json")
 	canAsk := !noInput && interactive() && !ns.Has("template") // a template's task is filled in the file, not the form
 	if ns.Bool("wizard") && !canAsk {
@@ -113,10 +113,14 @@ func cmdInit(ns *Namespace) (int, error) {
 		fmt.Fprintln(Stderr, "note: "+w)
 	}
 	headless := noInput || !canAsk
+	template := o.Template
+	if !util.Contains(r.Written, r.PromptFile) {
+		template = "" // the kept prompt is not this template's
+	}
 	missing := []string{}
 	switch {
-	case !r.TaskSet && o.Template != "" && len(r.Kept) == 0:
-		missing = append(missing, "fill the <...> blanks in "+r.PromptFile)
+	case !r.TaskSet && template != "":
+		missing = append(missing, "replace the <...> block in "+r.PromptFile+" with your outcome, materials and boundaries")
 	case !r.TaskSet:
 		missing = append(missing, "describe the task in "+r.PromptFile)
 	}
@@ -168,7 +172,7 @@ func cmdInit(ns *Namespace) (int, error) {
 			"trial_id":      nilIfEmpty(r.ID), "harness": nilIfEmpty(r.Harness), "harnesses": strs(r.Harnesses),
 			"reporter": nilIfEmpty(r.Reporter), "valid": r.Valid, "problem": nilIfEmpty(r.Problem), "error": problem,
 			"next": nextCommands, "next_argv": nextArgv, "next_when": nextWhen, "next_note": nilIfEmpty(nextNote), "missing": missing,
-			"template": nilIfEmpty(o.Template), "templates": wizard.TemplateNames(),
+			"template": nilIfEmpty(template), "templates": wizard.TemplateNames(),
 			"run_requires": []string{"complete the task and success checks", "doctor reports ready", "the trial scope is authorized"}})
 		return code, nil
 	}

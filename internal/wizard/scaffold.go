@@ -168,7 +168,7 @@ func Resolve(o *Options) error {
 			return spec.Errorf("unknown template %s; choose %s", pyRepr(o.Template), strings.Join(TemplateNames(), ", "))
 		}
 		if strings.TrimSpace(o.Task) != "" {
-			return spec.Errorf("--template writes the task shape; fill its blanks in task-prompt.md instead of passing a task")
+			return spec.Errorf("--template writes the task; replace its <...> block in task-prompt.md instead of passing a task")
 		}
 	}
 	if b := o.MaxBudgetUSD; b != nil && (math.IsNaN(*b) || math.IsInf(*b, 0) || *b <= 0) {
@@ -398,9 +398,10 @@ func Render(o Options, trialDir string) (string, string, error) {
 		}
 		t = replaceLine(t, "# fixture_dir = ", "fixture_dir = "+tomlString(rel), true)
 	}
-	checks, checkNames, mark := o.Checks, o.CheckNames, ""
+	checks, checkNames, mark, scope := o.Checks, o.CheckNames, "", ""
 	if tpl, ok := findTemplate(o.Template); ok && len(checks) == 0 {
 		checks, checkNames, mark = []string{tpl.Check}, []string{tpl.CheckName}, CheckBlank+"\n"
+		scope = "scope = " + tomlString(tpl.CheckScope) + "\n"
 	}
 	if len(checks) > 0 {
 		var blocks []string
@@ -421,7 +422,7 @@ func Render(o Options, trialDir string) (string, string, error) {
 			default:
 				b += "run = " + tomlString(c.Value) + "\n"
 			}
-			blocks = append(blocks, b)
+			blocks = append(blocks, b+scope)
 		}
 		marker := "# [[teardown]]"
 		t = strings.Replace(t, marker, strings.Join(blocks, "\n")+"\n"+marker, 1)
@@ -578,7 +579,9 @@ func Write(o Options) (*Result, error) {
 		res.VerifyChecks = len(util.List(sp["verify"]))
 		res.TaskSet = !HasPlaceholder(util.S(util.Get(sp, "task", "prompt_text")))
 		if text, err := os.ReadFile(res.TrialFile); err == nil {
-			res.CheckBlank = strings.Contains("\n"+string(text), "\n"+CheckBlank+"\n")
+			for _, line := range strings.Split(string(text), "\n") {
+				res.CheckBlank = res.CheckBlank || strings.TrimSpace(line) == CheckBlank
+			}
 		}
 	}
 	return res, nil

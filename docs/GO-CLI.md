@@ -201,13 +201,15 @@ ajx init trials/jq --product jq --harness codex --no-input \
 | `--template NAME` | a task shape in `task-prompt.md` and one `[[verify]]` check; `NAME` is `cli-quickstart`, `sdk-first-call` or `api-first-request` |
 
 `--template` starts a trial from a common first task instead of an empty
-prompt. It writes neutral task sentences with `<...>` blanks, keeps the
-scaffold's placeholder block under them, and adds a check that the file the
-task asks for exists and is not empty, under a comment that asks you to make it
-stricter. Fill the blanks, replace the placeholder block with the materials and
-boundaries, and tighten the check; `ajx validate` warns while the placeholder
-is still there. A template cannot be combined with `--task`, `--task-file` or
-`--wizard`; `--check` replaces the template's check.
+prompt. It writes neutral task sentences, keeps the scaffold's placeholder
+block under them, and adds a check that the file the task asks for exists and
+is not empty. The check records in `scope` what it does not prove and sits
+under a comment that asks you to make it stricter. Replace the placeholder
+block with your outcome, materials and boundaries, and tighten the check;
+`ajx validate` warns while the placeholder is still there. A template cannot be
+combined with `--task`, `--task-file` or `--wizard`, and the wizard is not
+started for it, so `--product` must be given; `--check` replaces the
+template's check.
 
 An explicit `--task` is the complete prompt. `--material` records allowed
 materials in the trial metadata and does not append them to that prompt;
