@@ -518,8 +518,8 @@ def matrix_report(spec, synthesize=True, log=print):
                       "asks": _variance(cr, "asks")})
     consistency = {
         "prompt_sha256": spec["task"]["prompt_sha256"],
-        "product_versions": sorted({str(r["product_version"]) for r in rows}),
-        "harness_versions": sorted({f"{r['harness']} {r['harness_version']}" for r in rows}),
+        "product_versions": sorted({report_ui.plain(r["product_version"]) for r in rows}),
+        "harness_versions": sorted({f"{r['harness']} {report_ui.plain(r['harness_version'])}" for r in rows}),
         "environment_profiles": sorted({report_ui.configuration_values(r)[0][1] for r in rows}),
         "environment_backends": sorted({report_ui.configuration_values(r)[1][1] for r in rows}),
         "agent_configuration_profiles": sorted({report_ui.configuration_values(r)[2][1] for r in rows}),

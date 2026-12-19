@@ -518,6 +518,24 @@ func TestMatrixComparabilityUsesReadableMarkdownValues(t *testing.T) {
 	}
 }
 
+func TestMatrixComparabilityCallsAMissingVersionUnknown(t *testing.T) {
+	p := newProfiles(t)
+	p.makeRun("sample", 1, runOpts{noArtifacts: true})
+	p.matrix()
+	text := read(t, filepath.Join(p.out, "matrix.md"))
+	page := read(t, filepath.Join(p.out, "index.html"))
+	for _, want := range []string{"- product_versions: unknown\n", "- harness_versions: synthetic unknown\n"} {
+		if !strings.Contains(text, want) {
+			t.Errorf("matrix.md lacks %q:\n%s", want, text)
+		}
+	}
+	for _, want := range []string{"<dt>product versions</dt><dd>unknown</dd>", "<dt>harness versions</dt><dd>synthetic unknown</dd>"} {
+		if !strings.Contains(page, want) {
+			t.Errorf("index.html lacks %q", want)
+		}
+	}
+}
+
 func TestInventoryDoesNotEstablishInstructionVisibility(t *testing.T) {
 	p := newProfiles(t)
 	rd, _, state := p.makeRun("sample", 1, runOpts{})

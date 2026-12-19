@@ -1257,8 +1257,8 @@ func MatrixData(sp M, o MatrixOpts) (matrix M, err error) {
 	}
 	var productVersions, harnessVersions, envProfiles, envBackends, agentProfiles []string
 	for _, r := range rows {
-		productVersions = append(productVersions, pyfmt.Str(r["product_version"]))
-		harnessVersions = append(harnessVersions, pyfmt.Str(r["harness"])+" "+pyfmt.Str(r["harness_version"]))
+		productVersions = append(productVersions, reportui.Plain(r["product_version"]))
+		harnessVersions = append(harnessVersions, pyfmt.Str(r["harness"])+" "+reportui.Plain(r["harness_version"]))
 		values := reportui.ConfigurationValues(r)
 		envProfiles = append(envProfiles, values[0][1])
 		envBackends = append(envBackends, values[1][1])
