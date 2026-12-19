@@ -41,6 +41,7 @@ type Options struct {
 	Fixture                    string // as given (relative to the working directory or absolute)
 	Environment, Image         string // "" | "local" | "container"
 	Force                      bool
+	Template                   string // "" or a name from TemplateNames: a task shape with blanks and a check
 }
 
 // Check is one parsed success check.
@@ -161,6 +162,14 @@ func Resolve(o *Options) error {
 	}
 	if o.TaskVerbatim && strings.TrimSpace(o.Task) == "" {
 		return spec.Errorf("--task must not be empty")
+	}
+	if o.Template != "" {
+		if _, ok := findTemplate(o.Template); !ok {
+			return spec.Errorf("unknown template %s; choose %s", pyRepr(o.Template), strings.Join(TemplateNames(), ", "))
+		}
+		if strings.TrimSpace(o.Task) != "" {
+			return spec.Errorf("--template writes the task shape; fill its blanks in task-prompt.md instead of passing a task")
+		}
 	}
 	if b := o.MaxBudgetUSD; b != nil && (math.IsNaN(*b) || math.IsInf(*b, 0) || *b <= 0) {
 		return spec.Errorf("--max-budget-usd must be a finite positive number")
@@ -389,17 +398,21 @@ func Render(o Options, trialDir string) (string, string, error) {
 		}
 		t = replaceLine(t, "# fixture_dir = ", "fixture_dir = "+tomlString(rel), true)
 	}
-	if len(o.Checks) > 0 {
+	checks, checkNames, mark := o.Checks, o.CheckNames, ""
+	if tpl, ok := findTemplate(o.Template); ok && len(checks) == 0 {
+		checks, checkNames, mark = []string{tpl.Check}, []string{tpl.CheckName}, CheckBlank+"\n"
+	}
+	if len(checks) > 0 {
 		var blocks []string
-		for i, raw := range o.Checks {
+		for i, raw := range checks {
 			c, err := ParseCheck(raw)
 			if err != nil {
 				return "", "", spec.Errorf("%s", err.Error())
 			}
-			if len(o.CheckNames) > 0 {
-				c.Name = o.CheckNames[i]
+			if len(checkNames) > 0 {
+				c.Name = checkNames[i]
 			}
-			b := "[[verify]]\nname = " + tomlString(c.Name) + "\ntype = " + tomlString(c.Type) + "\n"
+			b := mark + "[[verify]]\nname = " + tomlString(c.Name) + "\ntype = " + tomlString(c.Type) + "\n"
 			switch c.Type {
 			case "file_exists":
 				b += "path = " + tomlString(c.Value) + "\n"
@@ -440,6 +453,10 @@ func containerProfile(image string) string {
 func renderPrompt(o Options) string {
 	if o.TaskVerbatim {
 		return o.Task
+	}
+	if tpl, ok := findTemplate(o.Template); ok {
+		return "I want to try " + o.Product + ".\n\n" + strings.ReplaceAll(tpl.Prompt, "{product}", o.Product) +
+			"\n\n" + placeholderBlock()
 	}
 	if strings.TrimSpace(o.Task) == "" {
 		return strings.ReplaceAll(promptTemplate, "{product}", o.Product)
@@ -504,8 +521,9 @@ type Result struct {
 	Problem                    string // why the written trial does not load, when !Valid
 	Harness, Reporter          string // effective values loaded from trial.toml
 	Harnesses                  []string
-	TaskSet                    bool
+	TaskSet                    bool // the prompt holds no line of the scaffold's placeholder
 	VerifyChecks               int
+	CheckBlank                 bool // a template's check still carries its "make this stricter" mark
 }
 
 // Write renders and writes the files (existing files are kept unless Force).
@@ -558,8 +576,10 @@ func Write(o Options) (*Result, error) {
 			res.Harness = res.Harnesses[0]
 		}
 		res.VerifyChecks = len(util.List(sp["verify"]))
-		placeholder := renderPrompt(Options{Product: util.S(util.Get(sp, "trial", "product"))})
-		res.TaskSet = strings.TrimSpace(util.S(util.Get(sp, "task", "prompt_text"))) != strings.TrimSpace(placeholder)
+		res.TaskSet = !HasPlaceholder(util.S(util.Get(sp, "task", "prompt_text")))
+		if text, err := os.ReadFile(res.TrialFile); err == nil {
+			res.CheckBlank = strings.Contains("\n"+string(text), "\n"+CheckBlank+"\n")
+		}
 	}
 	return res, nil
 }

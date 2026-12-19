@@ -67,6 +67,9 @@ func TestInitTemplateErrorsAreTyped(t *testing.T) {
 	}
 	_, out, _ := run(t, "init", filepath.Join(t.TempDir(), "trial"), "--product", "demo", "--json", "--template", "nope")
 	message := util.S(util.Get(decode(t, out), "error", "message"))
+	if !strings.HasPrefix(message, "--template must be one of ") {
+		t.Fatalf("the error does not name the flag: %s", message)
+	}
 	for _, name := range []string{"cli-quickstart", "sdk-first-call", "api-first-request"} {
 		if !strings.Contains(message, name) {
 			t.Fatalf("the error does not list %s: %s", name, message)

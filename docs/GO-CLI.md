@@ -198,6 +198,16 @@ ajx init trials/jq --product jq --harness codex --no-input \
 | `--max-budget-usd USD` | `[trial] max_budget_usd`: a finite positive worker budget; excludes reporting calls and depends on harness support |
 | `--fixture DIR` | `[task] fixture_dir`; the folder must exist |
 | `--environment container --image IMAGE` | an `[environments.container]` profile with the documented defaults, selected by the cell |
+| `--template NAME` | a task shape in `task-prompt.md` and one `[[verify]]` check; `NAME` is `cli-quickstart`, `sdk-first-call` or `api-first-request` |
+
+`--template` starts a trial from a common first task instead of an empty
+prompt. It writes neutral task sentences with `<...>` blanks, keeps the
+scaffold's placeholder block under them, and adds a check that the file the
+task asks for exists and is not empty, under a comment that asks you to make it
+stricter. Fill the blanks, replace the placeholder block with the materials and
+boundaries, and tighten the check; `ajx validate` warns while the placeholder
+is still there. A template cannot be combined with `--task`, `--task-file` or
+`--wizard`; `--check` replaces the template's check.
 
 An explicit `--task` is the complete prompt. `--material` records allowed
 materials in the trial metadata and does not append them to that prompt;
@@ -261,7 +271,7 @@ changes the exit code.
 | `run --json` | `ok`, `exit_code`, `output_dir`, `matrix_report`, `markdown`, `order[]`, `status` (the `status --json` document); with `--dry-run`, `plan` (the matrix plan) and `warnings[]` (`cell`, `text`) |
 | `report --json` | `index`, `matrix_markdown`, `matrix_json`, `runs_rendered[]`, `synthesis` |
 | `export --json` | `run_id`, `dest`, `files[]`, `replacements` (label to count), `replacement_order[]`, `warnings[]` |
-| `init --json` | `dir`, `trial_file`, `prompt_file`, `prompt_sha256`, `written[]`, `kept[]`, `trial_id`, `harness`, `reporter`, `valid`, `problem`, `missing[]`, `next[]`, `next_argv[]`, `next_when[]`, `next_note` |
+| `init --json` | `dir`, `trial_file`, `prompt_file`, `prompt_sha256`, `written[]`, `kept[]`, `trial_id`, `harness`, `reporter`, `valid`, `problem`, `missing[]`, `next[]`, `next_argv[]`, `next_when[]`, `next_note`, `template`, `templates[]` |
 | `plugins --json` | `harness[]`, `auth[]`, `runner[]`, `check[]` (`name`, `source`, and the same attributes as the text listing), `notes[]` |
 | `version --json` | `version`, `implementation`, `build`, `skill_fingerprint`, `skill_resources` |
 | `update --check --json` | `status` (`current_version`, `release`, `cli_update_available`, `skill_update_available`, `skill_installed`, `newer_than_release`), `updated`, `message`; updating adds `scope` (`all` or `cli`) |

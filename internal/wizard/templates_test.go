@@ -33,7 +33,7 @@ func TestEveryTemplateWritesANeutralTaskShapeAndARealCheck(t *testing.T) {
 		text := string(prompt)
 		// The shape: the product, the template's own sentences with <...> blanks,
 		// then the scaffold's placeholder block (ajx validate warns while it is there).
-		own := strings.TrimSpace(tpl.Prompt)
+		own := strings.ReplaceAll(tpl.Prompt, "{product}", "demo")
 		if !strings.HasPrefix(text, "I want to try demo.\n\n"+own+"\n\n<Describe the real outcome you want") {
 			t.Fatalf("%s prompt:\n%s", tpl.Name, text)
 		}
