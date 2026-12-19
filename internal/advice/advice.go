@@ -1,0 +1,327 @@
+// Package advice is the "Best result" checklist for a trial: what makes its
+// result trustworthy, and what is still to do. It is the rule set behind
+// `ajx validate`'s advice, with the same items as the console page's coach
+// (skills/ajx/assets/console.js, function items); a test fails when the two
+// lists drift apart.
+package advice
+
+import (
+	"encoding/json"
+	"fmt"
+	"regexp"
+	"strings"
+
+	"github.com/royosherove/ajx/internal/envcheck"
+	"github.com/royosherove/ajx/internal/modelcatalog"
+	"github.com/royosherove/ajx/internal/util"
+)
+
+// States of an item.
+const (
+	Done = "done"
+	Todo = "todo"
+)
+
+// Fix is where to make an item done: the file to edit and what to change in
+// it. No ajx command edits a trial, so a fix is never a command line.
+type Fix struct {
+	File   string
+	Change string
+}
+
+// Item is one line of the checklist.
+type Item struct {
+	ID    string // stable; the page's coach uses the same ids
+	State string // Done or Todo
+	Title string
+	Text  string
+	Fix   *Fix // nil when done
+}
+
+// IDs are the item ids in the order For returns them.
+var IDs = []string{"valid", "checks", "neutral", "clean", "att", "rep", "one", "acct", "box", "par"}
+
+// PromptLint are the words that tell a worker it is observed, as the console
+// page lists them (internal/console promptLint; a test compares the two).
+var PromptLint = []struct {
+	Re  *regexp.Regexp
+	Why string
+}{
+	{regexp.MustCompile(`(?i)\bAJX\b`), "names AJX"},
+	{regexp.MustCompile(`(?i)\b(evaluat\w*|benchmark\w*|usability (?:test|study|review))\b`), "says the task is an evaluation"},
+	{regexp.MustCompile(`(?i)\b(this is a test|you are being (?:tested|evaluated|observed|watched))\b`), "tells the worker it is observed"},
+	{regexp.MustCompile(`(?i)\b(journey|friction|product asks?)\b`), "uses AJX reporting vocabulary"},
+	{regexp.MustCompile(`(?i)\b(?:known|expected) (?:bugs?|issues?|problems?|errors?)\b`), "mentions an expected problem"},
+	{regexp.MustCompile(`(?i)\bwork-?arounds?\b`), "suggests a workaround"},
+}
+
+// JSON is the item as `validate --json` carries it.
+func (i Item) JSON() util.M {
+	var fix any
+	if i.Fix != nil {
+		fix = util.M{"file": i.Fix.File, "change": i.Fix.Change}
+	}
+	return util.M{"id": i.ID, "state": i.State, "title": i.Title, "text": i.Text, "fix": fix}
+}
+
+func plural(n int, word string) string {
+	if n == 1 {
+		return fmt.Sprintf("%d %s", n, word)
+	}
+	return fmt.Sprintf("%d %ss", n, word)
+}
+
+func quoted(ids []string) string { return "“" + strings.Join(ids, "”, “") + "”" }
+
+// worker is one [[cells]] entry as written: a `models = [...]` cell is one
+// worker, though it loads as one cell per model.
+type worker struct {
+	id        string
+	cells     []util.M
+	container bool
+	folder    bool
+}
+
+func workers(sp util.M) []*worker {
+	var out []*worker
+	byID := map[string]*worker{}
+	for _, c := range util.Maps(sp["cells"]) {
+		id := util.OrStr(util.S(c["group"]), util.Str(c["id"]))
+		w := byID[id]
+		if w == nil {
+			env := util.S(c["environment"])
+			profile := util.MapOr(util.MapOr(sp["environments"])[env])
+			w = &worker{id: id, folder: env == "", container: env != "" && util.S(profile["backend"]) == "container"}
+			byID[id] = w
+			out = append(out, w)
+		}
+		w.cells = append(w.cells, c)
+	}
+	return out
+}
+
+// aspects are what two workers can differ in, with the page's names.
+var aspects = []struct {
+	key, name string
+	get       func(sp util.M, w *worker) string
+}{
+	{"cli", "agent", func(_ util.M, w *worker) string { return util.S(w.cells[0]["harness"]) }},
+	{"model", "model", func(_ util.M, w *worker) string {
+		var models []string
+		for _, c := range w.cells {
+			models = append(models, util.S(c["model"]))
+		}
+		return strings.Join(models, "+")
+	}},
+	{"effort", "effort", func(_ util.M, w *worker) string { return util.S(w.cells[0]["effort"]) }},
+	{"config", "starting setup", func(_ util.M, w *worker) string { return util.S(w.cells[0]["config"]) }},
+	{"skills", "skills", func(sp util.M, w *worker) string {
+		profile := util.MapOr(util.MapOr(sp["agent_configurations"])[util.S(w.cells[0]["agent_configuration"])])
+		var skills []string
+		for _, e := range util.Maps(util.Get(profile, "skills", "entries")) {
+			skills = append(skills, util.Str(e["name"])+"@"+util.Str(e["sha256"]))
+		}
+		return strings.Join(skills, "|")
+	}},
+	{"env", "environment", func(_ util.M, w *worker) string { return util.S(w.cells[0]["environment"]) }},
+	{"auth", "sign-in", func(_ util.M, w *worker) string { return util.S(w.cells[0]["auth"]) }},
+	{"extra", "other settings", func(_ util.M, w *worker) string {
+		c := w.cells[0]
+		b, _ := json.Marshal([]any{c["args"], c["env"], c["runner"], c["shell_startup"]})
+		return string(b)
+	}},
+}
+
+// absorbs: another environment brings its own sign-in and starting setup, and
+// another agent its own models, sign-in and effort.
+var absorbs = map[string][]string{"env": {"auth", "config"}, "cli": {"model", "auth", "effort"}}
+
+func differences(sp util.M, ws []*worker) []string {
+	differs := map[string]bool{}
+	for _, w := range ws[1:] {
+		for _, a := range aspects {
+			if a.get(sp, ws[0]) != a.get(sp, w) {
+				differs[a.key] = true
+			}
+		}
+	}
+	for key, gone := range absorbs {
+		if differs[key] {
+			for _, g := range gone {
+				delete(differs, g)
+			}
+		}
+	}
+	var out []string
+	for _, a := range aspects {
+		if differs[a.key] {
+			out = append(out, a.name)
+		}
+	}
+	return out
+}
+
+// For returns the checklist of a loaded trial (spec.Load), one item per id
+// in IDs. It reads the trial only; it runs nothing.
+func For(sp util.M) []Item {
+	trial, task := util.MapOr(sp["trial"]), util.MapOr(sp["task"])
+	trialFile, promptFile := util.S(sp["path"]), util.S(task["prompt_path"])
+	edit := func(change string) *Fix { return &Fix{File: trialFile, Change: change} }
+	ws := workers(sp)
+	effective := len(util.Maps(sp["cells"]))
+	var items []Item
+	add := func(id, title string, fix *Fix, text string) {
+		state := Done
+		if fix != nil {
+			state = Todo
+		}
+		items = append(items, Item{ID: id, State: state, Title: title, Text: text, Fix: fix})
+	}
+
+	add("valid", "The setup can run", nil, "The trial file loads with no errors.")
+
+	checks := util.Maps(sp["verify"])
+	inside := len(checks) > 0
+	for _, c := range checks {
+		if util.S(c["type"]) != "shell" || util.S(c["location"]) != "environment" {
+			inside = false
+		}
+	}
+	const checksTitle = "Check the actual outcome"
+	switch {
+	case len(checks) == 0:
+		add("checks", checksTitle, edit("add a [[verify]] check of the requested outcome"),
+			"No success check: AJX can only report what the worker said it did.")
+	case inside:
+		add("checks", checksTitle, edit(`set location = "host" on a [[verify]] check`),
+			"Every check runs inside the worker's environment, where the worker could change what the check sees.")
+	default:
+		add("checks", checksTitle, nil, plural(len(checks), "check")+", run after the worker stops. The worker never sees them.")
+	}
+
+	var lint []string
+	for _, l := range PromptLint {
+		if m := l.Re.FindString(util.S(task["prompt_text"])); m != "" {
+			lint = append(lint, "“"+m+"” "+l.Why)
+		}
+	}
+	const neutralTitle = "The task prompt is neutral"
+	if len(lint) > 0 {
+		add("neutral", neutralTitle, &Fix{File: promptFile, Change: "reword the task so it does not say it is observed"},
+			strings.Join(lint, "; ")+". A worker that knows it is observed may act differently.")
+	} else {
+		add("neutral", neutralTitle, nil, "No AJX vocabulary or hints found.")
+	}
+
+	var own, mine []string
+	for _, w := range ws {
+		if w.folder && util.S(w.cells[0]["config"]) == "user" {
+			own = append(own, w.id)
+		}
+		if !w.container {
+			mine = append(mine, w.id)
+		}
+	}
+	const cleanTitle = "A baseline worker starts clean"
+	if len(own) > 0 {
+		add("clean", cleanTitle, edit(`set config = "clean" on `+quoted(own)),
+			quoted(own)+" uses your normal setup: it tests your own skills and settings, not a first-time user's.")
+	} else {
+		add("clean", cleanTitle, nil, "No worker loads your personal skills, settings or MCP servers.")
+	}
+
+	attempts := util.Int(trial["repetitions"], 1)
+	const attTitle = "Enough attempts to see variance"
+	switch {
+	case effective > 1 && attempts < 3:
+		add("att", attTitle, edit("set repetitions = 3 under [trial]"), fmt.Sprintf(
+			"Comparing %d workers with %s each: one run can be luck; 3 shows variance.", effective, plural(attempts, "attempt")))
+	case effective > 1:
+		add("att", attTitle, nil, plural(attempts, "attempt")+" per worker.")
+	default:
+		add("att", attTitle, nil, plural(attempts, "attempt")+" per worker. One is fine for a single walkthrough; 3 shows variance.")
+	}
+
+	reporter := util.MapOr(sp["reporter"])
+	repHarness, repModel := util.S(reporter["harness"]), util.S(reporter["model"])
+	suggested := modelcatalog.Models(repHarness)
+	for _, c := range util.Maps(sp["cells"]) {
+		if m := util.S(c["model"]); m != "" && util.S(c["harness"]) == repHarness {
+			suggested = append(suggested, m)
+		}
+	}
+	const repTitle = "The reporter is strong and fixed"
+	if weak := strings.Contains(strings.ToLower(repModel), "haiku"); weak || (repModel == "" && len(suggested) > 0) {
+		change := "set a strong model under [reporter]"
+		if util.Contains(suggested, "sonnet") {
+			change = `set model = "sonnet" under [reporter]`
+		}
+		add("rep", repTitle, edit(change), fmt.Sprintf("The reporter model is %s: a stronger model writes a better analysis.",
+			util.OrStr(repModel, "the agent's default")))
+	} else {
+		add("rep", repTitle, nil, fmt.Sprintf("One reporter (%s · %s) for every worker. Keep it the same between runs you compare.",
+			repHarness, util.OrStr(repModel, "agent default")))
+	}
+
+	const oneTitle = "Comparisons change one thing at a time"
+	if len(ws) < 2 {
+		text := "One worker: nothing to compare. Add a worker to compare."
+		if effective > 1 {
+			text = "One worker compared across models: only the model differs."
+		}
+		add("one", oneTitle, nil, text)
+	} else {
+		switch d := differences(sp, ws); len(d) {
+		case 1:
+			add("one", oneTitle, nil, "The workers differ only in "+d[0]+".")
+		case 0:
+			add("one", oneTitle, edit("change one thing on "+quoted([]string{ws[1].id})),
+				"The workers are identical, so there is nothing to compare. Change one thing.")
+		default:
+			add("one", oneTitle, edit("make the [[cells]] differ in one thing only"), fmt.Sprintf(
+				"%s and the others differ in %s: you could not tell which one made the difference.",
+				quoted([]string{ws[0].id}), strings.Join(d, ", ")))
+		}
+	}
+
+	preflight, teardown := len(util.Maps(sp["preflight"])), len(util.Maps(sp["teardown"]))
+	account := util.Truthy(task["identity_cmd"]) || preflight > 0
+	const acctTitle = "Account, preflight and cleanup"
+	switch syntax := envcheck.ShellSyntaxWarnings(sp); {
+	case len(syntax) > 0:
+		add("acct", acctTitle, edit("use POSIX shell syntax, or wrap the command in bash -c '...'"), syntax[0])
+	case !account:
+		add("acct", acctTitle, nil, "No task account. Set identity_cmd under [task] if the task acts in a cloud or SaaS account.")
+	case preflight == 0:
+		add("acct", acctTitle, edit("add a [[preflight]] check that runs the account check"),
+			"No preflight check: the worker could start in the wrong account.")
+	case teardown == 0:
+		add("acct", acctTitle, edit("add a [[teardown]] command that deletes what the task creates"),
+			"No cleanup: what the task creates stays in the account. Tag it with $AJX_RUN_TOKEN and delete by that tag.")
+	default:
+		add("acct", acctTitle, nil, fmt.Sprintf("Preflight ×%d, cleanup ×%d, POSIX shell syntax.", preflight, teardown))
+	}
+
+	const boxTitle = "“On your machine” is not a sandbox"
+	switch {
+	case len(mine) > 0 && account:
+		add("box", boxTitle, edit(`add an [environments.<name>] profile with backend = "container" and set environment = "<name>" on `+quoted(mine)),
+			quoted(mine)+" runs as you while the task acts in an account: it can read your files and use the accounts "+
+				"you are signed in to. Run it in a container instead.")
+	case len(mine) > 0:
+		add("box", boxTitle, nil, "Workers on your machine run as you. Fine for a task that works only in its folder; "+
+			"use a container if it could touch your files or accounts.")
+	default:
+		add("box", boxTitle, nil, "Every worker runs in a container. It still has the credentials you give it, and the "+
+			"network unless that is set to none.")
+	}
+
+	const parTitle = "Attempts run one at a time"
+	if parallel := util.Int(trial["parallel"], 1); parallel > 1 {
+		add("par", parTitle, edit("set parallel = 1 under [trial]"), fmt.Sprintf(
+			"%d attempts run at once: their timings are not comparable, and Stop waits for every running attempt.", parallel))
+	} else {
+		add("par", parTitle, nil, "One at a time, so timings are comparable.")
+	}
+	return items
+}

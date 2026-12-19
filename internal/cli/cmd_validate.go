@@ -6,6 +6,7 @@ import (
 	"os"
 	"strings"
 
+	"github.com/royosherove/ajx/internal/advice"
 	"github.com/royosherove/ajx/internal/envcheck"
 	"github.com/royosherove/ajx/internal/spec"
 	"github.com/royosherove/ajx/internal/util"
@@ -167,6 +168,23 @@ func validate(trial string, cells []string, r *report) (int, error) {
 		for _, w := range envcheck.Warnings(checks, auth, view) {
 			r.line("WARNING %s: %s", id, w)
 			r.list("warnings", util.M{"cell": id, "text": w})
+		}
+	}
+	// The same checklist as the console page's coach: every item in the
+	// document, only what is still to do in the text.
+	items := advice.For(sp)
+	r.doc["advice"] = []any{}
+	var todo []advice.Item
+	for _, item := range items {
+		r.list("advice", item.JSON())
+		if item.State == advice.Todo {
+			todo = append(todo, item)
+		}
+	}
+	if len(todo) > 0 {
+		r.line("ADVICE %d of %d to do for the best result (each fix: ajx validate --json)", len(todo), len(items))
+		for _, item := range todo {
+			r.line("  TODO %s: %s", item.ID, item.Text)
 		}
 	}
 	return 0, nil
