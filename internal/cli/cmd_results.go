@@ -42,7 +42,7 @@ func cut(v any, n int) string {
 		return "(not text)"
 	}
 	s := strings.Join(strings.Fields(strings.Map(func(r rune) rune {
-		if unicode.IsControl(r) {
+		if unicode.IsControl(r) || unicode.Is(unicode.Cf, r) { // also bidi and zero-width characters
 			return ' '
 		}
 		return r
@@ -94,8 +94,12 @@ func resultsDoc(path string) (int, util.M, error) {
 		return code, nil, err
 	}
 	out := util.S(status["output_dir"])
+	notConfirmed := []any{}
+	for _, line := range util.Strings(status["cleanup_not_confirmed"]) {
+		notConfirmed = append(notConfirmed, cut(line, 2*resultsCheckMax))
+	}
 	doc := util.M{"schema_version": SchemaVersion, "command": "results", "output_dir": out, "index": nil,
-		"ok": code == 0, "exit_code": code, "cleanup_not_confirmed": status["cleanup_not_confirmed"],
+		"ok": code == 0, "exit_code": code, "cleanup_not_confirmed": notConfirmed,
 		"run_files": strs(resultsFiles)}
 	if isFile(filepath.Join(out, "index.html")) {
 		doc["index"] = "index.html"
@@ -106,7 +110,7 @@ func resultsDoc(path string) (int, util.M, error) {
 		dir := util.S(s["dir"])
 		state, problems := runState(s)
 		saved, runErr := util.ReadMapStrict(filepath.Join(dir, "run.json"))
-		run := util.M{"run_id": field(s["run_id"]), "state": state, "verified": field(s["verified"]), "cleanup": field(s["teardown_status"]),
+		run := util.M{"run_id": cut(s["run_id"], resultsTitleMax), "state": state, "verified": field(s["verified"]), "cleanup": field(s["teardown_status"]),
 			"cleanup_confirmed": s["cleanup_confirmed"] == true, "review_status": field(saved["review_status"]),
 			"asks_total": nil, "asks": []any{}}
 		if state == "finished" {
@@ -229,7 +233,7 @@ func cmdResults(ns *Namespace) (int, error) {
 		for _, problem := range util.Strings(r["problems"]) {
 			outln("  ! " + problem)
 		}
-		if missing := util.Strings(r["missing_files"]); len(missing) > 0 {
+		if missing := util.Strings(r["missing_files"]); len(missing) > 0 && r["state"] != "finished" {
 			outln("  ! missing: " + strings.Join(missing, ", "))
 		}
 		for _, a := range util.Maps(r["asks"]) {
@@ -241,7 +245,7 @@ func cmdResults(ns *Namespace) (int, error) {
 		outln("cleanup not confirmed: " + line)
 	}
 	if doc["index"] != nil {
-		outln("reports: " + filepath.Join(util.S(doc["output_dir"]), "index.html"))
+		outln("reports: " + cut(filepath.Join(util.S(doc["output_dir"]), "index.html"), 4096))
 	}
 	return code, nil
 }
