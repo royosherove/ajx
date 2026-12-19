@@ -1,0 +1,85 @@
+# Your first console trial: the commands in order
+
+For the coordinating agent. `ajx` is `<skill-dir>/bin/ajx`. Run each command from one
+folder. Nothing here calls a model until the user starts the run.
+
+## 0. See a finished trial first (simulated, free)
+
+```sh
+ajx console demo trials/demo-finished --finished --no-open
+ajx console since trials/demo-finished --cursor 0
+ajx console stop trials/demo-finished
+```
+
+`since` prints a `headline` and, per run, `verified`, `cleanup`, `review_status`, `asks` and
+the report `files`. Your own trial looks the same when it is done.
+
+## 1. Scaffold the trial
+
+```sh
+ajx init trials/my-cli --product my-cli --harness claude-code \
+  --task "Use my-cli to export the orders to out.csv." \
+  --check 'test -s out.csv' --check-name 'out.csv is not empty'
+```
+
+This writes `trials/my-cli/trial.toml` and `task-prompt.md`. `ajx plugins` lists the
+harness names. Use `--task-file FILE` for a prompt that is already in a file.
+
+## 2. Fill the task and one outcome check
+
+`init` wrote both from the flags above. Open them and make them true:
+
+- `task-prompt.md`: what a real user would ask, and the materials they would get. No hints,
+  no expected problems, no AJX words.
+- One check of the outcome the user asked for, in `trial.toml`:
+
+```toml
+[[verify]]
+name = "out.csv is not empty"
+run = "test -s out.csv"
+```
+
+Where the check runs: on your machine (the one that runs `ajx`), after the worker stops, with
+that run's fresh workspace as the current folder. So `out.csv` is the file the worker left in
+its workspace. `$AJX_TRIAL_DIR` is the folder that holds `trial.toml`. A check runs inside a
+container only when it says `location = "environment"`.
+
+## 3. Validate, then check readiness
+
+```sh
+ajx validate trials/my-cli/trial.toml
+ajx doctor trials/my-cli/trial.toml
+```
+
+`validate` must exit 0 and print `verify checks=1`. `doctor` must end with `READY`. Do not
+go on while it says `NOT READY`; tell the user what is missing.
+
+## 4. Hand off to the user in the console
+
+```sh
+ajx console trials/my-cli --no-open
+```
+
+Give the user the printed link. They review the plan and press **Check and start**. You
+cannot see the page. Never start, stop or approve for them. If they approve in chat instead:
+
+```sh
+ajx console start trials/my-cli --plan <plan.sha from since> --quote "<their words>"
+```
+
+## 5. Read the results
+
+```sh
+ajx console since trials/my-cli --cursor 0
+```
+
+Run it before each reply about the trial, with the `cursor` it returned last time. Answer
+`messages_for_agent`. The trial is done when `headline` says `1 of 1 attempts finished`.
+Then tell the user, in this order: was the outcome verified (`verified`), did cleanup and
+reporting finish (`cleanup`, `review_status`), and the top asks from `files.asks`. Point to
+`files.report`.
+
+## More
+
+A real small trial to copy: `examples/jq-smoke`. The full guide: `ajx docs guide`. Planning
+choices: `ajx docs briefing`. Everything about the console: `ajx docs console`.

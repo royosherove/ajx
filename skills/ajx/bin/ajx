@@ -192,6 +192,7 @@ def cmd_example(args):
 
 
 DOCUMENTATION_TOPICS = {
+    "first-trial": "references/first-trial.md",
     "guide": "SKILL.md",
     "trial": "examples/trial.toml",
     "briefing": "references/briefing.md",
