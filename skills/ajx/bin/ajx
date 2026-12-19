@@ -24,6 +24,7 @@ Public quickstart: https://ajx.dev/agents/
 """
 
 import argparse
+from decimal import Decimal
 import hashlib
 import json
 import math
@@ -49,9 +50,9 @@ product_version_cmd = ""          # e.g. "mytool --version"; recorded before and
 workspace_root = "/tmp"           # fresh unnamed workspace per run is created here (outside the report dir)
 repetitions = 1
 parallel = 1                      # >1 makes wall-clock incomparable (recorded)
-timeout_seconds = 1800
+timeout_seconds = 900             # worker time limit per run, in seconds; a run that reaches it is stopped
 narrate_timeout_seconds = 900     # for the resumed self-narration and reporter calls
-# max_budget_usd = 5              # enforced by harnesses that support it (claude-code)
+{budget_line}
 order_seed = 0
 cache = "isolated"                # isolated | shared package caches
 shell_startup = "inherit"         # skip: redirect ZDOTDIR and unset BASH_ENV/ENV (legacy local runs; not a file-read boundary)
@@ -146,9 +147,8 @@ def cmd_init(args):
     d.mkdir(parents=True, exist_ok=True)
     tid = args.id or _trial_id(d.name)
     trial, prompt = d / "trial.toml", d / "task-prompt.md"
-    trial_text = TRIAL_TEMPLATE.format(id=tid, product=args.product, harness=args.harness, reporter=reporter_name)
-    if budget is not None:
-        trial_text = trial_text.replace("# max_budget_usd = 5", f"max_budget_usd = {budget}", 1)
+    trial_text = TRIAL_TEMPLATE.format(id=tid, product=args.product, harness=args.harness, reporter=reporter_name,
+                                       budget_line=_budget_line(args.harness, budget))
     for path, data in ((trial, trial_text.encode("utf-8")), (prompt, prompt_bytes)):
         if path.exists() and not args.force:
             print(f"exists, not overwritten: {path}")
@@ -162,6 +162,35 @@ def cmd_init(args):
           f"When ready and authorized: if a person is present, hand off with ajx console {_quoted(d)} --no-open and give "
           f"them the link; if unattended, use ajx run {_quoted(trial)}.")
     return 0
+
+
+def _budget_line(harness, budget):
+    """The scaffold's max_budget_usd line: written for a harness that enforces it or when asked for,
+    otherwise left as a labeled comment.
+    shortcut: only claude-code forwards it (builtin/claude_code.py execute); make it a harness
+    capability when a second harness enforces one."""
+    enforced = harness == "claude-code"
+    if enforced:
+        note = f"worker spend cap per run in USD, enforced by {harness}; narration and reporter calls are extra"
+    elif plugins.get("harness", harness).__module__.startswith("ajx.builtin."):
+        note = f"not enforced by {harness}: timeout_seconds is what limits a run"
+    else:   # a plugin harness may forward the cap or not
+        note = f"ajx cannot tell whether {harness} enforces this: count on timeout_seconds to limit a run"
+    prefix = "" if enforced or budget is not None else "# "
+    return f"{prefix}max_budget_usd = {5 if budget is None else _go_float(budget)}".ljust(33) + " # " + note
+
+
+def _go_float(value):
+    """A positive finite float as Go's strconv.FormatFloat(value, 'g', -1, 64) writes it, so both CLIs
+    write the same bytes: shortest digits, exponent form below 1e-4 and from 1e6 up."""
+    _, digits, exponent = Decimal(repr(value)).normalize().as_tuple()
+    text = "".join(map(str, digits))
+    point = len(text) + exponent   # digits before the decimal point
+    if not -4 <= point - 1 < 6:
+        return text[0] + ("." + text[1:] if len(text) > 1 else "") + f"e{point - 1:+03d}"
+    if point <= 0:
+        return "0." + "0" * -point + text
+    return text[:point].ljust(point, "0") + ("." + text[point:] if point < len(text) else "")
 
 
 def _quoted(path):
@@ -195,6 +224,7 @@ def cmd_example(args):
 
 
 DOCUMENTATION_TOPICS = {
+    "first-trial": "references/first-trial.md",
     "guide": "SKILL.md",
     "trial": "examples/trial.toml",
     "briefing": "references/briefing.md",
@@ -830,7 +860,7 @@ def main(argv=None):
     task_input = s.add_mutually_exclusive_group()
     task_input.add_argument("--task", metavar="TEXT", help="complete worker prompt, written verbatim into task-prompt.md")
     task_input.add_argument("--task-file", metavar="FILE", help="copy a UTF-8 worker prompt without changing its bytes")
-    s.add_argument("--max-budget-usd", metavar="USD", help="positive worker budget; enforcement depends on the harness, excluding reporting calls")
+    s.add_argument("--max-budget-usd", metavar="USD", help="positive worker budget (default 5 where the harness enforces one: claude-code); excludes reporting calls")
     s = sub.add_parser("example"); s.add_argument("dir"); s.set_defaults(fn=cmd_example)
     s = sub.add_parser("docs", help="read bundled documentation without network access")
     s.add_argument("topic", nargs="?", choices=DOCUMENTATION_TOPICS); s.set_defaults(fn=cmd_docs)

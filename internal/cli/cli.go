@@ -40,6 +40,7 @@ Commands:
   validate <trial.toml>            check the trial file, print the run plan, prompt hash and env warnings
   run <trial.toml> [--cells a,b] [--stages s1,s2] [--dry-run] [--keep-workspace] [--no-synthesis]
   status <trial.toml|matrix-dir> [--tail N]   per-run stage table; --tail adds each executing worker's last N events
+  results <trial.toml|matrix-dir>  what to deliver: per run the verified outcome, cleanup, report state, top asks
   report <trial.toml> [--no-synthesis]   re-render run reports and the matrix report
   export <trial.toml|matrix-dir> --run ID [--dest DIR] [--force]   shareable copy of one run: report.html,
                                    journey.html, asks.md with the worker's directories relabeled
@@ -49,11 +50,11 @@ Commands:
   console since|wait|note|start|again|state <trial>   the coordinating agent's view of the same trial
   plugins                          list registered harness/auth/runner/check plugins
   ci <trial.toml> [--output DIR]   validate, doctor, run and decide passed|failed|inconclusive;
-                                   writes ci-result.json and junit.xml (never waits for input)
+                                   writes ci-result.json, junit.xml and ci-summary.md (never waits for input)
   version | completion bash|zsh|fish
   update [--check] [--with-skills | --cli-only]   update from public releases; no GitHub login
 
---json on init, docs, validate, doctor, run, status, report, export, update and plugins prints one JSON
+--json on init, docs, validate, doctor, run, status, results, report, export, update and plugins prints one JSON
 document for agents and pipelines.
 Start with: ajx docs guide   |   Trial syntax: ajx docs trial   |   Checks: ajx docs checks
 Public quickstart: https://ajx.dev/agents/
@@ -107,8 +108,8 @@ func BuildParser() *Parser {
 		Help: "success check: a shell command, file:GLOB or http:URL (repeatable)"})
 	s.Add(&Arg{Flags: []string{"--check-name"}, Kind: Append, Metavar: "NAME",
 		Help: "readable check name; supply one per --check in the same order, or omit all (repeatable)"})
-	s.IntOpt("--timeout", "SECONDS", "worker time limit (default 1800)", nil)
-	s.Opt("--max-budget-usd", "USD", "positive worker budget; enforcement depends on the harness, excluding reporting calls")
+	s.IntOpt("--timeout", "SECONDS", "worker time limit (default 900)", nil)
+	s.Opt("--max-budget-usd", "USD", "positive worker budget (default 5 where the harness enforces one: claude-code); excludes reporting calls")
 	s.IntOpt("--repetitions", "N", "attempts per cell (default 1)", nil)
 	s.Opt("--fixture", "DIR", "starting files copied into every fresh workspace")
 	s.Opt("--environment", "NAME", "local (default) or container")
@@ -122,7 +123,7 @@ func BuildParser() *Parser {
 	s.Pos("dir", "")
 
 	s = on(sub.Add("docs", "read bundled documentation without network access"), cmdDocs)
-	s.OptPos("topic", "guide, trial, briefing, environments, console, checks, reporting, artifacts or measurement; omit to list topics")
+	s.OptPos("topic", "first-trial, guide, trial, briefing, environments, console, checks, reporting, artifacts or measurement; omit to list topics")
 	jsonFlag(s, "the topic list or document")
 
 	s = on(sub.Add("plugins", ""), cmdPlugins)
@@ -152,6 +153,10 @@ func BuildParser() *Parser {
 	s.Pos("trial", "")
 	s.IntOpt("--tail", "N", "after the table, the last N worker events of each run still executing (of every run when none is)", nil)
 	jsonFlag(s, "the run table")
+
+	s = on(sub.Add("results", "what to deliver, from saved files: per run the verified outcome, cleanup, report state and top asks"), cmdResults)
+	s.Pos("trial", "trial.toml, its directory or a matrix output directory")
+	jsonFlag(s, "the results")
 
 	s = on(sub.Add("report", ""), cmdReport)
 	s.Pos("trial", "")
