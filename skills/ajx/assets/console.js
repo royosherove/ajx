@@ -2224,7 +2224,8 @@
       const a = anchor(id);
       if (a) {
         const r = a.getBoundingClientRect();
-        if (r.top < 112 || r.bottom > innerHeight - 84) { a.scrollIntoView({ block: "center", behavior: "smooth" }); setTimeout(placePop, 400); }
+        // Jump, not glide: the editor is placed against where the box ends up, so it cannot land under the bar or off the top.
+        if (r.top < 112 || r.bottom > innerHeight - 84) { a.scrollIntoView({ block: "center" }); placePop(); requestAnimationFrame(placePop); }
       }
     }
     function closePop() {
