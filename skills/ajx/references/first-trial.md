@@ -1,7 +1,8 @@
 # Your first console trial: the commands in order
 
 For the coordinating agent. `ajx` is `<skill-dir>/bin/ajx`. Run each command from one
-folder. Nothing here calls a model until the user starts the run.
+folder. Nothing here calls a model until the user starts the run. Do not research the
+product's docs or defects first: what you learn could leak into the task.
 
 ## 0. See a finished trial first (simulated, free)
 
@@ -12,26 +13,22 @@ ajx console stop trials/demo-finished
 ```
 
 `since` prints a `headline` and, per run, `verified`, `cleanup`, `review_status`, `asks` and
-the report `files`. Your own trial ends the same way.
+the report `files`. Your own trial ends the same way. Use a new folder each time.
 
 ## 1. Scaffold the trial
 
 ```sh
-ajx init trials/my-cli --product my-cli --harness claude-code \
-  --task "Use my-cli to export the orders to out.csv." \
-  --check 'test -s out.csv' --check-name 'out.csv is not empty'
+ajx init trials/my-cli --product my-cli --harness claude-code --task "Use my-cli to export the orders to out.csv."
 ```
 
 This writes `trials/my-cli/trial.toml` and `task-prompt.md`. `ajx plugins` lists the
-harness names. Use `--task-file FILE` for a prompt that is already in a file.
+harness names.
 
 ## 2. Fill the task and one outcome check
 
-`init` wrote both from the flags. Open them and make them true:
-
 - `task-prompt.md`: what a real user would ask, and the materials they would get. No hints,
   no expected problems, no AJX words.
-- One check of the outcome the user asked for, in `trial.toml`:
+- One check of the outcome the user asked for. Add it to `trial.toml`, above `[reporter]`:
 
 ```toml
 [[verify]]
@@ -76,12 +73,13 @@ ajx console since trials/my-cli --cursor 0
 ```
 
 Run it before each reply about the trial, with the `cursor` it returned last time. Answer
-`messages_for_agent`. The trial is done when `headline` says `1 of 1 attempts finished`.
+`messages_for_agent`. The trial is done when `headline` says `1 of 1 attempts finished`; a run's `error` says why
+it stopped early.
 Then tell the user, in this order, from `runs[]`: was the outcome verified (`verified`), did
 cleanup and reporting finish (`cleanup`, `review_status`), and the top asks from the file
 `files.asks`. Point to `files.report`.
 
 ## More
 
-A real small trial to copy: `<skill-dir>/examples/jq-smoke`. The full guide: `ajx docs guide`. Planning
-choices: `ajx docs briefing`. The console: `ajx docs console`.
+A real small trial to copy: `<skill-dir>/examples/jq-smoke`. The full guide: `ajx docs guide`.
+Planning: `ajx docs briefing`. The console: `ajx docs console`.
