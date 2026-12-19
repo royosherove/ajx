@@ -394,7 +394,10 @@ input:disabled, textarea:disabled { background: #f3f6fa; color: #6b7a90; border-
 .cp-page .cp-warns li { padding: 6px 0; border-top: 1px solid #ecd49c; overflow-wrap: anywhere }
 .cp-page .cp-warns li div + div { margin-top: 3px }
 .cp-page .cp-gloss { font-weight: 600 }
-.cp-page .cp-said { font-size: 11.5px; font-weight: 700; text-transform: uppercase; letter-spacing: .04em; opacity: .8; margin-top: 6px }
+.cp-page .cp-warns details { margin-top: 6px }
+.cp-page .cp-warns summary { font-size: 12px; font-weight: 600 }
+.cp-page .cp-approves { margin-top: 6px }
+.lv-page .lv-rednote { margin: 0 0 6px; color: var(--muted) }
 .cp-page .notebox .cp-warns { color: inherit }
 .cp-page .notebox .cp-warns li { border-top-color: var(--line) }
 .cp-page .cp-h2 { margin: 4px 0 0 }

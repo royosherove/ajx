@@ -626,7 +626,7 @@
         h("div", { class: "row", id: "text-actions", hidden: !(tt.draft !== undefined && tt.draft !== tt.text) },
           h("button", { class: "primary", onclick: () => saveTrialText() }, "Save trial.toml"),
           h("button", { onclick: () => { delete tt.draft; renderTab("plan", true); } }, "Discard")),
-        h("p", { class: "note", text: "Saved only if AJX can load the result; otherwise the file stays as it was." }));
+        h("p", { class: "note", text: "For people who know the file format. Nothing here needs editing by hand: the rows above write the same file. A change is saved only when you press Save trial.toml, and only if AJX can load the result; otherwise the file stays as it was." }));
     } else if (ui.advancedOpen) {
       editor.push(h("p", { class: "muted", text: "Loading trial.toml\u2026" }));
     }
@@ -1620,12 +1620,12 @@
       return { layer: "After the worker stops", title: "Success checks", wide: true, body: [
         lockNote(),
         h("p", { class: "cp-lead", text: "A check looks at the real outcome (a file, a command's exit code), not at what the worker says it did. AJX runs the checks after the worker stops, and the worker never sees them. Without one, AJX can only report what the worker claimed." }),
+        h("p", { class: "cp-lead" }, "You do not have to write a check yourself. ", h("button", { type: "button", class: "link", onclick: () => askAgent("About the success check: ") }, "Ask my agent to write one"), "."),
         m.checks.map(box),
         m.checks.length ? null : callout("bad", "No checks yet: results will be unverified."),
         h("div", { class: "cp-lr cp-foot" },
           h("button", { type: "button", class: "cp-mini", disabled: !ok || null,
-                        onclick: () => commit("Added a check", (x) => { x.checks.push(newCheck("file")); }, { path: "checks", focus: `cp:checks.${m.checks.length}.path` }) }, "+ Add check"),
-          h("button", { type: "button", class: "link", onclick: () => askAgent("About the success check: ") }, "Ask my agent to write one")),
+                        onclick: () => commit("Added a check", (x) => { x.checks.push(newCheck("file")); }, { path: "checks", focus: `cp:checks.${m.checks.length}.path` }) }, "+ Add check")),
       ] };
     }
 
@@ -1678,8 +1678,9 @@
           F("Must pass before the worker starts (preflight)", cmdList("account.preflight", "command, e.g. the account check"),
             "Run where the worker runs, before each attempt. The attempt does not start if one fails.", { div: 1 }),
         ] : callout("info", "The task works only in its own folder. Turn this on to add an account check and preflight commands."),
-        F("Cleanup commands", cmdList("account.teardown", "command"),
-          "Run where the worker runs, after the checks, with /bin/sh. AJX sets $AJX_RUN_TOKEN for each attempt: tag what the task creates with it, and delete by that tag here.", { div: 1 }),
+        h("details", { class: "cp-adv", "data-key": "cp-adv-account", open: a.teardown.length ? true : null }, h("summary", { text: `Cleanup commands (${a.teardown.length} set)` }),
+          F(null, cmdList("account.teardown", "command"),
+          "Run where the worker runs, after the checks, with /bin/sh. AJX sets $AJX_RUN_TOKEN for each attempt: tag what the task creates with it, and delete by that tag here.", { div: 1 })),
       ] };
     }
 
@@ -1767,7 +1768,8 @@
       return { layer: "Where the worker runs", title: envName(e), wide: k === "container", body: [
         lockNote(),
         callout(k === "container" ? "ok" : "warn", h("b", { text: k === "container" ? "Runs in a Docker container. " : "Not a sandbox. " }), k === "container" ? containerSays(e) : KIND[k][1]),
-        k === "container" ? null : h("div", { class: "cp-h", text: "That is fine for a task that works only in its own folder. For anything else, choose “In a container on your machine” under Kind: the worker then sees only its own folders. It needs a Docker image on this machine." }),
+        k === "container" ? null : h("div", { class: "cp-h" }, "That is fine for a task that works only in its own folder. For anything else, choose “In a container on your machine” under Kind: the worker then sees only its own folders. It needs a Docker image on this machine. ",
+          h("button", { type: "button", class: "link", onclick: () => askAgent("About where the worker runs: please set up a container for this trial, or tell me whether it is safe to run on my machine. ") }, "Ask my agent to set one up")),
         k !== "folder" ? F("Name", renameInput(p("id"), e.id, (v) => m.envs.some((o) => o.id === v),
           (x, v) => { const old = x.envs[i].id; x.envs[i].id = v; for (const w of x.workers) if (w.env === old) w.env = v; return "env-" + v; }, "Environment")) : null,
         F("Kind", sel(p("kind"), kinds, { label: "Changed the kind of environment", set: (x, v) => changeKind(x, i, v) }),
@@ -2005,7 +2007,7 @@
 
     // The warning people meet most, in plain words. The check's own text always follows it.
     const GLOSS = [[/omits the task's --profile acts as .+ not as the task identity/i,
-      "In short: a cloud command that leaves out the task's profile would act in the model's account, not in the task's account, and cleanup would not look there."]];
+      "In short: if the worker runs a cloud command and leaves out the task's profile, that command acts in the account that pays for the model, not in the task's account, and cleanup would not look there. This matters only if the task uses cloud commands."]];
     const gloss = (text) => (GLOSS.find(([re]) => re.test(String(text))) || [])[1] || null;
     function warnLines(text) {  // one long line of doctor output, as short lines a person can read
       return String(text).split(/;\s+|\.\s+(?=[A-Z])/).map((x) => x.trim()).filter(Boolean)
@@ -2021,13 +2023,16 @@
       else if (!r.current) head = h("div", { class: "cp-small", text: r.status === "unknown" ? "Not checked yet. Start checks the setup first." : "The plan changed since the last check. Start checks it again first." });
       else if (r.status === "ready") head = ack ? null : h("div", { class: "okbox", text: `✓ Ready: the setup check passed at ${clock(r.checked_at)}.` });
       else head = h("div", { class: "errbox" }, h("b", { text: "Not ready yet. " }), "Fix these, then check again:", h("ul", { class: "list" }, (r.problems || []).slice(0, 6).map((p) => h("li", { class: "mono", text: p }))));
-      const list = h("ul", { class: "cp-warns" }, warns.map((w) => h("li", {}, gloss(w) ? h("div", { class: "cp-gloss", text: gloss(w) }) : null,
-        gloss(w) ? h("div", { class: "cp-said", text: "What the check said:" }) : null, warnLines(w).map((line) => h("div", { text: line })))));
-      const ask = h("button", { type: "button", class: "link", onclick: () => askAgent(`About this readiness warning: “${String(warns[0]).slice(0, 300)}” What does it mean for this run, and what should I do? `) }, "Ask my agent what this means");
+      // With plain words for it, the check's own text (account numbers and all) folds away; without, it stays in view.
+      const list = h("ul", { class: "cp-warns" }, warns.map((w, i) => h("li", {}, gloss(w)
+        ? [h("div", { class: "cp-gloss", text: gloss(w) }),
+           h("details", { "data-key": `cp-warn-${i}` }, h("summary", { text: "The check's exact words, with the account it found" }), warnLines(w).map((line) => h("div", { text: line })))]
+        : warnLines(w).map((line) => h("div", { text: line })))));
+      const ask = h("button", { type: "button", class: "link", onclick: () => askAgent(`About this readiness warning: “${String(warns[0]).slice(0, 300)}” What does it mean for this run, and what should I do? `) }, "Ask my agent what this means for this run");
       const warnBox = !warns.length ? null : ack
-        ? h("div", { class: "warnbox" }, h("b", { text: `The setup check passed at ${clock(r.checked_at)}. Read ${warns.length === 1 ? "this" : "these"} before you start.` }),
-            h("div", { class: "cp-h2", text: "This task works in an account, so AJX asks you to accept what it noticed. If a line is not clear to you, ask your agent first." }),
-            list, h("div", {}, ask),
+        ? h("div", { class: "warnbox" }, h("b", { text: `${warns.length === 1 ? "One thing" : `${warns.length} things`} to read before you start` }),
+            h("div", { class: "cp-h2", text: "The setup itself is in order. This task works in an account, so AJX shows you what it noticed about accounts and starts only when you accept it." }),
+            list, h("div", {}, "Not sure? ", ask, " before you accept."),
             h("label", {}, h("input", { type: "checkbox", "data-key": "cp-accept", checked: ui.acceptWarnings || null, onchange: (e) => { ui.acceptWarnings = e.target.checked; paintStart(); } }),
               h("span", { text: "I accept these warnings for this run" })))
         : h("div", { class: "notebox" }, h("b", { text: "Notes from the setup check: " }), list);
@@ -2039,7 +2044,8 @@
              : h("li", { text: "It runs in a container. It still has the credentials you give it, and the network unless that is set to none." }),
         h("li", { text: "The worker runs commands without asking you first." }),
         sim ? h("li", { text: "This demo's worker is simulated: no agent or model is called, so it costs nothing." })
-            : h("li", { text: `Model calls can cost money. ${budget ? `Budget: $${budget} per attempt (${budgetHint(m).replace(/^Optional\. /, "")})` : "No budget is set; the time limit is the cap."}` }),
+            : h("li", {}, `Model calls can cost money. ${budget ? `Budget: $${budget} per attempt (${budgetHint(m).replace(/^Optional\. /, "")})` : "No budget is set; the time limit is the cap."} `,
+                h("button", { type: "button", class: "link", onclick: () => openNode("run", { force: true }) }, budget ? "Change the limits" : "Set the limits")),
         h("li", { text: "You can stop it on the Live tab. Closing this page does not stop it." }));
       const running = s.process.state === "running" || s.process.state === "stopping", done = !active && s.output.blocker_kind === "complete";
       swap(P.startEl, [
@@ -2059,8 +2065,7 @@
           h("span", { text: "runs ajx validate, then ajx doctor; nothing starts" }),
           (r.steps || []).length ? h("details", { "data-key": "cp-ready-steps" }, h("summary", { text: "What the checks printed" }),
             (r.steps || []).map((x) => h("div", {}, h("b", { class: "tiny", text: `${x.name}: ${x.exit_code === 0 ? "passed" : x.timed_out ? "timed out" : "exit " + x.exit_code}` }), h("pre", { class: "logtail", text: x.output })))) : null),
-        h("details", { class: "cp-small", "data-key": "cp-approves" }, h("summary", { text: "What pressing Start approves" }),
-          h("div", {}, "Plan ", h("code", { text: s.plan.short.slice(0, 7) }), `: ${(s.plan.covers || []).join(", ")}, exactly as they are now. If any of them changes later, AJX asks for a new approval.`)),
+        h("div", { class: "cp-small cp-approves" }, "Pressing Start approves plan ", h("code", { text: s.plan.short.slice(0, 7) }), `: ${(s.plan.covers || []).join(", ")}, exactly as they are now. A later change needs a new approval.`),
         done ? null : runAgainBox(s)]);
     }
 
@@ -2741,11 +2746,11 @@
         part(k + "|feedh", C.stable([live, r.feed.length > 0]), "div", {}, () => h("h3", {}, "Worker feed",
           live ? h("span", { class: "lv-hn lv-now" }, h("i", { class: "lv-dot lv-pulse", style: pulse(), "aria-hidden": "true" }), " live")
             : r.feed.length ? h("span", { class: "lv-hn", text: "latest events" }) : null)),
+        part(k + "|feede", C.stable([r.feed.some((e) => e.error)]), "div", {}, () =>
+          r.feed.some((e) => e.error) ? h("p", { class: "tiny lv-foot lv-rednote", text: "A red line is an error the worker ran into, not a failed run. What gets in the worker's way is what the trial records." }) : null),
         r.feed.length ? feedList(k, r)
           : part(k + "|feedn", C.stable([r.feed_note, ex.status, live]), "div", {}, () => h("p", { class: "note", text: r.feed_note
             || (live ? "Waiting for the worker's first event…" : ex.status ? "No events were reported." : "Starts when the worker starts.") })),
-        part(k + "|feede", C.stable([r.feed.some((e) => e.error)]), "div", {}, () =>
-          r.feed.some((e) => e.error) ? h("p", { class: "tiny muted lv-foot", text: "A red line is an error the worker ran into, not a failed run. What gets in the worker's way is what the trial records." }) : null),
         part(k + "|feedf", C.stable([r.feed.length > 0, r.links.report || null]), "div", {}, () =>
           r.feed.length && r.links.report ? h("p", { class: "tiny muted lv-foot" }, "The report lists every event: ", link(r.links.report, "open it"), ".") : null)]);
     }
@@ -2992,7 +2997,9 @@
         () => [h("h1", { text: "Live" }), h("p", { class: "sub", text: liveCounts(s) }), processCard(s), nothingYet(s)]);
       const map = part("map", C.stable([s.plan_model, (s.plan_options || {}).harnesses, s.output, s.process.state, s.process.since || null, s.process.job || null, s.runs.map(lean)]),
         "div", {}, () => mapCard(s));
-      place(root, [head, map, ...s.runs.filter((r) => r.started).map((r) => runCard(s, r))]);
+      // One attempt: what it is doing comes first, the map after it. Several: the map is the overview.
+      const cards = s.runs.filter((r) => r.started).map((r) => runCard(s, r));
+      place(root, cards.length === 1 ? [head, ...cards, map] : [head, map, ...cards]);
       for (const [key, p] of L.parts) if (p.gen !== L.gen) L.parts.delete(key);
       return [root];
     }
