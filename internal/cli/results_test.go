@@ -269,6 +269,8 @@ func TestResultsBoundsAndCleansEverySavedValue(t *testing.T) {
 		a["id"], a["title"], a["verification"], a["event_refs"] = util.M{"q": 1}, []any{1, nil}, util.M{"x": nil}, []any{util.M{"a": 1}, nil, "E-001"}
 	})
 	os.Remove(filepath.Join(out, "runs", "demo-r2", "report.html"))
+	edit("demo-r3", "state.json", func(d util.M) { d["teardown"] = util.M{"status": "failed"} })
+	edit("demo-r3", "verify.json", func(d util.M) { d["outcome"] = "ok\u202e\u200bdone" })
 	os.WriteFile(filepath.Join(out, "runs", "demo-r3", "run.json"), []byte("{"), 0o644)
 	evil := filepath.Join(out, "runs", "zz\x1b[2J\nforged")
 	if err := os.Rename(filepath.Join(out, "runs", "demo-r3"), evil); err != nil {
@@ -277,7 +279,7 @@ func TestResultsBoundsAndCleansEverySavedValue(t *testing.T) {
 	code, text, _ := run(t, "results", tf, "--json")
 	doc := decode(t, text)
 	runs := util.Maps(doc["runs"])
-	if code != 0 || len(runs) != 3 || len(text) > 8000 {
+	if code != 1 || len(runs) != 3 || len(text) > 9000 {
 		t.Fatalf("exit %d, %d bytes", code, len(text))
 	}
 	for _, leak := range []string{"map[", "<nil>", "%!", "yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy"} {
@@ -299,13 +301,45 @@ func TestResultsBoundsAndCleansEverySavedValue(t *testing.T) {
 	if !strings.Contains(problems(2), "run.json is missing or unreadable") || strings.ContainsAny(util.S(runs[2]["run_id"]), "\x1b\n") {
 		t.Errorf("unreadable run.json: %v", runs[2])
 	}
+	if runs[2]["verified"] != "ok done" {
+		t.Errorf("format characters kept: %q", runs[2]["verified"])
+	}
 	_, table, _ := run(t, "results", tf)
-	if strings.ContainsAny(table, "\x1b\a\r") || len(strings.Split(table, "\n")) > 40 {
+	if !strings.Contains(table, "cleanup not confirmed: zz [2J forged: ") || strings.Count(table, "report.html") != 1 {
+		t.Errorf("cleanup line or missing-file line:\n%q", table)
+	}
+	if strings.ContainsAny(table, "\x1b\a\r\u202e") || len(strings.Split(table, "\n")) > 40 {
 		t.Errorf("table has raw control characters or forged rows:\n%q", table)
 	}
 	for _, line := range strings.Split(table, "\n") {
 		if len(line) > 400 {
 			t.Errorf("table line of %d bytes", len(line))
 		}
+	}
+}
+
+// A run id is the name of its folder: it must stay whole, or repetitions of a long cell id look the same.
+func TestResultsKeepsLongRunIDsWhole(t *testing.T) {
+	offline(t)
+	tf, err := console.CopyDemo(filepath.Join(t.TempDir(), "demo"), false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const cell = "claude-code-sonnet-with-mcp-and-skills-baseline"
+	body, _ := os.ReadFile(tf)
+	text := strings.Replace(string(body), `workspace_root = "/tmp"`, "workspace_root = \""+t.TempDir()+"\"\nrepetitions = 2", 1)
+	text = strings.Replace(text, "[[cells]]\nid = \"demo\"", "[[cells]]\nid = \""+cell+"\"", 1)
+	os.WriteFile(tf, []byte(text), 0o644)
+	if code, out, errText := run(t, "run", tf); code != 0 {
+		t.Fatalf("run: %d %s %s", code, out, errText)
+	}
+	_, out, _ := run(t, "results", tf, "--json")
+	runs := util.Maps(decode(t, out)["runs"])
+	if len(runs) != 2 || runs[0]["run_id"] != cell+"-r1" || runs[1]["run_id"] != cell+"-r2" {
+		t.Errorf("run ids: %v %v", runs[0]["run_id"], runs[1]["run_id"])
+	}
+	_, table, _ := run(t, "results", tf)
+	if !strings.Contains(table, cell+"-r1 ") || !strings.Contains(table, cell+"-r2 ") {
+		t.Errorf("table:\n%s", table)
 	}
 }
