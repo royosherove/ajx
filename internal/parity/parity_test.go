@@ -320,6 +320,17 @@ func TestParityInit(t *testing.T) {
 				}
 			}
 		}
+		// The untouched scaffold has no task yet: both CLIs say so, in the same words.
+		trial := filepath.Join(py, "trial.toml")
+		vp, vg := runCLI(t, "py", base, "validate", trial), runCLI(t, "go", base, "validate", trial)
+		same(t, "validate scaffold "+harness, vp, vg, nil)
+		dp, dg := runCLI(t, "py", base, "run", trial, "--dry-run"), runCLI(t, "go", base, "run", trial, "--dry-run")
+		diff(t, "dry run scaffold stderr "+harness, dp.stderr, dg.stderr)
+		for what, text := range map[string]string{"validate": vg.stdout, "dry run": dg.stderr} {
+			if strings.Count(text, "WARNING task prompt still holds the placeholder text") != 1 {
+				t.Errorf("%s of an untouched %s scaffold lacks the task warning: %s", what, harness, text)
+			}
+		}
 	}
 }
 
