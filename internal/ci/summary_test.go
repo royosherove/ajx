@@ -179,6 +179,15 @@ func TestSummaryNeverReplacesAnEarlierEvaluationsFile(t *testing.T) {
 
 // The text must fit a pull request comment (65536 characters) however many
 // checks failed and however long the reported text is.
+func TestSummaryLeavesPlainProseAlone(t *testing.T) {
+	for _, plain := range []string{"cell demo: 0 of 2 attempt(s) verified succeeded; the target is 1",
+		"List the valid columns when --columns is missing", "out.csv has the three orders, in order (exit=1)", "a defaced facade"} {
+		if got := mdText(plain, 200); got != plain {
+			t.Errorf("mdText(%q) = %q", plain, got)
+		}
+	}
+}
+
 func TestSummaryStaysUnderTheCommentLimit(t *testing.T) {
 	var runs, reasons []any
 	for i := 0; i < 60; i++ {

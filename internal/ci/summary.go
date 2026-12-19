@@ -32,10 +32,11 @@ var (
 	// space (or an entity) inside each form keeps the text as text.
 	mdEscape = strings.NewReplacer(`\`, `\\`, "`", "\\`", `*`, `\*`, `_`, `\_`, `[`, `\[`, `]`, `\]`, `|`, `\|`,
 		`~`, `\~`, `&`, `&amp;`, `<`, `&lt;`, `>`, `&gt;`, `@`, `@&#8203;`, `#`, `#&#8203;`, `://`, `:&#47;&#47;`,
-		`/`, `/&#8203;`, `:`, `:&#8203;`, `$`, `<span>$</span>`)
+		`/`, `/&#8203;`, `$`, `<span>$</span>`)
+	mdColon  = regexp.MustCompile(`:([A-Za-z0-9_+-])`) // :emoji:, mailto:x
 	mdWWW    = regexp.MustCompile(`(?i)www\.`)
 	mdHyphen = regexp.MustCompile(`([A-Za-z0-9])-([0-9])`) // GH-1, CVE-2024-1, GHSA-4x..
-	mdHex    = regexp.MustCompile(`[0-9a-fA-F]{7,}`)
+	mdHex    = regexp.MustCompile(`\b[0-9a-fA-F]{7,}\b`)
 )
 
 // mdText makes reported text (check names, ask titles, messages: written by
@@ -49,7 +50,11 @@ func mdText(v any, limit int) string {
 	s = mdEscape.Replace(s)
 	s = mdWWW.ReplaceAllStringFunc(s, func(m string) string { return m[:3] + "&#46;" })
 	s = mdHyphen.ReplaceAllString(s, "$1-&#8203;$2")
+	s = mdColon.ReplaceAllString(s, ":&#8203;$1")
 	return mdHex.ReplaceAllStringFunc(s, func(m string) string { // a commit id: break it into short pieces
+		if !strings.ContainsAny(m, "0123456789") {
+			return m // a word
+		}
 		var b strings.Builder
 		for i := 0; i < len(m); i += 6 {
 			if i > 0 {
