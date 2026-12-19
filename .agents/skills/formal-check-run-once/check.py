@@ -7,8 +7,10 @@ record.json. Standard library only; needs Java 11 or newer on PATH.
   check.py                run every check and the drift guard
   check.py --self-test    also break the model in known ways; each must fail
   check.py --steps        also print the steps of each known finding
-  check.py --resync       record the covered functions as they are now
-                          (only after you confirmed the model describes them)
+  check.py --resync       run everything with the self-test; when all is as
+                          recorded, store the covered code as it is now (only
+                          after you confirmed the model describes that code)
+  check.py --keep DIR     keep TLC's raw output in DIR
 
 Exit: 0 as recorded, 1 a rule broke or a result changed, 2 tool problem,
 3 covered code changed since the last sync.
@@ -72,59 +74,87 @@ def jar(tool):
         cache = Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache") / "ajx-formal"
         path = cache / f"tla2tools-{tool['version']}.jar"
         if not path.is_file():
-            cache.mkdir(parents=True, exist_ok=True)
             print(f"downloading tla2tools {tool['version']} (about 2 MB, once)")
             part = path.with_suffix(".part")
             try:
+                cache.mkdir(parents=True, exist_ok=True)
                 with urllib.request.urlopen(tool["url"], timeout=120) as reply:
                     part.write_bytes(reply.read())
+                if sha256_file(part) != tool["sha256"]:
+                    part.unlink()
+                    fail_tool(f"the download from {tool['url']} is not tla2tools {tool['version']}: sha256 differs")
+                part.replace(path)
             except OSError as exc:
-                fail_tool(f"download failed ({exc}); fetch {tool['url']} yourself and set AJX_TLA2TOOLS_JAR")
-            part.replace(path)
+                fail_tool(f"cannot fetch or store the jar ({exc}); fetch {tool['url']} yourself and set "
+                          "AJX_TLA2TOOLS_JAR to its path")
     if sha256_file(path) != tool["sha256"]:
-        fail_tool(f"{path} is not tla2tools {tool['version']}: sha256 differs from record.json; remove it and retry")
+        fail_tool(f"{path} is not tla2tools {tool['version']}: sha256 differs from record.json; "
+                  + ("point AJX_TLA2TOOLS_JAR at the right file" if given else "remove it and retry"))
     return path
 
 
 # ---------------------------------------------------------------- drift guard
 
-def function_text(root, file, name):
-    """Source text of one top-level Go func/method, or one Python def (Class.name for a method)."""
-    lines = (root / file).read_text(encoding="utf-8").split("\n")
-    if name.startswith("var "):  # one top-level constant line, such as `var Terminal = ...` or `TERMINAL = ...`
-        word = re.escape(name[4:])
-        found = [line for line in lines if re.match(r"^(var )?" + word + r" = ", line)]
-        return found[0] if len(found) == 1 else None
-    if file.endswith(".go"):
-        head = re.compile(r"^func (\([^)]*\) )?" + re.escape(name.split(".")[-1]) + r"\(")
-        starts = [i for i, line in enumerate(lines) if head.match(line)]
-        if name.count("."):  # Type.method: the receiver must name the type
-            starts = [i for i in starts if re.match(r"^func \(\w+ \*?" + re.escape(name.split(".")[0]) + r"\)", lines[i])]
-        if len(starts) != 1:
+BRACKETS = {"(": ")", "[": "]", "{": "}"}
+
+
+def balanced(lines, start):
+    """Lines from start to the line where every bracket opened since start is closed."""
+    depth = 0
+    for end in range(start, len(lines)):
+        for char in lines[end]:
+            depth += (char in BRACKETS) - (char in BRACKETS.values())
+        if depth <= 0:
+            return "\n".join(lines[start:end + 1])
+    return None
+
+
+def python_def(source, name):
+    """Source of one module-level def, or Class.name, decorators included (ast decides where it ends)."""
+    import ast
+    try:
+        body = ast.parse(source).body
+    except SyntaxError as exc:
+        fail_tool(f"this Python cannot parse the Python twin ({exc}); run the check with a newer python3")
+    for part in name.split(".")[:-1]:
+        owners = [node for node in body if isinstance(node, ast.ClassDef) and node.name == part]
+        if len(owners) != 1:
             return None
-        end = next(i for i in range(starts[0], len(lines)) if lines[i] == "}" or (i == starts[0] and lines[i].endswith("}")))
-        return "\n".join(lines[starts[0]:end + 1])
-    low, indent = 0, ""
-    if "." in name:
-        owner, name = name.split(".")
-        tops = [i for i, line in enumerate(lines) if re.match(r"^class " + re.escape(owner) + r"\b", line)]
-        if len(tops) != 1:
-            return None
-        low, indent = tops[0] + 1, "    "
-    head = re.compile("^" + indent + r"def " + re.escape(name) + r"\(")
-    start = None
-    for i in range(low, len(lines)):
-        if indent and lines[i].strip() and not lines[i].startswith(" "):
-            break  # left the class
-        if head.match(lines[i]):
-            start = i
-            break
-    if start is None:
+        body = owners[0].body
+    found = [node for node in body if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+             and node.name == name.split(".")[-1]]
+    if len(found) != 1:
         return None
-    end = start + 1
-    while end < len(lines) and (not lines[end].strip() or lines[end].startswith(indent + " ")):
-        end += 1
-    return "\n".join(lines[start:end]).rstrip()
+    first = min([found[0].lineno] + [d.lineno for d in found[0].decorator_list])
+    return "\n".join(source.split("\n")[first - 1:found[0].end_lineno])
+
+
+def function_text(root, file, name):
+    """Source text of one Go func or method (Type.name), one Python def (Class.name), or `var NAME`: one
+    top-level list such as `var Terminal = ...` or `TERMINAL = ...`. None when it is missing or not unique."""
+    try:
+        source = (root / file).read_text(encoding="utf-8")
+    except OSError:
+        return None
+    lines = source.split("\n")
+    if name.startswith("var "):
+        starts = [i for i, line in enumerate(lines) if re.match(r"^(var )?" + re.escape(name[4:]) + r" = ", line)]
+        return balanced(lines, starts[0]) if len(starts) == 1 else None
+    if not file.endswith(".go"):
+        return python_def(source, name)
+    owner, _, short = name.rpartition(".")
+    head = re.compile(r"^func (\([^)]*\) )?" + re.escape(short) + r"\(")
+    starts = [i for i, line in enumerate(lines) if head.match(line)]
+    if owner:  # Type.method: the receiver must name the type
+        starts = [i for i in starts if re.match(r"^func \(\w+ \*?" + re.escape(owner) + r"\)", lines[i])]
+    else:
+        starts = [i for i in starts if not lines[i].startswith("func (")]
+    if len(starts) != 1:
+        return None
+    if lines[starts[0]].endswith("}"):
+        return lines[starts[0]]
+    end = next((i for i in range(starts[0], len(lines)) if lines[i] == "}"), None)
+    return None if end is None else "\n".join(lines[starts[0]:end + 1])
 
 
 def covered_now(root, record):
@@ -138,10 +168,10 @@ def covered_now(root, record):
 def drift(root, record):
     changed = [(item, now) for item, now in covered_now(root, record) if now != item["sha256"]]
     if not changed:
-        print(f"drift guard: {len(record['covered'])} covered functions are as they were at sync commit "
-              f"{record['sync_commit'][:12]}")
+        print(f"drift guard: all {len(record['covered'])} covered pieces of code match their recorded hashes "
+              f"(last confirmed at commit {record['sync_commit'][:12]})")
         return False
-    print("COVERED CODE CHANGED since sync commit " + record["sync_commit"][:12] + ":")
+    print("COVERED CODE CHANGED since it was last confirmed (commit " + record["sync_commit"][:12] + "):")
     for item, now in changed:
         print(f"  {item['file']}  {item['function']}" + ("  (not found: renamed or moved?)" if now is None else ""))
     print("The model may no longer describe the code. Read 'When covered code changed' in SKILL.md,")
@@ -151,18 +181,23 @@ def drift(root, record):
 
 def resync(root, record):
     files = sorted({item["file"] for item in record["covered"]})
-    dirty = subprocess.run(["git", "-C", str(root), "status", "--porcelain", "--"] + files,
-                           capture_output=True, text=True).stdout.strip()
-    if dirty:
-        fail_tool("covered files have uncommitted changes; commit them first:\n" + dirty)
+    status = subprocess.run(["git", "-C", str(root), "status", "--porcelain", "--"] + files,
+                            capture_output=True, text=True)
+    if status.returncode != 0:
+        fail_tool("git status failed; --resync needs a git checkout: " + status.stderr.strip())
+    if status.stdout.strip():
+        fail_tool("covered files have uncommitted changes; commit them first:\n" + status.stdout.strip())
     for item, now in covered_now(root, record):
         if now is None:
-            fail_tool(f"{item['file']} has no {item['function']}; fix the entry in record.json")
+            fail_tool(f"{item['file']} has no single {item['function']}; fix the entry in record.json")
         item["sha256"] = now
-    record["sync_commit"] = subprocess.run(["git", "-C", str(root), "log", "-1", "--format=%H", "--"] + files,
-                                           capture_output=True, text=True, check=True).stdout.strip()
+    log = subprocess.run(["git", "-C", str(root), "log", "-1", "--format=%H", "--"] + files,
+                         capture_output=True, text=True)
+    if log.returncode != 0 or not log.stdout.strip():
+        fail_tool("git log failed: " + log.stderr.strip())
+    record["sync_commit"] = log.stdout.strip()
     RECORD.write_text(json.dumps(record, indent=2) + "\n", encoding="utf-8")
-    print(f"record.json: sync commit {record['sync_commit'][:12]}, {len(record['covered'])} function hashes")
+    print(f"record.json: {len(record['covered'])} hashes stored; last confirmed at commit {record['sync_commit'][:12]}")
 
 
 # ---------------------------------------------------------------- TLC
@@ -187,13 +222,21 @@ def run_tlc(java_exe, jar_path, spec_text, config, rules, workers, work):
         return "broken", broken.group(1), parse_trace(out), stats, seconds
     if done.returncode == 0 and "No error has been found" in out:
         return "holds", None, [], stats, seconds
+    kept = Path(tempfile.mkdtemp(prefix="ajx-formal-failed-")) / "tlc.out"
+    kept.write_text(out, encoding="utf-8")
     print(out[-3000:])
-    fail_tool(f"TLC did not finish ({config}, exit {done.returncode}); output kept in {folder}")
+    why = ("the model does not parse" if done.returncode in (150, 151) else
+           "a coordinator can get stuck in the model (deadlock)" if "Deadlock reached" in out else "TLC stopped early")
+    fail_tool(f"{why} ({config}, TLC exit {done.returncode}); full output: {kept}")
 
 
 def parse_trace(out):
+    """States of a TLC counterexample; a rule broken by the first state gives that one state."""
+    blocks = re.split(r"\nState \d+: ", out)[1:]
+    if not blocks and "violated by the initial state" in out:
+        blocks = ["<Initial predicate>\n" + out.split("violated by the initial state", 1)[1].split(":\n", 1)[-1]]
     states = []
-    for block in re.split(r"\nState \d+: ", out)[1:]:
+    for block in blocks:
         head, _, body = block.partition("\n")
         body = body.split("\n\n")[0]
         action = re.match(r"<(\w+)", head)
@@ -223,17 +266,22 @@ def says(action, note, who, old, new):
     elif action == "SkipExecute":
         text = ("finds no finished execute in its copy of state.json: execute must run"
                 if per_proc(new.get("pc", "")).get(who) == "r_mark" else "finds execute finished: it is never run again")
-    if per_proc(new.get("pc", "")).get(who) == "exited" and action not in ("GoCloseFile", "PyRelease"):
+    if per_proc(new.get("pc", "")).get(who) == "exited" and action not in ("GoCloseFile", "PyExit"):
         text += " -> gives up and exits"
     return text
 
 
 def tell(trace, actions, go_names):
     """The counterexample as steps in the code's words."""
+    if not trace:
+        print("    (TLC printed no steps; rerun with --keep DIR and read tlc.out there)")
+        return
     first = trace[0][1]
     lock = "no .lock file"
     if first.get("path") != "0":
-        lock = "a leftover .lock file" + (" naming a dead pid" if '"old"' in first.get("content", "") else ", empty")
+        holder = [p for p, at in per_proc(first.get("pc", "")).items() if at != "idle"]
+        lock = (f"a .lock written by {holder[0]}, which is inside the matrix" if holder else
+                "a leftover .lock file" + (" naming a dead pid" if '"old"' in first.get("content", "") else ", empty"))
     already = "" if first.get("launches") == "0" else " (a recorded execute counts as one start already made)"
     print(f"    start: {lock}; state.json execute = {first.get('stateFile')}{already}")
     old = first
@@ -258,34 +306,21 @@ def go_procs(config):
 
 # ---------------------------------------------------------------- main
 
-def mutate(spec_text, change):
-    if spec_text.count(change["find"]) != 1:
-        fail_tool(f"self-test '{change['id']}': its text must occur exactly once in {SPEC}; "
-                  "update the 'find' text in record.json to match the model")
-    return spec_text.replace(change["find"], change["put"])
+def check_record(record, spec_text):
+    """Refuse a record the run could trip over later."""
+    for check in record["checks"]:
+        if check.get("expect") not in ("holds", "finding") or (check["expect"] == "finding") != ("finding" in check):
+            fail_tool(f"record.json check '{check.get('id')}': expect must be \"holds\", or \"finding\" with a "
+                      "\"finding\" name; a check that holds has no \"finding\" key")
+    for change in record["self_test"]:
+        if spec_text.count(change["find"]) != 1:
+            fail_tool(f"self-test '{change['id']}': its 'find' text must occur exactly once in {SPEC}; "
+                      "update it in record.json to match the model")
 
 
-def main():
-    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--self-test", action="store_true", help="also check that broken variants fail")
-    parser.add_argument("--resync", action="store_true", help="record covered functions as they are now")
-    parser.add_argument("--steps", action="store_true", help="print the steps of each known finding")
-    parser.add_argument("--keep", metavar="DIR", help="keep TLC output in DIR (default: a temp folder, removed)")
-    args = parser.parse_args()
-    record = json.loads(RECORD.read_text(encoding="utf-8"))
-    root = repo_root()
-    if args.resync:
-        resync(root, record)
-        return 0
-    java_exe, jar_path = java(), jar(record["tool"])
-    spec_text = (MODEL / SPEC).read_text(encoding="utf-8")
-    work = Path(args.keep).resolve() if args.keep else Path(tempfile.mkdtemp(prefix="ajx-formal-"))
-    work.mkdir(parents=True, exist_ok=True)
-    began = time.time()
+def run_checks(record, args, java_exe, jar_path, spec_text, work, self_test):
+    """Every check, and the broken variants when asked. Returns how many results were not as recorded."""
     surprises = 0
-    print(f"tool: tla2tools {record['tool']['version']} (sha256 ok)")
-    drifted = drift(root, record)
-    print()
     for check in record["checks"]:
         expect = check["expect"]
         verdict, broken, trace, stats, seconds = run_tlc(java_exe, jar_path, spec_text, check["config"], check["rules"],
@@ -300,31 +335,61 @@ def main():
                 tell(trace, record["actions"], go_procs(check["config"]))
         elif verdict == "broken":
             surprises += 1
+            if expect == "holds":  # again with one worker: the shortest steps, the same on every run
+                _, broken, trace, _, _ = run_tlc(java_exe, jar_path, spec_text, check["config"], check["rules"], "1", work)
             print(f"FAIL   {label}\n       {broken} is broken:")
             tell(trace, record["actions"], go_procs(check["config"]))
         else:
             surprises += 1
-            print(f"CHANGED  {label}\n       finding {check['finding']} no longer shows. If the code was fixed and the "
-                  "model follows it,\n       set this check to \"expect\": \"holds\" in record.json.")
+            print(f"CHANGED  {label}\n       finding {check['finding']} no longer shows. Read 'Reading the result' "
+                  "in SKILL.md before you change record.json.")
         print()
-    if args.self_test:
+    if self_test:
         print("self-test: each broken variant must break its rule")
         for change in record["self_test"]:
-            verdict, broken, trace, _, seconds = run_tlc(java_exe, jar_path, mutate(spec_text, change), change["config"],
-                                                         [change["breaks"]], "auto", work)
+            broken_spec = spec_text.replace(change["find"], change["put"])
+            verdict, broken, _, _, seconds = run_tlc(java_exe, jar_path, broken_spec, change["config"],
+                                                     [change["breaks"]], "auto", work)
             if verdict == "broken" and broken == change["breaks"]:
-                print(f"  caught   {change['id']}: {change['stands_for']} -> {broken} broken "
-                      f"({seconds:.0f}s)")
+                print(f"  caught   {change['id']}: {change['stands_for']} -> {broken} broken ({seconds:.0f}s)")
             else:
                 surprises += 1
                 print(f"  MISSED   {change['id']}: {change['stands_for']} -> {change['breaks']} still held")
         print()
-    if not args.keep:
-        shutil.rmtree(work, ignore_errors=True)
+    return surprises
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--self-test", action="store_true", help="also check that broken variants fail")
+    parser.add_argument("--resync", action="store_true", help="run everything, then record covered code as it is now")
+    parser.add_argument("--steps", action="store_true", help="print the steps of each known finding")
+    parser.add_argument("--keep", metavar="DIR", help="keep TLC output in DIR (default: a temp folder, removed)")
+    args = parser.parse_args()
+    record = json.loads(RECORD.read_text(encoding="utf-8"))
+    root = repo_root()
+    spec_text = (MODEL / SPEC).read_text(encoding="utf-8")
+    check_record(record, spec_text)
+    java_exe, jar_path = java(), jar(record["tool"])
+    work = Path(args.keep).resolve() if args.keep else Path(tempfile.mkdtemp(prefix="ajx-formal-"))
+    work.mkdir(parents=True, exist_ok=True)
+    began = time.time()
+    print(f"tool: tla2tools {record['tool']['version']} (sha256 ok)")
+    drifted = drift(root, record)
+    print()
+    try:
+        surprises = run_checks(record, args, java_exe, jar_path, spec_text, work, args.self_test or args.resync)
+    finally:
+        if not args.keep:
+            shutil.rmtree(work, ignore_errors=True)
     total = time.time() - began
     if surprises:
-        print(f"RESULT: {surprises} unexpected result(s) in {total:.0f}s. Read 'Reading a failure' in SKILL.md.")
+        print(f"RESULT: {surprises} unexpected result(s) in {total:.0f}s. Read 'Real bug or wrong model' in SKILL.md."
+              + (" Nothing was recorded." if args.resync else ""))
         return 1
+    if args.resync:
+        resync(root, record)
+        return 0
     if drifted:
         print(f"RESULT: the model checks as recorded ({total:.0f}s), but covered code changed. Not confirmed.")
         return 3
@@ -333,4 +398,8 @@ def main():
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    try:
+        sys.exit(main())
+    except (OSError, KeyError, ValueError, subprocess.SubprocessError) as problem:
+        print(f"TOOL PROBLEM: {type(problem).__name__}: {problem}")
+        sys.exit(2)

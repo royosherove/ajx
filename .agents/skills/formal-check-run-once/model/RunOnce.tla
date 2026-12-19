@@ -8,14 +8,17 @@
 (*   OneCoordinator    never two coordinators inside the matrix at once    *)
 (*   LaunchAtMostOnce  the paid worker of the attempt starts at most once  *)
 (*                                                                         *)
-(* Every action below is one system call, or one atomic file replace, in   *)
-(* the code. The comment above each action names the file and function.    *)
-(* record.json in the folder above holds the same map for the script.   *)
+(* Every action below is one step of the code that reads or changes what   *)
+(* coordinators share: the .lock name, the lock file, the kernel lock,     *)
+(* state.json. The comment above each action names the file and function.  *)
+(* SKILL.md lists the few places where one action stands for more calls.   *)
+(* record.json in the folder above holds the same map for the script.     *)
 (***************************************************************************)
 EXTENDS Naturals, FiniteSets
 
 CONSTANTS GoProcs,    \* coordinators running the Go CLI (internal/runner)
           PyProcs,    \* coordinators running the Python twin (skills/ajx/lib/ajx/runner.py)
+          PyHolding,  \* Python coordinators that already hold a written .lock and are inside when the model starts
           MaxInodes   \* how many .lock files may ever be created; InodeBoundNotHit shows the bound is never reached
 
 Procs  == GoProcs \cup PyProcs
@@ -64,16 +67,22 @@ Drop(p) == [i \in Inodes |-> IF flock[i] = p THEN NoProc ELSE flock[i]]
 Init ==
   \* What earlier, dead ajx processes may have left: no lock, an empty lock
   \* file, or a lock naming a dead pid; and any recorded execute status.
-  /\ \E leftover \in {"absent", "empty", "stale"} :
-        /\ path = IF leftover = "absent" THEN 0 ELSE 1
-        /\ content = [i \in Inodes |-> IF i = 1 /\ leftover = "stale" THEN Old ELSE "empty"]
-        /\ nextInode = IF leftover = "absent" THEN 1 ELSE 2
+  \* Or, with PyHolding: a Python coordinator took the lock before anyone else
+  \* started, wrote its pid, and is about to read state.json.
+  /\ IF PyHolding = {}
+       THEN \E leftover \in {"absent", "empty", "stale"} :
+              /\ path = IF leftover = "absent" THEN 0 ELSE 1
+              /\ content = [i \in Inodes |-> IF i = 1 /\ leftover = "stale" THEN Old ELSE "empty"]
+              /\ nextInode = IF leftover = "absent" THEN 1 ELSE 2
+       ELSE /\ path = 1
+            /\ content = [i \in Inodes |-> IF i = 1 THEN CHOOSE h \in PyHolding : TRUE ELSE "empty"]
+            /\ nextInode = 2
   /\ flock = [i \in Inodes |-> NoProc]
   /\ stateFile \in ExecVals
   \* A recorded execute stage counts as one start already made.
   /\ launches = IF stateFile = "none" THEN 0 ELSE 1
-  /\ pc = [p \in Procs |-> "idle"]
-  /\ fd = [p \in Procs |-> 0]
+  /\ pc = [p \in Procs |-> IF p \in PyHolding THEN "r_load" ELSE "idle"]
+  /\ fd = [p \in Procs |-> IF p \in PyHolding THEN 1 ELSE 0]
   /\ sizePos = [p \in Procs |-> FALSE]
   /\ rd = [p \in Procs |-> 0]
   /\ tries = [p \in Procs |-> 0]
@@ -314,8 +323,14 @@ PyWrite(p) ==
 PyRelease(p) ==
   /\ pc[p] = "y_release"
   /\ path' = 0
+  /\ Goto(p, "y_exit")
+  /\ UNCHANGED <<content, flock, nextInode, stateFile, launches, fd, sizePos, rd, tries, loc, wants>>
+
+\* run_matrix returns and the Python process ends; only now is its pid dead.
+PyExit(p) ==
+  /\ pc[p] = "y_exit"
   /\ Leave(p)
-  /\ UNCHANGED <<content, nextInode, stateFile, launches, fd, sizePos, rd, tries, loc, wants>>
+  /\ UNCHANGED <<path, content, nextInode, stateFile, launches, fd, sizePos, rd, tries, loc, wants>>
 
 (***************************************************************************)
 (* The attempt, in both CLIs.                                              *)
@@ -397,8 +412,9 @@ MarkEnded(p) ==
   /\ UNCHANGED <<path, content, flock, nextInode, launches, fd, sizePos, rd, tries, wants>>
 
 (***************************************************************************)
-(* A coordinator dies at any step (kill -9, power loss). The kernel ends   *)
-(* its flock; files stay as they are.                                      *)
+(* A coordinator is killed at any step (kill -9). The kernel ends its      *)
+(* flock; files stay as they are. Power loss is not modelled: it can undo   *)
+(* a saved state.json.                                                     *)
 (***************************************************************************)
 Crash(p) ==
   /\ pc[p] \notin Gone
@@ -409,6 +425,20 @@ Crash(p) ==
 AllGone ==
   /\ \A p \in Procs : pc[p] \in Gone
   /\ UNCHANGED vars
+
+\* Every step coordinator p can take by itself, apart from being killed.
+\* Keep this list equal to the actions in Next; NoStuck depends on it.
+StepOf(p) ==
+  \/ Start(p)
+  \/ /\ p \in GoProcs
+     /\ \/ GoOpen(p) \/ GoFlock(p) \/ GoFstat(p) \/ GoPathStat(p) \/ GoReadOpen(p) \/ GoRead(p)
+        \/ GoTruncate(p) \/ GoWrite(p) \/ GoValidateStat(p) \/ GoValidateOpen(p) \/ GoValidateRead(p)
+        \/ GoCloseStat(p) \/ GoCloseOpen(p) \/ GoCloseRead(p) \/ GoCloseRemove(p) \/ GoCloseFile(p)
+  \/ /\ p \in PyProcs
+     /\ \/ PyOpen(p) \/ PyExists(p) \/ PyReadOpen(p) \/ PyRead(p) \/ PyUnlink(p) \/ PyWrite(p) \/ PyRelease(p)
+        \/ PyExit(p)
+  \/ LoadRun(p) \/ DetectInterrupted(p) \/ ExplicitStages(p) \/ SkipExecute(p)
+  \/ MarkRunning(p) \/ LaunchWorker(p) \/ MarkEnded(p)
 
 Next ==
   \/ \E p \in Procs : Start(p)
@@ -436,6 +466,7 @@ Next ==
   \/ \E p \in PyProcs : PyUnlink(p)
   \/ \E p \in PyProcs : PyWrite(p)
   \/ \E p \in PyProcs : PyRelease(p)
+  \/ \E p \in PyProcs : PyExit(p)
   \/ \E p \in Procs : LoadRun(p)
   \/ \E p \in Procs : DetectInterrupted(p)
   \/ \E p \in Procs : ExplicitStages(p)
@@ -453,13 +484,32 @@ Spec == Init /\ [][Next]_vars
 \* Never two coordinators inside one matrix at the same time.
 OneCoordinator == Cardinality({p \in Procs : pc[p] \in RunPcs}) <= 1
 
+\* Weaker form: never two coordinators running the attempt. A Go coordinator
+\* counts only once RunMatrixLocked has validated its lock.
+OneRunning == Cardinality({p \in Procs : pc[p] \in RunPcs \ {"v_stat", "v_ropen", "v_read"}}) <= 1
+
 \* The paid worker of one attempt is started at most once, whatever crashed.
 LaunchAtMostOnce == launches <= 1
 
 \* The bound on lock files is never the reason a step could not happen.
 InodeBoundNotHit == nextInode <= MaxInodes
 
+\* The model itself is whole: a coordinator that is not finished can always
+\* take a next step. A wrong label in the model would otherwise hide every
+\* behaviour after it, and the rules would hold for no reason.
+NoStuck == \A p \in Procs : pc[p] \in {"exited", "crashed"} \/ ENABLED StepOf(p)
+
+AllPcs == Gone \cup RunPcs \cup
+          {"g_open", "g_flock", "g_fstat", "g_pathstat", "g_ropen", "g_read", "g_trunc", "g_write",
+           "c_stat", "c_ropen", "c_read", "c_remove", "c_close",
+           "y_open", "y_exists", "y_ropen", "y_read", "y_unlink", "y_write", "y_release", "y_exit"}
+
 TypeOK ==
+  /\ pc \in [Procs -> AllPcs]
+  /\ fd \in [Procs -> 0..MaxInodes]
+  /\ rd \in [Procs -> 0..MaxInodes]
+  /\ sizePos \in [Procs -> BOOLEAN]
+  /\ tries \in [Procs -> 0..GoTries]
   /\ path \in 0..MaxInodes
   /\ content \in [Inodes -> {"empty", Old} \cup Procs]
   /\ flock \in [Inodes -> Procs \cup {NoProc}]

@@ -15,7 +15,8 @@
         "TypeOK",
         "OneCoordinator",
         "LaunchAtMostOnce",
-        "InodeBoundNotHit"
+        "InodeBoundNotHit",
+        "NoStuck"
       ],
       "expect": "holds"
     },
@@ -27,7 +28,55 @@
         "TypeOK",
         "OneCoordinator",
         "LaunchAtMostOnce",
-        "InodeBoundNotHit"
+        "InodeBoundNotHit",
+        "NoStuck"
+      ],
+      "expect": "holds"
+    },
+    {
+      "id": "python-resume",
+      "what": "a second Python coordinator starts after one that holds the lock",
+      "config": "python-resume.cfg",
+      "rules": [
+        "TypeOK",
+        "OneCoordinator",
+        "LaunchAtMostOnce",
+        "InodeBoundNotHit",
+        "NoStuck"
+      ],
+      "expect": "holds"
+    },
+    {
+      "id": "go-after-python",
+      "what": "two Go coordinators start while a Python coordinator holds the lock",
+      "config": "go-after-python.cfg",
+      "rules": [
+        "TypeOK",
+        "OneRunning",
+        "LaunchAtMostOnce",
+        "InodeBoundNotHit",
+        "NoStuck"
+      ],
+      "expect": "holds"
+    },
+    {
+      "id": "go-after-python/lock",
+      "what": "two Go coordinators start while a Python coordinator holds the lock",
+      "config": "go-after-python.cfg",
+      "rules": [
+        "OneCoordinator"
+      ],
+      "expect": "finding",
+      "finding": "F3"
+    },
+    {
+      "id": "python-two/model",
+      "what": "two Python coordinators: the model itself is whole",
+      "config": "python.cfg",
+      "rules": [
+        "TypeOK",
+        "InodeBoundNotHit",
+        "NoStuck"
       ],
       "expect": "holds"
     },
@@ -50,6 +99,17 @@
       ],
       "expect": "finding",
       "finding": "F1"
+    },
+    {
+      "id": "mixed/model",
+      "what": "one Go and one Python coordinator: the model itself is whole",
+      "config": "mixed.cfg",
+      "rules": [
+        "TypeOK",
+        "InodeBoundNotHit",
+        "NoStuck"
+      ],
+      "expect": "holds"
     },
     {
       "id": "mixed/lock",
@@ -120,6 +180,30 @@
       "breaks": "LaunchAtMostOnce",
       "find": "IF loc[p] \\in Final THEN Release(p) ELSE \"r_mark\"",
       "put": "IF loc[p] \\in {\"done\", \"interrupted\"} THEN Release(p) ELSE \"r_mark\""
+    },
+    {
+      "id": "python-launch-before-save",
+      "stands_for": "runner.py: the worker starts before execute = running is saved",
+      "config": "python-resume.cfg",
+      "breaks": "LaunchAtMostOnce",
+      "find": "  /\\ stateFile' = \"running\"\n",
+      "put": "  /\\ stateFile' = IF p \\in PyProcs THEN stateFile ELSE \"running\"\n"
+    },
+    {
+      "id": "go-ignores-live-pid",
+      "stands_for": "lock.go AcquireMatrixLock no longer refuses a lock whose recorded pid is alive",
+      "config": "go-after-python.cfg",
+      "breaks": "OneRunning",
+      "find": "IF sizePos[p] /\\ (rec = \"empty\" \\/ PidAlive(rec))",
+      "put": "IF sizePos[p] /\\ rec = \"empty\""
+    },
+    {
+      "id": "model-wrong-label",
+      "stands_for": "a mistyped step label in the model (the model's own guard)",
+      "config": "go.cfg",
+      "breaks": "TypeOK",
+      "find": "Goto(p, \"c_remove\")",
+      "put": "Goto(p, \"c_remov\")"
     }
   ],
   "actions": {
@@ -129,7 +213,7 @@
       "python": "skills/ajx/lib/ajx/runner.py run_matrix"
     },
     "Crash": {
-      "says": "dies here (kill -9, power loss)",
+      "says": "is killed here (kill -9)",
       "code": "any point"
     },
     "GoOpen": {
@@ -258,6 +342,10 @@
       "says": "the worker ended; saves the result in state.json",
       "go": "internal/runner/driver.go Run.Go",
       "python": "skills/ajx/lib/ajx/runner.py Run._go"
+    },
+    "PyExit": {
+      "says": "its process ends; its pid is dead from here",
+      "code": "skills/ajx/lib/ajx/runner.py run_matrix returns"
     }
   },
   "covered": [
@@ -465,6 +553,121 @@
       "file": "skills/ajx/lib/ajx/util.py",
       "function": "write_json",
       "sha256": "72d60aefcbde67936918659e2bd51d6bea286a68c278e38d85ab25442b5a53b1"
+    },
+    {
+      "file": "internal/runner/lock.go",
+      "function": "ValidateMatrixLocked",
+      "sha256": "68e5668b18f7a7263638c883c840b3fec0a6074594086d4ed66dff182de88a95"
+    },
+    {
+      "file": "internal/runner/matrix.go",
+      "function": "inspectMatrix",
+      "sha256": "868b32c622576dae5d31c565166f41dc1568c093173404a4f0fb51b478dcbccb"
+    },
+    {
+      "file": "internal/ci/output.go",
+      "function": "Session.claimOutput",
+      "sha256": "09a142fd86d461f697d22c1146e1560dd829b2b3c7c6f5b41e30320046a65ff9"
+    },
+    {
+      "file": "internal/runner/run.go",
+      "function": "NewRun",
+      "sha256": "3a99a18909990ffc03e28f61b32b01e243f98f14371d338ca1999ee44a1a729a"
+    },
+    {
+      "file": "internal/runner/run.go",
+      "function": "Run.Status",
+      "sha256": "753428346f2682274343695c62c30c71e22eb3d45632de92dd36efc3a16d173e"
+    },
+    {
+      "file": "internal/runner/run.go",
+      "function": "Run.callStage",
+      "sha256": "f5edf2c7160f5ecaa54cc931dd6d58c7ea8985d0e4070ec4425084b275bfbbcb"
+    },
+    {
+      "file": "internal/runner/run.go",
+      "function": "var StageOverrides",
+      "sha256": "7a0fe52c0552623c67241475f7168b94b5397cb79d5913d0ebbbbad8859ee2cd"
+    },
+    {
+      "file": "internal/runner/driver.go",
+      "function": "Run.handleInterrupt",
+      "sha256": "db9fae98377ee5b8206c11fe611dbf1e408d0fb9ffd2116793eed4431baf9174"
+    },
+    {
+      "file": "internal/runner/processes.go",
+      "function": "Run.workerStopped",
+      "sha256": "d5f5e28e964f1a30e9cf6a36e9bc8f7ea2f48a473310a46ba0a2e74e663b3fae"
+    },
+    {
+      "file": "internal/runner/processes.go",
+      "function": "Run.workerUnconfirmed",
+      "sha256": "be435ccadb03f9121793c167e24489e66df345cd6d0bd80de90079d0c38c67c0"
+    },
+    {
+      "file": "internal/runner/runner.go",
+      "function": "var RedoWhenInterrupted",
+      "sha256": "bb52c6d81f7c6a3131ddd7d60bfa16ee3905e0ccd81f21a44a8fcd96338ac4a6"
+    },
+    {
+      "file": "internal/runner/runner.go",
+      "function": "AcquireLock",
+      "sha256": "5504a40157ff6ad4c0cee30ae3502c6c6c862a45c08bf1abd0c75ee15fd5eb6e"
+    },
+    {
+      "file": "internal/runner/runner.go",
+      "function": "ReleaseLock",
+      "sha256": "804db0ab1ffa4b2756894bd9a2dff2556dc06d995fa5643d92e90bbc69c71f8a"
+    },
+    {
+      "file": "internal/runner/runner.go",
+      "function": "lockPid",
+      "sha256": "2315dfc1a7a73c4df1b70b62db7c9f35c4af7a6c2d48f05e58253a5779ac6847"
+    },
+    {
+      "file": "internal/runner/runner.go",
+      "function": "hostname",
+      "sha256": "cd8ba31489aa052886a716c61eef8ec66eba74653342783e4f43ceb7cc22af7c"
+    },
+    {
+      "file": "internal/runner/helpers.go",
+      "function": "resolvePath",
+      "sha256": "afb26f88c5b3698e9d84d0a4131ef45d02b7e2044b489be06c4672eb0e52adf7"
+    },
+    {
+      "file": "skills/ajx/lib/ajx/runner.py",
+      "function": "var REDO_WHEN_INTERRUPTED",
+      "sha256": "6562d0c12d1c5dbaedf1b4ef4cd6001eb245c61f74422f5c7445989564d2dc25"
+    },
+    {
+      "file": "skills/ajx/lib/ajx/runner.py",
+      "function": "Run.go",
+      "sha256": "514ae6b940fc8d41f31e2e485404f03cf21996223f60b3c1c79ea09d7aa41bb4"
+    },
+    {
+      "file": "internal/runner/runner.go",
+      "function": "isTerminal",
+      "sha256": "eeffc09a891cf22ec5190a97a05cee2343217f1c6e50e812f1ff614837b1e2e7"
+    },
+    {
+      "file": "internal/runner/runner.go",
+      "function": "var Prereqs",
+      "sha256": "177c93d5b5aff623e07d6737d53e825446bb07549aaa411023ecb08eeb88fcb4"
+    },
+    {
+      "file": "internal/runner/run.go",
+      "function": "Run.done",
+      "sha256": "eb0a155a1312a24e607cd6c5b6f1c12ada776c84665bf6dd84d42fc1341128f1"
+    },
+    {
+      "file": "skills/ajx/lib/ajx/runner.py",
+      "function": "Run.done",
+      "sha256": "0844701848b19f1c5cc6c9e0da5d2a1e5495e844f87a778b8d5caffdb42f7ee0"
+    },
+    {
+      "file": "skills/ajx/lib/ajx/runner.py",
+      "function": "var PREREQS",
+      "sha256": "7db609b8534e6acd073e767ffe585fd61ecb5c92d578bd1b00049103c57ad7d2"
     }
   ]
 }
