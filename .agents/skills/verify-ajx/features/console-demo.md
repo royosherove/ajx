@@ -57,7 +57,7 @@ Preconditions:
 - The demo runs at one fifth of its usual pauses under the helper (`AJX_DEMO_PACE=0.2`, about 15 seconds). Set `AJX_DEMO_PACE=1` before `$V ajx` to see the real pace.
 - While the page is open, the console asks `docker` for its images to fill the container choices. Under the helper these calls land in `tripwire.log`; they are expected and are not agent launches.
 - The Plan tab fills in a moment after the tabs appear. Wait for one of its buttons before a snapshot, or the snapshot shows an empty page.
-- The demo's workspace is a fresh folder under the temporary folder, which the helper points at the run's `scratch/tmp`; the run moves it into its output folder when it ends. A bare `ajx` puts it under `/tmp`, and a run killed halfway can leave it there.
+- The demo's workspace is a fresh folder under `/tmp` (the shipped demo trial says `workspace_root = "/tmp"`), also under the helper. The run moves it into its output folder when it ends; a run killed halfway can leave it, and a `/tmp/.ajx-worker-*` folder, behind.
 - The link carries a page key. Do not paste a live link or `server.json` into an issue or a pull request.
 - The Plan tab is being redesigned. Its tabs, the buttons named above and the agent commands are meant to stay; anything else on that tab is not a stable handle. Re-run this recipe when the Plan tab changes.
 - `--finished` runs the demo like `ajx run`: there is no readiness check, no approval and no `the worker started` entry in the journal. Do not use it to prove `console-start`.

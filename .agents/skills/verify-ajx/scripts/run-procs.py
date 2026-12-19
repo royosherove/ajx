@@ -9,8 +9,9 @@ Used by `verify-ajx doctor` and `verify-ajx cleanup`.
 The helper starts every process of a run with AJX_VERIFY_RUN=<run folder> in its
 environment. A process was started by the run when it carries that mark, or
 descends from one that does. Only those are ever signalled. A guest is any other
-process whose current folder is inside the run's scratch folder, for example a
-shell someone left there: it is reported, never signalled.
+process whose current folder is inside the run's scratch folder (on Linux also
+one that holds a file open there), for example a shell someone left there: it
+is reported, never signalled.
 """
 import os
 import subprocess
@@ -93,17 +94,32 @@ def main():
     if not guests:
         chosen = started
     else:
-        # Also left out: what the caller started next to this script (ps, pipes).
-        beside = set()
-        descendants(rows.get(os.getpid(), (0, ""))[0], beside)
+        # Left out: this script, the helper that called it, and what the helper
+        # started next to this script (ps, pipes). The shell the helper was
+        # called from is not left out: it is a guest like any other.
+        own = {os.getpid()}
+        helper = os.environ.get("AJX_VERIFY_HELPER_PID", "")
+        if helper.isdigit():
+            own.add(int(helper))
+            descendants(int(helper), own)
         scratch = run + "/scratch"
-        chosen = set()
-        for pid, cwd in cwds.items():
-            if cwd.endswith(" (deleted)"):
-                cwd = cwd[: -len(" (deleted)")]
-            if (cwd == scratch or cwd.startswith(scratch + "/")) and pid in rows:
-                chosen.add(pid)
-        chosen -= started | lineage | beside
+
+        def within(path):
+            if path.endswith(" (deleted)"):
+                path = path[: -len(" (deleted)")]
+            return path == scratch or path.startswith(scratch + "/")
+
+        chosen = {pid for pid, cwd in cwds.items() if within(cwd) and pid in rows}
+        if linux:
+            for pid in rows:
+                try:
+                    for fd in os.listdir("/proc/%d/fd" % pid):
+                        if within(os.readlink("/proc/%d/fd/%s" % (pid, fd))):
+                            chosen.add(pid)
+                            break
+                except OSError:
+                    pass
+        chosen -= started | own
 
     try:
         for pid in sorted(chosen):

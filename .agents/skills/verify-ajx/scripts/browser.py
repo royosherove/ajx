@@ -14,8 +14,9 @@ or an .html file. Steps run in order:
   snap=NAME             save the page's accessibility tree as LABEL-NAME.aria.txt
   shot=NAME             save a full-page screenshot as LABEL-NAME.png
 
-Every request to anything but 127.0.0.1 is blocked before it leaves, listed in
-LABEL.requests.txt, and makes the exit code 4: these pages are meant to work
+Nothing but 127.0.0.1 can be reached: the browser is given a proxy that does not
+exist for every other address, and WebRTC may not go around it. A request to
+another address is listed in LABEL.requests.txt and makes the exit code 4: these pages are meant to work
 without the network. NAME takes letters, digits, . - and _ only, and no file
 already in the evidence is ever overwritten.
 Errors the page logs go to LABEL.console-errors.txt and make the exit code 5.
@@ -82,9 +83,17 @@ def main():
             route.abort()
 
     with sync_playwright() as p:
-        browser = p.chromium.launch()
+        # Everything but 127.0.0.1 goes to a proxy on a closed local port, so
+        # redirects, WebSockets and the like fail on this machine. The route
+        # below only adds a clear record for the requests it sees.
+        browser = p.chromium.launch(
+            proxy={"server": "http://127.0.0.1:9", "bypass": "127.0.0.1"},
+            args=["--force-webrtc-ip-handling-policy=disable_non_proxied_udp",
+                  "--webrtc-ip-handling-policy=disable_non_proxied_udp"],
+        )
         context = browser.new_context(viewport={"width": 1280, "height": 900})
         context.route("**/*", gate)  # every page and popup of this drive
+        context.on("request", lambda r: None if local(r.url) or r.url in outside else outside.append(r.url))
         page = context.new_page()
         page.set_default_timeout(args.timeout * 1000)
         page.on("websocket", lambda w: None if local(w.url) else outside.append(w.url))

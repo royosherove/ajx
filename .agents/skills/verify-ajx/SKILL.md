@@ -157,8 +157,9 @@ pick another label or name.
 
 Each call is a new page, so a recipe that clicks and then reads does both in one
 call. Exit code 0 means every step worked; 3 means a step failed (`LABEL-failed.png`
-shows the page); 4 means the page asked for something outside `127.0.0.1` (the
-request is blocked before it leaves and listed in `LABEL.requests.txt`); 5 means
+shows the page); 4 means the page asked for something outside `127.0.0.1` (it is
+listed in `LABEL.requests.txt`; the browser has no way out, because every other
+address goes to a proxy that does not exist); 5 means
 the page logged an error (`LABEL.console-errors.txt` has it).
 
 Stable handles in the console: the four tabs (`role=tab`), the buttons
@@ -220,7 +221,7 @@ processes; do not trust the names.
 | `ajx run --dry-run` | none | none | **not write-free**: `matrix-plan.json` and a copy of the prompt in the output folder |
 | `ajx run`, `ajx ci` on a fake trial | none | version probes (`docker`, `git`, `node`, `npm`, `python3`, `uv`, `uname`), the shell worker, the check, `ps` | the output folder; a workspace that is moved into it afterwards |
 | `ajx console demo` | loopback only: one listening port on `127.0.0.1` (plus short-lived binds on loopback addresses while it picks the port); no outgoing connection | a background `ajx console serve`; `docker context inspect` and `docker image ls` while the page is open | `<trial>/.ajx-console/` |
-| the demo run | none | a scripted `sh` worker; its workspace is a fresh folder under the temporary folder (`$TMPDIR`, which the helper points at the run's `scratch/tmp`), moved into the output folder afterwards | the output folder |
+| the demo run | none | a scripted `sh` worker. **It writes outside the run**: the demo trial says `workspace_root = "/tmp"`, so its workspace is a fresh folder under `/tmp`, next to a `/tmp/.ajx-worker-*` folder; both are removed or moved into the output folder when the run ends | the output folder |
 
 Two things the names hide. Plain `ajx doctor`, `ajx run` and `ajx ci` call
 `aws sts get-caller-identity` when the calling shell sets `CLAUDE_CODE_USE_BEDROCK`,
@@ -251,12 +252,14 @@ read from a file. If something is still alive it lists the process IDs, deletes
 nothing and exits 1.
 
 A process the run did not start is never signalled. If one sits in the run's
-scratch folder (your own shell after `cd`, say), cleanup names it, deletes nothing
-and exits 1: move it out and run cleanup again. Cleanup works without a build.
+scratch folder (your own shell after `cd`, say) or, on Linux, holds a file open
+there, cleanup names it, deletes nothing and exits 1: move it out and run cleanup
+again. Cleanup works without a build.
 
-One limit: a process that drops its environment, outlives its parent and works
-outside the run folder carries no mark and is not seen. The helper keeps AJX's
-temporary files inside the run for this reason.
+Two limits. A process that drops its environment, outlives its parent and works
+outside the run folder carries no mark and is not seen. And the console demo
+keeps its workspace under `/tmp` while it runs (the shipped trial names `/tmp`),
+so a demo run killed halfway can leave a folder there that cleanup does not know.
 
 `evidence/` stays. After cleanup, check it:
 

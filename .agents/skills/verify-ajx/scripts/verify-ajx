@@ -123,7 +123,7 @@ except Exception: print("")' "$1" "$2"
 # Live processes this run started, "PID<TAB>COMMAND" per line (see run-procs.py).
 run_pids() { python3 "$here/run-procs.py" "$1"; }
 # Processes the run did not start whose current folder is in its scratch.
-run_guests() { python3 "$here/run-procs.py" --guests "$1"; }
+run_guests() { AJX_VERIFY_HELPER_PID=$$ python3 "$here/run-procs.py" --guests "$1"; }
 
 # The pid of the console server of one trial folder, found among the run's own
 # processes by its command line. server.json is never trusted for this.
@@ -269,12 +269,16 @@ cmd_ajx() {
         break
     done
     # A path that leaves this run's work folder could reach someone else's
-    # trial or console. Relative names without .. always stay inside.
+    # trial or console, also through a link a worker left in the work folder.
+    # Every word that can be a path is followed to where it really points.
     for arg in "$@"; do
         arg=${arg#--*=}
         case "$arg" in
+            -*|"") continue ;;
             /*) in_work "$run" "$arg" || die "refused: '$arg' is outside this run's scratch/work" ;;
-            ..|../*|*/..|*/../*) in_work "$run" "$run/scratch/work/$arg" || die "refused: '$arg' is outside this run's scratch/work" ;;
+            *) if [ -e "$run/scratch/work/$arg" ] || [ -L "$run/scratch/work/$arg" ] || [ "${arg#*/}" != "$arg" ]; then
+                   in_work "$run" "$run/scratch/work/$arg" || die "refused: '$arg' is outside this run's scratch/work"
+               fi ;;
         esac
     done
     need_ajx
@@ -328,6 +332,10 @@ cmd_keep() {
         in_work "$run" "$src" || die "keep copies only what is really inside scratch/work, not through a link: $item"
         [ ! -e "$run/evidence/kept/$item" ] || die "already kept, not overwritten: evidence/kept/$item"
         mkdir -p "$run/evidence/kept/$(dirname "$item")"
+        case "$(cd "$run/evidence/kept/$(dirname "$item")" && pwd -P)/" in
+            "$run/evidence/kept/"*) ;;
+            *) die "not kept: evidence/kept/$(dirname "$item") leads outside the evidence through a link" ;;
+        esac
         cp -RP "$src" "$run/evidence/kept/$item"
         echo "kept evidence/kept/$item"
     done
@@ -345,6 +353,14 @@ cmd_browser() {
     in_work "$run" "$target" || die "the target must be inside this run's scratch/work"
     target=$(python3 -c 'import os,sys; print(os.path.realpath(sys.argv[1]))' "$target")
     [ -e "$target" ] || die "no such page or trial folder: $target"
+    # A trial folder is driven only while a console this run started serves it
+    # and its server.json names that very process.
+    if [ -d "$target" ]; then
+        local served
+        served=$(console_pid "$run" "$target")
+        [ -n "$served" ] && [ "$(json_field "$target/.ajx-console/server.json" pid)" = "$served" ] \
+            || die "no console of this run serves $target (see 'verify-ajx doctor')"
+    fi
     label=$(claim_label "$run" "$label")
     AJX_VERIFY_RUN="$run" "$py" "$here/browser.py" --evidence "$run/evidence" --label "$label" --target "$target" "$@" || code=$?
     {
