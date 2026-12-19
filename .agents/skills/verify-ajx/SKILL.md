@@ -52,7 +52,7 @@ RUN=$($V new my-change)  # prints the absolute path of .ajx-local/verify/<time>-
 $V doctor "$RUN"         # must end with DOCTOR OK
 ```
 
-- Needs Go 1.26.12 or newer, `git`, `curl`, `python3` and a POSIX shell. Dependencies
+- Needs Go 1.26.12 or newer, `git`, `curl`, `lsof`, `python3` and a POSIX shell. Dependencies
   are vendored, so the build needs no network.
 - Rebuild after every source change, including files under `skills/ajx/`: they are
   compiled into the binary.
@@ -253,7 +253,7 @@ nothing and exits 1.
 
 A process the run did not start is never signalled. If one sits in the run's
 scratch folder (your own shell after `cd`, say) or, on Linux, holds a file open
-there, cleanup names it, deletes nothing and exits 1: move it out and run cleanup
+there, cleanup names it, stops and deletes nothing and exits 1: move it out and run cleanup
 again. Cleanup works without a build.
 
 Two limits. A process that drops its environment, outlives its parent and works

@@ -2,6 +2,7 @@
 # Helper for the verify-ajx skill. Run it from anywhere inside an AJX checkout.
 # Usage is in ../SKILL.md; `verify-ajx help` prints the same list.
 set -euo pipefail
+unset AJX_VERIFY_RUN  # the mark of a run's processes; the helper itself never carries it
 
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)
 skill=$(dirname "$here")
@@ -272,7 +273,8 @@ cmd_ajx() {
     # trial or console, also through a link a worker left in the work folder.
     # Every word that can be a path is followed to where it really points.
     for arg in "$@"; do
-        arg=${arg#--*=}
+        case "$arg" in -*=*) arg=${arg#*=} ;; esac
+        arg=${arg#file://}
         case "$arg" in
             -*|"") continue ;;
             /*) in_work "$run" "$arg" || die "refused: '$arg' is outside this run's scratch/work" ;;
@@ -331,11 +333,11 @@ cmd_keep() {
         [ -e "$src" ] || die "nothing at scratch/work/$item"
         in_work "$run" "$src" || die "keep copies only what is really inside scratch/work, not through a link: $item"
         [ ! -e "$run/evidence/kept/$item" ] || die "already kept, not overwritten: evidence/kept/$item"
-        mkdir -p "$run/evidence/kept/$(dirname "$item")"
-        case "$(cd "$run/evidence/kept/$(dirname "$item")" && pwd -P)/" in
+        case "$(python3 -c 'import os,sys; print(os.path.realpath(sys.argv[1]))' "$run/evidence/kept/$(dirname "$item")")/" in
             "$run/evidence/kept/"*) ;;
             *) die "not kept: evidence/kept/$(dirname "$item") leads outside the evidence through a link" ;;
         esac
+        mkdir -p "$run/evidence/kept/$(dirname "$item")"
         cp -RP "$src" "$run/evidence/kept/$item"
         echo "kept evidence/kept/$item"
     done
@@ -360,6 +362,14 @@ cmd_browser() {
         served=$(console_pid "$run" "$target")
         [ -n "$served" ] && [ "$(json_field "$target/.ajx-console/server.json" pid)" = "$served" ] \
             || die "no console of this run serves $target (see 'verify-ajx doctor')"
+        # ... and only at the port that very process listens on.
+        local port
+        port=$(python3 -c 'import json,sys,urllib.parse
+try: print(urllib.parse.urlsplit(json.load(open(sys.argv[1]))["url"]).port or "")
+except Exception: print("")' "$target/.ajx-console/server.json")
+        command -v lsof >/dev/null || die "lsof is needed to check that the console owns the port in its link"
+        [ -n "$port" ] && [ -n "$(lsof -a -iTCP:"$port" -sTCP:LISTEN -p "$served" -t 2>/dev/null)" ] \
+            || die "server.json of $target names a port its console does not listen on"
     fi
     label=$(claim_label "$run" "$label")
     AJX_VERIFY_RUN="$run" "$py" "$here/browser.py" --evidence "$run/evidence" --label "$label" --target "$target" "$@" || code=$?
@@ -386,6 +396,14 @@ wait_gone() {
 cmd_cleanup() {
     local run pid cmd trial left list asked
     run=$(run_dir "${1:-}")
+    # Nothing is stopped or deleted while someone else sits in the scratch folder.
+    case "$(pwd -P)/" in "$run/scratch/"*) die "cleanup was called from inside the run's scratch folder: cd out of it first" ;; esac
+    left=$(run_guests "$run")
+    if [ -n "$left" ]; then
+        echo "NOT CLEANED: this run did not start these, and they sit in its scratch folder. Nothing was stopped or deleted."
+        echo "Move them out (cd elsewhere) or close them yourself, then run cleanup again:"; printf '%s\n' "$left"
+        exit 1
+    fi
     # Only processes this run started are ever signalled (see run-procs.py).
     if [ -d "$run/scratch" ]; then
         # A run in progress first: ajx run and ajx ci answer SIGINT by stopping

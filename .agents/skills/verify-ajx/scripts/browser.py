@@ -86,9 +86,14 @@ def main():
         # Everything but 127.0.0.1 goes to a proxy on a closed local port, so
         # redirects, WebSockets and the like fail on this machine. The route
         # below only adds a clear record for the requests it sees.
+        # "<-loopback>" drops the browser's built-in exceptions (all of
+        # 127.0.0.0/8 and the link-local ranges), so 127.0.0.1 is the only
+        # address reached directly. No name is ever looked up.
         browser = p.chromium.launch(
-            proxy={"server": "http://127.0.0.1:9", "bypass": "127.0.0.1"},
-            args=["--force-webrtc-ip-handling-policy=disable_non_proxied_udp",
+            args=["--proxy-server=http://127.0.0.1:9",
+                  "--proxy-bypass-list=<-loopback>;127.0.0.1",
+                  "--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1",
+                  "--force-webrtc-ip-handling-policy=disable_non_proxied_udp",
                   "--webrtc-ip-handling-policy=disable_non_proxied_udp"],
         )
         context = browser.new_context(viewport={"width": 1280, "height": 900})
