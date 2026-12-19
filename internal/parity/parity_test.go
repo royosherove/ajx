@@ -400,6 +400,15 @@ func TestParityValidateAndDoctor(t *testing.T) {
 			gov.stdout = strings.ReplaceAll(gov.stdout, "    PROBLEMS: ['model identity check failed: exit 97']\n", "")
 		}
 		same(t, "doctor "+path, py, gov, nil)
+		// --offline runs no identity, preflight or container command in either CLI.
+		py, gov = runCLI(t, "py", dir, "doctor", path, "--offline"), runCLI(t, "go", dir, "doctor", path, "--offline")
+		for _, r := range []*result{&py, &gov} {
+			r.stdout = strings.SplitN(strings.TrimPrefix(r.stdout, banner), "\n", 2)[1]
+			if strings.Contains(r.stdout, "READY: the checked") || !strings.Contains(r.stdout, "SIGN-IN NOT CHECKED") && r.code == 0 {
+				t.Fatalf("doctor --offline %s claimed readiness: %s", path, r.stdout)
+			}
+		}
+		same(t, "doctor --offline "+path, py, gov, nil)
 	}
 }
 
@@ -496,6 +505,36 @@ func TestParityConsoleViews(t *testing.T) {
 			return canonJSON(s)
 		}
 		diff(t, strings.Join(args, " ")+" JSON", mask(rp.stdout), mask(rg.stdout))
+	}
+}
+
+// TestParityFinishedDemo runs `console demo DIR --finished` with both CLIs:
+// each must leave a finished simulated trial whose `since` view agrees.
+func TestParityFinishedDemo(t *testing.T) {
+	base := t.TempDir()
+	py, gov := filepath.Join(base, "py"), filepath.Join(base, "go")
+	dirs := marks("TRIAL", py, gov)
+	view := map[string]map[string]any{}
+	for which, dir := range map[string]string{"py": py, "go": gov} {
+		r := runCLI(t, which, base, "console", "demo", dir, "--finished", "--no-open")
+		defer runCLI(t, which, base, "console", "stop", dir)
+		want := "Ran it to the end without pauses. Reports: " + filepath.Join(realpath(dir), runDir, "..", "..", "index.html") + "\n"
+		if r.code != 0 || !strings.Contains(r.stdout, want) {
+			t.Fatalf("%s: exit %d\n%s\n%s", which, r.code, r.stdout, r.stderr)
+		}
+		if got := stageStatuses(t, filepath.Join(dir, runDir)); strings.Contains(got, "missing") || strings.Contains(got, "=failed") {
+			t.Errorf("%s stages: %s", which, got)
+		}
+		var doc map[string]any
+		json.Unmarshal([]byte(norm(runCLI(t, which, base, "console", "since", dir, "--cursor", "0").stdout, dirs)), &doc)
+		view[which] = doc
+	}
+	for _, key := range []string{"headline", "output", "runs"} {
+		a, _ := json.Marshal(view["py"][key])
+		b, _ := json.Marshal(view["go"][key])
+		if string(a) != string(b) || string(a) == "null" {
+			t.Errorf("since %s differs:\n python: %s\n go:     %s", key, a, b)
+		}
 	}
 }
 

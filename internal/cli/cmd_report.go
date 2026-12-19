@@ -19,6 +19,9 @@ import (
 
 var demoGenerate = demo.Generate
 
+// openConsole is replaceable in tests.
+var openConsole = consoleOpen
+
 func cmdReport(ns *Namespace) (int, error) {
 	sp, err := spec.Load(ns.Str("trial"), spec.LoadOpts{})
 	if err != nil {
@@ -225,7 +228,19 @@ func cmdConsole(ns *Namespace) (int, error) {
 		}
 		outf("Copied the console demo to %s. Its worker is simulated: no agent, model or network is used.\n",
 			shortHome(filepath.Dir(tf)))
-		return consoleOpen(tf, consoleOpenOpts{Port: ns.Int("port", 0), OpenBrowser: !ns.Bool("no_open")})
+		if ns.Bool("finished") {
+			var out string
+			_, failed := WithSignals(func(ctx context.Context) (int, error) {
+				var err error
+				out, err = demo.Finish(ctx, tf)
+				return 0, err
+			})
+			if failed != nil {
+				return 1, failed
+			}
+			outf("Ran it to the end without pauses. Reports: %s\n", filepath.Join(out, "index.html"))
+		}
+		return openConsole(tf, consoleOpenOpts{Port: ns.Int("port", 0), OpenBrowser: !ns.Bool("no_open")})
 	case "open":
 		return consoleOpen(trial, consoleOpenOpts{Port: ns.Int("port", 0), OpenBrowser: !ns.Bool("no_open"),
 			Foreground: ns.Bool("foreground")})
