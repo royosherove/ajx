@@ -11,11 +11,16 @@ HTML reports it writes, and reviews, starts and watches a trial in a local web p
 keeps proof. The feature recipes are in [features/](features/README.md); read the
 index, then the file for the feature you changed.
 
-Everything runs from the repository root. Set the helper once:
+The commands below are written for the repository root (the helper itself works
+from any folder of the checkout). Set the helper once:
 
 ```sh
 V=.agents/skills/verify-ajx/scripts/verify-ajx
 ```
+
+If your shell forgets variables between commands, set `V` again each time and save
+the run folder's path when `$V new` prints it: `new` makes another folder every
+time it is called.
 
 ## Hard limits
 
@@ -39,8 +44,8 @@ AJX has no server to keep alive. Launch means: build once, make a run folder, th
 start each drive inside it.
 
 ```sh
-$V build                 # go build into bin/ajx; prints "AJX <version> (go)"
-RUN=$($V new my-change)  # prints .ajx-local/verify/<time>-my-change-<pid>
+$V build                 # go build into bin/ajx; prints "AJX <version> (go)" and the skill fingerprint
+RUN=$($V new my-change)  # prints the absolute path of .ajx-local/verify/<time>-my-change-<pid>
 $V doctor "$RUN"         # must end with DOCTOR OK
 ```
 
@@ -73,9 +78,16 @@ step downloads from the network; nothing else in this skill does):
 $V tools     # venv in .ajx-local/verify-tools/, then Playwright and Chromium
 ```
 
+Any `python3` from 3.9 on will do. The venv (about 150 MB) stays in the ignored
+`.ajx-local/verify-tools/`; Playwright puts Chromium (about 300 MB) in its own cache
+in your home folder, and `pip` fills its cache. Nothing removes them for you. On a
+Linux that Playwright does not list as supported it says so and uses a fallback
+build, which is fine. If Chromium then fails to start, the error names the missing
+system libraries: install those with the system's package manager (on Debian or
+Ubuntu, `playwright install --with-deps chromium` does it and needs root).
+
 If the machine already has a Python with Playwright, point at it instead:
-`export AJX_VERIFY_BROWSER_PY=/path/to/python`. On Linux, Chromium may need system
-libraries; `playwright install --with-deps chromium` installs them and needs root.
+`export AJX_VERIFY_BROWSER_PY=/path/to/python`.
 
 ## Doctor
 
@@ -84,7 +96,8 @@ $V doctor "$RUN"
 ```
 
 Run it before driving and whenever something looks off. It changes nothing in the
-app or the run (it builds one temporary file to compare, then removes it). It answers:
+app or the run. (It builds one temporary file to compare and removes it; like any
+Go build, that uses Go's build cache.) It answers:
 
 | Line | Healthy answer |
 |---|---|
@@ -133,7 +146,8 @@ $V browser "$RUN" index ex/index.html snap=index shot=index
 
 Each call is a new page, so a recipe that clicks and then reads does both in one
 call. Exit code 0 means every step worked; 3 means a step failed (`LABEL-failed.png`
-shows the page); 4 means the page asked for something outside `127.0.0.1`.
+shows the page); 4 means the page asked for something outside `127.0.0.1`; 5 means
+the page logged an error (`LABEL.console-errors.txt` has it).
 
 Stable handles in the console: the four tabs (`role=tab`), the buttons
 **Check and start**, **Check now** and **Stop console**, and the region

@@ -34,7 +34,7 @@ Preconditions:
 - **Failure details.** Run `grep -o '"code": "[a-z_]*"' "$RUN/scratch/work/bad-out/ci-result.json"; grep -c '<failure' "$RUN/scratch/work/bad-out/junit.xml"`. The codes are `verification_failed` and `success_rate_below_target`; the count of `<failure` is at least `1`.
 - **Used folder.** Evaluate into the same folder again. Run `$V ajx "$RUN" ci-again ci ci-good/trial.toml --output good-out`. Exit code `2`; stdout names `output_not_fresh` and says the result was not written.
 - **Status of an evaluation.** Run `$V ajx "$RUN" ci-status status good-out`. Exit code `0`; the `fake-r1` row reads `succeeded`.
-- **Proof.** The recorded `.meta` files carry the three exit codes. Run `$V keep "$RUN" good-out/ci-result.json good-out/junit.xml bad-out/ci-result.json bad-out/junit.xml`, then `$V doctor "$RUN"` for `0 of them agent launches`.
+- **Proof.** The recorded `.meta` files carry the three exit codes. Run `$V keep "$RUN" good-out/ci-result.json good-out/junit.xml bad-out/ci-result.json bad-out/junit.xml`, then `$V doctor "$RUN"` for `0 of them agent launches`, and finish as the index says.
 
 ## Gotchas
 

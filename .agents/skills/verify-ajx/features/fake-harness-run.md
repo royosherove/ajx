@@ -42,7 +42,7 @@ Preconditions:
 - **Rebuild reports.** Run `$V ajx "$RUN" report report fake --no-synthesis`. Exit code `0`; stdout ends with the path of `index.html`.
 - **Export.** Run `$V ajx "$RUN" export export fake --run fake-r1 --dest exported`. Exit code `0`; `scratch/work/exported` holds `report.html`, `journey.html` and `asks.md`, and stdout ends with a `Review before sharing` line.
 - **Read the report.** Open the run's report. Run `$V browser "$RUN" report fake/ajx-reports/orders-cli/verify-fake/runs/fake-r1/report.html snap=report shot=report`. The snapshot has a heading that ends with `product asks` and `Verified success`.
-- **Proof.** Open `report-report.png` and look. Run `$V keep "$RUN" fake/ajx-reports exported`, then `$V doctor "$RUN"` for `0 of them agent launches`.
+- **Proof.** Open `report-report.png` and look. Run `$V keep "$RUN" fake/ajx-reports exported`, then `$V doctor "$RUN"` for `0 of them agent launches`, and finish as the index says.
 
 ## Gotchas
 

@@ -35,7 +35,7 @@ Preconditions:
 - **Offline doctor.** Check configuration without sign-in. Run `$V ajx "$RUN" doctor-offline doctor --offline first`. Exit code `0`; the output has `SKIPPED (--offline)` lines and ends with `CONFIG OK, SIGN-IN NOT CHECKED`, never `READY`.
 - **Dry run.** Print the plan. Run `$V ajx "$RUN" dry run --dry-run first`. Exit code `0`; stdout is the plan JSON, whose `order` lists `codex-default-r1`.
 - **Nothing was launched.** Confirm in a second view. Run `ls "$RUN/scratch/work/first/ajx-reports/orders-cli/first"; cat "$RUN/evidence/tripwire.log"; $V doctor "$RUN"`. The output folder holds `matrix-plan.json` and `task-prompt.md` and no `runs/`; the tripwire log holds only `--version` probes; doctor reports `0 of them agent launches`.
-- **Proof.** The recorded `.meta`, `.out` and `.err` files of the steps above, plus `$V keep "$RUN" first/trial.toml first/task-prompt.md`.
+- **Proof.** The recorded `.meta`, `.out` and `.err` files of the steps above, plus `$V keep "$RUN" first/trial.toml first/task-prompt.md`. Finish as the index says.
 
 ## Gotchas
 

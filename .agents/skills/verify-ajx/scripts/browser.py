@@ -16,7 +16,9 @@ or an .html file. Steps run in order:
 
 Every request that leaves 127.0.0.1 is listed in LABEL.requests.txt and makes
 the exit code 4: these pages are meant to work without the network.
-Exit codes: 0 done, 3 a step failed (LABEL-failed.png shows the page), 4 the page asked the network.
+Errors the page logs go to LABEL.console-errors.txt and make the exit code 5.
+Exit codes: 0 done, 3 a step failed (LABEL-failed.png shows the page), 4 the page
+asked the network, 5 the page logged an error.
 """
 import argparse
 import json
@@ -96,7 +98,9 @@ def main():
     print(f"requests outside this machine: {len(outside)}; page errors: {len(problems)}")
     if failed:
         return 3
-    return 4 if outside else 0
+    if outside:
+        return 4
+    return 5 if problems else 0
 
 
 if __name__ == "__main__":

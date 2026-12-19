@@ -21,8 +21,9 @@ the recipe. [The skill](../SKILL.md) explains the helper the recipes call.
 - Run page actions through `$V browser "$RUN" <label> <target> <steps>`.
 - Trial folders are short relative names; they live in the run's `scratch/work`.
 - Prefer roles and accessible names, and `--json` fields, over layout and wording.
+- A step `snap=NAME` under label `L` writes `evidence/L-NAME.aria.txt`; check a quoted text with `grep -F 'text' "$RUN/evidence/L-NAME.aria.txt"`. A snapshot puts one element per line, so text that sits on two lines of the page can be one line there.
 - Only `ajx example`, the console demo and `$V fake-trial` trials are ever run.
-- End with `$V keep` for the files that matter, then `$V cleanup "$RUN"`.
+- End every recipe the same way: `$V keep` for the files that matter, `$V doctor "$RUN"` once more, then `$V cleanup "$RUN"` and `ls "$RUN/evidence"`.
 
 ## Proof and skip reporting
 
