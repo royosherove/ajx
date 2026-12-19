@@ -399,6 +399,20 @@ def _why(res):
     return f"exit {res['exit_code']}" if res["exit_code"] != 0 else "credential errors in its output"
 
 
+PROMPT_SPACE = " \t\r\n\f\v"  # what may surround a prompt line; the native CLI trims the same characters
+
+
+def _task_warnings(spec):
+    """A task prompt that still holds a line of the scaffold's placeholder has no real task (an empty one does not load)."""
+    text, path = spec["task"]["prompt_text"], spec["task"]["prompt_path"]
+    placeholder = [line.strip(PROMPT_SPACE) for line in PROMPT_TEMPLATE[PROMPT_TEMPLATE.index("<"):].split("\n")]
+    placeholder = [line for line in placeholder if line]
+    if any(line.strip(PROMPT_SPACE) in placeholder for line in text.split("\n")):
+        return ["task prompt still holds the placeholder text from ajx init: replace the <...> "
+                f"lines in {path} with the real task"]
+    return []
+
+
 def cmd_validate(args):
     spec = specmod.load(args.trial)
     plan = specmod.run_plan(spec, _cells(args))
@@ -414,7 +428,7 @@ def cmd_validate(args):
     print(f"verify checks={len(spec['verify'])} setup={len(spec['setup'])} teardown={len(spec['teardown'])} "
           f"preflight={len(spec['preflight'])} task identity_cmd={'set' if spec['task'].get('identity_cmd') else 'unset'}")
     print(f"output_dir={spec['trial']['output_dir']}")
-    for warning in envcheck.shell_syntax_warnings(spec):
+    for warning in _task_warnings(spec) + envcheck.shell_syntax_warnings(spec):
         print(f"WARNING {warning}")
     wanted = {c["id"] for c, _ in plan}
     with tempfile.TemporaryDirectory() as tmp:  # probes the agent's tool shell; runs no identity commands
@@ -474,6 +488,8 @@ def _run(args):
     meta = runner.run_matrix(spec, only_cells=_cells(args), stages=stages, keep_workspace=args.keep_workspace,
                              log=log, dry_run=args.dry_run, synthesize=not args.no_synthesis)
     if args.dry_run:
+        for warning in _task_warnings(spec):  # the plan stays alone on stdout
+            print(f"WARNING {warning}", file=sys.stderr)
         print(json.dumps(meta, indent=2))
         return 0
     out = Path(spec["trial"]["output_dir"])
