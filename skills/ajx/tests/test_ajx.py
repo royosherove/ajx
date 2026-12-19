@@ -1392,7 +1392,9 @@ class PublicReportViewTest(unittest.TestCase):
                       '<div class="table-wrap" tabindex="0" role="region" aria-label="Technical comparison table"><table>', body)
         self.assertEqual(body.count('<th scope="col">'), 12)
         page = report_ui.page("T", body, view="matrix")
-        for rule in ("#measurements th { white-space: normal }", ".scroll-hint {", "[data-scroll-hint]"):
+        # In print the box cannot scroll, so the table is tightened to fit the paper.
+        for rule in ("#measurements th { white-space: normal }", ".scroll-hint {", "[data-scroll-hint]",
+                     "  #measurements table { min-width: 0; font-size: 10px }"):
             self.assertIn(rule, page)
 
 if __name__ == "__main__":

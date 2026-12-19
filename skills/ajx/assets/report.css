@@ -208,6 +208,10 @@ td small { display: block; color: var(--muted); font-size: 10px; margin-top: 3px
   .ask-main { grid-template-columns: 40px 1fr 140px }
   .ask-cost { display: grid; grid-column: auto; border-top: 0; border-left: 1px solid var(--line); padding: 0 0 0 10px }
   .table-wrap, .journey-map { overflow: visible }
+  #measurements table { min-width: 0; font-size: 10px }
+  #measurements td, #measurements th { padding: 6px 4px }
+  #measurements th { font-size: 9px }
+  #measurements .badge { white-space: normal }
   .journey-map svg { width: 100%; min-width: 0; height: auto }
   .compare-grid { grid-template-columns: repeat(2, 1fr) }
   a { color: inherit }

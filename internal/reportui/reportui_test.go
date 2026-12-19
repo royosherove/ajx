@@ -133,7 +133,9 @@ func TestTechnicalComparisonTableCanBeReachedAtAnyWidth(t *testing.T) {
 		t.Fatalf("the hint names 12 columns, the table has %d", got)
 	}
 	page := Page("T", body, "", "matrix", false)
-	for _, rule := range []string{"#measurements th { white-space: normal }", ".scroll-hint {", "[data-scroll-hint]"} {
+	// In print the box cannot scroll, so the table is tightened to fit the paper.
+	for _, rule := range []string{"#measurements th { white-space: normal }", ".scroll-hint {", "[data-scroll-hint]",
+		"  #measurements table { min-width: 0; font-size: 10px }"} {
 		if !strings.Contains(page, rule) {
 			t.Errorf("page lacks %q", rule)
 		}
