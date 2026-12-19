@@ -245,6 +245,31 @@ func Value(v any) string {
 	return pyfmt.Str(v)
 }
 
+// Plain is report_ui.plain: a recorded value as reading text. Lists are
+// joined with ", " ("none" when empty), booleans are yes/no, None and "" are
+// "unknown" and mappings are sorted JSON.
+func Plain(v any) string {
+	switch t := v.(type) {
+	case bool:
+		if t {
+			return "yes"
+		}
+		return "no"
+	case []any:
+		if len(t) == 0 {
+			return "none"
+		}
+		items := make([]string, len(t))
+		for i, item := range t {
+			items[i] = Plain(item)
+		}
+		return strings.Join(items, ", ")
+	case []string, []M:
+		return Plain(util.List(v))
+	}
+	return Value(v)
+}
+
 func profileName(r M) any { return util.Or(r["profile_id"], r["id"], r["name"]) }
 
 func profileLabel(r M) string {
@@ -1321,16 +1346,24 @@ func MatrixBody(spec M, rows, cells []M, consistency M, registers map[string]M, 
 		model := util.Or(row["model_id"], row["model_requested"], "Default model")
 		asks := util.Maps(data["asks"])
 		profiles := ConfigurationValues(row)
-		var header []string
+		// Known profile facts keep a line each; unknown ones share one quiet line.
+		var header, unknown []string
 		for _, p := range profiles[:4] {
-			header = append(header, Esc(p[0])+": "+Esc(p[1]))
+			if p[1] == "unknown" {
+				unknown = append(unknown, Esc(p[0]))
+			} else {
+				header = append(header, Esc(p[0])+": "+Esc(p[1]))
+			}
+		}
+		if len(unknown) > 0 {
+			header = append(header, `<span class="run-unknown">Unknown: `+strings.Join(unknown, ", ")+`</span>`)
 		}
 		out = append(out, fmt.Sprintf(`<article class="run-card" data-item data-order="%d" data-kinds="%s" `, i, Esc(row["harness"]))+
 			fmt.Sprintf(`data-asks="%d" data-elapsed="%s" data-failed="%s">`, len(asks), Esc(row["elapsed_seconds"]), Esc(row["failed_tool_calls"]))+
-			`<header><label class="select-run js-only"><input type="checkbox" data-select-run checked>`+
+			`<header><p class="run-verdict">`+Status(row["verified"])+`</p><label class="select-run js-only"><input type="checkbox" data-select-run checked>`+
 			Esc(row["run_id"])+`</label><h3>`+Esc(product)+` `+Esc(util.Or(row["product_version"], "unknown version"))+`</h3>`+
 			`<div class="run-config"><strong>`+Esc(row["harness"])+`</strong><br>`+Esc(model)+`<br>`+
-			Esc(row["config"])+` configuration · `+Esc(row["run_id"])+`<br>`+strings.Join(header, "<br>")+`</div>`+Status(row["verified"])+
+			Esc(row["config"])+` configuration · `+Esc(row["run_id"])+`<br>`+strings.Join(header, "<br>")+`</div>`+
 			`<dl class="run-facts"><div><dt>Task time</dt>`+
 			`<dd>`+Esc(Duration(row["elapsed_seconds"]))+`</dd></div><div><dt>Output tokens</dt>`+
 			`<dd>`+Esc(Number(row["output_tokens"]))+` <span class="small muted">(`+Esc(util.Or(row["usage_status"], "unavailable"))+`)</span></dd></div>`+
@@ -1378,7 +1411,8 @@ func MatrixBody(spec M, rows, cells []M, consistency M, registers map[string]M, 
 	out = append(out, `<section class="section" id="measurements"><h2>Technical comparison</h2>`+
 		`<p class="section-intro">Complete run measurements. Missing telemetry stays unavailable. `+
 		`Output tokens use each model’s tokenizer; provider dollars and credits keep separate units.</p>`+
-		`<div class="table-wrap"><table><thead><tr>`)
+		`<p class="scroll-hint" data-scroll-hint>Scroll the table sideways to see all 12 columns.</p>`+
+		`<div class="table-wrap" tabindex="0" role="region" aria-label="Technical comparison table"><table><thead><tr>`)
 	headings := []string{"Run / product version", "Harness / model", "Environment / backend", "Agent profile / extensions",
 		"Environment cleanup", "Verified", "Task time", "Calls / failed", "Output tokens", "Asks", "Provider USD", "Credits"}
 	var th strings.Builder
@@ -1432,7 +1466,7 @@ func MatrixBody(spec M, rows, cells []M, consistency M, registers map[string]M, 
 	}
 	out = append(out, `<section class="section"><h2>Comparability and provenance</h2><div class="panel"><dl class="coverage">`)
 	for _, key := range consistencyOrder(consistency) {
-		out = append(out, `<dt>`+Esc(strings.ReplaceAll(key, "_", " "))+`</dt><dd>`+Esc(consistency[key])+`</dd>`)
+		out = append(out, `<dt>`+Esc(strings.ReplaceAll(key, "_", " "))+`</dt><dd>`+Esc(Plain(consistency[key]))+`</dd>`)
 	}
 	out = append(out, `</dl></div><details class="panel"><summary>Complete matrix, variance, and source records</summary>`+
 		mdlite.Render(markdown)+"</details></section>")
