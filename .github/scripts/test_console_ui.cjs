@@ -41,7 +41,11 @@ function components() {
   script = script.replace(moduleReturn,
     "return { supported, render, verify(s, r) { L.s = s; return verifySection(s, r); } };");
   script = script.replace(moduleReturn, "return { supported, render, outcome };");
-  script += "\nglobalThis.components = { runStage, stageStatus, verificationBadge, verificationWarning, verifyText, Live, Results };\n})();";
+  // The Plan tab's pure helpers: what the short list and the Start card say.
+  const shared = "shared: { envName,";
+  assert.equal(script.split(shared).length, 2, "expected the Plan module's shared helpers");
+  script = script.replace(shared, "plan: { warnLines, gloss, totalText, budgetHint, simulated }, " + shared);
+  script += "\nglobalThis.components = { runStage, stageStatus, verificationBadge, verificationWarning, verifyText, modelHint, Live, Results, Coach };\n})();";
   const context = {
     Node, URLSearchParams, location: { hash: "" },
     sessionStorage: { getItem: () => null },
@@ -133,5 +137,76 @@ test("the plan box rules do not reserve tag space or allow a break anywhere", ()
     assert.doesNotMatch(rule, /overflow-wrap:\s*anywhere/);
     assert.doesNotMatch(rule, /word-break:\s*break-all/);
     assert.doesNotMatch(rule, /padding-right/);
+  }
+});
+
+// ---------------------------------------------------------------- the Plan tab's short list and Start card
+const planModel = (workers, reporter = "console-demo", run = {}) => ({
+  workers: workers.map((cli, i) => ({ id: `w${i}`, cli, model: "", models: [], env: "@local" })),
+  envs: [{ id: "@local", kind: "folder" }], reporter: { cli: reporter, model: "", auth: "" },
+  run: { minutes: 5, attempts: 1, budget: "", parallel: 1, ...run },
+});
+
+test("a readiness warning is shown as short lines, with plain words for the common one", () => {
+  const { warnLines, gloss } = ui.Coach.plan;
+  const doctor = "an aws command or SDK call in the agent's tool shell that omits the task's --profile acts as 123456789012 (the model's account), "
+    + "not as the task identity; teardown does not look there. Effective AWS environment settings AWS_REGION come from harness settings ~/.claude/settings.json; "
+    + "skipping shell startup does not disable these harness settings";
+  const lines = warnLines(doctor);
+  assert.equal(lines.length, 4);
+  assert.equal(lines[1], "Teardown does not look there.");
+  assert.match(lines[2], /settings\.json\.$/, "a path with dots stays in one line");
+  assert.equal(lines.join(" ").replace(/\W/g, "").toLowerCase(), doctor.replace(/\W/g, "").toLowerCase(), "no word of the warning is dropped");
+  assert.match(gloss(doctor), /^In short: /);
+  assert.equal(gloss("shell startup files are inherited"), null, "an unknown warning gets no invented summary");
+});
+
+test("the limit row says how much work Start asks for", () => {
+  const { totalText, budgetHint } = ui.Coach.plan;
+  assert.match(totalText(planModel(["console-demo"])), /^In all: 1 run, at most 5 min of worker time/);
+  assert.match(totalText(planModel(["claude-code", "kiro-cli"], "claude-code", { attempts: 3 })), /^In all: 6 runs, at most 30 min/);
+  const two = planModel(["claude-code"]);
+  two.workers[0].models = ["sonnet", "opus"];
+  assert.match(totalText(two), /^In all: 2 runs, at most 10 min/, "one run per compared model");
+  assert.match(budgetHint(planModel(["claude-code"])), /Claude Code stops at this amount\.$/);
+  assert.match(budgetHint(planModel(["claude-code", "kiro-cli"])), /other agents ignore it/);
+  assert.match(budgetHint(planModel(["kiro-cli"])), /do not enforce a budget/);
+});
+
+test("only the all-simulated demo is called free", () => {
+  const { simulated } = ui.Coach.plan;
+  assert.equal(simulated(planModel(["console-demo"])), true);
+  assert.equal(simulated(planModel(["console-demo", "claude-code"])), false, "one real worker can cost money");
+  assert.equal(simulated(planModel(["console-demo"], "claude-code")), false, "a real reporter can cost money");
+  assert.equal(simulated(planModel([])), false);
+});
+
+test("the model hint says the empty default once", () => {
+  const own = ui.modelHint("claude-code", ["sonnet"], "Claude aliases follow your provider's defaults.");
+  assert.equal(own.match(/leave it empty/gi).length, 1);
+  const theirs = ui.modelHint("console-demo", [], "Use a model ID accepted by this agent, or leave it empty for the agent's default.");
+  assert.equal(theirs.match(/leave it empty/gi).length, 1);
+  assert.doesNotMatch(theirs, /suggestion does not confirm/, "nothing about suggestions when there are none");
+});
+
+test("every plan setting still has its control on the page", () => {
+  // The nothing-lost list of the Plan editor: the model path each control edits. A redesign may move
+  // a control or fold it away; it may not drop one.
+  const source = fs.readFileSync(path.resolve(__dirname, "../../skills/ajx/assets/console.js"), "utf8");
+  const plain = ["task.prompt", "task.materials", "task.fixture", "task.human", "task.setup", "run.minutes", "run.attempts", "run.budget",
+    "run.parallel", "run.report_minutes", "run.workspace", "run.shell", "run.output_dir", "reporter.cli", "reporter.model", "reporter.auth",
+    "account.on", "account.identity", "account.preflight", "account.teardown"];
+  for (const key of plain) assert.ok(source.includes(`"${key}"`), `a control for ${key}`);
+  const perItem = ["name", "type", "path", "contains", "run", "expect_exit", "expect_stdout", "where", "url", "expect_status", "expect_body",  // a check
+    "id", "kind", "image", "network", "required", "limits", "docker_host", "tools",                                                         // an environment
+    "cli", "model", "models", "effort", "config", "skills", "skillPaths", "auth", "env", "remove"];                                          // a worker
+  for (const field of perItem) assert.ok(source.includes(`p("${field}")`), `a control for the ${field} of a check, environment or worker`);
+  for (const box of ["task", "checks", "run", "reporter", "account", "advanced", "x-in", "x-out"]) {
+    assert.ok(source.includes(`row("${box}",`), `the ${box} box is a row a person can open`);
+  }
+  for (const text of ["+ Add check", "+ Add worker to compare", "+ Add worker here", "+ Fresh folder on my machine", "+ Fresh profile on my machine",
+    "+ Container", "Remove environment", "Remove worker", "Check now", "I accept these warnings for this run", "Run again here",
+    "Run again in a fresh folder", "What this writes", "View trial.toml", "Advanced: details and trial.toml", "Apply recipe", "Show me", "Reload"]) {
+    assert.ok(source.includes(text), `the “${text}” control`);
   }
 });
