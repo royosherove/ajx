@@ -31,7 +31,9 @@ time it is called.
   start** on it, and never plain `ajx doctor` on it (that checks sign-in).
 - **Run `ajx` only through `$V ajx`.** It gives each call an empty environment, a
   throwaway home folder and refusing stand-ins for agent, `aws` and `docker`
-  commands. A bare `bin/ajx` has none of that.
+  commands. A bare `bin/ajx` has none of that. It also refuses an argument that
+  is a path outside this run's `scratch/work`, so a drive cannot reach someone
+  else's trial or console.
 - **Never `ajx console stop --all`** and never `ajx update`. The first stops every
   console of this user, including other people's work; the second contacts the
   release server. The helper refuses both, in any spelling (`ajx` accepts shortened
@@ -107,9 +109,11 @@ Go build, that uses Go's build cache.) It answers:
 | `tripwire` | `0 of them agent launches`. Anything else means a drive tried to start a real agent: stop and find out why. |
 | `console` | each console this run started: `up, pid N owns 127.0.0.1:PORT and answers`, or `stopped`. The server is found by its own command line among the run's processes, and must be the one listening on that port. |
 | `others` | how many consoles belong to other runs. Never drive or stop those. |
-| `procs` | the processes of this run that are alive |
+| `procs` | the processes this run started that are alive |
+| `guests` | shown only when a process the run did not start sits in its scratch folder (a shell left there, say). Cleanup will not delete the folder under it. |
 
-It exits 0 with `DOCTOR OK`, or 1 with `DOCTOR NOT OK`.
+It exits 0 with `DOCTOR OK`, or 1 with `DOCTOR NOT OK`. Without a build it still
+runs to the end and says `DOCTOR NOT OK`.
 
 ## Drive
 
@@ -147,9 +151,14 @@ $V browser "$RUN" index ex/index.html snap=index shot=index
 | `snap=NAME` | saves the accessibility tree as `LABEL-NAME.aria.txt` |
 | `shot=NAME` | saves a full-page screenshot as `LABEL-NAME.png` |
 
+`NAME` takes letters, digits, `.`, `-` and `_`. A call that would write over a
+file already in the evidence is refused with exit code 2 before the page opens:
+pick another label or name.
+
 Each call is a new page, so a recipe that clicks and then reads does both in one
 call. Exit code 0 means every step worked; 3 means a step failed (`LABEL-failed.png`
-shows the page); 4 means the page asked for something outside `127.0.0.1`; 5 means
+shows the page); 4 means the page asked for something outside `127.0.0.1` (the
+request is blocked before it leaves and listed in `LABEL.requests.txt`); 5 means
 the page logged an error (`LABEL.console-errors.txt` has it).
 
 Stable handles in the console: the four tabs (`role=tab`), the buttons
@@ -173,12 +182,14 @@ survives cleanup:
 
 - `LABEL.meta`, `.out`, `.err` for every command;
 - `LABEL-NAME.aria.txt` and `.png` for every page looked at, with `LABEL.steps.txt`,
-  `LABEL.requests.txt` (requests that left this machine) and `LABEL.console-errors.txt`;
+  `LABEL.requests.txt` (requests the page tried to send off this machine; they are
+  blocked) and `LABEL.console-errors.txt`;
 - `tripwire.log`: every agent, `aws` or `docker` command a drive tried to start by
   name. A call by full path goes around the stand-ins and is not seen;
 - `kept/`: files the app wrote. Copy them before cleanup:
   `$V keep "$RUN" demo/ajx-reports` (paths relative to `scratch/work`; a path kept
-  before is refused, not replaced).
+  before is refused, not replaced, and so is one that leaves `scratch/work`
+  through a link).
 
 Evidence can hold local paths and the page key of a console that has since stopped.
 Keep it out of commits, issues and pull requests; quote only what a reader needs.
@@ -209,7 +220,7 @@ processes; do not trust the names.
 | `ajx run --dry-run` | none | none | **not write-free**: `matrix-plan.json` and a copy of the prompt in the output folder |
 | `ajx run`, `ajx ci` on a fake trial | none | version probes (`docker`, `git`, `node`, `npm`, `python3`, `uv`, `uname`), the shell worker, the check, `ps` | the output folder; a workspace that is moved into it afterwards |
 | `ajx console demo` | loopback only: one listening port on `127.0.0.1` (plus short-lived binds on loopback addresses while it picks the port); no outgoing connection | a background `ajx console serve`; `docker context inspect` and `docker image ls` while the page is open | `<trial>/.ajx-console/` |
-| the demo run | none | a scripted `sh` worker; its workspace is a fresh folder under `/tmp`, moved into the output folder afterwards | the output folder |
+| the demo run | none | a scripted `sh` worker; its workspace is a fresh folder under the temporary folder (`$TMPDIR`, which the helper points at the run's `scratch/tmp`), moved into the output folder afterwards | the output folder |
 
 Two things the names hide. Plain `ajx doctor`, `ajx run` and `ajx ci` call
 `aws sts get-caller-identity` when the calling shell sets `CLAUDE_CODE_USE_BEDROCK`,
@@ -228,14 +239,24 @@ leaves a console running only together with its `console stop`.
 $V cleanup "$RUN"
 ```
 
-It stops what this run started and nothing else. A process belongs to the run when
-it works inside the run folder, names the run folder in its command line, or was
-started by such a process. Cleanup sends SIGINT to an `ajx run` or `ajx ci` of the
-run (AJX then stops its own worker and cleans up) and waits for it, closes a page
-driver left open, stops each console of the run, and only when no process of the
-run is left deletes `scratch/`. It never kills by name and never trusts a process
-ID read from a file. If something is still alive it lists the process IDs, deletes
+It signals only what this run started. The helper starts every process of a run
+with `AJX_VERIFY_RUN=<run folder>` in its environment; a process was started by
+the run when it carries that mark or descends from one that does. Cleanup sends
+SIGINT to an `ajx run` or `ajx ci` of the run (AJX then stops its own worker and
+cleans up) and waits for it, closes a page driver left open, stops each console
+of the run by its own folder (`ajx console stop <dir>`), and sends SIGTERM to
+anything else the run started and left behind. Only when none of them is alive
+does it delete `scratch/`. It never kills by name and never trusts a process ID
+read from a file. If something is still alive it lists the process IDs, deletes
 nothing and exits 1.
+
+A process the run did not start is never signalled. If one sits in the run's
+scratch folder (your own shell after `cd`, say), cleanup names it, deletes nothing
+and exits 1: move it out and run cleanup again. Cleanup works without a build.
+
+One limit: a process that drops its environment, outlives its parent and works
+outside the run folder carries no mark and is not seen. The helper keeps AJX's
+temporary files inside the run for this reason.
 
 `evidence/` stays. After cleanup, check it:
 
@@ -249,7 +270,8 @@ are yours to delete when their evidence is no longer needed.
 
 ## Helpers
 
-Both are in `scripts/` and are executable.
+All three are in `scripts/` and are executable: `verify-ajx` (the one you call),
+`browser.py` and `run-procs.py`.
 
 | Command | Use |
 |---|---|
@@ -263,8 +285,10 @@ Both are in `scripts/` and are executable.
 | `$V keep RUN PATH...` | copy files or folders from `scratch/work` into `evidence/kept/` |
 | `$V cleanup RUN` | stop this run's processes, delete its scratch, keep its evidence |
 
-`scripts/run-procs.py RUN` lists the run's live processes; doctor and cleanup call
-it, and you can too when cleanup says something is still alive.
+`scripts/run-procs.py RUN` lists the live processes the run started, and
+`scripts/run-procs.py --guests RUN` the ones it did not start that sit in its
+scratch folder. Doctor and cleanup call it, and you can too when cleanup says
+something is still alive.
 
 ## Keeping this skill true
 

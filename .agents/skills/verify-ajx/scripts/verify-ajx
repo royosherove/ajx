@@ -51,18 +51,23 @@ ajx_argv() {
     if [ "${AJX_VERIFY_IMPL:-go}" = python ]; then
         ajx_cmd=("${AJX_VERIFY_PY:-python3}" -I "$root/skills/ajx/bin/ajx")
     else
-        [ -x "$root/bin/ajx" ] || die "bin/ajx is missing: run 'verify-ajx build' first"
+        [ -x "$root/bin/ajx" ] || return 1
         ajx_cmd=("$root/bin/ajx")
     fi
 }
 
+need_ajx() { ajx_argv || die "bin/ajx is missing: run 'verify-ajx build' first"; }
+
 # Every ajx call of a run gets an empty environment (no credential or provider
 # variable reaches it), a throwaway HOME (no sign-in to find), the shims first
-# on PATH, and the scratch work folder as its current directory.
+# on PATH, its temporary files inside the run, and the scratch work folder as
+# its current directory. AJX_VERIFY_RUN marks the process as started by this
+# run: doctor and cleanup find the run's processes by that mark.
 in_run_env() {
     local run=$1; shift
+    mkdir -p "$run/scratch/tmp"
     (cd "$run/scratch/work" && env -i HOME="$run/scratch/home" PATH="$run/scratch/shims:$PATH" \
-        TMPDIR="${TMPDIR:-/tmp}" LANG="${LANG:-C}" NO_COLOR=1 \
+        TMPDIR="$run/scratch/tmp" LANG="${LANG:-C}" NO_COLOR=1 AJX_VERIFY_RUN="$run" \
         AJX_VERIFY_TRIPWIRE="$run/evidence/tripwire.log" AJX_DEMO_PACE="${AJX_DEMO_PACE:-0.2}" \
         "$@")
 }
@@ -115,20 +120,33 @@ try: print(json.load(open(sys.argv[1])).get(sys.argv[2], ""))
 except Exception: print("")' "$1" "$2"
 }
 
-# Live processes of this run, "PID<TAB>COMMAND" per line (see run-procs.py).
+# Live processes this run started, "PID<TAB>COMMAND" per line (see run-procs.py).
 run_pids() { python3 "$here/run-procs.py" "$1"; }
+# Processes the run did not start whose current folder is in its scratch.
+run_guests() { python3 "$here/run-procs.py" --guests "$1"; }
 
 # The pid of the console server of one trial folder, found among the run's own
 # processes by its command line. server.json is never trusted for this.
 console_pid() {
-    local run=$1 trial=$2 pid cmd
-    run_pids "$run" | while IFS=$'\t' read -r pid cmd; do
-        case "$cmd" in *" console serve $trial/trial.toml"*) echo "$pid"; break ;; esac
-    done
+    local run=$1 trial=$2 pid cmd list
+    list=$(run_pids "$run")
+    while IFS=$'\t' read -r pid cmd; do
+        case "$cmd" in *" console serve $trial/trial.toml"*) echo "$pid"; return 0 ;; esac
+    done <<< "$list"
 }
 
 safe_name() {
     case "$1" in ""|.|..|*[!A-Za-z0-9_.-]*) die "$2: letters, digits, . - and _ only" ;; esac
+    [ "${#1}" -le 60 ] || die "$2: 60 characters at most"
+}
+
+# Is PATH (which need not exist yet) inside this run's scratch/work folder,
+# once every link and .. in it is followed?
+in_work() {
+    local real
+    real=$(python3 -c 'import os,sys; print(os.path.realpath(sys.argv[1]))' "$2")
+    case "$real" in "$1/scratch/work"|"$1/scratch/work"/*) return 0 ;; esac
+    return 1
 }
 
 # Reserve LABEL (or LABEL-2, LABEL-3, ...) in the evidence folder without ever
@@ -136,7 +154,10 @@ safe_name() {
 claim_label() {
     local run=$1 label=$2 cand=$2 n=2
     safe_name "$label" label
-    while ! (set -C; : > "$run/evidence/$cand.meta") 2>/dev/null; do cand="$label-$n"; n=$((n + 1)); done
+    while ! (set -C; : > "$run/evidence/$cand.meta") 2>/dev/null; do
+        [ -e "$run/evidence/$cand.meta" ] || die "cannot write evidence/$cand.meta"
+        cand="$label-$n"; n=$((n + 1))
+    done
     printf '%s\n' "$cand"
 }
 
@@ -162,11 +183,11 @@ cmd_doctor() {
         rm -f "$probe" "$run/scratch/doctor-build.err"
     fi
 
-    local name
+    local name shims_ok=1
     for name in $shim_names; do
-        [ "$(in_run_env "$run" sh -c "command -v $name")" = "$run/scratch/shims/$name" ] || { echo "shims:    $name does NOT resolve to the shim"; bad=1; }
+        [ "$(in_run_env "$run" sh -c "command -v $name")" = "$run/scratch/shims/$name" ] || { echo "shims:    $name does NOT resolve to the shim"; bad=1; shims_ok=0; }
     done
-    [ "$bad" = 0 ] && echo "shims:    agent, aws and docker commands resolve to the shims"
+    [ "$shims_ok" = 0 ] || echo "shims:    agent, aws and docker commands resolve to the shims"
 
     local calls=0 alarms=0 tool args
     while IFS=$'\t' read -r tool args; do
@@ -201,14 +222,22 @@ cmd_doctor() {
     done < <(console_trials "$run")
     [ "$found" = 1 ] || echo "console:  none started by this run"
     local others
-    ajx_argv
-    others=$(in_run_env "$run" "${ajx_cmd[@]}" console list 2>/dev/null | grep '^pid ' | grep -vc "$run/" || true)
-    echo "others:   $others console(s) of other runs on this machine: never stop or drive them"
+    if ajx_argv; then
+        others=$(in_run_env "$run" "${ajx_cmd[@]}" console list 2>/dev/null | grep '^pid ' | grep -vcF "$run/" || true)
+        echo "others:   $others console(s) of other runs on this machine: never stop or drive them"
+    else
+        echo "others:   not counted (no build to ask)"
+    fi
 
     local procs
     procs=$(run_pids "$run")
     echo "procs:    $(printf '%s' "$procs" | grep -c . || true) process(es) of this run alive"
     [ -z "$procs" ] || printf '%s\n' "$procs" | sed 's/^/          /'
+    procs=$(run_guests "$run")
+    if [ -n "$procs" ]; then
+        echo "guests:   process(es) this run did not start sit in its scratch folder; cleanup will not delete it under them"
+        printf '%s\n' "$procs" | sed 's/^/          /'
+    fi
 
     if [ "$bad" = 0 ]; then echo "DOCTOR OK"; else echo "DOCTOR NOT OK"; exit 1; fi
 }
@@ -231,8 +260,24 @@ cmd_ajx() {
     if [ "$has_console$has_stop$has_all" = 111 ]; then
         die "refused: 'console stop --all' stops other people's consoles too"
     fi
-    case "${1:-}" in update) die "refused: 'ajx update' contacts the release server and can replace the installed CLI" ;; esac
-    ajx_argv
+    # The first word that is not an option is the command.
+    for arg in "$@"; do
+        case "$arg" in
+            -*) continue ;;
+            update) die "refused: 'ajx update' contacts the release server and can replace the installed CLI" ;;
+        esac
+        break
+    done
+    # A path that leaves this run's work folder could reach someone else's
+    # trial or console. Relative names without .. always stay inside.
+    for arg in "$@"; do
+        arg=${arg#--*=}
+        case "$arg" in
+            /*) in_work "$run" "$arg" || die "refused: '$arg' is outside this run's scratch/work" ;;
+            ..|../*|*/..|*/../*) in_work "$run" "$run/scratch/work/$arg" || die "refused: '$arg' is outside this run's scratch/work" ;;
+        esac
+    done
+    need_ajx
     # A label used before gets a number, so nothing recorded is overwritten.
     label=$(claim_label "$run" "$label")
     local out="$run/evidence/$label" code=0 started
@@ -280,9 +325,10 @@ cmd_keep() {
         case "/$item/" in //*|*/../*|*/./*) die "keep takes paths inside scratch/work, without . or .. : $item" ;; esac
         src="$run/scratch/work/$item"
         [ -e "$src" ] || die "nothing at scratch/work/$item"
+        in_work "$run" "$src" || die "keep copies only what is really inside scratch/work, not through a link: $item"
         [ ! -e "$run/evidence/kept/$item" ] || die "already kept, not overwritten: evidence/kept/$item"
         mkdir -p "$run/evidence/kept/$(dirname "$item")"
-        cp -R "$src" "$run/evidence/kept/$item"
+        cp -RP "$src" "$run/evidence/kept/$item"
         echo "kept evidence/kept/$item"
     done
 }
@@ -296,11 +342,11 @@ cmd_browser() {
     [ -x "$py" ] || die "no browser tools: run 'verify-ajx tools', or point AJX_VERIFY_BROWSER_PY at a Python that has Playwright"
     # Only pages and consoles of this run: the target must be inside scratch/work.
     case "$target" in /*) ;; *) target="$run/scratch/work/$target" ;; esac
+    in_work "$run" "$target" || die "the target must be inside this run's scratch/work"
     target=$(python3 -c 'import os,sys; print(os.path.realpath(sys.argv[1]))' "$target")
-    case "$target" in "$run/scratch/work"/*) ;; *) die "the target must be inside this run's scratch/work" ;; esac
     [ -e "$target" ] || die "no such page or trial folder: $target"
     label=$(claim_label "$run" "$label")
-    "$py" "$here/browser.py" --evidence "$run/evidence" --label "$label" --target "$target" "$@" || code=$?
+    AJX_VERIFY_RUN="$run" "$py" "$here/browser.py" --evidence "$run/evidence" --label "$label" --target "$target" "$@" || code=$?
     {
         printf 'command: browser %q' "${target#"$run"/scratch/work/}"; printf ' %q' "$@"; printf '\n'
         echo "finished: $(date -u +%Y-%m-%dT%H:%M:%SZ)"
@@ -310,38 +356,67 @@ cmd_browser() {
     return "$code"
 }
 
+# Wait up to $1 seconds for the given pids to be gone.
+wait_gone() {
+    local limit=$1 n=0 pid alive; shift
+    while [ "$n" -lt "$limit" ]; do
+        alive=0
+        for pid in "$@"; do kill -0 "$pid" 2>/dev/null && alive=1; done
+        [ "$alive" = 1 ] || return 0
+        sleep 1; n=$((n + 1))
+    done
+}
+
 cmd_cleanup() {
-    local run pid cmd trial left n
+    local run pid cmd trial left list asked
     run=$(run_dir "${1:-}")
+    # Only processes this run started are ever signalled (see run-procs.py).
     if [ -d "$run/scratch" ]; then
         # A run in progress first: ajx run and ajx ci answer SIGINT by stopping
         # their worker and cleaning up. A page driver still open is closed.
-        run_pids "$run" | while IFS=$'\t' read -r pid cmd; do
+        asked=()
+        list=$(run_pids "$run")
+        while IFS=$'\t' read -r pid cmd; do
             case "$cmd" in
-                *" console serve "*|*__ajx_owned_process*|*"/scripts/verify-ajx "*) ;;
-                *"/browser.py --evidence $run/evidence "*) echo "closing page driver pid $pid"; kill -TERM "$pid" 2>/dev/null || true ;;
-                *"ajx run "*|*"ajx ci "*) echo "stopping run pid $pid"; kill -INT "$pid" 2>/dev/null || true ;;
+                ""|*" console serve "*|*__ajx_owned_process*) ;;
+                *"/browser.py --evidence $run/evidence "*) echo "closing page driver pid $pid"; kill -TERM "$pid" 2>/dev/null || true; asked+=("$pid") ;;
+                *"ajx run "*|*"ajx ci "*) echo "stopping run pid $pid"; kill -INT "$pid" 2>/dev/null || true; asked+=("$pid") ;;
             esac
-        done
-        n=0
-        while [ "$n" -lt 90 ] && run_pids "$run" | grep -v ' console serve ' | grep -q .; do sleep 1; n=$((n + 1)); done
-        # Then the consoles, each one found by its own command line.
-        ajx_argv
-        run_pids "$run" | while IFS=$'\t' read -r pid cmd; do
+        done <<< "$list"
+        [ "${#asked[@]}" = 0 ] || wait_gone 90 "${asked[@]}"
+        # Then the consoles, each one found by its own command line and
+        # stopped by its own folder.
+        asked=()
+        list=$(run_pids "$run")
+        while IFS=$'\t' read -r pid cmd; do
             case "$cmd" in *" console serve $run/scratch/work/"*) ;; *) continue ;; esac
             trial=${cmd##*" console serve "}; trial=${trial%%/trial.toml*}
-            if [ "$(json_field "$trial/.ajx-console/server.json" pid)" = "$pid" ]; then
+            asked+=("$pid")
+            if [ "$(json_field "$trial/.ajx-console/server.json" pid)" = "$pid" ] && ajx_argv; then
                 in_run_env "$run" "${ajx_cmd[@]}" console stop "$trial" || true
             else
-                echo "stopping console pid $pid (its server.json does not name it)"; kill -TERM "$pid" 2>/dev/null || true
+                echo "stopping console pid $pid by signal (no build, or its server.json does not name it)"; kill -TERM "$pid" 2>/dev/null || true
             fi
-        done
-        n=0
-        while [ "$n" -lt 10 ] && run_pids "$run" | grep -q .; do sleep 1; n=$((n + 1)); done
+        done <<< "$list"
+        [ "${#asked[@]}" = 0 ] || wait_gone 10 "${asked[@]}"
+        # Last, whatever else this run started and left behind.
+        asked=()
+        list=$(run_pids "$run")
+        while IFS=$'\t' read -r pid cmd; do
+            [ -n "$pid" ] || continue
+            echo "stopping leftover pid $pid: $cmd"; kill -TERM "$pid" 2>/dev/null || true; asked+=("$pid")
+        done <<< "$list"
+        [ "${#asked[@]}" = 0 ] || wait_gone 10 "${asked[@]}"
     fi
     left=$(run_pids "$run")
     if [ -n "$left" ]; then
-        echo "STILL ALIVE: nothing was deleted. Stop these by pid, then run cleanup again:"; printf '%s\n' "$left"
+        echo "STILL ALIVE: nothing was deleted. This run started these; stop them by pid, then run cleanup again:"; printf '%s\n' "$left"
+        exit 1
+    fi
+    left=$(run_guests "$run")
+    if [ -n "$left" ]; then
+        echo "NOT DELETED: this run did not start these, and they sit in its scratch folder. They were not touched."
+        echo "Move them out (cd elsewhere) or close them yourself, then run cleanup again:"; printf '%s\n' "$left"
         exit 1
     fi
     rm -rf "$run/scratch"

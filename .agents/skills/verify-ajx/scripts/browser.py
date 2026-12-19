@@ -14,8 +14,10 @@ or an .html file. Steps run in order:
   snap=NAME             save the page's accessibility tree as LABEL-NAME.aria.txt
   shot=NAME             save a full-page screenshot as LABEL-NAME.png
 
-Every request that leaves 127.0.0.1 is listed in LABEL.requests.txt and makes
-the exit code 4: these pages are meant to work without the network.
+Every request to anything but 127.0.0.1 is blocked before it leaves, listed in
+LABEL.requests.txt, and makes the exit code 4: these pages are meant to work
+without the network. NAME takes letters, digits, . - and _ only, and no file
+already in the evidence is ever overwritten.
 Errors the page logs go to LABEL.console-errors.txt and make the exit code 5.
 Exit codes: 0 done, 3 a step failed (LABEL-failed.png shows the page), 4 the page
 asked the network, 5 the page logged an error.
@@ -25,6 +27,7 @@ import json
 import pathlib
 import re
 import sys
+import urllib.parse
 
 from playwright.sync_api import Error, sync_playwright
 
@@ -43,21 +46,48 @@ def main():
         if step.partition("=")[0] not in verbs or "=" not in step:
             ap.error(f"unknown step: {step}")
 
-    if args.target.is_dir():
-        url = json.loads((args.target / ".ajx-console" / "server.json").read_text())["url"]
-    else:
-        url = args.target.resolve().as_uri()
     out = lambda name: args.evidence / f"{args.label}{name}"
-    outside, problems, log = [], [], []
+    # Refuse, before anything runs, a name that could leave the evidence
+    # folder or land on a file that is already there.
+    planned = [out(".steps.txt"), out(".requests.txt"), out(".console-errors.txt"), out("-failed.png")]
+    for step in args.steps:
+        verb, _, rest = step.partition("=")
+        if verb in ("snap", "shot"):
+            if not re.fullmatch(r"[A-Za-z0-9_.-]+", rest) or rest in (".", ".."):
+                ap.error(f"{step}: the name takes letters, digits, . - and _ only")
+            planned.append(out(f"-{rest}.aria.txt" if verb == "snap" else f"-{rest}.png"))
+    for path in planned:
+        if path.exists() or planned.count(path) > 1:
+            ap.error(f"{path.name} is already in the evidence or named twice: pick another label or name")
 
     def local(u):
-        return u.startswith(("http://127.0.0.1:", "file:", "data:", "blob:", "about:"))
+        parts = urllib.parse.urlsplit(u)
+        if parts.scheme in ("http", "ws"):
+            return parts.hostname == "127.0.0.1"
+        return parts.scheme in ("file", "data", "blob", "about")
+
+    if args.target.is_dir():
+        url = json.loads((args.target / ".ajx-console" / "server.json").read_text())["url"]
+        if not local(url):
+            ap.error(f"server.json names a page that is not on 127.0.0.1: {url}")
+    else:
+        url = args.target.resolve().as_uri()
+    outside, problems, log = [], [], []
+
+    def gate(route):
+        if local(route.request.url):
+            route.continue_()
+        else:
+            outside.append(route.request.url)
+            route.abort()
 
     with sync_playwright() as p:
         browser = p.chromium.launch()
-        page = browser.new_page(viewport={"width": 1280, "height": 900})
+        context = browser.new_context(viewport={"width": 1280, "height": 900})
+        context.route("**/*", gate)  # every page and popup of this drive
+        page = context.new_page()
         page.set_default_timeout(args.timeout * 1000)
-        page.on("request", lambda r: None if local(r.url) else outside.append(r.url))
+        page.on("websocket", lambda w: None if local(w.url) else outside.append(w.url))
         page.on("console", lambda m: problems.append(m.text) if m.type == "error" else None)
         page.on("pageerror", lambda e: problems.append(str(e)))
         failed = None
