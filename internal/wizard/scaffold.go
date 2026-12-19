@@ -622,7 +622,8 @@ human = "unavailable"             # headless: a required human action is recorde
 # run = "git init -q"
 
 # [[verify]]                      # deterministic checks run by ajx AFTER the agent stops
-# a shell check runs in the run's workspace (where the agent worked) on the machine running ajx, or inside the environment with location = "environment"; $AJX_TRIAL_DIR is the folder holding this file (a host path a container cannot read)
+                                  # a shell check runs in the run's workspace (where the agent worked) on the machine running ajx, or inside a declared
+                                  # [environments.*] environment with location = "environment"; $AJX_TRIAL_DIR is this file's host folder (not mounted in a container)
 # name = "project created"
 # type = "file_exists"            # shell | file_exists | http (plugins can add more)
 # path = "*/package.json"

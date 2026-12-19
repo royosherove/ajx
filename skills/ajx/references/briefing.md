@@ -54,10 +54,11 @@ teardown use. No worker starts until required preflights pass. Tag external
 resources with `$AJX_RUN_TOKEN` and tear down by that tag. Let cleanup errors
 fail; do not hide them with `true`. A check intentionally testing access denial
 can set `allow_auth_errors = true`. See `examples/aws-cloud/`.
-A shell check runs in the run's workspace (where the agent worked) on the
-machine running ajx, or inside the environment with `location = "environment"`;
-`$AJX_TRIAL_DIR` is the folder holding `trial.toml` (a host path a container
-cannot read).
+
+A shell `[[verify]]` check runs in the run's workspace (where the agent worked)
+on the machine running ajx, or inside a declared `[environments.*]` environment
+with `location = "environment"`; `$AJX_TRIAL_DIR` is the host folder holding
+`trial.toml` (not mounted in a container).
 
 Doctor shows model auth separately from the task identity in the worker's tool
 shell and the verification/cleanup shell. Never present model auth as proof of
