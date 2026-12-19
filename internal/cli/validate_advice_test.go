@@ -33,7 +33,12 @@ func TestValidateCarriesAdvice(t *testing.T) {
 			t.Fatalf("a todo item, and only a todo item, carries a fix: %v", item)
 		}
 		if state == "todo" {
-			if fix["file"] != trial || util.S(fix["change"]) == "" {
+			// The document names the resolved trial file (a temporary folder can sit behind a link).
+			resolved, err := filepath.EvalSymlinks(trial)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if fix["file"] != resolved || util.S(fix["change"]) == "" {
 				t.Fatalf("fix of %v must name the file to edit and the change", item)
 			}
 			action, _, _ := strings.Cut(util.S(fix["change"]), "; ")

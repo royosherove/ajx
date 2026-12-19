@@ -88,10 +88,10 @@ fields for checks authored directly in TOML.
 (default: every attempt). A failed target exits 1; missing, interrupted or
 untrustworthy evidence, a doctor problem or a trial without checks exits 4
 (inconclusive); configuration errors exit 2, a locked output folder 3, and
-cancellation 130 after cleanup. It writes `ci-result.json` and `junit.xml` in the
-output folder. An output reuse or concurrency refusal preserves the existing
-result. Artifact-write failures return nonzero, and a failed provisional write
-prevents execution.
+cancellation 130 after cleanup. It writes `ci-result.json`, `junit.xml` and
+`ci-summary.md` (Markdown: verdict, checks, top asks) in the output folder. An output reuse or concurrency refusal preserves the existing
+result. Result and JUnit write failures return nonzero, and a failed provisional
+write prevents execution; a summary that cannot be written is only reported.
 
 Use `ajx status "$AJX_RESULTS_DIR" --json` to inspect a pipeline's output.
 For a trial using its configured output folder, `ajx console since <trial>` or
