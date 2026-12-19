@@ -1449,6 +1449,21 @@ class PublicReportViewTest(unittest.TestCase):
         self.assertIn("Environment profile: &lt;env&gt;<br>Backend: container (reported)<br>Agent profile: lean<br>"
                       "Skills mode / selection (declared): selected; a</div>", known)
         self.assertNotIn("run-unknown", known)
+        one = card(verified="succeeded", execution_environment={"profile_id": "e", "backend": "container"},
+                   agent_configuration={"profile_id": "lean"})
+        self.assertIn('Agent profile: lean<br><span class="run-unknown">Unknown: Skills mode / selection (declared)</span></div>', one)
+
+    def test_technical_comparison_table_can_be_reached_at_any_width(self):
+        from ajx import report_ui
+        body = report_ui.matrix_body({"trial": {"product": "P"}}, [], [], {"wall_clock_comparable": True, "product_versions": []}, {}, "")
+        self.assertIn('<p class="scroll-hint" data-scroll-hint>Scroll the table sideways to see all 12 columns.</p>'
+                      '<div class="table-wrap" tabindex="0" role="region" aria-label="Technical comparison table"><table>', body)
+        self.assertEqual(body.count('<th scope="col">'), 12)
+        page = report_ui.page("T", body, view="matrix")
+        # In print the box cannot scroll, so the table is tightened to fit the paper.
+        for rule in ("#measurements th { white-space: normal }", ".scroll-hint {", "[data-scroll-hint]",
+                     "  #measurements table { min-width: 0; font-size: 10px }"):
+            self.assertIn(rule, page)
 
 if __name__ == "__main__":
     unittest.main()

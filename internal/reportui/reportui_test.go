@@ -162,4 +162,32 @@ func TestRunCardLeadsWithTheVerdictAndFoldsUnknownProfiles(t *testing.T) {
 	if strings.Contains(known, "run-unknown") {
 		t.Errorf("nothing is unknown, yet the card says so:\n%s", known)
 	}
+	one := card(M{"verified": "succeeded", "execution_environment": M{"profile_id": "e", "backend": "container"},
+		"agent_configuration": M{"profile_id": "lean"}})
+	if !strings.Contains(one, `Agent profile: lean<br><span class="run-unknown">Unknown: Skills mode / selection (declared)</span></div>`) {
+		t.Errorf("a single unknown fact left the card:\n%s", one)
+	}
+}
+
+// TestTechnicalComparisonTableCanBeReachedAtAnyWidth: the wide table sits in
+// its own keyboard-focusable scroll region with a visible hint that the
+// script hides when every column fits.
+func TestTechnicalComparisonTableCanBeReachedAtAnyWidth(t *testing.T) {
+	body := MatrixBody(M{"trial": M{"product": "P"}}, nil, nil, M{}, nil, "", nil)
+	want := `<p class="scroll-hint" data-scroll-hint>Scroll the table sideways to see all 12 columns.</p>` +
+		`<div class="table-wrap" tabindex="0" role="region" aria-label="Technical comparison table"><table>`
+	if !strings.Contains(body, want) {
+		t.Fatalf("matrix body lacks the scroll hint and region:\n%s", body)
+	}
+	if got := strings.Count(body, `<th scope="col">`); got != 12 {
+		t.Fatalf("the hint names 12 columns, the table has %d", got)
+	}
+	page := Page("T", body, "", "matrix", false)
+	// In print the box cannot scroll, so the table is tightened to fit the paper.
+	for _, rule := range []string{"#measurements th { white-space: normal }", ".scroll-hint {", "[data-scroll-hint]",
+		"  #measurements table { min-width: 0; font-size: 10px }"} {
+		if !strings.Contains(page, rule) {
+			t.Errorf("page lacks %q", rule)
+		}
+	}
 }
