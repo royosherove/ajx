@@ -327,8 +327,9 @@ func For(sp util.M) []Item {
 	switch {
 	case len(mine) > 0 && account:
 		add("box", boxTitle, edit(`add an [environments.<name>] profile with backend = "container" and a pinned image, and set `+
-			`environment = "<name>" on each cell outside a container; such a cell also needs an [auth.*] profile that `+
-			`supplies credentials, config = "clean", [trial] cache = "isolated" and no [runner] (ajx docs environments)`),
+			`environment = "<name>" on each cell outside a container; such a cell has more conditions (an [auth.*] `+
+			`profile with its own credentials, config = "clean", no runner, among others): ajx docs environments `+
+			`lists them, and ajx validate names any that is still unmet`),
 			quoted(mine)+" runs as you while the task acts in an account: it can read your files and use the accounts "+
 				"you are signed in to. Run it in a container instead.")
 	case len(mine) > 0:

@@ -209,7 +209,8 @@ func TestFixNamesTheFileToEdit(t *testing.T) {
 	}
 	// The container fix names all a container cell needs: following it must not leave a trial that fails to load.
 	boxed := load(t, "", "identity_cmd = \"true\"", oneCell+"[[preflight]]\nrun = \"true\"\n[[teardown]]\nrun = \"true\"\n", "x\n")
-	for _, need := range []string{"pinned image", "[auth.*]", `config = "clean"`, `cache = "isolated"`, "no [runner]"} {
+	// A container cell has many conditions; the fix must not read as the whole recipe.
+	for _, need := range []string{"pinned image", "more conditions", "ajx docs environments", "ajx validate names"} {
 		if change := boxed["box"].Fix.Change; !strings.Contains(change, need) {
 			t.Fatalf("box fix lacks %q: %s", need, change)
 		}
