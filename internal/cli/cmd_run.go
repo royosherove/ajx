@@ -124,11 +124,15 @@ func runCmd(ctx context.Context, ns *Namespace) (int, error) {
 	}
 	if ns.Bool("dry_run") {
 		// The plan stays alone on stdout; the same task warnings as validate.
+		// Cleanup reads the prompt copy saved with the plan, which must not
+		// be edited: it gets no such warning.
 		warnings := []any{}
-		for _, w := range taskWarnings(sp) {
-			warnings = append(warnings, util.M{"cell": nil, "text": w})
-			if !jsonMode {
-				fmt.Fprintf(Stderr, "WARNING %s\n", w)
+		if !runner.CleanupOnly(stages) {
+			for _, w := range taskWarnings(sp) {
+				warnings = append(warnings, util.M{"cell": nil, "text": w})
+				if !jsonMode {
+					fmt.Fprintf(Stderr, "WARNING %s\n", w)
+				}
 			}
 		}
 		if jsonMode {

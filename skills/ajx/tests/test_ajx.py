@@ -675,6 +675,18 @@ class ReviewRegressionTest(unittest.TestCase):
                         self.assertEqual((output.getvalue() + diagnostic.getvalue()).count("WARNING task prompt"),
                                          1 if warned else 0)
                     self.assertTrue(output.getvalue().startswith("{"))  # the dry-run plan stays alone on stdout
+            # Cleanup reads the prompt copy saved with the plan; that copy must not be edited.
+            prompt.write_bytes(cli.PROMPT_TEMPLATE.encode())
+            with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+                self.assertEqual(cli.main(["run", str(trial), "--dry-run"]), 0)
+            attempt = Path(tmp) / "ajx-reports" / "p" / "t" / "runs" / "f-r1"
+            attempt.mkdir(parents=True)
+            write_json(attempt / "state.json", {"stages": {}})
+            prompt.write_text(real)
+            output, diagnostic = io.StringIO(), io.StringIO()
+            with contextlib.redirect_stdout(output), contextlib.redirect_stderr(diagnostic):
+                self.assertEqual(cli.main(["run", str(trial), "--stages", "teardown", "--dry-run"]), 0)
+            self.assertNotIn("WARNING", output.getvalue() + diagnostic.getvalue())
 
     def test_timeout_kills_worker_and_records_stop_reason(self):
         from ajx.util import run_streaming

@@ -129,3 +129,37 @@ func TestValidateAcceptsTaskGivenToInit(t *testing.T) {
 		}
 	}
 }
+
+// Cleanup reads the prompt copy saved in the output folder, which must stay
+// as it was planned: a cleanup-only dry run never asks for it to be edited.
+func TestCleanupOnlyDryRunHasNoTaskWarning(t *testing.T) {
+	offline(t)
+	dir := filepath.Join(t.TempDir(), "trial")
+	if code, _, errText := run(t, "init", dir, "--product", "Demo", "--no-input"); code != 0 {
+		t.Fatal(errText)
+	}
+	code, plan, diagnostic := run(t, "run", dir, "--dry-run", "--json")
+	doc := decode(t, plan)
+	if code != 0 || len(util.List(doc["warnings"])) != 1 {
+		t.Fatalf("the planning dry run warns: %d %s %s", code, plan, diagnostic)
+	}
+	attempt := filepath.Join(filepath.Dir(util.S(util.Get(doc, "plan", "trial_file"))), "ajx-reports", "Demo", "trial", "runs",
+		util.S(util.List(util.Get(doc, "plan", "order"))[0]))
+	if err := os.MkdirAll(attempt, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(attempt, "state.json"), []byte(`{"stages":{}}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "task-prompt.md"), []byte("Install it and print its version.\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	code, plan, diagnostic = run(t, "run", dir, "--stages", "teardown", "--dry-run")
+	if code != 0 || strings.Contains(diagnostic, "WARNING") || !strings.Contains(plan, "{") {
+		t.Fatalf("cleanup-only dry run: %d\n%s\n%s", code, plan, diagnostic)
+	}
+	code, plan, _ = run(t, "run", dir, "--stages", "teardown", "--dry-run", "--json")
+	if code != 0 || len(util.List(decode(t, plan)["warnings"])) != 0 {
+		t.Fatalf("cleanup-only dry run --json: %d %s", code, plan)
+	}
+}

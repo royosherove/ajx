@@ -488,7 +488,9 @@ def _run(args):
     meta = runner.run_matrix(spec, only_cells=_cells(args), stages=stages, keep_workspace=args.keep_workspace,
                              log=log, dry_run=args.dry_run, synthesize=not args.no_synthesis)
     if args.dry_run:
-        for warning in _task_warnings(spec):  # the plan stays alone on stdout
+        # The plan stays alone on stdout. Cleanup reads the prompt copy saved with the plan, which must not
+        # be edited: it gets no such warning.
+        for warning in ([] if runner.cleanup_only(stages) else _task_warnings(spec)):
             print(f"WARNING {warning}", file=sys.stderr)
         print(json.dumps(meta, indent=2))
         return 0
