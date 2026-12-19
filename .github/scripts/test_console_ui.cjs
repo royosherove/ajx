@@ -120,3 +120,16 @@ test("Results keeps stricter failed-start and credential-error outcomes", () => 
   r.stages = [{ name: "verify", status: "error" }];
   assert.match(ui.Results.outcome(s, r)[2], /checks failed to run/);
 });
+
+test("a plan box title breaks between words, never inside one", () => {
+  // Layout itself needs a browser. This holds the rule that caused "Advance/d": a title with space
+  // reserved for the tag and allowed to break anywhere.
+  const css = fs.readFileSync(path.resolve(__dirname, "../../skills/ajx/assets/console.css"), "utf8");
+  const titles = css.split("\n").filter((line) => /\.cp-node (> )?b \{/.test(line));
+  assert.ok(titles.length > 0, "the plan box title rule must exist");
+  for (const rule of titles) {
+    assert.doesNotMatch(rule, /overflow-wrap:\s*anywhere/);
+    assert.doesNotMatch(rule, /padding-right/);
+    assert.match(rule, /overflow-wrap:\s*break-word/);
+  }
+});
