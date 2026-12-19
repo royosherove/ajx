@@ -46,25 +46,39 @@ func (r *report) emit() {
 	}
 }
 
+// skip records one check that --offline did not run.
+func (r *report) skip(scope, check, label string, name any) {
+	r.line("    SKIPPED (--offline) %s: %s", scope, label)
+	r.list("skipped", util.M{"scope": scope, "check": check, "name": name, "reason": "offline"})
+}
+
 func cmdDoctor(ns *Namespace) (int, error) {
-	return runDoctor(ns.Str("trial"), ns.Bool("json"), true)
+	return runDoctorMode(ns.Str("trial"), ns.Bool("json"), true, ns.Bool("offline"))
 }
 
 // Doctor runs `ajx doctor` and returns its exit code, lines and document.
 func Doctor(trial string, json bool) (int, []string, util.M, error) {
 	r := newReport("doctor", json)
-	code, err := doctor(trial, r)
+	code, err := doctor(trial, r, false)
 	return code, r.lines, r.doc, err
 }
 
 func runDoctor(trial string, json, showBanner bool) (int, error) {
+	return runDoctorMode(trial, json, showBanner, false)
+}
+
+// runDoctorMode runs doctor; offline skips every sign-in, identity,
+// preflight and container-engine check and never reports readiness.
+func runDoctorMode(trial string, json, showBanner, offline bool) (int, error) {
 	r := newReport("doctor", json)
 	r.showBanner = showBanner && !json
-	code, err := doctor(trial, r)
+	code, err := doctor(trial, r, offline)
 	if err != nil {
 		return code, err
 	}
-	r.doc["ready"] = code == 0
+	if !offline {
+		r.doc["ready"] = code == 0
+	}
 	r.doc["exit_code"] = code
 	r.emit()
 	return code, nil
@@ -84,7 +98,7 @@ func pyBool(b bool) string {
 	return "False"
 }
 
-func doctor(trial string, r *report) (int, error) {
+func doctor(trial string, r *report, offline bool) (int, error) {
 	var sp util.M
 	if trial != "" {
 		var err error
@@ -100,6 +114,10 @@ func doctor(trial string, r *report) (int, error) {
 	}
 	if r.showBanner {
 		printBanner()
+	}
+	if offline {
+		r.doc["offline"] = true
+		r.doc["skipped"] = []any{}
 	}
 	r.doc["implementation"] = "go"
 	r.doc["version"] = ajx.Version
@@ -179,7 +197,7 @@ func doctor(trial string, r *report) (int, error) {
 		if err != nil {
 			return 1, err
 		}
-		cellsOK, err := doctorCells(sp, tmp, r)
+		cellsOK, err := doctorCells(sp, tmp, r, offline)
 		os.RemoveAll(tmp)
 		if err != nil {
 			return 1, err
@@ -207,6 +225,23 @@ func doctor(trial string, r *report) (int, error) {
 		}
 		r.line("Review the declared permissions and TASK identity before running. Model authentication and " +
 			"task access are separate. Environment profiles report which restrictions are enforced.")
+	}
+	if offline {
+		// Readiness needs the skipped checks: a passing offline run is not READY.
+		notRun := fmt.Sprintf("Sign-in, identity and preflight checks were not run (%d marked SKIPPED above).",
+			len(util.List(r.doc["skipped"])))
+		r.doc["config_ok"] = ok
+		if ok {
+			r.doc["ready"] = nil
+			r.doc["exit_code"] = 0
+			r.line("CONFIG OK, SIGN-IN NOT CHECKED: the configuration checks passed. %s "+
+				"Run `ajx doctor` without --offline before `ajx run`.", notRun)
+			return 0, nil
+		}
+		r.doc["ready"] = false
+		r.doc["exit_code"] = 1
+		r.line("NOT READY (offline): fix the FAILED/PROBLEMS or missing harnesses above. %s", notRun)
+		return 1, nil
 	}
 	r.doc["ready"] = ok
 	if ok {
@@ -247,10 +282,20 @@ type cmdGroup struct {
 	tool  []util.M
 }
 
+// pythonAuthProblems is the one auth problem that is a fault of the
+// configuration, not of the sign-in, so --offline keeps it: an auth type
+// from a Python plugin, which this CLI cannot load.
+func pythonAuthProblems(auth plugin.Auth) []string {
+	if strings.HasPrefix(plugin.Source("auth", auth.Name()), "python:") {
+		return auth.Problems(nil)
+	}
+	return nil
+}
+
 // doctorCells ports _doctor_cells: per cell model credentials, the worker's
 // tool-shell identity and env warnings; then per distinct verify/teardown
 // environment, the same identity under /bin/sh and the [[preflight]] results.
-func doctorCells(sp util.M, tmp string, r *report) (bool, error) {
+func doctorCells(sp util.M, tmp string, r *report, offline bool) (bool, error) {
 	ctx := context.Background()
 	ok := true
 	memo := map[string]any{}
@@ -277,8 +322,16 @@ func doctorCells(sp util.M, tmp string, r *report) (bool, error) {
 	}
 	r.line("reporter harness=%s model=%s auth=%s", util.Str(rep["harness"]), util.OrStr(util.S(rep["model"]), "harness default"),
 		reporterAuth.Base().Profile)
-	reporterProblems := reporterAuth.Problems(nil)
-	reporterProbe := probeAuth(reporterAuth, util.ChildEnv(reporterAuth.Env(), reporterAuth.Unset()))
+	var reporterProblems []string
+	reporterProbe := plugin.CommandProbe{}
+	if offline {
+		r.skip("reporter", "sign_in", "model sign-in and credentials", nil)
+		r.skip("reporter", "model_identity", "model identity", nil)
+		reporterProblems = pythonAuthProblems(reporterAuth)
+	} else {
+		reporterProblems = reporterAuth.Problems(nil)
+		reporterProbe = probeAuth(reporterAuth, util.ChildEnv(reporterAuth.Env(), reporterAuth.Unset()))
+	}
 	if failure := authProbeFailure(reporterProbe); failure != "" {
 		reporterProblems = append(reporterProblems, "model identity check failed: "+failure)
 	}
@@ -309,37 +362,51 @@ func doctorCells(sp util.M, tmp string, r *report) (bool, error) {
 		if err != nil {
 			return false, err
 		}
-		probs := append(auth.Problems(nil), pythonPluginProblems(sp, cell)...)
+		probs := pythonAuthProblems(auth)
+		if !offline {
+			probs = auth.Problems(nil)
+		}
+		probs = append(probs, pythonPluginProblems(sp, cell)...)
 		profile := spec.EnvironmentFor(sp, cell)
 		model := util.OrStr(util.S(cell["model"]), "harness default")
 		if profile != nil {
 			r.line("cell %-16s harness=%s model=%s", util.Str(cell["id"]), util.Str(cell["harness"]), model)
 			r.line("    environment=%s backend=%s agent_configuration=%s", util.OrStr(util.S(cell["environment"]), "ajx-local"),
 				util.Str(profile["backend"]), util.OrStr(util.S(cell["agent_configuration"]), "legacy clean settings"))
-			var check util.M
-			if mr, managed := rn.(plugin.ManagedRunner); managed {
-				check = mr.Doctor(&plugin.Ctx{Go: ctx, Spec: sp, Cell: cell})
+			id := util.Str(cell["id"])
+			healthy, probe := true, util.M{}
+			backendSkipped := offline && util.S(profile["backend"]) != "local"
+			if backendSkipped {
+				r.skip(id, "backend_prerequisites", "container backend prerequisites and bind-mount probe", nil)
 			} else {
-				check = util.M{"status": "available"}
-			}
-			healthy := util.S(check["status"]) == "available"
-			r.line("    backend prerequisites: %s", map[bool]string{true: "available", false: "FAILED"}[healthy])
-			probe := util.MapOr(check["mount_probe"])
-			switch util.S(probe["status"]) {
-			case "ok":
-				r.line("    workspace bind-mount probe: ok (%s)", spec.PyStr(probe["workspace_root"]))
-			case "skipped":
-				r.line("    workspace bind-mount probe: skipped (%s)", spec.PyStr(probe["reason"]))
-			default:
-				if len(probe) > 0 {
-					r.line("    workspace bind-mount probe: FAILED (%s)", spec.PyStr(probe["workspace_root"]))
+				var check util.M
+				if mr, managed := rn.(plugin.ManagedRunner); managed {
+					check = mr.Doctor(&plugin.Ctx{Go: ctx, Spec: sp, Cell: cell})
+				} else {
+					check = util.M{"status": "available"}
+				}
+				healthy = util.S(check["status"]) == "available"
+				r.line("    backend prerequisites: %s", map[bool]string{true: "available", false: "FAILED"}[healthy])
+				probe = util.MapOr(check["mount_probe"])
+				switch util.S(probe["status"]) {
+				case "ok":
+					r.line("    workspace bind-mount probe: ok (%s)", spec.PyStr(probe["workspace_root"]))
+				case "skipped":
+					r.line("    workspace bind-mount probe: skipped (%s)", spec.PyStr(probe["reason"]))
+				default:
+					if len(probe) > 0 {
+						r.line("    workspace bind-mount probe: FAILED (%s)", spec.PyStr(probe["workspace_root"]))
+					}
+				}
+				if e := util.Str(check["error"]); e != "" && util.Truthy(check["error"]) {
+					r.line("    %s", e)
+					cellProblems = append(cellProblems, e)
 				}
 			}
-			if e := util.Str(check["error"]); e != "" && util.Truthy(check["error"]) {
-				r.line("    %s", e)
-				cellProblems = append(cellProblems, e)
-			}
 			ok = ok && healthy
+			if offline {
+				r.skip(id, "sign_in", "model sign-in and credentials", nil)
+			}
 			if len(probs) > 0 {
 				r.line("    PROBLEMS: %s", spec.ReprList(probs))
 				ok = false
@@ -351,6 +418,9 @@ func doctorCells(sp util.M, tmp string, r *report) (bool, error) {
 			cellDoc["backend"] = profile["backend"]
 			cellDoc["agent_configuration"] = cell["agent_configuration"]
 			cellDoc["backend_prerequisites"] = map[bool]string{true: "available", false: "failed"}[healthy]
+			if backendSkipped {
+				cellDoc["backend_prerequisites"] = "skipped"
+			}
 			cellDoc["mount_probe"] = nilIfEmptyMap(probe)
 			cellDoc["problems"] = strs(append(cellProblems, probs...))
 			cellDoc["warnings"] = []any{}
@@ -363,7 +433,11 @@ func doctorCells(sp util.M, tmp string, r *report) (bool, error) {
 		eff := envcheck.Effective(view)
 		shell := envcheck.ViewShell(view)
 		ab := auth.Base()
-		authProbe := probeAuth(auth, eff)
+		id := util.Str(cell["id"])
+		authProbe := plugin.CommandProbe{}
+		if !offline {
+			authProbe = probeAuth(auth, eff)
+		}
 		checks["auth_identity"] = authProbe.Output
 		r.line("cell %-16s harness=%s model=%s config=%s", util.Str(cell["id"]), util.Str(cell["harness"]), model, util.Str(cell["config"]))
 		r.line("    auth=%s (%s) env=%s unset=%s isolates_config=%s", ab.Profile, auth.Name(),
@@ -375,7 +449,12 @@ func doctorCells(sp util.M, tmp string, r *report) (bool, error) {
 				strings.Join(util.Strings(s["names"]), ", "))
 		}
 		authIdent := util.Str(checks["auth_identity"])
-		r.line("    harness auth identity (model credentials): %s", util.OrStr(authIdent, "n/a"))
+		if offline {
+			r.skip(id, "sign_in", "model sign-in and credentials", nil)
+			r.skip(id, "model_identity", "model identity", nil)
+		} else {
+			r.line("    harness auth identity (model credentials): %s", util.OrStr(authIdent, "n/a"))
+		}
 		var authOK any
 		if authProbe.Checked {
 			authOK = authProbe.OK
@@ -387,7 +466,9 @@ func doctorCells(sp util.M, tmp string, r *report) (bool, error) {
 		}
 		checks["task_identity"] = nil
 		local := util.Truthy(checks["local_runner"])
-		if identCmd != "" && local {
+		if identCmd != "" && local && offline {
+			r.skip(id, "task_identity", "task identity", nil)
+		} else if identCmd != "" && local {
 			ti := once("tool\x00"+identCmd+"\x00"+shell+"\x00"+envSig(eff), func() any {
 				return envcheck.IdentityResult(ctx, identCmd, ws, eff, shell)
 			}).(util.M)
@@ -415,7 +496,9 @@ func doctorCells(sp util.M, tmp string, r *report) (bool, error) {
 				}
 			}
 		}
-		if local && envcheck.UsesAWS(sp, auth, view) {
+		if local && envcheck.UsesAWS(sp, auth, view) && offline {
+			r.skip(id, "default_aws_identity", "default AWS identity", nil)
+		} else if local && envcheck.UsesAWS(sp, auth, view) {
 			d := once("tool\x00"+envcheck.DefaultAWSIdentity+"\x00"+shell+"\x00"+envSig(eff), func() any {
 				return envcheck.IdentityResult(ctx, envcheck.DefaultAWSIdentity, ws, eff, shell)
 			}).(util.M)
@@ -477,6 +560,17 @@ func doctorCells(sp util.M, tmp string, r *report) (bool, error) {
 		gdoc := util.M{"cells": strs(g.cells), "task_identity": nil, "preflight": []any{}, "warnings": []any{}}
 		r.line("verify/teardown/preflight shell (/bin/sh -c, ajx env only; no harness settings, no shell startup "+
 			"files) for cells %s", strings.Join(g.cells, ", "))
+		if offline {
+			scope := strings.Join(g.cells, ", ")
+			if identCmd != "" {
+				r.skip(scope, "command_task_identity", "task identity in the verify/teardown shell", nil)
+			}
+			for _, cmd := range util.Maps(sp["preflight"]) {
+				r.skip(scope, "preflight", "preflight "+util.Str(cmd["name"]), cmd["name"])
+			}
+			r.list("command_environments", gdoc)
+			continue
+		}
 		if identCmd != "" {
 			res := envcheck.IdentityResult(ctx, identCmd, ws, g.env, "")
 			gdoc["task_identity"] = identityDoc(res)

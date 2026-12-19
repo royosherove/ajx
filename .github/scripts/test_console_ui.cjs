@@ -120,3 +120,18 @@ test("Results keeps stricter failed-start and credential-error outcomes", () => 
   r.stages = [{ name: "verify", status: "error" }];
   assert.match(ui.Results.outcome(s, r)[2], /checks failed to run/);
 });
+
+test("the plan box rules do not reserve tag space or allow a break anywhere", () => {
+  // This holds only the rules that caused "Advance/d". Whether a title breaks inside a word is layout,
+  // which needs a browser: check it there when changing these rules.
+  const css = fs.readFileSync(path.resolve(__dirname, "../../skills/ajx/assets/console.css"), "utf8");
+  const box = css.match(/\.cp-node\s*\{[^}]*\}/g) || [];
+  assert.ok(box.some((rule) => /display:\s*flex/.test(rule) && /flex-wrap:\s*wrap/.test(rule)), "the box is a wrapping row");
+  const titles = css.match(/\.cp-node\s*(?:>\s*)?b\s*\{[^}]*\}/g) || [];
+  assert.ok(titles.length > 0, "the plan box title rule must exist");
+  for (const rule of titles) {
+    assert.doesNotMatch(rule, /overflow-wrap:\s*anywhere/);
+    assert.doesNotMatch(rule, /word-break:\s*break-all/);
+    assert.doesNotMatch(rule, /padding-right/);
+  }
+});

@@ -5,6 +5,7 @@ import importlib.util
 import io
 from importlib.machinery import SourceFileLoader
 from pathlib import Path
+import tempfile
 import unittest
 from unittest import mock
 
@@ -22,6 +23,41 @@ def load_cli():
 
 
 class OnboardingTest(unittest.TestCase):
+    def test_init_names_each_next_step_once_in_order(self):
+        import tempfile
+        cli = load_cli()
+        with tempfile.TemporaryDirectory() as tmp:
+            output = io.StringIO()
+            with contextlib.redirect_stdout(output):
+                self.assertEqual(cli.main(["init", str(Path(tmp) / "trial"), "--product", "demo"]), 0)
+        lines = [line for line in output.getvalue().splitlines() if line.startswith("Next: ")]
+        self.assertEqual(len(lines), 1)
+        steps = ["task-prompt.md", "[[verify]]", "ajx validate ", "ajx doctor ", "person is present",
+                 "ajx console ", " --no-open", "unattended", "ajx run "]
+        positions = [lines[0].find(step) for step in steps]
+        self.assertNotIn(-1, positions, lines[0])
+        self.assertEqual(positions, sorted(positions), lines[0])
+        for command in ("ajx validate ", "ajx doctor ", "ajx console ", "ajx run "):
+            self.assertEqual(lines[0].count(command), 1, lines[0])
+
+    def test_init_next_commands_survive_a_path_with_spaces_and_quotes(self):
+        import shlex
+        import tempfile
+        cli = load_cli()
+        with tempfile.TemporaryDirectory() as tmp:
+            trial = Path(tmp).resolve() / "my dir it's"
+            output = io.StringIO()
+            with contextlib.redirect_stdout(output):
+                self.assertEqual(cli.main(["init", str(trial), "--product", "demo"]), 0)
+        line = next(line for line in output.getvalue().splitlines() if line.startswith("Next: "))
+        words = shlex.split(line)
+        for action, path, after in (("validate", trial / "trial.toml", ","), ("doctor", trial / "trial.toml", "."),
+                                    ("console", trial, "--no-open"), ("run", trial / "trial.toml", ".")):
+            at = words.index(action)
+            self.assertEqual(words[at - 1], "ajx", line)
+            self.assertIn(words[at + 1], (str(path), str(path) + after), line)
+            self.assertIn(f"ajx {action} '", line)
+
     def test_root_help_entry_points_share_banner(self):
         cli = load_cli()
         prefix = (SKILL / "assets/logo.txt").read_text(encoding="utf-8") + f"v{cli.__version__}\n\n"
@@ -98,6 +134,85 @@ class OnboardingTest(unittest.TestCase):
         prefix = (SKILL / "assets/logo.txt").read_text(encoding="utf-8") + f"v{cli.__version__}\n\n"
         self.assertTrue(output.getvalue().startswith(prefix + "python "))
         self.assertEqual(output.getvalue().count(prefix), 1)
+
+    def test_doctor_offline_lists_skipped_checks_and_never_says_ready(self):
+        cli = load_cli()
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            marks = root / "marks"
+            marks.mkdir()
+            (root / "codex").write_text("#!/bin/sh\necho synthetic-v1\n", encoding="utf-8")
+            (root / "codex").chmod(0o700)
+            (root / "task-prompt.md").write_text("make result", encoding="utf-8")
+            trial = root / "trial.toml"
+            trial.write_text(
+                f"[trial]\nid='doctor'\nproduct='demo'\nworkspace_root='{root}/work'\noutput_dir='{root}/output'\n"
+                f"[task]\nprompt_file='task-prompt.md'\nidentity_cmd='/usr/bin/touch {marks}/task; echo task'\n"
+                f"[auth.synthetic]\ntype='env'\nidentity_cmd=['/usr/bin/touch','{marks}/model']\n"
+                "[reporter]\nharness='codex'\nauth='synthetic'\n"
+                "[[cells]]\nid='worker'\nharness='codex'\nauth='synthetic'\n"
+                "[[verify]]\ntype='file_exists'\npath='result'\n"
+                f"[[preflight]]\nname='reach'\nrun='/usr/bin/touch {marks}/preflight'\n", encoding="utf-8")
+            env = {"PATH": f"{root}:/usr/bin:/bin", "HOME": str(root), "TMPDIR": str(root)}
+            for flags, last, count in ((["--offline"], "CONFIG OK, SIGN-IN NOT CHECKED:", 0), ([], "READY:", 3)):
+                output = io.StringIO()
+                with mock.patch.dict("os.environ", env, clear=True), contextlib.redirect_stdout(output):
+                    self.assertEqual(cli.main(["doctor", str(trial), *flags]), 0)
+                text = output.getvalue()
+                self.assertTrue(text.splitlines()[-1].startswith(last), text)
+                self.assertEqual(len(list(marks.iterdir())), count, text)
+                self.assertEqual("SKIPPED" in text, bool(flags), text)
+                if flags:
+                    self.assertNotIn("READY", text)
+                    for line in ("reporter: model sign-in and credentials", "reporter: model identity",
+                                 "worker: model sign-in and credentials", "worker: model identity", "worker: task identity",
+                                 "worker: task identity in the verify/teardown shell", "worker: preflight reach"):
+                        self.assertIn(f"    SKIPPED (--offline) {line}\n", text)
+                    self.assertIn("(7 marked SKIPPED above)", text)
+
+    def test_doctor_offline_skips_default_aws_identity_and_container_backend(self):
+        cli = load_cli()
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            marks = root / "marks"
+            marks.mkdir()
+            for name, body in (("codex", "echo synthetic-v1"), ("aws", f"/usr/bin/touch {marks}/aws; exit 97")):
+                (root / name).write_text(f"#!/bin/sh\n{body}\n", encoding="utf-8")
+                (root / name).chmod(0o700)
+            (root / "task-prompt.md").write_text("make result", encoding="utf-8")
+            trial = root / "trial.toml"
+            # The image does not exist: any image, daemon or bind-mount probe would fail the boxed cell.
+            trial.write_text(
+                f"[trial]\nid='doctor'\nproduct='demo'\nworkspace_root='{root}/work'\noutput_dir='{root}/output'\n"
+                "[task]\nprompt_file='task-prompt.md'\nidentity_cmd='aws sts get-caller-identity'\n"
+                "[auth.synthetic]\ntype='env'\n"
+                f"[environments.box]\nbackend='container'\nimage='sha256:{'a' * 64}'\n"
+                "[reporter]\nharness='codex'\nauth='synthetic'\n"
+                "[[cells]]\nid='worker'\nharness='codex'\nauth='synthetic'\n"
+                "[[cells]]\nid='boxed'\nharness='codex'\nauth='synthetic'\nenvironment='box'\n"
+                "[[verify]]\ntype='file_exists'\npath='result'\n", encoding="utf-8")
+            env = {"PATH": f"{root}:/usr/bin:/bin", "HOME": str(root), "TMPDIR": str(root)}
+            output = io.StringIO()
+            with mock.patch.dict("os.environ", env, clear=True), contextlib.redirect_stdout(output):
+                self.assertEqual(cli.main(["doctor", str(trial), "--offline"]), 0, output.getvalue())
+            text = output.getvalue()
+            self.assertEqual(list(marks.iterdir()), [], text)
+            self.assertIn("    SKIPPED (--offline) worker: default AWS identity\n", text)
+            self.assertIn("    SKIPPED (--offline) boxed: container backend prerequisites and bind-mount probe\n", text)
+            self.assertNotIn("backend prerequisites:", text)
+            self.assertNotIn("bind-mount probe:", text)
+
+    def test_doctor_offline_reports_config_problems_as_not_ready(self):
+        cli = load_cli()
+        output = io.StringIO()
+        harness = mock.Mock(verified_live=False, can_resume=False, clean_supported=False, telemetry="none")
+        harness.available.return_value = False
+        harness.version.return_value = None
+        with mock.patch.object(cli.plugins, "load"), mock.patch.object(cli.plugins, "names", return_value=["x"]), \
+                mock.patch.object(cli.plugins, "get", return_value=lambda: harness), \
+                contextlib.redirect_stdout(output):
+            self.assertEqual(cli.main(["doctor", "--offline"]), 1)
+        self.assertTrue(output.getvalue().splitlines()[-1].startswith("NOT READY (offline):"), output.getvalue())
 
     def test_doctor_keeps_startup_source_in_identity_warning(self):
         cli = load_cli()

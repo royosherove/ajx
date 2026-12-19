@@ -131,6 +131,7 @@ func BuildParser() *Parser {
 	s = on(sub.Add("doctor", ""), cmdDoctor)
 	s.OptPos("trial", "")
 	jsonFlag(s, "the readiness report")
+	s.Flag("--offline", "check configuration only: skip sign-in, identity, preflight and container checks, and list each one skipped")
 
 	s = on(sub.Add("validate", ""), cmdValidate)
 	s.Pos("trial", "")
@@ -175,6 +176,7 @@ func BuildParser() *Parser {
 	c.Pos("dir", "")
 	c.Flag("--force", "")
 	c.Flag("--no-open", "")
+	c.Flag("--finished", "also run it to the end first, without pauses: a finished trial to read")
 	c.IntOpt("--port", "", "", 0)
 	c = on(acts.Add("serve", "internal: serve in this process (`open` starts it in the background)"), cmdConsole)
 	c.Pos("trial", "")

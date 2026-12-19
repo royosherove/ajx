@@ -10,6 +10,18 @@
   }
   window.addEventListener("hashchange", revealTarget);
   revealTarget();
+  // The sideways-scroll hint shows only while its table is wider than its box.
+  const hints = Array.from(document.querySelectorAll("[data-scroll-hint]"));
+  function updateHints() {
+    for (const hint of hints) {
+      const box = hint.nextElementSibling;
+      const fits = !box || box.scrollWidth <= box.clientWidth;
+      hint.hidden = fits;
+      if (box) box.tabIndex = fits ? -1 : 0;
+    }
+  }
+  window.addEventListener("resize", updateHints);
+  updateHints();
   for (const scope of document.querySelectorAll("[data-filter-scope]")) {
     const query = scope.querySelector("[data-query]");
     const type = scope.querySelector("[data-kind]");

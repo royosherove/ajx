@@ -109,14 +109,17 @@ func cmdInit(ns *Namespace) (int, error) {
 	if r.VerifyChecks == 0 {
 		missing = append(missing, "add a [[verify]] check of the requested outcome to "+r.TrialFile)
 	}
-	lastAction, lastPath := "console", r.Dir
-	if headless {
-		lastAction, lastPath = "run", r.TrialFile
-	}
-	nextArgv := [][]string{{"ajx", "validate", r.TrialFile}, {"ajx", "doctor", r.TrialFile}, {"ajx", lastAction, lastPath}}
+	// The whole order, once: validate, doctor, then the console when a person
+	// is present (the skill's default hand-off) or run when unattended. In the
+	// JSON, run keeps its old place (next[2]) and the console follows it.
+	nextArgv := [][]string{{"ajx", "validate", r.TrialFile}, {"ajx", "doctor", r.TrialFile},
+		{"ajx", "run", r.TrialFile}, {"ajx", "console", r.Dir, "--no-open"}}
+	nextWhen := []string{"always", "always", "unattended", "person_present"}
+	nextNote := "Run validate, then doctor. The last two are alternatives, run only one: the console when a person is present " +
+		"(the default hand-off), or run when unattended (also when the person asked to stay in chat)."
 	nextCommands := []string{}
 	for _, argv := range nextArgv {
-		nextCommands = append(nextCommands, initCommand(argv[1], argv[2]))
+		nextCommands = append(nextCommands, initCommand(argv[1], argv[2], argv[3:]...))
 	}
 	code := 0
 	var problem any
@@ -124,18 +127,22 @@ func cmdInit(ns *Namespace) (int, error) {
 		code = 2
 		problem = util.M{"type": "trial_file_error", "message": r.Problem}
 		missing = []string{"fix trial.toml: " + r.Problem}
-		nextCommands, nextArgv = []string{}, [][]string{}
+		nextCommands, nextArgv, nextWhen, nextNote = []string{}, [][]string{}, []string{}, ""
 		fmt.Fprintln(Stderr, "trial file error: "+r.Problem)
 	}
 	next := "Next: "
 	if len(missing) > 0 {
 		next += strings.Join(missing, " and ") + ". "
 	}
-	if r.Valid && headless {
-		next += "Validate with " + nextCommands[0] + ", then check readiness with " + nextCommands[1] +
-			". When ready and authorized, use " + nextCommands[2] + "; use " + initCommand("ci", r.TrialFile) + " instead for acceptance checks."
-	} else if r.Valid {
-		next += "review and start it in the browser with: " + nextCommands[2]
+	if r.Valid {
+		next += "Validate with " + nextCommands[0] + ", then check readiness with " + nextCommands[1] + ". When ready and authorized: "
+		if headless {
+			next += "if a person is present, hand off with " + nextCommands[3] + " and give them the link; if unattended, use " +
+				nextCommands[2] + " (" + initCommand("ci", r.TrialFile) + " for acceptance checks)."
+		} else {
+			next += "review and start it in the browser with " + initCommand("console", r.Dir) + "; for an unattended run use " +
+				nextCommands[2] + " instead."
+		}
 	}
 	if ns.Bool("json") {
 		emitJSON(util.M{"schema_version": SchemaVersion, "command": "init", "ok": r.Valid, "exit_code": code, "dir": r.Dir,
@@ -143,7 +150,7 @@ func cmdInit(ns *Namespace) (int, error) {
 			"prompt_sha256": r.PromptSHA256,
 			"trial_id":      nilIfEmpty(r.ID), "harness": nilIfEmpty(r.Harness), "harnesses": strs(r.Harnesses),
 			"reporter": nilIfEmpty(r.Reporter), "valid": r.Valid, "problem": nilIfEmpty(r.Problem), "error": problem,
-			"next": nextCommands, "next_argv": nextArgv, "missing": missing,
+			"next": nextCommands, "next_argv": nextArgv, "next_when": nextWhen, "next_note": nilIfEmpty(nextNote), "missing": missing,
 			"run_requires": []string{"complete the task and success checks", "doctor reports ready", "the trial scope is authorized"}})
 		return code, nil
 	}
@@ -182,10 +189,10 @@ func cmdInit(ns *Namespace) (int, error) {
 	return 0, nil
 }
 
-func initCommand(action, path string) string {
+func initCommand(action, path string, flags ...string) string {
 	// Always quote the absolute path. Quoting "~" would suppress tilde
 	// expansion; an absolute path also works for argv-based callers.
-	return "ajx " + action + " '" + strings.ReplaceAll(path, "'", "'\"'\"'") + "'"
+	return strings.Join(append([]string{"ajx", action, "'" + strings.ReplaceAll(path, "'", "'\"'\"'") + "'"}, flags...), " ")
 }
 
 func usageErr(ns *Namespace, msg string) error { return &UsageError{ns.Leaf, msg} }
