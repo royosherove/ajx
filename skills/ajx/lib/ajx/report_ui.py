@@ -111,6 +111,15 @@ def _value(value):
     return str(value)
 
 
+def plain(value):
+    """A recorded value as reading text: "a, b" for lists, yes/no for booleans."""
+    if isinstance(value, bool):
+        return "yes" if value else "no"
+    if isinstance(value, (list, tuple)):
+        return ", ".join(plain(item) for item in value) or "none"
+    return _value(value)
+
+
 def _profile_name(record):
     return record.get("profile_id") or record.get("id") or record.get("name")
 
@@ -627,13 +636,18 @@ def matrix_body(spec, rows, cells, consistency, registers, markdown, clusters=No
         model = row.get("model_id") or row.get("model_requested") or "Default model"
         asks = data.get("asks") or []
         profiles = configuration_values(row)
-        profile_header = "<br>".join(f"{esc(label)}: {esc(value)}" for label, value in profiles[:4])
+        # Known profile facts keep a line each; unknown ones share one quiet line.
+        header = [f"{esc(label)}: {esc(value)}" for label, value in profiles[:4] if value != "unknown"]
+        unknown = [esc(label) for label, value in profiles[:4] if value == "unknown"]
+        if unknown:
+            header.append(f'<span class="run-unknown">Unknown: {", ".join(unknown)}</span>')
+        profile_header = "<br>".join(header)
         out.append(f'<article class="run-card" data-item data-order="{i}" data-kinds="{esc(row["harness"])}" '
                    f'data-asks="{len(asks)}" data-elapsed="{esc(row.get("elapsed_seconds"))}" data-failed="{esc(row.get("failed_tool_calls"))}">'
-                   '<header><label class="select-run js-only"><input type="checkbox" data-select-run checked>'
+                   f'<header><p class="run-verdict">{status(row.get("verified"))}</p><label class="select-run js-only"><input type="checkbox" data-select-run checked>'
                    f'{esc(row["run_id"])}</label><h3>{esc(product)} {esc(row.get("product_version") or "unknown version")}</h3>'
                    f'<div class="run-config"><strong>{esc(row["harness"])}</strong><br>{esc(model)}<br>'
-                   f'{esc(row.get("config"))} configuration · {esc(row["run_id"])}<br>{profile_header}</div>{status(row.get("verified"))}'
+                   f'{esc(row.get("config"))} configuration · {esc(row["run_id"])}<br>{profile_header}</div>'
                    '<dl class="run-facts"><div><dt>Task time</dt>'
                    f'<dd>{esc(duration(row.get("elapsed_seconds")))}</dd></div><div><dt>Output tokens</dt>'
                    f'<dd>{esc(number(row.get("output_tokens")))} <span class="small muted">({esc(row.get("usage_status") or "unavailable")})</span></dd></div>'
@@ -660,7 +674,8 @@ def matrix_body(spec, rows, cells, consistency, registers, markdown, clusters=No
     out.append('<section class="section" id="measurements"><h2>Technical comparison</h2>'
                '<p class="section-intro">Complete run measurements. Missing telemetry stays unavailable. '
                'Output tokens use each model’s tokenizer; provider dollars and credits keep separate units.</p>'
-               '<div class="table-wrap"><table><thead><tr>')
+               '<p class="scroll-hint" data-scroll-hint>Scroll the table sideways to see all 12 columns.</p>'
+               '<div class="table-wrap" tabindex="0" role="region" aria-label="Technical comparison table"><table><thead><tr>')
     headings = ["Run / product version", "Harness / model", "Environment / backend", "Agent profile / extensions",
                 "Environment cleanup", "Verified", "Task time", "Calls / failed", "Output tokens", "Asks", "Provider USD", "Credits"]
     out.append("".join(f'<th scope="col">{h}</th>' for h in headings) + "</tr></thead><tbody>")
@@ -690,7 +705,7 @@ def matrix_body(spec, rows, cells, consistency, registers, markdown, clusters=No
         out.append("</section>")
     out.append('<section class="section"><h2>Comparability and provenance</h2><div class="panel"><dl class="coverage">')
     for key, value in consistency.items():
-        out.append(f'<dt>{esc(key.replace("_", " "))}</dt><dd>{esc(value)}</dd>')
+        out.append(f'<dt>{esc(key.replace("_", " "))}</dt><dd>{esc(plain(value))}</dd>')
     out.append('</dl></div><details class="panel"><summary>Complete matrix, variance, and source records</summary>'
                + mdlite.render(markdown) + "</details></section>")
     if not rows:

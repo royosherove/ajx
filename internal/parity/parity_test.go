@@ -187,6 +187,18 @@ func diff(t *testing.T, what, py, gov string) {
 	t.Errorf("%s differs:\n%s", what, strings.Join(out, "\n"))
 }
 
+// withoutAdvice drops the checklist that only the native validate prints.
+func withoutAdvice(r result) result {
+	var kept []string
+	for _, line := range strings.Split(r.stdout, "\n") {
+		if !strings.HasPrefix(line, "ADVICE ") && !strings.HasPrefix(line, "  TODO ") {
+			kept = append(kept, line)
+		}
+	}
+	r.stdout = strings.Join(kept, "\n")
+	return r
+}
+
 func same(t *testing.T, what string, py, gov result, dirs map[string]string) {
 	t.Helper()
 	if py.code != gov.code {
@@ -323,7 +335,7 @@ func TestParityInit(t *testing.T) {
 		// The untouched scaffold has no task yet: both CLIs say so, in the same words.
 		trial := filepath.Join(py, "trial.toml")
 		vp, vg := runCLI(t, "py", base, "validate", trial), runCLI(t, "go", base, "validate", trial)
-		same(t, "validate scaffold "+harness, vp, vg, nil)
+		same(t, "validate scaffold "+harness, vp, withoutAdvice(vg), nil)
 		dp, dg := runCLI(t, "py", base, "run", trial, "--dry-run"), runCLI(t, "go", base, "run", trial, "--dry-run")
 		diff(t, "dry run scaffold stderr "+harness, dp.stderr, dg.stderr)
 		for what, text := range map[string]string{"validate": vg.stdout, "dry run": dg.stderr} {
@@ -377,7 +389,7 @@ func TestParityValidateAndDoctor(t *testing.T) {
 	dir := t.TempDir()
 	for _, trial := range []string{example("jq-smoke"), example(""), example("console-demo"), example("environment-profiles"), example("aws-cloud")} {
 		path := filepath.Join(trial, "trial.toml")
-		same(t, "validate "+path, runCLI(t, "py", dir, "validate", path), runCLI(t, "go", dir, "validate", path), nil)
+		same(t, "validate "+path, runCLI(t, "py", dir, "validate", path), withoutAdvice(runCLI(t, "go", dir, "validate", path)), nil)
 		py, gov := runCLI(t, "py", dir, "doctor", path), runCLI(t, "go", dir, "doctor", path)
 		banner := ajx.Logo + "v" + ajx.Version + "\n\n"
 		if !strings.HasPrefix(py.stdout, banner) || !strings.HasPrefix(gov.stdout, banner) {
@@ -400,6 +412,15 @@ func TestParityValidateAndDoctor(t *testing.T) {
 			gov.stdout = strings.ReplaceAll(gov.stdout, "    PROBLEMS: ['model identity check failed: exit 97']\n", "")
 		}
 		same(t, "doctor "+path, py, gov, nil)
+		// --offline runs no identity, preflight or container command in either CLI.
+		py, gov = runCLI(t, "py", dir, "doctor", path, "--offline"), runCLI(t, "go", dir, "doctor", path, "--offline")
+		for _, r := range []*result{&py, &gov} {
+			r.stdout = strings.SplitN(strings.TrimPrefix(r.stdout, banner), "\n", 2)[1]
+			if strings.Contains(r.stdout, "READY: the checked") || !strings.Contains(r.stdout, "SIGN-IN NOT CHECKED") && r.code == 0 {
+				t.Fatalf("doctor --offline %s claimed readiness: %s", path, r.stdout)
+			}
+		}
+		same(t, "doctor --offline "+path, py, gov, nil)
 	}
 }
 
@@ -496,6 +517,36 @@ func TestParityConsoleViews(t *testing.T) {
 			return canonJSON(s)
 		}
 		diff(t, strings.Join(args, " ")+" JSON", mask(rp.stdout), mask(rg.stdout))
+	}
+}
+
+// TestParityFinishedDemo runs `console demo DIR --finished` with both CLIs:
+// each must leave a finished simulated trial whose `since` view agrees.
+func TestParityFinishedDemo(t *testing.T) {
+	base := t.TempDir()
+	py, gov := filepath.Join(base, "py"), filepath.Join(base, "go")
+	dirs := marks("TRIAL", py, gov)
+	view := map[string]map[string]any{}
+	for which, dir := range map[string]string{"py": py, "go": gov} {
+		r := runCLI(t, which, base, "console", "demo", dir, "--finished", "--no-open")
+		defer runCLI(t, which, base, "console", "stop", dir)
+		want := "Ran it to the end without pauses. Reports: " + filepath.Join(realpath(dir), runDir, "..", "..", "index.html") + "\n"
+		if r.code != 0 || !strings.Contains(r.stdout, want) {
+			t.Fatalf("%s: exit %d\n%s\n%s", which, r.code, r.stdout, r.stderr)
+		}
+		if got := stageStatuses(t, filepath.Join(dir, runDir)); strings.Contains(got, "missing") || strings.Contains(got, "=failed") {
+			t.Errorf("%s stages: %s", which, got)
+		}
+		var doc map[string]any
+		json.Unmarshal([]byte(norm(runCLI(t, which, base, "console", "since", dir, "--cursor", "0").stdout, dirs)), &doc)
+		view[which] = doc
+	}
+	for _, key := range []string{"headline", "output", "runs"} {
+		a, _ := json.Marshal(view["py"][key])
+		b, _ := json.Marshal(view["go"][key])
+		if string(a) != string(b) || string(a) == "null" {
+			t.Errorf("since %s differs:\n python: %s\n go:     %s", key, a, b)
+		}
 	}
 }
 
@@ -620,7 +671,7 @@ func TestParityDeclarativeAdapterRun(t *testing.T) {
 		os.WriteFile(filepath.Join(d, "trial.toml"), []byte(text), 0o644)
 	})
 	same(t, "validate adapter", runCLI(t, "py", base, "validate", filepath.Join(py, "trial.toml")),
-		runCLI(t, "go", base, "validate", filepath.Join(gov, "trial.toml")), dirs)
+		withoutAdvice(runCLI(t, "go", base, "validate", filepath.Join(gov, "trial.toml"))), dirs)
 	same(t, "run adapter", runCLI(t, "py", base, "run", filepath.Join(py, "trial.toml"), "--no-synthesis"),
 		runCLI(t, "go", base, "run", filepath.Join(gov, "trial.toml"), "--no-synthesis"), dirs)
 	diff(t, "adapter stage statuses", stageStatuses(t, filepath.Join(py, runDir)), stageStatuses(t, filepath.Join(gov, runDir)))

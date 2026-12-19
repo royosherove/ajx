@@ -235,20 +235,33 @@ may appear within a schema version; existing fields keep their meaning.
 `doctor` ends with an explicit `READY` or `NOT READY` line; its JSON `ready`
 boolean carries the same verdict. Readiness covers the checked prerequisites,
 not authorization or a guarantee that the task will succeed.
+`doctor --offline` checks configuration only. It runs no sign-in, model or task
+identity, preflight or container-engine command, prints one `SKIPPED (--offline)`
+line for each check it left out, and never claims readiness: a passing run ends with
+`CONFIG OK, SIGN-IN NOT CHECKED` (exit 0) and a failing one with
+`NOT READY (offline)` (exit 1). In JSON, `offline` is `true`, `config_ok` holds
+the result of the checks that ran, `skipped[]` lists the rest, and `ready` is
+`null` when the configuration passed (`false` when it did not), so it is `true`
+only after a full `ajx doctor`. The skipped `sign_in` check covers all an auth
+profile checks about its own credentials: a login file, a required variable.
 `validate` and `run --dry-run` warn, without changing the exit code, when the
 task prompt still holds the placeholder text that `ajx init` wrote. The text
 dry run prints that warning on stderr, so stdout stays the plan.
+`validate` also gives the console page's "Best result" checklist: `advice[]`
+holds all ten items with stable ids, and the text output ends with the items
+still to do (`ADVICE`, then one `TODO <id>: ...` line each). Advice never
+changes the exit code.
 
 | Command | Main fields |
 |---|---|
 | `docs --json` | `topics[]` (`topic`, `path`), `source`, `quickstart`; with a topic: `topic`, `source`, `content` |
-| `validate --json` | `ok`, `trial` (`id`, `product`, `path`, `sha256`), `prompt` (`path`, `sha256`), `runs[]` (`run_id`, `cell`, `repetition`, `harness`, `model`, `config`, `auth`, `environment`, `agent_configuration`, `backend`), `verify_checks`, `setup`, `teardown`, `preflight`, `identity_cmd_set`, `output_dir`, `warnings[]` (`cell`, `text`), `profiles[]`, `lines[]` |
-| `doctor --json` | `ready`, `exit_code`, `harnesses[]` (`name`, `checked`: host or container, `installed`, `version`, `verified_live`, `resume`, `reporter`, `clean`, `telemetry`), `reporter` (`harness`, `model`, `auth`, `problems[]`), `cells[]` (`auth`, `auth_identity`, `task_identity`, `default_aws_identity`, `aws_profile_source`, `configuration`, `shell_startup`, `aws_settings_sources`, `warnings[]`, `problems[]`, `runner`, or for environment profiles `backend`, `backend_prerequisites`, `mount_probe`), `command_environments[]` (`cells`, `task_identity`, `preflight[]`, `warnings[]`), `verify[]`, `lines[]` |
+| `validate --json` | `ok`, `trial` (`id`, `product`, `path`, `sha256`), `prompt` (`path`, `sha256`), `runs[]` (`run_id`, `cell`, `repetition`, `harness`, `model`, `config`, `auth`, `environment`, `agent_configuration`, `backend`), `verify_checks`, `setup`, `teardown`, `preflight`, `identity_cmd_set`, `output_dir`, `warnings[]` (`cell`, `text`), `profiles[]`, `advice[]` (`id`, `state`: `done` or `todo`, `title`, `text`, `fix`: null, or the `file` to edit and the `change` to make), `lines[]` |
+| `doctor --json` | `ready`, `exit_code`, `harnesses[]` (`name`, `checked`: host or container, `installed`, `version`, `verified_live`, `resume`, `reporter`, `clean`, `telemetry`), `reporter` (`harness`, `model`, `auth`, `problems[]`), `cells[]` (`auth`, `auth_identity`, `task_identity`, `default_aws_identity`, `aws_profile_source`, `configuration`, `shell_startup`, `aws_settings_sources`, `warnings[]`, `problems[]`, `runner`, or for environment profiles `backend`, `backend_prerequisites`, `mount_probe`), `command_environments[]` (`cells`, `task_identity`, `preflight[]`, `warnings[]`), `verify[]`, `lines[]`; with `--offline` also `offline`, `config_ok`, `skipped[]` (`scope`, `check`, `name`, `reason`) |
 | `status --json` | `ok`, `exit_code`, `output_dir`, `stages[]`, `runs[]` (`run_id`, `dir`, `stages` (stage to status), `marks[]`, `verified`, `checks_with_auth_errors[]`, `teardown_status`, `cleanup_confirmed`, `stage_errors[]`, and `events[]` with `--tail N`), `cleanup_not_confirmed[]` |
 | `run --json` | `ok`, `exit_code`, `output_dir`, `matrix_report`, `markdown`, `order[]`, `status` (the `status --json` document); with `--dry-run`, `plan` (the matrix plan) and `warnings[]` (`cell`, `text`) |
 | `report --json` | `index`, `matrix_markdown`, `matrix_json`, `runs_rendered[]`, `synthesis` |
 | `export --json` | `run_id`, `dest`, `files[]`, `replacements` (label to count), `replacement_order[]`, `warnings[]` |
-| `init --json` | `dir`, `trial_file`, `prompt_file`, `prompt_sha256`, `written[]`, `kept[]`, `trial_id`, `harness`, `reporter`, `valid`, `problem`, `next[]` |
+| `init --json` | `dir`, `trial_file`, `prompt_file`, `prompt_sha256`, `written[]`, `kept[]`, `trial_id`, `harness`, `reporter`, `valid`, `problem`, `missing[]`, `next[]`, `next_argv[]`, `next_when[]`, `next_note` |
 | `plugins --json` | `harness[]`, `auth[]`, `runner[]`, `check[]` (`name`, `source`, and the same attributes as the text listing), `notes[]` |
 | `version --json` | `version`, `implementation`, `build`, `skill_fingerprint`, `skill_resources` |
 | `update --check --json` | `status` (`current_version`, `release`, `cli_update_available`, `skill_update_available`, `skill_installed`, `newer_than_release`), `updated`, `message`; updating adds `scope` (`all` or `cli`) |
@@ -263,6 +276,12 @@ JSON, as in the Python CLI.
 
 `init --no-input` provides headless next steps; commands quote accepted paths,
 including spaces, and `next_argv` supplies argument arrays for direct execution.
+The order is given once: fill what `missing` lists, `ajx validate`, `ajx doctor`,
+then `ajx console <dir> --no-open` when a person is present or `ajx run` when
+unattended. In `next` and `next_argv` the commands are validate, doctor, run,
+console; `next_when` has one entry per command (`always`, `always`,
+`unattended`, `person_present`). Run only one of the last two, as `next_note`
+says in words.
 `doctor --json` includes `coordinator` readiness for local process control,
 with specific problems and remediation when a sandbox prevents it.
 `status --json` includes the observed `runner` state and a
@@ -514,6 +533,7 @@ ajx completion fish | source           # fish
   both CLIs. The console demo's simulated worker is built in.
 - `ajx doctor` prints `go <version> (ajx <version>)` as its first line instead of
   `python <version>`.
+- `ajx validate` ends with the `ADVICE` checklist; the Python CLI does not print it.
 - `ajx --help` and the usage lines list the added commands and options. Error
   messages for usage mistakes are otherwise the same, with exit code 2.
 - JSON files list keys in sorted order.
