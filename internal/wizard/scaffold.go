@@ -437,10 +437,10 @@ func Render(o Options, trialDir string) (string, string, error) {
 		}
 		t = replaceLine(t, "# fixture_dir = ", "fixture_dir = "+tomlString(rel), true)
 	}
-	checks, checkNames, mark, scope := o.Checks, o.CheckNames, "", ""
+	checks, checkNames, mark := o.Checks, o.CheckNames, ""
 	if tpl, ok := findTemplate(o.Template); ok && len(checks) == 0 {
+		// The mark sits inside the table, so an editor that rewrites the check drops it.
 		checks, checkNames, mark = []string{tpl.Check}, []string{tpl.CheckName}, CheckBlank+"\n"
-		scope = "scope = " + tomlString(tpl.CheckScope) + "\n"
 	}
 	if len(checks) > 0 {
 		var blocks []string
@@ -452,7 +452,7 @@ func Render(o Options, trialDir string) (string, string, error) {
 			if len(checkNames) > 0 {
 				c.Name = checkNames[i]
 			}
-			b := mark + "[[verify]]\nname = " + tomlString(c.Name) + "\ntype = " + tomlString(c.Type) + "\n"
+			b := "[[verify]]\n" + mark + "name = " + tomlString(c.Name) + "\ntype = " + tomlString(c.Type) + "\n"
 			switch c.Type {
 			case "file_exists":
 				b += "path = " + tomlString(c.Value) + "\n"
@@ -461,7 +461,7 @@ func Render(o Options, trialDir string) (string, string, error) {
 			default:
 				b += "run = " + tomlString(c.Value) + "\n"
 			}
-			blocks = append(blocks, b+scope)
+			blocks = append(blocks, b)
 		}
 		marker := "# [[teardown]]"
 		t = strings.Replace(t, marker, strings.Join(blocks, "\n")+"\n"+marker, 1)
@@ -586,6 +586,14 @@ func Write(o Options) (*Result, error) {
 		return nil, err
 	}
 	res := &Result{Dir: dir, TrialFile: filepath.Join(dir, "trial.toml"), PromptFile: filepath.Join(dir, "task-prompt.md")}
+	if o.Template != "" && !o.Force {
+		// A template's check tests the file its own task asks for; it never mixes with kept files.
+		for _, path := range []string{res.TrialFile, res.PromptFile} {
+			if _, err := os.Stat(path); err == nil {
+				return nil, spec.Errorf("--template does not change an existing trial: %s exists; use a new folder or --force", path)
+			}
+		}
+	}
 	for _, f := range []struct{ path, text string }{{res.TrialFile, trialText}, {res.PromptFile, promptText}} {
 		if _, err := os.Stat(f.path); err == nil && !o.Force {
 			res.Kept = append(res.Kept, f.path)

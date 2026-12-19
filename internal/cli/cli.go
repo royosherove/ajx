@@ -115,7 +115,7 @@ func BuildParser() *Parser {
 	s.Opt("--environment", "NAME", "local (default) or container")
 	s.Opt("--image", "IMAGE", "immutable local image id for --environment container")
 	s.Opt("--template", "{"+strings.Join(wizard.TemplateNames(), ",")+"}",
-		"start from a task shape with blanks to fill and a real outcome check")
+		"start from a first-task shape and a real outcome check (a new trial folder, or --force)")
 	s.Flag("--wizard", "ask for the trial's settings even when flags are given (needs a terminal)")
 	s.Flag("--no-input", "never prompt; missing required flags are an error")
 	s.Flag("--yes", "same as --no-input")

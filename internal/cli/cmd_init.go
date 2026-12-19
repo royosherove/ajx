@@ -71,7 +71,8 @@ func cmdInit(ns *Namespace) (int, error) {
 		}
 	}
 	noInput := ns.Bool("no_input") || ns.Bool("yes") || ns.Bool("json")
-	canAsk := !noInput && interactive() && !ns.Has("template") // a template's task is filled in the file, not the form
+	terminal := !noInput && interactive()
+	canAsk := terminal && !ns.Has("template") // a template's task is filled in the file, not the form
 	if ns.Bool("wizard") && !canAsk {
 		return 2, usageErr(ns, "--wizard needs a terminal on stdin and stdout, CI unset and no --no-input/--yes/--json; pass the settings as flags instead")
 	}
@@ -112,11 +113,8 @@ func cmdInit(ns *Namespace) (int, error) {
 	for _, w := range wizard.Warnings(o) {
 		fmt.Fprintln(Stderr, "note: "+w)
 	}
-	headless := noInput || !canAsk
+	headless := !terminal
 	template := o.Template
-	if !util.Contains(r.Written, r.PromptFile) {
-		template = "" // the kept prompt is not this template's
-	}
 	missing := []string{}
 	switch {
 	case !r.TaskSet && template != "":
