@@ -31,6 +31,7 @@ func initOptions(ns *Namespace) (wizard.Options, error) {
 		Checks: ns.List("check"), Timeout: ns.Int("timeout", 0), Repetitions: ns.Int("repetitions", 0),
 		TimeoutSet: ns.Has("timeout"), RepetitionsSet: ns.Has("repetitions"),
 		Fixture: ns.Str("fixture"), Environment: ns.Str("environment"), Image: ns.Str("image"),
+		Template: ns.Str("template"),
 	}
 	if ns.Has("task_file") {
 		path := ns.Str("task_file")
@@ -59,8 +60,19 @@ func initOptions(ns *Namespace) (wizard.Options, error) {
 
 func cmdInit(ns *Namespace) (int, error) {
 	plugin.Load("")
+	if ns.Has("template") {
+		switch {
+		case !util.Contains(wizard.TemplateNames(), ns.Str("template")):
+			return 2, usageErr(ns, "--template must be one of "+strings.Join(wizard.TemplateNames(), ", "))
+		case ns.Has("task") || ns.Has("task_file"):
+			return 2, usageErr(ns, "--template writes the task; replace its <...> block in task-prompt.md instead of passing --task or --task-file")
+		case ns.Bool("wizard"):
+			return 2, usageErr(ns, "--template is not asked in the wizard; pass the settings as flags")
+		}
+	}
 	noInput := ns.Bool("no_input") || ns.Bool("yes") || ns.Bool("json")
-	canAsk := !noInput && interactive()
+	terminal := !noInput && interactive()
+	canAsk := terminal && !ns.Has("template") // a template's task is filled in the file, not the form
 	if ns.Bool("wizard") && !canAsk {
 		return 2, usageErr(ns, "--wizard needs a terminal on stdin and stdout, CI unset and no --no-input/--yes/--json; pass the settings as flags instead")
 	}
@@ -101,13 +113,20 @@ func cmdInit(ns *Namespace) (int, error) {
 	for _, w := range wizard.Warnings(o) {
 		fmt.Fprintln(Stderr, "note: "+w)
 	}
-	headless := noInput || !canAsk
+	headless := !terminal
+	template := o.Template
 	missing := []string{}
-	if !r.TaskSet {
+	switch {
+	case !r.TaskSet && template != "":
+		missing = append(missing, "replace the <...> block in "+r.PromptFile+" with your outcome, materials and boundaries")
+	case !r.TaskSet:
 		missing = append(missing, "describe the task in "+r.PromptFile)
 	}
-	if r.VerifyChecks == 0 {
+	switch {
+	case r.VerifyChecks == 0:
 		missing = append(missing, "add a [[verify]] check of the requested outcome to "+r.TrialFile)
+	case r.CheckBlank:
+		missing = append(missing, "make the marked [[verify]] check in "+r.TrialFile+" stricter")
 	}
 	// The whole order, once: validate, doctor, then the console when a person
 	// is present (the skill's default hand-off) or run when unattended. In the
@@ -151,6 +170,7 @@ func cmdInit(ns *Namespace) (int, error) {
 			"trial_id":      nilIfEmpty(r.ID), "harness": nilIfEmpty(r.Harness), "harnesses": strs(r.Harnesses),
 			"reporter": nilIfEmpty(r.Reporter), "valid": r.Valid, "problem": nilIfEmpty(r.Problem), "error": problem,
 			"next": nextCommands, "next_argv": nextArgv, "next_when": nextWhen, "next_note": nilIfEmpty(nextNote), "missing": missing,
+			"template": nilIfEmpty(template), "templates": wizard.TemplateNames(),
 			"run_requires": []string{"complete the task and success checks", "doctor reports ready", "the trial scope is authorized"}})
 		return code, nil
 	}
