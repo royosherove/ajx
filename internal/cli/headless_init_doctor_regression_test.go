@@ -81,8 +81,12 @@ func TestHeadlessInitNextCommandsRoundTripAndUseEffectiveMetadata(t *testing.T) 
 	}
 	consoleArgv := util.Strings(util.List(doc["next_argv"])[3])
 	// init reports the resolved folder (on macOS the temp dir is a symlink).
-	if strings.Join(consoleArgv, "\x00") != strings.Join([]string{"ajx", "console", util.S(doc["dir"]), "--no-open"}, "\x00") ||
-		filepath.Base(util.S(doc["dir"])) != filepath.Base(dir) {
+	parent, err := filepath.EvalSymlinks(filepath.Dir(dir))
+	if err != nil {
+		t.Fatal(err)
+	}
+	resolved := filepath.Join(parent, filepath.Base(dir))
+	if doc["dir"] != resolved || strings.Join(consoleArgv, "\x00") != strings.Join([]string{"ajx", "console", resolved, "--no-open"}, "\x00") {
 		t.Fatalf("console hand-off argv: %q", consoleArgv)
 	}
 	code, out, _ = run(t, "init", dir, "--product", "replacement", "--harness", "kiro-cli", "--id", "replacement",
