@@ -154,10 +154,11 @@ test("a readiness warning is shown as short lines, with plain words for the comm
     + "skipping shell startup does not disable these harness settings";
   const lines = warnLines(doctor);
   assert.equal(lines.length, 4);
-  assert.equal(lines[1], "Teardown does not look there.");
+  assert.equal(lines[1], "teardown does not look there.", "the check's own letters are kept");
   assert.match(lines[2], /settings\.json\.$/, "a path with dots stays in one line");
   assert.equal(lines.join(" ").replace(/\W/g, "").toLowerCase(), doctor.replace(/\W/g, "").toLowerCase(), "no word of the warning is dropped");
   assert.match(gloss(doctor), /^In short: /);
+  assert.deepEqual(Array.from(warnLines("install a tool, e.g. Homebrew v1.2. Then aws CLI works")), ["install a tool, e.g. Homebrew v1.2.", "Then aws CLI works."]);
   assert.equal(gloss("shell startup files are inherited"), null, "an unknown warning gets no invented summary");
 });
 
@@ -189,24 +190,34 @@ test("the model hint says the empty default once", () => {
   assert.doesNotMatch(theirs, /suggestion does not confirm/, "nothing about suggestions when there are none");
 });
 
-test("every plan setting still has its control on the page", () => {
-  // The nothing-lost list of the Plan editor: the model path each control edits. A redesign may move
-  // a control or fold it away; it may not drop one.
-  const source = fs.readFileSync(path.resolve(__dirname, "../../skills/ajx/assets/console.js"), "utf8");
-  const plain = ["task.prompt", "task.materials", "task.fixture", "task.human", "task.setup", "run.minutes", "run.attempts", "run.budget",
-    "run.parallel", "run.report_minutes", "run.workspace", "run.shell", "run.output_dir", "reporter.cli", "reporter.model", "reporter.auth",
-    "account.on", "account.identity", "account.preflight", "account.teardown"];
-  for (const key of plain) assert.ok(source.includes(`"${key}"`), `a control for ${key}`);
-  const perItem = ["name", "type", "path", "contains", "run", "expect_exit", "expect_stdout", "where", "url", "expect_status", "expect_body",  // a check
-    "id", "kind", "image", "network", "required", "limits", "docker_host", "tools",                                                         // an environment
-    "cli", "model", "models", "effort", "config", "skills", "skillPaths", "auth", "env", "remove"];                                          // a worker
-  for (const field of perItem) assert.ok(source.includes(`p("${field}")`), `a control for the ${field} of a check, environment or worker`);
-  for (const box of ["task", "checks", "run", "reporter", "account", "advanced", "x-in", "x-out"]) {
-    assert.ok(source.includes(`row("${box}",`), `the ${box} box is a row a person can open`);
-  }
-  for (const text of ["+ Add check", "+ Add worker to compare", "+ Add worker here", "+ Fresh folder on my machine", "+ Fresh profile on my machine",
-    "+ Container", "Remove environment", "Remove worker", "Check now", "I accept these warnings for this run", "Run again here",
-    "Run again in a fresh folder", "What this writes", "View trial.toml", "Advanced: details and trial.toml", "Apply recipe", "Show me", "Reload"]) {
-    assert.ok(source.includes(text), `the “${text}” control`);
-  }
+test("every plan setting still has its control in the Plan editor", () => {
+  // The nothing-lost list of the Plan editor: the control each setting is edited with. A redesign may
+  // move a control or fold it away; it may not drop one. This reads the editor's source, so it holds
+  // that the control is built, not how the page looks: that needs a browser.
+  const all = fs.readFileSync(path.resolve(__dirname, "../../skills/ajx/assets/console.js"), "utf8");
+  const from = all.indexOf("const Coach = (() => {"), to = all.indexOf("// ------------------------------------------------------------------ live tab");
+  assert.ok(from > 0 && to > from, "the Plan editor module");
+  const source = all.slice(from, to);
+  const has = (text, what) => assert.ok(source.includes(text), `${what || text} in the Plan editor`);
+  for (const control of ['inp("task.prompt"', 'chips("task.materials"', 'inp("task.fixture"', 'sel("task.human"', 'cmdList("task.setup"',
+    'inp("run.minutes"', 'inp("run.attempts"', 'inp("run.budget"', 'inp("run.parallel"', 'inp("run.report_minutes"', 'inp("run.workspace"',
+    'sel("run.shell"', 'inp("run.output_dir"', 'sel("reporter.cli"', 'inp("reporter.model"', 'sel("reporter.auth"', 'tog("account.on"',
+    'inp("account.identity"', 'cmdList("account.preflight"', 'cmdList("account.teardown"',
+    // a check
+    'inp(p("name")', 'sel(p("type")', 'inp(p("path")', 'inp(p("contains")', 'inp(p("run")', 'inp(p("expect_exit")', 'inp(p("expect_stdout")',
+    'sel(p("where")', 'inp(p("url")', 'inp(p("expect_status")', 'inp(p("expect_body")', '"+ Add check"', '"Moved a check"', '"Removed a check"',
+    // an environment
+    'renameInput(p("id")', 'sel(p("kind")', 'inp(p("image")', 'sel(p("image") + "#pick"', 'sel(p("network")', 'tog(`${p("required")}.${key}`',
+    'inp(`${p("limits")}.${key}`', 'inp(p("docker_host")', 'addRow(p("tools")', '"Remove environment"', '"+ Add worker here"',
+    '"+ Fresh folder on my machine"', '"+ Fresh profile on my machine"', '"+ Container"', "ondrop:",
+    // a worker
+    'sel(p("cli")', 'inp(p("model")', 'chips(p("models")', 'sel(p("effort")', 'sel(p("config")', 'sel(p("skills")', 'strList(p("skillPaths")',
+    'sel(p("auth")', 'sel(p("env")', '"Remove worker"', '"+ Add worker to compare"', 'draggable:',
+    // start, readiness, saving
+    '"data-fk": "start"', '"data-key": "cp-accept"', '"I accept these warnings for this run"', '"Check now"', '"What the checks printed"',
+    "runAgainBox(s)", '"Undo"', '"Discard"', "onclick: save }", '"Reload"', '"Apply recipe"', '"Show me"', '"Fix: " + i.fix',
+    '"View trial.toml"', "advancedCard(s)", "openRaw", "s.plan.short"]) has(control);
+  for (const box of ["task", "checks", "run", "reporter", "account", "advanced", "x-in", "x-out"]) has(`row("${box}",`, `the ${box} row`);
+  has('row("worker-" + w.id', "a row for each worker");
+  has('"data-n": id', "a box for each environment");
 });

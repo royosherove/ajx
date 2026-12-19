@@ -1974,7 +1974,7 @@
           i.st === "ok" ? null : h("span", { class: "cp-notyet", "aria-hidden": "true", text: "Not yet: " }), h("b", { text: i.t }), h("div", { class: "cp-w", text: i.w }),
           i.st !== "ok" && (fixable(i) || i.show) ? h("div", { class: "cp-ba" },
             fixable(i) ? h("button", { type: "button", class: "cp-fx", onclick: () => commit(i.fix, i.fn, { path: i.free ? "run.attempts" : "*", open: i.open, focus: i.focus }) }, "Fix: " + i.fix) : null,
-            i.show ? h("button", { type: "button", class: "cp-sh", onclick: () => openNode(i.show, { force: true }) }, "Show me") : null) : null));
+            i.show ? h("button", { type: "button", class: "cp-sh", onclick: () => openNode(i.show, { force: true, unfold: true }) }, "Show me") : null) : null));
       let body;
       if (P.tab === "check") {
         body = [need ? [h("div", { class: "cp-gh", text: `Needs attention · ${need}` }), sorted.filter((i) => i.st !== "ok").map(row)] : callout("ok", "Everything on the list is in order."),
@@ -2012,8 +2012,12 @@
       "In short: if the worker runs a cloud command and leaves out the task's profile, that command acts in the account that pays for the model, not in the task's account, and cleanup would not look there. This matters only if the task uses cloud commands."]];
     const gloss = (text) => (GLOSS.find(([re]) => re.test(String(text))) || [])[1] || null;
     function warnLines(text) {  // one long line of doctor output, as short lines a person can read
-      return String(text).split(/;\s+|\.\s+(?=[A-Z])/).map((x) => x.trim()).filter(Boolean)
-        .map((x) => x[0].toUpperCase() + x.slice(1) + (/[.!?:]$/.test(x) ? "" : "."));
+      const out = [];
+      for (const part of String(text).split(/;\s+|\.\s+(?=[A-Z])/).map((x) => x.trim()).filter(Boolean)) {
+        if (out.length && /\b(?:e\.g|i\.e|etc|vs)$/i.test(out[out.length - 1])) out[out.length - 1] += ". " + part;  // an abbreviation, not an end
+        else out.push(part);
+      }
+      return out.map((x) => x + (/[.!?:]$/.test(x) ? "" : "."));
     }
     function paintStart() {
       const s = P.snap, r = s.readiness, st = P.stale
@@ -2043,7 +2047,8 @@
       const m = P.saved, mine = (m.workers || []).some((w) => kindOf(m, w) !== "container"), sim = simulated(m);
       const budget = String(m.run.budget ?? "").trim();
       const facts = h("ul", { class: "cp-facts" },
-        mine ? h("li", {}, "It runs on your machine, as you. A local folder is not a sandbox: the worker can read and change what you can. ",
+        !(m.workers || []).length ? h("li", { text: "No worker yet. Add one under More settings." })
+        : mine ? h("li", {}, "It runs on your machine, as you. A local folder is not a sandbox: the worker can read and change what you can. ",
                  h("button", { type: "button", class: "link", onclick: () => { const w = m.workers.find((x) => kindOf(m, x) !== "container"); openNode("env-" + w.env, { force: true, from: P.more }); } }, "Where it runs"))
              : h("li", { text: "It runs in a container. It still has the credentials you give it, and the network unless that is set to none." }),
         h("li", { text: "The worker runs commands without asking you first." }),
@@ -2068,7 +2073,8 @@
           h("span", { text: "runs ajx validate, then ajx doctor; nothing starts" }),
           (r.steps || []).length ? h("details", { "data-key": "cp-ready-steps" }, h("summary", { text: "What the checks printed" }),
             (r.steps || []).map((x) => h("div", {}, h("b", { class: "tiny", text: `${x.name}: ${x.exit_code === 0 ? "passed" : x.timed_out ? "timed out" : "exit " + x.exit_code}` }), h("pre", { class: "logtail", text: x.output })))) : null),
-        h("div", { class: "cp-small cp-approves" }, "Pressing Start approves plan ", h("code", { text: s.plan.short.slice(0, 7) }), `: ${(s.plan.covers || []).join(", ")}, exactly as they are now. A later change needs a new approval.`),
+        running ? null : h("div", { class: "cp-small cp-approves" }, done ? "Run again approves plan " : "Pressing Start approves plan ", h("code", { text: s.plan.short.slice(0, 7) }),
+          `: ${(s.plan.covers || []).join(", ")}, exactly as they are now. A later change needs a new approval.`),
         done ? null : runAgainBox(s)]);
     }
 
@@ -2151,7 +2157,7 @@
 
     function paintPop(focusKey) {
       const root = P.popRoot, d = P.open ? popDef(P.open) : null;
-      if (!d) { root.replaceChildren(); P.popEl = null; return; }
+      if (!d) { root.replaceChildren(); P.popEl = null; P.el.style.minHeight = ""; return; }
       reveal(P.open);
       const a = document.activeElement, hadFocus = Boolean(a && root.contains(a));
       const keep = hadFocus && a.dataset.key ? { key: a.dataset.key, s: a.selectionStart, e: a.selectionEnd } : null;
@@ -2170,10 +2176,15 @@
       placePop();
       if (same) pop.querySelector(".cp-pb").scrollTop = top;
       const want = focusKey || (keep && keep.key);
+      const unfold = (f) => { f.open = true; if (f.dataset.key) ui.openState[f.dataset.key] = true; };
+      if (P.unfold) { P.unfold = false; pop.querySelectorAll("details:not([open])").forEach(unfold); placePop(); }
       if (want) {
         const el = pop.querySelector(`[data-key="${CSS.escape(want)}"]`);
+        for (let f = el && el.closest("details:not([open])"); f; f = f.closest("details:not([open])")) unfold(f);
         if (el && !el.disabled) {
           el.focus({ preventScroll: true });
+          const pb = pop.querySelector(".cp-pb"), at = el.getBoundingClientRect(), box = pb.getBoundingClientRect();  // keep the field in view inside the editor
+          if (at.top < box.top || at.bottom > box.bottom) pb.scrollTop += at.top - box.top - box.height / 2;
           try { if (keep && keep.key === want && keep.s !== null && keep.s !== undefined) el.setSelectionRange(keep.s, keep.e); } catch (e) { /* not a text field */ }
         } else pop.focus({ preventScroll: true });
       } else if (hadFocus) pop.focus({ preventScroll: true });
@@ -2185,8 +2196,10 @@
       const a = anchor(P.open);
       if (!a || !onScreen(a)) { pop.hidden = true; return; }
       pop.hidden = false;
+      const TOP = 112, BOTTOM = P.barEl && !P.barEl.hidden ? P.barEl.offsetHeight + 30 : 16;
+      pop.style.maxHeight = `${Math.max(240, Math.min(680, innerHeight - TOP - BOTTOM))}px`;  // never taller than the room above the bar
       const page = P.el.getBoundingClientRect(), r = a.getBoundingClientRect(), W = pop.offsetWidth, H = pop.offsetHeight;
-      const right = r.left + r.width / 2 < innerWidth * 0.45, TOP = 112, BOTTOM = 84;
+      const right = r.left + r.width / 2 < innerWidth * 0.45;
       let left = right ? r.right + 14 : r.left - W - 14;
       left = Math.max(8, Math.min(left, innerWidth - W - 8));
       const top = Math.max(TOP, Math.min(r.top, innerHeight - H - BOTTOM));
@@ -2194,6 +2207,7 @@
       pop.classList.toggle("cp-pl", !right);
       pop.style.left = `${left - page.left}px`;
       pop.style.top = `${top - page.top}px`;
+      P.el.style.minHeight = `${top - page.top + H + BOTTOM}px`;  // room below it, so a short page cannot slide it under the bar
       pop.style.setProperty("--cy", `${Math.max(14, Math.min(H - 30, r.top + r.height / 2 - top - 6))}px`);
     }
 
@@ -2201,6 +2215,7 @@
       if (P.open === id && !o.force) { closePop(); return; }
       if (!popDef(id)) return;
       P.from = o.from || null;
+      P.unfold = Boolean(o.unfold);
       P.open = id;
       derive();
       paintMap();
@@ -2244,9 +2259,10 @@
     function paintHead() {
       const s = P.snap, lk = lockKind();
       const product = s.trial.product || "your product", running = s.process.state === "running" || s.process.state === "stopping";
-      const done = !ACTIVE.includes(s.process.state) && s.output.blocker_kind === "complete";
-      swap(P.headEl, [h("h1", { text: running ? "The trial is running" : done ? "The trial has run" : "Review the trial, then start" }),
-        h("p", { class: "cp-lede" }, running ? `A fresh AI agent, the worker, is trying the task below with ${product}, on its own. AJX then checks the result and writes a report of what got in its way.`
+      const done = !ACTIVE.includes(s.process.state) && s.output.blocker_kind === "complete", recovery = running && s.process.job !== "run";
+      swap(P.headEl, [h("h1", { text: recovery ? "AJX is finishing an attempt" : running ? "The trial is running" : done ? "The trial has run" : "Review the trial, then start" }),
+        h("p", { class: "cp-lede" }, recovery ? "A cleanup or report step of an earlier attempt is running. The task itself is not run again."
+          : running ? `A fresh AI agent, the worker, is trying the task below with ${product}, on its own. AJX then checks the result and writes a report of what got in its way.`
           : done ? `A fresh AI agent, the worker, tried the task below with ${product}, on its own. AJX checked the result and wrote a report of what got in its way.`
             : `A fresh AI agent, the worker, will try the task below with ${product}, on its own. AJX then checks the result and writes a report of what got in its way. Nothing runs until you press Start.`),
         P.cur && simulated(P.cur) ? callout("info", "This is the demo. Its worker is simulated: no agent or model is called, so a run costs nothing and takes about a minute.") : null,
@@ -2285,7 +2301,7 @@
         if (!first && before) {
           const nodes = changeList(before, P.saved).map((c) => c.node);
           flashNodes(nodes);
-          if (!ours && !ui.inflight && nodes.length) toast("trial.toml changed on disk (by your agent or an editor). The map shows the new version.");
+          if (!ours && !ui.inflight && nodes.length) toast("trial.toml changed on disk (by your agent or an editor). The page shows the new version.");
         }
         return true;
       }
@@ -3048,7 +3064,7 @@
         ? "Stop is unavailable for parallel runs: AJX would stop only after every running attempt ends."
         : "Stop ends the run safely: AJX stops the worker, cleans up and keeps what was recorded so far. Restart does the same, then starts a new attempt. You can close this page, the terminal and the chat: the run goes on." }) : null,
       p.stale_lock && !active ? h("p", { class: "note", text: "A previous ajx run ended without releasing its lock. The next run replaces it." }) : null,
-      lines.length || (p.command && active) ? h("details", { "data-key": active ? "log-active" : "log-idle" }, h("summary", { text: "AJX output and the command it runs" }),
+      lines.length || (p.command && active) ? h("details", { "data-key": active ? "log-active" : "log-idle" }, h("summary", { text: p.command && active ? "AJX output and the command it runs" : "AJX output" }),
         p.command && active ? h("p", { class: "cmd", text: `${p.command} \u00b7 pid ${p.pid}` }) : null,
         h("pre", { class: "logtail", "data-scroll": "log", tabindex: "0", text: lines.join("\n") }),
         p.log ? h("a", { href: "/logs/" + encodeURIComponent(p.log), target: "_blank", rel: "noopener", class: "tiny", text: "full log" }) : null) : null);
