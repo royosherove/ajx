@@ -141,4 +141,9 @@ func TestSummaryShowsTheDefaultLimits(t *testing.T) {
 	if summary = Summary(o, false); !strings.Contains(summary, "900s") || !strings.Contains(summary, "not enforced by codex") {
 		t.Fatalf("summary hides that codex has no spend cap:\n%s", summary)
 	}
+	budget := 2.5
+	o.MaxBudgetUSD = &budget
+	if summary = Summary(o, false); !strings.Contains(summary, "$2.5 per worker run, recorded only: not enforced by codex") {
+		t.Fatalf("summary presents a budget codex ignores as a cap:\n%s", summary)
+	}
 }

@@ -58,6 +58,23 @@ class InitDefaultsTest(unittest.TestCase):
             self.assertEqual(trial["max_budget_usd"], 2.5)
             self.assertIn(f"not enforced by {harness}", self.line(text, "max_budget_usd"))
 
+    def test_budget_is_written_with_the_same_bytes_as_the_go_cli(self):
+        # Expected strings are what the Go CLI writes (strconv.FormatFloat(v, 'g', -1, 64)).
+        for raw, written in (("5", "5"), ("5.0", "5"), ("3e2", "300"), ("2.5", "2.5"), ("0.01", "0.01"), (".5", "0.5"),
+                             ("123456", "123456"), ("1234567", "1.234567e+06"), ("1e15", "1e+15"), ("1e-05", "1e-05"),
+                             ("0.0001", "0.0001"), ("1.5e300", "1.5e+300")):
+            for harness in ("claude-code", "codex"):
+                text, trial = self.scaffold("--harness", harness, "--max-budget-usd", raw)
+                self.assertTrue(self.line(text, "max_budget_usd").startswith(f"max_budget_usd = {written} "),
+                                (raw, self.line(text, "max_budget_usd")))
+                self.assertEqual(trial["max_budget_usd"], float(raw))
+
+    def test_help_states_the_default_cap(self):
+        output = io.StringIO()
+        with contextlib.redirect_stdout(output), self.assertRaises(SystemExit):
+            load_cli().main(["init", "--help"])
+        self.assertIn("default 5 where the harness enforces one", " ".join(output.getvalue().split()))
+
     def test_the_budget_flag_overrides_the_default_cap(self):
         text, trial = self.scaffold("--max-budget-usd", "12.5")
         self.assertEqual(trial["max_budget_usd"], 12.5)
