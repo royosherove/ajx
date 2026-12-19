@@ -5,6 +5,7 @@ import importlib.util
 import io
 from importlib.machinery import SourceFileLoader
 from pathlib import Path
+import tempfile
 import unittest
 from unittest import mock
 
@@ -98,6 +99,53 @@ class OnboardingTest(unittest.TestCase):
         prefix = (SKILL / "assets/logo.txt").read_text(encoding="utf-8") + f"v{cli.__version__}\n\n"
         self.assertTrue(output.getvalue().startswith(prefix + "python "))
         self.assertEqual(output.getvalue().count(prefix), 1)
+
+    def test_doctor_offline_lists_skipped_checks_and_never_says_ready(self):
+        cli = load_cli()
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            marks = root / "marks"
+            marks.mkdir()
+            (root / "codex").write_text("#!/bin/sh\necho synthetic-v1\n", encoding="utf-8")
+            (root / "codex").chmod(0o700)
+            (root / "task-prompt.md").write_text("make result", encoding="utf-8")
+            trial = root / "trial.toml"
+            trial.write_text(
+                f"[trial]\nid='doctor'\nproduct='demo'\nworkspace_root='{root}/work'\noutput_dir='{root}/output'\n"
+                f"[task]\nprompt_file='task-prompt.md'\nidentity_cmd='/usr/bin/touch {marks}/task; echo task'\n"
+                f"[auth.synthetic]\ntype='env'\nidentity_cmd=['/usr/bin/touch','{marks}/model']\n"
+                "[reporter]\nharness='codex'\nauth='synthetic'\n"
+                "[[cells]]\nid='worker'\nharness='codex'\nauth='synthetic'\n"
+                "[[verify]]\ntype='file_exists'\npath='result'\n"
+                f"[[preflight]]\nname='reach'\nrun='/usr/bin/touch {marks}/preflight'\n", encoding="utf-8")
+            env = {"PATH": f"{root}:/usr/bin:/bin", "HOME": str(root), "TMPDIR": str(root)}
+            for flags, last, count in ((["--offline"], "CONFIG OK, SIGN-IN NOT CHECKED:", 0), ([], "READY:", 3)):
+                output = io.StringIO()
+                with mock.patch.dict("os.environ", env, clear=True), contextlib.redirect_stdout(output):
+                    self.assertEqual(cli.main(["doctor", str(trial), *flags]), 0)
+                text = output.getvalue()
+                self.assertTrue(text.splitlines()[-1].startswith(last), text)
+                self.assertEqual(len(list(marks.iterdir())), count, text)
+                self.assertEqual("SKIPPED" in text, bool(flags), text)
+                if flags:
+                    self.assertNotIn("READY", text)
+                    for line in ("reporter: model sign-in", "reporter: model identity", "worker: model sign-in",
+                                 "worker: model identity", "worker: task identity",
+                                 "worker: task identity in the verify/teardown shell", "worker: preflight reach"):
+                        self.assertIn(f"    SKIPPED (--offline) {line}\n", text)
+                    self.assertIn("(7 marked SKIPPED above)", text)
+
+    def test_doctor_offline_reports_config_problems_as_not_ready(self):
+        cli = load_cli()
+        output = io.StringIO()
+        harness = mock.Mock(verified_live=False, can_resume=False, clean_supported=False, telemetry="none")
+        harness.available.return_value = False
+        harness.version.return_value = None
+        with mock.patch.object(cli.plugins, "load"), mock.patch.object(cli.plugins, "names", return_value=["x"]), \
+                mock.patch.object(cli.plugins, "get", return_value=lambda: harness), \
+                contextlib.redirect_stdout(output):
+            self.assertEqual(cli.main(["doctor", "--offline"]), 1)
+        self.assertTrue(output.getvalue().splitlines()[-1].startswith("NOT READY (offline):"), output.getvalue())
 
     def test_doctor_keeps_startup_source_in_identity_warning(self):
         cli = load_cli()
