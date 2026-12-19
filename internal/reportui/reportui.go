@@ -245,6 +245,31 @@ func Value(v any) string {
 	return pyfmt.Str(v)
 }
 
+// Plain is report_ui.plain: a recorded value as reading text. Lists are
+// joined with ", " ("none" when empty), booleans are yes/no, None and "" are
+// "unknown" and mappings are sorted JSON.
+func Plain(v any) string {
+	switch t := v.(type) {
+	case bool:
+		if t {
+			return "yes"
+		}
+		return "no"
+	case []any:
+		if len(t) == 0 {
+			return "none"
+		}
+		items := make([]string, len(t))
+		for i, item := range t {
+			items[i] = Plain(item)
+		}
+		return strings.Join(items, ", ")
+	case []string, []M:
+		return Plain(util.List(v))
+	}
+	return Value(v)
+}
+
 func profileName(r M) any { return util.Or(r["profile_id"], r["id"], r["name"]) }
 
 func profileLabel(r M) string {
@@ -1432,7 +1457,7 @@ func MatrixBody(spec M, rows, cells []M, consistency M, registers map[string]M, 
 	}
 	out = append(out, `<section class="section"><h2>Comparability and provenance</h2><div class="panel"><dl class="coverage">`)
 	for _, key := range consistencyOrder(consistency) {
-		out = append(out, `<dt>`+Esc(strings.ReplaceAll(key, "_", " "))+`</dt><dd>`+Esc(consistency[key])+`</dd>`)
+		out = append(out, `<dt>`+Esc(strings.ReplaceAll(key, "_", " "))+`</dt><dd>`+Esc(Plain(consistency[key]))+`</dd>`)
 	}
 	out = append(out, `</dl></div><details class="panel"><summary>Complete matrix, variance, and source records</summary>`+
 		mdlite.Render(markdown)+"</details></section>")

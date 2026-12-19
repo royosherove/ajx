@@ -296,6 +296,8 @@ def _comparability_md(value):
     """Readable list values, retaining Markdown and HTML safety."""
     if isinstance(value, (list, tuple)):
         return ", ".join(_comparability_md(item) for item in value) or "none"
+    if isinstance(value, bool):
+        return "yes" if value else "no"
     text = re.sub(r"\s+", " ", str(value if value is not None else "unknown")).strip()
     return re.sub(r"([\\`*[\]_|])", r"\\\1", html.escape(text, quote=False))
 

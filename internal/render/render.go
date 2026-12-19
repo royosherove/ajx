@@ -695,7 +695,9 @@ func comparabilityMD(v any) string {
 		return comparabilityMD(values)
 	}
 	s := "unknown"
-	if v != nil {
+	if b, ok := v.(bool); ok {
+		s = map[bool]string{true: "yes", false: "no"}[b]
+	} else if v != nil {
 		s = pyfmt.Str(v)
 	}
 	text := pyfmt.Escape(pyfmt.Strip(pyfmt.CollapseSpace(s)), false)

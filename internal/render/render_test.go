@@ -513,6 +513,9 @@ func TestMatrixComparabilityUsesReadableMarkdownValues(t *testing.T) {
 	if !strings.Contains(text, "- product_versions: 1.0\n") {
 		t.Fatalf("comparability should list versions without encoded list syntax:\n%s", text)
 	}
+	if !strings.Contains(text, "- wall_clock_comparable: yes\n") {
+		t.Fatalf("comparability should print yes or no, not a Python boolean:\n%s", text)
+	}
 }
 
 func TestInventoryDoesNotEstablishInstructionVisibility(t *testing.T) {

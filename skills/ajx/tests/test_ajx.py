@@ -1385,5 +1385,29 @@ class PublicReportViewTest(unittest.TestCase):
             self.assertIn('href="#"', mdlite.inline(f"[unsafe]({url})"))
 
 
+    def test_matrix_comparability_shows_plain_values(self):
+        from ajx import report_ui
+        for value, want in (
+                (["1.2.0", "1.3.0"], "1.2.0, 1.3.0"), (["1.2.0"], "1.2.0"), ([], "none"), (("a", "b"), "a, b"),
+                (True, "yes"), (False, "no"), (None, "unknown"), ("", "unknown"), (3, "3"), (2.5, "2.5"),
+                ([1, 2.5, True, None, ""], "1, 2.5, yes, unknown, unknown"),
+                ([["a", "b"], [], {"k": [True]}], 'a, b, none, {"k": [true]}'),
+                ({"b": 1, "a": False}, '{"a": false, "b": 1}'), (["<b>&\"x'"], "<b>&\"x'")):
+            self.assertEqual(report_ui.plain(value), want)
+        consistency = {"prompt_sha256": None, "product_versions": ["1.2.0", "1.3.0"], "harness_versions": [],
+                       "environment_profiles": ["<script>x</script>"], "wall_clock_comparable": True, "extra_flag": False}
+        body = report_ui.matrix_body({"trial": {"product": "P"}}, [], [], consistency, {}, "")
+        for want in ("<dt>prompt sha256</dt><dd>unknown</dd>", "<dt>product versions</dt><dd>1.2.0, 1.3.0</dd>",
+                     "<dt>harness versions</dt><dd>none</dd>", "<dt>environment profiles</dt><dd>&lt;script&gt;x&lt;/script&gt;</dd>",
+                     "<dt>wall clock comparable</dt><dd>yes</dd>", "<dt>extra flag</dt><dd>no</dd>"):
+            self.assertIn(want, body)
+        for bad in ("[&#x27;", "True", "False", "None", "<script>"):
+            self.assertNotIn(bad, body)
+
+    def test_matrix_markdown_shows_yes_and_no(self):
+        from ajx import render
+        self.assertEqual(render._comparability_md(True), "yes")
+        self.assertEqual(render._comparability_md([False, "a"]), "no, a")
+
 if __name__ == "__main__":
     unittest.main()
