@@ -119,6 +119,123 @@ print(json.dumps([[safe(r.number, v), safe(r.duration, v), r.esc(v), r._value(v)
 	}
 }
 
+// TestMatrixComparabilityShowsPlainValues: the compare page prints recorded
+// lists and yes/no values as reading text, never as Python or JSON literals.
+func TestMatrixComparabilityShowsPlainValues(t *testing.T) {
+	for _, c := range []struct {
+		value any
+		want  string
+	}{
+		{[]any{"1.2.0", "1.3.0"}, "1.2.0, 1.3.0"},
+		{[]any{"1.2.0"}, "1.2.0"},
+		{[]any{}, "none"},
+		{[]string{"a", "b"}, "a, b"},
+		{true, "yes"},
+		{false, "no"},
+		{nil, "unknown"},
+		{"", "unknown"},
+		{int64(3), "3"},
+		{2.5, "2.5"},
+		{[]any{int64(1), 2.5, true, nil, ""}, "1, 2.5, yes, unknown, unknown"},
+		{[]any{[]any{"a", "b"}, []any{}, M{"k": []any{true}}}, `a, b, none, {"k": [true]}`},
+		{M{"b": int64(1), "a": false}, `{"a": false, "b": 1}`},
+		{[]any{`<b>&"x'`}, `<b>&"x'`},
+	} {
+		if got := Plain(c.value); got != c.want {
+			t.Errorf("Plain(%v) = %q, want %q", c.value, got, c.want)
+		}
+	}
+	consistency := M{"prompt_sha256": nil, "product_versions": []any{"1.2.0", "1.3.0"}, "harness_versions": []any{},
+		"environment_profiles": []any{"<script>x</script>"}, "wall_clock_comparable": true, "extra_flag": false}
+	body := MatrixBody(M{"trial": M{"product": "P"}}, nil, nil, consistency, nil, "", nil)
+	for _, want := range []string{"<dt>prompt sha256</dt><dd>unknown</dd>", "<dt>product versions</dt><dd>1.2.0, 1.3.0</dd>",
+		"<dt>harness versions</dt><dd>none</dd>", "<dt>environment profiles</dt><dd>&lt;script&gt;x&lt;/script&gt;</dd>",
+		"<dt>wall clock comparable</dt><dd>yes</dd>", "<dt>extra flag</dt><dd>no</dd>"} {
+		if !strings.Contains(body, want) {
+			t.Errorf("matrix body lacks %s", want)
+		}
+	}
+	for _, bad := range []string{"[&#x27;", "True", "False", "None", "<script>"} {
+		if strings.Contains(body, bad) {
+			t.Errorf("matrix body contains %q", bad)
+		}
+	}
+}
+
+// TestPlainParityWithPython compares Plain with report_ui.plain.
+func TestPlainParityWithPython(t *testing.T) {
+	paritytest.Python(t)
+	values := `[null, "", "x", 0, 1, -5, 2.5, 1e16, true, false, [], ["1.2.0"], ["1.2.0", "1.3.0"], [1, 2.5, true, null, ""],
+		[["a", "b"], [], {"k": [true, null]}], {"b": 1, "a": false}, {}, ["<b>&\"x'"], [" a ", "é"]]`
+	out := paritytest.Run(t, ".", "-c", `import json, sys; sys.path.insert(0, sys.argv[1])
+from ajx import report_ui as r
+print(json.dumps([r.plain(v) for v in json.loads(sys.argv[2])]))`,
+		filepath.Join(paritytest.Root(), "skills", "ajx", "lib"), values)
+	var want []string
+	if err := json.Unmarshal([]byte(out), &want); err != nil {
+		t.Fatal(err)
+	}
+	vals, err := pyfmt.Decode([]byte(values))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i, v := range util.List(vals) {
+		if got := Plain(v); got != want[i] {
+			t.Errorf("value %v: go %q python %q", v, got, want[i])
+		}
+	}
+}
+
+// TestRunCardLeadsWithTheVerdictAndFoldsUnknownProfiles: on the compare page
+// the verdict is the first thing in each run card, and profile facts that
+// are unknown share one quiet line instead of a line each.
+func TestRunCardLeadsWithTheVerdictAndFoldsUnknownProfiles(t *testing.T) {
+	card := func(row M) string {
+		for k, v := range (M{"dir": "r1", "run_id": "r1", "harness": "codex", "gates": int64(0), "asks": int64(0)}) {
+			row[k] = v
+		}
+		body := MatrixBody(M{"trial": M{"product": "P"}}, []M{row}, nil, M{}, map[string]M{"r1": {}}, "", nil)
+		start, end := strings.Index(body, `<article class="run-card"`), strings.Index(body, `</header>`)
+		if start < 0 || end < start {
+			t.Fatalf("no run card header:\n%s", body)
+		}
+		return body[start:end]
+	}
+	plain := card(M{"verified": "succeeded", "runner": M{"type": "local"}})
+	verdict := `<header><p class="run-verdict"><span class="badge good">Verified success</span></p>`
+	if !strings.Contains(plain, verdict) || strings.Count(plain, "Verified success") != 1 {
+		t.Errorf("the verdict is not the first thing in the card:\n%s", plain)
+	}
+	want := `Backend: local (legacy runner; capabilities unknown)<br>` +
+		`<span class="run-unknown">Unknown: Environment profile, Agent profile, Skills mode / selection (declared)</span></div>`
+	if !strings.Contains(plain, want) {
+		t.Errorf("unknown profile facts are not folded into one line:\n%s", plain)
+	}
+	if strings.Contains(plain, ": unknown") {
+		t.Errorf("an unknown fact still has a line of its own:\n%s", plain)
+	}
+	if missing := card(M{"verified": nil}); !strings.Contains(missing, `<header><p class="run-verdict"><span class="badge ">Unknown</span></p>`) ||
+		!strings.Contains(missing, `Unknown: Environment profile, Backend, Agent profile, Skills mode / selection (declared)</span>`) {
+		t.Errorf("a run without a verdict or any profile:\n%s", missing)
+	}
+	known := card(M{"verified": "failed", "execution_environment": M{"profile_id": "<env>", "backend": "container"},
+		"agent_configuration": M{"profile_id": "lean", "skills": M{"mode": "selected", "selected": []any{"a"}}}})
+	for _, want := range []string{`<header><p class="run-verdict"><span class="badge bad">Verification failed</span></p>`,
+		`Environment profile: &lt;env&gt;<br>Backend: container (reported)<br>Agent profile: lean<br>Skills mode / selection (declared): selected; a</div>`} {
+		if !strings.Contains(known, want) {
+			t.Errorf("known card lacks %s:\n%s", want, known)
+		}
+	}
+	if strings.Contains(known, "run-unknown") {
+		t.Errorf("nothing is unknown, yet the card says so:\n%s", known)
+	}
+	one := card(M{"verified": "succeeded", "execution_environment": M{"profile_id": "e", "backend": "container"},
+		"agent_configuration": M{"profile_id": "lean"}})
+	if !strings.Contains(one, `Agent profile: lean<br><span class="run-unknown">Unknown: Skills mode / selection (declared)</span></div>`) {
+		t.Errorf("a single unknown fact left the card:\n%s", one)
+	}
+}
+
 // TestTechnicalComparisonTableCanBeReachedAtAnyWidth: the wide table sits in
 // its own keyboard-focusable scroll region with a visible hint that the
 // script hides when every column fits.
