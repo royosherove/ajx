@@ -5,7 +5,7 @@
     "url": "https://github.com/tlaplus/tlaplus/releases/download/v1.7.4/tla2tools.jar",
     "sha256": "936a262061c914694dfd669a543be24573c45d5aa0ff20a8b96b23d01e050e88"
   },
-  "sync_commit": "d3057d8314817967097c1eb967d243360b45bb93",
+  "sync_commit": "2af69a04a2fc2597895706310291bd2de4bdc0bd",
   "checks": [
     {
       "id": "go",
@@ -18,7 +18,8 @@
         "InodeBoundNotHit",
         "NoStuck"
       ],
-      "expect": "holds"
+      "expect": "holds",
+      "states": 2274101
     },
     {
       "id": "python-one",
@@ -31,7 +32,8 @@
         "InodeBoundNotHit",
         "NoStuck"
       ],
-      "expect": "holds"
+      "expect": "holds",
+      "states": 421
     },
     {
       "id": "python-resume",
@@ -44,7 +46,8 @@
         "InodeBoundNotHit",
         "NoStuck"
       ],
-      "expect": "holds"
+      "expect": "holds",
+      "states": 1319
     },
     {
       "id": "go-after-python",
@@ -57,7 +60,8 @@
         "InodeBoundNotHit",
         "NoStuck"
       ],
-      "expect": "holds"
+      "expect": "holds",
+      "states": 201503
     },
     {
       "id": "go-after-python/lock",
@@ -67,7 +71,8 @@
         "OneCoordinator"
       ],
       "expect": "finding",
-      "finding": "F3"
+      "finding": "F3",
+      "steps": 24
     },
     {
       "id": "python-two/model",
@@ -78,7 +83,8 @@
         "InodeBoundNotHit",
         "NoStuck"
       ],
-      "expect": "holds"
+      "expect": "holds",
+      "states": 40505
     },
     {
       "id": "python-two/lock",
@@ -88,7 +94,8 @@
         "OneCoordinator"
       ],
       "expect": "finding",
-      "finding": "F1"
+      "finding": "F1",
+      "steps": 16
     },
     {
       "id": "python-two/launch",
@@ -98,7 +105,8 @@
         "LaunchAtMostOnce"
       ],
       "expect": "finding",
-      "finding": "F1"
+      "finding": "F1",
+      "steps": 28
     },
     {
       "id": "mixed/model",
@@ -109,7 +117,8 @@
         "InodeBoundNotHit",
         "NoStuck"
       ],
-      "expect": "holds"
+      "expect": "holds",
+      "states": 114868
     },
     {
       "id": "mixed/lock",
@@ -119,7 +128,8 @@
         "OneCoordinator"
       ],
       "expect": "finding",
-      "finding": "F2"
+      "finding": "F2",
+      "steps": 12
     },
     {
       "id": "mixed/launch",
@@ -129,7 +139,8 @@
         "LaunchAtMostOnce"
       ],
       "expect": "finding",
-      "finding": "F2"
+      "finding": "F2",
+      "steps": 27
     }
   ],
   "self_test": [
@@ -668,6 +679,52 @@
       "file": "skills/ajx/lib/ajx/runner.py",
       "function": "var PREREQS",
       "sha256": "7db609b8534e6acd073e767ffe585fd61ecb5c92d578bd1b00049103c57ad7d2"
+    },
+    {
+      "file": "internal/runner/run.go",
+      "function": "Run.stages",
+      "sha256": "7902ff8654f8dc80a7947a7a5cae105bdc740df2bbd8bc77c58a1774dc38bfa0"
+    },
+    {
+      "file": "internal/runner/run.go",
+      "function": "Run.interrupted",
+      "sha256": "77fea6acb9bf721ca3aaeadc476cd550da31188b101d10d0d36023e0d16e52e9"
+    },
+    {
+      "file": "internal/runner/driver.go",
+      "function": "Run.safe",
+      "sha256": "e9ca6a25e79adaf95b6f66034a9d4dc5fbe783a0e7b18fc8c434c16beaf6375a"
+    },
+    {
+      "file": "internal/runner/processes.go",
+      "function": "Run.cleanupFailedPrepare",
+      "sha256": "dc2dc3e2e8f0f513642f9122f4a78a84b5129363fcbf7758087bec03aab7dd1f"
+    },
+    {
+      "file": "internal/runner/runner.go",
+      "function": "var Stages",
+      "sha256": "6fbffc601e668841277a96e1e21b29032e5b9c1073b6d69032cad839eb8ccb5a"
+    },
+    {
+      "file": "internal/runner/helpers.go",
+      "function": "randHex",
+      "sha256": "587ed362d2e0858ef8873cf5740641c164a35b157c049ca1be29ae89b44ac04b"
+    },
+    {
+      "file": "internal/util/m.go",
+      "function": "Contains",
+      "sha256": "79c43c83ddb689190031fb778ce011c883ffb6929441fd165857226a4f08f451"
+    },
+    {
+      "file": "skills/ajx/lib/ajx/runner.py",
+      "function": "var STAGES",
+      "sha256": "9007c59fe282e93f4c33dd3231ec0e49bcd14d762989b4f1b11be6a001771041"
+    },
+    {
+      "file": "skills/ajx/lib/ajx/runner.py",
+      "function": "Run._safe",
+      "sha256": "a7579f3b184c39321f5e947fd3e8ae5fea7e1264bc3d81975c49c808aa550e95"
     }
-  ]
+  ],
+  "model_sha256": "951ac0125124a6f189a6635a04c9cc2cd5675f202d31ed0fecc3b4a78ae7190e"
 }

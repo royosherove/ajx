@@ -8,15 +8,17 @@ record.json. Standard library only; needs Java 11 or newer on PATH.
   check.py --self-test    also break the model in known ways; each must fail
   check.py --steps        also print the steps of each known finding
   check.py --resync       run everything with the self-test; when all is as
-                          recorded, store the covered code as it is now (only
-                          after you confirmed the model describes that code)
+                          recorded, store the covered code and the model sizes
+                          as they are now (only after you confirmed the model
+                          describes that code)
   check.py --keep DIR     keep TLC's raw output in DIR
 
 Exit: 0 as recorded, 1 a rule broke or a result changed, 2 tool problem,
-3 covered code changed since the last sync.
+3 covered code or the explored model changed since the last sync.
 """
 import argparse
 import hashlib
+import http.client
 import json
 import os
 import re
@@ -84,7 +86,7 @@ def jar(tool):
                     part.unlink()
                     fail_tool(f"the download from {tool['url']} is not tla2tools {tool['version']}: sha256 differs")
                 part.replace(path)
-            except OSError as exc:
+            except (OSError, http.client.HTTPException) as exc:
                 fail_tool(f"cannot fetch or store the jar ({exc}); fetch {tool['url']} yourself and set "
                           "AJX_TLA2TOOLS_JAR to its path")
     if sha256_file(path) != tool["sha256"]:
@@ -179,7 +181,8 @@ def drift(root, record):
     return True
 
 
-def resync(root, record):
+def resync_allowed(root, record, same_model):
+    """Stop early when --resync would bless something nobody compared."""
     files = sorted({item["file"] for item in record["covered"]})
     status = subprocess.run(["git", "-C", str(root), "status", "--porcelain", "--"] + files,
                             capture_output=True, text=True)
@@ -187,6 +190,17 @@ def resync(root, record):
         fail_tool("git status failed; --resync needs a git checkout: " + status.stderr.strip())
     if status.stdout.strip():
         fail_tool("covered files have uncommitted changes; commit them first:\n" + status.stdout.strip())
+    code_changed = any(now != item["sha256"] for item, now in covered_now(root, record))
+    if code_changed and sha256_file(MODEL / SPEC) == record.get("model_sha256") and not same_model:
+        fail_tool("covered code changed but model/RunOnce.tla did not. If you compared them and the model already "
+                  "says what the code does, run: check.py --resync --same-model")
+
+
+def resync(root, record, seen):
+    files = sorted({item["file"] for item in record["covered"]})
+    record["model_sha256"] = sha256_file(MODEL / SPEC)
+    for check in record["checks"]:
+        check.update(seen[check["id"]])
     for item, now in covered_now(root, record):
         if now is None:
             fail_tool(f"{item['file']} has no single {item['function']}; fix the entry in record.json")
@@ -226,7 +240,7 @@ def run_tlc(java_exe, jar_path, spec_text, config, rules, workers, work):
     kept.write_text(out, encoding="utf-8")
     print(out[-3000:])
     why = ("the model does not parse" if done.returncode in (150, 151) else
-           "a coordinator can get stuck in the model (deadlock)" if "Deadlock reached" in out else "TLC stopped early")
+           "the model reached a state with no next step (deadlock)" if "Deadlock reached" in out else "TLC stopped early")
     fail_tool(f"{why} ({config}, TLC exit {done.returncode}); full output: {kept}")
 
 
@@ -306,6 +320,11 @@ def go_procs(config):
 
 # ---------------------------------------------------------------- main
 
+def count_states(stats):
+    found = re.search(r"([\d,]+) distinct states found", stats)
+    return int(found.group(1).replace(",", "")) if found else None
+
+
 def check_record(record, spec_text, self_test):
     """Refuse a record the run could trip over later."""
     for check in record["checks"]:
@@ -321,21 +340,32 @@ def check_record(record, spec_text, self_test):
             print("NOTE: " + note + " (needed before --self-test and --resync)")
 
 
-def run_checks(record, args, java_exe, jar_path, spec_text, work, self_test):
-    """Every check, and the broken variants when asked. Returns how many results were not as recorded."""
-    surprises = 0
+def run_checks(record, args, java_exe, jar_path, spec_text, work, self_test, seen):
+    """Every check, and the broken variants when asked. Returns (results not as recorded, sizes that moved).
+    seen collects, per check, the size of what TLC explored: states for a pass, steps for a finding."""
+    surprises, moved = 0, 0
     for check in record["checks"]:
         expect = check["expect"]
         verdict, broken, trace, stats, seconds = run_tlc(java_exe, jar_path, spec_text, check["config"], check["rules"],
                                                          "auto" if expect == "holds" else "1", work)
         label = f"{check['id']}: {check['what']}"
         if verdict == "holds" and expect == "holds":
+            seen[check["id"]] = {"states": count_states(stats)}
             print(f"PASS   {label}\n       {', '.join(check['rules'])} hold; {stats} ({seconds:.0f}s)")
+            if check.get("states") != seen[check["id"]]["states"]:
+                moved += 1
+                print(f"       MODEL SIZE CHANGED: {check.get('states')} distinct states were recorded. The model "
+                      "explores other behaviour than when it was last confirmed.")
         elif verdict == "broken" and expect == "finding" and broken in check["rules"]:
+            seen[check["id"]] = {"steps": len(trace) - 1}
             print(f"KNOWN FINDING {check['finding']} (still in the code)   {label}\n       {broken} is broken"
                   + (":" if args.steps else f" in {len(trace) - 1} steps; --steps shows them, SKILL.md tells them short"))
             if args.steps:
                 tell(trace, record["actions"], go_procs(check["config"]))
+            if check.get("steps") != seen[check["id"]]["steps"]:
+                moved += 1
+                print(f"       FINDING CHANGED SHAPE: its shortest path had {check.get('steps')} steps when recorded. "
+                      "Print it with --steps: it may be a new fault, not the known one.")
         elif verdict == "broken":
             surprises += 1
             if expect == "holds":  # again with one worker: the shortest steps, the same on every run
@@ -359,13 +389,15 @@ def run_checks(record, args, java_exe, jar_path, spec_text, work, self_test):
                 surprises += 1
                 print(f"  MISSED   {change['id']}: {change['stands_for']} -> {change['breaks']} still held")
         print()
-    return surprises
+    return surprises, moved
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--self-test", action="store_true", help="also check that broken variants fail")
     parser.add_argument("--resync", action="store_true", help="run everything, then record covered code as it is now")
+    parser.add_argument("--same-model", action="store_true",
+                        help="with --resync: the code changed and you confirmed the model needs no change")
     parser.add_argument("--steps", action="store_true", help="print the steps of each known finding")
     parser.add_argument("--keep", metavar="DIR", help="keep TLC output in DIR (default: a temp folder, removed)")
     args = parser.parse_args()
@@ -373,6 +405,8 @@ def main():
     root = repo_root()
     spec_text = (MODEL / SPEC).read_text(encoding="utf-8")
     check_record(record, spec_text, args.self_test or args.resync)
+    if args.resync:
+        resync_allowed(root, record, args.same_model)
     java_exe, jar_path = java(), jar(record["tool"])
     work = Path(args.keep).resolve() if args.keep else Path(tempfile.mkdtemp(prefix="ajx-formal-"))
     work.mkdir(parents=True, exist_ok=True)
@@ -380,8 +414,10 @@ def main():
     print(f"tool: tla2tools {record['tool']['version']} (sha256 ok)")
     drifted = drift(root, record)
     print()
+    seen = {}
     try:
-        surprises = run_checks(record, args, java_exe, jar_path, spec_text, work, args.self_test or args.resync)
+        surprises, moved = run_checks(record, args, java_exe, jar_path, spec_text, work,
+                                      args.self_test or args.resync, seen)
     finally:
         if not args.keep:
             shutil.rmtree(work, ignore_errors=True)
@@ -391,10 +427,12 @@ def main():
               + (" Nothing was recorded." if args.resync else ""))
         return 1
     if args.resync:
-        resync(root, record)
+        resync(root, record, seen)
         return 0
-    if drifted:
-        print(f"RESULT: the model checks as recorded ({total:.0f}s), but covered code changed. Not confirmed.")
+    if drifted or moved:
+        print(f"RESULT: every rule came out as recorded ({total:.0f}s), but "
+              + " and ".join(["covered code changed"] * drifted + ["the model explores other behaviour"] * bool(moved))
+              + ". Not confirmed: read 'When covered code changed' in SKILL.md.")
         return 3
     print(f"RESULT: as recorded, in {total:.0f}s. Known findings above are real and still open.")
     return 0
@@ -403,6 +441,6 @@ def main():
 if __name__ == "__main__":
     try:
         sys.exit(main())
-    except (OSError, KeyError, ValueError, subprocess.SubprocessError) as problem:
+    except Exception as problem:  # anything unplanned is a tool problem, never a verdict on the rules
         print(f"TOOL PROBLEM: {type(problem).__name__}: {problem}")
         sys.exit(2)

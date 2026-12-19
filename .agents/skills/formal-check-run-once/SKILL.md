@@ -39,7 +39,10 @@ Also yes when you add a new way to reach the same things: another caller of
 `Harness.Execute` / `harness.execute`, another writer of `state.json` or
 `.lock`, another command that runs a matrix, a first caller of the unused
 `AcquireLock` in `internal/runner/runner.go`. The script cannot see new code,
-so look for it yourself.
+so look for it yourself. It also hashes only the listed definitions: a later
+line that rebinds one (a second assignment in Python, an `init` in Go), and
+helpers further down (`util` map helpers, `Run.Ctx`, the `ajx ci` session) are
+not watched.
 
 If you are not sure, run the check. Its drift guard compares each covered
 piece of code with a recorded hash and names the ones that changed.
@@ -55,9 +58,10 @@ first run downloads `tla2tools.jar` 1.7.4 (TLC 2.19, about 2 MB) into
 `~/.cache/ajx-formal/` and checks its SHA-256 against `record.json` on every
 run. Without network, fetch that file yourself and set `AJX_TLA2TOOLS_JAR` to
 its path. The script writes nothing into the repository, except `record.json`
-with `--resync`. The Java version is not pinned; any Java 11 or newer runs the
+with `--resync`. A tool problem keeps TLC's output in a temp folder and names
+it. The Java version is not pinned; any Java 11 or newer runs the
 same jar. TLC looks up the local host name when it starts. Measured run time: 46 s on 4 cores, about 70 s on 2 cores; the
-self-test adds about 25 s.
+self-test adds about 30 s.
 
 Options: `--steps` prints the steps of every known finding, `--self-test` also
 runs the broken variants (see below), `--keep DIR` keeps TLC's raw output.
@@ -71,6 +75,7 @@ runs the broken variants (see below), `--keep DIR` keeps TLC's raw output.
 | `FAIL` | A rule that held is now broken. The steps are printed. | See "Real bug or wrong model". |
 | `CHANGED` | A known finding no longer shows. | See below. |
 | `COVERED CODE CHANGED` | Covered code differs from the last confirmed version. | See "When covered code changed". The run ends with exit 3 even when all rules hold. |
+| `NOTE` | A self-test variant no longer matches the model text. | Update its `find` text in `record.json` before `--self-test` or `--resync`. |
 | `TOOL PROBLEM` | Java, the jar, the model file or `record.json` could not be used. | Fix what the line names. Exit 2. |
 
 Exit 0 means: every check came out as recorded and no covered code changed.
@@ -79,8 +84,14 @@ Exit 1 means a `FAIL`, a `CHANGED` or a `MISSED`.
 A check with a known finding stops at that finding. It cannot show a second,
 new way to break the same rule with the same set of coordinators. Until F1 and
 F2 are fixed, a new fault in the Python lock itself can hide behind them. The
-Go lock, the Go checks against a live Python holder, and the resume rules of
-both CLIs are guarded by the `PASS` checks.
+`PASS` checks guard, on their own: the Go kernel lock among Go coordinators,
+Go's refusal of a lock whose pid is alive, and the resume rules of both CLIs.
+
+Two more lines can follow a result. `MODEL SIZE CHANGED`: a passing check
+explored a different number of states than recorded, so the model lost or
+gained behaviour. `FINDING CHANGED SHAPE`: a known finding's shortest path has
+a different length than recorded, so it may be a new fault. Both end with exit
+3 and are handled like changed code: understand why, then `--resync`.
 
 On `CHANGED`: if you fixed the code and the model follows the fix, remove the
 finding's checks for that set of coordinators from `record.json` and give that
@@ -104,7 +115,8 @@ and the file and function in square brackets. Open that code and walk the steps.
   that step matches the code, and say in your change what you corrected and why.
 
 `NoStuck` or `TypeOK` broken means the model itself is damaged (a wrong step
-label, a step that can never be taken), not the code.
+label, a coordinator with no step left), not the code. An action dropped from
+`Next` shows as `MODEL SIZE CHANGED`, not as `NoStuck`.
 
 ## When covered code changed
 
@@ -112,7 +124,9 @@ label, a step that can never be taken), not the code.
 2. Find the matching actions in `model/RunOnce.tla`. The comment above each
    action names its code, and the `actions` map in `record.json` holds the same.
 3. If the model already says what the code now does (a comment, a log line, a
-   rename, formatting), say so in your change and go to step 6.
+   rename, formatting), say so in your change, commit, and run
+   `check.py --resync --same-model`. Without `--same-model` the script refuses
+   to store new hashes while the model file is unchanged.
 4. Otherwise change the model so that it says what the code now does. Each
    step that reads or changes what coordinators share is one action. A new
    check is a new condition; a new step between two existing ones is a new
@@ -121,8 +135,8 @@ label, a step that can never be taken), not the code.
    `record.json`.
 5. Run the check. A `FAIL` now means your code change broke a rule.
 6. Commit, then run `check.py --resync`. It runs every check and the
-   self-test again and stores the new hashes only when all came out as
-   recorded. Commit `record.json` too. Never run `--resync` on a model you have
+   self-test again and stores the new hashes, state counts and finding lengths
+   only when every rule came out as recorded. Commit `record.json` too. Never run `--resync` on a model you have
    not compared with the code: it would bless whatever is there.
 
 The commit stored in `record.json` is only a pointer for `git diff`; the
@@ -185,8 +199,10 @@ scripts are not in the repository.
 `RunMatrixLocked` and `ValidateMatrixLocked` then refuse A, because the name
 no longer points at A's file. So the matrix never runs twice (`OneRunning` and
 `LaunchAtMostOnce` hold here), and `ajx run` does nothing in between. `ajx ci`
-does a little work under the lock before it validates. The window is a few
-instructions wide and was not replayed on the real code.
+does a little work under the lock before it validates. It needs Go A to be
+held up between opening the file and checking the pid for as long as Python
+takes to remove the lock and end its process, so it is unlikely. It was not
+replayed on the real code.
 
 ## Bounds and what is left out
 
@@ -197,7 +213,9 @@ Checked, in every order of steps:
   two Python coordinators starting freely; one Go with one Python; two Go
   coordinators that start while one Python coordinator holds the lock
 - each coordinator starts once, at any time, with or without `--stages execute`,
-  and may be killed at any step
+  and may be killed at any step. So one attempt sees at most three starts.
+  A Python coordinator that holds the lock at the start runs without
+  `--stages`.
 - any leftovers at the start: no `.lock`, an empty `.lock`, or a `.lock` naming
   a dead pid; any recorded execute status in `state.json`
 - one matrix output folder, one attempt, one host
@@ -231,10 +249,16 @@ Not checked. A pass says nothing about these:
   under the lock are not modelled
 - the later stages (verify, teardown, narrate, extract, archive), credential
   cleanup, the console's plan and approval. Nothing here speaks about them.
-- Go checks that the kernel lock makes redundant among Go coordinators (the
-  second same-file check, the token check in `validate` and `Close`): removing
-  one of them alone breaks no rule here. They are kept for peers that take no
-  kernel lock, and only the live-pid check is guarded by a check of its own.
+- Go checks that the kernel lock makes redundant among up to three Go
+  coordinators: the same-file check in `AcquireMatrixLock`, the token and pid
+  compare in `validate`, the `validate` inside `Close`. Removing one of them
+  alone breaks no recorded check. They matter against Python peers and with
+  more coordinators (a reviewer broke `OneRunning` with three Go coordinators
+  after a Python holder once `Close` skipped `validate`). Of these Go checks
+  only the live-pid refusal and the `validate` call in `RunMatrixLocked` have
+  a passing check that fails when they are removed.
+- the model has one value for the pid and the token in a lock record, so a
+  change to the token compare alone cannot be expressed
 - whether the model matches the code. That is a reading by a person or an
   agent, backed by the drift guard. The checker proves the model, not the Go
   and Python source.
