@@ -248,7 +248,7 @@ dry run prints that warning on stderr, so stdout stays the plan.
 | `run --json` | `ok`, `exit_code`, `output_dir`, `matrix_report`, `markdown`, `order[]`, `status` (the `status --json` document); with `--dry-run`, `plan` (the matrix plan) and `warnings[]` (`cell`, `text`) |
 | `report --json` | `index`, `matrix_markdown`, `matrix_json`, `runs_rendered[]`, `synthesis` |
 | `export --json` | `run_id`, `dest`, `files[]`, `replacements` (label to count), `replacement_order[]`, `warnings[]` |
-| `init --json` | `dir`, `trial_file`, `prompt_file`, `prompt_sha256`, `written[]`, `kept[]`, `trial_id`, `harness`, `reporter`, `valid`, `problem`, `next[]` |
+| `init --json` | `dir`, `trial_file`, `prompt_file`, `prompt_sha256`, `written[]`, `kept[]`, `trial_id`, `harness`, `reporter`, `valid`, `problem`, `missing[]`, `next[]`, `next_argv[]`, `next_when[]`, `next_note` |
 | `plugins --json` | `harness[]`, `auth[]`, `runner[]`, `check[]` (`name`, `source`, and the same attributes as the text listing), `notes[]` |
 | `version --json` | `version`, `implementation`, `build`, `skill_fingerprint`, `skill_resources` |
 | `update --check --json` | `status` (`current_version`, `release`, `cli_update_available`, `skill_update_available`, `skill_installed`, `newer_than_release`), `updated`, `message`; updating adds `scope` (`all` or `cli`) |
@@ -263,6 +263,12 @@ JSON, as in the Python CLI.
 
 `init --no-input` provides headless next steps; commands quote accepted paths,
 including spaces, and `next_argv` supplies argument arrays for direct execution.
+The order is given once: fill what `missing` lists, `ajx validate`, `ajx doctor`,
+then `ajx console <dir> --no-open` when a person is present or `ajx run` when
+unattended. In `next` and `next_argv` the commands are validate, doctor, run,
+console; `next_when` has one entry per command (`always`, `always`,
+`unattended`, `person_present`). Run only one of the last two, as `next_note`
+says in words.
 `doctor --json` includes `coordinator` readiness for local process control,
 with specific problems and remediation when a sandbox prevents it.
 `status --json` includes the observed `runner` state and a

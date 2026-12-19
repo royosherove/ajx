@@ -36,6 +36,7 @@ func TestHeadlessInitInvalidOptionsAndRetainedInvalidTrial(t *testing.T) {
 	code, out, stderr := run(t, "init", dir, "--product", "demo", "--json")
 	doc := decode(t, out)
 	if code != 2 || doc["ok"] != false || doc["valid"] != false || len(util.List(doc["next"])) != 0 ||
+		len(util.List(doc["next_argv"])) != 0 || len(util.List(doc["next_when"])) != 0 || doc["next_note"] != nil ||
 		util.Get(doc, "error", "type") != "trial_file_error" || !strings.Contains(stderr, "trial file error") {
 		t.Fatalf("invalid retained trial: %d %s %s", code, out, stderr)
 	}
@@ -60,8 +61,27 @@ func TestHeadlessInitNextCommandsRoundTripAndUseEffectiveMetadata(t *testing.T) 
 			t.Fatalf("command does not round trip: %q => %q, %v", command, captured, err)
 		}
 	}
-	if !strings.HasPrefix(util.Strings(doc["next"])[2], "ajx run ") {
-		t.Fatalf("headless continuation missing: %s", out)
+	// The whole order, once. validate, doctor and run keep the places they had
+	// before the console was added, so a caller that reads next[2] still gets
+	// run; next_when says which of the last two alternatives applies.
+	next, when := util.Strings(doc["next"]), util.Strings(doc["next_when"])
+	wantWhen := []string{"always", "always", "unattended", "person_present"}
+	if len(next) != 4 || len(util.List(doc["next_argv"])) != 4 || strings.Join(when, ",") != strings.Join(wantWhen, ",") {
+		t.Fatalf("next steps: %s", out)
+	}
+	for i, prefix := range []string{"ajx validate ", "ajx doctor ", "ajx run ", "ajx console "} {
+		if !strings.HasPrefix(next[i], prefix) {
+			t.Fatalf("next[%d] = %q, want %q...: %s", i, next[i], prefix, out)
+		}
+	}
+	// The JSON itself says the last two are alternatives; no other doc is needed.
+	if note := util.S(doc["next_note"]); !strings.Contains(note, "only one") || !strings.Contains(note, "person is present") ||
+		!strings.Contains(note, "unattended") {
+		t.Fatalf("next_note does not say to run only one of the last two: %q", note)
+	}
+	consoleArgv := util.Strings(util.List(doc["next_argv"])[3])
+	if strings.Join(consoleArgv, "\x00") != strings.Join([]string{"ajx", "console", dir, "--no-open"}, "\x00") {
+		t.Fatalf("console hand-off argv: %q", consoleArgv)
 	}
 	code, out, _ = run(t, "init", dir, "--product", "replacement", "--harness", "kiro-cli", "--id", "replacement",
 		"--task", "make result", "--check", "file:result", "--json")
@@ -74,6 +94,17 @@ func TestHeadlessInitNextCommandsRoundTripAndUseEffectiveMetadata(t *testing.T) 
 		"--task", "make result", "--check", "file:result")
 	if code != 0 || !strings.Contains(out, "ajx run ") || !strings.Contains(out, "ajx ci ") || strings.Contains(out, "browser") {
 		t.Fatalf("headless text continuation: %d %s", code, out)
+	}
+	// One line, in order: validate, doctor, console for a present person, run when unattended.
+	at := func(s string) int { return strings.Index(out, s) }
+	order := []int{at("ajx validate '"), at("ajx doctor '"), at("person is present"), at("ajx console '"), at(" --no-open"), at("unattended"), at("ajx run '")}
+	for i, pos := range order {
+		if pos < 0 || (i > 0 && pos <= order[i-1]) {
+			t.Fatalf("next steps out of order (%v): %s", order, out)
+		}
+	}
+	if strings.Count(out, "Next: ") != 1 || strings.Count(out, "ajx run '") != 1 || strings.Count(out, "ajx console '") != 1 {
+		t.Fatalf("each step must be named once: %s", out)
 	}
 }
 
@@ -193,5 +224,29 @@ func TestHeadlessDoctorRejectsUnusableDirectoriesWithoutLeavingProbes(t *testing
 		if problem := doctorDirectory(readOnly); !strings.Contains(problem, "cannot write") {
 			t.Fatalf("unwritable path accepted: %q", problem)
 		}
+	}
+}
+
+// In a terminal a person is present: the text names the browser console, and
+// still gives validate and doctor first and run for an unattended trial.
+func TestInitInATerminalGivesTheSameOrderOnce(t *testing.T) {
+	offline(t)
+	old := interactive
+	t.Cleanup(func() { interactive = old })
+	interactive = func() bool { return true }
+	dir := filepath.Join(t.TempDir(), "trial")
+	code, out, stderr := run(t, "init", dir, "--product", "demo", "--task", "make result", "--check", "file:result")
+	if code != 0 {
+		t.Fatalf("%d %s %s", code, out, stderr)
+	}
+	at := func(s string) int { return strings.Index(out, s) }
+	order := []int{at("ajx validate '"), at("ajx doctor '"), at("browser"), at("ajx console '"), at("unattended"), at("ajx run '")}
+	for i, pos := range order {
+		if pos < 0 || (i > 0 && pos <= order[i-1]) {
+			t.Fatalf("next steps out of order (%v): %s", order, out)
+		}
+	}
+	if strings.Count(out, "Next: ") != 1 || strings.Contains(out, "--no-open") {
+		t.Fatalf("terminal text: %s", out)
 	}
 }
