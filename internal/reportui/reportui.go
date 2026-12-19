@@ -1321,16 +1321,24 @@ func MatrixBody(spec M, rows, cells []M, consistency M, registers map[string]M, 
 		model := util.Or(row["model_id"], row["model_requested"], "Default model")
 		asks := util.Maps(data["asks"])
 		profiles := ConfigurationValues(row)
-		var header []string
+		// Known profile facts keep a line each; unknown ones share one quiet line.
+		var header, unknown []string
 		for _, p := range profiles[:4] {
-			header = append(header, Esc(p[0])+": "+Esc(p[1]))
+			if p[1] == "unknown" {
+				unknown = append(unknown, Esc(p[0]))
+			} else {
+				header = append(header, Esc(p[0])+": "+Esc(p[1]))
+			}
+		}
+		if len(unknown) > 0 {
+			header = append(header, `<span class="run-unknown">Unknown: `+strings.Join(unknown, ", ")+`</span>`)
 		}
 		out = append(out, fmt.Sprintf(`<article class="run-card" data-item data-order="%d" data-kinds="%s" `, i, Esc(row["harness"]))+
 			fmt.Sprintf(`data-asks="%d" data-elapsed="%s" data-failed="%s">`, len(asks), Esc(row["elapsed_seconds"]), Esc(row["failed_tool_calls"]))+
-			`<header><label class="select-run js-only"><input type="checkbox" data-select-run checked>`+
+			`<header><p class="run-verdict">`+Status(row["verified"])+`</p><label class="select-run js-only"><input type="checkbox" data-select-run checked>`+
 			Esc(row["run_id"])+`</label><h3>`+Esc(product)+` `+Esc(util.Or(row["product_version"], "unknown version"))+`</h3>`+
 			`<div class="run-config"><strong>`+Esc(row["harness"])+`</strong><br>`+Esc(model)+`<br>`+
-			Esc(row["config"])+` configuration · `+Esc(row["run_id"])+`<br>`+strings.Join(header, "<br>")+`</div>`+Status(row["verified"])+
+			Esc(row["config"])+` configuration · `+Esc(row["run_id"])+`<br>`+strings.Join(header, "<br>")+`</div>`+
 			`<dl class="run-facts"><div><dt>Task time</dt>`+
 			`<dd>`+Esc(Duration(row["elapsed_seconds"]))+`</dd></div><div><dt>Output tokens</dt>`+
 			`<dd>`+Esc(Number(row["output_tokens"]))+` <span class="small muted">(`+Esc(util.Or(row["usage_status"], "unavailable"))+`)</span></dd></div>`+
