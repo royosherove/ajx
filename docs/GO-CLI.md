@@ -98,6 +98,7 @@ Read the bundled references directly, without a source checkout or network:
 
 ```sh
 ajx docs                  # list available topics
+ajx docs first-trial      # one page: a first console trial, commands in order
 ajx docs guide            # coordinator workflow
 ajx docs trial            # complete trial.toml example
 ajx docs briefing         # task planning and configuration boundaries
