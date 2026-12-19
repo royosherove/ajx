@@ -11,9 +11,54 @@ import (
 	"github.com/royosherove/ajx/internal/util"
 )
 
-// Words a task prompt, a check name or a check command must never hold
-// (SKILL.md, "Rules that keep the trial honest").
-var dishonest = regexp.MustCompile(`(?i)ajx|evaluat|benchmark|\btrial\b|\bharness\b|workaround|expected problem|known (issue|problem|bug)|you will (fail|struggle)`)
+// Words a task prompt or a check name must never hold (SKILL.md, "Rules that
+// keep the trial honest"): evaluation, observation, expected trouble, a way round it.
+var dishonest = regexp.MustCompile(`(?i)ajx|evaluat|benchmark|observ|friction|difficult|confus|struggl|workaround|` +
+	`\b(trial|harness|tests?|tested|testing|fails?|failed|failure|problems?|issues?|bugs?|instead|report)\b`)
+
+// The shipped shapes, word for word: a change to what the worker reads, or to
+// what counts as success, has to be made here too.
+var shipped = map[string][4]string{
+	"cli-quickstart": {
+		"Install {product} and use it for the first thing a new user would do with it. Save what it prints to\n" +
+			"result.txt in this folder.",
+		"test -s result.txt", "result.txt holds the output",
+		"proves result.txt exists and is not empty; does not prove its content is right"},
+	"sdk-first-call": {
+		"Write a short program that uses {product} to make the first call a new user would make. Run it and\n" +
+			"save what the call returns to result.txt in this folder.",
+		"test -s result.txt", "result.txt holds what the call returned",
+		"proves result.txt exists and is not empty; does not prove its content is right"},
+	"api-first-request": {
+		"Make a first request to {product}, the way a new user would, and save the response body to\n" +
+			"response.json in this folder.",
+		"test -s response.json", "response.json holds the response body",
+		"proves response.json exists and is not empty; does not prove its content is right"},
+}
+
+func TestTemplatesAreExactlyTheShippedShapes(t *testing.T) {
+	check := regexp.MustCompile(`^test -s [a-z]+\.[a-z]+$`)
+	for _, tpl := range Templates() {
+		want, ok := shipped[tpl.Name]
+		if !ok || [4]string{tpl.Prompt, tpl.Check, tpl.CheckName, tpl.CheckScope} != want {
+			t.Fatalf("%s changed: %+v", tpl.Name, tpl)
+		}
+		if found := dishonest.FindString(tpl.Prompt + " " + tpl.CheckName); found != "" {
+			t.Fatalf("%s names %q", tpl.Name, found)
+		}
+		// A check that reads the file the task asks for, and nothing that always passes.
+		if !check.MatchString(tpl.Check) || !strings.Contains(tpl.Prompt, strings.TrimPrefix(tpl.Check, "test -s ")) {
+			t.Fatalf("%s: check %q does not test the file the task asks for", tpl.Name, tpl.Check)
+		}
+		// No blank inside the sentences: the placeholder block is the one blank, and validate sees it.
+		if strings.ContainsAny(tpl.Prompt, "<>") {
+			t.Fatalf("%s holds a blank that ajx validate cannot see: %s", tpl.Name, tpl.Prompt)
+		}
+	}
+	if len(Templates()) != len(shipped) {
+		t.Fatalf("templates: %v", TemplateNames())
+	}
+}
 
 func TestTemplatesAreTheThreeNamedShapes(t *testing.T) {
 	if got := strings.Join(TemplateNames(), ","); got != "cli-quickstart,sdk-first-call,api-first-request" {
@@ -31,17 +76,14 @@ func TestEveryTemplateWritesANeutralTaskShapeAndARealCheck(t *testing.T) {
 		prompt, _ := os.ReadFile(r.PromptFile)
 		trial, _ := os.ReadFile(r.TrialFile)
 		text := string(prompt)
-		// The shape: the product, the template's own sentences with <...> blanks,
-		// then the scaffold's placeholder block (ajx validate warns while it is there).
+		// The shape: the product, the template's own sentences, then the scaffold's
+		// placeholder block as the one blank (ajx validate warns while it is there).
 		own := strings.ReplaceAll(tpl.Prompt, "{product}", "demo")
 		if !strings.HasPrefix(text, "I want to try demo.\n\n"+own+"\n\n<Describe the real outcome you want") {
 			t.Fatalf("%s prompt:\n%s", tpl.Name, text)
 		}
-		if !strings.Contains(own, "<") || !strings.Contains(own, ">") || !HasPlaceholder(text) || r.TaskSet {
-			t.Fatalf("%s: blanks are not marked (TaskSet %v):\n%s", tpl.Name, r.TaskSet, text)
-		}
-		if found := dishonest.FindString(own + " " + tpl.CheckName + " " + tpl.Check); found != "" {
-			t.Fatalf("%s names %q", tpl.Name, found)
+		if !HasPlaceholder(text) || r.TaskSet {
+			t.Fatalf("%s: the blank is not marked (TaskSet %v):\n%s", tpl.Name, r.TaskSet, text)
 		}
 		sp, err := spec.Load(r.TrialFile, spec.LoadOpts{SkipReadiness: true})
 		if err != nil {
@@ -55,10 +97,9 @@ func TestEveryTemplateWritesANeutralTaskShapeAndARealCheck(t *testing.T) {
 		if checks[0]["type"] != "shell" || run != tpl.Check || TrivialCheck(run) || strings.TrimSpace(run) == "true" {
 			t.Fatalf("%s: not a real outcome check: %v", tpl.Name, checks[0])
 		}
-		// The check reads a file the task shape tells the worker to write.
-		file := strings.Fields(run)[len(strings.Fields(run))-1]
-		if !strings.Contains(own, file) {
-			t.Fatalf("%s: the check reads %s, which the task never names", tpl.Name, file)
+		// What the check does not prove is recorded with it, not only in a comment.
+		if checks[0]["scope"] != tpl.CheckScope || checks[0]["name"] != tpl.CheckName {
+			t.Fatalf("%s: check %v", tpl.Name, checks[0])
 		}
 		if !r.CheckBlank || !strings.Contains(string(trial), CheckBlank+"\n[[verify]]\n") {
 			t.Fatalf("%s: the check's blank is not marked:\n%s", tpl.Name, trial)
@@ -104,6 +145,15 @@ func TestFilledTemplateIsComplete(t *testing.T) {
 		t.Fatal(err)
 	}
 	trial, _ := os.ReadFile(r.TrialFile)
+	// The mark is found however the file is saved: CRLF, indented, trailing space.
+	for _, mark := range []string{CheckBlank + "\r\n", "  " + CheckBlank + " \n"} {
+		if err := os.WriteFile(r.TrialFile, []byte(strings.Replace(string(trial), CheckBlank+"\n", mark, 1)), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if r, err = Write(Options{Dir: dir, Product: "demo"}); err != nil || !r.CheckBlank {
+			t.Fatalf("mark %q not found: %v %+v", mark, err, r)
+		}
+	}
 	if err := os.WriteFile(r.TrialFile, []byte(strings.Replace(string(trial), CheckBlank+"\n", "", 1)), 0o644); err != nil {
 		t.Fatal(err)
 	}

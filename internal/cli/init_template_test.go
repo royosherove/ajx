@@ -27,7 +27,7 @@ func TestInitTemplateListsAndWritesTheTemplates(t *testing.T) {
 		}
 		// Both blanks are named: the task's and the check's.
 		missing := util.Strings(doc["missing"])
-		if len(missing) != 2 || !strings.Contains(missing[0], "<...> blanks") || !strings.Contains(missing[1], "stricter") {
+		if len(missing) != 2 || !strings.Contains(missing[0], "replace the <...> block in ") || !strings.Contains(missing[1], "stricter") {
 			t.Fatalf("%s missing: %q", name, missing)
 		}
 		// ajx validate warns while the blanks are open.
@@ -36,14 +36,21 @@ func TestInitTemplateListsAndWritesTheTemplates(t *testing.T) {
 			t.Fatalf("%s: validate does not warn about the unfilled task: %v\n%s", name, err, strings.Join(lines, "\n"))
 		}
 	}
+	// A template that wrote nothing (the files were kept) is not reported as used.
+	dir := filepath.Join(t.TempDir(), "trial")
+	run(t, "init", dir, "--product", "demo", "--template", "cli-quickstart", "--json")
+	_, out, _ := run(t, "init", dir, "--product", "demo", "--template", "api-first-request", "--json")
+	if doc := decode(t, out); doc["template"] != nil || len(util.List(doc["kept"])) != 2 {
+		t.Fatalf("kept trial: %s", out)
+	}
 	// Without --template the document still lists them, and names none.
-	_, out, _ := run(t, "init", filepath.Join(t.TempDir(), "trial"), "--product", "demo", "--json")
+	_, out, _ = run(t, "init", filepath.Join(t.TempDir(), "trial"), "--product", "demo", "--json")
 	if doc := decode(t, out); doc["template"] != nil || len(util.List(doc["templates"])) != 3 {
 		t.Fatalf("plain init: %s", out)
 	}
 	// Text output names the blanks too.
 	_, out, _ = run(t, "init", filepath.Join(t.TempDir(), "trial"), "--product", "demo", "--template", "cli-quickstart", "--no-input")
-	if !strings.Contains(out, "Next: fill the <...> blanks in ") || !strings.Contains(out, "stricter") {
+	if !strings.Contains(out, "Next: replace the <...> block in ") || !strings.Contains(out, "stricter") {
 		t.Fatalf("text: %s", out)
 	}
 }
@@ -74,5 +81,34 @@ func TestInitTemplateErrorsAreTyped(t *testing.T) {
 		if !strings.Contains(message, name) {
 			t.Fatalf("the error does not list %s: %s", name, message)
 		}
+	}
+}
+
+// In a terminal the wizard is not started for a template, and asking for both says why.
+func TestInitTemplateInATerminal(t *testing.T) {
+	offline(t)
+	old := interactive
+	t.Cleanup(func() { interactive = old })
+	interactive = func() bool { return true }
+	for flags, want := range map[string]string{
+		"--template cli-quickstart --wizard": "--template is not asked in the wizard",
+		"--template nope --wizard":           "--template must be one of ",
+	} {
+		dir := filepath.Join(t.TempDir(), "trial")
+		code, _, stderr := run(t, append([]string{"init", dir, "--product", "demo"}, strings.Fields(flags)...)...)
+		if code != 2 || !strings.Contains(stderr, want) {
+			t.Fatalf("%s: %d %s", flags, code, stderr)
+		}
+	}
+	// With the flags complete it writes the template without asking anything.
+	dir := filepath.Join(t.TempDir(), "trial")
+	code, out, stderr := run(t, "init", dir, "--product", "demo", "--template", "sdk-first-call")
+	if code != 0 || !strings.Contains(out, "Next: replace the <...> block in ") {
+		t.Fatalf("%d %s %s", code, out, stderr)
+	}
+	// Without --product there is nothing to ask in a form: a usage error names the flag.
+	code, _, stderr = run(t, "init", filepath.Join(t.TempDir(), "trial"), "--template", "sdk-first-call")
+	if code != 2 || !strings.Contains(stderr, "--product") {
+		t.Fatalf("missing product: %d %s", code, stderr)
 	}
 }
