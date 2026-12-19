@@ -1,0 +1,249 @@
+---
+name: verify-ajx
+description: Launch AJX from this checkout and prove a change the way a user meets it: the `ajx` CLI (Go build or Python twin), the report pages it writes, and the local web console. Use before calling a change to AJX done, when a test passes but nobody has seen the feature work, or when asked to verify, drive or screenshot AJX. Uses only the fictional example, the simulated console demo and a shell worker; never an agent, a model, a sign-in or an account.
+---
+
+# Verify AJX
+
+AJX is a command-line tool. A user types `ajx ...`, reads what it prints, opens the
+HTML reports it writes, and reviews, starts and watches a trial in a local web page
+(`ajx console`). This skill drives those three surfaces from the source checkout and
+keeps proof. The feature recipes are in [features/](features/README.md); read the
+index, then the file for the feature you changed.
+
+Everything runs from the repository root. Set the helper once:
+
+```sh
+V=.agents/skills/verify-ajx/scripts/verify-ajx
+```
+
+## Hard limits
+
+- **No paid or signed-in run, ever.** Drive only `ajx example`, the console demo
+  (`ajx console demo`), and trials made by `$V fake-trial`. A trial from `ajx init`
+  names a real agent CLI: validate it, check it with `doctor --offline`, dry-run it,
+  and stop there. Never `ajx run`, `ajx ci`, `ajx console start` or **Check and
+  start** on it, and never plain `ajx doctor` on it (that checks sign-in).
+- **Run `ajx` only through `$V ajx`.** It gives each call an empty environment, a
+  throwaway home folder and refusing stand-ins for agent, `aws` and `docker`
+  commands. A bare `bin/ajx` has none of that.
+- **Never `ajx console stop --all`** and never `ajx update`. The first stops every
+  console of this user, including other people's work; the second contacts the
+  release server. The helper refuses both.
+- **Change no product code while verifying.** A fault you find goes in your report
+  with the exact steps.
+
+## Launch
+
+AJX has no server to keep alive. Launch means: build once, make a run folder, then
+start each drive inside it.
+
+```sh
+$V build                 # go build into bin/ajx; prints "AJX <version> (go)"
+RUN=$($V new my-change)  # prints .ajx-local/verify/<time>-my-change-<pid>
+$V doctor "$RUN"         # must end with DOCTOR OK
+```
+
+- Needs Go 1.26.12 or newer, `git`, `curl`, `python3` and a POSIX shell. Dependencies
+  are vendored, so the build needs no network.
+- Rebuild after every source change, including files under `skills/ajx/`: they are
+  compiled into the binary.
+- The run folder holds `evidence/` (kept) and `scratch/` (deleted by cleanup).
+  Commands run with `scratch/work` as the current folder, so name trial folders with
+  short relative names such as `demo`.
+- Ready means `DOCTOR OK`. There is no port or log line to wait for at this point.
+- The console is the only long-lived process. It starts when a recipe runs
+  `ajx console demo <dir> --no-open`, picks a free port on `127.0.0.1` by itself, and
+  is ready when that command returns its `AJX Console: http://127.0.0.1:...` line.
+- Two runs can work side by side: each has its own folders, home and console port.
+  One trial folder has one console; never point two drives at the same trial folder.
+
+To verify the Python twin instead of the Go build, prefix the same commands:
+
+```sh
+AJX_VERIFY_IMPL=python AJX_VERIFY_PY=/path/to/python3.11-or-newer $V ajx "$RUN" ...
+```
+
+### Browser tools
+
+Recipes that look at a page need Playwright with Chromium. Install them once (this
+step downloads from the network; nothing else in this skill does):
+
+```sh
+$V tools     # venv in .ajx-local/verify-tools/, then Playwright and Chromium
+```
+
+If the machine already has a Python with Playwright, point at it instead:
+`export AJX_VERIFY_BROWSER_PY=/path/to/python`. On Linux, Chromium may need system
+libraries; `playwright install --with-deps chromium` installs them and needs root.
+
+## Doctor
+
+```sh
+$V doctor "$RUN"
+```
+
+Run it before driving and whenever something looks off. It changes nothing in the
+app or the run (it builds one temporary file to compare, then removes it). It answers:
+
+| Line | Healthy answer |
+|---|---|
+| `build` | `bin/ajx matches this checkout`: a fresh build of the sources gives the same bytes. `STALE` means run `$V build`. |
+| `shims` | agent, `aws` and `docker` commands resolve to the run's refusing stand-ins |
+| `tripwire` | `0 of them agent launches`. Anything else means a drive tried to start a real agent: stop and find out why. |
+| `console` | each console this run started: `up, pid N owns 127.0.0.1:PORT and answers`, or `stopped` |
+| `others` | how many consoles belong to other runs. Never drive or stop those. |
+| `procs` | the processes of this run that are alive |
+
+It exits 0 with `DOCTOR OK`, or 1 with `DOCTOR NOT OK`.
+
+## Drive
+
+Two harnesses, both through the helper.
+
+**The terminal.** `$V ajx RUN LABEL ARGS...` runs `ajx ARGS...` and records it:
+
+```sh
+$V ajx "$RUN" example example ex            # runs: ajx example ex
+```
+
+It prints what `ajx` printed, returns `ajx`'s exit code, and writes
+`evidence/LABEL.meta` (command, times, exit code), `LABEL.out` (stdout) and
+`LABEL.err` (stderr). A label used twice gets `-2`, `-3`. Prefer `--json` where a
+command has it and assert on fields, not on wording.
+
+**The browser.** `$V browser RUN LABEL TARGET STEP...` opens a page in headless
+Chromium and runs the steps in order. `TARGET` is a trial folder whose console is
+running, or an `.html` file, both relative to `scratch/work`:
+
+```sh
+$V browser "$RUN" start demo 'click=button:Check and start' tab=Live shot=live
+$V browser "$RUN" index ex/index.html snap=index shot=index
+```
+
+| Step | Does |
+|---|---|
+| `tab=NAME` | selects the console tab whose name starts with `Plan`, `Live`, `Results` or `Activity` |
+| `click=ROLE:NAME` | clicks by role and exact accessible name |
+| `fill=ROLE:NAME:VALUE` | fills a field found by role and exact accessible name |
+| `press=KEY` | presses a key, such as `Escape` |
+| `wait=TEXT` / `gone=TEXT` | waits until the text is visible / hidden (up to 120 s; put `--timeout N` right after `TARGET` to change it) |
+| `snap=NAME` | saves the accessibility tree as `LABEL-NAME.aria.txt` |
+| `shot=NAME` | saves a full-page screenshot as `LABEL-NAME.png` |
+
+Each call is a new page, so a recipe that clicks and then reads does both in one
+call. Exit code 0 means every step worked; 3 means a step failed (`LABEL-failed.png`
+shows the page); 4 means the page asked for something outside `127.0.0.1`.
+
+Stable handles in the console: the four tabs (`role=tab`), the buttons
+**Check and start**, **Check now** and **Stop console**, and the region
+`Verified outcome` on the Results tab. Do not rely on the layout of the Plan tab.
+The console's own agent commands are the second stable handle and need no browser:
+`ajx console since <trial> --cursor 0`, `ajx console state <trial>` and
+`ajx console wait <trial> --cursor N --timeout 60` print JSON with `headline`,
+`changes[]` (the journal), `plan`, `process` and `runs[]`.
+
+**A fake worker.** `$V fake-trial RUN NAME [pass|fail]` writes a trial folder whose
+worker is a shell one-liner declared as `[adapters.fake]` and whose reporter is the
+console demo's simulated one. `pass` writes the expected file; `fail` writes one
+wrong value, so the success check fails. Use it wherever a recipe needs a real
+`ajx run` or `ajx ci`.
+
+## Evidence
+
+Everything a proof needs ends up in `$RUN/evidence/`, which is git-ignored and
+survives cleanup:
+
+- `LABEL.meta`, `.out`, `.err` for every command;
+- `LABEL-NAME.aria.txt` and `.png` for every page looked at, with `LABEL.steps.txt`,
+  `LABEL.requests.txt` (requests that left this machine) and `LABEL.console-errors.txt`;
+- `tripwire.log`: every agent, `aws` or `docker` command a drive tried to start;
+- `kept/`: files the app wrote. Copy them before cleanup:
+  `$V keep "$RUN" demo/ajx-reports` (paths relative to `scratch/work`).
+
+Evidence can hold local paths and the page key of a console that has since stopped.
+Keep it out of commits, issues and pull requests; quote only what a reader needs.
+
+What counts as proof:
+
+- Use the path a user uses: the `ajx` command, the page, the buttons. Not a Go test,
+  not an internal function, not a hand-edited state file.
+- Record the action and the state after it: the command and its exit code, the click
+  and the page that followed.
+- Check the side effect in a second view: the file on disk, `ajx status`, or
+  `ajx console since` after a click.
+- A screenshot is only proof once you have opened it and looked.
+- If the map lists several ways into a feature, prove the one your change touches,
+  and say which ones you did not drive.
+
+### What the safe paths really do
+
+Watched on Linux with `strace -f -e trace=connect,bind` around each command, with
+the helper's shims on `PATH`. Repeat the watch when you change how AJX starts
+processes; do not trust the names.
+
+| Path | Network | Processes it starts | Files it writes |
+|---|---|---|---|
+| `ajx example` | none | none | the folder you name |
+| `ajx init --no-input`, `validate` | none | none | `trial.toml`, `task-prompt.md` |
+| `ajx doctor --offline` | none | `<harness> --version` for each harness in the trial | none |
+| `ajx run --dry-run` | none | version probes (`docker`, `git`, `node`, `npm`, `python3`, `uv`, `uname`) | **not write-free**: `matrix-plan.json` and a copy of the prompt in the output folder |
+| `ajx run`, `ajx ci` on a fake trial | none | the same probes, the shell worker, the check, `ps` | the output folder; a workspace that is moved into it afterwards |
+| `ajx console demo` | binds one port on `127.0.0.1`, nothing else | a background `ajx console serve`; `docker context inspect` and `docker image ls` while the page is open | `<trial>/.ajx-console/` |
+| the demo run | none | a scripted `sh` worker; its workspace is a fresh folder under `/tmp`, moved into the output folder afterwards | the output folder |
+
+Two things the names hide. Plain `ajx doctor`, `ajx run` and `ajx ci` call
+`aws sts get-caller-identity` when the calling shell sets `CLAUDE_CODE_USE_BEDROCK`,
+even for a fake worker; the helper's empty environment and `aws` stand-in are why
+the table says "none". And a trial without a `[reporter]`
+table reports with the first real agent CLI it finds, which is a paid model call:
+every trial you run must say `[reporter] harness = "console-demo"`, as the demo and
+`fake-trial` do.
+
+`strace` follows the background console and waits for it, so trace a command that
+leaves a console running only together with its `console stop`.
+
+## Cleanup
+
+```sh
+$V cleanup "$RUN"
+```
+
+It stops what this run started and nothing else: it sends SIGINT to an `ajx run` or
+`ajx ci` whose command line holds this run's folder (AJX then stops its own worker
+and cleans up), stops each console with `ajx console stop <trial>`, checks that no
+process of the run is left, and deletes `scratch/`. It never kills by name. If
+something is still alive it lists the process IDs, deletes nothing and exits 1.
+
+`evidence/` stays. After cleanup, check it:
+
+```sh
+ls "$RUN/evidence"
+```
+
+Run cleanup after a failed drive too, then start again with a new `$V new`. A
+cleaned-up run cannot be driven again. Old run folders under `.ajx-local/verify/`
+are yours to delete when their evidence is no longer needed.
+
+## Helpers
+
+Both are in `scripts/` and are executable.
+
+| Command | Use |
+|---|---|
+| `$V tools` | install Playwright and Chromium for the browser steps |
+| `$V build` | build `bin/ajx` from this checkout |
+| `$V new [label]` | make a run folder and print its path |
+| `$V doctor RUN` | the read-only health check above |
+| `$V ajx RUN LABEL ARGS...` | run `ajx ARGS...` inside the run and record it |
+| `$V fake-trial RUN NAME [pass\|fail]` | write a trial with a shell worker and the simulated reporter |
+| `$V browser RUN LABEL TARGET STEP...` | drive a page (`scripts/browser.py` is the driver; call it through the helper) |
+| `$V keep RUN PATH...` | copy files or folders from `scratch/work` into `evidence/kept/` |
+| `$V cleanup RUN` | stop this run's processes, delete its scratch, keep its evidence |
+
+## Keeping this skill true
+
+When a change adds, renames or removes a command, a flag, a page label or an exit
+code that a recipe names, update the feature file in the same pull request and run
+that recipe once. A new user-facing feature gets its own file in `features/` and a
+line in the index.
