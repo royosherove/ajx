@@ -60,8 +60,21 @@ func TestHeadlessInitNextCommandsRoundTripAndUseEffectiveMetadata(t *testing.T) 
 			t.Fatalf("command does not round trip: %q => %q, %v", command, captured, err)
 		}
 	}
-	if !strings.HasPrefix(util.Strings(doc["next"])[2], "ajx run ") {
-		t.Fatalf("headless continuation missing: %s", out)
+	// The whole order, once: validate, doctor, then the console when a person
+	// is present or run when unattended. next_when says which entry applies.
+	next, when := util.Strings(doc["next"]), util.Strings(doc["next_when"])
+	wantWhen := []string{"always", "always", "person_present", "unattended"}
+	if len(next) != 4 || len(util.List(doc["next_argv"])) != 4 || strings.Join(when, ",") != strings.Join(wantWhen, ",") {
+		t.Fatalf("next steps: %s", out)
+	}
+	for i, prefix := range []string{"ajx validate ", "ajx doctor ", "ajx console ", "ajx run "} {
+		if !strings.HasPrefix(next[i], prefix) {
+			t.Fatalf("next[%d] = %q, want %q...: %s", i, next[i], prefix, out)
+		}
+	}
+	consoleArgv := util.Strings(util.List(doc["next_argv"])[2])
+	if strings.Join(consoleArgv, "\x00") != strings.Join([]string{"ajx", "console", dir, "--no-open"}, "\x00") {
+		t.Fatalf("console hand-off argv: %q", consoleArgv)
 	}
 	code, out, _ = run(t, "init", dir, "--product", "replacement", "--harness", "kiro-cli", "--id", "replacement",
 		"--task", "make result", "--check", "file:result", "--json")
@@ -74,6 +87,17 @@ func TestHeadlessInitNextCommandsRoundTripAndUseEffectiveMetadata(t *testing.T) 
 		"--task", "make result", "--check", "file:result")
 	if code != 0 || !strings.Contains(out, "ajx run ") || !strings.Contains(out, "ajx ci ") || strings.Contains(out, "browser") {
 		t.Fatalf("headless text continuation: %d %s", code, out)
+	}
+	// One line, in order: validate, doctor, console for a present person, run when unattended.
+	at := func(s string) int { return strings.Index(out, s) }
+	order := []int{at("ajx validate '"), at("ajx doctor '"), at("person is present"), at("ajx console '"), at(" --no-open"), at("unattended"), at("ajx run '")}
+	for i, pos := range order {
+		if pos < 0 || (i > 0 && pos <= order[i-1]) {
+			t.Fatalf("next steps out of order (%v): %s", order, out)
+		}
+	}
+	if strings.Count(out, "Next: ") != 1 || strings.Count(out, "ajx run '") != 1 || strings.Count(out, "ajx console '") != 1 {
+		t.Fatalf("each step must be named once: %s", out)
 	}
 }
 
