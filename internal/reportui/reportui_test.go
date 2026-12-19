@@ -119,6 +119,73 @@ print(json.dumps([[safe(r.number, v), safe(r.duration, v), r.esc(v), r._value(v)
 	}
 }
 
+// TestMatrixComparabilityShowsPlainValues: the compare page prints recorded
+// lists and yes/no values as reading text, never as Python or JSON literals.
+func TestMatrixComparabilityShowsPlainValues(t *testing.T) {
+	for _, c := range []struct {
+		value any
+		want  string
+	}{
+		{[]any{"1.2.0", "1.3.0"}, "1.2.0, 1.3.0"},
+		{[]any{"1.2.0"}, "1.2.0"},
+		{[]any{}, "none"},
+		{[]string{"a", "b"}, "a, b"},
+		{true, "yes"},
+		{false, "no"},
+		{nil, "unknown"},
+		{"", "unknown"},
+		{int64(3), "3"},
+		{2.5, "2.5"},
+		{[]any{int64(1), 2.5, true, nil, ""}, "1, 2.5, yes, unknown, unknown"},
+		{[]any{[]any{"a", "b"}, []any{}, M{"k": []any{true}}}, `a, b, none, {"k": [true]}`},
+		{M{"b": int64(1), "a": false}, `{"a": false, "b": 1}`},
+		{[]any{`<b>&"x'`}, `<b>&"x'`},
+	} {
+		if got := Plain(c.value); got != c.want {
+			t.Errorf("Plain(%v) = %q, want %q", c.value, got, c.want)
+		}
+	}
+	consistency := M{"prompt_sha256": nil, "product_versions": []any{"1.2.0", "1.3.0"}, "harness_versions": []any{},
+		"environment_profiles": []any{"<script>x</script>"}, "wall_clock_comparable": true, "extra_flag": false}
+	body := MatrixBody(M{"trial": M{"product": "P"}}, nil, nil, consistency, nil, "", nil)
+	for _, want := range []string{"<dt>prompt sha256</dt><dd>unknown</dd>", "<dt>product versions</dt><dd>1.2.0, 1.3.0</dd>",
+		"<dt>harness versions</dt><dd>none</dd>", "<dt>environment profiles</dt><dd>&lt;script&gt;x&lt;/script&gt;</dd>",
+		"<dt>wall clock comparable</dt><dd>yes</dd>", "<dt>extra flag</dt><dd>no</dd>"} {
+		if !strings.Contains(body, want) {
+			t.Errorf("matrix body lacks %s", want)
+		}
+	}
+	for _, bad := range []string{"[&#x27;", "True", "False", "None", "<script>"} {
+		if strings.Contains(body, bad) {
+			t.Errorf("matrix body contains %q", bad)
+		}
+	}
+}
+
+// TestPlainParityWithPython compares Plain with report_ui.plain.
+func TestPlainParityWithPython(t *testing.T) {
+	paritytest.Python(t)
+	values := `[null, "", "x", 0, 1, -5, 2.5, 1e16, true, false, [], ["1.2.0"], ["1.2.0", "1.3.0"], [1, 2.5, true, null, ""],
+		[["a", "b"], [], {"k": [true, null]}], {"b": 1, "a": false}, {}, ["<b>&\"x'"], [" a ", "é"]]`
+	out := paritytest.Run(t, ".", "-c", `import json, sys; sys.path.insert(0, sys.argv[1])
+from ajx import report_ui as r
+print(json.dumps([r.plain(v) for v in json.loads(sys.argv[2])]))`,
+		filepath.Join(paritytest.Root(), "skills", "ajx", "lib"), values)
+	var want []string
+	if err := json.Unmarshal([]byte(out), &want); err != nil {
+		t.Fatal(err)
+	}
+	vals, err := pyfmt.Decode([]byte(values))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i, v := range util.List(vals) {
+		if got := Plain(v); got != want[i] {
+			t.Errorf("value %v: go %q python %q", v, got, want[i])
+		}
+	}
+}
+
 // TestRunCardLeadsWithTheVerdictAndFoldsUnknownProfiles: on the compare page
 // the verdict is the first thing in each run card, and profile facts that
 // are unknown share one quiet line instead of a line each.

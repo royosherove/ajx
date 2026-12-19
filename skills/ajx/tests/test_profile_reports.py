@@ -141,6 +141,22 @@ class ProfileReportsTest(unittest.TestCase):
     def matrix(self):
         return render.matrix_report(self.spec, synthesize=False, log=lambda message: None)
 
+    def test_matrix_comparability_calls_a_missing_version_unknown(self):
+        self.make_run(artifacts=False)
+        self.matrix()
+        text = (self.out / "matrix.md").read_text()
+        page = (self.out / "index.html").read_text()
+        self.assertIn("- product_versions: unknown\n", text)
+        self.assertIn("- harness_versions: synthetic unknown\n", text)
+        self.assertIn("<dt>product versions</dt><dd>unknown</dd>", page)
+        self.assertIn("<dt>harness versions</dt><dd>synthetic unknown</dd>", page)
+        run_path = self.out / "runs" / "sample-r1" / "run.json"  # a run record with no harness name either
+        run = read_json(run_path)
+        run["agent"]["harness_name"] = None
+        write_json(run_path, run)
+        self.matrix()
+        self.assertIn("- harness_versions: unknown unknown\n", (self.out / "matrix.md").read_text())
+
     def test_actual_report_and_declared_plan_remain_distinct(self):
         actual, manifest = environment("resolved-local"), configuration()
         plan = {"profile_id": "requested-local", "backend": "local", "ownership": "borrowed",
