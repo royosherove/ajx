@@ -150,6 +150,12 @@ class ProfileReportsTest(unittest.TestCase):
         self.assertIn("- harness_versions: synthetic unknown\n", text)
         self.assertIn("<dt>product versions</dt><dd>unknown</dd>", page)
         self.assertIn("<dt>harness versions</dt><dd>synthetic unknown</dd>", page)
+        run_path = self.out / "runs" / "sample-r1" / "run.json"  # a run record with no harness name either
+        run = read_json(run_path)
+        run["agent"]["harness_name"] = None
+        write_json(run_path, run)
+        self.matrix()
+        self.assertIn("- harness_versions: unknown unknown\n", (self.out / "matrix.md").read_text())
 
     def test_actual_report_and_declared_plan_remain_distinct(self):
         actual, manifest = environment("resolved-local"), configuration()

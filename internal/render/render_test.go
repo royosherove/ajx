@@ -534,6 +534,17 @@ func TestMatrixComparabilityCallsAMissingVersionUnknown(t *testing.T) {
 			t.Errorf("index.html lacks %q", want)
 		}
 	}
+	// A run record with no harness name either.
+	runPath := filepath.Join(p.out, "runs", "sample-r1", "run.json")
+	run := pyfmt.ReadMap(runPath)
+	run["agent"].(M)["harness_name"] = nil
+	if err := pyfmt.WriteJSON(runPath, run); err != nil {
+		t.Fatal(err)
+	}
+	p.matrix()
+	if text := read(t, filepath.Join(p.out, "matrix.md")); !strings.Contains(text, "- harness_versions: unknown unknown\n") {
+		t.Errorf("a missing harness name should read unknown:\n%s", text)
+	}
 }
 
 func TestInventoryDoesNotEstablishInstructionVisibility(t *testing.T) {
