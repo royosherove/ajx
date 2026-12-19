@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/royosherove/ajx/internal/plugin"
 	"github.com/royosherove/ajx/internal/spec"
 	"github.com/royosherove/ajx/internal/util"
 )
@@ -76,8 +77,7 @@ func TestScaffoldSaysWhenTheHarnessCannotEnforceASpendCap(t *testing.T) {
 			t.Fatalf("%s: a cap nothing enforces was written: %v", h.Name, got)
 		}
 		line := lineWith(t, text, "max_budget_usd")
-		if !strings.HasPrefix(line, "# max_budget_usd = ") || !strings.Contains(line, "not enforced by "+h.Name) ||
-			!strings.Contains(line, "timeout_seconds") {
+		if !strings.HasPrefix(line, "# max_budget_usd = ") || !strings.Contains(line, "not enforced by "+h.Name+": timeout_seconds is what limits a run") {
 			t.Fatalf("%s: %q", h.Name, line)
 		}
 		budget := 2.5
@@ -86,6 +86,31 @@ func TestScaffoldSaysWhenTheHarnessCannotEnforceASpendCap(t *testing.T) {
 		if got, _ := util.Num(util.Get(sp, "trial", "max_budget_usd")); got != 2.5 || !strings.Contains(line, "not enforced by "+h.Name) {
 			t.Fatalf("%s: an explicit budget is kept and still labeled: %q", h.Name, line)
 		}
+	}
+}
+
+// A plugin harness may or may not forward the cap (one that wraps claude-code does), so the
+// scaffold does not claim either way.
+func TestScaffoldDoesNotGuessForAPluginHarness(t *testing.T) {
+	plugin.RegisterHarness("team-agent", "/plugins/team.py", func() plugin.Harness {
+		h, err := plugin.NewHarness("claude-code")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return h
+	})
+	text, sp := scaffold(t, Options{Harness: "team-agent"})
+	line := lineWith(t, text, "max_budget_usd")
+	if util.Get(sp, "trial", "max_budget_usd") != nil || !strings.HasPrefix(line, "# max_budget_usd = 5 ") ||
+		!strings.Contains(line, "ajx cannot tell whether team-agent enforces this") || strings.Contains(line, "not enforced") {
+		t.Fatalf("plugin harness: %q", line)
+	}
+	o := Options{Product: "demo", Harness: "team-agent"}
+	if err := Resolve(&o); err != nil {
+		t.Fatal(err)
+	}
+	if summary := Summary(o, false); !strings.Contains(summary, "ajx cannot tell whether team-agent enforces one") {
+		t.Fatalf("summary guesses for a plugin harness:\n%s", summary)
 	}
 }
 
@@ -131,7 +156,7 @@ func TestSummaryShowsTheDefaultLimits(t *testing.T) {
 		t.Fatal(err)
 	}
 	summary := Summary(o, false)
-	if !strings.Contains(summary, "900s") || !strings.Contains(summary, "$5") {
+	if !strings.Contains(summary, "900s") || !strings.Contains(summary, "$5 per worker run, enforced by claude-code; excludes reporting") {
 		t.Fatalf("summary hides the default limits:\n%s", summary)
 	}
 	o = Options{Product: "demo", Harness: "codex"}

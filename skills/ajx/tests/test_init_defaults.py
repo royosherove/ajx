@@ -52,8 +52,7 @@ class InitDefaultsTest(unittest.TestCase):
             self.assertIsNone(trial["max_budget_usd"])
             line = self.line(text, "max_budget_usd")
             self.assertTrue(line.startswith("# max_budget_usd = "), line)
-            self.assertIn(f"not enforced by {harness}", line)
-            self.assertIn("timeout_seconds", line)
+            self.assertIn(f"not enforced by {harness}: timeout_seconds is what limits a run", line)
             text, trial = self.scaffold("--harness", harness, "--max-budget-usd", "2.5")
             self.assertEqual(trial["max_budget_usd"], 2.5)
             self.assertIn(f"not enforced by {harness}", self.line(text, "max_budget_usd"))
@@ -74,6 +73,23 @@ class InitDefaultsTest(unittest.TestCase):
         with contextlib.redirect_stdout(output), self.assertRaises(SystemExit):
             load_cli().main(["init", "--help"])
         self.assertIn("default 5 where the harness enforces one", " ".join(output.getvalue().split()))
+
+    def test_a_plugin_harness_gets_no_guess_about_enforcement(self):
+        from ajx import plugins
+        from ajx.builtin.claude_code import ClaudeCode
+
+        @plugins.register("harness", "defaults-team-agent")
+        class TeamAgent(ClaudeCode):
+            pass
+
+        self.addCleanup(plugins._REGISTRY["harness"].pop, "defaults-team-agent", None)
+        self.addCleanup(plugins._SOURCES["harness"].pop, "defaults-team-agent", None)
+        text, trial = self.scaffold("--harness", "defaults-team-agent")
+        line = self.line(text, "max_budget_usd")
+        self.assertIsNone(trial["max_budget_usd"])
+        self.assertTrue(line.startswith("# max_budget_usd = 5 "), line)
+        self.assertIn("ajx cannot tell whether defaults-team-agent enforces this", line)
+        self.assertNotIn("not enforced", line)
 
     def test_the_budget_flag_overrides_the_default_cap(self):
         text, trial = self.scaffold("--max-budget-usd", "12.5")
