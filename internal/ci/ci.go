@@ -202,6 +202,14 @@ func (s *Session) Result() util.M {
 	return util.DeepCopy(s.result).(util.M)
 }
 
+// Claimed is the output folder and the result and JUnit paths this invocation
+// asked for, written or not: files a refused invocation must still not touch.
+func (s *Session) Claimed() []string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return []string{s.paths.out, s.paths.result, s.paths.junit}
+}
+
 // Paths returns where the result and JUnit files are written ("" = not written).
 func (s *Session) Paths() (result, junit string) {
 	s.mu.Lock()

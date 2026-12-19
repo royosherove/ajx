@@ -32,7 +32,9 @@ func stepSummary(sess *ci.Session) error {
 	target, _ := os.Stat(path)
 	art := util.MapOr(sess.Result()["artifacts"])
 	own := []string{util.S(art["result"]), util.S(art["junit"]), util.S(art["doctor"]), sess.SummaryPath()}
-	if out := util.S(art["output_dir"]); out != "" {
+	claimed := sess.Claimed()
+	own = append(own, claimed[1], claimed[2])
+	if out := util.OrStr(util.S(art["output_dir"]), claimed[0]); out != "" {
 		// Nothing in the output folder is a step summary: appending would spoil a saved file.
 		resolved := filepath.Clean(path)
 		if abs, err := filepath.Abs(path); err == nil {

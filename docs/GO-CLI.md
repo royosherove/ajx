@@ -439,8 +439,8 @@ A Markdown view of the result, written in the output folder after
 time and cost, the top asks, and where the files are. Check names, ask titles
 and messages are cut to one line and escaped, so reported text cannot add
 links, HTML, images, issue or commit references or `@mentions`. The escaping
-puts invisible characters into such text: copy commands from `asks.md`, not
-from the summary. It lists at most 25 attempts, 12
+puts invisible characters into such text: copy commands, paths and numbers
+from `asks.md` and `ci-result.json`, not from the summary. It lists at most 25 attempts, 12
 reasons, 12 failed checks and 5 asks, and is cut at 60,000 bytes so that it
 fits a comment. `ci-result.json` has every attempt, reason and check; each
 run's `asks.md` has its asks.

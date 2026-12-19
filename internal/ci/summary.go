@@ -35,7 +35,7 @@ var (
 		`/`, `/&#8203;`, `$`, `<span>$</span>`)
 	mdColon  = regexp.MustCompile(`:([A-Za-z0-9_+-])`) // :emoji:, mailto:x
 	mdWWW    = regexp.MustCompile(`(?i)www\.`)
-	mdHyphen = regexp.MustCompile(`([A-Za-z0-9])-([0-9])`) // GH-1, CVE-2024-1, GHSA-4x..
+	mdHyphen = regexp.MustCompile(`(?i)([A-Za-z0-9])-([0-9])|(ghsa)-`) // GH-1, CVE-2024-1, GHSA-xxxx
 	mdHex    = regexp.MustCompile(`\b[0-9a-fA-F]{7,}\b`)
 )
 
@@ -49,12 +49,9 @@ func mdText(v any, limit int) string {
 	}
 	s = mdEscape.Replace(s)
 	s = mdWWW.ReplaceAllStringFunc(s, func(m string) string { return m[:3] + "&#46;" })
-	s = mdHyphen.ReplaceAllString(s, "$1-&#8203;$2")
+	s = mdHyphen.ReplaceAllString(s, "$1$3-&#8203;$2")
 	s = mdColon.ReplaceAllString(s, ":&#8203;$1")
 	return mdHex.ReplaceAllStringFunc(s, func(m string) string { // a commit id: break it into short pieces
-		if !strings.ContainsAny(m, "0123456789") {
-			return m // a word
-		}
 		var b strings.Builder
 		for i := 0; i < len(m); i += 6 {
 			if i > 0 {
@@ -334,7 +331,10 @@ func SummaryMarkdown(result util.M) string {
 	}
 	md := b.String()
 	if len(md) > summaryBytes {
-		md = md[:summaryBytes]
+		md = md[:summaryBytes-1000] // room for the note below
+		if len(resultFile) > 800 {
+			resultFile = "the result file"
+		}
 		md = md[:strings.LastIndex(md, "\n")+1] + "\nThe summary was cut here to fit a comment; " +
 			resultFile + " has the rest.\n"
 	}
