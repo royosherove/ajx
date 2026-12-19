@@ -75,3 +75,33 @@ func TestHeadlessInitEscapesControlsAndAcceptsPinnedImage(t *testing.T) {
 		t.Fatalf("missing isolated auth should remain invalid: %+v %v", r, err)
 	}
 }
+
+// A wrong guess about where a shell check runs gives a false "failed" on a
+// paid run. The scaffold says it in one comment line under [[verify]]:
+// the folder, the machine and $AJX_TRIAL_DIR (pinned by
+// runner.TestShellCheckRunsInTheRunWorkspaceOnTheHost).
+func TestScaffoldSaysWhereAShellCheckRuns(t *testing.T) {
+	o := Options{Product: "demo"}
+	if err := Resolve(&o); err != nil {
+		t.Fatal(err)
+	}
+	trial, _, err := Render(o, filepath.Join(t.TempDir(), "trial"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	lines := strings.Split(trial, "\n")
+	for i, line := range lines {
+		if !strings.HasPrefix(line, "# [[verify]]") {
+			continue
+		}
+		next := lines[i+1]
+		for _, want := range []string{"shell check runs in the run's workspace", "machine running ajx",
+			`location = "environment"`, "$AJX_TRIAL_DIR"} {
+			if !strings.HasPrefix(next, "#") || !strings.Contains(next, want) {
+				t.Fatalf("the line under [[verify]] lacks %q: %q", want, next)
+			}
+		}
+		return
+	}
+	t.Fatal("no [[verify]] example in the scaffold")
+}
