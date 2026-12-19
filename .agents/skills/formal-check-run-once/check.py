@@ -306,7 +306,7 @@ def go_procs(config):
 
 # ---------------------------------------------------------------- main
 
-def check_record(record, spec_text):
+def check_record(record, spec_text, self_test):
     """Refuse a record the run could trip over later."""
     for check in record["checks"]:
         if check.get("expect") not in ("holds", "finding") or (check["expect"] == "finding") != ("finding" in check):
@@ -314,8 +314,11 @@ def check_record(record, spec_text):
                       "\"finding\" name; a check that holds has no \"finding\" key")
     for change in record["self_test"]:
         if spec_text.count(change["find"]) != 1:
-            fail_tool(f"self-test '{change['id']}': its 'find' text must occur exactly once in {SPEC}; "
-                      "update it in record.json to match the model")
+            note = (f"self-test '{change['id']}': its 'find' text must occur exactly once in {SPEC}; "
+                    "update it in record.json to match the model")
+            if self_test:
+                fail_tool(note)
+            print("NOTE: " + note + " (needed before --self-test and --resync)")
 
 
 def run_checks(record, args, java_exe, jar_path, spec_text, work, self_test):
@@ -369,7 +372,7 @@ def main():
     record = json.loads(RECORD.read_text(encoding="utf-8"))
     root = repo_root()
     spec_text = (MODEL / SPEC).read_text(encoding="utf-8")
-    check_record(record, spec_text)
+    check_record(record, spec_text, args.self_test or args.resync)
     java_exe, jar_path = java(), jar(record["tool"])
     work = Path(args.keep).resolve() if args.keep else Path(tempfile.mkdtemp(prefix="ajx-formal-"))
     work.mkdir(parents=True, exist_ok=True)

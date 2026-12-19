@@ -295,5 +295,5 @@ the worker started before `running` is saved (Go, and Python). One damages the m
 wrong step label). `MISSED` means the model no longer guards that rule: treat
 it as a failure of this skill and fix the model. Run it after every edit to
 the model. If you rewrite an action, update the `find` text of its variant in
-`record.json`; the script refuses to start when a `find` text no longer
-matches exactly once.
+`record.json`; the script prints a note when a `find` text no longer matches
+exactly once, and refuses to run `--self-test` or `--resync` until it does.
