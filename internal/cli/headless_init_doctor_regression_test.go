@@ -80,7 +80,9 @@ func TestHeadlessInitNextCommandsRoundTripAndUseEffectiveMetadata(t *testing.T) 
 		t.Fatalf("next_note does not say to run only one of the last two: %q", note)
 	}
 	consoleArgv := util.Strings(util.List(doc["next_argv"])[3])
-	if strings.Join(consoleArgv, "\x00") != strings.Join([]string{"ajx", "console", dir, "--no-open"}, "\x00") {
+	// init reports the resolved folder (on macOS the temp dir is a symlink).
+	if strings.Join(consoleArgv, "\x00") != strings.Join([]string{"ajx", "console", util.S(doc["dir"]), "--no-open"}, "\x00") ||
+		filepath.Base(util.S(doc["dir"])) != filepath.Base(dir) {
 		t.Fatalf("console hand-off argv: %q", consoleArgv)
 	}
 	code, out, _ = run(t, "init", dir, "--product", "replacement", "--harness", "kiro-cli", "--id", "replacement",
