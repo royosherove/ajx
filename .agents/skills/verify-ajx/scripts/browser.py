@@ -38,6 +38,11 @@ def main():
     ap.add_argument("steps", nargs="*")
     args = ap.parse_args()
 
+    verbs = ("tab", "click", "fill", "press", "wait", "gone", "snap", "shot")
+    for step in args.steps:
+        if step.partition("=")[0] not in verbs or "=" not in step:
+            ap.error(f"unknown step: {step}")
+
     if args.target.is_dir():
         url = json.loads((args.target / ".ajx-console" / "server.json").read_text())["url"]
     else:
@@ -82,8 +87,6 @@ def main():
                     out(f"-{rest}.aria.txt").write_text(page.locator("body").aria_snapshot() + "\n")
                 elif verb == "shot":
                     page.screenshot(path=str(out(f"-{rest}.png")), full_page=True)
-                else:
-                    raise SystemExit(f"unknown step: {step}")
                 log.append(f"ok   {step}")
         except Error as exc:
             failed = f"FAIL {step}: {str(exc).splitlines()[0]}"

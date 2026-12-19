@@ -1,6 +1,6 @@
 ---
 name: verify-ajx
-description: Launch AJX from this checkout and prove a change the way a user meets it: the `ajx` CLI (Go build or Python twin), the report pages it writes, and the local web console. Use before calling a change to AJX done, when a test passes but nobody has seen the feature work, or when asked to verify, drive or screenshot AJX. Uses only the fictional example, the simulated console demo and a shell worker; never an agent, a model, a sign-in or an account.
+description: "Launch AJX from this checkout and prove a change the way a user meets it, on the ajx CLI (Go build or Python twin), the report pages it writes, and the local web console. Use before calling a change to AJX done, when a test passes but nobody has seen the feature work, or when asked to verify, drive or screenshot AJX. Uses only the fictional example, the simulated console demo and a shell worker; never an agent, a model, a sign-in or an account."
 ---
 
 # Verify AJX
@@ -34,7 +34,8 @@ time it is called.
   commands. A bare `bin/ajx` has none of that.
 - **Never `ajx console stop --all`** and never `ajx update`. The first stops every
   console of this user, including other people's work; the second contacts the
-  release server. The helper refuses both.
+  release server. The helper refuses both, in any spelling (`ajx` accepts shortened
+  flags, so `--al` means `--all`).
 - **Change no product code while verifying.** A fault you find goes in your report
   with the exact steps.
 
@@ -104,7 +105,7 @@ Go build, that uses Go's build cache.) It answers:
 | `build` | `bin/ajx matches this checkout`: a fresh build of the sources gives the same bytes. `STALE` means run `$V build`. |
 | `shims` | agent, `aws` and `docker` commands resolve to the run's refusing stand-ins |
 | `tripwire` | `0 of them agent launches`. Anything else means a drive tried to start a real agent: stop and find out why. |
-| `console` | each console this run started: `up, pid N owns 127.0.0.1:PORT and answers`, or `stopped` |
+| `console` | each console this run started: `up, pid N owns 127.0.0.1:PORT and answers`, or `stopped`. The server is found by its own command line among the run's processes, and must be the one listening on that port. |
 | `others` | how many consoles belong to other runs. Never drive or stop those. |
 | `procs` | the processes of this run that are alive |
 
@@ -122,12 +123,14 @@ $V ajx "$RUN" example example ex            # runs: ajx example ex
 
 It prints what `ajx` printed, returns `ajx`'s exit code, and writes
 `evidence/LABEL.meta` (command, times, exit code), `LABEL.out` (stdout) and
-`LABEL.err` (stderr). A label used twice gets `-2`, `-3`. Prefer `--json` where a
+`LABEL.err` (stderr). A label used twice gets `-2`, `-3`, here and for the browser,
+so an earlier record is never overwritten. Prefer `--json` where a
 command has it and assert on fields, not on wording.
 
 **The browser.** `$V browser RUN LABEL TARGET STEP...` opens a page in headless
 Chromium and runs the steps in order. `TARGET` is a trial folder whose console is
-running, or an `.html` file, both relative to `scratch/work`:
+running, or an `.html` file, both relative to `scratch/work`; a target outside this
+run's `scratch/work` is refused:
 
 ```sh
 $V browser "$RUN" start demo 'click=button:Check and start' tab=Live shot=live
@@ -140,7 +143,7 @@ $V browser "$RUN" index ex/index.html snap=index shot=index
 | `click=ROLE:NAME` | clicks by role and exact accessible name |
 | `fill=ROLE:NAME:VALUE` | fills a field found by role and exact accessible name |
 | `press=KEY` | presses a key, such as `Escape` |
-| `wait=TEXT` / `gone=TEXT` | waits until the text is visible / hidden (up to 120 s; put `--timeout N` right after `TARGET` to change it) |
+| `wait=TEXT` / `gone=TEXT` | waits until the text is visible / hidden (up to 120 s; put `--timeout N` right after `TARGET` to change it). The match ignores case and finds the text inside longer text, so pick words that appear nowhere else on the page. |
 | `snap=NAME` | saves the accessibility tree as `LABEL-NAME.aria.txt` |
 | `shot=NAME` | saves a full-page screenshot as `LABEL-NAME.png` |
 
@@ -171,9 +174,11 @@ survives cleanup:
 - `LABEL.meta`, `.out`, `.err` for every command;
 - `LABEL-NAME.aria.txt` and `.png` for every page looked at, with `LABEL.steps.txt`,
   `LABEL.requests.txt` (requests that left this machine) and `LABEL.console-errors.txt`;
-- `tripwire.log`: every agent, `aws` or `docker` command a drive tried to start;
+- `tripwire.log`: every agent, `aws` or `docker` command a drive tried to start by
+  name. A call by full path goes around the stand-ins and is not seen;
 - `kept/`: files the app wrote. Copy them before cleanup:
-  `$V keep "$RUN" demo/ajx-reports` (paths relative to `scratch/work`).
+  `$V keep "$RUN" demo/ajx-reports` (paths relative to `scratch/work`; a path kept
+  before is refused, not replaced).
 
 Evidence can hold local paths and the page key of a console that has since stopped.
 Keep it out of commits, issues and pull requests; quote only what a reader needs.
@@ -200,10 +205,10 @@ processes; do not trust the names.
 |---|---|---|---|
 | `ajx example` | none | none | the folder you name |
 | `ajx init --no-input`, `validate` | none | none | `trial.toml`, `task-prompt.md` |
-| `ajx doctor --offline` | none | `<harness> --version` for each harness in the trial | none |
-| `ajx run --dry-run` | none | version probes (`docker`, `git`, `node`, `npm`, `python3`, `uv`, `uname`) | **not write-free**: `matrix-plan.json` and a copy of the prompt in the output folder |
-| `ajx run`, `ajx ci` on a fake trial | none | the same probes, the shell worker, the check, `ps` | the output folder; a workspace that is moved into it afterwards |
-| `ajx console demo` | binds one port on `127.0.0.1`, nothing else | a background `ajx console serve`; `docker context inspect` and `docker image ls` while the page is open | `<trial>/.ajx-console/` |
+| `ajx doctor --offline` | none | `<harness> --version` for each harness in the trial, `ps`, and a shell that prints its environment | none |
+| `ajx run --dry-run` | none | none | **not write-free**: `matrix-plan.json` and a copy of the prompt in the output folder |
+| `ajx run`, `ajx ci` on a fake trial | none | version probes (`docker`, `git`, `node`, `npm`, `python3`, `uv`, `uname`), the shell worker, the check, `ps` | the output folder; a workspace that is moved into it afterwards |
+| `ajx console demo` | loopback only: one listening port on `127.0.0.1` (plus short-lived binds on loopback addresses while it picks the port); no outgoing connection | a background `ajx console serve`; `docker context inspect` and `docker image ls` while the page is open | `<trial>/.ajx-console/` |
 | the demo run | none | a scripted `sh` worker; its workspace is a fresh folder under `/tmp`, moved into the output folder afterwards | the output folder |
 
 Two things the names hide. Plain `ajx doctor`, `ajx run` and `ajx ci` call
@@ -223,11 +228,14 @@ leaves a console running only together with its `console stop`.
 $V cleanup "$RUN"
 ```
 
-It stops what this run started and nothing else: it sends SIGINT to an `ajx run` or
-`ajx ci` whose command line holds this run's folder (AJX then stops its own worker
-and cleans up), stops each console with `ajx console stop <trial>`, checks that no
-process of the run is left, and deletes `scratch/`. It never kills by name. If
-something is still alive it lists the process IDs, deletes nothing and exits 1.
+It stops what this run started and nothing else. A process belongs to the run when
+it works inside the run folder, names the run folder in its command line, or was
+started by such a process. Cleanup sends SIGINT to an `ajx run` or `ajx ci` of the
+run (AJX then stops its own worker and cleans up) and waits for it, closes a page
+driver left open, stops each console of the run, and only when no process of the
+run is left deletes `scratch/`. It never kills by name and never trusts a process
+ID read from a file. If something is still alive it lists the process IDs, deletes
+nothing and exits 1.
 
 `evidence/` stays. After cleanup, check it:
 
@@ -254,6 +262,9 @@ Both are in `scripts/` and are executable.
 | `$V browser RUN LABEL TARGET STEP...` | drive a page (`scripts/browser.py` is the driver; call it through the helper) |
 | `$V keep RUN PATH...` | copy files or folders from `scratch/work` into `evidence/kept/` |
 | `$V cleanup RUN` | stop this run's processes, delete its scratch, keep its evidence |
+
+`scripts/run-procs.py RUN` lists the run's live processes; doctor and cleanup call
+it, and you can too when cleanup says something is still alive.
 
 ## Keeping this skill true
 

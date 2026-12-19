@@ -3,7 +3,7 @@
 # Usage is in ../SKILL.md; `verify-ajx help` prints the same list.
 set -euo pipefail
 
-here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)
 skill=$(dirname "$here")
 root=$(git -C "$here" rev-parse --show-toplevel)
 base="$root/.ajx-local/verify"
@@ -32,7 +32,7 @@ EOF
 run_dir() {
     [ -n "${1:-}" ] || die "name the run folder that 'verify-ajx new' printed"
     local run
-    run=$(cd "$1" 2>/dev/null && pwd) || die "no such run folder: $1"
+    run=$(cd "$1" 2>/dev/null && pwd -P) || die "no such run folder: $1"
     case "$run" in "$base"/*) ;; *) die "not a verify-ajx run folder: $run" ;; esac
     [ -d "$run/evidence" ] || die "not a verify-ajx run folder: $run"
     printf '%s\n' "$run"
@@ -84,7 +84,7 @@ cmd_build() {
 
 cmd_new() {
     local label=${1:-run} run
-    case "$label" in *[!A-Za-z0-9_-]*) die "label: letters, digits, - and _ only" ;; esac
+    safe_name "$label" label
     mkdir -p "$base"
     run="$base/$(date -u +%Y%m%dT%H%M%SZ)-$label-$$"
     mkdir "$run"
@@ -108,17 +108,36 @@ EOF
 # Trial folders of this run that have, or had, a console.
 console_trials() { find "$1/scratch/work" -maxdepth 3 -type d -name .ajx-console 2>/dev/null | sort | while read -r d; do dirname "$d"; done; }
 
-json_field() { python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get(sys.argv[2], ""))' "$1" "$2"; }
+# One field of a JSON file; empty when the file is missing or unreadable.
+json_field() {
+    python3 -c 'import json,sys
+try: print(json.load(open(sys.argv[1])).get(sys.argv[2], ""))
+except Exception: print("")' "$1" "$2"
+}
 
-# Processes of this run: the run folder's path is in their command line.
-run_pids() {
-    local run=$1 pid cmd
-    ps -axo pid=,command= | while read -r pid cmd; do
-        case "$cmd" in
-            *verify-ajx*|*"ps -axo"*) ;;
-            *"$run/"*) echo "$pid $cmd" ;;
-        esac
+# Live processes of this run, "PID<TAB>COMMAND" per line (see run-procs.py).
+run_pids() { python3 "$here/run-procs.py" "$1"; }
+
+# The pid of the console server of one trial folder, found among the run's own
+# processes by its command line. server.json is never trusted for this.
+console_pid() {
+    local run=$1 trial=$2 pid cmd
+    run_pids "$run" | while IFS=$'\t' read -r pid cmd; do
+        case "$cmd" in *" console serve $trial/trial.toml"*) echo "$pid"; break ;; esac
     done
+}
+
+safe_name() {
+    case "$1" in ""|.|..|*[!A-Za-z0-9_.-]*) die "$2: letters, digits, . - and _ only" ;; esac
+}
+
+# Reserve LABEL (or LABEL-2, LABEL-3, ...) in the evidence folder without ever
+# overwriting an earlier record, also when two calls race. Prints the label.
+claim_label() {
+    local run=$1 label=$2 cand=$2 n=2
+    safe_name "$label" label
+    while ! (set -C; : > "$run/evidence/$cand.meta") 2>/dev/null; do cand="$label-$n"; n=$((n + 1)); done
+    printf '%s\n' "$cand"
 }
 
 cmd_doctor() {
@@ -158,29 +177,32 @@ cmd_doctor() {
     echo "tripwire: $calls refused or probed call(s) in evidence/tripwire.log, $alarms of them agent launches"
     [ "$alarms" = 0 ] || bad=1
 
-    local listed server trial pid port found=0
-    ajx_argv
-    listed=$(in_run_env "$run" "${ajx_cmd[@]}" console list 2>/dev/null || true)
+    local server trial pid port found=0 said
     while read -r trial; do
         [ -n "$trial" ] || continue
         found=1
+        said="console:  ${trial#"$run"/scratch/work/}"
         server="$trial/.ajx-console/server.json"
-        if [ ! -f "$server" ]; then
-            echo "console:  ${trial#"$run"/scratch/work/} stopped"
+        pid=$(console_pid "$run" "$trial")
+        if [ -z "$pid" ]; then
+            echo "$said stopped"
             continue
         fi
-        pid=$(json_field "$server" pid); port=$(json_field "$server" port)
-        if ! kill -0 "$pid" 2>/dev/null; then
-            echo "console:  ${trial#"$run"/scratch/work/} stopped (its server, pid $pid, is gone)"
-        elif printf '%s\n' "$listed" | grep -q "^pid $pid .*$trial\$" && curl -fsS -o /dev/null --max-time 5 "http://127.0.0.1:$port/"; then
-            echo "console:  ${trial#"$run"/scratch/work/} up, pid $pid owns 127.0.0.1:$port and answers"
+        port=$(json_field "$server" port)
+        if [ "$(json_field "$server" pid)" != "$pid" ] || [ -z "$port" ]; then
+            echo "$said server pid $pid is alive, but server.json is missing, unreadable or names another pid"; bad=1
+        elif command -v lsof >/dev/null && [ -z "$(lsof -a -iTCP:"$port" -sTCP:LISTEN -p "$pid" -t 2>/dev/null)" ]; then
+            echo "$said pid $pid does NOT listen on 127.0.0.1:$port"; bad=1
+        elif curl -fsS -o /dev/null --max-time 5 "http://127.0.0.1:$port/"; then
+            echo "$said up, pid $pid owns 127.0.0.1:$port and answers"
         else
-            echo "console:  ${trial#"$run"/scratch/work/} NOT OURS or not answering (pid $pid, port $port)"; bad=1
+            echo "$said pid $pid does not answer on 127.0.0.1:$port"; bad=1
         fi
     done < <(console_trials "$run")
     [ "$found" = 1 ] || echo "console:  none started by this run"
     local others
-    others=$(printf '%s\n' "$listed" | grep '^pid ' | grep -vc "$run/" || true)
+    ajx_argv
+    others=$(in_run_env "$run" "${ajx_cmd[@]}" console list 2>/dev/null | grep '^pid ' | grep -vc "$run/" || true)
     echo "others:   $others console(s) of other runs on this machine: never stop or drive them"
 
     local procs
@@ -195,15 +217,25 @@ cmd_ajx() {
     local run label
     run=$(open_run "${1:-}"); label=${2:-}
     [ -n "$label" ] || die "usage: verify-ajx ajx RUN LABEL ARGS..."
-    case "$label" in *[!A-Za-z0-9_.-]*) die "label: letters, digits, . - and _ only" ;; esac
+    safe_name "$label" label
     shift 2
-    case " $* " in *" --all "*|*" stop all "*) die "refused: 'console stop --all' stops other people's consoles too" ;; esac
+    # ajx accepts shortened flags, so --a and --al mean --all too.
+    local arg has_console=0 has_stop=0 has_all=0
+    for arg in "$@"; do
+        case "$arg" in
+            console) has_console=1 ;;
+            stop) has_stop=1 ;;
+            --a*|all) has_all=1 ;;
+        esac
+    done
+    if [ "$has_console$has_stop$has_all" = 111 ]; then
+        die "refused: 'console stop --all' stops other people's consoles too"
+    fi
     case "${1:-}" in update) die "refused: 'ajx update' contacts the release server and can replace the installed CLI" ;; esac
     ajx_argv
     # A label used before gets a number, so nothing recorded is overwritten.
-    local out="$run/evidence/$label" code=0 started n=2
-    while [ -e "$out.meta" ]; do out="$run/evidence/$label-$n"; n=$((n + 1)); done
-    label=$(basename "$out")
+    label=$(claim_label "$run" "$label")
+    local out="$run/evidence/$label" code=0 started
     started=$(date -u +%Y-%m-%dT%H:%M:%SZ)
     in_run_env "$run" "${ajx_cmd[@]}" "$@" >"$out.out" 2>"$out.err" </dev/null || code=$?
     {
@@ -223,6 +255,7 @@ cmd_fake_trial() {
     local run name mode dest
     run=$(open_run "${1:-}"); name=${2:-}; mode=${3:-pass}
     [ -n "$name" ] || die "usage: verify-ajx fake-trial RUN NAME [pass|fail]"
+    safe_name "$name" "trial name"
     dest="$run/scratch/work/$name"
     [ ! -e "$dest" ] || die "already exists: $dest"
     # The shipped console demo supplies the starting file, the expected result
@@ -244,8 +277,10 @@ cmd_keep() {
     [ $# -gt 0 ] || die "usage: verify-ajx keep RUN PATH..."
     mkdir -p "$run/evidence/kept"
     for item in "$@"; do
+        case "/$item/" in //*|*/../*|*/./*) die "keep takes paths inside scratch/work, without . or .. : $item" ;; esac
         src="$run/scratch/work/$item"
         [ -e "$src" ] || die "nothing at scratch/work/$item"
+        [ ! -e "$run/evidence/kept/$item" ] || die "already kept, not overwritten: evidence/kept/$item"
         mkdir -p "$run/evidence/kept/$(dirname "$item")"
         cp -R "$src" "$run/evidence/kept/$item"
         echo "kept evidence/kept/$item"
@@ -253,41 +288,60 @@ cmd_keep() {
 }
 
 cmd_browser() {
-    local run label target py
+    local run label target py code=0
     run=$(open_run "${1:-}"); label=${2:-}; target=${3:-}
     [ -n "$target" ] || die "usage: verify-ajx browser RUN LABEL TARGET STEP..."
     shift 3
     py=${AJX_VERIFY_BROWSER_PY:-$tools/venv/bin/python}
     [ -x "$py" ] || die "no browser tools: run 'verify-ajx tools', or point AJX_VERIFY_BROWSER_PY at a Python that has Playwright"
+    # Only pages and consoles of this run: the target must be inside scratch/work.
     case "$target" in /*) ;; *) target="$run/scratch/work/$target" ;; esac
-    "$py" "$here/browser.py" --evidence "$run/evidence" --label "$label" --target "$target" "$@"
+    target=$(python3 -c 'import os,sys; print(os.path.realpath(sys.argv[1]))' "$target")
+    case "$target" in "$run/scratch/work"/*) ;; *) die "the target must be inside this run's scratch/work" ;; esac
+    [ -e "$target" ] || die "no such page or trial folder: $target"
+    label=$(claim_label "$run" "$label")
+    "$py" "$here/browser.py" --evidence "$run/evidence" --label "$label" --target "$target" "$@" || code=$?
+    {
+        printf 'command: browser %q' "${target#"$run"/scratch/work/}"; printf ' %q' "$@"; printf '\n'
+        echo "finished: $(date -u +%Y-%m-%dT%H:%M:%SZ)"
+        echo "exit: $code"
+    } > "$run/evidence/$label.meta"
+    echo "[verify-ajx] exit $code; recorded evidence/$label.meta and evidence/$label*" >&2
+    return "$code"
 }
 
 cmd_cleanup() {
-    local run server trial pid left
+    local run pid cmd trial left n
     run=$(run_dir "${1:-}")
-    ajx_argv
-    # A run in progress first: ajx run answers SIGINT with its own cleanup.
-    run_pids "$run" | while read -r pid cmd; do
-        case "$cmd" in *" console serve "*) ;; *" run "*|*" ci "*) echo "stopping run pid $pid"; kill -INT "$pid" 2>/dev/null || true ;; esac
-    done
-    for _ in $(seq 1 60); do
-        run_pids "$run" | grep -v ' console serve ' | grep -q . || break
-        sleep 1
-    done
-    while read -r trial; do
-        [ -n "$trial" ] || continue
-        server="$trial/.ajx-console/server.json"
-        [ -f "$server" ] || continue
-        pid=$(json_field "$server" pid)
-        if kill -0 "$pid" 2>/dev/null; then
-            in_run_env "$run" "${ajx_cmd[@]}" console stop "$trial" || true
-        fi
-    done < <(console_trials "$run")
-    sleep 1
+    if [ -d "$run/scratch" ]; then
+        # A run in progress first: ajx run and ajx ci answer SIGINT by stopping
+        # their worker and cleaning up. A page driver still open is closed.
+        run_pids "$run" | while IFS=$'\t' read -r pid cmd; do
+            case "$cmd" in
+                *" console serve "*|*__ajx_owned_process*|*"/scripts/verify-ajx "*) ;;
+                *"/browser.py --evidence $run/evidence "*) echo "closing page driver pid $pid"; kill -TERM "$pid" 2>/dev/null || true ;;
+                *"ajx run "*|*"ajx ci "*) echo "stopping run pid $pid"; kill -INT "$pid" 2>/dev/null || true ;;
+            esac
+        done
+        n=0
+        while [ "$n" -lt 90 ] && run_pids "$run" | grep -v ' console serve ' | grep -q .; do sleep 1; n=$((n + 1)); done
+        # Then the consoles, each one found by its own command line.
+        ajx_argv
+        run_pids "$run" | while IFS=$'\t' read -r pid cmd; do
+            case "$cmd" in *" console serve $run/scratch/work/"*) ;; *) continue ;; esac
+            trial=${cmd##*" console serve "}; trial=${trial%%/trial.toml*}
+            if [ "$(json_field "$trial/.ajx-console/server.json" pid)" = "$pid" ]; then
+                in_run_env "$run" "${ajx_cmd[@]}" console stop "$trial" || true
+            else
+                echo "stopping console pid $pid (its server.json does not name it)"; kill -TERM "$pid" 2>/dev/null || true
+            fi
+        done
+        n=0
+        while [ "$n" -lt 10 ] && run_pids "$run" | grep -q .; do sleep 1; n=$((n + 1)); done
+    fi
     left=$(run_pids "$run")
     if [ -n "$left" ]; then
-        echo "STILL ALIVE (stop these by pid, then run cleanup again):"; printf '%s\n' "$left"
+        echo "STILL ALIVE: nothing was deleted. Stop these by pid, then run cleanup again:"; printf '%s\n' "$left"
         exit 1
     fi
     rm -rf "$run/scratch"
