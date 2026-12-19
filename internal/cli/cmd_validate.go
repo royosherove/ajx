@@ -9,6 +9,7 @@ import (
 	"github.com/royosherove/ajx/internal/envcheck"
 	"github.com/royosherove/ajx/internal/spec"
 	"github.com/royosherove/ajx/internal/util"
+	"github.com/royosherove/ajx/internal/wizard"
 )
 
 func cmdValidate(ns *Namespace) (int, error) {
@@ -28,6 +29,43 @@ func Validate(trial string, cells []string) ([]string, util.M, error) {
 	r := newReport("validate", true)
 	_, err := validate(trial, cells, r)
 	return r.lines, r.doc, err
+}
+
+// promptSpace is what may surround a prompt line. It is spelled out so the
+// Python CLI trims the same characters.
+const promptSpace = " \t\r\n\f\v"
+
+// taskPlaceholderLines returns the lines `ajx init` writes into
+// task-prompt.md for the author to replace, read from the scaffold itself.
+func taskPlaceholderLines() []string {
+	_, prompt, err := wizard.Render(wizard.Options{ID: "placeholder"}, "")
+	start := strings.Index(prompt, "<")
+	if err != nil || start < 0 {
+		return nil
+	}
+	var lines []string
+	for _, line := range strings.Split(prompt[start:], "\n") {
+		if line = strings.Trim(line, promptSpace); line != "" {
+			lines = append(lines, line)
+		}
+	}
+	return lines
+}
+
+// taskWarnings reports a task prompt that still holds a line of the
+// scaffold's placeholder: such a trial loads, but has no real task. (An
+// empty prompt never gets here: the trial file does not load.)
+func taskWarnings(sp util.M) []string {
+	task := util.MapOr(sp["task"])
+	text, path := util.S(task["prompt_text"]), util.Str(task["prompt_path"])
+	placeholder := taskPlaceholderLines()
+	for _, line := range strings.Split(text, "\n") {
+		if util.Contains(placeholder, strings.Trim(line, promptSpace)) {
+			return []string{fmt.Sprintf("task prompt still holds the placeholder text from ajx init: replace the <...> "+
+				"lines in %s with the real task", path)}
+		}
+	}
+	return nil
 }
 
 func runID(cell util.M, rep int) string { return fmt.Sprintf("%s-r%d", util.Str(cell["id"]), rep) }
@@ -87,7 +125,7 @@ func validate(trial string, cells []string, r *report) (int, error) {
 	r.doc["identity_cmd_set"] = identity == "set"
 	r.doc["output_dir"] = t["output_dir"]
 	r.doc["warnings"] = []any{}
-	for _, w := range envcheck.ShellSyntaxWarnings(sp) {
+	for _, w := range append(taskWarnings(sp), envcheck.ShellSyntaxWarnings(sp)...) {
 		r.line("WARNING %s", w)
 		r.list("warnings", util.M{"cell": nil, "text": w})
 	}
