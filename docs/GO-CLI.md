@@ -13,6 +13,7 @@ banner; version queries, command-specific help, and shell completions stay conci
 The Go CLI adds:
 
 - an interactive setup wizard for `ajx init`, with flags for every question;
+- `ajx init --template` for three first-task shapes;
 - `--json` output on `init`, `validate`, `doctor`, `run`, `status`, `report`,
   `export` and `plugins`;
 - `ajx ci`, a headless evaluation that decides `passed`, `failed` or
@@ -199,6 +200,21 @@ ajx init trials/jq --product jq --harness codex --no-input \
 | `--max-budget-usd USD` | `[trial] max_budget_usd`: a finite positive worker budget; excludes reporting calls and depends on harness support |
 | `--fixture DIR` | `[task] fixture_dir`; the folder must exist |
 | `--environment container --image IMAGE` | an `[environments.container]` profile with the documented defaults, selected by the cell |
+| `--template NAME` | a task shape in `task-prompt.md` and one `[[verify]]` check; `NAME` is `cli-quickstart`, `sdk-first-call` or `api-first-request` |
+
+`--template` starts a trial from a common first task instead of an empty
+prompt. It writes neutral task sentences, keeps the scaffold's placeholder
+block under them, and adds a check that the file the task asks for exists and
+is not empty, named for exactly that, with a comment inside it that asks you
+to make it stricter. Replace the placeholder block with your outcome,
+materials and boundaries, and tighten the check; `ajx validate` warns while
+the placeholder is still there. A template needs a new trial folder or
+`--force`, cannot be combined with `--task`, `--task-file` or `--wizard`, and
+does not start the wizard, so `--product` must be given; `--check` replaces
+the template's check. The Python CLI has no `--template`.
+
+`init` counts the task as missing while `task-prompt.md` still holds a line of
+the placeholder block, as `ajx validate` does.
 
 A first trial gets visible limits: the scaffold writes `timeout_seconds = 900`,
 and `max_budget_usd = 5` when the worker harness enforces a spend cap (today
@@ -271,7 +287,7 @@ changes the exit code.
 | `run --json` | `ok`, `exit_code`, `output_dir`, `matrix_report`, `markdown`, `order[]`, `status` (the `status --json` document); with `--dry-run`, `plan` (the matrix plan) and `warnings[]` (`cell`, `text`) |
 | `report --json` | `index`, `matrix_markdown`, `matrix_json`, `runs_rendered[]`, `synthesis` |
 | `export --json` | `run_id`, `dest`, `files[]`, `replacements` (label to count), `replacement_order[]`, `warnings[]` |
-| `init --json` | `dir`, `trial_file`, `prompt_file`, `prompt_sha256`, `written[]`, `kept[]`, `trial_id`, `harness`, `reporter`, `valid`, `problem`, `missing[]`, `next[]`, `next_argv[]`, `next_when[]`, `next_note` |
+| `init --json` | `dir`, `trial_file`, `prompt_file`, `prompt_sha256`, `written[]`, `kept[]`, `trial_id`, `harness`, `reporter`, `valid`, `problem`, `missing[]`, `next[]`, `next_argv[]`, `next_when[]`, `next_note`, `template`, `templates[]` |
 | `plugins --json` | `harness[]`, `auth[]`, `runner[]`, `check[]` (`name`, `source`, and the same attributes as the text listing), `notes[]` |
 | `version --json` | `version`, `implementation`, `build`, `skill_fingerprint`, `skill_resources` |
 | `update --check --json` | `status` (`current_version`, `release`, `cli_update_available`, `skill_update_available`, `skill_installed`, `newer_than_release`), `updated`, `message`; updating adds `scope` (`all` or `cli`) |
