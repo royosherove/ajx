@@ -5,6 +5,9 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/royosherove/ajx/internal/spec"
+	"github.com/royosherove/ajx/internal/util"
 )
 
 func TestHeadlessInitRejectsInvalidOptionsBeforeWriting(t *testing.T) {
@@ -73,5 +76,59 @@ func TestHeadlessInitEscapesControlsAndAcceptsPinnedImage(t *testing.T) {
 	r, err = Write(pinned)
 	if err != nil || r.Valid || !strings.Contains(r.Problem, "auth 'inherit'") {
 		t.Fatalf("missing isolated auth should remain invalid: %+v %v", r, err)
+	}
+}
+
+// A wrong guess about where a shell check runs gives a false "failed" on a
+// paid run. The scaffold says it in the comment under [[verify]]: the folder,
+// the machine and $AJX_TRIAL_DIR (pinned by
+// runner.TestShellCheckRunsInTheRunWorkspaceOnTheHost).
+func TestScaffoldSaysWhereAShellCheckRuns(t *testing.T) {
+	o := Options{Product: "demo"}
+	if err := Resolve(&o); err != nil {
+		t.Fatal(err)
+	}
+	trial, _, err := Render(o, filepath.Join(t.TempDir(), "trial"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	lines := strings.Split(trial, "\n")
+	start := -1
+	for i, line := range lines {
+		if strings.HasPrefix(line, "# [[verify]]") {
+			start = i
+		}
+	}
+	if start < 0 {
+		t.Fatal("no [[verify]] example in the scaffold")
+	}
+	// The sentence is the indented comment lines right under the header.
+	sentence := ""
+	end := start + 1
+	for ; end < len(lines) && strings.HasPrefix(lines[end], "    "); end++ {
+		sentence += " " + strings.TrimPrefix(strings.TrimSpace(lines[end]), "# ")
+	}
+	for _, want := range []string{"a shell check runs in the run's workspace", "machine running ajx",
+		`or inside a declared [environments.*] environment with location = "environment"`,
+		"$AJX_TRIAL_DIR is this file's host folder", "not mounted in a container"} {
+		if !strings.Contains(sentence, want) {
+			t.Fatalf("the comment under [[verify]] lacks %q: %q", want, sentence)
+		}
+	}
+	// Removing "# " from the example must still give a trial that loads.
+	for i := start; i < len(lines) && lines[i] != ""; i++ {
+		lines[i] = strings.TrimPrefix(lines[i], "# ")
+	}
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "task-prompt.md"), []byte("x\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, "trial.toml")
+	if err := os.WriteFile(path, []byte(strings.Join(lines, "\n")), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	sp, err := spec.Load(path, spec.LoadOpts{SkipReadiness: true})
+	if err != nil || len(util.List(sp["verify"])) != 1 {
+		t.Fatalf("the uncommented [[verify]] example does not load: %v", err)
 	}
 }
