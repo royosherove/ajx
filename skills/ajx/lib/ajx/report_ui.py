@@ -627,13 +627,18 @@ def matrix_body(spec, rows, cells, consistency, registers, markdown, clusters=No
         model = row.get("model_id") or row.get("model_requested") or "Default model"
         asks = data.get("asks") or []
         profiles = configuration_values(row)
-        profile_header = "<br>".join(f"{esc(label)}: {esc(value)}" for label, value in profiles[:4])
+        # Known profile facts keep a line each; unknown ones share one quiet line.
+        header = [f"{esc(label)}: {esc(value)}" for label, value in profiles[:4] if value != "unknown"]
+        unknown = [esc(label) for label, value in profiles[:4] if value == "unknown"]
+        if unknown:
+            header.append(f'<span class="run-unknown">Unknown: {", ".join(unknown)}</span>')
+        profile_header = "<br>".join(header)
         out.append(f'<article class="run-card" data-item data-order="{i}" data-kinds="{esc(row["harness"])}" '
                    f'data-asks="{len(asks)}" data-elapsed="{esc(row.get("elapsed_seconds"))}" data-failed="{esc(row.get("failed_tool_calls"))}">'
-                   '<header><label class="select-run js-only"><input type="checkbox" data-select-run checked>'
+                   f'<header><p class="run-verdict">{status(row.get("verified"))}</p><label class="select-run js-only"><input type="checkbox" data-select-run checked>'
                    f'{esc(row["run_id"])}</label><h3>{esc(product)} {esc(row.get("product_version") or "unknown version")}</h3>'
                    f'<div class="run-config"><strong>{esc(row["harness"])}</strong><br>{esc(model)}<br>'
-                   f'{esc(row.get("config"))} configuration · {esc(row["run_id"])}<br>{profile_header}</div>{status(row.get("verified"))}'
+                   f'{esc(row.get("config"))} configuration · {esc(row["run_id"])}<br>{profile_header}</div>'
                    '<dl class="run-facts"><div><dt>Task time</dt>'
                    f'<dd>{esc(duration(row.get("elapsed_seconds")))}</dd></div><div><dt>Output tokens</dt>'
                    f'<dd>{esc(number(row.get("output_tokens")))} <span class="small muted">({esc(row.get("usage_status") or "unavailable")})</span></dd></div>'
