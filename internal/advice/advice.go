@@ -23,7 +23,8 @@ const (
 )
 
 // Fix is where to make an item done: the file to edit and what to change in
-// it. No ajx command edits a trial, so a fix is never a command line.
+// it. No ajx command edits a trial, so a fix is never a command line. Change
+// is fixed wording: cell ids and prompt text stay in the item's Text.
 type Fix struct {
 	File   string
 	Change string
@@ -56,10 +57,15 @@ var PromptLint = []struct {
 }
 
 // Line is a todo item for plain `ajx validate`: the goal and what to change.
-// It leaves out Text, which can quote the task prompt: the console reads
-// validate's lines for words such as "problems".
+// It leaves out Text, which can quote the task prompt or a cell id: the
+// console reads validate's lines for words such as "problems" or "failed".
 func (i Item) Line() string {
-	return fmt.Sprintf("  TODO %s: %s: %s", i.ID, i.Title, i.Fix.Change)
+	if i.Fix == nil {
+		return fmt.Sprintf("  DONE %s: %s", i.ID, i.Title)
+	}
+	// The first clause is the action; what follows a semicolon is detail for --json.
+	action, _, _ := strings.Cut(i.Fix.Change, "; ")
+	return fmt.Sprintf("  TODO %s: %s: %s", i.ID, i.Title, action)
 }
 
 // JSON is the item as `validate --json` carries it.
@@ -238,7 +244,7 @@ func For(sp util.M) []Item {
 	}
 	const cleanTitle = "A baseline worker starts clean"
 	if len(own) > 0 {
-		add("clean", cleanTitle, edit(`set config = "clean" on `+quoted(own)),
+		add("clean", cleanTitle, edit(`set config = "clean" on each cell that has config = "user" and no environment`),
 			quoted(own)+" uses your normal setup: it tests your own skills and settings, not a first-time user's.")
 	} else {
 		add("clean", cleanTitle, nil, "No worker loads your personal skills, settings or MCP servers.")
@@ -289,7 +295,7 @@ func For(sp util.M) []Item {
 		case 1:
 			add("one", oneTitle, nil, "The workers differ only in "+d[0]+".")
 		case 0:
-			add("one", oneTitle, edit("change one thing on "+quoted([]string{ws[1].id})),
+			add("one", oneTitle, edit("change one thing on the second [[cells]] entry"),
 				"The workers are identical, so there is nothing to compare. Change one thing.")
 		default:
 			add("one", oneTitle, edit("make the [[cells]] differ in one thing only"), fmt.Sprintf(
@@ -320,9 +326,9 @@ func For(sp util.M) []Item {
 	const boxTitle = "“On your machine” is not a sandbox"
 	switch {
 	case len(mine) > 0 && account:
-		add("box", boxTitle, edit(`add an [environments.<name>] profile with backend = "container" and a pinned image, `+
-			`give those cells an [auth.*] profile that supplies credentials, and set environment = "<name>" on `+quoted(mine)+
-			" (ajx docs environments)"),
+		add("box", boxTitle, edit(`add an [environments.<name>] profile with backend = "container" and a pinned image, and set `+
+			`environment = "<name>" on each cell outside a container; such a cell also needs an [auth.*] profile that `+
+			`supplies credentials, config = "clean", [trial] cache = "isolated" and no [runner] (ajx docs environments)`),
 			quoted(mine)+" runs as you while the task acts in an account: it can read your files and use the accounts "+
 				"you are signed in to. Run it in a container instead.")
 	case len(mine) > 0:

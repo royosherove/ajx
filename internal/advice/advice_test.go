@@ -59,7 +59,11 @@ func TestPromptLintMatchesTheConsole(t *testing.T) {
 		t.Fatal("internal/console has no promptLint: the lint list moved; point this test at it")
 	}
 	block := src[start:]
-	block = block[:strings.Index(block, "\n}\n")]
+	end := strings.Index(block, "\n}\n")
+	if end < 0 {
+		t.Fatal("the console's promptLint list has no end")
+	}
+	block = block[:end]
 	found := regexp.MustCompile("regexp\\.MustCompile\\(`([^`]+)`\\), \"([^\"]+)\"").FindAllStringSubmatch(block, -1)
 	if len(found) != len(PromptLint) {
 		t.Fatalf("console has %d lint rules, advice has %d", len(found), len(PromptLint))
@@ -122,6 +126,9 @@ func load(t *testing.T, trial, task, rest, prompt string) map[string]Item {
 		if item.Fix != nil && (consoleProblem(t).MatchString(item.Line()) || strings.Contains(item.Line(), "\n")) {
 			t.Fatalf("the console would read this line as a problem: %q", item.Line())
 		}
+		if len(item.Line()) > 200 {
+			t.Fatalf("a plain line stays short: %q", item.Line())
+		}
 		out[item.ID] = item
 	}
 	return out
@@ -167,6 +174,9 @@ func TestRules(t *testing.T) {
 		{"workers differ in two things", "repetitions = 3", "", good + "model = \"sonnet\"\n" +
 			"[[cells]]\nid = \"b\"\nharness = \"claude-code\"\nmodel = \"opus\"\neffort = \"high\"\n", "x\n", []string{"one"}},
 		{"parallel", "parallel = 2", "", good, "x\n", []string{"par"}},
+		{"cell ids with the console's problem words", "repetitions = 3", "identity_cmd = \"true\"", verify + strong +
+			"[[cells]]\nid = \"failed\"\nharness = \"claude-code\"\nconfig = \"user\"\n" +
+			"[[cells]]\nid = \"warning\"\nharness = \"claude-code\"\nconfig = \"user\"\n", "x\n", []string{"clean", "one", "acct", "box"}},
 		{"bash-only cleanup", "", "", good + "[[teardown]]\nrun = \"[[ -f x ]] && rm x\"\n", "x\n", []string{"acct"}},
 		{"account without preflight", "", "identity_cmd = \"true\"", good, "x\n", []string{"acct", "box"}},
 		{"account without cleanup", "", "identity_cmd = \"true\"", good + "[[preflight]]\nrun = \"true\"\n", "x\n", []string{"acct", "box"}},
@@ -199,8 +209,10 @@ func TestFixNamesTheFileToEdit(t *testing.T) {
 	}
 	// The container fix names all a container cell needs: following it must not leave a trial that fails to load.
 	boxed := load(t, "", "identity_cmd = \"true\"", oneCell+"[[preflight]]\nrun = \"true\"\n[[teardown]]\nrun = \"true\"\n", "x\n")
-	if change := boxed["box"].Fix.Change; !strings.Contains(change, "pinned image") || !strings.Contains(change, "[auth.*]") {
-		t.Fatalf("box fix: %s", change)
+	for _, need := range []string{"pinned image", "[auth.*]", `config = "clean"`, `cache = "isolated"`, "no [runner]"} {
+		if change := boxed["box"].Fix.Change; !strings.Contains(change, need) {
+			t.Fatalf("box fix lacks %q: %s", need, change)
+		}
 	}
 	if got := quoted([]string{"a", "b", "c", "d", "e"}); got != "“a”, “b”, “c” and 2 more" {
 		t.Fatalf("long id lists are cut: %s", got)

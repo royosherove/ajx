@@ -36,7 +36,8 @@ func TestValidateCarriesAdvice(t *testing.T) {
 			if fix["file"] != trial || util.S(fix["change"]) == "" {
 				t.Fatalf("fix of %v must name the file to edit and the change", item)
 			}
-			todo = append(todo, "  TODO "+util.S(item["id"])+": "+util.S(item["title"])+": "+util.S(fix["change"]))
+			action, _, _ := strings.Cut(util.S(fix["change"]), "; ")
+			todo = append(todo, "  TODO "+util.S(item["id"])+": "+util.S(item["title"])+": "+action)
 		}
 	}
 	if len(todo) == 0 {
