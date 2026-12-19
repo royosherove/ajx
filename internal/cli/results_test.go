@@ -50,11 +50,14 @@ func TestResultsGivesASmallDeliveryDocument(t *testing.T) {
 	if stamp() != before {
 		t.Error("results changed saved files")
 	}
-	if len(out) > 4300 {
-		t.Errorf("document is %d bytes for three runs, want about 4 KB", len(out))
-	}
 	doc := decode(t, out)
 	outDir := util.S(doc["output_dir"])
+	if size := len(out) - len(outDir); size > 4200 { // the folder's own name is not ours to bound
+		t.Errorf("document is %d bytes for three runs, want about 4 KB", size)
+	}
+	if doc["summary"] != "3 of 3 runs finished; 3 verified; 3 reports ready." {
+		t.Errorf("summary: %v", doc["summary"])
+	}
 	if doc["command"] != "results" || doc["ok"] != true || doc["index"] != "index.html" || !isFile(filepath.Join(outDir, "index.html")) {
 		t.Fatalf("header: %v", doc)
 	}
@@ -67,7 +70,7 @@ func TestResultsGivesASmallDeliveryDocument(t *testing.T) {
 	}
 	for i, r := range runs {
 		if r["run_id"] != "demo-r"+util.Str(i+1) || r["verified"] != "succeeded" || r["cleanup"] != "ok" ||
-			r["cleanup_confirmed"] != true || r["review_status"] != "ready" || util.Int(r["asks_total"], -1) != 3 {
+			r["cleanup_confirmed"] != true || r["review_status"] != "ready" || r["state"] != "finished" || r["problems"] != nil || util.Int(r["asks_total"], -1) != 3 {
 			t.Errorf("run %d: %v", i, r)
 		}
 		if r["missing_files"] != nil {
@@ -149,14 +152,89 @@ func TestResultsTellsTheTruthAboutUnfinishedAndLongRuns(t *testing.T) {
 		t.Errorf("long run: total %v, shown %d", runs[0]["asks_total"], len(util.Maps(runs[0]["asks"])))
 	}
 	first := util.Maps(runs[0]["asks"])[0]
-	if title := util.S(first["title"]); len(title) > 130 || !strings.HasSuffix(title, "...") {
+	if title := util.S(first["title"]); len(title) > 120 || !strings.HasSuffix(title, "...") {
 		t.Errorf("title not cut: %q", title)
 	}
 	if recheck := util.S(first["recheck"]); !strings.HasSuffix(recheck, "...") || strings.ContainsRune(recheck, '�') {
 		t.Errorf("recheck not cut cleanly: %q", recheck)
 	}
-	if runs[1]["review_status"] != nil || util.Int(runs[1]["asks_total"], -1) != 0 ||
-		strings.Join(util.Strings(runs[1]["missing_files"]), " ") != "report.html run.json" || runs[0]["missing_files"] != nil {
+	if runs[1]["review_status"] != nil || runs[1]["asks_total"] != nil ||
+		strings.Join(util.Strings(runs[1]["missing_files"]), " ") != "report.html run.json" || runs[0]["missing_files"] != nil ||
+		!strings.Contains(strings.Join(util.Strings(runs[1]["problems"]), "; "), "asks.json is missing or unreadable") {
 		t.Errorf("unfinished run: %v", runs[1])
+	}
+	if doc["summary"] != "3 of 3 runs finished; 3 verified; 2 reports ready; 1 needs attention." {
+		t.Errorf("summary: %v", doc["summary"])
+	}
+}
+
+// What `ajx status` shows as trouble must not read as a clean result here.
+func TestResultsNamesRunningFailedAndUncleanRuns(t *testing.T) {
+	offline(t)
+	tf := threeRunDemo(t)
+	out := filepath.Join(filepath.Dir(tf), "ajx-reports", "orders-cli", "console-demo")
+	edit := func(run, file string, change func(util.M)) {
+		path := filepath.Join(out, "runs", run, file)
+		doc := util.ReadMap(path)
+		change(doc)
+		if err := util.WriteJSON(path, doc); err != nil {
+			t.Fatal(err)
+		}
+	}
+	edit("demo-r1", "state.json", func(d util.M) {
+		util.MapOr(d["stages"])["extract"] = util.M{"status": "error", "error": "reporter crashed\x1b[31m\nbadly"}
+	})
+	edit("demo-r2", "state.json", func(d util.M) {
+		stages := util.MapOr(d["stages"])
+		for _, name := range []string{"verify", "teardown", "normalize", "narrate", "release", "extract", "measure", "render", "archive"} {
+			delete(stages, name)
+		}
+		stages["execute"] = util.M{"status": "running"}
+	})
+	edit("demo-r3", "verify.json", func(d util.M) { d["outcome"], d["checks_with_auth_errors"] = "failed", []any{"out.csv check"} })
+	edit("demo-r3", "state.json", func(d util.M) { d["teardown"] = util.M{"status": "auth_errors"} })
+	edit("demo-r3", "asks.json", func(d util.M) {
+		a := util.Maps(d["asks"])[0]
+		a["title"], a["id"], a["evidence_status"] = "bad \x1b[31mtitle\nsecond line", strings.Repeat("I", 500), 7
+		refs := []any{}
+		for i := 0; i < 2000; i++ {
+			refs = append(refs, "E-"+util.Str(i))
+		}
+		a["event_refs"] = refs
+	})
+	code, text, _ := run(t, "results", tf, "--json")
+	doc := decode(t, text)
+	runs := util.Maps(doc["runs"])
+	if code != 1 || doc["ok"] != false || util.Int(doc["exit_code"], 0) != 1 || len(runs) != 3 || len(text) > 6000 {
+		t.Fatalf("exit %d, %d bytes\n%s", code, len(text), text)
+	}
+	problems := func(i int) string { return strings.Join(util.Strings(runs[i]["problems"]), "; ") }
+	if runs[0]["state"] != "error" || !strings.Contains(problems(0), "extract error: reporter crashed") {
+		t.Errorf("errored run: %v", runs[0])
+	}
+	if runs[1]["state"] != "running" || !strings.Contains(problems(1), "execute is still running") {
+		t.Errorf("running run: %v", runs[1])
+	}
+	if runs[2]["verified"] != "failed" || runs[2]["cleanup"] != "auth_errors" || runs[2]["cleanup_confirmed"] != false ||
+		!strings.Contains(problems(2), "cleanup is not confirmed") || !strings.Contains(problems(2), "credential errors in checks: out.csv check") {
+		t.Errorf("unclean run: %v", runs[2])
+	}
+	first := util.Maps(runs[2]["asks"])[0]
+	if len(util.S(first["id"])) > 40 || first["status"] != "7" || len(util.Strings(first["evidence"])) != 9 ||
+		util.Strings(first["evidence"])[8] != "and 1992 more" || strings.ContainsAny(util.S(first["title"]), "\x1b\n") {
+		t.Errorf("odd ask: %v", first)
+	}
+	if doc["summary"] != "1 of 3 runs finished; 2 verified; 3 reports ready; 3 need attention." {
+		t.Errorf("summary: %v", doc["summary"])
+	}
+	code, table, _ := run(t, "results", tf)
+	for _, want := range []string{"  ! extract error: reporter crashed", "  ! execute is still running", "  ! cleanup is not confirmed",
+		"  ! credential errors in checks: out.csv check", "demo-r2                  running "} {
+		if !strings.Contains(table, want) {
+			t.Errorf("table lacks %q:\n%s", want, table)
+		}
+	}
+	if code != 1 || strings.ContainsRune(table, '\x1b') {
+		t.Errorf("table: exit %d, raw escape %v", code, strings.ContainsRune(table, '\x1b'))
 	}
 }
