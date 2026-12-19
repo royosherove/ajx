@@ -16,7 +16,8 @@ from ajx import plugins, runner, spec as specmod  # noqa: E402
 from ajx.base import Harness  # noqa: E402
 from ajx.util import read_json  # noqa: E402
 
-WORDS = ("shell check runs in the run's workspace", "machine running ajx", 'location = "environment"', "$AJX_TRIAL_DIR")
+WORDS = ("shell check runs in the run's workspace", "machine running ajx", "[environments.*]",
+         'location = "environment"', "$AJX_TRIAL_DIR", "not mounted in a container")
 
 
 @plugins.register("harness", "check-location-fake")
@@ -62,15 +63,23 @@ class CheckLocationTest(unittest.TestCase):
         cli = importlib.util.module_from_spec(module_spec)
         module_spec.loader.exec_module(cli)
         lines = cli.TRIAL_TEMPLATE.split("\n")
-        under = lines[next(i for i, line in enumerate(lines) if line.startswith("# [[verify]]")) + 1]
-        example = [line for line in (SKILL / "examples/trial.toml").read_text(encoding="utf-8").split("\n")
-                   if "shell check runs" in line]
-        self.assertEqual(len(example), 1, example)
+        start = next(i for i, line in enumerate(lines) if line.startswith("# [[verify]]"))
+        under = []
+        for line in lines[start + 1:]:
+            if not line.startswith("    "):
+                break
+            under.append(line.strip())
+        self.assertTrue(under and all(line.startswith("#") for line in under), under)
+        example = (SKILL / "examples/trial.toml").read_text(encoding="utf-8").split("\n")
+        first = next(i for i, line in enumerate(example) if "shell check runs" in line)
+        self.assertTrue(example[first].startswith("# ") and example[first + 1].startswith("# "), example[first:first + 2])
+        briefing = " ".join((SKILL / "references/briefing.md").read_text(encoding="utf-8").split())
         for words in WORDS:
-            self.assertIn(words, under)
-            self.assertIn(words, example[0])
-        self.assertTrue(under.startswith("#") and example[0].lstrip().startswith("#"))
-
+            self.assertIn(words, " ".join(under))
+            self.assertIn(words, " ".join(example[first:first + 2]))
+        for words in ("A shell `[[verify]]` check runs in the run's workspace", "machine running ajx",
+                      "`[environments.*]`", "`$AJX_TRIAL_DIR`", "not mounted in a container"):
+            self.assertIn(words, briefing)
 
 if __name__ == "__main__":
     unittest.main()
