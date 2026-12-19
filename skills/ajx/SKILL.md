@@ -167,6 +167,8 @@ One `ajx run` per matrix directory: a `.lock` file refuses a second concurrent r
 
 ### 4. Deliver
 
+Start with `ajx results trial.toml --json` (native CLI): one small document with each run's verified outcome, cleanup, report completeness, top asks and report files.
+
 Open `<output>/index.html` (asks by matrix configuration), `runs/<run>/report.html` (asks and verification), and `runs/<run>/pretty-journey.html` (event map, happenings table, and first-person account). Lead with whether the requested outcome was verified, whether cleanup/reporting completed, and the top supported asks. Link each ask to evidence and explain one useful next action. Then summarize details as needed: verified vs declared outcome per run, wall clock, tool calls, failed calls, tokens (with their coverage status), gates, teardown status, and the top asks with their IDs and evidence anchors. A verify check that printed credential errors measured ajx's credentials, not the agent's work; say so next to its result. Quote the comparability notes (prompt hash, versions, concurrency, tokenizers). State what was not measured. Point to `pretty-journey.html`, `journey.md`, `asks.md`, `run.json`, `measurements.json` per run and `matrix.md`/`matrix.json`.
 
 For profiles, include backend, enforced/observed/unsupported controls, selected
