@@ -3,6 +3,7 @@
 package demo
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -15,6 +16,8 @@ import (
 	"github.com/royosherove/ajx/internal/render"
 	"github.com/royosherove/ajx/internal/render/pyfmt"
 	"github.com/royosherove/ajx/internal/reporter"
+	"github.com/royosherove/ajx/internal/runner"
+	"github.com/royosherove/ajx/internal/spec"
 	"github.com/royosherove/ajx/internal/util"
 )
 
@@ -326,4 +329,24 @@ func Generate(output string) (string, error) {
 		return "", err
 	}
 	return out, nil
+}
+
+// Finish runs a copied console demo trial to the end in this process, as
+// `ajx run` would, with the simulated worker's pauses switched off. It
+// returns the output directory. No agent, model or network is used.
+func Finish(ctx context.Context, trialFile string) (string, error) {
+	sp, err := spec.Load(trialFile, spec.LoadOpts{})
+	if err != nil {
+		return "", err
+	}
+	if old, ok := os.LookupEnv("AJX_DEMO_PACE"); ok {
+		defer os.Setenv("AJX_DEMO_PACE", old)
+	} else {
+		defer os.Unsetenv("AJX_DEMO_PACE")
+	}
+	os.Setenv("AJX_DEMO_PACE", "0")
+	if _, err := runner.RunMatrix(ctx, sp, runner.MatrixOpts{Synthesize: true, Log: func(string) {}}); err != nil {
+		return "", err
+	}
+	return util.S(util.Get(sp, "trial", "output_dir")), nil
 }

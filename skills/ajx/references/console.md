@@ -16,6 +16,20 @@ simulated (`plugins/console_demo.py`): it prints a scripted session for a fictio
 **Check and start**; a run takes about a minute. Set `AJX_DEMO_PACE=0.2` before opening the
 console to make it faster.
 
+To read a finished trial without pressing anything, add `--finished`:
+
+```sh
+ajx console demo trials/console-demo-finished --finished --no-open
+ajx console since trials/console-demo-finished --cursor 0
+```
+
+The first command copies the demo, runs it to the end in a second with no pauses, then opens the
+console. `since` and `state` then show a finished attempt, and the report files are under
+`trials/console-demo-finished/ajx-reports/orders-cli/console-demo/` (`index.html`, and
+`runs/demo-r1/` with `report.html`, `asks.md` and `journey.md`). It is the same as `ajx run` on
+the demo, so the Activity list has no approval. Agents can use it to learn what a finished trial
+looks like before a real one.
+
 ## Open a trial
 
 ```sh

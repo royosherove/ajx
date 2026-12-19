@@ -678,6 +678,9 @@ def cmd_console(args):
         trial = consolemod.copy_demo(args.dir, force=args.force)
         print(f"Copied the console demo to {consolemod._short(trial.parent)}. Its worker is simulated: "
               "no agent, model or network is used.")
+        if args.finished:
+            from ajx.demo import finish
+            print(f"Ran it to the end without pauses. Reports: {finish(trial) / 'index.html'}")
         return _console_open(trial, args)
     if act == "open":
         return _console_open(args.trial, args)
@@ -785,6 +788,8 @@ def main(argv=None):
     c.add_argument("--foreground", action="store_true", help="serve in this terminal until Ctrl-C")
     c = acts.add_parser("demo", help="copy a simulated trial (no agent or model) into DIR and open it")
     c.add_argument("dir"); c.add_argument("--force", action="store_true"); c.add_argument("--no-open", action="store_true")
+    c.add_argument("--finished", action="store_true",
+                   help="also run it to the end first, without pauses: a finished trial to read")
     c.add_argument("--port", type=int, default=0)
     c = acts.add_parser("serve", help="internal: serve in this process (`open` starts it in the background)")
     c.add_argument("trial"); c.add_argument("--port", type=int, default=0); c.add_argument("--open", action="store_true")

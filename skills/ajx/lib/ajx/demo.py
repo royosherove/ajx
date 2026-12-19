@@ -1,6 +1,7 @@
 """Fictional report fixtures generated offline through the production renderer."""
 
 import json
+import os
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -204,3 +205,20 @@ def generate(output):
         "was executed. These pages demonstrate the renderer, not benchmark results.\n",
         encoding="utf-8")
     return out
+
+
+def finish(trial_file):
+    """Run a copied console demo trial to the end in this process, as `ajx run` would, with the simulated
+    worker's pauses switched off. Returns the output directory. No agent, model or network is used."""
+    from . import runner, spec as specmod
+    spec = specmod.load(trial_file)
+    old = os.environ.get("AJX_DEMO_PACE")
+    os.environ["AJX_DEMO_PACE"] = "0"
+    try:
+        runner.run_matrix(spec, log=lambda _message: None)
+    finally:
+        if old is None:
+            del os.environ["AJX_DEMO_PACE"]
+        else:
+            os.environ["AJX_DEMO_PACE"] = old
+    return Path(spec["trial"]["output_dir"])

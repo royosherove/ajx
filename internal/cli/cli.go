@@ -175,6 +175,7 @@ func BuildParser() *Parser {
 	c.Pos("dir", "")
 	c.Flag("--force", "")
 	c.Flag("--no-open", "")
+	c.Flag("--finished", "also run it to the end first, without pauses: a finished trial to read")
 	c.IntOpt("--port", "", "", 0)
 	c = on(acts.Add("serve", "internal: serve in this process (`open` starts it in the background)"), cmdConsole)
 	c.Pos("trial", "")
