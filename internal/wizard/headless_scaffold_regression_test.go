@@ -105,11 +105,12 @@ func TestScaffoldSaysWhereAShellCheckRuns(t *testing.T) {
 	// The sentence is the indented comment lines right under the header.
 	sentence := ""
 	end := start + 1
-	for ; strings.HasPrefix(lines[end], "    "); end++ {
-		sentence += " " + strings.TrimSpace(lines[end])
+	for ; end < len(lines) && strings.HasPrefix(lines[end], "    "); end++ {
+		sentence += " " + strings.TrimPrefix(strings.TrimSpace(lines[end]), "# ")
 	}
-	for _, want := range []string{"a shell check runs in the run's workspace", "machine running ajx", "[environments.*]",
-		`location = "environment"`, "$AJX_TRIAL_DIR", "not mounted in a container"} {
+	for _, want := range []string{"a shell check runs in the run's workspace", "machine running ajx",
+		`or inside a declared [environments.*] environment with location = "environment"`,
+		"$AJX_TRIAL_DIR is this file's host folder", "not mounted in a container"} {
 		if !strings.Contains(sentence, want) {
 			t.Fatalf("the comment under [[verify]] lacks %q: %q", want, sentence)
 		}

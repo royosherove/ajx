@@ -2,6 +2,7 @@
 
 import importlib.util
 import json
+import sys
 import tempfile
 import unittest
 from importlib.machinery import SourceFileLoader
@@ -9,15 +10,15 @@ from pathlib import Path
 
 SKILL = Path(__file__).resolve().parents[1]
 
-import sys  # noqa: E402
 sys.path.insert(0, str(SKILL / "lib"))
 
 from ajx import plugins, runner, spec as specmod  # noqa: E402
 from ajx.base import Harness  # noqa: E402
 from ajx.util import read_json  # noqa: E402
 
-WORDS = ("shell check runs in the run's workspace", "machine running ajx", "[environments.*]",
-         'location = "environment"', "$AJX_TRIAL_DIR", "not mounted in a container")
+WORDS = ("shell check runs in the run's workspace", "machine running ajx",
+         'or inside a declared [environments.*] environment with location = "environment"',
+         "$AJX_TRIAL_DIR is this file's host folder", "not mounted in a container")
 
 
 @plugins.register("harness", "check-location-fake")
@@ -72,14 +73,16 @@ class CheckLocationTest(unittest.TestCase):
         self.assertTrue(under and all(line.startswith("#") for line in under), under)
         example = (SKILL / "examples/trial.toml").read_text(encoding="utf-8").split("\n")
         first = next(i for i, line in enumerate(example) if "shell check runs" in line)
-        self.assertTrue(example[first].startswith("# ") and example[first + 1].startswith("# "), example[first:first + 2])
+        self.assertTrue(all(line.startswith("# ") for line in example[first:first + 3]), example[first:first + 3])
         briefing = " ".join((SKILL / "references/briefing.md").read_text(encoding="utf-8").split())
         for words in WORDS:
-            self.assertIn(words, " ".join(under))
-            self.assertIn(words, " ".join(example[first:first + 2]))
+            self.assertIn(words, " ".join(line.lstrip("# ") for line in under))
+            self.assertIn(words, " ".join(line.lstrip("# ") for line in example[first:first + 3]))
         for words in ("A shell `[[verify]]` check runs in the run's workspace", "machine running ajx",
-                      "`[environments.*]`", "`$AJX_TRIAL_DIR`", "not mounted in a container"):
+                      'or inside a declared `[environments.*]` environment with `location = "environment"`',
+                      "`$AJX_TRIAL_DIR` is the host folder holding `trial.toml`", "not mounted in a container"):
             self.assertIn(words, briefing)
+
 
 if __name__ == "__main__":
     unittest.main()
