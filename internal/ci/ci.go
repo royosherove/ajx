@@ -88,6 +88,7 @@ type Session struct {
 	result         util.M
 	paths          struct{ result, junit, out string }
 	written        struct{ result, junit, summary string }
+	summary        string // the Markdown last published
 	lock           *runner.MatrixLock
 	suppressWrites bool
 	sp             util.M

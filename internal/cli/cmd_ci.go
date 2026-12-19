@@ -5,8 +5,10 @@ import (
 	"fmt"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -20,17 +22,32 @@ var exit = os.Exit
 
 // stepSummary appends the evaluation's Markdown summary to the file that
 // GitHub Actions names in GITHUB_STEP_SUMMARY, when it is set. It writes
-// that local file only: ajx ci posts nothing and reads no token.
-func stepSummary(result util.M) error {
+// that local file only: ajx ci posts nothing and reads no token. It refuses
+// a path that is one of the evaluation's own files, which appending would spoil.
+func stepSummary(sess *ci.Session) error {
 	path := os.Getenv("GITHUB_STEP_SUMMARY")
 	if path == "" {
 		return nil
+	}
+	target, _ := os.Stat(path)
+	art := util.MapOr(sess.Result()["artifacts"])
+	own := []string{util.S(art["result"]), util.S(art["junit"]), util.S(art["doctor"]), sess.SummaryPath()}
+	if out := util.S(art["output_dir"]); out != "" {
+		own = append(own, filepath.Join(out, ci.SummaryFile), filepath.Join(out, "ci-result.json"), filepath.Join(out, "junit.xml"))
+	}
+	for _, p := range own {
+		if p == "" {
+			continue
+		}
+		if st, err := os.Stat(p); filepath.Clean(p) == filepath.Clean(path) || (err == nil && target != nil && os.SameFile(st, target)) {
+			return fmt.Errorf("GITHUB_STEP_SUMMARY names one of this evaluation's own files: %s", path)
+		}
 	}
 	f, err := os.OpenFile(path, os.O_APPEND|os.O_WRONLY|os.O_CREATE, 0o644)
 	if err != nil {
 		return err
 	}
-	if _, err = f.WriteString(ci.SummaryMarkdown(result)); err != nil {
+	if _, err = f.WriteString(sess.Summary()); err != nil {
 		f.Close()
 		return err
 	}
@@ -62,6 +79,14 @@ func cmdCI(ns *Namespace) (int, error) {
 		Run: runner.RunMatrixLocked,
 	})
 	grace := ns.IntPtr("timeout_grace")
+	var stepOnce sync.Once // the abort path and the normal path may both get here
+	appendStep := func(tell func(string)) {
+		stepOnce.Do(func() {
+			if err := stepSummary(sess); err != nil {
+				tell("ci: step summary not written: " + err.Error())
+			}
+		})
+	}
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -96,9 +121,7 @@ func cmdCI(ns *Namespace) (int, error) {
 						if p, _ := sess.Paths(); p != "" {
 							fmt.Fprintln(Stderr, "ci: result "+p)
 						}
-						if err := stepSummary(sess.Result()); err != nil {
-							fmt.Fprintln(Stderr, "ci: step summary not written: "+err.Error())
-						}
+						appendStep(func(m string) { fmt.Fprintln(Stderr, m) })
 						exit(code)
 					})
 				}
@@ -138,9 +161,7 @@ func cmdCI(ns *Namespace) (int, error) {
 	if p := sess.SummaryPath(); p != "" {
 		say("ci: summary " + p)
 	}
-	if err := stepSummary(result); err != nil {
-		say("ci: step summary not written: " + err.Error())
-	}
+	appendStep(say)
 	if code == ci.ExitInterrupted {
 		fmt.Fprintln(Stderr, "ajx: interrupted. Captured evidence is kept; rerun the same command to finish the remaining stages.")
 	}

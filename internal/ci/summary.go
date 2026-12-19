@@ -13,18 +13,25 @@ import (
 // SummaryFile is the Markdown summary's name in the output folder.
 const SummaryFile = "ci-summary.md"
 
-// Limits that keep the summary readable as a pull request comment.
+// Limits that keep the summary readable, and under GitHub's 65536-character
+// limit for a comment, however much was reported.
 const (
-	summaryRuns = 25
-	summaryAsks = 5
-	summaryText = 140
+	summaryRuns    = 25
+	summaryAsks    = 5
+	summaryReasons = 12
+	summaryFailed  = 12
+	summaryText    = 140
+	summaryBytes   = 60000
 )
 
 var (
 	decisionMark = map[string]string{Passed: "✅", Failed: "❌", Inconclusive: "⚠️"}
 	mdSpace      = regexp.MustCompile(`\s+`)
-	mdEscape     = strings.NewReplacer(`\`, `\\`, "`", "\\`", `*`, `\*`, `_`, `\_`, `[`, `\[`, `]`, `\]`, `|`, `\|`,
-		`~`, `\~`, `#`, `\#`, `&`, `&amp;`, `<`, `&lt;`, `>`, `&gt;`, `@`, `&#64;`)
+	// A zero-width space after @ and # stops mentions and issue links; the
+	// entities stop bare addresses from becoming links.
+	mdEscape = strings.NewReplacer(`\`, `\\`, "`", "\\`", `*`, `\*`, `_`, `\_`, `[`, `\[`, `]`, `\]`, `|`, `\|`,
+		`~`, `\~`, `&`, `&amp;`, `<`, `&lt;`, `>`, `&gt;`, `@`, `@&#8203;`, `#`, `#&#8203;`, `://`, `:&#47;&#47;`)
+	mdAutolink = regexp.MustCompile(`(?i)(www)\.|(gh)-`)
 )
 
 // mdText makes reported text (check names, ask titles, messages: written by
@@ -35,11 +42,19 @@ func mdText(v any, limit int) string {
 	if util.Clip(s, limit) != s {
 		s = strings.TrimRight(util.Clip(s, limit-3), " ") + "..."
 	}
-	return mdEscape.Replace(s)
+	return mdAutolink.ReplaceAllStringFunc(mdEscape.Replace(s), func(m string) string {
+		if strings.HasSuffix(m, ".") {
+			return m[:len(m)-1] + "&#46;"
+		}
+		return m + "&#8203;"
+	})
 }
 
 // mdCode shows an identifier or path as code; a backtick cannot end it early.
 func mdCode(v any) string {
+	if util.Str(v) == "" {
+		return "n/a"
+	}
 	return "`" + strings.ReplaceAll(mdSpace.ReplaceAllString(util.Str(v), " "), "`", "'") + "`"
 }
 
@@ -99,7 +114,11 @@ func SummaryMarkdown(result util.M) string {
 		sort.SliceStable(reasons, func(i, j int) bool {
 			return rank[util.S(reasons[i]["severity"])] < rank[util.S(reasons[j]["severity"])]
 		})
-		for _, r := range reasons {
+		for i, r := range reasons {
+			if i == summaryReasons {
+				line("- %d more reasons are in %s.", len(reasons)-i, rel(util.Get(result, "artifacts", "result")))
+				break
+			}
 			where := util.OrStr(util.S(r["run_id"]), util.S(r["cell"]))
 			if where != "" {
 				where = " (" + mdCode(where) + ")"
@@ -156,6 +175,10 @@ func SummaryMarkdown(result util.M) string {
 			line("")
 			line("Checks that did not pass:")
 			line("")
+			if len(failed) > summaryFailed {
+				failed = append(failed[:summaryFailed:summaryFailed], fmt.Sprintf("- %d more failed checks are in %s.",
+					len(failed)-summaryFailed, rel(util.Get(result, "artifacts", "result"))))
+			}
 			line("%s", strings.Join(failed, "\n"))
 		}
 
@@ -196,20 +219,36 @@ func SummaryMarkdown(result util.M) string {
 		}
 		var asks []*ask
 		byTitle := map[string]*ask{}
-		total := 0
+		total, withAsks := 0, 0
 		// Each run lists its asks in priority order: take every run's first ask, then every second one.
-		for rank, any := 0, true; any; rank++ {
-			any = false
-			for _, r := range runs {
-				list := util.Maps(util.ReadMap(filepath.Join(filepath.Dir(util.S(util.Get(r, "artifacts", "run_json"))), "asks.json"))["asks"])
-				if util.Get(r, "artifacts", "run_json") == nil || rank >= len(list) {
+		lists := make([][]util.M, len(shown))
+		deepest := 0
+		for i, r := range shown {
+			if p := util.S(util.Get(r, "artifacts", "run_json")); p != "" {
+				lists[i] = util.Maps(util.ReadMap(filepath.Join(filepath.Dir(p), "asks.json"))["asks"])
+			}
+			total += len(lists[i])
+			if len(lists[i]) > 0 {
+				withAsks++
+			}
+			if len(lists[i]) > deepest {
+				deepest = len(lists[i])
+			}
+		}
+		for rank := 0; rank < deepest && len(asks) < summaryAsks; rank++ {
+			for i, r := range shown {
+				if rank >= len(lists[i]) {
 					continue
 				}
-				any = true
-				total++
-				a := list[rank]
+				a := lists[i][rank]
 				title := util.S(a["title"])
+				if title == "" {
+					continue
+				}
 				if byTitle[title] == nil {
+					if len(asks) == summaryAsks {
+						continue
+					}
 					byTitle[title] = &ask{title: title, status: util.S(a["evidence_status"]),
 						evidence: strings.Join(util.Strings(a["event_refs"]), ", ")}
 					asks = append(asks, byTitle[title])
@@ -222,10 +261,7 @@ func SummaryMarkdown(result util.M) string {
 		} else {
 			line("| Ask | Seen in | Status | Evidence |")
 			line("|---|---|---|---|")
-			for i, a := range asks {
-				if i == summaryAsks {
-					break
-				}
+			for _, a := range asks {
 				seen := a.seen
 				if len(seen) > 3 {
 					seen = append(seen[:3:3], fmt.Sprintf("and %d more", len(a.seen)-3))
@@ -233,7 +269,7 @@ func SummaryMarkdown(result util.M) string {
 				line("| %s | %s | %s | %s |", mdText(a.title, summaryText), strings.Join(seen, ", "), orNA(a.status), orNA(a.evidence))
 			}
 			line("")
-			line("%d asks in %d runs; each run's `asks.md` has the full text and the evidence.", total, len(runs))
+			line("Asks recorded: %d, in %d of %d runs. Each run's `asks.md` has the full text and the evidence.", total, withAsks, len(shown))
 		}
 	}
 
@@ -267,7 +303,24 @@ func SummaryMarkdown(result util.M) string {
 			}
 		}
 	}
-	return b.String()
+	md := b.String()
+	if len(md) > summaryBytes {
+		md = md[:summaryBytes]
+		md = md[:strings.LastIndex(md, "\n")+1] + "\nThe summary was cut here to fit a comment; " +
+			rel(util.Get(result, "artifacts", "result")) + " has the rest.\n"
+	}
+	return md
+}
+
+// Summary is the Markdown this evaluation last published, or the current
+// result rendered when nothing was published (a refused invocation).
+func (s *Session) Summary() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.summary != "" {
+		return s.summary
+	}
+	return SummaryMarkdown(s.result)
 }
 
 // SummaryPath is where this evaluation's Markdown summary was written ("" = not written).

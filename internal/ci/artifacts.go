@@ -80,7 +80,10 @@ func (s *Session) writeSummaryLocked() {
 		return
 	}
 	path := filepath.Join(s.paths.out, SummaryFile)
-	if err := writeArtifact(path, []byte(SummaryMarkdown(s.result)), true); err != nil {
+	s.summary = SummaryMarkdown(s.result)
+	if err := writeArtifact(path, []byte(s.summary), true); err != nil {
+		// An older summary must not stay behind and contradict the result.
+		os.Remove(path)
 		s.written.summary = ""
 		s.o.Say("ci: summary not written: " + err.Error())
 		return

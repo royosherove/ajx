@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
@@ -49,6 +50,15 @@ func TestCIWritesAMarkdownSummaryAndAppendsItToTheStepSummary(t *testing.T) {
 	if rest := strings.TrimPrefix(string(got), "earlier step\n"+md); !strings.HasPrefix(rest, "## AJX: ⚠️ inconclusive\n") ||
 		!strings.Contains(rest, "`output_not_fresh`") {
 		t.Errorf("step summary after refusal:\n%s", rest)
+	}
+
+	// A step summary that is one of the evaluation's own files is refused: appending would spoil it.
+	out4 := filepath.Join(t.TempDir(), "out4")
+	t.Setenv("GITHUB_STEP_SUMMARY", filepath.Join(out4, "ci-result.json"))
+	code, text, _ = run(t, "ci", dir, "--output", out4)
+	raw, _ := os.ReadFile(filepath.Join(out4, "ci-result.json"))
+	if code != 0 || !json.Valid(raw) || !strings.Contains(text, "ci: step summary not written: ") {
+		t.Errorf("step summary on the result file: exit=%d valid=%v\n%s", code, json.Valid(raw), text)
 	}
 
 	// No step summary file: nothing is created, and an unwritable one is said, not fatal.

@@ -2,6 +2,7 @@ package ci
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -119,7 +120,7 @@ func TestSummaryOfAFailedEvaluationNamesReasonsAndFailedChecks(t *testing.T) {
 func TestSummaryNeutralisesMarkdownInReportedText(t *testing.T) {
 	trial := writeTrial(t, 1, oneCheck)
 	out := filepath.Join(t.TempDir(), "out")
-	evil := "Fix | this\n## now @octocat [click](https://example.com) <img src=x> `tick` " + strings.Repeat("long ", 80)
+	evil := "Fix | this\n## now @octocat [click](https://example.com) see http://example.org www.example.net #12 GH-7 <img src=x> `tick` " + strings.Repeat("long ", 80)
 	s := New(Options{Trial: trial, Output: out}, hooks(0, withAsks(fakeRun(map[string]attempt{
 		"a-r1": {outcome: "failed", teardown: "ok"}, "b-r1": {outcome: "succeeded", teardown: "ok"}}, nil), evil)))
 	s.Run(context.Background())
@@ -134,12 +135,12 @@ func TestSummaryNeutralisesMarkdownInReportedText(t *testing.T) {
 	if row == "" || strings.Count(strings.ReplaceAll(row, `\|`, ""), "|") != 5 {
 		t.Fatalf("ask row is broken: %q", row)
 	}
-	for _, bad := range []string{"@octocat", "[click](", "<img", "## now", "`tick`"} {
+	for _, bad := range []string{"@octocat", "[click](", "<img", "## now", "`tick`", "://example", "www.example", "#12", "GH-7"} {
 		if strings.Contains(md, bad) {
 			t.Errorf("summary still contains %q", bad)
 		}
 	}
-	if !strings.Contains(row, "...") || len(row) > 400 {
+	if !strings.Contains(row, "...") || len(row) > 500 {
 		t.Errorf("long title not cut: %d bytes", len(row))
 	}
 	if strings.Contains(md, "<b>x</b>") || !strings.Contains(md, "- `a-r1`: ok \\| &lt;b&gt;x&lt;/b&gt; (exit=1)") {
@@ -168,5 +169,55 @@ func TestSummaryNeverReplacesAnEarlierEvaluationsFile(t *testing.T) {
 	s = New(Options{Trial: trial, Output: filepath.Dir(junit), JUnit: junit}, hooks(0, run))
 	if code := s.Run(context.Background()); code != ExitInvalid {
 		t.Errorf("--junit on the summary's path was accepted: exit %d", code)
+	}
+}
+
+// The text must fit a pull request comment (65536 characters) however many
+// checks failed and however long the reported text is.
+func TestSummaryStaysUnderTheCommentLimit(t *testing.T) {
+	var runs, reasons []any
+	for i := 0; i < 60; i++ {
+		var checks []any
+		for j := 0; j < 40; j++ {
+			checks = append(checks, util.M{"name": strings.Repeat("@", 300), "passed": false, "detail": strings.Repeat("#", 300)})
+		}
+		runs = append(runs, util.M{"run_id": fmt.Sprintf("cell-r%d", i), "outcome": "failed",
+			"verification": util.M{"passed": 0, "total": 40, "checks": checks}, "cleanup": util.M{"status": "ok", "confirmed": true}})
+		reasons = append(reasons, util.M{"code": "verification_failed", "severity": SevWarning, "message": strings.Repeat("@", 600)})
+	}
+	md := SummaryMarkdown(util.M{"decision": Failed, "reasons": reasons, "runs": runs,
+		"artifacts": util.M{"output_dir": "/out", "result": "/out/ci-result.json"}})
+	if len(md) > 60000 {
+		t.Fatalf("summary is %d bytes", len(md))
+	}
+	for _, want := range []string{"## AJX: ❌ failed\n", "more reasons are in `ci-result.json`", "more failed checks are in `ci-result.json`",
+		"35 more runs are in `ci-result.json`", "### Artifacts"} {
+		if !strings.Contains(md, want) {
+			t.Errorf("missing %q", want)
+		}
+	}
+}
+
+// A summary that cannot be replaced must not stay behind saying something older.
+func TestAFailedSummaryWriteRemovesTheOlderFileAndKeepsTheDecision(t *testing.T) {
+	trial := writeTrial(t, 1, oneCheck)
+	out := filepath.Join(t.TempDir(), "out")
+	run := fakeRun(map[string]attempt{"a-r1": {outcome: "succeeded", teardown: "ok"}, "b-r1": {outcome: "succeeded", teardown: "ok"}}, nil)
+	var said []string
+	s := New(Options{Trial: trial, Output: out, Say: func(m string) { said = append(said, m) }},
+		hooks(0, func(ctx context.Context, sp util.M, o runner.MatrixOpts, lock *runner.MatrixLock) (util.M, error) {
+			// From here on the summary cannot be published: its name is taken by a folder that is not empty.
+			os.Remove(filepath.Join(out, SummaryFile))
+			os.MkdirAll(filepath.Join(out, SummaryFile, "x"), 0o755)
+			return run(ctx, sp, o, lock)
+		}))
+	if code := s.Run(context.Background()); code != ExitPassed || s.SummaryPath() != "" {
+		t.Fatalf("exit %d, summary %q", code, s.SummaryPath())
+	}
+	if resultPath, _ := s.Paths(); util.ReadMap(resultPath)["decision"] != Passed {
+		t.Error("the decision changed")
+	}
+	if !strings.Contains(strings.Join(said, "\n"), "ci: summary not written: ") {
+		t.Errorf("nothing was said: %v", said)
 	}
 }

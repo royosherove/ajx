@@ -416,38 +416,44 @@ A Markdown view of the result, written in the output folder after
 `ci-result.json`: the verdict first, then the reasons, the checks per attempt,
 time and cost, the top asks, and where the files are. Check names, ask titles
 and messages are cut to one line and escaped, so reported text cannot add
-links, HTML or `@mentions`. It lists at most 25 attempts and 5 asks;
-`ci-result.json` has everything.
+links, HTML, issue references or `@mentions`. It lists at most 25 attempts, 12
+reasons, 12 failed checks and 5 asks, and is cut at 60,000 bytes so that it
+fits a comment. `ci-result.json` has every attempt, reason and check; each
+run's `asks.md` has its asks.
 
 When `GITHUB_STEP_SUMMARY` is set, as it is in GitHub Actions, `ajx ci` appends
 the same text to that file, so the job page shows it. `ajx ci` posts nothing and
 reads no token. To post the summary as a pull request comment, add a step of
-your own that does it:
+your own that does it. These are the parts of a job, not a whole workflow:
 
 ```yaml
-permissions:
-  contents: read
-  pull-requests: write
-
-steps:
-  - name: Agent usability check
-    run: ajx ci usability/trial.toml --output "$RUNNER_TEMP/ajx" --timeout-grace 60 </dev/null
-  - name: Comment the summary on the pull request
-    if: ${{ !cancelled() && github.event_name == 'pull_request' }}
-    env:
-      GH_TOKEN: ${{ github.token }}
-    run: |
-      test -f "$RUNNER_TEMP/ajx/ci-summary.md" || exit 0
-      gh pr comment "${{ github.event.pull_request.number }}" --repo "$GITHUB_REPOSITORY" \
-        --body-file "$RUNNER_TEMP/ajx/ci-summary.md"
+    permissions:
+      contents: read
+      pull-requests: write
+    steps:
+      - name: Agent usability check
+        run: ajx ci usability/trial.toml --output "$RUNNER_TEMP/ajx" --timeout-grace 60 </dev/null
+      - name: Comment the summary on the pull request
+        if: ${{ !cancelled() && github.event_name == 'pull_request' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          test -f "$RUNNER_TEMP/ajx/ci-summary.md" || exit 0
+          gh pr comment "$PR_NUMBER" --repo "$GITHUB_REPOSITORY" \
+            --body-file "$RUNNER_TEMP/ajx/ci-summary.md"
 ```
+
+Each run of the step adds a new comment.
 
 On a pull request from a fork the token cannot comment; the step summary still
 works. The file names local paths and whatever the checks and asks say. Review what a
 public comment would show before you turn the step on. A refused invocation
 (busy or used output folder) leaves an earlier `ci-summary.md` as it is and
 still appends its refusal to the step summary. If the summary cannot be written,
-`ajx ci` says so and keeps its decision and exit code.
+`ajx ci` says so, removes an older `ci-summary.md` and keeps its decision and
+exit code. A `GITHUB_STEP_SUMMARY` that names one of the evaluation's own files
+is refused.
 
 ### What `ajx ci` does not cover
 
