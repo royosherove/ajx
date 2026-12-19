@@ -190,3 +190,38 @@ func TestPreparationDocsTopicsMatchBundledFiles(t *testing.T) {
 		})
 	}
 }
+
+// A coordinating agent reads one short page before a first console trial.
+func TestFirstTrialPageIsShortListedAndInOrder(t *testing.T) {
+	offline(t)
+	t.Setenv("AJX_SKILL_DIR", "")
+	code, index, _ := run(t, "docs")
+	if code != 0 || !strings.HasPrefix(index, "ajx docs first-trial  references/first-trial.md\n") {
+		t.Fatalf("first-trial is not listed first: %d %s", code, index)
+	}
+	if _, help, _ := run(t, "docs", "--help"); !strings.Contains(help, "first-trial") {
+		t.Fatalf("docs --help does not name first-trial: %s", help)
+	}
+	code, page, diagnostic := run(t, "docs", "first-trial")
+	expected, err := os.ReadFile(filepath.Join(repoRoot(t), "skills", "ajx", "references", "first-trial.md"))
+	if err != nil || code != 0 || page != string(expected) {
+		t.Fatalf("page differs from bundled source: code=%d err=%v diagnostic=%s", code, err, diagnostic)
+	}
+	if words := len(strings.Fields(page)); words >= 500 {
+		t.Errorf("page has %d words, want under 500", words)
+	}
+	at := 0
+	for _, step := range []string{"ajx console demo ", " --finished", "ajx init ", "[[verify]]", "ajx validate ",
+		"ajx doctor ", "ajx console trials/my-cli --no-open", "ajx console since trials/my-cli --cursor", "examples/jq-smoke"} {
+		next := strings.Index(page[at:], step)
+		if next < 0 {
+			t.Fatalf("page lacks %q after offset %d", step, at)
+		}
+		at += next
+	}
+	guide, _ := os.ReadFile(filepath.Join(repoRoot(t), "skills", "ajx", "SKILL.md"))
+	first, briefing := strings.Index(string(guide), "ajx docs first-trial"), strings.Index(string(guide), "ajx docs briefing")
+	if first < 0 || first > briefing {
+		t.Errorf("SKILL.md does not point to `ajx docs first-trial` before the other references")
+	}
+}

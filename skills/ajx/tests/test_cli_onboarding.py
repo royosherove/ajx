@@ -123,6 +123,29 @@ class OnboardingTest(unittest.TestCase):
         for topic in ("briefing", "environments", "console"):
             self.assertIn(topic, output.getvalue())
 
+    def test_first_trial_page_is_short_listed_and_in_order(self):
+        cli = load_cli()
+        output = io.StringIO()
+        with contextlib.redirect_stdout(output):
+            self.assertEqual(cli.main(["docs"]), 0)
+        self.assertEqual(output.getvalue().splitlines()[0], "ajx docs first-trial  references/first-trial.md")
+        output = io.StringIO()
+        with mock.patch("subprocess.run", side_effect=AssertionError("no commands allowed")), \
+                contextlib.redirect_stdout(output):
+            self.assertEqual(cli.main(["docs", "first-trial"]), 0)
+        page = output.getvalue()
+        self.assertEqual(page, (SKILL / "references/first-trial.md").read_text())
+        self.assertLess(len(page.split()), 500)
+        at = 0
+        for step in ("ajx console demo ", " --finished", "ajx init ", "[[verify]]", "ajx validate ", "ajx doctor ",
+                     "ajx console trials/my-cli --no-open", "ajx console since trials/my-cli --cursor",
+                     "examples/jq-smoke"):
+            self.assertIn(step, page[at:])
+            at += page[at:].index(step)
+        guide = (SKILL / "SKILL.md").read_text()
+        self.assertIn("ajx docs first-trial", guide)
+        self.assertLess(guide.index("ajx docs first-trial"), guide.index("ajx docs briefing"))
+
     def test_doctor_prints_final_ready_verdict(self):
         cli = load_cli()
         output = io.StringIO()
