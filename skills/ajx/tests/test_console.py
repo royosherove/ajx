@@ -412,6 +412,35 @@ class ServerTest(ServerCase):
         self.assertNotIn("job_started", self.kinds())
 
 
+class FinishedDemoTest(DemoCase):
+    pace = "30"
+
+    def test_finish_runs_the_demo_to_the_end_without_pauses_or_a_person(self):
+        from ajx import demo
+        began = time.monotonic()
+        out = demo.finish(self.trial)
+        self.assertLess(time.monotonic() - began, 30)
+        self.assertEqual(os.environ["AJX_DEMO_PACE"], "30")
+        self.assertEqual(read_json(out / "runs" / "demo-r1" / "run.json")["task_outcome_verified"], "succeeded")
+        for name in ("index.html", "runs/demo-r1/report.html", "runs/demo-r1/asks.md", "runs/demo-r1/journey.md"):
+            self.assertTrue((out / name).is_file(), name)
+        view = console.since(self.trial)
+        self.assertTrue(view["headline"].startswith("1 of 1 attempts finished; demo-r1: succeeded"), view["headline"])
+
+    def test_console_demo_finished_flag_runs_before_it_opens(self):
+        cli = _cli()
+        dest, out, seen = self.tmp / "cli-demo", io.StringIO(), []
+        with mock.patch.object(cli.consolemod, "open_console",
+                               side_effect=lambda trial, **_: seen.append(
+                                   (Path(trial).parent / "ajx-reports").is_dir()) or {"url": "u", "pid": 1}), \
+             mock.patch.object(cli.consolemod, "list_consoles", return_value=[]), contextlib.redirect_stdout(out):
+            self.assertEqual(cli.main(["console", "demo", str(dest), "--finished", "--no-open"]), 0)
+        self.assertEqual(seen, [True])
+        reports = dest / "ajx-reports" / "orders-cli" / "console-demo"
+        self.assertIn(f"Ran it to the end without pauses. Reports: {reports / 'index.html'}\n", out.getvalue())
+        self.assertTrue((reports / "runs" / "demo-r1" / "report.html").is_file())
+
+
 class DemoRunTest(ServerCase):
     def test_start_in_the_console_checks_approves_runs_and_reports(self):
         plan = self.state()["plan"]["sha"]

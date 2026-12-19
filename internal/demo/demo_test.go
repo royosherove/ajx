@@ -4,12 +4,16 @@ package demo
 // the generated example with the Python generator. No agent is involved.
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"regexp"
 	"strings"
 	"testing"
+	"time"
 
+	_ "github.com/royosherove/ajx/internal/builtin"
+	"github.com/royosherove/ajx/internal/console"
 	"github.com/royosherove/ajx/internal/render/paritytest"
 	"github.com/royosherove/ajx/internal/render/pyfmt"
 	"github.com/royosherove/ajx/internal/reportui"
@@ -102,4 +106,42 @@ func TestExampleParityWithPython(t *testing.T) {
 		t.Fatal(err)
 	}
 	paritytest.CompareTrees(t, py, goDir)
+}
+
+// A finished console demo needs no person and no pause: Finish runs the
+// simulated worker to the end even when AJX_DEMO_PACE asks for slow pauses.
+func TestFinishRunsTheConsoleDemoToTheEndWithoutPauses(t *testing.T) {
+	t.Setenv("AJX_DEMO_PACE", "30")
+	tf, err := console.CopyDemo(filepath.Join(t.TempDir(), "demo"), false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := strings.Replace(read(t, tf), `workspace_root = "/tmp"`, `workspace_root = "`+t.TempDir()+`"`, 1)
+	if err := os.WriteFile(tf, []byte(text), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	began := time.Now()
+	out, err := Finish(context.Background(), tf)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if time.Since(began) > 30*time.Second {
+		t.Errorf("Finish paused: %s", time.Since(began))
+	}
+	if os.Getenv("AJX_DEMO_PACE") != "30" {
+		t.Errorf("Finish left AJX_DEMO_PACE=%q", os.Getenv("AJX_DEMO_PACE"))
+	}
+	run := filepath.Join(out, "runs", "demo-r1")
+	if got := pyfmt.ReadMap(filepath.Join(run, "run.json"))["task_outcome_verified"]; got != "succeeded" {
+		t.Errorf("task_outcome_verified = %v", got)
+	}
+	for _, name := range []string{"index.html", "runs/demo-r1/report.html", "runs/demo-r1/asks.md", "runs/demo-r1/journey.md"} {
+		if _, err := os.Stat(filepath.Join(out, name)); err != nil {
+			t.Errorf("missing %s", name)
+		}
+	}
+	snap, err := console.Since(tf, 0, false)
+	if err != nil || !strings.HasPrefix(util.S(snap["headline"]), "1 of 1 attempts finished") {
+		t.Errorf("since headline %v (%v)", snap["headline"], err)
+	}
 }

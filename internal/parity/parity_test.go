@@ -488,6 +488,36 @@ func TestParityConsoleViews(t *testing.T) {
 	}
 }
 
+// TestParityFinishedDemo runs `console demo DIR --finished` with both CLIs:
+// each must leave a finished simulated trial whose `since` view agrees.
+func TestParityFinishedDemo(t *testing.T) {
+	base := t.TempDir()
+	py, gov := filepath.Join(base, "py"), filepath.Join(base, "go")
+	dirs := marks("TRIAL", py, gov)
+	view := map[string]map[string]any{}
+	for which, dir := range map[string]string{"py": py, "go": gov} {
+		r := runCLI(t, which, base, "console", "demo", dir, "--finished", "--no-open")
+		defer runCLI(t, which, base, "console", "stop", dir)
+		want := "Ran it to the end without pauses. Reports: " + filepath.Join(realpath(dir), runDir, "..", "..", "index.html") + "\n"
+		if r.code != 0 || !strings.Contains(r.stdout, want) {
+			t.Fatalf("%s: exit %d\n%s\n%s", which, r.code, r.stdout, r.stderr)
+		}
+		if got := stageStatuses(t, filepath.Join(dir, runDir)); strings.Contains(got, "missing") || strings.Contains(got, "=failed") {
+			t.Errorf("%s stages: %s", which, got)
+		}
+		var doc map[string]any
+		json.Unmarshal([]byte(norm(runCLI(t, which, base, "console", "since", dir, "--cursor", "0").stdout, dirs)), &doc)
+		view[which] = doc
+	}
+	for _, key := range []string{"headline", "output", "runs"} {
+		a, _ := json.Marshal(view["py"][key])
+		b, _ := json.Marshal(view["go"][key])
+		if string(a) != string(b) || string(a) == "null" {
+			t.Errorf("since %s differs:\n python: %s\n go:     %s", key, a, b)
+		}
+	}
+}
+
 func stageStatuses(t *testing.T, runDir string) string {
 	data, err := os.ReadFile(filepath.Join(runDir, "state.json"))
 	if err != nil {
