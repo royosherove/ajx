@@ -282,6 +282,16 @@ type cmdGroup struct {
 	tool  []util.M
 }
 
+// pythonAuthProblems is the one auth problem that is a fault of the
+// configuration, not of the sign-in, so --offline keeps it: an auth type
+// from a Python plugin, which this CLI cannot load.
+func pythonAuthProblems(auth plugin.Auth) []string {
+	if strings.HasPrefix(plugin.Source("auth", auth.Name()), "python:") {
+		return auth.Problems(nil)
+	}
+	return nil
+}
+
 // doctorCells ports _doctor_cells: per cell model credentials, the worker's
 // tool-shell identity and env warnings; then per distinct verify/teardown
 // environment, the same identity under /bin/sh and the [[preflight]] results.
@@ -317,6 +327,7 @@ func doctorCells(sp util.M, tmp string, r *report, offline bool) (bool, error) {
 	if offline {
 		r.skip("reporter", "sign_in", "model sign-in", nil)
 		r.skip("reporter", "model_identity", "model identity", nil)
+		reporterProblems = pythonAuthProblems(reporterAuth)
 	} else {
 		reporterProblems = reporterAuth.Problems(nil)
 		reporterProbe = probeAuth(reporterAuth, util.ChildEnv(reporterAuth.Env(), reporterAuth.Unset()))
@@ -351,7 +362,7 @@ func doctorCells(sp util.M, tmp string, r *report, offline bool) (bool, error) {
 		if err != nil {
 			return false, err
 		}
-		var probs []string
+		probs := pythonAuthProblems(auth)
 		if !offline {
 			probs = auth.Problems(nil)
 		}

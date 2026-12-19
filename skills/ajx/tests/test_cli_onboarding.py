@@ -135,6 +135,38 @@ class OnboardingTest(unittest.TestCase):
                         self.assertIn(f"    SKIPPED (--offline) {line}\n", text)
                     self.assertIn("(7 marked SKIPPED above)", text)
 
+    def test_doctor_offline_skips_default_aws_identity_and_container_backend(self):
+        cli = load_cli()
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            marks = root / "marks"
+            marks.mkdir()
+            for name, body in (("codex", "echo synthetic-v1"), ("aws", f"/usr/bin/touch {marks}/aws; exit 97")):
+                (root / name).write_text(f"#!/bin/sh\n{body}\n", encoding="utf-8")
+                (root / name).chmod(0o700)
+            (root / "task-prompt.md").write_text("make result", encoding="utf-8")
+            trial = root / "trial.toml"
+            # The image does not exist: any image, daemon or bind-mount probe would fail the boxed cell.
+            trial.write_text(
+                f"[trial]\nid='doctor'\nproduct='demo'\nworkspace_root='{root}/work'\noutput_dir='{root}/output'\n"
+                "[task]\nprompt_file='task-prompt.md'\nidentity_cmd='aws sts get-caller-identity'\n"
+                "[auth.synthetic]\ntype='env'\n"
+                f"[environments.box]\nbackend='container'\nimage='sha256:{'a' * 64}'\n"
+                "[reporter]\nharness='codex'\nauth='synthetic'\n"
+                "[[cells]]\nid='worker'\nharness='codex'\nauth='synthetic'\n"
+                "[[cells]]\nid='boxed'\nharness='codex'\nauth='synthetic'\nenvironment='box'\n"
+                "[[verify]]\ntype='file_exists'\npath='result'\n", encoding="utf-8")
+            env = {"PATH": f"{root}:/usr/bin:/bin", "HOME": str(root), "TMPDIR": str(root)}
+            output = io.StringIO()
+            with mock.patch.dict("os.environ", env, clear=True), contextlib.redirect_stdout(output):
+                self.assertEqual(cli.main(["doctor", str(trial), "--offline"]), 0, output.getvalue())
+            text = output.getvalue()
+            self.assertEqual(list(marks.iterdir()), [], text)
+            self.assertIn("    SKIPPED (--offline) worker: default AWS identity\n", text)
+            self.assertIn("    SKIPPED (--offline) boxed: container backend prerequisites and bind-mount probe\n", text)
+            self.assertNotIn("backend prerequisites:", text)
+            self.assertNotIn("bind-mount probe:", text)
+
     def test_doctor_offline_reports_config_problems_as_not_ready(self):
         cli = load_cli()
         output = io.StringIO()
