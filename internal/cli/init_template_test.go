@@ -57,10 +57,18 @@ func TestInitTemplateListsAndWritesTheTemplates(t *testing.T) {
 
 func TestInitTemplateErrorsAreTyped(t *testing.T) {
 	offline(t)
+	taskFile := filepath.Join(t.TempDir(), "task.md")
+	if err := os.WriteFile(taskFile, []byte("Do it.\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	_, _, stderr := run(t, "init", filepath.Join(t.TempDir(), "trial"), "--product", "demo", "--template", "cli-quickstart", "--task-file", taskFile)
+	if !strings.Contains(stderr, "--template writes the task") {
+		t.Fatalf("--task-file with a template: %s", stderr)
+	}
 	for _, flags := range [][]string{
 		{"--template", "nope"}, {"--template", ""}, {"--template", "CLI-Quickstart"},
 		{"--template", "cli-quickstart", "--task", "do it"},
-		{"--template", "cli-quickstart", "--task-file", "go.mod"},
+		{"--template", "cli-quickstart", "--task-file", taskFile},
 		{"--template", "nope", "--task", "do it"},
 		{"--template", "cli-quickstart", "--wizard"},
 	} {

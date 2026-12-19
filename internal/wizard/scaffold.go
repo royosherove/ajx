@@ -589,7 +589,7 @@ func Write(o Options) (*Result, error) {
 	if o.Template != "" && !o.Force {
 		// A template's check tests the file its own task asks for; it never mixes with kept files.
 		for _, path := range []string{res.TrialFile, res.PromptFile} {
-			if _, err := os.Stat(path); err == nil {
+			if _, err := os.Lstat(path); err == nil {
 				return nil, spec.Errorf("--template does not change an existing trial: %s exists; use a new folder or --force", path)
 			}
 		}
