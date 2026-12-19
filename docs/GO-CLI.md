@@ -17,7 +17,7 @@ The Go CLI adds:
 - `--json` output on `init`, `validate`, `doctor`, `run`, `status`, `report`,
   `export` and `plugins`;
 - `ajx ci`, a headless evaluation that decides `passed`, `failed` or
-  `inconclusive` and writes `ci-result.json` and `junit.xml`;
+  `inconclusive` and writes `ci-result.json`, `junit.xml` and `ci-summary.md`;
 - `ajx version` and `ajx completion bash|zsh|fish`;
 - `ajx update`, with separate CLI and skill choices and a read-only update check;
 - a trial folder wherever a trial file is expected: `ajx validate trials/my-cli`,
@@ -275,6 +275,7 @@ changes the exit code.
 | `validate --json` | `ok`, `trial` (`id`, `product`, `path`, `sha256`), `prompt` (`path`, `sha256`), `runs[]` (`run_id`, `cell`, `repetition`, `harness`, `model`, `config`, `auth`, `environment`, `agent_configuration`, `backend`), `verify_checks`, `setup`, `teardown`, `preflight`, `identity_cmd_set`, `output_dir`, `warnings[]` (`cell`, `text`), `profiles[]`, `advice[]` (`id`, `state`: `done` or `todo`, `title`, `text`, `fix`: null, or the `file` to edit and the `change` to make), `lines[]` |
 | `doctor --json` | `ready`, `exit_code`, `harnesses[]` (`name`, `checked`: host or container, `installed`, `version`, `verified_live`, `resume`, `reporter`, `clean`, `telemetry`), `reporter` (`harness`, `model`, `auth`, `problems[]`), `cells[]` (`auth`, `auth_identity`, `task_identity`, `default_aws_identity`, `aws_profile_source`, `configuration`, `shell_startup`, `aws_settings_sources`, `warnings[]`, `problems[]`, `runner`, or for environment profiles `backend`, `backend_prerequisites`, `mount_probe`), `command_environments[]` (`cells`, `task_identity`, `preflight[]`, `warnings[]`), `verify[]`, `lines[]`; with `--offline` also `offline`, `config_ok`, `skipped[]` (`scope`, `check`, `name`, `reason`) |
 | `status --json` | `ok`, `exit_code`, `output_dir`, `stages[]`, `runs[]` (`run_id`, `dir`, `stages` (stage to status), `marks[]`, `verified`, `checks_with_auth_errors[]`, `teardown_status`, `cleanup_confirmed`, `stage_errors[]`, and `events[]` with `--tail N`), `cleanup_not_confirmed[]` |
+| `results --json` | `ok`, `exit_code` (as `status`), `summary`, `output_dir`, `index`, `run_files[]` (report file names under `runs/<run_id>/`), `runs[]` (`run_id`, `state`: `finished`, `running`, `interrupted`, `error` or `unfinished`; `verified`, `cleanup`, `cleanup_confirmed`, `review_status`, `asks_total`, `asks[]`: the first three with `id`, `title`, `status`, `evidence[]`, `recheck`; `problems[]`, `missing_files[]` and `checks_with_auth_errors[]` only when not empty), `cleanup_not_confirmed[]` |
 | `run --json` | `ok`, `exit_code`, `output_dir`, `matrix_report`, `markdown`, `order[]`, `status` (the `status --json` document); with `--dry-run`, `plan` (the matrix plan) and `warnings[]` (`cell`, `text`) |
 | `report --json` | `index`, `matrix_markdown`, `matrix_json`, `runs_rendered[]`, `synthesis` |
 | `export --json` | `run_id`, `dest`, `files[]`, `replacements` (label to count), `replacement_order[]`, `warnings[]` |
@@ -304,7 +305,18 @@ with specific problems and remediation when a sandbox prevents it.
 `status --json` includes the observed `runner` state and a
 `runner_state` per attempt. A missing or unrelated folder is an error; a valid
 unstarted trial has an empty run list. Cleanup is confirmed only from recorded
-cleanup results. `console since` and `wait` retain `trial_error` and
+cleanup results. `results` reads the same saved files as `status` and adds each
+run's `review_status` (as `run.json` saved it when the report was rendered) and
+first asks; it renders nothing and calls no model. It is about 4 KB for three
+runs, about 1.4 KB a run: every saved value is cut to one printable line and
+ends in `...`, a value that is not text shows as `(not text)`, and at most
+eight evidence ids, check names and problems are listed; `asks.md` has the full
+text. `problems[]` says what needs attention in a run: a stage that failed, was
+interrupted or is still running, a report that was not rendered, report files
+or a `run.json` that are missing, no recorded outcome, a recorded cleanup that
+is not confirmed, credential errors in checks, or an `asks.json` that is
+missing or unreadable (then `asks_total` is `null`, not `0`). A failed check alone is not a problem: read
+`verified`. `cleanup` is `null` when the run recorded no cleanup. `console since` and `wait` retain `trial_error` and
 `process.stale_lock`, so invalid configuration or a vanished runner cannot
 look like an ordinary idle trial.
 
@@ -333,7 +345,7 @@ It performs these steps, in order:
 5. Runs the planned matrix like `ajx run`, with the same lifecycle, cleanup and
    evidence.
 6. Evaluates each planned attempt from its recorded files and writes
-   `ci-result.json` and `junit.xml`.
+   `ci-result.json`, `junit.xml` and `ci-summary.md`.
 
 | Option | Meaning |
 |---|---|
@@ -448,6 +460,54 @@ One `testsuites` document with two suites:
 A policy may tolerate some failed attempts. JUnit still reports those individual
 failures, so configure your CI publisher accordingly when the acceptance target
 is below 100%. The CLI exit and `ci-result.json` hold the policy decision.
+
+### `ci-summary.md`
+
+A Markdown view of the result, written in the output folder after
+`ci-result.json`: the verdict first, then the reasons, the checks per attempt,
+time and cost, the top asks, and where the files are. Check names, ask titles
+and messages are cut to one line and escaped, so reported text cannot add
+links, HTML, images, issue or commit references or `@mentions`. The escaping
+puts invisible characters into such text: copy commands, paths and numbers
+from `asks.md` and `ci-result.json`, not from the summary. It lists at most 25 attempts, 12
+reasons, 12 failed checks and 5 asks, and is cut at 60,000 bytes so that it
+fits a comment. `ci-result.json` has every attempt, reason and check; each
+run's `asks.md` has its asks.
+
+When `GITHUB_STEP_SUMMARY` is set, as it is in GitHub Actions, `ajx ci` appends
+the same text to that file, so the job page shows it. `ajx ci` posts nothing and
+reads no token. To post the summary as a pull request comment, add a step of
+your own that does it. These are the parts of a job, not a whole workflow:
+
+```yaml
+    permissions:
+      contents: read
+      pull-requests: write
+    steps:
+      - name: Agent usability check
+        run: ajx ci usability/trial.toml --output "$RUNNER_TEMP/ajx" --timeout-grace 60 </dev/null
+      - name: Comment the summary on the pull request
+        if: ${{ !cancelled() && github.event.pull_request.head.repo.full_name == github.repository }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          test -f "$RUNNER_TEMP/ajx/ci-summary.md" || exit 0
+          gh pr comment "$PR_NUMBER" --repo "$GITHUB_REPOSITORY" \
+            --body-file "$RUNNER_TEMP/ajx/ci-summary.md"
+```
+
+Each run of the step adds a new comment.
+
+The condition skips pull requests from forks, where the token cannot comment;
+the step summary still works there. Dependabot pull requests also get a
+read-only token. The file names local paths and whatever the checks and asks say. Review what a
+public comment would show before you turn the step on. A refused invocation
+(busy or used output folder) leaves an earlier `ci-summary.md` as it is and
+still appends its refusal to the step summary. If the summary cannot be written,
+`ajx ci` says so, removes an older `ci-summary.md` and keeps its decision and
+exit code. A `GITHUB_STEP_SUMMARY` inside the output folder, or one that names
+the result, JUnit or doctor file, is refused.
 
 ### What `ajx ci` does not cover
 

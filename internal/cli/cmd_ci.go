@@ -5,8 +5,10 @@ import (
 	"fmt"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -17,6 +19,59 @@ import (
 
 // exit is replaceable in tests.
 var exit = os.Exit
+
+// stepSummary appends the evaluation's Markdown summary to the file that
+// GitHub Actions names in GITHUB_STEP_SUMMARY, when it is set. It writes
+// that local file only: ajx ci posts nothing and reads no token. It refuses
+// a path that is one of the evaluation's own files, which appending would spoil.
+func stepSummary(sess *ci.Session) error {
+	path := os.Getenv("GITHUB_STEP_SUMMARY")
+	if path == "" {
+		return nil
+	}
+	target, _ := os.Stat(path)
+	art := util.MapOr(sess.Result()["artifacts"])
+	own := []string{util.S(art["result"]), util.S(art["junit"]), util.S(art["doctor"]), sess.SummaryPath()}
+	claimed := sess.Claimed()
+	own = append(own, claimed[1], claimed[2])
+	if out := util.OrStr(util.S(art["output_dir"]), claimed[0]); out != "" {
+		// Nothing in the output folder is a step summary: appending would spoil a saved file.
+		resolved := filepath.Clean(path)
+		if abs, err := filepath.Abs(path); err == nil {
+			resolved = abs
+		}
+		if dir, err := filepath.EvalSymlinks(filepath.Dir(resolved)); err == nil {
+			resolved = filepath.Join(dir, filepath.Base(resolved))
+		}
+		if real, err := filepath.EvalSymlinks(resolved); err == nil {
+			resolved = real
+		}
+		root := out
+		if real, err := filepath.EvalSymlinks(out); err == nil {
+			root = real
+		}
+		if rel, err := filepath.Rel(root, resolved); err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+			return fmt.Errorf("GITHUB_STEP_SUMMARY is inside this evaluation's output folder: %s", path)
+		}
+	}
+	for _, p := range own {
+		if p == "" {
+			continue
+		}
+		if st, err := os.Stat(p); filepath.Clean(p) == filepath.Clean(path) || (err == nil && target != nil && os.SameFile(st, target)) {
+			return fmt.Errorf("GITHUB_STEP_SUMMARY names one of this evaluation's own files: %s", path)
+		}
+	}
+	f, err := os.OpenFile(path, os.O_APPEND|os.O_WRONLY|os.O_CREATE, 0o644)
+	if err != nil {
+		return err
+	}
+	if _, err = f.WriteString(sess.Summary()); err != nil {
+		f.Close()
+		return err
+	}
+	return f.Close()
+}
 
 func cmdCI(ns *Namespace) (int, error) {
 	var rate *float64
@@ -43,6 +98,14 @@ func cmdCI(ns *Namespace) (int, error) {
 		Run: runner.RunMatrixLocked,
 	})
 	grace := ns.IntPtr("timeout_grace")
+	var stepOnce sync.Once // the abort path and the normal path may both get here
+	appendStep := func(tell func(string)) {
+		stepOnce.Do(func() {
+			if err := stepSummary(sess); err != nil {
+				tell("ci: step summary not written: " + err.Error())
+			}
+		})
+	}
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -77,6 +140,7 @@ func cmdCI(ns *Namespace) (int, error) {
 						if p, _ := sess.Paths(); p != "" {
 							fmt.Fprintln(Stderr, "ci: result "+p)
 						}
+						appendStep(func(m string) { fmt.Fprintln(Stderr, m) })
 						exit(code)
 					})
 				}
@@ -113,6 +177,10 @@ func cmdCI(ns *Namespace) (int, error) {
 	if junitPath != "" {
 		say("ci: junit  " + junitPath)
 	}
+	if p := sess.SummaryPath(); p != "" {
+		say("ci: summary " + p)
+	}
+	appendStep(say)
 	if code == ci.ExitInterrupted {
 		fmt.Fprintln(Stderr, "ajx: interrupted. Captured evidence is kept; rerun the same command to finish the remaining stages.")
 	}
