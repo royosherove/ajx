@@ -36,12 +36,12 @@ func TestInitTemplateListsAndWritesTheTemplates(t *testing.T) {
 			t.Fatalf("%s: validate does not warn about the unfilled task: %v\n%s", name, err, strings.Join(lines, "\n"))
 		}
 	}
-	// A template that wrote nothing (the files were kept) is not reported as used.
+	// A template over an existing trial is refused; nothing changes.
 	dir := filepath.Join(t.TempDir(), "trial")
-	run(t, "init", dir, "--product", "demo", "--template", "cli-quickstart", "--json")
-	_, out, _ := run(t, "init", dir, "--product", "demo", "--template", "api-first-request", "--json")
-	if doc := decode(t, out); doc["template"] != nil || len(util.List(doc["kept"])) != 2 {
-		t.Fatalf("kept trial: %s", out)
+	run(t, "init", dir, "--product", "demo", "--json")
+	code, out, _ := run(t, "init", dir, "--product", "demo", "--template", "api-first-request", "--json")
+	if doc := decode(t, out); code != 2 || doc["ok"] != false || !strings.Contains(util.S(util.Get(doc, "error", "message")), "--force") {
+		t.Fatalf("kept trial: %d %s", code, out)
 	}
 	// Without --template the document still lists them, and names none.
 	_, out, _ = run(t, "init", filepath.Join(t.TempDir(), "trial"), "--product", "demo", "--json")
@@ -60,6 +60,8 @@ func TestInitTemplateErrorsAreTyped(t *testing.T) {
 	for _, flags := range [][]string{
 		{"--template", "nope"}, {"--template", ""}, {"--template", "CLI-Quickstart"},
 		{"--template", "cli-quickstart", "--task", "do it"},
+		{"--template", "cli-quickstart", "--task-file", "go.mod"},
+		{"--template", "nope", "--task", "do it"},
 		{"--template", "cli-quickstart", "--wizard"},
 	} {
 		dir := filepath.Join(t.TempDir(), "trial")
@@ -72,7 +74,7 @@ func TestInitTemplateErrorsAreTyped(t *testing.T) {
 			t.Fatalf("%v wrote files", flags)
 		}
 	}
-	_, out, _ := run(t, "init", filepath.Join(t.TempDir(), "trial"), "--product", "demo", "--json", "--template", "nope")
+	_, out, _ := run(t, "init", filepath.Join(t.TempDir(), "trial"), "--product", "demo", "--json", "--template", "nope", "--task", "do it")
 	message := util.S(util.Get(decode(t, out), "error", "message"))
 	if !strings.HasPrefix(message, "--template must be one of ") {
 		t.Fatalf("the error does not name the flag: %s", message)
@@ -105,6 +107,10 @@ func TestInitTemplateInATerminal(t *testing.T) {
 	code, out, stderr := run(t, "init", dir, "--product", "demo", "--template", "sdk-first-call")
 	if code != 0 || !strings.Contains(out, "Next: replace the <...> block in ") {
 		t.Fatalf("%d %s %s", code, out, stderr)
+	}
+	// The person at the terminal gets the browser hand-off, not the text meant for an agent.
+	if !strings.Contains(out, "in the browser with ajx console '") || strings.Contains(out, "--no-open") {
+		t.Fatalf("terminal text with a template: %s", out)
 	}
 	// Without --product there is nothing to ask in a form: a usage error names the flag.
 	code, _, stderr = run(t, "init", filepath.Join(t.TempDir(), "trial"), "--template", "sdk-first-call")

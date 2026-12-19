@@ -14,31 +14,28 @@ import (
 // Words a task prompt or a check name must never hold (SKILL.md, "Rules that
 // keep the trial honest"): evaluation, observation, expected trouble, a way round it.
 var dishonest = regexp.MustCompile(`(?i)ajx|evaluat|benchmark|observ|friction|difficult|confus|struggl|workaround|` +
-	`new users?|\b(trial|harness|tests?|tested|testing|fails?|failed|failure|problems?|issues?|bugs?|instead|report)\b`)
+	`new users?|measur|expect|\b(trial|harness|errors?|hard|known|study|tests?|tested|testing|fails?|failed|failure|problems?|issues?|bugs?|instead|report)\b`)
 
 // The shipped shapes, word for word: a change to what the worker reads, or to
 // what counts as success, has to be made here too.
-var shipped = map[string][4]string{
+var shipped = map[string][3]string{
 	"cli-quickstart": {
 		"Install {product} and get a first result from it. Save what it prints to result.txt in this folder.",
-		"test -s result.txt", "result.txt holds the output",
-		"proves result.txt exists and is not empty; does not prove its content is right"},
+		"test -s result.txt", "result.txt exists and is not empty"},
 	"sdk-first-call": {
 		"Write a short program that makes a first call with {product}. Run it and save what the call returns to\n" +
 			"result.txt in this folder.",
-		"test -s result.txt", "result.txt holds what the call returned",
-		"proves result.txt exists and is not empty; does not prove its content is right"},
+		"test -s result.txt", "result.txt exists and is not empty"},
 	"api-first-request": {
 		"Make a first request to {product} and save the response body to response.json in this folder.",
-		"test -s response.json", "response.json holds the response body",
-		"proves response.json exists and is not empty; does not prove its content is right"},
+		"test -s response.json", "response.json exists and is not empty"},
 }
 
 func TestTemplatesAreExactlyTheShippedShapes(t *testing.T) {
 	check := regexp.MustCompile(`^test -s [a-z]+\.[a-z]+$`)
 	for _, tpl := range Templates() {
 		want, ok := shipped[tpl.Name]
-		if !ok || [4]string{tpl.Prompt, tpl.Check, tpl.CheckName, tpl.CheckScope} != want {
+		if !ok || [3]string{tpl.Prompt, tpl.Check, tpl.CheckName} != want {
 			t.Fatalf("%s changed: %+v", tpl.Name, tpl)
 		}
 		if found := dishonest.FindString(tpl.Prompt + " " + tpl.CheckName); found != "" {
@@ -95,11 +92,11 @@ func TestEveryTemplateWritesANeutralTaskShapeAndARealCheck(t *testing.T) {
 		if checks[0]["type"] != "shell" || run != tpl.Check || TrivialCheck(run) || strings.TrimSpace(run) == "true" {
 			t.Fatalf("%s: not a real outcome check: %v", tpl.Name, checks[0])
 		}
-		// What the check does not prove is recorded with it, not only in a comment.
-		if checks[0]["scope"] != tpl.CheckScope || checks[0]["name"] != tpl.CheckName {
+		// The name says exactly what the check proves, no more.
+		if checks[0]["name"] != tpl.CheckName || checks[0]["scope"] != nil {
 			t.Fatalf("%s: check %v", tpl.Name, checks[0])
 		}
-		if !r.CheckBlank || !strings.Contains(string(trial), CheckBlank+"\n[[verify]]\n") {
+		if !r.CheckBlank || !strings.Contains(string(trial), "[[verify]]\n"+CheckBlank+"\nname = ") {
 			t.Fatalf("%s: the check's blank is not marked:\n%s", tpl.Name, trial)
 		}
 	}
@@ -124,6 +121,25 @@ func TestTemplateRulesForOtherInputs(t *testing.T) {
 		Checks: []string{"file:out/*.json"}})
 	if err != nil || !r.Valid || r.VerifyChecks != 1 || r.CheckBlank {
 		t.Fatalf("explicit check: %v %+v", err, r)
+	}
+	// A template never mixes with files that are kept: its check would test a file the kept prompt never asks for.
+	for _, kept := range []string{"task-prompt.md", "trial.toml"} {
+		dir := filepath.Join(t.TempDir(), "trial")
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, kept), []byte("Deploy the sample app.\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := Write(Options{Dir: dir, Product: "demo", Template: "api-first-request"}); err == nil {
+			t.Fatalf("template written beside a kept %s", kept)
+		}
+		if entries, _ := os.ReadDir(dir); len(entries) != 1 {
+			t.Fatalf("kept %s: something was written", kept)
+		}
+		if r, err := Write(Options{Dir: dir, Product: "demo", Template: "api-first-request", Force: true}); err != nil || !r.Valid {
+			t.Fatalf("--force with a template: %v", err)
+		}
 	}
 	// No template: the scaffold is unchanged and still counts as unfilled.
 	r, err = Write(Options{Dir: filepath.Join(t.TempDir(), "trial"), Product: "demo"})
