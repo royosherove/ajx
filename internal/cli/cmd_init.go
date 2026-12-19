@@ -114,6 +114,8 @@ func cmdInit(ns *Namespace) (int, error) {
 	nextArgv := [][]string{{"ajx", "validate", r.TrialFile}, {"ajx", "doctor", r.TrialFile},
 		{"ajx", "console", r.Dir, "--no-open"}, {"ajx", "run", r.TrialFile}}
 	nextWhen := []string{"always", "always", "person_present", "unattended"}
+	nextNote := "Run the commands in order. The last two are alternatives, run only one: the console when a person is present " +
+		"(the default hand-off), or run when unattended or when the person asked to stay in chat."
 	nextCommands := []string{}
 	for _, argv := range nextArgv {
 		nextCommands = append(nextCommands, initCommand(argv[1], argv[2], argv[3:]...))
@@ -124,7 +126,7 @@ func cmdInit(ns *Namespace) (int, error) {
 		code = 2
 		problem = util.M{"type": "trial_file_error", "message": r.Problem}
 		missing = []string{"fix trial.toml: " + r.Problem}
-		nextCommands, nextArgv, nextWhen = []string{}, [][]string{}, []string{}
+		nextCommands, nextArgv, nextWhen, nextNote = []string{}, [][]string{}, []string{}, ""
 		fmt.Fprintln(Stderr, "trial file error: "+r.Problem)
 	}
 	next := "Next: "
@@ -147,7 +149,7 @@ func cmdInit(ns *Namespace) (int, error) {
 			"prompt_sha256": r.PromptSHA256,
 			"trial_id":      nilIfEmpty(r.ID), "harness": nilIfEmpty(r.Harness), "harnesses": strs(r.Harnesses),
 			"reporter": nilIfEmpty(r.Reporter), "valid": r.Valid, "problem": nilIfEmpty(r.Problem), "error": problem,
-			"next": nextCommands, "next_argv": nextArgv, "next_when": nextWhen, "missing": missing,
+			"next": nextCommands, "next_argv": nextArgv, "next_when": nextWhen, "next_note": nilIfEmpty(nextNote), "missing": missing,
 			"run_requires": []string{"complete the task and success checks", "doctor reports ready", "the trial scope is authorized"}})
 		return code, nil
 	}
