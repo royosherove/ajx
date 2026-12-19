@@ -25,8 +25,9 @@ as `bin/ajx-python`: use `python3 <skill-dir>/bin/ajx-python ...` only when the
 trial requires Python plugins. Native AJX does not execute Python plugins.
 Never replace an installed native CLI with a source launcher as a setup fix.
 
-Use `ajx docs` to list the bundled references without network access. Read
-`ajx docs briefing` for planning, `ajx docs environments` for explicit profiles,
+For a first console trial, read `ajx docs first-trial` first: one short page
+with the exact commands in order. Use `ajx docs` to list the bundled references
+without network access. Read `ajx docs briefing` for planning, `ajx docs environments` for explicit profiles,
 `ajx docs console` for console handoffs, and `ajx docs artifacts` when inspecting
 saved results.
 

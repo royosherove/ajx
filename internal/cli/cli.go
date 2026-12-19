@@ -108,8 +108,8 @@ func BuildParser() *Parser {
 		Help: "success check: a shell command, file:GLOB or http:URL (repeatable)"})
 	s.Add(&Arg{Flags: []string{"--check-name"}, Kind: Append, Metavar: "NAME",
 		Help: "readable check name; supply one per --check in the same order, or omit all (repeatable)"})
-	s.IntOpt("--timeout", "SECONDS", "worker time limit (default 1800)", nil)
-	s.Opt("--max-budget-usd", "USD", "positive worker budget; enforcement depends on the harness, excluding reporting calls")
+	s.IntOpt("--timeout", "SECONDS", "worker time limit (default 900)", nil)
+	s.Opt("--max-budget-usd", "USD", "positive worker budget (default 5 where the harness enforces one: claude-code); excludes reporting calls")
 	s.IntOpt("--repetitions", "N", "attempts per cell (default 1)", nil)
 	s.Opt("--fixture", "DIR", "starting files copied into every fresh workspace")
 	s.Opt("--environment", "NAME", "local (default) or container")
@@ -125,7 +125,7 @@ func BuildParser() *Parser {
 	s.Pos("dir", "")
 
 	s = on(sub.Add("docs", "read bundled documentation without network access"), cmdDocs)
-	s.OptPos("topic", "guide, trial, briefing, environments, console, checks, reporting, artifacts or measurement; omit to list topics")
+	s.OptPos("topic", "first-trial, guide, trial, briefing, environments, console, checks, reporting, artifacts or measurement; omit to list topics")
 	jsonFlag(s, "the topic list or document")
 
 	s = on(sub.Add("plugins", ""), cmdPlugins)

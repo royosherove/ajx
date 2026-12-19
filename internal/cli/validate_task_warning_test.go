@@ -64,8 +64,13 @@ func TestValidateWarnsOnUnfilledTask(t *testing.T) {
 				}
 				return
 			}
-			if len(got) != 1 || !strings.Contains(got[0], tc.want) || !strings.Contains(got[0], prompt) {
-				t.Fatalf("want one %q warning naming %s, got %q", tc.want, prompt, got)
+			// The warning names the resolved file (a temporary folder can sit behind a link).
+			named, err := filepath.EvalSymlinks(prompt)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(got) != 1 || !strings.Contains(got[0], tc.want) || !strings.Contains(got[0], " "+named+" ") {
+				t.Fatalf("want one %q warning naming %s, got %q", tc.want, named, got)
 			}
 			code, text, _ := run(t, "validate", trial)
 			if code != 0 || strings.Count(text, "WARNING "+got[0]+"\n") != 1 {

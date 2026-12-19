@@ -98,6 +98,7 @@ Read the bundled references directly, without a source checkout or network:
 
 ```sh
 ajx docs                  # list available topics
+ajx docs first-trial      # one page: a first console trial, commands in order
 ajx docs guide            # coordinator workflow
 ajx docs trial            # complete trial.toml example
 ajx docs briefing         # task planning and configuration boundaries
@@ -210,6 +211,14 @@ block with your outcome, materials and boundaries, and tighten the check;
 combined with `--task`, `--task-file` or `--wizard`, and the wizard is not
 started for it, so `--product` must be given; `--check` replaces the
 template's check.
+
+A first trial gets visible limits: the scaffold writes `timeout_seconds = 900`,
+and `max_budget_usd = 5` when the worker harness enforces a spend cap (today
+`claude-code`). For the other built-in harnesses the cap stays a comment that
+says it is not enforced, so the time limit is what limits a run; for a plugin
+harness the comment says that ajx cannot tell. `--timeout` and
+`--max-budget-usd` each override their default. Trial files that omit these
+keys keep the loader's defaults (1800 seconds, no cap).
 
 An explicit `--task` is the complete prompt. `--material` records allowed
 materials in the trial metadata and does not append them to that prompt;
