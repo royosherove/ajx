@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"encoding/json"
 	"fmt"
 	"path/filepath"
 	"strings"
@@ -18,13 +19,28 @@ const (
 	resultsCheckMax = 160
 	resultsIDMax    = 40
 	resultsEvidence = 8
+	resultsProblems = 8
 )
+
+// field is a saved scalar, cut; nil stays nil.
+func field(v any) any {
+	if v == nil {
+		return nil
+	}
+	return cut(v, resultsIDMax)
+}
 
 // resultsFiles are the report files of one run, under <output_dir>/runs/<run_id>/.
 var resultsFiles = []string{"report.html", "pretty-journey.html", "asks.md", "journey.md", "run.json"}
 
-// cut makes saved text one printable line of at most n characters.
+// cut makes a saved value one printable line of at most n characters. Saved
+// files are data: a value that is not text or a number is named, not printed.
 func cut(v any, n int) string {
+	switch v.(type) {
+	case nil, string, bool, float64, int, int64, json.Number:
+	default:
+		return "(not text)"
+	}
 	s := strings.Join(strings.Fields(strings.Map(func(r rune) rune {
 		if unicode.IsControl(r) {
 			return ' '
@@ -44,7 +60,7 @@ func runState(s util.M) (string, []any) {
 	stages := util.MapOr(s["stages"])
 	for _, e := range util.Maps(s["stage_errors"]) {
 		state = "error"
-		problems = append(problems, cut(util.S(e["stage"])+" error: "+util.Str(e["error"]), resultsCheckMax))
+		problems = append(problems, cut(cut(e["stage"], resultsIDMax)+" error: "+cut(e["error"], resultsCheckMax), resultsCheckMax))
 	}
 	for _, name := range runner.Stages {
 		switch util.S(stages[name]) {
@@ -89,11 +105,20 @@ func resultsDoc(path string) (int, util.M, error) {
 	for _, s := range util.Maps(status["runs"]) {
 		dir := util.S(s["dir"])
 		state, problems := runState(s)
-		run := util.M{"run_id": s["run_id"], "state": state, "verified": s["verified"], "cleanup": s["teardown_status"],
-			"cleanup_confirmed": s["cleanup_confirmed"], "review_status": util.ReadMap(filepath.Join(dir, "run.json"))["review_status"],
+		saved, runErr := util.ReadMapStrict(filepath.Join(dir, "run.json"))
+		run := util.M{"run_id": field(s["run_id"]), "state": state, "verified": field(s["verified"]), "cleanup": field(s["teardown_status"]),
+			"cleanup_confirmed": s["cleanup_confirmed"] == true, "review_status": field(saved["review_status"]),
 			"asks_total": nil, "asks": []any{}}
-		saved, err := util.ReadMapStrict(filepath.Join(dir, "asks.json"))
-		if list, ok := saved["asks"].([]any); err == nil && ok {
+		if state == "finished" {
+			if runErr != nil || len(saved) == 0 {
+				problems = append(problems, "run.json is missing or unreadable")
+			}
+			if s["verified"] == nil {
+				problems = append(problems, "no verified outcome is recorded")
+			}
+		}
+		register, err := util.ReadMapStrict(filepath.Join(dir, "asks.json"))
+		if list, ok := register["asks"].([]any); err == nil && ok {
 			run["asks_total"] = len(list)
 			asks := []any{}
 			for i, a := range util.Maps(list) {
@@ -102,7 +127,10 @@ func resultsDoc(path string) (int, util.M, error) {
 				}
 				refs := util.Strings(a["event_refs"])
 				evidence := []any{}
-				for j, ref := range refs {
+				for j, ref := range util.List(a["event_refs"]) {
+					if ref == nil {
+						continue
+					}
 					if j == resultsEvidence {
 						evidence = append(evidence, fmt.Sprintf("and %d more", len(refs)-j))
 						break
@@ -125,13 +153,27 @@ func resultsDoc(path string) (int, util.M, error) {
 		}
 		if len(missing) > 0 {
 			run["missing_files"] = missing
+			if state == "finished" {
+				problems = append(problems, "report files are missing: "+strings.Join(util.Strings(missing), ", "))
+			}
 		}
 		if s["cleanup_confirmed"] != true && s["teardown_status"] != nil {
 			problems = append(problems, "cleanup is not confirmed")
 		}
 		if errs := util.List(s["checks_with_auth_errors"]); len(errs) > 0 {
-			run["checks_with_auth_errors"] = errs
-			problems = append(problems, cut("credential errors in checks: "+strings.Join(util.Strings(errs), ", "), resultsCheckMax))
+			names := []any{}
+			for j, name := range errs {
+				if j == resultsEvidence {
+					names = append(names, fmt.Sprintf("and %d more", len(errs)-j))
+					break
+				}
+				names = append(names, cut(name, resultsTitleMax))
+			}
+			run["checks_with_auth_errors"] = names
+			problems = append(problems, cut("credential errors in checks: "+strings.Join(util.Strings(names), ", "), resultsCheckMax))
+		}
+		if len(problems) > resultsProblems {
+			problems = append(problems[:resultsProblems:resultsProblems], fmt.Sprintf("and %d more", len(problems)-resultsProblems))
 		}
 		if len(problems) > 0 {
 			run["problems"] = problems

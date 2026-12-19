@@ -287,12 +287,14 @@ unstarted trial has an empty run list. Cleanup is confirmed only from recorded
 cleanup results. `results` reads the same saved files as `status` and adds each
 run's `review_status` (as `run.json` saved it when the report was rendered) and
 first asks; it renders nothing and calls no model. It is about 4 KB for three
-runs, about 1.4 KB a run: text is cut to one line and ends in `...`, and at
-most eight evidence ids are listed per ask; `asks.md` has the full text.
-`problems[]` says what needs attention in a run: a stage that failed, was
-interrupted or is still running, cleanup that is not confirmed, credential
-errors in checks, or an `asks.json` that is missing or unreadable (then
-`asks_total` is `null`, not `0`). A failed check alone is not a problem: read
+runs, about 1.4 KB a run: every saved value is cut to one printable line and
+ends in `...`, a value that is not text shows as `(not text)`, and at most
+eight evidence ids, check names and problems are listed; `asks.md` has the full
+text. `problems[]` says what needs attention in a run: a stage that failed, was
+interrupted or is still running, a report that was not rendered, report files
+or a `run.json` that are missing, no recorded outcome, a recorded cleanup that
+is not confirmed, credential errors in checks, or an `asks.json` that is
+missing or unreadable (then `asks_total` is `null`, not `0`). A failed check alone is not a problem: read
 `verified`. `cleanup` is `null` when the run recorded no cleanup. `console since` and `wait` retain `trial_error` and
 `process.stale_lock`, so invalid configuration or a vanished runner cannot
 look like an ordinary idle trial.
