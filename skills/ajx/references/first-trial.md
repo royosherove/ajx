@@ -12,7 +12,7 @@ ajx console stop trials/demo-finished
 ```
 
 `since` prints a `headline` and, per run, `verified`, `cleanup`, `review_status`, `asks` and
-the report `files`. Your own trial looks the same when it is done.
+the report `files`. Your own trial ends the same way.
 
 ## 1. Scaffold the trial
 
@@ -27,7 +27,7 @@ harness names. Use `--task-file FILE` for a prompt that is already in a file.
 
 ## 2. Fill the task and one outcome check
 
-`init` wrote both from the flags above. Open them and make them true:
+`init` wrote both from the flags. Open them and make them true:
 
 - `task-prompt.md`: what a real user would ask, and the materials they would get. No hints,
   no expected problems, no AJX words.
@@ -36,6 +36,7 @@ harness names. Use `--task-file FILE` for a prompt that is already in a file.
 ```toml
 [[verify]]
 name = "out.csv is not empty"
+type = "shell"
 run = "test -s out.csv"
 ```
 
@@ -52,7 +53,7 @@ ajx doctor trials/my-cli/trial.toml
 ```
 
 `validate` must exit 0 and print `verify checks=1`. `doctor` must end with `READY`. Do not
-go on while it says `NOT READY`; tell the user what is missing.
+go on while it says `NOT READY`; tell the user what is missing, and show them any `WARNING`.
 
 ## 4. Hand off to the user in the console
 
@@ -61,7 +62,8 @@ ajx console trials/my-cli --no-open
 ```
 
 Give the user the printed link. They review the plan and press **Check and start**. You
-cannot see the page. Never start, stop or approve for them. If they approve in chat instead:
+cannot see the page. Never start, stop or approve a run for them. `ajx console stop
+trials/my-cli` closes the page, never a run. If they approve in chat:
 
 ```sh
 ajx console start trials/my-cli --plan <plan.sha from since> --quote "<their words>"
@@ -75,11 +77,11 @@ ajx console since trials/my-cli --cursor 0
 
 Run it before each reply about the trial, with the `cursor` it returned last time. Answer
 `messages_for_agent`. The trial is done when `headline` says `1 of 1 attempts finished`.
-Then tell the user, in this order: was the outcome verified (`verified`), did cleanup and
-reporting finish (`cleanup`, `review_status`), and the top asks from `files.asks`. Point to
-`files.report`.
+Then tell the user, in this order, from `runs[]`: was the outcome verified (`verified`), did
+cleanup and reporting finish (`cleanup`, `review_status`), and the top asks from the file
+`files.asks`. Point to `files.report`.
 
 ## More
 
-A real small trial to copy: `examples/jq-smoke`. The full guide: `ajx docs guide`. Planning
-choices: `ajx docs briefing`. Everything about the console: `ajx docs console`.
+A real small trial to copy: `<skill-dir>/examples/jq-smoke`. The full guide: `ajx docs guide`. Planning
+choices: `ajx docs briefing`. The console: `ajx docs console`.
