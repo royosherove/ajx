@@ -21,6 +21,10 @@ func withAsks(run func(context.Context, util.M, runner.MatrixOpts, *runner.Matri
 			util.M{"id": "ASK-002", "title": "Say what was written", "evidence_status": "observed_friction", "event_refs": []any{"E-007"}}}})
 		util.WriteJSON(filepath.Join(dir, "measurements.json"), util.M{"task_summary": util.M{"tool_calls": 5, "failed_tool_calls": 1,
 			"output_tokens": 2862, "model_ids": []any{"example-model"}}})
+		if strings.Contains(title, "|") { // the hostile case also gets a hostile failed check
+			util.WriteJSON(filepath.Join(dir, "verify.json"), util.M{"outcome": "failed", "passed": 0, "total": 1,
+				"checks_with_auth_errors": []any{}, "checks": []any{util.M{"name": "ok | <b>x</b>", "passed": false, "detail": "exit=1"}}})
+		}
 		return meta, err
 	}
 }
@@ -101,19 +105,19 @@ func TestSummaryOfAFailedEvaluationNamesReasonsAndFailedChecks(t *testing.T) {
 	if !strings.HasPrefix(md, "## AJX: ❌ failed\n\n**p** · trial `t` · 3 of 4 runs passed · cleanup confirmed for 3 of 4") {
 		t.Errorf("verdict:\n%s", md)
 	}
-	if !strings.Contains(md, "- **failure** `success_rate_below_target`") || !strings.Contains(md, "| `a-r2` | failed | 0 of 1 | auth\\_errors, not confirmed |") ||
-		!strings.Contains(md, "- `a-r2`: ok") {
+	if !strings.Contains(md, "- **failure** `success_rate_below_target`") || !strings.Contains(md, "| `a-r2` | failed | 1 of 1 | auth\\_errors, not confirmed |") ||
+		!strings.Contains(md, "Checks that did not pass:\n\n- `a-r2`: ok\n") {
 		t.Errorf("reasons or failed checks missing:\n%s", md)
 	}
-	if strings.Index(md, "- **failure**") > strings.Index(md, "### Checks") {
-		t.Error("reasons come after the checks")
+	if strings.Index(md, "- **failure**") > strings.Index(md, "- **warning**") || strings.Index(md, "- **warning**") > strings.Index(md, "### Checks") {
+		t.Error("reasons must come before the checks, failures before warnings")
 	}
 }
 
 // Ask titles and check names are written by a model or a user: they must not
 // break the table, notify people or add links when posted as a comment.
 func TestSummaryNeutralisesMarkdownInReportedText(t *testing.T) {
-	trial := writeTrial(t, 1, strings.Replace(oneCheck, `name = "ok"`, `name = "ok | <b>x</b>"`, 1))
+	trial := writeTrial(t, 1, oneCheck)
 	out := filepath.Join(t.TempDir(), "out")
 	evil := "Fix | this\n## now @octocat [click](https://example.com) <img src=x> `tick` " + strings.Repeat("long ", 80)
 	s := New(Options{Trial: trial, Output: out}, hooks(0, withAsks(fakeRun(map[string]attempt{
@@ -138,7 +142,7 @@ func TestSummaryNeutralisesMarkdownInReportedText(t *testing.T) {
 	if !strings.Contains(row, "...") || len(row) > 400 {
 		t.Errorf("long title not cut: %d bytes", len(row))
 	}
-	if strings.Contains(md, "<b>x</b>") || !strings.Contains(md, `ok \| &lt;b&gt;x&lt;/b&gt;`) {
+	if strings.Contains(md, "<b>x</b>") || !strings.Contains(md, "- `a-r1`: ok \\| &lt;b&gt;x&lt;/b&gt; (exit=1)") {
 		t.Errorf("check name not neutralised:\n%s", section(t, md, "Checks"))
 	}
 }
