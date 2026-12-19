@@ -648,6 +648,46 @@ class ReviewRegressionTest(unittest.TestCase):
                 self.assertEqual(cli.main(["validate", str(tmp / "trial.toml")]), 0)
                 self.assertEqual(cli.main(["plugins"]), 0)
 
+    def test_validate_and_dry_run_warn_on_unfilled_task(self):
+        import contextlib, io
+        cli = _cli()
+        placeholder = cli.PROMPT_TEMPLATE[cli.PROMPT_TEMPLATE.index("<"):].strip().split("\n")
+        real = "I want to try p.\n\nInstall it from the README and print its version.\n"
+        with tempfile.TemporaryDirectory() as tmp:
+            trial, prompt = _trial(tmp, ""), (Path(tmp) / "task-prompt.md").resolve()
+            warning = ("WARNING task prompt still holds the placeholder text from ajx init: replace the <...> "
+                       f"lines in {prompt} with the real task\n")
+            for name, text, warned in [
+                    ("untouched scaffold", cli.PROMPT_TEMPLATE.replace("{product}", "p"), True),
+                    ("placeholder line left among real text", real + placeholder[1] + "\nAlso clean up.\n", True),
+                    ("indented placeholder line", real + "   " + placeholder[0] + "  \r\n", True),
+                    ("real task", real, False),
+                    ("real task quoting similar words",
+                     real + "Describe the real outcome you want in a <placeholder> file.\n", False)]:
+                with self.subTest(name):
+                    prompt.write_bytes(text.encode())
+                    for args, stream in ((["validate", str(trial)], "out"), (["run", str(trial), "--dry-run"], "err")):
+                        output, diagnostic = io.StringIO(), io.StringIO()
+                        with contextlib.redirect_stdout(output), contextlib.redirect_stderr(diagnostic):
+                            self.assertEqual(cli.main(args), 0)
+                        shown = {"out": output, "err": diagnostic}[stream].getvalue()
+                        self.assertEqual(shown.count(warning), 1 if warned else 0, shown)
+                        self.assertEqual((output.getvalue() + diagnostic.getvalue()).count("WARNING task prompt"),
+                                         1 if warned else 0)
+                    self.assertTrue(output.getvalue().startswith("{"))  # the dry-run plan stays alone on stdout
+            # Cleanup reads the prompt copy saved with the plan; that copy must not be edited.
+            prompt.write_bytes(cli.PROMPT_TEMPLATE.encode())
+            with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+                self.assertEqual(cli.main(["run", str(trial), "--dry-run"]), 0)
+            attempt = Path(tmp) / "ajx-reports" / "p" / "t" / "runs" / "f-r1"
+            attempt.mkdir(parents=True)
+            write_json(attempt / "state.json", {"stages": {}})
+            prompt.write_text(real)
+            output, diagnostic = io.StringIO(), io.StringIO()
+            with contextlib.redirect_stdout(output), contextlib.redirect_stderr(diagnostic):
+                self.assertEqual(cli.main(["run", str(trial), "--stages", "teardown", "--dry-run"]), 0)
+            self.assertNotIn("WARNING", output.getvalue() + diagnostic.getvalue())
+
     def test_timeout_kills_worker_and_records_stop_reason(self):
         from ajx.util import run_streaming
         with tempfile.TemporaryDirectory() as tmp:
