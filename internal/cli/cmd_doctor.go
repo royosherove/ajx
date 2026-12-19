@@ -325,7 +325,7 @@ func doctorCells(sp util.M, tmp string, r *report, offline bool) (bool, error) {
 	var reporterProblems []string
 	reporterProbe := plugin.CommandProbe{}
 	if offline {
-		r.skip("reporter", "sign_in", "model sign-in", nil)
+		r.skip("reporter", "sign_in", "model sign-in and credentials", nil)
 		r.skip("reporter", "model_identity", "model identity", nil)
 		reporterProblems = pythonAuthProblems(reporterAuth)
 	} else {
@@ -405,7 +405,7 @@ func doctorCells(sp util.M, tmp string, r *report, offline bool) (bool, error) {
 			}
 			ok = ok && healthy
 			if offline {
-				r.skip(id, "sign_in", "model sign-in", nil)
+				r.skip(id, "sign_in", "model sign-in and credentials", nil)
 			}
 			if len(probs) > 0 {
 				r.line("    PROBLEMS: %s", spec.ReprList(probs))
@@ -450,7 +450,7 @@ func doctorCells(sp util.M, tmp string, r *report, offline bool) (bool, error) {
 		}
 		authIdent := util.Str(checks["auth_identity"])
 		if offline {
-			r.skip(id, "sign_in", "model sign-in", nil)
+			r.skip(id, "sign_in", "model sign-in and credentials", nil)
 			r.skip(id, "model_identity", "model identity", nil)
 		} else {
 			r.line("    harness auth identity (model credentials): %s", util.OrStr(authIdent, "n/a"))

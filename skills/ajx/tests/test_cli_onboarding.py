@@ -129,8 +129,8 @@ class OnboardingTest(unittest.TestCase):
                 self.assertEqual("SKIPPED" in text, bool(flags), text)
                 if flags:
                     self.assertNotIn("READY", text)
-                    for line in ("reporter: model sign-in", "reporter: model identity", "worker: model sign-in",
-                                 "worker: model identity", "worker: task identity",
+                    for line in ("reporter: model sign-in and credentials", "reporter: model identity",
+                                 "worker: model sign-in and credentials", "worker: model identity", "worker: task identity",
                                  "worker: task identity in the verify/teardown shell", "worker: preflight reach"):
                         self.assertIn(f"    SKIPPED (--offline) {line}\n", text)
                     self.assertIn("(7 marked SKIPPED above)", text)

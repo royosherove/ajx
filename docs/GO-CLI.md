@@ -237,12 +237,13 @@ boolean carries the same verdict. Readiness covers the checked prerequisites,
 not authorization or a guarantee that the task will succeed.
 `doctor --offline` checks configuration only. It runs no sign-in, model or task
 identity, preflight or container-engine command, prints one `SKIPPED (--offline)`
-line for each check it left out, and never says `READY`: a passing run ends with
+line for each check it left out, and never claims readiness: a passing run ends with
 `CONFIG OK, SIGN-IN NOT CHECKED` (exit 0) and a failing one with
 `NOT READY (offline)` (exit 1). In JSON, `offline` is `true`, `config_ok` holds
 the result of the checks that ran, `skipped[]` lists the rest, and `ready` is
 `null` when the configuration passed (`false` when it did not), so it is `true`
-only after a full `ajx doctor`.
+only after a full `ajx doctor`. The skipped `sign_in` check covers all an auth
+profile checks about its own credentials: a login file, a required variable.
 `validate` and `run --dry-run` warn, without changing the exit code, when the
 task prompt still holds the placeholder text that `ajx init` wrote. The text
 dry run prints that warning on stderr, so stdout stays the plan.

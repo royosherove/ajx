@@ -45,9 +45,9 @@ func TestDoctorOfflineSkipsSignInChecksAndNeverSaysReady(t *testing.T) {
 		t.Fatalf("offline verdict must not claim readiness: %q\n%s", verdict, text)
 	}
 	for _, want := range []string{
-		"    SKIPPED (--offline) reporter: model sign-in",
+		"    SKIPPED (--offline) reporter: model sign-in and credentials",
 		"    SKIPPED (--offline) reporter: model identity",
-		"    SKIPPED (--offline) worker: model sign-in",
+		"    SKIPPED (--offline) worker: model sign-in and credentials",
 		"    SKIPPED (--offline) worker: model identity",
 		"    SKIPPED (--offline) worker: task identity",
 		"    SKIPPED (--offline) worker: task identity in the verify/teardown shell",
