@@ -5,6 +5,15 @@ run starts, `ajx status trial.toml` reads its live state. The native CLI also
 supports `ajx status trial.toml --json`; its `output_dir` and `runs` fields locate
 the results. Each run's files are under `<output_dir>/runs/<run_id>/`.
 
+To deliver a finished trial, start with one call: `ajx results trial.toml --json`
+(native CLI). It gives, per run, the verified outcome (`verified`), cleanup
+(`cleanup`, `cleanup_confirmed`), report completeness (`review_status`) and the
+first three asks (`id`, `title`, `status`, `evidence`, `recheck`), plus
+`output_dir`, `index` and `run_files`: the report file names under
+`runs/<run_id>/`. It reads saved files only, makes no model call, and is about
+4 KB for three runs. Without `--json` it prints a short table. Before any run it
+says `No runs yet`. Read the files below for everything else.
+
 Do not infer task success from a process exit code. `ajx run` can complete
 successfully while task checks fail. For an unattended acceptance decision, use
 the native CLI's `ajx ci` and inspect `ci-result.json` and `junit.xml`.

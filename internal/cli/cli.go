@@ -40,6 +40,7 @@ Commands:
   validate <trial.toml>            check the trial file, print the run plan, prompt hash and env warnings
   run <trial.toml> [--cells a,b] [--stages s1,s2] [--dry-run] [--keep-workspace] [--no-synthesis]
   status <trial.toml|matrix-dir> [--tail N]   per-run stage table; --tail adds each executing worker's last N events
+  results <trial.toml|matrix-dir>  what to deliver: per run the verified outcome, cleanup, report state, top asks
   report <trial.toml> [--no-synthesis]   re-render run reports and the matrix report
   export <trial.toml|matrix-dir> --run ID [--dest DIR] [--force]   shareable copy of one run: report.html,
                                    journey.html, asks.md with the worker's directories relabeled
@@ -53,7 +54,7 @@ Commands:
   version | completion bash|zsh|fish
   update [--check] [--with-skills | --cli-only]   update from public releases; no GitHub login
 
---json on init, docs, validate, doctor, run, status, report, export, update and plugins prints one JSON
+--json on init, docs, validate, doctor, run, status, results, report, export, update and plugins prints one JSON
 document for agents and pipelines.
 Start with: ajx docs guide   |   Trial syntax: ajx docs trial   |   Checks: ajx docs checks
 Public quickstart: https://ajx.dev/agents/
@@ -151,6 +152,10 @@ func BuildParser() *Parser {
 	s.Pos("trial", "")
 	s.IntOpt("--tail", "N", "after the table, the last N worker events of each run still executing (of every run when none is)", nil)
 	jsonFlag(s, "the run table")
+
+	s = on(sub.Add("results", "what to deliver, from saved files: per run the verified outcome, cleanup, report state and top asks"), cmdResults)
+	s.Pos("trial", "trial.toml, its directory or a matrix output directory")
+	jsonFlag(s, "the results")
 
 	s = on(sub.Add("report", ""), cmdReport)
 	s.Pos("trial", "")
