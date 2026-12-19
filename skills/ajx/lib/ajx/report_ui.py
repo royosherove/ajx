@@ -111,6 +111,15 @@ def _value(value):
     return str(value)
 
 
+def plain(value):
+    """A recorded value as reading text: "a, b" for lists, yes/no for booleans."""
+    if isinstance(value, bool):
+        return "yes" if value else "no"
+    if isinstance(value, (list, tuple)):
+        return ", ".join(plain(item) for item in value) or "none"
+    return _value(value)
+
+
 def _profile_name(record):
     return record.get("profile_id") or record.get("id") or record.get("name")
 
@@ -696,7 +705,7 @@ def matrix_body(spec, rows, cells, consistency, registers, markdown, clusters=No
         out.append("</section>")
     out.append('<section class="section"><h2>Comparability and provenance</h2><div class="panel"><dl class="coverage">')
     for key, value in consistency.items():
-        out.append(f'<dt>{esc(key.replace("_", " "))}</dt><dd>{esc(value)}</dd>')
+        out.append(f'<dt>{esc(key.replace("_", " "))}</dt><dd>{esc(plain(value))}</dd>')
     out.append('</dl></div><details class="panel"><summary>Complete matrix, variance, and source records</summary>'
                + mdlite.render(markdown) + "</details></section>")
     if not rows:

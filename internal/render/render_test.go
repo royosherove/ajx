@@ -513,6 +513,38 @@ func TestMatrixComparabilityUsesReadableMarkdownValues(t *testing.T) {
 	if !strings.Contains(text, "- product_versions: 1.0\n") {
 		t.Fatalf("comparability should list versions without encoded list syntax:\n%s", text)
 	}
+	if !strings.Contains(text, "- wall_clock_comparable: yes\n") {
+		t.Fatalf("comparability should print yes or no, not a Python boolean:\n%s", text)
+	}
+}
+
+func TestMatrixComparabilityCallsAMissingVersionUnknown(t *testing.T) {
+	p := newProfiles(t)
+	p.makeRun("sample", 1, runOpts{noArtifacts: true})
+	p.matrix()
+	text := read(t, filepath.Join(p.out, "matrix.md"))
+	page := read(t, filepath.Join(p.out, "index.html"))
+	for _, want := range []string{"- product_versions: unknown\n", "- harness_versions: synthetic unknown\n"} {
+		if !strings.Contains(text, want) {
+			t.Errorf("matrix.md lacks %q:\n%s", want, text)
+		}
+	}
+	for _, want := range []string{"<dt>product versions</dt><dd>unknown</dd>", "<dt>harness versions</dt><dd>synthetic unknown</dd>"} {
+		if !strings.Contains(page, want) {
+			t.Errorf("index.html lacks %q", want)
+		}
+	}
+	// A run record with no harness name either.
+	runPath := filepath.Join(p.out, "runs", "sample-r1", "run.json")
+	run := pyfmt.ReadMap(runPath)
+	run["agent"].(M)["harness_name"] = nil
+	if err := pyfmt.WriteJSON(runPath, run); err != nil {
+		t.Fatal(err)
+	}
+	p.matrix()
+	if text := read(t, filepath.Join(p.out, "matrix.md")); !strings.Contains(text, "- harness_versions: unknown unknown\n") {
+		t.Errorf("a missing harness name should read unknown:\n%s", text)
+	}
 }
 
 func TestInventoryDoesNotEstablishInstructionVisibility(t *testing.T) {

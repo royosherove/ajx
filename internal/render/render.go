@@ -695,7 +695,9 @@ func comparabilityMD(v any) string {
 		return comparabilityMD(values)
 	}
 	s := "unknown"
-	if v != nil {
+	if b, ok := v.(bool); ok {
+		s = map[bool]string{true: "yes", false: "no"}[b]
+	} else if v != nil {
 		s = pyfmt.Str(v)
 	}
 	text := pyfmt.Escape(pyfmt.Strip(pyfmt.CollapseSpace(s)), false)
@@ -1255,8 +1257,8 @@ func MatrixData(sp M, o MatrixOpts) (matrix M, err error) {
 	}
 	var productVersions, harnessVersions, envProfiles, envBackends, agentProfiles []string
 	for _, r := range rows {
-		productVersions = append(productVersions, pyfmt.Str(r["product_version"]))
-		harnessVersions = append(harnessVersions, pyfmt.Str(r["harness"])+" "+pyfmt.Str(r["harness_version"]))
+		productVersions = append(productVersions, reportui.Plain(r["product_version"]))
+		harnessVersions = append(harnessVersions, reportui.Plain(r["harness"])+" "+reportui.Plain(r["harness_version"]))
 		values := reportui.ConfigurationValues(r)
 		envProfiles = append(envProfiles, values[0][1])
 		envBackends = append(envBackends, values[1][1])
