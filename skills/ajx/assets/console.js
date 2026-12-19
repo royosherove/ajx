@@ -2031,7 +2031,9 @@
       const ask = h("button", { type: "button", class: "link", onclick: () => askAgent(`About this readiness warning: “${String(warns[0]).slice(0, 300)}” What does it mean for this run, and what should I do? `) }, "Ask my agent what this means for this run");
       const warnBox = !warns.length ? null : ack
         ? h("div", { class: "warnbox" }, h("b", { text: `${warns.length === 1 ? "One thing" : `${warns.length} things`} to read before you start` }),
-            h("div", { class: "cp-h2", text: "The setup itself is in order. This task works in an account, so AJX shows you what it noticed about accounts and starts only when you accept it." }),
+            h("div", { class: "cp-h2" }, "The setup itself is in order. This trial names an account the task works in (",
+              h("button", { type: "button", class: "link", onclick: () => openNode("account", { force: true }) }, "Task account"),
+              "), so AJX shows you what it noticed about accounts and starts only when you accept it."),
             list, h("div", {}, "Not sure? ", ask, " before you accept."),
             h("label", {}, h("input", { type: "checkbox", "data-key": "cp-accept", checked: ui.acceptWarnings || null, onchange: (e) => { ui.acceptWarnings = e.target.checked; paintStart(); } }),
               h("span", { text: "I accept these warnings for this run" })))
@@ -3023,7 +3025,7 @@
     return h("div", { class: "card" + (p.state === "stopping" ? " attn" : "") },
       h("div", { class: "row spread" },
         h("div", {}, h("h2", { text: text }),
-          p.command && active ? h("p", { class: "cmd", text: `${p.command} \u00b7 started ${byText(p.by)} at ${clock(p.since)} \u00b7 pid ${p.pid}` }) : null),
+          p.command && active ? h("p", { class: "small muted", style: "margin:0", text: `Started ${byText(p.by)} at ${clock(p.since)}.` }) : null),
         (p.state === "running" || p.state === "stopping")
           ? h("div", { class: "row" },
               p.state === "running" && p.job === "run" && !(p.parallel > 1)
@@ -3043,9 +3045,10 @@
       p.restarting ? h("div", { class: "okbox", text: "Restarting: AJX is cleaning up this run; a new attempt starts as soon as it ends." }) : null,
       (p.state === "running" || p.state === "stopping") ? h("p", { class: "note", text: p.parallel > 1 && p.job === "run"
         ? "Stop is unavailable for parallel runs: AJX would stop only after every running attempt ends."
-        : "Stop asks AJX to finish safely: it stops the worker, cleans up and keeps the evidence (an interrupt, like Ctrl-C). The page, the terminal and the chat can all close without stopping the run." }) : null,
+        : "Stop ends the run safely: AJX stops the worker, cleans up and keeps what was recorded so far. Restart does the same, then starts a new attempt. You can close this page, the terminal and the chat: the run goes on." }) : null,
       p.stale_lock && !active ? h("p", { class: "note", text: "A previous ajx run ended without releasing its lock. The next run replaces it." }) : null,
-      lines.length ? h("details", { open: active ? true : null, "data-key": active ? "log-active" : "log-idle" }, h("summary", { text: "AJX output" }),
+      lines.length || (p.command && active) ? h("details", { "data-key": active ? "log-active" : "log-idle" }, h("summary", { text: "AJX output and the command it runs" }),
+        p.command && active ? h("p", { class: "cmd", text: `${p.command} \u00b7 pid ${p.pid}` }) : null,
         h("pre", { class: "logtail", "data-scroll": "log", tabindex: "0", text: lines.join("\n") }),
         p.log ? h("a", { href: "/logs/" + encodeURIComponent(p.log), target: "_blank", rel: "noopener", class: "tiny", text: "full log" }) : null) : null);
   }
