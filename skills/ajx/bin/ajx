@@ -19,7 +19,8 @@ Commands:
   console since|wait|note|start|again|state <trial>   the coordinating agent's view of the same trial
   plugins                          list registered harness/auth/runner/check plugins
 
-Start with: ajx docs guide   |   Trial syntax: ajx docs trial   |   Checks: ajx docs checks
+Start with: ajx docs first-trial   |   Full guide: ajx docs guide
+Trial syntax: ajx docs trial   |   Checks: ajx docs checks
 Public quickstart: https://ajx.dev/agents/
 """
 
