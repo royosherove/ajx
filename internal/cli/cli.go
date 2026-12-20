@@ -59,7 +59,8 @@ Commands:
 
 --json on init, docs, validate, doctor, run, status, results, compare, report, export, update and plugins prints one JSON
 document for agents and pipelines.
-Start with: ajx docs guide   |   Trial syntax: ajx docs trial   |   Checks: ajx docs checks
+Start with: ajx docs first-trial   |   Full guide: ajx docs guide
+Trial syntax: ajx docs trial   |   Checks: ajx docs checks
 Public quickstart: https://ajx.dev/agents/
 CLI and JSON reference: https://github.com/royosherove/ajx/blob/main/docs/GO-CLI.md
 `
