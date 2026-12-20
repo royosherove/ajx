@@ -350,6 +350,14 @@ func (s *Session) run(ctx context.Context) int {
 	s.mu.Unlock()
 	s.o.Say(fmt.Sprintf("ci: validate ok (%d run(s) planned, plan %s)", len(plan), util.Clip(planSha, 12)))
 
+	// With no success check no attempt can show the task was done, whatever
+	// the worker does: end here, before doctor's commands and the paid run.
+	if len(util.List(sp["verify"])) == 0 {
+		s.o.Say("ci: the trial has no [[verify]] checks; nothing was run")
+		return s.finish(Inconclusive, ExitInconclusive, reason("no_checks", SevInconclusive,
+			"the trial has no [[verify]] checks, so no attempt can show the task was done; nothing was run: "+
+				"add a [[verify]] check of the requested outcome to the trial file", nil))
+	}
 	if ctx.Err() != nil {
 		return s.finish(Inconclusive, ExitInterrupted, reason("interrupted", SevInconclusive, "cancelled before the run started", nil))
 	}
@@ -667,10 +675,6 @@ func (s *Session) evaluate() (string, int, []util.M) {
 			reasons = append(reasons, reason("reporting_incomplete", sev,
 				r.ID+": the report was not completed ("+strings.Join(r.ReportProblems, "; ")+")", util.M{"run_id": r.ID, "cell": r.Cell}))
 		}
-	}
-	if len(util.List(s.sp["verify"])) == 0 {
-		reasons = append(reasons, reason("no_checks", SevInconclusive,
-			"the trial has no [[verify]] checks, so no attempt can show the task was done", nil))
 	}
 	var cells []any
 	for _, cell := range cellOrder {

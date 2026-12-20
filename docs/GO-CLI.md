@@ -447,6 +447,11 @@ Reason codes: `invalid_config`, `output_not_fresh`, `not_ready`, `locked`,
 `insufficient_repetitions`, `no_checks`, `cleanup_not_confirmed`,
 `reporting_incomplete`, `artifact_write_error`.
 
+A trial with no `[[verify]]` check ends at once: `inconclusive` (exit `4`) with
+the reason `no_checks`, before `doctor` and before any worker starts. The
+result, JUnit and summary files are written and say that nothing was run; there
+is no `ci-doctor.txt` and no `runs/` folder.
+
 When the trial file cannot be loaded, the output folder is unknown: the result is
 written only where `--result` or `--output` points.
 An invocation refused because the folder is busy or already contains attempts
