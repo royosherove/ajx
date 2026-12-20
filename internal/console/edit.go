@@ -347,6 +347,22 @@ func orDefault(v any) string {
 
 var stampRe = regexp.MustCompile(`-\d{8}-\d{6}$`)
 
+// stopRecorded is util.StopRecordedProcess; tests stand in a recording one.
+var stopRecorded = util.StopRecordedProcess
+
+// releaseAbandoned stops what a killed attempt in out left behind: the
+// worker's owner process and its control folder in the temporary folder.
+// Only a later start in the same folder would resume, and so release, such
+// an attempt; a fresh output folder never does. Each owner is reached through
+// the attempt's own launch record and proves itself with the record's token,
+// so nothing of another run is touched; one that cannot be reached is left.
+func releaseAbandoned(out string) {
+	records, _ := filepath.Glob(filepath.Join(out, "runs", "*", "execute.process.json"))
+	for _, record := range records {
+		_ = stopRecorded(record)
+	}
+}
+
 // freshOutput points trial.output_dir at a new, empty folder next to the current one.
 func freshOutput(trial, baseSha, actor string) (M, error) {
 	trial, err := TrialFile(trial)
@@ -358,6 +374,7 @@ func freshOutput(trial, baseSha, actor string) (M, error) {
 		return nil, err
 	}
 	current := outputDir(trial, sp)
+	releaseAbandoned(current)
 	name := stampRe.ReplaceAllString(filepath.Base(current), "") + time.Now().Format("-20060102-150405")
 	target := filepath.Join(filepath.Dir(current), name)
 	value, err := filepath.Rel(filepath.Dir(trial), target)

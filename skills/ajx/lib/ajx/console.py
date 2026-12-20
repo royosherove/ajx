@@ -42,6 +42,7 @@ AJX_BIN = SKILL_ROOT / "bin" / "ajx"
 ASSETS = SKILL_ROOT / "assets"
 DEMO_DIR = SKILL_ROOT / "examples" / "console-demo"
 STATE_DIR = ".ajx-console"
+DEMO_WORKSPACES = ".ajx-workspaces"  # in a demo copy: its attempts' workspaces
 SCHEMA = 1
 IDLE_SECONDS = 30 * 60
 MAX_TEXT = 4000
@@ -2317,4 +2318,9 @@ def copy_demo(dest, force=False):
         raise ConsoleError(f"{dest} is not empty; choose a new folder or pass --force")
     shutil.copytree(DEMO_DIR, dest, dirs_exist_ok=True,
                     ignore=shutil.ignore_patterns("__pycache__", "*.pyc", "ajx-reports", STATE_DIR))
-    return dest / "trial.toml"
+    # The copy keeps its attempts' workspaces inside itself, so a run killed halfway leaves no folder
+    # in the system's temporary folder.
+    trial = dest / "trial.toml"
+    trial.write_text(set_value(trial.read_text(encoding="utf-8"), "trial", "workspace_root", str(dest / DEMO_WORKSPACES)),
+                     encoding="utf-8")
+    return trial

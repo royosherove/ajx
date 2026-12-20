@@ -1296,6 +1296,55 @@ func TestCopyDemoRefusesANonEmptyFolder(t *testing.T) {
 	}
 }
 
+// An attempt that was killed keeps a worker owner alive, with its control
+// folder in the temporary folder, until a later start resumes it. A fresh
+// output folder leaves that attempt behind for good, so the switch releases
+// each one first, through the attempt's own launch record and nothing else.
+func TestAFreshOutputFolderReleasesWhatAKilledAttemptLeft(t *testing.T) {
+	d := newDemo(t, "0")
+	out := d.out()
+	var want []string
+	for _, run := range []string{"demo-r1", "demo-r2"} {
+		dir := filepath.Join(out, "runs", run)
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		want = append(want, filepath.Join(dir, "execute.process.json"))
+		writeJSONFile(t, want[len(want)-1], M{})
+	}
+	writeJSONFile(t, filepath.Join(out, "runs", "demo-r1", "other.process.json"), M{})
+	writeJSONFile(t, filepath.Join(filepath.Dir(out), "execute.process.json"), M{})
+	var got []string
+	saved := stopRecorded
+	stopRecorded = func(path string) error { got = append(got, path); return os.ErrNotExist }
+	defer func() { stopRecorded = saved }()
+	if _, err := freshOutput(d.trial, d.sha(), "user"); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Join(got, "\n") != strings.Join(want, "\n") {
+		t.Fatalf("released %v, want %v", got, want)
+	}
+}
+
+// A demo run killed halfway must leave nothing in the system's temporary
+// folder, so a copy keeps its attempts' workspaces inside itself.
+func TestTheDemoCopyKeepsItsWorkspacesInItsOwnFolder(t *testing.T) {
+	dest := filepath.Join(resolvePath(t.TempDir()), "my demo")
+	for _, force := range []bool{false, true} {
+		trial, err := CopyDemo(dest, force)
+		if err != nil {
+			t.Fatal(err)
+		}
+		sp, problem := load(trial)
+		if problem != "" {
+			t.Fatal(problem)
+		}
+		if got, want := util.S(util.Get(sp, "trial", "workspace_root")), filepath.Join(dest, ".ajx-workspaces"); got != want {
+			t.Fatalf("force=%v: workspace_root = %q, want %q", force, got, want)
+		}
+	}
+}
+
 func TestTrialFileAndShort(t *testing.T) {
 	d := newDemo(t, "0")
 	if got, err := TrialFile(filepath.Dir(d.trial)); err != nil || got != d.trial {
