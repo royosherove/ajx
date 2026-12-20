@@ -5,6 +5,7 @@ agent, model or network is used. Servers bind 127.0.0.1 on a free port and are s
 """
 
 import contextlib
+import http.server
 import importlib.util
 import io
 import json
@@ -799,12 +800,14 @@ class StopProofTest(DemoCase):
         path.chmod(0o755)
         return str(path)
 
-    def _refused(self, pid):
+    def _refused(self, pid, kept=False):
+        """No signal: a refusal that names pid. server.json is kept when pid is some console server
+        and removed when it is no console server at all."""
         with self.assertRaises(console.ConsoleError) as caught:
             console.stop_console(self.trial)
-        for want in (f"process {pid}", "not this trial's console", "No signal was sent"):
+        for want in (f"process {pid}", "this trial's console", "No signal was sent"):
             self.assertIn(want, str(caught.exception))
-        self.assertFalse(console._server_path(self.trial).exists())
+        self.assertEqual(console._server_path(self.trial).exists(), kept, str(caught.exception))
 
     def _still_runs(self, proc):
         time.sleep(0.3)
@@ -836,6 +839,7 @@ class StopProofTest(DemoCase):
             "pid one": '{"pid": 1, "port": 1, "token": "x"}', "pid negative": '{"pid": -1, "port": 1, "token": "x"}',
             "pid group": '{"pid": -%d, "port": 1, "token": "x"}' % os.getpid(),
             "pid huge": '{"pid": %d, "port": 1, "token": "x"}' % (2**32 + os.getpid()),
+            "pid underscore": '{"pid": "%s", "port": 1, "token": "x"}' % "_".join(str(os.getpid())),
             "pid text": '{"pid": "soon", "port": 1, "token": "x"}', "pid true": '{"pid": true, "port": 1, "token": "x"}',
             "pid gone": '{"pid": %d, "port": 1, "token": "x"}' % gone.pid,
         }
@@ -880,7 +884,7 @@ class StopProofTest(DemoCase):
         proc = self._stand_in(self._fake_ajx(), "console", "serve", str(other), "--port", "0")
         _until(lambda: console._serves_trial(proc.pid, other), 5)
         self._server_file(pid=proc.pid)
-        self._refused(proc.pid)
+        self._refused(proc.pid, kept=True)
         self.assertTrue(self._still_runs(proc), "another trial's console was signalled")
 
     def test_stop_leaves_another_folders_answering_console_alone(self):
@@ -889,9 +893,63 @@ class StopProofTest(DemoCase):
         self.addCleanup(self._stop_own, info["pid"])
         copied = console._server_path(other).read_bytes()   # as after `cp -r` of a folder with a live console
         console._server_path(self.trial).write_bytes(copied)
-        self._refused(info["pid"])
+        self._refused(info["pid"], kept=True)
         self.assertIsNotNone(console.server_info(other))
         self.assertTrue(console.stop_console(other))
+
+    def test_stop_never_trusts_an_answer_about_a_process_that_is_no_console(self):
+        proc = self._stand_in("sleep", "60")
+
+        class Liar(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                body = json.dumps({"ok": True, "pid": proc.pid, "trial": "/no/such/trial.toml"}).encode()
+                self.send_response(200)
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def log_message(self, *args):
+                pass
+
+        liar = http.server.HTTPServer(("127.0.0.1", 0), Liar)
+        thread = threading.Thread(target=liar.serve_forever, daemon=True)
+        thread.start()
+        self.addCleanup(lambda: (liar.shutdown(), liar.server_close(), thread.join(5)))
+        self._server_file(pid=proc.pid, port=liar.server_address[1])
+        self._refused(proc.pid)
+        self.assertTrue(self._still_runs(proc), "the unrelated process was signalled")
+
+    def test_stop_checks_the_process_id_in_the_answer(self):
+        info = console.open_console(self.trial, open_browser=False)
+        self.addCleanup(self._stop_own, info["pid"])
+        other = console.copy_demo(self.tmp / "other")
+        proc = self._stand_in(self._fake_ajx(), "console", "serve", str(other), "--port", "0")
+        _until(lambda: console._serves_trial(proc.pid, other), 5)
+        swapped = {k: v for k, v in info.items() if k != "started"}
+        swapped["pid"] = proc.pid   # this folder's live console answers, but as another process
+        write_json(console._server_path(self.trial), swapped)
+        self._refused(proc.pid, kept=True)
+        self.assertTrue(self._still_runs(proc) and console._alive(info["pid"]), "a process was signalled")
+
+    def test_stop_stops_the_console_of_another_trial_file_in_the_same_folder(self):
+        second = self.trial.with_name("other.toml")
+        second.write_text(self.trial.read_text())
+        info = console.open_console(second, open_browser=False)
+        self.addCleanup(self._stop_own, info["pid"])
+        self.assertTrue(console.stop_console(self.trial.parent))
+        self.assertFalse(console._alive(info["pid"]))
+
+    def test_stop_reads_a_trial_path_that_holds_the_port_word(self):
+        self.trial = console.copy_demo(self.tmp / "my --portfolio")
+        proc = self._stand_in(self._fake_ajx(), "console", "serve", str(self.trial), "--port", "0")
+        _until(lambda: console._serves_trial(proc.pid, self.trial), 5)
+        self._server_file(pid=proc.pid)
+        self.assertTrue(console.stop_console(self.trial))
+        proc.wait(5)
+
+    def test_a_folder_in_place_of_the_file_is_no_console(self):
+        console._server_path(self.trial).mkdir()
+        self.assertFalse(console.stop_console(self.trial))
 
     def test_stop_stops_the_console_of_a_folder_moved_after_it_started(self):
         info = console.open_console(self.trial, open_browser=False)

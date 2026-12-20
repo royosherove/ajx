@@ -1,7 +1,10 @@
 package console
 
 import (
+	"fmt"
 	"net"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -64,19 +67,22 @@ func writeServerFile(t *testing.T, trial string, info M) string {
 	return path
 }
 
-func mustBeRefused(t *testing.T, trial string, pid int) {
+// mustBeRefused stops trial and expects no signal: a refusal that names pid.
+// kept says whether server.json must still be there (pid is some console
+// server) or be removed (pid is no console server at all).
+func mustBeRefused(t *testing.T, trial string, pid int, kept bool) {
 	t.Helper()
 	ok, err := StopConsole(trial)
 	if ok || err == nil {
 		t.Fatalf("stop said %v, %v; want a refusal", ok, err)
 	}
-	for _, want := range []string{"process " + itoa(pid), "not this trial's console", "No signal was sent"} {
+	for _, want := range []string{"process " + itoa(pid), "this trial's console", "No signal was sent"} {
 		if !strings.Contains(err.Error(), want) {
 			t.Fatalf("refusal %q does not say %q", err.Error(), want)
 		}
 	}
-	if exists(serverPath(trial)) {
-		t.Fatal("the stale server.json is still there")
+	if exists(serverPath(trial)) != kept {
+		t.Fatalf("server.json kept: %v, want %v (%s)", !kept, kept, err.Error())
 	}
 }
 
@@ -86,7 +92,7 @@ func TestStopNeverSignalsAnUnrelatedProcessNamedByAStaleFile(t *testing.T) {
 	d := newDemo(t, "0")
 	pid, running := standIn(t, "sleep", "60")
 	writeServerFile(t, d.trial, M{"pid": pid, "port": deadPort(t), "token": "old", "trial": d.trial})
-	mustBeRefused(t, d.trial, pid)
+	mustBeRefused(t, d.trial, pid, false)
 	if !running() {
 		t.Fatal("the unrelated process was signalled")
 	}
@@ -110,6 +116,7 @@ func TestStopNeverSignalsWhenTheFileNamesNoUsableProcess(t *testing.T) {
 		"missing":      "",
 		"empty":        "",
 		"garbled":      `{"pid": 12`,
+		"not text":     "\xff\xfe",
 		"a list":       `[1, 2]`,
 		"no pid":       `{"port": 1}`,
 		"pid zero":     `{"pid": 0, "port": 1, "token": "x"}`,
@@ -195,7 +202,7 @@ func TestStopLeavesASilentConsoleOfAnotherTrialAlone(t *testing.T) {
 	pid, running := standIn(t, fakeAjx(t), "console", "serve", other.trial, "--port", "0")
 	until(t, 5*time.Second, func() bool { return servesTrial(pid, other.trial) })
 	writeServerFile(t, d.trial, M{"pid": pid, "port": deadPort(t), "token": "old", "trial": d.trial})
-	mustBeRefused(t, d.trial, pid)
+	mustBeRefused(t, d.trial, pid, true)
 	if !running() {
 		t.Fatal("another trial's console was signalled")
 	}
@@ -216,7 +223,7 @@ func TestStopLeavesAnotherFoldersAnsweringConsoleAlone(t *testing.T) {
 	if err := os.WriteFile(serverPath(d.trial), copied, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	mustBeRefused(t, d.trial, pid)
+	mustBeRefused(t, d.trial, pid, true)
 	if ServerInfo(other.trial) == nil {
 		t.Fatal("the other folder's console was stopped")
 	}
@@ -242,5 +249,78 @@ func TestStopStopsTheConsoleOfAFolderMovedAfterItStarted(t *testing.T) {
 	}
 	if util.PidAlive(pid) {
 		t.Fatal("the console still runs")
+	}
+}
+
+func TestStopNeverTrustsAnAnswerAboutAProcessThatIsNoConsole(t *testing.T) {
+	d := newDemo(t, "0")
+	pid, running := standIn(t, "sleep", "60")
+	liar := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprintf(w, `{"ok": true, "pid": %d, "trial": "/no/such/trial.toml"}`, pid)
+	}))
+	defer liar.Close()
+	port := liar.Listener.Addr().(*net.TCPAddr).Port
+	writeServerFile(t, d.trial, M{"pid": pid, "port": port, "token": "old", "trial": d.trial})
+	mustBeRefused(t, d.trial, pid, false)
+	if !running() {
+		t.Fatal("the unrelated process was signalled")
+	}
+}
+
+func TestStopChecksTheProcessIdInTheAnswer(t *testing.T) {
+	d, other := newDemo(t, "0"), newDemo(t, "0")
+	info, err := OpenConsole(d.trial, OpenOpts{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	own := util.Int(info["pid"], 0)
+	t.Cleanup(func() { stopOwn(own) })
+	pid, running := standIn(t, fakeAjx(t), "console", "serve", other.trial, "--port", "0")
+	until(t, 5*time.Second, func() bool { return servesTrial(pid, other.trial) })
+	swapped := util.Copy(info)
+	delete(swapped, "started")
+	swapped["pid"] = pid // this folder's live console answers, but as another process
+	writeServerFile(t, d.trial, swapped)
+	mustBeRefused(t, d.trial, pid, true)
+	if !running() || !util.PidAlive(own) {
+		t.Fatal("a process was signalled")
+	}
+}
+
+func TestStopStopsTheConsoleOfAnotherTrialFileInTheSameFolder(t *testing.T) {
+	d := newDemo(t, "0")
+	second := filepath.Join(filepath.Dir(d.trial), "other.toml")
+	data, _ := os.ReadFile(d.trial)
+	if err := os.WriteFile(second, data, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	info, err := OpenConsole(second, OpenOpts{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	pid := util.Int(info["pid"], 0)
+	t.Cleanup(func() { stopOwn(pid) })
+	if ok, err := StopConsole(filepath.Dir(d.trial)); !ok || err != nil {
+		t.Fatalf("stop by folder %v %v", ok, err)
+	}
+	if util.PidAlive(pid) {
+		t.Fatal("the console still runs")
+	}
+}
+
+func TestStopReadsATrialPathThatHoldsThePortWord(t *testing.T) {
+	root := resolvePath(t.TempDir())
+	trial, err := CopyDemo(filepath.Join(root, "my --portfolio"), false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pid, running := standIn(t, fakeAjx(t), "console", "serve", trial, "--port", "0")
+	until(t, 5*time.Second, func() bool { return servesTrial(pid, trial) })
+	writeServerFile(t, trial, M{"pid": pid, "port": deadPort(t), "token": "old", "trial": trial})
+	if ok, err := StopConsole(trial); !ok || err != nil {
+		t.Fatalf("stop %v %v", ok, err)
+	}
+	if running() {
+		t.Fatal("the silent console still runs")
 	}
 }
