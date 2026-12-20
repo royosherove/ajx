@@ -13,7 +13,7 @@ import (
 // drop lists what a developer's shell commonly carries and the product reads:
 // cloud and agent sign-in, model choice, and shell start-up redirection.
 var drop = []string{"AWS_", "ANTHROPIC_", "CLAUDE_", "OPENAI_", "CODEX_", "GEMINI_", "GOOGLE_", "KIRO_", "XDG_"}
-var dropNames = []string{"BASH_ENV", "ENV", "ZDOTDIR"}
+var dropNames = []string{"BASH_ENV", "ENV", "ZDOTDIR", "AJX_TRIAL_DIR"} // the last is set by the product for its own hooks
 
 // marks are the agent folders the discovery guard looks for above a workspace.
 var marks = []string{".claude", ".codex", ".kiro", ".agents"}

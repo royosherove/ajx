@@ -20,7 +20,7 @@ func TestApplyLeavesTheCallersShellBehind(t *testing.T) {
 	}
 	t.Setenv("HOME", home)
 	t.Setenv("TMPDIR", hostileTmp)
-	for _, name := range []string{"AWS_REGION", "AWS_PROFILE", "CLAUDE_CODE_USE_BEDROCK", "ANTHROPIC_MODEL", "BASH_ENV"} {
+	for _, name := range []string{"AWS_REGION", "AWS_PROFILE", "CLAUDE_CODE_USE_BEDROCK", "ANTHROPIC_MODEL", "BASH_ENV", "AJX_TRIAL_DIR"} {
 		t.Setenv(name, "synthetic")
 	}
 	t.Setenv("AJX_T_KEPT", "kept")
@@ -39,7 +39,7 @@ func TestApplyLeavesTheCallersShellBehind(t *testing.T) {
 	if within(tmp, newHome) || within(newHome, tmp) {
 		t.Fatalf("HOME and TMPDIR must not hold each other: TMPDIR=%s HOME=%s", tmp, newHome)
 	}
-	for _, name := range []string{"AWS_REGION", "AWS_PROFILE", "CLAUDE_CODE_USE_BEDROCK", "ANTHROPIC_MODEL", "BASH_ENV"} {
+	for _, name := range []string{"AWS_REGION", "AWS_PROFILE", "CLAUDE_CODE_USE_BEDROCK", "ANTHROPIC_MODEL", "BASH_ENV", "AJX_TRIAL_DIR"} {
 		if value, set := os.LookupEnv(name); set {
 			t.Errorf("%s survived as %q", name, value)
 		}

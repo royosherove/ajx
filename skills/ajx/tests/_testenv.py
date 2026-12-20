@@ -10,7 +10,7 @@ from pathlib import Path
 # What a developer's shell commonly carries and the product reads: cloud and agent sign-in,
 # model choice, and shell start-up redirection.
 _DROP = ("AWS_", "ANTHROPIC_", "CLAUDE_", "OPENAI_", "CODEX_", "GEMINI_", "GOOGLE_", "KIRO_", "XDG_")
-_DROP_NAMES = ("BASH_ENV", "ENV", "ZDOTDIR")
+_DROP_NAMES = ("BASH_ENV", "ENV", "ZDOTDIR", "AJX_TRIAL_DIR")  # the last is set by the product for its own hooks
 # The agent folders the discovery guard looks for above a workspace.
 _MARKS = (".claude", ".codex", ".kiro", ".agents")
 
