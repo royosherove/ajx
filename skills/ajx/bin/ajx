@@ -598,7 +598,7 @@ def cmd_status(args):
         trial = os.path.abspath(path)   # absolute, so the commands paste from any folder
         print(f"No runs yet. Check the plan with: ajx validate {_quoted(trial)}\n"
               f"When ready and authorized, start with: ajx run {_quoted(trial)}")
-    elif not runs and ((out / "runs").is_dir() or (out / "matrix-plan.json").is_file() or (out / "matrix.json").is_file()):
+    elif not runs and ((out / "runs").is_dir() or (out / "matrix-plan.json").is_file()):
         print("No runs yet.")
     bad, cleanup, states = 0, [], []
     for d in runs:
