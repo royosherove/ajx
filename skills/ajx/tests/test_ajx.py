@@ -16,6 +16,7 @@ from unittest import mock
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent / "lib"))
 
+import _testenv  # noqa: F401, E402  (own HOME, TMPDIR and sign-in variables)
 from ajx import envcheck, evidence, mdlite, plugins, render, runner, spec as specmod  # noqa: E402
 from ajx.base import Harness, empty_telemetry, tool_event, text_event, finish_tool  # noqa: E402
 from ajx.util import now, read_json, write_json  # noqa: E402
