@@ -66,8 +66,9 @@ func TestPageIsOfflineAndMarksExamples(t *testing.T) {
 // A run with no managed environment has nothing to release: the page says so
 // in place of "unknown". With an environment and no cleanup record it stays unknown.
 func TestCleanupOfARunWithoutAnEnvironmentIsNotNeeded(t *testing.T) {
-	const why = "This run used no container or other managed environment, so there was nothing to release."
-	for _, run := range []M{{}, {"execution_environment": nil, "environment_cleanup": nil, "runner": M{"type": "local"}}, {"execution_environment": M{}}} {
+	const why = "This run worked in a plain local folder. AJX made no container or other environment for it, so there was nothing to release."
+	local := M{"type": "local"}
+	for _, run := range []M{{"runner": local}, {"execution_environment": nil, "environment_cleanup": nil, "runner": local}, {"execution_environment": M{}, "runner": local}} {
 		if got := ConfigurationValue(run, 6); got != "not needed" {
 			t.Errorf("%v: cleanup value %q", run, got)
 		}
@@ -78,11 +79,21 @@ func TestCleanupOfARunWithoutAnEnvironmentIsNotNeeded(t *testing.T) {
 	}
 	environment := M{"backend": "container"}
 	for want, run := range map[string]M{
-		"unknown":  {"execution_environment": environment},
+		"unknown":  {"execution_environment": environment, "runner": local},
 		"released": {"execution_environment": environment, "environment_cleanup": M{"status": "released", "confirmed": true}},
 		"failed":   {"environment_cleanup": M{"status": "failed"}},
 		"false":    {"environment_cleanup": false},
 	} {
+		if got := ConfigurationValue(run, 6); got != want {
+			t.Errorf("%v: cleanup value %q, want %q", run, got, want)
+		}
+		if strings.Contains(ConfigurationSection(run), why) {
+			t.Errorf("%v: section says cleanup was not needed", run)
+		}
+	}
+	// Only the built-in local runner is known to make nothing; another runner, or none recorded, stays unknown.
+	for _, run := range []M{{}, {"runner": M{"type": "docker", "image": "alpine:3"}}, {"runner": M{"type": "offline example"}}, {"runner": "local"}, {"runner": M{}}} {
+		const want = "unknown"
 		if got := ConfigurationValue(run, 6); got != want {
 			t.Errorf("%v: cleanup value %q, want %q", run, got, want)
 		}

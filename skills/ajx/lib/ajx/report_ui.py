@@ -161,12 +161,15 @@ def cleanup_status(cleanup):
     return _value(cleanup.get("status")) if isinstance(cleanup, dict) else _value(cleanup)
 
 
+def _no_environment(run):
+    """True when the run worked in a plain local folder: no environment record, no cleanup record, the local runner."""
+    return (run.get("environment_cleanup") is None and not _record(run.get("execution_environment"))
+            and _record(run.get("runner")).get("type") == "local")
+
+
 def run_cleanup_status(run):
-    """The cleanup status of a run; a run with no managed environment has nothing to release."""
-    cleanup = run.get("environment_cleanup")
-    if cleanup is None and not _record(run.get("execution_environment")):
-        return "not needed"
-    return cleanup_status(cleanup)
+    """The cleanup status of a run; a run in a plain local folder has nothing to release."""
+    return "not needed" if _no_environment(run) else cleanup_status(run.get("environment_cleanup"))
 
 
 def cleanup_problem(cleanup):
@@ -332,8 +335,8 @@ def configuration_section(run):
     out.append('<h3>Environment cleanup</h3>' + badge(run_cleanup_status(run), "bad" if cleanup_problem(cleanup) else ""))
     if cleanup is not None:
         out.append(f'<pre>{esc(json.dumps(cleanup, indent=2, ensure_ascii=False))}</pre>')
-    elif not environment:
-        out.append('<p class="small">This run used no container or other managed environment, so there was nothing to release.</p>')
+    elif _no_environment(run):
+        out.append('<p class="small">This run worked in a plain local folder. AJX made no container or other environment for it, so there was nothing to release.</p>')
     out.append('<p class="small">Environment release is separate from task teardown and task verification.</p></section>')
     return "".join(out)
 

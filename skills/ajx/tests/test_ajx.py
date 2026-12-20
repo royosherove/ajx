@@ -1553,16 +1553,20 @@ class PublicReportViewTest(unittest.TestCase):
 
     def test_cleanup_of_a_run_without_an_environment_is_not_needed(self):
         from ajx import report_ui
-        why = "This run used no container or other managed environment, so there was nothing to release."
-        for run in ({}, {"execution_environment": None, "environment_cleanup": None, "runner": {"type": "local"}},
-                    {"execution_environment": {}}):
+        why = "This run worked in a plain local folder. AJX made no container or other environment for it, so there was nothing to release."
+        local = {"type": "local"}
+        for run in ({"runner": local}, {"execution_environment": None, "environment_cleanup": None, "runner": local},
+                    {"execution_environment": {}, "runner": local}):
             self.assertEqual(report_ui.configuration_values(run)[6][1], "not needed")
             section = report_ui.configuration_section(run)
             self.assertIn('<h3>Environment cleanup</h3><span class="badge ">not needed</span>', section)
             self.assertIn(why, section)
         environment = {"backend": "container"}
         for want, run in (
-                ("unknown", {"execution_environment": environment}),
+                ("unknown", {"execution_environment": environment, "runner": local}),
+                # Only the built-in local runner is known to make nothing; another runner, or none recorded, stays unknown.
+                ("unknown", {}), ("unknown", {"runner": {"type": "docker", "image": "alpine:3"}}),
+                ("unknown", {"runner": {"type": "offline example"}}), ("unknown", {"runner": "local"}), ("unknown", {"runner": {}}),
                 ("released", {"execution_environment": environment, "environment_cleanup": {"status": "released", "confirmed": True}}),
                 ("failed", {"environment_cleanup": {"status": "failed"}}),
                 ("false", {"environment_cleanup": False})):

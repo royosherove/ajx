@@ -371,10 +371,17 @@ func CleanupStatus(cleanup any) string {
 	return Value(cleanup)
 }
 
-// RunCleanupStatus is the cleanup status of a run; a run with no managed
-// environment has nothing to release.
+// noEnvironment is true when the run worked in a plain local folder: no
+// environment record, no cleanup record, the local runner.
+func noEnvironment(run M) bool {
+	return run["environment_cleanup"] == nil && len(rec(run["execution_environment"])) == 0 &&
+		pyfmt.Equal(rec(run["runner"])["type"], "local")
+}
+
+// RunCleanupStatus is the cleanup status of a run; a run in a plain local
+// folder has nothing to release.
 func RunCleanupStatus(run M) string {
-	if run["environment_cleanup"] == nil && len(rec(run["execution_environment"])) == 0 {
+	if noEnvironment(run) {
 		return "not needed"
 	}
 	return CleanupStatus(run["environment_cleanup"])
@@ -650,8 +657,8 @@ func ConfigurationSection(run M) string {
 	b.WriteString(`<h3>Environment cleanup</h3>` + Badge(RunCleanupStatus(run), tone))
 	if cleanup != nil {
 		b.WriteString(`<pre>` + Esc(pyfmt.Dumps(cleanup, pyfmt.DumpOpts{Indent: 2, Ordered: true})) + `</pre>`)
-	} else if len(environment) == 0 {
-		b.WriteString(`<p class="small">This run used no container or other managed environment, so there was nothing to release.</p>`)
+	} else if noEnvironment(run) {
+		b.WriteString(`<p class="small">This run worked in a plain local folder. AJX made no container or other environment for it, so there was nothing to release.</p>`)
 	}
 	b.WriteString(`<p class="small">Environment release is separate from task teardown and task verification.</p></section>`)
 	return b.String()
