@@ -65,6 +65,16 @@ jobs:
         run: go vet ./...
       - name: Offline tests
         run: go test ./...
+      - name: Offline tests with the temporary folder behind a link
+        # macOS keeps its temporary folder behind a link (/var -> /private/var), and the
+        # macOS jobs run only on main. A test that compares a path it did not resolve
+        # passes above and fails here, before the merge.
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir "$RUNNER_TEMP/real-tmp"
+          ln -s "$RUNNER_TEMP/real-tmp" "$RUNNER_TEMP/linked-tmp"
+          TMPDIR="$RUNNER_TEMP/linked-tmp" go test ./...
       - name: Parity with the Python CLI
         env:
           AJX_PARITY: '1'
