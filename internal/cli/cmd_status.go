@@ -208,6 +208,18 @@ func countBad(rows []runRow) int {
 
 func clip7(s string) string { return util.Clip(s, 7) }
 
+// noRunsYet explains an empty table and, for a trial file, names the next commands.
+func noRunsYet(path string, sp util.M) string {
+	if sp == nil {
+		return "No runs yet."
+	}
+	if isDir(path) {
+		path = filepath.Join(path, "trial.toml")
+	}
+	return "No runs yet. Check the plan with: " + initCommand("validate", path) +
+		"\nWhen ready and authorized, start with: " + initCommand("run", path)
+}
+
 func status(path string, tail int, _ bool) (int, error) {
 	out, sp, err := outputOf(path)
 	if err != nil {
@@ -223,6 +235,9 @@ func status(path string, tail int, _ bool) (int, error) {
 		cols = append(cols, fmt.Sprintf("%7s", clip7(s)))
 	}
 	outln(header + strings.Join(cols, " ") + "  verified")
+	if len(dirs) == 0 {
+		outln(noRunsYet(path, sp))
+	}
 	var rows []runRow
 	var cleanup []string
 	for _, d := range dirs {

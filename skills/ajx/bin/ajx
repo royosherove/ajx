@@ -591,6 +591,11 @@ def cmd_status(args):
     out = Path(spec["trial"]["output_dir"]) if spec else path
     runs = sorted((out / "runs").iterdir()) if (out / "runs").exists() else []
     print(f"{'run':20s} " + " ".join(f"{s[:7]:>7s}" for s in runner.STAGES) + "  verified")
+    if not runs and spec:
+        print(f"No runs yet. Check the plan with: ajx validate {_quoted(path)}\n"
+              f"When ready and authorized, start with: ajx run {_quoted(path)}")
+    elif not runs and out.is_dir():
+        print("No runs yet.")
     bad, cleanup, states = 0, [], []
     for d in runs:
         st = read_json(d / "state.json", {"stages": {}})
