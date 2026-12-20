@@ -1,0 +1,515 @@
+#!/usr/bin/env bash
+# Helper for the verify-ajx skill. Run it from anywhere inside an AJX checkout.
+# Usage is in ../SKILL.md; `verify-ajx help` prints the same list.
+set -euo pipefail
+# The mark of a run's processes. The helper itself never carries it, but it
+# remembers a mark it was called with: cleanup refuses to run under one.
+caller_mark=${AJX_VERIFY_RUN:-}
+unset AJX_VERIFY_RUN
+
+here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)
+skill=$(dirname "$here")
+root=$(git -C "$here" rev-parse --show-toplevel)
+base="$root/.ajx-local/verify"
+tools="$root/.ajx-local/verify-tools"
+# Agent, cloud and container commands a trial could launch. Each gets a shim
+# that records the call and refuses it, so no drive can reach a real one.
+shim_names="claude codex kiro-cli gemini cursor-agent copilot opencode aws docker"
+agent_names="claude codex kiro-cli gemini cursor-agent copilot opencode"
+
+die() { echo "verify-ajx: $*" >&2; exit 2; }
+
+usage() {
+    cat <<'EOF'
+verify-ajx tools                      install Playwright and Chromium for the browser helper (network)
+verify-ajx build                      build bin/ajx from this checkout
+verify-ajx new [label]                make a run folder; prints its path
+verify-ajx doctor RUN                 read-only: is this build and this run worth driving?
+verify-ajx ajx RUN LABEL ARGS...      run `ajx ARGS...` in the run's scratch folder and record it
+verify-ajx fake-trial RUN NAME [pass|fail]   write a trial whose worker is a shell one-liner
+verify-ajx browser RUN LABEL TARGET [--timeout N] STEP...  drive a page; steps are listed in SKILL.md
+verify-ajx keep RUN PATH...           copy files or folders from the run's scratch folder into its evidence
+verify-ajx cleanup RUN                stop what this run started, delete its scratch, keep its evidence
+EOF
+}
+
+run_dir() {
+    [ -n "${1:-}" ] || die "name the run folder that 'verify-ajx new' printed"
+    local run
+    run=$(cd "$1" 2>/dev/null && pwd -P) || die "no such run folder: $1"
+    case "$run" in "$base"/*) ;; *) die "not a verify-ajx run folder: $run" ;; esac
+    [ -d "$run/evidence" ] || die "not a verify-ajx run folder: $run"
+    printf '%s\n' "$run"
+}
+
+# A cleaned-up run keeps only its evidence; nothing more can be driven in it.
+open_run() {
+    local run
+    run=$(run_dir "${1:-}") || exit $?
+    [ -d "$run/scratch/work" ] || die "this run was cleaned up; start another with 'verify-ajx new'"
+    printf '%s\n' "$run"
+}
+
+ajx_argv() {
+    # The implementation under test: the Go build, or the Python twin.
+    if [ "${AJX_VERIFY_IMPL:-go}" = python ]; then
+        ajx_cmd=("${AJX_VERIFY_PY:-python3}" -I "$root/skills/ajx/bin/ajx")
+    else
+        [ -x "$root/bin/ajx" ] || return 1
+        ajx_cmd=("$root/bin/ajx")
+    fi
+}
+
+need_ajx() { ajx_argv || die "bin/ajx is missing: run 'verify-ajx build' first"; }
+
+# Every ajx call of a run gets an empty environment (no credential or provider
+# variable reaches it), a throwaway HOME (no sign-in to find), the shims first
+# on PATH, its temporary files inside the run, and the scratch work folder as
+# its current directory. AJX_VERIFY_RUN marks the process as started by this
+# run: doctor and cleanup find the run's processes by that mark.
+in_run_env() {
+    local run=$1; shift
+    mkdir -p "$run/scratch/tmp"
+    (cd "$run/scratch/work" && env -i HOME="$run/scratch/home" PATH="$run/scratch/shims:$PATH" \
+        TMPDIR="$run/scratch/tmp" LANG="${LANG:-C}" NO_COLOR=1 AJX_VERIFY_RUN="$run" \
+        AJX_VERIFY_TRIPWIRE="$run/evidence/tripwire.log" AJX_DEMO_PACE="${AJX_DEMO_PACE:-0.2}" \
+        "$@")
+}
+
+cmd_tools() {
+    command -v python3 >/dev/null || die "python3 is needed for the browser helper"
+    [ -x "$tools/venv/bin/python" ] || python3 -m venv "$tools/venv"
+    "$tools/venv/bin/python" -m pip install --quiet --upgrade pip playwright
+    "$tools/venv/bin/python" -m playwright install chromium
+    echo "browser tools ready: $tools/venv"
+}
+
+cmd_build() {
+    # -buildvcs=false: the build then depends on the sources alone, so doctor
+    # can tell a stale binary by building again and comparing.
+    (cd "$root" && go build -buildvcs=false -o bin/ajx ./cmd/ajx)
+    "$root/bin/ajx" version
+}
+
+cmd_new() {
+    local label=${1:-run} run
+    safe_name "$label" label
+    mkdir -p "$base"
+    run="$base/$(date -u +%Y%m%dT%H%M%SZ)-$label-$$"
+    mkdir "$run"
+    mkdir -p "$run/evidence" "$run/scratch/home" "$run/scratch/work" "$run/scratch/shims"
+    local name
+    for name in $shim_names; do
+        cat > "$run/scratch/shims/$name" <<'EOF'
+#!/bin/sh
+# verify-ajx shim: records the call and refuses it.
+printf '%s\t%s\n' "$(basename "$0")" "$*" >> "$AJX_VERIFY_TRIPWIRE"
+[ "$*" = "--version" ] && { echo "0.0.0 (verify-ajx shim)"; exit 0; }
+echo "$(basename "$0"): blocked by the verify-ajx shim" >&2
+exit 97
+EOF
+        chmod +x "$run/scratch/shims/$name"
+    done
+    : > "$run/evidence/tripwire.log"
+    printf '%s\n' "$run"
+}
+
+# Trial folders of this run that have, or had, a console.
+console_trials() { find "$1/scratch/work" -maxdepth 3 -type d -name .ajx-console 2>/dev/null | sort | while read -r d; do dirname "$d"; done; }
+
+# One field of a JSON file; empty when the file is missing or unreadable.
+json_field() {
+    python3 -c 'import json,sys
+try: print(json.load(open(sys.argv[1])).get(sys.argv[2], ""))
+except Exception: print("")' "$1" "$2"
+}
+
+# Live processes this run started, "PID<TAB>COMMAND" per line (see run-procs.py).
+run_pids() { python3 "$here/run-procs.py" "$1"; }
+# Processes the run did not start whose current folder is in its scratch.
+run_guests() { AJX_VERIFY_HELPER_PID=$$ python3 "$here/run-procs.py" --guests "$1"; }
+
+# The pid of the console server of one trial folder, found among the run's own
+# processes by its command line. server.json is never trusted for this.
+console_pid() {
+    local run=$1 trial=$2 pid cmd list
+    list=$(run_pids "$run")
+    while IFS=$'\t' read -r pid cmd; do
+        case "$cmd" in *" console serve $trial/trial.toml"*) echo "$pid"; return 0 ;; esac
+    done <<< "$list"
+}
+
+safe_name() {
+    case "$1" in ""|.|..|*[!A-Za-z0-9_.-]*) die "$2: letters, digits, . - and _ only" ;; esac
+    [ "${#1}" -le 60 ] || die "$2: 60 characters at most"
+}
+
+# Is PATH (which need not exist yet) inside this run's scratch/work folder?
+# It must be inside both ways a program can read it: with every link followed,
+# and with ".." cut out as text first (ajx does the second).
+in_work() {
+    python3 - "$1/scratch/work" "$2" <<'PY'
+import os, sys
+work, path = sys.argv[1], sys.argv[2]
+for real in (os.path.realpath(path), os.path.realpath(os.path.normpath(path))):
+    if real != work and not real.startswith(work + "/"):
+        sys.exit(1)
+PY
+}
+
+# Refuse WORD when, read as a path, it points outside this run's scratch/work.
+# Every word is checked, whatever it starts with: after "--" ajx reads a word
+# such as "-d/../.." as a path too.
+check_word() {
+    local run=$1 word=$2 part
+    # The word itself, what follows "=" (--out=PATH, x=PATH), and what follows
+    # a one-letter option (-oPATH).
+    for part in "$word" "${word#*=}" "${word#-?}"; do
+        part=${part#file://}
+        case "$part" in
+            "") ;;
+            "~"*) die "refused: '$word' names a home folder; use a path inside this run's scratch/work" ;;
+            /*) in_work "$run" "$part" || die "refused: '$word' is outside this run's scratch/work" ;;
+            *) if [ "${part#*/}" != "$part" ] || [ "$part" = .. ] || [ -e "$run/scratch/work/$part" ] || [ -L "$run/scratch/work/$part" ]; then
+                   in_work "$run" "$run/scratch/work/$part" || die "refused: '$word' is outside this run's scratch/work"
+               fi ;;
+        esac
+    done
+}
+
+# Reserve LABEL (or LABEL-2, LABEL-3, ...) in the evidence folder without ever
+# overwriting an earlier record, also when two calls race. Prints the label.
+# Each file named by a suffix (.meta, and .out .err for an ajx call) is made
+# new here: "set -C" never writes over a file and never through a link, also
+# a link that points at nothing.
+claim_label() {
+    local run=$1 label=$2 cand=$2 n=2 suffix taken; shift 2
+    safe_name "$label" label
+    while :; do
+        taken=0
+        for suffix in "$@"; do
+            if [ -e "$run/evidence/$cand$suffix" ] || [ -L "$run/evidence/$cand$suffix" ]; then taken=1; fi
+        done
+        if [ "$taken" = 0 ]; then
+            if (set -C; for suffix in "$@"; do : > "$run/evidence/$cand$suffix" || exit 1; done) 2>/dev/null; then break; fi
+            [ -e "$run/evidence/$cand${1}" ] || die "cannot write evidence/$cand$1"
+        fi
+        cand="$label-$n"; n=$((n + 1))
+    done
+    printf '%s\n' "$cand"
+}
+
+cmd_doctor() {
+    local run bad=0
+    run=$(open_run "${1:-}")
+    echo "run:      $run"
+    echo "checkout: $root @ $(git -C "$root" rev-parse --short HEAD)$(git -C "$root" diff --quiet HEAD -- 2>/dev/null || echo ' + uncommitted changes')"
+
+    if [ "${AJX_VERIFY_IMPL:-go}" = python ]; then
+        echo "build:    Python twin, run from source ($("${AJX_VERIFY_PY:-python3}" --version 2>&1); needs 3.11 or newer)"
+    elif [ ! -x "$root/bin/ajx" ]; then
+        echo "build:    MISSING bin/ajx (verify-ajx build)"; bad=1
+    else
+        # A second build of the same tree gives the same bytes; a difference
+        # means bin/ajx was built from other sources.
+        local probe="$run/scratch/doctor-ajx"
+        if (cd "$root" && go build -buildvcs=false -o "$probe" ./cmd/ajx) 2>"$run/scratch/doctor-build.err" && cmp -s "$probe" "$root/bin/ajx"; then
+            echo "build:    bin/ajx matches this checkout ($("$root/bin/ajx" version | head -1))"
+        else
+            echo "build:    STALE or unbuildable: bin/ajx differs from a fresh build (verify-ajx build)"; bad=1
+        fi
+        rm -f "$probe" "$run/scratch/doctor-build.err"
+    fi
+
+    local name shims_ok=1
+    for name in $shim_names; do
+        [ "$(in_run_env "$run" sh -c "command -v $name")" = "$run/scratch/shims/$name" ] || { echo "shims:    $name does NOT resolve to the shim"; bad=1; shims_ok=0; }
+    done
+    [ "$shims_ok" = 0 ] || echo "shims:    agent, aws and docker commands resolve to the shims"
+
+    local calls=0 alarms=0 tool args
+    while IFS=$'\t' read -r tool args; do
+        [ -n "$tool" ] || continue
+        calls=$((calls + 1))
+        case " $agent_names " in *" $tool "*) [ "$args" = "--version" ] || { alarms=$((alarms + 1)); echo "tripwire: AGENT CALL REFUSED: $tool $args"; } ;; esac
+    done < "$run/evidence/tripwire.log"
+    echo "tripwire: $calls refused or probed call(s) in evidence/tripwire.log, $alarms of them agent launches"
+    [ "$alarms" = 0 ] || bad=1
+
+    local server trial pid port found=0 said
+    while read -r trial; do
+        [ -n "$trial" ] || continue
+        found=1
+        said="console:  ${trial#"$run"/scratch/work/}"
+        server="$trial/.ajx-console/server.json"
+        pid=$(console_pid "$run" "$trial")
+        if [ -z "$pid" ]; then
+            echo "$said stopped"
+            continue
+        fi
+        port=$(json_field "$server" port)
+        if [ "$(json_field "$server" pid)" != "$pid" ] || [ -z "$port" ]; then
+            echo "$said server pid $pid is alive, but server.json is missing, unreadable or names another pid"; bad=1
+        elif command -v lsof >/dev/null && [ -z "$(lsof -a -iTCP:"$port" -sTCP:LISTEN -p "$pid" -t 2>/dev/null)" ]; then
+            echo "$said pid $pid does NOT listen on 127.0.0.1:$port"; bad=1
+        elif curl -fsS -o /dev/null --max-time 5 "http://127.0.0.1:$port/"; then
+            echo "$said up, pid $pid owns 127.0.0.1:$port and answers"
+        else
+            echo "$said pid $pid does not answer on 127.0.0.1:$port"; bad=1
+        fi
+    done < <(console_trials "$run")
+    [ "$found" = 1 ] || echo "console:  none started by this run"
+    local others
+    if ajx_argv; then
+        others=$(in_run_env "$run" "${ajx_cmd[@]}" console list 2>/dev/null | grep '^pid ' | grep -vcF "$run/" || true)
+        echo "others:   $others console(s) of other runs on this machine: never stop or drive them"
+    else
+        echo "others:   not counted (no build to ask)"
+    fi
+
+    local procs
+    procs=$(run_pids "$run")
+    echo "procs:    $(printf '%s' "$procs" | grep -c . || true) process(es) of this run alive"
+    [ -z "$procs" ] || printf '%s\n' "$procs" | sed 's/^/          /'
+    procs=$(run_guests "$run")
+    if [ -n "$procs" ]; then
+        echo "guests:   process(es) this run did not start sit in its scratch folder; cleanup will not delete it under them"
+        printf '%s\n' "$procs" | sed 's/^/          /'
+    fi
+
+    if [ "$bad" = 0 ]; then echo "DOCTOR OK"; else echo "DOCTOR NOT OK"; exit 1; fi
+}
+
+cmd_ajx() {
+    local run label
+    run=$(open_run "${1:-}"); label=${2:-}
+    [ -n "$label" ] || die "usage: verify-ajx ajx RUN LABEL ARGS..."
+    safe_name "$label" label
+    shift 2
+    # ajx accepts shortened flags, so --a and --al mean --all too.
+    local arg has_console=0 has_stop=0 has_all=0
+    for arg in "$@"; do
+        case "$arg" in
+            console) has_console=1 ;;
+            stop) has_stop=1 ;;
+            --a*|all) has_all=1 ;;
+        esac
+    done
+    if [ "$has_console$has_stop$has_all" = 111 ]; then
+        die "refused: 'console stop --all' stops other people's consoles too"
+    fi
+    # The first word that is not an option is the command.
+    for arg in "$@"; do
+        case "$arg" in
+            -*) continue ;;
+            update) die "refused: 'ajx update' contacts the release server and can replace the installed CLI" ;;
+        esac
+        break
+    done
+    # A path that leaves this run's work folder could reach someone else's
+    # trial or console, also through a link a worker left in the work folder.
+    for arg in "$@"; do check_word "$run" "$arg"; done
+    need_ajx
+    # A label used before gets a number, so nothing recorded is overwritten.
+    label=$(claim_label "$run" "$label" .meta .out .err)
+    local out="$run/evidence/$label" code=0 started
+    started=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+    in_run_env "$run" "${ajx_cmd[@]}" "$@" >"$out.out" 2>"$out.err" </dev/null || code=$?
+    {
+        printf 'command: ajx'; printf ' %q' "$@"; printf '\n'
+        echo "implementation: ${AJX_VERIFY_IMPL:-go}"
+        echo "cwd: scratch/work"
+        echo "started: $started"
+        echo "finished: $(date -u +%Y-%m-%dT%H:%M:%SZ)"
+        echo "exit: $code"
+    } > "$out.meta"
+    cat "$out.out"; cat "$out.err" >&2
+    echo "[verify-ajx] exit $code; recorded evidence/$label.{meta,out,err}" >&2
+    return "$code"
+}
+
+cmd_fake_trial() {
+    local run name mode dest
+    run=$(open_run "${1:-}"); name=${2:-}; mode=${3:-pass}
+    [ -n "$name" ] || die "usage: verify-ajx fake-trial RUN NAME [pass|fail]"
+    safe_name "$name" "trial name"
+    dest="$run/scratch/work/$name"
+    [ ! -e "$dest" ] || die "already exists: $dest"
+    # The shipped console demo supplies the starting file, the expected result
+    # and the simulated reporter; the trial file swaps in a shell worker.
+    cp -R "$root/skills/ajx/examples/console-demo" "$dest"
+    case "$mode" in
+        pass) cp "$skill/fixtures/fake-harness/trial.toml" "$dest/trial.toml" ;;
+        fail) sed 's/3,Linus,30\.00/3,Linus,3.00/' "$skill/fixtures/fake-harness/trial.toml" > "$dest/trial.toml" ;;
+        *) die "mode is pass or fail" ;;
+    esac
+    printf '%s\n' "$dest"
+}
+
+# Copy files or folders a drive produced into the evidence, before cleanup
+# deletes the scratch folder they live in.
+cmd_keep() {
+    local run item src
+    run=$(open_run "${1:-}"); shift
+    [ $# -gt 0 ] || die "usage: verify-ajx keep RUN PATH..."
+    mkdir -p "$run/evidence/kept"
+    for item in "$@"; do
+        case "/$item/" in //*|*/../*|*/./*) die "keep takes paths inside scratch/work, without . or .. : $item" ;; esac
+        src="$run/scratch/work/$item"
+        [ -e "$src" ] || die "nothing at scratch/work/$item"
+        in_work "$run" "$src" || die "keep copies only what is really inside scratch/work, not through a link: $item"
+        if [ -e "$run/evidence/kept/$item" ] || [ -L "$run/evidence/kept/$item" ]; then
+            die "already kept, or a link sits there; not overwritten: evidence/kept/$item"
+        fi
+        case "$(python3 -c 'import os,sys; print(os.path.realpath(sys.argv[1]))' "$run/evidence/kept/$(dirname "$item")")/" in
+            "$run/evidence/kept/"*) ;;
+            *) die "not kept: evidence/kept/$(dirname "$item") leads outside the evidence through a link" ;;
+        esac
+        mkdir -p "$run/evidence/kept/$(dirname "$item")"
+        cp -RP "$src" "$run/evidence/kept/$item"
+        echo "kept evidence/kept/$item"
+    done
+}
+
+cmd_browser() {
+    local run label target py code=0 timeout=120 word
+    run=$(open_run "${1:-}"); label=${2:-}; target=${3:-}
+    [ -n "$target" ] || die "usage: verify-ajx browser RUN LABEL TARGET [--timeout N] STEP..."
+    shift 3
+    # The helper alone chooses the driver's evidence folder, label and target.
+    # After TARGET only "--timeout N" and steps (VERB=...) are accepted, so no
+    # word can be read as one of the driver's own options.
+    if [ "${1:-}" = --timeout ]; then
+        case "${2:-}" in ""|*[!0-9]*) die "--timeout takes a whole number of seconds" ;; esac
+        timeout=$2; shift 2
+    fi
+    for word in "$@"; do
+        case "$word" in
+            tab=*|click=*|fill=*|press=*|wait=*|gone=*|snap=*|shot=*) ;;
+            *) die "not a step: '$word' (steps are tab= click= fill= press= wait= gone= snap= shot=; --timeout N goes right after TARGET)" ;;
+        esac
+    done
+    py=${AJX_VERIFY_BROWSER_PY:-$tools/venv/bin/python}
+    [ -x "$py" ] || die "no browser tools: run 'verify-ajx tools', or point AJX_VERIFY_BROWSER_PY at a Python that has Playwright"
+    # Only pages and consoles of this run: the target must be inside scratch/work.
+    case "$target" in /*) ;; *) target="$run/scratch/work/$target" ;; esac
+    in_work "$run" "$target" || die "the target must be inside this run's scratch/work"
+    target=$(python3 -c 'import os,sys; print(os.path.realpath(sys.argv[1]))' "$target")
+    [ -e "$target" ] || die "no such page or trial folder: $target"
+    # A trial folder is driven only while a console this run started serves it
+    # and its server.json names that very process.
+    if [ -d "$target" ]; then
+        local served
+        served=$(console_pid "$run" "$target")
+        [ -n "$served" ] && [ "$(json_field "$target/.ajx-console/server.json" pid)" = "$served" ] \
+            || die "no console of this run serves $target (see 'verify-ajx doctor')"
+        # ... and only at the port that very process listens on.
+        local port
+        port=$(python3 -c 'import json,sys,urllib.parse
+try: print(urllib.parse.urlsplit(json.load(open(sys.argv[1]))["url"]).port or "")
+except Exception: print("")' "$target/.ajx-console/server.json")
+        command -v lsof >/dev/null || die "lsof is needed to check that the console owns the port in its link"
+        [ -n "$port" ] && [ -n "$(lsof -a -iTCP:"$port" -sTCP:LISTEN -p "$served" -t 2>/dev/null)" ] \
+            || die "server.json of $target names a port its console does not listen on"
+    fi
+    label=$(claim_label "$run" "$label" .meta)
+    AJX_VERIFY_RUN="$run" "$py" "$here/browser.py" --evidence "$run/evidence" --label "$label" --target "$target" --timeout "$timeout" -- "$@" || code=$?
+    {
+        printf 'command: browser %q' "${target#"$run"/scratch/work/}"; printf ' %q' "$@"; printf '\n'
+        echo "finished: $(date -u +%Y-%m-%dT%H:%M:%SZ)"
+        echo "exit: $code"
+    } > "$run/evidence/$label.meta"
+    echo "[verify-ajx] exit $code; recorded evidence/$label.meta and evidence/$label*" >&2
+    return "$code"
+}
+
+# Wait up to $1 seconds for the given pids to be gone.
+wait_gone() {
+    local limit=$1 n=0 pid alive; shift
+    while [ "$n" -lt "$limit" ]; do
+        alive=0
+        for pid in "$@"; do kill -0 "$pid" 2>/dev/null && alive=1; done
+        [ "$alive" = 1 ] || return 0
+        sleep 1; n=$((n + 1))
+    done
+}
+
+cmd_cleanup() {
+    local run pid cmd trial left list asked
+    run=$(run_dir "${1:-}")
+    [ "$caller_mark" != "$run" ] || die "cleanup was called by a process of this very run (AJX_VERIFY_RUN is set to it): call it from your own shell"
+    # Nothing is stopped or deleted while someone else sits in the scratch folder.
+    case "$(pwd -P)/" in "$run/scratch/"*) die "cleanup was called from inside the run's scratch folder: cd out of it first" ;; esac
+    left=$(run_guests "$run")
+    if [ -n "$left" ]; then
+        echo "NOT CLEANED: this run did not start these, and they sit in its scratch folder. Nothing was stopped or deleted."
+        echo "Move them out (cd elsewhere) or close them yourself, then run cleanup again:"; printf '%s\n' "$left"
+        exit 1
+    fi
+    # Only processes this run started are ever signalled (see run-procs.py).
+    if [ -d "$run/scratch" ]; then
+        # A run in progress first: ajx run and ajx ci answer SIGINT by stopping
+        # their worker and cleaning up. A page driver still open is closed.
+        asked=()
+        list=$(run_pids "$run")
+        while IFS=$'\t' read -r pid cmd; do
+            case "$cmd" in
+                ""|*" console serve "*|*__ajx_owned_process*) ;;
+                *"/browser.py --evidence $run/evidence "*) echo "closing page driver pid $pid"; kill -TERM "$pid" 2>/dev/null || true; asked+=("$pid") ;;
+                *"ajx run "*|*"ajx ci "*) echo "stopping run pid $pid"; kill -INT "$pid" 2>/dev/null || true; asked+=("$pid") ;;
+            esac
+        done <<< "$list"
+        [ "${#asked[@]}" = 0 ] || wait_gone 90 "${asked[@]}"
+        # Then the consoles, each one found by its own command line and
+        # stopped by its own folder.
+        asked=()
+        list=$(run_pids "$run")
+        while IFS=$'\t' read -r pid cmd; do
+            case "$cmd" in *" console serve $run/scratch/work/"*) ;; *) continue ;; esac
+            trial=${cmd##*" console serve "}; trial=${trial%%/trial.toml*}
+            asked+=("$pid")
+            if [ "$(json_field "$trial/.ajx-console/server.json" pid)" = "$pid" ] && ajx_argv; then
+                in_run_env "$run" "${ajx_cmd[@]}" console stop "$trial" || true
+            else
+                echo "stopping console pid $pid by signal (no build, or its server.json does not name it)"; kill -TERM "$pid" 2>/dev/null || true
+            fi
+        done <<< "$list"
+        [ "${#asked[@]}" = 0 ] || wait_gone 10 "${asked[@]}"
+        # Last, whatever else this run started and left behind.
+        asked=()
+        list=$(run_pids "$run")
+        while IFS=$'\t' read -r pid cmd; do
+            [ -n "$pid" ] || continue
+            echo "stopping leftover pid $pid: $cmd"; kill -TERM "$pid" 2>/dev/null || true; asked+=("$pid")
+        done <<< "$list"
+        [ "${#asked[@]}" = 0 ] || wait_gone 10 "${asked[@]}"
+    fi
+    left=$(run_pids "$run")
+    if [ -n "$left" ]; then
+        echo "STILL ALIVE: nothing was deleted. This run started these; stop them by pid, then run cleanup again:"; printf '%s\n' "$left"
+        exit 1
+    fi
+    left=$(run_guests "$run")
+    if [ -n "$left" ]; then
+        echo "NOT DELETED: this run did not start these, and they sit in its scratch folder. They were not touched."
+        echo "Move them out (cd elsewhere) or close them yourself, then run cleanup again:"; printf '%s\n' "$left"
+        exit 1
+    fi
+    rm -rf "$run/scratch"
+    echo "cleaned: no process of this run is alive; scratch removed"
+    echo "evidence kept: $run/evidence ($(find "$run/evidence" -type f | wc -l | tr -d ' ') files)"
+}
+
+case "${1:-help}" in
+    tools) shift; cmd_tools "$@" ;;
+    build) shift; cmd_build "$@" ;;
+    new) shift; cmd_new "$@" ;;
+    doctor) shift; cmd_doctor "$@" ;;
+    ajx) shift; cmd_ajx "$@" ;;
+    fake-trial) shift; cmd_fake_trial "$@" ;;
+    browser) shift; cmd_browser "$@" ;;
+    keep) shift; cmd_keep "$@" ;;
+    cleanup) shift; cmd_cleanup "$@" ;;
+    help|-h|--help) usage ;;
+    *) usage >&2; exit 2 ;;
+esac

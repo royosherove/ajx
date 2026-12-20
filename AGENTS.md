@@ -24,6 +24,10 @@ run `.github/scripts/test_install.py` and `.github/scripts/test_release.py`;
 set `AJX_INSTALL_TEST_PACKAGE` to a native package directory to exercise the
 installed console and headless demo.
 
+Project verification skills live under `.agents/skills/`. Each one says how to
+launch the real app, drive a feature the way a user does, and keep proof. Read
+the one that fits your change and follow it before calling the change done.
+
 Preserve evidence provenance, honest limitations, task/reporting separation,
 resume semantics, and credential cleanup. Keep the runtime standard-library-only
 unless a dependency is deliberately agreed.
