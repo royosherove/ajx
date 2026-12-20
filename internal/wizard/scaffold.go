@@ -515,7 +515,8 @@ func renderPrompt(o Options) string {
 
 // fixturePath is the fixture_dir value. A relative path stays relative: it is
 // rewritten from the working directory to the trial directory, which is where
-// the loader reads it from, so the file holds no absolute (home) path. An
+// the loader reads it from, so the file holds no absolute path (a fixture in
+// another tree is still reached by its folder names, after the ".." parts). An
 // absolute path stays absolute, except inside the trial directory, where it
 // is written relative so that it moves with the trial. The folder must exist.
 func fixturePath(given, trialDir string) (string, error) {
