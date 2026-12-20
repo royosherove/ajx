@@ -402,7 +402,8 @@ func TestParityInitTaskFileAndBudget(t *testing.T) {
 // Both CLIs write --product-version-cmd into the scaffold, byte for byte.
 func TestParityInitProductVersionCmd(t *testing.T) {
 	base := t.TempDir()
-	for i, cmd := range []string{"jq --version", `tool -v # "q" \ café` + "\t{x}", strings.Repeat("x", 40), ""} {
+	for i, cmd := range []string{"jq --version", `tool -v # "q" \ café` + "\t{x}", strings.Repeat("x", 40), "",
+		"é", "a\x7fb\x01c"} { // the comment column counts bytes; control characters are escaped
 		py, gov := filepath.Join(base, fmt.Sprint("py", i), "trial"), filepath.Join(base, fmt.Sprint("go", i), "trial")
 		rp := runCLI(t, "py", base, "init", py, "--product", "demo", "--product-version-cmd", cmd)
 		rg := runCLI(t, "go", base, "init", gov, "--product", "demo", "--product-version-cmd", cmd)

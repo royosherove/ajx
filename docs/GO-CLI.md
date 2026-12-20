@@ -579,8 +579,9 @@ ajx completion fish | source           # fish
   `ajx init --rep NAME` is `--reporter` in the Python CLI and ambiguous in the Go
   CLI (`--reporter`, `--reporter-model`, `--repetitions`). Write options in full.
 - JSON files list keys in sorted order.
-- `ajx init` writes TOML-escaped values. The Python CLI substitutes values
-  unescaped, so a product name containing a quote produces an invalid trial there.
+- `ajx init` writes TOML-escaped values. The Python CLI escapes only
+  `--product-version-cmd` and substitutes the other values unescaped, so a
+  product name containing a quote produces an invalid trial there.
 
 ## Testing
 
