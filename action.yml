@@ -1,0 +1,102 @@
+name: AJX CI
+description: Run an AJX trial with `ajx ci` and hand on the verdict, the result files and the step summary.
+author: royosherove
+
+inputs:
+  trial:
+    description: Path of the trial file (or its folder), relative to the workspace.
+    required: true
+  version:
+    description: >-
+      Which ajx runs the trial. `source` builds it from this Action's own
+      commit and needs Go on the runner. A release tag such as `v1.2.3`
+      downloads that release and checks it against the release's SHA256SUMS.
+    required: false
+    default: source
+  output-dir:
+    description: Folder for the result files. It must hold no earlier attempts. Default is a new folder under the runner's temp folder.
+    required: false
+    default: ''
+  policy:
+    description: Path of an acceptance policy file, passed as `--policy`.
+    required: false
+    default: ''
+
+outputs:
+  verdict:
+    description: passed, failed or inconclusive.
+    value: ${{ steps.ci.outputs.verdict }}
+  exit-code:
+    description: The exit code of `ajx ci`, which is also the exit code of this step.
+    value: ${{ steps.ci.outputs.exit-code }}
+  results-dir:
+    description: Absolute path of the folder with ci-result.json, junit.xml, ci-doctor.txt and ci-summary.md.
+    value: ${{ steps.ci.outputs.results-dir }}
+
+runs:
+  using: composite
+  steps:
+    - name: Run ajx ci
+      id: ci
+      shell: bash
+      # Inputs reach the script as environment values only, never as script text.
+      env:
+        AJX_ACTION_TRIAL: ${{ inputs.trial }}
+        AJX_ACTION_VERSION: ${{ inputs.version }}
+        AJX_ACTION_OUTPUT_DIR: ${{ inputs.output-dir }}
+        AJX_ACTION_POLICY: ${{ inputs.policy }}
+      run: |
+        set -euo pipefail
+        fail() { printf '::error title=AJX CI::%s\n' "$1"; exit 2; }
+
+        case "$RUNNER_OS" in
+            Linux|macOS) ;;
+            *) fail "ajx runs on Linux and macOS runners, not on $RUNNER_OS" ;;
+        esac
+        # A line break in a value could add a line to the outputs file.
+        for value in "$AJX_ACTION_TRIAL" "$AJX_ACTION_VERSION" "$AJX_ACTION_OUTPUT_DIR" "$AJX_ACTION_POLICY"; do
+            case "$value" in *$'\n'*|*$'\r'*) fail 'an input holds a line break' ;; esac
+        done
+        [[ -n "$AJX_ACTION_TRIAL" ]] || fail 'the trial input is empty'
+
+        tools=$(mktemp -d "$RUNNER_TEMP/ajx-action.XXXXXX")
+        echo '::group::Get ajx'
+        if [[ "$AJX_ACTION_VERSION" == source ]]; then
+            command -v go >/dev/null 2>&1 ||
+                fail 'version: source builds ajx and needs Go on the runner; add actions/setup-go before this step, or name a release tag'
+            # vendor/ holds every dependency, so the build downloads no module.
+            (cd "$GITHUB_ACTION_PATH" && CGO_ENABLED=0 GOFLAGS=-mod=vendor go build -o "$tools/ajx" ./cmd/ajx)
+            ajx="$tools/ajx"
+        elif [[ "$AJX_ACTION_VERSION" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            # The installer of this commit checks the download against the
+            # release's SHA256SUMS. A HOME of its own keeps the runner's untouched.
+            mkdir "$tools/home"
+            HOME="$tools/home" bash "$GITHUB_ACTION_PATH/install.sh" --version "$AJX_ACTION_VERSION" \
+                --no-skills --no-path --no-progress --no-summary
+            ajx="$tools/home/.local/bin/ajx"
+        else
+            fail 'version must be "source" or a release tag such as v1.2.3'
+        fi
+        "$ajx" --version
+        echo '::endgroup::'
+
+        out=$AJX_ACTION_OUTPUT_DIR
+        if [[ -z "$out" ]]; then out=$(mktemp -d "$RUNNER_TEMP/ajx-ci.XXXXXX"); fi
+        case "$out" in /*) ;; *) out="$PWD/$out" ;; esac
+        args=(ci "--output=$out")
+        if [[ -n "$AJX_ACTION_POLICY" ]]; then args+=("--policy=$AJX_ACTION_POLICY"); fi
+
+        # "--" ends the options, so a trial path that starts with "-" stays a path.
+        code=0
+        "$ajx" "${args[@]}" -- "$AJX_ACTION_TRIAL" </dev/null || code=$?
+        case "$code" in
+            0) verdict=passed ;;
+            1) verdict=failed ;;
+            *) verdict=inconclusive ;;
+        esac
+        {
+            printf 'verdict=%s\n' "$verdict"
+            printf 'exit-code=%s\n' "$code"
+            printf 'results-dir=%s\n' "$out"
+        } >> "$GITHUB_OUTPUT"
+        exit "$code"

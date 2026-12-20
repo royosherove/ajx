@@ -517,6 +517,76 @@ still appends its refusal to the step summary. If the summary cannot be written,
 exit code. A `GITHUB_STEP_SUMMARY` inside the output folder, or one that names
 the result, JUnit or doctor file, is refused.
 
+### GitHub Action
+
+This repository is also a GitHub Action. It gets `ajx`, runs `ajx ci` on one
+trial and hands on the result. A whole workflow:
+
+```yaml
+name: Agent usability
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  ajx:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Agent usability check
+        id: ajx
+        uses: royosherove/ajx@COMMIT
+        with:
+          trial: usability/trial.toml
+      - name: Say what was decided
+        if: ${{ !cancelled() }}
+        env:
+          VERDICT: ${{ steps.ajx.outputs.verdict }}
+          RESULTS: ${{ steps.ajx.outputs.results-dir }}
+        run: echo "ajx decided $VERDICT; the files are in $RESULTS"
+```
+
+Replace `COMMIT` with the full 40-character ID of a commit of this repository
+that holds `action.yml`. No release holds it yet, so no release tag works there.
+
+**A trial with a real harness calls a paid model, so every run of this workflow
+spends money.** Choose with care what starts it: `workflow_dispatch` above runs
+only when someone asks; `pull_request` would run on every push to every pull
+request.
+
+| Input | Meaning |
+|---|---|
+| `trial` | the trial file or its folder, relative to the workspace (required) |
+| `version` | `source` (default) builds `ajx` from the Action's own commit with the Go on the runner; a release tag such as `v1.2.3` downloads that release and checks it against the release's `SHA256SUMS` |
+| `output-dir` | folder for the result files; it must hold no earlier attempts (default: a new folder under the runner's temp folder) |
+| `policy` | an acceptance policy file, passed as `--policy` |
+
+| Output | Meaning |
+|---|---|
+| `verdict` | `passed`, `failed` or `inconclusive` |
+| `exit-code` | the exit code of `ajx ci` |
+| `results-dir` | absolute path of the folder with `ci-result.json`, `junit.xml`, `ci-doctor.txt` and `ci-summary.md` |
+
+The step ends with the [exit code](#exit-codes) of `ajx ci`: `0` is `passed`,
+`1` is `failed`, every other code is `inconclusive`. So the step fails unless
+the verdict is `passed`. The outputs are set either way: read them in a later
+step with `if: ${{ !cancelled() }}`. The job page shows the step summary that
+`ajx ci` writes.
+
+- `version: source` with a full commit ID is the only fixed pin: that commit
+  holds the code and every dependency. GitHub-hosted runners ship a Go that
+  fetches the Go version `go.mod` names; elsewhere add `actions/setup-go` first.
+  A release tag is a name that can be moved, and releases up to `v1.2.3` write
+  no `ci-summary.md` and no step summary.
+- The Action reads no secret and no token, installs no harness, posts no
+  comment and uploads nothing. Install the harness in a step before it, and
+  pass what the harness needs as `env:` on the Action's step.
+- Do not run it under `pull_request_target`: the trial and the product come
+  from the checkout, and that event would run a fork's code with your secrets.
+- It needs `bash` and a Linux or macOS runner.
+
 ### What `ajx ci` does not cover
 
 - No baseline comparison, regression gate or `baseline-comparison.json`.
