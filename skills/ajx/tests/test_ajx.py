@@ -1364,7 +1364,7 @@ class PortableReporterTest(unittest.TestCase):
     def test_init_product_version_cmd_is_written_and_prod_is_ambiguous_as_in_the_native_cli(self):
         with tempfile.TemporaryDirectory() as tmp:
             default_line = 'product_version_cmd = ""          # e.g. "mytool --version"; recorded before and after each run\n'
-            for i, cmd in enumerate(("jq --version", 'tool -v # "q" \\ caf\u00e9\t{x}', "x" * 40, "v", "\u00e9", "a\x7fb\x01c")):
+            for i, cmd in enumerate(("jq --version", 'tool -v # "q" \\ caf\u00e9\t{x}', "x" * 40, "v", "\u00e9", "a\x7fb\x01c", "a\r\nb")):
                 trial = Path(tmp) / f"cmd-{i}"
                 code, _ = _run_cli(["init", str(trial), "--product", "demo", "--product-version-cmd", cmd])
                 self.assertEqual(code, 0)
@@ -1378,6 +1378,7 @@ class PortableReporterTest(unittest.TestCase):
             # the column counts bytes and control characters are escaped, as the native CLI does
             self.assertIn('product_version_cmd = "\u00e9"        # e.g. "mytool', (Path(tmp) / "cmd-4" / "trial.toml").read_text())
             self.assertIn('product_version_cmd = "a\\u007Fb\\u0001c" # e.g. "mytool', (Path(tmp) / "cmd-5" / "trial.toml").read_text())
+            self.assertIn('product_version_cmd = "a\\r\\nb"    # e.g. "mytool', (Path(tmp) / "cmd-6" / "trial.toml").read_text())
             for i, args in enumerate(([], ["--product-version-cmd", ""])):
                 trial = Path(tmp) / f"plain-{i}"
                 code, _ = _run_cli(["init", str(trial), "--product", "demo"] + args)
