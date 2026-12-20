@@ -50,8 +50,8 @@ func NeverFailsWarning(cmd string) string {
 func CheckWarnings(sp util.M) []string {
 	checks := util.Maps(sp["verify"])
 	if len(checks) == 0 {
-		return []string{fmt.Sprintf("the trial has no success check, so no run can be verified and ajx ci can only end "+
-			"inconclusive: add a [[verify]] check of the requested outcome to %s", util.Str(sp["path"]))}
+		return []string{fmt.Sprintf("the trial has no success check, so no run can be verified and ajx ci can never end "+
+			"passed: add a [[verify]] check of the requested outcome to %s", util.Str(sp["path"]))}
 	}
 	var out []string
 	for _, c := range checks {

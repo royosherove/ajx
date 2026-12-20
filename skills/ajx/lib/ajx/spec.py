@@ -384,7 +384,7 @@ def never_fails(cmd):
 def check_warnings(spec):
     """Success checks that cannot judge a run: the trial loads and runs, but its result says nothing about the task."""
     if not spec["verify"]:
-        return ["the trial has no success check, so no run can be verified and ajx ci can only end inconclusive: "
+        return ["the trial has no success check, so no run can be verified and ajx ci can never end passed: "
                 f"add a [[verify]] check of the requested outcome to {spec['path']}"]
     # A check that expects another exit code or reads the output can fail.
     return [f"the check {c['run'].strip(CHECK_SPACE)!r} always passes, so it cannot show whether the task succeeded; "

@@ -48,7 +48,7 @@ func TestValidateWarnsOnNoSuccessCheck(t *testing.T) {
 		t.Fatal(err)
 	}
 	got := warningTexts(t, trial, noCheckPrefix)
-	if len(got) != 1 || !strings.Contains(got[0], "inconclusive") || !strings.HasSuffix(got[0], "add a [[verify]] check of the requested outcome to "+named) {
+	if len(got) != 1 || !strings.Contains(got[0], "ajx ci can never end passed") || strings.Contains(got[0], "inconclusive") || !strings.HasSuffix(got[0], "add a [[verify]] check of the requested outcome to "+named) {
 		t.Fatalf("want one warning that names the fix in %s, got %q", named, got)
 	}
 	code, text, _ := run(t, "validate", trial)
