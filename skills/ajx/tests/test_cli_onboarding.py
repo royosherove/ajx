@@ -123,6 +123,16 @@ class OnboardingTest(unittest.TestCase):
         for topic in ("briefing", "environments", "console"):
             self.assertIn(topic, output.getvalue())
 
+    def test_help_names_first_trial_before_the_guide(self):
+        cli = load_cli()
+        output = io.StringIO()
+        with contextlib.redirect_stdout(output), self.assertRaises(SystemExit) as result:
+            cli.main(["--help"])
+        self.assertEqual(result.exception.code, 0)
+        help_text = output.getvalue()
+        self.assertIn("Start with: ajx docs first-trial", help_text)
+        self.assertLess(help_text.index("Start with: ajx docs first-trial"), help_text.index("ajx docs guide"))
+
     def test_first_trial_page_is_short_listed_and_in_order(self):
         cli = load_cli()
         output = io.StringIO()

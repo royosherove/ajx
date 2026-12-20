@@ -191,6 +191,16 @@ func TestPreparationDocsTopicsMatchBundledFiles(t *testing.T) {
 	}
 }
 
+// The top-level help sends a newcomer to the short first page, and still names the guide.
+func TestHelpNamesFirstTrialBeforeTheGuide(t *testing.T) {
+	offline(t)
+	code, help, _ := run(t, "--help")
+	first, guide := strings.Index(help, "Start with: ajx docs first-trial"), strings.Index(help, "ajx docs guide")
+	if code != 0 || first < 0 || guide < first {
+		t.Fatalf("help does not name `ajx docs first-trial` first and `ajx docs guide` after it: %d %s", code, help)
+	}
+}
+
 // A coordinating agent reads one short page before a first console trial.
 func TestFirstTrialPageIsShortListedAndInOrder(t *testing.T) {
 	offline(t)
