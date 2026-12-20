@@ -88,12 +88,22 @@ Provider prices are estimates; modeled savings are hypotheses. Missing measureme
 This report opens offline and makes no network requests.</footer></main><script>{js}</script></body></html>"""
 
 
+NOT_RECORDED = "Not recorded"
+
+
+def _usage_note(status_text):
+    """The usage status worth showing beside a missing token count: nothing when it only says "unavailable"."""
+    return "" if str(status_text or "unavailable").lower() == "unavailable" else status_text
+
+
 def summary_strip(run, summary):
+    elapsed, tokens = summary.get("elapsed_seconds"), summary.get("output_tokens")
     items = [
         ("Task outcome", status(run.get("task_outcome_verified")), run.get("verification_scope") or "No verification recorded"),
-        ("Product version", esc(run.get("product", {}).get("version") or "Unknown"), run.get("product", {}).get("name")),
-        ("Task wall clock", esc(duration(summary.get("elapsed_seconds"))), "Execution window only"),
-        ("Output tokens", esc(number(summary.get("output_tokens"))), summary.get("usage_status") or "Coverage unavailable"),
+        ("Product version", esc(run.get("product", {}).get("version") or NOT_RECORDED), run.get("product", {}).get("name")),
+        ("Task wall clock", esc(NOT_RECORDED if elapsed is None else duration(elapsed)), "Execution window only"),
+        ("Output tokens", esc(NOT_RECORDED if tokens is None else number(tokens)),
+         _usage_note(summary.get("usage_status")) if tokens is None else summary.get("usage_status") or "Coverage unavailable"),
     ]
     return '<dl class="summary-strip">' + "".join(
         f"<div><dt>{esc(k)}</dt><dd>{v}<small>{esc(note)}</small></dd></div>" for k, v, note in items) + "</dl>"
@@ -218,9 +228,18 @@ def profile_links(run, prefix=""):
         if artifacts.get(key) == filename)
 
 
+def _split_unknown(values):
+    """Recorded (label, value) pairs, and the labels whose value is unknown: those are named once, together."""
+    return ([(label, value) for label, value in values if value != "unknown"],
+            [label for label, value in values if value == "unknown"])
+
+
 def configuration_overview(run):
-    values = configuration_values(run)
-    text = " · ".join(f"{label}: {value}" for label, value in values[:4])
+    known, unknown = _split_unknown(configuration_values(run)[:4])
+    parts = [f"{label}: {value}" for label, value in known]
+    if unknown:
+        parts.append(f"{NOT_RECORDED}: {', '.join(unknown)}")
+    text = " · ".join(parts)
     return f'<p class="small">{esc(text)}. <a href="#configuration">Configuration and coverage</a></p>'
 
 
@@ -288,10 +307,11 @@ def profile_coverage(run):
 def configuration_section(run):
     environment = _record(run.get("execution_environment"))
     configuration = _record(run.get("agent_configuration"))
-    values = configuration_values(run)
+    values, unknown = _split_unknown(configuration_values(run))
     out = ['<section class="section" id="configuration"><h2>Execution environment and agent configuration</h2>',
            '<div class="panel"><dl class="detail-grid">' + "".join(
-               f'<div><dt>{esc(label)}</dt><dd>{esc(value)}</dd></div>' for label, value in values) + "</dl>",
+               f'<div><dt>{esc(label)}</dt><dd>{esc(value)}</dd></div>' for label, value in values) + "</dl>"
+           + (f'<p class="small muted">{NOT_RECORDED} for this run: {esc(", ".join(unknown))}.</p>' if unknown else ""),
            '<p class="small">Declared settings express intent. Enforced describes a reported control; observed '
            'describes recorded checks or telemetry. Missing evidence remains unknown. '
            'A private HOME or isolated harness configuration is not a filesystem sandbox.</p>',
@@ -374,14 +394,17 @@ def ask_card(ask, index, prefix="", compact=False):
              f'data-calls="{esc(measured.get("tool_calls"))}" data-failed="{esc(measured.get("failed_tool_calls"))}"')
     title = f'<a href="{esc(target)}">{esc(ask.get("title") or "Untitled ask")}</a>'
     if compact:
+        # A missing token count is said once for the run, not on every ask.
+        tokens = "" if measured.get("output_tokens") is None else f' · {esc(number(measured.get("output_tokens")))} output tokens'
         return f"""<article class="ask" {attrs}>
 <h4 class="ask-title"><span class="mono">{esc(aid)}</span>{title}</h4>{tags}
 <p class="requested">{esc(ask.get("requested_behavior"))}</p>
-<p class="compact-cost">{esc(duration(measured.get("span_seconds")))} span · {esc(number(measured.get("tool_calls")))} calls · {esc(number(measured.get("output_tokens")))} output tokens</p>
+<p class="compact-cost">{esc(duration(measured.get("span_seconds")))} span · {esc(number(measured.get("tool_calls")))} calls{tokens}</p>
 <div class="links">{refs}</div></article>"""
     facts = [("Linked-event span", duration(measured.get("span_seconds"))),
-             ("Tool calls / failed", f'{number(measured.get("tool_calls"))} / {number(measured.get("failed_tool_calls"))}'),
-             ("Output tokens", number(measured.get("output_tokens")))]
+             ("Tool calls / failed", f'{number(measured.get("tool_calls"))} / {number(measured.get("failed_tool_calls"))}')]
+    if measured.get("output_tokens") is not None:
+        facts.append(("Output tokens", number(measured.get("output_tokens"))))
     costs = '<dl class="ask-cost">' + "".join(f"<div><dt>{esc(k)}</dt><dd>{esc(v)}</dd></div>" for k, v in facts) + "</dl>"
     saving = ask.get("modeled_saving")
     model = (f"{saving.get('claim')}\nComparator: {saving.get('comparator')}\n"
@@ -637,21 +660,25 @@ def matrix_body(spec, rows, cells, consistency, registers, markdown, clusters=No
         asks = data.get("asks") or []
         profiles = configuration_values(row)
         # Known profile facts keep a line each; unknown ones share one quiet line.
-        header = [f"{esc(label)}: {esc(value)}" for label, value in profiles[:4] if value != "unknown"]
-        unknown = [esc(label) for label, value in profiles[:4] if value == "unknown"]
+        known, unknown = _split_unknown(profiles[:4])
+        header = [f"{esc(label)}: {esc(value)}" for label, value in known]
+        version = row.get("product_version")
+        unknown = [esc(label) for label in ([] if version else ["Product version"]) + unknown]
         if unknown:
-            header.append(f'<span class="run-unknown">Unknown: {", ".join(unknown)}</span>')
+            header.append(f'<span class="run-unknown">{NOT_RECORDED}: {", ".join(unknown)}</span>')
+        tokens = row.get("output_tokens")
         profile_header = "<br>".join(header)
         out.append(f'<article class="run-card" data-item data-order="{i}" data-kinds="{esc(row["harness"])}" '
                    f'data-asks="{len(asks)}" data-elapsed="{esc(row.get("elapsed_seconds"))}" data-failed="{esc(row.get("failed_tool_calls"))}">'
                    f'<header><p class="run-verdict">{status(row.get("verified"))}</p><label class="select-run js-only"><input type="checkbox" data-select-run checked>'
-                   f'{esc(row["run_id"])}</label><h3>{esc(product)} {esc(row.get("product_version") or "unknown version")}</h3>'
+                   f'{esc(row["run_id"])}</label><h3>{esc(product)}{" " + esc(version) if version else ""}</h3>'
                    f'<div class="run-config"><strong>{esc(row["harness"])}</strong><br>{esc(model)}<br>'
                    f'{esc(row.get("config"))} configuration · {esc(row["run_id"])}<br>{profile_header}</div>'
                    '<dl class="run-facts"><div><dt>Task time</dt>'
                    f'<dd>{esc(duration(row.get("elapsed_seconds")))}</dd></div><div><dt>Output tokens</dt>'
-                   f'<dd>{esc(number(row.get("output_tokens")))} <span class="small muted">({esc(row.get("usage_status") or "unavailable")})</span></dd></div>'
-                   f'<div><dt>Tool calls / failed</dt><dd>{esc(number(row.get("tool_calls")))} / {esc(number(row.get("failed_tool_calls")))}</dd></div>'
+                   + (f'<dd>{NOT_RECORDED}</dd></div>' if tokens is None else
+                      f'<dd>{esc(number(tokens))} <span class="small muted">({esc(row.get("usage_status") or "unavailable")})</span></dd></div>')
+                   + f'<div><dt>Tool calls / failed</dt><dd>{esc(number(row.get("tool_calls")))} / {esc(number(row.get("failed_tool_calls")))}</dd></div>'
                    f'<div><dt>Human gates</dt><dd>{row["gates"]}</dd></div></dl></header><div class="run-asks">')
         if row.get("review_status") == "incomplete":
             out.append('<div class="notice bad">Review incomplete. Do not interpret an empty register as a clean run.</div>')
@@ -672,7 +699,7 @@ def matrix_body(spec, rows, cells, consistency, registers, markdown, clusters=No
                    f'<a href="{prefix}pretty-journey.html">Journey</a></footer></article>')
     out.append('</div><p class="empty" data-empty hidden>No runs match the current selection. Reset to see the complete matrix.</p></section>')
     out.append('<section class="section" id="measurements"><h2>Technical comparison</h2>'
-               '<p class="section-intro">Complete run measurements. Missing telemetry stays unavailable. '
+               '<p class="section-intro">Complete run measurements. A dash (—) means the value was not recorded. '
                'Output tokens use each model’s tokenizer; provider dollars and credits keep separate units.</p>'
                '<p class="scroll-hint" data-scroll-hint>Scroll the table sideways to see all 12 columns.</p>'
                '<div class="table-wrap" tabindex="0" role="region" aria-label="Technical comparison table"><table><thead><tr>')
@@ -682,17 +709,22 @@ def matrix_body(spec, rows, cells, consistency, registers, markdown, clusters=No
     for row in rows:
         prefix = "runs/" + quote(row["dir"], safe="") + "/"
         profiles = [value for _, value in configuration_values(row)]
+        dash = {value: "—" if value == "unknown" else esc(value) for value in (profiles[0], profiles[2])}
+        measure = {key: "—" if row.get(key) is None else esc(number(row.get(key)))
+                   for key in ("output_tokens", "cost_estimate_usd", "credits")}
+        extensions = "".join(f"<small>{kind} (declared): {esc(value)}</small>" for kind, value in
+                             zip(("Skills", "Plugins", "Hooks"), profiles[3:6]) if value != "unknown")
+        usage = row.get("usage_status") if row.get("output_tokens") is not None else _usage_note(row.get("usage_status"))
         values = [f'<a class="mono" href="{prefix}report.html">{esc(row["run_id"])}</a><small>{esc(row.get("product_version"))}</small>',
                   f'{esc(row["harness"])}<small>{esc(row.get("model_id") or row.get("model_requested") or "default")}</small>',
-                  f'{esc(profiles[0])}<small>{esc(profiles[1])}</small>'
+                  f'{dash[profiles[0]]}' + (f'<small>{esc(profiles[1])}</small>' if profiles[1] != "unknown" else "") +
                   f'<small><a href="{prefix}report.html#configuration">Capabilities and limits</a></small>',
-                  f'{esc(profiles[2])}<small>Skills (declared): {esc(profiles[3])}</small>'
-                  f'<small>Plugins (declared): {esc(profiles[4])}</small><small>Hooks (declared): {esc(profiles[5])}</small>',
+                  dash[profiles[2]] + extensions,
                   badge(profiles[6], "bad" if cleanup_problem(row.get("environment_cleanup")) else ""),
                   status(row.get("verified")), esc(duration(row.get("elapsed_seconds"))),
                   f'{esc(number(row.get("tool_calls")))} / {esc(number(row.get("failed_tool_calls")))}<small>{esc(row.get("tool_status"))}</small>',
-                  f'{esc(number(row.get("output_tokens")))}<small>{esc(row.get("usage_status"))}</small>',
-                  str(row["asks"]), esc(number(row.get("cost_estimate_usd"))), esc(number(row.get("credits")))]
+                  f'{measure["output_tokens"]}<small>{esc(usage)}</small>',
+                  str(row["asks"]), measure["cost_estimate_usd"], measure["credits"]]
         out.append("<tr>" + "".join(f"<td>{value}</td>" for value in values) + "</tr>")
     out.append("</tbody></table></div></section>")
     if clusters:
