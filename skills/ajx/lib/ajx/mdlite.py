@@ -126,6 +126,16 @@ def render(markdown):
                     items.append(m.group(3))
                 elif lines[i].strip() and lines[i].startswith(("  ", "\t")) and items:
                     items[-1] += " " + lines[i].strip()
+                elif not lines[i].strip():
+                    # Blank lines between items of one kind keep the list (and its numbering) whole.
+                    j = i
+                    while j < len(lines) and not lines[j].strip():
+                        j += 1
+                    m = re.match(r"^(\s*)([-*+]|\d+[.)])\s+(.*)$", lines[j]) if j < len(lines) else None
+                    if not m or m.group(2)[0].isdigit() != ordered:
+                        break
+                    i = j
+                    continue
                 else:
                     break
                 i += 1
