@@ -340,6 +340,13 @@ func TestAWSIdentityIsAskedOnlyOfCellsWhoseHarnessUsesIt(t *testing.T) {
 	if checks["auth_identity"] != nil || util.Get(checks, "default_aws_identity", "output") != "acct-synthetic" {
 		t.Fatalf("shell worker with an aws task identity: auth %v, default %v", checks["auth_identity"], checks["default_aws_identity"])
 	}
+
+	// So does an auth profile that names its own identity command: it says the adapter signs in.
+	checks, _, _ = f.inspect(t, "[auth.named]\ntype = \"inherit\"\nidentity_cmd = [\"aws\", \"sts\", \"get-caller-identity\"]\n"+adapter,
+		"[[cells]]\nid = \"s\"\nharness = \"shellworker\"\nauth = \"named\"\n", true)
+	if checks["auth_identity"] != "acct-synthetic" || util.Get(checks, "default_aws_identity", "output") != "acct-synthetic" {
+		t.Fatalf("shell worker with a named identity: auth %v, default %v", checks["auth_identity"], checks["default_aws_identity"])
+	}
 }
 
 func TestDefaultAWSIdentityShowsWhatACommandWithoutProfileActsAs(t *testing.T) {

@@ -1017,6 +1017,21 @@ class EnvCheckTest(unittest.TestCase):
                                          shell_cell, identities=True)
             self.assertEqual((checks["auth_identity"], checks["default_aws_identity"]["output"]), (None, "acct-synthetic"))
 
+            # So does an auth profile that names its own identity command: it says the adapter signs in.
+            checks, _, _ = self._inspect('[auth.named]\ntype = "inherit"\nidentity_cmd = ["aws", "sts", "get-caller-identity"]\n'
+                                         + adapter, shell_cell + 'auth = "named"\n', identities=True)
+            self.assertEqual((checks["auth_identity"], checks["default_aws_identity"]["output"]),
+                             ("acct-synthetic", "acct-synthetic"))
+
+            # doctor keeps one answer per sign-in and harness: a shell worker with the same effective
+            # environment as the claude-code cell must not lend it its "n/a", nor borrow its identity.
+            line = "harness auth identity (model credentials): "
+            claude_cell = '[[cells]]\nid = "c"\nharness = "claude-code"\nconfig = "user"\n'
+            for cells in (shell_cell + claude_cell, claude_cell + shell_cell):
+                calls.unlink()
+                code, out = _run_cli(["doctor", str(_trial(self.tmp, '[env]\nDISABLE_AUTOUPDATER = "1"\n' + adapter, cells))])
+                self.assertEqual((out.count(line + "acct-synthetic"), out.count(line + "n/a"), count()), (1, 1, 2), out)
+
     def test_task_identity_in_tool_shell_and_check_shell(self):
         checks, _, _ = self._inspect('identity_cmd = "echo acct-$AJX_T_SHELLVAR"\n[env]\nAJX_T_SHELLVAR = "trial"\n',
                                      '[[cells]]\nid = "u"\nharness = "claude-code"\nconfig = "user"\n', identities=True)
