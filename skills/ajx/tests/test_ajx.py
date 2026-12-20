@@ -821,8 +821,9 @@ class ReviewRegressionTest(unittest.TestCase):
         for body, warned in (("", True), (check, False)):
             with self.subTest(body=body), tempfile.TemporaryDirectory() as tmp:
                 trial = _trial(tmp, body)
-                warning = ("WARNING the trial has no success check, so no run can be verified and ajx ci can only end "
-                           f"inconclusive: add a [[verify]] check of the requested outcome to {trial.resolve()}\n")
+                # Not "can only end inconclusive": a policy that requires cleanup can still end it failed.
+                warning = ("WARNING the trial has no success check, so no run can be verified and ajx ci can never end "
+                           f"passed: add a [[verify]] check of the requested outcome to {trial.resolve()}\n")
                 for args, stream in ((["validate", str(trial)], "out"), (["run", str(trial), "--dry-run"], "err")):
                     output, diagnostic = io.StringIO(), io.StringIO()
                     with contextlib.redirect_stdout(output), contextlib.redirect_stderr(diagnostic):

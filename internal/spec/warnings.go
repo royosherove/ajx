@@ -11,8 +11,8 @@ import (
 // the dry run print these; the Python CLI's check_warnings says the same.
 func CheckWarnings(sp util.M) []string {
 	if len(util.List(sp["verify"])) == 0 {
-		return []string{fmt.Sprintf("the trial has no success check, so no run can be verified and ajx ci can only end "+
-			"inconclusive: add a [[verify]] check of the requested outcome to %s", util.Str(sp["path"]))}
+		return []string{fmt.Sprintf("the trial has no success check, so no run can be verified and ajx ci can never end "+
+			"passed: add a [[verify]] check of the requested outcome to %s", util.Str(sp["path"]))}
 	}
 	return nil
 }
