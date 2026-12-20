@@ -497,6 +497,131 @@ func TestParityStatusAndExportOverTheExampleReport(t *testing.T) {
 	}
 }
 
+// TestParityBrokenTrialFile gives both CLIs a trial file that cannot be read as
+// a trial: each command that loads it must end with "trial file error: ..." and
+// exit code 2, never a traceback. The words are compared too, except for TOML
+// syntax errors, where the two parsers word the same mistake differently.
+func TestParityBrokenTrialFile(t *testing.T) {
+	good, err := os.ReadFile(filepath.Join(example("console-demo"), "trial.toml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	type broken struct {
+		name      string
+		make      func(trial string) error
+		sameWords bool
+	}
+	write := func(data []byte) func(string) error {
+		return func(trial string) error { return os.WriteFile(trial, data, 0o644) }
+	}
+	cases := []broken{
+		{"syntax", write([]byte("[trial\nid = \"x\"\n")), false},
+		{"twice", write(append(append([]byte{}, good...), []byte("\n[trial]\nid = \"again\"\n")...)), false},
+		{"binary", write([]byte{0xb2, 0x00, 0xff, 0xfe, 'x'}), true},
+		{"latin-1", write([]byte("[trial]\nid = \"caf\xe9\"\n")), true},
+		{"empty", write(nil), true},
+		{"mark", write(append([]byte{0xef, 0xbb, 0xbf}, good...)), true},
+		{"mark-then-syntax", write([]byte("\xef\xbb\xbf[trial\n")), false},
+		{"no-table", write([]byte("trial = 5\n")), true},
+		{"task-text", write([]byte("task = \"x\"\n[trial]\nid = \"x\"\nproduct = \"p\"\n")), true},
+		{"folder", func(trial string) error { return os.Mkdir(trial, 0o755) }, true},
+		{"unreadable", func(trial string) error { return os.WriteFile(trial, good, 0) }, true},
+	}
+	commands := [][]string{{"validate"}, {"status"}, {"report", "--no-synthesis"}, {"export", "--run", "demo-r1"},
+		{"run", "--dry-run"}, {"doctor", "--offline"}, {"console", "state"}, {"console", "since", "--cursor", "0"}}
+	for _, c := range cases {
+		if c.name == "unreadable" && os.Geteuid() == 0 {
+			continue // root reads any file
+		}
+		for _, args := range commands {
+			if c.name == "folder" && args[0] != "validate" && args[0] != "run" && args[0] != "doctor" && args[0] != "report" {
+				continue // status, export and console read a folder as a folder, not as a trial file
+			}
+			if c.name == "unreadable" && args[0] == "console" {
+				continue // the console fingerprints the file before it loads it
+			}
+			if c.name == "mark" && args[0] == "console" {
+				continue // the console's plan editor reads the text itself
+			}
+			base := t.TempDir()
+			py, gov := filepath.Join(base, "py"), filepath.Join(base, "go")
+			copyTree(t, example("console-demo"), py)
+			copyTree(t, example("console-demo"), gov)
+			dirs := marks("TRIAL", py, gov)
+			what := c.name + ": " + strings.Join(args, " ")
+			var results [2]result
+			for i, which := range []string{"py", "go"} {
+				trial := filepath.Join([]string{py, gov}[i], "trial.toml")
+				os.Remove(trial)
+				if err := c.make(trial); err != nil {
+					t.Fatal(err)
+				}
+				n := 1
+				if args[0] == "console" {
+					n = 2
+				}
+				full := append(append(append([]string{}, args[:n]...), trial), args[n:]...)
+				results[i] = runCLI(t, which, base, full...)
+				os.Chmod(trial, 0o755) // so the temporary folder can be removed
+			}
+			rp, rg := results[0], results[1]
+			if strings.Contains(rp.stderr, "Traceback") {
+				t.Errorf("%s: python ended in a traceback:\n%s", what, rp.stderr)
+				continue
+			}
+			if c.name == "mark" || args[0] == "console" {
+				// a mark is no error, and the console reports a bad trial inside its JSON
+				if rp.code != rg.code {
+					t.Errorf("%s: exit code python=%d go=%d\npython stderr: %s\ngo stderr: %s", what, rp.code, rg.code, rp.stderr, rg.stderr)
+				}
+				if args[0] == "console" && c.sameWords {
+					errorOf := func(r result) string {
+						var doc map[string]any
+						json.Unmarshal([]byte(r.stdout), &doc)
+						return norm(fmt.Sprint(doc["trial_error"], doc["headline"]), dirs)
+					}
+					diff(t, what+" trial error", errorOf(rp), errorOf(rg))
+				}
+				continue
+			}
+			if c.sameWords {
+				same(t, what, rp, rg, dirs)
+				continue
+			}
+			for which, r := range map[string]result{"python": rp, "go": rg} {
+				if r.code != 2 || r.stdout != "" || !strings.HasPrefix(r.stderr, "trial file error: ") || strings.Count(r.stderr, "\n") != 1 {
+					t.Errorf("%s: %s exit %d\nstdout: %s\nstderr: %s", what, which, r.code, r.stdout, r.stderr)
+				}
+			}
+		}
+	}
+}
+
+// TestParityStatusIgnoresAStrayFileInRuns: a plain file inside runs/ (a
+// .DS_Store, say) is no run in either CLI.
+func TestParityStatusIgnoresAStrayFileInRuns(t *testing.T) {
+	base := t.TempDir()
+	py, gov := filepath.Join(base, "py"), filepath.Join(base, "go")
+	copyTree(t, filepath.Join(root, "docs", "example-report"), py)
+	copyTree(t, filepath.Join(root, "docs", "example-report"), gov)
+	dirs := marks("OUT", py, gov)
+	for _, d := range []string{py, gov} {
+		if err := os.WriteFile(filepath.Join(d, "runs", ".DS_Store"), []byte{0, 1}, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	same(t, "status with a stray file", runCLI(t, "py", base, "status", py), runCLI(t, "go", base, "status", gov), dirs)
+	for _, d := range []string{py, gov} {
+		entries, _ := os.ReadDir(filepath.Join(d, "runs"))
+		for _, e := range entries {
+			if e.IsDir() {
+				os.RemoveAll(filepath.Join(d, "runs", e.Name()))
+			}
+		}
+	}
+	same(t, "status with only a stray file", runCLI(t, "py", base, "status", py), runCLI(t, "go", base, "status", gov), dirs)
+}
+
 func TestParityConsoleViews(t *testing.T) {
 	base := t.TempDir()
 	py, gov := filepath.Join(base, "py"), filepath.Join(base, "go")
