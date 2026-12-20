@@ -566,30 +566,36 @@ func (a *app) log(name string) response {
 }
 
 func ping(info M, timeout time.Duration) bool {
+	return pingIdentity(info, timeout) != nil
+}
+
+// pingIdentity asks the server on info's port, with info's session key, who it
+// is: its answer ({ok, pid, trial}), or nil when no console accepts that key.
+func pingIdentity(info M, timeout time.Duration) M {
 	port, ok := intOf(info["port"])
 	if !ok || port == 0 {
-		return false
+		return nil
 	}
 	req, err := http.NewRequest("GET", fmt.Sprintf("http://127.0.0.1:%d/api/ping", port), nil)
 	if err != nil {
-		return false
+		return nil
 	}
 	req.Header.Set("X-AJX-Token", pstr(info["token"]))
 	client := &http.Client{Timeout: timeout, Transport: &http.Transport{Proxy: nil, DisableKeepAlives: true}}
 	res, err := client.Do(req)
 	if err != nil {
-		return false
+		return nil
 	}
 	defer res.Body.Close()
 	data, err := io.ReadAll(io.LimitReader(res.Body, 1<<20))
 	if err != nil {
-		return false
+		return nil
 	}
 	var out map[string]any
-	if json.Unmarshal(data, &out) != nil {
-		return false
+	if json.Unmarshal(data, &out) != nil || out["ok"] != true {
+		return nil
 	}
-	return out["ok"] == true
+	return out
 }
 
 func normalizeInfo(info M) M {
@@ -861,19 +867,70 @@ func OpenConsole(trial string, o OpenOpts) (M, error) {
 	return info, nil
 }
 
-// StopConsole stops this trial's console server (never a run); false when none was running.
+// servesTrial reports whether the process table shows pid running
+// `ajx console serve <trial>`, the command line of a background console.
+func servesTrial(pid int, trial string) bool {
+	text, state := psCommand(pid)
+	_, after, ok := strings.Cut(" "+text+" ", " console serve ")
+	if state != 1 || !ok || !strings.Contains(text, "ajx") {
+		return false
+	}
+	served, _, _ := strings.Cut(after, " --port")
+	served = strings.TrimSpace(served)
+	if !filepath.IsAbs(served) {
+		return false
+	}
+	served, err := TrialFile(served)
+	return err == nil && served == trial
+}
+
+// isThisConsole proves, before any signal, that pid is the console server of
+// this trial and not a process that took over a dead console's pid. One of two
+// proofs must hold. The server on the recorded port accepts the recorded
+// session key (random, kept in this user-only file) and answers with that pid
+// and this trial, or with a trial file that is gone (the folder was moved
+// after the console started). Or, when it does not answer so (a busy or hung
+// console), the process table shows that pid running
+// `ajx console serve <this trial>`. An unrelated process passes neither.
+// shortcut: the pid can still change hands between this proof and the signal
+// (milliseconds); hold a pidfd instead once every supported platform has one.
+func isThisConsole(pid int, info M, trial string) bool {
+	if answer := pingIdentity(info, 2*time.Second); answer != nil {
+		if p, _ := intOf(answer["pid"]); p == pid {
+			served := resolvePath(util.S(answer["trial"]))
+			if served == trial || !isFile(served) {
+				return true
+			}
+		}
+	}
+	return servesTrial(pid, trial)
+}
+
+// terminate asks a process to stop; a test hook.
+var terminate = func(pid int) error { return syscall.Kill(pid, syscall.SIGTERM) }
+
+// StopConsole stops this trial's console server (never a run); false when none
+// was running. It signals only a process proven to be that server: when
+// server.json names a live process that is not, it removes the file, sends no
+// signal and returns an Error saying so.
 func StopConsole(trial string) (bool, error) {
 	trial, err := TrialFile(trial)
 	if err != nil {
 		return false, err
 	}
 	info := readMapOrNil(serverPath(trial))
-	if info == nil || !alive(info["pid"]) {
+	pid, _ := intOf(info["pid"])
+	// No system gives a process an id above 2^31-1; a larger number would be cut short.
+	if info == nil || pid <= 1 || pid > 1<<31-1 || !util.PidAlive(pid) {
 		os.Remove(serverPath(trial))
 		return false, nil
 	}
-	pid, _ := intOf(info["pid"])
-	if err := syscall.Kill(pid, syscall.SIGTERM); err != nil {
+	if !isThisConsole(pid, info, trial) {
+		os.Remove(serverPath(trial))
+		return false, Errorf("%s named process %d, which is not this trial's console. No signal was sent and the stale file was removed. "+
+			"See what is running with: ajx console list", serverPath(trial), pid)
+	}
+	if err := terminate(pid); err != nil {
 		if errors.Is(err, syscall.ESRCH) {
 			os.Remove(serverPath(trial))
 			return false, nil

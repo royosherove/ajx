@@ -132,16 +132,23 @@ def _alive(pid):
         return False
 
 
-def _is_ajx(pid, verb):
-    """Whether pid is still an `ajx <verb>` process, so a reused pid is never signalled or shown as
-    running. None when `ps` cannot tell."""
+def _ps_command(pid):
+    """pid's command line from the process table; "" when there is no such process, None when `ps`
+    cannot tell."""
     try:
         res = subprocess.run(["ps", "-o", "command=", "-p", str(int(pid))], capture_output=True, text=True, timeout=5)
     except (OSError, ValueError, subprocess.TimeoutExpired):
         return None
-    command = f" {res.stdout.strip()} "
-    if res.returncode != 0 and not res.stdout.strip():
-        return False
+    return res.stdout.strip()
+
+
+def _is_ajx(pid, verb):
+    """Whether pid is still an `ajx <verb>` process, so a reused pid is never signalled or shown as
+    running. None when `ps` cannot tell."""
+    text = _ps_command(pid)
+    if text is None:
+        return None
+    command = f" {text} "
     return "ajx" in command and f" {verb} " in command
 
 
@@ -2150,13 +2157,21 @@ def _server_path(trial):
     return state_dir(trial) / "server.json"
 
 
-def _ping(info, timeout=2):
-    req = urllib.request.Request(f"http://127.0.0.1:{info['port']}/api/ping", headers={"X-AJX-Token": info["token"]})
+def _ping_identity(info, timeout=2):
+    """Ask the server on info's port, with info's session key, who it is: its answer ({ok, pid,
+    trial}), or None when no console accepts that key."""
     try:
+        req = urllib.request.Request(f"http://127.0.0.1:{int(info['port'])}/api/ping",
+                                     headers={"X-AJX-Token": str(info["token"])})
         with urllib.request.urlopen(req, timeout=timeout) as res:
-            return json.loads(res.read()).get("ok") is True
-    except (OSError, ValueError):
-        return False
+            answer = json.loads(res.read())
+    except (OSError, ValueError, KeyError, TypeError, http.client.HTTPException):
+        return None
+    return answer if isinstance(answer, dict) and answer.get("ok") is True else None
+
+
+def _ping(info, timeout=2):
+    return _ping_identity(info, timeout) is not None
 
 
 def server_info(trial):
@@ -2258,19 +2273,79 @@ def open_console(trial, *, port=0, open_browser=True, timeout=15):
     return info
 
 
+def _serves_trial(pid, trial):
+    """Whether the process table shows pid running `ajx console serve <trial>`, the command line of a
+    background console."""
+    text = _ps_command(pid) or ""
+    if "ajx" not in text or " console serve " not in f" {text} ":
+        return False
+    served = f" {text} ".split(" console serve ", 1)[1].split(" --port", 1)[0].strip()
+    if not os.path.isabs(served):
+        return False
+    try:
+        return trial_file(served) == trial
+    except (ConsoleError, OSError):
+        return False
+
+
+def _is_this_console(pid, info, trial):
+    """Prove, before any signal, that pid is the console server of this trial and not a process that
+    took over a dead console's pid. One of two proofs must hold. The server on the recorded port
+    accepts the recorded session key (random, kept in this user-only file) and answers with that pid
+    and this trial, or with a trial file that is gone (the folder was moved after the console started).
+    Or, when it does not answer so (a busy or hung console), the process table shows that pid running
+    `ajx console serve <this trial>`. An unrelated process passes neither.
+    shortcut: the pid can still change hands between this proof and the signal (milliseconds); hold a
+    pidfd instead once every supported platform has one."""
+    answer = _ping_identity(info)
+    if answer is not None and _pid_of(answer) == pid:
+        served = Path(str(answer.get("trial") or "")).resolve()
+        if served == trial or not served.is_file():
+            return True
+    return _serves_trial(pid, trial)
+
+
+_PID_MAX = 2**31 - 1   # no system gives a process a larger id; a larger number would be cut short
+
+
+def _pid_of(info):
+    pid = info.get("pid") if isinstance(info, dict) else None
+    if isinstance(pid, bool) or not isinstance(pid, (int, float, str)):
+        return None
+    try:
+        return int(pid)
+    except (ValueError, OverflowError):
+        return None
+
+
 def stop_console(trial, timeout=5):
+    """Stop this trial's console server (never a run); False when none was running. Only a process
+    proven to be that server is signalled: when server.json names a live process that is not, the file
+    is removed, no signal is sent and ConsoleError says so."""
     trial = trial_file(trial)
-    info = read_json(_server_path(trial), None)
-    if not isinstance(info, dict) or not _alive(info.get("pid")):
+    try:
+        info = read_json(_server_path(trial), None)
+    except (OSError, ValueError):
+        info = None
+    pid = _pid_of(info)
+    if pid is None or not 1 < pid <= _PID_MAX or not _alive(pid):
         _server_path(trial).unlink(missing_ok=True)
         return False
-    os.kill(int(info["pid"]), signal.SIGTERM)
-    own = _SPAWNED.pop(int(info["pid"]), None)
+    if not _is_this_console(pid, info, trial):
+        _server_path(trial).unlink(missing_ok=True)
+        raise ConsoleError(f"{_server_path(trial)} named process {pid}, which is not this trial's console. No signal was "
+                           "sent and the stale file was removed. See what is running with: ajx console list")
+    try:
+        os.kill(pid, signal.SIGTERM)
+    except ProcessLookupError:
+        _server_path(trial).unlink(missing_ok=True)
+        return False
+    own = _SPAWNED.pop(pid, None)
     if own:
         own.wait(timeout)
         return True
     deadline = time.time() + timeout
-    while time.time() < deadline and _alive(info["pid"]):
+    while time.time() < deadline and _alive(pid):
         time.sleep(0.1)
     return True
 

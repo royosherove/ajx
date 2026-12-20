@@ -297,14 +297,10 @@ func alive(pid any) bool {
 	return ok && n != 0 && util.PidAlive(n)
 }
 
-// isAjx reports whether pid is still an `ajx <verb>` process, so a reused pid
-// is never signalled or shown as running: 1 yes, 0 no, -1 when `ps` cannot tell.
-func isAjx(pid any, verb string) int {
-	n, ok := intOf(pid)
-	if !ok {
-		return -1
-	}
-	cmd := exec.Command("ps", "-o", "command=", "-p", strconv.Itoa(n))
+// psCommand is pid's command line from the process table: state 1 with the
+// text, 0 when there is no such process, -1 when `ps` cannot tell.
+func psCommand(pid int) (string, int) {
+	cmd := exec.Command("ps", "-o", "command=", "-p", strconv.Itoa(pid))
 	done := make(chan struct{})
 	var out []byte
 	var err error
@@ -316,17 +312,31 @@ func isAjx(pid any, verb string) int {
 			_ = cmd.Process.Kill()
 		}
 		<-done
-		return -1
+		return "", -1
 	}
 	text := strings.TrimSpace(string(out))
 	if err != nil {
 		var ee *exec.ExitError
 		if !errors.As(err, &ee) {
-			return -1
+			return "", -1
 		}
 		if text == "" {
-			return 0
+			return "", 0
 		}
+	}
+	return text, 1
+}
+
+// isAjx reports whether pid is still an `ajx <verb>` process, so a reused pid
+// is never signalled or shown as running: 1 yes, 0 no, -1 when `ps` cannot tell.
+func isAjx(pid any, verb string) int {
+	n, ok := intOf(pid)
+	if !ok {
+		return -1
+	}
+	text, state := psCommand(n)
+	if state != 1 {
+		return state
 	}
 	command := " " + text + " "
 	if strings.Contains(command, "ajx") && strings.Contains(command, " "+verb+" ") {
