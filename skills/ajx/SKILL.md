@@ -18,8 +18,8 @@ Use that executable for the `ajx` commands below; it works even when this agent
 session's `PATH` does not include `~/.local/bin`.
 
 The one-line installer bundles the matching native Go executable here. Do not
-pass it to Python or require Python for a native trial. It adds `--json` output
-and `ajx ci` for unattended pipelines. In a source checkout, `bin/ajx` is the
+pass it to Python or require Python for a native trial. It adds `--json` output,
+`ajx ci` for unattended pipelines, `ajx results` and `ajx init --template`. In a source checkout, `bin/ajx` is the
 Python launcher and needs Python 3.11+. Downloaded packages retain that launcher
 as `bin/ajx-python`: use `python3 <skill-dir>/bin/ajx-python ...` only when the
 trial requires Python plugins. Native AJX does not execute Python plugins.
@@ -84,6 +84,18 @@ user supplies, what you will handle, and what reports to expect.
 
 `ajx init <trial-dir> --product <name> --harness <chosen-cli>` scaffolds `trial.toml` and `task-prompt.md`; fill them from the brief (see `examples/trial.toml` for every option). Keep the task prompt neutral and within the supplied scope; once approved or launched, preserve its exact bytes. Its bytes are hashed. Verify checks must test the user's stated outcome, not the product's internals, and must not require evaluation knowledge. Add a `[[teardown]]` for anything the task creates outside the workspace; `$AJX_RUN_TOKEN` is available to tag and find resources, and `$AJX_TRIAL_DIR` (the directory holding `trial.toml`) lets setup, preflight, verify and teardown commands reach trial files without absolute paths. Both are exported to those commands only, never to the worker's harness; inside a container backend the host path is not mounted, so use it from host-located commands.
 
+The scaffold sets visible limits: `timeout_seconds = 900` for the worker and,
+when the worker harness enforces a spend cap (today `claude-code`),
+`max_budget_usd = 5`; for other harnesses that line is written as a comment.
+Change them with `--timeout` and `--max-budget-usd`, and show them in the plan.
+
+With the native CLI and no task text yet, `ajx init <trial-dir> --product <name>
+--template <shape>` starts from a first-task shape (`cli-quickstart`,
+`sdk-first-call` or `api-first-request`): a task sentence in `task-prompt.md`
+above the placeholder block, and one active `[[verify]]` check that only tests
+that the result file is not empty. It needs a new trial folder and cannot be combined with `--task` or
+`--task-file`.
+
 For a task already supplied in a file, use `--task-file <path>` to preserve its
 bytes. Shell command substitution strips trailing newlines before `--task`
 receives the text. Use either `--task-file` or `--task`, not both.
@@ -98,14 +110,24 @@ shares its modified tools and files; report that limit.
 
 Keep trial files and real output under an ignored `trials/` directory where
 possible. Do not make the user author TOML unless they prefer direct CLI use.
-The scaffold contains a placeholder prompt and no active success check: replace
+A plain scaffold contains a placeholder prompt and no active success check: replace
 the prompt and add a deterministic check of the requested outcome before launch.
+`--check` and `--template` write an active check; a template's check is only a
+start, so make it test the real outcome.
 When the task calls for fictional input, prepare a small fixture and reference
 it with `task.fixture_dir`; keep the observable expected result in the check.
 Do not ask the user to supply fictional records you can construct from the brief.
 Record the product version source without inspecting defects or solving the task.
 
-Run `ajx validate trial.toml`, then `ajx doctor trial.toml`. Summarize readiness
+Run `ajx validate trial.toml`, then `ajx doctor trial.toml`. `validate` exits 0
+and prints a `WARNING` line while the task prompt still holds the scaffold's
+`<...>` placeholder: replace it before going on. The native CLI also prints
+`ADVICE` lines, the console's Best result checklist; `ajx validate trial.toml
+--json` gives every item in `advice[]` with its `state` (`todo` or `done`) and,
+for an item to do, a `fix` naming the file and the change. `ajx doctor trial.toml
+--offline` checks the configuration only: it marks each sign-in and identity
+check `SKIPPED (--offline)`, ends with `CONFIG OK, SIGN-IN NOT CHECKED`, and does
+not replace plain `ajx doctor` before a run. Summarize readiness
 and any missing prerequisite. Doctor checks configuration and auth; explicit
 profiles also perform runtime checks during preparation. It does not prove the
 task will succeed. Do not launch while it reports NOT READY. For account-bearing
@@ -148,7 +170,7 @@ unattended runs or when the user asks to stay in chat. Then follow
 
 When a console is open, the user starts the run there, or you start it with
 `ajx console start` after they approve in chat. Otherwise, for unattended runs or
-a user who stays in chat, launch `ajx run trial.toml` using the host's background-command facility or a persistent terminal, then report progress from `ajx status trial.toml`; `ajx status trial.toml --tail 10` adds, after the table, the worker's last 10 tool calls and messages for each cell still executing (for every run when none is), so you can tell the user what the agent is doing without opening raw transcripts; adapters without a progress feed print a one-line note instead. `status` needs no cell secrets. The runner is resumable: rerun the same command after a crash and it skips completed stages, finishes pending teardowns, and marks a worker that was cut off as `interrupted` (its evidence is kept; the task is never silently re-run). Use `--cells a,b` to run a subset, `--stages` to redo post-processing stages (for example `--stages extract,measure,render` to rebuild analysis from saved evidence; `prepare`/`execute` cannot be redone, use a fresh output for a new attempt), `--keep-workspace` to inspect a workspace, `--no-synthesis` to skip the cross-run clustering call.
+a user who stays in chat, launch `ajx run trial.toml` using the host's background-command facility or a persistent terminal, then report progress from `ajx status trial.toml` (before any run it prints `No runs yet` and the commands to check and start the trial); `ajx status trial.toml --tail 10` adds, after the table, the worker's last 10 tool calls and messages for each cell still executing (for every run when none is), so you can tell the user what the agent is doing without opening raw transcripts; adapters without a progress feed print a one-line note instead. `status` needs no cell secrets. The runner is resumable: rerun the same command after a crash and it skips completed stages, finishes pending teardowns, and marks a worker that was cut off as `interrupted` (its evidence is kept; the task is never silently re-run). Use `--cells a,b` to run a subset, `--stages` to redo post-processing stages (for example `--stages extract,measure,render` to rebuild analysis from saved evidence; `prepare`/`execute` cannot be redone, use a fresh output for a new attempt), `--keep-workspace` to inspect a workspace, `--no-synthesis` to skip the cross-run clustering call.
 
 Profiled runs record the actual environment and extension manifest. `doctor`
 checks configuration/backend prerequisites; `prepare` checks the real runtime
