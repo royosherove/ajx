@@ -246,18 +246,19 @@ func Ask(o *Options, x IO) error {
 		return err
 	}
 	if err := run(
-		huh.NewSelect[string]().Title("How does AJX check success?").Options(
-			huh.NewOption("a shell command exits 0 (in the workspace)", "shell"),
-			huh.NewOption("a file exists (glob beneath the workspace)", "file"),
-			huh.NewOption("a URL responds", "http"),
-			huh.NewOption("no check yet (add [[verify]] later)", "none"),
+		huh.NewSelect[string]().Title("How does AJX check success?").
+			Description("After the agent stops, AJX looks once to see whether the task worked.").Options(
+			huh.NewOption("A command succeeds (for example: test -s out.csv)", "shell"),
+			huh.NewOption("A file exists (for example: out.csv)", "file"),
+			huh.NewOption("A web address answers OK (for example: http://localhost:3000/health)", "http"),
+			huh.NewOption("No check yet (add one to trial.toml later)", "none"),
 		).Value(&checkKind),
 	); err != nil {
 		return err
 	}
 	if checkKind != "none" {
-		title := map[string]string{"shell": "Command", "file": "File glob", "http": "URL"}[checkKind]
-		if err := run(huh.NewInput().Title(title).Value(&checkValue).Validate(func(s string) error {
+		title, description, _ := checkPrompt(checkKind)
+		if err := run(huh.NewInput().Title(title).Description(description).Value(&checkValue).Validate(func(s string) error {
 			if strings.TrimSpace(s) == "" {
 				return errors.New("enter the check (or Esc and start again to choose no check)")
 			}
@@ -368,6 +369,22 @@ func askModel(title, harness string, value *string, x IO) error {
 		*value = resolved
 	}
 	return err
+}
+
+// checkPrompt is what the form asks for one kind of check: a title, and a
+// sentence on what the check does that ends in an example. (The example is
+// not a greyed placeholder: in this form a placeholder is a default that
+// Enter accepts.)
+func checkPrompt(kind string) (title, description, example string) {
+	switch kind {
+	case "file":
+		title, description, example = "File to look for", "A file name or pattern, looked for in the folder where the agent worked.", "out.csv"
+	case "http":
+		title, description, example = "Web address to ask", "The check passes when the address answers with status 200 (OK).", "http://localhost:3000/health"
+	default:
+		title, description, example = "Command to run", "It runs in the folder where the agent worked. The check passes when it exits with code 0.", "test -s out.csv"
+	}
+	return title, description + "\nFor example: " + example, example
 }
 
 func checkPrefix(kind string) string {
