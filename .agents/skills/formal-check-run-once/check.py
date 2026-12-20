@@ -33,7 +33,7 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 MODEL = HERE / "model"
 RECORD = HERE / "record.json"
-RECORD_SHAPE = "eaa0efc2bf790381fc8e358e89cb90246a37ffceb59f67fe879db9c86aae21ed"  # see record_shape(); a thinner record.json must not pass unseen
+RECORD_SHAPE = "85a4834def571a405fcfa21e1887ca78ef1cfdcab84f2cf8a2e58770f63fdd42"  # see record_shape(); a thinner record.json must not pass unseen
 SPEC = "RunOnce.tla"
 
 
@@ -169,8 +169,10 @@ def model_hash():
 
 
 def record_shape(record):
-    """Hash of what the record promises to check: the checks and their rules, the broken variants, the covered names."""
-    shape = [[[c.get(k) for k in ("id", "config", "rules", "expect", "finding")] for c in record["checks"]],
+    """Hash of what the record promises to check: the pinned tool, the checks and their rules, the broken variants,
+    the covered names."""
+    shape = [record["tool"],
+             [[c.get(k) for k in ("id", "config", "rules", "expect", "finding")] for c in record["checks"]],
              record["self_test"],
              [[c["file"], c["function"]] for c in record["covered"]]]
     return hashlib.sha256(json.dumps(shape, sort_keys=True).encode("utf-8")).hexdigest()
@@ -185,12 +187,12 @@ def covered_now(root, record):
 
 
 def drift(root, record):
-    changed = [(item, now) for item, now in covered_now(root, record) if now != item["sha256"]]
+    changed = [(item, now) for item, now in covered_now(root, record) if now is None or now != item.get("sha256")]
     if not changed:
         print(f"drift guard: all {len(record['covered'])} covered pieces of code match their recorded hashes "
-              f"(last confirmed at commit {record['sync_commit'][:12]})")
+              f"(last stored at commit {record['sync_commit'][:12]})")
         return False
-    print("COVERED CODE CHANGED since it was last confirmed (commit " + record["sync_commit"][:12] + "):")
+    print("COVERED CODE CHANGED since its hashes were last stored (commit " + record["sync_commit"][:12] + "):")
     for item, now in changed:
         print(f"  {item['file']}  {item['function']}" + ("  (not found: renamed or moved?)" if now is None else ""))
     print("The model may no longer describe the code. Read 'When covered code changed' in SKILL.md,")
@@ -207,7 +209,7 @@ def resync_allowed(root, record, same_model):
         fail_tool("git status failed; --resync needs a git checkout: " + status.stderr.strip())
     if status.stdout.strip():
         fail_tool("covered files have uncommitted changes; commit them first:\n" + status.stdout.strip())
-    code_changed = any(now != item["sha256"] for item, now in covered_now(root, record))
+    code_changed = any(now is None or now != item.get("sha256") for item, now in covered_now(root, record))
     if code_changed and model_hash() == record.get("model_sha256") and not same_model:
         fail_tool("covered code changed but the model did not. If you compared them and the model already "
                   "says what the code does, run: check.py --resync --same-model")
@@ -228,7 +230,7 @@ def resync(root, record, seen):
         fail_tool("git log failed: " + log.stderr.strip())
     record["sync_commit"] = log.stdout.strip()
     RECORD.write_text(json.dumps(record, indent=2) + "\n", encoding="utf-8")
-    print(f"record.json: {len(record['covered'])} hashes stored; last confirmed at commit {record['sync_commit'][:12]}")
+    print(f"record.json: {len(record['covered'])} hashes stored; covered code as of commit {record['sync_commit'][:12]}")
 
 
 # ---------------------------------------------------------------- TLC
@@ -344,6 +346,10 @@ def count_states(stats):
 
 def check_record(record, spec_text, self_test):
     """Refuse a record the run could trip over later."""
+    for item in record["covered"]:
+        if not self_test and not re.fullmatch(r"[0-9a-f]{64}", str(item.get("sha256"))):
+            fail_tool(f"record.json covered entry {item.get('file')} {item.get('function')} has no valid stored hash; "
+                      "run check.py --resync after comparing the model with the code")
     for check in record["checks"]:
         if check.get("expect") not in ("holds", "finding") or (check["expect"] == "finding") != ("finding" in check):
             fail_tool(f"record.json check '{check.get('id')}': expect must be \"holds\", or \"finding\" with a "
@@ -372,10 +378,10 @@ def run_checks(record, args, java_exe, jar_path, spec_text, work, self_test, see
             if check.get("states") != seen[check["id"]]["states"]:
                 moved += 1
                 print(f"       MODEL SIZE CHANGED: {check.get('states')} distinct states were recorded. The model "
-                      "explores other behaviour than when it was last confirmed.")
+                      "explores other behaviour than when its size was last stored.")
         elif verdict == "broken" and expect == "finding" and broken in check["rules"]:
             seen[check["id"]] = {"steps": len(trace) - 1}
-            print(f"KNOWN FINDING {check['finding']} (still in the code)   {label}\n       {broken} is broken"
+            print(f"KNOWN FINDING {check['finding']} (as recorded)   {label}\n       {broken} is broken"
                   + (":" if args.steps else f" in {len(trace) - 1} steps; --steps shows them, SKILL.md tells them short"))
             if args.steps:
                 tell(trace, record["actions"], go_procs(check["config"]))
@@ -422,7 +428,8 @@ def main():
     root = repo_root()
     spec_text = (MODEL / SPEC).read_text(encoding="utf-8")
     if record_shape(record) != RECORD_SHAPE:
-        fail_tool("record.json lists other checks, rules, broken variants or covered names than check.py pins. "
+        fail_tool("record.json names another tool, or lists other checks, rules, broken variants or covered names, "
+                  "than check.py pins. "
                   "If you mean the change, set RECORD_SHAPE in check.py to " + record_shape(record))
     check_record(record, spec_text, args.self_test or args.resync)
     if args.resync:
@@ -451,7 +458,7 @@ def main():
         return 0
     edited = model_hash() != record.get("model_sha256")
     if edited:
-        print("MODEL CHANGED: the model or a .cfg differs from the last confirmed version. A weaker rule can pass "
+        print("MODEL CHANGED: the model or a .cfg differs from the last stored version. A weaker rule can pass "
               "every check;\nrun check.py --self-test, then follow 'When covered code changed' in SKILL.md.\n")
     if drifted or moved or edited:
         print(f"RESULT: every rule came out as recorded ({total:.0f}s), but "
@@ -460,7 +467,7 @@ def main():
               + ". Not confirmed: read 'When covered code changed' in SKILL.md.")
         return 3
     print(f"RESULT: as recorded, in {total:.0f}s."
-          + (" Known findings above are still in the code." if any(c["expect"] == "finding" for c in record["checks"]) else ""))
+          + (" Known findings above came out as recorded." if any(c["expect"] == "finding" for c in record["checks"]) else ""))
     return 0
 
 

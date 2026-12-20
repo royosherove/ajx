@@ -809,6 +809,51 @@
       "file": "internal/runner/lock.go",
       "function": "var lockStep",
       "sha256": "3e8f19feb82bf868f2df4596d2500bf79dde61f2b1b3f7397f019513d4ce8178"
+    },
+    {
+      "file": "internal/util/m.go",
+      "function": "Num",
+      "sha256": "c53207425dd0214c8e3c76c58141e17735f50d5d78be644a70d13fa77d0355da"
+    },
+    {
+      "file": "internal/util/m.go",
+      "function": "MapOr",
+      "sha256": "530383aeb9d23ba048ff3f87982d4d8d9f3d0650847e2bdeffa2aabe1ca641ef"
+    },
+    {
+      "file": "internal/util/m.go",
+      "function": "S",
+      "sha256": "d942c4a603c8b6e89ddd7a7733b1b4a13d228b4db0295dfcbee33648ed165e8b"
+    },
+    {
+      "file": "internal/util/m.go",
+      "function": "Get",
+      "sha256": "97f573cd0a932470b6f5c65e5a5cf29ba54dbc0653b06fc0b1152781a8503597"
+    },
+    {
+      "file": "internal/util/json.go",
+      "function": "DecodeJSON",
+      "sha256": "768f868e312edbe7c793118fc641e213ffcc64762721ac5c70a7ca95be3373b0"
+    },
+    {
+      "file": "internal/util/json.go",
+      "function": "exactNumbers",
+      "sha256": "a88a8a548fb43b62500c457bd2922418e8ffab739ba489bc379ecf799d48d345"
+    },
+    {
+      "file": "internal/util/json.go",
+      "function": "MarshalIndent",
+      "sha256": "e164b0e9a93787c901068b6c5fa37723ab2e7e80381b13dbdb18b4faa77a18ab"
+    },
+    {
+      "file": "internal/spec/spec.go",
+      "function": "RunPlan",
+      "sha256": "650d526f6e15fbe790409f5563e57287ccc97eda8616cc17aef95c5bcdc8d942"
+    },
+    {
+      "file": "skills/ajx/lib/ajx/spec.py",
+      "function": "run_plan",
+      "sha256": "1c76b74251373851a3a37c821ddec80524ac835ad07dd0a1769b8a6c545a6d85"
     }
   ],
   "model_sha256": "2b2e09034e138c0c6cd3ba4ca4fd2b1e203925a50701447b20b056ab79171f99"

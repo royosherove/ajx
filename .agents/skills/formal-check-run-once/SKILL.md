@@ -40,10 +40,28 @@ Also yes when you add a new way to reach the same things: another caller of
 `Harness.Execute` / `harness.execute`, another writer of `state.json` or
 `.lock`, another command that runs a matrix, a first caller of the unused
 `AcquireLock` in `internal/runner/runner.go`. The script cannot see new code,
-so look for it yourself. It also hashes only the listed definitions: a later
-line that rebinds one (a second assignment in Python, an `init` in Go), and
-helpers further down (`util` map helpers, `Run.Ctx`, the `ajx ci` session) are
-not watched.
+so look for it yourself.
+
+The drift guard hashes only the text of the definitions listed in
+`record.json`. Beside the functions above it watches these helpers, one call
+below them: `util.Num`, `DecodeJSON`, `exactNumbers`, `MapOr`, `S`, `Get`,
+`MarshalIndent`, `lockPid`, `hostname`, `resolvePath`, `randHex` (the lock
+record and its checks), and `RunPlan` / `run_plan` (which attempts are run).
+Everything else is not watched. A change there can switch a rule off while
+the check still says "as recorded". In particular:
+
+- anything that changes what a name used inside a listed definition points
+  at: another import of `fcntl`, `syscall` or `os`, a module-level name such
+  as `_LOCK_FDS`, a class or function defined later in the file under the
+  same name inside an `if`, an `X += ...` on a listed list, an `init` in Go
+- a second Go file in the same package that defines a listed name under a
+  build tag, and the `//go:build` line of a listed file
+- anything a listed helper calls in turn (`canonical` and `pyIndent` under
+  `MarshalIndent`, for one), the standard library, `Run.Ctx`, the `ajx ci`
+  session, and every other `util` or `spec` function (`util.Map`,
+  `util.Truthy` and `util.Copy` are called by covered code)
+- a Go function whose body has a `}` in the first column inside a raw
+  string: it would be hashed only up to that line. None is like that today.
 
 If you are not sure, run the check. Its drift guard compares each covered
 piece of code with a recorded hash and names the ones that changed.
@@ -75,12 +93,16 @@ runs the broken variants (see below), `--keep DIR` keeps TLC's raw output.
 | `KNOWN FINDING F…` | A rule is broken in today's code, and that is already recorded here. None is recorded now. | Nothing, unless your change was meant to fix it. |
 | `FAIL` | A rule that held is now broken. The steps are printed. | See "Real bug or wrong model". |
 | `CHANGED` | A known finding no longer shows. | See below. |
-| `COVERED CODE CHANGED` | Covered code differs from the last confirmed version. | See "When covered code changed". The run ends with exit 3 even when all rules hold. |
+| `COVERED CODE CHANGED` | The text of a listed definition differs from its stored hash, or the definition was not found. | See "When covered code changed". The run ends with exit 3 even when all rules hold. |
 | `NOTE` | A self-test variant no longer matches the model text. | Update its `find` text in `record.json` before `--self-test` or `--resync`. |
 | `TOOL PROBLEM` | Java, the jar, the model file or `record.json` could not be used. | Fix what the line names. Exit 2. |
 
-Exit 0 means: every check came out as recorded, and the covered code, the
-model files and the list of checks are the ones last confirmed.
+Exit 0 means: every check came out as recorded, and the text of the listed
+definitions, the model files, the pinned tool and the list of checks match
+what `record.json` and `RECORD_SHAPE` in `check.py` hold. Nothing checks that
+a person compared code and model before those were stored, and a hash typed
+into `record.json` by hand passes like one stored with `--resync`: read any
+change to those two files.
 Exit 1 means a `FAIL`, a `CHANGED` or a `MISSED`.
 
 A check with a known finding stops at that finding. It cannot show a second,
@@ -88,15 +110,17 @@ new way to break the same rule with the same set of coordinators. No finding
 is recorded now, so nothing hides that way today.
 
 Three more lines can follow a result. `MODEL CHANGED`: the model or a `.cfg`
-differs from the last confirmed text; a weakened rule passes every check, so
+differs from the last stored text; a weakened rule passes every check, so
 only `--self-test` and a reading can clear it. `MODEL SIZE CHANGED`: a passing check
 explored a different number of states than recorded, so the model lost or
 gained behaviour. `FINDING CHANGED SHAPE`: a known finding's shortest path has
 a different length than recorded, so it may be a new fault. All three end with
 exit 3 and are handled like changed code: understand why, then `--resync`.
 
-`check.py` also pins the list of checks, their rules, the broken variants and
-the covered names (`RECORD_SHAPE`). A `record.json` that lists anything else is
+`check.py` also pins the whole `tool` block (name, version, URL, SHA-256), the
+list of checks, their rules, the broken variants and the covered names
+(`RECORD_SHAPE`). It does not pin the stored hashes, state counts or finding
+lengths; those are what `--resync` writes. A `record.json` that lists anything else is
 a tool problem, so a check cannot be dropped unseen. To change the list on
 purpose, set `RECORD_SHAPE` to the value the message prints.
 
@@ -271,8 +295,8 @@ Not checked. A pass says nothing about these:
 ## How the model maps to the code
 
 `model/RunOnce.tla` has one action per step that reads or changes what
-coordinators share: the `.lock` name, the lock file's content, the kernel lock,
-and `state.json`.
+coordinators share (the `.lock` name, the lock file's content, the kernel lock,
+and `state.json`), apart from the merged steps listed under the table.
 
 | Model actions | Code |
 |---|---|
