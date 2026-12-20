@@ -17,6 +17,7 @@ import (
 	"github.com/royosherove/ajx/internal/plugin"
 	"github.com/royosherove/ajx/internal/spec"
 	"github.com/royosherove/ajx/internal/util"
+	"github.com/royosherove/ajx/internal/wizard"
 )
 
 func TestMain(m *testing.M) {
@@ -506,5 +507,127 @@ func TestDiffLinesShowOneLineOfContext(t *testing.T) {
 	}
 	if got := DiffLines("same\n", "same\n", "x"); len(got) != 0 {
 		t.Fatalf("no change %q", got)
+	}
+}
+
+// ---------------------------------------------------------------- comments on a settings line
+
+// budgetNotes are the words `ajx init` writes after max_budget_usd (wizard.budgetNote).
+var budgetNotes = map[string]string{
+	"codex":       "not enforced by codex: timeout_seconds is what limits a run",
+	"claude-code": "worker spend cap per run in USD, enforced by claude-code; narration and reporter calls are extra",
+}
+
+func scaffold(t *testing.T, harness string) string {
+	t.Helper()
+	text, _, err := wizard.Render(wizard.Options{Product: "p", ID: "x", Harness: harness, Reporter: harness}, "/x/t")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(text, "# "+budgetNotes[harness]+"\n") {
+		t.Fatalf("the scaffold for %s has no labeled max_budget_usd line:\n%s", harness, text)
+	}
+	return text
+}
+
+func setBudget(t *testing.T, text string, value any) string {
+	t.Helper()
+	out, err := SetValue(text, "trial", "max_budget_usd", value, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return out
+}
+
+func budgetLines(text string) []string {
+	var out []string
+	for _, line := range strings.Split(text, "\n") {
+		if strings.Contains(line, "max_budget_usd") {
+			out = append(out, line)
+		}
+	}
+	return out
+}
+
+func TestTheScaffoldsBudgetWordsSurviveACapSetChangedAndCleared(t *testing.T) {
+	for harness, note := range budgetNotes {
+		for _, eol := range []string{"\n", "\r\n"} {
+			text := strings.ReplaceAll(scaffold(t, harness), "\n", eol)
+			lines := strings.Count(text, "\n")
+			for _, step := range []struct {
+				value any
+				want  string
+			}{{2.5, "max_budget_usd = 2.5  # " + note}, {int64(7), "max_budget_usd = 7  # " + note},
+				{nil, "# max_budget_usd = 7  # " + note}, {0.5, "max_budget_usd = 0.5  # " + note}} {
+				text = setBudget(t, text, step.value)
+				want := step.want + strings.TrimSuffix(eol, "\n")
+				if got := budgetLines(text); len(got) != 1 || got[0] != want {
+					t.Fatalf("%s, %q line ends, cap %v:\n got %q\nwant %q", harness, eol, step.value, got, want)
+				}
+				if strings.Count(text, "\n") != lines || strings.Count(text, eol) != lines {
+					t.Fatalf("%s, cap %v: the file's line ends changed:\n%q", harness, step.value, text)
+				}
+				cap := parsed(t, text).Get("trial").(*Dict).Get("max_budget_usd")
+				if !Equal(cap, step.value) {
+					t.Fatalf("%s: the file says cap %v, want %v", harness, cap, step.value)
+				}
+			}
+		}
+	}
+}
+
+func TestHandWrittenCommentsNearASettingAreKept(t *testing.T) {
+	for _, c := range []struct {
+		name, text, want string
+		value            any
+	}{
+		{"prose that only looks like an example stays, the value goes below it",
+			"[trial]\nid = \"x\"\n# max_budget_usd = ask the team before raising this\n\n[task]\n",
+			"[trial]\nid = \"x\"\n# max_budget_usd = ask the team before raising this\nmax_budget_usd = 3\n\n[task]\n", int64(3)},
+		{"a comment line above and below the setting",
+			"[trial]\n# the cap, agreed in March\nmax_budget_usd = 5\n# next\nid = \"x\"\n",
+			"[trial]\n# the cap, agreed in March\nmax_budget_usd = 9\n# next\nid = \"x\"\n", int64(9)},
+		{"clearing a setting with no comment removes its line, as before",
+			"[trial]\n# the cap\nmax_budget_usd = 5\nid = \"x\"\n", "[trial]\n# the cap\nid = \"x\"\n", nil},
+		{"clearing an indented setting keeps its comment and its indent",
+			"[trial]\n  max_budget_usd = 5 # mine\n", "[trial]\n  # max_budget_usd = 5 # mine\n", nil},
+		{"a commented example with a # inside its string value",
+			"[trial]\n# output_dir = \"a#b\"   # where reports go\n", "[trial]\noutput_dir = \"out\"  # where reports go\n", "out"},
+		{"a commented example with no words after it is replaced in place, as before",
+			"[trial]\n# max_budget_usd = 5\nid = \"x\"\n", "[trial]\nmax_budget_usd = 2\nid = \"x\"\n", int64(2)},
+		{"a new table in a file with Windows line ends",
+			"[trial]\r\nid = \"x\"\r\n", "[trial]\r\nid = \"x\"\r\n\r\n[reporter]\r\nmodel = \"m\"\r\n", "m"},
+	} {
+		table, name := "trial", "max_budget_usd"
+		if s, ok := c.value.(string); ok && s == "out" {
+			name = "output_dir"
+		} else if ok {
+			table, name = "reporter", "model"
+		}
+		got, err := SetValue(c.text, table, name, c.value, 0)
+		if err != nil {
+			t.Fatalf("%s: %v", c.name, err)
+		}
+		if got != c.want {
+			t.Errorf("%s:\n got %q\nwant %q", c.name, got, c.want)
+		}
+	}
+}
+
+func TestSavingAnotherSettingLeavesTheBudgetLineAlone(t *testing.T) {
+	trial := copyExample(t, "console-demo")
+	text := readFile(t, trial)
+	line := "# max_budget_usd = 5              # " + budgetNotes["codex"]
+	writeFile(t, trial, strings.Replace(text, "[trial]\n", "[trial]\n"+line+"\n", 1))
+	m := model(t, trial)
+	sub(m, "run").Set("minutes", int64(7))
+	out := render(t, trial, m)
+	if got := budgetLines(out.Text); len(got) != 1 || got[0] != line {
+		t.Fatalf("got %q", got)
+	}
+	sub(m, "run").Set("budget", 2.5)
+	out = render(t, trial, m)
+	if got := budgetLines(out.Text); len(got) != 1 || got[0] != "max_budget_usd = 2.5  # "+budgetNotes["codex"] {
+		t.Fatalf("got %q", got)
 	}
 }

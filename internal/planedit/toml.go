@@ -404,7 +404,9 @@ func isBlank(s string) bool { return pyfmt.Strip(s) == "" }
 func isComment(s string) bool { return strings.HasPrefix(pyfmt.LStrip(s), "#") }
 
 // SetValue sets (or with nil, removes) name in [table], or in the index-th
-// [[cells]], keeping the rest of the file as written. The result is parsed
+// [[cells]], keeping the rest of the file as written: the comment after the
+// value stays on its line, also when the line is a commented-out example
+// that gets a value or a value that is removed. The result is parsed
 // and compared before it is returned; problems are *Error.
 func SetValue(text, table, name string, value any, index int) (string, error) {
 	var out string
@@ -427,6 +429,13 @@ func setValue(text, table, name string, value any, index int) string {
 	rendered, remove := "", value == nil
 	if !remove {
 		rendered = Key(name) + " = " + Value(value)
+	}
+	// eol is the "\r" of a file with Windows line ends, taken from line i.
+	eol := func(i int) string {
+		if i >= 0 && i < len(lines) && strings.HasSuffix(lines[i], "\r") {
+			return "\r"
+		}
+		return ""
 	}
 	if table == "cells" && index >= len(found) {
 		fail("cells[%d] not found", index)
@@ -454,8 +463,12 @@ func setValue(text, table, name string, value any, index int) string {
 				comment = trailingComment(lines[hit], name)
 			}
 			repl := []string{}
-			if !remove {
-				repl = []string{rendered + comment}
+			switch {
+			case !remove:
+				repl = []string{rendered + comment + eol(stop-1)}
+			case comment != "": // the words stay: the line becomes a commented-out example
+				body := pyfmt.LStrip(lines[hit])
+				repl = []string{lines[hit][:len(lines[hit])-len(body)] + "# " + body}
 			}
 			lines = append(lines[:hit:hit], append(repl, lines[stop:]...)...)
 		case !remove:
@@ -466,21 +479,27 @@ func setValue(text, table, name string, value any, index int) string {
 					break
 				}
 			}
+			at, example := end, ""
 			if hint >= 0 {
-				lines[hint] = rendered // replace the scaffold's commented-out example in place
+				at, example = hint+1, pyfmt.Strip(pyfmt.LStrip(lines[hint])[1:])
+			}
+			if parsed, err := ParseTOML(example); hint >= 0 && err == nil && parsed.Has(name) {
+				// replace the scaffold's commented-out example in place, with the words after it
+				lines[hint] = rendered + trailingComment(example, name) + eol(hint)
 			} else {
-				at := end
-				for at > start && (isBlank(lines[at-1]) || isComment(lines[at-1])) && !quoted[at-1] {
+				// a comment that only looks like an example stays, and the value goes below it
+				for hint < 0 && at > start && (isBlank(lines[at-1]) || isComment(lines[at-1])) && !quoted[at-1] {
 					at--
 				}
-				lines = append(lines[:at:at], append([]string{rendered}, lines[at:]...)...)
+				lines = append(lines[:at:at], append([]string{rendered + eol(at-1)}, lines[at:]...)...)
 			}
 		}
 	} else if !remove {
 		for len(lines) > 0 && lines[len(lines)-1] == "" {
 			lines = lines[:len(lines)-1]
 		}
-		lines = append(lines, "", "["+table+"]", rendered, "")
+		e := eol(len(lines) - 1)
+		lines = append(lines, e, "["+table+"]"+e, rendered+e, "")
 	}
 	result := strings.Join(lines, "\n")
 	parsed, err := ParseTOML(result)

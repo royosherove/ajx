@@ -162,6 +162,13 @@ def _trailing_comment(line, name):
     return ""
 
 
+def _has_key(text, name):
+    try:
+        return name in tomllib.loads(text)
+    except tomllib.TOMLDecodeError:
+        return False
+
+
 def _value_end(lines, start, end):
     """The index after the last line of the key/value that starts at `start` (arrays and strings can span lines)."""
     for j in range(start + 1, end + 1):
@@ -175,11 +182,17 @@ def _value_end(lines, start, end):
 
 def set_value(text, table, name, new, index=0):
     """Set (or with None, remove) `name` in `[table]`, or in the index-th `[[cells]]`, keeping the rest of
-    the file as written. The result is parsed and compared before it is returned."""
+    the file as written: the comment after the value stays on its line, also when the line is a
+    commented-out example that gets a value or a value that is removed. The result is parsed and
+    compared before it is returned."""
     lines = text.split("\n")
     quoted = string_lines(lines)
     found = [s for s in sections(lines) if s[0] == table and s[1] == (table == "cells")]
     rendered = None if new is None else f"{key(name)} = {value(new)}"
+
+    def eol(i):  # the "\r" of a file with Windows line ends, taken from line i
+        return "\r" if 0 <= i < len(lines) and lines[i].endswith("\r") else ""
+
     if table == "cells" and index >= len(found):
         raise PlanError(f"cells[{index}] not found")
     section = found[index if table == "cells" else 0] if found else None
@@ -191,21 +204,31 @@ def set_value(text, table, name, new, index=0):
         if hit is not None:
             stop = _value_end(lines, hit, end)
             comment = _trailing_comment(lines[hit], name) if stop == hit + 1 else ""
-            lines[hit:stop] = [] if rendered is None else [rendered + comment]
+            if rendered is not None:
+                lines[hit:stop] = [rendered + comment + eol(stop - 1)]
+            elif comment:  # the words stay: the line becomes a commented-out example
+                body = lines[hit].lstrip()
+                lines[hit] = lines[hit][:len(lines[hit]) - len(body)] + "# " + body
+            else:
+                lines[hit:stop] = []
         elif rendered is not None:
             hint = next((i for i in range(start, end) if not quoted[i] and commented.match(lines[i])), None)
-            if hint is not None:
-                lines[hint] = rendered  # replace the scaffold's commented-out example in place
+            example = lines[hint].lstrip()[1:].strip() if hint is not None else ""
+            if hint is not None and _has_key(example, name):
+                # replace the scaffold's commented-out example in place, with the words after it
+                lines[hint] = rendered + _trailing_comment(example, name) + eol(hint)
             else:
-                at = end
-                while at > start and (not lines[at - 1].strip() or lines[at - 1].lstrip().startswith("#")) \
+                # a comment that only looks like an example stays, and the value goes below it
+                at = end if hint is None else hint + 1
+                while hint is None and at > start and (not lines[at - 1].strip() or lines[at - 1].lstrip().startswith("#")) \
                         and not quoted[at - 1]:
                     at -= 1
-                lines.insert(at, rendered)
+                lines.insert(at, rendered + eol(at - 1))
     elif rendered is not None:
         while lines and lines[-1] == "":
             lines.pop()
-        lines += ["", f"[{table}]", rendered, ""]
+        e = eol(len(lines) - 1)
+        lines += [e, f"[{table}]{e}", rendered + e, ""]
     result = "\n".join(lines)
     try:
         parsed = tomllib.loads(result)
