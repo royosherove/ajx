@@ -258,6 +258,10 @@ func Ask(o *Options, x IO) error {
 	}
 	if checkKind != "none" {
 		title, description, _ := checkPrompt(checkKind)
+		if x.Accessible || os.Getenv("ACCESSIBLE") != "" {
+			// The line-based form prints titles only: say it all there.
+			title += ". " + strings.ReplaceAll(description, "\n", " ")
+		}
 		if err := run(huh.NewInput().Title(title).Description(description).Value(&checkValue).Validate(func(s string) error {
 			if strings.TrimSpace(s) == "" {
 				return errors.New("enter the check (or Esc and start again to choose no check)")

@@ -269,8 +269,8 @@ func TestCheckScreensSayWhatToType(t *testing.T) {
 		if err := Ask(&o, IO{In: in, Out: &out, Accessible: true}); err != nil {
 			t.Fatalf("%s: %v\n%s", c.name, err, out.String())
 		}
-		// The line-based form prints titles and choices.
-		for _, text := range []string{c.title, "A command succeeds", "A file exists", "A web address answers", "No check yet"} {
+		// The line-based form prints titles and choices, so the title carries the sentence there.
+		for _, text := range []string{c.title + ". ", c.says, "For example: " + c.example, "A command succeeds", "A file exists", "A web address answers", "No check yet"} {
 			if !strings.Contains(out.String(), text) {
 				t.Errorf("%s: the screens lack %q:\n%s", c.name, text, out.String())
 			}
