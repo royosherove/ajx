@@ -44,6 +44,45 @@ func NeverFailsWarning(cmd string) string {
 		"instead (for example a file the task creates, or a command that tests it)", Repr(strings.Trim(cmd, checkSpace)))
 }
 
+// BudgetWarnings reports a spend cap that the harness of a planned cell does
+// not enforce: the cap is read and then ignored there. One warning for each
+// such harness, naming its cells. Whether a harness enforces the cap is its
+// own word (BaseHarness.EnforcesBudget).
+func BudgetWarnings(sp util.M, plan []PlanItem) []string {
+	if !util.Truthy(util.Get(sp, "trial", "max_budget_usd")) {
+		return nil
+	}
+	planned := map[string]bool{}
+	for _, it := range plan {
+		planned[util.Str(it.Cell["id"])] = true
+	}
+	var order []string
+	cells := map[string][]string{}
+	for _, c := range util.Maps(sp["cells"]) {
+		id, name := util.Str(c["id"]), util.S(c["harness"])
+		if !planned[id] {
+			continue
+		}
+		if h, err := HarnessFor(sp, name); err != nil || h.Base().EnforcesBudget {
+			continue
+		}
+		if cells[name] == nil {
+			order = append(order, name)
+		}
+		cells[name] = append(cells[name], id)
+	}
+	var out []string
+	for _, name := range order {
+		word := "cell"
+		if len(cells[name]) > 1 {
+			word = "cells"
+		}
+		out = append(out, fmt.Sprintf("max_budget_usd is not enforced by %s, so the worker spend of %s %s has no cap: "+
+			"timeout_seconds is what limits a run there", name, word, strings.Join(cells[name], ", ")))
+	}
+	return out
+}
+
 // CheckWarnings reports success checks that cannot judge a run. The trial
 // loads and runs, but its result says nothing about the task. `validate` and
 // the dry run print these; the Python CLI's check_warnings says the same.

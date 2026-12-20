@@ -884,6 +884,44 @@ class ReviewRegressionTest(unittest.TestCase):
                                   "check the outcome instead (for example a file the task creates, or a command that "
                                   "tests it)\n", shown)
 
+    def test_validate_and_dry_run_warn_on_spend_cap_the_harness_cannot_enforce(self):
+        import contextlib, io
+        from ajx import plugins
+        cli = _cli()
+        self.assertEqual([n for n in plugins.names("harness") if getattr(plugins.get("harness", n), "enforces_budget", False)],
+                         ["claude-code"])  # a plugin harness that says nothing does not enforce it
+        mark = "max_budget_usd is not enforced by "
+        tail = ": timeout_seconds is what limits a run there\n"
+
+        def shown(tmp, cap, cells, *more):
+            tmp = Path(tmp)
+            (tmp / "task-prompt.md").write_text("x\n")
+            (tmp / "trial.toml").write_text(
+                f'[trial]\nid = "t"\nproduct = "p"\nworkspace_root = "{tmp}/ws"\n{cap}\n[task]\nprompt_file = "task-prompt.md"\n'
+                '[[verify]]\nrun = "test -s out.txt"\n[adapters.decl]\nexecute = ["/bin/sh", "-c", "true"]\n' + cells)
+            texts = []
+            for args, stream in ((["validate", str(tmp / "trial.toml"), *more], "out"),
+                                 (["run", str(tmp / "trial.toml"), "--dry-run", *more], "err")):
+                output, diagnostic = io.StringIO(), io.StringIO()
+                with contextlib.redirect_stdout(output), contextlib.redirect_stderr(diagnostic):
+                    self.assertEqual(cli.main(args), 0)
+                text = {"out": output, "err": diagnostic}[stream].getvalue()
+                texts.append("".join(line + "\n" for line in text.split("\n") if line.startswith("WARNING " + mark)))
+            self.assertEqual(texts[0], texts[1])
+            return texts[0]
+
+        cell = lambda cid, harness: f'[[cells]]\nid = "{cid}"\nharness = "{harness}"\n'  # noqa: E731
+        mixed = cell("cc", "claude-code") + cell("kiro-a", "kiro-cli") + cell("decl-a", "decl") + cell("kiro-b", "kiro-cli")
+        with tempfile.TemporaryDirectory() as tmp:
+            self.assertEqual(shown(tmp, "max_budget_usd = 3", mixed),
+                             f"WARNING {mark}kiro-cli, so the worker spend of cells kiro-a, kiro-b has no cap{tail}"
+                             f"WARNING {mark}decl, so the worker spend of cell decl-a has no cap{tail}")
+            self.assertEqual(shown(tmp, "max_budget_usd = 3", mixed, "--cells", "cc,kiro-b"),
+                             f"WARNING {mark}kiro-cli, so the worker spend of cell kiro-b has no cap{tail}")
+            self.assertEqual(shown(tmp, "max_budget_usd = 3", mixed, "--cells", "cc"), "")
+            self.assertEqual(shown(tmp, "# max_budget_usd = 5", mixed), "")  # the scaffold's commented-out line
+            self.assertEqual(shown(tmp, "max_budget_usd = 3", cell("cc", "claude-code")), "")
+
     def test_timeout_kills_worker_and_records_stop_reason(self):
         from ajx.util import run_streaming
         with tempfile.TemporaryDirectory() as tmp:

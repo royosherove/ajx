@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/royosherove/ajx/internal/plugin"
 	"github.com/royosherove/ajx/internal/spec"
 	"github.com/royosherove/ajx/internal/util"
 	"github.com/royosherove/ajx/internal/wizard"
@@ -223,6 +224,125 @@ func TestTemplateChecksGetNoWarning(t *testing.T) {
 		}
 		if got := warningTexts(t, util.S(doc["trial_file"]), "the check "); len(got) != 0 {
 			t.Fatalf("%s: validate warned: %q", name, got)
+		}
+	}
+}
+
+const budgetMark = "max_budget_usd is not enforced by "
+
+// budgetTrial writes a scaffold for the harness, with or without a spend cap.
+func budgetTrial(t *testing.T, harness string, cap bool) string {
+	t.Helper()
+	dir := filepath.Join(t.TempDir(), "trial")
+	args := []string{"init", dir, "--product", "Demo", "--no-input", "--task", "Install Demo.", "--check", "test -s version.txt",
+		"--harness", harness}
+	if cap {
+		args = append(args, "--max-budget-usd", "3")
+	}
+	if code, _, errText := run(t, args...); code != 0 {
+		t.Fatal(errText)
+	}
+	return filepath.Join(dir, "trial.toml")
+}
+
+// A spend cap on a harness that cannot enforce it is said out loud by
+// validate and the dry run; the harness itself says whether it can.
+func TestSpendCapOnAHarnessThatCannotEnforceItWarns(t *testing.T) {
+	offline(t)
+	trial := budgetTrial(t, "kiro-cli", true)
+	got := warningTexts(t, trial, budgetMark)
+	want := budgetMark + "kiro-cli, so the worker spend of cell kiro-cli-default has no cap: timeout_seconds is what limits a run there"
+	if len(got) != 1 || got[0] != want {
+		t.Fatalf("want %q, got %q", want, got)
+	}
+	code, text, _ := run(t, "validate", trial)
+	if code != 0 || strings.Count(text, "WARNING "+want+"\n") != 1 {
+		t.Fatalf("validate text: %d\n%s", code, text)
+	}
+	code, plan, diagnostic := run(t, "run", trial, "--dry-run")
+	if code != 0 || strings.Count(diagnostic, "WARNING "+want+"\n") != 1 || !strings.HasPrefix(plan, "{") {
+		t.Fatalf("dry run: %d\n%s\n%s", code, plan, diagnostic)
+	}
+	code, plan, _ = run(t, "run", trial, "--dry-run", "--json")
+	dry := util.Maps(decode(t, plan)["warnings"])
+	if code != 0 || len(dry) != 1 || dry[0]["text"] != want || dry[0]["cell"] != nil {
+		t.Fatalf("dry run --json: %d %s", code, plan)
+	}
+}
+
+// No warning where the cap is enforced, and none for the commented-out line
+// the scaffold writes for a harness that cannot enforce one.
+func TestSpendCapWarningStaysQuietWhenThereIsNothingToSay(t *testing.T) {
+	offline(t)
+	for name, trial := range map[string]string{
+		"claude-code with a cap":        budgetTrial(t, "claude-code", true),
+		"claude-code scaffold":          budgetTrial(t, "claude-code", false),
+		"kiro-cli scaffold, no cap set": budgetTrial(t, "kiro-cli", false),
+	} {
+		file, err := os.ReadFile(trial)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if name == "kiro-cli scaffold, no cap set" && !strings.Contains(string(file), "# max_budget_usd = ") {
+			t.Fatalf("the scaffold no longer writes the commented-out cap:\n%s", file)
+		}
+		if got := warningTexts(t, trial, budgetMark); len(got) != 0 {
+			t.Fatalf("%s: %q", name, got)
+		}
+		code, _, diagnostic := run(t, "run", trial, "--dry-run")
+		if code != 0 || strings.Contains(diagnostic, budgetMark) {
+			t.Fatalf("%s: dry run: %d %s", name, code, diagnostic)
+		}
+	}
+}
+
+// A matrix with mixed harnesses: the warning says which cells, per harness,
+// and follows --cells.
+func TestSpendCapWarningNamesTheCellsOfAMixedMatrix(t *testing.T) {
+	offline(t)
+	trial := budgetTrial(t, "claude-code", true)
+	file, err := os.ReadFile(trial)
+	if err != nil {
+		t.Fatal(err)
+	}
+	more := "\n[adapters.fake]\nexecute = [\"/bin/sh\", \"-c\", \"true\"]\n" +
+		"\n[[cells]]\nid = \"kiro-a\"\nharness = \"kiro-cli\"\n\n[[cells]]\nid = \"fake-a\"\nharness = \"fake\"\n" +
+		"\n[[cells]]\nid = \"kiro-b\"\nharness = \"kiro-cli\"\n"
+	if err := os.WriteFile(trial, []byte(string(file)+more), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	tail := ": timeout_seconds is what limits a run there"
+	want := []string{budgetMark + "kiro-cli, so the worker spend of cells kiro-a, kiro-b has no cap" + tail,
+		budgetMark + "fake, so the worker spend of cell fake-a has no cap" + tail}
+	if got := warningTexts(t, trial, budgetMark); len(got) != 2 || got[0] != want[0] || got[1] != want[1] {
+		t.Fatalf("want %q, got %q", want, got)
+	}
+	code, out, _ := run(t, "validate", trial, "--cells", "claude-code-default,kiro-b", "--json")
+	var texts []string
+	for _, w := range util.Maps(decode(t, out)["warnings"]) {
+		if text := util.S(w["text"]); strings.HasPrefix(text, budgetMark) {
+			texts = append(texts, text)
+		}
+	}
+	if code != 0 || len(texts) != 1 || texts[0] != budgetMark+"kiro-cli, so the worker spend of cell kiro-b has no cap"+tail {
+		t.Fatalf("--cells: %d %q", code, texts)
+	}
+	code, _, diagnostic := run(t, "run", trial, "--dry-run", "--cells", "claude-code-default")
+	if code != 0 || strings.Contains(diagnostic, budgetMark) {
+		t.Fatalf("a dry run of the enforcing cell alone warned: %d %s", code, diagnostic)
+	}
+}
+
+// "Can enforce" is the harness's own word, not a list of names here.
+func TestOnlyClaudeCodeDeclaresItEnforcesTheSpendCap(t *testing.T) {
+	plugin.Load("")
+	for _, name := range plugin.Names("harness") {
+		h, err := plugin.NewHarness(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if h.Base().EnforcesBudget != (name == "claude-code") {
+			t.Errorf("%s: EnforcesBudget = %v", name, h.Base().EnforcesBudget)
 		}
 	}
 }

@@ -381,6 +381,21 @@ def never_fails(cmd):
     return False
 
 
+def budget_warnings(spec, plan):
+    """A spend cap that the harness of a planned cell does not enforce: the cap is read and then ignored there.
+    One warning for each such harness, naming its cells. Whether a harness enforces the cap is its own word
+    (Harness.enforces_budget)."""
+    if not spec["trial"].get("max_budget_usd"):
+        return []
+    planned = {c["id"] for c, _ in plan}
+    cells = {}
+    for c in spec["cells"]:
+        if c["id"] in planned and not getattr(harness_for(spec, c["harness"]), "enforces_budget", False):
+            cells.setdefault(c["harness"], []).append(c["id"])
+    return [f"max_budget_usd is not enforced by {name}, so the worker spend of {'cells' if len(ids) > 1 else 'cell'} "
+            f"{', '.join(ids)} has no cap: timeout_seconds is what limits a run there" for name, ids in cells.items()]
+
+
 def check_warnings(spec):
     """Success checks that cannot judge a run: the trial loads and runs, but its result says nothing about the task."""
     if not spec["verify"]:

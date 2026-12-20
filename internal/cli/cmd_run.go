@@ -128,7 +128,11 @@ func runCmd(ctx context.Context, ns *Namespace) (int, error) {
 		// which must not be edited: it gets no such warning.
 		warnings := []any{}
 		if !runner.CleanupOnly(stages) {
-			for _, w := range trialWarnings(sp) {
+			plan, err := spec.RunPlan(sp, splitList(ns.Str("cells")))
+			if err != nil {
+				return 2, err
+			}
+			for _, w := range trialWarnings(sp, plan) {
 				warnings = append(warnings, util.M{"cell": nil, "text": w})
 				if !jsonMode {
 					fmt.Fprintf(Stderr, "WARNING %s\n", w)
