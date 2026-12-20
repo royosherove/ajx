@@ -11,6 +11,7 @@ import json
 import os
 import shutil
 import signal
+import socket
 import subprocess
 import sys
 import tempfile
@@ -770,6 +771,135 @@ class RunAgainTest(ServerCase):
         self.assertEqual(status, 200)
         self.assertIn("ajx console open", json.loads(raw)["reopen"])
         _until(lambda: not self.thread.is_alive(), 10)
+
+
+class StopProofTest(DemoCase):
+    """`console stop` signals only a process it has proven to be this trial's console server."""
+
+    def _stand_in(self, *argv):
+        proc = subprocess.Popen(list(argv), stdin=subprocess.PIPE)   # the stand-in script blocks reading this
+        self.procs.append(proc)
+        self.addCleanup(proc.stdin.close)
+        return proc
+
+    def _dead_port(self):
+        with socket.socket() as sock:
+            sock.bind(("127.0.0.1", 0))
+            return sock.getsockname()[1]
+
+    def _server_file(self, **info):
+        path = console._server_path(self.trial)
+        write_json(path, {"port": self._dead_port(), "token": "old", "trial": str(self.trial), **info})
+        return path
+
+    def _fake_ajx(self):
+        path = self.tmp / "bin" / "ajx"
+        path.parent.mkdir()
+        path.write_text("#!/bin/sh\nread line\n")
+        path.chmod(0o755)
+        return str(path)
+
+    def _refused(self, pid):
+        with self.assertRaises(console.ConsoleError) as caught:
+            console.stop_console(self.trial)
+        for want in (f"process {pid}", "not this trial's console", "No signal was sent"):
+            self.assertIn(want, str(caught.exception))
+        self.assertFalse(console._server_path(self.trial).exists())
+
+    def _still_runs(self, proc):
+        time.sleep(0.3)
+        return proc.poll() is None
+
+    def test_stop_never_signals_an_unrelated_process_named_by_a_stale_file(self):
+        proc = self._stand_in("sleep", "60")
+        self._server_file(pid=proc.pid)
+        self._refused(proc.pid)
+        self.assertTrue(self._still_runs(proc), "the unrelated process was signalled")
+        self.assertFalse(console.stop_console(self.trial))
+
+    def test_the_command_says_so_and_exits_2(self):
+        proc = self._stand_in("sleep", "60")
+        self._server_file(pid=proc.pid)
+        res = subprocess.run([sys.executable, str(AJX), "console", "stop", str(self.trial.parent)], capture_output=True,
+                             text=True, timeout=60)
+        self.assertEqual((res.returncode, res.stdout), (2, ""))
+        self.assertIn(f"named process {proc.pid}, which is not this trial's console. No signal was sent", res.stderr)
+        self.assertTrue(self._still_runs(proc))
+
+    def test_stop_never_signals_when_the_file_names_no_usable_process(self):
+        gone = subprocess.Popen(["true"])
+        gone.wait()
+        path = console._server_path(self.trial)
+        texts = {
+            "missing": None, "empty": "", "garbled": '{"pid": 12', "not text": "\xff\xfe", "a list": "[1, 2]",
+            "no pid": '{"port": 1}', "pid zero": '{"pid": 0, "port": 1, "token": "x"}',
+            "pid one": '{"pid": 1, "port": 1, "token": "x"}', "pid negative": '{"pid": -1, "port": 1, "token": "x"}',
+            "pid group": '{"pid": -%d, "port": 1, "token": "x"}' % os.getpid(),
+            "pid huge": '{"pid": %d, "port": 1, "token": "x"}' % (2**32 + os.getpid()),
+            "pid text": '{"pid": "soon", "port": 1, "token": "x"}', "pid true": '{"pid": true, "port": 1, "token": "x"}',
+            "pid gone": '{"pid": %d, "port": 1, "token": "x"}' % gone.pid,
+        }
+        def kill(pid, sig):   # a stand-in: this test sends nothing to any process
+            if sig != 0:
+                self.fail(f"signalled {pid}")
+            if pid == gone.pid:
+                raise ProcessLookupError
+
+        with mock.patch.object(console.os, "kill", kill):
+            for name, text in texts.items():
+                path.unlink(missing_ok=True)
+                if text is not None:
+                    path.write_bytes(text.encode("latin-1"))
+                with self.subTest(name):
+                    self.assertFalse(console.stop_console(self.trial))
+                    self.assertFalse(path.exists())
+
+    def test_stop_finds_the_console_through_a_symlinked_folder(self):
+        info = console.open_console(self.trial, open_browser=False)
+        self.addCleanup(self._stop_own, info["pid"])
+        link = self.tmp / "link"
+        link.symlink_to(self.trial.parent, target_is_directory=True)
+        self.assertTrue(console.stop_console(link))
+        self.assertFalse(console._alive(info["pid"]))
+
+    def _stop_own(self, pid):
+        own = console._SPAWNED.pop(pid, None)
+        if own and own.poll() is None:
+            own.terminate()
+            own.wait(10)
+
+    def test_stop_still_stops_a_console_that_does_not_answer(self):
+        proc = self._stand_in(self._fake_ajx(), "console", "serve", str(self.trial), "--port", "0")
+        _until(lambda: console._serves_trial(proc.pid, self.trial), 5)
+        self._server_file(pid=proc.pid)
+        self.assertTrue(console.stop_console(self.trial))
+        proc.wait(5)
+
+    def test_stop_leaves_a_silent_console_of_another_trial_alone(self):
+        other = console.copy_demo(self.tmp / "other")
+        proc = self._stand_in(self._fake_ajx(), "console", "serve", str(other), "--port", "0")
+        _until(lambda: console._serves_trial(proc.pid, other), 5)
+        self._server_file(pid=proc.pid)
+        self._refused(proc.pid)
+        self.assertTrue(self._still_runs(proc), "another trial's console was signalled")
+
+    def test_stop_leaves_another_folders_answering_console_alone(self):
+        other = console.copy_demo(self.tmp / "other")
+        info = console.open_console(other, open_browser=False)
+        self.addCleanup(self._stop_own, info["pid"])
+        copied = console._server_path(other).read_bytes()   # as after `cp -r` of a folder with a live console
+        console._server_path(self.trial).write_bytes(copied)
+        self._refused(info["pid"])
+        self.assertIsNotNone(console.server_info(other))
+        self.assertTrue(console.stop_console(other))
+
+    def test_stop_stops_the_console_of_a_folder_moved_after_it_started(self):
+        info = console.open_console(self.trial, open_browser=False)
+        self.addCleanup(self._stop_own, info["pid"])
+        moved = self.tmp / "moved"
+        self.trial.parent.rename(moved)
+        self.assertTrue(console.stop_console(moved))
+        self.assertFalse(console._alive(info["pid"]))
 
 
 class ConsoleListTest(DemoCase):
