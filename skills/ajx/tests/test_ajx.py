@@ -764,7 +764,7 @@ class ReviewRegressionTest(unittest.TestCase):
             (tmp / "trial.toml").write_text(f'[trial]\nid = "t"\nproduct = "p"\nworkspace_root = "{tmp}/ws"\n[task]\nprompt_file = "task-prompt.md"\n[[cells]]\nid = "f"\nharness = "fake"\n')
             import contextlib, io
             buf = io.StringIO()
-            with contextlib.redirect_stdout(buf):
+            with contextlib.redirect_stdout(buf), contextlib.redirect_stderr(io.StringIO()):  # no checks: it warns
                 self.assertEqual(cli.main(["run", str(tmp / "trial.toml"), "--dry-run"]), 0)
             self.assertIn('"f-r1"', buf.getvalue())
             self.assertTrue((tmp / "ajx-reports" / "p" / "t" / "matrix-plan.json").exists())
@@ -813,6 +813,32 @@ class ReviewRegressionTest(unittest.TestCase):
             with contextlib.redirect_stdout(output), contextlib.redirect_stderr(diagnostic):
                 self.assertEqual(cli.main(["run", str(trial), "--stages", "teardown", "--dry-run"]), 0)
             self.assertNotIn("WARNING", output.getvalue() + diagnostic.getvalue())
+
+    def test_validate_and_dry_run_warn_on_no_success_check(self):
+        import contextlib, io
+        cli = _cli()
+        check = '[[verify]]\nname = "made"\nrun = "test -s out.txt"\n'
+        for body, warned in (("", True), (check, False)):
+            with self.subTest(body=body), tempfile.TemporaryDirectory() as tmp:
+                trial = _trial(tmp, body)
+                warning = ("WARNING the trial has no success check, so no run can be verified and ajx ci can only end "
+                           f"inconclusive: add a [[verify]] check of the requested outcome to {trial.resolve()}\n")
+                for args, stream in ((["validate", str(trial)], "out"), (["run", str(trial), "--dry-run"], "err")):
+                    output, diagnostic = io.StringIO(), io.StringIO()
+                    with contextlib.redirect_stdout(output), contextlib.redirect_stderr(diagnostic):
+                        self.assertEqual(cli.main(args), 0)
+                    shown = {"out": output, "err": diagnostic}[stream].getvalue()
+                    self.assertEqual(shown.count(warning), 1 if warned else 0, shown)
+                    self.assertEqual((output.getvalue() + diagnostic.getvalue()).count("no success check"), 1 if warned else 0)
+                self.assertTrue(output.getvalue().startswith("{"))  # the dry-run plan stays alone on stdout
+                if warned:  # cleanup acts on the saved plan: the trial file must stay as planned
+                    attempt = Path(tmp) / "ajx-reports" / "p" / "t" / "runs" / "f-r1"
+                    attempt.mkdir(parents=True)
+                    write_json(attempt / "state.json", {"stages": {}})
+                    output, diagnostic = io.StringIO(), io.StringIO()
+                    with contextlib.redirect_stdout(output), contextlib.redirect_stderr(diagnostic):
+                        self.assertEqual(cli.main(["run", str(trial), "--stages", "teardown", "--dry-run"]), 0)
+                    self.assertNotIn("WARNING", output.getvalue() + diagnostic.getvalue())
 
     def test_timeout_kills_worker_and_records_stop_reason(self):
         from ajx.util import run_streaming

@@ -358,6 +358,14 @@ def agent_configuration_for(spec, cell):
     return (spec.get("agent_configurations") or {}).get(ref) if ref else None
 
 
+def check_warnings(spec):
+    """Success checks that cannot judge a run: the trial loads and runs, but its result says nothing about the task."""
+    if not spec["verify"]:
+        return ["the trial has no success check, so no run can be verified and ajx ci can only end inconclusive: "
+                f"add a [[verify]] check of the requested outcome to {spec['path']}"]
+    return []
+
+
 def run_plan(spec, only_cells=None):
     """Interleaved, seeded order: every cell once for rep 1 (shuffled), then rep 2, ...
     `only_cells` may name a cell or the id of a `models = [...]` group."""
