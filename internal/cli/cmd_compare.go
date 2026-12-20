@@ -102,7 +102,7 @@ func compareAsk(g compare.Group) util.M {
 
 func comparePair(p compare.Pair, doubtful bool) util.M {
 	doc := util.M{"before": compareAsk(p.Before), "after": compareAsk(p.After),
-		"title_similarity": util.Round(p.Title, 2), "behavior_similarity": util.Round(p.Behavior, 2)}
+		"title_similarity": util.Round(p.Title, 2), "behavior_similarity": util.Round(p.Behavior, 2), "overall_similarity": util.Round(p.Overall, 2)}
 	if doubtful {
 		doc["before_also_still_there"], doc["after_also_still_there"] = p.BeforeAlsoStillThere, p.AfterAlsoStillThere
 	}
@@ -138,7 +138,7 @@ func compareDoc(beforePath, afterPath string) (int, util.M, error) {
 	plain := map[string][]compare.Run{}
 	for _, name := range []string{"before", "after"} {
 		runs := []any{}
-		known, succeeded := 0, 0
+		succeeded := 0
 		var unknown []string
 		for _, r := range sides[name] {
 			id := cut(r.ID, resultsTitleMax)
@@ -146,7 +146,6 @@ func compareDoc(beforePath, afterPath string) (int, util.M, error) {
 			row := util.M{"run_id": id, "state": r.state, "asks_known": r.AsksKnown, "asks": nil, "verified": field(r.verified),
 				"harness": field(nilIfEmpty(r.Harness)), "model": field(nilIfEmpty(r.Model)), "product_version": field(nilIfEmpty(r.ProductVersion))}
 			if r.AsksKnown {
-				known++
 				row["asks"] = len(r.Asks)
 				asks[name] = append(asks[name], r.Asks...)
 			} else {
@@ -170,15 +169,12 @@ func compareDoc(beforePath, afterPath string) (int, util.M, error) {
 		switch {
 		case len(sides[name]) == 0:
 			reasons = append(reasons, name+": no runs in this folder.")
-		case known == 0:
-			reasons = append(reasons, cut(name+": no run has readable asks ("+strings.Join(unknown, "; ")+").", 2*compareBehaviorMax))
-		default:
-			for _, line := range unknown {
-				warnings = append(warnings, cut(fmt.Sprintf("%s: the asks of %s; they are not counted, so an ask called gone or new may be wrong.", name, line), 2*compareBehaviorMax))
-			}
+		case len(unknown) > 0:
+			// One attempt that cannot say its asks could hold any of them: nothing is called gone or new.
+			reasons = append(reasons, cut(name+": "+strings.Join(unknown, "; ")+".", 2*compareBehaviorMax))
 		}
 		var distinct any
-		if known > 0 {
+		if len(sides[name]) > 0 && len(unknown) == 0 {
 			distinct = compare.Distinct(asks[name])
 		}
 		doc[name] = util.M{"path": cut(paths[name], 4096), "attempts": len(sides[name]), "asks": distinct, "runs": runs}
@@ -338,6 +334,11 @@ func cmdCompare(ns *Namespace) (int, error) {
 		}
 		return fmt.Sprintf(" (in %d of %d attempts)", util.Int(a["attempts"], 0), util.Int(util.Get(doc, side, "attempts"), 0))
 	}
+	title := func(a util.M) string { return util.OrStr(util.S(a["title"]), "(no title)") }
+	percent := func(v any) int {
+		f, _ := util.Num(v)
+		return int(f*100 + 0.5)
+	}
 	gone, still, maybe, fresh := util.Maps(group["gone"]), util.Maps(group["still_there"]), util.Maps(group["may_be_same"]), util.Maps(group["new"])
 	switch {
 	case group["compared"] != true:
@@ -345,16 +346,19 @@ func cmdCompare(ns *Namespace) (int, error) {
 	case len(gone)+len(still)+len(maybe)+len(fresh) == 0:
 		outln("Asks: none on either side.")
 	default:
-		first := ""
+		count := func(path ...string) int { return util.Int(util.Get(group["counts"], path...), 0) }
+		outf("Asks before: %d gone, %d still there, %d may be the same (%d in all).\n", count("before", "gone"), count("before", "still_there"),
+			count("before", "may_be_same"), util.Int(util.Get(doc, "before", "asks"), 0))
+		outf("Asks after:  %d new, %d still there, %d may be the same (%d in all).\n", count("after", "new"), count("after", "still_there"),
+			count("after", "may_be_same"), util.Int(util.Get(doc, "after", "asks"), 0))
 		if len(util.List(doc["warnings"])) > 0 {
-			first = " Read the warnings above first."
+			outln("Read the warnings above first.")
 		}
-		outf("Asks: %d gone, %d still there, %d may be the same, %d new.%s\n", len(gone), len(still), len(maybe), len(fresh), first)
 	}
 	if len(gone) > 0 {
 		outf("\nGone (%d): reported before, and nothing like it after\n", len(gone))
 		for _, a := range gone {
-			outf("  %s  %s%s\n", label(a, "before"), util.S(a["title"]), seen(a, "before"))
+			outf("  %s  %s%s\n", label(a, "before"), title(a), seen(a, "before"))
 		}
 	}
 	if len(still) > 0 {
@@ -366,7 +370,7 @@ func cmdCompare(ns *Namespace) (int, error) {
 				where = fmt.Sprintf(" (before: in %d of %d attempts; after: in %d of %d)", util.Int(b["attempts"], 0), util.Int(util.Get(doc, "before", "attempts"), 0),
 					util.Int(a["attempts"], 0), util.Int(util.Get(doc, "after", "attempts"), 0))
 			}
-			outf("  %s -> %s  %s%s\n", label(b, "before"), label(a, "after"), util.S(b["title"]), where)
+			outf("  %s -> %s  %s%s\n", label(b, "before"), label(a, "after"), title(b), where)
 		}
 	}
 	if len(maybe) > 0 {
@@ -377,7 +381,7 @@ func cmdCompare(ns *Namespace) (int, error) {
 			}
 			for _, side := range []string{"before", "after"} {
 				a := util.MapOr(p[side])
-				outf("  %-6s %s  %s%s\n", side, label(a, side), util.S(a["title"]), seen(a, side))
+				outf("  %-6s %s  %s%s\n", side, label(a, side), title(a), seen(a, side))
 				if behavior := util.S(a["requested_behavior"]); behavior != "" {
 					outln("         asks for: " + behavior)
 				}
@@ -385,12 +389,13 @@ func cmdCompare(ns *Namespace) (int, error) {
 					outln("         (this " + side + " ask is also listed under Still there)")
 				}
 			}
+			outf("         title %d%% alike, request %d%% alike\n", percent(p["title_similarity"]), percent(p["behavior_similarity"]))
 		}
 	}
 	if len(fresh) > 0 {
 		outf("\nNew (%d): reported after, and nothing like it before\n", len(fresh))
 		for _, a := range fresh {
-			outf("  %s  %s%s\n", label(a, "after"), util.S(a["title"]), seen(a, "after"))
+			outf("  %s  %s%s\n", label(a, "after"), title(a), seen(a, "after"))
 			if behavior := util.S(a["requested_behavior"]); behavior != "" {
 				outln("         asks for: " + behavior)
 			}
@@ -418,7 +423,14 @@ func cmdCompare(ns *Namespace) (int, error) {
 				change = "+" + change
 			}
 		}
-		row(name[0], compareNumber(util.Get(m, "before", "median"), name[1]), compareNumber(util.Get(m, "after", "median"), name[1]), change)
+		value := func(side string, attempts int) string {
+			text := compareNumber(util.Get(m, side, "median"), name[1])
+			if n := len(util.List(util.Get(m, side, "values"))); n > 0 && n < attempts {
+				text += fmt.Sprintf(" (%d of %d recorded)", n, attempts)
+			}
+			return text
+		}
+		row(name[0], value("before", nb), value("after", na), change)
 	}
 	count := func(side string) string {
 		return fmt.Sprintf("%d of %d", util.Int(util.Get(measured, "verified", side, "succeeded"), 0), util.Int(util.Get(measured, "verified", side, "attempts"), 0))

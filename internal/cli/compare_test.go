@@ -122,7 +122,7 @@ func TestCompareJSONContract(t *testing.T) {
 		t.Errorf("gone ask: %v", gone[0])
 	}
 	still := util.Maps(asks["still_there"])
-	if len(still) != 1 || keys(still[0]) != "after before behavior_similarity title_similarity" ||
+	if len(still) != 1 || keys(still[0]) != "after before behavior_similarity overall_similarity title_similarity" ||
 		util.Get(still[0], "before", "id") != "ASK-002" || util.Get(still[0], "after", "id") != "ASK-001" {
 		t.Errorf("still there: %v", still)
 	}
@@ -187,7 +187,9 @@ func TestCompareTextAgreesWithJSON(t *testing.T) {
 	}
 	doc := compareJSON(t, 0, before, after)
 	for _, want := range []string{
-		"Asks: 1 gone, 1 still there, 1 may be the same, 1 new.",
+		"Asks before: 1 gone, 1 still there, 1 may be the same (3 in all).",
+		"Asks after:  1 new, 1 still there, 1 may be the same (3 in all).",
+		"         title 67% alike, request 67% alike",
 		"Gone (1): reported before, and nothing like it after",
 		"  ASK-003  Explain when to choose export instead of dump",
 		"Still there (1): reported on both sides in the same words",
@@ -231,10 +233,14 @@ func TestCompareTextAgreesWithJSON(t *testing.T) {
 func TestCompareDoesNotCallAsksGoneWhenTheAfterSideCannotSay(t *testing.T) {
 	offline(t)
 	for name, damage := range map[string]func(after string){
-		"missing": func(after string) { os.Remove(filepath.Join(after, "asks.json")) },
-		"broken":  func(after string) { os.WriteFile(filepath.Join(after, "asks.json"), []byte(`{"asks": [`), 0o644) },
-		"a list":  func(after string) { os.WriteFile(filepath.Join(after, "asks.json"), []byte(`[]`), 0o644) },
-		"odd ask": func(after string) { os.WriteFile(filepath.Join(after, "asks.json"), []byte(`{"asks": ["x"]}`), 0o644) },
+		"missing":   func(after string) { os.Remove(filepath.Join(after, "asks.json")) },
+		"broken":    func(after string) { os.WriteFile(filepath.Join(after, "asks.json"), []byte(`{"asks": [`), 0o644) },
+		"a list":    func(after string) { os.WriteFile(filepath.Join(after, "asks.json"), []byte(`[]`), 0o644) },
+		"odd ask":   func(after string) { os.WriteFile(filepath.Join(after, "asks.json"), []byte(`{"asks": ["x"]}`), 0o644) },
+		"no status": func(after string) { os.WriteFile(filepath.Join(after, "asks.json"), []byte(`{"asks": []}`), 0o644) },
+		"odd status": func(after string) {
+			os.WriteFile(filepath.Join(after, "asks.json"), []byte(`{"asks": [], "extraction_status": {"error": "reporter crashed"}}`), 0o644)
+		},
 		"failed extraction": func(after string) {
 			os.WriteFile(filepath.Join(after, "asks.json"), []byte(`{"asks": [], "extraction_status": "failed: reporter returned no valid register (timeout)"}`), 0o644)
 		},
@@ -251,7 +257,7 @@ func TestCompareDoesNotCallAsksGoneWhenTheAfterSideCannotSay(t *testing.T) {
 				t.Errorf("after: %v", doc["after"])
 			}
 			_, text, _ := run(t, "compare", before, after)
-			if !strings.Contains(text, "Asks: not compared.") || strings.Contains(text, "Gone (") || !strings.Contains(text, "Measured change") {
+			if !strings.Contains(text, "Asks: not compared.") || strings.Contains(text, "Asks before:") || strings.Contains(text, "Gone (") || !strings.Contains(text, "Measured change") {
 				t.Errorf("text:\n%s", text)
 			}
 		})
@@ -275,7 +281,7 @@ func TestCompareWarnsWhenARunDidNotFinishOrFailed(t *testing.T) {
 	}
 	_, text, _ := run(t, "compare", before, after)
 	if !strings.Contains(text, "! after: revised-codex-r1 is interrupted") || !strings.Contains(text, "verified        1 of 1    0 of 1") ||
-		!strings.Contains(text, "Asks: 2 gone, 1 still there, 0 may be the same, 0 new. Read the warnings above first.") {
+		!strings.Contains(text, "Asks before: 2 gone, 1 still there, 0 may be the same (3 in all).\nAsks after:  0 new, 1 still there, 0 may be the same (1 in all).\nRead the warnings above first.") {
 		t.Errorf("text:\n%s", text)
 	}
 	// a copied run folder keeps the name its run recorded
@@ -436,5 +442,81 @@ func TestCompareWithNoAsksOnBothSides(t *testing.T) {
 	_, text, _ := run(t, "compare", before, after)
 	if !strings.Contains(text, "Asks: none on either side.") {
 		t.Errorf("text:\n%s", text)
+	}
+}
+
+// One attempt that cannot say its asks is enough: an ask it holds would be called gone.
+func TestCompareDoesNotCompareAsksWhenOneAttemptOfASideCannotSay(t *testing.T) {
+	offline(t)
+	out, before, _ := exampleRuns(t)
+	afterOut := filepath.Join(t.TempDir(), "after")
+	for _, id := range []string{"revised-codex-r1", "revised-codex-r2", "revised-codex-r3"} {
+		copyTree(t, filepath.Join(out, "runs", "revised-codex-r1"), filepath.Join(afterOut, "runs", id))
+	}
+	os.Remove(filepath.Join(afterOut, "runs", "revised-codex-r2", "asks.json"))
+	doc := compareJSON(t, 1, before, afterOut)
+	warnings := strings.Join(util.Strings(doc["warnings"]), "\n")
+	if util.Get(doc, "asks", "compared") != false || !strings.Contains(warnings, "Asks not compared. after: revised-codex-r2: asks.json is missing or unreadable") {
+		t.Errorf("%v\n%s", doc["asks"], warnings)
+	}
+}
+
+// Conditions are compared whole, and as shares of each side's attempts.
+func TestCompareFairnessLooksAtWholeValuesAndShares(t *testing.T) {
+	offline(t)
+	_, before, after := exampleRuns(t)
+	hash := util.S(util.Get(util.ReadMap(filepath.Join(before, "run.json")), "task_prompt", "sha256"))
+	editJSON(t, filepath.Join(after, "run.json"), func(doc util.M) {
+		util.MapOr(doc["task_prompt"])["sha256"] = hash[:20] + strings.Repeat("0", len(hash)-20)
+		util.MapOr(doc["agent"])["harness_version"] = "9.9"
+		util.MapOr(doc["agent"])["settings"] = util.M{"config": "with-skill"}
+	})
+	doc := compareJSON(t, 0, before, after)
+	var what []string
+	for _, d := range util.Maps(doc["differences"]) {
+		what = append(what, util.S(d["what"]))
+	}
+	if got := strings.Join(what, ", "); got != "harness version, agent settings, task text" {
+		t.Errorf("differences: %s", got)
+	}
+	// two of three attempts on model A before, one of three after: not the same mix
+	mix := func(models ...string) string {
+		out := filepath.Join(t.TempDir(), "trial")
+		for i, model := range models {
+			dir := filepath.Join(out, "runs", "r"+util.Str(i+1))
+			copyTree(t, before, dir)
+			editJSON(t, filepath.Join(dir, "run.json"), func(doc util.M) { util.MapOr(doc["agent"])["model_id"] = model })
+		}
+		return out
+	}
+	doc = compareJSON(t, 0, mix("A", "A", "B"), mix("A", "B", "B"))
+	diffs := util.Maps(doc["differences"])
+	if doc["fair"] != false || len(diffs) != 1 || util.Compact(diffs[0]) != `{"after":["A (1 of 3 attempts)","B (2 of 3 attempts)"],"before":["A (2 of 3 attempts)","B (1 of 3 attempts)"],"what":"model"}` {
+		t.Errorf("mix: %s", util.Compact(doc["differences"]))
+	}
+	if doc = compareJSON(t, 0, mix("A", "A"), mix("A", "A", "A")); doc["fair"] != true {
+		t.Errorf("same model, other attempt count: %s", util.Compact(doc["differences"]))
+	}
+}
+
+// A value only some attempts recorded is shown with how many recorded it; an ask without a title is named so.
+func TestCompareTextSaysHowManyAttemptsRecordedAValue(t *testing.T) {
+	offline(t)
+	out, _, after := exampleRuns(t)
+	beforeOut := filepath.Join(t.TempDir(), "before")
+	for _, id := range []string{"r1", "r2", "r3"} {
+		copyTree(t, filepath.Join(out, "runs", "baseline-codex-r1"), filepath.Join(beforeOut, "runs", id))
+	}
+	for _, id := range []string{"r2", "r3"} {
+		editJSON(t, filepath.Join(beforeOut, "runs", id, "measurements.json"), func(doc util.M) {
+			util.MapOr(doc["task_summary"])["elapsed_seconds"] = nil
+		})
+	}
+	editJSON(t, filepath.Join(after, "asks.json"), func(doc util.M) { util.Maps(doc["asks"])[0]["title"] = 42 })
+	_, text, _ := run(t, "compare", beforeOut, after)
+	for _, want := range []string{"time            108s (1 of 3 recorded)", "  ASK-001  (no title)"} {
+		if !strings.Contains(text, want) {
+			t.Errorf("text lacks %q:\n%s", want, text)
+		}
 	}
 }

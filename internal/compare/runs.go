@@ -3,6 +3,7 @@ package compare
 import (
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 
 	"github.com/royosherove/ajx/internal/util"
@@ -23,6 +24,7 @@ type Run struct {
 
 	Product, ProductVersion                string
 	Harness, Model, Task, Checks, Reporter string
+	HarnessVersion, Settings               string
 	Elapsed, ToolCalls, FailedCalls        *float64
 }
 
@@ -33,11 +35,14 @@ func ReadRun(dir string) Run {
 	r.RecordedID = text(run["run_id"])
 	register, err := util.ReadMapStrict(filepath.Join(dir, "asks.json"))
 	list, isList := register["asks"].([]any)
-	status := util.S(register["extraction_status"])
+	// As the report pages read it: only "ok" means the reporter produced the asks.
+	status, isText := register["extraction_status"].(string)
 	switch {
 	case err != nil || !isList:
 		r.AsksProblem = "asks.json is missing or unreadable"
-	case status != "" && status != "ok":
+	case !isText:
+		r.AsksProblem = "asks.json does not say that the reporter produced the asks"
+	case status != "ok":
 		r.AsksProblem = "the reporter did not produce asks (" + status + ")"
 	default:
 		r.AsksKnown = true
@@ -55,6 +60,10 @@ func ReadRun(dir string) Run {
 	r.ProductVersion = text(util.Get(run, "product", "version"))
 	r.Harness = text(util.Get(run, "agent", "harness_name"))
 	r.Model = text(util.Get(run, "agent", "model_id"))
+	r.HarnessVersion = text(util.Get(run, "agent", "harness_version"))
+	if settings := util.MapOr(util.Get(run, "agent", "settings")); len(settings) > 0 {
+		r.Settings = util.Compact(settings)
+	}
 	r.Task = text(util.Get(run, "task_prompt", "sha256"))
 	if rep := util.MapOr(run["reporter"]); len(rep) > 0 {
 		r.Reporter = strings.TrimSpace(text(rep["harness"]) + " " + text(rep["model"]) + " " + text(rep["effort"]))
@@ -105,40 +114,63 @@ const NotRecorded = "(not recorded)"
 var conditions = []struct {
 	what string
 	get  func(Run) string
+	hash bool // shown by its first characters; compared whole
 }{
-	{"product", func(r Run) string { return r.Product }},
-	{"harness", func(r Run) string { return r.Harness }},
-	{"model", func(r Run) string { return r.Model }},
-	{"task text", func(r Run) string { return short(r.Task) }},
-	{"checks", func(r Run) string { return short(r.Checks) }},
-	{"reporter", func(r Run) string { return r.Reporter }},
+	{"product", func(r Run) string { return r.Product }, false},
+	{"harness", func(r Run) string { return r.Harness }, false},
+	{"harness version", func(r Run) string { return r.HarnessVersion }, false},
+	{"model", func(r Run) string { return r.Model }, false},
+	{"agent settings", func(r Run) string { return r.Settings }, false},
+	{"task text", func(r Run) string { return r.Task }, true},
+	{"checks", func(r Run) string { return r.Checks }, true},
+	{"reporter", func(r Run) string { return r.Reporter }, false},
 }
 
-// short is the start of a hash: enough to see that two differ.
-func short(hash string) string { return util.Clip(hash, 12) }
-
-func values(runs []Run, get func(Run) string) []string {
-	seen := map[string]bool{}
+// tally counts the runs of a side by the value they recorded.
+func tally(runs []Run, get func(Run) string) map[string]int {
+	out := map[string]int{}
 	for _, r := range runs {
 		v := get(r)
 		if v == "" {
 			v = NotRecorded
 		}
-		seen[v] = true
+		out[v]++
 	}
-	return util.SortedKeys(seen)
+	return out
+}
+
+// shown lists the values of a side; when its runs do not agree, each value
+// says how many attempts recorded it.
+func shown(counts map[string]int, runs int, hash bool) []string {
+	var out []string
+	for _, v := range util.SortedKeys(counts) {
+		label := v
+		if hash && v != NotRecorded {
+			label = util.Clip(v, 12)
+		}
+		if len(counts) > 1 {
+			label += " (" + strconv.Itoa(counts[v]) + " of " + strconv.Itoa(runs) + " attempts)"
+		}
+		out = append(out, label)
+	}
+	return out
 }
 
 // Conditions compares what the runs of each side recorded about how they
-// ran. differ lists each condition whose values are not the same on both
-// sides; unchecked names each condition no run recorded.
+// ran. differ lists each condition whose values, or the share of attempts
+// with each value, are not the same on both sides; unchecked names each
+// condition no run recorded.
 func Conditions(before, after []Run) (differ []Difference, unchecked []string) {
 	for _, c := range conditions {
-		b, a := values(before, c.get), values(after, c.get)
+		b, a := tally(before, c.get), tally(after, c.get)
+		same := len(b) == len(a)
+		for v, n := range b {
+			same = same && n*len(after) == a[v]*len(before) // the same share of attempts
+		}
 		switch {
-		case strings.Join(b, "\x00") != strings.Join(a, "\x00"):
-			differ = append(differ, Difference{c.what, b, a})
-		case len(b) == 1 && b[0] == NotRecorded:
+		case !same:
+			differ = append(differ, Difference{c.what, shown(b, len(before), c.hash), shown(a, len(after), c.hash)})
+		case len(b) == 1 && b[NotRecorded] > 0:
 			unchecked = append(unchecked, c.what)
 		}
 	}

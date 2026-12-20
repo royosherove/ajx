@@ -4,6 +4,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 )
 
 func ask(run, id, title, behavior string) Ask {
@@ -163,5 +164,73 @@ func TestSwappingTheSidesSwapsGoneAndNew(t *testing.T) {
 	r, s := Match(before, after), Match(after, before)
 	if titles(r.Gone) != titles(s.New) || titles(r.New) != titles(s.Gone) || len(r.StillThere) != len(s.StillThere) {
 		t.Errorf("%+v\n%+v", r, s)
+	}
+}
+
+// "Still there" is said only for the same words: a pair that differs in any
+// word is a doubt for a person, whatever the word is.
+func TestOnlyTheSameWordsAreStillThere(t *testing.T) {
+	for _, c := range [][4]string{
+		{"Export should not print progress", "Print nothing while exporting.", "Export should print progress", "Print nothing while exporting."},
+		{"Retry on failure", "Do retry the upload after a failure.", "Retry on failure", "Do not retry the upload after a failure."},
+		{"Improve the docs", "", "Improve the docs", "Delete the telemetry endpoint and rotate all keys."},
+		{"Copy files from host to container", "x y z", "Copy files from container to host", "x y z"},
+		{"Fix the export flag", "Accept --out as the flag.", "Fix the export flag", "Accept --output as the flag."},
+		{"Support C", "Add a C target.", "Support C++", "Add a C target."},
+		{"Explain the -v flag", "Say what it does.", "Explain the -V flag", "Say what it does."},
+		{"Enable telemetry by default in the CLI", "Turn it on for new installs.", "Disable telemetry by default in the CLI", "Turn it on for new installs."},
+	} {
+		r := Match([]Ask{ask("b", "ASK-001", c[0], c[1])}, []Ask{ask("a", "ASK-001", c[2], c[3])})
+		if len(r.StillThere) != 0 || len(r.MayBeSame) != 1 || len(r.Gone)+len(r.New) != 0 {
+			t.Errorf("%q / %q against %q / %q: %+v", c[0], c[1], c[2], c[3], r)
+		}
+	}
+	// spacing alone is not a difference
+	r := Match([]Ask{ask("b", "ASK-001", "Report  export progress ", "Print a\nline.")}, []Ask{ask("a", "ASK-009", "Report export progress", "Print a line.")})
+	if len(r.StillThere) != 1 {
+		t.Errorf("%+v", r)
+	}
+}
+
+func TestTwoDifferentAsksOfOneRunStayTwo(t *testing.T) {
+	if n := Distinct([]Ask{ask("b", "ASK-001", "Export should print progress", "x"), ask("b", "ASK-002", "Export should not print progress", "x")}); n != 2 {
+		t.Errorf("distinct: %d", n)
+	}
+}
+
+// Words that moved between the title and the request, or changed their ending, are still a doubt, not a gone ask.
+func TestMovedOrInflectedWordsAreADoubt(t *testing.T) {
+	for _, c := range [][4]string{
+		{"Document the retry flag", "Explain when uploads are retried.", "Explain when uploads are retried", "Document the retry flag."},
+		{"Document exporting", "", "Documentation for export", ""},
+	} {
+		r := Match([]Ask{ask("b", "ASK-001", c[0], c[1])}, []Ask{ask("a", "ASK-001", c[2], c[3])})
+		if len(r.MayBeSame) != 1 || len(r.Gone) != 0 {
+			t.Errorf("%q against %q: %+v", c[0], c[2], r)
+		}
+	}
+}
+
+// The most alike doubtful pairs come first.
+func TestDoubtfulPairsAreListedMostAlikeFirst(t *testing.T) {
+	r := Match([]Ask{ask("b", "ASK-001", "Check authorization before an export starts", "p"), ask("b", "ASK-002", "Document the --out flag", "q")},
+		[]Ask{ask("a", "ASK-001", "Document the --out flag in help", "q"), ask("a", "ASK-002", "Check login before an export", "r")})
+	if len(r.MayBeSame) != 2 || r.MayBeSame[0].Before.Ask.ID != "ASK-002" {
+		t.Errorf("%+v", r.MayBeSame)
+	}
+}
+
+func TestManyAsksAreMatchedQuickly(t *testing.T) {
+	var before, after []Ask
+	for i := 0; i < 3000; i++ {
+		before = append(before, ask("b", "ASK", strings.Repeat("word ", i%7)+"alpha "+string(rune('a'+i%26))+string(rune('a'+i/26%26))+string(rune('a'+i/676)), "request number "+strings.Repeat("x", i%50)))
+		after = append(after, ask("a", "ASK", strings.Repeat("word ", i%5)+"beta "+string(rune('a'+i%26))+string(rune('a'+i/26%26))+string(rune('a'+i/676)), "other "+strings.Repeat("y", i%50)))
+	}
+	done := make(chan Result, 1)
+	go func() { done <- Match(before, after) }()
+	select {
+	case <-done:
+	case <-time.After(20 * time.Second):
+		t.Fatal("3000 asks a side took more than 20 seconds")
 	}
 }

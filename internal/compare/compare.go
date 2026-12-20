@@ -18,8 +18,8 @@ type Ask struct {
 // Ref names an ask where it was reported.
 type Ref struct{ Run, ID string }
 
-// Group is one ask of a side: the first report of it, and every run of that
-// side that reported it in the same words.
+// Group is one ask of a side: the first report of it, and every report of
+// that side with the same title and the same request, word for word.
 type Group struct {
 	Ask  Ask
 	Seen []Ref
@@ -29,8 +29,10 @@ type Group struct {
 // (0 to 1). In a doubtful pair, a partner that is also half of a
 // still-there pair is marked.
 type Pair struct {
-	Before, After                             Group
-	Title, Behavior                           float64
+	Before, After Group
+	// Title, Behavior and Overall are the share of common words in the
+	// titles, in the requests, and in both texts taken together.
+	Title, Behavior, Overall                  float64
 	BeforeAlsoStillThere, AfterAlsoStillThere bool
 }
 
@@ -47,30 +49,28 @@ type Result struct {
 	Counts        struct{ Before, After SideCounts }
 }
 
-// Thresholds on the share of common words (Dice, 0 to 1).
-const (
-	// Same: the titles have the same words in the same order and the requests
-	// share at least SameBehavior of their words, or both title and request
-	// share at least SameBoth.
-	SameBehavior = 0.5
-	SameBoth     = 0.8
-	// Doubt: the titles or the requests share at least this much. Below it
-	// on both, two asks are different asks.
-	Doubt = 0.4
-)
+// Doubt is the share of common words (Dice, 0 to 1) from which two asks may
+// be the same ask: in their titles, in their requests, or in both texts
+// taken together. Below it on all three, two asks are different asks.
+const Doubt = 0.4
 
 // stop words carry no meaning of their own in an ask.
 var stop = map[string]bool{}
 
 func init() {
 	for _, w := range strings.Fields("a an the and or of to in on at for from with by as is are be it its this that when while " +
-		"should must can could would will so not no do does") {
+		"should must can could would will so do does") {
 		stop[w] = true
 	}
 }
 
+// stem is how much of a word is compared: "export" and "exporting",
+// "document" and "documentation" count as one word. It only ever widens a
+// doubt; it never makes two asks the same.
+const stem = 6
+
 // words are the lower-case letter and digit runs of a text, without stop
-// words and without a plural "s".
+// words, each cut to its first letters.
 func words(text string) []string {
 	var out []string
 	for _, w := range strings.FieldsFunc(strings.ToLower(text), func(r rune) bool {
@@ -79,37 +79,75 @@ func words(text string) []string {
 		if stop[w] {
 			continue
 		}
-		if r := []rune(w); len(r) > 3 && r[len(r)-1] == 's' && r[len(r)-2] != 's' {
-			w = string(r[:len(r)-1])
+		if r := []rune(w); len(r) > stem {
+			w = string(r[:stem])
 		}
 		out = append(out, w)
 	}
 	return out
 }
 
-// dice is twice the common distinct words over the distinct words of both.
-func dice(a, b []string) float64 {
-	as, bs := map[string]bool{}, map[string]bool{}
-	for _, w := range a {
-		as[w] = true
+// fold is a text as written, with single spaces: the only thing "the same
+// words" forgives is spacing.
+func fold(s string) string { return strings.Join(strings.Fields(s), " ") }
+
+// prepared is a group with its texts ready to compare: each distinct word
+// as a number, sorted.
+type prepared struct {
+	exact                string // folded title and request; "" when the ask has no text
+	title, behavior, all []int32
+}
+
+type dictionary map[string]int32
+
+func (d dictionary) set(texts ...string) []int32 {
+	seen := map[int32]bool{}
+	var out []int32
+	for _, text := range texts {
+		for _, w := range words(text) {
+			id, ok := d[w]
+			if !ok {
+				id = int32(len(d))
+				d[w] = id
+			}
+			if !seen[id] {
+				seen[id] = true
+				out = append(out, id)
+			}
+		}
 	}
-	for _, w := range b {
-		bs[w] = true
+	sort.Slice(out, func(i, j int) bool { return out[i] < out[j] })
+	return out
+}
+
+func (d dictionary) prepare(a Ask) prepared {
+	p := prepared{title: d.set(a.Title), behavior: d.set(a.Behavior), all: d.set(a.Title, a.Behavior)}
+	if t, b := fold(a.Title), fold(a.Behavior); t+b != "" {
+		p.exact = t + "\x00" + b
 	}
-	if len(as) == 0 || len(bs) == 0 {
+	return p
+}
+
+// dice is twice the common words over the words of both.
+func dice(a, b []int32) float64 {
+	if len(a) == 0 || len(b) == 0 {
 		return 0
 	}
 	common := 0
-	for w := range as {
-		if bs[w] {
+	for i, j := 0, 0; i < len(a) && j < len(b); {
+		switch {
+		case a[i] == b[j]:
 			common++
+			i++
+			j++
+		case a[i] < b[j]:
+			i++
+		default:
+			j++
 		}
 	}
-	return 2 * float64(common) / float64(len(as)+len(bs))
+	return 2 * float64(common) / float64(len(a)+len(b))
 }
-
-// fold makes text comparable as written: lower case, single spaces.
-func fold(s string) string { return strings.Join(strings.Fields(strings.ToLower(s)), " ") }
 
 const (
 	different = iota
@@ -118,46 +156,37 @@ const (
 )
 
 type likeness struct {
-	level           int
-	title, behavior float64
+	level                    int
+	title, behavior, overall float64
 }
 
-func (l likeness) score() float64 { return l.title + l.behavior }
+func (l likeness) score() float64 { return l.title + l.behavior + l.overall }
 
-func alike(a, b Ask) likeness {
-	at, bt, ab, bb := words(a.Title), words(b.Title), words(a.Behavior), words(b.Behavior)
-	l := likeness{title: dice(at, bt), behavior: dice(ab, bb)}
-	if fold(a.Title) == fold(b.Title) && fold(a.Behavior) == fold(b.Behavior) {
-		if fold(a.Title)+fold(a.Behavior) == "" {
-			return l // two asks without any text are not known to be one ask
-		}
-		l.level, l.title, l.behavior = same, 1, 1
-		return l
+// alike: two asks are the same only when title and request are the same
+// word for word. Any other pair with enough common words is a doubt.
+func alike(a, b prepared) likeness {
+	if a.exact != "" && a.exact == b.exact {
+		return likeness{same, 1, 1, 1}
 	}
-	sameTitle := len(at) > 0 && strings.Join(at, " ") == strings.Join(bt, " ")
-	switch {
-	case sameTitle && (l.behavior >= SameBehavior || len(ab) == 0 || len(bb) == 0):
-		l.level = same
-	case l.title >= SameBoth && l.behavior >= SameBoth:
-		l.level = same
-	case sameTitle || l.title >= Doubt || l.behavior >= Doubt:
+	l := likeness{title: dice(a.title, b.title), behavior: dice(a.behavior, b.behavior), overall: dice(a.all, b.all)}
+	if l.title >= Doubt || l.behavior >= Doubt || l.overall >= Doubt {
 		l.level = doubtful
 	}
 	return l
 }
 
-// group folds the asks of one side: an ask joins the first earlier ask it
-// is the same as.
+// group folds the asks of one side: an ask joins an earlier ask with the
+// same title and request. An ask without any text stays on its own.
 func group(asks []Ask) []Group {
 	var out []Group
-next:
+	first := map[string]int{}
 	for _, a := range asks {
-		for i := range out {
-			if alike(out[i].Ask, a).level == same {
-				out[i].Seen = append(out[i].Seen, Ref{a.Run, a.ID})
-				continue next
-			}
+		key := fold(a.Title) + "\x00" + fold(a.Behavior)
+		if i, ok := first[key]; ok && key != "\x00" {
+			out[i].Seen = append(out[i].Seen, Ref{a.Run, a.ID})
+			continue
 		}
+		first[key] = len(out)
 		out = append(out, Group{Ask: a, Seen: []Ref{{a.Run, a.ID}}})
 	}
 	return out
@@ -167,86 +196,92 @@ next:
 func Distinct(asks []Ask) int { return len(group(asks)) }
 
 // Match groups the asks of each side, pairs the groups that are the same
-// (best pairs first, one partner each), and sorts the rest: a left-over ask
-// with a plausible partner anywhere on the other side is doubtful; only an
-// ask with no plausible partner is gone (before) or new (after).
+// (one partner each), and sorts the rest: a left-over ask with a plausible
+// partner anywhere on the other side is doubtful; only an ask with no
+// plausible partner is gone (before) or new (after). Doubtful pairs are
+// listed most alike first.
 func Match(before, after []Ask) Result {
 	bg, ag := group(before), group(after)
 	r := Result{Before: len(bg), After: len(ag)}
-	like := make([][]likeness, len(bg))
-	type cand struct {
-		b, a int
-		l    likeness
-	}
-	var sames []cand
+	words := dictionary{}
+	bp, ap := make([]prepared, len(bg)), make([]prepared, len(ag))
 	for i := range bg {
-		like[i] = make([]likeness, len(ag))
+		bp[i] = words.prepare(bg[i].Ask)
+	}
+	exact := map[string]int{}
+	for j := range ag {
+		ap[j] = words.prepare(ag[j].Ask)
+		if ap[j].exact != "" {
+			exact[ap[j].exact] = j
+		}
+	}
+	bUsed, aUsed := make([]bool, len(bg)), make([]bool, len(ag))
+	for i := range bg { // a side holds each exact text once, so a pair has one partner each
+		if j, ok := exact[bp[i].exact]; ok && bp[i].exact != "" {
+			bUsed[i], aUsed[j] = true, true
+			r.StillThere = append(r.StillThere, Pair{Before: bg[i], After: ag[j], Title: 1, Behavior: 1, Overall: 1})
+		}
+	}
+	// the best plausible partner of each left-over ask, among every ask of the other side
+	bBest, aBest := make([]int, len(bg)), make([]int, len(ag))
+	bLike, aLike := make([]likeness, len(bg)), make([]likeness, len(ag))
+	for i := range bBest {
+		bBest[i] = -1
+	}
+	for j := range aBest {
+		aBest[j] = -1
+	}
+	for i := range bg {
 		for j := range ag {
-			like[i][j] = alike(bg[i].Ask, ag[j].Ask)
-			if like[i][j].level == same {
-				sames = append(sames, cand{i, j, like[i][j]})
+			if bUsed[i] && aUsed[j] {
+				continue
+			}
+			l := alike(bp[i], ap[j])
+			if l.level == different {
+				continue
+			}
+			if !bUsed[i] && (bBest[i] < 0 || l.score() > bLike[i].score()) {
+				bBest[i], bLike[i] = j, l
+			}
+			if !aUsed[j] && (aBest[j] < 0 || l.score() > aLike[j].score()) {
+				aBest[j], aLike[j] = i, l
 			}
 		}
 	}
-	sort.SliceStable(sames, func(x, y int) bool { return sames[x].l.score() > sames[y].l.score() })
-	bUsed, aUsed := make([]bool, len(bg)), make([]bool, len(ag))
-	bPartner := make([]int, len(bg))
-	for _, c := range sames {
-		if !bUsed[c.b] && !aUsed[c.a] {
-			bUsed[c.b], aUsed[c.a] = true, true
-			bPartner[c.b] = c.a
-		}
-	}
 	paired := map[[2]int]bool{}
-	for i, j := range bPartner { // in before order
-		if bUsed[i] {
-			r.StillThere = append(r.StillThere, Pair{Before: bg[i], After: ag[j], Title: like[i][j].title, Behavior: like[i][j].behavior})
-		}
-	}
-	doubt := func(i, j int) {
+	doubt := func(i, j int, l likeness) {
 		if paired[[2]int{i, j}] {
 			return
 		}
 		paired[[2]int{i, j}] = true
-		r.MayBeSame = append(r.MayBeSame, Pair{Before: bg[i], After: ag[j], Title: like[i][j].title, Behavior: like[i][j].behavior,
+		r.MayBeSame = append(r.MayBeSame, Pair{Before: bg[i], After: ag[j], Title: l.title, Behavior: l.behavior, Overall: l.overall,
 			BeforeAlsoStillThere: bUsed[i], AfterAlsoStillThere: aUsed[j]})
 	}
 	for i := range bg {
-		if bUsed[i] {
-			continue
-		}
-		best := -1
-		for j := range ag {
-			if like[i][j].level != different && (best < 0 || like[i][j].score() > like[i][best].score()) {
-				best = j
-			}
-		}
-		if best < 0 {
+		switch {
+		case bUsed[i]:
+		case bBest[i] < 0:
 			r.Gone = append(r.Gone, bg[i])
 			r.Counts.Before.Gone++
-			continue
+		default:
+			r.Counts.Before.MayBeSame++
+			doubt(i, bBest[i], bLike[i])
 		}
-		r.Counts.Before.MayBeSame++
-		doubt(i, best)
 	}
 	for j := range ag {
-		if aUsed[j] {
-			continue
-		}
-		best := -1
-		for i := range bg {
-			if like[i][j].level != different && (best < 0 || like[i][j].score() > like[best][j].score()) {
-				best = i
-			}
-		}
-		if best < 0 {
+		switch {
+		case aUsed[j]:
+		case aBest[j] < 0:
 			r.New = append(r.New, ag[j])
 			r.Counts.After.New++
-			continue
+		default:
+			r.Counts.After.MayBeSame++
+			doubt(aBest[j], j, aLike[j])
 		}
-		r.Counts.After.MayBeSame++
-		doubt(best, j)
 	}
+	sort.SliceStable(r.MayBeSame, func(x, y int) bool {
+		return r.MayBeSame[x].Title+r.MayBeSame[x].Behavior+r.MayBeSame[x].Overall > r.MayBeSame[y].Title+r.MayBeSame[y].Behavior+r.MayBeSame[y].Overall
+	})
 	r.Counts.Before.StillThere, r.Counts.After.StillThere = len(r.StillThere), len(r.StillThere)
 	return r
 }
