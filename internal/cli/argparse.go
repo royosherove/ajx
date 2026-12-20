@@ -40,8 +40,10 @@ type Arg struct {
 	// Deferred is required in usage but checked by the command, not the
 	// parser (init asks for it in a terminal); see RequireDeferred.
 	Deferred bool
-	group    *Group
-	sub      *Subparsers
+	// Exact refuses an abbreviation of this option: it must be written in full.
+	Exact bool
+	group *Group
+	sub   *Subparsers
 }
 
 // Group is a mutually exclusive group.
@@ -470,6 +472,9 @@ func (p *Parser) parseKnown(argv []string, ns *Namespace) ([]string, error) {
 			return start + 1, nil
 		}
 		a := m.arg
+		if typed, _, _ := strings.Cut(argv[start], "="); a.Exact && typed != m.flag {
+			return 0, argErr(p, a, "write it in full; %s is not accepted", typed)
+		}
 		takesValue := a.Kind == Store || a.Kind == StoreInt || a.Kind == Append
 		if m.explicit != nil {
 			if !takesValue {

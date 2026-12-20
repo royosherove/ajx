@@ -785,6 +785,23 @@ def _console_open(trial, args):
     return 0
 
 
+def _announce_stop_all(consoles, as_json):
+    """Print, before any of them is stopped, each console that `console stop --all` will stop, and mark
+    those outside the current folder."""
+    cwd = Path.cwd().resolve()
+    rows = []
+    for c in consoles:
+        folder = Path(c["trial"]).parent.resolve()
+        rows.append({"folder": str(folder), "other_folder": not (folder == cwd or cwd in folder.parents),
+                     "pid": c["pid"], "trial": str(c["trial"])})
+    if as_json:
+        return _dump({"consoles": rows, "count": len(rows)})
+    if rows:
+        print(f"stopping {len(rows)} console(s):")
+        for c, row in zip(consoles, rows):
+            print(f"  pid {c['pid']:>7}  {c['short']}" + ("  (outside the current folder)" if row["other_folder"] else ""))
+
+
 def cmd_console(args):
     act = args.action
     if act == "demo":
@@ -804,8 +821,9 @@ def cmd_console(args):
         if args.trial == "all" and not Path("all").exists():
             args.all = True
         if args.all:
-            count = consolemod.stop_all()
-            print(f"stopped {count} console(s); runs keep going" if count else "no console was running")
+            count = consolemod.stop_all(before=lambda consoles: _announce_stop_all(consoles, args.json))
+            if not args.json:
+                print(f"stopped {count} console(s); runs keep going" if count else "no console was running")
             return 0
         if not args.trial:
             running = consolemod.list_consoles()
@@ -912,7 +930,10 @@ def main(argv=None):
     c = acts.add_parser("stop", help="stop this trial's console server, or every one with --all (never a run)",
                         description="Stop console servers. Runs keep going; reopen a console with `ajx console open`.")
     c.add_argument("trial", nargs="?", help="trial.toml or its directory; `all` is the same as --all")
-    c.add_argument("--all", action="store_true", help="stop every console server running for you")
+    c.add_argument("--all", action="store_true",
+                   help="stop every console server running for you, in any folder; must be written in full")
+    c.add_argument("--json", action="store_true", help="print the consoles that --all stops as one JSON document")
+    stop_parser = c
     c = acts.add_parser("list", help="console servers running for you"); c.add_argument("--json", action="store_true")
     c = acts.add_parser("state", help="everything the page shows, as JSON"); c.add_argument("trial")
     c = acts.add_parser("since", help="for agents: what changed after --cursor, as JSON")
@@ -943,6 +964,14 @@ def main(argv=None):
         argv = ["--help"]
     if len(argv) >= 2 and argv[0] == "console" and argv[1] not in CONSOLE_ACTIONS and not argv[1].startswith("-"):
         argv.insert(1, "open")   # `ajx console trials/x` opens the console
+    if argv[:2] == ["console", "stop"]:
+        # --all stops every console, other sessions' too: a shortened spelling of it is refused.
+        for word in argv[2:]:
+            typed = word.split("=", 1)[0]
+            if word == "--" or typed == "-h" or (len(typed) > 2 and "--help".startswith(typed)):
+                break
+            if typed != "--all" and len(typed) > 2 and "--all".startswith(typed):
+                stop_parser.error(f"argument --all: write it in full; {typed} is not accepted")
     args = p.parse_args(argv)
     try:
         return args.fn(args)

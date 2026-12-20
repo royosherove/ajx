@@ -297,6 +297,9 @@ document with `ok: false`, `exit_code` and `error` (`type`: `trial_file_error`,
 `usage`, `console_error`, `locked`, `stage_refused`, `cleanup_unconfirmed`,
 `interrupted` or `error`; `message`) on stdout. This includes missing arguments
 and malformed options. Help remains human-readable.
+`ajx console stop --all --json` prints `consoles[]` (`pid`, `trial`, `folder`,
+`other_folder`: outside the current folder) and `count` before it stops them;
+`--all` must be written in full there, in both CLIs.
 `ajx console state`, `since`, `wait` and `list --json` print the console's own
 JSON, as in the Python CLI.
 

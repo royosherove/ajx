@@ -172,6 +172,41 @@ func cmdExport(ns *Namespace) (int, error) {
 
 // ---------------------------------------------------------------- console
 
+// stopAllConsoles is console.StopAll, replaceable in tests so they never touch other consoles.
+var stopAllConsoles = console.StopAll
+
+// announceStopAll prints, before any of them is stopped, each console that
+// `console stop --all` will stop, and marks those outside the current folder.
+func announceStopAll(consoles []console.M, asJSON bool) {
+	cwd, _ := os.Getwd()
+	if r, err := filepath.EvalSymlinks(cwd); err == nil {
+		cwd = r
+	}
+	list := make([]any, 0, len(consoles))
+	lines := make([]string, 0, len(consoles))
+	for _, c := range consoles {
+		folder := filepath.Dir(util.Str(c["trial"]))
+		if r, err := filepath.EvalSymlinks(folder); err == nil {
+			folder = r
+		}
+		rel, err := filepath.Rel(cwd, folder)
+		other := err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(os.PathSeparator))
+		list = append(list, console.M{"pid": c["pid"], "trial": c["trial"], "folder": folder, "other_folder": other})
+		mark := ""
+		if other {
+			mark = "  (outside the current folder)"
+		}
+		lines = append(lines, fmt.Sprintf("  pid %7s  %s%s", num(c["pid"]), util.Str(c["short"]), mark))
+	}
+	if asJSON {
+		emitJSON(console.M{"consoles": list, "count": len(list)})
+		return
+	}
+	if len(lines) > 0 {
+		outf("stopping %d console(s):\n%s\n", len(lines), strings.Join(lines, "\n"))
+	}
+}
+
 type consoleOpenOpts struct {
 	Port        int
 	OpenBrowser bool
@@ -259,7 +294,12 @@ func cmdConsole(ns *Namespace) (int, error) {
 			}
 		}
 		if all {
-			if n := console.StopAll(); n > 0 {
+			asJSON := ns.Bool("json")
+			n := stopAllConsoles(func(consoles []console.M) { announceStopAll(consoles, asJSON) })
+			if asJSON {
+				return 0, nil
+			}
+			if n > 0 {
 				outf("stopped %d console(s); runs keep going\n", n)
 			} else {
 				outln("no console was running")

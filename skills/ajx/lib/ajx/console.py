@@ -2294,9 +2294,12 @@ def list_consoles():
     return found
 
 
-def stop_all(timeout=5):
-    """Stop every console server (never a run); return how many were asked to stop."""
+def stop_all(timeout=5, before=None):
+    """Stop every console server (never a run); return how many were asked to stop. `before`, when
+    given, gets the list before any is signalled."""
     consoles = list_consoles()
+    if before:
+        before(consoles)
     for c in consoles:
         try:
             os.kill(c["pid"], signal.SIGTERM)
