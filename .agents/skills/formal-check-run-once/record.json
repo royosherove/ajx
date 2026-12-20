@@ -215,6 +215,30 @@
       "breaks": "TypeOK",
       "find": "Goto(p, \"c_remove\")",
       "put": "Goto(p, \"c_remov\")"
+    },
+    {
+      "id": "python-ignores-live-pid",
+      "stands_for": "runner.py acquire_lock no longer refuses a lock whose recorded pid is alive",
+      "config": "python-resume.cfg",
+      "breaks": "OneCoordinator",
+      "find": "     IF rec = \"empty\" \\/ PidAlive(rec)\n",
+      "put": "     IF rec = \"empty\"\n"
+    },
+    {
+      "id": "model-step-stuck",
+      "stands_for": "a step in the model that can never be taken (the model's own guard)",
+      "config": "go.cfg",
+      "breaks": "NoStuck",
+      "find": "  /\\ pc[p] = \"c_remove\"\n",
+      "put": "  /\\ pc[p] = \"c_remove\" /\\ FALSE\n"
+    },
+    {
+      "id": "model-bound-too-small",
+      "stands_for": "a bound on lock files that the model reaches (the model's own guard)",
+      "config": "go.cfg",
+      "breaks": "InodeBoundNotHit",
+      "find": "InodeBoundNotHit == nextInode <= MaxInodes",
+      "put": "InodeBoundNotHit == nextInode <= 3"
     }
   ],
   "actions": {
@@ -726,5 +750,5 @@
       "sha256": "a7579f3b184c39321f5e947fd3e8ae5fea7e1264bc3d81975c49c808aa550e95"
     }
   ],
-  "model_sha256": "951ac0125124a6f189a6635a04c9cc2cd5675f202d31ed0fecc3b4a78ae7190e"
+  "model_sha256": "7f4a1e12ac5e804e7278feba4df77f3316e20c4e0e06e5801bc2a56aec4b06c2"
 }

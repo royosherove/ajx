@@ -78,7 +78,8 @@ runs the broken variants (see below), `--keep DIR` keeps TLC's raw output.
 | `NOTE` | A self-test variant no longer matches the model text. | Update its `find` text in `record.json` before `--self-test` or `--resync`. |
 | `TOOL PROBLEM` | Java, the jar, the model file or `record.json` could not be used. | Fix what the line names. Exit 2. |
 
-Exit 0 means: every check came out as recorded and no covered code changed.
+Exit 0 means: every check came out as recorded, and the covered code, the
+model files and the list of checks are the ones last confirmed.
 Exit 1 means a `FAIL`, a `CHANGED` or a `MISSED`.
 
 A check with a known finding stops at that finding. It cannot show a second,
@@ -87,11 +88,23 @@ F2 are fixed, a new fault in the Python lock itself can hide behind them. The
 `PASS` checks guard, on their own: the Go kernel lock among Go coordinators,
 Go's refusal of a lock whose pid is alive, and the resume rules of both CLIs.
 
-Two more lines can follow a result. `MODEL SIZE CHANGED`: a passing check
+Three more lines can follow a result. `MODEL CHANGED`: the model or a `.cfg`
+differs from the last confirmed text; a weakened rule passes every check, so
+only `--self-test` and a reading can clear it. `MODEL SIZE CHANGED`: a passing check
 explored a different number of states than recorded, so the model lost or
 gained behaviour. `FINDING CHANGED SHAPE`: a known finding's shortest path has
-a different length than recorded, so it may be a new fault. Both end with exit
-3 and are handled like changed code: understand why, then `--resync`.
+a different length than recorded, so it may be a new fault. All three end with
+exit 3 and are handled like changed code: understand why, then `--resync`.
+
+`check.py` also pins the list of checks, their rules, the broken variants and
+the covered names (`RECORD_SHAPE`). A `record.json` that lists anything else is
+a tool problem, so a check cannot be dropped unseen. To change the list on
+purpose, set `RECORD_SHAPE` to the value the message prints.
+
+Limits of these guards: `--resync` accepts whatever the checks and the
+self-test accept. A rule weakened only where no broken variant aims, or an
+action dropped on purpose, is stored. Whoever reviews a change to the model,
+`record.json` or `check.py` must read it.
 
 On `CHANGED`: if you fixed the code and the model follows the fix, remove the
 finding's checks for that set of coordinators from `record.json` and give that
@@ -311,12 +324,13 @@ the covered code with its hashes, and the self-test variants.
 python3 .agents/skills/formal-check-run-once/check.py --self-test
 ```
 
-It breaks the model in nine ways and expects the matching rule to break each
-time. Eight stand for one small change to the code: the kernel lock ignored, a
-live pid in the lock ignored, `skip` forgetting `interrupted` (Go) or `error`
+It breaks the model in twelve ways and expects the matching rule to break each
+time. Nine stand for one small change to the code: the kernel lock ignored, a
+live pid in the lock ignored (Go, and Python), `skip` forgetting `interrupted` (Go) or `error`
 (Python), `detectInterrupted` removed, `--stages execute` no longer refused,
-the worker started before `running` is saved (Go, and Python). One damages the model itself (a
-wrong step label). `MISSED` means the model no longer guards that rule: treat
+the worker started before `running` is saved (Go, and Python). Three damage
+the model itself (a wrong step label, a step that can never be taken, a bound
+on lock files that is reached), so each model guard is seen to fail too. `MISSED` means the model no longer guards that rule: treat
 it as a failure of this skill and fix the model. Run it after every edit to
 the model. If you rewrite an action, update the `find` text of its variant in
 `record.json`; the script prints a note when a `find` text no longer matches
