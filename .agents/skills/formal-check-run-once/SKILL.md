@@ -15,8 +15,8 @@ every order of steps inside stated bounds, not only the orders a test thought of
 | `LaunchAtMostOnce` | The paid worker of one attempt (`runs/<cell>-r<n>`) is started at most once, also when a coordinator is killed and the run is resumed (up to the number of starts listed under "Bounds"). | The user pays for the same agent run twice, and the second run overwrites the first one's evidence. |
 
 `OneCoordinator` counts a coordinator as inside from the moment its lock call
-returned. `OneRunning` is a weaker form used in one check: a Go coordinator
-counts only after `RunMatrixLocked` validated its lock.
+returned. `OneRunning` is a weaker form used by two broken variants: a Go
+coordinator counts only after `RunMatrixLocked` validated its lock.
 
 ## Does your change touch it?
 
@@ -25,7 +25,8 @@ Yes, when it changes anything listed under `covered` in `record.json`. In short:
 - the lock: `AcquireMatrixLock`, `validate`, `Close`, `RunMatrixLocked`,
   `ValidateMatrixLocked` in `internal/runner/lock.go`; `RunMatrix` in
   `internal/runner/matrix.go`; `claimOutput` in `internal/ci/output.go`;
-  `acquire_lock`, `release_lock`, `run_matrix` in `skills/ajx/lib/ajx/runner.py`
+  `acquire_lock`, `_lock_record`, `release_lock`, `run_matrix` in
+  `skills/ajx/lib/ajx/runner.py`
 - resume and skipping: `Run.Go`, `detectInterrupted`, `skip`, `ready`,
   `handleInterrupt` in `internal/runner/driver.go`; `inspectMatrix`; `_go`,
   `_detect_interrupted`, `_skip`, `_ready` in the Python `Run`; the `Terminal`,
@@ -60,8 +61,8 @@ run. Without network, fetch that file yourself and set `AJX_TLA2TOOLS_JAR` to
 its path. The script writes nothing into the repository, except `record.json`
 with `--resync`. A tool problem keeps TLC's output in a temp folder and names
 it. The Java version is not pinned; any Java 11 or newer runs the
-same jar. TLC looks up the local host name when it starts. Measured run time: 46 s on 4 cores, about 70 s on 2 cores; the
-self-test adds about 30 s.
+same jar. TLC looks up the local host name when it starts. Measured run time: 81 s on 4 cores, about 140 s on 2 cores; the
+self-test adds about 55 s on 4 cores.
 
 Options: `--steps` prints the steps of every known finding, `--self-test` also
 runs the broken variants (see below), `--keep DIR` keeps TLC's raw output.
@@ -71,7 +72,7 @@ runs the broken variants (see below), `--keep DIR` keeps TLC's raw output.
 | Line | Meaning | What you do |
 |---|---|---|
 | `PASS` | The named rules hold for that set of coordinators. | Nothing. |
-| `KNOWN FINDING F…` | A rule is broken in today's code, and that is already recorded here. | Nothing, unless your change was meant to fix it. |
+| `KNOWN FINDING F…` | A rule is broken in today's code, and that is already recorded here. None is recorded now. | Nothing, unless your change was meant to fix it. |
 | `FAIL` | A rule that held is now broken. The steps are printed. | See "Real bug or wrong model". |
 | `CHANGED` | A known finding no longer shows. | See below. |
 | `COVERED CODE CHANGED` | Covered code differs from the last confirmed version. | See "When covered code changed". The run ends with exit 3 even when all rules hold. |
@@ -83,10 +84,8 @@ model files and the list of checks are the ones last confirmed.
 Exit 1 means a `FAIL`, a `CHANGED` or a `MISSED`.
 
 A check with a known finding stops at that finding. It cannot show a second,
-new way to break the same rule with the same set of coordinators. Until F1 and
-F2 are fixed, a new fault in the Python lock itself can hide behind them. The
-`PASS` checks guard, on their own: the Go kernel lock among Go coordinators,
-Go's refusal of a lock whose pid is alive, and the resume rules of both CLIs.
+new way to break the same rule with the same set of coordinators. No finding
+is recorded now, so nothing hides that way today.
 
 Three more lines can follow a result. `MODEL CHANGED`: the model or a `.cfg`
 differs from the last confirmed text; a weakened rule passes every check, so
@@ -158,64 +157,20 @@ hashes decide. After a squash merge that commit may not exist on `main`.
 Change a rule itself only when the promise changed on purpose, and say so in
 your change, with the evidence (docs, tests).
 
-## Findings in today's code
+## Findings this check made, now closed
 
-All three need the Python twin. Three coordinators that all run the Go CLI
-pass both rules.
+The first version of this check found three faults. All needed the Python
+twin, which took no kernel lock. They are fixed; each has a real-code test and
+a broken variant in the self-test that brings it back.
 
-**F1. Two Python coordinators can both take a stale lock.**
-`acquire_lock` in `skills/ajx/lib/ajx/runner.py`.
+| Finding | What happened | Closed by | Test | Broken variant |
+|---|---|---|---|---|
+| F1 | Two Python coordinators both read a stale `.lock`; each removed it and created its own. The late removal also hit a Go coordinator's fresh lock. | `acquire_lock` holds a kernel lock, replaces the record in place and never removes the file. | `test_two_runners_on_a_stale_lock_leave_one_holder` (Python); `TestGoAndPythonOnAStaleLockLeaveOneHolder` (Go) | `closed-f1-python-flock-ignored` |
+| F2 | Go took a `.lock` that Python had created and not yet written. Python then wrote over Go's record, with no truncate. | The same kernel lock, taken before anything is written; `os.ftruncate` before the write. | `TestGoDoesNotTakeTheLockFilePythonIsWriting`; `test_lock_replaces_a_longer_stale_record_whole` | `closed-f2-python-flock-ignored` |
+| F3 | A holder with no kernel lock removed `.lock` and ended while another coordinator was between reading its record and the pid check. That coordinator got a lock on the removed file. | Both CLIs check once more, after writing, that the name still points at their file. | `TestAcquireReturnsNoLockOnARemovedFile`; `test_no_lock_on_a_file_an_older_holder_removed` | `closed-f3-go-no-second-check`, `python-no-second-check` |
 
-1. An earlier ajx died and left `.lock` naming its dead pid.
-2. Python A and Python B both start. Each fails to create `.lock`, reads it,
-   and sees the dead pid: stale.
-3. A removes `.lock`, creates a new one and writes its pid. A holds the lock.
-4. B, still acting on what it read in step 2, removes `.lock`. That file is now
-   A's. B creates a new one and writes its pid. B holds the lock too.
-5. Both read `state.json` before either saves `running`, both see no execute
-   record, and both start the paid worker.
-
-The same late removal hits a Go coordinator: Go takes the stale lock in place
-and validates it, then a Python coordinator that read the dead pid earlier
-removes Go's `.lock` and creates its own. The one-Go-one-Python check stops at
-F2 first; this path showed in a side copy of the model with F2 closed, so a
-fix for F2 alone does not make that check pass.
-
-**F2. A Go coordinator takes a lock file that a Python coordinator has created but not yet written.**
-`AcquireMatrixLock` in `internal/runner/lock.go` with `acquire_lock` in Python.
-
-1. No `.lock` exists. Python creates `.lock`; for a moment the file is empty.
-2. Go opens the same file, gets the kernel lock (Python takes none), sees size
-   0, treats the file as free, and writes its own pid and token. Go's own
-   re-check passes. Go holds the lock.
-3. Python writes its pid into the same file, over Go's record, and returns.
-   Python holds the lock too. Go already passed its re-check and is inside.
-4. Both read `state.json` before either saves `running`, and both start the
-   paid worker.
-
-F1 and F2 were each replayed once by hand against the real functions, with the
-pauses forced at the steps above, and both ended with two holders. The replay
-scripts are not in the repository.
-
-**F3 (small). `AcquireMatrixLock` can return a lock on a file that is no longer `.lock`.**
-`internal/runner/lock.go`, when a Python coordinator releases at one exact moment.
-
-1. Python holds a written `.lock` and is inside. Go A opens `.lock`, gets the
-   kernel lock, checks that the name still points at its file, and opens the
-   file by name to read the record.
-2. Python finishes, removes `.lock`, and its process ends.
-3. Go B starts, finds no `.lock`, creates a new one and takes it.
-4. Go A now reads the record from the old file, finds Python's pid dead, and
-   writes its own record into that old, removed file. `AcquireMatrixLock`
-   returns a lock to A as well.
-
-`RunMatrixLocked` and `ValidateMatrixLocked` then refuse A, because the name
-no longer points at A's file. So the matrix never runs twice (`OneRunning` and
-`LaunchAtMostOnce` hold here), and `ajx run` does nothing in between. `ajx ci`
-does a little work under the lock before it validates. It needs Go A to be
-held up between opening the file and checking the pid for as long as Python
-takes to remove the lock and end its process, so it is unlikely. It was not
-replayed on the real code.
+The Go tests are in `internal/runner/lock_race_test.go`, the Python ones in
+`skills/ajx/tests/test_ajx.py`. Each holds one coordinator at the named step.
 
 ## Bounds and what is left out
 
@@ -223,20 +178,40 @@ Checked, in every order of steps:
 
 - three Go coordinators; one Python coordinator alone; a second Python
   coordinator that starts after one that holds the lock (kill, then resume);
-  two Python coordinators starting freely; one Go with one Python; two Go
-  coordinators that start while one Python coordinator holds the lock
+  two Python coordinators starting freely; one Go with one Python; one Go with
+  two Python; two Go with one Python; two Go coordinators that start while one
+  Python coordinator holds the lock
+- one Go and one Python coordinator of this version that start while a Python
+  coordinator of an older ajx holds a written `.lock` with no kernel lock
 - each coordinator starts once, at any time, with or without `--stages execute`,
   and may be killed at any step. So one attempt sees at most three starts.
   A Python coordinator that holds the lock at the start runs without
   `--stages`.
 - any leftovers at the start: no `.lock`, an empty `.lock`, or a `.lock` naming
-  a dead pid; any recorded execute status in `state.json`
+  a dead pid; any recorded execute status in `state.json`. A `.lock` naming a
+  live pid is the holder at the start.
 - one matrix output folder, one attempt, one host
 
 Not checked. A pass says nothing about these:
 
-- more coordinators than listed, or two hosts sharing one folder (network file
-  systems, where the kernel lock may not work)
+- an older released ajx that starts beside this version. An older Go CLI takes
+  the same kernel lock, so by reading it is safe beside both new CLIs; that
+  pair is not in the model. An older Python twin takes no kernel lock: when it
+  starts while a stale `.lock` is there, it can still remove a lock this
+  version just took (F1), and a Go CLI of any version can still take a file an
+  older Python twin created and has not yet written (F2). Only an older Python
+  twin that already holds the lock is checked.
+- a platform where the Python twin cannot take a kernel file lock (no
+  `fcntl`): `acquire_lock` refuses to run there. Not tried on such a platform.
+- network file systems: whether `flock` works across clients depends on the
+  file system. Where it fails with an error, both CLIs refuse to run; where it
+  succeeds without excluding the other client, two hosts are told apart only
+  by the host name in the record. Not checked.
+- a child of a coordinator that inherits the open `.lock` and outlives it: the
+  kernel lock then stays, and the next run is refused until that child ends.
+  Go opens the file close-on-exec and Python handles are not inherited, so
+  this needs a fork without exec.
+- more coordinators than listed, or two hosts sharing one folder
 - a recorded pid reused by an unrelated live process (ajx then refuses to start)
 - power loss. A save is a temp file and a rename with no sync to disk, so a
   power cut can undo a saved `execute = running` after the worker started.
@@ -262,14 +237,17 @@ Not checked. A pass says nothing about these:
   under the lock are not modelled
 - the later stages (verify, teardown, narrate, extract, archive), credential
   cleanup, the console's plan and approval. Nothing here speaks about them.
-- Go checks that the kernel lock makes redundant among up to three Go
-  coordinators: the same-file check in `AcquireMatrixLock`, the token and pid
-  compare in `validate`, the `validate` inside `Close`. Removing one of them
-  alone breaks no recorded check. They matter against Python peers and with
-  more coordinators (a reviewer broke `OneRunning` with three Go coordinators
-  after a Python holder once `Close` skipped `validate`). Of these Go checks
-  only the live-pid refusal and the `validate` call in `RunMatrixLocked` have
-  a passing check that fails when they are removed.
+- checks that the kernel lock makes redundant among coordinators of this
+  version: the first same-file check in both CLIs, the token and pid compare in
+  Go's `validate`, the `validate` inside `Close`, the same-file check in
+  `release_lock`. Removing one of them alone breaks no recorded check. They
+  matter against an older Python twin and with more coordinators. The live-pid
+  refusals and the second same-file checks do have a check that fails when
+  they are removed (the older-holder check).
+- the content of a lock record beyond whose pid it is: the Python write is
+  `os.ftruncate` then one write, and the model has both; a record cut short by
+  a kill between them reads as no record, and both CLIs then refuse until
+  someone looks at the file
 - the model has one value for the pid and the token in a lock record, so a
   change to the token compare alone cannot be expressed
 - whether the model matches the code. That is a reading by a person or an
@@ -284,11 +262,12 @@ and `state.json`.
 
 | Model actions | Code |
 |---|---|
-| `GoOpen`, `GoFlock`, `GoFstat`, `GoPathStat`, `GoReadOpen`, `GoRead`, `GoTruncate`, `GoWrite` | `internal/runner/lock.go` `AcquireMatrixLock`: `os.OpenFile`, `syscall.Flock`, `f.Stat`, `os.Stat` with `os.SameFile`, `util.ReadMap` (open, then read and the host and pid checks), `f.Truncate`, `f.Write` |
+| `GoOpen`, `GoFlock`, `GoFstat`, `GoPathStat`, `GoReadOpen`, `GoRead`, `GoTruncate`, `GoWrite`, `GoRecheck` | `internal/runner/lock.go` `AcquireMatrixLock`: `os.OpenFile`, `syscall.Flock`, `f.Stat`, `os.Stat` with `os.SameFile`, `util.ReadMap` (open, then read and the host and pid checks), `f.Truncate`, `f.Write`, the second `os.Stat` with `os.SameFile` |
 | `GoValidateStat`, `GoValidateOpen`, `GoValidateRead` | `lock.go` `RunMatrixLocked` calling `MatrixLock.validate` |
 | `GoCloseStat`, `GoCloseOpen`, `GoCloseRead`, `GoCloseRemove`, `GoCloseFile` | `lock.go` `MatrixLock.Close`: `validate`, `os.Remove`, then the deferred `l.file.Close` |
-| `PyOpen`, `PyExists`, `PyReadOpen`, `PyRead`, `PyUnlink`, `PyWrite` | `skills/ajx/lib/ajx/runner.py` `acquire_lock`: `os.open` with `O_EXCL`, `read_json` (`path.exists`, `path.read_text`), `_pid_alive`, `path.unlink`, `fh.write` |
-| `PyRelease`, `PyExit` | `runner.py` `release_lock`, called from the `finally` of `run_matrix`; then the process ends |
+| `PyOpen`, `PyFlock`, `PyFstat`, `PyPathStat`, `PyReadOpen`, `PyRead`, `PyTruncate`, `PyWrite`, `PyRecheck` | `skills/ajx/lib/ajx/runner.py` `acquire_lock`: `os.open`, `fcntl.flock`, `os.fstat`, `os.stat` with `os.path.samestat`, `_lock_record` (open, then read and the host and pid checks), `os.ftruncate`, `fh.write`, the second `os.path.samestat` |
+| `PyReleaseStat`, `PyUnlink`, `PyClose`, `PyExit` | `runner.py` `release_lock`, called from the `finally` of `run_matrix`: `os.path.samestat`, `Path.unlink`, `os.close`; then the process ends |
+| `OldPyRelease` | the `release_lock` of an older ajx: `Path.unlink` with no check. Only the older holder takes this step. |
 | `LoadRun` | `internal/runner/run.go` `loadRun`; `runner.py` `Run.__init__` |
 | `DetectInterrupted` | `internal/runner/driver.go` `Run.detectInterrupted` with `processes.go` `ensureWorkerStopped`; `runner.py` `Run._detect_interrupted` |
 | `ExplicitStages` | `driver.go` `Run.Go`, the `NotRedoable` refusal and the delete of named stage records; `runner.py` `Run._go` |
@@ -301,8 +280,13 @@ Where one action stands for more than one call in the code:
 
 - `GoRead`, `PyRead`: the read of the record and the pid check that follows.
   The model does both at the later moment.
-- `GoWrite` leaves out `f.Sync`. `GoValidateStat` and `GoCloseStat` are a stat
-  of the open file plus a stat of the name; only the name can change.
+- `GoWrite` leaves out `f.Sync`. `GoValidateStat`, `GoCloseStat` and
+  `PyReleaseStat` are a stat of the open file plus a stat of the name; only
+  the name can change.
+- `PyFlock`: when the kernel lock is refused, the code reads the record once
+  more, only to word the refusal. `PyReadOpen`: `read_json` checks that the
+  file exists and then opens it; the model has the open.
+- `GoRecheck`, `PyRecheck`: the lock call returns right after this check.
 - `LoadRun`: Go reads the run folder and `state.json`, and does so twice
   (`inspectMatrix`, then `NewRun`); the first read can only refuse.
 - `DetectInterrupted` in Go: stop the old worker, save, then save `interrupted`.
@@ -314,7 +298,7 @@ Where one action stands for more than one call in the code:
 In each group only the last save changes the execute status on disk, and that
 is the one the model has.
 
-The six `.cfg` files in `model/` choose who runs. `record.json` holds, for the
+The nine `.cfg` files in `model/` choose who runs. `record.json` holds, for the
 script: the pinned tool, the expected result of each check, the action map,
 the covered code with its hashes, and the self-test variants.
 
@@ -324,13 +308,16 @@ the covered code with its hashes, and the self-test variants.
 python3 .agents/skills/formal-check-run-once/check.py --self-test
 ```
 
-It breaks the model in twelve ways and expects the matching rule to break each
-time. Nine stand for one small change to the code: the kernel lock ignored, a
-live pid in the lock ignored (Go, and Python), `skip` forgetting `interrupted` (Go) or `error`
-(Python), `detectInterrupted` removed, `--stages execute` no longer refused,
-the worker started before `running` is saved (Go, and Python). Three damage
-the model itself (a wrong step label, a step that can never be taken, a bound
-on lock files that is reached), so each model guard is seen to fail too. `MISSED` means the model no longer guards that rule: treat
+It breaks the model in sixteen ways and expects the matching rule to break each
+time. Thirteen stand for one small change to the code: the kernel lock ignored
+(Go; Python among two Python coordinators, which is F1; Python beside Go,
+which is F2), the second same-file check dropped (Go, which is F3; Python), a
+live pid in the lock ignored (Go, and Python), `skip` forgetting `interrupted`
+(Go) or `error` (Python), `detectInterrupted` removed, `--stages execute` no
+longer refused, the worker started before `running` is saved (Go, and Python).
+Three damage the model itself (a wrong step label, a step that can never be
+taken, a bound on lock files that is reached), so each model guard is seen to
+fail too. `MISSED` means the model no longer guards that rule: treat
 it as a failure of this skill and fix the model. Run it after every edit to
 the model. If you rewrite an action, update the `find` text of its variant in
 `record.json`; the script prints a note when a `find` text no longer matches
