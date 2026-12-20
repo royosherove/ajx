@@ -5,7 +5,7 @@ a fictional `orders-cli`, writes `out.csv`, and answers the narration and report
 canned text. No agent, model or network is used.
 
 ```sh
-python3 skills/ajx/bin/ajx console demo trials/console-demo
+ajx console demo trials/console-demo
 ```
 
 That copies this folder to `trials/console-demo` and opens the console. Press **Check and start**
@@ -15,5 +15,5 @@ to watch the live feed, verification, cleanup and reporting. A run takes about a
 Add `--finished` to run it to the end first, without pauses, and get a finished trial to read:
 
 ```sh
-python3 skills/ajx/bin/ajx console demo trials/console-demo-finished --finished --no-open
+ajx console demo trials/console-demo-finished --finished --no-open
 ```

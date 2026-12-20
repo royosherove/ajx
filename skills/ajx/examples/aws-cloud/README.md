@@ -18,7 +18,7 @@ Replace `ajx-task-sandbox` (an account you are willing to let an agent change) a
 with real profile names in `trial.toml` and `task-prompt.md`, then:
 
 ```sh
-python3 ../../bin/ajx doctor trial.toml
+ajx doctor trial.toml
 ```
 
 Before `ajx run`, doctor must show the task identity you expect in both the worker's tool shell
