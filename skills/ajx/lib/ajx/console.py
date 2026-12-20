@@ -2165,7 +2165,7 @@ def _ping_identity(info, timeout=2):
                                      headers={"X-AJX-Token": str(info["token"])})
         with urllib.request.urlopen(req, timeout=timeout) as res:
             answer = json.loads(res.read())
-    except (OSError, ValueError, KeyError, TypeError, http.client.HTTPException):
+    except (OSError, ValueError, KeyError, TypeError, OverflowError, http.client.HTTPException):
         return None
     return answer if isinstance(answer, dict) and answer.get("ok") is True else None
 
@@ -2273,36 +2273,57 @@ def open_console(trial, *, port=0, open_browser=True, timeout=15):
     return info
 
 
-def _serves_trial(pid, trial):
-    """Whether the process table shows pid running `ajx console serve <trial>`, the command line of a
-    background console."""
-    text = _ps_command(pid) or ""
+def _served_by(pid):
+    """Read pid's command line from the process table: the trial named after `ajx console serve`, and
+    whether pid is such a console server at all (True, False, or None when `ps` cannot tell)."""
+    text = _ps_command(pid)
+    if not text:
+        return "", (None if text is None else False)
     if "ajx" not in text or " console serve " not in f" {text} ":
-        return False
-    served = f" {text} ".split(" console serve ", 1)[1].split(" --port", 1)[0].strip()
+        return "", False
+    return f" {text} ".split(" console serve ", 1)[1].rsplit(" --port", 1)[0].strip(), True
+
+
+def _in_folder(served, trial):
+    """Whether served, an absolute trial path or folder, is a trial file in trial's folder (one folder
+    has one console)."""
     if not os.path.isabs(served):
         return False
     try:
-        return trial_file(served) == trial
-    except (ConsoleError, OSError):
+        return trial_file(served).parent == trial.parent
+    except (ConsoleError, OSError, ValueError):
         return False
 
 
+def _serves_trial(pid, trial):
+    served, kind = _served_by(pid)
+    return kind is True and _in_folder(served, trial)
+
+
 def _is_this_console(pid, info, trial):
-    """Prove, before any signal, that pid is the console server of this trial and not a process that
-    took over a dead console's pid. One of two proofs must hold. The server on the recorded port
-    accepts the recorded session key (random, kept in this user-only file) and answers with that pid
-    and this trial, or with a trial file that is gone (the folder was moved after the console started).
-    Or, when it does not answer so (a busy or hung console), the process table shows that pid running
-    `ajx console serve <this trial>`. An unrelated process passes neither.
+    """Prove, before any signal, that pid is the console server of this trial's folder and not a
+    process that took over a dead console's pid. First the process table must show pid as an
+    `ajx console serve` process, so a process of any other kind is never signalled, whatever
+    server.json says. Then one of two must hold: that command line names a trial in this folder; or the
+    server on the recorded port accepts the recorded session key and answers with that pid and a trial
+    in this folder, or with a trial file that is gone (the folder was moved after the console started).
+    The second result is False when pid is no console server at all, else True (None: `ps` cannot tell).
     shortcut: the pid can still change hands between this proof and the signal (milliseconds); hold a
     pidfd instead once every supported platform has one."""
+    served, kind = _served_by(pid)
+    if kind is not True:
+        return False, kind
+    if _in_folder(served, trial):
+        return True, True
     answer = _ping_identity(info)
     if answer is not None and _pid_of(answer) == pid:
-        served = Path(str(answer.get("trial") or "")).resolve()
-        if served == trial or not served.is_file():
-            return True
-    return _serves_trial(pid, trial)
+        try:
+            at = Path(str(answer.get("trial") or "")).resolve()
+            if at.parent == trial.parent or not at.is_file():
+                return True, True
+        except (OSError, ValueError):
+            pass
+    return False, True
 
 
 _PID_MAX = 2**31 - 1   # no system gives a process a larger id; a larger number would be cut short
@@ -2312,33 +2333,48 @@ def _pid_of(info):
     pid = info.get("pid") if isinstance(info, dict) else None
     if isinstance(pid, bool) or not isinstance(pid, (int, float, str)):
         return None
+    if isinstance(pid, str) and not re.fullmatch(r"[ \t\n\r]*[+-]?[0-9]+[ \t\n\r]*", pid, re.ASCII):
+        return None
     try:
         return int(pid)
     except (ValueError, OverflowError):
         return None
 
 
+def _forget(path):
+    try:
+        path.unlink(missing_ok=True)
+    except OSError:
+        pass
+
+
 def stop_console(trial, timeout=5):
     """Stop this trial's console server (never a run); False when none was running. Only a process
-    proven to be that server is signalled: when server.json names a live process that is not, the file
-    is removed, no signal is sent and ConsoleError says so."""
+    proven to be that server is signalled: when server.json names a live process that is not, no signal
+    is sent and ConsoleError says so (the file is removed when that process is no console)."""
     trial = trial_file(trial)
+    path = _server_path(trial)
     try:
-        info = read_json(_server_path(trial), None)
+        info = json.loads(path.read_bytes().decode("utf-8", "replace"))
     except (OSError, ValueError):
         info = None
     pid = _pid_of(info)
     if pid is None or not 1 < pid <= _PID_MAX or not _alive(pid):
-        _server_path(trial).unlink(missing_ok=True)
+        _forget(path)
         return False
-    if not _is_this_console(pid, info, trial):
-        _server_path(trial).unlink(missing_ok=True)
-        raise ConsoleError(f"{_server_path(trial)} named process {pid}, which is not this trial's console. No signal was "
+    proven, kind = _is_this_console(pid, info, trial)
+    if not proven:
+        if kind is not False:
+            raise ConsoleError(f"{path} names process {pid}, which could not be proven to be this trial's console: "
+                               "it may be another trial's, or one that does not answer. No signal was sent and the file "
+                               "was kept. See what is running with: ajx console list")
+        _forget(path)
+        raise ConsoleError(f"{path} named process {pid}, which is not this trial's console. No signal was "
                            "sent and the stale file was removed. See what is running with: ajx console list")
     try:
         os.kill(pid, signal.SIGTERM)
     except ProcessLookupError:
-        _server_path(trial).unlink(missing_ok=True)
+        _forget(path)
         return False
     own = _SPAWNED.pop(pid, None)
     if own:

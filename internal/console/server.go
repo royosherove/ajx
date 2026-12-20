@@ -867,43 +867,69 @@ func OpenConsole(trial string, o OpenOpts) (M, error) {
 	return info, nil
 }
 
-// servesTrial reports whether the process table shows pid running
-// `ajx console serve <trial>`, the command line of a background console.
-func servesTrial(pid int, trial string) bool {
+// servedBy reads pid's command line from the process table: the trial named
+// after `ajx console serve`, and whether pid is such a console server at all
+// (1 yes, 0 no, -1 when `ps` cannot tell).
+func servedBy(pid int) (string, int) {
 	text, state := psCommand(pid)
-	_, after, ok := strings.Cut(" "+text+" ", " console serve ")
-	if state != 1 || !ok || !strings.Contains(text, "ajx") {
-		return false
+	if state != 1 {
+		return "", state
 	}
-	served, _, _ := strings.Cut(after, " --port")
-	served = strings.TrimSpace(served)
+	_, after, ok := strings.Cut(" "+text+" ", " console serve ")
+	if !ok || !strings.Contains(text, "ajx") {
+		return "", 0
+	}
+	if i := strings.LastIndex(after, " --port"); i >= 0 {
+		after = after[:i]
+	}
+	return strings.TrimSpace(after), 1
+}
+
+// servesTrial reports whether the process table shows pid running
+// `ajx console serve` for a trial file in this trial's folder.
+func servesTrial(pid int, trial string) bool {
+	served, kind := servedBy(pid)
+	return kind == 1 && inFolder(served, trial)
+}
+
+// inFolder reports whether served, an absolute trial path or folder, is a
+// trial file in trial's folder (one folder has one console).
+func inFolder(served, trial string) bool {
 	if !filepath.IsAbs(served) {
 		return false
 	}
 	served, err := TrialFile(served)
-	return err == nil && served == trial
+	return err == nil && filepath.Dir(served) == filepath.Dir(trial)
 }
 
 // isThisConsole proves, before any signal, that pid is the console server of
-// this trial and not a process that took over a dead console's pid. One of two
-// proofs must hold. The server on the recorded port accepts the recorded
-// session key (random, kept in this user-only file) and answers with that pid
-// and this trial, or with a trial file that is gone (the folder was moved
-// after the console started). Or, when it does not answer so (a busy or hung
-// console), the process table shows that pid running
-// `ajx console serve <this trial>`. An unrelated process passes neither.
+// this trial's folder and not a process that took over a dead console's pid.
+// First the process table must show pid as an `ajx console serve` process, so
+// a process of any other kind is never signalled, whatever server.json says.
+// Then one of two must hold: that command line names a trial in this folder;
+// or the server on the recorded port accepts the recorded session key and
+// answers with that pid and a trial in this folder, or with a trial file that
+// is gone (the folder was moved after the console started). The second result
+// is 0 when pid is no console server at all, else 1 (-1: `ps` cannot tell).
 // shortcut: the pid can still change hands between this proof and the signal
 // (milliseconds); hold a pidfd instead once every supported platform has one.
-func isThisConsole(pid int, info M, trial string) bool {
+func isThisConsole(pid int, info M, trial string) (bool, int) {
+	served, kind := servedBy(pid)
+	if kind != 1 {
+		return false, kind
+	}
+	if inFolder(served, trial) {
+		return true, 1
+	}
 	if answer := pingIdentity(info, 2*time.Second); answer != nil {
 		if p, _ := intOf(answer["pid"]); p == pid {
-			served := resolvePath(util.S(answer["trial"]))
-			if served == trial || !isFile(served) {
-				return true
+			at := resolvePath(util.S(answer["trial"]))
+			if filepath.Dir(at) == filepath.Dir(trial) || !isFile(at) {
+				return true, 1
 			}
 		}
 	}
-	return servesTrial(pid, trial)
+	return false, 1
 }
 
 // terminate asks a process to stop; a test hook.
@@ -911,8 +937,8 @@ var terminate = func(pid int) error { return syscall.Kill(pid, syscall.SIGTERM) 
 
 // StopConsole stops this trial's console server (never a run); false when none
 // was running. It signals only a process proven to be that server: when
-// server.json names a live process that is not, it removes the file, sends no
-// signal and returns an Error saying so.
+// server.json names a live process that is not, it sends no signal and returns
+// an Error saying so (and removes the file when that process is no console).
 func StopConsole(trial string) (bool, error) {
 	trial, err := TrialFile(trial)
 	if err != nil {
@@ -925,7 +951,12 @@ func StopConsole(trial string) (bool, error) {
 		os.Remove(serverPath(trial))
 		return false, nil
 	}
-	if !isThisConsole(pid, info, trial) {
+	if proven, kind := isThisConsole(pid, info, trial); !proven {
+		if kind != 0 {
+			return false, Errorf("%s names process %d, which could not be proven to be this trial's console: "+
+				"it may be another trial's, or one that does not answer. No signal was sent and the file was kept. "+
+				"See what is running with: ajx console list", serverPath(trial), pid)
+		}
 		os.Remove(serverPath(trial))
 		return false, Errorf("%s named process %d, which is not this trial's console. No signal was sent and the stale file was removed. "+
 			"See what is running with: ajx console list", serverPath(trial), pid)
