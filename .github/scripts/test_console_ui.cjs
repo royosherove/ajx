@@ -41,7 +41,11 @@ function components() {
   script = script.replace(moduleReturn,
     "return { supported, render, verify(s, r) { L.s = s; return verifySection(s, r); } };");
   script = script.replace(moduleReturn, "return { supported, render, outcome };");
-  script += "\nglobalThis.components = { runStage, stageStatus, verificationBadge, verificationWarning, verifyText, Live, Results };\n})();";
+  // The Plan tab's pure helpers: what the short list and the Start card say.
+  const shared = "shared: { envName,";
+  assert.equal(script.split(shared).length, 2, "expected the Plan module's shared helpers");
+  script = script.replace(shared, "plan: { warnLines, gloss, totalText, budgetHint, simulated }, " + shared);
+  script += "\nglobalThis.components = { runStage, stageStatus, verificationBadge, verificationWarning, verifyText, modelHint, Live, Results, Coach };\n})();";
   const context = {
     Node, URLSearchParams, location: { hash: "" },
     sessionStorage: { getItem: () => null },
@@ -134,4 +138,86 @@ test("the plan box rules do not reserve tag space or allow a break anywhere", ()
     assert.doesNotMatch(rule, /word-break:\s*break-all/);
     assert.doesNotMatch(rule, /padding-right/);
   }
+});
+
+// ---------------------------------------------------------------- the Plan tab's short list and Start card
+const planModel = (workers, reporter = "console-demo", run = {}) => ({
+  workers: workers.map((cli, i) => ({ id: `w${i}`, cli, model: "", models: [], env: "@local" })),
+  envs: [{ id: "@local", kind: "folder" }], reporter: { cli: reporter, model: "", auth: "" },
+  run: { minutes: 5, attempts: 1, budget: "", parallel: 1, ...run },
+});
+
+test("a readiness warning is shown as short lines, with plain words for the common one", () => {
+  const { warnLines, gloss } = ui.Coach.plan;
+  const doctor = "an aws command or SDK call in the agent's tool shell that omits the task's --profile acts as 123456789012 (the model's account), "
+    + "not as the task identity; teardown does not look there. Effective AWS environment settings AWS_REGION come from harness settings ~/.claude/settings.json; "
+    + "skipping shell startup does not disable these harness settings";
+  const lines = warnLines(doctor);
+  assert.equal(lines.length, 4);
+  assert.equal(lines[1], "teardown does not look there.", "the check's own letters are kept");
+  assert.match(lines[2], /settings\.json\.$/, "a path with dots stays in one line");
+  assert.equal(lines.join(" ").replace(/\W/g, "").toLowerCase(), doctor.replace(/\W/g, "").toLowerCase(), "no word of the warning is dropped");
+  assert.match(gloss(doctor), /^In short: /);
+  assert.deepEqual(Array.from(warnLines("install a tool, e.g. Homebrew v1.2. Then aws CLI works")), ["install a tool, e.g. Homebrew v1.2.", "Then aws CLI works."]);
+  assert.equal(gloss("shell startup files are inherited"), null, "an unknown warning gets no invented summary");
+});
+
+test("the limit row says how much work Start asks for", () => {
+  const { totalText, budgetHint } = ui.Coach.plan;
+  assert.match(totalText(planModel(["console-demo"])), /^In all: 1 run, at most 5 min of worker time/);
+  assert.match(totalText(planModel(["claude-code", "kiro-cli"], "claude-code", { attempts: 3 })), /^In all: 6 runs, at most 30 min/);
+  const two = planModel(["claude-code"]);
+  two.workers[0].models = ["sonnet", "opus"];
+  assert.match(totalText(two), /^In all: 2 runs, at most 10 min/, "one run per compared model");
+  assert.match(budgetHint(planModel(["claude-code"])), /Claude Code stops at this amount\.$/);
+  assert.match(budgetHint(planModel(["claude-code", "kiro-cli"])), /other agents ignore it/);
+  assert.match(budgetHint(planModel(["kiro-cli"])), /do not enforce a budget/);
+});
+
+test("only the all-simulated demo is called free", () => {
+  const { simulated } = ui.Coach.plan;
+  assert.equal(simulated(planModel(["console-demo"])), true);
+  assert.equal(simulated(planModel(["console-demo", "claude-code"])), false, "one real worker can cost money");
+  assert.equal(simulated(planModel(["console-demo"], "claude-code")), false, "a real reporter can cost money");
+  assert.equal(simulated(planModel([])), false);
+});
+
+test("the model hint says the empty default once", () => {
+  const own = ui.modelHint("claude-code", ["sonnet"], "Claude aliases follow your provider's defaults.");
+  assert.equal(own.match(/leave it empty/gi).length, 1);
+  const theirs = ui.modelHint("console-demo", [], "Use a model ID accepted by this agent, or leave it empty for the agent's default.");
+  assert.equal(theirs.match(/leave it empty/gi).length, 1);
+  assert.doesNotMatch(theirs, /suggestion does not confirm/, "nothing about suggestions when there are none");
+});
+
+test("every plan setting still has its control in the Plan editor", () => {
+  // The nothing-lost list of the Plan editor: the control each setting is edited with. A redesign may
+  // move a control or fold it away; it may not drop one. This reads the editor's source, so it holds
+  // that the control is built, not how the page looks: that needs a browser.
+  const all = fs.readFileSync(path.resolve(__dirname, "../../skills/ajx/assets/console.js"), "utf8");
+  const from = all.indexOf("const Coach = (() => {"), to = all.indexOf("// ------------------------------------------------------------------ live tab");
+  assert.ok(from > 0 && to > from, "the Plan editor module");
+  const source = all.slice(from, to);
+  const has = (text, what) => assert.ok(source.includes(text), `${what || text} in the Plan editor`);
+  for (const control of ['inp("task.prompt"', 'chips("task.materials"', 'inp("task.fixture"', 'sel("task.human"', 'cmdList("task.setup"',
+    'inp("run.minutes"', 'inp("run.attempts"', 'inp("run.budget"', 'inp("run.parallel"', 'inp("run.report_minutes"', 'inp("run.workspace"',
+    'sel("run.shell"', 'inp("run.output_dir"', 'sel("reporter.cli"', 'inp("reporter.model"', 'sel("reporter.auth"', 'tog("account.on"',
+    'inp("account.identity"', 'cmdList("account.preflight"', 'cmdList("account.teardown"',
+    // a check
+    'inp(p("name")', 'sel(p("type")', 'inp(p("path")', 'inp(p("contains")', 'inp(p("run")', 'inp(p("expect_exit")', 'inp(p("expect_stdout")',
+    'sel(p("where")', 'inp(p("url")', 'inp(p("expect_status")', 'inp(p("expect_body")', '"+ Add check"', '"Moved a check"', '"Removed a check"',
+    // an environment
+    'renameInput(p("id")', 'sel(p("kind")', 'inp(p("image")', 'sel(p("image") + "#pick"', 'sel(p("network")', 'tog(`${p("required")}.${key}`',
+    'inp(`${p("limits")}.${key}`', 'inp(p("docker_host")', 'addRow(p("tools")', '"Remove environment"', '"+ Add worker here"',
+    '"+ Fresh folder on my machine"', '"+ Fresh profile on my machine"', '"+ Container"', "ondrop:",
+    // a worker
+    'sel(p("cli")', 'inp(p("model")', 'chips(p("models")', 'sel(p("effort")', 'sel(p("config")', 'sel(p("skills")', 'strList(p("skillPaths")',
+    'sel(p("auth")', 'sel(p("env")', '"Remove worker"', '"+ Add worker to compare"', 'draggable:',
+    // start, readiness, saving
+    '"data-fk": "start"', '"data-key": "cp-accept"', '"I accept these warnings for this run"', '"Check now"', '"What the checks printed"',
+    "runAgainBox(s)", '"Undo"', '"Discard"', "onclick: save }", '"Reload"', '"Apply recipe"', '"Show me"', '"Fix: " + i.fix',
+    '"View trial.toml"', "advancedCard(s)", "openRaw", "s.plan.short"]) has(control);
+  for (const box of ["task", "checks", "run", "reporter", "account", "advanced", "x-in", "x-out"]) has(`row("${box}",`, `the ${box} row`);
+  has('row("worker-" + w.id', "a row for each worker");
+  has('"data-n": id', "a box for each environment");
 });

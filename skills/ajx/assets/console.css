@@ -46,6 +46,14 @@ pre { white-space: pre-wrap; word-break: break-word; margin: 6px 0 0 }
 .tabs button[aria-selected=true] { background: var(--paper); color: var(--ink); border-color: var(--line); margin-bottom: -1px }
 .tabs .count { margin-left: 6px; font-size: 11px; background: var(--blue); color: #fff; border-radius: 99px; padding: 1px 7px }
 main { padding: 22px 24px 60px; max-width: 1500px }
+@media (max-width: 760px) {
+  .top { position: static; padding: 10px 16px; gap: 8px 14px }
+  .chips { margin-left: 0 }
+  .strip { padding: 7px 16px }
+  .strip-more { display: none }
+  .tabs { top: 0; padding: 10px 16px 0 }
+  main { padding: 16px 16px 60px }
+}
 .nojs { padding: 24px }
 
 h1 { font-size: 25px; letter-spacing: -.5px; line-height: 1.2; margin: 0 0 4px }
@@ -144,15 +152,57 @@ input:disabled, textarea:disabled { background: #f3f6fa; color: #6b7a90; border-
 /* ------------------------------------------------------------------ Plan tab: the coach (cp-*)
    Shown when the server sends plan_model and plan_options. Every rule is scoped to .cp-page so the
    classic cards and the other tabs keep their look; the map rules also apply to the Live tab's .lv-page. */
-.cp-page { position: relative; display: grid; grid-template-columns: minmax(0, 1fr) 390px; gap: 18px; align-items: start; font-size: 14px; line-height: 1.45; padding-bottom: 76px }
+.cp-page { position: relative; display: grid; grid-template-columns: minmax(0, 1fr) 380px; grid-template-rows: auto 1fr; grid-template-areas: "main side" "rest side"; gap: 0 18px; align-items: start; font-size: 14px; line-height: 1.45; padding-bottom: 76px }
+.cp-page .cp-main { grid-area: main; min-width: 0 }
+.cp-page .cp-rest { grid-area: rest; min-width: 0 }
 .cp-page h1 { font-size: 23px; margin: 0 0 2px }
-.cp-page .cp-lede { color: var(--muted); margin: 0 0 12px; font-size: 13.5px }
+.cp-page .cp-lede { color: #34465f; margin: 4px 0 12px; font-size: 14.5px; max-width: 70ch }
+.cp-page .cp-main > div > .cp-callout { margin: 0 0 12px }
 :is(.cp-page, .lv-page) .cp-card { background: var(--paper); border: 1px solid var(--line); border-radius: var(--radius); margin-bottom: 14px }
 :is(.cp-page, .lv-page) .cp-sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap }
 :is(.cp-page, .lv-page) .cp-mono, :is(.cp-page, .lv-page) code { font: 12px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace }
 :is(.cp-page, .lv-page) code { background: #f1f4f9; border-radius: 4px; padding: 0 4px }
 :is(.cp-page, .lv-page) .cp-small { font-size: 12.5px; color: var(--muted) }
-@media (max-width: 1100px) { .cp-page { grid-template-columns: minmax(0, 1fr) } .cp-page .cp-side { position: static; height: auto; min-height: 0 } }
+/* Side by side the page takes the width the tabs and the other tabs' pages take; a value keeps a readable line. */
+@media (min-width: 1101px) { .cp-page .cp-rv { max-width: 66ch } .cp-page .cp-pop.cp-pop.cp-wide { width: 400px } }  /* a wide editor fits beside the list */
+@media (max-width: 1100px) {
+  .cp-page { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto; grid-template-areas: "main" "side" "rest" }
+}
+
+/* the short list, and the rows under "More settings": a plain name, the current value, what a click does */
+.cp-page .cp-sum { padding: 2px 0; margin-bottom: 14px }
+.cp-page .cp-row { all: unset; box-sizing: border-box; position: relative; display: grid; grid-template-columns: 172px minmax(0, 1fr) auto; gap: 2px 14px; align-items: start; width: 100%; padding: 12px 16px; border-top: 1px solid var(--line); font-size: 14px; line-height: 1.45 }
+.cp-page .cp-row:first-child { border-top: 0 }
+.cp-page button.cp-row { cursor: pointer }
+.cp-page button.cp-row:hover { background: #f6f9fd }
+.cp-page button.cp-row:focus-visible { outline: 3px solid var(--blue); outline-offset: -3px; border-radius: 8px }
+.cp-page .cp-row.cp-sel { background: var(--blue-soft) }
+.cp-page .cp-row.cp-pv { outline: 2px dashed var(--blue); outline-offset: -3px; background: var(--blue-soft) }
+.cp-page .cp-row.cp-flash { animation: cp-fl 2.2s ease-out }
+.cp-page .cp-row .cp-dot { left: 4px; top: 17px; border: 0 }
+.cp-page .cp-rl { font-weight: 700 }
+.cp-page .cp-rv { min-width: 0; overflow-wrap: anywhere }
+.cp-page .cp-rt { display: block }
+.cp-page .cp-clamp { display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden }
+.cp-page .cp-rv small { display: block; color: var(--muted); font-size: 12.5px; margin-top: 2px }
+.cp-page .cp-rv .cp-tag { display: inline-block; margin-top: 4px }
+.cp-page .cp-ra { color: var(--blue); font-size: 12.5px; font-weight: 700; white-space: nowrap; min-width: 48px; text-align: right }
+@media (max-width: 640px) {
+  .cp-page .cp-row { grid-template-columns: minmax(0, 1fr) auto }
+  .cp-page .cp-rv { grid-column: 1 / -1; grid-row: 2 }
+  .cp-page .cp-ra { grid-column: 2; grid-row: 1 }
+}
+.cp-page .cp-more { padding: 0; margin: 0 0 14px }
+.cp-page .cp-more > summary { padding: 13px 16px; font-size: 15px }
+.cp-page .cp-more > summary small { font-weight: 500; color: var(--muted); font-size: 12.5px; margin-left: 8px }
+.cp-page .cp-more[open] > summary { border-bottom: 1px solid var(--line); margin-bottom: 0 }
+.cp-page .cp-where, .cp-page .cp-file { border-top: 1px solid var(--line); padding: 12px 16px 14px }
+.cp-page .cp-where h3, .cp-page .cp-file h3 { font-size: 14px; margin: 0 0 4px }
+.cp-page .cp-more .cp-map { display: block; padding: 0 }
+.cp-page .cp-more .cp-z2 { background: none; border: 0; padding: 0; color: var(--ink) }
+.cp-page .cp-more .cp-legend { border-top: 0; padding: 8px 0 0 }
+.cp-page .cp-file .card { border: 0; padding: 0; margin: 10px 0 0; background: none }
+.cp-page .cp-viewrow { display: flex; gap: 8px; align-items: baseline; flex-wrap: wrap }
 
 /* map (the Live tab draws the same boxes) */
 :is(.cp-page, .lv-page) .cp-map { padding: 12px; display: grid; grid-template-columns: minmax(0, 1fr) 104px minmax(0, 1.05fr); row-gap: 8px }
@@ -245,7 +295,7 @@ input:disabled, textarea:disabled { background: #f3f6fa; color: #6b7a90; border-
 .cp-page .cp-layer { font-size: 11px; font-weight: 800; text-transform: uppercase; letter-spacing: .04em; color: var(--blue) }
 .cp-page .cp-pb { overflow: auto; padding: 0 14px 12px; min-height: 0 }
 .cp-page .cp-pf { padding: 8px 14px; border-top: 1px solid var(--line); font-size: 12px; color: var(--muted) }
-.cp-page .cp-close { margin-left: auto; border: 1px solid var(--line); background: #fff; border-radius: 8px; padding: 2px 9px; cursor: pointer; color: var(--muted) }
+.cp-page .cp-close { margin-left: auto; border: 1px solid #aabbd1; background: #fff; border-radius: 8px; padding: 2px 10px; cursor: pointer; color: var(--ink); font-size: 12.5px; font-weight: 600 }
 .cp-page .cp-lead { color: var(--muted); margin: 0 0 8px; font-size: 12.5px }
 .cp-page .cp-f { display: block; margin: 9px 0 }
 .cp-page .cp-lb { display: block; font-weight: 700; font-size: 12.5px; margin-bottom: 3px }
@@ -289,8 +339,9 @@ input:disabled, textarea:disabled { background: #f3f6fa; color: #6b7a90; border-
 .cp-page .cp-foot { margin-top: 12px; flex-wrap: wrap }
 
 /* right column: the coach and Start */
-.cp-page .cp-side { position: sticky; top: 112px; display: flex; flex-direction: column; gap: 10px; height: calc(100vh - 250px); min-height: 470px }
-.cp-page .cp-coach { flex: 1 1 0; min-height: 240px; display: flex; flex-direction: column; border: 2px solid var(--blue); box-shadow: 0 4px 18px rgba(49, 89, 204, .12); margin: 0 }
+.cp-page .cp-side { grid-area: side; position: sticky; top: 112px; display: flex; flex-direction: column; gap: 12px; min-width: 0 }
+.cp-page .cp-coach { flex: none; margin: 0 }
+@media (max-width: 1100px) { .cp-page .cp-side { position: static; margin-bottom: 14px } }
 .cp-page .cp-ch { padding: 12px 14px 8px }
 .cp-page .cp-ch h3 { margin: 0; font-size: 17px; display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap }
 .cp-page .cp-ch h3 small { font-size: 12px; color: var(--muted); font-weight: 500 }
@@ -306,7 +357,9 @@ input:disabled, textarea:disabled { background: #f3f6fa; color: #6b7a90; border-
 .cp-page .cp-ctabs button:hover:not(:disabled) { background: none; color: var(--ink) }
 .cp-page .cp-ctabs button[aria-selected=true] { color: var(--blue); border-bottom-color: var(--blue) }
 .cp-page .cp-ctabs i { font-style: normal; background: #eef1f6; border-radius: 99px; font-size: 11px; padding: 0 6px; margin-left: 3px }
-.cp-page .cp-clist { overflow: auto; padding: 6px 14px 12px; flex: 1; min-height: 0 }
+.cp-page .cp-clist { padding: 6px 14px 12px }
+.cp-page .cp-notyet { font-weight: 700; font-size: 13px; color: var(--amber) }
+.cp-page .cp-ci.cp-bad .cp-notyet { color: var(--red) }
 .cp-page .cp-ci { display: flex; gap: 9px; padding: 8px 0; border-bottom: 1px solid var(--line) }
 .cp-page .cp-ci.cp-ok { padding: 5px 0 }
 .cp-page .cp-ic { flex: none; width: 20px; height: 20px; border-radius: 99px; display: grid; place-items: center; font-size: 12px; font-weight: 800; margin-top: 1px }
@@ -333,8 +386,25 @@ input:disabled, textarea:disabled { background: #f3f6fa; color: #6b7a90; border-
 .cp-page .cp-rb li { padding: 3px 0; border-bottom: 1px dashed var(--line); font-size: 12px; overflow-wrap: anywhere }
 .cp-page .cp-rb li s { color: var(--red); text-decoration-thickness: 1px }
 .cp-page .cp-rb li em { font-style: normal; color: var(--green); font-weight: 700 }
-.cp-page .cp-start { padding: 11px 14px; margin: 0; flex: none; max-height: 62%; overflow: auto }
-.cp-page .cp-start h3 { margin: 0 0 4px; font-size: 14px }
+.cp-page .cp-start { padding: 14px 16px; margin: 0; flex: none; border: 2px solid var(--blue); box-shadow: 0 4px 18px rgba(49, 89, 204, .12) }
+.cp-page .cp-start h3 { margin: 0 0 4px; font-size: 17px }
+.cp-page .cp-start .cp-gh { margin: 12px 0 2px }
+.cp-page .cp-facts { margin: 0 0 10px; padding-left: 18px; font-size: 12.8px; color: #34465f }
+.cp-page .cp-facts li { margin: 3px 0 }
+.cp-page .cp-facts button.link { font-size: inherit }
+.cp-page .cp-warns { list-style: none; margin: 6px 0; padding: 0; color: #5b3a0c }
+.cp-page .cp-warns li { padding: 6px 0; border-top: 1px solid #ecd49c; overflow-wrap: anywhere }
+.cp-page .cp-warns li div + div { margin-top: 3px }
+.cp-page .cp-gloss { font-weight: 600 }
+.cp-page .cp-warns details { margin-top: 6px }
+.cp-page .cp-warns summary { font-size: 12px; font-weight: 600 }
+.cp-page .cp-approves { margin-top: 6px }
+.lv-page .lv-rednote { margin: 0 0 6px; color: var(--muted) }
+.cp-page .notebox .cp-warns { color: inherit }
+.cp-page .notebox .cp-warns li { border-top-color: var(--line) }
+.cp-page .cp-h2 { margin: 4px 0 0 }
+.cp-page .cp-start .warnbox button.link { font-size: inherit; color: var(--blue) }
+.cp-page .cp-start details.cp-small { margin-top: 6px }
 .cp-page .cp-start .okbox, .cp-page .cp-start .errbox, .cp-page .cp-start .warnbox, .cp-page .cp-start .notebox { font-size: 12.5px; padding: 6px 9px; margin-top: 6px }
 .cp-page .cp-start .warnbox label { display: flex; gap: 8px; align-items: flex-start; margin-top: 4px }
 .cp-page .cp-start .againbox { margin: 10px 0 0; padding: 8px 10px }
@@ -342,7 +412,7 @@ input:disabled, textarea:disabled { background: #f3f6fa; color: #6b7a90; border-
 .cp-page .cp-start .againbox button { padding: 5px 10px; font-size: 13px }
 .cp-page .cp-start details summary { font-size: 12.5px; color: var(--muted) }
 .cp-page .cp-srow { display: flex; justify-content: space-between; gap: 8px; align-items: center }
-.cp-page .cp-checkrow { display: flex; gap: 12px; align-items: baseline; flex-wrap: wrap; margin-top: 4px }
+.cp-page .cp-checkrow { display: flex; gap: 4px 10px; align-items: baseline; flex-wrap: wrap; margin-top: 4px }
 .cp-page .cp-checkrow details[open] { flex-basis: 100% }
 .cp-page .cp-btn { display: block; width: 100%; border: 0; border-radius: 10px; padding: 10px; background: var(--blue); color: #fff; font-weight: 800; font-size: 15px; cursor: pointer; margin-top: 8px }
 .cp-page .cp-btn:hover:not(:disabled) { background: #2748a8 }
@@ -360,6 +430,12 @@ input:disabled, textarea:disabled { background: #f3f6fa; color: #6b7a90; border-
 .cp-page .cp-bar button:hover:not(:disabled) { background: #243c61 }
 .cp-page .cp-bar button.cp-pri { background: #fff; color: var(--rail); border-color: #fff }
 .cp-page .cp-bar button.cp-pri:hover:not(:disabled) { background: #e8eefb }
+@media (max-width: 640px) {
+  .cp-page .cp-bar { flex-wrap: wrap; row-gap: 6px }
+  .cp-page .cp-grow { flex-basis: calc(100% - 24px) }
+  .cp-page .cp-grow small { white-space: normal }
+  .cp-page .cp-prev { bottom: 120px }
+}
 .cp-page .cp-bar.cp-clean { background: #fff; color: var(--muted); border: 1px solid var(--line); box-shadow: 0 4px 14px rgba(23, 43, 73, .12) }
 .cp-page .cp-bar.cp-clean .cp-dot2 { background: #2a9d78 }
 .cp-page .cp-bar.cp-clean button { color: var(--blue); border-color: #b7c9f5 }

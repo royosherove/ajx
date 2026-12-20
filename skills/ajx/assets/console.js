@@ -95,6 +95,7 @@
     el.replaceChildren(msg);
     if (action) el.append(h("button", { type: "button", class: "toast-act", onclick: () => { el.hidden = true; action.fn(); } }, action.label));
     el.className = "toast" + (bad ? " bad" : "");
+    if (!bad && /…$/.test(String(msg))) el.dataset.progress = "1"; else delete el.dataset.progress;
     el.setAttribute("role", bad ? "alert" : "status");
     el.hidden = false;
     clearTimeout(toastTimer);
@@ -185,6 +186,8 @@
     }
     const s = ui.snap;
     if (!s) return;
+    const bubble = $("#toast");
+    if (bubble && !bubble.hidden && bubble.dataset.progress && !ui.inflight && !ACTIVE.includes(s.process.state)) bubble.hidden = true;
     if (ui.acceptPlan !== s.plan.sha) { ui.acceptWarnings = false; ui.acceptPlan = s.plan.sha; }
     if (ui.tab === "activity") ui.seenEntries = s.journal.cursor;
     autoSwitch(s);
@@ -281,8 +284,9 @@
   function renderHeader() {
     const s = ui.snap;
     if (s) {
-      $("#trialname").replaceChildren(h("b", { text: s.trial.product || "trial" }), " \u00b7 ", s.trial.id || "",
-                                      " \u00b7 ", h("span", { class: "mono", text: s.trial.short }));
+      const name = $("#trialname");
+      name.replaceChildren(h("b", { text: s.trial.product || "trial" }), " \u00b7 ", s.trial.id || "");
+      name.title = s.trial.short;  // the file path: shown in full under More settings, The trial file
     }
     const chips = [];
     if (s) {
@@ -397,7 +401,7 @@
     if (p.state === "running" || p.state === "stopping") {
       return { disabled: true, label: "Running", reason: `A run is in progress (started ${byText(p.by)} at ${clock(p.since)}). Watch it in Live.` };
     }
-    if (p.state === "checking") return { disabled: true, label: "Checking\u2026", reason: "Checking readiness: ajx validate, then ajx doctor." };
+    if (p.state === "checking") return { disabled: true, label: "Checking\u2026", reason: "Checking the setup: ajx validate, then ajx doctor." };
     if (p.state === "starting") return { disabled: true, label: "Checking, then starting\u2026", reason: "It starts by itself if both checks pass." };
     if (p.state === "busy") return { disabled: true, label: "Busy", reason: "Rebuilding the reports." };
     if (anyDirty(s)) return { disabled: true, label: "Check and start", reason: "Save or discard your changes first." };
@@ -408,7 +412,7 @@
     if (!s.plan.complete) return { disabled: true, label: "Check and start", reason: "The starting files or trial plugins are too large to fingerprint for approval. Start this trial with ajx run." };
     const ready = r.current && r.status === "ready";
     if (r.current && r.needs_ack && (r.warnings || []).length && !ui.acceptWarnings) {
-      return { disabled: true, label: "Check and start", reason: "This task acts in an account: accept the readiness warnings above first." };
+      return { disabled: true, label: "Check and start", reason: "This task acts in an account. To start, tick “I accept these warnings for this run” above." };
     }
     if (out.resumable) {
       if ((out.unstarted || []).length) {
@@ -425,12 +429,12 @@
       disabled: false, label: ready ? "Start" : "Check and start",
       reason: ready ? `Ready for this plan (checked at ${clock(r.checked_at)}).`
         : r.current && r.status === "not_ready" ? "The last check failed. This checks again and starts only if it passes."
-          : "Runs ajx validate and ajx doctor first, and starts only if both pass.",
+          : "Checks the setup first, and starts only if the check passes.",
     };
   }
 
   function renderPlan(s) {
-    if (s.plan_model && s.plan_options) return Coach.render(s);  // older servers and the Go server: the classic cards
+    if (s.plan_model && s.plan_options) return Coach.render(s);  // an older server sends neither: the classic cards
     const main = [h("h1", { text: "Review the plan, then start" }),
                   h("p", { class: "sub" }, "Everything here comes from ", h("span", { class: "mono", text: s.trial.short }),
                     ". Your agent and this page edit the same files.")];
@@ -552,9 +556,10 @@
   }
 
   function modelHint(harness, suggestions, hint) {
-    return "Choose a suggestion or type a model ID below. Leave empty for the agent's default. "
+    const own = /leave it empty/i.test(hint || "") ? "" : "Leave it empty for the agent's default. ";
+    return "Choose a suggestion or type a model ID. " + own
       + (hint || `Use an exact model ID accepted by ${harness}, without spaces.`)
-      + " Suggestions do not confirm access for your account.";
+      + ((suggestions || []).length ? " A suggestion does not confirm that your account can use it." : "");
   }
 
   function withModelChoices(input, models) {
@@ -621,7 +626,7 @@
         h("div", { class: "row", id: "text-actions", hidden: !(tt.draft !== undefined && tt.draft !== tt.text) },
           h("button", { class: "primary", onclick: () => saveTrialText() }, "Save trial.toml"),
           h("button", { onclick: () => { delete tt.draft; renderTab("plan", true); } }, "Discard")),
-        h("p", { class: "note", text: "Saved only if AJX can load the result; otherwise the file stays as it was." }));
+        h("p", { class: "note", text: "For people who know the file format. Nothing here needs editing by hand: the rows above write the same file. A change is saved only when you press Save trial.toml, and only if AJX can load the result; otherwise the file stays as it was." }));
     } else if (ui.advancedOpen) {
       editor.push(h("p", { class: "muted", text: "Loading trial.toml\u2026" }));
     }
@@ -758,8 +763,11 @@
   }
 
   // ------------------------------------------------------------------ plan tab: the coach
-  // A map of the trial (your side, the execution environments, the workers inside them), popover editors
-  // anchored to its boxes, a "Best result" checklist with recipes, and one save path through
+  // One calm path first: a short list (what is tested, the task, how success is checked, who runs it, the
+  // time and cost limit) beside one Start card. Everything else stays reachable under a folded "More
+  // settings": the reporter, the task account, what crosses the boundary, the output folder, the
+  // environment boxes with the workers inside them, and trial.toml. Each row or box opens a popover
+  // editor; the "Best result" checklist with its recipes gives advice; one save path goes through
   // /api/plan/save. Shown only when the server sends plan_model and plan_options; other servers keep
   // the classic cards above.
   const Coach = (() => {
@@ -773,8 +781,8 @@
                      ["resource_limits", "Resource limits"], ["lifetime", "Lifetime limit"],
                      ["network_isolation", "No network (only with network none)"]];
     const KIND = {
-      folder: ["On your machine: a fresh folder", "Runs as you in a new folder. Not a sandbox: it can read and change your files and use your network and the accounts you are signed in to."],
-      profile: ["On your machine: a fresh profile", "Runs as you with a fresh home and config folder, so your skills and settings are not loaded. Still not a sandbox: it can read your files and use your network."],
+      folder: ["On your machine: a fresh folder", "The worker runs as you in a new folder. It can read and change your files, and use your network and the accounts you are signed in to."],
+      profile: ["On your machine: a fresh profile", "The worker runs as you with a fresh home and config folder, so your skills and settings are not loaded. It can still read your files and use your network."],
       container: ["In a container on your machine", ""],  // described from its protections: containerSays()
     };
     const FIELD = {
@@ -792,6 +800,8 @@
     const SKIP = new Set(["id", "profile", "models_form", "label", "prompt_file"]);
     // Not "only what crosses it is shared": on your machine the worker can read more than AJX hands it.
     const BOUNDARY = "boundary: what AJX hands the worker and collects from it";
+    const SIM = "console-demo";  // the simulated agent of `ajx console demo`: no model is called
+    const SHELL = [["inherit", "inherit: they run, as in your own terminal"], ["skip", "skip: the worker's shell starts without them"]];
     const P = {
       snap: null, saved: null, cur: null, savedSig: "", base: { sha: "", prompt: "" }, serverSig: null, stale: false,
       adoptNext: false, open: null, tab: "check", recipe: null, flash: new Set(), changed: new Set(), pv: new Set(),
@@ -827,8 +837,30 @@
     const acctName = (m) => (/--profile[ =](\S+)/.exec(m.account.identity || "") || [])[1] || "";
     const shortImg = (s) => { const x = /sha256:([0-9a-f]+)/.exec(s || ""); return x ? `${(s.split("@")[0] !== s ? s.split("@")[0] + " " : "")}sha256:${x[1].slice(0, 6)}…` : (s || "no image yet"); };
     const dirty = () => Boolean(P.cur) && stable(P.cur) !== P.savedSig;
-    const anchor = (id) => (P.el && id ? P.el.querySelector(`[data-n="${CSS.escape(id)}"]`) : null);
+    // A box can show in two places (a worker is a row of the short list and a card in its environment):
+    // the editor points at the one the person used, or else at the first one that is on screen.
+    // Under a closed fold a box can still report a size in some browsers, so ask the fold itself.
+    const onScreen = (a) => a.getClientRects().length > 0 && !a.closest("details:not([open])");
+    function anchor(id) {
+      if (!P.el || !id) return null;
+      const all = [...P.el.querySelectorAll(`[data-n="${CSS.escape(id)}"]`)], seen = all.filter(onScreen);
+      return seen.find((a) => P.from && P.from.contains(a)) || seen[0] || all[0] || null;
+    }
+    function reveal(id) {  // a box under the folded "More settings" opens that fold first
+      const a = anchor(id), fold = a && !onScreen(a) ? a.closest("details:not([open])") : null;
+      if (fold) { fold.open = true; ui.openState[fold.dataset.key] = true; }
+    }
     const minutes = (v) => (v === "" || v === null || v === undefined ? "?" : `${+v} min`);
+    const simulated = (m) => m.workers.length > 0 && m.workers.every((w) => w.cli === SIM) && repCli(m) === SIM;
+    function totalText(m) {  // how much work Start asks for, in runs and worker minutes
+      const runs = effW(m) * (Number(m.run.attempts) || 1), mins = runs * (Number(m.run.minutes) || 0);
+      return `In all: ${plural(runs, "run")}, at most ${+mins.toFixed(1)} min of worker time, plus the time to write each report.`;
+    }
+    function budgetHint(m) {
+      const some = m.workers.some((w) => w.cli === "claude-code"), all = m.workers.every((w) => w.cli === "claude-code");
+      return all ? "Optional. Claude Code stops at this amount." : some ? "Optional. Claude Code stops at this amount; the other agents ignore it, so for them the time limit is the cap."
+        : "Optional. These agents do not enforce a budget: it is recorded, and the time limit is the cap.";
+    }
     function containerSays(e) {
       const req = e.required || [], mounts = ((e.extra || {}).mounts || []).length;
       const fs = req.includes("filesystem_isolation")
@@ -1484,7 +1516,7 @@
             h("div", { class: "cp-lr" },
               inp(`${path}.${i}.run`, { mono: 1, area: String(c.run).includes("\n"), rows: 3, aria: `Command ${i + 1}`, lock: path, live: (v) => hint.replaceChildren(...bashHint(v)) }),
               h("button", { type: "button", class: "cp-x", "aria-label": `Remove command ${i + 1}`, disabled: !ok || null,
-                            onclick: () => commit("Removed a command", (x) => { getP(x, path).splice(i, 1); }, { path }) }, "✕")),
+                            onclick: () => commit("Removed a command", (x) => { getP(x, path).splice(i, 1); }, { path }) }, "×")),
             hint);
         }),
         addRow(path, ph, (x, v) => { getP(x, path).push(cmd(v)); }, { mono: 1, label: "Added a command" }));
@@ -1495,7 +1527,7 @@
         arr.map((x, i) => h("div", { class: "cp-lr" },
           inp(`${path}.${i}`, { mono: 1, lock, aria: `${o.aria || "Item"} ${i + 1}` }),
           h("button", { type: "button", class: "cp-x", "aria-label": "Remove", disabled: !ok || null,
-                        onclick: () => commit("Removed it", (y) => { getP(y, path).splice(i, 1); }, { path: lock }) }, "✕"))),
+                        onclick: () => commit("Removed it", (y) => { getP(y, path).splice(i, 1); }, { path: lock }) }, "×"))),
         addRow(path, ph, (y, v) => { getP(y, path).push(v); }, { mono: 1, lock }));
     }
     function renameInput(path, current, taken, apply, what) {
@@ -1547,18 +1579,20 @@
 
     function popTask() {
       const t = P.cur.task, hints = h("div", {}, lintHints(t.prompt));
-      return { layer: "1 · Your side · what goes in", title: "The task", wide: true, body: [
+      const extras = t.materials.length + (t.fixture ? 1 : 0) + t.setup.length;
+      return { layer: "What the worker is told", title: "The task", wide: true, body: [
         lockNote(),
         F("Task prompt", inp("task.prompt", { area: 1, rows: 7, aria: "Task prompt", live: (v) => hints.replaceChildren(...lintHints(v)) }), null, { div: 1 }),
         hints,
-        h("div", { class: "cp-h" }, `Saved as ${t.prompt_file || "task-prompt.md"}. The worker is told only this: say what the user wants done, not how, with no hints about expected problems. `,
+        h("div", { class: "cp-h" }, `The worker is told only this. Say what a user wants done, not how, with no hints about expected problems. Saved as ${t.prompt_file || "task-prompt.md"}. `,
           h("button", { type: "button", class: "link", onclick: () => askAgent("About the task prompt: ") }, "Ask my agent to change it")),
-        F("Materials the worker may use", chips("task.materials", "URL or command, e.g. mytool --help", { label: "Added a material" }),
-          "Recorded with the trial. The worker learns of them only through the prompt, so mention them there.", { div: 1 }),
-        F("Starting files", inp("task.fixture", { mono: 1, ph: "no starting files" }), "A folder next to trial.toml, copied into each fresh workspace."),
-        F("Human help", sel("task.human", [["unavailable", "Unavailable: a step that needs a person is recorded as a gate"], ["available", "Available"]], { label: "Changed human help" })),
-        F("Setup before the clock starts", cmdList("task.setup", "command, e.g. git init"),
-          "Runs in the worker's environment before the time limit starts, with /bin/sh.", { div: 1 }),
+        h("details", { class: "cp-adv", "data-key": "cp-adv-task" }, h("summary", { text: `More about the task${extras ? ` (${extras} set)` : ""}` }),
+          F("Materials the worker may use", chips("task.materials", "URL or command, e.g. mytool --help", { label: "Added a material" }),
+            "Documents or commands the prompt points to. They are recorded with the trial; the worker learns of them only through the prompt, so mention them there.", { div: 1 }),
+          F("Starting files", inp("task.fixture", { mono: 1, ph: "no starting files" }), "A folder next to trial.toml. AJX copies it into the fresh folder each attempt starts in."),
+          F("If a step needs a person", sel("task.human", [["unavailable", "Nobody is there: AJX records that the worker needed a person"], ["available", "A person can help"]], { label: "Changed human help" })),
+          F("Setup commands", cmdList("task.setup", "command, e.g. git init"),
+            "Run where the worker runs, before its timer starts, with /bin/sh.", { div: 1 })),
       ] };
     }
 
@@ -1574,7 +1608,7 @@
             h("button", { type: "button", class: "cp-x", title: "Move up", "aria-label": `Move check ${i + 1} up`, disabled: !i || !ok || null, onclick: () => move(i, -1) }, "↑"),
             h("button", { type: "button", class: "cp-x", title: "Move down", "aria-label": `Move check ${i + 1} down`, disabled: i === m.checks.length - 1 || !ok || null, onclick: () => move(i, 1) }, "↓"),
             h("button", { type: "button", class: "cp-x", title: "Remove", "aria-label": `Remove check ${i + 1}`, disabled: !ok || null,
-                          onclick: () => commit("Removed a check", (x) => { x.checks.splice(i, 1); }, { path: "checks" }) }, "✕")),
+                          onclick: () => commit("Removed a check", (x) => { x.checks.splice(i, 1); }, { path: "checks" }) }, "×")),
           known ? F("Type", sel(p("type"), types, { label: "Changed the check type" })) : h("div", { class: "cp-h", text: `A “${c.type}” check from a plugin. Edit it in trial.toml.` }),
           c.type === "file" ? [F("Path in the workspace (glob)", inp(p("path"), { mono: 1, ph: "out.csv" })),
                                F("Contains (regex, optional)", inp(p("contains"), { mono: 1 }))] : null,
@@ -1585,33 +1619,34 @@
           c.type === "http" ? [F("URL", inp(p("url"), { mono: 1, ph: "http://127.0.0.1:8080/health" })),
                                h("div", { class: "cp-two" }, F("Expected status", inp(p("expect_status"), { num: 1, step: 1 })), F("Body regex (optional)", inp(p("expect_body"), { mono: 1 })))] : null);
       };
-      return { layer: "1 · Your side · after the worker stops", title: "Success checks", wide: true, body: [
+      return { layer: "After the worker stops", title: "Success checks", wide: true, body: [
         lockNote(),
-        h("p", { class: "cp-lead", text: "Check the actual outcome (a file, an exit code), not what the worker says it did. AJX runs these after the worker stops; the worker never sees them. At least one is needed for a verified result." }),
+        h("p", { class: "cp-lead", text: "A check looks at the real outcome (a file, a command's exit code), not at what the worker says it did. AJX runs the checks after the worker stops, and the worker never sees them. Without one, AJX can only report what the worker claimed." }),
+        h("p", { class: "cp-lead" }, "You do not have to write a check yourself. ", h("button", { type: "button", class: "link", onclick: () => askAgent("About the success check: ") }, "Ask my agent to write one"), "."),
         m.checks.map(box),
         m.checks.length ? null : callout("bad", "No checks yet: results will be unverified."),
         h("div", { class: "cp-lr cp-foot" },
           h("button", { type: "button", class: "cp-mini", disabled: !ok || null,
-                        onclick: () => commit("Added a check", (x) => { x.checks.push(newCheck("file")); }, { path: "checks", focus: `cp:checks.${m.checks.length}.path` }) }, "+ Add check"),
-          h("button", { type: "button", class: "link", onclick: () => askAgent("About the success check: ") }, "Ask my agent to write one")),
+                        onclick: () => commit("Added a check", (x) => { x.checks.push(newCheck("file")); }, { path: "checks", focus: `cp:checks.${m.checks.length}.path` }) }, "+ Add check")),
       ] };
     }
 
     function popRun() {
       const m = P.cur;
-      const budget = m.workers.some((w) => w.cli === "claude-code") ? "Optional. Claude Code enforces it; other agents ignore it." : "Optional. None of these agents enforces a budget.";
-      return { layer: "1 · Your side", title: "Run settings", body: [
+      const total = h("div", { class: "cp-h" }, totalText(m));
+      return { layer: "Limits", title: "Run settings", body: [
         lockNote(),
         h("div", { class: "cp-two" },
-          F("Time limit per attempt (minutes)", inp("run.minutes", { num: 1, min: 0.1 })),
-          F("Attempts per worker", inp("run.attempts", { num: 1, min: 1, step: 1 }), "3 shows variance.")),
-        F("Budget per attempt (USD)", inp("run.budget", { num: 1, min: 0, ph: "no budget" }), budget),
-        F("Attempts at the same time", inp("run.parallel", { num: 1, min: 1, step: 1 }), "1 by default. More makes timings incomparable, and Stop then waits for every running attempt."),
+          F("Time limit per attempt (minutes)", inp("run.minutes", { num: 1, min: 0.1, live: () => { total.textContent = totalText(P.cur); } }), "AJX stops the worker at this time."),
+          F("Attempts per worker", inp("run.attempts", { num: 1, min: 1, step: 1, live: () => { total.textContent = totalText(P.cur); } }), "Each attempt is a fresh run of the same task. 3 shows how much the result varies.")),
+        total,
+        F("Budget per attempt (USD)", inp("run.budget", { num: 1, min: 0, ph: "no budget" }), budgetHint(m)),
         h("details", { class: "cp-adv", "data-key": "cp-adv-run" }, h("summary", { text: "Advanced" }),
-          F("Reporting time limit (minutes)", inp("run.report_minutes", { num: 1, min: 0.1 }), "Time the reporter has after each attempt. It is not part of the time limit."),
+          F("Attempts at the same time", inp("run.parallel", { num: 1, min: 1, step: 1 }), "1 by default. With more, timings cannot be compared, and Stop waits for every running attempt."),
+          F("Reporting time limit (minutes)", inp("run.report_minutes", { num: 1, min: 0.1 }), "Time for writing the report after each attempt. It is not part of the time limit above."),
           F("Workspace location", inp("run.workspace", { mono: 1, ph: "/tmp" }), "Each attempt gets a fresh folder here."),
-          F("Shell startup files", sel("run.shell", [["inherit", "inherit: your ~/.zshenv runs in the worker's tool shell"], ["skip", "skip: the worker's tool shell starts without them"]], { label: "Changed the shell startup files" }),
-            "For workers on your machine.")),
+          F("Shell startup files", sel("run.shell", SHELL, { label: "Changed the shell startup files" }),
+            "For workers on your machine: whether files such as ~/.zshenv run in the shell the worker uses for commands.")),
       ] };
     }
 
@@ -1620,9 +1655,9 @@
       const list = "cp-models-reporter", r = route(rc, m.reporter.auth);
       const agents = [["", `Automatic: the first worker's agent that can report (${harness(auto).label})`],
                       ...(O().harnesses || []).filter((x) => x.reporter).map((x) => [x.name, `${x.label}${x.installed ? "" : " (not installed)"}`])];
-      return { layer: "1 · Your side · after the worker stops", title: "Reporter", body: [
+      return { layer: "After the worker stops", title: "Reporter", body: [
         lockNote(),
-        h("p", { class: "cp-lead", text: "Writes the journey and the asks after each attempt, on your machine after the worker stops. Keep it the same for every worker you compare." }),
+        h("p", { class: "cp-lead", text: "The reporter writes the report after each attempt: what the worker did (the journey) and what it would change in the product (the asks). It runs on your machine after the worker stops. Keep it the same for every worker you compare." }),
         F("Agent", sel("reporter.cli", agents, { label: "Changed the reporter agent",
           set: (x, v) => { if (x.reporter.cli !== v) { x.reporter.cli = v; if (!harness(repCli(x)).models.includes(x.reporter.model)) x.reporter.model = ""; } } })),
         F("Model", [withModelChoices(inp("reporter.model", { mono: 1, ns: 1, ph: "agent default", list }), hh.models),
@@ -1634,7 +1669,7 @@
 
     function popAccount() {
       const a = P.cur.account;
-      return { layer: "1 · Your side", title: "Task account", body: [
+      return { layer: "Accounts", title: "Task account", body: [
         lockNote(),
         tog("account.on", "This task acts in an account", { label: "Changed the task account",
           set: (x, c) => { x.account.on = c; if (!c && (x.account.identity || x.account.preflight.length)) P.note = "Saving removes the account check and the preflight commands; Undo brings them back."; } }),
@@ -1643,16 +1678,17 @@
           F("Account check command", inp("account.identity", { mono: 1, ph: "aws sts get-caller-identity --profile my-sandbox" }),
             acctName(P.cur) ? `Task account: ${acctName(P.cur)}. AJX records which account it is.` : "Shows which account the task acts in; AJX records its output."),
           F("Must pass before the worker starts (preflight)", cmdList("account.preflight", "command, e.g. the account check"),
-            "Runs in the worker's environment before each attempt. The attempt does not start if one fails.", { div: 1 }),
+            "Run where the worker runs, before each attempt. The attempt does not start if one fails.", { div: 1 }),
         ] : callout("info", "The task works only in its own folder. Turn this on to add an account check and preflight commands."),
-        F("Cleanup commands", cmdList("account.teardown", "command"),
-          "Run in the worker's environment after the checks, with /bin/sh. Tag what the task creates with $AJX_RUN_TOKEN and delete by that tag.", { div: 1 }),
+        h("details", { class: "cp-adv", "data-key": "cp-adv-account", open: a.teardown.length ? true : null }, h("summary", { text: `Cleanup commands (${a.teardown.length} set)` }),
+          F(null, cmdList("account.teardown", "command"),
+          "Run where the worker runs, after the checks, with /bin/sh. AJX sets $AJX_RUN_TOKEN for each attempt: tag what the task creates with it, and delete by that tag here.", { div: 1 })),
       ] };
     }
 
     function popAdvanced() {
       const s = P.snap, out = s.output, d = dirty();
-      return { layer: "Advanced", title: "Output folder", body: [
+      return { layer: "Where results are saved", title: "Output folder", body: [
         lockKind() === "job" ? lockNote() : null,
         F("Output folder", inp("run.output_dir", { mono: 1, ph: out.short }), "Reports and attempts are written here. Leave it empty for the default."),
         kvs([["Now writing to", h("span", { class: "cp-mono", text: out.short })],
@@ -1667,6 +1703,8 @@
 
     function openRaw() {
       closePop();
+      P.more.open = true;
+      ui.openState["cp-more"] = true;
       ui.advancedOpen = true;
       loadTrialText(P.snap);
       renderTab("plan", true);
@@ -1677,19 +1715,19 @@
     function popCross(id) {
       const m = P.cur, t = m.task, mine = m.workers.some((w) => kindOf(m, w) !== "container");
       if (id === "x-in") {
-        return { layer: "The boundary", title: "What goes in", body: [
+        return { layer: "The boundary", title: "What goes in", info: true, body: [
           kvs([["Prompt", `the task prompt (${String(t.prompt || "").length} characters)`],
                ["Starting files", t.fixture ? h("code", { text: t.fixture }) : "none"],
                ["Materials", t.materials.length ? t.materials.map((x) => [h("code", { text: x }), " "]) : "none (the worker learns of them only through the prompt)"],
                ["Human help", t.human === "unavailable" ? "unavailable" : "available"],
                ["Setup", t.setup.length ? `${plural(t.setup.length, "command")}, before the clock starts` : "none"],
                ["Never seen", "the success checks, the reporter's prompts, AJX's own files, your messages to your agent"]]),
-          mine ? callout("warn", "On your machine the worker can also read anything you can. It is not a sandbox.") : null,
-          h("div", { class: "cp-h", text: "Edit these on the task box." }),
+          mine ? callout("info", "This is what AJX hands over. On your machine the worker can also read anything you can: a local folder is not a sandbox.") : null,
+          h("div", { class: "cp-h" }, "Change these in ", h("button", { type: "button", class: "link", onclick: () => openNode("task", { force: true }) }, "The task"), "."),
         ] };
       }
       const inside = m.checks.filter((c) => c.where === "worker").length;
-      return { layer: "The boundary", title: "What comes out", body: [
+      return { layer: "The boundary", title: "What comes out", info: true, body: [
         kvs([["Comes out", "the workspace files and the transcript"],
              ["Then, on your machine", `success checks (${m.checks.length}) → reporter (${harness(repCli(m)).label} · ${m.reporter.model || "agent default"}) → results`],
              ["When", "after the worker stops"],
@@ -1729,9 +1767,11 @@
           { label: "Added a tool", check: (v) => (!TOOL.test(v) ? "A tool name: letters, digits, dots, dashes and underscores." : (e.tools || []).some((t) => t.name === v) ? "Already listed." : null) })),
         "AJX checks each one with --version before the attempt. Required stops the run when it is missing.", { div: 1 });
       const extra = Object.keys(e.extra || {});
-      return { layer: "2 · Execution environment", title: envName(e), wide: k === "container", body: [
+      return { layer: "Where the worker runs", title: envName(e), wide: k === "container", body: [
         lockNote(),
         callout(k === "container" ? "ok" : "warn", h("b", { text: k === "container" ? "Runs in a Docker container. " : "Not a sandbox. " }), k === "container" ? containerSays(e) : KIND[k][1]),
+        k === "container" ? null : h("div", { class: "cp-h" }, "That is fine for a task that works only in its own folder. For anything else, choose “In a container on your machine” under Kind: the worker then sees only its own folders. It needs a Docker image on this machine. ",
+          h("button", { type: "button", class: "link", onclick: () => askAgent("About where the worker runs: please set up a container for this trial, or tell me whether it is safe to run on my machine. ") }, "Ask my agent to set one up")),
         k !== "folder" ? F("Name", renameInput(p("id"), e.id, (v) => m.envs.some((o) => o.id === v),
           (x, v) => { const old = x.envs[i].id; x.envs[i].id = v; for (const w of x.workers) if (w.env === old) w.env = v; return "env-" + v; }, "Environment")) : null,
         F("Kind", sel(p("kind"), kinds, { label: "Changed the kind of environment", set: (x, v) => changeKind(x, i, v) }),
@@ -1739,8 +1779,8 @@
         ...container,
         F("Workspace location", inp("run.workspace", { mono: 1, ph: "/tmp", lock: p("kind") }),
           k === "container" ? "Shared by every environment. Docker on a Mac can only use folders its VM shares, usually your home folder." : "Shared by every environment. Each attempt gets a fresh folder here."),
-        k !== "container" ? F("Shell startup files", sel("run.shell", [["inherit", "inherit: your ~/.zshenv runs in the worker's tool shell"], ["skip", "skip: the worker's tool shell starts without them"]],
-                                                        { label: "Changed the shell startup files", lock: p("kind") })) : null,
+        k !== "container" ? F("Shell startup files", sel("run.shell", SHELL, { label: "Changed the shell startup files", lock: p("kind") }),
+                              "Whether files such as ~/.zshenv run in the shell the worker uses for commands.") : null,
         tools,
         extra.length ? F("Also set in trial.toml", h("div", { class: "cp-static cp-mono", text: extra.join(", ") }), "Kept as written. Change them in trial.toml.", { div: 1 }) : null,
         h("div", { class: "cp-lr cp-foot" },
@@ -1759,36 +1799,40 @@
       if (!agents.some((x) => x[0] === w.cli)) agents.unshift([w.cli, w.cli]);
       const signins = routes(w.cli).map((x) => [x.value, routeLabel(w.cli, x) + (k !== "folder" && !x.fresh_home ? " (only in a fresh folder on your machine)" : ""), k !== "folder" && !x.fresh_home]);
       if (!signins.some((x) => x[0] === (w.auth || ""))) signins.push([w.auth, w.auth]);
-      return { layer: `3 · Test harness · inside ${envName(e)}`, title: `Worker “${w.id}”`, wide: true, body: [
+      const set = [mods.length, w.effort, w.config === "user", w.skills === "folders"].filter(Boolean).length;
+      return { layer: k === "container" ? `Runs in ${envName(e)}` : k === "folder" ? "Runs on your machine" : `Runs on your machine, in ${envName(e)}`, title: `Worker “${w.id}”`, wide: true, body: [
         lockNote(),
-        F("Name", renameInput(p("id"), w.id, (v) => m.workers.some((o) => o.id === v), (x, v) => { x.workers[i].id = v; return "worker-" + v; }, "Worker")),
-        F("Agent CLI", sel(p("cli"), agents, { label: "Changed the agent; its generated name, model and sign-in follow the new selection",
+        h("p", { class: "cp-lead", text: "The worker is the AI agent that tries the task on its own." }),
+        F("Agent", sel(p("cli"), agents, { label: "Changed the agent; its generated name, model and sign-in follow the new selection",
           set: (x, v) => {
             const y = x.workers[i];
             if (y.cli === v) return;
             const name = workerNameForHarness(y.id, y.cli, v, x.workers.filter((_, j) => j !== i).map((w) => w.id));
             Object.assign(y, { id: name, cli: v, model: "", models: [], auth: "" });
             return "worker-" + name;
-          } })),
-        !hh.installed ? callout("bad", `${hh.label} is not installed here, so the readiness check would fail.`)
-          : !hh.verified ? callout("info", "AJX's adapter for this agent follows its documented output format but has not been confirmed with a live run.") : null,
+          } }),
+          !hh.installed ? null : w.cli === SIM ? "A simulated agent for the demo. It calls no model."
+            : !hh.verified ? "AJX reads this agent's output in its documented format. That has not been tried in a real run yet." : null),
+        !hh.installed ? callout("bad", `${hh.label} is not installed here, so the readiness check would fail.`) : null,
         F("Model", [withModelChoices(inp(p("model"), { mono: 1, ns: 1, ph: "agent default", list }), hh.models),
           h("datalist", { id: list }, hh.models.map((x) => h("option", { value: x })))],
           modelHint(w.cli, hh.models, hh.model_hint), { div: 1 }),
-        F("Compare models (one run per model)", chips(p("models"), "add a model to compare", { list, label: "Added a model to compare", check: (v) => (/\s/.test(v) ? "Model names cannot contain spaces." : null) }),
-          mods.length ? `${plural(mods.length, "run")} per attempt, one per model; “Model” above is not used.` : "Each model becomes its own result, with everything else the same.", { div: 1 }),
-        hh.effort ? F("Effort", sel(p("effort"), (O().efforts || ["", "low", "medium", "high"]).map((x) => [x, x || "Agent default"]), { label: "Changed the effort" })) : null,
-        k === "folder"
-          ? F("Starting setup", sel(p("config"), [["clean", "Clean: without your skills, settings and MCP servers (a first-time user)"], ["user", "Your normal setup: tests the experience with your own tools"]], { label: "Changed the starting setup" }))
-          : F("Starting setup", h("div", { class: "cp-static", text: "Clean: a fresh profile or a container never loads your own skills and settings." }), null, { div: 1 }),
-        F("Skills given to the worker", [sel(p("skills"), [["none", "None"], ["folders", "Selected folders"]], { label: "Changed the skills" }),
-          w.skills === "folders" ? strList(p("skillPaths"), "skill folder, e.g. skills/my-guide", { aria: "Skill folder" }) : null,
-          w.skills === "folders" && k === "folder" ? callout("bad", "Skills need a fresh-profile or container environment. Change “Runs in” below.") : null],
-          "Plugins and hooks stay off.", { div: 1 }),
         F("Sign-in", sel(p("auth"), signins, { label: "Changed the sign-in" }), routeDetail(w.cli, r)),
         F("Runs in", sel(p("env"), m.envs.map((x) => [x.id, `${envName(x)}: ${KIND[x.kind] ? KIND[x.kind][0] : x.kind}`]), { label: "Moved the worker" }),
-          "You can also drag this card into another environment box on the map."),
-        k !== "container" ? h("div", { class: "cp-nh", text: "On your machine the worker can read anything you can. Not a sandbox." }) : null,
+          k !== "container" ? "On your machine the worker can read anything you can: it is not a sandbox. You can also drag its card into another box under “Where the worker runs”."
+            : "You can also drag its card into another box under “Where the worker runs”."),
+        h("details", { class: "cp-adv", "data-key": "cp-adv-worker" }, h("summary", { text: `More about this worker${set ? ` (${set} set)` : ""}` }),
+          F("Name", renameInput(p("id"), w.id, (v) => m.workers.some((o) => o.id === v), (x, v) => { x.workers[i].id = v; return "worker-" + v; }, "Worker")),
+          F("Compare models (one run per model)", chips(p("models"), "add a model to compare", { list, label: "Added a model to compare", check: (v) => (/\s/.test(v) ? "Model names cannot contain spaces." : null) }),
+            mods.length ? `${plural(mods.length, "run")} per attempt, one per model; “Model” above is not used.` : "Each model becomes its own result, with everything else the same.", { div: 1 }),
+          hh.effort ? F("Effort", sel(p("effort"), (O().efforts || ["", "low", "medium", "high"]).map((x) => [x, x || "Agent default"]), { label: "Changed the effort" })) : null,
+          k === "folder"
+            ? F("Starting setup", sel(p("config"), [["clean", "Clean: without your skills, settings and MCP servers (a first-time user)"], ["user", "Your normal setup: tests the experience with your own tools"]], { label: "Changed the starting setup" }))
+            : F("Starting setup", h("div", { class: "cp-static", text: "Clean: a fresh profile or a container never loads your own skills and settings." }), null, { div: 1 }),
+          F("Skills given to the worker", [sel(p("skills"), [["none", "None"], ["folders", "Selected folders"]], { label: "Changed the skills" }),
+            w.skills === "folders" ? strList(p("skillPaths"), "skill folder, e.g. skills/my-guide", { aria: "Skill folder" }) : null,
+            w.skills === "folders" && k === "folder" ? callout("bad", "Skills need a fresh-profile or container environment. Change “Runs in” above.") : null],
+            "Extra instructions the agent may load. Its plugins and hooks stay off.", { div: 1 })),
         extra.length ? F("Also set in trial.toml", h("div", { class: "cp-static cp-mono", text: extra.join(", ") }), "Kept as written. Change them in trial.toml.", { div: 1 }) : null,
         h("div", { class: "cp-lr cp-foot" },
           h("button", { type: "button", class: "cp-x", disabled: m.workers.length < 2 || !can(p("remove")) || null,
@@ -1808,43 +1852,76 @@
     }
     function node(id, title, sub, tag, tone, extra) {
       return h("button", { type: "button", class: cls(id, "cp-node" + (extra ? " " + extra : "")), "data-n": id,
-                           "aria-expanded": String(P.open === id), "aria-haspopup": "dialog", onclick: () => openNode(id) },
+                           "aria-expanded": String(P.open === id), "aria-haspopup": "dialog", onclick: (e) => openFrom(e, id) },
         P.changed.has(id) ? h("i", { class: "cp-dot", title: "Edited, not saved" }, h("span", { class: "cp-sr", text: "Edited, not saved." })) : null,
         tag ? h("span", { class: "cp-tag cp-" + tone, text: tag }) : null,
         h("b", { text: title }), h("small", { text: sub }));
     }
+    function openFrom(e, id) {
+      openNode(id, { from: e.currentTarget.closest("[data-zone]") });
+    }
+    // One line of the short list or of "More settings": a plain name, the current value, and what a click does.
+    function row(id, label, value, o = {}) {
+      const view = o.info || !can(o.path || "*");
+      return h("button", { type: "button", class: cls(id, "cp-row"), "data-n": id, "aria-expanded": String(P.open === id), "aria-haspopup": "dialog", onclick: (e) => openFrom(e, id) },
+        P.changed.has(id) ? h("i", { class: "cp-dot", title: "Edited, not saved" }, h("span", { class: "cp-sr", text: "Edited, not saved." })) : null,
+        h("span", { class: "cp-rl", text: label }),
+        h("span", { class: "cp-rv" }, h("span", { class: "cp-rt" + (o.clamp ? " cp-clamp" : "") }, value),
+          o.sub ? h("small", {}, o.sub) : null,
+          o.tag ? h("span", { class: "cp-tag cp-" + o.tag[1], text: o.tag[0] }) : null),
+        h("span", { class: "cp-ra", "aria-hidden": "true", text: view ? "View" : "Change" }));
+    }
 
+    function whereText(m, w) {
+      const k = kindOf(m, w);
+      return k === "container" ? `in a container (${envName(envOf(m, w.env))})` : k === "profile" ? "on your machine, as you, with a fresh profile (not a sandbox)" : "on your machine, as you (not a sandbox)";
+    }
     function paintMap() {
       const m = P.cur, s = P.snap, t = m.task, r = m.run, ac = m.account, nc = m.checks.length, lint = lintOf(t.prompt).length, E = effW(m);
-      const budget = String(r.budget ?? "").trim() === "" ? "no budget" : `$${r.budget}`, par = Number(r.parallel) || 1;
-      const att = Number(r.attempts) || r.attempts;
-      const z1 = h("div", { class: "cp-zone cp-z1" },
-        h("div", { class: "cp-zh" }, h("i", {}, h("em", { text: "1" })), "Your side"),
-        h("div", { class: "cp-zs", text: "Your machine. You set the task; AJX checks and reports after the worker stops." }),
-        h("div", { class: "cp-ng" },
-          node("task", "The task", `prompt · ${plural(t.materials.length, "material")} · ${t.fixture ? "starting files" : "no starting files"}`, lint ? "check wording" : "neutral", lint ? "a" : "b"),
-          node("checks", "Success checks", nc ? `${plural(nc, "check")} · the worker never sees them` : "none yet: results unverified", nc ? "after" : "none", nc ? "g" : "r"),
-          node("run", "Run settings", `${minutes(r.minutes)} · ${att} attempt${att === 1 ? "" : "s"} · ${budget}`, par > 1 ? `${par} at once` : "one by one", par > 1 ? "a" : "b"),
-          node("reporter", "Reporter", `${harness(repCli(m)).label}${m.reporter.cli ? "" : " (automatic)"} · ${m.reporter.model || "agent default"} · same for all`, "after", "g"),
-          node("account", "Task account", ac.on ? `${acctName(m) || "an account"} · preflight ${ac.preflight.length} · cleanup ${ac.teardown.length}` : `off · the task works only in its folder${ac.teardown.length ? ` · cleanup ${ac.teardown.length}` : ""}`,
-               ac.on ? "on" : "off", ac.on ? "a" : "m", ac.on ? "" : "cp-dim"),
-          node("advanced", "Advanced", lockKind() === "attempts" ? `output folder · ${plural(s.output.started, "attempt")} recorded` : `output folder · ${s.output.attempts_exist ? plural(s.output.started, "attempt") : "no attempts yet"}`,
-               lockKind() === "attempts" ? "locked" : "", "m", "cp-dim")),
-        h("div", { class: "cp-chain", "aria-hidden": "true" }, h("span", { text: "worker output" }), h("span", { class: "cp-ln" }), h("span", { text: "checks" }),
-          h("span", { class: "cp-ln" }), h("span", { text: "reporter" }), h("span", { class: "cp-ln" }), h("b", { text: "results" })));
-      const arrow = (id, cl, arrowText, text) => h("button", { type: "button", class: cls(id, "cp-arrow" + cl), "data-n": id, "aria-expanded": String(P.open === id), onclick: () => openNode(id) },
-        h("b", { text: arrowText }), text);
-      const cross = h("div", { class: "cp-cross" }, h("span", { class: "cp-lab", text: "BOUNDARY" }),
-        arrow("x-in", "", "→", "in: prompt + starting files"), arrow("x-out", " cp-out", "←", "out: files + transcript → checks → reporter"));
-      const anyLock = Boolean(lockKind());
-      const z2 = h("div", { class: "cp-zone cp-z2" },
-        h("div", { class: "cp-zh" }, h("i", {}, h("em", { text: "2" })), "Execution environments", h("span", { class: "cp-zx", text: E > 1 ? ` · ${E} workers = a comparison` : " · where the worker runs" })),
+      const budget = String(r.budget ?? "").trim() === "" ? "no budget limit" : `budget $${r.budget} per attempt`, par = Number(r.parallel) || 1;
+      const att = Number(r.attempts) || r.attempts, lk = lockKind();
+      const prompt = String(t.prompt || "").trim();
+      const taskSub = [t.materials.length ? plural(t.materials.length, "material") : null, t.fixture ? "starting files" : null, t.setup.length ? plural(t.setup.length, "setup command") : null].filter(Boolean).join(" · ");
+      const names = m.checks.map((c, i) => c.name || `Check ${i + 1}`);
+      const workers = m.workers.map((w, i) => {
+        const hh = harness(w.cli), mods = modelsOf(w);
+        const model = mods.length ? `${mods.join(" + ")} (${plural(mods.length, "run")} per attempt)` : w.model || "its default model";
+        return row("worker-" + w.id, i ? "" : "Who runs it", `${hh.label} · ${model}`, {
+          path: `workers.${i}.cli`, sub: `Worker “${w.id}” · ${whereText(m, w)}`,
+          tag: !hh.installed ? ["not installed", "r"] : w.config === "user" ? ["your setup", "a"] : null });
+      });
+      swap(P.sumEl, [
+        h("div", { class: "cp-row cp-fixed" }, h("span", { class: "cp-rl", text: "What is tested" }),
+          h("span", { class: "cp-rv" }, h("span", { class: "cp-rt" }, s.trial.product || "your product"), h("small", {}, `trial “${s.trial.id || ""}”`)), h("span", { class: "cp-ra" })),
+        row("task", "The task", prompt || "No task yet.", { path: "task.prompt", clamp: true, sub: taskSub || null, tag: lint ? ["check wording", "a"] : null }),
+        row("checks", "How success is checked", nc ? names.slice(0, 3).join(" · ") + (nc > 3 ? ` · and ${nc - 3} more` : "") : "No check yet: the result cannot be verified.",
+          { path: "checks", sub: nc ? "AJX runs this after the worker stops. The worker never sees it." : null, tag: nc ? null : ["none", "r"] }),
+        workers,
+        m.workers.length ? null : h("div", { class: "cp-row cp-fixed" }, h("span", { class: "cp-rl", text: "Who runs it" }), h("span", { class: "cp-rv" }, h("span", { class: "cp-rt" }, "No worker yet. Add one under More settings.")), h("span", { class: "cp-ra" })),
+        row("run", "Time and cost limit", `${minutes(r.minutes)} per attempt · ${att} attempt${att === 1 ? "" : "s"} · ${budget}`,
+          { path: "run.minutes", sub: totalText(m), tag: par > 1 ? [`${par} at once`, "a"] : null }),
+      ]);
+      const out = s.output;
+      swap(P.moreEl, [
+        row("reporter", "Reporter", `${harness(repCli(m)).label}${m.reporter.cli ? "" : " (automatic)"} · ${m.reporter.model || "its default model"}`,
+          { path: "reporter.cli", sub: "Writes the report after the worker stops. The same for every worker." }),
+        row("account", "Task account", ac.on ? `on · ${acctName(m) || "an account"} · ${plural(ac.preflight.length, "preflight command")} · ${plural(ac.teardown.length, "cleanup command")}`
+          : `off${ac.teardown.length ? ` · ${plural(ac.teardown.length, "cleanup command")}` : ""}`,
+          { path: "account.on", sub: ac.on ? "The task works in a cloud or SaaS account." : "The task works only in its own folder." }),
+        row("x-in", "What the worker is given", `the task prompt · ${t.fixture ? "starting files" : "no starting files"} · ${plural(t.materials.length, "material")}`, { info: true }),
+        row("x-out", "What comes back", "its files and its transcript; then the checks, then the report", { info: true }),
+        row("advanced", "Output folder", out.short, { path: "run.output_dir",
+          sub: out.attempts_exist ? `${plural(out.started, "attempt")} recorded here` : "No attempts here yet.", tag: lk === "attempts" ? ["locked", "m"] : null }),
+      ]);
+      const anyLock = Boolean(lk);
+      swap(P.mapEl, [h("div", { class: "cp-zone cp-z2" },
+        h("div", { class: "cp-zs", text: E > 1 ? `${E} workers: a comparison. Click a box to change it, or drag a worker into another box.` : "Click a box to change it." }),
         m.envs.map(envBox),
         h("div", { class: "cp-addrow" },
           m.envs.some((e) => e.kind === "folder") ? null : h("button", { type: "button", class: "cp-addb cp-light", disabled: anyLock || null, onclick: () => addEnv("folder") }, "+ Fresh folder on my machine"),
           h("button", { type: "button", class: "cp-addb cp-light", disabled: anyLock || null, onclick: () => addEnv("profile") }, "+ Fresh profile on my machine"),
-          h("button", { type: "button", class: "cp-addb cp-light", disabled: anyLock || null, onclick: () => addEnv("container") }, "+ Container")));
-      swap(P.mapEl, [z1, cross, z2]);
+          h("button", { type: "button", class: "cp-addb cp-light", disabled: anyLock || null, onclick: () => addEnv("container") }, "+ Container")),
+        h("div", { class: "cp-zs", text: "A container is the safer place: the worker sees only its own folders. It needs a Docker image on this machine." }))]);
     }
 
     function envFacts(m, e) {  // one line under an environment's name; the Live map shows the same
@@ -1866,10 +1943,10 @@
           P.drag = null;
           if (d && d.env !== e.id) commit(`Moved “${d.id}” to ${envName(e)}`, (x) => { const w = x.workers.find((y) => y.id === d.id); if (w) w.env = e.id; }, { path: d.path });
         } },
-        h("button", { type: "button", class: "cp-envbtn" + (P.open === id ? " cp-sel" : ""), "data-n": id, "aria-expanded": String(P.open === id), "aria-haspopup": "dialog", onclick: () => openNode(id) },
+        h("button", { type: "button", class: "cp-envbtn" + (P.open === id ? " cp-sel" : ""), "data-n": id, "aria-expanded": String(P.open === id), "aria-haspopup": "dialog", onclick: (e) => openFrom(e, id) },
           h("div", { class: "cp-eh" }, h("b", { text: envName(e) }), h("span", { class: "cp-spc" }), h("span", { class: "cp-kind " + (k ? "cp-g" : "cp-a"), text: k ? "Runs in a container" : "Not a sandbox" })),
           h("div", { class: "cp-ef", text: facts })),
-        h("div", { class: "cp-harness" }, h("div", { class: "cp-hh", text: "3 · Test harness" }),
+        h("div", { class: "cp-harness" }, h("div", { class: "cp-hh", text: ws.length === 1 ? "The worker" : "Workers" }),
           ws.length ? ws.map(workerCard) : h("div", { class: "cp-empty", text: "No worker here. Drag one in, or add one." }),
           h("button", { type: "button", class: "cp-addb", disabled: !can("+worker") || null, onclick: () => addWorker(e.id) }, "+ Add worker to compare")));
       return box;
@@ -1892,15 +1969,16 @@
       const sorted = [...I].sort((a, b) => order[a.st] - order[b.st]), lk = lockKind();
       const fixable = (i) => i.fn && (!lk || (lk === "attempts" && i.free));
       const row = (i) => h("div", { class: "cp-ci cp-" + i.st },
-        h("span", { class: "cp-ic", "aria-hidden": "true", text: { ok: "✓", warn: "!", bad: "✕" }[i.st] }),
-        h("div", {}, h("span", { class: "cp-sr", text: { ok: "In order: ", warn: "Worth a look: ", bad: "Needs a fix: " }[i.st] }), h("b", { text: i.t }), h("div", { class: "cp-w", text: i.w }),
+        h("span", { class: "cp-ic", "aria-hidden": "true", text: { ok: "✓", warn: "!", bad: "×" }[i.st] }),
+        h("div", {}, h("span", { class: "cp-sr", text: { ok: "In order: ", warn: "Worth a look: ", bad: "Needs a fix: " }[i.st] }),
+          i.st === "ok" ? null : h("span", { class: "cp-notyet", "aria-hidden": "true", text: "Not yet: " }), h("b", { text: i.t }), h("div", { class: "cp-w", text: i.w }),
           i.st !== "ok" && (fixable(i) || i.show) ? h("div", { class: "cp-ba" },
             fixable(i) ? h("button", { type: "button", class: "cp-fx", onclick: () => commit(i.fix, i.fn, { path: i.free ? "run.attempts" : "*", open: i.open, focus: i.focus }) }, "Fix: " + i.fix) : null,
-            i.show ? h("button", { type: "button", class: "cp-sh", onclick: () => openNode(i.show, { force: true }) }, "Show me") : null) : null));
+            i.show ? h("button", { type: "button", class: "cp-sh", onclick: () => openNode(i.show, { force: true, unfold: true }) }, "Show me") : null) : null));
       let body;
       if (P.tab === "check") {
-        body = [need ? h("div", { class: "cp-gh", text: `Needs attention · ${need}` }) : callout("ok", "Everything on the list is in order."),
-                sorted.filter((i) => i.st !== "ok").map(row), h("div", { class: "cp-gh", text: `In order · ${ok}` }), sorted.filter((i) => i.st === "ok").map(row)];
+        body = [need ? [h("div", { class: "cp-gh", text: `Needs attention · ${need}` }), sorted.filter((i) => i.st !== "ok").map(row)] : callout("ok", "Everything on the list is in order."),
+                h("details", { class: "cp-adv", "data-key": "cp-coach-ok" }, h("summary", { text: `In order · ${ok}` }), sorted.filter((i) => i.st === "ok").map(row))];
       } else {
         body = [h("p", { class: "cp-small", text: "A recipe sets many things at once. Open one to see exactly what it changes: nothing changes until you press Apply, and Apply can be undone." }),
           lk ? callout("lock", lk === "job" ? "Recipes are off while a run or command is in progress." : "Recipes are off for an output folder with attempts. Switch to a fresh output folder first.") : null,
@@ -1910,7 +1988,7 @@
               h("button", { type: "button", class: "cp-rh", "data-fk": "rc:" + r.id, "aria-expanded": String(open), onclick: () => { P.recipe = open ? null : r.id; paintAll(); const c = P.coachEl.querySelector(".cp-rc.cp-open"); if (c) c.scrollIntoView({ block: "nearest" }); } }, h("b", { text: r.n }), h("small", { text: r.d })),
               open ? h("div", { class: "cp-rb" },
                 res.blocked ? h("div", { class: "cp-small", text: res.blocked })
-                  : res.list.length ? [h("div", { class: "cp-small", text: `${plural(res.list.length, "change")} on ${plural(boxes, "box").replace("boxs", "boxes")} (outlined on the map):` }),
+                  : res.list.length ? [h("div", { class: "cp-small", text: `${plural(res.list.length, "change")} on ${plural(boxes, "box").replace("boxs", "boxes")} (outlined on the page):` }),
                                        h("ul", {}, res.list.map((c) => h("li", {}, c.kv ? [`${c.text}: `, h("s", { text: shown(c.from) }), " → ", h("em", { text: shown(c.to) })] : c.text)))]
                     : h("div", { class: "cp-small", text: "Already applied: nothing would change." }),
                 h("div", { class: "cp-lr" },
@@ -1922,44 +2000,82 @@
       const tabBtn = (t, label, n) => h("button", { type: "button", role: "tab", "data-fk": "tab:" + t, "aria-selected": String(P.tab === t), onclick: () => { P.tab = t; P.recipe = null; paintAll(); } }, label, h("i", { text: String(n) }));
       swap(P.coachEl, [
         h("div", { class: "cp-ch" },
-          h("h3", {}, "Best result", h("small", { text: "checks your setup for trustworthy results" })),
+          h("h3", {}, "Best result", h("small", { text: "advice for results you can trust" })),
           h("div", { class: "cp-meter", "aria-hidden": "true" }, I.map((i) => h("i", { class: "cp-" + i.st }))),
           h("div", { class: "cp-score" }, h("b", { text: `${ok} of ${I.length}` }), ` in order${need ? ` · ${need} to look at` : ""}. Advice on setup quality, not a guarantee.`)),
         h("div", { class: "cp-ctabs", role: "tablist", "aria-label": "Best result" }, tabBtn("check", "Checklist", need), tabBtn("rec", "Recipes", RECIPES.length)),
         h("div", { class: "cp-clist", "data-scroll": "cp-clist", role: "tabpanel" }, body)]);
     }
 
+    // The warning people meet most, in plain words. The check's own text always follows it.
+    const GLOSS = [[/omits the task's --profile acts as .+ not as the task identity/i,
+      "In short: if the worker runs a cloud command and leaves out the task's profile, that command acts in the account that pays for the model, not in the task's account, and cleanup would not look there. This matters only if the task uses cloud commands."]];
+    const gloss = (text) => (GLOSS.find(([re]) => re.test(String(text))) || [])[1] || null;
+    function warnLines(text) {  // one long line of doctor output, as short lines a person can read
+      const out = [];
+      for (const part of String(text).split(/;\s+|\.\s+(?=[A-Z])/).map((x) => x.trim()).filter(Boolean)) {
+        if (out.length && /\b(?:e\.g|i\.e|etc|vs)$/i.test(out[out.length - 1])) out[out.length - 1] += ". " + part;  // an abbreviation, not an end
+        else out.push(part);
+      }
+      return out.map((x) => x + (/[.!?:]$/.test(x) ? "" : "."));
+    }
     function paintStart() {
       const s = P.snap, r = s.readiness, st = P.stale
         ? { disabled: true, label: startState(s).label, reason: "trial.toml changed on disk while you were editing. Press Reload first, so you approve the plan you can see." }
         : startState(s), warns = r.current ? r.warnings || [] : [], active = ACTIVE.includes(s.process.state);
+      const ack = warns.length && r.needs_ack;
       let head;
-      if (r.status === "checking") head = h("div", { class: "okbox", text: "Checking: ajx validate, then ajx doctor…" });
-      else if (!r.current) head = h("div", { class: "cp-small", text: r.status === "unknown" ? "Not checked for this plan yet." : "Last checked for an earlier version of the plan." });
-      else if (r.status === "ready") head = h("div", { class: "okbox", text: `✓ validate and doctor passed at ${clock(r.checked_at)}${warns.length ? ` with ${plural(warns.length, "warning")}` : ""}.` });
-      else head = h("div", { class: "errbox" }, h("b", { text: "Not ready. " }), "Fix these, then check again:", h("ul", { class: "list" }, (r.problems || []).slice(0, 6).map((p) => h("li", { class: "mono", text: p }))));
-      const warnBox = !warns.length ? null : r.needs_ack
-        ? h("div", { class: "warnbox" }, h("b", { text: "This task acts in an account. " }), "Read the warnings before starting:", h("ul", { class: "list" }, warns.map((w) => h("li", { text: w }))),
+      if (r.status === "checking") head = h("div", { class: "okbox", text: "Checking the setup…" });
+      else if (!r.current) head = h("div", { class: "cp-small", text: r.status === "unknown" ? "Not checked yet. Start checks the setup first." : "The plan changed since the last check. Start checks it again first." });
+      else if (r.status === "ready") head = ack ? null : h("div", { class: "okbox", text: `✓ Ready: the setup check passed at ${clock(r.checked_at)}.` });
+      else head = h("div", { class: "errbox" }, h("b", { text: "Not ready yet. " }), "Fix these, then check again:", h("ul", { class: "list" }, (r.problems || []).slice(0, 6).map((p) => h("li", { class: "mono", text: p }))));
+      // With plain words for it, the check's own text (account numbers and all) folds away; without, it stays in view.
+      const list = h("ul", { class: "cp-warns" }, warns.map((w, i) => h("li", {}, gloss(w)
+        ? [h("div", { class: "cp-gloss", text: gloss(w) }),
+           h("details", { "data-key": `cp-warn-${i}` }, h("summary", { text: "The check's exact words, with the account it found" }), warnLines(w).map((line) => h("div", { text: line })))]
+        : warnLines(w).map((line) => h("div", { text: line })))));
+      const ask = h("button", { type: "button", class: "link", onclick: () => askAgent(`About this readiness warning: “${String(warns[0]).slice(0, 300)}” What does it mean for this run, and what should I do? `) }, "Ask my agent what this means for this run");
+      const warnBox = !warns.length ? null : ack
+        ? h("div", { class: "warnbox" }, h("b", { text: `${warns.length === 1 ? "A warning" : `${warns.length} warnings`} to read before you start` }),
+            h("div", { class: "cp-h2" }, "The setup itself is in order. This trial names an account the task works in (",
+              h("button", { type: "button", class: "link", onclick: () => openNode("account", { force: true }) }, "Task account"),
+              "), so AJX shows you what it noticed about accounts and starts only when you accept it."),
+            list, h("div", {}, "Not sure? ", ask, " before you accept."),
             h("label", {}, h("input", { type: "checkbox", "data-key": "cp-accept", checked: ui.acceptWarnings || null, onchange: (e) => { ui.acceptWarnings = e.target.checked; paintStart(); } }),
               h("span", { text: "I accept these warnings for this run" })))
-        : h("div", { class: "notebox" }, h("b", { text: "Notes from doctor: " }), h("ul", { class: "list" }, warns.map((w) => h("li", { text: w }))));
-      const mine = (P.saved.workers || []).some((w) => kindOf(P.saved, w) !== "container");
+        : h("div", { class: "notebox" }, h("b", { text: "Notes from the setup check: " }), list);
+      const m = P.saved, mine = (m.workers || []).some((w) => kindOf(m, w) !== "container"), sim = simulated(m);
+      const budget = String(m.run.budget ?? "").trim();
+      const facts = h("ul", { class: "cp-facts" },
+        !(m.workers || []).length ? h("li", { text: "No worker yet. Add one under More settings." })
+        : mine ? h("li", {}, "It runs on your machine, as you. A local folder is not a sandbox: the worker can read and change what you can. ",
+                 h("button", { type: "button", class: "link", onclick: () => { const w = m.workers.find((x) => kindOf(m, x) !== "container"); openNode("env-" + w.env, { force: true, from: P.more }); } }, "Where it runs"))
+             : h("li", { text: "It runs in a container. It still has the credentials you give it, and the network unless that is set to none." }),
+        h("li", { text: "The worker runs commands without asking you first." }),
+        sim ? h("li", { text: "This demo's worker is simulated: no agent or model is called, so it costs nothing." })
+            : h("li", {}, `Model calls can cost money. ${budget ? `Budget: $${budget} per attempt (${budgetHint(m).replace(/^Optional\. /, "")})` : "No budget is set; the time limit is the cap."} `,
+                h("button", { type: "button", class: "link", onclick: () => openNode("run", { force: true }) }, budget ? "Change the limits" : "Set the limits")),
+        h("li", { text: "You can stop it on the Live tab. Closing this page does not stop it." }));
+      const running = s.process.state === "running" || s.process.state === "stopping", done = !active && s.output.blocker_kind === "complete";
       swap(P.startEl, [
-        h("div", { class: "cp-srow" }, h("h3", { text: "Start" }),
-          h("span", { class: "cp-small" }, "Plan ", h("code", { title: "A fingerprint of " + (s.plan.covers || []).join(", ") + ". Any change gives a new plan id.", text: s.plan.short.slice(0, 7) }))),
-        head,
+        h("div", { class: "cp-srow" }, h("h3", { text: running ? "Running" : done ? "Finished" : "Start" })),
+        head, warnBox,
+        // one main button: Start; while it runs, the way to the Live tab; when all is done, the way to the results
+        running || done
+          ? h("button", { type: "button", class: "cp-btn", "data-fk": "start", "aria-describedby": "cp-why", onclick: () => setTab(running ? "live" : "results") }, running ? "Follow it on the Live tab" : "See the results")
+          : h("button", { type: "button", class: "cp-btn", "data-fk": "start", disabled: st.disabled || null, "aria-describedby": "cp-why",
+                          onclick: (e) => { e.currentTarget.disabled = true; act("/api/start", { plan: P.snap.plan.sha, accept_warnings: ui.acceptWarnings }, "Checking the setup, then starting…"); } }, st.label),
+        h("div", { id: "cp-why", class: "cp-why" + (st.disabled && !running && !done ? " cp-block" : ""), text: running ? `${st.reason.replace(/ Watch it in Live\.$/, "")} Stop is on the Live tab.` : st.reason }),
+        done ? runAgainBox(s) : null,
+        running ? null : [h("div", { class: "cp-gh", text: done ? "When it runs again" : "Before you start" }), facts],
         h("div", { class: "cp-small cp-checkrow" },
-          h("button", { type: "button", class: "link", disabled: active || s.trial.error || P.stale || null, onclick: () => act("/api/check", {}, "Checking readiness…") }, "Check now"),
+          h("button", { type: "button", class: "link", disabled: active || s.trial.error || P.stale || null, onclick: () => act("/api/check", {}, "Checking the setup…") }, "Check now"),
+          h("span", { text: "runs ajx validate, then ajx doctor; nothing starts" }),
           (r.steps || []).length ? h("details", { "data-key": "cp-ready-steps" }, h("summary", { text: "What the checks printed" }),
             (r.steps || []).map((x) => h("div", {}, h("b", { class: "tiny", text: `${x.name}: ${x.exit_code === 0 ? "passed" : x.timed_out ? "timed out" : "exit " + x.exit_code}` }), h("pre", { class: "logtail", text: x.output })))) : null),
-        warnBox,
-        h("button", { type: "button", class: "cp-btn", "data-fk": "start", disabled: st.disabled || null, "aria-describedby": "cp-why",
-                      onclick: (e) => { e.currentTarget.disabled = true; act("/api/start", { plan: P.snap.plan.sha, accept_warnings: ui.acceptWarnings }, "Checking readiness, then starting…"); } }, st.label),
-        h("div", { id: "cp-why", class: "cp-why" + (st.disabled ? " cp-block" : ""), text: st.reason }),
-        h("div", { class: "cp-small", text: `Starting approves ${(s.plan.covers || []).join(", ")}; any later change needs a new approval. `
-          + (mine ? "Workers on your machine run as you, without asking before each command. Model calls can cost money."
-                  : "The worker runs commands without asking you first, inside its container. Model calls can cost money.") }),
-        runAgainBox(s)]);
+        running ? null : h("div", { class: "cp-small cp-approves" }, done ? "Run again approves plan " : "Pressing Start approves plan ", h("code", { text: s.plan.short.slice(0, 7) }),
+          `: ${(s.plan.covers || []).join(", ")}, exactly as they are now. A later change needs a new approval.`),
+        done ? null : runAgainBox(s)]);
     }
 
     function paintBar() {
@@ -1967,8 +2083,8 @@
       const ch = d ? changeList(P.saved, P.cur) : [], nodes = [...new Set(ch.map((c) => c.node))];
       const pv = P.preview, fresh = pv && pv.sig === sig, blockers = d ? clientProblems(P.cur).filter((x) => x.block).map((x) => x.msg) : [];
       const probs = [...blockers, ...(d && pv ? pv.problems || [] : [])];
-      const prevBtn = h("button", { type: "button", "aria-expanded": String(P.prev), onclick: () => { P.prev = !P.prev; paintBar(); paintPrev(); } },
-        d ? `What this writes ${P.prev ? "▾" : "▴"}` : P.prev ? "Hide trial.toml" : "View trial.toml");
+      const prevBtn = h("button", { type: "button", "aria-expanded": String(P.prev), onclick: () => { P.prev = !P.prev; if (P.prev) P.full = false; paintBar(); paintPrev(); } },
+        `What this writes ${P.prev ? "▾" : "▴"}`);
       let kids;
       if (P.stale) {
         P.barEl.className = "cp-bar cp-stale";
@@ -1985,11 +2101,15 @@
                 h("button", { type: "button", class: "cp-pri", disabled: P.saving || blockers.length || (fresh && probs.length) || lk === "job" || null, onclick: save }, P.saving ? "Saving…" : "Save")];
       } else {
         P.barEl.className = "cp-bar cp-clean";
-        kids = [h("span", { class: "cp-dot2" }), h("div", { class: "cp-grow" }, lk === "job" ? "Read only while a run or command is in progress · " : "All changes saved · ",
-                  "trial.toml matches plan ", h("code", { text: P.snap.plan.short.slice(0, 7) })),
-                P.undo.length && lk !== "job" ? h("button", { type: "button", onclick: () => undo() }, "Undo") : null, prevBtn];
+        kids = [h("span", { class: "cp-dot2" }), h("div", { class: "cp-grow" }, "All changes saved · trial.toml matches plan ", h("code", { text: P.snap.plan.short.slice(0, 7) })),
+                P.undo.length && lk !== "job" ? h("button", { type: "button", onclick: () => undo() }, "Undo") : null];
       }
+      // With nothing to save, undo or reload the bar stays away, so it never covers the page.
+      P.barEl.hidden = !(P.stale || d || (P.undo.length && lk !== "job"));
       swap(P.barEl, kids);
+      swap(P.viewEl, [h("button", { type: "button", class: "cp-mini", "data-fk": "view-file", "aria-expanded": String(P.prev), onclick: () => { P.prev = !P.prev; if (P.prev && !d) P.full = true; paintBar(); paintPrev(); } },
+                        d ? (P.prev ? "Hide what this writes" : "What this writes") : P.prev ? "Hide trial.toml" : "View trial.toml"),
+                      h("span", { class: "cp-small" }, " All of this is written to ", h("span", { class: "cp-mono", text: P.snap.trial.short }), ". Your agent and this page edit the same files.")]);
     }
 
     function paintPrev() {
@@ -2012,7 +2132,7 @@
       swap(el, [
         h("div", { class: "cp-pt" }, "What this writes", h("span", { class: "cp-small", text: d ? (P.full ? "trial.toml after saving" : "changed lines, as a diff") : "trial.toml" }),
           h("span", { class: "cp-spc" }), h("span", { class: "cp-seg" }, seg(false, "Changed lines"), seg(true, "Whole file")),
-          h("button", { type: "button", class: "cp-close", "aria-label": "Close", onclick: () => { P.prev = false; paintBar(); paintPrev(); } }, "✕")),
+          h("button", { type: "button", class: "cp-close", "aria-label": "Close", onclick: () => { P.prev = false; paintBar(); paintPrev(); } }, "×")),
         d && pv && pv.sig !== sig ? h("div", { class: "notebox", text: "Updating for your latest edit…" }) : null,
         d && pv && (pv.added_auth || []).length ? h("div", { class: "notebox", text: `Adds sign-in ${pv.added_auth.map((x) => `[auth.${x}]`).join(", ")}: it reads keys from the terminal that started the console; no secret is written.` }) : null,
         d && (blockers.length || (pv && (pv.problems || []).length)) ? h("div", { class: "errbox" }, h("b", { text: "Cannot save yet. " }), [...blockers, ...((pv && pv.problems) || [])].join(" ")) : null,
@@ -2037,7 +2157,8 @@
 
     function paintPop(focusKey) {
       const root = P.popRoot, d = P.open ? popDef(P.open) : null;
-      if (!d) { root.replaceChildren(); P.popEl = null; return; }
+      if (!d) { root.replaceChildren(); P.popEl = null; P.el.style.minHeight = ""; return; }
+      reveal(P.open);
       const a = document.activeElement, hadFocus = Boolean(a && root.contains(a));
       const keep = hadFocus && a.dataset.key ? { key: a.dataset.key, s: a.selectionStart, e: a.selectionEnd } : null;
       const same = P.popEl && P.popEl.dataset.node === P.open, body = P.popEl && P.popEl.querySelector(".cp-pb"), top = same && body ? body.scrollTop : 0;
@@ -2045,18 +2166,25 @@
       P.note = "";
       const pop = h("div", { class: "cp-pop" + (d.wide ? " cp-wide" : ""), role: "dialog", "aria-label": d.title, tabindex: "-1", "data-node": P.open },
         h("div", { class: "cp-ph" }, h("div", {}, h("div", { class: "cp-layer", text: d.layer }), h("h2", { text: d.title })),
-          h("button", { type: "button", class: "cp-close", "aria-label": "Close editor", onclick: () => closePop() }, "✕")),
+          h("button", { type: "button", class: "cp-close", "aria-label": "Close editor", onclick: () => closePop() }, "Close")),
         h("div", { class: "cp-pb" }, note ? callout("info", note) : null, d.body),
-        h("div", { class: "cp-pf", text: lockKind() === "job" ? "Read only while a run or command is in progress." : "Edits show on the map right away and stay unsaved until you press Save." }));
+        d.info ? null : h("div", { class: "cp-pf", text: lockKind() === "job" ? "Read only while a run or command is in progress."
+          : "A change shows on the page right away. It is a draft until you press Save in the bar at the bottom." }));
+      pop.addEventListener("toggle", () => placePop(), true);  // a fold opened inside it: keep it on screen
       root.replaceChildren(pop);
       P.popEl = pop;
       placePop();
       if (same) pop.querySelector(".cp-pb").scrollTop = top;
       const want = focusKey || (keep && keep.key);
+      const unfold = (f) => { f.open = true; if (f.dataset.key) ui.openState[f.dataset.key] = true; };
+      if (P.unfold) { P.unfold = false; pop.querySelectorAll("details:not([open])").forEach(unfold); placePop(); }
       if (want) {
         const el = pop.querySelector(`[data-key="${CSS.escape(want)}"]`);
+        for (let f = el && el.closest("details:not([open])"); f; f = f.closest("details:not([open])")) unfold(f);
         if (el && !el.disabled) {
           el.focus({ preventScroll: true });
+          const pb = pop.querySelector(".cp-pb"), at = el.getBoundingClientRect(), box = pb.getBoundingClientRect();  // keep the field in view inside the editor
+          if (at.top < box.top || at.bottom > box.bottom) pb.scrollTop += at.top - box.top - box.height / 2;
           try { if (keep && keep.key === want && keep.s !== null && keep.s !== undefined) el.setSelectionRange(keep.s, keep.e); } catch (e) { /* not a text field */ }
         } else pop.focus({ preventScroll: true });
       } else if (hadFocus) pop.focus({ preventScroll: true });
@@ -2066,10 +2194,12 @@
       const pop = P.popEl;
       if (!pop || !P.el || !P.el.isConnected) return;
       const a = anchor(P.open);
-      if (!a || !a.getClientRects().length) { pop.hidden = true; return; }
+      if (!a || !onScreen(a)) { pop.hidden = true; return; }
       pop.hidden = false;
+      const TOP = 112, BOTTOM = P.barEl && !P.barEl.hidden ? P.barEl.offsetHeight + 30 : 16;
+      pop.style.maxHeight = `${Math.max(240, Math.min(680, innerHeight - TOP - BOTTOM))}px`;  // never taller than the room above the bar
       const page = P.el.getBoundingClientRect(), r = a.getBoundingClientRect(), W = pop.offsetWidth, H = pop.offsetHeight;
-      const right = r.left + r.width / 2 < innerWidth * 0.45, TOP = 112, BOTTOM = 84;
+      const right = r.left + r.width / 2 < innerWidth * 0.45;
       let left = right ? r.right + 14 : r.left - W - 14;
       left = Math.max(8, Math.min(left, innerWidth - W - 8));
       const top = Math.max(TOP, Math.min(r.top, innerHeight - H - BOTTOM));
@@ -2077,12 +2207,15 @@
       pop.classList.toggle("cp-pl", !right);
       pop.style.left = `${left - page.left}px`;
       pop.style.top = `${top - page.top}px`;
+      P.el.style.minHeight = `${top - page.top + H + BOTTOM}px`;  // room below it, so a short page cannot slide it under the bar
       pop.style.setProperty("--cy", `${Math.max(14, Math.min(H - 30, r.top + r.height / 2 - top - 6))}px`);
     }
 
     function openNode(id, o = {}) {
       if (P.open === id && !o.force) { closePop(); return; }
       if (!popDef(id)) return;
+      P.from = o.from || null;
+      P.unfold = Boolean(o.unfold);
       P.open = id;
       derive();
       paintMap();
@@ -2091,7 +2224,8 @@
       const a = anchor(id);
       if (a) {
         const r = a.getBoundingClientRect();
-        if (r.top < 112 || r.bottom > innerHeight - 84) { a.scrollIntoView({ block: "center", behavior: "smooth" }); setTimeout(placePop, 400); }
+        // Jump, not glide: the editor is placed against where the box ends up, so it cannot land under the bar or off the top.
+        if (r.top < 112 || r.bottom > innerHeight - 84) { a.scrollIntoView({ block: "center" }); placePop(); requestAnimationFrame(placePop); }
       }
     }
     function closePop() {
@@ -2124,12 +2258,18 @@
     }
 
     function paintHead() {
-      const s = P.snap;
-      swap(P.headEl, [h("h1", { text: "Configure the trial, then start" }),
-        h("p", { class: "cp-lede" }, "Click any box to edit it; the map updates as you type. The ", h("b", { text: "Best result" }),
-          " coach checks the setup and can fix many things at once. Everything here comes from ", h("span", { class: "mono", text: s.trial.short }),
-          "; your agent and this page edit the same files."),
-        s.trial.error ? h("div", { class: "cp-card cp-errcard" }, h("b", { text: "AJX cannot load this trial file. " }), "Nothing can start until it loads. Fix it in a box, under Advanced, or ask your agent.",
+      const s = P.snap, lk = lockKind();
+      const product = s.trial.product || "your product", running = s.process.state === "running" || s.process.state === "stopping";
+      const done = !ACTIVE.includes(s.process.state) && s.output.blocker_kind === "complete", recovery = running && s.process.job !== "run";
+      swap(P.headEl, [h("h1", { text: recovery ? "AJX is finishing an attempt" : running ? "The trial is running" : done ? "The trial has run" : "Review the trial, then start" }),
+        h("p", { class: "cp-lede" }, recovery ? "A cleanup or report step of an earlier attempt is running. The task itself is not run again."
+          : running ? `A fresh AI agent, the worker, is trying the task below with ${product}, on its own. AJX then checks the result and writes a report of what got in its way.`
+          : done ? `A fresh AI agent, the worker, tried the task below with ${product}, on its own. AJX checked the result and wrote a report of what got in its way.`
+            : `A fresh AI agent, the worker, will try the task below with ${product}, on its own. AJX then checks the result and writes a report of what got in its way. Nothing runs until you press Start.`),
+        P.cur && simulated(P.cur) ? callout("info", "This is the demo. Its worker is simulated: no agent or model is called, so a run costs nothing and takes about a minute.") : null,
+        lk === "job" ? callout("lock", "A run or command is in progress, so the plan is read only until it ends. ", h("button", { type: "button", class: "link", onclick: () => setTab("live") }, "Follow it on the Live tab"))
+          : lk === "attempts" ? callout("lock", "This output folder already has attempts, so the settings they used are locked. Use Run again, or switch to a fresh output folder to change them.") : null,
+        s.trial.error ? h("div", { class: "cp-card cp-errcard" }, h("b", { text: "AJX cannot load this trial file. " }), "Nothing can start until it loads. Fix it under More settings, or ask your agent.",
                           h("pre", { text: s.trial.error })) : null]);
     }
 
@@ -2162,7 +2302,7 @@
         if (!first && before) {
           const nodes = changeList(before, P.saved).map((c) => c.node);
           flashNodes(nodes);
-          if (!ours && !ui.inflight && nodes.length) toast("trial.toml changed on disk (by your agent or an editor). The map shows the new version.");
+          if (!ours && !ui.inflight && nodes.length) toast("trial.toml changed on disk (by your agent or an editor). The page shows the new version.");
         }
         return true;
       }
@@ -2179,30 +2319,37 @@
 
     function build() {
       P.headEl = h("div", {});
+      P.sumEl = h("section", { class: "cp-card cp-sum", "aria-label": "The trial in short", "data-zone": "sum" });
+      P.moreEl = h("div", { class: "cp-rows" });
       P.mapEl = h("div", { class: "cp-map" });
+      P.viewEl = h("div", { class: "cp-viewrow" });
       P.advEl = h("div", {});
       P.coachEl = h("section", { class: "cp-card cp-coach", "aria-label": "Best result coach" });
       P.startEl = h("section", { class: "cp-card cp-start", "aria-label": "Start" });
       P.popRoot = h("div", {});
       P.prevEl = h("div", { class: "cp-prev", role: "region", "aria-label": "What this writes", hidden: true });
-      P.barEl = h("div", { class: "cp-bar", role: "region", "aria-label": "Unsaved changes" });
+      P.barEl = h("div", { class: "cp-bar", role: "region", "aria-label": "Unsaved changes", hidden: true });
+      P.more = h("details", { class: "cp-card cp-more", "data-key": "cp-more", "data-more": "", "data-zone": "more",
+                             ontoggle: () => { const a = P.open && anchor(P.open); if (P.open && !P.more.open && !(a && onScreen(a))) closePop(); else placePop(); } },
+        h("summary", {}, "More settings", h("small", { text: "the reporter, accounts, where the worker runs, the output folder, the trial file" })),
+        P.moreEl,
+        h("section", { class: "cp-where", "aria-label": "Where the worker runs" }, h("h3", { text: "Where the worker runs" }), P.mapEl,
+          h("div", { class: "cp-legend" },
+            h("span", {}, h("i", { class: "cp-sw cp-d" }), "runs as you, not a sandbox"), h("span", {}, h("i", { class: "cp-sw cp-s" }), "runs in a container"),
+            h("span", {}, h("i", { class: "cp-sw cp-c" }), "would change if you apply the open recipe"),
+            h("span", {}, h("span", { class: "cp-bl", text: "●" }), " edited, not saved"))),
+        h("section", { class: "cp-file", "aria-label": "The trial file" }, h("h3", { text: "The trial file" }), P.viewEl, P.advEl));
       P.el = h("div", { class: "cp-page" },
-        h("div", { class: "cp-main" }, P.headEl,
-          h("section", { class: "cp-card", "aria-label": "Trial map" }, P.mapEl,
-            h("div", { class: "cp-legend" },
-              h("span", {}, h("i", { class: "cp-sw cp-d" }), "runs as you, not a sandbox"), h("span", {}, h("i", { class: "cp-sw cp-s" }), "runs in a container"),
-              h("span", {}, h("i", { class: "cp-sw cp-x2" }), BOUNDARY),
-              h("span", {}, h("i", { class: "cp-sw cp-c" }), "would change if you apply the open recipe"),
-              h("span", {}, h("span", { class: "cp-bl", text: "●" }), " edited, not saved"))),
-          P.advEl),
-        h("aside", { class: "cp-side" }, P.coachEl, P.startEl),
+        h("div", { class: "cp-main" }, P.headEl, P.sumEl),
+        h("aside", { class: "cp-side" }, P.startEl, P.coachEl),
+        h("div", { class: "cp-rest" }, P.more),
         P.popRoot, P.prevEl, P.barEl);
       document.addEventListener("keydown", (e) => {
         if (e.key !== "Escape" || !P.el.isConnected || document.getElementById("tab-plan").hidden) return;
         if (P.open) { e.preventDefault(); closePop(); } else if (P.prev) { P.prev = false; paintBar(); paintPrev(); }
       });
       document.addEventListener("mousedown", (e) => {
-        if (P.open && P.mapEl.contains(e.target) && !e.target.closest("[data-n]") && !e.target.closest("button")) closePop();
+        if (P.open && (P.sumEl.contains(e.target) || P.mapEl.contains(e.target) || P.moreEl.contains(e.target)) && !e.target.closest("[data-n]") && !e.target.closest("button")) closePop();
       });
       addEventListener("resize", () => placePop());
     }
@@ -2324,7 +2471,7 @@
       release: "releasing the environment", extract: "extracting asks", measure: "measuring", render: "writing the report",
       archive: "archiving the evidence",
     };
-    const ICON = { ok: "✓", bad: "✕", warn: "!", now: "●", none: "·" };
+    const ICON = { ok: "✓", bad: "×", warn: "!", now: "●", none: "·" };
     const SAY = { ok: "Done: ", bad: "Problem: ", warn: "Worth a look: ", now: "Running now: ", none: "Not yet: " };
     const TONE_OF = { done: "ok", running: "now", error: "bad", interrupted: "warn" };
     const BADGE = { now: "blue", ok: "good", warn: "warn", bad: "bad", idle: "" };
@@ -2544,7 +2691,7 @@
             h("div", { class: "lv-atts" }, other.map((r) => attRow(s, { r, model: "" }, state(s, r), false)))))) : null);
       return h("section", { class: "cp-card lv-mapcard", "aria-label": "Where each attempt is" },
         h("div", { class: "lv-mh" }, h("h2", { text: "Where each attempt is" }),
-          h("span", { class: "small muted", text: "The boxes of the Plan map. The pulse marks what each attempt is doing now; select an attempt for its outputs." })),
+          h("span", { class: "small muted", text: "The pulse marks what each attempt is doing now. Select an attempt to see what it produced." })),
         s.output.blocker_kind === "changed" ? h("div", { class: "warnbox lv-mnote", text: "These attempts were recorded with other settings. The boxes show the current trial.toml." }) : null,
         h("div", { class: "cp-map" }, yourSide(s, started), cross, z2),
         h("div", { class: "cp-legend" },
@@ -2619,6 +2766,8 @@
         part(k + "|feedh", C.stable([live, r.feed.length > 0]), "div", {}, () => h("h3", {}, "Worker feed",
           live ? h("span", { class: "lv-hn lv-now" }, h("i", { class: "lv-dot lv-pulse", style: pulse(), "aria-hidden": "true" }), " live")
             : r.feed.length ? h("span", { class: "lv-hn", text: "latest events" }) : null)),
+        part(k + "|feede", C.stable([r.feed.some((e) => e.error)]), "div", {}, () =>
+          r.feed.some((e) => e.error) ? h("p", { class: "tiny lv-foot lv-rednote", text: "A red line is an error the worker ran into, not a failed run. What gets in the worker's way is what the trial records." }) : null),
         r.feed.length ? feedList(k, r)
           : part(k + "|feedn", C.stable([r.feed_note, ex.status, live]), "div", {}, () => h("p", { class: "note", text: r.feed_note
             || (live ? "Waiting for the worker's first event…" : ex.status ? "No events were reported." : "Starts when the worker starts.") })),
@@ -2868,7 +3017,9 @@
         () => [h("h1", { text: "Live" }), h("p", { class: "sub", text: liveCounts(s) }), processCard(s), nothingYet(s)]);
       const map = part("map", C.stable([s.plan_model, (s.plan_options || {}).harnesses, s.output, s.process.state, s.process.since || null, s.process.job || null, s.runs.map(lean)]),
         "div", {}, () => mapCard(s));
-      place(root, [head, map, ...s.runs.filter((r) => r.started).map((r) => runCard(s, r))]);
+      // One attempt: what it is doing comes first, the map after it. Several: the map is the overview.
+      const cards = s.runs.filter((r) => r.started).map((r) => runCard(s, r));
+      place(root, cards.length === 1 ? [head, ...cards, map] : [head, map, ...cards]);
       for (const [key, p] of L.parts) if (p.gen !== L.gen) L.parts.delete(key);
       return [root];
     }
@@ -2892,11 +3043,11 @@
     return h("div", { class: "card" + (p.state === "stopping" ? " attn" : "") },
       h("div", { class: "row spread" },
         h("div", {}, h("h2", { text: text }),
-          p.command && active ? h("p", { class: "cmd", text: `${p.command} \u00b7 started ${byText(p.by)} at ${clock(p.since)} \u00b7 pid ${p.pid}` }) : null),
+          p.command && active ? h("p", { class: "small muted", style: "margin:0", text: `Started ${byText(p.by)} at ${clock(p.since)}.` }) : null),
         (p.state === "running" || p.state === "stopping")
           ? h("div", { class: "row" },
               p.state === "running" && p.job === "run" && !(p.parallel > 1)
-                ? h("button", { "data-key": "restart", onclick: () => { ui.restartOpen = !ui.restartOpen; renderTab("live", true); } }, "Restart\u2026") : null,
+                ? h("button", { "data-key": "restart", title: "Stop this run, then start a new attempt of the same task. You choose where next.", onclick: () => { ui.restartOpen = !ui.restartOpen; renderTab("live", true); } }, "Restart\u2026") : null,
               h("button", { class: "danger", "data-key": "stop", disabled: p.state === "stopping" || (p.parallel > 1 && p.job === "run") ? true : null,
                             onclick: () => { if (confirm(reporting
                               ? "Stop reporting?\n\nThe worker already finished. Stopping now leaves the report unfinished; Finish the report writes it later."
@@ -2912,9 +3063,10 @@
       p.restarting ? h("div", { class: "okbox", text: "Restarting: AJX is cleaning up this run; a new attempt starts as soon as it ends." }) : null,
       (p.state === "running" || p.state === "stopping") ? h("p", { class: "note", text: p.parallel > 1 && p.job === "run"
         ? "Stop is unavailable for parallel runs: AJX would stop only after every running attempt ends."
-        : "Stop asks AJX to finish safely: it stops the worker, cleans up and keeps the evidence (an interrupt, like Ctrl-C). The page, the terminal and the chat can all close without stopping the run." }) : null,
+        : "Stop ends the run safely: AJX stops the worker, cleans up and keeps what was recorded so far. Restart does the same, then starts a new attempt. You can close this page, the terminal and the chat: the run goes on." }) : null,
       p.stale_lock && !active ? h("p", { class: "note", text: "A previous ajx run ended without releasing its lock. The next run replaces it." }) : null,
-      lines.length ? h("details", { open: active ? true : null, "data-key": active ? "log-active" : "log-idle" }, h("summary", { text: "AJX output" }),
+      lines.length || (p.command && active) ? h("details", { "data-key": active ? "log-active" : "log-idle" }, h("summary", { text: p.command && active ? "AJX output and the command it runs" : "AJX output" }),
+        p.command && active ? h("p", { class: "cmd", text: `${p.command} \u00b7 pid ${p.pid}` }) : null,
         h("pre", { class: "logtail", "data-scroll": "log", tabindex: "0", text: lines.join("\n") }),
         p.log ? h("a", { href: "/logs/" + encodeURIComponent(p.log), target: "_blank", rel: "noopener", class: "tiny", text: "full log" }) : null) : null);
   }
@@ -3260,12 +3412,12 @@
       const where = !v || !checks.length ? "" : !recorded ? "The checks ran after the worker stopped."
         : inside === checks.length ? "The checks ran inside its environment, after the worker stopped."
           : inside ? `${plural(inside, "check")} ran inside its environment, the rest on your machine, after the worker stopped.` : "The checks ran on your machine after the worker stopped.";
-      const icon = { good: "✓", bad: "✕", warn: "!", blue: "●" }[tone] || "·";
+      const icon = { good: "✓", bad: "×", warn: "!", blue: "●" }[tone] || "·";
       return h("section", { class: "rs-outcome rs-" + (tone || "none"), "aria-label": "Verified outcome" },
         h("div", { class: "rs-ol" }, h("span", { class: "rs-oi", "aria-hidden": "true", text: icon }),
           h("div", {}, h("div", { class: "rs-big", text: sentence }), where ? h("div", { class: "tiny rs-where", text: where }) : null)),
         checks.length ? h("ul", { class: "rs-checks" }, checks.map((c) => h("li", { class: c.passed ? "rs-pass" : "rs-fail" },
-          h("span", { class: "rs-ck", "aria-hidden": "true", text: c.passed ? "✓" : "✕" }), h("span", { class: "rs-sr", text: c.passed ? "Passed: " : "Failed: " }),
+          h("span", { class: "rs-ck", "aria-hidden": "true", text: c.passed ? "✓" : "×" }), h("span", { class: "rs-sr", text: c.passed ? "Passed: " : "Failed: " }),
           h("span", { text: c.name || "check" }),
           !c.passed && c.detail ? h("span", { class: "tiny rs-cd", text: c.detail }) : null,
           v && (v.auth_errors || []).map(String).includes(String(c.name)) ? h("span", { class: "tiny rs-cd rs-cred", text: "hit credential errors" }) : null,
