@@ -78,8 +78,9 @@ func statusRunDirs(out string, sp util.M) ([]string, error) {
 	}
 	var dirs []string
 	for _, entry := range entries {
-		if entry.IsDir() {
-			dirs = append(dirs, filepath.Join(out, "runs", entry.Name()))
+		// isDir follows a link, as runDirs does
+		if p := filepath.Join(out, "runs", entry.Name()); isDir(p) {
+			dirs = append(dirs, p)
 		}
 	}
 	sort.Strings(dirs)
