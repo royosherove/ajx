@@ -188,6 +188,8 @@ class StatusWithoutSecretsTest(OfflineTrialCase):
             "mark, then a syntax error": (b"\xef\xbb\xbf[trial\n", None),
             "trial is no table": (b"trial = 5\n", "'int' object is not iterable"),
             "empty": (b"", "trial.id must be a short lowercase slug"),
+            "endless": (good.replace(b"[trial]", b"[trial]\norder_seed = inf"), "trial.order_seed must be an integer"),
+            "deep": (b"x = " + b"[" * 3000 + b"]" * 3000, None),
         }
         commands = (["status"], ["validate"], ["report", "--no-synthesis"], ["export", "--run", "demo-r1"],
                     ["run", "--dry-run"], ["doctor", "--offline"])
@@ -215,6 +217,33 @@ class StatusWithoutSecretsTest(OfflineTrialCase):
             code, out, err = self._run_cli("validate", str(path))
             self.assertEqual((code, out, err), (
                 2, "", f"trial file error: cannot read trial file {resolved}: open {resolved}: permission denied\n"))
+
+    def test_a_task_prompt_that_cannot_be_read_is_a_trial_file_error(self):
+        path = bedrock_trial(self.root, auth_env=self.REFERENCES)
+        prompt = (self.root / "task.md").resolve()
+        prompt.write_bytes(b"caf\xe9")
+        self.assertEqual(self._run_cli("validate", str(path)),
+                         (2, "", f"trial file error: task prompt {prompt} is not valid UTF-8\n"))
+        prompt.unlink()
+        prompt.mkdir()
+        self.assertEqual(self._run_cli("status", str(path)), (
+            2, "", f"trial file error: cannot read task prompt {prompt}: read {prompt}: is a directory\n"))
+
+    def test_a_plugin_that_fails_to_load_is_not_reported_as_a_trial_file_error(self):
+        path = bedrock_trial(self.root, auth_env=self.REFERENCES)
+        (self.root / "plugins").mkdir()
+        (self.root / "plugins" / "broken.py").write_text("raise ValueError('a bug in the plugin')\n")
+        with self.assertRaises(ValueError) as raised:
+            specmod.load(path, cleanup_only=True)
+        self.assertNotIsInstance(raised.exception, specmod.SpecError)
+
+    def test_status_says_so_when_runs_is_not_a_folder(self):
+        path = bedrock_trial(self.root, auth_env=self.REFERENCES)
+        out = (self.root / "results").resolve()
+        out.mkdir()
+        (out / "runs").write_text("not a folder")
+        self.assertEqual(self._run_cli("status", str(path)), (
+            2, "", f"trial file error: cannot read matrix runs in {out}: open {out / 'runs'}: not a directory\n"))
 
     def test_a_byte_order_mark_before_the_trial_is_skipped(self):
         path = bedrock_trial(self.root, auth_env=self.REFERENCES)

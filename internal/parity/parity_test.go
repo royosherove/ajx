@@ -524,6 +524,17 @@ func TestParityBrokenTrialFile(t *testing.T) {
 		{"mark-then-syntax", write([]byte("\xef\xbb\xbf[trial\n")), false},
 		{"no-table", write([]byte("trial = 5\n")), true},
 		{"task-text", write([]byte("task = \"x\"\n[trial]\nid = \"x\"\nproduct = \"p\"\n")), true},
+		{"endless", write([]byte(strings.Replace(string(good), "[trial]", "[trial]\norder_seed = inf", 1))), true},
+		{"prompt-not-text", func(trial string) error {
+			os.WriteFile(filepath.Join(filepath.Dir(trial), "task-prompt.md"), []byte("caf\xe9"), 0o644)
+			return os.WriteFile(trial, good, 0o644)
+		}, true},
+		{"prompt-folder", func(trial string) error {
+			prompt := filepath.Join(filepath.Dir(trial), "task-prompt.md")
+			os.Remove(prompt)
+			os.Mkdir(prompt, 0o755)
+			return os.WriteFile(trial, good, 0o644)
+		}, true},
 		{"folder", func(trial string) error { return os.Mkdir(trial, 0o755) }, true},
 		{"unreadable", func(trial string) error { return os.WriteFile(trial, good, 0) }, true},
 	}

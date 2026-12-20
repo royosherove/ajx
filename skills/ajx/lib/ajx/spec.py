@@ -37,38 +37,45 @@ def _need(cond, msg):
         raise SpecError(msg)
 
 
-def _read(path):
-    """The trial file's text, read as the Go CLI reads it, with the same words when it cannot."""
+def _read(path, what):
+    """A file's bytes, read as the Go CLI reads it, with the same words when it cannot."""
     try:
-        data = path.read_bytes()
+        return path.read_bytes()
     except OSError as exc:
         step = "read" if isinstance(exc, IsADirectoryError) else "open"
-        raise SpecError(f"cannot read trial file {path}: {step} {path}: {(exc.strerror or str(exc)).lower()}") from None
+        raise SpecError(f"cannot read {what} {path}: {step} {path}: {(exc.strerror or str(exc)).lower()}") from None
+
+
+def _text(data, path, what):
     try:
-        return data.decode("utf-8").removeprefix("\ufeff")   # a byte order mark is not TOML; Go skips it too
+        return data.decode("utf-8")
     except UnicodeDecodeError:
-        raise SpecError(f"trial file {path} is not valid UTF-8") from None
+        raise SpecError(f"{what} {path} is not valid UTF-8") from None
 
 
 def load(path, *, cleanup_only=False, readiness=True):
     """Parse and validate a trial file. `readiness=False` skips only the checks that resolve the
     caller's credentials (`ajx console` validates edits without the trial's secrets exported).
-    Every problem with the file is a SpecError: a TOML syntax error, and a value of the wrong kind
-    that the checks below trip over, are the user's to fix, not a crash."""
+    A file that is no TOML, and a value of the wrong kind that the checks trip over, are the
+    user's to fix, not a crash: both are a SpecError. A plugin that fails to load is not."""
+    path = Path(path).resolve()
+    _need(path.exists(), f"trial file not found: {path}")
+    text = _text(_read(path, "trial file"), path, "trial file")
     try:
-        return _load(path, cleanup_only, readiness)
+        raw = tomllib.loads(text.removeprefix("\ufeff"))   # a byte order mark is not TOML; Go skips it too
+    except (tomllib.TOMLDecodeError, RecursionError) as exc:
+        raise SpecError(str(exc)) from None
+    plugins.load(path.parent)
+    try:
+        return _load(path, raw, cleanup_only, readiness)
     except SpecError:
         raise
-    except (AttributeError, TypeError, ValueError) as exc:
+    except (AttributeError, TypeError, ValueError, OverflowError) as exc:
         raise SpecError(str(exc)) from exc
 
 
-def _load(path, cleanup_only, readiness):
-    path = Path(path).resolve()
-    _need(path.exists(), f"trial file not found: {path}")
-    raw = tomllib.loads(_read(path))
+def _load(path, raw, cleanup_only, readiness):
     base = path.parent
-    plugins.load(base)
 
     trial = dict(raw.get("trial") or {})
     _need(_ID.match(str(trial.get("id", ""))), "trial.id must be a short lowercase slug")
@@ -85,7 +92,7 @@ def _load(path, cleanup_only, readiness):
     for key in ("repetitions", "parallel", "timeout_seconds", "narrate_timeout_seconds", "order_seed"):
         try:
             trial[key] = int(trial[key])
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, OverflowError):   # OverflowError: inf
             raise SpecError(f"trial.{key} must be an integer") from None
     _need(trial["repetitions"] >= 1, "trial.repetitions must be >= 1")
     _need(trial["parallel"] >= 1, "trial.parallel must be >= 1")
@@ -111,13 +118,13 @@ def _load(path, cleanup_only, readiness):
     prompt_path = (Path(trial["output_dir"]) / "task-prompt.md" if saved_profiles is not None
                    else (base / task["prompt_file"]).resolve())
     _need(prompt_path.exists(), f"task prompt not found: {prompt_path}")
-    prompt_bytes = prompt_path.read_bytes()
+    prompt_bytes = _read(prompt_path, "task prompt")
     _need(prompt_bytes.strip(), "task prompt is empty")
     if saved_profiles is not None:
         _need(sha256_bytes(prompt_bytes) == saved_plan.get("task_prompt_sha256"),
               "saved task prompt does not match the original matrix plan")
     task.update(prompt_path=str(prompt_path), prompt_sha256=sha256_bytes(prompt_bytes),
-                prompt_text=prompt_bytes.decode("utf-8"))
+                prompt_text=_text(prompt_bytes, prompt_path, "task prompt"))
     task.setdefault("materials", [])
     task.setdefault("human", "unavailable")
     # The account the worker acts in, checked by doctor in the worker's own tool shell.
@@ -144,7 +151,7 @@ def _load(path, cleanup_only, readiness):
             entry.setdefault("type", "shell")
             try:
                 entry["timeout"] = int(item.get("timeout", 600))
-            except (TypeError, ValueError):
+            except (TypeError, ValueError, OverflowError):
                 raise SpecError(f"{key}[{i}].timeout must be an integer") from None
             if key != "verify":
                 _need(entry["type"] == "shell", f"{key}[{i}].type must be shell (only [[verify]] has other check types)")
