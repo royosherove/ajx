@@ -297,7 +297,8 @@ When a `--json` command fails, it prints the usual error line on stderr and a
 document with `ok: false`, `exit_code` and `error` (`type`: `trial_file_error`,
 `usage`, `console_error`, `locked`, `stage_refused`, `cleanup_unconfirmed`,
 `interrupted` or `error`; `message`) on stdout. This includes missing arguments
-and malformed options. Help remains human-readable.
+and malformed options; for these `message` is the whole sentence that follows
+`error: ` on stderr. Help remains human-readable.
 `ajx console state`, `since`, `wait` and `list --json` print the console's own
 JSON, as in the Python CLI.
 
