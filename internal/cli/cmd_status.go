@@ -216,6 +216,10 @@ func noRunsYet(path string, sp util.M) string {
 	if isDir(path) {
 		path = filepath.Join(path, "trial.toml")
 	}
+	// absolute, so the commands paste from any folder
+	if abs, err := filepath.Abs(path); err == nil {
+		path = abs
+	}
 	return "No runs yet. Check the plan with: " + initCommand("validate", path) +
 		"\nWhen ready and authorized, start with: " + initCommand("run", path)
 }
