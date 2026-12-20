@@ -307,6 +307,14 @@ func TestStatusBeforeAnyRunSaysSoAndNamesTheNextCommands(t *testing.T) {
 			t.Errorf("status %s: code=%d\n%s", path, code, text)
 		}
 	}
+	// A relative path is printed absolute, so the commands paste from any folder.
+	t.Chdir(filepath.Dir(dir))
+	for _, path := range []string{"it's new", "./it's new/trial.toml"} {
+		code, text, _ := run(t, "status", path)
+		if code != 0 || !strings.HasSuffix(text, "  verified\n"+want) {
+			t.Errorf("status %s: code=%d\n%s", path, code, text)
+		}
+	}
 	// A planned output folder has no trial file to name.
 	out := filepath.Join(t.TempDir(), "matrix")
 	if err := os.MkdirAll(out, 0o755); err != nil {

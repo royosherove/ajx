@@ -132,6 +132,32 @@ class StatusWithoutSecretsTest(OfflineTrialCase):
             f"No runs yet. Check the plan with: ajx validate '{path}'",
             f"When ready and authorized, start with: ajx run '{path}'"])
 
+    def _status_lines(self, *argv):
+        import contextlib
+        import io
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()):
+            code = cli().main(["status", *argv])
+        self.assertEqual(code, 0, out.getvalue())
+        return out.getvalue().splitlines()[1:]
+
+    def test_status_before_any_run_names_the_trial_file_of_a_trial_folder(self):
+        path = bedrock_trial(self.root, auth_env=self.REFERENCES)
+        self.assertEqual(self._status_lines(str(path.parent)), [
+            f"No runs yet. Check the plan with: ajx validate '{path}'",
+            f"When ready and authorized, start with: ajx run '{path}'"])
+        relative = os.path.relpath(path)
+        self.assertEqual(self._status_lines(relative), [
+            f"No runs yet. Check the plan with: ajx validate '{os.path.abspath(relative)}'",
+            f"When ready and authorized, start with: ajx run '{os.path.abspath(relative)}'"])
+
+    def test_status_says_no_runs_yet_only_for_a_trial_or_an_output_folder(self):
+        unrelated = self.root / "unrelated"
+        unrelated.mkdir()
+        self.assertEqual(self._status_lines(str(unrelated)), [])
+        (unrelated / "matrix-plan.json").write_text("{}")
+        self.assertEqual(self._status_lines(str(unrelated)), ["No runs yet."])
+
 
 class BedrockRegionMirrorTest(OfflineTrialCase):
     """botocore reads AWS_DEFAULT_REGION while Claude Code and the AWS CLI read AWS_REGION: a claude-bedrock
