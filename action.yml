@@ -47,12 +47,29 @@ runs:
         AJX_ACTION_POLICY: ${{ inputs.policy }}
       run: |
         set -euo pipefail
-        # Every way out sets the outputs. Without a run of `ajx ci` there is no
-        # verdict to trust: inconclusive, the code of an invalid configuration.
+        # Every way out goes through finish, which sets the outputs. Until
+        # `ajx ci` has run there is no verdict to trust: inconclusive, with the
+        # code of an invalid configuration, and no results folder.
+        verdict=inconclusive code=2 results='' token='' pid='' cancelled=''
+        finish() {
+            trap - EXIT INT TERM
+            if [[ -n "$token" ]]; then echo "::$token::"; fi
+            printf 'verdict=%s\nexit-code=%s\nresults-dir=%s\n' "$verdict" "$code" "$results" >> "$GITHUB_OUTPUT" || true
+            exit "$code"
+        }
+        trap finish EXIT
+        # The runner signals only this shell when a job is cancelled. Pass the
+        # signal on, so `ajx ci` stops its worker, cleans up and writes its
+        # result; before it has started, remember the cancel and do not start it.
+        on_signal() {
+            cancelled=1
+            if [[ -n "$pid" ]]; then kill "-$1" "$pid" 2>/dev/null || true; fi
+        }
+        trap 'on_signal INT' INT
+        trap 'on_signal TERM' TERM
         fail() {
             echo '::endgroup::'
             printf '::error title=AJX CI::%s\n' "$1"
-            printf 'verdict=inconclusive\nexit-code=2\nresults-dir=\n' >> "$GITHUB_OUTPUT"
             exit 2
         }
 
@@ -66,6 +83,14 @@ runs:
         done
         [[ -n "$AJX_ACTION_TRIAL" ]] || fail 'the trial input is empty'
 
+        out=$AJX_ACTION_OUTPUT_DIR
+        if [[ -z "$out" ]]; then out=$(mktemp -d "$RUNNER_TEMP/ajx-ci.XXXXXX"); fi
+        case "$out" in /*) ;; *) out="$PWD/$out" ;; esac
+        # Files of an earlier evaluation must not pass for the result of this one.
+        if [[ -e "$out" ]]; then
+            [[ -d "$out" && -z "$(ls -A "$out")" ]] || fail "output-dir is not an empty folder: $out"
+        fi
+
         tools=$(mktemp -d "$RUNNER_TEMP/ajx-action.XXXXXX")
         echo '::group::Get ajx'
         if [[ "$AJX_ACTION_VERSION" == source ]]; then
@@ -73,10 +98,10 @@ runs:
                 fail 'version: source builds ajx and needs Go on the runner; add actions/setup-go before this step, or name a release tag'
             go version || true
             # vendor/ holds every dependency, so the build downloads no module.
-            # The caller's Go settings must not change what is built.
+            # GOFLAGS, GOWORK, GOOS and GOARCH of the job do not reach the build.
             (cd "$GITHUB_ACTION_PATH" &&
                 env -u GOOS -u GOARCH CGO_ENABLED=0 GOFLAGS=-mod=vendor GOWORK=off go build -o "$tools/ajx" ./cmd/ajx) ||
-                fail 'could not build ajx; it needs the Go version that the go.mod of the Action names, or a newer one (see the lines above)'
+                fail 'could not build ajx (see the lines above); the Go on the runner must be the version that the go.mod of the Action names, or newer'
             ajx="$tools/ajx"
         elif [[ "$AJX_ACTION_VERSION" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
             # The installer of this commit checks the download against the
@@ -92,41 +117,38 @@ runs:
         "$ajx" --version || fail 'the ajx that was fetched does not run'
         echo '::endgroup::'
 
-        out=$AJX_ACTION_OUTPUT_DIR
-        if [[ -z "$out" ]]; then out=$(mktemp -d "$RUNNER_TEMP/ajx-ci.XXXXXX"); fi
-        case "$out" in /*) ;; *) out="$PWD/$out" ;; esac
         args=(ci "--output=$out")
         if [[ -n "$AJX_ACTION_POLICY" ]]; then args+=("--policy=$AJX_ACTION_POLICY"); fi
 
         # What a trial prints must not reach the runner as a workflow command.
-        token=$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')
-        [[ ${#token} -eq 32 ]] || fail 'could not make a random token'
-        echo "::stop-commands::$token"
+        random=$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')
+        [[ ${#random} -eq 32 ]] || fail 'could not make a random token'
+        if [[ -n "$cancelled" ]]; then
+            code=130
+            fail 'the job was cancelled before ajx ci started'
+        fi
+        echo "::stop-commands::$random"
+        token=$random
 
         # "--" ends the options, so a trial path that starts with "-" stays a path.
-        # The runner signals only this shell when a job is cancelled; pass the
-        # signal on, so `ajx ci` stops its worker, cleans up and writes its result.
-        "$ajx" "${args[@]}" -- "$AJX_ACTION_TRIAL" </dev/null &
+        # The trial gets neither the files that set this step's outputs, the
+        # job's environment and PATH, nor the inputs.
+        env -u GITHUB_OUTPUT -u GITHUB_ENV -u GITHUB_PATH -u GITHUB_STATE \
+            -u AJX_ACTION_TRIAL -u AJX_ACTION_VERSION -u AJX_ACTION_OUTPUT_DIR -u AJX_ACTION_POLICY \
+            "$ajx" "${args[@]}" -- "$AJX_ACTION_TRIAL" </dev/null &
         pid=$!
-        trap 'kill -INT "$pid" 2>/dev/null || true' INT
-        trap 'kill -TERM "$pid" 2>/dev/null || true' TERM
         code=0
         wait "$pid" || code=$?
         while kill -0 "$pid" 2>/dev/null; do
             code=0
             wait "$pid" || code=$?
         done
-        trap - INT TERM
-        echo "::$token::"
+        pid=''
 
+        results=$out
         case "$code" in
             0) verdict=passed ;;
             1) verdict=failed ;;
             *) verdict=inconclusive ;;
         esac
-        {
-            printf 'verdict=%s\n' "$verdict"
-            printf 'exit-code=%s\n' "$code"
-            printf 'results-dir=%s\n' "$out"
-        } >> "$GITHUB_OUTPUT"
         exit "$code"

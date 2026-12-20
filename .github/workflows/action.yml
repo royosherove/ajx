@@ -104,3 +104,21 @@ jobs:
           done
           [[ "$found" -ge 1 ]]
           cat "$RESULTS/ci-summary.md"
+      - name: Run the Action again on the folder it just filled
+        id: again
+        if: matrix.go == 'runner'
+        continue-on-error: true
+        uses: ./
+        with:
+          trial: ${{ runner.temp }}/trial/trial.toml
+          output-dir: ${{ steps.ajx.outputs.results-dir }}
+      - name: Check that a used folder is refused and not handed on
+        if: matrix.go == 'runner'
+        env:
+          VERDICT: ${{ steps.again.outputs.verdict }}
+          CODE: ${{ steps.again.outputs.exit-code }}
+          RESULTS: ${{ steps.again.outputs.results-dir }}
+          OUTCOME: ${{ steps.again.outcome }}
+        run: |
+          echo "verdict=$VERDICT exit-code=$CODE step outcome=$OUTCOME results-dir=$RESULTS"
+          [[ "$VERDICT" == inconclusive && "$CODE" == 2 && "$OUTCOME" == failure && -z "$RESULTS" ]]

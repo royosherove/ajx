@@ -535,6 +535,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      # Install the harness that the trial names here.
       - name: Agent usability check
         id: ajx
         uses: royosherove/ajx@COMMIT
@@ -560,7 +561,7 @@ request.
 |---|---|
 | `trial` | the trial file or its folder, relative to the workspace (required) |
 | `version` | `source` (default) builds `ajx` from the Action's own commit with the Go on the runner; a release tag such as `v1.2.3` downloads that release and checks it against the release's `SHA256SUMS` |
-| `output-dir` | folder for the result files; it must hold no earlier attempts (default: a new folder under the runner's temp folder) |
+| `output-dir` | folder for the result files; it must be empty or not exist yet (default: a new folder under the runner's temp folder) |
 | `policy` | an acceptance policy file, passed as `--policy` |
 
 | Output | Meaning |
@@ -575,6 +576,8 @@ the verdict is `passed`. The outputs are set either way: read them in a later
 step with `if: ${{ !cancelled() }}`. When `ajx` could not be fetched or an input
 was refused, nothing ran: `verdict` is `inconclusive`, `exit-code` is `2` and
 `results-dir` is empty. The job page shows the step summary that `ajx ci` writes.
+The worker runs as the same user as the step, so treat the outputs as a report,
+not as proof against a worker that tries to cheat.
 
 - `version: source` with a full commit ID fixes the code and every dependency.
   The Go compiler is the runner's: it must be the Go version that `go.mod`
@@ -589,7 +592,8 @@ was refused, nothing ran: `verdict` is `inconclusive`, `exit-code` is `2` and
 - Do not run it under `pull_request_target`: the trial and the product come
   from the checkout, and that event would run a fork's code with your secrets.
 - When the job is cancelled, the Action passes the signal on, so `ajx ci` stops
-  its worker and cleans up. What the model did until then is still paid for.
+  its worker and cleans up; a cancel that comes before `ajx ci` has started
+  keeps it from starting. What the model did until then is still paid for.
 - Lines that the trial prints are not obeyed as workflow commands.
 - It needs `bash` and a Linux or macOS runner.
 
