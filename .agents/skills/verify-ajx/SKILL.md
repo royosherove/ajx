@@ -31,9 +31,13 @@ time it is called.
   start** on it, and never plain `ajx doctor` on it (that checks sign-in).
 - **Run `ajx` only through `$V ajx`.** It gives each call an empty environment, a
   throwaway home folder and refusing stand-ins for agent, `aws` and `docker`
-  commands. A bare `bin/ajx` has none of that. It also refuses an argument that
-  is a path outside this run's `scratch/work`, so a drive cannot reach someone
-  else's trial or console.
+  commands. A bare `bin/ajx` has none of that. It also refuses any word that,
+  read as a path, points outside this run's `scratch/work`: an absolute path,
+  `..`, a link that leads out, the part after `=`, a word that starts with `-`
+  (after `--`, `ajx` reads that as a path too), and any word that starts with
+  `~`. So a drive cannot read, start or stop a trial or console of another run.
+  The check is on the words of the command. It does not look inside a trial
+  file: a path written in a `trial.toml` is followed by `ajx` as usual.
 - **Never `ajx console stop --all`** and never `ajx update`. The first stops every
   console of this user, including other people's work; the second contacts the
   release server. The helper refuses both, in any spelling (`ajx` accepts shortened
@@ -131,10 +135,12 @@ It prints what `ajx` printed, returns `ajx`'s exit code, and writes
 so an earlier record is never overwritten. Prefer `--json` where a
 command has it and assert on fields, not on wording.
 
-**The browser.** `$V browser RUN LABEL TARGET STEP...` opens a page in headless
-Chromium and runs the steps in order. `TARGET` is a trial folder whose console is
-running, or an `.html` file, both relative to `scratch/work`; a target outside this
-run's `scratch/work` is refused:
+**The browser.** `$V browser RUN LABEL TARGET [--timeout N] STEP...` opens a page
+in headless Chromium and runs the steps in order. `TARGET` is a trial folder whose
+console this run started and still runs, or an `.html` file, both relative to
+`scratch/work`; a target outside this run's `scratch/work` is refused. After
+`TARGET` only `--timeout N` and steps are accepted; any other word is refused, so
+the evidence folder, the label and the target are always the ones named here:
 
 ```sh
 $V browser "$RUN" start demo 'click=button:Check and start' tab=Live shot=live
@@ -152,15 +158,30 @@ $V browser "$RUN" index ex/index.html snap=index shot=index
 | `shot=NAME` | saves a full-page screenshot as `LABEL-NAME.png` |
 
 `NAME` takes letters, digits, `.`, `-` and `_`. A call that would write over a
-file already in the evidence is refused with exit code 2 before the page opens:
-pick another label or name.
+file already in the evidence, or through a link someone put there (also a link
+that points at nothing), is refused with exit code 2 before the page opens: pick
+another label or name.
 
 Each call is a new page, so a recipe that clicks and then reads does both in one
-call. Exit code 0 means every step worked; 3 means a step failed (`LABEL-failed.png`
-shows the page); 4 means the page asked for something outside `127.0.0.1` (it is
-listed in `LABEL.requests.txt`; the browser has no way out, because every other
-address goes to a proxy that does not exist); 5 means
-the page logged an error (`LABEL.console-errors.txt` has it).
+call. Exit codes, first match wins: 3 means a step failed (`LABEL-failed.png`
+shows the page); 4 means the page asked for something outside `127.0.0.1` and the
+ask is listed in `LABEL.requests.txt`; 5 means the page logged an error
+(`LABEL.console-errors.txt` has it); 0 means none of these.
+
+The browser has no way off the machine: no name is looked up, and every address
+but `127.0.0.1` goes to a proxy the driver runs itself, which answers nothing and
+writes down what was asked.
+
+| Attempt by the page | Blocked | Listed, exit 4 |
+|---|---|---|
+| a page, script, image, `fetch`, beacon or WebSocket, by address or by name | yes | yes, once each (`GET http://...` or `CONNECT host:port`) |
+| the same after a redirect, also to another `127.x` address | yes | yes |
+| WebRTC TURN over TCP | yes | yes |
+| WebRTC STUN or TURN over UDP, WebTransport | yes | **no**: the browser stops these itself. WebTransport logs a page error (exit 5); UDP WebRTC leaves no trace |
+| `preconnect` and `dns-prefetch` hints | yes | no |
+
+So exit 0 with `none left 127.0.0.1` means: no page load, script call or socket
+asked for another address. It does not rule out a UDP attempt that was blocked.
 
 Stable handles in the console: the four tabs (`role=tab`), the buttons
 **Check and start**, **Check now** and **Stop console**, and the region
@@ -183,14 +204,17 @@ survives cleanup:
 
 - `LABEL.meta`, `.out`, `.err` for every command;
 - `LABEL-NAME.aria.txt` and `.png` for every page looked at, with `LABEL.steps.txt`,
-  `LABEL.requests.txt` (requests the page tried to send off this machine; they are
-  blocked) and `LABEL.console-errors.txt`;
+  `LABEL.requests.txt` (what the page asked for off this machine, as the table
+  above says; all of it is blocked) and `LABEL.console-errors.txt`;
 - `tripwire.log`: every agent, `aws` or `docker` command a drive tried to start by
   name. A call by full path goes around the stand-ins and is not seen;
 - `kept/`: files the app wrote. Copy them before cleanup:
   `$V keep "$RUN" demo/ajx-reports` (paths relative to `scratch/work`; a path kept
-  before is refused, not replaced, and so is one that leaves `scratch/work`
-  through a link).
+  before is refused, not replaced, and so is one that leaves `scratch/work` or
+  `evidence/kept` through a link, or lands on a link).
+- No record is written over an earlier one or through a link: `.meta`, `.out` and
+  `.err` are made new for each call, and a label that is taken moves on to
+  `LABEL-2`.
 
 Evidence can hold local paths and the page key of a console that has since stopped.
 Keep it out of commits, issues and pull requests; quote only what a reader needs.
@@ -254,7 +278,8 @@ nothing and exits 1.
 A process the run did not start is never signalled. If one sits in the run's
 scratch folder (your own shell after `cd`, say) or, on Linux, holds a file open
 there, cleanup names it, stops and deletes nothing and exits 1: move it out and run cleanup
-again. Cleanup works without a build.
+again. Cleanup works without a build. It refuses to run from inside the scratch
+folder, and from a process that itself carries this run's mark.
 
 Two limits. A process that drops its environment, outlives its parent and works
 outside the run folder carries no mark and is not seen. And the console demo
@@ -273,8 +298,8 @@ are yours to delete when their evidence is no longer needed.
 
 ## Helpers
 
-All three are in `scripts/` and are executable: `verify-ajx` (the one you call),
-`browser.py` and `run-procs.py`.
+All four are in `scripts/` and are executable: `verify-ajx` (the one you call),
+`browser.py`, `run-procs.py` and `test-guards`.
 
 | Command | Use |
 |---|---|
@@ -284,7 +309,7 @@ All three are in `scripts/` and are executable: `verify-ajx` (the one you call),
 | `$V doctor RUN` | the read-only health check above |
 | `$V ajx RUN LABEL ARGS...` | run `ajx ARGS...` inside the run and record it |
 | `$V fake-trial RUN NAME [pass\|fail]` | write a trial with a shell worker and the simulated reporter |
-| `$V browser RUN LABEL TARGET STEP...` | drive a page (`scripts/browser.py` is the driver; call it through the helper) |
+| `$V browser RUN LABEL TARGET [--timeout N] STEP...` | drive a page (`scripts/browser.py` is the driver; call it only through the helper) |
 | `$V keep RUN PATH...` | copy files or folders from `scratch/work` into `evidence/kept/` |
 | `$V cleanup RUN` | stop this run's processes, delete its scratch, keep its evidence |
 
@@ -292,6 +317,13 @@ All three are in `scripts/` and are executable: `verify-ajx` (the one you call),
 `scripts/run-procs.py --guests RUN` the ones it did not start that sit in its
 scratch folder. Doctor and cleanup call it, and you can too when cleanup says
 something is still alive.
+
+`scripts/test-guards` checks every refusal named in this file: stop-all and
+update in each spelling, each word form of a path that leaves the run, the page
+driver's own options, links planted in the evidence, and cleanup under the run's
+mark. It starts no real `ajx` and no browser (the stand-in for `ajx` is
+`/bin/echo`), makes two run folders of its own and removes them. Run it after any
+change to a script here; it must end with `all N checks hold`.
 
 ## Keeping this skill true
 

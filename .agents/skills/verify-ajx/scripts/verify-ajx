@@ -2,7 +2,10 @@
 # Helper for the verify-ajx skill. Run it from anywhere inside an AJX checkout.
 # Usage is in ../SKILL.md; `verify-ajx help` prints the same list.
 set -euo pipefail
-unset AJX_VERIFY_RUN  # the mark of a run's processes; the helper itself never carries it
+# The mark of a run's processes. The helper itself never carries it, but it
+# remembers a mark it was called with: cleanup refuses to run under one.
+caller_mark=${AJX_VERIFY_RUN:-}
+unset AJX_VERIFY_RUN
 
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)
 skill=$(dirname "$here")
@@ -24,7 +27,7 @@ verify-ajx new [label]                make a run folder; prints its path
 verify-ajx doctor RUN                 read-only: is this build and this run worth driving?
 verify-ajx ajx RUN LABEL ARGS...      run `ajx ARGS...` in the run's scratch folder and record it
 verify-ajx fake-trial RUN NAME [pass|fail]   write a trial whose worker is a shell one-liner
-verify-ajx browser RUN LABEL TARGET STEP...  drive a page; see scripts/browser.py --help
+verify-ajx browser RUN LABEL TARGET [--timeout N] STEP...  drive a page; steps are listed in SKILL.md
 verify-ajx keep RUN PATH...           copy files or folders from the run's scratch folder into its evidence
 verify-ajx cleanup RUN                stop what this run started, delete its scratch, keep its evidence
 EOF
@@ -141,22 +144,56 @@ safe_name() {
     [ "${#1}" -le 60 ] || die "$2: 60 characters at most"
 }
 
-# Is PATH (which need not exist yet) inside this run's scratch/work folder,
-# once every link and .. in it is followed?
+# Is PATH (which need not exist yet) inside this run's scratch/work folder?
+# It must be inside both ways a program can read it: with every link followed,
+# and with ".." cut out as text first (ajx does the second).
 in_work() {
-    local real
-    real=$(python3 -c 'import os,sys; print(os.path.realpath(sys.argv[1]))' "$2")
-    case "$real" in "$1/scratch/work"|"$1/scratch/work"/*) return 0 ;; esac
-    return 1
+    python3 - "$1/scratch/work" "$2" <<'PY'
+import os, sys
+work, path = sys.argv[1], sys.argv[2]
+for real in (os.path.realpath(path), os.path.realpath(os.path.normpath(path))):
+    if real != work and not real.startswith(work + "/"):
+        sys.exit(1)
+PY
+}
+
+# Refuse WORD when, read as a path, it points outside this run's scratch/work.
+# Every word is checked, whatever it starts with: after "--" ajx reads a word
+# such as "-d/../.." as a path too.
+check_word() {
+    local run=$1 word=$2 part
+    # The word itself, what follows "=" (--out=PATH, x=PATH), and what follows
+    # a one-letter option (-oPATH).
+    for part in "$word" "${word#*=}" "${word#-?}"; do
+        part=${part#file://}
+        case "$part" in
+            "") ;;
+            "~"*) die "refused: '$word' names a home folder; use a path inside this run's scratch/work" ;;
+            /*) in_work "$run" "$part" || die "refused: '$word' is outside this run's scratch/work" ;;
+            *) if [ "${part#*/}" != "$part" ] || [ "$part" = .. ] || [ -e "$run/scratch/work/$part" ] || [ -L "$run/scratch/work/$part" ]; then
+                   in_work "$run" "$run/scratch/work/$part" || die "refused: '$word' is outside this run's scratch/work"
+               fi ;;
+        esac
+    done
 }
 
 # Reserve LABEL (or LABEL-2, LABEL-3, ...) in the evidence folder without ever
 # overwriting an earlier record, also when two calls race. Prints the label.
+# Each file named by a suffix (.meta, and .out .err for an ajx call) is made
+# new here: "set -C" never writes over a file and never through a link, also
+# a link that points at nothing.
 claim_label() {
-    local run=$1 label=$2 cand=$2 n=2
+    local run=$1 label=$2 cand=$2 n=2 suffix taken; shift 2
     safe_name "$label" label
-    while ! (set -C; : > "$run/evidence/$cand.meta") 2>/dev/null; do
-        [ -e "$run/evidence/$cand.meta" ] || die "cannot write evidence/$cand.meta"
+    while :; do
+        taken=0
+        for suffix in "$@"; do
+            if [ -e "$run/evidence/$cand$suffix" ] || [ -L "$run/evidence/$cand$suffix" ]; then taken=1; fi
+        done
+        if [ "$taken" = 0 ]; then
+            if (set -C; for suffix in "$@"; do : > "$run/evidence/$cand$suffix" || exit 1; done) 2>/dev/null; then break; fi
+            [ -e "$run/evidence/$cand${1}" ] || die "cannot write evidence/$cand$1"
+        fi
         cand="$label-$n"; n=$((n + 1))
     done
     printf '%s\n' "$cand"
@@ -271,21 +308,10 @@ cmd_ajx() {
     done
     # A path that leaves this run's work folder could reach someone else's
     # trial or console, also through a link a worker left in the work folder.
-    # Every word that can be a path is followed to where it really points.
-    for arg in "$@"; do
-        case "$arg" in -*=*) arg=${arg#*=} ;; esac
-        arg=${arg#file://}
-        case "$arg" in
-            -*|"") continue ;;
-            /*) in_work "$run" "$arg" || die "refused: '$arg' is outside this run's scratch/work" ;;
-            *) if [ -e "$run/scratch/work/$arg" ] || [ -L "$run/scratch/work/$arg" ] || [ "${arg#*/}" != "$arg" ]; then
-                   in_work "$run" "$run/scratch/work/$arg" || die "refused: '$arg' is outside this run's scratch/work"
-               fi ;;
-        esac
-    done
+    for arg in "$@"; do check_word "$run" "$arg"; done
     need_ajx
     # A label used before gets a number, so nothing recorded is overwritten.
-    label=$(claim_label "$run" "$label")
+    label=$(claim_label "$run" "$label" .meta .out .err)
     local out="$run/evidence/$label" code=0 started
     started=$(date -u +%Y-%m-%dT%H:%M:%SZ)
     in_run_env "$run" "${ajx_cmd[@]}" "$@" >"$out.out" 2>"$out.err" </dev/null || code=$?
@@ -332,7 +358,9 @@ cmd_keep() {
         src="$run/scratch/work/$item"
         [ -e "$src" ] || die "nothing at scratch/work/$item"
         in_work "$run" "$src" || die "keep copies only what is really inside scratch/work, not through a link: $item"
-        [ ! -e "$run/evidence/kept/$item" ] || die "already kept, not overwritten: evidence/kept/$item"
+        if [ -e "$run/evidence/kept/$item" ] || [ -L "$run/evidence/kept/$item" ]; then
+            die "already kept, or a link sits there; not overwritten: evidence/kept/$item"
+        fi
         case "$(python3 -c 'import os,sys; print(os.path.realpath(sys.argv[1]))' "$run/evidence/kept/$(dirname "$item")")/" in
             "$run/evidence/kept/"*) ;;
             *) die "not kept: evidence/kept/$(dirname "$item") leads outside the evidence through a link" ;;
@@ -344,10 +372,23 @@ cmd_keep() {
 }
 
 cmd_browser() {
-    local run label target py code=0
+    local run label target py code=0 timeout=120 word
     run=$(open_run "${1:-}"); label=${2:-}; target=${3:-}
-    [ -n "$target" ] || die "usage: verify-ajx browser RUN LABEL TARGET STEP..."
+    [ -n "$target" ] || die "usage: verify-ajx browser RUN LABEL TARGET [--timeout N] STEP..."
     shift 3
+    # The helper alone chooses the driver's evidence folder, label and target.
+    # After TARGET only "--timeout N" and steps (VERB=...) are accepted, so no
+    # word can be read as one of the driver's own options.
+    if [ "${1:-}" = --timeout ]; then
+        case "${2:-}" in ""|*[!0-9]*) die "--timeout takes a whole number of seconds" ;; esac
+        timeout=$2; shift 2
+    fi
+    for word in "$@"; do
+        case "$word" in
+            tab=*|click=*|fill=*|press=*|wait=*|gone=*|snap=*|shot=*) ;;
+            *) die "not a step: '$word' (steps are tab= click= fill= press= wait= gone= snap= shot=; --timeout N goes right after TARGET)" ;;
+        esac
+    done
     py=${AJX_VERIFY_BROWSER_PY:-$tools/venv/bin/python}
     [ -x "$py" ] || die "no browser tools: run 'verify-ajx tools', or point AJX_VERIFY_BROWSER_PY at a Python that has Playwright"
     # Only pages and consoles of this run: the target must be inside scratch/work.
@@ -371,8 +412,8 @@ except Exception: print("")' "$target/.ajx-console/server.json")
         [ -n "$port" ] && [ -n "$(lsof -a -iTCP:"$port" -sTCP:LISTEN -p "$served" -t 2>/dev/null)" ] \
             || die "server.json of $target names a port its console does not listen on"
     fi
-    label=$(claim_label "$run" "$label")
-    AJX_VERIFY_RUN="$run" "$py" "$here/browser.py" --evidence "$run/evidence" --label "$label" --target "$target" "$@" || code=$?
+    label=$(claim_label "$run" "$label" .meta)
+    AJX_VERIFY_RUN="$run" "$py" "$here/browser.py" --evidence "$run/evidence" --label "$label" --target "$target" --timeout "$timeout" -- "$@" || code=$?
     {
         printf 'command: browser %q' "${target#"$run"/scratch/work/}"; printf ' %q' "$@"; printf '\n'
         echo "finished: $(date -u +%Y-%m-%dT%H:%M:%SZ)"
@@ -396,6 +437,7 @@ wait_gone() {
 cmd_cleanup() {
     local run pid cmd trial left list asked
     run=$(run_dir "${1:-}")
+    [ "$caller_mark" != "$run" ] || die "cleanup was called by a process of this very run (AJX_VERIFY_RUN is set to it): call it from your own shell"
     # Nothing is stopped or deleted while someone else sits in the scratch folder.
     case "$(pwd -P)/" in "$run/scratch/"*) die "cleanup was called from inside the run's scratch folder: cd out of it first" ;; esac
     left=$(run_guests "$run")

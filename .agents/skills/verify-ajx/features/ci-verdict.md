@@ -29,7 +29,7 @@ Preconditions:
 
 - **Make the trials.** Write a passing and a failing fake trial. Run `$V fake-trial "$RUN" ci-good` and `$V fake-trial "$RUN" ci-bad fail`.
 - **Passing evaluation.** Run `$V ajx "$RUN" ci-good ci ci-good/trial.toml --output good-out`. Exit code `0`; stdout has `ci: decision passed` and `1 run(s) planned, 1 passed, 0 failed`.
-- **Result file.** Read the decision in a second view. Run `grep -n '"decision"\|"exit_code"' "$RUN/scratch/work/good-out/ci-result.json" | head -4; ls "$RUN/scratch/work/good-out"`. `"decision": "passed"` and `"exit_code": 0`; the folder holds `ci-result.json`, `junit.xml`, `ci-summary.md`, `ci-doctor.txt`, `index.html` and `runs/`.
+- **Result file.** Read the decision in a second view. Run `grep -n '"decision"\|"exit_code"' "$RUN/scratch/work/good-out/ci-result.json" | head -4; ls "$RUN/scratch/work/good-out"`. `"decision": "passed"` and `"exit_code": 0`; the folder holds `ci-result.json`, `junit.xml`, `ci-summary.md`, `ci-doctor.txt`, `index.html`, `matrix-plan.json`, `matrix.json`, `matrix.md`, `task-prompt.md` and `runs/`.
 - **Readiness was checked.** Run `tail -1 "$RUN/scratch/work/good-out/ci-doctor.txt"`. The line starts with `READY`.
 - **Failing evaluation.** Run `$V ajx "$RUN" ci-bad ci ci-bad/trial.toml --output bad-out`. Exit code `1`; stdout has `ci: decision failed (success_rate_below_target)`.
 - **Failure details.** Run `grep -o '"code": "[a-z_]*"' "$RUN/scratch/work/bad-out/ci-result.json"; grep -c '<failure' "$RUN/scratch/work/bad-out/junit.xml"`. The codes are `verification_failed` and `success_rate_below_target`; the count of `<failure` is at least `1`.

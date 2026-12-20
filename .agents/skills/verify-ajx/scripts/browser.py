@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Drive one AJX page in headless Chromium and keep proof of what it showed.
 
-Called through `verify-ajx browser RUN LABEL TARGET STEP...`. TARGET is a trial
+Called only through `verify-ajx browser RUN LABEL TARGET [--timeout N] STEP...`,
+which chooses the evidence folder, the label and the target itself. TARGET is a trial
 folder with a running console (its link is read from .ajx-console/server.json)
 or an .html file. Steps run in order:
 
@@ -14,27 +15,35 @@ or an .html file. Steps run in order:
   snap=NAME             save the page's accessibility tree as LABEL-NAME.aria.txt
   shot=NAME             save a full-page screenshot as LABEL-NAME.png
 
-Nothing but 127.0.0.1 can be reached: the browser is given a proxy that does not
-exist for every other address, and WebRTC may not go around it. A request to
-another address is listed in LABEL.requests.txt and makes the exit code 4: these pages are meant to work
-without the network. NAME takes letters, digits, . - and _ only, and no file
-already in the evidence is ever overwritten.
+Nothing but 127.0.0.1 can be reached. Every other address is sent to a proxy
+that this script runs on 127.0.0.1 for the length of the drive; it answers no
+request, it only writes down what was asked for. No name is looked up, and
+WebRTC may not go around the proxy. What the proxy saw is listed, once each, in
+LABEL.requests.txt and makes the exit code 4: these pages are meant to work
+without the network. A WebRTC attempt (STUN, TURN) is stopped inside the
+browser before it reaches the proxy, so it is blocked but NOT listed.
+
+NAME takes letters, digits, . - and _ only. No file already in the evidence is
+ever overwritten, and nothing is written through a link.
 Errors the page logs go to LABEL.console-errors.txt and make the exit code 5.
-Exit codes: 0 done, 3 a step failed (LABEL-failed.png shows the page), 4 the page
-asked the network, 5 the page logged an error.
+Exit codes, first match wins: 3 a step failed (LABEL-failed.png shows the page),
+4 the page asked for something off this machine, 5 the page logged an error,
+0 none of these.
 """
 import argparse
 import json
 import pathlib
 import re
+import os
+import socketserver
 import sys
+import threading
 import urllib.parse
-
-from playwright.sync_api import Error, sync_playwright
 
 
 def main():
-    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter,
+                                 allow_abbrev=False)
     ap.add_argument("--evidence", required=True, type=pathlib.Path)
     ap.add_argument("--label", required=True)
     ap.add_argument("--target", required=True, type=pathlib.Path)
@@ -58,8 +67,16 @@ def main():
                 ap.error(f"{step}: the name takes letters, digits, . - and _ only")
             planned.append(out(f"-{rest}.aria.txt" if verb == "snap" else f"-{rest}.png"))
     for path in planned:
-        if path.exists() or planned.count(path) > 1:
-            ap.error(f"{path.name} is already in the evidence or named twice: pick another label or name")
+        # is_symlink: a link that points at nothing "does not exist", yet a
+        # write would go through it.
+        if path.exists() or path.is_symlink() or planned.count(path) > 1:
+            ap.error(f"{path.name} is already in the evidence (or is a link there) or named twice: pick another label or name")
+
+    def save(path, data):
+        """Write a new file; never over a file and never through a link."""
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0), 0o644)
+        with os.fdopen(fd, "wb") as fh:
+            fh.write(data if isinstance(data, bytes) else data.encode())
 
     def local(u):
         parts = urllib.parse.urlsplit(u)
@@ -75,33 +92,44 @@ def main():
         url = args.target.resolve().as_uri()
     outside, problems, log = [], [], []
 
-    def gate(route):
-        if local(route.request.url):
-            route.continue_()
-        else:
-            outside.append(route.request.url)
-            route.abort()
+    class Recorder(socketserver.StreamRequestHandler):
+        """The proxy every non-127.0.0.1 request ends at: note it, refuse it."""
 
+        def handle(self):
+            try:
+                self.connection.settimeout(5)
+                words = self.rfile.readline(4096).decode("latin-1").split()
+                if len(words) >= 2:
+                    asked = f"{words[0]} {words[1]}"
+                    if asked not in outside:
+                        outside.append(asked)
+                self.wfile.write(b"HTTP/1.1 502 Blocked by verify-ajx\r\nConnection: close\r\nContent-Length: 0\r\n\r\n")
+            except OSError:
+                pass
+
+    class Proxy(socketserver.ThreadingTCPServer):
+        daemon_threads = True
+
+    # Imported here, not at the top: every refusal above works without Playwright.
+    from playwright.sync_api import Error, sync_playwright
+
+    proxy = Proxy(("127.0.0.1", 0), Recorder)
+    threading.Thread(target=proxy.serve_forever, daemon=True).start()
     with sync_playwright() as p:
-        # Everything but 127.0.0.1 goes to a proxy on a closed local port, so
-        # redirects, WebSockets and the like fail on this machine. The route
-        # below only adds a clear record for the requests it sees.
+        # Redirects, beacons, WebSockets and names all end at the recorder.
         # "<-loopback>" drops the browser's built-in exceptions (all of
         # 127.0.0.0/8 and the link-local ranges), so 127.0.0.1 is the only
         # address reached directly. No name is ever looked up.
         browser = p.chromium.launch(
-            args=["--proxy-server=http://127.0.0.1:9",
+            args=[f"--proxy-server=http://127.0.0.1:{proxy.server_address[1]}",
                   "--proxy-bypass-list=<-loopback>;127.0.0.1",
                   "--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1",
                   "--force-webrtc-ip-handling-policy=disable_non_proxied_udp",
                   "--webrtc-ip-handling-policy=disable_non_proxied_udp"],
         )
         context = browser.new_context(viewport={"width": 1280, "height": 900})
-        context.route("**/*", gate)  # every page and popup of this drive
-        context.on("request", lambda r: None if local(r.url) or r.url in outside else outside.append(r.url))
         page = context.new_page()
         page.set_default_timeout(args.timeout * 1000)
-        page.on("websocket", lambda w: None if local(w.url) else outside.append(w.url))
         page.on("console", lambda m: problems.append(m.text) if m.type == "error" else None)
         page.on("pageerror", lambda e: problems.append(str(e)))
         failed = None
@@ -128,19 +156,20 @@ def main():
                 elif verb == "gone":
                     page.get_by_text(rest).first.wait_for(state="hidden")
                 elif verb == "snap":
-                    out(f"-{rest}.aria.txt").write_text(page.locator("body").aria_snapshot() + "\n")
+                    save(out(f"-{rest}.aria.txt"), page.locator("body").aria_snapshot() + "\n")
                 elif verb == "shot":
-                    page.screenshot(path=str(out(f"-{rest}.png")), full_page=True)
+                    save(out(f"-{rest}.png"), page.screenshot(full_page=True))
                 log.append(f"ok   {step}")
         except Error as exc:
             failed = f"FAIL {step}: {str(exc).splitlines()[0]}"
             log.append(failed)
-            page.screenshot(path=str(out("-failed.png")), full_page=True)
+            save(out("-failed.png"), page.screenshot(full_page=True))
         browser.close()
+    proxy.shutdown()
 
-    out(".steps.txt").write_text("\n".join(log) + "\n")
-    out(".requests.txt").write_text("".join(u + "\n" for u in outside) or "none left 127.0.0.1\n")
-    out(".console-errors.txt").write_text("".join(t + "\n" for t in problems) or "none\n")
+    save(out(".steps.txt"), "\n".join(log) + "\n")
+    save(out(".requests.txt"), "".join(u + "\n" for u in outside) or "none left 127.0.0.1\n")
+    save(out(".console-errors.txt"), "".join(t + "\n" for t in problems) or "none\n")
     print("\n".join(log))
     print(f"requests outside this machine: {len(outside)}; page errors: {len(problems)}")
     if failed:
