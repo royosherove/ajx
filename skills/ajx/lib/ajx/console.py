@@ -36,7 +36,7 @@ from pathlib import Path
 from . import base, plan_edit, plugins, runner, spec as specmod
 from . import model_catalog
 from .report_ui import LABELS, STATUSES
-from .util import SKILL_ROOT, now, parse_ts, read_json, sha256_bytes
+from .util import SKILL_ROOT, now, parse_ts, sha256_bytes
 
 AJX_BIN = SKILL_ROOT / "bin" / "ajx"
 ASSETS = SKILL_ROOT / "assets"
@@ -560,18 +560,30 @@ def _cell_for_run(spec, rid):
     return None
 
 
-def _run_state(d):
-    """A run's state.json as the Go console reads it. A file that cannot be read, or that holds no
-    object, counts as an empty record; so does a stage mark or a stage record that is no object."""
+def read_json(path, default=None):
+    """A JSON file as the Go console reads it: one that is missing, cannot be read or does not parse
+    gives the default, and a byte that is no UTF-8 is replaced. The console shows a broken run folder;
+    it does not stop on one. (The runner reads with util.read_json and still refuses such a file.)"""
     try:
-        st = read_json(Path(d) / "state.json", {})
-    except (OSError, ValueError):
-        st = {}
+        return json.loads(Path(path).read_bytes().decode("utf-8", "replace"))
+    except (OSError, ValueError, RecursionError):
+        return default
+
+
+_RECORDS = (*runner.STAGES, "archived", "paths", "environment_cleanup")
+
+
+def _run_state(d):
+    """A run's state.json as the Go console reads it. A file that holds no object counts as an empty
+    record; so does a stage mark or a record that is no object."""
+    st = read_json(Path(d) / "state.json", {})
     if not isinstance(st, dict):
         return {}
     marks = st.get("stages") if isinstance(st.get("stages"), dict) else {}
-    st = {k: v for k, v in st.items() if k not in runner.STAGES or isinstance(v, dict)}
+    st = {k: v for k, v in st.items() if k not in _RECORDS or isinstance(v, dict)}
     st["stages"] = {k: v for k, v in marks.items() if isinstance(v, dict)}
+    if not isinstance(st.get("execute", {}).get("requested"), dict):
+        st.get("execute", {}).pop("requested", None)
     return st
 
 

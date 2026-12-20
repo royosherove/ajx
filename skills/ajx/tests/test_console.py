@@ -722,8 +722,21 @@ class SettingsAndErrorsTest(DemoCase):
                 self.assertEqual(run["error"], "the worker was cut off")
                 self.assertFalse(run["could_not_start"])  # no known duration, so no claim that it never started
                 self.assertEqual(console.snapshot(self.trial)["runs"][0]["execute"]["stopped_at"], stopped)
+        good = {"stages": marks, "execute": {"exit_code": 1, "requested": 5}, "archived": "x", "paths": [1],
+                "environment_cleanup": "x"}
+        write_json(rd / "state.json", good)   # records that are no objects
+        self.assertEqual(console.since(self.trial)["runs"][0]["error"], "the worker was cut off")
+        self.assertIsNone(console.snapshot(self.trial)["runs"][0]["model"])
+        (rd / "state.json").write_bytes(json.dumps(good).replace('"x"', '"\u00ff"').encode("latin-1"))   # no UTF-8
+        self.assertEqual(console.since(self.trial)["runs"][0]["exit_code"], 1)
+        for name in ("verify.json", "asks.json", "run.json", "teardown.json", "telemetry.narrate.json",
+                     "telemetry.execute.json"):
+            with self.subTest(garbled=name):
+                (rd / name).write_text("{not json")
+                self.assertEqual(console.since(self.trial)["runs"][0]["id"], "demo-r1")
+                self.assertTrue(console.snapshot(self.trial)["runs"][0]["started"])
         for text in ("", "{not json", "[1, 2]", "null", '"text"', '{"stages": [1], "execute": "x"}',
-                     '{"stages": {"execute": "done"}, "execute": [1]}'):
+                     '{"stages": {"execute": "done"}, "execute": [1]}', '{"x": ' + "[" * 20000 + "]" * 20000 + "}"):
             with self.subTest(state=text):
                 (rd / "state.json").write_text(text)
                 self.assertEqual(console.since(self.trial)["runs"], [])  # like a run folder with no record
