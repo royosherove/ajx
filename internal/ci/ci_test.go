@@ -338,3 +338,13 @@ func TestNoChecksEndsBeforeDoctorAndWorker(t *testing.T) {
 		})
 	}
 }
+
+// A cancelled evaluation says so, also for a trial with no check.
+func TestCancelledBeforeTheRunStaysInterruptedWithNoChecks(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	s := New(Options{Trial: writeTrial(t, 1, ""), Output: filepath.Join(t.TempDir(), "out")}, hooks(0, fakeRun(nil, nil)))
+	if code := s.Run(ctx); code != ExitInterrupted || codes(s.Result()) != "interrupted/inconclusive" {
+		t.Fatalf("%d %s", code, codes(s.Result()))
+	}
+}

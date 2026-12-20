@@ -350,6 +350,9 @@ func (s *Session) run(ctx context.Context) int {
 	s.mu.Unlock()
 	s.o.Say(fmt.Sprintf("ci: validate ok (%d run(s) planned, plan %s)", len(plan), util.Clip(planSha, 12)))
 
+	if ctx.Err() != nil {
+		return s.finish(Inconclusive, ExitInterrupted, reason("interrupted", SevInconclusive, "cancelled before the run started", nil))
+	}
 	// With no success check no attempt can show the task was done, whatever
 	// the worker does: end here, before doctor's commands and the paid run.
 	if len(util.List(sp["verify"])) == 0 {
@@ -357,9 +360,6 @@ func (s *Session) run(ctx context.Context) int {
 		return s.finish(Inconclusive, ExitInconclusive, reason("no_checks", SevInconclusive,
 			"the trial has no [[verify]] checks, so no attempt can show the task was done; nothing was run: "+
 				"add a [[verify]] check of the requested outcome to the trial file", nil))
-	}
-	if ctx.Err() != nil {
-		return s.finish(Inconclusive, ExitInterrupted, reason("interrupted", SevInconclusive, "cancelled before the run started", nil))
 	}
 	code, dlines, err := s.h.Doctor(o.Trial)
 	doctorFile := filepath.Join(out, "ci-doctor.txt")
