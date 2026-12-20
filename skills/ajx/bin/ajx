@@ -116,7 +116,12 @@ def cmd_init(args):
     reporter_name = args.reporter or (args.harness if plugins.get("harness", args.harness)().can_report else "claude-code")
     if reporter_name not in plugins.names("harness") or not plugins.get("harness", reporter_name)().can_report:
         raise specmod.SpecError(f"{reporter_name!r} has no restricted reporter adapter")
-    prompt_bytes = PROMPT_TEMPLATE.format(product=args.product).encode("utf-8")
+    product = args.product.strip(GO_SPACE)
+    if not product:
+        raise specmod.SpecError("--product must not be empty")
+    if re.search("[\ud800-\udfff]", product):   # bytes of the command line that are not UTF-8
+        raise specmod.SpecError("--product must be valid UTF-8 text")
+    prompt_bytes = PROMPT_TEMPLATE.format(product=product).encode("utf-8")
     if args.task is not None:
         if not args.task.strip():
             raise specmod.SpecError("--task must not be empty")
@@ -143,12 +148,15 @@ def cmd_init(args):
             raise specmod.SpecError("--max-budget-usd must be a finite positive number") from None
         if not math.isfinite(budget) or budget <= 0:
             raise specmod.SpecError("--max-budget-usd must be a finite positive number")
+    if args.id and not specmod._ID.fullmatch(args.id):
+        raise specmod.SpecError("--id must be a short lowercase slug")
     d = Path(args.dir).resolve()
     d.mkdir(parents=True, exist_ok=True)
     tid = args.id or _trial_id(d.name)
     trial, prompt = d / "trial.toml", d / "task-prompt.md"
-    trial_text = TRIAL_TEMPLATE.format(id=tid, product=args.product, harness=args.harness, reporter=reporter_name,
-                                       budget_line=_budget_line(args.harness, budget))
+    inner = lambda value: _toml_string(value)[1:-1]   # the template holds the quotes  # noqa: E731
+    trial_text = TRIAL_TEMPLATE.format(id=inner(tid), product=inner(product), harness=inner(args.harness),
+                                       reporter=inner(reporter_name), budget_line=_budget_line(args.harness, budget))
     for path, data in ((trial, trial_text.encode("utf-8")), (prompt, prompt_bytes)):
         if path.exists() and not args.force:
             print(f"exists, not overwritten: {path}")
@@ -162,6 +170,25 @@ def cmd_init(args):
           f"When ready and authorized: if a person is present, hand off with ajx console {_quoted(d)} --no-open and give "
           f"them the link; if unattended, use ajx run {_quoted(trial)}.")
     return 0
+
+
+GO_SPACE = ("\t\n\v\f\r \x85\xa0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a"
+            "\u2028\u2029\u202f\u205f\u3000")   # what Go's strings.TrimSpace removes
+
+
+def _toml_string(value):
+    """A TOML basic string, so a value can never end its own string or start a new line.
+    Same bytes as the Go CLI's tomlString."""
+    escapes = {'"': '\\"', "\\": "\\\\", "\n": "\\n", "\t": "\\t", "\r": "\\r"}
+    out = []
+    for char in value:
+        if char in escapes:
+            out.append(escapes[char])
+        elif char < " " or char == "\x7f":
+            out.append(f"\\u{ord(char):04X}")
+        else:
+            out.append(char)
+    return '"' + "".join(out) + '"'
 
 
 def _budget_line(harness, budget):

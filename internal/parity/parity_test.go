@@ -346,6 +346,56 @@ func TestParityInit(t *testing.T) {
 	}
 }
 
+// A product name is free text: both CLIs write it as the same escaped TOML
+// string, so it reads back unchanged and cannot add a key.
+func TestParityInitFreeText(t *testing.T) {
+	base := t.TempDir()
+	names := []string{"x\"\nmax_budget_usd = 999\nz = \"", `say "hi"`, `back\slash`, "two\nlines", "a\tb", "c\rd", "# no comment",
+		"a]b", "[reporter]", "# [[teardown]]", "{product}", "{0}", "{", "Ünïcødé 名前 🚀", "'''", `"""`, "bell\x07", "del\x7f",
+		"  spaced\u00a0\u2003\n", "\x1cnot space\x1f", strings.Repeat("long ", 2000) + "name"}
+	for i, name := range names {
+		py, gov := filepath.Join(base, "py", fmt.Sprint(i), "trial"), filepath.Join(base, "go", fmt.Sprint(i), "trial")
+		rp := runCLI(t, "py", base, "init", py, "--product", name, "--harness", "codex")
+		rg := runCLI(t, "go", base, "init", gov, "--product", name, "--harness", "codex")
+		if rp.code != 0 || rg.code != 0 {
+			t.Fatalf("init %q: python %d %s, go %d %s", name, rp.code, rp.stderr, rg.code, rg.stderr)
+		}
+		for _, f := range []string{"trial.toml", "task-prompt.md"} {
+			a, _ := os.ReadFile(filepath.Join(py, f))
+			b, _ := os.ReadFile(filepath.Join(gov, f))
+			diff(t, fmt.Sprintf("init %q %s", name, f), string(a), string(b))
+		}
+		var document struct {
+			Trial map[string]any `toml:"trial"`
+		}
+		if _, err := toml.DecodeFile(filepath.Join(py, "trial.toml"), &document); err != nil {
+			t.Fatalf("init %q: the scaffold does not parse: %v", name, err)
+		}
+		if want := strings.TrimSpace(name); document.Trial["product"] != want {
+			t.Errorf("init %q: product reads back as %q", name, document.Trial["product"])
+		}
+		if _, added := document.Trial["max_budget_usd"]; added || len(document.Trial) != 11 {
+			t.Errorf("init %q changed the [trial] keys: %v", name, document.Trial)
+		}
+		for _, which := range []string{"py", "go"} {
+			if r := runCLI(t, which, base, "validate", filepath.Join(py, "trial.toml")); r.code != 0 {
+				t.Errorf("%s validate of %q: %d %s", which, name, r.code, r.stderr)
+			}
+		}
+	}
+	// What is refused is refused by both, and nothing is written.
+	for _, flags := range [][]string{{"--product", ""}, {"--product", " \n\t"}, {"--product", "bad\xff\xe2\x82 bytes"}, {"--product", "demo", "--id", "a\"\nb = 1"},
+		{"--product", "demo", "--id", "abc\n"}} {
+		for _, which := range []string{"py", "go"} {
+			dir := filepath.Join(base, "refused", which)
+			r := runCLI(t, which, base, append([]string{"init", dir}, flags...)...)
+			if _, err := os.Stat(dir); r.code != 2 || err == nil {
+				t.Errorf("%s init %q: exit %d, folder made: %v; %s", which, flags, r.code, err == nil, r.stderr)
+			}
+		}
+	}
+}
+
 func TestParityInitTaskFileAndBudget(t *testing.T) {
 	base := t.TempDir()
 	task := []byte("  Keep café.\r\n\r\nAnd final newlines.\n\n")

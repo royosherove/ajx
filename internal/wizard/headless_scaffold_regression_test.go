@@ -12,13 +12,17 @@ import (
 
 func TestHeadlessInitRejectsInvalidOptionsBeforeWriting(t *testing.T) {
 	tests := map[string]Options{
-		"blank product":    {Product: "   "},
-		"invalid ID":       {Product: "demo", ID: "Not A Slug"},
-		"mutable image":    {Product: "demo", Environment: "container", Image: "ubuntu:latest"},
-		"zero timeout":     {Product: "demo", TimeoutSet: true},
-		"zero repetitions": {Product: "demo", RepetitionsSet: true},
-		"negative timeout": {Product: "demo", Timeout: -1},
-		"malformed HTTP":   {Product: "demo", Checks: []string{"http:"}},
+		"blank product":      {Product: "   "},
+		"invalid ID":         {Product: "demo", ID: "Not A Slug"},
+		"mutable image":      {Product: "demo", Environment: "container", Image: "ubuntu:latest"},
+		"zero timeout":       {Product: "demo", TimeoutSet: true},
+		"zero repetitions":   {Product: "demo", RepetitionsSet: true},
+		"negative timeout":   {Product: "demo", Timeout: -1},
+		"malformed HTTP":     {Product: "demo", Checks: []string{"http:"}},
+		"product not UTF-8":  {Product: "bad\xff"},
+		"task not UTF-8":     {Product: "demo", Task: "bad\xff", TaskVerbatim: true},
+		"material not UTF-8": {Product: "demo", Materials: []string{"bad\xff"}},
+		"check not UTF-8":    {Product: "demo", Checks: []string{"test -f bad\xff"}},
 	}
 	for name, options := range tests {
 		t.Run(name, func(t *testing.T) {

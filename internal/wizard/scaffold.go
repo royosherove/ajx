@@ -14,6 +14,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/royosherove/ajx/internal/environments"
 	"github.com/royosherove/ajx/internal/modelcatalog"
@@ -234,6 +235,13 @@ func Resolve(o *Options) error {
 	if o.Product == "" {
 		return spec.Errorf("--product must not be empty")
 	}
+	// TOML and the task prompt are UTF-8: other bytes would be written as something else.
+	texts := append([]string{o.Product, o.Task, o.ProductVersionCmd, o.Fixture, o.Image}, o.Materials...)
+	for _, text := range append(append(texts, o.Checks...), o.CheckNames...) {
+		if !utf8.ValidString(text) {
+			return spec.Errorf("init values must be valid UTF-8 text: %s", strconv.QuoteToASCII(text))
+		}
+	}
 	if o.ID != "" && !trialSlug.MatchString(o.ID) {
 		return spec.Errorf("--id must be a short lowercase slug")
 	}
@@ -347,8 +355,8 @@ func Warnings(o Options) []string {
 	return out
 }
 
-// tomlString quotes a TOML basic string. Plain values match the Python
-// template's raw substitution.
+// tomlString quotes a TOML basic string, so a value can never end its own
+// string or start a new line. The Python CLI's _toml_string writes the same bytes.
 func tomlString(s string) string {
 	var b strings.Builder
 	b.WriteByte('"')
@@ -463,8 +471,10 @@ func Render(o Options, trialDir string) (string, string, error) {
 			}
 			blocks = append(blocks, b)
 		}
-		marker := "# [[teardown]]"
-		t = strings.Replace(t, marker, strings.Join(blocks, "\n")+"\n"+marker, 1)
+		// The markers are matched at the start of a line: a value is one escaped
+		// line after its key, so it can never be taken for one.
+		marker := "\n# [[teardown]]"
+		t = strings.Replace(t, marker, "\n"+strings.Join(blocks, "\n")+marker, 1)
 	}
 	if o.ReporterModel != "" {
 		t = strings.Replace(t, "# model = \"your-model\"\n", "model = "+tomlString(o.ReporterModel)+"\n", 1)
@@ -475,7 +485,7 @@ func Render(o Options, trialDir string) (string, string, error) {
 	if o.Environment == "container" {
 		t = replaceLine(t, "# environment = \"developer\"", "environment = \"container\"            # [environments.container] above", false)
 		block := containerProfile(o.Image)
-		t = strings.Replace(t, "[reporter]", block+"\n[reporter]", 1)
+		t = strings.Replace(t, "\n[reporter]", "\n"+block+"\n[reporter]", 1)
 	}
 	return t, renderPrompt(o), nil
 }
