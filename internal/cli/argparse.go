@@ -235,6 +235,10 @@ func (p *Parser) Parse(argv []string) (*Namespace, error) {
 		return ns, err
 	}
 	if len(extras) > 0 {
+		// argparse reports a missing required argument first
+		if err := ns.RequireDeferred(nil); err != nil {
+			return ns, err
+		}
 		return ns, &UsageError{p, "unrecognized arguments: " + strings.Join(extras, " ")}
 	}
 	return ns, nil
