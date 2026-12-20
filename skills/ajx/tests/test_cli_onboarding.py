@@ -130,8 +130,7 @@ class OnboardingTest(unittest.TestCase):
             cli.main(["--help"])
         self.assertEqual(result.exception.code, 0)
         help_text = output.getvalue()
-        self.assertIn("Start with: ajx docs first-trial", help_text)
-        self.assertLess(help_text.index("Start with: ajx docs first-trial"), help_text.index("ajx docs guide"))
+        self.assertIn("\nStart with: ajx docs first-trial   |   Full guide: ajx docs guide\n", help_text)
 
     def test_first_trial_page_is_short_listed_and_in_order(self):
         cli = load_cli()
