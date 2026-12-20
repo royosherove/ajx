@@ -288,6 +288,19 @@ func TestParityBrandedHelp(t *testing.T) {
 			baseline = result.stdout
 		}
 	}
+	// Both CLIs tell a newcomer where to start with the same bytes: the short first page, then the guide.
+	start := func(implementation string) string {
+		help := runCLI(t, implementation, dir, "--help").stdout
+		from, to := strings.Index(help, "Start with: "), strings.Index(help, "Public quickstart: ")
+		if from < 0 || to < from {
+			t.Fatalf("%s: help has no start lines: %s", implementation, help)
+		}
+		return help[from:to]
+	}
+	if py, gov := start("py"), start("go"); py != gov || !strings.HasPrefix(gov, "Start with: ajx docs first-trial ") ||
+		!strings.Contains(gov, "ajx docs guide") {
+		t.Fatalf("start lines differ or do not name first-trial first and the guide:\npy: %q\ngo: %q", py, gov)
+	}
 }
 
 func TestParityInit(t *testing.T) {
