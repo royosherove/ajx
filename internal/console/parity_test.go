@@ -266,6 +266,50 @@ print(json.dumps(console.since(data["trial"], 0, touch=False)))
 	}
 }
 
+// A run that was cut off leaves times that are null, missing or no timestamp, and a state file can
+// be empty or hold something else than an object. Both consoles must read every such record alike.
+func TestSinceOnBrokenRunRecordsMatchesPython(t *testing.T) {
+	pythonLib(t)
+	d := newDemo(t, "0")
+	rd := filepath.Join(d.out(), "runs", "demo-r1")
+	writeJSONFile(t, filepath.Join(rd, "telemetry.execute.json"), M{"events": []any{}, "final_text": "the worker was cut off"})
+	record := func(started, stopped string) string {
+		return `{"stages": {"prepare": {"status": "done", "at": null}, "execute": {"status": "done", "at": 7}},
+			"execute": {"exit_code": 1, "stop_reason": "exit_1", "started_at": ` + started + `, "stopped_at": ` + stopped + `}}`
+	}
+	const at = `"2026-01-01T10:00:00Z"`
+	states := []string{record("null", "null"), record(at, "null"), record("null", at), record("5", at), record(at, `["x"]`),
+		record(`"yesterday"`, `"soon"`), record(`""`, `""`), record(at, `"2026-01-01T10:00:03Z"`),
+		`{"stages": {"execute": {"status": "interrupted"}}, "execute": {"started_at": ` + at + `}}`,
+		"", "{not json", "[1, 2]", "null", `"text"`, `{"stages": [1], "execute": "x"}`,
+		`{"stages": {"execute": "done", "prepare": {"status": "done"}}, "execute": [1], "teardown": "ok"}`}
+	for i, state := range states {
+		if err := os.WriteFile(filepath.Join(rd, "state.json"), []byte(state), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		goSince, err := Since(d.trial, 0, false)
+		if err != nil {
+			t.Fatalf("state %d: %v", i, err)
+		}
+		views := util.MapOr(python(t, `
+print(json.dumps({"since": console.since(data["trial"], 0, touch=False), "runs": console.snapshot(data["trial"])["runs"]}))
+`, M{"trial": d.trial}))
+		var diffs []string
+		pySince := util.MapOr(views["since"])
+		for _, key := range []string{"headline", "cursor", "runs"} {
+			diffJSON("since."+key, goSince[key], pySince[key], &diffs)
+		}
+		goSnap, err := Snapshot(d.trial, SnapshotOpts{})
+		if err != nil {
+			t.Fatalf("state %d: %v", i, err)
+		}
+		diffJSON("state.runs", goSnap["runs"], views["runs"], &diffs)
+		if len(diffs) > 0 {
+			t.Errorf("state %d %s:\n  %s", i, state, strings.Join(diffs, "\n  "))
+		}
+	}
+}
+
 // diffJSON lists the paths where two JSON-shaped values differ.
 func diffJSON(path string, a, b any, out *[]string) {
 	a, b = normalizeNumbers(a), normalizeNumbers(b)
