@@ -161,6 +161,14 @@ def cleanup_status(cleanup):
     return _value(cleanup.get("status")) if isinstance(cleanup, dict) else _value(cleanup)
 
 
+def run_cleanup_status(run):
+    """The cleanup status of a run; a run with no managed environment has nothing to release."""
+    cleanup = run.get("environment_cleanup")
+    if cleanup is None and not _record(run.get("execution_environment")):
+        return "not needed"
+    return cleanup_status(cleanup)
+
+
 def cleanup_problem(cleanup):
     record = _record(cleanup)
     failed = record.get("failed")
@@ -187,7 +195,7 @@ def configuration_values(run):
         ("Skills mode / selection (declared)", extension_summary(configuration, "skills")),
         ("Plugins mode / selection (declared)", extension_summary(configuration, "plugins")),
         ("Hooks mode / selection (declared)", extension_summary(configuration, "hooks")),
-        ("Environment cleanup", cleanup_status(run.get("environment_cleanup"))),
+        ("Environment cleanup", run_cleanup_status(run)),
     ]
 
 
@@ -321,9 +329,11 @@ def configuration_section(run):
     if notes:
         out.append('<h3>Profile limitations</h3><ul>' + "".join(f"<li>{esc(note)}</li>" for note in notes) + "</ul>")
     cleanup = run.get("environment_cleanup")
-    out.append('<h3>Environment cleanup</h3>' + badge(cleanup_status(cleanup), "bad" if cleanup_problem(cleanup) else ""))
+    out.append('<h3>Environment cleanup</h3>' + badge(run_cleanup_status(run), "bad" if cleanup_problem(cleanup) else ""))
     if cleanup is not None:
         out.append(f'<pre>{esc(json.dumps(cleanup, indent=2, ensure_ascii=False))}</pre>')
+    elif not environment:
+        out.append('<p class="small">This run used no container or other managed environment, so there was nothing to release.</p>')
     out.append('<p class="small">Environment release is separate from task teardown and task verification.</p></section>')
     return "".join(out)
 

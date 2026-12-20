@@ -371,6 +371,15 @@ func CleanupStatus(cleanup any) string {
 	return Value(cleanup)
 }
 
+// RunCleanupStatus is the cleanup status of a run; a run with no managed
+// environment has nothing to release.
+func RunCleanupStatus(run M) string {
+	if run["environment_cleanup"] == nil && len(rec(run["execution_environment"])) == 0 {
+		return "not needed"
+	}
+	return CleanupStatus(run["environment_cleanup"])
+}
+
 // CleanupProblem reports whether environment cleanup is not confirmed.
 func CleanupProblem(cleanup any) bool {
 	r := rec(cleanup)
@@ -412,7 +421,7 @@ func ConfigurationValues(run M) [][2]string {
 		{"Skills mode / selection (declared)", ExtensionSummary(configuration, "skills")},
 		{"Plugins mode / selection (declared)", ExtensionSummary(configuration, "plugins")},
 		{"Hooks mode / selection (declared)", ExtensionSummary(configuration, "hooks")},
-		{"Environment cleanup", CleanupStatus(run["environment_cleanup"])},
+		{"Environment cleanup", RunCleanupStatus(run)},
 	}
 }
 
@@ -638,9 +647,11 @@ func ConfigurationSection(run M) string {
 	if CleanupProblem(cleanup) {
 		tone = "bad"
 	}
-	b.WriteString(`<h3>Environment cleanup</h3>` + Badge(CleanupStatus(cleanup), tone))
+	b.WriteString(`<h3>Environment cleanup</h3>` + Badge(RunCleanupStatus(run), tone))
 	if cleanup != nil {
 		b.WriteString(`<pre>` + Esc(pyfmt.Dumps(cleanup, pyfmt.DumpOpts{Indent: 2, Ordered: true})) + `</pre>`)
+	} else if len(environment) == 0 {
+		b.WriteString(`<p class="small">This run used no container or other managed environment, so there was nothing to release.</p>`)
 	}
 	b.WriteString(`<p class="small">Environment release is separate from task teardown and task verification.</p></section>`)
 	return b.String()

@@ -63,6 +63,35 @@ func TestPageIsOfflineAndMarksExamples(t *testing.T) {
 	}
 }
 
+// A run with no managed environment has nothing to release: the page says so
+// in place of "unknown". With an environment and no cleanup record it stays unknown.
+func TestCleanupOfARunWithoutAnEnvironmentIsNotNeeded(t *testing.T) {
+	const why = "This run used no container or other managed environment, so there was nothing to release."
+	for _, run := range []M{{}, {"execution_environment": nil, "environment_cleanup": nil, "runner": M{"type": "local"}}, {"execution_environment": M{}}} {
+		if got := ConfigurationValue(run, 6); got != "not needed" {
+			t.Errorf("%v: cleanup value %q", run, got)
+		}
+		section := ConfigurationSection(run)
+		if !strings.Contains(section, `<h3>Environment cleanup</h3><span class="badge ">not needed</span>`) || !strings.Contains(section, why) {
+			t.Errorf("%v: section does not say cleanup was not needed", run)
+		}
+	}
+	environment := M{"backend": "container"}
+	for want, run := range map[string]M{
+		"unknown":  {"execution_environment": environment},
+		"released": {"execution_environment": environment, "environment_cleanup": M{"status": "released", "confirmed": true}},
+		"failed":   {"environment_cleanup": M{"status": "failed"}},
+		"false":    {"environment_cleanup": false},
+	} {
+		if got := ConfigurationValue(run, 6); got != want {
+			t.Errorf("%v: cleanup value %q, want %q", run, got, want)
+		}
+		if strings.Contains(ConfigurationSection(run), why) {
+			t.Errorf("%v: section says cleanup was not needed", run)
+		}
+	}
+}
+
 func TestCleanupProblem(t *testing.T) {
 	for _, c := range []any{M{"status": "failed"}, M{"status": "ok", "confirmed": false}, M{"failed": int64(2)},
 		M{"failed": true}, M{"errors": []any{"x"}}, "timed_out"} {

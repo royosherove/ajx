@@ -1551,6 +1551,24 @@ class PublicReportViewTest(unittest.TestCase):
             self.assertIn('href="#"', mdlite.inline(f"[unsafe]({url})"))
 
 
+    def test_cleanup_of_a_run_without_an_environment_is_not_needed(self):
+        from ajx import report_ui
+        why = "This run used no container or other managed environment, so there was nothing to release."
+        for run in ({}, {"execution_environment": None, "environment_cleanup": None, "runner": {"type": "local"}},
+                    {"execution_environment": {}}):
+            self.assertEqual(report_ui.configuration_values(run)[6][1], "not needed")
+            section = report_ui.configuration_section(run)
+            self.assertIn('<h3>Environment cleanup</h3><span class="badge ">not needed</span>', section)
+            self.assertIn(why, section)
+        environment = {"backend": "container"}
+        for want, run in (
+                ("unknown", {"execution_environment": environment}),
+                ("released", {"execution_environment": environment, "environment_cleanup": {"status": "released", "confirmed": True}}),
+                ("failed", {"environment_cleanup": {"status": "failed"}}),
+                ("false", {"environment_cleanup": False})):
+            self.assertEqual(report_ui.configuration_values(run)[6][1], want)
+            self.assertNotIn(why, report_ui.configuration_section(run))
+
     def test_matrix_comparability_shows_plain_values(self):
         from ajx import report_ui
         for value, want in (
