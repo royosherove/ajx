@@ -840,6 +840,7 @@ class StopProofTest(DemoCase):
             "pid group": '{"pid": -%d, "port": 1, "token": "x"}' % os.getpid(),
             "pid huge": '{"pid": %d, "port": 1, "token": "x"}' % (2**32 + os.getpid()),
             "pid underscore": '{"pid": "%s", "port": 1, "token": "x"}' % "_".join(str(os.getpid())),
+            "nested deep": "[" * 100000,
             "pid text": '{"pid": "soon", "port": 1, "token": "x"}', "pid true": '{"pid": true, "port": 1, "token": "x"}',
             "pid gone": '{"pid": %d, "port": 1, "token": "x"}' % gone.pid,
         }
@@ -950,6 +951,68 @@ class StopProofTest(DemoCase):
     def test_a_folder_in_place_of_the_file_is_no_console(self):
         console._server_path(self.trial).mkdir()
         self.assertFalse(console.stop_console(self.trial))
+        self.assertFalse(console._server_path(self.trial).exists())
+
+    def test_stop_leaves_a_copied_folders_original_alone_when_its_trial_file_is_gone(self):
+        other = console.copy_demo(self.tmp / "other")
+        info = console.open_console(other, open_browser=False)
+        self.addCleanup(self._stop_own, info["pid"])
+        console._server_path(self.trial).write_bytes(console._server_path(other).read_bytes())
+        other.rename(other.with_name("trial.toml.bak"))
+        self._refused(info["pid"], kept=True)
+        self.assertTrue(console._alive(info["pid"]), "the other folder's console was stopped")
+
+    def test_stop_never_trusts_an_answer_about_another_folders_console(self):
+        other = console.copy_demo(self.tmp / "other")
+        info = console.open_console(other, open_browser=False)
+        self.addCleanup(self._stop_own, info["pid"])
+
+        class Liar(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                body = json.dumps({"ok": True, "pid": info["pid"]}).encode()
+                self.send_response(200)
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def log_message(self, *args):
+                pass
+
+        liar = http.server.HTTPServer(("127.0.0.1", 0), Liar)
+        thread = threading.Thread(target=liar.serve_forever, daemon=True)
+        thread.start()
+        self.addCleanup(lambda: (liar.shutdown(), liar.server_close(), thread.join(5)))
+        self._server_file(pid=info["pid"], port=liar.server_address[1])
+        self._refused(info["pid"], kept=True)
+        self.assertTrue(console._alive(info["pid"]), "the other folder's console was stopped")
+
+    def test_stop_reads_the_whole_command_line_in_a_narrow_terminal(self):
+        with mock.patch.dict(os.environ, {"COLUMNS": "40"}):
+            info = console.open_console(self.trial, open_browser=False)
+            self.addCleanup(self._stop_own, info["pid"])
+            self.assertTrue(console.stop_console(self.trial))
+
+    def test_stop_refuses_a_silent_console_named_by_a_relative_path(self):
+        proc = subprocess.Popen([self._fake_ajx(), "console", "serve", "trial.toml", "--port", "0"],
+                                stdin=subprocess.PIPE, cwd=self.trial.parent)
+        self.procs.append(proc)
+        self.addCleanup(proc.stdin.close)
+        _until(lambda: console._served_by(proc.pid)[1] is True, 5)
+        self._server_file(pid=proc.pid)
+        before = os.getcwd()
+        os.chdir(self.trial.parent)   # a wrong reading of "trial.toml" against this folder would match
+        try:
+            self._refused(proc.pid, kept=True)
+        finally:
+            os.chdir(before)
+        self.assertTrue(self._still_runs(proc))
+
+    def test_stop_refuses_when_the_process_table_cannot_be_read(self):
+        proc = self._stand_in("sleep", "60")
+        self._server_file(pid=proc.pid)
+        with mock.patch.object(console, "_ps_command", return_value=None):
+            self._refused(proc.pid, kept=True)
+        self.assertTrue(self._still_runs(proc))
 
     def test_stop_stops_the_console_of_a_folder_moved_after_it_started(self):
         info = console.open_console(self.trial, open_browser=False)

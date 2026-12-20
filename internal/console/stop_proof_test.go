@@ -324,3 +324,80 @@ func TestStopReadsATrialPathThatHoldsThePortWord(t *testing.T) {
 		t.Fatal("the silent console still runs")
 	}
 }
+
+func TestStopLeavesACopiedFoldersOriginalAloneWhenItsTrialFileIsGone(t *testing.T) {
+	d, other := newDemo(t, "0"), newDemo(t, "0")
+	info, err := OpenConsole(other.trial, OpenOpts{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	pid := util.Int(info["pid"], 0)
+	t.Cleanup(func() { stopOwn(pid) })
+	copied, _ := os.ReadFile(serverPath(other.trial))
+	if err := os.WriteFile(serverPath(d.trial), copied, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(other.trial, other.trial+".bak"); err != nil {
+		t.Fatal(err)
+	}
+	mustBeRefused(t, d.trial, pid, true)
+	if !util.PidAlive(pid) {
+		t.Fatal("the other folder's console was stopped")
+	}
+}
+
+func TestStopNeverTrustsAnAnswerAboutAnotherFoldersConsole(t *testing.T) {
+	d, other := newDemo(t, "0"), newDemo(t, "0")
+	info, err := OpenConsole(other.trial, OpenOpts{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	pid := util.Int(info["pid"], 0)
+	t.Cleanup(func() { stopOwn(pid) })
+	liar := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprintf(w, `{"ok": true, "pid": %d}`, pid)
+	}))
+	defer liar.Close()
+	writeServerFile(t, d.trial, M{"pid": pid, "port": liar.Listener.Addr().(*net.TCPAddr).Port, "token": "x"})
+	mustBeRefused(t, d.trial, pid, true)
+	if !util.PidAlive(pid) {
+		t.Fatal("the other folder's console was stopped")
+	}
+}
+
+func TestStopReadsTheWholeCommandLineInANarrowTerminal(t *testing.T) {
+	t.Setenv("COLUMNS", "40")
+	d := newDemo(t, "0")
+	info, err := OpenConsole(d.trial, OpenOpts{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	pid := util.Int(info["pid"], 0)
+	t.Cleanup(func() { stopOwn(pid) })
+	if ok, err := StopConsole(d.trial); !ok || err != nil {
+		t.Fatalf("stop %v %v", ok, err)
+	}
+}
+
+func TestStopRefusesASilentConsoleNamedByARelativePath(t *testing.T) {
+	d := newDemo(t, "0")
+	t.Chdir(filepath.Dir(d.trial)) // a wrong reading of "trial.toml" against this folder would match
+	pid, running := standIn(t, fakeAjx(t), "console", "serve", "trial.toml", "--port", "0")
+	until(t, 5*time.Second, func() bool { _, kind := servedBy(pid); return kind == 1 })
+	writeServerFile(t, d.trial, M{"pid": pid, "port": deadPort(t), "token": "old"})
+	mustBeRefused(t, d.trial, pid, true)
+	if !running() {
+		t.Fatal("the process was signalled")
+	}
+}
+
+func TestStopRefusesWhenTheProcessTableCannotBeRead(t *testing.T) {
+	d := newDemo(t, "0")
+	pid, running := standIn(t, "sleep", "60")
+	writeServerFile(t, d.trial, M{"pid": pid, "port": deadPort(t), "token": "old"})
+	t.Setenv("PATH", t.TempDir()) // no ps here
+	mustBeRefused(t, d.trial, pid, true)
+	if !running() {
+		t.Fatal("the process was signalled")
+	}
+}
