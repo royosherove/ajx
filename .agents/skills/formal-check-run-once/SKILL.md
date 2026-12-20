@@ -198,8 +198,9 @@ Not checked. A pass says nothing about these:
   the same kernel lock, so by reading it is safe beside both new CLIs; that
   pair is not in the model. An older Python twin takes no kernel lock: when it
   starts while a stale `.lock` is there, it can still remove a lock this
-  version just took (F1), and a Go CLI of any version can still take a file an
-  older Python twin created and has not yet written (F2). Only an older Python
+  version just took (F1), and a Go CLI of any version, and now also the
+  Python twin of this version, can still take a file an older Python twin
+  created and has not yet written (F2). Only an older Python
   twin that already holds the lock is checked.
 - a platform where the Python twin cannot take a kernel file lock (no
   `fcntl`): `acquire_lock` refuses to run there. Not tried on such a platform.
@@ -245,9 +246,22 @@ Not checked. A pass says nothing about these:
   refusals and the second same-file checks do have a check that fails when
   they are removed (the older-holder check).
 - the content of a lock record beyond whose pid it is: the Python write is
-  `os.ftruncate` then one write, and the model has both; a record cut short by
-  a kill between them reads as no record, and both CLIs then refuse until
-  someone looks at the file
+  `os.ftruncate` then one write, and the model has both. A kill between them
+  leaves an empty file, which the next run takes as a leftover. Only a record
+  cut short inside the one write reads as no record; both CLIs then refuse
+  until someone looks at the file. No model rule depends on the truncate: it
+  is guarded by `test_lock_replaces_a_longer_stale_record_whole` and the drift
+  guard only.
+- a killed holder that its parent has not yet reaped (a zombie): its pid
+  still counts as alive, so both CLIs refuse until the parent reaps it. The
+  model counts a killed coordinator as dead at once.
+- a `.lock` this user may not open for writing, and a file system where
+  `flock` fails with an error: the Python twin refuses (`LockedError`); the Go
+  CLI returns the error. An error after the record was written empties the
+  file again before the handle closes. None of these is in the model.
+- lock records with a pid that is not a positive whole number: the two CLIs
+  differ (Python may stop with an error where Go takes the lock over). Never
+  two holders; not changed here.
 - the model has one value for the pid and the token in a lock record, so a
   change to the token compare alone cannot be expressed
 - whether the model matches the code. That is a reading by a person or an
