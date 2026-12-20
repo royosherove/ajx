@@ -81,15 +81,32 @@ var inheritHints = []providerHint{
 type InheritAuth struct{ *plugin.AuthBase }
 
 func (a *InheritAuth) hints(env map[string]string) []providerHint {
+	return a.hintsFor(env, true)
+}
+
+// hintsFor lists the providers env selects. A declarative adapter may read any
+// of them (anyAdapter); it is not known to sign in with any.
+func (a *InheritAuth) hintsFor(env map[string]string, anyAdapter bool) []providerHint {
 	if env == nil {
 		env = util.Environ()
 	}
-	known := plugin.Has("harness", a.Harness) // a declarative adapter may read any of them
+	declared := anyAdapter && !plugin.Has("harness", a.Harness)
 	var out []providerHint
 	for _, h := range inheritHints {
-		if env[h.marker] != "" && (a.Harness == "" || !known || util.Contains(h.harnesses, a.Harness)) {
+		if env[h.marker] != "" && (a.Harness == "" || declared || util.Contains(h.harnesses, a.Harness)) {
 			out = append(out, h)
 		}
+	}
+	return out
+}
+
+// SignInVars is ModelVars without the providers a declarative adapter only may
+// read: what a sign-in check (an identity command) may act on for this cell.
+func (a *InheritAuth) SignInVars(env map[string]string) []string {
+	out := a.AuthBase.ModelVars(env)
+	for _, h := range a.hintsFor(env, false) {
+		out = append(out, h.marker)
+		out = append(out, h.vars...)
 	}
 	return out
 }
@@ -127,7 +144,7 @@ func (a *InheritAuth) Identity(env map[string]string) (string, bool) {
 	}
 	// Only Bedrock model access has an AWS identity; an AWS_PROFILE alone belongs to the task.
 	bedrock := false
-	for _, h := range a.hints(env) {
+	for _, h := range a.hintsFor(env, false) {
 		if h.marker == "CLAUDE_CODE_USE_BEDROCK" {
 			bedrock = true
 		}

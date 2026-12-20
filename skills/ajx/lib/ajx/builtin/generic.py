@@ -42,10 +42,17 @@ class InheritAuth(Auth):
               ("CURSOR_API_KEY", "Cursor API key", ("cursor-agent",), ()),
               ("COPILOT_GITHUB_TOKEN", "GitHub token for Copilot", ("copilot-cli",), ("GH_TOKEN", "GITHUB_TOKEN")))
 
-    def _hints(self, env=None):
+    def _hints(self, env=None, any_adapter=True):
+        """The providers env selects. A declarative adapter may read any of them (any_adapter);
+        it is not known to sign in with any."""
         env = os.environ if env is None else env
-        known = self.harness in plugin_names("harness")   # a declarative adapter may read any of them
-        return [h for h in self._HINTS if env.get(h[0]) and (not self.harness or not known or self.harness in h[2])]
+        declared = any_adapter and self.harness not in plugin_names("harness")
+        return [h for h in self._HINTS if env.get(h[0]) and (not self.harness or declared or self.harness in h[2])]
+
+    def sign_in_vars(self, env=None):
+        """model_vars without the providers a declarative adapter only may read: what a sign-in
+        check (an identity command) may act on for this cell."""
+        return super().model_vars(env) + tuple(v for h in self._hints(env, False) for v in (h[0],) + h[3])
 
     def provider_hint(self, env=None):
         return "; ".join(h[1] for h in self._hints(env)) or "no provider env vars set: harness stored login, if any"
@@ -60,7 +67,7 @@ class InheritAuth(Auth):
         if self.conf.get("identity_cmd"):
             return super().identity(env)
         # Only Bedrock model access has an AWS identity; an AWS_PROFILE alone belongs to the task.
-        if not any(h[0] == "CLAUDE_CODE_USE_BEDROCK" for h in self._hints(env)) or not which("aws"):
+        if not any(h[0] == "CLAUDE_CODE_USE_BEDROCK" for h in self._hints(env, False)) or not which("aws"):
             return None
         source = os.environ if env is None else env
         for var in ("AWS_BEARER_TOKEN_BEDROCK", "CLAUDE_CODE_SKIP_BEDROCK_AUTH"):

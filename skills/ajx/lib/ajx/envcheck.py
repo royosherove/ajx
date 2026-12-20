@@ -313,7 +313,8 @@ DEFAULT_AWS_IDENTITY = "aws sts get-caller-identity --output text"
 def uses_aws(spec, auth, view):
     """The model reads AWS credentials (Bedrock) or the task identity is an aws command."""
     return bool(shutil.which("aws", path=view["effective"].get("PATH"))) and (
-        env_name_matches("AWS_PROFILE", auth.model_vars(view["effective"]))
+        # not what a declared adapter merely may read
+        env_name_matches("AWS_PROFILE", getattr(auth, "sign_in_vars", auth.model_vars)(view["effective"]))
         or (spec["task"].get("identity_cmd") or "").lstrip().startswith("aws "))
 
 
