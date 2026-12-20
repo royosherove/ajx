@@ -251,3 +251,49 @@ func TestWizardInputsThatOnceProducedATrialThatDidNotLoad(t *testing.T) {
 		t.Fatal("no warning for a check that always passes")
 	}
 }
+
+// The limits screen uses the console's words ("attempts per worker", never
+// "cell") and says what "not a sandbox" means for the person's own files.
+func TestLimitsAndReporterScreensUsePlainWords(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("PATH", "/usr/bin:/bin")
+	in := &lineReader{lines: []string{"orders-cli", filepath.Join(t.TempDir(), "trial"), "Export the orders.", "",
+		"", "", "", "", "4", "", "", "", "1"}}
+	var out bytes.Buffer
+	o := Options{}
+	if err := Ask(&o, IO{In: in, Out: &out, Accessible: true}); err != nil {
+		t.Fatalf("%v\n%s", err, out.String())
+	}
+	// The line-based form prints titles and choices.
+	for _, text := range []string{"Attempts per worker", "Time limit for the worker (seconds)",
+		"This machine, in a fresh folder (not a sandbox)", "A container (a prepared local Docker image)"} {
+		if !strings.Contains(out.String(), text) {
+			t.Errorf("the screens lack %q:\n%s", text, out.String())
+		}
+	}
+	// The full-screen form also shows these sentences.
+	for name, c := range map[string]struct{ text, want string }{
+		"time limit": {timeLimitHelp, "900 seconds is 15 minutes"},
+		"attempts":   {attemptsHelp, "fresh run of the same task"},
+		"where":      {whereHelp, "runs as you"},
+		"reporter":   {reporterHelp, "every worker"},
+	} {
+		if !strings.Contains(c.text, c.want) {
+			t.Errorf("%s: %q lacks %q", name, c.text, c.want)
+		}
+	}
+	for _, text := range []string{out.String(), timeLimitHelp, attemptsHelp, whereHelp, reporterHelp} {
+		for _, old := range []string{"cell", "no sandbox"} {
+			if strings.Contains(text, old) {
+				t.Errorf("still says %q: %s", old, text)
+			}
+		}
+	}
+	if DefaultTimeout != 900 {
+		t.Errorf("the time limit sentence names 900 seconds, the default is %d", DefaultTimeout)
+	}
+	// Nothing about the answers changed: defaults, local, no check.
+	if o.Timeout != 0 || o.Repetitions != 0 || o.Environment != "" || len(o.Checks) != 0 {
+		t.Errorf("answers changed: %+v", o)
+	}
+}
