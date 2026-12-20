@@ -1,0 +1,32 @@
+# A trial for verification only. Its worker is a shell one-liner declared as
+# [adapters.fake]: it writes the expected CSV and names a session, and its
+# "resume" prints a canned first-person account. The reporter is the console
+# demo's simulated one. No agent, model, account or network is involved.
+# `verify-ajx fake-trial` copies this file over a copy of the console demo,
+# which supplies fixture/, expected.csv, task-prompt.md and plugins/.
+[trial]
+id = "verify-fake"
+product = "orders-cli"
+workspace_root = "workspaces"
+timeout_seconds = 60
+narrate_timeout_seconds = 60
+
+[task]
+prompt_file = "task-prompt.md"
+fixture_dir = "fixture"
+
+[[verify]]
+name = "out.csv has the three orders, in order, with every value"
+run = "cmp -s out.csv \"$AJX_TRIAL_DIR/expected.csv\""
+
+[reporter]
+harness = "console-demo"
+
+[adapters.fake]
+execute = ["/bin/sh", "-c", "echo fake worker session: verifyfake01; test -s orders.json && printf 'id,customer,total\\n1,Ada,12.50\\n2,Grace,7.25\\n3,Linus,30.00\\n' > out.csv; echo fake worker: wrote out.csv"]
+resume = ["/bin/sh", "-c", "printf '# Journey: convert three orders to CSV\\n\\n## Outcome I declared\\n\\nI wrote out.csv with three orders [E-001].\\n\\n## What I asked for first\\n\\nNothing obstructed me.\\n\\n## Chronological account\\n\\n1. I read orders.json and wrote out.csv [E-001].\\n\\n## Where I was blocked, and how I recovered\\n\\nNo wall occurred.\\n\\n## Human help I needed\\n\\nNone.\\n\\n## What I trusted and when I changed my mind\\n\\nI trusted the task text.\\n\\n## What helped\\n\\nNothing stood out.\\n\\n## What I still do not know\\n\\nWhether the CSV was checked.\\n'"]
+session_id_regex = "session: ([A-Za-z0-9]{8,})"
+
+[[cells]]
+id = "fake"
+harness = "fake"
