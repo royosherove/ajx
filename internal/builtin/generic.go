@@ -85,12 +85,13 @@ func (a *InheritAuth) hints(env map[string]string) []providerHint {
 }
 
 // hintsFor lists the providers env selects. A declarative adapter may read any
-// of them (anyAdapter); it is not known to sign in with any.
+// of them (anyAdapter); it is not known to sign in with any, unless its auth
+// profile names an identity command.
 func (a *InheritAuth) hintsFor(env map[string]string, anyAdapter bool) []providerHint {
 	if env == nil {
 		env = util.Environ()
 	}
-	declared := anyAdapter && !plugin.Has("harness", a.Harness)
+	declared := (anyAdapter || util.Truthy(a.Conf["identity_cmd"])) && !plugin.Has("harness", a.Harness)
 	var out []providerHint
 	for _, h := range inheritHints {
 		if env[h.marker] != "" && (a.Harness == "" || declared || util.Contains(h.harnesses, a.Harness)) {

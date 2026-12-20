@@ -44,9 +44,9 @@ class InheritAuth(Auth):
 
     def _hints(self, env=None, any_adapter=True):
         """The providers env selects. A declarative adapter may read any of them (any_adapter);
-        it is not known to sign in with any."""
+        it is not known to sign in with any, unless its auth profile names an identity command."""
         env = os.environ if env is None else env
-        declared = any_adapter and self.harness not in plugin_names("harness")
+        declared = (any_adapter or bool(self.conf.get("identity_cmd"))) and self.harness not in plugin_names("harness")
         return [h for h in self._HINTS if env.get(h[0]) and (not self.harness or declared or self.harness in h[2])]
 
     def sign_in_vars(self, env=None):

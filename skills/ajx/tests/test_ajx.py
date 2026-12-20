@@ -998,7 +998,9 @@ class EnvCheckTest(unittest.TestCase):
         shell_cell = '[[cells]]\nid = "s"\nharness = "shellworker"\n'
         caller = {"PATH": f"{fake.parent}{os.pathsep}{os.environ['PATH']}", "CLAUDE_CODE_USE_BEDROCK": "1",
                   "CLAUDE_CONFIG_DIR": str(self.tmp / "empty-config"), "CLAUDE_CODE_SHELL": "/bin/sh", "SHELL": "/bin/sh"}
-        with mock.patch.dict(os.environ, caller):
+        # the caller's own agent-session variables would tell the two harnesses' environments apart
+        caller = {**{k: v for k, v in os.environ.items() if not k.startswith("CLAUDE")}, **caller}
+        with mock.patch.dict(os.environ, caller, clear=True):
             checks, view, auth = self._inspect(adapter, shell_cell, identities=True)
             self.assertEqual((count(), checks["auth_identity"], checks["default_aws_identity"]), (0, None, None))
             self.assertFalse(envcheck.uses_aws(specmod.load(self.tmp / "trial.toml"), auth, view))
