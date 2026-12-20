@@ -703,6 +703,30 @@ class ReviewRegressionTest(unittest.TestCase):
             self.assertTrue(lock.exists())
             runner.release_lock(lock)
 
+    @unittest.skipIf(os.geteuid() == 0, "root may write any file")
+    def test_lock_we_may_not_write_is_a_refusal_not_a_crash(self):
+        import socket
+        with tempfile.TemporaryDirectory() as tmp:
+            lock = Path(tmp) / ".lock"
+            write_json(lock, {"pid": os.getpid(), "host": socket.gethostname(), "at": "x"})
+            lock.chmod(0o444)  # as when another user's ajx holds the matrix
+            with self.assertRaisesRegex(runner.LockedError, rf"another ajx \(pid {os.getpid()}\) is running this matrix"):
+                runner.acquire_lock(tmp)
+
+    def test_failed_lock_acquire_leaves_no_record_naming_this_process(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            real, calls = os.path.samestat, []
+
+            def second_check_fails(a, b):
+                calls.append(1)
+                if len(calls) == 2:
+                    raise PermissionError("no stat")
+                return real(a, b)
+
+            with mock.patch.object(os.path, "samestat", second_check_fails), self.assertRaises(PermissionError):
+                runner.acquire_lock(tmp)
+            runner.release_lock(runner.acquire_lock(tmp))  # not refused by our own leftover record
+
     def test_lock_replaces_a_longer_stale_record_whole(self):
         import socket
         with tempfile.TemporaryDirectory() as tmp:
