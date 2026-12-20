@@ -56,6 +56,62 @@ func TestJSONUsageErrorsAreMachineReadable(t *testing.T) {
 	}
 }
 
+// The JSON message of a usage error is the whole sentence the text mode prints
+// after "error: ", however many ": " it holds.
+func TestJSONUsageErrorCarriesTheWholeMessage(t *testing.T) {
+	offline(t)
+	for _, tc := range []struct {
+		args []string
+		want string
+	}{
+		// no ": " in the message
+		{[]string{"update", "--cli-only", "--with-skills", "--json"}, "choose --cli-only or --with-skills, not both"},
+		{[]string{"docs", "nope", "--json"}, "unknown documentation topic nope; run `ajx docs` to list topics"},
+		// one ": "
+		{[]string{"init", "h", "--json"}, "the following arguments are required: --product"},
+		{[]string{"init", "--json"}, "the following arguments are required: dir, --product"},
+		{[]string{"plugins", "--oops", "--json"}, "unrecognized arguments: --oops"},
+		{[]string{"status", "x", "--tail", "--json"}, "argument --tail: expected one argument"},
+		{[]string{"export", "x", "--json"}, "the following arguments are required: --run"},
+		{[]string{"validate", "--json"}, "the following arguments are required: trial"},
+		{[]string{"run", "--json"}, "the following arguments are required: trial"},
+		{[]string{"report", "--json"}, "the following arguments are required: trial"},
+		{[]string{"results", "--json"}, "the following arguments are required: trial"},
+		{[]string{"doctor", "--json", "--bogus"}, "unrecognized arguments: --bogus"},
+		{[]string{"version", "--json", "extra"}, "unrecognized arguments: extra"},
+		// two ": "
+		{[]string{"status", "x", "--tail", "abc", "--json"}, "argument --tail: invalid int value: 'abc'"},
+		{[]string{"init", "d", "--product", "p", "--timeout", "a: b", "--json"}, "argument --timeout: invalid int value: 'a: b'"},
+	} {
+		t.Run(strings.Join(tc.args, " "), func(t *testing.T) {
+			code, text, diagnostic := run(t, tc.args...)
+			doc := decode(t, text)
+			if got := util.Get(doc, "error", "message"); got != tc.want {
+				t.Fatalf("message %q, want %q", got, tc.want)
+			}
+			if !strings.HasSuffix(diagnostic, "error: "+tc.want+"\n") {
+				t.Fatalf("stderr does not end with the same sentence: %s", diagnostic)
+			}
+			if code != 2 || util.Int(doc["exit_code"], 0) != 2 || doc["ok"] != false ||
+				util.Get(doc, "error", "type") != "usage" || doc["command"] != tc.args[0] {
+				t.Fatalf("code %d; document %s", code, text)
+			}
+		})
+	}
+}
+
+// Errors that are not usage errors keep their message without the kind's prefix.
+func TestJSONErrorMessageOfOtherKindsIsUnchanged(t *testing.T) {
+	offline(t)
+	missing := filepath.Join(t.TempDir(), "missing")
+	code, text, diagnostic := run(t, "status", missing, "--json")
+	got, _ := util.Get(decode(t, text), "error", "message").(string)
+	if code != 2 || !strings.HasPrefix(got, "status input does not exist") ||
+		diagnostic != "trial file error: "+got+"\n" {
+		t.Fatalf("code %d; message %q; stderr %s", code, got, diagnostic)
+	}
+}
+
 func TestStatusRejectsMissingAndUnrelatedDirectories(t *testing.T) {
 	offline(t)
 	dir := t.TempDir()
