@@ -337,7 +337,10 @@ def environment_cleanup_notice(run, prefix=""):
 
 
 def simulated_notice(run):
-    """A harness that calls no agent says so in a limitation that starts with "Simulated"; show it first."""
+    """A harness that calls no model reports the model "simulated" and says so in a limitation
+    that starts with "Simulated"; show that limitation first."""
+    if _record(run.get("agent")).get("model_id") != "simulated":
+        return ""
     notes = run.get("limitations")
     notes = [note for note in notes if isinstance(note, str) and note.startswith("Simulated")] if isinstance(notes, list) else []
     return f'<div class="notice"><strong>Simulated run.</strong> {esc(" ".join(notes))}</div>' if notes else ""

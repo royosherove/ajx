@@ -656,9 +656,13 @@ func EnvironmentCleanupNotice(run M, prefix string) string {
 		`<a href="` + Esc(prefix) + `run.json">Inspect environment cleanup</a>.</div>`
 }
 
-// SimulatedNotice is shown first on a run page: a harness that calls no agent
-// says so in a limitation that starts with "Simulated".
+// SimulatedNotice is shown first on a run page: a harness that calls no model
+// reports the model "simulated" and says so in a limitation that starts with
+// "Simulated".
 func SimulatedNotice(run M) string {
+	if !pyfmt.Equal(rec(run["agent"])["model_id"], "simulated") {
+		return ""
+	}
 	var notes []string
 	for _, n := range util.List(run["limitations"]) {
 		if s, ok := n.(string); ok && strings.HasPrefix(s, "Simulated") {
