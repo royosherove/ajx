@@ -122,6 +122,26 @@ func TestDoubleDashIsNotPartOfAnOptionValue(t *testing.T) {
 	}
 }
 
+// argparse names a missing required argument before any leftover argument.
+func TestMissingRequiredArgumentIsNamedBeforeLeftovers(t *testing.T) {
+	offline(t)
+	cases := []struct {
+		args []string
+		want string
+	}{
+		{[]string{"init", "h", "--harness", "p", "--"}, "ajx init: error: the following arguments are required: --product\n"},
+		{[]string{"init", "h", "x"}, "ajx init: error: the following arguments are required: --product\n"},
+		{[]string{"init", "--bogus"}, "ajx init: error: the following arguments are required: dir, --product\n"},
+		{[]string{"init", "x", "y", "--product", "p"}, "ajx: error: unrecognized arguments: y\n"},
+	}
+	for _, c := range cases {
+		code, out, errText := run(t, c.args...)
+		if code != 2 || out != "" || !strings.HasSuffix(errText, c.want) {
+			t.Errorf("%v: code=%d out=%q err=%q, want suffix %q", c.args, code, out, errText, c.want)
+		}
+	}
+}
+
 func TestDoubleDashStillEndsTheOptions(t *testing.T) {
 	offline(t)
 	code, _, errText := run(t, "status", "--tail", "3", "--", "--tail")
