@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Checks that the helper refuses what SKILL.md says it refuses.
 #
-# Safe to run anywhere: no real `ajx` and no browser is started. The stand-in
+# Safe to run anywhere: no real `ajx` and no browser is started (one `sleep` of
+# its own is, and is stopped by its pid). The stand-in
 # for `ajx` is /bin/echo, so a command the guard lets through only prints its
 # words. It makes two run folders of its own and removes them at the end.
 #
@@ -108,6 +109,14 @@ refused "keep with .." "$V" keep "$A" ../evidence
 
 # 5. Cleanup refuses to run as a process of the run it cleans.
 refused "cleanup from a marked process" env AJX_VERIFY_RUN="$A" "$V" cleanup "$A"
+# ... or from inside the scratch folder, or while a process the run did not
+# start sits there (a sleep of our own, stopped by its pid).
+refused "cleanup from inside scratch" sh -c 'cd "$1/scratch/work" && "$2" cleanup "$1"; exit $?' sh "$A" "$V"
+(cd "$A/scratch/work" && exec sleep 120) & guest=$!
+sleep 1; n=$((n + 1))
+if "$V" cleanup "$A" >/dev/null 2>&1; then echo "FAIL  cleanup ran with a guest in scratch"; fails=$((fails + 1)); fi
+n=$((n + 1)); kill -0 "$guest" 2>/dev/null || { echo "FAIL  cleanup signalled a process the run did not start"; fails=$((fails + 1)); }
+kill "$guest" 2>/dev/null; wait "$guest" 2>/dev/null
 n=$((n + 1)); [ -d "$A/scratch" ] || { echo "FAIL  a refused cleanup deleted scratch"; fails=$((fails + 1)); }
 
 "$V" cleanup "$A" >/dev/null 2>&1; "$V" cleanup "$B" >/dev/null 2>&1

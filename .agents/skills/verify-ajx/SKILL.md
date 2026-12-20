@@ -320,8 +320,8 @@ something is still alive.
 
 `scripts/test-guards` checks every refusal named in this file: stop-all and
 update in each spelling, each word form of a path that leaves the run, the page
-driver's own options, links planted in the evidence, and cleanup under the run's
-mark. It starts no real `ajx` and no browser (the stand-in for `ajx` is
+driver's own options, links planted in the evidence, and the three cases in which
+cleanup holds back. It starts no real `ajx` and no browser (the stand-in for `ajx` is
 `/bin/echo`), makes two run folders of its own and removes them. Run it after any
 change to a script here; it must end with `all N checks hold`.
 
