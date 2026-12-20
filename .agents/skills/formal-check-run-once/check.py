@@ -187,7 +187,7 @@ def covered_now(root, record):
 
 
 def drift(root, record):
-    changed = [(item, now) for item, now in covered_now(root, record) if now is None or now != item["sha256"]]
+    changed = [(item, now) for item, now in covered_now(root, record) if now is None or now != item.get("sha256")]
     if not changed:
         print(f"drift guard: all {len(record['covered'])} covered pieces of code match their recorded hashes "
               f"(last stored at commit {record['sync_commit'][:12]})")
@@ -209,7 +209,7 @@ def resync_allowed(root, record, same_model):
         fail_tool("git status failed; --resync needs a git checkout: " + status.stderr.strip())
     if status.stdout.strip():
         fail_tool("covered files have uncommitted changes; commit them first:\n" + status.stdout.strip())
-    code_changed = any(now is None or now != item["sha256"] for item, now in covered_now(root, record))
+    code_changed = any(now is None or now != item.get("sha256") for item, now in covered_now(root, record))
     if code_changed and model_hash() == record.get("model_sha256") and not same_model:
         fail_tool("covered code changed but the model did not. If you compared them and the model already "
                   "says what the code does, run: check.py --resync --same-model")
@@ -348,7 +348,7 @@ def check_record(record, spec_text, self_test):
     """Refuse a record the run could trip over later."""
     for item in record["covered"]:
         if not self_test and not re.fullmatch(r"[0-9a-f]{64}", str(item.get("sha256"))):
-            fail_tool(f"record.json covered entry {item.get('file')} {item.get('function')} has no stored hash; "
+            fail_tool(f"record.json covered entry {item.get('file')} {item.get('function')} has no valid stored hash; "
                       "run check.py --resync after comparing the model with the code")
     for check in record["checks"]:
         if check.get("expect") not in ("holds", "finding") or (check["expect"] == "finding") != ("finding" in check):
