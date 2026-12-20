@@ -1326,12 +1326,24 @@ func TestAFreshOutputFolderReleasesWhatAKilledAttemptLeft(t *testing.T) {
 	writeJSONFile(t, filepath.Join(filepath.Dir(out), "execute.process.json"), M{})
 	var mu sync.Mutex
 	var got []string
+	// An owner that cannot be reached takes seconds, so the attempts are
+	// released side by side: each release here waits until both are under way.
+	both, alone := make(chan struct{}), false
 	saved := stopRecorded
 	stopRecorded = func(path string) error {
-		time.Sleep(300 * time.Millisecond) // an owner that cannot be reached takes seconds
 		mu.Lock()
-		defer mu.Unlock()
 		got = append(got, path)
+		if len(got) == len(want) {
+			close(both)
+		}
+		mu.Unlock()
+		select {
+		case <-both:
+		case <-time.After(10 * time.Second):
+			mu.Lock()
+			alone = true
+			mu.Unlock()
+		}
 		return os.ErrNotExist
 	}
 	defer func() { stopRecorded = saved }()
@@ -1342,7 +1354,6 @@ func TestAFreshOutputFolderReleasesWhatAKilledAttemptLeft(t *testing.T) {
 	if len(got) != 0 {
 		t.Fatalf("a refused switch released %v", got)
 	}
-	began := time.Now()
 	if _, err := freshOutput(d.trial, d.sha(), "user"); err != nil {
 		t.Fatal(err)
 	}
@@ -1350,8 +1361,8 @@ func TestAFreshOutputFolderReleasesWhatAKilledAttemptLeft(t *testing.T) {
 	if strings.Join(got, "\n") != strings.Join(want, "\n") {
 		t.Fatalf("released %v, want %v", got, want)
 	}
-	if took := time.Since(began); took > 550*time.Millisecond {
-		t.Fatalf("the attempts were released one after another: %s", took)
+	if alone {
+		t.Fatal("the attempts were released one after another")
 	}
 }
 
