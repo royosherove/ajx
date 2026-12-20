@@ -240,7 +240,7 @@ func Resolve(o *Options) error {
 	texts := append([]string{o.Product, o.Task, o.ProductVersionCmd, o.Fixture, o.Model, o.ReporterModel}, o.Materials...)
 	for _, text := range append(append(texts, o.Checks...), o.CheckNames...) {
 		if !utf8.ValidString(text) {
-			return spec.Errorf("init values must be valid UTF-8 text: %s", strconv.QuoteToASCII(text))
+			return spec.Errorf("init values must be valid UTF-8 text")
 		}
 	}
 	if o.ID != "" && !trialSlug.MatchString(o.ID) {

@@ -76,10 +76,18 @@ class InitFreeTextTest(unittest.TestCase):
     def test_a_name_that_is_not_utf8_is_refused_and_nothing_is_written(self):
         code, trial = self.init("--product", "bad\udcff byte")
         self.assertEqual((code, trial.exists()), (2, False))
-        self.assertIn("--product must be valid UTF-8 text", self.errors.getvalue())
+        self.assertIn("init values must be valid UTF-8 text", self.errors.getvalue())
         code, trial = self.init("--product", "demo", "--task", "do\udcff")
         self.assertEqual((code, trial.exists()), (2, False))
-        self.assertIn("--task must be valid UTF-8 text", self.errors.getvalue())
+        self.assertIn("init values must be valid UTF-8 text", self.errors.getvalue())
+
+    def test_a_folder_name_that_ends_in_a_new_line_gives_a_plain_id(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        trial = Path(temporary.name) / "abc\n"
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(load_cli().main(["init", str(trial), "--product", "demo"]), 0)
+        self.assertEqual(tomllib.loads((trial / "trial.toml").read_text(encoding="utf-8"))["trial"]["id"], "abc")
 
     def test_an_id_that_is_not_a_slug_is_refused_and_nothing_is_written(self):
         for trial_id in ('x"\nmax_budget_usd = 999\nz = "', "Not A Slug", 'a"b', "a" * 49, "abc\n"):

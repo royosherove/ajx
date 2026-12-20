@@ -116,18 +116,10 @@ def cmd_init(args):
     reporter_name = args.reporter or (args.harness if plugins.get("harness", args.harness)().can_report else "claude-code")
     if reporter_name not in plugins.names("harness") or not plugins.get("harness", reporter_name)().can_report:
         raise specmod.SpecError(f"{reporter_name!r} has no restricted reporter adapter")
-    product = args.product.strip(GO_SPACE)
-    if not product:
-        raise specmod.SpecError("--product must not be empty")
-    if re.search("[\ud800-\udfff]", product):   # bytes of the command line that are not UTF-8
-        raise specmod.SpecError("--product must be valid UTF-8 text")
-    prompt_bytes = PROMPT_TEMPLATE.format(product=product).encode("utf-8")
+    prompt_bytes = None
     if args.task is not None:
         if not args.task.strip():
             raise specmod.SpecError("--task must not be empty")
-        if re.search("[\ud800-\udfff]", args.task):
-            raise specmod.SpecError("--task must be valid UTF-8 text")
-        prompt_bytes = args.task.encode("utf-8")
     if args.task_file is not None:
         source = Path(args.task_file)
         if not source.is_file():
@@ -150,6 +142,14 @@ def cmd_init(args):
             raise specmod.SpecError("--max-budget-usd must be a finite positive number") from None
         if not math.isfinite(budget) or budget <= 0:
             raise specmod.SpecError("--max-budget-usd must be a finite positive number")
+    # The same checks in the same order as the Go CLI, so both refuse with the same words.
+    product = args.product.strip(GO_SPACE)
+    if not product:
+        raise specmod.SpecError("--product must not be empty")
+    if re.search("[\ud800-\udfff]", product + (args.task or "")):   # bytes of the command line that are not UTF-8
+        raise specmod.SpecError("init values must be valid UTF-8 text")
+    if prompt_bytes is None:
+        prompt_bytes = (PROMPT_TEMPLATE.format(product=product) if args.task is None else args.task).encode("utf-8")
     if args.id and not specmod._ID.fullmatch(args.id):
         raise specmod.SpecError("--id must be a short lowercase slug")
     d = Path(args.dir).resolve()
@@ -231,7 +231,7 @@ def _trial_id(name):
     """The folder name lowercased with dashes for spaces when that is a valid trial id; otherwise a
     slug of it (at most 48 characters, cut at a dash), so the scaffold always loads."""
     tid = name.lower().replace(" ", "-")
-    if specmod._ID.match(tid):
+    if specmod._ID.fullmatch(tid):
         return tid
     slug = re.sub(r"[^a-z0-9._]+", "-", name.strip().lower()).lstrip("-._")
     if len(slug) > 48:

@@ -384,16 +384,32 @@ func TestParityInitFreeText(t *testing.T) {
 		}
 	}
 	// What is refused is refused by both, and nothing is written.
-	for _, flags := range [][]string{{"--product", ""}, {"--product", " \n\t"}, {"--product", "bad\xff\xe2\x82 bytes"}, {"--product", "demo", "--id", "a\"\nb = 1"},
-		{"--product", "demo", "--id", "abc\n"}} {
+	for i, flags := range [][]string{{"--product", ""}, {"--product", " \n\t"}, {"--product", "bad\xff\xe2\x82 bytes"}, {"--product", "demo", "--id", "a\"\nb = 1"},
+		{"--product", "demo", "--id", "abc\n"}, {"--product", "demo", "--task", "bad\xff"}, {"--product", "", "--task", ""},
+		{"--product", "", "--task", "bad\xff"}, {"--product", "bad\xff", "--id", "Not A Slug"}, {"--product", "", "--max-budget-usd", "-1"}} {
+		said := map[string]string{}
 		for _, which := range []string{"py", "go"} {
-			dir := filepath.Join(base, "refused", which)
+			dir := filepath.Join(base, "refused", which, fmt.Sprint(i))
 			r := runCLI(t, which, base, append([]string{"init", dir}, flags...)...)
 			if _, err := os.Stat(dir); r.code != 2 || err == nil {
 				t.Errorf("%s init %q: exit %d, folder made: %v; %s", which, flags, r.code, err == nil, r.stderr)
 			}
+			said[which] = r.stderr
 		}
+		diff(t, fmt.Sprintf("init %q refusal", flags), said["py"], said["go"])
 	}
+	// A folder name that ends in a new line gives the same plain id in both.
+	for _, which := range []string{"py", "go"} {
+		dir := filepath.Join(base, which, "odd", "abc\n")
+		// (The Go CLI then reports that it cannot load a trial from such a folder.)
+		runCLI(t, which, base, "init", dir, "--product", "demo", "--harness", "codex")
+	}
+	a, _ := os.ReadFile(filepath.Join(base, "py", "odd", "abc\n", "trial.toml"))
+	b, _ := os.ReadFile(filepath.Join(base, "go", "odd", "abc\n", "trial.toml"))
+	if !strings.Contains(string(a), "\nid = \"abc\"\n") {
+		t.Errorf("the id from a folder name that ends in a new line: %s", a)
+	}
+	diff(t, "init in a folder whose name ends in a new line", string(a), string(b))
 }
 
 func TestParityInitTaskFileAndBudget(t *testing.T) {
