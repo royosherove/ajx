@@ -1544,7 +1544,7 @@ class PublicReportViewTest(unittest.TestCase):
         self.assertNotIn("<script>", rendered)
         self.assertNotIn('onclick="x"', rendered)
         self.assertIn("&lt;script&gt;", rendered)
-        self.assertIn("Unavailable", rendered)
+        self.assertIn("Not recorded", rendered)
         self.assertEqual(report_ui.number(0.003), "0.003")
         self.assertIn("incomplete", report_ui.empty_register({"extraction_status": "failed"}))
         for url in ("javascript:alert", "data:text/html,x", "vbscript:fake", "http://[bad"):
@@ -1643,6 +1643,28 @@ class PublicReportViewTest(unittest.TestCase):
         body = report_ui.matrix_body({"trial": {"product": "P"}}, [row], [], consistency, {"r1": {}}, "")
         for want in ("<td>lean<small>Skills (declared): none</small></td>", "<td>9<small>unavailable</small></td><td>0</td><td>—</td><td>1.5</td></tr>",
                      '<dd>9 <span class="small muted">(unavailable)</span></dd>'):
+            self.assertIn(want, body)
+
+    def test_a_run_without_measurements_never_says_unavailable(self):
+        from ajx import report_ui
+        row = {"dir": "r1", "run_id": "r1", "harness": "codex", "gates": 0, "asks": 1, "usage_status": "partial"}
+        consistency = {"wall_clock_comparable": True, "product_versions": []}
+        data = {"extraction_status": "ok", "asks": [{"id": "ASK-001"}]}
+        body = report_ui.matrix_body({"trial": {"product": "P"}}, [row], [], consistency, {"r1": data}, "")
+        for want in ("<dt>Task time</dt><dd>Not recorded</dd>", "<dt>Tool calls / failed</dt><dd>Not recorded</dd>",
+                     '<dt>Output tokens</dt><dd>Not recorded <span class="small muted">(partial)</span></dd>',
+                     '<p class="compact-cost">No measurements recorded</p>', 'report.html">r1</a><small>—</small></td>',
+                     "<td>—</td><td>—<small></small></td><td>—<small>partial</small></td><td>1</td><td>—</td><td>—</td></tr>"):
+            self.assertIn(want, body)
+        full = report_ui.ask_card({"id": "ASK-001"}, 0)
+        self.assertNotIn("Unavailable", body + full)
+        self.assertEqual(full.count("<dd>Not recorded</dd>"), 2)
+        # One of a pair recorded: the other is a dash, and a recorded zero stays a zero.
+        row.update(tool_calls=0, elapsed_seconds=0)
+        data = {"extraction_status": "ok", "asks": [{"id": "ASK-001", "measured": {"span_seconds": 0, "tool_calls": 3}}]}
+        body = report_ui.matrix_body({"trial": {"product": "P"}}, [row], [], consistency, {"r1": data}, "")
+        for want in ("<dt>Task time</dt><dd>0s</dd>", "<dt>Tool calls / failed</dt><dd>0 / —</dd>",
+                     '<p class="compact-cost">0s span · 3 calls</p>', "<td>0s</td><td>0 / —<small></small></td>"):
             self.assertIn(want, body)
 
     def test_technical_comparison_table_can_be_reached_at_any_width(self):

@@ -38,7 +38,7 @@ func TestUntrustedContentAndMissingEvidenceStaySafeAndExplicit(t *testing.T) {
 	if strings.Contains(rendered, "<script>") || strings.Contains(rendered, `onclick="x"`) {
 		t.Fatal(rendered)
 	}
-	if !strings.Contains(rendered, "&lt;script&gt;") || !strings.Contains(rendered, "Unavailable") {
+	if !strings.Contains(rendered, "&lt;script&gt;") || !strings.Contains(rendered, "Not recorded") {
 		t.Fatal(rendered)
 	}
 	if Number(0.003) != "0.003" {
@@ -295,6 +295,36 @@ func TestWhatWasNotRecordedIsSaidOnce(t *testing.T) {
 		`<dd>9 <span class="small muted">(unavailable)</span></dd>`} {
 		if !strings.Contains(body, want) {
 			t.Errorf("overview page with recorded values lacks %q", want)
+		}
+	}
+}
+
+// A run cut off before anything was measured reads "Not recorded" on its card
+// and a dash in the table: never "Unavailable", which the page no longer explains.
+func TestARunWithoutMeasurementsNeverSaysUnavailable(t *testing.T) {
+	row := M{"dir": "r1", "run_id": "r1", "harness": "codex", "gates": int64(0), "asks": int64(1), "usage_status": "partial"}
+	data := M{"extraction_status": "ok", "asks": []any{M{"id": "ASK-001"}}}
+	body := MatrixBody(M{"trial": M{"product": "P"}}, []M{row}, nil, M{}, map[string]M{"r1": data}, "", nil)
+	for _, want := range []string{"<dt>Task time</dt><dd>Not recorded</dd>", "<dt>Tool calls / failed</dt><dd>Not recorded</dd>",
+		`<dt>Output tokens</dt><dd>Not recorded <span class="small muted">(partial)</span></dd>`,
+		`<p class="compact-cost">No measurements recorded</p>`,
+		`report.html">r1</a><small>—</small></td>`, "<td>—</td><td>—<small></small></td><td>—<small>partial</small></td><td>1</td><td>—</td><td>—</td></tr>"} {
+		if !strings.Contains(body, want) {
+			t.Errorf("overview page lacks %q", want)
+		}
+	}
+	full := AskCard(M{"id": "ASK-001"}, 0, "", false)
+	if strings.Contains(body+full, "Unavailable") || strings.Count(full, "<dd>Not recorded</dd>") != 2 {
+		t.Errorf("an unmeasured run or ask still says Unavailable:\n%s", full)
+	}
+	// One of a pair recorded: the other is a dash, and a recorded zero stays a zero.
+	row["tool_calls"], row["elapsed_seconds"] = int64(0), int64(0)
+	data = M{"extraction_status": "ok", "asks": []any{M{"id": "ASK-001", "measured": M{"span_seconds": int64(0), "tool_calls": int64(3)}}}}
+	body = MatrixBody(M{"trial": M{"product": "P"}}, []M{row}, nil, M{}, map[string]M{"r1": data}, "", nil)
+	for _, want := range []string{"<dt>Task time</dt><dd>0s</dd>", "<dt>Tool calls / failed</dt><dd>0 / —</dd>",
+		`<p class="compact-cost">0s span · 3 calls</p>`, "<td>0s</td><td>0 / —<small></small></td>"} {
+		if !strings.Contains(body, want) {
+			t.Errorf("overview page with part of the measurements lacks %q", want)
 		}
 	}
 }

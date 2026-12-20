@@ -96,13 +96,26 @@ def _usage_note(status_text):
     return "" if str(status_text or "unavailable").lower() == "unavailable" else status_text
 
 
+def _duration_or(value, missing=NOT_RECORDED):
+    return missing if value is None else duration(value)
+
+
+def _number_or(value, missing=NOT_RECORDED):
+    return missing if value is None else number(value)
+
+
+def _pair_or(first, second, missing=NOT_RECORDED):
+    """"3 / 1"; a dash for the one part with no record; `missing` when neither was recorded."""
+    return missing if first is None and second is None else f'{_number_or(first, "—")} / {_number_or(second, "—")}'
+
+
 def summary_strip(run, summary):
     elapsed, tokens = summary.get("elapsed_seconds"), summary.get("output_tokens")
     items = [
         ("Task outcome", status(run.get("task_outcome_verified")), run.get("verification_scope") or "No verification recorded"),
         ("Product version", esc(run.get("product", {}).get("version") or NOT_RECORDED), run.get("product", {}).get("name")),
-        ("Task wall clock", esc(NOT_RECORDED if elapsed is None else duration(elapsed)), "Execution window only"),
-        ("Output tokens", esc(NOT_RECORDED if tokens is None else number(tokens)),
+        ("Task wall clock", esc(_duration_or(elapsed)), "Execution window only"),
+        ("Output tokens", esc(_number_or(tokens)),
          _usage_note(summary.get("usage_status")) if tokens is None else summary.get("usage_status") or "Coverage unavailable"),
     ]
     return '<dl class="summary-strip">' + "".join(
@@ -395,14 +408,16 @@ def ask_card(ask, index, prefix="", compact=False):
     title = f'<a href="{esc(target)}">{esc(ask.get("title") or "Untitled ask")}</a>'
     if compact:
         # A missing token count is said once for the run, not on every ask.
-        tokens = "" if measured.get("output_tokens") is None else f' · {esc(number(measured.get("output_tokens")))} output tokens'
+        costs = [f"{esc(text)} {unit}" for text, unit in (
+            (_duration_or(measured.get("span_seconds"), None), "span"), (_number_or(measured.get("tool_calls"), None), "calls"),
+            (_number_or(measured.get("output_tokens"), None), "output tokens")) if text is not None]
         return f"""<article class="ask" {attrs}>
 <h4 class="ask-title"><span class="mono">{esc(aid)}</span>{title}</h4>{tags}
 <p class="requested">{esc(ask.get("requested_behavior"))}</p>
-<p class="compact-cost">{esc(duration(measured.get("span_seconds")))} span · {esc(number(measured.get("tool_calls")))} calls{tokens}</p>
+<p class="compact-cost">{" · ".join(costs) or "No measurements recorded"}</p>
 <div class="links">{refs}</div></article>"""
-    facts = [("Linked-event span", duration(measured.get("span_seconds"))),
-             ("Tool calls / failed", f'{number(measured.get("tool_calls"))} / {number(measured.get("failed_tool_calls"))}')]
+    facts = [("Linked-event span", _duration_or(measured.get("span_seconds"))),
+             ("Tool calls / failed", _pair_or(measured.get("tool_calls"), measured.get("failed_tool_calls")))]
     if measured.get("output_tokens") is not None:
         facts.append(("Output tokens", number(measured.get("output_tokens"))))
     costs = '<dl class="ask-cost">' + "".join(f"<div><dt>{esc(k)}</dt><dd>{esc(v)}</dd></div>" for k, v in facts) + "</dl>"
@@ -667,6 +682,8 @@ def matrix_body(spec, rows, cells, consistency, registers, markdown, clusters=No
         if unknown:
             header.append(f'<span class="run-unknown">{NOT_RECORDED}: {", ".join(unknown)}</span>')
         tokens = row.get("output_tokens")
+        missing_usage = _usage_note(row.get("usage_status"))
+        missing_usage = f' <span class="small muted">({esc(missing_usage)})</span>' if missing_usage else ""
         profile_header = "<br>".join(header)
         out.append(f'<article class="run-card" data-item data-order="{i}" data-kinds="{esc(row["harness"])}" '
                    f'data-asks="{len(asks)}" data-elapsed="{esc(row.get("elapsed_seconds"))}" data-failed="{esc(row.get("failed_tool_calls"))}">'
@@ -675,10 +692,10 @@ def matrix_body(spec, rows, cells, consistency, registers, markdown, clusters=No
                    f'<div class="run-config"><strong>{esc(row["harness"])}</strong><br>{esc(model)}<br>'
                    f'{esc(row.get("config"))} configuration · {esc(row["run_id"])}<br>{profile_header}</div>'
                    '<dl class="run-facts"><div><dt>Task time</dt>'
-                   f'<dd>{esc(duration(row.get("elapsed_seconds")))}</dd></div><div><dt>Output tokens</dt>'
-                   + (f'<dd>{NOT_RECORDED}</dd></div>' if tokens is None else
+                   f'<dd>{esc(_duration_or(row.get("elapsed_seconds")))}</dd></div><div><dt>Output tokens</dt>'
+                   + (f'<dd>{NOT_RECORDED}{missing_usage}</dd></div>' if tokens is None else
                       f'<dd>{esc(number(tokens))} <span class="small muted">({esc(row.get("usage_status") or "unavailable")})</span></dd></div>')
-                   + f'<div><dt>Tool calls / failed</dt><dd>{esc(number(row.get("tool_calls")))} / {esc(number(row.get("failed_tool_calls")))}</dd></div>'
+                   + f'<div><dt>Tool calls / failed</dt><dd>{esc(_pair_or(row.get("tool_calls"), row.get("failed_tool_calls")))}</dd></div>'
                    f'<div><dt>Human gates</dt><dd>{row["gates"]}</dd></div></dl></header><div class="run-asks">')
         if row.get("review_status") == "incomplete":
             out.append('<div class="notice bad">Review incomplete. Do not interpret an empty register as a clean run.</div>')
@@ -715,14 +732,14 @@ def matrix_body(spec, rows, cells, consistency, registers, markdown, clusters=No
         extensions = "".join(f"<small>{kind} (declared): {esc(value)}</small>" for kind, value in
                              zip(("Skills", "Plugins", "Hooks"), profiles[3:6]) if value != "unknown")
         usage = row.get("usage_status") if row.get("output_tokens") is not None else _usage_note(row.get("usage_status"))
-        values = [f'<a class="mono" href="{prefix}report.html">{esc(row["run_id"])}</a><small>{esc(row.get("product_version"))}</small>',
+        values = [f'<a class="mono" href="{prefix}report.html">{esc(row["run_id"])}</a><small>{esc(row.get("product_version") or "—")}</small>',
                   f'{esc(row["harness"])}<small>{esc(row.get("model_id") or row.get("model_requested") or "default")}</small>',
                   f'{dash[profiles[0]]}' + (f'<small>{esc(profiles[1])}</small>' if profiles[1] != "unknown" else "") +
                   f'<small><a href="{prefix}report.html#configuration">Capabilities and limits</a></small>',
                   dash[profiles[2]] + extensions,
                   badge(profiles[6], "bad" if cleanup_problem(row.get("environment_cleanup")) else ""),
-                  status(row.get("verified")), esc(duration(row.get("elapsed_seconds"))),
-                  f'{esc(number(row.get("tool_calls")))} / {esc(number(row.get("failed_tool_calls")))}<small>{esc(row.get("tool_status"))}</small>',
+                  status(row.get("verified")), esc(_duration_or(row.get("elapsed_seconds"), "—")),
+                  f'{esc(_pair_or(row.get("tool_calls"), row.get("failed_tool_calls"), "—"))}<small>{esc(row.get("tool_status"))}</small>',
                   f'{measure["output_tokens"]}<small>{esc(usage)}</small>',
                   str(row["asks"]), measure["cost_estimate_usd"], measure["credits"]]
         out.append("<tr>" + "".join(f"<td>{value}</td>" for value in values) + "</tr>")
