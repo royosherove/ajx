@@ -1,6 +1,7 @@
 package compare
 
 import (
+	"math"
 	"path/filepath"
 	"sort"
 	"strconv"
@@ -25,7 +26,9 @@ type Run struct {
 	Product, ProductVersion                string
 	Harness, Model, Task, Checks, Reporter string
 	HarnessVersion, Settings               string
-	Elapsed, ToolCalls, FailedCalls        *float64
+	// ToolsPartial: the harness recorded its tool calls only in part, so the counts are a lower bound.
+	ToolsPartial                    bool
+	Elapsed, ToolCalls, FailedCalls *float64
 }
 
 // ReadRun reads a run folder's saved files. It never writes.
@@ -48,30 +51,31 @@ func ReadRun(dir string) Run {
 		r.AsksKnown = true
 		for _, a := range list {
 			m, ok := a.(util.M)
-			if !ok {
-				r.AsksKnown, r.Asks, r.AsksProblem = false, nil, "asks.json holds an entry that is not an ask"
+			_, titled := m["title"].(string)
+			if _, isText := m["requested_behavior"].(string); !ok || !titled || (!isText && m["requested_behavior"] != nil) {
+				r.AsksKnown, r.Asks, r.AsksProblem = false, nil, "asks.json holds an entry that is not an ask with a title in text"
 				break
 			}
 			r.Asks = append(r.Asks, Ask{Run: r.ID, ID: text(m["id"]), Title: text(m["title"]),
 				Behavior: text(m["requested_behavior"]), Recheck: text(m["verification"])})
 		}
 	}
-	r.Product = text(util.Get(run, "product", "name"))
+	r.Product = condition(util.Get(run, "product", "name"))
 	r.ProductVersion = text(util.Get(run, "product", "version"))
-	r.Harness = text(util.Get(run, "agent", "harness_name"))
-	r.Model = text(util.Get(run, "agent", "model_id"))
-	r.HarnessVersion = text(util.Get(run, "agent", "harness_version"))
-	if settings := util.MapOr(util.Get(run, "agent", "settings")); len(settings) > 0 {
-		r.Settings = util.Compact(settings)
-	}
-	r.Task = text(util.Get(run, "task_prompt", "sha256"))
-	if rep := util.MapOr(run["reporter"]); len(rep) > 0 {
-		r.Reporter = strings.TrimSpace(text(rep["harness"]) + " " + text(rep["model"]) + " " + text(rep["effort"]))
-	}
+	r.Harness = condition(util.Get(run, "agent", "harness_name"))
+	r.Model = condition(util.Get(run, "agent", "model_id"))
+	r.HarnessVersion = condition(util.Get(run, "agent", "harness_version"))
+	r.Settings = condition(util.Get(run, "agent", "settings"))
+	r.Task = condition(util.Get(run, "task_prompt", "sha256"))
+	r.Reporter = condition(run["reporter"])
 	if checks, ok := util.ReadMap(filepath.Join(dir, "verify.json"))["checks"].([]any); ok {
 		var lines []string
 		for _, c := range util.Maps(checks) {
-			lines = append(lines, util.Compact(util.M{"name": c["name"], "type": c["type"], "definition": c["definition"]}))
+			lines = append(lines, util.Compact(util.M{"name": c["name"], "type": c["type"], "definition": c["definition"],
+				"scope": c["scope"], "location": c["location"]}))
+		}
+		if len(lines) != len(checks) {
+			lines = append(lines, util.Compact(checks)) // entries that are not checks still tell two lists apart
 		}
 		sort.Strings(lines)
 		r.Checks = util.Sha256Bytes([]byte(strings.Join(lines, "\n")))
@@ -82,6 +86,7 @@ func ReadRun(dir string) Run {
 	if util.S(summary["tool_status"]) != "unavailable" {
 		r.ToolCalls = number(summary["tool_calls"])
 	}
+	r.ToolsPartial = summary["tool_status"] == "partial" || summary["tool_error_status"] == "partial"
 	if util.S(summary["tool_error_status"]) != "unavailable" {
 		r.FailedCalls = number(summary["failed_tool_calls"])
 	}
@@ -94,11 +99,32 @@ func text(v any) string {
 	return s
 }
 
+// condition is a recorded condition as text: a string as it is (without
+// outer spaces), nothing or an empty value as "not recorded", any other
+// value as compact JSON, so that two different values never look the same.
+func condition(v any) string {
+	switch t := v.(type) {
+	case nil:
+		return ""
+	case string:
+		return strings.TrimSpace(t)
+	case util.M:
+		if len(t) == 0 {
+			return ""
+		}
+	}
+	return util.Compact(v)
+}
+
+// number is a recorded finite number; anything else is "not recorded".
 func number(v any) *float64 {
 	if _, isBool := v.(bool); isBool || !util.IsNum(v) {
 		return nil
 	}
 	f, _ := util.Num(v)
+	if math.IsInf(f, 0) || math.IsNaN(f) {
+		return nil
+	}
 	return &f
 }
 
@@ -114,16 +140,15 @@ const NotRecorded = "(not recorded)"
 var conditions = []struct {
 	what string
 	get  func(Run) string
-	hash bool // shown by its first characters; compared whole
 }{
-	{"product", func(r Run) string { return r.Product }, false},
-	{"harness", func(r Run) string { return r.Harness }, false},
-	{"harness version", func(r Run) string { return r.HarnessVersion }, false},
-	{"model", func(r Run) string { return r.Model }, false},
-	{"agent settings", func(r Run) string { return r.Settings }, false},
-	{"task text", func(r Run) string { return r.Task }, true},
-	{"checks", func(r Run) string { return r.Checks }, true},
-	{"reporter", func(r Run) string { return r.Reporter }, false},
+	{"product", func(r Run) string { return r.Product }},
+	{"harness", func(r Run) string { return r.Harness }},
+	{"harness version", func(r Run) string { return r.HarnessVersion }},
+	{"model", func(r Run) string { return r.Model }},
+	{"agent settings", func(r Run) string { return r.Settings }},
+	{"task text", func(r Run) string { return r.Task }},
+	{"checks", func(r Run) string { return r.Checks }},
+	{"reporter", func(r Run) string { return r.Reporter }},
 }
 
 // tally counts the runs of a side by the value they recorded.
@@ -141,13 +166,10 @@ func tally(runs []Run, get func(Run) string) map[string]int {
 
 // shown lists the values of a side; when its runs do not agree, each value
 // says how many attempts recorded it.
-func shown(counts map[string]int, runs int, hash bool) []string {
+func shown(counts map[string]int, runs int) []string {
 	var out []string
 	for _, v := range util.SortedKeys(counts) {
 		label := v
-		if hash && v != NotRecorded {
-			label = util.Clip(v, 12)
-		}
 		if len(counts) > 1 {
 			label += " (" + strconv.Itoa(counts[v]) + " of " + strconv.Itoa(runs) + " attempts)"
 		}
@@ -161,6 +183,9 @@ func shown(counts map[string]int, runs int, hash bool) []string {
 // with each value, are not the same on both sides; unchecked names each
 // condition no run recorded.
 func Conditions(before, after []Run) (differ []Difference, unchecked []string) {
+	if len(before) == 0 || len(after) == 0 {
+		return nil, nil // a side without runs recorded nothing to compare
+	}
 	for _, c := range conditions {
 		b, a := tally(before, c.get), tally(after, c.get)
 		same := len(b) == len(a)
@@ -169,7 +194,7 @@ func Conditions(before, after []Run) (differ []Difference, unchecked []string) {
 		}
 		switch {
 		case !same:
-			differ = append(differ, Difference{c.what, shown(b, len(before), c.hash), shown(a, len(after), c.hash)})
+			differ = append(differ, Difference{c.what, shown(b, len(before)), shown(a, len(after))})
 		case len(b) == 1 && b[NotRecorded] > 0:
 			unchecked = append(unchecked, c.what)
 		}
@@ -193,7 +218,7 @@ func Median(v []float64) (float64, bool) {
 	if len(s)%2 == 1 {
 		return s[len(s)/2], true
 	}
-	return (s[len(s)/2-1] + s[len(s)/2]) / 2, true
+	return s[len(s)/2-1]/2 + s[len(s)/2]/2, true // halves first: the sum of two huge values is not a number
 }
 
 // Measured gives time, tool calls and failed calls from each run's own record.

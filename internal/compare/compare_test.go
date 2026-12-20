@@ -234,3 +234,33 @@ func TestManyAsksAreMatchedQuickly(t *testing.T) {
 		t.Fatal("3000 asks a side took more than 20 seconds")
 	}
 }
+
+// The texts are compared as two texts: no character in one can stand for the border between them.
+func TestTitleAndRequestAreNeverRunTogether(t *testing.T) {
+	r := Match([]Ask{ask("b", "ASK-001", "a\x00b", "c")}, []Ask{ask("a", "ASK-001", "a", "b\x00c")})
+	if len(r.StillThere) != 0 {
+		t.Errorf("%+v", r)
+	}
+	if n := Distinct([]Ask{ask("b", "ASK-001", "a\x00b", ""), ask("b", "ASK-002", "a", "b\x00")}); n != 2 {
+		t.Errorf("distinct: %d", n)
+	}
+}
+
+func TestAShortPluralIsTheSameWord(t *testing.T) {
+	r := Match([]Ask{ask("b", "ASK-001", "Document the retry limit", "State the limit for logs.")}, []Ask{ask("a", "ASK-001", "Retry limits lack documentation", "Say what the log limits are.")})
+	if len(r.MayBeSame) != 1 {
+		t.Errorf("%+v", r)
+	}
+}
+
+func TestMedianOfAnEvenCountAndOfHugeValues(t *testing.T) {
+	if m, ok := Median([]float64{4, 1, 3, 2}); !ok || m != 2.5 {
+		t.Errorf("median: %v", m)
+	}
+	if m, _ := Median([]float64{1.7e308, 1.7e308}); m != 1.7e308 {
+		t.Errorf("median: %v", m)
+	}
+	if _, ok := Median(nil); ok {
+		t.Error("no values, no median")
+	}
+}

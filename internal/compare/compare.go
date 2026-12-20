@@ -70,7 +70,7 @@ func init() {
 const stem = 6
 
 // words are the lower-case letter and digit runs of a text, without stop
-// words, each cut to its first letters.
+// words and a plural "s", each cut to its first letters.
 func words(text string) []string {
 	var out []string
 	for _, w := range strings.FieldsFunc(strings.ToLower(text), func(r rune) bool {
@@ -79,9 +79,14 @@ func words(text string) []string {
 		if stop[w] {
 			continue
 		}
-		if r := []rune(w); len(r) > stem {
-			w = string(r[:stem])
+		r := []rune(w)
+		if len(r) > 3 && r[len(r)-1] == 's' && r[len(r)-2] != 's' {
+			r = r[:len(r)-1] // a plural
 		}
+		if len(r) > stem {
+			r = r[:stem]
+		}
+		w = string(r)
 		out = append(out, w)
 	}
 	return out
@@ -94,9 +99,14 @@ func fold(s string) string { return strings.Join(strings.Fields(s), " ") }
 // prepared is a group with its texts ready to compare: each distinct word
 // as a number, sorted.
 type prepared struct {
-	exact                string // folded title and request; "" when the ask has no text
+	exact                exact
 	title, behavior, all []int32
 }
+
+// exact is an ask's title and request as written, with single spaces.
+type exact struct{ title, behavior string }
+
+func exactly(a Ask) exact { return exact{fold(a.Title), fold(a.Behavior)} }
 
 type dictionary map[string]int32
 
@@ -121,11 +131,7 @@ func (d dictionary) set(texts ...string) []int32 {
 }
 
 func (d dictionary) prepare(a Ask) prepared {
-	p := prepared{title: d.set(a.Title), behavior: d.set(a.Behavior), all: d.set(a.Title, a.Behavior)}
-	if t, b := fold(a.Title), fold(a.Behavior); t+b != "" {
-		p.exact = t + "\x00" + b
-	}
-	return p
+	return prepared{exact: exactly(a), title: d.set(a.Title), behavior: d.set(a.Behavior), all: d.set(a.Title, a.Behavior)}
 }
 
 // dice is twice the common words over the words of both.
@@ -149,40 +155,25 @@ func dice(a, b []int32) float64 {
 	return 2 * float64(common) / float64(len(a)+len(b))
 }
 
-const (
-	different = iota
-	doubtful
-	same
-)
-
-type likeness struct {
-	level                    int
-	title, behavior, overall float64
-}
+type likeness struct{ title, behavior, overall float64 }
 
 func (l likeness) score() float64 { return l.title + l.behavior + l.overall }
 
-// alike: two asks are the same only when title and request are the same
-// word for word. Any other pair with enough common words is a doubt.
-func alike(a, b prepared) likeness {
-	if a.exact != "" && a.exact == b.exact {
-		return likeness{same, 1, 1, 1}
-	}
-	l := likeness{title: dice(a.title, b.title), behavior: dice(a.behavior, b.behavior), overall: dice(a.all, b.all)}
-	if l.title >= Doubt || l.behavior >= Doubt || l.overall >= Doubt {
-		l.level = doubtful
-	}
-	return l
+// alike says how alike two asks with different texts are, and whether that
+// is enough for a doubt.
+func alike(a, b prepared) (likeness, bool) {
+	l := likeness{dice(a.title, b.title), dice(a.behavior, b.behavior), dice(a.all, b.all)}
+	return l, l.title >= Doubt || l.behavior >= Doubt || l.overall >= Doubt
 }
 
 // group folds the asks of one side: an ask joins an earlier ask with the
 // same title and request. An ask without any text stays on its own.
 func group(asks []Ask) []Group {
 	var out []Group
-	first := map[string]int{}
+	first := map[exact]int{}
 	for _, a := range asks {
-		key := fold(a.Title) + "\x00" + fold(a.Behavior)
-		if i, ok := first[key]; ok && key != "\x00" {
+		key := exactly(a)
+		if i, ok := first[key]; ok && key != (exact{}) {
 			out[i].Seen = append(out[i].Seen, Ref{a.Run, a.ID})
 			continue
 		}
@@ -208,16 +199,16 @@ func Match(before, after []Ask) Result {
 	for i := range bg {
 		bp[i] = words.prepare(bg[i].Ask)
 	}
-	exact := map[string]int{}
+	wordForWord := map[exact]int{}
 	for j := range ag {
 		ap[j] = words.prepare(ag[j].Ask)
-		if ap[j].exact != "" {
-			exact[ap[j].exact] = j
+		if ap[j].exact != (exact{}) {
+			wordForWord[ap[j].exact] = j
 		}
 	}
 	bUsed, aUsed := make([]bool, len(bg)), make([]bool, len(ag))
 	for i := range bg { // a side holds each exact text once, so a pair has one partner each
-		if j, ok := exact[bp[i].exact]; ok && bp[i].exact != "" {
+		if j, ok := wordForWord[bp[i].exact]; ok {
 			bUsed[i], aUsed[j] = true, true
 			r.StillThere = append(r.StillThere, Pair{Before: bg[i], After: ag[j], Title: 1, Behavior: 1, Overall: 1})
 		}
@@ -236,8 +227,8 @@ func Match(before, after []Ask) Result {
 			if bUsed[i] && aUsed[j] {
 				continue
 			}
-			l := alike(bp[i], ap[j])
-			if l.level == different {
+			l, plausible := alike(bp[i], ap[j])
+			if !plausible {
 				continue
 			}
 			if !bUsed[i] && (bBest[i] < 0 || l.score() > bLike[i].score()) {

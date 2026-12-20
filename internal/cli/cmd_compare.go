@@ -40,10 +40,10 @@ func compareSide(name, path string) ([]compareRun, error) {
 	} else {
 		out, sp, err := outputOf(path)
 		if err != nil {
-			return nil, spec.Errorf("the %s input is not a run folder, a trial or a trial output folder: %s", name, cut(path, 4096))
+			return nil, spec.Errorf("the %s input is not a run folder, a trial or a trial output folder: %s (%s)", name, cut(path, 4096), cut(err.Error(), 2*compareBehaviorMax))
 		}
 		if dirs, err = statusRunDirs(out, sp); err != nil {
-			return nil, err
+			return nil, spec.Errorf("cannot read the runs of the %s input: %s", name, cut(path, 4096))
 		}
 	}
 	var runs []compareRun
@@ -133,12 +133,12 @@ func compareDoc(beforePath, afterPath string) (int, util.M, error) {
 	}
 
 	doc := util.M{"schema_version": SchemaVersion, "command": "compare"}
-	warnings, reasons := []any{}, []string{}
+	warnings, reasons, verified := []any{}, []string{}, util.M{}
 	asks := map[string][]compare.Ask{}
 	plain := map[string][]compare.Run{}
 	for _, name := range []string{"before", "after"} {
 		runs := []any{}
-		succeeded := 0
+		succeeded, recorded := 0, 0
 		var unknown []string
 		for _, r := range sides[name] {
 			id := cut(r.ID, resultsTitleMax)
@@ -150,6 +150,9 @@ func compareDoc(beforePath, afterPath string) (int, util.M, error) {
 				asks[name] = append(asks[name], r.Asks...)
 			} else {
 				unknown = append(unknown, id+": "+r.AsksProblem)
+			}
+			if r.verified != nil {
+				recorded++
 			}
 			if r.verified == "succeeded" {
 				succeeded++
@@ -178,11 +181,8 @@ func compareDoc(beforePath, afterPath string) (int, util.M, error) {
 			distinct = compare.Distinct(asks[name])
 		}
 		doc[name] = util.M{"path": cut(paths[name], 4096), "attempts": len(sides[name]), "asks": distinct, "runs": runs}
-		doc[name+"_verified"] = util.M{"attempts": len(sides[name]), "succeeded": succeeded}
+		verified[name] = util.M{"attempts": len(sides[name]), "recorded": recorded, "succeeded": succeeded}
 	}
-	verified := util.M{"before": doc["before_verified"], "after": doc["after_verified"]}
-	delete(doc, "before_verified")
-	delete(doc, "after_verified")
 
 	differ, unchecked := compare.Conditions(plain["before"], plain["after"])
 	differences := []any{}
@@ -252,9 +252,16 @@ func compareDoc(beforePath, afterPath string) (int, util.M, error) {
 	if nb != 1 || na != 1 {
 		sample = fmt.Sprintf("%s before and %d after are a small sample: a difference can still be chance.", attemptsText(nb), na)
 	}
-	doc["caveats"] = []any{sample,
+	caveats := []any{sample}
+	for _, r := range append(append([]compareRun{}, sides["before"]...), sides["after"]...) {
+		if r.ToolsPartial {
+			caveats = append(caveats, "Tool calls were recorded only in part in some attempts: those counts are a lower bound.")
+			break
+		}
+	}
+	doc["caveats"] = append(caveats,
 		"Gone means the ask was not reported again, not that it was fixed: this command sees asks, not causes.",
-		"Asks are matched by rule on the words of their title and requested behavior; no model is called. An ask written again in all new words shows as one gone and one new."}
+		"Asks are matched by rule on the words of their title and requested behavior; no model is called. An ask written again in all new words shows as one gone and one new.")
 	doc["ok"], doc["exit_code"] = code == 0, code
 	return code, doc, nil
 }
@@ -265,7 +272,7 @@ func compareNumber(v any, unit string) string {
 	if !ok {
 		return "unknown"
 	}
-	return strconv.FormatFloat(util.Round(f, 1), 'f', -1, 64) + unit
+	return strconv.FormatFloat(util.Round(f, 1)+0, 'f', -1, 64) + unit // +0: a rounded -0 prints as 0
 }
 
 func cmdCompare(ns *Namespace) (int, error) {
@@ -389,7 +396,7 @@ func cmdCompare(ns *Namespace) (int, error) {
 					outln("         (this " + side + " ask is also listed under Still there)")
 				}
 			}
-			outf("         title %d%% alike, request %d%% alike\n", percent(p["title_similarity"]), percent(p["behavior_similarity"]))
+			outf("         alike: title %d%%, request %d%%, both together %d%%\n", percent(p["title_similarity"]), percent(p["behavior_similarity"]), percent(p["overall_similarity"]))
 		}
 	}
 	if len(fresh) > 0 {
@@ -419,7 +426,7 @@ func cmdCompare(ns *Namespace) (int, error) {
 		change := "unknown"
 		if c, ok := util.Num(m["change"]); ok {
 			change = compareNumber(c, name[1])
-			if c > 0 {
+			if util.Round(c, 1) > 0 {
 				change = "+" + change
 			}
 		}
@@ -433,6 +440,9 @@ func cmdCompare(ns *Namespace) (int, error) {
 		row(name[0], value("before", nb), value("after", na), change)
 	}
 	count := func(side string) string {
+		if util.Int(util.Get(measured, "verified", side, "recorded"), 0) == 0 {
+			return "unknown"
+		}
 		return fmt.Sprintf("%d of %d", util.Int(util.Get(measured, "verified", side, "succeeded"), 0), util.Int(util.Get(measured, "verified", side, "attempts"), 0))
 	}
 	row("verified", count("before"), count("after"), "")
