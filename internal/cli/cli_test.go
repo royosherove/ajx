@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"reflect"
 	"runtime"
 	"strings"
 	"syscall"
@@ -204,8 +205,7 @@ func TestDryRunHelpSaysWhatItPrintsAndWrites(t *testing.T) {
 		t.Fatalf("dry run: %d %v\n%s", code, err, errText)
 	}
 	printed, onDisk := decode(t, out), decode(t, string(saved))
-	if printed["trial_sha256"] == nil || printed["trial_sha256"] != onDisk["trial_sha256"] ||
-		len(util.List(printed["order"])) != 1 || len(util.List(onDisk["order"])) != 1 {
+	if len(util.List(printed["order"])) != 1 || !reflect.DeepEqual(printed, onDisk) {
 		t.Fatalf("the printed plan and matrix-plan.json differ:\n%s\n%s", out, saved)
 	}
 }
