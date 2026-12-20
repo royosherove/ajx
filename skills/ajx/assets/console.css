@@ -152,7 +152,7 @@ input:disabled, textarea:disabled { background: #f3f6fa; color: #6b7a90; border-
 /* ------------------------------------------------------------------ Plan tab: the coach (cp-*)
    Shown when the server sends plan_model and plan_options. Every rule is scoped to .cp-page so the
    classic cards and the other tabs keep their look; the map rules also apply to the Live tab's .lv-page. */
-.cp-page { position: relative; display: grid; grid-template-columns: minmax(0, 1fr) 380px; grid-template-rows: auto 1fr; grid-template-areas: "main side" "rest side"; gap: 0 18px; align-items: start; font-size: 14px; line-height: 1.45; padding-bottom: 76px; max-width: 1180px }
+.cp-page { position: relative; display: grid; grid-template-columns: minmax(0, 1fr) 380px; grid-template-rows: auto 1fr; grid-template-areas: "main side" "rest side"; gap: 0 18px; align-items: start; font-size: 14px; line-height: 1.45; padding-bottom: 76px }
 .cp-page .cp-main { grid-area: main; min-width: 0 }
 .cp-page .cp-rest { grid-area: rest; min-width: 0 }
 .cp-page h1 { font-size: 23px; margin: 0 0 2px }
@@ -163,6 +163,8 @@ input:disabled, textarea:disabled { background: #f3f6fa; color: #6b7a90; border-
 :is(.cp-page, .lv-page) .cp-mono, :is(.cp-page, .lv-page) code { font: 12px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace }
 :is(.cp-page, .lv-page) code { background: #f1f4f9; border-radius: 4px; padding: 0 4px }
 :is(.cp-page, .lv-page) .cp-small { font-size: 12.5px; color: var(--muted) }
+/* Side by side the page takes the width the tabs and the other tabs' pages take; a value keeps a readable line. */
+@media (min-width: 1101px) { .cp-page .cp-rv { max-width: 76ch } }
 @media (max-width: 1100px) {
   .cp-page { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto; grid-template-areas: "main" "side" "rest" }
 }
