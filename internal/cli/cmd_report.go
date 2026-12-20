@@ -172,25 +172,40 @@ func cmdExport(ns *Namespace) (int, error) {
 
 // ---------------------------------------------------------------- console
 
+// resolved is p as an absolute path with links resolved as far as the path
+// exists (Python's Path.resolve), or p itself when it cannot be made absolute.
+func resolved(p string) string {
+	abs, err := filepath.Abs(p)
+	if err != nil {
+		return p
+	}
+	rest := ""
+	for cur := abs; ; {
+		if r, err := filepath.EvalSymlinks(cur); err == nil {
+			return filepath.Join(r, rest)
+		}
+		parent := filepath.Dir(cur)
+		if parent == cur {
+			return abs
+		}
+		rest, cur = filepath.Join(filepath.Base(cur), rest), parent
+	}
+}
+
 // stopAllConsoles is console.StopAll, replaceable in tests so they never touch other consoles.
 var stopAllConsoles = console.StopAll
 
 // announceStopAll prints, before any of them is stopped, each console that
 // `console stop --all` will stop, and marks those outside the current folder.
 func announceStopAll(consoles []console.M, asJSON bool) {
-	cwd, _ := os.Getwd()
-	if r, err := filepath.EvalSymlinks(cwd); err == nil {
-		cwd = r
-	}
+	cwd, cwdErr := os.Getwd()
+	cwd = resolved(cwd)
 	list := make([]any, 0, len(consoles))
 	lines := make([]string, 0, len(consoles))
 	for _, c := range consoles {
-		folder := filepath.Dir(util.Str(c["trial"]))
-		if r, err := filepath.EvalSymlinks(folder); err == nil {
-			folder = r
-		}
+		folder := resolved(filepath.Dir(util.Str(c["trial"])))
 		rel, err := filepath.Rel(cwd, folder)
-		other := err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(os.PathSeparator))
+		other := cwdErr != nil || err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(os.PathSeparator))
 		list = append(list, console.M{"pid": c["pid"], "trial": c["trial"], "folder": folder, "other_folder": other})
 		mark := ""
 		if other {

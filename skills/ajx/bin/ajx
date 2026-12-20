@@ -788,18 +788,26 @@ def _console_open(trial, args):
 def _announce_stop_all(consoles, as_json):
     """Print, before any of them is stopped, each console that `console stop --all` will stop, and mark
     those outside the current folder."""
-    cwd = Path.cwd().resolve()
+    try:
+        cwd = Path.cwd().resolve()
+    except OSError:
+        cwd = None   # the current folder is gone: every console is outside it
     rows = []
     for c in consoles:
-        folder = Path(c["trial"]).parent.resolve()
-        rows.append({"folder": str(folder), "other_folder": not (folder == cwd or cwd in folder.parents),
+        folder = Path(c["trial"]).parent
+        try:
+            folder = folder.resolve()
+        except OSError:
+            pass
+        rows.append({"folder": str(folder), "other_folder": cwd is None or not (folder == cwd or cwd in folder.parents),
                      "pid": c["pid"], "trial": str(c["trial"])})
     if as_json:
-        return _dump({"consoles": rows, "count": len(rows)})
-    if rows:
+        _dump({"consoles": rows, "count": len(rows)})
+    elif rows:
         print(f"stopping {len(rows)} console(s):")
         for c, row in zip(consoles, rows):
             print(f"  pid {c['pid']:>7}  {c['short']}" + ("  (outside the current folder)" if row["other_folder"] else ""))
+    sys.stdout.flush()   # a pipe must get the list before the first signal, not at exit
 
 
 def cmd_console(args):

@@ -248,7 +248,7 @@ func TestParityUsageErrors(t *testing.T) {
 		{"console"}, {"console", "again", "t", "--quote", "q", "--plan", "p"},
 		{"console", "again", "t", "--quote", "q", "--plan", "p", "--same-folder", "--fresh-folder"},
 		{"console", "wait", "t", "--timeout", "1.5"}, {"run", "t", "--dry-run=1"}, {"console", "note", "t"},
-		{"init"}, {"init", "x"}, {"export", "x"}, {"run", "x", "--cells"}, {"console", "stop", "--a", "--j"},
+		{"init"}, {"init", "x"}, {"export", "x"}, {"run", "x", "--cells"}, {"console", "stop", "--a", "--bogus"}, // --bogus fails the parse even if --a were ever taken for --all
 	} {
 		py, gov := runCLI(t, "py", dir, args...), runCLI(t, "go", dir, args...)
 		last := func(s string) string {
