@@ -84,6 +84,7 @@ func TestUsageErrorsMatchArgparse(t *testing.T) {
 		{[]string{"export", "x"}, "ajx export: error: the following arguments are required: --run\n"},
 		{[]string{"run", "x", "--cells"}, "ajx run: error: argument --cells: expected one argument\n"},
 		{[]string{"init", "x", "--re"}, "ajx init: error: ambiguous option: --re could match --reporter, --reporter-model, --repetitions\n"},
+		{[]string{"init", "--prod", "p", "x"}, "ajx init: error: ambiguous option: --prod could match --product, --product-version-cmd\n"},
 	}
 	for _, c := range cases {
 		code, out, errText := run(t, c.args...)
