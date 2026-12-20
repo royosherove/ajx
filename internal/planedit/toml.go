@@ -391,8 +391,11 @@ func trailingComment(line, name string) string {
 // valueEnd is the index after the last line of the key/value that starts at
 // start (arrays and strings can span lines).
 func valueEnd(lines []string, start, end int) int {
+	// A "\r" before the line end (Windows) belongs to the line end, not the value.
+	joined := ""
 	for j := start + 1; j <= end; j++ {
-		if validTOML(strings.Join(lines[start:j], "\n")) {
+		joined += strings.TrimSuffix(lines[j-1], "\r") + "\n"
+		if validTOML(joined) {
 			return j
 		}
 	}
@@ -490,6 +493,9 @@ func setValue(text, table, name string, value any, index int) string {
 				// a comment that only looks like an example stays, and the value goes below it
 				for hint < 0 && at > start && (isBlank(lines[at-1]) || isComment(lines[at-1])) && !quoted[at-1] {
 					at--
+				}
+				for hint >= 0 && at < end && isComment(lines[at]) && !quoted[at] {
+					at++ // the comment may go on over the next lines
 				}
 				lines = append(lines[:at:at], append([]string{rendered + eol(at-1)}, lines[at:]...)...)
 			}

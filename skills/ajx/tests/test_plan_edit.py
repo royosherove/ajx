@@ -270,6 +270,15 @@ class EditTest(PlanEditCase):
         self.assertEqual(text.count("\r\n"), text.count("\n"))
         self.assertTrue(text.endswith('\r\n\r\n[reporter]\r\nmodel = "m"\r\n'), repr(text))
 
+    def test_windows_line_ends_in_the_last_table_lose_nothing(self):
+        text = '[trial]\r\nid = "x" # the id\r\n# max_budget_usd = 5   # the cap\r\nnarrate_timeout_seconds = 120\r\n'
+        for value in (7, 8, None, 9):
+            text = plan_edit.set_value(text, "trial", "max_budget_usd", value)
+            self.assertEqual(text.count("\r\n"), text.count("\n"), (value, text))
+            self.assertTrue(text.endswith("narrate_timeout_seconds = 120\r\n"), (value, text))
+            self.assertIn("# the cap\r\n", text)
+        self.assertEqual(text, '[trial]\r\nid = "x" # the id\r\nmax_budget_usd = 9  # the cap\r\nnarrate_timeout_seconds = 120\r\n')
+
     def test_a_comment_that_only_looks_like_an_example_stays_above_the_new_value(self):
         text = '[trial]\nid = "x"\n# max_budget_usd = ask the team before raising this\n\n[task]\n'
         self.assertEqual(plan_edit.set_value(text, "trial", "max_budget_usd", 3),

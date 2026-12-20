@@ -419,6 +419,9 @@ func TestSetValueKeepsCommentsLikePython(t *testing.T) {
 		"[trial]\n# id = \"a#b\" # hash in the value\nmax_budget_usd = 1 #\n",
 		"[trial]\nid = \"x\"\n\n# about the task\n[task]\nk = 1\n",
 		"[trial]\nmax_budget_usd = [\n  1, # one\n] # after\n",
+		"[trial]\n# max_budget_usd = [\n#   1,\n# ]\nid = \"x\"\n# max_budget_usd =\n",
+		"[task]\nk = 1\n\n[trial]\nid = \"x\" # the id\nmax_budget_usd = 5   # the cap\nnarrate = 120",
+		"[trial]\nmax_budget_usd = \"\"\"\nx\"\"\" # after\nid = \"x\"\n",
 		"# only a comment",
 		"",
 	}

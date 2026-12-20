@@ -593,6 +593,8 @@ func TestHandWrittenCommentsNearASettingAreKept(t *testing.T) {
 			"[trial]\n  max_budget_usd = 5 # mine\n", "[trial]\n  # max_budget_usd = 5 # mine\n", nil},
 		{"a commented example with a # inside its string value",
 			"[trial]\n# output_dir = \"a#b\"   # where reports go\n", "[trial]\noutput_dir = \"out\"  # where reports go\n", "out"},
+		{"the value goes below a commented example that spans lines, not inside it",
+			"[trial]\n# max_budget_usd = [\n#   1,\n# ]\nid = \"x\"\n", "[trial]\n# max_budget_usd = [\n#   1,\n# ]\nmax_budget_usd = 3\nid = \"x\"\n", int64(3)},
 		{"a commented example with no words after it is replaced in place, as before",
 			"[trial]\n# max_budget_usd = 5\nid = \"x\"\n", "[trial]\nmax_budget_usd = 2\nid = \"x\"\n", int64(2)},
 		{"a new table in a file with Windows line ends",
@@ -610,6 +612,31 @@ func TestHandWrittenCommentsNearASettingAreKept(t *testing.T) {
 		}
 		if got != c.want {
 			t.Errorf("%s:\n got %q\nwant %q", c.name, got, c.want)
+		}
+	}
+}
+
+// A line that ends in "\r" is still one line: the value after it is not part of it.
+func TestWindowsLineEndsInTheLastTableLoseNothing(t *testing.T) {
+	text := "[task]\r\nk = 1\r\n\r\n[trial]\r\nid = \"x\" # the id\r\n# max_budget_usd = 5   # the cap\r\nnarrate_timeout_seconds = 120\r\n"
+	for _, step := range []struct {
+		name  string
+		value any
+		want  string
+	}{{"max_budget_usd", int64(7), "max_budget_usd = 7  # the cap\r\n"}, {"max_budget_usd", int64(8), "max_budget_usd = 8  # the cap\r\n"},
+		{"id", "y", "id = \"y\"  # the id\r\n"}, {"max_budget_usd", nil, "# max_budget_usd = 8  # the cap\r\n"},
+		{"narrate_timeout_seconds", int64(60), "narrate_timeout_seconds = 60\r\n"}, {"narrate_timeout_seconds", nil, "# the cap\r\n"}} {
+		out, err := SetValue(text, "trial", step.name, step.value, 0)
+		if err != nil {
+			t.Fatalf("%s = %v: %v", step.name, step.value, err)
+		}
+		text = out
+		if !strings.Contains(text, step.want) || strings.Count(text, "\r\n") != strings.Count(text, "\n") ||
+			!strings.Contains(text, "# the cap") || !strings.Contains(text, "# the id") || !strings.HasSuffix(text, "\r\n") {
+			t.Fatalf("%s = %v wrote %q", step.name, step.value, text)
+		}
+		if step.value != nil && !strings.Contains(text, "narrate_timeout_seconds = ") {
+			t.Fatalf("%s = %v lost another setting: %q", step.name, step.value, text)
 		}
 	}
 }

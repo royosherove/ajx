@@ -173,7 +173,8 @@ def _value_end(lines, start, end):
     """The index after the last line of the key/value that starts at `start` (arrays and strings can span lines)."""
     for j in range(start + 1, end + 1):
         try:
-            tomllib.loads("\n".join(lines[start:j]))
+            # a "\r" before the line end (Windows) belongs to the line end, not the value
+            tomllib.loads("\n".join(line.removesuffix("\r") for line in lines[start:j]))
             return j
         except tomllib.TOMLDecodeError:
             continue
@@ -223,6 +224,8 @@ def set_value(text, table, name, new, index=0):
                 while hint is None and at > start and (not lines[at - 1].strip() or lines[at - 1].lstrip().startswith("#")) \
                         and not quoted[at - 1]:
                     at -= 1
+                while hint is not None and at < end and lines[at].lstrip().startswith("#") and not quoted[at]:
+                    at += 1  # the comment may go on over the next lines
                 lines.insert(at, rendered + eol(at - 1))
     elif rendered is not None:
         while lines and lines[-1] == "":
