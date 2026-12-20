@@ -264,3 +264,11 @@ func TestMedianOfAnEvenCountAndOfHugeValues(t *testing.T) {
 		t.Error("no values, no median")
 	}
 }
+
+func TestAPluralOrALongerEndingAloneIsADoubt(t *testing.T) {
+	for _, c := range [][2]string{{"Logs", "Log"}, {"Exporting", "Export"}} {
+		if r := Match([]Ask{ask("b", "ASK-001", c[0], "")}, []Ask{ask("a", "ASK-001", c[1], "")}); len(r.MayBeSame) != 1 {
+			t.Errorf("%v: %+v", c, r)
+		}
+	}
+}

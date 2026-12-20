@@ -629,3 +629,42 @@ func TestCompareFairnessSeesOddValues(t *testing.T) {
 		t.Errorf("differences: %s", got)
 	}
 }
+
+// A change between two huge values is not a number JSON can hold: it is unknown.
+func TestCompareAHugeChangeIsUnknown(t *testing.T) {
+	offline(t)
+	_, before, after := exampleRuns(t)
+	for dir, v := range map[string]float64{before: -1.7e308, after: 1.7e308} {
+		editJSON(t, filepath.Join(dir, "measurements.json"), func(doc util.M) { util.MapOr(doc["task_summary"])["elapsed_seconds"] = v })
+	}
+	code, text, _ := run(t, "compare", before, after, "--json")
+	doc := decode(t, text)
+	if code != 0 || strings.Contains(text, "Inf") || util.Maps(util.Get(doc, "measured", "metrics"))[0]["change"] != nil {
+		t.Fatalf("%d %s", code, text)
+	}
+	if _, text, _ = run(t, "compare", before, after); strings.Contains(text, "Inf") {
+		t.Errorf("text:\n%s", text)
+	}
+}
+
+// Two values that differ are never printed as the same, and text is not the same as a number.
+func TestCompareDifferencesAlwaysShowADifference(t *testing.T) {
+	offline(t)
+	for name, models := range map[string][2]any{
+		"hidden character": {"gpt\u200bx", "gpt x"},
+		"long tail":        {strings.Repeat("m", 300) + "1", strings.Repeat("m", 300) + "2"},
+		"text and number":  {"1", 1},
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, before, after := exampleRuns(t)
+			for dir, model := range map[string]any{before: models[0], after: models[1]} {
+				editJSON(t, filepath.Join(dir, "run.json"), func(doc util.M) { util.MapOr(doc["agent"])["model_id"] = model })
+			}
+			doc := compareJSON(t, 0, before, after)
+			diffs := util.Maps(doc["differences"])
+			if len(diffs) != 1 || diffs[0]["what"] != "model" || util.Compact(diffs[0]["before"]) == util.Compact(diffs[0]["after"]) {
+				t.Errorf("differences: %s", util.Compact(doc["differences"]))
+			}
+		})
+	}
+}

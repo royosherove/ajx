@@ -101,7 +101,7 @@ func text(v any) string {
 
 // condition is a recorded condition as text: a string as it is (without
 // outer spaces), nothing or an empty value as "not recorded", any other
-// value as compact JSON, so that two different values never look the same.
+// value as compact JSON marked as not text, so the number 1 is not the text "1".
 func condition(v any) string {
 	switch t := v.(type) {
 	case nil:
@@ -113,7 +113,7 @@ func condition(v any) string {
 			return ""
 		}
 	}
-	return util.Compact(v)
+	return util.Compact(v) + " (not text)"
 }
 
 // number is a recorded finite number; anything else is "not recorded".

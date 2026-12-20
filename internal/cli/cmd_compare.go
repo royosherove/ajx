@@ -2,6 +2,7 @@ package cli
 
 import (
 	"fmt"
+	"math"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -187,14 +188,19 @@ func compareDoc(beforePath, afterPath string) (int, util.M, error) {
 	differ, unchecked := compare.Conditions(plain["before"], plain["after"])
 	differences := []any{}
 	for _, d := range differ {
-		clean := func(values []string) []any {
+		clean := func(values []string, mark bool) []any {
 			out := []any{}
 			for _, v := range values {
-				out = append(out, cut(v, resultsTitleMax))
+				shown := cut(v, resultsTitleMax)
+				if mark { // what cannot be shown is told apart by a fingerprint of the whole value
+					shown += " [sha256 " + util.Clip(util.Sha256Bytes([]byte(v)), 12) + "]"
+				}
+				out = append(out, shown)
 			}
 			return out
 		}
-		differences = append(differences, util.M{"what": d.What, "before": clean(d.Before), "after": clean(d.After)})
+		alike := util.Compact(clean(d.Before, false)) == util.Compact(clean(d.After, false))
+		differences = append(differences, util.M{"what": d.What, "before": clean(d.Before, alike), "after": clean(d.After, alike)})
 	}
 	doc["fair"], doc["differences"], doc["not_checked"] = len(differ) == 0, differences, strs(unchecked)
 
@@ -240,8 +246,8 @@ func compareDoc(beforePath, afterPath string) (int, util.M, error) {
 		rec := util.M{"name": m.Name, "before": side(m.Before), "after": side(m.After), "change": nil}
 		b, okB := compare.Median(m.Before)
 		a, okA := compare.Median(m.After)
-		if okB && okA {
-			rec["change"] = util.Round(a-b, 3)
+		if change := a - b; okB && okA && !math.IsInf(change, 0) {
+			rec["change"] = util.Round(change, 3)
 		}
 		metrics = append(metrics, rec)
 	}
