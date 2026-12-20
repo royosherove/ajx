@@ -38,42 +38,53 @@ def _ci(word):
     return "".join(f"[{c.upper()}{c.lower()}]" if c.isalpha() else re.escape(c) for c in word)
 
 
-_NAME = "[A-Za-z0-9_.-]*"
+_NAME = "[A-Za-z0-9_.-]{0,40}"   # bounded: an unbroken run of any length is still read in linear time
 _SECRET_WORDS = "(?:" + "|".join([_ci("password"), _ci("passwd"), _ci("passphrase"), _ci("secret"), _ci("token"),
                                   _ci("api") + "[_-]?" + _ci("key"), _ci("access") + "[_-]?" + _ci("key"),
                                   _ci("private") + "[_-]?" + _ci("key"), _ci("credential"), _ci("cookie"),
-                                  _ci("session") + "[_-]?" + _ci("id")]) + ")"
+                                  _ci("session") + "[_-]?" + _ci("id"), _ci("auth")]) + ")"
 _ACCOUNT_WORDS = "(?:" + "|".join([_ci("user"), _ci("login"), _ci("account"), _ci("owner")]) + ")"
-_SEP = "[\"']?[ \\t]*[:=][ \\t]*"
-_VALUE = "(?:\"[^\"\\n]*\"|'[^'\\n]*'|[^ \\t\\n\"',;&)]+)"
-_KEY_BLOCK = "-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----"
+_SEP = "\\\\{0,8}[\"']?[ \\t]*[:=][ \\t]*"
+_QUOTED = "\"(?:[^\"\\\\\\n]|\\\\[^\\n])*\"|'[^'\\n]*'"
+# After name= or name: a quoted value, a YAML block, or else the rest of the line: when in doubt, mask.
+_VALUE = "(?:" + _QUOTED + "|[|>][-+]?[ \\t]*\\n(?:[ \\t]+[^\\n]*\\n?)+|[^\\n]+)"
+_FLAG_VALUE = "(?:" + _QUOTED + "|[^ \\t\\n]+)"
+_KEY_BLOCK = "-----BEGIN [A-Z0-9 ]{0,40}PRIVATE KEY[A-Z0-9 ]{0,40}-----"
+_HOME_NAME = "[^/ \\t\\n\"'`:<>]+"
+_WIN_NAME = "[^\\\\ \\t\\n\"'`:<>]+"
+_S, _A, _U = "<secret removed>", "<account removed>", "<user removed>"
 
 # (kind, pattern, replacement). A pattern's first group, when it has one, is kept in front of the
 # replacement. One pass over the text, leftmost match first, earlier rules first at the same place, so
-# an inserted marker is never matched again. No lookaround and only explicit ASCII classes: Go's
-# regexp gives the same matches.
+# an inserted marker is never matched again. No lookaround, only explicit ASCII classes and bounded
+# prefixes: Go's regexp gives the same matches and Python's stays linear on long unbroken text.
 MASK_RULES = (
-    ("private key", _KEY_BLOCK + "[\\s\\S]*?-----END [A-Z0-9 ]*PRIVATE KEY-----", "<private key removed>"),
+    ("private key", _KEY_BLOCK + "[\\s\\S]*?-----END [A-Z0-9 ]{0,40}PRIVATE KEY[A-Z0-9 ]{0,40}-----", "<private key removed>"),
     ("private key", _KEY_BLOCK + "[\\s\\S]*", "<private key removed>"),
-    ("secret", "([A-Za-z][A-Za-z0-9+.-]*://)[^/ \\t\\n@]+@", "<secret removed>@"),
-    ("secret", "(" + _ci("authorization") + _SEP + ")(?:\"[^\"\\n]*\"|'[^'\\n]*'|[^\"'\\n]+)", "<secret removed>"),
-    ("secret", "(" + _ci("bearer") + "[ \\t]+)[A-Za-z0-9._~+/=-]{16,}", "<secret removed>"),
-    ("secret", "(?:AKIA|ASIA)[A-Z0-9]{16}", "<secret removed>"),
-    ("secret", "gh[pousr]_[A-Za-z0-9]{20,}", "<secret removed>"),
-    ("secret", "github_pat_[A-Za-z0-9_]{20,}", "<secret removed>"),
-    ("secret", "glpat-[A-Za-z0-9_-]{20,}", "<secret removed>"),
-    ("secret", "sk-[A-Za-z0-9_-]{20,}", "<secret removed>"),
-    ("secret", "xox[abeprs]-[A-Za-z0-9-]{10,}", "<secret removed>"),
-    ("secret", "AIza[A-Za-z0-9_-]{35}", "<secret removed>"),
-    ("secret", "eyJ[A-Za-z0-9_-]{8,}\\.eyJ[A-Za-z0-9_-]{8,}\\.[A-Za-z0-9_-]*", "<secret removed>"),
-    ("secret", "(" + _NAME + _SECRET_WORDS + _NAME + _SEP + ")" + _VALUE, "<secret removed>"),
-    ("secret", "(--?" + _NAME + _SECRET_WORDS + _NAME + "[ \\t]+)[^- \\t\\n][^ \\t\\n]*", "<secret removed>"),
-    ("account", "(" + _NAME + _ACCOUNT_WORDS + _NAME + _SEP + ")" + _VALUE, "<account removed>"),
-    ("account", "(--?" + _NAME + _ACCOUNT_WORDS + _NAME + "[ \\t]+)[^- \\t\\n][^ \\t\\n]*", "<account removed>"),
-    ("account", "(arn:aws[a-z-]*:[a-z0-9-]*:[a-z0-9-]*:)[0-9]{12}", "<account removed>"),
-    ("user", "(/home/|/Users/)[^/ \\t\\n\"'`:<>]+", "<user removed>"),
-    ("user", "([A-Za-z]:\\\\[Uu]sers\\\\)[^\\\\ \\t\\n\"'`:<>]+", "<user removed>"),
-    ("email", "[A-Za-z0-9._%+-]+@(?:[A-Za-z0-9-]+\\.)+[A-Za-z]{2,}", "<email removed>"),
+    ("secret", "(://)[^/ \\t\\n@]{0,200}:[^ \\t\\n@]{0,200}@", _S + "@"),
+    ("secret", "(://)[^/ \\t\\n@]{1,200}@", _S + "@"),
+    ("secret", "(" + _ci("authorization") + _SEP + ")" + _VALUE, _S),
+    ("secret", "(" + _ci("bearer") + "[ \\t]+)[A-Za-z0-9._~+/=-]{8,}", _S),
+    ("secret", "(?:AKIA|ASIA)[A-Z0-9]{16}", _S),
+    ("secret", "gh[pousr]_[A-Za-z0-9]{20,}", _S),
+    ("secret", "github_pat_[A-Za-z0-9_]{20,}", _S),
+    ("secret", "glpat-[A-Za-z0-9_-]{20,}", _S),
+    ("secret", "sk-[A-Za-z0-9_-]{20,}", _S),
+    ("secret", "xox[abeprs]-[A-Za-z0-9-]{10,}", _S),
+    ("secret", "AIza[A-Za-z0-9_-]{35}", _S),
+    ("secret", "eyJ[A-Za-z0-9_-]{8,500}\\.eyJ[A-Za-z0-9_-]{8,}\\.[A-Za-z0-9_-]*", _S),
+    ("secret", "(--?" + _NAME + _SECRET_WORDS + _NAME + "[ \\t]+)" + _FLAG_VALUE, _S),
+    ("secret", "(-u[ \\t]+)[^ \\t\\n:]+:[^ \\t\\n]+", _S),
+    ("secret", "(" + _SECRET_WORDS + _NAME + _SEP + ")" + _VALUE, _S),
+    ("account", "(--?" + _NAME + _ACCOUNT_WORDS + _NAME + "[ \\t]+)" + _FLAG_VALUE, _A),
+    ("account", "(" + _ACCOUNT_WORDS + _NAME + _SEP + ")" + _VALUE, _A),
+    ("account", "(arn:aws[a-z-]*:[a-z0-9-]*:[a-z0-9-]*:)[0-9]{12}", _A),
+    ("account", "[0-9]{12}\\.dkr\\.ecr", _A + ".dkr.ecr"),
+    ("user", "(/home/|/Users/)" + _HOME_NAME + " " + _HOME_NAME + "/", _U + "/"),   # a two-word name
+    ("user", "(/home/|/Users/)" + _HOME_NAME, _U),
+    ("user", "(\\\\{1,4}[Uu]sers\\\\{1,4})" + _WIN_NAME + " " + _WIN_NAME + "\\\\", _U + "\\"),
+    ("user", "(\\\\{1,4}[Uu]sers\\\\{1,4})" + _WIN_NAME, _U),
+    ("email", "[A-Za-z0-9._%+-]{1,64}@(?:[A-Za-z0-9-]+\\.)+[A-Za-z]{2,}", "<email removed>"),
 )
 
 
@@ -186,9 +197,13 @@ def _refuse_constant(name):
     raise ValueError(name)
 
 
+def _number(text):
+    return None   # no number is used here, and Python refuses to convert a very long one
+
+
 def _loads(text):
-    """json.loads with Go's limits: NaN and Infinity are not JSON."""
-    return json.loads(text, parse_constant=_refuse_constant)
+    """json.loads with Go's limits: NaN and Infinity are not JSON; numbers of any length are."""
+    return json.loads(text, parse_constant=_refuse_constant, parse_int=_number, parse_float=_number)
 
 
 def _read_text(path):
@@ -205,7 +220,7 @@ def _read_object(path):
 
 
 def _read_events(path):
-    """eid -> first event with that eid; lines that are not JSON objects are skipped."""
+    """eid (cleaned, as the refs are) -> first event with that eid; lines that are not JSON objects are skipped."""
     events = {}
     try:
         text = _read_text(path)
@@ -217,7 +232,7 @@ def _read_events(path):
         except (ValueError, RecursionError):
             continue
         if isinstance(row, dict) and isinstance(row.get("eid"), str):
-            events.setdefault(row["eid"], row)
+            events.setdefault(clean(row["eid"]), row)
     return events
 
 
@@ -340,7 +355,7 @@ def ask_issue(run_dir, ask_id, *, home=None):
     w.section("Workaround the agent used", ask.get("workaround"))
 
     refs = ask.get("event_refs") if isinstance(ask.get("event_refs"), list) else []
-    refs = list(dict.fromkeys(ref for ref in refs if isinstance(ref, str)))
+    refs = list(dict.fromkeys(clean(ref) for ref in refs if isinstance(ref, str)))
     failing = [ref for ref in refs if ref in events and events[ref].get("kind") == "tool"
                and events[ref].get("is_error") is True]
     others = [ref for ref in refs if ref not in failing]

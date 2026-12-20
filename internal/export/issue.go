@@ -77,25 +77,31 @@ type maskRule struct {
 // maskRules: a pattern's first group, when it has one, is kept in front of
 // the replacement. One pass over the text, leftmost match first, earlier
 // rules first at the same place, so an inserted marker is never matched
-// again. No lookaround and only explicit ASCII classes: Python's re gives the
-// same matches.
+// again. No lookaround, only explicit ASCII classes and bounded prefixes:
+// Python's re gives the same matches and stays linear on long unbroken text.
 var maskRe, maskRules = func() (*regexp.Regexp, []maskRule) {
-	name := `[A-Za-z0-9_.-]*`
+	name := `[A-Za-z0-9_.-]{0,40}` // bounded: an unbroken run of any length is still read in linear time
 	secretWords := "(?:" + strings.Join([]string{ci("password"), ci("passwd"), ci("passphrase"), ci("secret"), ci("token"),
 		ci("api") + "[_-]?" + ci("key"), ci("access") + "[_-]?" + ci("key"),
 		ci("private") + "[_-]?" + ci("key"), ci("credential"), ci("cookie"),
-		ci("session") + "[_-]?" + ci("id")}, "|") + ")"
+		ci("session") + "[_-]?" + ci("id"), ci("auth")}, "|") + ")"
 	accountWords := "(?:" + strings.Join([]string{ci("user"), ci("login"), ci("account"), ci("owner")}, "|") + ")"
-	sep := `["']?[ \t]*[:=][ \t]*`
-	value := `(?:"[^"\n]*"|'[^'\n]*'|[^ \t\n"',;&)]+)`
-	keyBlock := `-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----`
+	sep := `\\{0,8}["']?[ \t]*[:=][ \t]*`
+	quoted := `"(?:[^"\\\n]|\\[^\n])*"|'[^'\n]*'`
+	// After name= or name: a quoted value, a YAML block, or else the rest of the line: when in doubt, mask.
+	value := "(?:" + quoted + `|[|>][-+]?[ \t]*\n(?:[ \t]+[^\n]*\n?)+|[^\n]+)`
+	flagValue := "(?:" + quoted + `|[^ \t\n]+)`
+	keyBlock := `-----BEGIN [A-Z0-9 ]{0,40}PRIVATE KEY[A-Z0-9 ]{0,40}-----`
+	homeName := "[^/ \\t\\n\"'`:<>]+"
+	winName := "[^\\\\ \\t\\n\"'`:<>]+"
 	const secret, account, user = "<secret removed>", "<account removed>", "<user removed>"
 	rules := []maskRule{
-		{kind: "private key", pattern: keyBlock + `[\s\S]*?-----END [A-Z0-9 ]*PRIVATE KEY-----`, replacement: "<private key removed>"},
+		{kind: "private key", pattern: keyBlock + `[\s\S]*?-----END [A-Z0-9 ]{0,40}PRIVATE KEY[A-Z0-9 ]{0,40}-----`, replacement: "<private key removed>"},
 		{kind: "private key", pattern: keyBlock + `[\s\S]*`, replacement: "<private key removed>"},
-		{kind: "secret", pattern: `([A-Za-z][A-Za-z0-9+.-]*://)[^/ \t\n@]+@`, replacement: secret + "@"},
-		{kind: "secret", pattern: "(" + ci("authorization") + sep + `)(?:"[^"\n]*"|'[^'\n]*'|[^"'\n]+)`, replacement: secret},
-		{kind: "secret", pattern: "(" + ci("bearer") + `[ \t]+)[A-Za-z0-9._~+/=-]{16,}`, replacement: secret},
+		{kind: "secret", pattern: `(://)[^/ \t\n@]{0,200}:[^ \t\n@]{0,200}@`, replacement: secret + "@"},
+		{kind: "secret", pattern: `(://)[^/ \t\n@]{1,200}@`, replacement: secret + "@"},
+		{kind: "secret", pattern: "(" + ci("authorization") + sep + ")" + value, replacement: secret},
+		{kind: "secret", pattern: "(" + ci("bearer") + `[ \t]+)[A-Za-z0-9._~+/=-]{8,}`, replacement: secret},
 		{kind: "secret", pattern: `(?:AKIA|ASIA)[A-Z0-9]{16}`, replacement: secret},
 		{kind: "secret", pattern: `gh[pousr]_[A-Za-z0-9]{20,}`, replacement: secret},
 		{kind: "secret", pattern: `github_pat_[A-Za-z0-9_]{20,}`, replacement: secret},
@@ -103,15 +109,19 @@ var maskRe, maskRules = func() (*regexp.Regexp, []maskRule) {
 		{kind: "secret", pattern: `sk-[A-Za-z0-9_-]{20,}`, replacement: secret},
 		{kind: "secret", pattern: `xox[abeprs]-[A-Za-z0-9-]{10,}`, replacement: secret},
 		{kind: "secret", pattern: `AIza[A-Za-z0-9_-]{35}`, replacement: secret},
-		{kind: "secret", pattern: `eyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]*`, replacement: secret},
-		{kind: "secret", pattern: "(" + name + secretWords + name + sep + ")" + value, replacement: secret},
-		{kind: "secret", pattern: "(--?" + name + secretWords + name + `[ \t]+)[^- \t\n][^ \t\n]*`, replacement: secret},
-		{kind: "account", pattern: "(" + name + accountWords + name + sep + ")" + value, replacement: account},
-		{kind: "account", pattern: "(--?" + name + accountWords + name + `[ \t]+)[^- \t\n][^ \t\n]*`, replacement: account},
+		{kind: "secret", pattern: `eyJ[A-Za-z0-9_-]{8,500}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]*`, replacement: secret},
+		{kind: "secret", pattern: "(--?" + name + secretWords + name + `[ \t]+)` + flagValue, replacement: secret},
+		{kind: "secret", pattern: `(-u[ \t]+)[^ \t\n:]+:[^ \t\n]+`, replacement: secret},
+		{kind: "secret", pattern: "(" + secretWords + name + sep + ")" + value, replacement: secret},
+		{kind: "account", pattern: "(--?" + name + accountWords + name + `[ \t]+)` + flagValue, replacement: account},
+		{kind: "account", pattern: "(" + accountWords + name + sep + ")" + value, replacement: account},
 		{kind: "account", pattern: `(arn:aws[a-z-]*:[a-z0-9-]*:[a-z0-9-]*:)[0-9]{12}`, replacement: account},
-		{kind: "user", pattern: "(/home/|/Users/)[^/ \\t\\n\"'`:<>]+", replacement: user},
-		{kind: "user", pattern: "([A-Za-z]:\\\\[Uu]sers\\\\)[^\\\\ \\t\\n\"'`:<>]+", replacement: user},
-		{kind: "email", pattern: `[A-Za-z0-9._%+-]+@(?:[A-Za-z0-9-]+\.)+[A-Za-z]{2,}`, replacement: "<email removed>"},
+		{kind: "account", pattern: `[0-9]{12}\.dkr\.ecr`, replacement: account + ".dkr.ecr"},
+		{kind: "user", pattern: "(/home/|/Users/)" + homeName + " " + homeName + "/", replacement: user + "/"}, // a two-word name
+		{kind: "user", pattern: "(/home/|/Users/)" + homeName, replacement: user},
+		{kind: "user", pattern: `(\\{1,4}[Uu]sers\\{1,4})` + winName + " " + winName + `\\`, replacement: user + `\`},
+		{kind: "user", pattern: `(\\{1,4}[Uu]sers\\{1,4})` + winName, replacement: user},
+		{kind: "email", pattern: `[A-Za-z0-9._%+-]{1,64}@(?:[A-Za-z0-9-]+\.)+[A-Za-z]{2,}`, replacement: "<email removed>"},
 	}
 	parts := make([]string, len(rules))
 	index := 1
@@ -287,8 +297,8 @@ func readObject(path string) M {
 	return util.Map(v)
 }
 
-// readEvents maps eid to the first event with that eid; lines that are not
-// JSON objects are skipped.
+// readEvents maps eid (cleaned, as the refs are) to the first event with
+// that eid; lines that are not JSON objects are skipped.
 func readEvents(path string) map[string]M {
 	events := map[string]M{}
 	data, err := os.ReadFile(path)
@@ -302,6 +312,7 @@ func readEvents(path string) map[string]M {
 		}
 		row := util.Map(v)
 		eid, ok := row["eid"].(string)
+		eid = clean(eid)
 		if _, seen := events[eid]; row != nil && ok && !seen {
 			events[eid] = row
 		}
@@ -470,7 +481,7 @@ func AskIssue(runDir, askID string, o ExportOpts) (string, M, error) {
 	list, _ := ask["event_refs"].([]any)
 	for _, item := range list {
 		ref, ok := item.(string)
-		if !ok || seen[ref] {
+		if ref = clean(ref); !ok || seen[ref] {
 			continue
 		}
 		seen[ref] = true

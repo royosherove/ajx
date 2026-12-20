@@ -154,7 +154,7 @@ def load_rules(run_dir, home=None):
     warnings, paths = [], None
     try:
         state = read_json(run_dir / "state.json", None)
-    except ValueError:
+    except (ValueError, RecursionError):
         state = None
         warnings.append("state.json is unreadable; the worker's directories were not relabeled")
     if not isinstance(state, dict):

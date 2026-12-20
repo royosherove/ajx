@@ -242,14 +242,48 @@ class AskIssueTest(unittest.TestCase):
                 ("https://host.example.com/a?b=c", "https://host.example.com/a?b=c"),
                 ("git clone https://x-access-token:abc" + "@" + "host.example.com/r.git",
                  "git clone https://<secret removed>@host.example.com/r.git"),
-                ("API_KEY=abc;next", "API_KEY=<secret removed>;next"),
+                ("https://fakeperson:Fa/kePass" + "@" + "db.example.com/x", "https://<secret removed>@db.example.com/x"),
+                ("API_KEY=abc;TailLeak&More next", "API_KEY=<secret removed>"),
+                ('{"apiKey": "abc def", "n": 1}', '{"apiKey": <secret removed>, "n": 1}'),
+                ('{"password": "Fake\\"Tail"}', '{"password": <secret removed>}'),
+                ('{\\"password\\":\\"FakeNested123\\"}', '{\\"password\\":<secret removed>'),
+                ('password="Fake unterminated', "password=<secret removed>"),
+                ('tokens: ["FakeTokA", "FakeTokB"]', "tokens: <secret removed>"),
+                ("token: |\n  FakeYamlToken\n  more\nnext: 1", "token: <secret removed>next: 1"),
+                ("Cookie: sid=FakeSid1; auth=FakeAuth2", "Cookie: <secret removed>"),
                 ("--api-key abc --verbose", "--api-key <secret removed> --verbose"),
-                ("--token --verbose", "--token --verbose"),
-                ("USER=fakeperson LOGNAME=x", "USER=<account removed> LOGNAME=x"),
+                ('tool --password "FakePass Phrase-One" x', "tool --password <secret removed> x"),
+                ("--token -FakeDashToken123 x", "--token <secret removed> x"),
+                ("cu" + "rl -u fakeperson:FakeCurlPass https://host.example.com", "curl -u <secret removed> https://host.example.com"),
+                ("USER=fakeperson LOGNAME=x", "USER=<account removed>"),
+                ("user.name=Alice Fakesurname", "user.name=<account removed>"),
                 ("token=" + FAKE_HUB_TOKEN, "token=<secret removed>"),
+                ("Bearer FakeShort123", "Bearer <secret removed>"),
                 ("-----BEGIN " + "OPENSSH PRIVATE KEY-----\nabc", "<private key removed>"),
-                (MAC_HOME + "/a b", "/Users/<user removed>/a b")):
+                ("-----BEGIN " + "PGP PRIVATE KEY BLOCK-----\nlQOYFAKE\n-----END " + "PGP PRIVATE KEY BLOCK-----\nafter",
+                 "<private key removed>\nafter"),
+                (MAC_HOME + "/a b", "/Users/<user removed>/a b"),
+                ("/Us" + "ers/" + "Alice Fakesurname/Documents", "/Users/<user removed>/Documents"),
+                ("ls " + OTHER_HOME + " && cat /x", "ls /home/<user removed> && cat /x"),
+                ("C:\\\\Us" + "ers\\\\fakeperson\\\\proj", "C:\\\\Users\\\\<user removed>\\\\proj"),
+                (FAKE_ACCOUNT + ".dkr.ecr.us-east-1.amazonaws.com/repo", "<account removed>.dkr.ecr.us-east-1.amazonaws.com/repo")):
             self.assertEqual(export_issue.mask(text), want)
+
+
+    def test_long_unbroken_text_is_masked_in_linear_time(self):
+        import time
+        start = time.monotonic()
+        for text in ("x" * 200000, "-" * 200000, "token" * 40000, "a.b" * 60000 + "@", "ab://" * 40000, "\\" * 200000,
+                     "ey" + "Jaaaaaaaa" * 20000, "user" * 50000, "-----BEGIN " * 20000, "auth=\"" * 30000, "a@b" * 60000):
+            export_issue.mask(text)
+        self.assertLess(time.monotonic() - start, 20)
+
+    def test_deeply_nested_state_file_is_a_warning_not_a_traceback(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            d, lay = _issue_run(tmp, [_ask("ASK-001", "One")], [])
+            (d / "state.json").write_text('{"x":' + "[" * 200000 + "]" * 200000 + "}")
+            _, summary = export_issue.ask_issue(d, "ASK-001", home=lay["home"])
+        self.assertEqual(summary["warnings"], ["state.json is unreadable; the worker's directories were not relabeled"])
 
 
 class PlainExportUnchangedTest(unittest.TestCase):

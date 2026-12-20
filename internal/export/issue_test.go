@@ -429,7 +429,11 @@ func TestIssueParityWithPython(t *testing.T) {
 	paritytest.Python(t)
 	leak := "export AWS_ACCESS_KEY_ID=" + fakeCloudKey + " " + fakeHubToken + "\ncurl -H 'Authorization: Bearer " + fakeWebToken +
 		"' https://fakeperson:" + fakePassword + "@host.example.com/x --password " + fakePassword + "\nAccount: " + fakeAccount +
-		" arn:aws:iam::" + fakeAccount + ":role/fake " + otherHome + "/x " + winHome + `\z ` + fakeMail + " pkg@1.2.3 é\u00a0ü\n" + fakeKeyBlock
+		" arn:aws:iam::" + fakeAccount + ":role/fake " + otherHome + "/x " + winHome + `\z ` + fakeMail + " pkg@1.2.3 é\u00a0ü\n" +
+		"API_KEY=abc;Tail&More next\n{\\\"password\\\":\\\"FakeNested123\\\"}\ntokens: [\"FakeTokA\", \"FakeTokB\"]\ntoken: |\n  FakeYamlToken\nnext: 1\n" +
+		"cu" + "rl -u fakeperson:FakeCurlPass --password \"Fake Pass\" https://fakeperson:Fa/ke" + "@" + "db.example.com\n" +
+		macHome + " Fakesurname/Documents " + `C:\\Us` + `ers\\fakeperson\\x ` + fakeAccount + ".dkr.ecr.x\n" +
+		strings.Repeat("x", 30000) + " " + strings.Repeat("-", 5000) + " " + strings.Repeat("token", 3000) + "\n" + fakeKeyBlock
 	hostile := "ok\n```\n# h\n@fakeperson https://host.example.com\n``````\n\tindented   words  \u2003 em\u2028sep\x0b\x0c\x1c\x85 x"
 	var many []string
 	for i := 0; i < 80; i++ {
@@ -476,7 +480,18 @@ try:
         "order": list(s["replacements"]), "counts": s["replacements"], "warnings": s["warnings"], "ask_id": s["ask_id"]}).encode())
 except export.ExportError as exc:
     sys.stdout.buffer.write(json.dumps({"error": str(exc)}).encode())`
-	for _, id := range []string{"ASK-001", "ask-002", "ASK-003", "ASK-004", "ASK-005", "ASK-006", "bad id", "ASK-00١"} {
+	asks = append(asks, askOf("ASK-006", "Odd ids", "\ud7ff", "E\ufffd", "E-010"), util.M{"id": "ASK-007", "n": json.Number(strings.Repeat("9", 5000))})
+	if err := pyfmt.WriteJSON(filepath.Join(runDir, "asks.json"), util.M{"asks": asks}); err != nil {
+		t.Fatal(err)
+	}
+	f, err := os.OpenFile(filepath.Join(runDir, "events.jsonl"), os.O_APPEND|os.O_WRONLY, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.WriteString("{\"eid\": \"E\xe2\x82\", \"kind\": \"text\", \"text\": \"raw id\"}\n{\"eid\": \"E-010\", \"kind\": \"text\", \"text\": \"big\", \"n\": " +
+		strings.Repeat("9", 5000) + "}\n")
+	f.Close()
+	for _, id := range []string{"ASK-001", "ask-002", "ASK-003", "ASK-004", "ASK-005", "ASK-006", "ASK-007", "ASK-008", "bad id", "ASK-00١"} {
 		out := paritytest.Run(t, filepath.Dir(runDir), "-c", script, filepath.Join(paritytest.Root(), "skills", "ajx", "lib"), runDir, id, l.home)
 		py := util.MapOr(mustDecode(t, out))
 		text, summary, err := AskIssue(runDir, id, ExportOpts{Home: l.home})
@@ -534,16 +549,33 @@ func TestMaskRulesOneByOne(t *testing.T) {
 		{"bearer of bad news", "bearer of bad news"},
 		{"https://host.example.com/a?b=c", "https://host.example.com/a?b=c"},
 		{"git clone https://x-access-token:abc" + "@" + "host.example.com/r.git", "git clone https://<secret removed>@host.example.com/r.git"},
-		{"API_KEY=abc;next", "API_KEY=<secret removed>;next"},
+		{"https://fakeperson:Fa/kePass" + "@" + "db.example.com/x", "https://<secret removed>@db.example.com/x"},
+		{"API_KEY=abc;TailLeak&More next", "API_KEY=<secret removed>"},
 		{`{"apiKey": "abc def", "n": 1}`, `{"apiKey": <secret removed>, "n": 1}`},
+		{`{"password": "Fake\"Tail"}`, `{"password": <secret removed>}`},
+		{`{\"password\":\"FakeNested123\"}`, `{\"password\":<secret removed>`},
+		{`password="Fake unterminated`, "password=<secret removed>"},
+		{`tokens: ["FakeTokA", "FakeTokB"]`, "tokens: <secret removed>"},
+		{"token: |\n  FakeYamlToken\n  more\nnext: 1", "token: <secret removed>next: 1"},
+		{"Cookie: sid=FakeSid1; auth=FakeAuth2", "Cookie: <secret removed>"},
 		{"--api-key abc --verbose", "--api-key <secret removed> --verbose"},
-		{"--token --verbose", "--token --verbose"},
-		{"USER=fakeperson LOGNAME=x", "USER=<account removed> LOGNAME=x"},
+		{`tool --password "FakePass Phrase-One" x`, "tool --password <secret removed> x"},
+		{"--token -FakeDashToken123 x", "--token <secret removed> x"},
+		{"cu" + "rl -u fakeperson:FakeCurlPass https://host.example.com", "curl -u <secret removed> https://host.example.com"},
+		{"USER=fakeperson LOGNAME=x", "USER=<account removed>"},
+		{"user.name=Alice Fakesurname", "user.name=<account removed>"},
 		{"Login: fakeperson", "Login: <account removed>"},
 		{"token=" + fakeHubToken, "token=<secret removed>"},
 		{"Bearer " + fakeWebToken, "Bearer <secret removed>"},
+		{"Bearer FakeShort123", "Bearer <secret removed>"},
 		{"-----BEGIN " + "OPENSSH PRIVATE KEY-----\nabc", "<private key removed>"},
+		{"-----BEGIN " + "PGP PRIVATE KEY BLOCK-----\nlQOYFAKE\n-----END " + "PGP PRIVATE KEY BLOCK-----\nafter", "<private key removed>\nafter"},
 		{macHome + "/a b", "/Users/<user removed>/a b"},
+		{"/Us" + "ers/" + "Alice Fakesurname/Documents", "/Users/<user removed>/Documents"},
+		{"ls " + otherHome + " && cat /x", "ls /home/<user removed> && cat /x"},
+		{`C:\\Us` + `ers\\fakeperson\\proj`, `C:\\Users\\<user removed>\\proj`},
+		{`\\srv\Us` + `ers\fakeperson`, `\\srv\Users\<user removed>`},
+		{fakeAccount + ".dkr.ecr.us-east-1.amazonaws.com/repo", "<account removed>.dkr.ecr.us-east-1.amazonaws.com/repo"},
 		{"xo" + "xb-" + "1234567890-fake", "<secret removed>"},
 	}
 	for _, c := range cases {
