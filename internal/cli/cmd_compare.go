@@ -1,0 +1,432 @@
+package cli
+
+import (
+	"fmt"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+
+	"github.com/royosherove/ajx/internal/compare"
+	"github.com/royosherove/ajx/internal/spec"
+	"github.com/royosherove/ajx/internal/util"
+)
+
+// Field limits of `ajx compare`: an ask's words are shown whole enough to judge a doubtful pair.
+const (
+	compareTitleMax    = 200
+	compareBehaviorMax = 600
+	compareSeenMax     = 20
+)
+
+// compareRun is one run of a side: what its folder recorded, and where it stands.
+type compareRun struct {
+	compare.Run
+	state    string
+	verified any
+}
+
+// compareSide reads the runs of one input: a run folder
+// (<output>/runs/<run_id>) is one attempt; a trial.toml, its folder or a
+// trial output folder is every attempt in it.
+func compareSide(name, path string) ([]compareRun, error) {
+	if _, err := os.Stat(path); err != nil {
+		return nil, spec.Errorf("the %s input does not exist or is not readable: %s; pass a run folder (<output>/runs/<run_id>), a trial.toml or a trial output folder", name, cut(path, 4096))
+	}
+	var dirs []string
+	isRun := func(file string) bool { return isFile(filepath.Join(path, file)) }
+	if isDir(path) && !isDir(filepath.Join(path, "runs")) && !isRun("trial.toml") && (isRun("state.json") || isRun("run.json") || isRun("asks.json")) {
+		dirs = []string{path}
+	} else {
+		out, sp, err := outputOf(path)
+		if err != nil {
+			return nil, spec.Errorf("the %s input is not a run folder, a trial or a trial output folder: %s", name, cut(path, 4096))
+		}
+		if dirs, err = statusRunDirs(out, sp); err != nil {
+			return nil, err
+		}
+	}
+	var runs []compareRun
+	for _, dir := range dirs {
+		r := compareRun{Run: compare.ReadRun(dir), state: "unknown"}
+		if len(dirs) == 1 && r.RecordedID != "" { // one run: the name it recorded says more than a copied folder's name
+			r.ID = r.RecordedID
+			for i := range r.Asks {
+				r.Asks[i].Run = r.ID
+			}
+		}
+		if row, _, err := readRun(dir); err == nil {
+			r.state, _ = runState(util.M{"stages": row.stages, "stage_errors": stageErrors(row.state)})
+			r.verified = row.outcome
+		}
+		runs = append(runs, r)
+	}
+	return runs, nil
+}
+
+// realDir is a folder's path with links resolved, so one folder has one name.
+func realDir(dir string) string {
+	if abs, err := filepath.Abs(dir); err == nil {
+		dir = abs
+	}
+	if real, err := filepath.EvalSymlinks(dir); err == nil {
+		dir = real
+	}
+	return dir
+}
+
+func attemptsText(n int) string {
+	if n == 1 {
+		return "1 attempt"
+	}
+	return fmt.Sprintf("%d attempts", n)
+}
+
+// compareAsk is one ask of the document: the first report of it and where else it was seen.
+func compareAsk(g compare.Group) util.M {
+	seen := []any{}
+	for i, ref := range g.Seen {
+		if i == compareSeenMax {
+			break
+		}
+		seen = append(seen, util.M{"run_id": cut(ref.Run, resultsTitleMax), "id": cut(ref.ID, resultsIDMax)})
+	}
+	runsSeen := map[string]bool{}
+	for _, ref := range g.Seen {
+		runsSeen[ref.Run] = true
+	}
+	return util.M{"id": cut(g.Ask.ID, resultsIDMax), "run_id": cut(g.Ask.Run, resultsTitleMax), "title": cut(g.Ask.Title, compareTitleMax),
+		"requested_behavior": cut(g.Ask.Behavior, compareBehaviorMax), "recheck": cut(g.Ask.Recheck, compareBehaviorMax),
+		"attempts": len(runsSeen), "seen_in": seen}
+}
+
+func comparePair(p compare.Pair, doubtful bool) util.M {
+	doc := util.M{"before": compareAsk(p.Before), "after": compareAsk(p.After),
+		"title_similarity": util.Round(p.Title, 2), "behavior_similarity": util.Round(p.Behavior, 2)}
+	if doubtful {
+		doc["before_also_still_there"], doc["after_also_still_there"] = p.BeforeAlsoStillThere, p.AfterAlsoStillThere
+	}
+	return doc
+}
+
+// compareDoc compares the asks and the measured values of two sides from
+// saved files only. It calls no model and writes nothing. Exit code 1 means
+// a side cannot say what its asks were, so no ask is called gone or new.
+func compareDoc(beforePath, afterPath string) (int, util.M, error) {
+	paths := map[string]string{"before": beforePath, "after": afterPath}
+	sides := map[string][]compareRun{}
+	for _, name := range []string{"before", "after"} {
+		runs, err := compareSide(name, paths[name])
+		if err != nil {
+			return 2, nil, err
+		}
+		sides[name] = runs
+	}
+	inBefore := map[string]bool{}
+	for _, r := range sides["before"] {
+		inBefore[realDir(r.Dir)] = true
+	}
+	for _, r := range sides["after"] {
+		if inBefore[realDir(r.Dir)] {
+			return 2, nil, spec.Errorf("before and after both hold the run folder %s: a run compared with itself shows no change; pass two different runs or trial output folders", cut(r.Dir, 4096))
+		}
+	}
+
+	doc := util.M{"schema_version": SchemaVersion, "command": "compare"}
+	warnings, reasons := []any{}, []string{}
+	asks := map[string][]compare.Ask{}
+	plain := map[string][]compare.Run{}
+	for _, name := range []string{"before", "after"} {
+		runs := []any{}
+		known, succeeded := 0, 0
+		var unknown []string
+		for _, r := range sides[name] {
+			id := cut(r.ID, resultsTitleMax)
+			plain[name] = append(plain[name], r.Run)
+			row := util.M{"run_id": id, "state": r.state, "asks_known": r.AsksKnown, "asks": nil, "verified": field(r.verified),
+				"harness": field(nilIfEmpty(r.Harness)), "model": field(nilIfEmpty(r.Model)), "product_version": field(nilIfEmpty(r.ProductVersion))}
+			if r.AsksKnown {
+				known++
+				row["asks"] = len(r.Asks)
+				asks[name] = append(asks[name], r.Asks...)
+			} else {
+				unknown = append(unknown, id+": "+r.AsksProblem)
+			}
+			if r.verified == "succeeded" {
+				succeeded++
+			}
+			if r.state != "finished" {
+				warnings = append(warnings, fmt.Sprintf("%s: %s is %s: asks from later in the task may be missing.", name, id, r.state))
+			}
+			if r.verified != "succeeded" {
+				outcome := "no verified outcome"
+				if r.verified != nil {
+					outcome = cut(r.verified, resultsIDMax)
+				}
+				warnings = append(warnings, fmt.Sprintf("%s: %s did not pass its checks (%s): asks from steps it never reached may be missing.", name, id, outcome))
+			}
+			runs = append(runs, row)
+		}
+		switch {
+		case len(sides[name]) == 0:
+			reasons = append(reasons, name+": no runs in this folder.")
+		case known == 0:
+			reasons = append(reasons, cut(name+": no run has readable asks ("+strings.Join(unknown, "; ")+").", 2*compareBehaviorMax))
+		default:
+			for _, line := range unknown {
+				warnings = append(warnings, cut(fmt.Sprintf("%s: the asks of %s; they are not counted, so an ask called gone or new may be wrong.", name, line), 2*compareBehaviorMax))
+			}
+		}
+		var distinct any
+		if known > 0 {
+			distinct = compare.Distinct(asks[name])
+		}
+		doc[name] = util.M{"path": cut(paths[name], 4096), "attempts": len(sides[name]), "asks": distinct, "runs": runs}
+		doc[name+"_verified"] = util.M{"attempts": len(sides[name]), "succeeded": succeeded}
+	}
+	verified := util.M{"before": doc["before_verified"], "after": doc["after_verified"]}
+	delete(doc, "before_verified")
+	delete(doc, "after_verified")
+
+	differ, unchecked := compare.Conditions(plain["before"], plain["after"])
+	differences := []any{}
+	for _, d := range differ {
+		clean := func(values []string) []any {
+			out := []any{}
+			for _, v := range values {
+				out = append(out, cut(v, resultsTitleMax))
+			}
+			return out
+		}
+		differences = append(differences, util.M{"what": d.What, "before": clean(d.Before), "after": clean(d.After)})
+	}
+	doc["fair"], doc["differences"], doc["not_checked"] = len(differ) == 0, differences, strs(unchecked)
+
+	code := 0
+	group := util.M{"compared": len(reasons) == 0, "counts": nil, "gone": []any{}, "still_there": []any{}, "may_be_same": []any{}, "new": []any{}}
+	if len(reasons) > 0 {
+		code = 1
+		for i := len(reasons) - 1; i >= 0; i-- {
+			warnings = append([]any{"Asks not compared. " + reasons[i]}, warnings...)
+		}
+	} else {
+		m := compare.Match(asks["before"], asks["after"])
+		group["counts"] = util.M{
+			"before": util.M{"gone": m.Counts.Before.Gone, "still_there": m.Counts.Before.StillThere, "may_be_same": m.Counts.Before.MayBeSame},
+			"after":  util.M{"new": m.Counts.After.New, "still_there": m.Counts.After.StillThere, "may_be_same": m.Counts.After.MayBeSame}}
+		for _, g := range m.Gone {
+			group["gone"] = append(group["gone"].([]any), compareAsk(g))
+		}
+		for _, g := range m.New {
+			group["new"] = append(group["new"].([]any), compareAsk(g))
+		}
+		for _, p := range m.StillThere {
+			group["still_there"] = append(group["still_there"].([]any), comparePair(p, false))
+		}
+		for _, p := range m.MayBeSame {
+			group["may_be_same"] = append(group["may_be_same"].([]any), comparePair(p, true))
+		}
+	}
+	doc["asks"], doc["warnings"] = group, warnings
+
+	metrics := []any{}
+	for _, m := range compare.Measured(plain["before"], plain["after"]) {
+		side := func(values []float64) util.M {
+			list := []any{}
+			for _, v := range values {
+				list = append(list, v)
+			}
+			if median, ok := compare.Median(values); ok {
+				return util.M{"values": list, "median": median}
+			}
+			return util.M{"values": list, "median": nil}
+		}
+		rec := util.M{"name": m.Name, "before": side(m.Before), "after": side(m.After), "change": nil}
+		b, okB := compare.Median(m.Before)
+		a, okA := compare.Median(m.After)
+		if okB && okA {
+			rec["change"] = util.Round(a-b, 3)
+		}
+		metrics = append(metrics, rec)
+	}
+	nb, na := len(sides["before"]), len(sides["after"])
+	doc["measured"] = util.M{"attempts": util.M{"before": nb, "after": na}, "verified": verified, "metrics": metrics}
+
+	sample := "One attempt on each side is not proof: an agent can take another path on the same product. Run more attempts before you trust a change."
+	if nb != 1 || na != 1 {
+		sample = fmt.Sprintf("%s before and %d after are a small sample: a difference can still be chance.", attemptsText(nb), na)
+	}
+	doc["caveats"] = []any{sample,
+		"Gone means the ask was not reported again, not that it was fixed: this command sees asks, not causes.",
+		"Asks are matched by rule on the words of their title and requested behavior; no model is called. An ask written again in all new words shows as one gone and one new."}
+	doc["ok"], doc["exit_code"] = code == 0, code
+	return code, doc, nil
+}
+
+// compareNumber prints a measured value: whole numbers without a fraction.
+func compareNumber(v any, unit string) string {
+	f, ok := util.Num(v)
+	if !ok {
+		return "unknown"
+	}
+	return strconv.FormatFloat(util.Round(f, 1), 'f', -1, 64) + unit
+}
+
+func cmdCompare(ns *Namespace) (int, error) {
+	code, doc, err := compareDoc(ns.Str("before"), ns.Str("after"))
+	if err != nil {
+		return code, err
+	}
+	if ns.Bool("json") {
+		emitJSON(doc)
+		return code, nil
+	}
+	if doc["fair"] != true {
+		var what []string
+		for _, d := range util.Maps(doc["differences"]) {
+			what = append(what, util.S(d["what"]))
+		}
+		outln("Not a fair compare: the sides differ in " + strings.Join(what, ", ") + ".")
+		for _, d := range util.Maps(doc["differences"]) {
+			outf("  %s: %s -> %s\n", util.S(d["what"]), strings.Join(util.Strings(d["before"]), ", "), strings.Join(util.Strings(d["after"]), ", "))
+		}
+		outln("  A change below may come from that difference and not from the product.")
+		outln()
+	}
+	many := map[string]bool{}
+	for _, name := range []string{"before", "after"} {
+		side := util.MapOr(doc[name])
+		n := util.Int(side["attempts"], 0)
+		many[name] = n > 1
+		asks := "asks unknown"
+		if side["asks"] != nil {
+			asks = fmt.Sprintf("%d asks", util.Int(side["asks"], 0))
+			if util.Int(side["asks"], 0) == 1 {
+				asks = "1 ask"
+			}
+		}
+		versions := map[string]bool{}
+		for _, r := range util.Maps(side["runs"]) {
+			if v := util.S(r["product_version"]); v != "" {
+				versions[v] = true
+			}
+		}
+		version := ""
+		if len(versions) > 0 {
+			version = "; product version " + strings.Join(util.SortedKeys(versions), ", ")
+		}
+		outf("%-7s %s (%s, %s%s)\n", strings.ToUpper(name[:1])+name[1:]+":", util.S(side["path"]), attemptsText(n), asks, version)
+	}
+	if unchecked := util.Strings(doc["not_checked"]); len(unchecked) > 0 {
+		outln("Not checked, because no run recorded it: " + strings.Join(unchecked, ", ") + ".")
+	}
+	for _, w := range util.Strings(doc["warnings"]) {
+		outln("! " + w)
+	}
+	outln()
+
+	group := util.MapOr(doc["asks"])
+	label := func(a util.M, side string) string {
+		if many[side] {
+			return util.S(a["run_id"]) + "/" + util.S(a["id"])
+		}
+		return util.S(a["id"])
+	}
+	seen := func(a util.M, side string) string {
+		if !many[side] {
+			return ""
+		}
+		return fmt.Sprintf(" (in %d of %d attempts)", util.Int(a["attempts"], 0), util.Int(util.Get(doc, side, "attempts"), 0))
+	}
+	gone, still, maybe, fresh := util.Maps(group["gone"]), util.Maps(group["still_there"]), util.Maps(group["may_be_same"]), util.Maps(group["new"])
+	switch {
+	case group["compared"] != true:
+		outln("Asks: not compared. A side cannot say what its asks were, so no ask is called gone or new.")
+	case len(gone)+len(still)+len(maybe)+len(fresh) == 0:
+		outln("Asks: none on either side.")
+	default:
+		first := ""
+		if len(util.List(doc["warnings"])) > 0 {
+			first = " Read the warnings above first."
+		}
+		outf("Asks: %d gone, %d still there, %d may be the same, %d new.%s\n", len(gone), len(still), len(maybe), len(fresh), first)
+	}
+	if len(gone) > 0 {
+		outf("\nGone (%d): reported before, and nothing like it after\n", len(gone))
+		for _, a := range gone {
+			outf("  %s  %s%s\n", label(a, "before"), util.S(a["title"]), seen(a, "before"))
+		}
+	}
+	if len(still) > 0 {
+		outf("\nStill there (%d): reported on both sides in the same words\n", len(still))
+		for _, p := range still {
+			b, a := util.MapOr(p["before"]), util.MapOr(p["after"])
+			where := ""
+			if many["before"] || many["after"] {
+				where = fmt.Sprintf(" (before: in %d of %d attempts; after: in %d of %d)", util.Int(b["attempts"], 0), util.Int(util.Get(doc, "before", "attempts"), 0),
+					util.Int(a["attempts"], 0), util.Int(util.Get(doc, "after", "attempts"), 0))
+			}
+			outf("  %s -> %s  %s%s\n", label(b, "before"), label(a, "after"), util.S(b["title"]), where)
+		}
+	}
+	if len(maybe) > 0 {
+		outf("\nMay be the same (%d): the words differ; read both and judge\n", len(maybe))
+		for i, p := range maybe {
+			if i > 0 {
+				outln()
+			}
+			for _, side := range []string{"before", "after"} {
+				a := util.MapOr(p[side])
+				outf("  %-6s %s  %s%s\n", side, label(a, side), util.S(a["title"]), seen(a, side))
+				if behavior := util.S(a["requested_behavior"]); behavior != "" {
+					outln("         asks for: " + behavior)
+				}
+				if p[side+"_also_still_there"] == true {
+					outln("         (this " + side + " ask is also listed under Still there)")
+				}
+			}
+		}
+	}
+	if len(fresh) > 0 {
+		outf("\nNew (%d): reported after, and nothing like it before\n", len(fresh))
+		for _, a := range fresh {
+			outf("  %s  %s%s\n", label(a, "after"), util.S(a["title"]), seen(a, "after"))
+			if behavior := util.S(a["requested_behavior"]); behavior != "" {
+				outln("         asks for: " + behavior)
+			}
+		}
+	}
+
+	measured := util.MapOr(doc["measured"])
+	nb, na := util.Int(util.Get(measured, "attempts", "before"), 0), util.Int(util.Get(measured, "attempts", "after"), 0)
+	middle := ""
+	if nb > 1 || na > 1 {
+		middle = "; the middle value of each side"
+	}
+	outf("\nMeasured change (%s before, %d after%s)\n", attemptsText(nb), na, middle)
+	row := func(name, before, after, change string) {
+		outln(strings.TrimRight(fmt.Sprintf("%-15s %-9s %-9s %s", name, before, after, change), " "))
+	}
+	row("", "before", "after", "change")
+	names := map[string][2]string{"elapsed_seconds": {"time", "s"}, "tool_calls": {"tool calls", ""}, "failed_tool_calls": {"failed calls", ""}}
+	for _, m := range util.Maps(measured["metrics"]) {
+		name := names[util.S(m["name"])]
+		change := "unknown"
+		if c, ok := util.Num(m["change"]); ok {
+			change = compareNumber(c, name[1])
+			if c > 0 {
+				change = "+" + change
+			}
+		}
+		row(name[0], compareNumber(util.Get(m, "before", "median"), name[1]), compareNumber(util.Get(m, "after", "median"), name[1]), change)
+	}
+	count := func(side string) string {
+		return fmt.Sprintf("%d of %d", util.Int(util.Get(measured, "verified", side, "succeeded"), 0), util.Int(util.Get(measured, "verified", side, "attempts"), 0))
+	}
+	row("verified", count("before"), count("after"), "")
+	outln()
+	for _, caveat := range util.Strings(doc["caveats"]) {
+		outln(caveat)
+	}
+	return code, nil
+}

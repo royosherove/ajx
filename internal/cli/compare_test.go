@@ -1,0 +1,440 @@
+package cli
+
+import (
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+	"testing"
+
+	"github.com/royosherove/ajx/internal/util"
+)
+
+// exampleRuns is the fictional example: runs/baseline-codex-r1 (3 asks),
+// runs/revised-codex-r1 (1 of them left) and runs/headless-kiro-cli-r1.
+func exampleRuns(t *testing.T) (out, before, after string) {
+	t.Helper()
+	out = filepath.Join(t.TempDir(), "ex")
+	if code, _, errText := run(t, "example", out); code != 0 {
+		t.Fatalf("example: %d %s", code, errText)
+	}
+	return out, filepath.Join(out, "runs", "baseline-codex-r1"), filepath.Join(out, "runs", "revised-codex-r1")
+}
+
+// editJSON rewrites one saved JSON file of a synthetic run.
+func editJSON(t *testing.T, path string, change func(util.M)) {
+	t.Helper()
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var doc map[string]any
+	if err := json.Unmarshal(data, &doc); err != nil {
+		t.Fatal(err)
+	}
+	change(doc)
+	data, _ = json.Marshal(doc)
+	if err := os.WriteFile(path, data, 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func keys(m util.M) string {
+	var out []string
+	for k := range m {
+		out = append(out, k)
+	}
+	sort.Strings(out)
+	return strings.Join(out, " ")
+}
+
+func compareJSON(t *testing.T, wantCode int, args ...string) util.M {
+	t.Helper()
+	code, out, errText := run(t, append([]string{"compare"}, append(args, "--json")...)...)
+	if code != wantCode {
+		t.Fatalf("exit %d, want %d: %s %s", code, wantCode, out, errText)
+	}
+	doc := decode(t, out)
+	if util.Int(doc["exit_code"], -1) != code || doc["ok"] != (code == 0) || doc["command"] != "compare" {
+		t.Fatalf("header: %s", out)
+	}
+	return doc
+}
+
+// The JSON contract of `ajx compare`: an agent reads these names.
+func TestCompareJSONContract(t *testing.T) {
+	offline(t)
+	out, before, after := exampleRuns(t)
+	stamp := func() string { // compare must write nothing
+		var b strings.Builder
+		filepath.Walk(out, func(p string, info os.FileInfo, err error) error {
+			if err == nil {
+				b.WriteString(p + " " + info.ModTime().String() + " " + util.Str(info.Size()) + "\n")
+			}
+			return nil
+		})
+		return b.String()
+	}
+	was := stamp()
+	doc := compareJSON(t, 0, before, after)
+	if stamp() != was {
+		t.Error("compare changed saved files")
+	}
+	if got := keys(doc); got != "after asks before caveats command differences exit_code fair measured not_checked ok schema_version warnings" {
+		t.Errorf("document keys: %s", got)
+	}
+	side := util.MapOr(doc["before"])
+	if got := keys(side); got != "asks attempts path runs" {
+		t.Errorf("side keys: %s", got)
+	}
+	if util.Int(side["attempts"], 0) != 1 || util.Int(side["asks"], 0) != 3 || util.Int(util.Get(doc, "after", "asks"), 0) != 1 {
+		t.Errorf("sides: %v %v", side, doc["after"])
+	}
+	r := util.Maps(side["runs"])[0]
+	if got := keys(r); got != "asks asks_known harness model product_version run_id state verified" {
+		t.Errorf("run keys: %s", got)
+	}
+	if r["run_id"] != "baseline-codex-r1" || r["state"] != "finished" || r["asks_known"] != true || util.Int(r["asks"], 0) != 3 ||
+		r["verified"] != "succeeded" || r["harness"] != "codex" || r["model"] != "example-model" || r["product_version"] != "1.2.0" {
+		t.Errorf("run: %v", r)
+	}
+	if doc["fair"] != true || len(util.List(doc["differences"])) != 0 || len(util.List(doc["warnings"])) != 0 {
+		t.Errorf("fairness: %v %v %v", doc["fair"], doc["differences"], doc["warnings"])
+	}
+	asks := util.MapOr(doc["asks"])
+	if got := keys(asks); got != "compared counts gone may_be_same new still_there" {
+		t.Errorf("asks keys: %s", got)
+	}
+	if got := util.Compact(asks["counts"]); got != `{"after":{"may_be_same":0,"new":0,"still_there":1},"before":{"gone":2,"may_be_same":0,"still_there":1}}` {
+		t.Errorf("counts: %s", got)
+	}
+	gone := util.Maps(asks["gone"])
+	if asks["compared"] != true || len(gone) != 2 || len(util.List(asks["new"])) != 0 || len(util.List(asks["may_be_same"])) != 0 {
+		t.Fatalf("groups: %v", asks)
+	}
+	if got := keys(gone[0]); got != "attempts id recheck requested_behavior run_id seen_in title" {
+		t.Errorf("ask keys: %s", got)
+	}
+	if gone[0]["id"] != "ASK-001" || gone[0]["run_id"] != "baseline-codex-r1" || gone[0]["title"] != "Make the quick-start export command executable" ||
+		util.Int(gone[0]["attempts"], 0) != 1 || util.Compact(gone[0]["seen_in"]) != `[{"id":"ASK-001","run_id":"baseline-codex-r1"}]` ||
+		!strings.Contains(util.S(gone[0]["requested_behavior"]), "--output") || !strings.Contains(util.S(gone[0]["recheck"]), "100-row CSV") {
+		t.Errorf("gone ask: %v", gone[0])
+	}
+	still := util.Maps(asks["still_there"])
+	if len(still) != 1 || keys(still[0]) != "after before behavior_similarity title_similarity" ||
+		util.Get(still[0], "before", "id") != "ASK-002" || util.Get(still[0], "after", "id") != "ASK-001" {
+		t.Errorf("still there: %v", still)
+	}
+	measured := util.MapOr(doc["measured"])
+	if got := keys(measured); got != "attempts metrics verified" {
+		t.Errorf("measured keys: %s", got)
+	}
+	if got := util.Compact(measured["attempts"]); got != `{"after":1,"before":1}` {
+		t.Errorf("attempts: %s", got)
+	}
+	if got := util.Compact(measured["verified"]); got != `{"after":{"attempts":1,"succeeded":1},"before":{"attempts":1,"succeeded":1}}` {
+		t.Errorf("verified: %s", got)
+	}
+	metrics := util.Maps(measured["metrics"])
+	if len(metrics) != 3 || keys(metrics[0]) != "after before change name" || keys(util.MapOr(metrics[0]["before"])) != "median values" {
+		t.Fatalf("metrics: %v", metrics)
+	}
+	want := map[string][3]float64{"elapsed_seconds": {108, 34, -74}, "tool_calls": {5, 3, -2}, "failed_tool_calls": {1, 0, -1}}
+	for _, m := range metrics {
+		w := want[util.S(m["name"])]
+		b, _ := util.Num(util.Get(m, "before", "median"))
+		a, _ := util.Num(util.Get(m, "after", "median"))
+		c, _ := util.Num(m["change"])
+		if b != w[0] || a != w[1] || c != w[2] {
+			t.Errorf("%s: %v -> %v (%v), want %v", m["name"], b, a, c, w)
+		}
+	}
+	caveats := strings.Join(util.Strings(doc["caveats"]), "\n")
+	for _, want := range []string{"One attempt on each side is not proof", "not that it was fixed", "no model"} {
+		if !strings.Contains(caveats, want) {
+			t.Errorf("caveats lack %q: %s", want, caveats)
+		}
+	}
+	if strings.Contains(strings.ToLower(strings.ReplaceAll(out2(t, before, after), "not that it was fixed", "")), "fixed") {
+		t.Error("compare never says fixed")
+	}
+}
+
+func out2(t *testing.T, args ...string) string {
+	t.Helper()
+	_, text, _ := run(t, append([]string{"compare"}, args...)...)
+	_, doc, _ := run(t, append([]string{"compare", "--json"}, args...)...)
+	return text + doc
+}
+
+// The text is for a person; it must say what the JSON says.
+func TestCompareTextAgreesWithJSON(t *testing.T) {
+	offline(t)
+	_, before, after := exampleRuns(t)
+	editJSON(t, filepath.Join(after, "asks.json"), func(doc util.M) {
+		asks := util.Maps(doc["asks"])
+		brandNew := util.Copy(asks[0])
+		brandNew["id"], brandNew["title"], brandNew["requested_behavior"] = "ASK-002", "Print the row count when done", "End with one line that names the number of rows written."
+		reworded := util.Copy(asks[0])
+		reworded["id"], reworded["title"], reworded["requested_behavior"] = "ASK-003", "Quick-start export command should run as documented",
+			"Document the --output flag in the quick start and give a CSV example that can be copied."
+		doc["asks"] = []any{brandNew, asks[0], reworded}
+	})
+	code, text, errText := run(t, "compare", before, after)
+	if code != 0 || errText != "" {
+		t.Fatalf("%d %s", code, errText)
+	}
+	doc := compareJSON(t, 0, before, after)
+	for _, want := range []string{
+		"Asks: 1 gone, 1 still there, 1 may be the same, 1 new.",
+		"Gone (1): reported before, and nothing like it after",
+		"  ASK-003  Explain when to choose export instead of dump",
+		"Still there (1): reported on both sides in the same words",
+		"  ASK-002 -> ASK-001  Expose progress while a CSV export is running",
+		"May be the same (1): the words differ; read both and judge",
+		"  before ASK-001  Make the quick-start export command executable",
+		"  after  ASK-003  Quick-start export command should run as documented",
+		"         asks for: Document the --output flag in the quick start and give a CSV example that can be copied.",
+		"New (1): reported after, and nothing like it before",
+		"  ASK-002  Print the row count when done",
+		"         asks for: End with one line that names the number of rows written.",
+		"Measured change (1 attempt before, 1 after)",
+		"time            108s      34s       -74s",
+		"tool calls      5         3         -2",
+		"failed calls    1         0         -1",
+		"verified        1 of 1    1 of 1",
+		"One attempt on each side is not proof",
+	} {
+		if !strings.Contains(text, want) {
+			t.Errorf("text lacks %q:\n%s", want, text)
+		}
+	}
+	counts := util.MapOr(util.Get(doc, "asks", "counts"))
+	if util.Compact(counts) != `{"after":{"may_be_same":1,"new":1,"still_there":1},"before":{"gone":1,"may_be_same":1,"still_there":1}}` {
+		t.Errorf("counts: %s", util.Compact(counts))
+	}
+	for _, caveat := range util.Strings(doc["caveats"]) {
+		if !strings.Contains(text, caveat) {
+			t.Errorf("text lacks the caveat %q", caveat)
+		}
+	}
+	// the same input, the same answer
+	for i := 0; i < 5; i++ {
+		if _, again, _ := run(t, "compare", before, after); again != text {
+			t.Fatalf("answer changed:\n%s\n%s", text, again)
+		}
+	}
+}
+
+// A run that says nothing about its asks must never make asks look gone.
+func TestCompareDoesNotCallAsksGoneWhenTheAfterSideCannotSay(t *testing.T) {
+	offline(t)
+	for name, damage := range map[string]func(after string){
+		"missing": func(after string) { os.Remove(filepath.Join(after, "asks.json")) },
+		"broken":  func(after string) { os.WriteFile(filepath.Join(after, "asks.json"), []byte(`{"asks": [`), 0o644) },
+		"a list":  func(after string) { os.WriteFile(filepath.Join(after, "asks.json"), []byte(`[]`), 0o644) },
+		"odd ask": func(after string) { os.WriteFile(filepath.Join(after, "asks.json"), []byte(`{"asks": ["x"]}`), 0o644) },
+		"failed extraction": func(after string) {
+			os.WriteFile(filepath.Join(after, "asks.json"), []byte(`{"asks": [], "extraction_status": "failed: reporter returned no valid register (timeout)"}`), 0o644)
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, before, after := exampleRuns(t)
+			damage(after)
+			doc := compareJSON(t, 1, before, after)
+			asks := util.MapOr(doc["asks"])
+			if asks["compared"] != false || len(util.List(asks["gone"])) != 0 || asks["counts"] != nil {
+				t.Errorf("asks: %v", asks)
+			}
+			if util.Get(util.Maps(util.Get(doc, "after", "runs"))[0], "asks_known") != false || util.Get(doc, "after", "asks") != nil || util.Int(util.Get(doc, "before", "asks"), 0) != 3 {
+				t.Errorf("after: %v", doc["after"])
+			}
+			_, text, _ := run(t, "compare", before, after)
+			if !strings.Contains(text, "Asks: not compared.") || strings.Contains(text, "Gone (") || !strings.Contains(text, "Measured change") {
+				t.Errorf("text:\n%s", text)
+			}
+		})
+	}
+}
+
+// A cut-off or failed after run may simply not have reached the place where an ask came up.
+func TestCompareWarnsWhenARunDidNotFinishOrFailed(t *testing.T) {
+	offline(t)
+	_, before, after := exampleRuns(t)
+	editJSON(t, filepath.Join(after, "state.json"), func(doc util.M) {
+		util.MapOr(util.Get(doc, "stages", "execute"))["status"] = "interrupted"
+	})
+	editJSON(t, filepath.Join(after, "verify.json"), func(doc util.M) { doc["outcome"] = "failed" })
+	doc := compareJSON(t, 0, before, after)
+	warnings := strings.Join(util.Strings(doc["warnings"]), "\n")
+	for _, want := range []string{"after: revised-codex-r1 is interrupted", "after: revised-codex-r1 did not pass its checks (failed)"} {
+		if !strings.Contains(warnings, want) {
+			t.Errorf("warnings lack %q: %s", want, warnings)
+		}
+	}
+	_, text, _ := run(t, "compare", before, after)
+	if !strings.Contains(text, "! after: revised-codex-r1 is interrupted") || !strings.Contains(text, "verified        1 of 1    0 of 1") ||
+		!strings.Contains(text, "Asks: 2 gone, 1 still there, 0 may be the same, 0 new. Read the warnings above first.") {
+		t.Errorf("text:\n%s", text)
+	}
+	// a copied run folder keeps the name its run recorded
+	copied := filepath.Join(t.TempDir(), "after")
+	copyTree(t, after, copied)
+	_, text, _ = run(t, "compare", before, copied)
+	if !strings.Contains(text, "! after: revised-codex-r1 is interrupted") {
+		t.Errorf("text:\n%s", text)
+	}
+}
+
+// Sides that ran under other conditions are named first.
+func TestCompareSaysFirstWhenTheSidesAreNotAFairPair(t *testing.T) {
+	offline(t)
+	out, before, _ := exampleRuns(t)
+	other := filepath.Join(out, "runs", "headless-kiro-cli-r1")
+	editJSON(t, filepath.Join(other, "run.json"), func(doc util.M) {
+		util.MapOr(doc["task_prompt"])["sha256"] = strings.Repeat("ab", 32)
+	})
+	editJSON(t, filepath.Join(other, "verify.json"), func(doc util.M) {
+		doc["checks"] = []any{util.M{"name": "another check", "type": "synthetic", "passed": true}}
+	})
+	doc := compareJSON(t, 0, before, other)
+	if doc["fair"] != false {
+		t.Fatalf("fair: %v", doc["fair"])
+	}
+	var what []string
+	for _, d := range util.Maps(doc["differences"]) {
+		what = append(what, util.S(d["what"]))
+		if keys(d) != "after before what" {
+			t.Errorf("difference keys: %s", keys(d))
+		}
+	}
+	if got := strings.Join(what, ", "); got != "harness, task text, checks" {
+		t.Errorf("differences: %s", got)
+	}
+	_, text, _ := run(t, "compare", before, other)
+	if !strings.HasPrefix(text, "Not a fair compare: the sides differ in harness, task text, checks.\n  harness: codex -> kiro-cli\n") {
+		t.Errorf("text:\n%s", text)
+	}
+}
+
+func TestCompareRefusesInputsThatCannotBeCompared(t *testing.T) {
+	offline(t)
+	out, before, after := exampleRuns(t)
+	link := filepath.Join(t.TempDir(), "link")
+	if err := os.Symlink(before, link); err != nil {
+		t.Fatal(err)
+	}
+	for name, args := range map[string][]string{
+		"same folder twice":           {before, before},
+		"same folder behind a link":   {before, link},
+		"a trial and one of its runs": {out, after},
+		"missing folder":              {before, filepath.Join(out, "nope")},
+		"not a run or trial":          {before, t.TempDir()},
+	} {
+		t.Run(name, func(t *testing.T) {
+			code, text, errText := run(t, append([]string{"compare", "--json"}, args...)...)
+			doc := decode(t, text)
+			if code != 2 || doc["ok"] != false || util.Get(doc, "error", "type") != "trial_file_error" || !strings.Contains(errText, "trial file error:") {
+				t.Fatalf("%d %s %s", code, text, errText)
+			}
+		})
+	}
+	code, _, errText := run(t, "compare", before)
+	if code != 2 || !strings.Contains(errText, "after") {
+		t.Errorf("one input: %d %s", code, errText)
+	}
+}
+
+// Two trial folders: every attempt of each side counts, and the sample is named.
+func TestCompareTrialFoldersWithSeveralAttempts(t *testing.T) {
+	offline(t)
+	beforeOut, _, _ := exampleRuns(t)
+	afterOut, _, _ := exampleRuns(t)
+	// before: three attempts of the baseline; after: two of the revised run
+	for _, c := range []struct{ out, keep, copyAs string }{
+		{beforeOut, "baseline-codex-r1", "baseline-codex-r2"}, {beforeOut, "baseline-codex-r1", "baseline-codex-r3"},
+		{afterOut, "revised-codex-r1", "revised-codex-r2"}} {
+		copyTree(t, filepath.Join(c.out, "runs", c.keep), filepath.Join(c.out, "runs", c.copyAs))
+	}
+	os.RemoveAll(filepath.Join(beforeOut, "runs", "revised-codex-r1"))
+	os.RemoveAll(filepath.Join(beforeOut, "runs", "headless-kiro-cli-r1"))
+	os.RemoveAll(filepath.Join(afterOut, "runs", "baseline-codex-r1"))
+	os.RemoveAll(filepath.Join(afterOut, "runs", "headless-kiro-cli-r1"))
+	editJSON(t, filepath.Join(beforeOut, "runs", "baseline-codex-r2", "measurements.json"), func(doc util.M) {
+		util.MapOr(doc["task_summary"])["elapsed_seconds"] = 120.5
+	})
+	editJSON(t, filepath.Join(beforeOut, "runs", "baseline-codex-r3", "asks.json"), func(doc util.M) {
+		doc["asks"] = util.List(doc["asks"])[:1]
+	})
+	doc := compareJSON(t, 0, beforeOut, afterOut)
+	if util.Int(util.Get(doc, "before", "attempts"), 0) != 3 || util.Int(util.Get(doc, "after", "attempts"), 0) != 2 ||
+		util.Int(util.Get(doc, "before", "asks"), 0) != 3 {
+		t.Fatalf("sides: %v %v", doc["before"], doc["after"])
+	}
+	gone := util.Maps(util.Get(doc, "asks", "gone"))
+	if len(gone) != 2 || util.Int(gone[0]["attempts"], 0) != 3 || util.Int(gone[1]["attempts"], 0) != 2 {
+		t.Errorf("gone: %v", gone)
+	}
+	elapsed := util.Maps(util.Get(doc, "measured", "metrics"))[0]
+	if util.Compact(util.Get(elapsed, "before", "values")) != "[108,120.5,108]" || util.Compact(util.Get(elapsed, "before", "median")) != "108" {
+		t.Errorf("elapsed: %v", elapsed)
+	}
+	_, text, _ := run(t, "compare", beforeOut, afterOut)
+	for _, want := range []string{
+		"3 attempts, 3 asks", "2 attempts, 1 ask",
+		"  baseline-codex-r1/ASK-001  Make the quick-start export command executable (in 3 of 3 attempts)",
+		"(in 2 of 3 attempts)",
+		"  baseline-codex-r1/ASK-002 -> revised-codex-r1/ASK-001  Expose progress while a CSV export is running (before: in 2 of 3 attempts; after: in 2 of 2)",
+		"Measured change (3 attempts before, 2 after; the middle value of each side)",
+		"3 attempts before and 2 after are a small sample",
+	} {
+		if !strings.Contains(text, want) {
+			t.Errorf("text lacks %q:\n%s", want, text)
+		}
+	}
+}
+
+// Text from a run folder is data: no control character reaches the terminal.
+func TestCompareNeverPrintsControlCharactersFromARun(t *testing.T) {
+	offline(t)
+	_, before, after := exampleRuns(t)
+	editJSON(t, filepath.Join(before, "asks.json"), func(doc util.M) {
+		a := util.Maps(doc["asks"])[0]
+		a["title"] = "Evil \x1b[2J\x1b]0;owned\x07 title\r\nSecond line \u202e"
+		a["id"] = "ASK-\x1b[31m001"
+		a["requested_behavior"] = util.M{"not": "text"}
+	})
+	editJSON(t, filepath.Join(before, "run.json"), func(doc util.M) {
+		util.MapOr(doc["agent"])["harness_name"] = "codex\x1b[0m"
+	})
+	_, text, _ := run(t, "compare", before, after)
+	_, doc, _ := run(t, "compare", before, after, "--json")
+	for _, out := range []string{text, doc} {
+		for _, r := range out {
+			if r == 0x1b || r == 0x07 || r == '\r' || r == 0x202e {
+				t.Fatalf("raw control character %U in output:\n%q", r, out)
+			}
+		}
+	}
+	if !strings.Contains(text, "Evil [2J ]0;owned title Second line") {
+		t.Errorf("title not shown as one clean line:\n%s", text)
+	}
+}
+
+// With no asks on either side there is nothing to match, and that is said plainly.
+func TestCompareWithNoAsksOnBothSides(t *testing.T) {
+	offline(t)
+	_, before, after := exampleRuns(t)
+	for _, dir := range []string{before, after} {
+		editJSON(t, filepath.Join(dir, "asks.json"), func(doc util.M) { doc["asks"] = []any{} })
+	}
+	doc := compareJSON(t, 0, before, after)
+	if util.Get(doc, "asks", "compared") != true || util.Int(util.Get(doc, "before", "asks"), -1) != 0 {
+		t.Errorf("%v", doc["asks"])
+	}
+	_, text, _ := run(t, "compare", before, after)
+	if !strings.Contains(text, "Asks: none on either side.") {
+		t.Errorf("text:\n%s", text)
+	}
+}
