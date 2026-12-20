@@ -358,12 +358,39 @@ def agent_configuration_for(spec, cell):
     return (spec.get("agent_configurations") or {}).get(ref) if ref else None
 
 
+CHECK_SPACE = " \t\r\n\f\v"  # what may surround a check command; the native CLI trims the same characters
+
+
+def never_fails(cmd):
+    """A shell command that exits 0 whatever the worker did (true, :, exit 0, /bin/true, echo ...), so it cannot
+    show whether the task succeeded. The native CLI's spec.NeverFails is the same rule.
+    shortcut: only plain commands are read; anything with shell syntax (pipes, lists, expansions, redirections)
+    counts as a real check. Read the shell grammar when constant tests such as `test 1 = 1` must be caught too."""
+    c = cmd.strip(CHECK_SPACE)
+    if any(ch in c for ch in "|&;><$`(){}\r\n\f\v") or c.count('"') % 2 or c.count("'") % 2:
+        return False
+    words = [w for w in re.split("[ \t]+", c) if w]
+    if not words:
+        return False
+    if words[0] in ("true", ":", "/bin/true", "/usr/bin/true", "echo"):
+        return True
+    if words[0] == "exit":
+        return len(words) == 1 or (len(words) == 2 and words[1] == "0")
+    if words[0] == "printf":  # a bad format or escape can fail
+        return len(words) > 1 and "%" not in c and "\\" not in c
+    return False
+
+
 def check_warnings(spec):
     """Success checks that cannot judge a run: the trial loads and runs, but its result says nothing about the task."""
     if not spec["verify"]:
         return ["the trial has no success check, so no run can be verified and ajx ci can only end inconclusive: "
                 f"add a [[verify]] check of the requested outcome to {spec['path']}"]
-    return []
+    # A check that expects another exit code or reads the output can fail.
+    return [f"the check {c['run'].strip(CHECK_SPACE)!r} always passes, so it cannot show whether the task succeeded; "
+            "check the outcome instead (for example a file the task creates, or a command that tests it)"
+            for c in spec["verify"]
+            if c["type"] == "shell" and not c.get("expect_exit") and not c.get("expect_stdout") and never_fails(c["run"])]
 
 
 def run_plan(spec, only_cells=None):
