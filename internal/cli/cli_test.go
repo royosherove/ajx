@@ -184,6 +184,32 @@ func TestHelpAndVersion(t *testing.T) {
 	}
 }
 
+// The help of --dry-run says what a person sees: JSON on stdout and a saved
+// file. The Python CLI's help holds the same sentence (test_ajx.py).
+func TestDryRunHelpSaysWhatItPrintsAndWrites(t *testing.T) {
+	offline(t)
+	code, out, _ := run(t, "run", "--help")
+	want := "start no worker: print the matrix plan as JSON and save it as matrix-plan.json in the trial's output folder"
+	if code != 0 || !strings.Contains(strings.Join(strings.Fields(out), " "), "--dry-run "+want) {
+		t.Fatalf("run --help does not explain --dry-run: %d\n%s", code, out)
+	}
+	// and that is what it does
+	dir := filepath.Join(t.TempDir(), "trial")
+	if code, _, errText := run(t, "init", dir, "--product", "Demo", "--task", "Do it.", "--no-input"); code != 0 {
+		t.Fatal(errText)
+	}
+	code, out, errText := run(t, "run", dir, "--dry-run")
+	saved, err := os.ReadFile(filepath.Join(dir, "ajx-reports", "Demo", "trial", "matrix-plan.json"))
+	if code != 0 || err != nil {
+		t.Fatalf("dry run: %d %v\n%s", code, err, errText)
+	}
+	printed, onDisk := decode(t, out), decode(t, string(saved))
+	if printed["trial_sha256"] == nil || printed["trial_sha256"] != onDisk["trial_sha256"] ||
+		len(util.List(printed["order"])) != 1 || len(util.List(onDisk["order"])) != 1 {
+		t.Fatalf("the printed plan and matrix-plan.json differ:\n%s\n%s", out, saved)
+	}
+}
+
 func TestHyphenWrap(t *testing.T) {
 	got := wrapText("overwrite the files in a non-empty --dest", 20)
 	want := []string{"overwrite the files", "in a non-empty", "--dest"}

@@ -770,6 +770,12 @@ class ReviewRegressionTest(unittest.TestCase):
             self.assertTrue((tmp / "ajx-reports" / "p" / "t" / "matrix-plan.json").exists())
             with contextlib.redirect_stderr(io.StringIO()):
                 self.assertEqual(cli.main(["run", str(tmp / "trial.toml"), "--stages", "rendr"]), 2)
+            # the help of --dry-run says both things, in the native CLI's words (cli_test.go)
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf), self.assertRaises(SystemExit):
+                cli.main(["run", "--help"])
+            self.assertIn("--dry-run start no worker: print the matrix plan as JSON and save it as matrix-plan.json "
+                          "in the trial's output folder", " ".join(buf.getvalue().split()))
             with contextlib.redirect_stdout(io.StringIO()):
                 self.assertEqual(cli.main(["validate", str(tmp / "trial.toml")]), 0)
                 self.assertEqual(cli.main(["plugins"]), 0)
