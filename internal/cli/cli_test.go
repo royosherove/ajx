@@ -338,6 +338,24 @@ func TestStatusWithRunsDoesNotSayNoRunsYet(t *testing.T) {
 	}
 }
 
+// A run folder reached through a link is a run, as it is for report and for the Python CLI.
+func TestStatusListsARunFolderBehindALink(t *testing.T) {
+	offline(t)
+	src := filepath.Join(t.TempDir(), "matrix")
+	copyTree(t, filepath.Join(repoRoot(t), "docs", "example-report"), src)
+	out := filepath.Join(t.TempDir(), "linked")
+	if err := os.MkdirAll(filepath.Join(out, "runs"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(src, "runs", "baseline-codex-r1"), filepath.Join(out, "runs", "baseline-codex-r1")); err != nil {
+		t.Fatal(err)
+	}
+	code, text, _ := run(t, "status", out)
+	if code != 0 || !strings.Contains(text, "\nbaseline-codex-r1 ") || strings.Contains(text, "No runs yet") {
+		t.Errorf("status of a linked run: code=%d\n%s", code, text)
+	}
+}
+
 func TestStatusAndExportOverTheExampleReport(t *testing.T) {
 	offline(t)
 	out := filepath.Join(t.TempDir(), "matrix")
