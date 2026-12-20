@@ -119,6 +119,19 @@ class StatusWithoutSecretsTest(OfflineTrialCase):
         self.assertIn("verified", out.getvalue())
         self.assertNotIn("AJX_TEST_MISSING_KEY", out.getvalue())
 
+    def test_status_before_any_run_says_so_and_names_the_next_commands(self):
+        path = bedrock_trial(self.root, auth_env=self.REFERENCES)
+        import contextlib
+        import io
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()):
+            code = cli().main(["status", str(path)])
+        self.assertEqual(code, 0, out.getvalue())
+        lines = out.getvalue().splitlines()
+        self.assertEqual(lines[1:], [
+            f"No runs yet. Check the plan with: ajx validate '{path}'",
+            f"When ready and authorized, start with: ajx run '{path}'"])
+
 
 class BedrockRegionMirrorTest(OfflineTrialCase):
     """botocore reads AWS_DEFAULT_REGION while Claude Code and the AWS CLI read AWS_REGION: a claude-bedrock
