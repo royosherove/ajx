@@ -77,7 +77,7 @@ Rules: post-processing stages can run once their prerequisites reached a termina
 10. **render**: `run.json`, `asks.md`, `report.html` and `pretty-journey.html` include environment and agent-profile evidence alongside asks, measurements, the event map and happenings table. Reports remain self-contained and escape untrusted content; no unseen branches or skill invocations are inferred.
 11. **archive**: release any remaining owned environment; remove copied credentials; move workspace, harness config and agent home under the run directory; purge known credential files; delete caches; update evidence paths. Local isolation limits remain recorded.
 
-A `.lock` (pid, host) in the matrix dir makes `ajx run` single-instance per matrix; stale locks from dead pids are replaced. `report_instructions_visible_during_task` is derived, not assumed: a Claude Code `config="user"` worker whose session lists an `ajx*` skill is recorded as evaluation-aware.
+A `.lock` (pid, host) in the matrix dir, held with a kernel file lock (`flock`) by both CLIs, makes `ajx run` single-instance per matrix; stale locks from dead pids are replaced in place. `report_instructions_visible_during_task` is derived, not assumed: a Claude Code `config="user"` worker whose session lists an `ajx*` skill is recorded as evaluation-aware.
 
 ## Matrix
 
