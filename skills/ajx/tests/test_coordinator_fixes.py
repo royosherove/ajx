@@ -151,6 +151,15 @@ class StatusWithoutSecretsTest(OfflineTrialCase):
             f"No runs yet. Check the plan with: ajx validate '{os.path.abspath(relative)}'",
             f"When ready and authorized, start with: ajx run '{os.path.abspath(relative)}'"])
 
+    def test_status_of_a_trial_folder_shows_the_runs_in_its_output_folder(self):
+        path = bedrock_trial(self.root, auth_env=self.REFERENCES)
+        run = self.root / "results" / "runs" / "demo-r1"
+        run.mkdir(parents=True)
+        (run / "state.json").write_text(json.dumps({"stages": {"prepare": {"status": "done"}}}))
+        lines = self._status_lines(str(path.parent))
+        self.assertEqual(len(lines), 1, lines)
+        self.assertTrue(lines[0].startswith("demo-r1 "), lines)
+
     def test_status_says_no_runs_yet_only_for_a_trial_or_an_output_folder(self):
         unrelated = self.root / "unrelated"
         unrelated.mkdir()
