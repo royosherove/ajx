@@ -37,12 +37,36 @@ def _need(cond, msg):
         raise SpecError(msg)
 
 
+def _read(path):
+    """The trial file's text, read as the Go CLI reads it, with the same words when it cannot."""
+    try:
+        data = path.read_bytes()
+    except OSError as exc:
+        step = "read" if isinstance(exc, IsADirectoryError) else "open"
+        raise SpecError(f"cannot read trial file {path}: {step} {path}: {(exc.strerror or str(exc)).lower()}") from None
+    try:
+        return data.decode("utf-8").removeprefix("\ufeff")   # a byte order mark is not TOML; Go skips it too
+    except UnicodeDecodeError:
+        raise SpecError(f"trial file {path} is not valid UTF-8") from None
+
+
 def load(path, *, cleanup_only=False, readiness=True):
     """Parse and validate a trial file. `readiness=False` skips only the checks that resolve the
-    caller's credentials (`ajx console` validates edits without the trial's secrets exported)."""
+    caller's credentials (`ajx console` validates edits without the trial's secrets exported).
+    Every problem with the file is a SpecError: a TOML syntax error, and a value of the wrong kind
+    that the checks below trip over, are the user's to fix, not a crash."""
+    try:
+        return _load(path, cleanup_only, readiness)
+    except SpecError:
+        raise
+    except (AttributeError, TypeError, ValueError) as exc:
+        raise SpecError(str(exc)) from exc
+
+
+def _load(path, cleanup_only, readiness):
     path = Path(path).resolve()
     _need(path.exists(), f"trial file not found: {path}")
-    raw = tomllib.loads(path.read_text(encoding="utf-8"))
+    raw = tomllib.loads(_read(path))
     base = path.parent
     plugins.load(base)
 

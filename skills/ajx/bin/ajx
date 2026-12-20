@@ -592,7 +592,8 @@ def cmd_status(args):
         path = path / "trial.toml"
     spec = specmod.load(path, cleanup_only=True) if path.is_file() else None
     out = Path(spec["trial"]["output_dir"]) if spec else path
-    runs = sorted((out / "runs").iterdir()) if (out / "runs").exists() else []
+    # a run is a folder (or a link to one), as in the Go CLI; a stray file such as .DS_Store is not
+    runs = sorted(p for p in (out / "runs").iterdir() if p.is_dir()) if (out / "runs").is_dir() else []
     print(f"{'run':20s} " + " ".join(f"{s[:7]:>7s}" for s in runner.STAGES) + "  verified")
     if not runs and spec:
         trial = os.path.abspath(path)   # absolute, so the commands paste from any folder

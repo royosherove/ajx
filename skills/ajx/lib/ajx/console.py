@@ -154,9 +154,11 @@ def _seconds_since(at):
 
 def _raw(trial):
     try:
-        return tomllib.loads(Path(trial).read_text(encoding="utf-8"))
+        raw = tomllib.loads(Path(trial).read_text(encoding="utf-8"))
     except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError):
         return {}
+    # `trial = 5` parses, but is no table to read a value from
+    return {k: v for k, v in raw.items() if k not in ("trial", "task") or isinstance(v, dict)}
 
 
 def load(trial):
