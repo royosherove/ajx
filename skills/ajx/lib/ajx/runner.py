@@ -145,16 +145,26 @@ def acquire_lock(out_dir):
         raise LockedError(f"could not take {path}: this platform has no kernel file lock")
     data = json.dumps({"pid": os.getpid(), "host": socket.gethostname(), "at": now()}, indent=2) + "\n"
     for _ in range(5):
-        fd = os.open(path, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o644)
+        try:
+            fd = os.open(path, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o644)
+        except PermissionError as problem:  # another user's lock: still a refusal, not a crash
+            info = _lock_record(path)
+            if info.get("pid"):
+                raise LockedError(f"another ajx (pid {info['pid']}) is running this matrix since {info.get('at')}; "
+                                  f"stop it or wait. Remove {path} only if that process is gone.") from None
+            raise LockedError(f"could not take {path}: {problem}") from None
+        written = False
         try:
             try:
                 fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            except OSError:
+            except BlockingIOError:
                 info = _lock_record(path)
                 if info.get("pid"):
                     raise LockedError(f"another ajx (pid {info['pid']}) is running this matrix since {info.get('at')}; "
                                       f"stop it or wait. Remove {path} only if that process is gone.") from None
                 raise LockedError("another ajx is running this matrix; stop it or wait") from None
+            except OSError as problem:  # a file system that cannot lock
+                raise LockedError(f"could not take {path}: {problem}") from None
             pinned = os.fstat(fd)
             try:
                 if not os.path.samestat(pinned, os.stat(path)):
@@ -170,6 +180,7 @@ def acquire_lock(out_dir):
                 if not same_host:
                     raise LockedError(f"lock held by {info.get('host')} (pid {info.get('pid')}); remove {path} if stale")
             os.ftruncate(fd, 0)  # stale: its process is gone. A longer old record must not show through.
+            written = True
             with os.fdopen(fd, "w", encoding="utf-8", closefd=False) as fh:
                 fh.write(data)
             try:
@@ -181,6 +192,11 @@ def acquire_lock(out_dir):
             return path
         finally:
             if fd is not None:
+                if written:  # not taken after all: leave no record that names this live process
+                    try:
+                        os.ftruncate(fd, 0)
+                    except OSError:
+                        pass
                 os.close(fd)
     raise LockedError(f"could not take {path}; another ajx may be starting")
 
