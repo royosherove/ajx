@@ -513,8 +513,11 @@ func renderPrompt(o Options) string {
 	return b.String()
 }
 
-// fixturePath is the fixture_dir value: relative to the trial directory
-// when inside it, else absolute. It must exist.
+// fixturePath is the fixture_dir value. A relative path stays relative: it is
+// rewritten from the working directory to the trial directory, which is where
+// the loader reads it from, so the file holds no absolute (home) path. An
+// absolute path stays absolute, except inside the trial directory, where it
+// is written relative so that it moves with the trial. The folder must exist.
 func fixturePath(given, trialDir string) (string, error) {
 	abs, err := filepath.Abs(given)
 	if err != nil {
@@ -523,7 +526,15 @@ func fixturePath(given, trialDir string) (string, error) {
 	if st, err := os.Stat(abs); err != nil || !st.IsDir() {
 		return "", spec.Errorf("fixture directory not found: %s", abs)
 	}
-	if rel, err := filepath.Rel(trialDir, abs); err == nil && !strings.HasPrefix(rel, "..") {
+	// Compare real folders (the trial directory is already resolved), but keep
+	// the fixture's own name: a fixture that is a link stays that link.
+	parent, err := ResolvePath(filepath.Dir(abs))
+	if err != nil {
+		return "", err
+	}
+	rel, err := filepath.Rel(trialDir, filepath.Join(parent, filepath.Base(abs)))
+	inside := err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
+	if err == nil && (inside || !filepath.IsAbs(given)) {
 		return filepath.ToSlash(rel), nil
 	}
 	return abs, nil

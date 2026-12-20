@@ -198,7 +198,7 @@ ajx init trials/jq --product jq --harness codex --no-input \
 | `--model`, `--reporter-model` | the cell's and the reporter's `model` |
 | `--timeout SECONDS`, `--repetitions N` | `timeout_seconds`, `repetitions` |
 | `--max-budget-usd USD` | `[trial] max_budget_usd`: a finite positive worker budget; excludes reporting calls and depends on harness support |
-| `--fixture DIR` | `[task] fixture_dir`; the folder must exist |
+| `--fixture DIR` | `[task] fixture_dir`; the folder must exist. A relative `DIR` is read from the current folder and written relative to the trial folder, so the file holds no absolute path; an absolute `DIR` stays absolute, unless it is inside the trial folder |
 | `--environment container --image IMAGE` | an `[environments.container]` profile with the documented defaults, selected by the cell |
 | `--template NAME` | a task shape in `task-prompt.md` and one `[[verify]]` check; `NAME` is `cli-quickstart`, `sdk-first-call` or `api-first-request` |
 
