@@ -333,8 +333,10 @@ func reportError(ns *Namespace, err error) int {
 		fmt.Fprintln(Stderr, line)
 	}
 	if ns != nil && ns.Bool("json") && ns.Values["cmd"] != "console" {
+		// The message is the stderr line without the kind's own prefix
+		// ("trial file error: "); a usage error's line has no such prefix.
 		msg := line
-		if i := strings.Index(line, ": "); i >= 0 && kind != "interrupted" && kind != "error" {
+		if i := strings.Index(line, ": "); i >= 0 && kind != "interrupted" && kind != "error" && kind != "usage" {
 			msg = line[i+2:]
 		}
 		emitJSON(util.M{"schema_version": SchemaVersion, "command": ns.Str("cmd"), "ok": false,
