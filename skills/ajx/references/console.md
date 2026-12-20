@@ -50,8 +50,8 @@ environment of the process that opened the console, including its credential var
 
 | Tab | What you can do |
 |---|---|
-| Plan | See the whole trial as a map and edit any part of it (see [The Plan editor](#the-plan-editor)). The **Best result** checklist reviews the setup. Edit `trial.toml` directly under Advanced; an edit is saved only if AJX can load it. Check readiness, then start, resume, finish a report, or run again. |
-| Live | Watch every attempt on the same map as the Plan tab, with a pulse on what each one is doing now (see [The Live tab](#the-live-tab)). Each attempt shows its stages, model, the worker's latest events and any error it stopped with, the files in its workspace, verification, cleanup and reporting, plus AJX's own output. Stop or restart a run, or retry cleanup when it was not confirmed. |
+| Plan | Review the trial as a short list with one Start card, and change any part of it; the other settings are under **More settings** (see [The Plan editor](#the-plan-editor)). The **Best result** checklist reviews the setup. Edit `trial.toml` directly under More settings, in **Advanced: details and trial.toml**; an edit is saved only if AJX can load it. Check readiness, then start, resume, finish a report, or run again. |
+| Live | Watch every attempt on a map of the trial, with a pulse on what each one is doing now (see [The Live tab](#the-live-tab)). Each attempt shows its stages, model, the worker's latest events and any error it stopped with, the files in its workspace, verification, cleanup and reporting, plus AJX's own output. Stop or restart a run, or retry cleanup when it was not confirmed. |
 | Results | Read each attempt's verified outcome first, then its journey as a timeline of labeled steps, then the asks, helpful behavior and gates (see [The Results tab](#the-results-tab)). With more than one attempt, a table compares them one row per attempt. Open the report, the journey and `asks.md`. Export a run for a team, or rebuild the reports without model calls. |
 | Activity | See everything you, your agent, the console and the runner did, as one story. Send a message to your agent and see whether it answered. |
 
@@ -64,31 +64,40 @@ agents show stages only until the report lists every event.
 
 ## The Plan editor
 
-The Plan tab shows the trial as a map in three layers:
+The Plan tab opens on one short path:
 
-- **Your side:** the task, the success checks, the run settings, the reporter, the task account,
-  and the output folder under Advanced. These run on your machine. Checks and the reporter run
-  after the worker stops.
-- **Execution environments:** where the worker runs. A fresh folder or a fresh profile on your
-  machine is marked **Not a sandbox**: the worker runs as you. A container box reads **Runs in a
-  container**. It sees only its own folders, but it still has the network and the credentials
-  you give it.
-- **Workers:** one card for each agent setup, inside the environment it runs in. Drag a card to
-  another environment, or use **Runs in** in its editor.
+- **A short list:** what is tested, the task, how success is checked, who runs it, and the time
+  and cost limit, each with its current value. Each row but the first opens its editor.
+- **The Start card:** the readiness result, the Start button, and what to know before you start:
+  where the worker runs, that it runs commands without asking first, what can cost money, and how
+  to stop a run. The demo says that its worker is simulated and costs nothing.
+- **More settings**, folded: the reporter, the task account, what the worker is given and what
+  comes back, the output folder, where the worker runs, and the trial file. Each row shows its
+  current value.
+- **Where the worker runs** (under More settings): one box for each environment. A fresh folder
+  or a fresh profile on your machine is marked **Not a sandbox**: the worker runs as you. A
+  container box reads **Runs in a container**. It sees only its own folders, but it still has the
+  network and the credentials you give it. Inside each box is one card for each worker. Drag a
+  card to another environment, or use **Runs in** in its editor.
 
-Click a box to edit it in place. The map updates as you type. Press Esc or ✕ to close the editor.
-A console link ending in `#open=task` (or `checks`, `run`, `reporter`, `account`, `advanced`,
-`worker-<name>`, `env-<name>`) opens that editor when the page loads.
+Click a row or a box to edit it. The page updates as you type. Press Esc or **Close** to close
+the editor. Rarely used fields are folded inside an editor.
+A console link with `&open=task` added after its key (or `checks`, `run`, `reporter`, `account`,
+`advanced`, `worker-<name>`, `env-<name>`) opens that editor when the page loads; `advanced` is
+the output folder, and the environment on your machine is `env-@local`.
 
 - **Best result** lists ten checks for a trustworthy setup, such as a success check of the actual
   outcome, a neutral prompt, a clean baseline worker, enough attempts to see variance, a strong
   reporter, comparisons that change one thing, and preflight and cleanup for a task account. Each
-  item that needs attention has **Show me**, and many have a one-click **Fix**. This is advice
+  item that needs attention is listed first with **Show me**, and many have a one-click **Fix**;
+  the items in order are folded. This is advice
   about setup quality, not a guarantee of a good result. Only real errors block saving.
 - **Recipes** change several settings at once: a first-time-user baseline, a comparison of two
   models, with versus without a skill, and a cloud task run safely. Open one to see each change
-  and the boxes it touches before you press **Apply**.
-- **Unsaved changes** collect in the bar at the bottom. Use **Save**, **Discard** or **Undo**.
+  before you press **Apply recipe**. The rows and boxes it touches are outlined; open More
+  settings to see the ones there.
+- **Unsaved changes** collect in a bar at the bottom, which shows only while there is something
+  to save, undo or reload. Use **Save**, **Discard** or **Undo**.
   **What this writes** shows the exact `trial.toml` and prompt diff, or the whole file. Start and
   Run again wait until you save or discard, so what you approve is what is saved.
   The editor is read only for the moment a save takes.
@@ -96,7 +105,7 @@ A console link ending in `#open=task` (or `checks`, `run`, `reporter`, `account`
   `[auth.*]` table. It holds only `${VAR}` references, which are read from the terminal that
   started the console. No secret is written.
 - If your agent or an editor changes something the editor shows while you have unsaved edits, the
-  bar says so. **Reload** shows the new version and drops your edits. A change the editor does
+  bar says so. **Reload** asks first, then shows the new version and drops your edits. A change the editor does
   not show, such as a new comment, keeps your edits.
 - Saving rewrites only the sections you changed. Other keys, sections and comments stay as written.
   Settings the editor does not show, such as directory mounts, are kept as written. Change those
@@ -104,7 +113,8 @@ A console link ending in `#open=task` (or `checks`, `run`, `reporter`, `account`
 
 ## The Live tab
 
-The Live tab draws the environment and worker boxes of the Plan map. Each worker card lists its
+The Live tab draws a map of the trial: your side, and the environment and worker boxes of the
+Plan tab. With one attempt, its card comes first and the map follows. Each worker card lists its
 attempts with a bar of their stages, and a pulse marks the stage running now. The boxes on your side
 light up while an attempt is being prepared, checked or reported, and each environment box says how
 its cleanup went. Select an attempt to jump to its card. A stage that was still running when AJX
@@ -198,7 +208,8 @@ starts only if both pass. Any later change to those files voids the approval.
 
 When the task acts in a cloud or SaaS account (it declares `identity_cmd` or `[[preflight]]`),
 warnings from `ajx doctor` must be accepted before starting: tick **I accept these warnings for
-this run**, and the approval records them. If doctor says a startup file such as `~/.zshenv`
+this run**, and the approval records them. Where the page has plain words for a warning it shows
+them first, with the check's exact words folded under them. If doctor says a startup file such as `~/.zshenv`
 sets the AWS profile for the worker's tool shell, set `shell_startup = "skip"` in `[trial]`,
 then rerun doctor and review the effective identity and remaining warnings.
 Skipping shell startup does not disable harness settings or establish a
