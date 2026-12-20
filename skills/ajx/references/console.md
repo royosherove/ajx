@@ -227,14 +227,16 @@ ajx console stop --all           # every console (same as: ajx console stop all)
 ```
 
 `ajx console stop <trial>` signals a process only after proving it is the console of that trial's
-folder. The process table must show it as an `ajx console serve` process, and either that command
-line names a trial in the folder, or the server answers with the folder's session key and names
-itself. Otherwise no signal is sent and the command exits with code 2:
+folder. The process table must show it as an `ajx console serve` process, and its command line must
+name a trial in the folder. For a folder that was moved after its console started, the command line
+names the old place; the console is then stopped when no `server.json` is left at the old place and
+the server answers with this folder's session key as that process. Otherwise no signal is sent and
+the command exits with code 2:
 
-- The process is no console server (a left-over `.ajx-console/server.json` whose process id now
-  belongs to something else): `console: ... named process <pid>, which is not this trial's console.
+- The process table does not show the process as a console server (usually a left-over
+  `.ajx-console/server.json` whose process id now belongs to something else): `console: ... named process <pid>, which is not this trial's console.
   No signal was sent and the stale file was removed. ...`
-- The process is a console server, but not provably this folder's (another trial's, or one that
+- The process is a console server, but not provably this folder's (another folder's, or one that
   was started with a relative path or moved and no longer answers): `console: ... names process
   <pid>, which could not be proven to be this trial's console ... No signal was sent and the file
   was kept. ...` Find it with `ajx console list`.

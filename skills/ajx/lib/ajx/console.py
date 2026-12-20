@@ -136,7 +136,9 @@ def _ps_command(pid):
     """pid's command line from the process table; "" when there is no such process, None when `ps`
     cannot tell."""
     try:
-        res = subprocess.run(["ps", "-o", "command=", "-p", str(int(pid))], capture_output=True, text=True, timeout=5)
+        # -ww: without it `ps` cuts the line to $COLUMNS, also when its output is a pipe.
+        res = subprocess.run(["ps", "-ww", "-o", "command=", "-p", str(int(pid))], capture_output=True, text=True,
+                             timeout=5)
     except (OSError, ValueError, subprocess.TimeoutExpired):
         return None
     return res.stdout.strip()
@@ -2300,14 +2302,29 @@ def _serves_trial(pid, trial):
     return kind is True and _in_folder(served, trial)
 
 
+def _claimed_by(served, pid):
+    """Whether the folder of served (the absolute trial path or folder on a console's command line)
+    still has a server.json naming pid."""
+    folder = Path(served)
+    try:
+        if not folder.is_dir():
+            folder = folder.parent
+        info = json.loads((folder / STATE_DIR / "server.json").read_bytes().decode("utf-8", "replace"))
+    except (OSError, ValueError, RecursionError):
+        return False
+    return _pid_of(info) == pid
+
+
 def _is_this_console(pid, info, trial):
     """Prove, before any signal, that pid is the console server of this trial's folder and not a
-    process that took over a dead console's pid. First the process table must show pid as an
-    `ajx console serve` process, so a process of any other kind is never signalled, whatever
-    server.json says. Then one of two must hold: that command line names a trial in this folder; or the
-    server on the recorded port accepts the recorded session key and answers with that pid and a trial
-    in this folder, or with a trial file that is gone (the folder was moved after the console started).
-    The second result is False when pid is no console server at all, else True (None: `ps` cannot tell).
+    process that took over a dead console's pid. Only the process table's word about pid itself is
+    trusted for what it is: it must show pid as an `ajx console serve` process, so a process of any
+    other kind is never signalled, whatever server.json or a listener says. Then one of two must hold.
+    Its command line names a trial in this folder. Or the folder was moved after the console started:
+    the folder its command line names no longer holds a server.json for pid (a copied folder's original
+    still does), and the server on the recorded port accepts the recorded session key and answers as
+    pid. The second result is False when pid is no console server at all, else True (None: `ps` cannot
+    tell).
     shortcut: the pid can still change hands between this proof and the signal (milliseconds); hold a
     pidfd instead once every supported platform has one."""
     served, kind = _served_by(pid)
@@ -2315,14 +2332,10 @@ def _is_this_console(pid, info, trial):
         return False, kind
     if _in_folder(served, trial):
         return True, True
-    answer = _ping_identity(info)
-    if answer is not None and _pid_of(answer) == pid:
-        try:
-            at = Path(str(answer.get("trial") or "")).resolve()
-            if at.parent == trial.parent or not at.is_file():
-                return True, True
-        except (OSError, ValueError):
-            pass
+    if os.path.isabs(served) and not _claimed_by(served, pid):
+        answer = _ping_identity(info)
+        if answer is not None and _pid_of(answer) == pid:
+            return True, True
     return False, True
 
 
@@ -2333,7 +2346,7 @@ def _pid_of(info):
     pid = info.get("pid") if isinstance(info, dict) else None
     if isinstance(pid, bool) or not isinstance(pid, (int, float, str)):
         return None
-    if isinstance(pid, str) and not re.fullmatch(r"[ \t\n\r]*[+-]?[0-9]+[ \t\n\r]*", pid, re.ASCII):
+    if isinstance(pid, str) and not re.fullmatch(r"[+-]?[0-9]+", pid.strip(), re.ASCII):
         return None
     try:
         return int(pid)
@@ -2345,7 +2358,10 @@ def _forget(path):
     try:
         path.unlink(missing_ok=True)
     except OSError:
-        pass
+        try:
+            path.rmdir()   # an empty folder in the file's place, as the Go CLI removes it
+        except OSError:
+            pass
 
 
 def stop_console(trial, timeout=5):
@@ -2356,7 +2372,7 @@ def stop_console(trial, timeout=5):
     path = _server_path(trial)
     try:
         info = json.loads(path.read_bytes().decode("utf-8", "replace"))
-    except (OSError, ValueError):
+    except (OSError, ValueError, RecursionError):
         info = None
     pid = _pid_of(info)
     if pid is None or not 1 < pid <= _PID_MAX or not _alive(pid):

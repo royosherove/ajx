@@ -300,7 +300,8 @@ func alive(pid any) bool {
 // psCommand is pid's command line from the process table: state 1 with the
 // text, 0 when there is no such process, -1 when `ps` cannot tell.
 func psCommand(pid int) (string, int) {
-	cmd := exec.Command("ps", "-o", "command=", "-p", strconv.Itoa(pid))
+	// -ww: without it `ps` cuts the line to $COLUMNS, also when its output is a pipe.
+	cmd := exec.Command("ps", "-ww", "-o", "command=", "-p", strconv.Itoa(pid))
 	done := make(chan struct{})
 	var out []byte
 	var err error

@@ -902,15 +902,28 @@ func inFolder(served, trial string) bool {
 	return err == nil && filepath.Dir(served) == filepath.Dir(trial)
 }
 
+// claimedBy reports whether the folder of served (the absolute trial path or
+// folder on a console's command line) still has a server.json naming pid.
+func claimedBy(served string, pid int) bool {
+	folder := served
+	if !isDir(served) {
+		folder = filepath.Dir(served)
+	}
+	p, ok := intOf(readMapOrNil(filepath.Join(folder, StateDirName, "server.json"))["pid"])
+	return ok && p == pid
+}
+
 // isThisConsole proves, before any signal, that pid is the console server of
 // this trial's folder and not a process that took over a dead console's pid.
-// First the process table must show pid as an `ajx console serve` process, so
-// a process of any other kind is never signalled, whatever server.json says.
-// Then one of two must hold: that command line names a trial in this folder;
-// or the server on the recorded port accepts the recorded session key and
-// answers with that pid and a trial in this folder, or with a trial file that
-// is gone (the folder was moved after the console started). The second result
-// is 0 when pid is no console server at all, else 1 (-1: `ps` cannot tell).
+// Only the process table's word about pid itself is trusted for what it is:
+// it must show pid as an `ajx console serve` process, so a process of any
+// other kind is never signalled, whatever server.json or a listener says.
+// Then one of two must hold. Its command line names a trial in this folder.
+// Or the folder was moved after the console started: the folder its command
+// line names no longer holds a server.json for pid (a copied folder's
+// original still does), and the server on the recorded port accepts the
+// recorded session key and answers as pid. The second result is 0 when pid
+// is no console server at all, else 1 (-1: `ps` cannot tell).
 // shortcut: the pid can still change hands between this proof and the signal
 // (milliseconds); hold a pidfd instead once every supported platform has one.
 func isThisConsole(pid int, info M, trial string) (bool, int) {
@@ -921,10 +934,9 @@ func isThisConsole(pid int, info M, trial string) (bool, int) {
 	if inFolder(served, trial) {
 		return true, 1
 	}
-	if answer := pingIdentity(info, 2*time.Second); answer != nil {
-		if p, _ := intOf(answer["pid"]); p == pid {
-			at := resolvePath(util.S(answer["trial"]))
-			if filepath.Dir(at) == filepath.Dir(trial) || !isFile(at) {
+	if filepath.IsAbs(served) && !claimedBy(served, pid) {
+		if answer := pingIdentity(info, 2*time.Second); answer != nil {
+			if p, _ := intOf(answer["pid"]); p == pid {
 				return true, 1
 			}
 		}
