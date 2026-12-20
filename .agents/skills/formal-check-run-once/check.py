@@ -33,7 +33,7 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 MODEL = HERE / "model"
 RECORD = HERE / "record.json"
-RECORD_SHAPE = "eaa0efc2bf790381fc8e358e89cb90246a37ffceb59f67fe879db9c86aae21ed"  # see record_shape(); a thinner record.json must not pass unseen
+RECORD_SHAPE = "85a4834def571a405fcfa21e1887ca78ef1cfdcab84f2cf8a2e58770f63fdd42"  # see record_shape(); a thinner record.json must not pass unseen
 SPEC = "RunOnce.tla"
 
 
@@ -169,8 +169,10 @@ def model_hash():
 
 
 def record_shape(record):
-    """Hash of what the record promises to check: the checks and their rules, the broken variants, the covered names."""
-    shape = [[[c.get(k) for k in ("id", "config", "rules", "expect", "finding")] for c in record["checks"]],
+    """Hash of what the record promises to check: the pinned tool, the checks and their rules, the broken variants,
+    the covered names."""
+    shape = [record["tool"],
+             [[c.get(k) for k in ("id", "config", "rules", "expect", "finding")] for c in record["checks"]],
              record["self_test"],
              [[c["file"], c["function"]] for c in record["covered"]]]
     return hashlib.sha256(json.dumps(shape, sort_keys=True).encode("utf-8")).hexdigest()
@@ -422,7 +424,8 @@ def main():
     root = repo_root()
     spec_text = (MODEL / SPEC).read_text(encoding="utf-8")
     if record_shape(record) != RECORD_SHAPE:
-        fail_tool("record.json lists other checks, rules, broken variants or covered names than check.py pins. "
+        fail_tool("record.json names another tool, or lists other checks, rules, broken variants or covered names, "
+                  "than check.py pins. "
                   "If you mean the change, set RECORD_SHAPE in check.py to " + record_shape(record))
     check_record(record, spec_text, args.self_test or args.resync)
     if args.resync:
@@ -460,7 +463,7 @@ def main():
               + ". Not confirmed: read 'When covered code changed' in SKILL.md.")
         return 3
     print(f"RESULT: as recorded, in {total:.0f}s."
-          + (" Known findings above are still in the code." if any(c["expect"] == "finding" for c in record["checks"]) else ""))
+          + (" Known findings above came out as recorded." if any(c["expect"] == "finding" for c in record["checks"]) else ""))
     return 0
 
 

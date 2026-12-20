@@ -40,10 +40,17 @@ Also yes when you add a new way to reach the same things: another caller of
 `Harness.Execute` / `harness.execute`, another writer of `state.json` or
 `.lock`, another command that runs a matrix, a first caller of the unused
 `AcquireLock` in `internal/runner/runner.go`. The script cannot see new code,
-so look for it yourself. It also hashes only the listed definitions: a later
-line that rebinds one (a second assignment in Python, an `init` in Go), and
-helpers further down (`util` map helpers, `Run.Ctx`, the `ajx ci` session) are
-not watched.
+so look for it yourself.
+
+The drift guard hashes only the definitions listed in `record.json`. It does
+watch the helpers the lock decision rests on: `util.Num`, `DecodeJSON`,
+`exactNumbers`, `MapOr`, `S`, `Get`, `MarshalIndent`, `lockPid`, `hostname`,
+`resolvePath`, `randHex`, and `RunPlan` / `run_plan`. Not watched:
+
+- a later line that rebinds a listed name (a second assignment or a second
+  `def` in Python, an `init` in Go that changes a listed list)
+- anything a listed helper calls in turn, the standard library, `Run.Ctx`,
+  the `ajx ci` session, and every other `util` or `spec` function
 
 If you are not sure, run the check. Its drift guard compares each covered
 piece of code with a recorded hash and names the ones that changed.
@@ -80,7 +87,8 @@ runs the broken variants (see below), `--keep DIR` keeps TLC's raw output.
 | `TOOL PROBLEM` | Java, the jar, the model file or `record.json` could not be used. | Fix what the line names. Exit 2. |
 
 Exit 0 means: every check came out as recorded, and the covered code, the
-model files and the list of checks are the ones last confirmed.
+model files, the pinned tool and the list of checks are the ones last stored
+with `--resync`. Nothing checks that a person compared them before storing.
 Exit 1 means a `FAIL`, a `CHANGED` or a `MISSED`.
 
 A check with a known finding stops at that finding. It cannot show a second,
@@ -95,8 +103,8 @@ gained behaviour. `FINDING CHANGED SHAPE`: a known finding's shortest path has
 a different length than recorded, so it may be a new fault. All three end with
 exit 3 and are handled like changed code: understand why, then `--resync`.
 
-`check.py` also pins the list of checks, their rules, the broken variants and
-the covered names (`RECORD_SHAPE`). A `record.json` that lists anything else is
+`check.py` also pins the tool (its URL and SHA-256), the list of checks, their
+rules, the broken variants and the covered names (`RECORD_SHAPE`). A `record.json` that lists anything else is
 a tool problem, so a check cannot be dropped unseen. To change the list on
 purpose, set `RECORD_SHAPE` to the value the message prints.
 
@@ -257,8 +265,8 @@ Not checked. A pass says nothing about these:
 ## How the model maps to the code
 
 `model/RunOnce.tla` has one action per step that reads or changes what
-coordinators share: the `.lock` name, the lock file's content, the kernel lock,
-and `state.json`.
+coordinators share (the `.lock` name, the lock file's content, the kernel lock,
+and `state.json`), apart from the merged steps listed under the table.
 
 | Model actions | Code |
 |---|---|
