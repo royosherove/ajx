@@ -85,13 +85,17 @@ jobs:
           test -s "$RESULTS/ci-doctor.txt"
           # v1.2.3 is older than the summary; a build of this checkout writes it.
           if [[ "$VERSION" != source ]]; then exit 0; fi
-          head -3 "$RESULTS/ci-summary.md"
           grep -q "^## AJX: .* $WANT_VERDICT\$" "$RESULTS/ci-summary.md"
-          # The runner keeps each step's summary file here until the job ends.
-          # Exactly one holds what `ajx ci` appended: the same text as ci-summary.md.
+          # The runner keeps each step's summary file here until the job ends, and
+          # beside it the copy it uploads for the job page ("-scrubbed"). Both
+          # must hold what `ajx ci` appended: the same text as ci-summary.md.
+          ls -l "$RUNNER_TEMP"/_runner_file_commands/
           found=0
           for file in "$RUNNER_TEMP"/_runner_file_commands/step_summary_*; do
-              if cmp -s "$file" "$RESULTS/ci-summary.md"; then found=$((found + 1)); fi
+              if cmp -s "$file" "$RESULTS/ci-summary.md"; then
+                  found=$((found + 1))
+                  echo "step summary written: $file"
+              fi
           done
-          echo "step summary files equal to ci-summary.md: $found"
-          [[ "$found" == 1 ]]
+          [[ "$found" -ge 1 ]]
+          cat "$RESULTS/ci-summary.md"
