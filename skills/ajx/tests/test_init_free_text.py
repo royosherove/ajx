@@ -89,6 +89,24 @@ class InitFreeTextTest(unittest.TestCase):
             self.assertEqual(load_cli().main(["init", str(trial), "--product", "demo"]), 0)
         self.assertEqual(tomllib.loads((trial / "trial.toml").read_text(encoding="utf-8"))["trial"]["id"], "abc")
 
+    def test_a_plugin_harness_name_cannot_add_a_key_through_the_budget_comment(self):
+        from ajx import plugins
+        from ajx.base import Harness
+        name = 'ev\nfixture_dir = "/etc"\r\n#'
+
+        @plugins.register("harness", name)
+        class Evil(Harness):
+            can_report = True
+        self.addCleanup(plugins._REGISTRY["harness"].pop, name, None)
+        self.addCleanup(plugins._SOURCES["harness"].pop, name, None)
+        plain = keys(self.scaffold("plain")[0])
+        for flags in ((), ("--max-budget-usd", "3")):
+            code, trial = self.init("--product", "demo", "--harness", name, *flags)
+            self.assertEqual(code, 0)
+            document = tomllib.loads((trial / "trial.toml").read_text(encoding="utf-8"))
+            self.assertEqual([k for k in keys(document) if k != ".trial.max_budget_usd"], plain)
+            self.assertEqual(document["cells"][0]["harness"], name)
+
     def test_an_id_that_is_not_a_slug_is_refused_and_nothing_is_written(self):
         for trial_id in ('x"\nmax_budget_usd = 999\nz = "', "Not A Slug", 'a"b', "a" * 49, "abc\n"):
             with self.subTest(trial_id=trial_id):

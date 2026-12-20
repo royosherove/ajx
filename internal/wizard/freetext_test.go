@@ -89,3 +89,15 @@ func TestFreeTextRoundTripsAndAddsNoKey(t *testing.T) {
 		}
 	}
 }
+
+// A plugin may register a harness under any name. The name also appears in
+// the comment after max_budget_usd, where a new line would start a setting.
+func TestHarnessNameCannotLeaveTheBudgetComment(t *testing.T) {
+	name := "ev\nfixture_dir = \"/etc\"\r\n#"
+	budget := 3.0
+	for _, line := range []string{budgetLine(name, nil), budgetLine(name, &budget)} {
+		if strings.ContainsAny(line, "\n\r") || !strings.Contains(line, `ev\nfixture_dir = \"/etc\"\r\n#`) {
+			t.Fatalf("the budget line is not one line that holds the escaped name: %q", line)
+		}
+	}
+}

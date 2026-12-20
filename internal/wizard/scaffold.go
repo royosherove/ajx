@@ -65,10 +65,14 @@ func EnforcesBudget(harness string) bool { return harness == "claude-code" }
 // budgetNote says what happens to max_budget_usd with this harness. A plugin
 // harness may forward the cap or not, so nothing is claimed for it.
 func budgetNote(harness string) string {
+	source := plugin.Source("harness", harness)
+	// A plugin chooses its harness name; escaped, it cannot end the comment line.
+	quoted := tomlString(harness)
+	harness = quoted[1 : len(quoted)-1]
 	switch {
 	case EnforcesBudget(harness):
 		return "worker spend cap per run in USD, enforced by " + harness + "; narration and reporter calls are extra"
-	case plugin.Source("harness", harness) == "builtin":
+	case source == "builtin":
 		return "not enforced by " + harness + ": timeout_seconds is what limits a run"
 	}
 	return "ajx cannot tell whether " + harness + " enforces this: count on timeout_seconds to limit a run"

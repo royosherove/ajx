@@ -119,7 +119,7 @@ def cmd_init(args):
         raise specmod.SpecError(f"{reporter_name!r} has no restricted reporter adapter")
     prompt_bytes = None
     if args.task is not None:
-        if not args.task.strip():
+        if not args.task.strip(GO_SPACE):
             raise specmod.SpecError("--task must not be empty")
     if args.task_file is not None:
         source = Path(args.task_file)
@@ -143,7 +143,7 @@ def cmd_init(args):
             raise specmod.SpecError("--max-budget-usd must be a finite positive number") from None
         if not math.isfinite(budget) or budget <= 0:
             raise specmod.SpecError("--max-budget-usd must be a finite positive number")
-    # The same checks in the same order as the Go CLI, so both refuse with the same words.
+    # These checks come where the Go CLI has them (after the task and the budget), in the same words.
     product = args.product.strip(GO_SPACE)
     if not product:
         raise specmod.SpecError("--product must not be empty")
@@ -200,9 +200,11 @@ def _budget_line(harness, budget):
     shortcut: only claude-code forwards it (builtin/claude_code.py execute); make it a harness
     capability when a second harness enforces one."""
     enforced = harness == "claude-code"
+    builtin = plugins.get("harness", harness).__module__.startswith("ajx.builtin.")
+    harness = _toml_string(harness)[1:-1]   # a plugin chooses its name; escaped, it cannot end the comment line
     if enforced:
         note = f"worker spend cap per run in USD, enforced by {harness}; narration and reporter calls are extra"
-    elif plugins.get("harness", harness).__module__.startswith("ajx.builtin."):
+    elif builtin:
         note = f"not enforced by {harness}: timeout_seconds is what limits a run"
     else:   # a plugin harness may forward the cap or not
         note = f"ajx cannot tell whether {harness} enforces this: count on timeout_seconds to limit a run"

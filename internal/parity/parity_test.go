@@ -411,6 +411,14 @@ func TestParityInitFreeText(t *testing.T) {
 		}
 		diff(t, fmt.Sprintf("init %q refusal", flags), said["py"], said["go"])
 	}
+	// A task of characters that only Python's strip() counts as white space is a task in both.
+	for _, which := range []string{"py", "go"} {
+		dir := filepath.Join(base, which, "odd-task")
+		r := runCLI(t, which, base, "init", dir, "--product", "demo", "--task", "\x1c")
+		if saved, _ := os.ReadFile(filepath.Join(dir, "task-prompt.md")); r.code != 0 || string(saved) != "\x1c" {
+			t.Errorf("%s init --task \\x1c: exit %d, saved %q, %s", which, r.code, saved, r.stderr)
+		}
+	}
 	// A folder name that ends in a new line gives the same plain id in both.
 	for _, which := range []string{"py", "go"} {
 		dir := filepath.Join(base, which, "odd", "abc\n")
