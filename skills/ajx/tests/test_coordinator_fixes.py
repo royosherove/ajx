@@ -164,6 +164,8 @@ class StatusWithoutSecretsTest(OfflineTrialCase):
         unrelated = self.root / "unrelated"
         unrelated.mkdir()
         self.assertEqual(self._status_lines(str(unrelated)), [])
+        (unrelated / "matrix.json").write_text("{}")   # not a plan: the Go CLI refuses this folder
+        self.assertEqual(self._status_lines(str(unrelated)), [])
         (unrelated / "matrix-plan.json").write_text("{}")
         self.assertEqual(self._status_lines(str(unrelated)), ["No runs yet."])
 
