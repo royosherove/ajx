@@ -269,6 +269,13 @@ the result of the checks that ran, `skipped[]` lists the rest, and `ready` is
 `null` when the configuration passed (`false` when it did not), so it is `true`
 only after a full `ajx doctor`. The skipped `sign_in` check covers all an auth
 profile checks about its own credentials: a login file, a required variable.
+`run --dry-run` starts no worker. It prints the matrix plan as JSON on stdout,
+with or without `--json` (with `--json` the plan is the `plan` field of the
+`run` document). It also saves that plan as `matrix-plan.json`, and a copy of
+the task prompt as `task-prompt.md`, in the trial's output folder: `[trial]
+output_dir`, by default `ajx-reports/<product>/<id>/` beside the trial file.
+`status`, the console and a later `run` read that file. With only cleanup
+stages (`--stages teardown`) it prints the saved plan and writes nothing.
 `validate` and `run --dry-run` warn, without changing the exit code, when the
 task prompt still holds the placeholder text that `ajx init` wrote. The text
 dry run prints that warning on stderr, so stdout stays the plan.
