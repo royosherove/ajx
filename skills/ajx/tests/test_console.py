@@ -778,8 +778,10 @@ class ConsoleListTest(DemoCase):
         found = [c for c in console.list_consoles() if c["pid"] == info["pid"]]
         self.assertEqual(len(found), 1)
         self.assertEqual(found[0]["url"], info["url"])
+        up = []
         with mock.patch.object(console, "list_consoles", return_value=found):  # never touch other consoles
-            self.assertEqual(console.stop_all(), 1)
+            self.assertEqual(console.stop_all(before=lambda consoles: up.append(console._alive(info["pid"]))), 1)
+        self.assertEqual(up, [True], "the list must be handed over before anything is stopped")
         self.assertIsNone(console.server_info(self.trial))
 
 
@@ -875,19 +877,29 @@ class StopAllCommandTest(unittest.TestCase):
 
     def test_stop_all_says_what_it_stops_first(self):
         with tempfile.TemporaryDirectory() as tmp:
+            # here/trials/mine is inside the current folder; herex only shares a name prefix; here/lnk
+            # is a link that leads out; here/gone no longer exists.
             root = Path(tmp).resolve()
-            mine, theirs = root / "here" / "trials" / "mine", root / "there" / "theirs"
-            mine.mkdir(parents=True)
-            theirs.mkdir(parents=True)
-            consoles = [{"pid": 4242, "trial": str(mine / "trial.toml"), "short": str(mine)},
-                        {"pid": 77, "trial": str(theirs / "trial.toml"), "short": str(theirs)}]
-            want = ("stopping 2 console(s):\n"
-                    f"  pid    4242  {mine}\n"
-                    f"  pid      77  {theirs}  (outside the current folder)\n"
-                    "stopped 2 console(s); runs keep going\n")
+            here, there = root / "here", root / "there"
+            mine, sibling, theirs = here / "trials" / "mine", root / "herex", there / "theirs"
+            for d in (mine, sibling, theirs):
+                d.mkdir(parents=True)
+            (here / "lnk").symlink_to(theirs, target_is_directory=True)
+            via = root / "via"   # the current folder is reached through a link, as on macOS
+            via.symlink_to(here, target_is_directory=True)
+            consoles = [{"pid": 4242, "trial": str(mine / "trial.toml"), "short": "mine"},
+                        {"pid": 77, "trial": str(sibling / "trial.toml"), "short": "sibling"},
+                        {"pid": 78, "trial": str(here / "lnk" / "trial.toml"), "short": "linked"},
+                        {"pid": 79, "trial": str(via / "gone" / "trial.toml"), "short": "gone"}]
+            want = ("stopping 4 console(s):\n"
+                    "  pid    4242  mine\n"
+                    "  pid      77  sibling  (outside the current folder)\n"
+                    "  pid      78  linked  (outside the current folder)\n"
+                    "  pid      79  gone\n"
+                    "stopped 4 console(s); runs keep going\n")
             cli = _cli()
             before = os.getcwd()
-            os.chdir(root / "here")
+            os.chdir(via)
             try:
                 for word in ("--all", "all"):
                     self.assertEqual(self._run(cli, ["console", "stop", word], consoles)[:2], (0, want))
@@ -895,9 +907,44 @@ class StopAllCommandTest(unittest.TestCase):
             finally:
                 os.chdir(before)
             self.assertEqual(code, 0)
-            self.assertEqual(json.loads(out), {"count": 2, "consoles": [
-                {"folder": str(mine), "other_folder": False, "pid": 4242, "trial": str(mine / "trial.toml")},
-                {"folder": str(theirs), "other_folder": True, "pid": 77, "trial": str(theirs / "trial.toml")}]})
+            self.assertEqual(json.loads(out), {"count": 4, "consoles": [
+                {"folder": str(mine), "other_folder": False, "pid": 4242, "trial": consoles[0]["trial"]},
+                {"folder": str(sibling), "other_folder": True, "pid": 77, "trial": consoles[1]["trial"]},
+                {"folder": str(theirs), "other_folder": True, "pid": 78, "trial": consoles[2]["trial"]},
+                {"folder": str(here / "gone"), "other_folder": False, "pid": 79, "trial": consoles[3]["trial"]}]})
+
+    def test_help_comes_before_a_shortened_all(self):
+        cli = _cli()
+        code, out, _, calls = self._run(cli, ["console", "stop", "-h", "--al"])
+        self.assertEqual((code, calls), (0, 0))
+        self.assertTrue(out.startswith("usage: ajx console stop"), out)
+        code, out, _, calls = self._run(cli, ["console", "stop", "--", "--al"])
+        self.assertNotEqual(code, 0)
+        self.assertEqual((calls, "stopp" in out), (0, False))
+
+    def test_a_pipe_gets_the_list_before_any_console_is_stopped(self):
+        cli = _cli()
+        seen = []
+
+        class Pipe(io.StringIO):   # like a pipe: text shows only once it is flushed
+            def flush(self):
+                seen.append(self.getvalue())
+
+        def fake_stop_all(timeout=5, before=None):
+            before([{"pid": 4242, "trial": "/x/trial.toml", "short": "x"}])
+            self.assertTrue(seen and "pid    4242" in seen[-1], "nothing was flushed before the stop")
+            return 1
+
+        with mock.patch.object(cli.consolemod, "stop_all", fake_stop_all), contextlib.redirect_stdout(Pipe()):
+            self.assertEqual(cli.main(["console", "stop", "--all"]), 0)
+
+    def test_a_missing_current_folder_marks_every_console(self):
+        cli = _cli()
+        consoles = [{"pid": 4242, "trial": "/x/trial.toml", "short": "x"}]
+        with mock.patch.object(cli.Path, "cwd", side_effect=FileNotFoundError):
+            code, out, _, _ = self._run(cli, ["console", "stop", "--all"], consoles)
+        self.assertEqual(code, 0)
+        self.assertIn("  pid    4242  x  (outside the current folder)\n", out)
 
     def test_stop_all_with_nothing_running(self):
         self.assertEqual(self._run(_cli(), ["console", "stop", "--all"])[:2], (0, "no console was running\n"))
