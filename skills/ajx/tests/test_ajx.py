@@ -713,6 +713,13 @@ class ReviewRegressionTest(unittest.TestCase):
             with self.assertRaisesRegex(runner.LockedError, rf"another ajx \(pid {os.getpid()}\) is running this matrix"):
                 runner.acquire_lock(tmp)
 
+    def test_lock_that_is_a_link_is_a_refusal_not_a_crash(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            (Path(tmp) / ".lock").symlink_to(Path(tmp) / "elsewhere")
+            with self.assertRaisesRegex(runner.LockedError, "could not take"):
+                runner.acquire_lock(tmp)
+            self.assertFalse((Path(tmp) / "elsewhere").exists())  # the link is not followed
+
     def test_failed_lock_acquire_leaves_no_record_naming_this_process(self):
         with tempfile.TemporaryDirectory() as tmp:
             real, calls = os.path.samestat, []
