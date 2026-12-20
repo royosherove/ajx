@@ -656,9 +656,25 @@ func EnvironmentCleanupNotice(run M, prefix string) string {
 		`<a href="` + Esc(prefix) + `run.json">Inspect environment cleanup</a>.</div>`
 }
 
-// ReviewNotice warns about an incomplete review, failed extraction or unconfirmed cleanup.
+// SimulatedNotice is shown first on a run page: a harness that calls no agent
+// says so in a limitation that starts with "Simulated".
+func SimulatedNotice(run M) string {
+	var notes []string
+	for _, n := range util.List(run["limitations"]) {
+		if s, ok := n.(string); ok && strings.HasPrefix(s, "Simulated") {
+			notes = append(notes, s)
+		}
+	}
+	if len(notes) == 0 {
+		return ""
+	}
+	return `<div class="notice"><strong>Simulated run.</strong> ` + Esc(strings.Join(notes, " ")) + `</div>`
+}
+
+// ReviewNotice names a simulated run and warns about an incomplete review, failed extraction or unconfirmed cleanup.
 func ReviewNotice(run, data M) string {
 	var b strings.Builder
+	b.WriteString(SimulatedNotice(run))
 	if pyfmt.Equal(run["review_status"], "incomplete") {
 		b.WriteString(`<div class="notice bad"><strong>Review incomplete.</strong> The journey or extraction is missing. ` +
 			`The number of asks cannot establish a clean result.</div>`)

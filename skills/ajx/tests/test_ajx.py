@@ -1551,6 +1551,21 @@ class PublicReportViewTest(unittest.TestCase):
             self.assertIn('href="#"', mdlite.inline(f"[unsafe]({url})"))
 
 
+    def test_simulated_run_is_named_at_the_top(self):
+        from ajx import report_ui
+        note = "Simulated worker (demo <x>): scripted events; no agent or model was called."
+        run = {"limitations": ["codex usage is partial", note, 3]}
+        data = {"extraction_status": "ok"}
+        want = ('<div class="notice"><strong>Simulated run.</strong> Simulated worker (demo &lt;x&gt;): '
+                'scripted events; no agent or model was called.</div>')
+        for body in (report_ui.run_body(run, data, {}, "", True), report_ui.journey_body(run, data, {}, {}, "")):
+            self.assertTrue(body.startswith(want), body[:200])
+            self.assertNotIn("codex usage is partial", body[:body.index("summary-strip")])
+        self.assertEqual(report_ui.run_body(run, data, {}, "", True).count("no agent or model was called"), 2)
+        for limits in (None, [], ["Not Simulated", "simulated in lower case", {"x": "Simulated"}]):
+            self.assertNotIn("Simulated run.", report_ui.run_body({"limitations": limits}, data, {}, "", True))
+        self.assertEqual(report_ui.simulated_notice({"limitations": "Simulated text, not a list"}), "")
+
     def test_matrix_comparability_shows_plain_values(self):
         from ajx import report_ui
         for value, want in (

@@ -63,6 +63,31 @@ func TestPageIsOfflineAndMarksExamples(t *testing.T) {
 	}
 }
 
+// A run whose harness says it was simulated tells the reader so before anything else,
+// in the harness's own words, and keeps the line under "Method and limits".
+func TestSimulatedRunIsNamedAtTheTop(t *testing.T) {
+	note := "Simulated worker (demo <x>): scripted events; no agent or model was called."
+	run := M{"limitations": []any{"codex usage is partial", note, int64(3)}}
+	data := M{"extraction_status": "ok"}
+	want := `<div class="notice"><strong>Simulated run.</strong> Simulated worker (demo &lt;x&gt;): scripted events; no agent or model was called.</div>`
+	for name, body := range map[string]string{"report": RunBody(run, data, M{}, "", true), "journey": JourneyBody(run, data, M{}, M{}, "")} {
+		if !strings.HasPrefix(body, want) {
+			t.Errorf("%s does not start with the simulated note: %.200s", name, body)
+		}
+		if strings.Contains(body[:strings.Index(body, "summary-strip")], "codex usage is partial") {
+			t.Errorf("%s lifts an ordinary limitation to the top", name)
+		}
+	}
+	if report := RunBody(run, data, M{}, "", true); strings.Count(report, "no agent or model was called") != 2 {
+		t.Error("the note must stay under Method and limits too")
+	}
+	for _, limits := range []any{nil, []any{}, []any{"Not Simulated", "simulated in lower case", M{"x": "Simulated"}}, "Simulated text, not a list"} {
+		if body := RunBody(M{"limitations": limits}, data, M{}, "", true); strings.Contains(body, "Simulated run.") {
+			t.Errorf("%v must not give a simulated note", limits)
+		}
+	}
+}
+
 func TestCleanupProblem(t *testing.T) {
 	for _, c := range []any{M{"status": "failed"}, M{"status": "ok", "confirmed": false}, M{"failed": int64(2)},
 		M{"failed": true}, M{"errors": []any{"x"}}, "timed_out"} {
