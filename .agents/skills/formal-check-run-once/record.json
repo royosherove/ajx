@@ -1,0 +1,754 @@
+{
+  "tool": {
+    "name": "TLC model checker (TLA+ tools)",
+    "version": "1.7.4",
+    "url": "https://github.com/tlaplus/tlaplus/releases/download/v1.7.4/tla2tools.jar",
+    "sha256": "936a262061c914694dfd669a543be24573c45d5aa0ff20a8b96b23d01e050e88"
+  },
+  "sync_commit": "2af69a04a2fc2597895706310291bd2de4bdc0bd",
+  "checks": [
+    {
+      "id": "go",
+      "what": "three Go coordinators",
+      "config": "go.cfg",
+      "rules": [
+        "TypeOK",
+        "OneCoordinator",
+        "LaunchAtMostOnce",
+        "InodeBoundNotHit",
+        "NoStuck"
+      ],
+      "expect": "holds",
+      "states": 2274101
+    },
+    {
+      "id": "python-one",
+      "what": "one Python coordinator (resume rules alone)",
+      "config": "python-one.cfg",
+      "rules": [
+        "TypeOK",
+        "OneCoordinator",
+        "LaunchAtMostOnce",
+        "InodeBoundNotHit",
+        "NoStuck"
+      ],
+      "expect": "holds",
+      "states": 421
+    },
+    {
+      "id": "python-resume",
+      "what": "a second Python coordinator starts after one that holds the lock",
+      "config": "python-resume.cfg",
+      "rules": [
+        "TypeOK",
+        "OneCoordinator",
+        "LaunchAtMostOnce",
+        "InodeBoundNotHit",
+        "NoStuck"
+      ],
+      "expect": "holds",
+      "states": 1319
+    },
+    {
+      "id": "go-after-python",
+      "what": "two Go coordinators start while a Python coordinator holds the lock",
+      "config": "go-after-python.cfg",
+      "rules": [
+        "TypeOK",
+        "OneRunning",
+        "LaunchAtMostOnce",
+        "InodeBoundNotHit",
+        "NoStuck"
+      ],
+      "expect": "holds",
+      "states": 201503
+    },
+    {
+      "id": "go-after-python/lock",
+      "what": "two Go coordinators start while a Python coordinator holds the lock",
+      "config": "go-after-python.cfg",
+      "rules": [
+        "OneCoordinator"
+      ],
+      "expect": "finding",
+      "finding": "F3",
+      "steps": 24
+    },
+    {
+      "id": "python-two/model",
+      "what": "two Python coordinators: the model itself is whole",
+      "config": "python.cfg",
+      "rules": [
+        "TypeOK",
+        "InodeBoundNotHit",
+        "NoStuck"
+      ],
+      "expect": "holds",
+      "states": 40505
+    },
+    {
+      "id": "python-two/lock",
+      "what": "two Python coordinators",
+      "config": "python.cfg",
+      "rules": [
+        "OneCoordinator"
+      ],
+      "expect": "finding",
+      "finding": "F1",
+      "steps": 16
+    },
+    {
+      "id": "python-two/launch",
+      "what": "two Python coordinators",
+      "config": "python.cfg",
+      "rules": [
+        "LaunchAtMostOnce"
+      ],
+      "expect": "finding",
+      "finding": "F1",
+      "steps": 28
+    },
+    {
+      "id": "mixed/model",
+      "what": "one Go and one Python coordinator: the model itself is whole",
+      "config": "mixed.cfg",
+      "rules": [
+        "TypeOK",
+        "InodeBoundNotHit",
+        "NoStuck"
+      ],
+      "expect": "holds",
+      "states": 114868
+    },
+    {
+      "id": "mixed/lock",
+      "what": "one Go and one Python coordinator",
+      "config": "mixed.cfg",
+      "rules": [
+        "OneCoordinator"
+      ],
+      "expect": "finding",
+      "finding": "F2",
+      "steps": 12
+    },
+    {
+      "id": "mixed/launch",
+      "what": "one Go and one Python coordinator",
+      "config": "mixed.cfg",
+      "rules": [
+        "LaunchAtMostOnce"
+      ],
+      "expect": "finding",
+      "finding": "F2",
+      "steps": 27
+    }
+  ],
+  "self_test": [
+    {
+      "id": "flock-ignored",
+      "stands_for": "lock.go AcquireMatrixLock goes on when syscall.Flock fails",
+      "config": "go.cfg",
+      "breaks": "OneCoordinator",
+      "find": "  /\\ IF flock[fd[p]] = NoProc\n",
+      "put": "  /\\ IF TRUE\n"
+    },
+    {
+      "id": "skip-forgets-interrupted",
+      "stands_for": "driver.go Run.skip no longer skips an interrupted execute",
+      "config": "go.cfg",
+      "breaks": "LaunchAtMostOnce",
+      "find": "IF loc[p] \\in Final THEN Release(p) ELSE \"r_mark\"",
+      "put": "IF loc[p] \\in {\"done\", \"error\"} THEN Release(p) ELSE \"r_mark\""
+    },
+    {
+      "id": "no-detect-interrupted",
+      "stands_for": "driver.go Run.detectInterrupted no longer turns running into interrupted",
+      "config": "go.cfg",
+      "breaks": "LaunchAtMostOnce",
+      "find": "  /\\ pc[p] = \"r_detect\"\n  /\\ IF loc[p] = \"running\"",
+      "put": "  /\\ pc[p] = \"r_detect\"\n  /\\ IF FALSE"
+    },
+    {
+      "id": "stages-execute-allowed",
+      "stands_for": "driver.go Run.Go no longer refuses --stages execute on a finished execute",
+      "config": "go.cfg",
+      "breaks": "LaunchAtMostOnce",
+      "find": "       THEN IF loc[p] \\in Final\n",
+      "put": "       THEN IF FALSE\n"
+    },
+    {
+      "id": "launch-before-save",
+      "stands_for": "run.go: the worker starts before execute = running is saved",
+      "config": "go.cfg",
+      "breaks": "LaunchAtMostOnce",
+      "find": "  /\\ stateFile' = \"running\"\n",
+      "put": "  /\\ stateFile' = stateFile\n"
+    },
+    {
+      "id": "python-skip-forgets-error",
+      "stands_for": "runner.py Run._skip no longer skips a failed execute",
+      "config": "python-one.cfg",
+      "breaks": "LaunchAtMostOnce",
+      "find": "IF loc[p] \\in Final THEN Release(p) ELSE \"r_mark\"",
+      "put": "IF loc[p] \\in {\"done\", \"interrupted\"} THEN Release(p) ELSE \"r_mark\""
+    },
+    {
+      "id": "python-launch-before-save",
+      "stands_for": "runner.py: the worker starts before execute = running is saved",
+      "config": "python-resume.cfg",
+      "breaks": "LaunchAtMostOnce",
+      "find": "  /\\ stateFile' = \"running\"\n",
+      "put": "  /\\ stateFile' = IF p \\in PyProcs THEN stateFile ELSE \"running\"\n"
+    },
+    {
+      "id": "go-ignores-live-pid",
+      "stands_for": "lock.go AcquireMatrixLock no longer refuses a lock whose recorded pid is alive",
+      "config": "go-after-python.cfg",
+      "breaks": "OneRunning",
+      "find": "IF sizePos[p] /\\ (rec = \"empty\" \\/ PidAlive(rec))",
+      "put": "IF sizePos[p] /\\ rec = \"empty\""
+    },
+    {
+      "id": "model-wrong-label",
+      "stands_for": "a mistyped step label in the model (the model's own guard)",
+      "config": "go.cfg",
+      "breaks": "TypeOK",
+      "find": "Goto(p, \"c_remove\")",
+      "put": "Goto(p, \"c_remov\")"
+    },
+    {
+      "id": "python-ignores-live-pid",
+      "stands_for": "runner.py acquire_lock no longer refuses a lock whose recorded pid is alive",
+      "config": "python-resume.cfg",
+      "breaks": "OneCoordinator",
+      "find": "     IF rec = \"empty\" \\/ PidAlive(rec)\n",
+      "put": "     IF rec = \"empty\"\n"
+    },
+    {
+      "id": "model-step-stuck",
+      "stands_for": "a step in the model that can never be taken (the model's own guard)",
+      "config": "go.cfg",
+      "breaks": "NoStuck",
+      "find": "  /\\ pc[p] = \"c_remove\"\n",
+      "put": "  /\\ pc[p] = \"c_remove\" /\\ FALSE\n"
+    },
+    {
+      "id": "model-bound-too-small",
+      "stands_for": "a bound on lock files that the model reaches (the model's own guard)",
+      "config": "go.cfg",
+      "breaks": "InodeBoundNotHit",
+      "find": "InodeBoundNotHit == nextInode <= MaxInodes",
+      "put": "InodeBoundNotHit == nextInode <= 3"
+    }
+  ],
+  "actions": {
+    "Start": {
+      "says": "starts `ajx run`",
+      "go": "internal/runner/matrix.go RunMatrix",
+      "python": "skills/ajx/lib/ajx/runner.py run_matrix"
+    },
+    "Crash": {
+      "says": "is killed here (kill -9)",
+      "code": "any point"
+    },
+    "GoOpen": {
+      "says": "opens .lock, creating it when missing",
+      "code": "internal/runner/lock.go AcquireMatrixLock: os.OpenFile"
+    },
+    "GoFlock": {
+      "says": "asks the kernel for the file lock, without waiting",
+      "code": "internal/runner/lock.go AcquireMatrixLock: syscall.Flock"
+    },
+    "GoFstat": {
+      "says": "reads the size of the file it opened",
+      "code": "internal/runner/lock.go AcquireMatrixLock: f.Stat"
+    },
+    "GoPathStat": {
+      "says": "checks that the name .lock still points at the file it opened",
+      "code": "internal/runner/lock.go AcquireMatrixLock: os.Stat, os.SameFile"
+    },
+    "GoReadOpen": {
+      "says": "opens .lock by name to read the record",
+      "code": "internal/runner/lock.go AcquireMatrixLock: util.ReadMap"
+    },
+    "GoRead": {
+      "says": "reads the record; goes on when the file was empty or its pid is dead",
+      "code": "internal/runner/lock.go AcquireMatrixLock: host and PidAlive checks"
+    },
+    "GoTruncate": {
+      "says": "empties the lock file",
+      "code": "internal/runner/lock.go AcquireMatrixLock: f.Truncate"
+    },
+    "GoWrite": {
+      "says": "writes its own pid and token; it now holds the lock",
+      "code": "internal/runner/lock.go AcquireMatrixLock: f.Write"
+    },
+    "GoValidateStat": {
+      "says": "checks again that .lock is still its file",
+      "code": "internal/runner/lock.go RunMatrixLocked -> MatrixLock.validate"
+    },
+    "GoValidateOpen": {
+      "says": "opens .lock by name to check its token",
+      "code": "internal/runner/lock.go MatrixLock.validate: util.ReadMap"
+    },
+    "GoValidateRead": {
+      "says": "reads the record and compares token and pid",
+      "code": "internal/runner/lock.go MatrixLock.validate"
+    },
+    "GoCloseStat": {
+      "says": "release: checks that .lock is still its file",
+      "code": "internal/runner/lock.go MatrixLock.Close -> validate"
+    },
+    "GoCloseOpen": {
+      "says": "release: opens .lock by name to check its token",
+      "code": "internal/runner/lock.go MatrixLock.Close -> validate"
+    },
+    "GoCloseRead": {
+      "says": "release: reads the record and compares token and pid",
+      "code": "internal/runner/lock.go MatrixLock.Close -> validate"
+    },
+    "GoCloseRemove": {
+      "says": "release: removes .lock",
+      "code": "internal/runner/lock.go MatrixLock.Close: os.Remove"
+    },
+    "GoCloseFile": {
+      "says": "release: closes the file, which ends the kernel lock",
+      "code": "internal/runner/lock.go MatrixLock.Close: l.file.Close"
+    },
+    "PyOpen": {
+      "says": "tries to create .lock; that works only when no file has that name",
+      "code": "skills/ajx/lib/ajx/runner.py acquire_lock: os.open O_EXCL"
+    },
+    "PyExists": {
+      "says": "checks that .lock exists",
+      "code": "skills/ajx/lib/ajx/util.py read_json: path.exists"
+    },
+    "PyReadOpen": {
+      "says": "opens .lock to read the record",
+      "code": "skills/ajx/lib/ajx/util.py read_json: path.read_text"
+    },
+    "PyRead": {
+      "says": "reads the record; a dead pid means the lock is stale",
+      "code": "skills/ajx/lib/ajx/runner.py acquire_lock: _pid_alive"
+    },
+    "PyUnlink": {
+      "says": "removes the file now named .lock, taking it for the stale one",
+      "code": "skills/ajx/lib/ajx/runner.py acquire_lock: path.unlink"
+    },
+    "PyWrite": {
+      "says": "writes its pid into the .lock it created; it now holds the lock",
+      "code": "skills/ajx/lib/ajx/runner.py acquire_lock: fh.write"
+    },
+    "PyRelease": {
+      "says": "release: removes the file now named .lock",
+      "code": "skills/ajx/lib/ajx/runner.py release_lock"
+    },
+    "LoadRun": {
+      "says": "reads state.json of the attempt",
+      "go": "internal/runner/run.go loadRun",
+      "python": "skills/ajx/lib/ajx/runner.py Run.__init__"
+    },
+    "DetectInterrupted": {
+      "says": "an execute found `running` is saved as `interrupted`",
+      "go": "internal/runner/driver.go Run.detectInterrupted",
+      "python": "skills/ajx/lib/ajx/runner.py Run._detect_interrupted"
+    },
+    "ExplicitStages": {
+      "says": "handles --stages: a finished execute is refused",
+      "go": "internal/runner/driver.go Run.Go",
+      "python": "skills/ajx/lib/ajx/runner.py Run._go"
+    },
+    "SkipExecute": {
+      "says": "decides whether execute still has to run",
+      "go": "internal/runner/driver.go Run.skip",
+      "python": "skills/ajx/lib/ajx/runner.py Run._skip"
+    },
+    "MarkRunning": {
+      "says": "saves execute = running in state.json",
+      "go": "internal/runner/run.go Run.mark",
+      "python": "skills/ajx/lib/ajx/runner.py Run.mark"
+    },
+    "LaunchWorker": {
+      "says": "STARTS THE PAID WORKER",
+      "go": "internal/runner/run.go Run.stageExecute: Harness.Execute",
+      "python": "skills/ajx/lib/ajx/runner.py Run.stage_execute: harness.execute"
+    },
+    "MarkEnded": {
+      "says": "the worker ended; saves the result in state.json",
+      "go": "internal/runner/driver.go Run.Go",
+      "python": "skills/ajx/lib/ajx/runner.py Run._go"
+    },
+    "PyExit": {
+      "says": "its process ends; its pid is dead from here",
+      "code": "skills/ajx/lib/ajx/runner.py run_matrix returns"
+    }
+  },
+  "covered": [
+    {
+      "file": "internal/runner/lock.go",
+      "function": "AcquireMatrixLock",
+      "sha256": "6a805c823c41d1cfcec51ad41cb14a4f340fd182f4e288cc509aaa6b61529668"
+    },
+    {
+      "file": "internal/runner/lock.go",
+      "function": "MatrixLock.validate",
+      "sha256": "e4c4cbd6610b33c494a38fdfaab5f6a1763d511502652e03ebbcdaf3dabcf65a"
+    },
+    {
+      "file": "internal/runner/lock.go",
+      "function": "MatrixLock.Close",
+      "sha256": "ab06777ed144ada6fe5434f4cf9b2a0cf199e83f415dfd0390299ff569c93d07"
+    },
+    {
+      "file": "internal/runner/lock.go",
+      "function": "RunMatrixLocked",
+      "sha256": "d84e4a7b734dc260d00be60064e9c781ee3a04c381fd37515913c93d56e3854e"
+    },
+    {
+      "file": "internal/runner/matrix.go",
+      "function": "RunMatrix",
+      "sha256": "a9f410cd48443a94321c367214f69a313394b696bb9c4d822c856912510f4acc"
+    },
+    {
+      "file": "internal/runner/matrix.go",
+      "function": "runMatrixLocked",
+      "sha256": "848b85ae1352ad2fe64783de433ca52e5b0ff7b70b3936b9345ca4a4f4748b56"
+    },
+    {
+      "file": "internal/runner/matrix.go",
+      "function": "runAll",
+      "sha256": "1b72f847f6bc90b6a0cc287a599e5bc81fe1dd9644b00c1a811d7e8073d5a033"
+    },
+    {
+      "file": "internal/runner/driver.go",
+      "function": "Run.Go",
+      "sha256": "b8337ff697105ef0a73480c4f5d7d7560596e0e8eea473e55dc6b79a016bfbf4"
+    },
+    {
+      "file": "internal/runner/driver.go",
+      "function": "Run.detectInterrupted",
+      "sha256": "ad99e3143063f6d84eedff36da398a1a970833105db3d9f94e4c848780f4e130"
+    },
+    {
+      "file": "internal/runner/driver.go",
+      "function": "Run.skip",
+      "sha256": "6a9af8364329a055b10fc56932ad816d68d7e9e1dbee3eda40848c6d986480b9"
+    },
+    {
+      "file": "internal/runner/driver.go",
+      "function": "Run.ready",
+      "sha256": "997abdce2424fd1d0e6d645031642b634c77086cc33d8cbbee32a47de5fe429d"
+    },
+    {
+      "file": "internal/runner/run.go",
+      "function": "loadRun",
+      "sha256": "95008109ba533392822061943271b315866ef6692ee5ec719e3ac94d486ee7c1"
+    },
+    {
+      "file": "internal/runner/run.go",
+      "function": "Run.save",
+      "sha256": "277d25e0d5b8c903ed9da68192e0abaa54647a9dd1489b0ee0b8f518a01e6bd2"
+    },
+    {
+      "file": "internal/runner/run.go",
+      "function": "Run.mark",
+      "sha256": "b4718fe500b2b0ff547ca2a0a081a0e40d56ec5326a616f51cffd35a00dbbd75"
+    },
+    {
+      "file": "internal/runner/run.go",
+      "function": "Run.stageExecute",
+      "sha256": "6ce480305496f100043d26f41bb79848d5928ce9c52574fb057a34a49b177f84"
+    },
+    {
+      "file": "internal/runner/processes.go",
+      "function": "Run.ensureWorkerStopped",
+      "sha256": "4b65a677f38d58773caac7942dc648fa4d581e10d2d9a52d3be3307f795e1d31"
+    },
+    {
+      "file": "internal/runner/runner.go",
+      "function": "var Terminal",
+      "sha256": "c7863a79b9dbe2d18497cef4de453a65646243821778e281b122802ae6594d8d"
+    },
+    {
+      "file": "internal/runner/runner.go",
+      "function": "var NotRedoable",
+      "sha256": "267903565a202506f8773fb44ca9ce7caab446a09d7275af1f58a0139425626c"
+    },
+    {
+      "file": "internal/runner/runner.go",
+      "function": "PidAlive",
+      "sha256": "69cfca3282ad9ca8032a939c14b6df927231d8d85bf5375eca43cb8db12328a1"
+    },
+    {
+      "file": "internal/util/json.go",
+      "function": "ReadJSON",
+      "sha256": "29f55e50ed49868bee357b8a1a2ab03fe5c64066eed8f97609f68da2a79cb5a5"
+    },
+    {
+      "file": "internal/util/json.go",
+      "function": "ReadMap",
+      "sha256": "9ab059294c68fa14b615a638abcd1f817c11bdb8033b2a77e2966b49add16c5f"
+    },
+    {
+      "file": "internal/util/json.go",
+      "function": "WriteJSON",
+      "sha256": "0275fa116807df11558b3e42f90b3c6bc4592622ff6c79aa702f164816340a3f"
+    },
+    {
+      "file": "internal/util/json.go",
+      "function": "WriteFileAtomic",
+      "sha256": "481d02211f598e9179bf9fee0d0a284a3e026bfa9941b0a852c4419302334795"
+    },
+    {
+      "file": "internal/util/proc.go",
+      "function": "PidAlive",
+      "sha256": "72efc2affa9f5f6d137e17d4461442e0f9959c3c8d873965c5129329555b23b2"
+    },
+    {
+      "file": "skills/ajx/lib/ajx/runner.py",
+      "function": "var TERMINAL",
+      "sha256": "8576a4f3e5a9eaecce25ed0c77f757c3e04932b23492f7648aa006e6a4880073"
+    },
+    {
+      "file": "skills/ajx/lib/ajx/runner.py",
+      "function": "var NOT_REDOABLE",
+      "sha256": "3042369fa973429ca91a664aec610769d4f13b48c5e5d4c9b428e45a1074422b"
+    },
+    {
+      "file": "skills/ajx/lib/ajx/runner.py",
+      "function": "_pid_alive",
+      "sha256": "8b893b341b41e3e018d8a0c9a9166aa1d67ad16e3164af6f9b11a3aa64f22336"
+    },
+    {
+      "file": "skills/ajx/lib/ajx/runner.py",
+      "function": "acquire_lock",
+      "sha256": "63c186fa6d62bb85d0bf537865c08947ef571836434d8e108ca850c5534ea158"
+    },
+    {
+      "file": "skills/ajx/lib/ajx/runner.py",
+      "function": "release_lock",
+      "sha256": "808f5e5c0621def315d9c4d4180e945f6720f17e9f1c4b6c14aae82a82e258d7"
+    },
+    {
+      "file": "skills/ajx/lib/ajx/runner.py",
+      "function": "run_matrix",
+      "sha256": "8dabd203da797c6bdd82880d03489fc3b5159ad49dc5344e2bec0513ffa05493"
+    },
+    {
+      "file": "skills/ajx/lib/ajx/runner.py",
+      "function": "Run.__init__",
+      "sha256": "f65ae6f3f59a2ff001fdbb8d9c1cb08944110ffc6fdeac8080cb01aaef55ff89"
+    },
+    {
+      "file": "skills/ajx/lib/ajx/runner.py",
+      "function": "Run.save",
+      "sha256": "58b9b4a11de430895c6685bfd0714ea7dfb544692f7fbc4b73b7b1c967cb6f8d"
+    },
+    {
+      "file": "skills/ajx/lib/ajx/runner.py",
+      "function": "Run.status",
+      "sha256": "4bd27afd2848883566313fae36700006ba7937e4243c8ecd5e74191a2bc5707a"
+    },
+    {
+      "file": "skills/ajx/lib/ajx/runner.py",
+      "function": "Run.mark",
+      "sha256": "85155648e0cfaf1a518af16dd8b5e76493bee82cc1889730c14cd92f62798d10"
+    },
+    {
+      "file": "skills/ajx/lib/ajx/runner.py",
+      "function": "Run._detect_interrupted",
+      "sha256": "b1f2999898eeb61a62b2d607b3f78c18c26a8bc00752aa741ff550df548dab6c"
+    },
+    {
+      "file": "skills/ajx/lib/ajx/runner.py",
+      "function": "Run._ready",
+      "sha256": "c3d1453a4a9d2fb01acdb7dcac833abd7629b9f8eebba655f039514338c6f911"
+    },
+    {
+      "file": "skills/ajx/lib/ajx/runner.py",
+      "function": "Run._skip",
+      "sha256": "2edf8c05fea222e53a18f6c7d0436637504f583cad405bcf5e4aee9cbb79506e"
+    },
+    {
+      "file": "skills/ajx/lib/ajx/runner.py",
+      "function": "Run._go",
+      "sha256": "75854832c93aa6be2ab60fa4f39e277f92a2032281d90080a1ad264bb1d07729"
+    },
+    {
+      "file": "skills/ajx/lib/ajx/runner.py",
+      "function": "Run.stage_execute",
+      "sha256": "63ff8de4e7d0db36270a665d0a835d4b5656b86f06ab88c183b9a9df03abe284"
+    },
+    {
+      "file": "skills/ajx/lib/ajx/util.py",
+      "function": "read_json",
+      "sha256": "020f863bc98b6103fa010ebc967b44210679fcc15c2fe9f290dcc48f59628bc2"
+    },
+    {
+      "file": "skills/ajx/lib/ajx/util.py",
+      "function": "write_json",
+      "sha256": "72d60aefcbde67936918659e2bd51d6bea286a68c278e38d85ab25442b5a53b1"
+    },
+    {
+      "file": "internal/runner/lock.go",
+      "function": "ValidateMatrixLocked",
+      "sha256": "68e5668b18f7a7263638c883c840b3fec0a6074594086d4ed66dff182de88a95"
+    },
+    {
+      "file": "internal/runner/matrix.go",
+      "function": "inspectMatrix",
+      "sha256": "868b32c622576dae5d31c565166f41dc1568c093173404a4f0fb51b478dcbccb"
+    },
+    {
+      "file": "internal/ci/output.go",
+      "function": "Session.claimOutput",
+      "sha256": "09a142fd86d461f697d22c1146e1560dd829b2b3c7c6f5b41e30320046a65ff9"
+    },
+    {
+      "file": "internal/runner/run.go",
+      "function": "NewRun",
+      "sha256": "3a99a18909990ffc03e28f61b32b01e243f98f14371d338ca1999ee44a1a729a"
+    },
+    {
+      "file": "internal/runner/run.go",
+      "function": "Run.Status",
+      "sha256": "753428346f2682274343695c62c30c71e22eb3d45632de92dd36efc3a16d173e"
+    },
+    {
+      "file": "internal/runner/run.go",
+      "function": "Run.callStage",
+      "sha256": "f5edf2c7160f5ecaa54cc931dd6d58c7ea8985d0e4070ec4425084b275bfbbcb"
+    },
+    {
+      "file": "internal/runner/run.go",
+      "function": "var StageOverrides",
+      "sha256": "7a0fe52c0552623c67241475f7168b94b5397cb79d5913d0ebbbbad8859ee2cd"
+    },
+    {
+      "file": "internal/runner/driver.go",
+      "function": "Run.handleInterrupt",
+      "sha256": "db9fae98377ee5b8206c11fe611dbf1e408d0fb9ffd2116793eed4431baf9174"
+    },
+    {
+      "file": "internal/runner/processes.go",
+      "function": "Run.workerStopped",
+      "sha256": "d5f5e28e964f1a30e9cf6a36e9bc8f7ea2f48a473310a46ba0a2e74e663b3fae"
+    },
+    {
+      "file": "internal/runner/processes.go",
+      "function": "Run.workerUnconfirmed",
+      "sha256": "be435ccadb03f9121793c167e24489e66df345cd6d0bd80de90079d0c38c67c0"
+    },
+    {
+      "file": "internal/runner/runner.go",
+      "function": "var RedoWhenInterrupted",
+      "sha256": "bb52c6d81f7c6a3131ddd7d60bfa16ee3905e0ccd81f21a44a8fcd96338ac4a6"
+    },
+    {
+      "file": "internal/runner/runner.go",
+      "function": "AcquireLock",
+      "sha256": "5504a40157ff6ad4c0cee30ae3502c6c6c862a45c08bf1abd0c75ee15fd5eb6e"
+    },
+    {
+      "file": "internal/runner/runner.go",
+      "function": "ReleaseLock",
+      "sha256": "804db0ab1ffa4b2756894bd9a2dff2556dc06d995fa5643d92e90bbc69c71f8a"
+    },
+    {
+      "file": "internal/runner/runner.go",
+      "function": "lockPid",
+      "sha256": "2315dfc1a7a73c4df1b70b62db7c9f35c4af7a6c2d48f05e58253a5779ac6847"
+    },
+    {
+      "file": "internal/runner/runner.go",
+      "function": "hostname",
+      "sha256": "cd8ba31489aa052886a716c61eef8ec66eba74653342783e4f43ceb7cc22af7c"
+    },
+    {
+      "file": "internal/runner/helpers.go",
+      "function": "resolvePath",
+      "sha256": "afb26f88c5b3698e9d84d0a4131ef45d02b7e2044b489be06c4672eb0e52adf7"
+    },
+    {
+      "file": "skills/ajx/lib/ajx/runner.py",
+      "function": "var REDO_WHEN_INTERRUPTED",
+      "sha256": "6562d0c12d1c5dbaedf1b4ef4cd6001eb245c61f74422f5c7445989564d2dc25"
+    },
+    {
+      "file": "skills/ajx/lib/ajx/runner.py",
+      "function": "Run.go",
+      "sha256": "514ae6b940fc8d41f31e2e485404f03cf21996223f60b3c1c79ea09d7aa41bb4"
+    },
+    {
+      "file": "internal/runner/runner.go",
+      "function": "isTerminal",
+      "sha256": "eeffc09a891cf22ec5190a97a05cee2343217f1c6e50e812f1ff614837b1e2e7"
+    },
+    {
+      "file": "internal/runner/runner.go",
+      "function": "var Prereqs",
+      "sha256": "177c93d5b5aff623e07d6737d53e825446bb07549aaa411023ecb08eeb88fcb4"
+    },
+    {
+      "file": "internal/runner/run.go",
+      "function": "Run.done",
+      "sha256": "eb0a155a1312a24e607cd6c5b6f1c12ada776c84665bf6dd84d42fc1341128f1"
+    },
+    {
+      "file": "skills/ajx/lib/ajx/runner.py",
+      "function": "Run.done",
+      "sha256": "0844701848b19f1c5cc6c9e0da5d2a1e5495e844f87a778b8d5caffdb42f7ee0"
+    },
+    {
+      "file": "skills/ajx/lib/ajx/runner.py",
+      "function": "var PREREQS",
+      "sha256": "7db609b8534e6acd073e767ffe585fd61ecb5c92d578bd1b00049103c57ad7d2"
+    },
+    {
+      "file": "internal/runner/run.go",
+      "function": "Run.stages",
+      "sha256": "7902ff8654f8dc80a7947a7a5cae105bdc740df2bbd8bc77c58a1774dc38bfa0"
+    },
+    {
+      "file": "internal/runner/run.go",
+      "function": "Run.interrupted",
+      "sha256": "77fea6acb9bf721ca3aaeadc476cd550da31188b101d10d0d36023e0d16e52e9"
+    },
+    {
+      "file": "internal/runner/driver.go",
+      "function": "Run.safe",
+      "sha256": "e9ca6a25e79adaf95b6f66034a9d4dc5fbe783a0e7b18fc8c434c16beaf6375a"
+    },
+    {
+      "file": "internal/runner/processes.go",
+      "function": "Run.cleanupFailedPrepare",
+      "sha256": "dc2dc3e2e8f0f513642f9122f4a78a84b5129363fcbf7758087bec03aab7dd1f"
+    },
+    {
+      "file": "internal/runner/runner.go",
+      "function": "var Stages",
+      "sha256": "6fbffc601e668841277a96e1e21b29032e5b9c1073b6d69032cad839eb8ccb5a"
+    },
+    {
+      "file": "internal/runner/helpers.go",
+      "function": "randHex",
+      "sha256": "587ed362d2e0858ef8873cf5740641c164a35b157c049ca1be29ae89b44ac04b"
+    },
+    {
+      "file": "internal/util/m.go",
+      "function": "Contains",
+      "sha256": "79c43c83ddb689190031fb778ce011c883ffb6929441fd165857226a4f08f451"
+    },
+    {
+      "file": "skills/ajx/lib/ajx/runner.py",
+      "function": "var STAGES",
+      "sha256": "9007c59fe282e93f4c33dd3231ec0e49bcd14d762989b4f1b11be6a001771041"
+    },
+    {
+      "file": "skills/ajx/lib/ajx/runner.py",
+      "function": "Run._safe",
+      "sha256": "a7579f3b184c39321f5e947fd3e8ae5fea7e1264bc3d81975c49c808aa550e95"
+    }
+  ],
+  "model_sha256": "7f4a1e12ac5e804e7278feba4df77f3316e20c4e0e06e5801bc2a56aec4b06c2"
+}
