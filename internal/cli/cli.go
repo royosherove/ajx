@@ -45,6 +45,8 @@ Commands:
   report <trial.toml> [--no-synthesis]   re-render run reports and the matrix report
   export <trial.toml|matrix-dir> --run ID [--dest DIR] [--force]   shareable copy of one run: report.html,
                                    journey.html, asks.md with the worker's directories relabeled
+  export <trial.toml|matrix-dir> --run ID --ask ASK-001 --format issue   one ask as Markdown text to paste
+                                   into a tracker or hand to a coding agent; masked by pattern, read it first
   console [open] <trial>           local web page to review, start and watch a trial (background server)
   console demo <dir>               copy a simulated trial (no agent or model) and open it in the console
   console list | stop [--all]      running console servers; stopping one never stops a run
@@ -171,6 +173,10 @@ func BuildParser() *Parser {
 	s.Add(&Arg{Flags: []string{"--run"}, Required: true, Metavar: "RUN_ID", Help: "run id, for example my-cell-r1"})
 	s.Opt("--dest", "DIR", "default <output>/share/<run-id>")
 	s.Flag("--force", "overwrite the files in a non-empty --dest")
+	s.Opt("--ask", "ASK_ID", "with --format issue: write only this ask, for example ASK-001, as <ASK_ID>-issue.md")
+	s.Opt("--format", "FORMAT", "with --ask: issue, a Markdown text for a tracker or a coding agent. Private keys, "+
+		"tokens, passwords, account and user names, home folders and e-mail addresses are masked by pattern only: "+
+		"read the text before you paste it anywhere")
 	jsonFlag(s, "the export summary")
 
 	s = sub.Add("console", "local web page for a trial; see `ajx console --help`")

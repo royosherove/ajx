@@ -7,6 +7,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 
 	"github.com/royosherove/ajx/internal/console"
@@ -104,6 +105,20 @@ func cmdExport(ns *Namespace) (int, error) {
 	if id == "" || filepath.Base(id) != id || id == "." || id == ".." || strings.HasSuffix(id, "/") {
 		return failJ(fmt.Sprintf("export: --run takes a run id such as my-cell-r1, not %s", spec.Repr(id)))
 	}
+	issue := ns.Has("ask") || ns.Has("format")
+	if issue {
+		ask, format := ns.Str("ask"), ns.Str("format")
+		switch {
+		case ns.Has("format") && format != "issue":
+			return failJ(fmt.Sprintf("export: --format takes issue, not %s", spec.Repr(format)))
+		case !ns.Has("format"):
+			return failJ("export: --ask needs --format issue")
+		case !ns.Has("ask"):
+			return failJ("export: --format issue needs --ask with an ask id such as ASK-001")
+		case !askIDRe.MatchString(ask):
+			return failJ(fmt.Sprintf("export: --ask takes an ask id such as ASK-001, not %s", spec.Repr(ask)))
+		}
+	}
 	runsDir := filepath.Join(out, "runs")
 	runDir := filepath.Join(runsDir, id)
 	if !isDir(runDir) {
@@ -125,6 +140,9 @@ func cmdExport(ns *Namespace) (int, error) {
 	}
 	if absClean(dest) == absClean(runDir) {
 		return failJ(fmt.Sprintf("export: --dest must not be the run directory itself (%s)", runDir))
+	}
+	if issue {
+		return exportAskIssue(ns, id, runDir, dest, failJ)
 	}
 	if isDir(dest) && dirNonEmpty(dest) && !ns.Bool("force") {
 		return failJ(fmt.Sprintf("export: %s is not empty; pass --force to overwrite its report.html, journey.html and asks.md", dest))
@@ -167,6 +185,56 @@ func cmdExport(ns *Namespace) (int, error) {
 	}
 	outln("Review before sharing: exported reports still contain the agent's commands and outputs, " +
 		"account identifiers, and URLs.")
+	return 0, nil
+}
+
+var askIDRe = regexp.MustCompile(`^[Aa][Ss][Kk]-[0-9]{1,9}$`)
+
+// issueReadFirst is printed on standard error after every issue text.
+const issueReadFirst = "Read %s before you paste it anywhere: AJX masks by pattern only (private keys, tokens and " +
+	"passwords, account and user names, home folders, e-mail addresses). It can miss a secret, and the rest of " +
+	"the command output stays as recorded."
+
+// exportAskIssue is `export --ask ID --format issue`: one ask as a Markdown file.
+func exportAskIssue(ns *Namespace, id, runDir, dest string, failJ func(string) (int, error)) (int, error) {
+	summary, err := export.ExportAskIssue(runDir, dest, ns.Str("ask"), ns.Bool("force"), export.ExportOpts{})
+	if err != nil {
+		return failJ("export: " + err.Error())
+	}
+	name := util.Strings(summary["files"])[0]
+	masked := util.MapOr(summary["masked"])
+	var maskedParts []string
+	for _, kind := range util.Strings(summary["masked_order"]) {
+		maskedParts = append(maskedParts, fmt.Sprintf("%s x %s", util.Str(masked[kind]), kind))
+	}
+	maskedLine := "masked by pattern: nothing matched"
+	if len(maskedParts) > 0 {
+		maskedLine = "masked by pattern: " + strings.Join(maskedParts, ", ")
+	}
+	fmt.Fprintln(Stderr, maskedLine)
+	fmt.Fprintf(Stderr, issueReadFirst+"\n", name)
+	counts := util.MapOr(summary["replacements"])
+	order := util.Strings(summary["replacement_order"])
+	if ns.Bool("json") {
+		emitJSON(util.M{"schema_version": SchemaVersion, "command": "export", "ok": true, "exit_code": 0,
+			"run_id": id, "ask_id": summary["ask_id"], "format": "issue", "dest": summary["dest"], "files": summary["files"],
+			"replacements": counts, "replacement_order": strs(order), "masked": masked,
+			"masked_order": summary["masked_order"], "warnings": summary["warnings"]})
+		return 0, nil
+	}
+	outln(util.Str(summary["dest"]) + "/" + name)
+	var parts []string
+	for _, label := range order {
+		parts = append(parts, fmt.Sprintf("%s x %s", util.Str(counts[label]), label))
+	}
+	if len(parts) == 0 {
+		outln("replacements: none")
+	} else {
+		outln("replacements: " + strings.Join(parts, ", "))
+	}
+	for _, note := range util.Strings(summary["warnings"]) {
+		outf("note: %s\n", note)
+	}
 	return 0, nil
 }
 

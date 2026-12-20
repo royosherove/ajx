@@ -1,0 +1,387 @@
+"""One ask of one run as a Markdown text for a tracker or a coding agent (`ajx export --ask ID --format issue`).
+
+The text is made to be pasted somewhere public, so every string taken from the run is treated as data:
+
+- it goes through the export's path relabeling, then through a pattern mask (private keys, tokens and
+  passwords, account and user names, home folders, e-mail addresses); each masked piece leaves a marker
+  that names its kind, and the hits are counted per kind;
+- control and bidirectional-override characters become U+FFFD; long text is cut with a marker;
+- it is only ever written inside a code fence longer than any backtick run it holds, or a code span, so
+  it cannot end its block, mention a name, or become a link.
+
+The mask works by pattern only. It never reads the environment or a credential file, it can miss a
+secret, and it keeps the rest of the command output: the text must be read before it is posted.
+Nothing here opens a network connection or files anything.
+"""
+
+import json
+import os
+import re
+from pathlib import Path
+
+from .export import ExportError, load_rules, rewrite_paths
+
+ASK_ID = re.compile("ASK-[0-9]{1,9}")
+_ANY_CASE_ASK_ID = re.compile("[Aa][Ss][Kk]-[0-9]{1,9}")
+MASK_KINDS = ("private key", "secret", "account", "user", "email")
+MAX_LINES, HEAD_LINES, TAIL_LINES = 20, 12, 7   # a cut block keeps 12 + marker + 7 lines
+MAX_LINE = 200          # characters kept of one line
+MAX_SPAN = 200          # characters kept of a one-line value (title, product, ids)
+WRAP = 100              # prose is wrapped to this width inside its block
+MAX_EVENTS = 5          # evidence events shown in full
+MAX_LISTED = 20         # further event ids named
+FOLLOW_UP = "ajx ci trial.toml --output <new-folder>"
+
+
+def _ci(word):
+    """A case-insensitive spelling of an ASCII word, the same bytes for Python's and Go's engines."""
+    return "".join(f"[{c.upper()}{c.lower()}]" if c.isalpha() else re.escape(c) for c in word)
+
+
+_NAME = "[A-Za-z0-9_.-]*"
+_SECRET_WORDS = "(?:" + "|".join([_ci("password"), _ci("passwd"), _ci("passphrase"), _ci("secret"), _ci("token"),
+                                  _ci("api") + "[_-]?" + _ci("key"), _ci("access") + "[_-]?" + _ci("key"),
+                                  _ci("private") + "[_-]?" + _ci("key"), _ci("credential"), _ci("cookie"),
+                                  _ci("session") + "[_-]?" + _ci("id")]) + ")"
+_ACCOUNT_WORDS = "(?:" + "|".join([_ci("user"), _ci("login"), _ci("account"), _ci("owner")]) + ")"
+_SEP = "[\"']?[ \\t]*[:=][ \\t]*"
+_VALUE = "(?:\"[^\"\\n]*\"|'[^'\\n]*'|[^ \\t\\n\"',;&)]+)"
+_KEY_BLOCK = "-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----"
+
+# (kind, pattern, replacement). A pattern's first group, when it has one, is kept in front of the
+# replacement. One pass over the text, leftmost match first, earlier rules first at the same place, so
+# an inserted marker is never matched again. No lookaround and only explicit ASCII classes: Go's
+# regexp gives the same matches.
+MASK_RULES = (
+    ("private key", _KEY_BLOCK + "[\\s\\S]*?-----END [A-Z0-9 ]*PRIVATE KEY-----", "<private key removed>"),
+    ("private key", _KEY_BLOCK + "[\\s\\S]*", "<private key removed>"),
+    ("secret", "([A-Za-z][A-Za-z0-9+.-]*://)[^/ \\t\\n@]+@", "<secret removed>@"),
+    ("secret", "(" + _ci("authorization") + _SEP + ")(?:\"[^\"\\n]*\"|'[^'\\n]*'|[^\"'\\n]+)", "<secret removed>"),
+    ("secret", "(" + _ci("bearer") + "[ \\t]+)[A-Za-z0-9._~+/=-]{16,}", "<secret removed>"),
+    ("secret", "(?:AKIA|ASIA)[A-Z0-9]{16}", "<secret removed>"),
+    ("secret", "gh[pousr]_[A-Za-z0-9]{20,}", "<secret removed>"),
+    ("secret", "github_pat_[A-Za-z0-9_]{20,}", "<secret removed>"),
+    ("secret", "glpat-[A-Za-z0-9_-]{20,}", "<secret removed>"),
+    ("secret", "sk-[A-Za-z0-9_-]{20,}", "<secret removed>"),
+    ("secret", "xox[abeprs]-[A-Za-z0-9-]{10,}", "<secret removed>"),
+    ("secret", "AIza[A-Za-z0-9_-]{35}", "<secret removed>"),
+    ("secret", "eyJ[A-Za-z0-9_-]{8,}\\.eyJ[A-Za-z0-9_-]{8,}\\.[A-Za-z0-9_-]*", "<secret removed>"),
+    ("secret", "(" + _NAME + _SECRET_WORDS + _NAME + _SEP + ")" + _VALUE, "<secret removed>"),
+    ("secret", "(--?" + _NAME + _SECRET_WORDS + _NAME + "[ \\t]+)[^- \\t\\n][^ \\t\\n]*", "<secret removed>"),
+    ("account", "(" + _NAME + _ACCOUNT_WORDS + _NAME + _SEP + ")" + _VALUE, "<account removed>"),
+    ("account", "(--?" + _NAME + _ACCOUNT_WORDS + _NAME + "[ \\t]+)[^- \\t\\n][^ \\t\\n]*", "<account removed>"),
+    ("account", "(arn:aws[a-z-]*:[a-z0-9-]*:[a-z0-9-]*:)[0-9]{12}", "<account removed>"),
+    ("user", "(/home/|/Users/)[^/ \\t\\n\"'`:<>]+", "<user removed>"),
+    ("user", "([A-Za-z]:\\\\[Uu]sers\\\\)[^\\\\ \\t\\n\"'`:<>]+", "<user removed>"),
+    ("email", "[A-Za-z0-9._%+-]+@(?:[A-Za-z0-9-]+\\.)+[A-Za-z]{2,}", "<email removed>"),
+)
+
+
+def _compile_mask():
+    parts, table, index = [], [], 1
+    for kind, pattern, replacement in MASK_RULES:
+        groups = re.compile(pattern).groups
+        parts.append("(" + pattern + ")")
+        table.append((index, index + 1 if groups else None, kind, replacement))
+        index += 1 + groups
+    return re.compile("|".join(parts)), table
+
+
+_MASK, _MASK_TABLE = _compile_mask()
+
+
+def mask(text, counts=None):
+    """Replace what the patterns find with markers; count hits per kind in `counts`."""
+    def sub(match):
+        for outer, keep, kind, replacement in _MASK_TABLE:
+            if match.group(outer) is not None:
+                if counts is not None:
+                    counts[kind] = counts.get(kind, 0) + 1
+                return (match.group(keep) if keep else "") + replacement
+        return match.group(0)
+    return _MASK.sub(sub, text)
+
+
+def _bad_char(ch):
+    o = ord(ch)
+    return (o < 0x20 and ch not in "\n\t") or 0x7f <= o <= 0x9f or 0xd800 <= o <= 0xdfff \
+        or o in (0x2028, 0x2029, 0xfffd) or 0x202a <= o <= 0x202e or 0x2066 <= o <= 0x2069
+
+
+def clean(text):
+    """Line ends as \\n; control, surrogate and bidirectional-override characters as one U+FFFD per run."""
+    text = text.replace("\r\n", "\n").replace("\r", "\n")
+    out, last_bad = [], False
+    for ch in text:
+        bad = _bad_char(ch)
+        if not bad:
+            out.append(ch)
+        elif not last_bad:
+            out.append("\ufffd")
+        last_bad = bad
+    return "".join(out)
+
+
+def _cut_line(line):
+    if len(line) <= MAX_LINE:
+        return line
+    return f"{line[:MAX_LINE]} [... {len(line) - MAX_LINE} more characters cut by ajx]"
+
+
+def cut(text):
+    """At most MAX_LINES lines of at most MAX_LINE characters; what was dropped is said in place."""
+    lines = text.strip("\n").split("\n")
+    if len(lines) > MAX_LINES:
+        dropped = len(lines) - HEAD_LINES - TAIL_LINES
+        lines = lines[:HEAD_LINES] + [f"[... {dropped} lines cut by ajx ...]"] + lines[len(lines) - TAIL_LINES:]
+    return "\n".join(_cut_line(line) for line in lines)
+
+
+def wrap(text):
+    """Prose wrapped to WRAP characters at spaces; line breaks kept."""
+    out = []
+    for line in text.split("\n"):
+        current = ""
+        for word in [w for w in re.split("[ \t]+", line) if w]:
+            if current and len(current) + 1 + len(word) > WRAP:
+                out.append(current)
+                current = word
+            else:
+                current = current + " " + word if current else word
+        out.append(current)
+    return "\n".join(out)
+
+
+def _longest_backticks(text):
+    return max((len(run) for run in re.findall("`+", text)), default=0)
+
+
+def fence(text):
+    """A code block the text cannot close: its fence is longer than any backtick run inside."""
+    ticks = "`" * max(3, _longest_backticks(text) + 1)
+    return f"{ticks}text\n{text}\n{ticks}\n"
+
+
+def span(text):
+    """A one-line code span: the text cannot end it, mention a name or become a link."""
+    text = re.sub("[ \t\n]+", " ", text).strip(" ")
+    if len(text) > MAX_SPAN:
+        text = text[:MAX_SPAN] + "..."
+    if not text:
+        return "(not recorded)"
+    ticks = "`" * (_longest_backticks(text) + 1)
+    pad = " " if text.startswith("`") or text.endswith("`") else ""
+    return f"{ticks}{pad}{text}{pad}{ticks}"
+
+
+def _str(value):
+    return value if isinstance(value, str) else ""
+
+
+def _blank(value):
+    return not _str(value).strip(" \t\n\r")
+
+
+def _refuse_constant(name):
+    raise ValueError(name)
+
+
+def _loads(text):
+    """json.loads with Go's limits: NaN and Infinity are not JSON."""
+    return json.loads(text, parse_constant=_refuse_constant)
+
+
+def _read_text(path):
+    return path.read_bytes().decode("utf-8", errors="replace")
+
+
+def _read_object(path):
+    """The JSON object in a file, or None when it is missing, unreadable or something else."""
+    try:
+        data = _loads(_read_text(path))
+    except (OSError, ValueError, RecursionError):
+        return None
+    return data if isinstance(data, dict) else None
+
+
+def _read_events(path):
+    """eid -> first event with that eid; lines that are not JSON objects are skipped."""
+    events = {}
+    try:
+        text = _read_text(path)
+    except OSError:
+        return events
+    for line in text.split("\n"):
+        try:
+            row = _loads(line)
+        except (ValueError, RecursionError):
+            continue
+        if isinstance(row, dict) and isinstance(row.get("eid"), str):
+            events.setdefault(row["eid"], row)
+    return events
+
+
+def _command(event):
+    raw = event.get("input_raw")
+    if isinstance(raw, dict) and isinstance(raw.get("command"), str) and raw["command"]:
+        return raw["command"]
+    return _str(event.get("input"))
+
+
+class _Writer:
+    """Collects the text; every run string passes through `safe` on its way in."""
+
+    def __init__(self, rules):
+        self.rules, self.replacements, self.masked, self.parts = rules, {}, {}, []
+
+    def safe(self, text):
+        return mask(rewrite_paths(clean(text), self.rules, self.replacements), self.masked)
+
+    def add(self, text):
+        self.parts.append(text)
+
+    def span(self, text):
+        return span(self.safe(text))
+
+    def block(self, text, prose=False):
+        text = self.safe(text)
+        self.add(fence(cut(wrap(text) if prose else text)))
+
+    def section(self, title, value, prose=True):
+        if not _blank(value):
+            self.add(f"## {title}\n")
+            self.block(value, prose)
+
+    def event(self, eid, event):
+        label = f"Event {self.span(eid)}"
+        if event is None:
+            self.add(f"{label}: not found in the run's events.\n")
+        elif event.get("kind") == "tool":
+            failed = ", failed" if event.get("is_error") is True else ""
+            self.add(f"{label}, tool {self.span(_str(event.get('name')))}{failed}:\n")
+            command = _command(event)
+            if not _blank(command):
+                self.block(command)
+            else:
+                self.add("Command: not recorded.\n")
+            output = _str(event.get("output"))
+            if not _blank(output):
+                self.add("Output:\n")
+                self.block(output)
+            else:
+                self.add("Output: none recorded.\n")
+        elif not _blank(event.get("text")):
+            self.add(f"{label}, the agent's note:\n")
+            self.block(event["text"], prose=True)
+        else:
+            self.add(f"{label}: no command or text recorded.\n")
+
+
+def _asks(run_dir):
+    path = run_dir / "asks.json"
+    if not path.is_file():
+        raise ExportError(f"{run_dir.name}: cannot export an ask without asks.json in {run_dir} "
+                          "(extract the asks first: ajx run <trial> --stages extract,measure,render)")
+    data = _read_object(path)
+    if data is None:
+        raise ExportError(f"{run_dir.name}: asks.json is unreadable in {run_dir}")
+    asks = {}
+    for ask in data.get("asks") if isinstance(data.get("asks"), list) else []:
+        if isinstance(ask, dict) and isinstance(ask.get("id"), str) and ASK_ID.fullmatch(ask["id"]):
+            asks.setdefault(ask["id"], ask)
+    return asks
+
+
+def ask_issue(run_dir, ask_id, *, home=None):
+    """(text, summary) for one ask. summary: ask_id, replacements, masked, warnings.
+
+    Raises ExportError when the run directory or asks.json is missing or unreadable, when the run has no
+    asks, or when it has no ask with that id (the message names the ids it has).
+    """
+    run_dir = Path(run_dir)
+    if not run_dir.is_dir():
+        raise ExportError(f"run directory not found: {run_dir}")
+    asks = _asks(run_dir)
+    if not asks:
+        raise ExportError(f"{run_dir.name}: no asks recorded in asks.json; there is nothing to export")
+    if not _ANY_CASE_ASK_ID.fullmatch(ask_id):
+        raise ExportError("an ask id looks like ASK-001")
+    ask_id = ask_id.upper()
+    if ask_id not in asks:
+        raise ExportError(f"ask {ask_id} not found in {run_dir.name}; asks: {', '.join(asks)}")
+    ask = asks[ask_id]
+    rules, warnings = load_rules(run_dir, home)
+    run = _read_object(run_dir / "run.json") or {}
+    state = _read_object(run_dir / "state.json") or {}
+    events = _read_events(run_dir / "events.jsonl")
+    w = _Writer(rules)
+
+    w.add(f"# {w.span(_str(ask.get('title')))}\n")
+    product = run.get("product") if isinstance(run.get("product"), dict) else {}
+    of = ""
+    if not _blank(product.get("name")):
+        of = f" of {w.span(product['name'])}"
+        if not _blank(product.get("version")):
+            of += f" version {w.span(product['version'])}"
+    w.add(f"Ask `{ask_id}` from an AJX trial{of}, run {w.span(run_dir.name)}. An agent used the product and "
+          "this is what it asked for. Text in code blocks is quoted from the trial run; a marker such as "
+          "`<secret removed>` stands for a value AJX masked.\n")
+    execute = state.get("execute") if isinstance(state.get("execute"), dict) else {}
+    stop = _str(run.get("task_stop_reason")) or _str(execute.get("stop_reason"))
+    if stop and stop != "completed":
+        w.add(f"Note: the agent's run did not complete (stop reason {w.span(stop)}), so the evidence may be partial.\n")
+    verified = _str(run.get("task_outcome_verified"))
+    if verified and verified != "succeeded":
+        w.add(f"Note: the task's verified outcome was {w.span(verified)}.\n")
+
+    w.section("Requested behavior", ask.get("requested_behavior"))
+    w.section("What the agent saw", ask.get("how_observed"))
+    w.section("Consequence", ask.get("consequence"))
+    w.section("Workaround the agent used", ask.get("workaround"))
+
+    refs = ask.get("event_refs") if isinstance(ask.get("event_refs"), list) else []
+    refs = list(dict.fromkeys(ref for ref in refs if isinstance(ref, str)))
+    failing = [ref for ref in refs if ref in events and events[ref].get("kind") == "tool"
+               and events[ref].get("is_error") is True]
+    others = [ref for ref in refs if ref not in failing]
+    room = MAX_EVENTS
+    w.add("## Failing command\n")
+    if not failing:
+        w.add("No failing command was recorded for this ask.\n")
+    for ref in failing[:room]:
+        w.event(ref, events[ref])
+    room -= len(failing[:room])
+    if others[:room]:
+        w.add("## Other evidence from the run\n")
+        for ref in others[:room]:
+            w.event(ref, events.get(ref))
+    hidden = (failing + others)[MAX_EVENTS:]
+    if hidden:
+        listed = ", ".join(w.span(ref) for ref in hidden[:MAX_LISTED])
+        more = f" and {len(hidden) - MAX_LISTED} more" if len(hidden) > MAX_LISTED else ""
+        w.add(f"Not shown here: {listed}{more}. They are in the run's events.jsonl.\n")
+
+    w.section("Re-check", ask.get("verification"))
+    w.add("## Follow-up trial\n")
+    w.add("After the change, run the same trial again into a new output folder (the old folder only resumes "
+          "its saved attempt), then look for this ask in the new run's asks:\n")
+    w.add(fence(FOLLOW_UP))
+    masked = {kind: w.masked[kind] for kind in MASK_KINDS if w.masked.get(kind)}
+    return "\n".join(w.parts), {"ask_id": ask_id, "replacements": w.replacements, "masked": masked,
+                                "warnings": warnings}
+
+
+def export_ask_issue(run_dir, dest, ask_id, *, home=None, force=False):
+    """Write <dest>/<ASK-ID>-issue.md (dest created with parents) and return the summary with `files` and
+    `dest` added. Raises ExportError as ask_issue does, and when the file exists and `force` is false."""
+    text, summary = ask_issue(run_dir, ask_id, home=home)
+    dest = Path(dest)
+    target = dest / f"{summary['ask_id']}-issue.md"
+    if (target.exists() or target.is_symlink()) and not force:
+        raise ExportError(f"{target} exists; pass --force to overwrite it")
+    dest.mkdir(parents=True, exist_ok=True)
+    if target.is_symlink():   # never write through a link into another file
+        target.unlink()
+    target.write_text(text, encoding="utf-8")
+    os.chmod(target, 0o644)
+    return {**summary, "files": [target.name], "dest": str(dest)}

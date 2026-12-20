@@ -149,20 +149,8 @@ def rewrite_markdown_links(text):
     return _MD_JOURNEY.sub("](journey.html", text)
 
 
-def export_run(run_dir, dest, *, home=None):
-    """Write report.html, journey.html and asks.md for one run into `dest` (created with parents).
-
-    Returns {"files": [...], "replacements": {label: count}, "dest": str, "warnings": [...]}.
-    Raises ExportError when the run directory or one of the three source files is missing; nothing is
-    written in that case.
-    """
-    run_dir, dest = Path(run_dir), Path(dest)
-    if not run_dir.is_dir():
-        raise ExportError(f"run directory not found: {run_dir}")
-    missing = [src for src, _ in FILES if not (run_dir / src).is_file()]
-    if missing:
-        raise ExportError(f"{run_dir.name}: cannot export without {', '.join(missing)} in {run_dir} "
-                          "(render the run first: ajx run <trial> --stages render)")
+def load_rules(run_dir, home=None):
+    """(rules, warnings) for one run directory: the path rules its state.json gives."""
     warnings, paths = [], None
     try:
         state = read_json(run_dir / "state.json", None)
@@ -177,7 +165,24 @@ def export_run(run_dir, dest, *, home=None):
         paths = state["paths"]
     else:
         warnings.append("state.json records no worker directories (paths); only the home directory was relabeled")
-    rules = replacement_rules(paths, Path.home() if home is None else home, state.get("archived"))
+    return replacement_rules(paths, Path.home() if home is None else home, state.get("archived")), warnings
+
+
+def export_run(run_dir, dest, *, home=None):
+    """Write report.html, journey.html and asks.md for one run into `dest` (created with parents).
+
+    Returns {"files": [...], "replacements": {label: count}, "dest": str, "warnings": [...]}.
+    Raises ExportError when the run directory or one of the three source files is missing; nothing is
+    written in that case.
+    """
+    run_dir, dest = Path(run_dir), Path(dest)
+    if not run_dir.is_dir():
+        raise ExportError(f"run directory not found: {run_dir}")
+    missing = [src for src, _ in FILES if not (run_dir / src).is_file()]
+    if missing:
+        raise ExportError(f"{run_dir.name}: cannot export without {', '.join(missing)} in {run_dir} "
+                          "(render the run first: ajx run <trial> --stages render)")
+    rules, warnings = load_rules(run_dir, home)
     counts = {}
     outputs = []
     for src, dst in FILES:

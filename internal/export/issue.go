@@ -1,0 +1,565 @@
+package export
+
+// One ask of one run as a Markdown text for a tracker or a coding agent
+// (`ajx export --ask ID --format issue`); ports lib/ajx/export_issue.py.
+//
+// The text is made to be pasted somewhere public, so every string taken from
+// the run is treated as data:
+//
+//   - it goes through the export's path relabeling, then through a pattern
+//     mask (private keys, tokens and passwords, account and user names, home
+//     folders, e-mail addresses); each masked piece leaves a marker that names
+//     its kind, and the hits are counted per kind;
+//   - control and bidirectional-override characters become U+FFFD; long text
+//     is cut with a marker;
+//   - it is only ever written inside a code fence longer than any backtick run
+//     it holds, or a code span, so it cannot end its block, mention a name, or
+//     become a link.
+//
+// The mask works by pattern only. It never reads the environment or a
+// credential file, it can miss a secret, and it keeps the rest of the command
+// output: the text must be read before it is posted. Nothing here opens a
+// network connection or files anything.
+
+import (
+	"fmt"
+	"os"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"unicode"
+	"unicode/utf8"
+
+	"github.com/royosherove/ajx/internal/render/pyfmt"
+	"github.com/royosherove/ajx/internal/util"
+)
+
+// MaskKinds are the kinds of masked pieces, in the order they are reported.
+var MaskKinds = []string{"private key", "secret", "account", "user", "email"}
+
+const (
+	maxLines, headLines, tailLines = 20, 12, 7 // a cut block keeps 12 + marker + 7 lines
+	maxLine                        = 200       // characters kept of one line
+	maxSpan                        = 200       // characters kept of a one-line value (title, product, ids)
+	wrapWidth                      = 100       // prose is wrapped to this width inside its block
+	maxEvents                      = 5         // evidence events shown in full
+	maxListed                      = 20        // further event ids named
+	followUp                       = "ajx ci trial.toml --output <new-folder>"
+)
+
+var (
+	askIDRe        = regexp.MustCompile(`^ASK-[0-9]{1,9}$`)
+	anyCaseAskIDRe = regexp.MustCompile(`^[Aa][Ss][Kk]-[0-9]{1,9}$`)
+	backticksRe    = regexp.MustCompile("`+")
+	blanksRe       = regexp.MustCompile(`[ \t]+`)
+	spacesRe       = regexp.MustCompile(`[ \t\n]+`)
+)
+
+// ci is a case-insensitive spelling of an ASCII word, the same bytes for
+// Python's and Go's engines.
+func ci(word string) string {
+	var b strings.Builder
+	for _, r := range word {
+		if unicode.IsLetter(r) {
+			b.WriteString("[" + strings.ToUpper(string(r)) + strings.ToLower(string(r)) + "]")
+		} else {
+			b.WriteString(regexp.QuoteMeta(string(r)))
+		}
+	}
+	return b.String()
+}
+
+type maskRule struct {
+	kind, pattern, replacement string
+	outer, keep                int // group numbers in the combined pattern; keep 0 = none
+}
+
+// maskRules: a pattern's first group, when it has one, is kept in front of
+// the replacement. One pass over the text, leftmost match first, earlier
+// rules first at the same place, so an inserted marker is never matched
+// again. No lookaround and only explicit ASCII classes: Python's re gives the
+// same matches.
+var maskRe, maskRules = func() (*regexp.Regexp, []maskRule) {
+	name := `[A-Za-z0-9_.-]*`
+	secretWords := "(?:" + strings.Join([]string{ci("password"), ci("passwd"), ci("passphrase"), ci("secret"), ci("token"),
+		ci("api") + "[_-]?" + ci("key"), ci("access") + "[_-]?" + ci("key"),
+		ci("private") + "[_-]?" + ci("key"), ci("credential"), ci("cookie"),
+		ci("session") + "[_-]?" + ci("id")}, "|") + ")"
+	accountWords := "(?:" + strings.Join([]string{ci("user"), ci("login"), ci("account"), ci("owner")}, "|") + ")"
+	sep := `["']?[ \t]*[:=][ \t]*`
+	value := `(?:"[^"\n]*"|'[^'\n]*'|[^ \t\n"',;&)]+)`
+	keyBlock := `-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----`
+	const secret, account, user = "<secret removed>", "<account removed>", "<user removed>"
+	rules := []maskRule{
+		{kind: "private key", pattern: keyBlock + `[\s\S]*?-----END [A-Z0-9 ]*PRIVATE KEY-----`, replacement: "<private key removed>"},
+		{kind: "private key", pattern: keyBlock + `[\s\S]*`, replacement: "<private key removed>"},
+		{kind: "secret", pattern: `([A-Za-z][A-Za-z0-9+.-]*://)[^/ \t\n@]+@`, replacement: secret + "@"},
+		{kind: "secret", pattern: "(" + ci("authorization") + sep + `)(?:"[^"\n]*"|'[^'\n]*'|[^"'\n]+)`, replacement: secret},
+		{kind: "secret", pattern: "(" + ci("bearer") + `[ \t]+)[A-Za-z0-9._~+/=-]{16,}`, replacement: secret},
+		{kind: "secret", pattern: `(?:AKIA|ASIA)[A-Z0-9]{16}`, replacement: secret},
+		{kind: "secret", pattern: `gh[pousr]_[A-Za-z0-9]{20,}`, replacement: secret},
+		{kind: "secret", pattern: `github_pat_[A-Za-z0-9_]{20,}`, replacement: secret},
+		{kind: "secret", pattern: `glpat-[A-Za-z0-9_-]{20,}`, replacement: secret},
+		{kind: "secret", pattern: `sk-[A-Za-z0-9_-]{20,}`, replacement: secret},
+		{kind: "secret", pattern: `xox[abeprs]-[A-Za-z0-9-]{10,}`, replacement: secret},
+		{kind: "secret", pattern: `AIza[A-Za-z0-9_-]{35}`, replacement: secret},
+		{kind: "secret", pattern: `eyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]*`, replacement: secret},
+		{kind: "secret", pattern: "(" + name + secretWords + name + sep + ")" + value, replacement: secret},
+		{kind: "secret", pattern: "(--?" + name + secretWords + name + `[ \t]+)[^- \t\n][^ \t\n]*`, replacement: secret},
+		{kind: "account", pattern: "(" + name + accountWords + name + sep + ")" + value, replacement: account},
+		{kind: "account", pattern: "(--?" + name + accountWords + name + `[ \t]+)[^- \t\n][^ \t\n]*`, replacement: account},
+		{kind: "account", pattern: `(arn:aws[a-z-]*:[a-z0-9-]*:[a-z0-9-]*:)[0-9]{12}`, replacement: account},
+		{kind: "user", pattern: "(/home/|/Users/)[^/ \\t\\n\"'`:<>]+", replacement: user},
+		{kind: "user", pattern: "([A-Za-z]:\\\\[Uu]sers\\\\)[^\\\\ \\t\\n\"'`:<>]+", replacement: user},
+		{kind: "email", pattern: `[A-Za-z0-9._%+-]+@(?:[A-Za-z0-9-]+\.)+[A-Za-z]{2,}`, replacement: "<email removed>"},
+	}
+	parts := make([]string, len(rules))
+	index := 1
+	for i := range rules {
+		groups := regexp.MustCompile(rules[i].pattern).NumSubexp()
+		parts[i] = "(" + rules[i].pattern + ")"
+		rules[i].outer = index
+		if groups > 0 {
+			rules[i].keep = index + 1
+		}
+		index += 1 + groups
+	}
+	return regexp.MustCompile(strings.Join(parts, "|")), rules
+}()
+
+// Mask replaces what the patterns find with markers and counts the hits per
+// kind in counts (nil = not counted).
+func Mask(text string, counts map[string]int) string {
+	matches := maskRe.FindAllStringSubmatchIndex(text, -1)
+	if len(matches) == 0 {
+		return text
+	}
+	var b strings.Builder
+	last := 0
+	for _, m := range matches {
+		b.WriteString(text[last:m[0]])
+		for _, r := range maskRules {
+			if m[2*r.outer] < 0 {
+				continue
+			}
+			if counts != nil {
+				counts[r.kind]++
+			}
+			if r.keep > 0 {
+				b.WriteString(text[m[2*r.keep]:m[2*r.keep+1]])
+			}
+			b.WriteString(r.replacement)
+			break
+		}
+		last = m[1]
+	}
+	b.WriteString(text[last:])
+	return b.String()
+}
+
+func badChar(r rune) bool {
+	return (r < 0x20 && r != '\n' && r != '\t') || (r >= 0x7f && r <= 0x9f) || r == 0x2028 || r == 0x2029 ||
+		r == utf8.RuneError || (r >= 0x202a && r <= 0x202e) || (r >= 0x2066 && r <= 0x2069)
+}
+
+// clean gives line ends as \n and control and bidirectional-override
+// characters as one U+FFFD per run.
+func clean(text string) string {
+	text = strings.ReplaceAll(strings.ReplaceAll(text, "\r\n", "\n"), "\r", "\n")
+	var b strings.Builder
+	lastBad := false
+	for _, r := range text {
+		bad := badChar(r)
+		if !bad {
+			b.WriteRune(r)
+		} else if !lastBad {
+			b.WriteRune(utf8.RuneError)
+		}
+		lastBad = bad
+	}
+	return b.String()
+}
+
+func cutLine(line string) string {
+	n := utf8.RuneCountInString(line)
+	if n <= maxLine {
+		return line
+	}
+	return fmt.Sprintf("%s [... %d more characters cut by ajx]", string([]rune(line)[:maxLine]), n-maxLine)
+}
+
+// cut keeps at most maxLines lines of at most maxLine characters; what was
+// dropped is said in place.
+func cut(text string) string {
+	lines := strings.Split(strings.Trim(text, "\n"), "\n")
+	if len(lines) > maxLines {
+		kept := append([]string{}, lines[:headLines]...)
+		kept = append(kept, fmt.Sprintf("[... %d lines cut by ajx ...]", len(lines)-headLines-tailLines))
+		lines = append(kept, lines[len(lines)-tailLines:]...)
+	}
+	for i, line := range lines {
+		lines[i] = cutLine(line)
+	}
+	return strings.Join(lines, "\n")
+}
+
+// wrap wraps prose to wrapWidth characters at spaces; line breaks are kept.
+func wrap(text string) string {
+	var out []string
+	for _, line := range strings.Split(text, "\n") {
+		current := ""
+		for _, word := range blanksRe.Split(line, -1) {
+			if word == "" {
+				continue
+			}
+			switch {
+			case current != "" && utf8.RuneCountInString(current)+1+utf8.RuneCountInString(word) > wrapWidth:
+				out = append(out, current)
+				current = word
+			case current != "":
+				current += " " + word
+			default:
+				current = word
+			}
+		}
+		out = append(out, current)
+	}
+	return strings.Join(out, "\n")
+}
+
+func longestBackticks(text string) int {
+	longest := 0
+	for _, run := range backticksRe.FindAllString(text, -1) {
+		if len(run) > longest {
+			longest = len(run)
+		}
+	}
+	return longest
+}
+
+// fence is a code block the text cannot close: its fence is longer than any
+// backtick run inside.
+func fence(text string) string {
+	n := longestBackticks(text) + 1
+	if n < 3 {
+		n = 3
+	}
+	ticks := strings.Repeat("`", n)
+	return ticks + "text\n" + text + "\n" + ticks + "\n"
+}
+
+// span is a one-line code span: the text cannot end it, mention a name or
+// become a link.
+func span(text string) string {
+	text = strings.Trim(spacesRe.ReplaceAllString(text, " "), " ")
+	if utf8.RuneCountInString(text) > maxSpan {
+		text = string([]rune(text)[:maxSpan]) + "..."
+	}
+	if text == "" {
+		return "(not recorded)"
+	}
+	ticks := strings.Repeat("`", longestBackticks(text)+1)
+	pad := ""
+	if strings.HasPrefix(text, "`") || strings.HasSuffix(text, "`") {
+		pad = " "
+	}
+	return ticks + pad + text + pad + ticks
+}
+
+func str(v any) string {
+	s, _ := v.(string)
+	return s
+}
+
+func blank(v any) bool { return strings.Trim(str(v), " \t\n\r") == "" }
+
+// readObject is the JSON object in a file, or nil when it is missing,
+// unreadable or something else.
+func readObject(path string) M {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return nil
+	}
+	v, err := util.DecodeJSON(data)
+	if err != nil {
+		return nil
+	}
+	return util.Map(v)
+}
+
+// readEvents maps eid to the first event with that eid; lines that are not
+// JSON objects are skipped.
+func readEvents(path string) map[string]M {
+	events := map[string]M{}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return events
+	}
+	for _, line := range strings.Split(string(data), "\n") {
+		v, err := util.DecodeJSON([]byte(line))
+		if err != nil {
+			continue
+		}
+		row := util.Map(v)
+		eid, ok := row["eid"].(string)
+		if _, seen := events[eid]; row != nil && ok && !seen {
+			events[eid] = row
+		}
+	}
+	return events
+}
+
+func command(event M) string {
+	if raw := util.Map(event["input_raw"]); raw != nil && str(raw["command"]) != "" {
+		return str(raw["command"])
+	}
+	return str(event["input"])
+}
+
+// writer collects the text; every run string passes through safe on its way in.
+type writer struct {
+	rules        []Rule
+	replacements M
+	masked       map[string]int
+	parts        []string
+}
+
+func (w *writer) safe(text string) string {
+	return Mask(RewritePaths(clean(text), w.rules, w.replacements), w.masked)
+}
+
+func (w *writer) add(text string) { w.parts = append(w.parts, text) }
+
+func (w *writer) span(text string) string { return span(w.safe(text)) }
+
+func (w *writer) block(text string, prose bool) {
+	text = w.safe(text)
+	if prose {
+		text = wrap(text)
+	}
+	w.add(fence(cut(text)))
+}
+
+func (w *writer) section(title string, value any) {
+	if !blank(value) {
+		w.add("## " + title + "\n")
+		w.block(str(value), true)
+	}
+}
+
+func (w *writer) event(eid string, event M, found bool) {
+	label := "Event " + w.span(eid)
+	switch {
+	case !found:
+		w.add(label + ": not found in the run's events.\n")
+	case str(event["kind"]) == "tool":
+		failed := ""
+		if event["is_error"] == true {
+			failed = ", failed"
+		}
+		w.add(label + ", tool " + w.span(str(event["name"])) + failed + ":\n")
+		if cmd := command(event); !blank(cmd) {
+			w.block(cmd, false)
+		} else {
+			w.add("Command: not recorded.\n")
+		}
+		if !blank(event["output"]) {
+			w.add("Output:\n")
+			w.block(str(event["output"]), false)
+		} else {
+			w.add("Output: none recorded.\n")
+		}
+	case !blank(event["text"]):
+		w.add(label + ", the agent's note:\n")
+		w.block(str(event["text"]), true)
+	default:
+		w.add(label + ": no command or text recorded.\n")
+	}
+}
+
+// readAsks returns the run's asks with a well-formed id, in file order.
+func readAsks(runDir string) ([]string, map[string]M, error) {
+	path := filepath.Join(runDir, "asks.json")
+	if st, err := os.Stat(path); err != nil || !st.Mode().IsRegular() {
+		return nil, nil, &Error{fmt.Sprintf("%s: cannot export an ask without asks.json in %s "+
+			"(extract the asks first: ajx run <trial> --stages extract,measure,render)", pyfmt.Name(runDir), pyfmt.CleanPath(runDir))}
+	}
+	data := readObject(path)
+	if data == nil {
+		return nil, nil, &Error{fmt.Sprintf("%s: asks.json is unreadable in %s", pyfmt.Name(runDir), pyfmt.CleanPath(runDir))}
+	}
+	var ids []string
+	asks := map[string]M{}
+	list, _ := data["asks"].([]any)
+	for _, item := range list {
+		ask := util.Map(item)
+		id, ok := ask["id"].(string)
+		if _, seen := asks[id]; ask == nil || !ok || seen || !askIDRe.MatchString(id) {
+			continue
+		}
+		ids = append(ids, id)
+		asks[id] = ask
+	}
+	return ids, asks, nil
+}
+
+// AskIssue returns the text for one ask and its summary: ask_id,
+// replacements, replacement_order, masked, masked_order, warnings. An *Error
+// reports a missing run directory, a missing or unreadable asks.json, a run
+// with no asks, or an id the run does not have (the message names the ids it
+// has).
+func AskIssue(runDir, askID string, o ExportOpts) (string, M, error) {
+	if st, err := os.Stat(runDir); err != nil || !st.IsDir() {
+		return "", nil, &Error{fmt.Sprintf("run directory not found: %s", pyfmt.CleanPath(runDir))}
+	}
+	name := pyfmt.Name(runDir)
+	ids, asks, err := readAsks(runDir)
+	if err != nil {
+		return "", nil, err
+	}
+	if len(ids) == 0 {
+		return "", nil, &Error{name + ": no asks recorded in asks.json; there is nothing to export"}
+	}
+	if !anyCaseAskIDRe.MatchString(askID) {
+		return "", nil, &Error{"an ask id looks like ASK-001"}
+	}
+	askID = strings.ToUpper(askID)
+	ask, ok := asks[askID]
+	if !ok {
+		return "", nil, &Error{fmt.Sprintf("ask %s not found in %s; asks: %s", askID, name, strings.Join(ids, ", "))}
+	}
+	rules, warnings, err := loadRules(runDir, o.Home)
+	if err != nil {
+		return "", nil, err
+	}
+	run := util.MapOr(readObject(filepath.Join(runDir, "run.json")))
+	state := util.MapOr(readObject(filepath.Join(runDir, "state.json")))
+	events := readEvents(filepath.Join(runDir, "events.jsonl"))
+	w := &writer{rules: rules, replacements: M{}, masked: map[string]int{}}
+
+	w.add("# " + w.span(str(ask["title"])) + "\n")
+	product := util.MapOr(run["product"])
+	of := ""
+	if !blank(product["name"]) {
+		of = " of " + w.span(str(product["name"]))
+		if !blank(product["version"]) {
+			of += " version " + w.span(str(product["version"]))
+		}
+	}
+	w.add("Ask `" + askID + "` from an AJX trial" + of + ", run " + w.span(name) + ". An agent used the product and " +
+		"this is what it asked for. Text in code blocks is quoted from the trial run; a marker such as " +
+		"`<secret removed>` stands for a value AJX masked.\n")
+	stop := str(run["task_stop_reason"])
+	if stop == "" {
+		stop = str(util.MapOr(state["execute"])["stop_reason"])
+	}
+	if stop != "" && stop != "completed" {
+		w.add("Note: the agent's run did not complete (stop reason " + w.span(stop) + "), so the evidence may be partial.\n")
+	}
+	if verified := str(run["task_outcome_verified"]); verified != "" && verified != "succeeded" {
+		w.add("Note: the task's verified outcome was " + w.span(verified) + ".\n")
+	}
+
+	w.section("Requested behavior", ask["requested_behavior"])
+	w.section("What the agent saw", ask["how_observed"])
+	w.section("Consequence", ask["consequence"])
+	w.section("Workaround the agent used", ask["workaround"])
+
+	var failing, others []string
+	seen := map[string]bool{}
+	list, _ := ask["event_refs"].([]any)
+	for _, item := range list {
+		ref, ok := item.(string)
+		if !ok || seen[ref] {
+			continue
+		}
+		seen[ref] = true
+		if ev, found := events[ref]; found && str(ev["kind"]) == "tool" && ev["is_error"] == true {
+			failing = append(failing, ref)
+		} else {
+			others = append(others, ref)
+		}
+	}
+	all := append(append([]string{}, failing...), others...)
+	w.add("## Failing command\n")
+	if len(failing) == 0 {
+		w.add("No failing command was recorded for this ask.\n")
+	}
+	for i, ref := range all {
+		if i >= maxEvents {
+			break
+		}
+		if i == len(failing) {
+			w.add("## Other evidence from the run\n")
+		}
+		ev, found := events[ref]
+		w.event(ref, ev, found)
+	}
+	if len(all) > maxEvents {
+		hidden := all[maxEvents:]
+		var listed []string
+		for i, ref := range hidden {
+			if i >= maxListed {
+				break
+			}
+			listed = append(listed, w.span(ref))
+		}
+		more := ""
+		if len(hidden) > maxListed {
+			more = fmt.Sprintf(" and %d more", len(hidden)-maxListed)
+		}
+		w.add("Not shown here: " + strings.Join(listed, ", ") + more + ". They are in the run's events.jsonl.\n")
+	}
+
+	w.section("Re-check", ask["verification"])
+	w.add("## Follow-up trial\n")
+	w.add("After the change, run the same trial again into a new output folder (the old folder only resumes " +
+		"its saved attempt), then look for this ask in the new run's asks:\n")
+	w.add(fence(followUp))
+	masked, maskedOrder := M{}, []any{}
+	for _, kind := range MaskKinds {
+		if n := w.masked[kind]; n > 0 {
+			masked[kind] = int64(n)
+			maskedOrder = append(maskedOrder, kind)
+		}
+	}
+	order := []any{}
+	for _, k := range keyOrder(rules) {
+		order = append(order, k)
+	}
+	return strings.Join(w.parts, "\n"), M{"ask_id": askID, "replacements": w.replacements, "replacement_order": order,
+		"masked": masked, "masked_order": maskedOrder, "warnings": warnings}, nil
+}
+
+// ExportAskIssue writes <dest>/<ASK-ID>-issue.md (dest created with parents)
+// and returns AskIssue's summary with files and dest added. It fails as
+// AskIssue does, and when the file exists and force is false.
+func ExportAskIssue(runDir, dest, askID string, force bool, o ExportOpts) (M, error) {
+	text, summary, err := AskIssue(runDir, askID, o)
+	if err != nil {
+		return nil, err
+	}
+	name := util.Str(summary["ask_id"]) + "-issue.md"
+	target := filepath.Join(dest, name)
+	st, err := os.Lstat(target)
+	if err == nil && !force {
+		return nil, &Error{pyfmt.CleanPath(dest+"/"+name) + " exists; pass --force to overwrite it"}
+	}
+	if err := os.MkdirAll(dest, 0o777); err != nil {
+		return nil, err
+	}
+	if err == nil && st.Mode()&os.ModeSymlink != 0 { // never write through a link into another file
+		if err := os.Remove(target); err != nil {
+			return nil, err
+		}
+	}
+	if err := os.WriteFile(target, []byte(text), 0o644); err != nil {
+		return nil, err
+	}
+	if err := os.Chmod(target, 0o644); err != nil {
+		return nil, err
+	}
+	summary["files"] = []any{name}
+	summary["dest"] = pyfmt.CleanPath(dest)
+	return summary, nil
+}

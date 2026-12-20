@@ -1,0 +1,306 @@
+"""Offline tests for `ajx export --ask ID --format issue`: one ask as a Markdown text made to be pasted
+into a public tracker. Synthetic run directories only; every planted secret, name and address is
+invented and built from pieces."""
+
+import hashlib
+import json
+import re
+import shutil
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE.parent / "lib"))
+sys.path.insert(0, str(HERE))
+
+from ajx import export, export_issue  # noqa: E402
+from ajx.util import write_json  # noqa: E402
+from test_export import _layout, _run_cli, _run_dir  # noqa: E402
+
+EXAMPLE = HERE.parents[2] / "docs" / "example-report"
+
+FAKE_CLOUD_KEY = "AK" + "IA" + "FAKEFAKEFAKE0000"
+FAKE_HUB_TOKEN = "gh" + "p_" + "Fake0" * 8
+FAKE_MODEL_KEY = "sk" + "-" + "fake-" + "0a" * 12
+FAKE_WEB_TOKEN = "ey" + "J" + "a" * 12 + "." + "ey" + "J" + "b" * 12 + "." + "c" * 12
+FAKE_PASSWORD = "Fake-Pass-Word-1"
+OTHER_HOME = "/ho" + "me/" + "fakeperson"
+MAC_HOME = "/Us" + "ers/" + "fakeperson"
+FAKE_MAIL = "fake.person" + "@" + "example.com"
+FAKE_KEY_BLOCK = "-----BEGIN " + "RSA PRIVATE KEY-----\nFAKEFAKEFAKE\n-----END " + "RSA PRIVATE KEY-----"
+FAKE_ACCOUNT = "123456789012"
+
+
+def _tool(eid, command, output, failed):
+    return {"eid": eid, "kind": "tool", "name": "shell", "input": "command: " + command,
+            "input_raw": {"command": command}, "output": output, "is_error": failed}
+
+
+def _ask(ask_id, title, *refs):
+    return {"id": ask_id, "title": title, "requested_behavior": f"Do the thing for {ask_id}.",
+            "how_observed": "It did not work.", "consequence": "Time was lost.", "workaround": None,
+            "verification": "Run it again; it must work.", "event_refs": list(refs)}
+
+
+def _issue_run(tmp, asks, events):
+    lay = _layout(Path(tmp).resolve())
+    d = _run_dir(Path(tmp).resolve() / "out", lay)
+    write_json(d / "asks.json", {"asks": asks})
+    (d / "events.jsonl").write_text("".join(json.dumps(ev) + "\n" for ev in events), encoding="utf-8")
+    return d, lay
+
+
+def _outside_fences(case, text):
+    """The lines that are not inside a code block; fails when a block is left open."""
+    out, fence = [], ""
+    for line in text.split("\n"):
+        m = re.match("^(`{3,})(.*)$", line)
+        if not fence and m:
+            case.assertEqual(m.group(2), "text", line)
+            fence = m.group(1)
+        elif fence and m and len(m.group(1)) >= len(fence) and not m.group(2).strip(" "):
+            case.assertEqual(m.group(1), fence, line)
+            fence = ""
+        elif not fence:
+            out.append(line)
+    case.assertEqual(fence, "", "a code block is left open")
+    return out
+
+
+def _prose_is_ours(case, text):
+    """No line outside the code blocks carries, outside its code spans, anything a tracker acts on."""
+    for line in _outside_fences(case, text):
+        bare = line
+        while True:
+            m = re.search("`+", bare)
+            if not m:
+                break
+            close = next((c for c in re.finditer("`+", bare[m.end():]) if len(c.group()) == len(m.group())), None)
+            case.assertIsNotNone(close, f"unclosed code span in {line!r}")
+            bare = bare[:m.start()] + bare[m.end() + close.end():]
+        for bad in ("@", "http", "www.", "](", "<a", "#1", "!["):
+            case.assertNotIn(bad, bare, line)
+
+
+class AskIssueTest(unittest.TestCase):
+    def test_bundled_example_stays_readable(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            text, summary = export_issue.ask_issue(EXAMPLE / "runs" / "baseline-codex-r1", "ASK-001", home=tmp)
+        for want in ("# `Make the quick-start export command executable`\n",
+                     "Ask `ASK-001` from an AJX trial of `Demo Export CLI` version `1.2.0`, run `baseline-codex-r1`.",
+                     "## Failing command\n\nEvent `E-003`, tool `shell`, failed:\n\n```text\n"
+                     "demo-export export --format csv --out report.csv\n```\n\nOutput:\n\n```text\nUnknown option: --out\n```\n",
+                     "## Re-check\n\n```text\nRun the documented command in a fresh workspace; it must produce a 100-row CSV.\n```\n",
+                     "```text\najx ci trial.toml --output <new-folder>\n```\n"):
+            self.assertIn(want, text)
+        self.assertNotIn("removed>", text.replace("a marker such as `<secret removed>`", "", 1))
+        self.assertEqual(summary["masked"], {})
+        _prose_is_ours(self, text)
+
+    def test_planted_secrets_homes_and_account_names_are_masked(self):
+        leak = "\n".join([
+            "export AWS_ACCESS_KEY_ID=" + FAKE_CLOUD_KEY,
+            "token " + FAKE_HUB_TOKEN + " and key " + FAKE_MODEL_KEY,
+            "curl -H 'Authorization: Bearer " + FAKE_WEB_TOKEN + "' https://fakeperson:" + FAKE_PASSWORD + "@host.example.com/x",
+            'db_password = "' + FAKE_PASSWORD + '"',
+            "tool login --password " + FAKE_PASSWORD + " --user fakeperson",
+            "Account: " + FAKE_ACCOUNT + " arn:aws:iam::" + FAKE_ACCOUNT + ":role/fake",
+            "cat " + OTHER_HOME + "/.config/x " + MAC_HOME + "/y",
+            "mail " + FAKE_MAIL,
+            FAKE_KEY_BLOCK])
+        with tempfile.TemporaryDirectory() as tmp:
+            ask = _ask("ASK-001", "Leak " + FAKE_HUB_TOKEN, "E-001", "E-002")
+            ask["requested_behavior"] = "Stop printing " + FAKE_MODEL_KEY + " for " + FAKE_MAIL
+            d, lay = _issue_run(tmp, [ask], [])
+            events = [_tool("E-001", leak, leak + "\nran in " + lay["paths"]["workspace"] + "/src under " + lay["home"] + "/notes", True),
+                      {"eid": "E-002", "kind": "text", "text": "I saw " + FAKE_CLOUD_KEY + " in " + OTHER_HOME}]
+            (d / "events.jsonl").write_text("".join(json.dumps(ev) + "\n" for ev in events), encoding="utf-8")
+            text, summary = export_issue.ask_issue(d, "ASK-001", home=lay["home"])
+        for bad in (FAKE_CLOUD_KEY, FAKE_HUB_TOKEN, FAKE_MODEL_KEY, FAKE_WEB_TOKEN, FAKE_PASSWORD, "fakeperson", FAKE_ACCOUNT,
+                    FAKE_MAIL, "FAKEFAKE", lay["home"], lay["paths"]["workspace"]):
+            self.assertNotIn(bad, text)
+        for want in ("<secret removed>", "<private key removed>", "<account removed>", "<user removed>", "<email removed>",
+                     "/workspace/src", "~/notes"):
+            self.assertIn(want, text)
+        self.assertEqual(list(summary["masked"]), list(export_issue.MASK_KINDS))
+        _prose_is_ours(self, text)
+
+    def test_run_text_cannot_leave_its_code_block(self):
+        hostile = ("ok\n```\n# Injected heading\n@fakeperson please see https://host.example.com [x](https://host.example.com) "
+                   "fixes #1\n````\n~~~\n<a href=\"https://host.example.com\">x</a>\n`````` six")
+        with tempfile.TemporaryDirectory() as tmp:
+            ask = _ask("ASK-001", "Title with `ticks` @fakeperson [x](https://host.example.com)\n\n# heading #1", "E-001", "E-002")
+            ask["requested_behavior"] = hostile
+            d, lay = _issue_run(tmp, [ask], [_tool("E-001", hostile, hostile, True),
+                                             {"eid": "E-002", "kind": "text", "text": hostile}])
+            write_json(d / "run.json", {"product": {"name": "prod @fakeperson\n\n# h", "version": "`1` https://host.example.com"},
+                                        "task_stop_reason": "timeout @fakeperson"})
+            text, _ = export_issue.ask_issue(d, "ASK-001", home=lay["home"])
+        _prose_is_ours(self, text)
+        self.assertIn("\n```````text\nok\n```\n# Injected heading\n", text)
+        headings = [line for line in _outside_fences(self, text) if line.startswith("#")]
+        self.assertEqual([h for h in headings if not re.match("^(# `|## [A-Z][A-Za-z -]+$)", h)], [])
+
+    def test_long_and_binary_output_is_cut_with_a_marker(self):
+        many = "\n".join(f"line {i}" for i in range(500))
+        with tempfile.TemporaryDirectory() as tmp:
+            refs = [f"E-{i:03d}" for i in range(1, 31)]
+            events = [_tool(ref, "x" * 5000, many, i % 2 == 1) for i, ref in enumerate(refs)]
+            events[0]["output"] = "a\x00\x01\x02\x1b[31mred\x7f\u202e\u2066b\r\nc\rd"
+            ask = _ask("ASK-001", "t" * 900, *refs)
+            for key in ("requested_behavior", "how_observed", "consequence", "workaround", "verification"):
+                ask[key] = ("w" * 99 + " ") * 400
+            d, lay = _issue_run(tmp, [ask], events)
+            text, _ = export_issue.ask_issue(d, "ASK-001", home=lay["home"])
+            self.assertLess(len(text), 60000)
+            for want in ("line 11\n[... 481 lines cut by ajx ...]\nline 493\n", " [... 4800 more characters cut by ajx]",
+                         " and 5 more. They are in the run's events.jsonl.", "# `" + "t" * 200 + "...`\n"):
+                self.assertIn(want, text)
+            ask["event_refs"] = ["E-001"]
+            write_json(d / "asks.json", {"asks": [ask]})
+            text, _ = export_issue.ask_issue(d, "ASK-001", home=lay["home"])
+        self.assertIn("```text\na\ufffd[31mred\ufffdb\nc\nd\n```\n", text)
+
+    def test_nearby_inputs(self):
+        asks = [_ask("ASK-001", "No failing command", "E-002", "E-003"),
+                _ask("ASK-002", "Several events", "E-001", "E-001", "E-002", "E-009", "E-004"),
+                _ask("ASK-003", "No events"), {"id": "ASK-004"}, {"id": "../../etc"}, "junk", {"id": 5}]
+        events = [_tool("E-001", "tool --bad", "no such flag", True), _tool("E-002", "tool --help", "", False),
+                  {"eid": "E-003", "kind": "text", "text": "a note"}, {"eid": "E-004", "kind": "usage"}]
+        with tempfile.TemporaryDirectory() as tmp:
+            d, lay = _issue_run(tmp, asks, events)
+            text, _ = export_issue.ask_issue(d, "ask-001", home=lay["home"])
+            self.assertIn("## Failing command\n\nNo failing command was recorded for this ask.\n\n## Other evidence from the run\n\n"
+                          "Event `E-002`, tool `shell`:\n\n```text\ntool --help\n```\n\nOutput: none recorded.\n\n"
+                          "Event `E-003`, the agent's note:\n\n```text\na note\n```\n", text)
+            text, _ = export_issue.ask_issue(d, "ASK-002", home=lay["home"])
+            self.assertIn("Event `E-001`, tool `shell`, failed:", text)
+            self.assertIn("Event `E-009`: not found in the run's events.\n", text)
+            self.assertIn("Event `E-004`: no command or text recorded.\n", text)
+            self.assertEqual(text.count("Event `E-001`"), 1)
+            text, _ = export_issue.ask_issue(d, "ASK-003", home=lay["home"])
+            self.assertIn("## Failing command\n\nNo failing command was recorded for this ask.\n\n## Re-check\n", text)
+            text, _ = export_issue.ask_issue(d, "ASK-004", home=lay["home"])
+            self.assertIn("# (not recorded)\n", text)
+            for ask_id, want in (("ASK-009", "ask ASK-009 not found in f-r1; asks: ASK-001, ASK-002, ASK-003, ASK-004"),
+                                 ("../../etc", "an ask id looks like ASK-001"), ("", "an ask id looks like ASK-001")):
+                with self.assertRaisesRegex(export.ExportError, re.escape(want)):
+                    export_issue.ask_issue(d, ask_id, home=lay["home"])
+            write_json(d / "asks.json", {"asks": []})
+            with self.assertRaisesRegex(export.ExportError, "f-r1: no asks recorded in asks.json; there is nothing to export"):
+                export_issue.ask_issue(d, "ASK-001", home=lay["home"])
+            (d / "asks.json").write_text("{not json")
+            with self.assertRaisesRegex(export.ExportError, "f-r1: asks.json is unreadable in "):
+                export_issue.ask_issue(d, "ASK-001", home=lay["home"])
+            (d / "asks.json").unlink()
+            with self.assertRaisesRegex(export.ExportError, "f-r1: cannot export an ask without asks.json in "):
+                export_issue.ask_issue(d, "ASK-001", home=lay["home"])
+
+    def test_run_that_failed_or_was_cut_off(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            d, lay = _issue_run(tmp, [_ask("ASK-001", "Cut off", "E-001")], [_tool("E-001", "tool", "partial", True)])
+            write_json(d / "run.json", {"task_outcome_verified": "failed"})
+            write_json(d / "state.json", {"execute": {"stop_reason": "interrupted"}})
+            with open(d / "events.jsonl", "ab") as fh:
+                fh.write(b'{"eid": "E-002", "kind": "tool", "outp\n\n[1, 2]\n"text"\n{"eid": 7}\n\xff\xfe{}')
+            text, _ = export_issue.ask_issue(d, "ASK-001", home=lay["home"])
+            self.assertIn("Note: the agent's run did not complete (stop reason `interrupted`), so the evidence may be partial.\n", text)
+            self.assertIn("Note: the task's verified outcome was `failed`.\n", text)
+            self.assertIn("```text\npartial\n```\n", text)
+            for name in ("run.json", "state.json", "events.jsonl"):
+                (d / name).unlink()
+            text, summary = export_issue.ask_issue(d, "ASK-001", home=lay["home"])
+            self.assertIn("Ask `ASK-001` from an AJX trial, run `f-r1`.", text)
+            self.assertIn("Event `E-001`: not found in the run's events.\n", text)
+            self.assertEqual(len(summary["warnings"]), 1)
+
+    def test_one_file_is_written_and_an_existing_one_is_kept(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            d, lay = _issue_run(tmp, [_ask("ASK-001", "One", "E-001")], [_tool("E-001", "tool", "out", True)])
+            dest = d.parents[1] / "share" / "f-r1"
+            summary = export_issue.export_ask_issue(d, dest, "ask-001", home=lay["home"])
+            self.assertEqual([p.name for p in dest.iterdir()], ["ASK-001-issue.md"])
+            self.assertEqual(summary["files"], ["ASK-001-issue.md"])
+            self.assertEqual((dest / "ASK-001-issue.md").read_text(encoding="utf-8"),
+                             export_issue.ask_issue(d, "ASK-001", home=lay["home"])[0])
+            with self.assertRaisesRegex(export.ExportError, "/ASK-001-issue.md exists; pass --force to overwrite it$"):
+                export_issue.export_ask_issue(d, dest, "ASK-001", home=lay["home"])
+            victim = dest.parent / "victim.txt"
+            victim.write_text("keep me")
+            (dest / "ASK-001-issue.md").unlink()
+            (dest / "ASK-001-issue.md").symlink_to(victim)
+            export_issue.export_ask_issue(d, dest, "ASK-001", home=lay["home"], force=True)
+            self.assertEqual(victim.read_text(), "keep me")
+
+    def test_mask_rules_one_by_one(self):
+        for text, want in (
+                ("left-pad@1.3.0 and pkg@latest stay", "left-pad@1.3.0 and pkg@latest stay"),
+                ("Unknown option: --out", "Unknown option: --out"),
+                ("bearer of bad news", "bearer of bad news"),
+                ("https://host.example.com/a?b=c", "https://host.example.com/a?b=c"),
+                ("git clone https://x-access-token:abc" + "@" + "host.example.com/r.git",
+                 "git clone https://<secret removed>@host.example.com/r.git"),
+                ("API_KEY=abc;next", "API_KEY=<secret removed>;next"),
+                ("--api-key abc --verbose", "--api-key <secret removed> --verbose"),
+                ("--token --verbose", "--token --verbose"),
+                ("USER=fakeperson LOGNAME=x", "USER=<account removed> LOGNAME=x"),
+                ("token=" + FAKE_HUB_TOKEN, "token=<secret removed>"),
+                ("-----BEGIN " + "OPENSSH PRIVATE KEY-----\nabc", "<private key removed>"),
+                (MAC_HOME + "/a b", "/Users/<user removed>/a b")):
+            self.assertEqual(export_issue.mask(text), want)
+
+
+class PlainExportUnchangedTest(unittest.TestCase):
+    def test_plain_export_bytes_are_unchanged(self):
+        """The three files of an export without the new flags keep the bytes the code before this
+        change wrote for the same synthetic run (hashes recorded from main at 1ac6cf1)."""
+        lay = _layout("/srv/fixed")
+        with tempfile.TemporaryDirectory() as tmp:
+            d = _run_dir(Path(tmp) / "out", lay)
+            (d / "asks.json").write_text('{"asks": [{"id": "ASK-001", "title": "x"}]}')
+            (d / "events.jsonl").write_text("{}\n")
+            dest = Path(tmp) / "share"
+            summary = export.export_run(d, dest, home=lay["home"])
+            got = {p.name: hashlib.sha256(p.read_bytes()).hexdigest() for p in dest.iterdir()}
+        self.assertEqual(got, {"report.html": "72f4bcc52205fb7487250c911f696ca7231682ea77400a4b19058c15352fdc8f",
+                               "journey.html": "0d33497e1f58641ca9f15b3f0b58b5999887a37d3e6f71e0a5dd65bf31b1fd54",
+                               "asks.md": "cfc3eeafc2d3af6f892369a38c4f4bd8fd7b635d8f44ab6d07cb9bf4fff87e16"})
+        self.assertEqual(summary["replacements"], {"/agent-home/.config/harness": 3, "/agent-home/.cache": 1, "/workspace": 5,
+                                                   "/agent-home": 1, "/agent-home/attempt": 1, "/agent-home/attempts": 0, "~": 2})
+        self.assertEqual(summary["warnings"], [])
+
+
+class ExportAskCliTest(unittest.TestCase):
+    def test_issue_export_over_the_bundled_example(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp) / "matrix"
+            shutil.copytree(EXAMPLE, out)
+            base = ["export", str(out), "--run", "baseline-codex-r1"]
+            code, stdout, stderr = _run_cli(base + ["--ask", "ask-001", "--format", "issue"])
+            self.assertEqual(code, 0, stderr)
+            share = out / "share" / "baseline-codex-r1"
+            self.assertEqual(stdout.splitlines()[0], str(share / "ASK-001-issue.md"))
+            self.assertIn("masked by pattern: nothing matched\n", stderr)
+            self.assertIn("Read ASK-001-issue.md before you paste it anywhere: AJX masks by pattern only", stderr)
+            self.assertIn("It can miss a secret", stderr)
+            self.assertEqual([p.name for p in share.iterdir()], ["ASK-001-issue.md"])
+            code, _, stderr = _run_cli(base + ["--ask", "ASK-001", "--format", "issue"])
+            self.assertEqual(code, 1)
+            self.assertIn("/ASK-001-issue.md exists; pass --force to overwrite it", stderr)
+            self.assertEqual(_run_cli(base + ["--ask", "ASK-001", "--format", "issue", "--force"])[0], 0)
+            for args, want in (
+                    (["--ask", "ASK-001"], "export: --ask needs --format issue\n"),
+                    (["--format", "issue"], "export: --format issue needs --ask with an ask id such as ASK-001\n"),
+                    (["--ask", "ASK-001", "--format", "html"], "export: --format takes issue, not 'html'\n"),
+                    (["--format", ""], "export: --format takes issue, not ''\n"),
+                    (["--ask", "../x", "--format", "issue"], "export: --ask takes an ask id such as ASK-001, not '../x'\n"),
+                    (["--ask", "", "--format", "issue"], "export: --ask takes an ask id such as ASK-001, not ''\n"),
+                    (["--ask", "ASK-099", "--format", "issue"],
+                     "export: ask ASK-099 not found in baseline-codex-r1; asks: ASK-001, ASK-002, ASK-003\n")):
+                self.assertEqual(_run_cli(base + args), (1, "", want), args)
+
+
+if __name__ == "__main__":
+    unittest.main()
