@@ -236,9 +236,10 @@ that kept file. Use `--force` only when you intend to replace existing trial fil
 The interactive wizard still composes its prompt from the task and materials
 entered in the form; a supplied task file is kept verbatim instead.
 
-The Python alternative also accepts `--task`, `--task-file`, and
-`--max-budget-usd`. A requested budget is not a cap on the whole investigation:
-reporting and separately launched inner trials have their own costs.
+The Python alternative also accepts `--task`, `--task-file`,
+`--product-version-cmd` and `--max-budget-usd`. A requested budget is not a cap
+on the whole investigation: reporting and separately launched inner trials have
+their own costs.
 
 Generated checks include their explicit `type`, including `type = "shell"`.
 Older trial files that omit this field still default to shell checks.
@@ -573,6 +574,9 @@ ajx completion fish | source           # fish
 - `ajx validate` ends with the `ADVICE` checklist; the Python CLI does not print it.
 - `ajx --help` and the usage lines list the added commands and options. Error
   messages for usage mistakes are otherwise the same, with exit code 2.
+- A shortened option can mean something else where the Go CLI has more options:
+  `ajx init --rep NAME` is `--reporter` in the Python CLI and ambiguous in the Go
+  CLI (`--reporter`, `--reporter-model`, `--repetitions`). Write options in full.
 - JSON files list keys in sorted order.
 - `ajx init` writes TOML-escaped values. The Python CLI substitutes values
   unescaped, so a product name containing a quote produces an invalid trial there.

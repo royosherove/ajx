@@ -1352,14 +1352,17 @@ class PortableReporterTest(unittest.TestCase):
     def test_init_product_version_cmd_is_written_and_prod_is_ambiguous_as_in_the_native_cli(self):
         with tempfile.TemporaryDirectory() as tmp:
             default_line = 'product_version_cmd = ""          # e.g. "mytool --version"; recorded before and after each run\n'
-            for i, cmd in enumerate(("jq --version", 'tool -v # "q" \\ caf\u00e9\t{x}', "x" * 40)):
+            for i, cmd in enumerate(("jq --version", 'tool -v # "q" \\ caf\u00e9\t{x}', "x" * 40, "v")):
                 trial = Path(tmp) / f"cmd-{i}"
                 code, _ = _run_cli(["init", str(trial), "--product", "demo", "--product-version-cmd", cmd])
                 self.assertEqual(code, 0)
                 self.assertEqual(specmod.load(trial / "trial.toml")["trial"]["product_version_cmd"], cmd)
                 self.assertNotIn(default_line, (trial / "trial.toml").read_text())
             text = (Path(tmp) / "cmd-0" / "trial.toml").read_text()
-            self.assertIn('product_version_cmd = "jq --version"  # e.g. "mytool --version"; recorded', text)
+            self.assertIn('product_version_cmd = "jq --version" # e.g. "mytool --version"; recorded', text)
+            # a short value leaves the comment in its column
+            self.assertIn('product_version_cmd = "v"         # e.g. "mytool --version"; recorded',
+                          (Path(tmp) / "cmd-3" / "trial.toml").read_text())
             for i, args in enumerate(([], ["--product-version-cmd", ""])):
                 trial = Path(tmp) / f"plain-{i}"
                 code, _ = _run_cli(["init", str(trial), "--product", "demo"] + args)
@@ -1369,7 +1372,7 @@ class PortableReporterTest(unittest.TestCase):
             trial = Path(tmp) / "short"
             err = io.StringIO()
             with self.assertRaises(SystemExit) as exc, contextlib.redirect_stderr(err):
-                _run_cli(["init", "--prod", "p", str(trial)])
+                _cli().main(["init", "--prod", "p", str(trial)])
             self.assertEqual(exc.exception.code, 2)
             self.assertIn("ajx init: error: ambiguous option: --prod could match --product, --product-version-cmd\n",
                           err.getvalue())
