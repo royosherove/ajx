@@ -50,7 +50,7 @@ environment of the process that opened the console, including its credential var
 
 | Tab | What you can do |
 |---|---|
-| Plan | Review the trial as a short list beside one Start card, and change any part of it; everything else is under **More settings** (see [The Plan editor](#the-plan-editor)). The **Best result** checklist reviews the setup. Edit `trial.toml` directly under More settings, in **Advanced: details and trial.toml**; an edit is saved only if AJX can load it. Check readiness, then start, resume, finish a report, or run again. |
+| Plan | Review the trial as a short list with one Start card, and change any part of it; the other settings are under **More settings** (see [The Plan editor](#the-plan-editor)). The **Best result** checklist reviews the setup. Edit `trial.toml` directly under More settings, in **Advanced: details and trial.toml**; an edit is saved only if AJX can load it. Check readiness, then start, resume, finish a report, or run again. |
 | Live | Watch every attempt on a map of the trial, with a pulse on what each one is doing now (see [The Live tab](#the-live-tab)). Each attempt shows its stages, model, the worker's latest events and any error it stopped with, the files in its workspace, verification, cleanup and reporting, plus AJX's own output. Stop or restart a run, or retry cleanup when it was not confirmed. |
 | Results | Read each attempt's verified outcome first, then its journey as a timeline of labeled steps, then the asks, helpful behavior and gates (see [The Results tab](#the-results-tab)). With more than one attempt, a table compares them one row per attempt. Open the report, the journey and `asks.md`. Export a run for a team, or rebuild the reports without model calls. |
 | Activity | See everything you, your agent, the console and the runner did, as one story. Send a message to your agent and see whether it answered. |
@@ -67,7 +67,7 @@ agents show stages only until the report lists every event.
 The Plan tab opens on one short path:
 
 - **A short list:** what is tested, the task, how success is checked, who runs it, and the time
-  and cost limit, each with its current value. A row opens its editor.
+  and cost limit, each with its current value. Each row but the first opens its editor.
 - **The Start card:** the readiness result, the Start button, and what to know before you start:
   where the worker runs, that it runs commands without asking first, what can cost money, and how
   to stop a run. The demo says that its worker is simulated and costs nothing.
@@ -82,9 +82,9 @@ The Plan tab opens on one short path:
 
 Click a row or a box to edit it. The page updates as you type. Press Esc or **Close** to close
 the editor. Rarely used fields are folded inside an editor.
-A console link ending in `#open=task` (or `checks`, `run`, `reporter`, `account`, `advanced`,
-`worker-<name>`, `env-<name>`) opens that editor when the page loads; `advanced` is the output
-folder.
+A console link with `&open=task` added after its key (or `checks`, `run`, `reporter`, `account`,
+`advanced`, `worker-<name>`, `env-<name>`) opens that editor when the page loads; `advanced` is
+the output folder, and the environment on your machine is `env-@local`.
 
 - **Best result** lists ten checks for a trustworthy setup, such as a success check of the actual
   outcome, a neutral prompt, a clean baseline worker, enough attempts to see variance, a strong
@@ -94,7 +94,8 @@ folder.
   about setup quality, not a guarantee of a good result. Only real errors block saving.
 - **Recipes** change several settings at once: a first-time-user baseline, a comparison of two
   models, with versus without a skill, and a cloud task run safely. Open one to see each change
-  and the rows and boxes it touches before you press **Apply**.
+  before you press **Apply recipe**. The rows and boxes it touches are outlined; open More
+  settings to see the ones there.
 - **Unsaved changes** collect in a bar at the bottom, which shows only while there is something
   to save, undo or reload. Use **Save**, **Discard** or **Undo**.
   **What this writes** shows the exact `trial.toml` and prompt diff, or the whole file. Start and
@@ -104,7 +105,7 @@ folder.
   `[auth.*]` table. It holds only `${VAR}` references, which are read from the terminal that
   started the console. No secret is written.
 - If your agent or an editor changes something the editor shows while you have unsaved edits, the
-  bar says so. **Reload** shows the new version and drops your edits. A change the editor does
+  bar says so. **Reload** asks first, then shows the new version and drops your edits. A change the editor does
   not show, such as a new comment, keeps your edits.
 - Saving rewrites only the sections you changed. Other keys, sections and comments stay as written.
   Settings the editor does not show, such as directory mounts, are kept as written. Change those
