@@ -40,7 +40,7 @@ func fixtureLine(t *testing.T, trialFile string) string {
 // is, so the file holds no home path and loads from any current folder.
 func TestRelativeFixtureStaysRelativeToTheTrialFolder(t *testing.T) {
 	root := real(t, t.TempDir())
-	for _, dir := range []string{"trial/inside", "shared/orders", "elsewhere", "target"} {
+	for _, dir := range []string{"trial/inside", "trial/..data", "shared/orders", "elsewhere", "target"} {
 		if err := os.MkdirAll(filepath.Join(root, dir), 0o755); err != nil {
 			t.Fatal(err)
 		}
@@ -64,6 +64,7 @@ func TestRelativeFixtureStaysRelativeToTheTrialFolder(t *testing.T) {
 		{"a fixture that is a link keeps its name", "trial", "trial/linked", `"linked"`, "target"},
 		{"absolute stays absolute", "trial", filepath.Join(root, "shared", "orders"),
 			tomlString(filepath.Join(root, "shared", "orders")), "shared/orders"},
+		{"absolute inside, a name that starts with dots", "trial", filepath.Join(root, "trial", "..data"), `"..data"`, "trial/..data"},
 		{"absolute inside is written relative, as before", "trial", filepath.Join(root, "trial", "inside"), `"inside"`, "trial/inside"},
 	}
 	for _, c := range cases {
