@@ -147,7 +147,7 @@ def acquire_lock(out_dir):
     for _ in range(5):
         try:
             fd = os.open(path, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o644)
-        except PermissionError as problem:  # another user's lock: still a refusal, not a crash
+        except OSError as problem:  # another user's lock, or a link: still a refusal, not a crash
             info = _lock_record(path)
             if info.get("pid"):
                 raise LockedError(f"another ajx (pid {info['pid']}) is running this matrix since {info.get('at')}; "
