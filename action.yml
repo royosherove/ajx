@@ -47,7 +47,14 @@ runs:
         AJX_ACTION_POLICY: ${{ inputs.policy }}
       run: |
         set -euo pipefail
-        fail() { printf '::error title=AJX CI::%s\n' "$1"; exit 2; }
+        # Every way out sets the outputs. Without a run of `ajx ci` there is no
+        # verdict to trust: inconclusive, the code of an invalid configuration.
+        fail() {
+            echo '::endgroup::'
+            printf '::error title=AJX CI::%s\n' "$1"
+            printf 'verdict=inconclusive\nexit-code=2\nresults-dir=\n' >> "$GITHUB_OUTPUT"
+            exit 2
+        }
 
         case "$RUNNER_OS" in
             Linux|macOS) ;;
@@ -64,20 +71,25 @@ runs:
         if [[ "$AJX_ACTION_VERSION" == source ]]; then
             command -v go >/dev/null 2>&1 ||
                 fail 'version: source builds ajx and needs Go on the runner; add actions/setup-go before this step, or name a release tag'
+            go version || true
             # vendor/ holds every dependency, so the build downloads no module.
-            (cd "$GITHUB_ACTION_PATH" && CGO_ENABLED=0 GOFLAGS=-mod=vendor go build -o "$tools/ajx" ./cmd/ajx)
+            # The caller's Go settings must not change what is built.
+            (cd "$GITHUB_ACTION_PATH" &&
+                env -u GOOS -u GOARCH CGO_ENABLED=0 GOFLAGS=-mod=vendor GOWORK=off go build -o "$tools/ajx" ./cmd/ajx) ||
+                fail 'could not build ajx; it needs the Go version that the go.mod of the Action names, or a newer one (see the lines above)'
             ajx="$tools/ajx"
         elif [[ "$AJX_ACTION_VERSION" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
             # The installer of this commit checks the download against the
             # release's SHA256SUMS. A HOME of its own keeps the runner's untouched.
             mkdir "$tools/home"
             HOME="$tools/home" bash "$GITHUB_ACTION_PATH/install.sh" --version "$AJX_ACTION_VERSION" \
-                --no-skills --no-path --no-progress --no-summary
+                --no-skills --no-path --no-progress --no-summary ||
+                fail "could not install ajx $AJX_ACTION_VERSION (see the lines above)"
             ajx="$tools/home/.local/bin/ajx"
         else
             fail 'version must be "source" or a release tag such as v1.2.3'
         fi
-        "$ajx" --version
+        "$ajx" --version || fail 'the ajx that was fetched does not run'
         echo '::endgroup::'
 
         out=$AJX_ACTION_OUTPUT_DIR
@@ -86,9 +98,27 @@ runs:
         args=(ci "--output=$out")
         if [[ -n "$AJX_ACTION_POLICY" ]]; then args+=("--policy=$AJX_ACTION_POLICY"); fi
 
+        # What a trial prints must not reach the runner as a workflow command.
+        token=$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')
+        [[ ${#token} -eq 32 ]] || fail 'could not make a random token'
+        echo "::stop-commands::$token"
+
         # "--" ends the options, so a trial path that starts with "-" stays a path.
+        # The runner signals only this shell when a job is cancelled; pass the
+        # signal on, so `ajx ci` stops its worker, cleans up and writes its result.
+        "$ajx" "${args[@]}" -- "$AJX_ACTION_TRIAL" </dev/null &
+        pid=$!
+        trap 'kill -INT "$pid" 2>/dev/null || true' INT
+        trap 'kill -TERM "$pid" 2>/dev/null || true' TERM
         code=0
-        "$ajx" "${args[@]}" -- "$AJX_ACTION_TRIAL" </dev/null || code=$?
+        wait "$pid" || code=$?
+        while kill -0 "$pid" 2>/dev/null; do
+            code=0
+            wait "$pid" || code=$?
+        done
+        trap - INT TERM
+        echo "::$token::"
+
         case "$code" in
             0) verdict=passed ;;
             1) verdict=failed ;;

@@ -31,6 +31,8 @@ jobs:
           - {case: failing check, os: ubuntu-latest, version: source, go: go.mod, break: 'true', verdict: failed, code: '1', outcome: failure}
           - {case: passing check, os: macos-15, version: source, go: go.mod, break: 'false', verdict: passed, code: '0', outcome: success}
           - {case: released ajx, os: ubuntu-latest, version: v1.2.3, go: none, break: 'false', verdict: passed, code: '0', outcome: success}
+          # No ajx is fetched: the outputs must still be set.
+          - {case: refused version, os: ubuntu-latest, version: latest, go: none, break: 'false', verdict: inconclusive, code: '2', outcome: failure}
     env:
       AJX_DEMO_PACE: '0'
     steps:
@@ -79,12 +81,15 @@ jobs:
           [[ "$VERDICT" == "$WANT_VERDICT" ]]
           [[ "$CODE" == "$WANT_CODE" ]]
           [[ "$OUTCOME" == "$WANT_OUTCOME" ]]
+          if [[ "$VERSION" == latest ]]; then [[ -z "$RESULTS" ]]; exit 0; fi
           [[ "$(jq -r .decision "$RESULTS/ci-result.json")" == "$WANT_VERDICT" ]]
           [[ "$(jq -r .exit_code "$RESULTS/ci-result.json")" == "$WANT_CODE" ]]
           test -s "$RESULTS/junit.xml"
           test -s "$RESULTS/ci-doctor.txt"
           # v1.2.3 is older than the summary; a build of this checkout writes it.
           if [[ "$VERSION" != source ]]; then exit 0; fi
+          # A workflow command still switched off here would be printed, not obeyed.
+          echo '::notice title=Action test::workflow commands work again after the Action'
           grep -q "^## AJX: .* $WANT_VERDICT\$" "$RESULTS/ci-summary.md"
           # The runner keeps each step's summary file here until the job ends, and
           # beside it the copy it uploads for the job page ("-scrubbed"). Both

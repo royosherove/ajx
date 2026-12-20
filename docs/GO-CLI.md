@@ -572,19 +572,25 @@ request.
 The step ends with the [exit code](#exit-codes) of `ajx ci`: `0` is `passed`,
 `1` is `failed`, every other code is `inconclusive`. So the step fails unless
 the verdict is `passed`. The outputs are set either way: read them in a later
-step with `if: ${{ !cancelled() }}`. The job page shows the step summary that
-`ajx ci` writes.
+step with `if: ${{ !cancelled() }}`. When `ajx` could not be fetched or an input
+was refused, nothing ran: `verdict` is `inconclusive`, `exit-code` is `2` and
+`results-dir` is empty. The job page shows the step summary that `ajx ci` writes.
 
-- `version: source` with a full commit ID is the only fixed pin: that commit
-  holds the code and every dependency. GitHub-hosted runners ship a Go that
-  fetches the Go version `go.mod` names; elsewhere add `actions/setup-go` first.
-  A release tag is a name that can be moved, and releases up to `v1.2.3` write
+- `version: source` with a full commit ID fixes the code and every dependency.
+  The Go compiler is the runner's: it must be the Go version that `go.mod`
+  names, or newer. An older Go fetches that version itself, unless
+  `GOTOOLCHAIN=local` is set, as `actions/setup-go` does; then use
+  `actions/setup-go` with `go-version: stable` before this step.
+- A release tag is a name that can be moved, and releases up to `v1.2.3` write
   no `ci-summary.md` and no step summary.
 - The Action reads no secret and no token, installs no harness, posts no
   comment and uploads nothing. Install the harness in a step before it, and
   pass what the harness needs as `env:` on the Action's step.
 - Do not run it under `pull_request_target`: the trial and the product come
   from the checkout, and that event would run a fork's code with your secrets.
+- When the job is cancelled, the Action passes the signal on, so `ajx ci` stops
+  its worker and cleans up. What the model did until then is still paid for.
+- Lines that the trial prints are not obeyed as workflow commands.
 - It needs `bash` and a Linux or macOS runner.
 
 ### What `ajx ci` does not cover
