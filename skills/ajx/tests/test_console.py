@@ -835,5 +835,69 @@ class StopAllCommandTest(unittest.TestCase):
             with mock.patch.object(cli.consolemod, "list_consoles", return_value=ours), contextlib.redirect_stdout(out):
                 self.assertEqual(cli.main(["console", "stop", "all"]), 0)  # never touches consoles outside the test
             self.assertIn("stopped 2 console(s); runs keep going", out.getvalue())
+            self.assertTrue(out.getvalue().startswith("stopping 2 console(s):\n  pid "), out.getvalue())
             for t in trials:
                 self.assertIsNone(console.server_info(t))
+
+    def _run(self, cli, argv, consoles=()):
+        """Run the command with a stand-in for stop_all: it hands over the given list and stops nothing."""
+        calls = []
+
+        def fake_stop_all(timeout=5, before=None):
+            calls.append(1)
+            before(list(consoles))
+            return len(consoles)
+
+        out, err = io.StringIO(), io.StringIO()
+        with mock.patch.object(cli.consolemod, "stop_all", fake_stop_all), contextlib.redirect_stdout(out), \
+                contextlib.redirect_stderr(err):
+            try:
+                code = cli.main(argv)
+            except SystemExit as exc:
+                code = exc.code
+        return code, out.getvalue(), err.getvalue(), len(calls)
+
+    def test_all_must_be_written_in_full(self):
+        cli = _cli()
+        for short in ("--al", "--a", "--al=1"):
+            with self.subTest(short):
+                code, out, err, calls = self._run(cli, ["console", "stop", short])
+                typed = short.split("=")[0]
+                self.assertEqual((code, out, calls), (2, "", 0))
+                self.assertTrue(err.endswith(
+                    f"ajx console stop: error: argument --all: write it in full; {typed} is not accepted\n"), err)
+        self.assertEqual(self._run(cli, ["console", "stop", "--json", "--al"])[::3], (2, 0))
+        # Shortened flags stay accepted everywhere else, also next to --all.
+        code, out, _, calls = self._run(cli, ["console", "stop", "--all", "--js"])
+        self.assertEqual((code, json.loads(out)["count"], calls), (0, 0, 1))
+        code, out, _, _ = self._run(cli, ["status", str(HERE), "--ta", "1"])
+        self.assertEqual(code, 0, out)
+
+    def test_stop_all_says_what_it_stops_first(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            mine, theirs = root / "here" / "trials" / "mine", root / "there" / "theirs"
+            mine.mkdir(parents=True)
+            theirs.mkdir(parents=True)
+            consoles = [{"pid": 4242, "trial": str(mine / "trial.toml"), "short": str(mine)},
+                        {"pid": 77, "trial": str(theirs / "trial.toml"), "short": str(theirs)}]
+            want = ("stopping 2 console(s):\n"
+                    f"  pid    4242  {mine}\n"
+                    f"  pid      77  {theirs}  (outside the current folder)\n"
+                    "stopped 2 console(s); runs keep going\n")
+            cli = _cli()
+            before = os.getcwd()
+            os.chdir(root / "here")
+            try:
+                for word in ("--all", "all"):
+                    self.assertEqual(self._run(cli, ["console", "stop", word], consoles)[:2], (0, want))
+                code, out, _, _ = self._run(cli, ["console", "stop", "--all", "--json"], consoles)
+            finally:
+                os.chdir(before)
+            self.assertEqual(code, 0)
+            self.assertEqual(json.loads(out), {"count": 2, "consoles": [
+                {"folder": str(mine), "other_folder": False, "pid": 4242, "trial": str(mine / "trial.toml")},
+                {"folder": str(theirs), "other_folder": True, "pid": 77, "trial": str(theirs / "trial.toml")}]})
+
+    def test_stop_all_with_nothing_running(self):
+        self.assertEqual(self._run(_cli(), ["console", "stop", "--all"])[:2], (0, "no console was running\n"))

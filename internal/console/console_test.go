@@ -1263,8 +1263,17 @@ func TestStopAllStopsEveryConsoleServerAndNoRun(t *testing.T) {
 	saved := listConsoles
 	listConsoles = func() []M { return ours } // never touch consoles outside the test
 	defer func() { listConsoles = saved }()
-	if n := StopAll(); n != 2 {
-		t.Fatalf("stopped %d", n)
+	told := 0
+	before := func(consoles []M) {
+		told = len(consoles)
+		for _, trial := range trials {
+			if ServerInfo(trial) == nil {
+				t.Errorf("%s was stopped before the list was given", trial)
+			}
+		}
+	}
+	if n := StopAll(before); n != 2 || told != 2 {
+		t.Fatalf("stopped %d, told of %d", n, told)
 	}
 	for _, trial := range trials {
 		if ServerInfo(trial) != nil {
