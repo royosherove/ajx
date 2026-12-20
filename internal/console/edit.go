@@ -10,6 +10,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -353,14 +354,26 @@ var stopRecorded = util.StopRecordedProcess
 // releaseAbandoned stops what a killed attempt in out left behind: the
 // worker's owner process and its control folder in the temporary folder.
 // Only a later start in the same folder would resume, and so release, such
-// an attempt; a fresh output folder never does. Each owner is reached through
-// the attempt's own launch record and proves itself with the record's token,
-// so nothing of another run is touched; one that cannot be reached is left.
+// an attempt; a fresh output folder never does. An attempt counts when its
+// own state says it launched a worker; its owner is reached through the
+// launch record beside that state and proves itself with the record's token.
+// One that cannot be reached is left. The attempts are released side by
+// side: an unreachable owner takes seconds to give up on.
 func releaseAbandoned(out string) {
 	records, _ := filepath.Glob(filepath.Join(out, "runs", "*", "execute.process.json"))
+	var wg sync.WaitGroup
 	for _, record := range records {
-		_ = stopRecorded(record)
+		state := readMap(filepath.Join(filepath.Dir(record), "state.json"))
+		if util.S(util.Get(state, "execute", "process_record")) == "" {
+			continue
+		}
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			_ = stopRecorded(record)
+		}()
 	}
+	wg.Wait()
 }
 
 // freshOutput points trial.output_dir at a new, empty folder next to the current one.
@@ -374,7 +387,6 @@ func freshOutput(trial, baseSha, actor string) (M, error) {
 		return nil, err
 	}
 	current := outputDir(trial, sp)
-	releaseAbandoned(current)
 	name := stampRe.ReplaceAllString(filepath.Base(current), "") + time.Now().Format("-20060102-150405")
 	target := filepath.Join(filepath.Dir(current), name)
 	value, err := filepath.Rel(filepath.Dir(trial), target)
@@ -393,6 +405,7 @@ func freshOutput(trial, baseSha, actor string) (M, error) {
 	if err != nil {
 		return nil, err
 	}
+	releaseAbandoned(current)
 	return M{"sha256": sha, "output_dir": value}, nil
 }
 

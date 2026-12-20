@@ -9,6 +9,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"sort"
 	"strings"
 	"sync"
 	"syscall"
@@ -1303,26 +1304,54 @@ func TestCopyDemoRefusesANonEmptyFolder(t *testing.T) {
 func TestAFreshOutputFolderReleasesWhatAKilledAttemptLeft(t *testing.T) {
 	d := newDemo(t, "0")
 	out := d.out()
+	attempt := func(run string, state M) string {
+		dir := filepath.Join(out, "runs", run)
+		record := filepath.Join(dir, "execute.process.json")
+		writeJSONFile(t, record, M{})
+		if state != nil {
+			writeJSONFile(t, filepath.Join(dir, "state.json"), state)
+		}
+		return record
+	}
+	launched := func(record string) M { return M{"execute": M{"process_record": record}} }
 	var want []string
 	for _, run := range []string{"demo-r1", "demo-r2"} {
-		dir := filepath.Join(out, "runs", run)
-		if err := os.MkdirAll(dir, 0o755); err != nil {
-			t.Fatal(err)
-		}
-		want = append(want, filepath.Join(dir, "execute.process.json"))
-		writeJSONFile(t, want[len(want)-1], M{})
+		want = append(want, attempt(run, launched("/where/the/folder/was/before/it/moved/execute.process.json")))
 	}
+	// Not an attempt of this folder: a record with no state beside it (a copy
+	// of another trial's record, say), and one whose state never launched a worker.
+	attempt("copied", nil)
+	attempt("never-launched", M{"stages": M{"prepare": M{"status": "done"}}})
 	writeJSONFile(t, filepath.Join(out, "runs", "demo-r1", "other.process.json"), M{})
 	writeJSONFile(t, filepath.Join(filepath.Dir(out), "execute.process.json"), M{})
+	var mu sync.Mutex
 	var got []string
 	saved := stopRecorded
-	stopRecorded = func(path string) error { got = append(got, path); return os.ErrNotExist }
+	stopRecorded = func(path string) error {
+		time.Sleep(300 * time.Millisecond) // an owner that cannot be reached takes seconds
+		mu.Lock()
+		defer mu.Unlock()
+		got = append(got, path)
+		return os.ErrNotExist
+	}
 	defer func() { stopRecorded = saved }()
+	// A switch that is refused changes nothing, so it releases nothing.
+	if _, err := freshOutput(d.trial, "not-the-file-on-disk", "user"); err == nil {
+		t.Fatal("a stale base was accepted")
+	}
+	if len(got) != 0 {
+		t.Fatalf("a refused switch released %v", got)
+	}
+	began := time.Now()
 	if _, err := freshOutput(d.trial, d.sha(), "user"); err != nil {
 		t.Fatal(err)
 	}
+	sort.Strings(got)
 	if strings.Join(got, "\n") != strings.Join(want, "\n") {
 		t.Fatalf("released %v, want %v", got, want)
+	}
+	if took := time.Since(began); took > 550*time.Millisecond {
+		t.Fatalf("the attempts were released one after another: %s", took)
 	}
 }
 
