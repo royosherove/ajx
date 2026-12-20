@@ -339,6 +339,72 @@ func copyTree(t *testing.T, src, dst string) {
 	}
 }
 
+// A trial that has not run yet shows only a table header; say so and name the next commands.
+func TestStatusBeforeAnyRunSaysSoAndNamesTheNextCommands(t *testing.T) {
+	offline(t)
+	dir := filepath.Join(t.TempDir(), "it's new")
+	if code, _, errText := run(t, "init", dir, "--product", "Demo", "--no-input"); code != 0 {
+		t.Fatal(errText)
+	}
+	file := filepath.Join(dir, "trial.toml")
+	quoted := "'" + strings.ReplaceAll(file, "'", `'"'"'`) + "'"
+	want := "No runs yet. Check the plan with: ajx validate " + quoted +
+		"\nWhen ready and authorized, start with: ajx run " + quoted + "\n"
+	for _, path := range []string{file, dir} {
+		code, text, _ := run(t, "status", path)
+		if code != 0 || !strings.HasPrefix(text, "run ") || !strings.HasSuffix(text, "  verified\n"+want) {
+			t.Errorf("status %s: code=%d\n%s", path, code, text)
+		}
+	}
+	// A relative path is printed absolute, so the commands paste from any folder.
+	t.Chdir(filepath.Dir(dir))
+	for _, path := range []string{"it's new", "./it's new/trial.toml"} {
+		code, text, _ := run(t, "status", path)
+		if code != 0 || !strings.HasSuffix(text, "  verified\n"+want) {
+			t.Errorf("status %s: code=%d\n%s", path, code, text)
+		}
+	}
+	// A planned output folder has no trial file to name.
+	out := filepath.Join(t.TempDir(), "matrix")
+	if err := os.MkdirAll(out, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(out, "matrix-plan.json"), []byte("{}"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	code, text, _ := run(t, "status", out)
+	if code != 0 || !strings.HasSuffix(text, "  verified\nNo runs yet.\n") {
+		t.Errorf("status of a planned folder: code=%d\n%s", code, text)
+	}
+}
+
+func TestStatusWithRunsDoesNotSayNoRunsYet(t *testing.T) {
+	offline(t)
+	out := filepath.Join(t.TempDir(), "matrix")
+	copyTree(t, filepath.Join(repoRoot(t), "docs", "example-report"), out)
+	if _, text, _ := run(t, "status", out); strings.Contains(text, "No runs yet") {
+		t.Errorf("status with runs:\n%s", text)
+	}
+}
+
+// A run folder reached through a link is a run, as it is for report and for the Python CLI.
+func TestStatusListsARunFolderBehindALink(t *testing.T) {
+	offline(t)
+	src := filepath.Join(t.TempDir(), "matrix")
+	copyTree(t, filepath.Join(repoRoot(t), "docs", "example-report"), src)
+	out := filepath.Join(t.TempDir(), "linked")
+	if err := os.MkdirAll(filepath.Join(out, "runs"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(src, "runs", "baseline-codex-r1"), filepath.Join(out, "runs", "baseline-codex-r1")); err != nil {
+		t.Fatal(err)
+	}
+	code, text, _ := run(t, "status", out)
+	if code != 0 || !strings.Contains(text, "\nbaseline-codex-r1 ") || strings.Contains(text, "No runs yet") {
+		t.Errorf("status of a linked run: code=%d\n%s", code, text)
+	}
+}
+
 func TestStatusAndExportOverTheExampleReport(t *testing.T) {
 	offline(t)
 	out := filepath.Join(t.TempDir(), "matrix")

@@ -78,8 +78,9 @@ func statusRunDirs(out string, sp util.M) ([]string, error) {
 	}
 	var dirs []string
 	for _, entry := range entries {
-		if entry.IsDir() {
-			dirs = append(dirs, filepath.Join(out, "runs", entry.Name()))
+		// isDir follows a link, as runDirs does
+		if p := filepath.Join(out, "runs", entry.Name()); isDir(p) {
+			dirs = append(dirs, p)
 		}
 	}
 	sort.Strings(dirs)
@@ -208,6 +209,22 @@ func countBad(rows []runRow) int {
 
 func clip7(s string) string { return util.Clip(s, 7) }
 
+// noRunsYet explains an empty table and, for a trial file, names the next commands.
+func noRunsYet(path string, sp util.M) string {
+	if sp == nil {
+		return "No runs yet."
+	}
+	if isDir(path) {
+		path = filepath.Join(path, "trial.toml")
+	}
+	// absolute, so the commands paste from any folder
+	if abs, err := filepath.Abs(path); err == nil {
+		path = abs
+	}
+	return "No runs yet. Check the plan with: " + initCommand("validate", path) +
+		"\nWhen ready and authorized, start with: " + initCommand("run", path)
+}
+
 func status(path string, tail int, _ bool) (int, error) {
 	out, sp, err := outputOf(path)
 	if err != nil {
@@ -223,6 +240,9 @@ func status(path string, tail int, _ bool) (int, error) {
 		cols = append(cols, fmt.Sprintf("%7s", clip7(s)))
 	}
 	outln(header + strings.Join(cols, " ") + "  verified")
+	if len(dirs) == 0 {
+		outln(noRunsYet(path, sp))
+	}
 	var rows []runRow
 	var cleanup []string
 	for _, d := range dirs {

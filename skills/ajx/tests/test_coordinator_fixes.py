@@ -119,6 +119,56 @@ class StatusWithoutSecretsTest(OfflineTrialCase):
         self.assertIn("verified", out.getvalue())
         self.assertNotIn("AJX_TEST_MISSING_KEY", out.getvalue())
 
+    def test_status_before_any_run_says_so_and_names_the_next_commands(self):
+        path = bedrock_trial(self.root, auth_env=self.REFERENCES)
+        import contextlib
+        import io
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()):
+            code = cli().main(["status", str(path)])
+        self.assertEqual(code, 0, out.getvalue())
+        lines = out.getvalue().splitlines()
+        self.assertEqual(lines[1:], [
+            f"No runs yet. Check the plan with: ajx validate '{path}'",
+            f"When ready and authorized, start with: ajx run '{path}'"])
+
+    def _status_lines(self, *argv):
+        import contextlib
+        import io
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()):
+            code = cli().main(["status", *argv])
+        self.assertEqual(code, 0, out.getvalue())
+        return out.getvalue().splitlines()[1:]
+
+    def test_status_before_any_run_names_the_trial_file_of_a_trial_folder(self):
+        path = bedrock_trial(self.root, auth_env=self.REFERENCES)
+        self.assertEqual(self._status_lines(str(path.parent)), [
+            f"No runs yet. Check the plan with: ajx validate '{path}'",
+            f"When ready and authorized, start with: ajx run '{path}'"])
+        relative = os.path.relpath(path)
+        self.assertEqual(self._status_lines(relative), [
+            f"No runs yet. Check the plan with: ajx validate '{os.path.abspath(relative)}'",
+            f"When ready and authorized, start with: ajx run '{os.path.abspath(relative)}'"])
+
+    def test_status_of_a_trial_folder_shows_the_runs_in_its_output_folder(self):
+        path = bedrock_trial(self.root, auth_env=self.REFERENCES)
+        run = self.root / "results" / "runs" / "demo-r1"
+        run.mkdir(parents=True)
+        (run / "state.json").write_text(json.dumps({"stages": {"prepare": {"status": "done"}}}))
+        lines = self._status_lines(str(path.parent))
+        self.assertEqual(len(lines), 1, lines)
+        self.assertTrue(lines[0].startswith("demo-r1 "), lines)
+
+    def test_status_says_no_runs_yet_only_for_a_trial_or_an_output_folder(self):
+        unrelated = self.root / "unrelated"
+        unrelated.mkdir()
+        self.assertEqual(self._status_lines(str(unrelated)), [])
+        (unrelated / "matrix.json").write_text("{}")   # not a plan: the Go CLI refuses this folder
+        self.assertEqual(self._status_lines(str(unrelated)), [])
+        (unrelated / "matrix-plan.json").write_text("{}")
+        self.assertEqual(self._status_lines(str(unrelated)), ["No runs yet."])
+
 
 class BedrockRegionMirrorTest(OfflineTrialCase):
     """botocore reads AWS_DEFAULT_REGION while Claude Code and the AWS CLI read AWS_REGION: a claude-bedrock
