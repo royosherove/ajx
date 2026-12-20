@@ -36,8 +36,9 @@ hard deadline.
 
 `ajx doctor <trial.toml> --offline` checks the configuration only, for a machine
 that has no sign-in yet. It runs no sign-in, identity, preflight or container
-check, lists each one as `SKIPPED (--offline)` (`skipped[]` with `--json`) and
-ends with `CONFIG OK, SIGN-IN NOT CHECKED`. Run plain `ajx doctor` before a run.
+check, lists each one as `SKIPPED (--offline)` (`skipped[]` with `--json`) and,
+when the configuration is sound, ends with `CONFIG OK, SIGN-IN NOT CHECKED` and
+exits 0. Run plain `ajx doctor` before a run.
 
 For [environment profiles](environments.md), `doctor` checks prerequisites and
 `prepare` checks the actual runtime and environment-local preflight commands.
@@ -54,7 +55,8 @@ An agent can create the trial with `ajx init --no-input --json`, supplying the
 folder, `--product`, `--task` or `--task-file`, worker/reporter choices and repeatable `--check`
 flags. Without a task text, `--template` with `cli-quickstart`, `sdk-first-call` or
 `api-first-request` writes a first-task shape and one `[[verify]]` check to make
-stricter; it needs a new trial folder and excludes `--task` and `--task-file`.
+stricter; it does not change an existing trial unless `--force` is given, and
+excludes `--task` and `--task-file`.
 The answer lists what is still `missing[]` and four commands in `next[]`
 (`next_argv[]` has the same as argument lists). `next_when[]` has one entry per
 command: `always`, `always`, `unattended`, `person_present`. Run validate, then
@@ -62,7 +64,7 @@ doctor, then only one of the last two: `ajx run` when unattended, or the console
 when a person is present; `next_note` says the same in words. Then inspect
 validation and readiness: `ajx validate --json` carries `warnings[]` (one while
 the task prompt still holds the scaffold's `<...>` placeholder) and `advice[]`,
-the Best result checklist with a `state` and a `fix` per item.
+the Best result checklist with a `state` per item (`todo` or `done`) and a `fix` for each item to do.
 Missing prerequisites return errors; do not retry them as if the product failed.
 `ajx ci` also validates and checks readiness itself, so a pipeline with a
 prepared trial can invoke that command directly.
@@ -136,5 +138,7 @@ raw transcript decoding, and examples of checking what a passing result proves.
 
 `ajx improve`, baseline regression gates, cost and time limits in the policy, and
 bounded automatic improvement loops remain proposals. The Python CLI has no
-`ajx ci`, `ajx results`, `ajx init --template` or `advice[]`. For Python plugins, use the Python launcher's `validate`, `doctor` and
+`ajx ci`, `ajx results` or `ADVICE` lines, no `--json` on `init`, `validate`, `doctor` or
+`status`, and its `ajx init` has no
+`--no-input`, `--check`, `--timeout` or `--template`. For Python plugins, use the Python launcher's `validate`, `doctor` and
 `run`, then evaluate planned coverage, verification and cleanup explicitly.

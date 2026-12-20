@@ -19,7 +19,8 @@ session's `PATH` does not include `~/.local/bin`.
 
 The one-line installer bundles the matching native Go executable here. Do not
 pass it to Python or require Python for a native trial. It adds `--json` output,
-`ajx ci` for unattended pipelines, `ajx results` and `ajx init --template`. In a source checkout, `bin/ajx` is the
+`ajx ci` for unattended pipelines, `ajx results`, and for `ajx init` the flags
+`--no-input`, `--check`, `--timeout` and `--template`. In a source checkout, `bin/ajx` is the
 Python launcher and needs Python 3.11+. Downloaded packages retain that launcher
 as `bin/ajx-python`: use `python3 <skill-dir>/bin/ajx-python ...` only when the
 trial requires Python plugins. Native AJX does not execute Python plugins.
@@ -87,14 +88,16 @@ user supplies, what you will handle, and what reports to expect.
 The scaffold sets visible limits: `timeout_seconds = 900` for the worker and,
 when the worker harness enforces a spend cap (today `claude-code`),
 `max_budget_usd = 5`; for other harnesses that line is written as a comment.
-Change them with `--timeout` and `--max-budget-usd`, and show them in the plan.
+Change them with `--max-budget-usd` and, in the native CLI, `--timeout`, and show
+them in the plan.
 
 With the native CLI and no task text yet, `ajx init <trial-dir> --product <name>
 --template <shape>` starts from a first-task shape (`cli-quickstart`,
 `sdk-first-call` or `api-first-request`): a task sentence in `task-prompt.md`
 above the placeholder block, and one active `[[verify]]` check that only tests
-that the result file is not empty. It needs a new trial folder and cannot be combined with `--task` or
-`--task-file`.
+that the result file is not empty (a `--check` given with it replaces that
+check). It does not change an existing trial unless `--force` is given, and
+cannot be combined with `--task` or `--task-file`.
 
 For a task already supplied in a file, use `--task-file <path>` to preserve its
 bytes. Shell command substitution strips trailing newlines before `--task`
@@ -112,8 +115,8 @@ Keep trial files and real output under an ignored `trials/` directory where
 possible. Do not make the user author TOML unless they prefer direct CLI use.
 A plain scaffold contains a placeholder prompt and no active success check: replace
 the prompt and add a deterministic check of the requested outcome before launch.
-`--check` and `--template` write an active check; a template's check is only a
-start, so make it test the real outcome.
+The native CLI's `--check` and `--template` write an active check; a template's
+check is only a start, so make it test the real outcome.
 When the task calls for fictional input, prepare a small fixture and reference
 it with `task.fixture_dir`; keep the observable expected result in the check.
 Do not ask the user to supply fictional records you can construct from the brief.
@@ -121,12 +124,12 @@ Record the product version source without inspecting defects or solving the task
 
 Run `ajx validate trial.toml`, then `ajx doctor trial.toml`. `validate` exits 0
 and prints a `WARNING` line while the task prompt still holds the scaffold's
-`<...>` placeholder: replace it before going on. The native CLI also prints
-`ADVICE` lines, the console's Best result checklist; `ajx validate trial.toml
+`<...>` placeholder: replace it before going on. While an item of the console's Best result checklist is still to do, the native
+CLI also prints `ADVICE` lines; `ajx validate trial.toml
 --json` gives every item in `advice[]` with its `state` (`todo` or `done`) and,
 for an item to do, a `fix` naming the file and the change. `ajx doctor trial.toml
 --offline` checks the configuration only: it marks each sign-in and identity
-check `SKIPPED (--offline)`, ends with `CONFIG OK, SIGN-IN NOT CHECKED`, and does
+check `SKIPPED (--offline)`, ends with `CONFIG OK, SIGN-IN NOT CHECKED` when the configuration is sound, and does
 not replace plain `ajx doctor` before a run. Summarize readiness
 and any missing prerequisite. Doctor checks configuration and auth; explicit
 profiles also perform runtime checks during preparation. It does not prove the

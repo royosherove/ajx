@@ -262,10 +262,10 @@ func TestGuideAndHeadlessPageMatchTheScaffold(t *testing.T) {
 	}
 	answer := decode(t, out)
 	scaffold, _ := os.ReadFile(filepath.Join(dir, "trial.toml"))
-	facts := []string{"timeout_seconds = 900", "max_budget_usd = 5"}
-	for _, fact := range facts {
-		if !strings.Contains(string(scaffold), "\n"+fact+" ") {
-			t.Fatalf("the scaffold no longer writes %q: update this test and both pages", fact)
+	facts := []string{"`timeout_seconds = 900`", "`max_budget_usd = 5`", "(today `claude-code`)"}
+	for _, line := range []string{"timeout_seconds = 900", "max_budget_usd = 5"} {
+		if !strings.Contains(string(scaffold), "\n"+line+" ") {
+			t.Fatalf("the claude-code scaffold no longer writes %q: update this test and both pages", line)
 		}
 	}
 	for _, name := range util.List(answer["templates"]) {
@@ -288,6 +288,22 @@ func TestGuideAndHeadlessPageMatchTheScaffold(t *testing.T) {
 	for _, fact := range []string{strings.Join(when, ", "), "`next_note`", "--template"} {
 		if !strings.Contains(headless, fact) {
 			t.Errorf("`ajx docs checks` does not name %s", fact)
+		}
+	}
+	// What validate and status print for that scaffold is what the guide quotes.
+	_, plan, _ := run(t, "validate", filepath.Join(dir, "trial.toml"), "--json")
+	states := map[string]bool{}
+	for _, item := range util.Maps(decode(t, plan)["advice"]) {
+		states["`"+item["state"].(string)+"`"] = true
+	}
+	_, table, _ := run(t, "status", filepath.Join(dir, "trial.toml"))
+	if len(states) != 2 || !strings.Contains(table, "No runs yet") {
+		t.Fatalf("a fresh scaffold no longer has two advice states and a `No runs yet` status: %v %s", states, table)
+	}
+	states["`No runs yet`"] = true
+	for fact := range states {
+		if !strings.Contains(guide, fact) {
+			t.Errorf("`ajx docs guide` does not name %s", fact)
 		}
 	}
 	if strings.Contains(guide, "The scaffold contains a placeholder prompt and no active success check") {
