@@ -209,6 +209,8 @@ func TestShortHelpWithAttachedTextPrintsHelp(t *testing.T) {
 		{[]string{"status", "x", "-h-"}, "ajx status: error: argument -h/--help: ignored explicit argument '-'\n"},
 		{[]string{"status", "x", "-h-x"}, "ajx status: error: argument -h/--help: ignored explicit argument '-x'\n"},
 		{[]string{"status", "x", "-h=x"}, "ajx status: error: argument -h/--help: ignored explicit argument 'x'\n"},
+		{[]string{"status", "x", "-hh=1"}, "ajx status: error: argument -h/--help: ignored explicit argument '1'\n"},
+		{[]string{"status", "x", "-hh-x"}, "ajx status: error: argument -h/--help: ignored explicit argument '-x'\n"},
 		{[]string{"status", "x", "-xh"}, "ajx: error: unrecognized arguments: -xh\n"},
 		{[]string{"status", "x", "-H"}, "ajx: error: unrecognized arguments: -H\n"},
 	} {
