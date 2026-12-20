@@ -243,11 +243,14 @@ reporting and separately launched inner trials have their own costs.
 Generated checks include their explicit `type`, including `type = "shell"`.
 Older trial files that omit this field still default to shell checks.
 
-What you type is data, in both CLIs: a product name, material, check, check
-name or path is written as one escaped TOML string, so a quote, a backslash, a
-new line or a `#` in it reads back unchanged and cannot add a setting. The
-product name is trimmed; an empty one, a value that is not UTF-8 and an `--id`
-that is not a short lowercase slug are refused before anything is written.
+What you type is data: every value `init` puts into `trial.toml` (the product
+name, and in the Go CLI also a material, check, check name, version command,
+model or path) is written as one escaped TOML string, so a quote, a backslash,
+a new line or a `#` in it cannot end the string or add a setting. Both CLIs
+write the same bytes for the same product name. The product name and a check
+command are trimmed of surrounding white space. An empty product name, a value
+that is not UTF-8 and an `--id` that is not a short lowercase slug are refused
+before anything is written.
 
 Without these flags, `ajx init` writes exactly the Python CLI's scaffold. A
 container trial still needs an image prepared as described in

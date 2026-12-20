@@ -125,6 +125,8 @@ def cmd_init(args):
     if args.task is not None:
         if not args.task.strip():
             raise specmod.SpecError("--task must not be empty")
+        if re.search("[\ud800-\udfff]", args.task):
+            raise specmod.SpecError("--task must be valid UTF-8 text")
         prompt_bytes = args.task.encode("utf-8")
     if args.task_file is not None:
         source = Path(args.task_file)

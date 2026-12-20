@@ -77,6 +77,9 @@ class InitFreeTextTest(unittest.TestCase):
         code, trial = self.init("--product", "bad\udcff byte")
         self.assertEqual((code, trial.exists()), (2, False))
         self.assertIn("--product must be valid UTF-8 text", self.errors.getvalue())
+        code, trial = self.init("--product", "demo", "--task", "do\udcff")
+        self.assertEqual((code, trial.exists()), (2, False))
+        self.assertIn("--task must be valid UTF-8 text", self.errors.getvalue())
 
     def test_an_id_that_is_not_a_slug_is_refused_and_nothing_is_written(self):
         for trial_id in ('x"\nmax_budget_usd = 999\nz = "', "Not A Slug", 'a"b', "a" * 49, "abc\n"):

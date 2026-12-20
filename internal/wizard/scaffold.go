@@ -236,7 +236,8 @@ func Resolve(o *Options) error {
 		return spec.Errorf("--product must not be empty")
 	}
 	// TOML and the task prompt are UTF-8: other bytes would be written as something else.
-	texts := append([]string{o.Product, o.Task, o.ProductVersionCmd, o.Fixture, o.Image}, o.Materials...)
+	// (The image has its own stricter check above.)
+	texts := append([]string{o.Product, o.Task, o.ProductVersionCmd, o.Fixture, o.Model, o.ReporterModel}, o.Materials...)
 	for _, text := range append(append(texts, o.Checks...), o.CheckNames...) {
 		if !utf8.ValidString(text) {
 			return spec.Errorf("init values must be valid UTF-8 text: %s", strconv.QuoteToASCII(text))
