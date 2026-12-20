@@ -33,7 +33,7 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 MODEL = HERE / "model"
 RECORD = HERE / "record.json"
-RECORD_SHAPE = "04573af0e675d50c9cd30cdb37943f8c4e0d9e07d886f7f4799f590932f5d205"  # see record_shape(); a thinner record.json must not pass unseen
+RECORD_SHAPE = "eaa0efc2bf790381fc8e358e89cb90246a37ffceb59f67fe879db9c86aae21ed"  # see record_shape(); a thinner record.json must not pass unseen
 SPEC = "RunOnce.tla"
 
 
@@ -459,7 +459,8 @@ def main():
                              + ["the model text changed"] * edited)
               + ". Not confirmed: read 'When covered code changed' in SKILL.md.")
         return 3
-    print(f"RESULT: as recorded, in {total:.0f}s. Known findings above are real and still open.")
+    print(f"RESULT: as recorded, in {total:.0f}s."
+          + (" Known findings above are still in the code." if any(c["expect"] == "finding" for c in record["checks"]) else ""))
     return 0
 
 

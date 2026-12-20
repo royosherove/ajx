@@ -16,6 +16,10 @@ Rules:
 """
 
 import errno
+try:
+    import fcntl
+except ImportError:  # a platform with no kernel file lock: acquire_lock refuses to run there
+    fcntl = None
 import json
 import os
 import platform
@@ -133,36 +137,94 @@ def _pid_alive(pid):
 
 def acquire_lock(out_dir):
     """One ajx per matrix directory: a second run would mark live workers interrupted and
-    archive workspaces still in use. Created with O_EXCL, so two launches cannot both take it."""
+    archive workspaces still in use. The same steps as AcquireMatrixLock in internal/runner/lock.go:
+    a kernel lock is held on .lock until release, a stale record is replaced in place, and the
+    file is never removed while acquiring, so no coordinator can remove another one's lock."""
     path = Path(out_dir) / ".lock"
+    if fcntl is None:
+        raise LockedError(f"could not take {path}: this platform has no kernel file lock")
     data = json.dumps({"pid": os.getpid(), "host": socket.gethostname(), "at": now()}, indent=2) + "\n"
-    for _ in range(3):
+    for _ in range(5):
         try:
-            fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o644)
-        except FileExistsError:
-            info = read_json(path, {}) or {}
-            same_host = info.get("host") == socket.gethostname()
-            if same_host and info.get("pid") and _pid_alive(int(info["pid"])):
+            fd = os.open(path, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o644)
+        except OSError as problem:  # another user's lock, or a link: still a refusal, not a crash
+            info = _lock_record(path)
+            if info.get("pid"):
                 raise LockedError(f"another ajx (pid {info['pid']}) is running this matrix since {info.get('at')}; "
                                   f"stop it or wait. Remove {path} only if that process is gone.") from None
-            if not same_host:
-                raise LockedError(f"lock held by {info.get('host')} (pid {info.get('pid')}); remove {path} if stale") from None
+            raise LockedError(f"could not take {path}: {problem}") from None
+        written = False
+        try:
             try:
-                path.unlink()  # stale: its process is gone
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                info = _lock_record(path)
+                if info.get("pid"):
+                    raise LockedError(f"another ajx (pid {info['pid']}) is running this matrix since {info.get('at')}; "
+                                      f"stop it or wait. Remove {path} only if that process is gone.") from None
+                raise LockedError("another ajx is running this matrix; stop it or wait") from None
+            except OSError as problem:  # a file system that cannot lock
+                raise LockedError(f"could not take {path}: {problem}") from None
+            pinned = os.fstat(fd)
+            try:
+                if not os.path.samestat(pinned, os.stat(path)):
+                    continue  # the holder removed the name while we waited for its file: take the new one
             except FileNotFoundError:
-                pass
-            continue
-        with os.fdopen(fd, "w", encoding="utf-8") as fh:
-            fh.write(data)
-        return path
+                continue
+            if pinned.st_size > 0:
+                info = _lock_record(path)
+                same_host = info.get("host") == socket.gethostname()
+                if same_host and info.get("pid") and _pid_alive(int(info["pid"])):
+                    raise LockedError(f"another ajx (pid {info['pid']}) is running this matrix since {info.get('at')}; "
+                                      f"stop it or wait. Remove {path} only if that process is gone.")
+                if not same_host:
+                    raise LockedError(f"lock held by {info.get('host')} (pid {info.get('pid')}); remove {path} if stale")
+            os.ftruncate(fd, 0)  # stale: its process is gone. A longer old record must not show through.
+            written = True
+            with os.fdopen(fd, "w", encoding="utf-8", closefd=False) as fh:
+                fh.write(data)
+            try:
+                if not os.path.samestat(pinned, os.stat(path)):
+                    continue  # a holder with no kernel lock (an older ajx) removed the name meanwhile
+            except FileNotFoundError:
+                continue
+            _LOCK_FDS[str(path)], fd = fd, None
+            return path
+        finally:
+            if fd is not None:
+                if written:  # not taken after all: leave no record that names this live process
+                    try:
+                        os.ftruncate(fd, 0)
+                    except OSError:
+                        pass
+                os.close(fd)
     raise LockedError(f"could not take {path}; another ajx may be starting")
 
 
-def release_lock(path):
+_LOCK_FDS = {}  # lock path -> the open handle that carries the kernel lock
+
+
+def _lock_record(path):
+    """The record in .lock, or {} when it is missing, empty or not a JSON object."""
     try:
-        Path(path).unlink()
+        info = read_json(path, {})
+    except (OSError, ValueError):
+        return {}
+    return info if isinstance(info, dict) else {}
+
+
+def release_lock(path):
+    """Remove .lock only while the name still points at the file this process locked."""
+    fd = _LOCK_FDS.pop(str(path), None)
+    if fd is None:
+        return
+    try:
+        if os.path.samestat(os.fstat(fd), os.stat(path)):
+            Path(path).unlink()
     except FileNotFoundError:
         pass
+    finally:
+        os.close(fd)  # the kernel lock ends here, after the unlink
 
 CACHE_VARS = ("npm_config_cache", "YARN_CACHE_FOLDER", "PNPM_STORE_DIR", "UV_CACHE_DIR",
               "PIP_CACHE_DIR", "POETRY_CACHE_DIR", "GOCACHE", "GOMODCACHE", "BUN_INSTALL_CACHE_DIR",

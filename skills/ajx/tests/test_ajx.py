@@ -625,6 +625,132 @@ class ReviewRegressionTest(unittest.TestCase):
             write_json(Path(tmp) / ".lock", {"pid": 2 ** 22 + 12345, "host": __import__("socket").gethostname(), "at": "x"})
             runner.release_lock(runner.acquire_lock(tmp))  # dead pid: stale lock is replaced
 
+    def test_two_runners_on_a_stale_lock_leave_one_holder(self):
+        # B reads the dead pid and is held up; A takes the lock; B goes on. B must not remove A's lock.
+        import socket
+        import threading
+        with tempfile.TemporaryDirectory() as tmp:
+            lock = Path(tmp) / ".lock"
+            write_json(lock, {"pid": 2 ** 22 + 12345, "host": socket.gethostname(), "at": "x"})
+            reached, go, results, real = threading.Event(), threading.Event(), {}, runner.read_json
+
+            def held_up_read(path, default=None):
+                value = real(path, default)
+                if threading.current_thread().name == "B" and not reached.is_set():
+                    reached.set()
+                    go.wait(20)
+                return value
+
+            def take(name):
+                try:
+                    results[name] = runner.acquire_lock(tmp)
+                except runner.LockedError as problem:
+                    results[name] = problem
+
+            with mock.patch.object(runner, "read_json", held_up_read):
+                b = threading.Thread(target=take, args=("B",), name="B")
+                b.start()
+                self.assertTrue(reached.wait(20))
+                take("A")
+                go.set()
+                b.join(20)
+            holders = [name for name, got in results.items() if not isinstance(got, Exception)]
+            self.assertEqual(len(holders), 1, results)
+            self.assertEqual(read_json(lock)["pid"], os.getpid())
+            with self.assertRaises(runner.LockedError):
+                runner.acquire_lock(tmp)
+            runner.release_lock(results[holders[0]])
+            self.assertFalse(lock.exists())
+
+    def test_no_lock_on_a_file_an_older_holder_removed(self):
+        # An older ajx (no kernel lock) holds .lock. B reads its record and is held up; the holder
+        # removes .lock and ends; A takes a new lock. B must not get a lock on the removed file.
+        import socket
+        import subprocess
+        import threading
+        with tempfile.TemporaryDirectory() as tmp:
+            lock = Path(tmp) / ".lock"
+            holder = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
+            self.addCleanup(lambda: (holder.kill(), holder.wait()))
+            write_json(lock, {"pid": holder.pid, "host": socket.gethostname(), "at": "x"})
+            reached, go, results, real = threading.Event(), threading.Event(), {}, runner.read_json
+
+            def held_up_read(path, default=None):
+                value = real(path, default)
+                if threading.current_thread().name == "B" and not reached.is_set():
+                    reached.set()
+                    go.wait(20)
+                return value
+
+            def take(name):
+                try:
+                    results[name] = runner.acquire_lock(tmp)
+                except runner.LockedError as problem:
+                    results[name] = problem
+
+            with mock.patch.object(runner, "read_json", held_up_read):
+                b = threading.Thread(target=take, args=("B",), name="B")
+                b.start()
+                self.assertTrue(reached.wait(20))
+                lock.unlink()
+                holder.kill()
+                holder.wait()
+                take("A")
+                go.set()
+                b.join(20)
+            self.assertIsInstance(results["B"], runner.LockedError, results)
+            self.assertEqual(results["A"], lock)
+            self.assertTrue(lock.exists())
+            runner.release_lock(lock)
+
+    @unittest.skipIf(os.geteuid() == 0, "root may write any file")
+    def test_lock_we_may_not_write_is_a_refusal_not_a_crash(self):
+        import socket
+        with tempfile.TemporaryDirectory() as tmp:
+            lock = Path(tmp) / ".lock"
+            write_json(lock, {"pid": os.getpid(), "host": socket.gethostname(), "at": "x"})
+            lock.chmod(0o444)  # as when another user's ajx holds the matrix
+            with self.assertRaisesRegex(runner.LockedError, rf"another ajx \(pid {os.getpid()}\) is running this matrix"):
+                runner.acquire_lock(tmp)
+
+    def test_lock_that_is_a_link_is_a_refusal_not_a_crash(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            (Path(tmp) / ".lock").symlink_to(Path(tmp) / "elsewhere")
+            with self.assertRaisesRegex(runner.LockedError, "could not take"):
+                runner.acquire_lock(tmp)
+            self.assertFalse((Path(tmp) / "elsewhere").exists())  # the link is not followed
+
+    def test_failed_lock_acquire_leaves_no_record_naming_this_process(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            real, calls = os.path.samestat, []
+
+            def second_check_fails(a, b):
+                calls.append(1)
+                if len(calls) == 2:
+                    raise PermissionError("no stat")
+                return real(a, b)
+
+            with mock.patch.object(os.path, "samestat", second_check_fails), self.assertRaises(PermissionError):
+                runner.acquire_lock(tmp)
+            runner.release_lock(runner.acquire_lock(tmp))  # not refused by our own leftover record
+
+    def test_lock_replaces_a_longer_stale_record_whole(self):
+        import socket
+        with tempfile.TemporaryDirectory() as tmp:
+            lock = Path(tmp) / ".lock"
+            write_json(lock, {"pid": 2 ** 22 + 12345, "host": socket.gethostname(), "at": "x", "owner_token": "f" * 64})
+            held = runner.acquire_lock(tmp)
+            self.assertEqual(sorted(read_json(lock)), ["at", "host", "pid"])  # valid JSON, nothing left of the old record
+            runner.release_lock(held)
+
+    def test_release_leaves_a_lock_that_is_not_ours(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            lock = runner.acquire_lock(tmp)
+            lock.unlink()
+            lock.write_text('{"pid": 7, "host": "other.example"}', encoding="utf-8")  # someone replaced the file
+            runner.release_lock(lock)
+            self.assertTrue(lock.exists())
+
     def test_cli_main_dry_run_and_unknown_stage(self):
         import importlib.util
         from importlib.machinery import SourceFileLoader

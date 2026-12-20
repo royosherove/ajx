@@ -19,15 +19,17 @@ EXTENDS Naturals, FiniteSets
 CONSTANTS GoProcs,    \* coordinators running the Go CLI (internal/runner)
           PyProcs,    \* coordinators running the Python twin (skills/ajx/lib/ajx/runner.py)
           PyHolding,  \* Python coordinators that already hold a written .lock and are inside when the model starts
+          OldHolding, \* the same, but running an older ajx whose Python twin takes no kernel lock (at most one)
           MaxInodes   \* how many .lock files may ever be created; InodeBoundNotHit shows the bound is never reached
 
 Procs  == GoProcs \cup PyProcs
+Holding == PyHolding \cup OldHolding
 Inodes == 1..MaxInodes
 NoProc == "nobody"
 Old    == "old"     \* the pid of an ajx that died before this model starts
 
 GoTries == 5        \* lock.go AcquireMatrixLock: for attempt := 0; attempt < 5
-PyTries == 3        \* runner.py acquire_lock: for _ in range(3)
+PyTries == 5        \* runner.py acquire_lock: for _ in range(5)
 
 Final    == {"done", "error", "interrupted"}   \* runner.go Terminal / runner.py TERMINAL
 ExecVals == {"none", "running"} \cup Final     \* state.json stages.execute.status ("none": no record)
@@ -41,7 +43,7 @@ VARIABLES
   launches,   \* how many times the paid worker of this attempt was started
   pc,         \* per coordinator: where it is in the code
   fd,         \* per coordinator: inode of its open .lock handle (0: none)
-  sizePos,    \* Go: pinned.Size() > 0, as sampled by f.Stat()
+  sizePos,    \* pinned.Size() > 0, as sampled by f.Stat() / os.fstat(fd)
   rd,         \* per coordinator: inode opened for reading the record (0: none)
   tries,      \* per coordinator: loop rounds used
   loc,        \* per coordinator: its in-memory copy of the execute status (Run.State)
@@ -67,22 +69,23 @@ Drop(p) == [i \in Inodes |-> IF flock[i] = p THEN NoProc ELSE flock[i]]
 Init ==
   \* What earlier, dead ajx processes may have left: no lock, an empty lock
   \* file, or a lock naming a dead pid; and any recorded execute status.
-  \* Or, with PyHolding: a Python coordinator took the lock before anyone else
-  \* started, wrote its pid, and is about to read state.json.
-  /\ IF PyHolding = {}
+  \* Or, with PyHolding or OldHolding: a Python coordinator took the lock
+  \* before anyone else started, wrote its pid, and is about to read
+  \* state.json. Only a PyHolding one has the kernel lock.
+  /\ IF Holding = {}
        THEN \E leftover \in {"absent", "empty", "stale"} :
               /\ path = IF leftover = "absent" THEN 0 ELSE 1
               /\ content = [i \in Inodes |-> IF i = 1 /\ leftover = "stale" THEN Old ELSE "empty"]
               /\ nextInode = IF leftover = "absent" THEN 1 ELSE 2
        ELSE /\ path = 1
-            /\ content = [i \in Inodes |-> IF i = 1 THEN CHOOSE h \in PyHolding : TRUE ELSE "empty"]
+            /\ content = [i \in Inodes |-> IF i = 1 THEN CHOOSE h \in Holding : TRUE ELSE "empty"]
             /\ nextInode = 2
-  /\ flock = [i \in Inodes |-> NoProc]
+  /\ flock = [i \in Inodes |-> IF i = 1 /\ PyHolding # {} THEN CHOOSE h \in PyHolding : TRUE ELSE NoProc]
   /\ stateFile \in ExecVals
   \* A recorded execute stage counts as one start already made.
   /\ launches = IF stateFile = "none" THEN 0 ELSE 1
-  /\ pc = [p \in Procs |-> IF p \in PyHolding THEN "r_load" ELSE "idle"]
-  /\ fd = [p \in Procs |-> IF p \in PyHolding THEN 1 ELSE 0]
+  /\ pc = [p \in Procs |-> IF p \in Holding THEN "r_load" ELSE "idle"]
+  /\ fd = [p \in Procs |-> IF p \in Holding THEN 1 ELSE 0]
   /\ sizePos = [p \in Procs |-> FALSE]
   /\ rd = [p \in Procs |-> 0]
   /\ tries = [p \in Procs |-> 0]
@@ -179,12 +182,24 @@ GoTruncate(p) ==
   /\ Goto(p, "g_write")
   /\ UNCHANGED <<path, flock, nextInode, stateFile, launches, fd, sizePos, rd, tries, loc, wants>>
 
-\* f.Write(data): pid, host, owner_token. AcquireMatrixLock returns the handle.
+\* f.Write(data): pid, host, owner_token.
 GoWrite(p) ==
   /\ pc[p] = "g_write"
   /\ content' = [content EXCEPT ![fd[p]] = p]
-  /\ Goto(p, "v_stat")
+  /\ Goto(p, "g_recheck")
   /\ UNCHANGED <<path, flock, nextInode, stateFile, launches, fd, sizePos, rd, tries, loc, wants>>
+
+\* The second os.Stat(path) and os.SameFile, after the write: a holder with no
+\* kernel lock may have removed the name meanwhile; then f.Close(); continue.
+\* Otherwise AcquireMatrixLock returns the handle.
+GoRecheck(p) ==
+  /\ pc[p] = "g_recheck"
+  /\ IF path = fd[p]
+       THEN /\ Goto(p, "v_stat")
+            /\ UNCHANGED flock
+       ELSE /\ flock' = Drop(p)
+            /\ Goto(p, "g_open")
+  /\ UNCHANGED <<path, content, nextInode, stateFile, launches, fd, sizePos, rd, tries, loc, wants>>
 
 (***************************************************************************)
 (* Go: lock.go RunMatrixLocked calls MatrixLock.validate, then          *)
@@ -254,36 +269,55 @@ GoCloseFile(p) ==
 (***************************************************************************)
 (* Python lock: skills/ajx/lib/ajx/runner.py acquire_lock, release_lock    *)
 (***************************************************************************)
-\* os.open(path, O_WRONLY|O_CREAT|O_EXCL); the loop gives up after 3 rounds.
+\* os.open(path, O_RDWR|O_CREAT|O_NOFOLLOW); the loop gives up after 5 rounds.
 PyOpen(p) ==
   /\ pc[p] = "y_open"
   /\ IF tries[p] = PyTries
        THEN /\ Leave(p)
             /\ UNCHANGED <<path, content, nextInode, fd, tries>>
        ELSE /\ tries' = [tries EXCEPT ![p] = @ + 1]
-            /\ UNCHANGED flock
             /\ IF path = 0
                  THEN /\ nextInode \in Inodes
                       /\ path' = nextInode
                       /\ content' = [content EXCEPT ![nextInode] = "empty"]
                       /\ nextInode' = nextInode + 1
                       /\ fd' = [fd EXCEPT ![p] = nextInode]
-                      /\ Goto(p, "y_write")
-                 ELSE /\ Goto(p, "y_exists")
-                      /\ UNCHANGED <<path, content, nextInode, fd>>
+                 ELSE /\ fd' = [fd EXCEPT ![p] = path]
+                      /\ UNCHANGED <<path, content, nextInode>>
+            /\ Goto(p, "y_flock")
+            /\ UNCHANGED flock
   /\ UNCHANGED <<stateFile, launches, sizePos, rd, loc, wants>>
 
-\* util.py read_json: `if not path.exists(): return default`; the empty record
-\* then reads as another host, and acquire_lock raises LockedError.
-PyExists(p) ==
-  /\ pc[p] = "y_exists"
-  /\ IF path = 0
-       THEN Leave(p)
-       ELSE /\ Goto(p, "y_ropen")
-            /\ UNCHANGED flock
+\* fcntl.flock(fd, LOCK_EX|LOCK_NB); on failure: LockedError, and the
+\* `finally` closes the handle. (The record is read there only for the words.)
+PyFlock(p) ==
+  /\ pc[p] = "y_flock"
+  /\ IF flock[fd[p]] = NoProc
+       THEN /\ flock' = [flock EXCEPT ![fd[p]] = p]
+            /\ Goto(p, "y_fstat")
+       ELSE Leave(p)
   /\ UNCHANGED <<path, content, nextInode, stateFile, launches, fd, sizePos, rd, tries, loc, wants>>
 
-\* read_json: path.read_text() opens the name; a vanished file raises.
+\* pinned = os.fstat(fd): samples the size of the pinned file.
+PyFstat(p) ==
+  /\ pc[p] = "y_fstat"
+  /\ sizePos' = [sizePos EXCEPT ![p] = content[fd[p]] # "empty"]
+  /\ Goto(p, "y_pathstat")
+  /\ UNCHANGED <<path, content, flock, nextInode, stateFile, launches, fd, rd, tries, loc, wants>>
+
+\* os.path.samestat(pinned, os.stat(path)); another file or no file: close and
+\* `continue`. An empty file needs no record check.
+PyPathStat(p) ==
+  /\ pc[p] = "y_pathstat"
+  /\ IF path = fd[p]
+       THEN /\ Goto(p, IF sizePos[p] THEN "y_ropen" ELSE "y_trunc")
+            /\ UNCHANGED flock
+       ELSE /\ flock' = Drop(p)
+            /\ Goto(p, "y_open")
+  /\ UNCHANGED <<path, content, nextInode, stateFile, launches, fd, sizePos, rd, tries, loc, wants>>
+
+\* _lock_record -> util.py read_json: opens the name, not the pinned handle. A
+\* missing file reads as no record, which is "another host": LockedError.
 PyReadOpen(p) ==
   /\ pc[p] = "y_ropen"
   /\ IF path = 0
@@ -294,34 +328,69 @@ PyReadOpen(p) ==
             /\ UNCHANGED flock
   /\ UNCHANGED <<path, content, nextInode, stateFile, launches, fd, sizePos, tries, loc, wants>>
 
-\* read_json: read and json.loads (an empty file raises); a live pid raises
+\* _lock_record, then the checks: no readable record or a live pid raises
 \* LockedError; a dead pid means stale.
 PyRead(p) ==
   /\ pc[p] = "y_read"
   /\ LET rec == content[rd[p]] IN
      IF rec = "empty" \/ PidAlive(rec)
        THEN Leave(p)
-       ELSE /\ Goto(p, "y_unlink")
+       ELSE /\ Goto(p, "y_trunc")
             /\ UNCHANGED flock
   /\ UNCHANGED <<path, content, nextInode, stateFile, launches, fd, sizePos, rd, tries, loc, wants>>
 
-\* path.unlink()  # stale: its process is gone. Removes whatever the name points at now.
-PyUnlink(p) ==
-  /\ pc[p] = "y_unlink"
-  /\ path' = 0
-  /\ Goto(p, "y_open")
-  /\ UNCHANGED <<content, flock, nextInode, stateFile, launches, fd, sizePos, rd, tries, loc, wants>>
+\* os.ftruncate(fd, 0): the stale record is replaced in place, never unlinked.
+PyTruncate(p) ==
+  /\ pc[p] = "y_trunc"
+  /\ content' = [content EXCEPT ![fd[p]] = "empty"]
+  /\ Goto(p, "y_write")
+  /\ UNCHANGED <<path, flock, nextInode, stateFile, launches, fd, sizePos, rd, tries, loc, wants>>
 
-\* fh.write(data); acquire_lock returns and run_matrix goes on.
+\* fh.write(data)
 PyWrite(p) ==
   /\ pc[p] = "y_write"
   /\ content' = [content EXCEPT ![fd[p]] = p]
-  /\ Goto(p, "r_load")
+  /\ Goto(p, "y_recheck")
   /\ UNCHANGED <<path, flock, nextInode, stateFile, launches, fd, sizePos, rd, tries, loc, wants>>
 
-\* run_matrix `finally: release_lock(lock)`: Path(path).unlink(), no ownership check.
-PyRelease(p) ==
+\* The second os.path.samestat(pinned, os.stat(path)), after the write: a
+\* holder with no kernel lock may have removed the name meanwhile; then close
+\* and `continue`. Otherwise the handle stays open in _LOCK_FDS, acquire_lock
+\* returns and run_matrix goes on.
+PyRecheck(p) ==
+  /\ pc[p] = "y_recheck"
+  /\ IF path = fd[p]
+       THEN /\ Goto(p, "r_load")
+            /\ UNCHANGED flock
+       ELSE /\ flock' = Drop(p)
+            /\ Goto(p, "y_open")
+  /\ UNCHANGED <<path, content, nextInode, stateFile, launches, fd, sizePos, rd, tries, loc, wants>>
+
+\* run_matrix `finally: release_lock(lock)`: os.path.samestat(os.fstat(fd),
+\* os.stat(path)). Another file or no file under the name: remove nothing.
+PyReleaseStat(p) ==
   /\ pc[p] = "y_release"
+  /\ Goto(p, IF path = fd[p] THEN "y_unlink" ELSE "y_close")
+  /\ UNCHANGED <<path, content, flock, nextInode, stateFile, launches, fd, sizePos, rd, tries, loc, wants>>
+
+\* release_lock: Path(path).unlink(). Removes whatever the name points at now.
+PyUnlink(p) ==
+  /\ pc[p] = "y_unlink"
+  /\ path' = 0
+  /\ Goto(p, "y_close")
+  /\ UNCHANGED <<content, flock, nextInode, stateFile, launches, fd, sizePos, rd, tries, loc, wants>>
+
+\* release_lock: os.close(fd). The kernel lock ends here, after the unlink.
+PyClose(p) ==
+  /\ pc[p] = "y_close"
+  /\ flock' = Drop(p)
+  /\ Goto(p, "y_exit")
+  /\ UNCHANGED <<path, content, nextInode, stateFile, launches, fd, sizePos, rd, tries, loc, wants>>
+
+\* An older ajx (before the kernel lock): release_lock was Path(path).unlink()
+\* with no ownership check.
+OldPyRelease(p) ==
+  /\ pc[p] = "o_release"
   /\ path' = 0
   /\ Goto(p, "y_exit")
   /\ UNCHANGED <<content, flock, nextInode, stateFile, launches, fd, sizePos, rd, tries, loc, wants>>
@@ -341,7 +410,7 @@ PyExit(p) ==
 (* Each write is util.WriteJSON / util.py write_json: a temp file and one  *)
 (* rename.                                                                 *)
 (***************************************************************************)
-Release(p) == IF p \in GoProcs THEN "c_stat" ELSE "y_release"
+Release(p) == IF p \in GoProcs THEN "c_stat" ELSE IF p \in OldHolding THEN "o_release" ELSE "y_release"
 
 \* loadRun / Run.__init__: read state.json into memory.
 LoadRun(p) ==
@@ -432,10 +501,11 @@ StepOf(p) ==
   \/ Start(p)
   \/ /\ p \in GoProcs
      /\ \/ GoOpen(p) \/ GoFlock(p) \/ GoFstat(p) \/ GoPathStat(p) \/ GoReadOpen(p) \/ GoRead(p)
-        \/ GoTruncate(p) \/ GoWrite(p) \/ GoValidateStat(p) \/ GoValidateOpen(p) \/ GoValidateRead(p)
+        \/ GoTruncate(p) \/ GoWrite(p) \/ GoRecheck(p) \/ GoValidateStat(p) \/ GoValidateOpen(p) \/ GoValidateRead(p)
         \/ GoCloseStat(p) \/ GoCloseOpen(p) \/ GoCloseRead(p) \/ GoCloseRemove(p) \/ GoCloseFile(p)
   \/ /\ p \in PyProcs
-     /\ \/ PyOpen(p) \/ PyExists(p) \/ PyReadOpen(p) \/ PyRead(p) \/ PyUnlink(p) \/ PyWrite(p) \/ PyRelease(p)
+     /\ \/ PyOpen(p) \/ PyFlock(p) \/ PyFstat(p) \/ PyPathStat(p) \/ PyReadOpen(p) \/ PyRead(p)
+        \/ PyTruncate(p) \/ PyWrite(p) \/ PyRecheck(p) \/ PyReleaseStat(p) \/ PyUnlink(p) \/ PyClose(p) \/ OldPyRelease(p)
         \/ PyExit(p)
   \/ LoadRun(p) \/ DetectInterrupted(p) \/ ExplicitStages(p) \/ SkipExecute(p)
   \/ MarkRunning(p) \/ LaunchWorker(p) \/ MarkEnded(p)
@@ -451,6 +521,7 @@ Next ==
   \/ \E p \in GoProcs : GoRead(p)
   \/ \E p \in GoProcs : GoTruncate(p)
   \/ \E p \in GoProcs : GoWrite(p)
+  \/ \E p \in GoProcs : GoRecheck(p)
   \/ \E p \in GoProcs : GoValidateStat(p)
   \/ \E p \in GoProcs : GoValidateOpen(p)
   \/ \E p \in GoProcs : GoValidateRead(p)
@@ -460,12 +531,18 @@ Next ==
   \/ \E p \in GoProcs : GoCloseRemove(p)
   \/ \E p \in GoProcs : GoCloseFile(p)
   \/ \E p \in PyProcs : PyOpen(p)
-  \/ \E p \in PyProcs : PyExists(p)
+  \/ \E p \in PyProcs : PyFlock(p)
+  \/ \E p \in PyProcs : PyFstat(p)
+  \/ \E p \in PyProcs : PyPathStat(p)
   \/ \E p \in PyProcs : PyReadOpen(p)
   \/ \E p \in PyProcs : PyRead(p)
-  \/ \E p \in PyProcs : PyUnlink(p)
+  \/ \E p \in PyProcs : PyTruncate(p)
   \/ \E p \in PyProcs : PyWrite(p)
-  \/ \E p \in PyProcs : PyRelease(p)
+  \/ \E p \in PyProcs : PyRecheck(p)
+  \/ \E p \in PyProcs : PyReleaseStat(p)
+  \/ \E p \in PyProcs : PyUnlink(p)
+  \/ \E p \in PyProcs : PyClose(p)
+  \/ \E p \in PyProcs : OldPyRelease(p)
   \/ \E p \in PyProcs : PyExit(p)
   \/ \E p \in Procs : LoadRun(p)
   \/ \E p \in Procs : DetectInterrupted(p)
@@ -500,9 +577,10 @@ InodeBoundNotHit == nextInode <= MaxInodes
 NoStuck == \A p \in Procs : pc[p] \in {"exited", "crashed"} \/ ENABLED StepOf(p)
 
 AllPcs == Gone \cup RunPcs \cup
-          {"g_open", "g_flock", "g_fstat", "g_pathstat", "g_ropen", "g_read", "g_trunc", "g_write",
+          {"g_open", "g_flock", "g_fstat", "g_pathstat", "g_ropen", "g_read", "g_trunc", "g_write", "g_recheck",
            "c_stat", "c_ropen", "c_read", "c_remove", "c_close",
-           "y_open", "y_exists", "y_ropen", "y_read", "y_unlink", "y_write", "y_release", "y_exit"}
+           "y_open", "y_flock", "y_fstat", "y_pathstat", "y_ropen", "y_read", "y_trunc", "y_write", "y_recheck",
+           "y_release", "y_unlink", "y_close", "o_release", "y_exit"}
 
 TypeOK ==
   /\ pc \in [Procs -> AllPcs]

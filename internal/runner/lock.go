@@ -24,6 +24,9 @@ type MatrixLock struct {
 	file   *os.File
 }
 
+// lockStep lets a test hold a coordinator between two steps. It does nothing in a build.
+var lockStep = func(string) {}
+
 func AcquireMatrixLock(output string) (*MatrixLock, error) {
 	output = resolvePath(output)
 	if err := os.MkdirAll(output, 0o755); err != nil {
@@ -48,6 +51,7 @@ func AcquireMatrixLock(output string) (*MatrixLock, error) {
 			continue
 		}
 		record := util.ReadMap(path)
+		lockStep("record read")
 		if pinned.Size() > 0 {
 			if util.S(record["host"]) != hostname() {
 				f.Close()
@@ -72,6 +76,12 @@ func AcquireMatrixLock(output string) (*MatrixLock, error) {
 		if err != nil {
 			f.Close()
 			return nil, err
+		}
+		// A holder that takes no kernel lock (an older Python ajx) may have removed
+		// the name since the first check: this file is then not the lock.
+		if current, err := os.Stat(path); err != nil || !os.SameFile(pinned, current) {
+			f.Close()
+			continue
 		}
 		return l, nil
 	}

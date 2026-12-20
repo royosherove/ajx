@@ -5,7 +5,7 @@
     "url": "https://github.com/tlaplus/tlaplus/releases/download/v1.7.4/tla2tools.jar",
     "sha256": "936a262061c914694dfd669a543be24573c45d5aa0ff20a8b96b23d01e050e88"
   },
-  "sync_commit": "2af69a04a2fc2597895706310291bd2de4bdc0bd",
+  "sync_commit": "c9d9e2c70c624c49858442590d48bb307a55d017",
   "checks": [
     {
       "id": "go",
@@ -19,7 +19,7 @@
         "NoStuck"
       ],
       "expect": "holds",
-      "states": 2274101
+      "states": 2359865
     },
     {
       "id": "python-one",
@@ -33,7 +33,7 @@
         "NoStuck"
       ],
       "expect": "holds",
-      "states": 421
+      "states": 455
     },
     {
       "id": "python-resume",
@@ -47,7 +47,35 @@
         "NoStuck"
       ],
       "expect": "holds",
-      "states": 1319
+      "states": 1820
+    },
+    {
+      "id": "python-two",
+      "what": "two Python coordinators",
+      "config": "python.cfg",
+      "rules": [
+        "TypeOK",
+        "OneCoordinator",
+        "LaunchAtMostOnce",
+        "InodeBoundNotHit",
+        "NoStuck"
+      ],
+      "expect": "holds",
+      "states": 19471
+    },
+    {
+      "id": "mixed",
+      "what": "one Go and one Python coordinator",
+      "config": "mixed.cfg",
+      "rules": [
+        "TypeOK",
+        "OneCoordinator",
+        "LaunchAtMostOnce",
+        "InodeBoundNotHit",
+        "NoStuck"
+      ],
+      "expect": "holds",
+      "states": 23085
     },
     {
       "id": "go-after-python",
@@ -55,92 +83,55 @@
       "config": "go-after-python.cfg",
       "rules": [
         "TypeOK",
-        "OneRunning",
+        "OneCoordinator",
         "LaunchAtMostOnce",
         "InodeBoundNotHit",
         "NoStuck"
       ],
       "expect": "holds",
-      "states": 201503
+      "states": 165399
     },
     {
-      "id": "go-after-python/lock",
-      "what": "two Go coordinators start while a Python coordinator holds the lock",
-      "config": "go-after-python.cfg",
-      "rules": [
-        "OneCoordinator"
-      ],
-      "expect": "finding",
-      "finding": "F3",
-      "steps": 24
-    },
-    {
-      "id": "python-two/model",
-      "what": "two Python coordinators: the model itself is whole",
-      "config": "python.cfg",
+      "id": "mixed-three",
+      "what": "one Go and two Python coordinators",
+      "config": "mixed-three.cfg",
       "rules": [
         "TypeOK",
+        "OneCoordinator",
+        "LaunchAtMostOnce",
         "InodeBoundNotHit",
         "NoStuck"
       ],
       "expect": "holds",
-      "states": 40505
+      "states": 1804177
     },
     {
-      "id": "python-two/lock",
-      "what": "two Python coordinators",
-      "config": "python.cfg",
-      "rules": [
-        "OneCoordinator"
-      ],
-      "expect": "finding",
-      "finding": "F1",
-      "steps": 16
-    },
-    {
-      "id": "python-two/launch",
-      "what": "two Python coordinators",
-      "config": "python.cfg",
-      "rules": [
-        "LaunchAtMostOnce"
-      ],
-      "expect": "finding",
-      "finding": "F1",
-      "steps": 28
-    },
-    {
-      "id": "mixed/model",
-      "what": "one Go and one Python coordinator: the model itself is whole",
-      "config": "mixed.cfg",
+      "id": "mixed-three-go",
+      "what": "two Go coordinators and one Python coordinator",
+      "config": "mixed-three-go.cfg",
       "rules": [
         "TypeOK",
+        "OneCoordinator",
+        "LaunchAtMostOnce",
         "InodeBoundNotHit",
         "NoStuck"
       ],
       "expect": "holds",
-      "states": 114868
+      "states": 2026255
     },
     {
-      "id": "mixed/lock",
-      "what": "one Go and one Python coordinator",
-      "config": "mixed.cfg",
+      "id": "old-python-holder",
+      "what": "a Go and a Python coordinator start while a Python coordinator of an older ajx (no kernel lock) holds the lock",
+      "config": "old-python-holder.cfg",
       "rules": [
-        "OneCoordinator"
+        "TypeOK",
+        "OneCoordinator",
+        "LaunchAtMostOnce",
+        "InodeBoundNotHit",
+        "NoStuck"
       ],
-      "expect": "finding",
-      "finding": "F2",
-      "steps": 12
-    },
-    {
-      "id": "mixed/launch",
-      "what": "one Go and one Python coordinator",
-      "config": "mixed.cfg",
-      "rules": [
-        "LaunchAtMostOnce"
-      ],
-      "expect": "finding",
-      "finding": "F2",
-      "steps": 27
+      "expect": "holds",
+      "states": 252499
     }
   ],
   "self_test": [
@@ -149,8 +140,8 @@
       "stands_for": "lock.go AcquireMatrixLock goes on when syscall.Flock fails",
       "config": "go.cfg",
       "breaks": "OneCoordinator",
-      "find": "  /\\ IF flock[fd[p]] = NoProc\n",
-      "put": "  /\\ IF TRUE\n"
+      "find": "  /\\ pc[p] = \"g_flock\"\n  /\\ IF flock[fd[p]] = NoProc\n",
+      "put": "  /\\ pc[p] = \"g_flock\"\n  /\\ IF TRUE\n"
     },
     {
       "id": "skip-forgets-interrupted",
@@ -203,7 +194,7 @@
     {
       "id": "go-ignores-live-pid",
       "stands_for": "lock.go AcquireMatrixLock no longer refuses a lock whose recorded pid is alive",
-      "config": "go-after-python.cfg",
+      "config": "old-python-holder.cfg",
       "breaks": "OneRunning",
       "find": "IF sizePos[p] /\\ (rec = \"empty\" \\/ PidAlive(rec))",
       "put": "IF sizePos[p] /\\ rec = \"empty\""
@@ -219,8 +210,8 @@
     {
       "id": "python-ignores-live-pid",
       "stands_for": "runner.py acquire_lock no longer refuses a lock whose recorded pid is alive",
-      "config": "python-resume.cfg",
-      "breaks": "OneCoordinator",
+      "config": "old-python-holder.cfg",
+      "breaks": "OneRunning",
       "find": "     IF rec = \"empty\" \\/ PidAlive(rec)\n",
       "put": "     IF rec = \"empty\"\n"
     },
@@ -239,6 +230,38 @@
       "breaks": "InodeBoundNotHit",
       "find": "InodeBoundNotHit == nextInode <= MaxInodes",
       "put": "InodeBoundNotHit == nextInode <= 3"
+    },
+    {
+      "id": "closed-f1-python-flock-ignored",
+      "stands_for": "F1 back: runner.py acquire_lock goes on when fcntl.flock fails (two Python coordinators)",
+      "config": "python.cfg",
+      "breaks": "OneCoordinator",
+      "find": "       THEN /\\ flock' = [flock EXCEPT ![fd[p]] = p]\n            /\\ Goto(p, \"y_fstat\")\n       ELSE Leave(p)\n",
+      "put": "       THEN /\\ flock' = [flock EXCEPT ![fd[p]] = p]\n            /\\ Goto(p, \"y_fstat\")\n       ELSE /\\ Goto(p, \"y_fstat\")\n            /\\ UNCHANGED flock\n"
+    },
+    {
+      "id": "closed-f2-python-flock-ignored",
+      "stands_for": "F2 back: runner.py acquire_lock goes on when fcntl.flock fails (one Go, one Python)",
+      "config": "mixed.cfg",
+      "breaks": "LaunchAtMostOnce",
+      "find": "       THEN /\\ flock' = [flock EXCEPT ![fd[p]] = p]\n            /\\ Goto(p, \"y_fstat\")\n       ELSE Leave(p)\n",
+      "put": "       THEN /\\ flock' = [flock EXCEPT ![fd[p]] = p]\n            /\\ Goto(p, \"y_fstat\")\n       ELSE /\\ Goto(p, \"y_fstat\")\n            /\\ UNCHANGED flock\n"
+    },
+    {
+      "id": "closed-f3-go-no-second-check",
+      "stands_for": "F3 back: lock.go AcquireMatrixLock returns without the second same-file check",
+      "config": "old-python-holder.cfg",
+      "breaks": "OneCoordinator",
+      "find": "  /\\ pc[p] = \"g_recheck\"\n  /\\ IF path = fd[p]\n",
+      "put": "  /\\ pc[p] = \"g_recheck\"\n  /\\ IF TRUE\n"
+    },
+    {
+      "id": "python-no-second-check",
+      "stands_for": "runner.py acquire_lock returns without the second same-file check",
+      "config": "old-python-holder.cfg",
+      "breaks": "OneCoordinator",
+      "find": "  /\\ pc[p] = \"y_recheck\"\n  /\\ IF path = fd[p]\n",
+      "put": "  /\\ pc[p] = \"y_recheck\"\n  /\\ IF TRUE\n"
     }
   ],
   "actions": {
@@ -280,7 +303,7 @@
       "code": "internal/runner/lock.go AcquireMatrixLock: f.Truncate"
     },
     "GoWrite": {
-      "says": "writes its own pid and token; it now holds the lock",
+      "says": "writes its own pid and token",
       "code": "internal/runner/lock.go AcquireMatrixLock: f.Write"
     },
     "GoValidateStat": {
@@ -316,32 +339,24 @@
       "code": "internal/runner/lock.go MatrixLock.Close: l.file.Close"
     },
     "PyOpen": {
-      "says": "tries to create .lock; that works only when no file has that name",
-      "code": "skills/ajx/lib/ajx/runner.py acquire_lock: os.open O_EXCL"
-    },
-    "PyExists": {
-      "says": "checks that .lock exists",
-      "code": "skills/ajx/lib/ajx/util.py read_json: path.exists"
+      "says": "opens .lock, creating it when missing",
+      "code": "skills/ajx/lib/ajx/runner.py acquire_lock: os.open"
     },
     "PyReadOpen": {
-      "says": "opens .lock to read the record",
-      "code": "skills/ajx/lib/ajx/util.py read_json: path.read_text"
+      "says": "opens .lock by name to read the record",
+      "code": "skills/ajx/lib/ajx/runner.py _lock_record -> util.py read_json"
     },
     "PyRead": {
-      "says": "reads the record; a dead pid means the lock is stale",
-      "code": "skills/ajx/lib/ajx/runner.py acquire_lock: _pid_alive"
+      "says": "reads the record; goes on when its pid is dead",
+      "code": "skills/ajx/lib/ajx/runner.py acquire_lock: host and _pid_alive checks"
     },
     "PyUnlink": {
-      "says": "removes the file now named .lock, taking it for the stale one",
-      "code": "skills/ajx/lib/ajx/runner.py acquire_lock: path.unlink"
+      "says": "release: removes .lock",
+      "code": "skills/ajx/lib/ajx/runner.py release_lock: Path.unlink"
     },
     "PyWrite": {
-      "says": "writes its pid into the .lock it created; it now holds the lock",
+      "says": "writes its own pid",
       "code": "skills/ajx/lib/ajx/runner.py acquire_lock: fh.write"
-    },
-    "PyRelease": {
-      "says": "release: removes the file now named .lock",
-      "code": "skills/ajx/lib/ajx/runner.py release_lock"
     },
     "LoadRun": {
       "says": "reads state.json of the attempt",
@@ -381,13 +396,49 @@
     "PyExit": {
       "says": "its process ends; its pid is dead from here",
       "code": "skills/ajx/lib/ajx/runner.py run_matrix returns"
+    },
+    "GoRecheck": {
+      "says": "checks once more that the name .lock still points at its file; it now holds the lock",
+      "code": "internal/runner/lock.go AcquireMatrixLock: second os.Stat, os.SameFile"
+    },
+    "PyFlock": {
+      "says": "asks the kernel for the file lock, without waiting",
+      "code": "skills/ajx/lib/ajx/runner.py acquire_lock: fcntl.flock"
+    },
+    "PyFstat": {
+      "says": "reads the size of the file it opened",
+      "code": "skills/ajx/lib/ajx/runner.py acquire_lock: os.fstat"
+    },
+    "PyPathStat": {
+      "says": "checks that the name .lock still points at the file it opened",
+      "code": "skills/ajx/lib/ajx/runner.py acquire_lock: os.path.samestat"
+    },
+    "PyTruncate": {
+      "says": "empties the lock file",
+      "code": "skills/ajx/lib/ajx/runner.py acquire_lock: os.ftruncate"
+    },
+    "PyRecheck": {
+      "says": "checks once more that the name .lock still points at its file; it now holds the lock",
+      "code": "skills/ajx/lib/ajx/runner.py acquire_lock: second os.path.samestat"
+    },
+    "PyReleaseStat": {
+      "says": "release: checks that .lock is still its file",
+      "code": "skills/ajx/lib/ajx/runner.py release_lock: os.path.samestat"
+    },
+    "PyClose": {
+      "says": "release: closes the file, which ends the kernel lock",
+      "code": "skills/ajx/lib/ajx/runner.py release_lock: os.close"
+    },
+    "OldPyRelease": {
+      "says": "release (older ajx): removes the file now named .lock, with no check",
+      "code": "an older ajx: runner.py release_lock"
     }
   },
   "covered": [
     {
       "file": "internal/runner/lock.go",
       "function": "AcquireMatrixLock",
-      "sha256": "6a805c823c41d1cfcec51ad41cb14a4f340fd182f4e288cc509aaa6b61529668"
+      "sha256": "3eb49c46277d523c949dd8baf3bce234096ffb065ec5c5010ffcc2b70a8a2083"
     },
     {
       "file": "internal/runner/lock.go",
@@ -522,12 +573,12 @@
     {
       "file": "skills/ajx/lib/ajx/runner.py",
       "function": "acquire_lock",
-      "sha256": "63c186fa6d62bb85d0bf537865c08947ef571836434d8e108ca850c5534ea158"
+      "sha256": "308fae4e00b7987760330962f3dafa2261ee519e18a37f1cc7e181941e575965"
     },
     {
       "file": "skills/ajx/lib/ajx/runner.py",
       "function": "release_lock",
-      "sha256": "808f5e5c0621def315d9c4d4180e945f6720f17e9f1c4b6c14aae82a82e258d7"
+      "sha256": "2c0fec0cc3625aa2ddb7af33e5ee239e51c0ff2067c000f2404ab1a7c8b7ee21"
     },
     {
       "file": "skills/ajx/lib/ajx/runner.py",
@@ -748,7 +799,17 @@
       "file": "skills/ajx/lib/ajx/runner.py",
       "function": "Run._safe",
       "sha256": "a7579f3b184c39321f5e947fd3e8ae5fea7e1264bc3d81975c49c808aa550e95"
+    },
+    {
+      "file": "skills/ajx/lib/ajx/runner.py",
+      "function": "_lock_record",
+      "sha256": "e4246f806db3d1543098b505ef11742a08aee9d3458c1c8b85891c17d1451b40"
+    },
+    {
+      "file": "internal/runner/lock.go",
+      "function": "var lockStep",
+      "sha256": "3e8f19feb82bf868f2df4596d2500bf79dde61f2b1b3f7397f019513d4ce8178"
     }
   ],
-  "model_sha256": "7f4a1e12ac5e804e7278feba4df77f3316e20c4e0e06e5801bc2a56aec4b06c2"
+  "model_sha256": "2b2e09034e138c0c6cd3ba4ca4fd2b1e203925a50701447b20b056ab79171f99"
 }
