@@ -151,10 +151,9 @@ class OnboardingTest(unittest.TestCase):
                      "examples/jq-smoke"):
             self.assertIn(step, page[at:])
             at += page[at:].index(step)
-        # The example it points to starts real agents: the same line must say so.
-        for line in page.splitlines():
-            if "examples/jq-smoke" in line:
-                self.assertIn("live workers", line)
+        # The example it points to starts real agents: every mention must say so, in these words.
+        self.assertEqual(page.count("examples/jq-smoke"), 1)
+        self.assertIn("`<skill-dir>/examples/jq-smoke` (two live workers and a reporter: it\ncalls models)", page)
         # The page's init command and its check block must give a valid trial with one check here too.
         block = '[[verify]]\nname = "out.csv is not empty"\ntype = "shell"\nrun = "test -s out.csv"\n'
         self.assertIn('ajx init trials/my-cli --product my-cli --harness claude-code '
