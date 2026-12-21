@@ -422,11 +422,34 @@ func TestReadyToStartNamesWhatStopsAStart(t *testing.T) {
 		}
 		check("lock "+text, "lock file that cannot be read")
 	}
+	host, _ := os.Hostname()
+	for _, text := range []string{`{"host":"zz","x":-Infinity}`, `{"host":"` + host + `","x":NaN}`} { // no JSON: both must say so
+		if err := os.WriteFile(lock, []byte(text), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		check("lock "+text, "lock file that cannot be read")
+	}
 	if err := os.WriteFile(lock, nil, 0o644); err != nil {
 		t.Fatal(err)
 	}
 	check("empty lock", "")
+	// ajx run opens the lock for writing and follows no link: an empty file it cannot write, or a
+	// link to an empty file, stops it.
+	if err := os.Chmod(lock, 0o444); err != nil {
+		t.Fatal(err)
+	}
+	check("empty lock, read only", "lock file that cannot be read")
 	os.Remove(lock)
+	empty := filepath.Join(d.out(), "empty")
+	if err := os.WriteFile(empty, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("empty", lock); err != nil {
+		t.Fatal(err)
+	}
+	check("lock is a link to an empty file", "lock file that cannot be read")
+	os.Remove(lock)
+	os.Remove(empty)
 	if err := os.Mkdir(lock, 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -434,6 +457,10 @@ func TestReadyToStartNamesWhatStopsAStart(t *testing.T) {
 	os.Remove(lock)
 	check("no lock", "")
 
+	if err := os.WriteFile(readinessPath(d.trial), []byte(`{"status":"ready","plan":"`+util.S(ready["plan"])+`","x":NaN}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	check("a check file that is no JSON", "has not been checked for this plan")
 	writeJSONFile(t, readinessPath(d.trial), M{"status": "checking", "plan": ready["plan"], "pid": os.Getpid()})
 	check("a check is running", "A run or a check is in progress (checking).")
 
