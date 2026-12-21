@@ -137,8 +137,10 @@ See [Read AJX results programmatically](artifacts.md) for artifact field paths,
 raw transcript decoding, and examples of checking what a passing result proves.
 
 `ajx improve`, baseline regression gates, cost and time limits in the policy, and
-bounded automatic improvement loops remain proposals. The Python CLI has no
-`ajx ci`, `ajx results` or `ADVICE` lines, no `--json` on `init`, `validate`, `doctor` or
+bounded automatic improvement loops remain proposals. A before and after is not
+one of them: `ajx compare <before> <after>` (native CLI) lists which asks are
+gone, still there or new and the measured change. It gates nothing. The Python CLI has no
+`ajx ci`, `ajx results`, `ajx compare` or `ADVICE` lines, no `--json` on `init`, `validate`, `doctor` or
 `status`, and its `ajx init` has no
 `--no-input`, `--check`, `--timeout` or `--template`. For Python plugins, use the Python launcher's `validate`, `doctor` and
 `run`, then evaluate planned coverage, verification and cleanup explicitly.

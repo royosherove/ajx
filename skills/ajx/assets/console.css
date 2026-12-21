@@ -455,6 +455,9 @@ input:disabled, textarea:disabled { background: #f3f6fa; color: #6b7a90; border-
 .cp-page .cp-l-r { background: var(--red-soft); color: var(--red); display: block }
 .cp-page .cp-l-c { color: var(--muted); display: block }
 body:has(#tab-plan:not([hidden]) .cp-bar) .toast { left: 24px; right: auto; bottom: 86px; z-index: 60 }
+@media (max-width: 640px) {
+  body:has(#tab-plan:not([hidden]) .cp-bar) .toast { left: 16px; right: 16px; bottom: calc(var(--cp-bar-h, 58px) + 28px) }  /* the bar wraps to several lines here */
+}
 .toast .toast-act { margin-left: 12px; background: none; border: 0; padding: 0; color: #9db8ff; font-weight: 700; text-decoration: underline; cursor: pointer }
 .toast .toast-act:hover:not(:disabled) { background: none }
 
@@ -515,6 +518,9 @@ body:has(#tab-plan:not([hidden]) .cp-bar) .toast { left: 24px; right: auto; bott
 
 .lv-page .lv-run { scroll-margin-top: 124px }
 .lv-page .pill.lv-pulse { position: relative }
+.lv-page .lv-stages { margin: 6px 0 8px }
+.lv-page .lv-stages > summary { cursor: pointer; font-size: 13px; color: var(--muted); font-weight: 600 }
+.lv-page .lv-stages .pills { margin: 6px 0 0 }
 .lv-page .lv-two { display: grid; grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr); gap: 10px; margin-top: 10px }
 @media (max-width: 1000px) { .lv-page .lv-two { grid-template-columns: minmax(0, 1fr) } }
 .lv-page .lv-sec { border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; background: #fbfcfe; min-width: 0 }

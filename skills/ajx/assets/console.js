@@ -2116,6 +2116,7 @@
       // With nothing to save, undo or reload the bar stays away, so it never covers the page.
       P.barEl.hidden = !(P.stale || d || (P.undo.length && lk !== "job"));
       swap(P.barEl, kids);
+      barRoom();
       swap(P.viewEl, [h("button", { type: "button", class: "cp-mini", "data-fk": "view-file", "aria-expanded": String(P.prev), onclick: () => { P.prev = !P.prev; if (P.prev && !d) P.full = true; paintBar(); paintPrev(); } },
                         d ? (P.prev ? "Hide what this writes" : "What this writes") : P.prev ? "Hide trial.toml" : "View trial.toml"),
                       h("span", { class: "cp-small" }, " All of this is written to ", h("span", { class: "cp-mono", text: P.snap.trial.short }), ". Your agent and this page edit the same files.")]);
@@ -2199,13 +2200,27 @@
       } else if (hadFocus) pop.focus({ preventScroll: true });
     }
 
+    // The highest an editor may start: below the tabs row. Once the page is scrolled the row is stuck near the top (112);
+    // at the very top of the page it sits lower, most of all on a phone, where the header is tall. If that leaves less
+    // room than the smallest editor needs (240) above the bar, the editor may cover the tabs instead: never the bar.
+    const popRoof = (tabsBottom, height, bottom) => {
+      const roof = Math.max(112, Math.round(tabsBottom || 0) + 8);
+      return height - roof - bottom < 240 ? 112 : roof;
+    };
+    // The bar's height, for the rule that lifts a message above it on a phone, where the bar wraps to several lines.
+    function barRoom() {
+      if (P.barEl && !P.barEl.hidden) document.body.style.setProperty("--cp-bar-h", `${P.barEl.offsetHeight}px`);
+      else document.body.style.removeProperty("--cp-bar-h");
+    }
+
     function placePop() {
       const pop = P.popEl;
       if (!pop || !P.el || !P.el.isConnected) return;
       const a = anchor(P.open);
       if (!a || !onScreen(a)) { pop.hidden = true; return; }
       pop.hidden = false;
-      const TOP = 112, BOTTOM = P.barEl && !P.barEl.hidden ? P.barEl.offsetHeight + 30 : 16;
+      const tabs = document.getElementById("tabs");
+      const BOTTOM = P.barEl && !P.barEl.hidden ? P.barEl.offsetHeight + 30 : 16, TOP = popRoof(tabs && tabs.getBoundingClientRect().bottom, innerHeight, BOTTOM);
       pop.style.maxHeight = `${Math.max(240, Math.min(680, innerHeight - TOP - BOTTOM))}px`;  // never taller than the room above the bar
       const page = P.el.getBoundingClientRect(), r = a.getBoundingClientRect(), W = pop.offsetWidth, H = pop.offsetHeight;
       const right = r.left + r.width / 2 < innerWidth * 0.45;
@@ -2360,7 +2375,7 @@
       document.addEventListener("mousedown", (e) => {
         if (P.open && (P.sumEl.contains(e.target) || P.mapEl.contains(e.target) || P.moreEl.contains(e.target)) && !e.target.closest("[data-n]") && !e.target.closest("button")) closePop();
       });
-      addEventListener("resize", () => placePop());
+      addEventListener("resize", () => { barRoom(); placePop(); });
     }
 
     function render(s) {
@@ -2729,6 +2744,23 @@
     }
     const stageTone = (status) => TONE_OF[status] || "none";
 
+    // An attempt goes through eleven steps with names only AJX uses. The card says where it stands in one line;
+    // the names fold away under it. A step is cut off when a crash left it marked running, or when Stop marked it
+    // interrupted. Cleanup and the archive still finish after a Stop, so finished steps after it do not hide it;
+    // only a resume that finished every other step turns the line back into a count.
+    function stageLine(r, now) {
+      const all = r.stages || [], n = all.length, at = (x) => all.indexOf(x) + 1;
+      const live = now && all.find((x) => x.name === now), bad = all.find((x) => x.status === "error");
+      const cuts = all.filter((x) => (x.status === "running" && x.name !== now) || x.status === "interrupted");
+      const done = all.filter((x) => x.status === "done").length;
+      if (!n) return "No steps yet";
+      if (live) return `Step ${at(live)} of ${n}: ${live.name}`;
+      if (bad) return `Step ${at(bad)} of ${n} failed: ${bad.name}`;
+      if (cuts.length && done + cuts.length < n) return `Stopped at step ${at(cuts[0])} of ${n}: ${cuts[0].name}`;
+      if (cuts.length) return `${done} of ${n} steps done (${cuts.map((x) => x.name).join(", ")} was stopped)`;
+      return done === n ? `All ${n} steps done` : `${done} of ${n} steps done`;
+    }
+
     function cardTop(s, r, w, e) {
       const ex = r.execute, now = cur(r), stt = state(s, r);
       const pills = r.stages.map((x) => h("span", { class: "pill " + (shownStatus(r, x) || "") + (x.name === now ? " lv-pulse" : ""), style: x.name === now ? pulse() : null,
@@ -2743,7 +2775,7 @@
             h("span", { class: "badge " + BADGE[stt.tone], text: now ? `running: ${now}` : stt.text }),
             h("span", { class: "tiny muted", text: `${where} · model: ${r.model || "agent default"}` })),
           r.links.report ? link(r.links.report, "Open report") : null),
-        h("div", { class: "pills" }, pills),
+        h("details", { class: "lv-stages", "data-key": "lv-stages-" + hk(r.id) }, h("summary", { "data-key": "lv-stages-sum-" + hk(r.id), text: stageLine(r, now) }), h("div", { class: "pills" }, pills)),
         timer, workerError(r),
         r.stages.filter((x) => x.status === "error" && x.error).map((x) => h("div", { class: "errbox", text: `${x.name}: ${x.error}` }))];
     }

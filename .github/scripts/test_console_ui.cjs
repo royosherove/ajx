@@ -39,12 +39,12 @@ function components() {
   const moduleReturn = "return { supported, render };";
   assert.equal(script.split(moduleReturn).length, 3, "expected Live and Results modules");
   script = script.replace(moduleReturn,
-    "return { supported, render, verify(s, r) { L.s = s; return verifySection(s, r); } };");
+    "return { supported, render, stageLine, verify(s, r) { L.s = s; return verifySection(s, r); } };");
   script = script.replace(moduleReturn, "return { supported, render, outcome };");
   // The Plan tab's pure helpers: what the short list and the Start card say.
   const shared = "shared: { envName,";
   assert.equal(script.split(shared).length, 2, "expected the Plan module's shared helpers");
-  script = script.replace(shared, "plan: { warnLines, gloss, totalText, budgetHint, simulated, warnKind }, " + shared);
+  script = script.replace(shared, "plan: { warnLines, gloss, totalText, budgetHint, simulated, warnKind, popRoof }, " + shared);
   script += "\nglobalThis.components = { mustAccept, runStage, stageStatus, verificationBadge, verificationWarning, verifyText, modelHint, Live, Results, Coach };\n})();";
   const context = {
     Node, URLSearchParams, location: { hash: "" },
@@ -211,6 +211,50 @@ test("Restart on the Live tab asks for the acceptance the Start card no longer s
   // A changed plan clears the tick and a new check can bring warnings: the Live tab must repaint then, or the box shows a tick the page no longer sends.
   const sig = all.split("\n").find((l) => l.trimStart().startsWith("live: (s) => JSON.stringify("));
   assert.ok(sig && sig.includes("mustAccept(s.readiness)") && sig.includes("ui.acceptWarnings"), "the Live tab repaints when the acceptance or the need for it changes");
+});
+
+test("an attempt's steps are one plain line; their names fold away", () => {
+  const names = ["prepare", "execute", "verify", "teardown", "normalize", "narrate", "release", "extract", "measure", "render", "archive"];
+  const stages = (status) => names.map((name, i) => ({ name, status: status(name, i) }));
+  const line = (status, now = null) => ui.Live.stageLine({ stages: stages(status) }, now);
+  assert.equal(line(() => "done"), "All 11 steps done");
+  assert.equal(line((n, i) => (i < 2 ? "done" : i === 2 ? "running" : "")), "Stopped at step 3 of 11: verify", "a mark a crashed run left is not progress");
+  assert.equal(line((n, i) => (i < 2 ? "done" : i === 2 ? "running" : ""), "verify"), "Step 3 of 11: verify");
+  assert.equal(line((n, i) => (i < 1 ? "done" : i === 1 ? "error" : "")), "Step 2 of 11 failed: execute");
+  assert.equal(line((n, i) => (i < 4 ? "done" : "")), "4 of 11 steps done");
+  assert.equal(line(() => ""), "0 of 11 steps done");
+  assert.equal(line((n, i) => (i < 1 ? "done" : i === 1 ? "interrupted" : "")), "Stopped at step 2 of 11: execute", "Stop pressed during the task");
+  const stop = (n) => (n === "execute" ? "interrupted" : ["prepare", "teardown", "archive"].includes(n) ? "done" : "");
+  assert.equal(line(stop), "Stopped at step 2 of 11: execute", "a real Stop: cleanup and the archive still finish after it");
+  assert.equal(line((n) => (n === "verify" ? "error" : stop(n))), "Step 3 of 11 failed: verify", "a failure is said before a stop");
+  assert.equal(line((n) => (n === "teardown" ? "interrupted" : stop(n))), "Stopped at step 2 of 11: execute", "the first step that was cut off is the one named");
+  assert.equal(line((n, i) => (i === 1 ? "interrupted" : "done")), "10 of 11 steps done (execute was stopped)", "resumed and finished around the step that was stopped");
+  assert.equal(ui.Live.stageLine({ stages: [] }, null), "No steps yet");
+  const all = fs.readFileSync(path.resolve(__dirname, "../../skills/ajx/assets/console.js"), "utf8");
+  assert.ok(all.includes('h("details", { class: "lv-stages", "data-key": "lv-stages-" + hk(r.id) }, h("summary", { "data-key": "lv-stages-sum-" + hk(r.id), text: stageLine(r, now) }), h("div", { class: "pills" }, pills))'),
+    "every step name is still on the card, one press away");
+  const css = fs.readFileSync(path.resolve(__dirname, "../../skills/ajx/assets/console.css"), "utf8");
+  assert.match(css, /\.lv-page \.lv-stages \{/, "the fold has its own class: lv-steps is the lists in the boxes below");
+});
+
+test("an editor opens below the tabs row, wherever the page is scrolled", () => {
+  const { popRoof } = ui.Coach.plan;
+  assert.equal(popRoof(102, 900, 16), 112, "header and tabs stuck at the top: as before");
+  assert.equal(popRoof(246.4, 844, 181), 254, "a phone at the very top of the page: the header is not stuck yet, so the tabs sit lower");
+  assert.equal(popRoof(139, 900, 16), 147, "a wide page at the very top: the header is taller before it sticks");
+  assert.equal(popRoof(null, 844, 16), 112, "no tabs row to measure");
+  assert.equal(popRoof(246, 640, 148), 112, "too little room under the tabs for the smallest editor: it keeps clear of the bar, as before");
+  assert.equal(popRoof(246, 648, 148), 254, "just enough room");
+});
+
+test("on a phone a message sits above the unsaved-changes bar, however tall the bar is", () => {
+  // Whether the two overlap is layout, which needs a browser. This holds the rule and the height the page hands it.
+  const css = fs.readFileSync(path.resolve(__dirname, "../../skills/ajx/assets/console.css"), "utf8");
+  const phone = css.match(/@media \(max-width: 640px\) \{\n(?:  [^\n]*\n)*?  body:has\(#tab-plan:not\(\[hidden\]\) \.cp-bar\) \.toast \{([^}]*)\}/);
+  assert.ok(phone, "a phone rule for the message while the Plan tab has its bar");
+  assert.match(phone[1], /bottom:\s*calc\(var\(--cp-bar-h, \d+px\) \+ \d+px\)/);
+  const js = fs.readFileSync(path.resolve(__dirname, "../../skills/ajx/assets/console.js"), "utf8");
+  assert.match(js, /setProperty\("--cp-bar-h", `\$\{P\.barEl\.offsetHeight\}px`\)/, "the page hands the rule the bar's real height");
 });
 
 test("the limit row says how much work Start asks for", () => {

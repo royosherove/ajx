@@ -249,6 +249,7 @@ func TestParityUsageErrors(t *testing.T) {
 		{"console", "again", "t", "--quote", "q", "--plan", "p", "--same-folder", "--fresh-folder"},
 		{"console", "wait", "t", "--timeout", "1.5"}, {"run", "t", "--dry-run=1"}, {"console", "note", "t"},
 		{"init"}, {"init", "x"}, {"export", "x"}, {"run", "x", "--cells"}, {"console", "stop", "--a", "--bogus"}, // --bogus fails the parse even if --a were ever taken for --all
+		{"init", "--prod", "p", "x"},
 		{"status", "x", "-h-"}, {"status", "x", "-hh=1"},
 	} {
 		py, gov := runCLI(t, "py", dir, args...), runCLI(t, "go", dir, args...)
@@ -502,6 +503,32 @@ func TestParityInitTaskFileAndBudget(t *testing.T) {
 			if r.code != 0 {
 				t.Fatalf("%s validate %s scaffold: %d %s", validator, which, r.code, r.stderr)
 			}
+		}
+	}
+}
+
+// Both CLIs write --product-version-cmd into the scaffold, byte for byte.
+func TestParityInitProductVersionCmd(t *testing.T) {
+	base := t.TempDir()
+	for i, cmd := range []string{"jq --version", `tool -v # "q" \ café` + "\t{x}", strings.Repeat("x", 40), "",
+		"é", "a\x7fb\x01c", "a\r\nb"} { // the comment column counts bytes; control characters are escaped
+		py, gov := filepath.Join(base, fmt.Sprint("py", i), "trial"), filepath.Join(base, fmt.Sprint("go", i), "trial")
+		rp := runCLI(t, "py", base, "init", py, "--product", "demo", "--product-version-cmd", cmd)
+		rg := runCLI(t, "go", base, "init", gov, "--product", "demo", "--product-version-cmd", cmd)
+		if rp.code != 0 || rg.code != 0 {
+			t.Fatalf("%q: python %d %s / go %d %s", cmd, rp.code, rp.stderr, rg.code, rg.stderr)
+		}
+		a, _ := os.ReadFile(filepath.Join(py, "trial.toml"))
+		b, _ := os.ReadFile(filepath.Join(gov, "trial.toml"))
+		diff(t, fmt.Sprintf("init --product-version-cmd %q trial.toml", cmd), string(a), string(b))
+		var document struct {
+			Trial struct {
+				ProductVersionCmd string `toml:"product_version_cmd"`
+			}
+		}
+		if _, err := toml.DecodeFile(filepath.Join(py, "trial.toml"), &document); err != nil ||
+			document.Trial.ProductVersionCmd != cmd {
+			t.Fatalf("python scaffold holds %q, want %q (%v)", document.Trial.ProductVersionCmd, cmd, err)
 		}
 	}
 }
