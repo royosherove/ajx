@@ -189,8 +189,11 @@ class EnvironmentLifecycleTests(unittest.TestCase):
                     "verify": (run, "stage_verify"),
                     "narrate": (run.harness, "narrate"),
                 }[stage]
-                with mock.patch.object(target, method,
-                                       side_effect=self.interrupt_with_evidence(run, source, interruption)), \
+                interrupt, command = self.interrupt_with_evidence(run, source, interruption), run._command
+                if stage == "prepare":  # the stop cuts the [[setup]] command; the teardown command runs
+                    setup, interrupt_setup = run.spec["setup"][0], interrupt
+                    interrupt = lambda cmd, ctx: (interrupt_setup if cmd is setup else command)(cmd, ctx)  # noqa: E731
+                with mock.patch.object(target, method, side_effect=interrupt), \
                         mock.patch.object(run.runner, "abort", side_effect=AssertionError("adapter owns cancellation")) as abort:
                     with self.assertRaises(KeyboardInterrupt) as raised:
                         run.go()
@@ -206,11 +209,10 @@ class EnvironmentLifecycleTests(unittest.TestCase):
                 self.assertTrue(all(not Path(path).exists() for path in paths.values()))
                 if stage == "prepare":
                     self.assertIsNone(run.status("execute"))
-                    self.assertIsNone(run.status("teardown"))
-                else:
-                    self.assertTrue(run.done("teardown"), run.state)
-                    self.assertEqual(run.state["teardown"]["status"], "ok")
-                    self.assertTrue((run.run_dir / "agent-home" / "teardown-ran").exists())
+                # Setup had begun in every case: what it made is torn down, as in the Go CLI.
+                self.assertTrue(run.done("teardown"), run.state)
+                self.assertEqual(run.state["teardown"]["status"], "ok")
+                self.assertTrue((run.run_dir / "agent-home" / "teardown-ran").exists())
                 if stage == "execute":
                     self.assertEqual(run.state["execute"]["stop_reason"], "interrupted")
                     self.assertTrue(run.state["execute"]["interrupted"])
