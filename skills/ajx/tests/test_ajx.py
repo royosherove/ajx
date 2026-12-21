@@ -1270,7 +1270,7 @@ class DoctorValidateTest(unittest.TestCase):
         self.assertIn("    FAILED model identity check: credential errors in identity output\n", out)
 
     def test_doctor_does_not_crash_on_an_identity_command_of_the_wrong_shape(self):
-        for value, want in (('"echo"', 0), ("[1]", 1), ('["echo", 3]', 1)):  # a bare string names the program
+        for value, want in (('"echo"', 0), ("[1]", 1), ('["echo", 3]', 1), ("5", 1)):  # a bare string names the program
             code, out = self._doctor_with(f'[auth.m]\ntype = "env"\nidentity_cmd = {value}\n')
             self.assertEqual(code, want, out)
             self.assertIn("\nREADY: " if want == 0 else "    FAILED model identity check: ", out)
@@ -1283,7 +1283,8 @@ class DoctorValidateTest(unittest.TestCase):
             def version(self):
                 return "wrapped 1.0"
         plugins.register("harness", "wrapped")(Wrapped)
-        self.addCleanup(plugins._REGISTRY["harness"].pop, "wrapped", None)
+        for table in (plugins._REGISTRY, plugins._SOURCES):
+            self.addCleanup(table["harness"].pop, "wrapped", None)
         code, out = self._doctor_with('[auth.m]\ntype = "env"\n', '[[cells]]\nid = "w"\nharness = "wrapped"\nauth = "m"\n')
         self.assertEqual(code, 0, out)
         self.assertIn("version=wrapped 1.0 ", out)
@@ -1365,9 +1366,12 @@ class DoctorValidateTest(unittest.TestCase):
         env = {**os.environ, "PATH": f"{self.tmp / 'fakes'}{os.pathsep}{os.environ['PATH']}"}
         cli = Path(__file__).resolve().parents[1] / "bin" / "ajx"
         for stop in (signal.SIGTERM, signal.SIGHUP):
+            if signal.getsignal(stop) is signal.SIG_IGN:
+                continue  # run under nohup: doctor inherits the ignored signal, rightly
             pid_file.unlink(missing_ok=True)
             doctor = subprocess.Popen([sys.executable, "-I", str(cli), "doctor", str(trial)], stdout=subprocess.DEVNULL,
                                       stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL, env=env)
+            probe = None
             try:
                 for _ in range(200):
                     if pid_file.exists() and pid_file.read_text().strip():
@@ -1380,14 +1384,20 @@ class DoctorValidateTest(unittest.TestCase):
                     try:
                         os.kill(probe, 0)
                     except ProcessLookupError:
+                        probe = None
                         break
                     time.sleep(0.1)
                 else:
-                    os.kill(probe, signal.SIGKILL)
                     self.fail(f"signal {stop} left the identity command running")
             finally:
                 if doctor.poll() is None:
                     doctor.kill()
+                    doctor.wait()
+                if probe:
+                    try:
+                        os.kill(probe, signal.SIGKILL)
+                    except ProcessLookupError:
+                        pass
 
     def test_validate_warns_without_running_identity(self):
         marker = self.tmp / "identity-ran"

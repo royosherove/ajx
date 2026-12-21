@@ -44,7 +44,7 @@ def probe_command(argv, timeout, env=None):
     """Run a version or identity command, headless and bounded, and keep how it ended apart from what
     it printed: output alone is no evidence that the command worked. Holds neither argv nor env values."""
     probe = {"checked": True, "ok": False, "exit_code": None, "timed_out": False, "output": "", "error": None}
-    argv = [argv] if isinstance(argv, str) else list(argv)  # a bare string names the program
+    argv = list(argv) if isinstance(argv, (list, tuple)) else [argv]  # a bare value names the program
     binary = isinstance(argv[0], str) and shutil.which(argv[0], path=None if env is None else env.get("PATH", ""))
     if not binary:
         probe["error"] = f"executable not found: {argv[0]}"
@@ -59,20 +59,28 @@ def probe_command(argv, timeout, env=None):
     # The program has a session of its own, so a stop sent to ajx's group does not reach it: while
     # it runs, a plain TERM or HUP ends ajx through the finally below, which takes the program along.
     stops = {}
+
+    def stopped(signum, frame):
+        for s in stops:  # a second stop must not cut the clean-up short
+            signal.signal(s, signal.SIG_IGN)
+        raise SystemExit(128 + signum)
+
     if threading.current_thread() is threading.main_thread():
-        stops = {s: signal.signal(s, _stopped) for s in (signal.SIGTERM, signal.SIGHUP)
-                 if signal.getsignal(s) is signal.SIG_DFL}
+        for s in (signal.SIGTERM, signal.SIGHUP):
+            if signal.getsignal(s) is signal.SIG_DFL:
+                stops[s] = signal.SIG_DFL
+                signal.signal(s, stopped)
     try:
         out, err = proc.communicate(timeout=timeout)
     except subprocess.TimeoutExpired:
         probe["timed_out"] = True
     finally:
-        for s, handler in stops.items():
-            signal.signal(s, handler)
         try:  # the whole group: a probe must not leave descendants, and one may hold the pipes open
             os.killpg(proc.pid, signal.SIGKILL)
         except OSError:
             pass
+        for s, handler in stops.items():
+            signal.signal(s, handler)
         if probe["timed_out"]:
             try:
                 out, err = proc.communicate(timeout=5)
@@ -83,10 +91,6 @@ def probe_command(argv, timeout, env=None):
     text = out[-8000:] if out.strip() else err[-8000:]
     probe["output"] = text.decode(errors="replace").strip()
     return probe
-
-
-def _stopped(signum, frame):
-    raise SystemExit(128 + signum)
 
 
 def probe_failure(probe):
