@@ -147,7 +147,7 @@ def cmd_init(args):
     product = args.product.strip(GO_SPACE)
     if not product:
         raise specmod.SpecError("--product must not be empty")
-    if re.search("[\ud800-\udfff]", product + (args.task or "")):   # bytes of the command line that are not UTF-8
+    if re.search("[\ud800-\udfff]", product + (args.task or "") + (args.product_version_cmd or "")):   # bytes of the command line that are not UTF-8
         raise specmod.SpecError("init values must be valid UTF-8 text")
     if prompt_bytes is None:
         prompt_bytes = (PROMPT_TEMPLATE.format(product=product) if args.task is None else args.task).encode("utf-8")
