@@ -258,7 +258,7 @@ func TestLimitsAndReporterScreensUsePlainWords(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	t.Setenv("PATH", "/usr/bin:/bin")
 	in := &lineReader{lines: []string{"orders-cli", filepath.Join(t.TempDir(), "trial"), "Export the orders.", "",
-		"", "", "", "", "4", "", "", "", "1"}}
+		"", "", "", "", "4", "", "", "", "", "1"}}
 	var out bytes.Buffer
 	o := Options{}
 	if err := Ask(&o, IO{In: in, Out: &out, Accessible: true}); err != nil {
@@ -306,6 +306,92 @@ func TestLimitsAndReporterScreensUsePlainWords(t *testing.T) {
 	}
 }
 
+// The wizard asks for the spend limit where the worker's harness enforces
+// one, so a person meets the cost question before a paid run. It is not
+// asked where nothing would enforce it: a cap that does nothing would look
+// like protection.
+func TestWizardAsksForASpendLimitWhereItIsEnforced(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("PATH", "/usr/bin:/bin")
+	position := func(name string) string {
+		for i, h := range Harnesses(false) {
+			if h.Name == name {
+				return strconv.Itoa(i + 1)
+			}
+		}
+		t.Fatalf("no harness %s", name)
+		return ""
+	}
+	ask := func(o Options, harness string, limits ...string) (Options, string) {
+		t.Helper()
+		lines := append([]string{"orders-cli", filepath.Join(t.TempDir(), "trial"), "Export the orders.", "",
+			position(harness), "", "", "", "4"}, limits...)
+		var out bytes.Buffer
+		if err := Ask(&o, IO{In: &lineReader{lines: lines}, Out: &out, Accessible: true}); err != nil {
+			t.Fatalf("%v\n%s", err, out.String())
+		}
+		return o, out.String()
+	}
+	const title = "Spend limit per worker run (USD)"
+	// claude-code enforces it: asked; Enter keeps the default of 5.
+	o, out := ask(Options{}, "claude-code", "", "", "", "", "1")
+	// The line-based form prints titles only: the amount Enter keeps is in it.
+	if !strings.Contains(out, title+". claude-code stops a worker that reaches it. Reporting calls cost extra. Enter keeps 5") {
+		t.Errorf("the line-based form does not say what Enter keeps:\n%s", out)
+	}
+	if o.MaxBudgetUSD != nil || !strings.Contains(Summary(o, false), "$5 per worker run, enforced by claude-code") {
+		t.Fatalf("default: %v\n%s\n%s", o.MaxBudgetUSD, Summary(o, false), out)
+	}
+	// A typed amount is written.
+	o, _ = ask(Options{}, "claude-code", "", "", "2.5", "", "1")
+	if o.MaxBudgetUSD == nil || *o.MaxBudgetUSD != 2.5 {
+		t.Fatalf("typed 2.5: %v", o.MaxBudgetUSD)
+	}
+	text, _, err := Render(mustResolve(t, o), "/nowhere/trial")
+	if err != nil || !strings.Contains(text, "\nmax_budget_usd = 2.5 ") {
+		t.Fatalf("typed 2.5 was not written: %v\n%s", err, text)
+	}
+	// A wrong amount is refused with a plain sentence, then the next answer is taken.
+	o, out = ask(Options{}, "claude-code", "", "", "free", "-1", "0", "NaN", "Inf", "3", "", "1")
+	if o.MaxBudgetUSD == nil || *o.MaxBudgetUSD != 3 || strings.Count(out, "the spend limit must be a number above 0, for example 5") != 5 {
+		t.Fatalf("after wrong amounts: %v\n%s", o.MaxBudgetUSD, out)
+	}
+	// A flag value is the default shown, and Enter keeps it.
+	flag := 12.5
+	o, out = ask(Options{MaxBudgetUSD: &flag}, "claude-code", "", "", "", "", "1")
+	if o.MaxBudgetUSD == nil || *o.MaxBudgetUSD != 12.5 || !strings.Contains(out, "Enter keeps 12.5") {
+		t.Fatalf("flag 12.5: %v\n%s", o.MaxBudgetUSD, out)
+	}
+	// A flag value that is not an amount is never turned into the default:
+	// it stays as given, and Resolve refuses it.
+	zero := 0.0
+	o, out = ask(Options{MaxBudgetUSD: &zero}, "claude-code", "", "", "", "", "1")
+	if o.MaxBudgetUSD == nil || *o.MaxBudgetUSD != 0 || strings.Contains(out, "Enter keeps") {
+		t.Fatalf("flag 0 became %v\n%s", o.MaxBudgetUSD, out)
+	}
+	if err := Resolve(&o); err == nil || !strings.Contains(err.Error(), "--max-budget-usd must be a finite positive number") {
+		t.Fatalf("flag 0 was not refused: %v", err)
+	}
+	// A large flag value is shown as a person writes it, not as 1e+06.
+	million := 1000000.0
+	if _, out = ask(Options{MaxBudgetUSD: &million}, "claude-code", "", "", "", "", "1"); !strings.Contains(out, "Enter keeps 1000000\x1b") && !strings.Contains(out, "Enter keeps 1000000 ") {
+		t.Errorf("flag 1000000:\n%s", out)
+	}
+	// codex enforces none: not asked, and a flag value is kept as given.
+	o, out = ask(Options{MaxBudgetUSD: &flag}, "codex", "", "", "", "1")
+	if strings.Contains(out, title) || o.MaxBudgetUSD == nil || *o.MaxBudgetUSD != 12.5 {
+		t.Fatalf("codex: %v\n%s", o.MaxBudgetUSD, out)
+	}
+}
+
+func mustResolve(t *testing.T, o Options) Options {
+	t.Helper()
+	if err := Resolve(&o); err != nil {
+		t.Fatal(err)
+	}
+	return o
+}
+
 // A first-time person must not meet a bare "Command" prompt: each check kind
 // says what it is in plain words and shows an example to copy.
 func TestCheckScreensSayWhatToType(t *testing.T) {
@@ -317,7 +403,7 @@ func TestCheckScreensSayWhatToType(t *testing.T) {
 		"3": {"http", "Web address to ask", "http://localhost:3000/health", "status 200"},
 	} {
 		in := &lineReader{lines: []string{"orders-cli", filepath.Join(t.TempDir(), "trial"), "Export the orders.", "",
-			"", "", "", "", kind, c.example, "", "", "", "1"}}
+			"", "", "", "", kind, c.example, "", "", "", "", "1"}}
 		var out bytes.Buffer
 		o := Options{}
 		if err := Ask(&o, IO{In: in, Out: &out, Accessible: true}); err != nil {

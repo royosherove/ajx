@@ -798,7 +798,13 @@ func UsesAWS(sp M, auth plugin.Auth, view M) bool {
 		return false
 	}
 	ident := strings.TrimLeft(util.Str(util.Get(sp, "task", "identity_cmd")), " \t\n\r\v\f")
-	return Matches("AWS_PROFILE", auth.ModelVars(eff)) || strings.HasPrefix(ident, "aws ")
+	vars := auth.ModelVars(eff)
+	if a, ok := auth.(interface {
+		SignInVars(map[string]string) []string
+	}); ok { // not what a declared adapter merely may read
+		vars = a.SignInVars(eff)
+	}
+	return Matches("AWS_PROFILE", vars) || strings.HasPrefix(ident, "aws ")
 }
 
 // InspectOpts are InspectCell's optional arguments.

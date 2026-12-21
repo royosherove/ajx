@@ -109,6 +109,30 @@ func TestInheritProviderHintsAndIdentity(t *testing.T) {
 	if _, ok := a.Identity(map[string]string{"AWS_PROFILE": "task"}); ok {
 		t.Fatal("an AWS_PROFILE alone belongs to the task")
 	}
+	// A declared adapter may read the variable, but is not known to sign in with it: no call is made for it.
+	bedrock := map[string]string{"CLAUDE_CODE_USE_BEDROCK": "1", "AWS_PROFILE": "p", "PATH": os.Getenv("PATH")}
+	for _, name := range []string{"some-declarative-adapter", "kiro-cli"} {
+		a.Harness = name
+		if note, ok := a.Identity(bedrock); ok {
+			t.Fatalf("%s was asked for an AWS identity: %q", name, note)
+		}
+		if util.Contains(a.SignInVars(bedrock), "AWS_PROFILE") {
+			t.Fatalf("%s: AWS credentials counted as its sign-in: %v", name, a.SignInVars(bedrock))
+		}
+	}
+	a.Harness = "some-declarative-adapter"
+	if !util.Contains(a.ModelVars(bedrock), "AWS_PROFILE") {
+		t.Fatal("a declared adapter may still read any provider's variables")
+	}
+	a.Harness = "claude-code"
+	if !util.Contains(a.SignInVars(bedrock), "AWS_PROFILE") {
+		t.Fatal(a.SignInVars(bedrock))
+	}
+	named := newAuth(t, "inherit", M{"identity_cmd": []any{"aws", "sts", "get-caller-identity"}}).(*InheritAuth)
+	named.Harness = "some-declarative-adapter"
+	if note, ok := named.Identity(bedrock); !ok || note != "acct-p" {
+		t.Fatalf("a declared identity_cmd still runs: %q %v", note, ok)
+	}
 	// a fake kiro-cli first on PATH: the default identity command runs it, never a real CLI
 	os.WriteFile(filepath.Join(bin, "kiro-cli"), []byte("#!/bin/sh\necho \"fake-user $1\"\n"), 0o755)
 	kiro := newAuth(t, "kiro-login", nil)
