@@ -169,6 +169,7 @@ test("a fix that picks a stronger model says it can cost more", () => {
   assert.ok(line, "the reporter fix");
   assert.match(line, /fix: "Use sonnet", cost: "[^"]*cost more[^"]*"/, "the price of the one-press fix is said with it");
   assert.equal(all.split('fix: "Use sonnet"').length, 2, "one place offers it");
+  assert.doesNotMatch(line, /cost: "[^"]*(per attempt|Sonnet|smaller)/, "no count of reports and no guess at today's model: a run per compared model gets its own report, and the default may be as large");
   assert.ok(all.includes('fixable(i) && i.cost ? h("div", { class: "cp-w cp-cost", text: i.cost })'), "the words show only with the fix button");
 });
 
