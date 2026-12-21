@@ -892,14 +892,16 @@ class StopAllCommandTest(unittest.TestCase):
                         {"pid": 77, "trial": str(sibling / "trial.toml"), "short": "sibling"},
                         {"pid": 78, "trial": str(here / "lnk" / "trial.toml"), "short": "linked"},
                         {"pid": 79, "trial": str(via / "gone" / "trial.toml"), "short": "gone"},
-                        {"pid": 80, "trial": str(here / "dangling" / "trial.toml"), "short": "dangling"}]
-            want = ("stopping 5 console(s):\n"
+                        {"pid": 80, "trial": str(here / "dangling" / "trial.toml"), "short": "dangling"},
+                        {"pid": 81, "trial": str(here / "lnk") + "/../trial.toml", "short": "up from a link"}]
+            want = ("stopping 6 console(s):\n"
                     "  pid    4242  mine\n"
                     "  pid      77  sibling  (outside the current folder)\n"
                     "  pid      78  linked  (outside the current folder)\n"
                     "  pid      79  gone\n"
                     "  pid      80  dangling  (outside the current folder)\n"
-                    "stopped 5 console(s); runs keep going\n")
+                    "  pid      81  up from a link  (outside the current folder)\n"
+                    "stopped 6 console(s); runs keep going\n")
             cli = _cli()
             before = os.getcwd()
             os.chdir(via)
@@ -910,13 +912,14 @@ class StopAllCommandTest(unittest.TestCase):
             finally:
                 os.chdir(before)
             self.assertEqual(code, 0)
-            self.assertEqual(json.loads(out), {"count": 5, "consoles": [
+            self.assertEqual(json.loads(out), {"count": 6, "consoles": [
                 {"folder": str(mine), "other_folder": False, "pid": 4242, "trial": consoles[0]["trial"]},
                 {"folder": str(sibling), "other_folder": True, "pid": 77, "trial": consoles[1]["trial"]},
                 {"folder": str(theirs), "other_folder": True, "pid": 78, "trial": consoles[2]["trial"]},
                 {"folder": str(here / "gone"), "other_folder": False, "pid": 79, "trial": consoles[3]["trial"]},
                 {"folder": str(root / "nowhere" / "x"), "other_folder": True, "pid": 80,
-                 "trial": consoles[4]["trial"]}]})
+                 "trial": consoles[4]["trial"]},
+                {"folder": str(there), "other_folder": True, "pid": 81, "trial": consoles[5]["trial"]}]})
 
     def test_help_comes_before_a_shortened_all(self):
         cli = _cli()
@@ -924,7 +927,8 @@ class StopAllCommandTest(unittest.TestCase):
         self.assertEqual((code, calls), (0, 0))
         self.assertTrue(out.startswith("usage: ajx console stop"), out)
         for argv in (["console", "--", "stop", "--al"], ["--", "console", "stop", "--a"],
-                     ["console", "--", "stop", "x", "--al"]):
+                     ["console", "--", "stop", "x", "--al"], ["console", "--", "stop", "--al", "--", "--all"],
+                     ["console", "--", "stop", "--al", "--all"], ["console", "--", "stop", "--a", "-h"]):
             with self.subTest(argv):
                 code, out, err, calls = self._run(cli, argv)
                 self.assertEqual((code, out, calls), (2, "", 0), err)   # the sentence differs before Python 3.12
@@ -955,6 +959,17 @@ class StopAllCommandTest(unittest.TestCase):
             code, out, _, _ = self._run(cli, ["console", "stop", "--all"], consoles)
         self.assertEqual(code, 0)
         self.assertIn("  pid    4242  x  (outside the current folder)\n", out)
+
+    def test_a_file_named_all_is_taken_for_a_trial(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            before = os.getcwd()
+            os.chdir(tmp)
+            try:
+                Path("all").write_text("[trial]\n")
+                code, out, _, calls = self._run(_cli(), ["console", "stop", "all"])
+            finally:
+                os.chdir(before)
+        self.assertEqual((code, out, calls), (0, "no console was running for this trial\n", 0))
 
     def test_stop_all_with_nothing_running(self):
         self.assertEqual(self._run(_cli(), ["console", "stop", "--all"])[:2], (0, "no console was running\n"))

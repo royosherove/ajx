@@ -86,14 +86,16 @@ func TestConsoleStopAllSaysWhatItStopsFirst(t *testing.T) {
 		{"pid": 78, "trial": filepath.Join(here, "lnk", "trial.toml"), "short": "linked"},
 		{"pid": 79, "trial": filepath.Join(gone, "trial.toml"), "short": "gone"},
 		{"pid": 80, "trial": filepath.Join(here, "dangling", "trial.toml"), "short": "dangling"},
+		{"pid": 81, "trial": filepath.Join(here, "lnk") + "/../trial.toml", "short": "up from a link"},
 	})
-	want := "stopping 5 console(s):\n" +
+	want := "stopping 6 console(s):\n" +
 		"  pid    4242  mine\n" +
 		"  pid      77  sibling  (outside the current folder)\n" +
 		"  pid      78  linked  (outside the current folder)\n" +
 		"  pid      79  gone\n" +
 		"  pid      80  dangling  (outside the current folder)\n" +
-		"stopped 5 console(s); runs keep going\n"
+		"  pid      81  up from a link  (outside the current folder)\n" +
+		"stopped 6 console(s); runs keep going\n"
 	for _, word := range []string{"--all", "all"} {
 		if code, out, _ := run(t, "console", "stop", word); code != 0 || out != want {
 			t.Errorf("stop %s: code=%d\n%s\nwant:\n%s", word, code, out, want)
@@ -102,7 +104,7 @@ func TestConsoleStopAllSaysWhatItStopsFirst(t *testing.T) {
 	code, out, _ := run(t, "console", "stop", "--all", "--json")
 	doc := decode(t, out)
 	list, _ := doc["consoles"].([]any)
-	if code != 0 || doc["count"] != float64(5) || len(list) != 5 {
+	if code != 0 || doc["count"] != float64(6) || len(list) != 6 {
 		t.Fatalf("--json: code=%d out=%s", code, out)
 	}
 	wantRows := []map[string]any{
@@ -111,6 +113,7 @@ func TestConsoleStopAllSaysWhatItStopsFirst(t *testing.T) {
 		{"pid": float64(78), "trial": filepath.Join(here, "lnk", "trial.toml"), "folder": theirs, "other_folder": true},
 		{"pid": float64(79), "trial": filepath.Join(gone, "trial.toml"), "folder": filepath.Join(here, "gone"), "other_folder": false},
 		{"pid": float64(80), "folder": filepath.Join(root, "nowhere", "x"), "other_folder": true},
+		{"pid": float64(81), "folder": there, "other_folder": true},
 	}
 	for i, wantRow := range wantRows {
 		row := list[i].(map[string]any)
@@ -128,7 +131,8 @@ func TestConsoleStopHelpComesBeforeAShortenedAll(t *testing.T) {
 	if code, out, _ := run(t, "console", "stop", "-h", "--al"); code != 0 || !strings.HasPrefix(out, "usage: ajx console stop") {
 		t.Fatalf("code=%d out=%q", code, out)
 	}
-	for _, args := range [][]string{{"console", "--", "stop", "--al"}, {"--", "console", "stop", "--a"}, {"console", "--", "stop", "x", "--al"}} {
+	for _, args := range [][]string{{"console", "--", "stop", "--al"}, {"--", "console", "stop", "--a"}, {"console", "--", "stop", "x", "--al"},
+		{"console", "--", "stop", "--al", "--", "--all"}, {"console", "--", "stop", "--al", "--all"}, {"console", "--", "stop", "--a", "-h"}} {
 		if code, out, _ := run(t, args...); code != 2 || out != "" || *calls != 0 {
 			t.Fatalf("%v: code=%d out=%q calls=%d", args, code, out, *calls)
 		}
@@ -143,5 +147,17 @@ func TestConsoleStopAllWithNothingRunning(t *testing.T) {
 	fakeStopAll(t, nil)
 	if code, out, _ := run(t, "console", "stop", "--all"); code != 0 || out != "no console was running\n" {
 		t.Fatalf("code=%d out=%q", code, out)
+	}
+}
+
+func TestConsoleStopTakesAFileNamedAllForATrial(t *testing.T) {
+	offline(t)
+	calls := fakeStopAll(t, nil)
+	t.Chdir(t.TempDir())
+	if err := os.WriteFile("all", []byte("[trial]\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if code, out, _ := run(t, "console", "stop", "all"); code != 0 || out != "no console was running for this trial\n" || *calls != 0 {
+		t.Fatalf("code=%d out=%q calls=%d", code, out, *calls)
 	}
 }
