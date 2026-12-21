@@ -2720,6 +2720,19 @@
     }
     const stageTone = (status) => TONE_OF[status] || "none";
 
+    // An attempt goes through eleven steps with names only AJX uses. The card says where it stands in one line;
+    // the names fold away under it. A step still marked running that is not the live one was cut off by a crash.
+    function stageLine(r, now) {
+      const all = r.stages || [], n = all.length, at = (x) => all.indexOf(x) + 1;
+      const live = now && all.find((x) => x.name === now), bad = all.find((x) => x.status === "error");
+      const cut = all.find((x) => x.status === "running" && x.name !== now), done = all.filter((x) => x.status === "done").length;
+      if (!n) return "No steps yet";
+      if (live) return `Step ${at(live)} of ${n}: ${live.name}`;
+      if (bad) return `Step ${at(bad)} of ${n} failed: ${bad.name}`;
+      if (cut) return `Stopped at step ${at(cut)} of ${n}: ${cut.name}`;
+      return done === n ? `All ${n} steps done` : `${done} of ${n} steps done`;
+    }
+
     function cardTop(s, r, w, e) {
       const ex = r.execute, now = cur(r), stt = state(s, r);
       const pills = r.stages.map((x) => h("span", { class: "pill " + (shownStatus(r, x) || "") + (x.name === now ? " lv-pulse" : ""), style: x.name === now ? pulse() : null,
@@ -2734,7 +2747,7 @@
             h("span", { class: "badge " + BADGE[stt.tone], text: now ? `running: ${now}` : stt.text }),
             h("span", { class: "tiny muted", text: `${where} · model: ${r.model || "agent default"}` })),
           r.links.report ? link(r.links.report, "Open report") : null),
-        h("div", { class: "pills" }, pills),
+        h("details", { class: "lv-steps", "data-key": "lv-steps-" + hk(r.id) }, h("summary", { text: stageLine(r, now) }), h("div", { class: "pills" }, pills)),
         timer, workerError(r),
         r.stages.filter((x) => x.status === "error" && x.error).map((x) => h("div", { class: "errbox", text: `${x.name}: ${x.error}` }))];
     }

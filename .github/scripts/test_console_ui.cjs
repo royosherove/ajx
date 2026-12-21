@@ -39,7 +39,7 @@ function components() {
   const moduleReturn = "return { supported, render };";
   assert.equal(script.split(moduleReturn).length, 3, "expected Live and Results modules");
   script = script.replace(moduleReturn,
-    "return { supported, render, verify(s, r) { L.s = s; return verifySection(s, r); } };");
+    "return { supported, render, stageLine, verify(s, r) { L.s = s; return verifySection(s, r); } };");
   script = script.replace(moduleReturn, "return { supported, render, outcome };");
   // The Plan tab's pure helpers: what the short list and the Start card say.
   const shared = "shared: { envName,";
@@ -160,6 +160,22 @@ test("a readiness warning is shown as short lines, with plain words for the comm
   assert.match(gloss(doctor), /^In short: /);
   assert.deepEqual(Array.from(warnLines("install a tool, e.g. Homebrew v1.2. Then aws CLI works")), ["install a tool, e.g. Homebrew v1.2.", "Then aws CLI works."]);
   assert.equal(gloss("shell startup files are inherited"), null, "an unknown warning gets no invented summary");
+});
+
+test("an attempt's steps are one plain line; their names fold away", () => {
+  const names = ["prepare", "execute", "verify", "teardown", "normalize", "narrate", "release", "extract", "measure", "render", "archive"];
+  const stages = (status) => names.map((name, i) => ({ name, status: status(name, i) }));
+  const line = (status, now = null) => ui.Live.stageLine({ stages: stages(status) }, now);
+  assert.equal(line(() => "done"), "All 11 steps done");
+  assert.equal(line((n, i) => (i < 2 ? "done" : i === 2 ? "running" : "")), "Stopped at step 3 of 11: verify", "a mark a crashed run left is not progress");
+  assert.equal(line((n, i) => (i < 2 ? "done" : i === 2 ? "running" : ""), "verify"), "Step 3 of 11: verify");
+  assert.equal(line((n, i) => (i < 1 ? "done" : i === 1 ? "error" : "")), "Step 2 of 11 failed: execute");
+  assert.equal(line((n, i) => (i < 4 ? "done" : "")), "4 of 11 steps done");
+  assert.equal(line(() => ""), "0 of 11 steps done");
+  assert.equal(ui.Live.stageLine({ stages: [] }, null), "No steps yet");
+  const all = fs.readFileSync(path.resolve(__dirname, "../../skills/ajx/assets/console.js"), "utf8");
+  assert.ok(all.includes('h("details", { class: "lv-steps", "data-key": "lv-steps-" + hk(r.id) }, h("summary", { text: stageLine(r, now) }), h("div", { class: "pills" }, pills))'),
+    "every step name is still on the card, one press away");
 });
 
 test("the limit row says how much work Start asks for", () => {
