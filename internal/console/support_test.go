@@ -329,7 +329,8 @@ func fakeRun(args []string) int {
 		order = append(order, id)
 	}
 	_ = util.WriteJSON(filepath.Join(out, "matrix-plan.json"), M{"order": order,
-		"task_prompt_sha256": util.Get(sp, "task", "prompt_sha256"), "cells_contract": runner.CellsContract(sp)})
+		"task_prompt_sha256": util.Get(sp, "task", "prompt_sha256"), "cells_contract": runner.CellsContract(sp),
+		"task_inputs": runner.TaskInputs(sp)})
 	only := flagValue(args, "--cells")
 	stageArg := flagValue(args, "--stages")
 	for _, rid := range plannedIDs(sp) {

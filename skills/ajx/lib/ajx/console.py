@@ -977,6 +977,15 @@ def _output(spec, out, runs):
             blocker = ("These attempts were recorded with other settings ("
                        + "; ".join(runner.contract_changes(meta["cells_contract"], runner.cells_contract(spec))[:3])
                        + "). Run again in a fresh output folder so the results stay comparable.")
+        elif "task_inputs" not in meta:
+            kind = "changed"
+            blocker = ("These attempts carry no record of the checks and task inputs they were made with, so no "
+                       "attempt can be added to them. Use a fresh output folder.")
+        elif not runner.same_inputs(meta["task_inputs"], runner.task_inputs(spec)):
+            kind = "changed"
+            blocker = ("The success checks, the setup, preflight or cleanup commands, or the task inputs changed "
+                       "after this output folder was started. Use a fresh output folder; the recorded attempts "
+                       "keep their original checks.")
         elif planned and len(done) == len(planned):
             kind = "complete"
             blocker = ("Every planned attempt in this output folder has finished. Add another attempt (same folder, "

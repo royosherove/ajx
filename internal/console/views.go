@@ -754,6 +754,7 @@ func outputView(sp M, out string, runs []M) M {
 		currentProfiles := M{"schema_version": 1, "environments": util.MapOr(sp["environments"]),
 			"agent_configurations": util.MapOr(sp["agent_configurations"])}
 		savedContract := util.Map(meta["cells_contract"])
+		savedInputs, inputsRecorded := meta["task_inputs"]
 		switch {
 		case util.Truthy(meta["task_prompt_sha256"]) && !eq(meta["task_prompt_sha256"], util.Get(sp, "task", "prompt_sha256")):
 			kind = "changed"
@@ -772,6 +773,15 @@ func outputView(sp M, out string, runs []M) M {
 			kind = "changed"
 			blocker = "These attempts were recorded with other settings (" + strings.Join(changes, "; ") +
 				"). Run again in a fresh output folder so the results stay comparable."
+		case !inputsRecorded:
+			kind = "changed"
+			blocker = "These attempts carry no record of the checks and task inputs they were made with, so no " +
+				"attempt can be added to them. Use a fresh output folder."
+		case !runner.PyEqual(savedInputs, jsonRoundTrip(runner.TaskInputs(sp))):
+			kind = "changed"
+			blocker = "The success checks, the setup, preflight or cleanup commands, or the task inputs changed " +
+				"after this output folder was started. Use a fresh output folder; the recorded attempts " +
+				"keep their original checks."
 		case len(planned) > 0 && len(done) == len(planned):
 			kind = "complete"
 			blocker = "Every planned attempt in this output folder has finished. Add another attempt (same folder, " +

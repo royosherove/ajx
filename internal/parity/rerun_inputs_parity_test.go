@@ -122,14 +122,15 @@ func TestParityRerunWithChangedInputs(t *testing.T) {
 			}
 		}
 		// What is still allowed: the cleanup stages for the changed plan, then the unchanged plan again.
+		recordedBefore, _ := json.Marshal(readJSON(filepath.Join(out, "matrix-plan.json"))["task_inputs"])
 		for _, which := range []string{"py", "go"} {
 			if r := runCLI(t, which, base, "run", trial, "--stages", "render,archive", "--no-synthesis"); r.code != 0 {
 				t.Errorf("%s then %s cleanup stages for a changed plan: %d\n%s", first, which, r.code, r.stderr)
 			}
 		}
 		recorded, _ := json.Marshal(readJSON(filepath.Join(out, "matrix-plan.json"))["task_inputs"])
-		if strings.Contains(string(recorded), "v2") || !strings.Contains(string(recorded), "echo v1") {
-			t.Errorf("%s: cleanup rewrote the recorded task inputs: %s", first, recorded)
+		if string(recorded) != string(recordedBefore) || !strings.Contains(string(recorded), `"human":"unavailable"`) {
+			t.Errorf("%s: cleanup rewrote the recorded task inputs:\n%s\n%s", first, recordedBefore, recorded)
 		}
 		if err := os.WriteFile(trial, []byte(original), 0o644); err != nil {
 			t.Fatal(err)
