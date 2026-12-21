@@ -194,6 +194,32 @@ func Resolve(p string) string {
 	}
 }
 
+// sameFile reports whether two paths name one file or folder: by name, or by
+// identity when both exist (a link, a hard link, a disk that ignores case).
+func sameFile(a, b string) bool {
+	if a == b {
+		return true
+	}
+	sa, errA := os.Stat(a)
+	sb, errB := os.Stat(b)
+	return errA == nil && errB == nil && os.SameFile(sa, sb)
+}
+
+// OutputDirProblem says why a run must not write into outputDir, or "". A run
+// saves the plan, the reports and a copy of the prompt (task-prompt.md) there,
+// so the folder must be neither the trial's own nor one where that copy would
+// be the prompt itself. The words follow the name of the setting.
+func OutputDirProblem(trialFile, promptPath, outputDir string) string {
+	if sameFile(outputDir, filepath.Dir(Resolve(trialFile))) {
+		return fmt.Sprintf("must not be the trial's own folder (%s): a run would write its reports over the trial's files; name another folder", outputDir)
+	}
+	if saved := filepath.Join(outputDir, "task-prompt.md"); sameFile(saved, promptPath) {
+		return fmt.Sprintf("must not hold the task prompt as %s: a run saves its copy of the prompt under that name; "+
+			"name another folder or move task.prompt_file", saved)
+	}
+	return ""
+}
+
 func joinBase(base, p string) string {
 	if filepath.IsAbs(p) {
 		return p
@@ -494,6 +520,9 @@ func Load(path string, o LoadOpts) (M, error) {
 			return nil, err
 		}
 		promptPath = Resolve(joinBase(base, pf))
+		if problem := OutputDirProblem(path, promptPath, outputDir); problem != "" {
+			return nil, Errorf("trial.output_dir %s", problem)
+		}
 	}
 	if _, err := os.Stat(promptPath); err != nil {
 		return nil, Errorf("task prompt not found: %s", promptPath)
