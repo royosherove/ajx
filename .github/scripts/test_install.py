@@ -763,6 +763,34 @@ else:
                     self.assertEqual(self.shells_read()["bash", kind],
                                      ([".bash_login"], str(self.home / ".local/bin/ajx")))
 
+    def test_old_bash_profile_stays_when_the_other_login_file_is_a_link_to_it(self):
+        for name in (".profile", ".bash_login"):
+            for user_shell in ("bash", "zsh"):
+                with self.subTest(link=name, shell=user_shell):
+                    shutil.rmtree(self.home)
+                    self.home.mkdir()
+                    self.env["SHELL"] = "/bin/" + user_shell
+                    left = self.home / ".bash_profile"
+                    left.write_text("\n" + PATH_LINE + "\n")
+                    (self.home / name).symlink_to(".bash_profile")
+                    for _ in range(2):
+                        result = self.install()
+                        self.assertNotIn("Removed", result.stdout)
+                        self.assertEqual(left.read_text(), "\n" + PATH_LINE + "\n")
+                        self.assertEqual(self.shells_read()["bash", "login"][1],
+                                         str(self.home / ".local/bin/ajx"))
+
+    def test_line_starts_on_its_own_line_and_other_shells_get_no_path_promise(self):
+        self.env["SHELL"] = "/bin/bash"
+        (self.home / ".bashrc").write_text("export MINE=1")  # no newline at the end
+        self.install()
+        self.assertEqual((self.home / ".bashrc").read_text(),
+                         "export MINE=1\n" + PATH_LINE + "\n")
+        self.env["SHELL"] = "/usr/bin/fish"
+        result = self.install()
+        self.assertIn("Shell PATH left unchanged", result.stdout)
+        self.assertNotIn("New terminal sessions will have ajx on PATH.", result.stdout)
+
     def test_old_bash_profile_in_an_empty_home_settles_in_one_install(self):
         for user_shell in ("bash", "zsh", "sh"):
             with self.subTest(shell=user_shell):

@@ -163,6 +163,7 @@ link_destination() {
 }
 
 # Literal $HOME keeps this startup line portable and out of public artifacts.
+hidden_file=""
 path_line='case ":$PATH:" in *:"$HOME/.local/bin":*) ;; *) export PATH="$HOME/.local/bin:$PATH" ;; esac # AJX installer'
 
 old_installer_bash_profile() {
@@ -170,9 +171,15 @@ old_installer_bash_profile() {
     # none. Bash reads only the first of ~/.bash_profile, ~/.bash_login and
     # ~/.profile, so that file hides the other two from every login shell.
     # True only for a plain file with exactly those bytes that hides a file.
-    local file="$HOME/.bash_profile"
+    local file="$HOME/.bash_profile" hidden
     [[ -f "$file" && ! -L "$file" ]] || return 1
-    [[ -e "$HOME/.bash_login" || -e "$HOME/.profile" ]] || return 1
+    # The hidden file is the one Bash reads once this one is gone; a link back
+    # to this file would be gone with it and does not count.
+    hidden_file=""
+    for hidden in "$HOME/.bash_login" "$HOME/.profile"; do
+        if [[ -e "$hidden" && ! "$hidden" -ef "$file" ]]; then hidden_file=$hidden; break; fi
+    done
+    [[ -n "$hidden_file" ]] || return 1
     # The size check also refuses NUL bytes, which a command substitution drops.
     [[ "$({ wc -c < "$file"; } 2>/dev/null)" -eq $((${#path_line} + 2)) ]] || return 1
     [[ "$(cat "$file" 2>/dev/null; printf x)" == $'\n'"$path_line"$'\n'x ]]
@@ -227,13 +234,11 @@ configure_path() {
     if old_installer_bash_profile; then
         # Whatever the shell is now: first give the line to the file that was
         # hidden, then remove the file that hid it, so Bash login shells keep ajx.
-        file="$HOME/.bash_login"
-        if [[ ! -e "$file" ]]; then file="$HOME/.profile"; fi
-        if ! add_path_line "$file"; then
+        if ! add_path_line "$hidden_file"; then
             old_installer_notice 'It is left in place because the file it hides could not be changed.'
         elif rm -f "$HOME/.bash_profile" 2>/dev/null; then
-            say 'Removed ~/.bash_profile: it held only the PATH line of an earlier AJX installer'
-            say "and kept Bash login shells from reading ~/${file##*/}."
+            say 'Removed ~/.bash_profile: it held only the PATH line of an earlier AJX installer.'
+            say "Bash login shells now read ~/${hidden_file##*/}."
         else
             old_installer_notice 'It could not be removed; delete it yourself to repair this.'
         fi
