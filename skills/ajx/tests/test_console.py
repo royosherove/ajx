@@ -887,16 +887,19 @@ class StopAllCommandTest(unittest.TestCase):
             (here / "lnk").symlink_to(theirs, target_is_directory=True)
             via = root / "via"   # the current folder is reached through a link, as on macOS
             via.symlink_to(here, target_is_directory=True)
+            (here / "dangling").symlink_to(root / "nowhere" / "x")
             consoles = [{"pid": 4242, "trial": str(mine / "trial.toml"), "short": "mine"},
                         {"pid": 77, "trial": str(sibling / "trial.toml"), "short": "sibling"},
                         {"pid": 78, "trial": str(here / "lnk" / "trial.toml"), "short": "linked"},
-                        {"pid": 79, "trial": str(via / "gone" / "trial.toml"), "short": "gone"}]
-            want = ("stopping 4 console(s):\n"
+                        {"pid": 79, "trial": str(via / "gone" / "trial.toml"), "short": "gone"},
+                        {"pid": 80, "trial": str(here / "dangling" / "trial.toml"), "short": "dangling"}]
+            want = ("stopping 5 console(s):\n"
                     "  pid    4242  mine\n"
                     "  pid      77  sibling  (outside the current folder)\n"
                     "  pid      78  linked  (outside the current folder)\n"
                     "  pid      79  gone\n"
-                    "stopped 4 console(s); runs keep going\n")
+                    "  pid      80  dangling  (outside the current folder)\n"
+                    "stopped 5 console(s); runs keep going\n")
             cli = _cli()
             before = os.getcwd()
             os.chdir(via)
@@ -907,17 +910,25 @@ class StopAllCommandTest(unittest.TestCase):
             finally:
                 os.chdir(before)
             self.assertEqual(code, 0)
-            self.assertEqual(json.loads(out), {"count": 4, "consoles": [
+            self.assertEqual(json.loads(out), {"count": 5, "consoles": [
                 {"folder": str(mine), "other_folder": False, "pid": 4242, "trial": consoles[0]["trial"]},
                 {"folder": str(sibling), "other_folder": True, "pid": 77, "trial": consoles[1]["trial"]},
                 {"folder": str(theirs), "other_folder": True, "pid": 78, "trial": consoles[2]["trial"]},
-                {"folder": str(here / "gone"), "other_folder": False, "pid": 79, "trial": consoles[3]["trial"]}]})
+                {"folder": str(here / "gone"), "other_folder": False, "pid": 79, "trial": consoles[3]["trial"]},
+                {"folder": str(root / "nowhere" / "x"), "other_folder": True, "pid": 80,
+                 "trial": consoles[4]["trial"]}]})
 
     def test_help_comes_before_a_shortened_all(self):
         cli = _cli()
         code, out, _, calls = self._run(cli, ["console", "stop", "-h", "--al"])
         self.assertEqual((code, calls), (0, 0))
         self.assertTrue(out.startswith("usage: ajx console stop"), out)
+        for argv in (["console", "--", "stop", "--al"], ["--", "console", "stop", "--a"],
+                     ["console", "--", "stop", "x", "--al"]):
+            with self.subTest(argv):
+                code, out, err, calls = self._run(cli, argv)
+                self.assertEqual((code, out, calls), (2, "", 0), err)
+                self.assertIn("argument --all: write it in full", err)
         code, out, _, calls = self._run(cli, ["console", "stop", "--", "--al"])
         self.assertNotEqual(code, 0)
         self.assertEqual((calls, "stopp" in out), (0, False))
