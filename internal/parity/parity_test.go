@@ -803,6 +803,69 @@ func TestParityConsoleViews(t *testing.T) {
 	}
 }
 
+// TestParityConsoleList opens one console with each CLI, in folders whose
+// paths are far longer than the terminal is wide, next to a shell whose
+// command line only shows a console's words. Both CLIs must list the same two
+// consoles in full and leave the look-alike out. (Never `stop --all` here:
+// it would stop the consoles of everyone on this machine.)
+func TestParityConsoleList(t *testing.T) {
+	base := realpath(t.TempDir())
+	trials := map[string]string{}
+	for _, which := range []string{"py", "go"} {
+		dir := filepath.Join(base, which)
+		for i := 0; i < 6; i++ {
+			dir = filepath.Join(dir, fmt.Sprintf("%s%d", strings.Repeat("long-folder-", 4), i))
+		}
+		r := runCLI(t, which, base, "console", "demo", dir, "--no-open")
+		defer runCLI(t, which, base, "console", "stop", dir)
+		if r.code != 0 {
+			t.Fatalf("%s: exit %d\n%s\n%s", which, r.code, r.stdout, r.stderr)
+		}
+		trials[which] = filepath.Join(dir, "trial.toml")
+	}
+	wrapper := exec.Command("/bin/sh", "-c", "read line; : ajx console serve "+trials["py"]+" --port 0")
+	hold, err := wrapper.StdinPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := wrapper.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { hold.Close(); wrapper.Process.Kill(); wrapper.Wait() }()
+	for i := 0; ; i++ { // until the shell shows its own command line
+		row, _ := exec.Command("ps", "-ww", "-o", "command=", "-p", fmt.Sprint(wrapper.Process.Pid)).Output()
+		if strings.Contains(string(row), " console serve ") {
+			break
+		}
+		if i > 50 {
+			t.Fatalf("the look-alike never showed its command line: %q", row)
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	ours := func(which string) string {
+		r := runCLI(t, which, base, "console", "list", "--json")
+		var rows []map[string]any
+		if err := json.Unmarshal([]byte(r.stdout), &rows); err != nil || r.code != 0 {
+			t.Fatalf("%s list: exit %d %v\n%s\n%s", which, r.code, err, r.stdout, r.stderr)
+		}
+		var kept []map[string]any
+		for _, row := range rows {
+			if trial, _ := row["trial"].(string); strings.HasPrefix(trial, base+"/") {
+				delete(row, "elapsed")
+				kept = append(kept, row)
+			}
+		}
+		sort.Slice(kept, func(i, j int) bool { return kept[i]["trial"].(string) < kept[j]["trial"].(string) })
+		if len(kept) != 2 || kept[0]["trial"] != trials["go"] || kept[1]["trial"] != trials["py"] ||
+			kept[0]["url"] == nil || kept[1]["url"] == nil {
+			t.Errorf("%s lists %v, want the consoles of %v", which, kept, trials)
+		}
+		out, _ := json.MarshalIndent(kept, "", "  ")
+		return string(out)
+	}
+	diff(t, "console list --json", ours("py"), ours("go"))
+}
+
 // TestParityFinishedDemo runs `console demo DIR --finished` with both CLIs:
 // each must leave a finished simulated trial whose `since` view agrees.
 func TestParityFinishedDemo(t *testing.T) {
