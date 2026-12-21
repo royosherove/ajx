@@ -149,6 +149,25 @@ def rewrite_markdown_links(text):
     return _MD_JOURNEY.sub("](journey.html", text)
 
 
+def load_rules(run_dir, home=None):
+    """(rules, warnings) for one run directory: the path rules its state.json gives."""
+    warnings, paths = [], None
+    try:
+        state = read_json(run_dir / "state.json", None)
+    except (ValueError, RecursionError):
+        state = None
+        warnings.append("state.json is unreadable; the worker's directories were not relabeled")
+    if not isinstance(state, dict):
+        if not warnings:
+            warnings.append("state.json is missing; the worker's directories were not relabeled")
+        state = {}
+    elif isinstance(state.get("paths"), dict) and state["paths"]:
+        paths = state["paths"]
+    else:
+        warnings.append("state.json records no worker directories (paths); only the home directory was relabeled")
+    return replacement_rules(paths, Path.home() if home is None else home, state.get("archived")), warnings
+
+
 def export_run(run_dir, dest, *, home=None):
     """Write report.html, journey.html and asks.md for one run into `dest` (created with parents).
 
@@ -163,21 +182,7 @@ def export_run(run_dir, dest, *, home=None):
     if missing:
         raise ExportError(f"{run_dir.name}: cannot export without {', '.join(missing)} in {run_dir} "
                           "(render the run first: ajx run <trial> --stages render)")
-    warnings, paths = [], None
-    try:
-        state = read_json(run_dir / "state.json", None)
-    except ValueError:
-        state = None
-        warnings.append("state.json is unreadable; the worker's directories were not relabeled")
-    if not isinstance(state, dict):
-        if not warnings:
-            warnings.append("state.json is missing; the worker's directories were not relabeled")
-        state = {}
-    elif isinstance(state.get("paths"), dict) and state["paths"]:
-        paths = state["paths"]
-    else:
-        warnings.append("state.json records no worker directories (paths); only the home directory was relabeled")
-    rules = replacement_rules(paths, Path.home() if home is None else home, state.get("archived"))
+    rules, warnings = load_rules(run_dir, home)
     counts = {}
     outputs = []
     for src, dst in FILES:
