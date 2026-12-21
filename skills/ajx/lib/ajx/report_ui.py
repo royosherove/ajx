@@ -498,36 +498,26 @@ def journey_map(run, events, marks):
     shown = groups[:24]
     if not shown:
         return '<div class="empty">No event map is available. Read the narrative and its evidence limits below.</div>'
-    width = max(660, len(shown) * 164 + 30)
-    parts = [f'<div class="journey-map" tabindex="0" role="region" aria-label="Scrollable recorded event map">'
-             f'<svg xmlns="http://www.w3.org/2000/svg" width="{width}" height="178" viewBox="0 0 {width} 178" role="img" aria-labelledby="map-title map-desc">'
-             '<title id="map-title">Recorded agent journey</title><desc id="map-desc">Selected events in recorded order. '
-             'Each node links to the complete event table. Arrows indicate order, not proven causation.</desc>'
-             '<defs><marker id="arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="5" markerHeight="5" orient="auto">'
-             '<path d="M 0 0 L 10 5 L 0 10 z" fill="#9eb4d6"/></marker></defs>']
-    for i, group in enumerate(shown):
+    # Each step is a box that wraps: the whole text shows, at any width, with no sideways scroll.
+    parts = ['<div class="journey-map"><ol class="journey-steps">']
+    for group in shown:
         event = group["event"]
-        x, eid = 25 + i * 164, event["eid"]
+        eid = event["eid"]
         kinds = marks[eid]["labels"]
         label = kinds[0] if kinds else ("Failed call" if event.get("is_error") else "Event")
         icon, tone = LABELS.get(label, ("●", "bad" if event.get("is_error") else ""))
-        if i:
-            parts.append(f'<path class="route" d="M{x - 25} 71 H{x - 3}" marker-end="url(#arrow)"/>')
         action = re.sub(r"\s+", " ", str(event.get("input") or event.get("text") or event.get("name") or "Recorded event"))
-        short = action[:22] + ("…" if len(action) > 22 else "")
-        shape = (f'<path class="node {tone}" d="M{x + 12} 33 H{x + 123} L{x + 142} 71 L{x + 123} 109 H{x + 12} L{x - 7} 71 Z"/>'
-                 if "Fork" in kinds else f'<rect class="node {tone}" x="{x}" y="33" width="140" height="76" rx="9"/>')
         references = eid if len(group["refs"]) == 1 else eid + "–" + group["refs"][-1]
-        parts += [f'<a href="#{eid}" aria-label="{esc(references)}: {esc(label)}"><title>{esc(action)}</title>{shape}',
-                  f'<text x="{x + 10}" y="56" class="step-label">{icon} {esc(label)}</text>',
-                  f'<text x="{x + 10}" y="77" class="step-meta">{esc(references)}</text>',
-                  f'<text x="{x + 10}" y="96" class="step-title">{esc(short)}</text>',
-                  f'<text x="{x + 10}" y="131" class="step-meta">{esc(elapsed(run, event))}</text></a>']
-    parts.append("</svg></div>")
+        parts.append(f'<li class="step {tone}"><a href="#{eid}" aria-label="{esc(references)}: {esc(label)}">'
+                     f'<span class="step-label">{icon} {esc(label)}</span>'
+                     f'<span class="step-meta">{esc(references)} · {esc(elapsed(run, event))}</span>'
+                     f'<span class="step-title">{esc(action)}</span></a></li>')
+    parts.append("</ol></div>")
     count = sum(len(group["refs"]) for group in shown)
     parts.append(f'<p class="small muted">{len(shown)} steps summarize {count} of {len(events)} recorded events'
                  + ("; map limited to the first 24 steps" if len(groups) > 24 else "")
-                 + ". Consecutive events with the same annotation share a node. Arrows show recorded order.</p>")
+                 + ". Consecutive events with the same annotation share a step. Steps are in recorded order; "
+                 "the order does not prove a cause. Each step links to the event table.</p>")
     return "".join(parts)
 
 
@@ -569,11 +559,11 @@ def journey_body(run, data, tel, summary, markdown):
             '<a href="#account">Read the first-person account</a></div>' + journey_map(run, events, marks)
             + f'<details><summary>AJX annotation legend</summary><div class="legend">{legend}</div>'
             '<p class="small muted">A label describes an observation. It does not assign a severity or prove a cause.</p></details></section>'
-            + (happenings(run, events, marks) if events else '<div class="notice warn">No normalized event evidence is available. '
-               'A narrative alone cannot supply measured event timing or costs.</div>')
             + '<section class="section" id="account"><h2>First-person account</h2>'
             f'<p class="section-intro">{esc(run.get("journey_provenance") or "Provenance unavailable")}</p>'
             '<article class="panel narrative">' + mdlite.render(cited or "No journey was recorded.") + "</article></section>"
+            + (happenings(run, events, marks) if events else '<div class="notice warn">No normalized event evidence is available. '
+               'A narrative alone cannot supply measured event timing or costs.</div>')
             + configuration_section(run))
 
 

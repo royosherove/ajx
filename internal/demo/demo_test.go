@@ -46,7 +46,7 @@ func TestExampleGeneratesCompleteLinkedViewsWithoutAnAgent(t *testing.T) {
 			t.Errorf("report missing %s", want)
 		}
 	}
-	for _, want := range []string{`id="E-003"`, "<svg", "Table of happenings"} {
+	for _, want := range []string{`id="E-003"`, `class="journey-steps"`, "Table of happenings"} {
 		if !strings.Contains(journey, want) {
 			t.Errorf("journey missing %s", want)
 		}
