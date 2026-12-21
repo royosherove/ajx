@@ -261,6 +261,14 @@ func TestStopStopsTheConsoleOfAFolderMovedAfterItStarted(t *testing.T) {
 	if err := os.Rename(filepath.Dir(d.trial), moved); err != nil {
 		t.Fatal(err)
 	}
+	// A newer folder at the old path with a file for some other process claims nothing.
+	old := filepath.Join(filepath.Dir(d.trial), StateDirName)
+	if err := os.MkdirAll(old, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(old, "server.json"), []byte(fmt.Sprintf(`{"pid": %d}`, os.Getpid())), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	if ok, err := StopConsole(moved); !ok || err != nil {
 		t.Fatalf("stop after the move %v %v", ok, err)
 	}
@@ -502,21 +510,28 @@ func TestConsoleKindReadsCommandLines(t *testing.T) {
 }
 
 func TestStopRefusesAHealthyConsoleWhenTheProcessTableSaysNothing(t *testing.T) {
-	d := newDemo(t, "0")
-	info, err := OpenConsole(d.trial, OpenOpts{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	pid := util.Int(info["pid"], 0)
-	t.Cleanup(func() { stopOwn(pid) })
-	bin := t.TempDir() // a ps that knows no -p, as on a small system
-	if err := os.WriteFile(filepath.Join(bin, "ps"), []byte("#!/bin/sh\necho 'ps: unrecognized option: p' >&2\nexit 1\n"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv("PATH", bin)
-	mustBeRefused(t, d.trial, pid, true)
-	if !util.PidAlive(pid) {
-		t.Fatal("the console was signalled")
+	for name, script := range map[string]string{
+		"a ps that knows no -p, as on a small system":  "#!/bin/sh\necho 'ps: unrecognized option: p' >&2\nexit 1\n",
+		"a ps that prints nothing and reports success": "#!/bin/sh\nexit 0\n",
+	} {
+		t.Run(name, func(t *testing.T) {
+			d := newDemo(t, "0")
+			info, err := OpenConsole(d.trial, OpenOpts{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			pid := util.Int(info["pid"], 0)
+			t.Cleanup(func() { stopOwn(pid) })
+			bin := t.TempDir()
+			if err := os.WriteFile(filepath.Join(bin, "ps"), []byte(script), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			t.Setenv("PATH", bin)
+			mustBeRefused(t, d.trial, pid, true)
+			if !util.PidAlive(pid) {
+				t.Fatal("the console was signalled")
+			}
+		})
 	}
 }
 

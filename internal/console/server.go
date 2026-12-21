@@ -899,7 +899,7 @@ func servedPath(text string) string {
 // alive: a `ps` that says nothing about it cannot tell (-1).
 func servedBy(pid int) (string, int) {
 	text, state := psCommand(pid)
-	if state == 0 {
+	if state == 0 || text == "" {
 		state = -1
 	}
 	return servedPath(text), consoleKind(text, state)

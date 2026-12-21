@@ -866,6 +866,7 @@ class StopProofTest(DemoCase):
         res = subprocess.run([sys.executable, str(AJX), "console", "stop", str(self.trial.parent)], capture_output=True,
                              text=True, timeout=60)
         self.assertEqual((res.returncode, res.stdout), (2, ""))
+        self.assertTrue(res.stderr.startswith("console: "), res.stderr)
         self.assertIn(f"named process {proc.pid}, which is not this trial's console. No signal was sent", res.stderr)
         self.assertTrue(self._still_runs(proc))
 
@@ -1154,6 +1155,9 @@ class StopProofTest(DemoCase):
         self.addCleanup(self._stop_own, info["pid"])
         moved = self.tmp / "moved"
         self.trial.parent.rename(moved)
+        # A newer folder at the old path with a file for some other process claims nothing.
+        (self.trial.parent / ".ajx-console").mkdir(parents=True)
+        (self.trial.parent / ".ajx-console" / "server.json").write_text(json.dumps({"pid": os.getpid()}))
         self.assertTrue(console.stop_console(moved))
         self.assertFalse(console._alive(info["pid"]))
 
