@@ -96,6 +96,15 @@ class DemoCase(unittest.TestCase):
     def kinds(self):
         return [e["kind"] for e in console.read_entries(self.trial)[0]]
 
+    def plan(self):
+        """The id of the plan on disk now, as a caller names it."""
+        return console.plan_sha(self.trial, console.load(self.trial)[0])
+
+    def change_plan(self):
+        """Edit the task text behind the page's back, as an agent or an editor does during a run."""
+        with open(self.trial.parent / "task-prompt.md", "a", encoding="utf-8") as f:
+            f.write("ALSO: something the person never read\n")
+
 
 class JournalTest(DemoCase):
     def test_cursor_counts_complete_lines_only(self):
@@ -268,7 +277,7 @@ class SnapshotTest(DemoCase):
         snap = console.snapshot(self.trial)
         self.assertEqual(snap["output"]["blocker_kind"], "changed")
         with self.assertRaisesRegex(console.ConsoleError, "different task prompt"):
-            console.preflight_start(self.trial)
+            console.preflight_start(self.trial, self.plan())
 
     def test_a_finished_output_offers_another_attempt(self):
         self._state({"prepare": "done", "execute": "done", "render": "done"})
@@ -524,7 +533,8 @@ class StopTest(DemoCase):
         return run["execute"]["status"] == "running" and run["feed"]
 
     def test_stop_interrupts_the_worker_and_takes_the_handled_cleanup(self):
-        entry = console.start(self.trial, actor="agent", via="chat", quote="Looks right, go ahead.", on_launch=self.capture)
+        entry = console.start(self.trial, actor="agent", via="chat", plan=self.plan(), quote="Looks right, go ahead.",
+                              on_launch=self.capture)
         self.assertEqual(entry["via"], "chat")
         _until(self._executing, 60)
         self.assertEqual(console.snapshot(self.trial)["process"]["state"], "running")
@@ -809,8 +819,9 @@ class SettingsAndErrorsTest(DemoCase):
             "status": "ready", "plan": plan, "checked_at": now(), "steps": [], "problems": [],
             "warnings": ["an aws command without --profile acts in the model's account"], "needs_ack": True})
         with self.assertRaisesRegex(console.ConsoleError, "need your acceptance"):
-            console.start(self.trial, actor="agent", via="chat", quote="go", on_launch=self.capture)
-        console.start(self.trial, actor="agent", via="chat", quote="go, I accept the warning", accept_warnings=True,
+            console.start(self.trial, actor="agent", via="chat", plan=self.plan(), quote="go", on_launch=self.capture)
+        console.start(self.trial, actor="agent", via="chat", plan=self.plan(), quote="go, I accept the warning",
+                      accept_warnings=True,
                       on_launch=self.capture)
         self.assertEqual(self.procs[0].wait(120), 0)
         approved = [e for e in console.read_entries(self.trial)[0] if e["kind"] == "approved"][-1]
@@ -904,7 +915,7 @@ class RunAgainTest(ServerCase):
         self.request("/api/start", {"plan": self.state()["plan"]["sha"]})
         _until(lambda: self.state()["runs"][0]["feed"], 60)
         os.environ["AJX_DEMO_PACE"] = "0"
-        self.assertEqual(self.request("/api/restart", {"mode": "same-folder"})[0], 202)
+        self.assertEqual(self.request("/api/restart", {"mode": "same-folder", "plan": self.plan()})[0], 202)
         snap = self._complete(2)
         r1, r2 = snap["runs"][0], snap["runs"][1]
         self.assertTrue(r1["execute"]["interrupted"])
@@ -912,6 +923,142 @@ class RunAgainTest(ServerCase):
         kinds = self.kinds()
         for kind in ("restart_requested", "stop_requested", "run_again"):
             self.assertIn(kind, kinds)
+
+    def _start_and_wait_for_work(self):
+        os.environ["AJX_DEMO_PACE"] = "8"
+        seen = self.state()["plan"]["sha"]
+        self.request("/api/start", {"plan": seen})
+        _until(lambda: self.state()["runs"] and self.state()["runs"][0]["feed"], 60)
+        return seen
+
+    def _idle(self):
+        _until(lambda: self.state()["process"]["state"] == "idle" and not self.app.checking.is_set(), 120)
+
+    def test_restart_with_a_changed_plan_is_refused_before_the_run_is_stopped(self):
+        for mode in console.AGAIN_MODES:
+            with self.subTest(mode=mode):
+                if self.kinds().count("job_started"):   # a second mode needs a fresh trial and server
+                    self.tearDown()
+                    self.setUp()
+                seen = self._start_and_wait_for_work()
+                self.change_plan()
+                now, before = self.plan(), self.trial.read_text()
+                for name, body in {
+                    "the plan the person saw": {"mode": mode, "plan": seen},
+                    "no plan": {"mode": mode},
+                    "a null plan": {"mode": mode, "plan": None},
+                    "an empty plan": {"mode": mode, "plan": ""},
+                    "a plan id cut too short": {"mode": mode, "plan": now[:6]},
+                    "accepted warnings": {"mode": mode, "plan": seen, "accept_warnings": True},
+                }.items():
+                    status, _, raw = self.request("/api/restart", body)
+                    message = json.loads(raw)["error"]
+                    self.assertEqual((status, "the run goes on" in message), (409, True), (name, raw))
+                    if name == "the plan the person saw":
+                        for part in ("Look at the Plan tab, then restart", seen[:12], now[:12]):
+                            self.assertIn(part, message)
+                kinds = self.kinds()
+                self.assertEqual([k for k in kinds if k in ("stop_requested", "restart_requested", "run_again")], [])
+                self.assertEqual(self.state()["process"]["state"], "running")
+                self.assertEqual((kinds.count("approved"), self.trial.read_text()), (1, before))
+                os.environ["AJX_DEMO_PACE"] = "0"
+                status, _, raw = self.request("/api/restart", {"mode": mode, "plan": now[:12]})
+                if mode == "same-folder":
+                    # This folder's attempts ran another task text: also refused before the stop.
+                    self.assertEqual((status, b"the run goes on" in raw), (400, True), raw)
+                    self.assertNotIn("stop_requested", self.kinds())
+                    self.assertEqual(self.request("/api/stop", {})[0], 200)
+                    self._idle()
+                    continue
+                # After a look at the Plan tab the page names the new plan, and the restart goes through.
+                self.assertEqual(status, 202, raw)
+                _until(lambda: self.kinds().count("job_started") == 2, 120)
+                self._idle()
+
+    def test_a_plan_that_changes_while_restart_waits_is_never_approved_or_run(self):
+        for mode in console.AGAIN_MODES:
+            with self.subTest(mode=mode):
+                if self.kinds().count("job_started"):
+                    self.tearDown()
+                    self.setUp()
+                seen = self._start_and_wait_for_work()
+                self.assertEqual(self.request("/api/restart", {"mode": mode, "plan": seen})[0], 202)
+                self.change_plan()   # the old run is still cleaning up
+                before = self.trial.read_text()
+                self._idle()
+                kinds = self.kinds()
+                self.assertEqual((kinds.count("approved"), kinds.count("job_started"), kinds.count("run_again")), (1, 1, 0))
+                self.assertEqual(self.trial.read_text(), before)
+                blocked = [e for e in console.read_entries(self.trial)[0] if e["kind"] == "start_blocked"]
+                self.assertIn("plan mismatch", blocked[-1]["reason"])
+
+    def test_a_request_that_starts_a_run_must_name_the_plan(self):
+        before = self.trial.read_text()
+        for path, body in (
+            ("/api/start", {}),
+            ("/api/start", {"plan": None, "accept_warnings": True}),
+            ("/api/again", {"mode": "fresh-folder"}),
+            ("/api/again", {"mode": "same-folder"}),
+            ("/api/again", {"mode": "fresh-folder", "plan": self.plan()[:6]}),
+            ("/api/again", {"mode": "fresh-folder", "plan": "0" * 64}),
+        ):
+            status, _, raw = self.request(path, body)
+            self.assertEqual((status, b"plan mismatch" in raw), (409, True), (path, body, raw))
+        for mode in console.AGAIN_MODES:
+            with self.assertRaises(console.Conflict):
+                console.run_again(self.trial, actor="agent", via="chat", mode=mode)
+        with self.assertRaises(console.Conflict):
+            console.start(self.trial, actor="agent", via="chat")
+        kinds = self.kinds()
+        self.assertEqual(self.trial.read_text(), before)
+        self.assertEqual([k for k in kinds if k in ("approved", "job_started", "run_again", "fresh_output")], [])
+        self.assertEqual(kinds.count("start_blocked"), 3)   # each refused agent start leaves one line
+
+    def test_run_again_starts_only_the_plan_named_plus_its_own_edit(self):
+        spec = lambda: console.load(self.trial)[0]  # noqa: E731
+        _, file, rest = console._plan_parts(self.trial, spec())
+        self.change_plan()
+        _, file2, rest2 = console._plan_parts(self.trial, spec())
+        self.assertEqual((file2 == file, rest2 == rest), (True, False))
+        self.trial.write_text(console.set_value(self.trial.read_text(), "trial", "repetitions", 2))
+        _, file3, rest3 = console._plan_parts(self.trial, spec())
+        self.assertEqual((file3 == file2, rest3 == rest2), (False, True))
+        self.assertEqual(file3, console.sha256_bytes(self.trial.read_bytes()))
+        # The new attempt is started for exactly the id of what run again left on disk.
+        entry = console.run_again(self.trial, actor="agent", via="chat", mode="fresh-folder", plan=self.plan(),
+                                  on_launch=self.capture)
+        self.procs[-1].wait(120)
+        approved = [e for e in console.read_entries(self.trial)[0] if e["kind"] == "approved"][-1]["plan"]
+        self.assertEqual(approved, self.plan())
+        self.assertTrue(approved.startswith(entry["plan"]))
+
+    def test_restart_refuses_a_plan_too_large_to_approve_before_the_stop(self):
+        fixture = Path(console.load(self.trial)[0]["task"]["fixture_dir"])
+        for i in range(2001):
+            (fixture / f"f{i:04d}").write_bytes(b"")
+        spec = console.load(self.trial)[0]
+        for mode in console.AGAIN_MODES:
+            with self.assertRaisesRegex(console.ConsoleError, "too large to fingerprint"):
+                console._again_preflight(self.trial, mode, self.plan())
+            with self.assertRaisesRegex(console.ConsoleError, "the run goes on: .*too large to fingerprint"):
+                console._restart_preflight(self.trial, spec, mode, self.plan())
+
+    def test_a_plan_that_changes_while_run_again_sets_up_is_never_approved_or_run(self):
+        for mode, name in (("fresh-folder", "fresh_output"), ("same-folder", "add_attempt")):
+            with self.subTest(mode=mode):
+                edit = getattr(console, name)
+
+                def edit_then_change(*args, **kwargs):
+                    saved = edit(*args, **kwargs)
+                    self.change_plan()   # right after AJX's own edit, before the start
+                    return saved
+                with mock.patch.object(console, name, edit_then_change):
+                    with self.assertRaisesRegex(console.Conflict, "changed while the new attempt was being set up"):
+                        console.run_again(self.trial, actor="agent", via="chat", mode=mode, plan=self.plan(),
+                                          on_launch=self.capture)
+                kinds = self.kinds()
+                self.assertEqual([k for k in kinds if k in ("approved", "job_started", "run_again")], [])
+                self.assertEqual(kinds[-1], "start_blocked")
 
     def test_shutdown_stops_the_server_but_not_runs(self):
         status, _, raw = self.request("/api/shutdown", {})
