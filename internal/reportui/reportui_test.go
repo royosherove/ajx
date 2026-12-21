@@ -64,6 +64,43 @@ func TestPageIsOfflineAndMarksExamples(t *testing.T) {
 	}
 }
 
+// The journey map shows the whole text of each step in a box that wraps (no
+// clipped text, no sideways scroll), and the readable account comes before the
+// event table.
+func TestJourneyMapShowsWholeStepsAndTheAccountComesFirst(t *testing.T) {
+	long := "I'll start with the tool's built-in help, <then> read the input file to find the column names."
+	events := []M{{"eid": "E-001", "text": long}, {"eid": "E-002", "name": "Bash", "input": "orders-cli   --help"},
+		{"eid": "E-003", "name": "Bash", "is_error": true}, {"eid": "E-004", "text": "done"}}
+	markdown := "## Chronological account\n\n1. 🔀 Fork. I chose [E-002].\n"
+	marks := Annotations(markdown, M{}, events)
+	steps := JourneyMap(M{}, events, marks)
+	for _, want := range []string{`<div class="journey-map"><ol class="journey-steps"><li class="step "><a href="#E-001" aria-label="E-001: Event">`,
+		`<span class="step-title">I&#x27;ll start with the tool&#x27;s built-in help, &lt;then&gt; read the input file to find the column names.</span>`,
+		`<li class="step warn"><a href="#E-002" aria-label="E-002: Fork"><span class="step-label">🔀 Fork</span>`,
+		`<span class="step-title">orders-cli --help</span>`, `<li class="step bad"><a href="#E-003" aria-label="E-003: Failed call">`,
+		`4 steps summarize 4 of 4 recorded events`} {
+		if !strings.Contains(steps, want) {
+			t.Errorf("journey map lacks %q:\n%s", want, steps)
+		}
+	}
+	if strings.Contains(steps, "<svg") || strings.Contains(steps, "…") || strings.Count(steps, "<li ") != 4 {
+		t.Errorf("journey map still clips or draws:\n%s", steps)
+	}
+	body := JourneyBody(M{}, M{"extraction_status": "ok"}, M{"events": []any{events[0], events[1], events[2], events[3]}}, M{}, markdown)
+	account, table := strings.Index(body, `id="account"`), strings.Index(body, "Table of happenings")
+	if account < 0 || table < 0 || account > table {
+		t.Errorf("the first-person account (%d) must come before the event table (%d)", account, table)
+	}
+	css := res.MustText("assets/report.css")
+	if !strings.Contains(css, ".journey-steps { list-style: none;") || strings.Contains(css, ".journey-map svg") {
+		t.Error("the style sheet must style the step boxes and no longer the drawing")
+	}
+	// A wrapped row has no box to its left, so order is shown by a number in each box, not by an arrow between boxes.
+	if !strings.Contains(css, `.journey-steps .step-label::before { content: counter(step) ". "`) || strings.Contains(css, "→") {
+		t.Error("each step box must carry its number, and no arrow may hang outside a box")
+	}
+}
+
 // A run with no managed environment has nothing to release: the page says so
 // in place of "unknown". With an environment and no cleanup record it stays unknown.
 func TestCleanupOfARunWithoutAnEnvironmentIsNotNeeded(t *testing.T) {
@@ -333,6 +370,64 @@ func TestTechnicalComparisonTableCanBeReachedAtAnyWidth(t *testing.T) {
 		"  #measurements table { min-width: 0; font-size: 10px }"} {
 		if !strings.Contains(page, rule) {
 			t.Errorf("page lacks %q", rule)
+		}
+	}
+}
+
+// With one run there is nothing to compare: the overview says so in its title,
+// headings and intro, and leaves out the controls that pick runs to compare.
+func TestOverviewOfOneRunIsNotAComparePage(t *testing.T) {
+	row := func(id string) M {
+		return M{"dir": id, "run_id": id, "harness": "codex", "gates": int64(0), "asks": int64(0), "verified": "succeeded"}
+	}
+	body := func(rows ...M) string {
+		registers := map[string]M{}
+		for _, r := range rows {
+			registers[r["dir"].(string)] = M{}
+		}
+		return MatrixBody(M{"trial": M{"product": "P"}}, rows, make([]M, len(rows)), M{"wall_clock_comparable": true}, registers, "", nil)
+	}
+	one := body(row("r1"))
+	for _, want := range []string{
+		`<h2>What this run asked for</h2><p>1 run</p></div>` +
+			`<p class="section-intro">The changes this run asked the product for, with its evidence status and measured costs. ` +
+			`Record another run of this trial to compare runs side by side.</p>`,
+		`<header><p class="run-verdict"><span class="badge good">Verified success</span></p><p class="run-id">r1</p><h3>`,
+		`<section class="section" id="measurements"><h2>Run measurements</h2>`,
+		`role="region" aria-label="Run measurements table"><table>`,
+	} {
+		if !strings.Contains(one, want) {
+			t.Errorf("one run: missing %q in\n%s", want, one)
+		}
+	}
+	for _, not := range []string{"Asks by configuration", "Compare selected", "data-select-run", `class="toolbar`, "Technical comparison", "1 runs"} {
+		if strings.Contains(one, not) {
+			t.Errorf("one run: still has %q", not)
+		}
+	}
+	two := body(row("r1"), row("r2"))
+	for _, want := range []string{`<h2>Asks by configuration</h2><p>2 runs across 2 configurations</p>`, "Compare selected",
+		`<input type="checkbox" data-select-run checked>r2</label>`, `<h2>Technical comparison</h2>`, `aria-label="Technical comparison table"`} {
+		if !strings.Contains(two, want) {
+			t.Errorf("two runs: missing %q", want)
+		}
+	}
+	if none := body(); !strings.Contains(none, `<h2>Asks by configuration</h2><p>0 runs across 0 configurations</p>`) {
+		t.Errorf("no runs: the page changed:\n%s", none)
+	}
+	for _, c := range []struct {
+		runs, cells     int
+		title, subtitle string
+	}{
+		{1, 1, "P <x>: run overview", "t <y> / 1 run"},
+		{2, 1, "P <x>: compare runs", "t <y> / 2 runs / 1 configurations"},
+		{0, 0, "P <x>: compare runs", "t <y> / 0 runs / 0 configurations"},
+	} {
+		if got := OverviewTitle("P <x>", c.runs); got != c.title {
+			t.Errorf("title for %d runs: %q", c.runs, got)
+		}
+		if got := OverviewSubtitle("t <y>", c.runs, c.cells); got != c.subtitle {
+			t.Errorf("subtitle for %d runs: %q", c.runs, got)
 		}
 	}
 }
