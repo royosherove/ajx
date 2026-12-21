@@ -496,3 +496,85 @@ func TestReprMatchesPython(t *testing.T) {
 	}
 	_ = plugin.Names
 }
+
+// outputSpellings are the ways a trial can name an output folder whose
+// task-prompt.md is the prompt it reads. Each returns the [trial] and [task]
+// lines to use; dir holds task-prompt.md.
+var outputSpellings = []struct {
+	name string
+	make func(dir string) (trial, promptFile string, err error)
+}{
+	{"dot", func(dir string) (string, string, error) { return `output_dir = "."`, "task-prompt.md", nil }},
+	{"full path", func(dir string) (string, string, error) { return `output_dir = "` + dir + `"`, "task-prompt.md", nil }},
+	{"dot dot", func(dir string) (string, string, error) {
+		return `output_dir = "../` + filepath.Base(dir) + `"`, "task-prompt.md", nil
+	}},
+	{"through a link", func(dir string) (string, string, error) {
+		return `output_dir = "../link"`, "task-prompt.md", os.Symlink(dir, filepath.Join(filepath.Dir(dir), "link"))
+	}},
+	{"hard link to the prompt", func(dir string) (string, string, error) {
+		if err := os.Mkdir(filepath.Join(dir, "out"), 0o755); err != nil {
+			return "", "", err
+		}
+		return `output_dir = "out"`, "task-prompt.md", os.Link(filepath.Join(dir, "task-prompt.md"), filepath.Join(dir, "out", "task-prompt.md"))
+	}},
+	{"link to the prompt", func(dir string) (string, string, error) {
+		if err := os.Mkdir(filepath.Join(dir, "out"), 0o755); err != nil {
+			return "", "", err
+		}
+		return `output_dir = "out"`, "task-prompt.md", os.Symlink(filepath.Join(dir, "task-prompt.md"), filepath.Join(dir, "out", "task-prompt.md"))
+	}},
+	{"prompt kept in the output folder", func(dir string) (string, string, error) {
+		if err := os.Mkdir(filepath.Join(dir, "out"), 0o755); err != nil {
+			return "", "", err
+		}
+		return `output_dir = "out"`, "out/task-prompt.md", os.Rename(filepath.Join(dir, "task-prompt.md"), filepath.Join(dir, "out", "task-prompt.md"))
+	}},
+}
+
+// TestRefusesAnOutputFolderThatHoldsThePrompt: ajx saves a copy of the prompt
+// as <output_dir>/task-prompt.md. When that name is the prompt itself, the
+// trial is refused by name before a run can write over it.
+func TestRefusesAnOutputFolderThatHoldsThePrompt(t *testing.T) {
+	for _, c := range outputSpellings {
+		t.Run(c.name, func(t *testing.T) {
+			dir := filepath.Join(t.TempDir(), "trial")
+			if err := os.Mkdir(dir, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(dir, "task-prompt.md"), []byte("do the thing\n"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			trial, promptFile, err := c.make(dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			path := filepath.Join(dir, "trial.toml")
+			text := "[trial]\nid = \"t1\"\nproduct = \"p\"\n" + trial + "\n[task]\nprompt_file = \"" + promptFile +
+				"\"\n[[cells]]\nid = \"a\"\nharness = \"claude-code\"\n"
+			if err := os.WriteFile(path, []byte(text), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			wantSpecError(t, path, "trial.output_dir must not ")
+			if _, err := Load(path, LoadOpts{CleanupOnly: true}); !IsError(err) {
+				t.Fatalf("cleanup load: want spec.Error, got %v", err)
+			}
+			if got, _ := os.ReadFile(filepath.Join(dir, promptFile)); string(got) != "do the thing\n" {
+				t.Fatalf("prompt is now %q", got)
+			}
+		})
+	}
+}
+
+// TestOutputFolderBesideTheTrialLoads: only the trial's own folder and the
+// prompt's own name are refused; a folder inside the trial folder is fine.
+func TestOutputFolderBesideTheTrialLoads(t *testing.T) {
+	dir := t.TempDir()
+	p := filepath.Join(dir, "trial.toml")
+	_ = os.WriteFile(filepath.Join(dir, "task-prompt.md"), []byte("do the thing\n"), 0o644)
+	text := "[trial]\nid = \"t1\"\nproduct = \"p\"\noutput_dir = \"out\"\n[task]\nprompt_file = \"task-prompt.md\"\n[[cells]]\nid = \"a\"\nharness = \"claude-code\"\n"
+	if err := os.WriteFile(p, []byte(text), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	mustLoad(t, p)
+}

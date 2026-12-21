@@ -51,11 +51,29 @@ _SEP = "\\\\{0,8}[\"']?\\]?[ \\t]*[:=][ \\t]*"
 _QUOTED = "(?:\"(?:[^\"\\\\\\n]|\\\\[^\\n])*\"|'[^'\\n]*')[^ \\t\\n,;})\\]]*"   # with what is glued to the closing quote
 # After name= or name: a quoted value, a YAML block, the rest of the line, or else the next line: when in doubt, mask.
 _VALUE = "(?:" + _QUOTED + "|[|>][-+]?[ \\t]*\\n(?:[ \\t]+[^\\n]*\\n?)+|[^\\n]+|\\n[^\\n]+)"
-# A flag's value: quoted, on the next line after a shell line continuation, or one word.
-_FLAG_VALUE = "(?:" + _QUOTED + "|\\\\\\n[ \\t]*[^ \\t\\n]+|[^ \\t\\n\\]]+)"
+# A value between escaped quotes, as in a JSON text inside a JSON text: \\"value\\".
+_ESCAPED = "\\\\{1,8}\"[^\"\\\\\\n]*(?:\\\\{1,8}[^\"\\\\\\n][^\"\\\\\\n]*)*\\\\{1,8}\""
+# A flag's value: quoted (to the end of the line when the quote stays open), on the next line after a
+# shell line continuation, or one word. A word that
+# starts with << opens a here-document or is <<<, and a lone < is a redirect: not a value. After { or [
+# the value is somewhere inside: the rest of the line.
+_FLAG_VALUE = "(?:" + _QUOTED + "|" + _ESCAPED + "[^ \\t\\n\\]\\\\]*|\\\\{1,8}\"[^\\n]*|\"[^\"\\n]*|'[^'\\n]*|\\\\\\n[ \\t]*[^ \\t\\n]+|[{\\[][^\\n]*|(?:[^ \\t\\n\\]<]|<[^ \\t\\n\\]<])[^ \\t\\n\\]]*)"
+# A command recorded as a list of arguments, ["--password", "value"]: the flag's closing quote and the
+# comma, then the value as the next item of the list.
+_BLANKS = "(?:[ \\t\\n]|\\\\[nt])*"   # also a line end written out, as in a JSON text
+_ITEM_END = "\\\\{0,8}[\"']" + _BLANKS + "," + _BLANKS
+# The next item may be a key of its own, "--with-token", "token": "value": then the value is that key's.
+_KEY_ITEM = "\\\\{0,8}[\"'][^\"'\\\\\\n]{1,80}\\\\{0,8}[\"'][ \\t]*:[ \\t]*(?:\\n[ \\t]*)?"   # the value may stand on the next line
+_FLAG_END = "(?:[ \\t]+|" + _ITEM_END + "(?:" + _KEY_ITEM + ")?)"   # between a flag and its value
 _DASHES = "-{4,5} ?"
 _KEY_WORDS = " [A-Za-z0-9 ]{0,40}" + _ci("private") + " " + _ci("key") + "[A-Za-z0-9 ]{0,40} ?-{4,5}"
 _KEY_BLOCK = _DASHES + _ci("begin") + _KEY_WORDS
+# A private key as the value of a name is masked whole, not only its first line.
+_VALUE = ("(?:\\\\{0,8}[\"']?\\n?[ \\t]*" + _KEY_BLOCK + "(?:[\\s\\S]*?" + _DASHES + _ci("end") + _KEY_WORDS + "|[\\s\\S]*)|"
+          + _VALUE + ")")
+# The value of a name in the next item of a list, or in a "value" field beside a "name" field.
+_PAIR_VALUE = "(?:" + _QUOTED + "|" + _ESCAPED + "[^ \\t\\n,;})\\]\\\\]*)"
+_PAIR_NAME = "(?:" + _ci("authorization") + "|" + _SECRET_WORDS + _NAME + "|-" + _ci("key") + ")"
 _HOMES = "(/" + _ci("home") + "/|/" + _ci("users") + "/)"
 _WIN_HOMES = "(\\\\{1,4}" + _ci("users") + "\\\\{1,4})"
 _HOME_NAME = "[^/ \\t\\n\"'`:<>]+"
@@ -103,12 +121,21 @@ MASK_RULES = (
     ("secret", "xox[abeprs]-[A-Za-z0-9-]{10,}", _S),
     ("secret", "AIza[A-Za-z0-9_-]{35}", _S),
     ("secret", "eyJ[A-Za-z0-9_-]{8,500}\\.eyJ[A-Za-z0-9_-]{8,}\\.[A-Za-z0-9_-]*", _S),
-    ("secret", "(--?" + _NAME + _SECRET_WORDS + _NAME + "[ \\t]+)" + _FLAG_VALUE, _S),
-    ("secret", "(--?" + _NAME + _EXACT_WORDS + "[ \\t]+)" + _FLAG_VALUE, _S),
+    ("secret", "(--?" + _NAME + _SECRET_WORDS + _NAME + _FLAG_END + ")" + _FLAG_VALUE, _S),
+    ("secret", "(--?" + _NAME + _EXACT_WORDS + _FLAG_END + ")" + _FLAG_VALUE, _S),
     ("secret", "(-u[ \\t]*)[^ \\t\\n:]{1,64}:" + _FLAG_VALUE, _S),
     ("secret", "(" + _SECRET_WORDS + _NAME + _SEP + ")" + _VALUE, _S),
     ("secret", "(" + _EXACT_WORDS + _SEP + ")" + _VALUE, _S),
-    ("account", "(--?" + _NAME + _ACCOUNT_WORDS + "[ \\t]+)" + _FLAG_VALUE, _A),
+    # A header as a pair, 'X-Acme-Key', 'value', or as {"name": "Authorization", "value": "..."}.
+    # When the next item is a key, "token", "refresh_token": "...", the value is that key's.
+    ("secret", "(" + _PAIR_NAME + _ITEM_END + _KEY_ITEM + ")(?:" + _PAIR_VALUE + "|[{\\[][^\\n]*|[^ \\t\\n,;})\\]]+)", _S),
+    ("secret", "(" + _PAIR_NAME + _ITEM_END + ")" + _PAIR_VALUE, _S),
+    # A header whose name ends in -Key, whatever the vendor: X-Acme-Key: value.
+    # Its line may go on after \\, and a private key that starts on it is masked whole.
+    ("secret", "(-" + _ci("key") + "\\\\{0,8}[\"']?\\]?[ \\t]*:[ \\t]*)"
+     + "(?:[^\\n]{0,300}?(?:\\\\\\n[^\\n]{0,300}?)?" + _KEY_BLOCK + "(?:[\\s\\S]*?" + _DASHES + _ci("end") + _KEY_WORDS + "|[\\s\\S]*)|"
+     + _VALUE.replace("|[^\\n]+|", "|(?:\\\\\\n|[^\\n])+|") + ")", _S),
+    ("account", "(--?" + _NAME + _ACCOUNT_WORDS + _FLAG_END + ")" + _FLAG_VALUE, _A),
     ("account", "(" + _ACCOUNT_WORDS + _SEP + ")" + _VALUE, _A),
     ("account", "(arn:aws[a-z-]{0,20}:[a-z0-9-]{0,40}:[a-z0-9-]{0,40}:)[0-9]{12}(?::[^ \\t\\n\"',]*)?", _A),
     ("", "[0-9]{13,}", ""),   # a longer number is not an account id
@@ -122,27 +149,63 @@ MASK_RULES = (
 
 _MARKERS = "<(?:private key|secret|account|user|email) removed>"
 _MARKER = re.compile(_MARKERS)
-# Later passes, over the masked text; each rule is (kept)(value) and the value becomes a secret marker.
-# First a password after -p, only for the commands that take one there (-p is a port for ssh and psql):
-# the command line up to -p is kept, and it stops at ; | & so that the next command's -p is left alone.
-_LINE = "(?:\\\\\\n|[^\\n;|&]){0,120}?"   # the same line, or the next one after a shell line continuation
-_WORD = "(?:" + _MARKERS + "|\\\\[^\\n]|[^ \\t\\n;|&])+"
-_P_VALUE = "(\\$?" + _QUOTED + "|\\\\\\n[ \\t]*" + _WORD + "|" + _WORD + ")"
-_GAP = "(?:[ \\t]|\\\\\\n)"
+# Later passes, over the masked text. A rule is (kept)(value) or (kept)(value)(kept): the value becomes a
+# secret marker. A rule with no group keeps its match as it is.
 _EDGE = "(?:^|[^A-Za-z0-9_.-])"   # the command word does not sit inside another word
+_WORD = "(?:" + _MARKERS + "|\\\\[^\\n]|[^ \\t\\n;|&])+"
+_P_VALUE = "(\\$?" + _QUOTED + "|" + _ESCAPED + "(?:" + _WORD + ")?|\\\\\\n[ \\t]*" + _WORD + "|" + _WORD + ")"
+_REST = "[^\\n;|&]{0,200}?"   # the rest of one command
+# From inside one item of a list of arguments to inside the next; an item may be masked already.
+_NEXT_ITEM = "(?:\\\\{0,8}[\"']|" + _MARKERS + ")" + _BLANKS + "," + _BLANKS + "\\\\{0,8}[\"']"
+# First a value sent to a command that reads a password from its input: echo VALUE | docker login
+# --password-stdin, and the same with <<< VALUE. After echo, a lone $VARIABLE holds no value and stays.
+_READS_INPUT = "(?:" + "|".join([_ci(w) for w in ("stdin", "login", "passw", "passphrase", "secret", "token",
+                                                    "credential", "kinit", "cryptsetup", "htpasswd", "ssh-add")]
+                                + ["sudo(?:[ \\t]+-[A-Za-z]+(?:[ \\t]+[A-Za-z0-9_]+)?){0,4}[ \\t]+-[A-Za-z]*S", "-fd[ =]?0"]) + ")"
+_ECHO = _EDGE + "(?:echo|printf)(?:[ \\t]+-[A-Za-z]+){0,4}[ \\t]+(?:[\"']?%s(?:\\\\n)?[\"']?[ \\t]+)?"
+_VARIABLE = "\"?\\$\\{?[A-Za-z_][A-Za-z0-9_]*\\}?\"?"
+_ECHOED = "(?:\"(?:[^\"\\\\\\n]|\\\\[^\\n])*\"|'[^'\\n]*'|\\\\[^\\n]|[^%s\\n|;&\"'\\\\])"   # a | inside quotes is no pipe
+# The pipe may sit on the next line, and one more command may stand between: echo V | tee log | docker login.
+_PIPED_INTO = "([ \\t]*(?:\\\\\\n[ \\t]*)?\\|&?[ \\t\\n]*(?:[^ \\t\\n;&][^\\n;&]{0,199}?)?" + _READS_INPUT + ")"
+INPUT_RULES = (
+    _ECHO + _VARIABLE + "[ \\t]*\\|",
+    "(" + _ECHO + ")(" + _ECHOED % " \\t" + "(?:(?:" + _ECHOED % "" + "){0,198}?" + _ECHOED % " \\t" + ")?)" + _PIPED_INTO,   # from a word to a word
+    "(" + _ECHO + ")([^ \\t\\n|;&](?:[^\\n|;&]{0,198}?[^ \\t\\n|;&])?)" + _PIPED_INTO,   # a quote left open
+    # An unquoted value ends at a quote: the next item of a list is not part of it.
+    "(" + _READS_INPUT + _REST + "<<<[ \\t]*)(\\$?" + _QUOTED + "|" + _ESCAPED + "|[^ \\t\\n;|&\"'\\\\]+)",
+)
+# The lines of a here-document for such a command, <<WORD to the line that is WORD, are masked in code.
+_HERE_WORD = "<<-?[ \\t]*\\\\?[\"']?([A-Za-z_][A-Za-z0-9_]{0,30})[\"']?"
+_HERE = re.compile(_READS_INPUT + _REST + _HERE_WORD + "[^\\n<]{0,60}?(\\n|\\\\n)|"
+                   + _HERE_WORD + "[^\\n<]{0,200}?" + _READS_INPUT + "[^\\n<]{0,60}?(\\n|\\\\n)")   # cat <<EOF | docker login
+_INDENT = re.compile("(?:[ \\t]|\\\\{1,8}t)*")
+_HERE_LINES = 100   # how far the end word is looked for
+# Then a password after -p, only for the commands that take one there (-p is a port for ssh and psql):
+# the command line up to -p is kept, and it stops at ; | & so that the next command's -p is left alone.
+# The words of the command may be the items of a list of arguments: ["docker","login","-p","value"].
+_LINE = "(?:\\\\\\n|,[ \\t]*\\n|[^\\n;|&]){0,120}?"   # the same line, or the next one after a line continuation or a list item
+_GAP = "(?:[ \\t]|\\\\\\n|" + _NEXT_ITEM + ")"
+_SPACE = "(?:[ \\t]+|" + _NEXT_ITEM + ")"
+_P = "-p(?:" + _ITEM_END + "|[ \\t]*)"
+_LOGIN_TOOLS = _EDGE + "(?:docker|podman|nerdctl|buildah|skopeo|oras|helm|oc|az|cf)(?:\\.exe)?"
+_MYSQL_TOOLS = _EDGE + "(?:mysql|mariadb)(?:-?(?:dump|admin|import|check|show|pump|binlog|slap)|sh)?(?:\\.exe)?"
+_PLAIN_WORD = "[ \\t]+[^- \\t\\n;|&][^ \\t\\n;|&]*"
 P_RULES = (
-    "(sshpass[ \\t]+(?:(?:-v|-P[ \\t]*[^ \\t\\n]+)[ \\t]+){0,3}-p[ \\t]*)" + _P_VALUE,
-    "(" + _EDGE + "(?:docker|podman|nerdctl|buildah|skopeo|oras|helm|oc|az|cf)(?:\\.exe)?(?:[ \\t]+[^ \\t\\n;|&]+){0,3}?[ \\t]+login"
-    "(?:" + _GAP + _LINE + ")??" + _GAP + "-p[ \\t]*)" + _P_VALUE,   # also helm registry login, az acr login
-    "(" + _EDGE + "(?:mysql|mariadb)(?:-?(?:dump|admin|import|check|show|pump|binlog|slap)|sh)?(?:\\.exe)?"
-    "(?:" + _GAP + _LINE + ")??" + _GAP + "-p)" + _P_VALUE,   # -p VALUE, with a space, names a database
+    # Not a password: `login` run as a program inside a container, and -port after plain words.
+    _EDGE + "(?:docker|podman|nerdctl)(?:\\.exe)?(?:[ \\t]+compose)?[ \\t]+exec(?:[ \\t]+-[^ \\t\\n;|&]+)*" + _PLAIN_WORD + "[ \\t]+login[ \\t]+-p",
+    _MYSQL_TOOLS + "(?:" + _PLAIN_WORD + "){0,6}[ \\t]+-port[ \\t=]+[0-9]{1,5}",
+    "(sshpass(?:[ \\t]+(?:(?:-v|-P[ \\t]*[^ \\t\\n]+)[ \\t]+){0,3}|" + _NEXT_ITEM + "(?:(?:-v|-P" + _NEXT_ITEM + "[^\"'\\\\\\n,]{0,80})"
+    + _NEXT_ITEM + "){0,3})" + _P + ")" + _P_VALUE,
+    "(" + _LOGIN_TOOLS + "(?:[ \\t]+[^ \\t\\n;|&]+|" + _NEXT_ITEM + "[^\"'\\\\\\n]{0,80}){0,3}?" + _SPACE + "login"
+    "(?:" + _GAP + _LINE + ")??" + _GAP + _P + ")" + _P_VALUE,   # also helm registry login, az acr login
+    "(" + _MYSQL_TOOLS + "(?:" + _GAP + _LINE + ")??" + _GAP + "-p)" + _P_VALUE,   # -p VALUE, with a space, names a database
 )
 # Then the token shapes that no name announces, where a word does not run into them.
 TOKEN_RULES = (
     "(^|[^A-Za-z0-9]|\\\\[nrt])(" + _TOKENS + ")",   # \n: a line end written out, as in JSON
     "(hooks\\.slack\\.com/(?:services|workflows|triggers)/)([A-Za-z0-9/_+-]{20,})",
 )
-_LATER = (re.compile("|".join(P_RULES)), re.compile("|".join(TOKEN_RULES)))
+_LATER = tuple(re.compile("|".join(rules)) for rules in (INPUT_RULES, P_RULES, TOKEN_RULES))
 _MASKED_ALREADY = re.compile("(?:" + _MARKERS + "|[\"'\\\\ \\t\\n])+")   # markers, quotes and a line continuation only
 
 
@@ -159,6 +222,36 @@ def _compile_mask():
 _MASK, _MASK_TABLE = _compile_mask()
 
 
+def _mask_here_documents(text, counts):
+    """Mask the lines between <<WORD and the line that is WORD, for a command that reads a password from
+    its input. With no such line within _HERE_LINES lines the text stays as it is."""
+    out, pos = [], 0
+    for match in _HERE.finditer(text):
+        if match.start() < pos:
+            continue
+        word, line_end = [g for g in match.groups() if g is not None]   # the line end is real or written out
+        at, end = match.end(), -1
+        for _ in range(_HERE_LINES):
+            stop = text.find(line_end, at)
+            first = _INDENT.match(text, at, len(text) if stop < 0 else stop).end()   # the tab of <<- may be written out
+            line = (text[first:] if stop < 0 else text[first:stop]).rstrip(" \t")
+            if line == word or (line.startswith(word) and line[len(word)] in "\"'\\"):
+                end = at
+                break
+            if stop < 0:
+                break
+            at = stop + len(line_end)
+        body = text[match.end():end - len(line_end)] if end > match.end() else ""
+        if not body or _MASKED_ALREADY.fullmatch(body):
+            continue
+        if counts is not None:
+            counts["secret"] = counts.get("secret", 0) + 1
+        out.append(text[pos:match.end()] + _S)
+        pos = end - len(line_end)
+    out.append(text[pos:])
+    return "".join(out)
+
+
 def mask(text, counts=None):
     """Replace what the patterns find with markers; count hits per kind in `counts`."""
     def sub(match):
@@ -172,14 +265,16 @@ def mask(text, counts=None):
         return match.group(0)
 
     def later(match):
-        kept, value = [g for g in match.groups() if g is not None]
-        if _MASKED_ALREADY.fullmatch(value):
-            return match.group(0)   # an earlier pass has masked it
+        groups = [g for g in match.groups() if g is not None]
+        if not groups or _MASKED_ALREADY.fullmatch(groups[1]):
+            return match.group(0)   # a rule that keeps its match, or an earlier pass has masked it
         if counts is not None:
             counts["secret"] = counts.get("secret", 0) + 1
-        return kept + _S
+        return groups[0] + _S + "".join(groups[2:])
     text = _MASK.sub(sub, text)
-    for pattern in _LATER:
+    if "<<" in text:
+        text = _mask_here_documents(text, counts)
+    for pattern in _LATER if "|" in text or "<<<" in text else _LATER[1:]:   # every input rule needs a | or a <<<
         text = pattern.sub(later, text)
     return text
 

@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"os/exec"
@@ -554,13 +555,24 @@ func treeDigest(root string) (string, bool) {
 // prompt, the starting files and the trial's own plugins. "complete" is false
 // when those files are too large to fingerprint. Returns M{sha, complete, covers}.
 func PlanInfo(trial string, sp M) (M, error) {
+	info, _, _, err := planParts(trial, sp)
+	return info, err
+}
+
+// planParts is PlanInfo plus the two halves of the plan id, taken in the same
+// read: the trial file's sha256, and a digest of everything else the id covers.
+// Run again rewrites the trial file itself, so it proves with these that
+// nothing but its own edit changed between the plan the caller named and the
+// plan it starts.
+func planParts(trial string, sp M) (M, string, string, error) {
 	data, err := os.ReadFile(trial)
 	if err != nil {
-		return nil, err
+		return nil, "", "", err
 	}
-	h := sha256.New()
-	h.Write([]byte("ajx-console-plan-2\x00trial\x00"))
-	h.Write(data)
+	plan, rest := sha256.New(), sha256.New()
+	h := io.MultiWriter(plan, rest)
+	plan.Write([]byte("ajx-console-plan-2\x00trial\x00"))
+	plan.Write(data)
 	h.Write([]byte("\x00prompt\x00"))
 	if pp := promptPath(trial, sp); pp != "" && isFile(pp) {
 		if b, err := os.ReadFile(pp); err == nil {
@@ -583,7 +595,8 @@ func PlanInfo(trial string, sp M) (M, error) {
 			covers = append(covers, part.label)
 		}
 	}
-	return M{"sha": hex.EncodeToString(h.Sum(nil)), "complete": complete, "covers": covers}, nil
+	return M{"sha": hex.EncodeToString(plan.Sum(nil)), "complete": complete, "covers": covers},
+		sha256Hex(data), hex.EncodeToString(rest.Sum(nil)), nil
 }
 
 // PlanSha is the plan id: PlanInfo's sha. `ajx run --expect-plan` compares it.
