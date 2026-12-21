@@ -597,7 +597,9 @@ report, not as proof against a worker that tries to cheat.
   its worker and cleans up; a cancel that comes before `ajx ci` has started
   keeps it from starting. What the model did until then is still paid for.
 - Lines that the trial prints are not obeyed as workflow commands. This too
-  guards against accident, not against a worker that tries to cheat.
+  guards against accident, not against a worker that tries to cheat. A harness's
+  own `::add-mask::` line is not obeyed either, so do not rely on one to hide a
+  value in the log: mask it in a step before the Action.
 - It needs `bash` and a Linux or macOS runner.
 
 ### What `ajx ci` does not cover

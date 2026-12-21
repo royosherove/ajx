@@ -50,28 +50,55 @@ runs:
         # Every way out goes through finish, which sets the outputs. Until
         # `ajx ci` has run there is no verdict to trust: inconclusive, with the
         # code of an invalid configuration, and no results folder.
-        verdict=inconclusive code=2 results='' token='' pid='' cancelled=''
+        verdict=inconclusive code=2 results='' token='' pid='' cancelled='' said=''
         finish() {
             trap '' INT TERM
             trap - EXIT
-            if [[ -n "$token" ]]; then echo "::$token::"; fi
+            # A child that is signalled before it has dropped this trap must
+            # not write outputs of its own: only the step's shell goes on.
+            # ($$ stays the step's shell in a child; sh's parent is the caller.)
+            if [[ "$(exec sh -c 'echo "$PPID"')" != "$$" ]]; then exit 143; fi
+            # On a line of its own: glued to a last line without a line break,
+            # it would leave workflow commands off for the steps that follow.
+            if [[ -n "$token" ]]; then printf '\n::%s::\n' "$token"; fi
+            if [[ -z "$said" ]]; then echo '::error title=AJX CI::the Action stopped on an error of its own (see the lines above)'; fi
             printf 'verdict=%s\nexit-code=%s\nresults-dir=%s\n' "$verdict" "$code" "$results" >> "$GITHUB_OUTPUT" || true
             exit "$code"
         }
         trap finish EXIT
         # The runner signals only this shell when a job is cancelled. Pass the
-        # signal on, so `ajx ci` stops its worker, cleans up and writes its
-        # result; before it has started, remember the cancel and do not start it.
+        # signal on to the child that is running; `ajx ci` then stops its
+        # worker, cleans up and writes its result.
         on_signal() {
             cancelled=1
-            if [[ -n "$pid" ]]; then kill "-$1" "$pid" 2>/dev/null || true; fi
+            if [[ -n "$pid" ]]; then kill -TERM "$pid" 2>/dev/null || true; fi
         }
-        trap 'on_signal INT' INT
-        trap 'on_signal TERM' TERM
+        trap on_signal INT TERM
         fail() {
+            said=1
             echo '::endgroup::'
             printf '::error title=AJX CI::%s\n' "$1"
             exit 2
+        }
+        # A cancel ends the step at once with code 130. A child that is not
+        # `ajx ci` gets a last signal and is not waited for.
+        stop_if_cancelled() {
+            [[ -n "$cancelled" ]] || return 0
+            if [[ -n "$pid" ]]; then kill -TERM "$pid" 2>/dev/null || true; fi
+            code=130
+            fail 'the job was cancelled before ajx ci started'
+        }
+        # Waits for the background child in short steps, so the traps run
+        # while it still works: a foreground child, or one long `wait`, could
+        # hold a cancel back until the child ends. With "stop" a cancel ends
+        # the waiting; without it the child is waited for to its end.
+        wait_for_child() {
+            while kill -0 "$pid" 2>/dev/null; do
+                if [[ -n "$cancelled" && "${1:-}" == stop ]]; then return 0; fi
+                sleep 0.1
+            done
+            child=0
+            wait "$pid" || child=$?
         }
 
         case "$RUNNER_OS" in
@@ -85,7 +112,9 @@ runs:
         [[ -n "$AJX_ACTION_TRIAL" ]] || fail 'the trial input is empty'
 
         out=$AJX_ACTION_OUTPUT_DIR
-        if [[ -z "$out" ]]; then out=$(mktemp -d "$RUNNER_TEMP/ajx-ci.XXXXXX"); fi
+        if [[ -z "$out" ]]; then
+            out=$(mktemp -d "$RUNNER_TEMP/ajx-ci.XXXXXX") || fail 'could not make a results folder under the temp folder of the runner'
+        fi
         case "$out" in /*) ;; *) out="$PWD/$out" ;; esac
         # `ajx ci` refuses a folder with earlier attempts and leaves its files as
         # they are. They must not be handed on as the result of this evaluation.
@@ -93,7 +122,7 @@ runs:
             if [[ -e "$out/$name" || -L "$out/$name" ]]; then fail "output-dir holds an earlier evaluation: $out"; fi
         done
 
-        tools=$(mktemp -d "$RUNNER_TEMP/ajx-action.XXXXXX")
+        tools=$(mktemp -d "$RUNNER_TEMP/ajx-action.XXXXXX") || fail 'could not make a folder under the temp folder of the runner'
         echo '::group::Get ajx'
         if [[ "$AJX_ACTION_VERSION" == source ]]; then
             command -v go >/dev/null 2>&1 ||
@@ -102,7 +131,12 @@ runs:
             # vendor/ holds every dependency, so the build downloads no module.
             # GOFLAGS, GOWORK, GOOS and GOARCH of the job do not reach the build.
             (cd "$GITHUB_ACTION_PATH" &&
-                env -u GOOS -u GOARCH CGO_ENABLED=0 GOFLAGS=-mod=vendor GOWORK=off go build -o "$tools/ajx" ./cmd/ajx) ||
+                exec env -u GOOS -u GOARCH CGO_ENABLED=0 GOFLAGS=-mod=vendor GOWORK=off go build -o "$tools/ajx" ./cmd/ajx) &
+            pid=$!
+            wait_for_child stop
+            stop_if_cancelled
+            pid=''
+            [[ "$child" == 0 ]] ||
                 fail 'could not build ajx (see the lines above); the Go on the runner must be the version that the go.mod of the Action names, or newer'
             ajx="$tools/ajx"
         elif [[ "$AJX_ACTION_VERSION" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
@@ -110,8 +144,12 @@ runs:
             # release's SHA256SUMS. A HOME of its own keeps the runner's untouched.
             mkdir "$tools/home"
             HOME="$tools/home" bash "$GITHUB_ACTION_PATH/install.sh" --version "$AJX_ACTION_VERSION" \
-                --no-skills --no-path --no-progress --no-summary ||
-                fail "could not install ajx $AJX_ACTION_VERSION (see the lines above)"
+                --no-skills --no-path --no-progress --no-summary &
+            pid=$!
+            wait_for_child stop
+            stop_if_cancelled
+            pid=''
+            [[ "$child" == 0 ]] || fail "could not install ajx $AJX_ACTION_VERSION (see the lines above)"
             ajx="$tools/home/.local/bin/ajx"
         else
             fail 'version must be "source" or a release tag such as v1.2.3'
@@ -123,36 +161,35 @@ runs:
         if [[ -n "$AJX_ACTION_POLICY" ]]; then args+=("--policy=$AJX_ACTION_POLICY"); fi
 
         # What a trial prints must not reach the runner as a workflow command.
-        random=$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')
+        random=$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n') || fail 'could not make a random token (od failed)'
         [[ ${#random} -eq 32 ]] || fail 'could not make a random token'
-        if [[ -n "$cancelled" ]]; then
-            code=130
-            fail 'the job was cancelled before ajx ci started'
-        fi
+        stop_if_cancelled
         echo "::stop-commands::$random"
         token=$random
 
-        # "--" ends the options, so a trial path that starts with "-" stays a path.
-        # The trial's environment names neither the files that set this step's
-        # outputs, the job's environment and PATH, nor the inputs.
-        # Until it becomes ajx, the child drops this shell's traps: a signal
-        # must end it, not make it write outputs of its own.
+        # The child becomes `ajx ci` in two steps, so that no cancel is lost.
+        # First it drops this shell's traps, says so, and waits. From then on a
+        # TERM ends it, or reaches ajx once it has become ajx. Only then, and
+        # only if no cancel came, is it told to go on.
+        # "--" ends the options, so a trial path that starts with "-" stays a
+        # path. The trial's environment names neither the files that set this
+        # step's outputs, the job's environment and PATH, nor the inputs.
         (
             trap - EXIT INT TERM
+            : > "$tools/ready"
+            while [[ ! -e "$tools/go" ]]; do sleep 0.05; done
             exec env -u GITHUB_OUTPUT -u GITHUB_ENV -u GITHUB_PATH -u GITHUB_STATE \
                 -u AJX_ACTION_TRIAL -u AJX_ACTION_VERSION -u AJX_ACTION_OUTPUT_DIR -u AJX_ACTION_POLICY \
                 "$ajx" "${args[@]}" -- "$AJX_ACTION_TRIAL" </dev/null
         ) &
         pid=$!
-        # A cancel that came after the check above and before this line.
-        if [[ -n "$cancelled" ]]; then kill -TERM "$pid" 2>/dev/null || true; fi
-        code=0
-        wait "$pid" || code=$?
-        while kill -0 "$pid" 2>/dev/null; do
-            code=0
-            wait "$pid" || code=$?
-        done
+        while [[ ! -e "$tools/ready" ]] && kill -0 "$pid" 2>/dev/null; do sleep 0.05; done
+        stop_if_cancelled
+        : > "$tools/go"
+
+        wait_for_child
         pid=''
+        code=$child
 
         # Without a result file `ajx ci` wrote nothing to hand on: it was
         # stopped before it began, or it refused the folder.
@@ -166,4 +203,5 @@ runs:
             1) verdict=failed ;;
             *) verdict=inconclusive ;;
         esac
+        said=1
         exit "$code"
