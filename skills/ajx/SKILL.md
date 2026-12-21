@@ -203,7 +203,7 @@ The `release` stage follows narration and precedes extraction; a full run releas
 its container even with `--keep-workspace`. Failed release is a separate error,
 retriable with the unchanged trial and `--stages release,render`.
 
-A teardown that ran is not a teardown that cleaned up: `ajx status` marks one that failed `FAIL`, printed credential or permission errors `AUTH` (even with exit 0), or never ran `SKIP`, and `run`/`status` then exit 1. Tell the user at once that resources may still exist, and after the credentials are fixed rerun it with `ajx run trial.toml --cells <cell> --stages teardown,render` (render refreshes `run.json` and the reports).
+A teardown that ran is not a teardown that cleaned up: `ajx status` marks one that failed `FAIL`, printed credential or permission errors `AUTH` (even with exit 0), or never ran `SKIP`, and `run`/`status` then exit 1. Tell the user at once that resources may still exist, and after the credentials are fixed rerun it for that attempt only with `ajx run trial.toml --runs <attempt> --stages teardown,render` (render refreshes `run.json` and the reports; `--cells <cell>` instead repeats the teardown of every attempt of the cell).
 
 Per run the stages are: prepare (fresh directories, environment/profile checks, preflight and setup) -> execute (task prompt only) -> verify (separate check window) -> teardown -> normalize (events and digest) -> narrate (resume with adapter restrictions; labeled reconstruction if unavailable) -> release (owned environment) -> extract (fixed reporter, schema-validated asks and event references) -> measure -> render -> archive (workspace/configuration/home, with copied credentials purged).
 

@@ -17,6 +17,7 @@ import (
 // pass Synthesize: !noSynthesis.
 type MatrixOpts struct {
 	OnlyCells     []string
+	OnlyRuns      []string // attempt ids (`<cell>-r<N>`); set = only these attempts of the plan
 	Stages        []string
 	KeepWorkspace bool
 	DryRun        bool
@@ -86,6 +87,11 @@ func inspectMatrix(sp M, o MatrixOpts) (*matrixInspection, error) {
 	plan, err := spec.RunPlan(sp, o.OnlyCells)
 	if err != nil {
 		return nil, err
+	}
+	if o.OnlyRuns != nil {
+		if plan, err = onlyRuns(plan, o.OnlyRuns); err != nil {
+			return nil, err
+		}
 	}
 	parallel := util.Int(trial["parallel"], 1)
 	metaV, err := ReadJSON(filepath.Join(out, "matrix-plan.json"), nil)
@@ -224,7 +230,7 @@ func runMatrixLocked(ctx context.Context, sp M, o MatrixOpts) (M, error) {
 			"trial_id": trial["id"], "product": trial["product"], "trial_file": sp["path"],
 			"trial_sha256": sp["sha256"], "task_prompt_sha256": task["prompt_sha256"],
 			"skill_revision": res.Fingerprint(), "order_seed": trial["order_seed"],
-			"order": order, "parallel": int64(parallel),
+			"order": savedOrder(meta, order, o.OnlyRuns), "parallel": int64(parallel),
 			"cells_contract":        CellsContract(sp),
 			"task_inputs":           TaskInputs(sp),
 			"wall_clock_comparable": parallel == 1, "planned_at": util.Now(),
@@ -309,6 +315,42 @@ func runAll(ctx context.Context, runs []*Run, parallel int, stages []string, kee
 		}
 	}
 	return nil
+}
+
+// savedOrder is the order to record: a request for named attempts is not a
+// new plan, so it keeps the order an earlier run recorded.
+func savedOrder(meta M, order []any, onlyRuns []string) any {
+	if saved := util.List(meta["order"]); onlyRuns != nil && len(saved) > 0 {
+		return saved
+	}
+	return order
+}
+
+// onlyRuns keeps the named attempts of plan, in plan order. A name that is
+// not an attempt of the plan refuses the whole request: nothing runs.
+func onlyRuns(plan []spec.PlanItem, ids []string) ([]spec.PlanItem, error) {
+	var known []string
+	var kept []spec.PlanItem
+	for _, it := range plan {
+		id := fmt.Sprintf("%s-r%d", util.Str(it.Cell["id"]), it.Rep)
+		known = append(known, id)
+		if util.Contains(ids, id) {
+			kept = append(kept, it)
+		}
+	}
+	var unknown []string
+	for _, id := range ids {
+		if !util.Contains(known, id) {
+			unknown = append(unknown, id)
+		}
+	}
+	if len(ids) == 0 {
+		return nil, spec.Errorf("no attempt id was given; attempts are %s", pyList(known))
+	}
+	if len(unknown) > 0 {
+		return nil, spec.Errorf("unknown attempt id(s) %s; attempts are %s", pyList(unknown), pyList(known))
+	}
+	return kept, nil
 }
 
 func valueOr(m M, key string, def any) any {
