@@ -184,21 +184,10 @@ class Harness:
         return proc
 
     def safe_argv(self, ctx, argv, hide=()):
-        """argv for the record: prompts replaced by a marker, auth values and args redacted."""
-        secrets = set()
-        auth = ctx.get("auth")
-        if auth:
-            secrets.update(v for v in auth.env().values() if len(v) >= 8)
-            secrets.update(a for a in auth.extra_args() if not a.startswith("-"))
-        out = []
-        for a in argv:
-            if a in hide and a:
-                out.append("<prompt>")
-            elif a in secrets:
-                out.append("<redacted>")
-            else:
-                out.append(a)
-        return out
+        """argv for the record: prompts replaced by a marker, auth values redacted in any
+        spelling ("--key=<redacted>" keeps the flag name)."""
+        redact = auth_redactor(ctx.get("auth"))
+        return ["<prompt>" if a in hide and a else redact(a) for a in argv]
 
     @staticmethod
     def stage_state(ctx, stage):
@@ -336,7 +325,61 @@ def resolve(value):
     """Expand ${VAR} references from the caller's environment."""
     if not isinstance(value, str):
         return str(value)
-    return re.sub(r"\$\{([A-Za-z_][A-Za-z0-9_]*)\}", lambda m: os.environ.get(m.group(1), ""), value)
+    return _ENV_REF.sub(lambda m: os.environ.get(m.group(1), ""), value)
+
+
+_ENV_REF = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*)\}")
+
+
+REDACTED = "<redacted>"   # stands in a record for a value ajx resolved for an auth setting
+
+
+def auth_redactor(auth):
+    """A function that hides the auth profile's values in one argument.
+
+    Hidden: every value a ${VAR} in the profile's env or args resolved to, every env value of
+    8 or more characters, and a whole argument equal to one of the profile's args that is not
+    a flag.
+    shortcut: a value under 8 characters is hidden only as a whole argument or as the end of
+    one after "=", because hiding "1" inside every word would leave no readable record;
+    upgrade if short secrets inside longer words matter.
+    """
+    if not auth:
+        return lambda arg: arg
+    values = {v for v in auth.env().values() if isinstance(v, str) and len(v) >= 8}
+    whole = {a for a in auth.extra_args() if not a.startswith("-")}
+    conf = getattr(auth, "conf", None)   # a plugin's own Auth may keep no conf, or its own kind
+    conf = conf if isinstance(conf, dict) else {}
+    args = [a for a in conf.get("args") or [] if isinstance(a, str)] if isinstance(conf.get("args"), list) else []
+    env = conf.get("env") if isinstance(conf.get("env"), dict) else {}
+    # An argument of the profile is recorded as written, each ${VAR} hidden:
+    # exact for any length of value, and for values joined into one word.
+    # With every variable unset, the empty value stays visible.
+    written = {resolve(a): _ENV_REF.sub(REDACTED, a) for a in args
+               if any(os.environ.get(name) for name in _ENV_REF.findall(a))}
+    for raw in [*args, *env.values()]:
+        if isinstance(raw, str):
+            values.update(os.environ.get(name, "") for name in _ENV_REF.findall(raw))
+    for found in (values, whole):
+        found.discard("")
+    written.pop("", None)
+    # Longest first, so a value that begins with another is hidden whole.
+    order = lambda items: sorted(items, key=lambda v: (-len(v), v))  # noqa: E731
+    long = order(v for v in values if len(v) >= 8)
+    short = order(v for v in values if len(v) < 8)
+    pattern = re.compile("|".join(re.escape(v) for v in long)) if long else None
+
+    def redact(arg):
+        if arg in whole or arg in values:
+            return REDACTED
+        arg = written.get(arg, arg)   # typed text around the ${VAR} can still hold a value
+        if pattern:
+            arg = pattern.sub(lambda _: REDACTED, arg)
+        for v in short:
+            if arg.endswith("=" + v):
+                return arg[:len(arg) - len(v)] + REDACTED
+        return arg
+    return redact
 
 
 class Runner:
