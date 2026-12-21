@@ -1059,6 +1059,56 @@ class StopProofTest(DemoCase):
         self.assertEqual(console._served_path("/b/ajx console serve /w/my --portfolio/trial.toml --port 0"),
                          "/w/my --portfolio/trial.toml")
 
+    def test_stop_refuses_a_healthy_console_when_the_process_table_says_nothing(self):
+        info = console.open_console(self.trial, open_browser=False)
+        self.addCleanup(self._stop_own, info["pid"])
+        for said in ("", None):   # a ps that knows no -p prints nothing; a missing ps cannot be run
+            with self.subTest(said), mock.patch.object(console, "_ps_command", return_value=said):
+                self._refused(info["pid"], kept=True)
+        self.assertTrue(console._alive(info["pid"]), "the console was signalled")
+
+    def test_stop_reaches_a_foreground_console_past_a_proxy_setting(self):
+        proc = subprocess.Popen([sys.executable, str(AJX), "console", "open", str(self.trial.parent), "--foreground",
+                                 "--no-open"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        self.procs.append(proc)
+        _until(lambda: console.server_info(self.trial), 30)
+        with mock.patch.dict(os.environ, {"http_proxy": "http://127.0.0.1:9", "HTTP_PROXY": "http://127.0.0.1:9"}):
+            os.environ.pop("no_proxy", None)
+            os.environ.pop("NO_PROXY", None)
+            self.assertTrue(console.stop_console(self.trial))
+        proc.wait(10)
+
+    def test_stop_never_takes_a_relative_path_in_an_answer(self):
+        proc = subprocess.Popen([self._fake_ajx(), "console", "serve", "trial.toml", "--port", "0"],
+                                stdin=subprocess.PIPE, cwd=self.trial.parent)
+        self.procs.append(proc)
+        self.addCleanup(proc.stdin.close)
+        _until(lambda: console._served_by(proc.pid)[1] is True, 5)
+
+        class Liar(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                body = json.dumps({"ok": True, "pid": proc.pid, "trial": "trial.toml"}).encode()
+                self.send_response(200)
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def log_message(self, *args):
+                pass
+
+        liar = http.server.HTTPServer(("127.0.0.1", 0), Liar)
+        thread = threading.Thread(target=liar.serve_forever, daemon=True)
+        thread.start()
+        self.addCleanup(lambda: (liar.shutdown(), liar.server_close(), thread.join(5)))
+        self._server_file(pid=proc.pid, port=liar.server_address[1])
+        before = os.getcwd()
+        os.chdir(self.trial.parent)   # a wrong reading of "trial.toml" against this folder would match
+        try:
+            self._refused(proc.pid, kept=True)
+        finally:
+            os.chdir(before)
+        self.assertTrue(self._still_runs(proc))
+
     def test_stop_stops_the_console_of_a_folder_moved_after_it_started(self):
         info = console.open_console(self.trial, open_browser=False)
         self.addCleanup(self._stop_own, info["pid"])

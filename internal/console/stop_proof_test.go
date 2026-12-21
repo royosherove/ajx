@@ -500,3 +500,38 @@ func TestConsoleKindReadsCommandLines(t *testing.T) {
 		t.Errorf("served path %q", got)
 	}
 }
+
+func TestStopRefusesAHealthyConsoleWhenTheProcessTableSaysNothing(t *testing.T) {
+	d := newDemo(t, "0")
+	info, err := OpenConsole(d.trial, OpenOpts{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	pid := util.Int(info["pid"], 0)
+	t.Cleanup(func() { stopOwn(pid) })
+	bin := t.TempDir() // a ps that knows no -p, as on a small system
+	if err := os.WriteFile(filepath.Join(bin, "ps"), []byte("#!/bin/sh\necho 'ps: unrecognized option: p' >&2\nexit 1\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin)
+	mustBeRefused(t, d.trial, pid, true)
+	if !util.PidAlive(pid) {
+		t.Fatal("the console was signalled")
+	}
+}
+
+func TestStopNeverTakesARelativePathInAnAnswer(t *testing.T) {
+	d := newDemo(t, "0")
+	t.Chdir(filepath.Dir(d.trial)) // a wrong reading of "trial.toml" against this folder would match
+	pid, running := standIn(t, fakeAjx(t), "console", "serve", "trial.toml", "--port", "0")
+	until(t, 5*time.Second, func() bool { _, kind := servedBy(pid); return kind == 1 })
+	liar := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprintf(w, `{"ok": true, "pid": %d, "trial": "trial.toml"}`, pid)
+	}))
+	defer liar.Close()
+	writeServerFile(t, d.trial, M{"pid": pid, "port": liar.Listener.Addr().(*net.TCPAddr).Port, "token": "x"})
+	mustBeRefused(t, d.trial, pid, true)
+	if !running() {
+		t.Fatal("the process was signalled")
+	}
+}
