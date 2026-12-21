@@ -660,7 +660,7 @@ def cmd_status(args):
         print("No runs yet.")
     bad, cleanup, states = 0, [], []
     for d in runs:
-        st = read_json(d / "state.json", {"stages": {}})
+        st = _run_state(d)
         states.append((d, st))
         marks = []
         for s in runner.STAGES:
@@ -695,6 +695,26 @@ def cmd_status(args):
 
 
 TEARDOWN_MARKS = {"auth_errors": "AUTH", "failed": "FAIL", "skipped": "SKIP"}
+
+
+def _run_state(run_dir):
+    """The saved state of one run folder, as the Go CLI reads it.
+
+    Runners make every planned run folder before the first run starts, so an empty folder is a run
+    that has not started. A folder that holds anything but no usable state.json did start and lost
+    its state: damaged evidence, never a run that is still to come."""
+    path = run_dir / "state.json"
+    try:
+        st = read_json(path)
+        if st is None and not path.exists() and not any(run_dir.iterdir()):
+            st = {"stages": {}}
+    except (OSError, ValueError):
+        st = None
+    if not isinstance(st, dict) or not isinstance(st.get("stages"), dict):
+        raise specmod.SpecError(f"missing or invalid run state: {path}; this attempt started and its state is gone "
+                                "or unreadable. Keep this folder as evidence and use a new output folder for "
+                                "another attempt")
+    return st
 
 
 def _active_stages(state):

@@ -62,6 +62,13 @@ func runState(s util.M) (string, []any) {
 		state = "error"
 		problems = append(problems, cut(cut(e["stage"], resultsIDMax)+" error: "+cut(e["error"], resultsCheckMax), resultsCheckMax))
 	}
+	started := false
+	for _, name := range runner.Stages {
+		started = started || util.S(stages[name]) != ""
+	}
+	if !started && len(problems) == 0 { // a planned run: nothing is missing yet
+		return "not_started", problems
+	}
 	for _, name := range runner.Stages {
 		switch util.S(stages[name]) {
 		case "done", "error":
@@ -233,7 +240,7 @@ func cmdResults(ns *Namespace) (int, error) {
 		for _, problem := range util.Strings(r["problems"]) {
 			outln("  ! " + problem)
 		}
-		if missing := util.Strings(r["missing_files"]); len(missing) > 0 && r["state"] != "finished" {
+		if missing := util.Strings(r["missing_files"]); len(missing) > 0 && r["state"] != "finished" && r["state"] != "not_started" {
 			outln("  ! missing: " + strings.Join(missing, ", "))
 		}
 		for _, a := range util.Maps(r["asks"]) {

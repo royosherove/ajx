@@ -179,6 +179,10 @@ func TestStatusCleanupAndStaleRunnerAreHonest(t *testing.T) {
 	if util.Maps(decode(t, text)["runs"])[0]["cleanup_confirmed"] != true {
 		t.Fatal("completed cleanup not recognized:", text)
 	}
+	// a run that started leaves more than its state; an empty folder is a planned run
+	if err := os.WriteFile(filepath.Join(dir, "run.json"), []byte("{}"), 0o644); err != nil {
+		t.Fatal(err)
+	}
 	if err := os.Remove(path); err != nil {
 		t.Fatal(err)
 	}

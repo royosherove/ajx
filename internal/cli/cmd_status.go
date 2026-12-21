@@ -138,17 +138,24 @@ type runRow struct {
 	teardown string
 	bad      bool
 	liveness string
+	started  bool // some stage has a recorded status
 }
 
+// readRun reads one run folder. Runners make every planned run folder before
+// the first run starts, so an empty folder is a run that has not started.
+// A folder that holds anything but no usable state.json did start and lost
+// its state: that is damaged evidence, as it is for `ajx run`.
 func readRun(d string) (runRow, []string, error) {
 	row := runRow{dir: d}
-	st, err := util.ReadJSON(filepath.Join(d, "state.json"), nil)
-	if err != nil {
-		return row, nil, fmt.Errorf("%s: %w", filepath.Join(d, "state.json"), err)
-	}
+	path := filepath.Join(d, "state.json")
+	st, err := util.ReadJSON(path, nil)
 	row.state = util.MapOr(st)
-	if row.state == nil || row.state["stages"] == nil {
-		return row, nil, spec.Errorf("missing or invalid run state: %s; preserve this output and recover it before starting another attempt", filepath.Join(d, "state.json"))
+	if entries, dirErr := os.ReadDir(d); err == nil && st == nil && dirErr == nil && len(entries) == 0 {
+		row.state = util.M{"stages": util.M{}}
+	}
+	if err != nil || util.Map(row.state["stages"]) == nil {
+		return row, nil, spec.Errorf("missing or invalid run state: %s; this attempt started and its state is gone or unreadable. "+
+			"Keep this folder as evidence and use a new output folder for another attempt", path)
 	}
 	stages := util.MapOr(row.state["stages"])
 	row.stages = util.M{}
@@ -162,6 +169,7 @@ func readRun(d string) (runRow, []string, error) {
 			v = "interrupted"
 		}
 		row.stages[s] = nilIfEmpty(v)
+		row.started = row.started || v != ""
 		mark, known := stageMarks[v]
 		if !known {
 			mark = util.OrStr(v, "-")
@@ -317,7 +325,7 @@ func statusDoc(path string, tail *int) (int, util.M, error) {
 		}
 		rec := util.M{"run_id": filepath.Base(d), "dir": d, "stages": row.stages, "marks": strs(row.marks),
 			"verified": row.outcome, "checks_with_auth_errors": strs(row.authErrs), "teardown_status": nilIfEmpty(row.teardown),
-			"cleanup_confirmed": confirmed, "runner_state": row.liveness, "stage_errors": stageErrors(row.state),
+			"cleanup_confirmed": confirmed, "started": row.started, "runner_state": row.liveness, "stage_errors": stageErrors(row.state),
 			"active_stages": activeStages(row, time.Now())}
 		if tail != nil && *tail > 0 {
 			rec["events"] = tailEvents(sp, row, *tail)
