@@ -945,6 +945,13 @@ class ReviewRegressionTest(unittest.TestCase):
             self.assertEqual(shown(tmp, "max_budget_usd = 3", mixed, "--cells", "cc"), "")
             self.assertEqual(shown(tmp, "# max_budget_usd = 5", mixed), "")  # the scaffold's commented-out line
             self.assertEqual(shown(tmp, "max_budget_usd = 3", cell("cc", "claude-code")), "")
+            # a plugin harness, and a declared adapter under a shipped name, are not ajx's own either
+            unknown = ("WARNING ajx cannot tell whether {0} enforces max_budget_usd, so the worker spend of cell {1} "
+                       "may have no cap: count on timeout_seconds to limit a run there\n")
+            self.assertEqual(shown(tmp, "max_budget_usd = 3", cell("plug", "fake")), unknown.format("fake", "plug"))
+            self.assertEqual(shown(tmp, "max_budget_usd = 3", cell("k", "kiro-cli")
+                                   + '[adapters.kiro-cli]\nexecute = ["/bin/sh", "-c", "true"]\n'),
+                             unknown.format("kiro-cli", "k"))
 
     def test_timeout_kills_worker_and_records_stop_reason(self):
         from ajx.util import run_streaming

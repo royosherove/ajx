@@ -355,3 +355,27 @@ func TestOnlyClaudeCodeDeclaresItEnforcesTheSpendCap(t *testing.T) {
 		}
 	}
 }
+
+// A declared adapter under the name of a harness ajx ships replaces it, so
+// ajx cannot speak for it either.
+func TestSpendCapWarningCannotTellForADeclaredAdapterUnderAShippedName(t *testing.T) {
+	offline(t)
+	trial := budgetTrial(t, "claude-code", true)
+	file, err := os.ReadFile(trial)
+	if err != nil {
+		t.Fatal(err)
+	}
+	more := "\n[adapters.kiro-cli]\nexecute = [\"/bin/sh\", \"-c\", \"true\"]\n" +
+		"\n[[cells]]\nid = \"k\"\nharness = \"kiro-cli\"\n"
+	if err := os.WriteFile(trial, []byte(string(file)+more), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	want := budgetUnknownMark + "kiro-cli enforces max_budget_usd, so the worker spend of cell k may have no cap: " +
+		"count on timeout_seconds to limit a run there"
+	if got := warningTexts(t, trial, budgetUnknownMark); len(got) != 1 || got[0] != want {
+		t.Fatalf("want %q, got %q", want, got)
+	}
+	if got := warningTexts(t, trial, budgetMark); len(got) != 0 {
+		t.Fatalf("the shipped harness's sentence was used: %q", got)
+	}
+}
