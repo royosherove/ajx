@@ -88,7 +88,8 @@ type result struct {
 
 func env(extra ...string) []string {
 	e := []string{"HOME=" + home, "PATH=" + fakeBin + ":" + testenv.SystemPath(), "COLUMNS=80", "CI=1", "AJX_DEMO_PACE=0",
-		"LANG=C.UTF-8", "TMPDIR=" + os.TempDir(), "SHELL=/bin/sh", "NO_COLOR=1"}
+		"LANG=C.UTF-8", "TMPDIR=" + os.TempDir(), "SHELL=/bin/sh", "NO_COLOR=1",
+		"AJX_PARITY_SECRET=" + paritySecret, "AJX_PARITY_PIN=" + parityPin}
 	return append(e, extra...)
 }
 
@@ -1029,6 +1030,53 @@ func TestParityDeclarativeAdapterRun(t *testing.T) {
 		if v["outcome"] != "succeeded" {
 			t.Errorf("%s: verify outcome %v", filepath.Base(d), v["outcome"])
 		}
+	}
+}
+
+// Made-up auth values every CLI run gets, for TestParityAuthValuesStayOutOfTheRecord.
+const paritySecret, parityPin = "CANARY.parity+(0001)", "c4n"
+
+// TestParityAuthValuesStayOutOfTheRecord: a value resolved for an auth
+// setting reaches no file of the run, in any spelling of the argument, and
+// both CLIs record the same command with the flag names kept.
+func TestParityAuthValuesStayOutOfTheRecord(t *testing.T) {
+	base, py, gov, dirs := demoCopies(t, func(base, d string) {
+		os.WriteFile(filepath.Join(base, "fake-agent.sh"), []byte(fakeAgent), 0o755)
+		body, _ := os.ReadFile(filepath.Join(d, "trial.toml"))
+		text := strings.Replace(string(body), "[[cells]]\nid = \"demo\"\nharness = \"console-demo\"",
+			"[adapters.fake]\nexecute = [\"/bin/sh\", \""+filepath.Join(base, "fake-agent.sh")+"\", \"{prompt_file}\"]\n"+
+				"env = { AJX_FAKE_EXPECTED = \""+filepath.Join(example("console-demo"), "expected.csv")+"\" }\n\n"+
+				"[auth.gateway]\ntype = \"env\"\nenv = { GATEWAY_KEY = \"${AJX_PARITY_SECRET}\" }\n"+
+				"args = [\"--key=${AJX_PARITY_SECRET}\", \"--key\", \"${AJX_PARITY_SECRET}\", \"--url=x${AJX_PARITY_SECRET}x\", "+
+				"\"--pin=${AJX_PARITY_PIN}\", \"--pin\", \"${AJX_PARITY_PIN}\"]\n\n"+
+				"[[cells]]\nid = \"demo\"\nharness = \"fake\"\nauth = \"gateway\"", 1)
+		os.WriteFile(filepath.Join(d, "trial.toml"), []byte(text), 0o644)
+	})
+	same(t, "run with auth args", runCLI(t, "py", base, "run", filepath.Join(py, "trial.toml"), "--no-synthesis"),
+		runCLI(t, "go", base, "run", filepath.Join(gov, "trial.toml"), "--no-synthesis"), dirs)
+	recorded := func(d string) string {
+		execute, _ := readJSON(filepath.Join(d, runDir, "state.json"))["execute"].(map[string]any)
+		argv, _ := execute["argv"].([]any)
+		if len(argv) < 7 {
+			t.Fatalf("%s: no recorded command in state.json: %v", filepath.Base(d), execute)
+		}
+		return strings.Join(strings.Fields(fmt.Sprint(argv[len(argv)-7:])), " ")
+	}
+	want := "[--key=<redacted> --key <redacted> --url=x<redacted>x --pin=<redacted> --pin <redacted>]"
+	for _, d := range []string{py, gov} {
+		if got := recorded(d); got != want {
+			t.Errorf("%s recorded %s, want %s", filepath.Base(d), got, want)
+		}
+		filepath.WalkDir(d, func(path string, entry os.DirEntry, err error) error {
+			if err != nil || entry.IsDir() {
+				return nil
+			}
+			data, _ := os.ReadFile(path)
+			if strings.Contains(string(data), paritySecret) {
+				t.Errorf("%s holds the auth value", path)
+			}
+			return nil
+		})
 	}
 }
 
