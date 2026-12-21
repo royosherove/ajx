@@ -701,10 +701,13 @@ Keep the whole output folder as a CI artifact, including on failure.
 Do not delete `state.json` to force another run. An existing attempt with missing
 state is an integrity error. Changed verification, setup, preflight, teardown or
 task inputs (fixture, materials, `human`, `identity_cmd`) also require a new output
-folder; old passing checks cannot certify a new plan. `ajx run` and `ajx ci` refuse
-such a folder with exit 2, in the Go CLI and in the Python one, and leave it as it
+folder; old passing checks cannot certify a new plan. `ajx run`, in the Go CLI and
+in the Python one, and `ajx ci` refuse such a folder with exit 2 and leave it as it
 was; only the cleanup stages (`--stages teardown,release,render,archive`) still run
 there. A folder whose attempts carry no recorded task inputs is refused the same way.
+The comparison covers what the trial file says in those tables and keys. It does not
+cover `[env]` values or the content of the fixture and of files a check reads: after
+such a change, use a new output folder yourself.
 
 ## Interruption
 
