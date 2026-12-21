@@ -412,6 +412,15 @@ PyExit(p) ==
 (***************************************************************************)
 Release(p) == IF p \in GoProcs THEN "c_stat" ELSE IF p \in OldHolding THEN "o_release" ELSE "y_release"
 
+\* matrix.go inspectMatrix / runner.py run_matrix, under the lock: a folder whose
+\* attempts were made with another plan (task inputs, profiles, cells, or no
+\* recorded task inputs) is refused. No attempt is loaded, state.json and the
+\* plan stay as they are, and the lock is released.
+RefusePlan(p) ==
+  /\ pc[p] = "r_load"
+  /\ Goto(p, Release(p))
+  /\ UNCHANGED <<path, content, flock, nextInode, stateFile, launches, fd, sizePos, rd, tries, loc, wants>>
+
 \* loadRun / Run.__init__: read state.json into memory.
 LoadRun(p) ==
   /\ pc[p] = "r_load"
@@ -507,7 +516,7 @@ StepOf(p) ==
      /\ \/ PyOpen(p) \/ PyFlock(p) \/ PyFstat(p) \/ PyPathStat(p) \/ PyReadOpen(p) \/ PyRead(p)
         \/ PyTruncate(p) \/ PyWrite(p) \/ PyRecheck(p) \/ PyReleaseStat(p) \/ PyUnlink(p) \/ PyClose(p) \/ OldPyRelease(p)
         \/ PyExit(p)
-  \/ LoadRun(p) \/ DetectInterrupted(p) \/ ExplicitStages(p) \/ SkipExecute(p)
+  \/ RefusePlan(p) \/ LoadRun(p) \/ DetectInterrupted(p) \/ ExplicitStages(p) \/ SkipExecute(p)
   \/ MarkRunning(p) \/ LaunchWorker(p) \/ MarkEnded(p)
 
 Next ==
@@ -544,6 +553,7 @@ Next ==
   \/ \E p \in PyProcs : PyClose(p)
   \/ \E p \in PyProcs : OldPyRelease(p)
   \/ \E p \in PyProcs : PyExit(p)
+  \/ \E p \in Procs : RefusePlan(p)
   \/ \E p \in Procs : LoadRun(p)
   \/ \E p \in Procs : DetectInterrupted(p)
   \/ \E p \in Procs : ExplicitStages(p)

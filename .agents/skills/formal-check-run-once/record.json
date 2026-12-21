@@ -358,6 +358,11 @@
       "says": "writes its own pid",
       "code": "skills/ajx/lib/ajx/runner.py acquire_lock: fh.write"
     },
+    "RefusePlan": {
+      "says": "refuses a folder whose attempts were made with another plan; loads no attempt",
+      "go": "internal/runner/matrix.go inspectMatrix",
+      "python": "skills/ajx/lib/ajx/runner.py run_matrix"
+    },
     "LoadRun": {
       "says": "reads state.json of the attempt",
       "go": "internal/runner/run.go loadRun",
