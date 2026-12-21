@@ -264,7 +264,9 @@
     const asked = [...entries].reverse().find((e) => e.kind === "restart_requested");
     if (!asked || entries.some((e) => e.n > asked.n && e.kind === "job_started")) return "";
     const blocked = entries.find((e) => e.n > asked.n && e.kind === "start_blocked");
-    return blocked ? blocked.text : "";
+    if (!blocked) return "";
+    const why = blocked.text.replace(/^Did not start: /, "").replace(/[.\s]+$/, "");
+    return why.startsWith("plan mismatch") ? "the plan changed after you pressed Restart" : why;
   }
 
   function autoSwitch(s) {
@@ -3071,7 +3073,7 @@
       if (L.preview && (L.preview.dir !== s.output.dir || !s.runs.some((r) => r.id === L.preview.run))) L.preview = null;
       refreshPreview(s);
       const root = L.root || (L.root = h("div", { class: "lv-page" }));
-      const head = part("head", C.stable([liveCounts(s), s.process, ui.restartOpen, ui.acceptWarnings, mustAccept(s.readiness), s.runs.map((r) => [r.current, r.started])]), "div", {},
+      const head = part("head", C.stable([liveCounts(s), s.process, ui.restartOpen, ui.acceptWarnings, mustAccept(s.readiness), restartPlan(s), restartFailed(s), s.runs.map((r) => [r.current, r.started])]), "div", {},
         () => [h("h1", { text: "Live" }), h("p", { class: "sub", text: liveCounts(s) }), processCard(s), nothingYet(s)]);
       const map = part("map", C.stable([s.plan_model, (s.plan_options || {}).harnesses, s.output, s.process.state, s.process.since || null, s.process.job || null, s.runs.map(lean)]),
         "div", {}, () => mapCard(s));
@@ -3126,7 +3128,7 @@
           h("button", { disabled: off, onclick: () => { ui.restartOpen = false; act("/api/restart", { mode: "fresh-folder", plan, accept_warnings: ui.acceptWarnings }, "Stopping, then starting in a fresh folder\u2026"); } }, "Restart in a fresh folder"),
           h("button", { class: "link", onclick: () => { ui.restartOpen = false; renderTab("live", true); } }, "Cancel"))) : null,
       p.restarting ? h("div", { class: "okbox", text: "Restarting: AJX is cleaning up this run. A new attempt starts when it ends, unless the plan changes first." }) : null,
-      failed && !active ? h("div", { class: "errbox", "data-key": "restart-failed", text: `The run was stopped, and the new attempt did not start. ${failed} Look at the Plan tab, then start from there.` }) : null,
+      failed && !active ? h("div", { class: "errbox", "data-key": "restart-failed", text: `The run was stopped, and the new attempt did not start: ${failed}. Look at the Plan tab, then start from there.` }) : null,
       (p.state === "running" || p.state === "stopping") ? h("p", { class: "note", text: p.parallel > 1 && p.job === "run"
         ? "Stop is unavailable for parallel runs: AJX would stop only after every running attempt ends."
         : "Stop ends the run safely: AJX stops the worker, cleans up and keeps what was recorded so far. Restart does the same, then starts a new attempt. You can close this page, the terminal and the chat: the run goes on." }) : null,
