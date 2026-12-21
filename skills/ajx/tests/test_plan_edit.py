@@ -487,6 +487,12 @@ class SavePlanTest(PlanEditCase):
         got = {h["name"]: h["clean"] for h in plan_edit.options(self.trial, plan_edit.read_model(self.trial))["harnesses"]}
         for name, want in {"plain": False, "args": True, "env": True, "kiro-cli": False, "claude-code": True}.items():
             self.assertIs(got[name], want, name)
+        # An adapter named like a built-in agent is the one that runs (spec.harness_for): the page gets its row only.
+        self.trial.write_text(self.trial.read_text(encoding="utf-8") + '[adapters.codex]\nexecute = ["x", "{prompt}"]\n',
+                              encoding="utf-8")
+        rows = [h["clean"] for h in plan_edit.options(self.trial, plan_edit.read_model(self.trial))["harnesses"]
+                if h["name"] == "codex"]
+        self.assertEqual(rows, [False])
 
     def test_the_snapshot_carries_the_model_options_and_journey_highlights(self):
         snap = console.snapshot(self.trial)

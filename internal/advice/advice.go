@@ -270,10 +270,11 @@ func For(sp util.M) []Item {
 	case len(cannot) > 0:
 		// No config value makes these clean, so the fix does not name one.
 		change := "run each cell whose harness cannot start clean in an environment (ajx docs environments), or change its harness; " +
-			"an [environments.<name>] profile gives each attempt a fresh home, and ajx plugins shows clean=True for a harness that can start clean"
+			"an [environments.<name>] profile gives each attempt a fresh home, ajx plugins shows clean=True for a harness that can start clean, " +
+			"and an [adapters.*] harness can when it sets clean_args or clean_env"
 		text := listed(cannot) + " cannot start clean on your machine: AJX cannot keep such an agent from " +
 			"loading your own skills, settings and MCP servers, so its result is not a first-time user's. " +
-			"A worker in an environment profile or a container gets a fresh home."
+			"A worker in an environment profile or a container gets a fresh home; it needs a sign-in that works there."
 		if len(own) > 0 {
 			change += "; " + setClean
 			text += " " + quoted(own) + " uses your normal setup."

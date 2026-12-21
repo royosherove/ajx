@@ -439,6 +439,8 @@ def options(trial, model):
     profiles = raw.get("auth") or {}
     harnesses = []
     for name in plugins.names("harness"):
+        if name in (raw.get("adapters") or {}):
+            continue  # the trial's adapter of this name is the one that runs: its row follows
         cls = plugins.get("harness", name)
         try:
             installed = bool(cls().available())

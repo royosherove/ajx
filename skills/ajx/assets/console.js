@@ -836,9 +836,8 @@
     // asks for them, or when its agent cannot start clean (plan_options.harnesses[].clean: the adapter's own
     // answer, the one ajx doctor and run.json give). A fresh profile, a container and an agent profile bring a
     // fresh home. ajx validate has the same rule (internal/advice).
-    const onMachine = (m, w) => kindOf(m, w) === "folder" && !w.profile;
-    const cannotClean = (m, w, H = harness) => onMachine(m, w) && !H(w.cli).clean;
-    const ownSetup = (m, w, H = harness) => onMachine(m, w) && (w.config === "user" || !H(w.cli).clean);
+    const cannotClean = (m, w, H = harness) => kindOf(m, w) === "folder" && !w.profile && !H(w.cli).clean;
+    const ownSetup = (m, w, H = harness) => kindOf(m, w) === "folder" && (w.config === "user" || cannotClean(m, w, H));
     const envName = (e) => (!e ? "?" : e.kind === "folder" ? "your machine" : e.id);
     const repCli = (m) => m.reporter.cli || (m.workers.find((w) => harness(w.cli).reporter) || { cli: "claude-code" }).cli;
     const modelsOf = (w) => (w.models || []).map((x) => String(x).trim()).filter(Boolean);

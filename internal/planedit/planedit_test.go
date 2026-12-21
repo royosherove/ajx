@@ -680,4 +680,20 @@ func TestOptionsSayWhichDeclarativeAdapterCanStartClean(t *testing.T) {
 			t.Errorf("%s: clean = %v, want %v", name, got[name], want)
 		}
 	}
+
+	// An adapter named like a built-in agent is the one that runs (spec.HarnessFor), so the page gets its row only.
+	writeFile(t, trial, readFile(t, trial)+"[adapters.codex]\nexecute = [\"x\", \"{prompt}\"]\n")
+	opts, err = Options(trial, model(t, trial))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var rows []any
+	for _, h := range list(opts, "harnesses") {
+		if h.(*Dict).Get("name") == "codex" {
+			rows = append(rows, h.(*Dict).Get("clean"))
+		}
+	}
+	if len(rows) != 1 || rows[0] != false {
+		t.Fatalf("codex rows: clean = %v, want one row that says false", rows)
+	}
 }

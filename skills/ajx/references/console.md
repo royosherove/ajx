@@ -91,8 +91,9 @@ the output folder, and the environment on your machine is `env-@local`.
   reporter, comparisons that change one thing, and preflight and cleanup for a task account. Each
   item that needs attention is listed first with **Show me**, and many have a one-click **Fix**;
   the items in order are folded. A worker on your machine whose agent cannot start clean
-  (`clean=False` in `ajx plugins`) keeps the clean-baseline item open and is tagged **your setup**:
-  only a fresh profile or a container gives it a fresh home. This is advice
+  (`clean=False` in `ajx plugins`, or an `[adapters.*]` entry without `clean_args` or `clean_env`)
+  keeps the clean-baseline item open and, when the agent is installed, is tagged **your setup**:
+  a fresh profile, a container or an agent profile gives it a fresh home. This is advice
   about setup quality, not a guarantee of a good result. Only real errors block saving.
 - **Recipes** change several settings at once: a first-time-user baseline, a comparison of two
   models, with versus without a skill, and a cloud task run safely. Open one to see each change

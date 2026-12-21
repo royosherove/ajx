@@ -474,6 +474,9 @@ func options(raw *Dict, model *Dict) *Dict {
 	profiles := items(orDict(raw.Get("auth")))
 	var harnesses []*Dict
 	for _, name := range plugin.Names("harness") {
+		if has(orDict(raw.Get("adapters")), name) {
+			continue // the trial's adapter of this name is the one that runs: its row follows
+		}
 		h, err := plugin.NewHarness(name)
 		if err != nil {
 			continue

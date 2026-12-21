@@ -356,6 +356,13 @@ test("the clean item never says a worker starts clean when its agent cannot", ()
     const profiled = model(["k", cli, "clean", "@local", "plain"]);
     assert.equal(cleanItem(profiled, H).st, "ok", "an agent profile brings its own fresh home, as ajx validate says");
   }
+  // An agent profile excuses only "cannot start clean": a worker that asks for the person's setup still gets the warning and its fix.
+  const asked = model(["a", "claude-code", "user", "@local", "plain"]), still = cleanItem(asked, H);
+  assert.equal(still.st, "warn");
+  assert.equal(still.fix, "Start clean");
+  assert.equal(ownSetup(asked, asked.workers[0], H), true);
+  still.fn(asked);
+  assert.equal(cleanItem(asked, H).st, "ok");
   const mixed = model(["a", "claude-code"], ["k", "kiro-cli"]), one = cleanItem(mixed, H);
   assert.equal(one.st, "warn");
   assert.match(one.w, /“k” \(kiro-cli\)/);
