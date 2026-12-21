@@ -1,0 +1,329 @@
+"""A Python `ajx run` always ends, and leaves no worker behind.
+
+Two faults are pinned here. With `parallel` above 1 a stop reached the main thread only, so the
+workers of the pool threads ran on and the lock was dropped beside them. And a child that still held
+the worker's output or input after the worker ended made the run wait for ever. Every test finds
+what it started by pid, has its own time limit, and stops its own leftovers."""
+
+import json
+import os
+import signal
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import unittest
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import _guard  # noqa: E402,F401
+
+from ajx import util  # noqa: E402
+from ajx.util import kill_group, run_streaming  # noqa: E402
+
+AJX = Path(__file__).resolve().parents[1] / "bin" / "ajx"
+LIMIT = 60  # seconds a test waits before it calls the run hung
+
+# A stand-in worker. It records its pid, then acts by mode. A child it starts records its pid too.
+WORKER = r'''
+import os, signal, subprocess, sys, time
+mode, pids = sys.argv[1], sys.argv[2]
+def note(pid):
+    with open(pids, "a") as fh:
+        fh.write(f"{pid}\n")
+note(os.getpid())
+def child(code, own_session=False, **kw):
+    note(subprocess.Popen([sys.executable, "-c", code], start_new_session=own_session, **kw).pid)
+SLEEP = "import time; time.sleep(600)"
+if mode == "sleep":
+    print("started", flush=True)
+    time.sleep(600)
+elif mode == "ignore-term":
+    signal.signal(signal.SIGTERM, signal.SIG_IGN)
+    print("started", flush=True)
+    time.sleep(600)
+elif mode in ("holder", "own-session-holder"):       # a server left for the checks holds stdout and stdin
+    child(SLEEP, own_session=mode == "own-session-holder")
+    print("done", flush=True)
+elif mode == "holder-then-sleep":                    # the worker never ends by itself
+    child(SLEEP, own_session=True)
+    print("started", flush=True)
+    time.sleep(600)
+elif mode == "talker":                               # the left server keeps writing to the worker's output
+    child("import sys, time\nwhile True:\n    print('tick', flush=True); time.sleep(0.05)")
+    print("done", flush=True)
+elif mode == "text":
+    sys.stdout.buffer.write(b"one\r\ntwo \xff bad\nlast")
+'''
+
+
+def _alive(pid):
+    """True while the process runs; a process that ended and waits to be collected does not count."""
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    try:
+        state = subprocess.run(["ps", "-o", "stat=", "-p", str(pid)], capture_output=True, text=True).stdout.strip()
+    except OSError:
+        return True
+    return bool(state) and not state.startswith("Z")
+
+
+def _pids(path):
+    return [int(line) for line in Path(path).read_text().split()] if Path(path).exists() else []
+
+
+def _gone(pids, within=10.0):
+    """The pids still running after `within` seconds."""
+    deadline = time.monotonic() + within
+    while time.monotonic() < deadline and any(_alive(p) for p in pids):
+        time.sleep(0.1)
+    return [p for p in pids if _alive(p)]
+
+
+def _stop_own(pids):
+    """Stop what this test started, by pid, and only while it still runs."""
+    for pid in pids:
+        if _alive(pid):
+            try:
+                os.kill(pid, signal.SIGKILL)
+            except (ProcessLookupError, PermissionError):
+                pass
+
+
+class StreamingNeverWaitsForEverTest(unittest.TestCase):
+    def setUp(self):
+        holder = tempfile.TemporaryDirectory()
+        self.addCleanup(holder.cleanup)
+        self.tmp = Path(os.path.realpath(holder.name))
+        self.pids = self.tmp / "pids"
+        (self.tmp / "worker.py").write_text(WORKER)
+        self.addCleanup(_stop_own_file, self.pids)
+
+    def stream(self, mode, **options):
+        """run_streaming in a thread with a time limit: a hang fails the test and does not hang the suite."""
+        box = {}
+
+        def call():
+            try:
+                box["result"] = run_streaming([sys.executable, str(self.tmp / "worker.py"), mode, str(self.pids)],
+                                              self.tmp, self.tmp / "out.jsonl", self.tmp / "err.txt", **options)
+            except BaseException as problem:  # noqa: BLE001
+                box["error"] = problem
+
+        thread = threading.Thread(target=call, daemon=True)
+        started = time.monotonic()
+        thread.start()
+        thread.join(LIMIT)
+        if thread.is_alive():
+            _stop_own(_pids(self.pids))  # the holder is what the hung call waits on
+            thread.join(10)
+            self.fail(f"run_streaming still waited after {LIMIT} s (mode {mode})")
+        if "error" in box:
+            raise box["error"]
+        box["result"]["took"] = time.monotonic() - started
+        return box["result"]
+
+    def lines(self):
+        return [json.loads(row)["line"] for row in (self.tmp / "out.jsonl").read_text().splitlines()]
+
+    def test_execute_goes_on_when_a_left_server_holds_the_output_and_keeps_it_alive(self):
+        result = self.stream("holder", timeout=300, grace=0.3, reap_after_exit=False)
+        self.assertEqual((result["exit_code"], result["timed_out"]), (0, False))
+        self.assertEqual(self.lines(), ["done"])
+        worker, server = _pids(self.pids)
+        self.assertTrue(_alive(server), "the server left for the checks must stay up until teardown")
+        kill_group(result["pid"])  # what teardown does
+        self.assertEqual(_gone([worker, server]), [])
+
+    def test_a_left_server_that_keeps_writing_is_not_cut_off_before_teardown(self):
+        result = self.stream("talker", timeout=300, grace=0.3, reap_after_exit=False)
+        _, server = _pids(self.pids)
+        time.sleep(1.0)  # many writes after ajx went on: a closed pipe would end the server here
+        self.assertTrue(_alive(server), "the server must not lose its output while the checks run")
+        kill_group(result["pid"])
+        self.assertEqual(_gone([server]), [])
+
+    def test_narrate_goes_on_and_reaps_the_group_when_a_child_holds_the_output(self):
+        result = self.stream("holder", timeout=300, grace=0.3)
+        self.assertEqual(result["exit_code"], 0)
+        self.assertEqual(_gone(_pids(self.pids)), [])
+
+    def test_a_child_in_its_own_session_that_holds_the_output_does_not_hang_the_stage(self):
+        result = self.stream("own-session-holder", timeout=300, grace=0.3)
+        self.assertEqual((result["exit_code"], result["timed_out"]), (0, False))
+        self.assertLess(result["took"], 30)
+
+    def test_the_time_limit_holds_while_another_process_holds_the_output(self):
+        result = self.stream("holder-then-sleep", timeout=1, grace=0.3)
+        self.assertTrue(result["timed_out"])
+        self.assertLess(result["took"], 30)
+        self.assertEqual(_gone(_pids(self.pids)[:1]), [])
+
+    def test_a_prompt_nobody_reads_does_not_hang_the_stage(self):
+        result = self.stream("own-session-holder", timeout=300, grace=0.3, stdin_data="x" * 2_000_000)
+        self.assertEqual(result["exit_code"], 0)
+        self.assertLess(result["took"], 30)
+
+    def test_output_text_is_recorded_as_before(self):
+        self.stream("text", timeout=300, grace=0.3)
+        self.assertEqual(self.lines(), ["one", "two \ufffd bad", "last"])
+
+    def test_a_stop_asked_from_another_thread_ends_the_worker_and_its_group(self):
+        util.clear_stop()
+        self.addCleanup(util.clear_stop)
+        threading.Timer(1.0, util.request_stop).start()
+        with self.assertRaises(KeyboardInterrupt):
+            self.stream("holder-then-sleep", timeout=300, grace=0.3)
+        self.assertEqual(_gone(_pids(self.pids)[:1]), [])
+
+
+def _stop_own_file(path):
+    _stop_own(_pids(path))
+
+
+def _trial(folder, pids, *, parallel, cells, mode="sleep", repetitions=1, extra=""):
+    (folder / "worker.py").write_text(WORKER)
+    (folder / "task-prompt.md").write_text("x\n")
+    body = (f'[trial]\nid = "t"\nproduct = "p"\nparallel = {parallel}\nrepetitions = {repetitions}\n'
+            f'timeout_seconds = 300\nworkspace_root = "{folder}/ws"\n[task]\nprompt_file = "task-prompt.md"\n'
+            f'[adapters.standin]\nexecute = ["{sys.executable}", "{folder}/worker.py", "{mode}", "{pids}"]\n'
+            f'[[verify]]\nrun = "echo verify >> {folder}/later-stages"\n'
+            f'[[teardown]]\nrun = "echo teardown >> {folder}/teardown-ran"\n{extra}')
+    for n in range(cells):
+        body += f'[[cells]]\nid = "c{n}"\nharness = "standin"\n'
+    (folder / "trial.toml").write_text(body)
+    return folder / "trial.toml"
+
+
+@unittest.skipUnless(hasattr(signal, "SIGHUP"), "needs POSIX signals")
+class ParallelStopTest(unittest.TestCase):
+    def setUp(self):
+        holder = tempfile.TemporaryDirectory()
+        self.addCleanup(holder.cleanup)
+        self.tmp = Path(os.path.realpath(holder.name))
+        self.pids = self.tmp / "pids"
+        self.use(self.tmp)
+        # The reporter's program: a fake of this test's own that records each call and fails at once.
+        fake = self.tmp / "bin" / "claude"
+        fake.parent.mkdir()
+        fake.write_text(f'#!/bin/sh\n[ "$*" = "--version" ] && {{ echo "0.0.0 (fake)"; exit 0; }}\n'
+                        f'echo call >> "{self.tmp}/reporter-calls"\nexit 1\n')
+        fake.chmod(0o755)
+        self.env = {**os.environ, "PATH": f"{fake.parent}{os.pathsep}{os.environ['PATH']}"}
+
+    def use(self, folder):
+        self.folder, self.pids, self.out = folder, folder / "pids", folder / "ajx-reports" / "p" / "t"
+        self.addCleanup(_stop_own_file, self.pids)
+
+    def start(self, trial):
+        proc = subprocess.Popen([sys.executable, "-I", str(AJX), "run", str(trial), "--no-synthesis"],
+                                cwd=self.folder, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                                start_new_session=True, env=self.env)
+        self.addCleanup(lambda: proc.poll() is None and proc.kill())
+        return proc
+
+    def wait_workers(self, count):
+        deadline = time.monotonic() + LIMIT
+        while len(_pids(self.pids)) < count:
+            self.assertLess(time.monotonic(), deadline, "the workers did not start")
+            time.sleep(0.05)
+        time.sleep(0.5)
+        return _pids(self.pids)
+
+    def finish(self, proc):
+        """The run's exit code and output; a run that does not end is stopped by pid and fails."""
+        try:
+            out, err = proc.communicate(timeout=LIMIT)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            proc.communicate()
+            self.fail(f"ajx run did not end within {LIMIT} s of the stop")
+        return proc.returncode, out, err
+
+    def stages(self, run_id):
+        state = json.loads((self.out / "runs" / run_id / "state.json").read_text())
+        return {name: record.get("status") for name, record in state.get("stages", {}).items()}
+
+    def started(self):
+        """The attempts whose worker was started (the plan's order is not the cells' order)."""
+        return sorted(folder.name for folder in (self.out / "runs").iterdir()
+                      if (folder / "state.json").exists() and "execute" in self.stages(folder.name))
+
+    def assert_stopped(self, proc, workers, started, message=1):
+        code, out, err = self.finish(proc)
+        # Checked at once: ajx may not exit, nor drop the lock, while a worker it started still runs.
+        left = [p for p in workers if _alive(p)]
+        self.assertEqual(left, [], f"workers left running after the stop\n{out}\n{err}")
+        self.assertEqual(code, 130, err)
+        self.assertNotIn("Traceback", err)
+        self.assertEqual(err.count("ajx: interrupted."), message, err)
+        self.assertFalse((self.out / ".lock").exists())
+        self.assertFalse((self.folder / "later-stages").exists(), "a check ran after the stop")
+        self.assertFalse((self.tmp / "reporter-calls").exists(), "the reporter was started after the stop")
+        self.assertEqual(len(self.started()), started, self.started())
+        for run_id in self.started():
+            stages = self.stages(run_id)
+            self.assertEqual((stages.get("execute"), stages.get("teardown"), stages.get("archive")),
+                             ("interrupted", "done", "done"), f"{run_id}: {stages}")
+        return out, err
+
+    def test_one_signal_stops_every_worker_of_a_parallel_run(self):
+        for name in ("SIGINT", "SIGTERM", "SIGHUP"):
+            with self.subTest(signal=name):
+                folder = self.tmp / name
+                folder.mkdir()
+                self.use(folder)
+                proc = self.start(_trial(folder, self.pids, parallel=2, cells=3))
+                workers = self.wait_workers(2)
+                proc.send_signal(getattr(signal, name))
+                # A hangup means the terminal is gone: the cleanup is the same, with nowhere to print.
+                self.assert_stopped(proc, workers, 2, message=0 if name == "SIGHUP" else 1)
+                self.assertEqual(len(_pids(self.pids)), 2, "the attempt that waited its turn must not start")
+                self.assertEqual((folder / "teardown-ran").read_text().count("teardown"), 2)
+
+    def test_one_signal_stops_both_repetitions_of_one_cell(self):
+        proc = self.start(_trial(self.tmp, self.pids, parallel=2, cells=1, repetitions=2))
+        workers = self.wait_workers(2)
+        proc.send_signal(signal.SIGINT)
+        self.assert_stopped(proc, workers, 2)
+
+    def test_more_signals_end_the_same_way_with_no_traceback(self):
+        slow = '[[teardown]]\nrun = "sleep 2"\n'
+        proc = self.start(_trial(self.tmp, self.pids, parallel=3, cells=3, mode="ignore-term", extra=slow))
+        workers = self.wait_workers(3)
+        for _ in range(3):
+            proc.send_signal(signal.SIGINT)
+            time.sleep(0.4)
+        self.assert_stopped(proc, workers, 3)
+
+    def test_a_rerun_after_a_stop_finds_no_worker_and_starts_none(self):
+        trial = _trial(self.tmp, self.pids, parallel=2, cells=2)
+        proc = self.start(trial)
+        workers = self.wait_workers(2)
+        proc.send_signal(signal.SIGTERM)
+        self.assert_stopped(proc, workers, 2)
+        code, out, err = self.finish(self.start(trial))
+        self.assertNotIn("Traceback", err)
+        self.assertEqual(_pids(self.pids), workers, "a stopped task is never run again")
+        for run_id in ("c0-r1", "c1-r1"):
+            self.assertEqual(self.stages(run_id).get("execute"), "interrupted")
+        status = subprocess.run([sys.executable, "-I", str(AJX), "status", str(trial)], capture_output=True,
+                                text=True, timeout=LIMIT)
+        self.assertEqual(status.stdout.count(" INT "), 2, status.stdout)
+        self.assertNotIn(" run ", status.stdout)
+
+    def test_a_parallel_run_ends_when_left_servers_hold_the_output(self):
+        proc = self.start(_trial(self.tmp, self.pids, parallel=2, cells=2, mode="holder"))
+        code, out, err = self.finish(proc)
+        self.assertNotIn("Traceback", err)
+        self.assertEqual((self.tmp / "later-stages").read_text().count("verify"), 2)
+        self.assertEqual(_gone(_pids(self.pids)), [], "teardown reaps the servers left for the checks")
+
+
+if __name__ == "__main__":
+    unittest.main()

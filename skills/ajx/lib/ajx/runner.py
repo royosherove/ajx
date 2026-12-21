@@ -32,12 +32,14 @@ import stat
 import subprocess
 import traceback
 from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import wait as wait_futures
 from contextlib import ExitStack
 from pathlib import Path
 
 from . import agent_configuration, envcheck, plugins, reporter, render, spec as specmod
 from .evidence import assign_ids, build_digest, isolation_scan, measure_run
-from .util import context_shell, kill_group, now, read_json, run_shell, sha256_bytes, skill_fingerprint, write_json
+from .util import (check_stop, clear_stop, context_shell, kill_group, now, read_json, request_stop, run_shell,
+                   sha256_bytes, skill_fingerprint, stop_requested, write_json)
 
 STAGES = ("prepare", "execute", "verify", "teardown", "normalize", "narrate", "release", "extract",
           "measure", "render", "archive")
@@ -601,6 +603,7 @@ class Run:
         results = []
         started = now()
         for check in self.spec["verify"]:
+            check_stop()
             plugin = plugins.get("check", check["type"])()
             try:
                 res = plugin.run(check, ctx)
@@ -1042,6 +1045,8 @@ class Run:
                 continue
             try:
                 # Inside the try: an interruption while marking still takes the handled cleanup below.
+                if stage not in CLEANUP_STAGES:
+                    check_stop()  # a parallel run was stopped: start nothing more, clean up
                 self.mark(stage, "running")
                 getattr(self, f"stage_{stage}")()
                 self.mark(stage, "done")
@@ -1073,6 +1078,39 @@ class Run:
             self.mark(stage, "done")
         except Exception as exc:  # noqa: BLE001
             self.mark(stage, "error", error=str(exc))
+
+
+def _go_parallel(runs, parallel, stages, keep_workspace):
+    """Run the attempts in pool threads. A signal reaches the main thread only, so a stop is passed
+    on: every running attempt takes the interruption path of a single one (worker and its group
+    stopped, teardown, archive), an attempt that waits its turn never starts, and this returns, so
+    the lock is released, only when every pool thread has ended. More signals change nothing."""
+
+    def attempt(run):
+        return None if stop_requested() else run.go(stages, keep_workspace)
+
+    clear_stop()
+    stopped = None
+    pool = ThreadPoolExecutor(max_workers=parallel)
+    try:
+        futures = [pool.submit(attempt, run) for run in runs]
+        while True:
+            try:
+                if stopped is not None:
+                    request_stop()
+                    for future in futures:
+                        future.cancel()
+                wait_futures(futures)
+                pool.shutdown()
+                break
+            except KeyboardInterrupt as signalled:
+                stopped = stopped or signalled
+    finally:
+        clear_stop()
+    if stopped is not None:
+        raise stopped
+    for future in futures:
+        future.result()
 
 
 def run_matrix(spec, only_cells=None, stages=None, keep_workspace=False, log=print, dry_run=False, synthesize=True):
@@ -1141,8 +1179,7 @@ def run_matrix(spec, only_cells=None, stages=None, keep_workspace=False, log=pri
             for run in runs:
                 run.go(stages, keep_workspace)
         else:
-            with ThreadPoolExecutor(max_workers=parallel) as pool:
-                list(pool.map(lambda r: r.go(stages, keep_workspace), runs))
+            _go_parallel(runs, parallel, stages, keep_workspace)
         render.matrix_report(spec, synthesize=synthesize and not recovery, log=log)
     finally:
         release_lock(lock)

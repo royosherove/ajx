@@ -968,6 +968,201 @@ func TestParityDeclarativeAdapterRun(t *testing.T) {
 	}
 }
 
+// startRun starts `ajx run` of the trial in dir with one CLI and collects its stderr.
+func startRun(t *testing.T, which, dir string, extra ...string) (*exec.Cmd, *strings.Builder) {
+	t.Helper()
+	args := append([]string{"run", filepath.Join(dir, "trial.toml"), "--no-synthesis"}, extra...)
+	var cmd *exec.Cmd
+	if which == "py" {
+		cmd = exec.Command(python, append([]string{"-I", filepath.Join(root, "skills", "ajx", "bin", "ajx")}, args...)...)
+	} else {
+		cmd = exec.Command(goBin, args...)
+	}
+	cmd.Dir, cmd.Env = dir, env()
+	stderr := &strings.Builder{}
+	cmd.Stderr = stderr
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	return cmd, stderr
+}
+
+// endsWithin waits for the run; one that does not end is killed by pid and fails the test.
+func endsWithin(t *testing.T, cmd *exec.Cmd, limit time.Duration, what string) int {
+	t.Helper()
+	done := make(chan error, 1)
+	go func() { done <- cmd.Wait() }()
+	select {
+	case <-done:
+	case <-time.After(limit):
+		cmd.Process.Kill()
+		<-done
+		t.Fatalf("%s: did not end within %s", what, limit)
+	}
+	return cmd.ProcessState.ExitCode()
+}
+
+// pidsIn reads the pids the stand-in workers wrote, one a line.
+func pidsIn(path string) []int {
+	var pids []int
+	data, _ := os.ReadFile(path)
+	for _, word := range strings.Fields(string(data)) {
+		var pid int
+		if _, err := fmt.Sscanf(word, "%d", &pid); err == nil && pid > 1 {
+			pids = append(pids, pid)
+		}
+	}
+	return pids
+}
+
+// stillRunning returns the pids that still run after a short wait. Each pid was written by a
+// stand-in this test started; the cleanup stops by pid whatever a broken CLI left.
+func stillRunning(t *testing.T, pids []int) []int {
+	t.Helper()
+	t.Cleanup(func() {
+		for _, pid := range pids {
+			syscall.Kill(pid, syscall.SIGKILL)
+		}
+	})
+	var left []int
+	for i := 0; i < 100; i++ {
+		left = left[:0]
+		for _, pid := range pids {
+			if syscall.Kill(pid, 0) == nil {
+				left = append(left, pid)
+			}
+		}
+		if len(left) == 0 {
+			break
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	return left
+}
+
+// TestParityInterruptParallel stops a run of two attempts at once (parallel = 2) with one
+// signal: both CLIs must stop both workers, start no check, tear both attempts down, drop the
+// lock only then, and exit 130 with the same message.
+func TestParityInterruptParallel(t *testing.T) {
+	for _, sig := range []syscall.Signal{syscall.SIGINT, syscall.SIGTERM, syscall.SIGHUP} {
+		for _, which := range []string{"py", "go"} {
+			what := fmt.Sprintf("%s %v", which, sig)
+			dir := t.TempDir()
+			pidFile := filepath.Join(dir, "pids")
+			os.WriteFile(filepath.Join(dir, "task-prompt.md"), []byte("x\n"), 0o644)
+			os.WriteFile(filepath.Join(dir, "trial.toml"), []byte(`[trial]
+id = "t"
+product = "p"
+parallel = 2
+workspace_root = "`+filepath.Join(dir, "ws")+`"
+[task]
+prompt_file = "task-prompt.md"
+[adapters.sleepy]
+execute = ["/bin/sh", "-c", "echo $$ >> `+pidFile+`; exec sleep 600"]
+[[verify]]
+run = "echo ran >> `+filepath.Join(dir, "verify-ran")+`"
+[[teardown]]
+run = "echo ran >> `+filepath.Join(dir, "teardown-ran")+`"
+[[cells]]
+id = "a"
+harness = "sleepy"
+[[cells]]
+id = "b"
+harness = "sleepy"
+`), 0o644)
+			cmd, stderr := startRun(t, which, dir)
+			for i := 0; i < 400 && len(pidsIn(pidFile)) < 2; i++ {
+				time.Sleep(50 * time.Millisecond)
+			}
+			workers := pidsIn(pidFile)
+			if len(workers) != 2 {
+				cmd.Process.Kill()
+				t.Fatalf("%s: %d workers started, want 2", what, len(workers))
+			}
+			time.Sleep(500 * time.Millisecond)
+			cmd.Process.Signal(sig)
+			code := endsWithin(t, cmd, 60*time.Second, what)
+			if left := stillRunning(t, workers); len(left) != 0 {
+				t.Errorf("%s: workers left running: %v", what, left)
+			}
+			if code != 130 {
+				t.Errorf("%s: exit %d\n%s", what, code, stderr.String())
+			}
+			message := "ajx: interrupted. Captured evidence is kept; rerun the same command to finish the remaining stages."
+			if sig != syscall.SIGHUP && strings.Count(stderr.String(), message) != 1 { // a hangup has no terminal left to print on
+				t.Errorf("%s: stderr %s", what, stderr.String())
+			}
+			if strings.Contains(stderr.String(), "Traceback") {
+				t.Errorf("%s: stderr %s", what, stderr.String())
+			}
+			out := filepath.Join(dir, "ajx-reports", "p", "t")
+			if _, err := os.Stat(filepath.Join(out, ".lock")); err == nil {
+				t.Errorf("%s: the lock was left", what)
+			}
+			if _, err := os.Stat(filepath.Join(dir, "verify-ran")); err == nil {
+				t.Errorf("%s: a check ran after the stop", what)
+			}
+			if data, _ := os.ReadFile(filepath.Join(dir, "teardown-ran")); strings.Count(string(data), "ran") != 2 {
+				t.Errorf("%s: teardown ran %d times, want 2", what, strings.Count(string(data), "ran"))
+			}
+			for _, id := range []string{"a-r1", "b-r1"} {
+				got := stageStatuses(t, filepath.Join(out, "runs", id))
+				if !strings.Contains(got, "execute=interrupted") || !strings.Contains(got, "teardown=done") {
+					t.Errorf("%s: %s stages %s", what, id, got)
+				}
+			}
+		}
+	}
+}
+
+// TestParityLeftServerHoldsOutput: the worker ends and leaves a child that still holds the
+// worker's output. Both CLIs must go on within seconds, run the check while that child is still
+// up, reap it at teardown, and end with the same stages.
+func TestParityLeftServerHoldsOutput(t *testing.T) {
+	var statuses []string
+	for _, which := range []string{"py", "go"} {
+		dir := t.TempDir()
+		pidFile := filepath.Join(dir, "pids")
+		os.WriteFile(filepath.Join(dir, "task-prompt.md"), []byte("x\n"), 0o644)
+		os.WriteFile(filepath.Join(dir, "trial.toml"), []byte(`[trial]
+id = "t"
+product = "p"
+timeout_seconds = 300
+workspace_root = "`+filepath.Join(dir, "ws")+`"
+[task]
+prompt_file = "task-prompt.md"
+[adapters.leaver]
+execute = ["/bin/sh", "-c", "sleep 600 & echo $! >> `+pidFile+`; echo done"]
+[[verify]]
+name = "the left server is still up"
+run = "kill -0 $(cat `+pidFile+`)"
+[[cells]]
+id = "s"
+harness = "leaver"
+`), 0o644)
+		cmd, stderr := startRun(t, which, dir, "--stages", "prepare,execute,verify,teardown")
+		started := time.Now()
+		code := endsWithin(t, cmd, 60*time.Second, which)
+		if took := time.Since(started); took > 40*time.Second {
+			t.Errorf("%s: the run took %s", which, took)
+		}
+		if left := stillRunning(t, pidsIn(pidFile)); len(left) != 0 {
+			t.Errorf("%s: the left server was not reaped at teardown: %v", which, left)
+		}
+		if code != 0 {
+			t.Errorf("%s: exit %d\n%s", which, code, stderr.String())
+		}
+		runDir := filepath.Join(dir, "ajx-reports", "p", "t", "runs", "s-r1")
+		if v := readJSON(filepath.Join(runDir, "verify.json")); v["outcome"] != "succeeded" {
+			t.Errorf("%s: verify outcome %v: the left server must stay up for the checks", which, v["outcome"])
+		}
+		statuses = append(statuses, stageStatuses(t, runDir))
+	}
+	if len(statuses) == 2 {
+		diff(t, "left server stage statuses", statuses[0], statuses[1])
+	}
+}
+
 // TestParityInterrupt stops a sleeping worker with SIGTERM, and with SIGINT
 // from a launcher that left SIGINT ignored (a background job of a
 // non-interactive shell): both CLIs must stop the worker, tear down and exit
