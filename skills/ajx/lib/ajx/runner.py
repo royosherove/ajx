@@ -29,18 +29,22 @@ import re
 import secrets
 import shlex
 import shutil
+import signal
 import socket
 import stat
 import subprocess
 import tempfile
+import threading
 import traceback
 from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import wait as wait_futures
 from contextlib import ExitStack
 from pathlib import Path
 
 from . import agent_configuration, envcheck, plugins, reporter, render, spec as specmod
 from .evidence import assign_ids, build_digest, isolation_scan, measure_run
-from .util import context_shell, kill_group, now, read_json, run_shell, sha256_bytes, skill_fingerprint, write_json
+from .util import (check_stop, clear_stop, context_shell, kill_group, now, read_json, request_stop, run_shell,
+                   sha256_bytes, skill_fingerprint, stop_requested, write_json)
 
 STAGES = ("prepare", "execute", "verify", "teardown", "normalize", "narrate", "release", "extract",
           "measure", "render", "archive")
@@ -498,7 +502,8 @@ class Run:
             self.runner.restore_worker_ownership(ctx)
         if self.spec["preflight"]:  # same shell and env as verify/teardown: a run that cannot clean up never starts
             preflight = envcheck.run_preflight(self.spec["preflight"], ctx["workspace"], self._shell_env(ctx),
-                                               stop_on_failure=True, executor=lambda cmd: self._command(cmd, ctx))
+                                               stop_on_failure=True,
+                                               executor=lambda cmd: (check_stop(), self._command(cmd, ctx))[1])
             write_json(self.run_dir / "preflight.json", preflight)
             failed = [c for c in preflight if not c["passed"]]
             if failed:
@@ -506,6 +511,7 @@ class Run:
                                    "the worker was not started")
         setup_results = []
         for cmd in self.spec["setup"]:
+            check_stop()  # a parallel run was stopped: start no further command
             res = self._command(cmd, ctx)
             setup_results.append({k: res[k] for k in ("cmd", "exit_code", "timed_out", "started_at",
                                                        "stopped_at", "stdout", "stderr", "location")})
@@ -612,6 +618,7 @@ class Run:
         results = []
         started = now()
         for check in self.spec["verify"]:
+            check_stop()
             plugin = plugins.get("check", check["type"])()
             try:
                 res = plugin.run(check, ctx)
@@ -934,8 +941,9 @@ class Run:
 
     # ------------------------------------------------------------------ driver
 
-    def _cleanup_interrupted(self, stage, keep_workspace):
-        """Try each cleanup step once; keep failed release recoverable and the interruption intact."""
+    def _cleanup_interrupted(self, stage, keep_workspace, prepared=False):
+        """Try each cleanup step once; keep failed release recoverable and the interruption intact.
+        `prepared`: prepare had finished when the stop came before the worker started, so teardown runs."""
         cleanup = self.state["interruption_cleanup"] = {"stage": stage, "at": now(), "steps": {}}
 
         def attempt(name, action):
@@ -970,7 +978,7 @@ class Run:
             # Harness.run reaps an interrupted launch and cancels container workers.
             # A completed execution can still have descendants retained for verification.
             attempt("stop_processes", stop_processes)
-            if self.done("prepare") and self.status("execute") in TERMINAL \
+            if (prepared or self.done("prepare") and self.status("execute") in TERMINAL) \
                     and not self.done("teardown") and stage != "teardown":
                 attempt("teardown", self.stage_teardown)
             if not released():
@@ -1077,6 +1085,8 @@ class Run:
                 continue
             try:
                 # Inside the try: an interruption while marking still takes the handled cleanup below.
+                if stage not in CLEANUP_STAGES:
+                    check_stop()  # a parallel run was stopped: start nothing more, clean up
                 self.mark(stage, "running")
                 getattr(self, f"stage_{stage}")()
                 self.mark(stage, "done")
@@ -1088,14 +1098,21 @@ class Run:
                     break
             except BaseException as exc:
                 try:
+                    # A parallel run stopped while this attempt prepared: the worker never started. Close
+                    # prepare as interrupted, as a stop during prepare does (a rerun then runs no check
+                    # and no report for a task that never ran), and tear down what setup made.
+                    unstarted = stage == "execute" and self.status("execute") != "running"
+                    if unstarted:
+                        stage = "prepare"
                     if stage == "execute":
                         execution = self.state.get("execute") or {}
                         self.state["execute"] = {**execution, "stop_reason": "interrupted", "interrupted": True,
                                                  "stopped_at": execution.get("stopped_at") or now()}
                     try:
-                        self.mark(stage, "interrupted", note="execution interrupted; keeping captured evidence")
+                        self.mark(stage, "interrupted", note="stopped before the worker started; the task did not run"
+                                  if unstarted else "execution interrupted; keeping captured evidence")
                     finally:
-                        self._cleanup_interrupted(stage, keep_workspace)
+                        self._cleanup_interrupted(stage, keep_workspace, prepared=unstarted)
                 except BaseException as cleanup_exc:
                     exc.add_note(f"AJX interruption cleanup also failed: {type(cleanup_exc).__name__}")
                 raise
@@ -1108,6 +1125,53 @@ class Run:
             self.mark(stage, "done")
         except Exception as exc:  # noqa: BLE001
             self.mark(stage, "error", error=str(exc))
+
+
+def _go_parallel(runs, parallel, stages, keep_workspace):
+    """Run the attempts in pool threads. A signal reaches the main thread only, so a stop is passed
+    on: every running attempt takes the interruption path of a single one (worker and its group
+    stopped, teardown, archive), an attempt that waits its turn never starts, and this returns, so
+    the lock is released, only when every pool thread has ended. While the pool runs, the signal
+    handlers of `ajx run` only note the stop, so no signal, however many or however close together,
+    can raise out of here beside a live worker."""
+    stops = []
+
+    def passing_on(handler):
+        def noted(signum, frame):
+            try:
+                handler(signum, frame)  # what `ajx run` does on this signal, short of raising here
+            except KeyboardInterrupt as signalled:
+                stops.append(signalled)
+                request_stop()
+        return noted
+
+    def attempt(run):
+        return None if stop_requested() else run.go(stages, keep_workspace)
+
+    clear_stop()
+    replaced = {}
+    pool = ThreadPoolExecutor(max_workers=parallel)
+    try:
+        if threading.current_thread() is threading.main_thread():
+            for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
+                handler = signal.getsignal(sig)
+                if callable(handler):  # one that raises KeyboardInterrupt; a default or ignored signal is left
+                    replaced[sig] = handler
+                    signal.signal(sig, passing_on(handler))
+        futures = [pool.submit(attempt, run) for run in runs]
+        while wait_futures(futures, timeout=0.2).not_done:
+            if stops:
+                for future in futures:
+                    future.cancel()
+        pool.shutdown()
+    finally:
+        for sig, handler in replaced.items():
+            signal.signal(sig, handler)
+        clear_stop()
+    if stops:
+        raise stops[0]
+    for future in futures:
+        future.result()
 
 
 def run_matrix(spec, only_cells=None, stages=None, keep_workspace=False, log=print, dry_run=False, synthesize=True,
@@ -1203,8 +1267,7 @@ def run_matrix(spec, only_cells=None, stages=None, keep_workspace=False, log=pri
             for run in runs:
                 run.go(stages, keep_workspace)
         else:
-            with ThreadPoolExecutor(max_workers=parallel) as pool:
-                list(pool.map(lambda r: r.go(stages, keep_workspace), runs))
+            _go_parallel(runs, parallel, stages, keep_workspace)
         render.matrix_report(spec, synthesize=synthesize and not recovery, log=log)
     finally:
         release_lock(lock)
