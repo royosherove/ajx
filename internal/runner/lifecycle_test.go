@@ -742,7 +742,7 @@ func TestFailingTeardownCommandIsNotOk(t *testing.T) {
 		t.Fatalf("%v %v", statuses(state), state["teardown"])
 	}
 	want := "[f-r1] teardown failed: resources the task created may still exist; see teardown.json, then " +
-		"`ajx run <trial> --cells f --stages teardown,render`"
+		"`ajx run <trial> --runs f-r1 --stages teardown,render`"
 	if !util.Contains(logs, want) {
 		t.Fatalf("logs %q", logs)
 	}
