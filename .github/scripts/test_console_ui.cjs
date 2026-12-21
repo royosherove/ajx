@@ -171,6 +171,8 @@ test("a fix that picks a stronger model says it can cost more", () => {
   assert.equal(all.split('fix: "Use sonnet"').length, 2, "one place offers it");
   assert.doesNotMatch(line, /cost: "[^"]*(per attempt|Sonnet|smaller)/, "no count of reports and no guess at today's model: a run per compared model gets its own report, and the default may be as large");
   assert.ok(all.includes('fixable(i) && i.cost ? h("div", { class: "cp-w cp-cost", text: i.cost })'), "the words show only with the fix button");
+});
+
 test("the header button that ends the console does not read as a stop for the run", () => {
   // "Stop" on this page is for a run (Live tab). The header button only closes the console, so it does not use that word.
   const all = fs.readFileSync(path.resolve(__dirname, "../../skills/ajx/assets/console.js"), "utf8");
