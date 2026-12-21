@@ -317,7 +317,7 @@ func status(path string, tail int, _ bool) (int, error) {
 	}
 	if len(cleanup) > 0 {
 		outln("Resources the task created may still exist. After fixing credentials: " +
-			"ajx run <trial> --cells <cell> --stages teardown,render")
+			"ajx run <trial> --runs <attempt> --stages teardown,render")
 	}
 	if tail > 0 {
 		statusTail(sp, rows, tail)
