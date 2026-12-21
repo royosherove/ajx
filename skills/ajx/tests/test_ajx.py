@@ -1437,6 +1437,41 @@ class PortableReporterTest(unittest.TestCase):
             self.assertEqual((trial / "task-prompt.md").read_bytes(), replacement)
             self.assertIn("task-prompt.md sha256: " + hashlib.sha256(replacement).hexdigest(), out)
 
+    def test_init_product_version_cmd_is_written_and_prod_is_ambiguous_as_in_the_native_cli(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            default_line = 'product_version_cmd = ""          # e.g. "mytool --version"; recorded before and after each run\n'
+            for i, cmd in enumerate(("jq --version", 'tool -v # "q" \\ caf\u00e9\t{x}', "x" * 40, "v", "\u00e9", "a\x7fb\x01c", "a\r\nb")):
+                trial = Path(tmp) / f"cmd-{i}"
+                code, _ = _run_cli(["init", str(trial), "--product", "demo", "--product-version-cmd", cmd])
+                self.assertEqual(code, 0)
+                self.assertEqual(specmod.load(trial / "trial.toml")["trial"]["product_version_cmd"], cmd)
+                self.assertNotIn(default_line, (trial / "trial.toml").read_text())
+            text = (Path(tmp) / "cmd-0" / "trial.toml").read_text()
+            self.assertIn('product_version_cmd = "jq --version" # e.g. "mytool --version"; recorded', text)
+            # a short value leaves the comment in its column
+            self.assertIn('product_version_cmd = "v"         # e.g. "mytool --version"; recorded',
+                          (Path(tmp) / "cmd-3" / "trial.toml").read_text())
+            self.assertIn('product_version_cmd = "tool -v # \\"q\\" \\\\ caf\u00e9\\t{x}" # e.g. "mytool',
+                          (Path(tmp) / "cmd-1" / "trial.toml").read_text())
+            # the column counts bytes and control characters are escaped, as the native CLI does
+            self.assertIn('product_version_cmd = "\u00e9"        # e.g. "mytool', (Path(tmp) / "cmd-4" / "trial.toml").read_text())
+            self.assertIn('product_version_cmd = "a\\u007Fb\\u0001c" # e.g. "mytool', (Path(tmp) / "cmd-5" / "trial.toml").read_text())
+            self.assertIn('product_version_cmd = "a\\r\\nb"    # e.g. "mytool', (Path(tmp) / "cmd-6" / "trial.toml").read_text())
+            for i, args in enumerate(([], ["--product-version-cmd", ""])):
+                trial = Path(tmp) / f"plain-{i}"
+                code, _ = _run_cli(["init", str(trial), "--product", "demo"] + args)
+                self.assertEqual(code, 0)
+                self.assertIn(default_line, (trial / "trial.toml").read_text())
+            # the native CLI has both options, so there --prod names neither; the two CLIs answer alike
+            trial = Path(tmp) / "short"
+            err = io.StringIO()
+            with self.assertRaises(SystemExit) as exc, contextlib.redirect_stderr(err):
+                _cli().main(["init", "--prod", "p", str(trial)])
+            self.assertEqual(exc.exception.code, 2)
+            self.assertIn("ajx init: error: ambiguous option: --prod could match --product, --product-version-cmd\n",
+                          err.getvalue())
+            self.assertFalse(trial.exists())
+
     def test_init_rejects_bad_task_inputs_before_writing(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
