@@ -360,6 +360,39 @@ func TestParityInit(t *testing.T) {
 	}
 }
 
+// A relative --fixture is written relative to the trial folder: the file
+// holds no absolute path, and both CLIs load it from any current folder.
+func TestParityInitRelativeFixture(t *testing.T) {
+	base, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, dir := range []string{"shared/orders", "elsewhere", "trials"} {
+		if err := os.MkdirAll(filepath.Join(base, dir), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if r := runCLI(t, "go", base, "init", "trials/demo", "--product", "demo", "--fixture", "shared/orders/", "--no-input"); r.code != 0 {
+		t.Fatalf("init: %d %s", r.code, r.stderr)
+	}
+	trial := filepath.Join(base, "trials", "demo", "trial.toml")
+	text, _ := os.ReadFile(trial)
+	if !strings.Contains(string(text), `fixture_dir = "../../shared/orders" `) || strings.Contains(string(text), base) {
+		t.Fatalf("the fixture was not written relative to the trial folder:\n%s", text)
+	}
+	elsewhere := filepath.Join(base, "elsewhere")
+	vp, vg := runCLI(t, "py", elsewhere, "validate", trial), runCLI(t, "go", elsewhere, "validate", trial)
+	if vp.code != 0 || vg.code != 0 {
+		t.Fatalf("validate from another folder: python %d %s, go %d %s", vp.code, vp.stderr, vg.code, vg.stderr)
+	}
+	same(t, "validate relative fixture", vp, withoutAdvice(vg), nil)
+	dp, dg := runCLI(t, "py", elsewhere, "run", trial, "--dry-run"), runCLI(t, "go", elsewhere, "run", trial, "--dry-run")
+	if dp.code != 0 || dg.code != 0 {
+		t.Fatalf("dry run from another folder: python %d %s, go %d %s", dp.code, dp.stderr, dg.code, dg.stderr)
+	}
+	diff(t, "dry run relative fixture stderr", dp.stderr, dg.stderr)
+}
+
 func TestParityInitTaskFileAndBudget(t *testing.T) {
 	base := t.TempDir()
 	task := []byte("  Keep café.\r\n\r\nAnd final newlines.\n\n")
