@@ -94,7 +94,8 @@ func SummaryMarkdown(result util.M) string {
 	var b strings.Builder
 	line := func(format string, a ...any) { fmt.Fprintf(&b, format+"\n", a...) }
 	decision := util.Str(result["decision"])
-	out := util.S(util.Get(result, "artifacts", "output_dir"))
+	// An evaluation that ended before any run has no artifacts.output_dir yet.
+	out := util.OrStr(util.S(util.Get(result, "artifacts", "output_dir")), util.S(result["output_dir"]))
 	rel := func(p any) string {
 		path := util.S(p)
 		if r, err := filepath.Rel(out, path); out != "" && err == nil && !strings.HasPrefix(r, "..") {

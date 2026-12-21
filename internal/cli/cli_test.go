@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"reflect"
 	"runtime"
 	"strings"
 	"syscall"
@@ -84,6 +85,7 @@ func TestUsageErrorsMatchArgparse(t *testing.T) {
 		{[]string{"export", "x"}, "ajx export: error: the following arguments are required: --run\n"},
 		{[]string{"run", "x", "--cells"}, "ajx run: error: argument --cells: expected one argument\n"},
 		{[]string{"init", "x", "--re"}, "ajx init: error: ambiguous option: --re could match --reporter, --reporter-model, --repetitions\n"},
+		{[]string{"init", "--prod", "p", "x"}, "ajx init: error: ambiguous option: --prod could match --product, --product-version-cmd\n"},
 	}
 	for _, c := range cases {
 		code, out, errText := run(t, c.args...)
@@ -181,6 +183,31 @@ func TestHelpAndVersion(t *testing.T) {
 	}
 	if code, _, _ = run(t, "completion", "tcsh"); code != 2 {
 		t.Errorf("completion tcsh: %d", code)
+	}
+}
+
+// The help of --dry-run says what a person sees: JSON on stdout and a saved
+// file. The Python CLI's help holds the same sentence (test_ajx.py).
+func TestDryRunHelpSaysWhatItPrintsAndWrites(t *testing.T) {
+	offline(t)
+	code, out, _ := run(t, "run", "--help")
+	want := "start no worker: print the matrix plan as JSON and save it as matrix-plan.json in the trial's output folder"
+	if code != 0 || !strings.Contains(strings.Join(strings.Fields(out), " "), "--dry-run "+want) {
+		t.Fatalf("run --help does not explain --dry-run: %d\n%s", code, out)
+	}
+	// and that is what it does
+	dir := filepath.Join(t.TempDir(), "trial")
+	if code, _, errText := run(t, "init", dir, "--product", "Demo", "--task", "Do it.", "--no-input"); code != 0 {
+		t.Fatal(errText)
+	}
+	code, out, errText := run(t, "run", dir, "--dry-run")
+	saved, err := os.ReadFile(filepath.Join(dir, "ajx-reports", "Demo", "trial", "matrix-plan.json"))
+	if code != 0 || err != nil {
+		t.Fatalf("dry run: %d %v\n%s", code, err, errText)
+	}
+	printed, onDisk := decode(t, out), decode(t, string(saved))
+	if len(util.List(printed["order"])) != 1 || !reflect.DeepEqual(printed, onDisk) {
+		t.Fatalf("the printed plan and matrix-plan.json differ:\n%s\n%s", out, saved)
 	}
 }
 

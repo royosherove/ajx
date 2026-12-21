@@ -199,7 +199,9 @@ starts only if both pass. Any later change to those files voids the approval.
   refused while cleanup runs. `ajx run` treats SIGTERM and SIGHUP the same way. The page cannot
   stop a run with `parallel` above 1, because AJX would wait for every running attempt.
 - **Restart.** While a run is in progress, **Restart** stops it the same way, waits for the
-  cleanup, then runs again here or in a fresh folder.
+  cleanup, then runs again here or in a fresh folder. When the setup check has warnings to
+  accept, the Restart box has its own box to tick first; while a run is on, the Plan tab shows
+  those warnings as a note with nothing to tick.
 - **A worker that could not start.** When the worker exits with an error within two minutes
   without a single tool call, for example because the agent rejected the model name, the page,
   the journal and `since` say so and quote the error. Fix the cause, then use Run again.
@@ -225,6 +227,26 @@ ajx console list                 # every console server running for you, with it
 ajx console stop trials/my-cli   # one trial's console
 ajx console stop --all           # every console (same as: ajx console stop all)
 ```
+
+`ajx console stop <trial>` signals a process only after proving it is the console of that trial's
+folder. The process table must show it as an `ajx console` process. Then either the server on the
+recorded port answers with this folder's session key, as that process, serving a trial in this
+folder; or, failing that, its command line is `ajx console serve` with an absolute trial path in
+this folder. A console that answers but serves a trial elsewhere is this folder's only when
+no folder it names still has a `server.json` for it (the folder was moved, not copied). Otherwise
+no signal is sent and the command exits with code 2:
+
+- The process table does not show the process as a console (usually a left-over
+  `.ajx-console/server.json` whose process id now belongs to something else): `console: ... named process <pid>, which is not this trial's console.
+  No signal was sent and the stale file was removed. ...`
+- The process is a console, but not provably this folder's (another folder's, or one that does
+  not answer and runs in the foreground, was started with a relative path, or was moved), or `ps`
+  cannot be run or says nothing about it: `console: ... names process
+  <pid>, which could not be proven to be this trial's console ... No signal was sent and the file
+  was kept. ...` Find it with `ajx console list`.
+
+With no console and no such process it prints `no console was running for this trial` and exits
+with 0.
 
 ## For the coordinating agent
 

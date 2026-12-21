@@ -12,6 +12,7 @@ import (
 	ajx "github.com/royosherove/ajx"
 	"github.com/royosherove/ajx/internal/plugin"
 	"github.com/royosherove/ajx/internal/res"
+	"github.com/royosherove/ajx/internal/spec"
 	"github.com/royosherove/ajx/internal/util"
 	"github.com/royosherove/ajx/internal/wizard"
 )
@@ -110,8 +111,14 @@ func cmdInit(ns *Namespace) (int, error) {
 	if err != nil {
 		return 1, err
 	}
-	for _, w := range wizard.Warnings(o) {
-		fmt.Fprintln(Stderr, "note: "+w)
+	// The same rule as validate and the dry run (spec.NeverFails).
+	warnings := []any{}
+	for _, raw := range o.Checks {
+		if c, err := wizard.ParseCheck(raw); err == nil && c.Type == "shell" && spec.NeverFails(c.Value) {
+			w := spec.NeverFailsWarning(c.Value)
+			fmt.Fprintln(Stderr, "note: "+w)
+			warnings = append(warnings, util.M{"cell": nil, "text": w})
+		}
 	}
 	headless := !terminal
 	template := o.Template
@@ -170,6 +177,7 @@ func cmdInit(ns *Namespace) (int, error) {
 			"trial_id":      nilIfEmpty(r.ID), "harness": nilIfEmpty(r.Harness), "harnesses": strs(r.Harnesses),
 			"reporter": nilIfEmpty(r.Reporter), "valid": r.Valid, "problem": nilIfEmpty(r.Problem), "error": problem,
 			"next": nextCommands, "next_argv": nextArgv, "next_when": nextWhen, "next_note": nilIfEmpty(nextNote), "missing": missing,
+			"warnings": warnings,
 			"template": nilIfEmpty(template), "templates": wizard.TemplateNames(),
 			"run_requires": []string{"complete the task and success checks", "doctor reports ready", "the trial scope is authorized"}})
 		return code, nil

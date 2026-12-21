@@ -42,6 +42,8 @@ Commands:
   run <trial.toml> [--cells a,b] [--stages s1,s2] [--dry-run] [--keep-workspace] [--no-synthesis]
   status <trial.toml|matrix-dir> [--tail N]   per-run stage table; --tail adds each executing worker's last N events
   results <trial.toml|matrix-dir>  what to deliver: per run the verified outcome, cleanup, report state, top asks
+  compare <before> <after>         after a product change: which asks are gone, still there or new, and the
+                                   measured change; each side is a run folder or a trial; no model call
   report <trial.toml> [--no-synthesis]   re-render run reports and the matrix report
   export <trial.toml|matrix-dir> --run ID [--dest DIR] [--force]   shareable copy of one run: report.html,
                                    journey.html, asks.md with the worker's directories relabeled
@@ -57,7 +59,7 @@ Commands:
   version | completion bash|zsh|fish
   update [--check] [--with-skills | --cli-only]   update from public releases; no GitHub login
 
---json on init, docs, validate, doctor, run, status, results, report, export, update and plugins prints one JSON
+--json on init, docs, validate, doctor, run, status, results, compare, report, export, update and plugins prints one JSON
 document for agents and pipelines.
 Start with: ajx docs first-trial   |   Full guide: ajx docs guide
 Trial syntax: ajx docs trial   |   Checks: ajx docs checks
@@ -149,7 +151,7 @@ func BuildParser() *Parser {
 	s.Pos("trial", "")
 	s.Opt("--cells", "", "")
 	s.Opt("--stages", "", "")
-	s.Flag("--dry-run", "")
+	s.Flag("--dry-run", "start no worker: print the matrix plan as JSON and save it as matrix-plan.json in the trial's output folder")
 	s.Flag("--keep-workspace", "")
 	s.Flag("--no-synthesis", "")
 	s.Opt("--expect-plan", "SHA", "refuse to start unless the trial still matches this approved plan id (set by `ajx console`)")
@@ -163,6 +165,11 @@ func BuildParser() *Parser {
 	s = on(sub.Add("results", "what to deliver, from saved files: per run the verified outcome, cleanup, report state and top asks"), cmdResults)
 	s.Pos("trial", "trial.toml, its directory or a matrix output directory")
 	jsonFlag(s, "the results")
+
+	s = on(sub.Add("compare", "after a product change, from saved files and without a model: which asks are gone, still there, new or may be the same, and the measured change"), cmdCompare)
+	s.Pos("before", "the run or trial from before the change: a run folder (<output>/runs/<run_id>), a trial.toml or a trial output folder")
+	s.Pos("after", "the run or trial from after the change, in the same forms")
+	jsonFlag(s, "the comparison")
 
 	s = on(sub.Add("report", ""), cmdReport)
 	s.Pos("trial", "")
