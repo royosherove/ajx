@@ -116,10 +116,6 @@ func TestFinishRunsTheConsoleDemoToTheEndWithoutPauses(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	text := strings.Replace(read(t, tf), `workspace_root = "/tmp"`, `workspace_root = "`+t.TempDir()+`"`, 1)
-	if err := os.WriteFile(tf, []byte(text), 0o644); err != nil {
-		t.Fatal(err)
-	}
 	began := time.Now()
 	out, err := Finish(context.Background(), tf)
 	if err != nil {
@@ -144,6 +140,16 @@ func TestFinishRunsTheConsoleDemoToTheEndWithoutPauses(t *testing.T) {
 	if err != nil || !strings.HasPrefix(util.S(snap["headline"]), "1 of 1 attempts finished") {
 		t.Errorf("since headline %v (%v)", snap["headline"], err)
 	}
+	// The attempt worked inside the demo folder, and left nothing there when it ended.
+	root := filepath.Join(filepath.Dir(tf), ".ajx-workspaces")
+	for name, p := range util.Map(pyfmt.ReadMap(filepath.Join(run, "state.json"))["paths"]) {
+		if resolved, _ := filepath.EvalSymlinks(root); filepath.Dir(util.S(p)) != resolved {
+			t.Errorf("%s was at %v, outside %s", name, p, resolved)
+		}
+	}
+	if left, err := os.ReadDir(root); err != nil || len(left) != 0 {
+		t.Errorf("left in %s: %v (%v)", root, left, err)
+	}
 }
 
 // A run that did not finish cleanly is an error, never "finished": a failed
@@ -157,8 +163,6 @@ func TestFinishRefusesToCallAnUncleanRunFinished(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		text := strings.Replace(read(t, tf), `workspace_root = "/tmp"`, `workspace_root = "`+t.TempDir()+`"`, 1)
-		os.WriteFile(tf, []byte(text), 0o644)
 		return tf
 	}
 	_, err := Finish(context.Background(), demoAt())

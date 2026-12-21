@@ -1488,8 +1488,8 @@ func MatrixData(sp M, o MatrixOpts) (matrix M, err error) {
 		registers[util.S(r["dir"])] = a
 	}
 	body := reportui.MatrixBody(sp, rows, cells, consistency, registers, mdText, clusters)
-	page := reportui.Page(pyfmt.Str(ix(trial, "product"))+": compare runs", body,
-		fmt.Sprintf("%s / %d runs / %d configurations", pyfmt.Str(ix(trial, "id")), len(rows), len(cells)),
+	page := reportui.Page(reportui.OverviewTitle(ix(trial, "product"), len(rows)), body,
+		reportui.OverviewSubtitle(ix(trial, "id"), len(rows), len(cells)),
 		"matrix", util.Truthy(rec(trial)["example"]))
 	if err := os.WriteFile(filepath.Join(out, "index.html"), []byte(page), 0o644); err != nil {
 		return nil, err

@@ -64,6 +64,47 @@ func TestPageIsOfflineAndMarksExamples(t *testing.T) {
 	}
 }
 
+// A run with no managed environment has nothing to release: the page says so
+// in place of "unknown". With an environment and no cleanup record it stays unknown.
+func TestCleanupOfARunWithoutAnEnvironmentIsNotNeeded(t *testing.T) {
+	const why = "No environment was recorded for this run and its recorded runner is local, a plain local folder, so AJX had nothing to release."
+	local := M{"type": "local"}
+	for _, run := range []M{{"runner": local}, {"execution_environment": nil, "environment_cleanup": nil, "runner": local}, {"execution_environment": M{}, "runner": local}} {
+		if got := ConfigurationValue(run, 6); got != "not needed" {
+			t.Errorf("%v: cleanup value %q", run, got)
+		}
+		section := ConfigurationSection(run)
+		if !strings.Contains(section, `<h3>Environment cleanup</h3><span class="badge ">not needed</span>`) || !strings.Contains(section, why) {
+			t.Errorf("%v: section does not say cleanup was not needed", run)
+		}
+	}
+	environment := M{"backend": "container"}
+	for want, run := range map[string]M{
+		"unknown":  {"execution_environment": environment, "runner": local},
+		"released": {"execution_environment": environment, "environment_cleanup": M{"status": "released", "confirmed": true}},
+		"failed":   {"environment_cleanup": M{"status": "failed"}},
+		"false":    {"environment_cleanup": false},
+	} {
+		if got := ConfigurationValue(run, 6); got != want {
+			t.Errorf("%v: cleanup value %q, want %q", run, got, want)
+		}
+		if strings.Contains(ConfigurationSection(run), why) {
+			t.Errorf("%v: section says cleanup was not needed", run)
+		}
+	}
+	// Only the built-in local runner is known to make nothing; another runner, or none recorded, stays unknown.
+	for _, run := range []M{{}, {"runner": M{"type": "docker", "image": "alpine:3"}}, {"runner": M{"type": "offline example"}}, {"runner": "local"}, {"runner": M{}},
+		{"runner": local, "execution_environment": "container"}, {"runner": local, "execution_environment": []any{}}} {
+		const want = "unknown"
+		if got := ConfigurationValue(run, 6); got != want {
+			t.Errorf("%v: cleanup value %q, want %q", run, got, want)
+		}
+		if strings.Contains(ConfigurationSection(run), why) {
+			t.Errorf("%v: section says cleanup was not needed", run)
+		}
+	}
+}
+
 // A run whose harness says it was simulated tells the reader so before anything else,
 // in the harness's own words, and keeps the line under "Method and limits".
 func TestSimulatedRunIsNamedAtTheTop(t *testing.T) {
@@ -292,6 +333,64 @@ func TestTechnicalComparisonTableCanBeReachedAtAnyWidth(t *testing.T) {
 		"  #measurements table { min-width: 0; font-size: 10px }"} {
 		if !strings.Contains(page, rule) {
 			t.Errorf("page lacks %q", rule)
+		}
+	}
+}
+
+// With one run there is nothing to compare: the overview says so in its title,
+// headings and intro, and leaves out the controls that pick runs to compare.
+func TestOverviewOfOneRunIsNotAComparePage(t *testing.T) {
+	row := func(id string) M {
+		return M{"dir": id, "run_id": id, "harness": "codex", "gates": int64(0), "asks": int64(0), "verified": "succeeded"}
+	}
+	body := func(rows ...M) string {
+		registers := map[string]M{}
+		for _, r := range rows {
+			registers[r["dir"].(string)] = M{}
+		}
+		return MatrixBody(M{"trial": M{"product": "P"}}, rows, make([]M, len(rows)), M{"wall_clock_comparable": true}, registers, "", nil)
+	}
+	one := body(row("r1"))
+	for _, want := range []string{
+		`<h2>What this run asked for</h2><p>1 run</p></div>` +
+			`<p class="section-intro">The changes this run asked the product for, with its evidence status and measured costs. ` +
+			`Record another run of this trial to compare runs side by side.</p>`,
+		`<header><p class="run-verdict"><span class="badge good">Verified success</span></p><p class="run-id">r1</p><h3>`,
+		`<section class="section" id="measurements"><h2>Run measurements</h2>`,
+		`role="region" aria-label="Run measurements table"><table>`,
+	} {
+		if !strings.Contains(one, want) {
+			t.Errorf("one run: missing %q in\n%s", want, one)
+		}
+	}
+	for _, not := range []string{"Asks by configuration", "Compare selected", "data-select-run", `class="toolbar`, "Technical comparison", "1 runs"} {
+		if strings.Contains(one, not) {
+			t.Errorf("one run: still has %q", not)
+		}
+	}
+	two := body(row("r1"), row("r2"))
+	for _, want := range []string{`<h2>Asks by configuration</h2><p>2 runs across 2 configurations</p>`, "Compare selected",
+		`<input type="checkbox" data-select-run checked>r2</label>`, `<h2>Technical comparison</h2>`, `aria-label="Technical comparison table"`} {
+		if !strings.Contains(two, want) {
+			t.Errorf("two runs: missing %q", want)
+		}
+	}
+	if none := body(); !strings.Contains(none, `<h2>Asks by configuration</h2><p>0 runs across 0 configurations</p>`) {
+		t.Errorf("no runs: the page changed:\n%s", none)
+	}
+	for _, c := range []struct {
+		runs, cells     int
+		title, subtitle string
+	}{
+		{1, 1, "P <x>: run overview", "t <y> / 1 run"},
+		{2, 1, "P <x>: compare runs", "t <y> / 2 runs / 1 configurations"},
+		{0, 0, "P <x>: compare runs", "t <y> / 0 runs / 0 configurations"},
+	} {
+		if got := OverviewTitle("P <x>", c.runs); got != c.title {
+			t.Errorf("title for %d runs: %q", c.runs, got)
+		}
+		if got := OverviewSubtitle("t <y>", c.runs, c.cells); got != c.subtitle {
+			t.Errorf("subtitle for %d runs: %q", c.runs, got)
 		}
 	}
 }

@@ -161,6 +161,17 @@ def cleanup_status(cleanup):
     return _value(cleanup.get("status")) if isinstance(cleanup, dict) else _value(cleanup)
 
 
+def _no_environment(run):
+    """True when the run worked in a plain local folder: no environment record, no cleanup record, the local runner."""
+    return (run.get("environment_cleanup") is None and run.get("execution_environment") in (None, {})
+            and _record(run.get("runner")).get("type") == "local")
+
+
+def run_cleanup_status(run):
+    """The cleanup status of a run; a run in a plain local folder has nothing to release."""
+    return "not needed" if _no_environment(run) else cleanup_status(run.get("environment_cleanup"))
+
+
 def cleanup_problem(cleanup):
     record = _record(cleanup)
     failed = record.get("failed")
@@ -187,7 +198,7 @@ def configuration_values(run):
         ("Skills mode / selection (declared)", extension_summary(configuration, "skills")),
         ("Plugins mode / selection (declared)", extension_summary(configuration, "plugins")),
         ("Hooks mode / selection (declared)", extension_summary(configuration, "hooks")),
-        ("Environment cleanup", cleanup_status(run.get("environment_cleanup"))),
+        ("Environment cleanup", run_cleanup_status(run)),
     ]
 
 
@@ -321,9 +332,11 @@ def configuration_section(run):
     if notes:
         out.append('<h3>Profile limitations</h3><ul>' + "".join(f"<li>{esc(note)}</li>" for note in notes) + "</ul>")
     cleanup = run.get("environment_cleanup")
-    out.append('<h3>Environment cleanup</h3>' + badge(cleanup_status(cleanup), "bad" if cleanup_problem(cleanup) else ""))
+    out.append('<h3>Environment cleanup</h3>' + badge(run_cleanup_status(run), "bad" if cleanup_problem(cleanup) else ""))
     if cleanup is not None:
         out.append(f'<pre>{esc(json.dumps(cleanup, indent=2, ensure_ascii=False))}</pre>')
+    elif _no_environment(run):
+        out.append('<p class="small">No environment was recorded for this run and its recorded runner is local, a plain local folder, so AJX had nothing to release.</p>')
     out.append('<p class="small">Environment release is separate from task teardown and task verification.</p></section>')
     return "".join(out)
 
@@ -625,20 +638,39 @@ def run_body(run, data, summary, digest, journey_exists):
             + '<details class="panel"><summary>Full evidence digest</summary>' + mdlite.render(digest or "No digest available.") + "</details></section>")
 
 
+def overview_title(product, runs):
+    """The index.html title: a compare page needs more than one run."""
+    return f"{product}: run overview" if runs == 1 else f"{product}: compare runs"
+
+
+def overview_subtitle(trial_id, runs, configurations):
+    """The line under the index.html title."""
+    return f"{trial_id} / 1 run" if runs == 1 else f"{trial_id} / {runs} runs / {configurations} configurations"
+
+
 def matrix_body(spec, rows, cells, consistency, registers, markdown, clusters=None):
     product = spec["trial"]["product"]
-    out = ['<section class="section" data-filter-scope="runs"><div class="section-heading">'
-           '<h2>Asks by configuration</h2>'
-           f'<p>{len(rows)} runs across {len(cells)} configurations</p></div>'
-           '<p class="section-intro">Read the requested changes side by side. Each column retains its product version, '
-           'agent, evidence status, and measured costs.</p>']
+    # One run has nothing to compare it with: the page then speaks of that run.
+    single = len(rows) == 1
+    if single:
+        out = ['<section class="section" data-filter-scope="runs"><div class="section-heading">'
+               '<h2>What this run asked for</h2><p>1 run</p></div>'
+               '<p class="section-intro">The changes this run asked the product for, with its evidence status and measured costs. '
+               'Record another run of this trial to compare runs side by side.</p>']
+    else:
+        out = ['<section class="section" data-filter-scope="runs"><div class="section-heading">'
+               '<h2>Asks by configuration</h2>'
+               f'<p>{len(rows)} runs across {len(cells)} configurations</p></div>'
+               '<p class="section-intro">Read the requested changes side by side. Each column retains its product version, '
+               'agent, evidence status, and measured costs.</p>']
     if not consistency["wall_clock_comparable"]:
         out.append('<div class="notice warn"><strong>Concurrent runs.</strong> Wall-clock values are shown for context and are not comparable.</div>')
     if len(consistency["product_versions"]) > 1:
         out.append('<div class="notice">Multiple product versions are present. Compare equivalent tasks and starting conditions; '
                    'a version change and an agent change are separate factors.</div>')
-    out.append(toolbar("runs", [(h, h) for h in sorted({str(r["harness"]) for r in rows})],
-                       [("asks", "Most asks"), ("elapsed", "Longest task time"), ("failed", "Most failed calls")], compare=True))
+    if not single:
+        out.append(toolbar("runs", [(h, h) for h in sorted({str(r["harness"]) for r in rows})],
+                           [("asks", "Most asks"), ("elapsed", "Longest task time"), ("failed", "Most failed calls")], compare=True))
     out.append('<div class="compare-grid" data-items>')
     for i, row in enumerate(rows):
         data = registers[row["dir"]]
@@ -652,10 +684,12 @@ def matrix_body(spec, rows, cells, consistency, registers, markdown, clusters=No
         if unknown:
             header.append(f'<span class="run-unknown">Unknown: {", ".join(unknown)}</span>')
         profile_header = "<br>".join(header)
+        pick = (f'<p class="run-id">{esc(row["run_id"])}</p>' if single else
+                f'<label class="select-run js-only"><input type="checkbox" data-select-run checked>{esc(row["run_id"])}</label>')
         out.append(f'<article class="run-card" data-item data-order="{i}" data-kinds="{esc(row["harness"])}" '
                    f'data-asks="{len(asks)}" data-elapsed="{esc(row.get("elapsed_seconds"))}" data-failed="{esc(row.get("failed_tool_calls"))}">'
-                   f'<header><p class="run-verdict">{status(row.get("verified"))}</p><label class="select-run js-only"><input type="checkbox" data-select-run checked>'
-                   f'{esc(row["run_id"])}</label><h3>{esc(product)} {esc(row.get("product_version") or "unknown version")}</h3>'
+                   f'<header><p class="run-verdict">{status(row.get("verified"))}</p>{pick}'
+                   f'<h3>{esc(product)} {esc(row.get("product_version") or "unknown version")}</h3>'
                    f'<div class="run-config"><strong>{esc(row["harness"])}</strong><br>{esc(model)}<br>'
                    f'{esc(row.get("config"))} configuration · {esc(row["run_id"])}<br>{profile_header}</div>'
                    '<dl class="run-facts"><div><dt>Task time</dt>'
@@ -681,11 +715,12 @@ def matrix_body(spec, rows, cells, consistency, registers, markdown, clusters=No
         out.append(f'</div><footer class="links"><a href="{prefix}report.html">Full ask register</a>'
                    f'<a href="{prefix}pretty-journey.html">Journey</a></footer></article>')
     out.append('</div><p class="empty" data-empty hidden>No runs match the current selection. Reset to see the complete matrix.</p></section>')
-    out.append('<section class="section" id="measurements"><h2>Technical comparison</h2>'
+    measurements = "Run measurements" if single else "Technical comparison"
+    out.append(f'<section class="section" id="measurements"><h2>{measurements}</h2>'
                '<p class="section-intro">Complete run measurements. Missing telemetry stays unavailable. '
                'Output tokens use each model’s tokenizer; provider dollars and credits keep separate units.</p>'
                '<p class="scroll-hint" data-scroll-hint>Scroll the table sideways to see all 12 columns.</p>'
-               '<div class="table-wrap" tabindex="0" role="region" aria-label="Technical comparison table"><table><thead><tr>')
+               f'<div class="table-wrap" tabindex="0" role="region" aria-label="{measurements} table"><table><thead><tr>')
     headings = ["Run / product version", "Harness / model", "Environment / backend", "Agent profile / extensions",
                 "Environment cleanup", "Verified", "Task time", "Calls / failed", "Output tokens", "Asks", "Provider USD", "Credits"]
     out.append("".join(f'<th scope="col">{h}</th>' for h in headings) + "</tr></thead><tbody>")
