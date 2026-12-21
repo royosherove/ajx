@@ -12,6 +12,7 @@ import signal
 import subprocess
 import threading
 import time
+from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -327,6 +328,59 @@ def _stop_shell_group(proc):
         _killpg(proc.pid, signal.SIGKILL)
 
 
+@contextmanager
+def _default_stops_raise():
+    """A command in a session of its own does not get the TERM or HUP that ends ajx's group. Where
+    ajx left such a signal at its default (doctor), it raises here, so the command is stopped too;
+    the exit code stays the signal's own."""
+    def ended(signum, frame):
+        raise SystemExit(128 + signum)
+
+    replaced = []
+    try:
+        if threading.current_thread() is threading.main_thread():
+            for sig in (signal.SIGTERM, signal.SIGHUP):
+                if signal.getsignal(sig) is signal.SIG_DFL:
+                    replaced.append(sig)
+                    signal.signal(sig, ended)
+        yield
+    finally:
+        for sig in replaced:
+            signal.signal(sig, signal.SIG_DFL)
+
+
+class _Launch:
+    """Start a process in a helper thread. A signal's exception is raised in the main thread only, so
+    it cannot land inside Popen and lose the process that was just made."""
+
+    def __init__(self, *args, **options):
+        self.process = self.error = None
+        self._lock, self._given_up = threading.Lock(), False
+        self._thread = threading.Thread(target=self._start, args=(args, options), daemon=True)
+
+    def _start(self, args, options):
+        with self._lock:
+            if self._given_up:
+                return
+            try:
+                self.process = subprocess.Popen(*args, **options)
+            except BaseException as exc:  # noqa: BLE001  (raised again in result)
+                self.error = exc
+
+    def result(self):
+        self._thread.start()
+        self._thread.join()
+        if self.error:
+            raise self.error
+        return self.process
+
+    def give_up(self):
+        """The process when one was made; none is made after this."""
+        with self._lock:
+            self._given_up = True
+        return self.process
+
+
 def run_shell(cmd, cwd, timeout=600, env=None, shell=None):
     """`/bin/sh -c cmd` (or `<shell> -c cmd`), non-interactive, output tails kept.
 
@@ -339,18 +393,24 @@ def run_shell(cmd, cwd, timeout=600, env=None, shell=None):
 
     ajx does not collect the shell before the output is closed: while the shell is uncollected its
     pid, which is the group's id, cannot be reused, so the group signal can only reach this command."""
+    with _default_stops_raise():
+        return _run_shell(cmd, cwd, timeout, env, shell)
+
+
+def _run_shell(cmd, cwd, timeout, env, shell):
     started = now()
-    code, timed_out, chunks = None, False, ([], [])
+    code, timed_out, chunks, proc, readers = None, False, ([], []), None, []
     # In a pool thread a stop is passed on by request_stop(). A command started after the stop is
     # cleanup (the runner starts nothing else then), so it runs to its end.
     watch = threading.current_thread() is not threading.main_thread() and not stop_requested()
     end = math.inf if timeout is None else time.monotonic() + timeout
+    launch = _Launch(cmd, shell=True, executable=shell, cwd=str(cwd), stdout=subprocess.PIPE,
+                     stderr=subprocess.PIPE, env=env, stdin=subprocess.DEVNULL, start_new_session=True)
     try:
-        proc = subprocess.Popen(cmd, shell=True, executable=shell, cwd=str(cwd), stdout=subprocess.PIPE,
-                                stderr=subprocess.PIPE, env=env, stdin=subprocess.DEVNULL, start_new_session=True)
-        readers = [threading.Thread(target=_drain, args=pair, daemon=True)
-                   for pair in zip((proc.stdout, proc.stderr), chunks)]
         try:
+            proc = launch.result()
+            readers = [threading.Thread(target=_drain, args=pair, daemon=True)
+                       for pair in zip((proc.stdout, proc.stderr), chunks)]
             for reader in readers:
                 reader.start()
             timed_out = not _drained(readers, end, watch)
@@ -363,16 +423,24 @@ def run_shell(cmd, cwd, timeout=600, env=None, shell=None):
             if timed_out:
                 _killpg(proc.pid, signal.SIGKILL)  # the shell is not collected yet: the group is this command's
                 _drained(readers, time.monotonic() + 5, False)
+            elif watch and code in (-signal.SIGINT, -signal.SIGTERM, -signal.SIGHUP):
+                # A stop sent to ajx's group can hit the command before it has its own session. That is
+                # the stop, not the command's answer: give ajx a moment to pass it on.
+                for _ in range(10):
+                    check_stop()
+                    time.sleep(0.05)
         except BaseException:
-            _stop_shell_group(proc)
+            proc = launch.give_up()
+            if proc:
+                _stop_shell_group(proc)
             raise
         finally:
-            if proc.returncode is None:  # stopped above: collect it
+            if proc and proc.returncode is None:  # stopped above: collect it
                 try:
                     proc.wait(timeout=5)
                 except subprocess.TimeoutExpired:
                     pass
-            for reader, stream in zip(readers, (proc.stdout, proc.stderr)):
+            for reader, stream in zip(readers, (proc.stdout, proc.stderr) if proc else ()):
                 if not reader.is_alive():  # a child in another session may still hold the other end
                     try:
                         stream.close()

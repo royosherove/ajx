@@ -253,6 +253,68 @@ class CancelLeavesNothing(ShellTimeoutCase):
     def test_background_child_of_a_subshell_after_exit_0(self):
         self._cancel(signal.SIGINT, f"({self.child}) & exit 0")
 
+    def test_a_signal_while_the_command_is_being_started(self):
+        # Popen made the process and did not return yet: the stop must still find it.
+        real = subprocess.Popen
+
+        def slow(*args, **options):
+            made = real(*args, **options)
+            os.kill(os.getpid(), signal.SIGTERM)
+            time.sleep(0.5)
+            return made
+
+        def stop(signum, frame):
+            raise KeyboardInterrupt
+
+        self.addCleanup(signal.signal, signal.SIGTERM, signal.signal(signal.SIGTERM, stop))
+        with mock.patch.object(util.subprocess, "Popen", side_effect=slow), self.assertRaises(KeyboardInterrupt):
+            run_shell(f"{self.child} | cat", self.tmp, timeout=120)
+        time.sleep(0.5)
+        if self.pidfile.exists():  # stopped before its child even started is fine too
+            self.assertTrue(_gone(self._child_pid()))
+
+    def test_a_default_term_or_hangup_stops_the_command_and_keeps_its_exit_code(self):
+        # ajx doctor and validate leave these signals alone.
+        for sig in (signal.SIGTERM, signal.SIGHUP):
+            with self.subTest(sig=sig):
+                self.pidfile.unlink(missing_ok=True)
+                code = ("import signal, sys\n"
+                        f"signal.signal({int(sig)}, signal.SIG_DFL)\n"
+                        f"sys.path.insert(0, {str(SKILL / 'lib')!r})\n"
+                        "from ajx.util import run_shell\n"
+                        f"run_shell({self.child + ' | cat'!r}, {str(self.tmp)!r}, timeout=120)\n")
+                caller = subprocess.Popen([sys.executable, "-I", "-c", code], stdin=subprocess.DEVNULL)
+                self.addCleanup(lambda caller=caller: caller.poll() is None and caller.kill())
+                pid = self._child_pid()
+                caller.send_signal(sig)
+                self.assertEqual(caller.wait(timeout=30), 128 + sig)
+                self.assertTrue(_gone(pid), f"child {pid} outlived ajx")
+        before = signal.getsignal(signal.SIGTERM)
+        run_shell("true", self.tmp)
+        self.assertIs(signal.getsignal(signal.SIGTERM), before)
+
+    def test_a_command_killed_by_the_stop_itself_is_a_stop_not_an_answer(self):
+        # Ctrl-C reaches ajx's whole group, a command that has no session of its own yet included.
+        caught = []
+
+        def attempt():
+            threading.Timer(0.1, util.request_stop).start()
+            try:
+                caught.append(run_shell("kill -INT $$", self.tmp, timeout=30))
+            except KeyboardInterrupt:
+                caught.append("stopped")
+
+        thread = threading.Thread(target=attempt)
+        thread.start()
+        thread.join(30)
+        self.assertEqual(caught, ["stopped"])
+        util.clear_stop()
+        res = []  # with no stop it stays what it is: the command's own end
+        thread = threading.Thread(target=lambda: res.append(run_shell("kill -INT $$", self.tmp, timeout=30)))
+        thread.start()
+        thread.join(30)
+        self.assertEqual([r["exit_code"] for r in res], [-signal.SIGINT])
+
     def test_a_command_of_a_parallel_run_stops_too(self):
         # Runs in parallel are threads, and a signal reaches the main thread only. The command is in a
         # session of its own, so a terminal's Ctrl-C does not reach it either: ajx has to pass it on.
@@ -308,55 +370,62 @@ class CancelLeavesNothing(ShellTimeoutCase):
         thread.join(30)
         self.assertEqual(seen, ["cleaned\n", "stopped"])
 
-    def _parallel_run_stopped(self, worker, check, ready):
-        """A real `ajx run` with two attempts at once, stopped by one signal when `ready` lines are
-        in the pid file. Every process is gone, and each attempt's teardown ran to its end."""
-        (self.tmp / "task-prompt.md").write_text("x\n")
-        (self.tmp / "trial.toml").write_text(f'''[trial]
+    def _parallel_run_stopped(self, sig, worker="true", check="true", setup="true"):
+        """A real `ajx run` with two attempts at once, stopped by one signal when both long commands
+        run. They end at once with their children, and each attempt's teardown runs to its end."""
+        tmp = Path(tempfile.mkdtemp(dir=self.tmp))
+        (tmp / "task-prompt.md").write_text("x\n")
+        text = f'''[trial]
 id = "t"
 product = "p"
-workspace_root = "{self.tmp}/ws"
+workspace_root = "{tmp}/ws"
 repetitions = 2
 parallel = 2
 [task]
 prompt_file = "task-prompt.md"
 [adapters.quick]
 execute = ["/bin/sh", "-c", """{worker}"""]
+[[setup]]
+run = """{setup}"""
+timeout = 120
 [[verify]]
 run = """{check}"""
 timeout = 120
 [[teardown]]
-run = "sleep 0.5; echo cleaned >> {self.tmp}/cleaned"
+run = "sleep 0.5; echo cleaned >> {tmp}/cleaned"
 [[cells]]
 id = "s"
 harness = "quick"
-''')
-        pids = self.tmp / "pids"
+'''
+        (tmp / "trial.toml").write_text(text.replace("@PIDS@", str(tmp / "pids")))
+        pids = tmp / "pids"
         proc = subprocess.Popen([sys.executable, "-I", str(SKILL / "bin" / "ajx"), "run",
-                                 str(self.tmp / "trial.toml"), "--no-synthesis"], cwd=self.tmp,
+                                 str(tmp / "trial.toml"), "--no-synthesis"], cwd=tmp,
                                 stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
         self.addCleanup(lambda: proc.poll() is None and proc.kill())
         end = time.monotonic() + 60
-        while not pids.exists() or len(pids.read_text().split()) < ready:
+        while not pids.exists() or len(pids.read_text().split()) < 2:
             self.assertLess(time.monotonic(), end, "the commands did not start")
             time.sleep(0.05)
         children = [int(pid) for pid in pids.read_text().split()]
         self.addCleanup(lambda: [os.kill(pid, signal.SIGKILL) for pid in children if _alive(pid)])
         began = time.monotonic()
-        proc.send_signal(signal.SIGTERM)
+        proc.send_signal(sig)
         out, _ = proc.communicate(timeout=60)
-        left = [pid for pid in children if not _gone(pid)]
-        self.assertEqual(left, [], out)
-        self.assertEqual(proc.returncode, 130, out)
         self.assertLess(time.monotonic() - began, 30, out)
-        self.assertEqual((self.tmp / "cleaned").read_text(), "cleaned\n" * 2, out)
+        self.assertEqual([pid for pid in children if not _gone(pid)], [], out)
+        self.assertEqual(proc.returncode, 130, out)
+        self.assertEqual((tmp / "cleaned").read_text(), "cleaned\n" * 2, out)
 
-    def test_a_stopped_parallel_run_leaves_no_check_running_and_cleans_up(self):
-        nap = f"sh -c 'echo $$ >> {self.tmp}/pids; exec {NAP}' | cat"
-        self._parallel_run_stopped("true", nap, ready=2)
+    def test_one_signal_ends_the_long_commands_of_a_parallel_run_and_cleans_up(self):
+        nap = f"sh -c 'echo $$ >> @PIDS@; exec {NAP}' | cat"
+        for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
+            for kind in ("setup", "check"):
+                with self.subTest(sig=sig, kind=kind):
+                    self._parallel_run_stopped(sig, **{kind: nap})
 
     def test_a_parallel_run_stopped_during_the_worker_cleans_up(self):
-        self._parallel_run_stopped(f"echo $$ >> {self.tmp}/pids; exec {NAP}", "true", ready=2)
+        self._parallel_run_stopped(signal.SIGTERM, worker=f"echo $$ >> @PIDS@; exec {NAP}")
 
     def test_the_time_limit_holds_in_a_parallel_run(self):
         results = []
