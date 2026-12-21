@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/royosherove/ajx/internal/testenv"
 	"github.com/royosherove/ajx/internal/util"
 )
 
@@ -121,7 +122,7 @@ func headlessDoctorFixture(t *testing.T, identity, versionBody, workspace, outpu
 	if err := os.WriteFile(bin, []byte(versionBody), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	t.Setenv("PATH", dir+string(os.PathListSeparator)+"/usr/bin:/bin")
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+testenv.SystemPath())
 	if workspace == "" {
 		workspace = filepath.Join(dir, "work")
 	}
@@ -158,7 +159,7 @@ path='result'
 
 func TestHeadlessDoctorUsesStructuredFailures(t *testing.T) {
 	offline(t)
-	t.Setenv("PATH", "/usr/bin:/bin")
+	t.Setenv("PATH", testenv.SystemPath())
 	for _, tc := range []struct {
 		name, identity, version string
 		ready                   bool

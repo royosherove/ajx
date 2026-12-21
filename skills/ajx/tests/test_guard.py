@@ -1,6 +1,7 @@
 """No test may start a real agent program: the guard covers every harness and every test module."""
 
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -54,6 +55,32 @@ class GuardTest(unittest.TestCase):
                             f"{module.name} does not import _guard")
         self.assertIn("import _guard  # noqa: F401  (no test starts a real agent program)",
                       (HERE / "_testenv.py").read_text().splitlines())
+
+    def test_no_test_sets_path_to_the_system_folders_by_name(self):
+        # Such a PATH drops the stand-ins, and an agent CLI installed in those folders would run.
+        allowed = {"test_agent_configuration.py": "the env of a fake runner that starts nothing",
+                   "test_environments.py": "a worker env that looks up the test's own custom-probe"}
+        literal = re.compile(r"""["']PATH["']\]?\s*[:=]\s*f?["'][^"'\n]*/(usr/|usr/local/)?s?bin\b""")
+        self.assertTrue(literal.search('env = {"PATH": f"{root}:/usr/bin:/bin"}'))
+        self.assertFalse(literal.search('env = {"PATH": f"{root}:{_guard.system_path()}"}'))
+        for module in sorted(HERE.glob("test_*.py")):
+            if module.name not in allowed and module.name != "test_guard.py":
+                self.assertIsNone(literal.search(module.read_text()),
+                                  f"{module.name} sets PATH to system folders by name; use _guard.system_path()")
+
+    def test_the_system_path_leaves_out_the_agent_programs(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            bare, mixed, into = Path(tmp, "bare"), Path(tmp, "mixed"), Path(tmp, "links")
+            for file in (bare / "ls", mixed / "ls", mixed / "sh", mixed / "claude"):
+                file.parent.mkdir(exist_ok=True)
+                file.write_text("#!/bin/sh\n")
+            self.assertEqual(_guard.without(["claude"], [str(bare)], into), str(bare))
+            self.assertEqual(_guard.without(["claude"], [str(bare), str(mixed)], into), str(into))
+            self.assertEqual(sorted(os.listdir(into)), ["ls", "sh"])
+            self.assertEqual(os.readlink(into / "ls"), str(bare / "ls"))  # the first folder wins
+        path = _guard.system_path()
+        self.assertEqual([name for name in _guard.programs() if shutil.which(name, path=path)], [])
+        self.assertTrue(shutil.which("sh", path=path))
 
     def test_an_agent_program_is_refused_and_fails_the_run(self):
         code, out = self._child('print(subprocess.run(["claude", "-p", "hello"], capture_output=True, text=True).stderr)')

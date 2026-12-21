@@ -86,7 +86,7 @@ type result struct {
 }
 
 func env(extra ...string) []string {
-	e := []string{"HOME=" + home, "PATH=" + fakeBin + ":/usr/bin:/bin", "COLUMNS=80", "CI=1", "AJX_DEMO_PACE=0",
+	e := []string{"HOME=" + home, "PATH=" + fakeBin + ":" + testenv.SystemPath(), "COLUMNS=80", "CI=1", "AJX_DEMO_PACE=0",
 		"LANG=C.UTF-8", "TMPDIR=" + os.TempDir(), "SHELL=/bin/sh", "NO_COLOR=1"}
 	return append(e, extra...)
 }

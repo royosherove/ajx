@@ -56,6 +56,31 @@ def fake_versions(folder):
             (Path(folder) / name).chmod(0o755)
 
 
+def without(names, folders, into):
+    """The folders as a PATH when none holds one of names; else the folder `into`, filled with links
+    to everything else in them."""
+    if not any(os.path.lexists(Path(folder) / name) for folder in folders for name in names):
+        return os.pathsep.join(folders)
+    Path(into).mkdir(parents=True, exist_ok=True)
+    for folder in folders:
+        for entry in (os.listdir(folder) if os.path.isdir(folder) else []):
+            if entry not in names and not os.path.lexists(Path(into) / entry):  # the first folder wins
+                os.symlink(Path(folder) / entry, Path(into) / entry)
+    return str(into)
+
+
+_SYSTEM_PATH = []
+
+
+def system_path():
+    """The PATH for a test that sets its own: the system folders /usr/bin and /bin, without any of
+    programs(). A test that wrote the folders themselves would start an agent CLI or aws installed
+    there, past the guard."""
+    if not _SYSTEM_PATH:
+        _SYSTEM_PATH.append(without(programs(), ["/usr/bin", "/bin"], Path(os.environ[ENV]) / f"system-{os.getpid()}"))
+    return _SYSTEM_PATH[0]
+
+
 def _finish(folder):
     reached = agent_calls(folder)
     shutil.rmtree(folder, True)

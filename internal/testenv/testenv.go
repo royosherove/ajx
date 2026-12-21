@@ -7,7 +7,9 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/royosherove/ajx/internal/agentconfig"
@@ -111,6 +113,53 @@ func Guard() func(code int) int {
 		}
 		return code
 	}
+}
+
+var systemPath struct {
+	once  sync.Once
+	value string
+}
+
+// SystemPath is the PATH for a test that sets its own: the system folders
+// /usr/bin and /bin, without any of Programs. A test that wrote the folders
+// themselves would start an agent CLI or aws installed there, past the guard.
+func SystemPath() string {
+	systemPath.once.Do(func() {
+		into := filepath.Join(os.Getenv(guardEnv), "system-"+strconv.Itoa(os.Getpid()))
+		systemPath.value = without(Programs(), []string{"/usr/bin", "/bin"}, into)
+	})
+	return systemPath.value
+}
+
+// without returns dirs as a PATH when none of them holds one of programs;
+// else it fills the folder into with links to everything else in them and
+// returns that folder.
+func without(programs, dirs []string, into string) string {
+	skip := map[string]bool{}
+	found := false
+	for _, name := range programs {
+		skip[name] = true
+		for _, dir := range dirs {
+			if _, err := os.Lstat(filepath.Join(dir, name)); err == nil {
+				found = true
+			}
+		}
+	}
+	if !found {
+		return strings.Join(dirs, string(os.PathListSeparator))
+	}
+	if err := os.MkdirAll(into, 0o755); err != nil {
+		panic(err)
+	}
+	for _, dir := range dirs {
+		entries, _ := os.ReadDir(dir)
+		for _, entry := range entries {
+			if !skip[entry.Name()] {
+				_ = os.Symlink(filepath.Join(dir, entry.Name()), filepath.Join(into, entry.Name())) // the first folder wins
+			}
+		}
+	}
+	return into
 }
 
 // standIns reports whether dir holds a stand-in for each of Programs: a

@@ -1,10 +1,14 @@
 package testenv
 
 import (
+	"go/ast"
+	"go/parser"
+	"go/token"
 	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"strings"
 	"testing"
@@ -128,14 +132,12 @@ func TestGuardRefusesAndReportsAnAgentProgram(t *testing.T) {
 // TestMain keeps this suite, too, from starting a real agent program.
 func TestMain(m *testing.M) { GuardMain(m) }
 
-// Every test package starts behind the guard, so a test added anywhere cannot
-// start a real agent program.
-func TestEveryTestPackageStartsBehindTheGuard(t *testing.T) {
+// testFiles calls visit with the repo-relative folder and the path of every
+// Go test file of the repo.
+func testFiles(t *testing.T, visit func(rel, path string)) {
+	t.Helper()
 	_, file, _, _ := runtime.Caller(0)
 	root := filepath.Clean(filepath.Join(filepath.Dir(file), "..", ".."))
-	own := map[string]bool{"internal/testenv": true} // its TestMain is above, unqualified
-	tests := map[string]bool{}
-	guarded := map[string]bool{}
 	err := filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return err
@@ -146,32 +148,136 @@ func TestEveryTestPackageStartsBehindTheGuard(t *testing.T) {
 			}
 			return nil
 		}
-		if !strings.HasSuffix(path, "_test.go") {
-			return nil
-		}
-		rel, _ := filepath.Rel(root, filepath.Dir(path))
-		rel = filepath.ToSlash(rel)
-		tests[rel] = true
-		data, err := os.ReadFile(path)
-		if err != nil {
-			return err
-		}
-		for _, call := range []string{"testenv.Main(", "testenv.GuardMain(", "testenv.Guard("} {
-			if strings.Contains(string(data), "func TestMain(m *testing.M)") && strings.Contains(string(data), call) {
-				guarded[rel] = true
-			}
+		if strings.HasSuffix(path, "_test.go") {
+			rel, _ := filepath.Rel(root, filepath.Dir(path))
+			visit(filepath.ToSlash(rel), path)
 		}
 		return nil
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
+}
+
+// guardsTestMain reports whether the file declares a TestMain whose code
+// calls the guard: the words in a comment or a string do not count.
+func guardsTestMain(t *testing.T, path string) bool {
+	parsed, err := parser.ParseFile(token.NewFileSet(), path, nil, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	found := false
+	for _, decl := range parsed.Decls {
+		fn, ok := decl.(*ast.FuncDecl)
+		if !ok || fn.Recv != nil || fn.Name.Name != "TestMain" || fn.Body == nil {
+			continue
+		}
+		ast.Inspect(fn.Body, func(n ast.Node) bool {
+			call, ok := n.(*ast.CallExpr)
+			if !ok {
+				return true
+			}
+			name := ""
+			switch fun := call.Fun.(type) {
+			case *ast.SelectorExpr:
+				if pkg, ok := fun.X.(*ast.Ident); ok && pkg.Name == "testenv" {
+					name = fun.Sel.Name
+				}
+			case *ast.Ident:
+				if parsed.Name.Name == "testenv" {
+					name = fun.Name
+				}
+			}
+			if name == "Main" || name == "GuardMain" || name == "Guard" {
+				found = true
+			}
+			return true
+		})
+	}
+	return found
+}
+
+// Every test package starts behind the guard, so a test added anywhere cannot
+// start a real agent program.
+func TestEveryTestPackageStartsBehindTheGuard(t *testing.T) {
+	tests := map[string]bool{}
+	guarded := map[string]bool{}
+	testFiles(t, func(rel, path string) {
+		tests[rel] = true
+		if guardsTestMain(t, path) {
+			guarded[rel] = true
+		}
+	})
 	if len(tests) < 20 {
-		t.Fatalf("found only %d test packages under %s", len(tests), root)
+		t.Fatalf("found only %d test packages", len(tests))
 	}
 	for rel := range tests {
-		if !guarded[rel] && !own[rel] {
+		if !guarded[rel] {
 			t.Errorf("%s has tests but no TestMain that calls testenv.GuardMain (or Main, or Guard)", rel)
 		}
+	}
+	// The words alone, in a comment, are not a guard.
+	fake := filepath.Join(t.TempDir(), "x_test.go")
+	if err := os.WriteFile(fake, []byte("package x\n\n// func TestMain(m *testing.M) { testenv.GuardMain(m) }\nfunc TestMain() { println(\"testenv.Guard()\") }\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if guardsTestMain(t, fake) {
+		t.Error("a comment and a string were taken for a guard")
+	}
+}
+
+// A test that sets PATH to the system folders by name drops the stand-ins,
+// and an agent CLI installed in those folders would run. Such a test takes
+// SystemPath instead.
+func TestNoTestSetsPathToTheSystemFoldersByName(t *testing.T) {
+	// internal/plugin is below the guard's own imports; its tests start /bin/sh by its full path only.
+	below := map[string]bool{"internal/plugin": true}
+	literal := regexp.MustCompile(`(Setenv\("PATH",|"PATH=")[^\n]*"[^"\n]*/(usr/|usr/local/)?s?bin\b`)
+	if !literal.MatchString(`t.Setenv("PATH", dir+":/usr/bin:/bin")`) || !literal.MatchString(`"PATH=" + bin + ":/usr/bin:/bin"`) ||
+		literal.MatchString(`t.Setenv("PATH", testenv.SystemPath())`) {
+		t.Fatal("the pattern does not tell the two apart")
+	}
+	testFiles(t, func(rel, path string) {
+		data, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if rel == "internal/testenv" || below[rel] {
+			return
+		}
+		for _, hit := range literal.FindAllString(string(data), -1) {
+			t.Errorf("%s sets PATH to system folders by name; use testenv.SystemPath(): %s", path, hit)
+		}
+	})
+}
+
+func TestSystemPathLeavesOutTheAgentPrograms(t *testing.T) {
+	bare, mixed, into := t.TempDir(), t.TempDir(), filepath.Join(t.TempDir(), "links")
+	for _, file := range []string{filepath.Join(bare, "ls"), filepath.Join(mixed, "ls"), filepath.Join(mixed, "sh"), filepath.Join(mixed, "claude")} {
+		if err := os.WriteFile(file, []byte("#!/bin/sh\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got := without([]string{"claude"}, []string{bare}, into); got != bare {
+		t.Errorf("folders without an agent program must stay as they are: %q", got)
+	}
+	if got := without([]string{"claude"}, []string{bare, mixed}, into); got != into {
+		t.Fatalf("an agent program was left reachable: %q", got)
+	}
+	names, _ := os.ReadDir(into)
+	if len(names) != 2 || names[0].Name() != "ls" || names[1].Name() != "sh" {
+		t.Errorf("links: %v", names)
+	}
+	if target, _ := os.Readlink(filepath.Join(into, "ls")); target != filepath.Join(bare, "ls") {
+		t.Errorf("the first folder must win: %q", target)
+	}
+	t.Setenv("PATH", SystemPath())
+	for _, name := range Programs() {
+		if path, err := exec.LookPath(name); err == nil {
+			t.Errorf("%s is reachable on the system path: %s", name, path)
+		}
+	}
+	if _, err := exec.LookPath("sh"); err != nil {
+		t.Errorf("sh is gone from the system path: %v", err)
 	}
 }
