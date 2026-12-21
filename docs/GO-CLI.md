@@ -330,6 +330,9 @@ and malformed options; for these `message` is the whole sentence that follows
 `error: ` on stderr. Help remains human-readable.
 `ajx console state`, `since`, `wait` and `list --json` print the console's own
 JSON, as in the Python CLI.
+`ajx console stop --all --json` prints `consoles[]` (`pid`, `trial`, `folder`,
+`other_folder`: outside the current folder) and `count` before it stops them;
+`--all` must be written in full there, in both CLIs.
 
 `init --no-input` provides headless next steps; commands quote accepted paths,
 including spaces, and `next_argv` supplies argument arrays for direct execution.

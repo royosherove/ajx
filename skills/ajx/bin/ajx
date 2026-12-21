@@ -841,6 +841,31 @@ def _console_open(trial, args):
     return 0
 
 
+def _announce_stop_all(consoles, as_json):
+    """Print, before any of them is stopped, each console that `console stop --all` will stop, and mark
+    those outside the current folder."""
+    try:
+        cwd = Path.cwd().resolve()
+    except OSError:
+        cwd = None   # the current folder is gone: every console is outside it
+    rows = []
+    for c in consoles:
+        folder = Path(c["trial"]).parent
+        try:
+            folder = folder.resolve()
+        except (OSError, RuntimeError):   # RuntimeError: a loop of links, before Python 3.13
+            pass
+        rows.append({"folder": str(folder), "other_folder": cwd is None or not (folder == cwd or cwd in folder.parents),
+                     "pid": c["pid"], "trial": str(c["trial"])})
+    if as_json:
+        _dump({"consoles": rows, "count": len(rows)})
+    elif rows:
+        print(f"stopping {len(rows)} console(s):")
+        for c, row in zip(consoles, rows):
+            print(f"  pid {c['pid']:>7}  {c['short']}" + ("  (outside the current folder)" if row["other_folder"] else ""))
+    sys.stdout.flush()   # a pipe must get the list before the first signal, not at exit
+
+
 def cmd_console(args):
     act = args.action
     if act == "demo":
@@ -860,8 +885,9 @@ def cmd_console(args):
         if args.trial == "all" and not Path("all").exists():
             args.all = True
         if args.all:
-            count = consolemod.stop_all()
-            print(f"stopped {count} console(s); runs keep going" if count else "no console was running")
+            count = consolemod.stop_all(before=lambda consoles: _announce_stop_all(consoles, args.json))
+            if not args.json:
+                print(f"stopped {count} console(s); runs keep going" if count else "no console was running")
             return 0
         if not args.trial:
             running = consolemod.list_consoles()
@@ -914,6 +940,51 @@ def cmd_console(args):
 class RootParser(argparse.ArgumentParser):
     def format_help(self):
         return banner() + super().format_help()
+
+
+class _StopParser(argparse.ArgumentParser):
+    """The `console stop` parser. --all stops every console, other sessions' too, so a shortened
+    spelling of it is refused wherever it stands: this notes one, and _AllFlag refuses it."""
+    shortened = None
+    words = ()
+
+    def parse_known_args(self, args=None, namespace=None):
+        self.words = list(sys.argv[1:] if args is None else args)
+        return super().parse_known_args(args, namespace)
+
+    def _get_option_tuples(self, option_string):
+        found = super()._get_option_tuples(option_string)
+        if any(match[0].dest == "all" for match in found):
+            self.shortened = option_string.split("=", 1)[0]
+        return found
+
+    def help_first(self):
+        """Whether a help flag stands before the first shortened --all: the words are read left to
+        right, as the Go CLI reads them, so help is printed and nothing is stopped."""
+        for word in self.words:
+            typed = word.split("=", 1)[0]
+            if word == "--":
+                break
+            if _asks_help(word):
+                return True
+            if typed != "--all" and len(typed) > 2 and "--all".startswith(typed):
+                break
+        return False
+
+
+def _asks_help(word):
+    """Only a word that argparse is sure to take for the help flag: -h, -hh, --h, --he, --help."""
+    return (len(word) > 1 and word[0] == "-" and set(word[1:]) == {"h"}) or (len(word) > 2 and "--help".startswith(word))
+
+
+class _AllFlag(argparse.Action):
+    def __init__(self, option_strings, dest, **kwargs):
+        super().__init__(option_strings, dest, nargs=0, default=False, **kwargs)
+
+    def __call__(self, parser, namespace, values, option_string=None):
+        if getattr(parser, "shortened", None) and not parser.help_first():
+            parser.error(f"argument --all: write it in full; {parser.shortened} is not accepted")
+        setattr(namespace, self.dest, True)
 
 
 def main(argv=None):
@@ -971,8 +1042,12 @@ def main(argv=None):
     c.add_argument("trial"); c.add_argument("--port", type=int, default=0); c.add_argument("--open", action="store_true")
     c = acts.add_parser("stop", help="stop this trial's console server, or every one with --all (never a run)",
                         description="Stop console servers. Runs keep going; reopen a console with `ajx console open`.")
+    c.__class__ = _StopParser
     c.add_argument("trial", nargs="?", help="trial.toml or its directory; `all` is the same as --all")
-    c.add_argument("--all", action="store_true", help="stop every console server running for you")
+    c.add_argument("--all", action=_AllFlag,
+                   help="stop every console server running for you, in any folder; must be written in full")
+    c.add_argument("--json", action="store_true", help="print the consoles that --all stops as one JSON document")
+    stop_parser = c
     c = acts.add_parser("list", help="console servers running for you"); c.add_argument("--json", action="store_true")
     c = acts.add_parser("state", help="everything the page shows, as JSON"); c.add_argument("trial")
     c = acts.add_parser("since", help="for agents: what changed after --cursor, as JSON")
@@ -1003,6 +1078,15 @@ def main(argv=None):
         argv = ["--help"]
     if len(argv) >= 2 and argv[0] == "console" and argv[1] not in CONSOLE_ACTIONS and not argv[1].startswith("-"):
         argv.insert(1, "open")   # `ajx console trials/x` opens the console
+    if argv[:2] == ["console", "stop"]:
+        # Refuse a shortened --all before anything else is read, as the Go CLI does (_AllFlag is the
+        # net for a spelling this scan does not see, such as a "--" before `stop`).
+        for word in argv[2:]:
+            typed = word.split("=", 1)[0]
+            if word == "--" or _asks_help(word):
+                break
+            if typed != "--all" and len(typed) > 2 and "--all".startswith(typed):
+                stop_parser.error(f"argument --all: write it in full; {typed} is not accepted")
     args = p.parse_args(argv)
     try:
         return args.fn(args)
