@@ -113,6 +113,14 @@ func lines(text string) []string {
 	return out
 }
 
+// What the form says under a question, in the words the console uses.
+const (
+	reporterHelp  = "Writes the report after the attempt. The same reporter serves every worker."
+	timeLimitHelp = "AJX stops the worker when the time is up. 900 seconds is 15 minutes."
+	attemptsHelp  = "Each attempt is a fresh run of the same task. 1 is enough for a first look."
+	whereHelp     = "On this machine the worker runs as you, so it can use your files and network.\nA container keeps it apart from your files; it still has network access."
+)
+
 // Ask fills o interactively. Values already set (from flags) are the
 // defaults shown in the form. Each step is its own form, so steps that do
 // not apply (a check value after "no check", an image for a local run) are
@@ -237,7 +245,7 @@ func Ask(o *Options, x IO) error {
 		reporterOpts = append(reporterOpts, huh.NewOption(name, name))
 	}
 	if err := run(
-		huh.NewSelect[string]().Title("Reporter").Description("Writes the report after the attempt; fixed across cells").
+		huh.NewSelect[string]().Title("Reporter").Description(reporterHelp).
 			Options(reporterOpts...).Value(&o.Reporter),
 	); err != nil {
 		return err
@@ -273,9 +281,9 @@ func Ask(o *Options, x IO) error {
 		}
 	}
 	if err := run(
-		huh.NewInput().Title("Time limit for the worker (seconds)").Placeholder(strconv.Itoa(DefaultTimeout)).
+		huh.NewInput().Title("Time limit for the worker (seconds)").Description(timeLimitHelp).Placeholder(strconv.Itoa(DefaultTimeout)).
 			Value(&timeout).Validate(intValidator("the time limit", true)),
-		huh.NewInput().Title("Attempts per cell").Placeholder("1").
+		huh.NewInput().Title("Attempts per worker").Description(attemptsHelp).Placeholder("1").
 			Value(&reps).Validate(intValidator("attempts", true)),
 		huh.NewInput().Title("Starting files (optional)").Description("A folder copied into every fresh workspace").
 			Value(&o.Fixture).Validate(func(s string) error {
@@ -287,9 +295,9 @@ func Ask(o *Options, x IO) error {
 			}
 			return nil
 		}),
-		huh.NewSelect[string]().Title("Where does the worker run?").Options(
-			huh.NewOption("local: a fresh directory on this machine (no sandbox)", "local"),
-			huh.NewOption("container: a prepared local Docker image", "container"),
+		huh.NewSelect[string]().Title("Where does the worker run?").Description(whereHelp).Options(
+			huh.NewOption("This machine, in a fresh folder (not a sandbox)", "local"),
+			huh.NewOption("A container (a prepared local Docker image)", "container"),
 		).Value(&env),
 	); err != nil {
 		return err
