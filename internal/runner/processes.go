@@ -56,16 +56,20 @@ func (r *Run) stopRunnerWorker() string {
 }
 
 func (r *Run) ensureWorkerStopped() error {
-	if util.Get(r.State, "worker_cleanup", "confirmed") == true {
-		// A later stage (narration) can have left a container of its own.
+	// A later stage (narration) can have left a container of its own, after
+	// the worker was confirmed stopped and task cleanup ran. That keeps its
+	// own mark, so the task cleanup result is not thrown away.
+	later := util.Get(r.State, "worker_cleanup", "later_stage") == true
+	if later || util.Get(r.State, "worker_cleanup", "confirmed") == true {
 		if reason := r.stopRunnerWorker(); reason != "" {
-			// The earlier record is no longer true. Task cleanup already ran
-			// and keeps its own result.
-			r.State["worker_cleanup"] = M{"status": "unconfirmed", "confirmed": false, "reason": reason}
+			r.State["worker_cleanup"] = M{"status": "unconfirmed", "confirmed": false, "reason": reason, "later_stage": true}
 			if err := r.save(); err != nil {
 				return err
 			}
 			return &ProcessRecoveryError{RunID: r.RunID, Reason: reason}
+		}
+		if later {
+			return r.workerStopped("stopped", "the container a later stage left is confirmed gone")
 		}
 		return nil
 	}
