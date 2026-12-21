@@ -162,6 +162,15 @@ test("a readiness warning is shown as short lines, with plain words for the comm
   assert.equal(gloss("shell startup files are inherited"), null, "an unknown warning gets no invented summary");
 });
 
+test("a fix that picks a stronger model says it can cost more", () => {
+  // The coach's list is built from the page's live state, so this reads the source, as the nothing-lost test below does.
+  const all = fs.readFileSync(path.resolve(__dirname, "../../skills/ajx/assets/console.js"), "utf8");
+  const line = all.split("\n").find((l) => l.includes('fix: "Use sonnet"'));
+  assert.ok(line, "the reporter fix");
+  assert.match(line, /fix: "Use sonnet", cost: "[^"]*cost more[^"]*"/, "the price of the one-press fix is said with it");
+  assert.equal(all.split('fix: "Use sonnet"').length, 2, "one place offers it");
+  assert.doesNotMatch(line, /cost: "[^"]*(per attempt|Sonnet|smaller)/, "no count of reports and no guess at today's model: a run per compared model gets its own report, and the default may be as large");
+  assert.ok(all.includes('fixable(i) && i.cost ? h("div", { class: "cp-w cp-cost", text: i.cost })'), "the words show only with the fix button");
 test("the header button that ends the console does not read as a stop for the run", () => {
   // "Stop" on this page is for a run (Live tab). The header button only closes the console, so it does not use that word.
   const all = fs.readFileSync(path.resolve(__dirname, "../../skills/ajx/assets/console.js"), "utf8");

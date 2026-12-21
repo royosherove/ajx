@@ -36,7 +36,7 @@ from pathlib import Path
 from . import base, plan_edit, plugins, runner, spec as specmod
 from . import model_catalog
 from .report_ui import LABELS, STATUSES
-from .util import SKILL_ROOT, now, parse_ts, read_json, sha256_bytes
+from .util import SKILL_ROOT, now, parse_ts, sha256_bytes
 
 AJX_BIN = SKILL_ROOT / "bin" / "ajx"
 ASSETS = SKILL_ROOT / "assets"
@@ -561,6 +561,34 @@ def _cell_for_run(spec, rid):
     return None
 
 
+def read_json(path, default=None):
+    """A JSON file as the Go console reads it: one that is missing, cannot be read or does not parse
+    gives the default, and each byte that is no UTF-8 becomes one U+FFFD. The console shows a broken
+    run folder; it does not stop on one. (The runner reads with util.read_json and still refuses it.)"""
+    try:
+        text = Path(path).read_bytes().decode("utf-8", "surrogateescape")
+        return json.loads(re.sub("[\udc80-\udcff]", "\ufffd", text))
+    except (OSError, ValueError, RecursionError):
+        return default
+
+
+_RECORDS = (*runner.STAGES, "archived", "paths", "environment_cleanup")
+
+
+def _run_state(d):
+    """A run's state.json as the Go console reads it. A file that holds no object counts as an empty
+    record; so does a stage mark or a record that is no object."""
+    st = read_json(Path(d) / "state.json", {})
+    if not isinstance(st, dict):
+        return {}
+    marks = st.get("stages") if isinstance(st.get("stages"), dict) else {}
+    st = {k: v for k, v in st.items() if k not in _RECORDS or isinstance(v, dict)}
+    st["stages"] = {k: v for k, v in marks.items() if isinstance(v, dict)}
+    if not isinstance(st.get("execute", {}).get("requested"), dict):
+        st.get("execute", {}).pop("requested", None)
+    return st
+
+
 _EXECUTIONS = {}  # run dir -> (file mtimes, summary): the page polls; finished runs do not change
 
 
@@ -605,10 +633,12 @@ def _execution_uncached(spec, d, st):
                            if line.strip()][:1]
         error = next((" ".join(c.split()) for c in candidates if c), None) or f"exit {code}"
     duration = None
-    try:
-        duration = parse_ts(ex["stopped_at"]).timestamp() - parse_ts(ex["started_at"]).timestamp()
-    except (KeyError, TypeError, ValueError):
-        pass
+    began, ended = ex.get("started_at"), ex.get("stopped_at")
+    if began and ended and isinstance(began, str) and isinstance(ended, str):  # a cut-off run has no stop time
+        try:
+            duration = parse_ts(ended).timestamp() - parse_ts(began).timestamp()
+        except (ValueError, OverflowError):
+            pass
     could_not_start = bool(error) and not timed_out and tools == 0 and duration is not None and duration < 120
     return {"exit_code": code, "stop_reason": ex.get("stop_reason"), "timed_out": timed_out,
             "interrupted": bool(ex.get("interrupted")), "tool_calls": tools,
@@ -676,7 +706,7 @@ def journal_progress(trial, out, spec=None):
     seen.mkdir(exist_ok=True)
     changed = False
     for d in sorted(p for p in runs.iterdir() if p.is_dir()):
-        st = read_json(d / "state.json", {}) or {}
+        st = _run_state(d)
         marks = st.get("stages") or {}
         for stage in runner.STAGES:
             mark = marks.get(stage) or {}
@@ -800,7 +830,7 @@ def _journey_view(d, st):
 
 def _run_view(spec, out, rid, planned, feed_limit):
     d = Path(out) / "runs" / rid
-    st = read_json(d / "state.json", {}) or {}
+    st = _run_state(d)
     marks = st.get("stages") or {}
     stages = [{"name": s, "status": (marks.get(s) or {}).get("status"), "at": (marks.get(s) or {}).get("at"),
                "error": _clip((marks.get(s) or {}).get("error"), 300) or None} for s in runner.STAGES]
@@ -1007,7 +1037,7 @@ def _trial_view(trial, spec, error, out):
                       "budget_enforced": c["harness"] == "claude-code"})
     seen = {}
     for d in sorted((Path(out) / "runs").glob("*")) if (Path(out) / "runs").is_dir() else []:
-        harness_name = (((read_json(d / "state.json", {}) or {}).get("execute") or {}).get("requested") or {}).get("harness")
+        harness_name = (((_run_state(d)).get("execute") or {}).get("requested") or {}).get("harness")
         for mid in ((read_json(d / "telemetry.execute.json", {}) or {}).get("model_ids") or []):
             if harness_name and mid and mid not in seen.setdefault(harness_name, []):
                 seen[harness_name].append(mid)
@@ -2120,7 +2150,7 @@ def _handler(app):
             run_id, _, inner = urllib.parse.unquote(rel).partition("/")
             spec, _ = load(app.trial)
             d = output_dir(app.trial, spec) / "runs" / Path(run_id).name
-            root = _workspace(d, read_json(d / "state.json", {}) or {})
+            root = _workspace(d, _run_state(d))
             if root is None or not inner:
                 return self._json(404, {"error": "not found"})
             target = (root / inner).resolve()
