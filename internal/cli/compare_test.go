@@ -671,3 +671,72 @@ func TestCompareDifferencesAlwaysShowADifference(t *testing.T) {
 		})
 	}
 }
+
+// The conditions line says the good news first, and never calls a condition the same when a run did not record it.
+func TestCompareTextSaysWhichConditionsAreTheSame(t *testing.T) {
+	offline(t)
+	out, before, after := exampleRuns(t)
+	_, text, _ := run(t, "compare", before, after)
+	if !strings.Contains(text, "\nSame on both sides: product, harness, harness version, model, agent settings, task text, checks. Not recorded, so not checked: reporter.\n") ||
+		strings.Contains(text, "Not a fair compare") {
+		t.Errorf("text:\n%s", text)
+	}
+	// recorded on one side only: a difference, not "the same"
+	editJSON(t, filepath.Join(after, "run.json"), func(doc util.M) { delete(util.MapOr(doc["agent"]), "model_id") })
+	_, text, _ = run(t, "compare", before, after)
+	if !strings.HasPrefix(text, "Not a fair compare: the sides differ in model.\n  model: example-model -> (not recorded)\n") ||
+		!strings.Contains(text, "\nSame on both sides: product, harness, harness version, agent settings, task text, checks. Not recorded, so not checked: reporter.\n") {
+		t.Errorf("text:\n%s", text)
+	}
+	editJSON(t, filepath.Join(after, "run.json"), func(doc util.M) { util.MapOr(doc["agent"])["model_id"] = "example-model" })
+	// one attempt of two on each side did not record it: the shares are equal, but it was not checked
+	trial := func(name string) string {
+		dir := filepath.Join(t.TempDir(), name)
+		for _, id := range []string{"r1", "r2"} {
+			copyTree(t, filepath.Join(out, "runs", name), filepath.Join(dir, "runs", id))
+		}
+		editJSON(t, filepath.Join(dir, "runs", "r2", "run.json"), func(doc util.M) { delete(util.MapOr(doc["agent"]), "harness_name") })
+		return dir
+	}
+	b, a := trial("baseline-codex-r1"), trial("revised-codex-r1")
+	doc := compareJSON(t, 0, b, a)
+	_, text, _ = run(t, "compare", b, a)
+	if doc["fair"] != true || util.Compact(doc["not_checked"]) != `["harness","reporter"]` ||
+		!strings.Contains(text, "\nSame on both sides: product, harness version, model, agent settings, task text, checks. Not recorded, so not checked: harness, reporter.\n") {
+		t.Errorf("%s\n%s", util.Compact(doc["not_checked"]), text)
+	}
+	// every condition recorded and equal: no second sentence
+	for _, dir := range []string{before, after} {
+		editJSON(t, filepath.Join(dir, "run.json"), func(doc util.M) {
+			doc["reporter"] = util.M{"harness": "demo"}
+			util.MapOr(doc["agent"])["model_id"] = "example-model"
+		})
+	}
+	_, text, _ = run(t, "compare", before, after)
+	if !strings.Contains(text, "\nSame on both sides: product, harness, harness version, model, agent settings, task text, checks, reporter.\n") || strings.Contains(text, "Not recorded") {
+		t.Errorf("text:\n%s", text)
+	}
+}
+
+// The text shows the start of a hash; the JSON keeps it whole. Two hashes with the same start are shown whole.
+func TestCompareTextShortensHashesOnlyWhenTheyStillDiffer(t *testing.T) {
+	offline(t)
+	_, before, after := exampleRuns(t)
+	hash := util.S(util.Get(util.ReadMap(filepath.Join(before, "run.json")), "task_prompt", "sha256"))
+	other := strings.Repeat("ab", 32)
+	editJSON(t, filepath.Join(after, "run.json"), func(doc util.M) { util.MapOr(doc["task_prompt"])["sha256"] = other })
+	doc := compareJSON(t, 0, before, after)
+	if got := util.Compact(util.Maps(doc["differences"])[0]); got != `{"after":["`+other+`"],"before":["`+hash+`"],"what":"task text"}` {
+		t.Errorf("json: %s", got)
+	}
+	_, text, _ := run(t, "compare", before, after)
+	if !strings.Contains(text, "\n  task text: "+hash[:12]+" -> abababababab\n") {
+		t.Errorf("text:\n%s", text)
+	}
+	late := hash[:20] + strings.Repeat("0", 44)
+	editJSON(t, filepath.Join(after, "run.json"), func(doc util.M) { util.MapOr(doc["task_prompt"])["sha256"] = late })
+	_, text, _ = run(t, "compare", before, after)
+	if !strings.Contains(text, "\n  task text: "+hash+" -> "+late+"\n") {
+		t.Errorf("text:\n%s", text)
+	}
+}

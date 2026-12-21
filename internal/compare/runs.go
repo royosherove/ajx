@@ -166,6 +166,15 @@ var conditions = []struct {
 	{"reporter", func(r Run) string { return r.Reporter }},
 }
 
+// ConditionNames lists the conditions Conditions compares, in its order.
+func ConditionNames() []string {
+	var out []string
+	for _, c := range conditions {
+		out = append(out, c.what)
+	}
+	return out
+}
+
 // tally counts the runs of a side by the value they recorded.
 func tally(runs []Run, get func(Run) string) map[string]int {
 	out := map[string]int{}
@@ -196,7 +205,7 @@ func shown(counts map[string]int, runs int, mark bool) []string {
 // Conditions compares what the runs of each side recorded about how they
 // ran. differ lists each condition whose values, or the share of attempts
 // with each value, are not the same on both sides; unchecked names each
-// condition no run recorded.
+// other condition that some run did not record. The rest are the same.
 func Conditions(before, after []Run) (differ []Difference, unchecked []string) {
 	if len(before) == 0 || len(after) == 0 {
 		return nil, nil // a side without runs recorded nothing to compare
@@ -211,7 +220,7 @@ func Conditions(before, after []Run) (differ []Difference, unchecked []string) {
 		case !same:
 			alike := strings.Join(shown(b, len(before), false), "\x00") == strings.Join(shown(a, len(after), false), "\x00")
 			differ = append(differ, Difference{c.what, shown(b, len(before), alike), shown(a, len(after), alike)})
-		case len(b) == 1 && b[""] > 0:
+		case b[""] > 0: // some attempt, in the same share on both sides, did not record it
 			unchecked = append(unchecked, c.what)
 		}
 	}

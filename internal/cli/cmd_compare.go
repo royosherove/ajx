@@ -5,6 +5,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 
@@ -280,6 +281,11 @@ func compareDoc(beforePath, afterPath string) (int, util.M, error) {
 	return code, doc, nil
 }
 
+// compareHash is a sha256 in hex, as the task text and the checks are recorded.
+var compareHash = regexp.MustCompile(`\b[0-9a-f]{64}\b`)
+
+func shortHash(hash string) string { return hash[:12] }
+
 // compareNumber prints a measured value: whole numbers without a fraction.
 func compareNumber(v any, unit string) string {
 	f, ok := util.Num(v)
@@ -305,7 +311,12 @@ func cmdCompare(ns *Namespace) (int, error) {
 		}
 		outln("Not a fair compare: the sides differ in " + strings.Join(what, ", ") + ".")
 		for _, d := range util.Maps(doc["differences"]) {
-			outf("  %s: %s -> %s\n", util.S(d["what"]), strings.Join(util.Strings(d["before"]), ", "), strings.Join(util.Strings(d["after"]), ", "))
+			before, after := strings.Join(util.Strings(d["before"]), ", "), strings.Join(util.Strings(d["after"]), ", ")
+			// a hash is shown by its start, unless the two sides would then read the same
+			if b, a := compareHash.ReplaceAllStringFunc(before, shortHash), compareHash.ReplaceAllStringFunc(after, shortHash); b != a {
+				before, after = b, a
+			}
+			outf("  %s: %s -> %s\n", util.S(d["what"]), before, after)
 		}
 		outln("  A change below may come from that difference and not from the product.")
 		outln()
@@ -334,8 +345,28 @@ func cmdCompare(ns *Namespace) (int, error) {
 		}
 		outf("%-7s %s (%s, %s%s)\n", strings.ToUpper(name[:1])+name[1:]+":", util.S(side["path"]), attemptsText(n), asks, version)
 	}
-	if unchecked := util.Strings(doc["not_checked"]); len(unchecked) > 0 {
-		outln("Not checked, because no run recorded it: " + strings.Join(unchecked, ", ") + ".")
+	settled := map[string]bool{} // conditions that differ or were not checked
+	for _, d := range util.Maps(doc["differences"]) {
+		settled[util.S(d["what"])] = true
+	}
+	unchecked := util.Strings(doc["not_checked"])
+	for _, what := range unchecked {
+		settled[what] = true
+	}
+	var same, conditions []string
+	for _, what := range compare.ConditionNames() {
+		if !settled[what] {
+			same = append(same, what)
+		}
+	}
+	if len(same) > 0 {
+		conditions = append(conditions, "Same on both sides: "+strings.Join(same, ", ")+".")
+	}
+	if len(unchecked) > 0 {
+		conditions = append(conditions, "Not recorded, so not checked: "+strings.Join(unchecked, ", ")+".")
+	}
+	if len(conditions) > 0 && util.Int(util.Get(doc, "before", "attempts"), 0) > 0 && util.Int(util.Get(doc, "after", "attempts"), 0) > 0 {
+		outln(strings.Join(conditions, " "))
 	}
 	for _, w := range util.Strings(doc["warnings"]) {
 		outln("! " + w)
