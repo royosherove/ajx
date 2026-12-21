@@ -439,6 +439,8 @@ def options(trial, model):
     profiles = raw.get("auth") or {}
     harnesses = []
     for name in plugins.names("harness"):
+        if name in (raw.get("adapters") or {}):
+            continue  # the trial's adapter of this name is the one that runs: its row follows
         cls = plugins.get("harness", name)
         try:
             installed = bool(cls().available())
@@ -450,9 +452,11 @@ def options(trial, model):
                           "clean": bool(getattr(cls, "clean_supported", False)),
                           "default_auth": getattr(cls, "default_auth", "inherit"), "effort": name in EFFORT,
                           "models": KNOWN_MODELS.get(name, []), "model_hint": model_catalog.hint(name)})
-    for adapter in raw.get("adapters") or {}:
+    for adapter, conf in (raw.get("adapters") or {}).items():
+        # As the adapter itself answers (builtin/generic.py Declarative): clean when it declares how.
         harnesses.append({"name": adapter, "label": adapter, "installed": True, "verified": False, "reporter": False,
-                          "clean": False, "default_auth": "inherit", "effort": True, "models": [],
+                          "clean": isinstance(conf, dict) and ("clean_args" in conf or "clean_env" in conf),
+                          "default_auth": "inherit", "effort": True, "models": [],
                           "model_hint": model_catalog.hint(adapter)})
     auth = {}
     for h in harnesses:
