@@ -371,6 +371,23 @@ func CleanupStatus(cleanup any) string {
 	return Value(cleanup)
 }
 
+// noEnvironment is true when the run worked in a plain local folder: no
+// environment record, no cleanup record, the local runner.
+func noEnvironment(run M) bool {
+	environment, isRecord := run["execution_environment"].(M)
+	return run["environment_cleanup"] == nil && (run["execution_environment"] == nil || isRecord && len(environment) == 0) &&
+		pyfmt.Equal(rec(run["runner"])["type"], "local")
+}
+
+// RunCleanupStatus is the cleanup status of a run; a run in a plain local
+// folder has nothing to release.
+func RunCleanupStatus(run M) string {
+	if noEnvironment(run) {
+		return "not needed"
+	}
+	return CleanupStatus(run["environment_cleanup"])
+}
+
 // CleanupProblem reports whether environment cleanup is not confirmed.
 func CleanupProblem(cleanup any) bool {
 	r := rec(cleanup)
@@ -412,7 +429,7 @@ func ConfigurationValues(run M) [][2]string {
 		{"Skills mode / selection (declared)", ExtensionSummary(configuration, "skills")},
 		{"Plugins mode / selection (declared)", ExtensionSummary(configuration, "plugins")},
 		{"Hooks mode / selection (declared)", ExtensionSummary(configuration, "hooks")},
-		{"Environment cleanup", CleanupStatus(run["environment_cleanup"])},
+		{"Environment cleanup", RunCleanupStatus(run)},
 	}
 }
 
@@ -638,9 +655,11 @@ func ConfigurationSection(run M) string {
 	if CleanupProblem(cleanup) {
 		tone = "bad"
 	}
-	b.WriteString(`<h3>Environment cleanup</h3>` + Badge(CleanupStatus(cleanup), tone))
+	b.WriteString(`<h3>Environment cleanup</h3>` + Badge(RunCleanupStatus(run), tone))
 	if cleanup != nil {
 		b.WriteString(`<pre>` + Esc(pyfmt.Dumps(cleanup, pyfmt.DumpOpts{Indent: 2, Ordered: true})) + `</pre>`)
+	} else if noEnvironment(run) {
+		b.WriteString(`<p class="small">No environment was recorded for this run and its recorded runner is local, a plain local folder, so AJX had nothing to release.</p>`)
 	}
 	b.WriteString(`<p class="small">Environment release is separate from task teardown and task verification.</p></section>`)
 	return b.String()
@@ -656,9 +675,29 @@ func EnvironmentCleanupNotice(run M, prefix string) string {
 		`<a href="` + Esc(prefix) + `run.json">Inspect environment cleanup</a>.</div>`
 }
 
-// ReviewNotice warns about an incomplete review, failed extraction or unconfirmed cleanup.
+// SimulatedNotice is shown first on a run page: a harness that calls no model
+// reports the model "simulated" and says so in a limitation that starts with
+// "Simulated".
+func SimulatedNotice(run M) string {
+	if !pyfmt.Equal(rec(run["agent"])["model_id"], "simulated") {
+		return ""
+	}
+	var notes []string
+	for _, n := range util.List(run["limitations"]) {
+		if s, ok := n.(string); ok && strings.HasPrefix(s, "Simulated") {
+			notes = append(notes, s)
+		}
+	}
+	if len(notes) == 0 {
+		return ""
+	}
+	return `<div class="notice"><strong>Simulated run.</strong> ` + Esc(strings.Join(notes, " ")) + `</div>`
+}
+
+// ReviewNotice names a simulated run and warns about an incomplete review, failed extraction or unconfirmed cleanup.
 func ReviewNotice(run, data M) string {
 	var b strings.Builder
+	b.WriteString(SimulatedNotice(run))
 	if pyfmt.Equal(run["review_status"], "incomplete") {
 		b.WriteString(`<div class="notice bad"><strong>Review incomplete.</strong> The journey or extraction is missing. ` +
 			`The number of asks cannot establish a clean result.</div>`)
@@ -1002,20 +1041,12 @@ func JourneyMap(run M, events []M, marks map[string]*Mark) string {
 	if len(shown) == 0 {
 		return `<div class="empty">No event map is available. Read the narrative and its evidence limits below.</div>`
 	}
-	width := len(shown)*164 + 30
-	if width < 660 {
-		width = 660
-	}
+	// Each step is a box that wraps: the whole text shows, at any width, with no sideways scroll.
 	var b strings.Builder
-	fmt.Fprintf(&b, `<div class="journey-map" tabindex="0" role="region" aria-label="Scrollable recorded event map">`+
-		`<svg xmlns="http://www.w3.org/2000/svg" width="%d" height="178" viewBox="0 0 %d 178" role="img" aria-labelledby="map-title map-desc">`, width, width)
-	b.WriteString(`<title id="map-title">Recorded agent journey</title><desc id="map-desc">Selected events in recorded order. ` +
-		`Each node links to the complete event table. Arrows indicate order, not proven causation.</desc>` +
-		`<defs><marker id="arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="5" markerHeight="5" orient="auto">` +
-		`<path d="M 0 0 L 10 5 L 0 10 z" fill="#9eb4d6"/></marker></defs>`)
-	for i, g := range shown {
+	b.WriteString(`<div class="journey-map"><ol class="journey-steps">`)
+	for _, g := range shown {
 		event := g.event
-		x, eid := 25+i*164, util.S(event["eid"])
+		eid := util.S(event["eid"])
 		kinds := marks[eid].Labels
 		label := "Event"
 		if len(kinds) > 0 {
@@ -1030,31 +1061,17 @@ func JourneyMap(run M, events []M, marks map[string]*Mark) string {
 		if l, ok := Labels[label]; ok {
 			icon, tone = l[0], l[1]
 		}
-		if i > 0 {
-			fmt.Fprintf(&b, `<path class="route" d="M%d 71 H%d" marker-end="url(#arrow)"/>`, x-25, x-3)
-		}
 		action := pyfmt.CollapseSpace(pyfmt.Str(firstTruthy(event["input"], event["text"], event["name"], "Recorded event")))
-		short := util.Clip(action, 22)
-		if util.RuneLen(action) > 22 {
-			short += "…"
-		}
-		var shape string
-		if util.Contains(kinds, "Fork") {
-			shape = fmt.Sprintf(`<path class="node %s" d="M%d 33 H%d L%d 71 L%d 109 H%d L%d 71 Z"/>`, tone, x+12, x+123, x+142, x+123, x+12, x-7)
-		} else {
-			shape = fmt.Sprintf(`<rect class="node %s" x="%d" y="33" width="140" height="76" rx="9"/>`, tone, x)
-		}
 		references := eid
 		if len(g.refs) > 1 {
 			references = eid + "–" + g.refs[len(g.refs)-1]
 		}
-		b.WriteString(`<a href="#` + eid + `" aria-label="` + Esc(references) + `: ` + Esc(label) + `"><title>` + Esc(action) + `</title>` + shape)
-		fmt.Fprintf(&b, `<text x="%d" y="56" class="step-label">%s %s</text>`, x+10, icon, Esc(label))
-		fmt.Fprintf(&b, `<text x="%d" y="77" class="step-meta">%s</text>`, x+10, Esc(references))
-		fmt.Fprintf(&b, `<text x="%d" y="96" class="step-title">%s</text>`, x+10, Esc(short))
-		fmt.Fprintf(&b, `<text x="%d" y="131" class="step-meta">%s</text></a>`, x+10, Esc(Elapsed(run, event)))
+		b.WriteString(`<li class="step ` + tone + `"><a href="#` + eid + `" aria-label="` + Esc(references) + `: ` + Esc(label) + `">` +
+			`<span class="step-label">` + icon + ` ` + Esc(label) + `</span>` +
+			`<span class="step-meta">` + Esc(references) + ` · ` + Esc(Elapsed(run, event)) + `</span>` +
+			`<span class="step-title">` + Esc(action) + `</span></a></li>`)
 	}
-	b.WriteString("</svg></div>")
+	b.WriteString("</ol></div>")
 	count := 0
 	for _, g := range shown {
 		count += len(g.refs)
@@ -1063,7 +1080,8 @@ func JourneyMap(run M, events []M, marks map[string]*Mark) string {
 	if len(groups) > 24 {
 		limited = "; map limited to the first 24 steps"
 	}
-	fmt.Fprintf(&b, `<p class="small muted">%d steps summarize %d of %d recorded events%s. Consecutive events with the same annotation share a node. Arrows show recorded order.</p>`,
+	fmt.Fprintf(&b, `<p class="small muted">%d steps summarize %d of %d recorded events%s. Consecutive events with the same annotation share a step. Steps are in recorded order; `+
+		`the order does not prove a cause. Each step links to the event table.</p>`,
 		len(shown), count, len(events), limited)
 	return b.String()
 }
@@ -1212,10 +1230,10 @@ func JourneyBody(run, data, tel, summary M, markdown string) string {
 		`<a href="#account">Read the first-person account</a></div>` + JourneyMap(run, events, marks) +
 		`<details><summary>AJX annotation legend</summary><div class="legend">` + legend.String() + `</div>` +
 		`<p class="small muted">A label describes an observation. It does not assign a severity or prove a cause.</p></details></section>` +
-		happenings +
 		`<section class="section" id="account"><h2>First-person account</h2>` +
 		`<p class="section-intro">` + Esc(util.Or(run["journey_provenance"], "Provenance unavailable")) + `</p>` +
 		`<article class="panel narrative">` + mdlite.Render(cited) + "</article></section>" +
+		happenings +
 		ConfigurationSection(run)
 }
 
@@ -1311,15 +1329,40 @@ func consistencyOrder(consistency M) []string {
 // ConsistencyOrder lists consistency keys in the order Python builds them.
 func ConsistencyOrder(consistency M) []string { return consistencyOrder(consistency) }
 
+// OverviewTitle is the index.html title: a compare page needs more than one run.
+func OverviewTitle(product any, runs int) string {
+	if runs == 1 {
+		return pyfmt.Str(product) + ": run overview"
+	}
+	return pyfmt.Str(product) + ": compare runs"
+}
+
+// OverviewSubtitle is the line under the index.html title.
+func OverviewSubtitle(trialID any, runs, configurations int) string {
+	if runs == 1 {
+		return pyfmt.Str(trialID) + " / 1 run"
+	}
+	return fmt.Sprintf("%s / %d runs / %d configurations", pyfmt.Str(trialID), runs, configurations)
+}
+
 // MatrixBody is the index.html body comparing runs.
 func MatrixBody(spec M, rows, cells []M, consistency M, registers map[string]M, markdown string, clusters []M) string {
 	product := util.Get(spec, "trial", "product")
 	var out []string
-	out = append(out, `<section class="section" data-filter-scope="runs"><div class="section-heading">`+
-		`<h2>Asks by configuration</h2>`+
-		fmt.Sprintf(`<p>%d runs across %d configurations</p></div>`, len(rows), len(cells))+
-		`<p class="section-intro">Read the requested changes side by side. Each column retains its product version, `+
-		`agent, evidence status, and measured costs.</p>`)
+	// One run has nothing to compare it with: the page then speaks of that run.
+	single := len(rows) == 1
+	if single {
+		out = append(out, `<section class="section" data-filter-scope="runs"><div class="section-heading">`+
+			`<h2>What this run asked for</h2><p>1 run</p></div>`+
+			`<p class="section-intro">The changes this run asked the product for, with its evidence status and measured costs. `+
+			`Record another run of this trial to compare runs side by side.</p>`)
+	} else {
+		out = append(out, `<section class="section" data-filter-scope="runs"><div class="section-heading">`+
+			`<h2>Asks by configuration</h2>`+
+			fmt.Sprintf(`<p>%d runs across %d configurations</p></div>`, len(rows), len(cells))+
+			`<p class="section-intro">Read the requested changes side by side. Each column retains its product version, `+
+			`agent, evidence status, and measured costs.</p>`)
+	}
 	if !util.Truthy(consistency["wall_clock_comparable"]) {
 		out = append(out, `<div class="notice warn"><strong>Concurrent runs.</strong> Wall-clock values are shown for context and are not comparable.</div>`)
 	}
@@ -1335,7 +1378,9 @@ func MatrixBody(spec M, rows, cells []M, consistency M, registers map[string]M, 
 	for _, h := range util.Uniq(harnesses) {
 		hk = append(hk, [2]string{h, h})
 	}
-	out = append(out, Toolbar("runs", hk, [][2]string{{"asks", "Most asks"}, {"elapsed", "Longest task time"}, {"failed", "Most failed calls"}}, true))
+	if !single {
+		out = append(out, Toolbar("runs", hk, [][2]string{{"asks", "Most asks"}, {"elapsed", "Longest task time"}, {"failed", "Most failed calls"}}, true))
+	}
 	out = append(out, `<div class="compare-grid" data-items>`)
 	for i, row := range rows {
 		data := registers[util.S(row["dir"])]
@@ -1358,10 +1403,13 @@ func MatrixBody(spec M, rows, cells []M, consistency M, registers map[string]M, 
 		if len(unknown) > 0 {
 			header = append(header, `<span class="run-unknown">Unknown: `+strings.Join(unknown, ", ")+`</span>`)
 		}
+		pick := `<label class="select-run js-only"><input type="checkbox" data-select-run checked>` + Esc(row["run_id"]) + `</label>`
+		if single {
+			pick = `<p class="run-id">` + Esc(row["run_id"]) + `</p>`
+		}
 		out = append(out, fmt.Sprintf(`<article class="run-card" data-item data-order="%d" data-kinds="%s" `, i, Esc(row["harness"]))+
 			fmt.Sprintf(`data-asks="%d" data-elapsed="%s" data-failed="%s">`, len(asks), Esc(row["elapsed_seconds"]), Esc(row["failed_tool_calls"]))+
-			`<header><p class="run-verdict">`+Status(row["verified"])+`</p><label class="select-run js-only"><input type="checkbox" data-select-run checked>`+
-			Esc(row["run_id"])+`</label><h3>`+Esc(product)+` `+Esc(util.Or(row["product_version"], "unknown version"))+`</h3>`+
+			`<header><p class="run-verdict">`+Status(row["verified"])+`</p>`+pick+`<h3>`+Esc(product)+` `+Esc(util.Or(row["product_version"], "unknown version"))+`</h3>`+
 			`<div class="run-config"><strong>`+Esc(row["harness"])+`</strong><br>`+Esc(model)+`<br>`+
 			Esc(row["config"])+` configuration · `+Esc(row["run_id"])+`<br>`+strings.Join(header, "<br>")+`</div>`+
 			`<dl class="run-facts"><div><dt>Task time</dt>`+
@@ -1408,11 +1456,15 @@ func MatrixBody(spec M, rows, cells []M, consistency M, registers map[string]M, 
 			`<a href="`+prefix+`pretty-journey.html">Journey</a></footer></article>`)
 	}
 	out = append(out, `</div><p class="empty" data-empty hidden>No runs match the current selection. Reset to see the complete matrix.</p></section>`)
-	out = append(out, `<section class="section" id="measurements"><h2>Technical comparison</h2>`+
+	measurements := "Technical comparison"
+	if single {
+		measurements = "Run measurements"
+	}
+	out = append(out, `<section class="section" id="measurements"><h2>`+measurements+`</h2>`+
 		`<p class="section-intro">Complete run measurements. Missing telemetry stays unavailable. `+
 		`Output tokens use each model’s tokenizer; provider dollars and credits keep separate units.</p>`+
 		`<p class="scroll-hint" data-scroll-hint>Scroll the table sideways to see all 12 columns.</p>`+
-		`<div class="table-wrap" tabindex="0" role="region" aria-label="Technical comparison table"><table><thead><tr>`)
+		`<div class="table-wrap" tabindex="0" role="region" aria-label="`+measurements+` table"><table><thead><tr>`)
 	headings := []string{"Run / product version", "Harness / model", "Environment / backend", "Agent profile / extensions",
 		"Environment cleanup", "Verified", "Task time", "Calls / failed", "Output tokens", "Asks", "Provider USD", "Credits"}
 	var th strings.Builder

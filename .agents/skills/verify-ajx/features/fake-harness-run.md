@@ -50,6 +50,6 @@ Preconditions:
 - A trial with no `[reporter]` table reports with the first real agent CLI on the machine. Only run trials made by `$V fake-trial` or the console demo.
 - A fake worker without the `resume` line ends with `narrate ERR` and exit code `1`, because the simulated reporter cannot reconstruct a journey. The fixture has the line; keep it.
 - The asks page of a fake run says `No asks extracted`. That is the simulated reporter's canned answer, not a defect.
-- The fake trial's `workspace_root` is relative, so workspaces appear under `scratch/work/workspaces` while a run is in progress. The console demo uses `/tmp` instead.
+- The fake trial's `workspace_root` is relative, so workspaces appear under `scratch/work/workspaces` while a run is in progress. The console demo keeps them in its own `.ajx-workspaces`.
 - Changing a trial after a run and running again is refused: a changed configuration needs a new output folder. Make a new fake trial instead.
 - Interrupting a run (SIGINT, exit code `130`, cleanup first) is covered by the repository's parity tests, not by this recipe.
