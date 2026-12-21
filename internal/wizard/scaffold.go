@@ -14,6 +14,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/royosherove/ajx/internal/environments"
 	"github.com/royosherove/ajx/internal/modelcatalog"
@@ -64,10 +65,14 @@ func EnforcesBudget(harness string) bool { return harness == "claude-code" }
 // budgetNote says what happens to max_budget_usd with this harness. A plugin
 // harness may forward the cap or not, so nothing is claimed for it.
 func budgetNote(harness string) string {
+	source := plugin.Source("harness", harness)
+	// A plugin chooses its harness name; escaped, it cannot end the comment line.
+	quoted := tomlString(harness)
+	harness = quoted[1 : len(quoted)-1]
 	switch {
 	case EnforcesBudget(harness):
 		return "worker spend cap per run in USD, enforced by " + harness + "; narration and reporter calls are extra"
-	case plugin.Source("harness", harness) == "builtin":
+	case source == "builtin":
 		return "not enforced by " + harness + ": timeout_seconds is what limits a run"
 	}
 	return "ajx cannot tell whether " + harness + " enforces this: count on timeout_seconds to limit a run"
@@ -234,6 +239,14 @@ func Resolve(o *Options) error {
 	if o.Product == "" {
 		return spec.Errorf("--product must not be empty")
 	}
+	// TOML and the task prompt are UTF-8: other bytes would be written as something else.
+	// (The image has its own stricter check above.)
+	texts := append([]string{o.Product, o.Task, o.ProductVersionCmd, o.Fixture, o.Model, o.ReporterModel}, o.Materials...)
+	for _, text := range append(append(texts, o.Checks...), o.CheckNames...) {
+		if !utf8.ValidString(text) {
+			return spec.Errorf("init values must be valid UTF-8 text")
+		}
+	}
 	if o.ID != "" && !trialSlug.MatchString(o.ID) {
 		return spec.Errorf("--id must be a short lowercase slug")
 	}
@@ -347,8 +360,8 @@ func Warnings(o Options) []string {
 	return out
 }
 
-// tomlString quotes a TOML basic string. Plain values match the Python
-// template's raw substitution.
+// tomlString quotes a TOML basic string, so a value can never end its own
+// string or start a new line. The Python CLI's _toml_string writes the same bytes.
 func tomlString(s string) string {
 	var b strings.Builder
 	b.WriteByte('"')
@@ -463,8 +476,10 @@ func Render(o Options, trialDir string) (string, string, error) {
 			}
 			blocks = append(blocks, b)
 		}
-		marker := "# [[teardown]]"
-		t = strings.Replace(t, marker, strings.Join(blocks, "\n")+"\n"+marker, 1)
+		// The markers are matched at the start of a line: a value is one escaped
+		// line after its key, so it can never be taken for one.
+		marker := "\n# [[teardown]]"
+		t = strings.Replace(t, marker, "\n"+strings.Join(blocks, "\n")+marker, 1)
 	}
 	if o.ReporterModel != "" {
 		t = strings.Replace(t, "# model = \"your-model\"\n", "model = "+tomlString(o.ReporterModel)+"\n", 1)
@@ -475,7 +490,7 @@ func Render(o Options, trialDir string) (string, string, error) {
 	if o.Environment == "container" {
 		t = replaceLine(t, "# environment = \"developer\"", "environment = \"container\"            # [environments.container] above", false)
 		block := containerProfile(o.Image)
-		t = strings.Replace(t, "[reporter]", block+"\n[reporter]", 1)
+		t = strings.Replace(t, "\n[reporter]", "\n"+block+"\n[reporter]", 1)
 	}
 	return t, renderPrompt(o), nil
 }
@@ -513,8 +528,12 @@ func renderPrompt(o Options) string {
 	return b.String()
 }
 
-// fixturePath is the fixture_dir value: relative to the trial directory
-// when inside it, else absolute. It must exist.
+// fixturePath is the fixture_dir value. A relative path stays relative: it is
+// rewritten from the working directory to the trial directory, which is where
+// the loader reads it from, so the file holds no absolute path (a fixture in
+// another tree is still reached by its folder names, after the ".." parts). An
+// absolute path stays absolute, except inside the trial directory, where it
+// is written relative so that it moves with the trial. The folder must exist.
 func fixturePath(given, trialDir string) (string, error) {
 	abs, err := filepath.Abs(given)
 	if err != nil {
@@ -523,7 +542,15 @@ func fixturePath(given, trialDir string) (string, error) {
 	if st, err := os.Stat(abs); err != nil || !st.IsDir() {
 		return "", spec.Errorf("fixture directory not found: %s", abs)
 	}
-	if rel, err := filepath.Rel(trialDir, abs); err == nil && !strings.HasPrefix(rel, "..") {
+	// Compare real folders (the trial directory is already resolved), but keep
+	// the fixture's own name: a fixture that is a link stays that link.
+	parent, err := ResolvePath(filepath.Dir(abs))
+	if err != nil {
+		return "", err
+	}
+	rel, err := filepath.Rel(trialDir, filepath.Join(parent, filepath.Base(abs)))
+	inside := err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
+	if err == nil && (inside || !filepath.IsAbs(given)) {
 		return filepath.ToSlash(rel), nil
 	}
 	return abs, nil
