@@ -275,6 +275,18 @@ class MdliteTest(unittest.TestCase):
         self.assertIn('<a href="http://x">l</a>', html)
         self.assertIn("echo &lt;hi&gt;", html)
 
+    def test_blank_lines_between_items_keep_one_list(self):
+        for text, want in {
+            "1. a\n\n2. b\n\n\n3. c": "<ol><li>a</li><li>b</li><li>c</li></ol>",
+            "- a\n\n- b": "<ul><li>a</li><li>b</li></ul>",
+            "1. a\n\n- b": "<ol><li>a</li></ol>\n<ul><li>b</li></ul>",
+            "1. a\n\ntext\n\n2. b": "<ol><li>a</li></ol>\n<p>text</p>\n<ol><li>b</li></ol>",
+            "1. a\n\n## H\n\n2. b": '<ol><li>a</li></ol>\n<h2 id="h">H</h2>\n<ol><li>b</li></ol>',
+            "1. a\n\n": "<ol><li>a</li></ol>",
+            "1. a\n\n   more\n\n2. b": "<ol><li>a</li></ol>\n<p>more</p>\n<ol><li>b</li></ol>",
+        }.items():
+            self.assertEqual(mdlite.render(text), want, text)
+
 
 class FakeHarness(Harness):
     """Deterministic harness: writes a file, emits two events, supports narrate."""
@@ -1550,6 +1562,27 @@ class PublicReportViewTest(unittest.TestCase):
         for url in ("javascript:alert", "data:text/html,x", "vbscript:fake", "http://[bad"):
             self.assertIn('href="#"', mdlite.inline(f"[unsafe]({url})"))
 
+
+    def test_simulated_run_is_named_at_the_top(self):
+        from ajx import report_ui
+        note = "Simulated worker (demo <x>): scripted events; no agent or model was called."
+        simulated = {"model_id": "simulated"}
+        run = {"agent": simulated, "limitations": ["codex usage is partial", note, 3]}
+        data = {"extraction_status": "ok"}
+        want = ('<div class="notice"><strong>Simulated run.</strong> Simulated worker (demo &lt;x&gt;): '
+                'scripted events; no agent or model was called.</div>')
+        for body in (report_ui.run_body(run, data, {}, "", True), report_ui.journey_body(run, data, {}, {}, "")):
+            self.assertTrue(body.startswith(want), body[:200])
+            self.assertNotIn("codex usage is partial", body[:body.index("summary-strip")])
+        self.assertEqual(report_ui.run_body(run, data, {}, "", True).count("no agent or model was called"), 2)
+        for limits in (None, [], ["Not Simulated", "simulated in lower case", {"x": "Simulated"}]):
+            self.assertNotIn("Simulated run.", report_ui.run_body({"agent": simulated, "limitations": limits}, data, {}, "", True))
+        self.assertEqual(report_ui.simulated_notice({"agent": simulated, "limitations": "Simulated text, not a list"}), "")
+        # A real model's run is never called simulated, whatever its limitations begin with.
+        for agent in (None, {"model_id": "gpt-x"}, {"model_requested": "simulated"}):
+            real = {"agent": agent, "limitations": ["Simulated annealing in the product makes results vary."]}
+            self.assertNotIn("Simulated run.", report_ui.run_body(real, data, {}, "", True))
+        self.assertIn(".notice { overflow-wrap: anywhere }", (HERE.parent / "assets" / "report.css").read_text(encoding="utf-8"))
 
     def test_matrix_comparability_shows_plain_values(self):
         from ajx import report_ui
