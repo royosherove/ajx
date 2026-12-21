@@ -901,6 +901,22 @@ def _announce_stop_all(consoles, as_json):
     sys.stdout.flush()   # a pipe must get the list before the first signal, not at exit
 
 
+def _report_stop_all(results, as_json):
+    """Say what `console stop --all` did and return the exit code: 1 when a console is still running.
+    With --json the list was the answer; only the consoles that were not stopped are added, on stderr."""
+    if not as_json:
+        stopped = sum(1 for _, outcome, _ in results if outcome == "stopped")
+        ended = sum(1 for _, outcome, _ in results if outcome == "ended")
+        print(f"stopped {stopped} console(s); runs keep going" if results else "no console was running")
+        if ended:
+            print(f"{ended} console(s) had already ended")
+        sys.stdout.flush()
+    failed = [(c, why) for c, outcome, why in results if outcome == "failed"]
+    for c, why in failed:
+        print(f"console stop: pid {c['pid']} ({c['short']}) was not stopped: {why}", file=sys.stderr)
+    return 1 if failed else 0
+
+
 def cmd_console(args):
     act = args.action
     if act == "demo":
@@ -920,10 +936,8 @@ def cmd_console(args):
         if args.trial == "all" and not Path("all").exists():
             args.all = True
         if args.all:
-            count = consolemod.stop_all(before=lambda consoles: _announce_stop_all(consoles, args.json))
-            if not args.json:
-                print(f"stopped {count} console(s); runs keep going" if count else "no console was running")
-            return 0
+            results = consolemod.stop_all(before=lambda consoles: _announce_stop_all(consoles, args.json))
+            return _report_stop_all(results, args.json)
         if not args.trial:
             running = consolemod.list_consoles()
             return _fail("console stop: name a trial, or stop every console with: ajx console stop --all"
