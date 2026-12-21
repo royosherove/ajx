@@ -1026,6 +1026,54 @@ class EnvCheckTest(unittest.TestCase):
             if want:
                 self.assertIn("--profile", envcheck.collision_text(want, auth_obj, view))
 
+    def test_aws_identity_is_asked_only_of_cells_whose_harness_uses_it(self):
+        # A shell with CLAUDE_CODE_USE_BEDROCK set must not make a declared shell worker answer for
+        # an AWS sign-in it does not use; the claude-code cell beside it is still checked.
+        fake, calls = self.tmp / "awsbin" / "aws", self.tmp / "aws.calls"
+        fake.parent.mkdir()
+        fake.write_text(f'#!/bin/sh\necho "$@" >> "{calls}"\necho acct-synthetic\n')
+        fake.chmod(0o755)
+        count = lambda: len(calls.read_text().splitlines()) if calls.exists() else 0  # noqa: E731
+        adapter = '[adapters.shellworker]\nexecute = ["/bin/sh", "-c", "true"]\n'
+        shell_cell = '[[cells]]\nid = "s"\nharness = "shellworker"\n'
+        caller = {"PATH": f"{fake.parent}{os.pathsep}{os.environ['PATH']}", "CLAUDE_CODE_USE_BEDROCK": "1",
+                  "CLAUDE_CONFIG_DIR": str(self.tmp / "empty-config"), "CLAUDE_CODE_SHELL": "/bin/sh", "SHELL": "/bin/sh"}
+        # the caller's own agent-session variables would tell the two harnesses' environments apart
+        caller = {**{k: v for k, v in os.environ.items() if not k.startswith("CLAUDE")}, **caller}
+        with mock.patch.dict(os.environ, caller, clear=True):
+            checks, view, auth = self._inspect(adapter, shell_cell, identities=True)
+            self.assertEqual((count(), checks["auth_identity"], checks["default_aws_identity"]), (0, None, None))
+            self.assertFalse(envcheck.uses_aws(specmod.load(self.tmp / "trial.toml"), auth, view))
+            self.assertIn("AWS_PROFILE", auth.model_vars(view["effective"]))  # it may still read them
+            named = specmod.load(_trial(self.tmp, '[auth.named]\ntype = "inherit"\nidentity_cmd = ["aws", "sts", "get-caller-identity"]\n'
+                                        + adapter, shell_cell + 'auth = "named"\n'))
+            self.assertEqual(specmod.auth_for(named, named["cells"][0]).identity(dict(os.environ)), "acct-synthetic")
+            calls.unlink()
+
+            checks, _, _ = self._inspect(adapter, '[[cells]]\nid = "c"\nharness = "claude-code"\n' + shell_cell, identities=True)
+            self.assertEqual((count(), checks["auth_identity"], checks["default_aws_identity"]["output"]),
+                             (2, "acct-synthetic", "acct-synthetic"))
+
+            # The task's own aws identity command still brings the default identity for any worker.
+            checks, _, _ = self._inspect('identity_cmd = "aws sts get-caller-identity --profile task-prof"\n' + adapter,
+                                         shell_cell, identities=True)
+            self.assertEqual((checks["auth_identity"], checks["default_aws_identity"]["output"]), (None, "acct-synthetic"))
+
+            # So does an auth profile that names its own identity command: it says the adapter signs in.
+            checks, _, _ = self._inspect('[auth.named]\ntype = "inherit"\nidentity_cmd = ["aws", "sts", "get-caller-identity"]\n'
+                                         + adapter, shell_cell + 'auth = "named"\n', identities=True)
+            self.assertEqual((checks["auth_identity"], checks["default_aws_identity"]["output"]),
+                             ("acct-synthetic", "acct-synthetic"))
+
+            # doctor keeps one answer per sign-in and harness: a shell worker with the same effective
+            # environment as the claude-code cell must not lend it its "n/a", nor borrow its identity.
+            line = "harness auth identity (model credentials): "
+            claude_cell = '[[cells]]\nid = "c"\nharness = "claude-code"\nconfig = "user"\n'
+            for cells in (shell_cell + claude_cell, claude_cell + shell_cell):
+                calls.unlink()
+                code, out = _run_cli(["doctor", str(_trial(self.tmp, '[env]\nDISABLE_AUTOUPDATER = "1"\n' + adapter, cells))])
+                self.assertEqual((out.count(line + "acct-synthetic"), out.count(line + "n/a"), count()), (1, 1, 2), out)
+
     def test_task_identity_in_tool_shell_and_check_shell(self):
         checks, _, _ = self._inspect('identity_cmd = "echo acct-$AJX_T_SHELLVAR"\n[env]\nAJX_T_SHELLVAR = "trial"\n',
                                      '[[cells]]\nid = "u"\nharness = "claude-code"\nconfig = "user"\n', identities=True)
