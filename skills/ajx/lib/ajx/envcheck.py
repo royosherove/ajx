@@ -26,7 +26,7 @@ import sys
 from pathlib import Path
 
 from . import spec as specmod
-from .base import AWS_CREDENTIAL_ENV, excerpt
+from .base import AWS_CREDENTIAL_ENV, excerpt, probe_failure, unchecked_probe
 from .util import child_env, env_name_matches, run_shell
 
 # Values are printed only for names that are routinely non-secret; anything else shows as hidden.
@@ -296,6 +296,22 @@ def auth_identity(auth, env):
     except (TypeError, ValueError):
         takes_env = False
     return auth.identity(env) if takes_env else auth.identity()
+
+
+def probe_auth_identity(auth, env):
+    """auth_identity, with how the identity command ended. An identity() that runs no recorded
+    command stays unknown: its text is shown, never taken as a sign-in that passed."""
+    auth.identity_probe = None
+    text = auth_identity(auth, env)
+    probe = getattr(auth, "identity_probe", None)
+    return {**probe, "output": excerpt(probe["output"], 400)} if probe else unchecked_probe(text)
+
+
+def auth_probe_failure(probe):
+    """Why a model identity check fails doctor: how the command ended first, then what it printed."""
+    if probe["checked"] and not probe["ok"]:
+        return probe_failure(probe)
+    return "credential errors in identity output" if auth_error_lines(probe["output"]) else ""
 
 
 def identity_result(cmd, cwd, env, shell=None, timeout=60):

@@ -53,6 +53,12 @@ func exists(p string) bool {
 	return err == nil
 }
 
+// lexists is exists without following a final link.
+func lexists(p string) bool {
+	_, err := os.Lstat(p)
+	return err == nil
+}
+
 func isFile(p string) bool {
 	st, err := os.Stat(p)
 	return err == nil && st.Mode().IsRegular()
@@ -222,6 +228,14 @@ func copyTreeLinks(src, dst string) error {
 		return os.Symlink(target, dst)
 	}
 	if !st.IsDir() {
+		if !st.Mode().IsRegular() {
+			// Opening a named pipe waits for a writer that never comes.
+			kind := "a special file"
+			if st.Mode()&os.ModeNamedPipe != 0 {
+				kind = "a named pipe"
+			}
+			return runtimeErr("%s is %s and cannot be copied", src, kind)
+		}
 		return copyFile(src, dst, st)
 	}
 	if err := os.MkdirAll(dst, 0o700); err != nil {
@@ -241,20 +255,78 @@ func copyTreeLinks(src, dst string) error {
 	return nil
 }
 
-// moveTree is shutil.move(src, dst) for a destination that does not exist.
-func moveTree(src, dst string) error {
-	err := os.Rename(src, dst)
-	if err == nil {
+// moveTree moves src to dst, which must not exist. A rename is tried first.
+// When that is refused (another filesystem, a folder that may not change its
+// parent) the tree is copied through dst+".partial", so dst only ever appears
+// complete. copied reports that src is still there, for the caller to remove.
+func moveTree(src, dst string) (copied bool, err error) {
+	if os.Rename(src, dst) == nil {
+		return false, nil
+	}
+	partial := dst + ".partial"
+	if err := removeOwnTree(partial); err != nil {
+		return false, err
+	}
+	if err := copyTreeLinks(src, partial); err != nil {
+		_ = removeOwnTree(partial)
+		return false, err
+	}
+	if err := os.Rename(partial, dst); err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
+// removeOwnTree removes a tree ajx itself put in the run folder, read-only
+// folders included (a copy keeps the modes of what it copied).
+func removeOwnTree(path string) error {
+	_ = filepath.WalkDir(path, func(p string, d fs.DirEntry, err error) error {
+		if err == nil && d.IsDir() {
+			_ = os.Chmod(p, 0o700)
+		}
 		return nil
+	})
+	return os.RemoveAll(path)
+}
+
+// treeCovers reports whether every name under old is also under src as the
+// same kind of thing (file, folder, link), so that putting src in old's place
+// drops nothing. With same, a file must also have old's size and modification
+// second and a link old's target: src is then a copy of old, not only a
+// namesake. What cannot be read is not covered.
+func treeCovers(src, old string, same bool) bool {
+	st, err := os.Lstat(old)
+	if err != nil {
+		return false
 	}
-	var le *os.LinkError
-	if !errors.As(err, &le) || !errors.Is(le.Err, syscall.EXDEV) {
-		return err
+	in, err := os.Lstat(src)
+	if err != nil {
+		return false
 	}
-	if err := copyTreeLinks(src, dst); err != nil {
-		return err
+	if in.Mode().Type() != st.Mode().Type() { // a link to a file or folder holds nothing itself
+		return false
 	}
-	return os.RemoveAll(src)
+	if !st.IsDir() {
+		if !same {
+			return true
+		}
+		if st.Mode()&os.ModeSymlink != 0 {
+			a, errA := os.Readlink(src)
+			b, errB := os.Readlink(old)
+			return errA == nil && errB == nil && a == b
+		}
+		return in.Size() == st.Size() && in.ModTime().Unix() == st.ModTime().Unix()
+	}
+	entries, err := os.ReadDir(old)
+	if err != nil {
+		return false
+	}
+	for _, e := range entries {
+		if !treeCovers(filepath.Join(src, e.Name()), filepath.Join(old, e.Name()), same) {
+			return false
+		}
+	}
+	return true
 }
 
 // readText reads a UTF-8 text file.
