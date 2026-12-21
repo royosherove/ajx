@@ -2191,9 +2191,13 @@
       } else if (hadFocus) pop.focus({ preventScroll: true });
     }
 
-    // The highest an editor may start: below the header and the tabs row. Both are stuck to the top on a wide page (112);
-    // on a phone the header scrolls away, so at the very top of the page the tabs row sits lower than that.
-    const popRoof = (tabsBottom) => Math.max(112, Math.round(tabsBottom || 0) + 8);
+    // The highest an editor may start: below the tabs row. Once the page is scrolled the row is stuck near the top (112);
+    // at the very top of the page it sits lower, most of all on a phone, where the header is tall. If that leaves less
+    // room than the smallest editor needs (240) above the bar, the editor may cover the tabs instead: never the bar.
+    const popRoof = (tabsBottom, height, bottom) => {
+      const roof = Math.max(112, Math.round(tabsBottom || 0) + 8);
+      return height - roof - bottom < 240 ? 112 : roof;
+    };
     // The bar's height, for the rule that lifts a message above it on a phone, where the bar wraps to several lines.
     function barRoom() {
       if (P.barEl && !P.barEl.hidden) document.body.style.setProperty("--cp-bar-h", `${P.barEl.offsetHeight}px`);
@@ -2207,7 +2211,7 @@
       if (!a || !onScreen(a)) { pop.hidden = true; return; }
       pop.hidden = false;
       const tabs = document.getElementById("tabs");
-      const TOP = popRoof(tabs && tabs.getBoundingClientRect().bottom), BOTTOM = P.barEl && !P.barEl.hidden ? P.barEl.offsetHeight + 30 : 16;
+      const BOTTOM = P.barEl && !P.barEl.hidden ? P.barEl.offsetHeight + 30 : 16, TOP = popRoof(tabs && tabs.getBoundingClientRect().bottom, innerHeight, BOTTOM);
       pop.style.maxHeight = `${Math.max(240, Math.min(680, innerHeight - TOP - BOTTOM))}px`;  // never taller than the room above the bar
       const page = P.el.getBoundingClientRect(), r = a.getBoundingClientRect(), W = pop.offsetWidth, H = pop.offsetHeight;
       const right = r.left + r.width / 2 < innerWidth * 0.45;

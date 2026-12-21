@@ -164,9 +164,12 @@ test("a readiness warning is shown as short lines, with plain words for the comm
 
 test("an editor opens below the tabs row, wherever the page is scrolled", () => {
   const { popRoof } = ui.Coach.plan;
-  assert.equal(popRoof(102), 112, "header and tabs stuck at the top: as before");
-  assert.equal(popRoof(246.4), 254, "a phone at the very top of the page: the header is not stuck yet, so the tabs sit lower");
-  assert.equal(popRoof(null), 112, "no tabs row to measure");
+  assert.equal(popRoof(102, 900, 16), 112, "header and tabs stuck at the top: as before");
+  assert.equal(popRoof(246.4, 844, 181), 254, "a phone at the very top of the page: the header is not stuck yet, so the tabs sit lower");
+  assert.equal(popRoof(139, 900, 16), 147, "a wide page at the very top: the header is taller before it sticks");
+  assert.equal(popRoof(null, 844, 16), 112, "no tabs row to measure");
+  assert.equal(popRoof(246, 640, 148), 112, "too little room under the tabs for the smallest editor: it keeps clear of the bar, as before");
+  assert.equal(popRoof(246, 648, 148), 254, "just enough room");
 });
 
 test("on a phone a message sits above the unsaved-changes bar, however tall the bar is", () => {
