@@ -127,9 +127,9 @@ const (
 func agentHelp(missing bool) string {
 	first := "The CLI that attempts the task."
 	if missing {
-		first += "\nOne that is not installed can be chosen now and installed before the run."
+		first += "\nOne that is not installed can still be chosen: ajx doctor says what a run needs."
 	}
-	return first + "\nverified live: tested with AJX in a real run. can report: it can also write the report."
+	return first + "\nverified live: tried as a worker in a real run. can report: it can also write the report."
 }
 
 // Ask fills o interactively. Values already set (from flags) are the

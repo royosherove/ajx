@@ -26,8 +26,8 @@ func TestWorkerAgentScreenSaysWhatItsTagsMean(t *testing.T) {
 	o := Options{}
 	_ = Ask(&o, IO{In: &lineReader{lines: lines}, Out: &out, Accessible: true}) // input ends: defaults
 	for _, want := range []string{
-		"One that is not installed can be chosen now and installed before the run.",
-		"verified live: tested with AJX in a real run.",
+		"One that is not installed can still be chosen: ajx doctor says what a run needs.",
+		"verified live: tried as a worker in a real run.",
 		"can report: it can also write the report.",
 	} {
 		if !strings.Contains(out.String(), want) {
