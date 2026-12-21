@@ -50,7 +50,13 @@ func cmdUpdate(ns *Namespace) (int, error) {
 	case !state.SkillInstalled:
 		summary += "\nSkill: not managed by AJX yet. CLI + skill installs it for Codex, Claude Code and Kiro."
 	case state.SkillAvailable:
-		summary += "\nAn updated skill bundle is available (or your installed skill differs)."
+		if state.CurrentSkill != release.SkillHash {
+			summary += "\nAn updated skill bundle is available (or your installed skill differs)."
+		}
+		if state.SkillCLIAvailable {
+			summary += "\nSkill: its own ajx, the one agents run, is " + skillProgram(state) +
+				", not this release. CLI + skill updates it."
+		}
 	default:
 		summary += "\nYour installed skill already matches this release."
 	}
@@ -88,7 +94,8 @@ func cmdUpdate(ns *Namespace) (int, error) {
 		return 0, nil
 	}
 	if scope == "cli" && !state.CLIAvailable {
-		emit("The CLI is up to date. Your skill was left unchanged; use ajx update --with-skills to update it.")
+		emit("The CLI is up to date. Your skill was left unchanged" + staleSkillProgram(state) +
+			"; use ajx update --with-skills to update it.")
 		return 0, nil
 	}
 	writer := Stdout
@@ -105,11 +112,34 @@ func cmdUpdate(ns *Namespace) (int, error) {
 	document["scope"] = scope
 	if ns.Bool("json") {
 		emit("Updated AJX to " + release.Version + ". " + map[bool]string{
-			true:  "Your installed skill was left unchanged.",
+			true:  "Your installed skill was left unchanged" + staleSkillProgram(state) + ".",
 			false: "Start a fresh agent session to load the updated skill.",
 		}[scope == "cli"])
+	} else if scope == "cli" && state.SkillCLIAvailable {
+		// The installer's summary says only "Left unchanged".
+		outln("Your skill was left unchanged" + staleSkillProgram(state) +
+			"; use ajx update --with-skills to update it.")
 	}
 	return 0, nil
+}
+
+// skillProgram names the build of the ajx inside the installed skill.
+func skillProgram(state update.Status) string {
+	switch {
+	case state.SkillCLIVersion != "" && state.SkillCLIVersion != state.Release.Version:
+		return state.SkillCLIVersion
+	case state.SkillCLIBuild != "":
+		return "build " + state.SkillCLIBuild[:7]
+	}
+	return "an unknown build"
+}
+
+// staleSkillProgram ends a "skill was left unchanged" sentence truthfully.
+func staleSkillProgram(state update.Status) string {
+	if !state.SkillCLIAvailable {
+		return ""
+	}
+	return ", so its own ajx, the one agents run, is still " + skillProgram(state)
 }
 
 func runUpdateInstaller(release update.Release, options updateInstallOptions, stdout, stderr io.Writer) error {
