@@ -365,6 +365,18 @@ func TestUnknownUseIsNotInferredFromEnabledOrDisabled(t *testing.T) {
 	expectIn(t, read(t, filepath.Join(rd, "asks.md")), "unknown, not false")
 }
 
+// A trial with one recorded run gets the run overview through the real page writer.
+func TestOverviewPageOfOneRunIsARunOverview(t *testing.T) {
+	p := newProfiles(t)
+	p.makeRun("plain", 1, runOpts{actual: environment("local-observational", "local"), manifest: configuration("plain", "none", strings.Repeat("a", 64))})
+	p.matrix()
+	text := read(t, filepath.Join(p.out, "index.html"))
+	expectIn(t, text, ": run overview</title>", ": run overview</h1>", ` / 1 run</p>`, "<h2>What this run asked for</h2>", "<h2>Run measurements</h2>")
+	if strings.Contains(text, "compare runs</h1>") || strings.Contains(text, "Compare selected") {
+		t.Error("a one-run overview still reads as a compare page")
+	}
+}
+
 func TestProfileModesBackendHashesAndLimitsSurviveMatrix(t *testing.T) {
 	p := newProfiles(t)
 	p.makeRun("plain", 1, runOpts{actual: environment("local-observational", "local"), manifest: configuration("plain", "none", strings.Repeat("a", 64))})

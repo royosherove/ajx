@@ -205,6 +205,16 @@ class ProfileReportsTest(unittest.TestCase):
         self.assertNotIn("invoked", saved[1]["states"])
         self.assertIn("unknown, not false", (rd / "asks.md").read_text())
 
+    def test_overview_page_of_one_run_is_a_run_overview(self):
+        self.make_run("plain", actual=environment(), manifest=configuration("plain", "none"))
+        self.matrix()
+        text = (self.out / "index.html").read_text()
+        for want in (": run overview</title>", ": run overview</h1>", " / 1 run</p>", "<h2>What this run asked for</h2>",
+                     "<h2>Run measurements</h2>"):
+            self.assertIn(want, text)
+        self.assertNotIn("compare runs</h1>", text)
+        self.assertNotIn("Compare selected", text)
+
     def test_profile_modes_backend_hashes_and_limits_survive_matrix(self):
         self.make_run("plain", actual=environment(), manifest=configuration("plain", "none"))
         self.make_run("guided", actual=environment("container-profile", "container"), manifest=configuration())
