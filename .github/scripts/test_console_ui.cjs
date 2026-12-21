@@ -44,8 +44,8 @@ function components() {
   // The Plan tab's pure helpers: what the short list and the Start card say.
   const shared = "shared: { envName,";
   assert.equal(script.split(shared).length, 2, "expected the Plan module's shared helpers");
-  script = script.replace(shared, "plan: { warnLines, gloss, totalText, budgetHint, simulated }, " + shared);
-  script += "\nglobalThis.components = { runStage, stageStatus, verificationBadge, verificationWarning, verifyText, modelHint, Live, Results, Coach };\n})();";
+  script = script.replace(shared, "plan: { warnLines, gloss, totalText, budgetHint, simulated, warnKind }, " + shared);
+  script += "\nglobalThis.components = { mustAccept, runStage, stageStatus, verificationBadge, verificationWarning, verifyText, modelHint, Live, Results, Coach };\n})();";
   const context = {
     Node, URLSearchParams, location: { hash: "" },
     sessionStorage: { getItem: () => null },
