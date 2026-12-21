@@ -716,6 +716,57 @@ class SettingsAndErrorsTest(DemoCase):
                             for e in snap["journal"]["entries"]))
         self.assertTrue(console.since(self.trial)["runs"][0]["could_not_start"])
 
+    def test_the_agent_view_says_whether_the_trial_is_ready_to_start(self):
+        def plan():
+            since, state = console.since(self.trial)["plan"], console.snapshot(self.trial)["plan"]
+            self.assertEqual((since["ready_to_start"], since["not_ready"]), (state["ready_to_start"], state["not_ready"]))
+            return since
+
+        fresh = plan()   # complete only means the plan can be fingerprinted
+        self.assertEqual((fresh["complete"], fresh["ready_to_start"]), (True, False))
+        self.assertEqual(fresh["not_ready"], ["The setup has not been checked for this plan. A start checks it "
+                                              "first: ajx validate, then ajx doctor."])
+        text = self.trial.read_text()
+        self.trial.write_text(text[:text.index("[[verify]]")] + text[text.index("[reporter]"):])
+        self.assertEqual(plan()["not_ready"][0], "No success check: AJX can only report what the worker said it did.")
+        self.trial.write_text(text)
+        ready = {"status": "ready", "plan": console.plan_sha(self.trial, console.load(self.trial)[0]),
+                 "checked_at": "2026-01-01T10:00:00Z", "problems": [], "warnings": []}
+        write_json(console._readiness_path(self.trial), ready)
+        self.assertEqual((plan()["ready_to_start"], plan()["not_ready"]), (True, []))
+        write_json(console._readiness_path(self.trial), {**ready, "warnings": ["task prompt still holds the placeholder"]})
+        self.assertEqual(plan()["not_ready"], ["Warning from the last check: task prompt still holds the placeholder"])
+        write_json(console._readiness_path(self.trial), {**ready, "status": "not_ready", "problems": ["a", "b"]})
+        self.assertEqual(plan()["not_ready"], ["The last setup check failed: a; b"])
+        write_json(console._readiness_path(self.trial), {**ready, "status": "not_ready"})
+        self.assertEqual(plan()["not_ready"], ["The last setup check failed"])
+        write_json(console._readiness_path(self.trial), {**ready, "plan": "other"})
+        self.assertFalse(plan()["ready_to_start"])
+        # A hand-edited check file: only strings are words, a long list is cut, a list is no check.
+        write_json(console._readiness_path(self.trial), {**ready, "warnings": [None, 5, {"a": 1}] + ["w" * 500] * 12})
+        self.assertEqual(plan()["not_ready"], ["Warning from the last check: " + "w" * 199 + "\u2026"] * 10
+                         + ["The last check gave 2 more warnings."])
+        write_json(console._readiness_path(self.trial), {**ready, "status": "not_ready", "problems": ["p"] * 13})
+        self.assertEqual(plan()["not_ready"], ["The last setup check failed: " + "p; " * 10 + "and 3 more"])
+        write_json(console._readiness_path(self.trial), [["status", "ready"], ["plan", ready["plan"]]])
+        self.assertFalse(plan()["ready_to_start"])
+        write_json(console._readiness_path(self.trial), ready)
+        self.out().mkdir(parents=True, exist_ok=True)
+        write_json(self.out() / ".lock", {"pid": 4242, "host": "another-machine"})
+        self.assertEqual(plan()["not_ready"], ["The output folder holds the lock of a run on another machine. "
+                                               "A start is refused while that lock is there."])
+        (self.out() / ".lock").write_text("[1, 2]")   # ajx run refuses a lock it cannot read
+        self.assertEqual(plan()["not_ready"], ["The output folder holds a lock file that cannot be read. "
+                                               "A start is refused while it is there."])
+        (self.out() / ".lock").write_text("")
+        self.assertTrue(plan()["ready_to_start"])
+        (self.out() / ".lock").unlink()
+        self.assertTrue(plan()["ready_to_start"])
+        self.trial.write_text("[trial\n")
+        broken = plan()
+        self.assertFalse(broken["ready_to_start"])
+        self.assertTrue(broken["not_ready"][0].startswith("The trial file has an error: "), broken)
+
     def test_a_run_record_with_broken_times_or_a_broken_state_file_still_reads(self):
         rd = self.out() / "runs" / "demo-r1"
         marks = {s: {"status": "done", "at": "2026-01-01T10:00:05Z"} for s in ("prepare", "execute")}
