@@ -50,19 +50,20 @@ _ACCOUNT_WORDS = ("(?:" + "|".join([_ci("user"), _ci("login"), _ci("account"), _
 _SEP = "\\\\{0,8}[\"']?\\]?[ \\t]*[:=][ \\t]*"
 _QUOTED = "(?:\"(?:[^\"\\\\\\n]|\\\\[^\\n])*\"|'[^'\\n]*')[^ \\t\\n,;})\\]]*"   # with what is glued to the closing quote
 # After name= or name: a quoted value, a YAML block, the rest of the line, or else the next line: when in doubt, mask.
-_VALUE = "(?:" + _QUOTED + "|[|>][-+]?[ \\t]*\\n(?:[ \\t]+[^\\n]*\\n?)+|\\\\\\n[^\\n]+|[^\\n]+|\\n[^\\n]+)"   # after a lone \\, the next line
+_VALUE = "(?:" + _QUOTED + "|[|>][-+]?[ \\t]*\\n(?:[ \\t]+[^\\n]*\\n?)+|[^\\n]+|\\n[^\\n]+)"
 # A value between escaped quotes, as in a JSON text inside a JSON text: \\"value\\".
 _ESCAPED = "\\\\{1,8}\"[^\"\\\\\\n]*(?:\\\\{1,8}[^\"\\\\\\n][^\"\\\\\\n]*)*\\\\{1,8}\""
 # A flag's value: quoted (to the end of the line when the quote stays open), on the next line after a
 # shell line continuation, or one word. A word that
-# starts with << opens a here-document or is <<<, and a lone < is a redirect: not a value.
-_FLAG_VALUE = "(?:" + _QUOTED + "|" + _ESCAPED + "[^ \\t\\n\\]]*|\"[^\"\\n]*|'[^'\\n]*|\\\\\\n[ \\t]*[^ \\t\\n]+|(?:[^ \\t\\n\\]<]|<[^ \\t\\n\\]<])[^ \\t\\n\\]]*)"
+# starts with << opens a here-document or is <<<, and a lone < is a redirect: not a value. After { or [
+# the value is somewhere inside: the rest of the line.
+_FLAG_VALUE = "(?:" + _QUOTED + "|" + _ESCAPED + "[^ \\t\\n\\]\\\\]*|\"[^\"\\n]*|'[^'\\n]*|\\\\\\n[ \\t]*[^ \\t\\n]+|[{\\[][^\\n]*|(?:[^ \\t\\n\\]<]|<[^ \\t\\n\\]<])[^ \\t\\n\\]]*)"
 # A command recorded as a list of arguments, ["--password", "value"]: the flag's closing quote and the
 # comma, then the value as the next item of the list.
 _BLANKS = "(?:[ \\t\\n]|\\\\[nt])*"   # also a line end written out, as in a JSON text
 _ITEM_END = "\\\\{0,8}[\"']" + _BLANKS + "," + _BLANKS
 # The next item may be a key of its own, "--with-token", "token": "value": then the value is that key's.
-_KEY_ITEM = "\\\\{0,8}[\"'][A-Za-z0-9_.-]{1,40}\\\\{0,8}[\"'][ \\t]*:[ \\t]*"
+_KEY_ITEM = "\\\\{0,8}[\"'][^\"'\\\\\\n]{1,80}\\\\{0,8}[\"'][ \\t]*:[ \\t]*"
 _FLAG_END = "(?:[ \\t]+|" + _ITEM_END + "(?:" + _KEY_ITEM + ")?)"   # between a flag and its value
 _DASHES = "-{4,5} ?"
 _KEY_WORDS = " [A-Za-z0-9 ]{0,40}" + _ci("private") + " " + _ci("key") + "[A-Za-z0-9 ]{0,40} ?-{4,5}"
@@ -71,7 +72,7 @@ _KEY_BLOCK = _DASHES + _ci("begin") + _KEY_WORDS
 _VALUE = ("(?:\\\\{0,8}[\"']?\\n?[ \\t]*" + _KEY_BLOCK + "(?:[\\s\\S]*?" + _DASHES + _ci("end") + _KEY_WORDS + "|[\\s\\S]*)|"
           + _VALUE + ")")
 # The value of a name in the next item of a list, or in a "value" field beside a "name" field.
-_PAIR_VALUE = "(?:" + _QUOTED + "|" + _ESCAPED + "[^ \\t\\n,;})\\]]*)"
+_PAIR_VALUE = "(?:" + _QUOTED + "|" + _ESCAPED + "[^ \\t\\n,;})\\]\\\\]*)"
 _PAIR_NAME = "(?:" + _ci("authorization") + "|" + _SECRET_WORDS + _NAME + "|-" + _ci("key") + ")"
 _HOMES = "(/" + _ci("home") + "/|/" + _ci("users") + "/)"
 _WIN_HOMES = "(\\\\{1,4}" + _ci("users") + "\\\\{1,4})"
@@ -127,12 +128,13 @@ MASK_RULES = (
     ("secret", "(" + _EXACT_WORDS + _SEP + ")" + _VALUE, _S),
     # A header as a pair, 'X-Acme-Key', 'value', or as {"name": "Authorization", "value": "..."}.
     # When the next item is a key, "token", "refresh_token": "...", the value is that key's.
-    ("secret", "(" + _PAIR_NAME + _ITEM_END + _KEY_ITEM + ")(?:" + _PAIR_VALUE + "|[^ \\t\\n,;})\\]]+)", _S),
+    ("secret", "(" + _PAIR_NAME + _ITEM_END + _KEY_ITEM + ")(?:" + _PAIR_VALUE + "|[{\\[][^\\n]*|[^ \\t\\n,;})\\]]+)", _S),
     ("secret", "(" + _PAIR_NAME + _ITEM_END + ")" + _PAIR_VALUE, _S),
     # A header whose name ends in -Key, whatever the vendor: X-Acme-Key: value.
-    # Its value ends at a quote: what follows on a command line is left to the other rules.
+    # Its line may go on after \\, and a private key that starts on it is masked whole.
     ("secret", "(-" + _ci("key") + "\\\\{0,8}[\"']?\\]?[ \\t]*:[ \\t]*)"
-     + _VALUE.replace("|[^\\n]+|", "|[\"']?[^\\n\"']+[\"']?|"), _S),
+     + "(?:[^\\n]{0,300}?(?:\\\\\\n[^\\n]{0,300}?)?" + _KEY_BLOCK + "(?:[\\s\\S]*?" + _DASHES + _ci("end") + _KEY_WORDS + "|[\\s\\S]*)|"
+     + _VALUE.replace("|[^\\n]+|", "|(?:\\\\\\n|[^\\n])+|") + ")", _S),
     ("account", "(--?" + _NAME + _ACCOUNT_WORDS + _FLAG_END + ")" + _FLAG_VALUE, _A),
     ("account", "(" + _ACCOUNT_WORDS + _SEP + ")" + _VALUE, _A),
     ("account", "(arn:aws[a-z-]{0,20}:[a-z0-9-]{0,40}:[a-z0-9-]{0,40}:)[0-9]{12}(?::[^ \\t\\n\"',]*)?", _A),
@@ -175,6 +177,7 @@ INPUT_RULES = (
 _HERE_WORD = "<<-?[ \\t]*\\\\?[\"']?([A-Za-z_][A-Za-z0-9_]{0,30})[\"']?"
 _HERE = re.compile(_READS_INPUT + _REST + _HERE_WORD + "[^\\n<]{0,60}?(\\n|\\\\n)|"
                    + _HERE_WORD + "[^\\n<]{0,200}?" + _READS_INPUT + "[^\\n<]{0,60}?(\\n|\\\\n)")   # cat <<EOF | docker login
+_INDENT = re.compile("(?:[ \\t]|\\\\{1,8}t)*")
 _HERE_LINES = 100   # how far the end word is looked for
 # Then a password after -p, only for the commands that take one there (-p is a port for ssh and psql):
 # the command line up to -p is kept, and it stops at ; | & so that the next command's -p is left alone.
@@ -229,9 +232,8 @@ def _mask_here_documents(text, counts):
         at, end = match.end(), -1
         for _ in range(_HERE_LINES):
             stop = text.find(line_end, at)
-            line = (text[at:] if stop < 0 else text[at:stop]).strip(" \t")
-            while line.startswith("\\t"):   # the tab of <<- written out
-                line = line[2:].lstrip(" \t")
+            first = _INDENT.match(text, at, len(text) if stop < 0 else stop).end()   # the tab of <<- may be written out
+            line = (text[first:] if stop < 0 else text[first:stop]).rstrip(" \t")
             if line == word or (line.startswith(word) and line[len(word)] in "\"'\\"):
                 end = at
                 break

@@ -386,7 +386,7 @@
   ],
   [
    "curl -H 'X-Acme-Key: {V}' https://host.example.com",
-   "curl -H 'X-Acme-Key: <secret removed> https://host.example.com"
+   "curl -H 'X-Acme-Key: <secret removed>"
   ],
   [
    "curl -H \"X-Acme-Token: {V}\" https://host.example.com",
@@ -418,7 +418,7 @@
   ],
   [
    "[\"curl\",\"-H\",\"X-Acme-Key: {V}\",\"https://host.example.com\"]",
-   "[\"curl\",\"-H\",\"X-Acme-Key: <secret removed>,\"https://host.example.com\"]"
+   "[\"curl\",\"-H\",\"X-Acme-Key: <secret removed>"
   ],
   [
    "[\"curl\",\"-H\",\"Authorization: Bearer {V}\"]",
@@ -478,7 +478,7 @@
   ],
   [
    "curl -H \"Idempotency-Key: abc\" --user bob --password \\\n  {V} https://host.example.com",
-   "curl -H \"Idempotency-Key: <secret removed> --user <account removed> --password <secret removed> https://host.example.com"
+   "curl -H \"Idempotency-Key: <secret removed>"
   ],
   [
    "{\"grant_type\": \"refresh_token\", \"refresh_token\": \"{V}\"}",
@@ -527,6 +527,70 @@
   [
    "{\"command\": \"docker login --password-stdin <<-EOF\\n\\t{V}\\n\\tEOF\"}",
    "{\"command\": \"docker login --password-stdin <<-EOF\\n<secret removed>\\n\\tEOF\"}"
+  ],
+  [
+   "http POST h X-Acme-Key:FAKEk1 password=\"{V}\"",
+   "http POST h X-Acme-Key:<secret removed>"
+  ],
+  [
+   "curl -H 'X-Acme-Key: FAKEk1' -H X-Vendor-Key:FAKEk2 --password '{V}' h",
+   "curl -H 'X-Acme-Key: <secret removed>"
+  ],
+  [
+   "X-Acme-Key: FAKEk1 --password \"{V}\"",
+   "X-Acme-Key: <secret removed>"
+  ],
+  [
+   "Ocp-Apim-Subscription-Key: FAKEk1 token=\"{V}\"",
+   "Ocp-Apim-Subscription-Key: <secret removed>"
+  ],
+  [
+   "X-Acme-Key: K -- -----BEGIN {K}-----\n{V}\n-----END {K}-----",
+   "X-Acme-Key: <secret removed>"
+  ],
+  [
+   "X-Acme-Key: K \\\nSSH_KEY=\"-----BEGIN {K}-----\n{V}\n-----END {K}-----\"",
+   "X-Acme-Key: <secret removed>\""
+  ],
+  [
+   "{\"type\": \"token\", \"token\": {\"id\": \"{V}\"}}",
+   "{\"type\": \"token\", \"token\": <secret removed>"
+  ],
+  [
+   "{\"flag\": \"--password\", \"password\": {\"v\": \"{V}\"}}",
+   "{\"flag\": \"--password\", \"password\": <secret removed>"
+  ],
+  [
+   "{\\\"type\\\": \\\"token\\\", \\\"token\\\": {\\\"id\\\": \\\"{V}\\\"}}",
+   "{\\\"type\\\": \\\"token\\\", \\\"token\\\": <secret removed>"
+  ],
+  [
+   "{\"grant_type\": \"refresh_token\", \"refresh token\": \"{V}\"}",
+   "{\"grant_type\": \"refresh_token\", \"refresh token\": <secret removed>}"
+  ],
+  [
+   "{\"grant_type\": \"refresh_token\", \"refresh_token_for_the_default_service_account\": \"{V}\"}",
+   "{\"grant_type\": \"refresh_token\", \"refresh_token_for_the_default_service_account\": <secret removed>}"
+  ],
+  [
+   "{\"grant_type\": \"refresh_token\", \"client:token\": \"{V}\"}",
+   "{\"grant_type\": \"refresh_token\", \"client:token\": <secret removed>}"
+  ],
+  [
+   "{\"cmd\": \"gh auth login --with-token\", \"auth token\": \"{V}\"}",
+   "{\"cmd\": \"gh auth login --with-token\", \"auth token\": <secret removed>}"
+  ],
+  [
+   "\"{\\\"command\\\": \\\"docker login --password-stdin <<-EOF\\\\n\\\\t{V}\\\\n\\\\tEOF\\\"}\"",
+   "\"{\\\"command\\\": \\\"docker login --password-stdin <<-EOF\\\\n<secret removed>\\n\\\\tEOF\\\"}\""
+  ],
+  [
+   "token: \\\npassword: |\n  {V}\n  more",
+   "token: <secret removed>\npassword: <secret removed>"
+  ],
+  [
+   "{\"command\": \"tool --password \\\"FAKEa b\\\"\\nTOKEN = {V}\"}",
+   "{\"command\": \"tool --password <secret removed>\\nTOKEN = <secret removed>"
   ]
  ],
  "kept": [

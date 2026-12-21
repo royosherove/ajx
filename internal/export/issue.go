@@ -74,6 +74,8 @@ type maskRule struct {
 	outer, keep                int // group numbers in the combined pattern; keep 0 = none
 }
 
+var indentRe = regexp.MustCompile(`^(?:[ \t]|\\{1,8}t)*`)
+
 const (
 	secretMarker = "<secret removed>"
 	markers      = `<(?:private key|secret|account|user|email) removed>`
@@ -86,7 +88,7 @@ const (
 	blanks  = `(?:[ \t\n]|\\[nt])*` // also a line end written out, as in a JSON text
 	itemEnd = `\\{0,8}["']` + blanks + "," + blanks
 	// The next item may be a key of its own, "--with-token", "token": "value": then the value is that key's.
-	keyItem = `\\{0,8}["'][A-Za-z0-9_.-]{1,40}\\{0,8}["'][ \t]*:[ \t]*`
+	keyItem = `\\{0,8}["'][^"'\\\n]{1,80}\\{0,8}["'][ \t]*:[ \t]*`
 	flagEnd = `(?:[ \t]+|` + itemEnd + "(?:" + keyItem + ")?)" // between a flag and its value
 )
 
@@ -203,18 +205,19 @@ var maskRe, maskRules = func() (*regexp.Regexp, []maskRule) {
 	sep := `\\{0,8}["']?\]?[ \t]*[:=][ \t]*`
 	quoted := quotedValue
 	// After name= or name: a quoted value, a YAML block, the rest of the line, or else the next line: when in doubt, mask.
-	value := "(?:" + quoted + `|[|>][-+]?[ \t]*\n(?:[ \t]+[^\n]*\n?)+|\\\n[^\n]+|[^\n]+|\n[^\n]+)` // after a lone \, the next line
+	value := "(?:" + quoted + `|[|>][-+]?[ \t]*\n(?:[ \t]+[^\n]*\n?)+|[^\n]+|\n[^\n]+)`
 	// A flag's value: quoted (to the end of the line when the quote stays open), on the
 	// next line after a shell line continuation, or one word.
 	// A word that starts with << opens a here-document or is <<<, and a lone < is a redirect: not a value.
-	flagValue := "(?:" + quoted + "|" + escapedValue + `[^ \t\n\]]*|"[^"\n]*|'[^'\n]*|\\\n[ \t]*[^ \t\n]+|(?:[^ \t\n\]<]|<[^ \t\n\]<])[^ \t\n\]]*)`
+	// After { or [ the value is somewhere inside: the rest of the line.
+	flagValue := "(?:" + quoted + "|" + escapedValue + `[^ \t\n\]\\]*|"[^"\n]*|'[^'\n]*|\\\n[ \t]*[^ \t\n]+|[{\[][^\n]*|(?:[^ \t\n\]<]|<[^ \t\n\]<])[^ \t\n\]]*)`
 	dashes := `-{4,5} ?`
 	keyWords := ` [A-Za-z0-9 ]{0,40}` + ci("private") + " " + ci("key") + `[A-Za-z0-9 ]{0,40} ?-{4,5}`
 	keyBlock := dashes + ci("begin") + keyWords
 	// A private key as the value of a name is masked whole, not only its first line.
 	value = `(?:\\{0,8}["']?\n?[ \t]*` + keyBlock + `(?:[\s\S]*?` + dashes + ci("end") + keyWords + `|[\s\S]*)|` + value + ")"
 	// The value of a name in the next item of a list, or in a "value" field beside a "name" field.
-	pairValue := "(?:" + quoted + "|" + escapedValue + `[^ \t\n,;})\]]*)`
+	pairValue := "(?:" + quoted + "|" + escapedValue + `[^ \t\n,;})\]\\]*)`
 	pairName := "(?:" + ci("authorization") + "|" + secretWords + name + "|-" + ci("key") + ")"
 	homes := "(/" + ci("home") + "/|/" + ci("users") + "/)"
 	winHomes := `(\\{1,4}` + ci("users") + `\\{1,4})`
@@ -245,12 +248,13 @@ var maskRe, maskRules = func() (*regexp.Regexp, []maskRule) {
 		{kind: "secret", pattern: "(" + exactWords + sep + ")" + value, replacement: secret},
 		// A header as a pair, 'X-Acme-Key', 'value', or as {"name": "Authorization", "value": "..."}.
 		// When the next item is a key, "token", "refresh_token": "...", the value is that key's.
-		{kind: "secret", pattern: "(" + pairName + itemEnd + keyItem + ")(?:" + pairValue + `|[^ \t\n,;})\]]+)`, replacement: secret},
+		{kind: "secret", pattern: "(" + pairName + itemEnd + keyItem + ")(?:" + pairValue + `|[{\[][^\n]*|[^ \t\n,;})\]]+)`, replacement: secret},
 		{kind: "secret", pattern: "(" + pairName + itemEnd + ")" + pairValue, replacement: secret},
 		// A header whose name ends in -Key, whatever the vendor: X-Acme-Key: value.
-		// Its value ends at a quote: what follows on a command line is left to the other rules.
+		// Its line may go on after \, and a private key that starts on it is masked whole.
 		{kind: "secret", pattern: "(-" + ci("key") + `\\{0,8}["']?\]?[ \t]*:[ \t]*)` +
-			strings.Replace(value, `|[^\n]+|`, `|["']?[^\n"']+["']?|`, 1), replacement: secret},
+			`(?:[^\n]{0,300}?(?:\\\n[^\n]{0,300}?)?` + keyBlock + `(?:[\s\S]*?` + dashes + ci("end") + keyWords + `|[\s\S]*)|` +
+			strings.Replace(value, `|[^\n]+|`, `|(?:\\\n|[^\n])+|`, 1) + ")", replacement: secret},
 		{kind: "account", pattern: "(--?" + name + accountWords + flagEnd + ")" + flagValue, replacement: account},
 		{kind: "account", pattern: "(" + accountWords + sep + ")" + value, replacement: account},
 		{kind: "account", pattern: `(arn:aws[a-z-]{0,20}:[a-z0-9-]{0,40}:[a-z0-9-]{0,40}:)[0-9]{12}(?::[^ \t\n"',]*)?`, replacement: account},
@@ -318,9 +322,7 @@ func maskHereDocuments(text string, counts map[string]int) string {
 				line = text[at : at+stop]
 			}
 			line = strings.Trim(line, " \t")
-			for strings.HasPrefix(line, `\t`) { // the tab of <<- written out
-				line = strings.TrimLeft(line[2:], " \t")
-			}
+			line = strings.TrimRight(line[len(indentRe.FindString(line)):], " \t") // the tab of <<- may be written out
 			if line == word || (strings.HasPrefix(line, word) && strings.ContainsRune("\"'\\", rune(line[len(word)]))) {
 				end = at
 				break
