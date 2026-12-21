@@ -109,13 +109,18 @@ class GuardTest(unittest.TestCase):
         self.assertEqual(done.returncode, 0, done.stderr)
         self.assertIn("aws shared-marker", (_guard.FOLDER / "calls").read_text().splitlines())
 
-    def test_a_folder_without_the_stand_ins_is_not_taken_for_a_guard(self):
-        with tempfile.TemporaryDirectory() as empty:
-            env = {**os.environ, "PYTHONPATH": str(HERE), _guard.ENV: empty}
-            done = subprocess.run([sys.executable, "-c", 'import _guard, subprocess; subprocess.run(["claude", "-p", "hello"])'],
-                                  env=env, capture_output=True, text=True, timeout=120)
-        self.assertEqual(done.returncode, 1, done.stderr)
-        self.assertIn("  claude -p hello", done.stderr)
+    def test_a_folder_that_is_not_the_parents_guard_is_not_shared(self):
+        # Neither an empty folder nor what a killed run leaves (the stand-ins and its own pid): the
+        # failure would end in a folder nobody reads.
+        for leftover in (False, True):
+            with tempfile.TemporaryDirectory() as other:
+                for name in (*_guard.programs(), "owner") if leftover else ():
+                    Path(other, name).write_text("1")
+                env = {**os.environ, "PYTHONPATH": str(HERE), _guard.ENV: other}
+                done = subprocess.run([sys.executable, "-c", 'import _guard, subprocess; subprocess.run(["claude", "-p", "hello"])'],
+                                      env=env, capture_output=True, text=True, timeout=120)
+            self.assertEqual(done.returncode, 1, done.stderr)
+            self.assertIn("  claude -p hello", done.stderr)
 
 
 if __name__ == "__main__":

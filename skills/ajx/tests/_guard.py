@@ -92,16 +92,26 @@ def _finish(folder):
         os._exit(1)  # atexit cannot change the exit code any other way
 
 
+def _owner(folder):
+    """The pid of the process that made the guard in folder. A folder left by a killed run, or named
+    in the caller's shell, is not shared: it would swallow the failure."""
+    try:
+        return (Path(folder) / "owner").read_text()
+    except OSError:
+        return ""
+
+
 def install():
     """Put the stand-ins first on PATH. A test process started by a guarded one shares its folder."""
     shared = os.environ.get(ENV, "")
-    if shared and all((Path(shared) / name).is_file() for name in programs()):
-        folder = Path(shared)  # the parent process checks the calls
+    if shared and all((Path(shared) / name).is_file() for name in programs()) and _owner(shared) == str(os.getppid()):
+        folder = Path(shared)  # the test process that started this one checks the calls
     else:
         folder = Path(tempfile.mkdtemp(prefix="ajx-test-guard-"))
         for name in programs():
             (folder / name).write_text(_STAND_IN)
             (folder / name).chmod(0o755)
+        (folder / "owner").write_text(str(os.getpid()))
         os.environ[ENV] = str(folder)
         atexit.register(_finish, folder)
     os.environ["PATH"] = f"{folder}{os.pathsep}{os.environ.get('PATH', '')}"

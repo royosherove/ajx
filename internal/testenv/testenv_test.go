@@ -2,6 +2,7 @@ package testenv
 
 import (
 	"go/ast"
+	"go/build"
 	"go/parser"
 	"go/token"
 	"io/fs"
@@ -81,8 +82,18 @@ func TestGuardRefusesAndReportsAnAgentProgram(t *testing.T) {
 			t.Errorf("%s resolves to %q, not to its stand-in in %s", name, path, dir)
 		}
 	}
-	if Guard()(0) != 0 {
-		t.Error("a test binary started by a test must share the guard, not judge it")
+	// A test binary started by this one shares the guard; any other process makes its own.
+	if !ownedBy(dir, os.Getpid()) || ownedBy(dir, os.Getppid()) {
+		t.Error("the guard does not name this process as the one that made it")
+	}
+	stale := t.TempDir() // what a killed run leaves: the stand-ins and its own pid
+	for _, name := range append(Programs(), "owner") {
+		if err := os.WriteFile(filepath.Join(stale, name), []byte("1"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if standIns(stale) && ownedBy(stale, os.Getppid()) {
+		t.Error("a folder left by another run was taken for this run's guard")
 	}
 	if out, err := exec.Command("aws", "sts", "get-caller-identity").CombinedOutput(); err == nil || !strings.Contains(string(out), "real aws blocked") {
 		t.Errorf("aws was not refused: %s %v", out, err)
@@ -159,12 +170,34 @@ func testFiles(t *testing.T, visit func(rel, path string)) {
 	}
 }
 
-// guardsTestMain reports whether the file declares a TestMain whose code
-// calls the guard: the words in a comment or a string do not count.
+// guardsTestMain reports whether the file declares a TestMain that runs the
+// tests through the guard, on every system: the words in a comment or a
+// string, a file left out by a build rule, and a guard whose result is
+// dropped do not count.
 func guardsTestMain(t *testing.T, path string) bool {
 	parsed, err := parser.ParseFile(token.NewFileSet(), path, nil, 0)
 	if err != nil {
 		t.Fatal(err)
+	}
+	for _, goos := range []string{"linux", "darwin", "windows"} {
+		system := build.Default
+		system.GOOS, system.BuildTags, system.CgoEnabled = goos, nil, false
+		if match, err := system.MatchFile(filepath.Dir(path), filepath.Base(path)); err != nil || !match {
+			return false
+		}
+	}
+	guard := func(fun ast.Expr) string {
+		switch fun := fun.(type) {
+		case *ast.SelectorExpr:
+			if pkg, ok := fun.X.(*ast.Ident); ok && pkg.Name == "testenv" {
+				return fun.Sel.Name
+			}
+		case *ast.Ident:
+			if parsed.Name.Name == "testenv" {
+				return fun.Name
+			}
+		}
+		return ""
 	}
 	found := false
 	for _, decl := range parsed.Decls {
@@ -177,18 +210,11 @@ func guardsTestMain(t *testing.T, path string) bool {
 			if !ok {
 				return true
 			}
-			name := ""
-			switch fun := call.Fun.(type) {
-			case *ast.SelectorExpr:
-				if pkg, ok := fun.X.(*ast.Ident); ok && pkg.Name == "testenv" {
-					name = fun.Sel.Name
-				}
-			case *ast.Ident:
-				if parsed.Name.Name == "testenv" {
-					name = fun.Name
-				}
+			if name := guard(call.Fun); name == "Main" || name == "GuardMain" {
+				found = true
 			}
-			if name == "Main" || name == "GuardMain" || name == "Guard" {
+			// Guard returns the function that judges the run: it must be called too.
+			if inner, ok := call.Fun.(*ast.CallExpr); ok && guard(inner.Fun) == "Guard" {
 				found = true
 			}
 			return true
@@ -216,13 +242,25 @@ func TestEveryTestPackageStartsBehindTheGuard(t *testing.T) {
 			t.Errorf("%s has tests but no TestMain that calls testenv.GuardMain (or Main, or Guard)", rel)
 		}
 	}
-	// The words alone, in a comment, are not a guard.
-	fake := filepath.Join(t.TempDir(), "x_test.go")
-	if err := os.WriteFile(fake, []byte("package x\n\n// func TestMain(m *testing.M) { testenv.GuardMain(m) }\nfunc TestMain() { println(\"testenv.Guard()\") }\n"), 0o644); err != nil {
+	for name, body := range map[string]string{
+		"the words in a comment and a string": "package x\n\n// func TestMain(m *testing.M) { testenv.GuardMain(m) }\nfunc TestMain() { println(\"testenv.Guard()\") }\n",
+		"a file left out by a build rule":     "//go:build windows\n\npackage x\n\nfunc TestMain(m *testing.M) { testenv.GuardMain(m) }\n",
+		"a guard whose result is dropped":     "package x\n\nfunc TestMain(m *testing.M) { testenv.Guard(); os.Exit(m.Run()) }\n",
+	} {
+		fake := filepath.Join(t.TempDir(), "x_test.go")
+		if err := os.WriteFile(fake, []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if guardsTestMain(t, fake) {
+			t.Errorf("%s was taken for a guard", name)
+		}
+	}
+	good := filepath.Join(t.TempDir(), "x_test.go")
+	if err := os.WriteFile(good, []byte("package x\n\nfunc TestMain(m *testing.M) { code := testenv.Guard()(m.Run()); os.Exit(code) }\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if guardsTestMain(t, fake) {
-		t.Error("a comment and a string were taken for a guard")
+	if !guardsTestMain(t, good) {
+		t.Error("a TestMain that runs the tests through Guard was not seen")
 	}
 }
 

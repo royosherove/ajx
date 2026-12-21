@@ -83,7 +83,7 @@ func Programs() []string {
 // code into a failing one when a test reached an agent's stand-in: a test
 // that needs such a program brings a fake of its own, ahead on PATH.
 func Guard() func(code int) int {
-	if dir := os.Getenv(guardEnv); dir != "" && standIns(dir) {
+	if dir := os.Getenv(guardEnv); dir != "" && standIns(dir) && ownedBy(dir, os.Getppid()) {
 		_ = os.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
 		return func(code int) int { return code } // the parent test binary checks
 	}
@@ -97,6 +97,9 @@ func Guard() func(code int) int {
 		if err := os.WriteFile(filepath.Join(dir, name), []byte(script), 0o755); err != nil {
 			panic(err)
 		}
+	}
+	if err := os.WriteFile(filepath.Join(dir, "owner"), []byte(strconv.Itoa(os.Getpid())), 0o644); err != nil {
+		panic(err)
 	}
 	_ = os.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
 	_ = os.Setenv(guardEnv, dir)
@@ -160,6 +163,14 @@ func without(programs, dirs []string, into string) string {
 		}
 	}
 	return into
+}
+
+// ownedBy reports whether the process pid made the guard in dir. Only the
+// test process that started this one checks the calls for it: a folder left
+// by a killed run, or named in the caller's shell, would swallow the failure.
+func ownedBy(dir string, pid int) bool {
+	data, err := os.ReadFile(filepath.Join(dir, "owner"))
+	return err == nil && string(data) == strconv.Itoa(pid)
 }
 
 // standIns reports whether dir holds a stand-in for each of Programs: a
