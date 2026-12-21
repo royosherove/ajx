@@ -682,3 +682,52 @@ func TestInitRefusesAModelNameNoAgentAcceptsAndSlugsOddFolderNames(t *testing.T)
 		t.Fatalf("the scaffold does not load: %s %s", out, errOut)
 	}
 }
+
+// A cleanup that was cut reads as not confirmed in the status table and in
+// status --json, whatever else the run finished.
+func TestStatusNamesACleanupThatWasInterrupted(t *testing.T) {
+	out := t.TempDir()
+	runDir := filepath.Join(out, "runs", "demo-r1")
+	if err := os.MkdirAll(runDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	stages := util.M{}
+	for _, s := range []string{"prepare", "execute", "verify", "normalize", "narrate", "release", "extract", "measure", "render", "archive"} {
+		stages[s] = util.M{"status": "done"}
+	}
+	stages["teardown"] = util.M{"status": "interrupted"}
+	state := util.M{"stages": stages, "teardown": util.M{"status": "unfinished", "commands": 0, "failed": []any{}, "auth_errors": []any{}}}
+	if err := util.WriteJSON(filepath.Join(runDir, "state.json"), state); err != nil {
+		t.Fatal(err)
+	}
+	row, cleanup, err := readRun(runDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := "demo-r1: teardown was interrupted before it finished; see " + filepath.Join(runDir, "teardown.json")
+	if !row.bad || row.marks[3] != "INT" || len(cleanup) != 1 || cleanup[0] != want {
+		t.Fatalf("bad=%v marks=%v cleanup=%q", row.bad, row.marks, cleanup)
+	}
+	code, doc, err := statusDoc(out, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	run := util.Maps(doc["runs"])[0]
+	if code != 1 || len(util.List(doc["cleanup_not_confirmed"])) != 1 || run["teardown_status"] != "unfinished" || run["cleanup_confirmed"] != false {
+		t.Fatalf("exit %d: %v", code, doc)
+	}
+	// the same run after `--stages teardown,render` ended well
+	stages["teardown"] = util.M{"status": "done"}
+	state["teardown"] = util.M{"status": "ok", "commands": 1, "failed": []any{}, "auth_errors": []any{}}
+	if err := util.WriteJSON(filepath.Join(runDir, "state.json"), state); err != nil {
+		t.Fatal(err)
+	}
+	code, doc, err = statusDoc(out, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	run = util.Maps(doc["runs"])[0]
+	if code != 0 || len(util.List(doc["cleanup_not_confirmed"])) != 0 || run["teardown_status"] != "ok" || run["cleanup_confirmed"] != true {
+		t.Fatalf("exit %d: %v", code, doc)
+	}
+}
