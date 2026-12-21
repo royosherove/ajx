@@ -79,6 +79,28 @@ func TestSafeArgvRedactsAuthValuesAndPrompt(t *testing.T) {
 		[]string{"tool", "--token", "<redacted>", "--key", "<redacted>", "<prompt>", "-v"}, "safe argv")
 }
 
+// A value that ajx resolved for an auth setting is hidden in every spelling,
+// and the flag name stays readable.
+func TestSafeArgvHidesAResolvedAuthValueInEverySpelling(t *testing.T) {
+	t.Setenv("AJX_T_SECRET", "CANARY.long+(1)")
+	t.Setenv("AJX_T_DASH", "-CANARY-dash")
+	t.Setenv("AJX_T_SHORT", "c4n")
+	auth := newAuth(t, "env", M{"env": M{"MY_KEY": "${AJX_T_SECRET}", "URL": "https://u:${AJX_T_SHORT}@host"},
+		"args": []any{"--key=${AJX_T_SECRET}", "--key", "${AJX_T_SECRET}", "${AJX_T_DASH}", "--pin=${AJX_T_SHORT}"}})
+	h := harness(t, "copilot-cli")
+	argv := []string{"tool", "--key=CANARY.long+(1)", "--key", "CANARY.long+(1)", "-CANARY-dash", "--pin=c4n", "c4n",
+		"sh -c 'tool --key CANARY.long+(1) CANARY.long+(1)'", "xCANARY.long+(1)x", "--pin", "c4n", "-e", "MY_KEY=CANARY.long+(1)",
+		"https://u:c4n@host", "CANARYXlong+(1)", "c4nal", "the prompt text", "-v"}
+	eq(t, h.Base().SafeArgv(&plugin.Ctx{Auth: auth}, argv, []string{"the prompt text"}),
+		[]string{"tool", "--key=<redacted>", "--key", "<redacted>", "<redacted>", "--pin=<redacted>", "<redacted>",
+			"sh -c 'tool --key <redacted> <redacted>'", "x<redacted>x", "--pin", "<redacted>", "-e", "MY_KEY=<redacted>",
+			"<redacted>", "CANARYXlong+(1)", "c4nal", "<prompt>", "-v"}, "safe argv")
+	// No auth, or an auth with nothing resolved: the record is the argv.
+	eq(t, h.Base().SafeArgv(&plugin.Ctx{}, []string{"tool", "-v"}, nil), []string{"tool", "-v"}, "no auth")
+	t.Setenv("AJX_T_SECRET", "")
+	eq(t, h.Base().SafeArgv(&plugin.Ctx{Auth: auth}, []string{"tool", "--key=", ""}, nil), []string{"tool", "--key=", ""}, "empty value")
+}
+
 func TestInheritProviderHintsAndIdentity(t *testing.T) {
 	a := newAuth(t, "inherit", nil).(*InheritAuth)
 	a.Harness = "claude-code"

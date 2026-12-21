@@ -20,6 +20,16 @@ One registry (`plugins.py`) with four kinds, all discovered from `lib/ajx/builti
 | check | `run(check, ctx) -> {passed, detail}` | shell, file_exists, http |
 
 Auth values reference the caller's environment as `${VAR}`; only variable names are ever recorded.
+In the recorded worker command (`state.json`) every value a `${VAR}` resolved to is written as
+`<redacted>`, in any spelling: `--key=${VAR}` is recorded as `--key=<redacted>`, so the flag name stays readable.
+Three limits: a value shorter than 8 characters is hidden only as a whole argument or as the end of one
+after `=`; text typed as-is into the trial file (no `${VAR}`) can be recorded as typed; and what the worker
+itself prints stays in its transcript.
+
+Run folders written by ajx 1.2.3 or older can hold a resolved value in `runs/<run>/state.json` when an
+auth profile passed it inside one argument (`args = ["--key=${VAR}"]`). To check, search the folder and
+its copies (CI artifacts included) for the value. If it is there: rotate the credential, and delete the
+folder and its copies or replace the value in `state.json` with `<redacted>`.
 
 ## Environment and agent profiles
 

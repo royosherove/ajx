@@ -4,6 +4,8 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"regexp"
+	"sort"
 	"strings"
 	"time"
 
@@ -207,33 +209,105 @@ func toAny(items []string) []any {
 	return out
 }
 
-// SafeArgv is argv for the record: prompts replaced by a marker, auth values redacted.
+// SafeArgv is argv for the record: prompts replaced by a marker, auth values
+// redacted in any spelling ("--key=<redacted>" keeps the flag name).
 func (b *BaseHarness) SafeArgv(ctx *Ctx, argv []string, hide []string) []string {
-	secrets := map[string]bool{}
-	if ctx != nil && ctx.Auth != nil {
-		for _, v := range ctx.Auth.Env() {
-			if len([]rune(v)) >= 8 {
-				secrets[v] = true
-			}
-		}
-		for _, a := range ctx.Auth.ExtraArgs() {
-			if !strings.HasPrefix(a, "-") {
-				secrets[a] = true
-			}
-		}
+	var auth Auth
+	if ctx != nil {
+		auth = ctx.Auth
 	}
+	redact := AuthRedactor(auth)
 	out := make([]string, 0, len(argv))
 	for _, a := range argv {
-		switch {
-		case a != "" && util.Contains(hide, a):
+		if a != "" && util.Contains(hide, a) {
 			out = append(out, "<prompt>")
-		case secrets[a]:
-			out = append(out, "<redacted>")
-		default:
-			out = append(out, a)
+		} else {
+			out = append(out, redact(a))
 		}
 	}
 	return out
+}
+
+// Redacted stands in a record for a value ajx resolved for an auth setting.
+const Redacted = "<redacted>"
+
+// AuthRedactor returns a function that hides auth's values in one argument
+// (Python base.auth_redactor). Hidden: every value a ${VAR} in the profile's
+// env or args resolved to, every env value of 8 or more characters, and a
+// whole argument equal to one of the profile's args that is not a flag.
+// shortcut: a value under 8 characters is hidden only as a whole argument or
+// as the end of one after "=", because hiding "1" inside every word would
+// leave no readable record; upgrade if short secrets inside longer words matter.
+func AuthRedactor(auth Auth) func(string) string {
+	if auth == nil {
+		return func(arg string) string { return arg }
+	}
+	whole, values := map[string]bool{}, map[string]bool{}
+	for _, v := range auth.Env() {
+		if util.RuneLen(v) >= 8 {
+			values[v] = true
+		}
+	}
+	for _, a := range auth.ExtraArgs() {
+		if !strings.HasPrefix(a, "-") {
+			whole[a] = true
+		}
+	}
+	conf := auth.Base().Conf
+	raw := util.List(conf["args"])
+	for _, v := range util.Map(conf["env"]) {
+		raw = append(raw, v)
+	}
+	for _, item := range raw {
+		text, ok := item.(string)
+		if !ok {
+			continue
+		}
+		for _, name := range EnvRefs(text) {
+			values[os.Getenv(name)] = true
+		}
+	}
+	delete(values, "")
+	delete(whole, "")
+	var long, short []string
+	for v := range values {
+		if util.RuneLen(v) >= 8 {
+			long = append(long, v)
+		} else {
+			short = append(short, v)
+		}
+	}
+	// Longest first, so a value that begins with another is hidden whole.
+	for _, list := range [][]string{long, short} {
+		sort.Slice(list, func(i, j int) bool {
+			if len(list[i]) != len(list[j]) {
+				return len(list[i]) > len(list[j])
+			}
+			return list[i] < list[j]
+		})
+	}
+	var pattern *regexp.Regexp
+	if len(long) > 0 {
+		quoted := make([]string, len(long))
+		for i, v := range long {
+			quoted[i] = regexp.QuoteMeta(v)
+		}
+		pattern = regexp.MustCompile(strings.Join(quoted, "|"))
+	}
+	return func(arg string) string {
+		if whole[arg] || values[arg] {
+			return Redacted
+		}
+		if pattern != nil {
+			arg = pattern.ReplaceAllLiteralString(arg, Redacted)
+		}
+		for _, v := range short {
+			if strings.HasSuffix(arg, "="+v) {
+				return strings.TrimSuffix(arg, v) + Redacted
+			}
+		}
+		return arg
+	}
 }
 
 // ReportResult is the common response extraction for reporters using
