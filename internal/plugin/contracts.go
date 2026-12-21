@@ -262,16 +262,11 @@ func AuthRedactor(auth Auth) func(string) string {
 		if !ok {
 			continue
 		}
-		set := 0
 		for _, name := range EnvRefs(text) {
-			if os.Getenv(name) == "" {
-				set = -1 // an unset variable stays visible as the empty value it gave
+			if os.Getenv(name) != "" { // with every variable unset, the empty value stays visible
+				written[Resolve(text)] = envRef.ReplaceAllLiteralString(text, Redacted)
 				break
 			}
-			set++
-		}
-		if set > 0 {
-			written[Resolve(text)] = envRef.ReplaceAllLiteralString(text, Redacted)
 		}
 	}
 	for _, v := range util.Map(conf["env"]) {
@@ -316,7 +311,7 @@ func AuthRedactor(auth Auth) func(string) string {
 			return Redacted
 		}
 		if text, ok := written[arg]; ok {
-			return text
+			arg = text // typed text around the ${VAR} can still hold a value
 		}
 		arg = hideLong.Replace(arg)
 		for _, v := range short {

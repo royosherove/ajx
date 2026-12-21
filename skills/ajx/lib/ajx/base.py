@@ -346,16 +346,18 @@ def auth_redactor(auth):
     """
     if not auth:
         return lambda arg: arg
-    values = {v for v in auth.env().values() if len(v) >= 8}
+    values = {v for v in auth.env().values() if isinstance(v, str) and len(v) >= 8}
     whole = {a for a in auth.extra_args() if not a.startswith("-")}
-    conf = getattr(auth, "conf", None) or {}   # a plugin's own Auth may keep no conf
-    args = [a for a in (conf.get("args") or []) if isinstance(a, str)]
+    conf = getattr(auth, "conf", None)   # a plugin's own Auth may keep no conf, or its own kind
+    conf = conf if isinstance(conf, dict) else {}
+    args = [a for a in conf.get("args") or [] if isinstance(a, str)] if isinstance(conf.get("args"), list) else []
+    env = conf.get("env") if isinstance(conf.get("env"), dict) else {}
     # An argument of the profile is recorded as written, each ${VAR} hidden:
     # exact for any length of value, and for values joined into one word.
-    # An unset variable stays visible as the empty value it gave.
+    # With every variable unset, the empty value stays visible.
     written = {resolve(a): _ENV_REF.sub(REDACTED, a) for a in args
-               if _ENV_REF.search(a) and all(os.environ.get(name) for name in _ENV_REF.findall(a))}
-    for raw in [*args, *(conf.get("env") or {}).values()]:
+               if any(os.environ.get(name) for name in _ENV_REF.findall(a))}
+    for raw in [*args, *env.values()]:
         if isinstance(raw, str):
             values.update(os.environ.get(name, "") for name in _ENV_REF.findall(raw))
     for found in (values, whole):
@@ -370,8 +372,7 @@ def auth_redactor(auth):
     def redact(arg):
         if arg in whole or arg in values:
             return REDACTED
-        if arg in written:
-            return written[arg]
+        arg = written.get(arg, arg)   # typed text around the ${VAR} can still hold a value
         if pattern:
             arg = pattern.sub(lambda _: REDACTED, arg)
         for v in short:

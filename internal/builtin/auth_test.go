@@ -98,9 +98,12 @@ func TestSafeArgvHidesAResolvedAuthValueInEverySpelling(t *testing.T) {
 	// Short values joined into one argument of the profile, and a value that is not valid UTF-8.
 	t.Setenv("AJX_T_USER", "bob")
 	t.Setenv("AJX_T_BYTES", "CANARY\xff\xfebytes")
-	joined := newAuth(t, "env", M{"args": []any{"--auth=${AJX_T_USER}:${AJX_T_SHORT}", "--raw=${AJX_T_BYTES}"}})
-	eq(t, h.Base().SafeArgv(&plugin.Ctx{Auth: joined}, []string{"tool", "--auth=bob:c4n", "--raw=CANARY\xff\xfebytes", "xCANARY\xff\xfebytesx"}, nil),
-		[]string{"tool", "--auth=<redacted>:<redacted>", "--raw=<redacted>", "x<redacted>x"}, "joined and bytes")
+	joined := newAuth(t, "env", M{"env": M{"TYPED": "typed-long-value"}, "args": []any{"--auth=${AJX_T_USER}:${AJX_T_SHORT}",
+		"--raw=${AJX_T_BYTES}", "--half=${AJX_T_UNSET}:${AJX_T_SHORT}", "--typed=typed-long-value${AJX_T_SHORT}"}})
+	eq(t, h.Base().SafeArgv(&plugin.Ctx{Auth: joined}, []string{"tool", "--auth=bob:c4n", "--raw=CANARY\xff\xfebytes",
+		"xCANARY\xff\xfebytesx", "--half=:c4n", "--typed=typed-long-valuec4n"}, nil),
+		[]string{"tool", "--auth=<redacted>:<redacted>", "--raw=<redacted>", "x<redacted>x", "--half=<redacted>:<redacted>",
+			"--typed=<redacted><redacted>"}, "joined and bytes")
 	// No auth, or an auth with nothing resolved: the record is the argv.
 	eq(t, h.Base().SafeArgv(&plugin.Ctx{}, []string{"tool", "-v"}, nil), []string{"tool", "-v"}, "no auth")
 	t.Setenv("AJX_T_SECRET", "")
