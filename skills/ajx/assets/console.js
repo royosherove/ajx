@@ -163,7 +163,7 @@
   const SIG = {
     plan: (s) => JSON.stringify([s.trial, s.plan, s.readiness, s.process.state, s.process.by, s.process.since,
                                  s.output, s.locks, s.pending_start, s.plan_model, s.plan_options]),
-    live: (s) => JSON.stringify([s.runs, s.process, s.output, s.plan_model, s.plan_options && s.plan_options.harnesses]),
+    live: (s) => JSON.stringify([s.runs, s.process, s.output, s.plan_model, s.plan_options && s.plan_options.harnesses, mustAccept(s.readiness), ui.acceptWarnings]),
     results: (s) => JSON.stringify([s.runs.map((r) => [r.id, r.started, r.asks, r.verify, r.links, r.review_status,
                                                        r.complete, r.declared, r.teardown, r.result, r.strengths, r.gates,
                                                        r.journey, r.journey_provenance, r.cell, r.group, r.model, r.never_ran,

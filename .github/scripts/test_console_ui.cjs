@@ -185,6 +185,9 @@ test("Restart on the Live tab asks for the acceptance the Start card no longer s
   assert.ok(from > 0, "the Restart box");
   assert.ok(box.includes('"data-key": "lv-accept"'), "a box to tick, in the Restart box itself");
   assert.equal(box.split("disabled: mustAccept(s.readiness) && !ui.acceptWarnings ? true : null").length, 3, "both Restart buttons wait for it");
+  // A changed plan clears the tick and a new check can bring warnings: the Live tab must repaint then, or the box shows a tick the page no longer sends.
+  const sig = all.split("\n").find((l) => l.trimStart().startsWith("live: (s) => JSON.stringify("));
+  assert.ok(sig && sig.includes("mustAccept(s.readiness)") && sig.includes("ui.acceptWarnings"), "the Live tab repaints when the acceptance or the need for it changes");
 });
 
 test("the limit row says how much work Start asks for", () => {
