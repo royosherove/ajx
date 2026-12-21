@@ -329,7 +329,7 @@ func TestAForegroundConsoleIsListedAndStoppedAsAnyOther(t *testing.T) {
 	var info M
 	until(t, 15*time.Second, func() bool { info = ServerInfo(d.trial); return info != nil })
 	if info["pid"] != pid || info["foreground"] != true {
-		t.Fatalf("server.json %v, want pid %d in the foreground", info, pid)
+		t.Fatalf("server.json has pid %v, foreground %v; want pid %d in the foreground", info["pid"], info["foreground"], pid)
 	}
 	onlyPids(t, pid)
 	got := ListConsoles()

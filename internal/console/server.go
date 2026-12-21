@@ -670,7 +670,8 @@ type server struct {
 	once sync.Once
 }
 
-func newServer(trial string, port int, idle time.Duration) (*server, error) {
+// foreground: it holds a terminal (`console open --foreground`); server.json says so.
+func newServer(trial string, port int, idle time.Duration, foreground bool) (*server, error) {
 	trial, err := TrialFile(trial)
 	if err != nil {
 		return nil, err
@@ -691,6 +692,9 @@ func newServer(trial string, port int, idle time.Duration) (*server, error) {
 	a.shutdown = s.shutdown
 	link := fmt.Sprintf("http://127.0.0.1:%d/#token=%s", a.port, a.token)
 	s.info = M{"pid": os.Getpid(), "port": a.port, "token": a.token, "url": link, "started_at": util.Now(), "trial": trial}
+	if foreground {
+		s.info["foreground"] = true
+	}
 	if err := writePrivate(serverPath(trial), s.info); err != nil {
 		ln.Close()
 		return nil, err
@@ -747,7 +751,7 @@ func openBrowser(link string) {
 // (SIGINT, SIGTERM, SIGHUP) or the idle timeout (30 minutes without a request
 // while nothing the console started is running). Runs keep going.
 func Serve(trial string, o ServeOpts) error {
-	s, err := newServer(trial, o.Port, o.Idle)
+	s, err := newServer(trial, o.Port, o.Idle, o.Foreground)
 	if err != nil {
 		return err
 	}
@@ -782,14 +786,6 @@ func Serve(trial string, o ServeOpts) error {
 			}
 		}
 	}()
-	if o.Foreground {
-		s.info["foreground"] = true
-		if err := writePrivate(serverPath(s.app.trial), s.info); err != nil {
-			s.ln.Close()
-			s.finish()
-			return err
-		}
-	}
 	link := util.S(s.info["url"])
 	if o.Announce != nil {
 		o.Announce(link)
