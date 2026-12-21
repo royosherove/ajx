@@ -201,11 +201,11 @@ func Page(title, body, subtitle, view string, example bool) string {
 <title>` + Esc(title) + `</title><style>` + css + `</style></head><body>
 <a class="skip" href="#content">Skip to report</a>
 <aside class="rail"><a class="brand" href="` + brand + `">AJX<small>Agent Journey Experience</small></a>
-<nav aria-label="Report views">` + navHTML.String() + `</nav><p class="rail-note">Follow an ask to its evidence.<br>Keep measured cost and modeled savings separate.</p></aside>
+<nav aria-label="Report views">` + navHTML.String() + `</nav><p class="rail-note">Follow an ask to its evidence.<br>Measured costs are facts. Estimated savings are guesses.</p></aside>
 <main id="content"><header class="page-head"><h1>` + Esc(title) + `</h1><p class="subtitle">` + Esc(subtitle) + `</p></header>
 ` + demo + body + `
 <footer class="page-footer">AJX ` + ajx.Version + `. ` + Esc(generated) + `. Recorded costs describe the observed run.
-Provider prices are estimates; modeled savings are hypotheses. Missing measurements remain unavailable.
+Provider prices are estimates. Estimated savings are guesses, not measurements. A missing measurement is not filled in.
 This report opens offline and makes no network requests.</footer></main><script>` + js + `</script></body></html>`
 }
 
@@ -680,13 +680,13 @@ func ConfigurationSection(run M) string {
 	if len(unknown) > 0 {
 		b.WriteString(`<p class="small muted">` + NotRecorded + ` for this run: ` + Esc(strings.Join(unknown, ", ")) + `.</p>`)
 	}
-	b.WriteString(`<p class="small">Declared settings express intent. Enforced describes a reported control; observed ` +
-		`describes recorded checks or telemetry. Missing evidence remains unknown. ` +
+	b.WriteString(`<p class="small">Declared means the setting was asked for. Enforced means a control for it was reported. ` +
+		`Observed means a recorded check or telemetry showed it. What has no evidence stays unknown. ` +
 		`A private HOME or isolated harness configuration is not a filesystem sandbox.</p>`)
 	b.WriteString(`<div class="links">` + ProfileLinks(run, "") + `<a href="run.json">Complete run evidence</a></div></div>`)
 	capabilities := CapabilityRows(environment, "Environment")
 	capabilities = append(capabilities, CapabilityRows(configuration, "Agent adapter")...)
-	b.WriteString(`<h3>Capability coverage</h3>`)
+	b.WriteString(`<h3>What could be enforced and observed</h3>`)
 	if len(capabilities) > 0 {
 		rows := make([][]string, len(capabilities))
 		for i, r := range capabilities {
@@ -694,9 +694,9 @@ func ConfigurationSection(run M) string {
 		}
 		b.WriteString(tableHTML([]string{"Capability", "Declared", "Enforcement", "Observed", "Recorded detail / scope"}, rows))
 	} else {
-		b.WriteString(`<p class="muted">Capability coverage unknown; no capability report was recorded.</p>`)
+		b.WriteString(`<p class="muted">Unknown: no capability report was recorded.</p>`)
 	}
-	b.WriteString(`<h3>Extension states</h3><p class="small">A selection or enabled state does not prove use. ` +
+	b.WriteString(`<h3>Skills, plugins, hooks and other sources</h3><p class="small">A selection or enabled state does not prove use. ` +
 		`Installed, discoverable, and enabled are recorded configuration states. Loaded into context and ` +
 		`invoked / executed require their own telemetry; missing states remain unknown, not false.</p>`)
 	if states := ExtensionStateRows(configuration); len(states) > 0 {
@@ -802,7 +802,7 @@ func SummaryStrip(run, summary M) string {
 	items := []item{
 		{"Task outcome", Status(run["task_outcome_verified"]), util.Or(run["verification_scope"], "No verification recorded")},
 		{"Product version", Esc(util.Or(product["version"], NotRecorded)), product["name"]},
-		{"Task wall clock", Esc(elapsed), "Execution window only"},
+		{"Task time", Esc(elapsed), "From task start to task end"},
 		{"Output tokens", Esc(tokens), usage},
 	}
 	var b strings.Builder
@@ -863,7 +863,7 @@ func AskCard(ask M, index int, prefix string, compact bool) string {
 <p class="compact-cost">` + costs + `</p>
 <div class="links">` + refs + `</div></article>`
 	}
-	facts := [][2]string{{"Linked-event span", durationOr(measured["span_seconds"], NotRecorded)},
+	facts := [][2]string{{"Time across the linked events", durationOr(measured["span_seconds"], NotRecorded)},
 		{"Tool calls / failed", pairOr(measured["tool_calls"], measured["failed_tool_calls"], NotRecorded)}}
 	if measured["output_tokens"] != nil {
 		facts = append(facts, [2]string{"Output tokens", Number(measured["output_tokens"])})
@@ -874,7 +874,7 @@ func AskCard(ask M, index int, prefix string, compact bool) string {
 		costs.WriteString(`<div><dt>` + Esc(f[0]) + `</dt><dd>` + Esc(f[1]) + `</dd></div>`)
 	}
 	costs.WriteString("</dl>")
-	model := "Not modeled."
+	model := "Not estimated."
 	if saving := ask["modeled_saving"]; util.Truthy(saving) {
 		s := rec(saving)
 		model = pyfmt.Str(s["claim"]) + "\nComparator: " + pyfmt.Str(s["comparator"]) + "\nAssumption: " +
@@ -886,7 +886,7 @@ func AskCard(ask M, index int, prefix string, compact bool) string {
 	}{{"Observation", ask["how_observed"]}, {"Consequence", ask["consequence"]},
 		{"Verify the change", ask["verification"]}, {"Workaround", util.Or(ask["workaround"], "None recorded.")},
 		{"Measurement basis", util.Or(measured["basis"], "No measurement basis recorded.")},
-		{"Modeled saving", model}}
+		{"Estimated saving", model}}
 	var details strings.Builder
 	details.WriteString(`<dl class="detail-grid">`)
 	for _, d := range detail {
@@ -1064,10 +1064,10 @@ func Annotations(markdown string, data M, events []M) map[string]*Mark {
 		return out
 	}
 	for _, s := range util.Maps(data["strengths"]) {
-		add(stringRefs(s["event_refs"]), []string{"Delight"}, "Strength register")
+		add(stringRefs(s["event_refs"]), []string{"Delight"}, "What helped")
 	}
 	for _, g := range util.Maps(data["gates"]) {
-		add(stringRefs(g["event_refs"]), []string{"Gate"}, "Gate register")
+		add(stringRefs(g["event_refs"]), []string{"Gate"}, "Times a person was needed")
 	}
 	return result
 }
@@ -1242,7 +1242,7 @@ func Happenings(run M, events []M, marks map[string]*Mark) string {
 	}
 	controls := Toolbar("events", kinds, nil, false)
 	return `<section class="section" id="happenings" data-filter-scope="events"><div class="section-heading">` +
-		`<h2>Table of happenings</h2><p>Every recorded event, with evidence links</p></div>` + controls +
+		`<h2>Every event, in order</h2><p>Every recorded event, with evidence links</p></div>` + controls +
 		`<div class="table-wrap"><table class="happenings"><thead><tr><th scope="col">Event / elapsed</th>` +
 		`<th scope="col">Annotation</th><th scope="col">Action and response</th><th scope="col">Linked asks</th>` +
 		`</tr></thead><tbody data-items>` + rows.String() + "</tbody></table></div>" +
@@ -1359,7 +1359,7 @@ func RunBody(run, data, summary M, digest string, journeyExists bool) string {
 	if strengths.Len() > 0 {
 		strengthsHTML = "<ul>" + strengths.String() + "</ul>"
 	}
-	gatesHTML := `<p class="muted">No human gate recorded.</p>`
+	gatesHTML := `<p class="muted">No point where a person was needed was recorded.</p>`
 	if gates.Len() > 0 {
 		gatesHTML = "<ul>" + gates.String() + "</ul>"
 	}
@@ -1378,7 +1378,7 @@ func RunBody(run, data, summary M, digest string, journeyExists bool) string {
 		ConfigurationSection(run) +
 		`<section class="section"><div class="section-heading"><h2>Trace the experience</h2>` + journeyLink + "</div>" +
 		`<div class="two-columns"><div class="panel"><h3>What helped</h3>` + strengthsHTML +
-		`</div><div class="panel"><h3>Human gates</h3>` + gatesHTML + "</div></div></section>" +
+		`</div><div class="panel"><h3>Times a person was needed</h3>` + gatesHTML + "</div></div></section>" +
 		`<section class="section" id="verification"><h2>Verification and coverage</h2><div class="two-columns">` +
 		`<div class="panel">` + checks + `</div><div class="panel"><h3>Evidence coverage</h3>` + cov.String() + `</div></div></section>` +
 		`<section class="section" id="method"><h2>Method and limits</h2><div class="panel">` +
@@ -1387,7 +1387,7 @@ func RunBody(run, data, summary M, digest string, journeyExists bool) string {
 		`configuration ` + Esc(util.Or(rec(agent["settings"])["config"], "unknown")) + `.</p>` +
 		`<ul>` + limits.String() + "</ul>" +
 		`<p class="small">Shared events can contribute to several asks. Their costs cannot be added as independent savings. ` +
-		`Modeled savings require a comparator and follow-up measurement.</p></div>` +
+		`An estimated saving needs something measured to compare with, and a measurement after the change.</p></div>` +
 		`<details class="panel"><summary>Full evidence digest</summary>` + mdlite.Render(digest) + "</details></section>"
 }
 
@@ -1427,6 +1427,14 @@ func OverviewSubtitle(trialID any, runs, configurations int) string {
 	return fmt.Sprintf("%s / %d runs / %d configurations", pyfmt.Str(trialID), runs, configurations)
 }
 
+// consistencyLabel is the name the page shows for a consistency key of matrix.json.
+func consistencyLabel(key string) string {
+	if key == "wall_clock_comparable" {
+		return "run times can be compared"
+	}
+	return strings.ReplaceAll(key, "_", " ")
+}
+
 // MatrixBody is the index.html body comparing runs.
 func MatrixBody(spec M, rows, cells []M, consistency M, registers map[string]M, markdown string, clusters []M) string {
 	product := util.Get(spec, "trial", "product")
@@ -1440,13 +1448,13 @@ func MatrixBody(spec M, rows, cells []M, consistency M, registers map[string]M, 
 			`Record another run of this trial to compare runs side by side.</p>`)
 	} else {
 		out = append(out, `<section class="section" data-filter-scope="runs"><div class="section-heading">`+
-			`<h2>Asks by configuration</h2>`+
+			`<h2>What each run asked for</h2>`+
 			fmt.Sprintf(`<p>%d runs across %d configurations</p></div>`, len(rows), len(cells))+
 			`<p class="section-intro">Read the requested changes side by side. Each column retains its product version, `+
 			`agent, evidence status, and measured costs.</p>`)
 	}
 	if !util.Truthy(consistency["wall_clock_comparable"]) {
-		out = append(out, `<div class="notice warn"><strong>Concurrent runs.</strong> Wall-clock values are shown for context and are not comparable.</div>`)
+		out = append(out, `<div class="notice warn"><strong>Concurrent runs.</strong> Run times are shown for context and cannot be compared.</div>`)
 	}
 	if len(util.List(consistency["product_versions"])) > 1 {
 		out = append(out, `<div class="notice">Multiple product versions are present. Compare equivalent tasks and starting conditions; `+
@@ -1511,7 +1519,7 @@ func MatrixBody(spec M, rows, cells []M, consistency M, registers map[string]M, 
 			`<dd>`+Esc(durationOr(row["elapsed_seconds"], NotRecorded))+`</dd></div><div><dt>Output tokens</dt>`+
 			tokens+
 			`<div><dt>Tool calls / failed</dt><dd>`+Esc(pairOr(row["tool_calls"], row["failed_tool_calls"], NotRecorded))+`</dd></div>`+
-			`<div><dt>Human gates</dt><dd>`+pyfmt.Str(row["gates"])+`</dd></div></dl></header><div class="run-asks">`)
+			`<div><dt>Times a person was needed</dt><dd>`+pyfmt.Str(row["gates"])+`</dd></div></dl></header><div class="run-asks">`)
 		if pyfmt.Equal(row["review_status"], "incomplete") {
 			out = append(out, `<div class="notice bad">Review incomplete. Do not interpret an empty register as a clean run.</div>`)
 		}
@@ -1635,9 +1643,13 @@ func MatrixBody(spec M, rows, cells []M, consistency M, registers map[string]M, 
 		}
 		out = append(out, "</section>")
 	}
-	out = append(out, `<section class="section"><h2>Comparability and provenance</h2><div class="panel"><dl class="coverage">`)
+	shared := "Can these runs be compared?"
+	if single {
+		shared = "What this run was made with"
+	}
+	out = append(out, `<section class="section"><h2>`+shared+`</h2><div class="panel"><dl class="coverage">`)
 	for _, key := range consistencyOrder(consistency) {
-		out = append(out, `<dt>`+Esc(strings.ReplaceAll(key, "_", " "))+`</dt><dd>`+Esc(Plain(consistency[key]))+`</dd>`)
+		out = append(out, `<dt>`+Esc(consistencyLabel(key))+`</dt><dd>`+Esc(Plain(consistency[key]))+`</dd>`)
 	}
 	out = append(out, `</dl></div><details class="panel"><summary>Complete matrix, variance, and source records</summary>`+
 		mdlite.Render(markdown)+"</details></section>")

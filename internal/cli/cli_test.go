@@ -98,8 +98,9 @@ func TestUsageErrorsMatchArgparse(t *testing.T) {
 		// --k abbreviates --keep-workspace (unique prefix), so the trial is loaded
 		t.Errorf("abbreviation: code=%d err=%q", code, errText)
 	}
-	code, _, errText = run(t, "console", "stop", "--a", "--j")
-	if code != 2 || !strings.Contains(errText, "unrecognized arguments: --j") {
+	fakeStopAll(t, nil) // whatever the parser does, this test stops no console
+	code, _, errText = run(t, "console", "stop", "--a", "--bogus")
+	if code != 2 || !strings.Contains(errText, "argument --all: write it in full; --a is not accepted") {
 		t.Errorf("console stop: code=%d err=%q", code, errText)
 	}
 }
@@ -160,9 +161,11 @@ func TestHelpAndVersion(t *testing.T) {
 		t.Fatalf("version: %d %q", code, out)
 	}
 	code, out, _ = run(t, "console", "stop", "-h")
-	want := "usage: ajx console stop [-h] [--all] [trial]\n\nStop console servers. Runs keep going; reopen a console with `ajx console\nopen`.\n\n" +
+	want := "usage: ajx console stop [-h] [--all] [--json] [trial]\n\nStop console servers. Runs keep going; reopen a console with `ajx console\nopen`.\n\n" +
 		"positional arguments:\n  trial       trial.toml or its directory; `all` is the same as --all\n\n" +
-		"options:\n  -h, --help  show this help message and exit\n  --all       stop every console server running for you\n"
+		"options:\n  -h, --help  show this help message and exit\n" +
+		"  --all       stop every console server running for you, in any folder; must\n              be written in full\n" +
+		"  --json      print the consoles that --all stops as one JSON document\n"
 	if code != 0 || out != want {
 		t.Fatalf("console stop -h:\n%s\nwant:\n%s", out, want)
 	}

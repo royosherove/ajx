@@ -240,6 +240,82 @@ func exportAskIssue(ns *Namespace, id, runDir, dest string, failJ func(string) (
 
 // ---------------------------------------------------------------- console
 
+// resolved is p as an absolute path with links resolved as far as the path
+// exists (Python's Path.resolve), or p itself when it cannot be made absolute.
+func resolved(p string) string {
+	raw := p // not cleaned: ".." after a link must be read from the link's target
+	if wd, err := os.Getwd(); err == nil && !filepath.IsAbs(p) {
+		raw = wd + string(os.PathSeparator) + p
+	}
+	if r, err := filepath.EvalSymlinks(raw); err == nil {
+		return r
+	}
+	abs, err := filepath.Abs(p)
+	if err != nil {
+		return p
+	}
+	return resolveFrom(abs, 0)
+}
+
+func resolveFrom(abs string, depth int) string {
+	rest := ""
+	for cur := abs; ; {
+		if r, err := filepath.EvalSymlinks(cur); err == nil {
+			return filepath.Join(r, rest)
+		}
+		// A link whose target is gone: follow it by hand, as Path.resolve does.
+		if fi, err := os.Lstat(cur); err == nil && fi.Mode()&os.ModeSymlink != 0 && depth < 40 {
+			if target, err := os.Readlink(cur); err == nil {
+				if !filepath.IsAbs(target) {
+					target = filepath.Join(filepath.Dir(cur), target)
+				}
+				return resolveFrom(filepath.Join(target, rest), depth+1)
+			}
+		}
+		parent := filepath.Dir(cur)
+		if parent == cur {
+			return abs
+		}
+		rest, cur = filepath.Join(filepath.Base(cur), rest), parent
+	}
+}
+
+// stopAllConsoles is console.StopAll, replaceable in tests so they never touch other consoles.
+var stopAllConsoles = console.StopAll
+
+// announceStopAll prints, before any of them is stopped, each console that
+// `console stop --all` will stop, and marks those outside the current folder.
+func announceStopAll(consoles []console.M, asJSON bool) {
+	cwd, cwdErr := os.Getwd()
+	cwd = resolved(cwd)
+	list := make([]any, 0, len(consoles))
+	lines := make([]string, 0, len(consoles))
+	for _, c := range consoles {
+		folder := util.Str(c["trial"])
+		if i := strings.LastIndexByte(folder, os.PathSeparator); i > 0 {
+			folder = folder[:i] // filepath.Dir would clean ".." away before links are followed
+		} else {
+			folder = filepath.Dir(folder)
+		}
+		folder = resolved(folder)
+		rel, err := filepath.Rel(cwd, folder)
+		other := cwdErr != nil || err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(os.PathSeparator))
+		list = append(list, console.M{"pid": c["pid"], "trial": c["trial"], "folder": folder, "other_folder": other})
+		mark := ""
+		if other {
+			mark = "  (outside the current folder)"
+		}
+		lines = append(lines, fmt.Sprintf("  pid %7s  %s%s", num(c["pid"]), util.Str(c["short"]), mark))
+	}
+	if asJSON {
+		emitJSON(console.M{"consoles": list, "count": len(list)})
+		return
+	}
+	if len(lines) > 0 {
+		outf("stopping %d console(s):\n%s\n", len(lines), strings.Join(lines, "\n"))
+	}
+}
+
 type consoleOpenOpts struct {
 	Port        int
 	OpenBrowser bool
@@ -327,7 +403,12 @@ func cmdConsole(ns *Namespace) (int, error) {
 			}
 		}
 		if all {
-			if n := console.StopAll(); n > 0 {
+			asJSON := ns.Bool("json")
+			n := stopAllConsoles(func(consoles []console.M) { announceStopAll(consoles, asJSON) })
+			if asJSON {
+				return 0, nil
+			}
+			if n > 0 {
 				outf("stopped %d console(s); runs keep going\n", n)
 			} else {
 				outln("no console was running")

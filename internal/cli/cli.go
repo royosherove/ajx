@@ -207,7 +207,8 @@ func BuildParser() *Parser {
 	c = on(acts.Add("stop", "stop this trial's console server, or every one with --all (never a run)"), cmdConsole)
 	c.Description = "Stop console servers. Runs keep going; reopen a console with `ajx console open`."
 	c.OptPos("trial", "trial.toml or its directory; `all` is the same as --all")
-	c.Flag("--all", "stop every console server running for you")
+	c.Flag("--all", "stop every console server running for you, in any folder; must be written in full").Exact = true
+	c.Flag("--json", "print the consoles that --all stops as one JSON document")
 	c = on(acts.Add("list", "console servers running for you"), cmdConsole)
 	c.Flag("--json", "")
 	c = on(acts.Add("state", "everything the page shows, as JSON"), cmdConsole)
