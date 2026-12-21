@@ -925,7 +925,8 @@ class ReviewRegressionTest(unittest.TestCase):
                 with contextlib.redirect_stdout(output), contextlib.redirect_stderr(diagnostic):
                     self.assertEqual(cli.main(args), 0)
                 text = {"out": output, "err": diagnostic}[stream].getvalue()
-                texts.append("".join(line + "\n" for line in text.split("\n") if line.startswith("WARNING " + mark)))
+                texts.append("".join(line + "\n" for line in text.split("\n")
+                                     if line.startswith(("WARNING " + mark, "WARNING ajx cannot tell whether "))))
             self.assertEqual(texts[0], texts[1])
             return texts[0]
 
@@ -934,7 +935,9 @@ class ReviewRegressionTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             self.assertEqual(shown(tmp, "max_budget_usd = 3", mixed),
                              f"WARNING {mark}kiro-cli, so the worker spend of cells kiro-a, kiro-b has no cap{tail}"
-                             f"WARNING {mark}decl, so the worker spend of cell decl-a has no cap{tail}")
+                             # a harness ajx does not ship (declared in the trial, or a plugin): it cannot know
+                             "WARNING ajx cannot tell whether decl enforces max_budget_usd, so the worker spend of cell "
+                             "decl-a may have no cap: count on timeout_seconds to limit a run there\n")
             self.assertEqual(shown(tmp, "max_budget_usd = 3", mixed, "--cells", "cc,kiro-b"),
                              f"WARNING {mark}kiro-cli, so the worker spend of cell kiro-b has no cap{tail}")
             self.assertEqual(shown(tmp, "max_budget_usd = 3", mixed, "--cells", "cc"), "")

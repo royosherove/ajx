@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/royosherove/ajx/internal/plugin"
 	"github.com/royosherove/ajx/internal/util"
 )
 
@@ -59,7 +60,9 @@ func NeverFailsWarning(cmd string) string {
 // BudgetWarnings reports a spend cap that the harness of a planned cell does
 // not enforce: the cap is read and then ignored there. One warning for each
 // such harness, naming its cells. Whether a harness enforces the cap is its
-// own word (BaseHarness.EnforcesBudget).
+// own word (BaseHarness.EnforcesBudget). For a harness ajx does not ship (one
+// declared in the trial, or a plugin) that word may be missing though the
+// harness has a cap of its own, so the warning only says ajx cannot tell.
 func BudgetWarnings(sp util.M, plan []PlanItem) []string {
 	if !util.Truthy(util.Get(sp, "trial", "max_budget_usd")) {
 		return nil
@@ -89,8 +92,14 @@ func BudgetWarnings(sp util.M, plan []PlanItem) []string {
 		if len(cells[name]) > 1 {
 			word = "cells"
 		}
-		out = append(out, fmt.Sprintf("max_budget_usd is not enforced by %s, so the worker spend of %s %s has no cap: "+
-			"timeout_seconds is what limits a run there", name, word, strings.Join(cells[name], ", ")))
+		_, declared := util.MapOr(sp["adapters"])[name]
+		format := "ajx cannot tell whether %s enforces max_budget_usd, so the worker spend of %s %s may have no cap: " +
+			"count on timeout_seconds to limit a run there"
+		if !declared && plugin.Source("harness", name) == "builtin" {
+			format = "max_budget_usd is not enforced by %s, so the worker spend of %s %s has no cap: " +
+				"timeout_seconds is what limits a run there"
+		}
+		out = append(out, fmt.Sprintf(format, name, word, strings.Join(cells[name], ", ")))
 	}
 	return out
 }

@@ -230,6 +230,9 @@ func TestTemplateChecksGetNoWarning(t *testing.T) {
 
 const budgetMark = "max_budget_usd is not enforced by "
 
+// For a harness ajx does not ship (declared in the trial, or a plugin), it cannot know.
+const budgetUnknownMark = "ajx cannot tell whether "
+
 // budgetTrial writes a scaffold for the harness, with or without a spend cap.
 func budgetTrial(t *testing.T, harness string, cap bool) string {
 	t.Helper()
@@ -313,9 +316,15 @@ func TestSpendCapWarningNamesTheCellsOfAMixedMatrix(t *testing.T) {
 	}
 	tail := ": timeout_seconds is what limits a run there"
 	want := []string{budgetMark + "kiro-cli, so the worker spend of cells kiro-a, kiro-b has no cap" + tail,
-		budgetMark + "fake, so the worker spend of cell fake-a has no cap" + tail}
-	if got := warningTexts(t, trial, budgetMark); len(got) != 2 || got[0] != want[0] || got[1] != want[1] {
+		budgetUnknownMark + "fake enforces max_budget_usd, so the worker spend of cell fake-a may have no cap: " +
+			"count on timeout_seconds to limit a run there"}
+	got := append(warningTexts(t, trial, budgetMark), warningTexts(t, trial, budgetUnknownMark)...)
+	if len(got) != 2 || got[0] != want[0] || got[1] != want[1] {
 		t.Fatalf("want %q, got %q", want, got)
+	}
+	// In the output the two keep the order of the cells' harnesses.
+	if _, text, _ := run(t, "validate", trial); !strings.Contains(text, "WARNING "+want[0]+"\nWARNING "+want[1]+"\n") {
+		t.Fatalf("validate text:\n%s", text)
 	}
 	code, out, _ := run(t, "validate", trial, "--cells", "claude-code-default,kiro-b", "--json")
 	var texts []string
