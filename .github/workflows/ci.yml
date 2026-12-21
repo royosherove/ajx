@@ -66,15 +66,16 @@ jobs:
       - name: Offline tests
         run: go test ./...
       - name: Offline tests with the temporary folder behind a link
-        # macOS keeps its temporary folder behind a link (/var -> /private/var), and the
-        # macOS jobs run only on main. A test that compares a path it did not resolve
-        # passes above and fails here, before the merge.
+        # macOS keeps its temporary folder behind a link above it (/var -> /private/var),
+        # and the macOS jobs run only on main. A test that compares a path it did not
+        # resolve passes above and fails here, before the merge. -count=1: a package
+        # whose child process alone uses the folder would be answered from the cache.
         shell: bash
         run: |
           set -euo pipefail
-          mkdir "$RUNNER_TEMP/real-tmp"
-          ln -s "$RUNNER_TEMP/real-tmp" "$RUNNER_TEMP/linked-tmp"
-          TMPDIR="$RUNNER_TEMP/linked-tmp" go test ./...
+          mkdir -p "$RUNNER_TEMP/real/tmp"
+          ln -s "$RUNNER_TEMP/real" "$RUNNER_TEMP/linked"
+          TMPDIR="$RUNNER_TEMP/linked/tmp" go test -count=1 ./...
       - name: Parity with the Python CLI
         env:
           AJX_PARITY: '1'
