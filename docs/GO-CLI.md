@@ -331,7 +331,7 @@ changes the exit code.
 | `init --json` | `dir`, `trial_file`, `prompt_file`, `prompt_sha256`, `written[]`, `kept[]`, `trial_id`, `harness`, `reporter`, `valid`, `problem`, `missing[]`, `next[]`, `next_argv[]`, `next_when[]`, `next_note`, `template`, `templates[]`, `warnings[]` (`cell`, `text`) |
 | `plugins --json` | `harness[]`, `auth[]`, `runner[]`, `check[]` (`name`, `source`, and the same attributes as the text listing), `notes[]` |
 | `version --json` | `version`, `implementation`, `build`, `skill_fingerprint`, `skill_resources` |
-| `update --check --json` | `status` (`current_version`, `release`, `cli_update_available`, `skill_update_available`, `skill_installed`, `newer_than_release`), `updated`, `message`; updating adds `scope` (`all` or `cli`) |
+| `update --check --json` | `status` (`current_version`, `release`, `cli_update_available`, `skill_update_available`, `skill_installed`, `newer_than_release`, and for the `ajx` inside the skill `skill_cli_update_available`, `skill_cli_version`, `skill_cli_build`), `updated`, `message`; updating adds `scope` (`all` or `cli`) |
 
 When a `--json` command fails, it prints the usual error line on stderr and a
 document with `ok: false`, `exit_code` and `error` (`type`: `trial_file_error`,
@@ -586,7 +586,7 @@ your own that does it. These are the parts of a job, not a whole workflow:
       pull-requests: write
     steps:
       - name: Agent usability check
-        run: ajx ci usability/trial.toml --output "$RUNNER_TEMP/ajx" --timeout-grace 60 </dev/null
+        run: exec ajx ci usability/trial.toml --output "$RUNNER_TEMP/ajx" --timeout-grace 60 </dev/null
       - name: Comment the summary on the pull request
         if: ${{ !cancelled() && github.event.pull_request.head.repo.full_name == github.repository }}
         env:
@@ -598,7 +598,24 @@ your own that does it. These are the parts of a job, not a whole workflow:
             --body-file "$RUNNER_TEMP/ajx/ci-summary.md"
 ```
 
-Each run of the step adds a new comment.
+Keep the `exec`, keep `ajx ci` the last command of its step, and do not pipe
+its output (`| tee`): in a pipe the `exec` has no effect. The step needs bash
+or sh, so a Linux or macOS runner.
+
+When a job is cancelled or a step reaches its time limit, the runner signals
+only the step's shell. A shell that waits for `ajx ci` does not pass the signal
+on: the shell ends, the step shows as cancelled or timed out, and `ajx ci` and its
+worker keep running until the job ends. Then the runner kills the processes it
+started, and no cleanup runs. With `exec` the shell becomes `ajx ci`, so the
+signal reaches it: it stops the worker, starts cleanup and exits 130. The
+runner signals again after about 7 seconds and kills after 10, so a teardown
+that needs longer is cut short; `ci-result.json` then says
+`cleanup_not_confirmed`. The [GitHub Action](#github-action) below passes the
+signal on by itself, under the same time limits. In a job that runs in a
+container (`container:`), the signal reaches neither: the runner signals
+`docker exec`, which does not pass it on.
+
+Each run of the comment step adds a new comment.
 
 The condition skips pull requests from forks, where the token cannot comment;
 the step summary still works there. Dependabot pull requests also get a

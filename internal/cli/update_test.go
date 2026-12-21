@@ -92,6 +92,10 @@ func TestUpdateStillOffersSkillWhenCLIIsCurrent(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(path, "SKILL.md"), []byte("previous instructions"), 0o644); err != nil {
 		t.Fatal(err)
 	}
+	// The program inside the skill is the release's build: only the instructions differ.
+	if err := os.WriteFile(filepath.Join(filepath.Dir(path), "BUILD_COMMIT"), []byte(strings.Repeat("a", 40)+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
 	oldLatest, oldInstall, oldChoice, oldInteractive, oldBuild := latestRelease, installUpdate, chooseUpdate, interactive, Build
 	defer func() {
 		latestRelease, installUpdate, chooseUpdate, interactive, Build = oldLatest, oldInstall, oldChoice, oldInteractive, oldBuild
