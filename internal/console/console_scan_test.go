@@ -112,6 +112,8 @@ func TestListTakesOnlyThisUsersRealConsoles(t *testing.T) {
 		fmt.Sprintf("  212 %5d S    00:22 /usr/bin/python3 /tools/other console serve /w/x/trial.toml", me),
 		fmt.Sprintf("    1 %5d S    00:23 ajx console serve /w/init/trial.toml", me),
 		fmt.Sprintf("  215 %5d S    00:25 python3 -m ajx console serve /w/module/trial.toml", me),
+		fmt.Sprintf("  217 %5d S    00:28 python3 -c /x/ajx console serve /w/code/trial.toml", me),
+		fmt.Sprintf("  218 %5d S    00:29 python3 -m /x/ajx console serve /w/code/trial.toml", me),
 		fmt.Sprintf("  216 %5d S    00:26 /usr/local/bin/ajx-lint console serve /w/lint/trial.toml", me),
 		fmt.Sprintf("  4294967297 %5d S 00:27 /usr/local/bin/ajx console serve /w/big/trial.toml", me),
 		"garbage", "", "  x y S z ajx console serve /w/bad/trial.toml",

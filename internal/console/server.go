@@ -1064,7 +1064,7 @@ func consoleArgv(command string) bool {
 		return false
 	}
 	for _, flag := range words[1 : n-1] {
-		if !strings.HasPrefix(flag, "-") {
+		if !strings.HasPrefix(flag, "-") || flag == "-c" || flag == "-m" {
 			return false
 		}
 	}

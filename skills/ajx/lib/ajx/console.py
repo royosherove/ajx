@@ -2557,7 +2557,7 @@ def _list_ps():
                              errors="replace", timeout=10)
     except (OSError, subprocess.TimeoutExpired):
         return None
-    return res.stdout
+    return res.stdout if res.returncode == 0 else None   # as the Go CLI: a failed `ps` tells nothing
 
 
 def _console_argv(command):
@@ -2572,7 +2572,7 @@ def _console_argv(command):
     if len(words) == 1:
         return True
     return ("/" in words[-1] and os.path.basename(words[0].rstrip("/")).lower().startswith("python")
-            and all(w.startswith("-") for w in words[1:-1]))
+            and all(w.startswith("-") and w not in ("-c", "-m") for w in words[1:-1]))
 
 
 def _proven_console(pid, command, trial):

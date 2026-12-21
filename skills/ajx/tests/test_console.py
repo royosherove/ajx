@@ -1317,6 +1317,8 @@ class ConsoleScanTest(DemoCase):
             f"  212 {me:5} S    00:22 /usr/bin/python3 /tools/other console serve /w/x/trial.toml",
             f"    1 {me:5} S    00:23 ajx console serve /w/init/trial.toml",
             f"  215 {me:5} S    00:25 python3 -m ajx console serve /w/module/trial.toml",
+            f"  217 {me:5} S    00:28 python3 -c /x/ajx console serve /w/code/trial.toml",
+            f"  218 {me:5} S    00:29 python3 -m /x/ajx console serve /w/code/trial.toml",
             f"  216 {me:5} S    00:26 /usr/local/bin/ajx-lint console serve /w/lint/trial.toml",
             f"  4294967297 {me:5} S 00:27 /usr/local/bin/ajx console serve /w/big/trial.toml",
             "garbage", "", "  x y S z ajx console serve /w/bad/trial.toml",
@@ -1412,6 +1414,13 @@ class ConsoleScanTest(DemoCase):
         self._canned(None)
         self.assertEqual(console.list_consoles(), [])
         self.assertEqual(console.stop_all(), [])
+
+    def test_a_ps_that_fails_tells_nothing(self):
+        row = f"3000001 {os.geteuid():5} Ss 00:10 /usr/local/bin/ajx console serve /w/a/trial.toml --port 0\n"
+        failed = subprocess.CompletedProcess(["ps"], 1, stdout=row, stderr="")
+        with mock.patch.object(console.subprocess, "run", return_value=failed):
+            self.assertIsNone(console._list_ps())
+            self.assertIsNone(console._still_console(3000001, "/w/a/trial.toml"))
 
     def test_stop_all_sends_no_signal_when_the_second_look_fails(self):
         row = f"3000001 {os.geteuid():5} Ss 00:10 /usr/local/bin/ajx console serve /w/a/trial.toml --port 0\n"
