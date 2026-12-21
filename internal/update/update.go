@@ -40,6 +40,11 @@ type Status struct {
 	SkillInstalled bool    `json:"skill_installed"`
 	CurrentSkill   string  `json:"current_skill_sha256"`
 	Ahead          bool    `json:"newer_than_release"`
+	// The skill carries its own copy of the CLI (skill/bin/ajx), the one agents
+	// are told to run. A CLI-only update leaves it at its previous build.
+	SkillCLIVersion   string `json:"skill_cli_version"`
+	SkillCLIBuild     string `json:"skill_cli_build"`
+	SkillCLIAvailable bool   `json:"skill_cli_update_available"`
 }
 
 func Client() *http.Client {
@@ -56,6 +61,8 @@ func Client() *http.Client {
 
 // SkillHash covers the instructions, reports, schemas and examples independently
 // of the CLI version, so a CLI-only update can leave an older skill in place.
+// The skill's own program (bin/ajx) is not part of it: Inspect compares that
+// by build.
 func SkillHash(tree fs.FS) (string, error) {
 	var paths []string
 	for _, part := range []string{"SKILL.md", "prompts", "schemas", "references", "assets", "examples"} {
@@ -195,6 +202,49 @@ func Inspect(release Release, current, build, home string) (Status, error) {
 	} else if !os.IsNotExist(err) {
 		return state, err
 	}
-	state.SkillAvailable = !state.Ahead && state.CurrentSkill != release.SkillHash
+	if state.SkillInstalled {
+		state.SkillCLIVersion, state.SkillCLIBuild = skillProgram(filepath.Dir(skill))
+		// An unreadable build counts as different: a full update repairs it.
+		// A skill program of a newer version than the release is not offered
+		// a downgrade.
+		newer := false
+		if order, err := compareVersions(state.SkillCLIVersion, release.Version); err == nil {
+			newer = order > 0
+		}
+		state.SkillCLIAvailable = !state.Ahead && !newer && state.SkillCLIBuild != release.Commit
+	}
+	state.SkillAvailable = !state.Ahead && (state.CurrentSkill != release.SkillHash || state.SkillCLIAvailable)
 	return state, nil
+}
+
+// skillProgram reads which build the program inside an installed skill is. The
+// installer checked BUILD_COMMIT against that program; build.json adds the
+// version, and is trusted only when it names the same commit.
+func skillProgram(folder string) (version, build string) {
+	if data, err := readSmall(filepath.Join(folder, "BUILD_COMMIT")); err == nil {
+		build = strings.TrimSpace(string(data))
+	}
+	if !commitRE.MatchString(build) {
+		return "", ""
+	}
+	var manifest struct{ Commit, Version string }
+	if data, err := readSmall(filepath.Join(folder, "build.json")); err == nil &&
+		json.Unmarshal(data, &manifest) == nil && manifest.Commit == build &&
+		versionRE.MatchString(manifest.Version) && !strings.HasPrefix(manifest.Version, "v") {
+		version = manifest.Version
+	}
+	return version, build
+}
+
+func readSmall(path string) ([]byte, error) {
+	// A regular file only: a pipe or device here must not hold the update.
+	if info, err := os.Lstat(path); err != nil || !info.Mode().IsRegular() {
+		return nil, fmt.Errorf("not a regular file: %s", path)
+	}
+	file, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer file.Close()
+	return io.ReadAll(io.LimitReader(file, 1<<16))
 }
