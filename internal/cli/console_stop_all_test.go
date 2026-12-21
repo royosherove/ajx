@@ -15,10 +15,19 @@ func fakeStopAll(t *testing.T, consoles []console.M) *int {
 	t.Helper()
 	calls := 0
 	saved := stopAllConsoles
-	stopAllConsoles = func(before func([]console.M)) int {
+	stopAllConsoles = func(before func([]console.M)) []console.StopOutcome {
 		calls++
 		before(consoles)
-		return len(consoles)
+		results := make([]console.StopOutcome, len(consoles))
+		for i, c := range consoles {
+			results[i] = console.StopOutcome{Console: c, Outcome: "stopped"}
+			if why, ok := c["test_why"].(string); ok { // a console this test wants reported as not stopped
+				results[i].Outcome, results[i].Why = "failed", why
+			} else if c["test_ended"] == true {
+				results[i].Outcome = "ended"
+			}
+		}
+		return results
 	}
 	t.Cleanup(func() { stopAllConsoles = saved })
 	return &calls
@@ -168,5 +177,24 @@ func TestConsoleStopTakesAFileNamedAllForATrial(t *testing.T) {
 	}
 	if code, out, _ := run(t, "console", "stop", "all"); code != 0 || out != "no console was running for this trial\n" || *calls != 0 {
 		t.Fatalf("code=%d out=%q calls=%d", code, out, *calls)
+	}
+}
+
+func TestConsoleStopAllSaysWhichConsolesWereNotStopped(t *testing.T) {
+	offline(t)
+	fakeStopAll(t, []console.M{
+		{"pid": 4242, "trial": "/x/one/trial.toml", "short": "/x/one"},
+		{"pid": 77, "trial": "/x/two/trial.toml", "short": "/x/two", "test_why": "the signal was refused"},
+		{"pid": 78, "trial": "/x/three/trial.toml", "short": "/x/three", "test_ended": true},
+		{"pid": 79, "trial": "/x/four/trial.toml", "short": "/x/four"},
+	})
+	code, out, errText := run(t, "console", "stop", "--all")
+	wantErr := "console stop: pid 77 (/x/two) was not stopped: the signal was refused\n"
+	if code != 1 || !strings.HasSuffix(out, "stopped 2 console(s); runs keep going\n1 console(s) had already ended\n") || errText != wantErr {
+		t.Fatalf("code=%d out=%q err=%q", code, out, errText)
+	}
+	code, out, errText = run(t, "console", "stop", "--all", "--json")
+	if code != 1 || decode(t, out)["count"] != float64(4) || errText != wantErr {
+		t.Fatalf("--json: code=%d out=%q err=%q", code, out, errText)
 	}
 }
