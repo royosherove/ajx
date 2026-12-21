@@ -443,3 +443,35 @@ func TestResultPathOnAnInputFileIsRefused(t *testing.T) {
 		}
 	}
 }
+
+// TestOutputThatHoldsThePromptIsRefused: the second rule for --output, known
+// only once the trial is loaded: the folder must not hold the prompt under
+// the name of the copy a run saves.
+func TestOutputThatHoldsThePromptIsRefused(t *testing.T) {
+	trial := writeTrial(t, 1, oneCheck)
+	dir := filepath.Dir(trial)
+	out := filepath.Join(dir, "prompts")
+	if err := os.Mkdir(out, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Link(filepath.Join(dir, "task-prompt.md"), filepath.Join(out, "task-prompt.md")); err != nil {
+		t.Fatal(err)
+	}
+	ran := false
+	run := func(context.Context, util.M, runner.MatrixOpts, *runner.MatrixLock) (util.M, error) {
+		ran = true
+		return util.M{}, nil
+	}
+	s := New(Options{Trial: trial, Output: out}, hooks(0, run))
+	code := s.Run(context.Background())
+	msg := ""
+	for _, r := range util.Maps(s.Result()["reasons"]) {
+		msg += util.S(r["message"])
+	}
+	if code != ExitInvalid || ran || !strings.HasPrefix(msg, "--output must not hold the task prompt as ") {
+		t.Fatalf("code %d ran %v: %s", code, ran, msg)
+	}
+	if got, _ := os.ReadFile(filepath.Join(dir, "task-prompt.md")); string(got) != "x\n" {
+		t.Fatalf("the prompt is now %q", got)
+	}
+}

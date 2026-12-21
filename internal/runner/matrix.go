@@ -228,12 +228,18 @@ func runMatrixLocked(ctx context.Context, sp M, o MatrixOpts) (M, error) {
 		// The saved copy is replaced, never written through: a link or a hard
 		// link left under its name must not lead the copy onto another file.
 		saved := filepath.Join(out, "task-prompt.md")
-		_ = os.Remove(saved + ".tmp")
-		if err := copyFile(util.S(task["prompt_path"]), saved+".tmp", nil); err != nil {
-			return nil, err
+		tmp, err := os.CreateTemp(out, ".task-prompt-*")
+		if err == nil {
+			tmp.Close()
+			if err = copyFile(util.S(task["prompt_path"]), tmp.Name(), nil); err == nil {
+				err = os.Rename(tmp.Name(), saved)
+			}
+			if err != nil {
+				os.Remove(tmp.Name())
+			}
 		}
-		if err := os.Rename(saved+".tmp", saved); err != nil {
-			return nil, err
+		if err != nil {
+			return nil, spec.Errorf("cannot save a copy of the task prompt as %s: %v", saved, err)
 		}
 	}
 	if o.DryRun {

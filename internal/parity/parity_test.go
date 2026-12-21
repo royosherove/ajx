@@ -922,6 +922,44 @@ func TestParitySavedPromptCopyReplacesWhatHoldsItsName(t *testing.T) {
 	}
 }
 
+// TestParitySavingThePromptCopyRemovesNothing: no file beside the saved copy is
+// removed to make room for it, and a name that cannot be replaced is a plain
+// refusal in both CLIs, with nothing left behind.
+func TestParitySavingThePromptCopyRemovesNothing(t *testing.T) {
+	prompt, _ := os.ReadFile(filepath.Join(example("console-demo"), "task-prompt.md"))
+	base, py, gov, _ := demoCopies(t, func(base, dir string) {
+		trial := filepath.Join(dir, "trial.toml")
+		text, _ := os.ReadFile(trial)
+		text = []byte(strings.Replace(string(text), "[trial]", "[trial]\noutput_dir = \"out\"", 1))
+		os.WriteFile(trial, []byte(strings.Replace(string(text), `"task-prompt.md"`, `"out/task-prompt.md.tmp"`, 1)), 0o644)
+		os.Mkdir(filepath.Join(dir, "out"), 0o755)
+		os.Rename(filepath.Join(dir, "task-prompt.md"), filepath.Join(dir, "out", "task-prompt.md.tmp"))
+	})
+	for i, which := range []string{"py", "go"} {
+		dir := []string{py, gov}[i]
+		trial := filepath.Join(dir, "trial.toml")
+		if r := runCLI(t, which, base, "run", trial, "--dry-run"); r.code != 0 {
+			t.Errorf("%s: exit %d\n%s", which, r.code, r.stderr)
+		}
+		for _, name := range []string{"task-prompt.md.tmp", "task-prompt.md"} {
+			if got, _ := os.ReadFile(filepath.Join(dir, "out", name)); !bytes.Equal(got, prompt) {
+				t.Errorf("%s: out/%s holds %d bytes, want %d", which, name, len(got), len(prompt))
+			}
+		}
+		// A folder under the saved copy's name cannot be replaced.
+		os.Remove(filepath.Join(dir, "out", "task-prompt.md"))
+		os.MkdirAll(filepath.Join(dir, "out", "task-prompt.md", "kept"), 0o755)
+		r := runCLI(t, which, base, "run", trial, "--dry-run")
+		if r.code != 2 || !strings.HasPrefix(r.stderr, "trial file error: cannot save a copy of the task prompt as ") ||
+			strings.Contains(r.stderr, "Traceback") {
+			t.Errorf("%s: a folder under the saved name: exit %d\n%s", which, r.code, r.stderr)
+		}
+		if got := strings.Join(listFiles(t, filepath.Join(dir, "out")), " "); got != "matrix-plan.json task-prompt.md.tmp" {
+			t.Errorf("%s: the output folder holds: %s", which, got)
+		}
+	}
+}
+
 // TestParityStatusIgnoresAStrayFileInRuns: a plain file inside runs/ (a
 // .DS_Store, say) is no run in either CLI.
 func TestParityStatusIgnoresAStrayFileInRuns(t *testing.T) {
