@@ -65,6 +65,14 @@ func compareSide(name, path string) ([]compareRun, error) {
 	return runs, nil
 }
 
+// compareCondition is a recorded condition for the document; nil when not recorded.
+func compareCondition(key string) any {
+	if key == "" {
+		return nil
+	}
+	return cut(compare.Label(key), resultsIDMax)
+}
+
 // realDir is a folder's path with links resolved, so one folder has one name.
 func realDir(dir string) string {
 	if abs, err := filepath.Abs(dir); err == nil {
@@ -145,7 +153,7 @@ func compareDoc(beforePath, afterPath string) (int, util.M, error) {
 			id := cut(r.ID, resultsTitleMax)
 			plain[name] = append(plain[name], r.Run)
 			row := util.M{"run_id": id, "state": r.state, "asks_known": r.AsksKnown, "asks": nil, "verified": field(r.verified),
-				"harness": field(nilIfEmpty(r.Harness)), "model": field(nilIfEmpty(r.Model)), "product_version": field(nilIfEmpty(r.ProductVersion))}
+				"harness": compareCondition(r.Harness), "model": compareCondition(r.Model), "product_version": field(nilIfEmpty(r.ProductVersion))}
 			if r.AsksKnown {
 				row["asks"] = len(r.Asks)
 				asks[name] = append(asks[name], r.Asks...)

@@ -11,7 +11,8 @@ import (
 )
 
 // Run is what one run folder recorded, as far as a compare needs it. An
-// empty string or a nil number means "not recorded".
+// empty string or a nil number means "not recorded". The conditions
+// (Product to Reporter) are keys: show them with Label.
 type Run struct {
 	// ID is the folder's name: unique among the runs of one trial folder.
 	// RecordedID is the name the run itself saved, which a copied or renamed
@@ -78,7 +79,7 @@ func ReadRun(dir string) Run {
 			lines = append(lines, util.Compact(checks)) // entries that are not checks still tell two lists apart
 		}
 		sort.Strings(lines)
-		r.Checks = util.Sha256Bytes([]byte(strings.Join(lines, "\n")))
+		r.Checks = condition(util.Sha256Bytes([]byte(strings.Join(lines, "\n"))))
 	}
 	summary := util.MapOr(util.ReadMap(filepath.Join(dir, "measurements.json"))["task_summary"])
 	r.Elapsed = number(summary["elapsed_seconds"])
@@ -99,21 +100,35 @@ func text(v any) string {
 	return s
 }
 
-// condition is a recorded condition as text: a string as it is (without
-// outer spaces), nothing or an empty value as "not recorded", any other
-// value as compact JSON marked as not text, so the number 1 is not the text "1".
+// condition is a recorded condition as a key that no other value shares:
+// "" for nothing or an empty value ("not recorded"), text as written behind
+// "s:", any other value as compact JSON behind "j:". Label shows a key.
 func condition(v any) string {
 	switch t := v.(type) {
 	case nil:
 		return ""
 	case string:
-		return strings.TrimSpace(t)
+		if t == "" {
+			return ""
+		}
+		return "s:" + t
 	case util.M:
 		if len(t) == 0 {
 			return ""
 		}
 	}
-	return util.Compact(v) + " (not text)"
+	return "j:" + util.Compact(v)
+}
+
+// Label is a condition as shown to a person.
+func Label(key string) string {
+	switch {
+	case key == "":
+		return NotRecorded
+	case strings.HasPrefix(key, "j:"):
+		return key[2:] + " (not text)"
+	}
+	return key[2:]
 }
 
 // number is a recorded finite number; anything else is "not recorded".
@@ -155,21 +170,21 @@ var conditions = []struct {
 func tally(runs []Run, get func(Run) string) map[string]int {
 	out := map[string]int{}
 	for _, r := range runs {
-		v := get(r)
-		if v == "" {
-			v = NotRecorded
-		}
-		out[v]++
+		out[get(r)]++
 	}
 	return out
 }
 
 // shown lists the values of a side; when its runs do not agree, each value
-// says how many attempts recorded it.
-func shown(counts map[string]int, runs int) []string {
+// says how many attempts recorded it. With mark, each value carries a
+// fingerprint of its key: two values that read the same are told apart.
+func shown(counts map[string]int, runs int, mark bool) []string {
 	var out []string
 	for _, v := range util.SortedKeys(counts) {
-		label := v
+		label := Label(v)
+		if mark {
+			label += " [sha256 " + util.Clip(util.Sha256Bytes([]byte(v)), 12) + "]"
+		}
 		if len(counts) > 1 {
 			label += " (" + strconv.Itoa(counts[v]) + " of " + strconv.Itoa(runs) + " attempts)"
 		}
@@ -194,8 +209,9 @@ func Conditions(before, after []Run) (differ []Difference, unchecked []string) {
 		}
 		switch {
 		case !same:
-			differ = append(differ, Difference{c.what, shown(b, len(before)), shown(a, len(after))})
-		case len(b) == 1 && b[NotRecorded] > 0:
+			alike := strings.Join(shown(b, len(before), false), "\x00") == strings.Join(shown(a, len(after), false), "\x00")
+			differ = append(differ, Difference{c.what, shown(b, len(before), alike), shown(a, len(after), alike)})
+		case len(b) == 1 && b[""] > 0:
 			unchecked = append(unchecked, c.what)
 		}
 	}

@@ -654,6 +654,9 @@ func TestCompareDifferencesAlwaysShowADifference(t *testing.T) {
 		"hidden character": {"gpt\u200bx", "gpt x"},
 		"long tail":        {strings.Repeat("m", 300) + "1", strings.Repeat("m", 300) + "2"},
 		"text and number":  {"1", 1},
+		"trailing space":   {"gpt-5", "gpt-5 "},
+		"forged marker":    {"1 (not text)", 1},
+		"forged absence":   {"(not recorded)", nil},
 	} {
 		t.Run(name, func(t *testing.T) {
 			_, before, after := exampleRuns(t)
