@@ -265,7 +265,19 @@ stopped 2 console(s); runs keep going
 
 `ajx console stop --all --json` prints the same list as one document, before it stops anything:
 `consoles[]` (`pid`, `trial`, `folder`, `other_folder`) and `count`. That document is the only
-output: no `stopped N console(s)` line follows it.
+output on stdout: no `stopped N console(s)` line follows it.
+
+`ajx console list` and `--all` take a process for a console only when it is yours and either its
+command line is a console's word for word (a program named `ajx`, alone or as the script file of a
+Python, then `console serve`), or the folder it names has a `server.json` for it and it passes the proof
+above. A shell wrapper, an editor or a search whose command line only shows those words is never
+listed or signalled, and neither is another user's console. `--all` looks each console up again
+just before its signal. One that has ended by then is counted on a line of its own
+(`1 console(s) had already ended`). One that could not be stopped does not keep the rest from being
+stopped: the count on the `stopped` line leaves it out, stderr names it
+(`console stop: pid <pid> (<folder>) was not stopped: the signal was refused`,
+`... it was still running after the signal`, or
+`... the process table could not be read, so no signal was sent`), and the exit code is 1, with `--json` too.
 
 ## For the coordinating agent
 
