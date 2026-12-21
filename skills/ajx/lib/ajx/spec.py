@@ -55,6 +55,31 @@ def _text(data, path, what):
         raise SpecError(f"{what} {path} is not valid UTF-8") from None
 
 
+def _same_file(a, b):
+    """Whether two paths name one file or folder: by name, or by identity when both exist (a link, a
+    hard link, a disk that ignores case)."""
+    if str(a) == str(b):
+        return True
+    try:
+        return os.path.samefile(a, b)
+    except OSError:
+        return False
+
+
+def output_dir_problem(trial_file, prompt_path, output_dir):
+    """Why a run must not write into output_dir, or "". A run saves the plan, the reports and a copy of
+    the prompt (task-prompt.md) there, so the folder must be neither the trial's own nor one where
+    that copy would be the prompt itself. The words follow the name of the setting."""
+    if _same_file(output_dir, Path(trial_file).resolve().parent):
+        return (f"must not be the trial's own folder ({output_dir}): a run would write its reports over "
+                "the trial's files; name another folder")
+    saved = Path(output_dir) / "task-prompt.md"
+    if _same_file(saved, prompt_path):
+        return (f"must not hold the task prompt as {saved}: a run saves its copy of the prompt under that "
+                "name; name another folder or move task.prompt_file")
+    return ""
+
+
 def load(path, *, cleanup_only=False, readiness=True):
     """Parse and validate a trial file. `readiness=False` skips only the checks that resolve the
     caller's credentials (`ajx console` validates edits without the trial's secrets exported).
@@ -123,6 +148,9 @@ def _load(path, raw, cleanup_only, readiness):
     _need(task.get("prompt_file"), "task.prompt_file is required")
     prompt_path = (Path(trial["output_dir"]) / "task-prompt.md" if saved_profiles is not None
                    else (base / task["prompt_file"]).resolve())
+    if saved_profiles is None:
+        problem = output_dir_problem(path, prompt_path, trial["output_dir"])
+        _need(not problem, f"trial.output_dir {problem}")
     _need(prompt_path.exists(), f"task prompt not found: {prompt_path}")
     prompt_bytes = _read(prompt_path, "task prompt")
     _need(prompt_bytes.strip(), "task prompt is empty")

@@ -32,6 +32,7 @@ import shutil
 import socket
 import stat
 import subprocess
+import tempfile
 import traceback
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack
@@ -1183,7 +1184,19 @@ def run_matrix(spec, only_cells=None, stages=None, keep_workspace=False, log=pri
                 } for c in spec["cells"]],
             })
             write_json(out / "matrix-plan.json", meta)
-            shutil.copy2(spec["task"]["prompt_path"], out / "task-prompt.md")
+            # The saved copy is replaced, never written through: a link or a hard link left under its
+            # name must not lead the copy onto another file.
+            saved, tmp = out / "task-prompt.md", None
+            try:
+                handle, tmp = tempfile.mkstemp(dir=out, prefix=".task-prompt-")
+                os.close(handle)
+                shutil.copy2(spec["task"]["prompt_path"], tmp)
+                os.replace(tmp, saved)
+            except OSError as exc:
+                if tmp:
+                    Path(tmp).unlink(missing_ok=True)
+                raise specmod.SpecError(f"cannot save a copy of the task prompt as {saved}: "
+                                        f"{exc.strerror or exc}") from None
         if dry_run:
             return meta
         if parallel == 1:
