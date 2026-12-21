@@ -181,6 +181,15 @@ The cleanup records answer different questions:
   confirmation, when applicable.
 - `stages.archive.status` and `archived` describe saving owned directories
   after cleanup and purging known credential files.
+- An archive `error` that says "the original could not be removed" means the
+  copy under the run directory is complete and `archived` points at it; only
+  the named original is left (for example root-owned files from a container
+  worker, when `workspace_root` is on another filesystem). Remove that
+  original by hand. Running the same command again is safe: a recorded copy
+  is never replaced by what is left of the original.
+- A folder named `workspace.previous-N` (or `harness-config.previous-N`,
+  `agent-home.previous-N`) is an earlier copy that held files the newer one
+  lacked; AJX keeps it and does not delete it.
 
 An archive marked `done` is not independent proof that every cache, remote
 resource, or arbitrary secret was removed. Missing cleanup fields mean no such

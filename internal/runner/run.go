@@ -1397,23 +1397,50 @@ func (r *Run) stageArchive() error {
 	if err := r.purgeCredentials(); err != nil {
 		return err
 	}
+	var left []string
 	for _, pair := range [][2]string{{"workspace", "workspace"}, {"config_dir", "harness-config"}, {"home_dir", "agent-home"}} {
 		key, dest := pair[0], pair[1]
 		src := util.S(paths[key])
-		if src != "" && r.ownedPath(src) && exists(src) {
-			target := filepath.Join(r.RunDir, dest)
-			if _, err := os.Lstat(target); err == nil {
-				if err := os.RemoveAll(target); err != nil {
-					return err
+		if src == "" || !r.ownedPath(src) || !exists(src) {
+			continue
+		}
+		target := filepath.Join(r.RunDir, dest)
+		// A recorded copy is complete: an earlier archive made it and then could not
+		// remove the original. What is left of that original must never replace it.
+		copied := util.S(moved[key]) == target && lexists(target)
+		if !copied {
+			if lexists(target) {
+				// A copy the state does not know. Remove it only when nothing is in it
+				// that the folder coming in lacks (a retried prepare); else keep it.
+				if treeCovers(src, target) {
+					if err := removeOwnTree(target); err != nil {
+						return err
+					}
+				} else {
+					aside := freeName(target + ".previous-")
+					if err := os.Rename(target, aside); err != nil {
+						return err
+					}
+					r.Log(fmt.Sprintf("[%s] archive: an earlier copy holds files the folder coming in lacks; kept it as %s", r.RunID, aside))
 				}
 			}
-			if err := moveTree(src, target); err != nil {
-				return err
+			var err error
+			if copied, err = moveTree(src, target); err != nil {
+				return runtimeErr("could not move %s into the run folder: %s. Nothing was removed: the folder is still there.", src, pyMessage(err))
 			}
 			moved[key] = target
 			r.State["archived"] = util.Copy(moved)
 			if err := r.save(); err != nil { // Keep moved evidence findable even if a later cleanup step fails.
 				return err
+			}
+		}
+		if copied {
+			if err := os.RemoveAll(src); err != nil {
+				reason := err.Error()
+				if errors.Is(err, os.ErrPermission) {
+					reason = "permission denied"
+				}
+				left = append(left, fmt.Sprintf("%s (%s)", src, reason))
 			}
 		}
 	}
@@ -1462,7 +1489,27 @@ func (r *Run) stageArchive() error {
 			}
 		}
 	}
+	if len(left) > 0 {
+		return runtimeErr("%s", archiveLeftMessage(r.RunDir, left))
+	}
 	return nil
+}
+
+// archiveLeftMessage says what a finished copy left behind (Python
+// runner._archive_left_message).
+func archiveLeftMessage(runDir string, left []string) string {
+	return "the run's files are complete in " + runDir + ", but the original could not be removed: " +
+		strings.Join(left, ", ") + ". Nothing is lost. Remove it by hand (files made by another user, such as " +
+		"root in a container, need that user). Running the same command again is safe: it only tries the removal again."
+}
+
+// freeName returns prefix plus the first number no file has yet.
+func freeName(prefix string) string {
+	for n := 1; ; n++ {
+		if name := fmt.Sprintf("%s%d", prefix, n); !lexists(name) {
+			return name
+		}
+	}
 }
 
 // journeyHeading finds the `# Journey` heading the narration prompt asks for.

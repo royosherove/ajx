@@ -318,6 +318,76 @@ def _purge_credential_tree(fd):
                 os.close(child)
 
 
+def _move_tree(src, dst):
+    """Move src to dst, which must not exist. A rename is tried first. When that is refused (another
+    filesystem, a folder that may not change its parent) the tree is copied through dst + ".partial",
+    so dst only ever appears complete. True means src is still there, for the caller to remove."""
+    try:
+        os.rename(src, dst)
+        return False
+    except OSError:
+        pass
+    partial = f"{dst}.partial"
+    _remove_own_tree(partial)
+    try:
+        if os.path.islink(src):
+            os.symlink(os.readlink(src), partial)
+        elif os.path.isdir(src):
+            shutil.copytree(src, partial, symlinks=True)
+        else:
+            shutil.copy2(src, partial)
+    except BaseException:
+        _remove_own_tree(partial)
+        raise
+    os.rename(partial, dst)
+    return True
+
+
+def _remove_own_tree(path):
+    """Remove a tree ajx itself put in the run folder, read-only folders included (a copy keeps
+    the modes of what it copied)."""
+    if os.path.islink(path) or not os.path.isdir(path):
+        if os.path.lexists(path):
+            os.unlink(path)
+        return
+    for folder, _dirs, _files in os.walk(path):
+        try:
+            os.chmod(folder, 0o700)
+        except OSError:
+            pass
+    shutil.rmtree(path)
+
+
+def _tree_covers(src, old):
+    """Whether every name under old is also under src, so that putting src in old's place drops
+    nothing. What cannot be read is not covered."""
+    if not os.path.lexists(old) or not os.path.lexists(src):
+        return False
+    if os.path.islink(old) or not os.path.isdir(old):
+        return True
+    try:
+        names = os.listdir(old)
+    except OSError:
+        return False
+    return all(_tree_covers(os.path.join(src, name), os.path.join(old, name)) for name in names)
+
+
+def _free_name(prefix):
+    """prefix plus the first number no file has yet."""
+    n = 1
+    while os.path.lexists(f"{prefix}{n}"):
+        n += 1
+    return f"{prefix}{n}"
+
+
+def _archive_left_message(run_dir, left):
+    """What a finished copy left behind (Go runner.archiveLeftMessage)."""
+    return (f"the run's files are complete in {run_dir}, but the original could not be removed: "
+            f"{', '.join(left)}. Nothing is lost. Remove it by hand (files made by another user, such as "
+            "root in a container, need that user). Running the same command again is safe: it only tries "
+            "the removal again.")
+
+
 class Run:
     def __init__(self, spec, cell, rep, log):
         self.spec, self.cell, self.rep, self.log = spec, cell, rep, log
@@ -862,17 +932,41 @@ class Run:
                 exc.add_note(f"Credential purge also failed: {type(cleanup_exc).__name__}")
             raise
         self._purge_credentials()
+        left = []
         for key, dest in (("workspace", "workspace"), ("config_dir", "harness-config"), ("home_dir", "agent-home")):
             src = paths.get(key)
             owned = self.state.get("owned_paths")
-            if src and (owned is None or src in owned) and Path(src).exists():
-                target = self.run_dir / dest
-                if target.exists():
-                    shutil.rmtree(target)
-                shutil.move(src, target)
-                moved[key] = str(target)
+            if not src or not (owned is None or src in owned) or not Path(src).exists():
+                continue
+            target = str(self.run_dir / dest)
+            # A recorded copy is complete: an earlier archive made it and then could not
+            # remove the original. What is left of that original must never replace it.
+            copied = moved.get(key) == target and os.path.lexists(target)
+            if not copied:
+                if os.path.lexists(target):
+                    # A copy the state does not know. Remove it only when nothing is in it
+                    # that the folder coming in lacks (a retried prepare); else keep it.
+                    if _tree_covers(src, target):
+                        _remove_own_tree(target)
+                    else:
+                        aside = _free_name(f"{target}.previous-")
+                        os.rename(target, aside)
+                        self.log(f"[{self.run_id}] archive: an earlier copy holds files the folder coming in lacks; "
+                                 f"kept it as {aside}")
+                try:
+                    copied = _move_tree(src, target)
+                except OSError as exc:  # shutil.Error is an OSError
+                    raise RuntimeError(f"could not move {src} into the run folder: {exc}. "
+                                       "Nothing was removed: the folder is still there.") from exc
+                moved[key] = target
                 self.state["archived"] = dict(moved)
                 self.save()  # Keep moved evidence findable even if a later cleanup step fails.
+            if copied:
+                try:
+                    shutil.rmtree(src)
+                except OSError as exc:
+                    reason = "permission denied" if isinstance(exc, PermissionError) else str(exc)
+                    left.append(f"{src} ({reason})")
         if paths.get("cache_dir") and Path(paths["cache_dir"]).exists() \
                 and (self.state.get("owned_paths") is None or paths["cache_dir"] in self.state["owned_paths"]):
             shutil.rmtree(paths["cache_dir"], ignore_errors=True)
@@ -896,6 +990,8 @@ class Run:
                     changed = True
             if changed:
                 write_json(self.run_dir / name, data)
+        if left:
+            raise RuntimeError(_archive_left_message(self.run_dir, left))
 
     # ------------------------------------------------------------------ driver
 
