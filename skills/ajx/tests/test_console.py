@@ -708,6 +708,37 @@ class SettingsAndErrorsTest(DemoCase):
                             for e in snap["journal"]["entries"]))
         self.assertTrue(console.since(self.trial)["runs"][0]["could_not_start"])
 
+    def test_the_agent_view_says_whether_the_trial_is_ready_to_start(self):
+        def plan():
+            since, state = console.since(self.trial)["plan"], console.snapshot(self.trial)["plan"]
+            self.assertEqual((since["ready_to_start"], since["not_ready"]), (state["ready_to_start"], state["not_ready"]))
+            return since
+
+        fresh = plan()   # complete only means the plan can be fingerprinted
+        self.assertEqual((fresh["complete"], fresh["ready_to_start"]), (True, False))
+        self.assertEqual(fresh["not_ready"], ["The setup has not been checked for this plan. A start checks it "
+                                              "first: ajx validate, then ajx doctor."])
+        text = self.trial.read_text()
+        self.trial.write_text(text[:text.index("[[verify]]")] + text[text.index("[reporter]"):])
+        self.assertEqual(plan()["not_ready"][0], "No success check: AJX can only report what the worker said it did.")
+        self.trial.write_text(text)
+        ready = {"status": "ready", "plan": console.plan_sha(self.trial, console.load(self.trial)[0]),
+                 "checked_at": "2026-01-01T10:00:00Z", "problems": [], "warnings": []}
+        write_json(console._readiness_path(self.trial), ready)
+        self.assertEqual((plan()["ready_to_start"], plan()["not_ready"]), (True, []))
+        write_json(console._readiness_path(self.trial), {**ready, "warnings": ["task prompt still holds the placeholder"]})
+        self.assertEqual(plan()["not_ready"], ["Warning from the last check: task prompt still holds the placeholder"])
+        write_json(console._readiness_path(self.trial), {**ready, "status": "not_ready", "problems": ["a", "b"]})
+        self.assertEqual(plan()["not_ready"], ["The last setup check failed: a; b"])
+        write_json(console._readiness_path(self.trial), {**ready, "status": "not_ready"})
+        self.assertEqual(plan()["not_ready"], ["The last setup check failed"])
+        write_json(console._readiness_path(self.trial), {**ready, "plan": "other"})
+        self.assertFalse(plan()["ready_to_start"])
+        self.trial.write_text("[trial\n")
+        broken = plan()
+        self.assertFalse(broken["ready_to_start"])
+        self.assertTrue(broken["not_ready"][0].startswith("The trial file has an error: "), broken)
+
     def test_readiness_warnings_on_an_account_task_need_acceptance(self):
         plan = console.plan_sha(self.trial, console.load(self.trial)[0])
         console._write_private(console.state_dir(self.trial) / "readiness.json", {

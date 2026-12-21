@@ -266,6 +266,63 @@ print(json.dumps(console.since(data["trial"], 0, touch=False)))
 	}
 }
 
+// plan.ready_to_start and plan.not_ready are for agents: both consoles must give the same answer
+// and the same words in every state of the trial and of its last check.
+func TestReadyToStartMatchesPython(t *testing.T) {
+	pythonLib(t)
+	d := newDemo(t, "0")
+	text, _ := os.ReadFile(d.trial)
+	withChecks := string(text)
+	noChecks := withChecks[:strings.Index(withChecks, "[[verify]]")] + withChecks[strings.Index(withChecks, "[reporter]"):]
+	sha := planSha(d.trial, d.spec())
+	check := func(status, plan string, problems, warnings []any) M {
+		return M{"status": status, "plan": plan, "checked_at": "2026-01-01T10:00:00Z", "problems": problems, "warnings": warnings}
+	}
+	steps := []struct {
+		name      string
+		trial     string
+		readiness M
+		ready     bool
+	}{
+		{"never checked", withChecks, nil, false},
+		{"checked", withChecks, check("ready", sha, []any{}, []any{}), true},
+		{"warnings", withChecks, check("ready", sha, []any{}, []any{"first “warning”", "second"}), false},
+		{"failed", withChecks, check("not_ready", sha, []any{"doctor: NOT READY", 5}, []any{"ignored"}), false},
+		{"failed, no problems", withChecks, check("not_ready", sha, nil, nil), false},
+		{"checking", withChecks, check("checking", sha, nil, nil), false},
+		{"another plan", withChecks, check("ready", "other", []any{}, []any{}), false},
+		{"no checks", noChecks, check("ready", sha, []any{}, []any{}), false},
+		{"broken trial", "", check("ready", sha, []any{}, []any{}), false},
+	}
+	for _, step := range steps {
+		os.WriteFile(d.trial, []byte(step.trial), 0o644)
+		os.Remove(readinessPath(d.trial))
+		if step.readiness != nil {
+			writeJSONFile(t, readinessPath(d.trial), step.readiness)
+		}
+		goSince, err := Since(d.trial, 0, false)
+		if err != nil {
+			t.Fatalf("%s: %v", step.name, err)
+		}
+		goState, err := Snapshot(d.trial, SnapshotOpts{})
+		if err != nil {
+			t.Fatalf("%s: %v", step.name, err)
+		}
+		views := util.MapOr(python(t, `
+print(json.dumps({"since": console.since(data["trial"], 0, touch=False)["plan"], "state": console.snapshot(data["trial"])["plan"]}))
+`, M{"trial": d.trial}))
+		var diffs []string
+		diffJSON("since.plan", goSince["plan"], views["since"], &diffs)
+		diffJSON("state.plan", goState["plan"], views["state"], &diffs)
+		if len(diffs) > 0 {
+			t.Errorf("%s:\n  %s", step.name, strings.Join(diffs, "\n  "))
+		}
+		if got := util.Get(goSince, "plan", "ready_to_start"); got != step.ready {
+			t.Errorf("%s: ready_to_start %v, want %v (%v)", step.name, got, step.ready, util.Get(goSince, "plan", "not_ready"))
+		}
+	}
+}
+
 // diffJSON lists the paths where two JSON-shaped values differ.
 func diffJSON(path string, a, b any, out *[]string) {
 	a, b = normalizeNumbers(a), normalizeNumbers(b)
