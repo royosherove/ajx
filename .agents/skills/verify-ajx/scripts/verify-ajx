@@ -286,7 +286,8 @@ cmd_ajx() {
     [ -n "$label" ] || die "usage: verify-ajx ajx RUN LABEL ARGS..."
     safe_name "$label" label
     shift 2
-    # ajx accepts shortened flags, so --a and --al mean --all too.
+    # Any word that can mean "all" counts, --a and --al too: ajx now refuses a
+    # shortened --all itself, but an older build takes it, so this stays.
     local arg has_console=0 has_stop=0 has_all=0
     for arg in "$@"; do
         case "$arg" in
