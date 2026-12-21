@@ -20,12 +20,17 @@ export AJX_VERIFY_BROWSER_PY=${AJX_VERIFY_TEST_PY:-$(command -v python3)}
 
 A=$("$V" new guards-a) || exit 2
 B=$("$V" new guards-b) || exit 2
+# However this script ends, also on an interrupt, nothing of it stays: not the
+# run folders (one holds a copy of the helper without its guard for a moment)
+# and not the sleep of part 5.
+trap '[ -z "${guest:-}" ] || kill "$guest" 2>/dev/null; rm -rf "$A" "$B"' EXIT
+trap 'exit 130' INT TERM HUP
 
 # The stand-in for `ajx`. Its file of calls is named inside it, because the
 # helper gives the program an empty environment.
 calls="$A/scratch/stand-in.calls"
 {
-    echo '#!/bin/sh'
+    echo '#!/usr/bin/env bash'
     printf 'printf "%%s\\n" "$*" >> %q\n' "$calls"
     echo "echo 'stand-in for ajx: recorded, nothing done'"
 } > "$A/scratch/stand-in"
@@ -80,7 +85,9 @@ stop_all=("console stop --all" "console stop --al" "console stop --a" "console s
     "console stop --al=1" "console stop all" "console stop -- all" "console --all stop x"
     "--all console stop" "console -- stop --al" "console stop --all --json" "console stop --json --a"
     "console stop --a=1" "console stop demo --all" "console stop demo/trial.toml --al"
-    "console stop --all --json demo" "console stop --all --json=1" "console stop --a -j")
+    "console stop --all --json demo" "console stop --all --json=1" "console stop --a -j"
+    "console stop --all --all" "console stop all --all" "console stop stop --all" "console stop all --json"
+    "console stop --json all" "console stop -h --all" "console stop --all --json --json --json demo")
 seen=$(recorded)
 for words in "${stop_all[@]}" "update" "-- update" "--json update --check"; do
     # shellcheck disable=SC2086
@@ -92,11 +99,9 @@ n=$((n + 1)); [ "$(recorded)" = "$seen" ] || { echo "FAIL  a refused command rea
 # taken out lets every one of those spellings through to the stand-in. The
 # copy lives in this run's scratch folder. Its second line ties it to the
 # stand-in, whatever the caller's environment says, and it is deleted as soon
-# as it has been used, also when this script is interrupted: a helper without
-# the guard must never be left where someone could run it.
+# as it has been used, also when this script is interrupted (the trap near the
+# top): a helper without the guard must never be left where someone could run it.
 mkdir "$A/scratch/no-guard"
-trap 'rm -rf "$A/scratch/no-guard"' EXIT
-trap 'exit 130' INT TERM HUP
 {
     sed -n 1p "$V"
     printf 'AJX_VERIFY_IMPL=python AJX_VERIFY_PY=%q   # test-guards: this copy runs the stand-in only\n' "$A/scratch/stand-in"

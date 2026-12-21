@@ -327,8 +327,9 @@ cleanup holds back. It starts no real `ajx` and no browser: the program behind t
 helper is a stand-in the script writes, which records its words and does nothing.
 The script first proves that the stand-in is what runs, then shows that no stop-all
 spelling reaches it, and that each one does reach it in a scratch copy of the helper
-with the guard taken out. It makes two run folders of its own and removes them. Run it after any
-change to a script here; it must end with `all N checks hold`.
+with the guard taken out. It makes two run folders of its own and removes them, also
+when it is interrupted. Run it after any change to a script here; it must end with
+`all N checks hold`.
 
 ## Keeping this skill true
 
