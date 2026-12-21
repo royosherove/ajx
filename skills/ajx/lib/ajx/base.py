@@ -21,7 +21,9 @@ import json
 import os
 import re
 import shutil
+import signal
 import subprocess
+import threading
 from pathlib import Path
 
 from .util import child_env, fill, read_jsonl, run_streaming
@@ -36,6 +38,93 @@ AWS_CREDENTIAL_ENV = ("AWS_PROFILE", "AWS_DEFAULT_PROFILE", "AWS_REGION", "AWS_D
                       "AWS_SHARED_CREDENTIALS_FILE", "AWS_BEARER_TOKEN_*", "AWS_ROLE_ARN", "AWS_ROLE_SESSION_NAME",
                       "AWS_WEB_IDENTITY_TOKEN_FILE", "AWS_CONTAINER_*", "AWS_EC2_METADATA_*", "AWS_ENDPOINT_URL*",
                       "AWS_SDK_LOAD_CONFIG", "AWS_STS_REGIONAL_ENDPOINTS", "AWS_CA_BUNDLE", "AWS_USE_FIPS_ENDPOINT")
+
+
+def probe_command(argv, timeout, env=None):
+    """Run a version or identity command, headless and bounded, and keep how it ended apart from what
+    it printed: output alone is no evidence that the command worked. Holds neither argv nor env values."""
+    probe = {"checked": True, "ok": False, "exit_code": None, "timed_out": False, "output": "", "error": None}
+    argv = list(argv) if isinstance(argv, (list, tuple)) else [argv]  # a bare value names the program
+    binary = isinstance(argv[0], str) and shutil.which(argv[0], path=None if env is None else env.get("PATH", ""))
+    if not binary:
+        probe["error"] = f"executable not found: {argv[0]}"
+        return probe
+    # The program gets a session of its own, so a stop sent to ajx's group does not reach it: from
+    # before it starts, a plain TERM or HUP ends ajx through the finally below, which takes it along.
+    stops, proc, out, err = {}, None, b"", b""
+    stop = {"held": True, "signal": None}
+
+    def stopped(signum, frame):
+        if stop["signal"] is None:  # a second stop must not cut the clean-up short
+            stop["signal"] = signum
+            if not stop["held"]:  # while the program starts or is cleaned up, the stop waits its turn
+                if proc is not None:
+                    try:  # ended here too, so no moment of the raise below can leave it running
+                        os.killpg(proc.pid, signal.SIGKILL)
+                    except OSError:
+                        pass
+                raise SystemExit(128 + signum)
+
+    if threading.current_thread() is threading.main_thread():
+        for s in (signal.SIGTERM, signal.SIGHUP):
+            if signal.getsignal(s) is signal.SIG_DFL:
+                stops[s] = signal.SIG_DFL
+                signal.signal(s, stopped)
+    try:
+        try:
+            proc = subprocess.Popen([binary, *argv[1:]], stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env,
+                                    stdin=subprocess.DEVNULL, start_new_session=True)
+        except (OSError, TypeError, ValueError) as exc:  # cannot start, or an argv that is no list of text
+            probe["error"] = f"{type(exc).__name__}: {getattr(exc, 'strerror', None) or exc}"
+        finally:
+            stop["held"] = False
+        if stop["signal"] is not None:
+            raise SystemExit(128 + stop["signal"])
+        if proc is None:
+            return probe
+        try:
+            out, err = proc.communicate(timeout=timeout)
+        except subprocess.TimeoutExpired:
+            probe["timed_out"] = True
+    finally:
+        stop["held"] = True
+        if proc:
+            try:  # the whole group: a probe must not leave descendants, and one may hold the pipes open
+                os.killpg(proc.pid, signal.SIGKILL)
+            except OSError:
+                pass
+            try:
+                proc.wait(timeout=5)  # reaped here, also when a stop cut the wait above short
+            except subprocess.TimeoutExpired:
+                pass
+        for s, handler in stops.items():
+            signal.signal(s, handler)
+        if stop["signal"] is not None:  # also a stop that came during the clean-up
+            raise SystemExit(128 + stop["signal"])
+    if probe["timed_out"]:
+        try:
+            out, err = proc.communicate(timeout=5)
+        except subprocess.TimeoutExpired:
+            pass
+    probe["exit_code"] = proc.returncode
+    probe["ok"] = proc.returncode == 0 and not probe["timed_out"]
+    text = out[-8000:] if out.strip() else err[-8000:]
+    probe["output"] = text.decode(errors="replace").strip()
+    return probe
+
+
+def probe_failure(probe):
+    """Why a checked probe is not ok; "" when it is ok or was never run."""
+    if probe["timed_out"]:
+        return "timed out"
+    if probe["error"]:
+        return probe["error"]
+    return f"exit {probe['exit_code']}" if probe["exit_code"] else ""
+
+
+def unchecked_probe(output=None):
+    """What stands for a version or identity that no recorded command gave: unknown, not passed."""
+    return {"checked": False, "ok": None, "exit_code": None, "timed_out": False, "output": output or "", "error": None}
 
 
 def version_of(argv):
@@ -132,6 +221,14 @@ class Harness:
 
     def version(self):
         return version_of(self.version_argv) if self.version_argv and self.available() else None
+
+    def version_probe(self):
+        """version(), with how the version command ended; an adapter without one is not checked."""
+        if not self.version_argv or type(self).version is not Harness.version:  # a plugin's own version() stands
+            return unchecked_probe(self.version())
+        probe = probe_command(self.version_argv, 20)
+        probe["output"] = (probe["output"].splitlines() or [""])[0][:120]
+        return probe
 
     def clean_env(self, ctx):
         """Env vars that isolate harness config for config='clean' (e.g. a per-run home dir)."""
@@ -269,6 +366,7 @@ class Auth:
         self.profile = self.plugin_name
         self.harness = None       # set by spec.auth_for to the cell's harness
         self.environment_check = None  # optional readiness callback bound by spec.auth_for
+        self.identity_probe = None     # how the last identity command ended (probe_command), if one ran
 
     @property
     def name(self):
@@ -331,12 +429,10 @@ class Auth:
     def _identity_of(self, argv, env=None):
         if not argv:
             return None
-        try:
-            env = child_env(self.env(), self.unset()) if env is None else env
-            out = subprocess.run(argv, capture_output=True, text=True, timeout=30, env=env)
-            return excerpt(out.stdout or out.stderr, 400)
-        except Exception as exc:  # noqa: BLE001
-            return f"identity check failed: {type(exc).__name__}"
+        env = child_env(self.env(), self.unset()) if env is None else env
+        self.identity_probe = probe = probe_command(argv, 30, env)  # doctor reads how the command ended
+        out = excerpt(probe["output"], 400)
+        return out if probe["ok"] else f"identity check failed ({probe_failure(probe)}): {out}".strip()
 
 
 def resolve(value):
@@ -451,5 +547,5 @@ def which(binary):
 
 
 __all__ = ["AWS_CREDENTIAL_ENV", "Harness", "Auth", "Runner", "Check", "Path", "auth_args", "excerpt", "empty_telemetry",
-           "fill", "finish_tool", "read_jsonl", "resolve", "stream_records", "summarize_input", "text_event",
-           "tool_event", "version_of", "which"]
+           "fill", "finish_tool", "probe_command", "probe_failure", "read_jsonl", "resolve", "stream_records", "summarize_input", "text_event",
+           "tool_event", "unchecked_probe", "version_of", "which"]

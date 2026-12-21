@@ -7,8 +7,11 @@ import io
 import json
 import os
 import shutil
+import signal
+import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -18,8 +21,8 @@ sys.path.insert(0, str(HERE.parent / "lib"))
 
 import _guard  # noqa: E402
 import _testenv  # noqa: F401, E402  (own HOME, TMPDIR and sign-in variables)
-from ajx import envcheck, evidence, mdlite, plugins, render, runner, spec as specmod  # noqa: E402
-from ajx.base import Harness, empty_telemetry, tool_event, text_event, finish_tool  # noqa: E402
+from ajx import base, envcheck, evidence, mdlite, plugins, render, runner, spec as specmod  # noqa: E402
+from ajx.base import Harness, empty_telemetry, tool_event, text_event, finish_tool, unchecked_probe  # noqa: E402
 from ajx.util import now, read_json, write_json  # noqa: E402
 
 FIX = HERE / "fixtures"
@@ -1275,7 +1278,8 @@ class EnvCheckTest(unittest.TestCase):
             for cells in (shell_cell + claude_cell, claude_cell + shell_cell):
                 calls.unlink()
                 code, out = _run_cli(["doctor", str(_trial(self.tmp, '[env]\nDISABLE_AUTOUPDATER = "1"\n' + adapter, cells))])
-                self.assertEqual((out.count(line + "acct-synthetic"), out.count(line + "n/a"), count()), (1, 1, 2), out)
+                # three calls: the reporter's sign-in, the claude-code cell's, and the default identity
+                self.assertEqual((out.count(line + "acct-synthetic"), out.count(line + "n/a"), count()), (1, 1, 3), out)
 
     def test_task_identity_in_tool_shell_and_check_shell(self):
         checks, _, _ = self._inspect('identity_cmd = "echo acct-$AJX_T_SHELLVAR"\n[env]\nAJX_T_SHELLVAR = "trial"\n',
@@ -1309,7 +1313,8 @@ class DoctorValidateTest(unittest.TestCase):
         self.tmp = Path(tempfile.mkdtemp())
         self.addCleanup(shutil.rmtree, self.tmp, True)
         cc = plugins.get("harness", "claude-code")  # the reporter harness is always checked; keep it offline
-        for p in (mock.patch.object(cc, "available", lambda self: True), mock.patch.object(cc, "version", lambda self: "x"),
+        for p in (mock.patch.object(cc, "available", lambda self: True),
+                  mock.patch.object(cc, "version_probe", lambda self: unchecked_probe("x")),
                   mock.patch.dict(os.environ, {"SHELL": _fake_shell(self.tmp, "sh")})):
             p.start()
             self.addCleanup(p.stop)
@@ -1339,6 +1344,218 @@ class DoctorValidateTest(unittest.TestCase):
         self.assertIn("task identity: acct-trial", out)
         self.assertIn("differs from the worker's tool shell identity", out)
         self.assertIn("preflight true: ok", out)
+
+    def _doctor_with(self, body, cells='[[cells]]\nid = "f"\nharness = "fake"\nauth = "m"\n', argv=()):
+        return _run_cli(["doctor", str(_trial(self.tmp, body, cells)), *argv])
+
+    def test_doctor_is_not_ready_when_the_model_identity_command_fails_whatever_it_prints(self):
+        # A failed sign-in can print anything; how the command ended decides, as in the native CLI.
+        for text in ("Error loading SSO Token: Token for sandbox does not exist",
+                     'Could not connect to the endpoint URL: "https://sts.us-east-1.amazonaws.com/"',
+                     "Partial credentials found in env, missing: AWS_SECRET_ACCESS_KEY", ""):
+            self.assertFalse(envcheck.auth_error_lines(text), text)  # no pattern knows these
+            script = self.tmp / "model-who"
+            script.write_text(f"#!/bin/sh\necho '{text}' >&2\nexit 255\n")
+            script.chmod(0o755)
+            code, out = self._doctor_with(f'[auth.m]\ntype = "env"\nidentity_cmd = ["{script}"]\n')
+            self.assertEqual(code, 1, out)
+            self.assertIn("    FAILED model identity check: exit 255\n", out)
+            self.assertIn("\nNOT READY: ", out)
+            self.assertNotIn("\nREADY", out)
+
+    def test_doctor_is_not_ready_when_the_model_identity_program_is_missing_or_prints_a_credential_error(self):
+        code, out = self._doctor_with('[auth.m]\ntype = "env"\nidentity_cmd = ["ajx-no-such-program"]\n')
+        self.assertEqual(code, 1, out)
+        self.assertIn("    FAILED model identity check: executable not found: ajx-no-such-program\n", out)
+        code, out = self._doctor_with('[auth.m]\ntype = "env"\nidentity_cmd = ["echo", "Unable to locate credentials"]\n')
+        self.assertEqual(code, 1, out)
+        self.assertIn("    FAILED model identity check: credential errors in identity output\n", out)
+
+    def test_doctor_does_not_crash_on_an_identity_command_of_the_wrong_shape(self):
+        for value, want in (('"echo"', 0), ("[1]", 1), ('["echo", 3]', 1), ("5", 1)):  # a bare string names the program
+            code, out = self._doctor_with(f'[auth.m]\ntype = "env"\nidentity_cmd = {value}\n')
+            self.assertEqual(code, want, out)
+            self.assertIn("\nREADY: " if want == 0 else "    FAILED model identity check: ", out)
+
+    def test_doctor_keeps_a_plugin_harness_own_version(self):
+        class Wrapped(FakeHarness):
+            plugin_name = "wrapped"
+            version_argv = ["ajx-no-such-program", "--version"]  # inherited from the harness it wraps, unused
+
+            def version(self):
+                return "wrapped 1.0"
+        plugins.register("harness", "wrapped")(Wrapped)
+        for table in (plugins._REGISTRY, plugins._SOURCES):
+            self.addCleanup(table["harness"].pop, "wrapped", None)
+        code, out = self._doctor_with('[auth.m]\ntype = "env"\n', '[[cells]]\nid = "w"\nharness = "wrapped"\nauth = "m"\n')
+        self.assertEqual(code, 0, out)
+        self.assertIn("version=wrapped 1.0 ", out)
+        Wrapped.version = Harness.version  # without its own version(), the declared command decides
+        self.assertEqual(base.probe_failure(Wrapped().version_probe()), "executable not found: ajx-no-such-program")
+
+    def test_doctor_checks_the_reporter_sign_in_too(self):
+        # The report is a model call: a reporter that cannot sign in is not ready, though no cell uses its profile.
+        body = ('[reporter]\nharness = "claude-code"\nauth = "r"\n[auth.r]\ntype = "env"\n'
+                'identity_cmd = ["sh", "-c", "exit 4"]\n[auth.m]\ntype = "env"\nidentity_cmd = ["echo", "model-acct"]\n')
+        code, out = self._doctor_with(body)
+        self.assertEqual(code, 1, out)
+        self.assertIn("reporter harness=claude-code model=harness default auth=r\n"
+                      "    PROBLEMS: ['model identity check failed: exit 4']\n", out)
+        self.assertIn("harness auth identity (model credentials): model-acct", out)
+        code, out = self._doctor_with(body.replace("exit 4", "echo reporter-acct"))
+        self.assertEqual(code, 0, out)
+
+    def test_doctor_is_not_ready_when_the_version_command_fails(self):
+        for script, failure in (("exit 3", "exit 3"), ("echo broken >&2; exit 1", "exit 1")):
+            probe = base.probe_command(["sh", "-c", script], 20)
+            probe["output"] = (probe["output"].splitlines() or [""])[0]
+            with mock.patch.object(plugins.get("harness", "claude-code"), "version_probe", lambda self: probe):
+                code, out = self._doctor_with('[auth.m]\ntype = "env"\n')
+            self.assertEqual(code, 1, out)
+            self.assertIn(f"    FAILED claude-code: version command failed: {failure}\n", out)
+            self.assertIn("version=" + (probe["output"] or f"unavailable ({failure})") + " verified_live", out)
+
+    def test_doctor_is_not_ready_when_a_trial_folder_cannot_be_used_also_offline(self):
+        self.tmp = self.tmp.resolve()  # doctor prints resolved paths; macOS keeps the temporary folder behind a link
+        (self.tmp / "plain-file").write_text("x")
+        trial = _trial(self.tmp, '[auth.m]\ntype = "env"\n')
+        trial.write_text(trial.read_text().replace(f'"{self.tmp}/ws"', f'"{self.tmp}/plain-file/ws"'))
+        for argv, verdict in (((), "NOT READY: "), (("--offline",), "NOT READY (offline): ")):
+            code, out = _run_cli(["doctor", str(trial), *argv])
+            self.assertEqual(code, 1, out)
+            self.assertIn(f"    FAILED trial.workspace_root: cannot access {self.tmp}/plain-file/ws: "
+                          f"stat {self.tmp}/plain-file/ws: not a directory\n", out)
+            self.assertIn("\n" + verdict, out)
+            self.assertNotIn("CONFIG OK", out)
+        cli = _cli()
+        self.assertEqual(cli._doctor_directory(str(self.tmp / "plain-file")), f"{self.tmp}/plain-file is not a directory")
+        os.symlink(self.tmp / "nowhere", self.tmp / "link")
+        self.assertEqual(cli._doctor_directory(str(self.tmp / "link" / "x")), f"{self.tmp}/link is a dangling link")
+        self.assertIsNone(cli._doctor_directory(str(self.tmp / "not" / "yet" / "made")))
+        self.assertEqual(os.listdir(self.tmp / "ws") if (self.tmp / "ws").exists() else [], [])  # the probe is gone
+
+    def test_probe_command_keeps_the_time_limit_and_leaves_nothing_running(self):
+        # A child that outlives the program and holds its output open must not hold doctor.
+        pid_file = self.tmp / "child.pid"
+        started = time.monotonic()
+        probe = base.probe_command(["sh", "-c", f"sleep 60 & echo $! > {pid_file}; wait"], 2)
+        self.assertLess(time.monotonic() - started, 10)
+        self.assertEqual((probe["checked"], probe["ok"], probe["timed_out"], base.probe_failure(probe)),
+                         (True, False, True, "timed out"))
+        child = int(pid_file.read_text())
+        for _ in range(50):
+            try:
+                os.kill(child, 0)
+            except ProcessLookupError:
+                break
+            time.sleep(0.1)
+        else:
+            self.fail("the probe left a child process running")
+        auth = plugins.get("auth", "env")({"identity_cmd": ["sh", "-c", "sleep 60"]})
+        with mock.patch.object(base, "probe_command", lambda argv, timeout, env=None: probe):
+            self.assertEqual(envcheck.auth_probe_failure(envcheck.probe_auth_identity(auth, dict(os.environ))), "timed out")
+
+    def test_a_stop_signal_to_doctor_takes_a_hung_identity_command_along(self):
+        pid_file = self.tmp / "probe.pid"
+        who = self.tmp / "model-who"
+        who.write_text(f"#!/bin/sh\necho $$ > {pid_file}\nexec sleep 60\n")
+        who.chmod(0o755)
+        trial = _trial(self.tmp, f'[auth.m]\ntype = "env"\nidentity_cmd = ["{who}"]\n'
+                       '[adapters.plain]\nexecute = ["sh", "-c", "true"]\n',
+                       '[[cells]]\nid = "f"\nharness = "plain"\nauth = "m"\n')
+        (self.tmp / "fakes").mkdir()
+        _guard.fake_versions(self.tmp / "fakes")  # the reporter's claude: asked for its version only
+        env = {**os.environ, "PATH": f"{self.tmp / 'fakes'}{os.pathsep}{os.environ['PATH']}"}
+        cli = Path(__file__).resolve().parents[1] / "bin" / "ajx"
+        for stop in (signal.SIGTERM, signal.SIGHUP):
+            if signal.getsignal(stop) is signal.SIG_IGN:
+                continue  # run under nohup: doctor inherits the ignored signal, rightly
+            pid_file.unlink(missing_ok=True)
+            doctor = subprocess.Popen([sys.executable, "-I", str(cli), "doctor", str(trial)], stdout=subprocess.DEVNULL,
+                                      stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL, env=env)
+            probe = None
+            try:
+                for _ in range(200):
+                    if pid_file.exists() and pid_file.read_text().strip():
+                        break
+                    time.sleep(0.1)
+                probe = int(pid_file.read_text())
+                doctor.send_signal(stop)
+                self.assertEqual(doctor.wait(timeout=20), 128 + stop)
+                for _ in range(50):
+                    try:
+                        os.kill(probe, 0)
+                    except ProcessLookupError:
+                        probe = None
+                        break
+                    time.sleep(0.1)
+                else:
+                    self.fail(f"signal {stop} left the identity command running")
+            finally:
+                if doctor.poll() is None:
+                    doctor.kill()
+                    doctor.wait()
+                if probe:
+                    try:
+                        os.kill(probe, signal.SIGKILL)
+                    except ProcessLookupError:
+                        pass
+
+    @unittest.skipIf(signal.getsignal(signal.SIGTERM) is not signal.SIG_DFL, "the caller handles TERM itself")
+    def test_a_stop_while_the_probe_program_starts_still_ends_it(self):
+        pid_file, real_popen = self.tmp / "probe.pid", subprocess.Popen
+
+        def stopped_while_starting(*args, **kwargs):  # the stop lands after the program began, before Popen is back
+            proc = real_popen(*args, **kwargs)
+            for _ in range(100):
+                if pid_file.exists() and pid_file.read_text().strip():
+                    break
+                time.sleep(0.05)
+            os.kill(os.getpid(), signal.SIGTERM)
+            return proc
+
+        with mock.patch.object(base.subprocess, "Popen", stopped_while_starting):
+            with self.assertRaises(SystemExit) as stop:
+                base.probe_command(["sh", "-c", f"echo $$ > {pid_file}; sleep 60 & wait"], 30)
+        self.assertEqual(stop.exception.code, 128 + signal.SIGTERM)
+        self.assertIs(signal.getsignal(signal.SIGTERM), signal.SIG_DFL)
+        group = int(pid_file.read_text())
+        for _ in range(50):
+            try:
+                os.killpg(group, 0)
+            except ProcessLookupError:
+                return
+            time.sleep(0.1)
+        os.killpg(group, signal.SIGKILL)
+        self.fail("a stop during the start left the program running")
+
+    def test_a_stop_during_the_probe_clean_up_still_ends_the_program(self):
+        real_killpg, groups = os.killpg, []
+        self.addCleanup(signal.signal, signal.SIGTERM, signal.getsignal(signal.SIGTERM))
+
+        def stopped_before_the_kill(pgid, sig):  # the stop lands after the wait ended, before the group is ended
+            if not groups:
+                groups.append(pgid)
+                os.kill(os.getpid(), signal.SIGTERM)
+            return real_killpg(pgid, sig)
+
+        for argv, limit in ((["sh", "-c", "sleep 60 >/dev/null 2>&1 & echo hi"], 30), (["sh", "-c", "sleep 60 & wait"], 1)):
+            with self.subTest(limit=limit):
+                del groups[:]
+                with mock.patch.object(base.os, "killpg", stopped_before_the_kill):
+                    with self.assertRaises(SystemExit) as stop:
+                        base.probe_command(argv, limit)
+                self.assertEqual(stop.exception.code, 128 + signal.SIGTERM)
+                self.assertIs(signal.getsignal(signal.SIGTERM), signal.SIG_DFL)
+                for _ in range(50):
+                    try:
+                        os.killpg(groups[0], 0)
+                    except ProcessLookupError:
+                        break
+                    time.sleep(0.1)
+                else:
+                    os.killpg(groups[0], signal.SIGKILL)
+                    self.fail("a stop during the clean-up left the program running")
 
     def test_validate_warns_without_running_identity(self):
         marker = self.tmp / "identity-ran"
@@ -1541,7 +1758,8 @@ class ReviewFindingsTest(unittest.TestCase):
         self.tmp = Path(tempfile.mkdtemp())
         self.addCleanup(shutil.rmtree, self.tmp, True)
         cc = plugins.get("harness", "claude-code")
-        for p in (mock.patch.object(cc, "available", lambda self: True), mock.patch.object(cc, "version", lambda self: "x"),
+        for p in (mock.patch.object(cc, "available", lambda self: True),
+                  mock.patch.object(cc, "version_probe", lambda self: unchecked_probe("x")),
                   mock.patch.object(cc, "managed_settings", self.tmp / "no-managed-settings.json"),
                   mock.patch.dict(os.environ, {"CLAUDE_CONFIG_DIR": str(self.tmp / "empty-config"),
                                                "CLAUDE_CODE_SHELL": "/bin/sh", "SHELL": "/bin/sh"})):

@@ -1439,23 +1439,64 @@ func (r *Run) stageArchive() error {
 	if err := r.purgeCredentials(); err != nil {
 		return err
 	}
+	var left, differs []string
 	for _, pair := range [][2]string{{"workspace", "workspace"}, {"config_dir", "harness-config"}, {"home_dir", "agent-home"}} {
 		key, dest := pair[0], pair[1]
 		src := util.S(paths[key])
-		if src != "" && r.ownedPath(src) && exists(src) {
-			target := filepath.Join(r.RunDir, dest)
-			if _, err := os.Lstat(target); err == nil {
-				if err := os.RemoveAll(target); err != nil {
-					return err
+		if src == "" || !r.ownedPath(src) || !exists(src) {
+			continue
+		}
+		target := filepath.Join(r.RunDir, dest)
+		// A recorded copy is complete: an earlier archive made it and then could not
+		// remove the original. What is left of that original must never replace it.
+		// (prepare clears the record, so it always belongs to these originals.)
+		st, statErr := os.Lstat(target)
+		copied := util.S(moved[key]) != "" && statErr == nil && st.IsDir()
+		if !copied {
+			if lexists(target) {
+				// A copy the state does not know. Remove it only when nothing is in it
+				// that the folder coming in lacks (a retried prepare); else keep it.
+				if treeCovers(src, target, false) {
+					if err := removeOwnTree(target); err != nil {
+						return err
+					}
+				} else {
+					aside := freeName(target + ".previous-")
+					if err := os.Rename(target, aside); err != nil {
+						return err
+					}
+					r.State["archive_kept"] = append(util.List(r.State["archive_kept"]), aside)
+					if err := r.save(); err != nil {
+						return err
+					}
+					r.Log(fmt.Sprintf("[%s] archive: an earlier copy holds files the folder coming in lacks; kept it as %s", r.RunID, aside))
 				}
 			}
-			if err := moveTree(src, target); err != nil {
-				return err
+			var err error
+			if copied, err = moveTree(src, target); err != nil {
+				message := fmt.Sprintf("could not move %s into the run folder: %s. That folder is untouched.", src, pyMessage(err))
+				if len(left)+len(differs) > 0 {
+					message += " Also: " + archiveLeftMessage(left, differs)
+				}
+				return runtimeErr("%s", message)
 			}
+		}
+		if util.S(moved[key]) != target {
 			moved[key] = target
 			r.State["archived"] = util.Copy(moved)
 			if err := r.save(); err != nil { // Keep moved evidence findable even if a later cleanup step fails.
 				return err
+			}
+		}
+		if copied {
+			if !treeCovers(target, src, true) {
+				differs = append(differs, fmt.Sprintf("%s (copy: %s)", src, target))
+			} else if err := os.RemoveAll(src); err != nil {
+				reason := err.Error()
+				if errors.Is(err, os.ErrPermission) {
+					reason = "permission denied"
+				}
+				left = append(left, fmt.Sprintf("%s (%s; copy: %s)", src, reason, target))
 			}
 		}
 	}
@@ -1504,7 +1545,39 @@ func (r *Run) stageArchive() error {
 			}
 		}
 	}
+	if len(left)+len(differs) > 0 {
+		return runtimeErr("%s", archiveLeftMessage(left, differs))
+	}
 	return nil
+}
+
+// archiveLeftMessage says what a finished copy left behind (Python
+// runner._archive_left_message).
+func archiveLeftMessage(left, differs []string) string {
+	var parts []string
+	if len(left) > 0 {
+		parts = append(parts, "a complete copy is in the run folder, but the original could not be removed: "+
+			strings.Join(left, ", ")+". Nothing is lost. To finish, make the original removable (`chmod -R u+w` for "+
+			"read-only folders; files made by another user, such as root in a container, need that user) and run the "+
+			"trial again with `--stages archive`: ajx compares the original with the copy first and removes it only "+
+			"when the copy holds all of it. That run is always safe to repeat.")
+	}
+	if len(differs) > 0 {
+		parts = append(parts, "the original differs from its copy in the run folder (a name is missing in the copy, or "+
+			"a file's size, time or link target is not the same), so ajx removed neither: "+strings.Join(differs, ", ")+
+			". Something wrote to one of them during or after the copy, or the copy could not keep a file's time. "+
+			"Compare the two and keep what you need before you remove the original; ajx will not remove it while it differs.")
+	}
+	return strings.Join(parts, " Also: ")
+}
+
+// freeName returns prefix plus the first number no file has yet.
+func freeName(prefix string) string {
+	for n := 1; ; n++ {
+		if name := fmt.Sprintf("%s%d", prefix, n); !lexists(name) {
+			return name
+		}
+	}
 }
 
 // journeyHeading finds the `# Journey` heading the narration prompt asks for.

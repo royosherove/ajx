@@ -271,6 +271,17 @@ may appear within a schema version; existing fields keep their meaning.
 `doctor` ends with an explicit `READY` or `NOT READY` line; its JSON `ready`
 boolean carries the same verdict. Readiness covers the checked prerequisites,
 not authorization or a guarantee that the task will succeed.
+For the checks both CLIs make, they give the same verdict and exit code. A
+harness's version command, a model or task identity command and a preflight
+fail their check when the program is missing, exits non-zero or does not
+answer within its time limit, whatever it printed. An identity command or a
+preflight that exits 0 but prints only a credential error fails too (a
+preflight with `allow_auth_errors` aside). With Bedrock selected and no `aws`
+on `PATH` the model sign-in is not asked and shows as `n/a`. The reporter's sign-in is checked like a
+cell's; the model sign-in of a cell with an environment profile is not
+checked by `doctor`. `trial.workspace_root` and `trial.output_dir`
+must be folders a run can write to (also with `--offline`). Only the Go CLI
+checks its coordinator and names Python plugins it cannot load.
 `doctor --offline` checks configuration only. It runs no sign-in, model or task
 identity, preflight or container-engine command, prints one `SKIPPED (--offline)`
 line for each check it left out, and never claims readiness: a passing run ends with
@@ -794,6 +805,11 @@ ajx completion fish | source           # fish
   (exit 2) with a message naming the plugin, and `ajx doctor` lists it as a
   problem. Declarative `[adapters.*]` harnesses and `[auth.*]` profiles work in
   both CLIs. The console demo's simulated worker is built in.
+- An `[auth.*] identity_cmd` or an adapter `version` that is not a list of
+  strings: the Go CLI refuses the trial file (exit 2); the Python CLI loads it
+  and `ajx doctor` fails that check when a cell or the reporter uses it and the
+  value names no program (a bare string is taken as the program's name; an
+  empty or zero value as no command).
 - `ajx doctor` prints `go <version> (ajx <version>)` as its first line instead of
   `python <version>`.
 - `ajx validate` ends with the `ADVICE` checklist; the Python CLI does not print it.
@@ -814,7 +830,9 @@ AJX_PARITY=1 go test ./internal/parity/ -run Parity -v    # needs Python 3.11+ (
 The parity tests build the Go binary and run both CLIs on synthetic inputs:
 `plugins`, usage errors and help, `init` (both scaffolds validate in both CLIs),
 `validate` and `doctor` on the bundled examples with fake harness binaries on
-`PATH`, `example`, `status` and `export` over a copy of `docs/example-report`,
+`PATH`, `doctor`'s verdict and exit code for each way a program it starts can
+fail (stand-ins on `PATH`; `AJX_PARITY_SLOW=1` adds the two-minute case),
+`example`, `status` and `export` over a copy of `docs/example-report`,
 `console state` and `console since`, a full run, status and report of the console
 demo and of a `/bin/sh` declarative adapter, resuming one CLI's attempt with the
 other, and interruption by SIGTERM and by SIGINT from a launcher that ignored it.
