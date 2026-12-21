@@ -87,6 +87,10 @@ def probe_command(argv, timeout, env=None):
                 os.killpg(proc.pid, signal.SIGKILL)
             except OSError:
                 pass
+            try:
+                proc.wait(timeout=5)  # reaped here, also when a stop cut the wait above short
+            except subprocess.TimeoutExpired:
+                pass
         for s, handler in stops.items():
             signal.signal(s, handler)
     if probe["timed_out"]:
