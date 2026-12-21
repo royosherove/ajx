@@ -2107,6 +2107,7 @@
       // With nothing to save, undo or reload the bar stays away, so it never covers the page.
       P.barEl.hidden = !(P.stale || d || (P.undo.length && lk !== "job"));
       swap(P.barEl, kids);
+      barRoom();
       swap(P.viewEl, [h("button", { type: "button", class: "cp-mini", "data-fk": "view-file", "aria-expanded": String(P.prev), onclick: () => { P.prev = !P.prev; if (P.prev && !d) P.full = true; paintBar(); paintPrev(); } },
                         d ? (P.prev ? "Hide what this writes" : "What this writes") : P.prev ? "Hide trial.toml" : "View trial.toml"),
                       h("span", { class: "cp-small" }, " All of this is written to ", h("span", { class: "cp-mono", text: P.snap.trial.short }), ". Your agent and this page edit the same files.")]);
@@ -2190,13 +2191,23 @@
       } else if (hadFocus) pop.focus({ preventScroll: true });
     }
 
+    // The highest an editor may start: below the header and the tabs row. Both are stuck to the top on a wide page (112);
+    // on a phone the header scrolls away, so at the very top of the page the tabs row sits lower than that.
+    const popRoof = (tabsBottom) => Math.max(112, Math.round(tabsBottom || 0) + 8);
+    // The bar's height, for the rule that lifts a message above it on a phone, where the bar wraps to several lines.
+    function barRoom() {
+      if (P.barEl && !P.barEl.hidden) document.body.style.setProperty("--cp-bar-h", `${P.barEl.offsetHeight}px`);
+      else document.body.style.removeProperty("--cp-bar-h");
+    }
+
     function placePop() {
       const pop = P.popEl;
       if (!pop || !P.el || !P.el.isConnected) return;
       const a = anchor(P.open);
       if (!a || !onScreen(a)) { pop.hidden = true; return; }
       pop.hidden = false;
-      const TOP = 112, BOTTOM = P.barEl && !P.barEl.hidden ? P.barEl.offsetHeight + 30 : 16;
+      const tabs = document.getElementById("tabs");
+      const TOP = popRoof(tabs && tabs.getBoundingClientRect().bottom), BOTTOM = P.barEl && !P.barEl.hidden ? P.barEl.offsetHeight + 30 : 16;
       pop.style.maxHeight = `${Math.max(240, Math.min(680, innerHeight - TOP - BOTTOM))}px`;  // never taller than the room above the bar
       const page = P.el.getBoundingClientRect(), r = a.getBoundingClientRect(), W = pop.offsetWidth, H = pop.offsetHeight;
       const right = r.left + r.width / 2 < innerWidth * 0.45;
@@ -2351,7 +2362,7 @@
       document.addEventListener("mousedown", (e) => {
         if (P.open && (P.sumEl.contains(e.target) || P.mapEl.contains(e.target) || P.moreEl.contains(e.target)) && !e.target.closest("[data-n]") && !e.target.closest("button")) closePop();
       });
-      addEventListener("resize", () => placePop());
+      addEventListener("resize", () => { barRoom(); placePop(); });
     }
 
     function render(s) {
