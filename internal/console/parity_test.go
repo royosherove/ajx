@@ -825,7 +825,8 @@ func TestPlanChecksMatchPython(t *testing.T) {
 	d := newDemo(t, "0")
 	current := *d.plan()
 	plans := []any{nil, "", "  ", current[:6], current[:7], strings.ToUpper(current[:12]), " " + current + " ",
-		strings.Repeat("0", 64), current + "0", 7, true, []any{current}}
+		strings.Repeat("0", 64), current + "0", 7, true, []any{current},
+		false, 0, []any{}, M{}, M{"plan": current}}
 	type row struct{ Start, Again, Restart string }
 	say := func(err error) string {
 		if err == nil {

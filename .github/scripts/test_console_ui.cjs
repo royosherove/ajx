@@ -45,7 +45,7 @@ function components() {
   const shared = "shared: { envName,";
   assert.equal(script.split(shared).length, 2, "expected the Plan module's shared helpers");
   script = script.replace(shared, "plan: { warnLines, gloss, totalText, budgetHint, simulated, warnKind, popRoof }, " + shared);
-  script += "\nglobalThis.components = { mustAccept, restartPlan, restartFailed, runStage, stageStatus, verificationBadge, verificationWarning, verifyText, modelHint, Live, Results, Coach };\n})();";
+  script += "\nglobalThis.components = { pageState: ui, mustAccept, restartPlan, restartFailed, runStage, stageStatus, verificationBadge, verificationWarning, verifyText, modelHint, Live, Results, Coach };\n})();";
   const context = {
     Node, URLSearchParams, location: { hash: "" },
     sessionStorage: { getItem: () => null },
@@ -226,7 +226,14 @@ test("Restart names the plan the person saw, and is off when the plan changed si
   assert.equal(box.split('act("/api/restart", { mode: ').length, 3);
   assert.equal(box.split(", plan, accept_warnings: ui.acceptWarnings }").length, 3, "both Restart buttons send the plan");
   assert.ok(box.includes('"data-key": "restart-plan-changed"'), "the box says why Restart is off");
-  assert.ok(all.includes('if (ui.tab === "plan" && !document.hidden) ui.seenPlan = s.plan.sha;'), "only a Plan tab on screen counts as seen");
+  assert.ok(all.includes('if (ui.tab === "plan" && !document.hidden && !anyDirty(s)) ui.seenPlan = s.plan.sha;'), "only a Plan tab on screen that shows the plan on disk counts as seen");
+  // After the person's own restart AJX edits the trial file: the new approval is the plan to name, not the one seen before it.
+  const next = "c".repeat(64);
+  ui.pageState.seenPlan = sha;
+  assert.equal(ui.restartPlan(snap(next, { state: "valid", plan: next.slice(0, 12) })), next.slice(0, 12));
+  assert.equal(ui.restartPlan(snap(next, { state: "stale", plan: "d".repeat(12) })), "", "seen and approved are both older plans");
+  assert.equal(ui.restartPlan(snap(sha, { state: "none" })), sha, "the plan the Plan tab showed");
+  ui.pageState.seenPlan = undefined;
   // Both Live views repaint when the plan to name or a failed restart changes.
   const sig = all.split("\n").find((l) => l.trimStart().startsWith("live: (s) => JSON.stringify("));
   const head = all.split("\n").find((l) => l.includes('const head = part("head",'));
@@ -239,6 +246,8 @@ test("a restart whose new attempt did not start says so until a run starts", () 
   assert.equal(ui.restartFailed(journal(["restart_requested"], ["start_blocked", "Did not start: not ready; the readiness check lists what to fix"])),
     "not ready; the readiness check lists what to fix");
   assert.equal(ui.restartFailed(journal(["restart_requested"], ["start_blocked", "Did not start: plan mismatch: you passed aaa, the current plan is bbb"])),
+    "the plan changed after you pressed Restart");
+  assert.equal(ui.restartFailed(journal(["restart_requested"], ["start_blocked", "Did not start: the plan changed while the new attempt was being set up; nothing was started. Look at the plan, then run again."])),
     "the plan changed after you pressed Restart");
   assert.equal(ui.restartFailed(journal(["start_blocked", "Did not start: x"], ["restart_requested"])), "", "an older refusal is not this restart's");
   assert.equal(ui.restartFailed(journal(["restart_requested"], ["start_blocked", "Did not start: x"], ["job_started"])), "");

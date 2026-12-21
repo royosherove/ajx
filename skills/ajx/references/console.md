@@ -200,7 +200,7 @@ starts only if both pass. Any later change to those files voids the approval.
   stop a run with `parallel` above 1, because AJX would wait for every running attempt.
 - **Restart.** While a run is in progress, **Restart** stops it the same way, waits for the
   cleanup, then runs again here or in a fresh folder. Restart names the plan the Plan tab last
-  showed you. When the plan changed since (your agent or an editor changed the trial file, the
+  showed you, or the plan you last approved when that is still the plan on disk. When the plan changed since (your agent or an editor changed the trial file, the
   task or the starting files), Restart is refused before anything is stopped: look at the Plan
   tab, then restart. When the plan changes while the old run cleans up, the new attempt does not
   start and the Live tab says why. When the setup check has warnings to

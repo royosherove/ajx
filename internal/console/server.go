@@ -345,7 +345,10 @@ func planArg(body M) *string {
 	if !ok || v == nil {
 		return nil
 	}
-	s := pstr(v)
+	s := ""
+	if util.Truthy(v) { // Python: str(plan or "")
+		s = pstr(v)
+	}
 	return &s
 }
 

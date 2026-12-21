@@ -1599,6 +1599,9 @@ def _again_preflight(trial, mode, plan):
     if shown:
         raise Conflict(f"plan mismatch: you passed {shown}, the current plan is {current[:12]}; "
                        "`ajx console since` shows what changed")
+    if not info["complete"]:
+        raise ConsoleError("the starting files or the trial's plugins are too large to fingerprint for approval "
+                           "(over 2000 files or 64 MB); start this trial with `ajx run` instead")
     if mode == "same-folder":
         out = output_dir(trial, spec)
         view = _output(spec, out, _runs(spec, out, 0))

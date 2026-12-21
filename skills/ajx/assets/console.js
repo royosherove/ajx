@@ -190,7 +190,7 @@
     if (bubble && !bubble.hidden && bubble.dataset.progress && !ui.inflight && !ACTIVE.includes(s.process.state)) bubble.hidden = true;
     if (ui.acceptPlan !== s.plan.sha) { ui.acceptWarnings = false; ui.acceptPlan = s.plan.sha; }
     if (ui.tab === "activity") ui.seenEntries = s.journal.cursor;
-    if (ui.tab === "plan" && !document.hidden) ui.seenPlan = s.plan.sha;
+    markPlanSeen(s);
     autoSwitch(s);
     renderTabLabels(s);
     renderTab(ui.tab, force);
@@ -231,6 +231,7 @@
 
   function setTab(name) {
     ui.tab = name;
+    if (ui.snap) markPlanSeen(ui.snap);
     sessionStorage.setItem("ajx-console-tab", name);
     document.querySelectorAll("#tabs button").forEach((b) => b.setAttribute("aria-selected", String(b.dataset.tab === name)));
     document.querySelectorAll(".tab").forEach((sec) => { sec.hidden = sec.id !== "tab-" + name; });
@@ -251,11 +252,18 @@
     return Boolean(start) && entries.some((e) => e.n > start.n && (e.kind === "stop_requested" || e.kind === "restart_requested"));
   }
 
-  // The plan Restart names: the one the Plan tab last showed, else the one this run was approved for.
-  // "" when that is no longer the plan on disk: the person has not seen what a restart would run.
+  // The Plan tab is on screen and shows the plan on disk. With unsaved edits it keeps the draft and
+  // only says the file changed, so that plan does not count as seen.
+  function markPlanSeen(s) {
+    if (ui.tab === "plan" && !document.hidden && !anyDirty(s)) ui.seenPlan = s.plan.sha;
+  }
+
+  // The plan Restart names: the one the Plan tab last showed, or the one last approved (after a
+  // restart or run again that is the plan the person named plus AJX's own edit for the new attempt).
+  // "" when neither is the plan on disk: the person has not seen what a restart would run.
   function restartPlan(s) {
-    const seen = ui.seenPlan || (s.plan.approval.state !== "none" && s.plan.approval.plan) || "";
-    return seen && s.plan.sha.startsWith(seen) ? seen : "";
+    const a = s.plan.approval;
+    return [ui.seenPlan, a.state !== "none" && a.plan].find((p) => p && s.plan.sha.startsWith(p)) || "";
   }
 
   // Why the new attempt of the latest restart did not start, or "".
@@ -266,7 +274,7 @@
     const blocked = entries.find((e) => e.n > asked.n && e.kind === "start_blocked");
     if (!blocked) return "";
     const why = blocked.text.replace(/^Did not start: /, "").replace(/[.\s]+$/, "");
-    return why.startsWith("plan mismatch") ? "the plan changed after you pressed Restart" : why;
+    return /^(plan mismatch|the plan changed while)/.test(why) ? "the plan changed after you pressed Restart" : why;
   }
 
   function autoSwitch(s) {
@@ -3118,7 +3126,7 @@
           : null),
       ui.restartOpen && p.state === "running" ? h("div", { class: "againbox" },
         h("p", { class: "small", style: "margin:0 0 8px", text: "Restart stops this run (AJX cleans up first and keeps its evidence), then starts a new attempt of the plan as you last saw it. If the plan changes before the new attempt starts, nothing new starts and this page says why." }),
-        plan ? null : h("div", { class: "errbox", "data-key": "restart-plan-changed", text: "The plan changed since you last looked at it, so Restart is off. Look at the Plan tab, then come back and restart. The run goes on." }),
+        plan ? null : h("div", { class: "errbox", "data-key": "restart-plan-changed", text: (ui.seenPlan || s.plan.approval.state !== "none" ? "The plan changed since you last looked at it, so Restart is off." : "You have not looked at the plan on this page yet, so Restart is off.") + " Look at the Plan tab, then come back and restart. The run goes on." }),
         // The Start card has no box to tick while a run is on, so the new attempt's acceptance is asked for here.
         mustAccept(s.readiness) ? h("label", { class: "small", style: "display:block;margin:0 0 8px" },
           h("input", { type: "checkbox", "data-key": "lv-accept", checked: ui.acceptWarnings ? true : null, onchange: (e) => { ui.acceptWarnings = e.target.checked; renderTab("live", true); } }),

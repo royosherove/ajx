@@ -223,6 +223,10 @@ func againPreflight(trial, mode string, plan *string) (current, fileSha, rest st
 		return "", "", "", Conflict("plan mismatch: you passed %s, the current plan is %s; "+
 			"`ajx console since` shows what changed", shown, util.Clip(current, 12))
 	}
+	if info["complete"] != true {
+		return "", "", "", Errorf("the starting files or the trial's plugins are too large to fingerprint for approval " +
+			"(over 2000 files or 64 MB); start this trial with `ajx run` instead")
+	}
 	if mode == "same-folder" {
 		out := outputDir(trial, sp)
 		view := outputView(sp, out, runViews(sp, out, 0))

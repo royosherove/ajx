@@ -3,6 +3,7 @@ package console
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"os"
@@ -1326,6 +1327,25 @@ func TestRunAgainStartsOnlyThePlanNamedPlusItsOwnEdit(t *testing.T) {
 	entries, _ := readEntries(d.trial, 0)
 	if got := util.S(last(entries, "approved")["plan"]); got != *d.plan() || !strings.HasPrefix(got, util.S(entry["plan"])) {
 		t.Fatalf("approved %s, on disk %s, started %v", got, *d.plan(), entry["plan"])
+	}
+}
+
+func TestRestartRefusesAPlanTooLargeToApproveBeforeTheStop(t *testing.T) {
+	d := newDemo(t, "0")
+	fixture := util.S(util.Get(d.spec(), "task", "fixture_dir"))
+	for i := 0; i < 2001; i++ {
+		if err := os.WriteFile(filepath.Join(fixture, fmt.Sprintf("f%04d", i)), nil, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, mode := range AgainModes {
+		if _, _, _, err := againPreflight(d.trial, mode, d.plan()); err == nil || !strings.Contains(err.Error(), "too large to fingerprint") {
+			t.Fatalf("%s: %v", mode, err)
+		}
+		err := restartPreflight(d.trial, d.spec(), mode, d.plan())
+		if err == nil || !strings.Contains(err.Error(), "the run goes on") || !strings.Contains(err.Error(), "too large to fingerprint") {
+			t.Fatalf("%s restart: %v", mode, err)
+		}
 	}
 }
 

@@ -979,6 +979,34 @@ class RunAgainTest(ServerCase):
         self.assertEqual(approved, self.plan())
         self.assertTrue(approved.startswith(entry["plan"]))
 
+    def test_restart_refuses_a_plan_too_large_to_approve_before_the_stop(self):
+        fixture = Path(console.load(self.trial)[0]["task"]["fixture_dir"])
+        for i in range(2001):
+            (fixture / f"f{i:04d}").write_bytes(b"")
+        spec = console.load(self.trial)[0]
+        for mode in console.AGAIN_MODES:
+            with self.assertRaisesRegex(console.ConsoleError, "too large to fingerprint"):
+                console._again_preflight(self.trial, mode, self.plan())
+            with self.assertRaisesRegex(console.ConsoleError, "the run goes on: .*too large to fingerprint"):
+                console._restart_preflight(self.trial, spec, mode, self.plan())
+
+    def test_a_plan_that_changes_while_run_again_sets_up_is_never_approved_or_run(self):
+        for mode, name in (("fresh-folder", "fresh_output"), ("same-folder", "add_attempt")):
+            with self.subTest(mode=mode):
+                edit = getattr(console, name)
+
+                def edit_then_change(*args, **kwargs):
+                    saved = edit(*args, **kwargs)
+                    self.change_plan()   # right after AJX's own edit, before the start
+                    return saved
+                with mock.patch.object(console, name, edit_then_change):
+                    with self.assertRaisesRegex(console.Conflict, "changed while the new attempt was being set up"):
+                        console.run_again(self.trial, actor="agent", via="chat", mode=mode, plan=self.plan(),
+                                          on_launch=self.capture)
+                kinds = self.kinds()
+                self.assertEqual([k for k in kinds if k in ("approved", "job_started", "run_again")], [])
+                self.assertEqual(kinds[-1], "start_blocked")
+
     def test_shutdown_stops_the_server_but_not_runs(self):
         status, _, raw = self.request("/api/shutdown", {})
         self.assertEqual(status, 200)
