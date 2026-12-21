@@ -10,6 +10,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+import _testenv  # noqa: F401  (own HOME, TMPDIR and sign-in variables)
 import test_environments as container_fixtures
 import test_profile_resume as profile_fixtures
 from ajx import agent_configuration as ac, environments, runner, spec as specmod

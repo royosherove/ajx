@@ -17,9 +17,10 @@ const checkSpace = " \t\n"
 // succeeded. It is the one rule for `init --check`, `validate` and the dry
 // run; the Python CLI's never_fails is the same.
 // shortcut: only plain commands are read. Anything with shell syntax (pipes,
-// lists, expansions, redirections), a backslash, both kinds of quote, or a
-// character outside printable ASCII counts as a real check: it may be a real
-// test, or a syntax error that always fails. Read the shell grammar when
+// lists, expansions, redirections, globs), a backslash, both kinds of quote,
+// or a character outside printable ASCII counts as a real check: it may be a
+// real test, or a syntax error that always fails. printf is left out: an
+// option, a directive or a bare call fails. Read the shell grammar when
 // constant tests such as `test 1 = 1` must be caught too.
 func NeverFails(cmd string) bool {
 	c := strings.Trim(cmd, checkSpace)
@@ -29,7 +30,7 @@ func NeverFails(cmd string) bool {
 		}
 	}
 	double, single := strings.Count(c, `"`), strings.Count(c, "'")
-	if strings.ContainsAny(c, "|&;><$`(){}\\") || double%2 != 0 || single%2 != 0 || double > 0 && single > 0 {
+	if strings.ContainsAny(c, "|&;><$`(){}\\*?[") || double%2 != 0 || single%2 != 0 || double > 0 && single > 0 {
 		return false
 	}
 	words := strings.FieldsFunc(c, func(r rune) bool { return r == ' ' || r == '\t' })
@@ -41,8 +42,6 @@ func NeverFails(cmd string) bool {
 		return true
 	case "exit":
 		return len(words) == 1 || len(words) == 2 && words[1] == "0"
-	case "printf": // an option or a format directive can fail
-		return len(words) > 1 && !strings.HasPrefix(strings.TrimLeft(words[1], `"'`), "-") && !strings.Contains(c, "%")
 	}
 	return false
 }

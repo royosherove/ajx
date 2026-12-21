@@ -364,15 +364,16 @@ CHECK_SPACE = " \t\n"  # what may surround a check command (the shell skips thes
 def never_fails(cmd):
     """A shell command that exits 0 whatever the worker did (true, :, exit 0, /bin/true, echo ...), so it cannot
     show whether the task succeeded. The native CLI's spec.NeverFails is the same rule.
-    shortcut: only plain commands are read. Anything with shell syntax (pipes, lists, expansions, redirections), a
-    backslash, both kinds of quote, or a character outside printable ASCII counts as a real check: it may be a real
-    test, or a syntax error that always fails. Read the shell grammar when constant tests such as `test 1 = 1` must
+    shortcut: only plain commands are read. Anything with shell syntax (pipes, lists, expansions, redirections,
+    globs), a backslash, both kinds of quote, or a character outside printable ASCII counts as a real check: it may
+    be a real test, or a syntax error that always fails. printf is left out: an option, a directive or a bare call
+    fails. Read the shell grammar when constant tests such as `test 1 = 1` must
     be caught too."""
     c = cmd.strip(CHECK_SPACE)
     if not all(ch == "\t" or " " <= ch <= "~" for ch in c):
         return False
     double, single = c.count('"'), c.count("'")
-    if any(ch in c for ch in "|&;><$`(){}\\") or double % 2 or single % 2 or (double and single):
+    if any(ch in c for ch in "|&;><$`(){}\\*?[") or double % 2 or single % 2 or (double and single):
         return False
     words = [w for w in re.split("[ \t]+", c) if w]
     if not words:
@@ -381,8 +382,6 @@ def never_fails(cmd):
         return True
     if words[0] == "exit":
         return len(words) == 1 or (len(words) == 2 and words[1] == "0")
-    if words[0] == "printf":  # an option or a format directive can fail
-        return len(words) > 1 and not words[1].lstrip("\"'").startswith("-") and "%" not in c
     return False
 
 
