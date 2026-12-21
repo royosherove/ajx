@@ -552,16 +552,14 @@ func TestParityValidateAndDoctor(t *testing.T) {
 		// After the shared banner, the first line names the implementation.
 		py.stdout = strings.SplitN(py.stdout, "\n", 2)[1]
 		gov.stdout = strings.SplitN(gov.stdout, "\n", 2)[1]
-		// Native readiness now rejects a failed identity command even when
-		// its text contains no recognized credential error. The fake aws
-		// deliberately exits 97; assert that new diagnostic before comparing
-		// every other line with the Python implementation.
+		// A failed identity command is not ready in both CLIs, though its text
+		// holds no credential error any rule knows: the fake aws exits 97.
 		if trial == example("") || trial == example("aws-cloud") {
-			if gov.code == 0 || !strings.Contains(gov.stdout, "    FAILED model identity check: exit 97\n") {
-				t.Fatalf("native doctor did not reject the blocked identity probe: %d %s", gov.code, gov.stdout)
+			for which, r := range map[string]result{"python": py, "go": gov} {
+				if r.code == 0 || !strings.Contains(r.stdout, "    FAILED model identity check: exit 97\n") {
+					t.Fatalf("%s doctor did not reject the blocked identity probe: %d %s", which, r.code, r.stdout)
+				}
 			}
-			gov.stdout = strings.ReplaceAll(gov.stdout, "    FAILED model identity check: exit 97\n", "")
-			gov.stdout = strings.ReplaceAll(gov.stdout, "    PROBLEMS: ['model identity check failed: exit 97']\n", "")
 		}
 		same(t, "doctor "+path, py, gov, nil)
 		// --offline runs no identity, preflight or container command in either CLI.
