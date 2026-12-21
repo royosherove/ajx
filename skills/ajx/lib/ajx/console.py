@@ -587,7 +587,8 @@ def _recovery(run_dir, marks, teardown, env_cleanup):
     rid = run_dir.name
     command = lambda stages: f"ajx run <trial> --runs {rid} --stages {stages}"  # noqa: E731
     cleanup = env_cleanup or {}
-    if (marks.get("teardown") or {}).get("status") == "done" and teardown in ("failed", "auth_errors", "skipped"):
+    if (marks.get("teardown") or {}).get("status") in ("done", "interrupted") \
+            and teardown in ("failed", "auth_errors", "skipped", "unfinished"):
         stages = "teardown,release,render,archive" if cleanup.get("status") == "deferred_teardown" else "teardown,render"
         out.append({"stages": stages, "label": STAGE_SETS[stages], "command": command(stages),
                     "why": "Cleanup was not confirmed; resources the task created may still exist."})
@@ -720,6 +721,8 @@ def _progress_text(rid, stage, status, d, st, mark, spec=None):
         if ex["error"]:
             return f"{rid}: the worker stopped with an error ({ex['stop_reason']}): {ex['error']}"
         return f"{rid}: the worker finished"
+    if stage == "teardown" and status == "interrupted":
+        return f"{rid}: task cleanup was interrupted; resources may still exist"
     if status != "done":
         return None
     if stage == "verify":
