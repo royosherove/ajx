@@ -14,6 +14,12 @@ The Kiro fixture covers tool calls, streamed text chunks, metering, and completi
 Keep private environment metadata, installed-tool descriptions, system prompts,
 signatures, provider request IDs, and real session data out of these files.
 
+`issue-mask-shapes.json` is the list of command and header shapes that the issue
+export must mask, read by the Go and the Python tests alike. `{V}` stands for a
+made-up value that the tests put in; the file holds no value of its own. `{K}`
+stands for the two words that open a key block, so that the file passes the
+secret scan.
+
 `recording-claude` is a shell stand-in for the `claude` program. It answers like a
 finished `claude -p` call and adds one line per call (its kind and the folder it
 ran in) to the file named by `AJX_FAKE_REC`. Tests put it first on `PATH` to

@@ -1,0 +1,662 @@
+{
+ "masked": [
+  [
+   "docker login -u bob -p {V} reg.example.com",
+   "docker login -u bob -p <secret removed> reg.example.com"
+  ],
+  [
+   "docker login --password {V}",
+   "docker login --password <secret removed>"
+  ],
+  [
+   "tool --api-key {V} run",
+   "tool --api-key <secret removed> run"
+  ],
+  [
+   "tool --token \\\"{V}\\\" run",
+   "tool --token <secret removed> run"
+  ],
+  [
+   "docker login --password={V}",
+   "docker login --password=<secret removed>"
+  ],
+  [
+   "DB_PASSWORD={V} ./run.sh",
+   "DB_PASSWORD=<secret removed>"
+  ],
+  [
+   "tool login token={V}",
+   "tool login token=<secret removed>"
+  ],
+  [
+   "[\"docker\",\"login\",\"-p\",\"{V}\"]",
+   "[\"docker\",\"login\",\"-p\",<secret removed>]"
+  ],
+  [
+   "[\"docker\", \"login\", \"-u\", \"bob\", \"-p\", \"{V}\", \"reg.example.com\"]",
+   "[\"docker\", \"login\", \"-u\", \"bob\", \"-p\", <secret removed>, \"reg.example.com\"]"
+  ],
+  [
+   "{\"command\":[\"docker\",\"login\",\"-p\",\"{V}\"]}",
+   "{\"command\":[\"docker\",\"login\",\"-p\",<secret removed>]}"
+  ],
+  [
+   "[\\\"docker\\\",\\\"login\\\",\\\"-p\\\",\\\"{V}\\\"]",
+   "[\\\"docker\\\",\\\"login\\\",\\\"-p\\\",<secret removed>"
+  ],
+  [
+   "['docker', 'login', '-p', '{V}']",
+   "['docker', 'login', '-p', <secret removed>]"
+  ],
+  [
+   "[\n  \"docker\",\n  \"login\",\n  \"-u\",\n  \"bob\",\n  \"-p\",\n  \"{V}\"\n]",
+   "[\n  \"docker\",\n  \"login\",\n  \"-u\",\n  \"bob\",\n  \"-p\",\n  <secret removed>\n]"
+  ],
+  [
+   "[\"/usr/bin/podman\",\"login\",\"-p\",\"{V}\",\"quay.example.com\"]",
+   "[\"/usr/bin/podman\",\"login\",\"-p\",<secret removed>,\"quay.example.com\"]"
+  ],
+  [
+   "[\"helm\",\"registry\",\"login\",\"-p\",\"{V}\"]",
+   "[\"helm\",\"registry\",\"login\",\"-p\",<secret removed>]"
+  ],
+  [
+   "[\"az\",\"acr\",\"login\",\"-n\",\"reg\",\"-p\",\"{V}\"]",
+   "[\"az\",\"acr\",\"login\",\"-n\",\"reg\",\"-p\",<secret removed>]"
+  ],
+  [
+   "[\"sshpass\",\"-p\",\"{V}\",\"ssh\",\"host\"]",
+   "[\"sshpass\",\"-p\",<secret removed>,\"ssh\",\"host\"]"
+  ],
+  [
+   "[\"sshpass\",\"-P\",\"assphrase\",\"-p\",\"{V}\",\"ssh\",\"host\"]",
+   "[\"sshpass\",\"-P\",\"assphrase\",\"-p\",<secret removed>,\"ssh\",\"host\"]"
+  ],
+  [
+   "[\"mysql\",\"-uroot\",\"-p{V}\",\"shop\"]",
+   "[\"mysql\",\"-uroot\",\"-p<secret removed>"
+  ],
+  [
+   "[\"mysql\", \"-uroot\", \"-p{V}\", \"shop\"]",
+   "[\"mysql\", \"-uroot\", \"-p<secret removed> \"shop\"]"
+  ],
+  [
+   "[\"docker\",\"login\",\"--password\",\"{V}\"]",
+   "[\"docker\",\"login\",\"--password\",<secret removed>]"
+  ],
+  [
+   "[\"tool\",\"--token\",\"{V}\",\"run\"]",
+   "[\"tool\",\"--token\",<secret removed>,\"run\"]"
+  ],
+  [
+   "\"args\": [\"--api-key\", \"{V}\"]",
+   "\"args\": [\"--api-key\", <secret removed>]"
+  ],
+  [
+   "argv=['--client-secret', '{V}']",
+   "argv=['--client-secret', <secret removed>]"
+  ],
+  [
+   "[\\\"tool\\\",\\\"--password\\\",\\\"{V}\\\"]",
+   "[\\\"tool\\\",\\\"--password\\\",<secret removed>]"
+  ],
+  [
+   "[\"tool\",\"--pass\",\"{V}\"]",
+   "[\"tool\",\"--pass\",<secret removed>]"
+  ],
+  [
+   "[\"tool\",\"--auth\",\"{V}\"]",
+   "[\"tool\",\"--auth\",<secret removed>]"
+  ],
+  [
+   "[\"tool\",\"--password={V}\"]",
+   "[\"tool\",\"--password=<secret removed>"
+  ],
+  [
+   "[\"env\",\"API_TOKEN={V}\",\"tool\"]",
+   "[\"env\",\"API_TOKEN=<secret removed>"
+  ],
+  [
+   "[\"docker\",\"login\",\"--username\",\"bob\",\"-p\",\"{V}\"]",
+   "[\"docker\",\"login\",\"--username\",<account removed>,\"-p\",<secret removed>]"
+  ],
+  [
+   "['docker', 'login', '--username', 'bob', '-p', '{V}']",
+   "['docker', 'login', '--username', <account removed>, '-p', <secret removed>]"
+  ],
+  [
+   "[\"az\",\"acr\",\"login\",\"--name\",\"reg\",\"--username\",\"bob\",\"-p\",\"{V}\"]",
+   "[\"az\",\"acr\",\"login\",\"--name\",\"reg\",\"--username\",<account removed>,\"-p\",<secret removed>]"
+  ],
+  [
+   "[\"helm\",\"registry\",\"login\",\"--username\",\"bob\",\"-p\",\"{V}\",\"reg.example.com\"]",
+   "[\"helm\",\"registry\",\"login\",\"--username\",<account removed>,\"-p\",<secret removed>,\"reg.example.com\"]"
+  ],
+  [
+   "[\"mysql\",\"--user\",\"root\",\"-p{V}\",\"shop\"]",
+   "[\"mysql\",\"--user\",<account removed>,\"-p<secret removed>"
+  ],
+  [
+   "[\"tool\",\"--password\",\"{V}\",\"&&\",\"docker\",\"login\",\"-p\",\"{V}\"]",
+   "[\"tool\",\"--password\",<secret removed>,\"&&\",\"docker\",\"login\",\"-p\",<secret removed>]"
+  ],
+  [
+   "{\"command\":\"[\\\"docker\\\",\\n  \\\"login\\\",\\n  \\\"-p\\\",\\n  \\\"{V}\\\"\\n]\"}",
+   "{\"command\":\"[\\\"docker\\\",\\n  \\\"login\\\",\\n  \\\"-p\\\",\\n  <secret removed>"
+  ],
+  [
+   "echo {V} | docker login --password-stdin",
+   "echo <secret removed> | docker login --password-stdin"
+  ],
+  [
+   "echo \"{V}\" | docker login -u bob --password-stdin reg.example.com",
+   "echo <secret removed> | docker login -u bob --password-stdin <secret removed>"
+  ],
+  [
+   "echo '{V}' | podman login --password-stdin quay.example.com",
+   "echo <secret removed> | podman login --password-stdin <secret removed>"
+  ],
+  [
+   "echo -n {V} | docker login --password-stdin",
+   "echo -n <secret removed> | docker login --password-stdin"
+  ],
+  [
+   "echo {V}|docker login --password-stdin",
+   "echo <secret removed>|docker login --password-stdin"
+  ],
+  [
+   "printf %s {V} | docker login --password-stdin",
+   "printf %s <secret removed> | docker login --password-stdin"
+  ],
+  [
+   "printf '%s' {V} | helm registry login --password-stdin reg.example.com",
+   "printf '%s' <secret removed> | helm registry login --password-stdin <secret removed>"
+  ],
+  [
+   "printf \"%s\\n\" \"{V}\" | docker login --password-stdin",
+   "printf \"%s\\n\" <secret removed> | docker login --password-stdin"
+  ],
+  [
+   "printf {V} | docker login --password-stdin",
+   "printf <secret removed> | docker login --password-stdin"
+  ],
+  [
+   "/bin/echo {V} | docker login --password-stdin",
+   "/bin/echo <secret removed> | docker login --password-stdin"
+  ],
+  [
+   "echo {V} | gh auth login --with-token",
+   "echo <secret removed> | gh auth login --with-token"
+  ],
+  [
+   "echo {V} | sudo -S true",
+   "echo <secret removed> | sudo -S true"
+  ],
+  [
+   "echo {V} | sudo -k -S true",
+   "echo <secret removed> | sudo -k -S true"
+  ],
+  [
+   "echo {V} | vault login -",
+   "echo <secret removed> | vault login -"
+  ],
+  [
+   "echo {V} | npm login",
+   "echo <secret removed> | npm login"
+  ],
+  [
+   "echo {V} | kinit bob",
+   "echo <secret removed> | kinit bob"
+  ],
+  [
+   "echo {V} | passwd --stdin bob",
+   "echo <secret removed> | passwd --stdin bob"
+  ],
+  [
+   "echo \"bob:{V}\" | chpasswd",
+   "echo <secret removed> | chpasswd"
+  ],
+  [
+   "echo {V} | cryptsetup luksOpen /dev/x y",
+   "echo <secret removed> | cryptsetup luksOpen /dev/x y"
+  ],
+  [
+   "echo {V} | gpg --batch --passphrase-fd 0 -d f.gpg",
+   "echo <secret removed> | gpg --batch --passphrase-fd <secret removed> -d f.gpg"
+  ],
+  [
+   "echo {V} | openssl enc -pass stdin -in f",
+   "echo <secret removed> | openssl enc -pass <secret removed> -in f"
+  ],
+  [
+   "echo {V} | gh secret set NAME",
+   "echo <secret removed> | gh secret set NAME"
+  ],
+  [
+   "echo {V} | htpasswd -i f bob",
+   "echo <secret removed> | htpasswd -i f bob"
+  ],
+  [
+   "echo \"a|b {V}\" | docker login --password-stdin",
+   "echo <secret removed> | docker login --password-stdin"
+  ],
+  [
+   "echo {V} | docker login --password-stdin && echo {V} | docker login --password-stdin reg2.example.com",
+   "echo <secret removed> | docker login --password-stdin <secret removed> echo <secret removed> | docker login --password-stdin <secret removed>"
+  ],
+  [
+   "sh -c \"echo {V} | docker login --password-stdin\"",
+   "sh -c \"echo <secret removed> | docker login --password-stdin\""
+  ],
+  [
+   "docker login --password-stdin <<< {V}",
+   "docker login --password-stdin <<< <secret removed>"
+  ],
+  [
+   "docker login -u bob --password-stdin <<< \"{V}\"",
+   "docker login -u bob --password-stdin <<< <secret removed>"
+  ],
+  [
+   "docker login --password-stdin <<EOF\n{V}\nEOF",
+   "docker login --password-stdin <<EOF\n<secret removed>\nEOF"
+  ],
+  [
+   "docker login -u bob --password-stdin reg.example.com <<'END'\n{V}\nEND\necho done",
+   "docker login -u bob --password-stdin <secret removed> <<'END'\n<secret removed>\nEND\necho done"
+  ],
+  [
+   "docker login --password-stdin <<EOF\n{V}\nEOF\necho done",
+   "docker login --password-stdin <<EOF\n<secret removed>\nEOF\necho done"
+  ],
+  [
+   "docker login --password-stdin <<-EOF\n\t{V}\n\tEOF",
+   "docker login --password-stdin <<-EOF\n<secret removed>\n\tEOF"
+  ],
+  [
+   "{\"command\":\"docker login --password-stdin <<EOF\\n{V}\\nEOF\"}",
+   "{\"command\":\"docker login --password-stdin <<EOF\\n<secret removed>\\nEOF\"}"
+  ],
+  [
+   "docker login --password-stdin <<< ${A:-{V}}",
+   "docker login --password-stdin <<< <secret removed>"
+  ],
+  [
+   "mysql db -port\ndocker login -u bob -p {V}",
+   "mysql db -p<secret removed>\ndocker login -u bob -p <secret removed>"
+  ],
+  [
+   "mysql db -port 3306; mysql -uroot -p{V} shop",
+   "mysql db -port 3306; mysql -uroot -p<secret removed> shop"
+  ],
+  [
+   "cat <<EOF | docker login --password-stdin\n{V}\nEOF",
+   "cat <<EOF | docker login --password-stdin\n<secret removed>\nEOF"
+  ],
+  [
+   "echo {V} | tee /dev/stderr | docker login --password-stdin",
+   "echo <secret removed> | tee /dev/stderr | docker login --password-stdin"
+  ],
+  [
+   "echo {V} | base64 -d | docker login --password-stdin",
+   "echo <secret removed> | base64 -d | docker login --password-stdin"
+  ],
+  [
+   "echo {V} | sudo -u root -S true",
+   "echo <secret removed> | sudo -u root -S true"
+  ],
+  [
+   "echo '${V}' | docker login --password-stdin",
+   "echo <secret removed> | docker login --password-stdin"
+  ],
+  [
+   "echo {V} |& docker login --password-stdin",
+   "echo <secret removed> |& docker login --password-stdin"
+  ],
+  [
+   "echo {V} \\\n  | docker login --password-stdin",
+   "echo <secret removed> \\\n  | docker login --password-stdin"
+  ],
+  [
+   "echo {V} |\n  docker login --password-stdin",
+   "echo <secret removed> |\n  docker login --password-stdin"
+  ],
+  [
+   "[\"sshpass\",\"-v\",\"-p\",\"{V}\",\"ssh\",\"host\"]",
+   "[\"sshpass\",\"-v\",\"-p\",<secret removed>,\"ssh\",\"host\"]"
+  ],
+  [
+   "Authorization: Bearer {V}",
+   "Authorization: <secret removed>"
+  ],
+  [
+   "Authorization: Basic {V}",
+   "Authorization: <secret removed>"
+  ],
+  [
+   "Authorization: Token {V}",
+   "Authorization: <secret removed>"
+  ],
+  [
+   "Authorization: AcmeAuth {V}",
+   "Authorization: <secret removed>"
+  ],
+  [
+   "authorization: {V}",
+   "authorization: <secret removed>"
+  ],
+  [
+   "Proxy-Authorization: Basic {V}",
+   "Proxy-Authorization: <secret removed>"
+  ],
+  [
+   "Cookie: sid={V}",
+   "Cookie: <secret removed>"
+  ],
+  [
+   "Set-Cookie: sid={V}; Path=/; HttpOnly",
+   "Set-Cookie: <secret removed>"
+  ],
+  [
+   "X-Acme-Key: {V}",
+   "X-Acme-Key: <secret removed>"
+  ],
+  [
+   "x-acme-key: {V}",
+   "x-acme-key: <secret removed>"
+  ],
+  [
+   "Ocp-Apim-Subscription-Key: {V}",
+   "Ocp-Apim-Subscription-Key: <secret removed>"
+  ],
+  [
+   "X-Api-Key: {V}",
+   "X-Api-Key: <secret removed>"
+  ],
+  [
+   "X-Acme-Token: {V}",
+   "X-Acme-Token: <secret removed>"
+  ],
+  [
+   "X-Acme-Secret: {V}",
+   "X-Acme-Secret: <secret removed>"
+  ],
+  [
+   "X-Auth-Token: {V}",
+   "X-Auth-Token: <secret removed>"
+  ],
+  [
+   "curl -H 'X-Acme-Key: {V}' https://host.example.com",
+   "curl -H 'X-Acme-Key: <secret removed>"
+  ],
+  [
+   "curl -H \"X-Acme-Token: {V}\" https://host.example.com",
+   "curl -H \"X-Acme-Token: <secret removed>"
+  ],
+  [
+   "curl --header \"Proxy-Authorization: Basic {V}\" https://host.example.com",
+   "curl --header \"Proxy-Authorization: <secret removed>"
+  ],
+  [
+   "> X-Acme-Key: {V}",
+   "> X-Acme-Key: <secret removed>"
+  ],
+  [
+   "< set-cookie: a={V}; Secure",
+   "< set-cookie: <secret removed>"
+  ],
+  [
+   "\"X-Acme-Key\": \"{V}\"",
+   "\"X-Acme-Key\": <secret removed>"
+  ],
+  [
+   "{\"headers\":{\"X-Acme-Key\":\"{V}\",\"Accept\":\"*/*\"}}",
+   "{\"headers\":{\"X-Acme-Key\":<secret removed>,\"Accept\":\"*/*\"}}"
+  ],
+  [
+   "headers = {'X-Acme-Key': '{V}'}",
+   "headers = {'X-Acme-Key': <secret removed>}"
+  ],
+  [
+   "[\"curl\",\"-H\",\"X-Acme-Key: {V}\",\"https://host.example.com\"]",
+   "[\"curl\",\"-H\",\"X-Acme-Key: <secret removed>"
+  ],
+  [
+   "[\"curl\",\"-H\",\"Authorization: Bearer {V}\"]",
+   "[\"curl\",\"-H\",\"Authorization: <secret removed>"
+  ],
+  [
+   "map[X-Acme-Key:[{V}]]",
+   "map[X-Acme-Key:<secret removed>"
+  ],
+  [
+   "{\"name\": \"Authorization\", \"value\": \"Basic {V}\"}",
+   "{\"name\": \"Authorization\", \"value\": <secret removed>}"
+  ],
+  [
+   "{\"name\":\"Cookie\",\"value\":\"sid={V}\"}",
+   "{\"name\":\"Cookie\",\"value\":<secret removed>}"
+  ],
+  [
+   "{\"name\": \"X-Acme-Key\", \"value\": \"{V}\"}",
+   "{\"name\": \"X-Acme-Key\", \"value\": <secret removed>}"
+  ],
+  [
+   "{\"name\":\"DB_PASSWORD\",\"value\":\"{V}\"}",
+   "{\"name\":\"DB_PASSWORD\",\"value\":<secret removed>}"
+  ],
+  [
+   "[ 'Accept', '*/*', 'X-Acme-Key', '{V}' ]",
+   "[ 'Accept', '*/*', 'X-Acme-Key', <secret removed> ]"
+  ],
+  [
+   "[ 'Authorization', 'Basic {V}', 'Cookie', 'sid={V}' ]",
+   "[ 'Authorization', <secret removed>, 'Cookie', <secret removed> ]"
+  ],
+  [
+   "req.Header.Set(\"X-Acme-Key\", \"{V}\")",
+   "req.Header.Set(\"X-Acme-Key\", <secret removed>)"
+  ],
+  [
+   "req.Header.Set(\"Authorization\", \"Basic {V}\")",
+   "req.Header.Set(\"Authorization\", <secret removed>)"
+  ],
+  [
+   "deploy-key: -----BEGIN OPENSSH {K}-----\n{V}b3Blbn\n{V}line2\n-----END OPENSSH {K}-----\nok",
+   "deploy-key: <secret removed>\nok"
+  ],
+  [
+   "  tls-key:\n-----BEGIN {K}-----\n{V}MIIEvQ\n-----END {K}-----",
+   "  tls-key:<secret removed>"
+  ],
+  [
+   "\"tls-key\": \"-----BEGIN {K}-----\n{V}MIIEvQ\n-----END {K}-----\"",
+   "\"tls-key\": <secret removed>\""
+  ],
+  [
+   "private_key: -----BEGIN {K}-----\n{V}MIIEvQ\n-----END {K}-----\nok",
+   "private_key: <secret removed>\nok"
+  ],
+  [
+   "curl -H \"Idempotency-Key: abc\" --user bob --password \\\n  {V} https://host.example.com",
+   "curl -H \"Idempotency-Key: <secret removed>"
+  ],
+  [
+   "{\"grant_type\": \"refresh_token\", \"refresh_token\": \"{V}\"}",
+   "{\"grant_type\": \"refresh_token\", \"refresh_token\": <secret removed>}"
+  ],
+  [
+   "{\"auth_type\": \"token\", \"token\": \"{V}\"}",
+   "{\"auth_type\": \"token\", \"token\": <secret removed>}"
+  ],
+  [
+   "{\"cmd\": \"gh auth login --with-token\", \"token\": \"{V}\"}",
+   "{\"cmd\": \"gh auth login --with-token\", \"token\": <secret removed>}"
+  ],
+  [
+   "{\"command\": \"docker login -u a --password-stdin\", \"password\": \"{V}\"}",
+   "{\"command\": \"docker login -u a --password-stdin\", \"password\": <secret removed>}"
+  ],
+  [
+   "{'type': 'token', 'token': '{V}'}",
+   "{'type': 'token', 'token': <secret removed>}"
+  ],
+  [
+   "{\"name\": \"X-Auth-Token\", \"value\": \"{V}\"}",
+   "{\"name\": \"X-Auth-Token\", \"value\": <secret removed>}"
+  ],
+  [
+   "{\"name\": \"X-Api-Key\", \"value\": \"{V}\"}",
+   "{\"name\": \"X-Api-Key\", \"value\": <secret removed>}"
+  ],
+  [
+   "{\"name\": \"Set-Cookie\", \"value\": \"sid={V}; Path=/\"}",
+   "{\"name\": \"Set-Cookie\", \"value\": <secret removed>}"
+  ],
+  [
+   "kubectl create secret generic s --from-literal=token=abc \\\n  --from-literal=tls.key=\"-----BEGIN RSA {K}-----\n{V}MIIEow\n{V}\n-----END RSA {K}-----\"",
+   "kubectl create secret generic s --from-literal=token=<secret removed>\n  --from-literal=tls.key=\"<private key removed>\""
+  ],
+  [
+   "export API_TOKEN=abc \\\nSSH_KEY=\"-----BEGIN OPENSSH {K}-----\n{V}\n-----END OPENSSH {K}-----\"",
+   "export API_TOKEN=<secret removed>\nSSH_KEY=\"<private key removed>\""
+  ],
+  [
+   "curl -H \"X-Api-Key: abc\" \\\n  -d '{\"password\":\n  \"{V}\"}'",
+   "curl -H \"X-Api-Key: <secret removed>\n  -d '{\"password\":<secret removed>"
+  ],
+  [
+   "{\"command\": \"docker login --password-stdin <<-EOF\\n\\t{V}\\n\\tEOF\"}",
+   "{\"command\": \"docker login --password-stdin <<-EOF\\n<secret removed>\\n\\tEOF\"}"
+  ],
+  [
+   "http POST h X-Acme-Key:FAKEk1 password=\"{V}\"",
+   "http POST h X-Acme-Key:<secret removed>"
+  ],
+  [
+   "curl -H 'X-Acme-Key: FAKEk1' -H X-Vendor-Key:FAKEk2 --password '{V}' h",
+   "curl -H 'X-Acme-Key: <secret removed>"
+  ],
+  [
+   "X-Acme-Key: FAKEk1 --password \"{V}\"",
+   "X-Acme-Key: <secret removed>"
+  ],
+  [
+   "Ocp-Apim-Subscription-Key: FAKEk1 token=\"{V}\"",
+   "Ocp-Apim-Subscription-Key: <secret removed>"
+  ],
+  [
+   "X-Acme-Key: K -- -----BEGIN {K}-----\n{V}\n-----END {K}-----",
+   "X-Acme-Key: <secret removed>"
+  ],
+  [
+   "X-Acme-Key: K \\\nSSH_KEY=\"-----BEGIN {K}-----\n{V}\n-----END {K}-----\"",
+   "X-Acme-Key: <secret removed>\""
+  ],
+  [
+   "{\"type\": \"token\", \"token\": {\"id\": \"{V}\"}}",
+   "{\"type\": \"token\", \"token\": <secret removed>"
+  ],
+  [
+   "{\"flag\": \"--password\", \"password\": {\"v\": \"{V}\"}}",
+   "{\"flag\": \"--password\", \"password\": <secret removed>"
+  ],
+  [
+   "{\\\"type\\\": \\\"token\\\", \\\"token\\\": {\\\"id\\\": \\\"{V}\\\"}}",
+   "{\\\"type\\\": \\\"token\\\", \\\"token\\\": <secret removed>"
+  ],
+  [
+   "{\"grant_type\": \"refresh_token\", \"refresh token\": \"{V}\"}",
+   "{\"grant_type\": \"refresh_token\", \"refresh token\": <secret removed>}"
+  ],
+  [
+   "{\"grant_type\": \"refresh_token\", \"refresh_token_for_the_default_service_account\": \"{V}\"}",
+   "{\"grant_type\": \"refresh_token\", \"refresh_token_for_the_default_service_account\": <secret removed>}"
+  ],
+  [
+   "{\"grant_type\": \"refresh_token\", \"client:token\": \"{V}\"}",
+   "{\"grant_type\": \"refresh_token\", \"client:token\": <secret removed>}"
+  ],
+  [
+   "{\"cmd\": \"gh auth login --with-token\", \"auth token\": \"{V}\"}",
+   "{\"cmd\": \"gh auth login --with-token\", \"auth token\": <secret removed>}"
+  ],
+  [
+   "\"{\\\"command\\\": \\\"docker login --password-stdin <<-EOF\\\\n\\\\t{V}\\\\n\\\\tEOF\\\"}\"",
+   "\"{\\\"command\\\": \\\"docker login --password-stdin <<-EOF\\\\n<secret removed>\\n\\\\tEOF\\\"}\""
+  ],
+  [
+   "token: \\\npassword: |\n  {V}\n  more",
+   "token: <secret removed>\npassword: <secret removed>"
+  ],
+  [
+   "{\"command\": \"tool --password \\\"FAKEa b\\\"\\nTOKEN = {V}\"}",
+   "{\"command\": \"tool --password <secret removed>\\nTOKEN = <secret removed>"
+  ],
+  [
+   "[\"gh auth login --with-token <<< FAKEa\",\"oc login -u a -p {V}\"]",
+   "[\"gh auth login --with-token <<< <secret removed>\",\"oc login -u a -p <secret removed>"
+  ],
+  [
+   "{\"c\": \"[\\\"gh auth login --with-token <<< FAKEa\\\",\\\"sshpass -p {V} ssh h\\\"]\"}",
+   "{\"c\": \"[\\\"gh auth login --with-token <<< <secret removed>\\\",\\\"sshpass -p <secret removed> ssh h\\\"]\"}"
+  ],
+  [
+   "{\"c\": \"[\\\"sudo -S id <<< FAKEa\\\",\\\"mysql -p{V}\\\"]\"}",
+   "{\"c\": \"[\\\"sudo -S id <<< <secret removed>\\\",\\\"mysql -p<secret removed>"
+  ],
+  [
+   "{\"type\": \"password\", \"password\":\n    \"{V}\"}",
+   "{\"type\": \"password\", \"password\":\n    <secret removed>}"
+  ],
+  [
+   "{\"kind\": \"password\", \"password\": \n  \"{V}\"}",
+   "{\"kind\": \"password\", \"password\": \n  <secret removed>}"
+  ],
+  [
+   "{\"type\": \"token\", \"token\":\n {\"id\": \"{V}\"}}",
+   "{\"type\": \"token\", \"token\":\n <secret removed>"
+  ],
+  [
+   "{\"type\": \"token\",\n \"token\":\n {\"id\": \"{V}\"}}",
+   "{\"type\": \"token\",\n \"token\":\n <secret removed>"
+  ],
+  [
+   "{\"c\": \"--token\\\", \\\"password: {V}\"}",
+   "{\"c\": \"--token\\\", <secret removed>"
+  ],
+  [
+   "{\"c\": \"echo x | docker login --password-stdin\\\", \\\"password: {V}\"}",
+   "{\"c\": \"echo <secret removed> | docker login --password-stdin\\\", <secret removed>"
+  ]
+ ],
+ "kept": [
+  "connecting to mysql server -port 3306",
+  "docker exec c login -p root",
+  "docker exec -it c login -p root",
+  "docker compose exec db login -p root",
+  "echo $DOCKER_PASSWORD | docker login --password-stdin",
+  "echo \"$DOCKER_PASSWORD\" | docker login -u bob --password-stdin",
+  "echo \"${REGISTRY_PW}\" | docker login --password-stdin",
+  "printf %s \"$PW\" | docker login --password-stdin",
+  "cat pw.txt | docker login --password-stdin",
+  "echo hello | grep hello",
+  "echo done; docker login reg.example.com",
+  "[\"ssh\",\"-p\",\"2222\",\"host\"]",
+  "[\"docker\",\"run\",\"-p\",\"8080:80\",\"img\"]",
+  "[\"docker\",\"login\",\"reg.example.com\"]",
+  "[\"psql\",\"-p\",\"5432\",\"-h\",\"db\"]",
+  "ssh -p 2222 host; psql -p 5432 -h db",
+  "std::cerr << \"bad token\" << std::endl;\nmain.cpp:12: error: expected ;\nmake: *** [all] Error 1",
+  "tokens << tok\nnext line",
+  "logger << token << endl\nnext line",
+  "cat > notes.txt <<EOF\nlogin page is slow\nEOF",
+  "mysql db -port 3306",
+  "docker exec -it c docker login -p",
+  "echo done | tee build.log",
+  "X-Request-Id: abc123",
+  "Content-Type: application/json",
+  "Accept: */*",
+  "ssh-keygen -t ed25519 -f ./id",
+  "monkey: banana"
+ ]
+}
