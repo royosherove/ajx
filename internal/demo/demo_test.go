@@ -41,15 +41,15 @@ func TestExamplePagesUsePlainWords(t *testing.T) {
 		"journey": read(t, filepath.Join(run, "pretty-journey.html")), "index": read(t, filepath.Join(out, "index.html"))}
 	plain := map[string][]string{
 		"report": {"<dt>Task time</dt>", "From task start to task end", "<dt>Time across the linked events</dt>",
-			"<h3>Times a person stepped in</h3>", "<h3>What the environment can enforce and observe</h3>",
-			"<h3>Skills, plugins and hooks</h3>", "Declared means the setting was asked for.",
+			"<h3>Times a person was needed</h3>", "<h3>What could be enforced and observed</h3>",
+			"<h3>Skills, plugins, hooks and other sources</h3>", "Declared means the setting was asked for.",
 			"Measured costs are facts. Estimated savings are guesses.", "Estimated savings are guesses, not measurements."},
 		"journey": {"<h2>Every event, in order</h2>"},
 		"index": {"<h2>What each run asked for</h2>", "<h2>Can these runs be compared?</h2>",
-			"<dt>run times can be compared</dt><dd>yes</dd>", "<dt>Times a person stepped in</dt>"},
+			"<dt>run times can be compared</dt><dd>yes</dd>", "<dt>Times a person was needed</dt>"},
 	}
 	hard := []string{"Task wall clock", "Execution window only", "Linked-event span", "Human gates", "<h3>Capability coverage</h3>",
-		"Extension states", "Declared settings express intent", "modeled savings", "Modeled savings", "Table of happenings", "Strength register",
+		"Extension states", "Declared settings express intent", "modeled savings", "Modeled saving", "Not modeled", "stepped in", "Wall-clock", "Table of happenings", "Strength register",
 		"Gate register", "Asks by configuration", "Comparability and provenance", "<dt>wall clock comparable</dt>"}
 	for name, text := range pages {
 		for _, want := range plain[name] {

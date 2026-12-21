@@ -345,7 +345,7 @@ def configuration_section(run):
            'A private HOME or isolated harness configuration is not a filesystem sandbox.</p>',
            f'<div class="links">{profile_links(run)}<a href="run.json">Complete run evidence</a></div></div>']
     capabilities = capability_rows(environment, "Environment") + capability_rows(configuration, "Agent adapter")
-    out.append('<h3>What the environment can enforce and observe</h3>')
+    out.append('<h3>What could be enforced and observed</h3>')
     if capabilities:
         headings = ("Capability", "Declared", "Enforcement", "Observed", "Recorded detail / scope")
         out.append('<div class="table-wrap"><table><thead><tr>' + "".join(
@@ -354,7 +354,7 @@ def configuration_section(run):
         out.append("</tbody></table></div>")
     else:
         out.append('<p class="muted">Unknown: no capability report was recorded.</p>')
-    out.append('<h3>Skills, plugins and hooks</h3><p class="small">A selection or enabled state does not prove use. '
+    out.append('<h3>Skills, plugins, hooks and other sources</h3><p class="small">A selection or enabled state does not prove use. '
                'Installed, discoverable, and enabled are recorded configuration states. Loaded into context and '
                'invoked / executed require their own telemetry; missing states remain unknown, not false.</p>')
     states = extension_state_rows(configuration)
@@ -450,12 +450,12 @@ def ask_card(ask, index, prefix="", compact=False):
     costs = '<dl class="ask-cost">' + "".join(f"<div><dt>{esc(k)}</dt><dd>{esc(v)}</dd></div>" for k, v in facts) + "</dl>"
     saving = ask.get("modeled_saving")
     model = (f"{saving.get('claim')}\nComparator: {saving.get('comparator')}\n"
-             f"Assumption: {saving.get('assumption')}\nUncertainty: {saving.get('uncertainty')}") if saving else "Not modeled."
+             f"Assumption: {saving.get('assumption')}\nUncertainty: {saving.get('uncertainty')}") if saving else "Not estimated."
     detail = [
         ("Observation", ask.get("how_observed")), ("Consequence", ask.get("consequence")),
         ("Verify the change", ask.get("verification")), ("Workaround", ask.get("workaround") or "None recorded."),
         ("Measurement basis", measured.get("basis") or "No measurement basis recorded."),
-        ("Modeled saving", model),
+        ("Estimated saving", model),
     ]
     details = '<dl class="detail-grid">' + "".join(f"<div><dt>{esc(k)}</dt><dd>{esc(v)}</dd></div>" for k, v in detail) + "</dl>"
     shared = event_links(measured.get("shared_events"))
@@ -536,7 +536,7 @@ def annotations(markdown, data, events):
     for strength in data.get("strengths") or []:
         add(strength.get("event_refs") or [], ["Delight"], "What helped")
     for gate in data.get("gates") or []:
-        add(gate.get("event_refs") or [], ["Gate"], "Times a person stepped in")
+        add(gate.get("event_refs") or [], ["Gate"], "Times a person was needed")
     return result
 
 
@@ -656,8 +656,8 @@ def run_body(run, data, summary, digest, journey_exists):
             + '<section class="section"><div class="section-heading"><h2>Trace the experience</h2>' + journey_link + "</div>"
             + '<div class="two-columns"><div class="panel"><h3>What helped</h3>'
             + (f"<ul>{strengths}</ul>" if strengths else '<p class="muted">No specific strength recorded.</p>')
-            + '</div><div class="panel"><h3>Times a person stepped in</h3>'
-            + (f"<ul>{gates}</ul>" if gates else '<p class="muted">No point where a person had to step in was recorded.</p>') + "</div></div></section>"
+            + '</div><div class="panel"><h3>Times a person was needed</h3>'
+            + (f"<ul>{gates}</ul>" if gates else '<p class="muted">No point where a person was needed was recorded.</p>') + "</div></div></section>"
             + '<section class="section" id="verification"><h2>Verification and coverage</h2><div class="two-columns">'
             + f'<div class="panel">{checks}</div><div class="panel"><h3>Evidence coverage</h3>{coverage_html}</div></div></section>'
             + '<section class="section" id="method"><h2>Method and limits</h2><div class="panel">'
@@ -701,7 +701,7 @@ def matrix_body(spec, rows, cells, consistency, registers, markdown, clusters=No
                '<p class="section-intro">Read the requested changes side by side. Each column retains its product version, '
                'agent, evidence status, and measured costs.</p>']
     if not consistency["wall_clock_comparable"]:
-        out.append('<div class="notice warn"><strong>Concurrent runs.</strong> Wall-clock values are shown for context and are not comparable.</div>')
+        out.append('<div class="notice warn"><strong>Concurrent runs.</strong> Run times are shown for context and cannot be compared.</div>')
     if len(consistency["product_versions"]) > 1:
         out.append('<div class="notice">Multiple product versions are present. Compare equivalent tasks and starting conditions; '
                    'a version change and an agent change are separate factors.</div>')
@@ -739,7 +739,7 @@ def matrix_body(spec, rows, cells, consistency, registers, markdown, clusters=No
                    + (f'<dd>{NOT_RECORDED}{missing_usage}</dd></div>' if tokens is None else
                       f'<dd>{esc(number(tokens))} <span class="small muted">({esc(row.get("usage_status") or "unavailable")})</span></dd></div>')
                    + f'<div><dt>Tool calls / failed</dt><dd>{esc(_pair_or(row.get("tool_calls"), row.get("failed_tool_calls")))}</dd></div>'
-                   f'<div><dt>Times a person stepped in</dt><dd>{row["gates"]}</dd></div></dl></header><div class="run-asks">')
+                   f'<div><dt>Times a person was needed</dt><dd>{row["gates"]}</dd></div></dl></header><div class="run-asks">')
         if row.get("review_status") == "incomplete":
             out.append('<div class="notice bad">Review incomplete. Do not interpret an empty register as a clean run.</div>')
         if row.get("teardown") in ("failed", "auth_errors", "skipped"):

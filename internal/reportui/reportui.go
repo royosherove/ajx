@@ -686,7 +686,7 @@ func ConfigurationSection(run M) string {
 	b.WriteString(`<div class="links">` + ProfileLinks(run, "") + `<a href="run.json">Complete run evidence</a></div></div>`)
 	capabilities := CapabilityRows(environment, "Environment")
 	capabilities = append(capabilities, CapabilityRows(configuration, "Agent adapter")...)
-	b.WriteString(`<h3>What the environment can enforce and observe</h3>`)
+	b.WriteString(`<h3>What could be enforced and observed</h3>`)
 	if len(capabilities) > 0 {
 		rows := make([][]string, len(capabilities))
 		for i, r := range capabilities {
@@ -696,7 +696,7 @@ func ConfigurationSection(run M) string {
 	} else {
 		b.WriteString(`<p class="muted">Unknown: no capability report was recorded.</p>`)
 	}
-	b.WriteString(`<h3>Skills, plugins and hooks</h3><p class="small">A selection or enabled state does not prove use. ` +
+	b.WriteString(`<h3>Skills, plugins, hooks and other sources</h3><p class="small">A selection or enabled state does not prove use. ` +
 		`Installed, discoverable, and enabled are recorded configuration states. Loaded into context and ` +
 		`invoked / executed require their own telemetry; missing states remain unknown, not false.</p>`)
 	if states := ExtensionStateRows(configuration); len(states) > 0 {
@@ -874,7 +874,7 @@ func AskCard(ask M, index int, prefix string, compact bool) string {
 		costs.WriteString(`<div><dt>` + Esc(f[0]) + `</dt><dd>` + Esc(f[1]) + `</dd></div>`)
 	}
 	costs.WriteString("</dl>")
-	model := "Not modeled."
+	model := "Not estimated."
 	if saving := ask["modeled_saving"]; util.Truthy(saving) {
 		s := rec(saving)
 		model = pyfmt.Str(s["claim"]) + "\nComparator: " + pyfmt.Str(s["comparator"]) + "\nAssumption: " +
@@ -886,7 +886,7 @@ func AskCard(ask M, index int, prefix string, compact bool) string {
 	}{{"Observation", ask["how_observed"]}, {"Consequence", ask["consequence"]},
 		{"Verify the change", ask["verification"]}, {"Workaround", util.Or(ask["workaround"], "None recorded.")},
 		{"Measurement basis", util.Or(measured["basis"], "No measurement basis recorded.")},
-		{"Modeled saving", model}}
+		{"Estimated saving", model}}
 	var details strings.Builder
 	details.WriteString(`<dl class="detail-grid">`)
 	for _, d := range detail {
@@ -1067,7 +1067,7 @@ func Annotations(markdown string, data M, events []M) map[string]*Mark {
 		add(stringRefs(s["event_refs"]), []string{"Delight"}, "What helped")
 	}
 	for _, g := range util.Maps(data["gates"]) {
-		add(stringRefs(g["event_refs"]), []string{"Gate"}, "Times a person stepped in")
+		add(stringRefs(g["event_refs"]), []string{"Gate"}, "Times a person was needed")
 	}
 	return result
 }
@@ -1359,7 +1359,7 @@ func RunBody(run, data, summary M, digest string, journeyExists bool) string {
 	if strengths.Len() > 0 {
 		strengthsHTML = "<ul>" + strengths.String() + "</ul>"
 	}
-	gatesHTML := `<p class="muted">No point where a person had to step in was recorded.</p>`
+	gatesHTML := `<p class="muted">No point where a person was needed was recorded.</p>`
 	if gates.Len() > 0 {
 		gatesHTML = "<ul>" + gates.String() + "</ul>"
 	}
@@ -1378,7 +1378,7 @@ func RunBody(run, data, summary M, digest string, journeyExists bool) string {
 		ConfigurationSection(run) +
 		`<section class="section"><div class="section-heading"><h2>Trace the experience</h2>` + journeyLink + "</div>" +
 		`<div class="two-columns"><div class="panel"><h3>What helped</h3>` + strengthsHTML +
-		`</div><div class="panel"><h3>Times a person stepped in</h3>` + gatesHTML + "</div></div></section>" +
+		`</div><div class="panel"><h3>Times a person was needed</h3>` + gatesHTML + "</div></div></section>" +
 		`<section class="section" id="verification"><h2>Verification and coverage</h2><div class="two-columns">` +
 		`<div class="panel">` + checks + `</div><div class="panel"><h3>Evidence coverage</h3>` + cov.String() + `</div></div></section>` +
 		`<section class="section" id="method"><h2>Method and limits</h2><div class="panel">` +
@@ -1454,7 +1454,7 @@ func MatrixBody(spec M, rows, cells []M, consistency M, registers map[string]M, 
 			`agent, evidence status, and measured costs.</p>`)
 	}
 	if !util.Truthy(consistency["wall_clock_comparable"]) {
-		out = append(out, `<div class="notice warn"><strong>Concurrent runs.</strong> Wall-clock values are shown for context and are not comparable.</div>`)
+		out = append(out, `<div class="notice warn"><strong>Concurrent runs.</strong> Run times are shown for context and cannot be compared.</div>`)
 	}
 	if len(util.List(consistency["product_versions"])) > 1 {
 		out = append(out, `<div class="notice">Multiple product versions are present. Compare equivalent tasks and starting conditions; `+
@@ -1519,7 +1519,7 @@ func MatrixBody(spec M, rows, cells []M, consistency M, registers map[string]M, 
 			`<dd>`+Esc(durationOr(row["elapsed_seconds"], NotRecorded))+`</dd></div><div><dt>Output tokens</dt>`+
 			tokens+
 			`<div><dt>Tool calls / failed</dt><dd>`+Esc(pairOr(row["tool_calls"], row["failed_tool_calls"], NotRecorded))+`</dd></div>`+
-			`<div><dt>Times a person stepped in</dt><dd>`+pyfmt.Str(row["gates"])+`</dd></div></dl></header><div class="run-asks">`)
+			`<div><dt>Times a person was needed</dt><dd>`+pyfmt.Str(row["gates"])+`</dd></div></dl></header><div class="run-asks">`)
 		if pyfmt.Equal(row["review_status"], "incomplete") {
 			out = append(out, `<div class="notice bad">Review incomplete. Do not interpret an empty register as a clean run.</div>`)
 		}
