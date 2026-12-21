@@ -64,6 +64,43 @@ func TestPageIsOfflineAndMarksExamples(t *testing.T) {
 	}
 }
 
+// The journey map shows the whole text of each step in a box that wraps (no
+// clipped text, no sideways scroll), and the readable account comes before the
+// event table.
+func TestJourneyMapShowsWholeStepsAndTheAccountComesFirst(t *testing.T) {
+	long := "I'll start with the tool's built-in help, <then> read the input file to find the column names."
+	events := []M{{"eid": "E-001", "text": long}, {"eid": "E-002", "name": "Bash", "input": "orders-cli   --help"},
+		{"eid": "E-003", "name": "Bash", "is_error": true}, {"eid": "E-004", "text": "done"}}
+	markdown := "## Chronological account\n\n1. 🔀 Fork. I chose [E-002].\n"
+	marks := Annotations(markdown, M{}, events)
+	steps := JourneyMap(M{}, events, marks)
+	for _, want := range []string{`<div class="journey-map"><ol class="journey-steps"><li class="step "><a href="#E-001" aria-label="E-001: Event">`,
+		`<span class="step-title">I&#x27;ll start with the tool&#x27;s built-in help, &lt;then&gt; read the input file to find the column names.</span>`,
+		`<li class="step warn"><a href="#E-002" aria-label="E-002: Fork"><span class="step-label">🔀 Fork</span>`,
+		`<span class="step-title">orders-cli --help</span>`, `<li class="step bad"><a href="#E-003" aria-label="E-003: Failed call">`,
+		`4 steps summarize 4 of 4 recorded events`} {
+		if !strings.Contains(steps, want) {
+			t.Errorf("journey map lacks %q:\n%s", want, steps)
+		}
+	}
+	if strings.Contains(steps, "<svg") || strings.Contains(steps, "…") || strings.Count(steps, "<li ") != 4 {
+		t.Errorf("journey map still clips or draws:\n%s", steps)
+	}
+	body := JourneyBody(M{}, M{"extraction_status": "ok"}, M{"events": []any{events[0], events[1], events[2], events[3]}}, M{}, markdown)
+	account, table := strings.Index(body, `id="account"`), strings.Index(body, "Every event, in order")
+	if account < 0 || table < 0 || account > table {
+		t.Errorf("the first-person account (%d) must come before the event table (%d)", account, table)
+	}
+	css := res.MustText("assets/report.css")
+	if !strings.Contains(css, ".journey-steps { list-style: none;") || strings.Contains(css, ".journey-map svg") {
+		t.Error("the style sheet must style the step boxes and no longer the drawing")
+	}
+	// A wrapped row has no box to its left, so order is shown by a number in each box, not by an arrow between boxes.
+	if !strings.Contains(css, `.journey-steps .step-label::before { content: counter(step) ". "`) || strings.Contains(css, "→") {
+		t.Error("each step box must carry its number, and no arrow may hang outside a box")
+	}
+}
+
 // A run with no managed environment has nothing to release: the page says so
 // in place of "unknown". With an environment and no cleanup record it stays unknown.
 func TestCleanupOfARunWithoutAnEnvironmentIsNotNeeded(t *testing.T) {

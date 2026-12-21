@@ -417,7 +417,7 @@ def _doctor_cells(spec, tmp, skipped=None):
         checks, view = envcheck.inspect_cell(spec, cell, harness, auth, rn, ws, ctx)
         eff = view["effective"]
         checks["auth_identity"] = None if offline else once(
-            ("auth", auth.profile, sig(eff)), lambda: envcheck.auth_identity(auth, eff))
+            ("auth", auth.profile, auth.harness, sig(eff)), lambda: envcheck.auth_identity(auth, eff))
         print(f"cell {cell['id']:16s} harness={cell['harness']} model={cell.get('model') or 'harness default'} "
               f"config={cell['config']}")
         print(f"    auth={auth.profile} ({auth.name}) env={sorted(auth.env())} unset={auth.unset()} "
@@ -629,7 +629,17 @@ def cmd_status(args):
         path = path / "trial.toml"
     spec = specmod.load(path, cleanup_only=True) if path.is_file() else None
     out = Path(spec["trial"]["output_dir"]) if spec else path
-    runs = sorted((out / "runs").iterdir()) if (out / "runs").exists() else []
+    # a run is a folder (or a link to one), as in the Go CLI; a stray file such as .DS_Store is not
+    try:
+        runs = sorted(p for p in (out / "runs").iterdir() if p.is_dir())
+    except FileNotFoundError:
+        runs = []
+    except OSError as exc:   # runs is a file, or may not be read: the Go CLI's words
+        if not out.is_dir():
+            runs = []
+        else:
+            raise specmod.SpecError(f"cannot read matrix runs in {out}: open {out / 'runs'}: "
+                                    f"{(exc.strerror or str(exc)).lower()}") from None
     print(f"{'run':20s} " + " ".join(f"{s[:7]:>7s}" for s in runner.STAGES) + "  verified")
     if not runs and spec:
         trial = os.path.abspath(path)   # absolute, so the commands paste from any folder
