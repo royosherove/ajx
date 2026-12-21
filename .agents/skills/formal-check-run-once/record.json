@@ -5,7 +5,7 @@
     "url": "https://github.com/tlaplus/tlaplus/releases/download/v1.7.4/tla2tools.jar",
     "sha256": "936a262061c914694dfd669a543be24573c45d5aa0ff20a8b96b23d01e050e88"
   },
-  "sync_commit": "93296a5d393f10b091f540d932ff347f17fa9625",
+  "sync_commit": "4de0c13eefaa9e0d8ad366c4b73cc8ac1b0cfb65",
   "checks": [
     {
       "id": "go",
@@ -583,7 +583,7 @@
     {
       "file": "skills/ajx/lib/ajx/runner.py",
       "function": "run_matrix",
-      "sha256": "3a1769db97555e4b27155f40f130838cf9a30234798aea33d2bc75620a446474"
+      "sha256": "51b21edc035d2fd037e477cc887ed41d0717efbac8381ff96e05624704ff1956"
     },
     {
       "file": "skills/ajx/lib/ajx/runner.py",
