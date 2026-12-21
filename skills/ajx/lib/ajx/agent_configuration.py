@@ -66,6 +66,8 @@ _ID = re.compile(r"^[a-z0-9][a-z0-9-]{0,62}$")
 _HASH = re.compile(r"^[a-f0-9]{64}$")
 _MODES = ("none", "selected", "snapshot")
 _HARNESSES = ("codex", "claude-code", "kiro-cli")
+# The agent program the capability check starts; the test guard keeps the real ones out of test runs.
+PROGRAMS = {"codex": "codex", "claude-code": "claude", "kiro-cli": "kiro-cli-chat"}
 _MAX_SKILLS, _MAX_FILES, _MAX_BYTES, _MAX_FILE, _MAX_DEPTH = 32, 2048, 32 * 1024**2, 8 * 1024**2, 16
 _MAX_GRANTS, _MAX_SCALAR = 64, 256
 _PLACEHOLDER_NAMES = frozenset({".gitkeep", ".keep"})
@@ -683,7 +685,7 @@ def _probe(harness, ctx):
     A container resolves its own executable. The resulting absolute path is
     persisted and used verbatim, including when a worker later changes PATH.
     """
-    binary = "kiro-cli-chat" if harness == "kiro-cli" else {"codex": "codex", "claude-code": "claude"}[harness]
+    binary = PROGRAMS[harness]
     backend = _backend(ctx)
     runner = ctx.get("runner")
     if backend == "container":

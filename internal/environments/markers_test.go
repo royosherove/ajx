@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/royosherove/ajx/internal/plugin"
+	"github.com/royosherove/ajx/internal/testenv"
 	"github.com/royosherove/ajx/internal/util"
 )
 
@@ -179,7 +180,7 @@ func TestMain(m *testing.M) {
 	if os.Getenv(markerCrashEnv) != "" {
 		markerCrashChild()
 	}
-	os.Exit(m.Run())
+	testenv.GuardMain(m)
 }
 
 func TestAbruptExitLeavesAnOrphanThatCannotBlockCleanupRetry(t *testing.T) {

@@ -1,4 +1,4 @@
-package agentconfig
+package agentconfig_test // outside the package: testenv links it
 
 import (
 	"testing"

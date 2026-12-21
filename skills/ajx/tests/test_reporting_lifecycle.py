@@ -9,6 +9,8 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from unittest import mock
 
+import _guard  # noqa: F401, E402  (no test starts a real agent program)
+
 from test_ajx import _cli, render, runner, specmod, read_json, write_json
 
 

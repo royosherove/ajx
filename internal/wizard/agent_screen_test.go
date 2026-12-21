@@ -5,6 +5,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/royosherove/ajx/internal/testenv"
 )
 
 // A first-time person met "not installed, verified live, can report" on
@@ -12,7 +14,7 @@ import (
 // screen says both, in the line-based form too (it prints titles only).
 func TestWorkerAgentScreenSaysWhatItsTagsMean(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
-	t.Setenv("PATH", "/usr/bin:/bin") // no agent CLI is installed here
+	t.Setenv("PATH", testenv.SystemPath()) // no agent CLI is installed here
 	for _, line := range strings.Split(agentHelp(true), "\n") {
 		if len(line) > 90 {
 			t.Errorf("line too long for a 96-column terminal: %q", line)

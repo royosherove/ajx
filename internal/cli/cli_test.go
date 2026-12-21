@@ -14,6 +14,7 @@ import (
 
 	"github.com/royosherove/ajx"
 	"github.com/royosherove/ajx/internal/spec"
+	"github.com/royosherove/ajx/internal/testenv"
 	"github.com/royosherove/ajx/internal/util"
 
 	_ "github.com/royosherove/ajx/internal/builtin"
@@ -32,6 +33,9 @@ func offline(t *testing.T) string {
 	bin := filepath.Join(home, "bin")
 	os.MkdirAll(bin, 0o755)
 	os.WriteFile(filepath.Join(bin, "aws"), []byte("#!/bin/sh\necho 'ajx tests: real aws blocked' >&2\nexit 97\n"), 0o755)
+	if err := testenv.FakeVersions(bin); err != nil { // doctor asks each installed agent for its version
+		t.Fatal(err)
+	}
 	t.Setenv("HOME", home)
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
 	t.Setenv("COLUMNS", "80")

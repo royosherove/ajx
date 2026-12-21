@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/royosherove/ajx/internal/spec"
+	"github.com/royosherove/ajx/internal/testenv"
 	"github.com/royosherove/ajx/internal/util"
 
 	_ "github.com/royosherove/ajx/internal/builtin"
@@ -30,7 +31,7 @@ func (r *lineReader) Read(p []byte) (int, error) {
 
 func TestAccessibleWizardKeepsTaskFileBytesAndBudget(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
-	t.Setenv("PATH", "/usr/bin:/bin")
+	t.Setenv("PATH", testenv.SystemPath())
 	codex := 0
 	for i, h := range Harnesses(false) {
 		if h.Name == "codex" {
@@ -73,7 +74,7 @@ func TestAccessibleWizardKeepsTaskFileBytesAndBudget(t *testing.T) {
 
 func TestAccessibleWizardWritesATrialThatLoads(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
-	t.Setenv("PATH", "/usr/bin:/bin")
+	t.Setenv("PATH", testenv.SystemPath())
 	dir := filepath.Join(t.TempDir(), "orders")
 	codex := 0
 	for i, h := range Harnesses(false) {
@@ -256,7 +257,7 @@ func TestWizardInputsThatOnceProducedATrialThatDidNotLoad(t *testing.T) {
 // "cell") and says what "not a sandbox" means for the person's own files.
 func TestLimitsAndReporterScreensUsePlainWords(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
-	t.Setenv("PATH", "/usr/bin:/bin")
+	t.Setenv("PATH", testenv.SystemPath())
 	in := &lineReader{lines: []string{"orders-cli", filepath.Join(t.TempDir(), "trial"), "Export the orders.", "",
 		"", "", "", "", "4", "", "", "", "", "1"}}
 	var out bytes.Buffer
@@ -312,7 +313,7 @@ func TestLimitsAndReporterScreensUsePlainWords(t *testing.T) {
 // like protection.
 func TestWizardAsksForASpendLimitWhereItIsEnforced(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
-	t.Setenv("PATH", "/usr/bin:/bin")
+	t.Setenv("PATH", testenv.SystemPath())
 	position := func(name string) string {
 		for i, h := range Harnesses(false) {
 			if h.Name == name {
@@ -396,7 +397,7 @@ func mustResolve(t *testing.T, o Options) Options {
 // says what it is in plain words and shows an example to copy.
 func TestCheckScreensSayWhatToType(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
-	t.Setenv("PATH", "/usr/bin:/bin")
+	t.Setenv("PATH", testenv.SystemPath())
 	for kind, c := range map[string]struct{ name, title, example, says string }{
 		"1": {"shell", "Command to run", "test -s out.csv", "exits with code 0"},
 		"2": {"file", "File to look for", "out.csv", "folder where the agent worked"},

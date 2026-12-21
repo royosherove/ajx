@@ -27,6 +27,7 @@ import (
 
 	"github.com/BurntSushi/toml"
 	ajx "github.com/royosherove/ajx"
+	"github.com/royosherove/ajx/internal/testenv"
 )
 
 var (
@@ -74,7 +75,7 @@ func TestMain(m *testing.M) {
 	os.WriteFile(filepath.Join(fakeBin, "aws"), []byte("#!/bin/sh\necho 'ajx tests: real aws blocked' >&2\nexit 97\n"), 0o755)
 	// The console's container editor lists local images; neither CLI may ask a Docker daemon here.
 	os.WriteFile(filepath.Join(fakeBin, "docker"), []byte("#!/bin/sh\necho 'ajx tests: docker blocked' >&2\nexit 97\n"), 0o755)
-	code := m.Run()
+	code := testenv.Guard()(m.Run()) // the fakes above go to the CLIs; the test process gets stand-ins
 	os.RemoveAll(tmp)
 	os.Exit(code)
 }
@@ -85,7 +86,7 @@ type result struct {
 }
 
 func env(extra ...string) []string {
-	e := []string{"HOME=" + home, "PATH=" + fakeBin + ":/usr/bin:/bin", "COLUMNS=80", "CI=1", "AJX_DEMO_PACE=0",
+	e := []string{"HOME=" + home, "PATH=" + fakeBin + ":" + testenv.SystemPath(), "COLUMNS=80", "CI=1", "AJX_DEMO_PACE=0",
 		"LANG=C.UTF-8", "TMPDIR=" + os.TempDir(), "SHELL=/bin/sh", "NO_COLOR=1"}
 	return append(e, extra...)
 }

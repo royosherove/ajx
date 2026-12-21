@@ -4,6 +4,8 @@ import tempfile
 import unittest
 from unittest import mock
 
+import _guard  # noqa: F401, E402  (no test starts a real agent program)
+
 import test_reporting_lifecycle as fixtures
 
 

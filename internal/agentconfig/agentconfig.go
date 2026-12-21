@@ -1029,6 +1029,16 @@ var (
 	codexFeatures = []string{"plugins", "hooks", "apps", "skill_mcp_dependency_install"}
 )
 
+// Programs lists the agent programs the capability check starts, one for
+// each of Harnesses: the test guard keeps the real ones out of test runs.
+func Programs() []string {
+	out := make([]string, len(Harnesses))
+	for i, harness := range Harnesses {
+		out[i] = binaryFor(harness)
+	}
+	return out
+}
+
 func binaryFor(harness string) string {
 	switch harness {
 	case "kiro-cli":

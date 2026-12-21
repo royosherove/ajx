@@ -9,6 +9,8 @@ import tempfile
 import unittest
 from unittest import mock
 
+import _guard  # noqa: E402  (no test starts a real agent program)
+
 
 SKILL = Path(__file__).resolve().parents[1]
 
@@ -204,7 +206,7 @@ class OnboardingTest(unittest.TestCase):
                 "[[cells]]\nid='worker'\nharness='codex'\nauth='synthetic'\n"
                 "[[verify]]\ntype='file_exists'\npath='result'\n"
                 f"[[preflight]]\nname='reach'\nrun='/usr/bin/touch {marks}/preflight'\n", encoding="utf-8")
-            env = {"PATH": f"{root}:/usr/bin:/bin", "HOME": str(root), "TMPDIR": str(root)}
+            env = {"PATH": f"{root}:{_guard.system_path()}", "HOME": str(root), "TMPDIR": str(root)}
             for flags, last, count in ((["--offline"], "CONFIG OK, SIGN-IN NOT CHECKED:", 0), ([], "READY:", 3)):
                 output = io.StringIO()
                 with mock.patch.dict("os.environ", env, clear=True), contextlib.redirect_stdout(output):
@@ -242,7 +244,7 @@ class OnboardingTest(unittest.TestCase):
                 "[[cells]]\nid='worker'\nharness='codex'\nauth='synthetic'\n"
                 "[[cells]]\nid='boxed'\nharness='codex'\nauth='synthetic'\nenvironment='box'\n"
                 "[[verify]]\ntype='file_exists'\npath='result'\n", encoding="utf-8")
-            env = {"PATH": f"{root}:/usr/bin:/bin", "HOME": str(root), "TMPDIR": str(root)}
+            env = {"PATH": f"{root}:{_guard.system_path()}", "HOME": str(root), "TMPDIR": str(root)}
             output = io.StringIO()
             with mock.patch.dict("os.environ", env, clear=True), contextlib.redirect_stdout(output):
                 self.assertEqual(cli.main(["doctor", str(trial), "--offline"]), 0, output.getvalue())

@@ -13,6 +13,13 @@ validated it in your pull request. Add regression tests when behavior changes.
 Use the existing fake harness for lifecycle tests. Live trials require a
 separate, explicit decision about credentials, permissions, and cost.
 
+No test may start a real agent program: one that is signed in would make a
+live, paid call. Both suites put a refusing stand-in for `aws` and for every
+built-in harness's program first on `PATH`, and a run that reaches an agent's
+stand-in fails. A new Go test package needs a `TestMain` that calls
+`testenv.GuardMain`; a new Python test module imports `_guard`. A test that
+needs such a program writes a fake of its own and puts it ahead on `PATH`.
+
 For console JavaScript changes, also run the component tests with Node.js:
 
 ```sh

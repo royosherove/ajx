@@ -536,6 +536,7 @@ func TestArchivePurgesCopiedCredentialsAndRepointsTranscript(t *testing.T) {
 	tmp := resolvePath(t.TempDir())
 	sp := loadSpec(t, writeTrial(t, tmp, "", ""))
 	r := newRun(t, sp, nil)
+	stubExtract(r) // archive runs the stages before it; the default reporter would start claude
 	if _, err := r.Go(context.Background(), []string{"prepare", "execute", "verify", "teardown"}, false); err != nil {
 		t.Fatal(err)
 	}

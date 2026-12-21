@@ -7,6 +7,8 @@ import shutil
 import tempfile
 from pathlib import Path
 
+import _guard  # noqa: F401  (no test starts a real agent program)
+
 # What a developer's shell commonly carries and the product reads: cloud and agent sign-in,
 # model choice, and shell start-up redirection.
 _DROP = ("AWS_", "ANTHROPIC_", "CLAUDE_", "OPENAI_", "CODEX_", "GEMINI_", "GOOGLE_", "KIRO_", "XDG_")
