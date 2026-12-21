@@ -93,6 +93,38 @@ func TestRelativeFixtureStaysRelativeToTheTrialFolder(t *testing.T) {
 	}
 }
 
+// init never writes a trial that `ajx run` refuses: a fixture that is the
+// workspace root the file is written with, or the temp folder.
+func TestFixtureThatRunWouldRefuseIsRefusedByInit(t *testing.T) {
+	root := real(t, t.TempDir())
+	if err := os.Mkdir(filepath.Join(root, "repo"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(root)
+	for given, want := range map[string]string{"/tmp": "set trial.workspace_root to another folder",
+		"repo": "set TMPDIR to another folder"} {
+		t.Setenv("TMPDIR", filepath.Join(root, "repo"))
+		_, err := Write(Options{Dir: "trial", Product: "demo", Fixture: given})
+		if !spec.IsError(err) || !strings.HasPrefix(err.Error(), "--fixture: task.fixture_dir ") || !strings.Contains(err.Error(), want) {
+			t.Errorf("--fixture %s: %v", given, err)
+		}
+		if _, err := os.Stat(filepath.Join(root, "trial")); err == nil {
+			t.Errorf("--fixture %s: a trial folder was written", given)
+		}
+	}
+	// The layouts init does write load: the repo that holds the trial, and the trial folder itself.
+	t.Setenv("TMPDIR", root)
+	for dir, given := range map[string]string{"repo/trials/x": "repo", "repo/t": "repo/t"} {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		r, err := Write(Options{Dir: dir, Product: "demo", Fixture: given})
+		if err != nil || !r.Valid {
+			t.Fatalf("init %s --fixture %s: %+v %v", dir, given, r, err)
+		}
+	}
+}
+
 func mustRead(t *testing.T, path string) []byte {
 	t.Helper()
 	data, err := os.ReadFile(path)

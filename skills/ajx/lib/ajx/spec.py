@@ -1,9 +1,11 @@
 """Trial file (trial.toml) loading, validation and plugin resolution."""
 
+import json
 import os
 import random
 import re
 import shlex
+import stat
 import tomllib
 from pathlib import Path
 
@@ -307,6 +309,9 @@ def _load(path, raw, cleanup_only, readiness):
         except (TypeError, ValueError) as exc:
             raise SpecError(f"cell {cell['id']}: {exc}") from exc
     auth_for(spec, {"id": "reporter", "harness": reporter["harness"], "auth": reporter.get("auth")})
+    if not cleanup_only:
+        problem = fixture_problem(spec)
+        _need(not problem, problem)
     return spec
 
 
@@ -505,3 +510,170 @@ def run_plan(spec, only_cells=None):
         rng.shuffle(order)
         plan += [(c, rep) for c in order]
     return plan
+
+
+# The fixture copy. task.fixture_dir is copied into every fresh workspace, and a trial may live inside its
+# own fixture (`ajx init trials/x --fixture .`). The folders ajx itself writes are then inside the fixture
+# too, and a copy that took them along would hold every earlier attempt, grow with each run and show one
+# attempt the reports of another. So the copy leaves ajx's own folders out, and refuses the two layouts that
+# cannot be copied at all: a fixture that is one of ajx's folders, and a link that leads back to a folder
+# that holds it.
+#
+# ajx's own folders are: this trial's output folder, workspace root and temp folder; the ajx-reports folder
+# beside trial.toml; any folder named .ajx-console (a console's state, with its page key); and any output
+# folder of a trial that is itself inside the fixture (another trial of the same repo, an earlier
+# `ajx ci --output`), known by its matrix-plan.json.
+
+def _inside(path, folder):
+    """Whether path is folder or below it. Both are resolved paths."""
+    return path == folder or path.startswith(folder.rstrip(os.sep) + os.sep)
+
+
+def _own_folders(spec):
+    """The folders ajx writes for this trial, resolved: the output folder, the default report folder and the
+    console's state folder beside the trial file, the workspace root and the temp folder."""
+    base = Path(spec.get("path") or ".").parent
+    return (str(Path(spec["trial"]["output_dir"]).resolve()), str((base / "ajx-reports").resolve()),
+            str((base / ".ajx-console").resolve()), str(Path(spec["trial"]["workspace_root"]).resolve()),
+            # As the Go CLI's os.TempDir(): TMPDIR or /tmp, with no probing of other folders.
+            str(Path(os.environ.get("TMPDIR") or "/tmp").resolve()))
+
+
+def _output_of_trial_in(folder, fixture):
+    """Whether folder is the output folder of a trial whose trial.toml is inside the fixture: ajx's own
+    reports, not the person's files. An output folder kept as data (its trial is elsewhere) is the person's."""
+    path = os.path.join(folder, "matrix-plan.json")
+    try:
+        # ajx writes a small regular file; a pipe or a huge file of that name is not one of its plans.
+        info = os.stat(path)
+        if not stat.S_ISREG(info.st_mode) or info.st_size > _MAX_PLAN_BYTES:
+            return False
+        with open(path, encoding="utf-8", errors="replace") as handle:   # Go reads past a bad byte too
+            plan = json.load(handle, parse_constant=_not_json)   # NaN and Infinity are not JSON; Go refuses them
+    except (OSError, ValueError, RecursionError):
+        return False
+    trial = plan.get("trial_file") if isinstance(plan, dict) else None
+    # ajx records the full path.
+    return isinstance(trial, str) and os.path.isabs(trial) and _inside(str(Path(trial).resolve()), fixture)
+
+
+_MAX_PLAN_BYTES = 16 << 20
+
+
+def _not_json(name):
+    raise ValueError(f"{name} is not JSON")
+
+
+def _own_above(real, fixture):
+    """Whether a link's target is inside a console's state folder or inside the output folder of a trial in
+    the fixture. The walk itself never enters those; only a link can lead into the middle of one. The
+    folders that hold the fixture do not count: a fixture inside such a folder is the person's choice."""
+    folder = os.path.dirname(real)
+    while folder != os.path.dirname(folder) and not _inside(fixture, folder):
+        if os.path.basename(folder) == ".ajx-console" or _output_of_trial_in(folder, fixture):
+            return True
+        folder = os.path.dirname(folder)
+    return False
+
+
+def fixture_problem(spec, copying=False):
+    """Names the setting to change when task.fixture_dir is itself the trial's output folder or workspace
+    root; "" when the trial has no such fault. It reads no folder and depends on the trial file alone, so
+    every command can ask. `copying`: for a command that copies the fixture, the temp folder of this
+    process counts too."""
+    fixture = spec["task"].get("fixture_dir")
+    if not fixture:
+        return ""
+    fixture = str(Path(fixture).resolve())
+    output, _, _, workspaces, temp = _own_folders(spec)
+    if not copying:
+        temp = ""
+    if fixture == output:
+        return (f"task.fixture_dir and trial.output_dir are the same folder ({fixture}): reports would be written "
+                "into the files every workspace starts from; set trial.output_dir to another folder")
+    if fixture == workspaces:
+        return (f"task.fixture_dir and trial.workspace_root are the same folder ({fixture}): workspaces would be "
+                "made inside the files they are copied from; set trial.workspace_root to another folder")
+    if fixture == temp:
+        return (f"task.fixture_dir is the temp folder ({fixture}): ajx keeps its own temporary files there; "
+                "set TMPDIR to another folder, or task.fixture_dir to a folder inside it")
+    return ""
+
+
+def fixture_filter(spec, dst=None):
+    """Checks that task.fixture_dir can be copied and returns the `ignore` function of shutil.copytree for
+    that copy. Left out: ajx's own folders when they are inside the fixture or a link in it leads to them or
+    into them, and dst, the copy's own target. A link that leads back to a folder that holds it is a
+    SpecError: the copy follows links and would never end. The check reads folder names and plan files and
+    writes nothing."""
+    fixture = spec["task"].get("fixture_dir")
+    if not fixture:
+        return lambda folder, names: ()
+    problem = fixture_problem(spec, copying=True)
+    _need(not problem, problem)
+    fixture = str(Path(fixture).resolve())
+    output, reports, console, workspaces, temp = _own_folders(spec)
+    # A fixture inside the first three (an archived workspace used as the next starting point) is the
+    # person's choice and is copied whole. The shared folders are left out whole only where the fixture holds
+    # them. A link to one of them is left out; a link to the person's folder in one of them (/tmp/data) is
+    # followed.
+    own = [d for d in (output, reports, console) if not _inside(fixture, d)]
+    own += [d for d in (workspaces, temp) if _inside(d, fixture)]
+    shared = [d for d in (workspaces, temp) if not _inside(d, fixture)]
+    if dst:
+        own.append(str(Path(dst).resolve()))
+
+    def left_out(real):
+        return (any(_inside(real, d) for d in own) or real in shared or os.path.basename(real) == ".ajx-console"
+                or _output_of_trial_in(real, fixture))
+
+    open_folders = set()
+
+    def walk(folder, real, rel):
+        try:
+            entries = sorted(os.scandir(folder), key=lambda e: e.name)
+        except OSError:
+            return  # the copy reports what it cannot read
+        open_folders.add(real)
+        try:
+            for entry in entries:
+                target = os.path.join(real, entry.name)
+                try:
+                    if entry.is_symlink():
+                        if not entry.is_dir():
+                            continue
+                        target = os.path.realpath(entry.path, strict=True)
+                        if _own_above(target, fixture):
+                            continue
+                    elif not entry.is_dir():
+                        continue
+                except OSError:
+                    continue
+                if left_out(target):
+                    continue
+                name = f"{rel}/{entry.name}" if rel else entry.name
+                _need(target not in open_folders,
+                      f"task.fixture_dir has a link that leads back to a folder that holds it: {name} in {fixture}. "
+                      "ajx copies what a link points at, so this copy would never end; remove the link or choose "
+                      "another task.fixture_dir")
+                walk(entry.path, target, name)
+        finally:
+            open_folders.discard(real)
+
+    walk(fixture, fixture, "")
+
+    def ignore(folder, names):
+        out = []
+        for name in names:
+            path = os.path.join(folder, name)
+            link = os.path.islink(path)
+            if link or os.path.isdir(path):
+                try:
+                    real = os.path.realpath(path, strict=True)
+                    if (link and _own_above(real, fixture)) or left_out(real):
+                        out.append(name)
+                except OSError:
+                    pass
+        return out
+
+    return ignore

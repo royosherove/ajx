@@ -126,7 +126,8 @@ def scratch_workspace(spec, tmp):
     """A stand-in workspace for doctor/validate: the fixture, as prepare would copy it, in a temp dir."""
     ws = Path(tmp) / "workspace"
     if spec["task"].get("fixture_dir"):
-        shutil.copytree(spec["task"]["fixture_dir"], ws, dirs_exist_ok=True)
+        shutil.copytree(spec["task"]["fixture_dir"], ws, dirs_exist_ok=True,
+                        ignore=specmod.fixture_filter(spec, ws))
     ws.mkdir(exist_ok=True)
     return ws
 

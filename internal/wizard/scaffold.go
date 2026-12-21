@@ -448,6 +448,15 @@ func Render(o Options, trialDir string) (string, string, error) {
 		if err != nil {
 			return "", "", err
 		}
+		// Never write a trial that `ajx run` refuses: the template's workspace root and the temp folder.
+		fixture := rel
+		if !filepath.IsAbs(fixture) {
+			fixture = filepath.Join(trialDir, rel)
+		}
+		if problem := spec.FixtureCopyProblem(util.M{"task": util.M{"fixture_dir": fixture},
+			"trial": util.M{"workspace_root": "/tmp", "output_dir": filepath.Join(trialDir, "ajx-reports")}}); problem != "" {
+			return "", "", spec.Errorf("--fixture: %s", problem)
+		}
 		t = replaceLine(t, "# fixture_dir = ", "fixture_dir = "+tomlString(rel), true)
 	}
 	checks, checkNames, mark := o.Checks, o.CheckNames, ""
