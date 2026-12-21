@@ -397,7 +397,7 @@ func (s *Session) run(ctx context.Context) int {
 		case errors.As(runErr, &se):
 			return s.finish(Inconclusive, ExitInvalid, reason("invalid_config", SevInconclusive, runErr.Error(), nil))
 		case util.Interrupted(runErr):
-			extra = append(extra, reason("interrupted", SevInconclusive, "the run was cancelled; cleanup ran before ajx ci exited", nil))
+			extra = append(extra, reason("interrupted", SevInconclusive, "the run was cancelled; cleanup was attempted before ajx ci exited", nil))
 			exitOverride = ExitInterrupted
 		default:
 			extra = append(extra, reason("run_error", SevInconclusive, runErr.Error(), nil))
