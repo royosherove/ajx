@@ -647,7 +647,7 @@ request.
 |---|---|
 | `verdict` | `passed`, `failed` or `inconclusive` |
 | `exit-code` | the exit code of `ajx ci` |
-| `results-dir` | absolute path of the folder with what `ajx ci` wrote (`ci-result.json`, `junit.xml`, `ci-doctor.txt`, `ci-summary.md`); empty when it wrote no result |
+| `results-dir` | absolute path of the folder with what `ajx ci` wrote (`ci-result.json`, `junit.xml`, `ci-summary.md`, and `ci-doctor.txt` when the trial has a check); empty when it wrote no result |
 
 The step ends with the [exit code](#exit-codes) of `ajx ci`: `0` is `passed`,
 `1` is `failed`, every other code is `inconclusive`. So the step fails unless

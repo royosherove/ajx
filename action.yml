@@ -30,7 +30,7 @@ outputs:
     description: The exit code of `ajx ci`, which is also the exit code of this step. When `ajx ci` never ran it is 2, or 130 after a cancel.
     value: ${{ steps.ci.outputs.exit-code }}
   results-dir:
-    description: Absolute path of the folder with what `ajx ci` wrote (ci-result.json, junit.xml, ci-doctor.txt, ci-summary.md). Empty when it wrote no result.
+    description: Absolute path of the folder with what `ajx ci` wrote (ci-result.json, junit.xml, ci-summary.md, and ci-doctor.txt when the trial has a check). Empty when it wrote no result.
     value: ${{ steps.ci.outputs.results-dir }}
 
 runs:
@@ -50,7 +50,7 @@ runs:
         # Every way out goes through finish, which sets the outputs. Until
         # `ajx ci` has run there is no verdict to trust: inconclusive, with the
         # code of an invalid configuration, and no results folder.
-        verdict=inconclusive code=2 results='' token='' pid='' cancelled='' said=''
+        verdict=inconclusive code=2 results='' token='' pid='' cancelled='' said='' group=''
         finish() {
             trap '' INT TERM
             trap - EXIT
@@ -77,9 +77,14 @@ runs:
         trap on_signal INT TERM
         fail() {
             said=1
-            echo '::endgroup::'
+            if [[ -n "$token" ]]; then
+                printf '\n::%s::\n' "$token"
+                token=''
+            fi
+            if [[ -n "$group" ]]; then echo '::endgroup::'; fi
             printf '::error title=AJX CI::%s\n' "$1"
-            exit 2
+            if [[ -n "$cancelled" ]]; then code=130; fi
+            exit "$code"
         }
         # A cancel ends the step at once with code 130. A child that is not
         # `ajx ci` gets a last signal and is not waited for.
@@ -131,6 +136,7 @@ runs:
 
         tools=$(mktemp -d "$RUNNER_TEMP/ajx-action.XXXXXX") || fail 'could not make a folder under the temp folder of the runner'
         echo '::group::Get ajx'
+        group=1
         if [[ "$AJX_ACTION_VERSION" == source ]]; then
             command -v go >/dev/null 2>&1 ||
                 fail 'version: source builds ajx and needs Go on the runner; add actions/setup-go before this step, or name a release tag'
@@ -163,6 +169,7 @@ runs:
         fi
         "$ajx" --version || fail 'the ajx that was fetched does not run'
         echo '::endgroup::'
+        group=''
 
         args=(ci "--output=$out")
         if [[ -n "$AJX_ACTION_POLICY" ]]; then args+=("--policy=$AJX_ACTION_POLICY"); fi
