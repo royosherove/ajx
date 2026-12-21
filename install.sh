@@ -178,19 +178,37 @@ old_installer_bash_profile() {
 
 old_installer_notice() {
     printf '%s\n' 'AJX install: ~/.bash_profile holds only the PATH line of an earlier AJX installer.' \
-        'Bash login shells read it and skip ~/.bash_login and ~/.profile. To repair, run the' \
-        'install one-liner again (docs/INSTALL.md), or delete ~/.bash_profile yourself.' >&2
+        'Bash login shells read it and skip ~/.bash_login and ~/.profile.' "$@" >&2
+}
+
+add_path_line() {
+    # Append the PATH line unless the file has it. Fails when it cannot write.
+    local file=$1 name="~/${1##*/}"
+    if [[ -f "$file" ]] && grep -Fqx "$path_line" "$file" 2>/dev/null; then return; fi
+    if { printf '\n%s\n' "$path_line" >> "$file"; } 2>/dev/null; then
+        path_changed="${path_changed:+$path_changed, }$name"
+    else
+        printf 'AJX install: could not change %s. To have ajx on PATH, add this line to it:\n%s\n' \
+            "$name" "$path_line" >&2
+        return 1
+    fi
 }
 
 configure_path() {
-    local file name shell_name
+    local file shell_name
     local -a profiles
     if old_installer_bash_profile; then
-        if rm -f "$HOME/.bash_profile" 2>/dev/null; then
+        # Whatever the shell is now: first give the line to the file that was
+        # hidden, then remove the file that hid it, so Bash login shells keep ajx.
+        file="$HOME/.bash_login"
+        if [[ ! -e "$file" ]]; then file="$HOME/.profile"; fi
+        if ! add_path_line "$file"; then
+            old_installer_notice 'It is left in place because the file it hides could not be changed.'
+        elif rm -f "$HOME/.bash_profile" 2>/dev/null; then
             say 'Removed ~/.bash_profile: it held only the PATH line of an earlier AJX installer'
-            say 'and kept Bash login shells from reading ~/.bash_login or ~/.profile.'
+            say "and kept Bash login shells from reading ~/${file##*/}."
         else
-            old_installer_notice
+            old_installer_notice 'It could not be removed; delete it yourself to repair this.'
         fi
     fi
     shell_name=${SHELL:-}
@@ -209,15 +227,7 @@ configure_path() {
     esac
     path_configured=true
     for file in "${profiles[@]}"; do
-        name="~/${file##*/}"
-        if [[ -f "$file" ]] && grep -Fqx "$path_line" "$file" 2>/dev/null; then continue; fi
-        if { printf '\n%s\n' "$path_line" >> "$file"; } 2>/dev/null; then
-            path_changed="${path_changed:+$path_changed, }$name"
-        else
-            path_configured=false
-            printf 'AJX install: could not change %s. To have ajx on PATH, add this line to it:\n%s\n' \
-                "$name" "$path_line" >&2
-        fi
+        add_path_line "$file" || path_configured=false
     done
 }
 
@@ -397,7 +407,7 @@ main() {
         configure_path
     elif old_installer_bash_profile; then
         # --no-path (and so `ajx update`) changes no startup file: say it only.
-        old_installer_notice
+        old_installer_notice 'To repair, run the install one-liner again (see docs/INSTALL.md).'
     fi
     # Validate the installed entry point without dumping build and hash metadata.
     # Errors remain visible, and a failed executable must not report completion.

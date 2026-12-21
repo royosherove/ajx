@@ -61,7 +61,7 @@ prints the files it changed (`Shell startup files changed: ...`):
 |---|---|
 | Zsh | `~/.zshrc` |
 | Bash | `~/.bashrc`, and the file Bash login shells already read: the first of `~/.bash_profile`, `~/.bash_login`, `~/.profile` that exists, or a new `~/.profile` when there is none |
-| `sh`, `dash`, or unset | `~/.profile` |
+| `sh` or `dash` | `~/.profile` |
 | any other (fish, ...) | none; add `~/.local/bin` to `PATH` yourself |
 
 It never creates `~/.bash_profile` or `~/.bash_login`, because Bash reads only
@@ -72,11 +72,12 @@ session.
 
 Installers up to v1.2.3 created `~/.bash_profile` for Bash users who had none,
 so Bash login shells (ssh, tmux, a console) stopped reading `~/.profile` or
-`~/.bash_login`. Run the one-liner again to repair it: when `~/.bash_profile`
-holds only the installer's own line and hides one of those files, the installer
-removes it and says so. A `~/.bash_profile` with any other content, or one that
-is a link, is never removed. `ajx update` changes no startup file; it only
-prints a note when it sees that leftover file.
+`~/.bash_login`. Run the one-liner again to repair it, from any shell: when
+`~/.bash_profile` holds only the installer's own line and hides one of those
+files, the installer adds the line to the hidden file, removes
+`~/.bash_profile`, and says so. A `~/.bash_profile` with any other content, or
+one that is a link, is never removed. `ajx update` changes no startup file; it
+only prints a note when it sees that leftover file.
 An already open desktop agent may need a new session, but its installed skill
 can invoke the bundled binary directly.
 

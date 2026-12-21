@@ -718,16 +718,43 @@ else:
         left.write_text("\n" + PATH_LINE + "\n")  # exactly what the old installer wrote
         self.assertEqual(self.shells_read()["bash", "login"][0], [])
         kept = self.start_files()
-        result = self.install("--no-path")
-        self.assertEqual(self.start_files(), kept)
-        self.assertIn("~/.bash_profile holds only the PATH line", result.stderr)
+        for flags in (("--no-path",), ("--no-path", "--update", "--compact-summary"),
+                      ("--no-path", "--update", "--no-summary")):  # as `ajx update` sends
+            result = self.install(*flags)
+            self.assertEqual(self.start_files(), kept)
+            self.assertIn("~/.bash_profile holds only the PATH line", result.stderr)
+        # The repair must not depend on the shell the person uses today.
+        for user_shell in ("bash", "zsh", "fish"):
+            with self.subTest(shell=user_shell):
+                left.write_text("\n" + PATH_LINE + "\n")
+                self.env["SHELL"] = "/bin/" + user_shell
+                result = self.install()
+                self.assertFalse(left.exists())
+                self.assertIn("Removed ~/.bash_profile", result.stdout)
+                after = self.shells_read()
+                for kind in SHELL_KINDS["bash"][0]:
+                    self.assertEqual(after["bash", kind][0], before["bash", kind][0])
+                for kind in ("login", "bash -lc"):
+                    self.assertEqual(after["bash", kind][1], str(self.home / ".local/bin/ajx"))
+                files = self.start_files()
+                self.install()
+                self.assertEqual(self.start_files(), files)
+
+    def test_old_bash_profile_stays_when_the_file_it_hides_cannot_be_changed(self):
+        if os.geteuid() == 0:
+            self.skipTest("root can write a read-only file")
+        self.env["SHELL"] = "/bin/bash"
+        hidden = self.home / ".bash_login"
+        hidden.write_text(MARK % ".bash_login")
+        hidden.chmod(0o444)
+        left = self.home / ".bash_profile"
+        left.write_text("\n" + PATH_LINE + "\n")
         result = self.install()
-        self.assertFalse(left.exists())
-        self.assertIn("Removed ~/.bash_profile", result.stdout)
-        after = self.shells_read()
-        for kind in SHELL_KINDS["bash"][0]:
-            self.assertEqual(after["bash", kind][0], before["bash", kind][0])
-            self.assertEqual(after["bash", kind][1], str(self.home / ".local/bin/ajx"))
+        self.assertEqual(left.read_text(), "\n" + PATH_LINE + "\n")
+        self.assertEqual(hidden.read_text(), MARK % ".bash_login")
+        self.assertIn("could not change ~/.bash_login", result.stderr)
+        self.assertIn("left in place", result.stderr)
+        self.assertEqual(self.shells_read()["bash", "login"][1], str(self.home / ".local/bin/ajx"))
 
     def test_bash_profile_with_a_line_of_the_person_is_kept(self):
         self.env["SHELL"] = "/bin/bash"
