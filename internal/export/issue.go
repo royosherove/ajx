@@ -79,6 +79,15 @@ const (
 	markers      = `<(?:private key|secret|account|user|email) removed>`
 	quotedValue  = `(?:"(?:[^"\\\n]|\\[^\n])*"|'[^'\n]*')[^ \t\n,;})\]]*` // with what is glued to the closing quote
 	twelve       = `[0-9]{12}`
+	// A value between escaped quotes, as in a JSON text inside a JSON text: \"value\".
+	escapedValue = `\\{1,8}"[^"\\\n]*(?:\\{1,8}[^"\\\n][^"\\\n]*)*\\{1,8}"`
+	// A command recorded as a list of arguments, ["--password", "value"]: the
+	// flag's closing quote and the comma, then the value as the next item.
+	blanks  = `(?:[ \t\n]|\\[nt])*` // also a line end written out, as in a JSON text
+	itemEnd = `\\{0,8}["']` + blanks + "," + blanks
+	// The next item may be a key of its own, "--with-token", "token": "value": then the value is that key's.
+	keyItem = `\\{0,8}["'][A-Za-z0-9_.-]{1,40}\\{0,8}["'][ \t]*:[ \t]*`
+	flagEnd = `(?:[ \t]+|` + itemEnd + "(?:" + keyItem + ")?)" // between a flag and its value
 )
 
 // knownTokens are token shapes known by their prefix alone: the common ones,
@@ -100,30 +109,71 @@ var knownTokens = "(?:" + strings.Join([]string{
 	`gsk_[A-Za-z0-9]{20,}`, `xai-[A-Za-z0-9]{20,}`, `r8_[A-Za-z0-9]{20,}`, `pplx-[A-Za-z0-9]{20,}`,
 }, "|") + ")"
 
-// laterRes are later passes, over the masked text; each rule is (kept)(value)
-// and the value becomes a secret marker. First a password after -p, only for
-// the commands that take one there (-p is a port for ssh and psql): the
-// command line up to -p is kept, and it stops at ; | & so that the next
-// command's -p is left alone. Then the token shapes that no name announces,
-// where a word does not run into them.
-var laterRes, maskedAlreadyRe, uuidHeadRe = func() ([]*regexp.Regexp, *regexp.Regexp, *regexp.Regexp) {
-	line := `(?:\\\n|[^\n;|&]){0,120}?` // the same line, or the next one after a shell line continuation
-	word := "(?:" + markers + `|\\[^\n]|[^ \t\n;|&])+`
-	value := `(\$?` + quotedValue + `|\\\n[ \t]*` + word + "|" + word + ")"
-	gap := `(?:[ \t]|\\\n)`
+// laterRes are later passes, over the masked text. A rule is (kept)(value) or
+// (kept)(value)(kept): the value becomes a secret marker. A rule with no
+// group keeps its match as it is.
+//
+// First a value sent to a command that reads a password from its input: echo
+// VALUE | docker login --password-stdin, the same with <<< VALUE, and the
+// lines of a here-document (to the end of the text: when in doubt, mask). A
+// lone $VARIABLE holds no value and stays.
+//
+// Then a password after -p, only for the commands that take one there (-p is
+// a port for ssh and psql): the command line up to -p is kept, and it stops
+// at ; | & so that the next command's -p is left alone. The words of the
+// command may be the items of a list of arguments:
+// ["docker","login","-p","value"].
+//
+// Then the token shapes that no name announces, where a word does not run
+// into them.
+var laterRes, hereRe, maskedAlreadyRe, uuidHeadRe = func() ([]*regexp.Regexp, *regexp.Regexp, *regexp.Regexp, *regexp.Regexp) {
 	edge := `(?:^|[^A-Za-z0-9_.-])` // the command word does not sit inside another word
+	word := "(?:" + markers + `|\\[^\n]|[^ \t\n;|&])+`
+	value := `(\$?` + quotedValue + "|" + escapedValue + "(?:" + word + `)?|\\\n[ \t]*` + word + "|" + word + ")"
+	rest := `[^\n;|&]{0,200}?` // the rest of one command
+	// From inside one item of a list of arguments to inside the next; an item may be masked already.
+	nextItem := `(?:\\{0,8}["']|` + markers + ")" + blanks + "," + blanks + `\\{0,8}["']`
+	var readers []string
+	for _, w := range []string{"stdin", "login", "passw", "passphrase", "secret", "token", "credential", "kinit", "cryptsetup", "htpasswd", "ssh-add"} {
+		readers = append(readers, ci(w))
+	}
+	readsInput := "(?:" + strings.Join(append(readers, `sudo(?:[ \t]+-[A-Za-z]+(?:[ \t]+[A-Za-z0-9_]+)?){0,4}[ \t]+-[A-Za-z]*S`, `-fd[ =]?0`), "|") + ")"
+	echo := edge + `(?:echo|printf)(?:[ \t]+-[A-Za-z]+){0,4}[ \t]+(?:["']?%s(?:\\n)?["']?[ \t]+)?`
+	variable := `"?\$\{?[A-Za-z_][A-Za-z0-9_]*\}?"?`
+	echoed := `(?:"(?:[^"\\\n]|\\[^\n])*"|'[^'\n]*'|\\[^\n]|[^%s\n|;&"'\\])` // a | inside quotes is no pipe
+	// The pipe may sit on the next line, and one more command may stand between: echo V | tee log | docker login.
+	pipedInto := `([ \t]*(?:\\\n[ \t]*)?\|&?[ \t\n]*(?:[^ \t\n;&][^\n;&]{0,199}?)?` + readsInput + ")"
+	input := strings.Join([]string{
+		echo + variable + `[ \t]*\|`,
+		"(" + echo + ")(" + fmt.Sprintf(echoed, ` \t`) + "(?:(?:" + fmt.Sprintf(echoed, "") + "){0,198}?" + fmt.Sprintf(echoed, ` \t`) + ")?)" + pipedInto, // from a word to a word
+		"(" + echo + `)([^ \t\n|;&](?:[^\n|;&]{0,198}?[^ \t\n|;&])?)` + pipedInto,                                                                          // a quote left open
+		"(" + readsInput + rest + `<<<[ \t]*)` + value,
+	}, "|")
+	hereWord := `<<-?[ \t]*\\?["']?([A-Za-z_][A-Za-z0-9_]{0,30})["']?`
+	here := regexp.MustCompile(readsInput + rest + hereWord + `[^\n<]{0,60}?(\n|\\n)|` +
+		hereWord + `[^\n<]{0,200}?` + readsInput + `[^\n<]{0,60}?(\n|\\n)`) // cat <<EOF | docker login
+	line := `(?:\\\n|,[ \t]*\n|[^\n;|&]){0,120}?` // the same line, or the next one after a line continuation or a list item
+	gap := `(?:[ \t]|\\\n|` + nextItem + ")"
+	space := `(?:[ \t]+|` + nextItem + ")"
+	p := "-p(?:" + itemEnd + `|[ \t]*)`
+	loginTools := edge + `(?:docker|podman|nerdctl|buildah|skopeo|oras|helm|oc|az|cf)(?:\.exe)?`
+	mysqlTools := edge + `(?:mysql|mariadb)(?:-?(?:dump|admin|import|check|show|pump|binlog|slap)|sh)?(?:\.exe)?`
+	plainWord := `[ \t]+[^- \t\n;|&][^ \t\n;|&]*`
 	pFlag := strings.Join([]string{
-		`(sshpass[ \t]+(?:(?:-v|-P[ \t]*[^ \t\n]+)[ \t]+){0,3}-p[ \t]*)` + value,
-		"(" + edge + `(?:docker|podman|nerdctl|buildah|skopeo|oras|helm|oc|az|cf)(?:\.exe)?(?:[ \t]+[^ \t\n;|&]+){0,3}?[ \t]+login` +
-			"(?:" + gap + line + ")??" + gap + `-p[ \t]*)` + value, // also helm registry login, az acr login
-		"(" + edge + `(?:mysql|mariadb)(?:-?(?:dump|admin|import|check|show|pump|binlog|slap)|sh)?(?:\.exe)?` +
-			"(?:" + gap + line + ")??" + gap + "-p)" + value, // -p VALUE, with a space, names a database
+		// Not a password: `login` run as a program inside a container, and -port after plain words.
+		edge + `(?:docker|podman|nerdctl)(?:\.exe)?(?:[ \t]+compose)?[ \t]+exec(?:[ \t]+-[^ \t\n;|&]+)*` + plainWord + `[ \t]+login[ \t]+-p`,
+		mysqlTools + "(?:" + plainWord + `){0,6}[ \t]+-port[ \t=]+[0-9]{1,5}`,
+		`(sshpass(?:[ \t]+(?:(?:-v|-P[ \t]*[^ \t\n]+)[ \t]+){0,3}|` + nextItem + "(?:(?:-v|-P" + nextItem + `[^"'\\\n,]{0,80})` +
+			nextItem + "){0,3})" + p + ")" + value,
+		"(" + loginTools + `(?:[ \t]+[^ \t\n;|&]+|` + nextItem + `[^"'\\\n]{0,80}){0,3}?` + space + "login" +
+			"(?:" + gap + line + ")??" + gap + p + ")" + value, // also helm registry login, az acr login
+		"(" + mysqlTools + "(?:" + gap + line + ")??" + gap + "-p)" + value, // -p VALUE, with a space, names a database
 	}, "|")
 	tokens := strings.Join([]string{
 		`(^|[^A-Za-z0-9]|\\[nrt])(` + knownTokens + `)`, // \n: a line end written out, as in JSON
 		`(hooks\.slack\.com/(?:services|workflows|triggers)/)([A-Za-z0-9/_+-]{20,})`,
 	}, "|")
-	return []*regexp.Regexp{regexp.MustCompile(pFlag), regexp.MustCompile(tokens)},
+	return []*regexp.Regexp{regexp.MustCompile(input), regexp.MustCompile(pFlag), regexp.MustCompile(tokens)}, here,
 		regexp.MustCompile("^(?:" + markers + `|["'\\ \t\n])+$`), // markers, quotes and a line continuation only
 		regexp.MustCompile(`^[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-$`) // 24 characters
 }()
@@ -153,12 +203,19 @@ var maskRe, maskRules = func() (*regexp.Regexp, []maskRule) {
 	sep := `\\{0,8}["']?\]?[ \t]*[:=][ \t]*`
 	quoted := quotedValue
 	// After name= or name: a quoted value, a YAML block, the rest of the line, or else the next line: when in doubt, mask.
-	value := "(?:" + quoted + `|[|>][-+]?[ \t]*\n(?:[ \t]+[^\n]*\n?)+|[^\n]+|\n[^\n]+)`
-	// A flag's value: quoted, on the next line after a shell line continuation, or one word.
-	flagValue := "(?:" + quoted + `|\\\n[ \t]*[^ \t\n]+|[^ \t\n\]]+)`
+	value := "(?:" + quoted + `|[|>][-+]?[ \t]*\n(?:[ \t]+[^\n]*\n?)+|\\\n[^\n]+|[^\n]+|\n[^\n]+)` // after a lone \, the next line
+	// A flag's value: quoted (to the end of the line when the quote stays open), on the
+	// next line after a shell line continuation, or one word.
+	// A word that starts with << opens a here-document or is <<<, and a lone < is a redirect: not a value.
+	flagValue := "(?:" + quoted + "|" + escapedValue + `[^ \t\n\]]*|"[^"\n]*|'[^'\n]*|\\\n[ \t]*[^ \t\n]+|(?:[^ \t\n\]<]|<[^ \t\n\]<])[^ \t\n\]]*)`
 	dashes := `-{4,5} ?`
 	keyWords := ` [A-Za-z0-9 ]{0,40}` + ci("private") + " " + ci("key") + `[A-Za-z0-9 ]{0,40} ?-{4,5}`
 	keyBlock := dashes + ci("begin") + keyWords
+	// A private key as the value of a name is masked whole, not only its first line.
+	value = `(?:\\{0,8}["']?\n?[ \t]*` + keyBlock + `(?:[\s\S]*?` + dashes + ci("end") + keyWords + `|[\s\S]*)|` + value + ")"
+	// The value of a name in the next item of a list, or in a "value" field beside a "name" field.
+	pairValue := "(?:" + quoted + "|" + escapedValue + `[^ \t\n,;})\]]*)`
+	pairName := "(?:" + ci("authorization") + "|" + secretWords + name + "|-" + ci("key") + ")"
 	homes := "(/" + ci("home") + "/|/" + ci("users") + "/)"
 	winHomes := `(\\{1,4}` + ci("users") + `\\{1,4})`
 	homeName := "[^/ \\t\\n\"'`:<>]+"
@@ -181,12 +238,20 @@ var maskRe, maskRules = func() (*regexp.Regexp, []maskRule) {
 		{kind: "secret", pattern: `xox[abeprs]-[A-Za-z0-9-]{10,}`, replacement: secret},
 		{kind: "secret", pattern: `AIza[A-Za-z0-9_-]{35}`, replacement: secret},
 		{kind: "secret", pattern: `eyJ[A-Za-z0-9_-]{8,500}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]*`, replacement: secret},
-		{kind: "secret", pattern: "(--?" + name + secretWords + name + `[ \t]+)` + flagValue, replacement: secret},
-		{kind: "secret", pattern: "(--?" + name + exactWords + `[ \t]+)` + flagValue, replacement: secret},
+		{kind: "secret", pattern: "(--?" + name + secretWords + name + flagEnd + ")" + flagValue, replacement: secret},
+		{kind: "secret", pattern: "(--?" + name + exactWords + flagEnd + ")" + flagValue, replacement: secret},
 		{kind: "secret", pattern: `(-u[ \t]*)[^ \t\n:]{1,64}:` + flagValue, replacement: secret},
 		{kind: "secret", pattern: "(" + secretWords + name + sep + ")" + value, replacement: secret},
 		{kind: "secret", pattern: "(" + exactWords + sep + ")" + value, replacement: secret},
-		{kind: "account", pattern: "(--?" + name + accountWords + `[ \t]+)` + flagValue, replacement: account},
+		// A header as a pair, 'X-Acme-Key', 'value', or as {"name": "Authorization", "value": "..."}.
+		// When the next item is a key, "token", "refresh_token": "...", the value is that key's.
+		{kind: "secret", pattern: "(" + pairName + itemEnd + keyItem + ")(?:" + pairValue + `|[^ \t\n,;})\]]+)`, replacement: secret},
+		{kind: "secret", pattern: "(" + pairName + itemEnd + ")" + pairValue, replacement: secret},
+		// A header whose name ends in -Key, whatever the vendor: X-Acme-Key: value.
+		// Its value ends at a quote: what follows on a command line is left to the other rules.
+		{kind: "secret", pattern: "(-" + ci("key") + `\\{0,8}["']?\]?[ \t]*:[ \t]*)` +
+			strings.Replace(value, `|[^\n]+|`, `|["']?[^\n"']+["']?|`, 1), replacement: secret},
+		{kind: "account", pattern: "(--?" + name + accountWords + flagEnd + ")" + flagValue, replacement: account},
 		{kind: "account", pattern: "(" + accountWords + sep + ")" + value, replacement: account},
 		{kind: "account", pattern: `(arn:aws[a-z-]{0,20}:[a-z0-9-]{0,40}:[a-z0-9-]{0,40}:)[0-9]{12}(?::[^ \t\n"',]*)?`, replacement: account},
 		{pattern: `[0-9]{13,}`},                                  // a longer number is not an account id
@@ -215,10 +280,71 @@ var maskRe, maskRules = func() (*regexp.Regexp, []maskRule) {
 // kind in counts (nil = not counted).
 func Mask(text string, counts map[string]int) string {
 	text = maskFirst(text, counts)
-	for _, re := range laterRes {
+	if strings.Contains(text, "<<") {
+		text = maskHereDocuments(text, counts)
+	}
+	later := laterRes
+	if !strings.Contains(text, "|") && !strings.Contains(text, "<<<") {
+		later = later[1:] // every input rule needs a | or a <<<
+	}
+	for _, re := range later {
 		text = maskLater(re, text, counts)
 	}
 	return text
+}
+
+const hereLines = 100 // how far the end word of a here-document is looked for
+
+// maskHereDocuments masks the lines between <<WORD and the line that is WORD,
+// for a command that reads a password from its input. With no such line
+// within hereLines lines the text stays as it is.
+func maskHereDocuments(text string, counts map[string]int) string {
+	var b strings.Builder
+	pos := 0
+	for _, m := range hereRe.FindAllStringSubmatchIndex(text, -1) {
+		if m[0] < pos {
+			continue
+		}
+		g := 2
+		if m[2] < 0 {
+			g = 6 // the second form: the command stands after the word
+		}
+		word, lineEnd := text[m[g]:m[g+1]], text[m[g+2]:m[g+3]] // the line end is real or written out (in a JSON text)
+		at, end := m[1], -1
+		for i := 0; i < hereLines; i++ {
+			stop := strings.Index(text[at:], lineEnd)
+			line := text[at:]
+			if stop >= 0 {
+				line = text[at : at+stop]
+			}
+			line = strings.Trim(line, " \t")
+			for strings.HasPrefix(line, `\t`) { // the tab of <<- written out
+				line = strings.TrimLeft(line[2:], " \t")
+			}
+			if line == word || (strings.HasPrefix(line, word) && strings.ContainsRune("\"'\\", rune(line[len(word)]))) {
+				end = at
+				break
+			}
+			if stop < 0 {
+				break
+			}
+			at += stop + len(lineEnd)
+		}
+		if end <= m[1] {
+			continue
+		}
+		body := text[m[1] : end-len(lineEnd)]
+		if body == "" || maskedAlreadyRe.MatchString(body) {
+			continue
+		}
+		if counts != nil {
+			counts["secret"]++
+		}
+		b.WriteString(text[pos:m[1]] + secretMarker)
+		pos = end - len(lineEnd)
+	}
+	b.WriteString(text[pos:])
+	return b.String()
 }
 
 func maskLater(re *regexp.Regexp, text string, counts map[string]int) string {
@@ -230,19 +356,17 @@ func maskLater(re *regexp.Regexp, text string, counts map[string]int) string {
 	last := 0
 	for _, m := range matches {
 		b.WriteString(text[last:m[0]])
-		for g := 1; 2*g < len(m); g += 2 { // each rule: what is kept, then the value
-			if m[2*g] < 0 {
-				continue
+		g := 1 // the matched rule's first group: what is kept, then the value, then what is kept after it
+		for 2*g < len(m) && m[2*g] < 0 {
+			g++
+		}
+		if 2*g >= len(m) || maskedAlreadyRe.MatchString(text[m[2*g+2]:m[2*g+3]]) {
+			b.WriteString(text[m[0]:m[1]]) // a rule that keeps its match, or an earlier pass has masked it
+		} else {
+			if counts != nil {
+				counts["secret"]++
 			}
-			if maskedAlreadyRe.MatchString(text[m[2*g+2]:m[2*g+3]]) {
-				b.WriteString(text[m[0]:m[1]]) // an earlier pass has masked it
-			} else {
-				if counts != nil {
-					counts["secret"]++
-				}
-				b.WriteString(text[m[2*g]:m[2*g+1]] + secretMarker)
-			}
-			break
+			b.WriteString(text[m[2*g]:m[2*g+1]] + secretMarker + text[m[2*g+3]:m[1]])
 		}
 		last = m[1]
 	}
