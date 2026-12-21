@@ -570,18 +570,35 @@ def _asks_view(asks, marks):
                      "consequence": _clip(a.get("consequence"), 300)} for a in items[:8]]}
 
 
-def _recovery(st, marks, teardown, env_cleanup):
+def _analysis_confirm(rid, attempts):
+    """What the page asks before it re-runs one attempt's analysis: every reporter model call the command can make."""
+    if attempts < 2:
+        return f"Re-run the analysis for attempt {rid}?\n\n1 reporter model call."
+    return (f"Re-run the analysis for attempt {rid} only?\n\n"
+            "- 1 reporter model call for this attempt.\n"
+            f"- 1 more to group the asks across all {attempts} attempts again (the matrix synthesis), "
+            "when two or more attempts have asks.\n\n"
+            "At most 2 model calls. The other attempts' files are not changed.")
+
+
+def _recovery(run_dir, marks, teardown, env_cleanup):
+    """The commands the page offers for one attempt. Each acts on that attempt only, and names the exact command."""
     out = []
+    rid = run_dir.name
+    command = lambda stages: f"ajx run <trial> --runs {rid} --stages {stages}"  # noqa: E731
     cleanup = env_cleanup or {}
     if (marks.get("teardown") or {}).get("status") == "done" and teardown in ("failed", "auth_errors", "skipped"):
         stages = "teardown,release,render,archive" if cleanup.get("status") == "deferred_teardown" else "teardown,render"
-        out.append({"stages": stages, "label": STAGE_SETS[stages],
+        out.append({"stages": stages, "label": STAGE_SETS[stages], "command": command(stages),
                     "why": "Cleanup was not confirmed; resources the task created may still exist."})
     elif cleanup and cleanup.get("confirmed") is not True and cleanup.get("status") != "deferred_teardown":
-        out.append({"stages": "release,render", "label": STAGE_SETS["release,render"],
+        out.append({"stages": "release,render", "label": STAGE_SETS["release,render"], "command": command("release,render"),
                     "why": "The worker's environment was not confirmed removed."})
     if (marks.get("extract") or {}).get("status") == "error":
+        # the attempts the matrix report reads: run folders with a state file
+        attempts = sum(1 for d in run_dir.parent.iterdir() if (d / "state.json").is_file())
         out.append({"stages": "extract,measure,render", "label": STAGE_SETS["extract,measure,render"],
+                    "command": command("extract,measure,render"), "confirm": _analysis_confirm(rid, attempts),
                     "why": "The analysis failed; the evidence is kept."})
     return out
 
@@ -936,7 +953,7 @@ def _run_view(spec, out, rid, planned, feed_limit):
         "links": {key: f"runs/{rid}/{name}" for key, name in (
             ("report", "report.html"), ("journey", "pretty-journey.html"), ("asks", "asks.md"),
             ("journey_md", "journey.md")) if (d / name).is_file()},
-        "recovery": _recovery(st, marks, teardown, env_cleanup),
+        "recovery": _recovery(d, marks, teardown, env_cleanup),
     }
     return view
 
@@ -1617,8 +1634,8 @@ def run_stages(trial, actor, run_id, stages, on_launch=None):
     out = output_dir(trial, spec)
     if not re.fullmatch(r"[a-z0-9][a-z0-9._-]*-r\d+", str(run_id)) or not (out / "runs" / run_id / "state.json").is_file():
         raise ConsoleError(f"run {run_id!r} not found")
-    cell = re.sub(r"-r\d+$", "", run_id)
-    proc, entry = launch(trial, "stages", ["run", str(trial), "--cells", cell, "--stages", stages], actor,
+    # One attempt only: its siblings in the cell keep their files, and no model call or cleanup command is repeated for them.
+    proc, entry = launch(trial, "stages", ["run", str(trial), "--runs", run_id, "--stages", stages], actor,
                          run=run_id, stages=stages)
     if on_launch:
         on_launch(proc, entry)

@@ -1450,3 +1450,79 @@ func TestTrialFileAndShort(t *testing.T) {
 		t.Fatalf("server.json mode %v", st.Mode())
 	}
 }
+
+// attemptBytes is every file under dir with its content, for a byte-for-byte comparison.
+func attemptBytes(t *testing.T, dir string) string {
+	t.Helper()
+	var b strings.Builder
+	err := filepath.WalkDir(dir, func(p string, d os.DirEntry, err error) error {
+		if err != nil || d.IsDir() {
+			return err
+		}
+		data, err := os.ReadFile(p)
+		b.WriteString(p + "\x00" + string(data) + "\x00")
+		return err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return b.String()
+}
+
+// A button on one attempt acts on that attempt only: the page names the
+// exact command and every model call it can make, the server starts that
+// command, and the other attempt's files stay byte for byte the same.
+func TestARecoveryButtonActsOnItsAttemptOnly(t *testing.T) {
+	ts := newTestServer(t, "0")
+	ts.set("trial", "repetitions", 2, 0)
+	if status, _, raw := ts.request("/api/start", M{"plan": util.S(util.Get(ts.state(), "plan", "sha"))}, true, nil); status != 202 {
+		t.Fatalf("start %d %s", status, raw)
+	}
+	until(t, 60*time.Second, func() bool { return complete(ts.state(), 2) })
+	statePath := filepath.Join(ts.out(), "runs", "demo-r1", "state.json")
+	st := readMap(statePath)
+	util.MapOr(util.MapOr(st["stages"])["extract"])["status"] = "error" // the analysis failed: the page offers the button
+	writeJSONFile(t, statePath, st)
+
+	var rec []M
+	for _, r := range util.Maps(ts.state()["runs"]) {
+		if r["id"] == "demo-r1" {
+			rec = util.Maps(r["recovery"])
+		}
+	}
+	if len(rec) != 1 || rec[0]["stages"] != "extract,measure,render" ||
+		rec[0]["command"] != "ajx run <trial> --runs demo-r1 --stages extract,measure,render" ||
+		rec[0]["confirm"] != "Re-run the analysis for attempt demo-r1 only?\n\n- 1 reporter model call for this attempt.\n"+
+			"- 1 more to group the asks across all 2 attempts again (the matrix synthesis), when two or more attempts have asks.\n\n"+
+			"At most 2 model calls. The other attempts' files are not changed." {
+		t.Fatalf("recovery %v", rec)
+	}
+	if got := analysisConfirm("demo-r1", 1); got != "Re-run the analysis for attempt demo-r1?\n\n1 reporter model call." {
+		t.Fatalf("confirm for a single attempt: %q", got)
+	}
+
+	other := filepath.Join(ts.out(), "runs", "demo-r2")
+	for _, set := range []string{"extract,measure,render", "teardown,render"} {
+		before := attemptBytes(t, other)
+		if status, _, raw := ts.request("/api/stages", M{"run": "demo-r1", "stages": set}, true, nil); status != 200 {
+			t.Fatalf("stages %s: %d %s", set, status, raw)
+		}
+		until(t, 30*time.Second, func() bool { return util.Get(ts.state(), "process", "state") == "idle" })
+		entries, _ := readEntries(ts.trial, 0)
+		started := last(entries, "job_started")
+		if want := "--runs demo-r1 --stages " + set; !strings.HasSuffix(util.S(started["command"]), want) || started["run"] != "demo-r1" {
+			t.Fatalf("command %v, want it to end with %q", started["command"], want)
+		}
+		if attemptBytes(t, other) != before {
+			t.Fatalf("%s for demo-r1 changed the files of demo-r2", set)
+		}
+	}
+	if got := util.Get(readMap(statePath), "stages", "extract", "status"); got != "done" {
+		t.Fatalf("demo-r1 extract %v", got)
+	}
+	// an attempt that is not there is refused before anything starts
+	if status, _, raw := ts.request("/api/stages", M{"run": "demo-r9", "stages": "teardown,render"}, true, nil); status != 400 ||
+		decode(t, raw)["error"] != "run 'demo-r9' not found" {
+		t.Fatalf("unknown attempt %d %s", status, raw)
+	}
+}

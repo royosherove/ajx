@@ -117,7 +117,11 @@ func runCmd(ctx context.Context, ns *Namespace) (int, error) {
 		logTo = Stderr
 	}
 	log := func(m string) { fmt.Fprintf(logTo, "[%s] %s\n", time.Now().Format("15:04:05"), m) }
-	meta, err := runMatrix(ctx, sp, runner.MatrixOpts{OnlyCells: splitList(ns.Str("cells")), Stages: stages,
+	var onlyRuns []string
+	if ns.Has("runs") { // given but empty names no attempt: refused, never the whole matrix
+		onlyRuns = append([]string{}, splitList(ns.Str("runs"))...)
+	}
+	meta, err := runMatrix(ctx, sp, runner.MatrixOpts{OnlyCells: splitList(ns.Str("cells")), OnlyRuns: onlyRuns, Stages: stages,
 		KeepWorkspace: ns.Bool("keep_workspace"), DryRun: ns.Bool("dry_run"), Synthesize: !ns.Bool("no_synthesis"), Log: log})
 	if err != nil {
 		return 1, err
