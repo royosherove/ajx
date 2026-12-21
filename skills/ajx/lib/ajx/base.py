@@ -348,13 +348,21 @@ def auth_redactor(auth):
         return lambda arg: arg
     values = {v for v in auth.env().values() if len(v) >= 8}
     whole = {a for a in auth.extra_args() if not a.startswith("-")}
-    for raw in [*(auth.conf.get("args") or []), *(auth.conf.get("env") or {}).values()]:
+    conf = getattr(auth, "conf", None) or {}   # a plugin's own Auth may keep no conf
+    args = [a for a in (conf.get("args") or []) if isinstance(a, str)]
+    # An argument of the profile is recorded as written, each ${VAR} hidden:
+    # exact for any length of value, and for values joined into one word.
+    # An unset variable stays visible as the empty value it gave.
+    written = {resolve(a): _ENV_REF.sub(REDACTED, a) for a in args
+               if _ENV_REF.search(a) and all(os.environ.get(name) for name in _ENV_REF.findall(a))}
+    for raw in [*args, *(conf.get("env") or {}).values()]:
         if isinstance(raw, str):
             values.update(os.environ.get(name, "") for name in _ENV_REF.findall(raw))
-    values.discard("")
-    whole.discard("")
+    for found in (values, whole):
+        found.discard("")
+    written.pop("", None)
     # Longest first, so a value that begins with another is hidden whole.
-    order = lambda items: sorted(items, key=lambda v: (-len(v.encode()), v))  # noqa: E731
+    order = lambda items: sorted(items, key=lambda v: (-len(v), v))  # noqa: E731
     long = order(v for v in values if len(v) >= 8)
     short = order(v for v in values if len(v) < 8)
     pattern = re.compile("|".join(re.escape(v) for v in long)) if long else None
@@ -362,6 +370,8 @@ def auth_redactor(auth):
     def redact(arg):
         if arg in whole or arg in values:
             return REDACTED
+        if arg in written:
+            return written[arg]
         if pattern:
             arg = pattern.sub(lambda _: REDACTED, arg)
         for v in short:

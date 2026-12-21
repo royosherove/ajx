@@ -95,6 +95,12 @@ func TestSafeArgvHidesAResolvedAuthValueInEverySpelling(t *testing.T) {
 		[]string{"tool", "--key=<redacted>", "--key", "<redacted>", "<redacted>", "--pin=<redacted>", "<redacted>",
 			"sh -c 'tool --key <redacted> <redacted>'", "x<redacted>x", "--pin", "<redacted>", "-e", "MY_KEY=<redacted>",
 			"<redacted>", "CANARYXlong+(1)", "c4nal", "<prompt>", "-v"}, "safe argv")
+	// Short values joined into one argument of the profile, and a value that is not valid UTF-8.
+	t.Setenv("AJX_T_USER", "bob")
+	t.Setenv("AJX_T_BYTES", "CANARY\xff\xfebytes")
+	joined := newAuth(t, "env", M{"args": []any{"--auth=${AJX_T_USER}:${AJX_T_SHORT}", "--raw=${AJX_T_BYTES}"}})
+	eq(t, h.Base().SafeArgv(&plugin.Ctx{Auth: joined}, []string{"tool", "--auth=bob:c4n", "--raw=CANARY\xff\xfebytes", "xCANARY\xff\xfebytesx"}, nil),
+		[]string{"tool", "--auth=<redacted>:<redacted>", "--raw=<redacted>", "x<redacted>x"}, "joined and bytes")
 	// No auth, or an auth with nothing resolved: the record is the argv.
 	eq(t, h.Base().SafeArgv(&plugin.Ctx{}, []string{"tool", "-v"}, nil), []string{"tool", "-v"}, "no auth")
 	t.Setenv("AJX_T_SECRET", "")

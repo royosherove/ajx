@@ -4,7 +4,6 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"regexp"
 	"sort"
 	"strings"
 	"time"
@@ -254,7 +253,27 @@ func AuthRedactor(auth Auth) func(string) string {
 		}
 	}
 	conf := auth.Base().Conf
+	// An argument of the profile is recorded as written, each ${VAR} hidden:
+	// exact for any length of value, and for values joined into one word.
+	written := map[string]string{}
 	raw := util.List(conf["args"])
+	for _, item := range raw {
+		text, ok := item.(string)
+		if !ok {
+			continue
+		}
+		set := 0
+		for _, name := range EnvRefs(text) {
+			if os.Getenv(name) == "" {
+				set = -1 // an unset variable stays visible as the empty value it gave
+				break
+			}
+			set++
+		}
+		if set > 0 {
+			written[Resolve(text)] = envRef.ReplaceAllLiteralString(text, Redacted)
+		}
+	}
 	for _, v := range util.Map(conf["env"]) {
 		raw = append(raw, v)
 	}
@@ -269,6 +288,7 @@ func AuthRedactor(auth Auth) func(string) string {
 	}
 	delete(values, "")
 	delete(whole, "")
+	delete(written, "")
 	var long, short []string
 	for v := range values {
 		if util.RuneLen(v) >= 8 {
@@ -286,21 +306,19 @@ func AuthRedactor(auth Auth) func(string) string {
 			return list[i] < list[j]
 		})
 	}
-	var pattern *regexp.Regexp
-	if len(long) > 0 {
-		quoted := make([]string, len(long))
-		for i, v := range long {
-			quoted[i] = regexp.QuoteMeta(v)
-		}
-		pattern = regexp.MustCompile(strings.Join(quoted, "|"))
+	pairs := make([]string, 0, 2*len(long))
+	for _, v := range long {
+		pairs = append(pairs, v, Redacted)
 	}
+	hideLong := strings.NewReplacer(pairs...) // one pass, first listed value wins at a position
 	return func(arg string) string {
 		if whole[arg] || values[arg] {
 			return Redacted
 		}
-		if pattern != nil {
-			arg = pattern.ReplaceAllLiteralString(arg, Redacted)
+		if text, ok := written[arg]; ok {
+			return text
 		}
+		arg = hideLong.Replace(arg)
 		for _, v := range short {
 			if strings.HasSuffix(arg, "="+v) {
 				return strings.TrimSuffix(arg, v) + Redacted

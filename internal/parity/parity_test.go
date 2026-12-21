@@ -973,8 +973,8 @@ func TestParityDeclarativeAdapterRun(t *testing.T) {
 const paritySecret, parityPin = "CANARY.parity+(0001)", "c4n"
 
 // TestParityAuthValuesStayOutOfTheRecord: a value resolved for an auth
-// setting reaches the worker but no file of the run, in any spelling of the
-// argument, and both CLIs record the same command with the flag names kept.
+// setting reaches no file of the run, in any spelling of the argument, and
+// both CLIs record the same command with the flag names kept.
 func TestParityAuthValuesStayOutOfTheRecord(t *testing.T) {
 	base, py, gov, dirs := demoCopies(t, func(base, d string) {
 		os.WriteFile(filepath.Join(base, "fake-agent.sh"), []byte(fakeAgent), 0o755)
