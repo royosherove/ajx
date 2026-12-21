@@ -174,7 +174,7 @@ func TestUpdateNoticesAnOlderProgramInsideTheSkill(t *testing.T) {
 	Build = newCommit
 	for _, flags := range [][]string{{"--check"}, {"--cli-only"}} {
 		code, output, errors = run(t, append([]string{"update"}, flags...)...)
-		if code != 0 || strings.Contains(output, "up to date (") || !strings.Contains(output, "1.0.0") || installs != 2 {
+		if code != 0 || strings.Contains(output, "CLI and skill are up to date") || !strings.Contains(output, "1.0.0") || installs != 2 {
 			t.Fatalf("%v hid the older skill program: %d %d %s %s", flags, code, installs, output, errors)
 		}
 	}
@@ -210,7 +210,7 @@ func TestUpdateNoticesAnOlderProgramInsideTheSkill(t *testing.T) {
 	// Nothing differs any more: every form says so and changes nothing.
 	for _, flags := range [][]string{{"--check"}, {}, {"--with-skills"}, {"--cli-only"}, {"--yes"}} {
 		code, output, errors = run(t, append([]string{"update"}, flags...)...)
-		if code != 0 || installs != 3 || !strings.Contains(output, "up to date ("+ajx.Version+")") {
+		if code != 0 || installs != 3 || !strings.Contains(output, "AJX CLI and skill are up to date ("+ajx.Version+")") {
 			t.Fatalf("%v changed a current installation: %d %d %s %s", flags, code, installs, output, errors)
 		}
 	}

@@ -44,6 +44,9 @@ func cmdUpdate(ns *Namespace) (int, error) {
 		return 1, err
 	}
 	summary := fmt.Sprintf("CLI: %s → %s.", state.CurrentVersion, release.Version)
+	if !state.CLIAvailable {
+		summary = "CLI: up to date (" + release.Version + ")."
+	}
 	switch {
 	case state.Ahead:
 		summary = "Your CLI is newer than the latest stable release; no downgrade will be performed."
