@@ -418,6 +418,8 @@ It performs these steps, in order:
    new product revision).
 3. Writes a provisional `ci-result.json` with decision `inconclusive` (reason
    `incomplete`), so a job killed later still leaves a non-passing result.
+   When the trial has no `[[verify]]` check it stops here (reason `no_checks`):
+   no attempt could show the task was done, so nothing is started.
 4. Runs the same checks as `ajx doctor` and saves them in `ci-doctor.txt`. When
    doctor reports a problem, it stops before any worker starts (reason
    `not_ready`), unless `--skip-doctor`.
@@ -516,6 +518,12 @@ Reason codes: `invalid_config`, `output_not_fresh`, `not_ready`, `locked`,
 (warning), `success_rate_below_target`, `insufficient_evidence`,
 `insufficient_repetitions`, `no_checks`, `cleanup_not_confirmed`,
 `reporting_incomplete`, `artifact_write_error`.
+
+A trial with no `[[verify]]` check ends at once: `inconclusive` (exit `4`) with
+the reason `no_checks`, before `doctor` and before any worker starts. The
+result, JUnit and summary files are written and say that nothing was run; there
+is no `ci-doctor.txt` and no `runs/` folder, so `ajx status` has nothing to
+read there (as after a `not_ready` ending).
 
 When the trial file cannot be loaded, the output folder is unknown: the result is
 written only where `--result` or `--output` points.
