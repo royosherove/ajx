@@ -5,7 +5,7 @@
     "url": "https://github.com/tlaplus/tlaplus/releases/download/v1.7.4/tla2tools.jar",
     "sha256": "936a262061c914694dfd669a543be24573c45d5aa0ff20a8b96b23d01e050e88"
   },
-  "sync_commit": "c9d9e2c70c624c49858442590d48bb307a55d017",
+  "sync_commit": "4ba5bda300d20b3b78f9de16b05669e85c29f6c4",
   "checks": [
     {
       "id": "go",
@@ -19,7 +19,7 @@
         "NoStuck"
       ],
       "expect": "holds",
-      "states": 2359865
+      "states": 6424517
     },
     {
       "id": "python-one",
@@ -33,7 +33,7 @@
         "NoStuck"
       ],
       "expect": "holds",
-      "states": 455
+      "states": 575
     },
     {
       "id": "python-resume",
@@ -47,7 +47,7 @@
         "NoStuck"
       ],
       "expect": "holds",
-      "states": 1820
+      "states": 4247
     },
     {
       "id": "python-two",
@@ -61,7 +61,7 @@
         "NoStuck"
       ],
       "expect": "holds",
-      "states": 19471
+      "states": 39007
     },
     {
       "id": "mixed",
@@ -75,7 +75,7 @@
         "NoStuck"
       ],
       "expect": "holds",
-      "states": 23085
+      "states": 43841
     },
     {
       "id": "go-after-python",
@@ -89,7 +89,7 @@
         "NoStuck"
       ],
       "expect": "holds",
-      "states": 165399
+      "states": 591907
     },
     {
       "id": "mixed-three",
@@ -103,7 +103,7 @@
         "NoStuck"
       ],
       "expect": "holds",
-      "states": 1804177
+      "states": 6057621
     },
     {
       "id": "mixed-three-go",
@@ -117,7 +117,7 @@
         "NoStuck"
       ],
       "expect": "holds",
-      "states": 2026255
+      "states": 6237807
     },
     {
       "id": "old-python-holder",
@@ -131,7 +131,7 @@
         "NoStuck"
       ],
       "expect": "holds",
-      "states": 252499
+      "states": 919847
     }
   ],
   "self_test": [
@@ -588,7 +588,7 @@
     {
       "file": "skills/ajx/lib/ajx/runner.py",
       "function": "run_matrix",
-      "sha256": "8dabd203da797c6bdd82880d03489fc3b5159ad49dc5344e2bec0513ffa05493"
+      "sha256": "da314af9039c77f9d451ed1b069a1a475eb98a6876dd69e2070e62c0f6a247c5"
     },
     {
       "file": "skills/ajx/lib/ajx/runner.py",
@@ -861,5 +861,5 @@
       "sha256": "1c76b74251373851a3a37c821ddec80524ac835ad07dd0a1769b8a6c545a6d85"
     }
   ],
-  "model_sha256": "2b2e09034e138c0c6cd3ba4ca4fd2b1e203925a50701447b20b056ab79171f99"
+  "model_sha256": "a7ca5209de4f690affbb88214050f9e9561e61db45faa7d229aa5a2d38ecab60"
 }
