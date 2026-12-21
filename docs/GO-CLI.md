@@ -198,7 +198,7 @@ ajx init trials/jq --product jq --harness codex --no-input \
 | `--model`, `--reporter-model` | the cell's and the reporter's `model` |
 | `--timeout SECONDS`, `--repetitions N` | `timeout_seconds`, `repetitions` |
 | `--max-budget-usd USD` | `[trial] max_budget_usd`: a finite positive worker budget; excludes reporting calls and depends on harness support |
-| `--fixture DIR` | `[task] fixture_dir`; the folder must exist |
+| `--fixture DIR` | `[task] fixture_dir`; the folder must exist. A relative `DIR` is read from the current folder and written relative to the trial folder, so the file holds no absolute path and the trial and its fixture can move together (a fixture outside the trial folder does not follow a trial folder that moves alone); an absolute `DIR` stays absolute, unless it is inside the trial folder |
 | `--environment container --image IMAGE` | an `[environments.container]` profile with the documented defaults, selected by the cell |
 | `--template NAME` | a task shape in `task-prompt.md` and one `[[verify]]` check; `NAME` is `cli-quickstart`, `sdk-first-call` or `api-first-request` |
 
@@ -272,11 +272,12 @@ profile checks about its own credentials: a login file, a required variable.
 `validate` and `run --dry-run` warn, without changing the exit code, when the
 task prompt still holds the placeholder text that `ajx init` wrote, and when
 the trial has no `[[verify]]` check, so that no run could be verified, and for
-each shell check that can never fail (`true`, `:`, `exit 0`, `/bin/true`,
+each plain shell check that can never fail (`true`, `:`, `exit 0`, `/bin/true`,
 `echo ...`). They also warn when `[trial] max_budget_usd` is set and the
 harness of a planned cell does not enforce it (only `claude-code` does): the
 warning names the harness and its cells. The text dry run prints these
-warnings on stderr, so stdout stays the plan. `init --check` gives the last warning too: as a note on stderr, and
+warnings on stderr, so stdout stays the plan. `init --check` gives the
+warning about a check that can never fail too: as a note on stderr, and
 in `warnings[]` with `--json`.
 `validate` also gives the console page's "Best result" checklist: `advice[]`
 holds all ten items with stable ids, and the text output ends with the items
@@ -302,7 +303,8 @@ When a `--json` command fails, it prints the usual error line on stderr and a
 document with `ok: false`, `exit_code` and `error` (`type`: `trial_file_error`,
 `usage`, `console_error`, `locked`, `stage_refused`, `cleanup_unconfirmed`,
 `interrupted` or `error`; `message`) on stdout. This includes missing arguments
-and malformed options. Help remains human-readable.
+and malformed options; for these `message` is the whole sentence that follows
+`error: ` on stderr. Help remains human-readable.
 `ajx console state`, `since`, `wait` and `list --json` print the console's own
 JSON, as in the Python CLI.
 

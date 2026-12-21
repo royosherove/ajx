@@ -7,20 +7,28 @@ import (
 	"github.com/royosherove/ajx/internal/util"
 )
 
-// checkSpace is what may surround a check command. It is spelled out so the
-// Python CLI trims the same characters.
-const checkSpace = " \t\r\n\f\v"
+// checkSpace is what may surround a check command: the shell skips these too.
+// It is spelled out so the Python CLI trims the same characters.
+const checkSpace = " \t\n"
 
 // NeverFails reports a shell command that exits 0 whatever the worker did
 // (true, :, exit 0, /bin/true, echo ...), so it cannot show whether the task
 // succeeded. It is the one rule for `init --check`, `validate` and the dry
 // run; the Python CLI's never_fails is the same.
-// shortcut: only plain commands are read; anything with shell syntax
-// (pipes, lists, expansions, redirections) counts as a real check. Read the
-// shell grammar when constant tests such as `test 1 = 1` must be caught too.
+// shortcut: only plain commands are read. Anything with shell syntax (pipes,
+// lists, expansions, redirections), a backslash, both kinds of quote, or a
+// character outside printable ASCII counts as a real check: it may be a real
+// test, or a syntax error that always fails. Read the shell grammar when
+// constant tests such as `test 1 = 1` must be caught too.
 func NeverFails(cmd string) bool {
 	c := strings.Trim(cmd, checkSpace)
-	if strings.ContainsAny(c, "|&;><$`(){}\r\n\f\v") || strings.Count(c, `"`)%2 != 0 || strings.Count(c, "'")%2 != 0 {
+	for _, r := range c {
+		if r != '\t' && (r < ' ' || r > '~') {
+			return false
+		}
+	}
+	double, single := strings.Count(c, `"`), strings.Count(c, "'")
+	if strings.ContainsAny(c, "|&;><$`(){}\\") || double%2 != 0 || single%2 != 0 || double > 0 && single > 0 {
 		return false
 	}
 	words := strings.FieldsFunc(c, func(r rune) bool { return r == ' ' || r == '\t' })
@@ -32,16 +40,20 @@ func NeverFails(cmd string) bool {
 		return true
 	case "exit":
 		return len(words) == 1 || len(words) == 2 && words[1] == "0"
-	case "printf": // a bad format or escape can fail
-		return len(words) > 1 && !strings.ContainsAny(c, `%\`)
+	case "printf": // an option or a format directive can fail
+		return len(words) > 1 && !strings.HasPrefix(strings.TrimLeft(words[1], `"'`), "-") && !strings.Contains(c, "%")
 	}
 	return false
 }
 
 // NeverFailsWarning is the warning for a check command NeverFails reports.
 func NeverFailsWarning(cmd string) string {
-	return fmt.Sprintf("the check %s always passes, so it cannot show whether the task succeeded; check the outcome "+
-		"instead (for example a file the task creates, or a command that tests it)", Repr(strings.Trim(cmd, checkSpace)))
+	c, where := strings.Trim(cmd, checkSpace), ""
+	if strings.HasPrefix(c, "/") { // a path exists only on some systems: /bin/true does not on macOS
+		where = " where that command exists"
+	}
+	return fmt.Sprintf("the check %s always passes%s, so it cannot show whether the task succeeded; check the outcome "+
+		"instead (for example a file the task creates, or a command that tests it)", Repr(c), where)
 }
 
 // BudgetWarnings reports a spend cap that the harness of a planned cell does
