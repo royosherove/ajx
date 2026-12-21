@@ -243,9 +243,14 @@ ajx doctor trials/my-cli/trial.toml
 ajx run trials/my-cli/trial.toml
 ajx status trials/my-cli/trial.toml
 ajx status trials/my-cli/trial.toml --tail 10          # what the worker is doing right now
-ajx export trials/my-cli/trial.toml --run my-cell-r1   # shareable report.html, journey.html, asks.md
+ajx export trials/my-cli/trial.toml --run my-cell-r1   # report.html, journey.html, asks.md to hand on; read them first
 ajx console trials/my-cli                             # or review, start and watch it in a local web page
 ```
+
+`ajx export` replaces local folders (the worker's, and your home) with labels and masks
+nothing else. The three files keep the agent's commands, their output, account
+identifiers and URLs as they were recorded, a secret included if a command
+printed one. Read them before you share them.
 
 Choose `claude-code` or `kiro-cli` instead of `codex` as needed. `init` selects
 the same reporter when supported; use `--reporter` to choose another.

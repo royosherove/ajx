@@ -28,6 +28,8 @@ FAKE_HUB_TOKEN = "gh" + "p_" + "Fake0" * 8
 FAKE_MODEL_KEY = "sk" + "-" + "fake-" + "0a" * 12
 FAKE_WEB_TOKEN = "ey" + "J" + "a" * 12 + "." + "ey" + "J" + "b" * 12 + "." + "c" * 12
 FAKE_PASSWORD = "Fake-Pass-Word-1"
+MADE_UP_VALUES = ("FAKEpw9zQ", "Zq7FakeTok" + "0" * 7 + "1")   # stand-ins for {V} in the shared list of shapes
+MASK_SHAPES = HERE / "fixtures" / "issue-mask-shapes.json"
 OTHER_HOME = "/ho" + "me/" + "fakeperson"
 MAC_HOME = "/Us" + "ers/" + "fakeperson"
 FAKE_MAIL = "fake.person" + "@" + "example.com"
@@ -387,6 +389,32 @@ class AskIssueTest(unittest.TestCase):
             self.assertEqual(export_issue.mask(text, counts), want)
             self.assertEqual(counts.get("secret", 0), want.count("<secret removed>"), text)
 
+    def test_no_recorded_form_of_a_password_option_or_credential_header_leaks(self):
+        """The list is shared with the Go CLI's TestNoRecordedFormLeaks; {V} stands for a made-up value."""
+        shapes = json.loads(MASK_SHAPES.read_text(encoding="utf-8"))
+        self.assertGreater(len(shapes["masked"]), 80)
+        for value in MADE_UP_VALUES:
+            for text, want in shapes["masked"]:
+                counts = {}
+                got = export_issue.mask(text.replace("{V}", value), counts)
+                self.assertNotIn(value, got, text)
+                self.assertEqual(got, want, text)
+                self.assertEqual(counts.get("secret", 0), want.count("<secret removed>"), text)
+            for text in shapes["kept"]:
+                self.assertEqual(export_issue.mask(text.replace("{V}", value)), text.replace("{V}", value))
+
+    def test_issue_text_masks_a_list_of_arguments_a_piped_value_and_a_vendor_header(self):
+        value = MADE_UP_VALUES[0]
+        with tempfile.TemporaryDirectory() as tmp:
+            d, lay = _issue_run(tmp, [_ask("ASK-001", "Login fails", "E-001")], [
+                _tool("E-001", json.dumps(["docker", "login", "-u", "bob", "-p", value]),
+                      f"echo {value} | docker login --password-stdin\n> X-Acme-Key: {value}\n", True)])
+            text, summary = export_issue.ask_issue(d, "ASK-001", home=lay["home"])
+        self.assertNotIn(value, text)
+        self.assertEqual(summary["masked"], {"secret": 3})
+        self.assertIn('["docker", "login", "-u", "bob", "-p", <secret removed>]', text)
+        self.assertIn("echo <secret removed> | docker login --password-stdin\n> X-Acme-Key: <secret removed>", text)
+
     def test_a_uuid_keeps_its_last_group(self):
         for text in ("request id 123e4567-e89b-12d3-a456-426614174000 failed",
                      "X-Request-Id: 00000000-0000-4000-8000-123456789012", "trace=ABCDEF01-2345-6789-ABCD-123456789012."):
@@ -416,6 +444,9 @@ class AskIssueTest(unittest.TestCase):
                      "ey" + "Jaaaaaaaa" * 20000, "user" * 50000, "-u" * 150000,
                      ("://" + ":" * 199) * 1485, "-----BEGIN " * 20000, "auth=\"" * 30000, "a@b" * 60000,
                      " login" * 30000, "mysql " * 30000, "sshpass -p" * 20000, " -p" * 60000, "hf_" * 60000,
+                     "echo " * 12000, "echo x" * 10000 + "|", '","' * 20000, 'login","' * 8000, '\\"' * 30000,
+                     "--password\"," * 5000, "login <<<" * 7000, "docker login\",\"" * 4000, "stdin<<" * 9000,
+                     "sshpass\",\"-P" * 5000, "printf %s " * 6000, "-key" * 15000, "echo '" * 10000,
                      "SG." * 60000, "0a0a-" * 40000, " login <secret removed>" * 8000):
             export_issue.mask(text)
         self.assertLess(time.monotonic() - start, 20)

@@ -79,6 +79,13 @@ const (
 	markers      = `<(?:private key|secret|account|user|email) removed>`
 	quotedValue  = `(?:"(?:[^"\\\n]|\\[^\n])*"|'[^'\n]*')[^ \t\n,;})\]]*` // with what is glued to the closing quote
 	twelve       = `[0-9]{12}`
+	// A value between escaped quotes, as in a JSON text inside a JSON text: \"value\".
+	escapedValue = `\\{1,8}"[^"\\\n]*(?:\\{1,8}[^"\\\n][^"\\\n]*)*\\{1,8}"`
+	// A command recorded as a list of arguments, ["--password", "value"]: the
+	// flag's closing quote and the comma, then the value as the next item.
+	itemEnd  = `\\{0,8}["'][ \t\n]*,[ \t\n]*`
+	item     = "(?:" + escapedValue + `|"(?:[^"\\\n]|\\[^\n])*"|'[^'\n]*')[^ \t\n,;})\]]*` // with what is glued to it
+	nextItem = itemEnd + `\\{0,8}["']`                                                     // from inside one item to inside the next
 )
 
 // knownTokens are token shapes known by their prefix alone: the common ones,
@@ -100,30 +107,65 @@ var knownTokens = "(?:" + strings.Join([]string{
 	`gsk_[A-Za-z0-9]{20,}`, `xai-[A-Za-z0-9]{20,}`, `r8_[A-Za-z0-9]{20,}`, `pplx-[A-Za-z0-9]{20,}`,
 }, "|") + ")"
 
-// laterRes are later passes, over the masked text; each rule is (kept)(value)
-// and the value becomes a secret marker. First a password after -p, only for
-// the commands that take one there (-p is a port for ssh and psql): the
-// command line up to -p is kept, and it stops at ; | & so that the next
-// command's -p is left alone. Then the token shapes that no name announces,
-// where a word does not run into them.
+// laterRes are later passes, over the masked text. A rule is (kept)(value) or
+// (kept)(value)(kept): the value becomes a secret marker. A rule with no
+// group keeps its match as it is.
+//
+// First a value sent to a command that reads a password from its input: echo
+// VALUE | docker login --password-stdin, the same with <<< VALUE, and the
+// lines of a here-document (to the end of the text: when in doubt, mask). A
+// lone $VARIABLE holds no value and stays.
+//
+// Then a password after -p, only for the commands that take one there (-p is
+// a port for ssh and psql): the command line up to -p is kept, and it stops
+// at ; | & so that the next command's -p is left alone. The words of the
+// command may be the items of a list of arguments:
+// ["docker","login","-p","value"].
+//
+// Then the token shapes that no name announces, where a word does not run
+// into them.
 var laterRes, maskedAlreadyRe, uuidHeadRe = func() ([]*regexp.Regexp, *regexp.Regexp, *regexp.Regexp) {
-	line := `(?:\\\n|[^\n;|&]){0,120}?` // the same line, or the next one after a shell line continuation
-	word := "(?:" + markers + `|\\[^\n]|[^ \t\n;|&])+`
-	value := `(\$?` + quotedValue + `|\\\n[ \t]*` + word + "|" + word + ")"
-	gap := `(?:[ \t]|\\\n)`
 	edge := `(?:^|[^A-Za-z0-9_.-])` // the command word does not sit inside another word
+	word := "(?:" + markers + `|\\[^\n]|[^ \t\n;|&])+`
+	value := `(\$?` + quotedValue + "|" + escapedValue + "(?:" + word + `)?|\\\n[ \t]*` + word + "|" + word + ")"
+	rest := `[^\n;|&]{0,200}?` // the rest of one command
+	var readers []string
+	for _, w := range []string{"stdin", "login", "passw", "passphrase", "secret", "token", "credential", "kinit", "cryptsetup", "htpasswd", "ssh-add"} {
+		readers = append(readers, ci(w))
+	}
+	readsInput := "(?:" + strings.Join(append(readers, `sudo(?:[ \t]+-[A-Za-z]+)*[ \t]+-[A-Za-z]*S`, `-fd[ =]?0`), "|") + ")"
+	echo := edge + `(?:echo|printf)(?:[ \t]+-[A-Za-z]+)*[ \t]+(?:["']?%s(?:\\n)?["']?[ \t]+)?`
+	variable := `["']?\$\{?[A-Za-z_][A-Za-z0-9_]*\}?["']?`
+	echoed := `(?:"(?:[^"\\\n]|\\[^\n])*"|'[^'\n]*'|\\[^\n]|[^\n|;&"'\\])` // a | inside quotes is no pipe
+	input := strings.Join([]string{
+		echo + variable + `[ \t]*\|`,
+		readsInput + rest + `<<<[ \t]*` + variable,
+		"(" + echo + ")(" + echoed + `{1,200}?)([ \t]*\|[ \t]*` + rest + readsInput + ")",
+		"(" + echo + `)([^\n|;&]{1,200}?)([ \t]*\|[ \t]*` + rest + readsInput + ")", // a quote left open
+		"(" + readsInput + rest + `<<<[ \t]*)` + value,
+		"(" + readsInput + rest + `<<-?[ \t]*\\?["']?[A-Za-z_][A-Za-z0-9_]{0,30}["']?[^\n]{0,200}\n)([\s\S]+)`,
+	}, "|")
+	line := `(?:\\\n|,[ \t]*\n|[^\n;|&]){0,120}?` // the same line, or the next one after a line continuation or a list item
+	gap := `(?:[ \t]|\\\n|` + nextItem + ")"
+	space := `(?:[ \t]+|` + nextItem + ")"
+	p := "-p(?:" + itemEnd + `|[ \t]*)`
+	loginTools := edge + `(?:docker|podman|nerdctl|buildah|skopeo|oras|helm|oc|az|cf)(?:\.exe)?`
+	mysqlTools := edge + `(?:mysql|mariadb)(?:-?(?:dump|admin|import|check|show|pump|binlog|slap)|sh)?(?:\.exe)?`
+	plainWord := `[ \t]+[^- \t\n;|&][^ \t\n;|&]*`
 	pFlag := strings.Join([]string{
-		`(sshpass[ \t]+(?:(?:-v|-P[ \t]*[^ \t\n]+)[ \t]+){0,3}-p[ \t]*)` + value,
-		"(" + edge + `(?:docker|podman|nerdctl|buildah|skopeo|oras|helm|oc|az|cf)(?:\.exe)?(?:[ \t]+[^ \t\n;|&]+){0,3}?[ \t]+login` +
-			"(?:" + gap + line + ")??" + gap + `-p[ \t]*)` + value, // also helm registry login, az acr login
-		"(" + edge + `(?:mysql|mariadb)(?:-?(?:dump|admin|import|check|show|pump|binlog|slap)|sh)?(?:\.exe)?` +
-			"(?:" + gap + line + ")??" + gap + "-p)" + value, // -p VALUE, with a space, names a database
+		// Not a password: `login` run as a program inside a container, and -port after plain words.
+		loginTools + `(?:[ \t]+compose)?[ \t]+exec(?:[ \t]+-[^ \t\n;|&]+)*` + plainWord + `[ \t]+login[ \t]+-p[ \t]+[^ \t\n;|&]+`,
+		mysqlTools + "(?:" + plainWord + `){0,6}[ \t]+-port(?:[ \t=\n]|$)`,
+		"(sshpass" + space + `(?:(?:-v|-P[ \t]*[^ \t\n]+|-P` + nextItem + `[^"'\\\n]*)` + space + "){0,3}" + p + ")" + value,
+		"(" + loginTools + `(?:[ \t]+[^ \t\n;|&]+|` + nextItem + `[^"'\\\n]{0,80}){0,3}?` + space + "login" +
+			"(?:" + gap + line + ")??" + gap + p + ")" + value, // also helm registry login, az acr login
+		"(" + mysqlTools + "(?:" + gap + line + ")??" + gap + "-p)" + value, // -p VALUE, with a space, names a database
 	}, "|")
 	tokens := strings.Join([]string{
 		`(^|[^A-Za-z0-9]|\\[nrt])(` + knownTokens + `)`, // \n: a line end written out, as in JSON
 		`(hooks\.slack\.com/(?:services|workflows|triggers)/)([A-Za-z0-9/_+-]{20,})`,
 	}, "|")
-	return []*regexp.Regexp{regexp.MustCompile(pFlag), regexp.MustCompile(tokens)},
+	return []*regexp.Regexp{regexp.MustCompile(input), regexp.MustCompile(pFlag), regexp.MustCompile(tokens)},
 		regexp.MustCompile("^(?:" + markers + `|["'\\ \t\n])+$`), // markers, quotes and a line continuation only
 		regexp.MustCompile(`^[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-$`) // 24 characters
 }()
@@ -155,7 +197,7 @@ var maskRe, maskRules = func() (*regexp.Regexp, []maskRule) {
 	// After name= or name: a quoted value, a YAML block, the rest of the line, or else the next line: when in doubt, mask.
 	value := "(?:" + quoted + `|[|>][-+]?[ \t]*\n(?:[ \t]+[^\n]*\n?)+|[^\n]+|\n[^\n]+)`
 	// A flag's value: quoted, on the next line after a shell line continuation, or one word.
-	flagValue := "(?:" + quoted + `|\\\n[ \t]*[^ \t\n]+|[^ \t\n\]]+)`
+	flagValue := "(?:" + quoted + "|" + escapedValue + `[^ \t\n\]]*|\\\n[ \t]*[^ \t\n]+|[^ \t\n\]]+)`
 	dashes := `-{4,5} ?`
 	keyWords := ` [A-Za-z0-9 ]{0,40}` + ci("private") + " " + ci("key") + `[A-Za-z0-9 ]{0,40} ?-{4,5}`
 	keyBlock := dashes + ci("begin") + keyWords
@@ -181,11 +223,17 @@ var maskRe, maskRules = func() (*regexp.Regexp, []maskRule) {
 		{kind: "secret", pattern: `xox[abeprs]-[A-Za-z0-9-]{10,}`, replacement: secret},
 		{kind: "secret", pattern: `AIza[A-Za-z0-9_-]{35}`, replacement: secret},
 		{kind: "secret", pattern: `eyJ[A-Za-z0-9_-]{8,500}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]*`, replacement: secret},
+		{pattern: "--?" + name + "[-_.]" + ci("stdin") + `[ \t]*<<`}, // --password-stdin <<< value: the input pass reads it
+		{kind: "secret", pattern: "(--?" + name + secretWords + name + itemEnd + ")" + item, replacement: secret},
+		{kind: "secret", pattern: "(--?" + name + exactWords + itemEnd + ")" + item, replacement: secret},
+		{kind: "account", pattern: "(--?" + name + accountWords + itemEnd + ")" + item, replacement: account},
 		{kind: "secret", pattern: "(--?" + name + secretWords + name + `[ \t]+)` + flagValue, replacement: secret},
 		{kind: "secret", pattern: "(--?" + name + exactWords + `[ \t]+)` + flagValue, replacement: secret},
 		{kind: "secret", pattern: `(-u[ \t]*)[^ \t\n:]{1,64}:` + flagValue, replacement: secret},
 		{kind: "secret", pattern: "(" + secretWords + name + sep + ")" + value, replacement: secret},
 		{kind: "secret", pattern: "(" + exactWords + sep + ")" + value, replacement: secret},
+		// A header whose name ends in -Key, whatever the vendor: X-Acme-Key: value.
+		{kind: "secret", pattern: "(-" + ci("key") + `\\{0,8}["']?\]?[ \t]*:[ \t]*)` + value, replacement: secret},
 		{kind: "account", pattern: "(--?" + name + accountWords + `[ \t]+)` + flagValue, replacement: account},
 		{kind: "account", pattern: "(" + accountWords + sep + ")" + value, replacement: account},
 		{kind: "account", pattern: `(arn:aws[a-z-]{0,20}:[a-z0-9-]{0,40}:[a-z0-9-]{0,40}:)[0-9]{12}(?::[^ \t\n"',]*)?`, replacement: account},
@@ -230,19 +278,17 @@ func maskLater(re *regexp.Regexp, text string, counts map[string]int) string {
 	last := 0
 	for _, m := range matches {
 		b.WriteString(text[last:m[0]])
-		for g := 1; 2*g < len(m); g += 2 { // each rule: what is kept, then the value
-			if m[2*g] < 0 {
-				continue
+		g := 1 // the matched rule's first group: what is kept, then the value, then what is kept after it
+		for 2*g < len(m) && m[2*g] < 0 {
+			g++
+		}
+		if 2*g >= len(m) || maskedAlreadyRe.MatchString(text[m[2*g+2]:m[2*g+3]]) {
+			b.WriteString(text[m[0]:m[1]]) // a rule that keeps its match, or an earlier pass has masked it
+		} else {
+			if counts != nil {
+				counts["secret"]++
 			}
-			if maskedAlreadyRe.MatchString(text[m[2*g+2]:m[2*g+3]]) {
-				b.WriteString(text[m[0]:m[1]]) // an earlier pass has masked it
-			} else {
-				if counts != nil {
-					counts["secret"]++
-				}
-				b.WriteString(text[m[2*g]:m[2*g+1]] + secretMarker)
-			}
-			break
+			b.WriteString(text[m[2*g]:m[2*g+1]] + secretMarker + text[m[2*g+3]:m[1]])
 		}
 		last = m[1]
 	}
