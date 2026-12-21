@@ -1,9 +1,11 @@
 """Trial file (trial.toml) loading, validation and plugin resolution."""
 
+import json
 import os
 import random
 import re
 import shlex
+import stat
 import tomllib
 from pathlib import Path
 
@@ -512,12 +514,37 @@ def _own_folders(spec):
 def _output_of_trial_in(folder, fixture):
     """Whether folder is the output folder of a trial whose trial.toml is inside the fixture: ajx's own
     reports, not the person's files. An output folder kept as data (its trial is elsewhere) is the person's."""
+    path = os.path.join(folder, "matrix-plan.json")
     try:
-        plan = read_json(Path(folder) / "matrix-plan.json", None)
-    except (OSError, ValueError):
+        # ajx writes a small regular file; a pipe or a huge file of that name is not one of its plans.
+        info = os.stat(path)
+        if not stat.S_ISREG(info.st_mode) or info.st_size > _MAX_PLAN_BYTES:
+            return False
+        with open(path, encoding="utf-8") as handle:
+            plan = json.load(handle, parse_constant=_not_json)   # NaN and Infinity are not JSON; Go refuses them
+    except (OSError, ValueError, RecursionError):
         return False
     trial = plan.get("trial_file") if isinstance(plan, dict) else None
-    return isinstance(trial, str) and trial != "" and _inside(str(Path(trial).resolve()), fixture)
+    # ajx records the full path.
+    return isinstance(trial, str) and os.path.isabs(trial) and _inside(str(Path(trial).resolve()), fixture)
+
+
+_MAX_PLAN_BYTES = 16 << 20
+
+
+def _not_json(name):
+    raise ValueError(f"{name} is not JSON")
+
+
+def _own_above(real, fixture):
+    """Whether a link's target is inside a console's state folder or inside the output folder of a trial in
+    the fixture. The walk itself never enters those; only a link can lead into the middle of one."""
+    folder = os.path.dirname(real)
+    while folder != os.path.dirname(folder):
+        if os.path.basename(folder) == ".ajx-console" or _output_of_trial_in(folder, fixture):
+            return True
+        folder = os.path.dirname(folder)
+    return False
 
 
 def fixture_problem(spec, copying=False):
@@ -587,6 +614,8 @@ def fixture_filter(spec, dst=None):
                         if not entry.is_dir():
                             continue
                         target = os.path.realpath(entry.path, strict=True)
+                        if _own_above(target, fixture):
+                            continue
                     elif not entry.is_dir():
                         continue
                 except OSError:
@@ -608,9 +637,11 @@ def fixture_filter(spec, dst=None):
         out = []
         for name in names:
             path = os.path.join(folder, name)
-            if os.path.islink(path) or os.path.isdir(path):
+            link = os.path.islink(path)
+            if link or os.path.isdir(path):
                 try:
-                    if left_out(os.path.realpath(path, strict=True)):
+                    real = os.path.realpath(path, strict=True)
+                    if (link and _own_above(real, fixture)) or left_out(real):
                         out.append(name)
                 except OSError:
                     pass

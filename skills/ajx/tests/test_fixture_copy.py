@@ -92,9 +92,24 @@ class FixtureCopyTests(unittest.TestCase):
         (self.repo / "trials/other/.ajx-console").mkdir()
         (self.repo / "trials/other/.ajx-console/server.json").write_text("{}\n")
         (self.repo / "all-workspaces").symlink_to(self.elsewhere)   # the workspace root itself, by a link
+        # Links into the middle of ajx's folders are left out; a pipe or a relative path is not ajx's plan.
+        self.links((("links/runs", "../trials/other/ajx-reports/p/other/runs"),
+                    ("links/key.json", "../trials/other/.ajx-console/server.json"),
+                    ("links/ci-runs", "../ci-out/build-1/runs")))
+        (self.repo / "pipes").mkdir()
+        os.mkfifo(self.repo / "pipes" / "matrix-plan.json")
+        plan("docs/relative-report", "trials/x/trial.toml")
+        (self.repo / "docs/nan-report").mkdir()
+        (self.repo / "docs/nan-report/matrix-plan.json").write_text('{"trial_file": "%s", "x": NaN}' % self.trial)
+        leave_out = specmod.fixture_filter(self.load(self.elsewhere))
+        self.assertEqual(leave_out(str(self.repo / "links"), ["runs", "key.json", "ci-runs"]), ["runs", "key.json", "ci-runs"])
+        self.assertEqual(leave_out(str(self.repo / "docs"), ["example-report", "relative-report", "nan-report"]), [])
+        shutil.rmtree(self.repo / "pipes")   # the copy itself cannot read a pipe, as before
         runner.run_matrix(self.load(self.elsewhere), stages=["prepare", "teardown", "release", "archive"],
                           synthesize=False, log=lambda _: None)
-        self.assertEqual(self.workspaces()["f-r1"], sorted(PERSON_FILES + ["docs/example-report/matrix-plan.json"]))
+        self.assertEqual(self.workspaces()["f-r1"], sorted(PERSON_FILES + [
+            "docs/example-report/matrix-plan.json", "docs/relative-report/matrix-plan.json",
+            "docs/nan-report/matrix-plan.json"]))
 
     def test_a_link_that_leads_back_is_refused_before_anything_is_made(self):
         self.links(LOOP)

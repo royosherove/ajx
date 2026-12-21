@@ -46,12 +46,31 @@ const consoleState = ".ajx-console"
 // trial.toml is inside the fixture: ajx's own reports, not the person's files.
 // An output folder kept as data (its trial is elsewhere) is the person's.
 func outputOfTrialIn(dir, fixture string) bool {
-	plan, err := util.ReadJSON(filepath.Join(dir, "matrix-plan.json"), nil)
+	path := filepath.Join(dir, "matrix-plan.json")
+	// ajx writes a small regular file; a pipe or a huge file of that name is not one of its plans.
+	if st, err := os.Stat(path); err != nil || !st.Mode().IsRegular() || st.Size() > maxPlanBytes {
+		return false
+	}
+	plan, err := util.ReadJSON(path, nil)
 	if err != nil {
 		return false
 	}
 	trial := util.S(util.Get(util.Map(plan), "trial_file"))
-	return trial != "" && inside(Resolve(trial), fixture)
+	return filepath.IsAbs(trial) && inside(Resolve(trial), fixture) // ajx records the full path
+}
+
+const maxPlanBytes = 16 << 20
+
+// ownAbove reports whether a link's target is inside a console's state folder
+// or inside the output folder of a trial in the fixture. The walk itself never
+// enters those; only a link can lead into the middle of one.
+func ownAbove(real, fixture string) bool {
+	for dir := filepath.Dir(real); dir != filepath.Dir(dir); dir = filepath.Dir(dir) {
+		if filepath.Base(dir) == consoleState || outputOfTrialIn(dir, fixture) {
+			return true
+		}
+	}
+	return false
 }
 
 // FixtureProblem names the setting to change when task.fixture_dir is itself
@@ -158,7 +177,7 @@ func FixtureFilter(sp M, dst string) (func(path string) bool, error) {
 				if err != nil || !st.IsDir() {
 					continue
 				}
-				if target, err = filepath.EvalSymlinks(path); err != nil {
+				if target, err = filepath.EvalSymlinks(path); err != nil || ownAbove(target, fixture) {
 					continue
 				}
 			} else if !e.IsDir() {
@@ -184,6 +203,12 @@ func FixtureFilter(sp M, dst string) (func(path string) bool, error) {
 	}
 	return func(path string) bool {
 		real, err := filepath.EvalSymlinks(path)
-		return err == nil && leftOut(real)
+		if err != nil {
+			return false
+		}
+		if st, err := os.Lstat(path); err == nil && st.Mode()&os.ModeSymlink != 0 && ownAbove(real, fixture) {
+			return true
+		}
+		return leftOut(real)
 	}, nil
 }

@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 )
 
@@ -68,14 +69,38 @@ func TestFixtureFilterLeavesOutOtherTrialsOfTheSameRepo(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	plan("docs/relative-report", "trials/x/trial.toml") // ajx records the full path; this is not its plan
+	// Links into the middle of ajx's folders, and one into the person's report folder.
+	if err := os.WriteFile(filepath.Join(repo, "trials/other/.ajx-console/server.json"), []byte("{}\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for name, target := range map[string]string{"links/runs": "../trials/other/ajx-reports/p/other/runs",
+		"links/key.json": "../trials/other/.ajx-console/server.json", "links/ci-runs": "../ci-out/build-1/runs",
+		"links/example-runs": "../docs/example-report/runs"} {
+		if err := os.MkdirAll(filepath.Dir(filepath.Join(repo, name)), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(target, filepath.Join(repo, name)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// A pipe named like a plan file must not hold the check up.
+	if err := os.Mkdir(filepath.Join(repo, "pipes"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := syscall.Mkfifo(filepath.Join(repo, "pipes", "matrix-plan.json"), 0o644); err != nil {
+		t.Fatal(err)
+	}
 	leaveOut, err := FixtureFilter(sp, "")
 	if err != nil {
 		t.Fatal(err)
 	}
 	for path, want := range map[string]bool{
 		"trials/other/ajx-reports/p/other": true, "ci-out/build-1": true, "trials/other/.ajx-console": true,
-		"trials/other": false, "trials/other/ajx-reports": false, "ci-out": false,
+		"links/runs": true, "links/key.json": true, "links/ci-runs": true,
+		"trials/other": false, "trials/other/ajx-reports": false, "ci-out": false, "links": false, "links/example-runs": false,
 		"docs/example-report": false, "docs/example-report/runs": false, "docs/broken-report": false, "docs/empty": false,
+		"docs/relative-report": false, "pipes": false,
 	} {
 		if got := leaveOut(filepath.Join(repo, path)); got != want {
 			t.Errorf("%s: left out %v, want %v", path, got, want)
