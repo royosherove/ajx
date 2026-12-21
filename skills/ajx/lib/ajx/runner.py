@@ -906,8 +906,9 @@ class Run:
 
     # ------------------------------------------------------------------ driver
 
-    def _cleanup_interrupted(self, stage, keep_workspace):
-        """Try each cleanup step once; keep failed release recoverable and the interruption intact."""
+    def _cleanup_interrupted(self, stage, keep_workspace, prepared=False):
+        """Try each cleanup step once; keep failed release recoverable and the interruption intact.
+        `prepared`: prepare had finished when the stop came before the worker started, so teardown runs."""
         cleanup = self.state["interruption_cleanup"] = {"stage": stage, "at": now(), "steps": {}}
 
         def attempt(name, action):
@@ -942,7 +943,7 @@ class Run:
             # Harness.run reaps an interrupted launch and cancels container workers.
             # A completed execution can still have descendants retained for verification.
             attempt("stop_processes", stop_processes)
-            if self.done("prepare") and self.status("execute") in TERMINAL \
+            if (prepared or self.done("prepare") and self.status("execute") in TERMINAL) \
                     and not self.done("teardown") and stage != "teardown":
                 attempt("teardown", self.stage_teardown)
             if not released():
@@ -1062,10 +1063,12 @@ class Run:
                     break
             except BaseException as exc:
                 try:
-                    # A parallel run stopped while this attempt prepared: the worker never started. The
-                    # stage is still closed as interrupted (a task is not run later in this attempt, and
-                    # teardown must undo what setup made), with a note that says so.
+                    # A parallel run stopped while this attempt prepared: the worker never started. Close
+                    # prepare as interrupted, as a stop during prepare does (a rerun then runs no check
+                    # and no report for a task that never ran), and tear down what setup made.
                     unstarted = stage == "execute" and self.status("execute") != "running"
+                    if unstarted:
+                        stage = "prepare"
                     if stage == "execute":
                         execution = self.state.get("execute") or {}
                         self.state["execute"] = {**execution, "stop_reason": "interrupted", "interrupted": True,
@@ -1074,7 +1077,7 @@ class Run:
                         self.mark(stage, "interrupted", note="stopped before the worker started; the task did not run"
                                   if unstarted else "execution interrupted; keeping captured evidence")
                     finally:
-                        self._cleanup_interrupted(stage, keep_workspace)
+                        self._cleanup_interrupted(stage, keep_workspace, prepared=unstarted)
                 except BaseException as cleanup_exc:
                     exc.add_note(f"AJX interruption cleanup also failed: {type(cleanup_exc).__name__}")
                 raise

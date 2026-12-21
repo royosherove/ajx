@@ -309,11 +309,18 @@ class ParallelStopTest(unittest.TestCase):
         for state in self.stop_in_setup('[[setup]]\nrun = "echo setup >> setup-began; sleep 3"\n'):
             stages = {name: record.get("status") for name, record in state["stages"].items()}
             self.assertEqual((stages.get("prepare"), stages.get("execute"), stages.get("teardown")),
-                             ("done", "interrupted", "done"), stages)
-            self.assertIn("before the worker started", state["stages"]["execute"]["note"])
-            self.assertNotIn("pid", state["execute"])
+                             ("interrupted", None, "done"), stages)
+            self.assertIn("before the worker started", state["stages"]["prepare"]["note"])
+            self.assertNotIn("execute", state, "an execute that never started must not be recorded")
         self.assertEqual((self.tmp / "teardown-ran").read_text().count("teardown"), 2,
                          "what setup made must be torn down")
+        # A rerun runs no check and no report for a task that never ran, and starts no worker.
+        code, out, err = self.finish(self.start(self.tmp / "trial.toml"))
+        self.assertNotIn("Traceback", err)
+        self.assertEqual(_pids(self.pids), [])
+        self.assertFalse((self.tmp / "later-stages").exists(), "a check ran for a task that never ran")
+        self.assertFalse((self.tmp / "reporter-calls").exists(), "the reporter was called for a task that never ran")
+        self.assertEqual((self.tmp / "teardown-ran").read_text().count("teardown"), 2)
 
     def test_a_stop_during_setup_starts_no_further_setup_command(self):
         setup = ('[[setup]]\nrun = "echo setup >> setup-began; sleep 3"\n'
