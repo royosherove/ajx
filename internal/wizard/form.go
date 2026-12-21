@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -280,11 +281,39 @@ func Ask(o *Options, x IO) error {
 			return err
 		}
 	}
-	if err := run(
+	limits := []huh.Field{
 		huh.NewInput().Title("Time limit for the worker (seconds)").Description(timeLimitHelp).Placeholder(strconv.Itoa(DefaultTimeout)).
 			Value(&timeout).Validate(intValidator("the time limit", true)),
 		huh.NewInput().Title("Attempts per worker").Description(attemptsHelp).Placeholder("1").
 			Value(&reps).Validate(intValidator("attempts", true)),
+	}
+	budget := ""
+	if o.MaxBudgetUSD != nil {
+		budget = strconv.FormatFloat(*o.MaxBudgetUSD, 'g', -1, 64)
+	}
+	if EnforcesBudget(o.Harness) {
+		// Asked only where it is enforced: a cap that does nothing would look like protection.
+		title := "Spend limit per worker run (USD)"
+		help := o.Harness + " stops a worker that reaches it. Reporting calls cost extra."
+		if x.Accessible || os.Getenv("ACCESSIBLE") != "" {
+			// The line-based form prints titles only: say it all there,
+			// and what Enter keeps (unless that is a flag value init refuses).
+			title += ". " + help
+			if value, err := spendLimit(budget); err == nil {
+				keeps := strconv.Itoa(DefaultBudgetUSD)
+				if value != nil {
+					keeps = budget
+				}
+				title += " Enter keeps " + keeps
+			}
+		}
+		limits = append(limits, huh.NewInput().Title(title).Description(help).
+			Placeholder(strconv.Itoa(DefaultBudgetUSD)).Value(&budget).Validate(func(s string) error {
+			_, err := spendLimit(s)
+			return err
+		}))
+	}
+	limits = append(limits,
 		huh.NewInput().Title("Starting files (optional)").Description("A folder copied into every fresh workspace").
 			Value(&o.Fixture).Validate(func(s string) error {
 			if strings.TrimSpace(s) == "" {
@@ -299,8 +328,17 @@ func Ask(o *Options, x IO) error {
 			huh.NewOption("This machine, in a fresh folder (not a sandbox)", "local"),
 			huh.NewOption("A container (a prepared local Docker image)", "container"),
 		).Value(&env),
-	); err != nil {
+	)
+	if err := run(limits...); err != nil {
 		return err
+	}
+	if EnforcesBudget(o.Harness) {
+		// A typed answer that is not an amount is refused on the spot. What
+		// is left here is a flag value kept by Enter in the line-based form
+		// (left for Resolve to refuse) or input that ended (the default).
+		if value, err := spendLimit(budget); err == nil {
+			o.MaxBudgetUSD = value
+		}
 	}
 	if env == "container" {
 		if err := run(huh.NewInput().Title("Container image").
@@ -381,6 +419,19 @@ func askModel(title, harness string, value *string, x IO) error {
 		*value = resolved
 	}
 	return err
+}
+
+// spendLimit reads the spend limit answer: empty keeps the default (nil).
+func spendLimit(s string) (*float64, error) {
+	s = strings.TrimSpace(s)
+	if s == "" {
+		return nil, nil
+	}
+	v, err := strconv.ParseFloat(s, 64)
+	if err != nil || math.IsNaN(v) || math.IsInf(v, 0) || v <= 0 {
+		return nil, errors.New("the spend limit must be a number above 0, for example 5")
+	}
+	return &v, nil
 }
 
 // checkPrompt is what the form asks for one kind of check: a title, and a
