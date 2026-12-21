@@ -4,6 +4,7 @@ package export
 // planted secret, name and address below is invented and built from pieces.
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
@@ -718,6 +719,123 @@ func TestPasswordAfterPIsMasked(t *testing.T) {
 		}
 		if counts["secret"] != strings.Count(c[1], "<secret removed>") {
 			t.Errorf("Mask(%q) counted %d secrets", c[0], counts["secret"])
+		}
+	}
+}
+
+// madeUpValues stand in for {V} in the list of shapes that both CLIs read.
+var madeUpValues = []string{"FAKEpw9zQ", "Zq7FakeTok" + strings.Repeat("0", 7) + "1"}
+
+func maskShapes(t *testing.T) (masked [][2]string, kept []string) {
+	t.Helper()
+	data, err := os.ReadFile(filepath.Join(paritytest.Root(), "skills", "ajx", "tests", "fixtures", "issue-mask-shapes.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	// {K} stands for the two words that open a key block: the file itself must pass the secret scan.
+	data = bytes.ReplaceAll(data, []byte("{K}"), []byte("PRIVATE"+" KEY"))
+	var shapes struct {
+		Masked [][2]string `json:"masked"`
+		Kept   []string    `json:"kept"`
+	}
+	if err := json.Unmarshal(data, &shapes); err != nil {
+		t.Fatal(err)
+	}
+	if len(shapes.Masked) <= 80 || len(shapes.Kept) == 0 {
+		t.Fatalf("the list of shapes is short: %d masked, %d kept", len(shapes.Masked), len(shapes.Kept))
+	}
+	return shapes.Masked, shapes.Kept
+}
+
+// TestNoRecordedFormLeaks: the value after a password or token option and the
+// value of a credential header are masked in every form a command is recorded
+// in. The list is shared with the Python CLI's test of the same name.
+func TestNoRecordedFormLeaks(t *testing.T) {
+	masked, kept := maskShapes(t)
+	for _, value := range madeUpValues {
+		for _, c := range masked {
+			counts := map[string]int{}
+			got := Mask(strings.ReplaceAll(c[0], "{V}", value), counts)
+			if strings.Contains(got, value) || got != c[1] {
+				t.Errorf("Mask(%q) = %q, want %q", c[0], got, c[1])
+			}
+			if counts["secret"] != strings.Count(c[1], "<secret removed>") {
+				t.Errorf("Mask(%q) counted %d secrets", c[0], counts["secret"])
+			}
+		}
+		for _, text := range kept {
+			text = strings.ReplaceAll(text, "{V}", value)
+			if got := Mask(text, nil); got != text {
+				t.Errorf("Mask(%q) = %q, want it kept", text, got)
+			}
+		}
+	}
+}
+
+// TestMaskShapesParityWithPython: both CLIs give the same bytes and counts
+// for every shape of the list, alone, inside a longer text, and as a JSON
+// text (where a quote and a line end are written out).
+func TestMaskShapesParityWithPython(t *testing.T) {
+	paritytest.Python(t)
+	masked, kept := maskShapes(t)
+	var texts []string
+	for _, value := range madeUpValues {
+		for _, c := range masked {
+			text := strings.ReplaceAll(c[0], "{V}", value)
+			texts = append(texts, text, "$ "+text+" # then\nnext "+text+"\n", `{"command":`+compactJSON(text)+"}")
+		}
+		for _, text := range kept {
+			texts = append(texts, strings.ReplaceAll(text, "{V}", value))
+		}
+	}
+	dir := t.TempDir()
+	writeFile(t, filepath.Join(dir, "texts.json"), compactJSON(texts))
+	out := paritytest.Run(t, dir, "-c", `import json, sys; sys.path.insert(0, sys.argv[1])
+from ajx import export_issue
+rows = []
+for text in json.load(open("texts.json", encoding="utf-8")):
+    counts = {}
+    rows.append([export_issue.mask(text, counts), counts])
+print(json.dumps(rows))`, filepath.Join(paritytest.Root(), "skills", "ajx", "lib"))
+	var rows [][2]json.RawMessage
+	if err := json.Unmarshal([]byte(out), &rows); err != nil || len(rows) != len(texts) {
+		t.Fatal(err, len(rows), len(texts))
+	}
+	for i, text := range texts {
+		counts := map[string]int{}
+		got := Mask(text, counts)
+		var want string
+		wantCounts := map[string]int{}
+		if err := json.Unmarshal(rows[i][0], &want); err != nil {
+			t.Fatal(err)
+		}
+		if err := json.Unmarshal(rows[i][1], &wantCounts); err != nil {
+			t.Fatal(err)
+		}
+		if got != want || compactJSON(counts) != compactJSON(wantCounts) {
+			t.Errorf("Mask(%q): go %q %v, python %q %v", text, got, counts, want, wantCounts)
+		}
+	}
+}
+
+// TestIssueTextMasksAListOfArgumentsAPipedValueAndAVendorHeader: the three
+// forms, through the whole export.
+func TestIssueTextMasksAListOfArgumentsAPipedValueAndAVendorHeader(t *testing.T) {
+	value := madeUpValues[0]
+	runDir, l := issueRun(t, []any{askOf("ASK-001", "Login fails", "E-001")}, []util.M{
+		tool("E-001", `["docker", "login", "-u", "bob", "-p", "`+value+`"]`,
+			"echo "+value+" | docker login --password-stdin\n> X-Acme-Key: "+value+"\n", true)}, nil)
+	text, summary := issueText(t, runDir, l, "ASK-001")
+	if strings.Contains(text, value) {
+		t.Errorf("the made-up value is in the text:\n%s", text)
+	}
+	if got := compactJSON(summary["masked"]); got != `{"secret":3}` {
+		t.Errorf("masked = %s", got)
+	}
+	for _, want := range []string{`["docker", "login", "-u", "bob", "-p", <secret removed>]`,
+		"echo <secret removed> | docker login --password-stdin\n> X-Acme-Key: <secret removed>"} {
+		if !strings.Contains(text, want) {
+			t.Errorf("%q is not in the text:\n%s", want, text)
 		}
 	}
 }
