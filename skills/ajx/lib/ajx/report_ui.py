@@ -161,6 +161,17 @@ def cleanup_status(cleanup):
     return _value(cleanup.get("status")) if isinstance(cleanup, dict) else _value(cleanup)
 
 
+def _no_environment(run):
+    """True when the run worked in a plain local folder: no environment record, no cleanup record, the local runner."""
+    return (run.get("environment_cleanup") is None and run.get("execution_environment") in (None, {})
+            and _record(run.get("runner")).get("type") == "local")
+
+
+def run_cleanup_status(run):
+    """The cleanup status of a run; a run in a plain local folder has nothing to release."""
+    return "not needed" if _no_environment(run) else cleanup_status(run.get("environment_cleanup"))
+
+
 def cleanup_problem(cleanup):
     record = _record(cleanup)
     failed = record.get("failed")
@@ -187,7 +198,7 @@ def configuration_values(run):
         ("Skills mode / selection (declared)", extension_summary(configuration, "skills")),
         ("Plugins mode / selection (declared)", extension_summary(configuration, "plugins")),
         ("Hooks mode / selection (declared)", extension_summary(configuration, "hooks")),
-        ("Environment cleanup", cleanup_status(run.get("environment_cleanup"))),
+        ("Environment cleanup", run_cleanup_status(run)),
     ]
 
 
@@ -321,9 +332,11 @@ def configuration_section(run):
     if notes:
         out.append('<h3>Profile limitations</h3><ul>' + "".join(f"<li>{esc(note)}</li>" for note in notes) + "</ul>")
     cleanup = run.get("environment_cleanup")
-    out.append('<h3>Environment cleanup</h3>' + badge(cleanup_status(cleanup), "bad" if cleanup_problem(cleanup) else ""))
+    out.append('<h3>Environment cleanup</h3>' + badge(run_cleanup_status(run), "bad" if cleanup_problem(cleanup) else ""))
     if cleanup is not None:
         out.append(f'<pre>{esc(json.dumps(cleanup, indent=2, ensure_ascii=False))}</pre>')
+    elif _no_environment(run):
+        out.append('<p class="small">No environment was recorded for this run and its recorded runner is local, a plain local folder, so AJX had nothing to release.</p>')
     out.append('<p class="small">Environment release is separate from task teardown and task verification.</p></section>')
     return "".join(out)
 

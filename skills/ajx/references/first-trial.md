@@ -81,5 +81,6 @@ from `runs[]`: was the outcome verified (`verified`), did cleanup and reporting 
 
 ## More
 
-A real small trial to copy: `<skill-dir>/examples/jq-smoke`. The full guide: `ajx docs guide`.
+A real small trial to copy: `<skill-dir>/examples/jq-smoke` (two live workers and a reporter: it
+calls models). The full guide: `ajx docs guide`.
 Planning: `ajx docs briefing`. The console: `ajx docs console`.
