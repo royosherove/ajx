@@ -823,6 +823,59 @@ class SettingsAndErrorsTest(DemoCase):
         self.assertEqual(set(vocab["meanings"]), set(vocab["labels"]))
 
 
+class OneAttemptButtonTest(ServerCase):
+    """A button on one attempt acts on that attempt only: the page names the exact command and every model
+    call it can make, the server starts that command, and the other attempt's files stay byte for byte the same."""
+
+    @staticmethod
+    def _bytes(folder):
+        return {str(p.relative_to(folder)): p.read_bytes() for p in sorted(folder.rglob("*")) if p.is_file()}
+
+    def _idle(self, count):
+        def ready():
+            snap = self.state()
+            done = [r for r in snap["runs"] if r["complete"]]
+            return snap if snap["process"]["state"] == "idle" and len(done) >= count else None
+        return _until(ready, 180)
+
+    def test_a_recovery_button_acts_on_its_attempt_only(self):
+        self.trial.write_text(console.set_value(self.trial.read_text(), "trial", "repetitions", 2))
+        self.assertEqual(self.request("/api/start", {"plan": self.state()["plan"]["sha"]})[0], 202)
+        self._idle(2)
+        state_path = self.out() / "runs" / "demo-r1" / "state.json"
+        state = read_json(state_path)
+        state["stages"]["extract"]["status"] = "error"  # the analysis failed: the page offers the button
+        write_json(state_path, state)
+
+        recovery = next(r for r in self.state()["runs"] if r["id"] == "demo-r1")["recovery"]
+        self.assertEqual([(x["stages"], x["command"], x["confirm"]) for x in recovery], [(
+            "extract,measure,render", "ajx run <trial> --runs demo-r1 --stages extract,measure,render",
+            "Re-run the analysis for attempt demo-r1 only?\n\n- 1 reporter model call for this attempt.\n"
+            "- 1 more to group the asks across all 2 attempts again (the matrix synthesis), when two or more attempts "
+            "have asks.\n\nAt most 2 model calls. The other attempts' files are not changed.")])
+        self.assertEqual(console._analysis_confirm("demo-r1", 1),
+                         "Re-run the analysis for attempt demo-r1?\n\n1 reporter model call.")
+
+        other = self.out() / "runs" / "demo-r2"
+        for stages in ("extract,measure,render", "teardown,render"):
+            before = self._bytes(other)
+            status, _, raw = self.request("/api/stages", {"run": "demo-r1", "stages": stages})
+            self.assertEqual(status, 200, raw)
+            jobs = lambda kind: [e for e in console.read_entries(self.trial)[0] if e["kind"] == kind]  # noqa: E731
+            _until(lambda: self.state()["process"]["state"] == "idle"
+                   and len(jobs("job_finished")) == len(jobs("job_started")), 120)  # this job's own end, not an earlier one's
+            started = [e for e in console.read_entries(self.trial)[0] if e["kind"] == "job_started"][-1]
+            self.assertTrue(started["command"].endswith(f"--runs demo-r1 --stages {stages}"), started["command"])
+            self.assertEqual(started["run"], "demo-r1")
+            finished = [e for e in console.read_entries(self.trial)[0] if e["kind"] == "job_finished"][-1]
+            self.assertEqual(finished.get("exit_code"), 0, finished)
+            self.assertEqual(self._bytes(other), before, f"{stages} for demo-r1 changed the files of demo-r2")
+        self.assertEqual(read_json(state_path)["stages"]["extract"]["status"], "done")
+        # an attempt that is not there is refused before anything starts
+        status, _, raw = self.request("/api/stages", {"run": "demo-r9", "stages": "teardown,render"})
+        self.assertEqual((status, json.loads(raw)["error"]), (400, "run 'demo-r9' not found"))
+
+
 class RunAgainTest(ServerCase):
     def _complete(self, count):
         def ready():
