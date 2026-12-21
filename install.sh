@@ -162,33 +162,74 @@ link_destination() {
     ln -s "$target" "$path"
 }
 
+# Literal $HOME keeps this startup line portable and out of public artifacts.
+path_line='case ":$PATH:" in *:"$HOME/.local/bin":*) ;; *) export PATH="$HOME/.local/bin:$PATH" ;; esac # AJX installer'
+
+old_installer_bash_profile() {
+    # Installers before this one made ~/.bash_profile for a Bash user who had
+    # none. Bash reads only the first of ~/.bash_profile, ~/.bash_login and
+    # ~/.profile, so that file hides the other two from every login shell.
+    # True only for a plain file with exactly those bytes that hides a file.
+    local file="$HOME/.bash_profile"
+    [[ -f "$file" && ! -L "$file" ]] || return 1
+    [[ -e "$HOME/.bash_login" || -e "$HOME/.profile" ]] || return 1
+    [[ "$(cat "$file" 2>/dev/null; printf x)" == $'\n'"$path_line"$'\n'x ]]
+}
+
+old_installer_notice() {
+    printf '%s\n' 'AJX install: ~/.bash_profile holds only the PATH line of an earlier AJX installer.' \
+        'Bash login shells read it and skip ~/.bash_login and ~/.profile. To repair, run the' \
+        'install one-liner again (docs/INSTALL.md), or delete ~/.bash_profile yourself.' >&2
+}
+
 configure_path() {
-    local file line shell_name
-    # Literal $HOME keeps these startup lines portable and out of public artifacts.
-    line='case ":$PATH:" in *:"$HOME/.local/bin":*) ;; *) export PATH="$HOME/.local/bin:$PATH" ;; esac # AJX installer'
+    local file name shell_name
+    local -a profiles
+    if old_installer_bash_profile; then
+        if rm -f "$HOME/.bash_profile" 2>/dev/null; then
+            say 'Removed ~/.bash_profile: it held only the PATH line of an earlier AJX installer'
+            say 'and kept Bash login shells from reading ~/.bash_login or ~/.profile.'
+        else
+            old_installer_notice
+        fi
+    fi
     shell_name=${SHELL:-}
     case "${shell_name##*/}" in
         zsh) profiles=("$HOME/.zshrc") ;;
-        bash) profiles=("$HOME/.bashrc" "$HOME/.bash_profile") ;;
+        bash)
+            # Interactive shells read ~/.bashrc. Login shells read the first of
+            # the three files below that exists. Use that one; never make a new
+            # file that comes before one the person already has.
+            profiles=("$HOME/.bashrc" "$HOME/.profile")
+            for file in "$HOME/.bash_profile" "$HOME/.bash_login"; do
+                if [[ -e "$file" ]]; then profiles[1]=$file; break; fi
+            done ;;
         sh|dash|"") profiles=("$HOME/.profile") ;;
         *) say 'Shell PATH left unchanged; add ~/.local/bin to PATH for your shell.'; return ;;
     esac
-    for file in "${profiles[@]}"; do
-        if [[ -f "$file" ]] && grep -Fqx "$line" "$file"; then continue; fi
-        printf '\n%s\n' "$line" >> "$file"
-    done
     path_configured=true
+    for file in "${profiles[@]}"; do
+        name="~/${file##*/}"
+        if [[ -f "$file" ]] && grep -Fqx "$path_line" "$file" 2>/dev/null; then continue; fi
+        if { printf '\n%s\n' "$path_line" >> "$file"; } 2>/dev/null; then
+            path_changed="${path_changed:+$path_changed, }$name"
+        else
+            path_configured=false
+            printf 'AJX install: could not change %s. To have ajx on PATH, add this line to it:\n%s\n' \
+                "$name" "$path_line" >&2
+        fi
+    done
 }
 
 main() {
     local release_version="" package_dir="" no_skills=false no_path=false replace=false
     local offline_install=false no_summary=false no_progress=false compact_summary=false had_skill=false
-    local path_configured=false kiro_skill=false
+    local path_configured=false path_changed="" kiro_skill=false
     local update_existing=false refresh_skills=false pointer
     local root bin target os arch tmp expected="" base home_physical index matches
     local checksum filename extra archive listing pkg commit release stamp dest native_version
     local installed_version version_pattern title scope progress
-    local -a skills profiles original_args
+    local -a skills original_args
     original_args=("$@")
     skills=()
     while [[ $# -gt 0 ]]; do
@@ -352,7 +393,12 @@ main() {
     for dest in ${skills[@]+"${skills[@]}"}; do
         link_destination "$dest" "$root/current/skill"
     done
-    if [[ "$no_path" == false ]]; then configure_path; fi
+    if [[ "$no_path" == false ]]; then
+        configure_path
+    elif old_installer_bash_profile; then
+        # --no-path (and so `ajx update`) changes no startup file: say it only.
+        old_installer_notice
+    fi
     # Validate the installed entry point without dumping build and hash metadata.
     # Errors remain visible, and a failed executable must not report completion.
     "$bin" version >/dev/null
@@ -381,6 +427,7 @@ main() {
         for dest in ${skills[@]+"${skills[@]}"}; do say "Skill: $dest"; done
     fi
     say ''
+    if [[ -n "$path_changed" ]]; then say "Shell startup files changed: $path_changed"; fi
     if [[ "$path_configured" == true ]]; then
         say 'New terminal sessions will have ajx on PATH.'
     fi

@@ -24,6 +24,30 @@ TARGET = ("darwin" if sys.platform == "darwin" else "linux") + "-" + (
     "arm64" if platform.machine() in ("aarch64", "arm64") else "amd64"
 )
 COMMIT = "a" * 40
+PATH_LINE = ('case ":$PATH:" in *:"$HOME/.local/bin":*) ;; '
+             '*) export PATH="$HOME/.local/bin:$PATH" ;; esac # AJX installer')
+# Each start file a person had records its own name, so a real shell can say
+# which files it read. The Debian .bashrc stops early when not interactive.
+MARK = 'AJX_TEST_READ="${AJX_TEST_READ:-} %s"\n'
+SOURCE_BASHRC = 'if [ -n "${BASH_VERSION:-}" ] && [ -f "$HOME/.bashrc" ]; then . "$HOME/.bashrc"; fi\n'
+ONLY_INTERACTIVE = 'case $- in *i*) ;; *) return ;; esac\n'
+HOME_SHAPES = {
+    "stock Debian or Ubuntu": {".profile": SOURCE_BASHRC, ".bashrc": ONLY_INTERACTIVE},
+    "only .bash_login": {".bash_login": "", ".bashrc": ""},
+    "own .bash_profile": {".bash_profile": "", ".profile": "", ".bashrc": ""},
+    "macOS-like": {".bash_profile": "", ".zprofile": "", ".zshrc": ""},
+    "empty": {},
+}
+START_FILES = (".bashrc", ".bash_profile", ".bash_login", ".profile",
+               ".zshenv", ".zprofile", ".zshrc", ".zlogin")
+# Shell kind -> flags; the second tuple names the kinds that must find ajx.
+SHELL_KINDS = {
+    "bash": ({"login": ["--login", "-i"], "interactive": ["-i"], "bash -lc": ["-l"]},
+             ("login", "interactive", "bash -lc")),
+    "zsh": ({"login": ["-l", "-i"], "interactive": ["-i"], "zsh -lc": ["-l"]},
+            ("login", "interactive")),
+}
+SHELL_PATHS = {"bash": "/bin/bash", "zsh": shutil.which("zsh", path="/bin:/usr/bin:/usr/local/bin")}
 INSTALL_ONE_LINER = (
     "bash -o pipefail -c 'curl -fsSL "
     "https://github.com/royosherove/ajx/releases/latest/download/install.sh | bash'"
@@ -611,6 +635,140 @@ else:
         finally:
             if trial.exists():
                 cli("console", "stop", str(trial))
+
+    def make_home(self, files):
+        for name, body in files.items():
+            (self.home / name).write_text(MARK % name + body)
+
+    def start_files(self):
+        return {name: (self.home / name).read_bytes() for name in START_FILES
+                if (self.home / name).is_file()}
+
+    def shells_read(self):
+        """Ask real shells which start files they read and where ajx is."""
+        env = {"HOME": str(self.home), "PATH": "/usr/bin:/bin", "TERM": "dumb"}
+        probe = 'printf "%s|%s\\n" "${AJX_TEST_READ:-}" "$(command -v ajx)"'
+        seen = {}
+        for shell, (kinds, _) in SHELL_KINDS.items():
+            if not SHELL_PATHS[shell]:
+                continue
+            for kind, flags in kinds.items():
+                result = subprocess.run(
+                    [SHELL_PATHS[shell], *flags, "-c", probe], env=env, cwd=self.root,
+                    stdin=subprocess.DEVNULL, text=True, capture_output=True, timeout=30)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                read, _, ajx = result.stdout.splitlines()[-1].partition("|")
+                seen[shell, kind] = (read.split(), ajx)
+        return seen
+
+    def changed_line(self, result):
+        lines = [line for line in result.stdout.splitlines()
+                 if line.startswith("Shell startup files changed: ")]
+        self.assertLessEqual(len(lines), 1, result.stdout)
+        return sorted(lines[0].split(": ", 1)[1].split(", ")) if lines else []
+
+    def test_install_keeps_every_start_file_read_and_puts_ajx_on_path(self):
+        binary = str(self.home / ".local/bin/ajx")
+        for shape, files in HOME_SHAPES.items():
+            for user_shell in ("bash", "zsh"):
+                with self.subTest(home=shape, shell=user_shell):
+                    shutil.rmtree(self.home)
+                    self.home.mkdir()
+                    self.make_home(files)
+                    self.env["SHELL"] = "/bin/" + user_shell
+                    before_files, before = self.start_files(), self.shells_read()
+                    installed = self.install()
+                    after_files, after = self.start_files(), self.shells_read()
+                    for key, (read, ajx) in after.items():
+                        self.assertEqual(read, before[key][0], f"{key} reads other files")
+                        if key[0] == user_shell and key[1] in SHELL_KINDS[user_shell][1]:
+                            self.assertEqual(ajx, binary, f"{key} does not find ajx")
+                    # Bash reads only the first of these; a new one hides the rest.
+                    for name in (".bash_profile", ".bash_login"):
+                        self.assertEqual((self.home / name).exists(), name in files)
+                    for name, body in before_files.items():
+                        self.assertTrue(after_files[name].startswith(body), name)
+                    changed = sorted("~/" + name for name in after_files
+                                     if after_files[name] != before_files.get(name))
+                    self.assertTrue(changed)
+                    self.assertEqual(self.changed_line(installed), changed)
+                    self.assertIn("New terminal sessions will have ajx on PATH.",
+                                  installed.stdout)
+                    again = self.install()
+                    self.assertEqual(self.start_files(), after_files)
+                    self.assertEqual(self.changed_line(again), [])
+
+    def test_no_path_touches_no_start_file(self):
+        for user_shell in ("bash", "zsh", "sh"):
+            with self.subTest(shell=user_shell):
+                shutil.rmtree(self.home)
+                self.home.mkdir()
+                self.make_home(HOME_SHAPES["stock Debian or Ubuntu"])
+                self.env["SHELL"] = "/bin/" + user_shell
+                before = self.start_files()
+                result = self.install("--no-path")
+                self.assertEqual(self.start_files(), before)
+                self.assertNotIn("PATH", result.stdout + result.stderr)
+
+    def test_bash_profile_left_by_the_old_installer_is_removed(self):
+        self.make_home(HOME_SHAPES["stock Debian or Ubuntu"])
+        self.env["SHELL"] = "/bin/bash"
+        before = self.shells_read()
+        left = self.home / ".bash_profile"
+        left.write_text("\n" + PATH_LINE + "\n")  # exactly what the old installer wrote
+        self.assertEqual(self.shells_read()["bash", "login"][0], [])
+        kept = self.start_files()
+        result = self.install("--no-path")
+        self.assertEqual(self.start_files(), kept)
+        self.assertIn("~/.bash_profile holds only the PATH line", result.stderr)
+        result = self.install()
+        self.assertFalse(left.exists())
+        self.assertIn("Removed ~/.bash_profile", result.stdout)
+        after = self.shells_read()
+        for kind in SHELL_KINDS["bash"][0]:
+            self.assertEqual(after["bash", kind][0], before["bash", kind][0])
+            self.assertEqual(after["bash", kind][1], str(self.home / ".local/bin/ajx"))
+
+    def test_bash_profile_with_a_line_of_the_person_is_kept(self):
+        self.env["SHELL"] = "/bin/bash"
+        for name, body, hidden in (
+                ("their own line", "\n" + PATH_LINE + "\nexport MINE=1\n", ".profile"),
+                ("nothing hidden", "\n" + PATH_LINE + "\n", None),
+                ("a link", None, ".profile")):
+            with self.subTest(name):
+                shutil.rmtree(self.home)
+                self.home.mkdir()
+                if hidden:
+                    (self.home / hidden).write_text(MARK % hidden)
+                profile = self.home / ".bash_profile"
+                if body is None:
+                    body = "\n" + PATH_LINE + "\n"
+                    (self.home / "dotfiles").mkdir()
+                    (self.home / "dotfiles/bash_profile").write_text(body)
+                    profile.symlink_to("dotfiles/bash_profile")
+                else:
+                    profile.write_text(body)
+                result = self.install()
+                self.assertEqual(profile.read_text(), body)
+                self.assertEqual(profile.is_symlink(), name == "a link")
+                self.assertNotIn("Removed", result.stdout)
+                if hidden:
+                    self.assertEqual((self.home / hidden).read_text(), MARK % hidden)
+
+    def test_start_file_that_cannot_be_written_is_named_and_install_completes(self):
+        if os.geteuid() == 0:
+            self.skipTest("root can write a read-only file")
+        self.env["SHELL"] = "/bin/bash"
+        rc = self.home / ".bashrc"
+        rc.write_text("# mine\n")
+        rc.chmod(0o444)
+        result = self.install()
+        self.assertEqual(rc.read_text(), "# mine\n")
+        self.assertIn("could not change ~/.bashrc", result.stderr)
+        self.assertIn(PATH_LINE, result.stderr)
+        self.assertEqual(self.changed_line(result), ["~/.profile"])
+        self.assertNotIn("New terminal sessions will have ajx on PATH.", result.stdout)
+        self.assertTrue((self.home / ".local/bin/ajx").exists())
 
 
 if __name__ == "__main__":
