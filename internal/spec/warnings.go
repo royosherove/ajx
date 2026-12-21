@@ -2,17 +2,74 @@ package spec
 
 import (
 	"fmt"
+	"strings"
 
 	"github.com/royosherove/ajx/internal/util"
 )
+
+// checkSpace is what may surround a check command: the shell skips these too.
+// It is spelled out so the Python CLI trims the same characters.
+const checkSpace = " \t\n"
+
+// NeverFails reports a shell command that exits 0 whatever the worker did
+// (true, :, exit 0, /bin/true, echo ...), so it cannot show whether the task
+// succeeded. It is the one rule for `init --check`, `validate` and the dry
+// run; the Python CLI's never_fails is the same.
+// shortcut: only plain commands are read. Anything with shell syntax (pipes,
+// lists, expansions, redirections, globs), a backslash, both kinds of quote,
+// or a character outside printable ASCII counts as a real check: it may be a
+// real test, or a syntax error that always fails. printf is left out: an
+// option, a directive or a bare call fails. Read the shell grammar when
+// constant tests such as `test 1 = 1` must be caught too.
+func NeverFails(cmd string) bool {
+	c := strings.Trim(cmd, checkSpace)
+	for _, r := range c {
+		if r != '\t' && (r < ' ' || r > '~') {
+			return false
+		}
+	}
+	double, single := strings.Count(c, `"`), strings.Count(c, "'")
+	if strings.ContainsAny(c, "|&;><$`(){}\\*?[") || double%2 != 0 || single%2 != 0 || double > 0 && single > 0 {
+		return false
+	}
+	words := strings.FieldsFunc(c, func(r rune) bool { return r == ' ' || r == '\t' })
+	if len(words) == 0 {
+		return false
+	}
+	switch words[0] {
+	case "true", ":", "/bin/true", "/usr/bin/true", "echo":
+		return true
+	case "exit":
+		return len(words) == 1 || len(words) == 2 && words[1] == "0"
+	}
+	return false
+}
+
+// NeverFailsWarning is the warning for a check command NeverFails reports.
+func NeverFailsWarning(cmd string) string {
+	c, where := strings.Trim(cmd, checkSpace), ""
+	if strings.HasPrefix(c, "/") { // a path exists only on some systems: /bin/true does not on macOS
+		where = " where that command exists"
+	}
+	return fmt.Sprintf("the check %s always passes%s, so it cannot show whether the task succeeded; check the outcome "+
+		"instead (for example a file the task creates, or a command that tests it)", Repr(c), where)
+}
 
 // CheckWarnings reports success checks that cannot judge a run. The trial
 // loads and runs, but its result says nothing about the task. `validate` and
 // the dry run print these; the Python CLI's check_warnings says the same.
 func CheckWarnings(sp util.M) []string {
-	if len(util.List(sp["verify"])) == 0 {
+	checks := util.Maps(sp["verify"])
+	if len(checks) == 0 {
 		return []string{fmt.Sprintf("the trial has no success check, so no run can be verified and ajx ci can never end "+
 			"passed: add a [[verify]] check of the requested outcome to %s", util.Str(sp["path"]))}
 	}
-	return nil
+	var out []string
+	for _, c := range checks {
+		// A check that expects another exit code or reads the output can fail.
+		if c["type"] == "shell" && !util.Truthy(c["expect_exit"]) && !util.Truthy(c["expect_stdout"]) && NeverFails(util.S(c["run"])) {
+			out = append(out, NeverFailsWarning(util.S(c["run"])))
+		}
+	}
+	return out
 }

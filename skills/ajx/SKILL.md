@@ -200,6 +200,8 @@ For profiles, include backend, enforced/observed/unsupported controls, selected
 skill hashes, unknown or observed activation, and environment cleanup. Link
 `environment.json` and `agent-configuration.json`; enabled does not mean used.
 
+After a product fix and a fresh follow-up run, `ajx compare <before> <after> --json` (native CLI) says which asks are gone, still there, new or may be the same, and the measured change; quote its `caveats` and never call an ask fixed.
+
 Deliver files locally only. Filing tickets, publishing, or re-running paid trials needs the user's scope.
 
 To hand one run to a product team, run `ajx export trial.toml --run <run-id>`. It writes `report.html`, `journey.html` (renamed from `pretty-journey.html`) and `asks.md` to `<output>/share/<run-id>`, with the worker's workspace, home, configuration and cache directories replaced by neutral labels (`/workspace`, `/agent-home`, ...), the coordinator's home shown as `~`, and links to files outside the bundle reduced to text. Use `--dest DIR` for another folder and `--force` to overwrite a non-empty one. Review the three files with the user before sharing: they still contain the agent's commands and outputs, account identifiers, and URLs. Share only those files; `run.json`, `environment.json` and the archived workspace stay local.

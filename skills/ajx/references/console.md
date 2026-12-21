@@ -226,6 +226,26 @@ ajx console stop trials/my-cli   # one trial's console
 ajx console stop --all           # every console (same as: ajx console stop all)
 ```
 
+`ajx console stop <trial>` signals a process only after proving it is the console of that trial's
+folder. The process table must show it as an `ajx console` process. Then either the server on the
+recorded port answers with this folder's session key, as that process, serving a trial in this
+folder; or, failing that, its command line is `ajx console serve` with an absolute trial path in
+this folder. A console that answers but serves a trial elsewhere is this folder's only when
+no folder it names still has a `server.json` for it (the folder was moved, not copied). Otherwise
+no signal is sent and the command exits with code 2:
+
+- The process table does not show the process as a console (usually a left-over
+  `.ajx-console/server.json` whose process id now belongs to something else): `console: ... named process <pid>, which is not this trial's console.
+  No signal was sent and the stale file was removed. ...`
+- The process is a console, but not provably this folder's (another folder's, or one that does
+  not answer and runs in the foreground, was started with a relative path, or was moved), or `ps`
+  cannot be run or says nothing about it: `console: ... names process
+  <pid>, which could not be proven to be this trial's console ... No signal was sent and the file
+  was kept. ...` Find it with `ajx console list`.
+
+With no console and no such process it prints `no console was running for this trial` and exits
+with 0.
+
 ## For the coordinating agent
 
 The console is the default way to hand a trial to a user who is present. Open it after the

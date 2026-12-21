@@ -44,7 +44,7 @@ function components() {
   // The Plan tab's pure helpers: what the short list and the Start card say.
   const shared = "shared: { envName,";
   assert.equal(script.split(shared).length, 2, "expected the Plan module's shared helpers");
-  script = script.replace(shared, "plan: { warnLines, gloss, totalText, budgetHint, simulated, warnKind }, " + shared);
+  script = script.replace(shared, "plan: { warnLines, gloss, totalText, budgetHint, simulated, warnKind, popRoof }, " + shared);
   script += "\nglobalThis.components = { mustAccept, runStage, stageStatus, verificationBadge, verificationWarning, verifyText, modelHint, Live, Results, Coach };\n})();";
   const context = {
     Node, URLSearchParams, location: { hash: "" },
@@ -235,6 +235,26 @@ test("an attempt's steps are one plain line; their names fold away", () => {
     "every step name is still on the card, one press away");
   const css = fs.readFileSync(path.resolve(__dirname, "../../skills/ajx/assets/console.css"), "utf8");
   assert.match(css, /\.lv-page \.lv-stages \{/, "the fold has its own class: lv-steps is the lists in the boxes below");
+});
+
+test("an editor opens below the tabs row, wherever the page is scrolled", () => {
+  const { popRoof } = ui.Coach.plan;
+  assert.equal(popRoof(102, 900, 16), 112, "header and tabs stuck at the top: as before");
+  assert.equal(popRoof(246.4, 844, 181), 254, "a phone at the very top of the page: the header is not stuck yet, so the tabs sit lower");
+  assert.equal(popRoof(139, 900, 16), 147, "a wide page at the very top: the header is taller before it sticks");
+  assert.equal(popRoof(null, 844, 16), 112, "no tabs row to measure");
+  assert.equal(popRoof(246, 640, 148), 112, "too little room under the tabs for the smallest editor: it keeps clear of the bar, as before");
+  assert.equal(popRoof(246, 648, 148), 254, "just enough room");
+});
+
+test("on a phone a message sits above the unsaved-changes bar, however tall the bar is", () => {
+  // Whether the two overlap is layout, which needs a browser. This holds the rule and the height the page hands it.
+  const css = fs.readFileSync(path.resolve(__dirname, "../../skills/ajx/assets/console.css"), "utf8");
+  const phone = css.match(/@media \(max-width: 640px\) \{\n(?:  [^\n]*\n)*?  body:has\(#tab-plan:not\(\[hidden\]\) \.cp-bar\) \.toast \{([^}]*)\}/);
+  assert.ok(phone, "a phone rule for the message while the Plan tab has its bar");
+  assert.match(phone[1], /bottom:\s*calc\(var\(--cp-bar-h, \d+px\) \+ \d+px\)/);
+  const js = fs.readFileSync(path.resolve(__dirname, "../../skills/ajx/assets/console.js"), "utf8");
+  assert.match(js, /setProperty\("--cp-bar-h", `\$\{P\.barEl\.offsetHeight\}px`\)/, "the page hands the rule the bar's real height");
 });
 
 test("the limit row says how much work Start asks for", () => {
