@@ -88,8 +88,8 @@ const (
 	blanks  = `(?:[ \t\n]|\\[nt])*` // also a line end written out, as in a JSON text
 	itemEnd = `\\{0,8}["']` + blanks + "," + blanks
 	// The next item may be a key of its own, "--with-token", "token": "value": then the value is that key's.
-	keyItem = `\\{0,8}["'][^"'\\\n]{1,80}\\{0,8}["'][ \t]*:[ \t]*`
-	flagEnd = `(?:[ \t]+|` + itemEnd + "(?:" + keyItem + ")?)" // between a flag and its value
+	keyItem = `\\{0,8}["'][^"'\\\n]{1,80}\\{0,8}["'][ \t]*:[ \t]*(?:\n[ \t]*)?` // the value may stand on the next line
+	flagEnd = `(?:[ \t]+|` + itemEnd + "(?:" + keyItem + ")?)"                  // between a flag and its value
 )
 
 // knownTokens are token shapes known by their prefix alone: the common ones,
@@ -149,7 +149,8 @@ var laterRes, hereRe, maskedAlreadyRe, uuidHeadRe = func() ([]*regexp.Regexp, *r
 		echo + variable + `[ \t]*\|`,
 		"(" + echo + ")(" + fmt.Sprintf(echoed, ` \t`) + "(?:(?:" + fmt.Sprintf(echoed, "") + "){0,198}?" + fmt.Sprintf(echoed, ` \t`) + ")?)" + pipedInto, // from a word to a word
 		"(" + echo + `)([^ \t\n|;&](?:[^\n|;&]{0,198}?[^ \t\n|;&])?)` + pipedInto,                                                                          // a quote left open
-		"(" + readsInput + rest + `<<<[ \t]*)` + value,
+		// An unquoted value ends at a quote: the next item of a list is not part of it.
+		"(" + readsInput + rest + `<<<[ \t]*)(\$?` + quotedValue + "|" + escapedValue + `|[^ \t\n;|&"'\\]+)`,
 	}, "|")
 	hereWord := `<<-?[ \t]*\\?["']?([A-Za-z_][A-Za-z0-9_]{0,30})["']?`
 	here := regexp.MustCompile(readsInput + rest + hereWord + `[^\n<]{0,60}?(\n|\\n)|` +

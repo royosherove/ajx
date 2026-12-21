@@ -591,6 +591,34 @@
   [
    "{\"command\": \"tool --password \\\"FAKEa b\\\"\\nTOKEN = {V}\"}",
    "{\"command\": \"tool --password <secret removed>\\nTOKEN = <secret removed>"
+  ],
+  [
+   "[\"gh auth login --with-token <<< FAKEa\",\"oc login -u a -p {V}\"]",
+   "[\"gh auth login --with-token <<< <secret removed>\",\"oc login -u a -p <secret removed>"
+  ],
+  [
+   "{\"c\": \"[\\\"gh auth login --with-token <<< FAKEa\\\",\\\"sshpass -p {V} ssh h\\\"]\"}",
+   "{\"c\": \"[\\\"gh auth login --with-token <<< <secret removed>\\\",\\\"sshpass -p <secret removed> ssh h\\\"]\"}"
+  ],
+  [
+   "{\"c\": \"[\\\"sudo -S id <<< FAKEa\\\",\\\"mysql -p{V}\\\"]\"}",
+   "{\"c\": \"[\\\"sudo -S id <<< <secret removed>\\\",\\\"mysql -p<secret removed>"
+  ],
+  [
+   "{\"type\": \"password\", \"password\":\n    \"{V}\"}",
+   "{\"type\": \"password\", \"password\":\n    <secret removed>}"
+  ],
+  [
+   "{\"kind\": \"password\", \"password\": \n  \"{V}\"}",
+   "{\"kind\": \"password\", \"password\": \n  <secret removed>}"
+  ],
+  [
+   "{\"type\": \"token\", \"token\":\n {\"id\": \"{V}\"}}",
+   "{\"type\": \"token\", \"token\":\n <secret removed>"
+  ],
+  [
+   "{\"type\": \"token\",\n \"token\":\n {\"id\": \"{V}\"}}",
+   "{\"type\": \"token\",\n \"token\":\n <secret removed>"
   ]
  ],
  "kept": [

@@ -63,7 +63,7 @@ _FLAG_VALUE = "(?:" + _QUOTED + "|" + _ESCAPED + "[^ \\t\\n\\]\\\\]*|\"[^\"\\n]*
 _BLANKS = "(?:[ \\t\\n]|\\\\[nt])*"   # also a line end written out, as in a JSON text
 _ITEM_END = "\\\\{0,8}[\"']" + _BLANKS + "," + _BLANKS
 # The next item may be a key of its own, "--with-token", "token": "value": then the value is that key's.
-_KEY_ITEM = "\\\\{0,8}[\"'][^\"'\\\\\\n]{1,80}\\\\{0,8}[\"'][ \\t]*:[ \\t]*"
+_KEY_ITEM = "\\\\{0,8}[\"'][^\"'\\\\\\n]{1,80}\\\\{0,8}[\"'][ \\t]*:[ \\t]*(?:\\n[ \\t]*)?"   # the value may stand on the next line
 _FLAG_END = "(?:[ \\t]+|" + _ITEM_END + "(?:" + _KEY_ITEM + ")?)"   # between a flag and its value
 _DASHES = "-{4,5} ?"
 _KEY_WORDS = " [A-Za-z0-9 ]{0,40}" + _ci("private") + " " + _ci("key") + "[A-Za-z0-9 ]{0,40} ?-{4,5}"
@@ -171,7 +171,8 @@ INPUT_RULES = (
     _ECHO + _VARIABLE + "[ \\t]*\\|",
     "(" + _ECHO + ")(" + _ECHOED % " \\t" + "(?:(?:" + _ECHOED % "" + "){0,198}?" + _ECHOED % " \\t" + ")?)" + _PIPED_INTO,   # from a word to a word
     "(" + _ECHO + ")([^ \\t\\n|;&](?:[^\\n|;&]{0,198}?[^ \\t\\n|;&])?)" + _PIPED_INTO,   # a quote left open
-    "(" + _READS_INPUT + _REST + "<<<[ \\t]*)" + _P_VALUE,
+    # An unquoted value ends at a quote: the next item of a list is not part of it.
+    "(" + _READS_INPUT + _REST + "<<<[ \\t]*)(\\$?" + _QUOTED + "|" + _ESCAPED + "|[^ \\t\\n;|&\"'\\\\]+)",
 )
 # The lines of a here-document for such a command, <<WORD to the line that is WORD, are masked in code.
 _HERE_WORD = "<<-?[ \\t]*\\\\?[\"']?([A-Za-z_][A-Za-z0-9_]{0,30})[\"']?"
