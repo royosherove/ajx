@@ -2721,17 +2721,19 @@
     const stageTone = (status) => TONE_OF[status] || "none";
 
     // An attempt goes through eleven steps with names only AJX uses. The card says where it stands in one line;
-    // the names fold away under it. A step still marked running that is not the live one was cut off by a crash;
-    // "interrupted" is what Stop leaves. Either one with no finished step after it is where the attempt stands.
+    // the names fold away under it. A step is cut off when a crash left it marked running, or when Stop marked it
+    // interrupted. Cleanup and the archive still finish after a Stop, so finished steps after it do not hide it;
+    // only a resume that finished every other step turns the line back into a count.
     function stageLine(r, now) {
       const all = r.stages || [], n = all.length, at = (x) => all.indexOf(x) + 1;
       const live = now && all.find((x) => x.name === now), bad = all.find((x) => x.status === "error");
-      const last = all.map((x) => x.status).lastIndexOf("done");
-      const cut = all.find((x, i) => (x.status === "running" && x.name !== now) || (x.status === "interrupted" && i > last)), done = all.filter((x) => x.status === "done").length;
+      const cuts = all.filter((x) => (x.status === "running" && x.name !== now) || x.status === "interrupted");
+      const done = all.filter((x) => x.status === "done").length;
       if (!n) return "No steps yet";
       if (live) return `Step ${at(live)} of ${n}: ${live.name}`;
       if (bad) return `Step ${at(bad)} of ${n} failed: ${bad.name}`;
-      if (cut) return `Stopped at step ${at(cut)} of ${n}: ${cut.name}`;
+      if (cuts.length && done + cuts.length < n) return `Stopped at step ${at(cuts[0])} of ${n}: ${cuts[0].name}`;
+      if (cuts.length) return `${done} of ${n} steps done (${cuts.map((x) => x.name).join(", ")} was stopped)`;
       return done === n ? `All ${n} steps done` : `${done} of ${n} steps done`;
     }
 

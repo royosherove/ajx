@@ -173,7 +173,11 @@ test("an attempt's steps are one plain line; their names fold away", () => {
   assert.equal(line((n, i) => (i < 4 ? "done" : "")), "4 of 11 steps done");
   assert.equal(line(() => ""), "0 of 11 steps done");
   assert.equal(line((n, i) => (i < 1 ? "done" : i === 1 ? "interrupted" : "")), "Stopped at step 2 of 11: execute", "Stop pressed during the task");
-  assert.equal(line((n, i) => (i === 1 ? "interrupted" : "done")), "10 of 11 steps done", "resumed and finished around the step that was stopped");
+  const stop = (n) => (n === "execute" ? "interrupted" : ["prepare", "teardown", "archive"].includes(n) ? "done" : "");
+  assert.equal(line(stop), "Stopped at step 2 of 11: execute", "a real Stop: cleanup and the archive still finish after it");
+  assert.equal(line((n) => (n === "verify" ? "error" : stop(n))), "Step 3 of 11 failed: verify", "a failure is said before a stop");
+  assert.equal(line((n) => (n === "teardown" ? "interrupted" : stop(n))), "Stopped at step 2 of 11: execute", "the first step that was cut off is the one named");
+  assert.equal(line((n, i) => (i === 1 ? "interrupted" : "done")), "10 of 11 steps done (execute was stopped)", "resumed and finished around the step that was stopped");
   assert.equal(ui.Live.stageLine({ stages: [] }, null), "No steps yet");
   const all = fs.readFileSync(path.resolve(__dirname, "../../skills/ajx/assets/console.js"), "utf8");
   assert.ok(all.includes('h("details", { class: "lv-stages", "data-key": "lv-stages-" + hk(r.id) }, h("summary", { "data-key": "lv-stages-sum-" + hk(r.id), text: stageLine(r, now) }), h("div", { class: "pills" }, pills))'),
