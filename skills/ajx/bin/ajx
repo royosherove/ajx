@@ -798,7 +798,7 @@ def _announce_stop_all(consoles, as_json):
         folder = Path(c["trial"]).parent
         try:
             folder = folder.resolve()
-        except OSError:
+        except (OSError, RuntimeError):   # RuntimeError: a loop of links, before Python 3.13
             pass
         rows.append({"folder": str(folder), "other_folder": cwd is None or not (folder == cwd or cwd in folder.parents),
                      "pid": c["pid"], "trial": str(c["trial"])})
@@ -982,6 +982,10 @@ def main(argv=None):
             if typed != "--all" and len(typed) > 2 and "--all".startswith(typed):
                 stop_parser.error(f"argument --all: write it in full; {typed} is not accepted")
     args = p.parse_args(argv)
+    if args.cmd == "console" and args.action == "stop" and args.all and "--all" not in argv:
+        # The same refusal for a spelling the scan above did not see (a "--" before `stop`).
+        typed = next((w.split("=", 1)[0] for w in argv if len(w) > 2 and "--all".startswith(w.split("=", 1)[0])), "it")
+        stop_parser.error(f"argument --all: write it in full; {typed} is not accepted")
     try:
         return args.fn(args)
     except specmod.SpecError as exc:

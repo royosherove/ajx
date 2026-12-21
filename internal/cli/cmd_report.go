@@ -179,10 +179,23 @@ func resolved(p string) string {
 	if err != nil {
 		return p
 	}
+	return resolveFrom(abs, 0)
+}
+
+func resolveFrom(abs string, depth int) string {
 	rest := ""
 	for cur := abs; ; {
 		if r, err := filepath.EvalSymlinks(cur); err == nil {
 			return filepath.Join(r, rest)
+		}
+		// A link whose target is gone: follow it by hand, as Path.resolve does.
+		if fi, err := os.Lstat(cur); err == nil && fi.Mode()&os.ModeSymlink != 0 && depth < 40 {
+			if target, err := os.Readlink(cur); err == nil {
+				if !filepath.IsAbs(target) {
+					target = filepath.Join(filepath.Dir(cur), target)
+				}
+				return resolveFrom(filepath.Join(target, rest), depth+1)
+			}
 		}
 		parent := filepath.Dir(cur)
 		if parent == cur {
