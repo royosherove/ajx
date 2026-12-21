@@ -199,7 +199,9 @@ starts only if both pass. Any later change to those files voids the approval.
   refused while cleanup runs. `ajx run` treats SIGTERM and SIGHUP the same way. The page cannot
   stop a run with `parallel` above 1, because AJX would wait for every running attempt.
 - **Restart.** While a run is in progress, **Restart** stops it the same way, waits for the
-  cleanup, then runs again here or in a fresh folder.
+  cleanup, then runs again here or in a fresh folder. When the setup check has warnings to
+  accept, the Restart box has its own box to tick first; while a run is on, the Plan tab shows
+  those warnings as a note with nothing to tick.
 - **A worker that could not start.** When the worker exits with an error within two minutes
   without a single tool call, for example because the agent rejected the model name, the page,
   the journal and `since` say so and quote the error. Fix the cause, then use Run again.
