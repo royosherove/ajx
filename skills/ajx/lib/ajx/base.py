@@ -52,12 +52,17 @@ def probe_command(argv, timeout, env=None):
     # The program gets a session of its own, so a stop sent to ajx's group does not reach it: from
     # before it starts, a plain TERM or HUP ends ajx through the finally below, which takes it along.
     stops, proc, out, err = {}, None, b"", b""
-    stop = {"starting": True, "signal": None}
+    stop = {"held": True, "signal": None}
 
     def stopped(signum, frame):
         if stop["signal"] is None:  # a second stop must not cut the clean-up short
             stop["signal"] = signum
-            if not stop["starting"]:  # while the program starts, the stop waits until it can be ended
+            if not stop["held"]:  # while the program starts or is cleaned up, the stop waits its turn
+                if proc is not None:
+                    try:  # ended here too, so no moment of the raise below can leave it running
+                        os.killpg(proc.pid, signal.SIGKILL)
+                    except OSError:
+                        pass
                 raise SystemExit(128 + signum)
 
     if threading.current_thread() is threading.main_thread():
@@ -72,7 +77,7 @@ def probe_command(argv, timeout, env=None):
         except (OSError, TypeError, ValueError) as exc:  # cannot start, or an argv that is no list of text
             probe["error"] = f"{type(exc).__name__}: {getattr(exc, 'strerror', None) or exc}"
         finally:
-            stop["starting"] = False
+            stop["held"] = False
         if stop["signal"] is not None:
             raise SystemExit(128 + stop["signal"])
         if proc is None:
@@ -82,6 +87,7 @@ def probe_command(argv, timeout, env=None):
         except subprocess.TimeoutExpired:
             probe["timed_out"] = True
     finally:
+        stop["held"] = True
         if proc:
             try:  # the whole group: a probe must not leave descendants, and one may hold the pipes open
                 os.killpg(proc.pid, signal.SIGKILL)
@@ -93,6 +99,8 @@ def probe_command(argv, timeout, env=None):
                 pass
         for s, handler in stops.items():
             signal.signal(s, handler)
+        if stop["signal"] is not None:  # also a stop that came during the clean-up
+            raise SystemExit(128 + stop["signal"])
     if probe["timed_out"]:
         try:
             out, err = proc.communicate(timeout=5)

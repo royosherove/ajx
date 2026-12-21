@@ -1427,6 +1427,34 @@ class DoctorValidateTest(unittest.TestCase):
         os.killpg(group, signal.SIGKILL)
         self.fail("a stop during the start left the program running")
 
+    def test_a_stop_during_the_probe_clean_up_still_ends_the_program(self):
+        real_killpg, groups = os.killpg, []
+        self.addCleanup(signal.signal, signal.SIGTERM, signal.getsignal(signal.SIGTERM))
+
+        def stopped_before_the_kill(pgid, sig):  # the stop lands after the wait ended, before the group is ended
+            if not groups:
+                groups.append(pgid)
+                os.kill(os.getpid(), signal.SIGTERM)
+            return real_killpg(pgid, sig)
+
+        for argv, limit in ((["sh", "-c", "sleep 60 >/dev/null 2>&1 & echo hi"], 30), (["sh", "-c", "sleep 60 & wait"], 1)):
+            with self.subTest(limit=limit):
+                del groups[:]
+                with mock.patch.object(base.os, "killpg", stopped_before_the_kill):
+                    with self.assertRaises(SystemExit) as stop:
+                        base.probe_command(argv, limit)
+                self.assertEqual(stop.exception.code, 128 + signal.SIGTERM)
+                self.assertIs(signal.getsignal(signal.SIGTERM), signal.SIG_DFL)
+                for _ in range(50):
+                    try:
+                        os.killpg(groups[0], 0)
+                    except ProcessLookupError:
+                        break
+                    time.sleep(0.1)
+                else:
+                    os.killpg(groups[0], signal.SIGKILL)
+                    self.fail("a stop during the clean-up left the program running")
+
     def test_validate_warns_without_running_identity(self):
         marker = self.tmp / "identity-ran"
         trial = self._write(f'identity_cmd = "touch {marker}"\n[env]\nAJX_T_SHELLVAR = "trial"\n')
