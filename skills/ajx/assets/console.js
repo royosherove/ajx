@@ -1191,7 +1191,7 @@
         : { id: "att", st: "ok", t: "Enough attempts to see variance", w: `${plural(att, "attempt")} per worker.` + (cmp ? "" : " One is fine for a single walkthrough; 3 shows variance.") });
       const rc = repCli(m), rh = harness(rc), rm = m.reporter.model;
       I.push(/haiku/i.test(rm || "") || (!rm && rh.models.length)
-        ? { id: "rep", st: "warn", t: "The reporter is strong and fixed", w: `The reporter model is ${rm || "the agent's default"}: a stronger model writes a better analysis.`, ...(rh.models.includes("sonnet") ? { fix: "Use sonnet", fn: (x) => { x.reporter.model = "sonnet"; } } : {}), show: "reporter" }
+        ? { id: "rep", st: "warn", t: "The reporter is strong and fixed", w: `The reporter model is ${rm || "the agent's default"}: a stronger model writes a better analysis.`, ...(rh.models.includes("sonnet") ? { fix: "Use sonnet", cost: "Sonnet can cost more for each report than a smaller model. One report is written per attempt.", fn: (x) => { x.reporter.model = "sonnet"; } } : {}), show: "reporter" }
         : { id: "rep", st: "ok", t: "The reporter is strong and fixed", w: `One reporter (${rh.label} · ${rm || "agent default"}) for every worker. Keep it the same between runs you compare.` });
       if (m.workers.length < 2) {
         I.push({ id: "one", st: "ok", t: "Comparisons change one thing at a time", w: E > 1 ? "One worker compared across models: only the model differs." : "One worker: nothing to compare. Add a worker or use a recipe to compare." });
@@ -1974,7 +1974,8 @@
           i.st === "ok" ? null : h("span", { class: "cp-notyet", "aria-hidden": "true", text: "Not yet: " }), h("b", { text: i.t }), h("div", { class: "cp-w", text: i.w }),
           i.st !== "ok" && (fixable(i) || i.show) ? h("div", { class: "cp-ba" },
             fixable(i) ? h("button", { type: "button", class: "cp-fx", onclick: () => commit(i.fix, i.fn, { path: i.free ? "run.attempts" : "*", open: i.open, focus: i.focus }) }, "Fix: " + i.fix) : null,
-            i.show ? h("button", { type: "button", class: "cp-sh", onclick: () => openNode(i.show, { force: true, unfold: true }) }, "Show me") : null) : null));
+            i.show ? h("button", { type: "button", class: "cp-sh", onclick: () => openNode(i.show, { force: true, unfold: true }) }, "Show me") : null) : null,
+          i.st !== "ok" && fixable(i) && i.cost ? h("div", { class: "cp-w cp-cost", text: i.cost }) : null));
       let body;
       if (P.tab === "check") {
         body = [need ? [h("div", { class: "cp-gh", text: `Needs attention · ${need}` }), sorted.filter((i) => i.st !== "ok").map(row)] : callout("ok", "Everything on the list is in order."),
