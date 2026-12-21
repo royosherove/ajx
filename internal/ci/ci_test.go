@@ -352,3 +352,152 @@ func TestCancelledBeforeTheRunStaysInterruptedWithNoChecks(t *testing.T) {
 		t.Fatalf("%d %s", code, codes(s.Result()))
 	}
 }
+
+// TestOutputInTheTrialFolderIsRefused: --output replaces trial.output_dir, so
+// it is held to the same rule: the trial's own folder, by any spelling, is
+// refused before a run, and nothing is written there. `ajx ci trial.toml
+// --output .` from inside the trial folder used to empty task-prompt.md.
+func TestOutputInTheTrialFolderIsRefused(t *testing.T) {
+	for _, output := range []string{".", "./", "sub/..", "FULL", "../link"} {
+		t.Run(output, func(t *testing.T) {
+			trial := writeTrial(t, 1, oneCheck)
+			dir := filepath.Dir(trial)
+			if err := os.Symlink(dir, filepath.Join(filepath.Dir(dir), "link")); err != nil && !os.IsExist(err) {
+				t.Fatal(err)
+			}
+			defer os.Remove(filepath.Join(filepath.Dir(dir), "link"))
+			if err := os.Mkdir(filepath.Join(dir, "sub"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if output == "FULL" {
+				output = dir
+			}
+			t.Chdir(dir)
+			ran := false
+			run := func(context.Context, util.M, runner.MatrixOpts, *runner.MatrixLock) (util.M, error) {
+				ran = true
+				return util.M{}, nil
+			}
+			if output == "./" { // refused for another reason as well: still nothing lands in the trial folder
+				os.WriteFile("trial.toml", []byte("[trial\n"), 0o644)
+			}
+			s := New(Options{Trial: "trial.toml", Output: output, AllowReuse: true}, hooks(0, run))
+			code := s.Run(context.Background())
+			msg := ""
+			for _, r := range util.Maps(s.Result()["reasons"]) {
+				msg += util.S(r["message"])
+			}
+			if code != ExitInvalid || ran || !strings.HasPrefix(codes(s.Result()), "invalid_config/") ||
+				!strings.HasPrefix(msg, "--output must not be the trial's own folder") {
+				t.Fatalf("code %d ran %v reasons %s: %s", code, ran, codes(s.Result()), msg)
+			}
+			entries, _ := os.ReadDir(dir)
+			var names []string
+			for _, e := range entries {
+				names = append(names, e.Name())
+			}
+			if got := strings.Join(names, " "); got != "sub task-prompt.md trial.toml" {
+				t.Fatalf("the trial folder now holds: %s", got)
+			}
+			if got, _ := os.ReadFile(filepath.Join(dir, "task-prompt.md")); string(got) != "x\n" {
+				t.Fatalf("the prompt is now %q", got)
+			}
+		})
+	}
+}
+
+// TestResultPathOnAnInputFileIsRefused: --result and --junit are written
+// whole, so neither may be the trial file or the task prompt.
+func TestResultPathOnAnInputFileIsRefused(t *testing.T) {
+	for _, c := range []struct{ result, junit, want string }{
+		{"trial.toml", "", "the result artifact path is the trial file"},
+		{"", "task-prompt.md", "the junit artifact path is the task prompt"},
+		{"link", "", "the result artifact path is the task prompt"},
+	} {
+		trial := writeTrial(t, 1, oneCheck)
+		dir := filepath.Dir(trial)
+		if err := os.Symlink("task-prompt.md", filepath.Join(dir, "link")); err != nil {
+			t.Fatal(err)
+		}
+		o := Options{Trial: trial, Output: filepath.Join(dir, "out")}
+		if c.result == "trial.toml" { // refused for another reason as well, before the trial is loaded
+			o.Policy = filepath.Join(dir, "no-such-policy.toml")
+		}
+		if c.result == "link" { // and after it is loaded
+			o.Cells = []string{"no-such-cell"}
+		}
+		if c.result != "" {
+			o.Result = filepath.Join(dir, c.result)
+		}
+		if c.junit != "" {
+			o.JUnit = filepath.Join(dir, c.junit)
+		}
+		before, _ := os.ReadFile(trial)
+		s := New(o, hooks(0, fakeRun(map[string]attempt{"a-r1": {outcome: "succeeded", teardown: "ok"}}, nil)))
+		code := s.Run(context.Background())
+		msg := ""
+		for _, r := range util.Maps(s.Result()["reasons"]) {
+			msg += util.S(r["message"])
+		}
+		if code != ExitInvalid || !strings.Contains(msg, c.want) {
+			t.Errorf("%+v: code %d: %s", c, code, msg)
+		}
+		after, _ := os.ReadFile(trial)
+		prompt, _ := os.ReadFile(filepath.Join(dir, "task-prompt.md"))
+		if string(after) != string(before) || string(prompt) != "x\n" {
+			t.Errorf("%+v: an input file was written over", c)
+		}
+	}
+}
+
+// TestOutputThatHoldsThePromptIsRefused: the second rule for --output, known
+// only once the trial is loaded: the folder must not hold the prompt under
+// the name of the copy a run saves.
+func TestOutputThatHoldsThePromptIsRefused(t *testing.T) {
+	trial := writeTrial(t, 1, oneCheck)
+	dir := filepath.Dir(trial)
+	out := filepath.Join(dir, "prompts")
+	if err := os.Mkdir(out, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Link(filepath.Join(dir, "task-prompt.md"), filepath.Join(out, "task-prompt.md")); err != nil {
+		t.Fatal(err)
+	}
+	ran := false
+	run := func(context.Context, util.M, runner.MatrixOpts, *runner.MatrixLock) (util.M, error) {
+		ran = true
+		return util.M{}, nil
+	}
+	s := New(Options{Trial: trial, Output: out}, hooks(0, run))
+	code := s.Run(context.Background())
+	msg := ""
+	for _, r := range util.Maps(s.Result()["reasons"]) {
+		msg += util.S(r["message"])
+	}
+	if code != ExitInvalid || ran || !strings.HasPrefix(msg, "--output must not hold the task prompt as ") {
+		t.Fatalf("code %d ran %v: %s", code, ran, msg)
+	}
+	if got, _ := os.ReadFile(filepath.Join(dir, "task-prompt.md")); string(got) != "x\n" {
+		t.Fatalf("the prompt is now %q", got)
+	}
+}
+
+// TestOutputBesideALinkToTheTrialIsAccepted: the trial's own folder is the
+// folder of the trial file itself, not of a link that leads to it.
+func TestOutputBesideALinkToTheTrialIsAccepted(t *testing.T) {
+	trial := writeTrial(t, 1, oneCheck)
+	other := t.TempDir()
+	link := filepath.Join(other, "t.toml")
+	if err := os.Symlink(trial, link); err != nil {
+		t.Fatal(err)
+	}
+	ran := false
+	run := func(context.Context, util.M, runner.MatrixOpts, *runner.MatrixLock) (util.M, error) {
+		ran = true
+		return util.M{}, nil
+	}
+	s := New(Options{Trial: link, Output: other}, hooks(0, run))
+	if code := s.Run(context.Background()); !ran || code == ExitInvalid {
+		t.Fatalf("ran %v code %d reasons %s", ran, code, codes(s.Result()))
+	}
+}
