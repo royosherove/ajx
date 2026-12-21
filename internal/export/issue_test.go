@@ -769,8 +769,9 @@ func TestNoRecordedFormLeaks(t *testing.T) {
 	}
 }
 
-// TestMaskShapesParityWithPython: both CLIs mask every shape of the list, and
-// each shape inside a longer text, to the same bytes and counts.
+// TestMaskShapesParityWithPython: both CLIs give the same bytes and counts
+// for every shape of the list, alone, inside a longer text, and as a JSON
+// text (where a quote and a line end are written out).
 func TestMaskShapesParityWithPython(t *testing.T) {
 	paritytest.Python(t)
 	masked, kept := maskShapes(t)

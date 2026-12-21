@@ -83,9 +83,9 @@ const (
 	escapedValue = `\\{1,8}"[^"\\\n]*(?:\\{1,8}[^"\\\n][^"\\\n]*)*\\{1,8}"`
 	// A command recorded as a list of arguments, ["--password", "value"]: the
 	// flag's closing quote and the comma, then the value as the next item.
-	itemEnd  = `\\{0,8}["'][ \t\n]*,[ \t\n]*`
-	flagEnd  = `(?:[ \t]+|` + itemEnd + ")" // between a flag and its value
-	nextItem = itemEnd + `\\{0,8}["']`      // from inside one item to inside the next
+	blanks  = `(?:[ \t\n]|\\[nt])*` // also a line end written out, as in a JSON text
+	itemEnd = `\\{0,8}["']` + blanks + "," + blanks
+	flagEnd = `(?:[ \t]+|` + itemEnd + ")" // between a flag and its value
 )
 
 // knownTokens are token shapes known by their prefix alone: the common ones,
@@ -124,27 +124,28 @@ var knownTokens = "(?:" + strings.Join([]string{
 //
 // Then the token shapes that no name announces, where a word does not run
 // into them.
-var laterRes, maskedAlreadyRe, uuidHeadRe = func() ([]*regexp.Regexp, *regexp.Regexp, *regexp.Regexp) {
+var laterRes, hereRe, maskedAlreadyRe, uuidHeadRe = func() ([]*regexp.Regexp, *regexp.Regexp, *regexp.Regexp, *regexp.Regexp) {
 	edge := `(?:^|[^A-Za-z0-9_.-])` // the command word does not sit inside another word
 	word := "(?:" + markers + `|\\[^\n]|[^ \t\n;|&])+`
 	value := `(\$?` + quotedValue + "|" + escapedValue + "(?:" + word + `)?|\\\n[ \t]*` + word + "|" + word + ")"
 	rest := `[^\n;|&]{0,200}?` // the rest of one command
+	// From inside one item of a list of arguments to inside the next; an item may be masked already.
+	nextItem := `(?:\\{0,8}["']|` + markers + ")" + blanks + "," + blanks + `\\{0,8}["']`
 	var readers []string
 	for _, w := range []string{"stdin", "login", "passw", "passphrase", "secret", "token", "credential", "kinit", "cryptsetup", "htpasswd", "ssh-add"} {
 		readers = append(readers, ci(w))
 	}
-	readsInput := "(?:" + strings.Join(append(readers, `sudo(?:[ \t]+-[A-Za-z]+)*[ \t]+-[A-Za-z]*S`, `-fd[ =]?0`), "|") + ")"
-	echo := edge + `(?:echo|printf)(?:[ \t]+-[A-Za-z]+)*[ \t]+(?:["']?%s(?:\\n)?["']?[ \t]+)?`
+	readsInput := "(?:" + strings.Join(append(readers, `sudo(?:[ \t]+-[A-Za-z]+){0,4}[ \t]+-[A-Za-z]*S`, `-fd[ =]?0`), "|") + ")"
+	echo := edge + `(?:echo|printf)(?:[ \t]+-[A-Za-z]+){0,4}[ \t]+(?:["']?%s(?:\\n)?["']?[ \t]+)?`
 	variable := `["']?\$\{?[A-Za-z_][A-Za-z0-9_]*\}?["']?`
 	echoed := `(?:"(?:[^"\\\n]|\\[^\n])*"|'[^'\n]*'|\\[^\n]|[^\n|;&"'\\])` // a | inside quotes is no pipe
 	input := strings.Join([]string{
 		echo + variable + `[ \t]*\|`,
-		readsInput + rest + `<<<[ \t]*` + variable,
 		"(" + echo + ")(" + echoed + `{1,200}?)([ \t]*\|[ \t]*` + rest + readsInput + ")",
 		"(" + echo + `)([^\n|;&]{1,200}?)([ \t]*\|[ \t]*` + rest + readsInput + ")", // a quote left open
 		"(" + readsInput + rest + `<<<[ \t]*)` + value,
-		"(" + readsInput + rest + `<<-?[ \t]*\\?["']?[A-Za-z_][A-Za-z0-9_]{0,30}["']?[^\n]{0,200}\n)([\s\S]+)`,
 	}, "|")
+	here := regexp.MustCompile(readsInput + rest + `<<-?[ \t]*\\?["']?([A-Za-z_][A-Za-z0-9_]{0,30})["']?[^\n<]{0,60}?(\n|\\n)`)
 	line := `(?:\\\n|,[ \t]*\n|[^\n;|&]){0,120}?` // the same line, or the next one after a line continuation or a list item
 	gap := `(?:[ \t]|\\\n|` + nextItem + ")"
 	space := `(?:[ \t]+|` + nextItem + ")"
@@ -155,7 +156,7 @@ var laterRes, maskedAlreadyRe, uuidHeadRe = func() ([]*regexp.Regexp, *regexp.Re
 	pFlag := strings.Join([]string{
 		// Not a password: `login` run as a program inside a container, and -port after plain words.
 		loginTools + `(?:[ \t]+compose)?[ \t]+exec(?:[ \t]+-[^ \t\n;|&]+)*` + plainWord + `[ \t]+login[ \t]+-p[ \t]+[^ \t\n;|&]+`,
-		mysqlTools + "(?:" + plainWord + `){0,6}[ \t]+-port(?:[ \t=\n]|$)`,
+		mysqlTools + "(?:" + plainWord + `){0,6}[ \t]+-port[ \t=]+[0-9]{1,5}`,
 		"(sshpass" + space + `(?:(?:-v|-P[ \t]*[^ \t\n]+|-P` + nextItem + `[^"'\\\n]*)` + space + "){0,3}" + p + ")" + value,
 		"(" + loginTools + `(?:[ \t]+[^ \t\n;|&]+|` + nextItem + `[^"'\\\n]{0,80}){0,3}?` + space + "login" +
 			"(?:" + gap + line + ")??" + gap + p + ")" + value, // also helm registry login, az acr login
@@ -165,7 +166,7 @@ var laterRes, maskedAlreadyRe, uuidHeadRe = func() ([]*regexp.Regexp, *regexp.Re
 		`(^|[^A-Za-z0-9]|\\[nrt])(` + knownTokens + `)`, // \n: a line end written out, as in JSON
 		`(hooks\.slack\.com/(?:services|workflows|triggers)/)([A-Za-z0-9/_+-]{20,})`,
 	}, "|")
-	return []*regexp.Regexp{regexp.MustCompile(input), regexp.MustCompile(pFlag), regexp.MustCompile(tokens)},
+	return []*regexp.Regexp{regexp.MustCompile(input), regexp.MustCompile(pFlag), regexp.MustCompile(tokens)}, here,
 		regexp.MustCompile("^(?:" + markers + `|["'\\ \t\n])+$`), // markers, quotes and a line continuation only
 		regexp.MustCompile(`^[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-$`) // 24 characters
 }()
@@ -196,9 +197,10 @@ var maskRe, maskRules = func() (*regexp.Regexp, []maskRule) {
 	quoted := quotedValue
 	// After name= or name: a quoted value, a YAML block, the rest of the line, or else the next line: when in doubt, mask.
 	value := "(?:" + quoted + `|[|>][-+]?[ \t]*\n(?:[ \t]+[^\n]*\n?)+|[^\n]+|\n[^\n]+)`
-	// A flag's value: quoted, on the next line after a shell line continuation, or one word.
+	// A flag's value: quoted (to the end of the line when the quote stays open), on the
+	// next line after a shell line continuation, or one word.
 	// A word that starts with << opens a here-document or is <<<, and a lone < is a redirect: not a value.
-	flagValue := "(?:" + quoted + "|" + escapedValue + `[^ \t\n\]]*|\\\n[ \t]*[^ \t\n]+|(?:[^ \t\n\]<]|<[^ \t\n\]<])[^ \t\n\]]*)`
+	flagValue := "(?:" + quoted + "|" + escapedValue + `[^ \t\n\]]*|"[^"\n]*|'[^'\n]*|\\\n[ \t]*[^ \t\n]+|(?:[^ \t\n\]<]|<[^ \t\n\]<])[^ \t\n\]]*)`
 	dashes := `-{4,5} ?`
 	keyWords := ` [A-Za-z0-9 ]{0,40}` + ci("private") + " " + ci("key") + `[A-Za-z0-9 ]{0,40} ?-{4,5}`
 	keyBlock := dashes + ci("begin") + keyWords
@@ -260,14 +262,64 @@ var maskRe, maskRules = func() (*regexp.Regexp, []maskRule) {
 // kind in counts (nil = not counted).
 func Mask(text string, counts map[string]int) string {
 	text = maskFirst(text, counts)
+	if strings.Contains(text, "<<") {
+		text = maskHereDocuments(text, counts)
+	}
 	later := laterRes
-	if !strings.Contains(text, "|") && !strings.Contains(text, "<<") {
-		later = later[1:] // every input rule needs a | or a <<
+	if !strings.Contains(text, "|") && !strings.Contains(text, "<<<") {
+		later = later[1:] // every input rule needs a | or a <<<
 	}
 	for _, re := range later {
 		text = maskLater(re, text, counts)
 	}
 	return text
+}
+
+const hereLines = 100 // how far the end word of a here-document is looked for
+
+// maskHereDocuments masks the lines between <<WORD and the line that is WORD,
+// for a command that reads a password from its input. With no such line
+// within hereLines lines the text stays as it is.
+func maskHereDocuments(text string, counts map[string]int) string {
+	var b strings.Builder
+	pos := 0
+	for _, m := range hereRe.FindAllStringSubmatchIndex(text, -1) {
+		if m[0] < pos {
+			continue
+		}
+		word, lineEnd := text[m[2]:m[3]], text[m[4]:m[5]] // the line end is real or written out (in a JSON text)
+		at, end := m[1], -1
+		for i := 0; i < hereLines; i++ {
+			stop := strings.Index(text[at:], lineEnd)
+			line := text[at:]
+			if stop >= 0 {
+				line = text[at : at+stop]
+			}
+			line = strings.Trim(line, " \t")
+			if line == word || (strings.HasPrefix(line, word) && strings.ContainsRune("\"'\\", rune(line[len(word)]))) {
+				end = at
+				break
+			}
+			if stop < 0 {
+				break
+			}
+			at += stop + len(lineEnd)
+		}
+		if end <= m[1] {
+			continue
+		}
+		body := text[m[1] : end-len(lineEnd)]
+		if body == "" || maskedAlreadyRe.MatchString(body) {
+			continue
+		}
+		if counts != nil {
+			counts["secret"]++
+		}
+		b.WriteString(text[pos:m[1]] + secretMarker)
+		pos = end - len(lineEnd)
+	}
+	b.WriteString(text[pos:])
+	return b.String()
 }
 
 func maskLater(re *regexp.Regexp, text string, counts map[string]int) string {

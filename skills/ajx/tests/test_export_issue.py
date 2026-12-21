@@ -447,6 +447,7 @@ class AskIssueTest(unittest.TestCase):
                      "echo " * 4000, "echo x" * 3000 + "|", '","' * 7000, 'login","' * 2500, '\\"' * 10000,
                      "--password\"," * 1600, "login <<<" * 2200, "docker login\",\"" * 1300, "stdin<<" * 3000,
                      "sshpass\",\"-P" * 1600, "printf %s " * 2000, "-key" * 5000, "echo '" * 3300,
+                     " -sudo" * 8000, "sudo\t-x" * 6000, "stdin<<A\n" * 5000, "login <<EOF\nx\n" * 3000,
                      "SG." * 60000, "0a0a-" * 40000, " login <secret removed>" * 8000):
             export_issue.mask(text)
         self.assertLess(time.monotonic() - start, 20)

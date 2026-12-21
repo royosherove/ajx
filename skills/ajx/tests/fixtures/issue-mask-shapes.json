@@ -117,6 +117,34 @@
    "[\"env\",\"API_TOKEN=<secret removed>"
   ],
   [
+   "[\"docker\",\"login\",\"--username\",\"bob\",\"-p\",\"{V}\"]",
+   "[\"docker\",\"login\",\"--username\",<account removed>,\"-p\",<secret removed>]"
+  ],
+  [
+   "['docker', 'login', '--username', 'bob', '-p', '{V}']",
+   "['docker', 'login', '--username', <account removed>, '-p', <secret removed>]"
+  ],
+  [
+   "[\"az\",\"acr\",\"login\",\"--name\",\"reg\",\"--username\",\"bob\",\"-p\",\"{V}\"]",
+   "[\"az\",\"acr\",\"login\",\"--name\",\"reg\",\"--username\",<account removed>,\"-p\",<secret removed>]"
+  ],
+  [
+   "[\"helm\",\"registry\",\"login\",\"--username\",\"bob\",\"-p\",\"{V}\",\"reg.example.com\"]",
+   "[\"helm\",\"registry\",\"login\",\"--username\",<account removed>,\"-p\",<secret removed>,\"reg.example.com\"]"
+  ],
+  [
+   "[\"mysql\",\"--user\",\"root\",\"-p{V}\",\"shop\"]",
+   "[\"mysql\",\"--user\",<account removed>,\"-p<secret removed>"
+  ],
+  [
+   "[\"tool\",\"--password\",\"{V}\",\"&&\",\"docker\",\"login\",\"-p\",\"{V}\"]",
+   "[\"tool\",\"--password\",<secret removed>,\"&&\",\"docker\",\"login\",\"-p\",<secret removed>]"
+  ],
+  [
+   "{\"command\":\"[\\\"docker\\\",\\n  \\\"login\\\",\\n  \\\"-p\\\",\\n  \\\"{V}\\\"\\n]\"}",
+   "{\"command\":\"[\\\"docker\\\",\\n  \\\"login\\\",\\n  \\\"-p\\\",\\n  <secret removed>"
+  ],
+  [
    "echo {V} | docker login --password-stdin",
    "echo <secret removed> | docker login --password-stdin"
   ],
@@ -230,11 +258,35 @@
   ],
   [
    "docker login --password-stdin <<EOF\n{V}\nEOF",
-   "docker login --password-stdin <<EOF\n<secret removed>"
+   "docker login --password-stdin <<EOF\n<secret removed>\nEOF"
   ],
   [
    "docker login -u bob --password-stdin reg.example.com <<'END'\n{V}\nEND\necho done",
-   "docker login -u bob --password-stdin <secret removed> <<'END'\n<secret removed>"
+   "docker login -u bob --password-stdin <secret removed> <<'END'\n<secret removed>\nEND\necho done"
+  ],
+  [
+   "docker login --password-stdin <<EOF\n{V}\nEOF\necho done",
+   "docker login --password-stdin <<EOF\n<secret removed>\nEOF\necho done"
+  ],
+  [
+   "docker login --password-stdin <<-EOF\n\t{V}\n\tEOF",
+   "docker login --password-stdin <<-EOF\n<secret removed>\n\tEOF"
+  ],
+  [
+   "{\"command\":\"docker login --password-stdin <<EOF\\n{V}\\nEOF\"}",
+   "{\"command\":\"docker login --password-stdin <<EOF\\n<secret removed>\\nEOF\"}"
+  ],
+  [
+   "docker login --password-stdin <<< ${A:-{V}}",
+   "docker login --password-stdin <<< <secret removed>"
+  ],
+  [
+   "mysql db -port\ndocker login -u bob -p {V}",
+   "mysql db -p<secret removed>\ndocker login -u bob -p <secret removed>"
+  ],
+  [
+   "mysql db -port 3306; mysql -uroot -p{V} shop",
+   "mysql db -port 3306; mysql -uroot -p<secret removed> shop"
   ],
   [
    "Authorization: Bearer {V}",
@@ -350,7 +402,6 @@
   "echo \"$DOCKER_PASSWORD\" | docker login -u bob --password-stdin",
   "echo \"${REGISTRY_PW}\" | docker login --password-stdin",
   "printf %s \"$PW\" | docker login --password-stdin",
-  "docker login --password-stdin <<< \"$PW\"",
   "cat pw.txt | docker login --password-stdin",
   "echo hello | grep hello",
   "echo done; docker login reg.example.com",
@@ -359,6 +410,11 @@
   "[\"docker\",\"login\",\"reg.example.com\"]",
   "[\"psql\",\"-p\",\"5432\",\"-h\",\"db\"]",
   "ssh -p 2222 host; psql -p 5432 -h db",
+  "std::cerr << \"bad token\" << std::endl;\nmain.cpp:12: error: expected ;\nmake: *** [all] Error 1",
+  "tokens << tok\nnext line",
+  "logger << token << endl\nnext line",
+  "cat > notes.txt <<EOF\nlogin page is slow\nEOF",
+  "mysql db -port 3306",
   "X-Request-Id: abc123",
   "Content-Type: application/json",
   "Accept: */*",
