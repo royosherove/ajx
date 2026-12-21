@@ -2,7 +2,6 @@ package console
 
 import (
 	"errors"
-	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
@@ -35,9 +34,12 @@ func ensureIdle(trial string, entries []M) (M, error) {
 	return sp, nil
 }
 
+// planMismatch says whether the plan the caller named is not the current one.
+// A caller that names no plan is refused like one that names a wrong plan:
+// nothing is approved or started for a plan nobody named.
 func planMismatch(plan *string, current string) (string, bool) {
 	if plan == nil {
-		return "", false
+		return "nothing", true
 	}
 	given := strings.ToLower(strings.TrimSpace(*plan))
 	if util.RuneLen(given) < 7 || !strings.HasPrefix(current, given) {
@@ -189,41 +191,88 @@ func runAgain(trial string, o AgainOpts, plan *string, launched onLaunch) (M, er
 	if err != nil {
 		return nil, err
 	}
-	if !util.Contains(AgainModes, o.Mode) {
-		return nil, Errorf("run again needs a mode: %s", strings.Join(AgainModes, " or "))
+	next, err := prepareAgain(trial, o, plan)
+	if err != nil {
+		// A new attempt that was asked for and did not start leaves a line, as a refused Start does.
+		if _, ok := asConsoleError(err); ok {
+			record(trial, o.Actor, "start_blocked", M{"reason": clip(err.Error(), 300)})
+		}
+		return nil, err
+	}
+	return start(trial, StartOpts{Actor: o.Actor, Via: o.Via, Quote: o.Quote, AcceptWarnings: o.AcceptWarnings},
+		&next, o.Mode, launched)
+}
+
+// againPreflight is what run again can check without changing anything: the
+// mode, the trial file, the plan the caller named, and a same-folder attempt's
+// unchanged settings. Restart runs it before it stops the run.
+func againPreflight(trial, mode string, plan *string) (current, fileSha, rest string, err error) {
+	if !util.Contains(AgainModes, mode) {
+		return "", "", "", Errorf("run again needs a mode: %s", strings.Join(AgainModes, " or "))
 	}
 	sp, loadErr := load(trial)
 	if loadErr != "" {
-		return nil, Errorf("the trial file has an error: %s", loadErr)
+		return "", "", "", Errorf("the trial file has an error: %s", loadErr)
 	}
-	current := planSha(trial, sp)
+	info, fileSha, rest, err := planParts(trial, sp)
+	if err != nil {
+		return "", "", "", err
+	}
+	current = util.S(info["sha"])
 	if shown, bad := planMismatch(plan, current); bad {
-		return nil, Conflict("plan mismatch: you passed %s, the current plan is %s; "+
+		return "", "", "", Conflict("plan mismatch: you passed %s, the current plan is %s; "+
 			"`ajx console since` shows what changed", shown, util.Clip(current, 12))
 	}
-	if _, err := ensureIdle(trial, nil); err != nil {
-		return nil, err
+	if info["complete"] != true {
+		return "", "", "", Errorf("the starting files or the trial's plugins are too large to fingerprint for approval " +
+			"(over 2000 files or 64 MB); start this trial with `ajx run` instead")
 	}
-	data, err := os.ReadFile(trial)
-	if err != nil {
-		return nil, err
-	}
-	baseSha := sha256Hex(data)
-	if o.Mode == "same-folder" {
+	if mode == "same-folder" {
 		out := outputDir(trial, sp)
 		view := outputView(sp, out, runViews(sp, out, 0))
 		if view["blocker_kind"] == "changed" {
-			return nil, Errorf("%s", py(view["blocker"]))
+			return "", "", "", Errorf("%s", py(view["blocker"]))
 		}
-		if _, err := addAttempt(trial, baseSha, o.Actor); err != nil {
-			return nil, err
-		}
-	} else if _, err := freshOutput(trial, baseSha, o.Actor); err != nil {
-		return nil, err
 	}
-	record(trial, o.Actor, "run_again", M{"mode": o.Mode, "from_plan": util.Clip(current, 12)})
-	return start(trial, StartOpts{Actor: o.Actor, Via: o.Via, Quote: o.Quote, AcceptWarnings: o.AcceptWarnings},
-		nil, o.Mode, launched)
+	return current, fileSha, rest, nil
+}
+
+// prepareAgain points the trial at the new attempt and returns the plan id to
+// start. Its own edit of the trial file changes the plan id, so it proves the
+// new id is the plan the caller named plus that edit and nothing else: the
+// file it edited is the one whose id matched, the file on disk afterwards is
+// the one it wrote, and everything else the id covers is unchanged.
+func prepareAgain(trial string, o AgainOpts, plan *string) (string, error) {
+	from, fileSha, rest, err := againPreflight(trial, o.Mode, plan)
+	if err != nil {
+		return "", err
+	}
+	if _, err := ensureIdle(trial, nil); err != nil {
+		return "", err
+	}
+	var saved M
+	if o.Mode == "same-folder" {
+		saved, err = addAttempt(trial, fileSha, o.Actor)
+	} else {
+		saved, err = freshOutput(trial, fileSha, o.Actor)
+	}
+	if err != nil {
+		return "", err
+	}
+	sp, loadErr := load(trial)
+	if loadErr != "" {
+		return "", Errorf("the trial file has an error: %s", loadErr)
+	}
+	info, fileNow, restNow, err := planParts(trial, sp)
+	if err != nil {
+		return "", err
+	}
+	if fileNow != util.S(saved["sha256"]) || restNow != rest {
+		return "", Conflict("the plan changed while the new attempt was being set up; nothing was started. " +
+			"Look at the plan, then run again.")
+	}
+	record(trial, o.Actor, "run_again", M{"mode": o.Mode, "from_plan": util.Clip(from, 12)})
+	return util.S(info["sha"]), nil
 }
 
 // Stop sends SIGINT to the running `ajx run`: AJX stops the worker, runs task
