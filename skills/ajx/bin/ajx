@@ -938,7 +938,9 @@ def main(argv=None):
                         "and list each one skipped")
     s = sub.add_parser("validate"); s.add_argument("trial"); s.add_argument("--cells"); s.set_defaults(fn=cmd_validate)
     s = sub.add_parser("run"); s.add_argument("trial"); s.add_argument("--cells"); s.add_argument("--stages")
-    s.add_argument("--dry-run", action="store_true"); s.add_argument("--keep-workspace", action="store_true")
+    s.add_argument("--dry-run", action="store_true", help="start no worker: print the matrix plan as JSON and save "
+                   "it as matrix-plan.json in the trial's output folder")
+    s.add_argument("--keep-workspace", action="store_true")
     s.add_argument("--no-synthesis", action="store_true")
     s.add_argument("--expect-plan", metavar="SHA", help="refuse to start unless the trial still matches this approved "
                    "plan id (set by `ajx console`)")
