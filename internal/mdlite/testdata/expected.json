@@ -60,7 +60,7 @@
   "inline": "Tab\tline\r\nCRLF\r\n\n  indented para\n\n#nospace\n####### seven"
  },
  {
-  "render": "<ol><li>[E-001] <strong>Fork</strong> text</li></ol>\n<ol><li>arabic digit item</li></ol>",
+  "render": "<ol><li>[E-001] <strong>Fork</strong> text</li><li>arabic digit item</li></ol>",
   "inline": "1. [E-001] <strong>Fork</strong> text\n\n٣. arabic digit item"
  },
  {
