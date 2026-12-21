@@ -47,7 +47,8 @@ A successful `doctor` is not proof that the worker can complete its task.
 Use a fresh `trial.output_dir` for each new evaluation or product revision.
 It must not be the trial's own folder, and must not hold the task prompt as
 `task-prompt.md`: a run saves its own copy of the prompt under that name. Both are
-refused with exit code 2 before anything is written, also for `ajx ci --output`.
+refused with exit code 2 before a run writes anything; `ajx ci --output` is held
+to the same rule.
 Reusing a directory resumes its saved attempt and does not rerun completed work.
 Keep the complete output directory as a CI artifact even when execution fails;
 it contains the matrix, per-run reports, traces and cleanup results. If a task

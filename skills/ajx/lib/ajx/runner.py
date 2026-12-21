@@ -1134,7 +1134,12 @@ def run_matrix(spec, only_cells=None, stages=None, keep_workspace=False, log=pri
                 } for c in spec["cells"]],
             })
             write_json(out / "matrix-plan.json", meta)
-            shutil.copy2(spec["task"]["prompt_path"], out / "task-prompt.md")
+            # The saved copy is replaced, never written through: a link or a hard link left under its
+            # name must not lead the copy onto another file.
+            tmp = out / "task-prompt.md.tmp"
+            tmp.unlink(missing_ok=True)
+            shutil.copy2(spec["task"]["prompt_path"], tmp)
+            tmp.replace(out / "task-prompt.md")
         if dry_run:
             return meta
         if parallel == 1:

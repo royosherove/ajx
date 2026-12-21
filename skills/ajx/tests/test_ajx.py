@@ -1044,20 +1044,21 @@ class OutputFolderTest(unittest.TestCase):
 
         return {"dot": lambda d: 'output_dir = "."', "full path": lambda d: f'output_dir = "{d}"',
                 "dot dot": lambda d: f'output_dir = "../{d.name}"', "through a link": through_a_link,
-                "hard link to the prompt": hard_link, "link to the prompt": link}
+                "hard link to the prompt": hard_link, "link to the prompt": link,
+                "prompt also kept in the output folder": hard_link}
 
-    def _trial(self, d, setting):
+    def _trial(self, d, setting, prompt_file="task-prompt.md"):
         d.mkdir()
         (d / "task-prompt.md").write_text("do the thing\n")
         (d / "trial.toml").write_text(f'[trial]\nid = "t"\nproduct = "p"\nworkspace_root = "{d}/ws"\n{setting(d)}\n'
-                                      '[task]\nprompt_file = "task-prompt.md"\n[[cells]]\nid = "f"\nharness = "fake"\n')
+                                      f'[task]\nprompt_file = "{prompt_file}"\n[[cells]]\nid = "f"\nharness = "fake"\n')
         return d / "trial.toml"
 
     def test_every_spelling_of_the_prompts_own_folder_is_refused_and_the_prompt_is_whole(self):
         for name, setting in self._spellings(None).items():
             with self.subTest(name), tempfile.TemporaryDirectory() as tmp:
                 d = Path(tmp).resolve() / "trial"
-                trial = self._trial(d, setting)
+                trial = self._trial(d, setting, "out/task-prompt.md" if name.startswith("prompt also") else "task-prompt.md")
                 before = sorted(str(p) for p in d.rglob("*"))
                 for cleanup_only in (False, True):
                     with self.assertRaisesRegex(specmod.SpecError, "^trial.output_dir must not "):

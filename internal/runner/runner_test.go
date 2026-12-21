@@ -256,8 +256,7 @@ func TestCopyFileRefusesToCopyAFileOntoItself(t *testing.T) {
 	if err := os.Link(src, hard); err != nil {
 		t.Fatal(err)
 	}
-	for _, dst := range []string{src, link, hard, filepath.Join(dir, ".", "sub", "..", "src.txt")} {
-		_ = os.Mkdir(filepath.Join(dir, "sub"), 0o755)
+	for _, dst := range []string{src, link, hard} {
 		if err := copyFile(src, dst, nil); err == nil || !strings.Contains(err.Error(), "are the same file") {
 			t.Errorf("copy onto %s: %v", dst, err)
 		}

@@ -3,6 +3,7 @@ package runner
 import (
 	"context"
 	"fmt"
+	"os"
 	"path/filepath"
 	"sync"
 
@@ -224,7 +225,14 @@ func runMatrixLocked(ctx context.Context, sp M, o MatrixOpts) (M, error) {
 		if err := util.WriteJSON(filepath.Join(out, "matrix-plan.json"), meta); err != nil {
 			return nil, err
 		}
-		if err := copyFile(util.S(task["prompt_path"]), filepath.Join(out, "task-prompt.md"), nil); err != nil {
+		// The saved copy is replaced, never written through: a link or a hard
+		// link left under its name must not lead the copy onto another file.
+		saved := filepath.Join(out, "task-prompt.md")
+		_ = os.Remove(saved + ".tmp")
+		if err := copyFile(util.S(task["prompt_path"]), saved+".tmp", nil); err != nil {
+			return nil, err
+		}
+		if err := os.Rename(saved+".tmp", saved); err != nil {
 			return nil, err
 		}
 	}

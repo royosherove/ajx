@@ -875,6 +875,53 @@ func TestParityOutputFolderThatHoldsThePrompt(t *testing.T) {
 	same(t, "run after the fix", runs[0], runs[1], dirs)
 }
 
+// TestParitySavedPromptCopyReplacesWhatHoldsItsName: the copy of the prompt
+// that a run saves replaces <output_dir>/task-prompt.md; it is never written
+// through a link or a hard link left under that name onto another file.
+func TestParitySavedPromptCopyReplacesWhatHoldsItsName(t *testing.T) {
+	prompt, err := os.ReadFile(filepath.Join(example("console-demo"), "task-prompt.md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, kind := range []string{"link", "hard link"} {
+		for _, input := range []string{"trial.toml", "expected.csv"} {
+			base, py, gov, _ := demoCopies(t, func(base, dir string) {
+				trial := filepath.Join(dir, "trial.toml")
+				text, _ := os.ReadFile(trial)
+				os.WriteFile(trial, []byte(strings.Replace(string(text), "[trial]", "[trial]\noutput_dir = \"out\"", 1)), 0o644)
+				os.Mkdir(filepath.Join(dir, "out"), 0o755)
+				saved := filepath.Join(dir, "out", "task-prompt.md")
+				if kind == "link" {
+					err = os.Symlink(filepath.Join("..", input), saved)
+				} else {
+					err = os.Link(filepath.Join(dir, input), saved)
+				}
+				if err != nil {
+					t.Fatal(err)
+				}
+			})
+			for i, which := range []string{"py", "go"} {
+				dir := []string{py, gov}[i]
+				what := which + ": " + kind + " to " + input
+				before, _ := os.ReadFile(filepath.Join(dir, input))
+				if r := runCLI(t, which, base, "run", filepath.Join(dir, "trial.toml"), "--dry-run"); r.code != 0 {
+					t.Errorf("%s: exit %d\n%s", what, r.code, r.stderr)
+				}
+				if after, _ := os.ReadFile(filepath.Join(dir, input)); !bytes.Equal(before, after) {
+					t.Errorf("%s: %s was written over (%d bytes, was %d)", what, input, len(after), len(before))
+				}
+				saved := filepath.Join(dir, "out", "task-prompt.md")
+				if info, err := os.Lstat(saved); err != nil || !info.Mode().IsRegular() {
+					t.Errorf("%s: the saved copy is no plain file: %v", what, err)
+				}
+				if got, _ := os.ReadFile(saved); !bytes.Equal(got, prompt) {
+					t.Errorf("%s: the saved copy holds %d bytes, want %d", what, len(got), len(prompt))
+				}
+			}
+		}
+	}
+}
+
 // TestParityStatusIgnoresAStrayFileInRuns: a plain file inside runs/ (a
 // .DS_Store, say) is no run in either CLI.
 func TestParityStatusIgnoresAStrayFileInRuns(t *testing.T) {

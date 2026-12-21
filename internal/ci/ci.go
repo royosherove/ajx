@@ -240,6 +240,14 @@ func (s *Session) run(ctx context.Context) int {
 	}
 	s.mu.Unlock()
 	if o.Output != "" {
+		// Before the folder is claimed: a refusal for any reason must not put
+		// its result files among the trial's own.
+		if problem := spec.OutputDirProblem(o.Trial, "", abs(o.Output)); problem != "" {
+			s.mu.Lock()
+			s.paths.out = abs(o.Output) // a refused output folder gets no result file
+			s.mu.Unlock()
+			return s.refuseOutput(spec.Errorf("--output %s", problem))
+		}
 		if err := s.claimOutput(abs(o.Output)); err != nil {
 			return s.refuseOutput(err)
 		}
