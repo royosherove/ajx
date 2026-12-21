@@ -573,7 +573,8 @@ def _asks_view(asks, marks):
 def _recovery(st, marks, teardown, env_cleanup):
     out = []
     cleanup = env_cleanup or {}
-    if (marks.get("teardown") or {}).get("status") == "done" and teardown in ("failed", "auth_errors", "skipped"):
+    if (marks.get("teardown") or {}).get("status") in ("done", "interrupted") \
+            and teardown in ("failed", "auth_errors", "skipped", "unfinished"):
         stages = "teardown,release,render,archive" if cleanup.get("status") == "deferred_teardown" else "teardown,render"
         out.append({"stages": stages, "label": STAGE_SETS[stages],
                     "why": "Cleanup was not confirmed; resources the task created may still exist."})
@@ -714,7 +715,8 @@ def _progress_text(rid, stage, status, d, st, mark, spec=None):
         td = (st.get("teardown") or {}).get("status")
         return f"{rid}: task cleanup " + {"ok": "ok", "failed": "failed; resources may still exist",
                                            "auth_errors": "hit credential errors; resources may still exist",
-                                           "skipped": "did not run"}.get(td, "had nothing to do")
+                                           "skipped": "did not run",
+                                           "unfinished": "was interrupted; resources may still exist"}.get(td, "had nothing to do")
     if stage == "narrate":
         made_up = str(st.get("journey_provenance") or "").startswith("EDITORIAL")
         return f"{rid}: journey written" + (" (a labeled reconstruction)" if made_up else "")

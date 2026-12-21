@@ -902,18 +902,42 @@ func runCheck(plug plugin.Check, check M, ctx *plugin.Ctx) (res M, err error) {
 }
 
 func (r *Run) stageTeardown() error {
-	if err := r.ensureWorkerStopped(); err != nil {
-		return err
-	}
-	ctx := r.Ctx()
 	results := []M{}
 	teardown := util.Maps(r.Spec["teardown"])
+	retry := "teardown,render"
+	if r.EnvironmentProfile != nil {
+		retry = "teardown,release,render,archive"
+	}
+	if len(teardown) > 0 {
+		// Until every command has finished, the cleanup is unfinished. A stop that cuts it
+		// (a second Ctrl-C, a signal, a kill) leaves this record, so nothing reads it as
+		// confirmed: a rerun does not repeat an interrupted cleanup.
+		r.State["teardown"] = M{"status": "unfinished", "commands": int64(0), "failed": []any{}, "auth_errors": []any{}}
+		if err := r.writeJSON("teardown.json", mapsList(results)); err != nil {
+			return err
+		}
+		if err := r.save(); err != nil {
+			return err
+		}
+	}
+	cut := func(err error) error {
+		if len(teardown) > 0 && util.Interrupted(err) {
+			r.Log(fmt.Sprintf("[%s] teardown unfinished: it was interrupted and a rerun does not repeat it; "+
+				"resources the task created may still exist; finish it with "+
+				"`ajx run <trial> --cells %s --stages %s`", r.RunID, util.Str(r.Cell["id"]), retry))
+		}
+		return err
+	}
+	if err := r.ensureWorkerStopped(); err != nil {
+		return cut(err)
+	}
+	ctx := r.Ctx()
 	ran := exists(ctx.Workspace)
 	if ran {
 		for _, cmd := range teardown {
 			res, err := r.command(cmd, ctx, "environment")
 			if err != nil {
-				return err
+				return cut(err)
 			}
 			rec := pick(res, "cmd", "exit_code", "timed_out", "started_at", "stopped_at", "stdout", "stderr", "location")
 			if util.Truthy(cmd["allow_auth_errors"]) {
@@ -922,6 +946,10 @@ func (r *Run) stageTeardown() error {
 				rec["auth_errors"] = anyList(envcheck.AuthErrorLines(util.S(res["stdout"]), util.S(res["stderr"])))
 			}
 			results = append(results, rec)
+			// each finished command is on record before the next starts
+			if err := r.writeJSON("teardown.json", mapsList(results)); err != nil {
+				return err
+			}
 		}
 	}
 	if err := r.writeJSON("teardown.json", mapsList(results)); err != nil {
@@ -932,10 +960,6 @@ func (r *Run) stageTeardown() error {
 		return err
 	}
 	if status := util.S(util.Get(r.State, "teardown", "status")); status != "ok" {
-		retry := "teardown,render"
-		if r.EnvironmentProfile != nil {
-			retry = "teardown,release,render,archive"
-		}
 		r.Log(fmt.Sprintf("[%s] teardown %s: resources the task created may still exist; see teardown.json, "+
 			"then `ajx run <trial> --cells %s --stages %s`", r.RunID, pyStr(util.Get(r.State, "teardown", "status")),
 			util.Str(r.Cell["id"]), retry))

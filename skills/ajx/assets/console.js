@@ -2536,6 +2536,7 @@
     function unconfirmed(r) {
       const env = r.environment_cleanup;
       return ["failed", "auth_errors", "skipped"].includes(r.teardown) || ["error", "interrupted"].includes(stageStatus(r, "teardown"))
+        || (r.teardown === "unfinished" && stageStatus(r, "teardown") !== "running")
         || Boolean(env && env.confirmed !== true) || stageStatus(r, "release") === "error"
         || (stale(r) && (stageStatus(r, "teardown") !== "done" || stageStatus(r, "release") !== "done"));  // AJX stopped before it could clean up
     }
@@ -2950,6 +2951,7 @@
           : td === "failed" ? step("bad", "Task cleanup", "failed: not confirmed. Resources the task created may still exist.", failedCommands(r))
             : td === "auth_errors" ? step("bad", "Task cleanup", "hit credential errors: not confirmed. Resources the task created may still exist.", failedCommands(r))
               : td === "skipped" ? step("warn", "Task cleanup", "did not run: not confirmed. Resources the task created may still exist.")
+                : td === "unfinished" && tds !== "running" ? step("bad", "Task cleanup", "was interrupted: not confirmed. Resources the task created may still exist.")
                 : tds === "done" ? step("ok", "Task cleanup", "nothing to clean up")
                   : crashed ? step("warn", "Task cleanup", `did not run: ${crashed}. Not confirmed; Resume on the Plan tab runs it.`)
                     : tds === "error" || tds === "interrupted" ? step(tds === "error" ? "bad" : "warn", "Task cleanup", `${tds}: not confirmed`)
@@ -3139,10 +3141,12 @@
     else if (td === "failed") parts.push(h("span", { class: "badge bad", text: "task cleanup failed" }));
     else if (td === "auth_errors") parts.push(h("span", { class: "badge bad", text: "cleanup hit credential errors" }));
     else if (td === "skipped") parts.push(h("span", { class: "badge warn", text: "cleanup did not run" }));
+    else if (td === "unfinished" && stageStatus(r, "teardown") === "running") parts.push(h("span", { class: "muted", text: "Task cleanup is running." }));
+    else if (td === "unfinished") parts.push(h("span", { class: "badge bad", text: "task cleanup was interrupted" }));
     else if (stageStatus(r, "teardown") === "done") parts.push(h("span", { class: "badge good", text: "nothing to clean up" }));
     else parts.push(h("span", { class: "muted", text: "Runs after verification." }));
     if (env) parts.push(h("div", { class: "tiny", text: env.confirmed ? "Environment removed." : `Environment: ${env.status}` }));
-    if (["failed", "auth_errors", "skipped"].includes(td)) parts.push(h("div", { class: "errbox", text: "Resources the task created may still exist." }));
+    if (["failed", "auth_errors", "skipped"].includes(td) || (td === "unfinished" && stageStatus(r, "teardown") !== "running")) parts.push(h("div", { class: "errbox", text: "Resources the task created may still exist." }));
     return parts;
   }
 

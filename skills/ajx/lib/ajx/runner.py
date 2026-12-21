@@ -11,6 +11,8 @@ Rules:
 - No worker starts unless every [[preflight]] passed in that run's prepare stage.
 - Teardown runs once execute has started, including on a later invocation after a crash. Its
   stage status says it ran; state["teardown"]["status"] says whether it could have cleaned up.
+  An interrupted teardown stays "unfinished" and is never repeated implicitly: its commands
+  may be half done, so the person redoes it with --stages teardown,render.
 - Archival moves evidence under the run dir after confirmed environment release.
   Failed release preserves the original directories for cleanup; --keep-workspace retains them too.
 """
@@ -622,9 +624,8 @@ class Run:
             "checks_with_auth_errors": [r["name"] for r in results if r.get("auth_errors")],
             "checks": results})
 
-    def stage_teardown(self):
-        ctx = self.ctx()
-        results = []
+    def _teardown_commands(self, ctx, results):
+        """Stop what the worker left running, then run each [[teardown]] command. False: no workspace."""
         pid = (self.state.get("execute") or {}).get("pid")
         if pid and self.status("execute") == "done" and not self.state["execute"].get("reaped"):
             kill_group(int(pid))  # servers the agent left running were kept alive for verification
@@ -638,11 +639,32 @@ class Run:
                                                         "stdout", "stderr", "location")},
                                 "auth_errors": [] if cmd.get("allow_auth_errors")
                                 else envcheck.auth_error_lines(res["stdout"], res["stderr"])})
+                write_json(self.run_dir / "teardown.json", results)  # each finished command is on record
+        return ran
+
+    def stage_teardown(self):
+        ctx = self.ctx()
+        results = []
+        retry = "teardown,release,render,archive" if self.environment_profile else "teardown,render"
+        if self.spec["teardown"]:
+            # Until every command has finished, the cleanup is unfinished. A stop that cuts it
+            # (a second Ctrl-C, a signal, a kill) leaves this record, so nothing reads it as
+            # confirmed: a rerun does not repeat an interrupted cleanup.
+            self.state["teardown"] = {"status": "unfinished", "commands": 0, "failed": [], "auth_errors": []}
+            write_json(self.run_dir / "teardown.json", results)
+            self.save()
+        try:
+            ran = self._teardown_commands(ctx, results)
+        except KeyboardInterrupt:
+            if self.spec["teardown"]:
+                self.log(f"[{self.run_id}] teardown unfinished: it was interrupted and a rerun does not repeat "
+                         f"it; resources the task created may still exist; finish it with "
+                         f"`ajx run <trial> --cells {self.cell['id']} --stages {retry}`")
+            raise
         write_json(self.run_dir / "teardown.json", results)
         self.state["teardown"] = envcheck.teardown_summary(results, len(self.spec["teardown"]), ran)
         self.save()
         if self.state["teardown"]["status"] != "ok":
-            retry = "teardown,release,render,archive" if self.environment_profile else "teardown,render"
             self.log(f"[{self.run_id}] teardown {self.state['teardown']['status']}: resources the task created may "
                      f"still exist; see teardown.json, then `ajx run <trial> --cells {self.cell['id']} --stages {retry}`")
         env = read_json(self.run_dir / "environment.json", {})

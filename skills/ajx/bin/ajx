@@ -668,11 +668,11 @@ def cmd_status(args):
             mark = {"done": "ok", "error": "ERR", "running": "run", "interrupted": "INT", None: "-"}.get(v, v or "-")
             # "ran" is not "cleaned up": a teardown that failed or could not authenticate is not ok
             td = (st.get("teardown") or {}).get("status")
-            if s == "teardown" and v == "done" and td in TEARDOWN_MARKS:
+            if s == "teardown" and v in ("done", "interrupted") and td in TEARDOWN_MARKS:
                 mark = TEARDOWN_MARKS[td]
                 cleanup.append(f"{d.name}: {render.TEARDOWN_PROBLEMS[td]}; see {d / 'teardown.json'}")
             marks.append(mark)
-            bad += v == "error" or mark in TEARDOWN_MARKS.values()
+            bad += v == "error" or (s == "teardown" and mark in TEARDOWN_MARKS.values())
         verify = read_json(d / "verify.json", {})
         verified = verify.get("outcome") or read_json(d / "run.json", {}).get("task_outcome_verified") or ""
         if verify.get("checks_with_auth_errors"):
@@ -686,7 +686,7 @@ def cmd_status(args):
     for line in cleanup:
         print(f"CLEANUP NOT CONFIRMED {line}")
     if cleanup:
-        print("Resources the task created may still exist. After fixing credentials: "
+        print("Resources the task created may still exist, and a rerun does not repeat cleanup. After fixing the cause: "
               "ajx run <trial> --cells <cell> --stages teardown,render")
     tail = getattr(args, "tail", None) or 0   # `run` calls cmd_status without the option
     if tail > 0:
@@ -694,7 +694,7 @@ def cmd_status(args):
     return 1 if bad else 0
 
 
-TEARDOWN_MARKS = {"auth_errors": "AUTH", "failed": "FAIL", "skipped": "SKIP"}
+TEARDOWN_MARKS = {"auth_errors": "AUTH", "failed": "FAIL", "skipped": "SKIP", "unfinished": "INT"}
 
 
 def _active_stages(state):
@@ -1142,7 +1142,7 @@ def main(argv=None):
         return 3
     except KeyboardInterrupt:
         print("ajx: interrupted. Captured evidence is kept; rerun the same command to finish the remaining "
-              "stages.", file=sys.stderr)
+              "stages. A rerun does not repeat a cleanup that was interrupted: `ajx status` shows it.", file=sys.stderr)
         return 130
 
 

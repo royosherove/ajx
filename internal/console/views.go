@@ -157,7 +157,9 @@ func recovery(marks M, teardown any, envCleanup M) []any {
 		cleanup = M{}
 	}
 	td := pstr(teardown)
-	if util.Get(marks, "teardown", "status") == "done" && teardown != nil && (td == "failed" || td == "auth_errors" || td == "skipped") {
+	ended := util.Get(marks, "teardown", "status")
+	if (ended == "done" || ended == "interrupted") && teardown != nil &&
+		(td == "failed" || td == "auth_errors" || td == "skipped" || td == "unfinished") {
 		stagesKey := "teardown,render"
 		if cleanup["status"] == "deferred_teardown" {
 			stagesKey = "teardown,release,render,archive"
@@ -338,7 +340,8 @@ func progressText(rid, stage, status, d string, st, mark, sp M) string {
 		return fmt.Sprintf("%s: verification %s (%s/%s checks passed)", rid, py(v["outcome"]), py(v["passed"]), py(v["total"]))
 	case "teardown":
 		words := map[string]string{"ok": "ok", "failed": "failed; resources may still exist",
-			"auth_errors": "hit credential errors; resources may still exist", "skipped": "did not run"}
+			"auth_errors": "hit credential errors; resources may still exist", "skipped": "did not run",
+			"unfinished": "was interrupted; resources may still exist"}
 		td := util.Get(st, "teardown", "status")
 		w, ok := words[util.S(td)]
 		if !ok || td == nil {

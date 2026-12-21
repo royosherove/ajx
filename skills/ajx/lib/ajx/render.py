@@ -234,6 +234,7 @@ TEARDOWN_PROBLEMS = {
     "auth_errors": "teardown printed credential or permission errors",
     "failed": "a teardown command failed or timed out",
     "skipped": "teardown did not run (the workspace was missing)",
+    "unfinished": "teardown was interrupted before it finished",
 }
 
 

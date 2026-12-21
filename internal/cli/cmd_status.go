@@ -17,7 +17,7 @@ import (
 )
 
 // TeardownMarks are the status-table marks for unconfirmed cleanup.
-var TeardownMarks = map[string]string{"auth_errors": "AUTH", "failed": "FAIL", "skipped": "SKIP"}
+var TeardownMarks = map[string]string{"auth_errors": "AUTH", "failed": "FAIL", "skipped": "SKIP", "unfinished": "INT"}
 
 var stageMarks = map[string]string{"done": "ok", "error": "ERR", "running": "run", "interrupted": "INT"}
 
@@ -166,7 +166,7 @@ func readRun(d string) (runRow, []string, error) {
 		if !known {
 			mark = util.OrStr(v, "-")
 		}
-		if s == "teardown" && v == "done" {
+		if s == "teardown" && (v == "done" || v == "interrupted") {
 			if m, problem := TeardownMarks[td]; problem {
 				mark = m
 				cleanup = append(cleanup, fmt.Sprintf("%s: %s; see %s", filepath.Base(d), render.TeardownProblems[td],
@@ -270,7 +270,7 @@ func status(path string, tail int, _ bool) (int, error) {
 		outln("CLEANUP NOT CONFIRMED " + line)
 	}
 	if len(cleanup) > 0 {
-		outln("Resources the task created may still exist. After fixing credentials: " +
+		outln("Resources the task created may still exist, and a rerun does not repeat cleanup. After fixing the cause: " +
 			"ajx run <trial> --cells <cell> --stages teardown,render")
 	}
 	if tail > 0 {
