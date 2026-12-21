@@ -10,6 +10,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/royosherove/ajx/internal/agentconfig"
 	_ "github.com/royosherove/ajx/internal/builtin" // the harness list Programs reads
 	"github.com/royosherove/ajx/internal/plugin"
 )
@@ -61,6 +62,9 @@ func Programs() []string {
 		if h.Base().BinaryName != "" {
 			seen[h.Base().BinaryName] = true
 		}
+	}
+	for _, name := range agentconfig.Programs() { // the capability check's own program names
+		seen[name] = true
 	}
 	out := make([]string, 0, len(seen))
 	for name := range seen {

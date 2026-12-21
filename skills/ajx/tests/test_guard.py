@@ -10,7 +10,7 @@ from pathlib import Path
 
 import _guard
 
-from ajx import plugins
+from ajx import agent_configuration, plugins
 
 HERE = Path(__file__).resolve().parent
 # Harnesses that start no agent program of their own, with the reason.
@@ -39,6 +39,11 @@ class GuardTest(unittest.TestCase):
                              f"a test could start the real {binary} (harness {name})")
             checked += 1
         self.assertGreaterEqual(checked, 6)
+        # The capability check of an agent configuration names its programs itself.
+        self.assertEqual(set(agent_configuration.PROGRAMS), set(agent_configuration._HARNESSES))
+        for binary in agent_configuration.PROGRAMS.values():
+            self.assertEqual(Path(shutil.which(binary) or "").resolve().parent, _guard.FOLDER.resolve(),
+                             f"a test could start the real {binary} (capability check)")
 
     def test_every_test_module_starts_behind_the_guard(self):
         modules = sorted(HERE.glob("test_*.py"))

@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"testing"
 
+	"github.com/royosherove/ajx/internal/agentconfig"
 	"github.com/royosherove/ajx/internal/plugin"
 )
 
@@ -33,6 +34,15 @@ func TestEveryHarnessProgramIsBehindTheGuard(t *testing.T) {
 		path, err := exec.LookPath(program)
 		if program == "" || err != nil || filepath.Dir(path) != guard {
 			t.Errorf("harness %s: its program %q resolves to %q, not to a stand-in of the guard", name, program, path)
+		}
+	}
+	// The capability check of an agent configuration names its programs itself.
+	if len(agentconfig.Programs()) != len(agentconfig.Harnesses) {
+		t.Fatalf("capability check programs: %v for %v", agentconfig.Programs(), agentconfig.Harnesses)
+	}
+	for _, program := range agentconfig.Programs() {
+		if path, err := exec.LookPath(program); err != nil || filepath.Dir(path) != guard {
+			t.Errorf("capability check: its program %q resolves to %q, not to a stand-in of the guard", program, path)
 		}
 	}
 }

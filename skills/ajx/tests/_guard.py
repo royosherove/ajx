@@ -14,7 +14,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "lib"))
 
-from ajx import plugins  # noqa: E402
+from ajx import agent_configuration, plugins  # noqa: E402
 
 ENV = "AJX_TEST_GUARD"
 _STAND_IN = ('#!/bin/sh\necho "${0##*/} $*" >> "${0%/*}/calls"\n'
@@ -27,7 +27,7 @@ def programs():
     """`aws`, and the program of every built-in harness that has one: taken from the product's
     harness data, so a new harness is covered without a list kept by hand."""
     builtin = Path(plugins.__file__).resolve().parent / "builtin"
-    found = {"aws"}
+    found = {"aws", *agent_configuration.PROGRAMS.values()}  # the capability check's own program names
     for name in plugins.names("harness"):
         source = plugins.source("harness", name)
         if not source or Path(source).resolve().parent != builtin:
