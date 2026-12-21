@@ -237,16 +237,17 @@ that kept file. Use `--force` only when you intend to replace existing trial fil
 The interactive wizard still composes its prompt from the task and materials
 entered in the form; a supplied task file is kept verbatim instead.
 
-The Python alternative also accepts `--task`, `--task-file`, and
-`--max-budget-usd`. A requested budget is not a cap on the whole investigation:
-reporting and separately launched inner trials have their own costs.
+The Python alternative also accepts `--task`, `--task-file`,
+`--product-version-cmd` and `--max-budget-usd`. A requested budget is not a cap
+on the whole investigation: reporting and separately launched inner trials have
+their own costs.
 
 Generated checks include their explicit `type`, including `type = "shell"`.
 Older trial files that omit this field still default to shell checks.
 
 What you type is data: every value `init` puts into `trial.toml` (the product
-name, and in the Go CLI also a material, check, check name, version command,
-model or path) is written as one escaped TOML string, so a quote, a backslash,
+name and the version command, and in the Go CLI also a material, check, check
+name, model or path) is written as one escaped TOML string, so a quote, a backslash,
 a new line or a `#` in it cannot end the string or add a setting. Both CLIs
 write a product name as the same bytes. The product name and a check command
 are trimmed of surrounding white space. An empty product name, a value
@@ -281,8 +282,11 @@ only after a full `ajx doctor`. The skipped `sign_in` check covers all an auth
 profile checks about its own credentials: a login file, a required variable.
 `validate` and `run --dry-run` warn, without changing the exit code, when the
 task prompt still holds the placeholder text that `ajx init` wrote, and when
-the trial has no `[[verify]]` check, so that no run could be verified. The text
-dry run prints these warnings on stderr, so stdout stays the plan.
+the trial has no `[[verify]]` check, so that no run could be verified, and for
+each plain shell check that can never fail (`true`, `:`, `exit 0`, `/bin/true`,
+`echo ...`). The text dry run prints these warnings on stderr, so stdout stays
+the plan. `init --check` gives the last warning too: as a note on stderr, and
+in `warnings[]` with `--json`.
 `validate` also gives the console page's "Best result" checklist: `advice[]`
 holds all ten items with stable ids, and the text output ends with the items
 still to do (`ADVICE`, then one `TODO <id>: ...` line each). Advice never
@@ -295,10 +299,11 @@ changes the exit code.
 | `doctor --json` | `ready`, `exit_code`, `harnesses[]` (`name`, `checked`: host or container, `installed`, `version`, `verified_live`, `resume`, `reporter`, `clean`, `telemetry`), `reporter` (`harness`, `model`, `auth`, `problems[]`), `cells[]` (`auth`, `auth_identity`, `task_identity`, `default_aws_identity`, `aws_profile_source`, `configuration`, `shell_startup`, `aws_settings_sources`, `warnings[]`, `problems[]`, `runner`, or for environment profiles `backend`, `backend_prerequisites`, `mount_probe`), `command_environments[]` (`cells`, `task_identity`, `preflight[]`, `warnings[]`), `verify[]`, `lines[]`; with `--offline` also `offline`, `config_ok`, `skipped[]` (`scope`, `check`, `name`, `reason`) |
 | `status --json` | `ok`, `exit_code`, `output_dir`, `stages[]`, `runs[]` (`run_id`, `dir`, `stages` (stage to status), `marks[]`, `verified`, `checks_with_auth_errors[]`, `teardown_status`, `cleanup_confirmed`, `stage_errors[]`, and `events[]` with `--tail N`), `cleanup_not_confirmed[]` |
 | `results --json` | `ok`, `exit_code` (as `status`), `summary`, `output_dir`, `index`, `run_files[]` (report file names under `runs/<run_id>/`), `runs[]` (`run_id`, `state`: `finished`, `running`, `interrupted`, `error` or `unfinished`; `verified`, `cleanup`, `cleanup_confirmed`, `review_status`, `asks_total`, `asks[]`: the first three with `id`, `title`, `status`, `evidence[]`, `recheck`; `problems[]`, `missing_files[]` and `checks_with_auth_errors[]` only when not empty), `cleanup_not_confirmed[]` |
+| `compare --json` | `ok`, `exit_code`, `before` and `after` (`path`, `attempts`, `asks`: distinct asks, `null` when unknown; `runs[]`: `run_id`, `state`, `asks_known`, `asks`, `verified`, `harness`, `model`, `product_version`), `fair`, `differences[]` (`what`, `before[]`, `after[]`), `not_checked[]`, `warnings[]`, `asks` (`compared`, `counts.before`: `gone`, `still_there`, `may_be_same`; `counts.after`: `new`, `still_there`, `may_be_same`; `gone[]` and `new[]`: asks with `id`, `run_id`, `title`, `requested_behavior`, `recheck`, `attempts`, `seen_in[]`; `still_there[]` and `may_be_same[]`: pairs with `before`, `after`, `title_similarity`, `behavior_similarity`, `overall_similarity`, and for a doubtful pair `before_also_still_there`, `after_also_still_there`), `measured` (`attempts`, `verified`: per side `attempts`, `recorded`, `succeeded`; `metrics[]`: `name`, `before` and `after` with `values[]` and `median`, `change`), `caveats[]` |
 | `run --json` | `ok`, `exit_code`, `output_dir`, `matrix_report`, `markdown`, `order[]`, `status` (the `status --json` document); with `--dry-run`, `plan` (the matrix plan) and `warnings[]` (`cell`, `text`) |
 | `report --json` | `index`, `matrix_markdown`, `matrix_json`, `runs_rendered[]`, `synthesis` |
 | `export --json` | `run_id`, `dest`, `files[]`, `replacements` (label to count), `replacement_order[]`, `warnings[]` |
-| `init --json` | `dir`, `trial_file`, `prompt_file`, `prompt_sha256`, `written[]`, `kept[]`, `trial_id`, `harness`, `reporter`, `valid`, `problem`, `missing[]`, `next[]`, `next_argv[]`, `next_when[]`, `next_note`, `template`, `templates[]` |
+| `init --json` | `dir`, `trial_file`, `prompt_file`, `prompt_sha256`, `written[]`, `kept[]`, `trial_id`, `harness`, `reporter`, `valid`, `problem`, `missing[]`, `next[]`, `next_argv[]`, `next_when[]`, `next_note`, `template`, `templates[]`, `warnings[]` (`cell`, `text`) |
 | `plugins --json` | `harness[]`, `auth[]`, `runner[]`, `check[]` (`name`, `source`, and the same attributes as the text listing), `notes[]` |
 | `version --json` | `version`, `implementation`, `build`, `skill_fingerprint`, `skill_resources` |
 | `update --check --json` | `status` (`current_version`, `release`, `cli_update_available`, `skill_update_available`, `skill_installed`, `newer_than_release`), `updated`, `message`; updating adds `scope` (`all` or `cli`) |
@@ -339,6 +344,46 @@ missing or unreadable (then `asks_total` is `null`, not `0`). A failed check alo
 `verified`. `cleanup` is `null` when the run recorded no cleanup. `console since` and `wait` retain `trial_error` and
 `process.stale_lock`, so invalid configuration or a vanished runner cannot
 look like an ordinary idle trial.
+
+## Before and after a product change: `ajx compare`
+
+```sh
+ajx compare <before> <after> [--json]
+```
+
+After a product change and a fresh run, `compare` says which asks are gone,
+which are still there, which are new, and how time, tool calls and failed
+calls changed. Each side is a run folder (`<output>/runs/<run_id>`, one
+attempt) or a `trial.toml`, its folder or a trial output folder (every attempt
+in it). It reads saved files only, writes nothing and calls no model, so the
+same two inputs always give the same answer.
+
+Ask ids belong to one run (`ASK-001` of one run is not `ASK-001` of the next),
+so asks are matched by the words of their title and requested behavior:
+
+| Group | Meaning |
+|---|---|
+| Still there | Reported on both sides with the same title and the same request, word for word (only spacing may differ). |
+| May be the same | Not word for word, but the titles, the requests or both texts together share at least 40% of their words (small words such as `the` and `to` and a plural `s` are left out, and a word counts by its first six letters). Both texts are shown, most alike first; a person judges. |
+| Gone | Reported before, and no ask after is even that much alike. |
+| New | Reported after, and no ask before is even that much alike. |
+
+`compare` never says an ask was fixed: it sees asks, not causes. An ask
+written again in all new words shows as one gone and one new. One attempt on
+each side is not proof; with more attempts the measured values are the middle
+value of each side and every ask says in how many attempts it was seen.
+
+When the sides differ in product, harness, harness version, model, agent
+settings, task text, checks or reporter, or in the share of attempts with each
+value, the first line says so (`fair` is `false`): such a pair is not a
+fair compare. The text then names the conditions that are the same and the
+ones some run did not record (`not_checked[]`), and shows a hash by its first
+12 characters, or whole when two hashes start alike; the JSON holds it whole. A run that did not finish or did not pass its checks is named in
+`warnings[]`. Exit code 1 means a side cannot say what its asks were (no run,
+or an attempt whose `asks.json` is missing, unreadable or without
+`extraction_status` `ok`): then no ask is called gone or new. Giving the same
+run on both sides is an error (exit code 2). Text from the run folders is data:
+it is printed as one clean line, cut, and never acted on.
 
 ## Headless evaluation: `ajx ci`
 
@@ -531,7 +576,7 @@ the result, JUnit or doctor file, is refused.
 
 ### What `ajx ci` does not cover
 
-- No baseline comparison, regression gate or `baseline-comparison.json`.
+- No regression gate or `baseline-comparison.json`. [`ajx compare`](#before-and-after-a-product-change-ajx-compare) reads a before and an after by hand; it gates nothing.
 - No `ajx improve` loop, automatic product changes or candidate promotion.
 - Time, token, tool-call and cost limits are not part of the policy.
 - No aggregation of shards run by separate jobs.
@@ -585,6 +630,9 @@ ajx completion fish | source           # fish
 - `ajx validate` ends with the `ADVICE` checklist; the Python CLI does not print it.
 - `ajx --help` and the usage lines list the added commands and options. Error
   messages for usage mistakes are otherwise the same, with exit code 2.
+- A shortened option can mean something else where the Go CLI has more options:
+  `ajx init --rep NAME` is `--reporter` in the Python CLI and ambiguous in the Go
+  CLI (`--reporter`, `--reporter-model`, `--repetitions`). Write options in full.
 - JSON files list keys in sorted order.
 
 ## Testing
