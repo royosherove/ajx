@@ -68,7 +68,7 @@ environment of the process that opened the console, including its credential var
 | Activity | See everything you, your agent, the console and the runner did, as one story. Send a message to your agent and see whether it answered. |
 
 Each button runs an existing command, and the page shows it: `ajx validate`, `ajx doctor`,
-`ajx run`, `ajx run --cells C --stages S`, `ajx report --no-synthesis` and `ajx export`. The page
+`ajx run`, `ajx run --runs ATTEMPT --stages S` (one attempt only), `ajx report --no-synthesis` and `ajx export`. The page
 adds no other way to execute a task.
 
 Live worker events need an adapter that reports progress. Claude Code and the demo do. Other
