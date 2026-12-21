@@ -532,6 +532,49 @@ class SafetyTest(unittest.TestCase):
         out = h.safe_argv({"auth": auth}, argv, hide=("the prompt text",))
         self.assertEqual(out, ["tool", "--token", "<redacted>", "--key", "<redacted>", "<prompt>", "-v"])
 
+    def test_safe_argv_hides_a_resolved_auth_value_in_every_spelling(self):
+        from ajx.base import Auth
+        env = {"AJX_T_SECRET": "CANARY.long+(1)", "AJX_T_DASH": "-CANARY-dash", "AJX_T_SHORT": "c4n"}
+        auth = Auth({"env": {"MY_KEY": "${AJX_T_SECRET}", "URL": "https://u:${AJX_T_SHORT}@host"},
+                     "args": ["--key=${AJX_T_SECRET}", "--key", "${AJX_T_SECRET}", "${AJX_T_DASH}", "--pin=${AJX_T_SHORT}"]})
+        h = FakeHarness()
+        argv = ["tool", "--key=CANARY.long+(1)", "--key", "CANARY.long+(1)", "-CANARY-dash", "--pin=c4n", "c4n",
+                "sh -c 'tool --key CANARY.long+(1) CANARY.long+(1)'", "xCANARY.long+(1)x", "--pin", "c4n", "-e",
+                "MY_KEY=CANARY.long+(1)", "https://u:c4n@host", "CANARYXlong+(1)", "c4nal", "the prompt text", "-v"]
+        with mock.patch.dict(os.environ, env):
+            out = h.safe_argv({"auth": auth}, argv, hide=("the prompt text",))
+            self.assertEqual(out, [
+                "tool", "--key=<redacted>", "--key", "<redacted>", "<redacted>", "--pin=<redacted>", "<redacted>",
+                "sh -c 'tool --key <redacted> <redacted>'", "x<redacted>x", "--pin", "<redacted>", "-e",
+                "MY_KEY=<redacted>", "<redacted>", "CANARYXlong+(1)", "c4nal", "<prompt>", "-v"])
+            # No auth, or an auth with nothing resolved: the record is the argv.
+            self.assertEqual(h.safe_argv({}, ["tool", "-v"]), ["tool", "-v"])
+        # Short values joined into one argument of the profile, and a value that is not valid UTF-8.
+        joined = Auth({"env": {"TYPED": "typed-long-value"}, "args": [
+            "--auth=${AJX_T_USER}:${AJX_T_SHORT}", "--raw=${AJX_T_BYTES}", "--half=${AJX_T_UNSET}:${AJX_T_SHORT}",
+            "--typed=typed-long-value${AJX_T_SHORT}"]})
+        with mock.patch.dict(os.environ, {**env, "AJX_T_USER": "bob", "AJX_T_BYTES": "CANARY\udcff\udcfebytes"}):
+            self.assertEqual(
+                h.safe_argv({"auth": joined}, ["tool", "--auth=bob:c4n", "--raw=CANARY\udcff\udcfebytes",
+                                               "xCANARY\udcff\udcfebytesx", "--half=:c4n", "--typed=typed-long-valuec4n"]),
+                ["tool", "--auth=<redacted>:<redacted>", "--raw=<redacted>", "x<redacted>x",
+                 "--half=<redacted>:<redacted>", "--typed=<redacted><redacted>"])
+
+        class OwnAuth:  # a plugin's auth that keeps no conf, or a conf of its own kind
+            conf = None
+
+            def env(self):
+                return {"TOKEN": "CANARY-own-plugin", "RAW": b"CANARY-as-bytes"}
+
+            def extra_args(self):
+                return ["--token", "CANARY-own-plugin"]
+        for conf in (None, ["x"], "abc", {"env": ["x"], "args": "abc"}):
+            OwnAuth.conf = conf
+            self.assertEqual(h.safe_argv({"auth": OwnAuth()}, ["tool", "--token=CANARY-own-plugin"]),
+                             ["tool", "--token=<redacted>"])
+        with mock.patch.dict(os.environ, {**env, "AJX_T_SECRET": ""}):
+            self.assertEqual(h.safe_argv({"auth": auth}, ["tool", "--key=", ""]), ["tool", "--key=", ""])
+
     def test_fill_leaves_literal_braces(self):
         from ajx.util import fill
         self.assertEqual(fill('{"json": true} {model} {nope}', {"model": "m1"}), '{"json": true} m1 {nope}')
