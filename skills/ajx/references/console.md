@@ -229,8 +229,8 @@ ajx console stop --all           # every console (same as: ajx console stop all)
 `ajx console stop <trial>` signals a process only after proving it is the console of that trial's
 folder. The process table must show it as an `ajx console` process. Then either the server on the
 recorded port answers with this folder's session key, as that process, serving a trial in this
-folder; or, when it does not answer, its command line is `ajx console serve` with an absolute trial
-path in this folder. A console that answers but serves a trial elsewhere is this folder's only when
+folder; or, failing that, its command line is `ajx console serve` with an absolute trial path in
+this folder. A console that answers but serves a trial elsewhere is this folder's only when
 no folder it names still has a `server.json` for it (the folder was moved, not copied). Otherwise
 no signal is sent and the command exits with code 2:
 
