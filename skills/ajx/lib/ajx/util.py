@@ -1,9 +1,12 @@
 """Shared helpers: time, hashing, json io, placeholder filling, subprocess with timestamps."""
 
+import codecs
 import hashlib
+import io
 import json
 import os
 import re
+import select
 import signal
 import subprocess
 import threading
@@ -123,6 +126,33 @@ def kill_group(pid):
     _killpg(pid, signal.SIGKILL)
 
 
+_stop = threading.Event()
+_stop_taken = threading.local()
+
+
+def request_stop():
+    """Pass a stop on to the attempts that run in pool threads: a signal reaches the main thread only."""
+    _stop.set()
+
+
+def clear_stop():
+    _stop.clear()
+
+
+def stop_requested():
+    return _stop.is_set()
+
+
+def check_stop():
+    """Raise KeyboardInterrupt once in a pool thread after request_stop(), as a signal does in the
+    main thread, so a parallel attempt takes the same interruption path as a single one. Once only:
+    the cleanup that follows must run."""
+    if (_stop.is_set() and not getattr(_stop_taken, "done", False)
+            and threading.current_thread() is not threading.main_thread()):
+        _stop_taken.done = True
+        raise KeyboardInterrupt("stop requested")
+
+
 def run_streaming(argv, cwd, out_path, err_path, timeout, env=None, stdin_data=None, grace=3.0,
                   reap_after_exit=True):
     """Run a process in its own process group, stamping each stdout line with its arrival time.
@@ -131,17 +161,35 @@ def run_streaming(argv, cwd, out_path, err_path, timeout, env=None, stdin_data=N
     (when reap_after_exit) again after a normal exit so leftovers do not outlive the stage. The
     execute stage passes reap_after_exit=False so a server the agent started is still up for
     verification; the runner reaps it afterwards. stdin is fed from a thread so a large prompt
-    cannot deadlock against a chatty child. Returns dict(exit_code, timed_out, pid, started_at,
-    stopped_at).
+    cannot deadlock against a chatty child.
+
+    The stage never waits on the pipes. A child the worker left can hold the worker's output or
+    input open long after the worker ended, so both pipes are plain descriptors that only their own
+    thread touches: the reader stops recording when the stage ends and then only drains (a left
+    server that still writes must not lose its output before teardown), and it closes its end when
+    the last holder is gone. Returns dict(exit_code, timed_out, pid, started_at, stopped_at).
     """
     started = now()
     out_path, err_path = Path(out_path), Path(err_path)
     with out_path.open("w", encoding="utf-8") as out, err_path.open("w", encoding="utf-8") as err:
-        proc = subprocess.Popen(
-            argv, cwd=str(cwd), env=env, stdout=subprocess.PIPE, stderr=err,
-            stdin=subprocess.PIPE if stdin_data is not None else subprocess.DEVNULL,
-            text=True, encoding="utf-8", errors="replace", start_new_session=True)
+        read_fd, write_fd = os.pipe()
+        feed_read, feed_fd = os.pipe() if stdin_data is not None else (None, None)
+        try:
+            proc = subprocess.Popen(
+                argv, cwd=str(cwd), env=env, stdout=write_fd, stderr=err,
+                stdin=feed_read if stdin_data is not None else subprocess.DEVNULL, start_new_session=True)
+        except BaseException:
+            for fd in (read_fd, feed_fd):
+                if fd is not None:
+                    os.close(fd)
+            raise
+        finally:
+            for fd in (write_fd, feed_read):
+                if fd is not None:
+                    os.close(fd)
         timed_out = threading.Event()
+        over = threading.Event()   # the stage ended: record nothing more, feed nothing more
+        recording = threading.Lock()
 
         def killer():
             timed_out.set()
@@ -150,19 +198,49 @@ def run_streaming(argv, cwd, out_path, err_path, timeout, env=None, stdin_data=N
             _killpg(proc.pid, signal.SIGKILL)
 
         def feeder():
+            data = memoryview(stdin_data.encode("utf-8", "replace"))
             try:
-                proc.stdin.write(stdin_data)
-                proc.stdin.close()
-            except (BrokenPipeError, OSError):
+                os.set_blocking(feed_fd, False)
+                ready = select.poll()  # not select(): that one fails on a descriptor number above 1023
+                ready.register(feed_fd, select.POLLOUT)
+                while data and not over.is_set():
+                    if ready.poll(200):
+                        try:
+                            data = data[os.write(feed_fd, data[:65536]):]
+                        except BlockingIOError:
+                            pass
+            except (OSError, ValueError):  # the worker closed its input, or ended
                 pass
+            finally:
+                os.close(feed_fd)
+
+        def record(text):
+            with recording:
+                if not over.is_set():
+                    out.write(json.dumps({"at": now(), "line": text}) + "\n")
+                    out.flush()
 
         def reader():
+            # The same text rules as a text-mode pipe: UTF-8 with replacement, any newline form.
+            decoder = io.IncrementalNewlineDecoder(codecs.getincrementaldecoder("utf-8")("replace"), translate=True)
+            rest = ""
             try:
-                for line in proc.stdout:
-                    out.write(json.dumps({"at": now(), "line": line.rstrip("\n")}) + "\n")
-                    out.flush()
-            except ValueError:  # output file closed after the stage ended; a leftover child kept writing
-                pass
+                while True:
+                    try:
+                        chunk = os.read(read_fd, 65536)
+                    except InterruptedError:
+                        continue
+                    except OSError:
+                        break
+                    *lines, rest = (rest + decoder.decode(chunk, final=not chunk)).split("\n")
+                    for line in lines:
+                        record(line)
+                    if not chunk:
+                        if rest:
+                            record(rest)
+                        break
+            finally:
+                os.close(read_fd)
 
         timer = threading.Timer(timeout, killer) if timeout else None
         threads = [threading.Thread(target=reader, daemon=True)]
@@ -173,7 +251,12 @@ def run_streaming(argv, cwd, out_path, err_path, timeout, env=None, stdin_data=N
                 timer.start()
             for t in threads:
                 t.start()
-            code = proc.wait()
+            while True:
+                try:
+                    code = proc.wait(0.2)
+                    break
+                except subprocess.TimeoutExpired:
+                    check_stop()  # a stop passed on to this pool thread ends the worker as a signal does
             # The pipe stays open while grandchildren hold it; give them a moment, then reap
             # (or leave them for the runner when the stage wants survivors kept alive).
             threads[0].join(grace)
@@ -186,16 +269,16 @@ def run_streaming(argv, cwd, out_path, err_path, timeout, env=None, stdin_data=N
         except BaseException:
             _killpg(proc.pid, signal.SIGTERM)
             _killpg(proc.pid, signal.SIGKILL)
+            try:
+                proc.wait(5)  # the caller goes on to drop the lock: the worker must be gone first
+            except BaseException:  # noqa: BLE001
+                pass
             raise
         finally:
             if timer:
                 timer.cancel()
-            for stream in (proc.stdout, proc.stdin):
-                if stream:
-                    try:
-                        stream.close()
-                    except OSError:
-                        pass
+            with recording:
+                over.set()
     return {"exit_code": code, "timed_out": timed_out.is_set(), "pid": proc.pid,
             "started_at": started, "stopped_at": now()}
 
