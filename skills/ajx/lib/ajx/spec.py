@@ -393,12 +393,49 @@ def agent_configuration_for(spec, cell):
     return (spec.get("agent_configurations") or {}).get(ref) if ref else None
 
 
+CHECK_SPACE = " \t\n"  # what may surround a check command (the shell skips these too); the native CLI trims the same
+
+
+def never_fails(cmd):
+    """A shell command that exits 0 whatever the worker did (true, :, exit 0, /bin/true, echo ...), so it cannot
+    show whether the task succeeded. The native CLI's spec.NeverFails is the same rule.
+    shortcut: only plain commands are read. Anything with shell syntax (pipes, lists, expansions, redirections,
+    globs), a backslash, both kinds of quote, or a character outside printable ASCII counts as a real check: it may
+    be a real test, or a syntax error that always fails. printf is left out: an option, a directive or a bare call
+    fails. Read the shell grammar when constant tests such as `test 1 = 1` must
+    be caught too."""
+    c = cmd.strip(CHECK_SPACE)
+    if not all(ch == "\t" or " " <= ch <= "~" for ch in c):
+        return False
+    double, single = c.count('"'), c.count("'")
+    if any(ch in c for ch in "|&;><$`(){}\\*?[") or double % 2 or single % 2 or (double and single):
+        return False
+    words = [w for w in re.split("[ \t]+", c) if w]
+    if not words:
+        return False
+    if words[0] in ("true", ":", "/bin/true", "/usr/bin/true", "echo"):
+        return True
+    if words[0] == "exit":
+        return len(words) == 1 or (len(words) == 2 and words[1] == "0")
+    return False
+
+
+def never_fails_warning(cmd):
+    """The warning for a check command never_fails reports."""
+    c = cmd.strip(CHECK_SPACE)
+    where = " where that command exists" if c.startswith("/") else ""  # /bin/true does not exist on macOS
+    return (f"the check {c!r} always passes{where}, so it cannot show whether the task succeeded; "
+            "check the outcome instead (for example a file the task creates, or a command that tests it)")
+
+
 def check_warnings(spec):
     """Success checks that cannot judge a run: the trial loads and runs, but its result says nothing about the task."""
     if not spec["verify"]:
         return ["the trial has no success check, so no run can be verified and ajx ci can never end passed: "
                 f"add a [[verify]] check of the requested outcome to {spec['path']}"]
-    return []
+    # A check that expects another exit code or reads the output can fail.
+    return [never_fails_warning(c["run"]) for c in spec["verify"]
+            if c["type"] == "shell" and not c.get("expect_exit") and not c.get("expect_stdout") and never_fails(c["run"])]
 
 
 def run_plan(spec, only_cells=None):

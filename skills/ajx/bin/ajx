@@ -47,7 +47,7 @@ TRIAL_TEMPLATE = '''# AJX trial file. Everything the matrix needs, in one place.
 [trial]
 id = "{id}"
 product = "{product}"
-product_version_cmd = ""          # e.g. "mytool --version"; recorded before and after each run
+{version_cmd_line}
 workspace_root = "/tmp"           # fresh unnamed workspace per run is created here (outside the report dir)
 repetitions = 1
 parallel = 1                      # >1 makes wall-clock incomparable (recorded)
@@ -147,7 +147,7 @@ def cmd_init(args):
     product = args.product.strip(GO_SPACE)
     if not product:
         raise specmod.SpecError("--product must not be empty")
-    if re.search("[\ud800-\udfff]", product + (args.task or "")):   # bytes of the command line that are not UTF-8
+    if re.search("[\ud800-\udfff]", product + (args.task or "") + (args.product_version_cmd or "")):   # bytes of the command line that are not UTF-8
         raise specmod.SpecError("init values must be valid UTF-8 text")
     if prompt_bytes is None:
         prompt_bytes = (PROMPT_TEMPLATE.format(product=product) if args.task is None else args.task).encode("utf-8")
@@ -159,7 +159,9 @@ def cmd_init(args):
     trial, prompt = d / "trial.toml", d / "task-prompt.md"
     inner = lambda value: _toml_string(value)[1:-1]   # the template holds the quotes  # noqa: E731
     trial_text = TRIAL_TEMPLATE.format(id=inner(tid), product=inner(product), harness=inner(args.harness),
-                                       reporter=inner(reporter_name), budget_line=_budget_line(args.harness, budget))
+                                       reporter=inner(reporter_name),
+                                       version_cmd_line=_version_cmd_line(args.product_version_cmd),
+                                       budget_line=_budget_line(args.harness, budget))
     for path, data in ((trial, trial_text.encode("utf-8")), (prompt, prompt_bytes)):
         if path.exists() and not args.force:
             print(f"exists, not overwritten: {path}")
@@ -173,6 +175,13 @@ def cmd_init(args):
           f"When ready and authorized: if a person is present, hand off with ajx console {_quoted(d)} --no-open and give "
           f"them the link; if unattended, use ajx run {_quoted(trial)}.")
     return 0
+
+
+def _version_cmd_line(cmd):
+    """The scaffold's product_version_cmd line, in the bytes the native CLI writes: the value as a
+    TOML string, the comment kept in its column while the value leaves room."""
+    line = "product_version_cmd = " + _toml_string(cmd or "")
+    return line + " " * max(1, 34 - len(line.encode("utf-8"))) + '# e.g. "mytool --version"; recorded before and after each run'
 
 
 GO_SPACE = ("\t\n\v\f\r \x85\xa0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a"
@@ -916,6 +925,8 @@ def main(argv=None):
     task_input = s.add_mutually_exclusive_group()
     task_input.add_argument("--task", metavar="TEXT", help="complete worker prompt, written verbatim into task-prompt.md")
     task_input.add_argument("--task-file", metavar="FILE", help="copy a UTF-8 worker prompt without changing its bytes")
+    s.add_argument("--product-version-cmd", metavar="CMD",
+                   help="command that records the product version before and after each run")
     s.add_argument("--max-budget-usd", metavar="USD", help="positive worker budget (default 5 where the harness enforces one: claude-code); excludes reporting calls")
     s = sub.add_parser("example"); s.add_argument("dir"); s.set_defaults(fn=cmd_example)
     s = sub.add_parser("docs", help="read bundled documentation without network access")
@@ -927,7 +938,9 @@ def main(argv=None):
                         "and list each one skipped")
     s = sub.add_parser("validate"); s.add_argument("trial"); s.add_argument("--cells"); s.set_defaults(fn=cmd_validate)
     s = sub.add_parser("run"); s.add_argument("trial"); s.add_argument("--cells"); s.add_argument("--stages")
-    s.add_argument("--dry-run", action="store_true"); s.add_argument("--keep-workspace", action="store_true")
+    s.add_argument("--dry-run", action="store_true", help="start no worker: print the matrix plan as JSON and save "
+                   "it as matrix-plan.json in the trial's output folder")
+    s.add_argument("--keep-workspace", action="store_true")
     s.add_argument("--no-synthesis", action="store_true")
     s.add_argument("--expect-plan", metavar="SHA", help="refuse to start unless the trial still matches this approved "
                    "plan id (set by `ajx console`)")

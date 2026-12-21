@@ -122,6 +122,17 @@ const (
 	whereHelp     = "On this machine the worker runs as you, so it can use your files and network.\nA container keeps it apart from your files; it still has network access."
 )
 
+// agentHelp is the sentence under the worker agent list: what the list is,
+// what the tags on its rows mean, and (when an agent is missing) that a
+// missing one can still be chosen.
+func agentHelp(missing bool) string {
+	first := "The CLI that attempts the task."
+	if missing {
+		first += "\nOne that is not installed can still be chosen: ajx doctor says what a run needs."
+	}
+	return first + "\nverified live: tried as a worker in a real run. can report: it can also write the report."
+}
+
 // Ask fills o interactively. Values already set (from flags) are the
 // defaults shown in the form. Each step is its own form, so steps that do
 // not apply (a check value after "no check", an image for a local run) are
@@ -154,6 +165,15 @@ func Ask(o *Options, x IO) error {
 			tags = append(tags, "can report")
 		}
 		harnessOpts = append(harnessOpts, huh.NewOption(fmt.Sprintf("%-14s %s", h.Name, strings.Join(tags, ", ")), h.Name))
+	}
+	missing := false
+	for _, h := range all {
+		missing = missing || !h.Installed
+	}
+	workerTitle, workerHelp := "Worker agent", agentHelp(missing)
+	if x.Accessible || os.Getenv("ACCESSIBLE") != "" {
+		// The line-based form prints titles only: say it all there.
+		workerTitle += ". " + strings.ReplaceAll(workerHelp, "\n", " ")
 	}
 	materials := strings.Join(o.Materials, "\n")
 	checkKind, checkValue := "shell", ""
@@ -227,7 +247,7 @@ func Ask(o *Options, x IO) error {
 		return err
 	}
 	if err := run(
-		huh.NewSelect[string]().Title("Worker agent").Description("The CLI that attempts the task").
+		huh.NewSelect[string]().Title(workerTitle).Description(workerHelp).
 			Options(harnessOpts...).Value(&o.Harness),
 	); err != nil {
 		return err

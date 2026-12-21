@@ -82,6 +82,9 @@ class InitFreeTextTest(unittest.TestCase):
         code, trial = self.init("--product", "demo", "--task", "do\udcff")
         self.assertEqual((code, trial.exists()), (2, False))
         self.assertIn("init values must be valid UTF-8 text", self.errors.getvalue())
+        code, trial = self.init("--product", "demo", "--product-version-cmd", "v\udcff")
+        self.assertEqual((code, trial.exists()), (2, False))
+        self.assertIn("init values must be valid UTF-8 text", self.errors.getvalue())
 
     def test_a_folder_name_that_ends_in_a_new_line_gives_a_plain_id(self):
         temporary = tempfile.TemporaryDirectory()
