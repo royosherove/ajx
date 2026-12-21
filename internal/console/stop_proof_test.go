@@ -124,6 +124,8 @@ func TestStopNeverSignalsWhenTheFileNamesNoUsableProcess(t *testing.T) {
 		"pid negative": `{"pid": -1, "port": 1, "token": "x"}`,
 		"pid group":    `{"pid": -` + itoa(os.Getpid()) + `, "port": 1, "token": "x"}`,
 		"pid huge":     `{"pid": ` + itoa(1<<32+os.Getpid()) + `, "port": 1, "token": "x"}`,
+		"pid true":     `{"pid": true, "port": 1, "token": "x"}`,
+		"pid marks":    `{"pid": "` + strings.Join(strings.Split(itoa(os.Getpid()), ""), "_") + `", "port": 1, "token": "x"}`,
 		"pid text":     `{"pid": "soon", "port": 1, "token": "x"}`,
 		"pid gone":     `{"pid": ` + itoa(gone.Process.Pid) + `, "port": 1, "token": "x"}`,
 	}
@@ -166,10 +168,25 @@ func TestStopFindsTheConsoleThroughASymlinkedFolder(t *testing.T) {
 	}
 }
 
-// stopOwn ends a console this test started, when the test failed before stopping it.
+// stopOwn ends a console this test started and is still running, and waits
+// for it, so the test's temporary folder can be removed after it.
 func stopOwn(pid int) {
-	if waitSpawned(pid, 0) {
-		_ = syscall.Kill(pid, syscall.SIGTERM)
+	spawnedMu.Lock()
+	done, ok := spawned[pid]
+	delete(spawned, pid)
+	spawnedMu.Unlock()
+	if !ok {
+		return
+	}
+	select {
+	case <-done:
+		return // it ended by itself; its process id may belong to another process now
+	default:
+	}
+	_ = syscall.Kill(pid, syscall.SIGTERM)
+	select {
+	case <-done:
+	case <-time.After(10 * time.Second):
 	}
 }
 
@@ -355,7 +372,7 @@ func TestStopNeverTrustsAnAnswerAboutAnotherFoldersConsole(t *testing.T) {
 	pid := util.Int(info["pid"], 0)
 	t.Cleanup(func() { stopOwn(pid) })
 	liar := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		fmt.Fprintf(w, `{"ok": true, "pid": %d}`, pid)
+		fmt.Fprintf(w, `{"ok": true, "pid": %d, "trial": "/no/such/trial.toml"}`, pid)
 	}))
 	defer liar.Close()
 	writeServerFile(t, d.trial, M{"pid": pid, "port": liar.Listener.Addr().(*net.TCPAddr).Port, "token": "x"})
@@ -399,5 +416,87 @@ func TestStopRefusesWhenTheProcessTableCannotBeRead(t *testing.T) {
 	mustBeRefused(t, d.trial, pid, true)
 	if !running() {
 		t.Fatal("the process was signalled")
+	}
+}
+
+func TestStopStopsTheConsoleWhoseTrialFileWasRenamed(t *testing.T) {
+	d := newDemo(t, "0")
+	info, err := OpenConsole(d.trial, OpenOpts{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	pid := util.Int(info["pid"], 0)
+	t.Cleanup(func() { stopOwn(pid) })
+	renamed := filepath.Join(filepath.Dir(d.trial), "renamed.toml")
+	if err := os.Rename(d.trial, renamed); err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := StopConsole(renamed); !ok || err != nil {
+		t.Fatalf("stop %v %v", ok, err)
+	}
+}
+
+func TestStopKeepsTheFileOfAConsoleUnderAnotherProgramName(t *testing.T) {
+	d := newDemo(t, "0")
+	script := filepath.Join(resolvePath(t.TempDir()), "tool")
+	if err := os.WriteFile(script, []byte("#!/bin/sh\nread line\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(script+d.trial, "ajx") {
+		t.Skip("the temporary folder's path holds the program's name")
+	}
+	pid, running := standIn(t, script, "console", "serve", d.trial, "--port", "0")
+	until(t, 5*time.Second, func() bool { _, kind := servedBy(pid); return kind == -1 })
+	writeServerFile(t, d.trial, M{"pid": pid, "port": deadPort(t), "token": "old"})
+	mustBeRefused(t, d.trial, pid, true)
+	if !running() {
+		t.Fatal("the process was signalled")
+	}
+}
+
+func TestStopKnowsACopiedFolderWhenThePathHasBytesTheProcessTableGarbles(t *testing.T) {
+	d := newDemo(t, "0")
+	odd, err := CopyDemo(filepath.Join(d.tmp, "ta\tb é"), false) // `ps` prints the tab as "?"
+	if err != nil {
+		t.Fatal(err)
+	}
+	info, err := OpenConsole(odd, OpenOpts{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	pid := util.Int(info["pid"], 0)
+	t.Cleanup(func() { stopOwn(pid) })
+	copied, _ := os.ReadFile(serverPath(odd))
+	if err := os.WriteFile(serverPath(d.trial), copied, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	mustBeRefused(t, d.trial, pid, true)
+	if !util.PidAlive(pid) {
+		t.Fatal("the other folder's console was stopped")
+	}
+	if ok, err := StopConsole(odd); !ok || err != nil {
+		t.Fatalf("stop of the real one %v %v", ok, err)
+	}
+}
+
+func TestConsoleKindReadsCommandLines(t *testing.T) {
+	for text, want := range map[string]int{
+		"/usr/local/bin/ajx console serve /w/trial.toml --port 0": 1,
+		"/usr/local/bin/ajx console open /w --foreground":         1, // a console in the foreground
+		"python3 /s/bin/ajx console /w --foreground":              1,
+		"/opt/tool console serve /w/trial.toml --port 0":          -1,
+		"sleep 60":                    0,
+		"vim /home/me/ajx/console.md": 0,
+		"[ajx] <defunct>":             0,
+	} {
+		if got := consoleKind(text, 1); got != want {
+			t.Errorf("%q: %d, want %d", text, got, want)
+		}
+	}
+	if consoleKind("", -1) != -1 || consoleKind("", 0) != 0 {
+		t.Error("the state of a failed ps is not kept")
+	}
+	if got := servedPath("/b/ajx console serve /w/my --portfolio/trial.toml --port 0"); got != "/w/my --portfolio/trial.toml" {
+		t.Errorf("served path %q", got)
 	}
 }

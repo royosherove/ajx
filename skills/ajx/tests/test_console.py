@@ -969,7 +969,7 @@ class StopProofTest(DemoCase):
 
         class Liar(http.server.BaseHTTPRequestHandler):
             def do_GET(self):
-                body = json.dumps({"ok": True, "pid": info["pid"]}).encode()
+                body = json.dumps({"ok": True, "pid": info["pid"], "trial": "/no/such/trial.toml"}).encode()
                 self.send_response(200)
                 self.send_header("Content-Length", str(len(body)))
                 self.end_headers()
@@ -1013,6 +1013,51 @@ class StopProofTest(DemoCase):
         with mock.patch.object(console, "_ps_command", return_value=None):
             self._refused(proc.pid, kept=True)
         self.assertTrue(self._still_runs(proc))
+
+    def test_stop_stops_the_console_whose_trial_file_was_renamed(self):
+        info = console.open_console(self.trial, open_browser=False)
+        self.addCleanup(self._stop_own, info["pid"])
+        renamed = self.trial.with_name("renamed.toml")
+        self.trial.rename(renamed)
+        self.assertTrue(console.stop_console(renamed))
+
+    def test_stop_keeps_the_file_of_a_console_under_another_program_name(self):
+        with mock.patch.object(console, "_ps_command", return_value="/opt/tool console serve /work/trial.toml --port 0"):
+            self.assertEqual(console._served_by(1), ("/work/trial.toml", None))
+            proc = self._stand_in("sleep", "60")
+            self._server_file(pid=proc.pid)
+            self._refused(proc.pid, kept=True)
+        self.assertTrue(self._still_runs(proc))
+
+    def test_stop_knows_a_copied_folder_when_the_path_has_bytes_the_process_table_garbles(self):
+        odd = console.copy_demo(self.tmp / "ta\tb é")   # `ps` prints the tab as "?"
+        info = console.open_console(odd, open_browser=False)
+        self.addCleanup(self._stop_own, info["pid"])
+        console._server_path(self.trial).write_bytes(console._server_path(odd).read_bytes())
+        self._refused(info["pid"], kept=True)
+        self.assertTrue(console._alive(info["pid"]), "the other folder's console was stopped")
+        self.assertTrue(console.stop_console(odd))
+
+    def test_stop_stops_a_console_that_runs_in_the_foreground(self):
+        proc = subprocess.Popen([sys.executable, str(AJX), "console", "open", str(self.trial.parent), "--foreground",
+                                 "--no-open"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        self.procs.append(proc)
+        _until(lambda: console.server_info(self.trial), 30)
+        self.assertTrue(console.stop_console(self.trial))
+        proc.wait(10)
+
+    def test_console_kind_reads_command_lines(self):
+        for text, want in {
+            "/usr/local/bin/ajx console serve /w/trial.toml --port 0": True,
+            "/usr/local/bin/ajx console open /w --foreground": True,
+            "python3 /s/bin/ajx console /w --foreground": True,
+            "/opt/tool console serve /w/trial.toml --port 0": None,
+            "sleep 60": False, "vim /home/me/ajx/console.md": False, "[ajx] <defunct>": False, "": False,
+        }.items():
+            self.assertIs(console._console_kind(text), want, text)
+        self.assertIsNone(console._console_kind(None))
+        self.assertEqual(console._served_path("/b/ajx console serve /w/my --portfolio/trial.toml --port 0"),
+                         "/w/my --portfolio/trial.toml")
 
     def test_stop_stops_the_console_of_a_folder_moved_after_it_started(self):
         info = console.open_console(self.trial, open_browser=False)
