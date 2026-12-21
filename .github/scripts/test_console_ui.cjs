@@ -172,10 +172,14 @@ test("an attempt's steps are one plain line; their names fold away", () => {
   assert.equal(line((n, i) => (i < 1 ? "done" : i === 1 ? "error" : "")), "Step 2 of 11 failed: execute");
   assert.equal(line((n, i) => (i < 4 ? "done" : "")), "4 of 11 steps done");
   assert.equal(line(() => ""), "0 of 11 steps done");
+  assert.equal(line((n, i) => (i < 1 ? "done" : i === 1 ? "interrupted" : "")), "Stopped at step 2 of 11: execute", "Stop pressed during the task");
+  assert.equal(line((n, i) => (i === 1 ? "interrupted" : "done")), "10 of 11 steps done", "resumed and finished around the step that was stopped");
   assert.equal(ui.Live.stageLine({ stages: [] }, null), "No steps yet");
   const all = fs.readFileSync(path.resolve(__dirname, "../../skills/ajx/assets/console.js"), "utf8");
-  assert.ok(all.includes('h("details", { class: "lv-steps", "data-key": "lv-steps-" + hk(r.id) }, h("summary", { text: stageLine(r, now) }), h("div", { class: "pills" }, pills))'),
+  assert.ok(all.includes('h("details", { class: "lv-stages", "data-key": "lv-stages-" + hk(r.id) }, h("summary", { "data-key": "lv-stages-sum-" + hk(r.id), text: stageLine(r, now) }), h("div", { class: "pills" }, pills))'),
     "every step name is still on the card, one press away");
+  const css = fs.readFileSync(path.resolve(__dirname, "../../skills/ajx/assets/console.css"), "utf8");
+  assert.match(css, /\.lv-page \.lv-stages \{/, "the fold has its own class: lv-steps is the lists in the boxes below");
 });
 
 test("the limit row says how much work Start asks for", () => {
