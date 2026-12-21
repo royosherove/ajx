@@ -306,13 +306,13 @@
       chips.push(chip(ui.offline === "auth" ? "Link expired: reopen it with ajx console" : "Console not responding", "bad",
                       "Run `ajx console open <trial>` again; a run keeps going without the console."));
     }
-    if (s && !ui.offline) chips.push(h("button", { class: "chipbtn", onclick: stopConsole, title: "Stops this page's server. Runs keep going." }, "Stop console"));
+    if (s && !ui.offline) chips.push(h("button", { class: "chipbtn", onclick: stopConsole, title: "Stops this console's server. Runs keep going." }, "Close console"));
     $("#chips").replaceChildren(...chips);
   }
 
   async function stopConsole() {
     const where = ui.snap ? ui.snap.trial.short.replace(/\/trial\.toml$/, "") : "<trial>";
-    if (!confirm(`Stop this console's server?\n\nRuns keep going. Reopen it any time with:\najx console open ${where}`)) return;
+    if (!confirm(`Close this console?\n\nIts server stops. Runs keep going. Reopen it any time with:\najx console open ${where}`)) return;
     try {
       const res = await api("/api/shutdown", {});
       ui.stopped = res.reopen || `ajx console open ${where}`;
@@ -324,7 +324,7 @@
   }
 
   function renderStopped() {
-    $("#chips").replaceChildren(chip("Console stopped", ""));
+    $("#chips").replaceChildren(chip("Console closed", ""));
     document.body.classList.remove("offline");
     const banner = $("#offline");
     if (banner) banner.hidden = true;
@@ -334,7 +334,7 @@
       el.replaceChildren();
     }
     document.getElementById("tab-plan").replaceChildren(h("div", { class: "card empty" },
-      h("h2", { text: "The console is stopped" }),
+      h("h2", { text: "The console is closed" }),
       h("p", { text: "Runs keep going without it. Reopen it with:" }),
       h("pre", { class: "logtail", text: ui.stopped })));
   }

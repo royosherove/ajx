@@ -1077,6 +1077,54 @@ class EnvCheckTest(unittest.TestCase):
             if want:
                 self.assertIn("--profile", envcheck.collision_text(want, auth_obj, view))
 
+    def test_aws_identity_is_asked_only_of_cells_whose_harness_uses_it(self):
+        # A shell with CLAUDE_CODE_USE_BEDROCK set must not make a declared shell worker answer for
+        # an AWS sign-in it does not use; the claude-code cell beside it is still checked.
+        fake, calls = self.tmp / "awsbin" / "aws", self.tmp / "aws.calls"
+        fake.parent.mkdir()
+        fake.write_text(f'#!/bin/sh\necho "$@" >> "{calls}"\necho acct-synthetic\n')
+        fake.chmod(0o755)
+        count = lambda: len(calls.read_text().splitlines()) if calls.exists() else 0  # noqa: E731
+        adapter = '[adapters.shellworker]\nexecute = ["/bin/sh", "-c", "true"]\n'
+        shell_cell = '[[cells]]\nid = "s"\nharness = "shellworker"\n'
+        caller = {"PATH": f"{fake.parent}{os.pathsep}{os.environ['PATH']}", "CLAUDE_CODE_USE_BEDROCK": "1",
+                  "CLAUDE_CONFIG_DIR": str(self.tmp / "empty-config"), "CLAUDE_CODE_SHELL": "/bin/sh", "SHELL": "/bin/sh"}
+        # the caller's own agent-session variables would tell the two harnesses' environments apart
+        caller = {**{k: v for k, v in os.environ.items() if not k.startswith("CLAUDE")}, **caller}
+        with mock.patch.dict(os.environ, caller, clear=True):
+            checks, view, auth = self._inspect(adapter, shell_cell, identities=True)
+            self.assertEqual((count(), checks["auth_identity"], checks["default_aws_identity"]), (0, None, None))
+            self.assertFalse(envcheck.uses_aws(specmod.load(self.tmp / "trial.toml"), auth, view))
+            self.assertIn("AWS_PROFILE", auth.model_vars(view["effective"]))  # it may still read them
+            named = specmod.load(_trial(self.tmp, '[auth.named]\ntype = "inherit"\nidentity_cmd = ["aws", "sts", "get-caller-identity"]\n'
+                                        + adapter, shell_cell + 'auth = "named"\n'))
+            self.assertEqual(specmod.auth_for(named, named["cells"][0]).identity(dict(os.environ)), "acct-synthetic")
+            calls.unlink()
+
+            checks, _, _ = self._inspect(adapter, '[[cells]]\nid = "c"\nharness = "claude-code"\n' + shell_cell, identities=True)
+            self.assertEqual((count(), checks["auth_identity"], checks["default_aws_identity"]["output"]),
+                             (2, "acct-synthetic", "acct-synthetic"))
+
+            # The task's own aws identity command still brings the default identity for any worker.
+            checks, _, _ = self._inspect('identity_cmd = "aws sts get-caller-identity --profile task-prof"\n' + adapter,
+                                         shell_cell, identities=True)
+            self.assertEqual((checks["auth_identity"], checks["default_aws_identity"]["output"]), (None, "acct-synthetic"))
+
+            # So does an auth profile that names its own identity command: it says the adapter signs in.
+            checks, _, _ = self._inspect('[auth.named]\ntype = "inherit"\nidentity_cmd = ["aws", "sts", "get-caller-identity"]\n'
+                                         + adapter, shell_cell + 'auth = "named"\n', identities=True)
+            self.assertEqual((checks["auth_identity"], checks["default_aws_identity"]["output"]),
+                             ("acct-synthetic", "acct-synthetic"))
+
+            # doctor keeps one answer per sign-in and harness: a shell worker with the same effective
+            # environment as the claude-code cell must not lend it its "n/a", nor borrow its identity.
+            line = "harness auth identity (model credentials): "
+            claude_cell = '[[cells]]\nid = "c"\nharness = "claude-code"\nconfig = "user"\n'
+            for cells in (shell_cell + claude_cell, claude_cell + shell_cell):
+                calls.unlink()
+                code, out = _run_cli(["doctor", str(_trial(self.tmp, '[env]\nDISABLE_AUTOUPDATER = "1"\n' + adapter, cells))])
+                self.assertEqual((out.count(line + "acct-synthetic"), out.count(line + "n/a"), count()), (1, 1, 2), out)
+
     def test_task_identity_in_tool_shell_and_check_shell(self):
         checks, _, _ = self._inspect('identity_cmd = "echo acct-$AJX_T_SHELLVAR"\n[env]\nAJX_T_SHELLVAR = "trial"\n',
                                      '[[cells]]\nid = "u"\nharness = "claude-code"\nconfig = "user"\n', identities=True)
@@ -1738,6 +1786,40 @@ class PublicReportViewTest(unittest.TestCase):
         one = card(verified="succeeded", execution_environment={"profile_id": "e", "backend": "container"},
                    agent_configuration={"profile_id": "lean"})
         self.assertIn('Agent profile: lean<br><span class="run-unknown">Unknown: Skills mode / selection (declared)</span></div>', one)
+
+    def test_overview_of_one_run_is_not_a_compare_page(self):
+        from ajx import report_ui
+
+        def row(run_id):
+            return dict(dir=run_id, run_id=run_id, harness="codex", gates=0, asks=0, verified="succeeded")
+
+        def body(*rows):
+            return report_ui.matrix_body({"trial": {"product": "P"}}, list(rows), [None] * len(rows),
+                                         {"wall_clock_comparable": True, "product_versions": []},
+                                         {r["dir"]: {} for r in rows}, "")
+
+        one = body(row("r1"))
+        for want in ('<h2>What this run asked for</h2><p>1 run</p></div>'
+                     '<p class="section-intro">The changes this run asked the product for, with its evidence status and measured costs. '
+                     'Record another run of this trial to compare runs side by side.</p>',
+                     '<header><p class="run-verdict"><span class="badge good">Verified success</span></p><p class="run-id">r1</p><h3>',
+                     '<section class="section" id="measurements"><h2>Run measurements</h2>',
+                     'role="region" aria-label="Run measurements table"><table>'):
+            self.assertIn(want, one)
+        for gone in ("Asks by configuration", "Compare selected", "data-select-run", 'class="toolbar',
+                     "Technical comparison", "1 runs"):
+            self.assertNotIn(gone, one)
+        two = body(row("r1"), row("r2"))
+        for want in ('<h2>Asks by configuration</h2><p>2 runs across 2 configurations</p>', "Compare selected",
+                     '<input type="checkbox" data-select-run checked>r2</label>', '<h2>Technical comparison</h2>',
+                     'aria-label="Technical comparison table"'):
+            self.assertIn(want, two)
+        self.assertIn('<h2>Asks by configuration</h2><p>0 runs across 0 configurations</p>', body())
+        for runs, cells, title, subtitle in ((1, 1, "P <x>: run overview", "t <y> / 1 run"),
+                                             (2, 1, "P <x>: compare runs", "t <y> / 2 runs / 1 configurations"),
+                                             (0, 0, "P <x>: compare runs", "t <y> / 0 runs / 0 configurations")):
+            self.assertEqual(report_ui.overview_title("P <x>", runs), title)
+            self.assertEqual(report_ui.overview_subtitle("t <y>", runs, cells), subtitle)
 
     def test_technical_comparison_table_can_be_reached_at_any_width(self):
         from ajx import report_ui
