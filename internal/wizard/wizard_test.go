@@ -372,6 +372,11 @@ func TestWizardAsksForASpendLimitWhereItIsEnforced(t *testing.T) {
 	if err := Resolve(&o); err == nil || !strings.Contains(err.Error(), "--max-budget-usd must be a finite positive number") {
 		t.Fatalf("flag 0 was not refused: %v", err)
 	}
+	// A large flag value is shown as a person writes it, not as 1e+06.
+	million := 1000000.0
+	if _, out = ask(Options{MaxBudgetUSD: &million}, "claude-code", "", "", "", "", "1"); !strings.Contains(out, "Enter keeps 1000000\x1b") && !strings.Contains(out, "Enter keeps 1000000 ") {
+		t.Errorf("flag 1000000:\n%s", out)
+	}
 	// codex enforces none: not asked, and a flag value is kept as given.
 	o, out = ask(Options{MaxBudgetUSD: &flag}, "codex", "", "", "", "1")
 	if strings.Contains(out, title) || o.MaxBudgetUSD == nil || *o.MaxBudgetUSD != 12.5 {

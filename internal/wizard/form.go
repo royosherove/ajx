@@ -289,7 +289,7 @@ func Ask(o *Options, x IO) error {
 	}
 	budget := ""
 	if o.MaxBudgetUSD != nil {
-		budget = strconv.FormatFloat(*o.MaxBudgetUSD, 'g', -1, 64)
+		budget = strconv.FormatFloat(*o.MaxBudgetUSD, 'f', -1, 64)
 	}
 	if EnforcesBudget(o.Harness) {
 		// Asked only where it is enforced: a cap that does nothing would look like protection.
