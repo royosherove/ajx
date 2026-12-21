@@ -182,7 +182,7 @@ class EditTest(DemoCase):
         text = console.set_value(self.SAMPLE, "trial", "timeout_seconds", 120)
         self.assertIn("timeout_seconds = 120  # keep this note", text)
         text = console.set_value(text, "trial", "max_budget_usd", 2.5)
-        self.assertIn("max_budget_usd = 2.5\n", text)
+        self.assertIn("max_budget_usd = 2.5  # example\n", text)
         self.assertNotIn("# max_budget_usd", text)
         text = console.set_value(text, "cells", "model", "big-model", index=1)
         self.assertIn('id = "b"\nharness = "fake"\nmodel = "big-model"', text)
