@@ -294,8 +294,12 @@ progress line before the saved plan (on stderr with `--json`).
 task prompt still holds the placeholder text that `ajx init` wrote, and when
 the trial has no `[[verify]]` check, so that no run could be verified, and for
 each plain shell check that can never fail (`true`, `:`, `exit 0`, `/bin/true`,
-`echo ...`). The text dry run prints these warnings on stderr, so stdout stays
-the plan. `init --check` gives the last warning too: as a note on stderr, and
+`echo ...`). They also warn when `[trial] max_budget_usd` is set and the
+harness of a planned cell does not enforce it (only `claude-code` does): the
+warning names the harness and its cells. For a harness declared in the trial
+or loaded as a plugin it says that ajx cannot tell. The text dry run prints these
+warnings on stderr, so stdout stays the plan. `init --check` gives the
+warning about a check that can never fail too: as a note on stderr, and
 in `warnings[]` with `--json`.
 `validate` also gives the console page's "Best result" checklist: `advice[]`
 holds all ten items with stable ids, and the text output ends with the items
