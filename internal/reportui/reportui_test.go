@@ -87,7 +87,7 @@ func TestJourneyMapShowsWholeStepsAndTheAccountComesFirst(t *testing.T) {
 		t.Errorf("journey map still clips or draws:\n%s", steps)
 	}
 	body := JourneyBody(M{}, M{"extraction_status": "ok"}, M{"events": []any{events[0], events[1], events[2], events[3]}}, M{}, markdown)
-	account, table := strings.Index(body, `id="account"`), strings.Index(body, "Table of happenings")
+	account, table := strings.Index(body, `id="account"`), strings.Index(body, "Every event, in order")
 	if account < 0 || table < 0 || account > table {
 		t.Errorf("the first-person account (%d) must come before the event table (%d)", account, table)
 	}
@@ -265,7 +265,7 @@ func TestMatrixComparabilityShowsPlainValues(t *testing.T) {
 	body := MatrixBody(M{"trial": M{"product": "P"}}, nil, nil, consistency, nil, "", nil)
 	for _, want := range []string{"<dt>prompt sha256</dt><dd>unknown</dd>", "<dt>product versions</dt><dd>1.2.0, 1.3.0</dd>",
 		"<dt>harness versions</dt><dd>none</dd>", "<dt>environment profiles</dt><dd>&lt;script&gt;x&lt;/script&gt;</dd>",
-		"<dt>wall clock comparable</dt><dd>yes</dd>", "<dt>extra flag</dt><dd>no</dd>"} {
+		"<dt>run times can be compared</dt><dd>yes</dd>", "<dt>extra flag</dt><dd>no</dd>"} {
 		if !strings.Contains(body, want) {
 			t.Errorf("matrix body lacks %s", want)
 		}
@@ -494,24 +494,26 @@ func TestOverviewOfOneRunIsNotAComparePage(t *testing.T) {
 		`<header><p class="run-verdict"><span class="badge good">Verified success</span></p><p class="run-id">r1</p><h3>`,
 		`<section class="section" id="measurements"><h2>Run measurements</h2>`,
 		`role="region" aria-label="Run measurements table"><table>`,
+		`<h2>What this run was made with</h2>`,
 	} {
 		if !strings.Contains(one, want) {
 			t.Errorf("one run: missing %q in\n%s", want, one)
 		}
 	}
-	for _, not := range []string{"Asks by configuration", "Compare selected", "data-select-run", `class="toolbar`, "Technical comparison", "1 runs"} {
+	for _, not := range []string{"What each run asked for", "Compare selected", "data-select-run", `class="toolbar`, "Technical comparison", "1 runs", "Can these runs be compared?"} {
 		if strings.Contains(one, not) {
 			t.Errorf("one run: still has %q", not)
 		}
 	}
 	two := body(row("r1"), row("r2"))
-	for _, want := range []string{`<h2>Asks by configuration</h2><p>2 runs across 2 configurations</p>`, "Compare selected",
-		`<input type="checkbox" data-select-run checked>r2</label>`, `<h2>Technical comparison</h2>`, `aria-label="Technical comparison table"`} {
+	for _, want := range []string{`<h2>What each run asked for</h2><p>2 runs across 2 configurations</p>`, "Compare selected",
+		`<input type="checkbox" data-select-run checked>r2</label>`, `<h2>Technical comparison</h2>`, `aria-label="Technical comparison table"`,
+		`<h2>Can these runs be compared?</h2>`} {
 		if !strings.Contains(two, want) {
 			t.Errorf("two runs: missing %q", want)
 		}
 	}
-	if none := body(); !strings.Contains(none, `<h2>Asks by configuration</h2><p>0 runs across 0 configurations</p>`) {
+	if none := body(); !strings.Contains(none, `<h2>What each run asked for</h2><p>0 runs across 0 configurations</p>`) {
 		t.Errorf("no runs: the page changed:\n%s", none)
 	}
 	for _, c := range []struct {
