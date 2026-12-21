@@ -163,7 +163,7 @@
   const SIG = {
     plan: (s) => JSON.stringify([s.trial, s.plan, s.readiness, s.process.state, s.process.by, s.process.since,
                                  s.output, s.locks, s.pending_start, s.plan_model, s.plan_options]),
-    live: (s) => JSON.stringify([s.runs, s.process, s.output, s.plan_model, s.plan_options && s.plan_options.harnesses]),
+    live: (s) => JSON.stringify([s.runs, s.process, s.output, s.plan_model, s.plan_options && s.plan_options.harnesses, mustAccept(s.readiness), ui.acceptWarnings]),
     results: (s) => JSON.stringify([s.runs.map((r) => [r.id, r.started, r.asks, r.verify, r.links, r.review_status,
                                                        r.complete, r.declared, r.teardown, r.result, r.strengths, r.gates,
                                                        r.journey, r.journey_provenance, r.cell, r.group, r.model, r.never_ran,
@@ -306,13 +306,16 @@
       chips.push(chip(ui.offline === "auth" ? "Link expired: reopen it with ajx console" : "Console not responding", "bad",
                       "Run `ajx console open <trial>` again; a run keeps going without the console."));
     }
-    if (s && !ui.offline) chips.push(h("button", { class: "chipbtn", onclick: stopConsole, title: "Stops this page's server. Runs keep going." }, "Stop console"));
+    if (s && !ui.offline) chips.push(h("button", { class: "chipbtn", onclick: stopConsole, title: "Stops this console's server. Runs keep going." }, "Close console"));
     $("#chips").replaceChildren(...chips);
   }
 
+  // The setup check has warnings that a person must accept before an attempt starts.
+  const mustAccept = (r) => Boolean(r && r.current && r.needs_ack && (r.warnings || []).length);
+
   async function stopConsole() {
     const where = ui.snap ? ui.snap.trial.short.replace(/\/trial\.toml$/, "") : "<trial>";
-    if (!confirm(`Stop this console's server?\n\nRuns keep going. Reopen it any time with:\najx console open ${where}`)) return;
+    if (!confirm(`Close this console?\n\nIts server stops. Runs keep going. Reopen it any time with:\najx console open ${where}`)) return;
     try {
       const res = await api("/api/shutdown", {});
       ui.stopped = res.reopen || `ajx console open ${where}`;
@@ -324,7 +327,7 @@
   }
 
   function renderStopped() {
-    $("#chips").replaceChildren(chip("Console stopped", ""));
+    $("#chips").replaceChildren(chip("Console closed", ""));
     document.body.classList.remove("offline");
     const banner = $("#offline");
     if (banner) banner.hidden = true;
@@ -334,7 +337,7 @@
       el.replaceChildren();
     }
     document.getElementById("tab-plan").replaceChildren(h("div", { class: "card empty" },
-      h("h2", { text: "The console is stopped" }),
+      h("h2", { text: "The console is closed" }),
       h("p", { text: "Runs keep going without it. Reopen it with:" }),
       h("pre", { class: "logtail", text: ui.stopped })));
   }
@@ -2020,11 +2023,15 @@
       }
       return out.map((x) => x + (/[.!?:]$/.test(x) ? "" : "."));
     }
+    // What the Start card does with the setup check's warnings. "ask": read them and tick the box. "notes": the same
+    // words with nothing to tick, as while a run is on: that run was started past them already.
+    const warnKind = (r, running) => !(r.current && (r.warnings || []).length) ? "" : r.needs_ack && !running ? "ask" : "notes";
+
     function paintStart() {
       const s = P.snap, r = s.readiness, st = P.stale
         ? { disabled: true, label: startState(s).label, reason: "trial.toml changed on disk while you were editing. Press Reload first, so you approve the plan you can see." }
         : startState(s), warns = r.current ? r.warnings || [] : [], active = ACTIVE.includes(s.process.state);
-      const ack = warns.length && r.needs_ack;
+      const running = s.process.state === "running" || s.process.state === "stopping", ack = warnKind(r, running) === "ask";
       let head;
       if (r.status === "checking") head = h("div", { class: "okbox", text: "Checking the setup…" });
       else if (!r.current) head = h("div", { class: "cp-small", text: r.status === "unknown" ? "Not checked yet. Start checks the setup first." : "The plan changed since the last check. Start checks it again first." });
@@ -2044,7 +2051,8 @@
             list, h("div", {}, "Not sure? ", ask, " before you accept."),
             h("label", {}, h("input", { type: "checkbox", "data-key": "cp-accept", checked: ui.acceptWarnings || null, onchange: (e) => { ui.acceptWarnings = e.target.checked; paintStart(); } }),
               h("span", { text: "I accept these warnings for this run" })))
-        : h("div", { class: "notebox" }, h("b", { text: "Notes from the setup check: " }), list);
+        : h("div", { class: "notebox" }, h("b", { text: r.needs_ack ? "Warnings from the setup check: " : "Notes from the setup check: " }), list,
+            r.needs_ack ? h("div", {}, "Not sure? ", ask, ".") : null);
       const m = P.saved, mine = (m.workers || []).some((w) => kindOf(m, w) !== "container"), sim = simulated(m);
       const budget = String(m.run.budget ?? "").trim();
       const facts = h("ul", { class: "cp-facts" },
@@ -2057,7 +2065,7 @@
             : h("li", {}, `Model calls can cost money. ${budget ? `Budget: $${budget} per attempt (${budgetHint(m).replace(/^Optional\. /, "")})` : "No budget is set; the time limit is the cap."} `,
                 h("button", { type: "button", class: "link", onclick: () => openNode("run", { force: true }) }, budget ? "Change the limits" : "Set the limits")),
         h("li", { text: "You can stop it on the Live tab. Closing this page does not stop it." }));
-      const running = s.process.state === "running" || s.process.state === "stopping", done = !active && s.output.blocker_kind === "complete";
+      const done = !active && s.output.blocker_kind === "complete";
       swap(P.startEl, [
         h("div", { class: "cp-srow" }, h("h3", { text: running ? "Running" : done ? "Finished" : "Start" })),
         head, warnBox,
@@ -3014,7 +3022,7 @@
       if (L.preview && (L.preview.dir !== s.output.dir || !s.runs.some((r) => r.id === L.preview.run))) L.preview = null;
       refreshPreview(s);
       const root = L.root || (L.root = h("div", { class: "lv-page" }));
-      const head = part("head", C.stable([liveCounts(s), s.process, ui.restartOpen, ui.acceptWarnings, s.runs.map((r) => [r.current, r.started])]), "div", {},
+      const head = part("head", C.stable([liveCounts(s), s.process, ui.restartOpen, ui.acceptWarnings, mustAccept(s.readiness), s.runs.map((r) => [r.current, r.started])]), "div", {},
         () => [h("h1", { text: "Live" }), h("p", { class: "sub", text: liveCounts(s) }), processCard(s), nothingYet(s)]);
       const map = part("map", C.stable([s.plan_model, (s.plan_options || {}).harnesses, s.output, s.process.state, s.process.since || null, s.process.job || null, s.runs.map(lean)]),
         "div", {}, () => mapCard(s));
@@ -3057,9 +3065,13 @@
           : null),
       ui.restartOpen && p.state === "running" ? h("div", { class: "againbox" },
         h("p", { class: "small", style: "margin:0 0 8px", text: "Restart stops this run (AJX cleans up first and keeps its evidence), then starts a new attempt of the same task." }),
+        // The Start card has no box to tick while a run is on, so the new attempt's acceptance is asked for here.
+        mustAccept(s.readiness) ? h("label", { class: "small", style: "display:block;margin:0 0 8px" },
+          h("input", { type: "checkbox", "data-key": "lv-accept", checked: ui.acceptWarnings ? true : null, onchange: (e) => { ui.acceptWarnings = e.target.checked; renderTab("live", true); } }),
+          " I accept the setup check's warnings for the new attempt. They are on the Plan tab.") : null,
         h("div", { class: "row" },
-          h("button", { class: "primary", onclick: () => { ui.restartOpen = false; act("/api/restart", { mode: "same-folder", accept_warnings: ui.acceptWarnings }, "Stopping, then starting a new attempt here\u2026"); } }, "Restart here (adds an attempt)"),
-          h("button", { onclick: () => { ui.restartOpen = false; act("/api/restart", { mode: "fresh-folder", accept_warnings: ui.acceptWarnings }, "Stopping, then starting in a fresh folder\u2026"); } }, "Restart in a fresh folder"),
+          h("button", { class: "primary", disabled: mustAccept(s.readiness) && !ui.acceptWarnings ? true : null, onclick: () => { ui.restartOpen = false; act("/api/restart", { mode: "same-folder", accept_warnings: ui.acceptWarnings }, "Stopping, then starting a new attempt here\u2026"); } }, "Restart here (adds an attempt)"),
+          h("button", { disabled: mustAccept(s.readiness) && !ui.acceptWarnings ? true : null, onclick: () => { ui.restartOpen = false; act("/api/restart", { mode: "fresh-folder", accept_warnings: ui.acceptWarnings }, "Stopping, then starting in a fresh folder\u2026"); } }, "Restart in a fresh folder"),
           h("button", { class: "link", onclick: () => { ui.restartOpen = false; renderTab("live", true); } }, "Cancel"))) : null,
       p.restarting ? h("div", { class: "okbox", text: "Restarting: AJX is cleaning up this run; a new attempt starts as soon as it ends." }) : null,
       (p.state === "running" || p.state === "stopping") ? h("p", { class: "note", text: p.parallel > 1 && p.job === "run"

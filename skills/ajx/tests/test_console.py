@@ -966,6 +966,14 @@ class StopAllCommandTest(unittest.TestCase):
         code, out, _, calls = self._run(cli, ["console", "stop", "-h", "--al"])
         self.assertEqual((code, calls), (0, 0))
         self.assertTrue(out.startswith("usage: ajx console stop"), out)
+        for argv in (["console", "stop", "-hh", "--al"],   # -h twice in one word
+                     ["console", "stop", "--all", "-h", "--al"], ["console", "stop", "--all", "--he", "--json", "--a"]):
+            with self.subTest(argv):
+                code, out, _, calls = self._run(cli, argv)
+                self.assertEqual((code, calls), (0, 0))
+                self.assertTrue(out.startswith("usage: ajx console stop"), out)
+        code, out, _, calls = self._run(cli, ["console", "stop", "--all", "--al", "-h"])   # the first one read wins
+        self.assertEqual((code, out, calls), (2, "", 0))
         for argv in (["console", "--", "stop", "--al"], ["--", "console", "stop", "--a"],
                      ["console", "--", "stop", "x", "--al"], ["console", "--", "stop", "--al", "--", "--all"],
                      ["console", "--", "stop", "--al", "--all"], ["console", "--", "stop", "--a", "-h"]):

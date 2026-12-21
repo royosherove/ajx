@@ -41,6 +41,7 @@ type Arg struct {
 	// parser (init asks for it in a terminal); see RequireDeferred.
 	Deferred bool
 	// Exact refuses an abbreviation of this option: it must be written in full.
+	// For long options only.
 	Exact bool
 	group *Group
 	sub   *Subparsers
@@ -252,6 +253,7 @@ type optMatch struct {
 	arg      *Arg
 	flag     string
 	explicit *string
+	attached bool // explicit is the text right after a short option: "-hx"
 }
 
 // parseOptional classifies one argument string: nil for a positional, a
@@ -261,7 +263,7 @@ func (p *Parser) parseOptional(s string) []optMatch {
 		return nil
 	}
 	if a := p.option(s); a != nil {
-		return []optMatch{{a, s, nil}}
+		return []optMatch{{arg: a, flag: s}}
 	}
 	if len(s) == 1 {
 		return nil
@@ -269,7 +271,7 @@ func (p *Parser) parseOptional(s string) []optMatch {
 	if name, val, ok := strings.Cut(s, "="); ok {
 		if a := p.option(name); a != nil {
 			v := val
-			return []optMatch{{a, name, &v}}
+			return []optMatch{{arg: a, flag: name, explicit: &v}}
 		}
 	}
 	if strings.HasPrefix(s, "--") {
@@ -291,13 +293,20 @@ func (p *Parser) parseOptional(s string) []optMatch {
 			return out
 		}
 	}
+	if !strings.HasPrefix(s, "--") && len(s) > 2 {
+		// a short option with text attached: "-hx" is -h and "x"
+		if a := p.option(s[:2]); a != nil {
+			v := s[2:]
+			return []optMatch{{arg: a, flag: s[:2], explicit: &v, attached: true}}
+		}
+	}
 	if negativeNumber.MatchString(s) {
 		return nil
 	}
 	if strings.Contains(s, " ") {
 		return nil
 	}
-	return []optMatch{{nil, s, nil}}
+	return []optMatch{{flag: s}}
 }
 
 func (p *Parser) option(flag string) *Arg {
@@ -477,6 +486,32 @@ func (p *Parser) parseKnown(argv []string, ns *Namespace) ([]string, error) {
 		}
 		takesValue := a.Kind == Store || a.Kind == StoreInt || a.Kind == Append
 		if m.explicit != nil {
+			if !takesValue && m.attached {
+				// argparse reads the attached text as more short flags
+				// ("-hh"), stops at one it does not know ("-hx": "-x" is left
+				// over) and only then runs the flags it read.
+				// shortcut: no short option takes a value; give it the rest
+				// of the text when one is added.
+				flags, rest := []*Arg{a}, *m.explicit
+				for rest != "" {
+					if rest[0] == '-' || rest[0] == '=' {
+						return 0, argErr(p, a, "ignored explicit argument %s", pyRepr(strings.TrimPrefix(rest, "=")))
+					}
+					next := p.option("-" + rest[:1])
+					if next == nil {
+						extras = append(extras, "-"+rest)
+						break
+					}
+					a, rest = next, rest[1:]
+					flags = append(flags, a)
+				}
+				for _, f := range flags {
+					if err := take(f, nil, false); err != nil {
+						return 0, err
+					}
+				}
+				return start + 1, nil
+			}
 			if !takesValue {
 				return 0, argErr(p, a, "ignored explicit argument %s", pyRepr(*m.explicit))
 			}

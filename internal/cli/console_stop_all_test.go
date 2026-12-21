@@ -131,6 +131,15 @@ func TestConsoleStopHelpComesBeforeAShortenedAll(t *testing.T) {
 	if code, out, _ := run(t, "console", "stop", "-h", "--al"); code != 0 || !strings.HasPrefix(out, "usage: ajx console stop") {
 		t.Fatalf("code=%d out=%q", code, out)
 	}
+	for _, args := range [][]string{{"console", "stop", "-hh", "--al"}, {"console", "stop", "--all", "-h", "--al"},
+		{"console", "stop", "--all", "--he", "--json", "--a"}} {
+		if code, out, _ := run(t, args...); code != 0 || !strings.HasPrefix(out, "usage: ajx console stop") || *calls != 0 {
+			t.Fatalf("%v: code=%d out=%q calls=%d", args, code, out, *calls)
+		}
+	}
+	if code, out, _ := run(t, "console", "stop", "--all", "--al", "-h"); code != 2 || out != "" || *calls != 0 { // the first one read wins
+		t.Fatalf("--all --al -h: code=%d out=%q calls=%d", code, out, *calls)
+	}
 	for _, args := range [][]string{{"console", "--", "stop", "--al"}, {"--", "console", "stop", "--a"}, {"console", "--", "stop", "x", "--al"},
 		{"console", "--", "stop", "--al", "--", "--all"}, {"console", "--", "stop", "--al", "--all"}, {"console", "--", "stop", "--a", "-h"}} {
 		if code, out, _ := run(t, args...); code != 2 || out != "" || *calls != 0 {

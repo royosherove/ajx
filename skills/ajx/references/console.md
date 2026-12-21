@@ -217,7 +217,7 @@ filesystem boundary; see [configuration inheritance](briefing.md#configuration-i
 
 ## Stop the console
 
-**Stop console** in the page header stops the server for that trial; runs keep going. From a
+**Close console** in the page header stops the server for that trial; runs keep going. From a
 terminal:
 
 ```sh
@@ -239,7 +239,8 @@ stopped 2 console(s); runs keep going
 ```
 
 `ajx console stop --all --json` prints the same list as one document, before it stops anything:
-`consoles[]` (`pid`, `trial`, `folder`, `other_folder`) and `count`.
+`consoles[]` (`pid`, `trial`, `folder`, `other_folder`) and `count`. That document is the only
+output: no `stopped N console(s)` line follows it.
 
 ## For the coordinating agent
 
