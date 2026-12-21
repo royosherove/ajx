@@ -613,8 +613,8 @@ def matrix_report(spec, synthesize=True, log=print):
 
     registers = {r["dir"]: read_json(runs_dir / r["dir"] / "asks.json", {"asks": []}) for r in rows}
     body = report_ui.matrix_body(spec, rows, cells, consistency, registers, "\n".join(md), clusters)
-    (out / "index.html").write_text(page(f"{spec['trial']['product']}: compare runs", body,
-                                        f"{spec['trial']['id']} / {len(rows)} runs / {len(cells)} configurations",
+    (out / "index.html").write_text(page(report_ui.overview_title(spec["trial"]["product"], len(rows)), body,
+                                        report_ui.overview_subtitle(spec["trial"]["id"], len(rows), len(cells)),
                                         view="matrix", example=bool(spec["trial"].get("example"))), encoding="utf-8")
     return matrix
 

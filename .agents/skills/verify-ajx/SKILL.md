@@ -184,7 +184,7 @@ So exit 0 with `none left 127.0.0.1` means: no page load, script call or socket
 asked for another address. It does not rule out a UDP attempt that was blocked.
 
 Stable handles in the console: the four tabs (`role=tab`), the buttons
-**Check and start**, **Check now** and **Stop console**, and the region
+**Check and start**, **Check now** and **Close console**, and the region
 `Verified outcome` on the Results tab. Do not rely on the layout of the Plan tab.
 The console's own agent commands are the second stable handle and need no browser:
 `ajx console since <trial> --cursor 0`, `ajx console state <trial>` and
