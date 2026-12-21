@@ -57,7 +57,7 @@ _ESCAPED = "\\\\{1,8}\"[^\"\\\\\\n]*(?:\\\\{1,8}[^\"\\\\\\n][^\"\\\\\\n]*)*\\\\{
 # shell line continuation, or one word. A word that
 # starts with << opens a here-document or is <<<, and a lone < is a redirect: not a value. After { or [
 # the value is somewhere inside: the rest of the line.
-_FLAG_VALUE = "(?:" + _QUOTED + "|" + _ESCAPED + "[^ \\t\\n\\]\\\\]*|\"[^\"\\n]*|'[^'\\n]*|\\\\\\n[ \\t]*[^ \\t\\n]+|[{\\[][^\\n]*|(?:[^ \\t\\n\\]<]|<[^ \\t\\n\\]<])[^ \\t\\n\\]]*)"
+_FLAG_VALUE = "(?:" + _QUOTED + "|" + _ESCAPED + "[^ \\t\\n\\]\\\\]*|\\\\{1,8}\"[^\\n]*|\"[^\"\\n]*|'[^'\\n]*|\\\\\\n[ \\t]*[^ \\t\\n]+|[{\\[][^\\n]*|(?:[^ \\t\\n\\]<]|<[^ \\t\\n\\]<])[^ \\t\\n\\]]*)"
 # A command recorded as a list of arguments, ["--password", "value"]: the flag's closing quote and the
 # comma, then the value as the next item of the list.
 _BLANKS = "(?:[ \\t\\n]|\\\\[nt])*"   # also a line end written out, as in a JSON text

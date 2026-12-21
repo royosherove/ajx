@@ -211,7 +211,7 @@ var maskRe, maskRules = func() (*regexp.Regexp, []maskRule) {
 	// next line after a shell line continuation, or one word.
 	// A word that starts with << opens a here-document or is <<<, and a lone < is a redirect: not a value.
 	// After { or [ the value is somewhere inside: the rest of the line.
-	flagValue := "(?:" + quoted + "|" + escapedValue + `[^ \t\n\]\\]*|"[^"\n]*|'[^'\n]*|\\\n[ \t]*[^ \t\n]+|[{\[][^\n]*|(?:[^ \t\n\]<]|<[^ \t\n\]<])[^ \t\n\]]*)`
+	flagValue := "(?:" + quoted + "|" + escapedValue + `[^ \t\n\]\\]*|\\{1,8}"[^\n]*|"[^"\n]*|'[^'\n]*|\\\n[ \t]*[^ \t\n]+|[{\[][^\n]*|(?:[^ \t\n\]<]|<[^ \t\n\]<])[^ \t\n\]]*)`
 	dashes := `-{4,5} ?`
 	keyWords := ` [A-Za-z0-9 ]{0,40}` + ci("private") + " " + ci("key") + `[A-Za-z0-9 ]{0,40} ?-{4,5}`
 	keyBlock := dashes + ci("begin") + keyWords

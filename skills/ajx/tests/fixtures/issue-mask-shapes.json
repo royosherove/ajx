@@ -619,6 +619,14 @@
   [
    "{\"type\": \"token\",\n \"token\":\n {\"id\": \"{V}\"}}",
    "{\"type\": \"token\",\n \"token\":\n <secret removed>"
+  ],
+  [
+   "{\"c\": \"--token\\\", \\\"password: {V}\"}",
+   "{\"c\": \"--token\\\", <secret removed>"
+  ],
+  [
+   "{\"c\": \"echo x | docker login --password-stdin\\\", \\\"password: {V}\"}",
+   "{\"c\": \"echo <secret removed> | docker login --password-stdin\\\", <secret removed>"
   ]
  ],
  "kept": [

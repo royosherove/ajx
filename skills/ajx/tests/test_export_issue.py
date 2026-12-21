@@ -452,10 +452,10 @@ class AskIssueTest(unittest.TestCase):
                      "sshpass\",\"-P\",\"" * 2500, "sudo  -p" * 5000, " -psudo  -S" * 4000, "-Sxsshpasssudo " * 3000,
                      "<<A login " * 2000, "token\",\"value\":" * 3000, "echo a | " * 1000, "key: \\\n" * 5000,
                      "a|b\necho" + " " * 20000, "echo a |" + " " * 20000, "a|echo a" + " " * 20000,
-                     "sudo -S id <<-E\n" * 99 + "\\t" * 20000 + "x", "-key: a" * 5000, "token\", \"a\": {" * 3000,
+                     "sudo -S id <<-E\n" * 99 + "\\t" * 20000 + "x", "-key: a" * 5000, "--token \\\"" * 4000, "token\", \"a\": {" * 3000,
                      "SG." * 60000, "0a0a-" * 40000, " login <secret removed>" * 8000):
             export_issue.mask(text)
-        self.assertLess(time.monotonic() - start, 30)   # 52 strings; one that is not linear takes minutes
+        self.assertLess(time.monotonic() - start, 30)   # 53 strings; one that is not linear takes minutes
 
     def test_deeply_nested_state_file_is_a_warning_not_a_traceback(self):
         with tempfile.TemporaryDirectory() as tmp:
