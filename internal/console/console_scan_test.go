@@ -1,0 +1,273 @@
+package console
+
+import (
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"reflect"
+	"strconv"
+	"strings"
+	"syscall"
+	"testing"
+	"time"
+)
+
+// cannedPS makes the process table read the given texts, one per look (the
+// last one stays), so a test can say what `ps` shows without any process.
+func cannedPS(t *testing.T, looks ...string) {
+	t.Helper()
+	saved, n := listPS, 0
+	listPS = func() (string, error) {
+		text := looks[min(n, len(looks)-1)]
+		n++
+		return text, nil
+	}
+	t.Cleanup(func() { listPS = saved })
+}
+
+// onlyPids hides every process but the given ones from the scan, so a test
+// with real processes can never list or signal a console it did not start.
+func onlyPids(t *testing.T, pids ...int) {
+	t.Helper()
+	saved := listPS
+	listPS = func() (string, error) {
+		text, err := saved()
+		var kept []string
+		for _, line := range strings.Split(text, "\n") {
+			for _, pid := range pids {
+				if parts := strings.Fields(line); len(parts) > 0 && parts[0] == strconv.Itoa(pid) {
+					kept = append(kept, line)
+				}
+			}
+		}
+		return strings.Join(kept, "\n"), err
+	}
+	t.Cleanup(func() { listPS = saved })
+}
+
+// recordSignals stands in for the signal: it notes each pid and answers with
+// the error given for it, so no test signals a process it does not own.
+func recordSignals(t *testing.T, answers map[int]error) *[]int {
+	t.Helper()
+	saved, sent := terminate, []int{}
+	terminate = func(pid int) error {
+		sent = append(sent, pid)
+		return answers[pid]
+	}
+	t.Cleanup(func() { terminate = saved })
+	return &sent
+}
+
+func shortStopWait(t *testing.T) {
+	t.Helper()
+	saved := stopWait
+	stopWait = 300 * time.Millisecond
+	t.Cleanup(func() { stopWait = saved })
+}
+
+func pidsOf(consoles []M) []int {
+	pids := []int{}
+	for _, c := range consoles {
+		pids = append(pids, c["pid"].(int))
+	}
+	return pids
+}
+
+// deadPids are numbers no process has: children of this test that have ended and were reaped.
+func deadPids(t *testing.T, n int) []int {
+	t.Helper()
+	var pids []int
+	for len(pids) < n {
+		cmd := exec.Command("/bin/sh", "-c", "exit 0")
+		if err := cmd.Run(); err != nil {
+			t.Fatal(err)
+		}
+		pids = append(pids, cmd.Process.Pid)
+	}
+	return pids
+}
+
+func TestListTakesOnlyThisUsersRealConsoles(t *testing.T) {
+	me, other := os.Geteuid(), os.Geteuid()+1
+	long := "/w/" + strings.Repeat("a-very-long-folder-name/", 40) + "trial.toml"
+	rows := []string{
+		fmt.Sprintf("  101 %5d S    00:10 /usr/local/bin/ajx console serve /w/go/trial.toml --port 0", me),
+		fmt.Sprintf("  102 %5d S 1-02:03:04 /usr/bin/python3 /home/u/.claude/skills/ajx/bin/ajx console serve /w/py/trial.toml --port 0", me),
+		fmt.Sprintf("  103 %5d S    00:11 /opt/Python.app/Contents/MacOS/Python -I /skills/ajx/bin/ajx console serve /w/mac/trial.toml --port 7001", me),
+		fmt.Sprintf("  104 %5d S    00:12 ajx console serve %s --port 0", me, long),
+		// Not consoles of this user:
+		fmt.Sprintf("  201 %5d S    00:13 /usr/local/bin/ajx console serve /w/theirs/trial.toml --port 0", other),
+		fmt.Sprintf("  202 %5d S    00:14 bash -c ajx console serve /w/wrapped/trial.toml --port 0; echo done", me),
+		fmt.Sprintf("  203 %5d S    00:15 /bin/sh -c cd /w && /usr/local/bin/ajx console serve /w/wrapped/trial.toml --port 0", me),
+		fmt.Sprintf("  204 %5d S    00:16 vim /notes/ajx console serve ideas.md", me),
+		fmt.Sprintf("  205 %5d S    00:17 grep -r ajx console serve /w", me),
+		fmt.Sprintf("  206 %5d S    00:18 timeout 60 ajx console serve /w/timed/trial.toml --port 0", me),
+		fmt.Sprintf("  207 %5d S    00:19 python3 -c pass /x/ajx console serve /w/c/trial.toml", me),
+		fmt.Sprintf("  208 %5d Z    00:00 [ajx] <defunct>", me),
+		fmt.Sprintf("  209 %5d Z    00:00 (ajx)", me),
+		fmt.Sprintf("  214 %5d Z+   00:00 /usr/local/bin/ajx console serve /w/zombie/trial.toml --port 0", me),
+		fmt.Sprintf("  210 %5d S    00:20 ajx console serve", me),
+		fmt.Sprintf("  211 %5d S    00:21 ajx console open /w/go --foreground", me),
+		fmt.Sprintf("  212 %5d S    00:22 /usr/bin/python3 /tools/other console serve /w/x/trial.toml", me),
+		fmt.Sprintf("    1 %5d S    00:23 ajx console serve /w/init/trial.toml", me),
+		"garbage", "", "  x y S z ajx console serve /w/bad/trial.toml",
+		"  213 notanumber S 00:24 ajx console serve /w/bad/trial.toml",
+	}
+	cannedPS(t, strings.Join(rows, "\n")+"\n")
+	got := ListConsoles()
+	if pids := pidsOf(got); !reflect.DeepEqual(pids, []int{101, 102, 103, 104}) {
+		t.Fatalf("listed %v", pids)
+	}
+	if got[0]["trial"] != "/w/go/trial.toml" || got[0]["elapsed"] != "00:10" || got[1]["elapsed"] != "1-02:03:04" ||
+		got[2]["trial"] != "/w/mac/trial.toml" || got[3]["trial"] != long {
+		t.Fatalf("rows %v", got)
+	}
+}
+
+func TestListShowsAConsoleWithALongPathWhenTheTerminalIsNarrow(t *testing.T) {
+	t.Setenv("COLUMNS", "40")
+	t.Setenv("AJX_DEMO_PACE", "0")
+	dest := resolvePath(t.TempDir())
+	for i := 0; i < 8; i++ {
+		dest = filepath.Join(dest, strings.Repeat("long-folder-", 4)+strconv.Itoa(i))
+	}
+	trial, err := CopyDemo(dest, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	info, err := OpenConsole(trial, OpenOpts{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { StopConsole(trial) })
+	pid := info["pid"].(int)
+	onlyPids(t, pid)
+	got := ListConsoles()
+	if len(got) != 1 || got[0]["pid"] != pid || got[0]["trial"] != trial || got[0]["url"] != info["url"] {
+		t.Fatalf("a %d-character trial path was not listed in full: %v", len(trial), got)
+	}
+}
+
+func TestStopAllSignalsOnlyWhatIsStillAConsole(t *testing.T) {
+	shortStopWait(t)
+	me := os.Geteuid()
+	pids := deadPids(t, 6)
+	row := func(pid, uid int, command string) string {
+		return fmt.Sprintf("%7d %5d Ss 00:10 %s\n", pid, uid, command)
+	}
+	serve := func(name string) string {
+		return "/usr/local/bin/ajx console serve /w/" + name + "/trial.toml --port 0"
+	}
+	first := row(pids[0], me, serve("refused")) + row(pids[1], me, serve("ends")) + row(pids[2], me, serve("reused")) +
+		row(pids[3], me, serve("gone-at-signal")) + row(pids[4], me, serve("fine")) +
+		row(pids[5], me+1, serve("theirs")) + row(4000001, me, "bash -c ajx console serve /w/wrapped/trial.toml; true")
+	// From the second look on: one console has ended and one pid belongs to another program.
+	later := row(pids[0], me, serve("refused")) + row(pids[2], me, "sleep 600") +
+		row(pids[3], me, serve("gone-at-signal")) + row(pids[4], me, serve("fine")) + row(pids[5], me+1, serve("theirs"))
+	cannedPS(t, first, later)
+	sent := recordSignals(t, map[int]error{pids[0]: syscall.EPERM, pids[3]: syscall.ESRCH})
+	var told []int
+	results := StopAll(func(consoles []M) { told = pidsOf(consoles) })
+	if !reflect.DeepEqual(told, pids[:5]) {
+		t.Fatalf("told of %v, want %v", told, pids[:5])
+	}
+	if !reflect.DeepEqual(*sent, []int{pids[0], pids[3], pids[4]}) {
+		t.Fatalf("signalled %v, want %v", *sent, []int{pids[0], pids[3], pids[4]})
+	}
+	want := []string{"failed", "ended", "ended", "ended", "stopped"}
+	for i, r := range results {
+		if r.Outcome != want[i] || (r.Outcome == "failed") != (r.Why != "") || r.Console["pid"] != pids[i] {
+			t.Errorf("console %d: %+v, want %s", i, r, want[i])
+		}
+	}
+	if len(results) != len(want) {
+		t.Fatalf("results %+v", results)
+	}
+}
+
+func TestStopAllLeavesLookAlikesAndSaysWhatKeptRunning(t *testing.T) {
+	shortStopWait(t)
+	d, silent, stubborn := newDemo(t, "0"), newDemo(t, "0"), newDemo(t, "0")
+	info, err := OpenConsole(d.trial, OpenOpts{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { StopConsole(d.trial) })
+	real := info["pid"].(int)
+	// A shell whose command line only shows the words of the real console.
+	wrapper, wrapperRuns := standIn(t, "/bin/sh", "-c", "read line; : ajx console serve "+d.trial+" --port 0")
+	// A console that does not answer, and one that also ignores the signal.
+	quiet, quietRuns := standIn(t, fakeAjx(t), "console", "serve", silent.trial, "--port", "0")
+	writeServerFile(t, silent.trial, M{"pid": quiet, "port": deadPort(t), "token": "old", "trial": silent.trial})
+	deaf := filepath.Join(resolvePath(t.TempDir()), "ajx")
+	if err := os.WriteFile(deaf, []byte("#!/bin/sh\ntrap '' TERM\nread line\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	hung, hungRuns := standIn(t, deaf, "console", "serve", stubborn.trial, "--port", "0")
+	writeServerFile(t, stubborn.trial, M{"pid": hung, "port": deadPort(t), "token": "old", "trial": stubborn.trial})
+	until(t, 5*time.Second, func() bool {
+		return servesTrial(quiet, silent.trial) && servesTrial(hung, stubborn.trial) &&
+			strings.Contains(firstOf(psCommand(wrapper)), " console serve ")
+	})
+	time.Sleep(300 * time.Millisecond) // let the stubborn one set its trap
+	onlyPids(t, real, wrapper, quiet, hung)
+
+	listed := pidsOf(ListConsoles())
+	if len(listed) != 3 || !has(listed, real) || !has(listed, quiet) || !has(listed, hung) {
+		t.Fatalf("listed %v, want the three consoles %d %d %d and not the wrapper %d", listed, real, quiet, hung, wrapper)
+	}
+	outcome := map[int]string{}
+	for _, r := range StopAll(nil) {
+		outcome[r.Console["pid"].(int)] = r.Outcome
+	}
+	if len(outcome) != 3 || outcome[real] != "stopped" || outcome[quiet] != "stopped" || outcome[hung] != "failed" {
+		t.Fatalf("outcomes %v (real %d, quiet %d, hung %d)", outcome, real, quiet, hung)
+	}
+	if ServerInfo(d.trial) != nil || quietRuns() {
+		t.Fatal("a console that was reported stopped still runs")
+	}
+	if !wrapperRuns() {
+		t.Fatal("the look-alike wrapper was signalled")
+	}
+	if !hungRuns() {
+		t.Fatal("the console reported as not stopped has ended")
+	}
+}
+
+func TestAZombieIsNoConsole(t *testing.T) {
+	d := newDemo(t, "0")
+	script := filepath.Join(resolvePath(t.TempDir()), "ajx")
+	if err := os.WriteFile(script, []byte("#!/bin/sh\nexit 0\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command(script, "console", "serve", d.trial, "--port", "0")
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = cmd.Wait() })
+	pid := cmd.Process.Pid
+	writeServerFile(t, d.trial, M{"pid": pid, "port": deadPort(t), "token": "old", "trial": d.trial})
+	until(t, 5*time.Second, func() bool {
+		state, _ := exec.Command("ps", "-o", "stat=", "-p", strconv.Itoa(pid)).Output()
+		return strings.HasPrefix(strings.TrimSpace(string(state)), "Z")
+	})
+	onlyPids(t, pid)
+	if got := ListConsoles(); len(got) != 0 {
+		t.Fatalf("a zombie was listed as a console: %v", got)
+	}
+	if stillConsole(pid, d.trial) {
+		t.Fatal("a zombie counts as a running console")
+	}
+}
+
+func firstOf(text string, _ int) string { return text }
+
+func has(pids []int, pid int) bool {
+	for _, p := range pids {
+		if p == pid {
+			return true
+		}
+	}
+	return false
+}
