@@ -57,7 +57,8 @@ runs:
             # A child that is signalled before it has dropped this trap must
             # not write outputs of its own: only the step's shell goes on.
             # ($$ stays the step's shell in a child; sh's parent is the caller.)
-            if [[ "$(exec sh -c 'echo "$PPID"')" != "$$" ]]; then exit 143; fi
+            me=$(exec sh -c 'echo "$PPID"' 2>/dev/null) || me=''
+            if [[ -n "$me" && "$me" != "$$" ]]; then exit 143; fi
             # On a line of its own: glued to a last line without a line break,
             # it would leave workflow commands off for the steps that follow.
             if [[ -n "$token" ]]; then printf '\n::%s::\n' "$token"; fi
@@ -92,10 +93,16 @@ runs:
         # while it still works: a foreground child, or one long `wait`, could
         # hold a cancel back until the child ends. With "stop" a cancel ends
         # the waiting; without it the child is waited for to its end.
+        # A short pause that a signal ends at once. With a foreground `sleep`
+        # an INT can be lost (bash 3.2) or leave the shell spinning (bash 5).
+        nap() {
+            sleep "$1" &
+            wait $! || true
+        }
         wait_for_child() {
             while kill -0 "$pid" 2>/dev/null; do
                 if [[ -n "$cancelled" && "${1:-}" == stop ]]; then return 0; fi
-                sleep 0.1
+                nap 0.1
             done
             child=0
             wait "$pid" || child=$?
@@ -177,13 +184,17 @@ runs:
         (
             trap - EXIT INT TERM
             : > "$tools/ready"
-            while [[ ! -e "$tools/go" ]]; do sleep 0.05; done
+            # ($$ is the step's shell: without it nobody will say "go".)
+            while [[ ! -e "$tools/go" ]]; do
+                kill -0 "$$" 2>/dev/null || exit 143
+                sleep 0.05
+            done
             exec env -u GITHUB_OUTPUT -u GITHUB_ENV -u GITHUB_PATH -u GITHUB_STATE \
                 -u AJX_ACTION_TRIAL -u AJX_ACTION_VERSION -u AJX_ACTION_OUTPUT_DIR -u AJX_ACTION_POLICY \
                 "$ajx" "${args[@]}" -- "$AJX_ACTION_TRIAL" </dev/null
         ) &
         pid=$!
-        while [[ ! -e "$tools/ready" ]] && kill -0 "$pid" 2>/dev/null; do sleep 0.05; done
+        while [[ ! -e "$tools/ready" ]] && kill -0 "$pid" 2>/dev/null; do nap 0.05; done
         stop_if_cancelled
         : > "$tools/go"
 

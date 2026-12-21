@@ -131,18 +131,20 @@ jobs:
           VERSION: ${{ steps.case.outputs.version }}
           BREAK: ${{ steps.case.outputs.break }}
         run: |
+          # bash 3.2, the bash of macOS, does not stop on a false [[ ]] by
+          # itself: each such line says what to do.
           echo "verdict=$VERDICT exit-code=$CODE step outcome=$OUTCOME results-dir=$RESULTS commands after the Action=$COMMANDS"
-          [[ "$VERDICT" == "$WANT_VERDICT" ]]
-          [[ "$CODE" == "$WANT_CODE" ]]
-          [[ "$OUTCOME" == "$WANT_OUTCOME" ]]
-          if [[ "$VERSION" == latest ]]; then [[ -z "$RESULTS" ]]; exit 0; fi
-          if [[ -n "$WANT_RESULTS" ]]; then [[ "$RESULTS" == "$WANT_RESULTS" ]]; fi
-          [[ "$(jq -r .decision "$RESULTS/ci-result.json")" == "$WANT_VERDICT" ]]
-          [[ "$(jq -r .exit_code "$RESULTS/ci-result.json")" == "$WANT_CODE" ]]
+          [[ "$VERDICT" == "$WANT_VERDICT" ]] || exit 1
+          [[ "$CODE" == "$WANT_CODE" ]] || exit 1
+          [[ "$OUTCOME" == "$WANT_OUTCOME" ]] || exit 1
+          if [[ "$VERSION" == latest ]]; then [[ -z "$RESULTS" ]] || exit 1; exit 0; fi
+          if [[ -n "$WANT_RESULTS" ]]; then [[ "$RESULTS" == "$WANT_RESULTS" ]] || exit 1; fi
+          [[ "$(jq -r .decision "$RESULTS/ci-result.json")" == "$WANT_VERDICT" ]] || exit 1
+          [[ "$(jq -r .exit_code "$RESULTS/ci-result.json")" == "$WANT_CODE" ]] || exit 1
           test -s "$RESULTS/junit.xml"
           test -s "$RESULTS/ci-doctor.txt"
           if [[ "$BREAK" == commands ]]; then
-              [[ "$COMMANDS" == on ]]
+              [[ "$COMMANDS" == on ]] || exit 1
               # The trial's lines were part of this run.
               jq -e '[.runs[].model] | any(contains("::stop-commands::chosen-by-the-trial"))' "$RESULTS/ci-result.json"
           fi
@@ -160,7 +162,7 @@ jobs:
                   echo "step summary written: $file"
               fi
           done
-          [[ "$found" -ge 1 ]]
+          [[ "$found" -ge 1 ]] || exit 1
           cat "$RESULTS/ci-summary.md"
       - name: Run the Action again on the folder it just filled
         id: again
@@ -180,6 +182,6 @@ jobs:
           FIRST: ${{ steps.ajx.outputs.results-dir }}
         run: |
           echo "verdict=$VERDICT exit-code=$CODE step outcome=$OUTCOME results-dir=$RESULTS"
-          [[ "$VERDICT" == inconclusive && "$CODE" == 2 && "$OUTCOME" == failure && -z "$RESULTS" ]]
+          [[ "$VERDICT" == inconclusive && "$CODE" == 2 && "$OUTCOME" == failure && -z "$RESULTS" ]] || exit 1
           # The first evaluation's files are as they were.
-          [[ "$(jq -r .decision "$FIRST/ci-result.json")" == passed ]]
+          [[ "$(jq -r .decision "$FIRST/ci-result.json")" == passed ]] || exit 1
