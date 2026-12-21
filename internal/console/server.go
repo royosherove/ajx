@@ -867,22 +867,38 @@ func OpenConsole(trial string, o OpenOpts) (M, error) {
 	return info, nil
 }
 
-// servedBy reads pid's command line from the process table: the trial named
-// after `ajx console serve`, and whether pid is such a console server at all
-// (1 yes, 0 no, -1 when `ps` cannot tell).
-func servedBy(pid int) (string, int) {
-	text, state := psCommand(pid)
+// consoleKind reads a command line from the process table: 1 when it is an
+// `ajx console ...` process, 0 when it is not, -1 when that cannot be told
+// (`ps` failed, or a console command under another program name).
+func consoleKind(text string, state int) int {
 	if state != 1 {
-		return "", state
+		return state
 	}
+	if !strings.Contains(" "+text+" ", " console ") {
+		return 0
+	}
+	if !strings.Contains(text, "ajx") {
+		return -1
+	}
+	return 1
+}
+
+// servedPath is the trial named after `console serve` on a command line, or "".
+func servedPath(text string) string {
 	_, after, ok := strings.Cut(" "+text+" ", " console serve ")
-	if !ok || !strings.Contains(text, "ajx") {
-		return "", 0
+	if !ok {
+		return ""
 	}
 	if i := strings.LastIndex(after, " --port"); i >= 0 {
 		after = after[:i]
 	}
-	return strings.TrimSpace(after), 1
+	return strings.TrimSpace(after)
+}
+
+// servedBy is servedPath and consoleKind for pid.
+func servedBy(pid int) (string, int) {
+	text, state := psCommand(pid)
+	return servedPath(text), consoleKind(text, state)
 }
 
 // servesTrial reports whether the process table shows pid running
@@ -892,38 +908,44 @@ func servesTrial(pid int, trial string) bool {
 	return kind == 1 && inFolder(served, trial)
 }
 
-// inFolder reports whether served, an absolute trial path or folder, is a
-// trial file in trial's folder (one folder has one console).
+// inFolder reports whether served, the absolute trial path or folder on a
+// console's command line, lies in trial's folder (one folder has one console).
 func inFolder(served, trial string) bool {
 	if !filepath.IsAbs(served) {
 		return false
 	}
-	served, err := TrialFile(served)
-	return err == nil && filepath.Dir(served) == filepath.Dir(trial)
+	return folderOf(served) == filepath.Dir(trial)
 }
 
-// claimedBy reports whether the folder of served (the absolute trial path or
-// folder on a console's command line) still has a server.json naming pid.
-func claimedBy(served string, pid int) bool {
-	folder := served
-	if !isDir(served) {
-		folder = filepath.Dir(served)
+// folderOf is the resolved folder of a trial path, or of a trial folder.
+func folderOf(path string) string {
+	if !isDir(path) {
+		path = filepath.Dir(path)
 	}
+	return resolvePath(path)
+}
+
+// claims reports whether folder still has a server.json naming pid.
+func claims(folder string, pid int) bool {
 	p, ok := intOf(readMapOrNil(filepath.Join(folder, StateDirName, "server.json"))["pid"])
 	return ok && p == pid
 }
 
 // isThisConsole proves, before any signal, that pid is the console server of
 // this trial's folder and not a process that took over a dead console's pid.
-// Only the process table's word about pid itself is trusted for what it is:
-// it must show pid as an `ajx console serve` process, so a process of any
-// other kind is never signalled, whatever server.json or a listener says.
-// Then one of two must hold. Its command line names a trial in this folder.
-// Or the folder was moved after the console started: the folder its command
-// line names no longer holds a server.json for pid (a copied folder's
-// original still does), and the server on the recorded port accepts the
-// recorded session key and answers as pid. The second result is 0 when pid
-// is no console server at all, else 1 (-1: `ps` cannot tell).
+// The process table must show pid as an `ajx console` process, so a process
+// of any other kind is never signalled, whatever server.json or a listener
+// says. Then one of two must hold.
+// It answers: the server on the recorded port accepts the recorded session
+// key (random, kept in this user-only file) and answers as pid, serving a
+// trial in this folder. A reused pid does not answer so. When it serves a
+// trial elsewhere, the folder was copied or moved: it is this folder's
+// console only when no folder it names (in its answer, on its command line)
+// still has a server.json for pid; a copied folder's original still has.
+// It is silent (busy or hung): its command line is `ajx console serve` with
+// an absolute trial path in this folder.
+// The second result is 0 when pid is no console at all, 1 when it is, -1
+// when that cannot be told.
 // shortcut: the pid can still change hands between this proof and the signal
 // (milliseconds); hold a pidfd instead once every supported platform has one.
 func isThisConsole(pid int, info M, trial string) (bool, int) {
@@ -931,17 +953,20 @@ func isThisConsole(pid int, info M, trial string) (bool, int) {
 	if kind != 1 {
 		return false, kind
 	}
-	if inFolder(served, trial) {
-		return true, 1
-	}
-	if filepath.IsAbs(served) && !claimedBy(served, pid) {
-		if answer := pingIdentity(info, 2*time.Second); answer != nil {
-			if p, _ := intOf(answer["pid"]); p == pid {
+	folder := filepath.Dir(trial)
+	if answer := pingIdentity(info, 2*time.Second); answer != nil {
+		at := util.S(answer["trial"])
+		if p, _ := intOf(answer["pid"]); p == pid && filepath.IsAbs(at) {
+			there := folderOf(at)
+			if there == folder {
+				return true, 1
+			}
+			if !claims(there, pid) && !(filepath.IsAbs(served) && claims(folderOf(served), pid)) {
 				return true, 1
 			}
 		}
 	}
-	return false, 1
+	return inFolder(served, trial), 1
 }
 
 // terminate asks a process to stop; a test hook.

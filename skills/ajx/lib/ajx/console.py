@@ -11,6 +11,7 @@ coordinating agent see the same trial, and closing either one never stops a run.
 import hashlib
 import codecs
 import hmac
+import http.client
 import http.server
 import json
 import os
@@ -2275,25 +2276,41 @@ def open_console(trial, *, port=0, open_browser=True, timeout=15):
     return info
 
 
+def _console_kind(text):
+    """Read a command line from the process table: True when it is an `ajx console ...` process,
+    False when it is not, None when that cannot be told (`ps` failed, or a console command under
+    another program name)."""
+    if text is None:
+        return None
+    if " console " not in f" {text} ":
+        return False
+    return True if "ajx" in text else None
+
+
+def _served_path(text):
+    """The trial named after `console serve` on a command line, or ""."""
+    if not text or " console serve " not in f" {text} ":
+        return ""
+    return f" {text} ".split(" console serve ", 1)[1].rsplit(" --port", 1)[0].strip()
+
+
 def _served_by(pid):
-    """Read pid's command line from the process table: the trial named after `ajx console serve`, and
-    whether pid is such a console server at all (True, False, or None when `ps` cannot tell)."""
     text = _ps_command(pid)
-    if not text:
-        return "", (None if text is None else False)
-    if "ajx" not in text or " console serve " not in f" {text} ":
-        return "", False
-    return f" {text} ".split(" console serve ", 1)[1].rsplit(" --port", 1)[0].strip(), True
+    return _served_path(text), _console_kind(text)
+
+
+def _folder_of(path):
+    """The resolved folder of a trial path, or of a trial folder."""
+    path = Path(path)
+    return (path if path.is_dir() else path.parent).resolve()
 
 
 def _in_folder(served, trial):
-    """Whether served, an absolute trial path or folder, is a trial file in trial's folder (one folder
-    has one console)."""
-    if not os.path.isabs(served):
-        return False
+    """Whether served, the absolute trial path or folder on a console's command line, lies in trial's
+    folder (one folder has one console)."""
     try:
-        return trial_file(served).parent == trial.parent
-    except (ConsoleError, OSError, ValueError):
+        return os.path.isabs(served) and _folder_of(served) == trial.parent
+    except (OSError, ValueError, RuntimeError):
         return False
 
 
@@ -2302,13 +2319,9 @@ def _serves_trial(pid, trial):
     return kind is True and _in_folder(served, trial)
 
 
-def _claimed_by(served, pid):
-    """Whether the folder of served (the absolute trial path or folder on a console's command line)
-    still has a server.json naming pid."""
-    folder = Path(served)
+def _claims(folder, pid):
+    """Whether folder still has a server.json naming pid."""
     try:
-        if not folder.is_dir():
-            folder = folder.parent
         info = json.loads((folder / STATE_DIR / "server.json").read_bytes().decode("utf-8", "replace"))
     except (OSError, ValueError, RecursionError):
         return False
@@ -2317,26 +2330,35 @@ def _claimed_by(served, pid):
 
 def _is_this_console(pid, info, trial):
     """Prove, before any signal, that pid is the console server of this trial's folder and not a
-    process that took over a dead console's pid. Only the process table's word about pid itself is
-    trusted for what it is: it must show pid as an `ajx console serve` process, so a process of any
-    other kind is never signalled, whatever server.json or a listener says. Then one of two must hold.
-    Its command line names a trial in this folder. Or the folder was moved after the console started:
-    the folder its command line names no longer holds a server.json for pid (a copied folder's original
-    still does), and the server on the recorded port accepts the recorded session key and answers as
-    pid. The second result is False when pid is no console server at all, else True (None: `ps` cannot
-    tell).
+    process that took over a dead console's pid. The process table must show pid as an `ajx console`
+    process, so a process of any other kind is never signalled, whatever server.json or a listener
+    says. Then one of two must hold.
+    It answers: the server on the recorded port accepts the recorded session key (random, kept in this
+    user-only file) and answers as pid, serving a trial in this folder. A reused pid does not answer
+    so. When it serves a trial elsewhere, the folder was copied or moved: it is this folder's console
+    only when no folder it names (in its answer, on its command line) still has a server.json for pid;
+    a copied folder's original still has.
+    It is silent (busy or hung): its command line is `ajx console serve` with an absolute trial path in
+    this folder.
+    The second result is False when pid is no console at all, True when it is, None when that cannot
+    be told.
     shortcut: the pid can still change hands between this proof and the signal (milliseconds); hold a
     pidfd instead once every supported platform has one."""
     served, kind = _served_by(pid)
     if kind is not True:
         return False, kind
-    if _in_folder(served, trial):
-        return True, True
-    if os.path.isabs(served) and not _claimed_by(served, pid):
-        answer = _ping_identity(info)
-        if answer is not None and _pid_of(answer) == pid:
-            return True, True
-    return False, True
+    answer = _ping_identity(info)
+    at = str(answer.get("trial") or "") if answer is not None else ""
+    if answer is not None and _pid_of(answer) == pid and os.path.isabs(at):
+        try:
+            there = _folder_of(at)
+            if there == trial.parent:
+                return True, True
+            if not _claims(there, pid) and not (os.path.isabs(served) and _claims(_folder_of(served), pid)):
+                return True, True
+        except (OSError, ValueError, RuntimeError):
+            pass
+    return _in_folder(served, trial), True
 
 
 _PID_MAX = 2**31 - 1   # no system gives a process a larger id; a larger number would be cut short
