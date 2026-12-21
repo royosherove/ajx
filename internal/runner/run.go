@@ -937,8 +937,8 @@ func (r *Run) stageTeardown() error {
 			retry = "teardown,release,render,archive"
 		}
 		r.Log(fmt.Sprintf("[%s] teardown %s: resources the task created may still exist; see teardown.json, "+
-			"then `ajx run <trial> --cells %s --stages %s`", r.RunID, pyStr(util.Get(r.State, "teardown", "status")),
-			util.Str(r.Cell["id"]), retry))
+			"then `ajx run <trial> --runs %s --stages %s`", r.RunID, pyStr(util.Get(r.State, "teardown", "status")),
+			r.RunID, retry))
 	}
 	env, err := r.readMap("environment.json")
 	if err != nil {
