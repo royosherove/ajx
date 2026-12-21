@@ -854,6 +854,57 @@ class ReviewRegressionTest(unittest.TestCase):
                         self.assertEqual(cli.main(["run", str(trial), "--stages", "teardown", "--dry-run"]), 0)
                     self.assertNotIn("WARNING", output.getvalue() + diagnostic.getvalue())
 
+    def test_check_never_fails_rule(self):
+        # The same table as the native CLI's TestNeverFails.
+        from ajx import spec as specmod
+        cases = {
+            "true": True, ":": True, "exit 0": True, "exit": True, "/bin/true": True, "/usr/bin/true": True,
+            "  true  ": True, "\ttrue\t": True, " : ": True, "  exit   0 ": True, " /bin/true ": True,
+            "true anything": True, ": a comment": True, 'echo "hello"': True, "echo done": True,
+            "test -s result.txt": False, "test -s response.json": False, "test -s out.csv": False, "jq . out.json": False,
+            "exit 1": False, "exit 0 1": False, "exit $?": False, "false": False, "truex": False, "/bin/false": False,
+            "./true": False, "bin/true": False, "true && test -f out": False, "true; test -f out": False,
+            "true\ntest -f out": False, "echo ok | grep ok": False, "echo ok > out.txt": False, "echo $(cat out)": False,
+            "echo `cat out`": False, "printf": False, "printf %d x": False, "printf '\\x'": False, 'echo "open': False,
+            "echo it's": False, "": False, "   ": False, "cmp -s out.csv expected.csv": False, "grep -q true out.txt": False,
+            "! true": False, "X=1 true": False, "(true)": False, "{ true; }": False,
+            "true\n": True, "\n exit 0\n": True, "true\r": False, "\f:\v": False, "exit\r": False, "/bin/true\f": False,
+            "echo\v": False, 'echo "\'"\'': False, 'true "\'"\'': False, 'echo \\"a"': False, 'echo "a\'" \'b': False,
+            "echo a\\ b": False, "printf ok": False, "printf --": False, "printf -x": False, "printf -v 1x foo": False,
+            "printf #x": False, "printf *": False, "/bin/true *": False, "echo *": False, "true ?": False, ": [a]": False,
+            "echo caf\u00e9": False, "echo a\u00a0b": False, "true \u2028": False, "echo \x01": False}
+        for cmd, want in cases.items():
+            with self.subTest(cmd):
+                self.assertEqual(specmod.never_fails(cmd), want)
+
+    def test_validate_and_dry_run_warn_on_check_that_never_fails(self):
+        import contextlib, io
+        cli = _cli()
+        mark = ", so it cannot show whether the task succeeded; check the outcome instead"
+        for body, count in (('[[verify]]\nrun = "true"\n', 1), ('[[verify]]\nname = "done"\nrun = " exit 0 "\n', 1),
+                            ('[[verify]]\nrun = ":"\n[[verify]]\nrun = "/bin/true"\n', 2),
+                            ('[[verify]]\nrun = "true"\n[[verify]]\nrun = "test -s out.txt"\n', 1),
+                            ('[[verify]]\nrun = "test -s out.txt"\n', 0),
+                            ('[[verify]]\nrun = "true"\nexpect_exit = 1\n', 0),
+                            ('[[verify]]\nrun = "echo ok"\nexpect_stdout = "ok"\n', 0),
+                            ('[[verify]]\ntype = "file_exists"\npath = "true"\n', 0)):
+            with self.subTest(body=body), tempfile.TemporaryDirectory() as tmp:
+                trial = _trial(tmp, body)
+                for args, stream in ((["validate", str(trial)], "out"), (["run", str(trial), "--dry-run"], "err")):
+                    output, diagnostic = io.StringIO(), io.StringIO()
+                    with contextlib.redirect_stdout(output), contextlib.redirect_stderr(diagnostic):
+                        self.assertEqual(cli.main(args), 0)
+                    shown = {"out": output, "err": diagnostic}[stream].getvalue()
+                    self.assertEqual(shown.count(mark), count, shown)
+                    self.assertEqual(sum(1 for line in shown.split("\n") if line.startswith("WARNING the check ")), count)
+                if "/bin/true" in body:  # a path exists only on some systems (/bin/true does not on macOS)
+                    self.assertIn("WARNING the check '/bin/true' always passes where that command exists, so it cannot show "
+                                  "whether the task succeeded; check the outcome instead", shown)
+                if body.startswith('[[verify]]\nrun = "true"\n') and count:
+                    self.assertIn("WARNING the check 'true' always passes, so it cannot show whether the task succeeded; "
+                                  "check the outcome instead (for example a file the task creates, or a command that "
+                                  "tests it)\n", shown)
+
     def test_timeout_kills_worker_and_records_stop_reason(self):
         from ajx.util import run_streaming
         with tempfile.TemporaryDirectory() as tmp:

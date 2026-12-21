@@ -5,12 +5,14 @@ agent, model or network is used. Servers bind 127.0.0.1 on a free port and are s
 """
 
 import contextlib
+import http.server
 import importlib.util
 import io
 import json
 import os
 import shutil
 import signal
+import socket
 import subprocess
 import sys
 import tempfile
@@ -810,6 +812,354 @@ class RunAgainTest(ServerCase):
         self.assertEqual(status, 200)
         self.assertIn("ajx console open", json.loads(raw)["reopen"])
         _until(lambda: not self.thread.is_alive(), 10)
+
+
+class StopProofTest(DemoCase):
+    """`console stop` signals only a process it has proven to be this trial's console server."""
+
+    def _stand_in(self, *argv):
+        proc = subprocess.Popen(list(argv), stdin=subprocess.PIPE)   # the stand-in script blocks reading this
+        self.procs.append(proc)
+        self.addCleanup(proc.stdin.close)
+        return proc
+
+    def _dead_port(self):
+        with socket.socket() as sock:
+            sock.bind(("127.0.0.1", 0))
+            return sock.getsockname()[1]
+
+    def _server_file(self, **info):
+        path = console._server_path(self.trial)
+        write_json(path, {"port": self._dead_port(), "token": "old", "trial": str(self.trial), **info})
+        return path
+
+    def _fake_ajx(self):
+        path = self.tmp / "bin" / "ajx"
+        path.parent.mkdir()
+        path.write_text("#!/bin/sh\nread line\n")
+        path.chmod(0o755)
+        return str(path)
+
+    def _refused(self, pid, kept=False):
+        """No signal: a refusal that names pid. server.json is kept when pid is some console server
+        and removed when it is no console server at all."""
+        with self.assertRaises(console.ConsoleError) as caught:
+            console.stop_console(self.trial)
+        for want in (f"process {pid}", "this trial's console", "No signal was sent"):
+            self.assertIn(want, str(caught.exception))
+        self.assertEqual(console._server_path(self.trial).exists(), kept, str(caught.exception))
+
+    def _still_runs(self, proc):
+        time.sleep(0.3)
+        return proc.poll() is None
+
+    def test_stop_never_signals_an_unrelated_process_named_by_a_stale_file(self):
+        proc = self._stand_in("sleep", "60")
+        self._server_file(pid=proc.pid)
+        self._refused(proc.pid)
+        self.assertTrue(self._still_runs(proc), "the unrelated process was signalled")
+        self.assertFalse(console.stop_console(self.trial))
+
+    def test_the_command_says_so_and_exits_2(self):
+        proc = self._stand_in("sleep", "60")
+        self._server_file(pid=proc.pid)
+        res = subprocess.run([sys.executable, str(AJX), "console", "stop", str(self.trial.parent)], capture_output=True,
+                             text=True, timeout=60)
+        self.assertEqual((res.returncode, res.stdout), (2, ""))
+        self.assertTrue(res.stderr.startswith("console: "), res.stderr)
+        self.assertIn(f"named process {proc.pid}, which is not this trial's console. No signal was sent", res.stderr)
+        self.assertTrue(self._still_runs(proc))
+
+    def test_stop_never_signals_when_the_file_names_no_usable_process(self):
+        gone = subprocess.Popen(["true"])
+        gone.wait()
+        path = console._server_path(self.trial)
+        texts = {
+            "missing": None, "empty": "", "garbled": '{"pid": 12', "not text": "\xff\xfe", "a list": "[1, 2]",
+            "no pid": '{"port": 1}', "pid zero": '{"pid": 0, "port": 1, "token": "x"}',
+            "pid one": '{"pid": 1, "port": 1, "token": "x"}', "pid negative": '{"pid": -1, "port": 1, "token": "x"}',
+            "pid group": '{"pid": -%d, "port": 1, "token": "x"}' % os.getpid(),
+            "pid huge": '{"pid": %d, "port": 1, "token": "x"}' % (2**32 + os.getpid()),
+            "pid underscore": '{"pid": "%s", "port": 1, "token": "x"}' % "_".join(str(os.getpid())),
+            "nested deep": "[" * 100000,
+            "pid text": '{"pid": "soon", "port": 1, "token": "x"}', "pid true": '{"pid": true, "port": 1, "token": "x"}',
+            "pid gone": '{"pid": %d, "port": 1, "token": "x"}' % gone.pid,
+        }
+        def kill(pid, sig):   # a stand-in: this test sends nothing to any process
+            if sig != 0:
+                self.fail(f"signalled {pid}")
+            if pid == gone.pid:
+                raise ProcessLookupError
+
+        with mock.patch.object(console.os, "kill", kill):
+            for name, text in texts.items():
+                path.unlink(missing_ok=True)
+                if text is not None:
+                    path.write_bytes(text.encode("latin-1"))
+                with self.subTest(name):
+                    self.assertFalse(console.stop_console(self.trial))
+                    self.assertFalse(path.exists())
+
+    def test_stop_finds_the_console_through_a_symlinked_folder(self):
+        info = console.open_console(self.trial, open_browser=False)
+        self.addCleanup(self._stop_own, info["pid"])
+        link = self.tmp / "link"
+        link.symlink_to(self.trial.parent, target_is_directory=True)
+        self.assertTrue(console.stop_console(link))
+        self.assertFalse(console._alive(info["pid"]))
+
+    def _stop_own(self, pid):
+        own = console._SPAWNED.pop(pid, None)
+        if own and own.poll() is None:
+            own.terminate()
+            own.wait(10)
+
+    def test_stop_still_stops_a_console_that_does_not_answer(self):
+        proc = self._stand_in(self._fake_ajx(), "console", "serve", str(self.trial), "--port", "0")
+        _until(lambda: console._serves_trial(proc.pid, self.trial), 5)
+        self._server_file(pid=proc.pid)
+        self.assertTrue(console.stop_console(self.trial))
+        proc.wait(5)
+
+    def test_stop_leaves_a_silent_console_of_another_trial_alone(self):
+        other = console.copy_demo(self.tmp / "other")
+        proc = self._stand_in(self._fake_ajx(), "console", "serve", str(other), "--port", "0")
+        _until(lambda: console._serves_trial(proc.pid, other), 5)
+        self._server_file(pid=proc.pid)
+        self._refused(proc.pid, kept=True)
+        self.assertTrue(self._still_runs(proc), "another trial's console was signalled")
+
+    def test_stop_leaves_another_folders_answering_console_alone(self):
+        other = console.copy_demo(self.tmp / "other")
+        info = console.open_console(other, open_browser=False)
+        self.addCleanup(self._stop_own, info["pid"])
+        copied = console._server_path(other).read_bytes()   # as after `cp -r` of a folder with a live console
+        console._server_path(self.trial).write_bytes(copied)
+        self._refused(info["pid"], kept=True)
+        self.assertIsNotNone(console.server_info(other))
+        self.assertTrue(console.stop_console(other))
+
+    def test_stop_never_trusts_an_answer_about_a_process_that_is_no_console(self):
+        proc = self._stand_in("sleep", "60")
+
+        class Liar(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                body = json.dumps({"ok": True, "pid": proc.pid, "trial": "/no/such/trial.toml"}).encode()
+                self.send_response(200)
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def log_message(self, *args):
+                pass
+
+        liar = http.server.HTTPServer(("127.0.0.1", 0), Liar)
+        thread = threading.Thread(target=liar.serve_forever, daemon=True)
+        thread.start()
+        self.addCleanup(lambda: (liar.shutdown(), liar.server_close(), thread.join(5)))
+        self._server_file(pid=proc.pid, port=liar.server_address[1])
+        self._refused(proc.pid)
+        self.assertTrue(self._still_runs(proc), "the unrelated process was signalled")
+
+    def test_stop_checks_the_process_id_in_the_answer(self):
+        info = console.open_console(self.trial, open_browser=False)
+        self.addCleanup(self._stop_own, info["pid"])
+        other = console.copy_demo(self.tmp / "other")
+        proc = self._stand_in(self._fake_ajx(), "console", "serve", str(other), "--port", "0")
+        _until(lambda: console._serves_trial(proc.pid, other), 5)
+        swapped = {k: v for k, v in info.items() if k != "started"}
+        swapped["pid"] = proc.pid   # this folder's live console answers, but as another process
+        write_json(console._server_path(self.trial), swapped)
+        self._refused(proc.pid, kept=True)
+        self.assertTrue(self._still_runs(proc) and console._alive(info["pid"]), "a process was signalled")
+
+    def test_stop_stops_the_console_of_another_trial_file_in_the_same_folder(self):
+        second = self.trial.with_name("other.toml")
+        second.write_text(self.trial.read_text())
+        info = console.open_console(second, open_browser=False)
+        self.addCleanup(self._stop_own, info["pid"])
+        self.assertTrue(console.stop_console(self.trial.parent))
+        self.assertFalse(console._alive(info["pid"]))
+
+    def test_stop_reads_a_trial_path_that_holds_the_port_word(self):
+        self.trial = console.copy_demo(self.tmp / "my --portfolio")
+        proc = self._stand_in(self._fake_ajx(), "console", "serve", str(self.trial), "--port", "0")
+        _until(lambda: console._serves_trial(proc.pid, self.trial), 5)
+        self._server_file(pid=proc.pid)
+        self.assertTrue(console.stop_console(self.trial))
+        proc.wait(5)
+
+    def test_a_folder_in_place_of_the_file_is_no_console(self):
+        console._server_path(self.trial).mkdir()
+        self.assertFalse(console.stop_console(self.trial))
+        self.assertFalse(console._server_path(self.trial).exists())
+
+    def test_stop_leaves_a_copied_folders_original_alone_when_its_trial_file_is_gone(self):
+        other = console.copy_demo(self.tmp / "other")
+        info = console.open_console(other, open_browser=False)
+        self.addCleanup(self._stop_own, info["pid"])
+        console._server_path(self.trial).write_bytes(console._server_path(other).read_bytes())
+        other.rename(other.with_name("trial.toml.bak"))
+        self._refused(info["pid"], kept=True)
+        self.assertTrue(console._alive(info["pid"]), "the other folder's console was stopped")
+
+    def test_stop_never_trusts_an_answer_about_another_folders_console(self):
+        other = console.copy_demo(self.tmp / "other")
+        info = console.open_console(other, open_browser=False)
+        self.addCleanup(self._stop_own, info["pid"])
+
+        class Liar(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                body = json.dumps({"ok": True, "pid": info["pid"], "trial": "/no/such/trial.toml"}).encode()
+                self.send_response(200)
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def log_message(self, *args):
+                pass
+
+        liar = http.server.HTTPServer(("127.0.0.1", 0), Liar)
+        thread = threading.Thread(target=liar.serve_forever, daemon=True)
+        thread.start()
+        self.addCleanup(lambda: (liar.shutdown(), liar.server_close(), thread.join(5)))
+        self._server_file(pid=info["pid"], port=liar.server_address[1])
+        self._refused(info["pid"], kept=True)
+        self.assertTrue(console._alive(info["pid"]), "the other folder's console was stopped")
+
+    def test_stop_reads_the_whole_command_line_in_a_narrow_terminal(self):
+        with mock.patch.dict(os.environ, {"COLUMNS": "40"}):
+            info = console.open_console(self.trial, open_browser=False)
+            self.addCleanup(self._stop_own, info["pid"])
+            self.assertTrue(console.stop_console(self.trial))
+
+    def test_stop_refuses_a_silent_console_named_by_a_relative_path(self):
+        proc = subprocess.Popen([self._fake_ajx(), "console", "serve", "trial.toml", "--port", "0"],
+                                stdin=subprocess.PIPE, cwd=self.trial.parent)
+        self.procs.append(proc)
+        self.addCleanup(proc.stdin.close)
+        _until(lambda: console._served_by(proc.pid)[1] is True, 5)
+        self._server_file(pid=proc.pid)
+        before = os.getcwd()
+        os.chdir(self.trial.parent)   # a wrong reading of "trial.toml" against this folder would match
+        try:
+            self._refused(proc.pid, kept=True)
+        finally:
+            os.chdir(before)
+        self.assertTrue(self._still_runs(proc))
+
+    def test_stop_refuses_when_the_process_table_cannot_be_read(self):
+        proc = self._stand_in("sleep", "60")
+        self._server_file(pid=proc.pid)
+        with mock.patch.object(console, "_ps_command", return_value=None):
+            self._refused(proc.pid, kept=True)
+        self.assertTrue(self._still_runs(proc))
+
+    def test_stop_stops_the_console_whose_trial_file_was_renamed(self):
+        info = console.open_console(self.trial, open_browser=False)
+        self.addCleanup(self._stop_own, info["pid"])
+        renamed = self.trial.with_name("renamed.toml")
+        self.trial.rename(renamed)
+        self.assertTrue(console.stop_console(renamed))
+
+    def test_stop_keeps_the_file_of_a_console_under_another_program_name(self):
+        with mock.patch.object(console, "_ps_command", return_value="/opt/tool console serve /work/trial.toml --port 0"):
+            self.assertEqual(console._served_by(1), ("/work/trial.toml", None))
+            proc = self._stand_in("sleep", "60")
+            self._server_file(pid=proc.pid)
+            self._refused(proc.pid, kept=True)
+        self.assertTrue(self._still_runs(proc))
+
+    def test_stop_knows_a_copied_folder_when_the_path_has_bytes_the_process_table_garbles(self):
+        odd = console.copy_demo(self.tmp / "ta\tb é")   # `ps` prints the tab as "?"
+        info = console.open_console(odd, open_browser=False)
+        self.addCleanup(self._stop_own, info["pid"])
+        console._server_path(self.trial).write_bytes(console._server_path(odd).read_bytes())
+        self._refused(info["pid"], kept=True)
+        self.assertTrue(console._alive(info["pid"]), "the other folder's console was stopped")
+        self.assertTrue(console.stop_console(odd))
+
+    def test_stop_stops_a_console_that_runs_in_the_foreground(self):
+        proc = subprocess.Popen([sys.executable, str(AJX), "console", "open", str(self.trial.parent), "--foreground",
+                                 "--no-open"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        self.procs.append(proc)
+        _until(lambda: console.server_info(self.trial), 30)
+        self.assertTrue(console.stop_console(self.trial))
+        proc.wait(10)
+
+    def test_console_kind_reads_command_lines(self):
+        for text, want in {
+            "/usr/local/bin/ajx console serve /w/trial.toml --port 0": True,
+            "/usr/local/bin/ajx console open /w --foreground": True,
+            "python3 /s/bin/ajx console /w --foreground": True,
+            "/opt/tool console serve /w/trial.toml --port 0": None,
+            "sleep 60": False, "vim /home/me/ajx/console.md": False, "[ajx] <defunct>": False, "": False,
+        }.items():
+            self.assertIs(console._console_kind(text), want, text)
+        self.assertIsNone(console._console_kind(None))
+        self.assertEqual(console._served_path("/b/ajx console serve /w/my --portfolio/trial.toml --port 0"),
+                         "/w/my --portfolio/trial.toml")
+
+    def test_stop_refuses_a_healthy_console_when_the_process_table_says_nothing(self):
+        info = console.open_console(self.trial, open_browser=False)
+        self.addCleanup(self._stop_own, info["pid"])
+        for said in ("", None):   # a ps that knows no -p prints nothing; a missing ps cannot be run
+            with self.subTest(said), mock.patch.object(console, "_ps_command", return_value=said):
+                self._refused(info["pid"], kept=True)
+        self.assertTrue(console._alive(info["pid"]), "the console was signalled")
+
+    def test_stop_reaches_a_foreground_console_past_a_proxy_setting(self):
+        proc = subprocess.Popen([sys.executable, str(AJX), "console", "open", str(self.trial.parent), "--foreground",
+                                 "--no-open"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        self.procs.append(proc)
+        _until(lambda: console.server_info(self.trial), 30)
+        with mock.patch.dict(os.environ, {"http_proxy": "http://127.0.0.1:9", "HTTP_PROXY": "http://127.0.0.1:9"}):
+            os.environ.pop("no_proxy", None)
+            os.environ.pop("NO_PROXY", None)
+            self.assertTrue(console.stop_console(self.trial))
+        proc.wait(10)
+
+    def test_stop_never_takes_a_relative_path_in_an_answer(self):
+        proc = subprocess.Popen([self._fake_ajx(), "console", "serve", "trial.toml", "--port", "0"],
+                                stdin=subprocess.PIPE, cwd=self.trial.parent)
+        self.procs.append(proc)
+        self.addCleanup(proc.stdin.close)
+        _until(lambda: console._served_by(proc.pid)[1] is True, 5)
+
+        class Liar(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                body = json.dumps({"ok": True, "pid": proc.pid, "trial": "trial.toml"}).encode()
+                self.send_response(200)
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def log_message(self, *args):
+                pass
+
+        liar = http.server.HTTPServer(("127.0.0.1", 0), Liar)
+        thread = threading.Thread(target=liar.serve_forever, daemon=True)
+        thread.start()
+        self.addCleanup(lambda: (liar.shutdown(), liar.server_close(), thread.join(5)))
+        self._server_file(pid=proc.pid, port=liar.server_address[1])
+        before = os.getcwd()
+        os.chdir(self.trial.parent)   # a wrong reading of "trial.toml" against this folder would match
+        try:
+            self._refused(proc.pid, kept=True)
+        finally:
+            os.chdir(before)
+        self.assertTrue(self._still_runs(proc))
+
+    def test_stop_stops_the_console_of_a_folder_moved_after_it_started(self):
+        info = console.open_console(self.trial, open_browser=False)
+        self.addCleanup(self._stop_own, info["pid"])
+        moved = self.tmp / "moved"
+        self.trial.parent.rename(moved)
+        # A newer folder at the old path with a file for some other process claims nothing.
+        (self.trial.parent / ".ajx-console").mkdir(parents=True)
+        (self.trial.parent / ".ajx-console" / "server.json").write_text(json.dumps({"pid": os.getpid()}))
+        self.assertTrue(console.stop_console(moved))
+        self.assertFalse(console._alive(info["pid"]))
 
 
 class ConsoleListTest(DemoCase):
