@@ -19,6 +19,8 @@ var dropNames = []string{"BASH_ENV", "ENV", "ZDOTDIR", "AJX_TRIAL_DIR"} // the l
 var marks = []string{".claude", ".codex", ".kiro", ".agents"}
 
 // Main runs the package's tests inside Apply's environment.
+// shortcut: a test binary that is killed, panics or times out leaves its
+// ajx-test-* folder behind; clean up in a signal handler if that piles up.
 func Main(m *testing.M) {
 	restore, err := Apply()
 	if err != nil {

@@ -23,7 +23,8 @@ def neutral(folder):
 
 
 def apply():
-    """Drop the caller's cloud and agent variables; point HOME and TMPDIR at fresh neutral folders."""
+    """Drop the caller's cloud and agent variables; point HOME and TMPDIR at fresh neutral folders.
+    shortcut: a killed test process leaves its ajx-test-* folder behind (atexit does not run)."""
     root = next((folder for folder in (tempfile.gettempdir(), "/tmp", "/var/tmp") if neutral(folder)), None)
     if root is None:
         raise RuntimeError("no temporary folder without agent settings above it; set TMPDIR to one")
