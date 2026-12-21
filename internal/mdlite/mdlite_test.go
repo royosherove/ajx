@@ -47,6 +47,24 @@ func load(t *testing.T) ([]string, []map[string]string) {
 	return cases, expected
 }
 
+// A numbered list written with blank lines between its items is one list, so
+// the steps count 1, 2, 3 on the page; a change of list kind or other text ends it.
+func TestBlankLinesBetweenItemsKeepOneList(t *testing.T) {
+	for in, want := range map[string]string{
+		"1. a\n\n2. b\n\n\n3. c":  "<ol><li>a</li><li>b</li><li>c</li></ol>",
+		"- a\n\n- b":              "<ul><li>a</li><li>b</li></ul>",
+		"1. a\n\n- b":             "<ol><li>a</li></ol>\n<ul><li>b</li></ul>",
+		"1. a\n\ntext\n\n2. b":    "<ol><li>a</li></ol>\n<p>text</p>\n<ol><li>b</li></ol>",
+		"1. a\n\n## H\n\n2. b":    "<ol><li>a</li></ol>\n<h2 id=\"h\">H</h2>\n<ol><li>b</li></ol>",
+		"1. a\n\n":                "<ol><li>a</li></ol>",
+		"1. a\n\n   more\n\n2. b": "<ol><li>a</li></ol>\n<p>more</p>\n<ol><li>b</li></ol>",
+	} {
+		if got := Render(in); got != want {
+			t.Errorf("render %q:\n got %q\nwant %q", in, got, want)
+		}
+	}
+}
+
 // TestGoldenOutputFromPython checks outputs recorded from the Python mdlite.
 func TestGoldenOutputFromPython(t *testing.T) {
 	cases, expected := load(t)
@@ -65,7 +83,7 @@ func TestParityWithPython(t *testing.T) {
 	paritytest.Python(t)
 	cases, _ := load(t)
 	extra := []string{"* a*b *c* d*", "x *y*z* *w*", "**", "***", "*a\n*", "[a](b)[c](javascript:d)",
-		"`x` and `y`", "- [ ] task\n- [x] done", "1. a\n\n2. b", "> > nested\n> q", "|a|b|\n|-|-|\n|1|2|"}
+		"`x` and `y`", "- [ ] task\n- [x] done", "1. a\n\n2. b", "1. a\n\n\n2. b\n\n- c\n\n- d\n\n3. e\n \n4. f\n\ntext", "- a\n\n1. b\n\n", "> > nested\n> q", "|a|b|\n|-|-|\n|1|2|"}
 	cases = append(cases, extra...)
 	data, _ := json.Marshal(cases)
 	in := filepath.Join(t.TempDir(), "cases.json")
