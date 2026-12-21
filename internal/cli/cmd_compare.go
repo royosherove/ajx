@@ -58,7 +58,7 @@ func compareSide(name, path string) ([]compareRun, error) {
 			}
 		}
 		if row, _, err := readRun(dir); err == nil {
-			r.state, _ = runState(util.M{"stages": row.stages, "stage_errors": stageErrors(row.state)})
+			r.state, _ = runState(util.M{"stages": row.stages, "stage_errors": stageErrors(row.state), "started": row.started})
 			r.verified = row.outcome
 		}
 		runs = append(runs, r)

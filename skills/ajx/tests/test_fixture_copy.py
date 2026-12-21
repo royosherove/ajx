@@ -1,0 +1,162 @@
+"""A trial that lives inside its own fixture (`ajx init trials/x --fixture .`): every workspace holds the
+person's files once, never ajx's own folders, and a fixture that cannot be copied is refused before anything
+is made. Offline: a harness that starts nothing."""
+
+import json
+import os
+import shutil
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE.parent / "lib"))
+
+import _testenv  # noqa: F401, E402  (own HOME, TMPDIR and sign-in variables; no real agent program)
+from ajx import plugins, runner, spec as specmod  # noqa: E402
+from ajx.base import Harness  # noqa: E402
+
+PERSON_FILES = ["ajx-reports/mine.txt", "src/a.txt", "src/runs/mine.txt", "trials/x/task-prompt.md", "trials/x/trial.toml"]
+LOOP = (("packages/a/node_modules/b", "../../b"), ("packages/b/node_modules/c", "../../c"),
+        ("packages/c/node_modules/a", "../../a"))
+
+
+@plugins.register("harness", "fixture-copy-idle")
+class Idle(Harness):
+    plugin_name = "fixture-copy-idle"
+    binary = "true"
+    clean_supported = True
+
+
+class FixtureCopyTests(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.repo = Path(tmp.name).resolve() / "repo"
+        self.trial = self.repo / "trials" / "x" / "trial.toml"
+        for name, text in {"src/a.txt": "a\n", "ajx-reports/mine.txt": "mine\n", "src/runs/mine.txt": "mine\n",
+                           "trials/x/.ajx-console/server.json": "{}\n", "trials/x/task-prompt.md": "x\n"}.items():
+            (self.repo / name).parent.mkdir(parents=True, exist_ok=True)
+            (self.repo / name).write_text(text)
+        self.out = self.trial.parent / "ajx-reports" / "p" / "t"
+        self.elsewhere = str(Path(tmp.name).resolve() / "ws")
+
+    def load(self, workspace_root, repetitions=1, extra=""):
+        self.trial.write_text(
+            f'[trial]\nid = "t"\nproduct = "p"\nworkspace_root = "{workspace_root}"\nrepetitions = {repetitions}\n{extra}'
+            '[task]\nprompt_file = "task-prompt.md"\nfixture_dir = "../.."\n'
+            '[[cells]]\nid = "f"\nharness = "fixture-copy-idle"\n')
+        return specmod.load(self.trial)
+
+    def workspaces(self):
+        return {run.name: sorted(str(p.relative_to(run / "workspace")) for p in (run / "workspace").rglob("*") if p.is_file())
+                for run in sorted((self.out / "runs").iterdir())}
+
+    def links(self, links):
+        for name, target in links:
+            (self.repo / name).parent.mkdir(parents=True, exist_ok=True)
+            (self.repo / name).symlink_to(target)
+
+    def test_every_attempt_starts_from_the_fixture_alone(self):
+        for label, workspace_root in (("workspaces elsewhere", self.elsewhere),
+                                      ("workspace root inside the fixture", str(self.repo / "zwork"))):
+            with self.subTest(label):
+                # A second run adds attempts beside the archived ones.
+                for repetitions in (2, 4):
+                    runner.run_matrix(self.load(workspace_root, repetitions), stages=["prepare", "teardown", "release", "archive"],
+                                      synthesize=False, log=lambda _: None)
+                    self.assertEqual(self.workspaces(), {f"f-r{n}": PERSON_FILES for n in range(1, repetitions + 1)})
+                shutil.rmtree(self.out.parent.parent)
+
+    def test_a_link_to_an_earlier_attempt_is_left_out_and_the_persons_link_is_followed(self):
+        data = Path(self.elsewhere) / "data"
+        data.mkdir(parents=True)
+        (data / "d.txt").write_text("d\n")
+        self.links((("last-runs", "trials/x/ajx-reports/p/t/runs"), ("data", str(data))))
+        for repetitions in (1, 2):
+            runner.run_matrix(self.load(self.elsewhere, repetitions), stages=["prepare", "teardown", "release", "archive"],
+                              synthesize=False, log=lambda _: None)
+        self.assertEqual(self.workspaces()["f-r2"], sorted(PERSON_FILES + ["data/d.txt"]))
+
+    def test_other_trials_of_the_same_repo_are_left_out(self):
+        # Their output is known by its plan file, a console's state folder by its name; an output folder
+        # kept as data (its trial is elsewhere) is the person's and is copied.
+        def plan(folder, trial):
+            (self.repo / folder / "runs").mkdir(parents=True)
+            (self.repo / folder / "matrix-plan.json").write_text(json.dumps({"trial_file": trial}))
+        plan("trials/other/ajx-reports/p/other", str(self.repo / "trials/other/trial.toml"))
+        plan("ci-out/build-1", str(self.trial))
+        plan("docs/example-report", "/somewhere/else/trial.toml")
+        (self.repo / "trials/other/.ajx-console").mkdir()
+        (self.repo / "trials/other/.ajx-console/server.json").write_text("{}\n")
+        (self.repo / "all-workspaces").symlink_to(self.elsewhere)   # the workspace root itself, by a link
+        # Links into the middle of ajx's folders are left out; a pipe or a relative path is not ajx's plan.
+        self.links((("links/runs", "../trials/other/ajx-reports/p/other/runs"),
+                    ("links/key.json", "../trials/other/.ajx-console/server.json"),
+                    ("links/ci-runs", "../ci-out/build-1/runs")))
+        (self.repo / "pipes").mkdir()
+        os.mkfifo(self.repo / "pipes" / "matrix-plan.json")
+        plan("docs/relative-report", "trials/x/trial.toml")
+        (self.repo / "docs/nan-report").mkdir()
+        (self.repo / "docs/nan-report/matrix-plan.json").write_text('{"trial_file": "%s", "x": NaN}' % self.trial)
+        leave_out = specmod.fixture_filter(self.load(self.elsewhere))
+        self.assertEqual(leave_out(str(self.repo / "links"), ["runs", "key.json", "ci-runs"]), ["runs", "key.json", "ci-runs"])
+        self.assertEqual(leave_out(str(self.repo / "docs"), ["example-report", "relative-report", "nan-report"]), [])
+        shutil.rmtree(self.repo / "pipes")   # the copy itself cannot read a pipe, as before
+        runner.run_matrix(self.load(self.elsewhere), stages=["prepare", "teardown", "release", "archive"],
+                          synthesize=False, log=lambda _: None)
+        self.assertEqual(self.workspaces()["f-r1"], sorted(PERSON_FILES + [
+            "docs/example-report/matrix-plan.json", "docs/relative-report/matrix-plan.json",
+            "docs/nan-report/matrix-plan.json"]))
+
+    def test_links_inside_a_fixture_under_ajx_named_folders_are_kept(self):
+        # The folders above the fixture never decide what a link inside it means.
+        top = self.repo.parent / "top"
+        fixture = top / ".ajx-console" / "data"
+        (fixture / "sub").mkdir(parents=True)
+        (fixture / "sub" / "f.txt").write_text("f\n")
+        (fixture / "link").symlink_to("sub")
+        (fixture / "flink").symlink_to("sub/f.txt")
+        (top / "matrix-plan.json").write_text(json.dumps({"trial_file": str(fixture / "trial.toml")}))
+        leave_out = specmod.fixture_filter({"path": str(fixture / "trial.toml"), "task": {"fixture_dir": str(fixture)},
+                                            "trial": {"output_dir": str(top), "workspace_root": self.elsewhere}})
+        self.assertEqual(leave_out(str(fixture), ["link", "flink", "sub"]), [])
+
+    def test_a_link_that_leads_back_is_refused_before_anything_is_made(self):
+        self.links(LOOP)
+        spec = self.load(self.elsewhere)
+        with self.assertRaisesRegex(specmod.SpecError, r"^task\.fixture_dir has a link that leads back to a folder "
+                                    r"that holds it: packages/a/node_modules/b/node_modules/c/node_modules/a in "):
+            runner.run_matrix(spec, synthesize=False, log=lambda _: None)
+        self.assertFalse((self.trial.parent / "ajx-reports").exists())
+        self.assertFalse(Path(self.elsewhere).exists())
+        specmod.fixture_filter({**spec, "task": {"fixture_dir": None}})  # no fixture, nothing to walk
+
+    def test_a_fixture_that_is_one_of_ajx_folders_is_refused_with_the_setting_to_change(self):
+        for label, root, extra, want in (
+                ("output", self.elsewhere, f'output_dir = "{self.repo}"\n', "set trial.output_dir to another folder"),
+                ("workspaces", str(self.repo), "", "set trial.workspace_root to another folder")):
+            with self.subTest(label), self.assertRaisesRegex(specmod.SpecError, want + "$"):
+                self.load(root, extra=extra)
+        # The temp folder is this process's, not the trial's: the file loads, a command that copies refuses.
+        with mock.patch.dict(os.environ, {"TMPDIR": str(self.repo)}):
+            spec = self.load(self.elsewhere)
+            with self.assertRaisesRegex(specmod.SpecError, "set TMPDIR to another folder"):
+                runner.run_matrix(spec, synthesize=False, log=lambda _: None)
+        self.assertFalse((self.trial.parent / "ajx-reports").exists())
+
+    def test_environment_fixture_check_skips_what_the_copy_leaves_out(self):
+        # An archived workspace may hold links; they are not part of the fixture any more.
+        (self.out / "runs" / "old" / "workspace").mkdir(parents=True)
+        (self.out / "runs" / "old" / "workspace" / "link").symlink_to("nowhere")
+        spec = self.load(self.elsewhere)
+        leave_out = specmod.fixture_filter(spec)
+        self.assertEqual(leave_out(str(self.trial.parent), ["ajx-reports", ".ajx-console", "trial.toml"]),
+                         ["ajx-reports", ".ajx-console"])
+        self.assertEqual(leave_out(str(self.repo), ["ajx-reports", "src", "trials"]), [])
+
+
+if __name__ == "__main__":
+    unittest.main()
