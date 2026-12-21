@@ -207,6 +207,16 @@ class ProfileReportsTest(unittest.TestCase):
         self.assertNotIn("invoked", saved[1]["states"])
         self.assertIn("unknown, not false", (rd / "asks.md").read_text())
 
+    def test_overview_page_of_one_run_is_a_run_overview(self):
+        self.make_run("plain", actual=environment(), manifest=configuration("plain", "none"))
+        self.matrix()
+        text = (self.out / "index.html").read_text()
+        for want in (": run overview</title>", ": run overview</h1>", " / 1 run</p>", "<h2>What this run asked for</h2>",
+                     "<h2>Run measurements</h2>"):
+            self.assertIn(want, text)
+        self.assertNotIn("compare runs</h1>", text)
+        self.assertNotIn("Compare selected", text)
+
     def test_profile_modes_backend_hashes_and_limits_survive_matrix(self):
         self.make_run("plain", actual=environment(), manifest=configuration("plain", "none"))
         self.make_run("guided", actual=environment("container-profile", "container"), manifest=configuration())
@@ -226,7 +236,7 @@ class ProfileReportsTest(unittest.TestCase):
             self.assertIn("agent-configuration.json", text)
         text = (self.out / "index.html").read_text()
         self.assertLess(text.index("Explain the synthetic option"), text.index("Configuration coverage and limits"))
-        self.assertLess(text.index("Asks by configuration"), text.index("Technical comparison"))
+        self.assertLess(text.index("What each run asked for"), text.index("Technical comparison"))
 
     def test_repetitions_with_same_profile_name_keep_distinct_resolved_content(self):
         for rep, digest in ((1, "a" * 64), (2, "b" * 64)):
@@ -327,7 +337,7 @@ class ProfileReportsTest(unittest.TestCase):
         self.assertIn("unprepared (declared only)", text)
         self.assertIn("requested (declared only)", text)
         self.assertIn("local (declared only)", text)
-        self.assertIn("Capability coverage unknown", text)
+        self.assertIn("Unknown: no capability report was recorded.", text)
 
     def test_state_report_and_artifact_only_records_are_supported(self):
         actual, manifest = environment(), configuration()

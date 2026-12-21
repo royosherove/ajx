@@ -7,6 +7,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 
 	"github.com/royosherove/ajx/internal/console"
@@ -104,6 +105,20 @@ func cmdExport(ns *Namespace) (int, error) {
 	if id == "" || filepath.Base(id) != id || id == "." || id == ".." || strings.HasSuffix(id, "/") {
 		return failJ(fmt.Sprintf("export: --run takes a run id such as my-cell-r1, not %s", spec.Repr(id)))
 	}
+	issue := ns.Has("ask") || ns.Has("format")
+	if issue {
+		ask, format := ns.Str("ask"), ns.Str("format")
+		switch {
+		case ns.Has("format") && format != "issue":
+			return failJ(fmt.Sprintf("export: --format takes issue, not %s", spec.Repr(format)))
+		case !ns.Has("format"):
+			return failJ("export: --ask needs --format issue")
+		case !ns.Has("ask"):
+			return failJ("export: --format issue needs --ask with an ask id such as ASK-001")
+		case !askIDRe.MatchString(ask):
+			return failJ(fmt.Sprintf("export: --ask takes an ask id such as ASK-001, not %s", spec.Repr(ask)))
+		}
+	}
 	runsDir := filepath.Join(out, "runs")
 	runDir := filepath.Join(runsDir, id)
 	if !isDir(runDir) {
@@ -125,6 +140,9 @@ func cmdExport(ns *Namespace) (int, error) {
 	}
 	if absClean(dest) == absClean(runDir) {
 		return failJ(fmt.Sprintf("export: --dest must not be the run directory itself (%s)", runDir))
+	}
+	if issue {
+		return exportAskIssue(ns, id, runDir, dest, failJ)
 	}
 	if isDir(dest) && dirNonEmpty(dest) && !ns.Bool("force") {
 		return failJ(fmt.Sprintf("export: %s is not empty; pass --force to overwrite its report.html, journey.html and asks.md", dest))
@@ -170,7 +188,133 @@ func cmdExport(ns *Namespace) (int, error) {
 	return 0, nil
 }
 
+var askIDRe = regexp.MustCompile(`^[Aa][Ss][Kk]-[0-9]{1,9}$`)
+
+// issueReadFirst is printed on standard error after every issue text.
+const issueReadFirst = "Read %s before you paste it anywhere: AJX masks by pattern only (private keys, tokens and " +
+	"passwords, account and user names, home folders, e-mail addresses). It can miss a secret, and the rest of " +
+	"the command output stays as recorded."
+
+// exportAskIssue is `export --ask ID --format issue`: one ask as a Markdown file.
+func exportAskIssue(ns *Namespace, id, runDir, dest string, failJ func(string) (int, error)) (int, error) {
+	summary, err := export.ExportAskIssue(runDir, dest, ns.Str("ask"), ns.Bool("force"), export.ExportOpts{})
+	if err != nil {
+		return failJ("export: " + err.Error())
+	}
+	name := util.Strings(summary["files"])[0]
+	masked := util.MapOr(summary["masked"])
+	var maskedParts []string
+	for _, kind := range util.Strings(summary["masked_order"]) {
+		maskedParts = append(maskedParts, fmt.Sprintf("%s x %s", util.Str(masked[kind]), kind))
+	}
+	maskedLine := "masked by pattern: nothing matched"
+	if len(maskedParts) > 0 {
+		maskedLine = "masked by pattern: " + strings.Join(maskedParts, ", ")
+	}
+	fmt.Fprintln(Stderr, maskedLine)
+	fmt.Fprintf(Stderr, issueReadFirst+"\n", name)
+	counts := util.MapOr(summary["replacements"])
+	order := util.Strings(summary["replacement_order"])
+	if ns.Bool("json") {
+		emitJSON(util.M{"schema_version": SchemaVersion, "command": "export", "ok": true, "exit_code": 0,
+			"run_id": id, "ask_id": summary["ask_id"], "format": "issue", "dest": summary["dest"], "files": summary["files"],
+			"replacements": counts, "replacement_order": strs(order), "masked": masked,
+			"masked_order": summary["masked_order"], "warnings": summary["warnings"]})
+		return 0, nil
+	}
+	outln(util.Str(summary["dest"]) + "/" + name)
+	var parts []string
+	for _, label := range order {
+		parts = append(parts, fmt.Sprintf("%s x %s", util.Str(counts[label]), label))
+	}
+	if len(parts) == 0 {
+		outln("replacements: none")
+	} else {
+		outln("replacements: " + strings.Join(parts, ", "))
+	}
+	for _, note := range util.Strings(summary["warnings"]) {
+		outf("note: %s\n", note)
+	}
+	return 0, nil
+}
+
 // ---------------------------------------------------------------- console
+
+// resolved is p as an absolute path with links resolved as far as the path
+// exists (Python's Path.resolve), or p itself when it cannot be made absolute.
+func resolved(p string) string {
+	raw := p // not cleaned: ".." after a link must be read from the link's target
+	if wd, err := os.Getwd(); err == nil && !filepath.IsAbs(p) {
+		raw = wd + string(os.PathSeparator) + p
+	}
+	if r, err := filepath.EvalSymlinks(raw); err == nil {
+		return r
+	}
+	abs, err := filepath.Abs(p)
+	if err != nil {
+		return p
+	}
+	return resolveFrom(abs, 0)
+}
+
+func resolveFrom(abs string, depth int) string {
+	rest := ""
+	for cur := abs; ; {
+		if r, err := filepath.EvalSymlinks(cur); err == nil {
+			return filepath.Join(r, rest)
+		}
+		// A link whose target is gone: follow it by hand, as Path.resolve does.
+		if fi, err := os.Lstat(cur); err == nil && fi.Mode()&os.ModeSymlink != 0 && depth < 40 {
+			if target, err := os.Readlink(cur); err == nil {
+				if !filepath.IsAbs(target) {
+					target = filepath.Join(filepath.Dir(cur), target)
+				}
+				return resolveFrom(filepath.Join(target, rest), depth+1)
+			}
+		}
+		parent := filepath.Dir(cur)
+		if parent == cur {
+			return abs
+		}
+		rest, cur = filepath.Join(filepath.Base(cur), rest), parent
+	}
+}
+
+// stopAllConsoles is console.StopAll, replaceable in tests so they never touch other consoles.
+var stopAllConsoles = console.StopAll
+
+// announceStopAll prints, before any of them is stopped, each console that
+// `console stop --all` will stop, and marks those outside the current folder.
+func announceStopAll(consoles []console.M, asJSON bool) {
+	cwd, cwdErr := os.Getwd()
+	cwd = resolved(cwd)
+	list := make([]any, 0, len(consoles))
+	lines := make([]string, 0, len(consoles))
+	for _, c := range consoles {
+		folder := util.Str(c["trial"])
+		if i := strings.LastIndexByte(folder, os.PathSeparator); i > 0 {
+			folder = folder[:i] // filepath.Dir would clean ".." away before links are followed
+		} else {
+			folder = filepath.Dir(folder)
+		}
+		folder = resolved(folder)
+		rel, err := filepath.Rel(cwd, folder)
+		other := cwdErr != nil || err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(os.PathSeparator))
+		list = append(list, console.M{"pid": c["pid"], "trial": c["trial"], "folder": folder, "other_folder": other})
+		mark := ""
+		if other {
+			mark = "  (outside the current folder)"
+		}
+		lines = append(lines, fmt.Sprintf("  pid %7s  %s%s", num(c["pid"]), util.Str(c["short"]), mark))
+	}
+	if asJSON {
+		emitJSON(console.M{"consoles": list, "count": len(list)})
+		return
+	}
+	if len(lines) > 0 {
+		outf("stopping %d console(s):\n%s\n", len(lines), strings.Join(lines, "\n"))
+	}
+}
 
 type consoleOpenOpts struct {
 	Port        int
@@ -259,7 +403,12 @@ func cmdConsole(ns *Namespace) (int, error) {
 			}
 		}
 		if all {
-			if n := console.StopAll(); n > 0 {
+			asJSON := ns.Bool("json")
+			n := stopAllConsoles(func(consoles []console.M) { announceStopAll(consoles, asJSON) })
+			if asJSON {
+				return 0, nil
+			}
+			if n > 0 {
 				outf("stopped %d console(s); runs keep going\n", n)
 			} else {
 				outln("no console was running")

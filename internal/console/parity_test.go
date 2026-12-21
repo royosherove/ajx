@@ -266,6 +266,251 @@ print(json.dumps(console.since(data["trial"], 0, touch=False)))
 	}
 }
 
+// plan.ready_to_start and plan.not_ready are for agents: both consoles must give the same answer
+// and the same words in every state of the trial and of its last check.
+func TestReadyToStartMatchesPython(t *testing.T) {
+	pythonLib(t)
+	d := newDemo(t, "0")
+	text, _ := os.ReadFile(d.trial)
+	withChecks := string(text)
+	from, to := strings.Index(withChecks, "[[verify]]"), strings.Index(withChecks, "[reporter]")
+	if from < 0 || to < from {
+		t.Fatal("the demo trial no longer has [[verify]] right before [reporter]")
+	}
+	noChecks := withChecks[:from] + withChecks[to:]
+	inside := strings.Replace(withChecks, "[[verify]]\n", "[[verify]]\nlocation = \"environment\"\n", 1)
+	sha := planSha(d.trial, d.spec())
+	shaOf := func(text string) string {
+		if err := os.WriteFile(d.trial, []byte(text), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		return planSha(d.trial, d.spec())
+	}
+	check := func(status, plan string, problems, warnings []any) M {
+		return M{"status": status, "plan": plan, "checked_at": "2026-01-01T10:00:00Z", "problems": problems, "warnings": warnings}
+	}
+	long := func(n int) []any {
+		items := make([]any, n)
+		for i := range items {
+			items[i] = strings.Repeat("é", 1000)
+		}
+		return items
+	}
+	steps := []struct {
+		name      string
+		trial     string
+		readiness any
+		ready     bool
+	}{
+		{"never checked", withChecks, nil, false},
+		{"checked", withChecks, check("ready", sha, []any{}, []any{}), true},
+		{"warnings", withChecks, check("ready", sha, []any{}, []any{"first “warning”", "second"}), false},
+		{"failed", withChecks, check("not_ready", sha, []any{"doctor: NOT READY", 5}, []any{"ignored"}), false},
+		{"failed, no problems", withChecks, check("not_ready", sha, nil, nil), false},
+		{"checking", withChecks, check("checking", sha, nil, nil), false},
+		{"another plan", withChecks, check("ready", "other", []any{}, []any{}), false},
+		{"no checks", noChecks, check("ready", shaOf(noChecks), []any{}, []any{}), false},
+		{"checks inside only", inside, check("ready", shaOf(inside), []any{}, []any{}), false},
+		{"hand-edited: null and odd items", withChecks, check("ready", sha, []any{}, []any{nil, true, 1.5, M{"a": 1}, "x: "}), false},
+		{"hand-edited: null problem", withChecks, check("not_ready", sha, []any{nil, "doctor: "}, []any{}), false},
+		{"hand-edited: warnings no list", withChecks, M{"status": "ready", "plan": sha, "warnings": "abc", "problems": 7}, true},
+		{"hand-edited: number", withChecks, M{"status": "ready", "plan": sha, "warnings": 7}, true},
+		{"hand-edited: problems no list", withChecks, M{"status": "not_ready", "plan": sha, "problems": "abc"}, false},
+		{"hand-edited: no word among the warnings", withChecks, check("ready", sha, []any{}, []any{M{"step": "doctor", "detail": "x"}, 123456789012345678901234567890.0, []any{"\u00a0"}}), true},
+		{"hand-edited: a list", withChecks, []any{1, 2}, false},
+		{"hand-edited: a list of pairs", withChecks, []any{[]any{"status", "ready"}, []any{"plan", sha}}, false},
+		{"hand-edited: a string", withChecks, "abc", false},
+		{"many long warnings", withChecks, check("ready", sha, []any{}, long(30)), false},
+		{"many long problems", withChecks, check("not_ready", sha, long(30), []any{}), false},
+		{"broken trial", "", check("ready", sha, []any{}, []any{}), false},
+	}
+	for _, step := range steps {
+		if err := os.WriteFile(d.trial, []byte(step.trial), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		os.Remove(readinessPath(d.trial))
+		if step.readiness != nil {
+			writeJSONFile(t, readinessPath(d.trial), step.readiness)
+		}
+		goSince, err := Since(d.trial, 0, false)
+		if err != nil {
+			t.Fatalf("%s: %v", step.name, err)
+		}
+		goState, err := Snapshot(d.trial, SnapshotOpts{})
+		if err != nil {
+			t.Fatalf("%s: %v", step.name, err)
+		}
+		views := util.MapOr(python(t, `
+print(json.dumps({"since": console.since(data["trial"], 0, touch=False)["plan"], "state": console.snapshot(data["trial"])["plan"]}))
+`, M{"trial": d.trial}))
+		var diffs []string
+		diffJSON("since.plan", goSince["plan"], views["since"], &diffs)
+		diffJSON("state.plan", goState["plan"], views["state"], &diffs)
+		if len(diffs) > 0 {
+			t.Errorf("%s:\n  %s", step.name, strings.Join(diffs, "\n  "))
+		}
+		reasons, size := util.List(util.Get(goSince, "plan", "not_ready")), 0
+		for _, reason := range reasons {
+			size += util.RuneLen(util.S(reason))
+		}
+		if len(reasons) > 12 || size > 4000 {
+			t.Errorf("%s: not_ready is not kept short: %d reasons, %d characters", step.name, len(reasons), size)
+		}
+		if got := util.Get(goSince, "plan", "ready_to_start"); got != step.ready {
+			t.Errorf("%s: ready_to_start %v, want %v (%v)", step.name, got, step.ready, util.Get(goSince, "plan", "not_ready"))
+		}
+	}
+}
+
+// ajx run refuses an output folder that holds the lock of another machine, so the field must not say ready.
+func TestReadyToStartIsFalseUnderAnotherMachinesLock(t *testing.T) {
+	d := newDemo(t, "0")
+	writeJSONFile(t, readinessPath(d.trial), M{"status": "ready", "plan": planSha(d.trial, d.spec()), "problems": []any{}, "warnings": []any{}})
+	for _, lock := range []M{{"pid": 4242, "host": "another-machine"}, {"pid": 4242}, {"host": 5}, {}} {
+		writeJSONFile(t, filepath.Join(d.out(), ".lock"), lock)
+		goSince, err := Since(d.trial, 0, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		plan := util.MapOr(goSince["plan"])
+		if plan["ready_to_start"] != false || !strings.Contains(util.PyJSON(plan["not_ready"]), "another machine") {
+			t.Fatalf("lock %v: %v", lock, plan)
+		}
+		if pythonLib(t); true {
+			var diffs []string
+			diffJSON("since.plan", goSince["plan"], python(t, `print(json.dumps(console.since(data["trial"], 0, touch=False)["plan"]))`, M{"trial": d.trial}), &diffs)
+			if len(diffs) > 0 {
+				t.Errorf("lock %v:\n  %s", lock, strings.Join(diffs, "\n  "))
+			}
+		}
+	}
+}
+
+// Each state here stops a start (ajx run refuses a lock file it cannot read as much as another
+// machine's), so each must be named in plan.not_ready, alike in both consoles.
+func TestReadyToStartNamesWhatStopsAStart(t *testing.T) {
+	pythonLib(t)
+	d := newDemo(t, "0")
+	ready := M{"status": "ready", "plan": planSha(d.trial, d.spec()), "problems": []any{}, "warnings": []any{}}
+	writeJSONFile(t, readinessPath(d.trial), ready)
+	lock := filepath.Join(d.out(), ".lock")
+	if err := os.MkdirAll(d.out(), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	check := func(name, want string) {
+		t.Helper()
+		goSince, err := Since(d.trial, 0, false)
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		plan := util.MapOr(goSince["plan"])
+		if want == "" && plan["ready_to_start"] != true {
+			t.Errorf("%s: want ready, got %v", name, plan)
+		}
+		if want != "" && (plan["ready_to_start"] != false || !strings.Contains(util.PyJSON(plan["not_ready"]), want)) {
+			t.Errorf("%s: want a reason with %q, got %v", name, want, plan)
+		}
+		var diffs []string
+		diffJSON("since.plan", goSince["plan"], python(t, `print(json.dumps(console.since(data["trial"], 0, touch=False)["plan"]))`, M{"trial": d.trial}), &diffs)
+		if len(diffs) > 0 {
+			t.Errorf("%s:\n  %s", name, strings.Join(diffs, "\n  "))
+		}
+	}
+	for _, text := range []string{"[1,2]", "null", `"abc"`, "garbage{", " "} {
+		if err := os.WriteFile(lock, []byte(text), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		check("lock "+text, "lock file that cannot be read")
+	}
+	host, _ := os.Hostname()
+	for _, text := range []string{`{"host":"zz","x":-Infinity}`, `{"host":"` + host + `","x":NaN}`} { // no JSON: both must say so
+		if err := os.WriteFile(lock, []byte(text), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		check("lock "+text, "lock file that cannot be read")
+	}
+	if err := os.WriteFile(lock, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	check("empty lock", "")
+	// ajx run opens the lock for writing and follows no link: an empty file it cannot write, or a
+	// link to an empty file, stops it.
+	if err := os.Chmod(lock, 0o444); err != nil {
+		t.Fatal(err)
+	}
+	check("empty lock, read only", "lock file that cannot be read")
+	os.Remove(lock)
+	empty := filepath.Join(d.out(), "empty")
+	if err := os.WriteFile(empty, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("empty", lock); err != nil {
+		t.Fatal(err)
+	}
+	check("lock is a link to an empty file", "lock file that cannot be read")
+	os.Remove(lock)
+	os.Remove(empty)
+	if err := os.Mkdir(lock, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	check("lock is a folder", "lock file that cannot be read")
+	os.Remove(lock)
+	check("no lock", "")
+
+	if err := os.WriteFile(readinessPath(d.trial), []byte(`{"status":"ready","plan":"`+util.S(ready["plan"])+`","x":NaN}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	check("a check file that is no JSON", "has not been checked for this plan")
+	writeJSONFile(t, readinessPath(d.trial), M{"status": "checking", "plan": ready["plan"], "pid": os.Getpid()})
+	check("a check is running", "A run or a check is in progress (checking).")
+
+	fixture := util.S(util.Get(d.spec(), "task", "fixture_dir"))
+	if fixture == "" {
+		t.Fatal("the demo trial has no starting files")
+	}
+	for i := 0; i < 2001; i++ {
+		if err := os.WriteFile(filepath.Join(fixture, fmt.Sprintf("many-%d", i)), nil, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	check("too many starting files", "too large to fingerprint")
+	for i := 0; i < 2001; i++ {
+		os.Remove(filepath.Join(fixture, fmt.Sprintf("many-%d", i)))
+	}
+
+	writeJSONFile(t, readinessPath(d.trial), ready)
+	d.state(map[string]string{"prepare": "done", "execute": "done", "render": "done"}, nil)
+	writeJSONFile(t, filepath.Join(d.out(), "matrix-plan.json"), M{"task_prompt_sha256": util.Get(d.spec(), "task", "prompt_sha256"), "order": []any{"demo-r1"}})
+	blocker := util.S(util.Get(d.snap(), "output", "blocker"))
+	if blocker == "" {
+		t.Fatal("a finished output folder gave no blocker")
+	}
+	check("a finished output folder", util.PyJSON(blocker))
+}
+
+// A lock whose runner died is no state to start from: the headline says so, and so must the field.
+func TestReadyToStartIsFalseUnderAStaleLock(t *testing.T) {
+	d := newDemo(t, "0")
+	writeJSONFile(t, readinessPath(d.trial), M{"status": "ready", "plan": planSha(d.trial, d.spec()), "problems": []any{}, "warnings": []any{}})
+	host, _ := os.Hostname()
+	writeJSONFile(t, filepath.Join(d.out(), ".lock"), M{"pid": 2147483647, "host": host})
+	goSince, err := Since(d.trial, 0, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	plan := util.MapOr(goSince["plan"])
+	if plan["ready_to_start"] != false || !strings.Contains(util.PyJSON(plan["not_ready"]), "no longer active") {
+		t.Fatalf("stale lock: %v", plan)
+	}
+	if pythonLib(t); true {
+		var diffs []string
+		diffJSON("since.plan", goSince["plan"], python(t, `print(json.dumps(console.since(data["trial"], 0, touch=False)["plan"]))`, M{"trial": d.trial}), &diffs)
+		if len(diffs) > 0 {
+			t.Errorf("stale lock:\n  %s", strings.Join(diffs, "\n  "))
+		}
+	}
+}
+
 // A run that was cut off leaves times that are null, missing or no timestamp, and a state file can
 // be empty or hold something else than an object. Both consoles must read every such record alike.
 func TestSinceOnBrokenRunRecordsMatchesPython(t *testing.T) {
