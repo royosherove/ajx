@@ -289,10 +289,17 @@ func TestReadyToStartMatchesPython(t *testing.T) {
 	check := func(status, plan string, problems, warnings []any) M {
 		return M{"status": status, "plan": plan, "checked_at": "2026-01-01T10:00:00Z", "problems": problems, "warnings": warnings}
 	}
+	long := func(n int) []any {
+		items := make([]any, n)
+		for i := range items {
+			items[i] = strings.Repeat("é", 1000)
+		}
+		return items
+	}
 	steps := []struct {
 		name      string
 		trial     string
-		readiness M
+		readiness any
 		ready     bool
 	}{
 		{"never checked", withChecks, nil, false},
@@ -309,6 +316,12 @@ func TestReadyToStartMatchesPython(t *testing.T) {
 		{"hand-edited: warnings no list", withChecks, M{"status": "ready", "plan": sha, "warnings": "abc", "problems": 7}, true},
 		{"hand-edited: number", withChecks, M{"status": "ready", "plan": sha, "warnings": 7}, true},
 		{"hand-edited: problems no list", withChecks, M{"status": "not_ready", "plan": sha, "problems": "abc"}, false},
+		{"hand-edited: no word among the warnings", withChecks, check("ready", sha, []any{}, []any{M{"step": "doctor", "detail": "x"}, 123456789012345678901234567890.0, []any{"\u00a0"}}), true},
+		{"hand-edited: a list", withChecks, []any{1, 2}, false},
+		{"hand-edited: a list of pairs", withChecks, []any{[]any{"status", "ready"}, []any{"plan", sha}}, false},
+		{"hand-edited: a string", withChecks, "abc", false},
+		{"many long warnings", withChecks, check("ready", sha, []any{}, long(30)), false},
+		{"many long problems", withChecks, check("not_ready", sha, long(30), []any{}), false},
 		{"broken trial", "", check("ready", sha, []any{}, []any{}), false},
 	}
 	for _, step := range steps {
@@ -336,8 +349,39 @@ print(json.dumps({"since": console.since(data["trial"], 0, touch=False)["plan"],
 		if len(diffs) > 0 {
 			t.Errorf("%s:\n  %s", step.name, strings.Join(diffs, "\n  "))
 		}
+		reasons, size := util.List(util.Get(goSince, "plan", "not_ready")), 0
+		for _, reason := range reasons {
+			size += util.RuneLen(util.S(reason))
+		}
+		if len(reasons) > 12 || size > 4000 {
+			t.Errorf("%s: not_ready is not kept short: %d reasons, %d characters", step.name, len(reasons), size)
+		}
 		if got := util.Get(goSince, "plan", "ready_to_start"); got != step.ready {
 			t.Errorf("%s: ready_to_start %v, want %v (%v)", step.name, got, step.ready, util.Get(goSince, "plan", "not_ready"))
+		}
+	}
+}
+
+// ajx run refuses an output folder that holds the lock of another machine, so the field must not say ready.
+func TestReadyToStartIsFalseUnderAnotherMachinesLock(t *testing.T) {
+	d := newDemo(t, "0")
+	writeJSONFile(t, readinessPath(d.trial), M{"status": "ready", "plan": planSha(d.trial, d.spec()), "problems": []any{}, "warnings": []any{}})
+	for _, lock := range []M{{"pid": 4242, "host": "another-machine"}, {"pid": 4242}, {"host": 5}, {}} {
+		writeJSONFile(t, filepath.Join(d.out(), ".lock"), lock)
+		goSince, err := Since(d.trial, 0, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		plan := util.MapOr(goSince["plan"])
+		if plan["ready_to_start"] != false || !strings.Contains(util.PyJSON(plan["not_ready"]), "another machine") {
+			t.Fatalf("lock %v: %v", lock, plan)
+		}
+		if pythonLib(t); true {
+			var diffs []string
+			diffJSON("since.plan", goSince["plan"], python(t, `print(json.dumps(console.since(data["trial"], 0, touch=False)["plan"]))`, M{"trial": d.trial}), &diffs)
+			if len(diffs) > 0 {
+				t.Errorf("lock %v:\n  %s", lock, strings.Join(diffs, "\n  "))
+			}
 		}
 	}
 }
