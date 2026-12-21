@@ -211,13 +211,13 @@ func FakeVersions(dir string) error {
 // program was reached is read from its reached-<program> file, never from
 // the text of the calls, which an argument can shape.
 func AgentCalls(dir string) []string {
-	marks, _ := filepath.Glob(filepath.Join(dir, "reached-*"))
+	entries, _ := os.ReadDir(dir) // sorted by name
 	data, _ := os.ReadFile(filepath.Join(dir, "calls"))
 	lines := strings.Split(strings.ToValidUTF8(string(data), "?"), "\n")
 	var out []string
-	for _, mark := range marks {
-		name := strings.TrimPrefix(filepath.Base(mark), "reached-")
-		if name == "aws" {
+	for _, entry := range entries {
+		name, mark := strings.CutPrefix(entry.Name(), "reached-")
+		if !mark || name == "aws" {
 			continue
 		}
 		shown := false

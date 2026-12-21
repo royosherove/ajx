@@ -45,8 +45,10 @@ def agent_calls(folder=None):
     program was reached is read from its reached-<program> file, never from the text of the calls,
     which an argument can shape."""
     folder = Path(folder or os.environ[ENV])
-    calls = folder / "calls"
-    lines = calls.read_text(errors="replace").split("\n") if calls.exists() else []
+    try:
+        lines = (folder / "calls").read_text(errors="replace").split("\n")
+    except OSError:  # no record, or one that cannot be read: the marks still decide
+        lines = []
     found = []
     for name in sorted(mark.name[len("reached-"):] for mark in folder.glob("reached-*")):
         if name != "aws":

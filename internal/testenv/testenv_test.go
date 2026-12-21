@@ -289,6 +289,23 @@ func TestNoTestSetsPathToTheSystemFoldersByName(t *testing.T) {
 	})
 }
 
+// The mark alone decides: a folder name that reads as a pattern, or a record
+// of calls that cannot be read, must not hide a reached agent program.
+func TestAgentCallsNeedsOnlyTheMark(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "t[b]c")
+	if err := os.MkdirAll(filepath.Join(dir, "calls"), 0o755); err != nil { // a folder: reading it fails
+		t.Fatal(err)
+	}
+	for _, name := range []string{"reached-aws", "reached-kiro-cli-chat"} {
+		if err := os.WriteFile(filepath.Join(dir, name), nil, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got := AgentCalls(dir); len(got) != 1 || got[0] != "kiro-cli-chat" {
+		t.Errorf("reached: %v", got)
+	}
+}
+
 func TestSystemPathLeavesOutTheAgentPrograms(t *testing.T) {
 	bare, mixed, into := t.TempDir(), t.TempDir(), filepath.Join(t.TempDir(), "links")
 	for _, file := range []string{filepath.Join(bare, "ls"), filepath.Join(mixed, "ls"), filepath.Join(mixed, "sh"), filepath.Join(mixed, "claude")} {

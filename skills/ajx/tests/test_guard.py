@@ -92,6 +92,16 @@ class GuardTest(unittest.TestCase):
         self.assertEqual(code, 1, out)
         self.assertIn("  claude -p ", out)
 
+    def test_the_mark_alone_decides(self):
+        # A folder name that reads as a pattern, or a record of calls that cannot be read, must not
+        # hide a reached agent program.
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp, "t[b]c")
+            (folder / "calls").mkdir(parents=True)  # a folder: reading it fails
+            for name in ("reached-aws", "reached-kiro-cli-chat"):
+                (folder / name).write_text("")
+            self.assertEqual(_guard.agent_calls(folder), ["kiro-cli-chat"])
+
     def test_aws_is_refused_without_failing_the_run(self):
         code, out = self._child('print(subprocess.run(["aws", "sts", "get-caller-identity", "--x", "one\\nclaude -p on its own line"],'
                                 ' capture_output=True, text=True).stderr)')
