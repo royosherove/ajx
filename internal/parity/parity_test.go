@@ -250,6 +250,7 @@ func TestParityUsageErrors(t *testing.T) {
 		{"console", "wait", "t", "--timeout", "1.5"}, {"run", "t", "--dry-run=1"}, {"console", "note", "t"},
 		{"init"}, {"init", "x"}, {"export", "x"}, {"run", "x", "--cells"}, {"console", "stop", "--a", "--j"},
 		{"init", "--prod", "p", "x"},
+		{"status", "x", "-h-"}, {"status", "x", "-hh=1"},
 	} {
 		py, gov := runCLI(t, "py", dir, args...), runCLI(t, "go", dir, args...)
 		last := func(s string) string {
@@ -266,7 +267,7 @@ func TestParityUsageErrors(t *testing.T) {
 		}
 	}
 	for _, args := range [][]string{{"--version"}, {"console", "-h"}, {"console", "stop", "-h"}, {"console", "again", "-h"},
-		{"console", "open", "-h"}, {"console", "wait", "-h"}} {
+		{"console", "open", "-h"}, {"console", "wait", "-h"}, {"console", "stop", "-hx"}, {"console", "wait", "t", "-hh"}} {
 		same(t, strings.Join(args, " "), runCLI(t, "py", dir, args...), runCLI(t, "go", dir, args...), nil)
 	}
 }

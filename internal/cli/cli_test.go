@@ -185,6 +185,47 @@ func TestHelpAndVersion(t *testing.T) {
 	}
 }
 
+// argparse reads "-hx" as -h with "x" attached: help wins, as with -h alone.
+// Text that starts with "-" or "=" is an explicit value, which -h refuses.
+func TestShortHelpWithAttachedTextPrintsHelp(t *testing.T) {
+	offline(t)
+	_, want, _ := run(t, "init", "-h")
+	for _, args := range [][]string{
+		{"init", "h", "-hx"}, {"init", "-hx"}, {"init", "-hh"}, {"init", "-h3", "zz"}, {"init", "--bogus", "-hhelp"},
+		{"init", "-hx=1"}, {"init", "-h x"},
+	} {
+		code, out, errText := run(t, args...)
+		if code != 0 || out != want || errText != "" {
+			t.Errorf("%v: code=%d err=%q out:\n%s", args, code, errText, out)
+		}
+	}
+	_, top, _ := run(t, "-h")
+	if code, out, _ := run(t, "-hx", "status"); code != 0 || out != top {
+		t.Errorf("-hx status: code=%d out:\n%s", code, out)
+	}
+	for _, c := range []struct {
+		args []string
+		want string
+	}{
+		{[]string{"status", "x", "-h-"}, "ajx status: error: argument -h/--help: ignored explicit argument '-'\n"},
+		{[]string{"status", "x", "-h-x"}, "ajx status: error: argument -h/--help: ignored explicit argument '-x'\n"},
+		{[]string{"status", "x", "-h=x"}, "ajx status: error: argument -h/--help: ignored explicit argument 'x'\n"},
+		{[]string{"status", "x", "-hh=1"}, "ajx status: error: argument -h/--help: ignored explicit argument '1'\n"},
+		{[]string{"status", "x", "-hh-x"}, "ajx status: error: argument -h/--help: ignored explicit argument '-x'\n"},
+		{[]string{"status", "x", "-xh"}, "ajx: error: unrecognized arguments: -xh\n"},
+		{[]string{"status", "x", "-H"}, "ajx: error: unrecognized arguments: -H\n"},
+	} {
+		code, out, errText := run(t, c.args...)
+		if code != 2 || out != "" || !strings.HasSuffix(errText, c.want) {
+			t.Errorf("%v: code=%d out=%q err=%q, want suffix %q", c.args, code, out, errText, c.want)
+		}
+	}
+	// after "--" it is a plain word
+	if code, _, errText := run(t, "status", "--", "-hx"); code != 2 || !strings.Contains(errText, "trial file error") {
+		t.Errorf("status -- -hx: code=%d err=%q", code, errText)
+	}
+}
+
 func TestHyphenWrap(t *testing.T) {
 	got := wrapText("overwrite the files in a non-empty --dest", 20)
 	want := []string{"overwrite the files", "in a non-empty", "--dest"}
