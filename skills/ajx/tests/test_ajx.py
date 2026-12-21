@@ -1404,6 +1404,61 @@ class CredentialLifecycleTest(unittest.TestCase):
             self.assertNotIn("Cleanup not confirmed", (again.run_dir / "report.html").read_text())
             self.assertEqual(_run_cli(["status", str(Path(tmp) / "trial.toml")])[0], 0)
 
+    def test_teardown_cut_by_an_interrupt_is_not_confirmed_until_redone(self):
+        """A cleanup that was cut (a second Ctrl-C, a Stop) is not confirmed: a rerun does not repeat
+        it, every record says so, and an explicit --stages teardown,render clears it."""
+        with tempfile.TemporaryDirectory() as tmp:
+            trial = _trial(tmp, '[[teardown]]\nrun = "true"\n[[teardown]]\nrun = "echo second"\n')
+            spec = specmod.load(trial)
+            run = runner.Run(spec, spec["cells"][0], 1, lambda m: None)
+            _stub_extract(run)
+            real = run._command
+
+            def cut(cmd, ctx, *a, **k):
+                if cmd["run"] == "echo second":
+                    raise KeyboardInterrupt("synthetic second Ctrl-C")
+                return real(cmd, ctx, *a, **k)
+
+            with mock.patch.object(run, "_command", side_effect=cut):
+                with self.assertRaises(KeyboardInterrupt):
+                    run.go()
+            self.assertEqual((run.status("teardown"), run.state["teardown"]["status"]), ("interrupted", "unfinished"))
+            self.assertEqual([c["cmd"] for c in read_json(run.run_dir / "teardown.json")], ["true"])
+            rerun = runner.Run(spec, spec["cells"][0], 1, lambda m: None)
+            _stub_extract(rerun)
+            rerun.go()
+            self.assertEqual((rerun.status("teardown"), rerun.status("render")), ("interrupted", "done"))
+            runj = read_json(rerun.run_dir / "run.json")
+            self.assertEqual(runj["teardown"]["status"], "unfinished")
+            self.assertIn("cleanup: teardown was interrupted before it finished", " ".join(runj["limitations"]))
+            self.assertIn("Cleanup not confirmed", (rerun.run_dir / "report.html").read_text())
+            render.matrix_report(spec, synthesize=False, log=lambda m: None)
+            out_dir = Path(spec["trial"]["output_dir"])
+            self.assertIn("Cleanup not confirmed", (out_dir / "matrix.md").read_text())
+            self.assertIn("Cleanup not confirmed", (out_dir / "index.html").read_text())
+            code, out = _run_cli(["status", str(trial)])
+            self.assertEqual(code, 1)
+            self.assertIn("CLEANUP NOT CONFIRMED f-r1: teardown was interrupted before it finished", out)
+            self.assertIn("--stages teardown,render", out)
+            again = runner.Run(spec, spec["cells"][0], 1, lambda m: None)
+            again.go(stages=["teardown", "render"])
+            self.assertEqual((again.status("teardown"), again.state["teardown"]["status"]), ("done", "ok"))
+            self.assertEqual(read_json(again.run_dir / "run.json")["teardown"]["status"], "ok")
+            self.assertNotIn("Cleanup not confirmed", (again.run_dir / "report.html").read_text())
+            code, out = _run_cli(["status", str(trial)])
+            self.assertEqual((code, "CLEANUP NOT CONFIRMED" in out), (0, False))
+            # A redo that is cut in turn: run.json must not keep the earlier "ok" (ajx report reads it).
+            third = runner.Run(spec, spec["cells"][0], 1, lambda m: None)
+            with mock.patch.object(third, "_command", side_effect=KeyboardInterrupt("synthetic Ctrl-C")):
+                with self.assertRaises(KeyboardInterrupt):
+                    third.go(stages=["teardown", "render"])
+            self.assertEqual(read_json(third.run_dir / "run.json")["teardown"]["status"], "unfinished")
+            self.assertEqual([c["cmd"] for c in read_json(third.run_dir / "teardown.json")], [])
+            # cut by an ajx that did not record "unfinished" yet
+            old = {"stages": {"teardown": {"status": "interrupted"}}}
+            self.assertEqual(render.teardown_record(old, spec)["status"], "unfinished")
+            self.assertEqual(render.teardown_record({"stages": {}}, spec)["status"], "not run")
+
     def test_environment_records_task_identity_and_overrides(self):
         with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(os.environ, {"SHELL": _fake_shell(tmp, "sh")}):
             spec = specmod.load(_trial(tmp, 'identity_cmd = "echo acct-$AJX_T_SHELLVAR"\n[env]\nAJX_T_SHELLVAR = "trial"\n'))
