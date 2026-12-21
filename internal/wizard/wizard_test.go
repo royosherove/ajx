@@ -271,11 +271,13 @@ func TestLimitsAndReporterScreensUsePlainWords(t *testing.T) {
 			t.Errorf("the screens lack %q:\n%s", text, out.String())
 		}
 	}
-	// The full-screen form also shows these sentences.
+	// The sentences under the questions (the full-screen form shows them; the
+	// line-based form does not, so the pictures are the check that they are on screen).
 	for name, c := range map[string]struct{ text, want string }{
 		"time limit": {timeLimitHelp, "900 seconds is 15 minutes"},
 		"attempts":   {attemptsHelp, "fresh run of the same task"},
-		"where":      {whereHelp, "runs as you"},
+		"where":      {whereHelp, "the worker runs as you"},
+		"container":  {whereHelp, "still has network access"},
 		"reporter":   {reporterHelp, "every worker"},
 	} {
 		if !strings.Contains(c.text, c.want) {
@@ -287,6 +289,12 @@ func TestLimitsAndReporterScreensUsePlainWords(t *testing.T) {
 			if strings.Contains(text, old) {
 				t.Errorf("still says %q: %s", old, text)
 			}
+		}
+	}
+	// Under a question about "the worker" the sentence says "worker" too, as the console does.
+	for _, text := range []string{timeLimitHelp, attemptsHelp, whereHelp, reporterHelp} {
+		if strings.Contains(text, "agent") {
+			t.Errorf("says agent where the question says worker: %s", text)
 		}
 	}
 	if DefaultTimeout != 900 {

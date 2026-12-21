@@ -115,10 +115,10 @@ func lines(text string) []string {
 
 // What the form says under a question, in the words the console uses.
 const (
-	reporterHelp  = "Writes the report after the attempt. One reporter for every worker, so the reports compare."
-	timeLimitHelp = "AJX stops the agent when the time is up. 900 seconds is 15 minutes."
+	reporterHelp  = "Writes the report after the attempt. The same reporter serves every worker."
+	timeLimitHelp = "AJX stops the worker when the time is up. 900 seconds is 15 minutes."
 	attemptsHelp  = "Each attempt is a fresh run of the same task. 1 is enough for a first look."
-	whereHelp     = "On this machine the agent runs as you, so it can use your files and network.\nA container keeps it apart from your files."
+	whereHelp     = "On this machine the worker runs as you, so it can use your files and network.\nA container keeps it apart from your files; it still has network access."
 )
 
 // Ask fills o interactively. Values already set (from flags) are the
