@@ -31,6 +31,20 @@ MAC_HOME = "/Us" + "ers/" + "fakeperson"
 FAKE_MAIL = "fake.person" + "@" + "example.com"
 FAKE_KEY_BLOCK = "-----BEGIN " + "RSA PRIVATE KEY-----\nFAKEFAKEFAKE\n-----END " + "RSA PRIVATE KEY-----"
 FAKE_ACCOUNT = "123456789012"
+FAKE40 = "Fake0" * 8
+FAKE_HEX = "0a" * 20
+# Well-known token prefixes, each split so that no scanner reads the made-up value as real.
+KNOWN_TOKENS = [prefix + tail for prefix, tail in (
+    ("sk" + "_live_", FAKE40), ("sk" + "_test_", FAKE40), ("rk" + "_live_", FAKE40), ("whsec" + "_", FAKE40),
+    ("hf" + "_", FAKE40), ("SG" + ".", FAKE40[:22] + "." + FAKE40), ("shp" + "at_", FAKE_HEX), ("shp" + "ss_", FAKE_HEX),
+    ("dop" + "_v1_", FAKE_HEX), ("doo" + "_v1_", FAKE_HEX), ("pypi" + "-", "AgEIcHlwaS5vcmc" + FAKE40),
+    ("npm" + "_", FAKE40), ("dckr" + "_pat_", FAKE40), ("glptt" + "-", FAKE40), ("gldt" + "-", FAKE40),
+    ("glrt" + "-", FAKE40), ("xapp" + "-", "1-A00FAKE00-" + FAKE40), ("ya29" + ".", FAKE40), ("GOCSPX" + "-", FAKE40),
+    ("dapi", FAKE_HEX[:32]), ("hvs" + ".", FAKE40), ("AGE-SECRET" + "-KEY-1", FAKE40.upper()), ("sntrys" + "_", FAKE40),
+    ("glsa" + "_", FAKE40), ("NRAK" + "-", FAKE40.upper()), ("PMAK" + "-", FAKE40), ("lin" + "_api_", FAKE40),
+    ("ATATT" + "3", FAKE40), ("pul" + "-", FAKE_HEX), ("dp" + ".pt.", FAKE40), ("pscale" + "_tkn_", FAKE40),
+    ("sbp" + "_", FAKE_HEX), ("ntn" + "_", FAKE40), ("gsk" + "_", FAKE40), ("xai" + "-", FAKE40), ("r8" + "_", FAKE40),
+    ("pplx" + "-", FAKE40))]
 
 
 def _tool(eid, command, output, failed):
@@ -93,6 +107,7 @@ class AskIssueTest(unittest.TestCase):
                      "## Failing command\n\nEvent `E-003`, tool `shell`, failed:\n\n```text\n"
                      "demo-export export --format csv --out report.csv\n```\n\nOutput:\n\n```text\nUnknown option: --out\n```\n",
                      "## Re-check\n\n```text\nRun the documented command in a fresh workspace; it must produce a 100-row CSV.\n```\n",
+                     "The command starts a new run of the agent, which can cost money:\n\n"
                      "```text\najx ci trial.toml --output <new-folder>\n```\n"):
             self.assertIn(want, text)
         self.assertNotIn("removed>", text.replace("a marker such as `<secret removed>`", "", 1))
@@ -303,6 +318,46 @@ class AskIssueTest(unittest.TestCase):
             self.assertEqual(export_issue.mask(export_issue.clean(text)), want)
 
 
+    def test_known_token_shapes_are_masked_with_no_name_near_them(self):
+        for token in KNOWN_TOKENS:
+            self.assertEqual(export_issue.mask("see " + token + " here"), "see <secret removed> here", token[:8])
+        self.assertEqual(export_issue.mask("POST https://hooks.sl" + "ack.com/services/T00FAKE00/B00FAKE00/" + FAKE40[:24]),
+                         "POST https://hooks.slack.com/services/<secret removed>")
+        for text in ("shelf_life half_time MSG.txt SG.short.one", "pip install pypi-server npm_config_registry",
+                     "sk_live_mode hf_hub_download task_do_v1_x", "xapp-1 ya29.x dapi0a0a pul-request"):
+            self.assertEqual(export_issue.mask(text), text)
+
+    def test_a_password_after_p_is_masked_for_the_tools_that_take_one_there(self):
+        for text, want in (
+                ("sshpass -p FAKEpw ssh -p 2222 host", "sshpass -p <secret removed> ssh -p 2222 host"),
+                ("sshpass -pFAKEpw scp a host:b", "sshpass -p<secret removed> scp a host:b"),
+                ("sshpass -v -p 'FAKE pw' ssh host", "sshpass -v -p <secret removed> ssh host"),
+                ("docker login -u fakeperson -p FAKEpw registry.example.com",
+                 "docker login -u fakeperson -p <secret removed> registry.example.com"),
+                ("docker login registry.example.com --username fakeperson -p FAKEpw",
+                 "docker login registry.example.com --username <account removed> -p <secret removed>"),
+                ("docker login \\\n  -u fakeperson \\\n  -p FAKEpw", "docker login \\\n  -u fakeperson \\\n  -p <secret removed>"),
+                ("podman login -p FAKEpw quay.example.com", "podman login -p <secret removed> quay.example.com"),
+                ("docker login -u bob -p " + FAKE_HUB_TOKEN, "docker login -u bob -p <secret removed>"),
+                ("mysql -h db -u root -pFAKEpw shop", "mysql -h db -u root -p<secret removed> shop"),
+                ("mysqldump -uroot -p'FAKE pw' shop > x.sql", "mysqldump -uroot -p<secret removed> shop > x.sql"),
+                ("mariadb -pFAKEpw", "mariadb -p<secret removed>"),
+                ("mysqladmin -u root -pFAKEpw status", "mysqladmin -u root -p<secret removed> status"),
+                ("mysql -u root -p shop", "mysql -u root -p shop"),
+                ("mysql -P 3306 -h db shop", "mysql -P 3306 -h db shop"),
+                ("ssh -p 2222 host; psql -p 5432 -h db; nc -p 9 x", "ssh -p 2222 host; psql -p 5432 -h db; nc -p 9 x"),
+                ("docker login registry.example.com\nssh -p 2222 host", "docker login registry.example.com\nssh -p 2222 host")):
+            counts = {}
+            self.assertEqual(export_issue.mask(text, counts), want)
+            self.assertEqual(counts.get("secret", 0), want.count("<secret removed>"), text)
+
+    def test_a_uuid_keeps_its_last_group(self):
+        for text in ("request id 123e4567-e89b-12d3-a456-426614174000 failed",
+                     "X-Request-Id: 00000000-0000-4000-8000-123456789012", "trace=ABCDEF01-2345-6789-ABCD-123456789012."):
+            self.assertEqual(export_issue.mask(text), text)
+        self.assertEqual(export_issue.mask("id 123456789012 and a456-426614174000"),
+                         "id <account removed> and a456-<account removed>")
+
     def test_cut_never_splits_a_marker(self):
         got = export_issue.cut(export_issue.mask("é" * 190 + " token=FakeTok123 trailing"))
         self.assertTrue(got.startswith("é" * 190 + " token=<secret removed> [... "), got[-80:])
@@ -323,7 +378,9 @@ class AskIssueTest(unittest.TestCase):
         start = time.monotonic()
         for text in ("x" * 200000, "-" * 200000, "token" * 40000, "a.b" * 60000 + "@", "ab://" * 40000, "\\" * 200000,
                      "ey" + "Jaaaaaaaa" * 20000, "user" * 50000, "-u" * 150000,
-                     ("://" + ":" * 199) * 1485, "-----BEGIN " * 20000, "auth=\"" * 30000, "a@b" * 60000):
+                     ("://" + ":" * 199) * 1485, "-----BEGIN " * 20000, "auth=\"" * 30000, "a@b" * 60000,
+                     " login" * 30000, "mysql " * 30000, "sshpass -p" * 20000, " -p" * 60000, "hf_" * 60000,
+                     "SG." * 60000, "0a0a-" * 40000, " login <secret removed>" * 8000):
             export_issue.mask(text)
         self.assertLess(time.monotonic() - start, 20)
 

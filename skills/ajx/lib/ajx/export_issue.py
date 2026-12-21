@@ -61,6 +61,24 @@ _WIN_HOMES = "(\\\\{1,4}" + _ci("users") + "\\\\{1,4})"
 _HOME_NAME = "[^/ \\t\\n\"'`:<>]+"
 _WIN_NAME = "[^\\\\ \\t\\n\"'`:<>]+"
 _S, _A, _U = "<secret removed>", "<account removed>", "<user removed>"
+# Token shapes that are known by their prefix alone: the common ones, not a complete list.
+_TOKENS = "(?:" + "|".join((
+    "[sr]k_(?:live|test|prod)_[A-Za-z0-9]{10,}", "whsec_[A-Za-z0-9]{20,}",    # Stripe
+    "hf_[A-Za-z0-9]{20,}",                                                    # Hugging Face
+    "SG\\.[A-Za-z0-9_-]{16,}\\.[A-Za-z0-9_-]{16,}",                           # SendGrid
+    "shp(?:at|ca|pa|ss)_[A-Za-z0-9]{20,}",                                    # Shopify
+    "do[opr]_v1_[A-Za-z0-9]{20,}",                                            # DigitalOcean
+    "pypi-[A-Za-z0-9_-]{24,}", "npm_[A-Za-z0-9]{30,}", "dckr_pat_[A-Za-z0-9_-]{20,}",
+    "gl(?:ptt|dt|rt)-[A-Za-z0-9_-]{20,}", "xapp-[A-Za-z0-9-]{20,}",           # GitLab, Slack
+    "ya29\\.[A-Za-z0-9_-]{20,}", "GOCSPX-[A-Za-z0-9_-]{20,}",                 # Google
+    "dapi[a-f0-9]{32}", "hvs\\.[A-Za-z0-9_-]{20,}", "AGE-SECRET-KEY-1[A-Z0-9]{20,}",
+    "sntry[su]_[A-Za-z0-9_=+/-]{20,}", "glsa_[A-Za-z0-9_]{20,}", "NRAK-[A-Z0-9]{20,}",
+    "PMAK-[A-Za-z0-9-]{20,}", "lin_api_[A-Za-z0-9]{20,}", "ATATT3[A-Za-z0-9_=-]{20,}",
+    "pul-[a-f0-9]{40}", "dp\\.(?:pt|st|ct|sa|scim|audit)\\.[A-Za-z0-9]{20,}",
+    "pscale_(?:tkn|pw|oauth)_[A-Za-z0-9_.=-]{20,}", "sbp_[a-f0-9]{40}", "ntn_[A-Za-z0-9]{20,}",
+    "gsk_[A-Za-z0-9]{20,}", "xai-[A-Za-z0-9]{20,}", "r8_[A-Za-z0-9]{20,}", "pplx-[A-Za-z0-9]{20,}",
+)) + ")"
+_UUID = "[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}"
 
 # (kind, pattern, replacement). A pattern's first group, when it has one, is kept in front of the
 # replacement. A rule with no kind keeps its match as it is, so that no later rule starts inside it.
@@ -83,6 +101,8 @@ MASK_RULES = (
     ("secret", "sk-[A-Za-z0-9_-]{20,}", _S),
     ("secret", "xox[abeprs]-[A-Za-z0-9-]{10,}", _S),
     ("secret", "AIza[A-Za-z0-9_-]{35}", _S),
+    ("secret", _TOKENS, _S),
+    ("secret", "(hooks\\.slack\\.com/(?:services|workflows|triggers)/)[A-Za-z0-9/_+-]{20,}", _S),
     ("secret", "eyJ[A-Za-z0-9_-]{8,500}\\.eyJ[A-Za-z0-9_-]{8,}\\.[A-Za-z0-9_-]*", _S),
     ("secret", "(--?" + _NAME + _SECRET_WORDS + _NAME + "[ \\t]+)" + _FLAG_VALUE, _S),
     ("secret", "(--?" + _NAME + _EXACT_WORDS + "[ \\t]+)" + _FLAG_VALUE, _S),
@@ -99,7 +119,22 @@ MASK_RULES = (
     ("user", _WIN_HOMES + _WIN_NAME + " " + _WIN_NAME + "\\\\", _U + "\\"),
     ("user", _WIN_HOMES + _WIN_NAME, _U),
     ("email", "[^ \\t\\n@<>()\\[\\]\"',;:=/`]{1,64}@(?:[A-Za-z0-9-]+\\.)+[A-Za-z]{2,}", "<email removed>"),
+    ("", _UUID, ""),   # twelve digits inside a request id are not an account id
 )
+
+_MARKERS = "<(?:private key|secret|account|user|email) removed>"
+_MARKER = re.compile(_MARKERS)
+# A second pass, over the masked text: a password after -p, only for the commands that take one there
+# (-p is a port for ssh and psql). The command line up to -p is the first group and is kept.
+_LINE = "(?:\\\\\\n|[^\\n]){0,120}?"   # the same line, or the next one after a shell line continuation
+_WORD = "(?:" + _MARKERS + "|[^ \\t\\n\\]])+"
+_P_VALUE = "(" + _QUOTED + "|\\\\\\n[ \\t]*" + _WORD + "|" + _WORD + ")"
+P_RULES = (
+    "(sshpass[ \\t]+(?:-v[ \\t]+)?-p[ \\t]*)" + _P_VALUE,
+    "([ \\t]login(?:[ \\t]" + _LINE + ")?[ \\t]-p[ \\t]*)" + _P_VALUE,   # docker, podman, helm registry ...
+    "((?:mysql|mariadb)" + _LINE + "[ \\t]-p)" + _P_VALUE,   # also mysqldump, mysqladmin; -p VALUE names a database
+)
+_P_FLAG = re.compile("|".join(P_RULES))
 
 
 def _compile_mask():
@@ -126,7 +161,15 @@ def mask(text, counts=None):
                     counts[kind] = counts.get(kind, 0) + 1
                 return (match.group(keep) if keep else "") + replacement
         return match.group(0)
-    return _MASK.sub(sub, text)
+
+    def password(match):
+        groups = [g for g in match.groups() if g is not None]   # the command line up to -p, then the value
+        if _MARKER.fullmatch(groups[1]):
+            return match.group(0)   # the first pass has masked it
+        if counts is not None:
+            counts["secret"] = counts.get("secret", 0) + 1
+        return groups[0] + _S
+    return _P_FLAG.sub(password, _MASK.sub(sub, text))
 
 
 def _bad_char(ch):
@@ -151,9 +194,6 @@ def clean(text):
             out.append("\ufffd")
         last_bad = bad
     return "".join(out)
-
-
-_MARKER = re.compile("<(?:private key|secret|account|user|email) removed>")
 
 
 def _keep(text, limit):
@@ -411,7 +451,8 @@ def ask_issue(run_dir, ask_id, *, home=None):
     w.section("Re-check", ask.get("verification"))
     w.add("## Follow-up trial\n")
     w.add("After the change, run the same trial again into a new output folder (the old folder only resumes "
-          "its saved attempt), then look for this ask in the new run's asks:\n")
+          "its saved attempt), then look for this ask in the new run's asks. The command starts a new run of the "
+          "agent, which can cost money:\n")
     w.add(fence(FOLLOW_UP))
     masked = {kind: w.masked[kind] for kind in MASK_KINDS if w.masked.get(kind)}
     return "\n".join(w.parts), {"ask_id": ask_id, "replacements": w.replacements, "masked": masked,

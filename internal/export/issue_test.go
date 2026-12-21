@@ -177,7 +177,7 @@ func TestIssueTextForTheBundledExampleStaysReadable(t *testing.T) {
 		"## Other evidence from the run\n\nEvent `E-004`, tool `shell`:\n",
 		"## Re-check\n\n```text\nRun the documented command in a fresh workspace; it must produce a 100-row CSV.\n```\n",
 		"## Follow-up trial\n",
-		"```text\najx ci trial.toml --output <new-folder>\n```\n",
+		"The command starts a new run of the agent, which can cost money:\n\n```text\najx ci trial.toml --output <new-folder>\n```\n",
 	} {
 		mustContain(t, text, want, "issue text")
 	}
@@ -619,6 +619,86 @@ func TestMaskRulesOneByOne(t *testing.T) {
 		if got := Mask(clean(c[0]), nil); got != c[1] {
 			t.Errorf("Mask(%q) = %q, want %q", c[0], got, c[1])
 		}
+	}
+}
+
+var (
+	fake40  = strings.Repeat("Fake0", 8)
+	fakeHex = strings.Repeat("0a", 20)
+	// Well-known token prefixes, each split so that no scanner reads the made-up value as real.
+	fakeKnownTokens = []string{
+		"sk" + "_live_" + fake40, "sk" + "_test_" + fake40, "rk" + "_live_" + fake40, "whsec" + "_" + fake40,
+		"hf" + "_" + fake40, "SG" + "." + fake40[:22] + "." + fake40, "shp" + "at_" + fakeHex, "shp" + "ss_" + fakeHex,
+		"dop" + "_v1_" + fakeHex, "doo" + "_v1_" + fakeHex, "pypi" + "-" + "AgEIcHlwaS5vcmc" + fake40,
+		"npm" + "_" + fake40, "dckr" + "_pat_" + fake40, "glptt" + "-" + fake40, "gldt" + "-" + fake40,
+		"glrt" + "-" + fake40, "xapp" + "-" + "1-A00FAKE00-" + fake40, "ya29" + "." + fake40, "GOCSPX" + "-" + fake40,
+		"dapi" + fakeHex[:32], "hvs" + "." + fake40, "AGE-SECRET" + "-KEY-1" + strings.ToUpper(fake40), "sntrys" + "_" + fake40,
+		"glsa" + "_" + fake40, "NRAK" + "-" + strings.ToUpper(fake40), "PMAK" + "-" + fake40, "lin" + "_api_" + fake40,
+		"ATATT" + "3" + fake40, "pul" + "-" + fakeHex, "dp" + ".pt." + fake40, "pscale" + "_tkn_" + fake40,
+		"sbp" + "_" + fakeHex, "ntn" + "_" + fake40, "gsk" + "_" + fake40, "xai" + "-" + fake40, "r8" + "_" + fake40,
+		"pplx" + "-" + fake40,
+	}
+)
+
+// TestKnownTokenShapesAreMasked: a well-known token prefix is masked with no name near it.
+func TestKnownTokenShapesAreMasked(t *testing.T) {
+	for _, token := range fakeKnownTokens {
+		if got := Mask("see "+token+" here", nil); got != "see <secret removed> here" {
+			t.Errorf("Mask(%q...) = %q", token[:8], got)
+		}
+	}
+	hook := "POST https://hooks.sl" + "ack.com/services/T00FAKE00/B00FAKE00/" + fake40[:24]
+	if got := Mask(hook, nil); got != "POST https://hooks.slack.com/services/<secret removed>" {
+		t.Errorf("Mask(webhook) = %q", got)
+	}
+	for _, text := range []string{"shelf_life half_time MSG.txt SG.short.one", "pip install pypi-server npm_config_registry",
+		"sk_live_mode hf_hub_download task_do_v1_x", "xapp-1 ya29.x dapi0a0a pul-request"} {
+		if got := Mask(text, nil); got != text {
+			t.Errorf("Mask(%q) = %q, want it kept", text, got)
+		}
+	}
+}
+
+// TestPasswordAfterPIsMasked: only for the tools that take a password after -p.
+func TestPasswordAfterPIsMasked(t *testing.T) {
+	for _, c := range [][2]string{
+		{"sshpass -p FAKEpw ssh -p 2222 host", "sshpass -p <secret removed> ssh -p 2222 host"},
+		{"sshpass -pFAKEpw scp a host:b", "sshpass -p<secret removed> scp a host:b"},
+		{"sshpass -v -p 'FAKE pw' ssh host", "sshpass -v -p <secret removed> ssh host"},
+		{"docker login -u fakeperson -p FAKEpw registry.example.com", "docker login -u fakeperson -p <secret removed> registry.example.com"},
+		{"docker login registry.example.com --username fakeperson -p FAKEpw", "docker login registry.example.com --username <account removed> -p <secret removed>"},
+		{"docker login \\\n  -u fakeperson \\\n  -p FAKEpw", "docker login \\\n  -u fakeperson \\\n  -p <secret removed>"},
+		{"podman login -p FAKEpw quay.example.com", "podman login -p <secret removed> quay.example.com"},
+		{"docker login -u bob -p " + fakeHubToken, "docker login -u bob -p <secret removed>"},
+		{"mysql -h db -u root -pFAKEpw shop", "mysql -h db -u root -p<secret removed> shop"},
+		{"mysqldump -uroot -p'FAKE pw' shop > x.sql", "mysqldump -uroot -p<secret removed> shop > x.sql"},
+		{"mariadb -pFAKEpw", "mariadb -p<secret removed>"},
+		{"mysqladmin -u root -pFAKEpw status", "mysqladmin -u root -p<secret removed> status"},
+		{"mysql -u root -p shop", "mysql -u root -p shop"},
+		{"mysql -P 3306 -h db shop", "mysql -P 3306 -h db shop"},
+		{"ssh -p 2222 host; psql -p 5432 -h db; nc -p 9 x", "ssh -p 2222 host; psql -p 5432 -h db; nc -p 9 x"},
+		{"docker login registry.example.com\nssh -p 2222 host", "docker login registry.example.com\nssh -p 2222 host"},
+	} {
+		counts := map[string]int{}
+		if got := Mask(c[0], counts); got != c[1] {
+			t.Errorf("Mask(%q) = %q, want %q", c[0], got, c[1])
+		}
+		if counts["secret"] != strings.Count(c[1], "<secret removed>") {
+			t.Errorf("Mask(%q) counted %d secrets", c[0], counts["secret"])
+		}
+	}
+}
+
+// TestUUIDKeepsItsLastGroup: twelve digits inside a UUID are not an account id.
+func TestUUIDKeepsItsLastGroup(t *testing.T) {
+	for _, text := range []string{"request id 123e4567-e89b-12d3-a456-426614174000 failed",
+		"X-Request-Id: 00000000-0000-4000-8000-123456789012", "trace=ABCDEF01-2345-6789-ABCD-123456789012."} {
+		if got := Mask(text, nil); got != text {
+			t.Errorf("Mask(%q) = %q, want it kept", text, got)
+		}
+	}
+	if got := Mask("id 123456789012 and a456-426614174000", nil); got != "id <account removed> and a456-<account removed>" {
+		t.Errorf("a bare 12-digit run: %q", got)
 	}
 }
 

@@ -74,6 +74,46 @@ type maskRule struct {
 	outer, keep                int // group numbers in the combined pattern; keep 0 = none
 }
 
+const (
+	secretMarker = "<secret removed>"
+	markers      = `<(?:private key|secret|account|user|email) removed>`
+	quotedValue  = `(?:"(?:[^"\\\n]|\\[^\n])*"|'[^'\n]*')[^ \t\n,;})\]]*` // with what is glued to the closing quote
+	uuid         = `[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}`
+)
+
+// knownTokens are token shapes known by their prefix alone: the common ones,
+// not a complete list.
+var knownTokens = "(?:" + strings.Join([]string{
+	`[sr]k_(?:live|test|prod)_[A-Za-z0-9]{10,}`, `whsec_[A-Za-z0-9]{20,}`, // Stripe
+	`hf_[A-Za-z0-9]{20,}`,                        // Hugging Face
+	`SG\.[A-Za-z0-9_-]{16,}\.[A-Za-z0-9_-]{16,}`, // SendGrid
+	`shp(?:at|ca|pa|ss)_[A-Za-z0-9]{20,}`,        // Shopify
+	`do[opr]_v1_[A-Za-z0-9]{20,}`,                // DigitalOcean
+	`pypi-[A-Za-z0-9_-]{24,}`, `npm_[A-Za-z0-9]{30,}`, `dckr_pat_[A-Za-z0-9_-]{20,}`,
+	`gl(?:ptt|dt|rt)-[A-Za-z0-9_-]{20,}`, `xapp-[A-Za-z0-9-]{20,}`, // GitLab, Slack
+	`ya29\.[A-Za-z0-9_-]{20,}`, `GOCSPX-[A-Za-z0-9_-]{20,}`, // Google
+	`dapi[a-f0-9]{32}`, `hvs\.[A-Za-z0-9_-]{20,}`, `AGE-SECRET-KEY-1[A-Z0-9]{20,}`,
+	`sntry[su]_[A-Za-z0-9_=+/-]{20,}`, `glsa_[A-Za-z0-9_]{20,}`, `NRAK-[A-Z0-9]{20,}`,
+	`PMAK-[A-Za-z0-9-]{20,}`, `lin_api_[A-Za-z0-9]{20,}`, `ATATT3[A-Za-z0-9_=-]{20,}`,
+	`pul-[a-f0-9]{40}`, `dp\.(?:pt|st|ct|sa|scim|audit)\.[A-Za-z0-9]{20,}`,
+	`pscale_(?:tkn|pw|oauth)_[A-Za-z0-9_.=-]{20,}`, `sbp_[a-f0-9]{40}`, `ntn_[A-Za-z0-9]{20,}`,
+	`gsk_[A-Za-z0-9]{20,}`, `xai-[A-Za-z0-9]{20,}`, `r8_[A-Za-z0-9]{20,}`, `pplx-[A-Za-z0-9]{20,}`,
+}, "|") + ")"
+
+// pFlagRe is a second pass, over the masked text: a password after -p, only
+// for the commands that take one there (-p is a port for ssh and psql). The
+// command line up to -p is the first group of its rule and is kept.
+var pFlagRe, markerOnlyRe = func() (*regexp.Regexp, *regexp.Regexp) {
+	line := `(?:\\\n|[^\n]){0,120}?` // the same line, or the next one after a shell line continuation
+	word := "(?:" + markers + `|[^ \t\n\]])+`
+	value := "(" + quotedValue + `|\\\n[ \t]*` + word + "|" + word + ")"
+	return regexp.MustCompile(strings.Join([]string{
+		`(sshpass[ \t]+(?:-v[ \t]+)?-p[ \t]*)` + value,
+		`([ \t]login(?:[ \t]` + line + `)?[ \t]-p[ \t]*)` + value, // docker, podman, helm registry ...
+		`((?:mysql|mariadb)` + line + `[ \t]-p)` + value,          // also mysqldump, mysqladmin; -p VALUE names a database
+	}, "|")), regexp.MustCompile("^" + markers + "$")
+}()
+
 // maskRules: a pattern's first group, when it has one, is kept in front of
 // the replacement. A rule with no kind keeps its match as it is, so that no
 // later rule starts inside it. One pass over the text, leftmost match first, earlier
@@ -97,7 +137,7 @@ var maskRe, maskRules = func() (*regexp.Regexp, []maskRule) {
 	// user, username, user.name, account_id ...: not user-agent or --user-data.
 	accountWords := "(?:" + cis("user", "login", "account", "owner") + ")(?:[_.-]?(?:" + cis("name", "id") + "))?"
 	sep := `\\{0,8}["']?\]?[ \t]*[:=][ \t]*`
-	quoted := `(?:"(?:[^"\\\n]|\\[^\n])*"|'[^'\n]*')[^ \t\n,;})\]]*` // with what is glued to the closing quote
+	quoted := quotedValue
 	// After name= or name: a quoted value, a YAML block, the rest of the line, or else the next line: when in doubt, mask.
 	value := "(?:" + quoted + `|[|>][-+]?[ \t]*\n(?:[ \t]+[^\n]*\n?)+|[^\n]+|\n[^\n]+)`
 	// A flag's value: quoted, on the next line after a shell line continuation, or one word.
@@ -109,7 +149,7 @@ var maskRe, maskRules = func() (*regexp.Regexp, []maskRule) {
 	winHomes := `(\\{1,4}` + ci("users") + `\\{1,4})`
 	homeName := "[^/ \\t\\n\"'`:<>]+"
 	winName := "[^\\\\ \\t\\n\"'`:<>]+"
-	const secret, account, user = "<secret removed>", "<account removed>", "<user removed>"
+	const secret, account, user = secretMarker, "<account removed>", "<user removed>"
 	rules := []maskRule{
 		{kind: "private key", pattern: keyBlock + `[\s\S]*?` + dashes + ci("end") + keyWords, replacement: "<private key removed>"},
 		{kind: "private key", pattern: keyBlock + `[\s\S]*`, replacement: "<private key removed>"},
@@ -126,6 +166,8 @@ var maskRe, maskRules = func() (*regexp.Regexp, []maskRule) {
 		{kind: "secret", pattern: `sk-[A-Za-z0-9_-]{20,}`, replacement: secret},
 		{kind: "secret", pattern: `xox[abeprs]-[A-Za-z0-9-]{10,}`, replacement: secret},
 		{kind: "secret", pattern: `AIza[A-Za-z0-9_-]{35}`, replacement: secret},
+		{kind: "secret", pattern: knownTokens, replacement: secret},
+		{kind: "secret", pattern: `(hooks\.slack\.com/(?:services|workflows|triggers)/)[A-Za-z0-9/_+-]{20,}`, replacement: secret},
 		{kind: "secret", pattern: `eyJ[A-Za-z0-9_-]{8,500}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]*`, replacement: secret},
 		{kind: "secret", pattern: "(--?" + name + secretWords + name + `[ \t]+)` + flagValue, replacement: secret},
 		{kind: "secret", pattern: "(--?" + name + exactWords + `[ \t]+)` + flagValue, replacement: secret},
@@ -142,6 +184,7 @@ var maskRe, maskRules = func() (*regexp.Regexp, []maskRule) {
 		{kind: "user", pattern: winHomes + winName + " " + winName + `\\`, replacement: user + `\`},
 		{kind: "user", pattern: winHomes + winName, replacement: user},
 		{kind: "email", pattern: "[^ \\t\\n@<>()\\[\\]\"',;:=/`]{1,64}@(?:[A-Za-z0-9-]+\\.)+[A-Za-z]{2,}", replacement: "<email removed>"},
+		{pattern: uuid}, // twelve digits inside a request id are not an account id
 	}
 	parts := make([]string, len(rules))
 	index := 1
@@ -160,6 +203,36 @@ var maskRe, maskRules = func() (*regexp.Regexp, []maskRule) {
 // Mask replaces what the patterns find with markers and counts the hits per
 // kind in counts (nil = not counted).
 func Mask(text string, counts map[string]int) string {
+	text = maskFirst(text, counts)
+	matches := pFlagRe.FindAllStringSubmatchIndex(text, -1)
+	if len(matches) == 0 {
+		return text
+	}
+	var b strings.Builder
+	last := 0
+	for _, m := range matches {
+		b.WriteString(text[last:m[0]])
+		for g := 1; 2*g < len(m); g += 2 { // the command line up to -p, then the value
+			if m[2*g] < 0 {
+				continue
+			}
+			if markerOnlyRe.MatchString(text[m[2*g+2]:m[2*g+3]]) {
+				b.WriteString(text[m[0]:m[1]]) // the first pass has masked it
+			} else {
+				if counts != nil {
+					counts["secret"]++
+				}
+				b.WriteString(text[m[2*g]:m[2*g+1]] + secretMarker)
+			}
+			break
+		}
+		last = m[1]
+	}
+	b.WriteString(text[last:])
+	return b.String()
+}
+
+func maskFirst(text string, counts map[string]int) string {
 	matches := maskRe.FindAllStringSubmatchIndex(text, -1)
 	if len(matches) == 0 {
 		return text
@@ -216,7 +289,7 @@ func clean(text string) string {
 	return b.String()
 }
 
-var markerRe = regexp.MustCompile(`<(?:private key|secret|account|user|email) removed>`)
+var markerRe = regexp.MustCompile(markers)
 
 // keep is where to cut text near limit (in characters): never inside a
 // marker, which names what was masked.
@@ -566,7 +639,8 @@ func AskIssue(runDir, askID string, o ExportOpts) (string, M, error) {
 	w.section("Re-check", ask["verification"])
 	w.add("## Follow-up trial\n")
 	w.add("After the change, run the same trial again into a new output folder (the old folder only resumes " +
-		"its saved attempt), then look for this ask in the new run's asks:\n")
+		"its saved attempt), then look for this ask in the new run's asks. The command starts a new run of the " +
+		"agent, which can cost money:\n")
 	w.add(fence(followUp))
 	masked, maskedOrder := M{}, []any{}
 	for _, kind := range MaskKinds {
