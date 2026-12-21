@@ -284,25 +284,6 @@ def run_streaming(argv, cwd, out_path, err_path, timeout, env=None, stdin_data=N
             "started_at": started, "stopped_at": now()}
 
 
-_interruptions = 0
-_answered = threading.local()
-
-
-def note_interruption():
-    """Called by ajx's signal handlers. Python delivers a signal to the main thread only; a command
-    that runs for a parallel run, in another thread, learns here that ajx was told to stop."""
-    global _interruptions
-    _interruptions += 1
-
-
-def _raise_if_interrupted():
-    """In a thread of a parallel run: act once on each interruption, whenever it arrived, so the
-    cleanup commands that follow it still run."""
-    if getattr(_answered, "count", 0) != _interruptions:
-        _answered.count = _interruptions
-        raise KeyboardInterrupt("ajx was interrupted")
-
-
 def _drain(stream, chunks):
     try:
         while chunk := stream.read1(65536):
@@ -320,7 +301,7 @@ def _drained(readers, end, watch):
                 return False
             reader.join(min(left, 0.2) if watch else (None if left == math.inf else left))
             if watch:
-                _raise_if_interrupted()
+                check_stop()
     return True
 
 
@@ -352,19 +333,19 @@ def run_shell(cmd, cwd, timeout=600, env=None, shell=None):
     The command runs in a session of its own, like the Go CLI's RunShell. At the time limit, or when
     ajx is interrupted, its whole process group is stopped: a pipe, `make`, a script's children and
     background jobs go with the shell (also for a command of a parallel run, which the signal does
-    not reach by itself). A child that moved to a session or process group of its own is out of reach; ajx then stops
-    waiting for the output after 5 seconds. A command that ends by itself is not signalled, so a
-    server that `[[setup]]` started in the background, with its output redirected, stays up.
+    not reach by itself). A child that moved to a session or process group of its own is out of
+    reach; ajx then stops waiting for the output after 5 seconds. A command that ends by itself is
+    not signalled, so a server that `[[setup]]` started in the background, with its output redirected, stays up.
 
     ajx does not collect the shell before the output is closed: while the shell is uncollected its
     pid, which is the group's id, cannot be reused, so the group signal can only reach this command."""
     started = now()
     code, timed_out, chunks = None, False, ([], [])
-    watch = threading.current_thread() is not threading.main_thread()
+    # In a pool thread a stop is passed on by request_stop(). A command started after the stop is
+    # cleanup (the runner starts nothing else then), so it runs to its end.
+    watch = threading.current_thread() is not threading.main_thread() and not stop_requested()
     end = math.inf if timeout is None else time.monotonic() + timeout
     try:
-        if watch:
-            _raise_if_interrupted()
         proc = subprocess.Popen(cmd, shell=True, executable=shell, cwd=str(cwd), stdout=subprocess.PIPE,
                                 stderr=subprocess.PIPE, env=env, stdin=subprocess.DEVNULL, start_new_session=True)
         readers = [threading.Thread(target=_drain, args=pair, daemon=True)

@@ -326,6 +326,8 @@ def _purge_credential_tree(fd):
 
 
 class Run:
+    _setup_began = False  # a [[setup]] command was started by this process
+
     def __init__(self, spec, cell, rep, log):
         self.spec, self.cell, self.rep, self.log = spec, cell, rep, log
         self.run_id = f"{cell['id']}-r{rep}"
@@ -507,6 +509,7 @@ class Run:
         setup_results = []
         for cmd in self.spec["setup"]:
             check_stop()  # a parallel run was stopped: start no further command
+            self._setup_began = True
             res = self._command(cmd, ctx)
             setup_results.append({k: res[k] for k in ("cmd", "exit_code", "timed_out", "started_at",
                                                        "stopped_at", "stdout", "stderr", "location")})
@@ -938,7 +941,8 @@ class Run:
 
     def _cleanup_interrupted(self, stage, keep_workspace, prepared=False):
         """Try each cleanup step once; keep failed release recoverable and the interruption intact.
-        `prepared`: prepare had finished when the stop came before the worker started, so teardown runs."""
+        `prepared`: prepare had finished when the stop came before the worker started, so teardown runs.
+        It runs too when the stop cut a [[setup]] command short: what setup made must be torn down."""
         cleanup = self.state["interruption_cleanup"] = {"stage": stage, "at": now(), "steps": {}}
 
         def attempt(name, action):
@@ -973,7 +977,7 @@ class Run:
             # Harness.run reaps an interrupted launch and cancels container workers.
             # A completed execution can still have descendants retained for verification.
             attempt("stop_processes", stop_processes)
-            if (prepared or self.done("prepare") and self.status("execute") in TERMINAL) \
+            if (prepared or self._setup_began or self.done("prepare") and self.status("execute") in TERMINAL) \
                     and not self.done("teardown") and stage != "teardown":
                 attempt("teardown", self.stage_teardown)
             if not released():

@@ -50,10 +50,7 @@ class ShellTimeoutCase(unittest.TestCase):
         self.tmp = Path(tempfile.mkdtemp()).resolve()
         self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
         self.pidfile = self.tmp / "child.pid"
-        # Each test starts with no interruption on record.
-        patch = mock.patch.object(util, "_interruptions", 0)
-        patch.start()
-        self.addCleanup(patch.stop)
+        self.addCleanup(util.clear_stop)
         self.addCleanup(self._stop_leftover)
         # The child records its own pid, then becomes the long sleep.
         self.child = f"sh -c 'echo $$ > {self.pidfile}; exec {NAP}'"
@@ -271,34 +268,95 @@ class CancelLeavesNothing(ShellTimeoutCase):
         thread.start()
         pid = self._child_pid()
         began = time.monotonic()
-        util.note_interruption()
+        util.request_stop()
         thread.join(30)
         self.assertFalse(thread.is_alive())
         self.assertLess(time.monotonic() - began, 10)
         self.assertEqual(len(caught), 1)
         self.assertTrue(_gone(pid), f"child {pid} outlived the cancelled parallel run")
 
-    def test_an_interruption_between_two_commands_stops_the_next_one_then_lets_the_cleanup_run(self):
-        # The run's thread was not inside a command when ajx was told to stop (the worker was
-        # running, or it was between two checks): the next command must not start, and the
-        # cleanup commands after it must run, once per interruption.
+    def test_a_stop_is_answered_once_so_the_cleanup_commands_run_to_their_end(self):
         seen = []
 
-        def run():
-            util.note_interruption()
+        def attempt():
+            util.request_stop()
             try:
-                run_shell(f"touch {self.tmp}/started; sleep 611", self.tmp, timeout=120)
+                util.check_stop()  # what the runner does before it starts anything more
             except KeyboardInterrupt:
                 seen.append("stopped")
             seen.append(run_shell("sleep 0.5; echo cleaned", self.tmp, timeout=30)["stdout"])
 
-        began = time.monotonic()
-        thread = threading.Thread(target=run)
+        thread = threading.Thread(target=attempt)
         thread.start()
         thread.join(30)
         self.assertEqual(seen, ["stopped", "cleaned\n"])
-        self.assertFalse((self.tmp / "started").exists())
-        self.assertLess(time.monotonic() - began, 10)
+
+    def test_a_stop_that_came_just_before_teardown_does_not_cut_it(self):
+        # The attempt has not answered the stop yet when its teardown command starts.
+        seen = []
+
+        def attempt():
+            util.request_stop()
+            seen.append(run_shell("sleep 0.5; echo cleaned", self.tmp, timeout=30)["stdout"])
+            try:
+                util.check_stop()
+            except KeyboardInterrupt:
+                seen.append("stopped")
+
+        thread = threading.Thread(target=attempt)
+        thread.start()
+        thread.join(30)
+        self.assertEqual(seen, ["cleaned\n", "stopped"])
+
+    def _parallel_run_stopped(self, worker, check, ready):
+        """A real `ajx run` with two attempts at once, stopped by one signal when `ready` lines are
+        in the pid file. Every process is gone, and each attempt's teardown ran to its end."""
+        (self.tmp / "task-prompt.md").write_text("x\n")
+        (self.tmp / "trial.toml").write_text(f'''[trial]
+id = "t"
+product = "p"
+workspace_root = "{self.tmp}/ws"
+repetitions = 2
+parallel = 2
+[task]
+prompt_file = "task-prompt.md"
+[adapters.quick]
+execute = ["/bin/sh", "-c", """{worker}"""]
+[[verify]]
+run = """{check}"""
+timeout = 120
+[[teardown]]
+run = "sleep 0.5; echo cleaned >> {self.tmp}/cleaned"
+[[cells]]
+id = "s"
+harness = "quick"
+''')
+        pids = self.tmp / "pids"
+        proc = subprocess.Popen([sys.executable, "-I", str(SKILL / "bin" / "ajx"), "run",
+                                 str(self.tmp / "trial.toml"), "--no-synthesis"], cwd=self.tmp,
+                                stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+        self.addCleanup(lambda: proc.poll() is None and proc.kill())
+        end = time.monotonic() + 60
+        while not pids.exists() or len(pids.read_text().split()) < ready:
+            self.assertLess(time.monotonic(), end, "the commands did not start")
+            time.sleep(0.05)
+        children = [int(pid) for pid in pids.read_text().split()]
+        self.addCleanup(lambda: [os.kill(pid, signal.SIGKILL) for pid in children if _alive(pid)])
+        began = time.monotonic()
+        proc.send_signal(signal.SIGTERM)
+        out, _ = proc.communicate(timeout=60)
+        left = [pid for pid in children if not _gone(pid)]
+        self.assertEqual(left, [], out)
+        self.assertEqual(proc.returncode, 130, out)
+        self.assertLess(time.monotonic() - began, 30, out)
+        self.assertEqual((self.tmp / "cleaned").read_text(), "cleaned\n" * 2, out)
+
+    def test_a_stopped_parallel_run_leaves_no_check_running_and_cleans_up(self):
+        nap = f"sh -c 'echo $$ >> {self.tmp}/pids; exec {NAP}' | cat"
+        self._parallel_run_stopped("true", nap, ready=2)
+
+    def test_a_parallel_run_stopped_during_the_worker_cleans_up(self):
+        self._parallel_run_stopped(f"echo $$ >> {self.tmp}/pids; exec {NAP}", "true", ready=2)
 
     def test_the_time_limit_holds_in_a_parallel_run(self):
         results = []
