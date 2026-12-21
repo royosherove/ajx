@@ -239,6 +239,9 @@ func (s *Session) run(ctx context.Context) int {
 		}
 	}
 	s.mu.Unlock()
+	if code, ok := s.refuseInputAsArtifact(); !ok {
+		return code
+	}
 	if o.Output != "" {
 		// Before the folder is claimed: a refusal for any reason must not put
 		// its result files among the trial's own.
@@ -301,6 +304,9 @@ func (s *Session) run(ctx context.Context) int {
 		s.paths.junit = filepath.Join(out, "junit.xml")
 	}
 	s.mu.Unlock()
+	if code, ok := s.refuseInputAsArtifact(); !ok {
+		return code
+	}
 	if s.lock == nil {
 		if err := s.claimOutput(out); err != nil {
 			return s.refuseOutput(err)

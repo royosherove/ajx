@@ -420,6 +420,12 @@ func TestResultPathOnAnInputFileIsRefused(t *testing.T) {
 			t.Fatal(err)
 		}
 		o := Options{Trial: trial, Output: filepath.Join(dir, "out")}
+		if c.result == "trial.toml" { // refused for another reason as well, before the trial is loaded
+			o.Policy = filepath.Join(dir, "no-such-policy.toml")
+		}
+		if c.result == "link" { // and after it is loaded
+			o.Cells = []string{"no-such-cell"}
+		}
 		if c.result != "" {
 			o.Result = filepath.Join(dir, c.result)
 		}

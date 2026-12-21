@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 
 	"github.com/royosherove/ajx/internal/runner"
+	"github.com/royosherove/ajx/internal/spec"
 	"github.com/royosherove/ajx/internal/util"
 )
 
@@ -76,20 +77,37 @@ func (s *Session) refuseOutput(err error) int {
 	return s.finish(Inconclusive, code, reason(why, SevInconclusive, err.Error(), nil))
 }
 
-func (s *Session) checkArtifactPaths() error {
-	// A result file is written whole: it must not be a file the trial reads.
-	inputs := map[string]string{"the trial file": util.S(s.sp["path"]), "the task prompt": util.S(util.Get(s.sp, "task", "prompt_path"))}
+// refuseInputAsArtifact ends the evaluation when --result or --junit names
+// the trial file or, once the trial is loaded, its task prompt: a result file
+// is written whole, so it must not be a file the trial reads. It is asked
+// before anything can be written, and then writes nothing. ok is false when
+// it refused.
+func (s *Session) refuseInputAsArtifact() (code int, ok bool) {
+	sp := s.sp
+	if sp == nil { // asked before the evaluation loads the trial: a trial that does not load names no prompt
+		sp, _ = spec.Load(s.o.Trial, spec.LoadOpts{})
+	}
+	inputs := []struct{ what, path string }{{"the trial file", s.o.Trial},
+		{"the task prompt", util.S(util.Get(sp, "task", "prompt_path"))}}
 	for _, item := range []struct{ name, path string }{{"result", s.paths.result}, {"junit", s.paths.junit}} {
 		target, err := os.Stat(item.path)
 		if err != nil {
 			continue
 		}
-		for what, input := range inputs {
-			if st, err := os.Stat(input); err == nil && os.SameFile(st, target) {
-				return fmt.Errorf("the %s artifact path is %s: %s", item.name, what, item.path)
+		for _, input := range inputs {
+			if st, err := os.Stat(input.path); err == nil && os.SameFile(st, target) {
+				s.mu.Lock()
+				s.paths.result, s.paths.junit, s.suppressWrites = "", "", true
+				s.mu.Unlock()
+				return s.finish(Inconclusive, ExitInvalid, reason("invalid_config", SevInconclusive,
+					fmt.Sprintf("the %s artifact path is %s: %s", item.name, input.what, item.path), nil)), false
 			}
 		}
 	}
+	return 0, true
+}
+
+func (s *Session) checkArtifactPaths() error {
 	seen := map[string]string{}
 	for _, item := range []struct{ name, path string }{
 		{"result", s.paths.result}, {"junit", s.paths.junit},
