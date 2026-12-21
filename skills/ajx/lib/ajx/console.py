@@ -2561,17 +2561,18 @@ def _list_ps():
 
 
 def _console_argv(command):
-    """Whether command is, word for word, how a console server is started: the ajx program, alone or as
-    the script of a Python, and then `console serve`. A shell wrapper, an editor or a search that only
-    shows those words is not."""
+    """Whether command is, word for word, how a console server is started: a program named ajx, alone or
+    as the script file of a Python, and then `console serve`. A shell wrapper, an editor or a search that
+    only shows those words is not, and neither is a Python module (`-m ajx`)."""
     if " console serve " not in f" {command} ":
         return False
     words = f" {command} ".split(" console serve ", 1)[0].split()
-    if not words or not os.path.basename(words[-1]).startswith("ajx"):
+    if not words or os.path.basename(words[-1]) != "ajx":
         return False
     if len(words) == 1:
         return True
-    return os.path.basename(words[0]).lower().startswith("python") and all(w.startswith("-") for w in words[1:-1])
+    return ("/" in words[-1] and os.path.basename(words[0].rstrip("/")).lower().startswith("python")
+            and all(w.startswith("-") for w in words[1:-1]))
 
 
 def _proven_console(pid, command, trial):
@@ -2579,8 +2580,9 @@ def _proven_console(pid, command, trial):
     whose line only looks like one. Either the command is a console's word for word (_console_argv), or
     the folder it names has a server.json for pid and pid passes the proof that `console stop <trial>`
     asks for (_is_this_console).
-    shortcut: a program or Python path with a space in it fails the first test, so such a console is
-    seen only once it has written server.json; read the argv itself (/proc, sysctl) when that matters."""
+    shortcut: a program under another name, or a program or Python path with a space in it, fails the
+    first test, so such a console is seen only while its folder has its server.json; read the argv
+    itself (/proc, sysctl) when that matters."""
     if _console_argv(command):
         return True
     try:
@@ -2590,19 +2592,24 @@ def _proven_console(pid, command, trial):
     return _pid_of(info) == pid and _is_this_console(pid, info, Path(trial))[0]
 
 
-def _scan_consoles():
+def _scan_consoles(known=0):
     """The console servers of the current user in the process table, as (pid, elapsed, trial): rows of
-    other users, zombies and look-alikes are left out."""
+    other users, zombies and look-alikes are left out. None when the process table could not be read.
+    `known` is a pid that was proven a console before: its row needs no second proof (a console removes
+    its server.json while it shuts down)."""
+    text = _list_ps()
+    if text is None:
+        return None
     found = []
-    for line in (_list_ps() or "").split("\n"):
+    for line in text.split("\n"):
         parts = line.split(None, 4)
         if len(parts) < 5 or not all(re.fullmatch(r"[0-9]+", p, re.ASCII) for p in parts[:2]):
             continue
         pid, command = int(parts[0]), parts[4].strip()
-        if pid <= 1 or int(parts[1]) != os.geteuid() or parts[2].startswith("Z"):
+        if not 1 < pid <= _PID_MAX or int(parts[1]) != os.geteuid() or parts[2].startswith("Z"):
             continue
         trial = _served_path(command)
-        if trial and _proven_console(pid, command, trial):
+        if trial and (pid == known or _proven_console(pid, command, trial)):
             found.append((pid, parts[3], trial))
     return found
 
@@ -2610,7 +2617,7 @@ def _scan_consoles():
 def list_consoles():
     """Console servers running for this user: [{pid, elapsed, trial, short, url, started_at}]."""
     found = []
-    for pid, elapsed, trial in _scan_consoles():
+    for pid, elapsed, trial in _scan_consoles() or []:
         info = read_json(Path(trial).parent / STATE_DIR / "server.json", {})
         info = info if isinstance(info, dict) else {}
         found.append({"pid": pid, "elapsed": elapsed, "trial": trial, "short": _short(Path(trial).parent),
@@ -2618,10 +2625,13 @@ def list_consoles():
     return found
 
 
-def _still_console(pid, trial):
+def _still_console(pid, trial, signalled=False):
     """Whether a fresh look at the process table shows pid as this user's console server for trial: not
-    ended, not a zombie, and not a pid that another process took over."""
-    return any(p == pid and t == trial for p, _, t in _scan_consoles())
+    ended, not a zombie, and not a pid that another process took over. None when the process table could
+    not be read, so nothing is known. `signalled`: pid was proven and signalled already, so its row is
+    enough."""
+    consoles = _scan_consoles(pid if signalled else 0)
+    return None if consoles is None else any(p == pid and t == trial for p, _, t in consoles)
 
 
 def stop_all(timeout=5, before=None):
@@ -2636,7 +2646,11 @@ def stop_all(timeout=5, before=None):
     results = []
     for c in consoles:
         pid = c["pid"]
-        if not isinstance(pid, int) or pid <= 1 or not _still_console(pid, c["trial"]):
+        still = _still_console(pid, c["trial"]) if isinstance(pid, int) and pid > 1 else False
+        if still is None:
+            results.append((c, "failed", "the process table could not be read, so no signal was sent"))
+            continue
+        if not still:
             results.append((c, "ended", ""))
             continue
         try:
@@ -2663,7 +2677,7 @@ def stop_all(timeout=5, before=None):
         time.sleep(0.1)
     # A zombie still has its pid but is no console any more.
     return [(r[0], "failed", "it was still running after the signal")
-            if running(r) and _still_console(r[0]["pid"], r[0]["trial"]) else r for r in results]
+            if running(r) and _still_console(r[0]["pid"], r[0]["trial"], True) is not False else r for r in results]
 
 
 def copy_demo(dest, force=False):

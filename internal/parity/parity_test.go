@@ -834,7 +834,16 @@ func TestParityConsoleList(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { hold.Close(); wrapper.Process.Kill(); wrapper.Wait() }()
-	time.Sleep(300 * time.Millisecond)
+	for i := 0; ; i++ { // until the shell shows its own command line
+		row, _ := exec.Command("ps", "-ww", "-o", "command=", "-p", fmt.Sprint(wrapper.Process.Pid)).Output()
+		if strings.Contains(string(row), " console serve ") {
+			break
+		}
+		if i > 50 {
+			t.Fatalf("the look-alike never showed its command line: %q", row)
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
 	ours := func(which string) string {
 		r := runCLI(t, which, base, "console", "list", "--json")
 		var rows []map[string]any

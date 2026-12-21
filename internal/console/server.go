@@ -1047,20 +1047,20 @@ type psConsole struct {
 }
 
 // consoleArgv reports whether command is, word for word, how a console server
-// is started: the ajx program, alone or as the script of a Python, and then
-// `console serve`. A shell wrapper, an editor or a search that only shows
-// those words is not.
+// is started: a program named ajx, alone or as the script file of a Python,
+// and then `console serve`. A shell wrapper, an editor or a search that only
+// shows those words is not, and neither is a Python module (`-m ajx`).
 func consoleArgv(command string) bool {
 	head, _, ok := strings.Cut(" "+command+" ", " console serve ")
 	words := strings.Fields(head)
 	n := len(words)
-	if !ok || n == 0 || !strings.HasPrefix(filepath.Base(words[n-1]), "ajx") {
+	if !ok || n == 0 || filepath.Base(words[n-1]) != "ajx" || strings.HasSuffix(words[n-1], "/") {
 		return false
 	}
 	if n == 1 {
 		return true
 	}
-	if !strings.HasPrefix(strings.ToLower(filepath.Base(words[0])), "python") {
+	if !strings.Contains(words[n-1], "/") || !strings.HasPrefix(strings.ToLower(filepath.Base(words[0])), "python") {
 		return false
 	}
 	for _, flag := range words[1 : n-1] {
@@ -1076,9 +1076,10 @@ func consoleArgv(command string) bool {
 // Either the command is a console's word for word (consoleArgv), or the
 // folder it names has a server.json for pid and pid passes the proof that
 // `console stop <trial>` asks for (isThisConsole).
-// shortcut: a program or Python path with a space in it fails the first test,
-// so such a console is seen only once it has written server.json; read the
-// argv itself (/proc, sysctl) when that matters.
+// shortcut: a program under another name, or a program or Python path with a
+// space in it, fails the first test, so such a console is seen only while its
+// folder has its server.json; read the argv itself (/proc, sysctl) when that
+// matters.
 func provenConsole(pid int, command, trial string) bool {
 	if consoleArgv(command) {
 		return true
@@ -1093,10 +1094,13 @@ func provenConsole(pid int, command, trial string) bool {
 
 // scanConsoles reads the process table for the console servers of the
 // current user: rows of other users, zombies and look-alikes are left out.
-func scanConsoles() []psConsole {
+// The second result is false when the process table could not be read.
+// known, when not 0, is a pid that was proven a console before: its row needs
+// no second proof (a console removes its server.json while it shuts down).
+func scanConsoles(known int) ([]psConsole, bool) {
 	text, err := listPS()
 	if err != nil {
-		return nil
+		return nil, false
 	}
 	me := os.Geteuid()
 	var found []psConsole
@@ -1107,7 +1111,7 @@ func scanConsoles() []psConsole {
 		}
 		pid, err := strconv.Atoi(parts[0])
 		uid, uidErr := strconv.Atoi(parts[1])
-		if err != nil || uidErr != nil || pid <= 1 || uid != me || strings.HasPrefix(parts[2], "Z") {
+		if err != nil || uidErr != nil || pid <= 1 || pid > 1<<31-1 || uid != me || strings.HasPrefix(parts[2], "Z") {
 			continue
 		}
 		command := strings.TrimSpace(line)
@@ -1115,19 +1119,20 @@ func scanConsoles() []psConsole {
 			command = strings.TrimSpace(strings.TrimPrefix(command, field))
 		}
 		trial := servedPath(command)
-		if trial == "" || !provenConsole(pid, command, trial) {
+		if trial == "" || (pid != known && !provenConsole(pid, command, trial)) {
 			continue
 		}
 		found = append(found, psConsole{pid: pid, elapsed: parts[3], trial: trial})
 	}
-	return found
+	return found, true
 }
 
 // ListConsoles lists console servers running for this user, from either CLI:
 // [{pid, elapsed, trial, short, url, started_at}].
 func ListConsoles() []M {
 	found := []M{}
-	for _, c := range scanConsoles() {
+	consoles, _ := scanConsoles(0)
+	for _, c := range consoles {
 		info := readMap(filepath.Join(filepath.Dir(c.trial), StateDirName, "server.json"))
 		var link any
 		if p, _ := intOf(info["pid"]); p == c.pid {
@@ -1154,14 +1159,21 @@ var stopWait = 5 * time.Second
 
 // stillConsole reports whether a fresh look at the process table shows pid
 // as this user's console server for trial: not ended, not a zombie, and not
-// a pid that another process took over.
-func stillConsole(pid int, trial string) bool {
-	for _, c := range scanConsoles() {
+// a pid that another process took over. The second result is false when the
+// process table could not be read, so nothing is known. signalled says that
+// pid was proven and signalled already, so its row is enough.
+func stillConsole(pid int, trial string, signalled bool) (bool, bool) {
+	known := 0
+	if signalled {
+		known = pid
+	}
+	consoles, ok := scanConsoles(known)
+	for _, c := range consoles {
 		if c.pid == pid && c.trial == trial {
-			return true
+			return true, ok
 		}
 	}
-	return false
+	return false, ok
 }
 
 // StopAll stops every console server of the current user (never a run) and
@@ -1178,7 +1190,13 @@ func StopAll(before func(consoles []M)) []StopOutcome {
 	for i, c := range consoles {
 		results[i] = StopOutcome{Console: c, Outcome: "ended"}
 		pid := util.Int(c["pid"], 0)
-		if pid <= 1 || !stillConsole(pid, util.S(c["trial"])) {
+		if pid <= 1 {
+			continue
+		}
+		if still, known := stillConsole(pid, util.S(c["trial"]), false); !known {
+			results[i].Outcome, results[i].Why = "failed", "the process table could not be read, so no signal was sent"
+			continue
+		} else if !still {
 			continue
 		}
 		if err := terminate(pid); err != nil {
@@ -1205,8 +1223,11 @@ func StopAll(before func(consoles []M)) []StopOutcome {
 		time.Sleep(100 * time.Millisecond)
 	}
 	for i, r := range results {
+		if !running(r) {
+			continue
+		}
 		// A zombie still has its pid but is no console any more.
-		if running(r) && stillConsole(util.Int(r.Console["pid"], 0), util.S(r.Console["trial"])) {
+		if still, known := stillConsole(util.Int(r.Console["pid"], 0), util.S(r.Console["trial"]), true); still || !known {
 			results[i].Outcome, results[i].Why = "failed", "it was still running after the signal"
 		}
 	}

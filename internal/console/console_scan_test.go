@@ -111,6 +111,9 @@ func TestListTakesOnlyThisUsersRealConsoles(t *testing.T) {
 		fmt.Sprintf("  211 %5d S    00:21 ajx console open /w/go --foreground", me),
 		fmt.Sprintf("  212 %5d S    00:22 /usr/bin/python3 /tools/other console serve /w/x/trial.toml", me),
 		fmt.Sprintf("    1 %5d S    00:23 ajx console serve /w/init/trial.toml", me),
+		fmt.Sprintf("  215 %5d S    00:25 python3 -m ajx console serve /w/module/trial.toml", me),
+		fmt.Sprintf("  216 %5d S    00:26 /usr/local/bin/ajx-lint console serve /w/lint/trial.toml", me),
+		fmt.Sprintf("  4294967297 %5d S 00:27 /usr/local/bin/ajx console serve /w/big/trial.toml", me),
 		"garbage", "", "  x y S z ajx console serve /w/bad/trial.toml",
 		"  213 notanumber S 00:24 ajx console serve /w/bad/trial.toml",
 	}
@@ -187,7 +190,9 @@ func TestStopAllSignalsOnlyWhatIsStillAConsole(t *testing.T) {
 }
 
 func TestStopAllLeavesLookAlikesAndSaysWhatKeptRunning(t *testing.T) {
-	shortStopWait(t)
+	saved := stopWait
+	stopWait = 4 * time.Second // a real console may take seconds to shut down
+	t.Cleanup(func() { stopWait = saved })
 	d, silent, stubborn := newDemo(t, "0"), newDemo(t, "0"), newDemo(t, "0")
 	info, err := OpenConsole(d.trial, OpenOpts{})
 	if err != nil {
@@ -201,16 +206,15 @@ func TestStopAllLeavesLookAlikesAndSaysWhatKeptRunning(t *testing.T) {
 	quiet, quietRuns := standIn(t, fakeAjx(t), "console", "serve", silent.trial, "--port", "0")
 	writeServerFile(t, silent.trial, M{"pid": quiet, "port": deadPort(t), "token": "old", "trial": silent.trial})
 	deaf := filepath.Join(resolvePath(t.TempDir()), "ajx")
-	if err := os.WriteFile(deaf, []byte("#!/bin/sh\ntrap '' TERM\nread line\n"), 0o755); err != nil {
+	if err := os.WriteFile(deaf, []byte("#!/bin/sh\ntrap '' TERM\n: > \"$0.ready\"\nread line\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	hung, hungRuns := standIn(t, deaf, "console", "serve", stubborn.trial, "--port", "0")
 	writeServerFile(t, stubborn.trial, M{"pid": hung, "port": deadPort(t), "token": "old", "trial": stubborn.trial})
 	until(t, 5*time.Second, func() bool {
-		return servesTrial(quiet, silent.trial) && servesTrial(hung, stubborn.trial) &&
+		return servesTrial(quiet, silent.trial) && servesTrial(hung, stubborn.trial) && exists(deaf+".ready") &&
 			strings.Contains(firstOf(psCommand(wrapper)), " console serve ")
 	})
-	time.Sleep(300 * time.Millisecond) // let the stubborn one set its trap
 	onlyPids(t, real, wrapper, quiet, hung)
 
 	listed := pidsOf(ListConsoles())
@@ -256,7 +260,7 @@ func TestAZombieIsNoConsole(t *testing.T) {
 	if got := ListConsoles(); len(got) != 0 {
 		t.Fatalf("a zombie was listed as a console: %v", got)
 	}
-	if stillConsole(pid, d.trial) {
+	if still, known := stillConsole(pid, d.trial, false); still || !known {
 		t.Fatal("a zombie counts as a running console")
 	}
 }
@@ -270,4 +274,25 @@ func has(pids []int, pid int) bool {
 		}
 	}
 	return false
+}
+
+func TestStopAllSendsNoSignalWhenTheSecondLookFails(t *testing.T) {
+	shortStopWait(t)
+	pid := deadPids(t, 1)[0]
+	row := fmt.Sprintf("%7d %5d Ss 00:10 /usr/local/bin/ajx console serve /w/a/trial.toml --port 0\n", pid, os.Geteuid())
+	saved, looks := listPS, 0
+	listPS = func() (string, error) {
+		looks++
+		if looks > 1 {
+			return "", fmt.Errorf("ps: cannot run")
+		}
+		return row, nil
+	}
+	t.Cleanup(func() { listPS = saved })
+	sent := recordSignals(t, nil)
+	results := StopAll(nil)
+	if len(*sent) != 0 || len(results) != 1 || results[0].Outcome != "failed" ||
+		results[0].Why != "the process table could not be read, so no signal was sent" {
+		t.Fatalf("signalled %v, results %+v", *sent, results)
+	}
 }

@@ -1316,6 +1316,9 @@ class ConsoleScanTest(DemoCase):
             f"  211 {me:5} S    00:21 ajx console open /w/go --foreground",
             f"  212 {me:5} S    00:22 /usr/bin/python3 /tools/other console serve /w/x/trial.toml",
             f"    1 {me:5} S    00:23 ajx console serve /w/init/trial.toml",
+            f"  215 {me:5} S    00:25 python3 -m ajx console serve /w/module/trial.toml",
+            f"  216 {me:5} S    00:26 /usr/local/bin/ajx-lint console serve /w/lint/trial.toml",
+            f"  4294967297 {me:5} S 00:27 /usr/local/bin/ajx console serve /w/big/trial.toml",
             "garbage", "", "  x y S z ajx console serve /w/bad/trial.toml",
             "  213 notanumber S 00:24 ajx console serve /w/bad/trial.toml",
         ]
@@ -1377,17 +1380,17 @@ class ConsoleScanTest(DemoCase):
         wrapper = self._stand_in("/bin/sh", "-c", f"read line; : ajx console serve {self.trial} --port 0")
         # A console that does not answer, and one that also ignores the signal.
         quiet = self._stand_in(self._script("quiet", "#!/bin/sh\nread line\n"), "console", "serve", str(silent), "--port", "0")
-        hung = self._stand_in(self._script("deaf", "#!/bin/sh\ntrap '' TERM\nread line\n"), "console", "serve",
+        hung = self._stand_in(self._script("deaf", "#!/bin/sh\ntrap '' TERM\n: > \"$0.ready\"\nread line\n"), "console", "serve",
                               str(stubborn), "--port", "0")
         self._server_file(silent, quiet.pid)
         self._server_file(stubborn, hung.pid)
         _until(lambda: console._serves_trial(quiet.pid, silent) and console._serves_trial(hung.pid, stubborn)
+               and (self.tmp / "deaf" / "ajx.ready").exists()
                and " console serve " in (console._ps_command(wrapper.pid) or ""), 5)
-        time.sleep(0.3)   # let the stubborn one set its trap
         self._only(info["pid"], wrapper.pid, quiet.pid, hung.pid)
 
         self.assertEqual(sorted(c["pid"] for c in console.list_consoles()), sorted([info["pid"], quiet.pid, hung.pid]))
-        outcome = {c["pid"]: result for c, result, _ in console.stop_all(timeout=0.5)}
+        outcome = {c["pid"]: result for c, result, _ in console.stop_all(timeout=4)}
         self.assertEqual(outcome, {info["pid"]: "stopped", quiet.pid: "stopped", hung.pid: "failed"})
         self.assertIsNone(console.server_info(self.trial))
         quiet.wait(5)
@@ -1403,12 +1406,21 @@ class ConsoleScanTest(DemoCase):
                                       text=True).stdout.strip().startswith("Z"), 5)
         self._only(proc.pid)
         self.assertEqual(console.list_consoles(), [])
-        self.assertFalse(console._still_console(proc.pid, str(self.trial)))
+        self.assertIs(console._still_console(proc.pid, str(self.trial)), False)
 
     def test_a_process_table_that_cannot_be_read_lists_nothing(self):
         self._canned(None)
         self.assertEqual(console.list_consoles(), [])
         self.assertEqual(console.stop_all(), [])
+
+    def test_stop_all_sends_no_signal_when_the_second_look_fails(self):
+        row = f"3000001 {os.geteuid():5} Ss 00:10 /usr/local/bin/ajx console serve /w/a/trial.toml --port 0\n"
+        self._canned(row, None)
+        sent = self._signals({})
+        results = console.stop_all(timeout=0.3)
+        self.assertEqual(sent, [])
+        self.assertEqual([(outcome, why) for _, outcome, why in results],
+                         [("failed", "the process table could not be read, so no signal was sent")])
 
 
 class ShellStartupTest(DemoCase):
