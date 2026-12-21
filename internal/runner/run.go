@@ -1414,7 +1414,7 @@ func (r *Run) stageArchive() error {
 			if lexists(target) {
 				// A copy the state does not know. Remove it only when nothing is in it
 				// that the folder coming in lacks (a retried prepare); else keep it.
-				if treeCovers(src, target) {
+				if treeCovers(src, target, false) {
 					if err := removeOwnTree(target); err != nil {
 						return err
 					}
@@ -1434,7 +1434,7 @@ func (r *Run) stageArchive() error {
 			if copied, err = moveTree(src, target); err != nil {
 				message := fmt.Sprintf("could not move %s into the run folder: %s. That folder is untouched.", src, pyMessage(err))
 				if len(left)+len(differs) > 0 {
-					message += " Also: " + archiveLeftMessage(r.RunDir, left, differs)
+					message += " Also: " + archiveLeftMessage(left, differs)
 				}
 				return runtimeErr("%s", message)
 			}
@@ -1447,14 +1447,14 @@ func (r *Run) stageArchive() error {
 			}
 		}
 		if copied {
-			if !treeCovers(target, src) {
+			if !treeCovers(target, src, true) {
 				differs = append(differs, fmt.Sprintf("%s (copy: %s)", src, target))
 			} else if err := os.RemoveAll(src); err != nil {
 				reason := err.Error()
 				if errors.Is(err, os.ErrPermission) {
 					reason = "permission denied"
 				}
-				left = append(left, fmt.Sprintf("%s (%s)", src, reason))
+				left = append(left, fmt.Sprintf("%s (%s; copy: %s)", src, reason, target))
 			}
 		}
 	}
@@ -1504,25 +1504,27 @@ func (r *Run) stageArchive() error {
 		}
 	}
 	if len(left)+len(differs) > 0 {
-		return runtimeErr("%s", archiveLeftMessage(r.RunDir, left, differs))
+		return runtimeErr("%s", archiveLeftMessage(left, differs))
 	}
 	return nil
 }
 
 // archiveLeftMessage says what a finished copy left behind (Python
 // runner._archive_left_message).
-func archiveLeftMessage(runDir string, left, differs []string) string {
+func archiveLeftMessage(left, differs []string) string {
 	var parts []string
 	if len(left) > 0 {
-		parts = append(parts, "the run's files are complete in "+runDir+", but the original could not be removed: "+
-			strings.Join(left, ", ")+". Nothing is lost. Remove it by hand (read-only folders need `chmod -R u+w` first; "+
-			"files made by another user, such as root in a container, need that user). Running the same command again "+
-			"is safe: it only tries the removal again.")
+		parts = append(parts, "a complete copy is in the run folder, but the original could not be removed: "+
+			strings.Join(left, ", ")+". Nothing is lost. To finish, make the original removable (`chmod -R u+w` for "+
+			"read-only folders; files made by another user, such as root in a container, need that user) and run the "+
+			"same command again: ajx compares the original with the copy first and removes it only when the copy holds "+
+			"all of it. Running the same command again is always safe.")
 	}
 	if len(differs) > 0 {
-		parts = append(parts, "the original holds files its copy in the run folder lacks, so ajx removed neither: "+
-			strings.Join(differs, ", ")+". Something changed one of them after the copy was made. Compare the two and "+
-			"keep what you need before you remove the original; ajx will not remove it while it holds more.")
+		parts = append(parts, "the original differs from its copy in the run folder (a file is missing in the copy, "+
+			"or changed), so ajx removed neither: "+strings.Join(differs, ", ")+". Something wrote to one of them "+
+			"during or after the copy. Compare the two and keep what you need before you remove the original; ajx "+
+			"will not remove it while it differs.")
 	}
 	return strings.Join(parts, " Also: ")
 }

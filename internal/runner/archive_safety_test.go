@@ -141,14 +141,14 @@ func TestTreeCoversWantsTheSameKindOfThing(t *testing.T) {
 	}
 	_ = os.WriteFile(filepath.Join(a, "f"), []byte("x"), 0o644)
 	_ = os.WriteFile(filepath.Join(b, "f"), []byte("x"), 0o644)
-	if !treeCovers(a, b) || !treeCovers(b, a) {
+	if !treeCovers(a, b, true) || !treeCovers(b, a, true) {
 		t.Fatal("equal trees do not cover each other")
 	}
 	_ = os.Remove(filepath.Join(a, "f"))
 	if err := os.Symlink(filepath.Join(b, "f"), filepath.Join(a, "f")); err != nil {
 		t.Fatal(err)
 	}
-	if treeCovers(a, b) {
+	if treeCovers(a, b, false) {
 		t.Fatal("a link was taken for the file it points at")
 	}
 	_ = os.Remove(filepath.Join(a, "sub"))
@@ -157,7 +157,7 @@ func TestTreeCoversWantsTheSameKindOfThing(t *testing.T) {
 	if err := os.Symlink(filepath.Join(b, "sub"), filepath.Join(a, "sub")); err != nil {
 		t.Fatal(err)
 	}
-	if treeCovers(a, b) {
+	if treeCovers(a, b, false) {
 		t.Fatal("a link was taken for the folder it points at")
 	}
 }
@@ -185,11 +185,31 @@ func TestArchiveFinishesOnceTheOriginalCanBeRemoved(t *testing.T) {
 		}
 		goMatrix(t, path, []string{"archive"})
 		st = readMapT(t, filepath.Join(runDir, "state.json"))
-		if message := util.S(util.Get(st, "stages", "archive", "error")); !exists(extra) || !strings.Contains(message, "holds files its copy in the run folder lacks") ||
-			strings.Contains(message, "Nothing is lost") || strings.Contains(message, "Remove it by hand") {
+		if message := util.S(util.Get(st, "stages", "archive", "error")); !exists(extra) || !strings.Contains(message, "differs from its copy in the run folder") ||
+			strings.Contains(message, "Nothing is lost") {
 			t.Fatalf("an original with a file the copy lacks: exists=%v %q", exists(extra), message)
 		}
 		if err := os.Remove(extra); err != nil {
+			t.Fatal(err)
+		}
+		// A file changed after the copy (same name, other content) keeps the original too.
+		if err := os.WriteFile(filepath.Join(original, "top.txt"), []byte("top\nnewer\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		goMatrix(t, path, []string{"archive"})
+		st = readMapT(t, filepath.Join(runDir, "state.json"))
+		if data, _ := os.ReadFile(filepath.Join(original, "top.txt")); string(data) != "top\nnewer\n" ||
+			!strings.Contains(util.S(util.Get(st, "stages", "archive", "error")), "differs from its copy") {
+			t.Fatalf("a changed file in the original: %q %v", data, util.Get(st, "stages", "archive"))
+		}
+		if err := os.WriteFile(filepath.Join(original, "top.txt"), []byte("top\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		copyInfo, err := os.Stat(filepath.Join(runDir, "workspace", "top.txt"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chtimes(filepath.Join(original, "top.txt"), copyInfo.ModTime(), copyInfo.ModTime()); err != nil {
 			t.Fatal(err)
 		}
 	}

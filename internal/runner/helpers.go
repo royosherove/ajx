@@ -282,8 +282,10 @@ func removeOwnTree(path string) error {
 
 // treeCovers reports whether every name under old is also under src as the
 // same kind of thing (file, folder, link), so that putting src in old's place
-// drops nothing. What cannot be read is not covered.
-func treeCovers(src, old string) bool {
+// drops nothing. With same, a file must also have old's size and modification
+// second and a link old's target: src is then a copy of old, not only a
+// namesake. What cannot be read is not covered.
+func treeCovers(src, old string, same bool) bool {
 	st, err := os.Lstat(old)
 	if err != nil {
 		return false
@@ -296,14 +298,22 @@ func treeCovers(src, old string) bool {
 		return false
 	}
 	if !st.IsDir() {
-		return true
+		if !same {
+			return true
+		}
+		if st.Mode()&os.ModeSymlink != 0 {
+			a, errA := os.Readlink(src)
+			b, errB := os.Readlink(old)
+			return errA == nil && errB == nil && a == b
+		}
+		return in.Size() == st.Size() && in.ModTime().Unix() == st.ModTime().Unix()
 	}
 	entries, err := os.ReadDir(old)
 	if err != nil {
 		return false
 	}
 	for _, e := range entries {
-		if !treeCovers(filepath.Join(src, e.Name()), filepath.Join(old, e.Name())) {
+		if !treeCovers(filepath.Join(src, e.Name()), filepath.Join(old, e.Name()), same) {
 			return false
 		}
 	}

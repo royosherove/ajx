@@ -364,22 +364,26 @@ def _remove_own_tree(path):
     shutil.rmtree(path)
 
 
-def _tree_covers(src, old):
+def _tree_covers(src, old, same=False):
     """Whether every name under old is also under src as the same kind of thing (file, folder,
-    link), so that putting src in old's place drops nothing. What cannot be read is not covered."""
+    link), so that putting src in old's place drops nothing. With same, a file must also have old's
+    size and modification second and a link old's target: src is then a copy of old, not only a
+    namesake. What cannot be read is not covered."""
     try:
-        kind = stat.S_IFMT(os.lstat(old).st_mode)
-        if stat.S_IFMT(os.lstat(src).st_mode) != kind:  # a link to a file or folder holds nothing itself
+        was, now_ = os.lstat(old), os.lstat(src)
+        kind = stat.S_IFMT(was.st_mode)
+        if stat.S_IFMT(now_.st_mode) != kind:  # a link to a file or folder holds nothing itself
             return False
-    except OSError:
-        return False
-    if not stat.S_ISDIR(kind):
-        return True
-    try:
+        if not stat.S_ISDIR(kind):
+            if not same:
+                return True
+            if stat.S_ISLNK(kind):
+                return os.readlink(src) == os.readlink(old)
+            return now_.st_size == was.st_size and int(now_.st_mtime) == int(was.st_mtime)
         names = os.listdir(old)
     except OSError:
         return False
-    return all(_tree_covers(os.path.join(src, name), os.path.join(old, name)) for name in names)
+    return all(_tree_covers(os.path.join(src, name), os.path.join(old, name), same) for name in names)
 
 
 def _free_name(prefix):
@@ -390,20 +394,22 @@ def _free_name(prefix):
     return f"{prefix}{n}"
 
 
-def _archive_left_message(run_dir, left, differs):
+def _archive_left_message(left, differs):
     """What a finished copy left behind (Go runner.archiveLeftMessage)."""
     parts = []
     if left:
         parts.append(
-            f"the run's files are complete in {run_dir}, but the original could not be removed: "
-            f"{', '.join(left)}. Nothing is lost. Remove it by hand (read-only folders need `chmod -R u+w` first; "
-            "files made by another user, such as root in a container, need that user). Running the same command again "
-            "is safe: it only tries the removal again.")
+            "a complete copy is in the run folder, but the original could not be removed: "
+            f"{', '.join(left)}. Nothing is lost. To finish, make the original removable (`chmod -R u+w` for "
+            "read-only folders; files made by another user, such as root in a container, need that user) and run the "
+            "same command again: ajx compares the original with the copy first and removes it only when the copy holds "
+            "all of it. Running the same command again is always safe.")
     if differs:
         parts.append(
-            "the original holds files its copy in the run folder lacks, so ajx removed neither: "
-            f"{', '.join(differs)}. Something changed one of them after the copy was made. Compare the two and "
-            "keep what you need before you remove the original; ajx will not remove it while it holds more.")
+            "the original differs from its copy in the run folder (a file is missing in the copy, "
+            f"or changed), so ajx removed neither: {', '.join(differs)}. Something wrote to one of them "
+            "during or after the copy. Compare the two and keep what you need before you remove the original; ajx "
+            "will not remove it while it differs.")
     return " Also: ".join(parts)
 
 
@@ -980,13 +986,13 @@ class Run:
                 except OSError as exc:  # shutil.Error is an OSError
                     message = f"could not move {src} into the run folder: {exc}. That folder is untouched."
                     if left or differs:
-                        message += " Also: " + _archive_left_message(self.run_dir, left, differs)
+                        message += " Also: " + _archive_left_message(left, differs)
                     raise RuntimeError(message) from exc
             if moved.get(key) != target:
                 moved[key] = target
                 self.state["archived"] = dict(moved)
                 self.save()  # Keep moved evidence findable even if a later cleanup step fails.
-            if copied and not _tree_covers(target, src):
+            if copied and not _tree_covers(target, src, same=True):
                 differs.append(f"{src} (copy: {target})")
             elif copied:
                 try:
@@ -996,7 +1002,7 @@ class Run:
                         shutil.rmtree(src)
                 except OSError as exc:
                     reason = "permission denied" if isinstance(exc, PermissionError) else str(exc)
-                    left.append(f"{src} ({reason})")
+                    left.append(f"{src} ({reason}; copy: {target})")
         if paths.get("cache_dir") and Path(paths["cache_dir"]).exists() \
                 and (self.state.get("owned_paths") is None or paths["cache_dir"] in self.state["owned_paths"]):
             shutil.rmtree(paths["cache_dir"], ignore_errors=True)
@@ -1021,7 +1027,7 @@ class Run:
             if changed:
                 write_json(self.run_dir / name, data)
         if left or differs:
-            raise RuntimeError(_archive_left_message(self.run_dir, left, differs))
+            raise RuntimeError(_archive_left_message(left, differs))
 
     # ------------------------------------------------------------------ driver
 

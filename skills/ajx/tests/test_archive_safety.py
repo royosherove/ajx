@@ -100,10 +100,17 @@ class ArchiveSafetyTest(unittest.TestCase):
             state, _ = self.go(path, ["archive"])
             self.assertTrue(extra.exists())
             message = state["stages"]["archive"]["error"]
-            self.assertIn("holds files its copy in the run folder lacks", message)
+            self.assertIn("differs from its copy in the run folder", message)
             self.assertNotIn("Nothing is lost", message)
-            self.assertNotIn("Remove it by hand", message)
             extra.unlink()
+            # A file changed after the copy (same name, other content) keeps the original too.
+            (original / "top.txt").write_text("top\nnewer\n")
+            state, _ = self.go(path, ["archive"])
+            self.assertEqual((original / "top.txt").read_text(), "top\nnewer\n")
+            self.assertIn("differs from its copy", state["stages"]["archive"]["error"])
+            (original / "top.txt").write_text("top\n")
+            copied = (self.run_dir / "workspace" / "top.txt").stat()
+            os.utime(original / "top.txt", ns=(copied.st_mtime_ns, copied.st_mtime_ns))
         state, _ = self.go(path, ["archive"])
         self.assertEqual(state["stages"]["archive"]["status"], "done")
         self.assertFalse(original.exists())
@@ -171,7 +178,7 @@ class ArchiveSafetyTest(unittest.TestCase):
         for folder in (a, b):
             (folder / "sub").mkdir(parents=True)
             (folder / "f").write_text("x")
-        self.assertTrue(runner._tree_covers(str(a), str(b)) and runner._tree_covers(str(b), str(a)))
+        self.assertTrue(runner._tree_covers(str(a), str(b), same=True) and runner._tree_covers(str(b), str(a), same=True))
         (a / "f").unlink()
         (a / "f").symlink_to(b / "f")
         self.assertFalse(runner._tree_covers(str(a), str(b)))  # a link is not the file it points at
