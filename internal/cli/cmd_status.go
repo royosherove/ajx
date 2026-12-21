@@ -188,8 +188,13 @@ func readRun(d string) (runRow, []string, error) {
 		return row, nil, err
 	}
 	row.state = state
-	// as `ajx ci` reads it: preparation or execution was attempted
+	// as `ajx ci` reads it: preparation or execution was attempted, or the
+	// folder holds evidence beside its state
 	row.started = util.Truthy(state["paths"]) || util.Truthy(state["execute"]) || util.Truthy(state["setup_started"])
+	entries, _ := os.ReadDir(d)
+	for _, e := range entries {
+		row.started = row.started || (e.Name() != "state.json" && e.Name() != "state.json.tmp")
+	}
 	stages := util.MapOr(row.state["stages"])
 	row.stages = util.M{}
 	row.liveness = util.S(statusRunner(filepath.Dir(filepath.Dir(d)))["state"])

@@ -113,12 +113,24 @@ func TestResultsDoesNotCallAnAttemptWithLostStagesNotStarted(t *testing.T) {
 		[]byte(`{"stages": {}, "paths": {"workspace": "/x"}, "execute": {"pid": 1}}`), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	code, text, _ := run(t, "results", out, "--json")
-	rows := util.Maps(decode(t, text)["runs"])
-	if code != 0 || len(rows) != 2 || rows[1]["state"] != "unfinished" || rows[1]["problems"] == nil {
-		t.Fatalf("results: code=%d %s", code, text)
+	check := func() {
+		t.Helper()
+		code, text, _ := run(t, "results", out, "--json")
+		rows := util.Maps(decode(t, text)["runs"])
+		if code != 0 || len(rows) != 2 || rows[1]["state"] != "unfinished" || rows[1]["problems"] == nil {
+			t.Fatalf("results: code=%d %s", code, text)
+		}
 	}
-	_, text, _ = run(t, "status", out, "--json")
+	check()
+	// the same for a wiped state beside saved evidence
+	if err := os.WriteFile(filepath.Join(next, "state.json"), []byte(`{"stages": {}}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(next, "verify.json"), []byte(`{"outcome": "succeeded"}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	check()
+	_, text, _ := run(t, "status", out, "--json")
 	if util.Maps(decode(t, text)["runs"])[1]["started"] != true {
 		t.Fatalf("status --json: %s", text)
 	}
