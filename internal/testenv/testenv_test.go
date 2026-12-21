@@ -98,10 +98,11 @@ func TestGuardRefusesAndReportsAnAgentProgram(t *testing.T) {
 	if out, err := exec.Command("aws", "sts", "get-caller-identity").CombinedOutput(); err == nil || !strings.Contains(string(out), "real aws blocked") {
 		t.Errorf("aws was not refused: %s %v", out, err)
 	}
+	_ = exec.Command("aws", "ssm", "put-parameter", "--value", "line one\nclaude -p on a line of its own").Run()
 	if got := AgentCalls(dir); len(got) != 0 {
 		t.Errorf("an aws call was counted as an agent launch: %v", got)
 	}
-	if err := os.WriteFile(filepath.Join(dir, "synthetic-agent"), []byte("#!/bin/sh\necho \"$(basename \"$0\") $*\" >> \"$(dirname \"$0\")/calls\"\nexit 97\n"), 0o755); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, "synthetic-agent"), []byte("#!/bin/sh\necho \"call $(basename \"$0\") $*\" >> \"$(dirname \"$0\")/calls\"\nexit 97\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	if err := exec.Command("synthetic-agent", "-p", "hello").Run(); err == nil {

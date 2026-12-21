@@ -89,7 +89,8 @@ class GuardTest(unittest.TestCase):
             self.assertIn(text, out)
 
     def test_aws_is_refused_without_failing_the_run(self):
-        code, out = self._child('print(subprocess.run(["aws", "sts", "get-caller-identity"], capture_output=True, text=True).stderr)')
+        code, out = self._child('print(subprocess.run(["aws", "sts", "get-caller-identity", "--x", "one\\nclaude -p on its own line"],'
+                                ' capture_output=True, text=True).stderr)')
         self.assertEqual((code, "real aws blocked" in out, "agent program" in out), (0, True, False), out)
 
     def test_a_tests_own_fake_answers_the_version_question_only(self):
@@ -107,7 +108,12 @@ class GuardTest(unittest.TestCase):
         done = subprocess.run([sys.executable, "-c", 'import _guard, subprocess; subprocess.run(["aws", "shared-marker"])'],
                               env=env, capture_output=True, text=True, timeout=120)
         self.assertEqual(done.returncode, 0, done.stderr)
-        self.assertIn("aws shared-marker", (_guard.FOLDER / "calls").read_text().splitlines())
+        self.assertIn("call aws shared-marker", (_guard.FOLDER / "calls").read_text().splitlines())
+
+    def test_a_forked_child_leaves_the_guard_to_its_parent(self):
+        code, out = self._child('pid = os.fork()\nif pid == 0:\n    sys.exit(0)\nos.waitpid(pid, 0)\n'
+                                'print("guard kept:", _guard.FOLDER.is_dir())')
+        self.assertEqual((code, "guard kept: True" in out), (0, True), out)
 
     def test_a_folder_that_is_not_the_parents_guard_is_not_shared(self):
         # Neither an empty folder nor what a killed run leaves (the stand-ins and its own pid): the

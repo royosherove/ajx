@@ -91,7 +91,7 @@ func Guard() func(code int) int {
 	if err != nil {
 		panic(err)
 	}
-	script := "#!/bin/sh\necho \"${0##*/} $*\" >> \"${0%/*}/calls\"\n" +
+	script := "#!/bin/sh\nprintf 'call %s %s\\n' \"${0##*/}\" \"$*\" >> \"${0%/*}/calls\"\n" +
 		"echo \"ajx tests: real ${0##*/} blocked\" >&2\nexit 97\n"
 	for _, name := range Programs() {
 		if err := os.WriteFile(filepath.Join(dir, name), []byte(script), 0o755); err != nil {
@@ -128,6 +128,9 @@ var systemPath struct {
 // themselves would start an agent CLI or aws installed there, past the guard.
 func SystemPath() string {
 	systemPath.once.Do(func() {
+		if os.Getenv(guardEnv) == "" {
+			panic("testenv.SystemPath: the test binary did not start behind Guard")
+		}
 		into := filepath.Join(os.Getenv(guardEnv), "system-"+strconv.Itoa(os.Getpid()))
 		systemPath.value = without(Programs(), []string{"/usr/bin", "/bin"}, into)
 	})
@@ -208,8 +211,9 @@ func AgentCalls(dir string) []string {
 	data, _ := os.ReadFile(filepath.Join(dir, "calls"))
 	var out []string
 	for _, line := range strings.Split(strings.TrimSpace(string(data)), "\n") {
-		if line != "" && line != "aws" && !strings.HasPrefix(line, "aws ") {
-			out = append(out, line)
+		// "call <program> <arguments>"; an argument's further lines carry no mark
+		if call, ok := strings.CutPrefix(line, "call "); ok && call != "aws" && !strings.HasPrefix(call, "aws ") {
+			out = append(out, call)
 		}
 	}
 	return out

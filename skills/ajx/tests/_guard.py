@@ -17,7 +17,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "lib"))
 from ajx import agent_configuration, plugins  # noqa: E402
 
 ENV = "AJX_TEST_GUARD"
-_STAND_IN = ('#!/bin/sh\necho "${0##*/} $*" >> "${0%/*}/calls"\n'
+_STAND_IN = ('#!/bin/sh\nprintf \'call %s %s\\n\' "${0##*/}" "$*" >> "${0%/*}/calls"\n'
              'echo "ajx tests: real ${0##*/} blocked" >&2\nexit 97\n')
 _VERSION_FAKE = ('#!/bin/sh\nif [ "$*" = "--version" ]; then echo "0.0.0 (ajx test fake)"; exit 0; fi\n'
                  'exec "$' + ENV + '/${0##*/}" "$@"\n')
@@ -43,7 +43,9 @@ def agent_calls(folder=None):
     """The calls the stand-ins refused, aws aside: tests reach the aws stand-in on purpose."""
     calls = Path(folder or os.environ[ENV]) / "calls"
     lines = calls.read_text().splitlines() if calls.exists() else []
-    return [line for line in lines if line and line != "aws" and not line.startswith("aws ")]
+    # "call <program> <arguments>"; an argument's further lines carry no mark
+    calls = [line[5:] for line in lines if line.startswith("call ")]
+    return [call for call in calls if call != "aws" and not call.startswith("aws ")]
 
 
 def fake_versions(folder):
@@ -81,7 +83,9 @@ def system_path():
     return _SYSTEM_PATH[0]
 
 
-def _finish(folder):
+def _finish(folder, owner):
+    if os.getpid() != owner:
+        return  # a forked child: the guard is its parent's to judge and remove
     reached = agent_calls(folder)
     shutil.rmtree(folder, True)
     if reached:
@@ -113,7 +117,7 @@ def install():
             (folder / name).chmod(0o755)
         (folder / "owner").write_text(str(os.getpid()))
         os.environ[ENV] = str(folder)
-        atexit.register(_finish, folder)
+        atexit.register(_finish, folder, os.getpid())
     os.environ["PATH"] = f"{folder}{os.pathsep}{os.environ.get('PATH', '')}"
     return folder
 
