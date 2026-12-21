@@ -386,6 +386,81 @@ func TestReadyToStartIsFalseUnderAnotherMachinesLock(t *testing.T) {
 	}
 }
 
+// Each state here stops a start (ajx run refuses a lock file it cannot read as much as another
+// machine's), so each must be named in plan.not_ready, alike in both consoles.
+func TestReadyToStartNamesWhatStopsAStart(t *testing.T) {
+	pythonLib(t)
+	d := newDemo(t, "0")
+	ready := M{"status": "ready", "plan": planSha(d.trial, d.spec()), "problems": []any{}, "warnings": []any{}}
+	writeJSONFile(t, readinessPath(d.trial), ready)
+	lock := filepath.Join(d.out(), ".lock")
+	if err := os.MkdirAll(d.out(), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	check := func(name, want string) {
+		t.Helper()
+		goSince, err := Since(d.trial, 0, false)
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		plan := util.MapOr(goSince["plan"])
+		if want == "" && plan["ready_to_start"] != true {
+			t.Errorf("%s: want ready, got %v", name, plan)
+		}
+		if want != "" && (plan["ready_to_start"] != false || !strings.Contains(util.PyJSON(plan["not_ready"]), want)) {
+			t.Errorf("%s: want a reason with %q, got %v", name, want, plan)
+		}
+		var diffs []string
+		diffJSON("since.plan", goSince["plan"], python(t, `print(json.dumps(console.since(data["trial"], 0, touch=False)["plan"]))`, M{"trial": d.trial}), &diffs)
+		if len(diffs) > 0 {
+			t.Errorf("%s:\n  %s", name, strings.Join(diffs, "\n  "))
+		}
+	}
+	for _, text := range []string{"[1,2]", "null", `"abc"`, "garbage{", " "} {
+		if err := os.WriteFile(lock, []byte(text), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		check("lock "+text, "lock file that cannot be read")
+	}
+	if err := os.WriteFile(lock, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	check("empty lock", "")
+	os.Remove(lock)
+	if err := os.Mkdir(lock, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	check("lock is a folder", "lock file that cannot be read")
+	os.Remove(lock)
+	check("no lock", "")
+
+	writeJSONFile(t, readinessPath(d.trial), M{"status": "checking", "plan": ready["plan"], "pid": os.Getpid()})
+	check("a check is running", "A run or a check is in progress (checking).")
+
+	fixture := util.S(util.Get(d.spec(), "task", "fixture_dir"))
+	if fixture == "" {
+		t.Fatal("the demo trial has no starting files")
+	}
+	for i := 0; i < 2001; i++ {
+		if err := os.WriteFile(filepath.Join(fixture, fmt.Sprintf("many-%d", i)), nil, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	check("too many starting files", "too large to fingerprint")
+	for i := 0; i < 2001; i++ {
+		os.Remove(filepath.Join(fixture, fmt.Sprintf("many-%d", i)))
+	}
+
+	writeJSONFile(t, readinessPath(d.trial), ready)
+	d.state(map[string]string{"prepare": "done", "execute": "done", "render": "done"}, nil)
+	writeJSONFile(t, filepath.Join(d.out(), "matrix-plan.json"), M{"task_prompt_sha256": util.Get(d.spec(), "task", "prompt_sha256"), "order": []any{"demo-r1"}})
+	blocker := util.S(util.Get(d.snap(), "output", "blocker"))
+	if blocker == "" {
+		t.Fatal("a finished output folder gave no blocker")
+	}
+	check("a finished output folder", util.PyJSON(blocker))
+}
+
 // A lock whose runner died is no state to start from: the headline says so, and so must the field.
 func TestReadyToStartIsFalseUnderAStaleLock(t *testing.T) {
 	d := newDemo(t, "0")
