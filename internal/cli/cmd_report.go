@@ -376,7 +376,7 @@ func consoleOpen(trial string, o consoleOpenOpts) (int, error) {
 			// It goes on as `ajx console serve <absolute trial> ... --foreground`, in this
 			// terminal and under this pid, so `console list` and `stop --all` see it.
 			if err := execProgram(console.ForegroundArgv(tf, o.Port, o.OpenBrowser)); err != nil {
-				return 2, fmt.Errorf("the console did not start: %w", err)
+				return 2, console.Errorf("the console did not start: %s", err.Error())
 			}
 			return 0, nil
 		}

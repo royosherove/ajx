@@ -2361,13 +2361,14 @@ def serve(trial, port=0, open_browser=False, idle=IDLE_SECONDS, announce=print, 
     return 0
 
 
-def foreground_argv(trial, port=0, open_browser=False):
+def foreground_argv(trial, port=0, open_browser=False, launcher=AJX_BIN):
     """The command that serves trial (an absolute trial file) in the terminal: the `console serve` line
     of a background console plus --foreground. `console open --foreground` becomes this command, so the
     process table shows a foreground console as it shows any other, with an absolute trial path, and
-    list, stop and stop --all need no second rule."""
-    return [sys.executable, str(AJX_BIN), "console", "serve", str(trial), "--port", str(port), "--foreground",
-            *(["--open"] if open_browser else [])]
+    list, stop and stop --all need no second rule. `launcher` is the Python launcher that runs now (in a
+    release install that is bin/ajx-python; bin/ajx is the native program there)."""
+    return [sys.executable, *(["-I"] if sys.flags.isolated else []), str(launcher), "console", "serve", str(trial),
+            "--port", str(port), "--foreground", *(["--open"] if open_browser else [])]
 
 
 _SPAWNED = {}  # servers this process started, so it can reap them when it stops one

@@ -10,6 +10,7 @@
 package parity
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
@@ -956,6 +957,33 @@ func TestParityForegroundConsole(t *testing.T) {
 		out, _ := json.MarshalIndent(kept, "", "  ")
 		return string(out)
 	}
+	// again asks for a console that must be running already. Were it not, the ask would itself
+	// serve in the foreground and never return: it is ended after a minute, and the test fails.
+	again := func(which string, args ...string) result {
+		t.Helper()
+		argv := append([]string{"console", "open"}, args...)
+		ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+		defer cancel()
+		cmd := exec.CommandContext(ctx, goBin, argv...)
+		if which == "py" {
+			cmd = exec.CommandContext(ctx, python, append([]string{"-I", filepath.Join(root, "skills", "ajx", "bin", "ajx")}, argv...)...)
+		}
+		cmd.Cancel = func() error { return cmd.Process.Signal(os.Interrupt) }
+		cmd.WaitDelay = 10 * time.Second
+		var out, errb strings.Builder
+		cmd.Dir, cmd.Env, cmd.Stdout, cmd.Stderr = base, env(), &out, &errb
+		err := cmd.Run()
+		if ctx.Err() != nil {
+			t.Fatalf("%s %v did not return: it served a second console\n%s\n%s", which, argv, out.String(), errb.String())
+		}
+		code := 0
+		if ee, ok := err.(*exec.ExitError); ok {
+			code = ee.ExitCode()
+		} else if err != nil {
+			t.Fatalf("%s %v: %v", which, argv, err)
+		}
+		return result{code, out.String(), errb.String()}
+	}
 	for _, which := range []string{"py", "go"} {
 		dirs[which] = filepath.Join(base, which, "my trials", "x")
 		copyTree(t, example("console-demo"), dirs[which])
@@ -1008,7 +1036,7 @@ func TestParityForegroundConsole(t *testing.T) {
 		for _, flags := range [][]string{{"--no-open"}, {"--no-open", "--foreground"}} {
 			answers := map[string]string{}
 			for which, asker := range map[string]string{"py": "go", "go": "py"} {
-				r := runCLI(t, asker, base, append([]string{"console", "open", dirs[which]}, flags...)...)
+				r := again(asker, append([]string{dirs[which]}, flags...)...)
 				if r.code != 0 || r.stderr != "" || !strings.Contains(r.stdout, "Already running in a terminal (pid ") ||
 					strings.Contains(r.stdout, "Not started in this terminal") != (len(flags) == 2) ||
 					!others.MatchString(r.stdout) {
@@ -1042,7 +1070,7 @@ func TestParityForegroundConsole(t *testing.T) {
 	for which, other := range map[string]string{"py": "go", "go": "py"} {
 		first := runCLI(t, which, base, "console", "open", dirs[which], "--no-open")
 		defer runCLI(t, which, base, "console", "stop", dirs[which])
-		r := runCLI(t, other, base, "console", "open", dirs[which], "--foreground", "--no-open")
+		r := again(other, dirs[which], "--foreground", "--no-open")
 		if first.code != 0 || r.code != 0 || r.stderr != "" || link.FindString(r.stdout) != link.FindString(first.stdout) ||
 			!strings.Contains(r.stdout, "Already running in the background (pid ") ||
 			!strings.Contains(r.stdout, "Not started in this terminal: one trial has one console.") {

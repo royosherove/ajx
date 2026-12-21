@@ -1389,18 +1389,41 @@ class ConsoleScanTest(DemoCase):
         ]
         cwd = os.getcwd()
         self.addCleanup(os.chdir, cwd)
+        isolated = ["-I"] if sys.flags.isolated else []   # the interpreter's own flag is kept
         for where, args, tail in cases:
             os.chdir(where)
             with self.subTest(args), mock.patch.object(cli.os, "execv", execv), self.assertRaises(Became) as became:
                 cli.main(["console", *args])
             path, argv = became.exception.args
-            self.assertEqual((path, argv), (sys.executable, [sys.executable, str(console.AJX_BIN), "console", "serve",
+            self.assertEqual((path, argv), (sys.executable, [sys.executable, *isolated, str(AJX), "console", "serve",
                                                              str(trial), *tail]))
         os.chdir(self.tmp)
         with mock.patch.object(cli.os, "execv", execv), contextlib.redirect_stderr(io.StringIO()) as err:
             self.assertEqual(cli.main(["console", "open", "nowhere", "--foreground"]), 2)
         self.assertIn("trial file not found", err.getvalue())
         self.assertFalse(console._server_path(trial).exists())
+
+    def test_a_foreground_console_starts_from_the_python_launcher_of_a_release_install(self):
+        """A release install keeps the Python launcher as bin/ajx-python; bin/ajx is the native program
+        there. The foreground start must go on with the launcher that runs, not with bin/ajx."""
+        skill = self.tmp / "skill"
+        shutil.copytree(AJX.parent.parent, skill, ignore=shutil.ignore_patterns("tests", "__pycache__"))
+        (skill / "bin" / "ajx").rename(skill / "bin" / "ajx-python")
+        (skill / "bin" / "ajx").write_bytes(b"\x7fELF\x00not python")
+        launcher = skill / "bin" / "ajx-python"
+        proc = subprocess.Popen([sys.executable, str(launcher), "console", "open", "demo", "--foreground", "--no-open"],
+                                cwd=self.tmp, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+        self.procs.append(proc)
+        self.addCleanup(proc.stdout.close)
+        info = _until(lambda: proc.poll() is not None or console.server_info(self.trial), 30)
+        self.assertIsInstance(info, dict, "the foreground console ended at once")
+        self.assertEqual(info["pid"], proc.pid)
+        self._only(proc.pid)
+        self.assertEqual([(c["pid"], c["trial"], c["url"]) for c in console.list_consoles()],
+                         [(proc.pid, str(self.trial), info["url"])])
+        self.assertTrue(console.stop_console(self.trial))
+        self.assertEqual(proc.wait(10), 0)
+        self.assertTrue(proc.stdout.read().endswith("AJX Console stopped; runs keep going.\n"))
 
     def test_list_shows_a_console_with_a_long_path_when_the_terminal_is_narrow(self):
         dest = self.tmp

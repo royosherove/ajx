@@ -756,6 +756,7 @@ func Serve(trial string, o ServeOpts) error {
 		s.info["foreground"] = true
 		if err := writePrivate(serverPath(s.app.trial), s.info); err != nil {
 			s.ln.Close()
+			s.finish()
 			return err
 		}
 	}

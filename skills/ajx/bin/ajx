@@ -865,7 +865,7 @@ def _console_open(trial, args):
         if not consolemod.server_info(trial):
             # It goes on as `ajx console serve <absolute trial> ... --foreground`, in this terminal and
             # under this pid, so `console list` and `stop --all` see it.
-            argv = consolemod.foreground_argv(trial, args.port, not args.no_open)
+            argv = consolemod.foreground_argv(trial, args.port, not args.no_open, launcher=os.path.abspath(__file__))
             sys.stdout.flush()
             sys.stderr.flush()
             try:
@@ -951,7 +951,10 @@ def cmd_console(args):
                                     announce=lambda url: print(f"serving {url}", flush=True))
         code = consolemod.serve(args.trial, port=args.port, open_browser=args.open, foreground=True, announce=lambda url: print(
             f"AJX Console: {url}\nPress Ctrl-C to stop it; runs keep going.", flush=True))
-        print("AJX Console stopped; runs keep going.", flush=True)
+        try:
+            print("AJX Console stopped; runs keep going.", flush=True)
+        except OSError:   # the terminal is gone: nobody is left to read the line
+            sys.stdout = open(os.devnull, "w")
         return code
     if act == "stop":
         if args.trial == "all" and not Path("all").exists():
