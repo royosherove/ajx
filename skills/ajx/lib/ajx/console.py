@@ -1165,6 +1165,37 @@ def _entry_view(e, texts=None, replied=()):
     return view
 
 
+NO_SUCCESS_CHECK = "No success check: AJX can only report what the worker said it did."
+
+
+def _start_readiness(spec, error, complete, ready, process, output):
+    """(ready to start, why not). It reads what the page's Start card reads (startState in
+    console.js): the trial error, the process, the output folder's blocker, the plan and the last
+    check; a warning of that check and a missing success check count too. `plan.complete` alone
+    only says that the plan can be fingerprinted."""
+    if spec is None:
+        return False, [f"The trial file has an error: {error}"]
+    reasons = []
+    if process.get("state") in ("running", "stopping", "checking", "starting", "busy"):
+        reasons.append(f"A run or a check is in progress ({process['state']}).")
+    if output.get("blocker"):
+        reasons.append(str(output["blocker"]))
+    if not complete:
+        reasons.append("The starting files or trial plugins are too large to fingerprint for approval. "
+                       "Start this trial with ajx run.")
+    if not spec.get("verify"):
+        reasons.append(NO_SUCCESS_CHECK)
+    if not ready.get("current") or ready.get("status") not in ("ready", "not_ready"):
+        reasons.append("The setup has not been checked for this plan. A start checks it first: "
+                       "ajx validate, then ajx doctor.")
+    elif ready["status"] == "not_ready":
+        why = "; ".join(str(p) for p in ready.get("problems") or [])
+        reasons.append("The last setup check failed: " + why if why else "The last setup check failed")
+    else:
+        reasons += [f"Warning from the last check: {w}" for w in ready.get("warnings") or []]
+    return not reasons, reasons
+
+
 def snapshot(trial, *, feed_limit=14, skip=()):
     trial = trial_file(trial)
     spec, error = load(trial)
@@ -1195,11 +1226,12 @@ def snapshot(trial, *, feed_limit=14, skip=()):
         plan_options["prompt_lint"] = [list(x) for x in PROMPT_LINT]
     except Exception:  # noqa: BLE001 - an unreadable trial shows its error; the editor waits for a fix
         plan_model, plan_options = None, None
+    ready_to_start, not_ready = _start_readiness(spec, error, plan["complete"], ready, process, output)
     return {
         "schema": SCHEMA, "generated_at": now(),
         "trial": _trial_view(trial, spec, error, out),
         "plan": {"sha": plan["sha"], "short": plan["sha"][:12], "complete": plan["complete"], "covers": plan["covers"],
-                 "approval": _approval(entries, plan["sha"])},
+                 "approval": _approval(entries, plan["sha"]), "ready_to_start": ready_to_start, "not_ready": not_ready},
         "readiness": ready,
         "process": process,
         "output": output,
@@ -1295,7 +1327,8 @@ def since(trial, cursor=0, touch=True):
         "changes": [{"n": e["n"], "at": e.get("at"), "actor": e.get("actor"), "kind": e.get("kind"),
                      "text": _clip(describe(e), 600)} for e in entries],
         "messages_for_agent": messages,
-        "plan": {"sha": short, "complete": snap["plan"]["complete"], "approval": snap["plan"]["approval"]},
+        "plan": {"sha": short, "complete": snap["plan"]["complete"], "approval": snap["plan"]["approval"],
+                 "ready_to_start": snap["plan"]["ready_to_start"], "not_ready": snap["plan"]["not_ready"]},
         "readiness": {"status": snap["readiness"].get("status"), "current": snap["readiness"].get("current"),
                       "problems": snap["readiness"].get("problems") or [],
                       "warnings": snap["readiness"].get("warnings") or [],

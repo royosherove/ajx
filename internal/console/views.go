@@ -624,6 +624,50 @@ func runViews(sp M, out string, feedLimit int) []M {
 	return views
 }
 
+// noSuccessCheck is the "checks" item of the Best result checklist
+// (internal/advice; a test compares the words) for a trial with no [[verify]].
+const noSuccessCheck = "No success check: AJX can only report what the worker said it did."
+
+// startReadiness says whether the trial is ready to start, and why not. It
+// reads what the page's Start card reads (startState in console.js): the trial
+// error, the process, the output folder's blocker, the plan and the last
+// check; a warning of that check and a missing success check count too.
+// plan.complete alone only says that the plan can be fingerprinted.
+func startReadiness(sp M, loadErr string, complete bool, ready, process, output M) (bool, []any) {
+	if sp == nil {
+		return false, []any{"The trial file has an error: " + loadErr}
+	}
+	reasons := []any{}
+	switch state := pstr(process["state"]); state {
+	case "running", "stopping", "checking", "starting", "busy":
+		reasons = append(reasons, "A run or a check is in progress ("+state+").")
+	}
+	if util.Truthy(output["blocker"]) {
+		reasons = append(reasons, pstr(output["blocker"]))
+	}
+	if !complete {
+		reasons = append(reasons, "The starting files or trial plugins are too large to fingerprint for approval. Start this trial with ajx run.")
+	}
+	if len(util.List(sp["verify"])) == 0 {
+		reasons = append(reasons, noSuccessCheck)
+	}
+	switch status := pstr(ready["status"]); {
+	case !util.Truthy(ready["current"]) || (status != "ready" && status != "not_ready"):
+		reasons = append(reasons, "The setup has not been checked for this plan. A start checks it first: ajx validate, then ajx doctor.")
+	case status == "not_ready":
+		why := []string{}
+		for _, problem := range util.List(ready["problems"]) {
+			why = append(why, pstr(problem))
+		}
+		reasons = append(reasons, strings.TrimSuffix("The last setup check failed: "+strings.Join(why, "; "), ": "))
+	default:
+		for _, w := range util.List(ready["warnings"]) {
+			reasons = append(reasons, "Warning from the last check: "+pstr(w))
+		}
+	}
+	return len(reasons) == 0, reasons
+}
+
 func outputView(sp M, out string, runs []M) M {
 	meta := readMap(filepath.Join(out, "matrix-plan.json"))
 	var started, planned, done []M
@@ -1251,11 +1295,12 @@ func snapshot(trial string, feedLimit int, skip map[int]bool) (M, error) {
 		runList[i] = r
 	}
 	planModel, planOptions := planEditor(trial)
+	readyToStart, notReady := startReadiness(sp, loadErr, util.Truthy(plan["complete"]), ready, process, output)
 	return M{
 		"schema": Schema, "generated_at": util.Now(),
 		"trial": trialView(trial, sp, loadErr, out),
 		"plan": M{"sha": sha, "short": util.Clip(sha, 12), "complete": plan["complete"], "covers": plan["covers"],
-			"approval": approval(entries, sha)},
+			"approval": approval(entries, sha), "ready_to_start": readyToStart, "not_ready": notReady},
 		"readiness":     ready,
 		"process":       process,
 		"output":        output,

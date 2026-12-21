@@ -272,7 +272,7 @@ Tell the user what needs their decision, and that you cannot see the page live. 
 | `headline` | One line about the trial's current state |
 | `changes` | Journal entries after your cursor: `actor` (user, agent, console, runner), `kind`, readable `text` |
 | `messages_for_agent` | The user's messages you have not answered with a `--reply-to` note |
-| `plan` | The plan ID, whether it can be fingerprinted, and its approval: `none`, `valid` or `stale`, `via` console or chat |
+| `plan` | The plan ID (`sha`) and its approval: `none`, `valid` or `stale`, `via` console or chat. `ready_to_start` says whether the trial is ready to start; when it is `false`, `not_ready` lists why (the setup is not checked for this plan, the last check failed or warned, there is no success check, the trial file has an error, a run is in progress, the output folder blocks a start). Tell the user these reasons; do not call the trial ready. `complete` only says that the plan can be fingerprinted for approval: it does not mean ready |
 | `readiness` | The last check's status, whether it covers the current plan, and its problems |
 | `process`, `runs`, `output` | What is running; each attempt's stage, model, `exit_code`, `stop_reason`, `error` and `could_not_start`, verification, cleanup, asks and report `files`; the output folder, its `pending_reports` and `unstarted` attempts |
 | `console` | Whether the server is running, and its `url` and `results_url` |
