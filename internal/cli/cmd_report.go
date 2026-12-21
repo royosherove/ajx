@@ -175,6 +175,13 @@ func cmdExport(ns *Namespace) (int, error) {
 // resolved is p as an absolute path with links resolved as far as the path
 // exists (Python's Path.resolve), or p itself when it cannot be made absolute.
 func resolved(p string) string {
+	raw := p // not cleaned: ".." after a link must be read from the link's target
+	if wd, err := os.Getwd(); err == nil && !filepath.IsAbs(p) {
+		raw = wd + string(os.PathSeparator) + p
+	}
+	if r, err := filepath.EvalSymlinks(raw); err == nil {
+		return r
+	}
 	abs, err := filepath.Abs(p)
 	if err != nil {
 		return p
@@ -216,7 +223,13 @@ func announceStopAll(consoles []console.M, asJSON bool) {
 	list := make([]any, 0, len(consoles))
 	lines := make([]string, 0, len(consoles))
 	for _, c := range consoles {
-		folder := resolved(filepath.Dir(util.Str(c["trial"])))
+		folder := util.Str(c["trial"])
+		if i := strings.LastIndexByte(folder, os.PathSeparator); i > 0 {
+			folder = folder[:i] // filepath.Dir would clean ".." away before links are followed
+		} else {
+			folder = filepath.Dir(folder)
+		}
+		folder = resolved(folder)
 		rel, err := filepath.Rel(cwd, folder)
 		other := cwdErr != nil || err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(os.PathSeparator))
 		list = append(list, console.M{"pid": c["pid"], "trial": c["trial"], "folder": folder, "other_folder": other})

@@ -918,6 +918,28 @@ class RootParser(argparse.ArgumentParser):
         return banner() + super().format_help()
 
 
+class _StopParser(argparse.ArgumentParser):
+    """The `console stop` parser. --all stops every console, other sessions' too, so a shortened
+    spelling of it is refused wherever it stands: this notes one, and _AllFlag refuses it."""
+    shortened = None
+
+    def _get_option_tuples(self, option_string):
+        found = super()._get_option_tuples(option_string)
+        if any(match[0].dest == "all" for match in found):
+            self.shortened = option_string.split("=", 1)[0]
+        return found
+
+
+class _AllFlag(argparse.Action):
+    def __init__(self, option_strings, dest, **kwargs):
+        super().__init__(option_strings, dest, nargs=0, default=False, **kwargs)
+
+    def __call__(self, parser, namespace, values, option_string=None):
+        if getattr(parser, "shortened", None):
+            parser.error(f"argument --all: write it in full; {parser.shortened} is not accepted")
+        setattr(namespace, self.dest, True)
+
+
 def main(argv=None):
     p = RootParser(prog="ajx", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--version", action="version", version=f"AJX {__version__}")
@@ -969,8 +991,9 @@ def main(argv=None):
     c.add_argument("trial"); c.add_argument("--port", type=int, default=0); c.add_argument("--open", action="store_true")
     c = acts.add_parser("stop", help="stop this trial's console server, or every one with --all (never a run)",
                         description="Stop console servers. Runs keep going; reopen a console with `ajx console open`.")
+    c.__class__ = _StopParser
     c.add_argument("trial", nargs="?", help="trial.toml or its directory; `all` is the same as --all")
-    c.add_argument("--all", action="store_true",
+    c.add_argument("--all", action=_AllFlag,
                    help="stop every console server running for you, in any folder; must be written in full")
     c.add_argument("--json", action="store_true", help="print the consoles that --all stops as one JSON document")
     stop_parser = c
@@ -1005,7 +1028,8 @@ def main(argv=None):
     if len(argv) >= 2 and argv[0] == "console" and argv[1] not in CONSOLE_ACTIONS and not argv[1].startswith("-"):
         argv.insert(1, "open")   # `ajx console trials/x` opens the console
     if argv[:2] == ["console", "stop"]:
-        # --all stops every console, other sessions' too: a shortened spelling of it is refused.
+        # Refuse a shortened --all before anything else is read, as the Go CLI does (_AllFlag is the
+        # net for a spelling this scan does not see, such as a "--" before `stop`).
         for word in argv[2:]:
             typed = word.split("=", 1)[0]
             if word == "--" or typed == "-h" or (len(typed) > 2 and "--help".startswith(typed)):
@@ -1013,10 +1037,6 @@ def main(argv=None):
             if typed != "--all" and len(typed) > 2 and "--all".startswith(typed):
                 stop_parser.error(f"argument --all: write it in full; {typed} is not accepted")
     args = p.parse_args(argv)
-    if args.cmd == "console" and args.action == "stop" and args.all and "--all" not in argv:
-        # The same refusal for a spelling the scan above did not see (a "--" before `stop`).
-        typed = next((w.split("=", 1)[0] for w in argv if len(w) > 2 and "--all".startswith(w.split("=", 1)[0])), "it")
-        stop_parser.error(f"argument --all: write it in full; {typed} is not accepted")
     try:
         return args.fn(args)
     except specmod.SpecError as exc:
