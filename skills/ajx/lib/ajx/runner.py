@@ -382,6 +382,9 @@ class Run:
             if not isinstance(record, dict):
                 raise RuntimeError("cannot update invalid run.json")
             record["stages"] = {name: item["status"] for name, item in self.state["stages"].items()}
+            # The cleanup result can change after the last render (a redo that was cut, a redo
+            # without render): `ajx report` and the pages it rebuilds read it from here.
+            record["teardown"] = render.teardown_record(self.state, self.spec)
             write_json(path, record)
 
     def ctx(self):
@@ -633,6 +636,8 @@ class Run:
             self.save()
         ran = Path(ctx["workspace"]).exists()
         if ran:
+            # the record of an earlier attempt is replaced only once this one really starts
+            write_json(self.run_dir / "teardown.json", results)
             for cmd in self.spec["teardown"]:
                 res = self._command(cmd, ctx)
                 results.append({**{k: res[k] for k in ("cmd", "exit_code", "timed_out", "started_at", "stopped_at",
@@ -648,10 +653,12 @@ class Run:
         retry = "teardown,release,render,archive" if self.environment_profile else "teardown,render"
         if self.spec["teardown"]:
             # Until every command has finished, the cleanup is unfinished. A stop that cuts it
-            # (a second Ctrl-C, a signal, a kill) leaves this record, so nothing reads it as
-            # confirmed: a rerun does not repeat an interrupted cleanup.
+            # (a second Ctrl-C, a signal) leaves this record, so nothing reads it as confirmed:
+            # a rerun does not repeat a cleanup that a signal interrupted. (After a kill of ajx
+            # the stage is still "running", and a rerun does repeat it.)
             self.state["teardown"] = {"status": "unfinished", "commands": 0, "failed": [], "auth_errors": []}
-            write_json(self.run_dir / "teardown.json", results)
+            if not (self.run_dir / "teardown.json").exists():  # the notices link to it
+                write_json(self.run_dir / "teardown.json", results)
             self.save()
         try:
             ran = self._teardown_commands(ctx, results)

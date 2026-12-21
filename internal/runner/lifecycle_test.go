@@ -832,6 +832,35 @@ func TestTeardownCutByAnInterruptIsNotConfirmedUntilRedone(t *testing.T) {
 	if strings.Contains(readFile(t, filepath.Join(again.RunDir, "report.html")), "Cleanup not confirmed") {
 		t.Fatal("banner still shown")
 	}
+	// A redo that is cut in turn: run.json must not keep the earlier "ok" (ajx report reads it).
+	ctx, cancel = context.WithCancel(context.Background())
+	commandHook = func(*Run, M) error {
+		commandHook = nil
+		cancel()
+		return util.ErrInterrupted
+	}
+	third := newRun(t, sp, nil)
+	if _, err := third.Go(ctx, []string{"teardown", "render"}, false); !util.Interrupted(err) {
+		t.Fatalf("want interruption, got %v", err)
+	}
+	if got := util.Get(readMapT(t, filepath.Join(third.RunDir, "run.json")), "teardown", "status"); got != "unfinished" {
+		t.Fatalf("run.json teardown after a cut redo: %v", got)
+	}
+}
+
+// A run cut by an ajx that did not record "unfinished" yet still reads as not confirmed.
+func TestTeardownRecordOfAnInterruptedStageWithoutASummary(t *testing.T) {
+	sp := M{"teardown": []any{M{"run": "true"}}}
+	got := render.TeardownRecord(M{"stages": M{"teardown": M{"status": "interrupted"}}}, sp)
+	if got["status"] != "unfinished" {
+		t.Fatalf("%v", got)
+	}
+	if got := render.TeardownRecord(M{"stages": M{}}, sp); got["status"] != "not run" {
+		t.Fatalf("%v", got)
+	}
+	if got := render.TeardownRecord(M{"stages": M{"teardown": M{"status": "interrupted"}}}, M{}); got["status"] != "none defined" {
+		t.Fatalf("%v", got)
+	}
 }
 
 func TestTeardownAndVerifyCredentialErrorsBehindExitZeroAreSurfaced(t *testing.T) {

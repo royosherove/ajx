@@ -328,6 +328,9 @@ func progressText(rid, stage, status, d string, st, mark, sp M) string {
 		}
 		return rid + ": the worker finished"
 	}
+	if stage == "teardown" && status == "interrupted" {
+		return rid + ": task cleanup was interrupted; resources may still exist"
+	}
 	if status != "done" {
 		return ""
 	}
@@ -340,8 +343,7 @@ func progressText(rid, stage, status, d string, st, mark, sp M) string {
 		return fmt.Sprintf("%s: verification %s (%s/%s checks passed)", rid, py(v["outcome"]), py(v["passed"]), py(v["total"]))
 	case "teardown":
 		words := map[string]string{"ok": "ok", "failed": "failed; resources may still exist",
-			"auth_errors": "hit credential errors; resources may still exist", "skipped": "did not run",
-			"unfinished": "was interrupted; resources may still exist"}
+			"auth_errors": "hit credential errors; resources may still exist", "skipped": "did not run"}
 		td := util.Get(st, "teardown", "status")
 		w, ok := words[util.S(td)]
 		if !ok || td == nil {

@@ -1388,6 +1388,17 @@ class CredentialLifecycleTest(unittest.TestCase):
             self.assertNotIn("Cleanup not confirmed", (again.run_dir / "report.html").read_text())
             code, out = _run_cli(["status", str(trial)])
             self.assertEqual((code, "CLEANUP NOT CONFIRMED" in out), (0, False))
+            # A redo that is cut in turn: run.json must not keep the earlier "ok" (ajx report reads it).
+            third = runner.Run(spec, spec["cells"][0], 1, lambda m: None)
+            with mock.patch.object(third, "_command", side_effect=KeyboardInterrupt("synthetic Ctrl-C")):
+                with self.assertRaises(KeyboardInterrupt):
+                    third.go(stages=["teardown", "render"])
+            self.assertEqual(read_json(third.run_dir / "run.json")["teardown"]["status"], "unfinished")
+            self.assertEqual([c["cmd"] for c in read_json(third.run_dir / "teardown.json")], [])
+            # cut by an ajx that did not record "unfinished" yet
+            old = {"stages": {"teardown": {"status": "interrupted"}}}
+            self.assertEqual(render.teardown_record(old, spec)["status"], "unfinished")
+            self.assertEqual(render.teardown_record({"stages": {}}, spec)["status"], "not run")
 
     def test_environment_records_task_identity_and_overrides(self):
         with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(os.environ, {"SHELL": _fake_shell(tmp, "sh")}):

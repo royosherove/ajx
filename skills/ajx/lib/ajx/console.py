@@ -704,6 +704,8 @@ def _progress_text(rid, stage, status, d, st, mark, spec=None):
         if ex["error"]:
             return f"{rid}: the worker stopped with an error ({ex['stop_reason']}): {ex['error']}"
         return f"{rid}: the worker finished"
+    if stage == "teardown" and status == "interrupted":
+        return f"{rid}: task cleanup was interrupted; resources may still exist"
     if status != "done":
         return None
     if stage == "verify":
@@ -715,8 +717,7 @@ def _progress_text(rid, stage, status, d, st, mark, spec=None):
         td = (st.get("teardown") or {}).get("status")
         return f"{rid}: task cleanup " + {"ok": "ok", "failed": "failed; resources may still exist",
                                            "auth_errors": "hit credential errors; resources may still exist",
-                                           "skipped": "did not run",
-                                           "unfinished": "was interrupted; resources may still exist"}.get(td, "had nothing to do")
+                                           "skipped": "did not run"}.get(td, "had nothing to do")
     if stage == "narrate":
         made_up = str(st.get("journey_provenance") or "").startswith("EDITORIAL")
         return f"{rid}: journey written" + (" (a labeled reconstruction)" if made_up else "")

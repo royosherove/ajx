@@ -158,6 +158,7 @@ func readRun(d string) (runRow, []string, error) {
 	row.teardown = td
 	for _, s := range runner.Stages {
 		v := util.S(util.Get(stages, s, "status"))
+		recorded := v
 		if v == "running" && row.liveness == "stale" {
 			v = "interrupted"
 		}
@@ -166,9 +167,11 @@ func readRun(d string) (runRow, []string, error) {
 		if !known {
 			mark = util.OrStr(v, "-")
 		}
-		if s == "teardown" && (v == "done" || v == "interrupted") {
+		// A cleanup whose runner died while it ran is not named here: a rerun repeats it.
+		if s == "teardown" && (recorded == "done" || recorded == "interrupted") {
 			if m, problem := TeardownMarks[td]; problem {
 				mark = m
+				row.bad = true
 				cleanup = append(cleanup, fmt.Sprintf("%s: %s; see %s", filepath.Base(d), render.TeardownProblems[td],
 					filepath.Join(d, "teardown.json")))
 			}
@@ -199,7 +202,8 @@ func countBad(rows []runRow) int {
 	for _, r := range rows {
 		for i, s := range runner.Stages {
 			v := util.S(r.stages[s])
-			if v == "error" || v == "interrupted" || (r.marks[i] == "AUTH" || r.marks[i] == "FAIL" || r.marks[i] == "SKIP") {
+			if v == "error" || v == "interrupted" || (r.marks[i] == "AUTH" || r.marks[i] == "FAIL" || r.marks[i] == "SKIP") ||
+				(s == "teardown" && r.marks[i] == "INT") {
 				n++
 			}
 		}
@@ -270,8 +274,9 @@ func status(path string, tail int, _ bool) (int, error) {
 		outln("CLEANUP NOT CONFIRMED " + line)
 	}
 	if len(cleanup) > 0 {
-		outln("Resources the task created may still exist, and a rerun does not repeat cleanup. After fixing the cause: " +
-			"ajx run <trial> --cells <cell> --stages teardown,render")
+		outln("Resources the task created may still exist. A plain rerun does not repeat this cleanup. After fixing the cause: " +
+			"ajx run <trial> --cells <cell> --stages teardown,render " +
+			"(with an environment profile: --stages teardown,release,render,archive)")
 	}
 	if tail > 0 {
 		statusTail(sp, rows, tail)
