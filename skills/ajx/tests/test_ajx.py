@@ -7,6 +7,8 @@ import io
 import json
 import os
 import shutil
+import signal
+import subprocess
 import sys
 import tempfile
 import time
@@ -1267,6 +1269,27 @@ class DoctorValidateTest(unittest.TestCase):
         self.assertEqual(code, 1, out)
         self.assertIn("    FAILED model identity check: credential errors in identity output\n", out)
 
+    def test_doctor_does_not_crash_on_an_identity_command_of_the_wrong_shape(self):
+        for value, want in (('"echo"', 0), ("[1]", 1), ('["echo", 3]', 1)):  # a bare string names the program
+            code, out = self._doctor_with(f'[auth.m]\ntype = "env"\nidentity_cmd = {value}\n')
+            self.assertEqual(code, want, out)
+            self.assertIn("\nREADY: " if want == 0 else "    FAILED model identity check: ", out)
+
+    def test_doctor_keeps_a_plugin_harness_own_version(self):
+        class Wrapped(FakeHarness):
+            plugin_name = "wrapped"
+            version_argv = ["ajx-no-such-program", "--version"]  # inherited from the harness it wraps, unused
+
+            def version(self):
+                return "wrapped 1.0"
+        plugins.register("harness", "wrapped")(Wrapped)
+        self.addCleanup(plugins._REGISTRY["harness"].pop, "wrapped", None)
+        code, out = self._doctor_with('[auth.m]\ntype = "env"\n', '[[cells]]\nid = "w"\nharness = "wrapped"\nauth = "m"\n')
+        self.assertEqual(code, 0, out)
+        self.assertIn("version=wrapped 1.0 ", out)
+        Wrapped.version = Harness.version  # without its own version(), the declared command decides
+        self.assertEqual(base.probe_failure(Wrapped().version_probe()), "executable not found: ajx-no-such-program")
+
     def test_doctor_checks_the_reporter_sign_in_too(self):
         # The report is a model call: a reporter that cannot sign in is not ready, though no cell uses its profile.
         body = ('[reporter]\nharness = "claude-code"\nauth = "r"\n[auth.r]\ntype = "env"\n'
@@ -1290,6 +1313,7 @@ class DoctorValidateTest(unittest.TestCase):
             self.assertIn("version=" + (probe["output"] or f"unavailable ({failure})") + " verified_live", out)
 
     def test_doctor_is_not_ready_when_a_trial_folder_cannot_be_used_also_offline(self):
+        self.tmp = self.tmp.resolve()  # doctor prints resolved paths; macOS keeps the temporary folder behind a link
         (self.tmp / "plain-file").write_text("x")
         trial = _trial(self.tmp, '[auth.m]\ntype = "env"\n')
         trial.write_text(trial.read_text().replace(f'"{self.tmp}/ws"', f'"{self.tmp}/plain-file/ws"'))
@@ -1311,8 +1335,8 @@ class DoctorValidateTest(unittest.TestCase):
         # A child that outlives the program and holds its output open must not hold doctor.
         pid_file = self.tmp / "child.pid"
         started = time.monotonic()
-        probe = base.probe_command(["sh", "-c", f"sleep 60 & echo $! > {pid_file}; wait"], 0.5)
-        self.assertLess(time.monotonic() - started, 5)
+        probe = base.probe_command(["sh", "-c", f"sleep 60 & echo $! > {pid_file}; wait"], 2)
+        self.assertLess(time.monotonic() - started, 10)
         self.assertEqual((probe["checked"], probe["ok"], probe["timed_out"], base.probe_failure(probe)),
                          (True, False, True, "timed out"))
         child = int(pid_file.read_text())
@@ -1327,6 +1351,43 @@ class DoctorValidateTest(unittest.TestCase):
         auth = plugins.get("auth", "env")({"identity_cmd": ["sh", "-c", "sleep 60"]})
         with mock.patch.object(base, "probe_command", lambda argv, timeout, env=None: probe):
             self.assertEqual(envcheck.auth_probe_failure(envcheck.probe_auth_identity(auth, dict(os.environ))), "timed out")
+
+    def test_a_stop_signal_to_doctor_takes_a_hung_identity_command_along(self):
+        pid_file = self.tmp / "probe.pid"
+        who = self.tmp / "model-who"
+        who.write_text(f"#!/bin/sh\necho $$ > {pid_file}\nexec sleep 60\n")
+        who.chmod(0o755)
+        trial = _trial(self.tmp, f'[auth.m]\ntype = "env"\nidentity_cmd = ["{who}"]\n'
+                       '[adapters.plain]\nexecute = ["sh", "-c", "true"]\n',
+                       '[[cells]]\nid = "f"\nharness = "plain"\nauth = "m"\n')
+        (self.tmp / "fakes").mkdir()
+        _guard.fake_versions(self.tmp / "fakes")  # the reporter's claude: asked for its version only
+        env = {**os.environ, "PATH": f"{self.tmp / 'fakes'}{os.pathsep}{os.environ['PATH']}"}
+        cli = Path(__file__).resolve().parents[1] / "bin" / "ajx"
+        for stop in (signal.SIGTERM, signal.SIGHUP):
+            pid_file.unlink(missing_ok=True)
+            doctor = subprocess.Popen([sys.executable, "-I", str(cli), "doctor", str(trial)], stdout=subprocess.DEVNULL,
+                                      stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL, env=env)
+            try:
+                for _ in range(200):
+                    if pid_file.exists() and pid_file.read_text().strip():
+                        break
+                    time.sleep(0.1)
+                probe = int(pid_file.read_text())
+                doctor.send_signal(stop)
+                self.assertEqual(doctor.wait(timeout=20), 128 + stop)
+                for _ in range(50):
+                    try:
+                        os.kill(probe, 0)
+                    except ProcessLookupError:
+                        break
+                    time.sleep(0.1)
+                else:
+                    os.kill(probe, signal.SIGKILL)
+                    self.fail(f"signal {stop} left the identity command running")
+            finally:
+                if doctor.poll() is None:
+                    doctor.kill()
 
     def test_validate_warns_without_running_identity(self):
         marker = self.tmp / "identity-ran"

@@ -23,6 +23,7 @@ import re
 import shutil
 import signal
 import subprocess
+import threading
 from pathlib import Path
 
 from .util import child_env, fill, read_jsonl, run_streaming
@@ -43,22 +44,31 @@ def probe_command(argv, timeout, env=None):
     """Run a version or identity command, headless and bounded, and keep how it ended apart from what
     it printed: output alone is no evidence that the command worked. Holds neither argv nor env values."""
     probe = {"checked": True, "ok": False, "exit_code": None, "timed_out": False, "output": "", "error": None}
-    binary = shutil.which(argv[0], path=None if env is None else env.get("PATH", ""))
+    argv = [argv] if isinstance(argv, str) else list(argv)  # a bare string names the program
+    binary = isinstance(argv[0], str) and shutil.which(argv[0], path=None if env is None else env.get("PATH", ""))
     if not binary:
         probe["error"] = f"executable not found: {argv[0]}"
         return probe
     try:
         proc = subprocess.Popen([binary, *argv[1:]], stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env,
                                 stdin=subprocess.DEVNULL, start_new_session=True)
-    except OSError as exc:
-        probe["error"] = f"{type(exc).__name__}: {exc.strerror or exc}"
+    except (OSError, TypeError, ValueError) as exc:  # cannot start, or an argv that is no list of text
+        probe["error"] = f"{type(exc).__name__}: {getattr(exc, 'strerror', None) or exc}"
         return probe
     out = err = b""
+    # The program has a session of its own, so a stop sent to ajx's group does not reach it: while
+    # it runs, a plain TERM or HUP ends ajx through the finally below, which takes the program along.
+    stops = {}
+    if threading.current_thread() is threading.main_thread():
+        stops = {s: signal.signal(s, _stopped) for s in (signal.SIGTERM, signal.SIGHUP)
+                 if signal.getsignal(s) is signal.SIG_DFL}
     try:
         out, err = proc.communicate(timeout=timeout)
     except subprocess.TimeoutExpired:
         probe["timed_out"] = True
     finally:
+        for s, handler in stops.items():
+            signal.signal(s, handler)
         try:  # the whole group: a probe must not leave descendants, and one may hold the pipes open
             os.killpg(proc.pid, signal.SIGKILL)
         except OSError:
@@ -73,6 +83,10 @@ def probe_command(argv, timeout, env=None):
     text = out[-8000:] if out.strip() else err[-8000:]
     probe["output"] = text.decode(errors="replace").strip()
     return probe
+
+
+def _stopped(signum, frame):
+    raise SystemExit(128 + signum)
 
 
 def probe_failure(probe):
@@ -186,7 +200,7 @@ class Harness:
 
     def version_probe(self):
         """version(), with how the version command ended; an adapter without one is not checked."""
-        if not self.version_argv:
+        if not self.version_argv or type(self).version is not Harness.version:  # a plugin's own version() stands
             return unchecked_probe(self.version())
         probe = probe_command(self.version_argv, 20)
         probe["output"] = (probe["output"].splitlines() or [""])[0][:120]
@@ -385,7 +399,7 @@ class Auth:
         if not argv:
             return None
         env = child_env(self.env(), self.unset()) if env is None else env
-        self.identity_probe = probe = probe_command(list(argv), 30, env)  # doctor reads how the command ended
+        self.identity_probe = probe = probe_command(argv, 30, env)  # doctor reads how the command ended
         out = excerpt(probe["output"], 400)
         return out if probe["ok"] else f"identity check failed ({probe_failure(probe)}): {out}".strip()
 

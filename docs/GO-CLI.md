@@ -271,13 +271,17 @@ may appear within a schema version; existing fields keep their meaning.
 `doctor` ends with an explicit `READY` or `NOT READY` line; its JSON `ready`
 boolean carries the same verdict. Readiness covers the checked prerequisites,
 not authorization or a guarantee that the task will succeed.
-Both CLIs give the same verdict and exit code for the same setup. A program
-`doctor` starts (a harness's version command, a model or task identity
-command, a preflight) fails its check when it is missing, exits non-zero or
-does not answer within its time limit, whatever it printed; so does one that
-exits 0 and prints a credential error. The reporter's sign-in is checked like a
-cell's, and `trial.workspace_root` and `trial.output_dir` must be folders a run
-can write to (also with `--offline`).
+For the checks both CLIs make, they give the same verdict and exit code. A
+harness's version command, a model or task identity command and a preflight
+fail their check when the program is missing, exits non-zero or does not
+answer within its time limit, whatever it printed. An identity command or a
+preflight that exits 0 but prints only a credential error fails too (a
+preflight with `allow_auth_errors` aside). With Bedrock selected and no `aws`
+on `PATH` the model sign-in is not asked and shows as `n/a`. The reporter's sign-in is checked like a
+cell's; the model sign-in of a cell with an environment profile is not
+checked by `doctor`. `trial.workspace_root` and `trial.output_dir`
+must be folders a run can write to (also with `--offline`). Only the Go CLI
+checks its coordinator and names Python plugins it cannot load.
 `doctor --offline` checks configuration only. It runs no sign-in, model or task
 identity, preflight or container-engine command, prints one `SKIPPED (--offline)`
 line for each check it left out, and never claims readiness: a passing run ends with

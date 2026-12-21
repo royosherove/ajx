@@ -103,7 +103,6 @@ type doctorCase struct {
 	code       int
 	slow       bool // waits for a time limit that cannot be set
 	minutes    bool // waits for more than a minute of them
-	loose      bool // the lines carry a random name: compare verdict and exit code only
 }
 
 var verdictRe = regexp.MustCompile(`(?m)^(READY|NOT READY \(offline\)|NOT READY|CONFIG OK, SIGN-IN NOT CHECKED):`)
@@ -293,9 +292,7 @@ func TestParityDoctorFailedChecks(t *testing.T) {
 						c.want, c.code, r.stdout, r.stderr)
 				}
 			}
-			if !c.loose {
-				same(t, "doctor: "+c.check+", "+c.way, py, gov, nil)
-			}
+			same(t, "doctor: "+c.check+", "+c.way, py, gov, nil)
 		})
 	}
 }
