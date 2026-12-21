@@ -971,6 +971,9 @@ func StopAll(before func(consoles []M)) int {
 	return len(consoles)
 }
 
+// demoWorkspaces is the folder in a demo copy that holds its attempts' workspaces.
+const demoWorkspaces = ".ajx-workspaces"
+
 // CopyDemo copies the simulated console demo trial into dest and returns its trial.toml.
 func CopyDemo(dest string, force bool) (string, error) {
 	dest = resolvePath(expandUser(dest))
@@ -987,7 +990,21 @@ func CopyDemo(dest string, force bool) (string, error) {
 	if err := res.CopyDir("examples/console-demo", dest, skip); err != nil {
 		return "", err
 	}
-	return filepath.Join(dest, "trial.toml"), nil
+	// The copy keeps its attempts' workspaces inside itself, so a run killed
+	// halfway leaves no folder in the system's temporary folder.
+	trial := filepath.Join(dest, "trial.toml")
+	data, err := os.ReadFile(trial)
+	if err != nil {
+		return "", err
+	}
+	text, err := SetValue(string(data), "trial", "workspace_root", filepath.Join(dest, demoWorkspaces), 0)
+	if err != nil {
+		return "", err
+	}
+	if err := os.WriteFile(trial, []byte(text), 0o644); err != nil {
+		return "", err
+	}
+	return trial, nil
 }
 
 // utf8Text is data as UTF-8 text, dropping an incomplete character at the end

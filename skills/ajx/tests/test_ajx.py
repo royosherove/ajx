@@ -16,6 +16,7 @@ from unittest import mock
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent / "lib"))
 
+import _testenv  # noqa: F401, E402  (own HOME, TMPDIR and sign-in variables)
 from ajx import envcheck, evidence, mdlite, plugins, render, runner, spec as specmod  # noqa: E402
 from ajx.base import Harness, empty_telemetry, tool_event, text_event, finish_tool  # noqa: E402
 from ajx.util import now, read_json, write_json  # noqa: E402
@@ -776,7 +777,7 @@ class ReviewRegressionTest(unittest.TestCase):
             (tmp / "trial.toml").write_text(f'[trial]\nid = "t"\nproduct = "p"\nworkspace_root = "{tmp}/ws"\n[task]\nprompt_file = "task-prompt.md"\n[[cells]]\nid = "f"\nharness = "fake"\n')
             import contextlib, io
             buf = io.StringIO()
-            with contextlib.redirect_stdout(buf):
+            with contextlib.redirect_stdout(buf), contextlib.redirect_stderr(io.StringIO()):  # no checks: it warns
                 self.assertEqual(cli.main(["run", str(tmp / "trial.toml"), "--dry-run"]), 0)
             self.assertIn('"f-r1"', buf.getvalue())
             self.assertTrue((tmp / "ajx-reports" / "p" / "t" / "matrix-plan.json").exists())
@@ -825,6 +826,33 @@ class ReviewRegressionTest(unittest.TestCase):
             with contextlib.redirect_stdout(output), contextlib.redirect_stderr(diagnostic):
                 self.assertEqual(cli.main(["run", str(trial), "--stages", "teardown", "--dry-run"]), 0)
             self.assertNotIn("WARNING", output.getvalue() + diagnostic.getvalue())
+
+    def test_validate_and_dry_run_warn_on_no_success_check(self):
+        import contextlib, io
+        cli = _cli()
+        check = '[[verify]]\nname = "made"\nrun = "test -s out.txt"\n'
+        for body, warned in (("", True), (check, False)):
+            with self.subTest(body=body), tempfile.TemporaryDirectory() as tmp:
+                trial = _trial(tmp, body)
+                # Not "can only end inconclusive": a policy that requires cleanup can still end it failed.
+                warning = ("WARNING the trial has no success check, so no run can be verified and ajx ci can never end "
+                           f"passed: add a [[verify]] check of the requested outcome to {trial.resolve()}\n")
+                for args, stream in ((["validate", str(trial)], "out"), (["run", str(trial), "--dry-run"], "err")):
+                    output, diagnostic = io.StringIO(), io.StringIO()
+                    with contextlib.redirect_stdout(output), contextlib.redirect_stderr(diagnostic):
+                        self.assertEqual(cli.main(args), 0)
+                    shown = {"out": output, "err": diagnostic}[stream].getvalue()
+                    self.assertEqual(shown.count(warning), 1 if warned else 0, shown)
+                    self.assertEqual((output.getvalue() + diagnostic.getvalue()).count("no success check"), 1 if warned else 0)
+                self.assertTrue(output.getvalue().startswith("{"))  # the dry-run plan stays alone on stdout
+                if warned:  # cleanup acts on the saved plan: the trial file must stay as planned
+                    attempt = Path(tmp) / "ajx-reports" / "p" / "t" / "runs" / "f-r1"
+                    attempt.mkdir(parents=True)
+                    write_json(attempt / "state.json", {"stages": {}})
+                    output, diagnostic = io.StringIO(), io.StringIO()
+                    with contextlib.redirect_stdout(output), contextlib.redirect_stderr(diagnostic):
+                        self.assertEqual(cli.main(["run", str(trial), "--stages", "teardown", "--dry-run"]), 0)
+                    self.assertNotIn("WARNING", output.getvalue() + diagnostic.getvalue())
 
     def test_timeout_kills_worker_and_records_stop_reason(self):
         from ajx.util import run_streaming
@@ -1563,6 +1591,30 @@ class PublicReportViewTest(unittest.TestCase):
             self.assertIn('href="#"', mdlite.inline(f"[unsafe]({url})"))
 
 
+    def test_cleanup_of_a_run_without_an_environment_is_not_needed(self):
+        from ajx import report_ui
+        why = "No environment was recorded for this run and its recorded runner is local, a plain local folder, so AJX had nothing to release."
+        local = {"type": "local"}
+        for run in ({"runner": local}, {"execution_environment": None, "environment_cleanup": None, "runner": local},
+                    {"execution_environment": {}, "runner": local}):
+            self.assertEqual(report_ui.configuration_values(run)[6][1], "not needed")
+            section = report_ui.configuration_section(run)
+            self.assertIn('<h3>Environment cleanup</h3><span class="badge ">not needed</span>', section)
+            self.assertIn(why, section)
+        environment = {"backend": "container"}
+        for want, run in (
+                ("unknown", {"execution_environment": environment, "runner": local}),
+                # Only the built-in local runner is known to make nothing; another runner, or none recorded, stays unknown.
+                ("unknown", {}), ("unknown", {"runner": {"type": "docker", "image": "alpine:3"}}),
+                ("unknown", {"runner": {"type": "offline example"}}), ("unknown", {"runner": "local"}), ("unknown", {"runner": {}}),
+                ("unknown", {"runner": local, "execution_environment": "container"}),
+                ("unknown", {"runner": local, "execution_environment": []}),
+                ("released", {"execution_environment": environment, "environment_cleanup": {"status": "released", "confirmed": True}}),
+                ("failed", {"environment_cleanup": {"status": "failed"}}),
+                ("false", {"environment_cleanup": False})):
+            self.assertEqual(report_ui.configuration_values(run)[6][1], want)
+            self.assertNotIn(why, report_ui.configuration_section(run))
+
     def test_simulated_run_is_named_at_the_top(self):
         from ajx import report_ui
         note = "Simulated worker (demo <x>): scripted events; no agent or model was called."
@@ -1635,6 +1687,40 @@ class PublicReportViewTest(unittest.TestCase):
         one = card(verified="succeeded", execution_environment={"profile_id": "e", "backend": "container"},
                    agent_configuration={"profile_id": "lean"})
         self.assertIn('Agent profile: lean<br><span class="run-unknown">Unknown: Skills mode / selection (declared)</span></div>', one)
+
+    def test_overview_of_one_run_is_not_a_compare_page(self):
+        from ajx import report_ui
+
+        def row(run_id):
+            return dict(dir=run_id, run_id=run_id, harness="codex", gates=0, asks=0, verified="succeeded")
+
+        def body(*rows):
+            return report_ui.matrix_body({"trial": {"product": "P"}}, list(rows), [None] * len(rows),
+                                         {"wall_clock_comparable": True, "product_versions": []},
+                                         {r["dir"]: {} for r in rows}, "")
+
+        one = body(row("r1"))
+        for want in ('<h2>What this run asked for</h2><p>1 run</p></div>'
+                     '<p class="section-intro">The changes this run asked the product for, with its evidence status and measured costs. '
+                     'Record another run of this trial to compare runs side by side.</p>',
+                     '<header><p class="run-verdict"><span class="badge good">Verified success</span></p><p class="run-id">r1</p><h3>',
+                     '<section class="section" id="measurements"><h2>Run measurements</h2>',
+                     'role="region" aria-label="Run measurements table"><table>'):
+            self.assertIn(want, one)
+        for gone in ("Asks by configuration", "Compare selected", "data-select-run", 'class="toolbar',
+                     "Technical comparison", "1 runs"):
+            self.assertNotIn(gone, one)
+        two = body(row("r1"), row("r2"))
+        for want in ('<h2>Asks by configuration</h2><p>2 runs across 2 configurations</p>', "Compare selected",
+                     '<input type="checkbox" data-select-run checked>r2</label>', '<h2>Technical comparison</h2>',
+                     'aria-label="Technical comparison table"'):
+            self.assertIn(want, two)
+        self.assertIn('<h2>Asks by configuration</h2><p>0 runs across 0 configurations</p>', body())
+        for runs, cells, title, subtitle in ((1, 1, "P <x>: run overview", "t <y> / 1 run"),
+                                             (2, 1, "P <x>: compare runs", "t <y> / 2 runs / 1 configurations"),
+                                             (0, 0, "P <x>: compare runs", "t <y> / 0 runs / 0 configurations")):
+            self.assertEqual(report_ui.overview_title("P <x>", runs), title)
+            self.assertEqual(report_ui.overview_subtitle("t <y>", runs, cells), subtitle)
 
     def test_technical_comparison_table_can_be_reached_at_any_width(self):
         from ajx import report_ui
