@@ -9,6 +9,7 @@ import (
 
 	"github.com/royosherove/ajx/internal/render/paritytest"
 	"github.com/royosherove/ajx/internal/render/pyfmt"
+	"github.com/royosherove/ajx/internal/res"
 	"github.com/royosherove/ajx/internal/util"
 )
 
@@ -101,6 +102,42 @@ func TestCleanupOfARunWithoutAnEnvironmentIsNotNeeded(t *testing.T) {
 		if strings.Contains(ConfigurationSection(run), why) {
 			t.Errorf("%v: section says cleanup was not needed", run)
 		}
+	}
+}
+
+// A run whose harness says it was simulated tells the reader so before anything else,
+// in the harness's own words, and keeps the line under "Method and limits".
+func TestSimulatedRunIsNamedAtTheTop(t *testing.T) {
+	note := "Simulated worker (demo <x>): scripted events; no agent or model was called."
+	simulated := M{"model_id": "simulated"}
+	run := M{"agent": simulated, "limitations": []any{"codex usage is partial", note, int64(3)}}
+	data := M{"extraction_status": "ok"}
+	want := `<div class="notice"><strong>Simulated run.</strong> Simulated worker (demo &lt;x&gt;): scripted events; no agent or model was called.</div>`
+	for name, body := range map[string]string{"report": RunBody(run, data, M{}, "", true), "journey": JourneyBody(run, data, M{}, M{}, "")} {
+		if !strings.HasPrefix(body, want) {
+			t.Errorf("%s does not start with the simulated note: %.200s", name, body)
+		}
+		if strings.Contains(body[:strings.Index(body, "summary-strip")], "codex usage is partial") {
+			t.Errorf("%s lifts an ordinary limitation to the top", name)
+		}
+	}
+	if report := RunBody(run, data, M{}, "", true); strings.Count(report, "no agent or model was called") != 2 {
+		t.Error("the note must stay under Method and limits too")
+	}
+	for _, limits := range []any{nil, []any{}, []any{"Not Simulated", "simulated in lower case", M{"x": "Simulated"}}, "Simulated text, not a list"} {
+		if body := RunBody(M{"agent": simulated, "limitations": limits}, data, M{}, "", true); strings.Contains(body, "Simulated run.") {
+			t.Errorf("%v must not give a simulated note", limits)
+		}
+	}
+	// A real model's run is never called simulated, whatever its limitations begin with.
+	for _, agent := range []any{nil, M{"model_id": "gpt-x"}, M{"model_requested": "simulated"}, "simulated"} {
+		real := M{"agent": agent, "limitations": []any{"Simulated annealing in the product makes results vary."}}
+		if body := RunBody(real, data, M{}, "", true); strings.Contains(body, "Simulated run.") {
+			t.Errorf("agent %v must not give a simulated note", agent)
+		}
+	}
+	if css := res.MustText("assets/report.css"); !strings.Contains(css, ".notice { overflow-wrap: anywhere }") {
+		t.Error("a long word in a notice must wrap, not widen the page")
 	}
 }
 
