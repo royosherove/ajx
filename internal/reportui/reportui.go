@@ -1329,15 +1329,40 @@ func consistencyOrder(consistency M) []string {
 // ConsistencyOrder lists consistency keys in the order Python builds them.
 func ConsistencyOrder(consistency M) []string { return consistencyOrder(consistency) }
 
+// OverviewTitle is the index.html title: a compare page needs more than one run.
+func OverviewTitle(product any, runs int) string {
+	if runs == 1 {
+		return pyfmt.Str(product) + ": run overview"
+	}
+	return pyfmt.Str(product) + ": compare runs"
+}
+
+// OverviewSubtitle is the line under the index.html title.
+func OverviewSubtitle(trialID any, runs, configurations int) string {
+	if runs == 1 {
+		return pyfmt.Str(trialID) + " / 1 run"
+	}
+	return fmt.Sprintf("%s / %d runs / %d configurations", pyfmt.Str(trialID), runs, configurations)
+}
+
 // MatrixBody is the index.html body comparing runs.
 func MatrixBody(spec M, rows, cells []M, consistency M, registers map[string]M, markdown string, clusters []M) string {
 	product := util.Get(spec, "trial", "product")
 	var out []string
-	out = append(out, `<section class="section" data-filter-scope="runs"><div class="section-heading">`+
-		`<h2>Asks by configuration</h2>`+
-		fmt.Sprintf(`<p>%d runs across %d configurations</p></div>`, len(rows), len(cells))+
-		`<p class="section-intro">Read the requested changes side by side. Each column retains its product version, `+
-		`agent, evidence status, and measured costs.</p>`)
+	// One run has nothing to compare it with: the page then speaks of that run.
+	single := len(rows) == 1
+	if single {
+		out = append(out, `<section class="section" data-filter-scope="runs"><div class="section-heading">`+
+			`<h2>What this run asked for</h2><p>1 run</p></div>`+
+			`<p class="section-intro">The changes this run asked the product for, with its evidence status and measured costs. `+
+			`Record another run of this trial to compare runs side by side.</p>`)
+	} else {
+		out = append(out, `<section class="section" data-filter-scope="runs"><div class="section-heading">`+
+			`<h2>Asks by configuration</h2>`+
+			fmt.Sprintf(`<p>%d runs across %d configurations</p></div>`, len(rows), len(cells))+
+			`<p class="section-intro">Read the requested changes side by side. Each column retains its product version, `+
+			`agent, evidence status, and measured costs.</p>`)
+	}
 	if !util.Truthy(consistency["wall_clock_comparable"]) {
 		out = append(out, `<div class="notice warn"><strong>Concurrent runs.</strong> Wall-clock values are shown for context and are not comparable.</div>`)
 	}
@@ -1353,7 +1378,9 @@ func MatrixBody(spec M, rows, cells []M, consistency M, registers map[string]M, 
 	for _, h := range util.Uniq(harnesses) {
 		hk = append(hk, [2]string{h, h})
 	}
-	out = append(out, Toolbar("runs", hk, [][2]string{{"asks", "Most asks"}, {"elapsed", "Longest task time"}, {"failed", "Most failed calls"}}, true))
+	if !single {
+		out = append(out, Toolbar("runs", hk, [][2]string{{"asks", "Most asks"}, {"elapsed", "Longest task time"}, {"failed", "Most failed calls"}}, true))
+	}
 	out = append(out, `<div class="compare-grid" data-items>`)
 	for i, row := range rows {
 		data := registers[util.S(row["dir"])]
@@ -1376,10 +1403,13 @@ func MatrixBody(spec M, rows, cells []M, consistency M, registers map[string]M, 
 		if len(unknown) > 0 {
 			header = append(header, `<span class="run-unknown">Unknown: `+strings.Join(unknown, ", ")+`</span>`)
 		}
+		pick := `<label class="select-run js-only"><input type="checkbox" data-select-run checked>` + Esc(row["run_id"]) + `</label>`
+		if single {
+			pick = `<p class="run-id">` + Esc(row["run_id"]) + `</p>`
+		}
 		out = append(out, fmt.Sprintf(`<article class="run-card" data-item data-order="%d" data-kinds="%s" `, i, Esc(row["harness"]))+
 			fmt.Sprintf(`data-asks="%d" data-elapsed="%s" data-failed="%s">`, len(asks), Esc(row["elapsed_seconds"]), Esc(row["failed_tool_calls"]))+
-			`<header><p class="run-verdict">`+Status(row["verified"])+`</p><label class="select-run js-only"><input type="checkbox" data-select-run checked>`+
-			Esc(row["run_id"])+`</label><h3>`+Esc(product)+` `+Esc(util.Or(row["product_version"], "unknown version"))+`</h3>`+
+			`<header><p class="run-verdict">`+Status(row["verified"])+`</p>`+pick+`<h3>`+Esc(product)+` `+Esc(util.Or(row["product_version"], "unknown version"))+`</h3>`+
 			`<div class="run-config"><strong>`+Esc(row["harness"])+`</strong><br>`+Esc(model)+`<br>`+
 			Esc(row["config"])+` configuration · `+Esc(row["run_id"])+`<br>`+strings.Join(header, "<br>")+`</div>`+
 			`<dl class="run-facts"><div><dt>Task time</dt>`+
@@ -1426,11 +1456,15 @@ func MatrixBody(spec M, rows, cells []M, consistency M, registers map[string]M, 
 			`<a href="`+prefix+`pretty-journey.html">Journey</a></footer></article>`)
 	}
 	out = append(out, `</div><p class="empty" data-empty hidden>No runs match the current selection. Reset to see the complete matrix.</p></section>`)
-	out = append(out, `<section class="section" id="measurements"><h2>Technical comparison</h2>`+
+	measurements := "Technical comparison"
+	if single {
+		measurements = "Run measurements"
+	}
+	out = append(out, `<section class="section" id="measurements"><h2>`+measurements+`</h2>`+
 		`<p class="section-intro">Complete run measurements. Missing telemetry stays unavailable. `+
 		`Output tokens use each model’s tokenizer; provider dollars and credits keep separate units.</p>`+
 		`<p class="scroll-hint" data-scroll-hint>Scroll the table sideways to see all 12 columns.</p>`+
-		`<div class="table-wrap" tabindex="0" role="region" aria-label="Technical comparison table"><table><thead><tr>`)
+		`<div class="table-wrap" tabindex="0" role="region" aria-label="`+measurements+` table"><table><thead><tr>`)
 	headings := []string{"Run / product version", "Harness / model", "Environment / backend", "Agent profile / extensions",
 		"Environment cleanup", "Verified", "Task time", "Calls / failed", "Output tokens", "Asks", "Provider USD", "Credits"}
 	var th strings.Builder
