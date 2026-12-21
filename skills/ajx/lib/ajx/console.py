@@ -458,7 +458,8 @@ def _readiness_path(trial):
 
 
 def readiness(trial, current_plan=None):
-    r = dict(read_json(_readiness_path(trial), {}) or {})
+    r = read_json(_readiness_path(trial), {})
+    r = dict(r) if isinstance(r, dict) else {}
     if not r:
         return {"status": "unknown", "current": False}
     if r.get("status") == "checking" and not _alive(r.get("pid")):
@@ -1204,7 +1205,7 @@ CHECKS_INSIDE_ONLY = ("Every check runs inside the worker's environment, where t
                       "the check sees.")
 
 
-def _start_readiness(spec, error, complete, ready, process, output):
+def _start_readiness(spec, error, complete, ready, process, output, lock):
     """(ready to start, why not). It reads what the page's Start card reads (startState in
     console.js): the trial error, the process, the output folder's blocker, the plan and the last
     check; a warning of that check and a missing success check count too. `plan.complete` alone
@@ -1221,23 +1222,32 @@ def _start_readiness(spec, error, complete, ready, process, output):
                        "Start this trial with ajx run.")
     if process.get("stale_lock"):
         reasons.append("The runner of an earlier start is no longer active. Inspect the interrupted attempt first.")
+    if lock and not lock["same_host"]:
+        reasons.append("The output folder holds the lock of a run on another machine. "
+                       "A start is refused while that lock is there.")
     checks = [c for c in spec.get("verify") or [] if isinstance(c, dict)]
     if not checks:
         reasons.append(NO_SUCCESS_CHECK)
     elif all(c.get("type") == "shell" and c.get("location") == "environment" for c in checks):
         reasons.append(CHECKS_INSIDE_ONLY)
 
-    def words(key):   # a hand-edited readiness file: only a list counts, and null is no word
+    def words(key):
+        """A hand-edited check file: only a list counts and only its strings are words. At most
+        ten are shown, each clipped, so the answer stays short."""
         value = ready.get(key)
-        return ["" if item is None else str(item) for item in value] if isinstance(value, list) else []
+        found = [item for item in value if isinstance(item, str)] if isinstance(value, list) else []
+        return [_clip(item, 200) for item in found[:10]], max(len(found) - 10, 0)
     if not ready.get("current") or ready.get("status") not in ("ready", "not_ready"):
         reasons.append("The setup has not been checked for this plan. A start checks it first: "
                        "ajx validate, then ajx doctor.")
     elif ready["status"] == "not_ready":
-        why = words("problems")
+        why, more = words("problems")
+        why += [f"and {more} more"] if more else []
         reasons.append("The last setup check failed: " + "; ".join(why) if why else "The last setup check failed")
     else:
-        reasons += [f"Warning from the last check: {w}" for w in words("warnings")]
+        warnings, more = words("warnings")
+        reasons += [f"Warning from the last check: {w}" for w in warnings]
+        reasons += [f"The last check gave {more} more warnings."] if more else []
     return not reasons, reasons
 
 
@@ -1271,7 +1281,7 @@ def snapshot(trial, *, feed_limit=14, skip=()):
         plan_options["prompt_lint"] = [list(x) for x in PROMPT_LINT]
     except Exception:  # noqa: BLE001 - an unreadable trial shows its error; the editor waits for a fix
         plan_model, plan_options = None, None
-    ready_to_start, not_ready = _start_readiness(spec, error, plan["complete"], ready, process, output)
+    ready_to_start, not_ready = _start_readiness(spec, error, plan["complete"], ready, process, output, _lock(out))
     return {
         "schema": SCHEMA, "generated_at": now(),
         "trial": _trial_view(trial, spec, error, out),

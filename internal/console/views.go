@@ -637,7 +637,7 @@ const (
 // error, the process, the output folder's blocker, the plan and the last
 // check; a warning of that check and a missing success check count too.
 // plan.complete alone only says that the plan can be fingerprinted.
-func startReadiness(sp M, loadErr string, complete bool, ready, process, output M) (bool, []any) {
+func startReadiness(sp M, loadErr string, complete bool, ready, process, output, lock M) (bool, []any) {
 	if sp == nil {
 		return false, []any{"The trial file has an error: " + loadErr}
 	}
@@ -655,6 +655,9 @@ func startReadiness(sp M, loadErr string, complete bool, ready, process, output 
 	if util.Truthy(process["stale_lock"]) {
 		reasons = append(reasons, "The runner of an earlier start is no longer active. Inspect the interrupted attempt first.")
 	}
+	if lock != nil && !util.Truthy(lock["same_host"]) {
+		reasons = append(reasons, "The output folder holds the lock of a run on another machine. A start is refused while that lock is there.")
+	}
 	checks, inside := util.Maps(sp["verify"]), true
 	for _, c := range checks {
 		if util.S(c["type"]) != "shell" || util.S(c["location"]) != "environment" {
@@ -667,13 +670,27 @@ func startReadiness(sp M, loadErr string, complete bool, ready, process, output 
 	case inside:
 		reasons = append(reasons, checksInsideOnly)
 	}
+	// A hand-edited check file: only a list counts and only its strings are words. At most ten
+	// are shown, each clipped, so the answer stays short.
+	words := func(key string) (shown []string, more int) {
+		for _, item := range util.List(ready[key]) {
+			if word, ok := item.(string); !ok {
+				continue
+			} else if len(shown) < 10 {
+				shown = append(shown, clip(word, 200))
+			} else {
+				more++
+			}
+		}
+		return shown, more
+	}
 	switch status := pstr(ready["status"]); {
 	case !util.Truthy(ready["current"]) || (status != "ready" && status != "not_ready"):
 		reasons = append(reasons, "The setup has not been checked for this plan. A start checks it first: ajx validate, then ajx doctor.")
 	case status == "not_ready":
-		why := []string{}
-		for _, problem := range util.List(ready["problems"]) {
-			why = append(why, pstr(problem))
+		why, more := words("problems")
+		if more > 0 {
+			why = append(why, fmt.Sprintf("and %d more", more))
 		}
 		if len(why) == 0 {
 			reasons = append(reasons, "The last setup check failed")
@@ -681,8 +698,12 @@ func startReadiness(sp M, loadErr string, complete bool, ready, process, output 
 			reasons = append(reasons, "The last setup check failed: "+strings.Join(why, "; "))
 		}
 	default:
-		for _, w := range util.List(ready["warnings"]) {
-			reasons = append(reasons, "Warning from the last check: "+pstr(w))
+		warnings, more := words("warnings")
+		for _, w := range warnings {
+			reasons = append(reasons, "Warning from the last check: "+w)
+		}
+		if more > 0 {
+			reasons = append(reasons, fmt.Sprintf("The last check gave %d more warnings.", more))
 		}
 	}
 	return len(reasons) == 0, reasons
@@ -1315,7 +1336,7 @@ func snapshot(trial string, feedLimit int, skip map[int]bool) (M, error) {
 		runList[i] = r
 	}
 	planModel, planOptions := planEditor(trial)
-	readyToStart, notReady := startReadiness(sp, loadErr, util.Truthy(plan["complete"]), ready, process, output)
+	readyToStart, notReady := startReadiness(sp, loadErr, util.Truthy(plan["complete"]), ready, process, output, lockInfo(out))
 	return M{
 		"schema": Schema, "generated_at": util.Now(),
 		"trial": trialView(trial, sp, loadErr, out),

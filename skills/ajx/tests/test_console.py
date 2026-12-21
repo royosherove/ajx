@@ -740,6 +740,21 @@ class SettingsAndErrorsTest(DemoCase):
         self.assertEqual(plan()["not_ready"], ["The last setup check failed"])
         write_json(console._readiness_path(self.trial), {**ready, "plan": "other"})
         self.assertFalse(plan()["ready_to_start"])
+        # A hand-edited check file: only strings are words, a long list is cut, a list is no check.
+        write_json(console._readiness_path(self.trial), {**ready, "warnings": [None, 5, {"a": 1}] + ["w" * 500] * 12})
+        self.assertEqual(plan()["not_ready"], ["Warning from the last check: " + "w" * 199 + "\u2026"] * 10
+                         + ["The last check gave 2 more warnings."])
+        write_json(console._readiness_path(self.trial), {**ready, "status": "not_ready", "problems": ["p"] * 13})
+        self.assertEqual(plan()["not_ready"], ["The last setup check failed: " + "p; " * 10 + "and 3 more"])
+        write_json(console._readiness_path(self.trial), [["status", "ready"], ["plan", ready["plan"]]])
+        self.assertFalse(plan()["ready_to_start"])
+        write_json(console._readiness_path(self.trial), ready)
+        self.out().mkdir(parents=True, exist_ok=True)
+        write_json(self.out() / ".lock", {"pid": 4242, "host": "another-machine"})
+        self.assertEqual(plan()["not_ready"], ["The output folder holds the lock of a run on another machine. "
+                                               "A start is refused while that lock is there."])
+        (self.out() / ".lock").unlink()
+        self.assertTrue(plan()["ready_to_start"])
         self.trial.write_text("[trial\n")
         broken = plan()
         self.assertFalse(broken["ready_to_start"])
