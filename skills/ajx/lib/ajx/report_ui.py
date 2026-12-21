@@ -163,7 +163,7 @@ def cleanup_status(cleanup):
 
 def _no_environment(run):
     """True when the run worked in a plain local folder: no environment record, no cleanup record, the local runner."""
-    return (run.get("environment_cleanup") is None and not _record(run.get("execution_environment"))
+    return (run.get("environment_cleanup") is None and run.get("execution_environment") in (None, {})
             and _record(run.get("runner")).get("type") == "local")
 
 
@@ -336,7 +336,7 @@ def configuration_section(run):
     if cleanup is not None:
         out.append(f'<pre>{esc(json.dumps(cleanup, indent=2, ensure_ascii=False))}</pre>')
     elif _no_environment(run):
-        out.append('<p class="small">This run worked in a plain local folder. AJX made no container or other environment for it, so there was nothing to release.</p>')
+        out.append('<p class="small">No environment was recorded for this run and its recorded runner is local, a plain local folder, so AJX had nothing to release.</p>')
     out.append('<p class="small">Environment release is separate from task teardown and task verification.</p></section>')
     return "".join(out)
 

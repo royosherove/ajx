@@ -66,7 +66,7 @@ func TestPageIsOfflineAndMarksExamples(t *testing.T) {
 // A run with no managed environment has nothing to release: the page says so
 // in place of "unknown". With an environment and no cleanup record it stays unknown.
 func TestCleanupOfARunWithoutAnEnvironmentIsNotNeeded(t *testing.T) {
-	const why = "This run worked in a plain local folder. AJX made no container or other environment for it, so there was nothing to release."
+	const why = "No environment was recorded for this run and its recorded runner is local, a plain local folder, so AJX had nothing to release."
 	local := M{"type": "local"}
 	for _, run := range []M{{"runner": local}, {"execution_environment": nil, "environment_cleanup": nil, "runner": local}, {"execution_environment": M{}, "runner": local}} {
 		if got := ConfigurationValue(run, 6); got != "not needed" {
@@ -92,7 +92,8 @@ func TestCleanupOfARunWithoutAnEnvironmentIsNotNeeded(t *testing.T) {
 		}
 	}
 	// Only the built-in local runner is known to make nothing; another runner, or none recorded, stays unknown.
-	for _, run := range []M{{}, {"runner": M{"type": "docker", "image": "alpine:3"}}, {"runner": M{"type": "offline example"}}, {"runner": "local"}, {"runner": M{}}} {
+	for _, run := range []M{{}, {"runner": M{"type": "docker", "image": "alpine:3"}}, {"runner": M{"type": "offline example"}}, {"runner": "local"}, {"runner": M{}},
+		{"runner": local, "execution_environment": "container"}, {"runner": local, "execution_environment": []any{}}} {
 		const want = "unknown"
 		if got := ConfigurationValue(run, 6); got != want {
 			t.Errorf("%v: cleanup value %q, want %q", run, got, want)

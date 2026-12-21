@@ -374,7 +374,8 @@ func CleanupStatus(cleanup any) string {
 // noEnvironment is true when the run worked in a plain local folder: no
 // environment record, no cleanup record, the local runner.
 func noEnvironment(run M) bool {
-	return run["environment_cleanup"] == nil && len(rec(run["execution_environment"])) == 0 &&
+	environment, isRecord := run["execution_environment"].(M)
+	return run["environment_cleanup"] == nil && (run["execution_environment"] == nil || isRecord && len(environment) == 0) &&
 		pyfmt.Equal(rec(run["runner"])["type"], "local")
 }
 
@@ -658,7 +659,7 @@ func ConfigurationSection(run M) string {
 	if cleanup != nil {
 		b.WriteString(`<pre>` + Esc(pyfmt.Dumps(cleanup, pyfmt.DumpOpts{Indent: 2, Ordered: true})) + `</pre>`)
 	} else if noEnvironment(run) {
-		b.WriteString(`<p class="small">This run worked in a plain local folder. AJX made no container or other environment for it, so there was nothing to release.</p>`)
+		b.WriteString(`<p class="small">No environment was recorded for this run and its recorded runner is local, a plain local folder, so AJX had nothing to release.</p>`)
 	}
 	b.WriteString(`<p class="small">Environment release is separate from task teardown and task verification.</p></section>`)
 	return b.String()
