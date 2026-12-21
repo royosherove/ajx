@@ -1243,9 +1243,213 @@ class ConsoleListTest(DemoCase):
         self.assertEqual(found[0]["url"], info["url"])
         up = []
         with mock.patch.object(console, "list_consoles", return_value=found):  # never touch other consoles
-            self.assertEqual(console.stop_all(before=lambda consoles: up.append(console._alive(info["pid"]))), 1)
+            results = console.stop_all(before=lambda consoles: up.append(console._alive(info["pid"])))
+        self.assertEqual([(c["pid"], outcome) for c, outcome, _ in results], [(info["pid"], "stopped")])
         self.assertEqual(up, [True], "the list must be handed over before anything is stopped")
         self.assertIsNone(console.server_info(self.trial))
+
+
+class ConsoleScanTest(DemoCase):
+    """What `console list` and `console stop --all` take for a console. No test here lets the scan see a
+    process the test did not start, so no signal can reach another console on this machine."""
+
+    def _only(self, *pids):
+        """Hide every process but the given ones from the scan."""
+        real = console._list_ps
+
+        def filtered():
+            return "\n".join(line for line in (real() or "").split("\n") if line.split()[:1] and line.split()[0] in
+                             {str(p) for p in pids})
+        patch = mock.patch.object(console, "_list_ps", filtered)
+        patch.start()
+        self.addCleanup(patch.stop)
+
+    def _end(self, pid):
+        """End a console this test opened, by the process handle it has for it."""
+        own = console._SPAWNED.pop(pid, None)
+        if own and own.poll() is None:
+            own.terminate()
+            own.wait(10)
+
+    def _canned(self, *looks):
+        """The process table reads the given texts, one per look; the last one stays."""
+        looks = list(looks)
+        patch = mock.patch.object(console, "_list_ps", lambda: looks.pop(0) if len(looks) > 1 else looks[0])
+        patch.start()
+        self.addCleanup(patch.stop)
+
+    def _signals(self, answers):
+        """Stand in for os.kill: note each real signal and answer as told; every pid reads as dead."""
+        sent = []
+
+        def kill(pid, sig):
+            if sig == 0:
+                raise ProcessLookupError
+            sent.append(pid)
+            if pid in answers:
+                raise answers[pid]
+        patch = mock.patch.object(console.os, "kill", kill)
+        patch.start()
+        self.addCleanup(patch.stop)
+        return sent
+
+    def _stand_in(self, *argv, **kwargs):
+        proc = subprocess.Popen(argv, stdin=subprocess.PIPE, **kwargs)
+        self.addCleanup(proc.wait)
+        self.addCleanup(proc.kill)
+        self.addCleanup(proc.stdin.close)
+        return proc
+
+    def _script(self, name, body):
+        folder = self.tmp / name
+        folder.mkdir()
+        (folder / "ajx").write_text(body)
+        (folder / "ajx").chmod(0o755)
+        return str(folder / "ajx")
+
+    def _server_file(self, trial, pid):
+        with socket.socket() as sock:
+            sock.bind(("127.0.0.1", 0))
+            port = sock.getsockname()[1]
+        write_json(console._server_path(trial), {"port": port, "token": "old", "trial": str(trial), "pid": pid})
+
+    def test_list_takes_only_this_users_real_consoles(self):
+        me, other = os.geteuid(), os.geteuid() + 1
+        long = "/w/" + "a-very-long-folder-name/" * 40 + "trial.toml"
+        rows = [
+            f"  101 {me:5} S    00:10 /usr/local/bin/ajx console serve /w/go/trial.toml --port 0",
+            f"  102 {me:5} S 1-02:03:04 /usr/bin/python3 /home/u/.claude/skills/ajx/bin/ajx console serve /w/py/trial.toml --port 0",
+            f"  103 {me:5} S    00:11 /opt/Python.app/Contents/MacOS/Python -I /skills/ajx/bin/ajx console serve /w/mac/trial.toml --port 7001",
+            f"  104 {me:5} S    00:12 ajx console serve {long} --port 0",
+            # Not consoles of this user:
+            f"  201 {other:5} S    00:13 /usr/local/bin/ajx console serve /w/theirs/trial.toml --port 0",
+            f"  202 {me:5} S    00:14 bash -c ajx console serve /w/wrapped/trial.toml --port 0; echo done",
+            f"  203 {me:5} S    00:15 /bin/sh -c cd /w && /usr/local/bin/ajx console serve /w/wrapped/trial.toml --port 0",
+            f"  204 {me:5} S    00:16 vim /notes/ajx console serve ideas.md",
+            f"  205 {me:5} S    00:17 grep -r ajx console serve /w",
+            f"  206 {me:5} S    00:18 timeout 60 ajx console serve /w/timed/trial.toml --port 0",
+            f"  207 {me:5} S    00:19 python3 -c pass /x/ajx console serve /w/c/trial.toml",
+            f"  208 {me:5} Z    00:00 [ajx] <defunct>",
+            f"  209 {me:5} Z    00:00 (ajx)",
+            f"  214 {me:5} Z+   00:00 /usr/local/bin/ajx console serve /w/zombie/trial.toml --port 0",
+            f"  210 {me:5} S    00:20 ajx console serve",
+            f"  211 {me:5} S    00:21 ajx console open /w/go --foreground",
+            f"  212 {me:5} S    00:22 /usr/bin/python3 /tools/other console serve /w/x/trial.toml",
+            f"    1 {me:5} S    00:23 ajx console serve /w/init/trial.toml",
+            f"  215 {me:5} S    00:25 python3 -m ajx console serve /w/module/trial.toml",
+            f"  217 {me:5} S    00:28 python3 -c /x/ajx console serve /w/code/trial.toml",
+            f"  218 {me:5} S    00:29 python3 -m /x/ajx console serve /w/code/trial.toml",
+            f"  216 {me:5} S    00:26 /usr/local/bin/ajx-lint console serve /w/lint/trial.toml",
+            f"  4294967297 {me:5} S 00:27 /usr/local/bin/ajx console serve /w/big/trial.toml",
+            "garbage", "", "  x y S z ajx console serve /w/bad/trial.toml",
+            "  213 notanumber S 00:24 ajx console serve /w/bad/trial.toml",
+        ]
+        self._canned("\n".join(rows) + "\n")
+        got = console.list_consoles()
+        self.assertEqual([c["pid"] for c in got], [101, 102, 103, 104])
+        self.assertEqual([c["trial"] for c in got], ["/w/go/trial.toml", "/w/py/trial.toml", "/w/mac/trial.toml", long])
+        self.assertEqual([c["elapsed"] for c in got[:2]], ["00:10", "1-02:03:04"])
+
+    def test_list_shows_a_console_with_a_long_path_when_the_terminal_is_narrow(self):
+        dest = self.tmp
+        for i in range(8):
+            dest = dest / ("long-folder-" * 4 + str(i))
+        trial = console.copy_demo(dest)
+        with mock.patch.dict(os.environ, {"COLUMNS": "40"}):
+            info = console.open_console(trial, open_browser=False)
+            self.addCleanup(self._end, info["pid"])
+            self._only(info["pid"])
+            got = console.list_consoles()
+            # What a `ps` without -ww gives for the same process, for the record in the CI log of each system.
+            cut = subprocess.run(["ps", "-axo", "pid=,command="], capture_output=True, text=True, errors="replace",
+                                 env={k: v for k, v in os.environ.items() if k != "COLUMNS"}).stdout
+            cut = [line for line in cut.splitlines() if line.split()[:1] == [str(info["pid"])]]
+            print(f"\nnote ({sys.platform}): `ps -axo` without -ww, COLUMNS unset, output to a pipe, shows "
+                  f"{len(cut[0]) if cut else 'no'} characters of a console row whose trial path alone has "
+                  f"{len(str(trial))}", file=sys.stderr)
+        self.assertEqual([(c["pid"], c["trial"], c["url"]) for c in got], [(info["pid"], str(trial), info["url"])])
+
+    def test_stop_all_signals_only_what_is_still_a_console(self):
+        me = os.geteuid()
+
+        def row(pid, uid, command):
+            return f"{pid:7} {uid:5} Ss 00:10 {command}\n"
+
+        def serve(name):
+            return f"/usr/local/bin/ajx console serve /w/{name}/trial.toml --port 0"
+        first = (row(3000001, me, serve("refused")) + row(3000002, me, serve("ends")) + row(3000003, me, serve("reused"))
+                 + row(3000004, me, serve("gone-at-signal")) + row(3000005, me, serve("fine"))
+                 + row(3000006, me + 1, serve("theirs"))
+                 + row(4000001, me, "bash -c ajx console serve /w/wrapped/trial.toml; true"))
+        # From the second look on: one console has ended and one pid belongs to another program.
+        later = (row(3000001, me, serve("refused")) + row(3000003, me, "sleep 600") + row(3000004, me, serve("gone-at-signal"))
+                 + row(3000005, me, serve("fine")) + row(3000006, me + 1, serve("theirs")))
+        self._canned(first, later)
+        sent = self._signals({3000001: PermissionError(1, "Operation not permitted"), 3000004: ProcessLookupError()})
+        told = []
+        results = console.stop_all(timeout=0.3, before=lambda consoles: told.extend(c["pid"] for c in consoles))
+        self.assertEqual(told, [3000001, 3000002, 3000003, 3000004, 3000005])
+        self.assertEqual(sent, [3000001, 3000004, 3000005])
+        self.assertEqual([(c["pid"], outcome, bool(why)) for c, outcome, why in results],
+                         [(3000001, "failed", True), (3000002, "ended", False), (3000003, "ended", False),
+                          (3000004, "ended", False), (3000005, "stopped", False)])
+
+    def test_stop_all_leaves_look_alikes_and_says_what_kept_running(self):
+        silent, stubborn = console.copy_demo(self.tmp / "silent"), console.copy_demo(self.tmp / "stubborn")
+        info = console.open_console(self.trial, open_browser=False)
+        self.addCleanup(self._end, info["pid"])
+        # A shell whose command line only shows the words of the real console.
+        wrapper = self._stand_in("/bin/sh", "-c", f"read line; : ajx console serve {self.trial} --port 0")
+        # A console that does not answer, and one that also ignores the signal.
+        quiet = self._stand_in(self._script("quiet", "#!/bin/sh\nread line\n"), "console", "serve", str(silent), "--port", "0")
+        hung = self._stand_in(self._script("deaf", "#!/bin/sh\ntrap '' TERM\n: > \"$0.ready\"\nread line\n"), "console", "serve",
+                              str(stubborn), "--port", "0")
+        self._server_file(silent, quiet.pid)
+        self._server_file(stubborn, hung.pid)
+        _until(lambda: console._serves_trial(quiet.pid, silent) and console._serves_trial(hung.pid, stubborn)
+               and (self.tmp / "deaf" / "ajx.ready").exists()
+               and " console serve " in (console._ps_command(wrapper.pid) or ""), 5)
+        self._only(info["pid"], wrapper.pid, quiet.pid, hung.pid)
+
+        self.assertEqual(sorted(c["pid"] for c in console.list_consoles()), sorted([info["pid"], quiet.pid, hung.pid]))
+        outcome = {c["pid"]: result for c, result, _ in console.stop_all(timeout=4)}
+        self.assertEqual(outcome, {info["pid"]: "stopped", quiet.pid: "stopped", hung.pid: "failed"})
+        self.assertIsNone(console.server_info(self.trial))
+        quiet.wait(5)
+        time.sleep(0.3)
+        self.assertIsNone(wrapper.poll(), "the look-alike wrapper was signalled")
+        self.assertIsNone(hung.poll(), "the console reported as not stopped has ended")
+
+    def test_a_zombie_is_no_console(self):
+        proc = subprocess.Popen([self._script("gone", "#!/bin/sh\nexit 0\n"), "console", "serve", str(self.trial)])
+        self.addCleanup(proc.wait)
+        self._server_file(self.trial, proc.pid)
+        _until(lambda: subprocess.run(["ps", "-o", "stat=", "-p", str(proc.pid)], capture_output=True,
+                                      text=True).stdout.strip().startswith("Z"), 5)
+        self._only(proc.pid)
+        self.assertEqual(console.list_consoles(), [])
+        self.assertIs(console._still_console(proc.pid, str(self.trial)), False)
+
+    def test_a_process_table_that_cannot_be_read_lists_nothing(self):
+        self._canned(None)
+        self.assertEqual(console.list_consoles(), [])
+        self.assertEqual(console.stop_all(), [])
+
+    def test_a_ps_that_fails_tells_nothing(self):
+        row = f"3000001 {os.geteuid():5} Ss 00:10 /usr/local/bin/ajx console serve /w/a/trial.toml --port 0\n"
+        failed = subprocess.CompletedProcess(["ps"], 1, stdout=row, stderr="")
+        with mock.patch.object(console.subprocess, "run", return_value=failed):
+            self.assertIsNone(console._list_ps())
+            self.assertIsNone(console._still_console(3000001, "/w/a/trial.toml"))
+
+    def test_stop_all_sends_no_signal_when_the_second_look_fails(self):
+        row = f"3000001 {os.geteuid():5} Ss 00:10 /usr/local/bin/ajx console serve /w/a/trial.toml --port 0\n"
+        self._canned(row, None)
+        sent = self._signals({})
+        results = console.stop_all(timeout=0.3)
+        self.assertEqual(sent, [])
+        self.assertEqual([(outcome, why) for _, outcome, why in results],
+                         [("failed", "the process table could not be read, so no signal was sent")])
 
 
 class ShellStartupTest(DemoCase):
@@ -1311,7 +1515,9 @@ class StopAllCommandTest(unittest.TestCase):
         def fake_stop_all(timeout=5, before=None):
             calls.append(1)
             before(list(consoles))
-            return len(consoles)
+            # test_why / test_ended: a console this test wants reported as not stopped, or as gone
+            return [(c, "failed", c["test_why"]) if "test_why" in c else
+                    (c, "ended" if c.get("test_ended") else "stopped", "") for c in consoles]
 
         out, err = io.StringIO(), io.StringIO()
         with mock.patch.object(cli.consolemod, "stop_all", fake_stop_all), contextlib.redirect_stdout(out), \
@@ -1418,7 +1624,7 @@ class StopAllCommandTest(unittest.TestCase):
         def fake_stop_all(timeout=5, before=None):
             before([{"pid": 4242, "trial": "/x/trial.toml", "short": "x"}])
             self.assertTrue(seen and "pid    4242" in seen[-1], "nothing was flushed before the stop")
-            return 1
+            return [({"pid": 4242, "trial": "/x/trial.toml", "short": "x"}, "stopped", "")]
 
         with mock.patch.object(cli.consolemod, "stop_all", fake_stop_all), contextlib.redirect_stdout(Pipe()):
             self.assertEqual(cli.main(["console", "stop", "--all"]), 0)
@@ -1441,6 +1647,18 @@ class StopAllCommandTest(unittest.TestCase):
             finally:
                 os.chdir(before)
         self.assertEqual((code, out, calls), (0, "no console was running for this trial\n", 0))
+
+    def test_stop_all_says_which_consoles_were_not_stopped(self):
+        consoles = [{"pid": 4242, "trial": "/x/one/trial.toml", "short": "/x/one"},
+                    {"pid": 77, "trial": "/x/two/trial.toml", "short": "/x/two", "test_why": "the signal was refused"},
+                    {"pid": 78, "trial": "/x/three/trial.toml", "short": "/x/three", "test_ended": True},
+                    {"pid": 79, "trial": "/x/four/trial.toml", "short": "/x/four"}]
+        want_err = "console stop: pid 77 (/x/two) was not stopped: the signal was refused\n"
+        code, out, err, _ = self._run(_cli(), ["console", "stop", "--all"], consoles)
+        self.assertEqual((code, err), (1, want_err))
+        self.assertTrue(out.endswith("stopped 2 console(s); runs keep going\n1 console(s) had already ended\n"), out)
+        code, out, err, _ = self._run(_cli(), ["console", "stop", "--all", "--json"], consoles)
+        self.assertEqual((code, json.loads(out)["count"], err), (1, 4, want_err))
 
     def test_stop_all_with_nothing_running(self):
         self.assertEqual(self._run(_cli(), ["console", "stop", "--all"])[:2], (0, "no console was running\n"))

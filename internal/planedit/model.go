@@ -474,6 +474,9 @@ func options(raw *Dict, model *Dict) *Dict {
 	profiles := items(orDict(raw.Get("auth")))
 	var harnesses []*Dict
 	for _, name := range plugin.Names("harness") {
+		if has(orDict(raw.Get("adapters")), name) {
+			continue // the trial's adapter of this name is the one that runs: its row follows
+		}
 		h, err := plugin.NewHarness(name)
 		if err != nil {
 			continue
@@ -493,8 +496,10 @@ func options(raw *Dict, model *Dict) *Dict {
 			"model_hint", modelcatalog.Hint(name)))
 	}
 	for _, adapter := range orList(raw.Get("adapters")) {
+		// As the adapter itself answers (internal/builtin newDeclarative): clean when it declares how.
+		conf, isTable := getAny(raw.Get("adapters"), adapter).(*Dict)
 		harnesses = append(harnesses, NewDict("name", adapter, "label", adapter, "installed", true, "verified", false,
-			"reporter", false, "clean", false, "default_auth", "inherit", "effort", true, "models", []any{},
+			"reporter", false, "clean", isTable && (conf.Has("clean_args") || conf.Has("clean_env")), "default_auth", "inherit", "effort", true, "models", []any{},
 			"model_hint", modelcatalog.Hint(pyStr(adapter))))
 	}
 	auth := NewDict()
