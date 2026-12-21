@@ -861,7 +861,9 @@ class OneAttemptButtonTest(ServerCase):
             before = self._bytes(other)
             status, _, raw = self.request("/api/stages", {"run": "demo-r1", "stages": stages})
             self.assertEqual(status, 200, raw)
-            _until(lambda: self.state()["process"]["state"] == "idle", 120)
+            jobs = lambda kind: [e for e in console.read_entries(self.trial)[0] if e["kind"] == kind]  # noqa: E731
+            _until(lambda: self.state()["process"]["state"] == "idle"
+                   and len(jobs("job_finished")) == len(jobs("job_started")), 120)  # this job's own end, not an earlier one's
             started = [e for e in console.read_entries(self.trial)[0] if e["kind"] == "job_started"][-1]
             self.assertTrue(started["command"].endswith(f"--runs demo-r1 --stages {stages}"), started["command"])
             self.assertEqual(started["run"], "demo-r1")

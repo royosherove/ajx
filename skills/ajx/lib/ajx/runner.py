@@ -1129,7 +1129,8 @@ def run_matrix(spec, only_cells=None, stages=None, keep_workspace=False, log=pri
                 "trial_sha256": spec["sha256"], "task_prompt_sha256": spec["task"]["prompt_sha256"],
                 "skill_revision": skill_fingerprint(), "order_seed": spec["trial"]["order_seed"],
                 # a request for named attempts is not a new plan: it keeps the order an earlier run recorded
-                "order": (only_runs is not None and meta.get("order")) or [f"{c['id']}-r{r}" for c, r in plan],
+                "order": (only_runs is not None and isinstance(meta.get("order"), list) and meta["order"])
+                         or [f"{c['id']}-r{r}" for c, r in plan],
                 "parallel": parallel,
                 "cells_contract": cells_contract(spec), "task_inputs": task_inputs(spec),
                 "wall_clock_comparable": parallel == 1, "planned_at": now(),

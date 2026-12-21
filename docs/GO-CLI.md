@@ -721,7 +721,9 @@ With `--runs`, the other attempts' files are not touched: no reporter call and
 no `[[teardown]]` command is repeated for them. An id that is not an attempt of
 the plan, or an empty list, is refused with exit code 2 before anything runs,
 and the message lists the plan's attempts. Combined with `--cells`, an attempt
-outside the named cells is refused the same way.
+outside the named cells is refused the same way. A request for named attempts
+is not a new plan: `matrix-plan.json` keeps the attempt order an earlier run
+recorded, and `--dry-run` prints that recorded order.
 
 Re-running `extract` calls the reporter model once per attempt it acts on.
 Unless `--no-synthesis` is given, the matrix report is then rebuilt with one

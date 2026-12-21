@@ -117,6 +117,7 @@ class RunOneAttemptTest(OneAttemptCase):
         self.assertEqual(self.model_calls(), [])
         self.assertEqual(self.changed(after, self.files()), ["a-r2"])
 
+class RunRefusesUnknownAttemptTest(OneAttemptCase):
     def test_an_attempt_that_is_not_in_the_plan_refuses_the_whole_request(self):
         before = self.files()
         self.record.unlink()
