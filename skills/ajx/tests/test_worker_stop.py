@@ -290,9 +290,8 @@ class ParallelStopTest(unittest.TestCase):
                 self.assertEqual(len(_pids(self.pids)), 2, "the attempt that waited its turn must not start")
                 self.assertEqual((folder / "teardown-ran").read_text().count("teardown"), 2)
 
-    def test_a_stop_while_attempts_prepare_starts_no_worker_and_records_no_execute(self):
-        slow = '[[setup]]\nrun = "echo setup >> setup-began; sleep 3"\n'
-        proc = self.start(_trial(self.tmp, self.pids, parallel=2, cells=2, extra=slow))
+    def stop_in_setup(self, setup):
+        proc = self.start(_trial(self.tmp, self.pids, parallel=2, cells=2, extra=setup))
         deadline = time.monotonic() + LIMIT
         while len(list((self.tmp / "ws").glob("*/setup-began"))) < 2:
             self.assertLess(time.monotonic(), deadline, "the setup commands did not start")
@@ -303,11 +302,26 @@ class ParallelStopTest(unittest.TestCase):
         self.assertNotIn("Traceback", err)
         self.assertEqual(_pids(self.pids), [], "no worker may start after the stop")
         self.assertFalse((self.out / ".lock").exists())
-        for run_id in ("c0-r1", "c1-r1"):
-            stages = self.stages(run_id)
-            self.assertEqual((stages.get("prepare"), stages.get("execute")), ("interrupted", None), stages)
-            state = json.loads((self.out / "runs" / run_id / "state.json").read_text())
-            self.assertNotIn("execute", state, "an execute that never started must not be recorded")
+        self.assertFalse((self.tmp / "later-stages").exists(), "a check ran after the stop")
+        return [json.loads((self.out / "runs" / run_id / "state.json").read_text()) for run_id in ("c0-r1", "c1-r1")]
+
+    def test_a_stop_while_attempts_prepare_starts_no_worker_and_still_tears_down(self):
+        for state in self.stop_in_setup('[[setup]]\nrun = "echo setup >> setup-began; sleep 3"\n'):
+            stages = {name: record.get("status") for name, record in state["stages"].items()}
+            self.assertEqual((stages.get("prepare"), stages.get("execute"), stages.get("teardown")),
+                             ("done", "interrupted", "done"), stages)
+            self.assertIn("before the worker started", state["stages"]["execute"]["note"])
+            self.assertNotIn("pid", state["execute"])
+        self.assertEqual((self.tmp / "teardown-ran").read_text().count("teardown"), 2,
+                         "what setup made must be torn down")
+
+    def test_a_stop_during_setup_starts_no_further_setup_command(self):
+        setup = ('[[setup]]\nrun = "echo setup >> setup-began; sleep 3"\n'
+                 f'[[setup]]\nrun = "echo second >> {self.tmp}/second-setup"\n')
+        for state in self.stop_in_setup(setup):
+            self.assertEqual(state["stages"]["prepare"]["status"], "interrupted")
+            self.assertNotIn("execute", state["stages"])
+        self.assertFalse((self.tmp / "second-setup").exists(), "a setup command started after the stop")
 
     def test_one_signal_stops_both_repetitions_of_one_cell(self):
         proc = self.start(_trial(self.tmp, self.pids, parallel=2, cells=1, repetitions=2))

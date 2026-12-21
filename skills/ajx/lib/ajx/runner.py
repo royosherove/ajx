@@ -491,7 +491,8 @@ class Run:
             self.runner.restore_worker_ownership(ctx)
         if self.spec["preflight"]:  # same shell and env as verify/teardown: a run that cannot clean up never starts
             preflight = envcheck.run_preflight(self.spec["preflight"], ctx["workspace"], self._shell_env(ctx),
-                                               stop_on_failure=True, executor=lambda cmd: self._command(cmd, ctx))
+                                               stop_on_failure=True,
+                                               executor=lambda cmd: (check_stop(), self._command(cmd, ctx))[1])
             write_json(self.run_dir / "preflight.json", preflight)
             failed = [c for c in preflight if not c["passed"]]
             if failed:
@@ -499,6 +500,7 @@ class Run:
                                    "the worker was not started")
         setup_results = []
         for cmd in self.spec["setup"]:
+            check_stop()  # a parallel run was stopped: start no further command
             res = self._command(cmd, ctx)
             setup_results.append({k: res[k] for k in ("cmd", "exit_code", "timed_out", "started_at",
                                                        "stopped_at", "stdout", "stderr", "location")})
@@ -1060,16 +1062,17 @@ class Run:
                     break
             except BaseException as exc:
                 try:
-                    if stage == "execute" and self.status("execute") != "running":
-                        # Stopped before the worker started (a parallel run stopped while this attempt
-                        # prepared): record a stop during prepare, not an execute that never was.
-                        stage = "prepare"
+                    # A parallel run stopped while this attempt prepared: the worker never started. The
+                    # stage is still closed as interrupted (a task is not run later in this attempt, and
+                    # teardown must undo what setup made), with a note that says so.
+                    unstarted = stage == "execute" and self.status("execute") != "running"
                     if stage == "execute":
                         execution = self.state.get("execute") or {}
                         self.state["execute"] = {**execution, "stop_reason": "interrupted", "interrupted": True,
                                                  "stopped_at": execution.get("stopped_at") or now()}
                     try:
-                        self.mark(stage, "interrupted", note="execution interrupted; keeping captured evidence")
+                        self.mark(stage, "interrupted", note="stopped before the worker started; the task did not run"
+                                  if unstarted else "execution interrupted; keeping captured evidence")
                     finally:
                         self._cleanup_interrupted(stage, keep_workspace)
                 except BaseException as cleanup_exc:
