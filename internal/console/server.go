@@ -345,7 +345,10 @@ func planArg(body M) *string {
 	if !ok || v == nil {
 		return nil
 	}
-	s := pstr(v)
+	s := ""
+	if util.Truthy(v) { // Python: str(plan or "")
+		s = pstr(v)
+	}
 	return &s
 }
 
@@ -355,6 +358,9 @@ func (a *app) again(t, path string, body M) (int, any, error) {
 		return 0, nil, Errorf("choose where to run again: %s", strings.Join(AgainModes, " or "))
 	}
 	restart := path == "/api/restart"
+	// The plan the caller saw. It is checked here, before anything is stopped
+	// or changed, and again when the new attempt starts.
+	plan := planArg(body)
 	a.lock.Lock()
 	err := func() error {
 		if a.checking.Load() {
@@ -367,12 +373,20 @@ func (a *app) again(t, path string, body M) (int, any, error) {
 			if job == nil {
 				return Errorf("nothing is running; use Run again")
 			}
+			if err := restartPreflight(t, sp, mode, plan); err != nil {
+				return err
+			}
 			if _, err := Stop(t, "user"); err != nil {
 				return err
 			}
-			record(t, "user", "restart_requested", M{"mode": mode, "job_n": job["n"]})
-		} else if _, err := ensureIdle(t, nil); err != nil {
-			return err
+			record(t, "user", "restart_requested", M{"mode": mode, "job_n": job["n"], "plan": util.Clip(pstr(body["plan"]), 12)})
+		} else {
+			if _, err := ensureIdle(t, nil); err != nil {
+				return err
+			}
+			if _, _, _, err := againPreflight(t, mode, plan); err != nil {
+				return err
+			}
 		}
 		a.checking.Store(true)
 		return nil
@@ -382,10 +396,6 @@ func (a *app) again(t, path string, body M) (int, any, error) {
 		return 0, nil, err
 	}
 	accept := util.Truthy(body["accept_warnings"])
-	var plan *string
-	if !restart {
-		plan = planArg(body)
-	}
 	a.background(func() error {
 		defer a.checking.Store(false)
 		deadline := time.Now().Add(15 * time.Minute)
@@ -401,6 +411,26 @@ func (a *app) again(t, path string, body M) (int, any, error) {
 		return err
 	})
 	return 202, M{"ok": true}, nil
+}
+
+// restartPreflight refuses a restart before the run is stopped, in words for
+// the person at the page: why, that the run goes on, and what to do next.
+func restartPreflight(t string, sp M, mode string, plan *string) error {
+	const goesOn = "Not restarted, and the run goes on: "
+	if plan == nil {
+		return Conflict(goesOn + "the request names no plan. Send the id of the plan you looked at.")
+	}
+	if shown, bad := planMismatch(plan, planSha(t, sp)); bad {
+		return Conflict(goesOn+"the plan changed since you last looked at it (you saw %s, it is now %s). "+
+			"Look at the Plan tab, then restart.", shown, util.Clip(planSha(t, sp), 12))
+	}
+	if _, _, _, err := againPreflight(t, mode, plan); err != nil {
+		if ce, ok := asConsoleError(err); ok {
+			return &Error{Msg: goesOn + ce.Msg, Status: ce.Status}
+		}
+		return err
+	}
+	return nil
 }
 
 func (a *app) hostOK(r *http.Request) bool {

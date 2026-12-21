@@ -163,7 +163,7 @@
   const SIG = {
     plan: (s) => JSON.stringify([s.trial, s.plan, s.readiness, s.process.state, s.process.by, s.process.since,
                                  s.output, s.locks, s.pending_start, s.plan_model, s.plan_options]),
-    live: (s) => JSON.stringify([s.runs, s.process, s.output, s.plan_model, s.plan_options && s.plan_options.harnesses, mustAccept(s.readiness), ui.acceptWarnings]),
+    live: (s) => JSON.stringify([s.runs, s.process, s.output, s.plan_model, s.plan_options && s.plan_options.harnesses, mustAccept(s.readiness), ui.acceptWarnings, restartPlan(s), restartFailed(s)]),
     results: (s) => JSON.stringify([s.runs.map((r) => [r.id, r.started, r.asks, r.verify, r.links, r.review_status,
                                                        r.complete, r.declared, r.teardown, r.result, r.strengths, r.gates,
                                                        r.journey, r.journey_provenance, r.cell, r.group, r.model, r.never_ran,
@@ -190,6 +190,7 @@
     if (bubble && !bubble.hidden && bubble.dataset.progress && !ui.inflight && !ACTIVE.includes(s.process.state)) bubble.hidden = true;
     if (ui.acceptPlan !== s.plan.sha) { ui.acceptWarnings = false; ui.acceptPlan = s.plan.sha; }
     if (ui.tab === "activity") ui.seenEntries = s.journal.cursor;
+    markPlanSeen(s);
     autoSwitch(s);
     renderTabLabels(s);
     renderTab(ui.tab, force);
@@ -230,6 +231,7 @@
 
   function setTab(name) {
     ui.tab = name;
+    if (ui.snap) markPlanSeen(ui.snap);
     sessionStorage.setItem("ajx-console-tab", name);
     document.querySelectorAll("#tabs button").forEach((b) => b.setAttribute("aria-selected", String(b.dataset.tab === name)));
     document.querySelectorAll(".tab").forEach((sec) => { sec.hidden = sec.id !== "tab-" + name; });
@@ -248,6 +250,31 @@
     const entries = (s.journal && s.journal.entries) || [];
     const start = [...entries].reverse().find((e) => e.kind === "job_started");
     return Boolean(start) && entries.some((e) => e.n > start.n && (e.kind === "stop_requested" || e.kind === "restart_requested"));
+  }
+
+  // The Plan tab is on screen and shows the plan on disk. With unsaved edits it keeps the draft and
+  // only says the file changed, so that plan does not count as seen.
+  function markPlanSeen(s) {
+    if (ui.tab === "plan" && !document.hidden && !anyDirty(s)) ui.seenPlan = s.plan.sha;
+  }
+
+  // The plan Restart names: the one the Plan tab last showed, or the one last approved (after a
+  // restart or run again that is the plan the person named plus AJX's own edit for the new attempt).
+  // "" when neither is the plan on disk: the person has not seen what a restart would run.
+  function restartPlan(s) {
+    const a = s.plan.approval;
+    return [ui.seenPlan, a.state !== "none" && a.plan].find((p) => p && s.plan.sha.startsWith(p)) || "";
+  }
+
+  // Why the new attempt of the latest restart did not start, or "".
+  function restartFailed(s) {
+    const entries = (s.journal && s.journal.entries) || [];
+    const asked = [...entries].reverse().find((e) => e.kind === "restart_requested");
+    if (!asked || entries.some((e) => e.n > asked.n && e.kind === "job_started")) return "";
+    const blocked = [...entries].reverse().find((e) => e.n > asked.n && e.kind === "start_blocked");  // the latest: the restart's own start comes last
+    if (!blocked) return "";
+    const why = blocked.text.replace(/^Did not start: /, "").replace(/[.\s]+$/, "");
+    return /^(plan mismatch|the plan changed while)/.test(why) ? "the plan changed after you pressed Restart" : why;
   }
 
   function autoSwitch(s) {
@@ -3077,7 +3104,7 @@
       if (L.preview && (L.preview.dir !== s.output.dir || !s.runs.some((r) => r.id === L.preview.run))) L.preview = null;
       refreshPreview(s);
       const root = L.root || (L.root = h("div", { class: "lv-page" }));
-      const head = part("head", C.stable([liveCounts(s), s.process, ui.restartOpen, ui.acceptWarnings, mustAccept(s.readiness), s.runs.map((r) => [r.current, r.started])]), "div", {},
+      const head = part("head", C.stable([liveCounts(s), s.process, ui.restartOpen, ui.acceptWarnings, mustAccept(s.readiness), restartPlan(s), restartFailed(s), s.runs.map((r) => [r.current, r.started])]), "div", {},
         () => [h("h1", { text: "Live" }), h("p", { class: "sub", text: liveCounts(s) }), processCard(s), nothingYet(s)]);
       const map = part("map", C.stable([s.plan_model, (s.plan_options || {}).harnesses, s.output, s.process.state, s.process.since || null, s.process.job || null, s.runs.map(lean)]),
         "div", {}, () => mapCard(s));
@@ -3104,6 +3131,8 @@
     const text = { idle: "Nothing is running.", running: "AJX is running the trial.", stopping: "Stopping. AJX stops the worker, cleans up and keeps the evidence.",
                    checking: "Checking readiness.", starting: "Checking readiness, then starting.", busy: "Rebuilding the reports." }[p.state] || p.state;
     const lines = p.log_tail || [];
+    const plan = restartPlan(s), failed = restartFailed(s);
+    const off = !plan || (mustAccept(s.readiness) && !ui.acceptWarnings) ? true : null;
     return h("div", { class: "card" + (p.state === "stopping" ? " attn" : "") },
       h("div", { class: "row spread" },
         h("div", {}, h("h2", { text: text }),
@@ -3119,16 +3148,18 @@
                 p.state === "stopping" ? "Stopping\u2026" : reporting ? "Stop reporting" : "Stop"))
           : null),
       ui.restartOpen && p.state === "running" ? h("div", { class: "againbox" },
-        h("p", { class: "small", style: "margin:0 0 8px", text: "Restart stops this run (AJX cleans up first and keeps its evidence), then starts a new attempt of the same task." }),
+        h("p", { class: "small", style: "margin:0 0 8px", text: "Restart stops this run (AJX cleans up first and keeps its evidence), then starts a new attempt of the plan you last saw or approved. If the plan changes before the new attempt starts, nothing new starts and this page says why." }),
+        plan ? null : h("div", { class: "errbox", "data-key": "restart-plan-changed", text: (ui.seenPlan || s.plan.approval.state !== "none" ? "The plan changed since you last looked at it, so Restart is off." : "You have not looked at the plan on this page yet, so Restart is off.") + " Look at the Plan tab, then come back and restart. The run goes on." }),
         // The Start card has no box to tick while a run is on, so the new attempt's acceptance is asked for here.
         mustAccept(s.readiness) ? h("label", { class: "small", style: "display:block;margin:0 0 8px" },
           h("input", { type: "checkbox", "data-key": "lv-accept", checked: ui.acceptWarnings ? true : null, onchange: (e) => { ui.acceptWarnings = e.target.checked; renderTab("live", true); } }),
           " I accept the setup check's warnings for the new attempt. They are on the Plan tab.") : null,
         h("div", { class: "row" },
-          h("button", { class: "primary", disabled: mustAccept(s.readiness) && !ui.acceptWarnings ? true : null, onclick: () => { ui.restartOpen = false; act("/api/restart", { mode: "same-folder", accept_warnings: ui.acceptWarnings }, "Stopping, then starting a new attempt here\u2026"); } }, "Restart here (adds an attempt)"),
-          h("button", { disabled: mustAccept(s.readiness) && !ui.acceptWarnings ? true : null, onclick: () => { ui.restartOpen = false; act("/api/restart", { mode: "fresh-folder", accept_warnings: ui.acceptWarnings }, "Stopping, then starting in a fresh folder\u2026"); } }, "Restart in a fresh folder"),
+          h("button", { class: "primary", disabled: off, onclick: () => { ui.restartOpen = false; act("/api/restart", { mode: "same-folder", plan, accept_warnings: ui.acceptWarnings }, "Stopping, then starting a new attempt here\u2026"); } }, "Restart here (adds an attempt)"),
+          h("button", { disabled: off, onclick: () => { ui.restartOpen = false; act("/api/restart", { mode: "fresh-folder", plan, accept_warnings: ui.acceptWarnings }, "Stopping, then starting in a fresh folder\u2026"); } }, "Restart in a fresh folder"),
           h("button", { class: "link", onclick: () => { ui.restartOpen = false; renderTab("live", true); } }, "Cancel"))) : null,
-      p.restarting ? h("div", { class: "okbox", text: "Restarting: AJX is cleaning up this run; a new attempt starts as soon as it ends." }) : null,
+      p.restarting ? h("div", { class: "okbox", text: "Restarting: AJX is cleaning up this run. A new attempt starts when it ends, unless the plan changes first." }) : null,
+      failed && !active ? h("div", { class: "errbox", "data-key": "restart-failed", text: `The run was stopped, and the new attempt did not start: ${failed}. Look at the Plan tab, then start from there.` }) : null,
       (p.state === "running" || p.state === "stopping") ? h("p", { class: "note", text: p.parallel > 1 && p.job === "run"
         ? "Stop is unavailable for parallel runs: AJX would stop only after every running attempt ends."
         : "Stop ends the run safely: AJX stops the worker, cleans up and keeps what was recorded so far. Restart does the same, then starts a new attempt. You can close this page, the terminal and the chat: the run goes on." }) : null,

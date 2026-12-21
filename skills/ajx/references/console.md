@@ -214,7 +214,11 @@ starts only if both pass. Any later change to those files voids the approval.
   refused while cleanup runs. `ajx run` treats SIGTERM and SIGHUP the same way. The page cannot
   stop a run with `parallel` above 1, because AJX would wait for every running attempt.
 - **Restart.** While a run is in progress, **Restart** stops it the same way, waits for the
-  cleanup, then runs again here or in a fresh folder. When the setup check has warnings to
+  cleanup, then runs again here or in a fresh folder. Restart names the plan the Plan tab last
+  showed you, or the plan you last approved when that is still the plan on disk. When the plan changed since (your agent or an editor changed the trial file, the
+  task or the starting files), Restart is refused before anything is stopped: look at the Plan
+  tab, then restart. When the plan changes while the old run cleans up, the new attempt does not
+  start and the Live tab says why. When the setup check has warnings to
   accept, the Restart box has its own box to tick first; while a run is on, the Plan tab shows
   those warnings as a note with nothing to tick.
 - **A worker that could not start.** When the worker exits with an error within two minutes
