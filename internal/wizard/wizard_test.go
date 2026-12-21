@@ -251,3 +251,187 @@ func TestWizardInputsThatOnceProducedATrialThatDidNotLoad(t *testing.T) {
 		t.Fatal("no warning for a check that always passes")
 	}
 }
+
+// The limits screen uses the console's words ("attempts per worker", never
+// "cell") and says what "not a sandbox" means for the person's own files.
+func TestLimitsAndReporterScreensUsePlainWords(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("PATH", "/usr/bin:/bin")
+	in := &lineReader{lines: []string{"orders-cli", filepath.Join(t.TempDir(), "trial"), "Export the orders.", "",
+		"", "", "", "", "4", "", "", "", "", "1"}}
+	var out bytes.Buffer
+	o := Options{}
+	if err := Ask(&o, IO{In: in, Out: &out, Accessible: true}); err != nil {
+		t.Fatalf("%v\n%s", err, out.String())
+	}
+	// The line-based form prints titles and choices.
+	for _, text := range []string{"Attempts per worker", "Time limit for the worker (seconds)",
+		"This machine, in a fresh folder (not a sandbox)", "A container (a prepared local Docker image)"} {
+		if !strings.Contains(out.String(), text) {
+			t.Errorf("the screens lack %q:\n%s", text, out.String())
+		}
+	}
+	// The sentences under the questions (the full-screen form shows them; the
+	// line-based form does not, so the pictures are the check that they are on screen).
+	for name, c := range map[string]struct{ text, want string }{
+		"time limit": {timeLimitHelp, "900 seconds is 15 minutes"},
+		"attempts":   {attemptsHelp, "fresh run of the same task"},
+		"where":      {whereHelp, "the worker runs as you"},
+		"container":  {whereHelp, "still has network access"},
+		"reporter":   {reporterHelp, "every worker"},
+	} {
+		if !strings.Contains(c.text, c.want) {
+			t.Errorf("%s: %q lacks %q", name, c.text, c.want)
+		}
+	}
+	for _, text := range []string{out.String(), timeLimitHelp, attemptsHelp, whereHelp, reporterHelp} {
+		for _, old := range []string{"cell", "no sandbox"} {
+			if strings.Contains(text, old) {
+				t.Errorf("still says %q: %s", old, text)
+			}
+		}
+	}
+	// Under a question about "the worker" the sentence says "worker" too, as the console does.
+	for _, text := range []string{timeLimitHelp, attemptsHelp, whereHelp, reporterHelp} {
+		if strings.Contains(text, "agent") {
+			t.Errorf("says agent where the question says worker: %s", text)
+		}
+	}
+	if DefaultTimeout != 900 {
+		t.Errorf("the time limit sentence names 900 seconds, the default is %d", DefaultTimeout)
+	}
+	// Nothing about the answers changed: defaults, local, no check.
+	if o.Timeout != 0 || o.Repetitions != 0 || o.Environment != "" || len(o.Checks) != 0 {
+		t.Errorf("answers changed: %+v", o)
+	}
+}
+
+// The wizard asks for the spend limit where the worker's harness enforces
+// one, so a person meets the cost question before a paid run. It is not
+// asked where nothing would enforce it: a cap that does nothing would look
+// like protection.
+func TestWizardAsksForASpendLimitWhereItIsEnforced(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("PATH", "/usr/bin:/bin")
+	position := func(name string) string {
+		for i, h := range Harnesses(false) {
+			if h.Name == name {
+				return strconv.Itoa(i + 1)
+			}
+		}
+		t.Fatalf("no harness %s", name)
+		return ""
+	}
+	ask := func(o Options, harness string, limits ...string) (Options, string) {
+		t.Helper()
+		lines := append([]string{"orders-cli", filepath.Join(t.TempDir(), "trial"), "Export the orders.", "",
+			position(harness), "", "", "", "4"}, limits...)
+		var out bytes.Buffer
+		if err := Ask(&o, IO{In: &lineReader{lines: lines}, Out: &out, Accessible: true}); err != nil {
+			t.Fatalf("%v\n%s", err, out.String())
+		}
+		return o, out.String()
+	}
+	const title = "Spend limit per worker run (USD)"
+	// claude-code enforces it: asked; Enter keeps the default of 5.
+	o, out := ask(Options{}, "claude-code", "", "", "", "", "1")
+	// The line-based form prints titles only: the amount Enter keeps is in it.
+	if !strings.Contains(out, title+". claude-code stops a worker that reaches it. Reporting calls cost extra. Enter keeps 5") {
+		t.Errorf("the line-based form does not say what Enter keeps:\n%s", out)
+	}
+	if o.MaxBudgetUSD != nil || !strings.Contains(Summary(o, false), "$5 per worker run, enforced by claude-code") {
+		t.Fatalf("default: %v\n%s\n%s", o.MaxBudgetUSD, Summary(o, false), out)
+	}
+	// A typed amount is written.
+	o, _ = ask(Options{}, "claude-code", "", "", "2.5", "", "1")
+	if o.MaxBudgetUSD == nil || *o.MaxBudgetUSD != 2.5 {
+		t.Fatalf("typed 2.5: %v", o.MaxBudgetUSD)
+	}
+	text, _, err := Render(mustResolve(t, o), "/nowhere/trial")
+	if err != nil || !strings.Contains(text, "\nmax_budget_usd = 2.5 ") {
+		t.Fatalf("typed 2.5 was not written: %v\n%s", err, text)
+	}
+	// A wrong amount is refused with a plain sentence, then the next answer is taken.
+	o, out = ask(Options{}, "claude-code", "", "", "free", "-1", "0", "NaN", "Inf", "3", "", "1")
+	if o.MaxBudgetUSD == nil || *o.MaxBudgetUSD != 3 || strings.Count(out, "the spend limit must be a number above 0, for example 5") != 5 {
+		t.Fatalf("after wrong amounts: %v\n%s", o.MaxBudgetUSD, out)
+	}
+	// A flag value is the default shown, and Enter keeps it.
+	flag := 12.5
+	o, out = ask(Options{MaxBudgetUSD: &flag}, "claude-code", "", "", "", "", "1")
+	if o.MaxBudgetUSD == nil || *o.MaxBudgetUSD != 12.5 || !strings.Contains(out, "Enter keeps 12.5") {
+		t.Fatalf("flag 12.5: %v\n%s", o.MaxBudgetUSD, out)
+	}
+	// A flag value that is not an amount is never turned into the default:
+	// it stays as given, and Resolve refuses it.
+	zero := 0.0
+	o, out = ask(Options{MaxBudgetUSD: &zero}, "claude-code", "", "", "", "", "1")
+	if o.MaxBudgetUSD == nil || *o.MaxBudgetUSD != 0 || strings.Contains(out, "Enter keeps") {
+		t.Fatalf("flag 0 became %v\n%s", o.MaxBudgetUSD, out)
+	}
+	if err := Resolve(&o); err == nil || !strings.Contains(err.Error(), "--max-budget-usd must be a finite positive number") {
+		t.Fatalf("flag 0 was not refused: %v", err)
+	}
+	// A large flag value is shown as a person writes it, not as 1e+06.
+	million := 1000000.0
+	if _, out = ask(Options{MaxBudgetUSD: &million}, "claude-code", "", "", "", "", "1"); !strings.Contains(out, "Enter keeps 1000000\x1b") && !strings.Contains(out, "Enter keeps 1000000 ") {
+		t.Errorf("flag 1000000:\n%s", out)
+	}
+	// codex enforces none: not asked, and a flag value is kept as given.
+	o, out = ask(Options{MaxBudgetUSD: &flag}, "codex", "", "", "", "1")
+	if strings.Contains(out, title) || o.MaxBudgetUSD == nil || *o.MaxBudgetUSD != 12.5 {
+		t.Fatalf("codex: %v\n%s", o.MaxBudgetUSD, out)
+	}
+}
+
+func mustResolve(t *testing.T, o Options) Options {
+	t.Helper()
+	if err := Resolve(&o); err != nil {
+		t.Fatal(err)
+	}
+	return o
+}
+
+// A first-time person must not meet a bare "Command" prompt: each check kind
+// says what it is in plain words and shows an example to copy.
+func TestCheckScreensSayWhatToType(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("PATH", "/usr/bin:/bin")
+	for kind, c := range map[string]struct{ name, title, example, says string }{
+		"1": {"shell", "Command to run", "test -s out.csv", "exits with code 0"},
+		"2": {"file", "File to look for", "out.csv", "folder where the agent worked"},
+		"3": {"http", "Web address to ask", "http://localhost:3000/health", "status 200"},
+	} {
+		in := &lineReader{lines: []string{"orders-cli", filepath.Join(t.TempDir(), "trial"), "Export the orders.", "",
+			"", "", "", "", kind, c.example, "", "", "", "", "1"}}
+		var out bytes.Buffer
+		o := Options{}
+		if err := Ask(&o, IO{In: in, Out: &out, Accessible: true}); err != nil {
+			t.Fatalf("%s: %v\n%s", c.name, err, out.String())
+		}
+		// The line-based form prints titles and choices, so the title carries the sentence there.
+		for _, text := range []string{c.title + ". ", c.says, "For example: " + c.example, "A command succeeds", "A file exists", "A web address answers", "No check yet"} {
+			if !strings.Contains(out.String(), text) {
+				t.Errorf("%s: the screens lack %q:\n%s", c.name, text, out.String())
+			}
+		}
+		for _, old := range []string{"glob beneath the workspace", "[[verify]]", "exits 0"} {
+			if strings.Contains(out.String(), old) {
+				t.Errorf("%s: the screens still say %q", c.name, old)
+			}
+		}
+		// The full-screen form also shows a sentence that ends in the example.
+		title, description, example := checkPrompt(c.name)
+		if title != c.title || example != c.example || !strings.Contains(description, c.says) ||
+			!strings.HasSuffix(description, "\nFor example: "+c.example) {
+			t.Errorf("%s: prompt %q, %q, example %q", c.name, title, description, example)
+		}
+		// The example is a real check of its kind, and only what was typed is kept.
+		if _, err := ParseCheck(checkPrefix(c.name) + example); err != nil {
+			t.Errorf("%s: the example is not a valid check: %v", c.name, err)
+		}
+		if len(o.Checks) != 1 || o.Checks[0] != checkPrefix(c.name)+c.example {
+			t.Errorf("%s: checks %v", c.name, o.Checks)
+		}
+	}
+}

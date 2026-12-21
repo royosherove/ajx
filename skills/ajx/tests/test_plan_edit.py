@@ -245,6 +245,45 @@ class EditTest(PlanEditCase):
         raw = tomllib.loads(plan_edit.render(trial, model)[0])
         self.assertEqual(raw["reporter"], {"model": "demo-model"})
 
+    def test_the_words_after_the_budget_line_survive_a_cap_set_changed_and_cleared(self):
+        note = "# not enforced by console-demo: timeout_seconds is what limits a run"
+        trial = self.copy("console-demo")
+        line = f"# max_budget_usd = 5              {note}"
+        trial.write_text(trial.read_text().replace("[trial]\n", f"[trial]\n{line}\n"))
+        model = plan_edit.read_model(trial)
+        model["run"]["minutes"] = 7
+        for budget, want in ((None, line), (2.5, f"max_budget_usd = 2.5  {note}"), (7.5, f"max_budget_usd = 7.5  {note}"),
+                             ("", f"# max_budget_usd = 7.5  {note}"), (0.5, f"max_budget_usd = 0.5  {note}")):
+            if budget is not None:
+                model["run"]["budget"] = budget
+            text = plan_edit.render(trial, model)[0]
+            self.assertEqual([x for x in text.split("\n") if "max_budget_usd" in x], [want], budget)
+            self.assertEqual(tomllib.loads(text)["trial"].get("max_budget_usd"), budget or None)
+            trial.write_text(text)
+            model = plan_edit.read_model(trial)
+
+    def test_windows_line_ends_stay_when_one_value_is_set(self):
+        text = '[trial]\r\nid = "x"\r\n# output_dir = "a"   # where the reports go\r\n'
+        text = plan_edit.set_value(text, "trial", "output_dir", "b")
+        self.assertEqual(text, '[trial]\r\nid = "x"\r\noutput_dir = "b"  # where the reports go\r\n')
+        text = plan_edit.set_value(text, "reporter", "model", "m")
+        self.assertEqual(text.count("\r\n"), text.count("\n"))
+        self.assertTrue(text.endswith('\r\n\r\n[reporter]\r\nmodel = "m"\r\n'), repr(text))
+
+    def test_windows_line_ends_in_the_last_table_lose_nothing(self):
+        text = '[trial]\r\nid = "x" # the id\r\n# max_budget_usd = 5   # the cap\r\nnarrate_timeout_seconds = 120\r\n'
+        for value in (7, 8, None, 9):
+            text = plan_edit.set_value(text, "trial", "max_budget_usd", value)
+            self.assertEqual(text.count("\r\n"), text.count("\n"), (value, text))
+            self.assertTrue(text.endswith("narrate_timeout_seconds = 120\r\n"), (value, text))
+            self.assertIn("# the cap\r\n", text)
+        self.assertEqual(text, '[trial]\r\nid = "x" # the id\r\nmax_budget_usd = 9  # the cap\r\nnarrate_timeout_seconds = 120\r\n')
+
+    def test_a_comment_that_only_looks_like_an_example_stays_above_the_new_value(self):
+        text = '[trial]\nid = "x"\n# max_budget_usd = ask the team before raising this\n\n[task]\n'
+        self.assertEqual(plan_edit.set_value(text, "trial", "max_budget_usd", 3),
+                         '[trial]\nid = "x"\n# max_budget_usd = ask the team before raising this\nmax_budget_usd = 3\n\n[task]\n')
+
 
 class SavePlanTest(PlanEditCase):
     def setUp(self):

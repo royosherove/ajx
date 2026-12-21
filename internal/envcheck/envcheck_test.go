@@ -301,6 +301,54 @@ func TestProbeIgnoresLocaleCoercionAndFlagsPathSnapshot(t *testing.T) {
 	}
 }
 
+// A shell with CLAUDE_CODE_USE_BEDROCK set must not make a declared shell worker answer for an
+// AWS sign-in it does not use; the claude-code cell beside it is still checked.
+func TestAWSIdentityIsAskedOnlyOfCellsWhoseHarnessUsesIt(t *testing.T) {
+	f := newEnvFixture(t)
+	t.Setenv("CLAUDE_CONFIG_DIR", filepath.Join(f.tmp, "empty-config"))
+	t.Setenv("CLAUDE_CODE_SHELL", "/bin/sh")
+	t.Setenv("SHELL", "/bin/sh")
+	t.Setenv("CLAUDE_CODE_USE_BEDROCK", "1")
+	bin := filepath.Join(f.tmp, "awsbin")
+	calls := filepath.Join(f.tmp, "aws.calls")
+	_ = os.MkdirAll(bin, 0o755)
+	_ = os.WriteFile(filepath.Join(bin, "aws"), []byte("#!/bin/sh\necho \"$@\" >> \""+calls+"\"\necho acct-synthetic\n"), 0o755)
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	count := func() int {
+		data, _ := os.ReadFile(calls)
+		return strings.Count(string(data), "\n")
+	}
+	adapter := "[adapters.shellworker]\nexecute = [\"/bin/sh\", \"-c\", \"true\"]\n"
+
+	checks, view, auth := f.inspect(t, adapter, "[[cells]]\nid = \"s\"\nharness = \"shellworker\"\n", true)
+	if count() != 0 || checks["auth_identity"] != nil || checks["default_aws_identity"] != nil {
+		t.Fatalf("shell worker: %d aws call(s), auth %v, default %v", count(), checks["auth_identity"], checks["default_aws_identity"])
+	}
+	if UsesAWS(load(t, filepath.Join(f.tmp, "trial.toml")), auth, view) {
+		t.Fatal("a shell worker was said to use AWS")
+	}
+
+	checks, _, _ = f.inspect(t, adapter, "[[cells]]\nid = \"c\"\nharness = \"claude-code\"\n"+
+		"[[cells]]\nid = \"s\"\nharness = \"shellworker\"\n", true)
+	if count() != 2 || checks["auth_identity"] != "acct-synthetic" || util.Get(checks, "default_aws_identity", "output") != "acct-synthetic" {
+		t.Fatalf("claude-code beside a shell worker: %d aws call(s), auth %v, default %v", count(), checks["auth_identity"], checks["default_aws_identity"])
+	}
+
+	// The task's own aws identity command still brings the default identity for any worker.
+	checks, _, _ = f.inspect(t, "identity_cmd = \"aws sts get-caller-identity --profile task-prof\"\n"+adapter,
+		"[[cells]]\nid = \"s\"\nharness = \"shellworker\"\n", true)
+	if checks["auth_identity"] != nil || util.Get(checks, "default_aws_identity", "output") != "acct-synthetic" {
+		t.Fatalf("shell worker with an aws task identity: auth %v, default %v", checks["auth_identity"], checks["default_aws_identity"])
+	}
+
+	// So does an auth profile that names its own identity command: it says the adapter signs in.
+	checks, _, _ = f.inspect(t, "[auth.named]\ntype = \"inherit\"\nidentity_cmd = [\"aws\", \"sts\", \"get-caller-identity\"]\n"+adapter,
+		"[[cells]]\nid = \"s\"\nharness = \"shellworker\"\nauth = \"named\"\n", true)
+	if checks["auth_identity"] != "acct-synthetic" || util.Get(checks, "default_aws_identity", "output") != "acct-synthetic" {
+		t.Fatalf("shell worker with a named identity: auth %v, default %v", checks["auth_identity"], checks["default_aws_identity"])
+	}
+}
+
 func TestDefaultAWSIdentityShowsWhatACommandWithoutProfileActsAs(t *testing.T) {
 	f := newEnvFixture(t)
 	t.Setenv("CLAUDE_CONFIG_DIR", filepath.Join(f.tmp, "empty-config"))

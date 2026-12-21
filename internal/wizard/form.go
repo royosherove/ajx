@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -113,6 +114,25 @@ func lines(text string) []string {
 	return out
 }
 
+// What the form says under a question, in the words the console uses.
+const (
+	reporterHelp  = "Writes the report after the attempt. The same reporter serves every worker."
+	timeLimitHelp = "AJX stops the worker when the time is up. 900 seconds is 15 minutes."
+	attemptsHelp  = "Each attempt is a fresh run of the same task. 1 is enough for a first look."
+	whereHelp     = "On this machine the worker runs as you, so it can use your files and network.\nA container keeps it apart from your files; it still has network access."
+)
+
+// agentHelp is the sentence under the worker agent list: what the list is,
+// what the tags on its rows mean, and (when an agent is missing) that a
+// missing one can still be chosen.
+func agentHelp(missing bool) string {
+	first := "The CLI that attempts the task."
+	if missing {
+		first += "\nOne that is not installed can still be chosen: ajx doctor says what a run needs."
+	}
+	return first + "\nverified live: tried as a worker in a real run. can report: it can also write the report."
+}
+
 // Ask fills o interactively. Values already set (from flags) are the
 // defaults shown in the form. Each step is its own form, so steps that do
 // not apply (a check value after "no check", an image for a local run) are
@@ -145,6 +165,15 @@ func Ask(o *Options, x IO) error {
 			tags = append(tags, "can report")
 		}
 		harnessOpts = append(harnessOpts, huh.NewOption(fmt.Sprintf("%-14s %s", h.Name, strings.Join(tags, ", ")), h.Name))
+	}
+	missing := false
+	for _, h := range all {
+		missing = missing || !h.Installed
+	}
+	workerTitle, workerHelp := "Worker agent", agentHelp(missing)
+	if x.Accessible || os.Getenv("ACCESSIBLE") != "" {
+		// The line-based form prints titles only: say it all there.
+		workerTitle += ". " + strings.ReplaceAll(workerHelp, "\n", " ")
 	}
 	materials := strings.Join(o.Materials, "\n")
 	checkKind, checkValue := "shell", ""
@@ -218,7 +247,7 @@ func Ask(o *Options, x IO) error {
 		return err
 	}
 	if err := run(
-		huh.NewSelect[string]().Title("Worker agent").Description("The CLI that attempts the task").
+		huh.NewSelect[string]().Title(workerTitle).Description(workerHelp).
 			Options(harnessOpts...).Value(&o.Harness),
 	); err != nil {
 		return err
@@ -237,7 +266,7 @@ func Ask(o *Options, x IO) error {
 		reporterOpts = append(reporterOpts, huh.NewOption(name, name))
 	}
 	if err := run(
-		huh.NewSelect[string]().Title("Reporter").Description("Writes the report after the attempt; fixed across cells").
+		huh.NewSelect[string]().Title("Reporter").Description(reporterHelp).
 			Options(reporterOpts...).Value(&o.Reporter),
 	); err != nil {
 		return err
@@ -246,18 +275,23 @@ func Ask(o *Options, x IO) error {
 		return err
 	}
 	if err := run(
-		huh.NewSelect[string]().Title("How does AJX check success?").Options(
-			huh.NewOption("a shell command exits 0 (in the workspace)", "shell"),
-			huh.NewOption("a file exists (glob beneath the workspace)", "file"),
-			huh.NewOption("a URL responds", "http"),
-			huh.NewOption("no check yet (add [[verify]] later)", "none"),
+		huh.NewSelect[string]().Title("How does AJX check success?").
+			Description("After the agent stops, AJX looks once to see whether the task worked.").Options(
+			huh.NewOption("A command succeeds (for example: test -s out.csv)", "shell"),
+			huh.NewOption("A file exists (for example: out.csv)", "file"),
+			huh.NewOption("A web address answers OK (for example: http://localhost:3000/health)", "http"),
+			huh.NewOption("No check yet (add one to trial.toml later)", "none"),
 		).Value(&checkKind),
 	); err != nil {
 		return err
 	}
 	if checkKind != "none" {
-		title := map[string]string{"shell": "Command", "file": "File glob", "http": "URL"}[checkKind]
-		if err := run(huh.NewInput().Title(title).Value(&checkValue).Validate(func(s string) error {
+		title, description, _ := checkPrompt(checkKind)
+		if x.Accessible || os.Getenv("ACCESSIBLE") != "" {
+			// The line-based form prints titles only: say it all there.
+			title += ". " + strings.ReplaceAll(description, "\n", " ")
+		}
+		if err := run(huh.NewInput().Title(title).Description(description).Value(&checkValue).Validate(func(s string) error {
 			if strings.TrimSpace(s) == "" {
 				return errors.New("enter the check (or Esc and start again to choose no check)")
 			}
@@ -267,11 +301,39 @@ func Ask(o *Options, x IO) error {
 			return err
 		}
 	}
-	if err := run(
-		huh.NewInput().Title("Time limit for the worker (seconds)").Placeholder(strconv.Itoa(DefaultTimeout)).
+	limits := []huh.Field{
+		huh.NewInput().Title("Time limit for the worker (seconds)").Description(timeLimitHelp).Placeholder(strconv.Itoa(DefaultTimeout)).
 			Value(&timeout).Validate(intValidator("the time limit", true)),
-		huh.NewInput().Title("Attempts per cell").Placeholder("1").
+		huh.NewInput().Title("Attempts per worker").Description(attemptsHelp).Placeholder("1").
 			Value(&reps).Validate(intValidator("attempts", true)),
+	}
+	budget := ""
+	if o.MaxBudgetUSD != nil {
+		budget = strconv.FormatFloat(*o.MaxBudgetUSD, 'f', -1, 64)
+	}
+	if EnforcesBudget(o.Harness) {
+		// Asked only where it is enforced: a cap that does nothing would look like protection.
+		title := "Spend limit per worker run (USD)"
+		help := o.Harness + " stops a worker that reaches it. Reporting calls cost extra."
+		if x.Accessible || os.Getenv("ACCESSIBLE") != "" {
+			// The line-based form prints titles only: say it all there,
+			// and what Enter keeps (unless that is a flag value init refuses).
+			title += ". " + help
+			if value, err := spendLimit(budget); err == nil {
+				keeps := strconv.Itoa(DefaultBudgetUSD)
+				if value != nil {
+					keeps = budget
+				}
+				title += " Enter keeps " + keeps
+			}
+		}
+		limits = append(limits, huh.NewInput().Title(title).Description(help).
+			Placeholder(strconv.Itoa(DefaultBudgetUSD)).Value(&budget).Validate(func(s string) error {
+			_, err := spendLimit(s)
+			return err
+		}))
+	}
+	limits = append(limits,
 		huh.NewInput().Title("Starting files (optional)").Description("A folder copied into every fresh workspace").
 			Value(&o.Fixture).Validate(func(s string) error {
 			if strings.TrimSpace(s) == "" {
@@ -282,12 +344,21 @@ func Ask(o *Options, x IO) error {
 			}
 			return nil
 		}),
-		huh.NewSelect[string]().Title("Where does the worker run?").Options(
-			huh.NewOption("local: a fresh directory on this machine (no sandbox)", "local"),
-			huh.NewOption("container: a prepared local Docker image", "container"),
+		huh.NewSelect[string]().Title("Where does the worker run?").Description(whereHelp).Options(
+			huh.NewOption("This machine, in a fresh folder (not a sandbox)", "local"),
+			huh.NewOption("A container (a prepared local Docker image)", "container"),
 		).Value(&env),
-	); err != nil {
+	)
+	if err := run(limits...); err != nil {
 		return err
+	}
+	if EnforcesBudget(o.Harness) {
+		// A typed answer that is not an amount is refused on the spot. What
+		// is left here is a flag value kept by Enter in the line-based form
+		// (left for Resolve to refuse) or input that ended (the default).
+		if value, err := spendLimit(budget); err == nil {
+			o.MaxBudgetUSD = value
+		}
 	}
 	if env == "container" {
 		if err := run(huh.NewInput().Title("Container image").
@@ -368,6 +439,35 @@ func askModel(title, harness string, value *string, x IO) error {
 		*value = resolved
 	}
 	return err
+}
+
+// spendLimit reads the spend limit answer: empty keeps the default (nil).
+func spendLimit(s string) (*float64, error) {
+	s = strings.TrimSpace(s)
+	if s == "" {
+		return nil, nil
+	}
+	v, err := strconv.ParseFloat(s, 64)
+	if err != nil || math.IsNaN(v) || math.IsInf(v, 0) || v <= 0 {
+		return nil, errors.New("the spend limit must be a number above 0, for example 5")
+	}
+	return &v, nil
+}
+
+// checkPrompt is what the form asks for one kind of check: a title, and a
+// sentence on what the check does that ends in an example. (The example is
+// not a greyed placeholder: in this form a placeholder is a default that
+// Enter accepts.)
+func checkPrompt(kind string) (title, description, example string) {
+	switch kind {
+	case "file":
+		title, description, example = "File to look for", "A file name or pattern, looked for in the folder where the agent worked.", "out.csv"
+	case "http":
+		title, description, example = "Web address to ask", "The check passes when the address answers with status 200 (OK).", "http://localhost:3000/health"
+	default:
+		title, description, example = "Command to run", "It runs in the folder where the agent worked. The check passes when it exits with code 0.", "test -s out.csv"
+	}
+	return title, description + "\nFor example: " + example, example
 }
 
 func checkPrefix(kind string) string {

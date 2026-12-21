@@ -84,6 +84,7 @@ func TestUsageErrorsMatchArgparse(t *testing.T) {
 		{[]string{"export", "x"}, "ajx export: error: the following arguments are required: --run\n"},
 		{[]string{"run", "x", "--cells"}, "ajx run: error: argument --cells: expected one argument\n"},
 		{[]string{"init", "x", "--re"}, "ajx init: error: ambiguous option: --re could match --reporter, --reporter-model, --repetitions\n"},
+		{[]string{"init", "--prod", "p", "x"}, "ajx init: error: ambiguous option: --prod could match --product, --product-version-cmd\n"},
 	}
 	for _, c := range cases {
 		code, out, errText := run(t, c.args...)
@@ -181,6 +182,47 @@ func TestHelpAndVersion(t *testing.T) {
 	}
 	if code, _, _ = run(t, "completion", "tcsh"); code != 2 {
 		t.Errorf("completion tcsh: %d", code)
+	}
+}
+
+// argparse reads "-hx" as -h with "x" attached: help wins, as with -h alone.
+// Text that starts with "-" or "=" is an explicit value, which -h refuses.
+func TestShortHelpWithAttachedTextPrintsHelp(t *testing.T) {
+	offline(t)
+	_, want, _ := run(t, "init", "-h")
+	for _, args := range [][]string{
+		{"init", "h", "-hx"}, {"init", "-hx"}, {"init", "-hh"}, {"init", "-h3", "zz"}, {"init", "--bogus", "-hhelp"},
+		{"init", "-hx=1"}, {"init", "-h x"},
+	} {
+		code, out, errText := run(t, args...)
+		if code != 0 || out != want || errText != "" {
+			t.Errorf("%v: code=%d err=%q out:\n%s", args, code, errText, out)
+		}
+	}
+	_, top, _ := run(t, "-h")
+	if code, out, _ := run(t, "-hx", "status"); code != 0 || out != top {
+		t.Errorf("-hx status: code=%d out:\n%s", code, out)
+	}
+	for _, c := range []struct {
+		args []string
+		want string
+	}{
+		{[]string{"status", "x", "-h-"}, "ajx status: error: argument -h/--help: ignored explicit argument '-'\n"},
+		{[]string{"status", "x", "-h-x"}, "ajx status: error: argument -h/--help: ignored explicit argument '-x'\n"},
+		{[]string{"status", "x", "-h=x"}, "ajx status: error: argument -h/--help: ignored explicit argument 'x'\n"},
+		{[]string{"status", "x", "-hh=1"}, "ajx status: error: argument -h/--help: ignored explicit argument '1'\n"},
+		{[]string{"status", "x", "-hh-x"}, "ajx status: error: argument -h/--help: ignored explicit argument '-x'\n"},
+		{[]string{"status", "x", "-xh"}, "ajx: error: unrecognized arguments: -xh\n"},
+		{[]string{"status", "x", "-H"}, "ajx: error: unrecognized arguments: -H\n"},
+	} {
+		code, out, errText := run(t, c.args...)
+		if code != 2 || out != "" || !strings.HasSuffix(errText, c.want) {
+			t.Errorf("%v: code=%d out=%q err=%q, want suffix %q", c.args, code, out, errText, c.want)
+		}
+	}
+	// after "--" it is a plain word
+	if code, _, errText := run(t, "status", "--", "-hx"); code != 2 || !strings.Contains(errText, "trial file error") {
+		t.Errorf("status -- -hx: code=%d err=%q", code, errText)
 	}
 }
 

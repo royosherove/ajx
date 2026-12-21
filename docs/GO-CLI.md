@@ -147,7 +147,8 @@ ajx init trials/my-cli --product my-cli --wizard   # asks even though flags are 
 The wizard asks for the product, the folder, the outcome the user wants (written
 into `task-prompt.md`), the materials the worker may use, the worker harness
 (with whether each CLI is installed and its version), the model, the reporter, a
-success check, the time limit, the attempts per cell, a folder of starting files,
+success check, the time limit, the attempts per worker, the spend limit per worker
+run (asked where the worker's harness enforces one), a folder of starting files,
 and where the worker runs (local, or a prepared local container image). It shows
 a summary, writes `trial.toml` and `task-prompt.md`, checks that the trial loads,
 and offers to open the AJX Console, run `ajx doctor`, or exit.
@@ -236,12 +237,22 @@ that kept file. Use `--force` only when you intend to replace existing trial fil
 The interactive wizard still composes its prompt from the task and materials
 entered in the form; a supplied task file is kept verbatim instead.
 
-The Python alternative also accepts `--task`, `--task-file`, and
-`--max-budget-usd`. A requested budget is not a cap on the whole investigation:
-reporting and separately launched inner trials have their own costs.
+The Python alternative also accepts `--task`, `--task-file`,
+`--product-version-cmd` and `--max-budget-usd`. A requested budget is not a cap
+on the whole investigation: reporting and separately launched inner trials have
+their own costs.
 
 Generated checks include their explicit `type`, including `type = "shell"`.
 Older trial files that omit this field still default to shell checks.
+
+What you type is data: every value `init` puts into `trial.toml` (the product
+name and the version command, and in the Go CLI also a material, check, check
+name, model or path) is written as one escaped TOML string, so a quote, a backslash,
+a new line or a `#` in it cannot end the string or add a setting. Both CLIs
+write a product name as the same bytes. The product name and a check command
+are trimmed of surrounding white space. An empty product name, a value
+that is not UTF-8 and an `--id` that is not a short lowercase slug are refused
+before anything is written.
 
 Without these flags, `ajx init` writes exactly the Python CLI's scaffold. A
 container trial still needs an image prepared as described in
@@ -270,8 +281,9 @@ the result of the checks that ran, `skipped[]` lists the rest, and `ready` is
 only after a full `ajx doctor`. The skipped `sign_in` check covers all an auth
 profile checks about its own credentials: a login file, a required variable.
 `validate` and `run --dry-run` warn, without changing the exit code, when the
-task prompt still holds the placeholder text that `ajx init` wrote. The text
-dry run prints that warning on stderr, so stdout stays the plan.
+task prompt still holds the placeholder text that `ajx init` wrote, and when
+the trial has no `[[verify]]` check, so that no run could be verified. The text
+dry run prints these warnings on stderr, so stdout stays the plan.
 `validate` also gives the console page's "Best result" checklist: `advice[]`
 holds all ten items with stable ids, and the text output ends with the items
 still to do (`ADVICE`, then one `TODO <id>: ...` line each). Advice never
@@ -658,9 +670,10 @@ ajx completion fish | source           # fish
 - `ajx validate` ends with the `ADVICE` checklist; the Python CLI does not print it.
 - `ajx --help` and the usage lines list the added commands and options. Error
   messages for usage mistakes are otherwise the same, with exit code 2.
+- A shortened option can mean something else where the Go CLI has more options:
+  `ajx init --rep NAME` is `--reporter` in the Python CLI and ambiguous in the Go
+  CLI (`--reporter`, `--reporter-model`, `--repetitions`). Write options in full.
 - JSON files list keys in sorted order.
-- `ajx init` writes TOML-escaped values. The Python CLI substitutes values
-  unescaped, so a product name containing a quote produces an invalid trial there.
 
 ## Testing
 

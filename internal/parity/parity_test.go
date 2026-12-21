@@ -249,6 +249,8 @@ func TestParityUsageErrors(t *testing.T) {
 		{"console", "again", "t", "--quote", "q", "--plan", "p", "--same-folder", "--fresh-folder"},
 		{"console", "wait", "t", "--timeout", "1.5"}, {"run", "t", "--dry-run=1"}, {"console", "note", "t"},
 		{"init"}, {"init", "x"}, {"export", "x"}, {"run", "x", "--cells"}, {"console", "stop", "--a", "--j"},
+		{"init", "--prod", "p", "x"},
+		{"status", "x", "-h-"}, {"status", "x", "-hh=1"},
 	} {
 		py, gov := runCLI(t, "py", dir, args...), runCLI(t, "go", dir, args...)
 		last := func(s string) string {
@@ -265,7 +267,7 @@ func TestParityUsageErrors(t *testing.T) {
 		}
 	}
 	for _, args := range [][]string{{"--version"}, {"console", "-h"}, {"console", "stop", "-h"}, {"console", "again", "-h"},
-		{"console", "open", "-h"}, {"console", "wait", "-h"}} {
+		{"console", "open", "-h"}, {"console", "wait", "-h"}, {"console", "stop", "-hx"}, {"console", "wait", "t", "-hh"}} {
 		same(t, strings.Join(args, " "), runCLI(t, "py", dir, args...), runCLI(t, "go", dir, args...), nil)
 	}
 }
@@ -359,6 +361,80 @@ func TestParityInit(t *testing.T) {
 	}
 }
 
+// A product name is free text: both CLIs write it as the same escaped TOML
+// string, so it reads back unchanged and cannot add a key.
+func TestParityInitFreeText(t *testing.T) {
+	base := t.TempDir()
+	names := []string{"x\"\nmax_budget_usd = 999\nz = \"", `say "hi"`, `back\slash`, "two\nlines", "a\tb", "c\rd", "# no comment",
+		"a]b", "[reporter]", "# [[teardown]]", "{product}", "{0}", "{", "Ünïcødé 名前 🚀", "'''", `"""`, "bell\x07", "del\x7f",
+		"  spaced\u00a0\u2003\n", "\x1cnot space\x1f", strings.Repeat("long ", 2000) + "name"}
+	for i, name := range names {
+		py, gov := filepath.Join(base, "py", fmt.Sprint(i), "trial"), filepath.Join(base, "go", fmt.Sprint(i), "trial")
+		rp := runCLI(t, "py", base, "init", py, "--product", name, "--harness", "codex")
+		rg := runCLI(t, "go", base, "init", gov, "--product", name, "--harness", "codex")
+		if rp.code != 0 || rg.code != 0 {
+			t.Fatalf("init %q: python %d %s, go %d %s", name, rp.code, rp.stderr, rg.code, rg.stderr)
+		}
+		for _, f := range []string{"trial.toml", "task-prompt.md"} {
+			a, _ := os.ReadFile(filepath.Join(py, f))
+			b, _ := os.ReadFile(filepath.Join(gov, f))
+			diff(t, fmt.Sprintf("init %q %s", name, f), string(a), string(b))
+		}
+		var document struct {
+			Trial map[string]any `toml:"trial"`
+		}
+		if _, err := toml.DecodeFile(filepath.Join(py, "trial.toml"), &document); err != nil {
+			t.Fatalf("init %q: the scaffold does not parse: %v", name, err)
+		}
+		if want := strings.TrimSpace(name); document.Trial["product"] != want {
+			t.Errorf("init %q: product reads back as %q", name, document.Trial["product"])
+		}
+		if _, added := document.Trial["max_budget_usd"]; added || len(document.Trial) != 11 {
+			t.Errorf("init %q changed the [trial] keys: %v", name, document.Trial)
+		}
+		for _, which := range []string{"py", "go"} {
+			if r := runCLI(t, which, base, "validate", filepath.Join(py, "trial.toml")); r.code != 0 {
+				t.Errorf("%s validate of %q: %d %s", which, name, r.code, r.stderr)
+			}
+		}
+	}
+	// What is refused is refused by both, and nothing is written.
+	for i, flags := range [][]string{{"--product", ""}, {"--product", " \n\t"}, {"--product", "bad\xff\xe2\x82 bytes"}, {"--product", "demo", "--id", "a\"\nb = 1"},
+		{"--product", "demo", "--id", "abc\n"}, {"--product", "demo", "--task", "bad\xff"}, {"--product", "", "--task", ""},
+		{"--product", "", "--task", "bad\xff"}, {"--product", "bad\xff", "--id", "Not A Slug"}, {"--product", "", "--max-budget-usd", "-1"}} {
+		said := map[string]string{}
+		for _, which := range []string{"py", "go"} {
+			dir := filepath.Join(base, "refused", which, fmt.Sprint(i))
+			r := runCLI(t, which, base, append([]string{"init", dir}, flags...)...)
+			if _, err := os.Stat(dir); r.code != 2 || err == nil {
+				t.Errorf("%s init %q: exit %d, folder made: %v; %s", which, flags, r.code, err == nil, r.stderr)
+			}
+			said[which] = r.stderr
+		}
+		diff(t, fmt.Sprintf("init %q refusal", flags), said["py"], said["go"])
+	}
+	// A task of characters that only Python's strip() counts as white space is a task in both.
+	for _, which := range []string{"py", "go"} {
+		dir := filepath.Join(base, which, "odd-task")
+		r := runCLI(t, which, base, "init", dir, "--product", "demo", "--task", "\x1c")
+		if saved, _ := os.ReadFile(filepath.Join(dir, "task-prompt.md")); r.code != 0 || string(saved) != "\x1c" {
+			t.Errorf("%s init --task \\x1c: exit %d, saved %q, %s", which, r.code, saved, r.stderr)
+		}
+	}
+	// A folder name that ends in a new line gives the same plain id in both.
+	for _, which := range []string{"py", "go"} {
+		dir := filepath.Join(base, which, "odd", "abc\n")
+		// (The Go CLI then reports that it cannot load a trial from such a folder.)
+		runCLI(t, which, base, "init", dir, "--product", "demo", "--harness", "codex")
+	}
+	a, _ := os.ReadFile(filepath.Join(base, "py", "odd", "abc\n", "trial.toml"))
+	b, _ := os.ReadFile(filepath.Join(base, "go", "odd", "abc\n", "trial.toml"))
+	if !strings.Contains(string(a), "\nid = \"abc\"\n") {
+		t.Errorf("the id from a folder name that ends in a new line: %s", a)
+	}
+	diff(t, "init in a folder whose name ends in a new line", string(a), string(b))
+}
+
 // A relative --fixture is written relative to the trial folder: the file
 // holds no absolute path, and both CLIs load it from any current folder.
 func TestParityInitRelativeFixture(t *testing.T) {
@@ -427,6 +503,32 @@ func TestParityInitTaskFileAndBudget(t *testing.T) {
 			if r.code != 0 {
 				t.Fatalf("%s validate %s scaffold: %d %s", validator, which, r.code, r.stderr)
 			}
+		}
+	}
+}
+
+// Both CLIs write --product-version-cmd into the scaffold, byte for byte.
+func TestParityInitProductVersionCmd(t *testing.T) {
+	base := t.TempDir()
+	for i, cmd := range []string{"jq --version", `tool -v # "q" \ café` + "\t{x}", strings.Repeat("x", 40), "",
+		"é", "a\x7fb\x01c", "a\r\nb"} { // the comment column counts bytes; control characters are escaped
+		py, gov := filepath.Join(base, fmt.Sprint("py", i), "trial"), filepath.Join(base, fmt.Sprint("go", i), "trial")
+		rp := runCLI(t, "py", base, "init", py, "--product", "demo", "--product-version-cmd", cmd)
+		rg := runCLI(t, "go", base, "init", gov, "--product", "demo", "--product-version-cmd", cmd)
+		if rp.code != 0 || rg.code != 0 {
+			t.Fatalf("%q: python %d %s / go %d %s", cmd, rp.code, rp.stderr, rg.code, rg.stderr)
+		}
+		a, _ := os.ReadFile(filepath.Join(py, "trial.toml"))
+		b, _ := os.ReadFile(filepath.Join(gov, "trial.toml"))
+		diff(t, fmt.Sprintf("init --product-version-cmd %q trial.toml", cmd), string(a), string(b))
+		var document struct {
+			Trial struct {
+				ProductVersionCmd string `toml:"product_version_cmd"`
+			}
+		}
+		if _, err := toml.DecodeFile(filepath.Join(py, "trial.toml"), &document); err != nil ||
+			document.Trial.ProductVersionCmd != cmd {
+			t.Fatalf("python scaffold holds %q, want %q (%v)", document.Trial.ProductVersionCmd, cmd, err)
 		}
 	}
 }
@@ -541,6 +643,142 @@ func TestParityStatusAndExportOverTheExampleReport(t *testing.T) {
 		same(t, "export "+id, rp, rg, dirs)
 		compareTrees(t, "export "+id, filepath.Join(py, "share", id), filepath.Join(gov, "share", id), dirs, nil)
 	}
+}
+
+// TestParityBrokenTrialFile gives both CLIs a trial file that cannot be read as
+// a trial: each command that loads it must end with "trial file error: ..." and
+// exit code 2, never a traceback. The words are compared too, except for TOML
+// syntax errors, where the two parsers word the same mistake differently.
+func TestParityBrokenTrialFile(t *testing.T) {
+	good, err := os.ReadFile(filepath.Join(example("console-demo"), "trial.toml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	type broken struct {
+		name      string
+		make      func(trial string) error
+		sameWords bool
+	}
+	write := func(data []byte) func(string) error {
+		return func(trial string) error { return os.WriteFile(trial, data, 0o644) }
+	}
+	cases := []broken{
+		{"syntax", write([]byte("[trial\nid = \"x\"\n")), false},
+		{"twice", write(append(append([]byte{}, good...), []byte("\n[trial]\nid = \"again\"\n")...)), false},
+		{"binary", write([]byte{0xb2, 0x00, 0xff, 0xfe, 'x'}), true},
+		{"latin-1", write([]byte("[trial]\nid = \"caf\xe9\"\n")), true},
+		{"empty", write(nil), true},
+		{"mark", write(append([]byte{0xef, 0xbb, 0xbf}, good...)), true},
+		{"mark-then-syntax", write([]byte("\xef\xbb\xbf[trial\n")), false},
+		{"no-table", write([]byte("trial = 5\n")), true},
+		{"task-text", write([]byte("task = \"x\"\n[trial]\nid = \"x\"\nproduct = \"p\"\n")), true},
+		{"endless", write([]byte(strings.Replace(string(good), "[trial]", "[trial]\norder_seed = inf", 1))), true},
+		{"prompt-not-text", func(trial string) error {
+			os.WriteFile(filepath.Join(filepath.Dir(trial), "task-prompt.md"), []byte("caf\xe9"), 0o644)
+			return os.WriteFile(trial, good, 0o644)
+		}, true},
+		{"prompt-folder", func(trial string) error {
+			prompt := filepath.Join(filepath.Dir(trial), "task-prompt.md")
+			os.Remove(prompt)
+			os.Mkdir(prompt, 0o755)
+			return os.WriteFile(trial, good, 0o644)
+		}, true},
+		{"folder", func(trial string) error { return os.Mkdir(trial, 0o755) }, true},
+		{"unreadable", func(trial string) error { return os.WriteFile(trial, good, 0) }, true},
+	}
+	commands := [][]string{{"validate"}, {"status"}, {"report", "--no-synthesis"}, {"export", "--run", "demo-r1"},
+		{"run", "--dry-run"}, {"doctor", "--offline"}, {"console", "state"}, {"console", "since", "--cursor", "0"}}
+	for _, c := range cases {
+		if c.name == "unreadable" && os.Geteuid() == 0 {
+			continue // root reads any file
+		}
+		for _, args := range commands {
+			if c.name == "folder" && args[0] != "validate" && args[0] != "run" && args[0] != "doctor" && args[0] != "report" {
+				continue // status, export and console read a folder as a folder, not as a trial file
+			}
+			if c.name == "unreadable" && args[0] == "console" {
+				continue // the console fingerprints the file before it loads it
+			}
+			if c.name == "mark" && args[0] == "console" {
+				continue // the console's plan editor reads the text itself
+			}
+			base := t.TempDir()
+			py, gov := filepath.Join(base, "py"), filepath.Join(base, "go")
+			copyTree(t, example("console-demo"), py)
+			copyTree(t, example("console-demo"), gov)
+			dirs := marks("TRIAL", py, gov)
+			what := c.name + ": " + strings.Join(args, " ")
+			var results [2]result
+			for i, which := range []string{"py", "go"} {
+				trial := filepath.Join([]string{py, gov}[i], "trial.toml")
+				os.Remove(trial)
+				if err := c.make(trial); err != nil {
+					t.Fatal(err)
+				}
+				n := 1
+				if args[0] == "console" {
+					n = 2
+				}
+				full := append(append(append([]string{}, args[:n]...), trial), args[n:]...)
+				results[i] = runCLI(t, which, base, full...)
+				os.Chmod(trial, 0o755) // so the temporary folder can be removed
+			}
+			rp, rg := results[0], results[1]
+			if strings.Contains(rp.stderr, "Traceback") {
+				t.Errorf("%s: python ended in a traceback:\n%s", what, rp.stderr)
+				continue
+			}
+			if c.name == "mark" || args[0] == "console" {
+				// a mark is no error, and the console reports a bad trial inside its JSON
+				if rp.code != rg.code {
+					t.Errorf("%s: exit code python=%d go=%d\npython stderr: %s\ngo stderr: %s", what, rp.code, rg.code, rp.stderr, rg.stderr)
+				}
+				if args[0] == "console" && c.sameWords {
+					errorOf := func(r result) string {
+						var doc map[string]any
+						json.Unmarshal([]byte(r.stdout), &doc)
+						return norm(fmt.Sprint(doc["trial_error"], doc["headline"]), dirs)
+					}
+					diff(t, what+" trial error", errorOf(rp), errorOf(rg))
+				}
+				continue
+			}
+			if c.sameWords {
+				same(t, what, rp, rg, dirs)
+				continue
+			}
+			for which, r := range map[string]result{"python": rp, "go": rg} {
+				if r.code != 2 || r.stdout != "" || !strings.HasPrefix(r.stderr, "trial file error: ") || strings.Count(r.stderr, "\n") != 1 {
+					t.Errorf("%s: %s exit %d\nstdout: %s\nstderr: %s", what, which, r.code, r.stdout, r.stderr)
+				}
+			}
+		}
+	}
+}
+
+// TestParityStatusIgnoresAStrayFileInRuns: a plain file inside runs/ (a
+// .DS_Store, say) is no run in either CLI.
+func TestParityStatusIgnoresAStrayFileInRuns(t *testing.T) {
+	base := t.TempDir()
+	py, gov := filepath.Join(base, "py"), filepath.Join(base, "go")
+	copyTree(t, filepath.Join(root, "docs", "example-report"), py)
+	copyTree(t, filepath.Join(root, "docs", "example-report"), gov)
+	dirs := marks("OUT", py, gov)
+	for _, d := range []string{py, gov} {
+		if err := os.WriteFile(filepath.Join(d, "runs", ".DS_Store"), []byte{0, 1}, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	same(t, "status with a stray file", runCLI(t, "py", base, "status", py), runCLI(t, "go", base, "status", gov), dirs)
+	for _, d := range []string{py, gov} {
+		entries, _ := os.ReadDir(filepath.Join(d, "runs"))
+		for _, e := range entries {
+			if e.IsDir() {
+				os.RemoveAll(filepath.Join(d, "runs", e.Name()))
+			}
+		}
+	}
+	same(t, "status with only a stray file", runCLI(t, "py", base, "status", py), runCLI(t, "go", base, "status", gov), dirs)
 }
 
 func TestParityConsoleViews(t *testing.T) {
