@@ -251,6 +251,8 @@ test("a restart whose new attempt did not start says so until a run starts", () 
     "the plan changed after you pressed Restart");
   assert.equal(ui.restartFailed(journal(["start_blocked", "Did not start: x"], ["restart_requested"])), "", "an older refusal is not this restart's");
   assert.equal(ui.restartFailed(journal(["restart_requested"], ["start_blocked", "Did not start: x"], ["job_started"])), "");
+  assert.equal(ui.restartFailed(journal(["restart_requested"], ["start_blocked", "Did not start: a run is in progress"], ["start_blocked", "Did not start: not ready"])),
+    "not ready", "the restart's own start is the last one refused");
   assert.equal(ui.restartFailed({}), "");
 });
 

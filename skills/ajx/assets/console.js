@@ -271,7 +271,7 @@
     const entries = (s.journal && s.journal.entries) || [];
     const asked = [...entries].reverse().find((e) => e.kind === "restart_requested");
     if (!asked || entries.some((e) => e.n > asked.n && e.kind === "job_started")) return "";
-    const blocked = entries.find((e) => e.n > asked.n && e.kind === "start_blocked");
+    const blocked = [...entries].reverse().find((e) => e.n > asked.n && e.kind === "start_blocked");  // the latest: the restart's own start comes last
     if (!blocked) return "";
     const why = blocked.text.replace(/^Did not start: /, "").replace(/[.\s]+$/, "");
     return /^(plan mismatch|the plan changed while)/.test(why) ? "the plan changed after you pressed Restart" : why;
@@ -3146,7 +3146,7 @@
                 p.state === "stopping" ? "Stopping\u2026" : reporting ? "Stop reporting" : "Stop"))
           : null),
       ui.restartOpen && p.state === "running" ? h("div", { class: "againbox" },
-        h("p", { class: "small", style: "margin:0 0 8px", text: "Restart stops this run (AJX cleans up first and keeps its evidence), then starts a new attempt of the plan as you last saw it. If the plan changes before the new attempt starts, nothing new starts and this page says why." }),
+        h("p", { class: "small", style: "margin:0 0 8px", text: "Restart stops this run (AJX cleans up first and keeps its evidence), then starts a new attempt of the plan you last saw or approved. If the plan changes before the new attempt starts, nothing new starts and this page says why." }),
         plan ? null : h("div", { class: "errbox", "data-key": "restart-plan-changed", text: (ui.seenPlan || s.plan.approval.state !== "none" ? "The plan changed since you last looked at it, so Restart is off." : "You have not looked at the plan on this page yet, so Restart is off.") + " Look at the Plan tab, then come back and restart. The run goes on." }),
         // The Start card has no box to tick while a run is on, so the new attempt's acceptance is asked for here.
         mustAccept(s.readiness) ? h("label", { class: "small", style: "display:block;margin:0 0 8px" },
