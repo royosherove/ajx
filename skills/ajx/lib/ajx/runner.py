@@ -622,7 +622,22 @@ class Run:
             "checks_with_auth_errors": [r["name"] for r in results if r.get("auth_errors")],
             "checks": results})
 
+    def _stop_runner_worker(self):
+        """A runner that keeps its worker elsewhere (the docker runner's container) ends it. Raises
+        when the worker is not confirmed gone: cleanup must not be reported as clean."""
+        stop = getattr(self.runner, "stop_worker", None)
+        stopped = stop(self.ctx()) if stop else None
+        if not stopped:
+            return
+        if self.state.get("execute"):
+            self.state["execute"]["runner_stop"] = stopped
+            self.save()
+        if not stopped["confirmed"]:
+            self.log(f"[{self.run_id}] {stopped['reason']}")
+            raise RuntimeError(stopped["reason"])
+
     def stage_teardown(self):
+        self._stop_runner_worker()
         ctx = self.ctx()
         results = []
         pid = (self.state.get("execute") or {}).get("pid")
@@ -926,6 +941,7 @@ class Run:
                 kill_group(int(execution["pid"]))
                 execution["reaped"] = True
                 self.save()
+            self._stop_runner_worker()
 
         def released():
             return (not self.environment_profile or not self.state.get("environment")

@@ -1,18 +1,22 @@
 """Harness-agnostic plugins: inherit/env auth, declarative harness, runners, checks."""
 
+import json
 import os
 import re
+import signal
 import stat
+import subprocess
+import time
 import urllib.error
 import urllib.request
 import uuid
-from contextlib import ExitStack
+from contextlib import ExitStack, contextmanager
 from pathlib import Path
 
 from ..base import (AWS_CREDENTIAL_ENV, Auth, Check, Harness, Runner, auth_args, empty_telemetry, fill, read_jsonl,
                     resolve, version_of, which)
 from ..plugins import names as plugin_names, register
-from ..util import context_shell, fill_all, run_shell
+from ..util import child_env, context_shell, fill_all, run_shell
 
 
 # ----------------------------------------------------------------------------- auth
@@ -225,7 +229,15 @@ class DockerRunner(Runner):
     mounts = ["~/.claude:/root/.claude"]   # optional extra -v mounts (e.g. harness config/transcripts)
     args = ["--network", "bridge"]
     local_transcripts = false               # set true if transcripts are mounted back to the host
+
+    Stopping a docker client does not stop its container. So AJX creates the container itself
+    (`docker create` with the options above), records the id docker returns in the run folder, and
+    streams `docker start -a -i <id>`. When the worker ends, hits the time limit or is cancelled,
+    AJX removes that one container by its id and checks that it is gone.
     """
+    create_wait = 120   # seconds for `docker create`
+    stop_wait = 20      # seconds for one stop_worker call
+
     def __init__(self, conf=None):
         super().__init__(conf)
         self.local_transcripts = bool(self.conf.get("local_transcripts", False))
@@ -243,6 +255,98 @@ class DockerRunner(Runner):
         out += list(self.conf.get("args") or []) + [self.conf["image"]]
         return out + list(argv)
 
+    def prepare_worker(self, ctx, argv, env):
+        """Turn wrap's `docker run ...` into a created container and the command that runs it. The id
+        comes from docker itself and is saved before the container starts, so a cancel at any instant
+        finds it."""
+        if len(argv) < 3 or list(argv[:2]) != ["docker", "run"]:
+            return argv
+        stopped = self.stop_worker(ctx)
+        if stopped and not stopped["confirmed"]:
+            raise RuntimeError(f"refusing to start another container: {stopped['reason']}")
+        image = str(self.conf["image"])
+        if _docker(env, 10, "image", "inspect", image)[0] != 0:
+            # Pull first, where a cancel can end the docker client and leave nothing behind.
+            # A failed pull is reported by create below.
+            _docker(env, ctx.get("timeout") or 3600, "pull", image)
+        # Not cancelled part way: a docker client killed while the daemon creates the container
+        # would leave one that nothing knows about.
+        with _signals_held():
+            code, out, err = _docker(env, self.create_wait, "create", *argv[2:])
+            cid = (out.split() or [""])[-1]
+            if code != 0 or not _DOCKER_ID.fullmatch(cid):
+                raise RuntimeError(f"docker create did not give a container: {err or out or 'no output'}")
+            try:
+                _docker_record(ctx).write_text(json.dumps({"id": cid}) + "\n", encoding="utf-8")
+            except OSError:
+                _docker(env, 10, "rm", "-f", "-v", cid)
+                raise
+        return ["docker", "start", "-a", "-i", cid]
+
+    def stop_worker(self, ctx):
+        """Remove the container this run recorded, by its id, and prove it is gone. None: no container
+        is recorded. Safe to call again."""
+        path = _docker_record(ctx)
+        try:
+            cid = json.loads(path.read_text(encoding="utf-8"))["id"]
+        except FileNotFoundError:
+            return None
+        except (OSError, ValueError, KeyError, TypeError):
+            cid = None
+        if not isinstance(cid, str) or not _DOCKER_ID.fullmatch(cid):
+            return {"confirmed": False, "reason": f"the docker runner cannot read its container record {path}; "
+                    "the worker's container may still be running: check `docker ps -a`"}
+        env = child_env(dict(ctx.get("env") or {}), ctx.get("unset_env") or ())
+        deadline = time.monotonic() + self.stop_wait
+        status, last = "gone", ""
+        with _signals_held():  # a second Ctrl-C must not cut the removal short
+            while True:
+                code, _, err = _docker(env, 5, "container", "inspect", "--format", "{{.Id}}", cid)
+                if code == 0:
+                    status = "removed"
+                    rm_code, _, rm_err = _docker(env, 10, "rm", "-f", "-v", cid)
+                    if rm_code != 0:
+                        last = rm_err
+                elif "no such container" in err.lower():
+                    path.unlink(missing_ok=True)
+                    return {"confirmed": True, "container": cid, "status": status}
+                else:
+                    last = err
+                if time.monotonic() > deadline:
+                    return {"confirmed": False, "container": cid, "reason":
+                            f"the docker runner could not confirm that the worker's container {cid[:12]} is gone "
+                            f"({last}); it may still be running: check `docker ps -a` and remove it with "
+                            f"`docker rm -f {cid[:12]}`"}
+                time.sleep(0.2)
+
+
+_DOCKER_ID = re.compile(r"[0-9a-f]{64}")
+
+
+def _docker_record(ctx):
+    return Path(ctx["run_dir"]) / "runner.container.json"
+
+
+def _docker(env, limit, *args):
+    """One docker command in its own session, so a Ctrl-C typed at the terminal does not reach it.
+    Returns (exit code or None, stdout, stderr tail)."""
+    try:
+        proc = subprocess.run(["docker", *args], env=env, stdin=subprocess.DEVNULL, capture_output=True, text=True,
+                              errors="replace", timeout=limit, start_new_session=True)
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        return None, "", f"{type(exc).__name__}: {exc}"[-600:]
+    return proc.returncode, proc.stdout.strip(), proc.stderr.strip()[-600:]
+
+
+@contextmanager
+def _signals_held():
+    """Hold SIGINT, SIGTERM and SIGHUP back until the block ends; they are then delivered."""
+    held = signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGINT, signal.SIGTERM, signal.SIGHUP})
+    try:
+        yield
+    finally:
+        signal.pthread_sigmask(signal.SIG_SETMASK, held)
+
 
 @register("runner", "wrapper")
 class WrapperRunner(Runner):
@@ -252,6 +356,10 @@ class WrapperRunner(Runner):
     type = "wrapper"
     prefix = ["ssh", "builder@host", "cd {workspace} &&"]
     local_transcripts = false
+
+    AJX stops only the local prefix process (TERM, then KILL, to its process group). What the prefix
+    started elsewhere (a remote shell behind ssh, a job in a sandbox service) ends only if the prefix
+    program ends it when it is signaled; AJX cannot see or stop it.
     """
     def __init__(self, conf=None):
         super().__init__(conf)

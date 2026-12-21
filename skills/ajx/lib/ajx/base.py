@@ -165,7 +165,13 @@ class Harness:
         full_argv = ctx["runner"].wrap(argv, ctx, env)
         if stage == "narrate" and timeout is None:
             timeout = ctx.get("narrate_timeout") or 900
+        # A runner that keeps its worker elsewhere (the docker runner's container) prepares it and
+        # ends it itself: ending the local process does not.
+        prepare = getattr(ctx["runner"], "prepare_worker", None)
+        stop = getattr(ctx["runner"], "stop_worker", None)
         try:
+            if prepare:
+                full_argv = prepare(ctx, full_argv, full_env)
             proc = run_streaming(full_argv, ctx["workspace"], ctx["run_dir"] / f"{stage}.raw.jsonl",
                                  ctx["run_dir"] / f"{stage}.stderr.txt", timeout or ctx["timeout"],
                                  env=full_env, stdin_data=stdin_data, reap_after_exit=(stage != "execute"))
@@ -175,7 +181,19 @@ class Harness:
                     ctx["runner"].abort(ctx)
                 except BaseException as cleanup_error:
                     interrupted.add_note(f"Worker cancellation did not finish: {type(cleanup_error).__name__}")
+            if stop:
+                try:
+                    stopped = stop(ctx)
+                    if stopped and not stopped["confirmed"]:
+                        interrupted.add_note(stopped["reason"])
+                except BaseException as cleanup_error:
+                    interrupted.add_note(f"Worker cancellation did not finish: {type(cleanup_error).__name__}")
             raise
+        stopped = stop(ctx) if stop else None
+        if stopped:
+            proc["runner_stop"] = stopped
+            if not stopped["confirmed"]:
+                raise RuntimeError(stopped["reason"])
         if environment and proc["timed_out"]:
             # Killing a Docker client does not stop the process inside its container.
             # The provider owns cancellation and must not silently recreate the worker.
@@ -353,6 +371,16 @@ class Runner:
 
     def wrap(self, argv, ctx, env):
         return list(argv)
+
+    def prepare_worker(self, ctx, argv, env):
+        """Make what must exist before the launch and return the argv to stream. For a runner whose
+        worker a signal to the local process group cannot end (a container)."""
+        return argv
+
+    def stop_worker(self, ctx):
+        """End what this run's last prepare_worker made and prove it. None when there is nothing,
+        else dict(confirmed, container, status | reason). Safe to call again."""
+        return None
 
     def describe(self):
         return {"type": self.name, **{k: v for k, v in self.conf.items() if k != "type"}}

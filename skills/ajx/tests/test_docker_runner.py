@@ -1,0 +1,252 @@
+"""The docker runner must end the container it started: after the time limit, after a cancel and on
+resume.
+
+Most tests use a stand-in `docker` that records its calls. A "container" is a marker file that only
+`docker rm` (or the worker's own exit) removes, as a real container outlives its client.
+AJX_TEST_CONTAINER_IMAGE switches on the same endings against the real docker."""
+
+import json
+import os
+import signal
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+import uuid
+from pathlib import Path
+from unittest import mock
+
+import _guard  # noqa: F401, E402  (no test starts a real agent program)
+
+from ajx import runner, spec as specmod  # noqa: E402
+from ajx.builtin.generic import DockerRunner  # noqa: E402
+
+AJX = Path(__file__).resolve().parents[1] / "bin" / "ajx"
+
+STAND_IN = r"""#!/bin/sh
+d="$FAKE_DOCKER"
+printf '%s\n' "$*" >> "$d/calls"
+down() { echo "Cannot connect to the Docker daemon at unix:///var/run/docker.sock." >&2; exit 1; }
+case "$1" in
+image) exit 0 ;;
+create)
+  [ -e "$d/create-fails" ] && { echo "Error response from daemon: Conflict. The container name is already in use." >&2; exit 125; }
+  id=$(printf '%064x' $$)
+  shift; seen=; : > "$d/$id.argv"
+  for a; do
+    [ -n "$seen" ] && printf '%s\n' "$a" >> "$d/$id.argv"
+    [ "$a" = "img:1" ] && seen=1
+  done
+  : > "$d/$id.alive"; echo "$id" ;;
+start)
+  id=$4; set --
+  while IFS= read -r line; do set -- "$@" "$line"; done < "$d/$id.argv"
+  "$@"; code=$?
+  rm -f "$d/$id.alive"; exit $code ;;
+container)
+  [ -e "$d/down" ] && down
+  [ -e "$d/$5.alive" ] && { echo "$5"; exit 0; }
+  echo "Error response from daemon: No such container: $5" >&2; exit 1 ;;
+rm)
+  [ -e "$d/down" ] && down
+  [ -e "$d/stuck" ] && { echo "Error response from daemon: cannot remove container" >&2; exit 1; }
+  rm -f "$d/$4.alive" ;;
+esac
+"""
+
+
+def write_trial(root, execute, image="img:1", extra="", name="mine"):
+    (root / "task-prompt.md").write_text("Create the requested file.\n")
+    (root / "trial.toml").write_text(f"""
+[trial]
+id = "synthetic"
+product = "sample"
+workspace_root = {json.dumps(str(root / "workspaces"))}
+{extra}
+[task]
+prompt_file = "task-prompt.md"
+[runner]
+type = "docker"
+image = {json.dumps(image)}
+args = ["--name", {json.dumps(name)}]
+[adapters.worker]
+execute = {json.dumps(execute)}
+[[cells]]
+id = "c"
+harness = "worker"
+""")
+    return root / "trial.toml"
+
+
+class StandInDockerCase(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name).resolve()
+        self.docker = self.root / "docker-stand-in"
+        self.docker.mkdir()
+        (self.docker / "docker").write_text(STAND_IN)
+        (self.docker / "docker").chmod(0o755)
+        env = mock.patch.dict(os.environ, {"FAKE_DOCKER": str(self.docker),
+                                           "PATH": f"{self.docker}{os.pathsep}{os.environ['PATH']}"})
+        env.start()
+        self.addCleanup(env.stop)
+
+    def make_run(self, execute, extra="", logs=None):
+        spec = specmod.load(write_trial(self.root, execute, extra=extra))
+        run = runner.Run(spec, spec["cells"][0], 1, (logs.append if logs is not None else lambda text: None))
+        run.stage_extract = lambda: None
+        return run
+
+    def alive(self):
+        return sorted(p.name for p in self.docker.glob("*.alive"))
+
+    def calls(self):
+        return (self.docker / "calls").read_text()
+
+
+class DockerRunnerStopTest(StandInDockerCase):
+    def test_a_run_that_ends_by_itself_leaves_no_container(self):
+        run = self.make_run(["sh", "-c", "echo fake-run"])
+        state = run.go(["prepare", "execute", "teardown"])
+        self.assertEqual(state["stages"]["execute"]["status"], "done")
+        self.assertEqual(state["execute"]["stop_reason"], "exit")
+        self.assertIn("fake-run", (run.run_dir / "execute.raw.jsonl").read_text())
+        calls = self.calls()
+        self.assertIn("create --rm -i ", calls)
+        self.assertIn(" --name mine img:1 sh -c ", calls)  # the trial's own options reach docker create
+        self.assertIn("start -a -i ", calls)
+        self.assertNotIn("\nrm ", calls)
+        self.assertEqual(self.alive(), [])
+        self.assertFalse((run.run_dir / "runner.container.json").exists())
+
+    def test_time_limit_removes_its_container_by_id(self):
+        run = self.make_run(["sleep", "60"], extra="timeout_seconds = 1")
+        state = run.go(["prepare", "execute", "teardown"])
+        self.assertEqual(state["execute"]["stop_reason"], "timeout")
+        stop = state["execute"]["runner_stop"]
+        self.assertEqual((stop["confirmed"], stop["status"], len(stop["container"])), (True, "removed", 64))
+        calls = self.calls()
+        self.assertIn(f"rm -f -v {stop['container']}\n", calls)
+        for never in ("rm -f -v mine", "prune", "--filter"):  # never by a name or a filter
+            self.assertNotIn(never, calls)
+        self.assertEqual(self.alive(), [])
+
+    def test_says_so_when_the_container_cannot_be_stopped_and_stops_it_on_resume(self):
+        for mode in ("stuck", "down"):
+            with self.subTest(mode=mode), mock.patch.object(DockerRunner, "stop_wait", 1):
+                logs = []
+                run = self.make_run(["sleep", "60"], extra="timeout_seconds = 1", logs=logs)
+                (self.docker / mode).write_text("")
+                state = run.go()
+                self.assertEqual(state["stages"]["execute"]["status"], "error")
+                self.assertIn("could not confirm that the worker's container", state["stages"]["execute"]["error"])
+                self.assertEqual(state["stages"]["teardown"]["status"], "error")
+                self.assertIn("docker rm -f ", "\n".join(logs))
+                self.assertEqual(len(self.alive()), 1)
+                # Docker answers again: the same command ends the recorded container, then tears down.
+                (self.docker / mode).unlink()
+                again = self.make_run(["sleep", "60"], extra="timeout_seconds = 1")
+                state = again.go(["teardown"])
+                self.assertEqual(state["stages"]["teardown"]["status"], "done")
+                self.assertEqual(self.alive(), [])
+                import shutil
+                shutil.rmtree(run.run_dir.parent.parent)
+
+    def test_a_failed_create_is_reported_in_dockers_words(self):
+        run = self.make_run(["sh", "-c", "echo fake-run"])
+        (self.docker / "create-fails").write_text("")
+        state = run.go(["prepare", "execute", "teardown"])
+        self.assertEqual(state["stages"]["execute"]["status"], "error")
+        self.assertIn("docker create did not give a container", state["stages"]["execute"]["error"])
+        self.assertIn("name is already in use", state["stages"]["execute"]["error"])
+        self.assertNotIn("\nrm ", self.calls())  # nothing was created, so nothing may be removed
+
+
+def run_cli_and_signal(trial, signals, started, env=None, wait=60):
+    """Start `ajx run`, wait until started() is true, send the signals, return the exit code."""
+    proc = subprocess.Popen([sys.executable, "-I", str(AJX), "run", str(trial), "--no-synthesis"], env=env,
+                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+    try:
+        deadline = time.monotonic() + wait
+        while not started():
+            if proc.poll() is not None or time.monotonic() > deadline:
+                raise AssertionError("the worker did not start")
+            time.sleep(0.05)
+        for sig in signals:
+            proc.send_signal(sig)
+            time.sleep(0.3)
+        return proc.wait(timeout=wait)
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+            proc.wait()
+
+
+class DockerRunnerCancelTest(StandInDockerCase):
+    def test_every_cancel_signal_removes_the_container(self):
+        cases = {"Ctrl-C": [signal.SIGINT], "Ctrl-C twice": [signal.SIGINT, signal.SIGINT],
+                 "TERM": [signal.SIGTERM], "HUP": [signal.SIGHUP]}
+        for label, signals in cases.items():
+            with self.subTest(cancel=label):
+                root = self.root / label.replace(" ", "-")
+                root.mkdir()
+                trial = write_trial(root, ["sh", "-c", "echo up > up.txt; exec sleep 60"])
+                (self.docker / "calls").unlink(missing_ok=True)
+                code = run_cli_and_signal(trial, signals, lambda: any((root / "workspaces").glob("*/up.txt")))
+                self.assertEqual(code, 130)
+                self.assertEqual(self.alive(), [])
+                self.assertIn("\nrm -f -v ", self.calls())
+
+
+@unittest.skipUnless(os.environ.get("AJX_TEST_CONTAINER_IMAGE"), "set AJX_TEST_CONTAINER_IMAGE to opt into real Docker")
+class RealDockerRunnerTest(unittest.TestCase):
+    """The worker is a plain `sleep`: as process 1 of a container it ignores SIGTERM."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name).resolve()
+        self.name = f"ajx-test-runner-{uuid.uuid4().hex[:12]}"
+        self.addCleanup(self.remove)
+
+    def inspect(self):
+        return subprocess.run(["docker", "container", "inspect", "--format", "{{.State.Status}}", self.name],
+                              capture_output=True, text=True)
+
+    def remove(self):
+        if self.inspect().returncode == 0:
+            subprocess.run(["docker", "rm", "-f", "-v", self.name], capture_output=True)  # the exact name chosen here
+
+    def assert_gone(self):
+        result = self.inspect()
+        self.assertNotEqual(result.returncode, 0, f"container {self.name} is still there: {result.stdout}")
+        self.assertIn("no such container", result.stderr.lower())
+
+    def trial(self, extra=""):
+        return write_trial(self.root, ["sh", "-c", "echo up > up.txt; exec sleep 300"],
+                           image=os.environ["AJX_TEST_CONTAINER_IMAGE"], extra=extra, name=self.name)
+
+    def test_time_limit_removes_the_container(self):
+        spec = specmod.load(self.trial("timeout_seconds = 3"))
+        run = runner.Run(spec, spec["cells"][0], 1, lambda text: None)
+        state = run.go(["prepare", "execute", "teardown"])
+        self.assertEqual(state["execute"]["stop_reason"], "timeout")
+        self.assertEqual(state["execute"]["runner_stop"]["status"], "removed")
+        self.assert_gone()
+
+    def test_cancel_removes_the_container(self):
+        for label, signals in {"Ctrl-C": [signal.SIGINT], "Ctrl-C twice": [signal.SIGINT, signal.SIGINT]}.items():
+            with self.subTest(cancel=label):
+                import shutil
+                shutil.rmtree(self.root / "workspaces", ignore_errors=True)
+                shutil.rmtree(self.root / "ajx-reports", ignore_errors=True)
+                code = run_cli_and_signal(self.trial(), signals,
+                                          lambda: any((self.root / "workspaces").glob("*/up.txt")))
+                self.assertEqual(code, 130)
+                self.assert_gone()
+
+
+if __name__ == "__main__":
+    unittest.main()
