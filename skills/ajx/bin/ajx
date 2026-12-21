@@ -117,11 +117,10 @@ def cmd_init(args):
     reporter_name = args.reporter or (args.harness if plugins.get("harness", args.harness)().can_report else "claude-code")
     if reporter_name not in plugins.names("harness") or not plugins.get("harness", reporter_name)().can_report:
         raise specmod.SpecError(f"{reporter_name!r} has no restricted reporter adapter")
-    prompt_bytes = PROMPT_TEMPLATE.format(product=args.product).encode("utf-8")
+    prompt_bytes = None
     if args.task is not None:
-        if not args.task.strip():
+        if not args.task.strip(GO_SPACE):
             raise specmod.SpecError("--task must not be empty")
-        prompt_bytes = args.task.encode("utf-8")
     if args.task_file is not None:
         source = Path(args.task_file)
         if not source.is_file():
@@ -144,11 +143,23 @@ def cmd_init(args):
             raise specmod.SpecError("--max-budget-usd must be a finite positive number") from None
         if not math.isfinite(budget) or budget <= 0:
             raise specmod.SpecError("--max-budget-usd must be a finite positive number")
+    # These checks come where the Go CLI has them (after the task and the budget), in the same words.
+    product = args.product.strip(GO_SPACE)
+    if not product:
+        raise specmod.SpecError("--product must not be empty")
+    if re.search("[\ud800-\udfff]", product + (args.task or "")):   # bytes of the command line that are not UTF-8
+        raise specmod.SpecError("init values must be valid UTF-8 text")
+    if prompt_bytes is None:
+        prompt_bytes = (PROMPT_TEMPLATE.format(product=product) if args.task is None else args.task).encode("utf-8")
+    if args.id and not specmod._ID.fullmatch(args.id):
+        raise specmod.SpecError("--id must be a short lowercase slug")
     d = Path(args.dir).resolve()
     d.mkdir(parents=True, exist_ok=True)
     tid = args.id or _trial_id(d.name)
     trial, prompt = d / "trial.toml", d / "task-prompt.md"
-    trial_text = TRIAL_TEMPLATE.format(id=tid, product=args.product, harness=args.harness, reporter=reporter_name,
+    inner = lambda value: _toml_string(value)[1:-1]   # the template holds the quotes  # noqa: E731
+    trial_text = TRIAL_TEMPLATE.format(id=inner(tid), product=inner(product), harness=inner(args.harness),
+                                       reporter=inner(reporter_name),
                                        version_cmd_line=_version_cmd_line(args.product_version_cmd),
                                        budget_line=_budget_line(args.harness, budget))
     for path, data in ((trial, trial_text.encode("utf-8")), (prompt, prompt_bytes)):
@@ -169,13 +180,27 @@ def cmd_init(args):
 def _version_cmd_line(cmd):
     """The scaffold's product_version_cmd line, in the bytes the native CLI writes: the value as a
     TOML string, the comment kept in its column while the value leaves room."""
-    value = '"' + "".join(_TOML_ESCAPES.get(c) or (f"\\u{ord(c):04X}" if c < " " or c == "\x7f" else c)
-                          for c in cmd or "") + '"'
-    line = "product_version_cmd = " + value
+    line = "product_version_cmd = " + _toml_string(cmd or "")
     return line + " " * max(1, 34 - len(line.encode("utf-8"))) + '# e.g. "mytool --version"; recorded before and after each run'
 
 
-_TOML_ESCAPES = {'"': '\\"', "\\": "\\\\", "\n": "\\n", "\t": "\\t", "\r": "\\r"}
+GO_SPACE = ("\t\n\v\f\r \x85\xa0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a"
+            "\u2028\u2029\u202f\u205f\u3000")   # what Go's strings.TrimSpace removes
+
+
+def _toml_string(value):
+    """A TOML basic string, so a value can never end its own string or start a new line.
+    Same bytes as the Go CLI's tomlString."""
+    escapes = {'"': '\\"', "\\": "\\\\", "\n": "\\n", "\t": "\\t", "\r": "\\r"}
+    out = []
+    for char in value:
+        if char in escapes:
+            out.append(escapes[char])
+        elif char < " " or char == "\x7f":
+            out.append(f"\\u{ord(char):04X}")
+        else:
+            out.append(char)
+    return '"' + "".join(out) + '"'
 
 
 def _budget_line(harness, budget):
@@ -184,9 +209,11 @@ def _budget_line(harness, budget):
     shortcut: only claude-code forwards it (builtin/claude_code.py execute); make it a harness
     capability when a second harness enforces one."""
     enforced = harness == "claude-code"
+    builtin = plugins.get("harness", harness).__module__.startswith("ajx.builtin.")
+    harness = _toml_string(harness)[1:-1]   # a plugin chooses its name; escaped, it cannot end the comment line
     if enforced:
         note = f"worker spend cap per run in USD, enforced by {harness}; narration and reporter calls are extra"
-    elif plugins.get("harness", harness).__module__.startswith("ajx.builtin."):
+    elif builtin:
         note = f"not enforced by {harness}: timeout_seconds is what limits a run"
     else:   # a plugin harness may forward the cap or not
         note = f"ajx cannot tell whether {harness} enforces this: count on timeout_seconds to limit a run"
@@ -216,7 +243,7 @@ def _trial_id(name):
     """The folder name lowercased with dashes for spaces when that is a valid trial id; otherwise a
     slug of it (at most 48 characters, cut at a dash), so the scaffold always loads."""
     tid = name.lower().replace(" ", "-")
-    if specmod._ID.match(tid):
+    if specmod._ID.fullmatch(tid):
         return tid
     slug = re.sub(r"[^a-z0-9._]+", "-", name.strip().lower()).lstrip("-._")
     if len(slug) > 48:
