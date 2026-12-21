@@ -34,6 +34,12 @@ Closing stdin does not qualify an interactive login flow for CI. Configure
 timeouts and reserve time for evidence collection and cleanup before the job's
 hard deadline.
 
+`ajx doctor <trial.toml> --offline` checks the configuration only, for a machine
+that has no sign-in yet. It runs no sign-in, identity, preflight or container
+check, lists each one as `SKIPPED (--offline)` (`skipped[]` with `--json`) and,
+when the configuration is sound, ends with `CONFIG OK, SIGN-IN NOT CHECKED` and
+exits 0. Run plain `ajx doctor` before a run.
+
 For [environment profiles](environments.md), `doctor` checks prerequisites and
 `prepare` checks the actual runtime and environment-local preflight commands.
 A successful `doctor` is not proof that the worker can complete its task.
@@ -47,7 +53,18 @@ interaction as a gate in its report.
 
 An agent can create the trial with `ajx init --no-input --json`, supplying the
 folder, `--product`, `--task` or `--task-file`, worker/reporter choices and repeatable `--check`
-flags. Use the returned next steps, then inspect validation and readiness.
+flags. Without a task text, `--template` with `cli-quickstart`, `sdk-first-call` or
+`api-first-request` writes a first-task shape and one `[[verify]]` check to make
+stricter; it does not change an existing trial unless `--force` is given, and
+excludes `--task` and `--task-file`.
+The answer lists what is still `missing[]` and four commands in `next[]`
+(`next_argv[]` has the same as argument lists). `next_when[]` has one entry per
+command: `always`, `always`, `unattended`, `person_present`. Run validate, then
+doctor, then only one of the last two: `ajx run` when unattended, or the console
+when a person is present; `next_note` says the same in words. Then inspect
+validation and readiness: `ajx validate --json` carries `warnings[]` (one while
+the task prompt still holds the scaffold's `<...>` placeholder) and `advice[]`,
+the Best result checklist with a `state` per item (`todo` or `done`) and a `fix` for each item to do.
 Missing prerequisites return errors; do not retry them as if the product failed.
 `ajx ci` also validates and checks readiness itself, so a pipeline with a
 prepared trial can invoke that command directly.
@@ -61,7 +78,10 @@ do not also supply `--task`. The output reports the saved `task-prompt.md` hash
 as `prompt_sha256` in native JSON output. Existing files are kept unless
 `--force` is supplied, and the hash describes the file actually kept or written.
 
-Supply `--max-budget-usd 5` to write a positive worker budget into the trial.
+The scaffold writes `timeout_seconds = 900` for the worker; `--timeout` changes it.
+When the worker harness enforces a spend cap (today `claude-code`), it also
+writes `max_budget_usd = 5` without being asked; for other harnesses the line is
+a comment. Supply `--max-budget-usd` to write another positive worker budget.
 Enforcement depends on the harness. This does not include reporting costs or
 separately launched inner trials; inspect the full plan before approval.
 
@@ -89,11 +109,15 @@ fields for checks authored directly in TOML.
 untrustworthy evidence, a doctor problem or a trial without checks exits 4
 (inconclusive); configuration errors exit 2, a locked output folder 3, and
 cancellation 130 after cleanup. It writes `ci-result.json`, `junit.xml` and
-`ci-summary.md` (Markdown: verdict, checks, top asks) in the output folder. An output reuse or concurrency refusal preserves the existing
+`ci-summary.md` (Markdown: verdict, checks, top asks) in the output folder. When
+`GITHUB_STEP_SUMMARY` is set, as in GitHub Actions, it appends the same text to
+that file, so the job page shows it. An output reuse or concurrency refusal preserves the existing
 result. Result and JUnit write failures return nonzero, and a failed provisional
 write prevents execution; a summary that cannot be written is only reported.
 
-Use `ajx status "$AJX_RESULTS_DIR" --json` to inspect a pipeline's output.
+Use `ajx results "$AJX_RESULTS_DIR" --json` for what to deliver (per run the
+verified outcome, cleanup, report state and top asks) and
+`ajx status "$AJX_RESULTS_DIR" --json` to inspect a pipeline's stages.
 For a trial using its configured output folder, `ajx console since <trial>` or
 `wait <trial>` exposes progress without opening a browser. Honor `trial_error`
 and `process.stale_lock`; neither indicates readiness to start.
@@ -116,5 +140,7 @@ raw transcript decoding, and examples of checking what a passing result proves.
 bounded automatic improvement loops remain proposals. A before and after is not
 one of them: `ajx compare <before> <after>` (native CLI) lists which asks are
 gone, still there or new and the measured change. It gates nothing. The Python CLI has no
-`ajx ci`. For Python plugins, use the Python launcher's `validate`, `doctor` and
+`ajx ci`, `ajx results`, `ajx compare` or `ADVICE` lines, no `--json` on `init`, `validate`, `doctor` or
+`status`, and its `ajx init` has no
+`--no-input`, `--check`, `--timeout` or `--template`. For Python plugins, use the Python launcher's `validate`, `doctor` and
 `run`, then evaluate planned coverage, verification and cleanup explicitly.
