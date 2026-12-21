@@ -24,22 +24,22 @@ B=$("$V" new guards-b) || exit 2
 # The stand-in for `ajx`. Its file of calls is named inside it, because the
 # helper gives the program an empty environment.
 calls="$A/scratch/stand-in.calls"
-cat > "$A/scratch/stand-in" <<EOF
-#!/bin/sh
-printf '%s\\n' "\$*" >> '$calls'
-echo 'stand-in for ajx: recorded, nothing done'
-EOF
+{
+    echo '#!/bin/sh'
+    printf 'printf "%%s\\n" "$*" >> %q\n' "$calls"
+    echo "echo 'stand-in for ajx: recorded, nothing done'"
+} > "$A/scratch/stand-in"
 chmod +x "$A/scratch/stand-in"
 : > "$calls"
 export AJX_VERIFY_IMPL=python AJX_VERIFY_PY="$A/scratch/stand-in"
 # recorded   how many calls the stand-in has seen (a bare number: `wc -l` pads it on macOS)
-recorded() { grep -c '' "$calls"; }
+recorded() { grep -c '^' "$calls"; }
 # stand_in_only HELPER   stops the whole script unless HELPER runs the stand-in
 stand_in_only() {
     local before; before=$(recorded)
     "$1" ajx "$A" probe version >/dev/null 2>&1
     if [ "$(recorded)" != "$((before + 1))" ] || ! tail -n 1 "$calls" | grep -q ' version$'; then
-        echo "test-guards: $1 does not run the stand-in; stopping before any stop-all word" >&2
+        echo "test-guards: $1 does not run the stand-in; stopping before any stop-all word (run folders removed)" >&2
         rm -rf "$A" "$B"; exit 2
     fi
 }
@@ -73,11 +73,14 @@ echo '<!doctype html><h1>page</h1>' > "$A/scratch/work/pages/p.html"
 echo '<!doctype html><h1>outside</h1>' > "$A/scratch/outside.html"
 ln -s "$B/scratch/work" "$A/scratch/work/lnk"
 
-# 1. Stop-all and update, in every spelling. The helper refuses each one, and
+# 1. Stop-all and update, in every spelling: short, with a value, with a trial
+# before or after, with other options around. The helper refuses each one, and
 # the stand-in is never reached.
 stop_all=("console stop --all" "console stop --al" "console stop --a" "console stop --all=1"
     "console stop --al=1" "console stop all" "console stop -- all" "console --all stop x"
-    "--all console stop" "console -- stop --al" "console stop --all --json" "console stop --json --a")
+    "--all console stop" "console -- stop --al" "console stop --all --json" "console stop --json --a"
+    "console stop --a=1" "console stop demo --all" "console stop demo/trial.toml --al"
+    "console stop --all --json demo" "console stop --all --json=1" "console stop --a -j")
 seen=$(recorded)
 for words in "${stop_all[@]}" "update" "-- update" "--json update --check"; do
     # shellcheck disable=SC2086
@@ -87,9 +90,18 @@ n=$((n + 1)); [ "$(recorded)" = "$seen" ] || { echo "FAIL  a refused command rea
 
 # 1b. The check above is real: a copy of the helper with the stop-all guard
 # taken out lets every one of those spellings through to the stand-in. The
-# copy lives in this run's scratch folder and runs the stand-in only.
+# copy lives in this run's scratch folder. Its second line ties it to the
+# stand-in, whatever the caller's environment says, and it is deleted as soon
+# as it has been used, also when this script is interrupted: a helper without
+# the guard must never be left where someone could run it.
 mkdir "$A/scratch/no-guard"
-sed "s/^\\( *\\)die \"refused: 'console stop --all'.*/\\1: # guard taken out for the test/" "$V" > "$A/scratch/no-guard/verify-ajx"
+trap 'rm -rf "$A/scratch/no-guard"' EXIT
+trap 'exit 130' INT TERM HUP
+{
+    sed -n 1p "$V"
+    printf 'AJX_VERIFY_IMPL=python AJX_VERIFY_PY=%q   # test-guards: this copy runs the stand-in only\n' "$A/scratch/stand-in"
+    sed 1d "$V" | sed "s/^\\( *\\)die \"refused: 'console stop --all'.*/\\1: # guard taken out for the test/"
+} > "$A/scratch/no-guard/verify-ajx"
 chmod +x "$A/scratch/no-guard/verify-ajx"
 n=$((n + 1))
 if [ "$(diff "$V" "$A/scratch/no-guard/verify-ajx" | grep -c '^<')" != 1 ] || grep -q "refused: 'console stop --all'" "$A/scratch/no-guard/verify-ajx"; then
@@ -107,6 +119,7 @@ else
         fi
     done
 fi
+rm -rf "$A/scratch/no-guard"
 
 # 2. No word may reach a path outside this run's scratch/work.
 up="../../../$name_b/scratch/work/demo"
