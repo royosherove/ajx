@@ -2387,8 +2387,20 @@ def foreground_argv(trial, port=0, open_browser=False, launcher=AJX_BIN):
     process table shows a foreground console as it shows any other, with an absolute trial path, and
     list, stop and stop --all need no second rule. `launcher` is the Python launcher that runs now (in a
     release install that is bin/ajx-python; bin/ajx is the native program there)."""
-    return [sys.executable, *(["-I"] if sys.flags.isolated else []), str(launcher), "console", "serve", str(trial),
+    return [sys.executable, *_interpreter_flags(), str(launcher), "console", "serve", str(trial),
             "--port", str(port), "--foreground", *(["--open"] if open_browser else [])]
+
+
+def _interpreter_flags():
+    """The flags this Python was started with that say what it may load or write (-I, or -E -s -P,
+    and -B): the console that goes on in the terminal keeps them."""
+    flags = sys.flags
+    if flags.isolated:
+        keep = ["-I"]
+    else:
+        keep = [flag for flag, on in (("-E", flags.ignore_environment), ("-s", flags.no_user_site),
+                                      ("-P", getattr(flags, "safe_path", False))) if on]
+    return keep + (["-B"] if flags.dont_write_bytecode else [])
 
 
 _SPAWNED = {}  # servers this process started, so it can reap them when it stops one

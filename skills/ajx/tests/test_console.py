@@ -1442,7 +1442,7 @@ class ConsoleScanTest(DemoCase):
         ]
         cwd = os.getcwd()
         self.addCleanup(os.chdir, cwd)
-        isolated = ["-I"] if sys.flags.isolated else []   # the interpreter's own flag is kept
+        isolated = console._interpreter_flags()   # the interpreter's own flags are kept
         for where, args, tail in cases:
             os.chdir(where)
             with self.subTest(args), mock.patch.object(cli.os, "execv", execv), self.assertRaises(Became) as became:
@@ -1455,6 +1455,24 @@ class ConsoleScanTest(DemoCase):
             self.assertEqual(cli.main(["console", "open", "nowhere", "--foreground"]), 2)
         self.assertIn("trial file not found", err.getvalue())
         self.assertFalse(console._server_path(trial).exists())
+
+    def test_a_foreground_console_keeps_the_flags_python_was_started_with(self):
+        """-E tells Python to ignore PYTHONPATH: the console that goes on in the terminal must too."""
+        seen = self.tmp / "seen"
+        (self.tmp / "pp").mkdir()
+        (self.tmp / "pp" / "sitecustomize.py").write_text(f"open({str(seen)!r}, 'a').close()\n")
+        for flags in (["-E", "-s", "-B"], ["-I"]):
+            proc = subprocess.Popen([sys.executable, *flags, str(AJX), "console", "open", "demo", "--foreground", "--no-open"],
+                                    cwd=self.tmp, env={**os.environ, "PYTHONPATH": str(self.tmp / "pp")},
+                                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            self.procs.append(proc)
+            info = _until(lambda: proc.poll() is not None or console.server_info(self.trial), 30)
+            self.assertIsInstance(info, dict, "the foreground console ended at once")
+            command = console._ps_command(proc.pid)
+            self.assertTrue(console.stop_console(self.trial))
+            self.assertEqual(proc.wait(10), 0)
+            self.assertIn(" ".join([*flags, str(AJX), "console", "serve"]), command)
+            self.assertFalse(seen.exists(), f"{flags}: code from PYTHONPATH ran")
 
     def test_a_foreground_console_starts_from_the_python_launcher_of_a_release_install(self):
         """A release install keeps the Python launcher as bin/ajx-python; bin/ajx is the native program
