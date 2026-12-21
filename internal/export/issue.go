@@ -100,7 +100,8 @@ var maskRe, maskRules = func() (*regexp.Regexp, []maskRule) {
 	quoted := `(?:"(?:[^"\\\n]|\\[^\n])*"|'[^'\n]*')[^ \t\n,;})\]]*` // with what is glued to the closing quote
 	// After name= or name: a quoted value, a YAML block, the rest of the line, or else the next line: when in doubt, mask.
 	value := "(?:" + quoted + `|[|>][-+]?[ \t]*\n(?:[ \t]+[^\n]*\n?)+|[^\n]+|\n[^\n]+)`
-	flagValue := "(?:" + quoted + `|[^ \t\n\]]+)`
+	// A flag's value: quoted, on the next line after a shell line continuation, or one word.
+	flagValue := "(?:" + quoted + `|\\\n[ \t]*[^ \t\n]+|[^ \t\n\]]+)`
 	dashes := `-{4,5} ?`
 	keyWords := ` [A-Za-z0-9 ]{0,40}` + ci("private") + " " + ci("key") + `[A-Za-z0-9 ]{0,40} ?-{4,5}`
 	keyBlock := dashes + ci("begin") + keyWords
@@ -114,7 +115,7 @@ var maskRe, maskRules = func() (*regexp.Regexp, []maskRule) {
 		{kind: "private key", pattern: keyBlock + `[\s\S]*`, replacement: "<private key removed>"},
 		{kind: "private key", pattern: ci("private-lines") + `[\s\S]*`, replacement: "<private key removed>"},
 		{pattern: `://[^/ \t\n@:]{1,200}:[0-9]{1,5}/`}, // host:port/ is not a sign-in part
-		{kind: "secret", pattern: `(://)[^/ \t\n@]{0,200}:[^ \t\n]{0,500}@`, replacement: secret + "@"},
+		{kind: "secret", pattern: `(://)[^/ \t\n@]{0,100}:[^ \t\n]{0,300}@`, replacement: secret + "@"},
 		{kind: "secret", pattern: `(://)[^/ \t\n@]{1,200}@`, replacement: secret + "@"},
 		{kind: "secret", pattern: "(" + ci("authorization") + sep + ")" + value, replacement: secret},
 		{kind: "secret", pattern: "(" + ci("bearer") + `[ \t]+)[A-Za-z0-9._~+/=-]{8,}`, replacement: secret},
@@ -127,7 +128,8 @@ var maskRe, maskRules = func() (*regexp.Regexp, []maskRule) {
 		{kind: "secret", pattern: `AIza[A-Za-z0-9_-]{35}`, replacement: secret},
 		{kind: "secret", pattern: `eyJ[A-Za-z0-9_-]{8,500}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]*`, replacement: secret},
 		{kind: "secret", pattern: "(--?" + name + secretWords + name + `[ \t]+)` + flagValue, replacement: secret},
-		{kind: "secret", pattern: `(-u[ \t]*)[^ \t\n:]+:[^ \t\n]+`, replacement: secret},
+		{kind: "secret", pattern: "(--?" + name + exactWords + `[ \t]+)` + flagValue, replacement: secret},
+		{kind: "secret", pattern: `(-u[ \t]*)[^ \t\n:]{1,64}:` + flagValue, replacement: secret},
 		{kind: "secret", pattern: "(" + secretWords + name + sep + ")" + value, replacement: secret},
 		{kind: "secret", pattern: "(" + exactWords + sep + ")" + value, replacement: secret},
 		{kind: "account", pattern: "(--?" + name + accountWords + `[ \t]+)` + flagValue, replacement: account},
@@ -139,7 +141,7 @@ var maskRe, maskRules = func() (*regexp.Regexp, []maskRule) {
 		{kind: "user", pattern: homes + homeName, replacement: user},
 		{kind: "user", pattern: winHomes + winName + " " + winName + `\\`, replacement: user + `\`},
 		{kind: "user", pattern: winHomes + winName, replacement: user},
-		{kind: "email", pattern: `[A-Za-z0-9._%+-]{1,64}@(?:[A-Za-z0-9-]+\.)+[A-Za-z]{2,}`, replacement: "<email removed>"},
+		{kind: "email", pattern: "[^ \\t\\n@<>()\\[\\]\"',;:=/`]{1,64}@(?:[A-Za-z0-9-]+\\.)+[A-Za-z]{2,}", replacement: "<email removed>"},
 	}
 	parts := make([]string, len(rules))
 	index := 1
@@ -216,19 +218,25 @@ func clean(text string) string {
 
 var markerRe = regexp.MustCompile(`<(?:private key|secret|account|user|email) removed>`)
 
+// keep is where to cut text near limit (in characters): never inside a
+// marker, which names what was masked.
+func keep(text string, limit int) int {
+	for _, m := range markerRe.FindAllStringIndex(text, -1) {
+		start, end := utf8.RuneCountInString(text[:m[0]]), utf8.RuneCountInString(text[:m[1]])
+		if start < limit && limit < end {
+			return end
+		}
+	}
+	return limit
+}
+
 func cutLine(line string) string {
 	n := utf8.RuneCountInString(line)
 	if n <= maxLine {
 		return line
 	}
-	keep := maxLine
-	for _, m := range markerRe.FindAllStringIndex(line, -1) { // never cut inside a marker: it names what was masked
-		start, end := utf8.RuneCountInString(line[:m[0]]), utf8.RuneCountInString(line[:m[1]])
-		if start < maxLine && maxLine < end {
-			keep = end
-		}
-	}
-	return fmt.Sprintf("%s [... %d more characters cut by ajx]", string([]rune(line)[:keep]), n-keep)
+	k := keep(line, maxLine)
+	return fmt.Sprintf("%s [... %d more characters cut by ajx]", string([]rune(line)[:k]), n-k)
 }
 
 // cut keeps at most maxLines lines of at most maxLine characters; what was
@@ -296,7 +304,7 @@ func fence(text string) string {
 func span(text string) string {
 	text = strings.Trim(spacesRe.ReplaceAllString(text, " "), " ")
 	if utf8.RuneCountInString(text) > maxSpan {
-		text = string([]rune(text)[:maxSpan]) + "..."
+		text = string([]rune(text)[:keep(text, maxSpan)]) + "..."
 	}
 	if text == "" {
 		return "(not recorded)"

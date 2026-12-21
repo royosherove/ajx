@@ -294,6 +294,11 @@ class AskIssueTest(unittest.TestCase):
                 ("usage: tool deploy [--token TOKEN] [--user USER] [--region REGION]",
                  "usage: tool deploy [--token <secret removed>] [--user <account removed>] [--region REGION]"),
                 ("\x1b[1mpassword\x1b[0m: FAKEvalue123", "password: <secret removed>"),
+                ("tool --password \\\n  FAKEpw https://x", "tool --password <secret removed> https://x"),
+                ("tool --pass FAKEpw --pwd FAKEpw2 --auth FAKEpw3 --bypass",
+                 "tool --pass <secret removed> --pwd <secret removed> --auth <secret removed> --bypass"),
+                ("tool -u bob:'FAKE one FAKEtwo' https://x", "tool -u <secret removed> https://x"),
+                ("jos\u00e9" + "@" + "example.com x", "<email removed> x"),
                 ("https://host.example.com:8443/a/b?c=d@e", "https://host.example.com:8443/a/b?c=d@e")):
             self.assertEqual(export_issue.mask(export_issue.clean(text)), want)
 
@@ -301,6 +306,10 @@ class AskIssueTest(unittest.TestCase):
     def test_cut_never_splits_a_marker(self):
         got = export_issue.cut(export_issue.mask("é" * 190 + " token=FakeTok123 trailing"))
         self.assertTrue(got.startswith("é" * 190 + " token=<secret removed> [... "), got[-80:])
+
+    def test_span_never_splits_a_marker(self):
+        got = export_issue.span(export_issue.mask("é" * 189 + " password=FakePw1"))
+        self.assertIn("password=<secret removed>", got)
 
     def test_a_dest_that_is_a_file_is_refused(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -313,7 +322,8 @@ class AskIssueTest(unittest.TestCase):
         import time
         start = time.monotonic()
         for text in ("x" * 200000, "-" * 200000, "token" * 40000, "a.b" * 60000 + "@", "ab://" * 40000, "\\" * 200000,
-                     "ey" + "Jaaaaaaaa" * 20000, "user" * 50000, "-----BEGIN " * 20000, "auth=\"" * 30000, "a@b" * 60000):
+                     "ey" + "Jaaaaaaaa" * 20000, "user" * 50000, "-u" * 150000,
+                     ("://" + ":" * 199) * 1485, "-----BEGIN " * 20000, "auth=\"" * 30000, "a@b" * 60000):
             export_issue.mask(text)
         self.assertLess(time.monotonic() - start, 20)
 

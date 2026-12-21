@@ -610,6 +610,10 @@ func TestMaskRulesOneByOne(t *testing.T) {
 		{"bar.py:12: UserWarning: pkg_resources is deprecated", "bar.py:12: UserWarning: pkg_resources is deprecated"},
 		{"usage: tool deploy [--token TOKEN] [--user USER] [--region REGION]", "usage: tool deploy [--token <secret removed>] [--user <account removed>] [--region REGION]"},
 		{"\x1b[1mpassword\x1b[0m: FAKEvalue123", "password: <secret removed>"},
+		{"tool --password \\\n  FAKEpw https://x", "tool --password <secret removed> https://x"},
+		{"tool --pass FAKEpw --pwd FAKEpw2 --auth FAKEpw3 --bypass", "tool --pass <secret removed> --pwd <secret removed> --auth <secret removed> --bypass"},
+		{"tool -u bob:'FAKE one FAKEtwo' https://x", "tool -u <secret removed> https://x"},
+		{"jos\u00e9" + "@" + "example.com x", "<email removed> x"},
 	}
 	for _, c := range cases {
 		if got := Mask(clean(c[0]), nil); got != c[1] {
@@ -650,6 +654,13 @@ func TestPlainExportBytesAreUnchanged(t *testing.T) {
 		" asks.md:cfc3eeafc2d3af6f892369a38c4f4bd8fd7b635d8f44ab6d07cb9bf4fff87e16"
 	if got != want {
 		t.Errorf("plain export changed:\n got %s\nwant %s", got, want)
+	}
+}
+
+func TestSpanNeverSplitsAMarker(t *testing.T) {
+	if got := span(Mask(strings.Repeat("é", 189)+" password=FakePw1", nil)); !strings.HasSuffix(got, "password=<secret removed>...`") &&
+		!strings.HasSuffix(got, "password=<secret removed>`") {
+		t.Errorf("span split a marker: %q", got[len(got)-60:])
 	}
 }
 

@@ -51,7 +51,8 @@ _SEP = "\\\\{0,8}[\"']?\\]?[ \\t]*[:=][ \\t]*"
 _QUOTED = "(?:\"(?:[^\"\\\\\\n]|\\\\[^\\n])*\"|'[^'\\n]*')[^ \\t\\n,;})\\]]*"   # with what is glued to the closing quote
 # After name= or name: a quoted value, a YAML block, the rest of the line, or else the next line: when in doubt, mask.
 _VALUE = "(?:" + _QUOTED + "|[|>][-+]?[ \\t]*\\n(?:[ \\t]+[^\\n]*\\n?)+|[^\\n]+|\\n[^\\n]+)"
-_FLAG_VALUE = "(?:" + _QUOTED + "|[^ \\t\\n\\]]+)"
+# A flag's value: quoted, on the next line after a shell line continuation, or one word.
+_FLAG_VALUE = "(?:" + _QUOTED + "|\\\\\\n[ \\t]*[^ \\t\\n]+|[^ \\t\\n\\]]+)"
 _DASHES = "-{4,5} ?"
 _KEY_WORDS = " [A-Za-z0-9 ]{0,40}" + _ci("private") + " " + _ci("key") + "[A-Za-z0-9 ]{0,40} ?-{4,5}"
 _KEY_BLOCK = _DASHES + _ci("begin") + _KEY_WORDS
@@ -71,7 +72,7 @@ MASK_RULES = (
     ("private key", _KEY_BLOCK + "[\\s\\S]*", "<private key removed>"),
     ("private key", _ci("private-lines") + "[\\s\\S]*", "<private key removed>"),
     ("", "://[^/ \\t\\n@:]{1,200}:[0-9]{1,5}/", ""),   # host:port/ is not a sign-in part
-    ("secret", "(://)[^/ \\t\\n@]{0,200}:[^ \\t\\n]{0,500}@", _S + "@"),
+    ("secret", "(://)[^/ \\t\\n@]{0,100}:[^ \\t\\n]{0,300}@", _S + "@"),
     ("secret", "(://)[^/ \\t\\n@]{1,200}@", _S + "@"),
     ("secret", "(" + _ci("authorization") + _SEP + ")" + _VALUE, _S),
     ("secret", "(" + _ci("bearer") + "[ \\t]+)[A-Za-z0-9._~+/=-]{8,}", _S),
@@ -84,7 +85,8 @@ MASK_RULES = (
     ("secret", "AIza[A-Za-z0-9_-]{35}", _S),
     ("secret", "eyJ[A-Za-z0-9_-]{8,500}\\.eyJ[A-Za-z0-9_-]{8,}\\.[A-Za-z0-9_-]*", _S),
     ("secret", "(--?" + _NAME + _SECRET_WORDS + _NAME + "[ \\t]+)" + _FLAG_VALUE, _S),
-    ("secret", "(-u[ \\t]*)[^ \\t\\n:]+:[^ \\t\\n]+", _S),
+    ("secret", "(--?" + _NAME + _EXACT_WORDS + "[ \\t]+)" + _FLAG_VALUE, _S),
+    ("secret", "(-u[ \\t]*)[^ \\t\\n:]{1,64}:" + _FLAG_VALUE, _S),
     ("secret", "(" + _SECRET_WORDS + _NAME + _SEP + ")" + _VALUE, _S),
     ("secret", "(" + _EXACT_WORDS + _SEP + ")" + _VALUE, _S),
     ("account", "(--?" + _NAME + _ACCOUNT_WORDS + "[ \\t]+)" + _FLAG_VALUE, _A),
@@ -96,7 +98,7 @@ MASK_RULES = (
     ("user", _HOMES + _HOME_NAME, _U),
     ("user", _WIN_HOMES + _WIN_NAME + " " + _WIN_NAME + "\\\\", _U + "\\"),
     ("user", _WIN_HOMES + _WIN_NAME, _U),
-    ("email", "[A-Za-z0-9._%+-]{1,64}@(?:[A-Za-z0-9-]+\\.)+[A-Za-z]{2,}", "<email removed>"),
+    ("email", "[^ \\t\\n@<>()\\[\\]\"',;:=/`]{1,64}@(?:[A-Za-z0-9-]+\\.)+[A-Za-z]{2,}", "<email removed>"),
 )
 
 
@@ -154,13 +156,18 @@ def clean(text):
 _MARKER = re.compile("<(?:private key|secret|account|user|email) removed>")
 
 
+def _keep(text, limit):
+    """Where to cut `text` near `limit`: never inside a marker, which names what was masked."""
+    for marker in _MARKER.finditer(text):
+        if marker.start() < limit < marker.end():
+            return marker.end()
+    return limit
+
+
 def _cut_line(line):
     if len(line) <= MAX_LINE:
         return line
-    keep = MAX_LINE
-    for marker in _MARKER.finditer(line):   # never cut inside a marker: it names what was masked
-        if marker.start() < MAX_LINE < marker.end():
-            keep = marker.end()
+    keep = _keep(line, MAX_LINE)
     return f"{line[:keep]} [... {len(line) - keep} more characters cut by ajx]"
 
 
@@ -202,7 +209,7 @@ def span(text):
     """A one-line code span: the text cannot end it, mention a name or become a link."""
     text = re.sub("[ \t\n]+", " ", text).strip(" ")
     if len(text) > MAX_SPAN:
-        text = text[:MAX_SPAN] + "..."
+        text = text[:_keep(text, MAX_SPAN)] + "..."
     if not text:
         return "(not recorded)"
     ticks = "`" * (_longest_backticks(text) + 1)
