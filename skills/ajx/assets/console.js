@@ -832,6 +832,12 @@
     const route = (cli, value) => routes(cli).find((r) => r.value === (value || "")) || null;
     const envOf = (m, id) => m.envs.find((e) => e.id === id);
     const kindOf = (m, w) => (envOf(m, w.env) || { kind: w.env === FOLDER ? "folder" : "container" }).kind;
+    // A worker in a fresh folder on the machine loads the person's own skills, settings and MCP servers when it
+    // asks for them, or when its agent cannot start clean (plan_options.harnesses[].clean: the adapter's own
+    // answer, the one ajx doctor and run.json give). A fresh profile, a container and an agent profile bring a
+    // fresh home. ajx validate has the same rule (internal/advice).
+    const cannotClean = (m, w, H = harness) => kindOf(m, w) === "folder" && !w.profile && !H(w.cli).clean;
+    const ownSetup = (m, w, H = harness) => kindOf(m, w) === "folder" && (w.config === "user" || cannotClean(m, w, H));
     const envName = (e) => (!e ? "?" : e.kind === "folder" ? "your machine" : e.id);
     const repCli = (m) => m.reporter.cli || (m.workers.find((w) => harness(w.cli).reporter) || { cli: "claude-code" }).cli;
     const modelsOf = (w) => (w.models || []).map((x) => String(x).trim()).filter(Boolean);
@@ -1168,6 +1174,22 @@
       if ((!rm || /haiku/i.test(rm)) && harness(repCli(m)).models.includes("sonnet")) m.reporter.model = "sonnet";
     }
 
+    function cleanItem(m, H = harness) {
+      const t = "A baseline worker starts clean", q = (ws) => `“${ws.map((w) => w.id).join("”, “")}”`;
+      const cannot = m.workers.filter((w) => cannotClean(m, w, H));
+      const own = m.workers.filter((w) => ownSetup(m, w, H) && !cannot.includes(w));
+      // The button changes only workers that "clean" is true for.
+      const fn = (x) => { for (const w of x.workers) if (ownSetup(x, w, H) && !cannotClean(x, w, H)) w.config = "clean"; };
+      if (cannot.length) {
+        return { st: "warn", t, show: "worker-" + cannot[0].id, ...(own.length ? { fix: `Start ${q(own)} clean`, fn } : {}),
+                 w: `${cannot.map((w) => `“${w.id}” (${H(w.cli).label})`).join(", ")} cannot start clean on your machine: AJX cannot keep such an agent from loading your own skills, settings and MCP servers, so its result is not a first-time user's. A fresh profile or a container gives the worker a fresh home, if the agent has a sign-in that works there.`
+                   + (own.length ? ` ${q(own)} uses your normal setup.` : "") };
+      }
+      return own.length
+        ? { st: "warn", t, w: `${q(own)} uses your normal setup: it tests your own skills and settings, not a first-time user's.`, fix: "Start clean", fn, show: "worker-" + own[0].id }
+        : { st: "ok", t, w: "No worker loads your personal skills, settings or MCP servers." };
+    }
+
     function items(m) {
       const I = [], E = effW(m), cmp = E > 1;
       const probs = allProblems(m);
@@ -1184,10 +1206,7 @@
       I.push(lint.length
         ? { id: "neutral", st: "warn", t: "The task prompt is neutral", w: `${lint.map((l) => `“${l.match}” ${l.why}`).join("; ")}. A worker that knows it is observed may act differently.`, show: "task" }
         : { id: "neutral", st: "ok", t: "The task prompt is neutral", w: "No AJX vocabulary or hints found." });
-      const own = m.workers.filter((w) => w.config === "user" && kindOf(m, w) === "folder");
-      I.push(own.length
-        ? { id: "clean", st: "warn", t: "A baseline worker starts clean", w: `“${own.map((w) => w.id).join("”, “")}” uses your normal setup: it tests your own skills and settings, not a first-time user's.`, fix: "Start clean", fn: (x) => { for (const w of x.workers) if (w.config === "user") w.config = "clean"; }, show: "worker-" + own[0].id }
-        : { id: "clean", st: "ok", t: "A baseline worker starts clean", w: "No worker loads your personal skills, settings or MCP servers." });
+      I.push({ id: "clean", ...cleanItem(m) });
       const att = Number(m.run.attempts) || 1;
       I.push(cmp && att < 3
         ? { id: "att", st: "warn", t: "Enough attempts to see variance", w: `Comparing ${E} workers with ${plural(att, "attempt")} each: one run can be luck; 3 shows variance.`, fix: "Set attempts to 3", fn: (x) => { x.run.attempts = 3; }, free: true, show: "run" }
@@ -1238,7 +1257,7 @@
     }
 
     const RECIPES = [
-      { id: "base", n: "First-time user baseline", d: "Clean workers without skills, 3 attempts one at a time, a strong reporter, no human help.",
+      { id: "base", n: "First-time user baseline", d: "Workers without skills that start clean where their agent can, 3 attempts one at a time, a strong reporter, no human help.",
         f: (m) => { for (const w of m.workers) { w.config = "clean"; w.skills = "none"; } m.run.attempts = Math.max(3, Number(m.run.attempts) || 1); m.run.parallel = 1; strongRep(m); m.task.human = "unavailable"; } },
       { id: "models", n: "Compare two models", d: "Keeps only the first worker and runs it with two models; everything else about it stays the same. Other workers are removed.",
         ok: (m) => m.workers.length > 0 && harness(m.workers[0].cli).models.length >= 2,
@@ -1829,7 +1848,9 @@
           F("Compare models (one run per model)", chips(p("models"), "add a model to compare", { list, label: "Added a model to compare", check: (v) => (/\s/.test(v) ? "Model names cannot contain spaces." : null) }),
             mods.length ? `${plural(mods.length, "run")} per attempt, one per model; “Model” above is not used.` : "Each model becomes its own result, with everything else the same.", { div: 1 }),
           hh.effort ? F("Effort", sel(p("effort"), (O().efforts || ["", "low", "medium", "high"]).map((x) => [x, x || "Agent default"]), { label: "Changed the effort" })) : null,
-          k === "folder"
+          k === "folder" && !hh.clean && !w.profile
+            ? F("Starting setup", h("div", { class: "cp-static", text: `Your own setup: ${hh.label} cannot start clean on your machine, so it loads your skills, settings and MCP servers. A fresh profile or a container gives it a fresh home.` }), null, { div: 1 })
+            : k === "folder"
             ? F("Starting setup", sel(p("config"), [["clean", "Clean: without your skills, settings and MCP servers (a first-time user)"], ["user", "Your normal setup: tests the experience with your own tools"]], { label: "Changed the starting setup" }))
             : F("Starting setup", h("div", { class: "cp-static", text: "Clean: a fresh profile or a container never loads your own skills and settings." }), null, { div: 1 }),
           F("Skills given to the worker", [sel(p("skills"), [["none", "None"], ["folders", "Selected folders"]], { label: "Changed the skills" }),
@@ -1891,7 +1912,7 @@
         const model = mods.length ? `${mods.join(" + ")} (${plural(mods.length, "run")} per attempt)` : w.model || "its default model";
         return row("worker-" + w.id, i ? "" : "Who runs it", `${hh.label} · ${model}`, {
           path: `workers.${i}.cli`, sub: `Worker “${w.id}” · ${whereText(m, w)}`,
-          tag: !hh.installed ? ["not installed", "r"] : w.config === "user" ? ["your setup", "a"] : null });
+          tag: !hh.installed ? ["not installed", "r"] : ownSetup(m, w) ? ["your setup", "a"] : null });
       });
       swap(P.sumEl, [
         h("div", { class: "cp-row cp-fixed" }, h("span", { class: "cp-rl", text: "What is tested" }),
@@ -1959,7 +1980,7 @@
       const m = P.cur, hh = harness(w.cli), mods = modelsOf(w), i = m.workers.indexOf(w), path = `workers.${i}.env`;
       const model = mods.length ? `${mods.join(" + ")} (${plural(mods.length, "run")})` : w.model || "agent default";
       const signin = authText(w.cli, w.auth);
-      const tag = !hh.installed ? ["not installed", "r"] : w.config === "user" ? ["your setup", "a"] : ["clean", "g"];
+      const tag = !hh.installed ? ["not installed", "r"] : ownSetup(m, w) ? ["your setup", "a"] : ["clean", "g"];
       const free = can(path);
       return h("div", { class: "cp-wrap", draggable: free ? "true" : "false", "data-w": w.id,
                         ondragstart: (ev) => { P.drag = { id: w.id, env: w.env, path }; ev.dataTransfer.setData("text/plain", w.id); ev.dataTransfer.effectAllowed = "move"; },
