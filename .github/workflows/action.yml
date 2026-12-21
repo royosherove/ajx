@@ -28,7 +28,7 @@ jobs:
           # The first case builds with the Go that the runner image ships, as the
           # documented example does; the others take Go from go.mod.
           - {case: passing check, os: ubuntu-latest, version: source, go: runner, break: 'false', verdict: passed, code: '0', outcome: success}
-          - {case: failing check, os: ubuntu-latest, version: source, go: go.mod, break: 'true', verdict: failed, code: '1', outcome: failure}
+          - {case: failing check, os: ubuntu-latest, version: source, go: go.mod, out: my results, break: 'true', verdict: failed, code: '1', outcome: failure}
           - {case: passing check, os: macos-15, version: source, go: go.mod, break: 'false', verdict: passed, code: '0', outcome: success}
           - {case: released ajx, os: ubuntu-latest, version: v1.2.3, go: none, break: 'false', verdict: passed, code: '0', outcome: success}
           # No ajx is fetched: the outputs must still be set.
@@ -66,6 +66,7 @@ jobs:
         with:
           trial: ${{ runner.temp }}/trial/trial.toml
           version: ${{ matrix.version }}
+          output-dir: ${{ matrix.out && format('{0}/{1}', runner.temp, matrix.out) || '' }}
       - name: Check the verdict, the exit code and the files
         env:
           VERDICT: ${{ steps.ajx.outputs.verdict }}
@@ -76,20 +77,20 @@ jobs:
           WANT_CODE: ${{ matrix.code }}
           WANT_OUTCOME: ${{ matrix.outcome }}
           VERSION: ${{ matrix.version }}
+          WANT_RESULTS: ${{ matrix.out && format('{0}/{1}', runner.temp, matrix.out) || '' }}
         run: |
           echo "verdict=$VERDICT exit-code=$CODE step outcome=$OUTCOME results-dir=$RESULTS"
           [[ "$VERDICT" == "$WANT_VERDICT" ]]
           [[ "$CODE" == "$WANT_CODE" ]]
           [[ "$OUTCOME" == "$WANT_OUTCOME" ]]
           if [[ "$VERSION" == latest ]]; then [[ -z "$RESULTS" ]]; exit 0; fi
+          if [[ -n "$WANT_RESULTS" ]]; then [[ "$RESULTS" == "$WANT_RESULTS" ]]; fi
           [[ "$(jq -r .decision "$RESULTS/ci-result.json")" == "$WANT_VERDICT" ]]
           [[ "$(jq -r .exit_code "$RESULTS/ci-result.json")" == "$WANT_CODE" ]]
           test -s "$RESULTS/junit.xml"
           test -s "$RESULTS/ci-doctor.txt"
           # v1.2.3 is older than the summary; a build of this checkout writes it.
           if [[ "$VERSION" != source ]]; then exit 0; fi
-          # A workflow command still switched off here would be printed, not obeyed.
-          echo '::notice title=Action test::workflow commands work again after the Action'
           grep -q "^## AJX: .* $WANT_VERDICT\$" "$RESULTS/ci-summary.md"
           # The runner keeps each step's summary file here until the job ends, and
           # beside it the copy it uploads for the job page ("-scrubbed"). Both
@@ -119,6 +120,9 @@ jobs:
           CODE: ${{ steps.again.outputs.exit-code }}
           RESULTS: ${{ steps.again.outputs.results-dir }}
           OUTCOME: ${{ steps.again.outcome }}
+          FIRST: ${{ steps.ajx.outputs.results-dir }}
         run: |
           echo "verdict=$VERDICT exit-code=$CODE step outcome=$OUTCOME results-dir=$RESULTS"
           [[ "$VERDICT" == inconclusive && "$CODE" == 2 && "$OUTCOME" == failure && -z "$RESULTS" ]]
+          # The first evaluation's files are as they were.
+          [[ "$(jq -r .decision "$FIRST/ci-result.json")" == passed ]]

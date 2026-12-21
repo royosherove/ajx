@@ -562,7 +562,7 @@ request.
 |---|---|
 | `trial` | the trial file or its folder, relative to the workspace (required) |
 | `version` | `source` (default) builds `ajx` from the Action's own commit with the Go on the runner; a release tag such as `v1.2.3` downloads that release and checks it against the release's `SHA256SUMS` |
-| `output-dir` | folder for the result files; it must be empty or not exist yet (default: a new folder under the runner's temp folder) |
+| `output-dir` | folder for the result files; it must hold no earlier evaluation (default: a new folder under the runner's temp folder) |
 | `policy` | an acceptance policy file, passed as `--policy` |
 
 | Output | Meaning |
@@ -574,11 +574,12 @@ request.
 The step ends with the [exit code](#exit-codes) of `ajx ci`: `0` is `passed`,
 `1` is `failed`, every other code is `inconclusive`. So the step fails unless
 the verdict is `passed`. The outputs are set either way: read them in a later
-step with `if: ${{ !cancelled() }}`. When `ajx` could not be fetched or an input
-was refused, nothing ran: `verdict` is `inconclusive`, `exit-code` is `2` and
-`results-dir` is empty. The job page shows the step summary that `ajx ci` writes.
-The worker runs as the same user as the step, so treat the outputs as a report,
-not as proof against a worker that tries to cheat.
+step with `if: ${{ !cancelled() }}`. When the Action stopped before `ajx ci`
+ran (`ajx` could not be fetched, the Action refused an input, or a cancel came
+first), `verdict` is `inconclusive`, `exit-code` is `2` (`130` after a cancel)
+and `results-dir` is empty. The job page shows the step summary that `ajx ci`
+writes. The worker runs as the same user as the step, so treat the outputs as a
+report, not as proof against a worker that tries to cheat.
 
 - `version: source` with a full commit ID fixes the code and every dependency.
   The Go compiler is the runner's: it must be the Go version that `go.mod`
@@ -595,7 +596,8 @@ not as proof against a worker that tries to cheat.
 - When the job is cancelled, the Action passes the signal on, so `ajx ci` stops
   its worker and cleans up; a cancel that comes before `ajx ci` has started
   keeps it from starting. What the model did until then is still paid for.
-- Lines that the trial prints are not obeyed as workflow commands.
+- Lines that the trial prints are not obeyed as workflow commands. This too
+  guards against accident, not against a worker that tries to cheat.
 - It needs `bash` and a Linux or macOS runner.
 
 ### What `ajx ci` does not cover
