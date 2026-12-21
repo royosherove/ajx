@@ -453,7 +453,7 @@ func Render(o Options, trialDir string) (string, string, error) {
 		if !filepath.IsAbs(fixture) {
 			fixture = filepath.Join(trialDir, rel)
 		}
-		if problem := spec.FixtureProblem(util.M{"task": util.M{"fixture_dir": fixture},
+		if problem := spec.FixtureCopyProblem(util.M{"task": util.M{"fixture_dir": fixture},
 			"trial": util.M{"workspace_root": "/tmp", "output_dir": filepath.Join(trialDir, "ajx-reports")}}); problem != "" {
 			return "", "", spec.Errorf("--fixture: %s", problem)
 		}

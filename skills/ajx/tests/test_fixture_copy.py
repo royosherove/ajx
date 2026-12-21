@@ -2,6 +2,7 @@
 person's files once, never ajx's own folders, and a fixture that cannot be copied is refused before anything
 is made. Offline: a harness that starts nothing."""
 
+import json
 import os
 import shutil
 import sys
@@ -79,6 +80,22 @@ class FixtureCopyTests(unittest.TestCase):
                               synthesize=False, log=lambda _: None)
         self.assertEqual(self.workspaces()["f-r2"], sorted(PERSON_FILES + ["data/d.txt"]))
 
+    def test_other_trials_of_the_same_repo_are_left_out(self):
+        # Their output is known by its plan file, a console's state folder by its name; an output folder
+        # kept as data (its trial is elsewhere) is the person's and is copied.
+        def plan(folder, trial):
+            (self.repo / folder / "runs").mkdir(parents=True)
+            (self.repo / folder / "matrix-plan.json").write_text(json.dumps({"trial_file": trial}))
+        plan("trials/other/ajx-reports/p/other", str(self.repo / "trials/other/trial.toml"))
+        plan("ci-out/build-1", str(self.trial))
+        plan("docs/example-report", "/somewhere/else/trial.toml")
+        (self.repo / "trials/other/.ajx-console").mkdir()
+        (self.repo / "trials/other/.ajx-console/server.json").write_text("{}\n")
+        (self.repo / "all-workspaces").symlink_to(self.elsewhere)   # the workspace root itself, by a link
+        runner.run_matrix(self.load(self.elsewhere), stages=["prepare", "teardown", "release", "archive"],
+                          synthesize=False, log=lambda _: None)
+        self.assertEqual(self.workspaces()["f-r1"], sorted(PERSON_FILES + ["docs/example-report/matrix-plan.json"]))
+
     def test_a_link_that_leads_back_is_refused_before_anything_is_made(self):
         self.links(LOOP)
         spec = self.load(self.elsewhere)
@@ -95,9 +112,12 @@ class FixtureCopyTests(unittest.TestCase):
                 ("workspaces", str(self.repo), "", "set trial.workspace_root to another folder")):
             with self.subTest(label), self.assertRaisesRegex(specmod.SpecError, want + "$"):
                 self.load(root, extra=extra)
-        with mock.patch.dict(os.environ, {"TMPDIR": str(self.repo)}), mock.patch.object(tempfile, "tempdir", None), \
-                self.assertRaisesRegex(specmod.SpecError, "set TMPDIR to another folder"):
-            self.load(self.elsewhere)
+        # The temp folder is this process's, not the trial's: the file loads, a command that copies refuses.
+        with mock.patch.dict(os.environ, {"TMPDIR": str(self.repo)}):
+            spec = self.load(self.elsewhere)
+            with self.assertRaisesRegex(specmod.SpecError, "set TMPDIR to another folder"):
+                runner.run_matrix(spec, synthesize=False, log=lambda _: None)
+        self.assertFalse((self.trial.parent / "ajx-reports").exists())
 
     def test_environment_fixture_check_skips_what_the_copy_leaves_out(self):
         # An archived workspace may hold links; they are not part of the fixture any more.

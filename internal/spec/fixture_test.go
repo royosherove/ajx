@@ -46,6 +46,43 @@ func TestFixtureFilterLeavesOutOnlyWhatAjxWrites(t *testing.T) {
 	}
 }
 
+// Other trials of the same repo, and earlier `ajx ci --output` folders, write
+// inside the fixture too. Their output is known by its plan file; a console's
+// state folder by its name. An output folder kept as data is the person's.
+func TestFixtureFilterLeavesOutOtherTrialsOfTheSameRepo(t *testing.T) {
+	repo, sp := fixtureTrial(t)
+	plan := func(dir, trial string) {
+		if err := os.MkdirAll(filepath.Join(repo, dir, "runs"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(repo, dir, "matrix-plan.json"), []byte(`{"trial_file": "`+trial+`"}`), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	plan("trials/other/ajx-reports/p/other", filepath.Join(repo, "trials", "other", "trial.toml"))
+	plan("ci-out/build-1", filepath.Join(repo, "trials", "x", "trial.toml"))
+	plan("docs/example-report", "/somewhere/else/trial.toml")
+	plan("docs/broken-report", "")
+	for _, dir := range []string{"trials/other/.ajx-console", "docs/empty"} {
+		if err := os.MkdirAll(filepath.Join(repo, dir), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	leaveOut, err := FixtureFilter(sp, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for path, want := range map[string]bool{
+		"trials/other/ajx-reports/p/other": true, "ci-out/build-1": true, "trials/other/.ajx-console": true,
+		"trials/other": false, "trials/other/ajx-reports": false, "ci-out": false,
+		"docs/example-report": false, "docs/example-report/runs": false, "docs/broken-report": false, "docs/empty": false,
+	} {
+		if got := leaveOut(filepath.Join(repo, path)); got != want {
+			t.Errorf("%s: left out %v, want %v", path, got, want)
+		}
+	}
+}
+
 func TestFixtureFilterKeepsSharedFoldersTheFixtureDoesNotHold(t *testing.T) {
 	shared := Resolve(t.TempDir())
 	repo, sp := fixtureTrial(t)
@@ -63,6 +100,13 @@ func TestFixtureFilterKeepsSharedFoldersTheFixtureDoesNotHold(t *testing.T) {
 	}
 	if leaveOut(filepath.Join(repo, "data")) {
 		t.Error("a link to the person's folder in the temp folder was left out")
+	}
+	// A link to the workspace root itself would bring in other attempts' workspaces.
+	if err := os.Symlink(shared, filepath.Join(repo, "all-workspaces")); err != nil {
+		t.Fatal(err)
+	}
+	if !leaveOut(filepath.Join(repo, "all-workspaces")) {
+		t.Error("a link to the workspace root was followed")
 	}
 }
 
@@ -85,7 +129,7 @@ func TestFixtureInsideAnArchivedWorkspaceIsCopiedWhole(t *testing.T) {
 func TestFixtureFilterRefusesALinkThatLeadsBack(t *testing.T) {
 	for name, link := range map[string][2]string{
 		"packages/c/node_modules/a": {"../../a", "packages/a/node_modules/b/node_modules/c/node_modules/a"},
-		"up":                        {"..", ""},
+		"up":                        {"..", "up/"},
 		"src/self":                  {".", "src/self"},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -123,8 +167,12 @@ func TestFixtureProblemNamesTheSettingToChange(t *testing.T) {
 		}
 	}
 	sp["task"].(M)["fixture_dir"] = repo
+	// The temp folder is this process's, not the trial's: only a command that copies refuses it.
 	t.Setenv("TMPDIR", repo)
-	if got := FixtureProblem(sp); !strings.Contains(got, "set TMPDIR to another folder") {
+	if got := FixtureCopyProblem(sp); !strings.Contains(got, "set TMPDIR to another folder") {
 		t.Errorf("temp folder: %q", got)
+	}
+	if got := FixtureProblem(sp); got != "" {
+		t.Errorf("a command that copies nothing was refused: %q", got)
 	}
 }

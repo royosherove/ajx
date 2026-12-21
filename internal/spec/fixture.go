@@ -16,6 +16,12 @@ import (
 // folders out, and refuses the two layouts that cannot be copied at all: a
 // fixture that is one of ajx's folders, and a link that leads back to a folder
 // that holds it.
+//
+// ajx's own folders are: this trial's output folder, workspace root and temp
+// folder; the ajx-reports folder beside trial.toml; any folder named
+// .ajx-console (a console's state, with its page key); and any output folder
+// of a trial that is itself inside the fixture (another trial of the same
+// repo, an earlier `ajx ci --output`), known by its matrix-plan.json.
 
 // inside reports whether path is dir or below it. Both are resolved paths.
 func inside(path, dir string) bool {
@@ -33,16 +39,45 @@ func ownFolders(sp M) (output, reports, console, workspaces, temp string) {
 	return output, reports, console, workspaces, Resolve(os.TempDir())
 }
 
+// consoleState is the name of a console's state folder (console.StateDirName).
+const consoleState = ".ajx-console"
+
+// outputOfTrialIn reports whether dir is the output folder of a trial whose
+// trial.toml is inside the fixture: ajx's own reports, not the person's files.
+// An output folder kept as data (its trial is elsewhere) is the person's.
+func outputOfTrialIn(dir, fixture string) bool {
+	plan, err := util.ReadJSON(filepath.Join(dir, "matrix-plan.json"), nil)
+	if err != nil {
+		return false
+	}
+	trial := util.S(util.Get(util.Map(plan), "trial_file"))
+	return trial != "" && inside(Resolve(trial), fixture)
+}
+
 // FixtureProblem names the setting to change when task.fixture_dir is itself
-// a folder ajx writes into; "" when the trial has no such fault. It reads no
-// folder, so every command can ask.
+// the trial's output folder or workspace root; "" when the trial has no such
+// fault. It reads no folder and depends on the trial file alone, so every
+// command can ask.
 func FixtureProblem(sp M) string {
+	return fixtureProblem(sp, false)
+}
+
+// FixtureCopyProblem is FixtureProblem for a command that copies the fixture:
+// the temp folder of this process counts too.
+func FixtureCopyProblem(sp M) string {
+	return fixtureProblem(sp, true)
+}
+
+func fixtureProblem(sp M, copying bool) string {
 	fixture := util.S(util.Get(sp, "task", "fixture_dir"))
 	if fixture == "" {
 		return ""
 	}
 	fixture = Resolve(fixture)
 	output, _, _, workspaces, temp := ownFolders(sp)
+	if !copying {
+		temp = ""
+	}
 	switch fixture {
 	case output:
 		return "task.fixture_dir and trial.output_dir are the same folder (" + fixture + "): reports would be written " +
@@ -59,21 +94,21 @@ func FixtureProblem(sp M) string {
 
 // FixtureFilter checks that task.fixture_dir can be copied and returns the
 // test the copy uses to leave a folder or link out. Left out: ajx's own
-// folders when they are inside the fixture or a link in it leads to them, and
-// dst, the copy's own target. A link that leads back to a folder that holds
-// it is a spec.Error: the copy follows links and would never end. The check
-// reads names only and writes nothing.
+// folders when they are inside the fixture or a link in it leads to them or
+// into them, and dst, the copy's own target. A link that leads back to a
+// folder that holds it is a spec.Error: the copy follows links and would
+// never end. The check reads folder names and plan files and writes nothing.
 func FixtureFilter(sp M, dst string) (func(path string) bool, error) {
 	fixture := util.S(util.Get(sp, "task", "fixture_dir"))
 	if fixture == "" {
 		return func(string) bool { return false }, nil
 	}
-	if problem := FixtureProblem(sp); problem != "" {
+	if problem := FixtureCopyProblem(sp); problem != "" {
 		return nil, Errorf("%s", problem)
 	}
 	fixture = Resolve(fixture)
 	output, reports, console, workspaces, temp := ownFolders(sp)
-	var own []string
+	var own, shared []string
 	for _, dir := range []string{output, reports, console} {
 		// A fixture inside one of these (an archived workspace used as the next
 		// starting point) is the person's choice and is copied whole.
@@ -82,9 +117,13 @@ func FixtureFilter(sp M, dst string) (func(path string) bool, error) {
 		}
 	}
 	for _, dir := range []string{workspaces, temp} {
-		// Shared folders: left out only where the fixture holds them.
-		if dir != fixture && inside(dir, fixture) {
+		// Shared folders: left out whole only where the fixture holds them. A
+		// link to one of them is left out; a link to the person's folder in
+		// one of them (/tmp/data) is followed.
+		if inside(dir, fixture) {
 			own = append(own, dir)
+		} else {
+			shared = append(shared, dir)
 		}
 	}
 	if dst != "" {
@@ -96,7 +135,12 @@ func FixtureFilter(sp M, dst string) (func(path string) bool, error) {
 				return true
 			}
 		}
-		return false
+		for _, dir := range shared {
+			if real == dir {
+				return true
+			}
+		}
+		return filepath.Base(real) == consoleState || outputOfTrialIn(real, fixture)
 	}
 	open := map[string]bool{}
 	var walk func(dir, real, rel string) error

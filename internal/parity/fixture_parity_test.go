@@ -39,6 +39,19 @@ func nestedDemo(t *testing.T, settings func(repo string) string) (base string, r
 		if err := os.WriteFile(filepath.Join(trial, "trial.toml"), []byte(text), 0o644); err != nil {
 			t.Fatal(err)
 		}
+		// A second trial of the same repo, with its own console state.
+		other := filepath.Join(repo, "trials", "other")
+		copyTree(t, trial, other)
+		text = strings.Replace(text, `id = "console-demo"`, `id = "other"`, 1)
+		if err := os.WriteFile(filepath.Join(other, "trial.toml"), []byte(text), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.MkdirAll(filepath.Join(other, ".ajx-console"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(other, ".ajx-console", "server.json"), []byte("{}\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
 	}
 	return base, repos, marks("REPO", repos[0], repos[1])
 }
@@ -69,6 +82,10 @@ func TestParityTrialInsideItsFixture(t *testing.T) {
 					data, _ := os.ReadFile(trial)
 					os.WriteFile(trial, []byte(strings.Replace(string(data), "repetitions = 2", "repetitions = "+n, 1)), 0o644)
 				}
+				// The other trial of this repo runs first: its reports are not this trial's starting files.
+				if r := runCLI(t, which, repos[i], "run", filepath.Join(repos[i], "trials", "other", "trial.toml"), "--no-synthesis"); r.code != 0 {
+					t.Fatalf("%s: %s other trial: exit %d\n%s", c.name, which, r.code, r.stderr)
+				}
 				results[i] = runCLI(t, which, repos[i], "run", trial, "--no-synthesis")
 				if results[i].code != 0 {
 					t.Fatalf("%s: %s run %d: exit %d\n%s", c.name, which, round+1, results[i].code, results[i].stderr)
@@ -77,7 +94,7 @@ func TestParityTrialInsideItsFixture(t *testing.T) {
 				for _, name := range listFiles(t, filepath.Join(repos[i], nestedOut, "runs")) {
 					if run, file, ok := strings.Cut(name, "/workspace/"); ok && !strings.Contains(file, "__pycache__") {
 						lines = append(lines, run+": "+file)
-						for _, own := range []string{"trials/demo/ajx-reports/", ".ajx-console/", "zwork/"} {
+						for _, own := range []string{"ajx-reports/orders-cli/", ".ajx-console/", "zwork/"} {
 							if strings.Contains(file, own) {
 								t.Errorf("%s: %s copied ajx's own %s into a workspace: %s", c.name, which, own, name)
 							}
@@ -86,7 +103,7 @@ func TestParityTrialInsideItsFixture(t *testing.T) {
 				}
 				lists[i] = strings.Join(lines, "\n")
 				for _, kept := range []string{"demo-r" + n + ": src/a.txt", "demo-r" + n + ": ajx-reports/mine.txt",
-					"demo-r" + n + ": src/runs/mine.txt", "demo-r" + n + ": trials/demo/trial.toml"} {
+					"demo-r" + n + ": src/runs/mine.txt", "demo-r" + n + ": trials/demo/trial.toml", "demo-r" + n + ": trials/other/trial.toml"} {
 					if !strings.Contains(lists[i]+"\n", kept+"\n") {
 						t.Errorf("%s: %s run %d: the workspace lacks %s", c.name, which, round+1, kept)
 					}
