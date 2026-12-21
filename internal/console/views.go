@@ -638,14 +638,13 @@ const (
 // check; a warning of that check and a missing success check count too.
 // plan.complete alone only says that the plan can be fingerprinted.
 // foreignLock names a lock in the output folder that ajx run refuses and the process view does
-// not show: one of another machine, or a file that is no lock record. An empty file is no lock.
+// not show: one of another machine, or a file that is no lock record. An empty file that can be
+// written is no lock.
 func foreignLock(out string) string {
 	path := filepath.Join(out, ".lock")
-	info, err := os.Stat(path)
+	info, err := os.Lstat(path) // ajx run follows no link here
 	if err != nil {
-		if _, lerr := os.Lstat(path); lerr != nil {
-			return ""
-		}
+		return ""
 	}
 	if lock := lockInfo(out); lock != nil {
 		if util.Truthy(lock["same_host"]) {
@@ -653,7 +652,7 @@ func foreignLock(out string) string {
 		}
 		return "The output folder holds the lock of a run on another machine. A start is refused while that lock is there."
 	}
-	if err == nil && !info.IsDir() && info.Size() == 0 {
+	if info.Mode().IsRegular() && info.Size() == 0 && info.Mode().Perm()&0o200 != 0 {
 		return ""
 	}
 	return "The output folder holds a lock file that cannot be read. A start is refused while it is there."

@@ -414,7 +414,8 @@ def _lock(out):
 
 def _foreign_lock(out):
     """A lock in the output folder that ajx run refuses and the process view does not show: one
-    of another machine, or a file that is no lock record. An empty file is no lock."""
+    of another machine, or a file that is no lock record. An empty file that can be written is no
+    lock."""
     path = Path(out) / ".lock"
     if not os.path.lexists(path):
         return None
@@ -423,7 +424,8 @@ def _foreign_lock(out):
         return None if lock["same_host"] else ("The output folder holds the lock of a run on another machine. "
                                                "A start is refused while that lock is there.")
     try:
-        if not path.is_dir() and path.stat().st_size == 0:
+        info = path.lstat()   # ajx run follows no link here
+        if stat.S_ISREG(info.st_mode) and info.st_size == 0 and info.st_mode & stat.S_IWUSR:
             return None
     except OSError:
         pass
@@ -582,13 +584,17 @@ def _cell_for_run(spec, rid):
     return None
 
 
+def _no_constant(name):
+    raise ValueError(f"{name} is no JSON")   # NaN, Infinity: the Go console refuses the file too
+
+
 def read_json(path, default=None):
     """A JSON file as the Go console reads it: one that is missing, cannot be read or does not parse
     gives the default, and each byte that is no UTF-8 becomes one U+FFFD. The console shows a broken
     run folder; it does not stop on one. (The runner reads with util.read_json and still refuses it.)"""
     try:
         text = Path(path).read_bytes().decode("utf-8", "surrogateescape")
-        return json.loads(re.sub("[\udc80-\udcff]", "\ufffd", text))
+        return json.loads(re.sub("[\udc80-\udcff]", "\ufffd", text), parse_constant=_no_constant)
     except (OSError, ValueError, RecursionError):
         return default
 
