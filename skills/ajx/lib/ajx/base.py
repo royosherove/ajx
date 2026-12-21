@@ -49,20 +49,16 @@ def probe_command(argv, timeout, env=None):
     if not binary:
         probe["error"] = f"executable not found: {argv[0]}"
         return probe
-    try:
-        proc = subprocess.Popen([binary, *argv[1:]], stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env,
-                                stdin=subprocess.DEVNULL, start_new_session=True)
-    except (OSError, TypeError, ValueError) as exc:  # cannot start, or an argv that is no list of text
-        probe["error"] = f"{type(exc).__name__}: {getattr(exc, 'strerror', None) or exc}"
-        return probe
-    out = err = b""
-    # The program has a session of its own, so a stop sent to ajx's group does not reach it: while
-    # it runs, a plain TERM or HUP ends ajx through the finally below, which takes the program along.
-    stops = {}
+    # The program gets a session of its own, so a stop sent to ajx's group does not reach it: from
+    # before it starts, a plain TERM or HUP ends ajx through the finally below, which takes it along.
+    stops, proc, out, err = {}, None, b"", b""
 
     def stopped(signum, frame):
         for s in stops:  # a second stop must not cut the clean-up short
-            signal.signal(s, signal.SIG_IGN)
+            try:
+                signal.signal(s, signal.SIG_IGN)
+            except OSError:  # that signal is already on its way: it is dropped just the same
+                pass
         raise SystemExit(128 + signum)
 
     if threading.current_thread() is threading.main_thread():
@@ -71,21 +67,29 @@ def probe_command(argv, timeout, env=None):
                 stops[s] = signal.SIG_DFL
                 signal.signal(s, stopped)
     try:
-        out, err = proc.communicate(timeout=timeout)
-    except subprocess.TimeoutExpired:
-        probe["timed_out"] = True
+        try:
+            proc = subprocess.Popen([binary, *argv[1:]], stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env,
+                                    stdin=subprocess.DEVNULL, start_new_session=True)
+        except (OSError, TypeError, ValueError) as exc:  # cannot start, or an argv that is no list of text
+            probe["error"] = f"{type(exc).__name__}: {getattr(exc, 'strerror', None) or exc}"
+            return probe
+        try:
+            out, err = proc.communicate(timeout=timeout)
+        except subprocess.TimeoutExpired:
+            probe["timed_out"] = True
     finally:
-        try:  # the whole group: a probe must not leave descendants, and one may hold the pipes open
-            os.killpg(proc.pid, signal.SIGKILL)
-        except OSError:
-            pass
+        if proc:
+            try:  # the whole group: a probe must not leave descendants, and one may hold the pipes open
+                os.killpg(proc.pid, signal.SIGKILL)
+            except OSError:
+                pass
         for s, handler in stops.items():
             signal.signal(s, handler)
-        if probe["timed_out"]:
-            try:
-                out, err = proc.communicate(timeout=5)
-            except subprocess.TimeoutExpired:
-                pass
+    if probe["timed_out"]:
+        try:
+            out, err = proc.communicate(timeout=5)
+        except subprocess.TimeoutExpired:
+            pass
     probe["exit_code"] = proc.returncode
     probe["ok"] = proc.returncode == 0 and not probe["timed_out"]
     text = out[-8000:] if out.strip() else err[-8000:]

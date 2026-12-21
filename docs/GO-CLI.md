@@ -765,7 +765,8 @@ ajx completion fish | source           # fish
   both CLIs. The console demo's simulated worker is built in.
 - An `[auth.*] identity_cmd` or an adapter `version` that is not a list of
   strings: the Go CLI refuses the trial file (exit 2); the Python CLI loads it
-  and `ajx doctor` fails that check (a bare string is taken as the program's name).
+  and `ajx doctor` fails that check when a cell or the reporter uses it (a bare
+  string is taken as the program's name; an empty or zero value as no command).
 - `ajx doctor` prints `go <version> (ajx <version>)` as its first line instead of
   `python <version>`.
 - `ajx validate` ends with the `ADVICE` checklist; the Python CLI does not print it.
