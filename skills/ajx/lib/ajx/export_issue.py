@@ -50,7 +50,7 @@ _ACCOUNT_WORDS = ("(?:" + "|".join([_ci("user"), _ci("login"), _ci("account"), _
 _SEP = "\\\\{0,8}[\"']?\\]?[ \\t]*[:=][ \\t]*"
 _QUOTED = "(?:\"(?:[^\"\\\\\\n]|\\\\[^\\n])*\"|'[^'\\n]*')[^ \\t\\n,;})\\]]*"   # with what is glued to the closing quote
 # After name= or name: a quoted value, a YAML block, the rest of the line, or else the next line: when in doubt, mask.
-_VALUE = "(?:" + _QUOTED + "|[|>][-+]?[ \\t]*\\n(?:[ \\t]+[^\\n]*\\n?)+|[^\\n]+|\\n[^\\n]+)"
+_VALUE = "(?:" + _QUOTED + "|[|>][-+]?[ \\t]*\\n(?:[ \\t]+[^\\n]*\\n?)+|(?:\\\\\\n|[^\\n])+|\\n[^\\n]+)"   # a line may go on after \\
 # A value between escaped quotes, as in a JSON text inside a JSON text: \\"value\\".
 _ESCAPED = "\\\\{1,8}\"[^\"\\\\\\n]*(?:\\\\{1,8}[^\"\\\\\\n][^\"\\\\\\n]*)*\\\\{1,8}\""
 # A flag's value: quoted (to the end of the line when the quote stays open), on the next line after a
@@ -65,6 +65,11 @@ _FLAG_END = "(?:[ \\t]+|" + _ITEM_END + ")"   # between a flag and its value
 _DASHES = "-{4,5} ?"
 _KEY_WORDS = " [A-Za-z0-9 ]{0,40}" + _ci("private") + " " + _ci("key") + "[A-Za-z0-9 ]{0,40} ?-{4,5}"
 _KEY_BLOCK = _DASHES + _ci("begin") + _KEY_WORDS
+# A private key as the value of a name is masked whole, not only its first line.
+_VALUE = ("(?:\\\\{0,8}[\"']?\\n?[ \\t]*" + _KEY_BLOCK + "(?:[\\s\\S]*?" + _DASHES + _ci("end") + _KEY_WORDS + "|[\\s\\S]*)|"
+          + _VALUE + ")")
+# The value of a name in the next item of a list, or in a "value" field beside a "name" field.
+_PAIR_VALUE = "(?:" + _QUOTED + "|" + _ESCAPED + "[^ \\t\\n,;})\\]]*)"
 _HOMES = "(/" + _ci("home") + "/|/" + _ci("users") + "/)"
 _WIN_HOMES = "(\\\\{1,4}" + _ci("users") + "\\\\{1,4})"
 _HOME_NAME = "[^/ \\t\\n\"'`:<>]+"
@@ -117,6 +122,9 @@ MASK_RULES = (
     ("secret", "(-u[ \\t]*)[^ \\t\\n:]{1,64}:" + _FLAG_VALUE, _S),
     ("secret", "(" + _SECRET_WORDS + _NAME + _SEP + ")" + _VALUE, _S),
     ("secret", "(" + _EXACT_WORDS + _SEP + ")" + _VALUE, _S),
+    # A header as a pair, 'X-Acme-Key', 'value', or as {"name": "Authorization", "value": "..."}.
+    ("secret", "((?:" + _ci("authorization") + "|" + _SECRET_WORDS + _NAME + "|-" + _ci("key") + ")" + _ITEM_END
+     + "(?:\\\\{0,8}[\"']" + _ci("value") + _SEP + ")?)" + _PAIR_VALUE, _S),
     # A header whose name ends in -Key, whatever the vendor: X-Acme-Key: value.
     ("secret", "(-" + _ci("key") + "\\\\{0,8}[\"']?\\]?[ \\t]*:[ \\t]*)" + _VALUE, _S),
     ("account", "(--?" + _NAME + _ACCOUNT_WORDS + _FLAG_END + ")" + _FLAG_VALUE, _A),
@@ -145,18 +153,22 @@ _NEXT_ITEM = "(?:\\\\{0,8}[\"']|" + _MARKERS + ")" + _BLANKS + "," + _BLANKS + "
 # --password-stdin, and the same with <<< VALUE. After echo, a lone $VARIABLE holds no value and stays.
 _READS_INPUT = "(?:" + "|".join([_ci(w) for w in ("stdin", "login", "passw", "passphrase", "secret", "token",
                                                     "credential", "kinit", "cryptsetup", "htpasswd", "ssh-add")]
-                                + ["sudo(?:[ \\t]+-[A-Za-z]+){0,4}[ \\t]+-[A-Za-z]*S", "-fd[ =]?0"]) + ")"
+                                + ["sudo(?:[ \\t]+-[A-Za-z]+(?:[ \\t]+[A-Za-z0-9_]+)?){0,4}[ \\t]+-[A-Za-z]*S", "-fd[ =]?0"]) + ")"
 _ECHO = _EDGE + "(?:echo|printf)(?:[ \\t]+-[A-Za-z]+){0,4}[ \\t]+(?:[\"']?%s(?:\\\\n)?[\"']?[ \\t]+)?"
-_VARIABLE = "[\"']?\\$\\{?[A-Za-z_][A-Za-z0-9_]*\\}?[\"']?"
+_VARIABLE = "\"?\\$\\{?[A-Za-z_][A-Za-z0-9_]*\\}?\"?"
 _ECHOED = "(?:\"(?:[^\"\\\\\\n]|\\\\[^\\n])*\"|'[^'\\n]*'|\\\\[^\\n]|[^\\n|;&\"'\\\\])"   # a | inside quotes is no pipe
+# The pipe may sit on the next line, and one more command may stand between: echo V | tee log | docker login.
+_PIPED_INTO = "([ \\t]*(?:\\\\\\n[ \\t]*)?\\|&?[ \\t\\n]*[^\\n;&]{0,200}?" + _READS_INPUT + ")"
 INPUT_RULES = (
     _ECHO + _VARIABLE + "[ \\t]*\\|",
-    "(" + _ECHO + ")(" + _ECHOED + "{1,200}?)([ \\t]*\\|[ \\t]*" + _REST + _READS_INPUT + ")",
-    "(" + _ECHO + ")([^\\n|;&]{1,200}?)([ \\t]*\\|[ \\t]*" + _REST + _READS_INPUT + ")",   # a quote left open
+    "(" + _ECHO + ")(" + _ECHOED + "{1,200}?)" + _PIPED_INTO,
+    "(" + _ECHO + ")([^\\n|;&]{1,200}?)" + _PIPED_INTO,   # a quote left open
     "(" + _READS_INPUT + _REST + "<<<[ \\t]*)" + _P_VALUE,
 )
 # The lines of a here-document for such a command, <<WORD to the line that is WORD, are masked in code.
-_HERE = re.compile(_READS_INPUT + _REST + "<<-?[ \\t]*\\\\?[\"']?([A-Za-z_][A-Za-z0-9_]{0,30})[\"']?[^\\n<]{0,60}?(\\n|\\\\n)")
+_HERE_WORD = "<<-?[ \\t]*\\\\?[\"']?([A-Za-z_][A-Za-z0-9_]{0,30})[\"']?"
+_HERE = re.compile(_READS_INPUT + _REST + _HERE_WORD + "[^\\n<]{0,60}?(\\n|\\\\n)|"
+                   + _HERE_WORD + "[^\\n<]{0,200}?" + _READS_INPUT + "[^\\n<]{0,60}?(\\n|\\\\n)")   # cat <<EOF | docker login
 _HERE_LINES = 100   # how far the end word is looked for
 # Then a password after -p, only for the commands that take one there (-p is a port for ssh and psql):
 # the command line up to -p is kept, and it stops at ; | & so that the next command's -p is left alone.
@@ -170,9 +182,10 @@ _MYSQL_TOOLS = _EDGE + "(?:mysql|mariadb)(?:-?(?:dump|admin|import|check|show|pu
 _PLAIN_WORD = "[ \\t]+[^- \\t\\n;|&][^ \\t\\n;|&]*"
 P_RULES = (
     # Not a password: `login` run as a program inside a container, and -port after plain words.
-    _LOGIN_TOOLS + "(?:[ \\t]+compose)?[ \\t]+exec(?:[ \\t]+-[^ \\t\\n;|&]+)*" + _PLAIN_WORD + "[ \\t]+login[ \\t]+-p[ \\t]+[^ \\t\\n;|&]+",
+    _EDGE + "(?:docker|podman|nerdctl)(?:\\.exe)?(?:[ \\t]+compose)?[ \\t]+exec(?:[ \\t]+-[^ \\t\\n;|&]+)*" + _PLAIN_WORD + "[ \\t]+login[ \\t]+-p",
     _MYSQL_TOOLS + "(?:" + _PLAIN_WORD + "){0,6}[ \\t]+-port[ \\t=]+[0-9]{1,5}",
-    "(sshpass" + _SPACE + "(?:(?:-v|-P[ \\t]*[^ \\t\\n]+|-P" + _NEXT_ITEM + "[^\"'\\\\\\n]*)" + _SPACE + "){0,3}" + _P + ")" + _P_VALUE,
+    "(sshpass(?:[ \\t]+(?:(?:-v|-P[ \\t]*[^ \\t\\n]+)[ \\t]+){0,3}|" + _NEXT_ITEM + "(?:(?:-v|-P" + _NEXT_ITEM + "[^\"'\\\\\\n,]{0,80})"
+    + _NEXT_ITEM + "){0,3})" + _P + ")" + _P_VALUE,
     "(" + _LOGIN_TOOLS + "(?:[ \\t]+[^ \\t\\n;|&]+|" + _NEXT_ITEM + "[^\"'\\\\\\n]{0,80}){0,3}?" + _SPACE + "login"
     "(?:" + _GAP + _LINE + ")??" + _GAP + _P + ")" + _P_VALUE,   # also helm registry login, az acr login
     "(" + _MYSQL_TOOLS + "(?:" + _GAP + _LINE + ")??" + _GAP + "-p)" + _P_VALUE,   # -p VALUE, with a space, names a database
@@ -206,7 +219,7 @@ def _mask_here_documents(text, counts):
     for match in _HERE.finditer(text):
         if match.start() < pos:
             continue
-        word, line_end = match.group(1), match.group(2)   # the line end is real or written out (in a JSON text)
+        word, line_end = [g for g in match.groups() if g is not None]   # the line end is real or written out
         at, end = match.end(), -1
         for _ in range(_HERE_LINES):
             stop = text.find(line_end, at)

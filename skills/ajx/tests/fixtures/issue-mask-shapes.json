@@ -289,6 +289,42 @@
    "mysql db -port 3306; mysql -uroot -p<secret removed> shop"
   ],
   [
+   "cat <<EOF | docker login --password-stdin\n{V}\nEOF",
+   "cat <<EOF | docker login --password-stdin\n<secret removed>\nEOF"
+  ],
+  [
+   "echo {V} | tee /dev/stderr | docker login --password-stdin",
+   "echo <secret removed> | tee /dev/stderr | docker login --password-stdin"
+  ],
+  [
+   "echo {V} | base64 -d | docker login --password-stdin",
+   "echo <secret removed> | base64 -d | docker login --password-stdin"
+  ],
+  [
+   "echo {V} | sudo -u root -S true",
+   "echo <secret removed> | sudo -u root -S true"
+  ],
+  [
+   "echo '${V}' | docker login --password-stdin",
+   "echo <secret removed> | docker login --password-stdin"
+  ],
+  [
+   "echo {V} |& docker login --password-stdin",
+   "echo <secret removed> |& docker login --password-stdin"
+  ],
+  [
+   "echo {V} \\\n  | docker login --password-stdin",
+   "echo <secret removed> \\\n  | docker login --password-stdin"
+  ],
+  [
+   "echo {V} |\n  docker login --password-stdin",
+   "echo <secret removed> |\n  docker login --password-stdin"
+  ],
+  [
+   "[\"sshpass\",\"-v\",\"-p\",\"{V}\",\"ssh\",\"host\"]",
+   "[\"sshpass\",\"-v\",\"-p\",<secret removed>,\"ssh\",\"host\"]"
+  ],
+  [
    "Authorization: Bearer {V}",
    "Authorization: <secret removed>"
   ],
@@ -391,6 +427,58 @@
   [
    "map[X-Acme-Key:[{V}]]",
    "map[X-Acme-Key:<secret removed>"
+  ],
+  [
+   "{\"name\": \"Authorization\", \"value\": \"Basic {V}\"}",
+   "{\"name\": \"Authorization\", \"value\": <secret removed>}"
+  ],
+  [
+   "{\"name\":\"Cookie\",\"value\":\"sid={V}\"}",
+   "{\"name\":\"Cookie\",\"value\":<secret removed>}"
+  ],
+  [
+   "{\"name\": \"X-Acme-Key\", \"value\": \"{V}\"}",
+   "{\"name\": \"X-Acme-Key\", \"value\": <secret removed>}"
+  ],
+  [
+   "{\"name\":\"DB_PASSWORD\",\"value\":\"{V}\"}",
+   "{\"name\":\"DB_PASSWORD\",\"value\":<secret removed>}"
+  ],
+  [
+   "[ 'Accept', '*/*', 'X-Acme-Key', '{V}' ]",
+   "[ 'Accept', '*/*', 'X-Acme-Key', <secret removed> ]"
+  ],
+  [
+   "[ 'Authorization', 'Basic {V}', 'Cookie', 'sid={V}' ]",
+   "[ 'Authorization', <secret removed>, 'Cookie', <secret removed> ]"
+  ],
+  [
+   "req.Header.Set(\"X-Acme-Key\", \"{V}\")",
+   "req.Header.Set(\"X-Acme-Key\", <secret removed>)"
+  ],
+  [
+   "req.Header.Set(\"Authorization\", \"Basic {V}\")",
+   "req.Header.Set(\"Authorization\", <secret removed>)"
+  ],
+  [
+   "deploy-key: -----BEGIN OPENSSH PRIVATE KEY-----\n{V}b3Blbn\n{V}line2\n-----END OPENSSH PRIVATE KEY-----\nok",
+   "deploy-key: <secret removed>\nok"
+  ],
+  [
+   "  tls-key:\n-----BEGIN PRIVATE KEY-----\n{V}MIIEvQ\n-----END PRIVATE KEY-----",
+   "  tls-key:<secret removed>"
+  ],
+  [
+   "\"tls-key\": \"-----BEGIN PRIVATE KEY-----\n{V}MIIEvQ\n-----END PRIVATE KEY-----\"",
+   "\"tls-key\": <secret removed>\""
+  ],
+  [
+   "private_key: -----BEGIN PRIVATE KEY-----\n{V}MIIEvQ\n-----END PRIVATE KEY-----\nok",
+   "private_key: <secret removed>\nok"
+  ],
+  [
+   "curl -H \"Idempotency-Key: abc\" --user bob --password \\\n  {V} https://host.example.com",
+   "curl -H \"Idempotency-Key: <secret removed>"
   ]
  ],
  "kept": [
@@ -415,6 +503,8 @@
   "logger << token << endl\nnext line",
   "cat > notes.txt <<EOF\nlogin page is slow\nEOF",
   "mysql db -port 3306",
+  "docker exec -it c docker login -p",
+  "echo done | tee build.log",
   "X-Request-Id: abc123",
   "Content-Type: application/json",
   "Accept: */*",
