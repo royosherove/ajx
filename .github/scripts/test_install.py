@@ -726,6 +726,9 @@ else:
         # The repair must not depend on the shell the person uses today.
         for user_shell in ("bash", "zsh", "fish"):
             with self.subTest(shell=user_shell):
+                shutil.rmtree(self.home)
+                self.home.mkdir()
+                self.make_home(HOME_SHAPES["stock Debian or Ubuntu"])
                 left.write_text("\n" + PATH_LINE + "\n")
                 self.env["SHELL"] = "/bin/" + user_shell
                 result = self.install()
@@ -761,6 +764,7 @@ else:
         for name, body, hidden in (
                 ("their own line", "\n" + PATH_LINE + "\nexport MINE=1\n", ".profile"),
                 ("nothing hidden", "\n" + PATH_LINE + "\n", None),
+                ("NUL bytes", "\n" + PATH_LINE + "\n\0\0", ".profile"),
                 ("a link", None, ".profile")):
             with self.subTest(name):
                 shutil.rmtree(self.home)

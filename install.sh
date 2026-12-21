@@ -173,6 +173,8 @@ old_installer_bash_profile() {
     local file="$HOME/.bash_profile"
     [[ -f "$file" && ! -L "$file" ]] || return 1
     [[ -e "$HOME/.bash_login" || -e "$HOME/.profile" ]] || return 1
+    # The size check also refuses NUL bytes, which a command substitution drops.
+    [[ "$(wc -c < "$file" 2>/dev/null)" -eq $((${#path_line} + 2)) ]] || return 1
     [[ "$(cat "$file" 2>/dev/null; printf x)" == $'\n'"$path_line"$'\n'x ]]
 }
 
