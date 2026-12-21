@@ -169,11 +169,15 @@ func (r *DockerRunner) PrepareWorker(ctx *plugin.Ctx, argv []string, env map[str
 	}
 	// Not cancelled part way: a docker client killed while the daemon creates
 	// the container would leave one that nothing knows about.
+	began := time.Now()
 	out, errText, err := dockerCall(nil, dockerCreateWait, env, append([]string{"create"}, argv[2:]...)...)
 	lines := strings.Fields(out)
 	if err != nil || len(lines) == 0 || !dockerID.MatchString(lines[len(lines)-1]) {
 		why := util.OrStr(errText, out, "no output")
-		if err != nil && !strings.Contains(why, err.Error()) {
+		if err != nil && time.Since(began) >= dockerCreateWait {
+			why = fmt.Sprintf("docker create did not finish in %s. If docker still makes the container, nothing "+
+				"starts it: look for one with status Created in `docker ps -a` and remove it", dockerCreateWait)
+		} else if err != nil && !strings.Contains(why, err.Error()) {
 			why += " (" + err.Error() + ")"
 		}
 		return nil, fmt.Errorf("docker create did not give a container: %s", why)

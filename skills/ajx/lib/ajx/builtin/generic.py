@@ -276,6 +276,9 @@ class DockerRunner(Runner):
         with _signals_held():
             code, out, err = _docker(env, self.create_wait, "create", *argv[2:])
             cid = (out.split() or [""])[-1]
+            if code is None and "did not finish" in err:
+                err += (". If docker still makes the container, nothing starts it: look for one with status "
+                        "Created in `docker ps -a` and remove it")
             if code != 0 or not _DOCKER_ID.fullmatch(cid):
                 raise RuntimeError(f"docker create did not give a container: {err or out or 'no output'}")
             self._launch_env = env
