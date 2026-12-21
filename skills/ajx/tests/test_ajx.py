@@ -1590,7 +1590,7 @@ class PublicReportViewTest(unittest.TestCase):
             self.assertIn('id="ASK-001"', report)
             self.assertIn('href="pretty-journey.html#E-003"', report)
             self.assertIn('id="E-003"', journey)
-            self.assertIn("<svg", journey)
+            self.assertIn('class="journey-steps"', journey)
             self.assertIn("Table of happenings", journey)
             for name, (icon, _) in report_ui.LABELS.items():
                 self.assertIn(icon + " " + name, journey)
@@ -1638,6 +1638,32 @@ class PublicReportViewTest(unittest.TestCase):
         for url in ("javascript:alert", "data:text/html,x", "vbscript:fake", "http://[bad"):
             self.assertIn('href="#"', mdlite.inline(f"[unsafe]({url})"))
 
+
+    def test_journey_map_shows_whole_steps_and_the_account_comes_first(self):
+        from ajx import report_ui
+        long = "I'll start with the tool's built-in help, <then> read the input file to find the column names."
+        events = [{"eid": "E-001", "text": long}, {"eid": "E-002", "name": "Bash", "input": "orders-cli   --help"},
+                  {"eid": "E-003", "name": "Bash", "is_error": True}, {"eid": "E-004", "text": "done"}]
+        markdown = "## Chronological account\n\n1. 🔀 Fork. I chose [E-002].\n"
+        steps = report_ui.journey_map({}, events, report_ui.annotations(markdown, {}, events))
+        for want in ('<div class="journey-map"><ol class="journey-steps"><li class="step "><a href="#E-001" aria-label="E-001: Event">',
+                     '<span class="step-title">I&#x27;ll start with the tool&#x27;s built-in help, &lt;then&gt; read the input file '
+                     'to find the column names.</span>',
+                     '<li class="step warn"><a href="#E-002" aria-label="E-002: Fork"><span class="step-label">🔀 Fork</span>',
+                     '<span class="step-title">orders-cli --help</span>', '<li class="step bad"><a href="#E-003" aria-label="E-003: Failed call">',
+                     "4 steps summarize 4 of 4 recorded events"):
+            self.assertIn(want, steps)
+        self.assertNotIn("<svg", steps)
+        self.assertNotIn("…", steps)
+        self.assertEqual(steps.count("<li "), 4)
+        body = report_ui.journey_body({}, {"extraction_status": "ok"}, {"events": events}, {}, markdown)
+        self.assertLess(body.index('id="account"'), body.index("Table of happenings"))
+        css = (HERE.parent / "assets" / "report.css").read_text(encoding="utf-8")
+        self.assertIn(".journey-steps { list-style: none;", css)
+        self.assertNotIn(".journey-map svg", css)
+        # A wrapped row has no box to its left, so order is shown by a number in each box, not by an arrow between boxes.
+        self.assertIn('.journey-steps .step-label::before { content: counter(step) ". "', css)
+        self.assertNotIn("→", css)
 
     def test_cleanup_of_a_run_without_an_environment_is_not_needed(self):
         from ajx import report_ui
