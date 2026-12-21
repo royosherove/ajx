@@ -44,8 +44,8 @@ function components() {
   // The Plan tab's pure helpers: what the short list and the Start card say.
   const shared = "shared: { envName,";
   assert.equal(script.split(shared).length, 2, "expected the Plan module's shared helpers");
-  script = script.replace(shared, "plan: { warnLines, gloss, totalText, budgetHint, simulated }, " + shared);
-  script += "\nglobalThis.components = { runStage, stageStatus, verificationBadge, verificationWarning, verifyText, modelHint, Live, Results, Coach };\n})();";
+  script = script.replace(shared, "plan: { warnLines, gloss, totalText, budgetHint, simulated, warnKind }, " + shared);
+  script += "\nglobalThis.components = { mustAccept, runStage, stageStatus, verificationBadge, verificationWarning, verifyText, modelHint, Live, Results, Coach };\n})();";
   const context = {
     Node, URLSearchParams, location: { hash: "" },
     sessionStorage: { getItem: () => null },
@@ -171,6 +171,46 @@ test("a fix that picks a stronger model says it can cost more", () => {
   assert.equal(all.split('fix: "Use sonnet"').length, 2, "one place offers it");
   assert.doesNotMatch(line, /cost: "[^"]*(per attempt|Sonnet|smaller)/, "no count of reports and no guess at today's model: a run per compared model gets its own report, and the default may be as large");
   assert.ok(all.includes('fixable(i) && i.cost ? h("div", { class: "cp-w cp-cost", text: i.cost })'), "the words show only with the fix button");
+});
+
+test("the header button that ends the console does not read as a stop for the run", () => {
+  // "Stop" on this page is for a run (Live tab). The header button only closes the console, so it does not use that word.
+  const all = fs.readFileSync(path.resolve(__dirname, "../../skills/ajx/assets/console.js"), "utf8");
+  const button = all.split("\n").find((l) => l.includes("onclick: stopConsole"));
+  assert.ok(button, "the header button");
+  assert.match(button, /"Close console"\)\);$/);
+  assert.doesNotMatch(button, /"Stop[^"]*"\)\);$/);
+  assert.match(button, /Runs keep going\./, "its hint says what it leaves alone");
+  assert.doesNotMatch(button, /this page/, "the tab stays open; 'closing this page' is what the strip below says never stops a run");
+  assert.match(all, /confirm\(`Close this console\?[^`]*Runs keep going\./, "and so does the question it asks");
+});
+
+test("a run in progress leaves no warning to accept on the Start card", () => {
+  const { warnKind } = ui.Coach.plan;
+  const r = { current: true, needs_ack: true, warnings: ["shell startup files are inherited"] };
+  assert.equal(warnKind(r, false), "ask", "before Start: read it and tick the box");
+  assert.equal(warnKind(r, true), "notes", "while it runs: the words stay, the box to tick goes");
+  assert.equal(warnKind({ ...r, needs_ack: false }, false), "notes");
+  assert.equal(warnKind({ ...r, current: false }, false), "", "a check of an older plan says nothing about this one");
+  assert.equal(warnKind({ current: true, needs_ack: true, warnings: [] }, false), "");
+  assert.equal(warnKind({ current: true, needs_ack: true }, true), "");
+});
+
+test("Restart on the Live tab asks for the acceptance the Start card no longer shows while a run is on", () => {
+  const r = { current: true, needs_ack: true, warnings: ["shell startup files are inherited"] };
+  assert.equal(ui.mustAccept(r), true);
+  assert.equal(ui.mustAccept({ ...r, needs_ack: false }), false);
+  assert.equal(ui.mustAccept({ ...r, current: false }), false);
+  assert.equal(ui.mustAccept({ ...r, warnings: [] }), false);
+  assert.equal(ui.mustAccept(undefined), false);
+  const all = fs.readFileSync(path.resolve(__dirname, "../../skills/ajx/assets/console.js"), "utf8");
+  const from = all.indexOf('ui.restartOpen && p.state === "running" ? h("div", { class: "againbox" }'), box = all.slice(from, all.indexOf('"Cancel")', from));
+  assert.ok(from > 0, "the Restart box");
+  assert.ok(box.includes('"data-key": "lv-accept"'), "a box to tick, in the Restart box itself");
+  assert.equal(box.split("disabled: mustAccept(s.readiness) && !ui.acceptWarnings ? true : null").length, 3, "both Restart buttons wait for it");
+  // A changed plan clears the tick and a new check can bring warnings: the Live tab must repaint then, or the box shows a tick the page no longer sends.
+  const sig = all.split("\n").find((l) => l.trimStart().startsWith("live: (s) => JSON.stringify("));
+  assert.ok(sig && sig.includes("mustAccept(s.readiness)") && sig.includes("ui.acceptWarnings"), "the Live tab repaints when the acceptance or the need for it changes");
 });
 
 test("the limit row says how much work Start asks for", () => {

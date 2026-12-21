@@ -1041,20 +1041,12 @@ func JourneyMap(run M, events []M, marks map[string]*Mark) string {
 	if len(shown) == 0 {
 		return `<div class="empty">No event map is available. Read the narrative and its evidence limits below.</div>`
 	}
-	width := len(shown)*164 + 30
-	if width < 660 {
-		width = 660
-	}
+	// Each step is a box that wraps: the whole text shows, at any width, with no sideways scroll.
 	var b strings.Builder
-	fmt.Fprintf(&b, `<div class="journey-map" tabindex="0" role="region" aria-label="Scrollable recorded event map">`+
-		`<svg xmlns="http://www.w3.org/2000/svg" width="%d" height="178" viewBox="0 0 %d 178" role="img" aria-labelledby="map-title map-desc">`, width, width)
-	b.WriteString(`<title id="map-title">Recorded agent journey</title><desc id="map-desc">Selected events in recorded order. ` +
-		`Each node links to the complete event table. Arrows indicate order, not proven causation.</desc>` +
-		`<defs><marker id="arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="5" markerHeight="5" orient="auto">` +
-		`<path d="M 0 0 L 10 5 L 0 10 z" fill="#9eb4d6"/></marker></defs>`)
-	for i, g := range shown {
+	b.WriteString(`<div class="journey-map"><ol class="journey-steps">`)
+	for _, g := range shown {
 		event := g.event
-		x, eid := 25+i*164, util.S(event["eid"])
+		eid := util.S(event["eid"])
 		kinds := marks[eid].Labels
 		label := "Event"
 		if len(kinds) > 0 {
@@ -1069,31 +1061,17 @@ func JourneyMap(run M, events []M, marks map[string]*Mark) string {
 		if l, ok := Labels[label]; ok {
 			icon, tone = l[0], l[1]
 		}
-		if i > 0 {
-			fmt.Fprintf(&b, `<path class="route" d="M%d 71 H%d" marker-end="url(#arrow)"/>`, x-25, x-3)
-		}
 		action := pyfmt.CollapseSpace(pyfmt.Str(firstTruthy(event["input"], event["text"], event["name"], "Recorded event")))
-		short := util.Clip(action, 22)
-		if util.RuneLen(action) > 22 {
-			short += "…"
-		}
-		var shape string
-		if util.Contains(kinds, "Fork") {
-			shape = fmt.Sprintf(`<path class="node %s" d="M%d 33 H%d L%d 71 L%d 109 H%d L%d 71 Z"/>`, tone, x+12, x+123, x+142, x+123, x+12, x-7)
-		} else {
-			shape = fmt.Sprintf(`<rect class="node %s" x="%d" y="33" width="140" height="76" rx="9"/>`, tone, x)
-		}
 		references := eid
 		if len(g.refs) > 1 {
 			references = eid + "–" + g.refs[len(g.refs)-1]
 		}
-		b.WriteString(`<a href="#` + eid + `" aria-label="` + Esc(references) + `: ` + Esc(label) + `"><title>` + Esc(action) + `</title>` + shape)
-		fmt.Fprintf(&b, `<text x="%d" y="56" class="step-label">%s %s</text>`, x+10, icon, Esc(label))
-		fmt.Fprintf(&b, `<text x="%d" y="77" class="step-meta">%s</text>`, x+10, Esc(references))
-		fmt.Fprintf(&b, `<text x="%d" y="96" class="step-title">%s</text>`, x+10, Esc(short))
-		fmt.Fprintf(&b, `<text x="%d" y="131" class="step-meta">%s</text></a>`, x+10, Esc(Elapsed(run, event)))
+		b.WriteString(`<li class="step ` + tone + `"><a href="#` + eid + `" aria-label="` + Esc(references) + `: ` + Esc(label) + `">` +
+			`<span class="step-label">` + icon + ` ` + Esc(label) + `</span>` +
+			`<span class="step-meta">` + Esc(references) + ` · ` + Esc(Elapsed(run, event)) + `</span>` +
+			`<span class="step-title">` + Esc(action) + `</span></a></li>`)
 	}
-	b.WriteString("</svg></div>")
+	b.WriteString("</ol></div>")
 	count := 0
 	for _, g := range shown {
 		count += len(g.refs)
@@ -1102,7 +1080,8 @@ func JourneyMap(run M, events []M, marks map[string]*Mark) string {
 	if len(groups) > 24 {
 		limited = "; map limited to the first 24 steps"
 	}
-	fmt.Fprintf(&b, `<p class="small muted">%d steps summarize %d of %d recorded events%s. Consecutive events with the same annotation share a node. Arrows show recorded order.</p>`,
+	fmt.Fprintf(&b, `<p class="small muted">%d steps summarize %d of %d recorded events%s. Consecutive events with the same annotation share a step. Steps are in recorded order; `+
+		`the order does not prove a cause. Each step links to the event table.</p>`,
 		len(shown), count, len(events), limited)
 	return b.String()
 }
@@ -1251,10 +1230,10 @@ func JourneyBody(run, data, tel, summary M, markdown string) string {
 		`<a href="#account">Read the first-person account</a></div>` + JourneyMap(run, events, marks) +
 		`<details><summary>AJX annotation legend</summary><div class="legend">` + legend.String() + `</div>` +
 		`<p class="small muted">A label describes an observation. It does not assign a severity or prove a cause.</p></details></section>` +
-		happenings +
 		`<section class="section" id="account"><h2>First-person account</h2>` +
 		`<p class="section-intro">` + Esc(util.Or(run["journey_provenance"], "Provenance unavailable")) + `</p>` +
 		`<article class="panel narrative">` + mdlite.Render(cited) + "</article></section>" +
+		happenings +
 		ConfigurationSection(run)
 }
 
