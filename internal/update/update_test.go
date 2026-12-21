@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 	"testing/fstest"
 )
@@ -162,7 +163,18 @@ func TestInspectComparesTheProgramInsideTheSkill(t *testing.T) {
 			os.WriteFile(filepath.Join(folder, "build.json"), []byte("{"), 0o644)
 		}, "1.2.3", commit, "", other, true, true, false},
 		{"no build record", func() { os.Remove(filepath.Join(folder, "BUILD_COMMIT")) }, "1.2.3", commit, "", "", true, true, false},
+		{"build record is a folder", func() {
+			os.Remove(filepath.Join(folder, "BUILD_COMMIT"))
+			os.Mkdir(filepath.Join(folder, "BUILD_COMMIT"), 0o755)
+		}, "1.2.3", commit, "", "", true, true, false},
+		{"build record is a pipe", func() { // must not wait for a writer
+			os.Remove(filepath.Join(folder, "BUILD_COMMIT"))
+			if err := syscall.Mkfifo(filepath.Join(folder, "BUILD_COMMIT"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}, "1.2.3", commit, "", "", true, true, false},
 		{"damaged build record", func() {
+			os.Remove(filepath.Join(folder, "BUILD_COMMIT"))
 			program(t, home, "1.2.3", commit)
 			os.WriteFile(filepath.Join(folder, "BUILD_COMMIT"), []byte("not a commit\n"), 0o644)
 		}, "1.2.3", commit, "", "", true, true, false},

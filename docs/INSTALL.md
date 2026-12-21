@@ -74,8 +74,8 @@ agents run). When an update is available, choose:
 
 If you update only the CLI, agents keep running the older `bin/ajx` inside the
 skill. `ajx update` says so, never reports "up to date" while that program is
-not the release's build, and continues to offer the newer skill, also when the
-release changed only the program. Run it again whenever you are ready.
+older than the release (or another build of the same version), and continues
+to offer the newer skill, also when the release changed only the program. Run it again whenever you are ready.
 Previous managed versions remain on disk; start a fresh agent session after
 updating the skill.
 
@@ -95,9 +95,10 @@ version and whether skills were updated or left unchanged.
 With `--json`, stdout contains one JSON document; plain status and diagnostics
 go to stderr, with no progress animation. Build and skill hashes remain available
 in the JSON result and through `ajx version --json`. In `status`,
-`skill_cli_update_available` is true when the program inside the skill is not
-the release's build; `skill_cli_version` and `skill_cli_build` name it, and
-`skill_update_available` is then true as well.
+`skill_cli_update_available` is true when the program inside the skill is older
+than the release or another build of the same version; `skill_cli_version` and
+`skill_cli_build` name it, and `skill_update_available` is then true as well.
+`status` describes the installation before the update.
 
 `--yes` is shorthand for accepting CLI + skill. Non-interactive use requires
 an explicit choice or `--check`; it never waits for input. AJX does not

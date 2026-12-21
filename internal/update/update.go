@@ -205,7 +205,8 @@ func Inspect(release Release, current, build, home string) (Status, error) {
 	if state.SkillInstalled {
 		state.SkillCLIVersion, state.SkillCLIBuild = skillProgram(filepath.Dir(skill))
 		// An unreadable build counts as different: a full update repairs it.
-		// A skill program newer than the release is never downgraded.
+		// A skill program of a newer version than the release is not offered
+		// a downgrade.
 		newer := false
 		if order, err := compareVersions(state.SkillCLIVersion, release.Version); err == nil {
 			newer = order > 0
@@ -236,6 +237,10 @@ func skillProgram(folder string) (version, build string) {
 }
 
 func readSmall(path string) ([]byte, error) {
+	// A regular file only: a pipe or device here must not hold the update.
+	if info, err := os.Lstat(path); err != nil || !info.Mode().IsRegular() {
+		return nil, fmt.Errorf("not a regular file: %s", path)
+	}
 	file, err := os.Open(path)
 	if err != nil {
 		return nil, err
