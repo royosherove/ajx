@@ -69,6 +69,12 @@ func taskWarnings(sp util.M) []string {
 	return nil
 }
 
+// trialWarnings are the warnings about the trial as a whole, in the order
+// validate and the dry run print them.
+func trialWarnings(sp util.M) []string {
+	return append(taskWarnings(sp), spec.CheckWarnings(sp)...)
+}
+
 func runID(cell util.M, rep int) string { return fmt.Sprintf("%s-r%d", util.Str(cell["id"]), rep) }
 
 func validate(trial string, cells []string, r *report) (int, error) {
@@ -126,7 +132,7 @@ func validate(trial string, cells []string, r *report) (int, error) {
 	r.doc["identity_cmd_set"] = identity == "set"
 	r.doc["output_dir"] = t["output_dir"]
 	r.doc["warnings"] = []any{}
-	for _, w := range append(taskWarnings(sp), envcheck.ShellSyntaxWarnings(sp)...) {
+	for _, w := range append(trialWarnings(sp), envcheck.ShellSyntaxWarnings(sp)...) {
 		r.line("WARNING %s", w)
 		r.list("warnings", util.M{"cell": nil, "text": w})
 	}

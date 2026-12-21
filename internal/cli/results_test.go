@@ -18,7 +18,7 @@ func threeRunDemo(t *testing.T) string {
 		t.Fatal(err)
 	}
 	body, _ := os.ReadFile(tf)
-	text := strings.Replace(string(body), `workspace_root = "/tmp"`, "workspace_root = \""+t.TempDir()+"\"\nrepetitions = 3", 1)
+	text := strings.Replace(string(body), "[trial]\n", "[trial]\nrepetitions = 3\n", 1)
 	if err := os.WriteFile(tf, []byte(text), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -327,7 +327,7 @@ func TestResultsKeepsLongRunIDsWhole(t *testing.T) {
 	}
 	const cell = "claude-code-sonnet-with-mcp-and-skills-baseline"
 	body, _ := os.ReadFile(tf)
-	text := strings.Replace(string(body), `workspace_root = "/tmp"`, "workspace_root = \""+t.TempDir()+"\"\nrepetitions = 2", 1)
+	text := strings.Replace(string(body), "[trial]\n", "[trial]\nrepetitions = 2\n", 1)
 	text = strings.Replace(text, "[[cells]]\nid = \"demo\"", "[[cells]]\nid = \""+cell+"\"", 1)
 	os.WriteFile(tf, []byte(text), 0o644)
 	if code, out, errText := run(t, "run", tf); code != 0 {

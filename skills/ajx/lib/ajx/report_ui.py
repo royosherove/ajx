@@ -563,36 +563,26 @@ def journey_map(run, events, marks):
     shown = groups[:24]
     if not shown:
         return '<div class="empty">No event map is available. Read the narrative and its evidence limits below.</div>'
-    width = max(660, len(shown) * 164 + 30)
-    parts = [f'<div class="journey-map" tabindex="0" role="region" aria-label="Scrollable recorded event map">'
-             f'<svg xmlns="http://www.w3.org/2000/svg" width="{width}" height="178" viewBox="0 0 {width} 178" role="img" aria-labelledby="map-title map-desc">'
-             '<title id="map-title">Recorded agent journey</title><desc id="map-desc">Selected events in recorded order. '
-             'Each node links to the complete event table. Arrows indicate order, not proven causation.</desc>'
-             '<defs><marker id="arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="5" markerHeight="5" orient="auto">'
-             '<path d="M 0 0 L 10 5 L 0 10 z" fill="#9eb4d6"/></marker></defs>']
-    for i, group in enumerate(shown):
+    # Each step is a box that wraps: the whole text shows, at any width, with no sideways scroll.
+    parts = ['<div class="journey-map"><ol class="journey-steps">']
+    for group in shown:
         event = group["event"]
-        x, eid = 25 + i * 164, event["eid"]
+        eid = event["eid"]
         kinds = marks[eid]["labels"]
         label = kinds[0] if kinds else ("Failed call" if event.get("is_error") else "Event")
         icon, tone = LABELS.get(label, ("●", "bad" if event.get("is_error") else ""))
-        if i:
-            parts.append(f'<path class="route" d="M{x - 25} 71 H{x - 3}" marker-end="url(#arrow)"/>')
         action = re.sub(r"\s+", " ", str(event.get("input") or event.get("text") or event.get("name") or "Recorded event"))
-        short = action[:22] + ("…" if len(action) > 22 else "")
-        shape = (f'<path class="node {tone}" d="M{x + 12} 33 H{x + 123} L{x + 142} 71 L{x + 123} 109 H{x + 12} L{x - 7} 71 Z"/>'
-                 if "Fork" in kinds else f'<rect class="node {tone}" x="{x}" y="33" width="140" height="76" rx="9"/>')
         references = eid if len(group["refs"]) == 1 else eid + "–" + group["refs"][-1]
-        parts += [f'<a href="#{eid}" aria-label="{esc(references)}: {esc(label)}"><title>{esc(action)}</title>{shape}',
-                  f'<text x="{x + 10}" y="56" class="step-label">{icon} {esc(label)}</text>',
-                  f'<text x="{x + 10}" y="77" class="step-meta">{esc(references)}</text>',
-                  f'<text x="{x + 10}" y="96" class="step-title">{esc(short)}</text>',
-                  f'<text x="{x + 10}" y="131" class="step-meta">{esc(elapsed(run, event))}</text></a>']
-    parts.append("</svg></div>")
+        parts.append(f'<li class="step {tone}"><a href="#{eid}" aria-label="{esc(references)}: {esc(label)}">'
+                     f'<span class="step-label">{icon} {esc(label)}</span>'
+                     f'<span class="step-meta">{esc(references)} · {esc(elapsed(run, event))}</span>'
+                     f'<span class="step-title">{esc(action)}</span></a></li>')
+    parts.append("</ol></div>")
     count = sum(len(group["refs"]) for group in shown)
     parts.append(f'<p class="small muted">{len(shown)} steps summarize {count} of {len(events)} recorded events'
                  + ("; map limited to the first 24 steps" if len(groups) > 24 else "")
-                 + ". Consecutive events with the same annotation share a node. Arrows show recorded order.</p>")
+                 + ". Consecutive events with the same annotation share a step. Steps are in recorded order; "
+                 "the order does not prove a cause. Each step links to the event table.</p>")
     return "".join(parts)
 
 
@@ -634,11 +624,11 @@ def journey_body(run, data, tel, summary, markdown):
             '<a href="#account">Read the first-person account</a></div>' + journey_map(run, events, marks)
             + f'<details><summary>AJX annotation legend</summary><div class="legend">{legend}</div>'
             '<p class="small muted">A label describes an observation. It does not assign a severity or prove a cause.</p></details></section>'
-            + (happenings(run, events, marks) if events else '<div class="notice warn">No normalized event evidence is available. '
-               'A narrative alone cannot supply measured event timing or costs.</div>')
             + '<section class="section" id="account"><h2>First-person account</h2>'
             f'<p class="section-intro">{esc(run.get("journey_provenance") or "Provenance unavailable")}</p>'
             '<article class="panel narrative">' + mdlite.render(cited or "No journey was recorded.") + "</article></section>"
+            + (happenings(run, events, marks) if events else '<div class="notice warn">No normalized event evidence is available. '
+               'A narrative alone cannot supply measured event timing or costs.</div>')
             + configuration_section(run))
 
 
@@ -680,20 +670,39 @@ def run_body(run, data, summary, digest, journey_exists):
             + '<details class="panel"><summary>Full evidence digest</summary>' + mdlite.render(digest or "No digest available.") + "</details></section>")
 
 
+def overview_title(product, runs):
+    """The index.html title: a compare page needs more than one run."""
+    return f"{product}: run overview" if runs == 1 else f"{product}: compare runs"
+
+
+def overview_subtitle(trial_id, runs, configurations):
+    """The line under the index.html title."""
+    return f"{trial_id} / 1 run" if runs == 1 else f"{trial_id} / {runs} runs / {configurations} configurations"
+
+
 def matrix_body(spec, rows, cells, consistency, registers, markdown, clusters=None):
     product = spec["trial"]["product"]
-    out = ['<section class="section" data-filter-scope="runs"><div class="section-heading">'
-           '<h2>Asks by configuration</h2>'
-           f'<p>{len(rows)} runs across {len(cells)} configurations</p></div>'
-           '<p class="section-intro">Read the requested changes side by side. Each column retains its product version, '
-           'agent, evidence status, and measured costs.</p>']
+    # One run has nothing to compare it with: the page then speaks of that run.
+    single = len(rows) == 1
+    if single:
+        out = ['<section class="section" data-filter-scope="runs"><div class="section-heading">'
+               '<h2>What this run asked for</h2><p>1 run</p></div>'
+               '<p class="section-intro">The changes this run asked the product for, with its evidence status and measured costs. '
+               'Record another run of this trial to compare runs side by side.</p>']
+    else:
+        out = ['<section class="section" data-filter-scope="runs"><div class="section-heading">'
+               '<h2>Asks by configuration</h2>'
+               f'<p>{len(rows)} runs across {len(cells)} configurations</p></div>'
+               '<p class="section-intro">Read the requested changes side by side. Each column retains its product version, '
+               'agent, evidence status, and measured costs.</p>']
     if not consistency["wall_clock_comparable"]:
         out.append('<div class="notice warn"><strong>Concurrent runs.</strong> Wall-clock values are shown for context and are not comparable.</div>')
     if len(consistency["product_versions"]) > 1:
         out.append('<div class="notice">Multiple product versions are present. Compare equivalent tasks and starting conditions; '
                    'a version change and an agent change are separate factors.</div>')
-    out.append(toolbar("runs", [(h, h) for h in sorted({str(r["harness"]) for r in rows})],
-                       [("asks", "Most asks"), ("elapsed", "Longest task time"), ("failed", "Most failed calls")], compare=True))
+    if not single:
+        out.append(toolbar("runs", [(h, h) for h in sorted({str(r["harness"]) for r in rows})],
+                           [("asks", "Most asks"), ("elapsed", "Longest task time"), ("failed", "Most failed calls")], compare=True))
     out.append('<div class="compare-grid" data-items>')
     for i, row in enumerate(rows):
         data = registers[row["dir"]]
@@ -712,10 +721,12 @@ def matrix_body(spec, rows, cells, consistency, registers, markdown, clusters=No
         missing_usage = _usage_note(row.get("usage_status"))
         missing_usage = f' <span class="small muted">({esc(missing_usage)})</span>' if missing_usage else ""
         profile_header = "<br>".join(header)
+        pick = (f'<p class="run-id">{esc(row["run_id"])}</p>' if single else
+                f'<label class="select-run js-only"><input type="checkbox" data-select-run checked>{esc(row["run_id"])}</label>')
         out.append(f'<article class="run-card" data-item data-order="{i}" data-kinds="{esc(row["harness"])}" '
                    f'data-asks="{len(asks)}" data-elapsed="{esc(row.get("elapsed_seconds"))}" data-failed="{esc(row.get("failed_tool_calls"))}">'
-                   f'<header><p class="run-verdict">{status(row.get("verified"))}</p><label class="select-run js-only"><input type="checkbox" data-select-run checked>'
-                   f'{esc(row["run_id"])}</label><h3>{esc(product)}{" " + esc(version) if version else ""}</h3>'
+                   f'<header><p class="run-verdict">{status(row.get("verified"))}</p>{pick}'
+                   f'<h3>{esc(product)}{" " + esc(version) if version else ""}</h3>'
                    f'<div class="run-config"><strong>{esc(row["harness"])}</strong><br>{esc(model)}<br>'
                    f'{esc(row.get("config"))} configuration · {esc(row["run_id"])}<br>{profile_header}</div>'
                    '<dl class="run-facts"><div><dt>Task time</dt>'
@@ -742,11 +753,12 @@ def matrix_body(spec, rows, cells, consistency, registers, markdown, clusters=No
         out.append(f'</div><footer class="links"><a href="{prefix}report.html">Full ask register</a>'
                    f'<a href="{prefix}pretty-journey.html">Journey</a></footer></article>')
     out.append('</div><p class="empty" data-empty hidden>No runs match the current selection. Reset to see the complete matrix.</p></section>')
-    out.append('<section class="section" id="measurements"><h2>Technical comparison</h2>'
+    measurements = "Run measurements" if single else "Technical comparison"
+    out.append(f'<section class="section" id="measurements"><h2>{measurements}</h2>'
                '<p class="section-intro">Complete run measurements. A dash (—) means the value was not recorded. '
                'Output tokens use each model’s tokenizer; provider dollars and credits keep separate units.</p>'
                '<p class="scroll-hint" data-scroll-hint>Scroll the table sideways to see all 12 columns.</p>'
-               '<div class="table-wrap" tabindex="0" role="region" aria-label="Technical comparison table"><table><thead><tr>')
+               f'<div class="table-wrap" tabindex="0" role="region" aria-label="{measurements} table"><table><thead><tr>')
     headings = ["Run / product version", "Harness / model", "Environment / backend", "Agent profile / extensions",
                 "Environment cleanup", "Verified", "Task time", "Calls / failed", "Output tokens", "Asks", "Provider USD", "Credits"]
     out.append("".join(f'<th scope="col">{h}</th>' for h in headings) + "</tr></thead><tbody>")
