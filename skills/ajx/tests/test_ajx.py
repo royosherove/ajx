@@ -1563,6 +1563,51 @@ class PublicReportViewTest(unittest.TestCase):
             self.assertIn('href="#"', mdlite.inline(f"[unsafe]({url})"))
 
 
+    def test_cleanup_of_a_run_without_an_environment_is_not_needed(self):
+        from ajx import report_ui
+        why = "No environment was recorded for this run and its recorded runner is local, a plain local folder, so AJX had nothing to release."
+        local = {"type": "local"}
+        for run in ({"runner": local}, {"execution_environment": None, "environment_cleanup": None, "runner": local},
+                    {"execution_environment": {}, "runner": local}):
+            self.assertEqual(report_ui.configuration_values(run)[6][1], "not needed")
+            section = report_ui.configuration_section(run)
+            self.assertIn('<h3>Environment cleanup</h3><span class="badge ">not needed</span>', section)
+            self.assertIn(why, section)
+        environment = {"backend": "container"}
+        for want, run in (
+                ("unknown", {"execution_environment": environment, "runner": local}),
+                # Only the built-in local runner is known to make nothing; another runner, or none recorded, stays unknown.
+                ("unknown", {}), ("unknown", {"runner": {"type": "docker", "image": "alpine:3"}}),
+                ("unknown", {"runner": {"type": "offline example"}}), ("unknown", {"runner": "local"}), ("unknown", {"runner": {}}),
+                ("unknown", {"runner": local, "execution_environment": "container"}),
+                ("unknown", {"runner": local, "execution_environment": []}),
+                ("released", {"execution_environment": environment, "environment_cleanup": {"status": "released", "confirmed": True}}),
+                ("failed", {"environment_cleanup": {"status": "failed"}}),
+                ("false", {"environment_cleanup": False})):
+            self.assertEqual(report_ui.configuration_values(run)[6][1], want)
+            self.assertNotIn(why, report_ui.configuration_section(run))
+
+    def test_simulated_run_is_named_at_the_top(self):
+        from ajx import report_ui
+        note = "Simulated worker (demo <x>): scripted events; no agent or model was called."
+        simulated = {"model_id": "simulated"}
+        run = {"agent": simulated, "limitations": ["codex usage is partial", note, 3]}
+        data = {"extraction_status": "ok"}
+        want = ('<div class="notice"><strong>Simulated run.</strong> Simulated worker (demo &lt;x&gt;): '
+                'scripted events; no agent or model was called.</div>')
+        for body in (report_ui.run_body(run, data, {}, "", True), report_ui.journey_body(run, data, {}, {}, "")):
+            self.assertTrue(body.startswith(want), body[:200])
+            self.assertNotIn("codex usage is partial", body[:body.index("summary-strip")])
+        self.assertEqual(report_ui.run_body(run, data, {}, "", True).count("no agent or model was called"), 2)
+        for limits in (None, [], ["Not Simulated", "simulated in lower case", {"x": "Simulated"}]):
+            self.assertNotIn("Simulated run.", report_ui.run_body({"agent": simulated, "limitations": limits}, data, {}, "", True))
+        self.assertEqual(report_ui.simulated_notice({"agent": simulated, "limitations": "Simulated text, not a list"}), "")
+        # A real model's run is never called simulated, whatever its limitations begin with.
+        for agent in (None, {"model_id": "gpt-x"}, {"model_requested": "simulated"}):
+            real = {"agent": agent, "limitations": ["Simulated annealing in the product makes results vary."]}
+            self.assertNotIn("Simulated run.", report_ui.run_body(real, data, {}, "", True))
+        self.assertIn(".notice { overflow-wrap: anywhere }", (HERE.parent / "assets" / "report.css").read_text(encoding="utf-8"))
+
     def test_matrix_comparability_shows_plain_values(self):
         from ajx import report_ui
         for value, want in (

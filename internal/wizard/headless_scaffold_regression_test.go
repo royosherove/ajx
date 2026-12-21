@@ -12,19 +12,32 @@ import (
 
 func TestHeadlessInitRejectsInvalidOptionsBeforeWriting(t *testing.T) {
 	tests := map[string]Options{
-		"blank product":    {Product: "   "},
-		"invalid ID":       {Product: "demo", ID: "Not A Slug"},
-		"mutable image":    {Product: "demo", Environment: "container", Image: "ubuntu:latest"},
-		"zero timeout":     {Product: "demo", TimeoutSet: true},
-		"zero repetitions": {Product: "demo", RepetitionsSet: true},
-		"negative timeout": {Product: "demo", Timeout: -1},
-		"malformed HTTP":   {Product: "demo", Checks: []string{"http:"}},
+		"blank product":             {Product: "   "},
+		"invalid ID":                {Product: "demo", ID: "Not A Slug"},
+		"mutable image":             {Product: "demo", Environment: "container", Image: "ubuntu:latest"},
+		"zero timeout":              {Product: "demo", TimeoutSet: true},
+		"zero repetitions":          {Product: "demo", RepetitionsSet: true},
+		"negative timeout":          {Product: "demo", Timeout: -1},
+		"malformed HTTP":            {Product: "demo", Checks: []string{"http:"}},
+		"product not UTF-8":         {Product: "bad\xff"},
+		"task not UTF-8":            {Product: "demo", Task: "bad\xff", TaskVerbatim: true},
+		"material not UTF-8":        {Product: "demo", Materials: []string{"bad\xff"}},
+		"check not UTF-8":           {Product: "demo", Checks: []string{"test -f bad\xff"}},
+		"check name not UTF-8":      {Product: "demo", Checks: []string{"test -f x"}, CheckNames: []string{"bad\xff"}},
+		"version command not UTF-8": {Product: "demo", ProductVersionCmd: "bad\xff"},
+		"fixture not UTF-8":         {Product: "demo", Fixture: "bad\xff"},
+		"model not UTF-8":           {Product: "demo", Model: "bad\xff"},
+		"reporter model not UTF-8":  {Product: "demo", ReporterModel: "bad\xff"},
 	}
 	for name, options := range tests {
 		t.Run(name, func(t *testing.T) {
 			options.Dir = filepath.Join(t.TempDir(), "new-trial")
-			if _, err := Write(options); err == nil {
+			_, err := Write(options)
+			if err == nil {
 				t.Fatal("invalid options accepted")
+			}
+			if strings.Contains(name, "not UTF-8") && !strings.Contains(err.Error(), "must be valid UTF-8 text") {
+				t.Fatalf("refused for another reason: %v", err)
 			}
 			if _, err := os.Stat(options.Dir); !os.IsNotExist(err) {
 				t.Fatalf("invalid options wrote files: %v", err)
