@@ -1585,6 +1585,9 @@ class PublicReportViewTest(unittest.TestCase):
         css = (HERE.parent / "assets" / "report.css").read_text(encoding="utf-8")
         self.assertIn(".journey-steps { list-style: none;", css)
         self.assertNotIn(".journey-map svg", css)
+        # A wrapped row has no box to its left, so order is shown by a number in each box, not by an arrow between boxes.
+        self.assertIn('.journey-steps .step-label::before { content: counter(step) ". "', css)
+        self.assertNotIn("→", css)
 
     def test_simulated_run_is_named_at_the_top(self):
         from ajx import report_ui

@@ -95,6 +95,10 @@ func TestJourneyMapShowsWholeStepsAndTheAccountComesFirst(t *testing.T) {
 	if !strings.Contains(css, ".journey-steps { list-style: none;") || strings.Contains(css, ".journey-map svg") {
 		t.Error("the style sheet must style the step boxes and no longer the drawing")
 	}
+	// A wrapped row has no box to its left, so order is shown by a number in each box, not by an arrow between boxes.
+	if !strings.Contains(css, `.journey-steps .step-label::before { content: counter(step) ". "`) || strings.Contains(css, "→") {
+		t.Error("each step box must carry its number, and no arrow may hang outside a box")
+	}
 }
 
 // A run whose harness says it was simulated tells the reader so before anything else,

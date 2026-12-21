@@ -126,9 +126,9 @@ td small { display: block; color: var(--muted); font-size: 10px; margin-top: 3px
 .event-identity small { font-variant-numeric: tabular-nums }
 .event-kind .badge { white-space: normal; margin-bottom: 4px }
 .journey-map { background: #f6f9ff; border: 1px solid #ccd9ed; border-radius: 10px; margin: 14px 0; padding: 16px }
-.journey-steps { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(170px, 1fr)); gap: 12px 22px }
-.journey-steps .step { position: relative; margin: 0; min-width: 0 }
-.journey-steps .step + .step::before { content: "→"; position: absolute; left: -18px; top: 14px; color: #9eb4d6; font-size: 14px }
+.journey-steps { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(170px, 1fr)); gap: 12px; counter-reset: step }
+.journey-steps .step { margin: 0; min-width: 0; counter-increment: step }
+.journey-steps .step-label::before { content: counter(step) ". "; color: #587090; font-weight: 500 }
 .journey-steps a { display: block; height: 100%; padding: 10px 12px; background: white; border: 1.5px solid #b8cbe5; border-radius: 9px; color: inherit; text-decoration: none }
 .journey-steps .bad a { background: #fff4f4; border-color: #d69299 }
 .journey-steps .warn a { background: #fff9ed; border-color: #d8b66f }
