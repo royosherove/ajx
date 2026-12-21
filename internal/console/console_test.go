@@ -221,7 +221,7 @@ func TestSetValueKeepsCommentsAndReplacesCommentedExamples(t *testing.T) {
 		t.Fatal(text)
 	}
 	text = must(SetValue(text, "trial", "max_budget_usd", 2.5, 0))
-	if !strings.Contains(text, "max_budget_usd = 2.5\n") || strings.Contains(text, "# max_budget_usd") {
+	if !strings.Contains(text, "max_budget_usd = 2.5  # example\n") || strings.Contains(text, "# max_budget_usd") {
 		t.Fatal(text)
 	}
 	text = must(SetValue(text, "cells", "model", "big-model", 1))
