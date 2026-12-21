@@ -29,6 +29,48 @@ func read(t *testing.T, path string) string {
 	return string(data)
 }
 
+// The pages name what a person sees in plain words. Ids, anchors, file names
+// and JSON keys keep their names.
+func TestExamplePagesUsePlainWords(t *testing.T) {
+	out, err := Generate(filepath.Join(t.TempDir(), "example"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	run := filepath.Join(out, "runs", "baseline-codex-r1")
+	pages := map[string]string{"report": read(t, filepath.Join(run, "report.html")),
+		"journey": read(t, filepath.Join(run, "pretty-journey.html")), "index": read(t, filepath.Join(out, "index.html"))}
+	plain := map[string][]string{
+		"report": {"<dt>Task time</dt>", "From task start to task end", "<dt>Time across the linked events</dt>",
+			"<h3>Times a person was needed</h3>", "<h3>What could be enforced and observed</h3>",
+			"<h3>Skills, plugins, hooks and other sources</h3>", "Declared means the setting was asked for. Enforced means a control for it was reported.",
+			"An estimated saving needs something measured to compare with, and a measurement after the change.",
+			"Measured costs are facts. Estimated savings are guesses.", "Estimated savings are guesses, not measurements."},
+		"journey": {"<h2>Every event, in order</h2>"},
+		"index": {"<h2>What each run asked for</h2>", "<h2>Can these runs be compared?</h2>",
+			"<dt>run times can be compared</dt><dd>yes</dd>", "<dt>Times a person was needed</dt>"},
+	}
+	hard := []string{"Task wall clock", "Execution window only", "Linked-event span", "Human gates", "<h3>Capability coverage</h3>",
+		"Extension states", "Declared settings express intent", "modeled savings", "Modeled saving", "Not modeled", "stepped in", "Wall-clock", "Table of happenings", "Strength register",
+		"Gate register", "Asks by configuration", "Comparability and provenance", "<dt>wall clock comparable</dt>"}
+	for name, text := range pages {
+		for _, want := range plain[name] {
+			if !strings.Contains(text, want) {
+				t.Errorf("%s lacks %q", name, want)
+			}
+		}
+		for _, old := range hard {
+			if strings.Contains(text, old) {
+				t.Errorf("%s still says %q", name, old)
+			}
+		}
+	}
+	for _, kept := range []string{`id="configuration"`, `id="measurements"`, `id="verification"`, `id="asks"`, `id="happenings"`} {
+		if !strings.Contains(pages["report"]+pages["journey"]+pages["index"], kept) {
+			t.Errorf("anchor %s is gone", kept)
+		}
+	}
+}
+
 func TestExampleGeneratesCompleteLinkedViewsWithoutAnAgent(t *testing.T) {
 	out, err := Generate(filepath.Join(t.TempDir(), "example"))
 	if err != nil {
@@ -46,7 +88,7 @@ func TestExampleGeneratesCompleteLinkedViewsWithoutAnAgent(t *testing.T) {
 			t.Errorf("report missing %s", want)
 		}
 	}
-	for _, want := range []string{`id="E-003"`, `class="journey-steps"`, "Table of happenings"} {
+	for _, want := range []string{`id="E-003"`, `class="journey-steps"`, "Every event, in order"} {
 		if !strings.Contains(journey, want) {
 			t.Errorf("journey missing %s", want)
 		}

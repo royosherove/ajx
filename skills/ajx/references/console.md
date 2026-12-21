@@ -248,6 +248,22 @@ no signal is sent and the command exits with code 2:
 With no console and no such process it prints `no console was running for this trial` and exits
 with 0.
 
+`--all` stops every console server running for you on this machine, in any folder, other sessions'
+too. So it must be written in full: a shortened spelling such as `--al` is a usage error (exit
+code 2) and stops nothing. Before it stops anything, the command prints each console it will stop
+and marks those outside the current folder:
+
+```text
+stopping 2 console(s):
+  pid   41200  ~/work/trials/my-cli
+  pid   41377  ~/other/trials/their-cli  (outside the current folder)
+stopped 2 console(s); runs keep going
+```
+
+`ajx console stop --all --json` prints the same list as one document, before it stops anything:
+`consoles[]` (`pid`, `trial`, `folder`, `other_folder`) and `count`. That document is the only
+output: no `stopped N console(s)` line follows it.
+
 ## For the coordinating agent
 
 The console is the default way to hand a trial to a user who is present. Open it after the

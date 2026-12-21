@@ -1081,9 +1081,13 @@ func ListConsoles() []M {
 // listConsoles is ListConsoles, replaceable in tests so they never touch other consoles.
 var listConsoles = ListConsoles
 
-// StopAll stops every console server (never a run) and returns how many were asked to stop.
-func StopAll() int {
+// StopAll stops every console server (never a run) and returns how many were
+// asked to stop. before, when not nil, gets the list before any is signalled.
+func StopAll(before func(consoles []M)) int {
 	consoles := listConsoles()
+	if before != nil {
+		before(consoles)
+	}
 	for _, c := range consoles {
 		pid := util.Int(c["pid"], 0)
 		if err := syscall.Kill(pid, syscall.SIGTERM); err != nil {

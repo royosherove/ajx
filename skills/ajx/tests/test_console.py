@@ -1219,8 +1219,10 @@ class ConsoleListTest(DemoCase):
         found = [c for c in console.list_consoles() if c["pid"] == info["pid"]]
         self.assertEqual(len(found), 1)
         self.assertEqual(found[0]["url"], info["url"])
+        up = []
         with mock.patch.object(console, "list_consoles", return_value=found):  # never touch other consoles
-            self.assertEqual(console.stop_all(), 1)
+            self.assertEqual(console.stop_all(before=lambda consoles: up.append(console._alive(info["pid"]))), 1)
+        self.assertEqual(up, [True], "the list must be handed over before anything is stopped")
         self.assertIsNone(console.server_info(self.trial))
 
 
@@ -1276,5 +1278,147 @@ class StopAllCommandTest(unittest.TestCase):
             with mock.patch.object(cli.consolemod, "list_consoles", return_value=ours), contextlib.redirect_stdout(out):
                 self.assertEqual(cli.main(["console", "stop", "all"]), 0)  # never touches consoles outside the test
             self.assertIn("stopped 2 console(s); runs keep going", out.getvalue())
+            self.assertTrue(out.getvalue().startswith("stopping 2 console(s):\n  pid "), out.getvalue())
             for t in trials:
                 self.assertIsNone(console.server_info(t))
+
+    def _run(self, cli, argv, consoles=()):
+        """Run the command with a stand-in for stop_all: it hands over the given list and stops nothing."""
+        calls = []
+
+        def fake_stop_all(timeout=5, before=None):
+            calls.append(1)
+            before(list(consoles))
+            return len(consoles)
+
+        out, err = io.StringIO(), io.StringIO()
+        with mock.patch.object(cli.consolemod, "stop_all", fake_stop_all), contextlib.redirect_stdout(out), \
+                contextlib.redirect_stderr(err):
+            try:
+                code = cli.main(argv)
+            except SystemExit as exc:
+                code = exc.code
+        return code, out.getvalue(), err.getvalue(), len(calls)
+
+    def test_all_must_be_written_in_full(self):
+        cli = _cli()
+        for short in ("--al", "--a", "--al=1"):
+            with self.subTest(short):
+                code, out, err, calls = self._run(cli, ["console", "stop", short])
+                typed = short.split("=")[0]
+                self.assertEqual((code, out, calls), (2, "", 0))
+                self.assertTrue(err.endswith(
+                    f"ajx console stop: error: argument --all: write it in full; {typed} is not accepted\n"), err)
+        self.assertEqual(self._run(cli, ["console", "stop", "--json", "--al"])[::3], (2, 0))
+        # Shortened flags stay accepted everywhere else, also next to --all.
+        code, out, _, calls = self._run(cli, ["console", "stop", "--all", "--js"])
+        self.assertEqual((code, json.loads(out)["count"], calls), (0, 0, 1))
+        code, out, _, _ = self._run(cli, ["status", str(HERE), "--ta", "1"])
+        self.assertEqual(code, 0, out)
+
+    def test_stop_all_says_what_it_stops_first(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            # here/trials/mine is inside the current folder; herex only shares a name prefix; here/lnk
+            # is a link that leads out; here/gone no longer exists.
+            root = Path(tmp).resolve()
+            here, there = root / "here", root / "there"
+            mine, sibling, theirs = here / "trials" / "mine", root / "herex", there / "theirs"
+            for d in (mine, sibling, theirs):
+                d.mkdir(parents=True)
+            (here / "lnk").symlink_to(theirs, target_is_directory=True)
+            via = root / "via"   # the current folder is reached through a link, as on macOS
+            via.symlink_to(here, target_is_directory=True)
+            (here / "dangling").symlink_to(root / "nowhere" / "x")
+            consoles = [{"pid": 4242, "trial": str(mine / "trial.toml"), "short": "mine"},
+                        {"pid": 77, "trial": str(sibling / "trial.toml"), "short": "sibling"},
+                        {"pid": 78, "trial": str(here / "lnk" / "trial.toml"), "short": "linked"},
+                        {"pid": 79, "trial": str(via / "gone" / "trial.toml"), "short": "gone"},
+                        {"pid": 80, "trial": str(here / "dangling" / "trial.toml"), "short": "dangling"},
+                        {"pid": 81, "trial": str(here / "lnk") + "/../trial.toml", "short": "up from a link"}]
+            want = ("stopping 6 console(s):\n"
+                    "  pid    4242  mine\n"
+                    "  pid      77  sibling  (outside the current folder)\n"
+                    "  pid      78  linked  (outside the current folder)\n"
+                    "  pid      79  gone\n"
+                    "  pid      80  dangling  (outside the current folder)\n"
+                    "  pid      81  up from a link  (outside the current folder)\n"
+                    "stopped 6 console(s); runs keep going\n")
+            cli = _cli()
+            before = os.getcwd()
+            os.chdir(via)
+            try:
+                for word in ("--all", "all"):
+                    self.assertEqual(self._run(cli, ["console", "stop", word], consoles)[:2], (0, want))
+                code, out, _, _ = self._run(cli, ["console", "stop", "--all", "--json"], consoles)
+            finally:
+                os.chdir(before)
+            self.assertEqual(code, 0)
+            self.assertEqual(json.loads(out), {"count": 6, "consoles": [
+                {"folder": str(mine), "other_folder": False, "pid": 4242, "trial": consoles[0]["trial"]},
+                {"folder": str(sibling), "other_folder": True, "pid": 77, "trial": consoles[1]["trial"]},
+                {"folder": str(theirs), "other_folder": True, "pid": 78, "trial": consoles[2]["trial"]},
+                {"folder": str(here / "gone"), "other_folder": False, "pid": 79, "trial": consoles[3]["trial"]},
+                {"folder": str(root / "nowhere" / "x"), "other_folder": True, "pid": 80,
+                 "trial": consoles[4]["trial"]},
+                {"folder": str(there), "other_folder": True, "pid": 81, "trial": consoles[5]["trial"]}]})
+
+    def test_help_comes_before_a_shortened_all(self):
+        cli = _cli()
+        code, out, _, calls = self._run(cli, ["console", "stop", "-h", "--al"])
+        self.assertEqual((code, calls), (0, 0))
+        self.assertTrue(out.startswith("usage: ajx console stop"), out)
+        for argv in (["console", "stop", "-hh", "--al"],   # -h twice in one word
+                     ["console", "stop", "--all", "-h", "--al"], ["console", "stop", "--all", "--he", "--json", "--a"]):
+            with self.subTest(argv):
+                code, out, _, calls = self._run(cli, argv)
+                self.assertEqual((code, calls), (0, 0))
+                self.assertTrue(out.startswith("usage: ajx console stop"), out)
+        code, out, _, calls = self._run(cli, ["console", "stop", "--all", "--al", "-h"])   # the first one read wins
+        self.assertEqual((code, out, calls), (2, "", 0))
+        for argv in (["console", "--", "stop", "--al"], ["--", "console", "stop", "--a"],
+                     ["console", "--", "stop", "x", "--al"], ["console", "--", "stop", "--al", "--", "--all"],
+                     ["console", "--", "stop", "--al", "--all"], ["console", "--", "stop", "--a", "-h"]):
+            with self.subTest(argv):
+                code, out, err, calls = self._run(cli, argv)
+                self.assertEqual((code, out, calls), (2, "", 0), err)   # the sentence differs before Python 3.12
+        code, out, _, calls = self._run(cli, ["console", "stop", "--", "--al"])
+        self.assertNotEqual(code, 0)
+        self.assertEqual((calls, "stopp" in out), (0, False))
+
+    def test_a_pipe_gets_the_list_before_any_console_is_stopped(self):
+        cli = _cli()
+        seen = []
+
+        class Pipe(io.StringIO):   # like a pipe: text shows only once it is flushed
+            def flush(self):
+                seen.append(self.getvalue())
+
+        def fake_stop_all(timeout=5, before=None):
+            before([{"pid": 4242, "trial": "/x/trial.toml", "short": "x"}])
+            self.assertTrue(seen and "pid    4242" in seen[-1], "nothing was flushed before the stop")
+            return 1
+
+        with mock.patch.object(cli.consolemod, "stop_all", fake_stop_all), contextlib.redirect_stdout(Pipe()):
+            self.assertEqual(cli.main(["console", "stop", "--all"]), 0)
+
+    def test_a_missing_current_folder_marks_every_console(self):
+        cli = _cli()
+        consoles = [{"pid": 4242, "trial": "/x/trial.toml", "short": "x"}]
+        with mock.patch.object(cli.Path, "cwd", side_effect=FileNotFoundError):
+            code, out, _, _ = self._run(cli, ["console", "stop", "--all"], consoles)
+        self.assertEqual(code, 0)
+        self.assertIn("  pid    4242  x  (outside the current folder)\n", out)
+
+    def test_a_file_named_all_is_taken_for_a_trial(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            before = os.getcwd()
+            os.chdir(tmp)
+            try:
+                Path("all").write_text("[trial]\n")
+                code, out, _, calls = self._run(_cli(), ["console", "stop", "all"])
+            finally:
+                os.chdir(before)
+        self.assertEqual((code, out, calls), (0, "no console was running for this trial\n", 0))
+
+    def test_stop_all_with_nothing_running(self):
+        self.assertEqual(self._run(_cli(), ["console", "stop", "--all"])[:2], (0, "no console was running\n"))
