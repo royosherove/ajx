@@ -283,6 +283,39 @@ func resolveFrom(abs string, depth int) string {
 // stopAllConsoles is console.StopAll, replaceable in tests so they never touch other consoles.
 var stopAllConsoles = console.StopAll
 
+// reportStopAll says what `console stop --all` did and returns the exit code:
+// 1 when a console is still running. With --json the list was the answer;
+// only the consoles that were not stopped are added, on stderr.
+func reportStopAll(results []console.StopOutcome, asJSON bool) int {
+	stopped, ended, code := 0, 0, 0
+	for _, r := range results {
+		switch r.Outcome {
+		case "stopped":
+			stopped++
+		case "ended":
+			ended++
+		}
+	}
+	if !asJSON {
+		if len(results) == 0 {
+			outln("no console was running")
+		} else {
+			outf("stopped %d console(s); runs keep going\n", stopped)
+		}
+		if ended > 0 {
+			outf("%d console(s) had already ended\n", ended)
+		}
+	}
+	for _, r := range results {
+		if r.Outcome == "failed" {
+			fmt.Fprintf(Stderr, "console stop: pid %s (%s) was not stopped: %s\n", num(r.Console["pid"]),
+				util.Str(r.Console["short"]), r.Why)
+			code = 1
+		}
+	}
+	return code
+}
+
 // announceStopAll prints, before any of them is stopped, each console that
 // `console stop --all` will stop, and marks those outside the current folder.
 func announceStopAll(consoles []console.M, asJSON bool) {
@@ -404,16 +437,8 @@ func cmdConsole(ns *Namespace) (int, error) {
 		}
 		if all {
 			asJSON := ns.Bool("json")
-			n := stopAllConsoles(func(consoles []console.M) { announceStopAll(consoles, asJSON) })
-			if asJSON {
-				return 0, nil
-			}
-			if n > 0 {
-				outf("stopped %d console(s); runs keep going\n", n)
-			} else {
-				outln("no console was running")
-			}
-			return 0, nil
+			results := stopAllConsoles(func(consoles []console.M) { announceStopAll(consoles, asJSON) })
+			return reportStopAll(results, asJSON), nil
 		}
 		if trial == "" {
 			running := console.ListConsoles()
