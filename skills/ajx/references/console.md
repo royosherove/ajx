@@ -238,7 +238,8 @@ no signal is sent and the command exits with code 2:
   `.ajx-console/server.json` whose process id now belongs to something else): `console: ... named process <pid>, which is not this trial's console.
   No signal was sent and the stale file was removed. ...`
 - The process is a console, but not provably this folder's (another folder's, or one that does
-  not answer and runs in the foreground, was started with a relative path, or was moved): `console: ... names process
+  not answer and runs in the foreground, was started with a relative path, or was moved), or `ps`
+  cannot be run or says nothing about it: `console: ... names process
   <pid>, which could not be proven to be this trial's console ... No signal was sent and the file
   was kept. ...` Find it with `ajx console list`.
 

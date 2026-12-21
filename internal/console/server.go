@@ -895,9 +895,13 @@ func servedPath(text string) string {
 	return strings.TrimSpace(after)
 }
 
-// servedBy is servedPath and consoleKind for pid.
+// servedBy is servedPath and consoleKind for pid, a process known to be
+// alive: a `ps` that says nothing about it cannot tell (-1).
 func servedBy(pid int) (string, int) {
 	text, state := psCommand(pid)
+	if state == 0 {
+		state = -1
+	}
 	return servedPath(text), consoleKind(text, state)
 }
 
@@ -914,7 +918,18 @@ func inFolder(served, trial string) bool {
 	if !filepath.IsAbs(served) {
 		return false
 	}
-	return folderOf(served) == filepath.Dir(trial)
+	return sameFolder(folderOf(served), filepath.Dir(trial))
+}
+
+// sameFolder also holds for two spellings of one folder (letter case on a
+// file system that ignores it).
+func sameFolder(a, b string) bool {
+	if a == b {
+		return true
+	}
+	ia, errA := os.Stat(a)
+	ib, errB := os.Stat(b)
+	return errA == nil && errB == nil && os.SameFile(ia, ib)
 }
 
 // folderOf is the resolved folder of a trial path, or of a trial folder.
@@ -958,7 +973,7 @@ func isThisConsole(pid int, info M, trial string) (bool, int) {
 		at := util.S(answer["trial"])
 		if p, _ := intOf(answer["pid"]); p == pid && filepath.IsAbs(at) {
 			there := folderOf(at)
-			if there == folder {
+			if sameFolder(there, folder) {
 				return true, 1
 			}
 			if !claims(there, pid) && !(filepath.IsAbs(served) && claims(folderOf(served), pid)) {

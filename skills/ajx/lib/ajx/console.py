@@ -2166,7 +2166,8 @@ def _ping_identity(info, timeout=2):
     try:
         req = urllib.request.Request(f"http://127.0.0.1:{int(info['port'])}/api/ping",
                                      headers={"X-AJX-Token": str(info["token"])})
-        with urllib.request.urlopen(req, timeout=timeout) as res:
+        # No proxy: the console is on this machine, whatever http_proxy says (as in the Go CLI).
+        with urllib.request.build_opener(urllib.request.ProxyHandler({})).open(req, timeout=timeout) as res:
             answer = json.loads(res.read())
     except (OSError, ValueError, KeyError, TypeError, OverflowError, http.client.HTTPException):
         return None
@@ -2295,7 +2296,9 @@ def _served_path(text):
 
 
 def _served_by(pid):
-    text = _ps_command(pid)
+    """_served_path and _console_kind for pid, a process known to be alive: a `ps` that says nothing
+    about it cannot tell (None)."""
+    text = _ps_command(pid) or None
     return _served_path(text), _console_kind(text)
 
 
@@ -2309,8 +2312,18 @@ def _in_folder(served, trial):
     """Whether served, the absolute trial path or folder on a console's command line, lies in trial's
     folder (one folder has one console)."""
     try:
-        return os.path.isabs(served) and _folder_of(served) == trial.parent
+        return os.path.isabs(served) and _same_folder(_folder_of(served), trial.parent)
     except (OSError, ValueError, RuntimeError):
+        return False
+
+
+def _same_folder(a, b):
+    """Also holds for two spellings of one folder (letter case on a file system that ignores it)."""
+    if a == b:
+        return True
+    try:
+        return os.path.samefile(a, b)
+    except OSError:
         return False
 
 
@@ -2352,7 +2365,7 @@ def _is_this_console(pid, info, trial):
     if answer is not None and _pid_of(answer) == pid and os.path.isabs(at):
         try:
             there = _folder_of(at)
-            if there == trial.parent:
+            if _same_folder(there, trial.parent):
                 return True, True
             if not _claims(there, pid) and not (os.path.isabs(served) and _claims(_folder_of(served), pid)):
                 return True, True
