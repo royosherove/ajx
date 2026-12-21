@@ -703,7 +703,7 @@ state is an integrity error: `run`, `ci`, `status` and `results` refuse it (exit
 What tells the two cases apart is the run folder. A run starts every planned run
 folder empty, so an empty `runs/<run_id>/` is a run that has not started: `status`
 shows it as a row of `-` (`started: false` in `--json`) and `results` as
-`not_started`, with the exit code of the runs that did start. A folder that holds
+`not_started` (so does `compare`), with the exit code of the runs that did start. A folder that holds
 anything but no readable `state.json` with its `stages` is a damaged attempt: keep
 it as evidence and use a new output folder. Changed verification, setup, preflight or teardown
 also requires a new output folder; old passing checks cannot certify a new plan.

@@ -80,7 +80,11 @@ func TestStatusStillRefusesAStartedRunWithoutUsableState(t *testing.T) {
 			return os.WriteFile(filepath.Join(dir, "state.json"), []byte(`{"stages": {"prepare": {"sta`), 0o644)
 		},
 		"state without stages": func(dir string) error { return os.WriteFile(filepath.Join(dir, "state.json"), []byte(`{}`), 0o644) },
-		"state that is a list": func(dir string) error { return os.WriteFile(filepath.Join(dir, "state.json"), []byte(`[]`), 0o644) },
+		"only the temporary file of a first save": func(dir string) error {
+			return os.WriteFile(filepath.Join(dir, "state.json.tmp"), []byte(`{"stages": {}}`), 0o644)
+		},
+		"state that is a folder": func(dir string) error { return os.Mkdir(filepath.Join(dir, "state.json"), 0o755) },
+		"state that is a list":   func(dir string) error { return os.WriteFile(filepath.Join(dir, "state.json"), []byte(`[]`), 0o644) },
 		"stages that are a list": func(dir string) error {
 			return os.WriteFile(filepath.Join(dir, "state.json"), []byte(`{"stages": []}`), 0o644)
 		},
@@ -97,5 +101,25 @@ func TestStatusStillRefusesAStartedRunWithoutUsableState(t *testing.T) {
 				t.Errorf("%s, %v: code=%d\n%s\n%s", name, args[:1], code, text, errText)
 			}
 		}
+	}
+}
+
+// A state that records an attempt but no stage is not a planned run: it stays
+// "unfinished" and needs attention, as before.
+func TestResultsDoesNotCallAnAttemptWithLostStagesNotStarted(t *testing.T) {
+	offline(t)
+	out, next := liveTrialOutput(t)
+	if err := os.WriteFile(filepath.Join(next, "state.json"),
+		[]byte(`{"stages": {}, "paths": {"workspace": "/x"}, "execute": {"pid": 1}}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	code, text, _ := run(t, "results", out, "--json")
+	rows := util.Maps(decode(t, text)["runs"])
+	if code != 0 || len(rows) != 2 || rows[1]["state"] != "unfinished" || rows[1]["problems"] == nil {
+		t.Fatalf("results: code=%d %s", code, text)
+	}
+	_, text, _ = run(t, "status", out, "--json")
+	if util.Maps(decode(t, text)["runs"])[1]["started"] != true {
+		t.Fatalf("status --json: %s", text)
 	}
 }

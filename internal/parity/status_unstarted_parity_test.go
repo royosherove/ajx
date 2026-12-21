@@ -44,6 +44,9 @@ func TestParityStatusOfPlannedAndDamagedRunFolders(t *testing.T) {
 		{"files but no state", write("verify.json", `{"outcome": "succeeded"}`), 2},
 		{"an empty state file", write("state.json", ""), 2},
 		{"a half-written state file", write("state.json", `{"stages": {"prepare": {"sta`), 2},
+		{"only the temporary file of a first save", write("state.json.tmp", `{"stages": {}}`), 2},
+		{"a state that is a folder", func(next string) error { return os.Mkdir(filepath.Join(next, "state.json"), 0o755) }, 2},
+		{"only a folder left", func(next string) error { return os.Mkdir(filepath.Join(next, "workspace"), 0o755) }, 2},
 		{"a state without stages", write("state.json", `{}`), 2},
 		{"a state that is a list", write("state.json", `[]`), 2},
 		{"stages that are a list", write("state.json", `{"stages": []}`), 2},
@@ -54,5 +57,7 @@ func TestParityStatusOfPlannedAndDamagedRunFolders(t *testing.T) {
 			t.Errorf("%s: go exit %d, want %d\n%s%s", c.what, rg.code, c.code, rg.stdout, rg.stderr)
 		}
 		same(t, "status with "+c.what, rp, rg, dirs)
+		same(t, "status --tail with "+c.what, runCLI(t, "py", base, "status", py, "--tail", "2"),
+			runCLI(t, "go", base, "status", gov, "--tail", "2"), dirs)
 	}
 }

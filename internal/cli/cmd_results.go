@@ -62,11 +62,7 @@ func runState(s util.M) (string, []any) {
 		state = "error"
 		problems = append(problems, cut(cut(e["stage"], resultsIDMax)+" error: "+cut(e["error"], resultsCheckMax), resultsCheckMax))
 	}
-	started := false
-	for _, name := range runner.Stages {
-		started = started || util.S(stages[name]) != ""
-	}
-	if !started && len(problems) == 0 { // a planned run: nothing is missing yet
+	if s["started"] == false && len(problems) == 0 { // a planned run: nothing is missing yet
 		return "not_started", problems
 	}
 	for _, name := range runner.Stages {

@@ -37,6 +37,7 @@ import signal
 import sys
 import tempfile
 import threading
+import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
@@ -704,17 +705,30 @@ def _run_state(run_dir):
     that has not started. A folder that holds anything but no usable state.json did start and lost
     its state: damaged evidence, never a run that is still to come."""
     path = run_dir / "state.json"
-    try:
-        st = read_json(path)
-        if st is None and not path.exists() and not any(run_dir.iterdir()):
-            st = {"stages": {}}
-    except (OSError, ValueError):
-        st = None
-    if not isinstance(st, dict) or not isinstance(st.get("stages"), dict):
-        raise specmod.SpecError(f"missing or invalid run state: {path}; this attempt started and its state is gone "
+    damaged = specmod.SpecError(f"missing or invalid run state: {path}; this attempt started and its state is gone "
                                 "or unreadable. Keep this folder as evidence and use a new output folder for "
                                 "another attempt")
-    return st
+    for attempt in range(6):
+        try:
+            st = read_json(path)
+        except (OSError, ValueError, RecursionError):
+            raise damaged from None
+        if isinstance(st, dict) and isinstance(st.get("stages"), dict):
+            return st
+        if st is not None:
+            raise damaged
+        try:
+            names = [p.name for p in run_dir.iterdir()]
+        except OSError as exc:
+            raise specmod.SpecError(f"cannot read the run folder {run_dir}: "
+                                    f"{(exc.strerror or str(exc)).lower()}") from None
+        if not names:
+            return {"stages": {}}
+        # A runner saves state.json as state.json.tmp and renames it: the first save of a run is
+        # under way, or landed after the read above.
+        if attempt == 5 or any(name not in ("state.json", "state.json.tmp") for name in names):
+            raise damaged
+        time.sleep(0.02)
 
 
 def _active_stages(state):

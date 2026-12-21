@@ -138,25 +138,58 @@ type runRow struct {
 	teardown string
 	bad      bool
 	liveness string
-	started  bool // some stage has a recorded status
+	started  bool // a stage has a status, or the state records an attempt
 }
 
-// readRun reads one run folder. Runners make every planned run folder before
-// the first run starts, so an empty folder is a run that has not started.
-// A folder that holds anything but no usable state.json did start and lost
-// its state: that is damaged evidence, as it is for `ajx run`.
+// damagedRun is the refusal for a run folder that started and lost its state.
+func damagedRun(path string) error {
+	return spec.Errorf("missing or invalid run state: %s; this attempt started and its state is gone or unreadable. "+
+		"Keep this folder as evidence and use a new output folder for another attempt", path)
+}
+
+// runStateOf reads the state of one run folder. Runners make every planned
+// run folder before the first run starts, so an empty folder is a run that
+// has not started. A folder that holds anything but no usable state.json did
+// start and lost its state: that is damaged evidence, as it is for `ajx run`.
+func runStateOf(d string) (util.M, error) {
+	path := filepath.Join(d, "state.json")
+	for try := 0; ; try++ {
+		st, err := util.ReadJSON(path, nil)
+		if state := util.Map(st); err == nil && state != nil && util.Map(state["stages"]) != nil {
+			return state, nil
+		}
+		if err != nil || st != nil {
+			return nil, damagedRun(path)
+		}
+		entries, err := os.ReadDir(d)
+		if err != nil {
+			return nil, spec.Errorf("cannot read the run folder %s: %v", d, err)
+		}
+		if len(entries) == 0 {
+			return util.M{"stages": util.M{}}, nil
+		}
+		// A runner saves state.json as state.json.tmp and renames it: the
+		// first save of a run is under way, or landed after the read above.
+		saving := try < 5
+		for _, e := range entries {
+			saving = saving && (e.Name() == "state.json" || e.Name() == "state.json.tmp")
+		}
+		if !saving {
+			return nil, damagedRun(path)
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+}
+
 func readRun(d string) (runRow, []string, error) {
 	row := runRow{dir: d}
-	path := filepath.Join(d, "state.json")
-	st, err := util.ReadJSON(path, nil)
-	row.state = util.MapOr(st)
-	if entries, dirErr := os.ReadDir(d); err == nil && st == nil && dirErr == nil && len(entries) == 0 {
-		row.state = util.M{"stages": util.M{}}
+	state, err := runStateOf(d)
+	if err != nil {
+		return row, nil, err
 	}
-	if err != nil || util.Map(row.state["stages"]) == nil {
-		return row, nil, spec.Errorf("missing or invalid run state: %s; this attempt started and its state is gone or unreadable. "+
-			"Keep this folder as evidence and use a new output folder for another attempt", path)
-	}
+	row.state = state
+	// as `ajx ci` reads it: preparation or execution was attempted
+	row.started = util.Truthy(state["paths"]) || util.Truthy(state["execute"]) || util.Truthy(state["setup_started"])
 	stages := util.MapOr(row.state["stages"])
 	row.stages = util.M{}
 	row.liveness = util.S(statusRunner(filepath.Dir(filepath.Dir(d)))["state"])

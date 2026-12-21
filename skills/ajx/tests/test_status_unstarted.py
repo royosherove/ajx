@@ -41,6 +41,8 @@ class StatusUnstartedTest(unittest.TestCase):
             "empty state file": lambda d: (d / "state.json").write_text(""),
             "half-written state file": lambda d: (d / "state.json").write_text('{"stages": {"prepare": {"sta'),
             "state without stages": lambda d: (d / "state.json").write_text("{}"),
+            "only the temporary file of a first save": lambda d: (d / "state.json.tmp").write_text('{"stages": {}}'),
+            "state that is a folder": lambda d: (d / "state.json").mkdir(),
             "state that is a list": lambda d: (d / "state.json").write_text("[]"),
             "stages that are a list": lambda d: (d / "state.json").write_text('{"stages": []}'),
         }
