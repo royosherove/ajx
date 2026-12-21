@@ -240,3 +240,36 @@ func TestOpenDirectoryNofollowRefusesSymlinkedRoots(t *testing.T) {
 		t.Fatalf("missing: %v", err)
 	}
 }
+
+// TestCopyFileRefusesToCopyAFileOntoItself: the target is opened for writing
+// only after it is known to be another file, so the source is never emptied.
+func TestCopyFileRefusesToCopyAFileOntoItself(t *testing.T) {
+	dir := t.TempDir()
+	src := filepath.Join(dir, "src.txt")
+	if err := os.WriteFile(src, []byte("keep me\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	link, hard := filepath.Join(dir, "link.txt"), filepath.Join(dir, "hard.txt")
+	if err := os.Symlink(src, link); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Link(src, hard); err != nil {
+		t.Fatal(err)
+	}
+	for _, dst := range []string{src, link, hard, filepath.Join(dir, ".", "sub", "..", "src.txt")} {
+		_ = os.Mkdir(filepath.Join(dir, "sub"), 0o755)
+		if err := copyFile(src, dst, nil); err == nil || !strings.Contains(err.Error(), "are the same file") {
+			t.Errorf("copy onto %s: %v", dst, err)
+		}
+		if got, _ := os.ReadFile(src); string(got) != "keep me\n" {
+			t.Fatalf("copy onto %s left %q in the source", dst, got)
+		}
+	}
+	other := filepath.Join(dir, "other.txt")
+	if err := copyFile(src, other, nil); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := os.ReadFile(other); string(got) != "keep me\n" {
+		t.Fatalf("copy holds %q", got)
+	}
+}

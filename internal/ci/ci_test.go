@@ -352,3 +352,33 @@ func TestCancelledBeforeTheRunStaysInterruptedWithNoChecks(t *testing.T) {
 		t.Fatalf("%d %s", code, codes(s.Result()))
 	}
 }
+
+// TestOutputInTheTrialFolderIsRefused: --output replaces trial.output_dir, so
+// it is held to the same rule: the trial's own folder is refused before a run,
+// and nothing is written there.
+func TestOutputInTheTrialFolderIsRefused(t *testing.T) {
+	trial := writeTrial(t, 1, oneCheck)
+	dir := filepath.Dir(trial)
+	ran := false
+	run := func(context.Context, util.M, runner.MatrixOpts, *runner.MatrixLock) (util.M, error) {
+		ran = true
+		return util.M{}, nil
+	}
+	s := New(Options{Trial: trial, Output: dir, AllowReuse: true}, hooks(0, run))
+	code := s.Run(context.Background())
+	msg := ""
+	for _, r := range util.Maps(s.Result()["reasons"]) {
+		msg += util.S(r["message"])
+	}
+	if code != ExitInvalid || ran || !strings.HasPrefix(codes(s.Result()), "invalid_config/") || !strings.HasPrefix(msg, "--output must not be the trial's own folder") {
+		t.Fatalf("code %d ran %v reasons %s: %s", code, ran, codes(s.Result()), msg)
+	}
+	entries, _ := os.ReadDir(dir)
+	var names []string
+	for _, e := range entries {
+		names = append(names, e.Name())
+	}
+	if got := strings.Join(names, " "); got != "task-prompt.md trial.toml" {
+		t.Fatalf("the trial folder now holds: %s", got)
+	}
+}

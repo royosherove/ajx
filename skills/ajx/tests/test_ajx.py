@@ -1019,6 +1019,64 @@ def _stub_extract(run):
         "extraction_status": "ok", "extractor": {}})
 
 
+class OutputFolderTest(unittest.TestCase):
+    """A run saves a copy of the prompt as <output_dir>/task-prompt.md. When that name is the prompt
+    itself, the trial is refused by name before a run can write over it."""
+
+    def _spellings(self, tmp):
+        def out_dir(d):
+            (d / "out").mkdir()
+            return 'output_dir = "out"'
+
+        def hard_link(d):
+            setting = out_dir(d)
+            os.link(d / "task-prompt.md", d / "out" / "task-prompt.md")
+            return setting
+
+        def link(d):
+            setting = out_dir(d)
+            (d / "out" / "task-prompt.md").symlink_to(d / "task-prompt.md")
+            return setting
+
+        def through_a_link(d):
+            (d.parent / "link").symlink_to(d)
+            return 'output_dir = "../link"'
+
+        return {"dot": lambda d: 'output_dir = "."', "full path": lambda d: f'output_dir = "{d}"',
+                "dot dot": lambda d: f'output_dir = "../{d.name}"', "through a link": through_a_link,
+                "hard link to the prompt": hard_link, "link to the prompt": link}
+
+    def _trial(self, d, setting):
+        d.mkdir()
+        (d / "task-prompt.md").write_text("do the thing\n")
+        (d / "trial.toml").write_text(f'[trial]\nid = "t"\nproduct = "p"\nworkspace_root = "{d}/ws"\n{setting(d)}\n'
+                                      '[task]\nprompt_file = "task-prompt.md"\n[[cells]]\nid = "f"\nharness = "fake"\n')
+        return d / "trial.toml"
+
+    def test_every_spelling_of_the_prompts_own_folder_is_refused_and_the_prompt_is_whole(self):
+        for name, setting in self._spellings(None).items():
+            with self.subTest(name), tempfile.TemporaryDirectory() as tmp:
+                d = Path(tmp).resolve() / "trial"
+                trial = self._trial(d, setting)
+                before = sorted(str(p) for p in d.rglob("*"))
+                for cleanup_only in (False, True):
+                    with self.assertRaisesRegex(specmod.SpecError, "^trial.output_dir must not "):
+                        specmod.load(trial, cleanup_only=cleanup_only)
+                for argv in (["run", str(trial), "--dry-run"], ["run", str(trial), "--no-synthesis"],
+                             ["validate", str(trial)]):
+                    self.assertEqual(_run_cli(argv)[0], 2, argv)
+                self.assertEqual((d / "task-prompt.md").read_text(), "do the thing\n")
+                self.assertEqual(sorted(str(p) for p in d.rglob("*")), before)
+
+    def test_a_folder_inside_the_trial_folder_is_an_output_folder_like_any_other(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            d = Path(tmp).resolve() / "trial"
+            spec = specmod.load(self._trial(d, lambda d: 'output_dir = "out"'))
+            runner.run_matrix(spec, dry_run=True, log=lambda m: None)
+            self.assertEqual((d / "out" / "task-prompt.md").read_text(), "do the thing\n")
+            self.assertEqual((d / "task-prompt.md").read_text(), "do the thing\n")
+
+
 class ModelMatrixTest(unittest.TestCase):
     """'claude code with sonnet and opus, codex with example-model-a and example-model-b' -> one cell (and run) per model."""
 

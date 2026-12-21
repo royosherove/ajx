@@ -10,6 +10,7 @@
 package parity
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
@@ -755,6 +756,123 @@ func TestParityBrokenTrialFile(t *testing.T) {
 			}
 		}
 	}
+}
+
+// TestParityOutputFolderThatHoldsThePrompt: a run saves a copy of the prompt as
+// <output_dir>/task-prompt.md. When that name is the prompt itself, by any
+// spelling, both CLIs refuse the trial with the same words and exit code 2
+// before anything is written, and a run goes through once the setting is fixed.
+func TestParityOutputFolderThatHoldsThePrompt(t *testing.T) {
+	good, err := os.ReadFile(filepath.Join(example("console-demo"), "trial.toml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	prompt, err := os.ReadFile(filepath.Join(example("console-demo"), "task-prompt.md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	with := func(setting string) []byte {
+		text := strings.Replace(string(good), `workspace_root = "/tmp"`, `workspace_root = "`+os.TempDir()+`"`, 1)
+		return []byte(strings.Replace(text, "[trial]", "[trial]\n"+setting, 1))
+	}
+	outDir := func(dir string) error { return os.Mkdir(filepath.Join(dir, "out"), 0o755) }
+	spellings := []struct {
+		name string
+		make func(dir string) ([]byte, error)
+	}{
+		{"dot", func(dir string) ([]byte, error) { return with(`output_dir = "."`), nil }},
+		{"full path", func(dir string) ([]byte, error) { return with(`output_dir = "` + dir + `"`), nil }},
+		{"dot dot", func(dir string) ([]byte, error) { return with(`output_dir = "../` + filepath.Base(dir) + `"`), nil }},
+		{"through a link", func(dir string) ([]byte, error) {
+			return with(`output_dir = "../` + filepath.Base(dir) + `-link"`), os.Symlink(dir, dir+"-link")
+		}},
+		{"hard link to the prompt", func(dir string) ([]byte, error) {
+			if err := outDir(dir); err != nil {
+				return nil, err
+			}
+			return with(`output_dir = "out"`), os.Link(filepath.Join(dir, "task-prompt.md"), filepath.Join(dir, "out", "task-prompt.md"))
+		}},
+		{"link to the prompt", func(dir string) ([]byte, error) {
+			if err := outDir(dir); err != nil {
+				return nil, err
+			}
+			return with(`output_dir = "out"`), os.Symlink("../task-prompt.md", filepath.Join(dir, "out", "task-prompt.md"))
+		}},
+		{"prompt kept in the output folder", func(dir string) ([]byte, error) {
+			if err := outDir(dir); err != nil {
+				return nil, err
+			}
+			text := strings.Replace(string(with(`output_dir = "out"`)), `prompt_file = "task-prompt.md"`, `prompt_file = "out/task-prompt.md"`, 1)
+			return []byte(text), os.Link(filepath.Join(dir, "task-prompt.md"), filepath.Join(dir, "out", "task-prompt.md"))
+		}},
+	}
+	commands := [][]string{{"validate"}, {"run", "--dry-run"}, {"run", "--no-synthesis"},
+		{"run", "--stages", "teardown,release,archive"}, {"doctor", "--offline"}, {"status"}, {"report", "--no-synthesis"}}
+	for _, c := range spellings {
+		for _, args := range commands {
+			what := c.name + ": " + strings.Join(args, " ")
+			base, py, gov, dirs := demoCopies(t, nil)
+			var results [2]result
+			for i, which := range []string{"py", "go"} {
+				dir := []string{py, gov}[i]
+				text, err := c.make(dir)
+				if err != nil {
+					t.Fatal(err)
+				}
+				trial := filepath.Join(dir, "trial.toml")
+				if err := os.WriteFile(trial, text, 0o644); err != nil {
+					t.Fatal(err)
+				}
+				// Python keeps its own cache of the trial's plugin beside it; nothing else may appear.
+				files := func() string {
+					var kept []string
+					for _, name := range listFiles(t, dir) {
+						if !strings.Contains(name, "__pycache__") {
+							kept = append(kept, name)
+						}
+					}
+					return strings.Join(kept, "\n")
+				}
+				before := files()
+				results[i] = runCLI(t, which, base, append([]string{args[0], trial}, args[1:]...)...)
+				r := results[i]
+				if r.code != 2 || r.stdout != "" || !strings.HasPrefix(r.stderr, "trial file error: trial.output_dir must not ") ||
+					strings.Count(r.stderr, "\n") != 1 {
+					t.Errorf("%s: %s exit %d\nstdout: %s\nstderr: %s", what, which, r.code, r.stdout, r.stderr)
+				}
+				if got, _ := os.ReadFile(filepath.Join(dir, "task-prompt.md")); !bytes.Equal(got, prompt) {
+					t.Errorf("%s: %s left %d bytes in the prompt, want %d", what, which, len(got), len(prompt))
+				}
+				diff(t, what+": "+which+" files after the refusal", before, files())
+			}
+			same(t, what, results[0], results[1], dirs)
+		}
+	}
+	// A refusal leaves nothing behind that gets in the way: fix the setting and run.
+	base, py, gov, dirs := demoCopies(t, nil)
+	var runs [2]result
+	for i, which := range []string{"py", "go"} {
+		dir := []string{py, gov}[i]
+		trial := filepath.Join(dir, "trial.toml")
+		os.WriteFile(trial, with(`output_dir = "."`), 0o644)
+		if r := runCLI(t, which, base, "run", trial, "--no-synthesis"); r.code != 2 {
+			t.Fatalf("%s: run in the trial's own folder: exit %d\n%s", which, r.code, r.stderr)
+		}
+		os.WriteFile(trial, with(`output_dir = "out"`), 0o644)
+		runs[i] = runCLI(t, which, base, "run", trial, "--no-synthesis")
+		if runs[i].code != 0 {
+			t.Errorf("%s: run after the fix: exit %d\n%s", which, runs[i].code, runs[i].stderr)
+		}
+		for _, name := range []string{"task-prompt.md", "out/task-prompt.md"} {
+			if got, _ := os.ReadFile(filepath.Join(dir, name)); !bytes.Equal(got, prompt) {
+				t.Errorf("%s: %s holds %d bytes after the run, want %d", which, name, len(got), len(prompt))
+			}
+		}
+		if got := stageStatuses(t, filepath.Join(dir, "out", "runs", "demo-r1")); !strings.Contains(got, "archive=done") {
+			t.Errorf("%s: stages after the fix: %s", which, got)
+		}
+	}
+	same(t, "run after the fix", runs[0], runs[1], dirs)
 }
 
 // TestParityStatusIgnoresAStrayFileInRuns: a plain file inside runs/ (a
