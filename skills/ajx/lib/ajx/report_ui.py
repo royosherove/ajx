@@ -796,7 +796,8 @@ def matrix_body(spec, rows, cells, consistency, registers, markdown, clusters=No
                              f'{esc(m["run_id"])}/{esc(m["ask_id"])}</a>' for m in cluster["members"])
             out.append(f'<div class="panel"><h3>{esc(cluster["title"])}</h3><div class="links">{links}</div></div>')
         out.append("</section>")
-    out.append('<section class="section"><h2>Can these runs be compared?</h2><div class="panel"><dl class="coverage">')
+    shared = "What this run was made with" if single else "Can these runs be compared?"
+    out.append(f'<section class="section"><h2>{shared}</h2><div class="panel"><dl class="coverage">')
     for key, value in consistency.items():
         out.append(f'<dt>{esc(_consistency_label(key))}</dt><dd>{esc(plain(value))}</dd>')
     out.append('</dl></div><details class="panel"><summary>Complete matrix, variance, and source records</summary>'

@@ -1643,7 +1643,11 @@ func MatrixBody(spec M, rows, cells []M, consistency M, registers map[string]M, 
 		}
 		out = append(out, "</section>")
 	}
-	out = append(out, `<section class="section"><h2>Can these runs be compared?</h2><div class="panel"><dl class="coverage">`)
+	shared := "Can these runs be compared?"
+	if single {
+		shared = "What this run was made with"
+	}
+	out = append(out, `<section class="section"><h2>`+shared+`</h2><div class="panel"><dl class="coverage">`)
 	for _, key := range consistencyOrder(consistency) {
 		out = append(out, `<dt>`+Esc(consistencyLabel(key))+`</dt><dd>`+Esc(Plain(consistency[key]))+`</dd>`)
 	}

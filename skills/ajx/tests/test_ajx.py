@@ -1875,15 +1875,16 @@ class PublicReportViewTest(unittest.TestCase):
                      'Record another run of this trial to compare runs side by side.</p>',
                      '<header><p class="run-verdict"><span class="badge good">Verified success</span></p><p class="run-id">r1</p><h3>',
                      '<section class="section" id="measurements"><h2>Run measurements</h2>',
-                     'role="region" aria-label="Run measurements table"><table>'):
+                     'role="region" aria-label="Run measurements table"><table>',
+                     '<h2>What this run was made with</h2>'):
             self.assertIn(want, one)
         for gone in ("What each run asked for", "Compare selected", "data-select-run", 'class="toolbar',
-                     "Technical comparison", "1 runs"):
+                     "Technical comparison", "1 runs", "Can these runs be compared?"):
             self.assertNotIn(gone, one)
         two = body(row("r1"), row("r2"))
         for want in ('<h2>What each run asked for</h2><p>2 runs across 2 configurations</p>', "Compare selected",
                      '<input type="checkbox" data-select-run checked>r2</label>', '<h2>Technical comparison</h2>',
-                     'aria-label="Technical comparison table"'):
+                     'aria-label="Technical comparison table"', '<h2>Can these runs be compared?</h2>'):
             self.assertIn(want, two)
         self.assertIn('<h2>What each run asked for</h2><p>0 runs across 0 configurations</p>', body())
         for runs, cells, title, subtitle in ((1, 1, "P <x>: run overview", "t <y> / 1 run"),
