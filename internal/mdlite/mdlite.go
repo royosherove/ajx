@@ -307,6 +307,21 @@ func Render(markdown string) string {
 					items = append(items, mm[3])
 				} else if pyfmt.Strip(lines[i]) != "" && (strings.HasPrefix(lines[i], "  ") || strings.HasPrefix(lines[i], "\t")) && len(items) > 0 {
 					items[len(items)-1] += " " + pyfmt.Strip(lines[i])
+				} else if pyfmt.Strip(lines[i]) == "" {
+					// Blank lines between items of one kind keep the list (and its numbering) whole.
+					j := i
+					for j < len(lines) && pyfmt.Strip(lines[j]) == "" {
+						j++
+					}
+					if j == len(lines) {
+						break
+					}
+					next := itemRe.FindStringSubmatch(lines[j])
+					if next == nil || isDigitRune(next[2]) != (tag == "ol") {
+						break
+					}
+					i = j
+					continue
 				} else {
 					break
 				}
