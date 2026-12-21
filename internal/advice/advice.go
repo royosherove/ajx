@@ -13,6 +13,7 @@ import (
 
 	"github.com/royosherove/ajx/internal/envcheck"
 	"github.com/royosherove/ajx/internal/modelcatalog"
+	"github.com/royosherove/ajx/internal/spec"
 	"github.com/royosherove/ajx/internal/util"
 )
 
@@ -84,13 +85,22 @@ func plural(n int, word string) string {
 	return fmt.Sprintf("%d %ss", n, word)
 }
 
-// quoted names up to three ids, so one line stays short for any trial.
-func quoted(ids []string) string {
+// listed names up to three things, so one line stays short for any trial.
+func listed(names []string) string {
 	more := ""
-	if len(ids) > 3 {
-		more, ids = fmt.Sprintf(" and %d more", len(ids)-3), ids[:3]
+	if len(names) > 3 {
+		more, names = fmt.Sprintf(" and %d more", len(names)-3), names[:3]
 	}
-	return "“" + strings.Join(ids, "”, “") + "”" + more
+	return strings.Join(names, ", ") + more
+}
+
+// quoted is listed for cell ids.
+func quoted(ids []string) string {
+	names := make([]string, len(ids))
+	for i, id := range ids {
+		names[i] = "“" + id + "”"
+	}
+	return listed(names)
 }
 
 // worker is one [[cells]] entry as written: a `models = [...]` cell is one
@@ -233,20 +243,46 @@ func For(sp util.M) []Item {
 		add("neutral", neutralTitle, nil, "No AJX vocabulary or hints found.")
 	}
 
-	var own, mine []string
+	// own: on the machine with config = "user". cannot: on the machine with a
+	// harness that has no clean configuration, whatever config says. An
+	// environment (also the implicit one of an agent profile) gives each
+	// attempt a fresh home, so a worker in one is in neither list. The
+	// harness's own CleanSupported decides, as in doctor and run.json.
+	var own, cannot, mine []string
 	for _, w := range ws {
-		if w.folder && util.S(w.cells[0]["config"]) == "user" {
-			own = append(own, w.id)
+		c := w.cells[0]
+		if spec.EnvironmentFor(sp, c) == nil {
+			h, err := spec.HarnessFor(sp, util.S(c["harness"]))
+			switch {
+			case err != nil || !h.Base().CleanSupported:
+				cannot = append(cannot, "“"+w.id+"” ("+util.S(c["harness"])+")")
+			case util.S(c["config"]) == "user":
+				own = append(own, w.id)
+			}
 		}
 		if !w.container {
 			mine = append(mine, w.id)
 		}
 	}
 	const cleanTitle = "A baseline worker starts clean"
-	if len(own) > 0 {
-		add("clean", cleanTitle, edit(`set config = "clean" on each cell that has config = "user" and no environment`),
+	const setClean = `set config = "clean" on each cell that has config = "user" and no environment`
+	switch {
+	case len(cannot) > 0:
+		// No config value makes these clean, so the fix does not name one.
+		change := "run each cell whose harness cannot start clean in an environment (ajx docs environments), or change its harness; " +
+			"an [environments.<name>] profile gives each attempt a fresh home, and ajx plugins shows clean=True for a harness that can start clean"
+		text := listed(cannot) + " cannot start clean on your machine: AJX cannot keep such an agent from " +
+			"loading your own skills, settings and MCP servers, so its result is not a first-time user's. " +
+			"A worker in an environment profile or a container gets a fresh home."
+		if len(own) > 0 {
+			change += "; " + setClean
+			text += " " + quoted(own) + " uses your normal setup."
+		}
+		add("clean", cleanTitle, edit(change), text)
+	case len(own) > 0:
+		add("clean", cleanTitle, edit(setClean),
 			quoted(own)+" uses your normal setup: it tests your own skills and settings, not a first-time user's.")
-	} else {
+	default:
 		add("clean", cleanTitle, nil, "No worker loads your personal skills, settings or MCP servers.")
 	}
 

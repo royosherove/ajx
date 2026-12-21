@@ -659,3 +659,25 @@ func TestSavingAnotherSettingLeavesTheBudgetLineAlone(t *testing.T) {
 		t.Fatalf("got %q", got)
 	}
 }
+
+// A declarative adapter can start clean when it declares how (clean_args or
+// clean_env): the page gets the answer the adapter itself gives ajx doctor.
+func TestOptionsSayWhichDeclarativeAdapterCanStartClean(t *testing.T) {
+	trial := copyExample(t, "console-demo")
+	writeFile(t, trial, readFile(t, trial)+"\n[adapters.plain]\nexecute = [\"x\", \"{prompt}\"]\n"+
+		"[adapters.args]\nexecute = [\"x\", \"{prompt}\"]\nclean_args = [\"--no-config\"]\n"+
+		"[adapters.env]\nexecute = [\"x\", \"{prompt}\"]\nclean_env = { XDG_CONFIG_HOME = \"{config_dir}\" }\n")
+	opts, err := Options(trial, model(t, trial))
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := map[any]any{}
+	for _, h := range list(opts, "harnesses") {
+		got[h.(*Dict).Get("name")] = h.(*Dict).Get("clean")
+	}
+	for name, want := range map[string]bool{"plain": false, "args": true, "env": true, "kiro-cli": false, "claude-code": true} {
+		if got[name] != want {
+			t.Errorf("%s: clean = %v, want %v", name, got[name], want)
+		}
+	}
+}

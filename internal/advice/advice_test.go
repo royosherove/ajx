@@ -223,3 +223,75 @@ func TestFixNamesTheFileToEdit(t *testing.T) {
 		t.Fatalf("JSON: %v", doc)
 	}
 }
+
+// The "clean" item tells the truth for every worker: a worker on the machine
+// whose agent cannot start clean is named, whatever its config says, and
+// nothing then says that no worker loads the person's own setup.
+func TestCleanItemIsTrueForEveryWorker(t *testing.T) {
+	const falseWhenNotClean = "No worker loads"
+	base := "[[verify]]\nname = \"made\"\ntype = \"file_exists\"\npath = \"out.txt\"\n[reporter]\nharness = \"claude-code\"\nmodel = \"sonnet\"\n"
+	cell := func(id, harness, more string) string {
+		return "[[cells]]\nid = \"" + id + "\"\nharness = \"" + harness + "\"\n" + more
+	}
+	key := "[auth.key]\ntype = \"env\"\nisolates_config = true\nrequired_env = [\"KIRO_API_KEY\"]\n"
+	box := "[environments.box]\nbackend = \"container\"\nimage = \"sha256:" + strings.Repeat("a", 64) + "\"\n"
+	local := "[environments.fresh]\nbackend = \"local\"\n"
+	plain := "[agent_configurations.plain]\nskills = { mode = \"none\" }\nplugins = { mode = \"none\" }\nhooks = { mode = \"none\" }\n"
+	adapter := "[adapters.x]\nexecute = [\"x-agent\", \"{prompt}\"]\n"
+	for _, tc := range []struct {
+		name, rest string
+		state      string
+		named      []string // each must be in the text
+		unnamed    []string // none may be in the text
+		setsClean  bool     // the fix tells the person to set config = "clean"
+	}{
+		{"claude-code unset", cell("a", "claude-code", ""), Done, nil, nil, false},
+		{"claude-code clean", cell("a", "claude-code", "config = \"clean\"\n"), Done, nil, nil, false},
+		{"claude-code user", cell("a", "claude-code", "config = \"user\"\n"), Todo, []string{"“a”", "normal setup"}, []string{"cannot start clean"}, true},
+		{"codex unset", cell("a", "codex", ""), Done, nil, nil, false},
+		{"codex user", cell("a", "codex", "config = \"user\"\n"), Todo, []string{"“a”"}, []string{"cannot start clean"}, true},
+		{"kiro-cli unset", cell("k", "kiro-cli", ""), Todo, []string{"“k” (kiro-cli)", "cannot start clean"}, nil, false},
+		{"kiro-cli clean", cell("k", "kiro-cli", "config = \"clean\"\n"), Todo, []string{"“k” (kiro-cli)", "cannot start clean"}, nil, false},
+		{"kiro-cli user", cell("k", "kiro-cli", "config = \"user\"\n"), Todo, []string{"“k” (kiro-cli)", "cannot start clean"}, []string{"normal setup"}, false},
+		{"gemini-cli unset", cell("g", "gemini-cli", ""), Todo, []string{"“g” (gemini-cli)", "cannot start clean"}, nil, false},
+		{"cursor-agent clean", cell("c", "cursor-agent", "config = \"clean\"\n"), Todo, []string{"“c” (cursor-agent)", "cannot start clean"}, nil, false},
+		{"copilot-cli user", cell("p", "copilot-cli", "config = \"user\"\n"), Todo, []string{"“p” (copilot-cli)", "cannot start clean"}, nil, false},
+		{"kiro-cli in a container", key + box + cell("k", "kiro-cli", "auth = \"key\"\nenvironment = \"box\"\n"), Done, nil, nil, false},
+		{"kiro-cli in a fresh profile", key + local + cell("k", "kiro-cli", "auth = \"key\"\nenvironment = \"fresh\"\n"), Done, nil, nil, false},
+		{"kiro-cli with an agent profile only", key + plain + cell("k", "kiro-cli", "auth = \"key\"\nagent_configuration = \"plain\"\n"), Done, nil, nil, false},
+		{"one agent that can and one that cannot", cell("a", "claude-code", "") + cell("k", "kiro-cli", ""), Todo,
+			[]string{"“k” (kiro-cli)", "cannot start clean"}, []string{"“a”"}, false},
+		{"own setup beside an agent that cannot", cell("a", "claude-code", "config = \"user\"\n") + cell("k", "kiro-cli", ""), Todo,
+			[]string{"“k” (kiro-cli)", "cannot start clean", "“a” uses your normal setup"}, nil, true},
+		{"one that cannot on the machine and one in a container", key + box + cell("k", "kiro-cli", "") +
+			cell("kb", "kiro-cli", "auth = \"key\"\nenvironment = \"box\"\n"), Todo, []string{"“k” (kiro-cli)"}, []string{"“kb”"}, false},
+		{"declarative adapter without clean controls", adapter + cell("x", "x", ""), Todo, []string{"“x” (x)", "cannot start clean"}, nil, false},
+		{"declarative adapter with clean controls", adapter + "clean_args = [\"--no-config\"]\n" + cell("x", "x", ""), Done, nil, nil, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			item := load(t, "", "", base+tc.rest, "x\n")["clean"]
+			if item.State != tc.state {
+				t.Fatalf("state: want %s, got %s: %s", tc.state, item.State, item.Text)
+			}
+			if (item.State == Done) != strings.Contains(item.Text, falseWhenNotClean) {
+				t.Fatalf("only a done item says that no worker loads the person's setup: %s", item.Text)
+			}
+			for _, s := range tc.named {
+				if !strings.Contains(item.Text, s) {
+					t.Fatalf("the text lacks %q: %s", s, item.Text)
+				}
+			}
+			for _, s := range tc.unnamed {
+				if strings.Contains(item.Text, s) {
+					t.Fatalf("the text has %q: %s", s, item.Text)
+				}
+			}
+			if item.Fix != nil && strings.Contains(item.Fix.Change, `config = "clean"`) != tc.setsClean {
+				t.Fatalf("a fix names config = \"clean\" only for a worker it makes clean: %s", item.Fix.Change)
+			}
+			if item.Fix != nil && !tc.setsClean && !strings.Contains(item.Fix.Change, "ajx docs environments") {
+				t.Fatalf("the fix says what gives a clean start: %s", item.Fix.Change)
+			}
+		})
+	}
+}
