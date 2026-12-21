@@ -273,8 +273,19 @@ func TestReadyToStartMatchesPython(t *testing.T) {
 	d := newDemo(t, "0")
 	text, _ := os.ReadFile(d.trial)
 	withChecks := string(text)
-	noChecks := withChecks[:strings.Index(withChecks, "[[verify]]")] + withChecks[strings.Index(withChecks, "[reporter]"):]
+	from, to := strings.Index(withChecks, "[[verify]]"), strings.Index(withChecks, "[reporter]")
+	if from < 0 || to < from {
+		t.Fatal("the demo trial no longer has [[verify]] right before [reporter]")
+	}
+	noChecks := withChecks[:from] + withChecks[to:]
+	inside := strings.Replace(withChecks, "[[verify]]\n", "[[verify]]\nlocation = \"environment\"\n", 1)
 	sha := planSha(d.trial, d.spec())
+	shaOf := func(text string) string {
+		if err := os.WriteFile(d.trial, []byte(text), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		return planSha(d.trial, d.spec())
+	}
 	check := func(status, plan string, problems, warnings []any) M {
 		return M{"status": status, "plan": plan, "checked_at": "2026-01-01T10:00:00Z", "problems": problems, "warnings": warnings}
 	}
@@ -291,11 +302,19 @@ func TestReadyToStartMatchesPython(t *testing.T) {
 		{"failed, no problems", withChecks, check("not_ready", sha, nil, nil), false},
 		{"checking", withChecks, check("checking", sha, nil, nil), false},
 		{"another plan", withChecks, check("ready", "other", []any{}, []any{}), false},
-		{"no checks", noChecks, check("ready", sha, []any{}, []any{}), false},
+		{"no checks", noChecks, check("ready", shaOf(noChecks), []any{}, []any{}), false},
+		{"checks inside only", inside, check("ready", shaOf(inside), []any{}, []any{}), false},
+		{"hand-edited: null and odd items", withChecks, check("ready", sha, []any{}, []any{nil, true, 1.5, M{"a": 1}, "x: "}), false},
+		{"hand-edited: null problem", withChecks, check("not_ready", sha, []any{nil, "doctor: "}, []any{}), false},
+		{"hand-edited: warnings no list", withChecks, M{"status": "ready", "plan": sha, "warnings": "abc", "problems": 7}, true},
+		{"hand-edited: number", withChecks, M{"status": "ready", "plan": sha, "warnings": 7}, true},
+		{"hand-edited: problems no list", withChecks, M{"status": "not_ready", "plan": sha, "problems": "abc"}, false},
 		{"broken trial", "", check("ready", sha, []any{}, []any{}), false},
 	}
 	for _, step := range steps {
-		os.WriteFile(d.trial, []byte(step.trial), 0o644)
+		if err := os.WriteFile(d.trial, []byte(step.trial), 0o644); err != nil {
+			t.Fatal(err)
+		}
 		os.Remove(readinessPath(d.trial))
 		if step.readiness != nil {
 			writeJSONFile(t, readinessPath(d.trial), step.readiness)
@@ -319,6 +338,29 @@ print(json.dumps({"since": console.since(data["trial"], 0, touch=False)["plan"],
 		}
 		if got := util.Get(goSince, "plan", "ready_to_start"); got != step.ready {
 			t.Errorf("%s: ready_to_start %v, want %v (%v)", step.name, got, step.ready, util.Get(goSince, "plan", "not_ready"))
+		}
+	}
+}
+
+// A lock whose runner died is no state to start from: the headline says so, and so must the field.
+func TestReadyToStartIsFalseUnderAStaleLock(t *testing.T) {
+	d := newDemo(t, "0")
+	writeJSONFile(t, readinessPath(d.trial), M{"status": "ready", "plan": planSha(d.trial, d.spec()), "problems": []any{}, "warnings": []any{}})
+	host, _ := os.Hostname()
+	writeJSONFile(t, filepath.Join(d.out(), ".lock"), M{"pid": 2147483647, "host": host})
+	goSince, err := Since(d.trial, 0, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	plan := util.MapOr(goSince["plan"])
+	if plan["ready_to_start"] != false || !strings.Contains(util.PyJSON(plan["not_ready"]), "no longer active") {
+		t.Fatalf("stale lock: %v", plan)
+	}
+	if pythonLib(t); true {
+		var diffs []string
+		diffJSON("since.plan", goSince["plan"], python(t, `print(json.dumps(console.since(data["trial"], 0, touch=False)["plan"]))`, M{"trial": d.trial}), &diffs)
+		if len(diffs) > 0 {
+			t.Errorf("stale lock:\n  %s", strings.Join(diffs, "\n  "))
 		}
 	}
 }

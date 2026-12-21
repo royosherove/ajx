@@ -1165,7 +1165,10 @@ def _entry_view(e, texts=None, replied=()):
     return view
 
 
+# The "checks" item of the Best result checklist (internal/advice in the Go CLI; a test compares the words).
 NO_SUCCESS_CHECK = "No success check: AJX can only report what the worker said it did."
+CHECKS_INSIDE_ONLY = ("Every check runs inside the worker's environment, where the worker could change what "
+                      "the check sees.")
 
 
 def _start_readiness(spec, error, complete, ready, process, output):
@@ -1183,16 +1186,25 @@ def _start_readiness(spec, error, complete, ready, process, output):
     if not complete:
         reasons.append("The starting files or trial plugins are too large to fingerprint for approval. "
                        "Start this trial with ajx run.")
-    if not spec.get("verify"):
+    if process.get("stale_lock"):
+        reasons.append("The runner of an earlier start is no longer active. Inspect the interrupted attempt first.")
+    checks = [c for c in spec.get("verify") or [] if isinstance(c, dict)]
+    if not checks:
         reasons.append(NO_SUCCESS_CHECK)
+    elif all(c.get("type") == "shell" and c.get("location") == "environment" for c in checks):
+        reasons.append(CHECKS_INSIDE_ONLY)
+
+    def words(key):   # a hand-edited readiness file: only a list counts, and null is no word
+        value = ready.get(key)
+        return ["" if item is None else str(item) for item in value] if isinstance(value, list) else []
     if not ready.get("current") or ready.get("status") not in ("ready", "not_ready"):
         reasons.append("The setup has not been checked for this plan. A start checks it first: "
                        "ajx validate, then ajx doctor.")
     elif ready["status"] == "not_ready":
-        why = "; ".join(str(p) for p in ready.get("problems") or [])
-        reasons.append("The last setup check failed: " + why if why else "The last setup check failed")
+        why = words("problems")
+        reasons.append("The last setup check failed: " + "; ".join(why) if why else "The last setup check failed")
     else:
-        reasons += [f"Warning from the last check: {w}" for w in ready.get("warnings") or []]
+        reasons += [f"Warning from the last check: {w}" for w in words("warnings")]
     return not reasons, reasons
 
 

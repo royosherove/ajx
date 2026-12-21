@@ -98,7 +98,24 @@ func TestAgentViewSaysWhetherTheTrialIsReadyToStart(t *testing.T) {
 	if want == "" || p["complete"] != true || p["ready_to_start"] != false || !strings.Contains(reasons(p), util.PyJSON(want)) {
 		t.Fatalf("no checks: want %q in %v", want, p)
 	}
-	os.WriteFile(d.trial, []byte(withChecks), 0o644)
+	// checks that all run inside the worker's environment: the checklist's other sentence
+	inside := strings.Replace(withChecks, "[[verify]]\n", "[[verify]]\nlocation = \"environment\"\n", 1)
+	if err := os.WriteFile(d.trial, []byte(inside), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	p, _ = plan()
+	want = ""
+	for _, item := range advice.For(d.spec()) {
+		if item.ID == "checks" && item.State == advice.Todo {
+			want = item.Text
+		}
+	}
+	if want == "" || want != checksInsideOnly || !strings.Contains(reasons(p), util.PyJSON(want)) {
+		t.Fatalf("checks inside only: want %q in %v", want, p)
+	}
+	if err := os.WriteFile(d.trial, []byte(withChecks), 0o644); err != nil {
+		t.Fatal(err)
+	}
 
 	// a passed check of this plan makes it ready; a warning from that check does not
 	sha := planSha(d.trial, d.spec())
