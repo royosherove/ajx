@@ -2476,8 +2476,8 @@
   function recoveryBox(s, r, x) {
     return h("div", { class: "warnbox" }, x.why, " ",
       h("button", { disabled: ACTIVE.includes(s.process.state) ? true : null,
-                    onclick: () => { if (x.stages !== "extract,measure,render" || confirm("This calls the reporter model again. Continue?")) act("/api/stages", { run: r.id, stages: x.stages }, `${x.label}\u2026`); } }, x.label),
-      h("div", { class: "cmd", text: `runs: ajx run <trial> --cells ${r.id.replace(/-r\d+$/, "")} --stages ${x.stages}` }));
+                    onclick: () => { if (!x.confirm || confirm(x.confirm)) act("/api/stages", { run: r.id, stages: x.stages }, `${x.label}\u2026`); } }, x.label),
+      h("div", { class: "cmd", text: `runs: ${x.command}` }));
   }
 
   function workspaceUrl(run, path) {  // the worker chose these names: percent-encode every segment

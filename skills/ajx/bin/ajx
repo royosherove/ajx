@@ -8,7 +8,7 @@ Commands:
   doctor [trial.toml]              harness/auth/runner availability; model identity vs task identity;
                                    env overrides and collisions; preflight (no secrets printed)
   validate <trial.toml>            check the trial file, print the run plan, prompt hash and env warnings
-  run <trial.toml> [--cells a,b] [--stages s1,s2] [--dry-run] [--keep-workspace] [--no-synthesis]
+  run <trial.toml> [--cells a,b] [--runs a-r1,b-r2] [--stages s1,s2] [--dry-run] [--keep-workspace] [--no-synthesis]
   status <trial.toml|matrix-dir> [--tail N]   per-run stage table; --tail adds each executing worker's last N events
   report <trial.toml> [--no-synthesis]   re-render run reports and the matrix report
   export <trial.toml|matrix-dir> --run ID [--dest DIR] [--force]   shareable copy of one run: report.html,
@@ -619,8 +619,11 @@ def _run(args):
         raise specmod.SpecError("the trial changed after it was approved (trial.toml, the task prompt, the starting "
                                 "files or the trial's plugins); review it and approve it again")
     log = lambda m: print(f"[{__import__('datetime').datetime.now().strftime('%H:%M:%S')}] {m}", flush=True)  # noqa: E731
-    meta = runner.run_matrix(spec, only_cells=_cells(args), stages=stages, keep_workspace=args.keep_workspace,
-                             log=log, dry_run=args.dry_run, synthesize=not args.no_synthesis)
+    # given but empty names no attempt: refused, never the whole matrix
+    only_runs = None if args.runs is None else [r.strip() for r in args.runs.split(",")] if args.runs else []
+    meta = runner.run_matrix(spec, only_cells=_cells(args), only_runs=only_runs, stages=stages,
+                             keep_workspace=args.keep_workspace, log=log, dry_run=args.dry_run,
+                             synthesize=not args.no_synthesis)
     if args.dry_run:
         # The plan stays alone on stdout. Cleanup reads the trial and the prompt copy saved with the plan, which
         # must not be edited: it gets no such warning.
@@ -687,7 +690,7 @@ def cmd_status(args):
         print(f"CLEANUP NOT CONFIRMED {line}")
     if cleanup:
         print("Resources the task created may still exist. After fixing credentials: "
-              "ajx run <trial> --cells <cell> --stages teardown,render")
+              "ajx run <trial> --runs <attempt> --stages teardown,render")
     tail = getattr(args, "tail", None) or 0   # `run` calls cmd_status without the option
     if tail > 0:
         _status_tail(spec, states, tail)
@@ -1042,7 +1045,10 @@ def main(argv=None):
                    help="check configuration only: skip sign-in, identity, preflight and container checks, "
                         "and list each one skipped")
     s = sub.add_parser("validate"); s.add_argument("trial"); s.add_argument("--cells"); s.set_defaults(fn=cmd_validate)
-    s = sub.add_parser("run"); s.add_argument("trial"); s.add_argument("--cells"); s.add_argument("--stages")
+    s = sub.add_parser("run"); s.add_argument("trial"); s.add_argument("--cells")
+    s.add_argument("--runs", help="only these attempts, named by id as `ajx status` lists them (a-r1,b-r2); an id that "
+                   "is not in the plan is refused")
+    s.add_argument("--stages")
     s.add_argument("--dry-run", action="store_true", help="start no worker: print the matrix plan as JSON and save "
                    "it as matrix-plan.json in the trial's output folder")
     s.add_argument("--keep-workspace", action="store_true")

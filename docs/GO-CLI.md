@@ -702,6 +702,35 @@ Do not delete `state.json` to force another run. An existing attempt with missin
 state is an integrity error. Changed verification, setup, preflight or teardown
 also requires a new output folder; old passing checks cannot certify a new plan.
 
+## Run part of a trial again: `--cells`, `--runs`, `--stages`
+
+`ajx run trial.toml --stages S` repeats the named stages for every attempt in
+the plan. Two options narrow it; both CLIs take them:
+
+| Option | Acts on |
+|---|---|
+| `--cells A,B` | every attempt of these cells or model groups |
+| `--runs a-r2,b-r1` | only these attempts, named by id as `ajx status` lists them (`<cell>-r<N>`) |
+
+```sh
+ajx run trial.toml --runs mycell-r2 --stages teardown,render          # one attempt's cleanup again
+ajx run trial.toml --runs mycell-r2 --stages extract,measure,render   # one attempt's analysis again
+```
+
+With `--runs`, the other attempts' files are not touched: no reporter call and
+no `[[teardown]]` command is repeated for them. An id that is not an attempt of
+the plan, or an empty list, is refused with exit code 2 before anything runs,
+and the message lists the plan's attempts. Combined with `--cells`, an attempt
+outside the named cells is refused the same way.
+
+Re-running `extract` calls the reporter model once per attempt it acts on.
+Unless `--no-synthesis` is given, the matrix report is then rebuilt with one
+more reporter call (the synthesis that groups asks across all attempts) when
+two or more attempts have asks. So `--runs ONE --stages extract,measure,render`
+makes at most two model calls. The synthesis reads the other attempts' asks and
+does not change their files. The console's per-attempt buttons run exactly this
+command, and the confirm box states these calls.
+
 ## Interruption
 
 The native coordinator needs permission to create a local Unix socket and
