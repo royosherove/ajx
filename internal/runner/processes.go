@@ -59,7 +59,13 @@ func (r *Run) ensureWorkerStopped() error {
 	if util.Get(r.State, "worker_cleanup", "confirmed") == true {
 		// A later stage (narration) can have left a container of its own.
 		if reason := r.stopRunnerWorker(); reason != "" {
-			return runtimeErr("%s", reason)
+			// The earlier record is no longer true. Task cleanup already ran
+			// and keeps its own result.
+			r.State["worker_cleanup"] = M{"status": "unconfirmed", "confirmed": false, "reason": reason}
+			if err := r.save(); err != nil {
+				return err
+			}
+			return &ProcessRecoveryError{RunID: r.RunID, Reason: reason}
 		}
 		return nil
 	}

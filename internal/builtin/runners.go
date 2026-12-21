@@ -38,7 +38,11 @@ type LocalRunner struct{ plugin.RunnerBase }
 // docker returns in the run folder, and streams `docker start -a -i <id>`.
 // When the worker ends, hits the time limit or is cancelled, AJX removes that
 // one container by its id and checks that it is gone.
-type DockerRunner struct{ plugin.RunnerBase }
+type DockerRunner struct {
+	plugin.RunnerBase
+	launchEnv map[string]string // the environment docker create ran with: the stop must reach the same daemon
+	unstopped M                 // an unconfirmed stop, kept so one `ajx run` waits for docker once, not at every step
+}
 
 // WrapperRunner is any argv prefix: ssh, a CI sandbox, firejail,
 // `sandbox-exec`, a devcontainer exec...
@@ -168,9 +172,14 @@ func (r *DockerRunner) PrepareWorker(ctx *plugin.Ctx, argv []string, env map[str
 	out, errText, err := dockerCall(nil, dockerCreateWait, env, append([]string{"create"}, argv[2:]...)...)
 	lines := strings.Fields(out)
 	if err != nil || len(lines) == 0 || !dockerID.MatchString(lines[len(lines)-1]) {
-		return nil, fmt.Errorf("docker create did not give a container: %s", util.OrStr(errText, out, "no output"))
+		why := util.OrStr(errText, out, "no output")
+		if err != nil && !strings.Contains(why, err.Error()) {
+			why += " (" + err.Error() + ")"
+		}
+		return nil, fmt.Errorf("docker create did not give a container: %s", why)
 	}
 	id := lines[len(lines)-1]
+	r.launchEnv = env
 	data, _ := json.Marshal(M{"id": id})
 	if err := os.WriteFile(dockerRecordPath(ctx), append(data, '\n'), 0o600); err != nil {
 		_, _, _ = dockerCall(nil, 10*time.Second, env, "rm", "-f", "-v", id)
@@ -182,6 +191,9 @@ func (r *DockerRunner) PrepareWorker(ctx *plugin.Ctx, argv []string, env map[str
 // StopWorker removes the container this run recorded, by its id, and proves
 // it is gone. nil: no container is recorded. Safe to call again.
 func (r *DockerRunner) StopWorker(ctx *plugin.Ctx) M {
+	if r.unstopped != nil {
+		return r.unstopped
+	}
 	path := dockerRecordPath(ctx)
 	data, err := os.ReadFile(path)
 	if errors.Is(err, fs.ErrNotExist) {
@@ -195,9 +207,12 @@ func (r *DockerRunner) StopWorker(ctx *plugin.Ctx) M {
 	}
 	if err != nil || !dockerID.MatchString(rec.ID) {
 		return M{"confirmed": false, "reason": "the docker runner cannot read its container record " + path +
-			"; the worker's container may still be running: check `docker ps -a`"}
+			"; the worker's container may still be running: check `docker ps -a`, remove it by hand, then delete that file"}
 	}
-	env := util.ChildEnv(ctx.Env, ctx.UnsetEnv)
+	env := r.launchEnv
+	if env == nil { // a resume: the launch environment is rebuilt from the trial
+		env = util.ChildEnv(ctx.Env, ctx.UnsetEnv)
+	}
 	deadline := time.Now().Add(DockerStopWait)
 	status, last := "gone", ""
 	for {
@@ -215,9 +230,10 @@ func (r *DockerRunner) StopWorker(ctx *plugin.Ctx) M {
 			last = errText
 		}
 		if time.Now().After(deadline) {
-			return M{"confirmed": false, "container": rec.ID, "reason": fmt.Sprintf(
+			r.unstopped = M{"confirmed": false, "container": rec.ID, "reason": fmt.Sprintf(
 				"the docker runner could not confirm that the worker's container %s is gone (%s); it may still be "+
 					"running: check `docker ps -a` and remove it with `docker rm -f %s`", rec.ID[:12], last, rec.ID[:12])}
+			return r.unstopped
 		}
 		time.Sleep(200 * time.Millisecond)
 	}

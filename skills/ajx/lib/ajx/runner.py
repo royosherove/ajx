@@ -957,7 +957,10 @@ class Run:
             if not released():
                 attempt("release", self.stage_release)
             if not keep_workspace and self.state.get("paths"):
-                if released():
+                if cleanup["steps"]["stop_processes"]["status"] != "done":
+                    self.mark("archive", "error", error="the worker is not confirmed stopped; keeping the "
+                              "workspace where it is")
+                elif released():
                     attempt("archive", self.stage_archive)
                 elif stage != "archive":
                     self.mark("archive", "error", error="environment release was not confirmed; "
@@ -1059,6 +1062,8 @@ class Run:
             try:
                 # Inside the try: an interruption while marking still takes the handled cleanup below.
                 self.mark(stage, "running")
+                if stage in ("verify", "release", "archive"):
+                    self._stop_runner_worker()  # never check, release or move files under a worker that may be live
                 getattr(self, f"stage_{stage}")()
                 self.mark(stage, "done")
             except Exception as exc:  # noqa: BLE001

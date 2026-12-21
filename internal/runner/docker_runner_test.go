@@ -179,7 +179,7 @@ func TestDockerRunnerCancelBeforeTheStartStillRemovesTheCreatedContainer(t *test
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	go func() { // cancel as soon as docker create was called
-		for !exists(filepath.Join(dir, "calls")) || !strings.Contains(readFileQuiet(filepath.Join(dir, "calls")), "create ") {
+		for i := 0; i < 20000 && !strings.Contains(readFileQuiet(filepath.Join(dir, "calls")), "create "); i++ {
 			time.Sleep(time.Millisecond)
 		}
 		cancel()

@@ -241,6 +241,8 @@ class DockerRunner(Runner):
     def __init__(self, conf=None):
         super().__init__(conf)
         self.local_transcripts = bool(self.conf.get("local_transcripts", False))
+        self._launch_env = None  # the environment docker create ran with: the stop must reach the same daemon
+        self._unstopped = None   # an unconfirmed stop, kept so one `ajx run` waits for docker once, not at every step
 
     def wrap(self, argv, ctx, env):
         ws = str(ctx["workspace"])
@@ -276,6 +278,7 @@ class DockerRunner(Runner):
             cid = (out.split() or [""])[-1]
             if code != 0 or not _DOCKER_ID.fullmatch(cid):
                 raise RuntimeError(f"docker create did not give a container: {err or out or 'no output'}")
+            self._launch_env = env
             try:
                 _docker_record(ctx).write_text(json.dumps({"id": cid}) + "\n", encoding="utf-8")
             except OSError:
@@ -286,6 +289,8 @@ class DockerRunner(Runner):
     def stop_worker(self, ctx):
         """Remove the container this run recorded, by its id, and prove it is gone. None: no container
         is recorded. Safe to call again."""
+        if self._unstopped:
+            return self._unstopped
         path = _docker_record(ctx)
         try:
             cid = json.loads(path.read_text(encoding="utf-8"))["id"]
@@ -295,8 +300,10 @@ class DockerRunner(Runner):
             cid = None
         if not isinstance(cid, str) or not _DOCKER_ID.fullmatch(cid):
             return {"confirmed": False, "reason": f"the docker runner cannot read its container record {path}; "
-                    "the worker's container may still be running: check `docker ps -a`"}
-        env = child_env(dict(ctx.get("env") or {}), ctx.get("unset_env") or ())
+                    "the worker's container may still be running: check `docker ps -a`, remove it by hand, "
+                    "then delete that file"}
+        # On a resume the launch environment is rebuilt from the trial.
+        env = self._launch_env or child_env(dict(ctx.get("env") or {}), ctx.get("unset_env") or ())
         deadline = time.monotonic() + self.stop_wait
         status, last = "gone", ""
         with _signals_held():  # a second Ctrl-C must not cut the removal short
@@ -313,10 +320,11 @@ class DockerRunner(Runner):
                 else:
                     last = err
                 if time.monotonic() > deadline:
-                    return {"confirmed": False, "container": cid, "reason":
+                    self._unstopped = {"confirmed": False, "container": cid, "reason":
                             f"the docker runner could not confirm that the worker's container {cid[:12]} is gone "
                             f"({last}); it may still be running: check `docker ps -a` and remove it with "
                             f"`docker rm -f {cid[:12]}`"}
+                    return self._unstopped
                 time.sleep(0.2)
 
 
@@ -333,7 +341,9 @@ def _docker(env, limit, *args):
     try:
         proc = subprocess.run(["docker", *args], env=env, stdin=subprocess.DEVNULL, capture_output=True, text=True,
                               errors="replace", timeout=limit, start_new_session=True)
-    except (OSError, subprocess.TimeoutExpired) as exc:
+    except subprocess.TimeoutExpired:  # its text holds the whole command line: the worker's arguments stay out
+        return None, "", f"docker {args[0]} did not finish in {limit} seconds"
+    except OSError as exc:
         return None, "", f"{type(exc).__name__}: {exc}"[-600:]
     return proc.returncode, proc.stdout.strip(), proc.stderr.strip()[-600:]
 

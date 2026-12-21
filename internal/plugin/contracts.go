@@ -195,7 +195,7 @@ func (b *BaseHarness) Run(ctx *Ctx, argv []string, stage string, o RunOpts) (M, 
 				proc["runner_stop"] = stopped
 			}
 			if stopped["confirmed"] != true && err == nil {
-				err = errors.New(util.S(stopped["reason"]))
+				err = errors.New(util.OrStr(util.S(stopped["reason"]), "the runner could not confirm that its worker stopped"))
 			}
 		}
 	}

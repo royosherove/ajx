@@ -7,6 +7,7 @@ AJX_TEST_CONTAINER_IMAGE switches on the same endings against the real docker.""
 
 import json
 import os
+import shutil
 import signal
 import subprocess
 import sys
@@ -142,16 +143,19 @@ class DockerRunnerStopTest(StandInDockerCase):
                 state = run.go()
                 self.assertEqual(state["stages"]["execute"]["status"], "error")
                 self.assertIn("could not confirm that the worker's container", state["stages"]["execute"]["error"])
-                self.assertEqual(state["stages"]["teardown"]["status"], "error")
+                # Nothing is checked, cleaned up or moved under a worker that may still be live.
+                for stage in ("verify", "teardown", "archive"):
+                    self.assertEqual(state["stages"][stage]["status"], "error", stage)
+                self.assertFalse(state.get("archived"))
                 self.assertIn("docker rm -f ", "\n".join(logs))
                 self.assertEqual(len(self.alive()), 1)
                 # Docker answers again: the same command ends the recorded container, then tears down.
                 (self.docker / mode).unlink()
                 again = self.make_run(["sleep", "60"], extra="timeout_seconds = 1")
-                state = again.go(["teardown"])
-                self.assertEqual(state["stages"]["teardown"]["status"], "done")
+                state = again.go()
+                for stage in ("verify", "teardown", "archive"):
+                    self.assertEqual(state["stages"][stage]["status"], "done", stage)
                 self.assertEqual(self.alive(), [])
-                import shutil
                 shutil.rmtree(run.run_dir.parent.parent)
 
     def test_a_failed_create_is_reported_in_dockers_words(self):
@@ -239,7 +243,6 @@ class RealDockerRunnerTest(unittest.TestCase):
     def test_cancel_removes_the_container(self):
         for label, signals in {"Ctrl-C": [signal.SIGINT], "Ctrl-C twice": [signal.SIGINT, signal.SIGINT]}.items():
             with self.subTest(cancel=label):
-                import shutil
                 shutil.rmtree(self.root / "workspaces", ignore_errors=True)
                 shutil.rmtree(self.root / "ajx-reports", ignore_errors=True)
                 code = run_cli_and_signal(self.trial(), signals,
