@@ -117,6 +117,7 @@ class Harness:
     can_resume = False            # can re-enter the worker's own session to self-narrate
     can_report = False            # fresh reporting call with restricted tool permissions
     clean_supported = False       # can run with user skills/memory/MCP/instructions disabled
+    enforces_budget = False       # stops a worker at [trial] max_budget_usd
     verified_live = False         # adapter validated against a real installed CLI by ajx tests
     default_auth = "inherit"
     strip_env = ()                # env vars (or 'PREFIX*') coupling a child to a parent agent session

@@ -428,6 +428,31 @@ def never_fails_warning(cmd):
             "check the outcome instead (for example a file the task creates, or a command that tests it)")
 
 
+def budget_warnings(spec, plan):
+    """A spend cap that the harness of a planned cell does not enforce: the cap is read and then ignored there.
+    One warning for each such harness, naming its cells. Whether a harness enforces the cap is its own word
+    (Harness.enforces_budget). For a harness ajx does not ship (one declared in the trial, or a plugin) that word
+    may be missing though the harness has a cap of its own, so the warning only says ajx cannot tell."""
+    if not spec["trial"].get("max_budget_usd"):
+        return []
+    planned = {c["id"] for c, _ in plan}
+    cells, shipped = {}, {}
+    for c in spec["cells"]:
+        harness = harness_for(spec, c["harness"])
+        if c["id"] in planned and not getattr(harness, "enforces_budget", False):
+            cells.setdefault(c["harness"], []).append(c["id"])
+            shipped[c["harness"]] = (c["harness"] not in (spec.get("adapters") or {})
+                                     and type(harness).__module__.startswith("ajx.builtin."))
+    out = []
+    for name, ids in cells.items():
+        where = f"{'cells' if len(ids) > 1 else 'cell'} {', '.join(ids)}"
+        out.append(f"max_budget_usd is not enforced by {name}, so the worker spend of {where} has no cap: "
+                   "timeout_seconds is what limits a run there" if shipped[name] else
+                   f"ajx cannot tell whether {name} enforces max_budget_usd, so the worker spend of {where} may have "
+                   "no cap: count on timeout_seconds to limit a run there")
+    return out
+
+
 def check_warnings(spec):
     """Success checks that cannot judge a run: the trial loads and runs, but its result says nothing about the task."""
     if not spec["verify"]:
