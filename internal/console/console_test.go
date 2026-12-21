@@ -9,6 +9,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"sort"
 	"strings"
 	"sync"
 	"syscall"
@@ -221,7 +222,7 @@ func TestSetValueKeepsCommentsAndReplacesCommentedExamples(t *testing.T) {
 		t.Fatal(text)
 	}
 	text = must(SetValue(text, "trial", "max_budget_usd", 2.5, 0))
-	if !strings.Contains(text, "max_budget_usd = 2.5\n") || strings.Contains(text, "# max_budget_usd") {
+	if !strings.Contains(text, "max_budget_usd = 2.5  # example\n") || strings.Contains(text, "# max_budget_usd") {
 		t.Fatal(text)
 	}
 	text = must(SetValue(text, "cells", "model", "big-model", 1))
@@ -1293,6 +1294,94 @@ func TestCopyDemoRefusesANonEmptyFolder(t *testing.T) {
 	}
 	if again, err := CopyDemo(dest, true); err != nil || again != trial {
 		t.Fatalf("force: %v %v", again, err)
+	}
+}
+
+// An attempt that was killed keeps a worker owner alive, with its control
+// folder in the temporary folder, until a later start resumes it. A fresh
+// output folder leaves that attempt behind for good, so the switch releases
+// each one first, through the attempt's own launch record and nothing else.
+func TestAFreshOutputFolderReleasesWhatAKilledAttemptLeft(t *testing.T) {
+	d := newDemo(t, "0")
+	out := d.out()
+	attempt := func(run string, state M) string {
+		dir := filepath.Join(out, "runs", run)
+		record := filepath.Join(dir, "execute.process.json")
+		writeJSONFile(t, record, M{})
+		if state != nil {
+			writeJSONFile(t, filepath.Join(dir, "state.json"), state)
+		}
+		return record
+	}
+	launched := func(record string) M { return M{"execute": M{"process_record": record}} }
+	var want []string
+	for _, run := range []string{"demo-r1", "demo-r2"} {
+		want = append(want, attempt(run, launched("/where/the/folder/was/before/it/moved/execute.process.json")))
+	}
+	// Not an attempt of this folder: a record with no state beside it (a copy
+	// of another trial's record, say), and one whose state never launched a worker.
+	attempt("copied", nil)
+	attempt("never-launched", M{"stages": M{"prepare": M{"status": "done"}}})
+	writeJSONFile(t, filepath.Join(out, "runs", "demo-r1", "other.process.json"), M{})
+	writeJSONFile(t, filepath.Join(filepath.Dir(out), "execute.process.json"), M{})
+	var mu sync.Mutex
+	var got []string
+	// An owner that cannot be reached takes seconds, so the attempts are
+	// released side by side: each release here waits until both are under way.
+	both, alone := make(chan struct{}), false
+	saved := stopRecorded
+	stopRecorded = func(path string) error {
+		mu.Lock()
+		got = append(got, path)
+		if len(got) == len(want) {
+			close(both)
+		}
+		mu.Unlock()
+		select {
+		case <-both:
+		case <-time.After(10 * time.Second):
+			mu.Lock()
+			alone = true
+			mu.Unlock()
+		}
+		return os.ErrNotExist
+	}
+	defer func() { stopRecorded = saved }()
+	// A switch that is refused changes nothing, so it releases nothing.
+	if _, err := freshOutput(d.trial, "not-the-file-on-disk", "user"); err == nil {
+		t.Fatal("a stale base was accepted")
+	}
+	if len(got) != 0 {
+		t.Fatalf("a refused switch released %v", got)
+	}
+	if _, err := freshOutput(d.trial, d.sha(), "user"); err != nil {
+		t.Fatal(err)
+	}
+	sort.Strings(got)
+	if strings.Join(got, "\n") != strings.Join(want, "\n") {
+		t.Fatalf("released %v, want %v", got, want)
+	}
+	if alone {
+		t.Fatal("the attempts were released one after another")
+	}
+}
+
+// A demo run killed halfway must leave nothing in the system's temporary
+// folder, so a copy keeps its attempts' workspaces inside itself.
+func TestTheDemoCopyKeepsItsWorkspacesInItsOwnFolder(t *testing.T) {
+	dest := filepath.Join(resolvePath(t.TempDir()), "my demo")
+	for _, force := range []bool{false, true} {
+		trial, err := CopyDemo(dest, force)
+		if err != nil {
+			t.Fatal(err)
+		}
+		sp, problem := load(trial)
+		if problem != "" {
+			t.Fatal(problem)
+		}
+		if got, want := util.S(util.Get(sp, "trial", "workspace_root")), filepath.Join(dest, ".ajx-workspaces"); got != want {
+			t.Fatalf("force=%v: workspace_root = %q, want %q", force, got, want)
+		}
 	}
 }
 
