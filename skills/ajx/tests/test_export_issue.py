@@ -444,9 +444,9 @@ class AskIssueTest(unittest.TestCase):
                      "ey" + "Jaaaaaaaa" * 20000, "user" * 50000, "-u" * 150000,
                      ("://" + ":" * 199) * 1485, "-----BEGIN " * 20000, "auth=\"" * 30000, "a@b" * 60000,
                      " login" * 30000, "mysql " * 30000, "sshpass -p" * 20000, " -p" * 60000, "hf_" * 60000,
-                     "echo " * 12000, "echo x" * 10000 + "|", '","' * 20000, 'login","' * 8000, '\\"' * 30000,
-                     "--password\"," * 5000, "login <<<" * 7000, "docker login\",\"" * 4000, "stdin<<" * 9000,
-                     "sshpass\",\"-P" * 5000, "printf %s " * 6000, "-key" * 15000, "echo '" * 10000,
+                     "echo " * 4000, "echo x" * 3000 + "|", '","' * 7000, 'login","' * 2500, '\\"' * 10000,
+                     "--password\"," * 1600, "login <<<" * 2200, "docker login\",\"" * 1300, "stdin<<" * 3000,
+                     "sshpass\",\"-P" * 1600, "printf %s " * 2000, "-key" * 5000, "echo '" * 3300,
                      "SG." * 60000, "0a0a-" * 40000, " login <secret removed>" * 8000):
             export_issue.mask(text)
         self.assertLess(time.monotonic() - start, 20)

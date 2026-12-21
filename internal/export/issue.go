@@ -84,8 +84,8 @@ const (
 	// A command recorded as a list of arguments, ["--password", "value"]: the
 	// flag's closing quote and the comma, then the value as the next item.
 	itemEnd  = `\\{0,8}["'][ \t\n]*,[ \t\n]*`
-	item     = "(?:" + escapedValue + `|"(?:[^"\\\n]|\\[^\n])*"|'[^'\n]*')[^ \t\n,;})\]]*` // with what is glued to it
-	nextItem = itemEnd + `\\{0,8}["']`                                                     // from inside one item to inside the next
+	flagEnd  = `(?:[ \t]+|` + itemEnd + ")" // between a flag and its value
+	nextItem = itemEnd + `\\{0,8}["']`      // from inside one item to inside the next
 )
 
 // knownTokens are token shapes known by their prefix alone: the common ones,
@@ -197,7 +197,8 @@ var maskRe, maskRules = func() (*regexp.Regexp, []maskRule) {
 	// After name= or name: a quoted value, a YAML block, the rest of the line, or else the next line: when in doubt, mask.
 	value := "(?:" + quoted + `|[|>][-+]?[ \t]*\n(?:[ \t]+[^\n]*\n?)+|[^\n]+|\n[^\n]+)`
 	// A flag's value: quoted, on the next line after a shell line continuation, or one word.
-	flagValue := "(?:" + quoted + "|" + escapedValue + `[^ \t\n\]]*|\\\n[ \t]*[^ \t\n]+|[^ \t\n\]]+)`
+	// A word that starts with << opens a here-document or is <<<, and a lone < is a redirect: not a value.
+	flagValue := "(?:" + quoted + "|" + escapedValue + `[^ \t\n\]]*|\\\n[ \t]*[^ \t\n]+|(?:[^ \t\n\]<]|<[^ \t\n\]<])[^ \t\n\]]*)`
 	dashes := `-{4,5} ?`
 	keyWords := ` [A-Za-z0-9 ]{0,40}` + ci("private") + " " + ci("key") + `[A-Za-z0-9 ]{0,40} ?-{4,5}`
 	keyBlock := dashes + ci("begin") + keyWords
@@ -223,18 +224,14 @@ var maskRe, maskRules = func() (*regexp.Regexp, []maskRule) {
 		{kind: "secret", pattern: `xox[abeprs]-[A-Za-z0-9-]{10,}`, replacement: secret},
 		{kind: "secret", pattern: `AIza[A-Za-z0-9_-]{35}`, replacement: secret},
 		{kind: "secret", pattern: `eyJ[A-Za-z0-9_-]{8,500}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]*`, replacement: secret},
-		{pattern: "--?" + name + "[-_.]" + ci("stdin") + `[ \t]*<<`}, // --password-stdin <<< value: the input pass reads it
-		{kind: "secret", pattern: "(--?" + name + secretWords + name + itemEnd + ")" + item, replacement: secret},
-		{kind: "secret", pattern: "(--?" + name + exactWords + itemEnd + ")" + item, replacement: secret},
-		{kind: "account", pattern: "(--?" + name + accountWords + itemEnd + ")" + item, replacement: account},
-		{kind: "secret", pattern: "(--?" + name + secretWords + name + `[ \t]+)` + flagValue, replacement: secret},
-		{kind: "secret", pattern: "(--?" + name + exactWords + `[ \t]+)` + flagValue, replacement: secret},
+		{kind: "secret", pattern: "(--?" + name + secretWords + name + flagEnd + ")" + flagValue, replacement: secret},
+		{kind: "secret", pattern: "(--?" + name + exactWords + flagEnd + ")" + flagValue, replacement: secret},
 		{kind: "secret", pattern: `(-u[ \t]*)[^ \t\n:]{1,64}:` + flagValue, replacement: secret},
 		{kind: "secret", pattern: "(" + secretWords + name + sep + ")" + value, replacement: secret},
 		{kind: "secret", pattern: "(" + exactWords + sep + ")" + value, replacement: secret},
 		// A header whose name ends in -Key, whatever the vendor: X-Acme-Key: value.
 		{kind: "secret", pattern: "(-" + ci("key") + `\\{0,8}["']?\]?[ \t]*:[ \t]*)` + value, replacement: secret},
-		{kind: "account", pattern: "(--?" + name + accountWords + `[ \t]+)` + flagValue, replacement: account},
+		{kind: "account", pattern: "(--?" + name + accountWords + flagEnd + ")" + flagValue, replacement: account},
 		{kind: "account", pattern: "(" + accountWords + sep + ")" + value, replacement: account},
 		{kind: "account", pattern: `(arn:aws[a-z-]{0,20}:[a-z0-9-]{0,40}:[a-z0-9-]{0,40}:)[0-9]{12}(?::[^ \t\n"',]*)?`, replacement: account},
 		{pattern: `[0-9]{13,}`},                                  // a longer number is not an account id
@@ -263,7 +260,11 @@ var maskRe, maskRules = func() (*regexp.Regexp, []maskRule) {
 // kind in counts (nil = not counted).
 func Mask(text string, counts map[string]int) string {
 	text = maskFirst(text, counts)
-	for _, re := range laterRes {
+	later := laterRes
+	if !strings.Contains(text, "|") && !strings.Contains(text, "<<") {
+		later = later[1:] // every input rule needs a | or a <<
+	}
+	for _, re := range later {
 		text = maskLater(re, text, counts)
 	}
 	return text

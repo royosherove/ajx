@@ -53,12 +53,13 @@ _QUOTED = "(?:\"(?:[^\"\\\\\\n]|\\\\[^\\n])*\"|'[^'\\n]*')[^ \\t\\n,;})\\]]*"   
 _VALUE = "(?:" + _QUOTED + "|[|>][-+]?[ \\t]*\\n(?:[ \\t]+[^\\n]*\\n?)+|[^\\n]+|\\n[^\\n]+)"
 # A value between escaped quotes, as in a JSON text inside a JSON text: \\"value\\".
 _ESCAPED = "\\\\{1,8}\"[^\"\\\\\\n]*(?:\\\\{1,8}[^\"\\\\\\n][^\"\\\\\\n]*)*\\\\{1,8}\""
-# A flag's value: quoted, on the next line after a shell line continuation, or one word.
-_FLAG_VALUE = "(?:" + _QUOTED + "|" + _ESCAPED + "[^ \\t\\n\\]]*|\\\\\\n[ \\t]*[^ \\t\\n]+|[^ \\t\\n\\]]+)"
+# A flag's value: quoted, on the next line after a shell line continuation, or one word. A word that
+# starts with << opens a here-document or is <<<, and a lone < is a redirect: not a value.
+_FLAG_VALUE = "(?:" + _QUOTED + "|" + _ESCAPED + "[^ \\t\\n\\]]*|\\\\\\n[ \\t]*[^ \\t\\n]+|(?:[^ \\t\\n\\]<]|<[^ \\t\\n\\]<])[^ \\t\\n\\]]*)"
 # A command recorded as a list of arguments, ["--password", "value"]: the flag's closing quote and the
 # comma, then the value as the next item of the list.
 _ITEM_END = "\\\\{0,8}[\"'][ \\t\\n]*,[ \\t\\n]*"
-_ITEM = "(?:" + _ESCAPED + "|\"(?:[^\"\\\\\\n]|\\\\[^\\n])*\"|'[^'\\n]*')[^ \\t\\n,;})\\]]*"   # with what is glued to it
+_FLAG_END = "(?:[ \\t]+|" + _ITEM_END + ")"   # between a flag and its value
 _NEXT_ITEM = _ITEM_END + "\\\\{0,8}[\"']"   # from inside one item to inside the next
 _DASHES = "-{4,5} ?"
 _KEY_WORDS = " [A-Za-z0-9 ]{0,40}" + _ci("private") + " " + _ci("key") + "[A-Za-z0-9 ]{0,40} ?-{4,5}"
@@ -110,18 +111,14 @@ MASK_RULES = (
     ("secret", "xox[abeprs]-[A-Za-z0-9-]{10,}", _S),
     ("secret", "AIza[A-Za-z0-9_-]{35}", _S),
     ("secret", "eyJ[A-Za-z0-9_-]{8,500}\\.eyJ[A-Za-z0-9_-]{8,}\\.[A-Za-z0-9_-]*", _S),
-    ("", "--?" + _NAME + "[-_.]" + _ci("stdin") + "[ \\t]*<<", ""),   # --password-stdin <<< value: the input pass reads it
-    ("secret", "(--?" + _NAME + _SECRET_WORDS + _NAME + _ITEM_END + ")" + _ITEM, _S),
-    ("secret", "(--?" + _NAME + _EXACT_WORDS + _ITEM_END + ")" + _ITEM, _S),
-    ("account", "(--?" + _NAME + _ACCOUNT_WORDS + _ITEM_END + ")" + _ITEM, _A),
-    ("secret", "(--?" + _NAME + _SECRET_WORDS + _NAME + "[ \\t]+)" + _FLAG_VALUE, _S),
-    ("secret", "(--?" + _NAME + _EXACT_WORDS + "[ \\t]+)" + _FLAG_VALUE, _S),
+    ("secret", "(--?" + _NAME + _SECRET_WORDS + _NAME + _FLAG_END + ")" + _FLAG_VALUE, _S),
+    ("secret", "(--?" + _NAME + _EXACT_WORDS + _FLAG_END + ")" + _FLAG_VALUE, _S),
     ("secret", "(-u[ \\t]*)[^ \\t\\n:]{1,64}:" + _FLAG_VALUE, _S),
     ("secret", "(" + _SECRET_WORDS + _NAME + _SEP + ")" + _VALUE, _S),
     ("secret", "(" + _EXACT_WORDS + _SEP + ")" + _VALUE, _S),
     # A header whose name ends in -Key, whatever the vendor: X-Acme-Key: value.
     ("secret", "(-" + _ci("key") + "\\\\{0,8}[\"']?\\]?[ \\t]*:[ \\t]*)" + _VALUE, _S),
-    ("account", "(--?" + _NAME + _ACCOUNT_WORDS + "[ \\t]+)" + _FLAG_VALUE, _A),
+    ("account", "(--?" + _NAME + _ACCOUNT_WORDS + _FLAG_END + ")" + _FLAG_VALUE, _A),
     ("account", "(" + _ACCOUNT_WORDS + _SEP + ")" + _VALUE, _A),
     ("account", "(arn:aws[a-z-]{0,20}:[a-z0-9-]{0,40}:[a-z0-9-]{0,40}:)[0-9]{12}(?::[^ \\t\\n\"',]*)?", _A),
     ("", "[0-9]{13,}", ""),   # a longer number is not an account id
@@ -219,7 +216,7 @@ def mask(text, counts=None):
             counts["secret"] = counts.get("secret", 0) + 1
         return groups[0] + _S + "".join(groups[2:])
     text = _MASK.sub(sub, text)
-    for pattern in _LATER:
+    for pattern in _LATER if "|" in text or "<<" in text else _LATER[1:]:   # every input rule needs a | or a <<
         text = pattern.sub(later, text)
     return text
 
