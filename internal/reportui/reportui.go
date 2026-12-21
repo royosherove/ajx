@@ -491,12 +491,64 @@ func ProfileLinks(run M, prefix string) string {
 	return strings.Join(parts, " ")
 }
 
+// NotRecorded is the one phrase for a value that has no record.
+const NotRecorded = "Not recorded"
+
+// splitUnknown gives the recorded (label, value) pairs, and the labels whose
+// value is unknown: those are named once, together.
+func splitUnknown(values [][2]string) (known [][2]string, unknown []string) {
+	for _, v := range values {
+		if v[1] == "unknown" {
+			unknown = append(unknown, v[0])
+		} else {
+			known = append(known, v)
+		}
+	}
+	return known, unknown
+}
+
+// usageNote is the usage status worth showing beside a missing token count:
+// nothing when it only says "unavailable".
+func usageNote(status any) any {
+	if !util.Truthy(status) || strings.ToLower(pyfmt.Str(status)) == "unavailable" {
+		return ""
+	}
+	return status
+}
+
+// durationOr and numberOr format a recorded value, and give missing for nil.
+func durationOr(v any, missing string) string {
+	if v == nil {
+		return missing
+	}
+	return Duration(v)
+}
+
+func numberOr(v any, missing string) string {
+	if v == nil {
+		return missing
+	}
+	return Number(v)
+}
+
+// pairOr is "3 / 1"; a dash for the one part with no record; missing when
+// neither was recorded.
+func pairOr(first, second any, missing string) string {
+	if first == nil && second == nil {
+		return missing
+	}
+	return numberOr(first, "—") + " / " + numberOr(second, "—")
+}
+
 // ConfigurationOverview is the one-line configuration summary.
 func ConfigurationOverview(run M) string {
-	values := ConfigurationValues(run)
+	known, unknown := splitUnknown(ConfigurationValues(run)[:4])
 	parts := make([]string, 0, 4)
-	for _, v := range values[:4] {
+	for _, v := range known {
 		parts = append(parts, v[0]+": "+v[1])
+	}
+	if len(unknown) > 0 {
+		parts = append(parts, NotRecorded+": "+strings.Join(unknown, ", "))
 	}
 	return `<p class="small">` + Esc(strings.Join(parts, " · ")) + `. <a href="#configuration">Configuration and coverage</a></p>`
 }
@@ -615,10 +667,19 @@ func ConfigurationSection(run M) string {
 	var b strings.Builder
 	b.WriteString(`<section class="section" id="configuration"><h2>Execution environment and agent configuration</h2>`)
 	b.WriteString(`<div class="panel"><dl class="detail-grid">`)
-	for _, v := range ConfigurationValues(run) {
+	// Cleanup has a badge of its own further down, so an unknown cleanup is not named in the shared line too.
+	values := ConfigurationValues(run)
+	known, unknown := splitUnknown(values[:6])
+	if values[6][1] != "unknown" {
+		known = append(known, values[6])
+	}
+	for _, v := range known {
 		b.WriteString(`<div><dt>` + Esc(v[0]) + `</dt><dd>` + Esc(v[1]) + `</dd></div>`)
 	}
 	b.WriteString("</dl>")
+	if len(unknown) > 0 {
+		b.WriteString(`<p class="small muted">` + NotRecorded + ` for this run: ` + Esc(strings.Join(unknown, ", ")) + `.</p>`)
+	}
 	b.WriteString(`<p class="small">Declared settings express intent. Enforced describes a reported control; observed ` +
 		`describes recorded checks or telemetry. Missing evidence remains unknown. ` +
 		`A private HOME or isolated harness configuration is not a filesystem sandbox.</p>`)
@@ -733,11 +794,16 @@ func SummaryStrip(run, summary M) string {
 		k, v string
 		note any
 	}
+	elapsed, tokens := durationOr(summary["elapsed_seconds"], NotRecorded), numberOr(summary["output_tokens"], NotRecorded)
+	usage := usageNote(summary["usage_status"])
+	if summary["output_tokens"] != nil {
+		usage = util.Or(summary["usage_status"], "Coverage unavailable")
+	}
 	items := []item{
 		{"Task outcome", Status(run["task_outcome_verified"]), util.Or(run["verification_scope"], "No verification recorded")},
-		{"Product version", Esc(util.Or(product["version"], "Unknown")), product["name"]},
-		{"Task wall clock", Esc(Duration(summary["elapsed_seconds"])), "Execution window only"},
-		{"Output tokens", Esc(Number(summary["output_tokens"])), util.Or(summary["usage_status"], "Coverage unavailable")},
+		{"Product version", Esc(util.Or(product["version"], NotRecorded)), product["name"]},
+		{"Task wall clock", Esc(elapsed), "Execution window only"},
+		{"Output tokens", Esc(tokens), usage},
 	}
 	var b strings.Builder
 	b.WriteString(`<dl class="summary-strip">`)
@@ -776,16 +842,32 @@ func AskCard(ask M, index int, prefix string, compact bool) string {
 		Esc(measured["tool_calls"]), Esc(measured["failed_tool_calls"]))
 	title := `<a href="` + Esc(target) + `">` + Esc(util.Or(ask["title"], "Untitled ask")) + `</a>`
 	if compact {
+		// A missing token count is said once for the run, not on every ask.
+		var parts []string
+		if measured["span_seconds"] != nil {
+			parts = append(parts, Esc(Duration(measured["span_seconds"]))+" span")
+		}
+		if measured["tool_calls"] != nil {
+			parts = append(parts, Esc(Number(measured["tool_calls"]))+" calls")
+		}
+		if measured["output_tokens"] != nil {
+			parts = append(parts, Esc(Number(measured["output_tokens"]))+" output tokens")
+		}
+		costs := strings.Join(parts, " · ")
+		if costs == "" {
+			costs = "No measurements recorded"
+		}
 		return `<article class="ask" ` + attrs + `>
 <h4 class="ask-title"><span class="mono">` + Esc(aid) + `</span>` + title + `</h4>` + tags + `
 <p class="requested">` + Esc(ask["requested_behavior"]) + `</p>
-<p class="compact-cost">` + Esc(Duration(measured["span_seconds"])) + ` span · ` + Esc(Number(measured["tool_calls"])) +
-			` calls · ` + Esc(Number(measured["output_tokens"])) + ` output tokens</p>
+<p class="compact-cost">` + costs + `</p>
 <div class="links">` + refs + `</div></article>`
 	}
-	facts := [][2]string{{"Linked-event span", Duration(measured["span_seconds"])},
-		{"Tool calls / failed", Number(measured["tool_calls"]) + " / " + Number(measured["failed_tool_calls"])},
-		{"Output tokens", Number(measured["output_tokens"])}}
+	facts := [][2]string{{"Linked-event span", durationOr(measured["span_seconds"], NotRecorded)},
+		{"Tool calls / failed", pairOr(measured["tool_calls"], measured["failed_tool_calls"], NotRecorded)}}
+	if measured["output_tokens"] != nil {
+		facts = append(facts, [2]string{"Output tokens", Number(measured["output_tokens"])})
+	}
 	var costs strings.Builder
 	costs.WriteString(`<dl class="ask-cost">`)
 	for _, f := range facts {
@@ -1393,15 +1475,28 @@ func MatrixBody(spec M, rows, cells []M, consistency M, registers map[string]M, 
 		profiles := ConfigurationValues(row)
 		// Known profile facts keep a line each; unknown ones share one quiet line.
 		var header, unknown []string
-		for _, p := range profiles[:4] {
-			if p[1] == "unknown" {
-				unknown = append(unknown, Esc(p[0]))
-			} else {
-				header = append(header, Esc(p[0])+": "+Esc(p[1]))
-			}
+		version := ""
+		if util.Truthy(row["product_version"]) {
+			version = " " + Esc(row["product_version"])
+		} else {
+			unknown = append(unknown, "Product version")
+		}
+		known, unknownProfiles := splitUnknown(profiles[:4])
+		for _, p := range known {
+			header = append(header, Esc(p[0])+": "+Esc(p[1]))
+		}
+		for _, label := range unknownProfiles {
+			unknown = append(unknown, Esc(label))
 		}
 		if len(unknown) > 0 {
-			header = append(header, `<span class="run-unknown">Unknown: `+strings.Join(unknown, ", ")+`</span>`)
+			header = append(header, `<span class="run-unknown">`+NotRecorded+`: `+strings.Join(unknown, ", ")+`</span>`)
+		}
+		tokens := `<dd>` + NotRecorded + `</dd></div>`
+		if note := usageNote(row["usage_status"]); note != "" {
+			tokens = `<dd>` + NotRecorded + ` <span class="small muted">(` + Esc(note) + `)</span></dd></div>`
+		}
+		if row["output_tokens"] != nil {
+			tokens = `<dd>` + Esc(Number(row["output_tokens"])) + ` <span class="small muted">(` + Esc(util.Or(row["usage_status"], "unavailable")) + `)</span></dd></div>`
 		}
 		pick := `<label class="select-run js-only"><input type="checkbox" data-select-run checked>` + Esc(row["run_id"]) + `</label>`
 		if single {
@@ -1409,13 +1504,13 @@ func MatrixBody(spec M, rows, cells []M, consistency M, registers map[string]M, 
 		}
 		out = append(out, fmt.Sprintf(`<article class="run-card" data-item data-order="%d" data-kinds="%s" `, i, Esc(row["harness"]))+
 			fmt.Sprintf(`data-asks="%d" data-elapsed="%s" data-failed="%s">`, len(asks), Esc(row["elapsed_seconds"]), Esc(row["failed_tool_calls"]))+
-			`<header><p class="run-verdict">`+Status(row["verified"])+`</p>`+pick+`<h3>`+Esc(product)+` `+Esc(util.Or(row["product_version"], "unknown version"))+`</h3>`+
+			`<header><p class="run-verdict">`+Status(row["verified"])+`</p>`+pick+`<h3>`+Esc(product)+version+`</h3>`+
 			`<div class="run-config"><strong>`+Esc(row["harness"])+`</strong><br>`+Esc(model)+`<br>`+
 			Esc(row["config"])+` configuration · `+Esc(row["run_id"])+`<br>`+strings.Join(header, "<br>")+`</div>`+
 			`<dl class="run-facts"><div><dt>Task time</dt>`+
-			`<dd>`+Esc(Duration(row["elapsed_seconds"]))+`</dd></div><div><dt>Output tokens</dt>`+
-			`<dd>`+Esc(Number(row["output_tokens"]))+` <span class="small muted">(`+Esc(util.Or(row["usage_status"], "unavailable"))+`)</span></dd></div>`+
-			`<div><dt>Tool calls / failed</dt><dd>`+Esc(Number(row["tool_calls"]))+` / `+Esc(Number(row["failed_tool_calls"]))+`</dd></div>`+
+			`<dd>`+Esc(durationOr(row["elapsed_seconds"], NotRecorded))+`</dd></div><div><dt>Output tokens</dt>`+
+			tokens+
+			`<div><dt>Tool calls / failed</dt><dd>`+Esc(pairOr(row["tool_calls"], row["failed_tool_calls"], NotRecorded))+`</dd></div>`+
 			`<div><dt>Human gates</dt><dd>`+pyfmt.Str(row["gates"])+`</dd></div></dl></header><div class="run-asks">`)
 		if pyfmt.Equal(row["review_status"], "incomplete") {
 			out = append(out, `<div class="notice bad">Review incomplete. Do not interpret an empty register as a clean run.</div>`)
@@ -1461,7 +1556,7 @@ func MatrixBody(spec M, rows, cells []M, consistency M, registers map[string]M, 
 		measurements = "Run measurements"
 	}
 	out = append(out, `<section class="section" id="measurements"><h2>`+measurements+`</h2>`+
-		`<p class="section-intro">Complete run measurements. Missing telemetry stays unavailable. `+
+		`<p class="section-intro">Complete run measurements. A dash (—) means the value was not recorded. `+
 		`Output tokens use each model’s tokenizer; provider dollars and credits keep separate units.</p>`+
 		`<p class="scroll-hint" data-scroll-hint>Scroll the table sideways to see all 12 columns.</p>`+
 		`<div class="table-wrap" tabindex="0" role="region" aria-label="`+measurements+` table"><table><thead><tr>`)
@@ -1482,18 +1577,42 @@ func MatrixBody(spec M, rows, cells []M, consistency M, registers map[string]M, 
 		if CleanupProblem(row["environment_cleanup"]) {
 			cleanupTone = "bad"
 		}
+		dash := func(value string) string {
+			if value == "unknown" {
+				return "—"
+			}
+			return Esc(value)
+		}
+		measure := func(key string) string {
+			if row[key] == nil {
+				return "—"
+			}
+			return Esc(Number(row[key]))
+		}
+		backend, extensions := "", ""
+		if profiles[1] != "unknown" {
+			backend = `<small>` + Esc(profiles[1]) + `</small>`
+		}
+		for i, kind := range []string{"Skills", "Plugins", "Hooks"} {
+			if profiles[3+i] != "unknown" {
+				extensions += `<small>` + kind + ` (declared): ` + Esc(profiles[3+i]) + `</small>`
+			}
+		}
+		usage := row["usage_status"]
+		if row["output_tokens"] == nil {
+			usage = usageNote(usage)
+		}
 		values := []string{
-			`<a class="mono" href="` + prefix + `report.html">` + Esc(row["run_id"]) + `</a><small>` + Esc(row["product_version"]) + `</small>`,
+			`<a class="mono" href="` + prefix + `report.html">` + Esc(row["run_id"]) + `</a><small>` + Esc(util.Or(row["product_version"], "—")) + `</small>`,
 			Esc(row["harness"]) + `<small>` + Esc(util.Or(row["model_id"], row["model_requested"], "default")) + `</small>`,
-			Esc(profiles[0]) + `<small>` + Esc(profiles[1]) + `</small>` +
+			dash(profiles[0]) + backend +
 				`<small><a href="` + prefix + `report.html#configuration">Capabilities and limits</a></small>`,
-			Esc(profiles[2]) + `<small>Skills (declared): ` + Esc(profiles[3]) + `</small>` +
-				`<small>Plugins (declared): ` + Esc(profiles[4]) + `</small><small>Hooks (declared): ` + Esc(profiles[5]) + `</small>`,
+			dash(profiles[2]) + extensions,
 			Badge(profiles[6], cleanupTone),
-			Status(row["verified"]), Esc(Duration(row["elapsed_seconds"])),
-			Esc(Number(row["tool_calls"])) + ` / ` + Esc(Number(row["failed_tool_calls"])) + `<small>` + Esc(row["tool_status"]) + `</small>`,
-			Esc(Number(row["output_tokens"])) + `<small>` + Esc(row["usage_status"]) + `</small>`,
-			pyfmt.Str(row["asks"]), Esc(Number(row["cost_estimate_usd"])), Esc(Number(row["credits"]))}
+			Status(row["verified"]), Esc(durationOr(row["elapsed_seconds"], "—")),
+			Esc(pairOr(row["tool_calls"], row["failed_tool_calls"], "—")) + `<small>` + Esc(row["tool_status"]) + `</small>`,
+			measure("output_tokens") + `<small>` + Esc(usage) + `</small>`,
+			pyfmt.Str(row["asks"]), measure("cost_estimate_usd"), measure("credits")}
 		var tr strings.Builder
 		tr.WriteString("<tr>")
 		for _, v := range values {
