@@ -170,6 +170,114 @@ class StatusWithoutSecretsTest(OfflineTrialCase):
         (unrelated / "matrix-plan.json").write_text("{}")
         self.assertEqual(self._status_lines(str(unrelated)), ["No runs yet."])
 
+    def _run_cli(self, *argv):
+        import contextlib
+        import io
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            code = cli().main(list(argv))
+        return code, out.getvalue(), err.getvalue()
+
+    def test_a_trial_file_that_cannot_be_read_as_a_trial_is_a_trial_file_error_in_every_command(self):
+        path = bedrock_trial(self.root, auth_env=self.REFERENCES)
+        good = path.read_bytes()
+        resolved = path.resolve()
+        broken = {
+            "syntax": (b"[trial\nid = 'x'\n", "Expected ']' at the end of a table declaration (at line 1, column 7)"),
+            "binary": (b"\xb2\x00\xff\xfe not text", f"trial file {resolved} is not valid UTF-8"),
+            "utf-16": (good.decode().encode("utf-16"), f"trial file {resolved} is not valid UTF-8"),
+            "mark, then a syntax error": (b"\xef\xbb\xbf[trial\n", None),
+            "trial is no table": (b"trial = 5\n", "'int' object is not iterable"),
+            "empty": (b"", "trial.id must be a short lowercase slug"),
+            "endless": (good.replace(b"[trial]", b"[trial]\norder_seed = inf"), "trial.order_seed must be an integer"),
+            "deep": (b"x = " + b"[" * 3000 + b"]" * 3000, None),
+        }
+        commands = (["status"], ["validate"], ["report", "--no-synthesis"], ["export", "--run", "demo-r1"],
+                    ["run", "--dry-run"], ["doctor", "--offline"])
+        for name, (data, message) in broken.items():
+            path.write_bytes(data)
+            for command in commands:
+                with self.subTest(file=name, command=command[0]):
+                    code, out, err = self._run_cli(command[0], str(path), *command[1:])
+                    self.assertEqual((code, out), (2, ""), err)
+                    self.assertTrue(err.startswith("trial file error: ") and err.count("\n") == 1, err)
+                    if message:
+                        self.assertEqual(err, f"trial file error: {message}\n")
+            with self.subTest(file=name, command="status of the trial folder"):
+                self.assertEqual(self._run_cli("status", str(path.parent))[0], 2)
+        path.unlink()
+        path.mkdir()   # a folder named trial.toml
+        with self.assertRaises(specmod.SpecError) as raised:
+            specmod.load(path)
+        self.assertEqual(str(raised.exception), f"cannot read trial file {resolved}: read {resolved}: is a directory")
+        path.rmdir()
+        path.write_bytes(good)
+        if os.geteuid() != 0:   # root reads any file
+            path.chmod(0)
+            self.addCleanup(path.chmod, 0o644)
+            code, out, err = self._run_cli("validate", str(path))
+            self.assertEqual((code, out, err), (
+                2, "", f"trial file error: cannot read trial file {resolved}: open {resolved}: permission denied\n"))
+
+    def test_a_task_prompt_that_cannot_be_read_is_a_trial_file_error(self):
+        path = bedrock_trial(self.root, auth_env=self.REFERENCES)
+        prompt = (self.root / "task.md").resolve()
+        prompt.write_bytes(b"caf\xe9")
+        self.assertEqual(self._run_cli("validate", str(path)),
+                         (2, "", f"trial file error: task prompt {prompt} is not valid UTF-8\n"))
+        prompt.unlink()
+        prompt.mkdir()
+        self.assertEqual(self._run_cli("status", str(path)), (
+            2, "", f"trial file error: cannot read task prompt {prompt}: read {prompt}: is a directory\n"))
+
+    def test_a_plugin_that_fails_to_load_is_not_reported_as_a_trial_file_error(self):
+        path = bedrock_trial(self.root, auth_env=self.REFERENCES)
+        (self.root / "plugins").mkdir()
+        (self.root / "plugins" / "broken.py").write_text("raise ValueError('a bug in the plugin')\n")
+        with self.assertRaises(ValueError) as raised:
+            specmod.load(path, cleanup_only=True)
+        self.assertNotIsInstance(raised.exception, specmod.SpecError)
+
+    def test_status_says_so_when_runs_is_not_a_folder(self):
+        path = bedrock_trial(self.root, auth_env=self.REFERENCES)
+        out = (self.root / "results").resolve()
+        out.mkdir()
+        (out / "runs").write_text("not a folder")
+        self.assertEqual(self._run_cli("status", str(path)), (
+            2, "", f"trial file error: cannot read matrix runs in {out}: open {out / 'runs'}: not a directory\n"))
+        loop = self.root / "loop.toml"
+        loop.symlink_to(loop)   # no trial and no folder: the header only, as before
+        self.assertEqual(self._run_cli("status", str(loop))[::2], (0, ""))
+
+    def test_a_trial_file_in_a_folder_that_may_not_be_searched_is_not_found(self):
+        path = bedrock_trial(self.root, auth_env=self.REFERENCES).resolve()
+        if os.geteuid() == 0:
+            self.skipTest("root may search any folder")
+        self.root.chmod(0)
+        self.addCleanup(self.root.chmod, 0o755)
+        with self.assertRaisesRegex(specmod.SpecError, "^trial file not found: "):
+            specmod.load(path)
+
+    def test_a_byte_order_mark_before_the_trial_is_skipped(self):
+        path = bedrock_trial(self.root, auth_env=self.REFERENCES)
+        plain = self._status_lines(str(path))
+        path.write_bytes(b"\xef\xbb\xbf" + path.read_bytes())
+        self.assertEqual(self._status_lines(str(path)), plain)
+        self.assertEqual(specmod.load(path, cleanup_only=True)["trial"]["id"], "coordinator")
+
+    def test_status_does_not_list_a_plain_file_in_the_runs_folder_as_a_run(self):
+        path = bedrock_trial(self.root, auth_env=self.REFERENCES)
+        runs = self.root / "results" / "runs"
+        runs.mkdir(parents=True)
+        (runs / ".DS_Store").write_bytes(b"\x00\x01")
+        self.assertEqual(self._status_lines(str(path))[0].split(".")[0], "No runs yet")
+        self.assertEqual(self._status_lines(str(self.root / "results")), ["No runs yet."])
+        (runs / "demo-r1").mkdir()
+        (runs / "demo-r1" / "state.json").write_text(json.dumps({"stages": {"prepare": {"status": "done"}}}))
+        (runs / "linked-r1").symlink_to(runs / "demo-r1", target_is_directory=True)
+        lines = self._status_lines(str(path))
+        self.assertEqual([line.split()[0] for line in lines], ["demo-r1", "linked-r1"])
+
 
 class BedrockRegionMirrorTest(OfflineTrialCase):
     """botocore reads AWS_DEFAULT_REGION while Claude Code and the AWS CLI read AWS_REGION: a claude-bedrock
