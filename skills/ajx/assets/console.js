@@ -2019,11 +2019,15 @@
       }
       return out.map((x) => x + (/[.!?:]$/.test(x) ? "" : "."));
     }
+    // What the Start card does with the setup check's warnings. "ask": read them and tick the box. "notes": the same
+    // words with nothing to tick, as while a run is on: that run was started past them already.
+    const warnKind = (r, running) => !(r.current && (r.warnings || []).length) ? "" : r.needs_ack && !running ? "ask" : "notes";
+
     function paintStart() {
       const s = P.snap, r = s.readiness, st = P.stale
         ? { disabled: true, label: startState(s).label, reason: "trial.toml changed on disk while you were editing. Press Reload first, so you approve the plan you can see." }
         : startState(s), warns = r.current ? r.warnings || [] : [], active = ACTIVE.includes(s.process.state);
-      const ack = warns.length && r.needs_ack;
+      const running = s.process.state === "running" || s.process.state === "stopping", ack = warnKind(r, running) === "ask";
       let head;
       if (r.status === "checking") head = h("div", { class: "okbox", text: "Checking the setup…" });
       else if (!r.current) head = h("div", { class: "cp-small", text: r.status === "unknown" ? "Not checked yet. Start checks the setup first." : "The plan changed since the last check. Start checks it again first." });
@@ -2043,7 +2047,7 @@
             list, h("div", {}, "Not sure? ", ask, " before you accept."),
             h("label", {}, h("input", { type: "checkbox", "data-key": "cp-accept", checked: ui.acceptWarnings || null, onchange: (e) => { ui.acceptWarnings = e.target.checked; paintStart(); } }),
               h("span", { text: "I accept these warnings for this run" })))
-        : h("div", { class: "notebox" }, h("b", { text: "Notes from the setup check: " }), list);
+        : h("div", { class: "notebox" }, h("b", { text: r.needs_ack ? "Warnings from the setup check, for the run in progress: " : "Notes from the setup check: " }), list);
       const m = P.saved, mine = (m.workers || []).some((w) => kindOf(m, w) !== "container"), sim = simulated(m);
       const budget = String(m.run.budget ?? "").trim();
       const facts = h("ul", { class: "cp-facts" },
@@ -2056,7 +2060,7 @@
             : h("li", {}, `Model calls can cost money. ${budget ? `Budget: $${budget} per attempt (${budgetHint(m).replace(/^Optional\. /, "")})` : "No budget is set; the time limit is the cap."} `,
                 h("button", { type: "button", class: "link", onclick: () => openNode("run", { force: true }) }, budget ? "Change the limits" : "Set the limits")),
         h("li", { text: "You can stop it on the Live tab. Closing this page does not stop it." }));
-      const running = s.process.state === "running" || s.process.state === "stopping", done = !active && s.output.blocker_kind === "complete";
+      const done = !active && s.output.blocker_kind === "complete";
       swap(P.startEl, [
         h("div", { class: "cp-srow" }, h("h3", { text: running ? "Running" : done ? "Finished" : "Start" })),
         head, warnBox,

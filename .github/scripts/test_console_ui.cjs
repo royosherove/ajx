@@ -44,7 +44,7 @@ function components() {
   // The Plan tab's pure helpers: what the short list and the Start card say.
   const shared = "shared: { envName,";
   assert.equal(script.split(shared).length, 2, "expected the Plan module's shared helpers");
-  script = script.replace(shared, "plan: { warnLines, gloss, totalText, budgetHint, simulated }, " + shared);
+  script = script.replace(shared, "plan: { warnLines, gloss, totalText, budgetHint, simulated, warnKind }, " + shared);
   script += "\nglobalThis.components = { runStage, stageStatus, verificationBadge, verificationWarning, verifyText, modelHint, Live, Results, Coach };\n})();";
   const context = {
     Node, URLSearchParams, location: { hash: "" },
@@ -160,6 +160,17 @@ test("a readiness warning is shown as short lines, with plain words for the comm
   assert.match(gloss(doctor), /^In short: /);
   assert.deepEqual(Array.from(warnLines("install a tool, e.g. Homebrew v1.2. Then aws CLI works")), ["install a tool, e.g. Homebrew v1.2.", "Then aws CLI works."]);
   assert.equal(gloss("shell startup files are inherited"), null, "an unknown warning gets no invented summary");
+});
+
+test("a run in progress leaves no warning to accept on the Start card", () => {
+  const { warnKind } = ui.Coach.plan;
+  const r = { current: true, needs_ack: true, warnings: ["shell startup files are inherited"] };
+  assert.equal(warnKind(r, false), "ask", "before Start: read it and tick the box");
+  assert.equal(warnKind(r, true), "notes", "while it runs: the words stay, the box to tick goes");
+  assert.equal(warnKind({ ...r, needs_ack: false }, false), "notes");
+  assert.equal(warnKind({ ...r, current: false }, false), "", "a check of an older plan says nothing about this one");
+  assert.equal(warnKind({ current: true, needs_ack: true, warnings: [] }, false), "");
+  assert.equal(warnKind({ current: true, needs_ack: true }, true), "");
 });
 
 test("the limit row says how much work Start asks for", () => {
