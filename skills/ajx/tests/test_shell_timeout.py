@@ -9,6 +9,7 @@ import tempfile
 import threading
 import time
 import unittest
+import weakref
 from pathlib import Path
 from unittest import mock
 
@@ -181,23 +182,17 @@ class OnlyItsOwnGroup(ShellTimeoutCase):
         killpg.assert_not_called()
 
     def test_no_signal_once_the_shell_is_collected(self):
-        # A collected pid can be handed to another process: from then on ajx sends nothing.
-        recorded = subprocess.Popen(["true"], start_new_session=True)
-        recorded.wait()
-        with mock.patch.object(util.os, "killpg") as killpg:
-            util._stop_shell_group(recorded)
-        killpg.assert_not_called()
+        # A collected pid can be handed to another process: a stop that comes then sends nothing.
+        def attempt():
+            threading.Timer(0.1, util.request_stop).start()
+            with self.assertRaises(KeyboardInterrupt):
+                run_shell("kill -INT $$", self.tmp, timeout=30)
 
-    @unittest.skipUnless(hasattr(os, "waitid"), "needs os.waitid")
-    def test_no_signal_when_the_shell_was_collected_but_not_yet_recorded(self):
-        # An interruption can land between the two steps: Popen does not know yet, the system does.
-        unrecorded = subprocess.Popen(["true"], start_new_session=True)
-        os.waitpid(unrecorded.pid, 0)
-        self.assertIsNone(unrecorded.returncode)
         with mock.patch.object(util.os, "killpg") as killpg:
-            util._stop_shell_group(unrecorded)
+            thread = threading.Thread(target=attempt)
+            thread.start()
+            thread.join(30)
         killpg.assert_not_called()
-        unrecorded.returncode = 0  # nothing left for Popen to collect
 
     def test_the_time_limit_signals_the_shell_group_and_nothing_else(self):
         real, seen = os.killpg, []
@@ -272,6 +267,33 @@ class CancelLeavesNothing(ShellTimeoutCase):
         time.sleep(0.5)
         if self.pidfile.exists():  # stopped before its child even started is fine too
             self.assertTrue(_gone(self._child_pid()))
+
+    def test_a_stop_that_python_would_drop_still_ends_the_command(self):
+        # Python drops an exception raised in a weakref callback ("Exception ignored in"), and thread
+        # objects bring such callbacks. The signal lands in one here.
+        def stop(signum, frame):
+            raise KeyboardInterrupt
+
+        class Thing:
+            pass
+
+        real = util._drained
+        refs = []
+
+        def drained(*args):
+            thing = Thing()
+            refs.append(weakref.ref(thing, lambda _: os.kill(os.getpid(), signal.SIGTERM)))
+            del thing
+            return real(*args)
+
+        self.addCleanup(signal.signal, signal.SIGTERM, signal.signal(signal.SIGTERM, stop))
+        began = time.monotonic()
+        with mock.patch.object(util, "_drained", side_effect=drained), self.assertRaises(KeyboardInterrupt):
+            run_shell(f"{self.child} | cat", self.tmp, timeout=20)
+        self.assertLess(time.monotonic() - began, 10)
+
+    def test_a_shell_that_closed_its_output_stops_too(self):
+        self._cancel(signal.SIGTERM, f"exec >&- 2>&-; {self.child}")
 
     def test_a_default_term_or_hangup_stops_the_command_and_keeps_its_exit_code(self):
         # ajx doctor and validate leave these signals alone.
