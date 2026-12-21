@@ -643,7 +643,6 @@ class Run:
 
     def _teardown_commands(self, ctx, results):
         """Stop what the worker left running, then run each [[teardown]] command. False: no workspace."""
-        self._stop_runner_worker()
         pid = (self.state.get("execute") or {}).get("pid")
         if pid and self.status("execute") == "done" and not self.state["execute"].get("reaped"):
             kill_group(int(pid))  # servers the agent left running were kept alive for verification
@@ -666,6 +665,7 @@ class Run:
         ctx = self.ctx()
         results = []
         retry = "teardown,release,render,archive" if self.environment_profile else "teardown,render"
+        earlier = self.state.get("teardown")
         if self.spec["teardown"]:
             # Until every command has finished, the cleanup is unfinished. A stop that cuts it
             # (a second Ctrl-C, a signal) leaves this record, so nothing reads it as confirmed:
@@ -676,6 +676,14 @@ class Run:
                 write_json(self.run_dir / "teardown.json", results)
             self.save()
         try:
+            try:
+                self._stop_runner_worker()
+            except RuntimeError:
+                # No command was started: keep what an earlier cleanup recorded, else say it did not run.
+                self.state["teardown"] = earlier or {"status": "skipped",
+                                                     "reason": "worker termination is unconfirmed"}
+                self.save()
+                raise
             ran = self._teardown_commands(ctx, results)
         except KeyboardInterrupt:
             if self.spec["teardown"]:

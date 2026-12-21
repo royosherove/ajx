@@ -147,6 +147,7 @@ class DockerRunnerStopTest(StandInDockerCase):
                 for stage in ("verify", "teardown", "archive"):
                     self.assertEqual(state["stages"][stage]["status"], "error", stage)
                 self.assertFalse(state.get("archived"))
+                self.assertEqual(state["teardown"]["status"], "skipped")  # it never started, so it was not cut
                 self.assertIn("docker rm -f ", "\n".join(logs))
                 self.assertEqual(len(self.alive()), 1)
                 # Docker answers again: the same command ends the recorded container, then tears down.

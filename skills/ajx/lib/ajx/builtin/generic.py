@@ -266,6 +266,9 @@ class DockerRunner(Runner):
         stopped = self.stop_worker(ctx)
         if stopped and not stopped["confirmed"]:
             raise RuntimeError(f"refusing to start another container: {stopped['reason']}")
+        execution = (ctx.get("state") or {}).get("execute")
+        if stopped and execution:
+            execution["runner_stop"] = stopped  # an earlier "not confirmed" is no longer true
         image = str(self.conf["image"])
         if _docker(env, 10, "image", "inspect", image)[0] != 0:
             # Pull first, where a cancel can end the docker client and leave nothing behind.
