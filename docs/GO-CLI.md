@@ -272,7 +272,7 @@ profile checks about its own credentials: a login file, a required variable.
 `validate` and `run --dry-run` warn, without changing the exit code, when the
 task prompt still holds the placeholder text that `ajx init` wrote, and when
 the trial has no `[[verify]]` check, so that no run could be verified, and for
-each shell check that can never fail (`true`, `:`, `exit 0`, `/bin/true`,
+each plain shell check that can never fail (`true`, `:`, `exit 0`, `/bin/true`,
 `echo ...`). The text dry run prints these warnings on stderr, so stdout stays
 the plan. `init --check` gives the last warning too: as a note on stderr, and
 in `warnings[]` with `--json`.

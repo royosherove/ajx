@@ -116,7 +116,7 @@ func TestCleanupOnlyDryRunHasNoCheckWarning(t *testing.T) {
 	}
 }
 
-const neverFailsMark = " always passes, so it cannot show whether the task succeeded"
+const neverFailsMark = ", so it cannot show whether the task succeeded; check the outcome instead"
 
 // trialWith writes a trial with the given [[verify]] blocks and returns its file.
 func trialWith(t *testing.T, verify string) string {
@@ -150,7 +150,7 @@ func TestCheckThatNeverFailsWarnsEverywhere(t *testing.T) {
 				t.Fatalf("init --json must carry one warning: %d %s", code, out)
 			}
 			want := util.S(warnings[0]["text"])
-			if !strings.HasPrefix(want, "the check "+spec.Repr(strings.TrimSpace(check))+neverFailsMark) {
+			if !strings.HasPrefix(want, "the check "+spec.Repr(strings.TrimSpace(check))+" always passes") {
 				t.Fatalf("the warning must name the check: %s", want)
 			}
 			if strings.Count(errText, "note: "+want+"\n") != 1 {

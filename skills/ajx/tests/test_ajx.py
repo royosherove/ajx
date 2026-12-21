@@ -866,7 +866,11 @@ class ReviewRegressionTest(unittest.TestCase):
             "true\ntest -f out": False, "echo ok | grep ok": False, "echo ok > out.txt": False, "echo $(cat out)": False,
             "echo `cat out`": False, "printf": False, "printf %d x": False, "printf '\\x'": False, 'echo "open': False,
             "echo it's": False, "": False, "   ": False, "cmp -s out.csv expected.csv": False, "grep -q true out.txt": False,
-            "! true": False, "X=1 true": False, "(true)": False, "{ true; }": False}
+            "! true": False, "X=1 true": False, "(true)": False, "{ true; }": False,
+            "true\n": True, "\n exit 0\n": True, "true\r": False, "\f:\v": False, "exit\r": False, "/bin/true\f": False,
+            "echo\v": False, 'echo "\'"\'': False, 'true "\'"\'': False, 'echo \\"a"': False, 'echo "a\'" \'b': False,
+            "echo a\\ b": False, "printf --": False, "printf -x": False, "printf -v 1x foo": False,
+            "echo caf\u00e9": False, "echo a\u00a0b": False, "true \u2028": False, "echo \x01": False}
         for cmd, want in cases.items():
             with self.subTest(cmd):
                 self.assertEqual(specmod.never_fails(cmd), want)
@@ -874,7 +878,7 @@ class ReviewRegressionTest(unittest.TestCase):
     def test_validate_and_dry_run_warn_on_check_that_never_fails(self):
         import contextlib, io
         cli = _cli()
-        mark = " always passes, so it cannot show whether the task succeeded"
+        mark = ", so it cannot show whether the task succeeded; check the outcome instead"
         for body, count in (('[[verify]]\nrun = "true"\n', 1), ('[[verify]]\nname = "done"\nrun = " exit 0 "\n', 1),
                             ('[[verify]]\nrun = ":"\n[[verify]]\nrun = "/bin/true"\n', 2),
                             ('[[verify]]\nrun = "true"\n[[verify]]\nrun = "test -s out.txt"\n', 1),
@@ -891,6 +895,9 @@ class ReviewRegressionTest(unittest.TestCase):
                     shown = {"out": output, "err": diagnostic}[stream].getvalue()
                     self.assertEqual(shown.count(mark), count, shown)
                     self.assertEqual(sum(1 for line in shown.split("\n") if line.startswith("WARNING the check ")), count)
+                if "/bin/true" in body:  # a path exists only on some systems (/bin/true does not on macOS)
+                    self.assertIn("WARNING the check '/bin/true' always passes where that command exists, so it cannot show "
+                                  "whether the task succeeded; check the outcome instead", shown)
                 if body.startswith('[[verify]]\nrun = "true"\n') and count:
                     self.assertIn("WARNING the check 'true' always passes, so it cannot show whether the task succeeded; "
                                   "check the outcome instead (for example a file the task creates, or a command that "
