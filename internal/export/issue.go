@@ -116,7 +116,7 @@ var laterRes, maskedAlreadyRe, uuidHeadRe = func() ([]*regexp.Regexp, *regexp.Re
 		`(sshpass[ \t]+(?:(?:-v|-P[ \t]*[^ \t\n]+)[ \t]+){0,3}-p[ \t]*)` + value,
 		"(" + edge + `(?:docker|podman|nerdctl|buildah|skopeo|oras|helm|oc|az|cf)(?:\.exe)?(?:[ \t]+[^ \t\n;|&]+){0,3}?[ \t]+login` +
 			"(?:" + gap + line + ")??" + gap + `-p[ \t]*)` + value, // also helm registry login, az acr login
-		"(" + edge + `(?:mysql|mariadb)(?:-?(?:dump|admin|import|check|show)|sh)?(?:\.exe)?` +
+		"(" + edge + `(?:mysql|mariadb)(?:-?(?:dump|admin|import|check|show|pump|binlog|slap)|sh)?(?:\.exe)?` +
 			"(?:" + gap + line + ")??" + gap + "-p)" + value, // -p VALUE, with a space, names a database
 	}, "|")
 	tokens := strings.Join([]string{

@@ -134,7 +134,7 @@ P_RULES = (
     "(sshpass[ \\t]+(?:(?:-v|-P[ \\t]*[^ \\t\\n]+)[ \\t]+){0,3}-p[ \\t]*)" + _P_VALUE,
     "(" + _EDGE + "(?:docker|podman|nerdctl|buildah|skopeo|oras|helm|oc|az|cf)(?:\\.exe)?(?:[ \\t]+[^ \\t\\n;|&]+){0,3}?[ \\t]+login"
     "(?:" + _GAP + _LINE + ")??" + _GAP + "-p[ \\t]*)" + _P_VALUE,   # also helm registry login, az acr login
-    "(" + _EDGE + "(?:mysql|mariadb)(?:-?(?:dump|admin|import|check|show)|sh)?(?:\\.exe)?"
+    "(" + _EDGE + "(?:mysql|mariadb)(?:-?(?:dump|admin|import|check|show|pump|binlog|slap)|sh)?(?:\\.exe)?"
     "(?:" + _GAP + _LINE + ")??" + _GAP + "-p)" + _P_VALUE,   # -p VALUE, with a space, names a database
 )
 # Then the token shapes that no name announces, where a word does not run into them.

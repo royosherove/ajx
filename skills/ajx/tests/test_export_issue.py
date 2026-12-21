@@ -351,6 +351,8 @@ class AskIssueTest(unittest.TestCase):
                 ("doc login -p 5; docker run -d --name mysqldb -p3306:3306 img", "doc login -p 5; docker run -d --name mysqldb -p3306:3306 img"),
                 ("/usr/bin/mysqldump.exe -uroot -pFAKEpw shop", "/usr/bin/mysqldump.exe -uroot -p<secret removed> shop"),
                 ("{\"a\":\"l1\\n" + KNOWN_TOKENS[0] + "\"}", "{\"a\":\"l1\\n<secret removed>\"}"),
+                ("mysqlpump -pFAKEa; mysqlbinlog -pFAKEb; mysqlslap -pFAKEc",
+                 "mysqlpump -p<secret removed>; mysqlbinlog -p<secret removed>; mysqlslap -p<secret removed>"),
                 ("mysql -u root -p shop", "mysql -u root -p shop"),
                 ("mysql -P 3306 -h db shop", "mysql -P 3306 -h db shop"),
                 ("ssh -p 2222 host; psql -p 5432 -h db; nc -p 9 x", "ssh -p 2222 host; psql -p 5432 -h db; nc -p 9 x"),
