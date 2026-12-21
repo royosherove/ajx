@@ -1451,6 +1451,25 @@ func TestTrialFileAndShort(t *testing.T) {
 	}
 }
 
+// The console offers "Retry task cleanup" for a cleanup that was cut, and no longer once it is ok.
+func TestRecoveryOffersCleanupRetryAfterAnInterruptedCleanup(t *testing.T) {
+	cut := recovery("", "demo-r1", M{"teardown": M{"status": "interrupted"}}, "unfinished", nil)
+	if len(cut) != 1 || cut[0].(M)["stages"] != "teardown,render" || cut[0].(M)["label"] != "Retry task cleanup" ||
+		cut[0].(M)["command"] != "ajx run <trial> --runs demo-r1 --stages teardown,render" {
+		t.Fatalf("%v", cut)
+	}
+	kept := recovery("", "demo-r1", M{"teardown": M{"status": "interrupted"}}, "unfinished", M{"status": "deferred_teardown", "confirmed": false})
+	if len(kept) != 1 || kept[0].(M)["stages"] != "teardown,release,render,archive" {
+		t.Fatalf("%v", kept)
+	}
+	if live := recovery("", "demo-r1", M{"teardown": M{"status": "running"}}, "unfinished", nil); len(live) != 0 {
+		t.Fatalf("a cleanup that is still running needs no retry: %v", live)
+	}
+	if done := recovery("", "demo-r1", M{"teardown": M{"status": "done"}}, "ok", nil); len(done) != 0 {
+		t.Fatalf("%v", done)
+	}
+}
+
 // attemptBytes is every file under dir with its content, for a byte-for-byte comparison.
 func attemptBytes(t *testing.T, dir string) string {
 	t.Helper()

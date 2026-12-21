@@ -1545,6 +1545,20 @@ class ShellSyntaxTest(DemoCase):
         self.assertEqual(envcheck.shell_syntax_warnings(specmod.load(HERE.parent / "examples" / "console-demo" / "trial.toml")), [])
 
 
+class InterruptedCleanupRecoveryTest(unittest.TestCase):
+    """The console offers "Retry task cleanup" for a cleanup that was cut, and no longer once it is ok."""
+
+    def test_recovery_offers_cleanup_retry_after_an_interrupted_cleanup(self):
+        cut = console._recovery(Path("demo-r1"), {"teardown": {"status": "interrupted"}}, "unfinished", None)
+        self.assertEqual([(r["stages"], r["label"], r["command"]) for r in cut],
+                         [("teardown,render", "Retry task cleanup", "ajx run <trial> --runs demo-r1 --stages teardown,render")])
+        kept = console._recovery(Path("demo-r1"), {"teardown": {"status": "interrupted"}}, "unfinished",
+                                 {"status": "deferred_teardown", "confirmed": False})
+        self.assertEqual([r["stages"] for r in kept], ["teardown,release,render,archive"])
+        self.assertEqual(console._recovery(Path("demo-r1"), {"teardown": {"status": "running"}}, "unfinished", None), [])
+        self.assertEqual(console._recovery(Path("demo-r1"), {"teardown": {"status": "done"}}, "ok", None), [])
+
+
 class StopAllCommandTest(unittest.TestCase):
     def test_stop_all_stops_every_console_server_and_no_run(self):
         with tempfile.TemporaryDirectory() as tmp:

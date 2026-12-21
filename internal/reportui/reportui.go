@@ -769,7 +769,7 @@ func ReviewNotice(run, data M) string {
 			`. Regenerate extraction before using this register to prioritize fixes.</div>`)
 	}
 	switch util.S(rec(util.Or(run["teardown"], M{}))["status"]) {
-	case "failed", "auth_errors", "skipped":
+	case "failed", "auth_errors", "skipped", "unfinished":
 		b.WriteString(`<div class="notice bad"><strong>Cleanup not confirmed.</strong> Resources may still exist. ` +
 			`Inspect this run’s <a href="teardown.json">teardown record</a>.</div>`)
 	}
@@ -1524,7 +1524,7 @@ func MatrixBody(spec M, rows, cells []M, consistency M, registers map[string]M, 
 			out = append(out, `<div class="notice bad">Review incomplete. Do not interpret an empty register as a clean run.</div>`)
 		}
 		switch util.S(row["teardown"]) {
-		case "failed", "auth_errors", "skipped":
+		case "failed", "auth_errors", "skipped", "unfinished":
 			out = append(out, `<div class="notice bad">Cleanup not confirmed. <a href="`+prefix+`teardown.json">Inspect cleanup</a>.</div>`)
 		}
 		out = append(out, EnvironmentCleanupNotice(row, prefix))
