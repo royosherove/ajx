@@ -44,7 +44,7 @@ function components() {
   // The Plan tab's pure helpers: what the short list and the Start card say.
   const shared = "shared: { envName,";
   assert.equal(script.split(shared).length, 2, "expected the Plan module's shared helpers");
-  script = script.replace(shared, "plan: { warnLines, gloss, totalText, budgetHint, simulated, warnKind, popRoof }, " + shared);
+  script = script.replace(shared, "plan: { warnLines, gloss, totalText, budgetHint, simulated, warnKind, popRoof, cleanItem, ownSetup }, " + shared);
   script += "\nglobalThis.components = { pageState: ui, mustAccept, restartPlan, restartFailed, runStage, stageStatus, verificationBadge, verificationWarning, verifyText, modelHint, Live, Results, Coach };\n})();";
   const context = {
     Node, URLSearchParams, location: { hash: "" },
@@ -356,4 +356,75 @@ test("every plan setting still has its control in the Plan editor", () => {
   for (const box of ["task", "checks", "run", "reporter", "account", "advanced", "x-in", "x-out"]) has(`row("${box}",`, `the ${box} row`);
   has('row("worker-" + w.id', "a row for each worker");
   has('"data-n": id', "a box for each environment");
+});
+
+test("the clean item never says a worker starts clean when its agent cannot", () => {
+  // What plan_options.harnesses[].clean says: the adapter's own answer, as in ajx doctor and run.json.
+  const CAN = { "claude-code": true, codex: true, "console-demo": true, "with-clean-args": true };
+  const H = (name) => ({ name, label: name, installed: true, clean: !!CAN[name] });
+  const { cleanItem, ownSetup } = ui.Coach.plan;
+  const model = (...workers) => ({
+    workers: workers.map(([id, cli, config, env, profile]) => ({ id, cli, config: config || "clean", env: env || "@local", profile: profile || "" })),
+    envs: [{ id: "@local", kind: "folder" }, { id: "fresh", kind: "profile" }, { id: "box", kind: "container" }],
+  });
+  for (const cli of ["claude-code", "codex", "with-clean-args"]) {
+    const ok = cleanItem(model(["a", cli]), H);
+    assert.equal(ok.st, "ok", cli);
+    assert.match(ok.w, /No worker loads your personal skills, settings or MCP servers\./);
+    const own = cleanItem(model(["a", cli, "user"]), H);
+    assert.equal(own.st, "warn");
+    assert.equal(own.fix, "Start clean");
+    const after = model(["a", cli, "user"]);
+    own.fn(after);
+    assert.equal(cleanItem(after, H).st, "ok", "the button fixes what it names");
+  }
+  for (const cli of ["kiro-cli", "gemini-cli", "cursor-agent", "copilot-cli", "an-adapter", "not-in-the-list"]) {
+    for (const config of ["clean", "user"]) {
+      const m = model(["k", cli, config]), item = cleanItem(m, H);
+      assert.equal(item.st, "warn", `${cli} ${config}`);
+      assert.match(item.w, new RegExp(`“k” \\(${cli}\\) cannot start clean on your machine`));
+      assert.doesNotMatch(item.w, /No worker loads/);
+      assert.equal(item.fix, undefined, "no button: no setting on this worker makes it clean");
+      assert.equal(item.fn, undefined);
+      assert.equal(item.show, "worker-k");
+      assert.equal(ownSetup(m, m.workers[0], H), true, "the worker's tag says the same");
+    }
+    for (const env of ["fresh", "box"]) {
+      const m = model(["k", cli, "clean", env]);
+      assert.equal(cleanItem(m, H).st, "ok", `${cli} in ${env}: a fresh home`);
+      assert.equal(ownSetup(m, m.workers[0], H), false);
+    }
+    const profiled = model(["k", cli, "clean", "@local", "plain"]);
+    assert.equal(cleanItem(profiled, H).st, "ok", "an agent profile brings its own fresh home, as ajx validate says");
+  }
+  // An agent profile excuses only "cannot start clean": a worker that asks for the person's setup still gets the warning and its fix.
+  const asked = model(["a", "claude-code", "user", "@local", "plain"]), still = cleanItem(asked, H);
+  assert.equal(still.st, "warn");
+  assert.equal(still.fix, "Start clean");
+  assert.equal(ownSetup(asked, asked.workers[0], H), true);
+  still.fn(asked);
+  assert.equal(cleanItem(asked, H).st, "ok");
+  const mixed = model(["a", "claude-code"], ["k", "kiro-cli"]), one = cleanItem(mixed, H);
+  assert.equal(one.st, "warn");
+  assert.match(one.w, /“k” \(kiro-cli\)/);
+  assert.doesNotMatch(one.w, /“a”/);
+  assert.equal(one.fix, undefined);
+  assert.equal(ownSetup(mixed, mixed.workers[0], H), false);
+  const both = model(["a", "claude-code", "user"], ["k", "kiro-cli", "user"]), two = cleanItem(both, H);
+  assert.match(two.w, /“k” \(kiro-cli\) cannot start clean/);
+  assert.match(two.w, /“a” uses your normal setup/);
+  assert.equal(two.fix, "Start “a” clean", "the button names the one worker it can change");
+  two.fn(both);
+  assert.equal(both.workers[0].config, "clean");
+  assert.equal(both.workers[1].config, "user", "untouched: clean would not be true for it");
+  const left = cleanItem(both, H);
+  assert.equal(left.st, "warn", "still not in order after the button");
+  assert.equal(left.fix, undefined);
+
+  // Nothing else on the page calls such a worker clean.
+  const all = fs.readFileSync(path.resolve(__dirname, "../../skills/ajx/assets/console.js"), "utf8");
+  assert.equal(all.split('["clean", "g"]').length, 2, "one green clean tag");
+  assert.match(all, /ownSetup\(m, w\) \? \["your setup", "a"\] : \["clean", "g"\]/, "the green tag asks the same rule");
+  assert.equal(all.split("Clean: without your skills, settings and MCP servers").length, 2);
+  assert.match(all, /k === "folder" && !hh\.clean && !w\.profile\s*\? F\("Starting setup", h\("div"/, "no clean choice is offered where it would not be true");
 });
