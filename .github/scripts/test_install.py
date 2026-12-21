@@ -35,6 +35,7 @@ HOME_SHAPES = {
     "stock Debian or Ubuntu": {".profile": SOURCE_BASHRC, ".bashrc": ONLY_INTERACTIVE},
     "only .bash_login": {".bash_login": "", ".bashrc": ""},
     "own .bash_profile": {".bash_profile": "", ".profile": "", ".bashrc": ""},
+    ".bash_profile and .bash_login": {".bash_profile": "", ".bash_login": "", ".bashrc": ""},
     "macOS-like": {".bash_profile": "", ".zprofile": "", ".zshrc": ""},
     "empty": {},
 }
@@ -47,6 +48,7 @@ SHELL_KINDS = {
     "zsh": ({"login": ["-l", "-i"], "interactive": ["-i"], "zsh -lc": ["-l"]},
             ("login", "interactive")),
 }
+MUST_FIND_AJX = {shell: kinds[1] for shell, kinds in SHELL_KINDS.items()}
 SHELL_PATHS = {"bash": "/bin/bash", "zsh": shutil.which("zsh", path="/bin:/usr/bin:/usr/local/bin")}
 INSTALL_ONE_LINER = (
     "bash -o pipefail -c 'curl -fsSL "
@@ -670,7 +672,7 @@ else:
     def test_install_keeps_every_start_file_read_and_puts_ajx_on_path(self):
         binary = str(self.home / ".local/bin/ajx")
         for shape, files in HOME_SHAPES.items():
-            for user_shell in ("bash", "zsh"):
+            for user_shell in ("bash", "zsh", "sh", "dash"):
                 with self.subTest(home=shape, shell=user_shell):
                     shutil.rmtree(self.home)
                     self.home.mkdir()
@@ -681,13 +683,15 @@ else:
                     after_files, after = self.start_files(), self.shells_read()
                     for key, (read, ajx) in after.items():
                         self.assertEqual(read, before[key][0], f"{key} reads other files")
-                        if key[0] == user_shell and key[1] in SHELL_KINDS[user_shell][1]:
+                        if key[0] == user_shell and key[1] in MUST_FIND_AJX.get(user_shell, ()):
                             self.assertEqual(ajx, binary, f"{key} does not find ajx")
                     # Bash reads only the first of these; a new one hides the rest.
                     for name in (".bash_profile", ".bash_login"):
                         self.assertEqual((self.home / name).exists(), name in files)
                     for name, body in before_files.items():
                         self.assertTrue(after_files[name].startswith(body), name)
+                    for name, body in after_files.items():
+                        self.assertNotEqual(body, ("\n" + PATH_LINE + "\n").encode(), name)
                     changed = sorted("~/" + name for name in after_files
                                      if after_files[name] != before_files.get(name))
                     self.assertTrue(changed)
@@ -743,6 +747,50 @@ else:
                 self.install()
                 self.assertEqual(self.start_files(), files)
 
+    def test_old_bash_profile_over_two_hidden_files_gives_the_line_to_the_one_bash_reads(self):
+        for user_shell in ("bash", "zsh"):
+            with self.subTest(shell=user_shell):
+                shutil.rmtree(self.home)
+                self.home.mkdir()
+                self.make_home({".bash_login": "", ".profile": "", ".bashrc": ""})
+                self.env["SHELL"] = "/bin/" + user_shell
+                profile = (self.home / ".profile").read_text()
+                (self.home / ".bash_profile").write_text("\n" + PATH_LINE + "\n")
+                self.install()
+                self.assertFalse((self.home / ".bash_profile").exists())
+                self.assertEqual((self.home / ".profile").read_text(), profile)
+                for kind in ("login", "bash -lc"):
+                    self.assertEqual(self.shells_read()["bash", kind],
+                                     ([".bash_login"], str(self.home / ".local/bin/ajx")))
+
+    def test_old_bash_profile_in_an_empty_home_settles_in_one_install(self):
+        for user_shell in ("bash", "zsh", "sh"):
+            with self.subTest(shell=user_shell):
+                shutil.rmtree(self.home)
+                self.home.mkdir()
+                (self.home / ".bash_profile").write_text("\n" + PATH_LINE + "\n")
+                self.env["SHELL"] = "/bin/" + user_shell
+                self.install()
+                files = self.start_files()
+                self.install()
+                self.assertEqual(self.start_files(), files)
+                self.assertEqual(self.shells_read()["bash", "login"][1],
+                                 str(self.home / ".local/bin/ajx"))
+
+    def test_empty_bash_profile_of_the_person_is_used_and_never_removed(self):
+        self.env["SHELL"] = "/bin/bash"
+        (self.home / ".profile").write_text(MARK % ".profile")
+        (self.home / ".bash_profile").write_text("")
+        self.install()
+        files = self.start_files()
+        self.assertEqual(files[".bash_profile"], (PATH_LINE + "\n").encode())
+        self.assertEqual(files[".profile"], (MARK % ".profile").encode())
+        again = self.install()
+        self.assertEqual(self.start_files(), files)
+        self.assertNotIn("Removed", again.stdout)
+        self.assertEqual(self.shells_read()["bash", "login"],
+                         ([], str(self.home / ".local/bin/ajx")))
+
     def test_old_bash_profile_stays_when_the_file_it_hides_cannot_be_changed(self):
         if os.geteuid() == 0:
             self.skipTest("root can write a read-only file")
@@ -764,6 +812,7 @@ else:
         for name, body, hidden in (
                 ("their own line", "\n" + PATH_LINE + "\nexport MINE=1\n", ".profile"),
                 ("nothing hidden", "\n" + PATH_LINE + "\n", None),
+                ("other bytes of the same size", "x" * (len(PATH_LINE) + 1) + "\n", ".profile"),
                 ("NUL bytes", "\n" + PATH_LINE + "\n\0\0", ".profile"),
                 ("a link", None, ".profile")):
             with self.subTest(name):
@@ -779,6 +828,8 @@ else:
                     profile.symlink_to("dotfiles/bash_profile")
                 else:
                     profile.write_text(body)
+                # A Zsh install adds nothing to this file, so only the removal can change it.
+                self.env["SHELL"] = "/bin/bash" if PATH_LINE in body else "/bin/zsh"
                 result = self.install()
                 self.assertEqual(profile.read_text(), body)
                 self.assertEqual(profile.is_symlink(), name == "a link")

@@ -174,7 +174,7 @@ old_installer_bash_profile() {
     [[ -f "$file" && ! -L "$file" ]] || return 1
     [[ -e "$HOME/.bash_login" || -e "$HOME/.profile" ]] || return 1
     # The size check also refuses NUL bytes, which a command substitution drops.
-    [[ "$(wc -c < "$file" 2>/dev/null)" -eq $((${#path_line} + 2)) ]] || return 1
+    [[ "$({ wc -c < "$file"; } 2>/dev/null)" -eq $((${#path_line} + 2)) ]] || return 1
     [[ "$(cat "$file" 2>/dev/null; printf x)" == $'\n'"$path_line"$'\n'x ]]
 }
 
@@ -185,9 +185,12 @@ old_installer_notice() {
 
 add_path_line() {
     # Append the PATH line unless the file has it. Fails when it cannot write.
-    local file=$1 name="~/${1##*/}"
+    local file=$1 name="~/${1##*/}" lead=""
     if [[ -f "$file" ]] && grep -Fqx "$path_line" "$file" 2>/dev/null; then return; fi
-    if { printf '\n%s\n' "$path_line" >> "$file"; } 2>/dev/null; then
+    # No empty first line in a new or empty file: an empty line and the PATH line
+    # are the exact bytes of the old installer's ~/.bash_profile.
+    if [[ -s "$file" ]]; then lead=$'\n'; fi
+    if { printf '%s%s\n' "$lead" "$path_line" >> "$file"; } 2>/dev/null; then
         path_changed="${path_changed:+$path_changed, }$name"
     else
         printf 'AJX install: could not change %s. To have ajx on PATH, add this line to it:\n%s\n' \
@@ -199,6 +202,28 @@ add_path_line() {
 configure_path() {
     local file shell_name
     local -a profiles
+    shell_name=${SHELL:-}
+    path_configured=true
+    case "${shell_name##*/}" in
+        zsh) profiles=("$HOME/.zshrc") ;;
+        bash)
+            # Interactive shells read ~/.bashrc. Login shells read the first of
+            # the three files below that exists. Use that one; never make a new
+            # file that comes before one the person already has.
+            profiles=("$HOME/.bashrc" "$HOME/.profile")
+            for file in "$HOME/.bash_profile" "$HOME/.bash_login"; do
+                if [[ -e "$file" ]]; then profiles[1]=$file; break; fi
+            done ;;
+        sh|dash|"") profiles=("$HOME/.profile") ;;
+        *)
+            profiles=()
+            path_configured=false
+            say 'Shell PATH left unchanged; add ~/.local/bin to PATH for your shell.' ;;
+    esac
+    for file in ${profiles[@]+"${profiles[@]}"}; do
+        add_path_line "$file" || path_configured=false
+    done
+    # Last, so that a ~/.profile made above counts as hidden in this same run.
     if old_installer_bash_profile; then
         # Whatever the shell is now: first give the line to the file that was
         # hidden, then remove the file that hid it, so Bash login shells keep ajx.
@@ -213,24 +238,6 @@ configure_path() {
             old_installer_notice 'It could not be removed; delete it yourself to repair this.'
         fi
     fi
-    shell_name=${SHELL:-}
-    case "${shell_name##*/}" in
-        zsh) profiles=("$HOME/.zshrc") ;;
-        bash)
-            # Interactive shells read ~/.bashrc. Login shells read the first of
-            # the three files below that exists. Use that one; never make a new
-            # file that comes before one the person already has.
-            profiles=("$HOME/.bashrc" "$HOME/.profile")
-            for file in "$HOME/.bash_profile" "$HOME/.bash_login"; do
-                if [[ -e "$file" ]]; then profiles[1]=$file; break; fi
-            done ;;
-        sh|dash|"") profiles=("$HOME/.profile") ;;
-        *) say 'Shell PATH left unchanged; add ~/.local/bin to PATH for your shell.'; return ;;
-    esac
-    path_configured=true
-    for file in "${profiles[@]}"; do
-        add_path_line "$file" || path_configured=false
-    done
 }
 
 main() {
