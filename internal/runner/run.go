@@ -1397,7 +1397,7 @@ func (r *Run) stageArchive() error {
 	if err := r.purgeCredentials(); err != nil {
 		return err
 	}
-	var left []string
+	var left, differs []string
 	for _, pair := range [][2]string{{"workspace", "workspace"}, {"config_dir", "harness-config"}, {"home_dir", "agent-home"}} {
 		key, dest := pair[0], pair[1]
 		src := util.S(paths[key])
@@ -1424,14 +1424,17 @@ func (r *Run) stageArchive() error {
 						return err
 					}
 					r.State["archive_kept"] = append(util.List(r.State["archive_kept"]), aside)
+					if err := r.save(); err != nil {
+						return err
+					}
 					r.Log(fmt.Sprintf("[%s] archive: an earlier copy holds files the folder coming in lacks; kept it as %s", r.RunID, aside))
 				}
 			}
 			var err error
 			if copied, err = moveTree(src, target); err != nil {
 				message := fmt.Sprintf("could not move %s into the run folder: %s. That folder is untouched.", src, pyMessage(err))
-				if len(left) > 0 {
-					message += " Also: " + archiveLeftMessage(r.RunDir, left)
+				if len(left)+len(differs) > 0 {
+					message += " Also: " + archiveLeftMessage(r.RunDir, left, differs)
 				}
 				return runtimeErr("%s", message)
 			}
@@ -1445,7 +1448,7 @@ func (r *Run) stageArchive() error {
 		}
 		if copied {
 			if !treeCovers(target, src) {
-				left = append(left, fmt.Sprintf("%s (it holds files the copy lacks)", src))
+				differs = append(differs, fmt.Sprintf("%s (copy: %s)", src, target))
 			} else if err := os.RemoveAll(src); err != nil {
 				reason := err.Error()
 				if errors.Is(err, os.ErrPermission) {
@@ -1500,19 +1503,28 @@ func (r *Run) stageArchive() error {
 			}
 		}
 	}
-	if len(left) > 0 {
-		return runtimeErr("%s", archiveLeftMessage(r.RunDir, left))
+	if len(left)+len(differs) > 0 {
+		return runtimeErr("%s", archiveLeftMessage(r.RunDir, left, differs))
 	}
 	return nil
 }
 
 // archiveLeftMessage says what a finished copy left behind (Python
 // runner._archive_left_message).
-func archiveLeftMessage(runDir string, left []string) string {
-	return "the run's files are complete in " + runDir + ", but the original could not be removed: " +
-		strings.Join(left, ", ") + ". Nothing is lost. Remove it by hand (read-only folders need `chmod -R u+w` first; " +
-		"files made by another user, such as root in a container, need that user). Running the same command again " +
-		"is safe: it only tries the removal again."
+func archiveLeftMessage(runDir string, left, differs []string) string {
+	var parts []string
+	if len(left) > 0 {
+		parts = append(parts, "the run's files are complete in "+runDir+", but the original could not be removed: "+
+			strings.Join(left, ", ")+". Nothing is lost. Remove it by hand (read-only folders need `chmod -R u+w` first; "+
+			"files made by another user, such as root in a container, need that user). Running the same command again "+
+			"is safe: it only tries the removal again.")
+	}
+	if len(differs) > 0 {
+		parts = append(parts, "the original holds files its copy in the run folder lacks, so ajx removed neither: "+
+			strings.Join(differs, ", ")+". Something changed one of them after the copy was made. Compare the two and "+
+			"keep what you need before you remove the original; ajx will not remove it while it holds more.")
+	}
+	return strings.Join(parts, " Also: ")
 }
 
 // freeName returns prefix plus the first number no file has yet.

@@ -280,8 +280,9 @@ func removeOwnTree(path string) error {
 	return os.RemoveAll(path)
 }
 
-// treeCovers reports whether every name under old is also under src, so that
-// putting src in old's place drops nothing. What cannot be read is not covered.
+// treeCovers reports whether every name under old is also under src as the
+// same kind of thing (file, folder, link), so that putting src in old's place
+// drops nothing. What cannot be read is not covered.
 func treeCovers(src, old string) bool {
 	st, err := os.Lstat(old)
 	if err != nil {
@@ -291,11 +292,11 @@ func treeCovers(src, old string) bool {
 	if err != nil {
 		return false
 	}
+	if in.Mode().Type() != st.Mode().Type() { // a link to a file or folder holds nothing itself
+		return false
+	}
 	if !st.IsDir() {
 		return true
-	}
-	if !in.IsDir() { // a link to a folder holds nothing itself
-		return false
 	}
 	entries, err := os.ReadDir(old)
 	if err != nil {

@@ -188,6 +188,10 @@ The cleanup records answer different questions:
   worker made read-only). Remove that original by hand, after
   `chmod -R u+w` for read-only directories. Running the same command again is safe: a recorded copy
   is never replaced by what is left of the original.
+- An archive `error` that says "the original holds files its copy in the run
+  folder lacks" means something wrote to the original, or changed the copy,
+  after the copy was made (a child process the worker left running, for
+  one). AJX removes neither. Compare the two before removing anything.
 - A folder named `workspace.previous-N` (or `harness-config.previous-N`,
   `agent-home.previous-N`) is an earlier copy that held files the newer one
   lacked; AJX keeps it, does not delete it, and lists it in `archive_kept`

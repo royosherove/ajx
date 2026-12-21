@@ -99,7 +99,10 @@ class ArchiveSafetyTest(unittest.TestCase):
             extra.write_text("later\n")
             state, _ = self.go(path, ["archive"])
             self.assertTrue(extra.exists())
-            self.assertIn("holds files the copy lacks", state["stages"]["archive"]["error"])
+            message = state["stages"]["archive"]["error"]
+            self.assertIn("holds files its copy in the run folder lacks", message)
+            self.assertNotIn("Nothing is lost", message)
+            self.assertNotIn("Remove it by hand", message)
             extra.unlink()
         state, _ = self.go(path, ["archive"])
         self.assertEqual(state["stages"]["archive"]["status"], "done")
@@ -162,6 +165,21 @@ class ArchiveSafetyTest(unittest.TestCase):
         self.go(path, ["archive"])
         self.assertFalse((self.run_dir / "workspace").is_symlink())
         self.check_archived_copy("after the link")
+
+    def test_tree_covers_wants_the_same_kind_of_thing(self):
+        a, b = self.tmp / "a", self.tmp / "b"
+        for folder in (a, b):
+            (folder / "sub").mkdir(parents=True)
+            (folder / "f").write_text("x")
+        self.assertTrue(runner._tree_covers(str(a), str(b)) and runner._tree_covers(str(b), str(a)))
+        (a / "f").unlink()
+        (a / "f").symlink_to(b / "f")
+        self.assertFalse(runner._tree_covers(str(a), str(b)))  # a link is not the file it points at
+        (a / "f").unlink()
+        (a / "f").write_text("x")
+        (a / "sub").rmdir()
+        (a / "sub").symlink_to(b / "sub")
+        self.assertFalse(runner._tree_covers(str(a), str(b)))  # nor the folder
 
     def test_a_workspace_the_worker_swapped_for_a_link_is_archived_without_an_error(self):
         root = self.other_filesystem()

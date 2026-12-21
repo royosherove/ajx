@@ -130,6 +130,38 @@ func TestArchiveRerunKeepsTheCompleteCopyWhenTheOriginalCannotBeRemoved(t *testi
 	}
 }
 
+// A file in the copy swapped for a link is not that file.
+func TestTreeCoversWantsTheSameKindOfThing(t *testing.T) {
+	tmp := t.TempDir()
+	a, b := filepath.Join(tmp, "a"), filepath.Join(tmp, "b")
+	for _, d := range []string{a, b} {
+		if err := os.MkdirAll(filepath.Join(d, "sub"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	_ = os.WriteFile(filepath.Join(a, "f"), []byte("x"), 0o644)
+	_ = os.WriteFile(filepath.Join(b, "f"), []byte("x"), 0o644)
+	if !treeCovers(a, b) || !treeCovers(b, a) {
+		t.Fatal("equal trees do not cover each other")
+	}
+	_ = os.Remove(filepath.Join(a, "f"))
+	if err := os.Symlink(filepath.Join(b, "f"), filepath.Join(a, "f")); err != nil {
+		t.Fatal(err)
+	}
+	if treeCovers(a, b) {
+		t.Fatal("a link was taken for the file it points at")
+	}
+	_ = os.Remove(filepath.Join(a, "sub"))
+	_ = os.Remove(filepath.Join(a, "f"))
+	_ = os.WriteFile(filepath.Join(a, "f"), []byte("x"), 0o644)
+	if err := os.Symlink(filepath.Join(b, "sub"), filepath.Join(a, "sub")); err != nil {
+		t.Fatal(err)
+	}
+	if treeCovers(a, b) {
+		t.Fatal("a link was taken for the folder it points at")
+	}
+}
+
 // Once the person makes the original removable, the same command finishes the archive.
 func TestArchiveFinishesOnceTheOriginalCanBeRemoved(t *testing.T) {
 	if os.Geteuid() == 0 {
@@ -153,7 +185,8 @@ func TestArchiveFinishesOnceTheOriginalCanBeRemoved(t *testing.T) {
 		}
 		goMatrix(t, path, []string{"archive"})
 		st = readMapT(t, filepath.Join(runDir, "state.json"))
-		if message := util.S(util.Get(st, "stages", "archive", "error")); !exists(extra) || !strings.Contains(message, "holds files the copy lacks") {
+		if message := util.S(util.Get(st, "stages", "archive", "error")); !exists(extra) || !strings.Contains(message, "holds files its copy in the run folder lacks") ||
+			strings.Contains(message, "Nothing is lost") || strings.Contains(message, "Remove it by hand") {
 			t.Fatalf("an original with a file the copy lacks: exists=%v %q", exists(extra), message)
 		}
 		if err := os.Remove(extra); err != nil {

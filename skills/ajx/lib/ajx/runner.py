@@ -365,14 +365,16 @@ def _remove_own_tree(path):
 
 
 def _tree_covers(src, old):
-    """Whether every name under old is also under src, so that putting src in old's place drops
-    nothing. What cannot be read is not covered."""
-    if not os.path.lexists(old) or not os.path.lexists(src):
+    """Whether every name under old is also under src as the same kind of thing (file, folder,
+    link), so that putting src in old's place drops nothing. What cannot be read is not covered."""
+    try:
+        kind = stat.S_IFMT(os.lstat(old).st_mode)
+        if stat.S_IFMT(os.lstat(src).st_mode) != kind:  # a link to a file or folder holds nothing itself
+            return False
+    except OSError:
         return False
-    if os.path.islink(old) or not os.path.isdir(old):
+    if not stat.S_ISDIR(kind):
         return True
-    if os.path.islink(src) or not os.path.isdir(src):  # a link to a folder holds nothing itself
-        return False
     try:
         names = os.listdir(old)
     except OSError:
@@ -388,12 +390,21 @@ def _free_name(prefix):
     return f"{prefix}{n}"
 
 
-def _archive_left_message(run_dir, left):
+def _archive_left_message(run_dir, left, differs):
     """What a finished copy left behind (Go runner.archiveLeftMessage)."""
-    return (f"the run's files are complete in {run_dir}, but the original could not be removed: "
+    parts = []
+    if left:
+        parts.append(
+            f"the run's files are complete in {run_dir}, but the original could not be removed: "
             f"{', '.join(left)}. Nothing is lost. Remove it by hand (read-only folders need `chmod -R u+w` first; "
             "files made by another user, such as root in a container, need that user). Running the same command again "
             "is safe: it only tries the removal again.")
+    if differs:
+        parts.append(
+            "the original holds files its copy in the run folder lacks, so ajx removed neither: "
+            f"{', '.join(differs)}. Something changed one of them after the copy was made. Compare the two and "
+            "keep what you need before you remove the original; ajx will not remove it while it holds more.")
+    return " Also: ".join(parts)
 
 
 class Run:
@@ -940,7 +951,7 @@ class Run:
                 exc.add_note(f"Credential purge also failed: {type(cleanup_exc).__name__}")
             raise
         self._purge_credentials()
-        left = []
+        left, differs = [], []
         for key, dest in (("workspace", "workspace"), ("config_dir", "harness-config"), ("home_dir", "agent-home")):
             src = paths.get(key)
             owned = self.state.get("owned_paths")
@@ -961,21 +972,22 @@ class Run:
                         aside = _free_name(f"{target}.previous-")
                         os.rename(target, aside)
                         self.state["archive_kept"] = [*(self.state.get("archive_kept") or []), aside]
+                        self.save()
                         self.log(f"[{self.run_id}] archive: an earlier copy holds files the folder coming in lacks; "
                                  f"kept it as {aside}")
                 try:
                     copied = _move_tree(src, target)
                 except OSError as exc:  # shutil.Error is an OSError
                     message = f"could not move {src} into the run folder: {exc}. That folder is untouched."
-                    if left:
-                        message += " Also: " + _archive_left_message(self.run_dir, left)
+                    if left or differs:
+                        message += " Also: " + _archive_left_message(self.run_dir, left, differs)
                     raise RuntimeError(message) from exc
             if moved.get(key) != target:
                 moved[key] = target
                 self.state["archived"] = dict(moved)
                 self.save()  # Keep moved evidence findable even if a later cleanup step fails.
             if copied and not _tree_covers(target, src):
-                left.append(f"{src} (it holds files the copy lacks)")
+                differs.append(f"{src} (copy: {target})")
             elif copied:
                 try:
                     if os.path.islink(src):
@@ -1008,8 +1020,8 @@ class Run:
                     changed = True
             if changed:
                 write_json(self.run_dir / name, data)
-        if left:
-            raise RuntimeError(_archive_left_message(self.run_dir, left))
+        if left or differs:
+            raise RuntimeError(_archive_left_message(self.run_dir, left, differs))
 
     # ------------------------------------------------------------------ driver
 
