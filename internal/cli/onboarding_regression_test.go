@@ -228,6 +228,11 @@ func TestFirstTrialPageIsShortListedAndInOrder(t *testing.T) {
 		}
 		at += next
 	}
+	// The example it points to starts real agents: every mention must say so, in these words.
+	const example = "`<skill-dir>/examples/jq-smoke` (two live workers and a reporter: it\ncalls models)"
+	if strings.Count(page, "examples/jq-smoke") != 1 || !strings.Contains(page, example) {
+		t.Errorf("the page does not name examples/jq-smoke once, as %q", example)
+	}
 	// The page's init command and its check block must give a valid trial with one check.
 	const initLine = `ajx init trials/my-cli --product my-cli --harness claude-code --task "Use my-cli to export the orders to out.csv."`
 	const block = "[[verify]]\nname = \"out.csv is not empty\"\ntype = \"shell\"\nrun = \"test -s out.csv\"\n"
@@ -248,5 +253,65 @@ func TestFirstTrialPageIsShortListedAndInOrder(t *testing.T) {
 	first, briefing := strings.Index(string(guide), "ajx docs first-trial"), strings.Index(string(guide), "ajx docs briefing")
 	if first < 0 || first > briefing {
 		t.Errorf("SKILL.md does not point to `ajx docs first-trial` before the other references")
+	}
+}
+
+// The guide and the headless page describe the scaffold as `ajx init` writes it today.
+func TestGuideAndHeadlessPageMatchTheScaffold(t *testing.T) {
+	offline(t)
+	t.Setenv("AJX_SKILL_DIR", "")
+	dir := filepath.Join(t.TempDir(), "trial")
+	code, out, diagnostic := run(t, "init", dir, "--product", "demo", "--harness", "claude-code", "--no-input", "--json")
+	if code != 0 {
+		t.Fatalf("init: %d %s", code, diagnostic)
+	}
+	answer := decode(t, out)
+	scaffold, _ := os.ReadFile(filepath.Join(dir, "trial.toml"))
+	facts := []string{"`timeout_seconds = 900`", "`max_budget_usd = 5`", "(today `claude-code`)"}
+	for _, line := range []string{"timeout_seconds = 900", "max_budget_usd = 5"} {
+		if !strings.Contains(string(scaffold), "\n"+line+" ") {
+			t.Fatalf("the claude-code scaffold no longer writes %q: update this test and both pages", line)
+		}
+	}
+	for _, name := range util.List(answer["templates"]) {
+		facts = append(facts, "`"+name.(string)+"`")
+	}
+	var when []string
+	for _, entry := range util.List(answer["next_when"]) {
+		when = append(when, "`"+entry.(string)+"`")
+	}
+	if len(when) != 4 || answer["next_note"] == nil {
+		t.Fatalf("init --json no longer returns four next_when entries and a next_note: %s", out)
+	}
+	_, guide, _ := run(t, "docs", "guide")
+	_, headless, _ := run(t, "docs", "checks")
+	for _, fact := range facts {
+		if !strings.Contains(guide, fact) || !strings.Contains(headless, fact) {
+			t.Errorf("`ajx docs guide` or `ajx docs checks` does not name %s", fact)
+		}
+	}
+	for _, fact := range []string{strings.Join(when, ", "), "`next_note`", "--template"} {
+		if !strings.Contains(headless, fact) {
+			t.Errorf("`ajx docs checks` does not name %s", fact)
+		}
+	}
+	// What validate and status print for that scaffold is what the guide quotes.
+	_, plan, _ := run(t, "validate", filepath.Join(dir, "trial.toml"), "--json")
+	states := map[string]bool{}
+	for _, item := range util.Maps(decode(t, plan)["advice"]) {
+		states["`"+item["state"].(string)+"`"] = true
+	}
+	_, table, _ := run(t, "status", filepath.Join(dir, "trial.toml"))
+	if len(states) != 2 || !strings.Contains(table, "No runs yet") {
+		t.Fatalf("a fresh scaffold no longer has two advice states and a `No runs yet` status: %v %s", states, table)
+	}
+	states["`No runs yet`"] = true
+	for fact := range states {
+		if !strings.Contains(guide, fact) {
+			t.Errorf("`ajx docs guide` does not name %s", fact)
+		}
+	}
+	if strings.Contains(guide, "The scaffold contains a placeholder prompt and no active success check") {
+		t.Errorf("`ajx docs guide` still says every scaffold lacks an active success check")
 	}
 }

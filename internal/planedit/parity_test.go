@@ -408,6 +408,60 @@ print(json.dumps(out))
 	}
 }
 
+// Comments on and around a settings line, Unix and Windows line ends: the two
+// writers keep the same words in the same place.
+func TestSetValueKeepsCommentsLikePython(t *testing.T) {
+	texts := []string{
+		"[trial]\nid = \"x\"\n# max_budget_usd = 5              # not enforced by h: timeout_seconds is what limits a run\n\n[[cells]]\nid = \"a\"\n",
+		"[trial]\n  max_budget_usd = 5 \t# enforced # twice\nid = \"x\" # the id\n",
+		"[trial]\n# max_budget_usd = ask first\n# max_budget_usd = 5 # second\n",
+		"[trial]\n#max_budget_usd=5#tight\n#   id   =   \"y\"   #   wide   \n",
+		"[trial]\n# id = \"a#b\" # hash in the value\nmax_budget_usd = 1 #\n",
+		"[trial]\nid = \"x\"\n\n# about the task\n[task]\nk = 1\n",
+		"[trial]\nmax_budget_usd = [\n  1, # one\n] # after\n",
+		"[trial]\n# max_budget_usd = [\n#   1,\n# ]\nid = \"x\"\n# max_budget_usd =\n",
+		"[task]\nk = 1\n\n[trial]\nid = \"x\" # the id\nmax_budget_usd = 5   # the cap\nnarrate = 120",
+		"[trial]\nmax_budget_usd = \"\"\"\nx\"\"\" # after\nid = \"x\"\n",
+		"# only a comment",
+		"",
+	}
+	values := []any{int64(7), 2.5, "s", nil}
+	var calls []any
+	for _, text := range texts {
+		for _, ends := range []string{"\n", "\r\n"} {
+			for _, name := range []string{"max_budget_usd", "id"} {
+				for _, v := range values {
+					calls = append(calls, NewDict("text", strings.ReplaceAll(text, "\n", ends), "table", "trial", "name", name, "value", v))
+				}
+			}
+		}
+	}
+	got := python(t, `
+out = []
+for c in data:
+    try:
+        out.append({"text": plan_edit.set_value(c["text"], c["table"], c["name"], c["value"])})
+    except plan_edit.PlanError as exc:
+        out.append({"error": str(exc)})
+print(json.dumps(out))
+`, calls)
+	for i, c := range calls {
+		c, want := c.(*Dict), got.([]any)[i].(*Dict)
+		name := fmt.Sprintf("set_value %q %s = %s", c.Get("text"), c.Get("name"), Dumps(c.Get("value")))
+		res, err := SetValue(c.Get("text").(string), "trial", c.Get("name").(string), c.Get("value"), 0)
+		switch {
+		case err != nil && want.Has("error"):
+			sameText(t, name+" error", tomlError(err.Error()), tomlError(want.Get("error").(string)))
+		case err != nil:
+			t.Errorf("%s: go refused (%v), python wrote\n%q", name, err, want.Get("text"))
+		case want.Has("error"):
+			t.Errorf("%s: python refused (%v), go wrote\n%q", name, want.Get("error"), res)
+		default:
+			sameText(t, name, res, want.Get("text").(string))
+		}
+	}
+}
+
 func TestDiffLinesMatchPython(t *testing.T) {
 	rng := rand.New(rand.NewSource(7))
 	words := []string{"a = 1", "b = 2", "", "[cells]", "id = \"x\"", "# note", "c = 3"}
