@@ -87,6 +87,10 @@ class GuardTest(unittest.TestCase):
         self.assertEqual(code, 1, out)
         for text in ("real claude blocked", "a test tried to start an agent program from PATH (blocked):\n  claude -p hello"):
             self.assertIn(text, out)
+        # What counts is the mark a stand-in leaves, not the text of a call: bytes that are no text still fail the run.
+        code, out = self._child('subprocess.run([b"claude", b"-p", b"\\xff\\xfe"])\nsubprocess.run([b"aws", b"\\xff"])')
+        self.assertEqual(code, 1, out)
+        self.assertIn("  claude -p ", out)
 
     def test_aws_is_refused_without_failing_the_run(self):
         code, out = self._child('print(subprocess.run(["aws", "sts", "get-caller-identity", "--x", "one\\nclaude -p on its own line"],'
@@ -108,7 +112,7 @@ class GuardTest(unittest.TestCase):
         done = subprocess.run([sys.executable, "-c", 'import _guard, subprocess; subprocess.run(["aws", "shared-marker"])'],
                               env=env, capture_output=True, text=True, timeout=120)
         self.assertEqual(done.returncode, 0, done.stderr)
-        self.assertIn("call aws shared-marker", (_guard.FOLDER / "calls").read_text().splitlines())
+        self.assertIn("aws shared-marker", (_guard.FOLDER / "calls").read_text().splitlines())
 
     def test_a_forked_child_leaves_the_guard_to_its_parent(self):
         code, out = self._child('pid = os.fork()\nif pid == 0:\n    sys.exit(0)\nos.waitpid(pid, 0)\n'
@@ -121,7 +125,7 @@ class GuardTest(unittest.TestCase):
         for leftover in (False, True):
             with tempfile.TemporaryDirectory() as other:
                 for name in (*_guard.programs(), "owner") if leftover else ():
-                    Path(other, name).write_text("1")
+                    Path(other, name).write_text("-1")  # no process has this pid
                 env = {**os.environ, "PYTHONPATH": str(HERE), _guard.ENV: other}
                 done = subprocess.run([sys.executable, "-c", 'import _guard, subprocess; subprocess.run(["claude", "-p", "hello"])'],
                                       env=env, capture_output=True, text=True, timeout=120)

@@ -91,7 +91,8 @@ func Guard() func(code int) int {
 	if err != nil {
 		panic(err)
 	}
-	script := "#!/bin/sh\nprintf 'call %s %s\\n' \"${0##*/}\" \"$*\" >> \"${0%/*}/calls\"\n" +
+	// The empty reached-<program> file is what counts; the call's text is kept to show.
+	script := "#!/bin/sh\n: >> \"${0%/*}/reached-${0##*/}\"\nprintf '%s %s\\n' \"${0##*/}\" \"$*\" >> \"${0%/*}/calls\"\n" +
 		"echo \"ajx tests: real ${0##*/} blocked\" >&2\nexit 97\n"
 	for _, name := range Programs() {
 		if err := os.WriteFile(filepath.Join(dir, name), []byte(script), 0o755); err != nil {
@@ -206,14 +207,27 @@ func FakeVersions(dir string) error {
 }
 
 // AgentCalls lists the calls the stand-ins in dir refused, aws aside: tests
-// reach the aws stand-in on purpose to prove that it blocks.
+// reach the aws stand-in on purpose to prove that it blocks. Whether a
+// program was reached is read from its reached-<program> file, never from
+// the text of the calls, which an argument can shape.
 func AgentCalls(dir string) []string {
+	marks, _ := filepath.Glob(filepath.Join(dir, "reached-*"))
 	data, _ := os.ReadFile(filepath.Join(dir, "calls"))
+	lines := strings.Split(strings.ToValidUTF8(string(data), "?"), "\n")
 	var out []string
-	for _, line := range strings.Split(strings.TrimSpace(string(data)), "\n") {
-		// "call <program> <arguments>"; an argument's further lines carry no mark
-		if call, ok := strings.CutPrefix(line, "call "); ok && call != "aws" && !strings.HasPrefix(call, "aws ") {
-			out = append(out, call)
+	for _, mark := range marks {
+		name := strings.TrimPrefix(filepath.Base(mark), "reached-")
+		if name == "aws" {
+			continue
+		}
+		shown := false
+		for _, line := range lines {
+			if line == name || strings.HasPrefix(line, name+" ") {
+				out, shown = append(out, line), true
+			}
+		}
+		if !shown {
+			out = append(out, name)
 		}
 	}
 	return out

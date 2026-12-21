@@ -88,7 +88,7 @@ func TestGuardRefusesAndReportsAnAgentProgram(t *testing.T) {
 	}
 	stale := t.TempDir() // what a killed run leaves: the stand-ins and its own pid
 	for _, name := range append(Programs(), "owner") {
-		if err := os.WriteFile(filepath.Join(stale, name), []byte("1"), 0o755); err != nil {
+		if err := os.WriteFile(filepath.Join(stale, name), []byte("-1"), 0o755); err != nil { // no process has this pid
 			t.Fatal(err)
 		}
 	}
@@ -102,13 +102,11 @@ func TestGuardRefusesAndReportsAnAgentProgram(t *testing.T) {
 	if got := AgentCalls(dir); len(got) != 0 {
 		t.Errorf("an aws call was counted as an agent launch: %v", got)
 	}
-	if err := os.WriteFile(filepath.Join(dir, "synthetic-agent"), []byte("#!/bin/sh\necho \"call $(basename \"$0\") $*\" >> \"$(dirname \"$0\")/calls\"\nexit 97\n"), 0o755); err != nil {
+	// What counts is the mark a stand-in leaves, not the text of a call.
+	if err := os.WriteFile(filepath.Join(dir, "reached-synthetic-agent"), nil, 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if err := exec.Command("synthetic-agent", "-p", "hello").Run(); err == nil {
-		t.Error("the stand-in ran as if it were the program")
-	}
-	if got := AgentCalls(dir); len(got) != 1 || got[0] != "synthetic-agent -p hello" {
+	if got := AgentCalls(dir); len(got) != 1 || got[0] != "synthetic-agent" {
 		t.Errorf("recorded calls: %v", got)
 	}
 	// A test's own fake answers the version question; anything else still ends at the stand-in.
@@ -130,7 +128,8 @@ func TestGuardRefusesAndReportsAnAgentProgram(t *testing.T) {
 			t.Errorf("%s -p was not refused: %s %v", name, out, err)
 		}
 	}
-	if got := AgentCalls(dir); agents < 6 || len(got) != 1+agents {
+	// one line for each agent, the mark above, and the aws argument's line that reads like a claude call
+	if got := AgentCalls(dir); agents < 6 || len(got) != 2+agents {
 		t.Errorf("%d agent programs, recorded calls: %v", agents, got)
 	}
 	if code := finish(0); code == 0 {

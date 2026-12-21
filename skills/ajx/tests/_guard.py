@@ -17,7 +17,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "lib"))
 from ajx import agent_configuration, plugins  # noqa: E402
 
 ENV = "AJX_TEST_GUARD"
-_STAND_IN = ('#!/bin/sh\nprintf \'call %s %s\\n\' "${0##*/}" "$*" >> "${0%/*}/calls"\n'
+# The empty reached-<program> file is what counts; the call's text is kept to show.
+_STAND_IN = ('#!/bin/sh\n: >> "${0%/*}/reached-${0##*/}"\nprintf \'%s %s\\n\' "${0##*/}" "$*" >> "${0%/*}/calls"\n'
              'echo "ajx tests: real ${0##*/} blocked" >&2\nexit 97\n')
 _VERSION_FAKE = ('#!/bin/sh\nif [ "$*" = "--version" ]; then echo "0.0.0 (ajx test fake)"; exit 0; fi\n'
                  'exec "$' + ENV + '/${0##*/}" "$@"\n')
@@ -40,12 +41,17 @@ def programs():
 
 
 def agent_calls(folder=None):
-    """The calls the stand-ins refused, aws aside: tests reach the aws stand-in on purpose."""
-    calls = Path(folder or os.environ[ENV]) / "calls"
-    lines = calls.read_text().splitlines() if calls.exists() else []
-    # "call <program> <arguments>"; an argument's further lines carry no mark
-    calls = [line[5:] for line in lines if line.startswith("call ")]
-    return [call for call in calls if call != "aws" and not call.startswith("aws ")]
+    """The calls the stand-ins refused, aws aside: tests reach the aws stand-in on purpose. Whether a
+    program was reached is read from its reached-<program> file, never from the text of the calls,
+    which an argument can shape."""
+    folder = Path(folder or os.environ[ENV])
+    calls = folder / "calls"
+    lines = calls.read_text(errors="replace").split("\n") if calls.exists() else []
+    found = []
+    for name in sorted(mark.name[len("reached-"):] for mark in folder.glob("reached-*")):
+        if name != "aws":
+            found += [line for line in lines if line == name or line.startswith(name + " ")] or [name]
+    return found
 
 
 def fake_versions(folder):
