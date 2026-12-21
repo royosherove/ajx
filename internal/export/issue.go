@@ -78,7 +78,7 @@ const (
 	secretMarker = "<secret removed>"
 	markers      = `<(?:private key|secret|account|user|email) removed>`
 	quotedValue  = `(?:"(?:[^"\\\n]|\\[^\n])*"|'[^'\n]*')[^ \t\n,;})\]]*` // with what is glued to the closing quote
-	uuid         = `[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}`
+	twelve       = `[0-9]{12}`
 )
 
 // knownTokens are token shapes known by their prefix alone: the common ones,
@@ -89,29 +89,40 @@ var knownTokens = "(?:" + strings.Join([]string{
 	`SG\.[A-Za-z0-9_-]{16,}\.[A-Za-z0-9_-]{16,}`, // SendGrid
 	`shp(?:at|ca|pa|ss)_[A-Za-z0-9]{20,}`,        // Shopify
 	`do[opr]_v1_[A-Za-z0-9]{20,}`,                // DigitalOcean
-	`pypi-[A-Za-z0-9_-]{24,}`, `npm_[A-Za-z0-9]{30,}`, `dckr_pat_[A-Za-z0-9_-]{20,}`,
-	`gl(?:ptt|dt|rt)-[A-Za-z0-9_-]{20,}`, `xapp-[A-Za-z0-9-]{20,}`, // GitLab, Slack
+	`pypi-Ag[A-Za-z0-9_-]{22,}`, `npm_[A-Za-z0-9]{30,}`, `dckr_pat_[A-Za-z0-9_-]{20,}`,
+	`gl(?:ptt|dt|rt)-[A-Za-z0-9_-]{20,}`, `xapp-[0-9]-[A-Za-z0-9-]{20,}`, // GitLab, Slack
 	`ya29\.[A-Za-z0-9_-]{20,}`, `GOCSPX-[A-Za-z0-9_-]{20,}`, // Google
 	`dapi[a-f0-9]{32}`, `hvs\.[A-Za-z0-9_-]{20,}`, `AGE-SECRET-KEY-1[A-Z0-9]{20,}`,
-	`sntry[su]_[A-Za-z0-9_=+/-]{20,}`, `glsa_[A-Za-z0-9_]{20,}`, `NRAK-[A-Z0-9]{20,}`,
-	`PMAK-[A-Za-z0-9-]{20,}`, `lin_api_[A-Za-z0-9]{20,}`, `ATATT3[A-Za-z0-9_=-]{20,}`,
+	`sntry[su]_[A-Za-z0-9_=+/-]{20,}`, `glsa_[A-Za-z0-9]{32}_[A-Fa-f0-9]{8}`, `NRAK-[A-Z0-9]{20,}`,
+	`PMAK-[A-Fa-f0-9]{24}-[A-Fa-f0-9]{20,}`, `lin_api_[A-Za-z0-9]{20,}`, `ATATT3[A-Za-z0-9_=-]{20,}`,
 	`pul-[a-f0-9]{40}`, `dp\.(?:pt|st|ct|sa|scim|audit)\.[A-Za-z0-9]{20,}`,
 	`pscale_(?:tkn|pw|oauth)_[A-Za-z0-9_.=-]{20,}`, `sbp_[a-f0-9]{40}`, `ntn_[A-Za-z0-9]{20,}`,
 	`gsk_[A-Za-z0-9]{20,}`, `xai-[A-Za-z0-9]{20,}`, `r8_[A-Za-z0-9]{20,}`, `pplx-[A-Za-z0-9]{20,}`,
 }, "|") + ")"
 
-// pFlagRe is a second pass, over the masked text: a password after -p, only
-// for the commands that take one there (-p is a port for ssh and psql). The
-// command line up to -p is the first group of its rule and is kept.
-var pFlagRe, markerOnlyRe = func() (*regexp.Regexp, *regexp.Regexp) {
-	line := `(?:\\\n|[^\n]){0,120}?` // the same line, or the next one after a shell line continuation
-	word := "(?:" + markers + `|[^ \t\n\]])+`
-	value := "(" + quotedValue + `|\\\n[ \t]*` + word + "|" + word + ")"
-	return regexp.MustCompile(strings.Join([]string{
-		`(sshpass[ \t]+(?:-v[ \t]+)?-p[ \t]*)` + value,
-		`([ \t]login(?:[ \t]` + line + `)?[ \t]-p[ \t]*)` + value, // docker, podman, helm registry ...
-		`((?:mysql|mariadb)` + line + `[ \t]-p)` + value,          // also mysqldump, mysqladmin; -p VALUE names a database
-	}, "|")), regexp.MustCompile("^" + markers + "$")
+// laterRes are later passes, over the masked text; each rule is (kept)(value)
+// and the value becomes a secret marker. First a password after -p, only for
+// the commands that take one there (-p is a port for ssh and psql): the
+// command line up to -p is kept, and it stops at ; | & so that the next
+// command's -p is left alone. Then the token shapes that no name announces,
+// where a word does not run into them.
+var laterRes, maskedAlreadyRe, uuidHeadRe = func() ([]*regexp.Regexp, *regexp.Regexp, *regexp.Regexp) {
+	line := `(?:\\\n|[^\n;|&]){0,120}?` // the same line, or the next one after a shell line continuation
+	word := "(?:" + markers + `|\\[^\n]|[^ \t\n;|&])+`
+	value := `(\$?` + quotedValue + `|\\\n[ \t]*` + word + "|" + word + ")"
+	pFlag := strings.Join([]string{
+		`(sshpass[ \t]+(?:(?:-v|-P[ \t]*[^ \t\n]+)[ \t]+){0,3}-p[ \t]*)` + value,
+		`((?:docker|podman|nerdctl|buildah|skopeo|oras|registry|oc|az|cf)[ \t]+login(?:[ \t]` + line + `)??[ \t]-p[ \t]*)` +
+			value, // registry: helm registry login
+		`((?:mysql|mariadb)` + line + `[ \t]-p)` + value, // also mysqldump, mysqladmin; -p VALUE names a database
+	}, "|")
+	tokens := strings.Join([]string{
+		`(^|[^A-Za-z0-9])(` + knownTokens + `)`,
+		`(hooks\.slack\.com/(?:services|workflows|triggers)/)([A-Za-z0-9/_+-]{20,})`,
+	}, "|")
+	return []*regexp.Regexp{regexp.MustCompile(pFlag), regexp.MustCompile(tokens)},
+		regexp.MustCompile("^(?:" + markers + `|["'\\ \t\n])+$`), // markers, quotes and a line continuation only
+		regexp.MustCompile(`^[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-$`) // 24 characters
 }()
 
 // maskRules: a pattern's first group, when it has one, is kept in front of
@@ -166,8 +177,6 @@ var maskRe, maskRules = func() (*regexp.Regexp, []maskRule) {
 		{kind: "secret", pattern: `sk-[A-Za-z0-9_-]{20,}`, replacement: secret},
 		{kind: "secret", pattern: `xox[abeprs]-[A-Za-z0-9-]{10,}`, replacement: secret},
 		{kind: "secret", pattern: `AIza[A-Za-z0-9_-]{35}`, replacement: secret},
-		{kind: "secret", pattern: knownTokens, replacement: secret},
-		{kind: "secret", pattern: `(hooks\.slack\.com/(?:services|workflows|triggers)/)[A-Za-z0-9/_+-]{20,}`, replacement: secret},
 		{kind: "secret", pattern: `eyJ[A-Za-z0-9_-]{8,500}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]*`, replacement: secret},
 		{kind: "secret", pattern: "(--?" + name + secretWords + name + `[ \t]+)` + flagValue, replacement: secret},
 		{kind: "secret", pattern: "(--?" + name + exactWords + `[ \t]+)` + flagValue, replacement: secret},
@@ -177,14 +186,13 @@ var maskRe, maskRules = func() (*regexp.Regexp, []maskRule) {
 		{kind: "account", pattern: "(--?" + name + accountWords + `[ \t]+)` + flagValue, replacement: account},
 		{kind: "account", pattern: "(" + accountWords + sep + ")" + value, replacement: account},
 		{kind: "account", pattern: `(arn:aws[a-z-]{0,20}:[a-z0-9-]{0,40}:[a-z0-9-]{0,40}:)[0-9]{12}(?::[^ \t\n"',]*)?`, replacement: account},
-		{pattern: `[0-9]{13,}`}, // a longer number is not an account id
-		{kind: "account", pattern: `[0-9]{12}`, replacement: account},
+		{pattern: `[0-9]{13,}`},                                  // a longer number is not an account id
+		{kind: "account", pattern: twelve, replacement: account}, // but not the last group of a UUID: a request id is not an account id
 		{kind: "user", pattern: homes + homeName + " " + homeName + "/", replacement: user + "/"}, // a two-word name
 		{kind: "user", pattern: homes + homeName, replacement: user},
 		{kind: "user", pattern: winHomes + winName + " " + winName + `\\`, replacement: user + `\`},
 		{kind: "user", pattern: winHomes + winName, replacement: user},
 		{kind: "email", pattern: "[^ \\t\\n@<>()\\[\\]\"',;:=/`]{1,64}@(?:[A-Za-z0-9-]+\\.)+[A-Za-z]{2,}", replacement: "<email removed>"},
-		{pattern: uuid}, // twelve digits inside a request id are not an account id
 	}
 	parts := make([]string, len(rules))
 	index := 1
@@ -204,7 +212,14 @@ var maskRe, maskRules = func() (*regexp.Regexp, []maskRule) {
 // kind in counts (nil = not counted).
 func Mask(text string, counts map[string]int) string {
 	text = maskFirst(text, counts)
-	matches := pFlagRe.FindAllStringSubmatchIndex(text, -1)
+	for _, re := range laterRes {
+		text = maskLater(re, text, counts)
+	}
+	return text
+}
+
+func maskLater(re *regexp.Regexp, text string, counts map[string]int) string {
+	matches := re.FindAllStringSubmatchIndex(text, -1)
 	if len(matches) == 0 {
 		return text
 	}
@@ -212,12 +227,12 @@ func Mask(text string, counts map[string]int) string {
 	last := 0
 	for _, m := range matches {
 		b.WriteString(text[last:m[0]])
-		for g := 1; 2*g < len(m); g += 2 { // the command line up to -p, then the value
+		for g := 1; 2*g < len(m); g += 2 { // each rule: what is kept, then the value
 			if m[2*g] < 0 {
 				continue
 			}
-			if markerOnlyRe.MatchString(text[m[2*g+2]:m[2*g+3]]) {
-				b.WriteString(text[m[0]:m[1]]) // the first pass has masked it
+			if maskedAlreadyRe.MatchString(text[m[2*g+2]:m[2*g+3]]) {
+				b.WriteString(text[m[0]:m[1]]) // an earlier pass has masked it
 			} else {
 				if counts != nil {
 					counts["secret"]++
@@ -245,7 +260,7 @@ func maskFirst(text string, counts map[string]int) string {
 			if m[2*r.outer] < 0 {
 				continue
 			}
-			if r.kind == "" {
+			if r.kind == "" || (r.pattern == twelve && m[0] >= 24 && uuidHeadRe.MatchString(text[m[0]-24:m[0]])) {
 				b.WriteString(text[m[0]:m[1]])
 				break
 			}

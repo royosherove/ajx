@@ -633,7 +633,7 @@ var (
 		"npm" + "_" + fake40, "dckr" + "_pat_" + fake40, "glptt" + "-" + fake40, "gldt" + "-" + fake40,
 		"glrt" + "-" + fake40, "xapp" + "-" + "1-A00FAKE00-" + fake40, "ya29" + "." + fake40, "GOCSPX" + "-" + fake40,
 		"dapi" + fakeHex[:32], "hvs" + "." + fake40, "AGE-SECRET" + "-KEY-1" + strings.ToUpper(fake40), "sntrys" + "_" + fake40,
-		"glsa" + "_" + fake40, "NRAK" + "-" + strings.ToUpper(fake40), "PMAK" + "-" + fake40, "lin" + "_api_" + fake40,
+		"glsa" + "_" + fake40[:32] + "_0a0a0a0a", "NRAK" + "-" + strings.ToUpper(fake40), "PMAK" + "-" + fakeHex[:24] + "-" + fakeHex[:34], "lin" + "_api_" + fake40,
 		"ATATT" + "3" + fake40, "pul" + "-" + fakeHex, "dp" + ".pt." + fake40, "pscale" + "_tkn_" + fake40,
 		"sbp" + "_" + fakeHex, "ntn" + "_" + fake40, "gsk" + "_" + fake40, "xai" + "-" + fake40, "r8" + "_" + fake40,
 		"pplx" + "-" + fake40,
@@ -651,8 +651,8 @@ func TestKnownTokenShapesAreMasked(t *testing.T) {
 	if got := Mask(hook, nil); got != "POST https://hooks.slack.com/services/<secret removed>" {
 		t.Errorf("Mask(webhook) = %q", got)
 	}
-	for _, text := range []string{"shelf_life half_time MSG.txt SG.short.one", "pip install pypi-server npm_config_registry",
-		"sk_live_mode hf_hub_download task_do_v1_x", "xapp-1 ya29.x dapi0a0a pul-request"} {
+	for _, text := range []string{"shelf_life half_time MSG.txt SG.short.one", "pip install pypi-server-configuration-file-2024.toml npm_config_registry",
+		"sk_live_mode hf_hub_download task_do_v1_x network_test_connection1 glsa_grafana_service_account_name", "xapp-1 ya29.x dapi0a0a pul-request"} {
 		if got := Mask(text, nil); got != text {
 			t.Errorf("Mask(%q) = %q, want it kept", text, got)
 		}
@@ -677,6 +677,30 @@ func TestPasswordAfterPIsMasked(t *testing.T) {
 		{"mysql -u root -p shop", "mysql -u root -p shop"},
 		{"mysql -P 3306 -h db shop", "mysql -P 3306 -h db shop"},
 		{"ssh -p 2222 host; psql -p 5432 -h db; nc -p 9 x", "ssh -p 2222 host; psql -p 5432 -h db; nc -p 9 x"},
+		{"podman login -p FAKEpw quay.example.com && podman run -p 8080:80 img", "podman login -p <secret removed> quay.example.com && podman run -p 8080:80 img"},
+		{"sshpass -p FAKEa x; docker login -p FAKEb; mysql -pFAKEc", "sshpass -p <secret removed> x; docker login -p <secret removed>; mysql -p<secret removed>"},
+		{"docker login -p FAKEa && docker login -p FAKEb", "docker login -p <secret removed> && docker login -p <secret removed>"},
+		{"mysql -uroot -pFAKEa;mysql -uroot -pFAKEb", "mysql -uroot -p<secret removed>;mysql -uroot -p<secret removed>"},
+		{"docker login -u bob -p $'FAKE pw' reg", "docker login -u bob -p <secret removed> reg"},
+		{"gh auth login -p ssh; after login run: ssh -p 2222 host", "gh auth login -p ssh; after login run: ssh -p 2222 host"},
+		{"az login -u bob -p FAKEpw; helm registry login -p FAKEpw reg", "az login -u bob -p <secret removed>; helm registry login -p <secret removed> reg"},
+		{"pypi-test-repository-api-token: FAKEvalue123", "pypi-test-repository-api-token: <secret removed>"},
+		{"glsa_service_account_token=FAKEvalue123 x", "glsa_service_account_token=<secret removed>"},
+		{"docker login registry.example.com && mkdir -p build/out", "docker login registry.example.com && mkdir -p build/out"},
+		{"mysql -h db | ssh host -p2222", "mysql -h db | ssh host -p2222"},
+		{"mysql -uroot -pFAKE]pw9 shop", "mysql -uroot -p<secret removed> shop"},
+		{"sshpass -P assphrase -p FAKEpw ssh host", "sshpass -P assphrase -p <secret removed> ssh host"},
+		{"sshpass -v -v -p FAKEpw ssh host", "sshpass -v -v -p <secret removed> ssh host"},
+		{"sshpass -e ssh -p 2222 host", "sshpass -e ssh -p 2222 host"},
+		{"sshpass -p FAKE\\ pw ssh host", "sshpass -p <secret removed> ssh host"},
+		{"docker login -u bob -p \"" + fakeHubToken + "\" reg", "docker login -u bob -p \"<secret removed>\" reg"},
+		{"docker login -u bob -p \\\n  " + fakeHubToken, "docker login -u bob -p \\\n  <secret removed>"},
+		{"disk_test_passphrase=FAKEpw", "disk_test_passphrase=<secret removed>"},
+		{"disk_test_performance1 work_live_integration2 PASSED", "disk_test_performance1 work_live_integration2 PASSED"},
+		{"x 123e4567-e89b-12d3-a456-426614174000_token FAKEpw", "x 123e4567-e89b-12d3-a456-426614174000_token <secret removed>"},
+		{"GET http://localhost:8080/" + fakeKnownTokens[0], "GET http://localhost:8080/<secret removed>"},
+		{"keys=" + fakeKnownTokens[0] + "," + fakeKnownTokens[0], "keys=<secret removed>,<secret removed>"},
+		{"[" + fakeKnownTokens[0] + "," + fakeKnownTokens[0] + "]", "[<secret removed>,<secret removed>]"},
 		{"docker login registry.example.com\nssh -p 2222 host", "docker login registry.example.com\nssh -p 2222 host"},
 	} {
 		counts := map[string]int{}
