@@ -387,7 +387,7 @@ func TestProfileModesBackendHashesAndLimitsSurviveMatrix(t *testing.T) {
 	}
 	text := read(t, filepath.Join(p.out, "index.html"))
 	before(t, text, "Explain the synthetic option", "Configuration coverage and limits")
-	before(t, text, "Asks by configuration", "Technical comparison")
+	before(t, text, "What each run asked for", "Technical comparison")
 }
 
 func TestRepetitionsWithSameProfileNameKeepDistinctResolvedContent(t *testing.T) {
@@ -615,7 +615,7 @@ func TestDeclaredOnlyProfileNeverBecomesCapabilityEvidence(t *testing.T) {
 		t.Fatal(run["execution_environment"])
 	}
 	expectIn(t, read(t, filepath.Join(rd, "report.html")), "unprepared (declared only)", "requested (declared only)",
-		"local (declared only)", "Capability coverage unknown")
+		"local (declared only)", "Unknown: no capability report was recorded.")
 }
 
 func TestStateReportAndArtifactOnlyRecordsAreSupported(t *testing.T) {

@@ -224,7 +224,7 @@ class ProfileReportsTest(unittest.TestCase):
             self.assertIn("agent-configuration.json", text)
         text = (self.out / "index.html").read_text()
         self.assertLess(text.index("Explain the synthetic option"), text.index("Configuration coverage and limits"))
-        self.assertLess(text.index("Asks by configuration"), text.index("Technical comparison"))
+        self.assertLess(text.index("What each run asked for"), text.index("Technical comparison"))
 
     def test_repetitions_with_same_profile_name_keep_distinct_resolved_content(self):
         for rep, digest in ((1, "a" * 64), (2, "b" * 64)):
@@ -325,7 +325,7 @@ class ProfileReportsTest(unittest.TestCase):
         self.assertIn("unprepared (declared only)", text)
         self.assertIn("requested (declared only)", text)
         self.assertIn("local (declared only)", text)
-        self.assertIn("Capability coverage unknown", text)
+        self.assertIn("Unknown: no capability report was recorded.", text)
 
     def test_state_report_and_artifact_only_records_are_supported(self):
         actual, manifest = environment(), configuration()

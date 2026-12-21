@@ -1529,6 +1529,33 @@ class PortableReporterTest(unittest.TestCase):
 
 
 class PublicReportViewTest(unittest.TestCase):
+    def test_example_pages_use_plain_words(self):
+        from ajx import demo
+        with tempfile.TemporaryDirectory() as tmp:
+            out = demo.generate(Path(tmp) / "example")
+            run = out / "runs" / "baseline-codex-r1"
+            pages = {"report": (run / "report.html").read_text(), "journey": (run / "pretty-journey.html").read_text(),
+                     "index": (out / "index.html").read_text()}
+        plain = {
+            "report": ("<dt>Task time</dt>", "From task start to task end", "<dt>Time across the linked events</dt>",
+                       "<h3>Times a person stepped in</h3>", "<h3>What the environment can enforce and observe</h3>",
+                       "<h3>Skills, plugins and hooks</h3>", "Declared means the setting was asked for.",
+                       "Measured costs are facts. Estimated savings are guesses.", "Estimated savings are guesses, not measurements."),
+            "journey": ("<h2>Every event, in order</h2>",),
+            "index": ("<h2>What each run asked for</h2>", "<h2>Can these runs be compared?</h2>",
+                      "<dt>run times can be compared</dt><dd>yes</dd>", "<dt>Times a person stepped in</dt>"),
+        }
+        hard = ("Task wall clock", "Execution window only", "Linked-event span", "Human gates", "<h3>Capability coverage</h3>",
+                "Extension states", "Declared settings express intent", "modeled savings", "Modeled savings", "Table of happenings", "Strength register",
+                "Gate register", "Asks by configuration", "Comparability and provenance", "<dt>wall clock comparable</dt>")
+        for name, text in pages.items():
+            for want in plain[name]:
+                self.assertIn(want, text, name)
+            for old in hard:
+                self.assertNotIn(old, text, name)
+        for kept in ('id="configuration"', 'id="measurements"', 'id="verification"', 'id="asks"', 'id="happenings"'):
+            self.assertIn(kept, "".join(pages.values()))
+
     def test_example_generates_complete_linked_views_without_an_agent(self):
         from ajx import demo, report_ui
         with tempfile.TemporaryDirectory() as tmp, \
@@ -1543,7 +1570,7 @@ class PublicReportViewTest(unittest.TestCase):
             self.assertIn('href="pretty-journey.html#E-003"', report)
             self.assertIn('id="E-003"', journey)
             self.assertIn("<svg", journey)
-            self.assertIn("Table of happenings", journey)
+            self.assertIn("Every event, in order", journey)
             for name, (icon, _) in report_ui.LABELS.items():
                 self.assertIn(icon + " " + name, journey)
             for row in read_json(out / "matrix.json")["runs"]:
@@ -1650,7 +1677,7 @@ class PublicReportViewTest(unittest.TestCase):
         body = report_ui.matrix_body({"trial": {"product": "P"}}, [], [], consistency, {}, "")
         for want in ("<dt>prompt sha256</dt><dd>unknown</dd>", "<dt>product versions</dt><dd>1.2.0, 1.3.0</dd>",
                      "<dt>harness versions</dt><dd>none</dd>", "<dt>environment profiles</dt><dd>&lt;script&gt;x&lt;/script&gt;</dd>",
-                     "<dt>wall clock comparable</dt><dd>yes</dd>", "<dt>extra flag</dt><dd>no</dd>"):
+                     "<dt>run times can be compared</dt><dd>yes</dd>", "<dt>extra flag</dt><dd>no</dd>"):
             self.assertIn(want, body)
         for bad in ("[&#x27;", "True", "False", "None", "<script>"):
             self.assertNotIn(bad, body)
@@ -1707,15 +1734,15 @@ class PublicReportViewTest(unittest.TestCase):
                      '<section class="section" id="measurements"><h2>Run measurements</h2>',
                      'role="region" aria-label="Run measurements table"><table>'):
             self.assertIn(want, one)
-        for gone in ("Asks by configuration", "Compare selected", "data-select-run", 'class="toolbar',
+        for gone in ("What each run asked for", "Compare selected", "data-select-run", 'class="toolbar',
                      "Technical comparison", "1 runs"):
             self.assertNotIn(gone, one)
         two = body(row("r1"), row("r2"))
-        for want in ('<h2>Asks by configuration</h2><p>2 runs across 2 configurations</p>', "Compare selected",
+        for want in ('<h2>What each run asked for</h2><p>2 runs across 2 configurations</p>', "Compare selected",
                      '<input type="checkbox" data-select-run checked>r2</label>', '<h2>Technical comparison</h2>',
                      'aria-label="Technical comparison table"'):
             self.assertIn(want, two)
-        self.assertIn('<h2>Asks by configuration</h2><p>0 runs across 0 configurations</p>', body())
+        self.assertIn('<h2>What each run asked for</h2><p>0 runs across 0 configurations</p>', body())
         for runs, cells, title, subtitle in ((1, 1, "P <x>: run overview", "t <y> / 1 run"),
                                              (2, 1, "P <x>: compare runs", "t <y> / 2 runs / 1 configurations"),
                                              (0, 0, "P <x>: compare runs", "t <y> / 0 runs / 0 configurations")):
