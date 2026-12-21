@@ -307,8 +307,11 @@ automatic release and archival are deferred so you can repair the cleanup
 inputs and retry the full sequence in the same environment:
 
 ```sh
-ajx run trial.toml --cells CELL --stages teardown,release,render,archive
+ajx run trial.toml --runs ATTEMPT --stages teardown,release,render,archive
 ```
+
+`--runs` names attempts by id (`mycell-r2`, as `ajx status` lists them) and acts on those only.
+`--cells CELL` repeats the stages for every attempt of the cell.
 
 When the requested stages contain only `teardown`, `release`, `render` and
 `archive`, AJX uses the normalized profiles and task prompt saved in the matrix

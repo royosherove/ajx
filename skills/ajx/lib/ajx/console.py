@@ -570,18 +570,35 @@ def _asks_view(asks, marks):
                      "consequence": _clip(a.get("consequence"), 300)} for a in items[:8]]}
 
 
-def _recovery(st, marks, teardown, env_cleanup):
+def _analysis_confirm(rid, attempts):
+    """What the page asks before it re-runs one attempt's analysis: every reporter model call the command can make."""
+    if attempts < 2:
+        return f"Re-run the analysis for attempt {rid}?\n\n1 reporter model call."
+    return (f"Re-run the analysis for attempt {rid} only?\n\n"
+            "- 1 reporter model call for this attempt.\n"
+            f"- 1 more to group the asks across all {attempts} attempts again (the matrix synthesis), "
+            "when two or more attempts have asks.\n\n"
+            "At most 2 model calls. The other attempts' files are not changed.")
+
+
+def _recovery(run_dir, marks, teardown, env_cleanup):
+    """The commands the page offers for one attempt. Each acts on that attempt only, and names the exact command."""
     out = []
+    rid = run_dir.name
+    command = lambda stages: f"ajx run <trial> --runs {rid} --stages {stages}"  # noqa: E731
     cleanup = env_cleanup or {}
     if (marks.get("teardown") or {}).get("status") == "done" and teardown in ("failed", "auth_errors", "skipped"):
         stages = "teardown,release,render,archive" if cleanup.get("status") == "deferred_teardown" else "teardown,render"
-        out.append({"stages": stages, "label": STAGE_SETS[stages],
+        out.append({"stages": stages, "label": STAGE_SETS[stages], "command": command(stages),
                     "why": "Cleanup was not confirmed; resources the task created may still exist."})
     elif cleanup and cleanup.get("confirmed") is not True and cleanup.get("status") != "deferred_teardown":
-        out.append({"stages": "release,render", "label": STAGE_SETS["release,render"],
+        out.append({"stages": "release,render", "label": STAGE_SETS["release,render"], "command": command("release,render"),
                     "why": "The worker's environment was not confirmed removed."})
     if (marks.get("extract") or {}).get("status") == "error":
+        # the attempts the matrix report reads: run folders with a state file
+        attempts = sum(1 for d in run_dir.parent.iterdir() if (d / "state.json").is_file())
         out.append({"stages": "extract,measure,render", "label": STAGE_SETS["extract,measure,render"],
+                    "command": command("extract,measure,render"), "confirm": _analysis_confirm(rid, attempts),
                     "why": "The analysis failed; the evidence is kept."})
     return out
 
@@ -936,7 +953,7 @@ def _run_view(spec, out, rid, planned, feed_limit):
         "links": {key: f"runs/{rid}/{name}" for key, name in (
             ("report", "report.html"), ("journey", "pretty-journey.html"), ("asks", "asks.md"),
             ("journey_md", "journey.md")) if (d / name).is_file()},
-        "recovery": _recovery(st, marks, teardown, env_cleanup),
+        "recovery": _recovery(d, marks, teardown, env_cleanup),
     }
     return view
 
@@ -1608,8 +1625,8 @@ def run_stages(trial, actor, run_id, stages, on_launch=None):
     out = output_dir(trial, spec)
     if not re.fullmatch(r"[a-z0-9][a-z0-9._-]*-r\d+", str(run_id)) or not (out / "runs" / run_id / "state.json").is_file():
         raise ConsoleError(f"run {run_id!r} not found")
-    cell = re.sub(r"-r\d+$", "", run_id)
-    proc, entry = launch(trial, "stages", ["run", str(trial), "--cells", cell, "--stages", stages], actor,
+    # One attempt only: its siblings in the cell keep their files, and no model call or cleanup command is repeated for them.
+    proc, entry = launch(trial, "stages", ["run", str(trial), "--runs", run_id, "--stages", stages], actor,
                          run=run_id, stages=stages)
     if on_launch:
         on_launch(proc, entry)
@@ -2548,43 +2565,136 @@ def stop_console(trial, timeout=5):
     return True
 
 
-def list_consoles():
-    """Console servers running for this user: [{pid, elapsed, trial, short, url, started_at}]."""
+def _list_ps():
+    """The process table, one `pid uid stat etime command` row per process; None when `ps` cannot tell.
+    -ww: without it `ps` cuts each row to $COLUMNS (and BSD `ps` to the terminal width), also when its
+    output is a pipe, and a cut row hides a console."""
     try:
-        res = subprocess.run(["ps", "-axo", "pid=,etime=,command="], capture_output=True, text=True, timeout=10)
+        res = subprocess.run(["ps", "-axww", "-o", "pid=,uid=,stat=,etime=,command="], capture_output=True, text=True,
+                             errors="replace", timeout=10)
     except (OSError, subprocess.TimeoutExpired):
-        return []
+        return None
+    return res.stdout if res.returncode == 0 else None   # as the Go CLI: a failed `ps` tells nothing
+
+
+def _console_argv(command):
+    """Whether command is, word for word, how a console server is started: a program named ajx, alone or
+    as the script file of a Python, and then `console serve`. A shell wrapper, an editor or a search that
+    only shows those words is not, and neither is a Python module (`-m ajx`)."""
+    if " console serve " not in f" {command} ":
+        return False
+    words = f" {command} ".split(" console serve ", 1)[0].split()
+    if not words or os.path.basename(words[-1]) != "ajx":
+        return False
+    if len(words) == 1:
+        return True
+    return ("/" in words[-1] and os.path.basename(words[0].rstrip("/")).lower().startswith("python")
+            and all(w.startswith("-") and w not in ("-c", "-m") for w in words[1:-1]))
+
+
+def _proven_console(pid, command, trial):
+    """Whether the row (pid, command) of the process table is a real console server and not a process
+    whose line only looks like one. Either the command is a console's word for word (_console_argv), or
+    the folder it names has a server.json for pid and pid passes the proof that `console stop <trial>`
+    asks for (_is_this_console).
+    shortcut: a program under another name, or a program or Python path with a space in it, fails the
+    first test, so such a console is seen only while its folder has its server.json; read the argv
+    itself (/proc, sysctl) when that matters."""
+    if _console_argv(command):
+        return True
+    try:
+        info = json.loads((Path(trial).parent / STATE_DIR / "server.json").read_bytes().decode("utf-8", "replace"))
+    except (OSError, ValueError, RecursionError):
+        return False
+    return _pid_of(info) == pid and _is_this_console(pid, info, Path(trial))[0]
+
+
+def _scan_consoles(known=0):
+    """The console servers of the current user in the process table, as (pid, elapsed, trial): rows of
+    other users, zombies and look-alikes are left out. None when the process table could not be read.
+    `known` is a pid that was proven a console before: its row needs no second proof (a console removes
+    its server.json while it shuts down)."""
+    text = _list_ps()
+    if text is None:
+        return None
     found = []
-    for line in res.stdout.splitlines():
-        parts = line.split(None, 2)
-        if len(parts) < 3 or " console serve " not in f" {parts[2]} " or "ajx" not in parts[2]:
+    for line in text.split("\n"):
+        parts = line.split(None, 4)
+        if len(parts) < 5 or not all(re.fullmatch(r"[0-9]+", p, re.ASCII) for p in parts[:2]):
             continue
-        trial = parts[2].split(" console serve ", 1)[1].split(" --port", 1)[0].strip()
-        info = read_json(Path(trial).parent / STATE_DIR / "server.json", {}) or {}
-        found.append({"pid": int(parts[0]), "elapsed": parts[1], "trial": trial, "short": _short(Path(trial).parent),
-                      "url": info.get("url") if info.get("pid") == int(parts[0]) else None,
-                      "started_at": info.get("started_at")})
+        pid, command = int(parts[0]), parts[4].strip()
+        if not 1 < pid <= _PID_MAX or int(parts[1]) != os.geteuid() or parts[2].startswith("Z"):
+            continue
+        trial = _served_path(command)
+        if trial and (pid == known or _proven_console(pid, command, trial)):
+            found.append((pid, parts[3], trial))
     return found
 
 
+def list_consoles():
+    """Console servers running for this user: [{pid, elapsed, trial, short, url, started_at}]."""
+    found = []
+    for pid, elapsed, trial in _scan_consoles() or []:
+        info = read_json(Path(trial).parent / STATE_DIR / "server.json", {})
+        info = info if isinstance(info, dict) else {}
+        found.append({"pid": pid, "elapsed": elapsed, "trial": trial, "short": _short(Path(trial).parent),
+                      "url": info.get("url") if _pid_of(info) == pid else None, "started_at": info.get("started_at")})
+    return found
+
+
+def _still_console(pid, trial, signalled=False):
+    """Whether a fresh look at the process table shows pid as this user's console server for trial: not
+    ended, not a zombie, and not a pid that another process took over. None when the process table could
+    not be read, so nothing is known. `signalled`: pid was proven and signalled already, so its row is
+    enough."""
+    consoles = _scan_consoles(pid if signalled else 0)
+    return None if consoles is None else any(p == pid and t == trial for p, _, t in consoles)
+
+
 def stop_all(timeout=5, before=None):
-    """Stop every console server (never a run); return how many were asked to stop. `before`, when
-    given, gets the list before any is signalled."""
+    """Stop every console server of the current user (never a run) and say what became of each:
+    [(console, outcome, why)], where outcome is "stopped", "ended" (it was gone before a signal could be
+    sent) or "failed". `before`, when given, gets the list before any is signalled. Each console is
+    looked up again just before its signal, so only a process that is a console at that moment is
+    signalled; one that cannot be stopped does not keep the rest from being stopped."""
     consoles = list_consoles()
     if before:
         before(consoles)
+    results = []
     for c in consoles:
-        try:
-            os.kill(c["pid"], signal.SIGTERM)
-        except ProcessLookupError:
+        pid = c["pid"]
+        still = _still_console(pid, c["trial"]) if isinstance(pid, int) and pid > 1 else False
+        if still is None:
+            results.append((c, "failed", "the process table could not be read, so no signal was sent"))
             continue
-        own = _SPAWNED.pop(c["pid"], None)
+        if not still:
+            results.append((c, "ended", ""))
+            continue
+        try:
+            os.kill(pid, signal.SIGTERM)
+        except ProcessLookupError:
+            results.append((c, "ended", ""))
+            continue
+        except OSError:
+            results.append((c, "failed", "the signal was refused"))
+            continue
+        results.append((c, "stopped", ""))
+        own = _SPAWNED.pop(pid, None)
         if own:
-            own.wait(timeout)
+            try:
+                own.wait(timeout)
+            except subprocess.TimeoutExpired:
+                pass
+
+    def running(result):
+        return result[1] == "stopped" and _alive(result[0]["pid"])
+
     deadline = time.time() + timeout
-    while time.time() < deadline and any(_alive(c["pid"]) for c in consoles):
+    while time.time() < deadline and any(running(r) for r in results):
         time.sleep(0.1)
-    return len(consoles)
+    # A zombie still has its pid but is no console any more.
+    return [(r[0], "failed", "it was still running after the signal")
+            if running(r) and _still_console(r[0]["pid"], r[0]["trial"], True) is not False else r for r in results]
 
 
 def copy_demo(dest, force=False):
