@@ -1375,6 +1375,8 @@ class PortableReporterTest(unittest.TestCase):
             # a short value leaves the comment in its column
             self.assertIn('product_version_cmd = "v"         # e.g. "mytool --version"; recorded',
                           (Path(tmp) / "cmd-3" / "trial.toml").read_text())
+            self.assertIn('product_version_cmd = "tool -v # \\"q\\" \\\\ caf\u00e9\\t{x}" # e.g. "mytool',
+                          (Path(tmp) / "cmd-1" / "trial.toml").read_text())
             # the column counts bytes and control characters are escaped, as the native CLI does
             self.assertIn('product_version_cmd = "\u00e9"        # e.g. "mytool', (Path(tmp) / "cmd-4" / "trial.toml").read_text())
             self.assertIn('product_version_cmd = "a\\u007Fb\\u0001c" # e.g. "mytool', (Path(tmp) / "cmd-5" / "trial.toml").read_text())
