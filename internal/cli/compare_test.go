@@ -740,3 +740,20 @@ func TestCompareTextShortensHashesOnlyWhenTheyStillDiffer(t *testing.T) {
 		t.Errorf("text:\n%s", text)
 	}
 }
+
+// With several attempts, two hashes that start alike are never both cut to that start.
+func TestCompareTextKeepsHashesApartAcrossAttempts(t *testing.T) {
+	offline(t)
+	out, before, _ := exampleRuns(t)
+	h1, h2, h3 := "abcdef012345"+strings.Repeat("1", 52), "abcdef012345"+strings.Repeat("2", 52), strings.Repeat("9", 64)
+	editJSON(t, filepath.Join(before, "run.json"), func(doc util.M) { util.MapOr(doc["task_prompt"])["sha256"] = h1 })
+	after := filepath.Join(t.TempDir(), "after")
+	for id, hash := range map[string]string{"r1": h2, "r2": h3} {
+		copyTree(t, filepath.Join(out, "runs", "revised-codex-r1"), filepath.Join(after, "runs", id))
+		editJSON(t, filepath.Join(after, "runs", id, "run.json"), func(doc util.M) { util.MapOr(doc["task_prompt"])["sha256"] = hash })
+	}
+	_, text, _ := run(t, "compare", before, after)
+	if !strings.Contains(text, "\n  task text: "+h1+" -> "+h3+" (1 of 2 attempts), "+h2+" (1 of 2 attempts)\n") {
+		t.Errorf("text:\n%s", text)
+	}
+}

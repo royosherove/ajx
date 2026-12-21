@@ -312,9 +312,16 @@ func cmdCompare(ns *Namespace) (int, error) {
 		outln("Not a fair compare: the sides differ in " + strings.Join(what, ", ") + ".")
 		for _, d := range util.Maps(doc["differences"]) {
 			before, after := strings.Join(util.Strings(d["before"]), ", "), strings.Join(util.Strings(d["after"]), ", ")
-			// a hash is shown by its start, unless the two sides would then read the same
-			if b, a := compareHash.ReplaceAllStringFunc(before, shortHash), compareHash.ReplaceAllStringFunc(after, shortHash); b != a {
-				before, after = b, a
+			// a hash is shown by its start, unless two different hashes of this line start alike
+			starts, clash := map[string]string{}, false
+			for _, hash := range compareHash.FindAllString(before+" "+after, -1) {
+				if seen, ok := starts[shortHash(hash)]; ok && seen != hash {
+					clash = true
+				}
+				starts[shortHash(hash)] = hash
+			}
+			if !clash {
+				before, after = compareHash.ReplaceAllStringFunc(before, shortHash), compareHash.ReplaceAllStringFunc(after, shortHash)
 			}
 			outf("  %s: %s -> %s\n", util.S(d["what"]), before, after)
 		}

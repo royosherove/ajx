@@ -372,8 +372,8 @@ When the sides differ in product, harness, harness version, model, agent
 settings, task text, checks or reporter, or in the share of attempts with each
 value, the first line says so (`fair` is `false`): such a pair is not a
 fair compare. The text then names the conditions that are the same and the
-ones a run did not record (`not_checked[]`), and shows a hash by its first 12
-characters; the JSON holds it whole. A run that did not finish or did not pass its checks is named in
+ones some run did not record (`not_checked[]`), and shows a hash by its first
+12 characters, or whole when two hashes start alike; the JSON holds it whole. A run that did not finish or did not pass its checks is named in
 `warnings[]`. Exit code 1 means a side cannot say what its asks were (no run,
 or an attempt whose `asks.json` is missing, unreadable or without
 `extraction_status` `ok`): then no ask is called gone or new. Giving the same
