@@ -11,6 +11,8 @@ Rules:
 - No worker starts unless every [[preflight]] passed in that run's prepare stage.
 - Teardown runs once execute has started, including on a later invocation after a crash. Its
   stage status says it ran; state["teardown"]["status"] says whether it could have cleaned up.
+  An interrupted teardown stays "unfinished" and is never repeated implicitly: its commands
+  may be half done, so the person redoes it with --stages teardown,render.
 - Archival moves evidence under the run dir after confirmed environment release.
   Failed release preserves the original directories for cleanup; --keep-workspace retains them too.
 """
@@ -475,6 +477,9 @@ class Run:
             if not isinstance(record, dict):
                 raise RuntimeError("cannot update invalid run.json")
             record["stages"] = {name: item["status"] for name, item in self.state["stages"].items()}
+            # The cleanup result can change after the last render (a redo that was cut, a redo
+            # without render): `ajx report` and the pages it rebuilds read it from here.
+            record["teardown"] = render.teardown_record(self.state, self.spec)
             write_json(path, record)
 
     def ctx(self):
@@ -717,9 +722,8 @@ class Run:
             "checks_with_auth_errors": [r["name"] for r in results if r.get("auth_errors")],
             "checks": results})
 
-    def stage_teardown(self):
-        ctx = self.ctx()
-        results = []
+    def _teardown_commands(self, ctx, results):
+        """Stop what the worker left running, then run each [[teardown]] command. False: no workspace."""
         pid = (self.state.get("execute") or {}).get("pid")
         if pid and self.status("execute") == "done" and not self.state["execute"].get("reaped"):
             kill_group(int(pid))  # servers the agent left running were kept alive for verification
@@ -727,19 +731,44 @@ class Run:
             self.save()
         ran = Path(ctx["workspace"]).exists()
         if ran:
+            # the record of an earlier attempt is replaced only once this one really starts
+            write_json(self.run_dir / "teardown.json", results)
             for cmd in self.spec["teardown"]:
                 res = self._command(cmd, ctx)
                 results.append({**{k: res[k] for k in ("cmd", "exit_code", "timed_out", "started_at", "stopped_at",
                                                         "stdout", "stderr", "location")},
                                 "auth_errors": [] if cmd.get("allow_auth_errors")
                                 else envcheck.auth_error_lines(res["stdout"], res["stderr"])})
+                write_json(self.run_dir / "teardown.json", results)  # each finished command is on record
+        return ran
+
+    def stage_teardown(self):
+        ctx = self.ctx()
+        results = []
+        retry = "teardown,release,render,archive" if self.environment_profile else "teardown,render"
+        if self.spec["teardown"]:
+            # Until every command has finished, the cleanup is unfinished. A stop that cuts it
+            # (a second Ctrl-C, a signal) leaves this record, so nothing reads it as confirmed:
+            # a rerun does not repeat a cleanup that a signal interrupted. (After a kill of ajx
+            # the stage is still "running", and a rerun does repeat it.)
+            self.state["teardown"] = {"status": "unfinished", "commands": 0, "failed": [], "auth_errors": []}
+            if not (self.run_dir / "teardown.json").exists():  # the notices link to it
+                write_json(self.run_dir / "teardown.json", results)
+            self.save()
+        try:
+            ran = self._teardown_commands(ctx, results)
+        except KeyboardInterrupt:
+            if self.spec["teardown"]:
+                self.log(f"[{self.run_id}] teardown unfinished: it was interrupted and a rerun does not repeat "
+                         f"it; resources the task created may still exist; finish it with "
+                         f"`ajx run <trial> --runs {self.run_id} --stages {retry}`")
+            raise
         write_json(self.run_dir / "teardown.json", results)
         self.state["teardown"] = envcheck.teardown_summary(results, len(self.spec["teardown"]), ran)
         self.save()
         if self.state["teardown"]["status"] != "ok":
-            retry = "teardown,release,render,archive" if self.environment_profile else "teardown,render"
             self.log(f"[{self.run_id}] teardown {self.state['teardown']['status']}: resources the task created may "
-                     f"still exist; see teardown.json, then `ajx run <trial> --cells {self.cell['id']} --stages {retry}`")
+                     f"still exist; see teardown.json, then `ajx run <trial> --runs {self.run_id} --stages {retry}`")
         env = read_json(self.run_dir / "environment.json", {})
         if self.environment_profile:
             try:
@@ -1207,7 +1236,8 @@ class Run:
             self.mark(stage, "error", error=str(exc))
 
 
-def run_matrix(spec, only_cells=None, stages=None, keep_workspace=False, log=print, dry_run=False, synthesize=True):
+def run_matrix(spec, only_cells=None, stages=None, keep_workspace=False, log=print, dry_run=False, synthesize=True,
+               only_runs=None):
     recovery = bool(spec.get("_cleanup_only"))
     if recovery and not cleanup_only(stages):
         raise specmod.SpecError("saved cleanup profiles allow only teardown, release, render and archive")
@@ -1219,6 +1249,15 @@ def run_matrix(spec, only_cells=None, stages=None, keep_workspace=False, log=pri
     if unknown:
         raise specmod.SpecError(f"unknown stage(s) {unknown}; stages are {list(STAGES)}")
     plan = specmod.run_plan(spec, only_cells)
+    if only_runs is not None:
+        # Only the named attempts. A name that is not an attempt of the plan refuses the whole request.
+        known = [f"{c['id']}-r{r}" for c, r in plan]
+        unknown = [r for r in only_runs if r not in known]
+        if not only_runs:
+            raise specmod.SpecError(f"no attempt id was given; attempts are {known}")
+        if unknown:
+            raise specmod.SpecError(f"unknown attempt id(s) {unknown}; attempts are {known}")
+        plan = [(c, r) for c, r in plan if f"{c['id']}-r{r}" in only_runs]
     parallel = int(spec["trial"]["parallel"])
     lock = acquire_lock(out)
     try:
@@ -1250,7 +1289,10 @@ def run_matrix(spec, only_cells=None, stages=None, keep_workspace=False, log=pri
                 "trial_id": spec["trial"]["id"], "product": spec["trial"]["product"], "trial_file": spec["path"],
                 "trial_sha256": spec["sha256"], "task_prompt_sha256": spec["task"]["prompt_sha256"],
                 "skill_revision": skill_fingerprint(), "order_seed": spec["trial"]["order_seed"],
-                "order": [f"{c['id']}-r{r}" for c, r in plan], "parallel": parallel,
+                # a request for named attempts is not a new plan: it keeps the order an earlier run recorded
+                "order": (only_runs is not None and isinstance(meta.get("order"), list) and meta["order"])
+                         or [f"{c['id']}-r{r}" for c, r in plan],
+                "parallel": parallel,
                 "cells_contract": cells_contract(spec), "task_inputs": task_inputs(spec),
                 "wall_clock_comparable": parallel == 1, "planned_at": now(),
                 "normalized_profiles": profiles,

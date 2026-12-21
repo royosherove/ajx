@@ -39,7 +39,7 @@ Commands:
   doctor [trial.toml]              harness/auth/runner availability; model identity vs task identity;
                                    env overrides and collisions; preflight (no secrets printed)
   validate <trial.toml>            check the trial file, print the run plan, prompt hash and env warnings
-  run <trial.toml> [--cells a,b] [--stages s1,s2] [--dry-run] [--keep-workspace] [--no-synthesis]
+  run <trial.toml> [--cells a,b] [--runs a-r1,b-r2] [--stages s1,s2] [--dry-run] [--keep-workspace] [--no-synthesis]
   status <trial.toml|matrix-dir> [--tail N]   per-run stage table; --tail adds each executing worker's last N events
   results <trial.toml|matrix-dir>  what to deliver: per run the verified outcome, cleanup, report state, top asks
   compare <before> <after>         after a product change: which asks are gone, still there or new, and the
@@ -150,6 +150,7 @@ func BuildParser() *Parser {
 	s = on(sub.Add("run", ""), cmdRun)
 	s.Pos("trial", "")
 	s.Opt("--cells", "", "")
+	s.Opt("--runs", "", "only these attempts, named by id as `ajx status` lists them (a-r1,b-r2); an id that is not in the plan is refused")
 	s.Opt("--stages", "", "")
 	s.Flag("--dry-run", "start no worker: print the matrix plan as JSON and save it as matrix-plan.json in the trial's output folder")
 	s.Flag("--keep-workspace", "")
@@ -334,7 +335,7 @@ func ExitCode(err error) (int, string, string) {
 	case errors.As(err, &pr):
 		return 1, "cleanup_unconfirmed", "cleanup unconfirmed: " + pr.Error()
 	case util.Interrupted(err):
-		return 130, "interrupted", "ajx: interrupted. Captured evidence is kept; rerun the same command to finish the remaining stages."
+		return 130, "interrupted", "ajx: interrupted. Captured evidence is kept; rerun the same command to finish the remaining stages. A rerun does not repeat a cleanup that was interrupted: `ajx status` shows it."
 	}
 	return 1, "error", "ajx: error: " + err.Error()
 }
