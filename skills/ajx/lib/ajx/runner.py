@@ -404,14 +404,14 @@ def _archive_left_message(left, differs):
             "a complete copy is in the run folder, but the original could not be removed: "
             f"{', '.join(left)}. Nothing is lost. To finish, make the original removable (`chmod -R u+w` for "
             "read-only folders; files made by another user, such as root in a container, need that user) and run the "
-            "same command again: ajx compares the original with the copy first and removes it only when the copy holds "
-            "all of it. Running the same command again is always safe.")
+            "trial again with `--stages archive`: ajx compares the original with the copy first and removes it only "
+            "when the copy holds all of it. That run is always safe to repeat.")
     if differs:
         parts.append(
-            "the original differs from its copy in the run folder (a file is missing in the copy, "
-            f"or changed), so ajx removed neither: {', '.join(differs)}. Something wrote to one of them "
-            "during or after the copy. Compare the two and keep what you need before you remove the original; ajx "
-            "will not remove it while it differs.")
+            "the original differs from its copy in the run folder (a name is missing in the copy, or "
+            f"a file's size, time or link target is not the same), so ajx removed neither: {', '.join(differs)}"
+            ". Something wrote to one of them during or after the copy, or the copy could not keep a file's time. "
+            "Compare the two and keep what you need before you remove the original; ajx will not remove it while it differs.")
     return " Also: ".join(parts)
 
 

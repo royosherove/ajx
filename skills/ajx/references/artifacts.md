@@ -186,14 +186,16 @@ The cleanup records answer different questions:
   the named original is left (for example root-owned files from a container
   worker when `workspace_root` is on another filesystem, or directories the
   worker made read-only). Make that original removable (`chmod -R u+w`, or
-  as the user who owns the files) and run the same command again: AJX
+  as the user who owns the files) and run the trial again with
+  `--stages archive`: AJX
   compares it with the copy and removes it only when the copy holds all of
   it. A recorded copy is never replaced by what is left of the original.
 - An archive `error` that says "the original differs from its copy in the
   run folder" means something wrote to the original, or changed the copy,
   during or after the copy (a child process the worker left running, for
   one): a name is missing in the copy, or a file's size, time or link target
-  differs. AJX removes neither. Compare the two before removing anything.
+  differs. A file dated outside what the report's filesystem can store
+  gives the same message. AJX removes neither. Compare the two before removing anything.
 - A folder named `workspace.previous-N` (or `harness-config.previous-N`,
   `agent-home.previous-N`) is an earlier copy that held files the newer one
   lacked; AJX keeps it, does not delete it, and lists it in `archive_kept`
