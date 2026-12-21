@@ -136,6 +136,7 @@ class ClaudeCode(Harness):
     can_resume = True
     can_report = True
     clean_supported = True
+    enforces_budget = True  # execute forwards [trial] max_budget_usd as --max-budget-usd
     verified_live = True
     telemetry = "per-message output tokens (reconciled), tool calls (reconciled), event timestamps"
     # Session-coupling vars present when ajx itself runs inside Claude Code. Provider/auth

@@ -294,8 +294,12 @@ progress line before the saved plan (on stderr with `--json`).
 task prompt still holds the placeholder text that `ajx init` wrote, and when
 the trial has no `[[verify]]` check, so that no run could be verified, and for
 each plain shell check that can never fail (`true`, `:`, `exit 0`, `/bin/true`,
-`echo ...`). The text dry run prints these warnings on stderr, so stdout stays
-the plan. `init --check` gives the last warning too: as a note on stderr, and
+`echo ...`). They also warn when `[trial] max_budget_usd` is set and the
+harness of a planned cell does not enforce it (only `claude-code` does): the
+warning names the harness and its cells. For a harness declared in the trial
+or loaded as a plugin it says that ajx cannot tell. The text dry run prints these
+warnings on stderr, so stdout stays the plan. `init --check` gives the
+warning about a check that can never fail too: as a note on stderr, and
 in `warnings[]` with `--json`.
 `validate` also gives the console page's "Best result" checklist: `advice[]`
 holds all ten items with stable ids, and the text output ends with the items
@@ -414,6 +418,8 @@ It performs these steps, in order:
    new product revision).
 3. Writes a provisional `ci-result.json` with decision `inconclusive` (reason
    `incomplete`), so a job killed later still leaves a non-passing result.
+   When the trial has no `[[verify]]` check it stops here (reason `no_checks`):
+   no attempt could show the task was done, so nothing is started.
 4. Runs the same checks as `ajx doctor` and saves them in `ci-doctor.txt`. When
    doctor reports a problem, it stops before any worker starts (reason
    `not_ready`), unless `--skip-doctor`.
@@ -512,6 +518,12 @@ Reason codes: `invalid_config`, `output_not_fresh`, `not_ready`, `locked`,
 (warning), `success_rate_below_target`, `insufficient_evidence`,
 `insufficient_repetitions`, `no_checks`, `cleanup_not_confirmed`,
 `reporting_incomplete`, `artifact_write_error`.
+
+A trial with no `[[verify]]` check ends at once: `inconclusive` (exit `4`) with
+the reason `no_checks`, before `doctor` and before any worker starts. The
+result, JUnit and summary files are written and say that nothing was run; there
+is no `ci-doctor.txt` and no `runs/` folder, so `ajx status` has nothing to
+read there (as after a `not_ready` ending).
 
 When the trial file cannot be loaded, the output folder is unknown: the result is
 written only where `--result` or `--output` points.

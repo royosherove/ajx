@@ -188,7 +188,8 @@ func JUnit(result util.M) string {
 		acc.cases = append(acc.cases, reports)
 	}
 	evaluation := testcase{class: class, name: "evaluation completed"}
-	for _, code := range []string{"invalid_config", "output_not_fresh", "not_ready", "locked", "interrupted", "run_error", "artifact_write_error", "incomplete"} {
+	// no_checks ends the evaluation before doctor and any worker (Session.run).
+	for _, code := range []string{"invalid_config", "output_not_fresh", "not_ready", "no_checks", "locked", "interrupted", "run_error", "artifact_write_error", "incomplete"} {
 		if rs := byCode[code]; len(rs) > 0 {
 			evaluation.errorTag = [2]string{code, util.S(rs[0]["message"])}
 			break

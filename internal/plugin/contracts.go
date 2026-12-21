@@ -56,6 +56,7 @@ type BaseHarness struct {
 	CanResume         bool // can re-enter the worker's own session to self-narrate
 	CanReport         bool // fresh reporting call with restricted tool permissions
 	CleanSupported    bool // can run with user skills/memory/MCP/instructions disabled
+	EnforcesBudget    bool // stops a worker at [trial] max_budget_usd
 	VerifiedLive      bool // validated against a real installed CLI
 	DefaultAuth       string
 	StripEnv          []string // env vars (or 'PREFIX*') coupling a child to a parent agent session

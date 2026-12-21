@@ -281,3 +281,74 @@ func TestAbortWritesAnInconclusiveResult(t *testing.T) {
 		t.Fatalf("%d %v %s", code, res["decision"], codes(res))
 	}
 }
+
+// A trial with no [[verify]] check can never show the task was done, so
+// nothing is started for it: not the worker, and not doctor's commands.
+func TestNoChecksEndsBeforeDoctorAndWorker(t *testing.T) {
+	strict := filepath.Join(t.TempDir(), "acceptance.toml")
+	os.WriteFile(strict, []byte("[acceptance]\nrequire_cleanup = true\nrequire_reports = true\n"), 0o644)
+	for name, o := range map[string]Options{"default": {}, "skip doctor": {SkipDoctor: true}, "one cell": {Cells: []string{"a"}},
+		"strict policy": {Policy: strict}} {
+		t.Run(name, func(t *testing.T) {
+			o.Trial = writeTrial(t, 2, "[[teardown]]\nrun = \"false\"\n")
+			o.Output = filepath.Join(t.TempDir(), "out")
+			var said []string
+			o.Say = func(line string) { said = append(said, line) }
+			doctor, launched := 0, 0
+			h := hooks(0, func(context.Context, util.M, runner.MatrixOpts, *runner.MatrixLock) (util.M, error) {
+				launched++
+				return util.M{}, nil
+			})
+			h.Doctor = func(string) (int, []string, error) { doctor++; return 0, []string{"doctor"}, nil }
+			code, res, junit := evaluate(t, o, h)
+			if launched != 0 || doctor != 0 {
+				t.Fatalf("started work for a trial that cannot be judged: worker %d, doctor %d", launched, doctor)
+			}
+			// The same verdict word, exit code and reason as before.
+			if code != ExitInconclusive || res["decision"] != Inconclusive || codes(res) != "no_checks/inconclusive" {
+				t.Fatalf("%d %v %s", code, res["decision"], codes(res))
+			}
+			message := util.S(util.Maps(res["reasons"])[0]["message"])
+			if !strings.Contains(message, "nothing was run") || !strings.Contains(message, "[[verify]]") {
+				t.Fatalf("the reason must say that nothing was run, and why: %s", message)
+			}
+			if len(util.List(res["runs"])) != 0 || res["doctor"] != nil || util.Int(util.Get(res, "plan", "verify_checks"), -1) != 0 {
+				t.Fatalf("the result must show no run and no doctor: %v", res)
+			}
+			if !strings.Contains(junit, `<error type="no_checks"`) || !strings.Contains(junit, "nothing was run") {
+				t.Fatalf("junit.xml must say it:\n%s", junit)
+			}
+			// Nothing ran, so the evaluation did not complete: that case is not a pass.
+			if !strings.Contains(junit, `name="evaluation completed" time="0.000">`+"\n      <error type=\"no_checks\"") {
+				t.Fatalf("junit.xml must not show the evaluation as completed:\n%s", junit)
+			}
+			summary, err := os.ReadFile(filepath.Join(o.Output, "ci-summary.md"))
+			if err != nil || !strings.Contains(string(summary), "inconclusive") || !strings.Contains(string(summary), "`no_checks`") ||
+				!strings.Contains(string(summary), "nothing was run") {
+				t.Fatalf("ci-summary.md must say it: %v\n%s", err, summary)
+			}
+			// The files are named as in a finished evaluation: beneath the output folder.
+			if !strings.Contains(string(summary), "- `ci-result.json`, `junit.xml`\n") {
+				t.Fatalf("ci-summary.md must name its files beneath the output folder:\n%s", summary)
+			}
+			for _, gone := range []string{"runs", "ci-doctor.txt", "matrix-plan.json"} {
+				if _, err := os.Stat(filepath.Join(o.Output, gone)); err == nil {
+					t.Fatalf("%s exists, so something ran", gone)
+				}
+			}
+			if !strings.Contains(strings.Join(said, "\n"), "nothing was run") {
+				t.Fatalf("the terminal lines must say it: %q", said)
+			}
+		})
+	}
+}
+
+// A cancelled evaluation says so, also for a trial with no check.
+func TestCancelledBeforeTheRunStaysInterruptedWithNoChecks(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	s := New(Options{Trial: writeTrial(t, 1, ""), Output: filepath.Join(t.TempDir(), "out")}, hooks(0, fakeRun(nil, nil)))
+	if code := s.Run(ctx); code != ExitInterrupted || codes(s.Result()) != "interrupted/inconclusive" {
+		t.Fatalf("%d %s", code, codes(s.Result()))
+	}
+}
