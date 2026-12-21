@@ -10,6 +10,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -347,6 +348,34 @@ func orDefault(v any) string {
 
 var stampRe = regexp.MustCompile(`-\d{8}-\d{6}$`)
 
+// stopRecorded is util.StopRecordedProcess; tests stand in a recording one.
+var stopRecorded = util.StopRecordedProcess
+
+// releaseAbandoned stops what a killed attempt in out left behind: the
+// worker's owner process and its control folder in the temporary folder.
+// Only a later start in the same folder would resume, and so release, such
+// an attempt; a fresh output folder never does. An attempt counts when its
+// own state says it launched a worker; its owner is reached through the
+// launch record beside that state and proves itself with the record's token.
+// One that cannot be reached is left. The attempts are released side by
+// side: an unreachable owner takes seconds to give up on.
+func releaseAbandoned(out string) {
+	records, _ := filepath.Glob(filepath.Join(out, "runs", "*", "execute.process.json"))
+	var wg sync.WaitGroup
+	for _, record := range records {
+		state := readMap(filepath.Join(filepath.Dir(record), "state.json"))
+		if util.S(util.Get(state, "execute", "process_record")) == "" {
+			continue
+		}
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			_ = stopRecorded(record)
+		}()
+	}
+	wg.Wait()
+}
+
 // freshOutput points trial.output_dir at a new, empty folder next to the current one.
 func freshOutput(trial, baseSha, actor string) (M, error) {
 	trial, err := TrialFile(trial)
@@ -376,6 +405,7 @@ func freshOutput(trial, baseSha, actor string) (M, error) {
 	if err != nil {
 		return nil, err
 	}
+	releaseAbandoned(current)
 	return M{"sha256": sha, "output_dir": value}, nil
 }
 
