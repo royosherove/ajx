@@ -1,0 +1,32 @@
+#!/bin/sh
+# Recording stand-in for `claude`: answers like a finished `claude -p` call. No network, no model.
+# Each call adds one line to $AJX_FAKE_REC: its kind, a tab, the folder it ran in.
+sid=00000000-0000-4000-8000-000000000000 schema= prev= version= report= narrate= execute= tools= print=
+for a in "$@"; do
+  case "$prev" in --session-id) sid=$a ;; --json-schema) schema=$a ;; esac
+  case "$a" in
+    --version) version=1 ;; --json-schema) report=1 ;; --resume) narrate=1 ;; --session-id) execute=1 ;;
+    --tools) tools=1 ;; -p) print=1 ;;
+  esac
+  prev=$a
+done
+if [ -n "$version" ]; then kind=version
+elif [ -n "$report" ]; then kind=report-schema
+elif [ -n "$narrate" ]; then kind=narrate
+elif [ -n "$execute" ] && [ -z "$tools" ]; then kind=execute
+elif [ -n "$print" ]; then kind=report
+else kind=other; fi
+printf '%s\t%s\n' "$kind" "$(pwd)" >> "$AJX_FAKE_REC"
+case "$kind" in version) echo "9.9.9 (Claude Code fake)"; exit 0 ;; other) exit 0 ;; esac
+cat > /dev/null
+structured=
+if [ "$kind" = report-schema ]; then
+  case "$schema" in
+    *'"clusters"'*) structured='"structured_output": {"clusters": []}, ' ;;
+    *) structured='"structured_output": {"asks": [{"title": "Fake ask", "requested_behavior": "x", "evidence_status": "observed_friction", "how_observed": "x", "consequence": "x", "event_refs": [], "journey_anchors": [], "labels": [], "priority_rationale": "x", "verification": "x"}], "journey_errata": [], "strengths": [], "gates": [], "no_obstacles_observed": false}, ' ;;
+  esac
+fi
+cat <<JSON
+{"type": "system", "subtype": "init", "session_id": "$sid", "model": "fake-model", "tools": []}
+{"type": "result", "subtype": "success", "is_error": false, "result": "I did the task. It was fine.", ${structured}"session_id": "$sid", "num_turns": 1, "duration_ms": 10, "total_cost_usd": 0.01, "usage": {"output_tokens": 5, "input_tokens": 5}, "modelUsage": {"fake-model": {"outputTokens": 5, "inputTokens": 5, "costUSD": 0.01}}}
+JSON
