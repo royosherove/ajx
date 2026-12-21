@@ -1,0 +1,187 @@
+name: Action test
+
+# Runs the AJX CI Action (action.yml) from this checkout against a trial whose
+# worker is a shell one-liner: no agent, model, account or secret is involved.
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: action-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  action:
+    name: ${{ matrix.case }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        case:
+          - reports a pass
+          - reports a failed check
+          - ignores commands a trial prints
+          - refuses an unknown version
+          - runs a released ajx
+        os: [ubuntu-latest]
+        # macOS only on main, as in ci.yml.
+        include: ${{ fromJSON(github.ref == 'refs/heads/main' && '[{"case":"reports a pass on macOS","os":"macos-15"}]' || '[]') }}
+    env:
+      AJX_DEMO_PACE: '0'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Set up the case
+        id: case
+        env:
+          CASE: ${{ matrix.case }}
+        run: |
+          # What the Action is given, and what it must answer.
+          version=source go=go.mod break='' out='' trial="$RUNNER_TEMP/trial/trial.toml"
+          verdict=passed code=0 outcome=success
+          case "$CASE" in
+              'reports a pass')
+                  # Builds with the Go that the runner image ships, as the
+                  # documented example does; the other cases take Go from go.mod.
+                  go=runner ;;
+              'reports a pass on macOS') ;;
+              'reports a failed check')
+                  # A trial path relative to the checkout and a named results folder.
+                  break=check trial=usability-trial/trial.toml out="$RUNNER_TEMP/my results"
+                  verdict=failed code=1 outcome=failure ;;
+              'ignores commands a trial prints') break=commands ;;
+              'refuses an unknown version')
+                  # No ajx is fetched: the outputs must still be set.
+                  version=latest go=none verdict=inconclusive code=2 outcome=failure ;;
+              'runs a released ajx') version=v1.2.3 go=none ;;
+              *) echo "unknown case: $CASE"; exit 1 ;;
+          esac
+          {
+              echo "version=$version"; echo "go=$go"; echo "break=$break"; echo "out=$out"; echo "trial=$trial"
+              echo "verdict=$verdict"; echo "code=$code"; echo "outcome=$outcome"
+          } >> "$GITHUB_OUTPUT"
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        if: steps.case.outputs.go == 'go.mod'
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: Write the trial
+        env:
+          BREAK: ${{ steps.case.outputs.break }}
+          TRIAL: ${{ steps.case.outputs.trial }}
+        run: |
+          # The console demo supplies the starting file, the expected result and
+          # the simulated reporter; the fixture swaps in a shell worker.
+          folder=$(dirname "$TRIAL")
+          cp -R skills/ajx/examples/console-demo "$folder"
+          cp .agents/skills/verify-ajx/fixtures/fake-harness/trial.toml "$TRIAL"
+          case "$BREAK" in
+              check)
+                  # The worker now writes a wrong total, so the trial's check fails.
+                  sed -i.bak 's/3,Linus,30\.00/3,Linus,3.00/' "$TRIAL" ;;
+              commands)
+                  # `ajx ci` prints the model's name. With line breaks in it, the
+                  # trial puts lines of its own choice at the start of a log line:
+                  # one that would switch workflow commands off for good, and an
+                  # error line that must not become an annotation.
+                  # (The fixture ends with its one [[cells]] table, so this joins it.)
+                  printf 'model = "m\\n::stop-commands::chosen-by-the-trial\\n::error::printed by the trial, must not be obeyed"\n' >> "$TRIAL"
+                  exit 0 ;;
+              *) exit 0 ;;
+          esac
+          if cmp -s "$TRIAL" "$TRIAL.bak"; then
+              echo 'the fixture no longer holds the line to change'; exit 1
+          fi
+      - name: Run the Action
+        id: ajx
+        continue-on-error: true
+        uses: ./
+        with:
+          trial: ${{ steps.case.outputs.trial }}
+          version: ${{ steps.case.outputs.version }}
+          output-dir: ${{ steps.case.outputs.out }}
+      - name: Print a workflow command after the Action
+        id: probe
+        if: steps.case.outputs.break == 'commands'
+        run: |
+          # Only obeyed when workflow commands are on again: the Action switched
+          # them off while the trial ran, and the trial tried to keep them off.
+          # The next step reads the answer. This old command is used on purpose:
+          # it is the one whose effect a later step can read.
+          echo '::set-output name=commands::on'
+      - name: Check the verdict, the exit code and the files
+        env:
+          VERDICT: ${{ steps.ajx.outputs.verdict }}
+          CODE: ${{ steps.ajx.outputs.exit-code }}
+          RESULTS: ${{ steps.ajx.outputs.results-dir }}
+          OUTCOME: ${{ steps.ajx.outcome }}
+          COMMANDS: ${{ steps.probe.outputs.commands }}
+          WANT_VERDICT: ${{ steps.case.outputs.verdict }}
+          WANT_CODE: ${{ steps.case.outputs.code }}
+          WANT_OUTCOME: ${{ steps.case.outputs.outcome }}
+          WANT_RESULTS: ${{ steps.case.outputs.out }}
+          VERSION: ${{ steps.case.outputs.version }}
+          BREAK: ${{ steps.case.outputs.break }}
+        run: |
+          # bash 3.2, the bash of macOS, does not stop on a false [[ ]] by
+          # itself: each such line says what to do.
+          echo "verdict=$VERDICT exit-code=$CODE step outcome=$OUTCOME results-dir=$RESULTS commands after the Action=$COMMANDS"
+          [[ "$VERDICT" == "$WANT_VERDICT" ]] || exit 1
+          [[ "$CODE" == "$WANT_CODE" ]] || exit 1
+          [[ "$OUTCOME" == "$WANT_OUTCOME" ]] || exit 1
+          if [[ "$VERSION" == latest ]]; then [[ -z "$RESULTS" ]] || exit 1; exit 0; fi
+          if [[ -n "$WANT_RESULTS" ]]; then [[ "$RESULTS" == "$WANT_RESULTS" ]] || exit 1; fi
+          [[ "$(jq -r .decision "$RESULTS/ci-result.json")" == "$WANT_VERDICT" ]] || exit 1
+          [[ "$(jq -r .exit_code "$RESULTS/ci-result.json")" == "$WANT_CODE" ]] || exit 1
+          test -s "$RESULTS/junit.xml"
+          test -s "$RESULTS/ci-doctor.txt"
+          if [[ "$BREAK" == commands ]]; then
+              [[ "$COMMANDS" == on ]] || exit 1
+              # The trial's lines were part of this run.
+              jq -e '[.runs[].model] | any(contains("::stop-commands::chosen-by-the-trial"))' "$RESULTS/ci-result.json"
+          fi
+          # v1.2.3 is older than the summary; a build of this checkout writes it.
+          if [[ "$VERSION" != source ]]; then exit 0; fi
+          grep -q "^## AJX: .* $WANT_VERDICT\$" "$RESULTS/ci-summary.md"
+          # The runner keeps each step's summary file here until the job ends, and
+          # beside it the copy it uploads for the job page ("-scrubbed"). Both
+          # must hold what `ajx ci` appended: the same text as ci-summary.md.
+          ls -l "$RUNNER_TEMP"/_runner_file_commands/
+          found=0
+          for file in "$RUNNER_TEMP"/_runner_file_commands/step_summary_*; do
+              if cmp -s "$file" "$RESULTS/ci-summary.md"; then
+                  found=$((found + 1))
+                  echo "step summary written: $file"
+              fi
+          done
+          [[ "$found" -ge 1 ]] || exit 1
+          cat "$RESULTS/ci-summary.md"
+      - name: Run the Action again on the folder it just filled
+        id: again
+        if: matrix.case == 'reports a pass'
+        continue-on-error: true
+        uses: ./
+        with:
+          trial: ${{ steps.case.outputs.trial }}
+          output-dir: ${{ steps.ajx.outputs.results-dir }}
+      - name: Check that a used folder is refused and not handed on
+        if: matrix.case == 'reports a pass'
+        env:
+          VERDICT: ${{ steps.again.outputs.verdict }}
+          CODE: ${{ steps.again.outputs.exit-code }}
+          RESULTS: ${{ steps.again.outputs.results-dir }}
+          OUTCOME: ${{ steps.again.outcome }}
+          FIRST: ${{ steps.ajx.outputs.results-dir }}
+        run: |
+          echo "verdict=$VERDICT exit-code=$CODE step outcome=$OUTCOME results-dir=$RESULTS"
+          [[ "$VERDICT" == inconclusive && "$CODE" == 2 && "$OUTCOME" == failure && -z "$RESULTS" ]] || exit 1
+          # The first evaluation's files are as they were.
+          [[ "$(jq -r .decision "$FIRST/ci-result.json")" == passed ]] || exit 1

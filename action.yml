@@ -1,0 +1,225 @@
+name: AJX CI
+description: Run an AJX trial with `ajx ci` and hand on the verdict, the result files and the step summary.
+author: royosherove
+
+inputs:
+  trial:
+    description: Path of the trial file (or its folder), relative to the workspace.
+    required: true
+  version:
+    description: >-
+      Which ajx runs the trial. `source` builds it from this Action's own
+      commit and needs Go on the runner. A release tag such as `v1.2.3`
+      downloads that release and checks it against the release's SHA256SUMS.
+    required: false
+    default: source
+  output-dir:
+    description: Folder for the result files. It must hold no earlier evaluation. Default is a new folder under the runner's temp folder.
+    required: false
+    default: ''
+  policy:
+    description: Path of an acceptance policy file, passed as `--policy`.
+    required: false
+    default: ''
+
+outputs:
+  verdict:
+    description: passed, failed or inconclusive.
+    value: ${{ steps.ci.outputs.verdict }}
+  exit-code:
+    description: The exit code of `ajx ci`, which is also the exit code of this step. When `ajx ci` never ran it is 2, or 130 after a cancel.
+    value: ${{ steps.ci.outputs.exit-code }}
+  results-dir:
+    description: Absolute path of the folder with what `ajx ci` wrote (ci-result.json, junit.xml, ci-summary.md, and ci-doctor.txt when the trial has a check). Empty when it wrote no result.
+    value: ${{ steps.ci.outputs.results-dir }}
+
+runs:
+  using: composite
+  steps:
+    - name: Run ajx ci
+      id: ci
+      shell: bash
+      # Inputs reach the script as environment values only, never as script text.
+      env:
+        AJX_ACTION_TRIAL: ${{ inputs.trial }}
+        AJX_ACTION_VERSION: ${{ inputs.version }}
+        AJX_ACTION_OUTPUT_DIR: ${{ inputs.output-dir }}
+        AJX_ACTION_POLICY: ${{ inputs.policy }}
+      run: |
+        set -euo pipefail
+        # Every way out goes through finish, which sets the outputs. Until
+        # `ajx ci` has run there is no verdict to trust: inconclusive, with the
+        # code of an invalid configuration, and no results folder.
+        verdict=inconclusive code=2 results='' token='' pid='' cancelled='' said='' group=''
+        finish() {
+            trap '' INT TERM
+            trap - EXIT
+            # A child that is signalled before it has dropped this trap must
+            # not write outputs of its own: only the step's shell goes on.
+            # ($$ stays the step's shell in a child; sh's parent is the caller.)
+            me=$(exec sh -c 'echo "$PPID"' 2>/dev/null) || me=''
+            if [[ -n "$me" && "$me" != "$$" ]]; then exit 143; fi
+            # On a line of its own: glued to a last line without a line break,
+            # it would leave workflow commands off for the steps that follow.
+            if [[ -n "$token" ]]; then printf '\n::%s::\n' "$token"; fi
+            if [[ -z "$said" ]]; then echo '::error title=AJX CI::the Action stopped on an error of its own (see the lines above)'; fi
+            printf 'verdict=%s\nexit-code=%s\nresults-dir=%s\n' "$verdict" "$code" "$results" >> "$GITHUB_OUTPUT" || true
+            exit "$code"
+        }
+        trap finish EXIT
+        # The runner signals only this shell when a job is cancelled. Pass the
+        # signal on to the child that is running; `ajx ci` then stops its
+        # worker, cleans up and writes its result.
+        on_signal() {
+            cancelled=1
+            if [[ -n "$pid" ]]; then kill -TERM "$pid" 2>/dev/null || true; fi
+        }
+        trap on_signal INT TERM
+        fail() {
+            said=1
+            if [[ -n "$token" ]]; then
+                printf '\n::%s::\n' "$token"
+                token=''
+            fi
+            if [[ -n "$group" ]]; then echo '::endgroup::'; fi
+            printf '::error title=AJX CI::%s\n' "$1"
+            if [[ -n "$cancelled" ]]; then code=130; fi
+            exit "$code"
+        }
+        # A cancel ends the step at once with code 130. A child that is not
+        # `ajx ci` gets a last signal and is not waited for.
+        stop_if_cancelled() {
+            [[ -n "$cancelled" ]] || return 0
+            if [[ -n "$pid" ]]; then kill -TERM "$pid" 2>/dev/null || true; fi
+            code=130
+            fail 'the job was cancelled before ajx ci started'
+        }
+        # Waits for the background child in short steps, so the traps run
+        # while it still works: a foreground child, or one long `wait`, could
+        # hold a cancel back until the child ends. With "stop" a cancel ends
+        # the waiting; without it the child is waited for to its end.
+        # A short pause that a signal ends at once. With a foreground `sleep`
+        # an INT can be lost (bash 3.2) or leave the shell spinning (bash 5).
+        nap() {
+            sleep "$1" &
+            wait $! || true
+        }
+        wait_for_child() {
+            while kill -0 "$pid" 2>/dev/null; do
+                if [[ -n "$cancelled" && "${1:-}" == stop ]]; then return 0; fi
+                nap 0.1
+            done
+            child=0
+            wait "$pid" || child=$?
+        }
+
+        case "$RUNNER_OS" in
+            Linux|macOS) ;;
+            *) fail "ajx runs on Linux and macOS runners, not on $RUNNER_OS" ;;
+        esac
+        # A line break in a value could add a line to the outputs file.
+        for value in "$AJX_ACTION_TRIAL" "$AJX_ACTION_VERSION" "$AJX_ACTION_OUTPUT_DIR" "$AJX_ACTION_POLICY"; do
+            case "$value" in *$'\n'*|*$'\r'*) fail 'an input holds a line break' ;; esac
+        done
+        [[ -n "$AJX_ACTION_TRIAL" ]] || fail 'the trial input is empty'
+
+        out=$AJX_ACTION_OUTPUT_DIR
+        if [[ -z "$out" ]]; then
+            out=$(mktemp -d "$RUNNER_TEMP/ajx-ci.XXXXXX") || fail 'could not make a results folder under the temp folder of the runner'
+        fi
+        case "$out" in /*) ;; *) out="$PWD/$out" ;; esac
+        # `ajx ci` refuses a folder with earlier attempts and leaves its files as
+        # they are. They must not be handed on as the result of this evaluation.
+        for name in runs ci-result.json junit.xml ci-summary.md ci-doctor.txt; do
+            if [[ -e "$out/$name" || -L "$out/$name" ]]; then fail "output-dir holds an earlier evaluation: $out"; fi
+        done
+
+        tools=$(mktemp -d "$RUNNER_TEMP/ajx-action.XXXXXX") || fail 'could not make a folder under the temp folder of the runner'
+        echo '::group::Get ajx'
+        group=1
+        if [[ "$AJX_ACTION_VERSION" == source ]]; then
+            command -v go >/dev/null 2>&1 ||
+                fail 'version: source builds ajx and needs Go on the runner; add actions/setup-go before this step, or name a release tag'
+            go version || true
+            # vendor/ holds every dependency, so the build downloads no module.
+            # GOFLAGS, GOWORK, GOOS and GOARCH of the job do not reach the build.
+            (cd "$GITHUB_ACTION_PATH" &&
+                exec env -u GOOS -u GOARCH CGO_ENABLED=0 GOFLAGS=-mod=vendor GOWORK=off go build -o "$tools/ajx" ./cmd/ajx) &
+            pid=$!
+            wait_for_child stop
+            stop_if_cancelled
+            pid=''
+            [[ "$child" == 0 ]] ||
+                fail 'could not build ajx (see the lines above); the Go on the runner must be the version that the go.mod of the Action names, or newer'
+            ajx="$tools/ajx"
+        elif [[ "$AJX_ACTION_VERSION" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            # The installer of this commit checks the download against the
+            # release's SHA256SUMS. A HOME of its own keeps the runner's untouched.
+            mkdir "$tools/home"
+            HOME="$tools/home" bash "$GITHUB_ACTION_PATH/install.sh" --version "$AJX_ACTION_VERSION" \
+                --no-skills --no-path --no-progress --no-summary &
+            pid=$!
+            wait_for_child stop
+            stop_if_cancelled
+            pid=''
+            [[ "$child" == 0 ]] || fail "could not install ajx $AJX_ACTION_VERSION (see the lines above)"
+            ajx="$tools/home/.local/bin/ajx"
+        else
+            fail 'version must be "source" or a release tag such as v1.2.3'
+        fi
+        "$ajx" --version || fail 'the ajx that was fetched does not run'
+        echo '::endgroup::'
+        group=''
+
+        args=(ci "--output=$out")
+        if [[ -n "$AJX_ACTION_POLICY" ]]; then args+=("--policy=$AJX_ACTION_POLICY"); fi
+
+        # What a trial prints must not reach the runner as a workflow command.
+        random=$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n') || fail 'could not make a random token (od failed)'
+        [[ ${#random} -eq 32 ]] || fail 'could not make a random token'
+        stop_if_cancelled
+        echo "::stop-commands::$random"
+        token=$random
+
+        # The child becomes `ajx ci` in two steps, so that no cancel is lost.
+        # First it drops this shell's traps, says so, and waits. From then on a
+        # TERM ends it, or reaches ajx once it has become ajx. Only then, and
+        # only if no cancel came, is it told to go on.
+        # "--" ends the options, so a trial path that starts with "-" stays a
+        # path. The trial's environment names neither the files that set this
+        # step's outputs, the job's environment and PATH, nor the inputs.
+        (
+            trap - EXIT INT TERM
+            : > "$tools/ready"
+            # ($$ is the step's shell: without it nobody will say "go".)
+            while [[ ! -e "$tools/go" ]]; do
+                kill -0 "$$" 2>/dev/null || exit 143
+                sleep 0.05
+            done
+            exec env -u GITHUB_OUTPUT -u GITHUB_ENV -u GITHUB_PATH -u GITHUB_STATE \
+                -u AJX_ACTION_TRIAL -u AJX_ACTION_VERSION -u AJX_ACTION_OUTPUT_DIR -u AJX_ACTION_POLICY \
+                "$ajx" "${args[@]}" -- "$AJX_ACTION_TRIAL" </dev/null
+        ) &
+        pid=$!
+        while [[ ! -e "$tools/ready" ]] && kill -0 "$pid" 2>/dev/null; do nap 0.05; done
+        stop_if_cancelled
+        : > "$tools/go"
+
+        wait_for_child
+        pid=''
+        code=$child
+
+        # Without a result file `ajx ci` wrote nothing to hand on: it was
+        # stopped before it began, or it refused the folder.
+        if [[ -f "$out/ci-result.json" ]]; then
+            results=$out
+        elif [[ -n "$cancelled" ]]; then
+            code=130
+        fi
+        case "$code" in
+            0) verdict=passed ;;
+            1) verdict=failed ;;
+            *) verdict=inconclusive ;;
+        esac
+        said=1
+        exit "$code"
