@@ -178,11 +178,17 @@ class EditTest(DemoCase):
         "[[cells]]", 'id = "a"', 'harness = "fake"', "", "[[cells]]", 'id = "b"', 'harness = "fake"', '# model = "m"', "",
         "[reporter]", 'harness = "fake"', ""])
 
+    def test_the_demo_copy_keeps_its_workspaces_in_its_own_folder(self):
+        for force in (False, True):
+            trial = console.copy_demo(self.tmp / "my demo", force=force)
+            self.assertEqual(specmod.load(trial, readiness=False)["trial"]["workspace_root"],
+                             str(self.tmp / "my demo" / ".ajx-workspaces"))
+
     def test_set_value_keeps_comments_and_replaces_commented_examples(self):
         text = console.set_value(self.SAMPLE, "trial", "timeout_seconds", 120)
         self.assertIn("timeout_seconds = 120  # keep this note", text)
         text = console.set_value(text, "trial", "max_budget_usd", 2.5)
-        self.assertIn("max_budget_usd = 2.5\n", text)
+        self.assertIn("max_budget_usd = 2.5  # example\n", text)
         self.assertNotIn("# max_budget_usd", text)
         text = console.set_value(text, "cells", "model", "big-model", index=1)
         self.assertIn('id = "b"\nharness = "fake"\nmodel = "big-model"', text)
