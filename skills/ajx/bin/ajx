@@ -38,6 +38,7 @@ import stat
 import sys
 import tempfile
 import threading
+import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
@@ -721,7 +722,7 @@ def cmd_status(args):
         print("No runs yet.")
     bad, cleanup, states = 0, [], []
     for d in runs:
-        st = read_json(d / "state.json", {"stages": {}})
+        st = _run_state(d)
         states.append((d, st))
         marks = []
         for s in runner.STAGES:
@@ -757,6 +758,40 @@ def cmd_status(args):
 
 
 TEARDOWN_MARKS = {"auth_errors": "AUTH", "failed": "FAIL", "skipped": "SKIP", "unfinished": "INT"}
+
+
+def _run_state(run_dir):
+    """The saved state of one run folder, as the Go CLI reads it.
+
+    Runners make every planned run folder before the first run starts, so an empty folder is a run
+    that has not started. A folder that holds anything but no usable state.json did start and lost
+    its state: damaged evidence, never a run that is still to come."""
+    path = run_dir / "state.json"
+    damaged = specmod.SpecError(f"missing or invalid run state: {path}; this attempt started and its state is gone "
+                                "or unreadable. Keep this folder as evidence and use a new output folder for "
+                                "another attempt")
+    for attempt in range(6):
+        # List first, read second: a runner saves the state before any other file, so a folder
+        # listed with other files had its state by then.
+        try:
+            names = [p.name for p in run_dir.iterdir()]
+        except OSError as exc:
+            raise specmod.SpecError(f"cannot read the run folder {run_dir}: "
+                                    f"{(exc.strerror or str(exc)).lower()}") from None
+        try:
+            st = read_json(path)
+        except (OSError, ValueError, RecursionError):
+            raise damaged from None
+        if isinstance(st, dict) and isinstance(st.get("stages"), dict):
+            return st
+        if st is not None:
+            raise damaged
+        if not names:
+            return {"stages": {}}
+        # A runner saves state.json as state.json.tmp and renames it: the first save is under way.
+        if attempt == 5 or any(name not in ("state.json", "state.json.tmp") for name in names):
+            raise damaged
+        time.sleep(0.02)
 
 
 def _active_stages(state):
