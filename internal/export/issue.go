@@ -110,14 +110,17 @@ var laterRes, maskedAlreadyRe, uuidHeadRe = func() ([]*regexp.Regexp, *regexp.Re
 	line := `(?:\\\n|[^\n;|&]){0,120}?` // the same line, or the next one after a shell line continuation
 	word := "(?:" + markers + `|\\[^\n]|[^ \t\n;|&])+`
 	value := `(\$?` + quotedValue + `|\\\n[ \t]*` + word + "|" + word + ")"
+	gap := `(?:[ \t]|\\\n)`
+	edge := `(?:^|[^A-Za-z0-9_.-])` // the command word does not sit inside another word
 	pFlag := strings.Join([]string{
 		`(sshpass[ \t]+(?:(?:-v|-P[ \t]*[^ \t\n]+)[ \t]+){0,3}-p[ \t]*)` + value,
-		`((?:docker|podman|nerdctl|buildah|skopeo|oras|registry|oc|az|cf)[ \t]+login(?:[ \t]` + line + `)??[ \t]-p[ \t]*)` +
-			value, // registry: helm registry login
-		`((?:mysql|mariadb)` + line + `[ \t]-p)` + value, // also mysqldump, mysqladmin; -p VALUE names a database
+		"(" + edge + `(?:docker|podman|nerdctl|buildah|skopeo|oras|helm|oc|az|cf)(?:\.exe)?(?:[ \t]+[^ \t\n;|&]+){0,3}?[ \t]+login` +
+			"(?:" + gap + line + ")??" + gap + `-p[ \t]*)` + value, // also helm registry login, az acr login
+		"(" + edge + `(?:mysql|mariadb)(?:-?(?:dump|admin|import|check|show)|sh)?(?:\.exe)?` +
+			"(?:" + gap + line + ")??" + gap + "-p)" + value, // -p VALUE, with a space, names a database
 	}, "|")
 	tokens := strings.Join([]string{
-		`(^|[^A-Za-z0-9])(` + knownTokens + `)`,
+		`(^|[^A-Za-z0-9]|\\[nrt])(` + knownTokens + `)`, // \n: a line end written out, as in JSON
 		`(hooks\.slack\.com/(?:services|workflows|triggers)/)([A-Za-z0-9/_+-]{20,})`,
 	}, "|")
 	return []*regexp.Regexp{regexp.MustCompile(pFlag), regexp.MustCompile(tokens)},

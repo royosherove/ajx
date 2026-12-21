@@ -128,15 +128,18 @@ _MARKER = re.compile(_MARKERS)
 _LINE = "(?:\\\\\\n|[^\\n;|&]){0,120}?"   # the same line, or the next one after a shell line continuation
 _WORD = "(?:" + _MARKERS + "|\\\\[^\\n]|[^ \\t\\n;|&])+"
 _P_VALUE = "(\\$?" + _QUOTED + "|\\\\\\n[ \\t]*" + _WORD + "|" + _WORD + ")"
+_GAP = "(?:[ \\t]|\\\\\\n)"
+_EDGE = "(?:^|[^A-Za-z0-9_.-])"   # the command word does not sit inside another word
 P_RULES = (
     "(sshpass[ \\t]+(?:(?:-v|-P[ \\t]*[^ \\t\\n]+)[ \\t]+){0,3}-p[ \\t]*)" + _P_VALUE,
-    "((?:docker|podman|nerdctl|buildah|skopeo|oras|registry|oc|az|cf)[ \\t]+login(?:[ \\t]" + _LINE + ")??[ \\t]-p[ \\t]*)"
-    + _P_VALUE,   # registry: helm registry login
-    "((?:mysql|mariadb)" + _LINE + "[ \\t]-p)" + _P_VALUE,   # also mysqldump, mysqladmin; -p VALUE names a database
+    "(" + _EDGE + "(?:docker|podman|nerdctl|buildah|skopeo|oras|helm|oc|az|cf)(?:\\.exe)?(?:[ \\t]+[^ \\t\\n;|&]+){0,3}?[ \\t]+login"
+    "(?:" + _GAP + _LINE + ")??" + _GAP + "-p[ \\t]*)" + _P_VALUE,   # also helm registry login, az acr login
+    "(" + _EDGE + "(?:mysql|mariadb)(?:-?(?:dump|admin|import|check|show)|sh)?(?:\\.exe)?"
+    "(?:" + _GAP + _LINE + ")??" + _GAP + "-p)" + _P_VALUE,   # -p VALUE, with a space, names a database
 )
 # Then the token shapes that no name announces, where a word does not run into them.
 TOKEN_RULES = (
-    "(^|[^A-Za-z0-9])(" + _TOKENS + ")",
+    "(^|[^A-Za-z0-9]|\\\\[nrt])(" + _TOKENS + ")",   # \n: a line end written out, as in JSON
     "(hooks\\.slack\\.com/(?:services|workflows|triggers)/)([A-Za-z0-9/_+-]{20,})",
 )
 _LATER = (re.compile("|".join(P_RULES)), re.compile("|".join(TOKEN_RULES)))
