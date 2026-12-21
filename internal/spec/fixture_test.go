@@ -151,6 +151,39 @@ func TestFixtureInsideAnArchivedWorkspaceIsCopiedWhole(t *testing.T) {
 	}
 }
 
+// The folders above the fixture never decide what a link inside it means: a
+// fixture under a folder named .ajx-console, or under its own output folder,
+// keeps its links.
+func TestLinksInsideAFixtureUnderAjxNamedFoldersAreKept(t *testing.T) {
+	top := Resolve(t.TempDir())
+	fixture := filepath.Join(top, ".ajx-console", "data")
+	if err := os.MkdirAll(filepath.Join(fixture, "sub"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(fixture, "sub", "f.txt"), []byte("f\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	trial := filepath.Join(fixture, "trial.toml")
+	if err := os.WriteFile(filepath.Join(top, "matrix-plan.json"), []byte(`{"trial_file": "`+trial+`"}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for name, target := range map[string]string{"link": "sub", "flink": "sub/f.txt"} {
+		if err := os.Symlink(target, filepath.Join(fixture, name)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	leaveOut, err := FixtureFilter(M{"path": trial, "task": M{"fixture_dir": fixture},
+		"trial": M{"output_dir": top, "workspace_root": filepath.Join(Resolve(t.TempDir()), "ws")}}, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"link", "flink", "sub"} {
+		if leaveOut(filepath.Join(fixture, name)) {
+			t.Errorf("%s was left out", name)
+		}
+	}
+}
+
 func TestFixtureFilterRefusesALinkThatLeadsBack(t *testing.T) {
 	for name, link := range map[string][2]string{
 		"packages/c/node_modules/a": {"../../a", "packages/a/node_modules/b/node_modules/c/node_modules/a"},

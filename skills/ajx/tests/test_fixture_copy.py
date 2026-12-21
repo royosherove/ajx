@@ -111,6 +111,19 @@ class FixtureCopyTests(unittest.TestCase):
             "docs/example-report/matrix-plan.json", "docs/relative-report/matrix-plan.json",
             "docs/nan-report/matrix-plan.json"]))
 
+    def test_links_inside_a_fixture_under_ajx_named_folders_are_kept(self):
+        # The folders above the fixture never decide what a link inside it means.
+        top = self.repo.parent / "top"
+        fixture = top / ".ajx-console" / "data"
+        (fixture / "sub").mkdir(parents=True)
+        (fixture / "sub" / "f.txt").write_text("f\n")
+        (fixture / "link").symlink_to("sub")
+        (fixture / "flink").symlink_to("sub/f.txt")
+        (top / "matrix-plan.json").write_text(json.dumps({"trial_file": str(fixture / "trial.toml")}))
+        leave_out = specmod.fixture_filter({"path": str(fixture / "trial.toml"), "task": {"fixture_dir": str(fixture)},
+                                            "trial": {"output_dir": str(top), "workspace_root": self.elsewhere}})
+        self.assertEqual(leave_out(str(fixture), ["link", "flink", "sub"]), [])
+
     def test_a_link_that_leads_back_is_refused_before_anything_is_made(self):
         self.links(LOOP)
         spec = self.load(self.elsewhere)

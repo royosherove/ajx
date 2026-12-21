@@ -63,9 +63,11 @@ const maxPlanBytes = 16 << 20
 
 // ownAbove reports whether a link's target is inside a console's state folder
 // or inside the output folder of a trial in the fixture. The walk itself never
-// enters those; only a link can lead into the middle of one.
+// enters those; only a link can lead into the middle of one. The folders that
+// hold the fixture do not count: a fixture inside such a folder is the
+// person's choice.
 func ownAbove(real, fixture string) bool {
-	for dir := filepath.Dir(real); dir != filepath.Dir(dir); dir = filepath.Dir(dir) {
+	for dir := filepath.Dir(real); dir != filepath.Dir(dir) && !inside(fixture, dir); dir = filepath.Dir(dir) {
 		if filepath.Base(dir) == consoleState || outputOfTrialIn(dir, fixture) {
 			return true
 		}

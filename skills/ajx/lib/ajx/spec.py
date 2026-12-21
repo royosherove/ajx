@@ -520,7 +520,7 @@ def _output_of_trial_in(folder, fixture):
         info = os.stat(path)
         if not stat.S_ISREG(info.st_mode) or info.st_size > _MAX_PLAN_BYTES:
             return False
-        with open(path, encoding="utf-8") as handle:
+        with open(path, encoding="utf-8", errors="replace") as handle:   # Go reads past a bad byte too
             plan = json.load(handle, parse_constant=_not_json)   # NaN and Infinity are not JSON; Go refuses them
     except (OSError, ValueError, RecursionError):
         return False
@@ -538,9 +538,10 @@ def _not_json(name):
 
 def _own_above(real, fixture):
     """Whether a link's target is inside a console's state folder or inside the output folder of a trial in
-    the fixture. The walk itself never enters those; only a link can lead into the middle of one."""
+    the fixture. The walk itself never enters those; only a link can lead into the middle of one. The
+    folders that hold the fixture do not count: a fixture inside such a folder is the person's choice."""
     folder = os.path.dirname(real)
-    while folder != os.path.dirname(folder):
+    while folder != os.path.dirname(folder) and not _inside(fixture, folder):
         if os.path.basename(folder) == ".ajx-console" or _output_of_trial_in(folder, fixture):
             return True
         folder = os.path.dirname(folder)
