@@ -201,8 +201,10 @@ def run_streaming(argv, cwd, out_path, err_path, timeout, env=None, stdin_data=N
             data = memoryview(stdin_data.encode("utf-8", "replace"))
             try:
                 os.set_blocking(feed_fd, False)
+                ready = select.poll()  # not select(): that one fails on a descriptor number above 1023
+                ready.register(feed_fd, select.POLLOUT)
                 while data and not over.is_set():
-                    if select.select([], [feed_fd], [], 0.2)[1]:
+                    if ready.poll(200):
                         try:
                             data = data[os.write(feed_fd, data[:65536]):]
                         except BlockingIOError:

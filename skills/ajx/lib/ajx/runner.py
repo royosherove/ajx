@@ -27,9 +27,11 @@ import re
 import secrets
 import shlex
 import shutil
+import signal
 import socket
 import stat
 import subprocess
+import threading
 import traceback
 from concurrent.futures import ThreadPoolExecutor
 from concurrent.futures import wait as wait_futures
@@ -1058,6 +1060,10 @@ class Run:
                     break
             except BaseException as exc:
                 try:
+                    if stage == "execute" and self.status("execute") != "running":
+                        # Stopped before the worker started (a parallel run stopped while this attempt
+                        # prepared): record a stop during prepare, not an execute that never was.
+                        stage = "prepare"
                     if stage == "execute":
                         execution = self.state.get("execute") or {}
                         self.state["execute"] = {**execution, "stop_reason": "interrupted", "interrupted": True,
@@ -1084,31 +1090,45 @@ def _go_parallel(runs, parallel, stages, keep_workspace):
     """Run the attempts in pool threads. A signal reaches the main thread only, so a stop is passed
     on: every running attempt takes the interruption path of a single one (worker and its group
     stopped, teardown, archive), an attempt that waits its turn never starts, and this returns, so
-    the lock is released, only when every pool thread has ended. More signals change nothing."""
+    the lock is released, only when every pool thread has ended. While the pool runs, the signal
+    handlers of `ajx run` only note the stop, so no signal, however many or however close together,
+    can raise out of here beside a live worker."""
+    stops = []
+
+    def passing_on(handler):
+        def noted(signum, frame):
+            try:
+                handler(signum, frame)  # what `ajx run` does on this signal, short of raising here
+            except KeyboardInterrupt as signalled:
+                stops.append(signalled)
+                request_stop()
+        return noted
 
     def attempt(run):
         return None if stop_requested() else run.go(stages, keep_workspace)
 
     clear_stop()
-    stopped = None
+    replaced = {}
     pool = ThreadPoolExecutor(max_workers=parallel)
     try:
+        if threading.current_thread() is threading.main_thread():
+            for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
+                handler = signal.getsignal(sig)
+                if callable(handler):  # one that raises KeyboardInterrupt; a default or ignored signal is left
+                    replaced[sig] = handler
+                    signal.signal(sig, passing_on(handler))
         futures = [pool.submit(attempt, run) for run in runs]
-        while True:
-            try:
-                if stopped is not None:
-                    request_stop()
-                    for future in futures:
-                        future.cancel()
-                wait_futures(futures)
-                pool.shutdown()
-                break
-            except KeyboardInterrupt as signalled:
-                stopped = stopped or signalled
+        while wait_futures(futures, timeout=0.2).not_done:
+            if stops:
+                for future in futures:
+                    future.cancel()
+        pool.shutdown()
     finally:
+        for sig, handler in replaced.items():
+            signal.signal(sig, handler)
         clear_stop()
-    if stopped is not None:
-        raise stopped
+    if stops:
+        raise stops[0]
     for future in futures:
         future.result()
 
