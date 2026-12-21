@@ -248,6 +248,22 @@ no signal is sent and the command exits with code 2:
 With no console and no such process it prints `no console was running for this trial` and exits
 with 0.
 
+`--all` stops every console server running for you on this machine, in any folder, other sessions'
+too. So it must be written in full: a shortened spelling such as `--al` is a usage error (exit
+code 2) and stops nothing. Before it stops anything, the command prints each console it will stop
+and marks those outside the current folder:
+
+```text
+stopping 2 console(s):
+  pid   41200  ~/work/trials/my-cli
+  pid   41377  ~/other/trials/their-cli  (outside the current folder)
+stopped 2 console(s); runs keep going
+```
+
+`ajx console stop --all --json` prints the same list as one document, before it stops anything:
+`consoles[]` (`pid`, `trial`, `folder`, `other_folder`) and `count`. That document is the only
+output: no `stopped N console(s)` line follows it.
+
 ## For the coordinating agent
 
 The console is the default way to hand a trial to a user who is present. Open it after the
@@ -294,7 +310,7 @@ Tell the user what needs their decision, and that you cannot see the page live. 
 | `headline` | One line about the trial's current state |
 | `changes` | Journal entries after your cursor: `actor` (user, agent, console, runner), `kind`, readable `text` |
 | `messages_for_agent` | The user's messages you have not answered with a `--reply-to` note |
-| `plan` | The plan ID, whether it can be fingerprinted, and its approval: `none`, `valid` or `stale`, `via` console or chat |
+| `plan` | The plan ID (`sha`) and its approval: `none`, `valid` or `stale`, `via` console or chat. `ready_to_start` says whether the trial is ready to start; when it is `false`, `not_ready` lists why (the setup is not checked for this plan, the last check failed or warned, there is no success check, the checks all run where the worker could change them, the trial file has an error, a run is in progress or its runner died, the output folder's lock is another machine's or cannot be read, the output folder blocks a start, the plan is too large to fingerprint). At most ten warnings or problems are quoted, each clipped. Tell the user these reasons; do not call the trial ready. Not every reason stops a start: the user can still start when the only reasons are a setup that is not checked or failed its last check (a start checks it again first), warnings, or the checks. `complete` only says that the plan can be fingerprinted for approval: it does not mean ready |
 | `readiness` | The last check's status, whether it covers the current plan, and its problems |
 | `process`, `runs`, `output` | What is running; each attempt's stage, model, `exit_code`, `stop_reason`, `error` and `could_not_start`, verification, cleanup, asks and report `files`; the output folder, its `pending_reports` and `unstarted` attempts |
 | `console` | Whether the server is running, and its `url` and `results_url` |

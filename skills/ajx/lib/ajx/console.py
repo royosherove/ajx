@@ -422,6 +422,26 @@ def _lock(out):
     return {**info, "alive": alive, "same_host": same}
 
 
+def _foreign_lock(out):
+    """A lock in the output folder that ajx run refuses and the process view does not show: one
+    of another machine, or a file that is no lock record. An empty file that can be written is no
+    lock."""
+    path = Path(out) / ".lock"
+    if not os.path.lexists(path):
+        return None
+    lock = _lock(out)
+    if lock is not None:
+        return None if lock["same_host"] else ("The output folder holds the lock of a run on another machine. "
+                                               "A start is refused while that lock is there.")
+    try:
+        info = path.lstat()   # ajx run follows no link here
+        if stat.S_ISREG(info.st_mode) and info.st_size == 0 and info.st_mode & stat.S_IWUSR:
+            return None
+    except OSError:
+        pass
+    return "The output folder holds a lock file that cannot be read. A start is refused while it is there."
+
+
 def active_job(trial, entries, out):
     """The command still running for this trial: one the console or an agent launched, or an
     `ajx run` started elsewhere that holds the output directory's lock."""
@@ -468,7 +488,8 @@ def _readiness_path(trial):
 
 
 def readiness(trial, current_plan=None):
-    r = dict(read_json(_readiness_path(trial), {}) or {})
+    r = read_json(_readiness_path(trial), {})
+    r = dict(r) if isinstance(r, dict) else {}
     if not r:
         return {"status": "unknown", "current": False}
     if r.get("status") == "checking" and not _alive(r.get("pid")):
@@ -573,13 +594,17 @@ def _cell_for_run(spec, rid):
     return None
 
 
+def _no_constant(name):
+    raise ValueError(f"{name} is no JSON")   # NaN, Infinity: the Go console refuses the file too
+
+
 def read_json(path, default=None):
     """A JSON file as the Go console reads it: one that is missing, cannot be read or does not parse
     gives the default, and each byte that is no UTF-8 becomes one U+FFFD. The console shows a broken
     run folder; it does not stop on one. (The runner reads with util.read_json and still refuses it.)"""
     try:
         text = Path(path).read_bytes().decode("utf-8", "surrogateescape")
-        return json.loads(re.sub("[\udc80-\udcff]", "\ufffd", text))
+        return json.loads(re.sub("[\udc80-\udcff]", "\ufffd", text), parse_constant=_no_constant)
     except (OSError, ValueError, RecursionError):
         return default
 
@@ -1208,6 +1233,57 @@ def _entry_view(e, texts=None, replied=()):
     return view
 
 
+# The "checks" item of the Best result checklist (internal/advice in the Go CLI; a test compares the words).
+NO_SUCCESS_CHECK = "No success check: AJX can only report what the worker said it did."
+CHECKS_INSIDE_ONLY = ("Every check runs inside the worker's environment, where the worker could change what "
+                      "the check sees.")
+
+
+def _start_readiness(spec, error, complete, ready, process, output, lock):
+    """(ready to start, why not). It reads what the page's Start card reads (startState in
+    console.js): the trial error, the process, the output folder's blocker, the plan and the last
+    check; a warning of that check and a missing success check count too. `plan.complete` alone
+    only says that the plan can be fingerprinted."""
+    if spec is None:
+        return False, [f"The trial file has an error: {error}"]
+    reasons = []
+    if process.get("state") in ("running", "stopping", "checking", "starting", "busy"):
+        reasons.append(f"A run or a check is in progress ({process['state']}).")
+    if output.get("blocker"):
+        reasons.append(str(output["blocker"]))
+    if not complete:
+        reasons.append("The starting files or trial plugins are too large to fingerprint for approval. "
+                       "Start this trial with ajx run.")
+    if process.get("stale_lock"):
+        reasons.append("The runner of an earlier start is no longer active. Inspect the interrupted attempt first.")
+    if lock:
+        reasons.append(lock)
+    checks = [c for c in spec.get("verify") or [] if isinstance(c, dict)]
+    if not checks:
+        reasons.append(NO_SUCCESS_CHECK)
+    elif all(c.get("type") == "shell" and c.get("location") == "environment" for c in checks):
+        reasons.append(CHECKS_INSIDE_ONLY)
+
+    def words(key):
+        """A hand-edited check file: only a list counts and only its strings are words. At most
+        ten are shown, each clipped, so the answer stays short."""
+        value = ready.get(key)
+        found = [item for item in value if isinstance(item, str)] if isinstance(value, list) else []
+        return [_clip(item, 200) for item in found[:10]], max(len(found) - 10, 0)
+    if not ready.get("current") or ready.get("status") not in ("ready", "not_ready"):
+        reasons.append("The setup has not been checked for this plan. A start checks it first: "
+                       "ajx validate, then ajx doctor.")
+    elif ready["status"] == "not_ready":
+        why, more = words("problems")
+        why += [f"and {more} more"] if more else []
+        reasons.append("The last setup check failed: " + "; ".join(why) if why else "The last setup check failed")
+    else:
+        warnings, more = words("warnings")
+        reasons += [f"Warning from the last check: {w}" for w in warnings]
+        reasons += [f"The last check gave {more} more warnings."] if more else []
+    return not reasons, reasons
+
+
 def snapshot(trial, *, feed_limit=14, skip=()):
     trial = trial_file(trial)
     spec, error = load(trial)
@@ -1238,11 +1314,12 @@ def snapshot(trial, *, feed_limit=14, skip=()):
         plan_options["prompt_lint"] = [list(x) for x in PROMPT_LINT]
     except Exception:  # noqa: BLE001 - an unreadable trial shows its error; the editor waits for a fix
         plan_model, plan_options = None, None
+    ready_to_start, not_ready = _start_readiness(spec, error, plan["complete"], ready, process, output, _foreign_lock(out))
     return {
         "schema": SCHEMA, "generated_at": now(),
         "trial": _trial_view(trial, spec, error, out),
         "plan": {"sha": plan["sha"], "short": plan["sha"][:12], "complete": plan["complete"], "covers": plan["covers"],
-                 "approval": _approval(entries, plan["sha"])},
+                 "approval": _approval(entries, plan["sha"]), "ready_to_start": ready_to_start, "not_ready": not_ready},
         "readiness": ready,
         "process": process,
         "output": output,
@@ -1338,7 +1415,8 @@ def since(trial, cursor=0, touch=True):
         "changes": [{"n": e["n"], "at": e.get("at"), "actor": e.get("actor"), "kind": e.get("kind"),
                      "text": _clip(describe(e), 600)} for e in entries],
         "messages_for_agent": messages,
-        "plan": {"sha": short, "complete": snap["plan"]["complete"], "approval": snap["plan"]["approval"]},
+        "plan": {"sha": short, "complete": snap["plan"]["complete"], "approval": snap["plan"]["approval"],
+                 "ready_to_start": snap["plan"]["ready_to_start"], "not_ready": snap["plan"]["not_ready"]},
         "readiness": {"status": snap["readiness"].get("status"), "current": snap["readiness"].get("current"),
                       "problems": snap["readiness"].get("problems") or [],
                       "warnings": snap["readiness"].get("warnings") or [],
@@ -2489,9 +2567,12 @@ def list_consoles():
     return found
 
 
-def stop_all(timeout=5):
-    """Stop every console server (never a run); return how many were asked to stop."""
+def stop_all(timeout=5, before=None):
+    """Stop every console server (never a run); return how many were asked to stop. `before`, when
+    given, gets the list before any is signalled."""
     consoles = list_consoles()
+    if before:
+        before(consoles)
     for c in consoles:
         try:
             os.kill(c["pid"], signal.SIGTERM)

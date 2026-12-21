@@ -492,6 +492,38 @@ type ExportOpts struct {
 	Home string // coordinator home to relabel as ~ ("" = the caller's home)
 }
 
+// loadRules returns the path rules a run's state.json gives and the warnings
+// about that file.
+func loadRules(runDir, home string) ([]Rule, []any, error) {
+	warnings := []any{}
+	var paths M
+	stateV, err := pyfmt.ReadJSON(filepath.Join(runDir, "state.json"), nil)
+	if err != nil {
+		var pe *fs.PathError
+		if errors.As(err, &pe) {
+			return nil, nil, err // OSError propagates; only a decode error (ValueError) is a warning
+		}
+		stateV = nil
+		warnings = append(warnings, "state.json is unreadable; the worker's directories were not relabeled")
+	}
+	state, ok := stateV.(M)
+	switch {
+	case !ok:
+		if len(warnings) == 0 {
+			warnings = append(warnings, "state.json is missing; the worker's directories were not relabeled")
+		}
+		state = M{}
+	case util.Truthy(state["paths"]) && util.Map(state["paths"]) != nil:
+		paths = state["paths"].(M)
+	default:
+		warnings = append(warnings, "state.json records no worker directories (paths); only the home directory was relabeled")
+	}
+	if home == "" {
+		home = util.Home()
+	}
+	return ReplacementRules(paths, home, util.Map(state["archived"])), warnings, nil
+}
+
 // ExportRun writes report.html, journey.html and asks.md for one run into
 // dest (created with parents). It returns M{files, replacements, dest,
 // warnings} plus replacement_order, the labels in Python's dict order for
@@ -511,34 +543,10 @@ func ExportRun(runDir, dest string, o ExportOpts) (M, error) {
 		return nil, &Error{fmt.Sprintf("%s: cannot export without %s in %s (render the run first: ajx run <trial> --stages render)",
 			pyfmt.Name(runDir), strings.Join(missing, ", "), pyfmt.CleanPath(runDir))}
 	}
-	warnings := []any{}
-	var paths M
-	stateV, err := pyfmt.ReadJSON(filepath.Join(runDir, "state.json"), nil)
+	rules, warnings, err := loadRules(runDir, o.Home)
 	if err != nil {
-		var pe *fs.PathError
-		if errors.As(err, &pe) {
-			return nil, err // OSError propagates; only a decode error (ValueError) is a warning
-		}
-		stateV = nil
-		warnings = append(warnings, "state.json is unreadable; the worker's directories were not relabeled")
+		return nil, err
 	}
-	state, ok := stateV.(M)
-	switch {
-	case !ok:
-		if len(warnings) == 0 {
-			warnings = append(warnings, "state.json is missing; the worker's directories were not relabeled")
-		}
-		state = M{}
-	case util.Truthy(state["paths"]) && util.Map(state["paths"]) != nil:
-		paths = state["paths"].(M)
-	default:
-		warnings = append(warnings, "state.json records no worker directories (paths); only the home directory was relabeled")
-	}
-	home := o.Home
-	if home == "" {
-		home = util.Home()
-	}
-	rules := ReplacementRules(paths, home, util.Map(state["archived"]))
 	counts := M{}
 	type output struct{ name, text string }
 	var outputs []output

@@ -13,6 +13,8 @@ Commands:
   report <trial.toml> [--no-synthesis]   re-render run reports and the matrix report
   export <trial.toml|matrix-dir> --run ID [--dest DIR] [--force]   shareable copy of one run: report.html,
                                    journey.html, asks.md with the worker's directories relabeled
+  export <trial.toml|matrix-dir> --run ID --ask ASK-001 --format issue   one ask as Markdown text to paste
+                                   into a tracker or hand to a coding agent; masked by pattern, read it first
   console [open] <trial>           local web page to review, start and watch a trial (background server)
   console demo <dir>               copy a simulated trial (no agent or model) and open it in the console
   console list | stop [--all]      running console servers; stopping one never stops a run
@@ -39,7 +41,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
 
-from ajx import __version__, console as consolemod, envcheck, export as exportmod, plugins, render, runner, spec as specmod  # noqa: E402,E501
+from ajx import __version__, console as consolemod, envcheck, export as exportmod, export_issue as issuemod, plugins, render, runner, spec as specmod  # noqa: E402,E501
 from ajx.util import parse_ts, read_json  # noqa: E402
 from ajx.branding import banner  # noqa: E402
 
@@ -774,6 +776,16 @@ def cmd_export(args):
     run_id = args.run
     if not run_id or Path(run_id).name != run_id or run_id in (".", ".."):
         return _fail(f"export: --run takes a run id such as my-cell-r1, not {run_id!r}")
+    issue = args.ask is not None or args.format is not None
+    if issue:
+        if args.format is not None and args.format != "issue":
+            return _fail(f"export: --format takes issue, not {args.format!r}")
+        if args.format is None:
+            return _fail("export: --ask needs --format issue")
+        if args.ask is None:
+            return _fail("export: --format issue needs --ask with an ask id such as ASK-001")
+        if not re.fullmatch("[Aa][Ss][Kk]-[0-9]{1,9}", args.ask):
+            return _fail(f"export: --ask takes an ask id such as ASK-001, not {args.ask!r}")
     run_dir = out / "runs" / run_id
     if not run_dir.is_dir():
         known = sorted(p.name for p in (out / "runs").iterdir() if p.is_dir()) if (out / "runs").is_dir() else []
@@ -782,6 +794,8 @@ def cmd_export(args):
     dest = Path(args.dest).expanduser() if args.dest else out / "share" / run_id
     if dest.resolve() == run_dir.resolve():
         return _fail(f"export: --dest must not be the run directory itself ({run_dir})")
+    if issue:
+        return _export_ask_issue(args, run_dir, dest)
     if dest.is_dir() and any(dest.iterdir()) and not args.force:
         return _fail(f"export: {dest} is not empty; pass --force to overwrite its report.html, journey.html and asks.md")
     try:
@@ -797,6 +811,26 @@ def cmd_export(args):
         print(f"note: {note}")
     print("Review before sharing: exported reports still contain the agent's commands and outputs, "
           "account identifiers, and URLs.")
+    return 0
+
+
+def _export_ask_issue(args, run_dir, dest):
+    """`export --ask ID --format issue`: one ask as a Markdown file."""
+    try:
+        summary = issuemod.export_ask_issue(run_dir, dest, args.ask, force=args.force)
+    except (exportmod.ExportError, OSError) as exc:
+        return _fail(f"export: {exc}")
+    name = summary["files"][0]
+    masked = ", ".join(f"{n} x {kind}" for kind, n in summary["masked"].items())
+    print("masked by pattern: " + (masked or "nothing matched"), file=sys.stderr)
+    print(f"Read {name} before you paste it anywhere: AJX masks by pattern only (private keys, tokens and "
+          "passwords, account and user names, home folders, e-mail addresses). It can miss a secret, and the rest of "
+          "the command output stays as recorded.", file=sys.stderr)
+    print(f"{summary['dest']}/{name}")
+    counts = summary["replacements"]
+    print("replacements: " + (", ".join(f"{n} x {label}" for label, n in counts.items()) or "none"))
+    for note in summary.get("warnings") or []:
+        print(f"note: {note}")
     return 0
 
 
@@ -841,6 +875,31 @@ def _console_open(trial, args):
     return 0
 
 
+def _announce_stop_all(consoles, as_json):
+    """Print, before any of them is stopped, each console that `console stop --all` will stop, and mark
+    those outside the current folder."""
+    try:
+        cwd = Path.cwd().resolve()
+    except OSError:
+        cwd = None   # the current folder is gone: every console is outside it
+    rows = []
+    for c in consoles:
+        folder = Path(c["trial"]).parent
+        try:
+            folder = folder.resolve()
+        except (OSError, RuntimeError):   # RuntimeError: a loop of links, before Python 3.13
+            pass
+        rows.append({"folder": str(folder), "other_folder": cwd is None or not (folder == cwd or cwd in folder.parents),
+                     "pid": c["pid"], "trial": str(c["trial"])})
+    if as_json:
+        _dump({"consoles": rows, "count": len(rows)})
+    elif rows:
+        print(f"stopping {len(rows)} console(s):")
+        for c, row in zip(consoles, rows):
+            print(f"  pid {c['pid']:>7}  {c['short']}" + ("  (outside the current folder)" if row["other_folder"] else ""))
+    sys.stdout.flush()   # a pipe must get the list before the first signal, not at exit
+
+
 def cmd_console(args):
     act = args.action
     if act == "demo":
@@ -860,8 +919,9 @@ def cmd_console(args):
         if args.trial == "all" and not Path("all").exists():
             args.all = True
         if args.all:
-            count = consolemod.stop_all()
-            print(f"stopped {count} console(s); runs keep going" if count else "no console was running")
+            count = consolemod.stop_all(before=lambda consoles: _announce_stop_all(consoles, args.json))
+            if not args.json:
+                print(f"stopped {count} console(s); runs keep going" if count else "no console was running")
             return 0
         if not args.trial:
             running = consolemod.list_consoles()
@@ -916,6 +976,51 @@ class RootParser(argparse.ArgumentParser):
         return banner() + super().format_help()
 
 
+class _StopParser(argparse.ArgumentParser):
+    """The `console stop` parser. --all stops every console, other sessions' too, so a shortened
+    spelling of it is refused wherever it stands: this notes one, and _AllFlag refuses it."""
+    shortened = None
+    words = ()
+
+    def parse_known_args(self, args=None, namespace=None):
+        self.words = list(sys.argv[1:] if args is None else args)
+        return super().parse_known_args(args, namespace)
+
+    def _get_option_tuples(self, option_string):
+        found = super()._get_option_tuples(option_string)
+        if any(match[0].dest == "all" for match in found):
+            self.shortened = option_string.split("=", 1)[0]
+        return found
+
+    def help_first(self):
+        """Whether a help flag stands before the first shortened --all: the words are read left to
+        right, as the Go CLI reads them, so help is printed and nothing is stopped."""
+        for word in self.words:
+            typed = word.split("=", 1)[0]
+            if word == "--":
+                break
+            if _asks_help(word):
+                return True
+            if typed != "--all" and len(typed) > 2 and "--all".startswith(typed):
+                break
+        return False
+
+
+def _asks_help(word):
+    """Only a word that argparse is sure to take for the help flag: -h, -hh, --h, --he, --help."""
+    return (len(word) > 1 and word[0] == "-" and set(word[1:]) == {"h"}) or (len(word) > 2 and "--help".startswith(word))
+
+
+class _AllFlag(argparse.Action):
+    def __init__(self, option_strings, dest, **kwargs):
+        super().__init__(option_strings, dest, nargs=0, default=False, **kwargs)
+
+    def __call__(self, parser, namespace, values, option_string=None):
+        if getattr(parser, "shortened", None) and not parser.help_first():
+            parser.error(f"argument --all: write it in full; {parser.shortened} is not accepted")
+        setattr(namespace, self.dest, True)
+
+
 def main(argv=None):
     p = RootParser(prog="ajx", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--version", action="version", version=f"AJX {__version__}")
@@ -953,7 +1058,14 @@ def main(argv=None):
     s = sub.add_parser("export"); s.add_argument("trial")
     s.add_argument("--run", required=True, metavar="RUN_ID", help="run id, for example my-cell-r1")
     s.add_argument("--dest", metavar="DIR", help="default <output>/share/<run-id>")
-    s.add_argument("--force", action="store_true", help="overwrite the files in a non-empty --dest")
+    s.add_argument("--force", action="store_true",
+                   help="overwrite the files in a non-empty --dest, or an existing <ASK_ID>-issue.md")
+    s.add_argument("--ask", metavar="ASK_ID",
+                   help="with --format issue: write only this ask, for example ASK-001, as <ASK_ID>-issue.md")
+    s.add_argument("--format", metavar="FORMAT",
+                   help="with --ask: issue, a Markdown text for a tracker or a coding agent. Private keys, tokens, "
+                   "passwords, account and user names, home folders and e-mail addresses are masked by pattern only: "
+                   "read the text before you paste it anywhere")
     s.set_defaults(fn=cmd_export)
     s = sub.add_parser("console", help="local web page for a trial; see `ajx console --help`")
     acts = s.add_subparsers(dest="action", required=True)
@@ -971,8 +1083,12 @@ def main(argv=None):
     c.add_argument("trial"); c.add_argument("--port", type=int, default=0); c.add_argument("--open", action="store_true")
     c = acts.add_parser("stop", help="stop this trial's console server, or every one with --all (never a run)",
                         description="Stop console servers. Runs keep going; reopen a console with `ajx console open`.")
+    c.__class__ = _StopParser
     c.add_argument("trial", nargs="?", help="trial.toml or its directory; `all` is the same as --all")
-    c.add_argument("--all", action="store_true", help="stop every console server running for you")
+    c.add_argument("--all", action=_AllFlag,
+                   help="stop every console server running for you, in any folder; must be written in full")
+    c.add_argument("--json", action="store_true", help="print the consoles that --all stops as one JSON document")
+    stop_parser = c
     c = acts.add_parser("list", help="console servers running for you"); c.add_argument("--json", action="store_true")
     c = acts.add_parser("state", help="everything the page shows, as JSON"); c.add_argument("trial")
     c = acts.add_parser("since", help="for agents: what changed after --cursor, as JSON")
@@ -1003,6 +1119,15 @@ def main(argv=None):
         argv = ["--help"]
     if len(argv) >= 2 and argv[0] == "console" and argv[1] not in CONSOLE_ACTIONS and not argv[1].startswith("-"):
         argv.insert(1, "open")   # `ajx console trials/x` opens the console
+    if argv[:2] == ["console", "stop"]:
+        # Refuse a shortened --all before anything else is read, as the Go CLI does (_AllFlag is the
+        # net for a spelling this scan does not see, such as a "--" before `stop`).
+        for word in argv[2:]:
+            typed = word.split("=", 1)[0]
+            if word == "--" or _asks_help(word):
+                break
+            if typed != "--all" and len(typed) > 2 and "--all".startswith(typed):
+                stop_parser.error(f"argument --all: write it in full; {typed} is not accepted")
     args = p.parse_args(argv)
     try:
         return args.fn(args)

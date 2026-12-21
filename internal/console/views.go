@@ -624,6 +624,112 @@ func runViews(sp M, out string, feedLimit int) []M {
 	return views
 }
 
+// The "checks" item of the Best result checklist (internal/advice; a test
+// compares the words): a trial with no [[verify]], and one whose checks all
+// run where the worker could change what they see.
+const (
+	noSuccessCheck   = "No success check: AJX can only report what the worker said it did."
+	checksInsideOnly = "Every check runs inside the worker's environment, where the worker could change what the check sees."
+)
+
+// startReadiness says whether the trial is ready to start, and why not. It
+// reads what the page's Start card reads (startState in console.js): the trial
+// error, the process, the output folder's blocker, the plan and the last
+// check; a warning of that check and a missing success check count too.
+// plan.complete alone only says that the plan can be fingerprinted.
+// foreignLock names a lock in the output folder that ajx run refuses and the process view does
+// not show: one of another machine, or a file that is no lock record. An empty file that can be
+// written is no lock.
+func foreignLock(out string) string {
+	path := filepath.Join(out, ".lock")
+	info, err := os.Lstat(path) // ajx run follows no link here
+	if err != nil {
+		return ""
+	}
+	if lock := lockInfo(out); lock != nil {
+		if util.Truthy(lock["same_host"]) {
+			return ""
+		}
+		return "The output folder holds the lock of a run on another machine. A start is refused while that lock is there."
+	}
+	if info.Mode().IsRegular() && info.Size() == 0 && info.Mode().Perm()&0o200 != 0 {
+		return ""
+	}
+	return "The output folder holds a lock file that cannot be read. A start is refused while it is there."
+}
+
+func startReadiness(sp M, loadErr string, complete bool, ready, process, output M, lock string) (bool, []any) {
+	if sp == nil {
+		return false, []any{"The trial file has an error: " + loadErr}
+	}
+	reasons := []any{}
+	switch state := pstr(process["state"]); state {
+	case "running", "stopping", "checking", "starting", "busy":
+		reasons = append(reasons, "A run or a check is in progress ("+state+").")
+	}
+	if util.Truthy(output["blocker"]) {
+		reasons = append(reasons, pstr(output["blocker"]))
+	}
+	if !complete {
+		reasons = append(reasons, "The starting files or trial plugins are too large to fingerprint for approval. Start this trial with ajx run.")
+	}
+	if util.Truthy(process["stale_lock"]) {
+		reasons = append(reasons, "The runner of an earlier start is no longer active. Inspect the interrupted attempt first.")
+	}
+	if lock != "" {
+		reasons = append(reasons, lock)
+	}
+	checks, inside := util.Maps(sp["verify"]), true
+	for _, c := range checks {
+		if util.S(c["type"]) != "shell" || util.S(c["location"]) != "environment" {
+			inside = false
+		}
+	}
+	switch {
+	case len(checks) == 0:
+		reasons = append(reasons, noSuccessCheck)
+	case inside:
+		reasons = append(reasons, checksInsideOnly)
+	}
+	// A hand-edited check file: only a list counts and only its strings are words. At most ten
+	// are shown, each clipped, so the answer stays short.
+	words := func(key string) (shown []string, more int) {
+		for _, item := range util.List(ready[key]) {
+			if word, ok := item.(string); !ok {
+				continue
+			} else if len(shown) < 10 {
+				shown = append(shown, clip(word, 200))
+			} else {
+				more++
+			}
+		}
+		return shown, more
+	}
+	switch status := pstr(ready["status"]); {
+	case !util.Truthy(ready["current"]) || (status != "ready" && status != "not_ready"):
+		reasons = append(reasons, "The setup has not been checked for this plan. A start checks it first: ajx validate, then ajx doctor.")
+	case status == "not_ready":
+		why, more := words("problems")
+		if more > 0 {
+			why = append(why, fmt.Sprintf("and %d more", more))
+		}
+		if len(why) == 0 {
+			reasons = append(reasons, "The last setup check failed")
+		} else {
+			reasons = append(reasons, "The last setup check failed: "+strings.Join(why, "; "))
+		}
+	default:
+		warnings, more := words("warnings")
+		for _, w := range warnings {
+			reasons = append(reasons, "Warning from the last check: "+w)
+		}
+		if more > 0 {
+			reasons = append(reasons, fmt.Sprintf("The last check gave %d more warnings.", more))
+		}
+	}
+	return len(reasons) == 0, reasons
+}
+
 func outputView(sp M, out string, runs []M) M {
 	meta := readMap(filepath.Join(out, "matrix-plan.json"))
 	var started, planned, done []M
@@ -1251,11 +1357,12 @@ func snapshot(trial string, feedLimit int, skip map[int]bool) (M, error) {
 		runList[i] = r
 	}
 	planModel, planOptions := planEditor(trial)
+	readyToStart, notReady := startReadiness(sp, loadErr, util.Truthy(plan["complete"]), ready, process, output, foreignLock(out))
 	return M{
 		"schema": Schema, "generated_at": util.Now(),
 		"trial": trialView(trial, sp, loadErr, out),
 		"plan": M{"sha": sha, "short": util.Clip(sha, 12), "complete": plan["complete"], "covers": plan["covers"],
-			"approval": approval(entries, sha)},
+			"approval": approval(entries, sha), "ready_to_start": readyToStart, "not_ready": notReady},
 		"readiness":     ready,
 		"process":       process,
 		"output":        output,

@@ -80,11 +80,11 @@ def page(title, body, subtitle="", view="report", example=False):
 <title>{esc(title)}</title><style>{css}</style></head><body>
 <a class="skip" href="#content">Skip to report</a>
 <aside class="rail"><a class="brand" href="{'index.html' if view == 'matrix' else '../../index.html'}">AJX<small>Agent Journey Experience</small></a>
-<nav aria-label="Report views">{nav}</nav><p class="rail-note">Follow an ask to its evidence.<br>Keep measured cost and modeled savings separate.</p></aside>
+<nav aria-label="Report views">{nav}</nav><p class="rail-note">Follow an ask to its evidence.<br>Measured costs are facts. Estimated savings are guesses.</p></aside>
 <main id="content"><header class="page-head"><h1>{esc(title)}</h1><p class="subtitle">{esc(subtitle)}</p></header>
 {demo}{body}
 <footer class="page-footer">AJX {__version__}. {esc(generated)}. Recorded costs describe the observed run.
-Provider prices are estimates; modeled savings are hypotheses. Missing measurements remain unavailable.
+Provider prices are estimates. Estimated savings are guesses, not measurements. A missing measurement is not filled in.
 This report opens offline and makes no network requests.</footer></main><script>{js}</script></body></html>"""
 
 
@@ -114,7 +114,7 @@ def summary_strip(run, summary):
     items = [
         ("Task outcome", status(run.get("task_outcome_verified")), run.get("verification_scope") or "No verification recorded"),
         ("Product version", esc(run.get("product", {}).get("version") or NOT_RECORDED), run.get("product", {}).get("name")),
-        ("Task wall clock", esc(_duration_or(elapsed)), "Execution window only"),
+        ("Task time", esc(_duration_or(elapsed)), "From task start to task end"),
         ("Output tokens", esc(_number_or(tokens)),
          _usage_note(summary.get("usage_status")) if tokens is None else summary.get("usage_status") or "Coverage unavailable"),
     ]
@@ -340,12 +340,12 @@ def configuration_section(run):
            '<div class="panel"><dl class="detail-grid">' + "".join(
                f'<div><dt>{esc(label)}</dt><dd>{esc(value)}</dd></div>' for label, value in values) + "</dl>"
            + (f'<p class="small muted">{NOT_RECORDED} for this run: {esc(", ".join(unknown))}.</p>' if unknown else ""),
-           '<p class="small">Declared settings express intent. Enforced describes a reported control; observed '
-           'describes recorded checks or telemetry. Missing evidence remains unknown. '
+           '<p class="small">Declared means the setting was asked for. Enforced means a control for it was reported. '
+           'Observed means a recorded check or telemetry showed it. What has no evidence stays unknown. '
            'A private HOME or isolated harness configuration is not a filesystem sandbox.</p>',
            f'<div class="links">{profile_links(run)}<a href="run.json">Complete run evidence</a></div></div>']
     capabilities = capability_rows(environment, "Environment") + capability_rows(configuration, "Agent adapter")
-    out.append('<h3>Capability coverage</h3>')
+    out.append('<h3>What could be enforced and observed</h3>')
     if capabilities:
         headings = ("Capability", "Declared", "Enforcement", "Observed", "Recorded detail / scope")
         out.append('<div class="table-wrap"><table><thead><tr>' + "".join(
@@ -353,8 +353,8 @@ def configuration_section(run):
         out += ["<tr>" + "".join(f"<td>{esc(value)}</td>" for value in row) + "</tr>" for row in capabilities]
         out.append("</tbody></table></div>")
     else:
-        out.append('<p class="muted">Capability coverage unknown; no capability report was recorded.</p>')
-    out.append('<h3>Extension states</h3><p class="small">A selection or enabled state does not prove use. '
+        out.append('<p class="muted">Unknown: no capability report was recorded.</p>')
+    out.append('<h3>Skills, plugins, hooks and other sources</h3><p class="small">A selection or enabled state does not prove use. '
                'Installed, discoverable, and enabled are recorded configuration states. Loaded into context and '
                'invoked / executed require their own telemetry; missing states remain unknown, not false.</p>')
     states = extension_state_rows(configuration)
@@ -443,19 +443,19 @@ def ask_card(ask, index, prefix="", compact=False):
 <p class="requested">{esc(ask.get("requested_behavior"))}</p>
 <p class="compact-cost">{" · ".join(costs) or "No measurements recorded"}</p>
 <div class="links">{refs}</div></article>"""
-    facts = [("Linked-event span", _duration_or(measured.get("span_seconds"))),
+    facts = [("Time across the linked events", _duration_or(measured.get("span_seconds"))),
              ("Tool calls / failed", _pair_or(measured.get("tool_calls"), measured.get("failed_tool_calls")))]
     if measured.get("output_tokens") is not None:
         facts.append(("Output tokens", number(measured.get("output_tokens"))))
     costs = '<dl class="ask-cost">' + "".join(f"<div><dt>{esc(k)}</dt><dd>{esc(v)}</dd></div>" for k, v in facts) + "</dl>"
     saving = ask.get("modeled_saving")
     model = (f"{saving.get('claim')}\nComparator: {saving.get('comparator')}\n"
-             f"Assumption: {saving.get('assumption')}\nUncertainty: {saving.get('uncertainty')}") if saving else "Not modeled."
+             f"Assumption: {saving.get('assumption')}\nUncertainty: {saving.get('uncertainty')}") if saving else "Not estimated."
     detail = [
         ("Observation", ask.get("how_observed")), ("Consequence", ask.get("consequence")),
         ("Verify the change", ask.get("verification")), ("Workaround", ask.get("workaround") or "None recorded."),
         ("Measurement basis", measured.get("basis") or "No measurement basis recorded."),
-        ("Modeled saving", model),
+        ("Estimated saving", model),
     ]
     details = '<dl class="detail-grid">' + "".join(f"<div><dt>{esc(k)}</dt><dd>{esc(v)}</dd></div>" for k, v in detail) + "</dl>"
     shared = event_links(measured.get("shared_events"))
@@ -534,9 +534,9 @@ def annotations(markdown, data, events):
         add([eid for eid in refs if eid not in narrated],
             [name for name in ask.get("labels") or [] if name in LABELS], f"Ask {ask.get('id', '')}")
     for strength in data.get("strengths") or []:
-        add(strength.get("event_refs") or [], ["Delight"], "Strength register")
+        add(strength.get("event_refs") or [], ["Delight"], "What helped")
     for gate in data.get("gates") or []:
-        add(gate.get("event_refs") or [], ["Gate"], "Gate register")
+        add(gate.get("event_refs") or [], ["Gate"], "Times a person was needed")
     return result
 
 
@@ -606,7 +606,7 @@ def happenings(run, events, marks):
                     f'<td class="event-action"><code>{esc(action)}</code>{details}</td><td class="event-asks">{links}</td></tr>')
     controls = toolbar("events", [("Obstacles", "Obstacles"), *[(key, key) for key in LABELS]])
     return ('<section class="section" id="happenings" data-filter-scope="events"><div class="section-heading">'
-            '<h2>Table of happenings</h2><p>Every recorded event, with evidence links</p></div>' + controls
+            '<h2>Every event, in order</h2><p>Every recorded event, with evidence links</p></div>' + controls
             + '<div class="table-wrap"><table class="happenings"><thead><tr><th scope="col">Event / elapsed</th>'
             '<th scope="col">Annotation</th><th scope="col">Action and response</th><th scope="col">Linked asks</th>'
             '</tr></thead><tbody data-items>' + "".join(rows) + "</tbody></table></div>"
@@ -656,8 +656,8 @@ def run_body(run, data, summary, digest, journey_exists):
             + '<section class="section"><div class="section-heading"><h2>Trace the experience</h2>' + journey_link + "</div>"
             + '<div class="two-columns"><div class="panel"><h3>What helped</h3>'
             + (f"<ul>{strengths}</ul>" if strengths else '<p class="muted">No specific strength recorded.</p>')
-            + '</div><div class="panel"><h3>Human gates</h3>'
-            + (f"<ul>{gates}</ul>" if gates else '<p class="muted">No human gate recorded.</p>') + "</div></div></section>"
+            + '</div><div class="panel"><h3>Times a person was needed</h3>'
+            + (f"<ul>{gates}</ul>" if gates else '<p class="muted">No point where a person was needed was recorded.</p>') + "</div></div></section>"
             + '<section class="section" id="verification"><h2>Verification and coverage</h2><div class="two-columns">'
             + f'<div class="panel">{checks}</div><div class="panel"><h3>Evidence coverage</h3>{coverage_html}</div></div></section>'
             + '<section class="section" id="method"><h2>Method and limits</h2><div class="panel">'
@@ -666,7 +666,7 @@ def run_body(run, data, summary, digest, journey_exists):
             f'configuration {esc((agent.get("settings") or {}).get("config") or "unknown")}.</p>'
             + '<ul>' + "".join(f"<li>{esc(note)}</li>" for note in run.get("limitations") or ["No additional limitation recorded."]) + "</ul>"
             + '<p class="small">Shared events can contribute to several asks. Their costs cannot be added as independent savings. '
-            'Modeled savings require a comparator and follow-up measurement.</p></div>'
+            'An estimated saving needs something measured to compare with, and a measurement after the change.</p></div>'
             + '<details class="panel"><summary>Full evidence digest</summary>' + mdlite.render(digest or "No digest available.") + "</details></section>")
 
 
@@ -680,6 +680,11 @@ def overview_subtitle(trial_id, runs, configurations):
     return f"{trial_id} / 1 run" if runs == 1 else f"{trial_id} / {runs} runs / {configurations} configurations"
 
 
+def _consistency_label(key):
+    """The name the page shows for a consistency key of matrix.json."""
+    return "run times can be compared" if key == "wall_clock_comparable" else key.replace("_", " ")
+
+
 def matrix_body(spec, rows, cells, consistency, registers, markdown, clusters=None):
     product = spec["trial"]["product"]
     # One run has nothing to compare it with: the page then speaks of that run.
@@ -691,12 +696,12 @@ def matrix_body(spec, rows, cells, consistency, registers, markdown, clusters=No
                'Record another run of this trial to compare runs side by side.</p>']
     else:
         out = ['<section class="section" data-filter-scope="runs"><div class="section-heading">'
-               '<h2>Asks by configuration</h2>'
+               '<h2>What each run asked for</h2>'
                f'<p>{len(rows)} runs across {len(cells)} configurations</p></div>'
                '<p class="section-intro">Read the requested changes side by side. Each column retains its product version, '
                'agent, evidence status, and measured costs.</p>']
     if not consistency["wall_clock_comparable"]:
-        out.append('<div class="notice warn"><strong>Concurrent runs.</strong> Wall-clock values are shown for context and are not comparable.</div>')
+        out.append('<div class="notice warn"><strong>Concurrent runs.</strong> Run times are shown for context and cannot be compared.</div>')
     if len(consistency["product_versions"]) > 1:
         out.append('<div class="notice">Multiple product versions are present. Compare equivalent tasks and starting conditions; '
                    'a version change and an agent change are separate factors.</div>')
@@ -734,7 +739,7 @@ def matrix_body(spec, rows, cells, consistency, registers, markdown, clusters=No
                    + (f'<dd>{NOT_RECORDED}{missing_usage}</dd></div>' if tokens is None else
                       f'<dd>{esc(number(tokens))} <span class="small muted">({esc(row.get("usage_status") or "unavailable")})</span></dd></div>')
                    + f'<div><dt>Tool calls / failed</dt><dd>{esc(_pair_or(row.get("tool_calls"), row.get("failed_tool_calls")))}</dd></div>'
-                   f'<div><dt>Human gates</dt><dd>{row["gates"]}</dd></div></dl></header><div class="run-asks">')
+                   f'<div><dt>Times a person was needed</dt><dd>{row["gates"]}</dd></div></dl></header><div class="run-asks">')
         if row.get("review_status") == "incomplete":
             out.append('<div class="notice bad">Review incomplete. Do not interpret an empty register as a clean run.</div>')
         if row.get("teardown") in ("failed", "auth_errors", "skipped"):
@@ -791,9 +796,10 @@ def matrix_body(spec, rows, cells, consistency, registers, markdown, clusters=No
                              f'{esc(m["run_id"])}/{esc(m["ask_id"])}</a>' for m in cluster["members"])
             out.append(f'<div class="panel"><h3>{esc(cluster["title"])}</h3><div class="links">{links}</div></div>')
         out.append("</section>")
-    out.append('<section class="section"><h2>Comparability and provenance</h2><div class="panel"><dl class="coverage">')
+    shared = "What this run was made with" if single else "Can these runs be compared?"
+    out.append(f'<section class="section"><h2>{shared}</h2><div class="panel"><dl class="coverage">')
     for key, value in consistency.items():
-        out.append(f'<dt>{esc(key.replace("_", " "))}</dt><dd>{esc(plain(value))}</dd>')
+        out.append(f'<dt>{esc(_consistency_label(key))}</dt><dd>{esc(plain(value))}</dd>')
     out.append('</dl></div><details class="panel"><summary>Complete matrix, variance, and source records</summary>'
                + mdlite.render(markdown) + "</details></section>")
     if not rows:
