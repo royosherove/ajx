@@ -154,6 +154,12 @@ func damagedRun(path string) error {
 func runStateOf(d string) (util.M, error) {
 	path := filepath.Join(d, "state.json")
 	for try := 0; ; try++ {
+		// List first, read second: a runner saves the state before any other
+		// file, so a folder listed with other files had its state by then.
+		entries, dirErr := os.ReadDir(d)
+		if dirErr != nil {
+			return nil, spec.Errorf("cannot read the run folder %s: %v", d, dirErr)
+		}
 		st, err := util.ReadJSON(path, nil)
 		if state := util.Map(st); err == nil && state != nil && util.Map(state["stages"]) != nil {
 			return state, nil
@@ -161,15 +167,11 @@ func runStateOf(d string) (util.M, error) {
 		if err != nil || st != nil {
 			return nil, damagedRun(path)
 		}
-		entries, err := os.ReadDir(d)
-		if err != nil {
-			return nil, spec.Errorf("cannot read the run folder %s: %v", d, err)
-		}
 		if len(entries) == 0 {
 			return util.M{"stages": util.M{}}, nil
 		}
 		// A runner saves state.json as state.json.tmp and renames it: the
-		// first save of a run is under way, or landed after the read above.
+		// first save of a run is under way.
 		saving := try < 5
 		for _, e := range entries {
 			saving = saving && (e.Name() == "state.json" || e.Name() == "state.json.tmp")
@@ -188,9 +190,8 @@ func readRun(d string) (runRow, []string, error) {
 		return row, nil, err
 	}
 	row.state = state
-	// as `ajx ci` reads it: preparation or execution was attempted, or the
-	// folder holds evidence beside its state
-	row.started = util.Truthy(state["paths"]) || util.Truthy(state["execute"]) || util.Truthy(state["setup_started"])
+	// a state that records anything, or evidence beside it, is an attempt
+	row.started = len(state) > 1 || len(util.Map(state["stages"])) > 0
 	entries, _ := os.ReadDir(d)
 	for _, e := range entries {
 		row.started = row.started || (e.Name() != "state.json" && e.Name() != "state.json.tmp")

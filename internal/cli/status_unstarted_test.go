@@ -122,7 +122,14 @@ func TestResultsDoesNotCallAnAttemptWithLostStagesNotStarted(t *testing.T) {
 		}
 	}
 	check()
-	// the same for a wiped state beside saved evidence
+	// the same for states that `ajx run` refuses to replay
+	for _, state := range []string{`{"stages": {"prepare": {}}}`, `{"stages": {}, "worker_cleanup": {"confirmed": false}}`} {
+		if err := os.WriteFile(filepath.Join(next, "state.json"), []byte(state), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		check()
+	}
+	// and for a wiped state beside saved evidence
 	if err := os.WriteFile(filepath.Join(next, "state.json"), []byte(`{"stages": {}}`), 0o644); err != nil {
 		t.Fatal(err)
 	}

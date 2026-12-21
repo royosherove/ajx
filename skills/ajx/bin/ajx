@@ -712,6 +712,13 @@ def _run_state(run_dir):
                                 "or unreadable. Keep this folder as evidence and use a new output folder for "
                                 "another attempt")
     for attempt in range(6):
+        # List first, read second: a runner saves the state before any other file, so a folder
+        # listed with other files had its state by then.
+        try:
+            names = [p.name for p in run_dir.iterdir()]
+        except OSError as exc:
+            raise specmod.SpecError(f"cannot read the run folder {run_dir}: "
+                                    f"{(exc.strerror or str(exc)).lower()}") from None
         try:
             st = read_json(path)
         except (OSError, ValueError, RecursionError):
@@ -720,15 +727,9 @@ def _run_state(run_dir):
             return st
         if st is not None:
             raise damaged
-        try:
-            names = [p.name for p in run_dir.iterdir()]
-        except OSError as exc:
-            raise specmod.SpecError(f"cannot read the run folder {run_dir}: "
-                                    f"{(exc.strerror or str(exc)).lower()}") from None
         if not names:
             return {"stages": {}}
-        # A runner saves state.json as state.json.tmp and renames it: the first save of a run is
-        # under way, or landed after the read above.
+        # A runner saves state.json as state.json.tmp and renames it: the first save is under way.
         if attempt == 5 or any(name not in ("state.json", "state.json.tmp") for name in names):
             raise damaged
         time.sleep(0.02)

@@ -718,8 +718,8 @@ report, not as proof against a worker that tries to cheat.
 Keep the whole output folder as a CI artifact, including on failure.
 Do not delete `state.json` to force another run. An existing attempt with missing
 state is an integrity error: `run`, `ci`, `status` and `results` refuse it (exit 2).
-What tells the two cases apart is the run folder. A run starts every planned run
-folder empty, so an empty `runs/<run_id>/` is a run that has not started: `status`
+What tells the two cases apart is the run folder. A run makes the folder of
+every run it is about to do before the first one starts, so an empty `runs/<run_id>/` is a run that has not started: `status`
 shows it as a row of `-` (`started: false` in `--json`) and `results` as
 `not_started` (so does `compare`), with the exit code of the runs that did start. A folder that holds
 anything but no readable `state.json` with its `stages` is a damaged attempt: keep
