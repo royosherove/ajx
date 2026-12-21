@@ -39,7 +39,7 @@ func TestUntrustedContentAndMissingEvidenceStaySafeAndExplicit(t *testing.T) {
 	if strings.Contains(rendered, "<script>") || strings.Contains(rendered, `onclick="x"`) {
 		t.Fatal(rendered)
 	}
-	if !strings.Contains(rendered, "&lt;script&gt;") || !strings.Contains(rendered, "Unavailable") {
+	if !strings.Contains(rendered, "&lt;script&gt;") || !strings.Contains(rendered, "Not recorded") {
 		t.Fatal(rendered)
 	}
 	if Number(0.003) != "0.003" {
@@ -322,7 +322,7 @@ func TestRunCardLeadsWithTheVerdictAndFoldsUnknownProfiles(t *testing.T) {
 		t.Errorf("the verdict is not the first thing in the card:\n%s", plain)
 	}
 	want := `Backend: local (legacy runner; capabilities unknown)<br>` +
-		`<span class="run-unknown">Unknown: Environment profile, Agent profile, Skills mode / selection (declared)</span></div>`
+		`<span class="run-unknown">Not recorded: Product version, Environment profile, Agent profile, Skills mode / selection (declared)</span></div>`
 	if !strings.Contains(plain, want) {
 		t.Errorf("unknown profile facts are not folded into one line:\n%s", plain)
 	}
@@ -330,10 +330,10 @@ func TestRunCardLeadsWithTheVerdictAndFoldsUnknownProfiles(t *testing.T) {
 		t.Errorf("an unknown fact still has a line of its own:\n%s", plain)
 	}
 	if missing := card(M{"verified": nil}); !strings.Contains(missing, `<header><p class="run-verdict"><span class="badge ">Unknown</span></p>`) ||
-		!strings.Contains(missing, `Unknown: Environment profile, Backend, Agent profile, Skills mode / selection (declared)</span>`) {
+		!strings.Contains(missing, `Not recorded: Product version, Environment profile, Backend, Agent profile, Skills mode / selection (declared)</span>`) {
 		t.Errorf("a run without a verdict or any profile:\n%s", missing)
 	}
-	known := card(M{"verified": "failed", "execution_environment": M{"profile_id": "<env>", "backend": "container"},
+	known := card(M{"verified": "failed", "product_version": "1.0", "execution_environment": M{"profile_id": "<env>", "backend": "container"},
 		"agent_configuration": M{"profile_id": "lean", "skills": M{"mode": "selected", "selected": []any{"a"}}}})
 	for _, want := range []string{`<header><p class="run-verdict"><span class="badge bad">Verification failed</span></p>`,
 		`Environment profile: &lt;env&gt;<br>Backend: container (reported)<br>Agent profile: lean<br>Skills mode / selection (declared): selected; a</div>`} {
@@ -344,10 +344,109 @@ func TestRunCardLeadsWithTheVerdictAndFoldsUnknownProfiles(t *testing.T) {
 	if strings.Contains(known, "run-unknown") {
 		t.Errorf("nothing is unknown, yet the card says so:\n%s", known)
 	}
-	one := card(M{"verified": "succeeded", "execution_environment": M{"profile_id": "e", "backend": "container"},
+	if !strings.Contains(known, `<h3>P 1.0</h3>`) || !strings.Contains(plain, `<h3>P</h3>`) {
+		t.Errorf("the card title is the product and its recorded version:\n%s\n%s", known, plain)
+	}
+	one := card(M{"verified": "succeeded", "product_version": "1.0", "execution_environment": M{"profile_id": "e", "backend": "container"},
 		"agent_configuration": M{"profile_id": "lean"}})
-	if !strings.Contains(one, `Agent profile: lean<br><span class="run-unknown">Unknown: Skills mode / selection (declared)</span></div>`) {
+	if !strings.Contains(one, `Agent profile: lean<br><span class="run-unknown">Not recorded: Skills mode / selection (declared)</span></div>`) {
 		t.Errorf("a single unknown fact left the card:\n%s", one)
+	}
+}
+
+// What a run did not record is said once and in plain words, not as a
+// headline value on every line: "unknown" and "Unavailable" do not repeat.
+func TestWhatWasNotRecordedIsSaidOnce(t *testing.T) {
+	run := M{"runner": M{"type": "local"}}
+	overview := ConfigurationOverview(run)
+	if want := `<p class="small">Backend: local (legacy runner; capabilities unknown) · ` +
+		`Not recorded: Environment profile, Agent profile, Skills mode / selection (declared). <a`; !strings.HasPrefix(overview, want) {
+		t.Errorf("overview: %s", overview)
+	}
+	if all := ConfigurationOverview(M{"execution_environment": M{"profile_id": "e", "backend": "container"},
+		"agent_configuration": M{"profile_id": "lean", "skills": M{"mode": "none"}}}); strings.Contains(all, "Not recorded") {
+		t.Errorf("nothing is missing, yet the overview says so: %s", all)
+	}
+	section := ConfigurationSection(run)
+	if strings.Contains(section, "<dd>unknown</dd>") || strings.Count(section, "Not recorded for this run: Environment profile, Agent profile, ") != 1 ||
+		!strings.Contains(section, "<dt>Backend</dt><dd>local (legacy runner; capabilities unknown)</dd>") {
+		t.Errorf("section: %s", section)
+	}
+	// An unknown cleanup is said by its own badge in the section, not a second time in the shared line.
+	managed := ConfigurationSection(M{"execution_environment": M{"backend": "container"}})
+	if strings.Contains(managed, "Environment cleanup.</p>") || strings.Count(managed, `<span class="badge ">unknown</span>`) != 1 ||
+		!strings.Contains(managed, "Not recorded for this run: Environment profile, Agent profile, ") {
+		t.Errorf("an unknown cleanup must be said once, by its badge: %s", managed)
+	}
+	strip := SummaryStrip(M{}, M{"usage_status": "unavailable"})
+	if strings.Count(strip, "<dd>Not recorded<small>") != 3 || strings.Contains(strip, "navailable") || strings.Contains(strip, "<dd>Unknown<") {
+		t.Errorf("strip: %s", strip)
+	}
+	if strip := SummaryStrip(M{}, M{"usage_status": "partial"}); !strings.Contains(strip, "<dd>Not recorded<small>partial</small>") {
+		t.Errorf("a partial usage status must stay: %s", strip)
+	}
+	if strip := SummaryStrip(M{"product": M{"version": "2"}}, M{"elapsed_seconds": int64(5), "output_tokens": int64(1200), "usage_status": "complete"}); !strings.Contains(strip, "<dd>2<small>") ||
+		!strings.Contains(strip, "<dd>5s<small>") || !strings.Contains(strip, "<dd>1,200<small>complete</small>") {
+		t.Errorf("recorded values: %s", strip)
+	}
+	for _, compact := range []bool{false, true} {
+		if card := AskCard(M{"measured": M{"tool_calls": int64(2)}}, 0, "", compact); strings.Contains(strings.ToLower(card), "output tokens") {
+			t.Errorf("an ask without a token count names output tokens: %s", card)
+		}
+		if card := AskCard(M{"measured": M{"output_tokens": int64(7)}}, 0, "", compact); !strings.Contains(strings.ToLower(card), "output tokens") {
+			t.Errorf("an ask with a token count lost it: %s", card)
+		}
+	}
+	row := M{"dir": "r1", "run_id": "r1", "harness": "codex", "gates": int64(0), "asks": int64(0), "runner": M{"type": "local"}, "usage_status": "unavailable",
+		"elapsed_seconds": int64(3), "tool_calls": int64(4), "failed_tool_calls": int64(0)}
+	body := MatrixBody(M{"trial": M{"product": "P"}}, []M{row}, nil, M{}, map[string]M{"r1": {}}, "", nil)
+	table := body[strings.Index(body, `id="measurements"`):]
+	for _, want := range []string{"A dash (—) means the value was not recorded.", "<td>—<small>local (legacy runner; capabilities unknown)</small>",
+		"<td>—</td>", "<td>—<small></small></td><td>0</td><td>—</td><td>—</td></tr>", "<dt>Output tokens</dt><dd>Not recorded</dd>"} {
+		if !strings.Contains(body, want) {
+			t.Errorf("overview page lacks %q", want)
+		}
+	}
+	if strings.Contains(table[:strings.Index(table, "</table>")], "unknown</small>") || strings.Contains(body, "Unavailable") {
+		t.Errorf("the table still repeats unknown or Unavailable:\n%s", table)
+	}
+	row["output_tokens"], row["credits"], row["agent_configuration"] = int64(9), 1.5, M{"profile_id": "lean", "skills": M{"mode": "none"}}
+	body = MatrixBody(M{"trial": M{"product": "P"}}, []M{row}, nil, M{}, map[string]M{"r1": {}}, "", nil)
+	for _, want := range []string{"<td>lean<small>Skills (declared): none</small></td>", "<td>9<small>unavailable</small></td><td>0</td><td>—</td><td>1.5</td></tr>",
+		`<dd>9 <span class="small muted">(unavailable)</span></dd>`} {
+		if !strings.Contains(body, want) {
+			t.Errorf("overview page with recorded values lacks %q", want)
+		}
+	}
+}
+
+// A run cut off before anything was measured reads "Not recorded" on its card
+// and a dash in the table: never "Unavailable", which the page no longer explains.
+func TestARunWithoutMeasurementsNeverSaysUnavailable(t *testing.T) {
+	row := M{"dir": "r1", "run_id": "r1", "harness": "codex", "gates": int64(0), "asks": int64(1), "usage_status": "partial"}
+	data := M{"extraction_status": "ok", "asks": []any{M{"id": "ASK-001"}}}
+	body := MatrixBody(M{"trial": M{"product": "P"}}, []M{row}, nil, M{}, map[string]M{"r1": data}, "", nil)
+	for _, want := range []string{"<dt>Task time</dt><dd>Not recorded</dd>", "<dt>Tool calls / failed</dt><dd>Not recorded</dd>",
+		`<dt>Output tokens</dt><dd>Not recorded <span class="small muted">(partial)</span></dd>`,
+		`<p class="compact-cost">No measurements recorded</p>`,
+		`report.html">r1</a><small>—</small></td>`, "<td>—</td><td>—<small></small></td><td>—<small>partial</small></td><td>1</td><td>—</td><td>—</td></tr>"} {
+		if !strings.Contains(body, want) {
+			t.Errorf("overview page lacks %q", want)
+		}
+	}
+	full := AskCard(M{"id": "ASK-001"}, 0, "", false)
+	if strings.Contains(body+full, "Unavailable") || strings.Count(full, "<dd>Not recorded</dd>") != 2 {
+		t.Errorf("an unmeasured run or ask still says Unavailable:\n%s", full)
+	}
+	// One of a pair recorded: the other is a dash, and a recorded zero stays a zero.
+	row["tool_calls"], row["elapsed_seconds"] = int64(0), int64(0)
+	data = M{"extraction_status": "ok", "asks": []any{M{"id": "ASK-001", "measured": M{"span_seconds": int64(0), "tool_calls": int64(3)}}}}
+	body = MatrixBody(M{"trial": M{"product": "P"}}, []M{row}, nil, M{}, map[string]M{"r1": data}, "", nil)
+	for _, want := range []string{"<dt>Task time</dt><dd>0s</dd>", "<dt>Tool calls / failed</dt><dd>0 / —</dd>",
+		`<p class="compact-cost">0s span · 3 calls</p>`, "<td>0s</td><td>0 / —<small></small></td>"} {
+		if !strings.Contains(body, want) {
+			t.Errorf("overview page with part of the measurements lacks %q", want)
+		}
 	}
 }
 

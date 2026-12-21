@@ -1536,6 +1536,41 @@ class PortableReporterTest(unittest.TestCase):
             self.assertEqual((trial / "task-prompt.md").read_bytes(), replacement)
             self.assertIn("task-prompt.md sha256: " + hashlib.sha256(replacement).hexdigest(), out)
 
+    def test_init_product_version_cmd_is_written_and_prod_is_ambiguous_as_in_the_native_cli(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            default_line = 'product_version_cmd = ""          # e.g. "mytool --version"; recorded before and after each run\n'
+            for i, cmd in enumerate(("jq --version", 'tool -v # "q" \\ caf\u00e9\t{x}', "x" * 40, "v", "\u00e9", "a\x7fb\x01c", "a\r\nb")):
+                trial = Path(tmp) / f"cmd-{i}"
+                code, _ = _run_cli(["init", str(trial), "--product", "demo", "--product-version-cmd", cmd])
+                self.assertEqual(code, 0)
+                self.assertEqual(specmod.load(trial / "trial.toml")["trial"]["product_version_cmd"], cmd)
+                self.assertNotIn(default_line, (trial / "trial.toml").read_text())
+            text = (Path(tmp) / "cmd-0" / "trial.toml").read_text()
+            self.assertIn('product_version_cmd = "jq --version" # e.g. "mytool --version"; recorded', text)
+            # a short value leaves the comment in its column
+            self.assertIn('product_version_cmd = "v"         # e.g. "mytool --version"; recorded',
+                          (Path(tmp) / "cmd-3" / "trial.toml").read_text())
+            self.assertIn('product_version_cmd = "tool -v # \\"q\\" \\\\ caf\u00e9\\t{x}" # e.g. "mytool',
+                          (Path(tmp) / "cmd-1" / "trial.toml").read_text())
+            # the column counts bytes and control characters are escaped, as the native CLI does
+            self.assertIn('product_version_cmd = "\u00e9"        # e.g. "mytool', (Path(tmp) / "cmd-4" / "trial.toml").read_text())
+            self.assertIn('product_version_cmd = "a\\u007Fb\\u0001c" # e.g. "mytool', (Path(tmp) / "cmd-5" / "trial.toml").read_text())
+            self.assertIn('product_version_cmd = "a\\r\\nb"    # e.g. "mytool', (Path(tmp) / "cmd-6" / "trial.toml").read_text())
+            for i, args in enumerate(([], ["--product-version-cmd", ""])):
+                trial = Path(tmp) / f"plain-{i}"
+                code, _ = _run_cli(["init", str(trial), "--product", "demo"] + args)
+                self.assertEqual(code, 0)
+                self.assertIn(default_line, (trial / "trial.toml").read_text())
+            # the native CLI has both options, so there --prod names neither; the two CLIs answer alike
+            trial = Path(tmp) / "short"
+            err = io.StringIO()
+            with self.assertRaises(SystemExit) as exc, contextlib.redirect_stderr(err):
+                _cli().main(["init", "--prod", "p", str(trial)])
+            self.assertEqual(exc.exception.code, 2)
+            self.assertIn("ajx init: error: ambiguous option: --prod could match --product, --product-version-cmd\n",
+                          err.getvalue())
+            self.assertFalse(trial.exists())
+
     def test_init_rejects_bad_task_inputs_before_writing(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -1731,7 +1766,7 @@ class PublicReportViewTest(unittest.TestCase):
         self.assertNotIn("<script>", rendered)
         self.assertNotIn('onclick="x"', rendered)
         self.assertIn("&lt;script&gt;", rendered)
-        self.assertIn("Unavailable", rendered)
+        self.assertIn("Not recorded", rendered)
         self.assertEqual(report_ui.number(0.003), "0.003")
         self.assertIn("incomplete", report_ui.empty_register({"extraction_status": "failed"}))
         for url in ("javascript:alert", "data:text/html,x", "vbscript:fake", "http://[bad"):
@@ -1846,20 +1881,89 @@ class PublicReportViewTest(unittest.TestCase):
         self.assertIn('<header><p class="run-verdict"><span class="badge good">Verified success</span></p>', plain)
         self.assertEqual(plain.count("Verified success"), 1)
         self.assertIn('Backend: local (legacy runner; capabilities unknown)<br>'
-                      '<span class="run-unknown">Unknown: Environment profile, Agent profile, Skills mode / selection (declared)</span></div>', plain)
+                      '<span class="run-unknown">Not recorded: Product version, Environment profile, Agent profile, Skills mode / selection (declared)</span></div>', plain)
         self.assertNotIn(": unknown", plain)
         missing = card(verified=None)
         self.assertIn('<header><p class="run-verdict"><span class="badge ">Unknown</span></p>', missing)
-        self.assertIn("Unknown: Environment profile, Backend, Agent profile, Skills mode / selection (declared)</span>", missing)
-        known = card(verified="failed", execution_environment={"profile_id": "<env>", "backend": "container"},
+        self.assertIn("Not recorded: Product version, Environment profile, Backend, Agent profile, Skills mode / selection (declared)</span>", missing)
+        known = card(verified="failed", product_version="1.0", execution_environment={"profile_id": "<env>", "backend": "container"},
                      agent_configuration={"profile_id": "lean", "skills": {"mode": "selected", "selected": ["a"]}})
         self.assertIn('<header><p class="run-verdict"><span class="badge bad">Verification failed</span></p>', known)
         self.assertIn("Environment profile: &lt;env&gt;<br>Backend: container (reported)<br>Agent profile: lean<br>"
                       "Skills mode / selection (declared): selected; a</div>", known)
         self.assertNotIn("run-unknown", known)
-        one = card(verified="succeeded", execution_environment={"profile_id": "e", "backend": "container"},
+        self.assertIn("<h3>P 1.0</h3>", known)
+        self.assertIn("<h3>P</h3>", plain)
+        one = card(verified="succeeded", product_version="1.0", execution_environment={"profile_id": "e", "backend": "container"},
                    agent_configuration={"profile_id": "lean"})
-        self.assertIn('Agent profile: lean<br><span class="run-unknown">Unknown: Skills mode / selection (declared)</span></div>', one)
+        self.assertIn('Agent profile: lean<br><span class="run-unknown">Not recorded: Skills mode / selection (declared)</span></div>', one)
+
+    def test_what_was_not_recorded_is_said_once(self):
+        from ajx import report_ui
+        run = {"runner": {"type": "local"}}
+        self.assertTrue(report_ui.configuration_overview(run).startswith(
+            '<p class="small">Backend: local (legacy runner; capabilities unknown) · '
+            'Not recorded: Environment profile, Agent profile, Skills mode / selection (declared). <a'))
+        self.assertNotIn("Not recorded", report_ui.configuration_overview({
+            "execution_environment": {"profile_id": "e", "backend": "container"},
+            "agent_configuration": {"profile_id": "lean", "skills": {"mode": "none"}}}))
+        section = report_ui.configuration_section(run)
+        self.assertNotIn("<dd>unknown</dd>", section)
+        self.assertEqual(section.count("Not recorded for this run: Environment profile, Agent profile, "), 1)
+        self.assertIn("<dt>Backend</dt><dd>local (legacy runner; capabilities unknown)</dd>", section)
+        # An unknown cleanup is said by its own badge in the section, not a second time in the shared line.
+        managed = report_ui.configuration_section({"execution_environment": {"backend": "container"}})
+        self.assertNotIn("Environment cleanup.</p>", managed)
+        self.assertEqual(managed.count('<span class="badge ">unknown</span>'), 1)
+        self.assertIn("Not recorded for this run: Environment profile, Agent profile, ", managed)
+        strip = report_ui.summary_strip({}, {"usage_status": "unavailable"})
+        self.assertEqual(strip.count("<dd>Not recorded<small>"), 3)
+        self.assertNotIn("navailable", strip)
+        self.assertNotIn("<dd>Unknown<", strip)
+        self.assertIn("<dd>Not recorded<small>partial</small>", report_ui.summary_strip({}, {"usage_status": "partial"}))
+        strip = report_ui.summary_strip({"product": {"version": "2"}}, {"elapsed_seconds": 5, "output_tokens": 1200, "usage_status": "complete"})
+        for want in ("<dd>2<small>", "<dd>5s<small>", "<dd>1,200<small>complete</small>"):
+            self.assertIn(want, strip)
+        for compact in (False, True):
+            self.assertNotIn("output tokens", report_ui.ask_card({"measured": {"tool_calls": 2}}, 0, compact=compact).lower())
+            self.assertIn("output tokens", report_ui.ask_card({"measured": {"output_tokens": 7}}, 0, compact=compact).lower())
+        row = {"dir": "r1", "run_id": "r1", "harness": "codex", "gates": 0, "asks": 0, "runner": {"type": "local"}, "usage_status": "unavailable",
+               "elapsed_seconds": 3, "tool_calls": 4, "failed_tool_calls": 0}
+        consistency = {"wall_clock_comparable": True, "product_versions": []}
+        body = report_ui.matrix_body({"trial": {"product": "P"}}, [row], [], consistency, {"r1": {}}, "")
+        for want in ("A dash (—) means the value was not recorded.", "<td>—<small>local (legacy runner; capabilities unknown)</small>",
+                     "<td>—</td>", "<td>—<small></small></td><td>0</td><td>—</td><td>—</td></tr>", "<dt>Output tokens</dt><dd>Not recorded</dd>"):
+            self.assertIn(want, body)
+        table = body[body.index('id="measurements"'):]
+        self.assertNotIn("unknown</small>", table[:table.index("</table>")])
+        self.assertNotIn("Unavailable", body)
+        row.update(output_tokens=9, credits=1.5, agent_configuration={"profile_id": "lean", "skills": {"mode": "none"}})
+        body = report_ui.matrix_body({"trial": {"product": "P"}}, [row], [], consistency, {"r1": {}}, "")
+        for want in ("<td>lean<small>Skills (declared): none</small></td>", "<td>9<small>unavailable</small></td><td>0</td><td>—</td><td>1.5</td></tr>",
+                     '<dd>9 <span class="small muted">(unavailable)</span></dd>'):
+            self.assertIn(want, body)
+
+    def test_a_run_without_measurements_never_says_unavailable(self):
+        from ajx import report_ui
+        row = {"dir": "r1", "run_id": "r1", "harness": "codex", "gates": 0, "asks": 1, "usage_status": "partial"}
+        consistency = {"wall_clock_comparable": True, "product_versions": []}
+        data = {"extraction_status": "ok", "asks": [{"id": "ASK-001"}]}
+        body = report_ui.matrix_body({"trial": {"product": "P"}}, [row], [], consistency, {"r1": data}, "")
+        for want in ("<dt>Task time</dt><dd>Not recorded</dd>", "<dt>Tool calls / failed</dt><dd>Not recorded</dd>",
+                     '<dt>Output tokens</dt><dd>Not recorded <span class="small muted">(partial)</span></dd>',
+                     '<p class="compact-cost">No measurements recorded</p>', 'report.html">r1</a><small>—</small></td>',
+                     "<td>—</td><td>—<small></small></td><td>—<small>partial</small></td><td>1</td><td>—</td><td>—</td></tr>"):
+            self.assertIn(want, body)
+        full = report_ui.ask_card({"id": "ASK-001"}, 0)
+        self.assertNotIn("Unavailable", body + full)
+        self.assertEqual(full.count("<dd>Not recorded</dd>"), 2)
+        # One of a pair recorded: the other is a dash, and a recorded zero stays a zero.
+        row.update(tool_calls=0, elapsed_seconds=0)
+        data = {"extraction_status": "ok", "asks": [{"id": "ASK-001", "measured": {"span_seconds": 0, "tool_calls": 3}}]}
+        body = report_ui.matrix_body({"trial": {"product": "P"}}, [row], [], consistency, {"r1": data}, "")
+        for want in ("<dt>Task time</dt><dd>0s</dd>", "<dt>Tool calls / failed</dt><dd>0 / —</dd>",
+                     '<p class="compact-cost">0s span · 3 calls</p>', "<td>0s</td><td>0 / —<small></small></td>"):
+            self.assertIn(want, body)
 
     def test_overview_of_one_run_is_not_a_compare_page(self):
         from ajx import report_ui
