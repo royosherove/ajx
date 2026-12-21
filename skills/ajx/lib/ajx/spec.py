@@ -68,7 +68,7 @@ def output_dir_problem(trial_file, prompt_path, output_dir):
     """Why a run must not write into output_dir, or "". A run saves the plan, the reports and a copy of
     the prompt (task-prompt.md) there, so the folder must be neither the trial's own nor one where
     that copy would be the prompt itself. The words follow the name of the setting."""
-    if _same_file(output_dir, Path(trial_file).parent.resolve()):
+    if _same_file(output_dir, Path(trial_file).resolve().parent):
         return (f"must not be the trial's own folder ({output_dir}): a run would write its reports over "
                 "the trial's files; name another folder")
     saved = Path(output_dir) / "task-prompt.md"

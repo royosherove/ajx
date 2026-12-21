@@ -481,3 +481,23 @@ func TestOutputThatHoldsThePromptIsRefused(t *testing.T) {
 		t.Fatalf("the prompt is now %q", got)
 	}
 }
+
+// TestOutputBesideALinkToTheTrialIsAccepted: the trial's own folder is the
+// folder of the trial file itself, not of a link that leads to it.
+func TestOutputBesideALinkToTheTrialIsAccepted(t *testing.T) {
+	trial := writeTrial(t, 1, oneCheck)
+	other := t.TempDir()
+	link := filepath.Join(other, "t.toml")
+	if err := os.Symlink(trial, link); err != nil {
+		t.Fatal(err)
+	}
+	ran := false
+	run := func(context.Context, util.M, runner.MatrixOpts, *runner.MatrixLock) (util.M, error) {
+		ran = true
+		return util.M{}, nil
+	}
+	s := New(Options{Trial: link, Output: other}, hooks(0, run))
+	if code := s.Run(context.Background()); !ran || code == ExitInvalid {
+		t.Fatalf("ran %v code %d reasons %s", ran, code, codes(s.Result()))
+	}
+}

@@ -210,7 +210,7 @@ func sameFile(a, b string) bool {
 // so the folder must be neither the trial's own nor one where that copy would
 // be the prompt itself. The words follow the name of the setting.
 func OutputDirProblem(trialFile, promptPath, outputDir string) string {
-	if sameFile(outputDir, Resolve(filepath.Dir(trialFile))) {
+	if sameFile(outputDir, filepath.Dir(Resolve(trialFile))) {
 		return fmt.Sprintf("must not be the trial's own folder (%s): a run would write its reports over the trial's files; name another folder", outputDir)
 	}
 	if saved := filepath.Join(outputDir, "task-prompt.md"); sameFile(saved, promptPath) {
