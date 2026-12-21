@@ -125,7 +125,7 @@ class TimeLimitLeavesNothing(ShellTimeoutCase):
         began = time.monotonic()
         res = run_shell(f"{sys.executable} -I {escape}; sleep 611", self.tmp, timeout=1)
         self.assertTrue(res["timed_out"], res)
-        self.assertLess(time.monotonic() - began, 20)
+        self.assertLess(time.monotonic() - began, 12)  # the limit, then 5 seconds for the output
         pid = self._child_pid()
         self.assertTrue(_alive(pid))
         os.kill(pid, signal.SIGKILL)
@@ -179,6 +179,25 @@ class OnlyItsOwnGroup(ShellTimeoutCase):
             run_shell("true", self.tmp, timeout=30)
             run_shell("exit 3", self.tmp, timeout=30)
         killpg.assert_not_called()
+
+    def test_no_signal_once_the_shell_is_collected(self):
+        # A collected pid can be handed to another process: from then on ajx sends nothing.
+        recorded = subprocess.Popen(["true"], start_new_session=True)
+        recorded.wait()
+        with mock.patch.object(util.os, "killpg") as killpg:
+            util._stop_shell_group(recorded)
+        killpg.assert_not_called()
+
+    @unittest.skipUnless(hasattr(os, "waitid"), "needs os.waitid")
+    def test_no_signal_when_the_shell_was_collected_but_not_yet_recorded(self):
+        # An interruption can land between the two steps: Popen does not know yet, the system does.
+        unrecorded = subprocess.Popen(["true"], start_new_session=True)
+        os.waitpid(unrecorded.pid, 0)
+        self.assertIsNone(unrecorded.returncode)
+        with mock.patch.object(util.os, "killpg") as killpg:
+            util._stop_shell_group(unrecorded)
+        killpg.assert_not_called()
+        unrecorded.returncode = 0  # nothing left for Popen to collect
 
     def test_the_time_limit_signals_the_shell_group_and_nothing_else(self):
         real, seen = os.killpg, []

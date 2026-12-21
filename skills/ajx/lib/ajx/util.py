@@ -270,7 +270,7 @@ def run_shell(cmd, cwd, timeout=600, env=None, shell=None):
     The command runs in a session of its own, like the Go CLI's RunShell. At the time limit, or when
     ajx is interrupted, its whole process group is stopped: a pipe, `make`, a script's children and
     background jobs go with the shell (also for a command of a parallel run, which the signal does
-    not reach by itself). A child that moved to a session of its own is out of reach; ajx then stops
+    not reach by itself). A child that moved to a session or process group of its own is out of reach; ajx then stops
     waiting for the output after 5 seconds. A command that ends by itself is not signalled, so a
     server that `[[setup]]` started in the background, with its output redirected, stays up.
 
