@@ -2,22 +2,46 @@
 # Checks that the helper refuses what SKILL.md says it refuses.
 #
 # Safe to run anywhere: no real `ajx` and no browser is started (one `sleep` of
-# its own is, and is stopped by its pid). The stand-in
-# for `ajx` is /bin/echo, so a command the guard lets through only prints its
-# words. It makes two run folders of its own and removes them at the end.
+# its own is, and is stopped by its pid). The program behind the helper is a
+# stand-in this script writes: it records its words in a file and does nothing
+# else. Before any stop-all word is tried, a harmless call must show up in that
+# file; if it does not, the script stops, so a stop-all word can never meet a
+# real `ajx`, also when the guard is broken. It makes two run folders of its
+# own and removes them at the end.
 #
 #   .agents/skills/verify-ajx/scripts/test-guards        exit 0 when every check holds
 set -uo pipefail
 
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)
 V="$here/verify-ajx"
-export AJX_VERIFY_IMPL=python AJX_VERIFY_PY=/bin/echo
 # The page driver is given a Python without Playwright on purpose: every
 # refusal under test must come before a browser could start.
 export AJX_VERIFY_BROWSER_PY=${AJX_VERIFY_TEST_PY:-$(command -v python3)}
 
 A=$("$V" new guards-a) || exit 2
 B=$("$V" new guards-b) || exit 2
+
+# The stand-in for `ajx`. Its file of calls is named inside it, because the
+# helper gives the program an empty environment.
+calls="$A/scratch/stand-in.calls"
+cat > "$A/scratch/stand-in" <<EOF
+#!/bin/sh
+printf '%s\\n' "\$*" >> '$calls'
+echo 'stand-in for ajx: recorded, nothing done'
+EOF
+chmod +x "$A/scratch/stand-in"
+: > "$calls"
+export AJX_VERIFY_IMPL=python AJX_VERIFY_PY="$A/scratch/stand-in"
+# stand_in_only HELPER   stops the whole script unless HELPER runs the stand-in
+stand_in_only() {
+    local before; before=$(wc -l < "$calls")
+    "$1" ajx "$A" probe version >/dev/null 2>&1
+    if [ "$(wc -l < "$calls")" != "$((before + 1))" ] || ! tail -n 1 "$calls" | grep -q ' version$'; then
+        echo "test-guards: $1 does not run the stand-in; stopping before any stop-all word" >&2
+        rm -rf "$A" "$B"; exit 2
+    fi
+}
+stand_in_only "$V"
 out="$A/scratch/outside-probe"   # stands for "somewhere this run must not write"
 name_b=$(basename "$B")
 fails=0 n=0
@@ -47,13 +71,36 @@ echo '<!doctype html><h1>page</h1>' > "$A/scratch/work/pages/p.html"
 echo '<!doctype html><h1>outside</h1>' > "$A/scratch/outside.html"
 ln -s "$B/scratch/work" "$A/scratch/work/lnk"
 
-# 1. Stop-all and update, in every spelling.
-for words in "console stop --all" "console stop --al" "console stop --a" "console stop --all=1" \
-    "console stop all" "console stop -- all" "console --all stop x" "--all console stop" \
-    "update" "-- update" "--json update --check"; do
+# 1. Stop-all and update, in every spelling. The helper refuses each one, and
+# the stand-in is never reached.
+stop_all=("console stop --all" "console stop --al" "console stop --a" "console stop --all=1"
+    "console stop --al=1" "console stop all" "console stop -- all" "console --all stop x"
+    "--all console stop" "console -- stop --al" "console stop --all --json" "console stop --json --a")
+seen=$(wc -l < "$calls")
+for words in "${stop_all[@]}" "update" "-- update" "--json update --check"; do
     # shellcheck disable=SC2086
     refused "ajx $words" "$V" ajx "$A" g $words
 done
+n=$((n + 1)); [ "$(wc -l < "$calls")" = "$seen" ] || { echo "FAIL  a refused command reached the program: $(tail -n +$((seen + 1)) "$calls")"; fails=$((fails + 1)); }
+
+# 1b. The check above is real: a copy of the helper with the stop-all guard
+# taken out lets every one of those spellings through to the stand-in. The
+# copy lives in this run's scratch folder and runs the stand-in only.
+mkdir "$A/scratch/no-guard"
+sed "s/^\\( *\\)die \"refused: 'console stop --all'.*/\\1: # guard taken out for the test/" "$V" > "$A/scratch/no-guard/verify-ajx"
+chmod +x "$A/scratch/no-guard/verify-ajx"
+n=$((n + 1))
+if [ "$(diff "$V" "$A/scratch/no-guard/verify-ajx" | grep -c '^<')" != 1 ] || grep -q "refused: 'console stop --all'" "$A/scratch/no-guard/verify-ajx"; then
+    echo "FAIL  could not take the stop-all guard out of a copy of the helper; is its message changed?"; fails=$((fails + 1))
+else
+    stand_in_only "$A/scratch/no-guard/verify-ajx"
+    for words in "${stop_all[@]}"; do
+        n=$((n + 1))
+        # shellcheck disable=SC2086
+        "$A/scratch/no-guard/verify-ajx" ajx "$A" ng $words >/dev/null 2>&1
+        tail -n 1 "$calls" | grep -qF -- " $words" || { echo "FAIL  without the guard the program was not reached: $words"; fails=$((fails + 1)); }
+    done
+fi
 
 # 2. No word may reach a path outside this run's scratch/work.
 up="../../../$name_b/scratch/work/demo"

@@ -40,8 +40,10 @@ time it is called.
   file: a path written in a `trial.toml` is followed by `ajx` as usual.
 - **Never `ajx console stop --all`** and never `ajx update`. The first stops every
   console of this user, including other people's work; the second contacts the
-  release server. The helper refuses both, in any spelling (`ajx` accepts shortened
-  flags, so `--al` means `--all`).
+  release server. The helper refuses both, in any spelling, short ones such as
+  `--al` and `--a` too. `ajx` itself now refuses a shortened `--all` (exit code 2)
+  and prints the consoles before it stops them, but an older `ajx` build still
+  takes the short spellings, so the helper's refusal stays as the second lock.
 - **Change no product code while verifying.** A fault you find goes in your report
   with the exact steps.
 
@@ -321,8 +323,11 @@ something is still alive.
 `scripts/test-guards` checks every refusal named in this file: stop-all and
 update in each spelling, each word form of a path that leaves the run, the page
 driver's own options, links planted in the evidence, and the three cases in which
-cleanup holds back. It starts no real `ajx` and no browser (the stand-in for `ajx` is
-`/bin/echo`), makes two run folders of its own and removes them. Run it after any
+cleanup holds back. It starts no real `ajx` and no browser: the program behind the
+helper is a stand-in the script writes, which records its words and does nothing.
+The script first proves that the stand-in is what runs, then shows that no stop-all
+spelling reaches it, and that each one does reach it in a scratch copy of the helper
+with the guard taken out. It makes two run folders of its own and removes them. Run it after any
 change to a script here; it must end with `all N checks hold`.
 
 ## Keeping this skill true
