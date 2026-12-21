@@ -821,3 +821,60 @@ print(json.dumps(console.snapshot(data["trial"])))
 		t.Errorf("outputs %v", util.Get(util.Maps(goSnap["runs"])[0], "outputs"))
 	}
 }
+
+// The checks that guard a start, a run again and a restart refuse the same
+// plans with the same words in both CLIs, and split the plan id the same way.
+func TestPlanChecksMatchPython(t *testing.T) {
+	d := newDemo(t, "0")
+	current := *d.plan()
+	plans := []any{nil, "", "  ", current[:6], current[:7], strings.ToUpper(current[:12]), " " + current + " ",
+		strings.Repeat("0", 64), current + "0", 7, true, []any{current},
+		false, 0, []any{}, M{}, M{"plan": current}}
+	type row struct{ Start, Again, Restart string }
+	say := func(err error) string {
+		if err == nil {
+			return "ok"
+		}
+		ce, ok := asConsoleError(err)
+		if !ok {
+			return "other: " + err.Error()
+		}
+		return fmt.Sprintf("%d %s", ce.Status, ce.Msg)
+	}
+	var want []any
+	for _, p := range plans {
+		plan := planArg(M{"plan": p})
+		for _, mode := range AgainModes {
+			_, _, startErr := preflightStart(d.trial, plan)
+			_, _, _, againErr := againPreflight(d.trial, mode, plan)
+			want = append(want, []any{say(startErr), say(againErr), say(restartPreflight(d.trial, d.spec(), mode, plan))})
+		}
+	}
+	_, file, rest, err := planParts(d.trial, d.spec())
+	if err != nil {
+		t.Fatal(err)
+	}
+	want = append(want, []any{file, rest})
+	got := python(t, `
+def say(fn, *args):
+    try:
+        fn(*args)
+        return "ok"
+    except console.ConsoleError as exc:
+        return f"{exc.status} {exc}"
+trial = console.trial_file(data["trial"])
+spec = console.load(trial)[0]
+out = []
+for plan in data["plans"]:
+    for mode in console.AGAIN_MODES:
+        out.append([say(console.preflight_start, trial, plan), say(console._again_preflight, trial, mode, plan),
+                    say(console._restart_preflight, trial, spec, mode, plan)])
+out.append(list(console._plan_parts(trial, spec)[1:]))
+print(json.dumps(out))
+`, M{"trial": d.trial, "plans": plans})
+	var diffs []string
+	diffJSON("", normalizeNumbers(want), normalizeNumbers(got), &diffs)
+	if len(diffs) > 0 {
+		t.Fatalf("plan checks differ from Python:\n%s", strings.Join(diffs, "\n"))
+	}
+}

@@ -3,6 +3,7 @@ package console
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"os"
@@ -434,7 +435,7 @@ func TestAChangedTaskCannotResumeAnOutputFolder(t *testing.T) {
 	if got := util.Get(d.snap(), "output", "blocker_kind"); got != "changed" {
 		t.Fatalf("blocker %v", got)
 	}
-	if _, _, err := preflightStart(d.trial, nil); err == nil || !strings.Contains(err.Error(), "different task prompt") {
+	if _, _, err := preflightStart(d.trial, d.plan()); err == nil || !strings.Contains(err.Error(), "different task prompt") {
 		t.Fatalf("preflight: %v", err)
 	}
 }
@@ -931,7 +932,7 @@ func TestStopInterruptsTheWorkerAndTakesTheHandledCleanup(t *testing.T) {
 	var cmds []*exec.Cmd
 	var mu sync.Mutex
 	capture := func(cmd *exec.Cmd, entry M) { mu.Lock(); cmds = append(cmds, cmd); mu.Unlock() }
-	entry, err := start(d.trial, StartOpts{Actor: "agent", Via: "chat", Quote: "Looks right, go ahead."}, nil, "", capture)
+	entry, err := start(d.trial, StartOpts{Actor: "agent", Via: "chat", Quote: "Looks right, go ahead."}, d.plan(), "", capture)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1035,7 +1036,7 @@ func TestReadinessWarningsOnAnAccountTaskNeedAcceptance(t *testing.T) {
 		"problems": []any{}, "warnings": []any{"an aws command without --profile acts in the model's account"}, "needs_ack": true})
 	var cmds []*exec.Cmd
 	capture := func(cmd *exec.Cmd, entry M) { cmds = append(cmds, cmd) }
-	if _, err := start(d.trial, StartOpts{Actor: "agent", Via: "chat", Quote: "go"}, nil, "", capture); err == nil ||
+	if _, err := start(d.trial, StartOpts{Actor: "agent", Via: "chat", Quote: "go"}, &plan, "", capture); err == nil ||
 		!strings.Contains(err.Error(), "need your acceptance") {
 		t.Fatalf("start: %v", err)
 	}
@@ -1043,7 +1044,7 @@ func TestReadinessWarningsOnAnAccountTaskNeedAcceptance(t *testing.T) {
 		t.Fatal("no start_blocked")
 	}
 	if _, err := start(d.trial, StartOpts{Actor: "agent", Via: "chat", Quote: "go, I accept the warning", AcceptWarnings: true},
-		nil, "", capture); err != nil {
+		&plan, "", capture); err != nil {
 		t.Fatal(err)
 	}
 	_ = cmds[0].Wait()
@@ -1160,7 +1161,7 @@ func TestRestartStopsTheRunThenStartsANewAttempt(t *testing.T) {
 		return len(runs) > 0 && len(util.List(runs[0]["feed"])) > 0
 	})
 	os.Setenv("AJX_DEMO_PACE", "0")
-	if status, _, raw := ts.request("/api/restart", M{"mode": "same-folder"}, true, nil); status != 202 {
+	if status, _, raw := ts.request("/api/restart", M{"mode": "same-folder", "plan": util.Get(ts.state(), "plan", "sha")}, true, nil); status != 202 {
 		t.Fatalf("restart %d %s", status, raw)
 	}
 	var snap M
@@ -1172,6 +1173,212 @@ func TestRestartStopsTheRunThenStartsANewAttempt(t *testing.T) {
 	for _, kind := range []string{"restart_requested", "stop_requested", "run_again"} {
 		if !util.Contains(ts.kinds(), kind) {
 			t.Fatalf("no %s", kind)
+		}
+	}
+}
+
+// plan is the id of the plan on disk now, as a caller names it.
+func (d *demo) plan() *string {
+	p := planSha(d.trial, d.spec())
+	return &p
+}
+
+func (d *demo) count(kind string) int {
+	n := 0
+	for _, k := range d.kinds() {
+		if k == kind {
+			n++
+		}
+	}
+	return n
+}
+
+// changePlan edits the task text behind the page's back, as an agent or an editor does during a run.
+func (d *demo) changePlan(t *testing.T) {
+	t.Helper()
+	f, err := os.OpenFile(filepath.Join(filepath.Dir(d.trial), "task-prompt.md"), os.O_APPEND|os.O_WRONLY, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	if _, err := f.WriteString("ALSO: something the person never read\n"); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func (ts *testServer) startAndWaitForWork(t *testing.T) string {
+	t.Helper()
+	seen := util.S(util.Get(ts.state(), "plan", "sha"))
+	ts.request("/api/start", M{"plan": seen}, true, nil)
+	until(t, 30*time.Second, func() bool {
+		runs := util.Maps(ts.state()["runs"])
+		return len(runs) > 0 && len(util.List(runs[0]["feed"])) > 0
+	})
+	return seen
+}
+
+func TestRestartWithAChangedPlanIsRefusedBeforeTheRunIsStopped(t *testing.T) {
+	for _, mode := range AgainModes {
+		t.Run(mode, func(t *testing.T) {
+			ts := newTestServer(t, "8")
+			seen := ts.startAndWaitForWork(t)
+			ts.changePlan(t)
+			now := *ts.plan()
+			before := ts.text()
+			for name, body := range map[string]M{
+				"the plan the person saw": {"mode": mode, "plan": seen},
+				"no plan":                 {"mode": mode},
+				"a null plan":             {"mode": mode, "plan": nil},
+				"an empty plan":           {"mode": mode, "plan": ""},
+				"a plan id cut too short": {"mode": mode, "plan": now[:6]},
+				"accepted warnings":       {"mode": mode, "plan": seen, "accept_warnings": true},
+			} {
+				status, _, raw := ts.request("/api/restart", body, true, nil)
+				msg := util.S(decode(t, raw)["error"])
+				if status != 409 || !strings.Contains(msg, "the run goes on") {
+					t.Fatalf("%s: restart %d %s", name, status, raw)
+				}
+				if name == "the plan the person saw" && !(strings.Contains(msg, "Look at the Plan tab, then restart") &&
+					strings.Contains(msg, seen[:12]) && strings.Contains(msg, now[:12])) {
+					t.Fatalf("the refusal does not say why and what to do: %s", msg)
+				}
+			}
+			if n := ts.count("stop_requested") + ts.count("restart_requested") + ts.count("run_again"); n != 0 {
+				t.Fatalf("a refused restart touched the run: %v", ts.kinds())
+			}
+			if got := util.Get(ts.state(), "process", "state"); got != "running" {
+				t.Fatalf("the run did not go on: %v", got)
+			}
+			if ts.count("approved") != 1 || ts.text() != before {
+				t.Fatalf("a refused restart approved or changed something: %v", ts.kinds())
+			}
+			// After a look at the Plan tab the page names the new plan, and the restart goes through.
+			os.Setenv("AJX_DEMO_PACE", "0")
+			status, _, raw := ts.request("/api/restart", M{"mode": mode, "plan": now[:12]}, true, nil)
+			if mode == "same-folder" {
+				// This folder's attempts ran another task text: also refused before the stop.
+				if status != 400 || !strings.Contains(string(raw), "the run goes on") || ts.count("stop_requested") != 0 {
+					t.Fatalf("restart here with a changed task %d %s", status, raw)
+				}
+				return
+			}
+			if status != 202 {
+				t.Fatalf("restart with the plan on disk %d %s", status, raw)
+			}
+			until(t, 90*time.Second, func() bool {
+				return ts.count("job_started") == 2 && util.Get(ts.state(), "process", "state") == "idle" && !ts.s.app.checking.Load()
+			})
+		})
+	}
+}
+
+func TestAPlanThatChangesWhileRestartWaitsIsNeverApprovedOrRun(t *testing.T) {
+	for _, mode := range AgainModes {
+		t.Run(mode, func(t *testing.T) {
+			ts := newTestServer(t, "8")
+			seen := ts.startAndWaitForWork(t)
+			if status, _, raw := ts.request("/api/restart", M{"mode": mode, "plan": seen}, true, nil); status != 202 {
+				t.Fatalf("restart %d %s", status, raw)
+			}
+			ts.changePlan(t) // the old run is still cleaning up
+			before := ts.text()
+			until(t, 90*time.Second, func() bool {
+				return util.Get(ts.state(), "process", "state") == "idle" && !ts.s.app.checking.Load()
+			})
+			if ts.count("approved") != 1 || ts.count("job_started") != 1 || ts.count("run_again") != 0 || ts.text() != before {
+				t.Fatalf("the changed plan was approved, started or set up: %v", ts.kinds())
+			}
+			entries, _ := readEntries(ts.trial, 0)
+			blocked := last(entries, "start_blocked")
+			if blocked == nil || !strings.Contains(util.S(blocked["reason"]), "plan mismatch") {
+				t.Fatalf("no line says why the new attempt did not start: %v", ts.kinds())
+			}
+		})
+	}
+}
+
+func TestARequestThatStartsARunMustNameThePlan(t *testing.T) {
+	ts := newTestServer(t, "0")
+	before := ts.text()
+	for _, c := range []struct {
+		path string
+		body M
+	}{
+		{"/api/start", M{}},
+		{"/api/start", M{"plan": nil, "accept_warnings": true}},
+		{"/api/again", M{"mode": "fresh-folder"}},
+		{"/api/again", M{"mode": "same-folder"}},
+		{"/api/again", M{"mode": "fresh-folder", "plan": (*ts.plan())[:6]}},
+		{"/api/again", M{"mode": "fresh-folder", "plan": strings.Repeat("0", 64)}},
+	} {
+		status, _, raw := ts.request(c.path, c.body, true, nil)
+		if status != 409 || !strings.Contains(util.S(decode(t, raw)["error"]), "plan mismatch") {
+			t.Fatalf("%s %v: %d %s", c.path, c.body, status, raw)
+		}
+	}
+	for _, mode := range AgainModes {
+		if _, err := runAgain(ts.trial, AgainOpts{Actor: "agent", Via: "chat", Mode: mode}, nil, nil); !isConflict(err) {
+			t.Fatalf("run again with no plan: %v", err)
+		}
+	}
+	if _, err := start(ts.trial, StartOpts{Actor: "agent", Via: "chat"}, nil, "", nil); !isConflict(err) {
+		t.Fatalf("start with no plan: %v", err)
+	}
+	if ts.text() != before || ts.count("approved")+ts.count("job_started")+ts.count("run_again")+ts.count("fresh_output") != 0 {
+		t.Fatalf("a request that named no plan changed something: %v", ts.kinds())
+	}
+	if ts.count("start_blocked") != 3 {
+		t.Fatalf("each refused agent start leaves one line: %v", ts.kinds())
+	}
+}
+
+func TestRunAgainStartsOnlyThePlanNamedPlusItsOwnEdit(t *testing.T) {
+	d := newDemo(t, "0")
+	_, file, rest, err := planParts(d.trial, d.spec())
+	if err != nil {
+		t.Fatal(err)
+	}
+	d.changePlan(t)
+	_, file2, rest2, _ := planParts(d.trial, d.spec())
+	if file2 != file || rest2 == rest {
+		t.Fatalf("a changed task must change only the rest: %v %v", file2 == file, rest2 == rest)
+	}
+	d.set("trial", "repetitions", int64(2), 0)
+	_, file3, rest3, _ := planParts(d.trial, d.spec())
+	if file3 == file2 || rest3 != rest2 || file3 != d.sha() {
+		t.Fatalf("a changed trial file must change only the file half: %v %v", file3 == file2, rest3 == rest2)
+	}
+	// The new attempt is started for exactly the id of what run again left on disk.
+	var cmds []*exec.Cmd
+	entry, err := runAgain(d.trial, AgainOpts{Actor: "agent", Via: "chat", Mode: "fresh-folder"}, d.plan(),
+		func(cmd *exec.Cmd, entry M) { cmds = append(cmds, cmd) })
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, cmd := range cmds {
+		_ = cmd.Wait()
+	}
+	entries, _ := readEntries(d.trial, 0)
+	if got := util.S(last(entries, "approved")["plan"]); got != *d.plan() || !strings.HasPrefix(got, util.S(entry["plan"])) {
+		t.Fatalf("approved %s, on disk %s, started %v", got, *d.plan(), entry["plan"])
+	}
+}
+
+func TestRestartRefusesAPlanTooLargeToApproveBeforeTheStop(t *testing.T) {
+	d := newDemo(t, "0")
+	fixture := util.S(util.Get(d.spec(), "task", "fixture_dir"))
+	for i := 0; i < 2001; i++ {
+		if err := os.WriteFile(filepath.Join(fixture, fmt.Sprintf("f%04d", i)), nil, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, mode := range AgainModes {
+		if _, _, _, err := againPreflight(d.trial, mode, d.plan()); err == nil || !strings.Contains(err.Error(), "too large to fingerprint") {
+			t.Fatalf("%s: %v", mode, err)
+		}
+		err := restartPreflight(d.trial, d.spec(), mode, d.plan())
+		if err == nil || !strings.Contains(err.Error(), "the run goes on") || !strings.Contains(err.Error(), "too large to fingerprint") {
+			t.Fatalf("%s restart: %v", mode, err)
 		}
 	}
 }
