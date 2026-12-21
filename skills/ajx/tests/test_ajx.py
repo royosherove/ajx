@@ -783,6 +783,12 @@ class ReviewRegressionTest(unittest.TestCase):
             self.assertTrue((tmp / "ajx-reports" / "p" / "t" / "matrix-plan.json").exists())
             with contextlib.redirect_stderr(io.StringIO()):
                 self.assertEqual(cli.main(["run", str(tmp / "trial.toml"), "--stages", "rendr"]), 2)
+            # the help of --dry-run says both things, in the native CLI's words (cli_test.go)
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf), self.assertRaises(SystemExit):
+                cli.main(["run", "--help"])
+            self.assertIn("--dry-run start no worker: print the matrix plan as JSON and save it as matrix-plan.json "
+                          "in the trial's output folder", " ".join(buf.getvalue().split()))
             with contextlib.redirect_stdout(io.StringIO()):
                 self.assertEqual(cli.main(["validate", str(tmp / "trial.toml")]), 0)
                 self.assertEqual(cli.main(["plugins"]), 0)
@@ -853,6 +859,105 @@ class ReviewRegressionTest(unittest.TestCase):
                     with contextlib.redirect_stdout(output), contextlib.redirect_stderr(diagnostic):
                         self.assertEqual(cli.main(["run", str(trial), "--stages", "teardown", "--dry-run"]), 0)
                     self.assertNotIn("WARNING", output.getvalue() + diagnostic.getvalue())
+
+    def test_check_never_fails_rule(self):
+        # The same table as the native CLI's TestNeverFails.
+        from ajx import spec as specmod
+        cases = {
+            "true": True, ":": True, "exit 0": True, "exit": True, "/bin/true": True, "/usr/bin/true": True,
+            "  true  ": True, "\ttrue\t": True, " : ": True, "  exit   0 ": True, " /bin/true ": True,
+            "true anything": True, ": a comment": True, 'echo "hello"': True, "echo done": True,
+            "test -s result.txt": False, "test -s response.json": False, "test -s out.csv": False, "jq . out.json": False,
+            "exit 1": False, "exit 0 1": False, "exit $?": False, "false": False, "truex": False, "/bin/false": False,
+            "./true": False, "bin/true": False, "true && test -f out": False, "true; test -f out": False,
+            "true\ntest -f out": False, "echo ok | grep ok": False, "echo ok > out.txt": False, "echo $(cat out)": False,
+            "echo `cat out`": False, "printf": False, "printf %d x": False, "printf '\\x'": False, 'echo "open': False,
+            "echo it's": False, "": False, "   ": False, "cmp -s out.csv expected.csv": False, "grep -q true out.txt": False,
+            "! true": False, "X=1 true": False, "(true)": False, "{ true; }": False,
+            "true\n": True, "\n exit 0\n": True, "true\r": False, "\f:\v": False, "exit\r": False, "/bin/true\f": False,
+            "echo\v": False, 'echo "\'"\'': False, 'true "\'"\'': False, 'echo \\"a"': False, 'echo "a\'" \'b': False,
+            "echo a\\ b": False, "printf ok": False, "printf --": False, "printf -x": False, "printf -v 1x foo": False,
+            "printf #x": False, "printf *": False, "/bin/true *": False, "echo *": False, "true ?": False, ": [a]": False,
+            "echo caf\u00e9": False, "echo a\u00a0b": False, "true \u2028": False, "echo \x01": False}
+        for cmd, want in cases.items():
+            with self.subTest(cmd):
+                self.assertEqual(specmod.never_fails(cmd), want)
+
+    def test_validate_and_dry_run_warn_on_check_that_never_fails(self):
+        import contextlib, io
+        cli = _cli()
+        mark = ", so it cannot show whether the task succeeded; check the outcome instead"
+        for body, count in (('[[verify]]\nrun = "true"\n', 1), ('[[verify]]\nname = "done"\nrun = " exit 0 "\n', 1),
+                            ('[[verify]]\nrun = ":"\n[[verify]]\nrun = "/bin/true"\n', 2),
+                            ('[[verify]]\nrun = "true"\n[[verify]]\nrun = "test -s out.txt"\n', 1),
+                            ('[[verify]]\nrun = "test -s out.txt"\n', 0),
+                            ('[[verify]]\nrun = "true"\nexpect_exit = 1\n', 0),
+                            ('[[verify]]\nrun = "echo ok"\nexpect_stdout = "ok"\n', 0),
+                            ('[[verify]]\ntype = "file_exists"\npath = "true"\n', 0)):
+            with self.subTest(body=body), tempfile.TemporaryDirectory() as tmp:
+                trial = _trial(tmp, body)
+                for args, stream in ((["validate", str(trial)], "out"), (["run", str(trial), "--dry-run"], "err")):
+                    output, diagnostic = io.StringIO(), io.StringIO()
+                    with contextlib.redirect_stdout(output), contextlib.redirect_stderr(diagnostic):
+                        self.assertEqual(cli.main(args), 0)
+                    shown = {"out": output, "err": diagnostic}[stream].getvalue()
+                    self.assertEqual(shown.count(mark), count, shown)
+                    self.assertEqual(sum(1 for line in shown.split("\n") if line.startswith("WARNING the check ")), count)
+                if "/bin/true" in body:  # a path exists only on some systems (/bin/true does not on macOS)
+                    self.assertIn("WARNING the check '/bin/true' always passes where that command exists, so it cannot show "
+                                  "whether the task succeeded; check the outcome instead", shown)
+                if body.startswith('[[verify]]\nrun = "true"\n') and count:
+                    self.assertIn("WARNING the check 'true' always passes, so it cannot show whether the task succeeded; "
+                                  "check the outcome instead (for example a file the task creates, or a command that "
+                                  "tests it)\n", shown)
+
+    def test_validate_and_dry_run_warn_on_spend_cap_the_harness_cannot_enforce(self):
+        import contextlib, io
+        from ajx import plugins
+        cli = _cli()
+        self.assertEqual([n for n in plugins.names("harness") if getattr(plugins.get("harness", n), "enforces_budget", False)],
+                         ["claude-code"])  # a plugin harness that says nothing does not enforce it
+        mark = "max_budget_usd is not enforced by "
+        tail = ": timeout_seconds is what limits a run there\n"
+
+        def shown(tmp, cap, cells, *more):
+            tmp = Path(tmp)
+            (tmp / "task-prompt.md").write_text("x\n")
+            (tmp / "trial.toml").write_text(
+                f'[trial]\nid = "t"\nproduct = "p"\nworkspace_root = "{tmp}/ws"\n{cap}\n[task]\nprompt_file = "task-prompt.md"\n'
+                '[[verify]]\nrun = "test -s out.txt"\n[adapters.decl]\nexecute = ["/bin/sh", "-c", "true"]\n' + cells)
+            texts = []
+            for args, stream in ((["validate", str(tmp / "trial.toml"), *more], "out"),
+                                 (["run", str(tmp / "trial.toml"), "--dry-run", *more], "err")):
+                output, diagnostic = io.StringIO(), io.StringIO()
+                with contextlib.redirect_stdout(output), contextlib.redirect_stderr(diagnostic):
+                    self.assertEqual(cli.main(args), 0)
+                text = {"out": output, "err": diagnostic}[stream].getvalue()
+                texts.append("".join(line + "\n" for line in text.split("\n")
+                                     if line.startswith(("WARNING " + mark, "WARNING ajx cannot tell whether "))))
+            self.assertEqual(texts[0], texts[1])
+            return texts[0]
+
+        cell = lambda cid, harness: f'[[cells]]\nid = "{cid}"\nharness = "{harness}"\n'  # noqa: E731
+        mixed = cell("cc", "claude-code") + cell("kiro-a", "kiro-cli") + cell("decl-a", "decl") + cell("kiro-b", "kiro-cli")
+        with tempfile.TemporaryDirectory() as tmp:
+            self.assertEqual(shown(tmp, "max_budget_usd = 3", mixed),
+                             f"WARNING {mark}kiro-cli, so the worker spend of cells kiro-a, kiro-b has no cap{tail}"
+                             # a harness ajx does not ship (declared in the trial, or a plugin): it cannot know
+                             "WARNING ajx cannot tell whether decl enforces max_budget_usd, so the worker spend of cell "
+                             "decl-a may have no cap: count on timeout_seconds to limit a run there\n")
+            self.assertEqual(shown(tmp, "max_budget_usd = 3", mixed, "--cells", "cc,kiro-b"),
+                             f"WARNING {mark}kiro-cli, so the worker spend of cell kiro-b has no cap{tail}")
+            self.assertEqual(shown(tmp, "max_budget_usd = 3", mixed, "--cells", "cc"), "")
+            self.assertEqual(shown(tmp, "# max_budget_usd = 5", mixed), "")  # the scaffold's commented-out line
+            self.assertEqual(shown(tmp, "max_budget_usd = 3", cell("cc", "claude-code")), "")
+            # a plugin harness, and a declared adapter under a shipped name, are not ajx's own either
+            unknown = ("WARNING ajx cannot tell whether {0} enforces max_budget_usd, so the worker spend of cell {1} "
+                       "may have no cap: count on timeout_seconds to limit a run there\n")
+            self.assertEqual(shown(tmp, "max_budget_usd = 3", cell("plug", "fake")), unknown.format("fake", "plug"))
+            self.assertEqual(shown(tmp, "max_budget_usd = 3", cell("k", "kiro-cli")
+                                   + '[adapters.kiro-cli]\nexecute = ["/bin/sh", "-c", "true"]\n'),
+                             unknown.format("kiro-cli", "k"))
 
     def test_timeout_kills_worker_and_records_stop_reason(self):
         from ajx.util import run_streaming

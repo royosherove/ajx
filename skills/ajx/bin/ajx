@@ -536,9 +536,9 @@ def _task_warnings(spec):
     return []
 
 
-def _trial_warnings(spec):
+def _trial_warnings(spec, plan):
     """The warnings about the trial as a whole, in the order validate and the dry run print them."""
-    return _task_warnings(spec) + specmod.check_warnings(spec)
+    return _task_warnings(spec) + specmod.check_warnings(spec) + specmod.budget_warnings(spec, plan)
 
 
 def cmd_validate(args):
@@ -556,7 +556,7 @@ def cmd_validate(args):
     print(f"verify checks={len(spec['verify'])} setup={len(spec['setup'])} teardown={len(spec['teardown'])} "
           f"preflight={len(spec['preflight'])} task identity_cmd={'set' if spec['task'].get('identity_cmd') else 'unset'}")
     print(f"output_dir={spec['trial']['output_dir']}")
-    for warning in _trial_warnings(spec) + envcheck.shell_syntax_warnings(spec):
+    for warning in _trial_warnings(spec, plan) + envcheck.shell_syntax_warnings(spec):
         print(f"WARNING {warning}")
     wanted = {c["id"] for c, _ in plan}
     with tempfile.TemporaryDirectory() as tmp:  # probes the agent's tool shell; runs no identity commands
@@ -622,7 +622,7 @@ def _run(args):
     if args.dry_run:
         # The plan stays alone on stdout. Cleanup reads the trial and the prompt copy saved with the plan, which
         # must not be edited: it gets no such warning.
-        for warning in ([] if runner.cleanup_only(stages) else _trial_warnings(spec)):
+        for warning in ([] if runner.cleanup_only(stages) else _trial_warnings(spec, specmod.run_plan(spec, _cells(args)))):
             print(f"WARNING {warning}", file=sys.stderr)
         print(json.dumps(meta, indent=2))
         return 0
@@ -938,7 +938,9 @@ def main(argv=None):
                         "and list each one skipped")
     s = sub.add_parser("validate"); s.add_argument("trial"); s.add_argument("--cells"); s.set_defaults(fn=cmd_validate)
     s = sub.add_parser("run"); s.add_argument("trial"); s.add_argument("--cells"); s.add_argument("--stages")
-    s.add_argument("--dry-run", action="store_true"); s.add_argument("--keep-workspace", action="store_true")
+    s.add_argument("--dry-run", action="store_true", help="start no worker: print the matrix plan as JSON and save "
+                   "it as matrix-plan.json in the trial's output folder")
+    s.add_argument("--keep-workspace", action="store_true")
     s.add_argument("--no-synthesis", action="store_true")
     s.add_argument("--expect-plan", metavar="SHA", help="refuse to start unless the trial still matches this approved "
                    "plan id (set by `ajx console`)")
