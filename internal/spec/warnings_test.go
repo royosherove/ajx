@@ -8,7 +8,7 @@ func TestNeverFails(t *testing.T) {
 	for cmd, want := range map[string]bool{
 		"true": true, ":": true, "exit 0": true, "exit": true, "/bin/true": true, "/usr/bin/true": true,
 		"  true  ": true, "\ttrue\t": true, " : ": true, "  exit   0 ": true, " /bin/true ": true,
-		"true anything": true, ": a comment": true, `echo "hello"`: true, "echo done": true, "printf ok": true,
+		"true anything": true, ": a comment": true, `echo "hello"`: true, "echo done": true,
 		// real checks, among them the ones the init templates write
 		"test -s result.txt": false, "test -s response.json": false, "test -s out.csv": false, "jq . out.json": false,
 		"exit 1": false, "exit 0 1": false, "exit $?": false, "false": false, "truex": false, "/bin/false": false,
@@ -21,7 +21,9 @@ func TestNeverFails(t *testing.T) {
 		"true\n": true, "\n exit 0\n": true, "true\r": false, "\f:\v": false, "exit\r": false, "/bin/true\f": false, "echo\v": false,
 		// quoting the rule does not read: such a command may be a syntax error, which always fails
 		`echo "'"'`: false, `true "'"'`: false, `echo \"a"`: false, `echo "a'" 'b`: false, `echo a\ b`: false,
-		"printf --": false, "printf -x": false, "printf -v 1x foo": false,
+		// printf can fail (an option, a directive, a comment that leaves it bare), and a glob takes in the worker's files
+		"printf ok": false, "printf --": false, "printf -x": false, "printf -v 1x foo": false, "printf #x": false,
+		"printf *": false, "/bin/true *": false, "echo *": false, "true ?": false, ": [a]": false,
 		// only plain ASCII is read
 		"echo caf\u00e9": false, "echo a\u00a0b": false, "true \u2028": false, "echo \x01": false,
 	} {

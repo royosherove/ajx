@@ -859,7 +859,7 @@ class ReviewRegressionTest(unittest.TestCase):
         cases = {
             "true": True, ":": True, "exit 0": True, "exit": True, "/bin/true": True, "/usr/bin/true": True,
             "  true  ": True, "\ttrue\t": True, " : ": True, "  exit   0 ": True, " /bin/true ": True,
-            "true anything": True, ": a comment": True, 'echo "hello"': True, "echo done": True, "printf ok": True,
+            "true anything": True, ": a comment": True, 'echo "hello"': True, "echo done": True,
             "test -s result.txt": False, "test -s response.json": False, "test -s out.csv": False, "jq . out.json": False,
             "exit 1": False, "exit 0 1": False, "exit $?": False, "false": False, "truex": False, "/bin/false": False,
             "./true": False, "bin/true": False, "true && test -f out": False, "true; test -f out": False,
@@ -869,7 +869,8 @@ class ReviewRegressionTest(unittest.TestCase):
             "! true": False, "X=1 true": False, "(true)": False, "{ true; }": False,
             "true\n": True, "\n exit 0\n": True, "true\r": False, "\f:\v": False, "exit\r": False, "/bin/true\f": False,
             "echo\v": False, 'echo "\'"\'': False, 'true "\'"\'': False, 'echo \\"a"': False, 'echo "a\'" \'b': False,
-            "echo a\\ b": False, "printf --": False, "printf -x": False, "printf -v 1x foo": False,
+            "echo a\\ b": False, "printf ok": False, "printf --": False, "printf -x": False, "printf -v 1x foo": False,
+            "printf #x": False, "printf *": False, "/bin/true *": False, "echo *": False, "true ?": False, ": [a]": False,
             "echo caf\u00e9": False, "echo a\u00a0b": False, "true \u2028": False, "echo \x01": False}
         for cmd, want in cases.items():
             with self.subTest(cmd):
