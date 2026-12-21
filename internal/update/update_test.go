@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 	"testing/fstest"
 )
@@ -79,7 +80,23 @@ func skill(t *testing.T, home string) string {
 	if err := os.WriteFile(filepath.Join(root, "SKILL.md"), []byte("Use AJX"), 0o644); err != nil {
 		t.Fatal(err)
 	}
+	program(t, home, "1.2.3", strings.Repeat("a", 40))
 	return root
+}
+
+// program records which build the ajx inside the installed skill is, the way
+// the installer's package does.
+func program(t *testing.T, home, version, commit string) {
+	t.Helper()
+	folder := filepath.Join(home, ".local/share/ajx/current")
+	for name, text := range map[string]string{
+		"BUILD_COMMIT": commit + "\n",
+		"build.json":   fmt.Sprintf(`{"commit": %q, "version": %q}`, commit, version),
+	} {
+		if err := os.WriteFile(filepath.Join(folder, name), []byte(text), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
 }
 
 func TestInspectSeparatesCLIAndSkillAndNeverDowngrades(t *testing.T) {
@@ -108,6 +125,70 @@ func TestInspectSeparatesCLIAndSkillAndNeverDowngrades(t *testing.T) {
 	}
 	got, err := Inspect(release, "1.2.3", release.Commit, t.TempDir())
 	if err != nil || got.SkillInstalled || !got.SkillAvailable {
+		t.Fatalf("missing skill: %+v %v", got, err)
+	}
+}
+
+func TestInspectComparesTheProgramInsideTheSkill(t *testing.T) {
+	home := t.TempDir()
+	path := skill(t, home)
+	hash, err := SkillHash(os.DirFS(path))
+	if err != nil {
+		t.Fatal(err)
+	}
+	commit, other := strings.Repeat("a", 40), strings.Repeat("c", 40)
+	release := Release{1, "1.2.3", commit, hash}
+	folder := filepath.Dir(path)
+	for _, tc := range []struct {
+		name                  string
+		setup                 func()
+		current, build        string
+		version, skillBuild   string
+		stale, offered, ahead bool
+	}{
+		{"same build", func() { program(t, home, "1.2.3", commit) }, "1.2.3", commit, "1.2.3", commit, false, false, false},
+		{"older program after a CLI-only update", func() { program(t, home, "1.2.2", other) }, "1.2.3", commit, "1.2.2", other, true, true, false},
+		{"older program, asked by that program", func() { program(t, home, "1.2.2", other) }, "1.2.2", other, "1.2.2", other, true, true, false},
+		{"same version, other build", func() { program(t, home, "1.2.3", other) }, "1.2.3", commit, "1.2.3", other, true, true, false},
+		{"newer program is never downgraded", func() { program(t, home, "1.3.0", other) }, "1.2.3", commit, "1.3.0", other, false, false, false},
+		{"newer CLI is never downgraded", func() { program(t, home, "1.2.2", other) }, "1.3.0", "dev", "1.2.2", other, false, false, true},
+		{"release before build.json", func() { program(t, home, "1.2.2", other); os.Remove(filepath.Join(folder, "build.json")) },
+			"1.2.3", commit, "", other, true, true, false},
+		{"build.json names another commit", func() {
+			program(t, home, "1.2.2", other)
+			os.WriteFile(filepath.Join(folder, "BUILD_COMMIT"), []byte(commit+"\n"), 0o644)
+		}, "1.2.3", commit, "", commit, false, false, false},
+		{"build.json is not JSON", func() {
+			program(t, home, "1.2.2", other)
+			os.WriteFile(filepath.Join(folder, "build.json"), []byte("{"), 0o644)
+		}, "1.2.3", commit, "", other, true, true, false},
+		{"no build record", func() { os.Remove(filepath.Join(folder, "BUILD_COMMIT")) }, "1.2.3", commit, "", "", true, true, false},
+		{"build record is a folder", func() {
+			os.Remove(filepath.Join(folder, "BUILD_COMMIT"))
+			os.Mkdir(filepath.Join(folder, "BUILD_COMMIT"), 0o755)
+		}, "1.2.3", commit, "", "", true, true, false},
+		{"build record is a pipe", func() { // must not wait for a writer
+			os.Remove(filepath.Join(folder, "BUILD_COMMIT"))
+			if err := syscall.Mkfifo(filepath.Join(folder, "BUILD_COMMIT"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}, "1.2.3", commit, "", "", true, true, false},
+		{"damaged build record", func() {
+			os.Remove(filepath.Join(folder, "BUILD_COMMIT"))
+			program(t, home, "1.2.3", commit)
+			os.WriteFile(filepath.Join(folder, "BUILD_COMMIT"), []byte("not a commit\n"), 0o644)
+		}, "1.2.3", commit, "", "", true, true, false},
+	} {
+		tc.setup()
+		got, err := Inspect(release, tc.current, tc.build, home)
+		if err != nil || got.SkillCLIVersion != tc.version || got.SkillCLIBuild != tc.skillBuild ||
+			got.SkillCLIAvailable != tc.stale || got.SkillAvailable != tc.offered || got.Ahead != tc.ahead {
+			t.Errorf("%s: %+v, %v", tc.name, got, err)
+		}
+	}
+	// No managed skill: nothing to compare, and the skill itself is offered.
+	got, err := Inspect(release, "1.2.3", commit, t.TempDir())
+	if err != nil || got.SkillCLIAvailable || got.SkillCLIBuild != "" || !got.SkillAvailable {
 		t.Fatalf("missing skill: %+v %v", got, err)
 	}
 }
