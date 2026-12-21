@@ -200,17 +200,91 @@ def run_streaming(argv, cwd, out_path, err_path, timeout, env=None, stdin_data=N
             "started_at": started, "stopped_at": now()}
 
 
+def _text(value):
+    """Output kept by a TimeoutExpired: bytes or text, by Python version."""
+    return value.decode(errors="replace") if isinstance(value, bytes) else (value or "")
+
+
+def _stop_shell_group(proc, *signals):
+    """Signal the process group of a `run_shell` command, and only that one.
+
+    The command is the leader of a session ajx made for it, so its group id is its pid. Until ajx
+    has collected the leader, the system cannot hand that pid or that group id to another process;
+    once it has, ajx sends nothing."""
+    if proc.returncode is not None:
+        return
+    if hasattr(os, "waitid"):
+        # An interruption can land between collecting the leader and recording it: ask the system.
+        try:
+            os.waitid(os.P_PID, proc.pid, os.WEXITED | os.WNOHANG | os.WNOWAIT)
+        except ChildProcessError:
+            return
+        except OSError:
+            pass
+    for sig in signals:
+        _killpg(proc.pid, sig)
+
+
+_interruptions = 0
+
+
+def note_interruption():
+    """Called by ajx's signal handlers. Python delivers a signal to the main thread only; a command
+    that runs for a parallel run, in another thread, learns here that ajx was told to stop."""
+    global _interruptions
+    _interruptions += 1
+
+
 def run_shell(cmd, cwd, timeout=600, env=None, shell=None):
-    """`/bin/sh -c cmd` (or `<shell> -c cmd`), non-interactive, output tails kept."""
+    """`/bin/sh -c cmd` (or `<shell> -c cmd`), non-interactive, output tails kept.
+
+    The command runs in a session of its own, like the Go CLI's RunShell. At the time limit, or when
+    ajx is interrupted, its whole process group is stopped: a pipe, `make`, a script's children and
+    background jobs go with the shell (also for a command of a parallel run, which the signal does
+    not reach by itself). A child that moved to a session of its own is out of reach;
+    ajx then stops waiting for the output after 5 seconds. A command that ends by itself is not
+    signalled, so a server that `[[setup]]` started in the background stays up."""
     started = now()
+    code, timed_out, out, err = None, False, "", ""
+    off_main, seen = threading.current_thread() is not threading.main_thread(), _interruptions
     try:
-        proc = subprocess.run(cmd, shell=True, executable=shell, cwd=str(cwd), capture_output=True, text=True,
-                              timeout=timeout, env=env, errors="replace", stdin=subprocess.DEVNULL)
-        code, out, err, timed_out = proc.returncode, proc.stdout, proc.stderr, False
-    except subprocess.TimeoutExpired as exc:
-        code, timed_out = None, True
-        out = (exc.stdout or b"").decode(errors="replace") if isinstance(exc.stdout, bytes) else (exc.stdout or "")
-        err = (exc.stderr or b"").decode(errors="replace") if isinstance(exc.stderr, bytes) else (exc.stderr or "")
+        proc = subprocess.Popen(cmd, shell=True, executable=shell, cwd=str(cwd), stdout=subprocess.PIPE,
+                                stderr=subprocess.PIPE, text=True, env=env, errors="replace",
+                                stdin=subprocess.DEVNULL, start_new_session=True)
+        try:
+            end = time.monotonic() + timeout
+            try:
+                while off_main and end - time.monotonic() > 0.2:
+                    try:
+                        out, err = proc.communicate(timeout=0.2)
+                        break
+                    except subprocess.TimeoutExpired:
+                        if _interruptions != seen:
+                            raise KeyboardInterrupt("ajx was interrupted") from None
+                else:
+                    out, err = proc.communicate(timeout=max(end - time.monotonic(), 0))
+                code = proc.returncode
+            except subprocess.TimeoutExpired:
+                timed_out = True
+                _stop_shell_group(proc, signal.SIGKILL)
+                try:
+                    out, err = proc.communicate(timeout=5)
+                except subprocess.TimeoutExpired as exc:  # a child in another session holds the output open
+                    out, err = _text(exc.stdout), _text(exc.stderr)
+        except BaseException:
+            _stop_shell_group(proc, signal.SIGTERM, signal.SIGKILL)
+            raise
+        finally:
+            for stream in (proc.stdout, proc.stderr):
+                try:
+                    stream.close()
+                except OSError:
+                    pass
+            if proc.returncode is None:  # stopped above: collect it
+                try:
+                    proc.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    pass
     except OSError as exc:  # missing shell or cwd
         code, timed_out, out, err = None, False, "", f"{type(exc).__name__}: {exc}"
     return {"cmd": cmd, "exit_code": code, "timed_out": timed_out, "stdout": out[-8000:],

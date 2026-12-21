@@ -42,7 +42,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
 
 from ajx import __version__, console as consolemod, envcheck, export as exportmod, export_issue as issuemod, plugins, render, runner, spec as specmod  # noqa: E402,E501
-from ajx.util import parse_ts, read_json  # noqa: E402
+from ajx.util import note_interruption, parse_ts, read_json  # noqa: E402
 from ajx.branding import banner  # noqa: E402
 
 TRIAL_TEMPLATE = '''# AJX trial file. Everything the matrix needs, in one place. See examples/trial.toml.
@@ -579,11 +579,18 @@ def _cells(args):
     return [c.strip() for c in args.cells.split(",")] if getattr(args, "cells", None) else None
 
 
+def _ctrl_c(signum, frame):
+    note_interruption()
+    signal.default_int_handler(signum, frame)
+
+
 def _interrupt(signum, frame):
+    note_interruption()
     raise KeyboardInterrupt(f"signal {signum}")
 
 
 def _hangup(signum, frame):
+    note_interruption()
     # The terminal is gone: keep cleanup output from failing on it.
     devnull = os.open(os.devnull, os.O_WRONLY)
     os.dup2(devnull, 1)
@@ -601,7 +608,7 @@ def _with_signals(fn, *args):
         # A launcher can leave SIGINT ignored (a background job of a non-interactive shell), and SIGTERM or
         # SIGHUP would end the process without the handled interruption that stops the worker, tears
         # down, releases the environment and purges copied credentials.
-        for sig, handler in ((signal.SIGINT, signal.default_int_handler), (signal.SIGTERM, _interrupt),
+        for sig, handler in ((signal.SIGINT, _ctrl_c), (signal.SIGTERM, _interrupt),
                              (signal.SIGHUP, _hangup)):
             previous[sig] = signal.signal(sig, handler)
     try:

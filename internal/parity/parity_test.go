@@ -20,6 +20,7 @@ import (
 	"regexp"
 	"runtime"
 	"sort"
+	"strconv"
 	"strings"
 	"syscall"
 	"testing"
@@ -1045,4 +1046,75 @@ harness = "sleepy"
 			}
 		}
 	}
+}
+
+// TestParityTimedOutCommandLeavesNothing: a [[verify]] and a [[teardown]]
+// command that hit their time limit get the same answers from both CLIs, and
+// neither CLI leaves the command's child (the far end of a pipe) running.
+func TestParityTimedOutCommandLeavesNothing(t *testing.T) {
+	answers := map[string]string{}
+	for _, which := range []string{"py", "go"} {
+		dir := realpath(t.TempDir())
+		child := func(name string) string {
+			return "echo seen; sh -c 'echo $$ > " + filepath.Join(dir, name+".pid") + "; exec sleep 607' | cat"
+		}
+		os.WriteFile(filepath.Join(dir, "task-prompt.md"), []byte("x\n"), 0o644)
+		os.WriteFile(filepath.Join(dir, "trial.toml"), []byte(`[trial]
+id = "t"
+product = "p"
+workspace_root = "`+filepath.Join(dir, "ws")+`"
+[task]
+prompt_file = "task-prompt.md"
+[adapters.quick]
+execute = ["/bin/sh", "-c", "true"]
+[[verify]]
+name = "hangs"
+run = "`+child("verify")+`"
+timeout = 1
+[[teardown]]
+name = "hangs too"
+run = "`+child("teardown")+`"
+timeout = 1
+[[cells]]
+id = "s"
+harness = "quick"
+`), 0o644)
+		res := runCLI(t, which, dir, "run", filepath.Join(dir, "trial.toml"), "--no-synthesis")
+		run := filepath.Join(dir, "ajx-reports", "p", "t", "runs", "s-r1")
+		check, _ := readJSON(filepath.Join(run, "verify.json"))["checks"].([]any)
+		var teardown []map[string]any
+		data, _ := os.ReadFile(filepath.Join(run, "teardown.json"))
+		json.Unmarshal(data, &teardown)
+		if len(check) != 1 || len(teardown) != 1 {
+			t.Fatalf("%s: verify.json or teardown.json is not one entry each\n%s%s", which, res.stdout, res.stderr)
+		}
+		v := check[0].(map[string]any)
+		answers[which] = fmt.Sprintf("exit=%d cleanup-warning=%v stages[%s] verify[code=%v timed_out=%v stdout=%q passed=%v detail=%v] teardown[code=%v timed_out=%v stdout=%q]",
+			res.code, strings.Contains(res.stdout+res.stderr, "CLEANUP NOT CONFIRMED"), stageStatuses(t, run),
+			v["exit_code"], v["timed_out"], v["stdout"], v["passed"], v["detail"],
+			teardown[0]["exit_code"], teardown[0]["timed_out"], teardown[0]["stdout"])
+		for _, name := range []string{"verify", "teardown"} {
+			text, err := os.ReadFile(filepath.Join(dir, name+".pid"))
+			pid, _ := strconv.Atoi(strings.TrimSpace(string(text)))
+			if err != nil || pid <= 0 {
+				t.Fatalf("%s: the %s command's child never started", which, name)
+			}
+			// Only this test's own sleep is ever signalled: the pid must still run that command.
+			mine := func() bool {
+				out, _ := exec.Command("ps", "-o", "command=", "-p", strconv.Itoa(pid)).Output()
+				return strings.Contains(string(out), "sleep 607")
+			}
+			for i := 0; i < 100 && mine(); i++ {
+				time.Sleep(50 * time.Millisecond)
+			}
+			if mine() {
+				syscall.Kill(pid, syscall.SIGKILL)
+				t.Errorf("%s: the child of the timed-out %s command (pid %d) was left running", which, name, pid)
+			}
+		}
+	}
+	if !strings.Contains(answers["go"], "timed_out=true") || !strings.Contains(answers["go"], "cleanup-warning=true") {
+		t.Errorf("go: not the answers of a time limit: %s", answers["go"])
+	}
+	diff(t, "answers after a time limit", answers["py"], answers["go"])
 }
