@@ -6,8 +6,12 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"testing"
+
+	_ "github.com/royosherove/ajx/internal/builtin" // the harness list Programs reads
+	"github.com/royosherove/ajx/internal/plugin"
 )
 
 // drop lists what a developer's shell commonly carries and the product reads:
@@ -18,7 +22,7 @@ var dropNames = []string{"BASH_ENV", "ENV", "ZDOTDIR", "AJX_TRIAL_DIR"} // the l
 // marks are the agent folders the discovery guard looks for above a workspace.
 var marks = []string{".claude", ".codex", ".kiro", ".agents"}
 
-// Main runs the package's tests inside Apply's environment.
+// Main runs the package's tests inside Apply's environment, behind Guard.
 // shortcut: a test binary that is killed, panics or times out leaves its
 // ajx-test-* folder behind; clean up in a signal handler if that piles up.
 func Main(m *testing.M) {
@@ -27,9 +31,124 @@ func Main(m *testing.M) {
 		fmt.Fprintln(os.Stderr, "testenv:", err)
 		os.Exit(1)
 	}
-	code := m.Run()
+	code := Guard()(m.Run())
 	restore()
 	os.Exit(code)
+}
+
+// GuardMain runs the package's tests behind Guard, in the caller's environment.
+func GuardMain(m *testing.M) { os.Exit(Guard()(m.Run())) }
+
+// guardEnv names the stand-ins' folder, so a test binary that starts itself
+// again shares its parent's guard.
+const guardEnv = "AJX_TEST_GUARD"
+
+// Programs lists what the stand-ins cover: aws, and the program of every
+// built-in harness that has one to probe. The list is the product's own, so a
+// new harness is covered without a change here. A harness a test registers
+// for itself is that test's fake and stays as it is.
+func Programs() []string {
+	seen := map[string]bool{"aws": true}
+	for _, name := range plugin.Names("harness") {
+		if plugin.Source("harness", name) != "builtin" {
+			continue
+		}
+		h, err := plugin.NewHarness(name)
+		if err != nil || len(h.Base().VersionArgv) == 0 { // a simulated harness: no agent program
+			continue
+		}
+		seen[h.Base().VersionArgv[0]] = true
+		if h.Base().BinaryName != "" {
+			seen[h.Base().BinaryName] = true
+		}
+	}
+	out := make([]string, 0, len(seen))
+	for name := range seen {
+		out = append(out, name)
+	}
+	sort.Strings(out)
+	return out
+}
+
+// Guard puts a stand-in for each of Programs first on PATH, so no test can
+// start the real one: a signed-in agent CLI on a developer's machine would
+// otherwise make a live, paid call. A stand-in records the call and refuses
+// it. The returned function removes the stand-ins and turns a passing exit
+// code into a failing one when a test reached an agent's stand-in: a test
+// that needs such a program brings a fake of its own, ahead on PATH.
+func Guard() func(code int) int {
+	if dir := os.Getenv(guardEnv); dir != "" && standIns(dir) {
+		_ = os.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+		return func(code int) int { return code } // the parent test binary checks
+	}
+	dir, err := os.MkdirTemp("", "ajx-test-guard-")
+	if err != nil {
+		panic(err)
+	}
+	script := "#!/bin/sh\necho \"${0##*/} $*\" >> \"${0%/*}/calls\"\n" +
+		"echo \"ajx tests: real ${0##*/} blocked\" >&2\nexit 97\n"
+	for _, name := range Programs() {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(script), 0o755); err != nil {
+			panic(err)
+		}
+	}
+	_ = os.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	_ = os.Setenv(guardEnv, dir)
+	return func(code int) int {
+		reached := AgentCalls(dir)
+		_ = os.RemoveAll(dir)
+		if len(reached) == 0 {
+			return code
+		}
+		fmt.Fprintf(os.Stderr, "testenv: a test tried to start an agent program from PATH (blocked):\n  %s\n"+
+			"give that test a fake of its own, ahead on PATH\n", strings.Join(reached, "\n  "))
+		if code == 0 {
+			return 1
+		}
+		return code
+	}
+}
+
+// standIns reports whether dir holds a stand-in for each of Programs: a
+// folder named by a stale or foreign variable is not taken for a guard.
+func standIns(dir string) bool {
+	for _, name := range Programs() {
+		if info, err := os.Stat(filepath.Join(dir, name)); err != nil || !info.Mode().IsRegular() {
+			return false
+		}
+	}
+	return true
+}
+
+// FakeVersions writes into dir a fake of each agent program in Programs that
+// answers only `--version`, with a made-up one; any other call goes on to the
+// Guard stand-in, which refuses it. For a test that lists the installed
+// agents: put dir ahead on PATH.
+func FakeVersions(dir string) error {
+	script := "#!/bin/sh\nif [ \"$*\" = \"--version\" ]; then echo \"0.0.0 (ajx test fake)\"; exit 0; fi\n" +
+		"exec \"$" + guardEnv + "/${0##*/}\" \"$@\"\n"
+	for _, name := range Programs() {
+		if name == "aws" {
+			continue
+		}
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(script), 0o755); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// AgentCalls lists the calls the stand-ins in dir refused, aws aside: tests
+// reach the aws stand-in on purpose to prove that it blocks.
+func AgentCalls(dir string) []string {
+	data, _ := os.ReadFile(filepath.Join(dir, "calls"))
+	var out []string
+	for _, line := range strings.Split(strings.TrimSpace(string(data)), "\n") {
+		if line != "" && line != "aws" && !strings.HasPrefix(line, "aws ") {
+			out = append(out, line)
+		}
+	}
+	return out
 }
 
 // Apply removes the caller's cloud and agent variables and points HOME and

@@ -27,6 +27,7 @@ import (
 
 	"github.com/BurntSushi/toml"
 	ajx "github.com/royosherove/ajx"
+	"github.com/royosherove/ajx/internal/testenv"
 )
 
 var (
@@ -74,7 +75,7 @@ func TestMain(m *testing.M) {
 	os.WriteFile(filepath.Join(fakeBin, "aws"), []byte("#!/bin/sh\necho 'ajx tests: real aws blocked' >&2\nexit 97\n"), 0o755)
 	// The console's container editor lists local images; neither CLI may ask a Docker daemon here.
 	os.WriteFile(filepath.Join(fakeBin, "docker"), []byte("#!/bin/sh\necho 'ajx tests: docker blocked' >&2\nexit 97\n"), 0o755)
-	code := m.Run()
+	code := testenv.Guard()(m.Run()) // the fakes above go to the CLIs; the test process gets stand-ins
 	os.RemoveAll(tmp)
 	os.Exit(code)
 }

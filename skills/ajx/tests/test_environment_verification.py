@@ -10,6 +10,8 @@ import urllib.request
 from pathlib import Path
 from unittest import mock
 
+import _guard  # noqa: F401, E402  (no test starts a real agent program)
+
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
 from ajx import spec as specmod
 from ajx.builtin.generic import FileExistsCheck, HttpCheck

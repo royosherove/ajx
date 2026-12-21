@@ -1,4 +1,4 @@
-package builtin
+package builtin_test // outside the package: testenv links it
 
 import (
 	"testing"

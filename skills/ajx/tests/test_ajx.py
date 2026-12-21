@@ -16,6 +16,7 @@ from unittest import mock
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent / "lib"))
 
+import _guard  # noqa: E402
 import _testenv  # noqa: F401, E402  (own HOME, TMPDIR and sign-in variables)
 from ajx import envcheck, evidence, mdlite, plugins, render, runner, spec as specmod  # noqa: E402
 from ajx.base import Harness, empty_telemetry, tool_event, text_event, finish_tool  # noqa: E402
@@ -23,13 +24,7 @@ from ajx.util import now, read_json, write_json  # noqa: E402
 
 FIX = HERE / "fixtures"
 
-# The suite is offline: identity checks would otherwise run the caller's real `aws` (an inherit
-# profile with CLAUDE_CODE_USE_BEDROCK in the caller's env does). Shadow it for every test.
-_GUARD = Path(tempfile.mkdtemp(prefix="ajx-test-guard-"))
-__import__("atexit").register(shutil.rmtree, _GUARD, True)
-(_GUARD / "aws").write_text('#!/bin/sh\necho "$@" >> "$(dirname "$0")/aws.calls"\necho "ajx tests: real aws blocked" >&2\nexit 97\n')
-(_GUARD / "aws").chmod(0o755)
-os.environ["PATH"] = f"{_GUARD}{os.pathsep}{os.environ.get('PATH', '')}"
+# The suite is offline: _guard shadows `aws` and every agent program for every test.
 for _var in ("CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX", "CLAUDE_CODE_USE_FOUNDRY"):
     os.environ.pop(_var, None)
 
@@ -1033,6 +1028,7 @@ class EnvCheckTest(unittest.TestCase):
         fake.parent.mkdir()
         fake.write_text(f'#!/bin/sh\necho "$@" >> "{calls}"\necho acct-synthetic\n')
         fake.chmod(0o755)
+        _guard.fake_versions(fake.parent)  # doctor asks the installed claude for its version
         count = lambda: len(calls.read_text().splitlines()) if calls.exists() else 0  # noqa: E731
         adapter = '[adapters.shellworker]\nexecute = ["/bin/sh", "-c", "true"]\n'
         shell_cell = '[[cells]]\nid = "s"\nharness = "shellworker"\n'
@@ -1403,7 +1399,7 @@ class ReviewFindingsTest(unittest.TestCase):
         self.assertEqual(Auth({"model_env": "MY_*"}).model_vars()[-1], "MY_*")
 
     def test_offline_guard_shadows_real_aws(self):
-        calls = _GUARD / "aws.calls"
+        calls = _guard.FOLDER / "calls"
         before = calls.read_text() if calls.exists() else ""
         spec = specmod.load(_trial(self.tmp, "", '[[cells]]\nid = "c"\nharness = "claude-code"\n'))
         out = specmod.auth_for(spec, spec["cells"][0]).identity({**os.environ, "CLAUDE_CODE_USE_BEDROCK": "1"})

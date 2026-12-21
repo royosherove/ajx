@@ -1,0 +1,90 @@
+"""No test may start a real agent program: the guard covers every harness and every test module."""
+
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+import _guard
+
+from ajx import plugins
+
+HERE = Path(__file__).resolve().parent
+# Harnesses that start no agent program of their own, with the reason.
+NO_AGENT = {"generic": "runs the command a trial file declares"}
+
+
+class GuardTest(unittest.TestCase):
+    def _child(self, body):
+        """Run a test process of its own, with its own guard, and return (exit code, output)."""
+        env = {k: v for k, v in os.environ.items() if k != _guard.ENV}
+        code = f"import sys, subprocess, os, tempfile\nsys.path.insert(0, {str(HERE)!r})\nimport _guard\n{body}"
+        done = subprocess.run([sys.executable, "-I", "-c", code], env=env, capture_output=True, text=True, timeout=120)
+        return done.returncode, done.stdout + done.stderr
+
+    def test_every_harness_program_is_behind_the_guard(self):
+        builtin = Path(plugins.__file__).resolve().parent / "builtin"
+        checked = 0
+        for name in plugins.names("harness"):
+            source = plugins.source("harness", name)
+            if name in NO_AGENT or not source or Path(source).resolve().parent != builtin:
+                continue
+            binary = plugins.get("harness", name).binary
+            self.assertTrue(binary, f"{name} names no program: add it to NO_AGENT with the reason")
+            found = shutil.which(binary)
+            self.assertEqual(Path(found).resolve().parent if found else None, _guard.FOLDER.resolve(),
+                             f"a test could start the real {binary} (harness {name})")
+            checked += 1
+        self.assertGreaterEqual(checked, 6)
+
+    def test_every_test_module_starts_behind_the_guard(self):
+        modules = sorted(HERE.glob("test_*.py"))
+        self.assertGreaterEqual(len(modules), 20)
+        for module in modules:
+            lines = module.read_text().splitlines()
+            self.assertTrue({"import _guard", "import _testenv"} & {line.split("  #")[0] for line in lines},
+                            f"{module.name} does not import _guard")
+        self.assertIn("import _guard  # noqa: F401  (no test starts a real agent program)",
+                      (HERE / "_testenv.py").read_text().splitlines())
+
+    def test_an_agent_program_is_refused_and_fails_the_run(self):
+        code, out = self._child('print(subprocess.run(["claude", "-p", "hello"], capture_output=True, text=True).stderr)')
+        self.assertEqual(code, 1, out)
+        for text in ("real claude blocked", "a test tried to start an agent program from PATH (blocked):\n  claude -p hello"):
+            self.assertIn(text, out)
+
+    def test_aws_is_refused_without_failing_the_run(self):
+        code, out = self._child('print(subprocess.run(["aws", "sts", "get-caller-identity"], capture_output=True, text=True).stderr)')
+        self.assertEqual((code, "real aws blocked" in out, "agent program" in out), (0, True, False), out)
+
+    def test_a_tests_own_fake_answers_the_version_question_only(self):
+        body = ('own = tempfile.mkdtemp()\n_guard.fake_versions(own)\nos.environ["PATH"] = own + os.pathsep + os.environ["PATH"]\n'
+                'print(subprocess.run(["codex", "--version"], capture_output=True, text=True).stdout)\n'
+                '__import__("shutil").rmtree(own)\n')
+        code, out = self._child(body)
+        self.assertEqual((code, "0.0.0 (ajx test fake)" in out), (0, True), out)
+        code, out = self._child(body.replace('"--version"', '"exec"'))
+        self.assertEqual(code, 1, out)
+        self.assertIn("  codex exec", out)
+
+    def test_a_test_process_started_by_a_guarded_one_shares_its_guard(self):
+        env = {**os.environ, "PYTHONPATH": str(HERE)}
+        done = subprocess.run([sys.executable, "-c", 'import _guard, subprocess; subprocess.run(["aws", "shared-marker"])'],
+                              env=env, capture_output=True, text=True, timeout=120)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertIn("aws shared-marker", (_guard.FOLDER / "calls").read_text().splitlines())
+
+    def test_a_folder_without_the_stand_ins_is_not_taken_for_a_guard(self):
+        with tempfile.TemporaryDirectory() as empty:
+            env = {**os.environ, "PYTHONPATH": str(HERE), _guard.ENV: empty}
+            done = subprocess.run([sys.executable, "-c", 'import _guard, subprocess; subprocess.run(["claude", "-p", "hello"])'],
+                                  env=env, capture_output=True, text=True, timeout=120)
+        self.assertEqual(done.returncode, 1, done.stderr)
+        self.assertIn("  claude -p hello", done.stderr)
+
+
+if __name__ == "__main__":
+    unittest.main()

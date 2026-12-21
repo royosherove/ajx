@@ -16,13 +16,14 @@ import (
 	_ "github.com/royosherove/ajx/internal/cloudauth"
 	"github.com/royosherove/ajx/internal/plugin"
 	"github.com/royosherove/ajx/internal/spec"
+	"github.com/royosherove/ajx/internal/testenv"
 	"github.com/royosherove/ajx/internal/util"
 	"github.com/royosherove/ajx/internal/wizard"
 )
 
 func TestMain(m *testing.M) {
 	StubDocker(nil, "") // never ask Docker in tests
-	os.Exit(m.Run())
+	testenv.GuardMain(m)
 }
 
 func examples(t *testing.T) string {

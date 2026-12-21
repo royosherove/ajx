@@ -23,6 +23,7 @@ import (
 	"github.com/royosherove/ajx/internal/plugin"
 	"github.com/royosherove/ajx/internal/runner"
 	"github.com/royosherove/ajx/internal/spec"
+	"github.com/royosherove/ajx/internal/testenv"
 	"github.com/royosherove/ajx/internal/util"
 )
 
@@ -222,7 +223,7 @@ func TestMain(m *testing.M) {
 	}
 	os.Setenv("AJX_BIN", bin)
 	os.Setenv(fakeEnv, "1")
-	code := m.Run()
+	code := testenv.Guard()(m.Run()) // no real agent program from PATH
 	os.RemoveAll(dir)
 	os.Exit(code)
 }
