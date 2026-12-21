@@ -13,10 +13,12 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
+	"net"
 	"os"
 	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"reflect"
 	"regexp"
 	"runtime"
 	"sort"
@@ -866,6 +868,189 @@ func TestParityConsoleList(t *testing.T) {
 		return string(out)
 	}
 	diff(t, "console list --json", ours("py"), ours("go"))
+}
+
+// TestParityForegroundConsole keeps one console of each CLI in a "terminal"
+// (`console open --foreground`, asked with a relative folder from another
+// working folder). Each CLI must list both, with the real folder and the
+// link; a second ask must reuse it; `console stop` by the other CLI, and then
+// Ctrl-C, must end it with the same last line and exit code 0. (Never
+// `stop --all` here: it would stop the consoles of everyone on this machine.)
+func TestParityForegroundConsole(t *testing.T) {
+	base := realpath(t.TempDir())
+	link := regexp.MustCompile(`http://127\.0\.0\.1:\d+/#token=[\w-]+`)
+	pidRe := regexp.MustCompile(`pid +\d+`)
+	others := regexp.MustCompile(`(?m)^\d+ other console\(s\) running: .*\n`)
+	mask := func(s, dir string) string {
+		s = strings.ReplaceAll(s, dir, "<DIR>")
+		return others.ReplaceAllString(pidRe.ReplaceAllString(link.ReplaceAllString(s, "<LINK>"), "pid <PID>"), "")
+	}
+	type terminal struct {
+		cmd  *exec.Cmd
+		out  string // the file that stands for the terminal's screen
+		done chan struct{}
+	}
+	dirs := map[string]string{}
+	open := func(which string, args ...string) *terminal {
+		t.Helper()
+		argv := append([]string{"console", "open"}, args...)
+		var cmd *exec.Cmd
+		if which == "py" {
+			cmd = exec.Command(python, append([]string{"-I", filepath.Join(root, "skills", "ajx", "bin", "ajx")}, argv...)...)
+		} else {
+			cmd = exec.Command(goBin, argv...)
+		}
+		term := &terminal{cmd: cmd, out: filepath.Join(base, which+".screen"), done: make(chan struct{})}
+		screen, err := os.Create(term.out)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer screen.Close()
+		cmd.Dir, cmd.Env, cmd.Stdout, cmd.Stderr = filepath.Join(base, which), env(), screen, screen
+		if err := cmd.Start(); err != nil {
+			t.Fatal(err)
+		}
+		go func() { _ = cmd.Wait(); close(term.done) }()
+		t.Cleanup(func() { _ = cmd.Process.Kill(); <-term.done })
+		for i := 0; ; i++ { // until it serves
+			if text, _ := os.ReadFile(term.out); strings.Contains(string(text), "Press Ctrl-C") {
+				return term
+			}
+			select {
+			case <-term.done:
+				text, _ := os.ReadFile(term.out)
+				t.Fatalf("%s %v ended at once:\n%s", which, argv, text)
+			default:
+			}
+			if i > 300 {
+				t.Fatalf("%s %v never served", which, argv)
+			}
+			time.Sleep(100 * time.Millisecond)
+		}
+	}
+	// ended waits for the terminal's command and gives its exit code and screen.
+	ended := func(which string, term *terminal) string {
+		t.Helper()
+		select {
+		case <-term.done:
+		case <-time.After(20 * time.Second):
+			t.Fatalf("%s: the foreground console did not end", which)
+		}
+		text, _ := os.ReadFile(term.out)
+		return fmt.Sprintf("exit %d\n%s", term.cmd.ProcessState.ExitCode(), mask(string(text), dirs[which]))
+	}
+	listed := func(which string) string {
+		t.Helper()
+		r := runCLI(t, which, base, "console", "list", "--json")
+		var rows, kept []map[string]any
+		if err := json.Unmarshal([]byte(r.stdout), &rows); err != nil || r.code != 0 {
+			t.Fatalf("%s list: exit %d %v\n%s\n%s", which, r.code, err, r.stdout, r.stderr)
+		}
+		for _, row := range rows {
+			if trial, _ := row["trial"].(string); strings.HasPrefix(trial, base+"/") {
+				delete(row, "elapsed")
+				kept = append(kept, row)
+			}
+		}
+		sort.Slice(kept, func(i, j int) bool { return kept[i]["trial"].(string) < kept[j]["trial"].(string) })
+		out, _ := json.MarshalIndent(kept, "", "  ")
+		return string(out)
+	}
+	for _, which := range []string{"py", "go"} {
+		dirs[which] = filepath.Join(base, which, "my trials", "x")
+		copyTree(t, example("console-demo"), dirs[which])
+	}
+	port := func() string {
+		ln, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer ln.Close()
+		return fmt.Sprint(ln.Addr().(*net.TCPAddr).Port)
+	}
+	// Two ways to ask, and two ways to end: `console stop` by the other CLI, then Ctrl-C.
+	rounds := []struct {
+		args func() []string
+		end  string
+	}{
+		{func() []string { return []string{"my trials/x", "--foreground", "--no-open"} }, "stop"},
+		{func() []string {
+			return []string{"--no-open", "--port", port(), "--foreground", "my trials/x/trial.toml"}
+		}, "ctrl-c"},
+	}
+	for _, round := range rounds {
+		terms := map[string]*terminal{}
+		for _, which := range []string{"py", "go"} {
+			terms[which] = open(which, round.args()...)
+		}
+		want := []string{}
+		for _, which := range []string{"go", "py"} {
+			want = append(want, fmt.Sprintf("%d %s", terms[which].cmd.Process.Pid, filepath.Join(dirs[which], "trial.toml")))
+		}
+		lists := map[string]string{}
+		for _, which := range []string{"py", "go"} {
+			lists[which] = listed(which)
+			var rows []map[string]any
+			_ = json.Unmarshal([]byte(lists[which]), &rows)
+			got := []string{}
+			for _, row := range rows {
+				if row["url"] == nil || row["started_at"] == nil {
+					t.Errorf("%s lists a foreground console without its link or time: %v", which, row)
+				}
+				got = append(got, fmt.Sprintf("%.0f %v", row["pid"], row["trial"]))
+			}
+			if !reflect.DeepEqual(got, want) {
+				t.Errorf("%s lists %v, want the two foreground consoles %v", which, got, want)
+			}
+		}
+		diff(t, "console list --json", lists["py"], lists["go"])
+		// A second ask, by the other CLI, from another folder: the console is reused, never doubled.
+		for _, flags := range [][]string{{"--no-open"}, {"--no-open", "--foreground"}} {
+			answers := map[string]string{}
+			for which, asker := range map[string]string{"py": "go", "go": "py"} {
+				r := runCLI(t, asker, base, append([]string{"console", "open", dirs[which]}, flags...)...)
+				if r.code != 0 || r.stderr != "" || !strings.Contains(r.stdout, "Already running in a terminal (pid ") ||
+					strings.Contains(r.stdout, "Not started in this terminal") != (len(flags) == 2) ||
+					!others.MatchString(r.stdout) {
+					t.Errorf("%s asks for %s's console again %v: exit %d\n%s\n%s", asker, which, flags, r.code, r.stdout, r.stderr)
+				}
+				answers[asker] = mask(r.stdout, dirs[which])
+			}
+			diff(t, "console open again "+strings.Join(flags, " "), answers["py"], answers["go"])
+		}
+		diff(t, "console list --json after the second asks", listed("py"), lists["py"])
+		screens := map[string]string{}
+		for which, other := range map[string]string{"py": "go", "go": "py"} {
+			if round.end == "stop" {
+				if r := runCLI(t, other, base, "console", "stop", dirs[which]); r.code != 0 || r.stdout != "console stopped; runs keep going\n" {
+					t.Errorf("%s stops %s's console: exit %d\n%s\n%s", other, which, r.code, r.stdout, r.stderr)
+				}
+			} else if err := terms[which].cmd.Process.Signal(os.Interrupt); err != nil {
+				t.Fatal(err)
+			}
+			screens[which] = ended(which, terms[which])
+			if screens[which] != "exit 0\nAJX Console: <LINK>\nPress Ctrl-C to stop it; runs keep going.\nAJX Console stopped; runs keep going.\n" {
+				t.Errorf("%s, ended by %s: the terminal shows\n%s", which, round.end, screens[which])
+			}
+		}
+		if got := listed("go") + listed("py"); got != "nullnull" {
+			t.Errorf("after %s the list still has %s", round.end, got)
+		}
+	}
+	// A background console serves the trial first: --foreground starts no second one.
+	answers := map[string]string{}
+	for which, other := range map[string]string{"py": "go", "go": "py"} {
+		first := runCLI(t, which, base, "console", "open", dirs[which], "--no-open")
+		defer runCLI(t, which, base, "console", "stop", dirs[which])
+		r := runCLI(t, other, base, "console", "open", dirs[which], "--foreground", "--no-open")
+		if first.code != 0 || r.code != 0 || r.stderr != "" || link.FindString(r.stdout) != link.FindString(first.stdout) ||
+			!strings.Contains(r.stdout, "Already running in the background (pid ") ||
+			!strings.Contains(r.stdout, "Not started in this terminal: one trial has one console.") {
+			t.Errorf("%s asks for a terminal on %s's background console: exit %d\n%s\n%s", other, which, r.code, r.stdout, r.stderr)
+		}
+		answers[other] = mask(r.stdout, dirs[which])
+	}
+	diff(t, "console open --foreground on a background console", answers["py"], answers["go"])
 }
 
 // TestParityFinishedDemo runs `console demo DIR --finished` with both CLIs:

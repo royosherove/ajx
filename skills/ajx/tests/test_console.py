@@ -1301,6 +1301,9 @@ class ConsoleScanTest(DemoCase):
             f"  102 {me:5} S 1-02:03:04 /usr/bin/python3 /home/u/.claude/skills/ajx/bin/ajx console serve /w/py/trial.toml --port 0",
             f"  103 {me:5} S    00:11 /opt/Python.app/Contents/MacOS/Python -I /skills/ajx/bin/ajx console serve /w/mac/trial.toml --port 7001",
             f"  104 {me:5} S    00:12 ajx console serve {long} --port 0",
+            # Started with `console open --foreground`:
+            f"  105 {me:5} S+   00:12 /usr/local/bin/ajx console serve /w/fg/trial.toml --port 0 --foreground",
+            f"  106 {me:5} S+   00:12 /usr/bin/python3 /s/bin/ajx console serve /w/fg open/trial.toml --port 7002 --foreground --open",
             # Not consoles of this user:
             f"  201 {other:5} S    00:13 /usr/local/bin/ajx console serve /w/theirs/trial.toml --port 0",
             f"  202 {me:5} S    00:14 bash -c ajx console serve /w/wrapped/trial.toml --port 0; echo done",
@@ -1314,6 +1317,10 @@ class ConsoleScanTest(DemoCase):
             f"  214 {me:5} Z+   00:00 /usr/local/bin/ajx console serve /w/zombie/trial.toml --port 0",
             f"  210 {me:5} S    00:20 ajx console serve",
             f"  211 {me:5} S    00:21 ajx console open /w/go --foreground",
+            f"  219 {me:5} S    00:21 sh -c : ajx console open /w/go --foreground",
+            f"  220 {me:5} S    00:21 sh -c : ajx console serve /w/go/trial.toml --port 0 --foreground",
+            f"  221 {me:5} S    00:21 timeout 60 ajx console serve /w/go/trial.toml --port 0 --foreground",
+            f"  222 {other:5} S    00:21 /usr/local/bin/ajx console serve /w/theirs/trial.toml --port 0 --foreground",
             f"  212 {me:5} S    00:22 /usr/bin/python3 /tools/other console serve /w/x/trial.toml",
             f"    1 {me:5} S    00:23 ajx console serve /w/init/trial.toml",
             f"  215 {me:5} S    00:25 python3 -m ajx console serve /w/module/trial.toml",
@@ -1326,9 +1333,74 @@ class ConsoleScanTest(DemoCase):
         ]
         self._canned("\n".join(rows) + "\n")
         got = console.list_consoles()
-        self.assertEqual([c["pid"] for c in got], [101, 102, 103, 104])
-        self.assertEqual([c["trial"] for c in got], ["/w/go/trial.toml", "/w/py/trial.toml", "/w/mac/trial.toml", long])
+        self.assertEqual([c["pid"] for c in got], [101, 102, 103, 104, 105, 106])
+        self.assertEqual([c["trial"] for c in got], ["/w/go/trial.toml", "/w/py/trial.toml", "/w/mac/trial.toml", long,
+                                                     "/w/fg/trial.toml", "/w/fg open/trial.toml"])
         self.assertEqual([c["elapsed"] for c in got[:2]], ["00:10", "1-02:03:04"])
+
+    def test_a_foreground_console_is_listed_and_stopped_as_any_other(self):
+        """`console open --foreground` goes on as `console serve <absolute trial> --foreground`: a console
+        in a terminal is in the list with its folder and link, a second ask reuses it, and stop --all
+        stops it; the terminal then gets a last line and exit code 0."""
+        folder = self.tmp / "my trials" / "x"
+        trial = console.copy_demo(folder)
+        ask = [sys.executable, str(AJX), "console", "open", "my trials/x", "--foreground", "--no-open"]
+        proc = subprocess.Popen(ask, cwd=self.tmp, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+        self.procs.append(proc)
+        self.addCleanup(proc.stdout.close)
+        info = _until(lambda: console.server_info(trial), 30)
+        self.assertEqual((info["pid"], info.get("foreground")), (proc.pid, True))
+        self._only(proc.pid)
+        got = console.list_consoles()
+        self.assertEqual([(c["pid"], c["trial"], c["url"], c["started_at"], c["short"]) for c in got],
+                         [(proc.pid, str(trial), info["url"], info["started_at"], console._short(folder))])
+        for again in (ask, ask[:5] + ask[6:]):   # with and without --foreground
+            res = subprocess.run(again, cwd=self.tmp, capture_output=True, text=True, timeout=60)
+            self.assertEqual((res.returncode, res.stderr), (0, ""))
+            self.assertIn(f"AJX Console: {info['url']}\nAlready running in a terminal (pid {proc.pid}); it stops after "
+                          "30 idle minutes, with Ctrl-C there or with: ajx console stop ", res.stdout)
+            self.assertEqual("Not started in this terminal: one trial has one console. Stop that one first to serve "
+                             "here.\n" in res.stdout, "--foreground" in again)
+            self.assertEqual(console.server_info(trial)["pid"], proc.pid, "a second server took the trial")
+        results = console.stop_all(timeout=5)
+        self.assertEqual([(c["pid"], outcome) for c, outcome, _ in results], [(proc.pid, "stopped")])
+        self.assertEqual(proc.wait(10), 0)
+        said = proc.stdout.read()
+        self.assertEqual(said, f"AJX Console: {info['url']}\nPress Ctrl-C to stop it; runs keep going.\n"
+                               "AJX Console stopped; runs keep going.\n")
+
+    def test_a_foreground_console_names_the_real_trial_in_every_spelling(self):
+        """What `console open --foreground` becomes, with a stand-in for the exec: nothing is started."""
+        folder = self.tmp / "my trials" / "x"
+        trial = console.copy_demo(folder)
+        cli = _cli()
+
+        class Became(Exception):
+            pass
+
+        def execv(path, argv):
+            raise Became(path, argv)
+        cases = [
+            (folder, ["open", ".", "--foreground"], ["--port", "0", "--foreground", "--open"]),
+            (self.tmp, ["open", "my trials/x", "--foreground", "--no-open"], ["--port", "0", "--foreground"]),
+            (self.tmp, ["open", "--foreground", "my trials/x/trial.toml", "--no-open"], ["--port", "0", "--foreground"]),
+            (folder.parent, ["open", "--no-open", "--port", "7123", "--foreground", "x"], ["--port", "7123", "--foreground"]),
+            (self.tmp, ["my trials/x/../x", "--foreground", "--no-open"], ["--port", "0", "--foreground"]),
+        ]
+        cwd = os.getcwd()
+        self.addCleanup(os.chdir, cwd)
+        for where, args, tail in cases:
+            os.chdir(where)
+            with self.subTest(args), mock.patch.object(cli.os, "execv", execv), self.assertRaises(Became) as became:
+                cli.main(["console", *args])
+            path, argv = became.exception.args
+            self.assertEqual((path, argv), (sys.executable, [sys.executable, str(console.AJX_BIN), "console", "serve",
+                                                             str(trial), *tail]))
+        os.chdir(self.tmp)
+        with mock.patch.object(cli.os, "execv", execv), contextlib.redirect_stderr(io.StringIO()) as err:
+            self.assertEqual(cli.main(["console", "open", "nowhere", "--foreground"]), 2)
+        self.assertIn("trial file not found", err.getvalue())
+        self.assertFalse(console._server_path(trial).exists())
 
     def test_list_shows_a_console_with_a_long_path_when_the_terminal_is_narrow(self):
         dest = self.tmp

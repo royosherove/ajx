@@ -859,14 +859,31 @@ def _dump(data):
 
 
 def _console_open(trial, args):
-    if getattr(args, "foreground", False):
-        return consolemod.serve(trial, port=args.port, open_browser=not args.no_open,
-                                announce=lambda url: print(f"AJX Console: {url}\nPress Ctrl-C to stop it; runs keep going."))
+    foreground = getattr(args, "foreground", False)
+    if foreground:
+        trial = consolemod.trial_file(trial)
+        if not consolemod.server_info(trial):
+            # It goes on as `ajx console serve <absolute trial> ... --foreground`, in this terminal and
+            # under this pid, so `console list` and `stop --all` see it.
+            argv = consolemod.foreground_argv(trial, args.port, not args.no_open)
+            sys.stdout.flush()
+            sys.stderr.flush()
+            try:
+                os.execv(argv[0], argv)
+            except OSError as exc:
+                raise consolemod.ConsoleError(f"the console did not start: {exc}")
+        # One console serves this trial already: it is reused, as without the flag.
     info = consolemod.open_console(trial, port=getattr(args, "port", 0), open_browser=not args.no_open)
     where = consolemod._short(consolemod.trial_file(trial).parent)
     print(f"AJX Console: {info['url']}")
-    print(("Started" if info.get("started") else "Already running") + f" in the background (pid {info['pid']}); "
-          f"it stops after 30 idle minutes or with: ajx console stop {where}")
+    started, stops = "Already running in the background", "it stops after 30 idle minutes or with"
+    if info.get("started"):
+        started = "Started in the background"
+    elif info.get("foreground"):
+        started, stops = "Already running in a terminal", "it stops after 30 idle minutes, with Ctrl-C there or with"
+    print(f"{started} (pid {info['pid']}); {stops}: ajx console stop {where}")
+    if foreground:
+        print("Not started in this terminal: one trial has one console. Stop that one first to serve here.")
     print("Closing the page, this terminal or the chat never stops a run.")
     print(f"Agents catch up with: ajx console since {where} --cursor 0")
     others = [c for c in consolemod.list_consoles() if c["pid"] != info["pid"]]
@@ -929,8 +946,13 @@ def cmd_console(args):
     if act == "open":
         return _console_open(args.trial, args)
     if act == "serve":
-        return consolemod.serve(args.trial, port=args.port, open_browser=args.open,
-                                announce=lambda url: print(f"serving {url}", flush=True))
+        if not args.foreground:
+            return consolemod.serve(args.trial, port=args.port, open_browser=args.open,
+                                    announce=lambda url: print(f"serving {url}", flush=True))
+        code = consolemod.serve(args.trial, port=args.port, open_browser=args.open, foreground=True, announce=lambda url: print(
+            f"AJX Console: {url}\nPress Ctrl-C to stop it; runs keep going.", flush=True))
+        print("AJX Console stopped; runs keep going.", flush=True)
+        return code
     if act == "stop":
         if args.trial == "all" and not Path("all").exists():
             args.all = True
@@ -1095,6 +1117,7 @@ def main(argv=None):
     c.add_argument("--port", type=int, default=0)
     c = acts.add_parser("serve", help="internal: serve in this process (`open` starts it in the background)")
     c.add_argument("trial"); c.add_argument("--port", type=int, default=0); c.add_argument("--open", action="store_true")
+    c.add_argument("--foreground", action="store_true")
     c = acts.add_parser("stop", help="stop this trial's console server, or every one with --all (never a run)",
                         description="Stop console servers. Runs keep going; reopen a console with `ajx console open`.")
     c.__class__ = _StopParser

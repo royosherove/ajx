@@ -96,6 +96,9 @@ func TestListTakesOnlyThisUsersRealConsoles(t *testing.T) {
 		fmt.Sprintf("  102 %5d S 1-02:03:04 /usr/bin/python3 /home/u/.claude/skills/ajx/bin/ajx console serve /w/py/trial.toml --port 0", me),
 		fmt.Sprintf("  103 %5d S    00:11 /opt/Python.app/Contents/MacOS/Python -I /skills/ajx/bin/ajx console serve /w/mac/trial.toml --port 7001", me),
 		fmt.Sprintf("  104 %5d S    00:12 ajx console serve %s --port 0", me, long),
+		// Started with `console open --foreground`:
+		fmt.Sprintf("  105 %5d S+   00:12 /usr/local/bin/ajx console serve /w/fg/trial.toml --port 0 --foreground", me),
+		fmt.Sprintf("  106 %5d S+   00:12 /usr/bin/python3 /s/bin/ajx console serve /w/fg open/trial.toml --port 7002 --foreground --open", me),
 		// Not consoles of this user:
 		fmt.Sprintf("  201 %5d S    00:13 /usr/local/bin/ajx console serve /w/theirs/trial.toml --port 0", other),
 		fmt.Sprintf("  202 %5d S    00:14 bash -c ajx console serve /w/wrapped/trial.toml --port 0; echo done", me),
@@ -109,6 +112,10 @@ func TestListTakesOnlyThisUsersRealConsoles(t *testing.T) {
 		fmt.Sprintf("  214 %5d Z+   00:00 /usr/local/bin/ajx console serve /w/zombie/trial.toml --port 0", me),
 		fmt.Sprintf("  210 %5d S    00:20 ajx console serve", me),
 		fmt.Sprintf("  211 %5d S    00:21 ajx console open /w/go --foreground", me),
+		fmt.Sprintf("  219 %5d S    00:21 sh -c : ajx console open /w/go --foreground", me),
+		fmt.Sprintf("  220 %5d S    00:21 sh -c : ajx console serve /w/go/trial.toml --port 0 --foreground", me),
+		fmt.Sprintf("  221 %5d S    00:21 timeout 60 ajx console serve /w/go/trial.toml --port 0 --foreground", me),
+		fmt.Sprintf("  222 %5d S    00:21 /usr/local/bin/ajx console serve /w/theirs/trial.toml --port 0 --foreground", other),
 		fmt.Sprintf("  212 %5d S    00:22 /usr/bin/python3 /tools/other console serve /w/x/trial.toml", me),
 		fmt.Sprintf("    1 %5d S    00:23 ajx console serve /w/init/trial.toml", me),
 		fmt.Sprintf("  215 %5d S    00:25 python3 -m ajx console serve /w/module/trial.toml", me),
@@ -121,8 +128,11 @@ func TestListTakesOnlyThisUsersRealConsoles(t *testing.T) {
 	}
 	cannedPS(t, strings.Join(rows, "\n")+"\n")
 	got := ListConsoles()
-	if pids := pidsOf(got); !reflect.DeepEqual(pids, []int{101, 102, 103, 104}) {
+	if pids := pidsOf(got); !reflect.DeepEqual(pids, []int{101, 102, 103, 104, 105, 106}) {
 		t.Fatalf("listed %v", pids)
+	}
+	if got[4]["trial"] != "/w/fg/trial.toml" || got[5]["trial"] != "/w/fg open/trial.toml" {
+		t.Fatalf("foreground rows %v", got[4:])
 	}
 	if got[0]["trial"] != "/w/go/trial.toml" || got[0]["elapsed"] != "00:10" || got[1]["elapsed"] != "1-02:03:04" ||
 		got[2]["trial"] != "/w/mac/trial.toml" || got[3]["trial"] != long {
@@ -296,5 +306,47 @@ func TestStopAllSendsNoSignalWhenTheSecondLookFails(t *testing.T) {
 	if len(*sent) != 0 || len(results) != 1 || results[0].Outcome != "failed" ||
 		results[0].Why != "the process table could not be read, so no signal was sent" {
 		t.Fatalf("signalled %v, results %+v", *sent, results)
+	}
+}
+
+// `console open --foreground` goes on as ForegroundArgv: a console in a
+// terminal is in the list with its folder and link, and stop --all stops it.
+func TestAForegroundConsoleIsListedAndStoppedAsAnyOther(t *testing.T) {
+	saved := stopWait
+	stopWait = 4 * time.Second // a real console may take seconds to shut down
+	t.Cleanup(func() { stopWait = saved })
+	d := newDemo(t, "0")
+	argv := ForegroundArgv(d.trial, 0, false)
+	cmd := exec.Command(argv[0], argv[1:]...)
+	cmd.Dir = t.TempDir() // a terminal that stands in another folder
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan struct{})
+	go func() { _ = cmd.Wait(); close(done) }()
+	t.Cleanup(func() { _ = cmd.Process.Kill(); <-done })
+	pid := cmd.Process.Pid
+	var info M
+	until(t, 15*time.Second, func() bool { info = ServerInfo(d.trial); return info != nil })
+	if info["pid"] != pid || info["foreground"] != true {
+		t.Fatalf("server.json %v, want pid %d in the foreground", info, pid)
+	}
+	onlyPids(t, pid)
+	got := ListConsoles()
+	if len(got) != 1 || got[0]["pid"] != pid || got[0]["trial"] != d.trial || got[0]["url"] != info["url"] ||
+		got[0]["started_at"] != info["started_at"] || got[0]["short"] != Short(filepath.Dir(d.trial)) {
+		t.Fatalf("listed %v, want the foreground console %d of %s", got, pid, d.trial)
+	}
+	results := StopAll(nil)
+	if len(results) != 1 || results[0].Outcome != "stopped" || results[0].Console["pid"] != pid {
+		t.Fatalf("stop --all: %+v", results)
+	}
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the foreground console still runs")
+	}
+	if !cmd.ProcessState.Success() {
+		t.Fatalf("it ended with %v", cmd.ProcessState)
 	}
 }

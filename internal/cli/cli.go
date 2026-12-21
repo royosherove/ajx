@@ -204,6 +204,7 @@ func BuildParser() *Parser {
 	c.Pos("trial", "")
 	c.IntOpt("--port", "", "", 0)
 	c.Flag("--open", "")
+	c.Flag("--foreground", "")
 	c = on(acts.Add("stop", "stop this trial's console server, or every one with --all (never a run)"), cmdConsole)
 	c.Description = "Stop console servers. Runs keep going; reopen a console with `ajx console open`."
 	c.OptPos("trial", "trial.toml or its directory; `all` is the same as --all")

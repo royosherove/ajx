@@ -752,6 +752,13 @@ func Serve(trial string, o ServeOpts) error {
 			}
 		}
 	}()
+	if o.Foreground {
+		s.info["foreground"] = true
+		if err := writePrivate(serverPath(s.app.trial), s.info); err != nil {
+			s.ln.Close()
+			return err
+		}
+	}
 	link := util.S(s.info["url"])
 	if o.Announce != nil {
 		o.Announce(link)
@@ -797,6 +804,19 @@ func tailLines(path string, n int) []string {
 		lines = lines[len(lines)-n:]
 	}
 	return lines
+}
+
+// ForegroundArgv is the command that serves trial (an absolute trial file) in
+// the terminal: the `console serve` line of a background console plus
+// --foreground. `console open --foreground` becomes this command, so the
+// process table shows a foreground console as it shows any other, with an
+// absolute trial path, and list, stop and stop --all need no second rule.
+func ForegroundArgv(trial string, port int, openBrowser bool) []string {
+	argv := append(ajxCommand(), "console", "serve", trial, "--port", strconv.Itoa(port), "--foreground")
+	if openBrowser {
+		argv = append(argv, "--open")
+	}
+	return argv
 }
 
 // OpenConsole reuses this trial's console or starts one in the background
