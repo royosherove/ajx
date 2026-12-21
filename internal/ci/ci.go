@@ -288,6 +288,10 @@ func (s *Session) run(ctx context.Context) int {
 		s.paths.junit = filepath.Join(out, "junit.xml")
 	}
 	s.mu.Unlock()
+	// --output may name the fixture itself; refuse before the folder is claimed.
+	if err := runner.CheckFixture(sp, runner.MatrixOpts{}); err != nil {
+		return s.refuseOutput(err)
+	}
 	if s.lock == nil {
 		if err := s.claimOutput(out); err != nil {
 			return s.refuseOutput(err)

@@ -4,6 +4,7 @@ import os
 import random
 import re
 import shlex
+import tempfile
 import tomllib
 from pathlib import Path
 
@@ -279,6 +280,9 @@ def _load(path, raw, cleanup_only, readiness):
         except (TypeError, ValueError) as exc:
             raise SpecError(f"cell {cell['id']}: {exc}") from exc
     auth_for(spec, {"id": "reporter", "harness": reporter["harness"], "auth": reporter.get("auth")})
+    if not cleanup_only:
+        problem = fixture_problem(spec)
+        _need(not problem, problem)
     return spec
 
 
@@ -477,3 +481,114 @@ def run_plan(spec, only_cells=None):
         rng.shuffle(order)
         plan += [(c, rep) for c in order]
     return plan
+
+
+# The fixture copy. task.fixture_dir is copied into every fresh workspace, and a trial may live inside its
+# own fixture (`ajx init trials/x --fixture .`). The folders ajx itself writes are then inside the fixture
+# too, and a copy that took them along would hold every earlier attempt, grow with each run and show one
+# attempt the reports of another. So the copy leaves ajx's own folders out, and refuses the two layouts that
+# cannot be copied at all: a fixture that is one of ajx's folders, and a link that leads back to a folder
+# that holds it.
+
+def _inside(path, folder):
+    """Whether path is folder or below it. Both are resolved paths."""
+    return path == folder or path.startswith(folder.rstrip(os.sep) + os.sep)
+
+
+def _own_folders(spec):
+    """The folders ajx writes for this trial, resolved: the output folder, the default report folder and the
+    console's state folder beside the trial file, the workspace root and the temp folder."""
+    base = Path(spec.get("path") or ".").parent
+    return (str(Path(spec["trial"]["output_dir"]).resolve()), str((base / "ajx-reports").resolve()),
+            str((base / ".ajx-console").resolve()), str(Path(spec["trial"]["workspace_root"]).resolve()),
+            str(Path(tempfile.gettempdir()).resolve()))
+
+
+def fixture_problem(spec):
+    """Names the setting to change when task.fixture_dir is itself a folder ajx writes into; "" when the
+    trial has no such fault. It reads no folder, so every command can ask."""
+    fixture = spec["task"].get("fixture_dir")
+    if not fixture:
+        return ""
+    fixture = str(Path(fixture).resolve())
+    output, _, _, workspaces, temp = _own_folders(spec)
+    if fixture == output:
+        return (f"task.fixture_dir and trial.output_dir are the same folder ({fixture}): reports would be written "
+                "into the files every workspace starts from; set trial.output_dir to another folder")
+    if fixture == workspaces:
+        return (f"task.fixture_dir and trial.workspace_root are the same folder ({fixture}): workspaces would be "
+                "made inside the files they are copied from; set trial.workspace_root to another folder")
+    if fixture == temp:
+        return (f"task.fixture_dir is the temp folder ({fixture}): ajx keeps its own temporary files there; "
+                "set TMPDIR to another folder, or task.fixture_dir to a folder inside it")
+    return ""
+
+
+def fixture_filter(spec, dst=None):
+    """Checks that task.fixture_dir can be copied and returns the `ignore` function of shutil.copytree for
+    that copy. Left out: ajx's own folders when they are inside the fixture or a link in it leads to them,
+    and dst, the copy's own target. A link that leads back to a folder that holds it is a SpecError: the copy
+    follows links and would never end. The check reads names only and writes nothing."""
+    fixture = spec["task"].get("fixture_dir")
+    if not fixture:
+        return lambda folder, names: ()
+    problem = fixture_problem(spec)
+    _need(not problem, problem)
+    fixture = str(Path(fixture).resolve())
+    output, reports, console, workspaces, temp = _own_folders(spec)
+    # A fixture inside the first three (an archived workspace used as the next starting point) is the
+    # person's choice and is copied whole. The shared folders are left out only where the fixture holds them.
+    own = [d for d in (output, reports, console) if not _inside(fixture, d)]
+    own += [d for d in (workspaces, temp) if d != fixture and _inside(d, fixture)]
+    if dst:
+        own.append(str(Path(dst).resolve()))
+
+    def left_out(real):
+        return any(_inside(real, d) for d in own)
+
+    open_folders = set()
+
+    def walk(folder, real, rel):
+        try:
+            entries = sorted(os.scandir(folder), key=lambda e: e.name)
+        except OSError:
+            return  # the copy reports what it cannot read
+        open_folders.add(real)
+        try:
+            for entry in entries:
+                target = os.path.join(real, entry.name)
+                try:
+                    if entry.is_symlink():
+                        if not entry.is_dir():
+                            continue
+                        target = os.path.realpath(entry.path, strict=True)
+                    elif not entry.is_dir():
+                        continue
+                except OSError:
+                    continue
+                if left_out(target):
+                    continue
+                name = f"{rel}/{entry.name}" if rel else entry.name
+                _need(target not in open_folders,
+                      f"task.fixture_dir has a link that leads back to a folder that holds it: {name} in {fixture}. "
+                      "ajx copies what a link points at, so this copy would never end; remove the link or choose "
+                      "another task.fixture_dir")
+                walk(entry.path, target, name)
+        finally:
+            open_folders.discard(real)
+
+    walk(fixture, fixture, "")
+
+    def ignore(folder, names):
+        out = []
+        for name in names:
+            path = os.path.join(folder, name)
+            if os.path.islink(path) or os.path.isdir(path):
+                try:
+                    if left_out(os.path.realpath(path, strict=True)):
+                        out.append(name)
+                except OSError:
+                    pass
+        return out
+
+    return ignore

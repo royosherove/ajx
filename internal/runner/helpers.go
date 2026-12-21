@@ -131,9 +131,10 @@ func firstLine(text string, n int) string {
 
 // ---------------------------------------------------------------- copying
 
-// copyTree is shutil.copytree(src, dst, dirs_exist_ok=True): symlinks are
-// followed (their targets copied), file modes and times preserved.
-func copyTree(src, dst string) error {
+// copyTree is shutil.copytree(src, dst, dirs_exist_ok=True, ignore=...):
+// symlinks are followed (their targets copied), file modes and times
+// preserved. A folder or link that leaveOut names is not copied.
+func copyTree(src, dst string, leaveOut func(path string) bool) error {
 	st, err := os.Stat(src)
 	if err != nil {
 		return err
@@ -154,8 +155,11 @@ func copyTree(src, dst string) error {
 		if err != nil {
 			return err
 		}
+		if (info.IsDir() || e.Type()&os.ModeSymlink != 0) && leaveOut(s) {
+			continue
+		}
 		if info.IsDir() {
-			if err := copyTree(s, d); err != nil {
+			if err := copyTree(s, d, leaveOut); err != nil {
 				return err
 			}
 			continue

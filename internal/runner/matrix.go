@@ -33,12 +33,25 @@ func RunMatrix(ctx context.Context, sp M, o MatrixOpts) (M, error) {
 	if util.Truthy(sp["_cleanup_only"]) && !isDir(util.S(util.Get(sp, "trial", "output_dir"))) {
 		return nil, spec.Errorf("cleanup requires an existing matrix output directory")
 	}
+	if err := CheckFixture(sp, o); err != nil {
+		return nil, err
+	}
 	l, err := AcquireMatrixLock(util.S(util.Get(sp, "trial", "output_dir")))
 	if err != nil {
 		return nil, err
 	}
 	defer l.Close()
 	return RunMatrixLocked(ctx, sp, o, l)
+}
+
+// CheckFixture refuses a fixture that cannot be copied before a run makes its
+// output folder, so the refusal leaves nothing behind. Cleanup copies nothing.
+func CheckFixture(sp M, o MatrixOpts) error {
+	if util.Truthy(sp["_cleanup_only"]) || CleanupOnly(o.Stages) {
+		return nil
+	}
+	_, err := spec.FixtureFilter(sp, "")
+	return err
 }
 
 // matrixInspection is a read-only snapshot taken while the caller holds the

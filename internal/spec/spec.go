@@ -836,6 +836,11 @@ func Load(path string, o LoadOpts) (M, error) {
 	if _, err := AuthFor(spec, M{"id": "reporter", "harness": reporter["harness"], "auth": reporter["auth"]}, ""); err != nil {
 		return nil, err
 	}
+	if !cleanupOnly {
+		if problem := FixtureProblem(spec); problem != "" {
+			return nil, Errorf("%s", problem)
+		}
+	}
 	return spec, nil
 }
 

@@ -119,6 +119,16 @@ The native CLI's `--check` and `--template` write an active check; a template's
 check is only a start, so make it test the real outcome.
 When the task calls for fictional input, prepare a small fixture and reference
 it with `task.fixture_dir`; keep the observable expected result in the check.
+What the fixture copy leaves out: AJX copies every file of the fixture into
+each fresh workspace and follows links. It leaves out only the folders it
+writes itself, when they are inside the fixture or a link in it leads to them:
+`trial.output_dir`, the `ajx-reports` and `.ajx-console` folders beside
+`trial.toml`, `trial.workspace_root` and the temp folder (`TMPDIR`). So a trial
+may live inside the repository it uses as its fixture, and each attempt still
+starts from the same files; a folder of the user's own named `ajx-reports` or
+`runs` anywhere else is copied. A trial is refused, with the setting to change,
+when the fixture is itself the output folder, the workspace root or the temp
+folder, or holds a link that leads back to a folder that holds it.
 Do not ask the user to supply fictional records you can construct from the brief.
 Record the product version source without inspecting defects or solving the task.
 
