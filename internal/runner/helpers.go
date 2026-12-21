@@ -287,11 +287,15 @@ func treeCovers(src, old string) bool {
 	if err != nil {
 		return false
 	}
-	if _, err := os.Lstat(src); err != nil {
+	in, err := os.Lstat(src)
+	if err != nil {
 		return false
 	}
 	if !st.IsDir() {
 		return true
+	}
+	if !in.IsDir() { // a link to a folder holds nothing itself
+		return false
 	}
 	entries, err := os.ReadDir(old)
 	if err != nil {

@@ -89,6 +89,24 @@ class ArchiveSafetyTest(unittest.TestCase):
             self.assertFalse((self.run_dir / "workspace.partial").exists(), step)
 
     @unittest.skipIf(os.geteuid() == 0, "root removes anything")
+    def test_finishes_once_the_original_can_be_removed(self):
+        path = self.trial(WORKER_FILES + "; chmod 555 .")
+        state, _ = self.go(path, STAGES)
+        original = Path(state["paths"]["workspace"])
+        if original.exists():
+            original.chmod(0o755)
+            extra = original / "made-later.txt"  # a file the copy does not hold keeps the original in place
+            extra.write_text("later\n")
+            state, _ = self.go(path, ["archive"])
+            self.assertTrue(extra.exists())
+            self.assertIn("holds files the copy lacks", state["stages"]["archive"]["error"])
+            extra.unlink()
+        state, _ = self.go(path, ["archive"])
+        self.assertEqual(state["stages"]["archive"]["status"], "done")
+        self.assertFalse(original.exists())
+        self.check_archived_copy("after the fix by hand")
+
+    @unittest.skipIf(os.geteuid() == 0, "root removes anything")
     def test_goes_on_to_the_other_folders_when_one_original_cannot_be_removed(self):
         state, _ = self.go(self.trial(WORKER_FILES + "; chmod 555 ."), STAGES)
         self.assertEqual(state["archived"]["config_dir"], str(self.run_dir / "harness-config"))
@@ -126,6 +144,32 @@ class ArchiveSafetyTest(unittest.TestCase):
         self.assertEqual((aside / "only-in-the-copy.txt").read_text(), "earlier\n")
         self.assertEqual((self.run_dir / "workspace" / "top.txt").read_text(), "top\n")
         self.assertTrue(any(str(aside) in line for line in logs), logs)
+        self.assertEqual(read_json(self.run_dir / "state.json")["archive_kept"], [str(aside)])
+
+    @unittest.skipIf(os.geteuid() == 0, "root removes anything")
+    def test_rerun_does_not_trust_a_link_where_the_copy_was(self):
+        # A recorded copy swapped for a link (here: to the original itself) is no copy.
+        path = self.trial(WORKER_FILES + "; chmod 555 .")
+        state, _ = self.go(path, STAGES)
+        original = Path(state["paths"]["workspace"])
+        if not original.exists():
+            self.skipTest("a read-only folder can be renamed here; nothing is left behind")
+        original.chmod(0o755)
+        shutil.rmtree(original)
+        (self.run_dir / "workspace").chmod(0o755)
+        os.rename(self.run_dir / "workspace", original)
+        os.symlink(original, self.run_dir / "workspace")
+        self.go(path, ["archive"])
+        self.assertFalse((self.run_dir / "workspace").is_symlink())
+        self.check_archived_copy("after the link")
+
+    def test_a_workspace_the_worker_swapped_for_a_link_is_archived_without_an_error(self):
+        root = self.other_filesystem()
+        script = WORKER_FILES + "; d=$(pwd); cd ..; mv $d $d.real; ln -s $d.real $d"
+        state, _ = self.go(self.trial(script, root), STAGES)
+        self.assertEqual(state["stages"]["archive"]["status"], "done")
+        self.assertFalse(os.path.lexists(state["paths"]["workspace"]))
+        self.assertTrue((self.run_dir / "workspace").is_symlink())
 
     def test_replaces_an_earlier_copy_that_holds_nothing_more(self):
         path = self.trial("echo top > top.txt; echo more > more.txt")

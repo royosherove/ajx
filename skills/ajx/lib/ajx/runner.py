@@ -350,11 +350,17 @@ def _remove_own_tree(path):
         if os.path.lexists(path):
             os.unlink(path)
         return
-    for folder, _dirs, _files in os.walk(path):
+    def unlock(folder):
         try:
             os.chmod(folder, 0o700)
         except OSError:
             pass
+
+    unlock(path)
+    for folder, dirs, _files in os.walk(path):  # a folder must be readable before the walk lists it
+        for name in dirs:
+            if not os.path.islink(os.path.join(folder, name)):
+                unlock(os.path.join(folder, name))
     shutil.rmtree(path)
 
 
@@ -365,6 +371,8 @@ def _tree_covers(src, old):
         return False
     if os.path.islink(old) or not os.path.isdir(old):
         return True
+    if os.path.islink(src) or not os.path.isdir(src):  # a link to a folder holds nothing itself
+        return False
     try:
         names = os.listdir(old)
     except OSError:
@@ -383,9 +391,9 @@ def _free_name(prefix):
 def _archive_left_message(run_dir, left):
     """What a finished copy left behind (Go runner.archiveLeftMessage)."""
     return (f"the run's files are complete in {run_dir}, but the original could not be removed: "
-            f"{', '.join(left)}. Nothing is lost. Remove it by hand (files made by another user, such as "
-            "root in a container, need that user). Running the same command again is safe: it only tries "
-            "the removal again.")
+            f"{', '.join(left)}. Nothing is lost. Remove it by hand (read-only folders need `chmod -R u+w` first; "
+            "files made by another user, such as root in a container, need that user). Running the same command again "
+            "is safe: it only tries the removal again.")
 
 
 class Run:
@@ -941,7 +949,8 @@ class Run:
             target = str(self.run_dir / dest)
             # A recorded copy is complete: an earlier archive made it and then could not
             # remove the original. What is left of that original must never replace it.
-            copied = moved.get(key) == target and os.path.lexists(target)
+            # (prepare clears the record, so it always belongs to these originals.)
+            copied = bool(moved.get(key)) and os.path.isdir(target) and not os.path.islink(target)
             if not copied:
                 if os.path.lexists(target):
                     # A copy the state does not know. Remove it only when nothing is in it
@@ -951,19 +960,28 @@ class Run:
                     else:
                         aside = _free_name(f"{target}.previous-")
                         os.rename(target, aside)
+                        self.state["archive_kept"] = [*(self.state.get("archive_kept") or []), aside]
                         self.log(f"[{self.run_id}] archive: an earlier copy holds files the folder coming in lacks; "
                                  f"kept it as {aside}")
                 try:
                     copied = _move_tree(src, target)
                 except OSError as exc:  # shutil.Error is an OSError
-                    raise RuntimeError(f"could not move {src} into the run folder: {exc}. "
-                                       "Nothing was removed: the folder is still there.") from exc
+                    message = f"could not move {src} into the run folder: {exc}. That folder is untouched."
+                    if left:
+                        message += " Also: " + _archive_left_message(self.run_dir, left)
+                    raise RuntimeError(message) from exc
+            if moved.get(key) != target:
                 moved[key] = target
                 self.state["archived"] = dict(moved)
                 self.save()  # Keep moved evidence findable even if a later cleanup step fails.
-            if copied:
+            if copied and not _tree_covers(target, src):
+                left.append(f"{src} (it holds files the copy lacks)")
+            elif copied:
                 try:
-                    shutil.rmtree(src)
+                    if os.path.islink(src):
+                        os.unlink(src)
+                    else:
+                        shutil.rmtree(src)
                 except OSError as exc:
                     reason = "permission denied" if isinstance(exc, PermissionError) else str(exc)
                     left.append(f"{src} ({reason})")

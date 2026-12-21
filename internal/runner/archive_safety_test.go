@@ -130,6 +130,44 @@ func TestArchiveRerunKeepsTheCompleteCopyWhenTheOriginalCannotBeRemoved(t *testi
 	}
 }
 
+// Once the person makes the original removable, the same command finishes the archive.
+func TestArchiveFinishesOnceTheOriginalCanBeRemoved(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root removes anything")
+	}
+	tmp := resolvePath(t.TempDir())
+	unlock(t, tmp)
+	path := archiveTrial(t, tmp, filepath.Join(tmp, "ws"), workerFiles+"; chmod 555 .")
+	goMatrix(t, path, archiveStages)
+	runDir := filepath.Join(tmp, "ajx-reports", "p", "t", "runs", "s-r1")
+	st := readMapT(t, filepath.Join(runDir, "state.json"))
+	original := util.S(util.Get(st, "paths", "workspace"))
+	if exists(original) {
+		if err := os.Chmod(original, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		// A file the copy does not hold keeps the original in place.
+		extra := filepath.Join(original, "made-later.txt")
+		if err := os.WriteFile(extra, []byte("later\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		goMatrix(t, path, []string{"archive"})
+		st = readMapT(t, filepath.Join(runDir, "state.json"))
+		if message := util.S(util.Get(st, "stages", "archive", "error")); !exists(extra) || !strings.Contains(message, "holds files the copy lacks") {
+			t.Fatalf("an original with a file the copy lacks: exists=%v %q", exists(extra), message)
+		}
+		if err := os.Remove(extra); err != nil {
+			t.Fatal(err)
+		}
+	}
+	goMatrix(t, path, []string{"archive"})
+	st = readMapT(t, filepath.Join(runDir, "state.json"))
+	if util.Get(st, "stages", "archive", "status") != "done" || exists(original) {
+		t.Fatalf("archive: %v, original exists: %v", util.Get(st, "stages", "archive"), exists(original))
+	}
+	checkArchivedCopy(t, "after the fix by hand", runDir)
+}
+
 // A failed source removal must not stop the other folders from being archived.
 func TestArchiveGoesOnToTheOtherFoldersWhenOneOriginalCannotBeRemoved(t *testing.T) {
 	if os.Geteuid() == 0 {
@@ -221,6 +259,49 @@ func TestArchiveSetsAsideAnEarlierCopyThatHoldsMore(t *testing.T) {
 	}
 	if data, _ := os.ReadFile(filepath.Join(runDir, "workspace", "top.txt")); string(data) != "top\n" {
 		t.Fatalf("the workspace was not archived: %q", data)
+	}
+	st := readMapT(t, filepath.Join(runDir, "state.json"))
+	if kept := util.Strings(st["archive_kept"]); len(kept) != 1 || kept[0] != filepath.Join(runDir, "workspace.previous-1") {
+		t.Fatalf("the state does not list the kept copy: %v", st["archive_kept"])
+	}
+}
+
+// A recorded copy that was swapped for a link (here: to the original itself)
+// is no copy: the rerun must not remove the original on its word.
+func TestArchiveRerunDoesNotTrustALinkWhereTheCopyWas(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root removes anything")
+	}
+	tmp := resolvePath(t.TempDir())
+	unlock(t, tmp)
+	path := archiveTrial(t, tmp, filepath.Join(tmp, "ws"), workerFiles+"; chmod 555 .")
+	goMatrix(t, path, archiveStages)
+	runDir := filepath.Join(tmp, "ajx-reports", "p", "t", "runs", "s-r1")
+	st := readMapT(t, filepath.Join(runDir, "state.json"))
+	original := util.S(util.Get(st, "paths", "workspace"))
+	if !exists(original) {
+		t.Skip("a read-only folder can be renamed here; nothing is left behind")
+	}
+	// Python's removal stops at the first refusal, Go's goes on: put back what Go removed.
+	if err := os.Chmod(original, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := removeOwnTree(original); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(filepath.Join(runDir, "workspace"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(filepath.Join(runDir, "workspace"), original); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(original, filepath.Join(runDir, "workspace")); err != nil {
+		t.Fatal(err)
+	}
+	goMatrix(t, path, []string{"archive"})
+	checkArchivedCopy(t, "after the link", runDir)
+	if st, err := os.Lstat(filepath.Join(runDir, "workspace")); err != nil || !st.IsDir() {
+		t.Fatalf("the run folder holds a link, not the files: %v", err)
 	}
 }
 

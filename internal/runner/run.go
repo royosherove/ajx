@@ -1407,7 +1407,9 @@ func (r *Run) stageArchive() error {
 		target := filepath.Join(r.RunDir, dest)
 		// A recorded copy is complete: an earlier archive made it and then could not
 		// remove the original. What is left of that original must never replace it.
-		copied := util.S(moved[key]) == target && lexists(target)
+		// (prepare clears the record, so it always belongs to these originals.)
+		st, statErr := os.Lstat(target)
+		copied := util.S(moved[key]) != "" && statErr == nil && st.IsDir()
 		if !copied {
 			if lexists(target) {
 				// A copy the state does not know. Remove it only when nothing is in it
@@ -1421,13 +1423,20 @@ func (r *Run) stageArchive() error {
 					if err := os.Rename(target, aside); err != nil {
 						return err
 					}
+					r.State["archive_kept"] = append(util.List(r.State["archive_kept"]), aside)
 					r.Log(fmt.Sprintf("[%s] archive: an earlier copy holds files the folder coming in lacks; kept it as %s", r.RunID, aside))
 				}
 			}
 			var err error
 			if copied, err = moveTree(src, target); err != nil {
-				return runtimeErr("could not move %s into the run folder: %s. Nothing was removed: the folder is still there.", src, pyMessage(err))
+				message := fmt.Sprintf("could not move %s into the run folder: %s. That folder is untouched.", src, pyMessage(err))
+				if len(left) > 0 {
+					message += " Also: " + archiveLeftMessage(r.RunDir, left)
+				}
+				return runtimeErr("%s", message)
 			}
+		}
+		if util.S(moved[key]) != target {
 			moved[key] = target
 			r.State["archived"] = util.Copy(moved)
 			if err := r.save(); err != nil { // Keep moved evidence findable even if a later cleanup step fails.
@@ -1435,7 +1444,9 @@ func (r *Run) stageArchive() error {
 			}
 		}
 		if copied {
-			if err := os.RemoveAll(src); err != nil {
+			if !treeCovers(target, src) {
+				left = append(left, fmt.Sprintf("%s (it holds files the copy lacks)", src))
+			} else if err := os.RemoveAll(src); err != nil {
 				reason := err.Error()
 				if errors.Is(err, os.ErrPermission) {
 					reason = "permission denied"
@@ -1499,8 +1510,9 @@ func (r *Run) stageArchive() error {
 // runner._archive_left_message).
 func archiveLeftMessage(runDir string, left []string) string {
 	return "the run's files are complete in " + runDir + ", but the original could not be removed: " +
-		strings.Join(left, ", ") + ". Nothing is lost. Remove it by hand (files made by another user, such as " +
-		"root in a container, need that user). Running the same command again is safe: it only tries the removal again."
+		strings.Join(left, ", ") + ". Nothing is lost. Remove it by hand (read-only folders need `chmod -R u+w` first; " +
+		"files made by another user, such as root in a container, need that user). Running the same command again " +
+		"is safe: it only tries the removal again."
 }
 
 // freeName returns prefix plus the first number no file has yet.
