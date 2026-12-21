@@ -239,7 +239,18 @@ func (s *Session) run(ctx context.Context) int {
 		}
 	}
 	s.mu.Unlock()
+	if code, ok := s.refuseInputAsArtifact(); !ok {
+		return code
+	}
 	if o.Output != "" {
+		// Before the folder is claimed: a refusal for any reason must not put
+		// its result files among the trial's own.
+		if problem := spec.OutputDirProblem(o.Trial, "", abs(o.Output)); problem != "" {
+			s.mu.Lock()
+			s.paths.out = abs(o.Output) // a refused output folder gets no result file
+			s.mu.Unlock()
+			return s.refuseOutput(spec.Errorf("--output %s", problem))
+		}
 		if err := s.claimOutput(abs(o.Output)); err != nil {
 			return s.refuseOutput(err)
 		}
@@ -279,6 +290,11 @@ func (s *Session) run(ctx context.Context) int {
 		out = util.S(util.Get(sp, "trial", "output_dir"))
 	}
 	util.MapOr(sp["trial"])["output_dir"] = out
+	if o.Output != "" {
+		if problem := spec.OutputDirProblem(util.S(sp["path"]), util.S(util.Get(sp, "task", "prompt_path")), out); problem != "" {
+			return s.refuseOutput(spec.Errorf("--output %s", problem))
+		}
+	}
 	s.mu.Lock()
 	s.paths.out = out
 	if s.paths.result == "" {
@@ -288,6 +304,9 @@ func (s *Session) run(ctx context.Context) int {
 		s.paths.junit = filepath.Join(out, "junit.xml")
 	}
 	s.mu.Unlock()
+	if code, ok := s.refuseInputAsArtifact(); !ok {
+		return code
+	}
 	if s.lock == nil {
 		if err := s.claimOutput(out); err != nil {
 			return s.refuseOutput(err)

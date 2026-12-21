@@ -6,6 +6,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"io"
 	"io/fs"
 	"os"
@@ -182,6 +183,10 @@ func copyFile(src, dst string, info os.FileInfo) error {
 		if info, err = os.Stat(src); err != nil {
 			return err
 		}
+	}
+	// Opening the target empties it: never do that to the file being read.
+	if target, err := os.Stat(dst); err == nil && os.SameFile(info, target) {
+		return fmt.Errorf("%s and %s are the same file", src, dst)
 	}
 	in, err := os.Open(src)
 	if err != nil {
