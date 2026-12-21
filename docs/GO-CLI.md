@@ -271,6 +271,13 @@ may appear within a schema version; existing fields keep their meaning.
 `doctor` ends with an explicit `READY` or `NOT READY` line; its JSON `ready`
 boolean carries the same verdict. Readiness covers the checked prerequisites,
 not authorization or a guarantee that the task will succeed.
+Both CLIs give the same verdict and exit code for the same setup. A program
+`doctor` starts (a harness's version command, a model or task identity
+command, a preflight) fails its check when it is missing, exits non-zero or
+does not answer within its time limit, whatever it printed; so does one that
+exits 0 and prints a credential error. The reporter's sign-in is checked like a
+cell's, and `trial.workspace_root` and `trial.output_dir` must be folders a run
+can write to (also with `--offline`).
 `doctor --offline` checks configuration only. It runs no sign-in, model or task
 identity, preflight or container-engine command, prints one `SKIPPED (--offline)`
 line for each check it left out, and never claims readiness: a passing run ends with
@@ -754,7 +761,9 @@ AJX_PARITY=1 go test ./internal/parity/ -run Parity -v    # needs Python 3.11+ (
 The parity tests build the Go binary and run both CLIs on synthetic inputs:
 `plugins`, usage errors and help, `init` (both scaffolds validate in both CLIs),
 `validate` and `doctor` on the bundled examples with fake harness binaries on
-`PATH`, `example`, `status` and `export` over a copy of `docs/example-report`,
+`PATH`, `doctor`'s verdict and exit code for each way a program it starts can
+fail (stand-ins on `PATH`; `AJX_PARITY_SLOW=1` adds the two-minute case),
+`example`, `status` and `export` over a copy of `docs/example-report`,
 `console state` and `console since`, a full run, status and report of the console
 demo and of a `/bin/sh` declarative adapter, resuming one CLI's attempt with the
 other, and interruption by SIGTERM and by SIGINT from a launcher that ignored it.

@@ -9,6 +9,7 @@ import os
 import shutil
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -18,8 +19,8 @@ sys.path.insert(0, str(HERE.parent / "lib"))
 
 import _guard  # noqa: E402
 import _testenv  # noqa: F401, E402  (own HOME, TMPDIR and sign-in variables)
-from ajx import envcheck, evidence, mdlite, plugins, render, runner, spec as specmod  # noqa: E402
-from ajx.base import Harness, empty_telemetry, tool_event, text_event, finish_tool  # noqa: E402
+from ajx import base, envcheck, evidence, mdlite, plugins, render, runner, spec as specmod  # noqa: E402
+from ajx.base import Harness, empty_telemetry, tool_event, text_event, finish_tool, unchecked_probe  # noqa: E402
 from ajx.util import now, read_json, write_json  # noqa: E402
 
 FIX = HERE / "fixtures"
@@ -1173,7 +1174,8 @@ class EnvCheckTest(unittest.TestCase):
             for cells in (shell_cell + claude_cell, claude_cell + shell_cell):
                 calls.unlink()
                 code, out = _run_cli(["doctor", str(_trial(self.tmp, '[env]\nDISABLE_AUTOUPDATER = "1"\n' + adapter, cells))])
-                self.assertEqual((out.count(line + "acct-synthetic"), out.count(line + "n/a"), count()), (1, 1, 2), out)
+                # three calls: the reporter's sign-in, the claude-code cell's, and the default identity
+                self.assertEqual((out.count(line + "acct-synthetic"), out.count(line + "n/a"), count()), (1, 1, 3), out)
 
     def test_task_identity_in_tool_shell_and_check_shell(self):
         checks, _, _ = self._inspect('identity_cmd = "echo acct-$AJX_T_SHELLVAR"\n[env]\nAJX_T_SHELLVAR = "trial"\n',
@@ -1207,7 +1209,8 @@ class DoctorValidateTest(unittest.TestCase):
         self.tmp = Path(tempfile.mkdtemp())
         self.addCleanup(shutil.rmtree, self.tmp, True)
         cc = plugins.get("harness", "claude-code")  # the reporter harness is always checked; keep it offline
-        for p in (mock.patch.object(cc, "available", lambda self: True), mock.patch.object(cc, "version", lambda self: "x"),
+        for p in (mock.patch.object(cc, "available", lambda self: True),
+                  mock.patch.object(cc, "version_probe", lambda self: unchecked_probe("x")),
                   mock.patch.dict(os.environ, {"SHELL": _fake_shell(self.tmp, "sh")})):
             p.start()
             self.addCleanup(p.stop)
@@ -1237,6 +1240,93 @@ class DoctorValidateTest(unittest.TestCase):
         self.assertIn("task identity: acct-trial", out)
         self.assertIn("differs from the worker's tool shell identity", out)
         self.assertIn("preflight true: ok", out)
+
+    def _doctor_with(self, body, cells='[[cells]]\nid = "f"\nharness = "fake"\nauth = "m"\n', argv=()):
+        return _run_cli(["doctor", str(_trial(self.tmp, body, cells)), *argv])
+
+    def test_doctor_is_not_ready_when_the_model_identity_command_fails_whatever_it_prints(self):
+        # A failed sign-in can print anything; how the command ended decides, as in the native CLI.
+        for text in ("Error loading SSO Token: Token for sandbox does not exist",
+                     'Could not connect to the endpoint URL: "https://sts.us-east-1.amazonaws.com/"',
+                     "Partial credentials found in env, missing: AWS_SECRET_ACCESS_KEY", ""):
+            self.assertFalse(envcheck.auth_error_lines(text), text)  # no pattern knows these
+            script = self.tmp / "model-who"
+            script.write_text(f"#!/bin/sh\necho '{text}' >&2\nexit 255\n")
+            script.chmod(0o755)
+            code, out = self._doctor_with(f'[auth.m]\ntype = "env"\nidentity_cmd = ["{script}"]\n')
+            self.assertEqual(code, 1, out)
+            self.assertIn("    FAILED model identity check: exit 255\n", out)
+            self.assertIn("\nNOT READY: ", out)
+            self.assertNotIn("\nREADY", out)
+
+    def test_doctor_is_not_ready_when_the_model_identity_program_is_missing_or_prints_a_credential_error(self):
+        code, out = self._doctor_with('[auth.m]\ntype = "env"\nidentity_cmd = ["ajx-no-such-program"]\n')
+        self.assertEqual(code, 1, out)
+        self.assertIn("    FAILED model identity check: executable not found: ajx-no-such-program\n", out)
+        code, out = self._doctor_with('[auth.m]\ntype = "env"\nidentity_cmd = ["echo", "Unable to locate credentials"]\n')
+        self.assertEqual(code, 1, out)
+        self.assertIn("    FAILED model identity check: credential errors in identity output\n", out)
+
+    def test_doctor_checks_the_reporter_sign_in_too(self):
+        # The report is a model call: a reporter that cannot sign in is not ready, though no cell uses its profile.
+        body = ('[reporter]\nharness = "claude-code"\nauth = "r"\n[auth.r]\ntype = "env"\n'
+                'identity_cmd = ["sh", "-c", "exit 4"]\n[auth.m]\ntype = "env"\nidentity_cmd = ["echo", "model-acct"]\n')
+        code, out = self._doctor_with(body)
+        self.assertEqual(code, 1, out)
+        self.assertIn("reporter harness=claude-code model=harness default auth=r\n"
+                      "    PROBLEMS: ['model identity check failed: exit 4']\n", out)
+        self.assertIn("harness auth identity (model credentials): model-acct", out)
+        code, out = self._doctor_with(body.replace("exit 4", "echo reporter-acct"))
+        self.assertEqual(code, 0, out)
+
+    def test_doctor_is_not_ready_when_the_version_command_fails(self):
+        for script, failure in (("exit 3", "exit 3"), ("echo broken >&2; exit 1", "exit 1")):
+            probe = base.probe_command(["sh", "-c", script], 20)
+            probe["output"] = (probe["output"].splitlines() or [""])[0]
+            with mock.patch.object(plugins.get("harness", "claude-code"), "version_probe", lambda self: probe):
+                code, out = self._doctor_with('[auth.m]\ntype = "env"\n')
+            self.assertEqual(code, 1, out)
+            self.assertIn(f"    FAILED claude-code: version command failed: {failure}\n", out)
+            self.assertIn("version=" + (probe["output"] or f"unavailable ({failure})") + " verified_live", out)
+
+    def test_doctor_is_not_ready_when_a_trial_folder_cannot_be_used_also_offline(self):
+        (self.tmp / "plain-file").write_text("x")
+        trial = _trial(self.tmp, '[auth.m]\ntype = "env"\n')
+        trial.write_text(trial.read_text().replace(f'"{self.tmp}/ws"', f'"{self.tmp}/plain-file/ws"'))
+        for argv, verdict in (((), "NOT READY: "), (("--offline",), "NOT READY (offline): ")):
+            code, out = _run_cli(["doctor", str(trial), *argv])
+            self.assertEqual(code, 1, out)
+            self.assertIn(f"    FAILED trial.workspace_root: cannot access {self.tmp}/plain-file/ws: "
+                          f"stat {self.tmp}/plain-file/ws: not a directory\n", out)
+            self.assertIn("\n" + verdict, out)
+            self.assertNotIn("CONFIG OK", out)
+        cli = _cli()
+        self.assertEqual(cli._doctor_directory(str(self.tmp / "plain-file")), f"{self.tmp}/plain-file is not a directory")
+        os.symlink(self.tmp / "nowhere", self.tmp / "link")
+        self.assertEqual(cli._doctor_directory(str(self.tmp / "link" / "x")), f"{self.tmp}/link is a dangling link")
+        self.assertIsNone(cli._doctor_directory(str(self.tmp / "not" / "yet" / "made")))
+        self.assertEqual(os.listdir(self.tmp / "ws") if (self.tmp / "ws").exists() else [], [])  # the probe is gone
+
+    def test_probe_command_keeps_the_time_limit_and_leaves_nothing_running(self):
+        # A child that outlives the program and holds its output open must not hold doctor.
+        pid_file = self.tmp / "child.pid"
+        started = time.monotonic()
+        probe = base.probe_command(["sh", "-c", f"sleep 60 & echo $! > {pid_file}; wait"], 0.5)
+        self.assertLess(time.monotonic() - started, 5)
+        self.assertEqual((probe["checked"], probe["ok"], probe["timed_out"], base.probe_failure(probe)),
+                         (True, False, True, "timed out"))
+        child = int(pid_file.read_text())
+        for _ in range(50):
+            try:
+                os.kill(child, 0)
+            except ProcessLookupError:
+                break
+            time.sleep(0.1)
+        else:
+            self.fail("the probe left a child process running")
+        auth = plugins.get("auth", "env")({"identity_cmd": ["sh", "-c", "sleep 60"]})
+        with mock.patch.object(base, "probe_command", lambda argv, timeout, env=None: probe):
+            self.assertEqual(envcheck.auth_probe_failure(envcheck.probe_auth_identity(auth, dict(os.environ))), "timed out")
 
     def test_validate_warns_without_running_identity(self):
         marker = self.tmp / "identity-ran"
@@ -1384,7 +1474,8 @@ class ReviewFindingsTest(unittest.TestCase):
         self.tmp = Path(tempfile.mkdtemp())
         self.addCleanup(shutil.rmtree, self.tmp, True)
         cc = plugins.get("harness", "claude-code")
-        for p in (mock.patch.object(cc, "available", lambda self: True), mock.patch.object(cc, "version", lambda self: "x"),
+        for p in (mock.patch.object(cc, "available", lambda self: True),
+                  mock.patch.object(cc, "version_probe", lambda self: unchecked_probe("x")),
                   mock.patch.object(cc, "managed_settings", self.tmp / "no-managed-settings.json"),
                   mock.patch.dict(os.environ, {"CLAUDE_CONFIG_DIR": str(self.tmp / "empty-config"),
                                                "CLAUDE_CODE_SHELL": "/bin/sh", "SHELL": "/bin/sh"})):

@@ -1,0 +1,301 @@
+package parity
+
+import (
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"testing"
+
+	ajx "github.com/royosherove/ajx"
+	"github.com/royosherove/ajx/internal/testenv"
+)
+
+// The ways a program that doctor starts can fail. Each is a stand-in written
+// here and put first on PATH; "" leaves the program out.
+const (
+	standInOK      = "#!/bin/sh\necho \"${0##*/} 0.0.0-fake\"\n"
+	standInSilent  = "#!/bin/sh\nexit 3\n"
+	standInGarbage = "#!/bin/sh\necho 'hello from a program that was asked something else'\n"
+	standInHang    = "#!/bin/sh\nexec sleep 150\n"
+)
+
+func standInText(text string, code int) string {
+	return fmt.Sprintf("#!/bin/sh\necho %q >&2\nexit %d\n", text, code)
+}
+
+// What the real aws prints, with exit 255, when the sign-in is broken.
+var awsSignInFailures = []string{
+	"Error loading SSO Token: Token for sandbox does not exist",
+	`Could not connect to the endpoint URL: "https://sts.us-east-1.amazonaws.com/"`,
+	"Partial credentials found in env, missing: AWS_SECRET_ACCESS_KEY",
+}
+
+const (
+	doctorTrial = `[trial]
+id = "doctor-parity"
+product = "demo"
+workspace_root = "@DIR@/ws"
+output_dir = "@DIR@/out"
+
+[task]
+prompt_file = "task-prompt.md"
+@TASK@
+[[verify]]
+name = "always"
+type = "shell"
+run = "true"
+`
+	// A claude-code worker and reporter that sign in through one auth profile.
+	claudeCells = `
+[reporter]
+harness = "claude-code"
+auth = "mine"
+
+[auth.mine]
+type = "env"
+identity_cmd = ["model-who"]
+
+[[cells]]
+id = "cc"
+harness = "claude-code"
+auth = "mine"
+`
+	// A claude-code worker and reporter on Bedrock: doctor asks aws who it is.
+	bedrockCells = `
+[reporter]
+harness = "claude-code"
+
+[[cells]]
+id = "cc"
+harness = "claude-code"
+`
+	// Only the reporter signs in: the worker is a plain command.
+	reporterOnlyCells = `
+[reporter]
+harness = "claude-code"
+auth = "mine"
+
+[auth.mine]
+type = "env"
+identity_cmd = ["model-who"]
+
+[adapters.plain]
+execute = ["sh", "-c", "true"]
+
+[[cells]]
+id = "plain"
+harness = "plain"
+`
+)
+
+type doctorCase struct {
+	check, way string
+	cells      string            // which cells and reporter the trial has
+	task       string            // extra lines for [task], or tables after it
+	bins       map[string]string // stand-ins by name; a missing name is a missing program
+	env        []string
+	offline    bool
+	breakRoot  bool   // put trial.workspace_root under a regular file
+	want       string // the verdict both CLIs must print
+	code       int
+	slow       bool // waits for a time limit that cannot be set
+	minutes    bool // waits for more than a minute of them
+	loose      bool // the lines carry a random name: compare verdict and exit code only
+}
+
+var verdictRe = regexp.MustCompile(`(?m)^(READY|NOT READY \(offline\)|NOT READY|CONFIG OK, SIGN-IN NOT CHECKED):`)
+
+func verdict(out string) string {
+	found := verdictRe.FindAllString(out, -1)
+	if len(found) != 1 {
+		return fmt.Sprintf("%d verdict lines", len(found))
+	}
+	return strings.TrimSuffix(found[0], ":")
+}
+
+func doctorCases() []doctorCase {
+	ok := map[string]string{"claude": standInOK, "model-who": "#!/bin/sh\necho 'me@example.com'\n",
+		"task-who": "#!/bin/sh\necho 'task-account-1'\n", "pf-check": "#!/bin/sh\nexit 0\n",
+		"aws": "#!/bin/sh\necho '000000000000 arn:aws:iam::000000000000:user/fake AIDAFAKE'\n"}
+	with := func(name, script string) map[string]string {
+		bins := map[string]string{}
+		for k, v := range ok {
+			bins[k] = v
+		}
+		if script == "" {
+			delete(bins, name)
+		} else {
+			bins[name] = script
+		}
+		return bins
+	}
+	bedrock := []string{"CLAUDE_CODE_USE_BEDROCK=1"}
+	taskWho := "identity_cmd = \"task-who\"\n"
+	preflight := "\n[[preflight]]\nname = \"account\"\nrun = \"pf-check\"\ntimeout = 2\n"
+	const expired = "An error occurred (ExpiredToken) when calling the GetCallerIdentity operation"
+	cases := []doctorCase{
+		{check: "baseline", way: "every program answers", cells: claudeCells, task: taskWho + preflight, bins: ok, want: "READY"},
+
+		{check: "harness version", way: "program missing", cells: claudeCells, bins: with("claude", ""), want: "NOT READY", code: 1},
+		{check: "harness version", way: "exits non-zero, no output", cells: claudeCells, bins: with("claude", standInSilent), want: "NOT READY", code: 1},
+		{check: "harness version", way: "exits non-zero with text", cells: claudeCells, bins: with("claude", standInText("claude: cannot start", 1)), want: "NOT READY", code: 1},
+		// A version command is asked whether the program starts, not who is signed in.
+		{check: "harness version", way: "exits 0 with error text", cells: claudeCells, bins: with("claude", standInText("Unable to locate credentials", 0)), want: "READY"},
+		{check: "harness version", way: "prints something else", cells: claudeCells, bins: with("claude", standInGarbage), want: "READY"},
+		{check: "harness version", way: "never answers", cells: claudeCells, bins: with("claude", standInHang), want: "NOT READY", code: 1, slow: true},
+
+		{check: "model identity", way: "program missing", cells: claudeCells, bins: with("model-who", ""), want: "NOT READY", code: 1},
+		{check: "model identity", way: "exits non-zero, no output", cells: claudeCells, bins: with("model-who", standInSilent), want: "NOT READY", code: 1},
+		{check: "model identity", way: "exits 0 with error text", cells: claudeCells, bins: with("model-who", standInText(expired, 0)), want: "NOT READY", code: 1},
+		// Exit 0 and text no rule knows: nothing tells it from a real answer.
+		{check: "model identity", way: "prints something else", cells: claudeCells, bins: with("model-who", standInGarbage), want: "READY"},
+		// The reporter keeps its default sign-in here, so the 30 s limit is waited for once.
+		{check: "model identity", way: "never answers", cells: strings.Replace(claudeCells, "auth = \"mine\"\n", "", 1), bins: with("model-who", standInHang), want: "NOT READY", code: 1, slow: true},
+
+		{check: "model identity (aws, Bedrock)", way: "exits non-zero, no output", cells: bedrockCells, env: bedrock, bins: with("aws", standInSilent), want: "NOT READY", code: 1},
+		{check: "model identity (aws, Bedrock)", way: "exits 0 with error text", cells: bedrockCells, env: bedrock, bins: with("aws", standInText(expired, 0)), want: "NOT READY", code: 1},
+		// Without aws on PATH neither CLI can ask, and both say so with "n/a".
+		{check: "model identity (aws, Bedrock)", way: "program missing", cells: bedrockCells, env: bedrock, bins: with("aws", ""), want: "READY"},
+
+		{check: "reporter identity", way: "program missing", cells: reporterOnlyCells, bins: with("model-who", ""), want: "NOT READY", code: 1},
+		{check: "reporter identity", way: "exits non-zero, no output", cells: reporterOnlyCells, bins: with("model-who", standInSilent), want: "NOT READY", code: 1},
+		{check: "reporter identity", way: "exits 0 with error text", cells: reporterOnlyCells, bins: with("model-who", standInText(expired, 0)), want: "NOT READY", code: 1},
+		{check: "reporter identity", way: "prints something else", cells: reporterOnlyCells, bins: with("model-who", standInGarbage), want: "READY"},
+		{check: "reporter identity", way: "never answers", cells: reporterOnlyCells, bins: with("model-who", standInHang), want: "NOT READY", code: 1, slow: true},
+
+		{check: "task identity", way: "program missing", cells: claudeCells, task: taskWho, bins: with("task-who", ""), want: "NOT READY", code: 1},
+		{check: "task identity", way: "exits non-zero, no output", cells: claudeCells, task: taskWho, bins: with("task-who", standInSilent), want: "NOT READY", code: 1},
+		{check: "task identity", way: "exits 0 with error text", cells: claudeCells, task: taskWho, bins: with("task-who", standInText(expired, 0)), want: "NOT READY", code: 1},
+		{check: "task identity", way: "prints something else", cells: claudeCells, task: taskWho, bins: with("task-who", standInGarbage), want: "READY"},
+		// Asked twice (the worker's shell, then /bin/sh), 60 s each: only with AJX_PARITY_SLOW=1.
+		{check: "task identity", way: "never answers", cells: claudeCells, task: taskWho, bins: with("task-who", standInHang), want: "NOT READY", code: 1, minutes: true},
+
+		{check: "preflight", way: "program missing", cells: claudeCells, task: preflight, bins: with("pf-check", ""), want: "NOT READY", code: 1},
+		{check: "preflight", way: "exits non-zero, no output", cells: claudeCells, task: preflight, bins: with("pf-check", standInSilent), want: "NOT READY", code: 1},
+		{check: "preflight", way: "exits 0 with error text", cells: claudeCells, task: preflight, bins: with("pf-check", standInText(expired, 0)), want: "NOT READY", code: 1},
+		{check: "preflight", way: "prints something else", cells: claudeCells, task: preflight, bins: with("pf-check", standInGarbage), want: "READY"},
+		{check: "preflight", way: "never answers", cells: claudeCells, task: preflight, bins: with("pf-check", standInHang), want: "NOT READY", code: 1},
+
+		{check: "trial folders", way: "workspace_root under a file", cells: claudeCells, bins: ok, breakRoot: true, want: "NOT READY", code: 1},
+		{check: "trial folders", way: "workspace_root under a file, --offline", cells: claudeCells, bins: ok, breakRoot: true, offline: true, want: "NOT READY (offline)", code: 1},
+		{check: "offline", way: "a sign-in that would fail is not asked", cells: claudeCells, bins: with("model-who", standInSilent), offline: true, want: "CONFIG OK, SIGN-IN NOT CHECKED"},
+		{check: "offline", way: "program missing (harness)", cells: claudeCells, bins: with("claude", ""), offline: true, want: "NOT READY (offline)", code: 1},
+	}
+	for _, text := range awsSignInFailures {
+		way := "exit 255: " + strings.SplitN(text, ":", 2)[0]
+		cases = append(cases,
+			doctorCase{check: "model identity (aws, Bedrock)", way: way, cells: bedrockCells, env: bedrock,
+				bins: with("aws", standInText(text, 255)), want: "NOT READY", code: 1},
+			doctorCase{check: "model identity", way: way, cells: claudeCells,
+				bins: with("model-who", standInText(text, 255)), want: "NOT READY", code: 1})
+	}
+	return cases
+}
+
+// runDoctorCase runs doctor for one case in a folder of its own. It reports
+// through the error, so both CLIs can run at once.
+func runDoctorCase(c doctorCase, which, dir string) (result, error) {
+	bin := filepath.Join(dir, "bin")
+	for _, d := range []string{bin, filepath.Join(dir, "ws"), filepath.Join(dir, "home")} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			return result{}, err
+		}
+	}
+	trial := strings.ReplaceAll(strings.ReplaceAll(doctorTrial, "@TASK@", c.task)+c.cells, "@DIR@", dir)
+	files := map[string]string{"task-prompt.md": "say hello\n"}
+	if c.breakRoot {
+		files["plain-file"] = "x"
+		trial = strings.Replace(trial, dir+"/ws", dir+"/plain-file/ws", 1)
+	}
+	files["trial.toml"] = trial
+	for name, text := range files {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(text), 0o644); err != nil {
+			return result{}, err
+		}
+	}
+	for name, script := range c.bins {
+		if err := os.WriteFile(filepath.Join(bin, name), []byte(script), 0o755); err != nil {
+			return result{}, err
+		}
+	}
+	args := []string{"doctor", filepath.Join(dir, "trial.toml")}
+	if c.offline {
+		args = append(args, "--offline")
+	}
+	var cmd *exec.Cmd
+	if which == "py" {
+		cmd = exec.Command(python, append([]string{"-I", filepath.Join(root, "skills", "ajx", "bin", "ajx")}, args...)...)
+	} else {
+		cmd = exec.Command(goBin, args...)
+	}
+	cmd.Dir = dir
+	// Only this case's stand-ins and the system folders (without aws or an agent program).
+	cmd.Env = append([]string{"HOME=" + filepath.Join(dir, "home"), "PATH=" + bin + ":" + testenv.SystemPath(), "COLUMNS=80",
+		"CI=1", "LANG=C.UTF-8", "TMPDIR=" + os.TempDir(), "SHELL=/bin/sh", "NO_COLOR=1"}, c.env...)
+	var out, errb strings.Builder
+	cmd.Stdout, cmd.Stderr = &out, &errb
+	err := cmd.Run()
+	code := 0
+	if ee, isExit := err.(*exec.ExitError); isExit {
+		code = ee.ExitCode()
+	} else if err != nil {
+		return result{}, fmt.Errorf("%s %v: %w", which, args, err)
+	}
+	// The banner is shared; the line after it names the implementation.
+	text := strings.TrimPrefix(out.String(), ajx.Logo+"v"+ajx.Version+"\n\n")
+	if i := strings.Index(text, "\n"); i >= 0 {
+		text = text[i+1:]
+	}
+	return result{code, strings.ReplaceAll(text, dir, "<dir>"), errb.String()}, nil
+}
+
+// TestParityDoctorFailedChecks: for one setup both CLIs give one doctor
+// verdict and one exit code, and neither says READY, or exits 0, when a check
+// failed or could not run. One case per check and per way it can fail.
+func TestParityDoctorFailedChecks(t *testing.T) {
+	for _, c := range doctorCases() {
+		c := c
+		t.Run(c.check+"/"+c.way, func(t *testing.T) {
+			t.Parallel()
+			if c.slow && testing.Short() || c.minutes && os.Getenv("AJX_PARITY_SLOW") != "1" {
+				t.Skip("waits for a fixed time limit")
+			}
+			// Not t.TempDir: its name carries the case's, and a trial path may not hold a comma.
+			base, err := os.MkdirTemp("", "ajx-doctor-case-")
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { os.RemoveAll(base) })
+			if base, err = filepath.EvalSymlinks(base); err != nil { // macOS: the temporary folder sits behind a link
+				t.Fatal(err)
+			}
+			pyDir, goDir := filepath.Join(base, "py"), filepath.Join(base, "go")
+			var py result
+			var pyErr error
+			done := make(chan struct{})
+			go func() { // both CLIs wait for the same time limit at once
+				defer close(done)
+				py, pyErr = runDoctorCase(c, "py", pyDir)
+			}()
+			gov, goErr := runDoctorCase(c, "go", goDir)
+			<-done
+			if pyErr != nil || goErr != nil {
+				t.Fatalf("python: %v; go: %v", pyErr, goErr)
+			}
+			t.Logf("ROW | %s | %s | go: %s, exit %d | python: %s, exit %d |", c.check, c.way,
+				verdict(gov.stdout), gov.code, verdict(py.stdout), py.code)
+			for which, r := range map[string]result{"python": py, "go": gov} {
+				if verdict(r.stdout) != c.want || r.code != c.code {
+					t.Errorf("%s: verdict %q, exit %d; want %q, exit %d\n%s%s", which, verdict(r.stdout), r.code,
+						c.want, c.code, r.stdout, r.stderr)
+				}
+			}
+			if !c.loose {
+				same(t, "doctor: "+c.check+", "+c.way, py, gov, nil)
+			}
+		})
+	}
+}

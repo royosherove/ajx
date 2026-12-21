@@ -34,6 +34,7 @@ import math
 import re
 import os
 import signal
+import stat
 import sys
 import tempfile
 import threading
@@ -42,7 +43,8 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
 
 from ajx import __version__, console as consolemod, envcheck, export as exportmod, export_issue as issuemod, plugins, render, runner, spec as specmod  # noqa: E402,E501
-from ajx.util import parse_ts, read_json  # noqa: E402
+from ajx.base import probe_failure, unchecked_probe  # noqa: E402
+from ajx.util import child_env, parse_ts, read_json  # noqa: E402
 from ajx.branding import banner  # noqa: E402
 
 TRIAL_TEMPLATE = '''# AJX trial file. Everything the matrix needs, in one place. See examples/trial.toml.
@@ -336,9 +338,14 @@ def cmd_doctor(args):
             continue
         h = specmod.harness_for(spec, name) if spec else plugins.get("harness", name)()
         avail = h.available()
-        print(f"harness {name:14s} installed={'yes' if avail else 'NO '} version={h.version() or 'n/a'} "
+        probe = h.version_probe() if avail else unchecked_probe()
+        failure = probe_failure(probe) if probe["checked"] and not probe["ok"] else ""
+        version = probe["output"] or (f"unavailable ({failure})" if failure else "n/a")
+        print(f"harness {name:14s} installed={'yes' if avail else 'NO '} version={version} "
               f"verified_live={h.verified_live} resume={h.can_resume} clean={h.clean_supported} telemetry: {h.telemetry}")
-        ok &= avail
+        if failure:  # the program is there and does not start: a run would fail the same way
+            print(f"    FAILED {name}: version command failed: {failure}")
+        ok &= avail and not failure
     if spec:
         for warning in envcheck.shell_syntax_warnings(spec):
             print(f"    WARNING {warning}")
@@ -347,6 +354,11 @@ def cmd_doctor(args):
         for cmd in spec["verify"]:
             print(f"verify  {cmd['type']:10s} {cmd['name']}")
         print(f"workspace_root={spec['trial']['workspace_root']} output_dir={spec['trial']['output_dir']}")
+        for key in ("workspace_root", "output_dir"):
+            problem = _doctor_directory(str(spec["trial"][key]))
+            if problem:
+                print(f"    FAILED trial.{key}: {problem}")
+                ok = False
         print("Review the declared permissions and TASK identity before running. Model authentication and "
               "task access are separate. Environment profiles report which restrictions are enforced.")
     if offline:
@@ -361,24 +373,48 @@ def cmd_doctor(args):
     return 0 if ok else 1
 
 
+def _os_error(exc):
+    """An OSError's reason the way the native CLI words it: in lower case."""
+    reason = exc.strerror or str(exc)
+    return reason[:1].lower() + reason[1:]
+
+
+def _doctor_directory(path):
+    """What stops a run from writing to path, or None. Looks at the folder, or at the nearest one above
+    it that exists; creates nothing but a write probe, removed at once."""
+    folder = path
+    while True:
+        try:
+            is_dir = stat.S_ISDIR(os.stat(folder).st_mode)
+        except FileNotFoundError:
+            if os.path.dirname(folder) == folder:
+                return f"cannot access {folder}: stat {folder}: no such file or directory"
+            if os.path.lexists(folder):
+                return f"{folder} is a dangling link"
+            folder = os.path.dirname(folder)
+            continue
+        except OSError as exc:
+            return f"cannot access {folder}: stat {folder}: {_os_error(exc)}"
+        if not is_dir:
+            return f"{folder} is not a directory"
+        try:
+            handle, name = tempfile.mkstemp(prefix=".ajx-doctor-", dir=folder)
+        except OSError as exc:
+            return f"cannot write beneath {folder}: {_os_error(exc)}"
+        os.close(handle)
+        try:
+            os.remove(name)
+        except OSError as exc:
+            return f"cannot remove directory write probe {name}: {_os_error(exc)}"
+        return None
+
+
 def _doctor_cells(spec, tmp, skipped=None):
     """Per cell: model credentials, the worker's tool-shell identity and env warnings; then, per distinct
     verify/teardown environment, the same identity under /bin/sh and the [[preflight]] results.
     A `skipped` list means --offline: sign-in, identity, preflight and container checks are listed, not run."""
     offline = skipped is not None
     ok, memo, groups = True, {}, {}
-    rep = spec["reporter"]
-    reporter_auth = specmod.auth_for(spec, {"id": "reporter", "harness": rep["harness"], "auth": rep.get("auth")})
-    print(f"reporter harness={rep['harness']} model={rep.get('model') or 'harness default'} auth={reporter_auth.profile}")
-    if offline:
-        _skip(skipped, "reporter", "model sign-in and credentials")
-        _skip(skipped, "reporter", "model identity")
-    reporter_problems = [] if offline else reporter_auth.problems()
-    if reporter_problems:
-        print(f"    PROBLEMS: {reporter_problems}")
-        ok = False
-    ident_cmd = spec["task"].get("identity_cmd")
-    ws = envcheck.scratch_workspace(spec, tmp)
 
     def once(key, fn):
         if key not in memo:
@@ -387,6 +423,26 @@ def _doctor_cells(spec, tmp, skipped=None):
 
     def sig(env):
         return tuple(sorted(env.items()))
+
+    rep = spec["reporter"]
+    reporter_auth = specmod.auth_for(spec, {"id": "reporter", "harness": rep["harness"], "auth": rep.get("auth")})
+    print(f"reporter harness={rep['harness']} model={rep.get('model') or 'harness default'} auth={reporter_auth.profile}")
+    if offline:
+        _skip(skipped, "reporter", "model sign-in and credentials")
+        _skip(skipped, "reporter", "model identity")
+    reporter_problems = [] if offline else reporter_auth.problems()
+    if not offline:  # the report is a model call too: its sign-in is checked like a cell's
+        reporter_env = child_env(reporter_auth.env(), reporter_auth.unset())
+        failure = envcheck.auth_probe_failure(once(
+            ("auth", reporter_auth.profile, reporter_auth.harness, sig(reporter_env)),
+            lambda: envcheck.probe_auth_identity(reporter_auth, reporter_env)))
+        if failure:
+            reporter_problems.append(f"model identity check failed: {failure}")
+    if reporter_problems:
+        print(f"    PROBLEMS: {reporter_problems}")
+        ok = False
+    ident_cmd = spec["task"].get("identity_cmd")
+    ws = envcheck.scratch_workspace(spec, tmp)
 
     for cell in spec["cells"]:
         harness = specmod.harness_for(spec, cell["harness"])
@@ -427,8 +483,9 @@ def _doctor_cells(spec, tmp, skipped=None):
         ctx = envcheck.placeholder_ctx(spec, cell, auth, rn, tmp)
         checks, view = envcheck.inspect_cell(spec, cell, harness, auth, rn, ws, ctx)
         eff = view["effective"]
-        checks["auth_identity"] = None if offline else once(
-            ("auth", auth.profile, auth.harness, sig(eff)), lambda: envcheck.auth_identity(auth, eff))
+        auth_probe = unchecked_probe() if offline else once(
+            ("auth", auth.profile, auth.harness, sig(eff)), lambda: envcheck.probe_auth_identity(auth, eff))
+        checks["auth_identity"] = auth_probe["output"] or None
         print(f"cell {cell['id']:16s} harness={cell['harness']} model={cell.get('model') or 'harness default'} "
               f"config={cell['config']}")
         print(f"    auth={auth.profile} ({auth.name}) env={sorted(auth.env())} unset={auth.unset()} "
@@ -444,8 +501,9 @@ def _doctor_cells(spec, tmp, skipped=None):
             _skip(skipped, cell["id"], "model identity")
         else:
             print(f"    harness auth identity (model credentials): {checks['auth_identity'] or 'n/a'}")
-        if checks["auth_identity"] and envcheck.auth_error_lines(checks["auth_identity"]):
-            print("    FAILED the model credentials above do not authenticate; every model call would fail")
+        failure = envcheck.auth_probe_failure(auth_probe)
+        if failure:  # how the command ended, not only what it printed: a failed sign-in can say anything
+            print(f"    FAILED model identity check: {failure}")
             ok = False
         checks["task_identity"] = None
         if ident_cmd and checks["local_runner"] and offline:

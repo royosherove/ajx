@@ -28,6 +28,7 @@ sys.path.insert(0, str(HERE.parent / "lib"))
 sys.path.insert(0, str(HERE))
 
 from ajx import environments as envmod, plugins, spec as specmod  # noqa: E402
+from ajx.base import unchecked_probe  # noqa: E402
 from ajx.builtin.codex import Codex  # noqa: E402
 from ajx.environments import EnvironmentError, EnvironmentRunner, normalize_profiles  # noqa: E402
 from test_environments import IMAGE, FakeDocker, FakeRunner, context, persist, profile  # noqa: E402
@@ -318,7 +319,7 @@ environment = "container"
         patches = [
             mock.patch.object(plugins, "plugin_dirs", return_value=[]),
             mock.patch.object(Codex, "available", lambda self: True),
-            mock.patch.object(Codex, "version", lambda self: "synthetic"),
+            mock.patch.object(Codex, "version_probe", lambda self: unchecked_probe("synthetic")),
             mock.patch.object(specmod, "runner_for", side_effect=lambda spec, cell: FakeRunner(
                 specmod.environment_for(spec, cell), self.engine)),
         ]
