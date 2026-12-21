@@ -232,18 +232,31 @@ def _tree_digest(root, max_files=2000, max_bytes=64 << 20):
 def plan_info(trial, spec=None):
     """What an approval covers, byte for byte: trial.toml, the task prompt, the starting files and
     the trial's own plugins. `complete` is False when those files are too large to fingerprint."""
-    h = hashlib.sha256(b"ajx-console-plan-2\0trial\0" + Path(trial).read_bytes())
+    return _plan_parts(trial, spec)[0]
+
+
+def _plan_parts(trial, spec=None):
+    """plan_info plus the two halves of the plan id, taken in the same read: the trial file's sha256,
+    and a digest of everything else the id covers. Run again rewrites the trial file itself, so it
+    proves with these that nothing but its own edit changed between the plan the caller named and
+    the plan it starts."""
+    data = Path(trial).read_bytes()
+    h, rest = hashlib.sha256(b"ajx-console-plan-2\0trial\0" + data), hashlib.sha256()
+
+    def update(part):
+        h.update(part)
+        rest.update(part)
     pp = prompt_path(trial, spec)
-    h.update(b"\0prompt\0" + (pp.read_bytes() if pp and pp.is_file() else b""))
+    update(b"\0prompt\0" + (pp.read_bytes() if pp and pp.is_file() else b""))
     complete, covers = True, ["trial.toml", "the task prompt"]
     fixture = (spec or {}).get("task", {}).get("fixture_dir")
     for label, root in (("the starting files", fixture), ("the trial's plugins", Path(trial).parent / "plugins")):
         if root and Path(root).is_dir():
             digest, ok = _tree_digest(root)
-            h.update(b"\0" + label.encode() + b"\0" + digest.encode())
+            update(b"\0" + label.encode() + b"\0" + digest.encode())
             complete &= ok
             covers.append(label)
-    return {"sha": h.hexdigest(), "complete": complete, "covers": covers}
+    return {"sha": h.hexdigest(), "complete": complete, "covers": covers}, sha256_bytes(data), rest.hexdigest()
 
 
 def plan_sha(trial, spec=None):
@@ -1489,6 +1502,16 @@ def _ensure_idle(trial, entries=None):
     return spec
 
 
+def _plan_mismatch(plan, current):
+    """What the caller named, when it is not the current plan; None when it is. A caller that names
+    no plan is refused like one that names a wrong plan: nothing is approved or started for a plan
+    nobody named."""
+    given = str(plan or "").strip().lower()
+    if plan is None or len(given) < 7 or not current.startswith(given):
+        return given[:12] or "nothing"
+    return None
+
+
 def preflight_start(trial, plan=None):
     """Checks that need no waiting; the caller then checks readiness and launches. `plan` may be the
     full plan id or a prefix of at least 7 characters (as `since` prints it)."""
@@ -1498,9 +1521,9 @@ def preflight_start(trial, plan=None):
         raise ConsoleError(f"the trial file has an error: {error}")
     info = plan_info(trial, spec)
     current = info["sha"]
-    given = str(plan or "").strip().lower()
-    if plan is not None and (len(given) < 7 or not current.startswith(given)):
-        raise Conflict(f"plan mismatch: you passed {given[:12] or 'nothing'}, the current plan is {current[:12]}. "
+    shown = _plan_mismatch(plan, current)
+    if shown:
+        raise Conflict(f"plan mismatch: you passed {shown}, the current plan is {current[:12]}. "
                        "The trial file, task, starting files or plugins changed after review, or the id is mistyped. "
                        "`ajx console since` shows the current plan and what changed.")
     if not info["complete"]:
@@ -1551,29 +1574,56 @@ def run_again(trial, *, actor, via, mode, plan=None, quote=None, accept_warnings
     settings must be unchanged, so the attempts stay comparable); 'fresh-folder' points output_dir at
     a new, empty folder. Finished and stopped attempts are kept, never run again."""
     trial = trial_file(trial)
+    try:
+        following = _prepare_again(trial, actor, mode, plan)
+    except ConsoleError as exc:
+        # A new attempt that was asked for and did not start leaves a line, as a refused Start does.
+        record(trial, actor, "start_blocked", reason=_clip(str(exc), 300))
+        raise
+    return start(trial, actor=actor, via=via, plan=following, quote=quote, accept_warnings=accept_warnings,
+                 again=mode, on_launch=on_launch)
+
+
+def _again_preflight(trial, mode, plan):
+    """What run again can check without changing anything: the mode, the trial file, the plan the
+    caller named, and a same-folder attempt's unchanged settings. Restart runs it before it stops
+    the run. Returns the current plan id and its two halves."""
     if mode not in AGAIN_MODES:
         raise ConsoleError(f"run again needs a mode: {' or '.join(AGAIN_MODES)}")
     spec, error = load(trial)
     if error:
         raise ConsoleError(f"the trial file has an error: {error}")
-    current = plan_sha(trial, spec)
-    given = str(plan or "").strip().lower()
-    if plan is not None and (len(given) < 7 or not current.startswith(given)):
-        raise Conflict(f"plan mismatch: you passed {given[:12] or 'nothing'}, the current plan is {current[:12]}; "
+    info, file_sha, rest = _plan_parts(trial, spec)
+    current = info["sha"]
+    shown = _plan_mismatch(plan, current)
+    if shown:
+        raise Conflict(f"plan mismatch: you passed {shown}, the current plan is {current[:12]}; "
                        "`ajx console since` shows what changed")
-    _ensure_idle(trial)
-    base_sha = sha256_bytes(Path(trial).read_bytes())
     if mode == "same-folder":
         out = output_dir(trial, spec)
         view = _output(spec, out, _runs(spec, out, 0))
         if view["blocker_kind"] == "changed":
             raise ConsoleError(view["blocker"])
-        add_attempt(trial, base_sha, actor)
-    else:
-        fresh_output(trial, base_sha, actor)
+    return current, file_sha, rest
+
+
+def _prepare_again(trial, actor, mode, plan):
+    """Point the trial at the new attempt and return the plan id to start. Its own edit of the trial
+    file changes the plan id, so it proves the new id is the plan the caller named plus that edit and
+    nothing else: the file it edited is the one whose id matched, the file on disk afterwards is the
+    one it wrote, and everything else the id covers is unchanged."""
+    current, file_sha, rest = _again_preflight(trial, mode, plan)
+    _ensure_idle(trial)
+    saved = add_attempt(trial, file_sha, actor) if mode == "same-folder" else fresh_output(trial, file_sha, actor)
+    spec, error = load(trial)
+    if error:
+        raise ConsoleError(f"the trial file has an error: {error}")
+    info, file_now, rest_now = _plan_parts(trial, spec)
+    if file_now != saved.get("sha256") or rest_now != rest:
+        raise Conflict("the plan changed while the new attempt was being set up; nothing was started. "
+                       "Look at the plan, then run again.")
     record(trial, actor, "run_again", mode=mode, from_plan=current[:12])
-    return start(trial, actor=actor, via=via, quote=quote, accept_warnings=accept_warnings, again=mode,
-                 on_launch=on_launch)
+    return info["sha"]
 
 
 def stop(trial, actor):
@@ -2011,6 +2061,23 @@ class App:
         threading.Thread(target=run, daemon=True).start()
 
 
+def _restart_preflight(trial, spec, mode, plan):
+    """Refuse a restart before the run is stopped, in words for the person at the page: why, that
+    the run goes on, and what to do next."""
+    goes_on = "Not restarted, and the run goes on: "
+    if plan is None:
+        raise Conflict(goes_on + "the request names no plan. Send the id of the plan you looked at.")
+    current = plan_sha(trial, spec)
+    shown = _plan_mismatch(plan, current)
+    if shown:
+        raise Conflict(f"{goes_on}the plan changed since you last looked at it (you saw {shown}, it is now "
+                       f"{current[:12]}). Look at the Plan tab, then restart.")
+    try:
+        _again_preflight(trial, mode, plan)
+    except ConsoleError as exc:
+        raise type(exc)(goes_on + str(exc)) from None
+
+
 def _handler(app):
     class Handler(http.server.BaseHTTPRequestHandler):
         server_version = "AJXConsole/1"  # HTTP/1.0: one request per connection, no unread-body reuse
@@ -2134,6 +2201,9 @@ def _handler(app):
             if mode not in AGAIN_MODES:
                 raise ConsoleError(f"choose where to run again: {' or '.join(AGAIN_MODES)}")
             restart = path == "/api/restart"
+            # The plan the caller saw. It is checked here, before anything is stopped or changed,
+            # and again when the new attempt starts.
+            plan = body.get("plan")
             with app.lock:
                 if app.checking.is_set():
                     raise Conflict("a readiness check or start is already in progress")
@@ -2142,10 +2212,12 @@ def _handler(app):
                     job = active_job(t, read_entries(t)[0], output_dir(t, spec))
                     if not job:
                         raise ConsoleError("nothing is running; use Run again")
+                    _restart_preflight(t, spec, mode, plan)
                     stop(t, "user")
-                    record(t, "user", "restart_requested", mode=mode, job_n=job.get("n"))
+                    record(t, "user", "restart_requested", mode=mode, job_n=job.get("n"), plan=str(plan or "")[:12])
                 else:
                     _ensure_idle(t)
+                    _again_preflight(t, mode, plan)
                 app.checking.set()
 
             def after_stop():
@@ -2156,7 +2228,7 @@ def _handler(app):
                         if not active_job(t, read_entries(t)[0], output_dir(t, spec)):
                             break
                         time.sleep(1)
-                    run_again(t, actor="user", via="console", mode=mode, plan=None if restart else body.get("plan"),
+                    run_again(t, actor="user", via="console", mode=mode, plan=plan,
                               accept_warnings=bool(body.get("accept_warnings")), on_launch=app.watch)
                 finally:
                     app.checking.clear()
