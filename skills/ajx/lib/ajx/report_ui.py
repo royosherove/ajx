@@ -405,7 +405,7 @@ def review_notice(run, data):
         out.append(f'<div class="notice bad"><strong>Extraction did not complete.</strong> '
                    f'{esc(data.get("extraction_status") or "No extraction recorded")}. '
                    'Regenerate extraction before using this register to prioritize fixes.</div>')
-    if (run.get("teardown") or {}).get("status") in ("failed", "auth_errors", "skipped"):
+    if (run.get("teardown") or {}).get("status") in ("failed", "auth_errors", "skipped", "unfinished"):
         out.append('<div class="notice bad"><strong>Cleanup not confirmed.</strong> Resources may still exist. '
                    'Inspect this run’s <a href="teardown.json">teardown record</a>.</div>')
     return "".join(out) + environment_cleanup_notice(run)
@@ -742,7 +742,7 @@ def matrix_body(spec, rows, cells, consistency, registers, markdown, clusters=No
                    f'<div><dt>Times a person was needed</dt><dd>{row["gates"]}</dd></div></dl></header><div class="run-asks">')
         if row.get("review_status") == "incomplete":
             out.append('<div class="notice bad">Review incomplete. Do not interpret an empty register as a clean run.</div>')
-        if row.get("teardown") in ("failed", "auth_errors", "skipped"):
+        if row.get("teardown") in ("failed", "auth_errors", "skipped", "unfinished"):
             out.append(f'<div class="notice bad">Cleanup not confirmed. <a href="{prefix}teardown.json">Inspect cleanup</a>.</div>')
         out.append(environment_cleanup_notice(row, prefix))
         if row.get("verify_auth_errors"):

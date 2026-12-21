@@ -777,6 +777,92 @@ func TestTeardownRedoneAfterArchiveClearsTheProblem(t *testing.T) {
 	}
 }
 
+// A cleanup that was cut (a second Ctrl-C, a Stop) is not confirmed: a rerun does not
+// repeat it, every record says so, and an explicit --stages teardown,render clears it.
+func TestTeardownCutByAnInterruptIsNotConfirmedUntilRedone(t *testing.T) {
+	tmp := resolvePath(t.TempDir())
+	sp := loadSpec(t, writeTrial(t, tmp, "[[teardown]]\nrun = \"true\"\n[[teardown]]\nrun = \"echo second\"\n", ""))
+	ctx, cancel := context.WithCancel(context.Background())
+	r := newRun(t, sp, nil)
+	stubExtract(r)
+	commandHook = func(_ *Run, cmd M) error {
+		if util.S(cmd["run"]) != "echo second" {
+			return nil
+		}
+		commandHook = nil
+		cancel()
+		return util.ErrInterrupted
+	}
+	t.Cleanup(func() { commandHook = nil })
+	if _, err := r.Go(ctx, nil, false); !util.Interrupted(err) {
+		t.Fatalf("want interruption, got %v", err)
+	}
+	if r.Status("teardown") != "interrupted" || util.Get(r.State, "teardown", "status") != "unfinished" {
+		t.Fatalf("%v %v", statuses(r.State), r.State["teardown"])
+	}
+	if got := readFile(t, filepath.Join(r.RunDir, "teardown.json")); !strings.Contains(got, `"cmd": "true"`) || strings.Contains(got, "echo second") {
+		t.Fatalf("teardown.json should hold the finished command only: %s", got)
+	}
+	rerun := newRun(t, sp, nil)
+	stubExtract(rerun)
+	if _, err := rerun.Go(context.Background(), nil, false); err != nil {
+		t.Fatal(err)
+	}
+	if rerun.Status("teardown") != "interrupted" || rerun.Status("render") != "done" {
+		t.Fatalf("a rerun must not repeat cleanup: %v", statuses(rerun.State))
+	}
+	runJSON := readMapT(t, filepath.Join(rerun.RunDir, "run.json"))
+	if util.Get(runJSON, "teardown", "status") != "unfinished" {
+		t.Fatalf("run.json teardown %v", runJSON["teardown"])
+	}
+	if limits := strings.Join(util.Strings(runJSON["limitations"]), " "); !strings.Contains(limits, "cleanup: teardown was interrupted before it finished") {
+		t.Fatalf("limitations %q", limits)
+	}
+	if !strings.Contains(readFile(t, filepath.Join(rerun.RunDir, "report.html")), "Cleanup not confirmed") {
+		t.Fatal("report lacks cleanup banner")
+	}
+	again := newRun(t, sp, nil)
+	if _, err := again.Go(context.Background(), []string{"teardown", "render"}, false); err != nil {
+		t.Fatal(err)
+	}
+	if again.Status("teardown") != "done" || util.Get(again.State, "teardown", "status") != "ok" ||
+		util.Get(readMapT(t, filepath.Join(again.RunDir, "run.json")), "teardown", "status") != "ok" {
+		t.Fatalf("%v %v", statuses(again.State), again.State["teardown"])
+	}
+	if strings.Contains(readFile(t, filepath.Join(again.RunDir, "report.html")), "Cleanup not confirmed") {
+		t.Fatal("banner still shown")
+	}
+	// A redo that is cut in turn: run.json must not keep the earlier "ok" (ajx report reads it).
+	ctx, cancel = context.WithCancel(context.Background())
+	commandHook = func(*Run, M) error {
+		commandHook = nil
+		cancel()
+		return util.ErrInterrupted
+	}
+	third := newRun(t, sp, nil)
+	if _, err := third.Go(ctx, []string{"teardown", "render"}, false); !util.Interrupted(err) {
+		t.Fatalf("want interruption, got %v", err)
+	}
+	if got := util.Get(readMapT(t, filepath.Join(third.RunDir, "run.json")), "teardown", "status"); got != "unfinished" {
+		t.Fatalf("run.json teardown after a cut redo: %v", got)
+	}
+}
+
+// A run cut by an ajx that did not record "unfinished" yet still reads as not confirmed.
+func TestTeardownRecordOfAnInterruptedStageWithoutASummary(t *testing.T) {
+	sp := M{"teardown": []any{M{"run": "true"}}}
+	got := render.TeardownRecord(M{"stages": M{"teardown": M{"status": "interrupted"}}}, sp)
+	if got["status"] != "unfinished" {
+		t.Fatalf("%v", got)
+	}
+	if got := render.TeardownRecord(M{"stages": M{}}, sp); got["status"] != "not run" {
+		t.Fatalf("%v", got)
+	}
+	if got := render.TeardownRecord(M{"stages": M{"teardown": M{"status": "interrupted"}}}, M{}); got["status"] != "none defined" {
+		t.Fatalf("%v", got)
+	}
+}
+
 func TestTeardownAndVerifyCredentialErrorsBehindExitZeroAreSurfaced(t *testing.T) {
 	tmp := resolvePath(t.TempDir())
 	sp := loadSpec(t, writeTrial(t, tmp, "[[preflight]]\nrun = \"true\"\n"+
