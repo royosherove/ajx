@@ -52,14 +52,13 @@ def probe_command(argv, timeout, env=None):
     # The program gets a session of its own, so a stop sent to ajx's group does not reach it: from
     # before it starts, a plain TERM or HUP ends ajx through the finally below, which takes it along.
     stops, proc, out, err = {}, None, b"", b""
+    stop = {"starting": True, "signal": None}
 
     def stopped(signum, frame):
-        for s in stops:  # a second stop must not cut the clean-up short
-            try:
-                signal.signal(s, signal.SIG_IGN)
-            except OSError:  # that signal is already on its way: it is dropped just the same
-                pass
-        raise SystemExit(128 + signum)
+        if stop["signal"] is None:  # a second stop must not cut the clean-up short
+            stop["signal"] = signum
+            if not stop["starting"]:  # while the program starts, the stop waits until it can be ended
+                raise SystemExit(128 + signum)
 
     if threading.current_thread() is threading.main_thread():
         for s in (signal.SIGTERM, signal.SIGHUP):
@@ -72,6 +71,11 @@ def probe_command(argv, timeout, env=None):
                                     stdin=subprocess.DEVNULL, start_new_session=True)
         except (OSError, TypeError, ValueError) as exc:  # cannot start, or an argv that is no list of text
             probe["error"] = f"{type(exc).__name__}: {getattr(exc, 'strerror', None) or exc}"
+        finally:
+            stop["starting"] = False
+        if stop["signal"] is not None:
+            raise SystemExit(128 + stop["signal"])
+        if proc is None:
             return probe
         try:
             out, err = proc.communicate(timeout=timeout)

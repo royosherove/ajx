@@ -1399,6 +1399,34 @@ class DoctorValidateTest(unittest.TestCase):
                     except ProcessLookupError:
                         pass
 
+    @unittest.skipIf(signal.getsignal(signal.SIGTERM) is not signal.SIG_DFL, "the caller handles TERM itself")
+    def test_a_stop_while_the_probe_program_starts_still_ends_it(self):
+        pid_file, real_popen = self.tmp / "probe.pid", subprocess.Popen
+
+        def stopped_while_starting(*args, **kwargs):  # the stop lands after the program began, before Popen is back
+            proc = real_popen(*args, **kwargs)
+            for _ in range(100):
+                if pid_file.exists() and pid_file.read_text().strip():
+                    break
+                time.sleep(0.05)
+            os.kill(os.getpid(), signal.SIGTERM)
+            return proc
+
+        with mock.patch.object(base.subprocess, "Popen", stopped_while_starting):
+            with self.assertRaises(SystemExit) as stop:
+                base.probe_command(["sh", "-c", f"echo $$ > {pid_file}; sleep 60 & wait"], 30)
+        self.assertEqual(stop.exception.code, 128 + signal.SIGTERM)
+        self.assertIs(signal.getsignal(signal.SIGTERM), signal.SIG_DFL)
+        group = int(pid_file.read_text())
+        for _ in range(50):
+            try:
+                os.killpg(group, 0)
+            except ProcessLookupError:
+                return
+            time.sleep(0.1)
+        os.killpg(group, signal.SIGKILL)
+        self.fail("a stop during the start left the program running")
+
     def test_validate_warns_without_running_identity(self):
         marker = self.tmp / "identity-ran"
         trial = self._write(f'identity_cmd = "touch {marker}"\n[env]\nAJX_T_SHELLVAR = "trial"\n')
