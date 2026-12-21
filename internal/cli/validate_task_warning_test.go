@@ -31,7 +31,7 @@ func taskWarningTexts(t *testing.T, trial string) []string {
 func TestValidateWarnsOnUnfilledTask(t *testing.T) {
 	offline(t)
 	dir := filepath.Join(t.TempDir(), "trial")
-	if code, _, errText := run(t, "init", dir, "--product", "Demo", "--no-input"); code != 0 {
+	if code, _, errText := run(t, "init", dir, "--product", "Demo", "--no-input", "--check", "test -s version.txt"); code != 0 {
 		t.Fatal(errText)
 	}
 	trial, prompt := filepath.Join(dir, "trial.toml"), filepath.Join(dir, "task-prompt.md")
@@ -121,7 +121,7 @@ func TestValidateAcceptsTaskGivenToInit(t *testing.T) {
 		"task-file": {"--task-file", source},
 	} {
 		dir := filepath.Join(base, name)
-		if code, _, errText := run(t, append([]string{"init", dir, "--product", "Demo", "--no-input"}, args...)...); code != 0 {
+		if code, _, errText := run(t, append([]string{"init", dir, "--product", "Demo", "--no-input", "--check", "test -s version.txt"}, args...)...); code != 0 {
 			t.Fatal(errText)
 		}
 		trial := filepath.Join(dir, "trial.toml")
@@ -145,7 +145,7 @@ func TestCleanupOnlyDryRunHasNoTaskWarning(t *testing.T) {
 	}
 	code, plan, diagnostic := run(t, "run", dir, "--dry-run", "--json")
 	doc := decode(t, plan)
-	if code != 0 || len(util.List(doc["warnings"])) != 1 {
+	if code != 0 || !strings.Contains(plan, "task prompt still holds the placeholder text") {
 		t.Fatalf("the planning dry run warns: %d %s %s", code, plan, diagnostic)
 	}
 	attempt := filepath.Join(filepath.Dir(util.S(util.Get(doc, "plan", "trial_file"))), "ajx-reports", "Demo", "trial", "runs",
