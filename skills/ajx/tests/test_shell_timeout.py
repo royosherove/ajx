@@ -112,6 +112,9 @@ class TimeLimitLeavesNothing(ShellTimeoutCase):
         # The shell is gone; the child holds the output pipes until the time limit.
         self._timed_out_and_gone(f"{self.child} &")
 
+    def test_children_that_ignore_term(self):
+        self._timed_out_and_gone(f"trap '' TERM; {self.child} | cat")
+
     def test_output_before_the_time_limit_is_kept(self):
         res = self._timed_out_and_gone(f"echo before; echo oops >&2; {self.child} | cat")
         self.assertEqual((res["stdout"], res["stderr"]), ("before\n", "oops\n"))
@@ -241,6 +244,9 @@ class CancelLeavesNothing(ShellTimeoutCase):
 
     def test_term(self):
         self._cancel(signal.SIGTERM)
+
+    def test_children_that_ignore_term(self):
+        self._cancel(signal.SIGTERM, f"trap '' TERM; {self.child} | cat")
 
     def test_background_child_of_a_shell_that_already_exited(self):
         # Python's own waiting collects a shell that has exited when Ctrl-C arrives; ajx must not
