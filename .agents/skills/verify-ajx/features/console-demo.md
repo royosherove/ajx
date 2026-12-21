@@ -24,7 +24,7 @@ trial, so the whole path can be driven with no agent or model.
 - Press **Check and start** on the page, or approve in chat so the agent runs `ajx console start <dir> --plan <id> --quote "<words>"`.
 - Run `ajx console demo <dir> --finished --no-open` for a trial that is already finished.
 - Run `ajx console since|state|wait <dir>` as the agent.
-- Press **Stop console** on the page or run `ajx console stop <dir>`.
+- Press **Close console** on the page or run `ajx console stop <dir>`.
 
 ## Driving it with verify-ajx
 
@@ -37,7 +37,7 @@ Preconditions:
 - **Open.** Start the demo console. Run `$V ajx "$RUN" open console demo demo --no-open`. Exit code `0`; stdout has `Its worker is simulated`, an `AJX Console: http://127.0.0.1:` link and `Started in the background (pid N)`.
 - **Doctor.** Confirm the server is ours. Run `$V doctor "$RUN"`. It lists `console:  demo up, pid N owns 127.0.0.1:PORT and answers`.
 - **Agent view before.** Read the state as the agent. Run `$V ajx "$RUN" since-before console since demo --cursor 0`. The JSON has `"headline": "Not started. The user reviews and starts the trial in the console."`, `plan.approval.state` `none` and an empty `runs`.
-- **Plan tab.** Look at the page a person lands on. Run `$V browser "$RUN" plan demo 'wait=Check and start' snap=plan shot=plan`. The snapshot has the tabs `Plan`, `Live`, `Results` and `Activity`, a region `Start` with the buttons `Check now` and `Check and start`, and the button `Stop console`.
+- **Plan tab.** Look at the page a person lands on. Run `$V browser "$RUN" plan demo 'wait=Check and start' snap=plan shot=plan`. The snapshot has the tabs `Plan`, `Live`, `Results` and `Activity`, a region `Start` with the buttons `Check now` and `Check and start`, and the button `Close console`.
 - **Start from the page.** Press the button and watch it finish. Run `$V browser "$RUN" start demo 'click=button:Check and start' tab=Live 'wait=Run in progress' shot=live tab=Results 'wait=Verified: the success check passed' 'wait=report ready' snap=results shot=results tab=Activity snap=activity`. Exit code `0`. `start-results.aria.txt` has a region `Verified outcome` with `Passed: out.csv has the three orders, in order, with every value`, a region `Journey`, and links `Report`, `Journey` and `asks.md`. `start-activity.aria.txt` tells the story from `Opened the console` to `report ready`.
 - **Agent view after.** Confirm the same in a second view. Run `$V ajx "$RUN" since-after console since demo --cursor 0`. The `headline` is `1 of 1 attempts finished; demo-r1: succeeded, 3 asks.`; `changes[]` holds, in order, `start_requested`, `checked` (`Readiness: ready`), `approved` (`Approved plan ... in the console`), `job_started` and `job_finished`; `runs[0].verified` is `succeeded`.
 - **Files.** Check what the run wrote. Run `ls "$RUN/scratch/work/demo/ajx-reports/orders-cli/console-demo/runs/demo-r1" | head -40`. The folder holds `report.html`, `pretty-journey.html`, `asks.md`, `journey.md` and `verify.json`.
@@ -58,7 +58,7 @@ Preconditions:
 - While the page is open, the console asks `docker` for its images to fill the container choices. Under the helper these calls land in `tripwire.log`; they are expected and are not agent launches.
 - The Plan tab fills in a moment after the tabs appear. Wait for one of its buttons before a snapshot, or the snapshot shows an empty page.
 - The demo's workspace is a fresh folder under `/tmp` (the shipped demo trial says `workspace_root = "/tmp"`), also under the helper. The run moves it into its output folder when it ends; a run killed halfway can leave it, and a `/tmp/.ajx-worker-*` folder, behind.
-- **Stop console** on the page asks for a confirmation in a browser dialog. The helper's browser dismisses that dialog, so a `click=button:Stop console` step exits `0` and the console stays up. Prove `console-stop` with `ajx console stop <dir>`, and say that the page button was not driven.
+- **Close console** on the page asks for a confirmation in a browser dialog. The helper's browser dismisses that dialog, so a `click=button:Close console` step exits `0` and the console stays up. Prove `console-stop` with `ajx console stop <dir>`, and say that the page button was not driven.
 - The link carries a page key. Do not paste a live link or `server.json` into an issue or a pull request.
 - The Plan tab changes once a run has finished: its region `Start` then has `See the results`, `Run again here` and `Run again in a fresh folder` in place of `Check and start`, so `wait=Check and start` times out there (it also does while a run is in progress). Drive the Plan tab step before the start step, as the recipe does. Before a run the tab also shows a region `The trial in short`, a region whose accessible name is `Best result coach` (the heading on the page starts with `Best result`) and a folded group whose text starts with `More settings`; the wording inside them is not a stable handle. Re-run this recipe when the Plan tab changes.
 - `--finished` runs the demo like `ajx run`: there is no readiness check, no approval, and neither a `the worker started` nor a `job_finished` entry in the journal: `report ready` is what says it is over. Do not use it to prove `console-start`.

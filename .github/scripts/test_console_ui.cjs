@@ -162,6 +162,17 @@ test("a readiness warning is shown as short lines, with plain words for the comm
   assert.equal(gloss("shell startup files are inherited"), null, "an unknown warning gets no invented summary");
 });
 
+test("the header button that ends the console does not read as a stop for the run", () => {
+  // "Stop" on this page is for a run (Live tab). The header button only closes the console, so it does not use that word.
+  const all = fs.readFileSync(path.resolve(__dirname, "../../skills/ajx/assets/console.js"), "utf8");
+  const button = all.split("\n").find((l) => l.includes("onclick: stopConsole"));
+  assert.ok(button, "the header button");
+  assert.match(button, /"Close console"\)\);$/);
+  assert.doesNotMatch(button, /"Stop[^"]*"\)\);$/);
+  assert.match(button, /Runs keep going\./, "its hint says what it leaves alone");
+  assert.match(all, /confirm\(`Close this console\?[^`]*Runs keep going\./, "and so does the question it asks");
+});
+
 test("the limit row says how much work Start asks for", () => {
   const { totalText, budgetHint } = ui.Coach.plan;
   assert.match(totalText(planModel(["console-demo"])), /^In all: 1 run, at most 5 min of worker time/);
