@@ -680,7 +680,7 @@ func ConfigurationSection(run M) string {
 	if len(unknown) > 0 {
 		b.WriteString(`<p class="small muted">` + NotRecorded + ` for this run: ` + Esc(strings.Join(unknown, ", ")) + `.</p>`)
 	}
-	b.WriteString(`<p class="small">Declared means the setting was asked for. Enforced means the environment reported a control for it. ` +
+	b.WriteString(`<p class="small">Declared means the setting was asked for. Enforced means a control for it was reported. ` +
 		`Observed means a recorded check or telemetry showed it. What has no evidence stays unknown. ` +
 		`A private HOME or isolated harness configuration is not a filesystem sandbox.</p>`)
 	b.WriteString(`<div class="links">` + ProfileLinks(run, "") + `<a href="run.json">Complete run evidence</a></div></div>`)
@@ -1387,7 +1387,7 @@ func RunBody(run, data, summary M, digest string, journeyExists bool) string {
 		`configuration ` + Esc(util.Or(rec(agent["settings"])["config"], "unknown")) + `.</p>` +
 		`<ul>` + limits.String() + "</ul>" +
 		`<p class="small">Shared events can contribute to several asks. Their costs cannot be added as independent savings. ` +
-		`An estimated saving needs a second run to compare with, and a measurement after the change.</p></div>` +
+		`An estimated saving needs something measured to compare with, and a measurement after the change.</p></div>` +
 		`<details class="panel"><summary>Full evidence digest</summary>` + mdlite.Render(digest) + "</details></section>"
 }
 

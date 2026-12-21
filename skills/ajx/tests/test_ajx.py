@@ -1673,7 +1673,8 @@ class PublicReportViewTest(unittest.TestCase):
         plain = {
             "report": ("<dt>Task time</dt>", "From task start to task end", "<dt>Time across the linked events</dt>",
                        "<h3>Times a person was needed</h3>", "<h3>What could be enforced and observed</h3>",
-                       "<h3>Skills, plugins, hooks and other sources</h3>", "Declared means the setting was asked for.",
+                       "<h3>Skills, plugins, hooks and other sources</h3>", "Declared means the setting was asked for. Enforced means a control for it was reported.",
+                       "An estimated saving needs something measured to compare with, and a measurement after the change.",
                        "Measured costs are facts. Estimated savings are guesses.", "Estimated savings are guesses, not measurements."),
             "journey": ("<h2>Every event, in order</h2>",),
             "index": ("<h2>What each run asked for</h2>", "<h2>Can these runs be compared?</h2>",

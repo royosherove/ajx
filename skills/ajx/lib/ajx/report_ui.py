@@ -340,7 +340,7 @@ def configuration_section(run):
            '<div class="panel"><dl class="detail-grid">' + "".join(
                f'<div><dt>{esc(label)}</dt><dd>{esc(value)}</dd></div>' for label, value in values) + "</dl>"
            + (f'<p class="small muted">{NOT_RECORDED} for this run: {esc(", ".join(unknown))}.</p>' if unknown else ""),
-           '<p class="small">Declared means the setting was asked for. Enforced means the environment reported a control for it. '
+           '<p class="small">Declared means the setting was asked for. Enforced means a control for it was reported. '
            'Observed means a recorded check or telemetry showed it. What has no evidence stays unknown. '
            'A private HOME or isolated harness configuration is not a filesystem sandbox.</p>',
            f'<div class="links">{profile_links(run)}<a href="run.json">Complete run evidence</a></div></div>']
@@ -666,7 +666,7 @@ def run_body(run, data, summary, digest, journey_exists):
             f'configuration {esc((agent.get("settings") or {}).get("config") or "unknown")}.</p>'
             + '<ul>' + "".join(f"<li>{esc(note)}</li>" for note in run.get("limitations") or ["No additional limitation recorded."]) + "</ul>"
             + '<p class="small">Shared events can contribute to several asks. Their costs cannot be added as independent savings. '
-            'An estimated saving needs a second run to compare with, and a measurement after the change.</p></div>'
+            'An estimated saving needs something measured to compare with, and a measurement after the change.</p></div>'
             + '<details class="panel"><summary>Full evidence digest</summary>' + mdlite.render(digest or "No digest available.") + "</details></section>")
 
 
