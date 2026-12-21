@@ -234,6 +234,7 @@ TEARDOWN_PROBLEMS = {
     "auth_errors": "teardown printed credential or permission errors",
     "failed": "a teardown command failed or timed out",
     "skipped": "teardown did not run (the workspace was missing)",
+    "unfinished": "teardown was interrupted before it finished",
 }
 
 
@@ -242,8 +243,9 @@ def teardown_record(state, spec):
         return {"status": "none defined"}
     summary = state.get("teardown")
     if not summary:  # never ran, or ran before ajx recorded a teardown summary
-        ran = (state.get("stages", {}).get("teardown") or {}).get("status") == "done"
-        return {"status": "unchecked" if ran else "not run"}
+        stage = (state.get("stages", {}).get("teardown") or {}).get("status")
+        # "interrupted": cut by an ajx that did not record "unfinished" yet
+        return {"status": "unchecked" if stage == "done" else "unfinished" if stage == "interrupted" else "not run"}
     return {k: summary.get(k) for k in ("status", "commands", "failed")} | {"auth_error_lines": len(summary.get("auth_errors") or [])}
 
 
