@@ -773,6 +773,8 @@ else:
                     left = self.home / ".bash_profile"
                     left.write_text("\n" + PATH_LINE + "\n")
                     (self.home / name).symlink_to(".bash_profile")
+                    other = self.home / (".bash_login" if name == ".profile" else ".profile")
+                    other.write_text(MARK % other.name)
                     for _ in range(2):
                         result = self.install()
                         self.assertNotIn("Removed", result.stdout)

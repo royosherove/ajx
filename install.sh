@@ -173,13 +173,17 @@ old_installer_bash_profile() {
     # True only for a plain file with exactly those bytes that hides a file.
     local file="$HOME/.bash_profile" hidden
     [[ -f "$file" && ! -L "$file" ]] || return 1
-    # The hidden file is the one Bash reads once this one is gone; a link back
-    # to this file would be gone with it and does not count.
+    # Leave odd homes alone: a link or hard link back to this file, a link that
+    # leads nowhere, and a hidden file that is not a readable plain file. The hidden file is the one Bash
+    # reads once this one is gone.
     hidden_file=""
     for hidden in "$HOME/.bash_login" "$HOME/.profile"; do
-        if [[ -e "$hidden" && ! "$hidden" -ef "$file" ]]; then hidden_file=$hidden; break; fi
+        if [[ "$hidden" -ef "$file" || ( -L "$hidden" && ! -e "$hidden" ) ]]; then return 1; fi
     done
-    [[ -n "$hidden_file" ]] || return 1
+    for hidden in "$HOME/.bash_login" "$HOME/.profile"; do
+        if [[ -e "$hidden" ]]; then hidden_file=$hidden; break; fi
+    done
+    [[ -n "$hidden_file" && -f "$hidden_file" && -r "$hidden_file" ]] || return 1
     # The size check also refuses NUL bytes, which a command substitution drops.
     [[ "$({ wc -c < "$file"; } 2>/dev/null)" -eq $((${#path_line} + 2)) ]] || return 1
     [[ "$(cat "$file" 2>/dev/null; printf x)" == $'\n'"$path_line"$'\n'x ]]
