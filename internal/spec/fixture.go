@@ -1,0 +1,216 @@
+package spec
+
+import (
+	"os"
+	"path/filepath"
+	"strings"
+
+	"github.com/royosherove/ajx/internal/util"
+)
+
+// The fixture copy. task.fixture_dir is copied into every fresh workspace, and
+// a trial may live inside its own fixture (`ajx init trials/x --fixture .`).
+// The folders ajx itself writes are then inside the fixture too, and a copy
+// that took them along would hold every earlier attempt, grow with each run
+// and show one attempt the reports of another. So the copy leaves ajx's own
+// folders out, and refuses the two layouts that cannot be copied at all: a
+// fixture that is one of ajx's folders, and a link that leads back to a folder
+// that holds it.
+//
+// ajx's own folders are: this trial's output folder, workspace root and temp
+// folder; the ajx-reports folder beside trial.toml; any folder named
+// .ajx-console (a console's state, with its page key); and any output folder
+// of a trial that is itself inside the fixture (another trial of the same
+// repo, an earlier `ajx ci --output`), known by its matrix-plan.json.
+
+// inside reports whether path is dir or below it. Both are resolved paths.
+func inside(path, dir string) bool {
+	return path == dir || strings.HasPrefix(path, strings.TrimSuffix(dir, string(filepath.Separator))+string(filepath.Separator))
+}
+
+// ownFolders are the folders ajx writes for this trial, resolved: the output
+// folder, the default report folder and the console's state folder beside the
+// trial file, the workspace root and the temp folder.
+func ownFolders(sp M) (output, reports, console, workspaces, temp string) {
+	output = Resolve(util.S(util.Get(sp, "trial", "output_dir")))
+	base := filepath.Dir(util.S(sp["path"]))
+	reports, console = Resolve(filepath.Join(base, "ajx-reports")), Resolve(filepath.Join(base, ".ajx-console"))
+	workspaces = Resolve(util.S(util.Get(sp, "trial", "workspace_root")))
+	return output, reports, console, workspaces, Resolve(os.TempDir())
+}
+
+// consoleState is the name of a console's state folder (console.StateDirName).
+const consoleState = ".ajx-console"
+
+// outputOfTrialIn reports whether dir is the output folder of a trial whose
+// trial.toml is inside the fixture: ajx's own reports, not the person's files.
+// An output folder kept as data (its trial is elsewhere) is the person's.
+func outputOfTrialIn(dir, fixture string) bool {
+	path := filepath.Join(dir, "matrix-plan.json")
+	// ajx writes a small regular file; a pipe or a huge file of that name is not one of its plans.
+	if st, err := os.Stat(path); err != nil || !st.Mode().IsRegular() || st.Size() > maxPlanBytes {
+		return false
+	}
+	plan, err := util.ReadJSON(path, nil)
+	if err != nil {
+		return false
+	}
+	trial := util.S(util.Get(util.Map(plan), "trial_file"))
+	return filepath.IsAbs(trial) && inside(Resolve(trial), fixture) // ajx records the full path
+}
+
+const maxPlanBytes = 16 << 20
+
+// ownAbove reports whether a link's target is inside a console's state folder
+// or inside the output folder of a trial in the fixture. The walk itself never
+// enters those; only a link can lead into the middle of one. The folders that
+// hold the fixture do not count: a fixture inside such a folder is the
+// person's choice.
+func ownAbove(real, fixture string) bool {
+	for dir := filepath.Dir(real); dir != filepath.Dir(dir) && !inside(fixture, dir); dir = filepath.Dir(dir) {
+		if filepath.Base(dir) == consoleState || outputOfTrialIn(dir, fixture) {
+			return true
+		}
+	}
+	return false
+}
+
+// FixtureProblem names the setting to change when task.fixture_dir is itself
+// the trial's output folder or workspace root; "" when the trial has no such
+// fault. It reads no folder and depends on the trial file alone, so every
+// command can ask.
+func FixtureProblem(sp M) string {
+	return fixtureProblem(sp, false)
+}
+
+// FixtureCopyProblem is FixtureProblem for a command that copies the fixture:
+// the temp folder of this process counts too.
+func FixtureCopyProblem(sp M) string {
+	return fixtureProblem(sp, true)
+}
+
+func fixtureProblem(sp M, copying bool) string {
+	fixture := util.S(util.Get(sp, "task", "fixture_dir"))
+	if fixture == "" {
+		return ""
+	}
+	fixture = Resolve(fixture)
+	output, _, _, workspaces, temp := ownFolders(sp)
+	if !copying {
+		temp = ""
+	}
+	switch fixture {
+	case output:
+		return "task.fixture_dir and trial.output_dir are the same folder (" + fixture + "): reports would be written " +
+			"into the files every workspace starts from; set trial.output_dir to another folder"
+	case workspaces:
+		return "task.fixture_dir and trial.workspace_root are the same folder (" + fixture + "): workspaces would be " +
+			"made inside the files they are copied from; set trial.workspace_root to another folder"
+	case temp:
+		return "task.fixture_dir is the temp folder (" + fixture + "): ajx keeps its own temporary files there; " +
+			"set TMPDIR to another folder, or task.fixture_dir to a folder inside it"
+	}
+	return ""
+}
+
+// FixtureFilter checks that task.fixture_dir can be copied and returns the
+// test the copy uses to leave a folder or link out. Left out: ajx's own
+// folders when they are inside the fixture or a link in it leads to them or
+// into them, and dst, the copy's own target. A link that leads back to a
+// folder that holds it is a spec.Error: the copy follows links and would
+// never end. The check reads folder names and plan files and writes nothing.
+func FixtureFilter(sp M, dst string) (func(path string) bool, error) {
+	fixture := util.S(util.Get(sp, "task", "fixture_dir"))
+	if fixture == "" {
+		return func(string) bool { return false }, nil
+	}
+	if problem := FixtureCopyProblem(sp); problem != "" {
+		return nil, Errorf("%s", problem)
+	}
+	fixture = Resolve(fixture)
+	output, reports, console, workspaces, temp := ownFolders(sp)
+	var own, shared []string
+	for _, dir := range []string{output, reports, console} {
+		// A fixture inside one of these (an archived workspace used as the next
+		// starting point) is the person's choice and is copied whole.
+		if !inside(fixture, dir) {
+			own = append(own, dir)
+		}
+	}
+	for _, dir := range []string{workspaces, temp} {
+		// Shared folders: left out whole only where the fixture holds them. A
+		// link to one of them is left out; a link to the person's folder in
+		// one of them (/tmp/data) is followed.
+		if inside(dir, fixture) {
+			own = append(own, dir)
+		} else {
+			shared = append(shared, dir)
+		}
+	}
+	if dst != "" {
+		own = append(own, Resolve(dst))
+	}
+	leftOut := func(real string) bool {
+		for _, dir := range own {
+			if inside(real, dir) {
+				return true
+			}
+		}
+		for _, dir := range shared {
+			if real == dir {
+				return true
+			}
+		}
+		return filepath.Base(real) == consoleState || outputOfTrialIn(real, fixture)
+	}
+	open := map[string]bool{}
+	var walk func(dir, real, rel string) error
+	walk = func(dir, real, rel string) error {
+		entries, err := os.ReadDir(dir)
+		if err != nil {
+			return nil // the copy reports what it cannot read
+		}
+		open[real] = true
+		defer delete(open, real)
+		for _, e := range entries {
+			path, target := filepath.Join(dir, e.Name()), filepath.Join(real, e.Name())
+			if e.Type()&os.ModeSymlink != 0 {
+				st, err := os.Stat(path)
+				if err != nil || !st.IsDir() {
+					continue
+				}
+				if target, err = filepath.EvalSymlinks(path); err != nil || ownAbove(target, fixture) {
+					continue
+				}
+			} else if !e.IsDir() {
+				continue
+			}
+			if leftOut(target) {
+				continue
+			}
+			name := filepath.ToSlash(filepath.Join(rel, e.Name()))
+			if open[target] {
+				return Errorf("task.fixture_dir has a link that leads back to a folder that holds it: %s in %s. "+
+					"ajx copies what a link points at, so this copy would never end; remove the link or choose "+
+					"another task.fixture_dir", name, fixture)
+			}
+			if err := walk(path, target, name); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+	if err := walk(fixture, fixture, ""); err != nil {
+		return nil, err
+	}
+	return func(path string) bool {
+		real, err := filepath.EvalSymlinks(path)
+		if err != nil {
+			return false
+		}
+		if st, err := os.Lstat(path); err == nil && st.Mode()&os.ModeSymlink != 0 && ownAbove(real, fixture) {
+			return true
+		}
+		return leftOut(real)
+	}, nil
+}

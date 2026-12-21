@@ -466,13 +466,18 @@ class Run:
         self.state["run_token"] = _rand()
         self.save()
         if self.spec["task"]["fixture_dir"]:
+            # ajx's own folders inside the fixture (reports, earlier workspaces) are not the person's files.
+            leave_out = specmod.fixture_filter(self.spec, paths["workspace"])
             if self.environment_profile:
-                for source in Path(self.spec["task"]["fixture_dir"]).rglob("*"):
-                    mode = source.lstat().st_mode
-                    if not (stat.S_ISREG(mode) or stat.S_ISDIR(mode)):
-                        raise RuntimeError("environment fixtures must contain only regular files and directories; "
-                                           "symlinks and special files are not copied")
-            shutil.copytree(self.spec["task"]["fixture_dir"], paths["workspace"], dirs_exist_ok=True)
+                for folder, names, files in os.walk(self.spec["task"]["fixture_dir"]):
+                    # A link is refused below even when the copy would leave it out, as in the Go CLI.
+                    names[:] = [n for n in names if os.path.islink(os.path.join(folder, n)) or not leave_out(folder, [n])]
+                    for source in (Path(folder) / n for n in names + files):
+                        mode = source.lstat().st_mode
+                        if not (stat.S_ISREG(mode) or stat.S_ISDIR(mode)):
+                            raise RuntimeError("environment fixtures must contain only regular files and directories; "
+                                               "symlinks and special files are not copied")
+            shutil.copytree(self.spec["task"]["fixture_dir"], paths["workspace"], dirs_exist_ok=True, ignore=leave_out)
         ctx = self.ctx()
         problems = self.auth.problems()
         if problems and self.environment_profile:
@@ -1177,6 +1182,8 @@ def run_matrix(spec, only_cells=None, stages=None, keep_workspace=False, log=pri
     out = Path(spec["trial"]["output_dir"])
     if recovery and not out.is_dir():
         raise specmod.SpecError("cleanup requires an existing matrix output directory")
+    if not recovery and not cleanup_only(stages):
+        specmod.fixture_filter(spec)  # refuse a fixture that cannot be copied before anything is made
     out.mkdir(parents=True, exist_ok=True)
     unknown = [s for s in (stages or []) if s not in STAGES]
     if unknown:

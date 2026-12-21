@@ -361,7 +361,8 @@ The console keeps its state in `<trial-dir>/.ajx-console/`:
 - `server.json`: the port and the page key, mode 0600; `foreground: true` when the console holds a terminal
 - `logs/`: output of the commands the console started
 
-None of this is given to the worker. Keep the folder out of fixture and mount directories, and
+None of this is given to the worker: the fixture copy leaves every folder named `.ajx-console`
+out, also when the trial folder is inside the fixture. Keep the folder out of mount directories, and
 out of version control; the repository's `.gitignore` excludes it.
 
 ## Limits
