@@ -228,6 +228,11 @@ func TestFirstTrialPageIsShortListedAndInOrder(t *testing.T) {
 		}
 		at += next
 	}
+	// The example it points to starts real agents: every mention must say so, in these words.
+	const example = "`<skill-dir>/examples/jq-smoke` (two live workers and a reporter: it\ncalls models)"
+	if strings.Count(page, "examples/jq-smoke") != 1 || !strings.Contains(page, example) {
+		t.Errorf("the page does not name examples/jq-smoke once, as %q", example)
+	}
 	// The page's init command and its check block must give a valid trial with one check.
 	const initLine = `ajx init trials/my-cli --product my-cli --harness claude-code --task "Use my-cli to export the orders to out.csv."`
 	const block = "[[verify]]\nname = \"out.csv is not empty\"\ntype = \"shell\"\nrun = \"test -s out.csv\"\n"
