@@ -306,13 +306,13 @@
       chips.push(chip(ui.offline === "auth" ? "Link expired: reopen it with ajx console" : "Console not responding", "bad",
                       "Run `ajx console open <trial>` again; a run keeps going without the console."));
     }
-    if (s && !ui.offline) chips.push(h("button", { class: "chipbtn", onclick: stopConsole, title: "Closes this page and stops its server. Runs keep going." }, "Close console"));
+    if (s && !ui.offline) chips.push(h("button", { class: "chipbtn", onclick: stopConsole, title: "Stops this console's server. Runs keep going." }, "Close console"));
     $("#chips").replaceChildren(...chips);
   }
 
   async function stopConsole() {
     const where = ui.snap ? ui.snap.trial.short.replace(/\/trial\.toml$/, "") : "<trial>";
-    if (!confirm(`Close this console?\n\nThe page and its server stop. Runs keep going. Reopen it any time with:\najx console open ${where}`)) return;
+    if (!confirm(`Close this console?\n\nIts server stops. Runs keep going. Reopen it any time with:\najx console open ${where}`)) return;
     try {
       const res = await api("/api/shutdown", {});
       ui.stopped = res.reopen || `ajx console open ${where}`;

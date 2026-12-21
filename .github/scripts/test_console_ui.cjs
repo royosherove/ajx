@@ -170,6 +170,7 @@ test("the header button that ends the console does not read as a stop for the ru
   assert.match(button, /"Close console"\)\);$/);
   assert.doesNotMatch(button, /"Stop[^"]*"\)\);$/);
   assert.match(button, /Runs keep going\./, "its hint says what it leaves alone");
+  assert.doesNotMatch(button, /this page/, "the tab stays open; 'closing this page' is what the strip below says never stops a run");
   assert.match(all, /confirm\(`Close this console\?[^`]*Runs keep going\./, "and so does the question it asks");
 });
 
