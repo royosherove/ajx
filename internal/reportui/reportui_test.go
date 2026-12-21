@@ -335,6 +335,12 @@ func TestWhatWasNotRecordedIsSaidOnce(t *testing.T) {
 		!strings.Contains(section, "<dt>Backend</dt><dd>local (legacy runner; capabilities unknown)</dd>") {
 		t.Errorf("section: %s", section)
 	}
+	// An unknown cleanup is said by its own badge in the section, not a second time in the shared line.
+	managed := ConfigurationSection(M{"execution_environment": M{"backend": "container"}})
+	if strings.Contains(managed, "Environment cleanup.</p>") || strings.Count(managed, `<span class="badge ">unknown</span>`) != 1 ||
+		!strings.Contains(managed, "Not recorded for this run: Environment profile, Agent profile, ") {
+		t.Errorf("an unknown cleanup must be said once, by its badge: %s", managed)
+	}
 	strip := SummaryStrip(M{}, M{"usage_status": "unavailable"})
 	if strings.Count(strip, "<dd>Not recorded<small>") != 3 || strings.Contains(strip, "navailable") || strings.Contains(strip, "<dd>Unknown<") {
 		t.Errorf("strip: %s", strip)

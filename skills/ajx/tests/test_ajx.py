@@ -1675,6 +1675,11 @@ class PublicReportViewTest(unittest.TestCase):
         self.assertNotIn("<dd>unknown</dd>", section)
         self.assertEqual(section.count("Not recorded for this run: Environment profile, Agent profile, "), 1)
         self.assertIn("<dt>Backend</dt><dd>local (legacy runner; capabilities unknown)</dd>", section)
+        # An unknown cleanup is said by its own badge in the section, not a second time in the shared line.
+        managed = report_ui.configuration_section({"execution_environment": {"backend": "container"}})
+        self.assertNotIn("Environment cleanup.</p>", managed)
+        self.assertEqual(managed.count('<span class="badge ">unknown</span>'), 1)
+        self.assertIn("Not recorded for this run: Environment profile, Agent profile, ", managed)
         strip = report_ui.summary_strip({}, {"usage_status": "unavailable"})
         self.assertEqual(strip.count("<dd>Not recorded<small>"), 3)
         self.assertNotIn("navailable", strip)

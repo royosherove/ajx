@@ -667,7 +667,12 @@ func ConfigurationSection(run M) string {
 	var b strings.Builder
 	b.WriteString(`<section class="section" id="configuration"><h2>Execution environment and agent configuration</h2>`)
 	b.WriteString(`<div class="panel"><dl class="detail-grid">`)
-	known, unknown := splitUnknown(ConfigurationValues(run))
+	// Cleanup has a badge of its own further down, so an unknown cleanup is not named in the shared line too.
+	values := ConfigurationValues(run)
+	known, unknown := splitUnknown(values[:6])
+	if values[6][1] != "unknown" {
+		known = append(known, values[6])
+	}
 	for _, v := range known {
 		b.WriteString(`<div><dt>` + Esc(v[0]) + `</dt><dd>` + Esc(v[1]) + `</dd></div>`)
 	}

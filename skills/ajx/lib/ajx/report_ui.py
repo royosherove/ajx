@@ -331,7 +331,11 @@ def profile_coverage(run):
 def configuration_section(run):
     environment = _record(run.get("execution_environment"))
     configuration = _record(run.get("agent_configuration"))
-    values, unknown = _split_unknown(configuration_values(run))
+    # Cleanup has a badge of its own further down, so an unknown cleanup is not named in the shared line too.
+    every = configuration_values(run)
+    values, unknown = _split_unknown(every[:6])
+    if every[6][1] != "unknown":
+        values.append(every[6])
     out = ['<section class="section" id="configuration"><h2>Execution environment and agent configuration</h2>',
            '<div class="panel"><dl class="detail-grid">' + "".join(
                f'<div><dt>{esc(label)}</dt><dd>{esc(value)}</dd></div>' for label, value in values) + "</dl>"
