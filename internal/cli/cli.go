@@ -335,7 +335,7 @@ func ExitCode(err error) (int, string, string) {
 	case errors.As(err, &pr):
 		return 1, "cleanup_unconfirmed", "cleanup unconfirmed: " + pr.Error()
 	case util.Interrupted(err):
-		return 130, "interrupted", "ajx: interrupted. Captured evidence is kept; rerun the same command to finish the remaining stages."
+		return 130, "interrupted", "ajx: interrupted. Captured evidence is kept; rerun the same command to finish the remaining stages. A rerun does not repeat a cleanup that was interrupted: `ajx status` shows it."
 	}
 	return 1, "error", "ajx: error: " + err.Error()
 }

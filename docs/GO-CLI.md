@@ -359,7 +359,7 @@ interrupted or is still running, a report that was not rendered, report files
 or a `run.json` that are missing, no recorded outcome, a recorded cleanup that
 is not confirmed, credential errors in checks, or an `asks.json` that is
 missing or unreadable (then `asks_total` is `null`, not `0`). A failed check alone is not a problem: read
-`verified`. `cleanup` is `null` when the run recorded no cleanup. `console since` and `wait` retain `trial_error` and
+`verified`. `cleanup` is `null` when the run recorded no cleanup. It is `unfinished` from the moment the cleanup starts until its last command ends, so also after a cleanup that was interrupted. `console since` and `wait` retain `trial_error` and
 `process.stale_lock`, so invalid configuration or a vanished runner cannot
 look like an ordinary idle trial.
 
@@ -496,7 +496,7 @@ counts as success.
 | 2 | invalid configuration: trial file or policy error, or an output folder that is not fresh |
 | 3 | locked: another `ajx` is running this output folder |
 | 4 | inconclusive |
-| 130 | interrupted (SIGINT, SIGTERM or SIGHUP); cleanup ran first, or `--timeout-grace` expired |
+| 130 | interrupted (SIGINT, SIGTERM or SIGHUP); cleanup was attempted first, or `--timeout-grace` expired |
 
 ### `ci-result.json`
 
@@ -766,7 +766,12 @@ such as a background job of a non-interactive shell, does not prevent this.
 After SIGHUP, output goes to `/dev/null` so cleanup cannot fail on a closed
 terminal, and a closed pipe on stdout (`ajx run trial.toml | head`) does not end
 the run before cleanup. A further signal during cleanup interrupts only the cleanup step in
-progress, as in the Python CLI.
+progress, as in the Python CLI. A `[[teardown]]` cut this way is recorded as
+`unfinished`: `run`, `status`, `results`, `ci`, the console and the report pages
+say the cleanup is not confirmed, and `run` and `status` exit 1. A rerun finishes
+the remaining stages but does not repeat the cleanup, because its commands may be
+half done; `ajx run <trial> --runs <attempt> --stages teardown,render` does (with
+an environment profile: `--stages teardown,release,render,archive`).
 
 ## Shell completion
 
