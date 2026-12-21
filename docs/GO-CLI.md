@@ -320,7 +320,7 @@ changes the exit code.
 | `init --json` | `dir`, `trial_file`, `prompt_file`, `prompt_sha256`, `written[]`, `kept[]`, `trial_id`, `harness`, `reporter`, `valid`, `problem`, `missing[]`, `next[]`, `next_argv[]`, `next_when[]`, `next_note`, `template`, `templates[]`, `warnings[]` (`cell`, `text`) |
 | `plugins --json` | `harness[]`, `auth[]`, `runner[]`, `check[]` (`name`, `source`, and the same attributes as the text listing), `notes[]` |
 | `version --json` | `version`, `implementation`, `build`, `skill_fingerprint`, `skill_resources` |
-| `update --check --json` | `status` (`current_version`, `release`, `cli_update_available`, `skill_update_available`, `skill_installed`, `newer_than_release`), `updated`, `message`; updating adds `scope` (`all` or `cli`) |
+| `update --check --json` | `status` (`current_version`, `release`, `cli_update_available`, `skill_update_available`, `skill_installed`, `newer_than_release`, and for the `ajx` inside the skill `skill_cli_update_available`, `skill_cli_version`, `skill_cli_build`), `updated`, `message`; updating adds `scope` (`all` or `cli`) |
 
 When a `--json` command fails, it prints the usual error line on stderr and a
 document with `ok: false`, `exit_code` and `error` (`type`: `trial_file_error`,
@@ -332,7 +332,8 @@ and malformed options; for these `message` is the whole sentence that follows
 JSON, as in the Python CLI.
 `ajx console stop --all --json` prints `consoles[]` (`pid`, `trial`, `folder`,
 `other_folder`: outside the current folder) and `count` before it stops them;
-`--all` must be written in full there, in both CLIs.
+`--all` must be written in full there, in both CLIs. A console that was not
+stopped is named on stderr and makes the exit code 1, with `--json` too.
 
 `init --no-input` provides headless next steps; commands quote accepted paths,
 including spaces, and `next_argv` supplies argument arrays for direct execution.
