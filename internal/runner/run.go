@@ -930,7 +930,7 @@ func (r *Run) stageTeardown() error {
 		if len(teardown) > 0 && util.Interrupted(err) {
 			r.Log(fmt.Sprintf("[%s] teardown unfinished: it was interrupted and a rerun does not repeat it; "+
 				"resources the task created may still exist; finish it with "+
-				"`ajx run <trial> --cells %s --stages %s`", r.RunID, util.Str(r.Cell["id"]), retry))
+				"`ajx run <trial> --runs %s --stages %s`", r.RunID, r.RunID, retry))
 		}
 		return err
 	}
@@ -971,8 +971,8 @@ func (r *Run) stageTeardown() error {
 	}
 	if status := util.S(util.Get(r.State, "teardown", "status")); status != "ok" {
 		r.Log(fmt.Sprintf("[%s] teardown %s: resources the task created may still exist; see teardown.json, "+
-			"then `ajx run <trial> --cells %s --stages %s`", r.RunID, pyStr(util.Get(r.State, "teardown", "status")),
-			util.Str(r.Cell["id"]), retry))
+			"then `ajx run <trial> --runs %s --stages %s`", r.RunID, pyStr(util.Get(r.State, "teardown", "status")),
+			r.RunID, retry))
 	}
 	env, err := r.readMap("environment.json")
 	if err != nil {

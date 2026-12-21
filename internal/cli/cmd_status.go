@@ -275,7 +275,7 @@ func status(path string, tail int, _ bool) (int, error) {
 	}
 	if len(cleanup) > 0 {
 		outln("Resources the task created may still exist. A plain rerun does not repeat this cleanup. After fixing the cause: " +
-			"ajx run <trial> --cells <cell> --stages teardown,render " +
+			"ajx run <trial> --runs <attempt> --stages teardown,render " +
 			"(with an environment profile: --stages teardown,release,render,archive)")
 	}
 	if tail > 0 {

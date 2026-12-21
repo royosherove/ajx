@@ -249,7 +249,7 @@ func TestParityUsageErrors(t *testing.T) {
 		{"console"}, {"console", "again", "t", "--quote", "q", "--plan", "p"},
 		{"console", "again", "t", "--quote", "q", "--plan", "p", "--same-folder", "--fresh-folder"},
 		{"console", "wait", "t", "--timeout", "1.5"}, {"run", "t", "--dry-run=1"}, {"console", "note", "t"},
-		{"init"}, {"init", "x"}, {"export", "x"}, {"run", "x", "--cells"}, {"console", "stop", "--a", "--bogus"}, // --bogus fails the parse even if --a were ever taken for --all
+		{"init"}, {"init", "x"}, {"export", "x"}, {"run", "x", "--cells"}, {"run", "x", "--runs"}, {"console", "stop", "--a", "--bogus"}, // --bogus fails the parse even if --a were ever taken for --all
 		{"init", "--prod", "p", "x"},
 		{"status", "x", "-h-"}, {"status", "x", "-hh=1"},
 	} {
@@ -1092,7 +1092,7 @@ harness = "quick"
 			t.Errorf("%s: exit %d\n%s", which, code, stderr.String())
 		}
 		if !strings.Contains(stdout.String()+stderr.String(), "teardown unfinished: it was interrupted and a rerun does not repeat it; "+
-			"resources the task created may still exist; finish it with `ajx run <trial> --cells s --stages teardown,render`") {
+			"resources the task created may still exist; finish it with `ajx run <trial> --runs s-r1 --stages teardown,render`") {
 			t.Errorf("%s: the cut is not named:\n%s\n%s", which, stdout.String(), stderr.String())
 		}
 		if !strings.Contains(stderr.String(), "A rerun does not repeat a cleanup that was interrupted: `ajx status` shows it.") {
@@ -1120,7 +1120,7 @@ harness = "quick"
 			}
 		}
 		os.WriteFile(fast, nil, 0o644)
-		redo := runCLI(t, which, dir, "run", trial, "--no-synthesis", "--cells", "s", "--stages", "teardown,render")
+		redo := runCLI(t, which, dir, "run", trial, "--no-synthesis", "--runs", "s-r1", "--stages", "teardown,render")
 		st = runCLI(t, which, dir, "status", trial)
 		// this bare adapter has no reporter, so narrate stays ERR and the exit code 1: the cleanup itself must read done
 		if got := stageStatuses(t, runDir); !strings.Contains(got, "teardown=done") || strings.Contains(st.stdout+redo.stdout, "CLEANUP NOT CONFIRMED") {
@@ -1215,6 +1215,56 @@ harness = "sleepy"
 			if got := stageStatuses(t, filepath.Dir(raw)); !strings.Contains(got, "execute=interrupted") || !strings.Contains(got, "teardown=done") {
 				t.Errorf("%s %v: stages %s", which, sig, got)
 			}
+		}
+	}
+}
+
+// `ajx run --runs <attempt>` names one attempt: both CLIs print the same, leave
+// the other attempts' files alone, and refuse an attempt that is not in the plan.
+func TestParityRunOneAttempt(t *testing.T) {
+	base, py, gov, dirs := demoCopies(t, func(base, dir string) {
+		trial := filepath.Join(dir, "trial.toml")
+		data, _ := os.ReadFile(trial)
+		if !strings.Contains(string(data), "[trial]\n") || strings.Contains(string(data), "repetitions") {
+			t.Fatal("the demo trial changed: this test adds repetitions = 3 under [trial]")
+		}
+		os.WriteFile(trial, []byte(strings.Replace(string(data), "[trial]\n", "[trial]\nrepetitions = 3\n", 1)), 0o644)
+	})
+	trialOf := func(d string) string { return filepath.Join(d, "trial.toml") }
+	same(t, "run", runCLI(t, "py", base, "run", trialOf(py), "--no-synthesis"),
+		runCLI(t, "go", base, "run", trialOf(gov), "--no-synthesis"), dirs)
+	others := func(d string) string {
+		var b strings.Builder
+		for _, id := range []string{"demo-r1", "demo-r3"} {
+			root := filepath.Join(d, filepath.Dir(runDir), id)
+			for _, rel := range listFiles(t, root) {
+				data, _ := os.ReadFile(filepath.Join(root, rel))
+				b.WriteString(id + "/" + rel + "\x00" + string(data) + "\x00")
+			}
+		}
+		return b.String()
+	}
+	for _, stages := range []string{"extract,measure,render", "teardown,render"} {
+		beforePy, beforeGo := others(py), others(gov)
+		same(t, "run --runs "+stages, runCLI(t, "py", base, "run", trialOf(py), "--runs", "demo-r2", "--stages", stages),
+			runCLI(t, "go", base, "run", trialOf(gov), "--runs", "demo-r2", "--stages", stages), dirs)
+		if others(py) != beforePy || others(gov) != beforeGo {
+			t.Errorf("--runs demo-r2 --stages %s changed another attempt (python %v, go %v)", stages, others(py) != beforePy, others(gov) != beforeGo)
+		}
+	}
+	for _, args := range [][]string{{"--runs", "demo-r9"}, {"--runs", ""}, {"--runs", "demo-r2,nope-r1", "--stages", "teardown,render"},
+		{"--runs", "demo-r4", "--dry-run"}} {
+		p := runCLI(t, "py", base, append([]string{"run", trialOf(py)}, args...)...)
+		g := runCLI(t, "go", base, append([]string{"run", trialOf(gov)}, args...)...)
+		same(t, fmt.Sprint("refused ", args), p, g, dirs)
+		if g.code != 2 || !strings.Contains(g.stderr, "attempts are ['demo-r1', 'demo-r2', 'demo-r3']") {
+			t.Errorf("%v: exit %d %q", args, g.code, g.stderr)
+		}
+	}
+	// a dry run of one attempt is accepted by both (the two print the plan's keys in different orders)
+	for which, d := range map[string]string{"py": py, "go": gov} {
+		if r := runCLI(t, which, base, "run", trialOf(d), "--runs", "demo-r3", "--dry-run"); r.code != 0 {
+			t.Errorf("%s dry run of one attempt: exit %d %s", which, r.code, r.stderr)
 		}
 	}
 }

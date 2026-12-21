@@ -666,14 +666,14 @@ class Run:
             if self.spec["teardown"]:
                 self.log(f"[{self.run_id}] teardown unfinished: it was interrupted and a rerun does not repeat "
                          f"it; resources the task created may still exist; finish it with "
-                         f"`ajx run <trial> --cells {self.cell['id']} --stages {retry}`")
+                         f"`ajx run <trial> --runs {self.run_id} --stages {retry}`")
             raise
         write_json(self.run_dir / "teardown.json", results)
         self.state["teardown"] = envcheck.teardown_summary(results, len(self.spec["teardown"]), ran)
         self.save()
         if self.state["teardown"]["status"] != "ok":
             self.log(f"[{self.run_id}] teardown {self.state['teardown']['status']}: resources the task created may "
-                     f"still exist; see teardown.json, then `ajx run <trial> --cells {self.cell['id']} --stages {retry}`")
+                     f"still exist; see teardown.json, then `ajx run <trial> --runs {self.run_id} --stages {retry}`")
         env = read_json(self.run_dir / "environment.json", {})
         if self.environment_profile:
             try:
@@ -1104,7 +1104,8 @@ class Run:
             self.mark(stage, "error", error=str(exc))
 
 
-def run_matrix(spec, only_cells=None, stages=None, keep_workspace=False, log=print, dry_run=False, synthesize=True):
+def run_matrix(spec, only_cells=None, stages=None, keep_workspace=False, log=print, dry_run=False, synthesize=True,
+               only_runs=None):
     recovery = bool(spec.get("_cleanup_only"))
     if recovery and not cleanup_only(stages):
         raise specmod.SpecError("saved cleanup profiles allow only teardown, release, render and archive")
@@ -1116,6 +1117,15 @@ def run_matrix(spec, only_cells=None, stages=None, keep_workspace=False, log=pri
     if unknown:
         raise specmod.SpecError(f"unknown stage(s) {unknown}; stages are {list(STAGES)}")
     plan = specmod.run_plan(spec, only_cells)
+    if only_runs is not None:
+        # Only the named attempts. A name that is not an attempt of the plan refuses the whole request.
+        known = [f"{c['id']}-r{r}" for c, r in plan]
+        unknown = [r for r in only_runs if r not in known]
+        if not only_runs:
+            raise specmod.SpecError(f"no attempt id was given; attempts are {known}")
+        if unknown:
+            raise specmod.SpecError(f"unknown attempt id(s) {unknown}; attempts are {known}")
+        plan = [(c, r) for c, r in plan if f"{c['id']}-r{r}" in only_runs]
     parallel = int(spec["trial"]["parallel"])
     lock = acquire_lock(out)
     try:
@@ -1147,7 +1157,10 @@ def run_matrix(spec, only_cells=None, stages=None, keep_workspace=False, log=pri
                 "trial_id": spec["trial"]["id"], "product": spec["trial"]["product"], "trial_file": spec["path"],
                 "trial_sha256": spec["sha256"], "task_prompt_sha256": spec["task"]["prompt_sha256"],
                 "skill_revision": skill_fingerprint(), "order_seed": spec["trial"]["order_seed"],
-                "order": [f"{c['id']}-r{r}" for c, r in plan], "parallel": parallel,
+                # a request for named attempts is not a new plan: it keeps the order an earlier run recorded
+                "order": (only_runs is not None and isinstance(meta.get("order"), list) and meta["order"])
+                         or [f"{c['id']}-r{r}" for c, r in plan],
+                "parallel": parallel,
                 "cells_contract": cells_contract(spec), "task_inputs": task_inputs(spec),
                 "wall_clock_comparable": parallel == 1, "planned_at": now(),
                 "normalized_profiles": profiles,

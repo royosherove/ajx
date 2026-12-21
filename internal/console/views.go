@@ -150,8 +150,11 @@ func asksView(asks M, marks M) M {
 		"strengths": len(listOr(asks["strengths"])), "gates": len(listOr(asks["gates"])), "top": top}
 }
 
-func recovery(marks M, teardown any, envCleanup M) []any {
+// recovery lists the commands the page offers for one attempt. Each acts on
+// that attempt only, and names the exact command it runs.
+func recovery(dir, rid string, marks M, teardown any, envCleanup M) []any {
 	out := []any{}
+	command := func(set string) string { return "ajx run <trial> --runs " + rid + " --stages " + set }
 	cleanup := envCleanup
 	if cleanup == nil {
 		cleanup = M{}
@@ -164,17 +167,42 @@ func recovery(marks M, teardown any, envCleanup M) []any {
 		if cleanup["status"] == "deferred_teardown" {
 			stagesKey = "teardown,release,render,archive"
 		}
-		out = append(out, M{"stages": stagesKey, "label": StageSets[stagesKey],
+		out = append(out, M{"stages": stagesKey, "label": StageSets[stagesKey], "command": command(stagesKey),
 			"why": "Cleanup was not confirmed; resources the task created may still exist."})
 	} else if len(cleanup) > 0 && cleanup["confirmed"] != true && cleanup["status"] != "deferred_teardown" {
-		out = append(out, M{"stages": "release,render", "label": StageSets["release,render"],
+		out = append(out, M{"stages": "release,render", "label": StageSets["release,render"], "command": command("release,render"),
 			"why": "The worker's environment was not confirmed removed."})
 	}
 	if util.Get(marks, "extract", "status") == "error" {
 		out = append(out, M{"stages": "extract,measure,render", "label": StageSets["extract,measure,render"],
+			"command": command("extract,measure,render"), "confirm": analysisConfirm(rid, startedAttempts(dir)),
 			"why": "The analysis failed; the evidence is kept."})
 	}
 	return out
+}
+
+// startedAttempts counts the attempts the matrix report reads: run folders with a state file.
+func startedAttempts(out string) int {
+	n := 0
+	for _, id := range runDirs(out) {
+		if isFile(filepath.Join(out, "runs", id, "state.json")) {
+			n++
+		}
+	}
+	return n
+}
+
+// analysisConfirm is what the page asks before it re-runs one attempt's
+// analysis: every reporter model call the command can make.
+func analysisConfirm(rid string, attempts int) string {
+	if attempts < 2 {
+		return "Re-run the analysis for attempt " + rid + "?\n\n1 reporter model call."
+	}
+	return "Re-run the analysis for attempt " + rid + " only?\n\n" +
+		"- 1 reporter model call for this attempt.\n" +
+		"- 1 more to group the asks across all " + strconv.Itoa(attempts) + " attempts again (the matrix synthesis), " +
+		"when two or more attempts have asks.\n\n" +
+		"At most 2 model calls. The other attempts' files are not changed."
 }
 
 func cellForRun(sp M, rid string) M {
@@ -581,7 +609,7 @@ func runView(sp M, out, rid string, planned bool, feedLimit int) M {
 		"journey_provenance":  st["journey_provenance"],
 		"feed":                feedItems, "feed_note": note,
 		"links":    links,
-		"recovery": recovery(marks, teardown, envCleanup),
+		"recovery": recovery(out, rid, marks, teardown, envCleanup),
 	}
 }
 
