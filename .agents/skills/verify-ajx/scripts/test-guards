@@ -32,11 +32,13 @@ EOF
 chmod +x "$A/scratch/stand-in"
 : > "$calls"
 export AJX_VERIFY_IMPL=python AJX_VERIFY_PY="$A/scratch/stand-in"
+# recorded   how many calls the stand-in has seen (a bare number: `wc -l` pads it on macOS)
+recorded() { grep -c '' "$calls"; }
 # stand_in_only HELPER   stops the whole script unless HELPER runs the stand-in
 stand_in_only() {
-    local before; before=$(wc -l < "$calls")
+    local before; before=$(recorded)
     "$1" ajx "$A" probe version >/dev/null 2>&1
-    if [ "$(wc -l < "$calls")" != "$((before + 1))" ] || ! tail -n 1 "$calls" | grep -q ' version$'; then
+    if [ "$(recorded)" != "$((before + 1))" ] || ! tail -n 1 "$calls" | grep -q ' version$'; then
         echo "test-guards: $1 does not run the stand-in; stopping before any stop-all word" >&2
         rm -rf "$A" "$B"; exit 2
     fi
@@ -76,12 +78,12 @@ ln -s "$B/scratch/work" "$A/scratch/work/lnk"
 stop_all=("console stop --all" "console stop --al" "console stop --a" "console stop --all=1"
     "console stop --al=1" "console stop all" "console stop -- all" "console --all stop x"
     "--all console stop" "console -- stop --al" "console stop --all --json" "console stop --json --a")
-seen=$(wc -l < "$calls")
+seen=$(recorded)
 for words in "${stop_all[@]}" "update" "-- update" "--json update --check"; do
     # shellcheck disable=SC2086
     refused "ajx $words" "$V" ajx "$A" g $words
 done
-n=$((n + 1)); [ "$(wc -l < "$calls")" = "$seen" ] || { echo "FAIL  a refused command reached the program: $(tail -n +$((seen + 1)) "$calls")"; fails=$((fails + 1)); }
+n=$((n + 1)); [ "$(recorded)" = "$seen" ] || { echo "FAIL  a refused command reached the program: $(tail -n +$((seen + 1)) "$calls")"; fails=$((fails + 1)); }
 
 # 1b. The check above is real: a copy of the helper with the stop-all guard
 # taken out lets every one of those spellings through to the stand-in. The
@@ -94,11 +96,15 @@ if [ "$(diff "$V" "$A/scratch/no-guard/verify-ajx" | grep -c '^<')" != 1 ] || gr
     echo "FAIL  could not take the stop-all guard out of a copy of the helper; is its message changed?"; fails=$((fails + 1))
 else
     stand_in_only "$A/scratch/no-guard/verify-ajx"
+    root=$(git -C "$here" rev-parse --show-toplevel)
     for words in "${stop_all[@]}"; do
-        n=$((n + 1))
+        n=$((n + 1)); seen=$(recorded)
         # shellcheck disable=SC2086
         "$A/scratch/no-guard/verify-ajx" ajx "$A" ng $words >/dev/null 2>&1
-        tail -n 1 "$calls" | grep -qF -- " $words" || { echo "FAIL  without the guard the program was not reached: $words"; fails=$((fails + 1)); }
+        # One new call, and it is this spelling to the letter.
+        if [ "$(recorded)" != "$((seen + 1))" ] || [ "$(tail -n 1 "$calls")" != "-I $root/skills/ajx/bin/ajx $words" ]; then
+            echo "FAIL  without the guard the program was not reached: $words"; fails=$((fails + 1))
+        fi
     done
 fi
 
