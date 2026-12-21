@@ -562,10 +562,11 @@ def _cell_for_run(spec, rid):
 
 def read_json(path, default=None):
     """A JSON file as the Go console reads it: one that is missing, cannot be read or does not parse
-    gives the default, and a byte that is no UTF-8 is replaced. The console shows a broken run folder;
-    it does not stop on one. (The runner reads with util.read_json and still refuses such a file.)"""
+    gives the default, and each byte that is no UTF-8 becomes one U+FFFD. The console shows a broken
+    run folder; it does not stop on one. (The runner reads with util.read_json and still refuses it.)"""
     try:
-        return json.loads(Path(path).read_bytes().decode("utf-8", "replace"))
+        text = Path(path).read_bytes().decode("utf-8", "surrogateescape")
+        return json.loads(re.sub("[\udc80-\udcff]", "\ufffd", text))
     except (OSError, ValueError, RecursionError):
         return default
 

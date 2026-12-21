@@ -286,6 +286,7 @@ func TestSinceOnBrokenRunRecordsMatchesPython(t *testing.T) {
 		`{"stages": {"execute": {"status": "done"}}, "execute": {"exit_code": 1, "requested": 5}, "archived": "x",
 			"paths": [1], "environment_cleanup": [1]}`,
 		"{\"stages\": {\"execute\": {\"status\": \"done\"}}, \"execute\": {\"exit_code\": 1, \"stop_reason\": \"\xff\"}}",
+		"{\"stages\": {\"execute\": {\"status\": \"error\", \"error\": \"a\xe2\x82z \xf0\x9f\x98 \xed\xa0\x80\"}}}",
 		record(at, `"2026-01-01T10:00:03Z"`)}
 	for i, state := range states {
 		if err := os.WriteFile(filepath.Join(rd, "state.json"), []byte(state), 0o644); err != nil {
