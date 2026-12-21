@@ -117,11 +117,10 @@ def cmd_init(args):
     reporter_name = args.reporter or (args.harness if plugins.get("harness", args.harness)().can_report else "claude-code")
     if reporter_name not in plugins.names("harness") or not plugins.get("harness", reporter_name)().can_report:
         raise specmod.SpecError(f"{reporter_name!r} has no restricted reporter adapter")
-    prompt_bytes = PROMPT_TEMPLATE.format(product=args.product).encode("utf-8")
+    prompt_bytes = None
     if args.task is not None:
-        if not args.task.strip():
+        if not args.task.strip(GO_SPACE):
             raise specmod.SpecError("--task must not be empty")
-        prompt_bytes = args.task.encode("utf-8")
     if args.task_file is not None:
         source = Path(args.task_file)
         if not source.is_file():
@@ -144,12 +143,23 @@ def cmd_init(args):
             raise specmod.SpecError("--max-budget-usd must be a finite positive number") from None
         if not math.isfinite(budget) or budget <= 0:
             raise specmod.SpecError("--max-budget-usd must be a finite positive number")
+    # These checks come where the Go CLI has them (after the task and the budget), in the same words.
+    product = args.product.strip(GO_SPACE)
+    if not product:
+        raise specmod.SpecError("--product must not be empty")
+    if re.search("[\ud800-\udfff]", product + (args.task or "")):   # bytes of the command line that are not UTF-8
+        raise specmod.SpecError("init values must be valid UTF-8 text")
+    if prompt_bytes is None:
+        prompt_bytes = (PROMPT_TEMPLATE.format(product=product) if args.task is None else args.task).encode("utf-8")
+    if args.id and not specmod._ID.fullmatch(args.id):
+        raise specmod.SpecError("--id must be a short lowercase slug")
     d = Path(args.dir).resolve()
     d.mkdir(parents=True, exist_ok=True)
     tid = args.id or _trial_id(d.name)
     trial, prompt = d / "trial.toml", d / "task-prompt.md"
-    trial_text = TRIAL_TEMPLATE.format(id=tid, product=args.product, harness=args.harness, reporter=reporter_name,
-                                       budget_line=_budget_line(args.harness, budget))
+    inner = lambda value: _toml_string(value)[1:-1]   # the template holds the quotes  # noqa: E731
+    trial_text = TRIAL_TEMPLATE.format(id=inner(tid), product=inner(product), harness=inner(args.harness),
+                                       reporter=inner(reporter_name), budget_line=_budget_line(args.harness, budget))
     for path, data in ((trial, trial_text.encode("utf-8")), (prompt, prompt_bytes)):
         if path.exists() and not args.force:
             print(f"exists, not overwritten: {path}")
@@ -165,15 +175,36 @@ def cmd_init(args):
     return 0
 
 
+GO_SPACE = ("\t\n\v\f\r \x85\xa0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a"
+            "\u2028\u2029\u202f\u205f\u3000")   # what Go's strings.TrimSpace removes
+
+
+def _toml_string(value):
+    """A TOML basic string, so a value can never end its own string or start a new line.
+    Same bytes as the Go CLI's tomlString."""
+    escapes = {'"': '\\"', "\\": "\\\\", "\n": "\\n", "\t": "\\t", "\r": "\\r"}
+    out = []
+    for char in value:
+        if char in escapes:
+            out.append(escapes[char])
+        elif char < " " or char == "\x7f":
+            out.append(f"\\u{ord(char):04X}")
+        else:
+            out.append(char)
+    return '"' + "".join(out) + '"'
+
+
 def _budget_line(harness, budget):
     """The scaffold's max_budget_usd line: written for a harness that enforces it or when asked for,
     otherwise left as a labeled comment.
     shortcut: only claude-code forwards it (builtin/claude_code.py execute); make it a harness
     capability when a second harness enforces one."""
     enforced = harness == "claude-code"
+    builtin = plugins.get("harness", harness).__module__.startswith("ajx.builtin.")
+    harness = _toml_string(harness)[1:-1]   # a plugin chooses its name; escaped, it cannot end the comment line
     if enforced:
         note = f"worker spend cap per run in USD, enforced by {harness}; narration and reporter calls are extra"
-    elif plugins.get("harness", harness).__module__.startswith("ajx.builtin."):
+    elif builtin:
         note = f"not enforced by {harness}: timeout_seconds is what limits a run"
     else:   # a plugin harness may forward the cap or not
         note = f"ajx cannot tell whether {harness} enforces this: count on timeout_seconds to limit a run"
@@ -203,7 +234,7 @@ def _trial_id(name):
     """The folder name lowercased with dashes for spaces when that is a valid trial id; otherwise a
     slug of it (at most 48 characters, cut at a dash), so the scaffold always loads."""
     tid = name.lower().replace(" ", "-")
-    if specmod._ID.match(tid):
+    if specmod._ID.fullmatch(tid):
         return tid
     slug = re.sub(r"[^a-z0-9._]+", "-", name.strip().lower()).lstrip("-._")
     if len(slug) > 48:
@@ -386,7 +417,7 @@ def _doctor_cells(spec, tmp, skipped=None):
         checks, view = envcheck.inspect_cell(spec, cell, harness, auth, rn, ws, ctx)
         eff = view["effective"]
         checks["auth_identity"] = None if offline else once(
-            ("auth", auth.profile, sig(eff)), lambda: envcheck.auth_identity(auth, eff))
+            ("auth", auth.profile, auth.harness, sig(eff)), lambda: envcheck.auth_identity(auth, eff))
         print(f"cell {cell['id']:16s} harness={cell['harness']} model={cell.get('model') or 'harness default'} "
               f"config={cell['config']}")
         print(f"    auth={auth.profile} ({auth.name}) env={sorted(auth.env())} unset={auth.unset()} "
@@ -496,6 +527,11 @@ def _task_warnings(spec):
     return []
 
 
+def _trial_warnings(spec):
+    """The warnings about the trial as a whole, in the order validate and the dry run print them."""
+    return _task_warnings(spec) + specmod.check_warnings(spec)
+
+
 def cmd_validate(args):
     spec = specmod.load(args.trial)
     plan = specmod.run_plan(spec, _cells(args))
@@ -511,7 +547,7 @@ def cmd_validate(args):
     print(f"verify checks={len(spec['verify'])} setup={len(spec['setup'])} teardown={len(spec['teardown'])} "
           f"preflight={len(spec['preflight'])} task identity_cmd={'set' if spec['task'].get('identity_cmd') else 'unset'}")
     print(f"output_dir={spec['trial']['output_dir']}")
-    for warning in _task_warnings(spec) + envcheck.shell_syntax_warnings(spec):
+    for warning in _trial_warnings(spec) + envcheck.shell_syntax_warnings(spec):
         print(f"WARNING {warning}")
     wanted = {c["id"] for c, _ in plan}
     with tempfile.TemporaryDirectory() as tmp:  # probes the agent's tool shell; runs no identity commands
@@ -575,9 +611,9 @@ def _run(args):
     meta = runner.run_matrix(spec, only_cells=_cells(args), stages=stages, keep_workspace=args.keep_workspace,
                              log=log, dry_run=args.dry_run, synthesize=not args.no_synthesis)
     if args.dry_run:
-        # The plan stays alone on stdout. Cleanup reads the prompt copy saved with the plan, which must not
-        # be edited: it gets no such warning.
-        for warning in ([] if runner.cleanup_only(stages) else _task_warnings(spec)):
+        # The plan stays alone on stdout. Cleanup reads the trial and the prompt copy saved with the plan, which
+        # must not be edited: it gets no such warning.
+        for warning in ([] if runner.cleanup_only(stages) else _trial_warnings(spec)):
             print(f"WARNING {warning}", file=sys.stderr)
         print(json.dumps(meta, indent=2))
         return 0
@@ -593,7 +629,17 @@ def cmd_status(args):
         path = path / "trial.toml"
     spec = specmod.load(path, cleanup_only=True) if path.is_file() else None
     out = Path(spec["trial"]["output_dir"]) if spec else path
-    runs = sorted((out / "runs").iterdir()) if (out / "runs").exists() else []
+    # a run is a folder (or a link to one), as in the Go CLI; a stray file such as .DS_Store is not
+    try:
+        runs = sorted(p for p in (out / "runs").iterdir() if p.is_dir())
+    except FileNotFoundError:
+        runs = []
+    except OSError as exc:   # runs is a file, or may not be read: the Go CLI's words
+        if not out.is_dir():
+            runs = []
+        else:
+            raise specmod.SpecError(f"cannot read matrix runs in {out}: open {out / 'runs'}: "
+                                    f"{(exc.strerror or str(exc)).lower()}") from None
     print(f"{'run':20s} " + " ".join(f"{s[:7]:>7s}" for s in runner.STAGES) + "  verified")
     if not runs and spec:
         trial = os.path.abspath(path)   # absolute, so the commands paste from any folder

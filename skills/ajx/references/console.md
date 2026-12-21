@@ -217,7 +217,7 @@ filesystem boundary; see [configuration inheritance](briefing.md#configuration-i
 
 ## Stop the console
 
-**Stop console** in the page header stops the server for that trial; runs keep going. From a
+**Close console** in the page header stops the server for that trial; runs keep going. From a
 terminal:
 
 ```sh
