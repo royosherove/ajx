@@ -336,6 +336,9 @@ func fakeRun(args []string) int {
 		if only != "" && !strings.HasPrefix(rid, only+"-r") {
 			continue
 		}
+		if one := flagValue(args, "--runs"); one != "" && rid != one {
+			continue
+		}
 		d := filepath.Join(out, "runs", rid)
 		st := readMap(filepath.Join(d, "state.json"))
 		marks := util.MapOr(st["stages"])

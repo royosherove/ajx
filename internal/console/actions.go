@@ -312,7 +312,6 @@ func Stop(trial, actor string) (M, error) {
 }
 
 var runIDRe = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]*-r[0-9]+$`)
-var runSuffixRe = regexp.MustCompile(`-r[0-9]+$`)
 
 func runStages(trial, actor string, runID, stageSet any, launched onLaunch) (M, error) {
 	trial, err := TrialFile(trial)
@@ -332,8 +331,8 @@ func runStages(trial, actor string, runID, stageSet any, launched onLaunch) (M, 
 	if _, isS := runID.(string); !isS || !runIDRe.MatchString(rid) || !isFile(filepath.Join(out, "runs", rid, "state.json")) {
 		return nil, Errorf("run %s not found", pyRepr(runID))
 	}
-	cell := runSuffixRe.ReplaceAllString(rid, "")
-	cmd, entry, err := launch(trial, "stages", []string{"run", trial, "--cells", cell, "--stages", set}, actor,
+	// One attempt only: its siblings in the cell keep their files, and no model call or cleanup command is repeated for them.
+	cmd, entry, err := launch(trial, "stages", []string{"run", trial, "--runs", rid, "--stages", set}, actor,
 		M{"run": rid, "stages": set})
 	if err != nil {
 		return nil, err
