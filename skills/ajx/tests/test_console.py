@@ -753,6 +753,11 @@ class SettingsAndErrorsTest(DemoCase):
         write_json(self.out() / ".lock", {"pid": 4242, "host": "another-machine"})
         self.assertEqual(plan()["not_ready"], ["The output folder holds the lock of a run on another machine. "
                                                "A start is refused while that lock is there."])
+        (self.out() / ".lock").write_text("[1, 2]")   # ajx run refuses a lock it cannot read
+        self.assertEqual(plan()["not_ready"], ["The output folder holds a lock file that cannot be read. "
+                                               "A start is refused while it is there."])
+        (self.out() / ".lock").write_text("")
+        self.assertTrue(plan()["ready_to_start"])
         (self.out() / ".lock").unlink()
         self.assertTrue(plan()["ready_to_start"])
         self.trial.write_text("[trial\n")

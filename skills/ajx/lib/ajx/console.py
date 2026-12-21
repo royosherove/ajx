@@ -412,6 +412,24 @@ def _lock(out):
     return {**info, "alive": alive, "same_host": same}
 
 
+def _foreign_lock(out):
+    """A lock in the output folder that ajx run refuses and the process view does not show: one
+    of another machine, or a file that is no lock record. An empty file is no lock."""
+    path = Path(out) / ".lock"
+    if not os.path.lexists(path):
+        return None
+    lock = _lock(out)
+    if lock is not None:
+        return None if lock["same_host"] else ("The output folder holds the lock of a run on another machine. "
+                                               "A start is refused while that lock is there.")
+    try:
+        if not path.is_dir() and path.stat().st_size == 0:
+            return None
+    except OSError:
+        pass
+    return "The output folder holds a lock file that cannot be read. A start is refused while it is there."
+
+
 def active_job(trial, entries, out):
     """The command still running for this trial: one the console or an agent launched, or an
     `ajx run` started elsewhere that holds the output directory's lock."""
@@ -1222,9 +1240,8 @@ def _start_readiness(spec, error, complete, ready, process, output, lock):
                        "Start this trial with ajx run.")
     if process.get("stale_lock"):
         reasons.append("The runner of an earlier start is no longer active. Inspect the interrupted attempt first.")
-    if lock and not lock["same_host"]:
-        reasons.append("The output folder holds the lock of a run on another machine. "
-                       "A start is refused while that lock is there.")
+    if lock:
+        reasons.append(lock)
     checks = [c for c in spec.get("verify") or [] if isinstance(c, dict)]
     if not checks:
         reasons.append(NO_SUCCESS_CHECK)
@@ -1281,7 +1298,7 @@ def snapshot(trial, *, feed_limit=14, skip=()):
         plan_options["prompt_lint"] = [list(x) for x in PROMPT_LINT]
     except Exception:  # noqa: BLE001 - an unreadable trial shows its error; the editor waits for a fix
         plan_model, plan_options = None, None
-    ready_to_start, not_ready = _start_readiness(spec, error, plan["complete"], ready, process, output, _lock(out))
+    ready_to_start, not_ready = _start_readiness(spec, error, plan["complete"], ready, process, output, _foreign_lock(out))
     return {
         "schema": SCHEMA, "generated_at": now(),
         "trial": _trial_view(trial, spec, error, out),

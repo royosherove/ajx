@@ -637,7 +637,29 @@ const (
 // error, the process, the output folder's blocker, the plan and the last
 // check; a warning of that check and a missing success check count too.
 // plan.complete alone only says that the plan can be fingerprinted.
-func startReadiness(sp M, loadErr string, complete bool, ready, process, output, lock M) (bool, []any) {
+// foreignLock names a lock in the output folder that ajx run refuses and the process view does
+// not show: one of another machine, or a file that is no lock record. An empty file is no lock.
+func foreignLock(out string) string {
+	path := filepath.Join(out, ".lock")
+	info, err := os.Stat(path)
+	if err != nil {
+		if _, lerr := os.Lstat(path); lerr != nil {
+			return ""
+		}
+	}
+	if lock := lockInfo(out); lock != nil {
+		if util.Truthy(lock["same_host"]) {
+			return ""
+		}
+		return "The output folder holds the lock of a run on another machine. A start is refused while that lock is there."
+	}
+	if err == nil && !info.IsDir() && info.Size() == 0 {
+		return ""
+	}
+	return "The output folder holds a lock file that cannot be read. A start is refused while it is there."
+}
+
+func startReadiness(sp M, loadErr string, complete bool, ready, process, output M, lock string) (bool, []any) {
 	if sp == nil {
 		return false, []any{"The trial file has an error: " + loadErr}
 	}
@@ -655,8 +677,8 @@ func startReadiness(sp M, loadErr string, complete bool, ready, process, output,
 	if util.Truthy(process["stale_lock"]) {
 		reasons = append(reasons, "The runner of an earlier start is no longer active. Inspect the interrupted attempt first.")
 	}
-	if lock != nil && !util.Truthy(lock["same_host"]) {
-		reasons = append(reasons, "The output folder holds the lock of a run on another machine. A start is refused while that lock is there.")
+	if lock != "" {
+		reasons = append(reasons, lock)
 	}
 	checks, inside := util.Maps(sp["verify"]), true
 	for _, c := range checks {
@@ -1336,7 +1358,7 @@ func snapshot(trial string, feedLimit int, skip map[int]bool) (M, error) {
 		runList[i] = r
 	}
 	planModel, planOptions := planEditor(trial)
-	readyToStart, notReady := startReadiness(sp, loadErr, util.Truthy(plan["complete"]), ready, process, output, lockInfo(out))
+	readyToStart, notReady := startReadiness(sp, loadErr, util.Truthy(plan["complete"]), ready, process, output, foreignLock(out))
 	return M{
 		"schema": Schema, "generated_at": util.Now(),
 		"trial": trialView(trial, sp, loadErr, out),
