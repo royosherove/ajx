@@ -269,7 +269,11 @@ func CommandEnv(env map[string]string, unset []string, runToken string, sp M) ma
 func ScratchWorkspace(sp M, tmp string) (string, error) {
 	ws := filepath.Join(tmp, "workspace")
 	if fixture := util.Str(util.Get(sp, "task", "fixture_dir")); fixture != "" {
-		if err := CopyTree(fixture, ws); err != nil {
+		leaveOut, err := spec.FixtureFilter(sp, ws)
+		if err != nil {
+			return ws, err
+		}
+		if err := CopyTree(fixture, ws, leaveOut); err != nil {
 			return ws, err
 		}
 	}
@@ -279,9 +283,10 @@ func ScratchWorkspace(sp M, tmp string) (string, error) {
 	return ws, nil
 }
 
-// CopyTree is shutil.copytree(src, dst, dirs_exist_ok=True): symlinks are
-// followed, file modes and modification times are kept.
-func CopyTree(src, dst string) error {
+// CopyTree is shutil.copytree(src, dst, dirs_exist_ok=True, ignore=...):
+// symlinks are followed, file modes and modification times are kept. A folder
+// or link that leaveOut names is not copied.
+func CopyTree(src, dst string, leaveOut func(path string) bool) error {
 	info, err := os.Stat(src)
 	if err != nil {
 		return err
@@ -301,8 +306,11 @@ func CopyTree(src, dst string) error {
 			errs = append(errs, err.Error())
 			continue
 		}
+		if (st.IsDir() || e.Type()&os.ModeSymlink != 0) && leaveOut(s) {
+			continue
+		}
 		if st.IsDir() {
-			if err := CopyTree(s, d); err != nil {
+			if err := CopyTree(s, d, leaveOut); err != nil {
 				errs = append(errs, err.Error())
 			}
 			continue

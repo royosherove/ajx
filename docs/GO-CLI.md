@@ -199,7 +199,7 @@ ajx init trials/jq --product jq --harness codex --no-input \
 | `--model`, `--reporter-model` | the cell's and the reporter's `model` |
 | `--timeout SECONDS`, `--repetitions N` | `timeout_seconds`, `repetitions` |
 | `--max-budget-usd USD` | `[trial] max_budget_usd`: a finite positive worker budget; excludes reporting calls and depends on harness support |
-| `--fixture DIR` | `[task] fixture_dir`; the folder must exist. A relative `DIR` is read from the current folder and written relative to the trial folder, so the file holds no absolute path and the trial and its fixture can move together (a fixture outside the trial folder does not follow a trial folder that moves alone); an absolute `DIR` stays absolute, unless it is inside the trial folder |
+| `--fixture DIR` | `[task] fixture_dir`; the folder must exist. A relative `DIR` is read from the current folder and written relative to the trial folder, so the file holds no absolute path and the trial and its fixture can move together (a fixture outside the trial folder does not follow a trial folder that moves alone); an absolute `DIR` stays absolute, unless it is inside the trial folder. The fixture may hold the trial folder (`ajx init trials/x --fixture .`): the copy into a workspace leaves out the folders ajx writes (see "What the fixture copy leaves out" in the skill). A `DIR` that is the workspace root the file is written with (`/tmp`) or the temp folder is refused |
 | `--environment container --image IMAGE` | an `[environments.container]` profile with the documented defaults, selected by the cell |
 | `--template NAME` | a task shape in `task-prompt.md` and one `[[verify]]` check; `NAME` is `cli-quickstart`, `sdk-first-call` or `api-first-request` |
 
@@ -311,8 +311,8 @@ changes the exit code.
 | `docs --json` | `topics[]` (`topic`, `path`), `source`, `quickstart`; with a topic: `topic`, `source`, `content` |
 | `validate --json` | `ok`, `trial` (`id`, `product`, `path`, `sha256`), `prompt` (`path`, `sha256`), `runs[]` (`run_id`, `cell`, `repetition`, `harness`, `model`, `config`, `auth`, `environment`, `agent_configuration`, `backend`), `verify_checks`, `setup`, `teardown`, `preflight`, `identity_cmd_set`, `output_dir`, `warnings[]` (`cell`, `text`), `profiles[]`, `advice[]` (`id`, `state`: `done` or `todo`, `title`, `text`, `fix`: null, or the `file` to edit and the `change` to make), `lines[]` |
 | `doctor --json` | `ready`, `exit_code`, `harnesses[]` (`name`, `checked`: host or container, `installed`, `version`, `verified_live`, `resume`, `reporter`, `clean`, `telemetry`), `reporter` (`harness`, `model`, `auth`, `problems[]`), `cells[]` (`auth`, `auth_identity`, `task_identity`, `default_aws_identity`, `aws_profile_source`, `configuration`, `shell_startup`, `aws_settings_sources`, `warnings[]`, `problems[]`, `runner`, or for environment profiles `backend`, `backend_prerequisites`, `mount_probe`), `command_environments[]` (`cells`, `task_identity`, `preflight[]`, `warnings[]`), `verify[]`, `lines[]`; with `--offline` also `offline`, `config_ok`, `skipped[]` (`scope`, `check`, `name`, `reason`) |
-| `status --json` | `ok`, `exit_code`, `output_dir`, `stages[]`, `runs[]` (`run_id`, `dir`, `stages` (stage to status), `marks[]`, `verified`, `checks_with_auth_errors[]`, `teardown_status`, `cleanup_confirmed`, `stage_errors[]`, and `events[]` with `--tail N`), `cleanup_not_confirmed[]` |
-| `results --json` | `ok`, `exit_code` (as `status`), `summary`, `output_dir`, `index`, `run_files[]` (report file names under `runs/<run_id>/`), `runs[]` (`run_id`, `state`: `finished`, `running`, `interrupted`, `error` or `unfinished`; `verified`, `cleanup`, `cleanup_confirmed`, `review_status`, `asks_total`, `asks[]`: the first three with `id`, `title`, `status`, `evidence[]`, `recheck`; `problems[]`, `missing_files[]` and `checks_with_auth_errors[]` only when not empty), `cleanup_not_confirmed[]` |
+| `status --json` | `ok`, `exit_code`, `output_dir`, `stages[]`, `runs[]` (`run_id`, `dir`, `stages` (stage to status), `marks[]`, `verified`, `checks_with_auth_errors[]`, `teardown_status`, `cleanup_confirmed`, `started` (false for a planned run with no stage yet), `stage_errors[]`, and `events[]` with `--tail N`), `cleanup_not_confirmed[]` |
+| `results --json` | `ok`, `exit_code` (as `status`), `summary`, `output_dir`, `index`, `run_files[]` (report file names under `runs/<run_id>/`), `runs[]` (`run_id`, `state`: `finished`, `running`, `interrupted`, `error`, `unfinished` or `not_started`; `verified`, `cleanup`, `cleanup_confirmed`, `review_status`, `asks_total`, `asks[]`: the first three with `id`, `title`, `status`, `evidence[]`, `recheck`; `problems[]`, `missing_files[]` and `checks_with_auth_errors[]` only when not empty), `cleanup_not_confirmed[]` |
 | `compare --json` | `ok`, `exit_code`, `before` and `after` (`path`, `attempts`, `asks`: distinct asks, `null` when unknown; `runs[]`: `run_id`, `state`, `asks_known`, `asks`, `verified`, `harness`, `model`, `product_version`), `fair`, `differences[]` (`what`, `before[]`, `after[]`), `not_checked[]`, `warnings[]`, `asks` (`compared`, `counts.before`: `gone`, `still_there`, `may_be_same`; `counts.after`: `new`, `still_there`, `may_be_same`; `gone[]` and `new[]`: asks with `id`, `run_id`, `title`, `requested_behavior`, `recheck`, `attempts`, `seen_in[]`; `still_there[]` and `may_be_same[]`: pairs with `before`, `after`, `title_similarity`, `behavior_similarity`, `overall_similarity`, and for a doubtful pair `before_also_still_there`, `after_also_still_there`), `measured` (`attempts`, `verified`: per side `attempts`, `recorded`, `succeeded`; `metrics[]`: `name`, `before` and `after` with `values[]` and `median`, `change`), `caveats[]` |
 | `run --json` | `ok`, `exit_code`, `output_dir`, `matrix_report`, `markdown`, `order[]`, `status` (the `status --json` document); with `--dry-run`, `plan` (the matrix plan) and `warnings[]` (`cell`, `text`) |
 | `report --json` | `index`, `matrix_markdown`, `matrix_json`, `runs_rendered[]`, `synthesis` |
@@ -717,7 +717,15 @@ report, not as proof against a worker that tries to cheat.
 
 Keep the whole output folder as a CI artifact, including on failure.
 Do not delete `state.json` to force another run. An existing attempt with missing
-state is an integrity error. Changed verification, setup, preflight, teardown or
+state is an integrity error: `run`, `ci`, `status` and `results` refuse it (exit 2).
+What tells the two cases apart is the run folder. A run makes the folder of
+every run it is about to do before the first one starts, so an empty `runs/<run_id>/` is a run that has not started: `status`
+shows it as a row of `-` (`started: false` in `--json`) and `results` as
+`not_started` (so does `compare`), with the exit code of the runs that did start. A folder that holds
+anything but no readable `state.json` with its `stages` is a damaged attempt: keep
+it as evidence and use a new output folder.
+
+Changed verification, setup, preflight, teardown or
 task inputs (fixture, materials, `human`, `identity_cmd`) also require a new output
 folder; old passing checks cannot certify a new plan. `ajx run`, in the Go CLI and
 in the Python one, and `ajx ci` refuse such a folder with exit 2 and leave it as it

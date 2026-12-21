@@ -462,6 +462,11 @@ func (r *Run) stagePrepare() error {
 	}
 	workspace := util.S(paths["workspace"])
 	if fixture := util.S(util.Get(r.Spec, "task", "fixture_dir")); fixture != "" {
+		// ajx's own folders inside the fixture (reports, earlier workspaces) are not the person's files.
+		leaveOut, err := spec.FixtureFilter(r.Spec, workspace)
+		if err != nil {
+			return err
+		}
 		if r.EnvironmentProfile != nil {
 			err := filepath.WalkDir(fixture, func(p string, d os.DirEntry, err error) error {
 				if err != nil {
@@ -469,6 +474,9 @@ func (r *Run) stagePrepare() error {
 				}
 				if p == fixture {
 					return nil
+				}
+				if d.IsDir() && leaveOut(p) {
+					return filepath.SkipDir
 				}
 				if t := d.Type(); !(t.IsRegular() || t.IsDir()) {
 					return runtimeErr("environment fixtures must contain only regular files and directories; " +
@@ -480,7 +488,7 @@ func (r *Run) stagePrepare() error {
 				return err
 			}
 		}
-		if err := copyTree(fixture, workspace); err != nil {
+		if err := copyTree(fixture, workspace, leaveOut); err != nil {
 			return err
 		}
 	}
