@@ -1480,8 +1480,9 @@ func TestStopAllStopsEveryConsoleServerAndNoRun(t *testing.T) {
 			}
 		}
 	}
-	if n := StopAll(before); n != 2 || told != 2 {
-		t.Fatalf("stopped %d, told of %d", n, told)
+	results := StopAll(before)
+	if len(results) != 2 || results[0].Outcome != "stopped" || results[1].Outcome != "stopped" || told != 2 {
+		t.Fatalf("results %+v, told of %d", results, told)
 	}
 	for _, trial := range trials {
 		if ServerInfo(trial) != nil {
