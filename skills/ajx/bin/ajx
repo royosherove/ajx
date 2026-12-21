@@ -315,6 +315,11 @@ def _skip(skipped, scope, label):
 
 
 def cmd_doctor(args):
+    # Preflight and identity commands run here too: TERM or a closed terminal must stop them, not orphan them.
+    return _with_signals(_doctor, args)
+
+
+def _doctor(args):
     offline = getattr(args, "offline", False)
     skipped = []
     spec = specmod.load(args.trial) if args.trial else None

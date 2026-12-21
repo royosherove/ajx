@@ -1,7 +1,9 @@
 """Shared helpers: time, hashing, json io, placeholder filling, subprocess with timestamps."""
 
 import hashlib
+import io
 import json
+import math
 import os
 import re
 import signal
@@ -200,13 +202,48 @@ def run_streaming(argv, cwd, out_path, err_path, timeout, env=None, stdin_data=N
             "started_at": started, "stopped_at": now()}
 
 
-def _text(value):
-    """Output kept by a TimeoutExpired: bytes or text, by Python version."""
-    return value.decode(errors="replace") if isinstance(value, bytes) else (value or "")
+_interruptions = 0
+_answered = threading.local()
 
 
-def _stop_shell_group(proc, *signals):
-    """Signal the process group of a `run_shell` command, and only that one.
+def note_interruption():
+    """Called by ajx's signal handlers. Python delivers a signal to the main thread only; a command
+    that runs for a parallel run, in another thread, learns here that ajx was told to stop."""
+    global _interruptions
+    _interruptions += 1
+
+
+def _raise_if_interrupted():
+    """In a thread of a parallel run: act once on each interruption, whenever it arrived, so the
+    cleanup commands that follow it still run."""
+    if getattr(_answered, "count", 0) != _interruptions:
+        _answered.count = _interruptions
+        raise KeyboardInterrupt("ajx was interrupted")
+
+
+def _drain(stream, chunks):
+    try:
+        while chunk := stream.read1(65536):
+            chunks.append(chunk)
+    except (OSError, ValueError):
+        pass
+
+
+def _drained(readers, end, watch):
+    """Wait until the command's output is closed. False when `end` came first."""
+    for reader in readers:
+        while reader.is_alive():
+            left = end - time.monotonic()
+            if left <= 0:
+                return False
+            reader.join(min(left, 0.2) if watch else (None if left == math.inf else left))
+            if watch:
+                _raise_if_interrupted()
+    return True
+
+
+def _stop_shell_group(proc):
+    """TERM then KILL the process group of a `run_shell` command, and only that one.
 
     The command is the leader of a session ajx made for it, so its group id is its pid. Until ajx
     has collected the leader, the system cannot hand that pid or that group id to another process;
@@ -221,18 +258,10 @@ def _stop_shell_group(proc, *signals):
             return
         except OSError:
             pass
-    for sig in signals:
-        _killpg(proc.pid, sig)
-
-
-_interruptions = 0
-
-
-def note_interruption():
-    """Called by ajx's signal handlers. Python delivers a signal to the main thread only; a command
-    that runs for a parallel run, in another thread, learns here that ajx was told to stop."""
-    global _interruptions
-    _interruptions += 1
+    try:
+        _killpg(proc.pid, signal.SIGTERM)
+    finally:
+        _killpg(proc.pid, signal.SIGKILL)
 
 
 def run_shell(cmd, cwd, timeout=600, env=None, shell=None):
@@ -241,54 +270,65 @@ def run_shell(cmd, cwd, timeout=600, env=None, shell=None):
     The command runs in a session of its own, like the Go CLI's RunShell. At the time limit, or when
     ajx is interrupted, its whole process group is stopped: a pipe, `make`, a script's children and
     background jobs go with the shell (also for a command of a parallel run, which the signal does
-    not reach by itself). A child that moved to a session of its own is out of reach;
-    ajx then stops waiting for the output after 5 seconds. A command that ends by itself is not
-    signalled, so a server that `[[setup]]` started in the background stays up."""
+    not reach by itself). A child that moved to a session of its own is out of reach; ajx then stops
+    waiting for the output after 5 seconds. A command that ends by itself is not signalled, so a
+    server that `[[setup]]` started in the background, with its output redirected, stays up.
+
+    ajx does not collect the shell before the output is closed: while the shell is uncollected its
+    pid, which is the group's id, cannot be reused, so the group signal can only reach this command."""
     started = now()
-    code, timed_out, out, err = None, False, "", ""
-    off_main, seen = threading.current_thread() is not threading.main_thread(), _interruptions
+    code, timed_out, chunks = None, False, ([], [])
+    watch = threading.current_thread() is not threading.main_thread()
+    end = math.inf if timeout is None else time.monotonic() + timeout
     try:
+        if watch:
+            _raise_if_interrupted()
         proc = subprocess.Popen(cmd, shell=True, executable=shell, cwd=str(cwd), stdout=subprocess.PIPE,
-                                stderr=subprocess.PIPE, text=True, env=env, errors="replace",
-                                stdin=subprocess.DEVNULL, start_new_session=True)
+                                stderr=subprocess.PIPE, env=env, stdin=subprocess.DEVNULL, start_new_session=True)
+        readers = [threading.Thread(target=_drain, args=pair, daemon=True)
+                   for pair in zip((proc.stdout, proc.stderr), chunks)]
         try:
-            end = time.monotonic() + timeout
-            try:
-                while off_main and end - time.monotonic() > 0.2:
-                    try:
-                        out, err = proc.communicate(timeout=0.2)
-                        break
-                    except subprocess.TimeoutExpired:
-                        if _interruptions != seen:
-                            raise KeyboardInterrupt("ajx was interrupted") from None
-                else:
-                    out, err = proc.communicate(timeout=max(end - time.monotonic(), 0))
-                code = proc.returncode
-            except subprocess.TimeoutExpired:
-                timed_out = True
-                _stop_shell_group(proc, signal.SIGKILL)
+            for reader in readers:
+                reader.start()
+            timed_out = not _drained(readers, end, watch)
+            if not timed_out:
+                # The output is closed; a shell that closed it by hand may still run.
                 try:
-                    out, err = proc.communicate(timeout=5)
-                except subprocess.TimeoutExpired as exc:  # a child in another session holds the output open
-                    out, err = _text(exc.stdout), _text(exc.stderr)
+                    code = proc.wait(None if end == math.inf else max(end - time.monotonic(), 0))
+                except subprocess.TimeoutExpired:
+                    timed_out = True
+            if timed_out:
+                _killpg(proc.pid, signal.SIGKILL)  # the shell is not collected yet: the group is this command's
+                _drained(readers, time.monotonic() + 5, False)
         except BaseException:
-            _stop_shell_group(proc, signal.SIGTERM, signal.SIGKILL)
+            _stop_shell_group(proc)
             raise
         finally:
-            for stream in (proc.stdout, proc.stderr):
-                try:
-                    stream.close()
-                except OSError:
-                    pass
             if proc.returncode is None:  # stopped above: collect it
                 try:
                     proc.wait(timeout=5)
                 except subprocess.TimeoutExpired:
                     pass
+            for reader, stream in zip(readers, (proc.stdout, proc.stderr)):
+                if not reader.is_alive():  # a child in another session may still hold the other end
+                    try:
+                        stream.close()
+                    except OSError:
+                        pass
     except OSError as exc:  # missing shell or cwd
-        code, timed_out, out, err = None, False, "", f"{type(exc).__name__}: {exc}"
+        return {"cmd": cmd, "exit_code": None, "timed_out": False, "stdout": "",
+                "stderr": f"{type(exc).__name__}: {exc}"[-4000:], "started_at": started, "stopped_at": now()}
+    out, err = (_shell_text(b"".join(part), timed_out) for part in chunks)
     return {"cmd": cmd, "exit_code": code, "timed_out": timed_out, "stdout": out[-8000:],
             "stderr": err[-4000:], "started_at": started, "stopped_at": now()}
+
+
+def _shell_text(data, cut_short):
+    """Output as text, as before: the locale's encoding with newlines made "\n", or, for a command
+    stopped at its time limit, the bytes read as UTF-8."""
+    if cut_short:
+        return data.decode(errors="replace")
+    return io.TextIOWrapper(io.BytesIO(data), errors="replace").read()
 
 
 def context_shell(cmd, ctx, timeout=600, location="host"):

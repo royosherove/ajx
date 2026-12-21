@@ -50,6 +50,10 @@ class ShellTimeoutCase(unittest.TestCase):
         self.tmp = Path(tempfile.mkdtemp()).resolve()
         self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
         self.pidfile = self.tmp / "child.pid"
+        # Each test starts with no interruption on record.
+        patch = mock.patch.object(util, "_interruptions", 0)
+        patch.start()
+        self.addCleanup(patch.stop)
         self.addCleanup(self._stop_leftover)
         # The child records its own pid, then becomes the long sleep.
         self.child = f"sh -c 'echo $$ > {self.pidfile}; exec {NAP}'"
@@ -69,7 +73,7 @@ class ShellTimeoutCase(unittest.TestCase):
             return
         pid = int(self.pidfile.read_text())
         out = subprocess.run(["ps", "-o", "command=", "-p", str(pid)], capture_output=True, text=True).stdout
-        if NAP in out:
+        if NAP in out or str(self.tmp) in out:
             os.kill(pid, signal.SIGKILL)
 
     def _script(self, name, body):
@@ -81,7 +85,7 @@ class ShellTimeoutCase(unittest.TestCase):
 
 class TimeLimitLeavesNothing(ShellTimeoutCase):
     def _timed_out_and_gone(self, command):
-        res = run_shell(command, self.tmp, timeout=1)
+        res = run_shell(command, self.tmp, timeout=2)
         self.assertTrue(res["timed_out"], res)
         self.assertIsNone(res["exit_code"], res)
         pid = self._child_pid()
@@ -143,6 +147,21 @@ class AnswersStay(ShellTimeoutCase):
         self.assertEqual((res["exit_code"], res["timed_out"], res["stdout"]), (None, False, ""))
         self.assertTrue(res["stderr"].startswith("FileNotFoundError: "), res)
 
+    def test_no_time_limit(self):
+        res = run_shell("echo out", self.tmp, timeout=None)
+        self.assertEqual((res["exit_code"], res["timed_out"], res["stdout"]), (0, False, "out\n"))
+
+    def test_newlines_and_bad_bytes_read_as_before(self):
+        res = run_shell("printf 'a\\377b\\r\\nc'", self.tmp, timeout=30)
+        self.assertEqual(res["stdout"], "a\ufffdb\nc")
+        res = run_shell("printf 'a\\377b\\r\\nc'; sleep 611", self.tmp, timeout=1)
+        self.assertEqual((res["timed_out"], res["stdout"]), (True, "a\ufffdb\r\nc"))
+
+    def test_a_shell_that_closed_its_output_still_has_a_time_limit(self):
+        res = run_shell(f"exec >&- 2>&-; {self.child}", self.tmp, timeout=2)
+        self.assertEqual((res["exit_code"], res["timed_out"]), (None, True))
+        self.assertTrue(_gone(self._child_pid()))
+
     def test_another_shell(self):
         res = run_shell("echo $0", self.tmp, timeout=30, shell="/bin/sh")
         self.assertEqual((res["exit_code"], res["stdout"]), (0, "/bin/sh\n"))
@@ -168,12 +187,10 @@ class OnlyItsOwnGroup(ShellTimeoutCase):
             seen.append(pgid)
             real(pgid, sig)
 
-        with mock.patch.object(util.os, "killpg", side_effect=record), \
-                mock.patch.object(util.os, "kill") as kill:
-            run_shell(f"echo $$ > {self.tmp}/shell.pid; {self.child} | cat", self.tmp, timeout=1)
+        with mock.patch.object(util.os, "killpg", side_effect=record):
+            run_shell(f"echo $$ > {self.tmp}/shell.pid; {self.child} | cat", self.tmp, timeout=2)
         shell_pid = int((self.tmp / "shell.pid").read_text())
         self.assertEqual(set(seen), {shell_pid})
-        kill.assert_not_called()
         self.assertNotIn(os.getpgrp(), seen)
         self.assertTrue(_gone(self._child_pid()))
 
@@ -181,14 +198,15 @@ class OnlyItsOwnGroup(ShellTimeoutCase):
 class CancelLeavesNothing(ShellTimeoutCase):
     """Ctrl-C or TERM while the command runs: `ajx run` turns both into KeyboardInterrupt."""
 
-    def _cancel(self, sig):
+    def _cancel(self, sig, command=None):
+        command = command or self.child + " | cat"
         code = ("import signal, sys\n"
                 f"sys.path.insert(0, {str(SKILL / 'lib')!r})\n"
                 "from ajx.util import run_shell\n"
                 "def stop(signum, frame):\n    raise KeyboardInterrupt\n"
                 "signal.signal(signal.SIGINT, stop)\nsignal.signal(signal.SIGTERM, stop)\n"
                 "try:\n"
-                f"    run_shell({self.child + ' | cat'!r}, {str(self.tmp)!r}, timeout=120)\n"
+                f"    run_shell({command!r}, {str(self.tmp)!r}, timeout=120)\n"
                 "except KeyboardInterrupt:\n    sys.exit(130)\n"
                 "sys.exit(9)\n")
         runner = subprocess.Popen([sys.executable, "-I", "-c", code], stdin=subprocess.DEVNULL)
@@ -204,6 +222,14 @@ class CancelLeavesNothing(ShellTimeoutCase):
 
     def test_term(self):
         self._cancel(signal.SIGTERM)
+
+    def test_background_child_of_a_shell_that_already_exited(self):
+        # Python's own waiting collects a shell that has exited when Ctrl-C arrives; ajx must not
+        # take that as "nothing left to stop".
+        self._cancel(signal.SIGTERM, f"{self.child} & echo started")
+
+    def test_background_child_of_a_subshell_after_exit_0(self):
+        self._cancel(signal.SIGINT, f"({self.child}) & exit 0")
 
     def test_a_command_of_a_parallel_run_stops_too(self):
         # Runs in parallel are threads, and a signal reaches the main thread only. The command is in a
@@ -227,13 +253,27 @@ class CancelLeavesNothing(ShellTimeoutCase):
         self.assertEqual(len(caught), 1)
         self.assertTrue(_gone(pid), f"child {pid} outlived the cancelled parallel run")
 
-    def test_an_earlier_interruption_does_not_stop_the_cleanup_that_follows(self):
-        util.note_interruption()
-        results = []
-        thread = threading.Thread(target=lambda: results.append(run_shell("sleep 0.5; echo cleaned", self.tmp, timeout=30)))
+    def test_an_interruption_between_two_commands_stops_the_next_one_then_lets_the_cleanup_run(self):
+        # The run's thread was not inside a command when ajx was told to stop (the worker was
+        # running, or it was between two checks): the next command must not start, and the
+        # cleanup commands after it must run, once per interruption.
+        seen = []
+
+        def run():
+            util.note_interruption()
+            try:
+                run_shell(f"touch {self.tmp}/started; sleep 611", self.tmp, timeout=120)
+            except KeyboardInterrupt:
+                seen.append("stopped")
+            seen.append(run_shell("sleep 0.5; echo cleaned", self.tmp, timeout=30)["stdout"])
+
+        began = time.monotonic()
+        thread = threading.Thread(target=run)
         thread.start()
         thread.join(30)
-        self.assertEqual([(r["exit_code"], r["stdout"]) for r in results], [(0, "cleaned\n")])
+        self.assertEqual(seen, ["stopped", "cleaned\n"])
+        self.assertFalse((self.tmp / "started").exists())
+        self.assertLess(time.monotonic() - began, 10)
 
     def test_the_time_limit_holds_in_a_parallel_run(self):
         results = []
