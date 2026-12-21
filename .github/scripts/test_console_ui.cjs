@@ -39,7 +39,7 @@ function components() {
   const moduleReturn = "return { supported, render };";
   assert.equal(script.split(moduleReturn).length, 3, "expected Live and Results modules");
   script = script.replace(moduleReturn,
-    "return { supported, render, verify(s, r) { L.s = s; return verifySection(s, r); } };");
+    "return { supported, render, stageLine, verify(s, r) { L.s = s; return verifySection(s, r); } };");
   script = script.replace(moduleReturn, "return { supported, render, outcome };");
   // The Plan tab's pure helpers: what the short list and the Start card say.
   const shared = "shared: { envName,";
