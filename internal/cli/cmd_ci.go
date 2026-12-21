@@ -182,7 +182,7 @@ func cmdCI(ns *Namespace) (int, error) {
 	}
 	appendStep(say)
 	if code == ci.ExitInterrupted {
-		fmt.Fprintln(Stderr, "ajx: interrupted. Captured evidence is kept; rerun the same command to finish the remaining stages.")
+		fmt.Fprintln(Stderr, "ajx: interrupted. Captured evidence is kept; rerun the same command to finish the remaining stages. A rerun does not repeat a cleanup that was interrupted: `ajx status` shows it.")
 	}
 	return code, nil
 }

@@ -160,7 +160,9 @@ func recovery(dir, rid string, marks M, teardown any, envCleanup M) []any {
 		cleanup = M{}
 	}
 	td := pstr(teardown)
-	if util.Get(marks, "teardown", "status") == "done" && teardown != nil && (td == "failed" || td == "auth_errors" || td == "skipped") {
+	ended := util.Get(marks, "teardown", "status")
+	if (ended == "done" || ended == "interrupted") && teardown != nil &&
+		(td == "failed" || td == "auth_errors" || td == "skipped" || td == "unfinished") {
 		stagesKey := "teardown,render"
 		if cleanup["status"] == "deferred_teardown" {
 			stagesKey = "teardown,release,render,archive"
@@ -353,6 +355,9 @@ func progressText(rid, stage, status, d string, st, mark, sp M) string {
 			return fmt.Sprintf("%s: the worker stopped with an error (%s): %s", rid, py(ex["stop_reason"]), py(ex["error"]))
 		}
 		return rid + ": the worker finished"
+	}
+	if stage == "teardown" && status == "interrupted" {
+		return rid + ": task cleanup was interrupted; resources may still exist"
 	}
 	if status != "done" {
 		return ""

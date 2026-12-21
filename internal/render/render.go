@@ -39,6 +39,7 @@ var TeardownProblems = map[string]string{
 	"auth_errors": "teardown printed credential or permission errors",
 	"failed":      "a teardown command failed or timed out",
 	"skipped":     "teardown did not run (the workspace was missing)",
+	"unfinished":  "teardown was interrupted before it finished",
 }
 
 // ---------------------------------------------------------------- helpers
@@ -564,9 +565,12 @@ func TeardownRecord(state, sp M) M {
 	}
 	summary := rec(state["teardown"])
 	if !util.Truthy(state["teardown"]) {
-		ran := pyfmt.Equal(rec(rec(getd(state, "stages", M{}))["teardown"])["status"], "done")
-		if ran {
+		stage := rec(rec(getd(state, "stages", M{}))["teardown"])["status"]
+		if pyfmt.Equal(stage, "done") {
 			return M{"status": "unchecked"}
+		}
+		if pyfmt.Equal(stage, "interrupted") { // cut by an ajx that did not record "unfinished" yet
+			return M{"status": "unfinished"}
 		}
 		return M{"status": "not run"}
 	}
