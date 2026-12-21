@@ -576,7 +576,7 @@ your own that does it. These are the parts of a job, not a whole workflow:
       pull-requests: write
     steps:
       - name: Agent usability check
-        run: ajx ci usability/trial.toml --output "$RUNNER_TEMP/ajx" --timeout-grace 60 </dev/null
+        run: exec ajx ci usability/trial.toml --output "$RUNNER_TEMP/ajx" --timeout-grace 60 </dev/null
       - name: Comment the summary on the pull request
         if: ${{ !cancelled() && github.event.pull_request.head.repo.full_name == github.repository }}
         env:
@@ -588,7 +588,24 @@ your own that does it. These are the parts of a job, not a whole workflow:
             --body-file "$RUNNER_TEMP/ajx/ci-summary.md"
 ```
 
-Each run of the step adds a new comment.
+Keep the `exec`, keep `ajx ci` the last command of its step, and do not pipe
+its output (`| tee`): in a pipe the `exec` has no effect. The step needs bash
+or sh, so a Linux or macOS runner.
+
+When a job is cancelled or a step reaches its time limit, the runner signals
+only the step's shell. A shell that waits for `ajx ci` does not pass the signal
+on: the shell ends, the step shows as cancelled or timed out, and `ajx ci` and its
+worker keep running until the job ends. Then the runner kills the processes it
+started, and no cleanup runs. With `exec` the shell becomes `ajx ci`, so the
+signal reaches it: it stops the worker, starts cleanup and exits 130. The
+runner signals again after about 7 seconds and kills after 10, so a teardown
+that needs longer is cut short; `ci-result.json` then says
+`cleanup_not_confirmed`. The [GitHub Action](#github-action) below passes the
+signal on by itself, under the same time limits. In a job that runs in a
+container (`container:`), the signal reaches neither: the runner signals
+`docker exec`, which does not pass it on.
+
+Each run of the comment step adds a new comment.
 
 The condition skips pull requests from forks, where the token cannot comment;
 the step summary still works there. Dependabot pull requests also get a
