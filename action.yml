@@ -30,7 +30,7 @@ outputs:
     description: The exit code of `ajx ci`, which is also the exit code of this step. When `ajx ci` never ran it is 2, or 130 after a cancel.
     value: ${{ steps.ci.outputs.exit-code }}
   results-dir:
-    description: Absolute path of the folder with ci-result.json, junit.xml, ci-doctor.txt and ci-summary.md.
+    description: Absolute path of the folder with what `ajx ci` wrote (ci-result.json, junit.xml, ci-doctor.txt, ci-summary.md). Empty when it wrote no result.
     value: ${{ steps.ci.outputs.results-dir }}
 
 runs:
@@ -89,9 +89,9 @@ runs:
         case "$out" in /*) ;; *) out="$PWD/$out" ;; esac
         # `ajx ci` refuses a folder with earlier attempts and leaves its files as
         # they are. They must not be handed on as the result of this evaluation.
-        if [[ -e "$out/runs" || -e "$out/ci-result.json" ]]; then
-            fail "output-dir holds an earlier evaluation: $out"
-        fi
+        for name in runs ci-result.json junit.xml ci-summary.md ci-doctor.txt; do
+            if [[ -e "$out/$name" || -L "$out/$name" ]]; then fail "output-dir holds an earlier evaluation: $out"; fi
+        done
 
         tools=$(mktemp -d "$RUNNER_TEMP/ajx-action.XXXXXX")
         echo '::group::Get ajx'
@@ -135,9 +135,14 @@ runs:
         # "--" ends the options, so a trial path that starts with "-" stays a path.
         # The trial's environment names neither the files that set this step's
         # outputs, the job's environment and PATH, nor the inputs.
-        env -u GITHUB_OUTPUT -u GITHUB_ENV -u GITHUB_PATH -u GITHUB_STATE \
-            -u AJX_ACTION_TRIAL -u AJX_ACTION_VERSION -u AJX_ACTION_OUTPUT_DIR -u AJX_ACTION_POLICY \
-            "$ajx" "${args[@]}" -- "$AJX_ACTION_TRIAL" </dev/null &
+        # Until it becomes ajx, the child drops this shell's traps: a signal
+        # must end it, not make it write outputs of its own.
+        (
+            trap - EXIT INT TERM
+            exec env -u GITHUB_OUTPUT -u GITHUB_ENV -u GITHUB_PATH -u GITHUB_STATE \
+                -u AJX_ACTION_TRIAL -u AJX_ACTION_VERSION -u AJX_ACTION_OUTPUT_DIR -u AJX_ACTION_POLICY \
+                "$ajx" "${args[@]}" -- "$AJX_ACTION_TRIAL" </dev/null
+        ) &
         pid=$!
         # A cancel that came after the check above and before this line.
         if [[ -n "$cancelled" ]]; then kill -TERM "$pid" 2>/dev/null || true; fi
@@ -149,7 +154,13 @@ runs:
         done
         pid=''
 
-        results=$out
+        # Without a result file `ajx ci` wrote nothing to hand on: it was
+        # stopped before it began, or it refused the folder.
+        if [[ -f "$out/ci-result.json" ]]; then
+            results=$out
+        elif [[ -n "$cancelled" ]]; then
+            code=130
+        fi
         case "$code" in
             0) verdict=passed ;;
             1) verdict=failed ;;
