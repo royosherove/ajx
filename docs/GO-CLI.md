@@ -147,7 +147,7 @@ ajx init trials/my-cli --product my-cli --wizard   # asks even though flags are 
 The wizard asks for the product, the folder, the outcome the user wants (written
 into `task-prompt.md`), the materials the worker may use, the worker harness
 (with whether each CLI is installed and its version), the model, the reporter, a
-success check, the time limit, the attempts per cell, a folder of starting files,
+success check, the time limit, the attempts per worker, a folder of starting files,
 and where the worker runs (local, or a prepared local container image). It shows
 a summary, writes `trial.toml` and `task-prompt.md`, checks that the trial loads,
 and offers to open the AJX Console, run `ajx doctor`, or exit.
@@ -289,8 +289,9 @@ cleanup stages only (`--stages teardown`) needs recorded attempts, as the real
 cleanup does; it writes nothing and prints a `Recovering original attempts`
 progress line before the saved plan (on stderr with `--json`).
 `validate` and `run --dry-run` warn, without changing the exit code, when the
-task prompt still holds the placeholder text that `ajx init` wrote. The text
-dry run prints that warning on stderr, so stdout stays the plan.
+task prompt still holds the placeholder text that `ajx init` wrote, and when
+the trial has no `[[verify]]` check, so that no run could be verified. The text
+dry run prints these warnings on stderr, so stdout stays the plan.
 `validate` also gives the console page's "Best result" checklist: `advice[]`
 holds all ten items with stable ids, and the text output ends with the items
 still to do (`ADVICE`, then one `TODO <id>: ...` line each). Advice never
