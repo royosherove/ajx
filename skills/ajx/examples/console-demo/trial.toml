@@ -1,6 +1,8 @@
 # AJX Console demo. plugins/console_demo.py simulates the worker: it prints a scripted session and
 # writes out.csv. No agent, model or network is used, so a run costs nothing and takes about a minute.
 # orders-cli is fictional. Open it with: ajx console demo trials/console-demo
+# That copy keeps its workspaces in its own folder: workspace_root = "<copy>/.ajx-workspaces", written
+# as a full path. If you move the copy, change workspace_root to match.
 [trial]
 id = "console-demo"
 product = "orders-cli"

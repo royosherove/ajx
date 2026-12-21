@@ -251,3 +251,101 @@ func TestWizardInputsThatOnceProducedATrialThatDidNotLoad(t *testing.T) {
 		t.Fatal("no warning for a check that always passes")
 	}
 }
+
+// The limits screen uses the console's words ("attempts per worker", never
+// "cell") and says what "not a sandbox" means for the person's own files.
+func TestLimitsAndReporterScreensUsePlainWords(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("PATH", "/usr/bin:/bin")
+	in := &lineReader{lines: []string{"orders-cli", filepath.Join(t.TempDir(), "trial"), "Export the orders.", "",
+		"", "", "", "", "4", "", "", "", "1"}}
+	var out bytes.Buffer
+	o := Options{}
+	if err := Ask(&o, IO{In: in, Out: &out, Accessible: true}); err != nil {
+		t.Fatalf("%v\n%s", err, out.String())
+	}
+	// The line-based form prints titles and choices.
+	for _, text := range []string{"Attempts per worker", "Time limit for the worker (seconds)",
+		"This machine, in a fresh folder (not a sandbox)", "A container (a prepared local Docker image)"} {
+		if !strings.Contains(out.String(), text) {
+			t.Errorf("the screens lack %q:\n%s", text, out.String())
+		}
+	}
+	// The sentences under the questions (the full-screen form shows them; the
+	// line-based form does not, so the pictures are the check that they are on screen).
+	for name, c := range map[string]struct{ text, want string }{
+		"time limit": {timeLimitHelp, "900 seconds is 15 minutes"},
+		"attempts":   {attemptsHelp, "fresh run of the same task"},
+		"where":      {whereHelp, "the worker runs as you"},
+		"container":  {whereHelp, "still has network access"},
+		"reporter":   {reporterHelp, "every worker"},
+	} {
+		if !strings.Contains(c.text, c.want) {
+			t.Errorf("%s: %q lacks %q", name, c.text, c.want)
+		}
+	}
+	for _, text := range []string{out.String(), timeLimitHelp, attemptsHelp, whereHelp, reporterHelp} {
+		for _, old := range []string{"cell", "no sandbox"} {
+			if strings.Contains(text, old) {
+				t.Errorf("still says %q: %s", old, text)
+			}
+		}
+	}
+	// Under a question about "the worker" the sentence says "worker" too, as the console does.
+	for _, text := range []string{timeLimitHelp, attemptsHelp, whereHelp, reporterHelp} {
+		if strings.Contains(text, "agent") {
+			t.Errorf("says agent where the question says worker: %s", text)
+		}
+	}
+	if DefaultTimeout != 900 {
+		t.Errorf("the time limit sentence names 900 seconds, the default is %d", DefaultTimeout)
+	}
+	// Nothing about the answers changed: defaults, local, no check.
+	if o.Timeout != 0 || o.Repetitions != 0 || o.Environment != "" || len(o.Checks) != 0 {
+		t.Errorf("answers changed: %+v", o)
+	}
+}
+
+// A first-time person must not meet a bare "Command" prompt: each check kind
+// says what it is in plain words and shows an example to copy.
+func TestCheckScreensSayWhatToType(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("PATH", "/usr/bin:/bin")
+	for kind, c := range map[string]struct{ name, title, example, says string }{
+		"1": {"shell", "Command to run", "test -s out.csv", "exits with code 0"},
+		"2": {"file", "File to look for", "out.csv", "folder where the agent worked"},
+		"3": {"http", "Web address to ask", "http://localhost:3000/health", "status 200"},
+	} {
+		in := &lineReader{lines: []string{"orders-cli", filepath.Join(t.TempDir(), "trial"), "Export the orders.", "",
+			"", "", "", "", kind, c.example, "", "", "", "1"}}
+		var out bytes.Buffer
+		o := Options{}
+		if err := Ask(&o, IO{In: in, Out: &out, Accessible: true}); err != nil {
+			t.Fatalf("%s: %v\n%s", c.name, err, out.String())
+		}
+		// The line-based form prints titles and choices, so the title carries the sentence there.
+		for _, text := range []string{c.title + ". ", c.says, "For example: " + c.example, "A command succeeds", "A file exists", "A web address answers", "No check yet"} {
+			if !strings.Contains(out.String(), text) {
+				t.Errorf("%s: the screens lack %q:\n%s", c.name, text, out.String())
+			}
+		}
+		for _, old := range []string{"glob beneath the workspace", "[[verify]]", "exits 0"} {
+			if strings.Contains(out.String(), old) {
+				t.Errorf("%s: the screens still say %q", c.name, old)
+			}
+		}
+		// The full-screen form also shows a sentence that ends in the example.
+		title, description, example := checkPrompt(c.name)
+		if title != c.title || example != c.example || !strings.Contains(description, c.says) ||
+			!strings.HasSuffix(description, "\nFor example: "+c.example) {
+			t.Errorf("%s: prompt %q, %q, example %q", c.name, title, description, example)
+		}
+		// The example is a real check of its kind, and only what was typed is kept.
+		if _, err := ParseCheck(checkPrefix(c.name) + example); err != nil {
+			t.Errorf("%s: the example is not a valid check: %v", c.name, err)
+		}
+		if len(o.Checks) != 1 || o.Checks[0] != checkPrefix(c.name)+c.example {
+			t.Errorf("%s: checks %v", c.name, o.Checks)
+		}
+	}
+}
