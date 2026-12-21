@@ -45,7 +45,7 @@ function components() {
   const shared = "shared: { envName,";
   assert.equal(script.split(shared).length, 2, "expected the Plan module's shared helpers");
   script = script.replace(shared, "plan: { warnLines, gloss, totalText, budgetHint, simulated, warnKind }, " + shared);
-  script += "\nglobalThis.components = { runStage, stageStatus, verificationBadge, verificationWarning, verifyText, modelHint, Live, Results, Coach };\n})();";
+  script += "\nglobalThis.components = { mustAccept, runStage, stageStatus, verificationBadge, verificationWarning, verifyText, modelHint, Live, Results, Coach };\n})();";
   const context = {
     Node, URLSearchParams, location: { hash: "" },
     sessionStorage: { getItem: () => null },
@@ -171,6 +171,20 @@ test("a run in progress leaves no warning to accept on the Start card", () => {
   assert.equal(warnKind({ ...r, current: false }, false), "", "a check of an older plan says nothing about this one");
   assert.equal(warnKind({ current: true, needs_ack: true, warnings: [] }, false), "");
   assert.equal(warnKind({ current: true, needs_ack: true }, true), "");
+});
+
+test("Restart on the Live tab asks for the acceptance the Start card no longer shows while a run is on", () => {
+  const r = { current: true, needs_ack: true, warnings: ["shell startup files are inherited"] };
+  assert.equal(ui.mustAccept(r), true);
+  assert.equal(ui.mustAccept({ ...r, needs_ack: false }), false);
+  assert.equal(ui.mustAccept({ ...r, current: false }), false);
+  assert.equal(ui.mustAccept({ ...r, warnings: [] }), false);
+  assert.equal(ui.mustAccept(undefined), false);
+  const all = fs.readFileSync(path.resolve(__dirname, "../../skills/ajx/assets/console.js"), "utf8");
+  const from = all.indexOf('ui.restartOpen && p.state === "running" ? h("div", { class: "againbox" }'), box = all.slice(from, all.indexOf('"Cancel")', from));
+  assert.ok(from > 0, "the Restart box");
+  assert.ok(box.includes('"data-key": "lv-accept"'), "a box to tick, in the Restart box itself");
+  assert.equal(box.split("disabled: mustAccept(s.readiness) && !ui.acceptWarnings ? true : null").length, 3, "both Restart buttons wait for it");
 });
 
 test("the limit row says how much work Start asks for", () => {
