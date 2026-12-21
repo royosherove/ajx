@@ -244,6 +244,18 @@ class StatusWithoutSecretsTest(OfflineTrialCase):
         (out / "runs").write_text("not a folder")
         self.assertEqual(self._run_cli("status", str(path)), (
             2, "", f"trial file error: cannot read matrix runs in {out}: open {out / 'runs'}: not a directory\n"))
+        loop = self.root / "loop.toml"
+        loop.symlink_to(loop)   # no trial and no folder: the header only, as before
+        self.assertEqual(self._run_cli("status", str(loop))[::2], (0, ""))
+
+    def test_a_trial_file_in_a_folder_that_may_not_be_searched_is_not_found(self):
+        path = bedrock_trial(self.root, auth_env=self.REFERENCES).resolve()
+        if os.geteuid() == 0:
+            self.skipTest("root may search any folder")
+        self.root.chmod(0)
+        self.addCleanup(self.root.chmod, 0o755)
+        with self.assertRaisesRegex(specmod.SpecError, "^trial file not found: "):
+            specmod.load(path)
 
     def test_a_byte_order_mark_before_the_trial_is_skipped(self):
         path = bedrock_trial(self.root, auth_env=self.REFERENCES)

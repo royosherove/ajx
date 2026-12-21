@@ -59,7 +59,11 @@ def load(path, *, cleanup_only=False, readiness=True):
     A file that is no TOML, and a value of the wrong kind that the checks trip over, are the
     user's to fix, not a crash: both are a SpecError. A plugin that fails to load is not."""
     path = Path(path).resolve()
-    _need(path.exists(), f"trial file not found: {path}")
+    try:
+        found = path.exists()
+    except OSError:   # a folder on the way may not be searched
+        found = False
+    _need(found, f"trial file not found: {path}")
     text = _text(_read(path, "trial file"), path, "trial file")
     try:
         raw = tomllib.loads(text.removeprefix("\ufeff"))   # a byte order mark is not TOML; Go skips it too

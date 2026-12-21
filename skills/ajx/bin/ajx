@@ -599,8 +599,11 @@ def cmd_status(args):
     except FileNotFoundError:
         runs = []
     except OSError as exc:   # runs is a file, or may not be read: the Go CLI's words
-        raise specmod.SpecError(f"cannot read matrix runs in {out}: open {out / 'runs'}: "
-                                f"{(exc.strerror or str(exc)).lower()}") from None
+        if not out.is_dir():
+            runs = []
+        else:
+            raise specmod.SpecError(f"cannot read matrix runs in {out}: open {out / 'runs'}: "
+                                    f"{(exc.strerror or str(exc)).lower()}") from None
     print(f"{'run':20s} " + " ".join(f"{s[:7]:>7s}" for s in runner.STAGES) + "  verified")
     if not runs and spec:
         trial = os.path.abspath(path)   # absolute, so the commands paste from any folder
