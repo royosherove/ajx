@@ -161,7 +161,7 @@ class AskIssueTest(unittest.TestCase):
             ask["event_refs"] = ["E-001"]
             write_json(d / "asks.json", {"asks": [ask]})
             text, _ = export_issue.ask_issue(d, "ASK-001", home=lay["home"])
-        self.assertIn("```text\na\ufffd[31mred\ufffdb\nc\nd\n```\n", text)
+        self.assertIn("```text\na\ufffdred\ufffdb\nc\nd\n```\n", text)
 
     def test_nearby_inputs(self):
         asks = [_ask("ASK-001", "No failing command", "E-002", "E-003"),
@@ -266,9 +266,48 @@ class AskIssueTest(unittest.TestCase):
                 ("/Us" + "ers/" + "Alice Fakesurname/Documents", "/Users/<user removed>/Documents"),
                 ("ls " + OTHER_HOME + " && cat /x", "ls /home/<user removed> && cat /x"),
                 ("C:\\\\Us" + "ers\\\\fakeperson\\\\proj", "C:\\\\Users\\\\<user removed>\\\\proj"),
-                (FAKE_ACCOUNT + ".dkr.ecr.us-east-1.amazonaws.com/repo", "<account removed>.dkr.ecr.us-east-1.amazonaws.com/repo")):
-            self.assertEqual(export_issue.mask(text), want)
+                (FAKE_ACCOUNT + ".dkr.ecr.us-east-1.amazonaws.com/repo", "<account removed>.dkr.ecr.us-east-1.amazonaws.com/repo"),
+                ("Account ID " + FAKE_ACCOUNT + " s3://bucket-" + FAKE_ACCOUNT + "/key 1234567890123 12345678901",
+                 "Account ID <account removed> s3://bucket-<account removed>/key 1234567890123 12345678901"),
+                ("arn:aws:iam::" + FAKE_ACCOUNT + ":user/fakeperson next", "arn:aws:iam::<account removed> next"),
+                ('"token":\n  "FakeTokOnNextLine"\nafter', '"token":<secret removed>\nafter'),
+                ("author: Jane and authentication failed: bad header", "author: Jane and authentication failed: bad header"),
+                ("auth=FakeAuth1 x", "auth=<secret removed>"),
+                ("user-agent: tool/8.0", "user-agent: tool/8.0"),
+                ("error: unknown flag --user-data given; see --help", "error: unknown flag --user-data given; see --help"),
+                ("db_username = fakeperson", "db_username = <account removed>"),
+                ('os.environ["API_KEY"] = "FAKEvalue123"', 'os.environ["API_KEY"] = <secret removed>'),
+                ("https://bob:FAKE@value123" + "@" + "host.example.com/x", "https://<secret removed>@host.example.com/x"),
+                ("GET http://localhost:4873/@babel/core - not found", "GET http://localhost:4873/@babel/core - not found"),
+                ("Password:\nFAKEvalue123\nafter", "Password:<secret removed>\nafter"),
+                ("token='FAKE'value123 x", "token=<secret removed> x"),
+                ("DB_PASS=FAKEvalue123", "DB_PASS=<secret removed>"),
+                ("SIGNING_KEY=FAKEvalue123", "SIGNING_KEY=<secret removed>"),
+                ("passed: 10, failed: 2", "passed: 10, failed: 2"),
+                ("tool -uadmin:FAKEvalue123 http://x", "tool -u<secret removed> http://x"),
+                ("-----begin " + "private key-----\nFAKEvalue123", "<private key removed>"),
+                ("PuTTY-User-Key-File-2: ssh-rsa\nPrivate-Lines: 1\nFAKEvalue123",
+                 "PuTTY-User-Key-File-2: ssh-rsa\n<private key removed>"),
+                ("/HO" + "ME/" + "fakeperson", "/HOME/<user removed>"),
+                ("botocore.exceptions.NoCredentialsError: Unable to locate credentials",
+                 "botocore.exceptions.NoCredentialsError: Unable to locate credentials"),
+                ("usage: tool deploy [--token TOKEN] [--user USER] [--region REGION]",
+                 "usage: tool deploy [--token <secret removed>] [--user <account removed>] [--region REGION]"),
+                ("\x1b[1mpassword\x1b[0m: FAKEvalue123", "password: <secret removed>"),
+                ("https://host.example.com:8443/a/b?c=d@e", "https://host.example.com:8443/a/b?c=d@e")):
+            self.assertEqual(export_issue.mask(export_issue.clean(text)), want)
 
+
+    def test_cut_never_splits_a_marker(self):
+        got = export_issue.cut(export_issue.mask("é" * 190 + " token=FakeTok123 trailing"))
+        self.assertTrue(got.startswith("é" * 190 + " token=<secret removed> [... "), got[-80:])
+
+    def test_a_dest_that_is_a_file_is_refused(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            d, lay = _issue_run(tmp, [_ask("ASK-001", "One")], [])
+            (d.parent / "a-file").write_text("x")
+            with self.assertRaisesRegex(export.ExportError, "/a-file is not a directory$"):
+                export_issue.export_ask_issue(d, d.parent / "a-file", "ASK-001", home=lay["home"], force=True)
 
     def test_long_unbroken_text_is_masked_in_linear_time(self):
         import time

@@ -296,7 +296,7 @@ func TestIssueTextCutsLongAndBinaryOutputWithAMarker(t *testing.T) {
 		t.Fatal(err)
 	}
 	text, _ = issueText(t, runDir, l, "ASK-001")
-	mustContain(t, text, "```text\na\ufffd[31mred\ufffdb\nc\nd\n```\n", "issue text")
+	mustContain(t, text, "```text\na\ufffdred\ufffdb\nc\nd\n```\n", "issue text")
 	for _, r := range text {
 		if r != '\n' && (r < 0x20 || r == 0x7f || r == 0x202e || r == 0x2066) {
 			t.Fatalf("control character %U in the text", r)
@@ -577,9 +577,42 @@ func TestMaskRulesOneByOne(t *testing.T) {
 		{`\\srv\Us` + `ers\fakeperson`, `\\srv\Users\<user removed>`},
 		{fakeAccount + ".dkr.ecr.us-east-1.amazonaws.com/repo", "<account removed>.dkr.ecr.us-east-1.amazonaws.com/repo"},
 		{"xo" + "xb-" + "1234567890-fake", "<secret removed>"},
+		{"Account ID " + fakeAccount + " s3://bucket-" + fakeAccount + "/key 1234567890123 12345678901", "Account ID <account removed> s3://bucket-<account removed>/key 1234567890123 12345678901"},
+		{"arn:aws:iam::" + fakeAccount + ":user/fakeperson next", "arn:aws:iam::<account removed> next"},
+		{"\"token\":\n  \"FakeTokOnNextLine\"\nafter", "\"token\":<secret removed>\nafter"},
+		{"author: Jane and authentication failed: bad header", "author: Jane and authentication failed: bad header"},
+		{"auth=FakeAuth1 x", "auth=<secret removed>"},
+		{"user-agent: tool/8.0", "user-agent: tool/8.0"},
+		{"error: unknown flag --user-data given; see --help", "error: unknown flag --user-data given; see --help"},
+		{"db_username = fakeperson", "db_username = <account removed>"},
+		{"AWS_ACCOUNT_ID=" + fakeAccount, "AWS_ACCOUNT_ID=<account removed>"},
+		{"https://host.example.com:8443/a/b?c=d@e", "https://host.example.com:8443/a/b?c=d@e"},
+		{"os.environ[\"API_KEY\"] = \"FAKEvalue123\"", "os.environ[\"API_KEY\"] = <secret removed>"},
+		{"config['password'] = 'FAKEvalue123'", "config['password'] = <secret removed>"},
+		{"https://bob:FAKE@value123" + "@" + "host.example.com/x", "https://<secret removed>@host.example.com/x"},
+		{"https://bob:" + strings.Repeat("F", 250) + "@" + "host.example.com/x", "https://<secret removed>@host.example.com/x"},
+		{"GET http://localhost:4873/@babel/core - not found", "GET http://localhost:4873/@babel/core - not found"},
+		{"Password:\nFAKEvalue123\nafter", "Password:<secret removed>\nafter"},
+		{"token='FAKE'value123 x", "token=<secret removed> x"},
+		{"DB_PASS=FAKEvalue123", "DB_PASS=<secret removed>"},
+		{"Server=db;Uid=sa;Pwd=FAKEvalue123;", "Server=db;Uid=sa;Pwd=<secret removed>"},
+		{"SIGNING_KEY=FAKEvalue123", "SIGNING_KEY=<secret removed>"},
+		{"x?sv=1&sig=FAKEvalue123", "x?sv=1&sig=<secret removed>"},
+		{"X-Amz-Signature=FAKEvalue123", "X-Amz-Signature=<secret removed>"},
+		{"passed: 10, failed: 2", "passed: 10, failed: 2"},
+		{"tool -uadmin:FAKEvalue123 http://x", "tool -u<secret removed> http://x"},
+		{"---- BEGIN SSH2 ENCRYPTED " + "PRIVATE KEY ----\nFAKEvalue123\n---- END SSH2 ENCRYPTED " + "PRIVATE KEY ----\nafter", "<private key removed>\nafter"},
+		{"-----begin " + "private key-----\nFAKEvalue123", "<private key removed>"},
+		{"PuTTY-User-Key-File-2: ssh-rsa\nPrivate-Lines: 1\nFAKEvalue123", "PuTTY-User-Key-File-2: ssh-rsa\n<private key removed>"},
+		{`C:\US` + `ERS\fakeperson\x`, `C:\USERS\<user removed>\x`},
+		{"/HO" + "ME/" + "fakeperson", "/HOME/<user removed>"},
+		{"botocore.exceptions.NoCredentialsError: Unable to locate credentials", "botocore.exceptions.NoCredentialsError: Unable to locate credentials"},
+		{"bar.py:12: UserWarning: pkg_resources is deprecated", "bar.py:12: UserWarning: pkg_resources is deprecated"},
+		{"usage: tool deploy [--token TOKEN] [--user USER] [--region REGION]", "usage: tool deploy [--token <secret removed>] [--user <account removed>] [--region REGION]"},
+		{"\x1b[1mpassword\x1b[0m: FAKEvalue123", "password: <secret removed>"},
 	}
 	for _, c := range cases {
-		if got := Mask(c[0], nil); got != c[1] {
+		if got := Mask(clean(c[0]), nil); got != c[1] {
 			t.Errorf("Mask(%q) = %q, want %q", c[0], got, c[1])
 		}
 	}
@@ -617,5 +650,23 @@ func TestPlainExportBytesAreUnchanged(t *testing.T) {
 		" asks.md:cfc3eeafc2d3af6f892369a38c4f4bd8fd7b635d8f44ab6d07cb9bf4fff87e16"
 	if got != want {
 		t.Errorf("plain export changed:\n got %s\nwant %s", got, want)
+	}
+}
+
+func TestCutNeverSplitsAMarker(t *testing.T) {
+	line := Mask(strings.Repeat("é", 190)+" token=FakeTok123 trailing", nil)
+	got := cut(line)
+	if !strings.HasPrefix(got, strings.Repeat("é", 190)+" token=<secret removed> [... ") || !strings.HasSuffix(got, " more characters cut by ajx]") {
+		t.Errorf("cut split a marker: %q", got[len(got)-80:])
+	}
+}
+
+func TestExportAskIssueRefusesADestThatIsAFile(t *testing.T) {
+	runDir, l := issueRun(t, []any{askOf("ASK-001", "One")}, nil, nil)
+	dest := filepath.Join(filepath.Dir(runDir), "a-file")
+	writeFile(t, dest, "x")
+	if _, err := ExportAskIssue(runDir, dest, "ASK-001", true, ExportOpts{Home: l.home}); err == nil ||
+		!strings.HasSuffix(err.Error(), "/a-file is not a directory") {
+		t.Errorf("dest is a file: %v", err)
 	}
 }

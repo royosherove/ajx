@@ -75,30 +75,46 @@ type maskRule struct {
 }
 
 // maskRules: a pattern's first group, when it has one, is kept in front of
-// the replacement. One pass over the text, leftmost match first, earlier
+// the replacement. A rule with no kind keeps its match as it is, so that no
+// later rule starts inside it. One pass over the text, leftmost match first, earlier
 // rules first at the same place, so an inserted marker is never matched
 // again. No lookaround, only explicit ASCII classes and bounded prefixes:
 // Python's re gives the same matches and stays linear on long unbroken text.
 var maskRe, maskRules = func() (*regexp.Regexp, []maskRule) {
 	name := `[A-Za-z0-9_.-]{0,40}` // bounded: an unbroken run of any length is still read in linear time
+	cis := func(words ...string) string {
+		out := make([]string, len(words))
+		for i, w := range words {
+			out[i] = ci(w)
+		}
+		return strings.Join(out, "|")
+	}
 	secretWords := "(?:" + strings.Join([]string{ci("password"), ci("passwd"), ci("passphrase"), ci("secret"), ci("token"),
-		ci("api") + "[_-]?" + ci("key"), ci("access") + "[_-]?" + ci("key"),
-		ci("private") + "[_-]?" + ci("key"), ci("credential"), ci("cookie"),
-		ci("session") + "[_-]?" + ci("id"), ci("auth")}, "|") + ")"
-	accountWords := "(?:" + strings.Join([]string{ci("user"), ci("login"), ci("account"), ci("owner")}, "|") + ")"
-	sep := `\\{0,8}["']?[ \t]*[:=][ \t]*`
-	quoted := `"(?:[^"\\\n]|\\[^\n])*"|'[^'\n]*'`
-	// After name= or name: a quoted value, a YAML block, or else the rest of the line: when in doubt, mask.
-	value := "(?:" + quoted + `|[|>][-+]?[ \t]*\n(?:[ \t]+[^\n]*\n?)+|[^\n]+)`
-	flagValue := "(?:" + quoted + `|[^ \t\n]+)`
-	keyBlock := `-----BEGIN [A-Z0-9 ]{0,40}PRIVATE KEY[A-Z0-9 ]{0,40}-----`
+		"(?:" + cis("api", "access", "private", "signing", "encryption") + ")[_-]?" + ci("key"),
+		ci("cookie"), ci("session") + "[_-]?" + ci("id")}, "|") + ")"
+	// Short names that only count right before the separator: DB_PASS=, Pwd=, sig=, auth= (not passed: or author:).
+	exactWords := "(?:" + cis("pass", "pwd", "signature", "sig", "auth") + ")"
+	// user, username, user.name, account_id ...: not user-agent or --user-data.
+	accountWords := "(?:" + cis("user", "login", "account", "owner") + ")(?:[_.-]?(?:" + cis("name", "id") + "))?"
+	sep := `\\{0,8}["']?\]?[ \t]*[:=][ \t]*`
+	quoted := `(?:"(?:[^"\\\n]|\\[^\n])*"|'[^'\n]*')[^ \t\n,;})\]]*` // with what is glued to the closing quote
+	// After name= or name: a quoted value, a YAML block, the rest of the line, or else the next line: when in doubt, mask.
+	value := "(?:" + quoted + `|[|>][-+]?[ \t]*\n(?:[ \t]+[^\n]*\n?)+|[^\n]+|\n[^\n]+)`
+	flagValue := "(?:" + quoted + `|[^ \t\n\]]+)`
+	dashes := `-{4,5} ?`
+	keyWords := ` [A-Za-z0-9 ]{0,40}` + ci("private") + " " + ci("key") + `[A-Za-z0-9 ]{0,40} ?-{4,5}`
+	keyBlock := dashes + ci("begin") + keyWords
+	homes := "(/" + ci("home") + "/|/" + ci("users") + "/)"
+	winHomes := `(\\{1,4}` + ci("users") + `\\{1,4})`
 	homeName := "[^/ \\t\\n\"'`:<>]+"
 	winName := "[^\\\\ \\t\\n\"'`:<>]+"
 	const secret, account, user = "<secret removed>", "<account removed>", "<user removed>"
 	rules := []maskRule{
-		{kind: "private key", pattern: keyBlock + `[\s\S]*?-----END [A-Z0-9 ]{0,40}PRIVATE KEY[A-Z0-9 ]{0,40}-----`, replacement: "<private key removed>"},
+		{kind: "private key", pattern: keyBlock + `[\s\S]*?` + dashes + ci("end") + keyWords, replacement: "<private key removed>"},
 		{kind: "private key", pattern: keyBlock + `[\s\S]*`, replacement: "<private key removed>"},
-		{kind: "secret", pattern: `(://)[^/ \t\n@]{0,200}:[^ \t\n@]{0,200}@`, replacement: secret + "@"},
+		{kind: "private key", pattern: ci("private-lines") + `[\s\S]*`, replacement: "<private key removed>"},
+		{pattern: `://[^/ \t\n@:]{1,200}:[0-9]{1,5}/`}, // host:port/ is not a sign-in part
+		{kind: "secret", pattern: `(://)[^/ \t\n@]{0,200}:[^ \t\n]{0,500}@`, replacement: secret + "@"},
 		{kind: "secret", pattern: `(://)[^/ \t\n@]{1,200}@`, replacement: secret + "@"},
 		{kind: "secret", pattern: "(" + ci("authorization") + sep + ")" + value, replacement: secret},
 		{kind: "secret", pattern: "(" + ci("bearer") + `[ \t]+)[A-Za-z0-9._~+/=-]{8,}`, replacement: secret},
@@ -111,16 +127,18 @@ var maskRe, maskRules = func() (*regexp.Regexp, []maskRule) {
 		{kind: "secret", pattern: `AIza[A-Za-z0-9_-]{35}`, replacement: secret},
 		{kind: "secret", pattern: `eyJ[A-Za-z0-9_-]{8,500}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]*`, replacement: secret},
 		{kind: "secret", pattern: "(--?" + name + secretWords + name + `[ \t]+)` + flagValue, replacement: secret},
-		{kind: "secret", pattern: `(-u[ \t]+)[^ \t\n:]+:[^ \t\n]+`, replacement: secret},
+		{kind: "secret", pattern: `(-u[ \t]*)[^ \t\n:]+:[^ \t\n]+`, replacement: secret},
 		{kind: "secret", pattern: "(" + secretWords + name + sep + ")" + value, replacement: secret},
-		{kind: "account", pattern: "(--?" + name + accountWords + name + `[ \t]+)` + flagValue, replacement: account},
-		{kind: "account", pattern: "(" + accountWords + name + sep + ")" + value, replacement: account},
-		{kind: "account", pattern: `(arn:aws[a-z-]*:[a-z0-9-]*:[a-z0-9-]*:)[0-9]{12}`, replacement: account},
-		{kind: "account", pattern: `[0-9]{12}\.dkr\.ecr`, replacement: account + ".dkr.ecr"},
-		{kind: "user", pattern: "(/home/|/Users/)" + homeName + " " + homeName + "/", replacement: user + "/"}, // a two-word name
-		{kind: "user", pattern: "(/home/|/Users/)" + homeName, replacement: user},
-		{kind: "user", pattern: `(\\{1,4}[Uu]sers\\{1,4})` + winName + " " + winName + `\\`, replacement: user + `\`},
-		{kind: "user", pattern: `(\\{1,4}[Uu]sers\\{1,4})` + winName, replacement: user},
+		{kind: "secret", pattern: "(" + exactWords + sep + ")" + value, replacement: secret},
+		{kind: "account", pattern: "(--?" + name + accountWords + `[ \t]+)` + flagValue, replacement: account},
+		{kind: "account", pattern: "(" + accountWords + sep + ")" + value, replacement: account},
+		{kind: "account", pattern: `(arn:aws[a-z-]{0,20}:[a-z0-9-]{0,40}:[a-z0-9-]{0,40}:)[0-9]{12}(?::[^ \t\n"',]*)?`, replacement: account},
+		{pattern: `[0-9]{13,}`}, // a longer number is not an account id
+		{kind: "account", pattern: `[0-9]{12}`, replacement: account},
+		{kind: "user", pattern: homes + homeName + " " + homeName + "/", replacement: user + "/"}, // a two-word name
+		{kind: "user", pattern: homes + homeName, replacement: user},
+		{kind: "user", pattern: winHomes + winName + " " + winName + `\\`, replacement: user + `\`},
+		{kind: "user", pattern: winHomes + winName, replacement: user},
 		{kind: "email", pattern: `[A-Za-z0-9._%+-]{1,64}@(?:[A-Za-z0-9-]+\.)+[A-Za-z]{2,}`, replacement: "<email removed>"},
 	}
 	parts := make([]string, len(rules))
@@ -152,6 +170,10 @@ func Mask(text string, counts map[string]int) string {
 			if m[2*r.outer] < 0 {
 				continue
 			}
+			if r.kind == "" {
+				b.WriteString(text[m[0]:m[1]])
+				break
+			}
 			if counts != nil {
 				counts[r.kind]++
 			}
@@ -172,10 +194,12 @@ func badChar(r rune) bool {
 		r == utf8.RuneError || (r >= 0x202a && r <= 0x202e) || (r >= 0x2066 && r <= 0x2069)
 }
 
-// clean gives line ends as \n and control and bidirectional-override
-// characters as one U+FFFD per run.
+var colorRe = regexp.MustCompile("\x1b\\[[0-9;?]{0,40}[A-Za-z]")
+
+// clean gives line ends as \n, drops terminal color codes, and gives control
+// and bidirectional-override characters as one U+FFFD per run.
 func clean(text string) string {
-	text = strings.ReplaceAll(strings.ReplaceAll(text, "\r\n", "\n"), "\r", "\n")
+	text = colorRe.ReplaceAllString(strings.ReplaceAll(strings.ReplaceAll(text, "\r\n", "\n"), "\r", "\n"), "")
 	var b strings.Builder
 	lastBad := false
 	for _, r := range text {
@@ -190,12 +214,21 @@ func clean(text string) string {
 	return b.String()
 }
 
+var markerRe = regexp.MustCompile(`<(?:private key|secret|account|user|email) removed>`)
+
 func cutLine(line string) string {
 	n := utf8.RuneCountInString(line)
 	if n <= maxLine {
 		return line
 	}
-	return fmt.Sprintf("%s [... %d more characters cut by ajx]", string([]rune(line)[:maxLine]), n-maxLine)
+	keep := maxLine
+	for _, m := range markerRe.FindAllStringIndex(line, -1) { // never cut inside a marker: it names what was masked
+		start, end := utf8.RuneCountInString(line[:m[0]]), utf8.RuneCountInString(line[:m[1]])
+		if start < maxLine && maxLine < end {
+			keep = end
+		}
+	}
+	return fmt.Sprintf("%s [... %d more characters cut by ajx]", string([]rune(line)[:keep]), n-keep)
 }
 
 // cut keeps at most maxLines lines of at most maxLine characters; what was
@@ -327,7 +360,7 @@ func command(event M) string {
 	return str(event["input"])
 }
 
-// writer collects the text; every run string passes through safe on its way in.
+// writer collects the text; every run string passes through quoted on its way in.
 type writer struct {
 	rules        []Rule
 	replacements M
@@ -335,16 +368,16 @@ type writer struct {
 	parts        []string
 }
 
-func (w *writer) safe(text string) string {
+func (w *writer) quoted(text string) string {
 	return Mask(RewritePaths(clean(text), w.rules, w.replacements), w.masked)
 }
 
 func (w *writer) add(text string) { w.parts = append(w.parts, text) }
 
-func (w *writer) span(text string) string { return span(w.safe(text)) }
+func (w *writer) span(text string) string { return span(w.quoted(text)) }
 
 func (w *writer) block(text string, prose bool) {
-	text = w.safe(text)
+	text = w.quoted(text)
 	if prose {
 		text = wrap(text)
 	}
@@ -549,6 +582,9 @@ func ExportAskIssue(runDir, dest, askID string, force bool, o ExportOpts) (M, er
 	text, summary, err := AskIssue(runDir, askID, o)
 	if err != nil {
 		return nil, err
+	}
+	if st, err := os.Stat(dest); err == nil && !st.IsDir() {
+		return nil, &Error{pyfmt.CleanPath(dest) + " is not a directory"}
 	}
 	name := util.Str(summary["ask_id"]) + "-issue.md"
 	target := filepath.Join(dest, name)

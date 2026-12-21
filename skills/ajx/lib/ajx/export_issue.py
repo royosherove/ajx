@@ -40,28 +40,38 @@ def _ci(word):
 
 _NAME = "[A-Za-z0-9_.-]{0,40}"   # bounded: an unbroken run of any length is still read in linear time
 _SECRET_WORDS = "(?:" + "|".join([_ci("password"), _ci("passwd"), _ci("passphrase"), _ci("secret"), _ci("token"),
-                                  _ci("api") + "[_-]?" + _ci("key"), _ci("access") + "[_-]?" + _ci("key"),
-                                  _ci("private") + "[_-]?" + _ci("key"), _ci("credential"), _ci("cookie"),
-                                  _ci("session") + "[_-]?" + _ci("id"), _ci("auth")]) + ")"
-_ACCOUNT_WORDS = "(?:" + "|".join([_ci("user"), _ci("login"), _ci("account"), _ci("owner")]) + ")"
-_SEP = "\\\\{0,8}[\"']?[ \\t]*[:=][ \\t]*"
-_QUOTED = "\"(?:[^\"\\\\\\n]|\\\\[^\\n])*\"|'[^'\\n]*'"
-# After name= or name: a quoted value, a YAML block, or else the rest of the line: when in doubt, mask.
-_VALUE = "(?:" + _QUOTED + "|[|>][-+]?[ \\t]*\\n(?:[ \\t]+[^\\n]*\\n?)+|[^\\n]+)"
-_FLAG_VALUE = "(?:" + _QUOTED + "|[^ \\t\\n]+)"
-_KEY_BLOCK = "-----BEGIN [A-Z0-9 ]{0,40}PRIVATE KEY[A-Z0-9 ]{0,40}-----"
+                                  "(?:" + "|".join(_ci(w) for w in ("api", "access", "private", "signing", "encryption"))
+                                  + ")[_-]?" + _ci("key"), _ci("cookie"), _ci("session") + "[_-]?" + _ci("id")]) + ")"
+# Short names that only count right before the separator: DB_PASS=, Pwd=, sig=, auth= (not passed: or author:).
+_EXACT_WORDS = "(?:" + "|".join(_ci(w) for w in ("pass", "pwd", "signature", "sig", "auth")) + ")"
+# user, username, user.name, account_id ...: not user-agent or --user-data.
+_ACCOUNT_WORDS = ("(?:" + "|".join([_ci("user"), _ci("login"), _ci("account"), _ci("owner")]) + ")(?:[_.-]?(?:"
+                  + _ci("name") + "|" + _ci("id") + "))?")
+_SEP = "\\\\{0,8}[\"']?\\]?[ \\t]*[:=][ \\t]*"
+_QUOTED = "(?:\"(?:[^\"\\\\\\n]|\\\\[^\\n])*\"|'[^'\\n]*')[^ \\t\\n,;})\\]]*"   # with what is glued to the closing quote
+# After name= or name: a quoted value, a YAML block, the rest of the line, or else the next line: when in doubt, mask.
+_VALUE = "(?:" + _QUOTED + "|[|>][-+]?[ \\t]*\\n(?:[ \\t]+[^\\n]*\\n?)+|[^\\n]+|\\n[^\\n]+)"
+_FLAG_VALUE = "(?:" + _QUOTED + "|[^ \\t\\n\\]]+)"
+_DASHES = "-{4,5} ?"
+_KEY_WORDS = " [A-Za-z0-9 ]{0,40}" + _ci("private") + " " + _ci("key") + "[A-Za-z0-9 ]{0,40} ?-{4,5}"
+_KEY_BLOCK = _DASHES + _ci("begin") + _KEY_WORDS
+_HOMES = "(/" + _ci("home") + "/|/" + _ci("users") + "/)"
+_WIN_HOMES = "(\\\\{1,4}" + _ci("users") + "\\\\{1,4})"
 _HOME_NAME = "[^/ \\t\\n\"'`:<>]+"
 _WIN_NAME = "[^\\\\ \\t\\n\"'`:<>]+"
 _S, _A, _U = "<secret removed>", "<account removed>", "<user removed>"
 
 # (kind, pattern, replacement). A pattern's first group, when it has one, is kept in front of the
-# replacement. One pass over the text, leftmost match first, earlier rules first at the same place, so
+# replacement. A rule with no kind keeps its match as it is, so that no later rule starts inside it.
+# One pass over the text, leftmost match first, earlier rules first at the same place, so
 # an inserted marker is never matched again. No lookaround, only explicit ASCII classes and bounded
 # prefixes: Go's regexp gives the same matches and Python's stays linear on long unbroken text.
 MASK_RULES = (
-    ("private key", _KEY_BLOCK + "[\\s\\S]*?-----END [A-Z0-9 ]{0,40}PRIVATE KEY[A-Z0-9 ]{0,40}-----", "<private key removed>"),
+    ("private key", _KEY_BLOCK + "[\\s\\S]*?" + _DASHES + _ci("end") + _KEY_WORDS, "<private key removed>"),
     ("private key", _KEY_BLOCK + "[\\s\\S]*", "<private key removed>"),
-    ("secret", "(://)[^/ \\t\\n@]{0,200}:[^ \\t\\n@]{0,200}@", _S + "@"),
+    ("private key", _ci("private-lines") + "[\\s\\S]*", "<private key removed>"),
+    ("", "://[^/ \\t\\n@:]{1,200}:[0-9]{1,5}/", ""),   # host:port/ is not a sign-in part
+    ("secret", "(://)[^/ \\t\\n@]{0,200}:[^ \\t\\n]{0,500}@", _S + "@"),
     ("secret", "(://)[^/ \\t\\n@]{1,200}@", _S + "@"),
     ("secret", "(" + _ci("authorization") + _SEP + ")" + _VALUE, _S),
     ("secret", "(" + _ci("bearer") + "[ \\t]+)[A-Za-z0-9._~+/=-]{8,}", _S),
@@ -74,16 +84,18 @@ MASK_RULES = (
     ("secret", "AIza[A-Za-z0-9_-]{35}", _S),
     ("secret", "eyJ[A-Za-z0-9_-]{8,500}\\.eyJ[A-Za-z0-9_-]{8,}\\.[A-Za-z0-9_-]*", _S),
     ("secret", "(--?" + _NAME + _SECRET_WORDS + _NAME + "[ \\t]+)" + _FLAG_VALUE, _S),
-    ("secret", "(-u[ \\t]+)[^ \\t\\n:]+:[^ \\t\\n]+", _S),
+    ("secret", "(-u[ \\t]*)[^ \\t\\n:]+:[^ \\t\\n]+", _S),
     ("secret", "(" + _SECRET_WORDS + _NAME + _SEP + ")" + _VALUE, _S),
-    ("account", "(--?" + _NAME + _ACCOUNT_WORDS + _NAME + "[ \\t]+)" + _FLAG_VALUE, _A),
-    ("account", "(" + _ACCOUNT_WORDS + _NAME + _SEP + ")" + _VALUE, _A),
-    ("account", "(arn:aws[a-z-]*:[a-z0-9-]*:[a-z0-9-]*:)[0-9]{12}", _A),
-    ("account", "[0-9]{12}\\.dkr\\.ecr", _A + ".dkr.ecr"),
-    ("user", "(/home/|/Users/)" + _HOME_NAME + " " + _HOME_NAME + "/", _U + "/"),   # a two-word name
-    ("user", "(/home/|/Users/)" + _HOME_NAME, _U),
-    ("user", "(\\\\{1,4}[Uu]sers\\\\{1,4})" + _WIN_NAME + " " + _WIN_NAME + "\\\\", _U + "\\"),
-    ("user", "(\\\\{1,4}[Uu]sers\\\\{1,4})" + _WIN_NAME, _U),
+    ("secret", "(" + _EXACT_WORDS + _SEP + ")" + _VALUE, _S),
+    ("account", "(--?" + _NAME + _ACCOUNT_WORDS + "[ \\t]+)" + _FLAG_VALUE, _A),
+    ("account", "(" + _ACCOUNT_WORDS + _SEP + ")" + _VALUE, _A),
+    ("account", "(arn:aws[a-z-]{0,20}:[a-z0-9-]{0,40}:[a-z0-9-]{0,40}:)[0-9]{12}(?::[^ \\t\\n\"',]*)?", _A),
+    ("", "[0-9]{13,}", ""),   # a longer number is not an account id
+    ("account", "[0-9]{12}", _A),
+    ("user", _HOMES + _HOME_NAME + " " + _HOME_NAME + "/", _U + "/"),   # a two-word name
+    ("user", _HOMES + _HOME_NAME, _U),
+    ("user", _WIN_HOMES + _WIN_NAME + " " + _WIN_NAME + "\\\\", _U + "\\"),
+    ("user", _WIN_HOMES + _WIN_NAME, _U),
     ("email", "[A-Za-z0-9._%+-]{1,64}@(?:[A-Za-z0-9-]+\\.)+[A-Za-z]{2,}", "<email removed>"),
 )
 
@@ -106,6 +118,8 @@ def mask(text, counts=None):
     def sub(match):
         for outer, keep, kind, replacement in _MASK_TABLE:
             if match.group(outer) is not None:
+                if not kind:
+                    return match.group(0)
                 if counts is not None:
                     counts[kind] = counts.get(kind, 0) + 1
                 return (match.group(keep) if keep else "") + replacement
@@ -119,9 +133,13 @@ def _bad_char(ch):
         or o in (0x2028, 0x2029, 0xfffd) or 0x202a <= o <= 0x202e or 0x2066 <= o <= 0x2069
 
 
+_COLOR = re.compile("\x1b\\[[0-9;?]{0,40}[A-Za-z]")
+
+
 def clean(text):
-    """Line ends as \\n; control, surrogate and bidirectional-override characters as one U+FFFD per run."""
-    text = text.replace("\r\n", "\n").replace("\r", "\n")
+    """Line ends as \\n; terminal color codes dropped; control, surrogate and bidirectional-override
+    characters as one U+FFFD per run."""
+    text = _COLOR.sub("", text.replace("\r\n", "\n").replace("\r", "\n"))
     out, last_bad = [], False
     for ch in text:
         bad = _bad_char(ch)
@@ -133,10 +151,17 @@ def clean(text):
     return "".join(out)
 
 
+_MARKER = re.compile("<(?:private key|secret|account|user|email) removed>")
+
+
 def _cut_line(line):
     if len(line) <= MAX_LINE:
         return line
-    return f"{line[:MAX_LINE]} [... {len(line) - MAX_LINE} more characters cut by ajx]"
+    keep = MAX_LINE
+    for marker in _MARKER.finditer(line):   # never cut inside a marker: it names what was masked
+        if marker.start() < MAX_LINE < marker.end():
+            keep = marker.end()
+    return f"{line[:keep]} [... {len(line) - keep} more characters cut by ajx]"
 
 
 def cut(text):
@@ -244,28 +269,28 @@ def _command(event):
 
 
 class _Writer:
-    """Collects the text; every run string passes through `safe` on its way in."""
+    """Collects the text; every run string passes through `quoted` on its way in."""
 
     def __init__(self, rules):
         self.rules, self.replacements, self.masked, self.parts = rules, {}, {}, []
 
-    def safe(self, text):
+    def quoted(self, text):
         return mask(rewrite_paths(clean(text), self.rules, self.replacements), self.masked)
 
     def add(self, text):
         self.parts.append(text)
 
     def span(self, text):
-        return span(self.safe(text))
+        return span(self.quoted(text))
 
     def block(self, text, prose=False):
-        text = self.safe(text)
+        text = self.quoted(text)
         self.add(fence(cut(wrap(text) if prose else text)))
 
-    def section(self, title, value, prose=True):
+    def section(self, title, value):
         if not _blank(value):
             self.add(f"## {title}\n")
-            self.block(value, prose)
+            self.block(value, prose=True)
 
     def event(self, eid, event):
         label = f"Event {self.span(eid)}"
@@ -391,6 +416,8 @@ def export_ask_issue(run_dir, dest, ask_id, *, home=None, force=False):
     `dest` added. Raises ExportError as ask_issue does, and when the file exists and `force` is false."""
     text, summary = ask_issue(run_dir, ask_id, home=home)
     dest = Path(dest)
+    if dest.exists() and not dest.is_dir():
+        raise ExportError(f"{dest} is not a directory")
     target = dest / f"{summary['ask_id']}-issue.md"
     if (target.exists() or target.is_symlink()) and not force:
         raise ExportError(f"{target} exists; pass --force to overwrite it")

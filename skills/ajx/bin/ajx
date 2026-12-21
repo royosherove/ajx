@@ -928,7 +928,8 @@ def main(argv=None):
     s = sub.add_parser("export"); s.add_argument("trial")
     s.add_argument("--run", required=True, metavar="RUN_ID", help="run id, for example my-cell-r1")
     s.add_argument("--dest", metavar="DIR", help="default <output>/share/<run-id>")
-    s.add_argument("--force", action="store_true", help="overwrite the files in a non-empty --dest")
+    s.add_argument("--force", action="store_true",
+                   help="overwrite the files in a non-empty --dest, or an existing <ASK_ID>-issue.md")
     s.add_argument("--ask", metavar="ASK_ID",
                    help="with --format issue: write only this ask, for example ASK-001, as <ASK_ID>-issue.md")
     s.add_argument("--format", metavar="FORMAT",

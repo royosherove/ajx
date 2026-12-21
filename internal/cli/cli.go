@@ -173,7 +173,7 @@ func BuildParser() *Parser {
 	s.Pos("trial", "")
 	s.Add(&Arg{Flags: []string{"--run"}, Required: true, Metavar: "RUN_ID", Help: "run id, for example my-cell-r1"})
 	s.Opt("--dest", "DIR", "default <output>/share/<run-id>")
-	s.Flag("--force", "overwrite the files in a non-empty --dest")
+	s.Flag("--force", "overwrite the files in a non-empty --dest, or an existing <ASK_ID>-issue.md")
 	s.Opt("--ask", "ASK_ID", "with --format issue: write only this ask, for example ASK-001, as <ASK_ID>-issue.md")
 	s.Opt("--format", "FORMAT", "with --ask: issue, a Markdown text for a tracker or a coding agent. Private keys, "+
 		"tokens, passwords, account and user names, home folders and e-mail addresses are masked by pattern only: "+
