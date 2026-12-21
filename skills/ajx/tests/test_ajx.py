@@ -1688,6 +1688,40 @@ class PublicReportViewTest(unittest.TestCase):
                    agent_configuration={"profile_id": "lean"})
         self.assertIn('Agent profile: lean<br><span class="run-unknown">Unknown: Skills mode / selection (declared)</span></div>', one)
 
+    def test_overview_of_one_run_is_not_a_compare_page(self):
+        from ajx import report_ui
+
+        def row(run_id):
+            return dict(dir=run_id, run_id=run_id, harness="codex", gates=0, asks=0, verified="succeeded")
+
+        def body(*rows):
+            return report_ui.matrix_body({"trial": {"product": "P"}}, list(rows), [None] * len(rows),
+                                         {"wall_clock_comparable": True, "product_versions": []},
+                                         {r["dir"]: {} for r in rows}, "")
+
+        one = body(row("r1"))
+        for want in ('<h2>What this run asked for</h2><p>1 run</p></div>'
+                     '<p class="section-intro">The changes this run asked the product for, with its evidence status and measured costs. '
+                     'Record another run of this trial to compare runs side by side.</p>',
+                     '<header><p class="run-verdict"><span class="badge good">Verified success</span></p><p class="run-id">r1</p><h3>',
+                     '<section class="section" id="measurements"><h2>Run measurements</h2>',
+                     'role="region" aria-label="Run measurements table"><table>'):
+            self.assertIn(want, one)
+        for gone in ("Asks by configuration", "Compare selected", "data-select-run", 'class="toolbar',
+                     "Technical comparison", "1 runs"):
+            self.assertNotIn(gone, one)
+        two = body(row("r1"), row("r2"))
+        for want in ('<h2>Asks by configuration</h2><p>2 runs across 2 configurations</p>', "Compare selected",
+                     '<input type="checkbox" data-select-run checked>r2</label>', '<h2>Technical comparison</h2>',
+                     'aria-label="Technical comparison table"'):
+            self.assertIn(want, two)
+        self.assertIn('<h2>Asks by configuration</h2><p>0 runs across 0 configurations</p>', body())
+        for runs, cells, title, subtitle in ((1, 1, "P <x>: run overview", "t <y> / 1 run"),
+                                             (2, 1, "P <x>: compare runs", "t <y> / 2 runs / 1 configurations"),
+                                             (0, 0, "P <x>: compare runs", "t <y> / 0 runs / 0 configurations")):
+            self.assertEqual(report_ui.overview_title("P <x>", runs), title)
+            self.assertEqual(report_ui.overview_subtitle("t <y>", runs, cells), subtitle)
+
     def test_technical_comparison_table_can_be_reached_at_any_width(self):
         from ajx import report_ui
         body = report_ui.matrix_body({"trial": {"product": "P"}}, [], [], {"wall_clock_comparable": True, "product_versions": []}, {}, "")
