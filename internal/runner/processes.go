@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 
 	"github.com/royosherove/ajx/internal/plugin"
+	"github.com/royosherove/ajx/internal/render"
 	"github.com/royosherove/ajx/internal/util"
 )
 
@@ -133,8 +134,10 @@ func (r *Run) setupStarted() bool {
 
 func (r *Run) cleanupFailedPrepare(keep bool) error {
 	if r.setupStarted() && util.Get(r.State, "teardown", "status") != "ok" {
-		if err := r.safeOrInterrupt("teardown", keep); err != nil {
-			return err
+		if !render.TeardownGone(r.State) && !r.teardownCut() { // else its commands have nowhere to run
+			if err := r.safeOrInterrupt("teardown", keep); err != nil {
+				return err
+			}
 		}
 	} else if r.setupStarted() && !r.done("teardown") {
 		// every command had passed; only what follows them was cut
@@ -167,6 +170,25 @@ func (r *Run) safeOrInterrupt(stage string, keep bool) error {
 		return r.handleInterrupt(stage, keep)
 	}
 	return err
+}
+
+// removeOwedContainer is all a plain rerun does for an attempt whose container
+// an interrupted run left behind: no worker, no narration, no report.
+func (r *Run) removeOwedContainer(keep bool) error {
+	r.Log(fmt.Sprintf("[%s] an interrupted run did not confirm that its container is gone; this run only cleans up", r.RunID))
+	if err := r.safeOrInterrupt("release", keep); err != nil {
+		return err
+	}
+	if !keep && cleanupConfirmed(r.State) && !r.done("archive") {
+		if err := r.safeOrInterrupt("archive", keep); err != nil {
+			return err
+		}
+	}
+	r.logContainer()
+	if cleanupConfirmed(r.State) {
+		r.Log(fmt.Sprintf("[%s] to finish its report, run the same command again", r.RunID))
+	}
+	return nil
 }
 
 // logNotStarted says why a rerun started no worker. The run folder is what a

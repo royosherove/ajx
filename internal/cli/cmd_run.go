@@ -27,14 +27,19 @@ func hangupOutput() {
 	_ = dup2(int(devnull.Fd()), 2)
 }
 
+// stopSignal is the context.Cause of a WithSignals context.
+type stopSignal struct{ sig syscall.Signal }
+
+func (s stopSignal) Error() string { return "stopped by " + s.sig.String() }
+
 // WithSignals runs fn with a context that SIGINT, SIGTERM or SIGHUP cancels.
 // A launcher that left SIGINT ignored (a background job of a non-interactive
 // shell) does not defeat it: subscribing re-enables the signal. Later
 // signals are left to the runner, which uses them to cut one cleanup step
 // short, and never kill the process before cleanup finishes.
 func WithSignals(fn func(ctx context.Context) (int, error)) (int, error) {
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
+	ctx, cancel := context.WithCancelCause(context.Background())
+	defer cancel(nil)
 	stopPipe := survivePipe()
 	defer stopPipe()
 	ch := make(chan os.Signal, 4)
@@ -47,7 +52,7 @@ func WithSignals(fn func(ctx context.Context) (int, error)) (int, error) {
 				if sig == syscall.SIGHUP {
 					hangupOutput()
 				}
-				cancel()
+				cancel(stopSignal{sig.(syscall.Signal)})
 			case <-done:
 				return
 			}

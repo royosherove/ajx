@@ -162,7 +162,8 @@ func recovery(dir, rid string, marks M, teardown any, envCleanup M) []any {
 	}
 	td := pstr(teardown)
 	ended := util.Get(marks, "teardown", "status")
-	if (ended == "done" || ended == "interrupted") && teardown != nil &&
+	left := len(cleanup) > 0 && cleanup["confirmed"] != true && cleanup["status"] != "deferred_teardown"
+	if !(left && ended == "interrupted") && cleanup["teardown_repeatable"] != false && (ended == "done" || ended == "interrupted") && teardown != nil &&
 		(td == "failed" || td == "auth_errors" || td == "skipped" || td == "unfinished") {
 		stagesKey := "teardown,render"
 		if cleanup["status"] == "deferred_teardown" {
@@ -170,9 +171,13 @@ func recovery(dir, rid string, marks M, teardown any, envCleanup M) []any {
 		}
 		out = append(out, M{"stages": stagesKey, "label": StageSets[stagesKey], "command": command(stagesKey),
 			"why": "Cleanup was not confirmed; resources the task created may still exist."})
-	} else if len(cleanup) > 0 && cleanup["confirmed"] != true && cleanup["status"] != "deferred_teardown" {
+	} else if left {
+		why := "The worker's environment was not confirmed removed."
+		if name := pstr(cleanup["name"]); name != "" {
+			why = "Container " + name + " was not confirmed removed and may still run."
+		}
 		out = append(out, M{"stages": "release,render", "label": StageSets["release,render"], "command": command("release,render"),
-			"why": "The worker's environment was not confirmed removed."})
+			"why": why})
 	}
 	if util.Get(marks, "extract", "status") == "error" {
 		out = append(out, M{"stages": "extract,measure,render", "label": StageSets["extract,measure,render"],
@@ -1267,6 +1272,9 @@ func describe(e M) string {
 	}
 	switch k {
 	case "checked":
+		if e["status"] == "ready" && util.Truthy(e["unchecked"]) {
+			return "Readiness: not fully checked"
+		}
 		if e["status"] == "ready" {
 			return "Readiness: ready"
 		}

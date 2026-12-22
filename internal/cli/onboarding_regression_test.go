@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"strings"
@@ -88,7 +89,7 @@ func TestDoctorEndsWithExplicitVerdict(t *testing.T) {
 		if !strings.HasPrefix(last, verdict) {
 			t.Fatalf("missing final verdict: %d %s %s", code, text, diagnostic)
 		}
-		code, _, doc, err := Doctor(path, true)
+		code, _, doc, err := Doctor(context.Background(), path, true)
 		if err != nil || doc["ready"] != (code == 0) {
 			t.Fatalf("doctor API lacks matching readiness: %d %v %v", code, doc, err)
 		}

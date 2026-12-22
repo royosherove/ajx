@@ -84,6 +84,8 @@ func cmdCI(ns *Namespace) (int, error) {
 	}
 	say := func(m string) { fmt.Fprintln(Stdout, m) }
 	log := func(m string) { fmt.Fprintf(Stdout, "[%s] %s\n", time.Now().Format("15:04:05"), m) }
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
 	sess := ci.New(ci.Options{
 		Trial: ns.Str("trial"), Output: ns.Str("output"), JUnit: ns.Str("junit"), Result: ns.Str("result"),
 		Policy: ns.Str("policy"), MinSuccessRate: rate, RequireCleanup: ns.Bool("require_cleanup"),
@@ -92,7 +94,7 @@ func cmdCI(ns *Namespace) (int, error) {
 	}, ci.Hooks{
 		Validate: Validate,
 		Doctor: func(trial string) (int, []string, error) {
-			code, lines, _, err := Doctor(trial, true)
+			code, lines, _, err := Doctor(ctx, trial, true)
 			return code, lines, err
 		},
 		Run: runner.RunMatrixLocked,
@@ -107,8 +109,6 @@ func cmdCI(ns *Namespace) (int, error) {
 		})
 	}
 
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
 	stopPipe := survivePipe()
 	defer stopPipe()
 	ch := make(chan os.Signal, 4)

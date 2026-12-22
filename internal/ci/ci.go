@@ -390,15 +390,25 @@ func (s *Session) run(ctx context.Context) int {
 				"add a [[verify]] check of the requested outcome to the trial file", nil))
 	}
 	code, dlines, err := s.h.Doctor(o.Trial)
+	if ctx.Err() != nil {
+		return s.finish(Inconclusive, ExitInterrupted, reason("interrupted", SevInconclusive, "cancelled before the run started", nil))
+	}
+	unchecked := err == nil && code == ExitInconclusive // every check doctor made passed, and it could not make them all
 	doctorFile := filepath.Join(out, "ci-doctor.txt")
 	if err := writeArtifact(doctorFile, []byte(strings.Join(dlines, "\n")+"\n"), ownDoctor); err != nil {
 		return s.finish(Inconclusive, ExitInconclusive, reason("artifact_write_error", SevInconclusive, err.Error(), nil))
 	}
-	s.set("doctor", util.M{"ready": err == nil && code == 0, "exit_code": code, "lines": strs(dlines), "file": doctorFile})
+	var ready any = err == nil && code == 0
+	if unchecked {
+		ready = nil
+	}
+	s.set("doctor", util.M{"ready": ready, "exit_code": code, "lines": strs(dlines), "file": doctorFile})
 	if err != nil {
 		return s.finish(Inconclusive, ExitInvalid, reason("invalid_config", SevInconclusive, "doctor: "+err.Error(), nil))
 	}
-	if code != 0 {
+	if unchecked {
+		s.o.Say("ci: doctor could not check everything (NOT CHECKED in " + doctorFile + "); the run goes on")
+	} else if code != 0 {
 		if !o.SkipDoctor {
 			s.o.Say("ci: doctor reported problems; see " + doctorFile)
 			return s.finish(Inconclusive, ExitInconclusive, reason("not_ready", SevInconclusive,
@@ -429,6 +439,10 @@ func (s *Session) run(ctx context.Context) int {
 	}
 	decision, code, reasons := s.evaluate()
 	reasons = append(extra, reasons...)
+	if unchecked {
+		reasons = append(reasons, reason("doctor_unchecked", SevWarning,
+			"ajx doctor could not make every check (sign-in, task identity or preflight of a cell); its file names each one", util.M{"file": doctorFile}))
+	}
 	if exitOverride >= 0 {
 		decision, code = Inconclusive, exitOverride
 	} else if len(extra) > 0 && decision == Passed {
