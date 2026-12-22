@@ -1123,11 +1123,23 @@ class ContainerEnvironmentTest(TempTest):
             runner.prepare(ctx)
         self.assertLess(time.monotonic() - begin, 15)
         self.assertEqual(runner._hurried, envmod._SILENT_DOCKER)
+        engine.unreachable = True
+        self.assertIn("unanswered_at", runner.release(ctx))
+        engine.unreachable = False
         record = runner.release(ctx)
         self.assertEqual((record["confirmed"], record["name"]), (False, plan["name"]), "it may still come")
         engine.call(creates[0])  # Docker wakes up
         self.assertEqual(runner.release(ctx)["status"], "released")
         self.assertEqual(engine.containers, {})
+        self.assertIs(runner.release(ctx)["confirmed"], True, "it was removed: nothing is still to come")
+
+        # A rerun right after the stop: Docker makes the container while it looks.
+        ctx["state"]["environment_cleanup"] = {"confirmed": False, "unanswered_at": time.time()}
+        with mock.patch.object(envmod.time, "sleep", lambda seconds: engine.call(creates[0])):
+            self.assertEqual(FakeRunner(profile(self.base), engine).release(ctx)["status"], "released")
+        self.assertEqual(engine.containers, {})
+        ctx["state"]["environment_cleanup"]["unanswered_at"] -= envmod._LATE_CREATE
+        self.assertIs(FakeRunner(profile(self.base), engine).release(ctx)["confirmed"], True)
 
     def test_a_stop_before_the_create_asks_docker_nothing_more(self):
         runner = FakeRunner(profile(self.base), self.engine)

@@ -270,6 +270,11 @@ func doctorCases() []doctorCase {
 		{check: "profile", way: "a required tool leaves a server behind", cells: strings.Replace(profileCells, "backend = \"local\"",
 			"backend = \"local\"\ntools = [{ name = \"srv\", argv = [\"sh\", \"-c\", \"sleep 40 & echo 1.0\"] }]", 1), bins: ok,
 			want: "READY", says: "tool srv: ok\n"},
+		{check: "profile", way: "cells do not see what a tool of another left", cells: strings.Replace(profileCells, "backend = \"local\"",
+			"backend = \"local\"\ntools = [{ name = \"mk\", argv = [\"mkdir\", \"made\"] }]", 1) +
+			"\n[[cells]]\nid = \"same\"\nharness = \"claude-code\"\nmodel = \"m2\"\nauth = \"mine\"\nenvironment = \"here\"\n" +
+			"\n[[cells]]\nid = \"other\"\nharness = \"claude-code\"\nauth = \"mine\"\nenvironment = \"here\"\nenv = { OTHER = \"1\" }\n",
+			bins: ok, want: "READY", says: "tool mk: ok\n"},
 		{check: "saved sign-in", way: "setup may write it", cells: codexCells, task: setup, bins: codex, want: "NOT FULLY CHECKED", code: 4,
 			says: "WARNING NOT CHECKED cx: saved sign-in. It failed here (no codex login found at "},
 		{check: "saved sign-in", way: "setup may write the reporter's", cells: codexCells, task: setup, bins: codex, want: "NOT FULLY CHECKED", code: 4,

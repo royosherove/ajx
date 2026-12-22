@@ -766,13 +766,15 @@ _HURRIED_DOCKER, _SILENT_DOCKER = 10, 2
 # While the environment is being made there is no work of a person to end: the limit then, and what a stop
 # leaves the command that makes the container.
 _PREPARING_DOCKER = _CREATE_GRACE = 3
+_LATE_CREATE = 30  # the seconds in which a rerun looks for a container that Docker may still make
 
 
 def _run_docker(argv, *, timeout, grace, watch, **kwargs):
     """subprocess.run for a Docker command; a stop ends it, after `grace` seconds in which it may end by itself.
+    A terminal's Ctrl-C reaches ajx only: it must not cut a removal, nor look like Docker's own answer.
     With `watch` a stop passed on to a pool thread counts too."""
     with subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                          text=True, errors="replace", **kwargs) as proc:
+                          text=True, errors="replace", start_new_session=True, **kwargs) as proc:
         ends = time.monotonic() + timeout
         try:
             while True:
@@ -784,9 +786,10 @@ def _run_docker(argv, *, timeout, grace, watch, **kwargs):
                         raise
                     if watch:
                         check_stop()
-        except KeyboardInterrupt:
+        except KeyboardInterrupt as stop:
             try:
                 proc.wait(grace)
+                stop.answered = True
             except subprocess.TimeoutExpired:
                 pass
             raise
@@ -1076,10 +1079,11 @@ class EnvironmentRunner(Runner):
         begin = time.monotonic()
         try:
             proc = _run_docker(self._docker_prefix(ctx, handle) + list(args), env=env, timeout=timeout,
-                               grace=_CREATE_GRACE if making else 0, watch=not self._shielded,
-                               start_new_session=self._shielded or making)  # a terminal's Ctrl-C must not cut a removal
-        except KeyboardInterrupt:
-            if time.monotonic() - begin >= _SILENT_DOCKER:
+                               grace=_CREATE_GRACE if making else 0, watch=not self._shielded)
+        except KeyboardInterrupt as stop:
+            if making and getattr(stop, "answered", False):
+                self._unanswered = False
+            elif time.monotonic() - begin >= _SILENT_DOCKER:
                 self._hurried = _SILENT_DOCKER  # it gave no answer before the stop either
             raise
         except (OSError, subprocess.TimeoutExpired) as exc:
@@ -1884,10 +1888,20 @@ class EnvironmentRunner(Runner):
                 return {"status": "already_absent", "confirmed": True, "backend": "container",
                         "name": handle["name"], "reason": "stopped before Docker was asked to make the container"}
             data = self._find(handle, ctx)
-            if data is None and self._unanswered:
-                return {"status": "failed", "confirmed": False, "backend": "container", "name": handle["name"],
-                        "error": "Docker did not answer the request to make the container; it is not there now, "
-                                 "but Docker may still make it"}
+            if data is None:
+                # Docker never answered the request to make it, to this run or to one that was stopped a moment ago.
+                before = ((ctx.get("state") or {}).get("environment_cleanup") or {}).get("unanswered_at")
+                asked = before or time.time()
+                while (before and not self._unanswered and not self._hurried and data is None
+                       and time.time() < asked + _LATE_CREATE):
+                    time.sleep(1)
+                    data = self._find(handle, ctx)
+                if data is None and (self._unanswered or before and time.time() < asked + _LATE_CREATE):
+                    return {"status": "failed", "confirmed": False, "backend": "container", "name": handle["name"],
+                            "unanswered_at": asked,
+                            "error": "Docker did not answer the request to make the container; it is not there now, "
+                                     "but Docker may still make it"}
+            self._unanswered = False  # it was made
             if data is None:
                 self._released = True
                 reason = ("not present; container creation failed (see creation_failure)" if self._creation_failure
@@ -1905,7 +1919,8 @@ class EnvironmentRunner(Runner):
             return {"status": "released", "confirmed": True, "backend": "container",
                     "name": handle["name"], "container_id": identity, "host_evidence": "preserved"}
         except (EnvironmentError, ValueError, OSError) as exc:
-            return {"status": "failed", "confirmed": False, "backend": self.backend, "error": str(exc)}
+            return {"status": "failed", "confirmed": False, "backend": self.backend, "error": str(exc),
+                    **({"unanswered_at": time.time()} if self._unanswered else {})}  # for a rerun, which looks longer
 
 
 __all__ = ["EnvironmentError", "EnvironmentRunner", "normalize_profiles", "validate_for_cell"]

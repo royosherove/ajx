@@ -397,7 +397,8 @@ func EnvironmentCtx(sp, cell M, auth plugin.Auth, runner plugin.ManagedRunner, t
 			return nil, err
 		}
 	}
-	if len(util.List(sp["preflight"])) > 0 { // its own copy of the fixture: what one cell's preflight leaves is not another's
+	// Its own copy of the fixture: what one cell's preflight or tool leaves is not another's.
+	if len(util.List(sp["preflight"])) > 0 || len(util.List(spec.EnvironmentFor(sp, cell)["tools"])) > 0 {
 		ctx.Workspace = filepath.Join(base, "workspace")
 		if _, err := os.Stat(ctx.Workspace); err != nil {
 			if _, err := ScratchWorkspace(sp, base); err != nil {

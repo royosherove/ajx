@@ -47,7 +47,13 @@ func TestAStopDuringASilentCreateEndsSoonAndOwnsTheContainer(t *testing.T) {
 	if r.hurried != silentDocker {
 		t.Fatalf("hurried %v", r.hurried)
 	}
+	engine.unreachable = true
 	record, err := r.Release(ctx)
+	if err != nil || record["confirmed"] != false || record["unanswered_at"] == nil {
+		t.Fatalf("a rerun is not told that the container may still come: %v %v", record, err)
+	}
+	engine.unreachable = false
+	record, err = r.Release(ctx)
 	if err != nil || record["confirmed"] != false || record["name"] != handle["name"] {
 		t.Fatalf("a container that may still come was called gone: %v %v", record, err)
 	}
@@ -56,6 +62,29 @@ func TestAStopDuringASilentCreateEndsSoonAndOwnsTheContainer(t *testing.T) {
 	}
 	if record, err = r.Release(ctx); err != nil || record["status"] != "released" || len(engine.containers) != 0 {
 		t.Fatalf("%v %v, left %d", record, err, len(engine.containers))
+	}
+	if record, err = r.Release(ctx); err != nil || record["confirmed"] != true {
+		t.Fatalf("it was removed, and is said to come still: %v %v", record, err)
+	}
+	// A rerun right after the stop: Docker makes the container while it looks.
+	ctx.Go = context.Background()
+	ctx.State["environment_cleanup"] = util.M{"confirmed": false, "unanswered_at": timeNow()}
+	again := engine.runner(t, containerProfile(t, tr.base, nil))
+	asked := 0
+	again.docker = func(args []string, handle util.M, timeout float64) (DockerResult, error) {
+		if asked++; asked == 3 { // after the first look: an inspection and a listing
+			if _, err := engine.call(create, handle, 0); err != nil {
+				t.Error(err)
+			}
+		}
+		return engine.call(args, handle, timeout)
+	}
+	if record, err = again.Release(ctx); err != nil || record["status"] != "released" || len(engine.containers) != 0 {
+		t.Fatalf("%v %v, left %d", record, err, len(engine.containers))
+	}
+	ctx.State["environment_cleanup"] = util.M{"confirmed": false, "unanswered_at": timeNow() - lateCreate}
+	if record, err = engine.runner(t, containerProfile(t, tr.base, nil)).Release(ctx); err != nil || record["confirmed"] != true {
+		t.Fatalf("long gone, and still waited for: %v %v", record, err)
 	}
 }
 

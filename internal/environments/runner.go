@@ -1863,6 +1863,9 @@ func (r *EnvironmentRunner) Release(ctx *plugin.Ctx) (util.M, error) {
 			return nil, err
 		}
 		record = util.M{"status": "failed", "confirmed": false, "backend": r.backend, "error": pyStrErr(err)}
+		if r.unanswered { // for a rerun, which looks longer
+			record["unanswered_at"] = timeNow()
+		}
 	}
 	if r.creationFailure != nil {
 		// The one absence whose cause is known: persist the engine's exit code/stderr with the cleanup record.
@@ -1899,10 +1902,27 @@ func (r *EnvironmentRunner) release(ctx *plugin.Ctx) (util.M, error) {
 	if err != nil {
 		return nil, err
 	}
-	if data == nil && r.unanswered {
-		return util.M{"status": "failed", "confirmed": false, "backend": "container", "name": handle["name"],
-			"error": "Docker did not answer the request to make the container; it is not there now, but Docker may still make it"}, nil
+	if data == nil {
+		// Docker never answered the request to make it, to this run or to one that was stopped a moment ago.
+		asked, before := util.Num(util.Get(ctxState(ctx), "environment_cleanup", "unanswered_at"))
+		if r.unanswered && !before {
+			asked = timeNow()
+		}
+		for before && !r.unanswered && r.hurried == 0 && data == nil && timeNow() < asked+lateCreate && ctx.Context().Err() == nil {
+			select {
+			case <-ctx.Context().Done():
+			case <-time.After(time.Second):
+				if data, err = r.find(handle, ""); err != nil {
+					return nil, err
+				}
+			}
+		}
+		if data == nil && (r.unanswered || before && timeNow() < asked+lateCreate) {
+			return util.M{"status": "failed", "confirmed": false, "backend": "container", "name": handle["name"], "unanswered_at": asked,
+				"error": "Docker did not answer the request to make the container; it is not there now, but Docker may still make it"}, nil
+		}
 	}
+	r.unanswered = false // it was made
 	if data == nil {
 		r.released = true
 		reason := "not present; expiry/startup failure cannot be distinguished"

@@ -388,9 +388,10 @@ def _sign_in_first(spec):
     return _first_in_a_run(False, preflight, setup)
 
 
-def _doctor_tools(cell, profile, rn, ctx, skipped, unchecked):
+def _doctor_tools(cell, profile, rn, ctx, skipped, unchecked, once):
     """Ask the declared starting tools of an environment profile as prepare does, before anything else runs
-    there: without a required one the run stops. Only the container can answer for its own."""
+    there: without a required one the run stops. Only the container can answer for its own. Cells that share
+    an environment here share its answers: each run asks once in a fresh one."""
     ok = True
     for tool in profile.get("tools") or []:
         name = tool["name"]
@@ -400,7 +401,8 @@ def _doctor_tools(cell, profile, rn, ctx, skipped, unchecked):
             if tool["required"]:
                 _uncheck(unchecked, cell["id"], f"tool {name}", WHY_CONTAINER_RUNS)
         else:
-            res = ask_tool(tool["argv"], ctx["workspace"], rn.child_env(ctx["env"], ctx["unset_env"]))
+            res = once(("tool probe", str(ctx["workspace"]), name), lambda tool=tool: ask_tool(
+                tool["argv"], ctx["workspace"], rn.child_env(ctx["env"], ctx["unset_env"])))
             if res["exit_code"] == 0 and not res["timed_out"]:
                 print(f"    tool {name}: ok")
             elif not tool["required"]:
@@ -622,7 +624,7 @@ def _doctor_cells(spec, tmp, skipped=None, unchecked=None):
                   "are checked during prepare.")
             print("    Setup/teardown use their declared location; verification defaults to the host.")
             ctx = envcheck.environment_ctx(spec, cell, auth, rn, tmp)
-            ok &= _doctor_tools(cell, profile, rn, ctx, skipped, unchecked)
+            ok &= _doctor_tools(cell, profile, rn, ctx, skipped, unchecked, once)
         else:
             ctx = envcheck.placeholder_ctx(spec, cell, auth, rn, tmp)
         ws = ctx["workspace"] if profile else shared_ws

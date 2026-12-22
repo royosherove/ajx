@@ -431,8 +431,9 @@ func onlySavedSignInMissing(auth plugin.Auth) bool {
 
 // doctorTools asks the declared starting tools of an environment profile as
 // prepare does, before anything else runs there: without a required one the
-// run stops. Only the container can answer for its own.
-func doctorTools(ctx context.Context, r *report, id string, profile util.M, managed plugin.ManagedRunner, pctx *plugin.Ctx, offline bool) (problems []string, err error) {
+// run stops. Only the container can answer for its own. Cells that share an
+// environment here share the answers in asked: each run asks once in a fresh one.
+func doctorTools(ctx context.Context, r *report, id string, profile util.M, managed plugin.ManagedRunner, pctx *plugin.Ctx, offline bool, asked map[string]util.M) (problems []string, err error) {
 	for _, tool := range util.Maps(profile["tools"]) {
 		name, required := util.Str(tool["name"]), util.Truthy(tool["required"])
 		switch {
@@ -443,9 +444,13 @@ func doctorTools(ctx context.Context, r *report, id string, profile util.M, mana
 				r.uncheck(id, "tool", "tool "+name, name, whyContainerRuns)
 			}
 		default:
-			res, err := environments.AskTool(ctx, util.Strings(tool["argv"]), pctx.Workspace, managed.ChildEnv(pctx.Env, pctx.UnsetEnv))
-			if err != nil {
-				return nil, err
+			key := pctx.Workspace + "\x00" + name
+			res := asked[key]
+			if res == nil {
+				if res, err = environments.AskTool(ctx, util.Strings(tool["argv"]), pctx.Workspace, managed.ChildEnv(pctx.Env, pctx.UnsetEnv)); err != nil {
+					return nil, err
+				}
+				asked[key] = res
 			}
 			code, isNum := util.Num(res["exit_code"])
 			if !util.Truthy(res["timed_out"]) && isNum && code == 0 {
@@ -500,7 +505,7 @@ func pythonAuthProblems(auth plugin.Auth) []string {
 func doctorCells(sp util.M, tmp string, r *report, offline bool) (bool, error) {
 	ctx := r.ctx
 	ok := true
-	memo := map[string]any{}
+	memo, toolAnswers := map[string]any{}, map[string]util.M{}
 	once := func(key string, fn func() any) any {
 		if v, seen := memo[key]; seen {
 			return v
@@ -642,7 +647,7 @@ func doctorCells(sp util.M, tmp string, r *report, offline bool) (bool, error) {
 			r.line("    Profile schema and adapter controls validated. Runtime inventory and permissions " +
 				"are checked during prepare.")
 			r.line("    Setup/teardown use their declared location; verification defaults to the host.")
-			missing, err := doctorTools(ctx, r, id, profile, managed, pctx, offline)
+			missing, err := doctorTools(ctx, r, id, profile, managed, pctx, offline, toolAnswers)
 			if err != nil {
 				return false, err
 			}

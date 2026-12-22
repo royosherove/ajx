@@ -138,6 +138,7 @@ const (
 	// While the environment is being made there is no work of a person to end:
 	preparingDocker = 3
 	createGrace     = 3 * time.Second // what a stop leaves the command that makes the container
+	lateCreate      = 30              // the seconds in which a rerun looks for a container that Docker may still make
 )
 
 func runManagement(stop context.Context, argv []string, env map[string]string, timeout float64, verb string, shielded bool) (DockerResult, error) {
