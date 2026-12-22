@@ -320,6 +320,7 @@ class Leftover:
 
     def __init__(self, pid):
         self.pid, self.empty, self.over = pid, False, threading.Event()
+        self.held = False  # it kept the command's output open
 
     def alive(self):
         if not self.empty:
@@ -518,6 +519,7 @@ def _run_shell(cmd, cwd, timeout, env, shell, check, watch, left):
                 pass
         if stays:
             threading.Thread(target=rest.watch, daemon=True).start()
+            rest.held = held
             if left is not None:
                 left.append(rest)
         else:

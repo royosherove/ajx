@@ -15,7 +15,7 @@ from pathlib import Path
 
 from ..base import (AWS_CREDENTIAL_ENV, Auth, Check, Harness, Runner, auth_args, empty_telemetry, fill, read_jsonl,
                     resolve, version_of, which)
-from ..outsearch import OutputSearch
+from ..outsearch import ABSENT, HELD, NOTES, OutputSearch
 from ..plugins import names as plugin_names, register
 from ..util import child_env, context_shell, fill_all, run_shell
 
@@ -407,7 +407,8 @@ class ShellCheck(Check):
     """run = "<shell command>"; expect_exit (default 0); expect_stdout = "<regex>" (optional)."""
 
     def run(self, check, ctx):
-        pattern = check.get("expect_stdout")
+        pattern, left = check.get("expect_stdout"), ctx.get("left_running")
+        before = len(left or [])
         with OutputSearch(pattern, max(check["timeout"], 10)) if pattern else nullcontext() as search:
             if search:
                 ctx = {**ctx, "watch_stdout": search.feed}
@@ -416,6 +417,8 @@ class ShellCheck(Check):
             detail = f"exit={res['exit_code']}" + (" timeout" if res["timed_out"] else "")
             if passed and search:
                 passed, note = search.found()
+                if note == NOTES[ABSENT] and any(one.held for one in (left or [])[before:]):
+                    note = NOTES[HELD]
                 detail += f"; {note}" if note else ""
         return {**res, "passed": passed, "detail": detail}
 

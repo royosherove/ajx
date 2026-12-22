@@ -11,6 +11,7 @@ import json
 import os
 import re
 import select
+import signal
 import subprocess
 import sys
 import threading
@@ -20,9 +21,11 @@ SHORT = 8000          # bytes searched without a child process
 HOLD = 16_000_000     # characters kept from one step to the next; a longer match can be missed
 BEFORE = 1000         # characters kept in front of them, for `^`, `\b` and lookbehind
 
-FOUND, ABSENT, LONG, END_ONLY = "found", "absent", "long", "end-only"
+FOUND, ABSENT, HELD, LONG, END_ONLY = "found", "absent", "held", "long", "end-only"
 NOTES = {
     ABSENT: "expect_stdout not found",
+    HELD: "expect_stdout not found (a background process still held the output 5 seconds after the command "
+          "ended; what it wrote later was not looked at)",
     LONG: f"expect_stdout not found (the output is too long to hold at once: a match longer than {HOLD} "
           "characters is not seen)",
     END_ONLY: f"expect_stdout not found in the last {HOLD} characters (this pattern looks ahead to the end, and "
@@ -76,7 +79,7 @@ class OutputSearch:
                 self.head += chunk
                 if len(self.head) <= SHORT:
                     return
-                chunk = json.dumps(self.pattern).encode() + b"\n" + self.head
+                chunk = json.dumps([self.pattern, self.seconds]).encode() + b"\n" + self.head
                 try:
                     self.child = subprocess.Popen([sys.executable, "-I", __file__], stdin=subprocess.PIPE,
                                                   stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
@@ -155,4 +158,11 @@ class OutputSearch:
 
 
 if __name__ == "__main__":
-    sys.stdout.write(search(json.loads(sys.stdin.buffer.readline()), sys.stdin.buffer.read1))
+    pattern, seconds = json.loads(sys.stdin.buffer.readline())
+
+    def read(size):
+        chunk = sys.stdin.buffer.read1(size)
+        signal.alarm(int(seconds) + 5)  # ends a search whose ajx was killed; ajx itself gives up before
+        return chunk
+
+    sys.stdout.write(search(pattern, read))

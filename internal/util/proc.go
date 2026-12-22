@@ -295,6 +295,7 @@ func (t *tailWriter) String() string {
 // is read (a server that logs must not end with a broken pipe); only a tail
 // is kept.
 type Leftover struct {
+	Held  bool // it kept the command's output open
 	pid   int
 	mu    sync.Mutex
 	empty bool
@@ -465,6 +466,7 @@ func RunShell(ctx context.Context, command, cwd string, timeout time.Duration, o
 		<-done
 	}
 	if !interrupted && res["timed_out"] == false && (held || o.Left != nil) && rest.alive() {
+		rest.Held = held
 		go rest.watch()
 		if o.Left != nil {
 			o.Left(rest)

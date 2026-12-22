@@ -25,6 +25,7 @@ func TestParityCheckVerdicts(t *testing.T) {
 			{`printf "a\342\202b\r\nno end"; exit 3`, "end$"},
 			{"sleep 623 & echo $! > " + pidFile + "; echo up", "^up$"},
 			{"kill -0 $(cat " + pidFile + ") && echo there", "there"},
+			{"sleep 623 & echo $! >> " + pidFile, "late"},
 		} {
 			fmt.Fprintf(&checks, "[[verify]]\nrun = '%s'\nexpect_stdout = '%s'\ntimeout = 60\n", c[0], c[1])
 		}
@@ -39,7 +40,7 @@ prompt_file = "task-prompt.md"
 [adapters.quick]
 execute = ["/bin/sh", "-c", "true"]
 ` + checks.String() + `[[teardown]]
-run = "kill -0 $(cat ` + pidFile + `)"
+run = "kill -0 $(head -n 1 ` + pidFile + `)"
 [[cells]]
 id = "s"
 harness = "quick"
@@ -57,6 +58,11 @@ harness = "quick"
 		if left := stillRunning(t, pidsIn(pidFile)); len(left) > 0 {
 			t.Errorf("%s: the server of a check outlived the run: %v", which, left)
 		}
+		// The checks alone, after the teardown: nothing else stops the servers then.
+		runCLI(t, which, dir, "run", trial, "--stages", "verify")
+		if pids := pidsIn(pidFile); len(pids) != 2 || len(stillRunning(t, pids)) > 0 {
+			t.Errorf("%s: a server outlived --stages verify: %v", which, pids)
+		}
 		os.WriteFile(trial, []byte(strings.Replace(body, "[[teardown]]", "location = \"environment\"\n[runner]\ntype = \"docker\"\n"+
 			"image = \"i\"\n[[teardown]]", 1)), 0o644)
 		refused := runCLI(t, which, dir, "validate", trial)
@@ -64,7 +70,9 @@ harness = "quick"
 	}
 	want := ""
 	for _, c := range []string{"true exit=0 code=0", "false exit=0; expect_stdout not found code=0", "true exit=0 code=0",
-		"false exit=3 code=3", "true exit=0 code=0", "true exit=0 code=0"} {
+		"false exit=3 code=3", "true exit=0 code=0", "true exit=0 code=0",
+		"false exit=0; expect_stdout not found (a background process still held the output 5 seconds after the command ended; " +
+			"what it wrote later was not looked at) code=0"} {
 		passed, rest, _ := strings.Cut(c, " ")
 		want += "\npassed=" + passed + " detail=" + rest + " timed_out=false"
 	}
@@ -72,7 +80,7 @@ harness = "quick"
 		t.Errorf("go: not the right answers:\n%s\nwant the end:%s", answers["go"], want)
 	}
 	diff(t, "answers of the checks", answers["py"], answers["go"])
-	if !strings.Contains(refusals["go"], `verify[5].location = "environment" needs an environment profile`) {
+	if !strings.Contains(refusals["go"], `verify[6].location = "environment" needs an environment profile`) {
 		t.Errorf("go: not refused: %s", refusals["go"])
 	}
 	diff(t, "a location the cell cannot give", refusals["py"], refusals["go"])

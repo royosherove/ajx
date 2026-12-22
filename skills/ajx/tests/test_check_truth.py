@@ -131,6 +131,14 @@ class WholeOutput(Folder):
         left[0].stop()
         self.assertTrue(_gone(int((self.tmp / "pid").read_text())))
 
+    def test_a_search_without_its_ajx_ends(self):
+        child = subprocess.Popen([sys.executable, "-I", outsearch.__file__], stdin=subprocess.PIPE,
+                                 stdout=subprocess.DEVNULL)
+        self.addCleanup(lambda: child.poll() is None and child.kill())
+        child.stdin.write(json.dumps(["(a+)+b", 1]).encode() + b"\n" + b"a" * 9000)
+        child.stdin.close()
+        self.assertEqual(child.wait(30), -signal.SIGALRM)
+
     def test_a_search_that_cannot_start_is_said(self):
         with mock.patch.object(outsearch.subprocess, "Popen", side_effect=OSError("no more processes")), \
                 outsearch.OutputSearch("a", 1) as search:
@@ -215,6 +223,15 @@ class OwnExitCode(Folder):
             self.assertTrue(_alive(self.pid()))
             self.left.pop().stop()
             self.assertTrue(_gone(self.pid()))
+
+    def test_output_that_comes_too_late_is_said(self):
+        ctx = {"workspace": self.tmp, "env": {}, "check_env": {}, "unset_env": (), "left_running": self.left}
+        check = {"run": "sleep 617 & echo $! > pid", "timeout": 30, "expect_stdout": "late"}
+        res = ShellCheck().run(check, ctx)
+        self.assertFalse(res["passed"])
+        self.assertIn("still held the output 5 seconds after the command ended", res["detail"])
+        res = ShellCheck().run({**check, "run": "true"}, ctx)
+        self.assertEqual(res["detail"], "exit=0; expect_stdout not found")
 
     def test_a_server_that_does_not_hold_it(self):
         began = time.monotonic()
