@@ -1,7 +1,10 @@
 #!/bin/sh
 # Recording stand-in for `claude`: answers like a finished `claude -p` call. No network, no model.
 # Each call adds one line to $AJX_FAKE_REC: its kind, a tab, the folder it ran in.
-sid=00000000-0000-4000-8000-000000000000 schema= prev= version= report= narrate= execute= tools= print=
+# The synthesis answer groups the first ask of a-r1 and b-r1 under a title that ends with the process
+# id, so two answers do not look alike. AJX_FAKE_SYNTHESIS=fail makes that call fail,
+# AJX_FAKE_SYNTHESIS=slow makes it take a second.
+sid=00000000-0000-4000-8000-000000000000 schema= error=false prev= version= report= narrate= execute= tools= print=
 for a in "$@"; do
   case "$prev" in --session-id) sid=$a ;; --json-schema) schema=$a ;; esac
   case "$a" in
@@ -22,11 +25,13 @@ cat > /dev/null
 structured=
 if [ "$kind" = report-schema ]; then
   case "$schema" in
-    *'"clusters"'*) structured='"structured_output": {"clusters": []}, ' ;;
+    *'"clusters"'*)
+      case "$AJX_FAKE_SYNTHESIS" in fail) error=true ;; slow) sleep 1 ;; esac
+      structured='"structured_output": {"clusters": [{"title": "Shared ask '$$'", "requested_behavior": "x", "evidence_status": "observed_friction", "members": [{"run_id": "a-r1", "ask_id": "ASK-001"}, {"run_id": "b-r1", "ask_id": "ASK-001"}], "representative_observation": {"run_id": "a-r1", "text": "x"}}]}, ' ;;
     *) structured='"structured_output": {"asks": [{"title": "Fake ask", "requested_behavior": "x", "evidence_status": "observed_friction", "how_observed": "x", "consequence": "x", "event_refs": [], "journey_anchors": [], "labels": [], "priority_rationale": "x", "verification": "x"}], "journey_errata": [], "strengths": [], "gates": [], "no_obstacles_observed": false}, ' ;;
   esac
 fi
 cat <<JSON
 {"type": "system", "subtype": "init", "session_id": "$sid", "model": "fake-model", "tools": []}
-{"type": "result", "subtype": "success", "is_error": false, "result": "I did the task. It was fine.", ${structured}"session_id": "$sid", "num_turns": 1, "duration_ms": 10, "total_cost_usd": 0.01, "usage": {"output_tokens": 5, "input_tokens": 5}, "modelUsage": {"fake-model": {"outputTokens": 5, "inputTokens": 5, "costUSD": 0.01}}}
+{"type": "result", "subtype": "success", "is_error": $error, "result": "I did the task. It was fine.", ${structured}"session_id": "$sid", "num_turns": 1, "duration_ms": 10, "total_cost_usd": 0.01, "usage": {"output_tokens": 5, "input_tokens": 5}, "modelUsage": {"fake-model": {"outputTokens": 5, "inputTokens": 5, "costUSD": 0.01}}}
 JSON

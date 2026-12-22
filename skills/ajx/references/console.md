@@ -198,6 +198,8 @@ not copied, so they are not part of the plan and do not count toward its limit o
   cannot be approved unseen.
 - The launched `ajx run --expect-plan <id>` refuses to start if the files changed between approval
   and launch.
+- A plan over that limit has no ID that would show a change: `complete` is `false`, and Start, Restart,
+  Run again and `--expect-plan` refuse it. Review the files yourself and start it with `ajx run`.
 - Scripts that your checks call from elsewhere are not part of the plan.
 
 ## Output folders, running again and stopping
