@@ -166,7 +166,7 @@ func TestDockerRunnerCancelRemovesItsContainer(t *testing.T) {
 	if !strings.Contains(dockerCalls(t, dir), "\nrm -f -v ") {
 		t.Fatal("the cancel did not remove the container")
 	}
-	if util.Get(r.State, "worker_cleanup", "confirmed") != true {
+	if !workerEnded(r.State) {
 		t.Fatalf("worker_cleanup %v", r.State["worker_cleanup"])
 	}
 }
@@ -229,7 +229,7 @@ func TestDockerRunnerSaysSoWhenTheContainerCannotBeStoppedAndStopsItOnResume(t *
 			if _, err := again.Go(context.Background(), nil, false); err != nil {
 				t.Fatal(err)
 			}
-			if len(liveContainers(t, dir)) != 0 || util.Get(again.State, "worker_cleanup", "confirmed") != true ||
+			if len(liveContainers(t, dir)) != 0 || !workerEnded(again.State) ||
 				again.Status("teardown") != "done" {
 				t.Fatalf("resume left %v, cleanup %v, stages %v", liveContainers(t, dir), again.State["worker_cleanup"], statuses(again.State))
 			}

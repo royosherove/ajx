@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"syscall"
 	"testing"
@@ -17,6 +18,14 @@ import (
 
 // Run by a disposable child test process. Killing the coordinator must leave a
 // durable launch identity that another coordinator can recover without replay.
+// workerEnded: confirmed on Linux; elsewhere the system gives no proof and ajx says so.
+func workerEnded(state M) bool {
+	if runtime.GOOS == "linux" {
+		return util.Get(state, "worker_cleanup", "confirmed") == true
+	}
+	return util.S(util.Get(state, "worker_cleanup", "status")) == util.WorkerUnproven
+}
+
 func TestCrashWorkerProcess(t *testing.T) {
 	path := os.Getenv("AJX_TEST_CRASH_TRIAL")
 	if path == "" {
@@ -99,7 +108,7 @@ func TestCrashRecoveryStopsOriginalWorkerBeforeVerification(t *testing.T) {
 		if active, err := util.ProcessGroupActive(owner); err != nil || active {
 			t.Fatalf("verification raced the original worker: active=%v err=%v", active, err)
 		}
-		if util.Get(r.State, "worker_cleanup", "confirmed") != true || util.Get(r.State, "execute", "reaped") != true {
+		if !workerEnded(r.State) || util.Get(r.State, "execute", "reaped") != true {
 			t.Fatal("verification preceded durable stop confirmation")
 		}
 		return r.stageVerify()
@@ -155,7 +164,7 @@ func TestStoppedOwnerRefusesRecoveryUntilItCanStopItsGroup(t *testing.T) {
 	if _, err := r.Go(context.Background(), []string{"teardown", "archive"}, false); err != nil {
 		t.Fatal(err)
 	}
-	if r.Status("archive") != "done" || util.Get(r.State, "worker_cleanup", "confirmed") != true {
+	if r.Status("archive") != "done" || !workerEnded(r.State) {
 		t.Fatalf("retry did not finish cleanup: %v", statuses(r.State))
 	}
 }
