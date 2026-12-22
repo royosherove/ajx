@@ -259,6 +259,7 @@ class _Family:
         self.worker = None      # pid of the worker until it is collected
         self.code = None        # its exit code after that
         self.left = []          # what the last stop could not end
+        self.pipes = []         # what a left server writes to, handed over by ajx
         self.running = []       # without a subreaper: what still runs outside the owner's group, by name
         self.force_group = False  # the group is to get KILL, the owner with it, once its last word is said
         self.above, self.above_groups = _above(os.getppid())  # ajx, the shell it runs in, and so on
@@ -280,6 +281,15 @@ class _Family:
         self.spare, self.last_look = 0.0, time.monotonic()
         if not self.blind and not self.whole and hasattr(select, "kqueue"):
             self.forks = select.kqueue()
+
+    def drain(self, ready):
+        self.pipes = [fd for fd in self.pipes if fd not in ready or not _drained(fd)]
+
+    def pause(self, seconds):
+        """Sleep, but read on: a server that is told to end can have much to say before it does."""
+        end = time.monotonic() + seconds
+        while (left := end - time.monotonic()) > 0:
+            self.drain(select.select(self.pipes, [], [], left)[0])
 
     def _collected(self, pid, status):
         if pid == self.worker:
@@ -382,7 +392,7 @@ class _Family:
                 return []
             if time.monotonic() >= begun + ask + FORCE_SECONDS:
                 return sorted(filter(self._uncollected, self._children())) or [0]  # 0: one we cannot see
-            time.sleep(0.002 if force else 0.01)
+            self.pause(0.002 if force else 0.01)
 
     # -------------------------------------------------- without one
 
@@ -487,7 +497,7 @@ class _Family:
                     pass
             if inside == [] or time.monotonic() >= begun + ask:
                 break
-            time.sleep(0.02)
+            self.pause(0.02)
         self.running, self.force_group = [_name(pid) for pid in sorted(others)], inside != []
 
     def empty(self):
@@ -563,7 +573,7 @@ def _serve(spec, line, lines, hand):
     server.listen(8)
     line.sendall(json.dumps({"pid": family.me}).encode() + b"\n")
     started_at, proc, result, began = None, None, None, time.monotonic()
-    parent, next_check, pipes = os.getppid(), 0.0, []
+    parent, next_check = os.getppid(), 0.0
 
     def close_books():
         last = {"descendants": "none" if family.whole else "unproven", "left": family.running,
@@ -582,7 +592,7 @@ def _serve(spec, line, lines, hand):
         return {"started_at": started_at, "stopped_at": _stamp(), "worker_pid": 0, **fields}
 
     while True:
-        watch = [server, wake_read] + ([line] if line else []) + ([hand] if hand else []) + pipes + ([family.forks] if family.forks is not None else [])
+        watch = [server, wake_read] + ([line] if line else []) + ([hand] if hand else []) + family.pipes + ([family.forks] if family.forks is not None else [])
         ready = select.select(watch, [], [], 0.2)[0]
         if wake_read in ready:
             try:
@@ -594,8 +604,8 @@ def _serve(spec, line, lines, hand):
             if more is None:
                 hand.close()
                 hand = None
-            pipes += more or []
-        pipes = [fd for fd in pipes if fd not in ready or not _drained(fd)]
+            family.pipes += more or []
+        family.drain(ready)
         if proc is not None:
             family.collect()
             if family.code is not None and result is None:
@@ -606,7 +616,7 @@ def _serve(spec, line, lines, hand):
         if result and os.getppid() != parent and time.monotonic() > next_check:
             next_check = time.monotonic() + 1
             # Without a subreaper one that still writes can be one the owner did not see.
-            if family.empty() and (family.whole or not pipes):  # ajx is gone and so is everything it could ask for
+            if family.empty() and (family.whole or not family.pipes):  # ajx is gone and so is everything it could ask for
                 close_books()
                 return
         if line in ready:
