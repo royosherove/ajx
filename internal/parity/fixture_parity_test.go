@@ -1,6 +1,7 @@
 package parity
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -112,6 +113,31 @@ func TestParityTrialInsideItsFixture(t *testing.T) {
 			same(t, c.name+": run", results[0], results[1], dirs)
 			diff(t, c.name+": workspace files", lists[0], lists[1])
 		}
+	}
+}
+
+// TestParityExpectedPlanThatCannotBeChecked: a plan too large to fingerprint,
+// and an empty id, let no run start, in the same words.
+func TestParityExpectedPlanThatCannotBeChecked(t *testing.T) {
+	_, repos, dirs := nestedDemo(t, func(repo string) string { return `workspace_root = "` + repo + `-ws"` })
+	for _, step := range []string{"empty", "too large"} {
+		var results [2]result
+		for i, which := range []string{"py", "go"} {
+			id := ""
+			if step == "too large" {
+				id = strings.Repeat("ab", 32)
+				many := filepath.Join(repos[i], "src", "many")
+				os.Mkdir(many, 0o755)
+				for n := 0; n < 2001; n++ {
+					os.WriteFile(filepath.Join(many, fmt.Sprint(n)), nil, 0o644)
+				}
+			}
+			results[i] = runCLI(t, which, repos[i], "run", filepath.Join(repos[i], "trials", "demo", "trial.toml"), "--expect-plan", id, "--dry-run")
+			if results[i].code != 2 {
+				t.Errorf("%s: %s exit %d\n%s", step, which, results[i].code, results[i].stderr)
+			}
+		}
+		same(t, step, results[0], results[1], dirs)
 	}
 }
 
