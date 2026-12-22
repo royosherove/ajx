@@ -1,7 +1,9 @@
 package runner
 
 import (
+	"errors"
 	"fmt"
+	"os"
 	"path/filepath"
 
 	"github.com/royosherove/ajx/internal/plugin"
@@ -13,8 +15,15 @@ func (r *Run) processRecordPath() string {
 	return filepath.Join(r.RunDir, "execute.process.json")
 }
 
-func (r *Run) workerStopped(status, reason string) error {
-	r.State["worker_cleanup"] = M{"status": status, "confirmed": true, "reason": reason}
+// workerStopped records `confirmed` only when the system itself says that no
+// process of the worker is left.
+func (r *Run) workerStopped(proven bool, reason string) error {
+	if proven {
+		r.State["worker_cleanup"] = M{"status": "stopped", "confirmed": true, "reason": reason}
+	} else {
+		r.State["worker_cleanup"] = M{"status": util.WorkerUnproven, "confirmed": false, "reason": reason}
+		r.Log(fmt.Sprintf("[%s] worker stopped, not confirmed: %s", r.RunID, reason))
+	}
 	if ex := r.execState(); ex != nil {
 		ex["reaped"] = true
 	}
@@ -61,7 +70,7 @@ func (r *Run) ensureWorkerStopped() error {
 	// the worker was confirmed stopped and task cleanup ran. That keeps its
 	// own mark, so the task cleanup result is not thrown away.
 	later := util.Get(r.State, "worker_cleanup", "later_stage") == true
-	if later || util.Get(r.State, "worker_cleanup", "confirmed") == true {
+	if later || util.WorkerSettled(r.State) {
 		if reason := r.stopRunnerWorker(); reason != "" {
 			r.State["worker_cleanup"] = M{"status": "unconfirmed", "confirmed": false, "reason": reason, "later_stage": true}
 			if err := r.save(); err != nil {
@@ -70,13 +79,17 @@ func (r *Run) ensureWorkerStopped() error {
 			return &ProcessRecoveryError{RunID: r.RunID, Reason: reason}
 		}
 		if later {
-			return r.workerStopped("stopped", "the container a later stage left is confirmed gone")
+			proven := util.S(util.Get(r.State, "execute", "process_record")) == "" || util.RecordedFamilyEnded(r.processRecordPath())
+			return r.workerStopped(proven, "the container a later stage left is confirmed gone")
 		}
 		return nil
 	}
 	ex := r.execState()
 	if ex == nil && r.Status("execute") == "" {
 		return nil // The task was never attempted.
+	}
+	if _, err := os.Lstat(r.processRecordPath()); util.S(ex["process_record"]) != "" && errors.Is(err, os.ErrNotExist) {
+		return r.workerStopped(false, "there is no launch record, and ajx writes it before it starts a worker; no signal sent")
 	}
 	if util.S(ex["process_record"]) != "" {
 		// The run may have moved; the record lives beside its current state.
@@ -99,14 +112,17 @@ func (r *Run) ensureWorkerStopped() error {
 		if reason := r.stopRunnerWorker(); reason != "" {
 			return r.workerUnconfirmed(reason)
 		}
-		return r.workerStopped("stopped", "recorded worker process group has no live members")
+		if util.RecordedFamilyEnded(r.processRecordPath()) {
+			return r.workerStopped(true, util.FamilyEnded)
+		}
+		return r.workerStopped(false, util.UnprovenReason(r.processRecordPath()))
 	}
 	// Old records cannot authorize a signal. An absent recorded group can
 	// establish termination, but a live/reused PID must be left alone.
 	if pid := util.Int(ex["pid"], 0); pid > 1 {
 		active, err := util.ProcessGroupActive(pid)
 		if err == nil && !active {
-			return r.workerStopped("stopped", "legacy recorded process group has no live members; no signal sent")
+			return r.workerStopped(false, "the group of an attempt without a launch record has no live members; no signal sent")
 		}
 	}
 	return r.workerUnconfirmed("launch identity is missing; the original worker cannot be safely identified")
@@ -139,7 +155,7 @@ func (r *Run) cleanupFailedPrepare(keep bool) error {
 		return nil
 	}
 	if keep {
-		if err := r.purgeCredentials(); err != nil { // a kept workspace never keeps copied credentials
+		if err := r.purgeCredentials(false); err != nil { // a kept workspace never keeps copied credentials
 			r.Log(fmt.Sprintf("[%s] %v", r.RunID, err))
 		}
 		return nil

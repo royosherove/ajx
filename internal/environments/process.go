@@ -41,20 +41,21 @@ func (t *tailBuffer) String() string {
 // local environment: what it leaves in the background is not waited for and
 // is ended.
 func AskTool(ctx context.Context, argv []string, cwd string, env map[string]string) (util.M, error) {
-	return tailProcess(ctx, []string{"/bin/sh", "-c", util.ShellJoin(argv)}, cwd, toolSeconds, env)
+	return tailProcess(ctx, []string{"/bin/sh", "-c", util.ShellJoin(argv)}, cwd, toolSeconds, env, nil)
 }
 
 const toolSeconds = 15
 
 // runTailProcess runs argv (never through a shell) in its own process group
 // with a timeout and bounded in-memory output: the last 8000 bytes of stdout
-// and 4000 of stderr (Python _tail_process). Even after a normal exit the
+// and 4000 of stderr (Python _tail_process). watch, when not nil, is given
+// every piece of the standard output. Even after a normal exit the
 // group is killed, so no local descendants are left; this kills the Docker
 // client only, and the runner separately stops container workers. Returns
 // M{exit_code, timed_out, stdout, stderr, started_at, stopped_at}; exit_code
 // is nil on a timeout. Cancelling ctx kills the group and returns
 // util.ErrInterrupted with the partial record.
-func runTailProcess(ctx context.Context, argv []string, cwd string, timeout float64, env map[string]string) (util.M, error) {
+func runTailProcess(ctx context.Context, argv []string, cwd string, timeout float64, env map[string]string, watch io.Writer) (util.M, error) {
 	started := util.Now()
 	result := util.M{"exit_code": nil, "timed_out": false, "stdout": "", "stderr": "",
 		"started_at": started, "stopped_at": nil}
@@ -102,6 +103,7 @@ func runTailProcess(ctx context.Context, argv []string, cwd string, timeout floa
 		result["stopped_at"] = util.Now()
 		return result, nil
 	}
+	watched := &util.Watcher{W: watch}
 	stdout, stderr := &tailBuffer{limit: 8000}, &tailBuffer{limit: 4000}
 	var readers sync.WaitGroup
 	done := make([]chan struct{}, 2)
@@ -114,11 +116,14 @@ func runTailProcess(ctx context.Context, argv []string, cwd string, timeout floa
 		go func(r *os.File, w io.Writer, finished chan struct{}) {
 			defer readers.Done()
 			defer close(finished)
-			buf := make([]byte, 4096)
+			buf := make([]byte, 65536)
 			for {
 				n, err := r.Read(buf)
 				if n > 0 {
 					w.Write(buf[:n])
+					if i == 0 {
+						watched.Write(buf[:n])
+					}
 				}
 				if err != nil {
 					return
@@ -129,26 +134,32 @@ func runTailProcess(ctx context.Context, argv []string, cwd string, timeout floa
 	waited := make(chan error, 1)
 	go func() { waited <- cmd.Wait() }()
 	interrupted := false
-	timer := time.NewTimer(time.Duration(timeout * float64(time.Second)))
+	timeUp, stopClock := watched.After(time.Duration(timeout*float64(time.Second)), 0)
 	select {
 	case <-waited:
 		result["exit_code"] = int64(util.ExitCode(cmd.ProcessState))
-	case <-timer.C:
+	case <-timeUp:
 		result["timed_out"] = true
 	case <-ctx.Done():
 		interrupted = true
 	}
-	timer.Stop()
+	stopClock()
 	// Even after a normal shell exit, do not leave local shell descendants.
 	_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
 	if result["exit_code"] == nil {
 		<-waited
 	}
+	most := util.PipeBytes
+	if result["exit_code"] == nil {
+		most = -1 // stopped or out of time: do not wait for the search as well
+	}
 	for _, d := range done {
+		late, stop := watched.After(time.Second, most)
 		select {
 		case <-d:
-		case <-time.After(time.Second):
+		case <-late:
 		}
+		stop()
 	}
 	outR.Close()
 	errR.Close()

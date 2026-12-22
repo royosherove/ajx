@@ -15,12 +15,13 @@ import threading
 import time
 import unittest
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import _guard  # noqa: E402,F401
 
 from ajx import util  # noqa: E402
-from ajx.util import kill_group, run_streaming  # noqa: E402
+from ajx.util import run_streaming  # noqa: E402
 
 AJX = Path(__file__).resolve().parents[1] / "bin" / "ajx"
 LIMIT = 60  # seconds a test waits before it calls the run hung
@@ -53,6 +54,19 @@ elif mode == "holder-then-sleep":                    # the worker never ends by 
 elif mode == "talker":                               # the left server keeps writing to the worker's output
     child("import sys, time\nwhile True:\n    print('tick', flush=True); time.sleep(0.05)")
     print("done", flush=True)
+elif mode in ("burst", "burst-holder"):              # one full pipe of output, its last line without an end
+    if mode == "burst-holder":
+        child(SLEEP, own_session=True)
+    os.write(1, b"".join(b"%d\n" % n for n in range(11000)) + b"the last words")
+    open(pids + ".written", "w").close()
+    time.sleep(600)
+elif mode == "stop-and-end":                         # asks for the stop, and ends by itself at once
+    child(SLEEP, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    os.kill(os.getppid(), signal.SIGINT)
+    time.sleep(float(sys.argv[3]))
+elif mode == "holder-no-end":
+    child(SLEEP, own_session=True)
+    os.write(1, b"one\nno end")
 elif mode == "text":
     sys.stdout.buffer.write(b"one\r\ntwo \xff bad\nlast")
 '''
@@ -137,7 +151,7 @@ class StreamingNeverWaitsForEverTest(unittest.TestCase):
         self.assertEqual(self.lines(), ["done"])
         worker, server = _pids(self.pids)
         self.assertTrue(_alive(server), "the server left for the checks must stay up until teardown")
-        kill_group(result["pid"])  # what teardown does
+        os.killpg(result["pid"], signal.SIGKILL)
         self.assertEqual(_gone([worker, server]), [])
 
     def test_a_left_server_that_keeps_writing_is_not_cut_off_before_teardown(self):
@@ -145,7 +159,7 @@ class StreamingNeverWaitsForEverTest(unittest.TestCase):
         _, server = _pids(self.pids)
         time.sleep(1.0)  # many writes after ajx went on: a closed pipe would end the server here
         self.assertTrue(_alive(server), "the server must not lose its output while the checks run")
-        kill_group(result["pid"])
+        os.killpg(result["pid"], signal.SIGKILL)
         self.assertEqual(_gone([server]), [])
 
     def test_narrate_goes_on_and_reaps_the_group_when_a_child_holds_the_output(self):
@@ -184,6 +198,118 @@ class StreamingNeverWaitsForEverTest(unittest.TestCase):
         with self.assertRaises(KeyboardInterrupt):
             self.stream("holder-then-sleep", timeout=300, grace=0.3)
         self.assertEqual(_gone(_pids(self.pids)[:1]), [])
+
+
+    # A busy machine: the reader comes to the output late. The stop must wait for it.
+    BURST = [str(n) for n in range(11000)] + ["the last words"]
+
+    def stopped_after_the_burst(self, mode, stop, late=0.5, grace=3.0):
+        real = os.read
+
+        def slow(fd, size):
+            if size == 65536:  # only run_streaming's reader
+                time.sleep(late)
+            return real(fd, size)
+
+        def stop_when_written():
+            deadline = time.monotonic() + LIMIT
+            while not Path(f"{self.pids}.written").exists() and time.monotonic() < deadline:
+                time.sleep(0.002)
+            self.stopped = time.monotonic()
+            stop()
+
+        stopper = threading.Thread(target=stop_when_written, daemon=True)
+        self.addCleanup(stopper.join, LIMIT)
+        stopper.start()
+        with mock.patch.object(util.os, "read", slow), self.assertRaises(KeyboardInterrupt):
+            run_streaming([sys.executable, str(self.tmp / "worker.py"), mode, str(self.pids)], self.tmp,
+                          self.tmp / "out.jsonl", self.tmp / "err.txt", timeout=300, grace=grace)
+        self.assertEqual(_gone(_pids(self.pids)[:1]), [])
+        return time.monotonic() - self.stopped
+
+    def test_all_the_worker_wrote_before_a_stop_is_recorded(self):
+        self.addCleanup(signal.signal, signal.SIGINT, signal.signal(signal.SIGINT, signal.default_int_handler))
+
+        def ctrl_c(times):
+            for _ in range(times):
+                os.kill(os.getpid(), signal.SIGINT)
+                time.sleep(0.15)
+
+        for times in (1, 3):  # a further Ctrl-C comes while ajx waits for the reader
+            with self.subTest(times=times):
+                self.stopped_after_the_burst("burst", lambda: ctrl_c(times))
+                self.assertEqual(self.lines(), self.BURST)
+                Path(f"{self.pids}.written").unlink()
+                self.pids.unlink()
+
+    def test_a_stop_while_the_worker_is_being_started_ends_it_and_keeps_its_output(self):
+        self.addCleanup(signal.signal, signal.SIGINT, signal.signal(signal.SIGINT, signal.default_int_handler))
+        real, written = subprocess.Popen, Path(f"{self.pids}.written")
+
+        def slow_launch(*args, **options):
+            made = real(*args, **options)
+            deadline = time.monotonic() + LIMIT
+            while not written.exists() and time.monotonic() < deadline:
+                time.sleep(0.01)
+            time.sleep(0.3)  # the stop lands here: the worker runs, and its launch has not returned
+            return made
+
+        with mock.patch.object(util.subprocess, "Popen", side_effect=slow_launch):
+            self.stopped_after_the_burst("burst", lambda: os.kill(os.getpid(), signal.SIGINT), late=0)
+        self.assertEqual(self.lines(), self.BURST)
+
+    def test_a_stop_just_as_the_worker_ends_leaves_no_server_of_it(self):
+        self.addCleanup(signal.signal, signal.SIGINT, signal.signal(signal.SIGINT, signal.default_int_handler))
+        for lag in ("0", "0.01", "0.02", "0.04"):
+            with self.subTest(lag=lag), self.assertRaises(KeyboardInterrupt):
+                run_streaming([sys.executable, str(self.tmp / "worker.py"), "stop-and-end", str(self.pids), lag],
+                              self.tmp, self.tmp / "out.jsonl", self.tmp / "err.txt", timeout=300,
+                              reap_after_exit=False)
+        self.assertEqual(len(_pids(self.pids)), 8)
+        self.assertEqual(_gone(_pids(self.pids)), [])
+
+    def test_a_stop_during_a_launch_that_fails_is_still_a_stop(self):
+        self.addCleanup(signal.signal, signal.SIGINT, signal.signal(signal.SIGINT, signal.default_int_handler))
+
+        def fails(*args, **options):
+            os.kill(os.getpid(), signal.SIGINT)
+            raise FileNotFoundError("no such program")
+
+        with mock.patch.object(util.subprocess, "Popen", side_effect=fails), self.assertRaises(KeyboardInterrupt):
+            run_streaming(["x"], self.tmp, self.tmp / "out.jsonl", self.tmp / "err.txt", timeout=300)
+
+    def test_all_the_worker_wrote_before_a_stop_of_a_parallel_run_is_recorded(self):
+        util.clear_stop()
+        self.addCleanup(util.clear_stop)
+        box = []
+        thread = threading.Thread(target=lambda: box.append(self.stopped_after_the_burst("burst", util.request_stop)))
+        thread.start()
+        thread.join(LIMIT)
+        self.assertEqual(len(box), 1, "the stop did not end")
+        self.assertEqual(self.lines(), self.BURST)
+
+    def test_a_stop_does_not_wait_longer_than_the_grace_for_a_child_that_holds_the_output(self):
+        self.addCleanup(signal.signal, signal.SIGINT, signal.signal(signal.SIGINT, signal.default_int_handler))
+        took = self.stopped_after_the_burst("burst-holder", lambda: os.kill(os.getpid(), signal.SIGINT), late=0, grace=1.0)
+        self.assertLess(took, 10)
+        self.assertEqual(self.lines(), self.BURST)
+
+    def test_a_last_line_without_an_end_is_recorded_while_a_child_holds_the_output(self):
+        self.stream("holder-no-end", timeout=300, grace=0.3, reap_after_exit=False)
+        self.assertEqual(self.lines(), ["one", "no end"])
+
+
+class LateLimitTest(unittest.TestCase):
+    def test_the_time_limit_does_not_hit_a_worker_that_has_ended(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            code = ("import subprocess; p = subprocess.Popen(['sleep', '60'], start_new_session=True); "
+                    "open('pid', 'w').write(str(p.pid))")
+            try:
+                result = run_streaming([sys.executable, "-c", code], tmp, tmp / "o", tmp / "e", 1.5, grace=2.0)
+            finally:
+                _stop_own(_pids(tmp / "pid"))
+            self.assertEqual((result["exit_code"], result["timed_out"]), (0, False))
 
 
 def _stop_own_file(path):

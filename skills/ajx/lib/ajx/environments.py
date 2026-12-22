@@ -117,7 +117,7 @@ import uuid
 from pathlib import Path, PurePosixPath
 
 from .base import Runner
-from .util import check_stop, env_name_matches, noted_stops, now, stop_pressed
+from .util import PIPE_BYTES, _Tail, check_stop, env_name_matches, noted_stops, now, stop_pressed
 
 
 _NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,63}\Z")
@@ -814,14 +814,15 @@ def ask_tool(argv, cwd, env):
 _TOOL_SECONDS = 15
 
 
-def _tail_process(argv, cwd, timeout, env):
+def _tail_process(argv, cwd, timeout, env, watch=None):
     """Process-group timeout plus bounded in-memory output (never shell=True). A stop is raised between two
-    waits only: inside Popen it would lose the process, inside wait() its lock, and the next wait() would hang."""
+    waits only: inside Popen it would lose the process, inside wait() its lock, and the next wait() would hang.
+    `watch` is called with every piece of the standard output."""
     with noted_stops() as raise_noted:
-        return _tail_noted(argv, cwd, timeout, env, raise_noted)
+        return _tail_noted(argv, cwd, timeout, env, watch, raise_noted)
 
 
-def _tail_noted(argv, cwd, timeout, env, raise_noted):
+def _tail_noted(argv, cwd, timeout, env, watch, raise_noted):
     started = now()
     result = {"exit_code": None, "timed_out": False, "stdout": "", "stderr": "",
               "started_at": started, "stopped_at": None}
@@ -835,27 +836,30 @@ def _tail_noted(argv, cwd, timeout, env, raise_noted):
         result.update(stderr=f"Cannot start environment command ({type(exc).__name__})", stopped_at=now())
         return result
 
-    def read(stream, tail, limit):
+    def read(stream, tail, limit, watch=None):
         try:
-            while chunk := stream.read(4096):
+            while chunk := stream.read1(65536):
                 tail.extend(chunk)
                 del tail[:-limit]
+                if watch:
+                    piece.take(chunk)
         except (OSError, ValueError):
             pass
 
-    readers = [threading.Thread(target=read, args=(proc.stdout, tails[0], 8000), daemon=True),
+    piece = _Tail(0, watch)  # for its account of how long `watch` keeps the command waiting
+    readers = [threading.Thread(target=read, args=(proc.stdout, tails[0], 8000, watch), daemon=True),
                threading.Thread(target=read, args=(proc.stderr, tails[1], 4000), daemon=True)]
     for thread in readers:
         thread.start()
-    end = time.monotonic() + timeout
+    left_of = piece.clock(timeout)
     try:
         while result["exit_code"] is None and not result["timed_out"]:
             try:
-                result["exit_code"] = proc.wait(timeout=max(min(end - time.monotonic(), 0.2), 0))
+                result["exit_code"] = proc.wait(timeout=max(min(left_of(), 0.2), 0))
             except subprocess.TimeoutExpired:
                 raise_noted()
                 check_stop()  # a stop passed on to this pool thread, once: cleanup commands run to their end
-                result["timed_out"] = time.monotonic() >= end
+                result["timed_out"] = left_of() <= 0
     finally:
         # Even after a normal shell exit, do not leave local shell descendants.
         # This kills the Docker client only; the runner separately stops container workers.
@@ -865,7 +869,10 @@ def _tail_noted(argv, cwd, timeout, env, raise_noted):
             pass
         proc.wait()
         for thread in readers:
-            thread.join(1)
+            # Stopped or out of time: do not wait for the search as well.
+            left_of = piece.clock(1, PIPE_BYTES if result["exit_code"] is not None else -1)
+            while thread.is_alive() and left_of() > 0:
+                thread.join(0.1)
         for stream in (proc.stdout, proc.stderr):
             if not any(t.is_alive() for t in readers):
                 stream.close()
@@ -1704,7 +1711,8 @@ class EnvironmentRunner(Runner):
             raise EnvironmentError("Docker gave no answer since the stop, so the command was not started")
         try:
             result = _tail_process(self.wrap(["/bin/sh", "-c", command], ctx, full_env),
-                                   ctx["workspace"], timeout, full_env)
+                                   ctx["workspace"], timeout, full_env,
+                                   **({"watch": ctx["watch_stdout"]} if ctx.get("watch_stdout") else {}))
         except BaseException as exc:
             if not isinstance(exc, Exception):
                 self.hurry()

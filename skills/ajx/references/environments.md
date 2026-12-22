@@ -296,10 +296,20 @@ usability improvement is inferred merely from enabling a skill.
 
 Setup, preflight and teardown default to `location = "environment"`. Verification
 defaults to `location = "host"`, using trusted check code outside the container.
-Shell checks can explicitly select either location. File and HTTP checks run on
+Shell checks can explicitly select either location. A cell with a legacy
+`docker` or `wrapper` runner has no such environment: `ajx validate`, `doctor`,
+`run` and `report` refuse `location = "environment"` there, and say to write
+`"host"` or to use an environment profile. `ajx status` and the cleanup stages
+still read such a trial. File and HTTP checks run on
 the host; host file checks inspect collected/bind-mounted output. `file_exists`
 globs must stay beneath the workspace. Only regular files reached without
 symlinks in the workspace or any path component can satisfy a file check.
+
+A check on the host may start a server in the background for the checks after
+it. The check is judged by its own exit code, and ajx stops the server after
+teardown. In a container environment such a server lives until the container is
+removed; with the `local` backend a command with `location = "environment"`
+ends together with everything it started.
 
 HTTP checks use a fresh direct connection with ambient and global-opener proxies
 disabled, recorded as `proxy_policy = "disabled"` in verification results.
@@ -374,7 +384,7 @@ release remains an error with evidence preserved; it cannot become successful
 cleanup merely because the task succeeded. Retry release with the unchanged
 trial using `--stages release,render`.
 
-`--keep-workspace` retains local files for inspection; a full run still releases
+`--keep-workspace` retains local files for inspection, but no copied sign-in; a full run still releases
 its container. Known copied credentials are removed during archival. Real
 outputs can contain sensitive data and require review before sharing.
 

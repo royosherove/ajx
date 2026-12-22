@@ -31,6 +31,7 @@ Public quickstart: https://ajx.dev/agents/
 import argparse
 from decimal import Decimal
 import hashlib
+import io
 import json
 import math
 import re
@@ -876,7 +877,37 @@ def cmd_run(args):
     return _with_signals(_run, args)
 
 
+class _Lenient(io.FileIO):
+    """An output whose reader can go away: `| head`, `| tee` that a Ctrl-C ends too, a closed terminal, a full
+    disk. What cannot be written is dropped. Raised, it would end the run where it stands: no teardown, no
+    archive, and a copied sign-in file stays."""
+
+    def write(self, data):
+        try:
+            return super().write(data)
+        except OSError:
+            return len(data)
+
+
+def _outlive_the_reader():
+    for name, fd in (("stdout", 1), ("stderr", 2)):
+        stream = getattr(sys, name)
+        if stream is None or stream is not getattr(sys, f"__{name}__"):
+            continue  # closed by the caller, or not the process's own
+        whole = isinstance(stream.buffer, io.FileIO)  # python -u, PYTHONUNBUFFERED: no buffer between
+        if isinstance(stream.buffer if whole else stream.buffer.raw, _Lenient):
+            continue
+        stream.flush()
+        raw = _Lenient(fd, "wb", closefd=False)
+        lenient = io.TextIOWrapper(raw if whole else io.BufferedWriter(raw), encoding=stream.encoding, errors=stream.errors,
+                                   line_buffering=stream.line_buffering, write_through=stream.write_through)
+        setattr(sys, name, lenient)
+        setattr(sys, f"__{name}__", lenient)  # Python flushes this one as it exits
+
+
 def _with_signals(fn, *args):
+    if not getattr(args[0], "dry_run", False):  # its plan is the result: a plan cut short must not look whole
+        _outlive_the_reader()
     previous = {}
     if threading.current_thread() is threading.main_thread():
         # A launcher can leave SIGINT ignored (a background job of a non-interactive shell), and SIGTERM or
@@ -1618,6 +1649,9 @@ def main(argv=None):
     except runner.LockedError as exc:
         print(f"locked: {exc}", file=sys.stderr)
         return 3
+    except runner.ProcessRecoveryError as exc:
+        print(f"cleanup unconfirmed: {exc}", file=sys.stderr)
+        return 1
     except KeyboardInterrupt:
         print("ajx: interrupted. Captured evidence is kept; rerun the same command to finish the remaining "
               "stages. A rerun repeats an interrupted cleanup only when the worker never started: `ajx status` shows it.", file=sys.stderr)
@@ -1625,4 +1659,6 @@ def main(argv=None):
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    code = main()
+    signal.signal(signal.SIGINT, signal.SIG_IGN)  # all is done: one more Ctrl-C must not change the exit code
+    sys.exit(code)

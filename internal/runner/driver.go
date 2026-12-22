@@ -2,6 +2,7 @@ package runner
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"os/signal"
@@ -161,7 +162,7 @@ func (r *Run) cleanupInterrupted(stage string, keepWorkspace bool) error {
 	}
 	if !r.done("archive") {
 		// Failed release and --keep-workspace retain evidence roots, never copied auth.
-		attempt("credentials", r.purgeCredentials)
+		attempt("credentials", func() error { return r.purgeCredentials(false) })
 	}
 	return saveErr
 }
@@ -210,6 +211,12 @@ func (r *Run) detectInterrupted() error {
 		}
 		r.Log(fmt.Sprintf("[%s] execute was interrupted; keeping its evidence, not re-running the task", r.RunID))
 	}
+	if r.Status("execute") == "done" && !isTerminal(r.Status("teardown")) && r.State["worker_cleanup"] == nil {
+		// The worker ended by itself in an earlier run (--stages prepare,execute).
+		// What it left stays up for the checks, as in one run; teardown ends it.
+		// (Not when teardown was cut: a rerun does not repeat that one.)
+		return nil
+	}
 	if isTerminal(r.Status("execute")) || util.Get(r.State, "worker_cleanup", "confirmed") == false {
 		return r.ensureWorkerStopped()
 	}
@@ -246,6 +253,17 @@ func (r *Run) skip(stage string) bool {
 // is an interruption: the worker is stopped, cleanup runs, and the returned
 // error satisfies util.Interrupted.
 func (r *Run) Go(ctx context.Context, stages []string, keepWorkspace bool) (state M, err error) {
+	ended := false
+	defer func() {
+		// Who runs stage by stage needs the sign-in once more: narrate resumes the agent's session.
+		var refused *StageRefusalError
+		if !((ended || errors.As(err, &refused)) && len(stages) > 0 && !util.Contains(stages, "archive") && r.done("prepare") && !isTerminal(r.Status("narrate"))) {
+			r.leaveNoSignIn()
+		}
+		r.signInGone()
+	}()
+	r.holdsSignIn()
+	defer r.stopCheckLeftovers() // when no teardown followed the checks
 	defer func() {
 		if syncErr := r.syncRunRecord(); syncErr != nil {
 			if err == nil {
@@ -371,6 +389,7 @@ func (r *Run) Go(ctx context.Context, stages []string, keepWorkspace bool) (stat
 	if isTerminal(r.Status("execute")) && !r.done("teardown") && !util.Contains(wanted, "teardown") {
 		wanted = append(wanted, "teardown") // a crash between execute and teardown must still tear down
 	}
+	r.wanted = wanted
 	for _, stage := range Stages {
 		if !util.Contains(wanted, stage) || r.skip(stage) {
 			continue
@@ -417,6 +436,7 @@ func (r *Run) Go(ctx context.Context, stages []string, keepWorkspace bool) (stat
 			break
 		}
 	}
+	ended = true
 	return r.State, nil
 }
 

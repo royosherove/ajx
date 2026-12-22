@@ -5,6 +5,9 @@ import hashlib
 import io
 import json
 import math
+import errno
+import shutil
+import stat
 import os
 import re
 import select
@@ -15,6 +18,8 @@ import time
 from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
+
+from . import worker_owner
 
 SKILL_ROOT = Path(__file__).resolve().parents[2]
 # Only these parts of the skill define its behavior; examples, tests and generated reports do not.
@@ -121,11 +126,20 @@ def _killpg(pid, sig):
         pass
 
 
-def kill_group(pid):
-    """SIGTERM then SIGKILL a process group left behind by a worker (dev servers, watchers)."""
-    _killpg(pid, signal.SIGTERM)
-    time.sleep(1)
-    _killpg(pid, signal.SIGKILL)
+# worker_cleanup in state.json. "confirmed" is only what the system itself says. UNPROVEN: its own
+# group has ended, ajx names what else it saw, and the attempt goes on. The Go CLI has the same (internal/util/family.go).
+UNPROVEN = "stopped_unproven"
+ENDED = "the worker and every process it started have ended"
+
+
+def worker_settled(state):
+    """The worker's processes are dealt with: confirmed ended, or ended as far as ajx could see."""
+    cleanup = state.get("worker_cleanup") or {}
+    return cleanup.get("confirmed") is True or cleanup.get("status") == UNPROVEN
+
+
+def worker_may_run(state):
+    return (state.get("worker_cleanup") or {}).get("confirmed") is False and not worker_settled(state)
 
 
 _stop = threading.Event()
@@ -174,7 +188,7 @@ def stop_waits():
 
 
 def run_streaming(argv, cwd, out_path, err_path, timeout, env=None, stdin_data=None, grace=3.0,
-                  reap_after_exit=True):
+                  reap_after_exit=True, record=None):
     """Run a process in its own process group, stamping each stdout line with its arrival time.
 
     Writes {"at": ts, "line": raw} records to out_path. Kills the whole group on timeout, and
@@ -183,129 +197,382 @@ def run_streaming(argv, cwd, out_path, err_path, timeout, env=None, stdin_data=N
     verification; the runner reaps it afterwards. stdin is fed from a thread so a large prompt
     cannot deadlock against a chatty child.
 
-    The stage never waits on the pipes. A child the worker left can hold the worker's output or
-    input open long after the worker ended, so both pipes are plain descriptors that only their own
-    thread touches: the reader stops recording when the stage ends and then only drains (a left
-    server that still writes must not lose its output before teardown), and it closes its end when
-    the last holder is gone. Returns dict(exit_code, timed_out, pid, started_at, stopped_at).
+    What the worker wrote before it ended is recorded, however it ended: after a stop too, the stage
+    waits for the reader. It waits `grace` seconds at most. A child the worker left can hold the
+    worker's output or input open long after the worker ended, so both pipes are plain descriptors
+    that only their own thread touches: the reader stops recording when the stage ends and then only
+    drains (a left server that still writes must not lose its output before teardown), and it closes
+    its end when the last holder is gone. Returns dict(exit_code, timed_out, pid, started_at, stopped_at).
+
+    A stop is noted, and raised only where the worker can be ended and its output kept: not inside the
+    launch, which would lose the worker, and a further one does not cut the wait for the reader short.
+
+    With `record` (the execute stage) the process runs under an owner that keeps all its descendants
+    together, also those in a session of their own (worker_owner.py); `record` is the owner's launch
+    record. At the time limit and on a stop the owner ends all of them. `pid` is then the owner.
     """
+    result = None
+    try:
+        with noted_stops() as raise_noted:
+            check = raise_noted if threading.current_thread() is threading.main_thread() else check_stop
+            if record:
+                result = _run_owned(argv, cwd, out_path, err_path, timeout, env, stdin_data, grace, record, check)
+            else:
+                result = _run_streaming(argv, cwd, out_path, err_path, timeout, env, stdin_data, grace, reap_after_exit, check)
+    except BaseException as stopped:
+        if result and record:  # a stop just as the worker ended: what it left ends here too
+            _stop_owned(record, stopped)
+        elif result:
+            _killpg(result["pid"], signal.SIGTERM)
+            _killpg(result["pid"], signal.SIGKILL)
+        raise
+    return result
+
+
+def _stop_owned(record, stopped):
+    try:
+        worker_owner.stop_recorded(record)
+    except worker_owner.WorkerStopError as exc:  # the stop itself must not be lost; the runner tries again
+        stopped.add_note(str(exc))
+
+
+def _run_owned(argv, cwd, out_path, err_path, timeout, env, stdin_data, grace, record, check):
     started = now()
-    out_path, err_path = Path(out_path), Path(err_path)
-    with out_path.open("w", encoding="utf-8") as out, err_path.open("w", encoding="utf-8") as err:
-        read_fd, write_fd = os.pipe()
-        feed_read, feed_fd = os.pipe() if stdin_data is not None else (None, None)
+    with _capture(out_path, err_path, stdin_data) as cap:
         try:
-            proc = subprocess.Popen(
-                argv, cwd=str(cwd), env=env, stdout=write_fd, stderr=err,
-                stdin=feed_read if stdin_data is not None else subprocess.DEVNULL, start_new_session=True)
-        except BaseException:
-            for fd in (read_fd, feed_fd):
-                if fd is not None:
-                    os.close(fd)
-            raise
+            try:
+                worker = worker_owner.OwnedWorker(record, argv, cwd, env, cap.stdin, cap.stdout, cap.stderr)
+            except BaseException:
+                check()  # a stop counts more than a launch that failed
+                raise
+            end = time.monotonic() + timeout if timeout else math.inf
+            cap.launched()
+            timed_out = False
+            try:
+                while not (done := worker.result()):
+                    check()
+                    if time.monotonic() >= end:
+                        timed_out = True
+                        break
+                    time.sleep(0.02)
+            except BaseException as stopped:
+                _stop_owned(record, stopped)
+                raise
+            if timed_out:
+                worker.stop(worker_owner.LIMIT_ASK_SECONDS)
         finally:
-            for fd in (write_fd, feed_read):
-                if fd is not None:
-                    os.close(fd)
-        timed_out = threading.Event()
-        over = threading.Event()   # the stage ended: record nothing more, feed nothing more
-        recording = threading.Lock()
+            cap.recorded(grace)
+    return {"exit_code": -signal.SIGKILL if timed_out else done["exit_code"], "timed_out": timed_out,
+            "pid": worker.pid, "worker_pid": worker.worker_pid, "process_record": str(record),
+            "started_at": started if timed_out else done["started_at"],
+            "stopped_at": now() if timed_out else done["stopped_at"]}
+
+
+def _run_streaming(argv, cwd, out_path, err_path, timeout, env, stdin_data, grace, reap_after_exit, check):
+    started = now()
+    with _capture(out_path, err_path, stdin_data) as cap:
+        try:
+            proc = subprocess.Popen(argv, cwd=str(cwd), env=env, stdout=cap.stdout, stderr=cap.stderr, stdin=cap.stdin,
+                                    start_new_session=True)
+        except BaseException:
+            check()  # a stop counts more than a launch that failed
+            raise
+        timed_out, gone = threading.Event(), threading.Event()
 
         def killer():
+            if gone.is_set():  # it ended in time; only its output is still waited for
+                return
             timed_out.set()
             _killpg(proc.pid, signal.SIGTERM)
-            time.sleep(5)
-            _killpg(proc.pid, signal.SIGKILL)
-
-        def feeder():
-            data = memoryview(stdin_data.encode("utf-8", "replace"))
-            try:
-                os.set_blocking(feed_fd, False)
-                ready = select.poll()  # not select(): that one fails on a descriptor number above 1023
-                ready.register(feed_fd, select.POLLOUT)
-                while data and not over.is_set():
-                    if ready.poll(200):
-                        try:
-                            data = data[os.write(feed_fd, data[:65536]):]
-                        except BlockingIOError:
-                            pass
-            except (OSError, ValueError):  # the worker closed its input, or ended
-                pass
-            finally:
-                os.close(feed_fd)
-
-        def record(text):
-            with recording:
-                if not over.is_set():
-                    out.write(json.dumps({"at": now(), "line": text}) + "\n")
-                    out.flush()
-
-        def reader():
-            # The same text rules as a text-mode pipe: UTF-8 with replacement, any newline form.
-            decoder = io.IncrementalNewlineDecoder(codecs.getincrementaldecoder("utf-8")("replace"), translate=True)
-            rest = ""
-            try:
-                while True:
-                    try:
-                        chunk = os.read(read_fd, 65536)
-                    except InterruptedError:
-                        continue
-                    except OSError:
-                        break
-                    *lines, rest = (rest + decoder.decode(chunk, final=not chunk)).split("\n")
-                    for line in lines:
-                        record(line)
-                    if not chunk:
-                        if rest:
-                            record(rest)
-                        break
-            finally:
-                os.close(read_fd)
+            if not gone.wait(5):  # once it is collected, its number can belong to anybody
+                _killpg(proc.pid, signal.SIGKILL)
 
         timer = threading.Timer(timeout, killer) if timeout else None
-        threads = [threading.Thread(target=reader, daemon=True)]
-        if stdin_data is not None:
-            threads.append(threading.Thread(target=feeder, daemon=True))
         try:
             if timer:
                 timer.start()
-            for t in threads:
-                t.start()
+            cap.launched()
             while True:
                 try:
-                    code = proc.wait(0.2)
+                    code = proc.wait(0.05)
+                    gone.set()
                     break
                 except subprocess.TimeoutExpired:
-                    check_stop()  # a stop passed on to this pool thread ends the worker as a signal does
+                    check()
+            if timed_out.is_set():
+                _killpg(proc.pid, signal.SIGKILL)  # what is left of its group, at once
             # The pipe stays open while grandchildren hold it; give them a moment, then reap
             # (or leave them for the runner when the stage wants survivors kept alive).
-            threads[0].join(grace)
+            cap.recorded(grace, check)
             if reap_after_exit:
                 _killpg(proc.pid, signal.SIGTERM)
-                threads[0].join(grace)
-                if threads[0].is_alive():
+                if not cap.recorded(grace, check):
                     _killpg(proc.pid, signal.SIGKILL)
-                    threads[0].join(grace)
+                    cap.recorded(grace, check)
         except BaseException:
             _killpg(proc.pid, signal.SIGTERM)
             _killpg(proc.pid, signal.SIGKILL)
             try:
                 proc.wait(5)  # the caller goes on to drop the lock: the worker must be gone first
-            except BaseException:  # noqa: BLE001
+            except subprocess.TimeoutExpired:
                 pass
+            cap.recorded(grace)
             raise
         finally:
+            gone.set()
             if timer:
                 timer.cancel()
-            with recording:
-                over.set()
     return {"exit_code": code, "timed_out": timed_out.is_set(), "pid": proc.pid,
             "started_at": started, "stopped_at": now()}
 
 
-def _drain(stream, chunks, over):
-    """Collect a command's output until it is closed or `over` is set, then close this end: a child
-    that left the group and still writes gets a broken pipe, and nothing is collected for it."""
+class _capture:
+    """The worker's three streams: `stdin`, `stdout`, `stderr` for the launch, then launched(). At the end
+    of the block nothing more is recorded or fed; the threads close their pipe ends themselves."""
+
+    def __init__(self, out_path, err_path, stdin_data):
+        self.out_path, self.err_path, self.stdin_data = Path(out_path), Path(err_path), stdin_data
+        self.over = threading.Event()   # the stage ended: record nothing more, feed nothing more
+        self.rest = ""                  # the start of a line that has no end yet
+        self.recording = threading.Lock()
+
+    def __enter__(self):
+        self.out = self.out_path.open("w", encoding="utf-8")
+        try:
+            self.stderr = self.err_path.open("w", encoding="utf-8")
+        except BaseException:
+            self.out.close()
+            raise
+        self.read_fd, self.stdout = os.pipe()
+        self.stdin, self.feed_fd = os.pipe() if self.stdin_data is not None else (subprocess.DEVNULL, None)
+        self.reader = threading.Thread(target=self._read, daemon=True)
+        self.reader.start()  # from the launch on; it ends when every writer is gone, also when the launch fails
+        return self
+
+    def launched(self):
+        """The worker has its ends of the pipes: close ours, and feed."""
+        self._close_worker_ends()
+        if self.feed_fd is not None:
+            feeder, self.feed_fd = threading.Thread(target=self._feed, args=(self.feed_fd,), daemon=True), None
+            feeder.start()
+
+    def recorded(self, grace, check=lambda: None):
+        """Wait for the reader, `grace` seconds at most."""
+        self._close_worker_ends()
+        return _drained([self.reader], time.monotonic() + grace, check)
+
+    def _close_worker_ends(self):
+        for fd in (self.stdout, self.stdin):
+            if fd >= 0:  # not subprocess.DEVNULL
+                os.close(fd)
+        self.stdout = self.stdin = -1
+
+    def __exit__(self, *_):
+        with self.recording:
+            if self.rest:  # a left process holds the pipe open, so the reader never saw the end
+                self._record(self.rest)
+            self.over.set()
+        self._close_worker_ends()
+        if self.feed_fd is not None:  # the launch failed
+            os.close(self.feed_fd)
+        self.stderr.close()
+        self.out.close()
+
+    def _feed(self, fd):
+        data = memoryview(self.stdin_data.encode("utf-8", "replace"))
+        try:
+            os.set_blocking(fd, False)
+            ready = select.poll()  # not select(): that one fails on a descriptor number above 1023
+            ready.register(fd, select.POLLOUT)
+            while data and not self.over.is_set():
+                if ready.poll(200):
+                    try:
+                        data = data[os.write(fd, data[:65536]):]
+                    except BlockingIOError:
+                        pass
+        except (OSError, ValueError):  # the worker closed its input, or ended
+            pass
+        finally:
+            os.close(fd)
+
+    def _record(self, text):
+        """The caller holds `recording`."""
+        if not self.over.is_set():
+            self.out.write(json.dumps({"at": now(), "line": text}) + "\n")
+            self.out.flush()
+
+    def _read(self):
+        # The same text rules as a text-mode pipe: UTF-8 with replacement, any newline form.
+        decoder = io.IncrementalNewlineDecoder(codecs.getincrementaldecoder("utf-8")("replace"), translate=True)
+        try:
+            while True:
+                try:
+                    chunk = os.read(self.read_fd, 65536)
+                except InterruptedError:
+                    continue
+                except OSError:
+                    break
+                with self.recording:
+                    *lines, self.rest = (self.rest + decoder.decode(chunk, final=not chunk)).split("\n")
+                    for line in lines:
+                        self._record(line)
+                    if self.rest and not chunk:
+                        self._record(self.rest)
+                        self.rest = ""
+                if not chunk:
+                    break
+        finally:
+            os.close(self.read_fd)
+
+
+HELD_SECONDS = 5  # how long an ended command's output is waited for when a child holds it open
+PIPE_BYTES = 1 << 18  # more than an ended command can have left in its pipe
+
+
+class _Tail:
+    """The end of an output: enough bytes for its last `chars` characters. `watch` is given all of it."""
+
+    def __init__(self, chars, watch=None):
+        self.size, self.watch, self.data = 4 * chars + 4, watch, bytearray()
+        self.count, self.busy, self.waited = 0, None, 0.0
+
+    def take(self, chunk):
+        self.count += len(chunk)
+        self.data += chunk
+        if len(self.data) > 2 * self.size:
+            del self.data[:-self.size]
+        if self.watch:
+            self.busy = time.monotonic()
+            self.watch(chunk)
+            self.waited, self.busy = self.blocked(), None
+
+    def blocked(self):
+        """How long `watch` kept the command waiting: that is not the command's time."""
+        began = self.busy
+        return self.waited + (time.monotonic() - began if began else 0)
+
+    def clock(self, seconds, most=math.inf):
+        """A function that gives the seconds left of `seconds`, the time in `watch` not counted. After
+        `most` more bytes that time counts too: an ended command had no more than that in its pipe."""
+        end, waited, count, extra = time.monotonic() + seconds, self.blocked(), self.count, 0.0
+
+        def left():
+            nonlocal extra
+            if self.count - count <= most:
+                extra = self.blocked() - waited
+            return end + extra - time.monotonic()
+        return left
+
+
+class Leftover:
+    """What an ended command left running in the process group ajx made for it.
+
+    The shell is collected, so its pid, the group's id, is the command's only while the group has a
+    member. This looks five times a second, and an empty group is never signalled again. As long as it
+    runs, its output is read (a server that logs must not end with a broken pipe); only a tail is kept."""
+
+    def __init__(self, pid):
+        self.pid, self.empty, self.over = pid, False, threading.Event()
+
+    def alive(self):
+        if not self.empty:
+            try:
+                os.killpg(self.pid, 0)
+            except ProcessLookupError:
+                self.empty = True
+            except PermissionError:  # macOS says this of a group whose processes have all ended
+                pass
+        return not self.empty
+
+    def watch(self):
+        while not self.over.wait(0.2) and self.alive():
+            pass
+        self.over.set()
+
+    def _gone(self, seconds):
+        end = time.monotonic() + seconds
+        while self.alive() and time.monotonic() < end:
+            time.sleep(0.05)
+        return not self.alive()
+
+    def kill(self):
+        if self.alive():
+            _killpg(self.pid, signal.SIGKILL)
+        self.over.set()
+
+    def stop(self):
+        try:
+            if self.alive():
+                _killpg(self.pid, signal.SIGTERM)
+                self._gone(2)
+        finally:
+            if self.alive():
+                _killpg(self.pid, signal.SIGKILL)
+                self._gone(1)
+            self.over.set()
+
+
+# The person's own sign-in: its file and its folder, noted by identity (device, inode) before an agent runs.
+# An agent can move or link them anywhere; no clean-up of ajx may remove them there. Each is kept open (its content
+# is not read): the number of a file that is gone could else be given to ajx's own copy.
+_ORIGINAL_FILES, _ORIGINAL_FOLDERS = {}, {}
+
+
+def note_original(file):
+    """Note a sign-in file, and its folder as named and where its links lead."""
+    real = os.path.realpath(file)
+    for path, noted in ((real, _ORIGINAL_FILES), (os.path.dirname(real), _ORIGINAL_FOLDERS),
+                        (os.path.dirname(os.path.abspath(file)), _ORIGINAL_FOLDERS)):
+        try:
+            fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK)
+        except OSError:
+            continue
+        info = os.fstat(fd)
+        if stat.S_ISDIR(info.st_mode) != (noted is _ORIGINAL_FOLDERS) or (info.st_dev, info.st_ino) in noted:
+            os.close(fd)
+        else:
+            noted[info.st_dev, info.st_ino] = fd
+
+
+def note_originals(spec):
+    """Note every sign-in that a trial can copy."""
+    note_original(Path.home() / ".codex" / "auth.json")
+    for conf in (spec.get("auth") or {}).values():
+        if isinstance(conf, dict) and conf.get("codex_home"):
+            note_original(Path(conf["codex_home"]) / "auth.json")
+
+
+def original_folder(info):
+    """The folder is the one the person's own sign-in lies in."""
+    return (info.st_dev, info.st_ino) in _ORIGINAL_FOLDERS
+
+
+def originals_last_name(info):
+    """Without this name the person's own sign-in would be gone. (A second name of it, which an agent can make,
+    may go.)"""
+    return (info.st_dev, info.st_ino) in _ORIGINAL_FILES and info.st_nlink < 2
+
+
+def copy_sign_in(src, dst):
+    """Make dst a new file with the contents, mode and time of src. What lies at dst, a link or a second name of
+    another file, is not written through."""
+    with open(src, "rb") as own:
+        info = os.fstat(own.fileno())
+        try:
+            if originals_last_name(os.lstat(dst)):
+                raise FileExistsError(errno.EEXIST, "the person's own sign-in lies there", str(dst))
+            os.unlink(dst)
+        except FileNotFoundError:
+            pass
+        with open(os.open(dst, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600), "wb") as copy:
+            shutil.copyfileobj(own, copy)
+            os.fchmod(copy.fileno(), stat.S_IMODE(info.st_mode))
+    os.utime(dst, ns=(info.st_atime_ns, info.st_mtime_ns))
+
+
+def _drain(stream, tail, over):
+    """Read a command's output until it is closed or `over` is set, then close this end: a child
+    that left the group and still writes gets a broken pipe, and nothing is read for it."""
     try:
         ready = select.poll()
         ready.register(stream, select.POLLIN)
@@ -314,7 +581,7 @@ def _drain(stream, chunks, over):
                 chunk = os.read(stream.fileno(), 65536)
                 if not chunk:
                     break
-                chunks.append(chunk)
+                tail.take(chunk)
     except (OSError, ValueError):
         pass
     finally:
@@ -387,7 +654,7 @@ def noted_stops():
         raise failed
 
 
-def run_shell(cmd, cwd, timeout=600, env=None, shell=None, keep=8000):
+def run_shell(cmd, cwd, timeout=600, env=None, shell=None, watch=None, left=None, keep=8000):
     """`/bin/sh -c cmd` (or `<shell> -c cmd`), non-interactive, output tails kept: the last `keep`
     characters of stdout.
 
@@ -395,43 +662,59 @@ def run_shell(cmd, cwd, timeout=600, env=None, shell=None, keep=8000):
     ajx is interrupted, its whole process group is stopped: a pipe, `make`, a script's children and
     background jobs go with the shell (also for a command of a parallel run, which the signal does
     not reach by itself). A child that moved to a session or process group of its own is out of
-    reach; ajx then stops waiting for the output after 5 seconds. A command that ends by itself is
-    not signalled, so a server that `[[setup]]` started in the background, with its output redirected, stays up.
+    reach; ajx then stops waiting for the output after 5 seconds.
 
-    ajx does not collect the shell before the output is closed: while the shell is uncollected its
-    pid, which is the group's id, cannot be reused, so the group signal can only reach this command."""
+    The answer is the command's own exit code. A background child that keeps the output open holds it
+    for at most 5 seconds. What the command left running is not signalled here: a server that `[[setup]]`
+    started stays up. With `left` (a list) it is added there as a Leftover, for the caller to stop.
+    `watch` is called with every piece of the standard output; the result holds only its end.
+
+    While the shell is not collected its pid, which is the group's id, cannot be reused, so the group
+    signal can only reach this command. After that Leftover keeps watch."""
     with noted_stops() as raise_noted:
         if threading.current_thread() is threading.main_thread():
-            return _run_shell(cmd, cwd, timeout, env, shell, raise_noted, keep)
+            return _run_shell(cmd, cwd, timeout, env, shell, raise_noted, watch, left, keep)
         # In a pool thread a stop is passed on by request_stop(). A command started after the stop is
         # cleanup (the runner starts nothing else then), so it runs to its end.
-        return _run_shell(cmd, cwd, timeout, env, shell, (lambda: None) if stop_requested() else check_stop, keep)
+        return _run_shell(cmd, cwd, timeout, env, shell, (lambda: None) if stop_requested() else check_stop,
+                          watch, left, keep)
 
 
-def _run_shell(cmd, cwd, timeout, env, shell, check, keep):
+def _run_shell(cmd, cwd, timeout, env, shell, check, watch, left, keep):
     """`check` raises when ajx was told to stop; nothing else interrupts this."""
     started = now()
-    code, timed_out, chunks = None, False, ([], [])
-    end = math.inf if timeout is None else time.monotonic() + timeout
+    code, timed_out, tails = None, False, (_Tail(keep, watch), _Tail(4000))
+    left_of = tails[0].clock(math.inf if timeout is None else timeout)
     try:
         proc = subprocess.Popen(cmd, shell=True, executable=shell, cwd=str(cwd), stdout=subprocess.PIPE,
                                 stderr=subprocess.PIPE, env=env, stdin=subprocess.DEVNULL, start_new_session=True)
     except OSError as exc:  # missing shell or cwd
         return {"cmd": cmd, "exit_code": None, "timed_out": False, "stdout": "",
                 "stderr": f"{type(exc).__name__}: {exc}"[-4000:], "started_at": started, "stopped_at": now()}
-    over = threading.Event()
-    readers = [threading.Thread(target=_drain, args=(stream, part, over), daemon=True)
-               for stream, part in zip((proc.stdout, proc.stderr), chunks)]
+    rest = Leftover(proc.pid)
+    readers = [threading.Thread(target=_drain, args=(stream, tail, rest.over), daemon=True)
+               for stream, tail in zip((proc.stdout, proc.stderr), tails)]
+    held, stays, cut_off = False, False, False
     try:
         for reader in readers:
             reader.start()
-        timed_out = not _drained(readers, end, check)
+        while not _drained(readers, time.monotonic() + max(min(left_of(), 0.1), 0.01), check):
+            if code is None:
+                code = proc.poll()
+                if code is not None:  # ended, but a child it left holds the output
+                    held, left_of = True, tails[0].clock(HELD_SECONDS, PIPE_BYTES)
+            if left_of() <= 0:
+                timed_out = code is None
+                break
+            if held:
+                rest.alive()
         while code is None and not timed_out:  # a shell that closed its output by hand may still run
             try:
-                code = proc.wait(max(min(end - time.monotonic(), 0.1), 0))
+                code = proc.wait(max(min(left_of(), 0.1), 0))
             except subprocess.TimeoutExpired:
                 check()
-                timed_out = time.monotonic() >= end
+                timed_out = left_of() <= 0
+        cut_off = held and readers[0].is_alive()
         if timed_out:
             _killpg(proc.pid, signal.SIGKILL)
             _drained(readers, time.monotonic() + 5, lambda: None)
@@ -441,10 +724,9 @@ def _run_shell(cmd, cwd, timeout, env, shell, check, keep):
             for _ in range(10):
                 check()
                 time.sleep(0.05)
+        stays = not timed_out and (held or left is not None) and rest.alive()
     except BaseException:
-        # Only while the shell is not collected: until then its pid, which is the group's id, cannot
-        # belong to another process.
-        if proc.returncode is None:
+        if proc.returncode is None or rest.alive():
             _killpg(proc.pid, signal.SIGTERM)
             _killpg(proc.pid, signal.SIGKILL)
         raise
@@ -454,13 +736,20 @@ def _run_shell(cmd, cwd, timeout, env, shell, check, keep):
                 proc.wait(timeout=5)
             except subprocess.TimeoutExpired:
                 pass
-        over.set()  # a child in another session may still hold the output: read no more of it
-        for reader in readers:
-            if reader.ident:
-                reader.join(1)
-    out, err = (_shell_text(b"".join(part), timed_out) for part in chunks)
+        if stays:
+            threading.Thread(target=rest.watch, daemon=True).start()
+            if left is not None:
+                left.append(rest)
+        else:
+            rest.over.set()  # a child in another session may still hold the output: read no more of it
+            for reader in readers:
+                if reader.ident:
+                    reader.join(1)
+    out, err = (_shell_text(bytes(tail.data), timed_out) for tail in tails)
+    # Said only when it happened: 5 seconds after the command ended, its standard output was still open.
+    late = {"output_held_open": True} if cut_off else {}
     return {"cmd": cmd, "exit_code": code, "timed_out": timed_out, "stdout": out[-keep:],
-            "stderr": err[-4000:], "started_at": started, "stopped_at": now()}
+            "stderr": err[-4000:], "started_at": started, "stopped_at": now(), **late}
 
 
 def _shell_text(data, cut_short):
@@ -476,7 +765,9 @@ def context_shell(cmd, ctx, timeout=600, location="host"):
 
     Host verification is deliberately independent of the worker's process and
     container. An environment-located check has that environment's trust limits.
-    Legacy runners retain their original host-side lifecycle behavior.
+    Legacy runners retain their original host-side lifecycle behavior: the trial loader refuses
+    location = "environment" for the ones whose worker runs elsewhere.
+    `ctx["watch_stdout"]` and `ctx["left_running"]` are run_shell's `watch` and `left`.
     """
     runner = ctx.get("runner")
     managed = bool(ctx.get("environment_profile"))
@@ -486,4 +777,5 @@ def context_shell(cmd, ctx, timeout=600, location="host"):
         return {**result, "location": "environment"}
     env = (runner.host_env(ctx, extra, ctx.get("unset_env") or ()) if managed else
            child_env(extra, ctx.get("unset_env") or ()))
-    return {**run_shell(cmd, ctx["workspace"], timeout=timeout, env=env), "location": "host"}
+    return {**run_shell(cmd, ctx["workspace"], timeout=timeout, env=env, watch=ctx.get("watch_stdout"),
+                        left=ctx.get("left_running")), "location": "host"}

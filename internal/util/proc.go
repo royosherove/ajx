@@ -141,8 +141,6 @@ func RunStreaming(ctx context.Context, argv []string, cwd, outPath, errPath stri
 	pw.Close()
 	pid := cmd.Process.Pid
 
-	var mu sync.Mutex
-	closed := false
 	readerDone := make(chan struct{})
 	go func() {
 		defer close(readerDone)
@@ -150,13 +148,7 @@ func RunStreaming(ctx context.Context, argv []string, cwd, outPath, errPath stri
 		for {
 			line, err := r.ReadString('\n')
 			if len(line) > 0 {
-				line = trimNewline(line)
-				rec := Compact(M{"at": Now(), "line": line})
-				mu.Lock()
-				if !closed {
-					out.WriteString(rec + "\n")
-				}
-				mu.Unlock()
+				_, _ = out.WriteString(Compact(M{"at": Now(), "line": trimNewline(line)}) + "\n")
 			}
 			if err != nil {
 				return
@@ -173,6 +165,7 @@ func RunStreaming(ctx context.Context, argv []string, cwd, outPath, errPath stri
 
 	var timedOut bool
 	var timedMu sync.Mutex
+	gone := make(chan struct{})
 	var timer *time.Timer
 	if timeout > 0 {
 		timer = time.AfterFunc(timeout, func() {
@@ -180,12 +173,24 @@ func RunStreaming(ctx context.Context, argv []string, cwd, outPath, errPath stri
 			timedOut = true
 			timedMu.Unlock()
 			killpg(pid, syscall.SIGTERM)
-			time.Sleep(5 * time.Second)
-			killpg(pid, syscall.SIGKILL)
+			select {
+			case <-gone: // once it is collected, its number can belong to anybody
+			case <-time.After(5 * time.Second):
+				killpg(pid, syscall.SIGKILL)
+			}
 		})
 	}
 	waitDone := make(chan error, 1)
-	go func() { waitDone <- cmd.Wait() }()
+	go func() {
+		err := cmd.Wait()
+		close(gone)
+		timedMu.Lock()
+		if timedOut {
+			killpg(pid, syscall.SIGKILL) // what is left of its group, at once
+		}
+		timedMu.Unlock()
+		waitDone <- err
+	}()
 
 	var interrupted bool
 	select {
@@ -222,10 +227,8 @@ func RunStreaming(ctx context.Context, argv []string, cwd, outPath, errPath stri
 	} else {
 		join(o.Grace)
 	}
-	mu.Lock()
-	closed = true
-	mu.Unlock()
 	pr.Close()
+	lastWrite(readerDone)
 
 	timedMu.Lock()
 	to := timedOut
@@ -236,6 +239,16 @@ func RunStreaming(ctx context.Context, argv []string, cwd, outPath, errPath stri
 		return res, ErrInterrupted
 	}
 	return res, nil
+}
+
+// lastWrite waits for a reader whose pipe is closed: it still records what it
+// has, a line without an end included. A last line of hundreds of megabytes can
+// take longer; it is then left out.
+func lastWrite(readerDone <-chan struct{}) {
+	select {
+	case <-readerDone:
+	case <-time.After(2 * time.Second):
+	}
 }
 
 func trimNewline(s string) string {
@@ -249,11 +262,187 @@ func trimNewline(s string) string {
 type ShellOpts struct {
 	Env   map[string]string // full environment (nil = inherit)
 	Shell string            // default /bin/sh
+	// Watch is given every piece of the standard output (the result holds
+	// only its end). It must not fail.
+	Watch io.Writer
+	// Left is given what the command left running in its process group, for
+	// the caller to stop. Without it that is not signalled.
+	Left func(*Leftover)
+}
+
+// tailWriter keeps enough bytes for the last chars characters of an output.
+type tailWriter struct {
+	mu   sync.Mutex
+	size int
+	data []byte
+	also *Watcher
+}
+
+func newTail(chars int, also io.Writer) *tailWriter {
+	return &tailWriter{size: 4*chars + 4, also: &Watcher{W: also}}
+}
+
+// Watcher passes an output on to W (nil: to nobody) and counts how long that
+// kept the command waiting: that is not the command's time.
+type Watcher struct {
+	W      io.Writer
+	mu     sync.Mutex
+	count  int
+	since  time.Time
+	waited time.Duration
+}
+
+func (w *Watcher) Write(p []byte) (int, error) {
+	if w.W == nil {
+		return len(p), nil
+	}
+	w.mu.Lock()
+	w.since = time.Now()
+	w.count += len(p)
+	w.mu.Unlock()
+	_, _ = w.W.Write(p)
+	w.mu.Lock()
+	w.waited += time.Since(w.since)
+	w.since = time.Time{}
+	w.mu.Unlock()
+	return len(p), nil
+}
+
+func (w *Watcher) state() (blocked time.Duration, count int) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.since.IsZero() {
+		return w.waited, w.count
+	}
+	return w.waited + time.Since(w.since), w.count
+}
+
+// PipeBytes is more than an ended command can have left in its pipe.
+const PipeBytes = 1 << 18
+
+// After is time.After(limit) without the time spent in W. After most more
+// bytes that time counts too (0: never, -1: from the start). stop frees it.
+func (w *Watcher) After(limit time.Duration, most int) (over <-chan struct{}, stop func()) {
+	ch, quit := make(chan struct{}), make(chan struct{})
+	end := time.Now().Add(limit)
+	waited, begun := w.state()
+	go func() {
+		var extra time.Duration
+		for {
+			if blocked, count := w.state(); most == 0 || count-begun <= most {
+				extra = blocked - waited
+			}
+			left := time.Until(end.Add(extra))
+			if left <= 0 {
+				close(ch)
+				return
+			}
+			select {
+			case <-time.After(min(left, 100*time.Millisecond)):
+			case <-quit:
+				return
+			}
+		}
+	}()
+	return ch, func() { close(quit) }
+}
+
+func (t *tailWriter) Write(p []byte) (int, error) {
+	t.mu.Lock()
+	t.data = append(t.data, p...)
+	if len(t.data) > 2*t.size {
+		t.data = append([]byte(nil), t.data[len(t.data)-t.size:]...)
+	}
+	t.mu.Unlock()
+	return t.also.Write(p)
+}
+
+func (t *tailWriter) String() string {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return toValidUTF8(string(t.data))
+}
+
+// Leftover is what an ended command left running in the process group ajx
+// made for it. The shell is collected, so its pid, the group's id, is the
+// command's only while the group has a member. This looks five times a second,
+// and an empty group is never signalled again. As long as it runs, its output
+// is read (a server that logs must not end with a broken pipe); only a tail
+// is kept.
+type Leftover struct {
+	pid   int
+	mu    sync.Mutex
+	empty bool
+	over  bool
+	pipes []*os.File
+}
+
+func (l *Leftover) alive() bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	// EPERM: macOS says this of a group whose processes have all ended.
+	if !l.empty && errors.Is(syscall.Kill(-l.pid, 0), syscall.ESRCH) {
+		l.empty = true
+	}
+	return !l.empty
+}
+
+func (l *Leftover) signal(sig syscall.Signal) {
+	if l.alive() {
+		killpg(l.pid, sig)
+	}
+}
+
+// end closes the output: a child in another session that still writes gets a
+// broken pipe, and nothing is read for it.
+func (l *Leftover) end() {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.over = true
+	for _, f := range l.pipes {
+		_ = f.Close()
+	}
+}
+
+func (l *Leftover) watch() {
+	for {
+		time.Sleep(200 * time.Millisecond)
+		l.mu.Lock()
+		over := l.over
+		l.mu.Unlock()
+		if over {
+			return
+		}
+		if !l.alive() {
+			l.end()
+			return
+		}
+	}
+}
+
+func (l *Leftover) gone(within time.Duration) {
+	for end := time.Now().Add(within); l.alive() && time.Now().Before(end); {
+		time.Sleep(50 * time.Millisecond)
+	}
+}
+
+// Stop ends the group: TERM, and KILL for what is left after two seconds.
+func (l *Leftover) Stop() {
+	l.signal(syscall.SIGTERM)
+	l.gone(2 * time.Second)
+	if l.alive() {
+		l.signal(syscall.SIGKILL)
+		l.gone(time.Second)
+	}
+	l.end()
 }
 
 // RunShell runs `<shell> -c cmd` non-interactively (stdin /dev/null) in its
 // own process group, keeping output tails (stdout 8000, stderr 4000 chars).
 // A timeout kills the group and records exit_code nil and timed_out true.
+// Otherwise the answer is the command's own exit code: a background child that
+// keeps the output open holds it for at most 5 seconds, and stays (see
+// ShellOpts.Left).
 // Returns M{cmd, exit_code, timed_out, stdout, stderr, started_at, stopped_at}.
 func RunShell(ctx context.Context, command, cwd string, timeout time.Duration, o ShellOpts) M {
 	if ctx == nil {
@@ -272,16 +461,32 @@ func RunShell(ctx context.Context, command, cwd string, timeout time.Duration, o
 	if o.Env != nil {
 		cmd.Env = EnvList(o.Env)
 	}
-	var stdout, stderr bytes.Buffer
-	cmd.Stdout = &stdout
-	cmd.Stderr = &stderr
 	cmd.Stdin = nil
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
-	// Do not wait forever for grandchildren holding the pipes after exit.
-	cmd.WaitDelay = 5 * time.Second
 	res := M{"cmd": command, "exit_code": nil, "timed_out": false, "stdout": "", "stderr": "",
 		"started_at": started}
-	if err := cmd.Start(); err != nil {
+	tails := []*tailWriter{newTail(8000, o.Watch), newTail(4000, nil)}
+	var reads, writes []*os.File
+	closeAll := func(files []*os.File) {
+		for _, f := range files {
+			_ = f.Close()
+		}
+	}
+	var err error
+	for range tails {
+		var r, w *os.File
+		if r, w, err = os.Pipe(); err != nil {
+			break
+		}
+		reads, writes = append(reads, r), append(writes, w)
+	}
+	if err == nil {
+		cmd.Stdout, cmd.Stderr = writes[0], writes[1]
+		err = cmd.Start()
+	}
+	closeAll(writes)
+	if err != nil {
+		closeAll(reads)
 		res["stderr"] = fmt.Sprintf("%T: %v", err, err)
 		if pe, ok := err.(*os.PathError); ok {
 			res["stderr"] = "FileNotFoundError: " + pe.Error()
@@ -289,13 +494,54 @@ func RunShell(ctx context.Context, command, cwd string, timeout time.Duration, o
 		res["stopped_at"] = Now()
 		return res
 	}
+	closed, stdoutClosed := make(chan struct{}), make(chan struct{})
+	var readers sync.WaitGroup
+	for i, f := range reads {
+		readers.Add(1)
+		go func(w io.Writer, f *os.File) {
+			defer readers.Done()
+			_, _ = io.Copy(w, f)
+			if i == 0 {
+				close(stdoutClosed)
+			}
+		}(tails[i], f)
+	}
+	go func() { readers.Wait(); close(closed) }()
+	rest := &Leftover{pid: cmd.Process.Pid, pipes: reads}
 	done := make(chan error, 1)
 	go func() { done <- cmd.Wait() }()
-	var interrupted bool
+	var interrupted, held bool
+	timeUp, stopClock := tails[0].also.After(timeout, 0)
+	defer stopClock()
 	select {
 	case <-done:
 		res["exit_code"] = int64(ExitCode(cmd.ProcessState))
-	case <-time.After(timeout):
+		// A child it left can hold the output open.
+		limit, stopLimit := tails[0].also.After(5*time.Second, PipeBytes)
+		defer stopLimit()
+		tick := time.NewTicker(100 * time.Millisecond)
+		for waiting := true; waiting; {
+			select {
+			case <-closed:
+				waiting = false
+			case <-tick.C:
+				rest.alive()
+			case <-limit:
+				held, waiting = true, false
+				select {
+				case <-stdoutClosed:
+				default:
+					// Said only when it happened: the standard output was still open.
+					res["output_held_open"] = true
+				}
+			case <-ctx.Done():
+				interrupted, waiting = true, false
+				rest.signal(syscall.SIGTERM)
+				rest.signal(syscall.SIGKILL)
+			}
+		}
+		tick.Stop()
+	case <-timeUp:
 		killpg(cmd.Process.Pid, syscall.SIGKILL)
 		<-done
 		res["timed_out"] = true
@@ -305,8 +551,24 @@ func RunShell(ctx context.Context, command, cwd string, timeout time.Duration, o
 		killpg(cmd.Process.Pid, syscall.SIGKILL)
 		<-done
 	}
-	res["stdout"] = Tail(toValidUTF8(stdout.String()), 8000)
-	res["stderr"] = Tail(toValidUTF8(stderr.String()), 4000)
+	if !interrupted && res["timed_out"] == false && (held || o.Left != nil) && rest.alive() {
+		go rest.watch()
+		if o.Left != nil {
+			o.Left(rest)
+		}
+	} else {
+		if held {
+			rest.end()
+		}
+		// Do not wait forever for a child in another session.
+		select {
+		case <-closed:
+		case <-time.After(5 * time.Second):
+		}
+		rest.end()
+	}
+	res["stdout"] = Tail(tails[0].String(), 8000)
+	res["stderr"] = Tail(tails[1].String(), 4000)
 	res["stopped_at"] = Now()
 	if interrupted {
 		res["interrupted"] = true
@@ -398,7 +660,7 @@ func Output(ctx context.Context, argv []string, timeout time.Duration, env map[s
 // Recovery never sends a signal to a PID read from disk: the authenticated
 // leader signals its own group. This avoids the check-then-kill PID reuse race.
 // The leader remains alive after the task exits so task-created servers can be
-// verified, then stopped at teardown. An unavailable leader with live group
+// verified, then stopped at teardown (family.go says how). An unavailable leader with live group
 // members is an explicit, recoverable uncertainty, not permission to signal.
 type processRecordKey struct{}
 
@@ -413,10 +675,16 @@ type ProcessRecord struct {
 	Token   string `json:"token"`
 	Socket  string `json:"socket"`
 	Stopped bool   `json:"stopped"`
+	// Descendants is "none" when the owner had the system's word that no
+	// process of the worker is left, else "unproven".
+	Descendants string `json:"descendants,omitempty"`
+	// Left names what ajx saw still running then and does not end itself.
+	Left []string `json:"left,omitempty"`
 }
 
 type processReply struct {
 	PID   int    `json:"pid"`
+	Left  []int  `json:"left,omitempty"` // what the last stop could not end
 	Error string `json:"error,omitempty"`
 }
 
@@ -438,9 +706,9 @@ const processGuardEnv = "_AJX_OWNED_PROCESS_GUARD"
 // This private helper mode works in the native CLI and in Go test binaries.
 // No shell is used to encode worker argv, environment, or standard input.
 func init() {
-	if len(os.Args) >= 5 && os.Args[1] == processGuardArg && os.Getenv(processGuardEnv) == "1" {
+	if mode := os.Getenv(processGuardEnv); len(os.Args) >= 5 && os.Args[1] == processGuardArg && mode != "" {
 		os.Unsetenv(processGuardEnv)
-		serveRecordedProcess(os.Args[2], os.Args[3], os.Args[4:])
+		serveRecordedProcess(os.Args[2], os.Args[3], os.Args[4:], mode == "follow")
 		os.Exit(1)
 	}
 }
@@ -489,6 +757,11 @@ func processCall(rec ProcessRecord, action string) (processReply, error) {
 }
 
 func processCallUntil(rec ProcessRecord, action string, deadline time.Time) (processReply, error) {
+	return processSend(rec, map[string]string{"action": action}, deadline)
+}
+
+func processSend(rec ProcessRecord, message map[string]string, deadline time.Time) (processReply, error) {
+	message["token"] = rec.Token
 	var reply processReply
 	remaining := time.Until(deadline)
 	if remaining <= 0 {
@@ -503,7 +776,7 @@ func processCallUntil(rec ProcessRecord, action string, deadline time.Time) (pro
 		deadline = perCall
 	}
 	_ = c.SetDeadline(deadline)
-	if err = json.NewEncoder(c).Encode(map[string]string{"token": rec.Token, "action": action}); err != nil {
+	if err = json.NewEncoder(c).Encode(message); err != nil {
 		return reply, err
 	}
 	if err = json.NewDecoder(c).Decode(&reply); err != nil {
@@ -518,50 +791,43 @@ func processCallUntil(rec ProcessRecord, action string, deadline time.Time) (pro
 	return reply, nil
 }
 
-// ProcessGroupActive excludes zombies, which cannot act. A failed inventory is
-// uncertainty. It must never be treated as proof that a group has stopped.
-func ProcessGroupActive(pid int) (bool, error) {
-	if pid <= 1 {
-		return false, errors.New("invalid recorded process group")
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-	defer cancel()
-	cmd := exec.CommandContext(ctx, "/bin/ps", "-axo", "pgid=,stat=")
-	cmd.Env = []string{"PATH=/usr/bin:/bin", "LC_ALL=C"}
-	data, err := cmd.Output()
-	if err != nil {
-		return false, fmt.Errorf("cannot inspect recorded process group: %w", err)
-	}
-	for _, line := range strings.Split(string(data), "\n") {
-		fields := strings.Fields(line)
-		if len(fields) != 2 {
-			continue
-		}
-		pgid, err := strconv.Atoi(fields[0])
-		if err == nil && pgid == pid && !strings.HasPrefix(fields[1], "Z") {
-			return true, nil
-		}
-	}
-	return false, nil
-}
-
-// StopRecordedProcess requests termination from the recorded owner, then proves
-// that no live group members remain. Missing identity or a lost owner with live
+// StopRecordedProcess asks the recorded owner to end the worker and every
+// process it started, and waits until no live group member remains.
+// RecordedFamilyEnded then says whether that is proven. Missing identity or a lost owner with live
 // descendants fails closed, without signaling any potentially reused PID.
-func StopRecordedProcess(path string) error {
+func StopRecordedProcess(path string) error { return stopRecordedProcess(path, familyAsk) }
+
+// stopRecordedProcess: ask is the time from TERM to KILL.
+func stopRecordedProcess(path string, ask time.Duration) error {
 	var rec ProcessRecord
 	if err := readProcessJSON(path, &rec); err != nil {
 		return fmt.Errorf("cannot read worker launch identity: %w", err)
 	}
-	if rec.Version != 1 || len(rec.Token) != 64 || filepath.Base(rec.Socket) != "control.sock" {
+	if rec.Version != 1 || rec.PID < 0 || rec.PID == 1 || len(rec.Token) != 64 || filepath.Base(rec.Socket) != "control.sock" {
 		return errors.New("invalid worker launch identity")
 	}
 	if rec.Stopped {
 		return nil
 	}
+	// The owner's last word counts whatever this machine is called now, and
+	// whoever has its pid.
+	if rec.lastWord() {
+		rec.Stopped = true
+		if err := writeProcessJSON(path, rec); err != nil {
+			return err
+		}
+		removeProcessControl(rec)
+		return nil
+	}
 	host, err := os.Hostname()
 	if err != nil || host == "" || rec.Host != host {
-		return errors.New("worker launch host is missing or differs from this host; cleanup is unconfirmed")
+		// A machine can get a new name: an owner that answers with our token
+		// is here all the same.
+		_, err = processCall(rec, "status")
+	}
+	if err != nil || host == "" {
+		return errors.New("worker launch host is missing or differs from this host; cleanup is unconfirmed. " +
+			wayOut(path, "If that machine or container is gone"))
 	}
 	// A durable PID can precede the owner's listening socket. Cancellation
 	// during that window must wait for authenticated control, not abandon a
@@ -585,11 +851,14 @@ func StopRecordedProcess(path string) error {
 						return err
 					}
 				}
-				_, stopErr := processCallUntil(rec, "stop", deadline)
+				_, stopErr := processSend(rec, map[string]string{"action": "stop", "ask": fmt.Sprint(ask.Seconds())}, deadline)
 				if errors.As(stopErr, &identityErr) {
 					return stopErr
 				}
-				stopRequested = stopErr == nil
+				if stopErr == nil {
+					stopRequested = true
+					deadline = time.Now().Add(ask + familyForce + 4*time.Second)
+				}
 			}
 		}
 		if rec.PID > 1 {
@@ -598,12 +867,13 @@ func StopRecordedProcess(path string) error {
 				return err
 			}
 			if !active {
-				rec.Stopped = true
+				rec.Stopped, rec.Descendants = true, "unproven"
+				told := rec.lastWord()
 				if err := writeProcessJSON(path, rec); err != nil {
 					return err
 				}
 				// A stale/corrupted record cannot authorize filesystem deletion.
-				if authenticated {
+				if authenticated || told {
 					removeProcessControl(rec)
 				}
 				return nil
@@ -611,15 +881,33 @@ func StopRecordedProcess(path string) error {
 		}
 		if time.Now().After(deadline) {
 			if rec.PID <= 1 {
-				return errors.New("worker launch was not acknowledged; cannot establish whether its owner stopped")
+				// The start is granted only after the pid is on record: this
+				// worker never ran, and an owner without a grant ends by itself.
+				rec.Stopped, rec.Descendants = true, "none"
+				return writeProcessJSON(path, rec)
 			}
 			if !stopRequested {
-				return errors.New("worker owner is unreachable and its group is still active; no process was signaled")
+				return errors.New("worker owner is unreachable and its group is still active; no process was signaled. " +
+					wayOut(path, fmt.Sprintf("If pid %d is not the worker", rec.PID)))
+			}
+			var left []string
+			reply, _ := processCall(rec, "status")
+			for _, pid := range reply.Left {
+				if pid > 0 {
+					left = append(left, strconv.Itoa(pid))
+				}
+			}
+			if left != nil {
+				return fmt.Errorf("worker process group did not stop; cleanup is unconfirmed (still running: pid %s)", strings.Join(left, ", "))
 			}
 			return errors.New("worker process group did not stop; cleanup is unconfirmed")
 		}
 		time.Sleep(25 * time.Millisecond)
 	}
+}
+
+func wayOut(path, when string) string {
+	return fmt.Sprintf(`%s (a restart, a new container), set "stopped" to true in %s and run again`, when, path)
 }
 
 func removeProcessControl(rec ProcessRecord) {
@@ -646,7 +934,7 @@ func removeProcessControl(rec ProcessRecord) {
 	if err != nil || !os.SameFile(st, pinned) {
 		return
 	}
-	for _, name := range []string{"control.sock", "result.json"} {
+	for _, name := range []string{"control.sock", "result.json", "ended.json"} {
 		info, err := root.Lstat(name)
 		if err != nil || info.Mode()&os.ModeSymlink != 0 {
 			continue
@@ -656,7 +944,7 @@ func removeProcessControl(rec ProcessRecord) {
 			continue
 		}
 		if name == "control.sock" && info.Mode()&os.ModeSocket == 0 ||
-			name == "result.json" && !info.Mode().IsRegular() {
+			name != "control.sock" && !info.Mode().IsRegular() {
 			continue
 		}
 		_ = root.Remove(name)
@@ -666,14 +954,14 @@ func removeProcessControl(rec ProcessRecord) {
 	_ = os.Remove(dir)
 }
 
-func serveRecordedProcess(socket, token string, argv []string) {
+func serveRecordedProcess(socket, token string, argv []string, follow bool) {
 	if len(token) != 64 || len(argv) == 0 {
 		return
 	}
 	// A caught disposition resets to default in the exec'ed worker. The owner
-	// itself must survive TERM long enough to escalate its own group to KILL.
+	// itself must outlive what is sent to its group: its own TERM, a worker's `kill 0`.
 	sigs := make(chan os.Signal, 8)
-	signal.Notify(sigs, syscall.SIGTERM, syscall.SIGINT, syscall.SIGHUP)
+	signal.Notify(sigs, syscall.SIGTERM, syscall.SIGINT, syscall.SIGHUP, syscall.SIGQUIT, syscall.SIGUSR1, syscall.SIGUSR2, syscall.SIGALRM)
 	go func() {
 		for range sigs {
 		}
@@ -684,14 +972,12 @@ func serveRecordedProcess(socket, token string, argv []string) {
 	}
 	defer ln.Close()
 	pid := os.Getpid()
-	stop := func() {
-		_ = syscall.Kill(-pid, syscall.SIGTERM)
-		time.Sleep(100 * time.Millisecond)
-		_ = syscall.Kill(-pid, syscall.SIGKILL)
-	}
+	control := filepath.Dir(socket)
+	kin := newFamily(follow)
+	kin.parent = os.Getppid()
 	// If the launching coordinator dies before granting permission, no worker
 	// starts and the idle owner cannot remain forever.
-	idle := time.AfterFunc(10*time.Second, stop)
+	idle := time.AfterFunc(10*time.Second, func() { os.Exit(1) })
 	started := false
 	for {
 		c, err := ln.Accept()
@@ -707,21 +993,27 @@ func serveRecordedProcess(socket, token string, argv []string) {
 		} else {
 			switch req["action"] {
 			case "status":
+				reply.Left = kin.left
 			case "stop":
 				stopNow = true
 			case "start":
-				if !started {
+				if !started && idle.Stop() {
 					started = true
-					idle.Stop()
 					child := exec.Command(argv[0], argv[1:]...)
 					child.Stdin, child.Stdout, child.Stderr = os.Stdin, os.Stdout, os.Stderr
 					began := Now()
-					if err := child.Start(); err != nil {
-						_ = writeProcessJSON(filepath.Join(filepath.Dir(socket), "result.json"), processResult{ExitCode: -1, StartedAt: began, StoppedAt: Now(), Error: err.Error()})
+					childEnded := make(chan os.Signal, 1)
+					signal.Notify(childEnded, syscall.SIGCHLD)
+					if err := kin.start(child); err != nil {
+						_ = writeProcessJSON(filepath.Join(control, "result.json"), processResult{ExitCode: -1, StartedAt: began, StoppedAt: Now(), Error: err.Error()})
 					} else {
+						go kin.watch(childEnded, func() { kin.closeBooks(control, token) })
 						go func() {
-							_ = child.Wait()
-							_ = writeProcessJSON(filepath.Join(filepath.Dir(socket), "result.json"), processResult{ExitCode: ExitCode(child.ProcessState), PID: child.Process.Pid, StartedAt: began, StoppedAt: Now()})
+							code := <-kin.ended // the family collects the worker; exec's Wait must not
+							result := processResult{ExitCode: code, PID: child.Process.Pid, StartedAt: began, StoppedAt: Now()}
+							for writeProcessJSON(filepath.Join(control, "result.json"), result) != nil {
+								time.Sleep(200 * time.Millisecond) // a full disk; ajx waits for this file
+							}
 						}()
 					}
 					// The owner must not keep the worker's output pipe open.
@@ -737,8 +1029,15 @@ func serveRecordedProcess(socket, token string, argv []string) {
 		c.Close()
 		if stopNow {
 			idle.Stop()
-			stop()
-			return
+			ask := familyAsk
+			if seconds, err := strconv.ParseFloat(req["ask"], 64); err == nil && seconds > 0 {
+				ask = min(time.Duration(seconds*float64(time.Second)), familyAskAtLimit)
+			}
+			if kin.end(ask) {
+				kin.mu.Lock() // watch can come to the same end: one of them writes
+				kin.closeBooks(control, token)
+			}
+			// Something could not be ended: stay reachable, so the next run can try again.
 		}
 	}
 }
@@ -788,7 +1087,7 @@ func runRecordedStreaming(ctx context.Context, path string, argv []string, cwd, 
 		if !launched {
 			// No child can act: retain that positive evidence even if creating
 			// capture files or spawning the owner failed.
-			rec.Stopped = true
+			rec.Stopped, rec.Descendants = true, "none"
 			retErr = errors.Join(retErr, writeProcessJSON(path, rec))
 			_ = os.Remove(dir)
 		} else if !keepOwner {
@@ -826,7 +1125,7 @@ func runRecordedStreaming(ctx context.Context, path string, argv []string, cwd, 
 	if env == nil {
 		env = Environ()
 	}
-	cmd.Env = append(EnvList(env), processGuardEnv+"=1")
+	cmd.Env = append(EnvList(env), processGuardEnv+"="+guardMode)
 	cmd.Stdout, cmd.Stderr = pw, errFile
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
 	var stdin io.WriteCloser
@@ -850,26 +1149,7 @@ func runRecordedStreaming(ctx context.Context, path string, argv []string, cwd, 
 	if err := writeProcessJSON(path, rec); err != nil {
 		return result, err
 	}
-	// Grant start only after the PID, endpoint and nonce are durable.
-	deadline := time.Now().Add(5 * time.Second)
-	for {
-		if ctx.Err() != nil {
-			result["exit_code"] = int64(-int(syscall.SIGKILL))
-			return result, ErrInterrupted
-		}
-		if timeout > 0 && time.Since(began) >= timeout {
-			result["exit_code"], result["timed_out"] = int64(-int(syscall.SIGKILL)), true
-			return result, nil
-		}
-		_, err = processCall(rec, "start")
-		if err == nil {
-			break
-		}
-		if time.Now().After(deadline) {
-			return result, fmt.Errorf("worker owner did not start: %w", err)
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
+	// Read from the start: a worker can run and write although the answer to its start is late.
 	readerDone := make(chan struct{})
 	go func() {
 		defer close(readerDone)
@@ -884,12 +1164,31 @@ func runRecordedStreaming(ctx context.Context, path string, argv []string, cwd, 
 			}
 		}
 	}()
-	if stdin != nil {
+	var lost error // the worker's end is unknown; what it wrote is recorded all the same
+	granted, interrupted, timedOut := false, false, false
+	// Grant start only after the PID, endpoint and nonce are durable.
+	deadline := time.Now().Add(5 * time.Second)
+	for !granted && lost == nil {
+		if interrupted = ctx.Err() != nil; interrupted {
+			break
+		}
+		if timedOut = timeout > 0 && time.Since(began) >= timeout; timedOut {
+			break
+		}
+		if _, err = processCall(rec, "start"); err == nil {
+			granted = true
+		} else if time.Now().After(deadline) {
+			lost = fmt.Errorf("worker owner did not start: %w", err)
+		} else {
+			time.Sleep(10 * time.Millisecond)
+		}
+	}
+	if stdin != nil && granted {
 		go func() { _, _ = io.WriteString(stdin, *o.StdinData); _ = stdin.Close() }()
 	}
 	var proc processResult
-	interrupted, timedOut := false, false
-	for {
+wait:
+	for granted {
 		if err := readProcessJSON(filepath.Join(dir, "result.json"), &proc); err == nil {
 			break
 		}
@@ -903,16 +1202,22 @@ func runRecordedStreaming(ctx context.Context, path string, argv []string, cwd, 
 		}
 		select {
 		case <-ownerDone:
-			return nil, errors.New("worker owner exited before reporting the task result")
+			result, lost = nil, errors.New("worker owner exited before reporting the task result")
+			break wait
 		case <-time.After(10 * time.Millisecond):
 		}
 	}
-	if interrupted || timedOut || o.ReapAfterExit {
+	if lost == nil && (interrupted || timedOut || o.ReapAfterExit) {
 		if interrupted || timedOut {
 			result["exit_code"], result["timed_out"] = int64(-int(syscall.SIGKILL)), timedOut
 		}
-		if err := StopRecordedProcess(path); err != nil {
-			return result, err
+		ask := familyAsk
+		if timedOut {
+			ask = familyAskAtLimit
+		}
+		lost = stopRecordedProcess(path, ask)
+		if lost != nil && interrupted && !granted {
+			lost = errors.Join(ErrInterrupted, lost)
 		}
 	}
 	if o.Grace <= 0 {
@@ -923,7 +1228,10 @@ func runRecordedStreaming(ctx context.Context, path string, argv []string, cwd, 
 	case <-time.After(o.Grace):
 	}
 	pr.Close()
-	<-readerDone // do not race capture writes with closing the output file
+	lastWrite(readerDone)
+	if lost != nil {
+		return result, lost
+	}
 	result = M{"pid": int64(rec.PID), "worker_pid": int64(proc.PID), "exit_code": int64(proc.ExitCode), "timed_out": timedOut, "started_at": proc.StartedAt, "stopped_at": proc.StoppedAt, "process_record": path}
 	if interrupted || timedOut {
 		result["exit_code"] = int64(-int(syscall.SIGKILL))

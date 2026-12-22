@@ -7,6 +7,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -40,8 +41,7 @@ func (s stopSignal) Error() string { return "stopped by " + s.sig.String() }
 func WithSignals(fn func(ctx context.Context) (int, error)) (int, error) {
 	ctx, cancel := context.WithCancelCause(context.Background())
 	defer cancel(nil)
-	stopPipe := survivePipe()
-	defer stopPipe()
+	survivePipe()
 	ch := make(chan os.Signal, 4)
 	signal.Notify(ch, syscall.SIGINT, syscall.SIGTERM, syscall.SIGHUP)
 	done := make(chan struct{})
@@ -69,24 +69,16 @@ func WithSignals(fn func(ctx context.Context) (int, error)) (int, error) {
 // killing the process before cleanup: writes then fail with EPIPE instead.
 // The signal is caught, not ignored, so workers still start with the default
 // SIGPIPE behavior (as Python's subprocess restores it).
-func survivePipe() func() {
+// It stays in place until the process ends: the last lines, said after the
+// clean-up, must not change the exit code either.
+var survivePipe = sync.OnceFunc(func() {
 	ch := make(chan os.Signal, 1)
 	signal.Notify(ch, syscall.SIGPIPE)
-	done := make(chan struct{})
 	go func() {
-		for {
-			select {
-			case <-ch:
-			case <-done:
-				return
-			}
+		for range ch {
 		}
 	}()
-	return func() {
-		signal.Stop(ch)
-		close(done)
-	}
-}
+})
 
 // runMatrix is replaceable in tests.
 var runMatrix = runner.RunMatrix

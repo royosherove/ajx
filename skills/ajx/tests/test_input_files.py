@@ -29,10 +29,6 @@ class InputFilesTest(unittest.TestCase):
 
     def setUp(self):
         test_rerun_inputs.RerunInputsTest.setUp(self)
-        # The simulated worker has ended by itself; the second that a real one gets to end is not needed.
-        patch = mock.patch.object(runner, "kill_group", lambda pid: None)
-        patch.start()
-        self.addCleanup(patch.stop)
 
     def run_matrix(self, *args, began=None, **kwargs):
         inputfiles._MARKS.clear()   # another process, which began now
@@ -293,6 +289,7 @@ class InputFilesTest(unittest.TestCase):
         self.edit("timeout_seconds = 60", "timeout_seconds = 60\nrepetitions = 2")
         (self.root / "count.txt").write_text("0\n")
         self.run_matrix()
+        time.sleep(0.05)   # a file's time can lag by a tick or two, back into the teardown
         path = self.out / "runs" / "demo-r2" / "state.json"
         state = json.loads(path.read_text())
         for ago, changed in ((0, []), (60, ["count.txt (changed)"])):   # 5 s and twice the longest command

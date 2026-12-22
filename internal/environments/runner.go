@@ -1454,10 +1454,11 @@ func (r *EnvironmentRunner) ShellChecked(command string, ctx *plugin.Ctx, timeou
 	var result util.M
 	if err == nil {
 		var cwd string
+		var watch io.Writer
 		if ctx != nil {
-			cwd = ctx.Workspace
+			cwd, watch = ctx.Workspace, ctx.WatchStdout
 		}
-		result, err = tailProcess(ctx.Context(), argv, cwd, timeout, fullEnv)
+		result, err = tailProcess(ctx.Context(), argv, cwd, timeout, fullEnv, watch)
 	}
 	if err != nil {
 		if util.Interrupted(err) || ctx.Context().Err() != nil {

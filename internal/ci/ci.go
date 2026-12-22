@@ -563,7 +563,7 @@ func readRecord(sp util.M, out string, it spec.PlanItem) RunRecord {
 	attemptStarted := util.Truthy(stages["prepare"]) || util.Truthy(stages["execute"]) ||
 		util.Truthy(st["paths"]) || util.Truthy(st["setup_started"]) || fileExists(filepath.Join(dir, "setup.json"))
 	r.CleanupOK = r.Cleanup == "ok" || r.Cleanup == "none defined" || (r.Cleanup == "not run" && !attemptStarted)
-	if worker, present := st["worker_cleanup"]; present && !util.Truthy(util.Get(worker, "confirmed")) {
+	if _, present := st["worker_cleanup"]; present && !util.WorkerSettled(st) {
 		r.CleanupOK = false
 		r.Cleanup += "; worker termination not confirmed"
 	}
