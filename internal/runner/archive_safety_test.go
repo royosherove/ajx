@@ -13,6 +13,7 @@ import (
 	"strings"
 	"syscall"
 	"testing"
+	"time"
 
 	"github.com/royosherove/ajx/internal/util"
 )
@@ -79,7 +80,8 @@ func checkArchivedCopy(t *testing.T, step, runDir string) {
 	t.Helper()
 	ws := filepath.Join(runDir, "workspace")
 	if got := names(ws); strings.Join(got, " ") != strings.Join(workerNames, " ") {
-		t.Fatalf("%s: the archived workspace holds %v, want %v", step, got, workerNames)
+		st := util.ReadMap(filepath.Join(runDir, "state.json"))
+		t.Fatalf("%s: the archived workspace holds %v, want %v (archive: %v)", step, got, workerNames, util.Get(st, "stages", "archive"))
 	}
 	if target, err := os.Readlink(filepath.Join(ws, "sub", "deep", "link")); err != nil || target != "a.txt" {
 		t.Fatalf("%s: the link was not kept as a link: %q %v", step, target, err)
@@ -141,6 +143,9 @@ func TestTreeCoversWantsTheSameKindOfThing(t *testing.T) {
 	}
 	_ = os.WriteFile(filepath.Join(a, "f"), []byte("x"), 0o644)
 	_ = os.WriteFile(filepath.Join(b, "f"), []byte("x"), 0o644)
+	when := time.Unix(1700000000, 0) // the same second on both sides, whenever the test runs
+	_ = os.Chtimes(filepath.Join(a, "f"), when, when)
+	_ = os.Chtimes(filepath.Join(b, "f"), when, when)
 	if !treeCovers(a, b, true) || !treeCovers(b, a, true) {
 		t.Fatal("equal trees do not cover each other")
 	}
@@ -219,6 +224,40 @@ func TestArchiveFinishesOnceTheOriginalCanBeRemoved(t *testing.T) {
 		t.Fatalf("archive: %v, original exists: %v", util.Get(st, "stages", "archive"), exists(original))
 	}
 	checkArchivedCopy(t, "after the fix by hand", runDir)
+}
+
+// macOS refuses to rename a folder its owner may not write, also inside one
+// parent. The copy of a read-only workspace must still land in the run
+// folder, with the original's mode at the end.
+func TestArchiveCopyOfAReadOnlyWorkspaceLandsWhereSuchARenameIsRefused(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root removes anything")
+	}
+	rename := renameTree
+	t.Cleanup(func() { renameTree = rename })
+	renameTree = func(from, to string) error {
+		if st, err := os.Lstat(from); err == nil && st.IsDir() && st.Mode().Perm()&0o200 == 0 {
+			return &os.LinkError{Op: "rename", Old: from, New: to, Err: syscall.EACCES}
+		}
+		return rename(from, to)
+	}
+	tmp := resolvePath(t.TempDir())
+	unlock(t, tmp)
+	path := archiveTrial(t, tmp, filepath.Join(tmp, "ws"), workerFiles+"; chmod 555 .")
+	goMatrix(t, path, archiveStages)
+	runDir := filepath.Join(tmp, "ajx-reports", "p", "t", "runs", "s-r1")
+	st := readMapT(t, filepath.Join(runDir, "state.json"))
+	message := util.S(util.Get(st, "stages", "archive", "error"))
+	if util.S(util.Get(st, "archived", "workspace")) != filepath.Join(runDir, "workspace") {
+		t.Fatalf("the copy did not land: %q", message)
+	}
+	checkArchivedCopy(t, "run", runDir)
+	if info, err := os.Lstat(filepath.Join(runDir, "workspace")); err != nil || info.Mode().Perm() != 0o555 {
+		t.Fatalf("the copy does not have the original's mode: %v %v", info, err)
+	}
+	if !strings.Contains(message, "Nothing is lost") || lexists(filepath.Join(runDir, "workspace.partial")) {
+		t.Fatalf("archive: %q", message)
+	}
 }
 
 // A failed source removal must not stop the other folders from being archived.
@@ -306,7 +345,23 @@ func TestArchiveSetsAsideAnEarlierCopyThatHoldsMore(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	// The earlier copy is read-only, as the copy of a read-only workspace is.
+	unlock(t, tmp)
+	if err := os.Chmod(earlier, 0o555); err != nil {
+		t.Fatal(err)
+	}
+	rename := renameTree
+	t.Cleanup(func() { renameTree = rename })
+	renameTree = func(from, to string) error { // the macOS rule
+		if st, err := os.Lstat(from); err == nil && st.IsDir() && st.Mode().Perm()&0o200 == 0 {
+			return &os.LinkError{Op: "rename", Old: from, New: to, Err: syscall.EACCES}
+		}
+		return rename(from, to)
+	}
 	goMatrix(t, path, []string{"archive"})
+	if info, err := os.Lstat(filepath.Join(runDir, "workspace.previous-1")); err != nil || info.Mode().Perm() != 0o555 {
+		t.Fatalf("the kept copy does not have its mode: %v %v", info, err)
+	}
 	if data, _ := os.ReadFile(filepath.Join(runDir, "workspace.previous-1", "only-in-the-copy.txt")); string(data) != "earlier\n" {
 		t.Fatalf("the earlier copy was not kept: %v", names(runDir))
 	}
