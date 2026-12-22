@@ -217,7 +217,8 @@ class ConsoleDemo(Harness):
             data = {"clusters": list(groups.values())}
         proc.update(model_ids="simulated", output_tokens=None, result_subtype="success" if data else "unsupported",
                     is_error=data is None)
-        return {"proc": proc, "text": json.dumps(data) if data else "", "structured": copy.deepcopy(data)}  # ajx writes ids into what it gets
+        # A copy: ajx writes ids into what it gets, and the next attempt needs ASKS as they are.
+        return {"proc": proc, "text": json.dumps(data) if data else "", "structured": copy.deepcopy(data)}
 
 
 def _stopped_journey(events):
