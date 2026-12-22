@@ -247,6 +247,12 @@ not copied, so they are not part of the plan and do not count toward its limit o
   cleans up, the new attempt does not start and the Live tab says why. When the setup check has
   warnings to accept, the Restart box has its own box to tick first; while a run is on, the Plan
   tab shows those warnings as a note with nothing to tick.
+- **A trial file that breaks during a run.** The run goes on with the settings it started with.
+  The page, `console state` and `console since` still show it, and Stop on the page still ends it,
+  when `trial.toml` has an error, names another output folder, or was renamed or deleted. The Live
+  tab says so. `console open` and `console stop` need the file: with it gone, use a page that is already open, or
+  Ctrl-C in the run's own terminal. When no console has seen the trial before and its output
+  folder is not under `ajx-reports/`, AJX cannot find that run until the file works again.
 - **A worker that could not start.** When the worker exits with an error within two minutes
   without a single tool call, for example because the agent rejected the model name, the page,
   the journal and `since` say so and quote the error. Fix the cause, then use Run again.
