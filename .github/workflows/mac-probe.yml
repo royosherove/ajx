@@ -1,0 +1,37 @@
+name: Mac probe (temporary)
+on:
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  probe:
+    runs-on: macos-15
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.13'
+      - name: What the shells of a Mac do with the old and the new quotes
+        shell: bash
+        run: |
+          locale -a | grep -iE 'gb|big5|sjis|johab|euc' || true
+          for l in zh_CN.GB18030 zh_CN.GBK zh_TW.Big5 zh_HK.Big5HKSCS ja_JP.SJIS; do for s in /bin/bash /bin/zsh /bin/sh /bin/dash /bin/ksh /bin/tcsh; do
+            for q in "'第7' '; echo RAN; ' '第7'" "'第''7' '; echo RAN; ' '第''7'"; do
+              printf '%s %s %s => ' "$l" "$s" "$q"; LC_ALL=$l "$s" -c "/usr/bin/printf '%s|' $q" 2>&1 | tr '\n' ' '; echo
+            done
+          done; done
+      - name: The Python wrapper tests
+        run: python3 -I -m unittest discover -v -s skills/ajx/tests -p 'test_wrapper_prefix.py'
+      - name: The Go tests
+        env:
+          GOFLAGS: -mod=vendor
+        run: |
+          go test -count=1 -v -run 'GB18030|JoinedLine' ./internal/builtin
+          go test -count=1 ./...
