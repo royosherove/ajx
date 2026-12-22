@@ -1533,7 +1533,11 @@ func TestShutdownStopsTheServerButNotRuns(t *testing.T) {
 		t.Fatal(err)
 	}
 	done := make(chan error, 1)
-	go func() { done <- s.serve(); s.finish() }()
+	go func() {
+		err := s.serve()
+		s.finish()
+		done <- err
+	}()
 	ts := &testServer{demo: d, s: s}
 	status, _, raw := ts.request("/api/shutdown", M{}, true, nil)
 	if status != 200 || !strings.Contains(util.S(decode(t, raw)["reopen"]), "ajx console open") {
@@ -1544,7 +1548,6 @@ func TestShutdownStopsTheServerButNotRuns(t *testing.T) {
 	case <-time.After(10 * time.Second):
 		t.Fatal("server kept running")
 	}
-	time.Sleep(100 * time.Millisecond)
 	if exists(serverPath(d.trial)) {
 		t.Fatal("server.json left behind")
 	}
