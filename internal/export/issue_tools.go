@@ -14,16 +14,21 @@ import (
 // -sSu | the flags. After a flag, * means that the value may also be glued to
 // it (-pVALUE), + that it only can be, ~: that the value counts only with a
 // ":" in it (user:password), and ~= that it is what follows the "="
-// (key=value). The Python CLI holds the same table.
+// (key=value). @secret is a word that names a secret, its value is the next
+// word; @pair is NAME=value, whatever the name. The Python CLI holds the same
+// table.
 const toolTable = `
-redis-cli valkey-cli keydb-cli redis-benchmark valkey-benchmark iredis | | | -a
+redis-cli valkey-cli keydb-cli redis-benchmark valkey-benchmark iredis | | cx | -a
 mongosh mongo mongodump mongorestore mongoexport mongoimport mongostat mongotop mongofiles | | | -p*
-mysql mysqldump mysqladmin mysqlimport mysqlcheck mysqlshow mysqlpump mysqlbinlog mysqlslap mysqlsh | | ABCEHNTVXbcfinoqrstvw | -p+
+mysql mysqldump mysqladmin mysqlimport mysqlcheck mysqlshow mysqlpump mysqlbinlog mysqlslap mysqlsh mysql_upgrade | | ABCEHNTVXbcfinoqrstvw | -p+
 mysql-dump mysql-admin mysql-import mysql-check mysql-show mysql-pump mysql-binlog mysql-slap | | ABCEHNTVXbcfinoqrstvw | -p+
 mariadb mariadbdump mariadbadmin mariadbimport mariadbcheck mariadbshow mariadbbinlog mariadbslap | | ABCEHNTVXbcfinoqrstvw | -p+
-mariadb-dump mariadb-admin mariadb-import mariadb-check mariadb-show mariadb-binlog mariadb-slap mariadb-backup | | ABCEHNTVXbcfinoqrstvw | -p+
+mariadb-dump mariadb-admin mariadb-import mariadb-check mariadb-show mariadb-binlog mariadb-slap mariadb-backup mariadb-upgrade mariabackup | | ABCEHNTVXbcfinoqrstvw | -p+
 mycli mydumper myloader cqlsh cypher-shell beeline hdbsql rabbitmqadmin rdesktop | | | -p*
-couchbase-cli cbq cbc cbimport cbexport cbbackupmgr elasticsearch-users ncftp ncftpget ncftpput ncftpls psexec | | | -p*
+couchbase-cli cbq cbimport cbexport cbbackupmgr elasticsearch-users ncftp ncftpget ncftpput ncftpls | | | -p*
+psexec psexec64 altool yt-dlp youtube-dl evil-winrm netexec nxc crackmapexec smbmap hydra airflow | | | -p*
+cbc cbc-cat cbc-n1ql cbc-pillowfight | | | -p* -P*
+kcadm kcadm.sh kcadm.bat | set-password | | -p*
 sqlcmd bcp mssql-cli tsql osql isql mosquitto_pub mosquitto_sub mosquitto_rr ipmitool p4 | | | -P*
 nodetool plink pscp psftp putty | | | -pw
 influx | | | -p -t
@@ -34,24 +39,29 @@ snmpget snmpgetnext snmpwalk snmpbulkget snmpbulkwalk snmpset snmptrap | | | -A*
 smbclient rpcclient smbget smbcacls | | | -U*~%
 lftp | | | -u*~,
 curl | | 0123469afgGiIjJklLMnNOpqRsSvVZ# | -u*~: -U*~: -b*~= -E*~: --cert~: --proxy-cert~: --oauth2-bearer
-http https httpie xh xhs | | | -a*
+http https httpie xh xhs | | vhbdjfFSIqcm | -a*
 hey | | | -a*~:
-ab | | | -A*~: -P*~:
+ab | | kqdSVlri | -A*~: -P*~:
 ctr | | | -u*~: --user~:
-docker podman nerdctl buildah skopeo helm oc az cf crane gcrane regctl cosign notation ibmcloud bx | login | | -p*
+docker podman nerdctl buildah skopeo helm oc az cf crane gcrane regctl cosign notation ibmcloud bx hub | login | | -p*
 oras | | | -p*
 az | sql mysql postgres mariadb | | -p*
-skopeo podman buildah | | | --creds~: --src-creds~: --dest-creds~:
-kubectl oc | secret | | --from-literal~=
+skopeo podman buildah crictl | | | --creds~: --src-creds~: --dest-creds~: --screds~: --dcreds~:
+kubectl oc kustomize | secret | | --from-literal~=
 aws | put-parameter | | --value
 gh | secret | | -b* --body
 glab | login | | -t*
 glab | variable | | -v* --value
 flyctl doctl vercel anaconda | | | -t
+fly | deploy secrets apps status logs | | -t
+fly flyctl doppler supabase heroku | secrets config:set | | @pair
+vault | put write patch | | @pair
+aws git npm pnpm yarn poetry pip composer bundle gcloud az gh glab firebase cargo | configure config | | @secret
+setx doppler | | | @secret
 twine | upload | | -p*
 poetry | publish | | -p*
 uv | publish | | -p* -t*
-conan | login user | | -p
+conan | login user | | -p*
 dotnet nuget | push | | -k
 dotnet | source | | -p
 zip | | 0123456789ADFSTXdefghjklmoqruvwyz@ | -P*
@@ -59,18 +69,21 @@ unzip | | CDKLMTUVWXZabcfjlnopqtuvz: | -P*
 7z 7za 7zr 7zz 7zzs p7zip | | | -p+
 rar unrar | | | -p+ -hp+
 unar lsar | | | -p* -password
-openssl | | | -k -K
+openssl | | | -k -K -hmac -psk
 pdftotext pdfinfo pdfimages pdffonts pdftoppm pdftocairo pdftohtml pdftops pdfdetach | | | -opw -upw
 pdftk | | | user_pw owner_pw input_pw
 ssh-keygen | | q | -N* -P*
 security | unlock-keychain create-keychain | | -p*
+security | set-keychain-password | | -o* -p*
 security | import export | | -P*
 security | add-generic-password add-internet-password | | -w*
 security | set-key-partition-list | | -k*
 useradd usermod | | mMrNUo | -p*
-xfreerdp wlfreerdp | | | /p:+
+xfreerdp wlfreerdp xfreerdp3 wlfreerdp3 | | | /p:+
+signtool | | | /p -p
 nmcli | | | password
 swaks | | | -ap
+sendemail | | | -xp
 sshpass | | veV | -p*
 `
 
@@ -87,6 +100,10 @@ type passwordTool struct {
 
 var passwordTools = func() map[string][]*passwordTool {
 	tools := map[string][]*passwordTool{}
+	named := map[string]string{
+		"@secret": `[^-="'<][^="' \t\n<]{0,100}` + secretWords + `[^="' \t\n<]*$`,
+		"@pair":   `[A-Za-z_][A-Za-z0-9_.-]{0,100}=`,
+	}
 	oneLetter := regexp.MustCompile(`^-[A-Za-z]$`)
 	for row, line := range strings.Split(strings.TrimSpace(toolTable), "\n") {
 		parts := strings.Split(line, "|")
@@ -95,11 +112,15 @@ var passwordTools = func() map[string][]*passwordTool {
 		for _, flag := range strings.Fields(parts[3]) {
 			flag, sep, _ := strings.Cut(flag, "~")
 			mode := ""
-			if strings.HasSuffix(flag, "*") || strings.HasSuffix(flag, "+") {
+			if flag == "@pair" {
+				mode = "*"
+			} else if strings.HasSuffix(flag, "*") || strings.HasSuffix(flag, "+") {
 				flag, mode = flag[:len(flag)-1], flag[len(flag)-1:]
 			}
 			pattern := regexp.QuoteMeta(flag)
-			if letters != "" && oneLetter.MatchString(flag) {
+			if named[flag] != "" {
+				pattern = named[flag]
+			} else if letters != "" && oneLetter.MatchString(flag) {
 				pattern = "-[" + letters + "]*" + flag[1:]
 			}
 			tool.flags = append(tool.flags, toolFlag{regexp.MustCompile("^(?:" + pattern + ")"), flag, mode, sep})
@@ -111,28 +132,48 @@ var passwordTools = func() map[string][]*passwordTool {
 	return tools
 }()
 
-const itemGap = `(?:[ \t\n]|\\{1,8}[nrt])*`
+const (
+	itemGap = `(?:[ \t\n]|\\{1,8}[nrt])*`
+	keyName = `\\{0,8}["'][A-Za-z_]{1,30}\\{0,8}["']` + itemGap + ":" + itemGap
+	onePort = `(?:[0-9]{1,5}(?:-[0-9]{1,5})?|\$\{?[A-Za-z_][A-Za-z0-9_]*\}?)`
+	// A word of more pieces than this is read to the end of its line, so that
+	// overlapping words stay cheap.
+	mostSteps = 500
+)
 
 var (
 	runRe = regexp.MustCompile(`[A-Za-z0-9_.-]+`) // a whole run: the name does not sit inside another word
+	// The letters in front of a name may belong to a line end or a color code
+	// that is written out: \nredis-cli, \u001b[1mredis-cli.
+	writtenBeforeRe = regexp.MustCompile(`^(?:[nrt]|[0-9]{1,3}m)`)
 	// Between two words: blanks and line continuations (\ at a line end, a
 	// backtick in PowerShell, ^ in cmd), also written out as in a JSON text,
 	// where \ and a line end are three backslashes and an n (six in a JSON text
 	// inside another).
-	betweenRe        = regexp.MustCompile("^(?:[ \\t]|[\\\\`^]\\n|\\\\{3}n|\\\\{6}n)*")
-	betweenWrittenRe = regexp.MustCompile("^(?:[ \\t]|[\\\\`^]\\n|\\\\{3}n|\\\\{6}n|\\\\{1,8}t)*")
+	betweenRe        = regexp.MustCompile("^(?:[ \\t]|[\\\\`^]\\n|(?:\\\\{3}|\\\\{6})(?:r\\\\{1,2})?n)*")
+	betweenWrittenRe = regexp.MustCompile("^(?:[ \\t]|[\\\\`^]\\n|(?:\\\\{3}|\\\\{6}|[`^]\\\\{1,2})(?:r\\\\{1,2})?n|\\\\{1,8}t)*")
 	// From one item of a list to the next. "command": "redis-cli", "args": ["-a", "value"] is one list too.
-	toItemRe      = regexp.MustCompile(`^` + itemGap + `[,:]` + itemGap + `(?:\[` + itemGap + `)?`)
-	opensRe       = regexp.MustCompile(`^[bBuU]?(\\{0,8})(["'])`)
-	doubleRe      = regexp.MustCompile(`^"(?:[^"\\\n]|\\[^\n])*"`)
-	singleRe      = regexp.MustCompile(`^'(?:[^'\\\n]|\\[^\n])*'`)
-	shellSingleRe = regexp.MustCompile(`^'[^'\n]*'(?:\\{1,8}''[^'\n]*')*`) // 'it'\''s' is one word
-	bareItemRe    = regexp.MustCompile(`^(?:` + markers + `|[^ \t\n,:{}\[\]"'\\])+`)
-	markerHereRe  = regexp.MustCompile(`^` + markers)
-	portsRe       = regexp.MustCompile(`^(?:[0-9.]{1,15}:)?[0-9]{1,5}(?:-[0-9]{1,5})?:[0-9]{1,5}(?:-[0-9]{1,5})?(?:/[a-z]{3,4})?$`) // -p 8080:80
-	portRe        = regexp.MustCompile(`^[0-9]{1,5}$`)
-	otherCommands = []string{"mkdir", "ssh", "scp", "psql", "pg_dump", "nc", "ps"} // after a container's name: docker exec mongo mkdir -p /data
-	listEnds      = []string{"&&", "||", ";", "|", "&"}
+	toItemRe       = regexp.MustCompile(`^` + itemGap + `(?:[,:]` + itemGap + `(?:` + keyName + `)?|\]` + itemGap + `,` + itemGap + keyName + `)(?:\[` + itemGap + `)?`)
+	toYAMLItemRe   = regexp.MustCompile(`^[ \t]*\n[ \t]*-[ \t]+`)
+	yamlItemRe     = regexp.MustCompile(`^[^ \t\n]+(?:[ \t]+[^ \t\n]+)*`)
+	opensRe        = regexp.MustCompile(`^[A-Za-z$]{0,2}(\\{0,8})(["'])`) // with a prefix, as in f"..." and b'...'
+	closesRe       = regexp.MustCompile(`^(?:\\{0,8}["'])+`)
+	nextFieldRe    = regexp.MustCompile(`^[)\]} \t]*[,:]`)
+	doubleRe       = regexp.MustCompile(`^"(?:[^"\\\n]|\\[^\n])*"`)
+	singleRe       = regexp.MustCompile(`^'(?:[^'\\\n]|\\[^\n])*'`)
+	shellSingleRe  = regexp.MustCompile(`^'[^'\n]*'(?:\\{1,8}''[^'\n]*')*`) // 'it'\''s' is one word
+	longDoubleRe   = regexp.MustCompile(`^"(?:[^"\\]|\\[\s\S]){0,1000}"`)   // over more than one line
+	longSingleRe   = regexp.MustCompile(`^'[^']{0,1000}'`)
+	substitutionRe = regexp.MustCompile(`^\$\([^()\n]*(?:\([^()\n]*\)[^()\n]*)*\)`)
+	backticksCmdRe = regexp.MustCompile("^`[^`\\n]*`")
+	urlPartRe      = regexp.MustCompile(`^&[A-Za-z0-9_.-]{1,40}=`) // the & of a URL that is not in quotes
+	groupRe        = regexp.MustCompile(`^(?:\[[^\[\]\n]*\]|\([^()\n]*\)|\{[^{}\n]*\})`)
+	bareItemRe     = regexp.MustCompile(`^(?:` + markers + `|[^ \t\n,:{}()\[\]"'\\])+`)
+	markerHereRe   = regexp.MustCompile(`^` + markers)
+	portsRe        = regexp.MustCompile(`^(?:[0-9.]{1,15}:|\[[0-9A-Fa-f:]{2,40}\]:)?` + onePort + `?:` + onePort + `(?:/[a-z]{3,4})?$`) // -p 8080:80
+	portRe         = regexp.MustCompile(`^[0-9]{1,5}$`)
+	runsStringRe   = regexp.MustCompile(`^-[a-z]{0,3}c$`) // sh -c "...": another command
+	listEnds       = []string{"&&", "||", ";", "|", "&"}
 )
 
 func lineEnd(text string, at int) int {
@@ -188,15 +229,45 @@ type aWord struct{ end, next int }
 var noWord = aWord{-1, -1}
 
 // shellWord reads the word at at; noWord at the end of the command. inside:
-// the command stands inside a string, where a line end may be written out.
+// the command stands inside a string, where a line end may be written out. A
+// quote that closes that string ends the word only: in "$(cat "a b")" and
+// "..." + x + "..." the command goes on behind it.
 func shellWord(text string, at int, inside bool) aWord {
 	i, afterString := at, false
 scan:
-	for i < len(text) {
-		slashes := 0
+	for steps := 1; i < len(text); steps++ {
+		if steps > mostSteps {
+			return aWord{lineEnd(text, i), -1}
+		}
+		fresh, slashes := afterString, 0
+		afterString = false
 		switch c := text[i]; {
 		case strings.IndexByte(" \t\n;|&", c) >= 0:
-			break scan
+			if i == at && strings.HasPrefix(text[i:], "&>") {
+				i += 2
+				continue
+			}
+			m := urlPartRe.FindStringIndex(text[i:])
+			if i == at || m == nil {
+				break scan
+			}
+			i += m[1]
+			continue
+		case c == ',' && fresh && oneOf(text, i+1, ` "'`):
+			break scan // 'a', 'b'
+		case c == '$' || c == '`':
+			var m []int
+			if c == '$' {
+				m = substitutionRe.FindStringIndex(text[i:])
+			} else if i == at || text[i-1] == '=' {
+				m = backticksCmdRe.FindStringIndex(text[i:])
+			}
+			if m != nil {
+				i += m[1]
+			} else {
+				i++
+			}
+			continue
 		case c == '<':
 			if m := markerHereRe.FindStringIndex(text[i:]); m != nil {
 				i += m[1]
@@ -205,31 +276,32 @@ scan:
 			} else {
 				i++
 			}
-			afterString = false
 			continue
 		case c == '\\':
 			for oneOf(text, i+slashes, `\`) {
 				slashes++
 			}
 			if slashes > 8 || !oneOf(text, i+slashes, `"'`) {
-				if inside && slashes <= 8 && oneOf(text, i+slashes, "nrt") {
+				if ((slashes == 3 || slashes == 6) && oneOf(text, i+slashes, "nr")) || (inside && slashes <= 8 && oneOf(text, i+slashes, "nrt")) {
 					break scan
 				}
 				if slashes%2 == 1 && oneOf(text, i+slashes, "\n") {
 					i += slashes - 1 // a line continuation ends the word
 					break scan
 				}
-				i = min(len(text), i+slashes+slashes%2) // an odd one takes the next character with it
-				afterString = false
+				// An odd one takes the next character with it, and so do two before a blank in a JSON text.
+				if slashes%2 == 1 || (inside && slashes == 2 && oneOf(text, i+2, " ")) {
+					slashes++
+				}
+				i = min(len(text), i+slashes)
 				continue
 			}
 		case c != '"' && c != '\'':
-			for i++; i < len(text) && !oneOf(text, i, " \t\n;|&<\\\"'"); i++ {
+			for i++; i < len(text) && !oneOf(text, i, " \t\n;|&<$`\\\"'"); i++ {
 			}
-			if text[i-1] == '>' && oneOf(text, i, "&") {
+			if text[i-1] == '>' && oneOf(text, i, "&|") {
 				i++ // 2>&1 is not the end of the command
 			}
-			afterString = false
 			continue
 		}
 		// A quote: it opens a string, or it closes the one that the whole command stands in.
@@ -239,11 +311,20 @@ scan:
 			if after == len(text) || oneOf(text, after, " \t\n,;|&)]}") || (inside && oneOf(text, after, `\`)) {
 				break
 			}
-			if oneOf(text, after, `"'`) && !(afterString || oneOf(text, i-1, "$:,%") || oneOf(text, after+1, text[after-1:after])) {
+			if oneOf(text, after, `"'`) && !(fresh || oneOf(text, i-1, "$:,%") || oneOf(text, after+1, text[after-1:after])) {
 				break
 			}
 		}
 		end := stringEnd(text, i, slashes, text[after-1], shellSingleRe)
+		if end < 0 && starts && slashes == 0 {
+			long := longSingleRe
+			if text[i] == '"' {
+				long = longDoubleRe
+			}
+			if m := long.FindStringIndex(text[i:]); m != nil {
+				end = i + m[1]
+			}
+		}
 		if end < 0 {
 			end = after
 			if starts {
@@ -255,31 +336,68 @@ scan:
 	if i == at {
 		return noWord
 	}
-	between := betweenRe
-	if inside {
-		between = betweenWrittenRe
+	next := i
+	if m := closesRe.FindStringIndex(text[i:]); m != nil {
+		next += m[1]
+		if nextFieldRe.MatchString(text[next:]) {
+			return aWord{i, -1}
+		}
+	} else if oneOf(text, i, ",") {
+		next++
 	}
-	if gap := between.FindStringIndex(text[i:])[1]; gap > 0 {
-		return aWord{i, i + gap}
+	next += betweenWords(inside).FindStringIndex(text[next:])[1]
+	if next > i {
+		return aWord{i, next}
 	}
 	return aWord{i, -1}
 }
 
-// listItem reads the item at at of a list of arguments: ["redis-cli", "-a", "value"].
+func betweenWords(inside bool) *regexp.Regexp {
+	if inside {
+		return betweenWrittenRe
+	}
+	return betweenRe
+}
+
+// listItem reads the item at at of a list of arguments: ["redis-cli", "-h",
+// cfg["host"], "-a", "value"]. An item is a string or an expression.
 func listItem(text string, at int) aWord {
-	end := -1
-	if m := opensRe.FindStringSubmatchIndex(text[at:]); m != nil {
-		end = stringEnd(text, at+m[2], m[3]-m[2], text[at+m[4]], singleRe)
-		if end < 0 {
-			return aWord{lineEnd(text, at), -1}
+	end := at
+	for i := at; ; end = i {
+		for oneOf(text, i, " \t") {
+			i++
 		}
-	} else if m := bareItemRe.FindStringIndex(text[at:]); m != nil {
-		end = at + m[1]
-	} else {
+		if m := opensRe.FindStringSubmatchIndex(text[i:]); m != nil {
+			i = stringEnd(text, i+m[2], m[3]-m[2], text[i+m[4]], singleRe)
+			if i < 0 {
+				return aWord{lineEnd(text, at), -1}
+			}
+		} else if m := bareItemRe.FindStringIndex(text[i:]); m != nil {
+			i += m[1]
+		} else if m := groupRe.FindStringIndex(text[i:]); m != nil {
+			i += m[1]
+		} else {
+			break
+		}
+	}
+	return nextItem(text, at, end, toItemRe)
+}
+
+// yamlItem reads one of a list with one argument on a line: - redis-cli, - -a, - value.
+func yamlItem(text string, at int) aWord {
+	m := yamlItemRe.FindStringIndex(text[at:])
+	if m == nil {
 		return noWord
 	}
-	if gap := toItemRe.FindStringIndex(text[end:]); gap != nil {
-		return aWord{end, end + gap[1]}
+	return nextItem(text, at, at+m[1], toYAMLItemRe)
+}
+
+func nextItem(text string, at, end int, gap *regexp.Regexp) aWord {
+	if end == at {
+		return noWord
+	}
+	if m := gap.FindStringIndex(text[end:]); m != nil {
+		return aWord{end, end + m[1]}
 	}
 	return aWord{end, -1}
 }
@@ -324,9 +442,18 @@ func (tool *passwordTool) passwordFlag(word string) (found *toolFlag, cut int) {
 	return nil, 0
 }
 
+type wordForm int
+
+const (
+	shellForm wordForm = iota
+	listForm
+	yamlForm
+)
+
 type wordKey struct {
-	list, inside bool
-	at           int
+	form   wordForm
+	inside bool
+	at     int
 }
 
 type visitKey struct {
@@ -349,9 +476,12 @@ func (s *toolScan) read(key wordKey) aWord {
 	}
 	w, ok := s.words[key]
 	if !ok {
-		if key.list {
+		switch key.form {
+		case listForm:
 			w = listItem(s.text, key.at)
-		} else {
+		case yamlForm:
+			w = yamlItem(s.text, key.at)
+		default:
 			w = shellWord(s.text, key.at, key.inside)
 		}
 		s.words[key] = w
@@ -359,22 +489,36 @@ func (s *toolScan) read(key wordKey) aWord {
 	return w
 }
 
+type reading struct {
+	at  wordKey
+	met bool // the word that must come first has been read
+}
+
 // command collects where the passwords of one command are; at is the first
-// word after the tool's name.
+// word after the tool's name. A string that may hold flags of the same command
+// ("mysql " + " -pvalue", -ArgumentList "-uroot -pvalue") is read too.
 func (s *toolScan) command(tool *passwordTool, at wordKey) {
-	text, met, plain, before := s.text, len(tool.needs) == 0, true, ""
+	for more := []reading{{at, len(tool.needs) == 0}}; len(more) > 0; {
+		last := more[len(more)-1]
+		more = append(more[:len(more)-1], s.readWords(tool, last)...)
+	}
+}
+
+func (s *toolScan) readWords(tool *passwordTool, from reading) (more []reading) {
+	text, at, met, plain, before := s.text, from.at, from.met, true, ""
 	for at.at >= 0 {
-		// Two readings that meet at a word go on the same way: each word is read once per row of the table.
+		// Two readings that meet at a word in the same state go on the same way.
 		key := visitKey{tool.row, met, plain, at}
 		found := s.read(at)
 		if s.seen[key] || found.end < 0 {
-			return
+			return more
 		}
 		s.seen[key] = true
+		foundAt := at
 		start, stop := unquoted(text, at.at, found.end)
 		word := text[start:stop]
-		if slices.Contains(listEnds, word) || (slices.Contains(otherCommands, word) && !strings.HasPrefix(before, "-")) {
-			return
+		if slices.Contains(listEnds, word) || (word == "mkdir" && !strings.HasPrefix(before, "-")) {
+			return more // another command; docker exec mongo mkdir -p /data
 		}
 		at.at = found.next
 		following := at.at
@@ -390,14 +534,21 @@ func (s *toolScan) command(tool *passwordTool, at wordKey) {
 		}
 		if !met {
 			if word == "exec" && slices.Contains(tool.needs, "login") {
-				return // docker exec c login -p root: `login` is a program in the container
+				return more // docker exec c login -p root: `login` is a program in the container
 			}
 			met = slices.Contains(tool.needs, word)
 		} else if flag == nil && tool.names[0] == "sshpass" && !strings.HasPrefix(word, "-") && !slices.Contains([]string{"-P", "-f", "-d"}, before) {
-			return // the command that sshpass starts
+			return more // the command that sshpass starts
 		}
+		last := before
 		plain, before = plain && !strings.HasPrefix(word, "-"), word
 		if flag == nil {
+			inner := strings.TrimLeft(word, " \t")
+			if at.form == shellForm && start > foundAt.at && !runsStringRe.MatchString(last) &&
+				(len(inner) < len(word) || strings.Contains(word, " -") || (strings.HasPrefix(word, "-") && strings.Contains(word, " "))) {
+				foundAt.at = stop - len(inner)
+				more = append(more, reading{foundAt, met})
+			}
 			continue
 		}
 		if cut >= 0 {
@@ -420,6 +571,7 @@ func (s *toolScan) command(tool *passwordTool, at wordKey) {
 			}
 		}
 	}
+	return more
 }
 
 // maskTools masks the password argument of the tools in toolTable, on a
@@ -430,13 +582,17 @@ func maskTools(text string, counts map[string]int) string {
 	s := toolScan{text: text, words: map[wordKey]aWord{}, seen: map[visitKey]bool{}}
 	end, quote := -1, -1 // of the line, and its first quote
 	for _, run := range runRe.FindAllStringIndex(text, -1) {
-		if !oneOf(text, run[1], " \t\\\"'`^") {
+		if !oneOf(text, run[1], " \t\n\\\"'`^") {
 			continue
 		}
-		name := strings.TrimSuffix(strings.ToLower(text[run[0]:run[1]]), ".exe")
+		name, atLineStart := strings.ToLower(text[run[0]:run[1]]), run[0] == 0 || text[run[0]-1] == '\n'
+		if atLineStart {
+			name = strings.TrimPrefix(name, "-") // a line that a diff takes away
+		}
+		name = strings.TrimSuffix(name, ".exe")
 		tools := passwordTools[name]
-		if tools == nil && run[0] > 0 && text[run[0]-1] == '\\' && oneOf(name, 0, "nrt") {
-			tools = passwordTools[name[1:]] // after a line end written out, \nredis-cli
+		if tools == nil && !atLineStart && oneOf(text, run[0]-1, `\[;`) {
+			tools = passwordTools[name[len(writtenBeforeRe.FindString(name)):]]
 		}
 		if tools == nil {
 			continue
@@ -453,16 +609,16 @@ func maskTools(text string, counts map[string]int) string {
 		if m := opensRe.FindStringSubmatchIndex(text[at.at:]); m != nil && m[2] == 0 {
 			at.at += m[1]
 			if gap := toItemRe.FindStringIndex(text[at.at:]); gap != nil {
-				at.list = true
+				at.form = listForm
 				at.at += gap[1]
 			}
 		}
-		if !at.list {
-			between := betweenRe
-			if at.inside {
-				between = betweenWrittenRe
-			}
-			gap := between.FindStringIndex(text[at.at:])[1]
+		if m := toYAMLItemRe.FindStringIndex(text[at.at:]); m != nil && at.form == shellForm {
+			at.form = yamlForm
+			at.at += m[1]
+		}
+		if at.form == shellForm {
+			gap := betweenWords(at.inside).FindStringIndex(text[at.at:])[1]
 			if gap == 0 {
 				continue
 			}

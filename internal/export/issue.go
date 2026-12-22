@@ -89,7 +89,7 @@ const (
 	itemEnd = `\\{0,8}["']` + blanks + "," + blanks
 	// The next item may be a key of its own, "--with-token", "token": "value": then the value is that key's.
 	keyItem = `\\{0,8}["'][^"'\\\n]{1,80}\\{0,8}["'][ \t]*:[ \t]*(?:\n[ \t]*)?` // the value may stand on the next line
-	flagEnd = `(?:[ \t]+|` + itemEnd + "(?:" + keyItem + ")?)"                  // between a flag and its value
+	flagEnd = `(?:[ \t]+(?:\\{3}n[ \t]*)?|` + itemEnd + "(?:" + keyItem + ")?)" // between a flag and its value; \ and a line end may be written out
 )
 
 // knownTokens are token shapes known by their prefix alone: the common ones,
@@ -123,8 +123,8 @@ var knownTokens = "(?:" + strings.Join([]string{
 // Then, after the password arguments of toolTable, the token shapes that no
 // name announces, where a word does not run into them.
 var laterRes, hereRe, maskedAlreadyRe, uuidHeadRe = func() ([]*regexp.Regexp, *regexp.Regexp, *regexp.Regexp, *regexp.Regexp) {
-	edge := `(?:^|[^A-Za-z0-9_.-])` // the command word does not sit inside another word
-	rest := `[^\n;|&]{0,200}?`      // the rest of one command
+	edge := `(?:^|[^A-Za-z0-9_.-]|\\[nrt])` // the command word does not sit inside another word; it may follow a written-out line end
+	rest := `[^\n;|&]{0,200}?`              // the rest of one command
 	var readers []string
 	for _, w := range []string{"stdin", "login", "passw", "passphrase", "secret", "token", "credential", "kinit", "cryptsetup", "htpasswd", "ssh-add"} {
 		readers = append(readers, ci(w))
@@ -154,6 +154,20 @@ var laterRes, hereRe, maskedAlreadyRe, uuidHeadRe = func() ([]*regexp.Regexp, *r
 		regexp.MustCompile(`^[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-$`) // 24 characters
 }()
 
+// cis is one of the words, in any case.
+func cis(words ...string) string {
+	out := make([]string, len(words))
+	for i, w := range words {
+		out[i] = ci(w)
+	}
+	return strings.Join(out, "|")
+}
+
+// secretWords in a name say that its value is a secret.
+var secretWords = "(?:" + strings.Join([]string{ci("password"), ci("passwd"), ci("passphrase"), ci("secret"), ci("token"),
+	"(?:" + cis("api", "access", "private", "signing", "encryption", "auth", "account", "master", "database") + ")[_-]?" + ci("key"),
+	ci("cookie"), ci("session") + "[_-]?" + ci("id")}, "|") + ")"
+
 // maskRules: a pattern's first group, when it has one, is kept in front of
 // the replacement. A rule with no kind keeps its match as it is, so that no
 // later rule starts inside it. One pass over the text, leftmost match first, earlier
@@ -162,16 +176,6 @@ var laterRes, hereRe, maskedAlreadyRe, uuidHeadRe = func() ([]*regexp.Regexp, *r
 // Python's re gives the same matches and stays linear on long unbroken text.
 var maskRe, maskRules = func() (*regexp.Regexp, []maskRule) {
 	name := `[A-Za-z0-9_.-]{0,40}` // bounded: an unbroken run of any length is still read in linear time
-	cis := func(words ...string) string {
-		out := make([]string, len(words))
-		for i, w := range words {
-			out[i] = ci(w)
-		}
-		return strings.Join(out, "|")
-	}
-	secretWords := "(?:" + strings.Join([]string{ci("password"), ci("passwd"), ci("passphrase"), ci("secret"), ci("token"),
-		"(?:" + cis("api", "access", "private", "signing", "encryption") + ")[_-]?" + ci("key"),
-		ci("cookie"), ci("session") + "[_-]?" + ci("id")}, "|") + ")"
 	// Short names that only count right before the separator: DB_PASS=, Pwd=, sig=, auth= (not passed: or author:).
 	exactWords := "(?:" + cis("pass", "pwd", "signature", "sig", "auth") + ")"
 	// user, username, user.name, account_id ...: not user-agent or --user-data.
@@ -188,6 +192,9 @@ var maskRe, maskRules = func() (*regexp.Regexp, []maskRule) {
 	// "user:pass word", in quotes as a whole.
 	quotedPair := `(?:"[^"\\\n:]{1,64}:(?:[^"\\\n]|\\[^\n])*"|'[^'\n:]{1,64}:[^'\n]*'` +
 		`|\\{1,8}"[^"\\\n:]{1,64}:[^"\\\n]*(?:\\{1,8}[^"\\\n][^"\\\n]*)*\\{1,8}")`
+	// The same as an item of a list; "http://host" is not a pair.
+	listPair := `(?:"[^"\\\n:]{1,64}:(?:[^"\\\n/]|\\[^\n])(?:[^"\\\n]|\\[^\n])*"|'[^'\n:]{1,64}:[^'\n/][^'\n]*'` +
+		`|\\{1,8}"[^"\\\n:]{1,64}:[^"\\\n/][^"\\\n]*(?:\\{1,8}[^"\\\n][^"\\\n]*)*\\{1,8}")`
 	dashes := `-{4,5} ?`
 	keyWords := ` [A-Za-z0-9 ]{0,40}` + ci("private") + " " + ci("key") + `[A-Za-z0-9 ]{0,40} ?-{4,5}`
 	keyBlock := dashes + ci("begin") + keyWords
@@ -206,8 +213,9 @@ var maskRe, maskRules = func() (*regexp.Regexp, []maskRule) {
 		{kind: "private key", pattern: keyBlock + `[\s\S]*`, replacement: "<private key removed>"},
 		{kind: "private key", pattern: ci("private-lines") + `[\s\S]*`, replacement: "<private key removed>"},
 		{pattern: `://[^/ \t\n@:]{1,200}:[0-9]{1,5}/`}, // host:port/ is not a sign-in part
-		// A command whose name ends in password: the flag after it is not its value.
-		{pattern: `(?:add-(?:generic|internet)-password|ldappasswd)(?:[ \t]+|\\{0,8}["'][ \t\n]*,[ \t\n]*\\{0,8}["'])-`},
+		// A command whose name ends in password, or a user called __token__ or apikey: the flag after it is not its value.
+		{pattern: `(?:[A-Za-z0-9_][A-Za-z0-9_-]{0,40}-passwords?|ldappasswd)(?:[ \t]+|` + itemEnd + `\\{0,8}["'])-`},
+		{pattern: secretWords + name + itemEnd + `\\{0,8}["']-[A-Za-z]\\{0,8}["']`},
 		{kind: "secret", pattern: `(://)[^/ \t\n@]{0,100}:[^ \t\n]{0,300}@`, replacement: secret + "@"},
 		{kind: "secret", pattern: `(://)[^/ \t\n@]{1,200}@`, replacement: secret + "@"},
 		{kind: "secret", pattern: "(" + ci("authorization") + sep + ")" + value, replacement: secret},
@@ -222,9 +230,12 @@ var maskRe, maskRules = func() (*regexp.Regexp, []maskRule) {
 		{kind: "secret", pattern: `eyJ[A-Za-z0-9_-]{8,500}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]*`, replacement: secret},
 		{kind: "secret", pattern: "(--?" + name + secretWords + name + flagEnd + ")" + flagValue, replacement: secret},
 		{kind: "secret", pattern: "(--?" + name + exactWords + flagEnd + ")" + flagValue, replacement: secret},
-		{kind: "secret", pattern: `(-u[ \t]*)(?:` + quotedPair + `|[^ \t\n:]{1,64}:` + flagValue + ")", replacement: secret},
+		{kind: "secret", pattern: `(-u[ \t]*)(?:` + quotedPair + `|[^ \t\n:,]{1,64}:` + flagValue + ")", replacement: secret},
+		{kind: "secret", pattern: "(-u" + itemEnd + ")" + listPair, replacement: secret},
 		{kind: "secret", pattern: "(" + secretWords + name + sep + ")" + value, replacement: secret},
-		{kind: "secret", pattern: "(" + exactWords + sep + ")" + value, replacement: secret},
+		{kind: "secret", pattern: "((?:" + exactWords + "|" + ci("pw") + ")" + sep + ")" + value, replacement: secret},
+		// DATABASE_KEY=value: a variable whose name ends in _KEY, up to the end of the word.
+		{kind: "secret", pattern: "([A-Z0-9]_KEY" + sep + ")(?:" + quoted + "|" + escapedValue + `|[^ \t\n"';|&)\\=][^ \t\n"';|&)\\]*)`, replacement: secret},
 		// A header as a pair, 'X-Acme-Key', 'value', or as {"name": "Authorization", "value": "..."}.
 		// When the next item is a key, "token", "refresh_token": "...", the value is that key's.
 		{kind: "secret", pattern: "(" + pairName + itemEnd + keyItem + ")(?:" + pairValue + `|[{\[][^\n]*|[^ \t\n,;})\]]+)`, replacement: secret},

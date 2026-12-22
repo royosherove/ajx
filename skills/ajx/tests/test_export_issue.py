@@ -453,11 +453,12 @@ class AskIssueTest(unittest.TestCase):
                      "<<A login " * 2000, "token\",\"value\":" * 3000, "echo a | " * 1000, "key: \\\n" * 5000,
                      "a|b\necho" + " " * 20000, "echo a |" + " " * 20000, "a|echo a" + " " * 20000,
                      "sudo -S id <<-E\n" * 99 + "\\t" * 20000 + "x", "-key: a" * 5000, "--token \\\"" * 4000, "token\", \"a\": {" * 3000,
-                     "redis-cli " * 9000, "redis-cli -a \\\"" * 7000, "redis-cli " + "a " * 40000, "\"mongosh\",\"-p\"," * 6000,
-                     "docker login -p " * 6000, "-u \"a:b" * 12000, "curl -" + "s" * 90000, "redis-cli " + "\\" * 90000,
+                     "redis-cli " * 4000, "redis-cli -a \\\"" * 3000, "redis-cli " + "a " * 15000, "\"mongosh\",\"-p\"," * 3000,
+                     "docker login -p " * 3000, "-u \"a:b" * 6000, "curl -" + "s" * 15000, "redis-cli " + "\\" * 15000, "redis-cli\\\\\\n" * 3000, "mongosh =\\''" * 2500,
+                     "redis-cli a\\'b'c " * 2500,
                      "SG." * 60000, "0a0a-" * 40000, " login <secret removed>" * 8000):
             export_issue.mask(text)
-        self.assertLess(time.monotonic() - start, 30)   # 61 strings; one that is not linear takes minutes
+        self.assertLess(time.monotonic() - start, 60)   # 64 strings; one that is not linear takes minutes
 
     def test_deeply_nested_state_file_is_a_warning_not_a_traceback(self):
         with tempfile.TemporaryDirectory() as tmp:

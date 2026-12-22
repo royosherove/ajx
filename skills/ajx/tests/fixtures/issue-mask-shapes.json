@@ -2055,6 +2055,726 @@
   [
    "[\"bash\", \"-lc\", \"curl -u \\\"bob:{V} x\\\" https://x\"]",
    "[\"bash\", \"-lc\", \"curl -u <secret removed> https://x\"]"
+  ],
+  [
+   "ctr image pull -u 'bob:{V} W' https://x",
+   "ctr image pull -u <secret removed> https://x"
+  ],
+  [
+   "mysql_upgrade -p{V}",
+   "mysql_upgrade -p<secret removed>"
+  ],
+  [
+   "[\"mysql_upgrade\", \"-p{V}\"]",
+   "[\"mysql_upgrade\", \"-p<secret removed>\"]"
+  ],
+  [
+   "mariabackup -p{V}",
+   "mariabackup -p<secret removed>"
+  ],
+  [
+   "[\"mariabackup\", \"-p{V}\"]",
+   "[\"mariabackup\", \"-p<secret removed>\"]"
+  ],
+  [
+   "ncftpls -p {V}",
+   "ncftpls -p <secret removed>"
+  ],
+  [
+   "[\"ncftpls\", \"-p\", \"{V}\"]",
+   "[\"ncftpls\", \"-p\", <secret removed>]"
+  ],
+  [
+   "ncftpls -p{V}",
+   "ncftpls -p<secret removed>"
+  ],
+  [
+   "[\"ncftpls\", \"-p{V}\"]",
+   "[\"ncftpls\", \"-p<secret removed>\"]"
+  ],
+  [
+   "airflow -p {V}",
+   "airflow -p <secret removed>"
+  ],
+  [
+   "[\"airflow\", \"-p\", \"{V}\"]",
+   "[\"airflow\", \"-p\", <secret removed>]"
+  ],
+  [
+   "airflow -p{V}",
+   "airflow -p<secret removed>"
+  ],
+  [
+   "[\"airflow\", \"-p{V}\"]",
+   "[\"airflow\", \"-p<secret removed>\"]"
+  ],
+  [
+   "cbc-pillowfight -p {V}",
+   "cbc-pillowfight -p <secret removed>"
+  ],
+  [
+   "[\"cbc-pillowfight\", \"-p\", \"{V}\"]",
+   "[\"cbc-pillowfight\", \"-p\", <secret removed>]"
+  ],
+  [
+   "cbc-pillowfight -p{V}",
+   "cbc-pillowfight -p<secret removed>"
+  ],
+  [
+   "[\"cbc-pillowfight\", \"-p{V}\"]",
+   "[\"cbc-pillowfight\", \"-p<secret removed>\"]"
+  ],
+  [
+   "cbc-pillowfight -P {V}",
+   "cbc-pillowfight -P <secret removed>"
+  ],
+  [
+   "[\"cbc-pillowfight\", \"-P\", \"{V}\"]",
+   "[\"cbc-pillowfight\", \"-P\", <secret removed>]"
+  ],
+  [
+   "cbc-pillowfight -P{V}",
+   "cbc-pillowfight -P<secret removed>"
+  ],
+  [
+   "[\"cbc-pillowfight\", \"-P{V}\"]",
+   "[\"cbc-pillowfight\", \"-P<secret removed>\"]"
+  ],
+  [
+   "kcadm.bat set-password -p {V}",
+   "kcadm.bat set-password -p <secret removed>"
+  ],
+  [
+   "[\"kcadm.bat\", \"set-password\", \"-p\", \"{V}\"]",
+   "[\"kcadm.bat\", \"set-password\", \"-p\", <secret removed>]"
+  ],
+  [
+   "kcadm.bat set-password -p{V}",
+   "kcadm.bat set-password -p<secret removed>"
+  ],
+  [
+   "[\"kcadm.bat\", \"set-password\", \"-p{V}\"]",
+   "[\"kcadm.bat\", \"set-password\", \"-p<secret removed>\"]"
+  ],
+  [
+   "hub login -p {V}",
+   "hub login -p <secret removed>"
+  ],
+  [
+   "[\"hub\", \"login\", \"-p\", \"{V}\"]",
+   "[\"hub\", \"login\", \"-p\", <secret removed>]"
+  ],
+  [
+   "hub login -p{V}",
+   "hub login -p<secret removed>"
+  ],
+  [
+   "[\"hub\", \"login\", \"-p{V}\"]",
+   "[\"hub\", \"login\", \"-p<secret removed>\"]"
+  ],
+  [
+   "crictl --creds bob:{V}",
+   "crictl --creds <secret removed>"
+  ],
+  [
+   "[\"crictl\", \"--creds\", \"bob:{V}\"]",
+   "[\"crictl\", \"--creds\", <secret removed>]"
+  ],
+  [
+   "crictl --src-creds bob:{V}",
+   "crictl --src-creds <secret removed>"
+  ],
+  [
+   "[\"crictl\", \"--src-creds\", \"bob:{V}\"]",
+   "[\"crictl\", \"--src-creds\", <secret removed>]"
+  ],
+  [
+   "crictl --dest-creds bob:{V}",
+   "crictl --dest-creds <secret removed>"
+  ],
+  [
+   "[\"crictl\", \"--dest-creds\", \"bob:{V}\"]",
+   "[\"crictl\", \"--dest-creds\", <secret removed>]"
+  ],
+  [
+   "crictl --screds bob:{V}",
+   "crictl --screds <secret removed>"
+  ],
+  [
+   "[\"crictl\", \"--screds\", \"bob:{V}\"]",
+   "[\"crictl\", \"--screds\", <secret removed>]"
+  ],
+  [
+   "crictl --dcreds bob:{V}",
+   "crictl --dcreds <secret removed>"
+  ],
+  [
+   "[\"crictl\", \"--dcreds\", \"bob:{V}\"]",
+   "[\"crictl\", \"--dcreds\", <secret removed>]"
+  ],
+  [
+   "kustomize secret set --from-literal key={V}",
+   "kustomize secret set --from-literal key=<secret removed>"
+  ],
+  [
+   "[\"kustomize\", \"secret\", \"set\", \"--from-literal\", \"key={V}\"]",
+   "[\"kustomize\", \"secret\", <secret removed>, \"--from-literal\", \"key=<secret removed>\"]"
+  ],
+  [
+   "cargo config x.api_token {V}",
+   "cargo config x.api_token <secret removed>"
+  ],
+  [
+   "[\"cargo\", \"config\", \"x.api_token\", \"{V}\"]",
+   "[\"cargo\", \"config\", \"x.api_token\", <secret removed>]"
+  ],
+  [
+   "heroku config:set DB={V}",
+   "heroku config:set DB=<secret removed>"
+  ],
+  [
+   "[\"heroku\", \"config:set\", \"DB={V}\"]",
+   "[\"heroku\", \"config:set\", \"DB=<secret removed>\"]"
+  ],
+  [
+   "fly logs -t {V}",
+   "fly logs -t <secret removed>"
+  ],
+  [
+   "[\"fly\", \"logs\", \"-t\", \"{V}\"]",
+   "[\"fly\", \"logs\", \"-t\", <secret removed>]"
+  ],
+  [
+   "doppler x.api_token {V}",
+   "doppler x.api_token <secret removed>"
+  ],
+  [
+   "[\"doppler\", \"x.api_token\", \"{V}\"]",
+   "[\"doppler\", \"x.api_token\", <secret removed>]"
+  ],
+  [
+   "vault patch DB={V}",
+   "vault patch DB=<secret removed>"
+  ],
+  [
+   "[\"vault\", \"patch\", \"DB={V}\"]",
+   "[\"vault\", \"patch\", \"DB=<secret removed>\"]"
+  ],
+  [
+   "conan user -p{V}",
+   "conan user -p<secret removed>"
+  ],
+  [
+   "[\"conan\", \"user\", \"-p{V}\"]",
+   "[\"conan\", \"user\", \"-p<secret removed>\"]"
+  ],
+  [
+   "openssl -hmac {V}",
+   "openssl -hmac <secret removed>"
+  ],
+  [
+   "[\"openssl\", \"-hmac\", \"{V}\"]",
+   "[\"openssl\", \"-hmac\", <secret removed>]"
+  ],
+  [
+   "openssl -psk {V}",
+   "openssl -psk <secret removed>"
+  ],
+  [
+   "[\"openssl\", \"-psk\", \"{V}\"]",
+   "[\"openssl\", \"-psk\", <secret removed>]"
+  ],
+  [
+   "security set-keychain-password -o {V}",
+   "security set-keychain-password -o <secret removed>"
+  ],
+  [
+   "[\"security\", \"set-keychain-password\", \"-o\", \"{V}\"]",
+   "[\"security\", \"set-keychain-password\", \"-o\", <secret removed>]"
+  ],
+  [
+   "security set-keychain-password -o{V}",
+   "security set-keychain-password -o<secret removed>"
+  ],
+  [
+   "[\"security\", \"set-keychain-password\", \"-o{V}\"]",
+   "[\"security\", \"set-keychain-password\", \"-o<secret removed>\"]"
+  ],
+  [
+   "security set-keychain-password -p {V}",
+   "security set-keychain-password -p <secret removed>"
+  ],
+  [
+   "[\"security\", \"set-keychain-password\", \"-p\", \"{V}\"]",
+   "[\"security\", \"set-keychain-password\", \"-p\", <secret removed>]"
+  ],
+  [
+   "security set-keychain-password -p{V}",
+   "security set-keychain-password -p<secret removed>"
+  ],
+  [
+   "[\"security\", \"set-keychain-password\", \"-p{V}\"]",
+   "[\"security\", \"set-keychain-password\", \"-p<secret removed>\"]"
+  ],
+  [
+   "wlfreerdp3 /p:{V}",
+   "wlfreerdp3 /p:<secret removed>"
+  ],
+  [
+   "[\"wlfreerdp3\", \"/p:{V}\"]",
+   "[\"wlfreerdp3\", \"/p:<secret removed>\"]"
+  ],
+  [
+   "signtool /p {V}",
+   "signtool /p <secret removed>"
+  ],
+  [
+   "[\"signtool\", \"/p\", \"{V}\"]",
+   "[\"signtool\", \"/p\", <secret removed>]"
+  ],
+  [
+   "signtool -p {V}",
+   "signtool -p <secret removed>"
+  ],
+  [
+   "[\"signtool\", \"-p\", \"{V}\"]",
+   "[\"signtool\", \"-p\", <secret removed>]"
+  ],
+  [
+   "sendemail -xp {V}",
+   "sendemail -xp <secret removed>"
+  ],
+  [
+   "[\"sendemail\", \"-xp\", \"{V}\"]",
+   "[\"sendemail\", \"-xp\", <secret removed>]"
+  ],
+  [
+   "redis-cli -a {V}\nmongosh -p {V}",
+   "redis-cli -a <secret removed>\nmongosh -p <secret removed>"
+  ],
+  [
+   "ctr image pull -u bob:'{V}' https://x",
+   "ctr image pull -u <secret removed> https://x"
+  ],
+  [
+   "mysql -h \"$(kubectl get svc db -o jsonpath=\"{.spec.clusterIP}\")\" -u root -p{V}",
+   "mysql -h \"$(kubectl get svc db -o jsonpath=\"{.spec.clusterIP}\")\" -u root -p<secret removed>"
+  ],
+  [
+   "mysql -h \"$(jq -r \".h\" f)\" -uroot -p{V}",
+   "mysql -h \"$(jq -r \".h\" f)\" -uroot -p<secret removed>"
+  ],
+  [
+   "docker login -u \"$(cat \"u f\")\" -p {V} r",
+   "docker login -u \"$(cat \"u f\")\" -p <secret removed> r"
+  ],
+  [
+   "{\"command\":\"mysql -h \\\"$(cat \\\"a b\\\")\\\" -p{V}\"}",
+   "{\"command\":\"mysql -h \\\"$(cat \\\"a b\\\")\\\" -p<secret removed>\"}"
+  ],
+  [
+   "redis-cli -h \"$(cat \"h f\")\" -a {V}",
+   "redis-cli -h \"$(cat \"h f\")\" -a <secret removed>"
+  ],
+  [
+   "mongosh --eval \"$(cat \"my file.js\")\" -u a -p {V}",
+   "mongosh --eval \"$(cat \"my file.js\")\" -u a -p <secret removed>"
+  ],
+  [
+   "mysql -h \"${H:-\"a\"}\" -uroot -p{V}",
+   "mysql -h \"${H:-\"a\"}\" -uroot -p<secret removed>"
+  ],
+  [
+   "{\"command\":\"bash -c 'mysql -h '\\\"'\\\"'$H'\\\"'\\\"' -u root -p{V}'\"}",
+   "{\"command\":\"bash -c 'mysql -h '\\\"'\\\"'$H'\\\"'\\\"' -u root -p<secret removed>'\"}"
+  ],
+  [
+   "{\"command\":\"ssh h 'mysql -e '\\\\''select 1'\\\\'' -p{V}'\"}",
+   "{\"command\":\"ssh h 'mysql -e '\\\\''select 1'\\\\'' -p<secret removed>'\"}"
+  ],
+  [
+   "mysqldump ps -u root -p{V}",
+   "mysqldump ps -u root -p<secret removed>"
+  ],
+  [
+   "mysql -u root ssh -p{V}",
+   "mysql -u root ssh -p<secret removed>"
+  ],
+  [
+   "docker login ssh -p {V}",
+   "docker login ssh -p <secret removed>"
+  ],
+  [
+   "[\"mysql\", \"-h\", f\"{h}\", \"-p{V}\"]",
+   "[\"mysql\", \"-h\", f\"{h}\", \"-p<secret removed>\"]"
+  ],
+  [
+   "[\"redis-cli\", \"-h\", cfg[\"h\"], \"-a\", \"{V}\"]",
+   "[\"redis-cli\", \"-h\", cfg[\"h\"], \"-a\", <secret removed>]"
+  ],
+  [
+   "[\"redis-cli\", \"-h\", os.getenv(\"H\", \"l\"), \"-a\", \"{V}\"]",
+   "[\"redis-cli\", \"-h\", os.getenv(\"H\", \"l\"), \"-a\", <secret removed>]"
+  ],
+  [
+   "[\"redis-cli\", \"-h\", \"a\" + b, \"-a\", \"{V}\"]",
+   "[\"redis-cli\", \"-h\", \"a\" + b, \"-a\", <secret removed>]"
+  ],
+  [
+   "[\"redis-cli\", \"-h\", `${h}`, \"-a\", \"{V}\"]",
+   "[\"redis-cli\", \"-h\", `${h}`, \"-a\", <secret removed>]"
+  ],
+  [
+   "[\"docker\", \"login\", \"-u\", os.environ[\"U\"], \"-p\", \"{V}\"]",
+   "[\"docker\", \"login\", \"-u\", os.environ[\"U\"], \"-p\", <secret removed>]"
+  ],
+  [
+   "subprocess.run([\"mysql\", \"-h\", os.environ[\"H\"], \"-uroot\", \"-p{V}\"])",
+   "subprocess.run([\"mysql\", \"-h\", os.environ[\"H\"], \"-uroot\", \"-p<secret removed>\"])"
+  ],
+  [
+   "exec.Command(\"mysql\", \"-h\", os.Getenv(\"H\"), \"-uroot\", \"-p{V}\")",
+   "exec.Command(\"mysql\", \"-h\", os.Getenv(\"H\"), \"-uroot\", \"-p<secret removed>\")"
+  ],
+  [
+   "{\"command\":\"mysql -h h \\\\\\r\\n -p{V}\"}",
+   "{\"command\":\"mysql -h h \\\\\\r\\n -p<secret removed>\"}"
+  ],
+  [
+   "{\"command\":\"mysql -h h `\\n -p{V}\"}",
+   "{\"command\":\"mysql -h h `\\n -p<secret removed>\"}"
+  ],
+  [
+   "{\"command\":\"mysql -h h ^\\n -p{V}\"}",
+   "{\"command\":\"mysql -h h ^\\n -p<secret removed>\"}"
+  ],
+  [
+   "os.system(\"mysql -h \" + h[\"a\"] + \" -p{V} db\")",
+   "os.system(\"mysql -h \" + h[\"a\"] + \" -p<secret removed> db\")"
+  ],
+  [
+   "'mysql -h '.$h['a'].' -p{V} db'",
+   "'mysql -h '.$h['a'].' -p<secret removed> db'"
+  ],
+  [
+   "\"mysql -h #{h[\"a\"]} -p{V} db\"",
+   "\"mysql -h #{h[\"a\"]} -p<secret removed> db\""
+  ],
+  [
+   "\"mysql -h h\" \" -p{V}\"",
+   "\"mysql -h h\" \" -p<secret removed>\""
+  ],
+  [
+   "{\"command\":\"sshpass\",\"args\":[\"-p\",\"{V}\",\"ssh\",\"h\"]}",
+   "{\"command\":\"sshpass\",\"args\":[\"-p\",<secret removed>,\"ssh\",\"h\"]}"
+  ],
+  [
+   "{\"command\":\"sshpass\",\"args\":[\"-p{V}\",\"ssh\",\"h\"]}",
+   "{\"command\":\"sshpass\",\"args\":[\"-p<secret removed>\",\"ssh\",\"h\"]}"
+  ],
+  [
+   "{\"command\":\"redis-cli\",\"env\":{},\"args\":[\"-a\",\"{V}\"]}",
+   "{\"command\":\"redis-cli\",\"env\":{},\"args\":[\"-a\",<secret removed>]}"
+  ],
+  [
+   "{\"cmd\":\"mysql\",\"env\":{\"A\":\"b\"},\"args\":[\"-uroot\",\"-p{V}\"]}",
+   "{\"cmd\":\"mysql\",\"env\":{\"A\":\"b\"},\"args\":[\"-uroot\",\"-p<secret removed>\"]}"
+  ],
+  [
+   "{\"command\":[\"redis-cli\"],\"args\":[\"-a\",\"{V}\"]}",
+   "{\"command\":[\"redis-cli\"],\"args\":[\"-a\",<secret removed>]}"
+  ],
+  [
+   "[\"twine\",\"upload\",\"-u\",\"__token__\",\"-p\",\"{V}\",\"dist/*\"]",
+   "[\"twine\",\"upload\",\"-u\",\"__token__\",\"-p\",<secret removed>,\"dist/*\"]"
+  ],
+  [
+   "[\"ibmcloud\",\"login\",\"-u\",\"apikey\",\"-p\",\"{V}\"]",
+   "[\"ibmcloud\",\"login\",\"-u\",\"apikey\",\"-p\",<secret removed>]"
+  ],
+  [
+   "-redis-cli -a {V}",
+   "-redis-cli -a <secret removed>"
+  ],
+  [
+   "-mysql -uroot -p{V}",
+   "-mysql -uroot -p<secret removed>"
+  ],
+  [
+   "redis-cli -h $(hostname | head -1) -a {V}",
+   "redis-cli -h $(hostname | head -1) -a <secret removed>"
+  ],
+  [
+   "mysql -h $(cat h | head -1) -u root -p{V} db",
+   "mysql -h $(cat h | head -1) -u root -p<secret removed> db"
+  ],
+  [
+   "mysql -h `cat h | head -1` -u root -p{V} db",
+   "mysql -h `cat h | head -1` -u root -p<secret removed> db"
+  ],
+  [
+   "redis-cli &>/dev/null -a {V}",
+   "redis-cli &>/dev/null -a <secret removed>"
+  ],
+  [
+   "redis-cli -a $(echo {V})",
+   "redis-cli -a <secret removed>"
+  ],
+  [
+   "useradd -p $(openssl passwd -1 {V}) bob",
+   "useradd -p <secret removed> bob"
+  ],
+  [
+   "aws iam change-password --old-password {V} --new-password {V}",
+   "aws iam change-password --old-password <secret removed> --new-password <secret removed>"
+  ],
+  [
+   "aws cognito-idp change-password --previous-password {V} --proposed-password {V}",
+   "aws cognito-idp change-password --previous-password <secret removed> --proposed-password <secret removed>"
+  ],
+  [
+   "argocd account update-password --current-password {V} --new-password {V}",
+   "argocd account update-password --current-password <secret removed> --new-password <secret removed>"
+  ],
+  [
+   "security set-keychain-password -o {V} -p {V}",
+   "security set-keychain-password -o <secret removed> -p <secret removed>"
+  ],
+  [
+   "security add-generic-password -w {V} -a x",
+   "security add-generic-password -w <secret removed> -a x"
+  ],
+  [
+   "\\u001b[1msshpass -p {V} ssh h",
+   "\\u001b[1msshpass -p <secret removed> ssh h"
+  ],
+  [
+   "\\u001b[0;1mredis-cli -a {V}",
+   "\\u001b[0;1mredis-cli -a <secret removed>"
+  ],
+  [
+   "'mysql -e \"select \\\\\"a\\\\\"\" -uroot -p{V}'",
+   "'mysql -e \"select \\\\\"a\\\\\"\" -uroot -p<secret removed>'"
+  ],
+  [
+   "Start-Process mysql -ArgumentList \"-uroot -p{V}\"",
+   "Start-Process mysql -ArgumentList \"-uroot -p<secret removed>\""
+  ],
+  [
+   "Start-Process mysql -ArgumentList '-uroot','-p{V}'",
+   "Start-Process mysql -ArgumentList '-uroot','-p<secret removed>'"
+  ],
+  [
+   "mysql it's -p{V}",
+   "mysql it's -p<secret removed>"
+  ],
+  [
+   "mysql -h h\" -p{V}",
+   "mysql -h h\" -p<secret removed>"
+  ],
+  [
+   "mongosh mongodb://h/db?x=1&y=2 -u b -p {V}",
+   "mongosh mongodb://h/db?x=1&y=2 -u b -p <secret removed>"
+  ],
+  [
+   "{\"command\":\"tool --password \\\\\\n  {V} run\"}",
+   "{\"command\":\"tool --password \\\\\\n  <secret removed> run\"}"
+  ],
+  [
+   "[\"curl\",\"h\",\"-u\",\"bob:a b {V}\"]",
+   "[\"curl\",\"h\",\"-u\",<secret removed>]"
+  ],
+  [
+   "[\"curl\", \"-u\", \"bob:a b {V}\"]",
+   "[\"curl\", \"-u\", <secret removed>]"
+  ],
+  [
+   "{\"command\":\"redis-cli -a a\\\\ {V} ping\"}",
+   "{\"command\":\"redis-cli -a <secret removed> ping\"}"
+  ],
+  [
+   "{\"command\":\"cd /x\\necho {V} | sudo -S apt update\"}",
+   "{\"command\":\"cd /x\\necho <secret removed> | sudo -S apt update\"}"
+  ],
+  [
+   "{\"command\":\"cd /x\\necho bob:{V} | chpasswd\"}",
+   "{\"command\":\"cd /x\\necho <secret removed> | chpasswd\"}"
+  ],
+  [
+   "redis-cli -h h -ca {V}",
+   "redis-cli -h h -ca <secret removed>"
+  ],
+  [
+   "ab -kA bob:{V} http://x/",
+   "ab -kA <secret removed> http://x/"
+  ],
+  [
+   "http -va bob:{V} h",
+   "http -va <secret removed> h"
+  ],
+  [
+   "fly deploy -t {V}",
+   "fly deploy -t <secret removed>"
+  ],
+  [
+   "xcrun altool --upload-app -u b -p {V}",
+   "xcrun altool --upload-app -u b -p <secret removed>"
+  ],
+  [
+   "crictl pull --creds b:{V} img",
+   "crictl pull --creds <secret removed> img"
+  ],
+  [
+   "signtool sign /f c.pfx /p {V} x.exe",
+   "signtool sign /f c.pfx /p <secret removed> x.exe"
+  ],
+  [
+   "tailscale up --authkey {V}",
+   "tailscale up --authkey <secret removed>"
+  ],
+  [
+   "az storage blob list --account-key {V}",
+   "az storage blob list --account-key <secret removed>"
+  ],
+  [
+   "yt-dlp -u b -p {V} https://x",
+   "yt-dlp -u b -p <secret removed> https://x"
+  ],
+  [
+   "airflow users create -u a -p {V}",
+   "airflow users create -u a -p <secret removed>"
+  ],
+  [
+   "aws configure set aws_secret_access_key {V}",
+   "aws configure set aws_secret_access_key <secret removed>"
+  ],
+  [
+   "aws configure set aws_secret_access_key {V} --profile dev",
+   "aws configure set aws_secret_access_key <secret removed> --profile dev"
+  ],
+  [
+   "[\"aws\",\"configure\",\"set\",\"aws_secret_access_key\",\"{V}\"]",
+   "[\"aws\",\"configure\",\"set\",\"aws_secret_access_key\",<secret removed>]"
+  ],
+  [
+   "{\"command\":\"cd x\\naws configure set aws_session_token {V}\\nls\"}",
+   "{\"command\":\"cd x\\naws configure set aws_session_token <secret removed>\\nls\"}"
+  ],
+  [
+   "sh -c \"aws configure set aws_secret_access_key '{V}'\"",
+   "sh -c \"aws configure set aws_secret_access_key <secret removed>\""
+  ],
+  [
+   "gh secret set DEPLOY --body {V}",
+   "gh secret set DEPLOY --body <secret removed>"
+  ],
+  [
+   "kubectl create secret generic db --from-literal=pw={V}",
+   "kubectl create secret generic db --from-literal=pw=<secret removed>"
+  ],
+  [
+   "docker run -e DATABASE_KEY={V} img",
+   "docker run -e DATABASE_KEY=<secret removed>"
+  ],
+  [
+   "docker run -e \"DATABASE_KEY={V}\" -p 80:80 img",
+   "docker run -e \"DATABASE_KEY=<secret removed>"
+  ],
+  [
+   "[\"docker\",\"run\",\"-e\",\"DATABASE_KEY={V}\",\"img\"]",
+   "[\"docker\",\"run\",\"-e\",\"DATABASE_KEY=<secret removed>"
+  ],
+  [
+   "{\"command\":\"docker run -e DATABASE_KEY={V} img\\nls\"}",
+   "{\"command\":\"docker run -e DATABASE_KEY=<secret removed>"
+  ],
+  [
+   "export STRIPE_KEY={V}; ls",
+   "export STRIPE_KEY=<secret removed>; ls"
+  ],
+  [
+   "OPENAI_KEY='{V}' node x",
+   "OPENAI_KEY=<secret removed> node x"
+  ],
+  [
+   "env:\n  STRIPE_KEY: {V}",
+   "env:\n  STRIPE_KEY: <secret removed>"
+  ],
+  [
+   "{\"STRIPE_KEY\": \"{V}\"}",
+   "{\"STRIPE_KEY\": <secret removed>}"
+  ],
+  [
+   "npm config set //registry.npmjs.org/:_authToken {V}",
+   "npm config set //registry.npmjs.org/:_authToken <secret removed>"
+  ],
+  [
+   "git config --global github.token {V}",
+   "git config --global github.token <secret removed>"
+  ],
+  [
+   "poetry config pypi-token.pypi {V}",
+   "poetry config pypi-token.pypi <secret removed>"
+  ],
+  [
+   "setx API_TOKEN {V}",
+   "setx API_TOKEN <secret removed>"
+  ],
+  [
+   "setx API_TOKEN \"{V}\"",
+   "setx API_TOKEN <secret removed>"
+  ],
+  [
+   "fly secrets set DB={V} OTHER={V}",
+   "fly secrets set DB=<secret removed> OTHER=<secret removed>"
+  ],
+  [
+   "heroku config:set DB={V} -a app",
+   "heroku config:set DB=<secret removed> -a app"
+  ],
+  [
+   "vault kv put secret/x db={V}",
+   "vault kv put secret/x db=<secret removed>"
+  ],
+  [
+   "plink -pw {V} h",
+   "plink -pw <secret removed> h"
+  ],
+  [
+   "DB_PW={V} ./x",
+   "DB_PW=<secret removed>"
+  ],
+  [
+   "{\"command\":\"docker login -u b -p {V}\\nls\"}",
+   "{\"command\":\"docker login -u b -p <secret removed>\\nls\"}"
+  ],
+  [
+   "command:\n  - redis-cli\n  - -a\n  - {V}\n  - ping",
+   "command:\n  - redis-cli\n  - -a\n  - <secret removed>\n  - ping"
+  ],
+  [
+   "command:\n  - \"mysql\"\n  - \"-uroot\"\n  - \"-p{V}\"",
+   "command:\n  - \"mysql\"\n  - \"-uroot\"\n  - \"-p<secret removed>\""
+  ],
+  [
+   "mysql -e \"\nselect 1\n\" -p{V}",
+   "mysql -e \"\nselect 1\n\" -p<secret removed>"
+  ],
+  [
+   "mongosh --eval \"\ndb.x()\n\" -u a -p {V}",
+   "mongosh --eval \"\ndb.x()\n\" -u a -p <secret removed>"
+  ],
+  [
+   "mysql -h h \\\n  -u root \\\n  -p{V} x",
+   "mysql -h h \\\n  -u root \\\n  -p<secret removed> x"
+  ],
+  [
+   "doppler secrets set API_TOKEN {V}",
+   "doppler secrets set API_TOKEN <secret removed>"
+  ],
+  [
+   "[\"doppler\",\"secrets\",\"set\",\"API_TOKEN\",\"{V}\"]",
+   "[\"doppler\",\"secrets\",<secret removed>,\"API_TOKEN\",<secret removed>]"
   ]
  ],
  "kept": [
@@ -2122,6 +2842,32 @@
   "az webapp up -p plan1",
   "kubectl create configmap c --from-literal=mode=fast",
   "aws s3 cp a b",
-  "http --all example.com"
+  "http --all example.com",
+  "docker run -d --name mongo -p $PORT:27017 mongo",
+  "docker run -d --name mongo -p ${PORT}:27017 mongo:6",
+  "docker run --name mongo -p 127.0.0.1::27017 mongo",
+  "docker run --name mongo -p [::1]:80:80 mongo",
+  "find . | grep '\\.exe'",
+  "pattern \"\\.exe\" x",
+  "\\.exe x",
+  "aws configure set region eu-west-1",
+  "aws configure set output json --profile dev",
+  "git config --global user.name x",
+  "git config credential.helper store",
+  "npm config set registry https://registry.npmjs.org/",
+  "docker run -e DEBUG=1 -e MODE=fast -p 80:80 img",
+  "gh secret list",
+  "kubectl get secret db -o yaml",
+  "heroku config:get DB",
+  "vault kv get secret/x",
+  "KEY=x; monkey=1; keyboard=us",
+  "fly deploy --remote-only",
+  "[\"git\",\"push\",\"-u\",\"https://x/y\"]",
+  "[\"mongosh --version\",\"ssh -p 22 host\"]",
+  "- run mongosh\n- mkdir -p x",
+  "PRIMARY KEY (id), FOREIGN KEY (x)",
+  "redis-cli get key",
+  "gcloud config set project p1",
+  "docker exec mongo sh -c 'cp -p a b'"
  ]
 }
