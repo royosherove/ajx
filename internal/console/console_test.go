@@ -1450,13 +1450,13 @@ func TestOpenReusesTheBackgroundServerAndStopEndsIt(t *testing.T) {
 		t.Fatalf("server info %v", info)
 	}
 	found := false
-	for _, c := range ListConsoles() {
+	for _, c := range mustList(t) {
 		if c["pid"] == first["pid"] {
 			found = c["url"] == first["url"] && c["trial"] == d.trial
 		}
 	}
 	if !found {
-		t.Fatalf("list %v", ListConsoles())
+		t.Fatalf("list %v", mustList(t))
 	}
 	view, _ := Since(d.trial, 0, false)
 	if util.Get(view, "console", "running") != true || !strings.HasSuffix(util.S(util.Get(view, "console", "results_url")), "&tab=results") {
@@ -1492,7 +1492,7 @@ func TestStopAllStopsEveryConsoleServerAndNoRun(t *testing.T) {
 		pids = append(pids, util.Int(info["pid"], 0))
 	}
 	var ours []M
-	for _, c := range ListConsoles() {
+	for _, c := range mustList(t) {
 		for _, p := range pids {
 			if c["pid"] == p {
 				ours = append(ours, c)
@@ -1503,7 +1503,7 @@ func TestStopAllStopsEveryConsoleServerAndNoRun(t *testing.T) {
 		t.Fatalf("ours %v", ours)
 	}
 	saved := listConsoles
-	listConsoles = func() []M { return ours } // never touch consoles outside the test
+	listConsoles = func() ([]M, error) { return ours, nil } // never touch consoles outside the test
 	defer func() { listConsoles = saved }()
 	told := 0
 	before := func(consoles []M) {
@@ -1514,7 +1514,7 @@ func TestStopAllStopsEveryConsoleServerAndNoRun(t *testing.T) {
 			}
 		}
 	}
-	results := StopAll(before)
+	results := mustStopAll(t, before)
 	if len(results) != 2 || results[0].Outcome != "stopped" || results[1].Outcome != "stopped" || told != 2 {
 		t.Fatalf("results %+v, told of %d", results, told)
 	}

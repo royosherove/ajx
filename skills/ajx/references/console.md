@@ -59,7 +59,13 @@ end with one console too, and both print its link.
 A console can lose its `.ajx-console/server.json` while it runs, for example to `git clean -fdx`. Its
 link then cannot be printed again, so the next `ajx console open` stops that console and starts a new
 one; runs keep going. When the old one cannot be stopped, no new one is started and the command
-exits with code 2 and names the process.
+exits with code 2 and names the process. (Where `ps` cannot be read, `open` cannot see the old one
+and starts a new one beside it.) A copy of a trial folder gets a console of its own.
+
+A folder can hold more than one trial file, but one console at a time, and its page shows and starts
+only the file it was opened for. While the console of `trial.toml` runs, `ajx console open
+trials/my-cli/b.toml` starts none, names the process and the file it serves, and exits with code 2:
+stop that one first.
 
 Closing the page, the terminal or the chat never stops a run. Runs started from the page use the
 environment of the process that opened the console, including its credential variables.
@@ -256,7 +262,8 @@ ajx console stop --all           # every console (same as: ajx console stop all)
 `ajx console stop <trial>` looks for the trial's consoles in `.ajx-console/server.json` and in the
 process table, by the trial's folder, and looks again after the wait. So `console stopped; runs keep
 going` and `no console was running for this trial` (both exit code 0) mean that none is left, also
-after `git clean -fdx` removed `.ajx-console`. It stops every console of the folder. A console it could
+after `git clean -fdx` removed `.ajx-console`. Given a folder it stops the console of any trial file in
+it. Given a trial file it leaves the console of another file in the folder alone and says so. A console it could
 not stop makes the exit code 2, and the message names the process:
 
 - `console: not stopped: process <pid> is a console of this trial and still runs after the signal (a
@@ -264,16 +271,18 @@ not stop makes the exit code 2, and the message names the process:
 - `... process <pid> is a console of this trial, and the signal was refused ...`
 - `... process <pid> names this trial as a console does, but could not be proven to be one, so it got
   no signal ...`: a console started by a program under another name or with a space in its path, or a
-  wrapper that shows a console's command line. Look at the process, and end it yourself if it is one.
-- `console: the process table (`ps`) could not be read, so it is not known whether a console of this
-  trial still runs`
+  program (not a shell) that shows a console's command line. Look at the process, and end it yourself if it is one.
+- `console: the process table could not be read (...), so it is not known which consoles run`. On Linux
+  `/proc` stands in for a missing `ps`, so this needs a system without both. `ajx console list` and
+  `--all` say the same and exit with code 2.
 
 The process that `server.json` names gets a signal only after proving it is the console of that trial's
 folder. (One found in the process table must pass the test of `ajx console list` below.) The process
 table must show it as an `ajx console` process. Then either the server on the recorded port answers with this folder's session key, as that process, serving a trial in this
 folder; or, failing that, its command line is `ajx console serve` with an absolute trial path in
 this folder. A console that answers but serves a trial elsewhere is this folder's only when
-no folder it names still has a `server.json` for it (the folder was moved, not copied). Otherwise
+that trial is gone and no folder it names still has a `server.json` for it (the folder was moved,
+not copied). Otherwise
 no signal is sent and the command exits with code 2:
 
 - The process table does not show the process as a console (usually a left-over
@@ -281,8 +290,8 @@ no signal is sent and the command exits with code 2:
   No signal was sent and the stale file was removed. ...`
 - The process is a console, but not provably this folder's (another folder's, or one that does
   not answer and was started by hand with a relative path, was started in the foreground by an
-  ajx older than this rule, or was moved), or `ps`
-  cannot be run or says nothing about it: `console: ... names process
+  ajx older than this rule, or was moved), or neither
+  `ps` nor `/proc` says anything about it: `console: ... names process
   <pid>, which could not be proven to be this trial's console ... No signal was sent and the file
   was kept. ...` Find it with `ajx console list`.
 

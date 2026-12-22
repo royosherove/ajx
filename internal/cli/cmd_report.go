@@ -400,6 +400,9 @@ func consoleOpen(trial string, o consoleOpenOpts) (int, error) {
 		return 2, err
 	}
 	where := shortHome(filepath.Dir(tf))
+	if filepath.Base(tf) != "trial.toml" {
+		where = shortHome(tf) // the folder alone would name its trial.toml
+	}
 	outf("AJX Console: %s\n", util.Str(info["url"]))
 	started, stops := "Already running in the background", "it stops after 30 idle minutes or with"
 	if util.Truthy(info["started"]) {
@@ -414,7 +417,11 @@ func consoleOpen(trial string, o consoleOpenOpts) (int, error) {
 	outln("Closing the page, this terminal or the chat never stops a run.")
 	outf("Agents catch up with: ajx console since %s --cursor 0\n", where)
 	others := 0
-	for _, c := range console.ListConsoles() {
+	consoles, err := console.ListConsoles()
+	if err != nil {
+		outf("Other consoles were not counted: %s\n", err.Error())
+	}
+	for _, c := range consoles {
 		if util.Int(c["pid"], -1) != util.Int(info["pid"], -2) {
 			others++
 		}
@@ -477,13 +484,18 @@ func cmdConsole(ns *Namespace) (int, error) {
 		}
 		if all {
 			asJSON := ns.Bool("json")
-			results := stopAllConsoles(func(consoles []console.M) { announceStopAll(consoles, asJSON) })
+			results, err := stopAllConsoles(func(consoles []console.M) { announceStopAll(consoles, asJSON) })
+			if err != nil {
+				return 2, err
+			}
 			return reportStopAll(results, asJSON), nil
 		}
 		if trial == "" {
-			running := console.ListConsoles()
+			running, err := console.ListConsoles()
 			msg := "console stop: name a trial, or stop every console with: ajx console stop --all"
-			if len(running) > 0 {
+			if err != nil {
+				msg += " (how many run is not known: " + err.Error() + ")"
+			} else if len(running) > 0 {
 				msg += fmt.Sprintf(" (%d running; see ajx console list)", len(running))
 			} else {
 				msg += " (none is running)"
@@ -497,11 +509,18 @@ func cmdConsole(ns *Namespace) (int, error) {
 		if stopped {
 			outln("console stopped; runs keep going")
 		} else {
-			outln("no console was running for this trial")
+			line := "no console was running for this trial"
+			if pid, other := console.OtherConsole(trial); pid != 0 {
+				line += fmt.Sprintf("; process %d serves another trial file of the folder and goes on: %s", pid, other)
+			}
+			outln(line)
 		}
 		return 0, nil
 	case "list":
-		consoles := console.ListConsoles()
+		consoles, err := console.ListConsoles()
+		if err != nil {
+			return 2, err
+		}
 		if ns.Bool("json") {
 			list := make([]any, 0, len(consoles))
 			for _, c := range consoles {

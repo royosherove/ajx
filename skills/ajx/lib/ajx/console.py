@@ -14,6 +14,7 @@ import fcntl
 import hmac
 import http.client
 import http.server
+import itertools
 import json
 import os
 import re
@@ -142,8 +143,16 @@ def _ps_env():
 
 
 def _ps_command(pid):
-    """pid's command line from the process table; "" when there is no such process, None when `ps`
-    cannot tell."""
+    """pid's command line from the process table; "" when there is no such process, None when neither
+    `ps` nor /proc can tell."""
+    text = _ps_one(pid)
+    if not text and _proc_row(os.getpid()):
+        row = _proc_row(pid)
+        return row[0] if row else ""
+    return text
+
+
+def _ps_one(pid):
     try:
         # -ww: without it `ps` cuts the line to $COLUMNS, also when its output is a pipe.
         res = subprocess.run(["ps", "-ww", "-o", "command=", "-p", str(int(pid))], capture_output=True,
@@ -151,6 +160,49 @@ def _ps_command(pid):
     except (OSError, ValueError, subprocess.TimeoutExpired):
         return None
     return res.stdout.strip()
+
+
+_PROC = Path("/proc")   # stands in for `ps` on a Linux system that has none (slim images); macOS has no such folder
+
+
+def _proc_row(pid):
+    """(command line, state letter, effective user) of pid from /proc, or None when there is no such process."""
+    try:
+        folder = _PROC / str(int(pid))
+        status = dict(line.partition(":")[::2] for line in (folder / "status").read_text("utf-8", "replace").splitlines())
+        state, uid = status["State"].split()[0], status["Uid"].split()[1]
+    except (OSError, ValueError, KeyError, IndexError, TypeError):
+        return None
+    try:
+        command = (folder / "cmdline").read_bytes().rstrip(b"\0").replace(b"\0", b" ").decode("utf-8", "replace")
+    except OSError:
+        command = ""
+    command = (command or f"[{status.get('Name', '').strip()}]") + (" <defunct>" if state.startswith("Z") else "")
+    return re.sub(r"[\x00-\x1f\x7f]", "?", command), state, uid   # one row is one line, as `ps` prints it
+
+
+def _proc_elapsed(pid, uptime):
+    """How long pid has run, as `ps` writes it: [[days-]hours:]minutes:seconds."""
+    try:
+        ticks = int((_PROC / str(pid) / "stat").read_bytes().rpartition(b")")[2].split()[19])
+        s = max(0, int(uptime - ticks / os.sysconf("SC_CLK_TCK")))
+    except (OSError, ValueError, IndexError):
+        s = 0
+    return ((f"{s // 86400}-" if s >= 86400 else "") + (f"{s // 3600 % 24:02}:" if s >= 3600 else "")
+            + f"{s // 60 % 60:02}:{s % 60:02}")
+
+
+def _proc_table():
+    """The process table as _list_ps gives it, read from /proc; None when this very process is not in it."""
+    try:
+        pids = sorted(int(p.name) for p in _PROC.iterdir() if re.fullmatch("[0-9]+", p.name, re.ASCII))
+        uptime = float((_PROC / "uptime").read_text().split()[0])
+    except (OSError, ValueError, IndexError):
+        return None
+    rows = {pid: row for pid in pids if (row := _proc_row(pid))}
+    if os.getpid() not in rows:
+        return None
+    return "".join(f"{pid} {uid} {state} {_proc_elapsed(pid, uptime)} {command}\n" for pid, (command, state, uid) in rows.items())
 
 
 def _is_ajx(pid, verb):
@@ -2408,7 +2460,12 @@ def server_info(trial):
     info = read_json(_server_path(trial), None)
     if not isinstance(info, dict) or not _alive(info.get("pid")) or not info.get("port"):
         return None
-    return info if _ping(info) else None
+    answer = _ping_identity(info)
+    if answer is None:
+        return None
+    # It may serve another trial file of the folder, or the folder that this one is a copy of.
+    at = str(answer.get("trial") or "")
+    return info if not os.path.isabs(at) or _same_trial(at, trial) else None
 
 
 class _LoopbackServer(http.server.ThreadingHTTPServer):
@@ -2623,7 +2680,10 @@ def _served_path(text):
     """The trial named after `console serve` on a command line, or ""."""
     if not text or " console serve " not in f" {text} ":
         return ""
-    return f" {text} ".split(" console serve ", 1)[1].rsplit(" --port", 1)[0].strip()
+    path = f" {text} ".split(" console serve ", 1)[1].rsplit(" --port", 1)[0].strip()
+    while path.endswith((" --foreground", " --open")):   # typed by hand, without --port
+        path = path.rsplit(" --", 1)[0].strip()
+    return path
 
 
 def _served_by(pid):
@@ -2646,6 +2706,46 @@ def _in_folder(served, trial):
         return os.path.isabs(served) and _same_folder(_folder_of(served), trial.parent)
     except (OSError, ValueError, RuntimeError):
         return False
+
+
+def _same_trial(served, trial):
+    """Whether served, as in _in_folder, is this very trial file and not another one in its folder. A
+    served file that is gone was renamed: the console counts as that of any trial in the folder."""
+    if not _in_folder(served, trial):
+        return False
+    if os.path.isdir(served):
+        served = os.path.join(served, "trial.toml")
+    try:
+        there = os.stat(served)
+    except OSError:
+        return True
+    try:
+        return os.path.samestat(there, os.stat(trial))
+    except OSError:
+        return False
+
+
+def _serves_other(pid, info, trial):
+    """The trial file that pid, a console of trial's folder, serves when it is another one than trial, or ""."""
+    served = _served_by(pid)[0]
+    if not os.path.isabs(served):   # a foreground console of an older ajx
+        served = str((info or {}).get("trial") or "")
+    return served if _in_folder(served, trial) and not _same_trial(served, trial) else ""
+
+
+def other_console(trial):
+    """The console that serves another trial file of trial's folder, as (pid, that file), or (0, ""). The
+    folder has room for one console (.ajx-console), and its page shows, starts and edits only its own
+    file."""
+    trial = trial_file(trial)
+    info = _server_file(trial)
+    pid = _live_pid(info)
+    if pid is not None:
+        other = _serves_other(pid, info, trial)
+        if other and _is_this_console(pid, info, trial)[0]:
+            return pid, other
+    return next(((p, served) for p, _, served in _scan_consoles() or []
+                 if _in_folder(served, trial) and not _same_trial(served, trial)), (0, ""))
 
 
 def _same_folder(a, b):
@@ -2680,8 +2780,8 @@ def _is_this_console(pid, info, trial):
     It answers: the server on the recorded port accepts the recorded session key (random, kept in this
     user-only file) and answers as pid, serving a trial in this folder. A reused pid does not answer
     so. When it serves a trial elsewhere, the folder was copied or moved: it is this folder's console
-    only when no folder it names (in its answer, on its command line) still has a server.json for pid;
-    a copied folder's original still has.
+    only when the trial it serves is no longer there and no folder it names (in its answer, on its
+    command line) still has a server.json for pid; a copied folder's original still has one of the two.
     It is silent (busy or hung): its command line is `ajx console serve` with an absolute trial path in
     this folder.
     The second result is False when pid is no console at all, True when it is, None when that cannot
@@ -2698,7 +2798,7 @@ def _is_this_console(pid, info, trial):
             there = _folder_of(at)
             if _same_folder(there, trial.parent):
                 return True, True
-            if not _claims(there, pid) and not (os.path.isabs(served) and _claims(_folder_of(served), pid)):
+            if not os.path.isfile(at) and not _claims(there, pid) and not (os.path.isabs(served) and _claims(_folder_of(served), pid)):
                 return True, True
         except (OSError, ValueError, RuntimeError):
             pass
@@ -2744,12 +2844,14 @@ def _server_file(trial):
 
 
 def stop_console(trial, timeout=5):
-    """Stop every console server of this trial's folder (never a run); False when none was running. It
-    looks in server.json and in the process table (server.json may be gone, or name only the newest one),
+    """Stop every console server of this trial (never a run); False when none was running. A trial folder
+    means every trial file in it; a trial file leaves a console that serves another file of the folder
+    alone. It looks in server.json and in the process table (server.json may be gone, or name only the newest one),
     and looks again after the wait, so True and False both mean that none is left. Only a process proven
     to be such a server is signalled: when server.json names a live process that is not, ConsoleError
     says so (the file is removed when that process is no console). A console that could not be stopped is
     a ConsoleError too."""
+    ours = _in_folder if Path(trial).expanduser().is_dir() else _same_trial
     trial = trial_file(trial)
     path = _server_path(trial)
     info = _server_file(trial)
@@ -2768,7 +2870,9 @@ def stop_console(trial, timeout=5):
             stale = ConsoleError(f"{path} named process {pid}, which is not this trial's console. No signal was "
                                  "sent and the stale file was removed. See what is running with: ajx console list")
             pid = None
-    stopped = _stop_serving(trial, pid, timeout)
+        elif (other := _serves_other(pid, info, trial)) and not ours(other, trial):
+            pid = None
+    stopped = _stop_serving(trial, pid, ours, timeout)
     if not stopped and stale:
         raise stale
     return stopped > 0
@@ -2778,14 +2882,17 @@ class _NoTable(ConsoleError):
     """Nobody can say which consoles run."""
 
     def __init__(self):
-        super().__init__("the process table (`ps`) could not be read, so it is not known whether a console of this "
-                         "trial still runs")
+        super().__init__("the process table could not be read (`ps` failed, and there is no /proc), so it is not known "
+                         "which consoles run")
 
 
-def _stop_serving(trial, first, timeout=5):
-    """Stop `first` (a pid proven to be a console of trial's folder, or None) and every console the
-    process table shows for that folder, until a look after the wait finds no other. Returns how many it
-    stopped; ConsoleError names each process that is left."""
+_STOP_ROUNDS = 5   # something that starts a new console each time must not hold the command forever
+
+
+def _stop_serving(trial, first, ours, timeout=5):
+    """Stop `first` (a pid proven to be a console of the trial, or None) and every console in the process
+    table whose path is ours(path, trial), until a look after the wait finds no other (at most
+    _STOP_ROUNDS times). Returns how many it stopped; ConsoleError names each process that is left."""
     sent, left, seen, waited = [], [], {os.getpid()}, 0
 
     def term(pid):
@@ -2801,7 +2908,7 @@ def _stop_serving(trial, first, timeout=5):
 
     if first is not None:
         term(first)
-    while True:
+    for turn in itertools.count(1):
         for pid in sent[waited:]:
             _await_end(pid, timeout)
         waited = len(sent)
@@ -2810,7 +2917,7 @@ def _stop_serving(trial, first, timeout=5):
             raise _NoTable()
         unsure = []
         for pid, _, served, proven in consoles:
-            if pid in seen or not _in_folder(served, trial):
+            if pid in seen or not ours(served, trial):
                 continue
             if not proven:
                 unsure.append(f"process {pid} names this trial as a console does, but could not be proven to be one, "
@@ -2819,7 +2926,9 @@ def _stop_serving(trial, first, timeout=5):
             still = _still_console(pid, served)
             if still is None:
                 raise _NoTable()
-            if still:
+            if still and turn > _STOP_ROUNDS:
+                left.append(f"process {pid} is a console of this trial that started while others were being stopped")
+            elif still:
                 term(pid)
         if waited == len(sent):
             left += unsure
@@ -2856,23 +2965,29 @@ def _still_runs(pid):
 
 
 def _clear_unreachable(trial):
-    """Stop the consoles that serve trial though none answers for it, before a new one starts. When the
+    """Stop the consoles that serve trial though none answers for it, before a new one starts, and refuse
+    while another trial file of the folder has a console. When the
     process table cannot be read, or server.json names a process that is not provably this trial's, that
     says nothing and the new one starts."""
+    pid, other = other_console(trial)
+    if pid:
+        raise ConsoleError(f"the console of another trial file runs in this folder: process {pid} serves {other}. A folder "
+                           f"has one console at a time, so none was started for {trial}. Stop that one first: "
+                           f"ajx console stop {other}")
     info = _server_file(trial)
     pid = _live_pid(info)
     if pid is not None and not _is_this_console(pid, info, trial)[0]:
         pid = None
     try:
-        _stop_serving(trial, pid)
+        _stop_serving(trial, pid, _same_trial)
     except _NoTable:
         pass
     except ConsoleError as exc:
-        raise ConsoleError(f"no new console was started, because the one before it was {exc}") from None
+        raise ConsoleError(f"no new console was started, because one may still serve this trial: {exc}") from None
 
 
 def _list_ps():
-    """The process table, one `pid uid stat etime command` row per process; None when `ps` cannot tell.
+    """The process table, one `pid uid stat etime command` row per process; None when neither `ps` nor /proc can tell.
     -ww: without it `ps` cuts each row to $COLUMNS (and BSD `ps` to the terminal width), also when its
     output is a pipe, and a cut row hides a console. A table without this very process is not the whole
     table."""
@@ -2880,9 +2995,9 @@ def _list_ps():
         res = subprocess.run(["ps", "-axww", "-o", "pid=,uid=,stat=,etime=,command="], capture_output=True,
                              encoding="utf-8", errors="replace", timeout=10, env=_ps_env())
     except (OSError, subprocess.TimeoutExpired):
-        return None
+        return _proc_table()
     whole = res.returncode == 0 and re.search(rf"^ *{os.getpid()} ", res.stdout, re.MULTILINE)
-    return res.stdout if whole else None   # as the Go CLI: a failed `ps` tells nothing
+    return res.stdout if whole else _proc_table()   # as the Go CLI: a failed `ps` tells nothing
 
 
 def _console_argv(command):
@@ -2918,6 +3033,9 @@ def _proven_console(pid, command, trial):
     return _pid_of(info) == pid and _is_this_console(pid, info, Path(trial))[0]
 
 
+_SHELLS = ("sh", "bash", "dash", "ash", "zsh", "ksh", "fish")
+
+
 def _scan_consoles(known=0):
     """The console servers of the current user in the process table, as (pid, elapsed, trial): rows of
     other users, zombies and look-alikes are left out. None when the process table could not be read.
@@ -2941,18 +3059,27 @@ def _scan_table(known=0):
         if not 1 < pid <= _PID_MAX or int(parts[1]) != os.geteuid() or parts[2].startswith("Z"):
             continue
         trial = _served_path(command)
-        if trial:
-            found.append((pid, parts[3], trial, pid == known or _proven_console(pid, command, trial)))
+        if not trial:
+            continue
+        proven = pid == known or _proven_console(pid, command, trial)
+        if not proven and os.path.basename(command.split()[0]).removeprefix("-") in _SHELLS:
+            continue   # a script that shows a console's command line: surely no console
+        found.append((pid, parts[3], trial, proven))
     return found
 
 
 def list_consoles():
-    """Console servers running for this user: [{pid, elapsed, trial, short, url, started_at}]."""
+    """Console servers running for this user: [{pid, elapsed, trial, short, url, started_at}]. short is the
+    folder, or the trial file when it is not trial.toml. ConsoleError when nobody can tell."""
     found = []
-    for pid, elapsed, trial in _scan_consoles() or []:
+    consoles = _scan_consoles()
+    if consoles is None:
+        raise _NoTable()
+    for pid, elapsed, trial in consoles:
         info = read_json(Path(trial).parent / STATE_DIR / "server.json", {})
         info = info if isinstance(info, dict) else {}
-        found.append({"pid": pid, "elapsed": elapsed, "trial": trial, "short": _short(Path(trial).parent),
+        found.append({"pid": pid, "elapsed": elapsed, "trial": trial,
+                      "short": _short(Path(trial) if Path(trial).name != "trial.toml" else Path(trial).parent),
                       "url": info.get("url") if _pid_of(info) == pid else None, "started_at": info.get("started_at")})
     return found
 

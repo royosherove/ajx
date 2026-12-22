@@ -151,7 +151,7 @@ func TestAFrozenConsoleIsNeverCalledStopped(t *testing.T) {
 		t.Fatalf("stop said %v, %v", ok, err)
 	}
 	info, err := OpenConsole(d.trial, OpenOpts{})
-	if err == nil || !strings.Contains(err.Error(), fmt.Sprintf("no new console was started, because the one before it was not stopped: process %d ", pid)) {
+	if err == nil || !strings.Contains(err.Error(), fmt.Sprintf("no new console was started, because one may still serve this trial: not stopped: process %d ", pid)) {
 		t.Fatalf("open said %v, %v", info, err)
 	}
 	if err := syscall.Kill(pid, syscall.SIGCONT); err != nil {
@@ -175,20 +175,22 @@ func TestStopSignalsOnlyConsolesOfExactlyThisTrial(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(folder, "second.toml"), nil, 0o644); err != nil {
 		t.Fatal(err)
 	}
-	pids := deadPids(t, 13)
+	pids := deadPids(t, 15)
 	var table strings.Builder
 	for i, row := range []struct {
 		uid     int
 		command string
 	}{
 		{me, "/usr/local/bin/ajx console serve " + d.trial + " --port 0"},
-		{me, "/usr/bin/python3 -I /s/bin/ajx console serve " + folder + "/second.toml --port 7001 --foreground"},
+		{me, "/usr/bin/python3 -I /s/bin/ajx console serve " + folder + " --port 7001 --foreground"},
 		{me, "/usr/bin/python3 /s/bin/ajx-python console serve " + d.trial + " --port 0 --foreground --open"},
 		// No signal for these:
 		{me, "/usr/local/bin/ajx console serve " + folder + "2/trial.toml --port 0"},
 		{me, "/usr/local/bin/ajx console serve " + folder + " b/trial.toml --port 0"},
 		{me, "/usr/local/bin/ajx console serve " + folder + "/inner/trial.toml --port 0"},
 		{me + 1, "/usr/local/bin/ajx console serve " + d.trial + " --port 0"},
+		{me, "/usr/local/bin/ajx console serve " + folder + "/second.toml --port 0"},
+		{me, "bash -c sleep 9; : ajx console serve " + d.trial + " --port 0"},
 		{me, "vim " + d.trial},
 		{me, "vim /notes/ajx console serve ideas.md"},
 		{me, "/usr/local/bin/ajx run " + d.trial},
@@ -241,6 +243,7 @@ func TestStopNamesWhatItCouldNotStop(t *testing.T) {
 }
 
 func TestStopSaysSoWhenTheProcessTableCannotBeRead(t *testing.T) {
+	noProc(t)
 	d := newDemo(t, "0")
 	for name, script := range map[string]string{
 		"fails": "exit 1", "is empty": "exit 0", "hides this process": "echo '1 0 S 00:01 /sbin/init'"} {
@@ -252,6 +255,12 @@ func TestStopSaysSoWhenTheProcessTableCannotBeRead(t *testing.T) {
 			t.Setenv("PATH", bin)
 			if ok, err := StopConsole(d.trial); ok || !errors.Is(err, error(errNoTable)) {
 				t.Fatalf("stop said %v, %v", ok, err)
+			}
+			if got, err := ListConsoles(); err == nil {
+				t.Fatalf("list said %v", got)
+			}
+			if got, err := StopAll(func([]M) { t.Error("a list was given") }); err == nil {
+				t.Fatalf("stop --all said %v", got)
 			}
 		})
 	}
@@ -313,4 +322,119 @@ func TestTheInheritedLockIsOnlyTheTrialFolder(t *testing.T) {
 		t.Fatal("the lock outlived its holder")
 	}
 	lock.Close()
+}
+
+func TestACopiedFolderGetsAConsoleOfItsOwn(t *testing.T) {
+	d := newDemo(t, "0")
+	first := openOwn(t, d.trial)
+	copied := filepath.Join(d.tmp, "copy", "trial.toml")
+	if err := os.CopyFS(filepath.Dir(copied), os.DirFS(filepath.Dir(d.trial))); err != nil {
+		t.Fatal(err)
+	}
+	gitClean(t, d.trial) // nothing but the original trial itself says whose console it is
+	mustBeRefused(t, copied, first, true)
+	second := openOwn(t, copied)
+	if second == first || !util.PidAlive(first) || util.S(ServerInfo(copied)["trial"]) != copied {
+		t.Fatalf("the copy's console is %d, the original's is %d (alive: %v)", second, first, util.PidAlive(first))
+	}
+	if ok, err := StopConsole(copied); !ok || err != nil || !util.PidAlive(first) || util.PidAlive(second) {
+		t.Fatalf("stop of the copy said %v, %v", ok, err)
+	}
+}
+
+func TestServedPathOfAHandTypedServe(t *testing.T) {
+	for _, tail := range []string{"", " --foreground", " --open --foreground", " --port 7 --open"} {
+		if got := servedPath("ajx console serve /w/a b" + tail); got != "/w/a b" {
+			t.Errorf("%q: %q", tail, got)
+		}
+	}
+}
+
+func TestStopEndsWhenANewConsoleStartsEachTime(t *testing.T) {
+	d := newDemo(t, "0")
+	pids, look := deadPids(t, 12), 0
+	saved := listPS
+	t.Cleanup(func() { listPS = saved })
+	listPS = func() (string, error) { // each pair of looks shows the next console
+		row := fmt.Sprintf("%d %d S 00:10 /b/ajx console serve %s --port 0\n", pids[look/2], os.Geteuid(), d.trial)
+		look++
+		return row, nil
+	}
+	sent := recordSignals(t, nil)
+	ok, err := StopConsole(d.trial)
+	if ok || err == nil || len(*sent) != 5 || !strings.Contains(err.Error(), fmt.Sprintf("process %d is a console of this trial that started while", pids[5])) {
+		t.Fatalf("stop said %v, %v and signalled %v of %v", ok, err, *sent, pids)
+	}
+}
+
+func TestProcStandsInForAMissingPs(t *testing.T) {
+	if _, whole := procTable(); !whole {
+		t.Skip("no /proc on this system")
+	}
+	d := newDemo(t, "0")
+	pid := openOwn(t, d.trial)
+	wrapper, _ := standIn(t, "/bin/sh", "-c", "read line; : ajx console serve "+d.trial+" --port 0")
+	theirs, _, uid := procRow(1)
+	t.Setenv("PATH", t.TempDir()) // no ps here
+	onlyPids(t, pid, wrapper)
+	got := mustList(t)
+	if len(got) != 1 || got[0]["pid"] != pid || got[0]["trial"] != d.trial || !strings.HasPrefix(util.S(got[0]["elapsed"]), "00:") {
+		t.Fatalf("listed %v", got)
+	}
+	if text, state := psCommand(1); state != 1 || text != theirs || uid == "" {
+		t.Fatalf("process 1: %q, %d, user %q", text, state, uid)
+	}
+	gitClean(t, d.trial)
+	if ok, err := StopConsole(d.trial); !ok || err != nil || util.PidAlive(pid) {
+		t.Fatalf("stop said %v, %v", ok, err)
+	}
+	if text, state := psCommand(pid); state != 0 {
+		t.Fatalf("after its end: %q, %d", text, state)
+	}
+}
+
+func TestAnotherTrialFileOfTheFolderIsAnotherTrial(t *testing.T) {
+	d := newDemo(t, "0")
+	second := filepath.Join(filepath.Dir(d.trial), "b.toml")
+	data, _ := os.ReadFile(d.trial)
+	if err := os.WriteFile(second, data, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	pid := openOwn(t, d.trial)
+	refused := func() {
+		t.Helper()
+		want := fmt.Sprintf("process %d serves %s. A folder has one console at a time", pid, d.trial)
+		if info, err := OpenConsole(second, OpenOpts{}); err == nil || !strings.Contains(err.Error(), want) {
+			t.Fatalf("open said %v, %v", info, err)
+		}
+		if reuse, _, err := ReserveForeground(second); reuse || err == nil || !strings.Contains(err.Error(), want) {
+			t.Fatalf("open --foreground said %v, %v", reuse, err)
+		}
+		if ok, err := StopConsole(second); ok || err != nil || !util.PidAlive(pid) {
+			t.Fatalf("stop said %v, %v", ok, err)
+		}
+	}
+	if ServerInfo(second) != nil {
+		t.Fatal("the other file's console was taken for this one's")
+	}
+	refused()
+	if util.Int(ServerInfo(d.trial)["pid"], 0) != pid {
+		t.Fatal("the console lost its server.json")
+	}
+	gitClean(t, d.trial)
+	refused()
+	if ok, err := StopConsole(d.trial); !ok || err != nil {
+		t.Fatalf("stop said %v, %v", ok, err)
+	}
+	other := openOwn(t, second)
+	onlyPids(t, other)
+	if got := mustList(t); len(got) != 1 || got[0]["short"] != Short(second) {
+		t.Fatalf("listed %v", got)
+	}
+	if ok, err := StopConsole(d.trial); ok || err != nil {
+		t.Fatalf("stop of the file that has none said %v, %v", ok, err)
+	}
+	if ok, err := StopConsole(filepath.Dir(d.trial)); !ok || err != nil || util.PidAlive(other) {
+		t.Fatalf("stop of the folder said %v, %v", ok, err)
+	}
 }

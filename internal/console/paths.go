@@ -310,8 +310,22 @@ func psEnv() []string {
 }
 
 // psCommand is pid's command line from the process table: state 1 with the
-// text, 0 when there is no such process, -1 when `ps` cannot tell.
+// text, 0 when there is no such process, -1 when neither `ps` nor /proc can tell.
 func psCommand(pid int) (string, int) {
+	text, state := psOne(pid)
+	if state != 1 || text == "" {
+		if _, self, _ := procRow(os.Getpid()); self != "" {
+			command, alive, _ := procRow(pid)
+			if alive == "" {
+				return "", 0
+			}
+			return command, 1
+		}
+	}
+	return text, state
+}
+
+func psOne(pid int) (string, int) {
 	// -ww: without it `ps` cuts the line to $COLUMNS, also when its output is a pipe.
 	cmd := exec.Command("ps", "-ww", "-o", "command=", "-p", strconv.Itoa(pid))
 	cmd.Env = psEnv()

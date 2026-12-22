@@ -66,6 +66,31 @@ func shortStopWait(t *testing.T) {
 	t.Cleanup(func() { stopWait = saved })
 }
 
+func mustList(t *testing.T) []M {
+	t.Helper()
+	consoles, err := ListConsoles()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return consoles
+}
+
+func mustStopAll(t *testing.T, before func([]M)) []StopOutcome {
+	t.Helper()
+	results, err := StopAll(before)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return results
+}
+
+// noProc is a system without /proc, as macOS: only `ps` tells.
+func noProc(t *testing.T) {
+	saved := procRoot
+	procRoot = filepath.Join(t.TempDir(), "none")
+	t.Cleanup(func() { procRoot = saved })
+}
+
 func pidsOf(consoles []M) []int {
 	pids := []int{}
 	for _, c := range consoles {
@@ -127,7 +152,7 @@ func TestListTakesOnlyThisUsersRealConsoles(t *testing.T) {
 		"  213 notanumber S 00:24 ajx console serve /w/bad/trial.toml",
 	}
 	cannedPS(t, strings.Join(rows, "\n")+"\n")
-	got := ListConsoles()
+	got := mustList(t)
 	if pids := pidsOf(got); !reflect.DeepEqual(pids, []int{101, 102, 103, 104, 105, 106}) {
 		t.Fatalf("listed %v", pids)
 	}
@@ -158,7 +183,7 @@ func TestListShowsAConsoleWithALongPathWhenTheTerminalIsNarrow(t *testing.T) {
 	t.Cleanup(func() { StopConsole(trial) })
 	pid := info["pid"].(int)
 	onlyPids(t, pid)
-	got := ListConsoles()
+	got := mustList(t)
 	if len(got) != 1 || got[0]["pid"] != pid || got[0]["trial"] != trial || got[0]["url"] != info["url"] {
 		t.Fatalf("a %d-character trial path was not listed in full: %v", len(trial), got)
 	}
@@ -183,7 +208,7 @@ func TestStopAllSignalsOnlyWhatIsStillAConsole(t *testing.T) {
 	cannedPS(t, first, later)
 	sent := recordSignals(t, map[int]error{pids[0]: syscall.EPERM, pids[3]: syscall.ESRCH})
 	var told []int
-	results := StopAll(func(consoles []M) { told = pidsOf(consoles) })
+	results := mustStopAll(t, func(consoles []M) { told = pidsOf(consoles) })
 	if !reflect.DeepEqual(told, pids[:5]) {
 		t.Fatalf("told of %v, want %v", told, pids[:5])
 	}
@@ -229,12 +254,12 @@ func TestStopAllLeavesLookAlikesAndSaysWhatKeptRunning(t *testing.T) {
 	})
 	onlyPids(t, real, wrapper, quiet, hung)
 
-	listed := pidsOf(ListConsoles())
+	listed := pidsOf(mustList(t))
 	if len(listed) != 3 || !has(listed, real) || !has(listed, quiet) || !has(listed, hung) {
 		t.Fatalf("listed %v, want the three consoles %d %d %d and not the wrapper %d", listed, real, quiet, hung, wrapper)
 	}
 	outcome := map[int]string{}
-	for _, r := range StopAll(nil) {
+	for _, r := range mustStopAll(t, nil) {
 		outcome[r.Console["pid"].(int)] = r.Outcome
 	}
 	if len(outcome) != 3 || outcome[real] != "stopped" || outcome[quiet] != "stopped" || outcome[hung] != "failed" {
@@ -269,7 +294,7 @@ func TestAZombieIsNoConsole(t *testing.T) {
 		return strings.HasPrefix(strings.TrimSpace(string(state)), "Z")
 	})
 	onlyPids(t, pid)
-	if got := ListConsoles(); len(got) != 0 {
+	if got := mustList(t); len(got) != 0 {
 		t.Fatalf("a zombie was listed as a console: %v", got)
 	}
 	if still, known := stillConsole(pid, d.trial, false); still || !known {
@@ -302,7 +327,7 @@ func TestStopAllSendsNoSignalWhenTheSecondLookFails(t *testing.T) {
 	}
 	t.Cleanup(func() { listPS = saved })
 	sent := recordSignals(t, nil)
-	results := StopAll(nil)
+	results := mustStopAll(t, nil)
 	if len(*sent) != 0 || len(results) != 1 || results[0].Outcome != "failed" ||
 		results[0].Why != "the process table could not be read, so no signal was sent" {
 		t.Fatalf("signalled %v, results %+v", *sent, results)
@@ -332,12 +357,12 @@ func TestAForegroundConsoleIsListedAndStoppedAsAnyOther(t *testing.T) {
 		t.Fatalf("server.json has pid %v, foreground %v; want pid %d in the foreground", info["pid"], info["foreground"], pid)
 	}
 	onlyPids(t, pid)
-	got := ListConsoles()
+	got := mustList(t)
 	if len(got) != 1 || got[0]["pid"] != pid || got[0]["trial"] != d.trial || got[0]["url"] != info["url"] ||
 		got[0]["started_at"] != info["started_at"] || got[0]["short"] != Short(filepath.Dir(d.trial)) {
 		t.Fatalf("listed %v, want the foreground console %d of %s", got, pid, d.trial)
 	}
-	results := StopAll(nil)
+	results := mustStopAll(t, nil)
 	if len(results) != 1 || results[0].Outcome != "stopped" || results[0].Console["pid"] != pid {
 		t.Fatalf("stop --all: %+v", results)
 	}

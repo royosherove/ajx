@@ -1395,6 +1395,81 @@ func TestParityOneConsolePerTrial(t *testing.T) {
 	}
 }
 
+// TestParityConsoleOfAnotherFileAndNoPs: with two trial files in one folder
+// neither CLI gives one file the console of the other, and on a system without
+// `ps` neither says that nothing runs while a console does.
+func TestParityConsoleOfAnotherFileAndNoPs(t *testing.T) {
+	base := realpath(t.TempDir())
+	dir := filepath.Join(base, "x")
+	copyTree(t, example("console-demo"), dir)
+	first, second := filepath.Join(dir, "trial.toml"), filepath.Join(dir, "b.toml")
+	data, err := os.ReadFile(first)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(second, data, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	pidRe := regexp.MustCompile(`(pid|process) +\d+`)
+	mask := func(r result) string {
+		return fmt.Sprintf("exit %d\n%s%s", r.code, pidRe.ReplaceAllString(r.stdout, "<PID>"), pidRe.ReplaceAllString(r.stderr, "<PID>"))
+	}
+	bare := t.TempDir() // a PATH with Python and no ps
+	real, err := filepath.EvalSymlinks(python)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(bare, "python3"), []byte("#!/bin/sh\nexec '"+real+"' \"$@\"\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	_, noProc := os.Stat("/proc/self/status")
+	for _, opener := range []string{"go", "py"} {
+		if r := runCLI(t, opener, base, "console", "open", first, "--no-open"); r.code != 0 {
+			t.Fatalf("%s open: %+v", opener, r)
+		}
+		t.Cleanup(func() { runCLI(t, "go", base, "console", "stop", dir) })
+		answers := map[string]string{}
+		for _, which := range []string{"go", "py"} {
+			open := runCLI(t, which, base, "console", "open", second, "--no-open")
+			term := runCLI(t, which, base, "console", "open", second, "--no-open", "--foreground")
+			stop := runCLI(t, which, base, "console", "stop", second)
+			if open.code != 2 || open.stdout != "" || !strings.Contains(open.stderr, " serves "+first+". ") || term != open ||
+				stop.code != 0 || !strings.HasPrefix(stop.stdout, "no console was running for this trial; process ") {
+				t.Errorf("%s on the other file: open %+v, in a terminal %+v, stop %+v", which, open, term, stop)
+			}
+			answers[which] = mask(open) + mask(stop)
+			var ps []string
+			for _, words := range [][]string{{"list"}, {"stop"}, {"stop", dir}} {
+				argv := append([]string{goBin, "console"}, words...)
+				if which == "py" {
+					argv = append([]string{python, "-I", filepath.Join(root, "skills", "ajx", "bin", "ajx"), "console"}, words...)
+				}
+				if len(words) == 2 && noProc == nil && which == "go" {
+					continue // it would stop the console that the Python CLI is asked about next
+				}
+				cmd := exec.Command(argv[0], argv[1:]...)
+				cmd.Env = append(env(), "PATH="+bare)
+				out, _ := cmd.CombinedOutput()
+				ps = append(ps, fmt.Sprintf("%v: exit %d %s", words, cmd.ProcessState.ExitCode(), out))
+				known := noProc == nil
+				switch {
+				case known && words[0] == "list" && (cmd.ProcessState.ExitCode() != 0 || !strings.Contains(string(out), filepath.Base(base))):
+					t.Errorf("%s without ps misses the console: %s", which, ps)
+				case known && len(words) == 2 && string(out) != "console stopped; runs keep going\n":
+					t.Errorf("%s without ps does not stop the console: %s", which, ps)
+				case !known && (cmd.ProcessState.ExitCode() == 0 || !strings.Contains(string(out), "could not be ")):
+					t.Errorf("%s without ps and /proc: %s", which, ps)
+				}
+			}
+			if noProc != nil {
+				answers[which] += pidRe.ReplaceAllString(strings.Join(ps, ""), "<PID>")
+			}
+		}
+		diff(t, "another trial file, no ps", answers["py"], answers["go"])
+		runCLI(t, "go", base, "console", "stop", dir)
+	}
+}
+
 // TestParityFinishedDemo runs `console demo DIR --finished` with both CLIs:
 // each must leave a finished simulated trial whose `since` view agrees.
 func TestParityFinishedDemo(t *testing.T) {

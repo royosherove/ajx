@@ -15,7 +15,7 @@ func fakeStopAll(t *testing.T, consoles []console.M) *int {
 	t.Helper()
 	calls := 0
 	saved := stopAllConsoles
-	stopAllConsoles = func(before func([]console.M)) []console.StopOutcome {
+	stopAllConsoles = func(before func([]console.M)) ([]console.StopOutcome, error) {
 		calls++
 		before(consoles)
 		results := make([]console.StopOutcome, len(consoles))
@@ -27,7 +27,7 @@ func fakeStopAll(t *testing.T, consoles []console.M) *int {
 				results[i].Outcome = "ended"
 			}
 		}
-		return results
+		return results, nil
 	}
 	t.Cleanup(func() { stopAllConsoles = saved })
 	return &calls
