@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/royosherove/ajx/internal/runner"
+	"github.com/royosherove/ajx/internal/spec"
 	"github.com/royosherove/ajx/internal/util"
 )
 
@@ -124,6 +125,97 @@ func TestPlanCoversTheTrialFilePromptAndStartingFiles(t *testing.T) {
 	third := planSha(d.trial, sp)
 	if first == second || second == third || first == third {
 		t.Fatalf("plan ids %s %s %s", first, second, third)
+	}
+}
+
+func TestThePlanCoversTheFilesARunCopies(t *testing.T) {
+	d, repo := newNestedDemo(t)
+	id := planSha(d.trial, d.spec())
+	for _, w := range nestedWrites(repo) {
+		writeTree(t, repo, map[string]string{w.path: w.text})
+		now := planSha(d.trial, d.spec())
+		if (now != id) != w.copied {
+			t.Errorf("%s: plan id changed %v, copied %v", w.path, now != id, w.copied)
+		}
+		id = now
+	}
+	for path, limit := range map[string]bool{"trials/x/ajx-reports/orders-cli/console-demo/runs/demo-r1": false, "src": true} {
+		files := map[string]string{}
+		for i := 0; i < 2001; i++ {
+			files[fmt.Sprintf("%s/many/%d", path, i)] = ""
+		}
+		writeTree(t, repo, files)
+		if info, _ := PlanInfo(d.trial, d.spec()); (info["complete"] != true) != limit {
+			t.Errorf("2001 files in %s: complete %v", path, info["complete"])
+		}
+		os.RemoveAll(filepath.Join(repo, path, "many"))
+	}
+	// Two folders in the repo hold the same link text; a way to one of them, outside the repo, is swapped.
+	writeTree(t, repo, map[string]string{"v1/g": "one", "v2/g": "two", "v1/d/.k": "", "v2/d/.k": ""})
+	for link, target := range map[string]string{"repo/v1/d/m": "../g", "repo/v2/d/m": "../g", "way": "repo/v1/d", "repo/through": "../way"} {
+		if err := os.Symlink(target, filepath.Join(d.tmp, link)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	id = planSha(d.trial, d.spec())
+	os.Remove(filepath.Join(d.tmp, "way"))
+	os.Symlink("repo/v2/d", filepath.Join(d.tmp, "way"))
+	if planSha(d.trial, d.spec()) == id {
+		t.Error("a link below a swapped link leads to another file and left the plan id as it was")
+	}
+	// The way back into the repo is swapped outside it: the copy gets another file.
+	id = planSha(d.trial, d.spec())
+	os.Remove(filepath.Join(d.tmp, "hop"))
+	os.Symlink("repo/one", filepath.Join(d.tmp, "hop"))
+	if now := planSha(d.trial, d.spec()); now == id {
+		t.Error("a link that leaves the repo and comes back to another file left the plan id as it was")
+	} else {
+		id = now
+	}
+	if err := os.Remove(filepath.Join(repo, "src", "new.txt")); err != nil || planSha(d.trial, d.spec()) == id {
+		t.Errorf("a removed starting file left the plan id as it was (%v)", err)
+	}
+}
+
+func TestRunsAndNewAttemptsKeepThePlanWhenTheTrialIsInsideItsFixture(t *testing.T) {
+	d, _ := newNestedDemo(t)
+	var cmds []*exec.Cmd
+	capture := func(cmd *exec.Cmd, entry M) { cmds = append(cmds, cmd) }
+	plan := d.plan()
+	if _, err := start(d.trial, StartOpts{Actor: "agent", Via: "chat", Quote: "go"}, plan, "", capture); err != nil {
+		t.Fatal(err)
+	}
+	_ = cmds[0].Wait()
+	if _, err := os.Stat(filepath.Join(d.out(), "runs", "demo-r1", "state.json")); err != nil {
+		t.Fatal(err)
+	}
+	if now := *d.plan(); now != *plan {
+		t.Fatalf("a run changed its own plan: %s, then %s", *plan, now)
+	}
+	for i, mode := range []string{"same-folder", "fresh-folder"} {
+		if err := restartPreflight(d.trial, d.spec(), mode, d.plan()); err != nil {
+			t.Fatalf("restart %s: %v", mode, err)
+		}
+		if _, err := runAgain(d.trial, AgainOpts{Actor: "agent", Via: "chat", Mode: mode}, d.plan(), capture); err != nil {
+			t.Fatalf("%s: %v", mode, err)
+		}
+		_ = cmds[i+1].Wait()
+	}
+}
+
+// Approvals made by an earlier version hold: this id was computed by it.
+func TestThePlanIDOfOrdinaryStartingFilesIsUnchanged(t *testing.T) {
+	d := newDemo(t, "0")
+	fixture := filepath.Join(d.tmp, "plain")
+	writeTree(t, fixture, map[string]string{"a/b.txt": "ab", "a-c.txt": "a-c", "a.txt": "a", ".hidden": "h",
+		"z/__pycache__/x.pyc": "cache", ".ajx-console/actions.jsonl": "{}"})
+	if err := os.Symlink("a.txt", filepath.Join(fixture, "link-to-a")); err != nil {
+		t.Fatal(err)
+	}
+	d.set("task", "fixture_dir", fixture, 0)
+	got, complete := treeDigest(fixture, spec.FixtureLeavesOut(d.spec()), d.trial)
+	if want := "057ea726818052b71d688ec1ebec6a29be8a4d87aa79c5eaa97c44afde037d09"; got != want || !complete {
+		t.Fatalf("digest %s, was %s", got, want)
 	}
 }
 
