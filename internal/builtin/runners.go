@@ -1,8 +1,19 @@
 package builtin
 
 import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io/fs"
 	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
 	"strings"
+	"syscall"
+	"time"
 
 	"github.com/royosherove/ajx/internal/plugin"
 	"github.com/royosherove/ajx/internal/util"
@@ -21,7 +32,17 @@ type LocalRunner struct{ plugin.RunnerBase }
 //	mounts = ["~/.claude:/root/.claude"]   # optional extra -v mounts (e.g. harness config/transcripts)
 //	args = ["--network", "bridge"]
 //	local_transcripts = false               # set true if transcripts are mounted back to the host
-type DockerRunner struct{ plugin.RunnerBase }
+//
+// Stopping a docker client does not stop its container. So AJX creates the
+// container itself (`docker create` with the options above), records the id
+// docker returns in the run folder, and streams `docker start -a -i <id>`.
+// When the worker ends, hits the time limit or is cancelled, AJX removes that
+// one container by its id and checks that it is gone.
+type DockerRunner struct {
+	plugin.RunnerBase
+	launchEnv map[string]string // the environment docker create ran with: the stop must reach the same daemon
+	unstopped M                 // an unconfirmed stop, kept so one `ajx run` waits for docker once, not at every step
+}
 
 // WrapperRunner is any argv prefix: ssh, a CI sandbox, firejail,
 // `sandbox-exec`, a devcontainer exec...
@@ -30,6 +51,11 @@ type DockerRunner struct{ plugin.RunnerBase }
 //	type = "wrapper"
 //	prefix = ["ssh", "builder@host", "cd {workspace} &&"]
 //	local_transcripts = false
+//
+// AJX stops only the local prefix process (TERM, then KILL, to its process
+// group). What the prefix started elsewhere (a remote shell behind ssh, a
+// job in a sandbox service) ends only if the prefix program ends it when it
+// is signaled; AJX cannot see or stop it.
 type WrapperRunner struct{ plugin.RunnerBase }
 
 func runnerBase(conf M) plugin.RunnerBase {
@@ -81,6 +107,140 @@ func (r *DockerRunner) Wrap(argv []string, ctx *plugin.Ctx, env map[string]strin
 	out = append(out, util.Strings(r.Conf["args"])...)
 	out = append(out, util.Str(image))
 	return append(out, argv...), nil
+}
+
+// Bounds for the docker calls AJX makes itself (variables for tests).
+var (
+	dockerCreateWait = 2 * time.Minute
+	DockerStopWait   = 20 * time.Second
+)
+
+var dockerID = regexp.MustCompile(`^[0-9a-f]{64}$`)
+
+func dockerRecordPath(ctx *plugin.Ctx) string {
+	return filepath.Join(ctx.RunDir, "runner.container.json")
+}
+
+// dockerCall runs one docker command in its own session, so a Ctrl-C typed
+// at the terminal does not reach it. A nil c gives it a time limit of its own.
+func dockerCall(c context.Context, limit time.Duration, env map[string]string, args ...string) (stdout, stderr string, err error) {
+	if c == nil {
+		c = context.Background()
+	}
+	c, cancel := context.WithTimeout(c, limit)
+	defer cancel()
+	cmd := exec.CommandContext(c, "docker", args...)
+	cmd.Env = util.EnvList(env)
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+	cmd.WaitDelay = time.Second
+	var o, e bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &o, &e
+	if err = cmd.Run(); err != nil && e.Len() == 0 {
+		e.WriteString(err.Error())
+	}
+	return strings.TrimSpace(o.String()), util.Tail(strings.TrimSpace(e.String()), 600), err
+}
+
+// PrepareWorker turns Wrap's `docker run ...` into a created container and
+// the command that runs it. The id comes from docker itself and is saved
+// before the container starts, so a cancel at any instant finds it.
+func (r *DockerRunner) PrepareWorker(ctx *plugin.Ctx, argv []string, env map[string]string) ([]string, error) {
+	if len(argv) < 3 || argv[0] != "docker" || argv[1] != "run" {
+		return argv, nil
+	}
+	if ctx.RunDir == "" {
+		return nil, errors.New("the docker runner needs a run folder to record the container it starts")
+	}
+	if stopped := r.StopWorker(ctx); stopped != nil && stopped["confirmed"] != true {
+		return nil, fmt.Errorf("refusing to start another container: %s", util.S(stopped["reason"]))
+	}
+	image := util.Str(r.Conf["image"])
+	if _, _, err := dockerCall(nil, 10*time.Second, env, "image", "inspect", image); err != nil {
+		// Pull first, where a cancel can end the docker client and leave
+		// nothing behind. A failed pull is reported by create below.
+		limit := time.Duration(ctx.Timeout) * time.Second
+		if limit <= 0 {
+			limit = time.Hour
+		}
+		_, _, _ = dockerCall(ctx.Context(), limit, env, "pull", image)
+		if ctx.Context().Err() != nil {
+			return nil, util.ErrInterrupted
+		}
+	}
+	// Not cancelled part way: a docker client killed while the daemon creates
+	// the container would leave one that nothing knows about.
+	began := time.Now()
+	out, errText, err := dockerCall(nil, dockerCreateWait, env, append([]string{"create"}, argv[2:]...)...)
+	lines := strings.Fields(out)
+	if err != nil || len(lines) == 0 || !dockerID.MatchString(lines[len(lines)-1]) {
+		why := util.OrStr(errText, out, "no output")
+		if err != nil && time.Since(began) >= dockerCreateWait {
+			why = fmt.Sprintf("docker create did not finish in %s. If docker still makes the container, nothing "+
+				"starts it: look for one with status Created in `docker ps -a` and remove it", dockerCreateWait)
+		} else if err != nil && !strings.Contains(why, err.Error()) {
+			why += " (" + err.Error() + ")"
+		}
+		return nil, fmt.Errorf("docker create did not give a container: %s", why)
+	}
+	id := lines[len(lines)-1]
+	r.launchEnv = env
+	data, _ := json.Marshal(M{"id": id})
+	if err := os.WriteFile(dockerRecordPath(ctx), append(data, '\n'), 0o600); err != nil {
+		_, _, _ = dockerCall(nil, 10*time.Second, env, "rm", "-f", "-v", id)
+		return nil, err
+	}
+	return []string{"docker", "start", "-a", "-i", id}, nil
+}
+
+// StopWorker removes the container this run recorded, by its id, and proves
+// it is gone. nil: no container is recorded. Safe to call again.
+func (r *DockerRunner) StopWorker(ctx *plugin.Ctx) M {
+	if r.unstopped != nil {
+		return r.unstopped
+	}
+	path := dockerRecordPath(ctx)
+	data, err := os.ReadFile(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	var rec struct {
+		ID string `json:"id"`
+	}
+	if err == nil {
+		err = json.Unmarshal(data, &rec)
+	}
+	if err != nil || !dockerID.MatchString(rec.ID) {
+		return M{"confirmed": false, "reason": "the docker runner cannot read its container record " + path +
+			"; the worker's container may still be running: check `docker ps -a`, remove it by hand, then delete that file"}
+	}
+	env := r.launchEnv
+	if env == nil { // a resume: the launch environment is rebuilt from the trial
+		env = util.ChildEnv(ctx.Env, ctx.UnsetEnv)
+	}
+	deadline := time.Now().Add(DockerStopWait)
+	status, last := "gone", ""
+	for {
+		_, errText, err := dockerCall(nil, 5*time.Second, env, "container", "inspect", "--format", "{{.Id}}", rec.ID)
+		switch {
+		case err == nil:
+			status = "removed"
+			if _, rmText, rmErr := dockerCall(nil, 10*time.Second, env, "rm", "-f", "-v", rec.ID); rmErr != nil {
+				last = rmText
+			}
+		case strings.Contains(strings.ToLower(errText), "no such container"):
+			_ = os.Remove(path)
+			return M{"confirmed": true, "container": rec.ID, "status": status}
+		default:
+			last = errText
+		}
+		if time.Now().After(deadline) {
+			r.unstopped = M{"confirmed": false, "container": rec.ID, "reason": fmt.Sprintf(
+				"the docker runner could not confirm that the worker's container %s is gone (%s); it may still be "+
+					"running: check `docker ps -a` and remove it with `docker rm -f %s`", rec.ID[:12], last, rec.ID[:12])}
+			return r.unstopped
+		}
+		time.Sleep(200 * time.Millisecond)
+	}
 }
 
 func (r *WrapperRunner) Wrap(argv []string, ctx *plugin.Ctx, env map[string]string) ([]string, error) {

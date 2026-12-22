@@ -750,6 +750,20 @@ class Run:
             "checks_with_auth_errors": [r["name"] for r in results if r.get("auth_errors")],
             "checks": results})
 
+    def _stop_runner_worker(self):
+        """A runner that keeps its worker elsewhere (the docker runner's container) ends it. Raises
+        when the worker is not confirmed gone: cleanup must not be reported as clean."""
+        stop = getattr(self.runner, "stop_worker", None)
+        stopped = stop(self.ctx()) if stop else None
+        if not stopped:
+            return
+        if self.state.get("execute"):
+            self.state["execute"]["runner_stop"] = stopped
+            self.save()
+        if not stopped["confirmed"]:
+            self.log(f"[{self.run_id}] {stopped['reason']}")
+            raise RuntimeError(stopped["reason"])
+
     def _teardown_commands(self, ctx, results):
         """Stop what the worker left running, then run each [[teardown]] command. False: no workspace."""
         pid = (self.state.get("execute") or {}).get("pid")
@@ -774,6 +788,7 @@ class Run:
         ctx = self.ctx()
         results = []
         retry = "teardown,release,render,archive" if self.environment_profile else "teardown,render"
+        earlier = self.state.get("teardown")
         if self.spec["teardown"]:
             # Until every command has finished, the cleanup is unfinished. A stop that cuts it
             # (a second Ctrl-C, a signal) leaves this record, so nothing reads it as confirmed:
@@ -785,6 +800,14 @@ class Run:
             self.save()
         try:
             with stop_waits():
+                try:
+                    self._stop_runner_worker()
+                except RuntimeError:
+                    # No command was started: keep what an earlier cleanup recorded, else say it did not run.
+                    self.state["teardown"] = earlier or {"status": "skipped",
+                                                         "reason": "worker termination is unconfirmed"}
+                    self.save()
+                    raise
                 ran = self._teardown_commands(ctx, results)
         except KeyboardInterrupt:
             if self.spec["teardown"]:
@@ -1118,6 +1141,7 @@ class Run:
                 kill_group(int(execution["pid"]))
                 execution["reaped"] = True
                 self.save()
+            self._stop_runner_worker()
 
         def released():
             return (not self.environment_profile or not self.state.get("environment")
@@ -1133,7 +1157,10 @@ class Run:
             if not released():
                 attempt("release", self.stage_release)
             if not keep_workspace and self.state.get("paths"):
-                if released():
+                if cleanup["steps"]["stop_processes"]["status"] != "done":
+                    self.mark("archive", "error", error="the worker is not confirmed stopped; keeping the "
+                              "workspace where it is")
+                elif released():
                     attempt("archive", self.stage_archive)
                 elif stage != "archive":
                     self.mark("archive", "error", error="environment release was not confirmed; "
@@ -1237,6 +1264,8 @@ class Run:
                 if stage not in CLEANUP_STAGES:
                     check_stop()  # a parallel run was stopped: start nothing more, clean up
                 self.mark(stage, "running")
+                if stage in ("verify", "release", "archive"):
+                    self._stop_runner_worker()  # never check, release or move files under a worker that may be live
                 getattr(self, f"stage_{stage}")()
                 self.mark(stage, "done")
             except Exception as exc:  # noqa: BLE001

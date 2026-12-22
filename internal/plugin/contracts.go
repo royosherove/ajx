@@ -178,10 +178,28 @@ func (b *BaseHarness) Run(ctx *Ctx, argv []string, stage string, o RunOpts) (M, 
 	if timeout == 0 {
 		timeout = ctx.Timeout
 	}
+	stopper, _ := ctx.Runner.(WorkerStopper)
+	if stopper != nil {
+		if fullArgv, err = stopper.PrepareWorker(ctx, fullArgv, fullEnv); err != nil {
+			return nil, err
+		}
+	}
 	proc, err := util.RunStreaming(ctx.Context(), fullArgv, ctx.Workspace,
 		ctx.RunDir+"/"+stage+".raw.jsonl", ctx.RunDir+"/"+stage+".stderr.txt",
 		time.Duration(timeout)*time.Second,
 		util.StreamOpts{Env: fullEnv, StdinData: o.StdinData, ReapAfterExit: stage != "execute"})
+	if stopper != nil {
+		// Ending the local process does not end a worker the runner put
+		// elsewhere: after an exit, the time limit and a cancel alike.
+		if stopped := stopper.StopWorker(ctx); stopped != nil {
+			if proc != nil {
+				proc["runner_stop"] = stopped
+			}
+			if stopped["confirmed"] != true && err == nil {
+				err = errors.New(util.OrStr(util.S(stopped["reason"]), "the runner could not confirm that its worker stopped"))
+			}
+		}
+	}
 	if err != nil {
 		if environment && managed {
 			mr.Abort(ctx)
@@ -527,6 +545,16 @@ type Runner interface {
 	LocalTranscripts() bool
 	Wrap(argv []string, ctx *Ctx, env map[string]string) ([]string, error)
 	Describe() M
+}
+
+// WorkerStopper is a runner whose worker a signal to the local process group
+// cannot end (a container). PrepareWorker makes what must exist before the
+// launch and returns the argv to stream. StopWorker ends what this run's
+// last PrepareWorker made and proves it: nil when there is nothing, else
+// M{confirmed, container, status | reason}. It is safe to call again.
+type WorkerStopper interface {
+	PrepareWorker(ctx *Ctx, argv []string, env map[string]string) ([]string, error)
+	StopWorker(ctx *Ctx) M
 }
 
 // ManagedRunner is a runner that owns an execution environment

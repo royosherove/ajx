@@ -38,7 +38,7 @@ var Stages = []string{"prepare", "execute", "verify", "teardown", "normalize", "
 var TeardownProblems = map[string]string{
 	"auth_errors": "teardown printed credential or permission errors",
 	"failed":      "a teardown command failed or timed out",
-	"skipped":     "teardown did not run (the workspace was missing)",
+	"skipped":     "teardown did not run (the workspace was missing, or the worker was not confirmed stopped)",
 	"unfinished":  "teardown was interrupted before it finished",
 }
 
