@@ -69,6 +69,8 @@ while len(open(pids).read().split()) < (41 if shape == "many" else 2) and time.t
     time.sleep(0.05)
 time.sleep(then)
 '''
+# Faster than a shell's `while :; do kill 0; done`, which alone starved the owner on GitHub's machines.
+STORM = "import os, time; end = time.time() + 40\nwhile time.time() < end:\n for _ in range(1000): os.kill(0, 15)"
 SHAPES = {"session": 2, "stubborn": 2, "daemon": 2, "breeder": 2, "bare": 2, "nohup": 2, "many": 41}
 
 
@@ -194,7 +196,7 @@ class FamilyTest(unittest.TestCase):
         self.assertEqual(result["exit_code"], 7)
 
     def test_a_worker_that_signals_its_group_while_it_is_ended_saves_no_child(self):
-        for follow in (False, True):  # following needs ps, which that signal must not hit
+        for follow in (False, True):
             with self.subTest(follow=follow), mock.patch.object(worker_owner, "FOLLOW", follow):
                 pids, record = self.tmp / f"g{follow}.pids", self.tmp / f"g{follow}.json"
                 self.addCleanup(_stop_own_file, pids)
@@ -204,6 +206,28 @@ class FamilyTest(unittest.TestCase):
                               self.tmp, self.tmp / "o", self.tmp / "e", 3, record=record)
                 self.assertEqual(len(_pids(pids)), 2)
                 self.check(pids, record, follow)
+
+    def test_the_worker_can_be_signalled_as_in_a_plain_launch(self):
+        """The owner holds signals back for itself only."""
+        record = self.tmp / "x.json"
+        self.records.append(record)
+        code = "import signal; print(signal.pthread_sigmask(signal.SIG_BLOCK, []) or 'none', signal.getsignal(15) == signal.SIG_DFL)"
+        run_streaming([sys.executable, "-c", code], self.tmp, self.tmp / "o", self.tmp / "e", 60, record=record)
+        self.assertEqual(self.output_lines(), ["none True"])
+
+    def output_lines(self):
+        return [json.loads(line)["line"] for line in (self.tmp / "o").read_text().splitlines()]
+
+    def test_what_is_left_has_its_name_while_the_worker_signals_its_group_without_pause(self):
+        with mock.patch.object(worker_owner, "FOLLOW", True):
+            pids, record = self.tmp / "v.pids", self.tmp / "v.json"
+            self.addCleanup(_stop_own_file, pids)
+            self.records.append(record)
+            run_streaming(["sh", "-c", f"trap '' TERM; '{sys.executable}' '{self.tmp}/family.py' session '{pids}' 600 & "
+                           f"while ! test -s '{pids}'; do sleep 0.1; done; sleep 1; '{sys.executable}' -c \"$1\"", "sh", STORM],
+                          self.tmp, self.tmp / "o", self.tmp / "e", 8, record=record)
+            self.assertEqual(len(_pids(pids)), 2)
+            self.check(pids, record, True)
 
     def test_a_stop_that_cannot_be_confirmed_at_once_is_still_a_stop(self):
         real, tries = worker_owner.stop_recorded, []
@@ -666,6 +690,15 @@ class SignalTest(unittest.TestCase):
         with mock.patch.object(worker_owner, "_relatives", return_value=rows), \
                 mock.patch.object(worker_owner.os, "getsid", session.__getitem__):
             self.assertEqual(family.look(), {7001: 101, 7003: 103})
+
+    def test_the_program_name(self):
+        sleeper = subprocess.Popen(["sleep", "600"], start_new_session=True)
+        self.addCleanup(sleeper.wait)
+        self.addCleanup(sleeper.kill)
+        ended = subprocess.Popen(["true"])
+        ended.wait()
+        self.assertEqual((worker_owner._name(sleeper.pid), worker_owner._name(ended.pid)), (f"{sleeper.pid} (sleep)", str(ended.pid)))
+        self.assertTrue(worker_owner._program(1), "a process of another user has no name")
 
     def test_there_is_one_place_that_signals(self):
         text = Path(worker_owner.__file__).read_text()

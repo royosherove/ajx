@@ -217,14 +217,26 @@ def _above(pid):
 
 
 def _name(pid):
-    """"12 (node)". The program's name only: arguments can hold a secret."""
-    try:
-        name = subprocess.run(["/bin/ps", "-o", "comm=", "-p", str(pid)], capture_output=True, timeout=5, start_new_session=True,
-                              env={"PATH": "/usr/bin:/bin", "LC_ALL": "C"}).stdout.decode("utf-8", "replace").strip()
-    except (OSError, subprocess.SubprocessError):
-        name = ""
-    name = "".join(c for c in name.rpartition("/")[2] if c.isprintable())[:40]
+    """"12 (node)". The program's name only: arguments can hold a secret. The system is asked and not ps: that is
+    born in the owner's group, and a worker that signals its group without pause ends it at once."""
+    name = "".join(c for c in _program(pid).decode("utf-8", "replace") if c.isprintable())[:40]
     return f"{pid} ({name})" if name else str(pid)
+
+
+def _program(pid):
+    if sys.platform == "darwin":
+        import ctypes
+        _relative(pid)  # makes _libproc ready
+        # pbi_name of struct proc_bsdinfo, or for another user's process pbsi_comm of struct proc_bsdshortinfo.
+        for flavor, size, start, end in ((3, 136, 64, 96), (13, 64, 16, 32)):
+            info = ctypes.create_string_buffer(size)
+            if _libproc.proc_pidinfo(pid, flavor, 0, info, size) == size and (name := info.raw[start:end].partition(b"\0")[0]):
+                return name
+        return b""
+    try:  # Linux, in tests only
+        return Path(f"/proc/{pid}/comm").read_bytes().strip()
+    except OSError:
+        return b""
 
 
 def _become_subreaper():
@@ -506,8 +518,11 @@ def _serve(spec, line, lines):
     os.set_blocking(wake_read, False)
     os.set_blocking(wake_write, False)
     signal.set_wakeup_fd(wake_write, warn_on_full_buffer=False)
-    for signum in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP, signal.SIGQUIT, signal.SIGUSR1, signal.SIGUSR2,
-                   signal.SIGALRM, signal.SIGCHLD):
+    sent_to_group = (signal.SIGTERM, signal.SIGINT, signal.SIGHUP, signal.SIGQUIT, signal.SIGUSR1, signal.SIGUSR2, signal.SIGALRM)
+    # Held back, for good: a worker that signals its group without pause would keep this process busy with
+    # nothing but handlers. The worker gets the mask that ajx has.
+    mask = signal.pthread_sigmask(signal.SIG_BLOCK, sent_to_group)
+    for signum in (*sent_to_group, signal.SIGCHLD):
         # The owner must outlive what is sent to its group (a worker's `kill 0`, its own TERM). An ignored
         # signal stays ignored, also for the worker.
         if signal.getsignal(signum) is not signal.SIG_IGN or signum == signal.SIGCHLD:
@@ -588,7 +603,8 @@ def _serve(spec, line, lines):
         if action == "start" and started_at is None:
             started_at = _stamp()
             try:
-                proc = subprocess.Popen(argv, env=env)
+                # (No other thread runs here yet, so preexec_fn is safe.)
+                proc = subprocess.Popen(argv, env=env, preexec_fn=lambda: signal.pthread_sigmask(signal.SIG_SETMASK, mask))
                 family.worker = proc.pid
                 family.check_worker()
                 family.next_look = 0.0
