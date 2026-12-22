@@ -327,7 +327,7 @@ changes the exit code.
 | `compare --json` | `ok`, `exit_code`, `before` and `after` (`path`, `attempts`, `asks`: distinct asks, `null` when unknown; `runs[]`: `run_id`, `state`, `asks_known`, `asks`, `verified`, `harness`, `model`, `product_version`), `fair`, `differences[]` (`what`, `before[]`, `after[]`), `not_checked[]`, `warnings[]`, `asks` (`compared`, `counts.before`: `gone`, `still_there`, `may_be_same`; `counts.after`: `new`, `still_there`, `may_be_same`; `gone[]` and `new[]`: asks with `id`, `run_id`, `title`, `requested_behavior`, `recheck`, `attempts`, `seen_in[]`; `still_there[]` and `may_be_same[]`: pairs with `before`, `after`, `title_similarity`, `behavior_similarity`, `overall_similarity`, and for a doubtful pair `before_also_still_there`, `after_also_still_there`), `measured` (`attempts`, `verified`: per side `attempts`, `recorded`, `succeeded`; `metrics[]`: `name`, `before` and `after` with `values[]` and `median`, `change`), `caveats[]` |
 | `run --json` | `ok`, `exit_code`, `output_dir`, `matrix_report`, `markdown`, `order[]`, `status` (the `status --json` document); with `--dry-run`, `plan` (the matrix plan) and `warnings[]` (`cell`, `text`) |
 | `report --json` | `index`, `matrix_markdown`, `matrix_json`, `runs_rendered[]`, `synthesis`, `changed_since[]` |
-| `export --json` | `run_id`, `dest`, `files[]`, `replacements` (label to count), `replacement_order[]`, `warnings[]`; with `--ask ASK-001 --format issue` (one ask as `<dest>/ASK-001-issue.md`, a Markdown text for a tracker or a coding agent) also `ask_id`, `format`, `masked` (kind to count) and `masked_order[]`. That text is masked by pattern only (private keys, tokens and passwords, account and user names, home folders, e-mail addresses): the count goes to standard error, and the text must be read before it is pasted anywhere. Not covered: the token shapes it knows are the common ones, not a complete list, and it does not mask a password after `-p` for a command other than `sshpass`, a registry or cloud `login` (docker, podman, helm, `oc`, `az`, `cf`) and the mysql tools (and not after `docker exec <container> login -p`, where `login` is a program in the container), a value sent to a command's input in any way but these: one `echo` or `printf` of up to 200 characters piped into the command (`echo VALUE \| docker login --password-stdin`), `<<<`, or a here-document whose end word (letters, digits, `_`) stands on a line of its own within 100 lines, each for a command line that names stdin, login, a password, a passphrase, a secret, a token or a credential, or `kinit`, `cryptsetup`, `htpasswd`, `ssh-add`, `sudo -S` or `-fd 0`, a command that follows a line end written out as `\n` inside a JSON text, a header whose name does not end in authorization or `-Key` and does not hold cookie, token, secret, password or api-key, a long random string with no name and no known prefix, or `name@host`. AJX never files it |
+| `export --json` | `run_id`, `dest`, `files[]`, `replacements` (label to count), `replacement_order[]`, `warnings[]`; with `--ask ASK-001 --format issue` (one ask as `<dest>/ASK-001-issue.md`, a Markdown text for a tracker or a coding agent) also `ask_id`, `format`, `masked` (kind to count) and `masked_order[]`. That text is masked by pattern only (private keys, tokens and passwords, account and user names, home folders, e-mail addresses): the count goes to standard error, and the text must be read before it is pasted anywhere. Not covered: the token shapes it knows are the common ones, not a complete list, and a password after a flag whose name does not say so (`-p`, `-a`) is masked only for the everyday tools in AJX's table (redis, mongo, mysql, SQL Server, cassandra, ldap and other database command lines, curl and httpie, docker, podman, helm and cloud `login`, zip, unzip, 7z, rar, openssl, `ssh-keygen`, `sshpass` and more), not for a tool that is not in it, and not for a password with no flag in front (`vault login VALUE`, `htpasswd -b file user VALUE`), unless it follows the name of a secret in a config command (`aws configure set aws_secret_access_key VALUE`). It does not mask a value sent to a command's input in any way but these: one `echo` or `printf` of up to 200 characters piped into the command (`echo VALUE \| docker login --password-stdin`), `<<<`, or a here-document whose end word (letters, digits, `_`) stands on a line of its own within 100 lines, each for a command line that names stdin, login, a password, a passphrase, a secret, a token or a credential, or `kinit`, `cryptsetup`, `htpasswd`, `ssh-add`, `sudo -S` or `-fd 0`, a header whose name does not end in authorization or `-Key` and does not hold cookie, token, secret, password or api-key, a long random string with no name and no known prefix, or `name@host`. AJX never files it |
 | `init --json` | `dir`, `trial_file`, `prompt_file`, `prompt_sha256`, `written[]`, `kept[]`, `trial_id`, `harness`, `reporter`, `valid`, `problem`, `missing[]`, `next[]`, `next_argv[]`, `next_when[]`, `next_note`, `template`, `templates[]`, `warnings[]` (`cell`, `text`) |
 | `plugins --json` | `harness[]`, `auth[]`, `runner[]`, `check[]` (`name`, `source`, and the same attributes as the text listing), `notes[]` |
 | `version --json` | `version`, `implementation`, `build`, `skill_fingerprint`, `skill_resources` |
@@ -457,7 +457,7 @@ It performs these steps, in order:
 | `--allow-reuse` | resume an output folder that already holds attempts |
 | `--timeout-grace S` | after SIGINT, SIGTERM or SIGHUP, wait at most S seconds for cleanup, then write the result and exit 130 |
 | `--cells A,B` | evaluate only these cells or model groups |
-| `--no-synthesis` | skip the model-written matrix synthesis |
+| `--no-synthesis` | skip the model-written matrix synthesis (at most one reporter call, see [the synthesis](#the-synthesis-and-its-model-call)) |
 | `--skip-doctor` | run even when doctor reports problems (recorded) |
 
 Command-line options override the policy file. An `ajx status` of a CI
@@ -805,10 +805,35 @@ recorded, and `--dry-run` prints that recorded order.
 Re-running `extract` calls the reporter model once per attempt it acts on.
 Unless `--no-synthesis` is given, the matrix report is then rebuilt with one
 more reporter call (the synthesis that groups asks across all attempts) when
-two or more attempts have asks. So `--runs ONE --stages extract,measure,render`
+two or more attempts have asks and those changed. So `--runs ONE --stages extract,measure,render`
 makes at most two model calls. The synthesis reads the other attempts' asks and
 does not change their files. The console's per-attempt buttons run exactly this
 command, and the confirm box states these calls.
+
+## The synthesis and its model call
+
+`ajx report`, `ajx run` and `ajx ci` end with the matrix report. When two or
+more attempts have asks, the reporter model groups them across attempts: one
+paid call. The answer is kept in `<output>/synthesis/clusters.json` with a hash
+of what it was made from, and both CLIs read it.
+
+| Case | Model call |
+|---|---|
+| fewer than two attempts have asks | none, also with `--new-synthesis` |
+| nothing changed since the kept synthesis | none; the kept one is shown |
+| an attempt with asks was added or removed, the text of an ask that is sent to the model changed (title, status, requested behavior, the first 400 characters of what was observed), or the `[reporter]` settings, its sign-in profile or the prompt changed | one |
+| the last call failed, or the kept file does not fit its form or is from AJX 1.2.3 or older | one |
+| `clusters.json` is cut, or another tool wrote it | none; the report stops and names the file: move it away |
+| `ajx report --new-synthesis` | one, also when nothing changed; if it fails, a kept one that is still current is shown |
+| `--no-synthesis`, and the console's **Rebuild reports** | none; the page has no synthesis, and the kept one stays for a later report |
+
+A kept synthesis that is out of date is never shown. AJX cannot see a change
+outside the trial file, such as another default model of the reporter's program:
+name `reporter.model`, or use `--new-synthesis`. Two reports of one folder wait
+for each other, so the second one uses what the first one paid for. `ajx report`
+says on standard error whether it calls the model; standard output is only the
+path of `index.html`, or the `--json` document. SIGINT, SIGTERM and SIGHUP end
+`ajx report` and its reporter call with exit code 130, also under `nohup`.
 
 ## Interruption
 

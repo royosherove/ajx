@@ -33,7 +33,6 @@ class InputFilesTest(unittest.TestCase):
         inputfiles._MARKS.clear()   # another process, which began now
         inputfiles._STARTED = began or time.time()
         test_rerun_inputs.RerunInputsTest.run_matrix(self, *args, **kwargs)
-        time.sleep(0.05)   # a file written now must not carry the time of the last command (kernel tick)
 
     def since(self):
         inputfiles._MARKS.clear()   # another process
@@ -341,7 +340,8 @@ class InputFilesTest(unittest.TestCase):
         (self.root / "expected.csv").write_text("NEVER\n")
         for args in (("status", self.trial), ("status", self.out), ("report", self.trial, "--no-synthesis")):
             result = self.cli(*map(str, args))
-            self.assertIn("CHANGED SINCE THESE RUNS: expected.csv (changed)", result.stdout, result.stderr)
+            self.assertIn("CHANGED SINCE THESE RUNS: expected.csv (changed)",
+                          result.stderr if args[0] == "report" else result.stdout)
         for page in ("index.html", "matrix.md", "runs/demo-r1/report.html"):
             self.assertIn("Changed since these runs:", (self.out / page).read_text(), page)
         (self.root / "expected.csv").write_bytes((test_rerun_inputs.DEMO / "expected.csv").read_bytes())

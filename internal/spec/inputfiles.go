@@ -470,7 +470,7 @@ func CheckInputs(sp M) *InputCheck {
 			roots = append(roots, inputRoot{label: "fixture", path: fixture, except: base})
 		}
 	}
-	files, opened := M{}, []any{}
+	files, opened, began := M{}, []any{}, util.Now()
 	var times *commandTimes
 	for _, r := range roots {
 		r.now, r.seen = inputTree(sp, r.path, skip(r.except))
@@ -480,7 +480,7 @@ func CheckInputs(sp M) *InputCheck {
 		}
 		if c.Record != nil {
 			if times == nil {
-				times = readCommandTimes(out, util.S(c.Record["recorded_at"]))
+				times = readCommandTimes(out, c.Record)
 			}
 			c.compareFiles(r, base, fixture, own, times)
 			continue
@@ -509,7 +509,7 @@ func CheckInputs(sp M) *InputCheck {
 		}
 	}
 	sort.Strings(paths)
-	c.now = M{"schema_version": int64(1), "recorded_at": util.Now(), "files": files, "opened": opened, "ajx_files": anyList(paths)}
+	c.now = M{"schema_version": int64(1), "recorded_at": began, "files": files, "opened": opened, "ajx_files": anyList(paths)}
 	return c
 }
 
@@ -714,7 +714,7 @@ func (c *InputCheck) Save(sp M) error {
 	record["settings"] = settings
 	if c.Record != nil {
 		today := util.MapOr(record["files"])
-		for _, name := range []string{"files", "opened", "recorded_at", "preflights", "during"} {
+		for _, name := range []string{"files", "opened", "recorded_at", "preflights", "during", "ended_at"} {
 			record[name] = c.Record[name]
 		}
 		newKey := util.MapOr(c.Record["settings"])["key"] != settings["key"]
@@ -767,14 +767,14 @@ func (c *InputCheck) Save(sp M) error {
 func (c *InputCheck) NoteEnd(sp M) {
 	out := util.S(util.Get(sp, "trial", "output_dir"))
 	path, record := filepath.Join(out, InputsFile), readInputs(out)
-	if len(c.ended) == 0 || len(record) == 0 {
+	if len(record) == 0 {
 		return
 	}
 	during := util.MapOr(record["during"])
 	for key, end := range c.ended {
 		during[key] = end
 	}
-	record["during"] = during
+	record["during"], record["ended_at"] = during, c.now["recorded_at"]
 	_ = util.WriteJSON(path, record) // without the note, one more file is refused or one fewer named
 }
 
@@ -881,13 +881,16 @@ type commandTimes struct {
 	firstVerify time.Time // zero: no attempt has a verdict
 }
 
-func readCommandTimes(out, recordedAt string) *commandTimes {
+func readCommandTimes(out string, record M) *commandTimes {
 	t := &commandTimes{}
-	t.recorded, _ = util.ParseTS(recordedAt)
+	t.recorded, _ = util.ParseTS(util.S(record["recorded_at"]))
+	// What a command wrote before a run ended is noted ("during"). Any other change is later, even
+	// when the clock of the disk lags behind, so only what ran after that is asked for its time.
+	ended, _ := util.ParseTS(util.S(record["ended_at"]))
 	add := func(from, to any) {
 		a, errA := util.ParseTS(util.S(from))
 		b, errB := util.ParseTS(util.S(to))
-		if errA == nil && errB == nil {
+		if errA == nil && errB == nil && b.After(ended) {
 			t.windows = append(t.windows, [2]time.Time{a.Add(-25 * time.Millisecond), b.Add(time.Millisecond)})
 		}
 	}
@@ -917,6 +920,9 @@ func readCommandTimes(out, recordedAt string) *commandTimes {
 			if stage["status"] == "running" && live {
 				add(stage["at"], "9999-01-01T00:00:00Z")
 			} else if at, err := util.ParseTS(util.S(stage["at"])); stage["status"] == "running" && err == nil {
+				if at.Before(ended) {
+					continue
+				}
 				if t.killed.IsZero() || at.Before(t.killed) {
 					t.killed = at
 				}

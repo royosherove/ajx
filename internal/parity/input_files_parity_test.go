@@ -88,7 +88,7 @@ func TestParityChangedInputFiles(t *testing.T) {
 		same(t, first+" status with a new file", runCLI(t, "py", base, "status", trial), runCLI(t, "go", base, "status", trial), dirs)
 		write("expected.csv", "NEVER\n")
 		for _, which := range []string{"py", "go"} {
-			if r := runCLI(t, which, base, "report", trial, "--no-synthesis"); r.code != 0 || !strings.Contains(r.stdout, "CHANGED SINCE THESE RUNS: expected.csv (changed)") {
+			if r := runCLI(t, which, base, "report", trial, "--no-synthesis"); r.code != 0 || !strings.Contains(r.stderr, "CHANGED SINCE THESE RUNS: expected.csv (changed)") || strings.Count(r.stdout, "\n") != 1 {
 				t.Errorf("%s then %s report: %d\n%s\n%s", first, which, r.code, r.stdout, r.stderr)
 			}
 			for _, page := range []string{"index.html", "matrix.md", "runs/demo-r1/report.html"} {

@@ -55,8 +55,9 @@ class InputCheck:
         path = Path(spec["trial"]["output_dir"]) / INPUTS_FILE
         try:
             record = _read(path)
-            if record and self.ended:
-                write_json(path, {**record, "during": {**_dict(record.get("during")), **self.ended}})
+            if record:
+                write_json(path, {**record, "during": {**_dict(record.get("during")), **self.ended},
+                                  "ended_at": self.now["recorded_at"]})
         except (OSError, ValueError, TypeError):
             pass   # without the note, one more file is refused or one fewer named
 
@@ -78,7 +79,7 @@ class InputCheck:
         settings, key = _settings_record(spec, True, secret or bool(keyed))
         record = {**self.now, "settings": settings}
         if self.record is not None:
-            record.update({name: self.record.get(name) for name in ("files", "opened", "recorded_at", "preflights", "during")})
+            record.update({name: self.record.get(name) for name in ("files", "opened", "recorded_at", "preflights", "during", "ended_at")})
             before = _dict(self.record.get("settings"))
             cells = _dict(before.get("cells"))
             if before.get("key") != settings["key"]:
@@ -384,11 +385,11 @@ def check(spec):
         fixture = str(Path(fixture).resolve())
         if not specmod._inside(fixture, base):
             roots.append(("fixture", fixture, base))
-    files, opened, times = {}, [], None
+    files, opened, times, began = {}, [], None, now()
     for label, root, other in roots:
         files[label], seen = _tree(spec, root, skip_but(other))
         if c.record is not None:
-            times = times or _CommandTimes(out, c.record.get("recorded_at"))
+            times = times or _CommandTimes(out, c.record)
             _compare_files(c, label, root, files[label], seen, base, fixture, own, times)
             continue
         for key, (path, info) in sorted(seen.items()):
@@ -401,7 +402,7 @@ def check(spec):
                 opened.append(key)
     if c.record is not None:
         _compare_settings(c, spec)
-    c.now = {"schema_version": 1, "recorded_at": now(), "files": files, "opened": opened,
+    c.now = {"schema_version": 1, "recorded_at": began, "files": files, "opened": opened,
              "ajx_files": sorted(_key(os.path.relpath(p, base)) for p in own)}
     return c
 
@@ -597,11 +598,14 @@ class _CommandTimes:
     record to the first check. A file's time can lag the clock by a kernel tick or two, and the recorded times
     are cut to the millisecond."""
 
-    def __init__(self, out, recorded_at):
+    def __init__(self, out, record):
         self.windows, self.first_verify = [], None   # None: no attempt has a verdict
         self.killed = None   # since when an ajx that is gone left a command unfinished
         live = self._other_runner(out)
-        self.recorded = self._time(recorded_at)
+        self.recorded = self._time(record.get("recorded_at"))
+        # What a command wrote before a run ended is noted ("during"). Any other change is later, even when the
+        # clock of the disk lags behind, so only what ran after that is asked for its time.
+        self.ended = self._time(record.get("ended_at")) or 0
         preflights = _read(out / INPUTS_FILE).get("preflights")
         for window in preflights if isinstance(preflights, list) else []:
             if isinstance(window, list) and len(window) == 2:
@@ -620,7 +624,8 @@ class _CommandTimes:
                     self._add(stage.get("at"), "9999-01-01T00:00:00Z")
                 elif stage.get("status") == "running":
                     at = self._time(stage.get("at"))
-                    self.killed = at if self.killed is None else min(at or self.killed, self.killed)
+                    if at is not None and at >= self.ended:
+                        self.killed = at if self.killed is None else min(at, self.killed)
                 else:
                     self._add(stage.get("started_at"), stage.get("at"))
             for name in ("preflight.json", "setup.json", "teardown.json"):
@@ -644,7 +649,7 @@ class _CommandTimes:
 
     def _add(self, start, end):
         start, end = self._time(start), self._time(end)
-        if start is not None and end is not None:
+        if start is not None and end is not None and end > self.ended:
             self.windows.append((start - 0.025, end + 0.001))
 
     def _other_runner(self, out):
