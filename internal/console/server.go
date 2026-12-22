@@ -1120,12 +1120,17 @@ func isThisConsole(pid int, info M, trial string) (bool, int) {
 	return inFolder(served, trial), 1
 }
 
-// terminate asks a process to stop; a test hook. It wakes the process first: a
-// frozen one (Ctrl-Z) cannot end, and on macOS a Go program that got SIGTERM
-// while it was frozen never sees it, so it would serve on once it is resumed.
+// terminate asks a process to stop; a test hook. A frozen one (Ctrl-Z) cannot
+// end, so it is woken, with the signal waiting for it: it should not take up
+// work first. The signal is sent again after that, because on macOS a Go program
+// never sees one that came while it was frozen, and would serve on.
 var terminate = func(pid int) error {
+	if err := syscall.Kill(pid, syscall.SIGTERM); err != nil {
+		return err
+	}
 	_ = syscall.Kill(pid, syscall.SIGCONT)
-	return syscall.Kill(pid, syscall.SIGTERM)
+	_ = syscall.Kill(pid, syscall.SIGTERM)
+	return nil
 }
 
 // StopConsole stops every console server of this trial (never a run); false

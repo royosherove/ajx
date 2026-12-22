@@ -1620,7 +1620,7 @@ class ConsoleScanTest(DemoCase):
             if sig == 0:
                 raise ProcessLookupError
             if sig == signal.SIGCONT:
-                return   # it only wakes a frozen process
+                raise ProcessLookupError   # the first signal ended it
             sent.append(pid)
             if pid in answers:
                 raise answers[pid]

@@ -3072,13 +3072,15 @@ def _stop_serving(trial, first, ours, timeout=5):
 
 
 def _terminate(pid):
-    """Ask a process to stop. It is woken first: a frozen one (Ctrl-Z) cannot end, and on macOS a Go
-    program that got SIGTERM while it was frozen never sees it, so it would serve on once it is resumed."""
+    """Ask a process to stop. A frozen one (Ctrl-Z) cannot end, so it is woken, with the signal waiting
+    for it: it should not take up work first. The signal is sent again after that, because on macOS a Go
+    program never sees one that came while it was frozen, and would serve on."""
+    os.kill(pid, signal.SIGTERM)
     try:
         os.kill(pid, signal.SIGCONT)
+        os.kill(pid, signal.SIGTERM)
     except OSError:
-        pass   # SIGTERM says why
-    os.kill(pid, signal.SIGTERM)
+        pass   # it has ended already
 
 
 def _await_end(pid, timeout):
