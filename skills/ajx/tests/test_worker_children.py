@@ -248,12 +248,17 @@ class RecordTest(unittest.TestCase):
 
     def test_a_number_from_disk_is_never_signalled(self):
         with mock.patch.object(worker_owner.os, "kill") as kill, mock.patch.object(worker_owner.os, "killpg") as killpg:
-            for changes in ({}, {"host": "elsewhere.invalid"}, {"pid": 0}, {"token": "short"}, {"pid": 1}):
+            for changes in ({}, {"host": "elsewhere.invalid"}, {"token": "short"}, {"pid": 1}):
                 with self.subTest(changes), self.assertRaises(worker_owner.WorkerStopError), \
                         mock.patch.object(worker_owner.time, "monotonic", side_effect=iter(range(0, 100000, 3))):
                     worker_owner.stop_recorded(self.record(**changes))
         self.assertFalse(kill.called or killpg.called)
         self.assertIsNone(self.bystander.poll())
+
+    def test_a_record_without_a_pid_is_a_worker_that_never_ran(self):
+        # ajx was killed between the record and the pid: the start is granted only after the pid is on record.
+        self.assertTrue(worker_owner.stop_recorded(self.record(pid=0)))
+        self.assertIs(read_json(self.tmp / "r.json")["stopped"], True)
 
     def test_a_killed_owner_is_not_called_confirmed(self):
         ended = subprocess.Popen(["true"], start_new_session=True)

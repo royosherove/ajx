@@ -515,7 +515,11 @@ def stop_recorded(path):
             return record["descendants"] == "none"
         if time.monotonic() > deadline:
             if record["pid"] <= 1:
-                raise WorkerStopError("worker launch was not acknowledged; cannot establish whether its owner stopped")
+                # The start is granted only after the pid is on record: this worker never ran, and an owner
+                # without a grant ends by itself.
+                record.update(stopped=True, descendants="none")
+                _write_json(path, record)
+                return True
             if not asked:
                 raise WorkerStopError("worker owner is unreachable and its group is still active; no process was "
                                       f"signaled. {_way_out(path, 'If pid %d is not the worker' % record['pid'])}")

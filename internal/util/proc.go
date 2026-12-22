@@ -581,7 +581,10 @@ func StopRecordedProcess(path string) error {
 		}
 		if time.Now().After(deadline) {
 			if rec.PID <= 1 {
-				return errors.New("worker launch was not acknowledged; cannot establish whether its owner stopped")
+				// The start is granted only after the pid is on record: this
+				// worker never ran, and an owner without a grant ends by itself.
+				rec.Stopped, rec.Descendants = true, "none"
+				return writeProcessJSON(path, rec)
 			}
 			if !stopRequested {
 				return errors.New("worker owner is unreachable and its group is still active; no process was signaled. " +
