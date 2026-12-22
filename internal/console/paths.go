@@ -675,18 +675,24 @@ func planParts(trial string, sp M) (M, string, string, error) {
 		sha256Hex(data), hex.EncodeToString(rest.Sum(nil)), nil
 }
 
-// PlanSha is the plan id: PlanInfo's sha. `ajx run --expect-plan` compares it.
+// PlanSha is the plan id as proof of what was looked at: `ajx run
+// --expect-plan` compares it. A plan too large to fingerprint has none, because
+// PlanInfo's sha stays the same there when a file changes.
 func PlanSha(trial string, sp M) (string, error) {
 	info, err := PlanInfo(trial, sp)
 	if err != nil {
 		return "", err
 	}
+	if info["complete"] != true {
+		return "", Errorf("the starting files or the trial's plugins are too large to fingerprint (over 2000 files or 64 MB)")
+	}
 	return util.S(info["sha"]), nil
 }
 
+// planSha is PlanInfo's sha, for callers that read "complete" themselves.
 func planSha(trial string, sp M) string {
-	s, _ := PlanSha(trial, sp)
-	return s
+	info, _ := PlanInfo(trial, sp)
+	return util.S(info["sha"])
 }
 
 var (

@@ -1464,7 +1464,15 @@ func TestRestartRefusesAPlanTooLargeToApproveBeforeTheStop(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	if _, err := start(d.trial, StartOpts{Actor: "agent", Via: "chat", Quote: "go"}, d.plan(), "", nil); err == nil ||
+		!strings.Contains(err.Error(), "too large to fingerprint") || d.count("approved")+d.count("job_started") != 0 {
+		t.Fatalf("start: %v %v", err, d.kinds())
+	}
 	for _, mode := range AgainModes {
+		if _, err := runAgain(d.trial, AgainOpts{Actor: "agent", Via: "chat", Mode: mode}, d.plan(), nil); err == nil ||
+			!strings.Contains(err.Error(), "too large to fingerprint") || d.count("approved")+d.count("run_again")+d.count("job_started") != 0 {
+			t.Fatalf("run again %s: %v %v", mode, err, d.kinds())
+		}
 		if _, _, _, err := againPreflight(d.trial, mode, d.plan()); err == nil || !strings.Contains(err.Error(), "too large to fingerprint") {
 			t.Fatalf("%s: %v", mode, err)
 		}
