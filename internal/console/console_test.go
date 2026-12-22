@@ -17,6 +17,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/royosherove/ajx/internal/runner"
 	"github.com/royosherove/ajx/internal/util"
 )
 
@@ -367,6 +368,9 @@ func (d *demo) state(stagesMarks map[string]string, extra M) {
 		st[k] = v
 	}
 	writeJSONFile(d.t, filepath.Join(d.out(), "runs", "demo-r1", "state.json"), st)
+	if plan := filepath.Join(d.out(), "matrix-plan.json"); !isFile(plan) { // as `ajx run` records before any attempt
+		writeJSONFile(d.t, plan, M{"task_inputs": runner.TaskInputs(d.spec())})
+	}
 }
 
 func TestARunInReportingShowsItsStageCleanupAndPendingAsks(t *testing.T) {
@@ -436,11 +440,41 @@ func TestAChangedTaskCannotResumeAnOutputFolder(t *testing.T) {
 	}
 }
 
+// The runner refuses such a folder, so the console must not offer or start an attempt in it.
+func TestChangedChecksOrUnrecordedInputsBlockTheOutputFolder(t *testing.T) {
+	d := newDemo(t, "0")
+	d.state(map[string]string{"prepare": "done", "execute": "done", "render": "done"}, nil)
+	plan := filepath.Join(d.out(), "matrix-plan.json")
+	text, _ := os.ReadFile(d.trial)
+	if err := os.WriteFile(d.trial, []byte(strings.Replace(string(text), `run = "cmp`, `run = "false && cmp`, 1)), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range [][2]string{{"changed", "checks"}, {"unrecorded", "no record of the checks"}} {
+		if c[0] == "unrecorded" {
+			writeJSONFile(t, plan, M{"order": []any{"demo-r1"}})
+		}
+		before, _ := os.ReadFile(d.trial)
+		output := util.Map(d.snap()["output"])
+		if output["blocker_kind"] != "changed" || !strings.Contains(util.S(output["blocker"]), c[1]) ||
+			!strings.Contains(util.S(output["blocker"]), "fresh output folder") {
+			t.Fatalf("%s: output %v", c[0], output)
+		}
+		if _, err := RunAgain(d.trial, AgainOpts{Mode: "same-folder", Actor: "user", Via: "console", Plan: planSha(d.trial, d.spec())}); err == nil ||
+			!strings.Contains(err.Error(), c[1]) {
+			t.Fatalf("%s: run again in the same folder: %v", c[0], err)
+		}
+		if after, _ := os.ReadFile(d.trial); string(after) != string(before) {
+			t.Fatalf("%s: a refused run again changed trial.toml", c[0])
+		}
+	}
+}
+
 func TestAFinishedOutputOffersAnotherAttempt(t *testing.T) {
 	d := newDemo(t, "0")
 	d.state(map[string]string{"prepare": "done", "execute": "done", "render": "done"}, nil)
 	sp := d.spec()
-	writeJSONFile(t, filepath.Join(d.out(), "matrix-plan.json"), M{"task_prompt_sha256": util.Get(sp, "task", "prompt_sha256"), "order": []any{"demo-r1"}})
+	writeJSONFile(t, filepath.Join(d.out(), "matrix-plan.json"), M{"task_prompt_sha256": util.Get(sp, "task", "prompt_sha256"), "order": []any{"demo-r1"},
+		"task_inputs": runner.TaskInputs(sp)})
 	if got := util.Get(d.snap(), "output", "blocker_kind"); got != "complete" {
 		t.Fatalf("blocker %v", got)
 	}
@@ -620,7 +654,7 @@ type testServer struct {
 
 func newTestServer(t *testing.T, pace string) *testServer {
 	d := newDemo(t, pace)
-	s, err := newServer(d.trial, 0, 0)
+	s, err := newServer(d.trial, 0, 0, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1351,7 +1385,7 @@ func TestRestartRefusesAPlanTooLargeToApproveBeforeTheStop(t *testing.T) {
 
 func TestShutdownStopsTheServerButNotRuns(t *testing.T) {
 	d := newDemo(t, "0")
-	s, err := newServer(d.trial, 0, 0)
+	s, err := newServer(d.trial, 0, 0, false)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -5,7 +5,7 @@
     "url": "https://github.com/tlaplus/tlaplus/releases/download/v1.7.4/tla2tools.jar",
     "sha256": "936a262061c914694dfd669a543be24573c45d5aa0ff20a8b96b23d01e050e88"
   },
-  "sync_commit": "b149ae7a10c39e27d6b8e2528a61e866401ba39e",
+  "sync_commit": "f6a2addc75707e969b27ce6bc2cf4a04afab39e6",
   "checks": [
     {
       "id": "go",
@@ -19,7 +19,7 @@
         "NoStuck"
       ],
       "expect": "holds",
-      "states": 2359865
+      "states": 6424517
     },
     {
       "id": "python-one",
@@ -33,7 +33,7 @@
         "NoStuck"
       ],
       "expect": "holds",
-      "states": 455
+      "states": 575
     },
     {
       "id": "python-resume",
@@ -47,7 +47,7 @@
         "NoStuck"
       ],
       "expect": "holds",
-      "states": 1820
+      "states": 4247
     },
     {
       "id": "python-two",
@@ -61,7 +61,7 @@
         "NoStuck"
       ],
       "expect": "holds",
-      "states": 19471
+      "states": 39007
     },
     {
       "id": "mixed",
@@ -75,7 +75,7 @@
         "NoStuck"
       ],
       "expect": "holds",
-      "states": 23085
+      "states": 43841
     },
     {
       "id": "go-after-python",
@@ -89,7 +89,7 @@
         "NoStuck"
       ],
       "expect": "holds",
-      "states": 165399
+      "states": 591907
     },
     {
       "id": "mixed-three",
@@ -103,7 +103,7 @@
         "NoStuck"
       ],
       "expect": "holds",
-      "states": 1804177
+      "states": 6057621
     },
     {
       "id": "mixed-three-go",
@@ -117,7 +117,7 @@
         "NoStuck"
       ],
       "expect": "holds",
-      "states": 2026255
+      "states": 6237807
     },
     {
       "id": "old-python-holder",
@@ -131,7 +131,7 @@
         "NoStuck"
       ],
       "expect": "holds",
-      "states": 252499
+      "states": 919847
     }
   ],
   "self_test": [
@@ -358,6 +358,11 @@
       "says": "writes its own pid",
       "code": "skills/ajx/lib/ajx/runner.py acquire_lock: fh.write"
     },
+    "RefusePlan": {
+      "says": "refuses a folder whose attempts were made with another plan; loads no attempt",
+      "go": "internal/runner/matrix.go inspectMatrix",
+      "python": "skills/ajx/lib/ajx/runner.py run_matrix"
+    },
     "LoadRun": {
       "says": "reads state.json of the attempt",
       "go": "internal/runner/run.go loadRun",
@@ -583,7 +588,7 @@
     {
       "file": "skills/ajx/lib/ajx/runner.py",
       "function": "run_matrix",
-      "sha256": "807d35aa811d1e29dee7f58b4c4eeb48bf87a2dec003a4aee91e528b27ba56ff"
+      "sha256": "608170c2feb9eb5f3706b472142df7865c479c7770559a5424e4310f5b17e493"
     },
     {
       "file": "skills/ajx/lib/ajx/runner.py",
@@ -856,5 +861,5 @@
       "sha256": "1c76b74251373851a3a37c821ddec80524ac835ad07dd0a1769b8a6c545a6d85"
     }
   ],
-  "model_sha256": "2b2e09034e138c0c6cd3ba4ca4fd2b1e203925a50701447b20b056ab79171f99"
+  "model_sha256": "a7ca5209de4f690affbb88214050f9e9561e61db45faa7d229aa5a2d38ecab60"
 }

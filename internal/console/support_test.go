@@ -13,6 +13,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -278,7 +279,9 @@ func fakeCLI(args []string) int {
 	case "console":
 		if len(args) >= 3 && args[1] == "serve" {
 			port, _ := strconv.Atoi(flagValue(args, "--port"))
-			if err := Serve(args[2], ServeOpts{Port: port, Announce: func(u string) { fmt.Println("serving " + u) }}); err != nil {
+			opts := ServeOpts{Port: port, Announce: func(u string) { fmt.Println("serving " + u) },
+				Foreground: slices.Contains(args, "--foreground")}
+			if err := Serve(args[2], opts); err != nil {
 				fmt.Fprintln(os.Stderr, "console:", err)
 				return 2
 			}
@@ -329,7 +332,8 @@ func fakeRun(args []string) int {
 		order = append(order, id)
 	}
 	_ = util.WriteJSON(filepath.Join(out, "matrix-plan.json"), M{"order": order,
-		"task_prompt_sha256": util.Get(sp, "task", "prompt_sha256"), "cells_contract": runner.CellsContract(sp)})
+		"task_prompt_sha256": util.Get(sp, "task", "prompt_sha256"), "cells_contract": runner.CellsContract(sp),
+		"task_inputs": runner.TaskInputs(sp)})
 	only := flagValue(args, "--cells")
 	stageArg := flagValue(args, "--stages")
 	for _, rid := range plannedIDs(sp) {
