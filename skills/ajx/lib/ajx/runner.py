@@ -786,6 +786,13 @@ class Run:
             raise
 
     def stage_verify(self):
+        try:
+            self._run_checks()
+        finally:
+            if self._skip("teardown"):  # none follows: what a server writes as it ends belongs to this stage
+                self._stop_check_leftovers()
+
+    def _run_checks(self):
         self._check_leftovers = []
         ctx = {**self.ctx(), "left_running": self._check_leftovers}
         results = []

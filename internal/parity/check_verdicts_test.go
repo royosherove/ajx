@@ -125,3 +125,41 @@ harness = "quick"
 		}
 	}
 }
+
+// The checks alone, after the teardown: what their server writes while ajx ends
+// it was written by the trial, so the next run is not refused for a changed file.
+func TestParityCheckServerWritesAsItEnds(t *testing.T) {
+	for _, which := range []string{"py", "go"} {
+		dir := realpath(t.TempDir())
+		data := filepath.Join(dir, "data.txt")
+		os.WriteFile(filepath.Join(dir, "task-prompt.md"), []byte("x\n"), 0o644)
+		os.WriteFile(data, []byte("0\n"), 0o644)
+		os.WriteFile(filepath.Join(dir, "server.sh"), []byte(`trap 'sleep 0.3; echo $$ > `+data+`; exit' TERM
+echo $$ > "$1"
+while :; do sleep 0.1; done
+`), 0o644)
+		trial := filepath.Join(dir, "trial.toml")
+		os.WriteFile(trial, []byte(`[trial]
+id = "t"
+product = "p"
+workspace_root = "`+filepath.Join(dir, "ws")+`"
+[task]
+prompt_file = "task-prompt.md"
+[adapters.quick]
+execute = ["/bin/sh", "-c", "true"]
+[[verify]]
+run = 'rm -f ready; sh `+filepath.Join(dir, "server.sh")+` ready >/dev/null 2>&1 & while [ ! -s ready ]; do sleep 0.05; done'
+[[cells]]
+id = "s"
+harness = "quick"
+`), 0o644)
+		for _, stages := range []string{"prepare,execute,verify,teardown", "verify", "verify"} {
+			before, _ := os.ReadFile(data)
+			res := runCLI(t, which, dir, "run", trial, "--stages", stages)
+			after, _ := os.ReadFile(data)
+			if res.code != 0 || string(after) == string(before) {
+				t.Errorf("%s: --stages %s: exit %d, data %q then %q\n%s%s", which, stages, res.code, before, after, res.stdout, res.stderr)
+			}
+		}
+	}
+}

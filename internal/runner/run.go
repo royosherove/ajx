@@ -861,6 +861,11 @@ func (r *Run) stopCheckLeftovers() {
 }
 
 func (r *Run) stageVerify() error {
+	defer func() {
+		if r.skip("teardown") { // none follows: what a server writes as it ends belongs to this stage
+			r.stopCheckLeftovers()
+		}
+	}()
 	ctx := r.Ctx()
 	ctx.LeftRunning = func(left *util.Leftover) { r.checkLeftovers = append(r.checkLeftovers, left) }
 	results := []M{}
