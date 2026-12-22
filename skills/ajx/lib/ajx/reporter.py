@@ -39,8 +39,10 @@ def _reporter_ctx(spec, run_dir, stage):
     auth = specmod.auth_for(spec, cell)
     runner = plugins.get("runner", "local")()
     scratch = Path(run_dir) / f"{stage}.reporter"
-    scratch.mkdir(exist_ok=True)
-    (scratch / "config").mkdir(exist_ok=True)
+    for folder in (scratch, scratch / "config"):
+        if folder.is_symlink():  # an agent of an earlier call put it there: only the link goes
+            folder.unlink()
+        folder.mkdir(exist_ok=True)
     return {"spec": spec, "cell": cell, "run_dir": Path(run_dir), "workspace": scratch,
             "config_dir": str(scratch / "config"), "cache_dir": "", "run_token": "",
             "timeout": int(spec["trial"].get("narrate_timeout_seconds") or 900),
@@ -63,13 +65,17 @@ def _reporter_call(spec, run_dir, stage, prompt, schema=None):
     ctx = _reporter_ctx(spec, run_dir, stage)
     harness = harness_for(spec, spec["reporter"]["harness"])
     prompt = full_prompt(prompt, schema)
-    place = os.path.realpath(ctx["config_dir"])
-    os.utime(place)  # from now on it holds a live copy (runner._purge_old_synthesis_copy)
+    made = os.lstat(ctx["config_dir"])
+    os.utime(ctx["config_dir"])  # from now on it holds a live copy (runner._purge_old_synthesis_copy)
     try:
         ctx["auth"].prepare(ctx)
         result = harness.report(ctx, prompt, schema)
     finally:
-        if os.path.realpath(ctx["config_dir"]) == place:  # else swapped by the agent for a link: to the original?
+        try:
+            same = os.path.samestat(os.lstat(ctx["config_dir"]), made)
+        except OSError:
+            same = False
+        if same:  # else the agent put another folder or a link there: that is not ajx's to clean
             ctx["auth"].cleanup(ctx)
     proc = result["proc"]
     proc.update(role="reporter", harness=harness.name)

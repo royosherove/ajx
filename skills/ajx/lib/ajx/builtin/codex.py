@@ -161,6 +161,11 @@ class CodexChatGPT(Auth):
     def cleanup(self, ctx):
         copied = Path(ctx.get("config_dir") or "") / "auth.json"
         if ctx.get("config_dir") and copied.exists():
+            own = Path(self.conf.get("codex_home") or Path.home() / ".codex") / "auth.json"
+            for place in (own, own.resolve()):
+                # Whatever folder the agent put in place of ajx's: never the person's own sign-in.
+                if place.parent.exists() and os.path.samefile(copied.parent, place.parent):
+                    return
             copied.unlink()
 
     def problems(self):

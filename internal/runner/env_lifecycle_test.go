@@ -1175,3 +1175,33 @@ func TestReporterCopyIsPurgedButNeverThroughALink(t *testing.T) {
 		t.Errorf("said %q", said)
 	}
 }
+
+// The hard end of `ajx ci` does not follow a link that came on the way to the
+// noted folder since.
+func TestPurgeSignInsNowStaysInItsOwnFolder(t *testing.T) {
+	root := resolvePath(t.TempDir())
+	at := func(name string) string { return filepath.Join(root, name) }
+	for _, dir := range []string{"own/config", "x.reporter/config", "y.reporter/config"} {
+		if err := os.MkdirAll(at(dir), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(at(dir+"/auth.json"), []byte("{}"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	defer util.HoldsSignIn(at("x.reporter/config"))()
+	defer util.HoldsSignIn(at("y.reporter/config"))()
+	if err := os.Rename(at("x.reporter"), at("moved")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(at("own"), at("x.reporter")); err != nil {
+		t.Fatal(err)
+	}
+	PurgeSignInsNow()
+	if !exists(at("own/config/auth.json")) {
+		t.Error("the person's own sign-in was deleted")
+	}
+	if exists(at("y.reporter/config/auth.json")) {
+		t.Error("the copy stayed")
+	}
+}

@@ -2,6 +2,7 @@ package reporter_test
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 	"testing"
@@ -14,8 +15,9 @@ import (
 
 type swapper struct {
 	plugin.BaseHarness
-	own  string
-	live bool
+	own   string
+	live  bool
+	calls int
 }
 
 func (h *swapper) Report(ctx *plugin.Ctx, _ string, _ util.M) (util.M, error) {
@@ -23,7 +25,8 @@ func (h *swapper) Report(ctx *plugin.Ctx, _ string, _ util.M) (util.M, error) {
 	info, statErr := os.Stat(ctx.ConfigDir)
 	h.live = err == nil && statErr == nil && time.Since(info.ModTime()) < time.Minute
 	scratch := filepath.Dir(ctx.ConfigDir)
-	if err := os.Rename(scratch, scratch+".old"); err != nil {
+	h.calls++
+	if err := os.Rename(scratch, fmt.Sprint(scratch, ".old", h.calls)); err != nil {
 		return nil, err
 	}
 	if err := os.Symlink(h.own, scratch); err != nil {
@@ -67,13 +70,15 @@ func TestAReporterThatSwapsItsFolderDoesNotReachTheOriginal(t *testing.T) {
 	plugin.RegisterHarness("swapper", "test", func() plugin.Harness { return h })
 	plugin.RegisterAuth("copied", "test", func(conf util.M) plugin.Auth { return copied{plugin.NewAuthBase(conf)} })
 	sp := util.M{"trial": util.M{}, "reporter": util.M{"harness": "swapper", "auth": "copied"}}
-	if _, err := reporter.ReporterCall(context.Background(), sp, filepath.Join(root, "out"), "synthesize", "x", nil); err != nil {
-		t.Fatal(err)
-	}
-	if !h.live {
-		t.Error("the call had no live copy, or it looked old")
-	}
-	if _, err := os.Stat(original); err != nil {
-		t.Error("the person's own sign-in was deleted")
+	for call := 1; call <= 2; call++ { // the link of the first call is still there when the second begins
+		if _, err := reporter.ReporterCall(context.Background(), sp, filepath.Join(root, "out"), "synthesize", "x", nil); err != nil {
+			t.Fatal(err)
+		}
+		if !h.live {
+			t.Errorf("call %d had no live copy, or it looked old", call)
+		}
+		if _, err := os.Stat(original); err != nil {
+			t.Fatalf("call %d: the person's own sign-in was deleted", call)
+		}
 	}
 }

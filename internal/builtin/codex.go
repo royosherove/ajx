@@ -307,6 +307,20 @@ func (a *CodexChatGPT) Cleanup(ctx *plugin.Ctx) error {
 	}
 	copied := filepath.Join(ctx.ConfigDir, "auth.json")
 	if _, err := os.Stat(copied); err == nil {
+		folder, err := os.Stat(ctx.ConfigDir)
+		if err != nil {
+			return err
+		}
+		own := []string{a.source()}
+		if real, err := filepath.EvalSymlinks(own[0]); err == nil {
+			own = append(own, real)
+		}
+		for _, place := range own {
+			// Whatever folder the agent put in place of ajx's: never the person's own sign-in.
+			if st, err := os.Stat(filepath.Dir(place)); err == nil && os.SameFile(folder, st) {
+				return nil
+			}
+		}
 		return os.Remove(copied)
 	}
 	return nil

@@ -135,11 +135,15 @@ func reporterCtx(goCtx context.Context, sp M, runDir, stage string) (*plugin.Ctx
 		return nil, err
 	}
 	scratch := filepath.Join(runDir, stage+".reporter")
-	if err := mkdirExist(scratch); err != nil {
-		return nil, err
-	}
-	if err := mkdirExist(filepath.Join(scratch, "config")); err != nil {
-		return nil, err
+	for _, folder := range []string{scratch, filepath.Join(scratch, "config")} {
+		if st, err := os.Lstat(folder); err == nil && st.Mode()&os.ModeSymlink != 0 {
+			if err := os.Remove(folder); err != nil { // an agent of an earlier call put it there: only the link goes
+				return nil, err
+			}
+		}
+		if err := mkdirExist(folder); err != nil {
+			return nil, err
+		}
 	}
 	timeout := util.Int(util.Get(sp, "trial", "narrate_timeout_seconds"), 0)
 	if timeout == 0 {
@@ -188,15 +192,19 @@ func ReporterCall(goCtx context.Context, sp M, runDir, stage, prompt string, sch
 	}
 	prompt = FullPrompt(prompt, schema)
 	result, callErr := func() (result M, err error) {
-		defer util.HoldsSignIn(ctx.ConfigDir)()
+		made, err := os.Lstat(ctx.ConfigDir)
+		if err != nil {
+			return nil, err
+		}
 		place, err := filepath.EvalSymlinks(ctx.ConfigDir)
 		if err != nil {
 			return nil, err
 		}
+		defer util.HoldsSignIn(place)()
 		_ = os.Chtimes(place, time.Now(), time.Now()) // from now on it holds a live copy (runner.purgeOldSynthesisCopy)
 		defer func() {                                // also when the plugin panics
-			if now, gone := filepath.EvalSymlinks(ctx.ConfigDir); gone == nil && now != place {
-				return // swapped by the agent for a link: it can lead to the person's own sign-in
+			if now, gone := os.Lstat(ctx.ConfigDir); gone != nil || !os.SameFile(now, made) {
+				return // the agent put another folder or a link there: that is not ajx's to clean
 			}
 			if cleanupErr := ctx.Auth.Cleanup(ctx); cleanupErr != nil {
 				result, err = nil, cleanupErr

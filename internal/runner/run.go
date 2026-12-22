@@ -1555,8 +1555,11 @@ func (r *Run) liveRoot(key string) string {
 // PurgeSignInsNow is for an end of the process that waits for nothing: it
 // removes the copies of the sign-in that runs and reporter calls still hold.
 func PurgeSignInsNow() {
-	for _, path := range util.SignInRoots() {
-		purgeReporterCopy(path, func(string) {})
+	for _, path := range util.SignInRoots() { // resolved when they were noted: a link on the way now is not ajx's
+		if pinned, err := openDirectoryNofollow(path); err == nil {
+			_ = purgeCredentialTree(pinned.root)
+			pinned.Close()
+		}
 	}
 }
 

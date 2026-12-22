@@ -252,31 +252,57 @@ timeout = 100
         self.assertEqual(self.copies(root), [])
 
     def test_a_reporter_that_swaps_its_folder_does_not_reach_the_original(self):
-        """The person's folder is called `config` here, as the one that ajx makes for the reporter."""
+        """Twice: the link of the first call is still there when the second begins. The person's folder is
+        called `config` here, as the one that ajx makes for the reporter."""
+        for swap in ("config", "its parent"):
+            with self.subTest(swap):
+                root = self.make()
+                (root / "own").mkdir()
+                (root / "login").rename(root / "own" / "config")
+                trial = root / "trial.toml"
+                trial.write_text(trial.read_text().replace(f"{root}/login", f"{root}/own/config")
+                                 + '[reporter]\nharness = "codex"\nauth = "a"\n')
+                spec, seen = specmod.load(trial), []
+
+                def report(harness, ctx, prompt, schema):
+                    config = Path(ctx["config_dir"])
+                    seen.append((config / "auth.json").exists() and not config.resolve().is_relative_to(root / "own"))
+                    seen.append(time.time() - config.stat().st_mtime < 60)
+                    folder, to = (config, root / "own" / "config") if swap == "config" else (config.parent, root / "own")
+                    folder.rename(folder.with_name(f"old{len(seen)}"))
+                    folder.symlink_to(to)
+                    return {"proc": {"exit_code": 0}, "text": "", "structured": None}
+
+                old = root / "out" / "synthesize.reporter" / "config"
+                old.mkdir(parents=True)
+                (old / "auth.json").write_text("{}")
+                os.utime(old, (1, 1))  # a killed ajx left it
+                with mock.patch.object(type(specmod.harness_for(spec, "codex")), "report", report):
+                    for _ in range(2):
+                        reporter._reporter_call(spec, root / "out", "synthesize", "x")
+                        self.assertTrue((root / "own" / "config" / "auth.json").exists(),
+                                        "the person's own sign-in was deleted")
+                self.assertEqual(seen, [True] * 4, "a call had no live copy of its own, or it looked old")
+
+    def test_the_sign_in_plugin_never_removes_the_original(self):
         root = self.make()
-        (root / "own").mkdir()
-        (root / "login").rename(root / "own" / "config")
-        trial = root / "trial.toml"
-        trial.write_text(trial.read_text().replace(f"{root}/login", f"{root}/own/config")
-                         + '[reporter]\nharness = "codex"\nauth = "a"\n')
-        spec, seen = specmod.load(trial), []
-
-        def report(harness, ctx, prompt, schema):
-            seen.append((Path(ctx["config_dir"]) / "auth.json").exists())
-            seen.append(time.time() - Path(ctx["config_dir"]).stat().st_mtime < 60)
-            scratch = Path(ctx["config_dir"]).parent
-            scratch.rename(scratch.with_name("old"))
-            scratch.symlink_to(root / "own")
-            return {"proc": {"exit_code": 0}, "text": "", "structured": None}
-
-        old = root / "out" / "synthesize.reporter" / "config"
-        old.mkdir(parents=True)
-        (old / "auth.json").write_text("{}")
-        os.utime(old, (1, 1))  # a killed ajx left it
-        with mock.patch.object(type(specmod.harness_for(spec, "codex")), "report", report):
-            reporter._reporter_call(spec, root / "out", "synthesize", "x")
-        self.assertEqual(seen, [True, True], "the call had no live copy, or it looked old")
-        self.assertTrue((root / "own" / "config" / "auth.json").exists(), "the person's own sign-in was deleted")
+        own, real = root / "own", root / "real"
+        own.mkdir()
+        (root / "login").rename(real)
+        (own / "auth.json").symlink_to(real / "auth.json")  # as a person with linked settings has it
+        spec = specmod.load(root / "trial.toml")
+        spec["auth"]["a"]["codex_home"] = str(own)
+        auth = specmod.auth_for(spec, spec["cells"][0])
+        (root / "led").symlink_to(real)
+        for folder in (own, real, root / "led"):
+            auth.cleanup({"config_dir": str(folder)})
+        self.assertTrue((own / "auth.json").is_symlink() and (real / "auth.json").exists())
+        copy = root / "copy"
+        copy.mkdir()
+        os.link(real / "auth.json", copy / "auth.json")  # an agent can make one: its name goes, the original stays
+        auth.cleanup({"config_dir": str(copy)})
+        self.assertFalse((copy / "auth.json").exists())
+        self.assertTrue((real / "auth.json").exists())
 
 
 if __name__ == "__main__":
