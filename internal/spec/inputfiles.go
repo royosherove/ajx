@@ -52,6 +52,20 @@ const (
 
 var processStart = time.Now()
 
+// OwnInputs reports whether data is a record ajx wrote.
+func OwnInputs(data []byte) bool {
+	v, err := util.DecodeJSON(data)
+	return err == nil && util.S(util.Get(v, "recorded_at")) != "" && util.Get(v, "files") != nil && util.Get(v, "ajx_files") != nil
+}
+
+// readInputs is the record in out; empty when there is none that ajx wrote.
+func readInputs(out string) M {
+	if data, err := os.ReadFile(filepath.Join(out, InputsFile)); err == nil && OwnInputs(data) {
+		return util.ReadMap(filepath.Join(out, InputsFile))
+	}
+	return M{}
+}
+
 // InputCheck is what a comparison of the record with today's files found.
 type InputCheck struct {
 	Changed []string // the verdicts are older than these: "expected.csv (changed)"
@@ -412,7 +426,7 @@ func (c *InputCheck) compareSettings(sp M) {
 // folder. It writes nothing.
 func CheckInputs(sp M) *InputCheck {
 	out := util.S(util.Get(sp, "trial", "output_dir"))
-	c := &InputCheck{Record: util.ReadMap(filepath.Join(out, InputsFile))}
+	c := &InputCheck{Record: readInputs(out)}
 	states, _ := filepath.Glob(filepath.Join(out, "runs", "*", "state.json"))
 	c.Started = len(states) > 0
 	ownPaths := append(util.Strings(sp["_ajx_files"]), util.Strings(c.Record["ajx_files"])...)
@@ -726,8 +740,8 @@ func (c *InputCheck) Save(sp M) error {
 // later must not make the verdicts look as if they were about it, and one that a
 // command of the trial wrote stays known as that.
 func (c *InputCheck) NoteEnd(sp M) {
-	path := filepath.Join(util.S(util.Get(sp, "trial", "output_dir")), InputsFile)
-	record := util.ReadMap(path)
+	out := util.S(util.Get(sp, "trial", "output_dir"))
+	path, record := filepath.Join(out, InputsFile), readInputs(out)
 	if len(c.ended) == 0 || len(record) == 0 {
 		return
 	}
@@ -751,7 +765,7 @@ func (c *InputCheck) NoteSaved(sp M) {
 // (`ajx export --dest`), so that they never look like the person's own.
 func NoteOwnFiles(sp M, paths []string) {
 	out := util.S(util.Get(sp, "trial", "output_dir"))
-	record := util.ReadMap(filepath.Join(out, InputsFile))
+	record := readInputs(out)
 	if len(record) == 0 {
 		return
 	}
@@ -769,8 +783,8 @@ func NoteOwnFiles(sp M, paths []string) {
 // NotePreflights records when `ajx doctor` ran the trial's preflight commands:
 // they can write files, as they do in a run.
 func NotePreflights(sp M, from, to string) {
-	path := filepath.Join(util.S(util.Get(sp, "trial", "output_dir")), InputsFile)
-	record := util.ReadMap(path)
+	out := util.S(util.Get(sp, "trial", "output_dir"))
+	path, record := filepath.Join(out, InputsFile), readInputs(out)
 	if len(record) == 0 || len(util.List(sp["preflight"])) == 0 {
 		return
 	}
@@ -849,7 +863,7 @@ func readCommandTimes(out, recordedAt string) *commandTimes {
 			t.windows = append(t.windows, [2]time.Time{a.Add(-25 * time.Millisecond), b.Add(time.Millisecond)})
 		}
 	}
-	for _, w := range util.List(util.ReadMap(filepath.Join(out, InputsFile))["preflights"]) {
+	for _, w := range util.List(readInputs(out)["preflights"]) {
 		if w := util.List(w); len(w) == 2 {
 			add(w[0], w[1])
 		}

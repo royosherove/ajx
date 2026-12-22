@@ -53,7 +53,7 @@ class InputCheck:
         look as if they were about it, and one that a command of the trial wrote stays known as that."""
         path = Path(spec["trial"]["output_dir"]) / INPUTS_FILE
         try:
-            record = _dict(read_json(path, {}))
+            record = _read(path)
             if record and self.ended:
                 write_json(path, {**record, "during": {**_dict(record.get("during")), **self.ended}})
         except (OSError, ValueError, TypeError):
@@ -97,6 +97,21 @@ class InputCheck:
                 name: mark if not _secret_file(name) else _seal(key, name, mark) if key else "keyed"
                 for name, mark in files.items()} for label, files in record["files"].items()}
         write_json(Path(spec["trial"]["output_dir"]) / INPUTS_FILE, record)
+
+
+def own_record(value):
+    """Whether value is a record ajx wrote."""
+    return (isinstance(value.get("recorded_at"), str) and value["recorded_at"] != ""
+            and value.get("files") is not None and value.get("ajx_files") is not None)
+
+
+def _read(path):
+    """The record; empty when there is none that ajx wrote."""
+    try:
+        record = _dict(read_json(path, {}))
+    except (OSError, ValueError, RecursionError):
+        return {}
+    return record if own_record(record) else {}
 
 
 def _dict(value):
@@ -335,10 +350,7 @@ def check(spec):
     """Compare today's files with the record in the trial's output folder. Writes nothing."""
     out = Path(spec["trial"]["output_dir"])
     c = InputCheck()
-    try:
-        record = _dict(read_json(out / INPUTS_FILE, {}))
-    except (OSError, ValueError, RecursionError):
-        record = {}
+    record = _read(out / INPUTS_FILE)
     c.started = any((out / "runs").glob("*/state.json"))
     if c.started and _dict(record.get("files")):
         c.record = record
@@ -505,7 +517,7 @@ def note_own_files(spec, paths):
     never look like the person's own."""
     path = Path(spec["trial"]["output_dir"]) / INPUTS_FILE
     try:
-        record = _dict(read_json(path, {}))
+        record = _read(path)
         if record:
             base = Path(spec["path"]).resolve().parent
             own = [_key(os.path.relpath(os.path.realpath(p), base)) for p in paths]
@@ -518,7 +530,7 @@ def note_preflights(spec, start, end):
     """Record when `ajx doctor` ran the trial's preflight commands: they can write files, as they do in a run."""
     path = Path(spec["trial"]["output_dir"]) / INPUTS_FILE
     try:
-        record = _dict(read_json(path, {}))
+        record = _read(path)
         if record and spec["preflight"]:
             known = record.get("preflights")
             record["preflights"] = [*(known if isinstance(known, list) else []), [start, end]][-50:]
@@ -571,7 +583,7 @@ class _CommandTimes:
         self.killed = None   # since when an ajx that is gone left a command unfinished
         live = self._other_runner(out)
         self.recorded = self._time(recorded_at)
-        preflights = _dict(self._load(out / INPUTS_FILE)).get("preflights")
+        preflights = _read(out / INPUTS_FILE).get("preflights")
         for window in preflights if isinstance(preflights, list) else []:
             if isinstance(window, list) and len(window) == 2:
                 self._add(*window)
