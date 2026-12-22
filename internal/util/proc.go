@@ -141,8 +141,6 @@ func RunStreaming(ctx context.Context, argv []string, cwd, outPath, errPath stri
 	pw.Close()
 	pid := cmd.Process.Pid
 
-	var mu sync.Mutex
-	closed := false
 	readerDone := make(chan struct{})
 	go func() {
 		defer close(readerDone)
@@ -150,13 +148,7 @@ func RunStreaming(ctx context.Context, argv []string, cwd, outPath, errPath stri
 		for {
 			line, err := r.ReadString('\n')
 			if len(line) > 0 {
-				line = trimNewline(line)
-				rec := Compact(M{"at": Now(), "line": line})
-				mu.Lock()
-				if !closed {
-					out.WriteString(rec + "\n")
-				}
-				mu.Unlock()
+				_, _ = out.WriteString(Compact(M{"at": Now(), "line": trimNewline(line)}) + "\n")
 			}
 			if err != nil {
 				return
@@ -222,10 +214,8 @@ func RunStreaming(ctx context.Context, argv []string, cwd, outPath, errPath stri
 	} else {
 		join(o.Grace)
 	}
-	mu.Lock()
-	closed = true
-	mu.Unlock()
 	pr.Close()
+	<-readerDone // it still records what it has, a line without an end included
 
 	timedMu.Lock()
 	to := timedOut
@@ -850,26 +840,7 @@ func runRecordedStreaming(ctx context.Context, path string, argv []string, cwd, 
 	if err := writeProcessJSON(path, rec); err != nil {
 		return result, err
 	}
-	// Grant start only after the PID, endpoint and nonce are durable.
-	deadline := time.Now().Add(5 * time.Second)
-	for {
-		if ctx.Err() != nil {
-			result["exit_code"] = int64(-int(syscall.SIGKILL))
-			return result, ErrInterrupted
-		}
-		if timeout > 0 && time.Since(began) >= timeout {
-			result["exit_code"], result["timed_out"] = int64(-int(syscall.SIGKILL)), true
-			return result, nil
-		}
-		_, err = processCall(rec, "start")
-		if err == nil {
-			break
-		}
-		if time.Now().After(deadline) {
-			return result, fmt.Errorf("worker owner did not start: %w", err)
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
+	// Read from the start: a worker can run and write although the answer to its start is late.
 	readerDone := make(chan struct{})
 	go func() {
 		defer close(readerDone)
@@ -884,12 +855,31 @@ func runRecordedStreaming(ctx context.Context, path string, argv []string, cwd, 
 			}
 		}
 	}()
-	if stdin != nil {
+	var lost error // the worker's end is unknown; what it wrote is recorded all the same
+	granted, interrupted, timedOut := false, false, false
+	// Grant start only after the PID, endpoint and nonce are durable.
+	deadline := time.Now().Add(5 * time.Second)
+	for !granted && lost == nil {
+		if interrupted = ctx.Err() != nil; interrupted {
+			break
+		}
+		if timedOut = timeout > 0 && time.Since(began) >= timeout; timedOut {
+			break
+		}
+		if _, err = processCall(rec, "start"); err == nil {
+			granted = true
+		} else if time.Now().After(deadline) {
+			lost = fmt.Errorf("worker owner did not start: %w", err)
+		} else {
+			time.Sleep(10 * time.Millisecond)
+		}
+	}
+	if stdin != nil && granted {
 		go func() { _, _ = io.WriteString(stdin, *o.StdinData); _ = stdin.Close() }()
 	}
 	var proc processResult
-	interrupted, timedOut := false, false
-	for {
+wait:
+	for granted {
 		if err := readProcessJSON(filepath.Join(dir, "result.json"), &proc); err == nil {
 			break
 		}
@@ -903,16 +893,18 @@ func runRecordedStreaming(ctx context.Context, path string, argv []string, cwd, 
 		}
 		select {
 		case <-ownerDone:
-			return nil, errors.New("worker owner exited before reporting the task result")
+			result, lost = nil, errors.New("worker owner exited before reporting the task result")
+			break wait
 		case <-time.After(10 * time.Millisecond):
 		}
 	}
-	if interrupted || timedOut || o.ReapAfterExit {
+	if lost == nil && (interrupted || timedOut || o.ReapAfterExit) {
 		if interrupted || timedOut {
 			result["exit_code"], result["timed_out"] = int64(-int(syscall.SIGKILL)), timedOut
 		}
-		if err := StopRecordedProcess(path); err != nil {
-			return result, err
+		lost = StopRecordedProcess(path)
+		if lost != nil && interrupted && !granted {
+			lost = errors.Join(ErrInterrupted, lost)
 		}
 	}
 	if o.Grace <= 0 {
@@ -924,6 +916,9 @@ func runRecordedStreaming(ctx context.Context, path string, argv []string, cwd, 
 	}
 	pr.Close()
 	<-readerDone // do not race capture writes with closing the output file
+	if lost != nil {
+		return result, lost
+	}
 	result = M{"pid": int64(rec.PID), "worker_pid": int64(proc.PID), "exit_code": int64(proc.ExitCode), "timed_out": timedOut, "started_at": proc.StartedAt, "stopped_at": proc.StoppedAt, "process_record": path}
 	if interrupted || timedOut {
 		result["exit_code"] = int64(-int(syscall.SIGKILL))
