@@ -199,13 +199,13 @@ auth = "a"
     def test_a_ctrl_c_during_the_last_removal(self):
         root = self.make()
         self.addCleanup(signal.signal, signal.SIGINT, signal.signal(signal.SIGINT, signal.default_int_handler))
-        real = runner._purge_credential_tree
+        real = runner.Run._purge_credentials
 
-        def pressed(fd):
+        def pressed(run, **kwargs):
             os.kill(os.getpid(), signal.SIGINT)
-            real(fd)
+            real(run, **kwargs)
 
-        with mock.patch.object(runner, "_purge_credential_tree", pressed), self.assertRaises(KeyboardInterrupt):
+        with mock.patch.object(runner.Run, "_purge_credentials", pressed), self.assertRaises(KeyboardInterrupt):
             runner.run_matrix(specmod.load(root / "trial.toml"), keep_workspace=True, log=lambda _: None, synthesize=False)
         self.assertEqual(self.copies(root), [])
 
