@@ -312,7 +312,7 @@ func TestParityBrandedHelp(t *testing.T) {
 }
 
 func TestParityInit(t *testing.T) {
-	for _, harness := range []string{"claude-code", "codex", "kiro-cli"} {
+	for _, harness := range []string{"claude-code", "codex", "kiro-cli", "copilot-cli"} {
 		base := t.TempDir()
 		py, gov := filepath.Join(base, "py", "My Trial"), filepath.Join(base, "go", "My Trial")
 		rp := runCLI(t, "py", base, "init", py, "--product", "example", "--harness", harness)
@@ -878,47 +878,77 @@ func TestParityOutputFolderThatHoldsThePrompt(t *testing.T) {
 	same(t, "run after the fix", runs[0], runs[1], dirs)
 }
 
-// TestParitySavedPromptCopyReplacesWhatHoldsItsName: the copy of the prompt
-// that a run saves replaces <output_dir>/task-prompt.md; it is never written
-// through a link or a hard link left under that name onto another file.
-func TestParitySavedPromptCopyReplacesWhatHoldsItsName(t *testing.T) {
-	prompt, err := os.ReadFile(filepath.Join(example("console-demo"), "task-prompt.md"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, kind := range []string{"link", "hard link"} {
-		for _, input := range []string{"trial.toml", "expected.csv"} {
-			base, py, gov, _ := demoCopies(t, func(base, dir string) {
+// TestParityRunKeepsFilesAjxDidNotWrite: an output folder can hold files of the
+// person's own under the names ajx writes. A run and a report refuse before
+// anything starts, name each file, and leave it (and what a link leads to) as it
+// is. What either CLI wrote earlier is replaced as before.
+func TestParityRunKeepsFilesAjxDidNotWrite(t *testing.T) {
+	for _, name := range []string{"task-prompt.md", "matrix-plan.json", "index.html", "matrix.md", "matrix.json", "synthesis/clusters.json"} {
+		for _, kind := range []string{"file", "link", "dangling link", "hard link"} {
+			base, py, gov, dirs := demoCopies(t, func(base, dir string) {
 				trial := filepath.Join(dir, "trial.toml")
-				text, _ := os.ReadFile(trial)
-				os.WriteFile(trial, []byte(strings.Replace(string(text), "[trial]", "[trial]\noutput_dir = \"out\"", 1)), 0o644)
-				os.Mkdir(filepath.Join(dir, "out"), 0o755)
-				saved := filepath.Join(dir, "out", "task-prompt.md")
-				if kind == "link" {
-					err = os.Symlink(filepath.Join("..", input), saved)
-				} else {
-					err = os.Link(filepath.Join(dir, input), saved)
+				text, err := os.ReadFile(trial)
+				if err == nil {
+					err = os.WriteFile(trial, []byte(strings.Replace(string(text), "[trial]", "[trial]\noutput_dir = \"out\"", 1)), 0o644)
+				}
+				held := filepath.Join(dir, "out", name)
+				os.MkdirAll(filepath.Dir(held), 0o755)
+				switch kind {
+				case "file":
+					err = os.WriteFile(held, []byte("{\"mine\": true}\n"), 0o444)
+				case "link":
+					err = os.Symlink(filepath.Join(dir, "expected.csv"), held)
+				case "dangling link":
+					err = os.Symlink(filepath.Join(dir, "nowhere"), held)
+				case "hard link":
+					err = os.Link(filepath.Join(dir, "expected.csv"), held)
 				}
 				if err != nil {
 					t.Fatal(err)
 				}
 			})
-			for i, which := range []string{"py", "go"} {
-				dir := []string{py, gov}[i]
-				what := which + ": " + kind + " to " + input
-				before, _ := os.ReadFile(filepath.Join(dir, input))
-				if r := runCLI(t, which, base, "run", filepath.Join(dir, "trial.toml"), "--dry-run"); r.code != 0 {
-					t.Errorf("%s: exit %d\n%s", what, r.code, r.stderr)
+			commands := [][]string{{"run", "--no-synthesis"}, {"run", "--dry-run"}}
+			if name != "task-prompt.md" && name != "matrix-plan.json" { // a report writes neither
+				commands = append(commands, []string{"report", "--no-synthesis"})
+			}
+			for _, args := range commands {
+				what := name + " is a " + kind + ": " + strings.Join(args, " ")
+				var results [2]result
+				for i, which := range []string{"py", "go"} {
+					dir := []string{py, gov}[i]
+					held := filepath.Join(dir, "out", name)
+					state := func() string {
+						info, err := os.Lstat(held)
+						if err != nil {
+							return err.Error()
+						}
+						data, _ := os.ReadFile(held)
+						target, _ := os.ReadFile(filepath.Join(dir, "expected.csv"))
+						return fmt.Sprint(info.Mode(), string(data), string(target), listFiles(t, filepath.Join(dir, "out")))
+					}
+					before := state()
+					results[i] = runCLI(t, which, base, append([]string{args[0], filepath.Join(dir, "trial.toml")}, args[1:]...)...)
+					want := "trial file error: ajx did not write " + filepath.Join(realpath(dir), "out", name) + " and will not replace it: "
+					if r := results[i]; r.code != 2 || !strings.HasPrefix(r.stderr, want) || strings.Count(r.stderr, "\n") != 1 {
+						t.Errorf("%s: %s exit %d\n%s", what, which, r.code, r.stderr)
+					}
+					diff(t, what+": "+which, before, state())
+					if _, err := os.Lstat(filepath.Join(dir, "nowhere")); err == nil {
+						t.Errorf("%s: %s wrote through the link", what, which)
+					}
 				}
-				if after, _ := os.ReadFile(filepath.Join(dir, input)); !bytes.Equal(before, after) {
-					t.Errorf("%s: %s was written over (%d bytes, was %d)", what, input, len(after), len(before))
-				}
-				saved := filepath.Join(dir, "out", "task-prompt.md")
-				if info, err := os.Lstat(saved); err != nil || !info.Mode().IsRegular() {
-					t.Errorf("%s: the saved copy is no plain file: %v", what, err)
-				}
-				if got, _ := os.ReadFile(saved); !bytes.Equal(got, prompt) {
-					t.Errorf("%s: the saved copy holds %d bytes, want %d", what, len(got), len(prompt))
+				same(t, what, results[0], results[1], dirs)
+			}
+		}
+	}
+	// Each CLI takes the other's output for its own.
+	base, py, gov, _ := demoCopies(t, nil)
+	for i, first := range []string{"py", "go"} {
+		trial := filepath.Join([]string{py, gov}[i], "trial.toml")
+		for _, which := range []string{first, []string{"go", "py"}[i]} {
+			for _, args := range [][]string{{"run", trial, "--no-synthesis"}, {"report", trial, "--no-synthesis"}} {
+				if r := runCLI(t, which, base, args...); r.code != 0 {
+					t.Errorf("%s after %s: %s exit %d\n%s", which, first, args[0], r.code, r.stderr)
 				}
 			}
 		}

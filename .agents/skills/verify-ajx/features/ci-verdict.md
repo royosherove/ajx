@@ -12,6 +12,7 @@ through its exit code and leaves `ci-result.json`, `junit.xml` and `ci-summary.m
 - `ci-junit` writes `junit.xml` with a `<failure>` for a failed attempt.
 - `ci-summary` writes `ci-summary.md`, a short page for a pipeline's summary view.
 - `ci-fresh` refuses an output folder that already holds attempts (exit code `2`).
+- `ci-keeps` refuses to replace a file that ajx did not write (exit code `2`).
 - `ci-doctor` saves its readiness check in `ci-doctor.txt` before any worker starts.
 
 ## How to get to it (user POV)
@@ -25,7 +26,7 @@ through its exit code and leaves `ci-result.json`, `junit.xml` and `ci-summary.m
 Preconditions:
 
 - The baseline in [the index](./README.md) holds and `$V doctor "$RUN"` ends with `DOCTOR OK`.
-- `scratch/work` holds no folder named `ci-good`, `ci-bad`, `good-out` or `bad-out`.
+- `scratch/work` holds no folder named `ci-good`, `ci-bad`, `good-out`, `bad-out` or `shared-out`.
 
 - **Make the trials.** Write a passing and a failing fake trial. Run `$V fake-trial "$RUN" ci-good` and `$V fake-trial "$RUN" ci-bad fail`.
 - **Passing evaluation.** Run `$V ajx "$RUN" ci-good ci ci-good/trial.toml --output good-out`. Exit code `0`; stdout has `ci: decision passed` and `1 run(s) planned, 1 passed, 0 failed`.
@@ -35,8 +36,9 @@ Preconditions:
 - **Failure details.** Run `grep -o '"code": "[a-z_]*"' "$RUN/scratch/work/bad-out/ci-result.json"; grep -c '<failure' "$RUN/scratch/work/bad-out/junit.xml"`. The codes are `verification_failed` and `success_rate_below_target`; the count of `<failure` is at least `1`.
 - **Summary page.** Run `head -3 "$RUN/scratch/work/good-out/ci-summary.md" "$RUN/scratch/work/bad-out/ci-summary.md"`. The first starts with `## AJX: ✅ passed`, the second with `## AJX: ❌ failed`, each followed by a line that counts the runs that passed.
 - **Used folder.** Evaluate into the same folder again. Run `$V ajx "$RUN" ci-again ci ci-good/trial.toml --output good-out`. Exit code `2`; stdout names `output_not_fresh` and says the result was not written.
+- **Another tool's file.** Run `mkdir "$RUN/scratch/work/shared-out"; echo mine > "$RUN/scratch/work/shared-out/junit.xml"`, then `$V ajx "$RUN" ci-keeps ci ci-good/trial.toml --output shared-out`. Exit code `2`; stdout has `ajx did not write` with the path of `junit.xml`, and `nothing was started`. `cat "$RUN/scratch/work/shared-out/junit.xml"; ls "$RUN/scratch/work/shared-out"` shows `mine` and no other file.
 - **Status of an evaluation.** Run `$V ajx "$RUN" ci-status status good-out`. Exit code `0`; the `fake-r1` row reads `succeeded`.
-- **Proof.** The recorded `.meta` files carry the three exit codes. Run `$V keep "$RUN" good-out/ci-result.json good-out/junit.xml good-out/ci-summary.md bad-out/ci-result.json bad-out/junit.xml`, then `$V doctor "$RUN"` for `0 of them agent launches`, and finish as the index says.
+- **Proof.** The recorded `.meta` files carry the exit codes. Run `$V keep "$RUN" good-out/ci-result.json good-out/junit.xml good-out/ci-summary.md bad-out/ci-result.json bad-out/junit.xml`, then `$V doctor "$RUN"` for `0 of them agent launches`, and finish as the index says.
 
 ## Gotchas
 

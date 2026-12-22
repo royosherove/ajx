@@ -1489,6 +1489,10 @@ def run_matrix(spec, only_cells=None, stages=None, keep_workspace=False, log=pri
     parallel = int(spec["trial"]["parallel"])
     lock = acquire_lock(out)
     try:
+        # Cleanup of recorded attempts is not held up by a report file.
+        found = [] if recovery else render.foreign_files(out, spec["task"]["prompt_sha256"])
+        if found:
+            raise render.ForeignFileError(found)
         meta = read_json(out / "matrix-plan.json", {}) or {}
         profiles = {"schema_version": 1, "environments": spec.get("environments", {}),
                     "agent_configurations": spec.get("agent_configurations", {})}
@@ -1550,8 +1554,10 @@ def run_matrix(spec, only_cells=None, stages=None, keep_workspace=False, log=pri
             saved, tmp = out / "task-prompt.md", None
             try:
                 handle, tmp = tempfile.mkstemp(dir=out, prefix=".task-prompt-")
-                os.close(handle)
-                shutil.copy2(spec["task"]["prompt_path"], tmp)
+                # The text the worker gets and the plan's hash names, not what the file may hold by now.
+                with os.fdopen(handle, "wb") as copy:
+                    copy.write(spec["task"]["prompt_text"].encode("utf-8"))
+                shutil.copymode(spec["task"]["prompt_path"], tmp)   # as open to others as the prompt itself
                 os.replace(tmp, saved)
             except OSError as exc:
                 if tmp:

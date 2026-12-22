@@ -18,7 +18,7 @@ func nestedTrial(t *testing.T, workspaceRoot string, repetitions int) (repo, pat
 	repo = resolvePath(t.TempDir())
 	trial := filepath.Join(repo, "trials", "x")
 	for name, text := range map[string]string{"src/a.txt": "a\n", "ajx-reports/mine.txt": "mine\n", "src/runs/mine.txt": "mine\n",
-		"trials/x/.ajx-console/server.json": "{}\n", "trials/x/task-prompt.md": "x\n"} {
+		"trials/x/.ajx-console/server.json": "{}\n", "trials/x/plugins/__pycache__/p.pyc": "cache\n", "trials/x/task-prompt.md": "x\n"} {
 		if err := os.MkdirAll(filepath.Dir(filepath.Join(repo, name)), 0o755); err != nil {
 			t.Fatal(err)
 		}

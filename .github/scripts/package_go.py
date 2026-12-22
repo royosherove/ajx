@@ -35,6 +35,24 @@ def command(*args, env=None):
     return subprocess.check_output(args, cwd=ROOT, env=env, text=True).strip()
 
 
+def skill_folder(dest, binary):
+    """The skill of a package: the tracked files, with the native program as bin/ajx and the Python
+    launcher as bin/ajx-python. Tracked resources only: local trials, caches and credentials must
+    never enter an installation package."""
+    tracked = subprocess.check_output(
+        ["git", "ls-files", "-z", "--", "skills/ajx"], cwd=ROOT
+    ).decode().split("\0")
+    for relative in filter(None, tracked):
+        source = ROOT / relative
+        if source.is_symlink():
+            raise SystemExit("Skill packages must not contain symbolic links.")
+        target = dest / source.relative_to(ROOT / "skills" / "ajx")
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(source, target)
+    (dest / "bin/ajx").rename(dest / "bin/ajx-python")
+    shutil.copy2(binary, dest / "bin/ajx")
+
+
 def package(output, expected_target):
     output = output.resolve()
     output.mkdir(parents=True, exist_ok=True)
@@ -65,20 +83,8 @@ def package(output, expected_target):
         shutil.copyfile(ROOT / "install.sh", folder / "install.sh")
         (folder / "PACKAGE_FORMAT").write_text("1\n")
         (folder / "BUILD_COMMIT").write_text(commit + "\n")
-        # Copy tracked resources only: local trials, caches and credentials must
-        # never enter an installation package. Keep the skill and CLI in lockstep.
-        tracked = subprocess.check_output(
-            ["git", "ls-files", "-z", "--", "skills/ajx"], cwd=ROOT
-        ).decode().split("\0")
-        for relative in filter(None, tracked):
-            source = ROOT / relative
-            if source.is_symlink():
-                raise SystemExit("Skill packages must not contain symbolic links.")
-            dest = folder / "skill" / source.relative_to(ROOT / "skills" / "ajx")
-            dest.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(source, dest)
-        (folder / "skill/bin/ajx").rename(folder / "skill/bin/ajx-python")
-        shutil.copy2(binary, folder / "skill/bin/ajx")
+        # Keep the skill and CLI in lockstep.
+        skill_folder(folder / "skill", binary)
         # Distribute the notices required by the vendored dependencies too.
         for source in (ROOT / "vendor").rglob("*"):
             if source.is_file() and source.name.upper().startswith(("LICENSE", "LICENCE", "COPYING", "NOTICE")):

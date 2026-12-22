@@ -39,7 +39,10 @@ from . import model_catalog
 from .report_ui import LABELS, STATUSES
 from .util import SKILL_ROOT, now, parse_ts, sha256_bytes
 
-AJX_BIN = SKILL_ROOT / "bin" / "ajx"
+# This program's own launcher. A release package keeps it as bin/ajx-python; bin/ajx is the native program there.
+AJX_BIN = SKILL_ROOT / "bin" / "ajx-python"
+if not AJX_BIN.is_file():
+    AJX_BIN = SKILL_ROOT / "bin" / "ajx"
 ASSETS = SKILL_ROOT / "assets"
 DEMO_DIR = SKILL_ROOT / "examples" / "console-demo"
 STATE_DIR = ".ajx-console"
@@ -123,8 +126,22 @@ def _clip(text, limit):
 
 def _short(path):
     text = str(path)
-    home = str(Path.home())
+    try:
+        home = str(Path.home())
+    except RuntimeError:   # no HOME, and a user the system does not know
+        return text
     return "~" + text[len(home):] if text == home or text.startswith(home + os.sep) else text
+
+
+def _shell_word(path):
+    """path as one word to paste into a shell: the home directory as ~ (unquoted, or it would not expand)."""
+    short = _short(path)
+    return short if re.fullmatch(r"[\w@%+=:,./~-]+", short) else shlex.quote(str(path))
+
+
+# What a command to copy starts with. In a release package `ajx` is the native program, which runs no
+# Python plugins, so a hint names this launcher and the Python that runs it.
+CLI = "ajx" if AJX_BIN.name == "ajx" else f"{_shell_word(sys.executable)} {_shell_word(AJX_BIN)}"
 
 
 def _alive(pid):
@@ -199,39 +216,108 @@ def prompt_path(trial, spec=None):
 _DIGESTS = {}  # root -> (file stats, digest, complete): polling must not re-read unchanged files
 
 
-def _tree_digest(root, max_files=2000, max_bytes=64 << 20):
-    """(digest, complete) over a directory's files, excluding the console's own state and caches."""
-    root = Path(root)
+def _tree_digest(root, ignore, omit="", max_files=2000, max_bytes=64 << 20):
+    """(digest, complete) over a directory's files. `ignore` (as for shutil.copytree) names the folders and
+    links that do not count. A link is its own text; when that text names something the walk does not meet
+    in root, the files it leads to count as well, because a workspace gets their content. `omit`
+    is a file the caller covers itself."""
+    root = str(root)
+    base = os.path.realpath(root)
     entries, total = [], 0
-    for p in sorted(root.rglob("*")):
-        parts = p.relative_to(root).parts
-        if STATE_DIR in parts or "__pycache__" in parts:
-            continue
-        if p.is_symlink():
-            entries.append(("link", str(p.relative_to(root)), os.readlink(p)))
-        elif p.is_file():
-            st = p.stat()
-            total += st.st_size
-            entries.append(("file", str(p.relative_to(root)), st.st_size, st.st_mtime_ns))
-            if len(entries) > max_files or total > max_bytes:
-                return hashlib.sha256(b"<too large>").hexdigest(), False
+    open_folders = set()   # the folders the walk is in: a link back to one of them is not followed
+
+    def met(real, text):
+        """Whether the walk itself comes past what the text of a link in the folder real names, each link on
+        the way included. Only the text is looked at: a link outside root on the way back in is not met.
+        Asked only for a link the walk came to without a link: below one, the same text can lead elsewhere."""
+        down = False
+        for part in text.split("/"):
+            if part == ".." and down:
+                return False   # the way up from a folder that may itself be a link
+            down = down or part not in ("..", ".", "")
+        folder = os.path.normpath(os.path.join(real, text))
+        folder = folder[1:] if folder.startswith("//") else folder   # normpath keeps two
+        if not specmod._inside(folder, base):
+            return False
+        if os.path.isfile(folder) and not os.path.islink(folder):
+            folder = os.path.dirname(folder)
+        while folder != base:
+            if ignore(os.path.dirname(folder), [os.path.basename(folder)]):
+                return False
+            folder = os.path.dirname(folder)
+        return True
+
+    def add(path, real, rel, info):   # False when the limit is reached
+        nonlocal total
+        if stat.S_ISDIR(info.st_mode):
+            return real in open_folders or walk(path, real, rel + "/")
+        if stat.S_ISREG(info.st_mode) and real != omit:
+            total += info.st_size
+            # real: a swapped link can lead to another file of the same size and time
+            entries.append(("file", rel, info.st_size, info.st_mtime_ns, real))
+        return len(entries) <= max_files and total <= max_bytes
+
+    def walk(folder, real, rel):
+        try:
+            names = sorted(os.listdir(folder), key=os.fsencode)
+        except OSError:
+            return True   # a folder that cannot be read has no files to copy
+        open_folders.add(real)
+        try:
+            for name in names:
+                path, target = os.path.join(folder, name), os.path.join(real, name)
+                try:
+                    info = os.lstat(path)
+                    link = stat.S_ISLNK(info.st_mode)
+                    if (link or stat.S_ISDIR(info.st_mode)) and ignore(folder, [name]):
+                        continue
+                    if link:
+                        text = os.readlink(path)
+                        entries.append(("link", rel + name, text))
+                        if len(entries) > max_files:
+                            return False   # links to folders that hold only links
+                        info = os.stat(path)
+                        target = os.path.realpath(path, strict=True)
+                        if real == os.path.normpath(os.path.join(base, rel)) and met(real, text):
+                            continue
+                except OSError:
+                    continue   # gone, or a link that leads nowhere
+                if not add(path, target, rel + name, info):
+                    return False
+            return True
+        finally:
+            open_folders.discard(real)
+
+    if not walk(root, base, ""):
+        return hashlib.sha256(b"<too large>").hexdigest(), False
     stats = tuple(entries)
-    cached = _DIGESTS.get(str(root))
+    cached = _DIGESTS.get(root)
     if cached and cached[0] == stats:
         return cached[1], cached[2]
     h = hashlib.sha256()
     for item in entries:
         if item[0] == "link":
-            h.update(b"link\0" + item[1].encode() + b"\0" + item[2].encode())
+            h.update(b"link\0" + os.fsencode(item[1]) + b"\0" + os.fsencode(item[2]))
         else:
-            h.update(b"file\0" + item[1].encode() + b"\0" + hashlib.sha256((root / item[1]).read_bytes()).digest())
-    _DIGESTS[str(root)] = (stats, h.hexdigest(), True)
+            try:
+                data = Path(root, item[1]).read_bytes()
+            except OSError:   # as the Go CLI: an id all the same; the copy says what it cannot read
+                data = b""
+            h.update(b"file\0" + os.fsencode(item[1]) + b"\0" + hashlib.sha256(data).digest())
+    _DIGESTS[root] = (stats, h.hexdigest(), True)
     return h.hexdigest(), True
+
+
+def _plugin_caches(folder, names):
+    """What in a trial's plugins folder is no plugin."""
+    return [n for n in names if n in (STATE_DIR, "__pycache__")]
 
 
 def plan_info(trial, spec=None):
     """What an approval covers, byte for byte: trial.toml, the task prompt, the starting files and
-    the trial's own plugins. `complete` is False when those files are too large to fingerprint."""
+    the trial's own plugins. `complete` is False when those files are too large to fingerprint. The
+    starting files are those a run copies into a workspace: a trial may live inside its own fixture, and
+    the reports and workspaces ajx writes there are no part of the plan."""
     return _plan_parts(trial, spec)[0]
 
 
@@ -250,9 +336,12 @@ def _plan_parts(trial, spec=None):
     update(b"\0prompt\0" + (pp.read_bytes() if pp and pp.is_file() else b""))
     complete, covers = True, ["trial.toml", "the task prompt"]
     fixture = (spec or {}).get("task", {}).get("fixture_dir")
-    for label, root in (("the starting files", fixture), ("the trial's plugins", Path(trial).parent / "plugins")):
+    for label, root, ignore in (("the starting files", fixture, fixture and specmod.fixture_leaves_out(spec)),
+                                ("the trial's plugins", Path(trial).parent / "plugins", _plugin_caches)):
         if root and Path(root).is_dir():
-            digest, ok = _tree_digest(root)
+            # The trial file is covered above; inside the fixture it must not count twice, or run again's
+            # own edit of it would look like a change to the starting files.
+            digest, ok = _tree_digest(root, ignore, omit=os.path.realpath(trial))
             update(b"\0" + label.encode() + b"\0" + digest.encode())
             complete &= ok
             covers.append(label)
@@ -359,7 +448,7 @@ def _display(args):
         if re.fullmatch(r"[0-9a-f]{40,}", a):
             return a[:12] + "\u2026"
         return a if re.fullmatch(r"[\w@%+=:,./~-]+", a) else shlex.quote(a)
-    return "ajx " + " ".join(one(a) for a in args)
+    return f"{CLI} " + " ".join(one(a) for a in args)
 
 
 def _jobs(entries):
@@ -1439,19 +1528,19 @@ def since(trial, cursor=0, touch=True):
     messages = [{"n": e["n"], "at": e.get("at"), "text": e.get("text"), "about": e.get("about")}
                 for e in all_entries if e.get("kind") == "message" and e["n"] not in replied]
     where, short = _short(trial.parent), snap["plan"]["short"]
-    do_not = [f"approve, start, stop or retry for the user. If they approve in chat, run `ajx console start {where} "
+    do_not = [f"approve, start, stop or retry for the user. If they approve in chat, run `{CLI} console start {where} "
               f"--plan {short} --quote \"<their words>\"`"]
     kind = snap["output"]["blocker_kind"]
     if snap["process"]["state"] in ("running", "stopping", "busy", "starting", "checking"):
         do_not.append("start another run or edit the trial while this one is in progress")
     elif kind == "complete":
-        do_not.append(f"start again: every planned attempt finished. To run it again, use `ajx console again {where} "
+        do_not.append(f"start again: every planned attempt finished. To run it again, use `{CLI} console again {where} "
                       "--same-folder` (one more comparable attempt) or `--fresh-folder`, with the user's approval")
     elif kind == "changed":
         do_not.append("start in this output folder: the task or profiles changed. Offer a fresh output folder")
     if snap["output"]["started"] and kind != "changed":
         do_not.append("edit the task prompt, models or limits for this output folder; to change them, offer "
-                      f"`ajx console again {where} --fresh-folder`")
+                      f"`{CLI} console again {where} --fresh-folder`")
     if snap["readiness"].get("needs_ack") and snap["readiness"].get("warnings"):
         do_not.append("pass --accept-warnings unless the user accepted those readiness warnings in their own words")
     info = server_info(trial)
@@ -2208,7 +2297,7 @@ def _handler(app):
             if path == "/api/shutdown":
                 record(t, "user", "shutdown_requested")
                 threading.Timer(0.3, app.shutdown).start()
-                return 200, {"ok": True, "reopen": f"ajx console open {_short(Path(t).parent)}"}
+                return 200, {"ok": True, "reopen": f"{CLI} console open {_short(Path(t).parent)}"}
             if path == "/api/stages":
                 return 200, {"ok": True, "entry": run_stages(t, "user", body.get("run"), body.get("stages"), app.watch)}
             if path == "/api/report":
@@ -2470,13 +2559,12 @@ def serve(trial, port=0, open_browser=False, idle=IDLE_SECONDS, announce=print, 
     return 0
 
 
-def foreground_argv(trial, port=0, open_browser=False, launcher=AJX_BIN):
+def foreground_argv(trial, port=0, open_browser=False):
     """The command that serves trial (an absolute trial file) in the terminal: the `console serve` line
     of a background console plus --foreground. `console open --foreground` becomes this command, so the
     process table shows a foreground console as it shows any other, with an absolute trial path, and
-    list, stop and stop --all need no second rule. `launcher` is the Python launcher that runs now (in a
-    release install that is bin/ajx-python; bin/ajx is the native program there)."""
-    return [sys.executable, *_interpreter_flags(), str(launcher), "console", "serve", str(trial),
+    list, stop and stop --all need no second rule."""
+    return [sys.executable, *_interpreter_flags(), str(AJX_BIN), "console", "serve", str(trial),
             "--port", str(port), "--foreground", *(["--open"] if open_browser else [])]
 
 
@@ -2696,15 +2784,16 @@ def _list_ps():
 
 def _console_argv(command):
     """Whether command is, word for word, how a console server is started: a program named ajx, alone or
-    as the script file of a Python, and then `console serve`. A shell wrapper, an editor or a search that
-    only shows those words is not, and neither is a Python module (`-m ajx`)."""
+    as the script file of a Python (ajx-python in a release package), and then `console serve`. A shell
+    wrapper, an editor or a search that only shows those words is not, and neither is a Python module
+    (`-m ajx`)."""
     if " console serve " not in f" {command} ":
         return False
     words = f" {command} ".split(" console serve ", 1)[0].split()
-    if not words or os.path.basename(words[-1]) != "ajx":
+    if not words or os.path.basename(words[-1]) not in ("ajx", "ajx-python"):
         return False
     if len(words) == 1:
-        return True
+        return os.path.basename(words[0]) == "ajx"
     return ("/" in words[-1] and os.path.basename(words[0].rstrip("/")).lower().startswith("python")
             and all(w.startswith("-") and w not in ("-c", "-m") for w in words[1:-1]))
 
