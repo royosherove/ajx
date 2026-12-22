@@ -5,7 +5,7 @@
     "url": "https://github.com/tlaplus/tlaplus/releases/download/v1.7.4/tla2tools.jar",
     "sha256": "936a262061c914694dfd669a543be24573c45d5aa0ff20a8b96b23d01e050e88"
   },
-  "sync_commit": "b2ec6743e7bc62d0e6105dd4f0754c049dcee462",
+  "sync_commit": "9b95592f877c8df8a649123aba04adaa73a7bb6a",
   "checks": [
     {
       "id": "go",
@@ -518,7 +518,7 @@
     {
       "file": "internal/runner/processes.go",
       "function": "Run.ensureWorkerStopped",
-      "sha256": "378d7fd62649fa5493832ca58f1b752c7f8e8fe2e50f0f285efd3d2965262815"
+      "sha256": "3b292eb87ca2933aacab33bb87f89640d599886b3e353b7ea03623d20ca23892"
     },
     {
       "file": "internal/runner/runner.go",
@@ -593,7 +593,7 @@
     {
       "file": "skills/ajx/lib/ajx/runner.py",
       "function": "Run.__init__",
-      "sha256": "f65ae6f3f59a2ff001fdbb8d9c1cb08944110ffc6fdeac8080cb01aaef55ff89"
+      "sha256": "a0edf42afed0d7892841782374ace16b768908f88fd092542eb911f706a361c5"
     },
     {
       "file": "skills/ajx/lib/ajx/runner.py",
@@ -613,7 +613,7 @@
     {
       "file": "skills/ajx/lib/ajx/runner.py",
       "function": "Run._detect_interrupted",
-      "sha256": "2b994f14d1f9d72c5e0e7c5d9822d1ad6571863708735015023020f7f0dc93c4"
+      "sha256": "af27ee0cb13f95c462c74c214399853a91123439494e666d6097b10fd3c0f98f"
     },
     {
       "file": "skills/ajx/lib/ajx/runner.py",
@@ -628,12 +628,12 @@
     {
       "file": "skills/ajx/lib/ajx/runner.py",
       "function": "Run._go",
-      "sha256": "fa5f99b8cbd80156007cde5ac7d82a20657521b1c8e3ea46fc07507d95fab7d2"
+      "sha256": "367f6bc8e07c3cdb2e9f6fdb0dd6d5cf5b046360d89995456681590c1e243471"
     },
     {
       "file": "skills/ajx/lib/ajx/runner.py",
       "function": "Run.stage_execute",
-      "sha256": "63ff8de4e7d0db36270a665d0a835d4b5656b86f06ab88c183b9a9df03abe284"
+      "sha256": "8dd1ea527e26739b88bf4fba05f956e8a02844fec41c38ab1b0494bab98cfdbe"
     },
     {
       "file": "skills/ajx/lib/ajx/util.py",
@@ -688,7 +688,7 @@
     {
       "file": "internal/runner/processes.go",
       "function": "Run.workerStopped",
-      "sha256": "d5f5e28e964f1a30e9cf6a36e9bc8f7ea2f48a473310a46ba0a2e74e663b3fae"
+      "sha256": "4ebda61511da303b3cf47f686e269e79475ef01ed4a11b85e386b7505fadb05e"
     },
     {
       "file": "internal/runner/processes.go",
