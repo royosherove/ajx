@@ -85,6 +85,7 @@ var (
 // joinedLine is argv as one line for a shell ajx does not know. Between
 // single quotes csh still reads a line end and `!`, and fish a backslash: a
 // line with one of them goes as printf text without any, for sh to put back.
+// Braces are hidden too: bash 3.2 (macOS) expands {a,b} in this form.
 func joinedLine(argv []string) string {
 	line := util.ShellJoin(argv)
 	if !strings.ContainsAny(line, "\n!\\") {
@@ -93,7 +94,7 @@ func joinedLine(argv []string) string {
 	var text strings.Builder
 	for i := 0; i < len(line); i++ {
 		switch c := line[i]; {
-		case strings.IndexByte("\n!\\'\"$`", c) >= 0:
+		case strings.IndexByte("\n!\\'\"$`{}", c) >= 0:
 			fmt.Fprintf(&text, `\%03o`, c)
 		case c == '%':
 			text.WriteString("%%")

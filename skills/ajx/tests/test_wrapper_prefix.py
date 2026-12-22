@@ -1,7 +1,8 @@
 """[runner] type = "wrapper": no text of the task, an argument or a path runs as a command through the prefix."""
 
 import json
-import os
+import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -22,7 +23,8 @@ LINE = """claude -p 'it'"'"'s `id`'"""
 TWICE = """'claude -p '"'"'it'"'"'"'"'"'"'"'"'s `id`'"'"''"""
 HOSTILE = ["`touch RAN`", "$(touch RAN)", "$HOME", "it's; touch RAN; echo 'x", '"; touch RAN; "', "a\ntouch RAN\nb", "a && touch RAN",
            "*", "-rf", "--", "", " ", "hist!x !! !$", "a\\' $(touch RAN) (touch RAN) \\", "%s %d 100% \\n \\047", "tab\tcr\r", "é ✓",
-           "#touch RAN", "~", "{a,b}", "| touch RAN", "\n", "'\n`touch RAN`\n'"]
+           "#touch RAN", "~", "{a,b}", "| touch RAN", "\n", "'\n`touch RAN`\n'",
+           "{a,{b,c}}", "{1..3}", "it's {a,b}! `touch RAN` {a,b}", "Run `touch RAN` {", "--tools", "Read,Write", "all done}!", "{a,b}"]
 
 
 def wrap(row_or_prefix, argv=ARGV, **conf):
@@ -66,13 +68,25 @@ class WrapperPrefixTest(unittest.TestCase):
                                      (["env", str(ssh), "host"], {"shell_join": True}),
                                      (["env", str(ssh), "host", "bash", "-lc"], {"shell_join": True}),
                                      ([shutil.which(shell), "-c"], {"shell_join": True})):
-                    for text in [HOSTILE, *([t] for t in HOSTILE if prefix[2:] == [])]:
+                    for text in [HOSTILE, ["{a,b}", *HOSTILE], HOSTILE[-5:], *([t] for t in HOSTILE if prefix[2:] == [])]:
                         with self.subTest(shell=shell, prefix=prefix[1:], text=text):
                             full = wrap({"prefix": prefix, "workspace": str(tmp / "a b"), **conf}, [str(tool), "-p", *text])
                             done = subprocess.run(full, cwd=tmp, capture_output=True, timeout=30,
                                                   input=b"touch RAN\n")   # adapters put the task text here
                             self.assertEqual(done.stdout.decode().split("\0")[:-1], ["-p", *text], done.stderr)
                             self.assertEqual(list(tmp.rglob("RAN")), [])
+
+    def test_a_line_in_printf_form_holds_no_character_a_shell_reads(self):
+        # bash 3.2, the /bin/sh of macOS, expands {a,b} inside "$(printf "...")": the line came out twice, and
+        # with a comma in a second argument the quotes swapped and text ran.
+        argv = ["claude", *HOSTILE]
+        [line] = wrap(["ssh", "host"], argv)[2:]
+        head, tail = """sh -c 'eval "exec $(printf \"""", """\")"'"""
+        self.assertTrue(line.startswith(head) and line.endswith(tail), line)
+        text = line[len(head):-len(tail)]
+        self.assertNotRegex(re.sub(r"\\[0-7]{3}", "", text), r"""[{}\n!\\'"$`]""")
+        done = subprocess.run(["printf", text], capture_output=True)   # as bytes: text=True would change \r
+        self.assertEqual(shlex.split(done.stdout.decode()), argv)
 
     def test_load_refuses_before_anything_starts_and_validate_says_what_it_cannot_know(self):
         with tempfile.TemporaryDirectory() as tmp:

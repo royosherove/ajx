@@ -90,7 +90,14 @@ func TestShellThatGetsTheJoinedLineRunsNoText(t *testing.T) {
 	}
 	args := []string{"-p", "`touch RAN`", "$(touch RAN)", "$HOME", "it's; touch RAN; echo 'x", `"; touch RAN; "`, "a\ntouch RAN\nb",
 		"a && touch RAN", "*", "-rf", "", " ", "hist!x !! !$", `a\' $(touch RAN) (touch RAN) \`, `%s %d 100% \n \047`, "é ✓", "#touch RAN",
-		"\n", "'\n`touch RAN`\n'"}
+		"\n", "'\n`touch RAN`\n'", "{a,b}", "{a,{b,c}}", "{1..3}", "it's {a,b}! `touch RAN` {a,b}", "Run `touch RAN` {", "--tools", "Read,Write",
+		"all done}!", "{a,b}"}
+	// bash 3.2, the /bin/sh of macOS, expands {a,b} inside "$(printf "...")": the line came out twice, and with a
+	// comma in a second argument the quotes swapped and text ran. So the printf text holds no brace.
+	line := joinedLine(append([]string{tool}, args...))
+	if !strings.HasPrefix(line, "sh -c 'eval ") || strings.ContainsAny(line, "{}") {
+		t.Fatalf("the printf form holds a brace: %s", line)
+	}
 	for _, shell := range []string{"sh", "bash", "dash", "zsh", "ksh", "tcsh", "csh", "fish"} {
 		path, err := exec.LookPath(shell)
 		if err != nil {
