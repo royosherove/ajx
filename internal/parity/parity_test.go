@@ -908,7 +908,7 @@ func TestParityRunKeepsFilesAjxDidNotWrite(t *testing.T) {
 				}
 			})
 			commands := [][]string{{"run", "--no-synthesis"}, {"run", "--dry-run"}}
-			if name != "task-prompt.md" && name != "matrix-plan.json" { // a report writes neither
+			if name != "task-prompt.md" && name != "matrix-plan.json" && name != "input-files.json" { // a report writes none of them
 				commands = append(commands, []string{"report", "--no-synthesis"})
 			}
 			for _, args := range commands {
