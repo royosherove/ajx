@@ -421,6 +421,13 @@ def _failed_here(failure, output, first):
     return f"It failed here ({failure}{': ' + output if output else ''}), but {first}"
 
 
+def _piped():
+    try:
+        return stat.S_ISFIFO(os.fstat(1).st_mode)
+    except OSError:
+        return False
+
+
 def cmd_doctor(args):
     offline = getattr(args, "offline", False)
     skipped, unchecked = [], []
@@ -461,6 +468,13 @@ def cmd_doctor(args):
         print(f"workspace_root={spec['trial']['workspace_root']} output_dir={spec['trial']['output_dir']}")
         for key in ("workspace_root", "output_dir"):
             problem = _doctor_directory(str(spec["trial"][key]))
+            if not problem and key == "output_dir":
+                problem = runner.lock_problem(spec["trial"][key])
+                try:
+                    if not problem:
+                        runner.refuse_output(spec, doctor=True, piped=_piped())
+                except specmod.SpecError as exc:
+                    problem = str(exc)   # the words with which the run would refuse
             if problem:
                 print(f"    FAILED trial.{key}: {problem}")
                 ok = False
@@ -1455,7 +1469,7 @@ def cmd_console(args):
         print(f"posted note #{entry['n']}" + (f" replying to #{args.reply_to}" if args.reply_to else "") + f" {where}")
         return 0
     if act == "start":
-        consolemod.preflight_start(args.trial, args.plan)
+        consolemod.preflight_chat_start(args.trial, args.plan)
         print("checking readiness (ajx validate, then ajx doctor) for this plan...", flush=True)
         entry = consolemod.start(args.trial, actor="agent", via="chat", plan=args.plan, quote=args.quote,
                                  accept_warnings=args.accept_warnings)

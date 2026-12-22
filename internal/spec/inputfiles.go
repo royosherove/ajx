@@ -75,6 +75,7 @@ type InputCheck struct {
 	Unknown string   // why (some of) the files cannot be compared; "" when all were
 	Record  M        // the record the attempts were made with, nil when there is none
 	Started bool     // the output folder holds attempts
+	Fresh   []string // of Changed: a new file or an old answer of doctor, written since this command began, as by `| tee doctor.txt`
 	now     M
 	saved   []string // files this command's own output goes to
 	ended   M        // "<folder>/<file>" -> [its mark today, or nil when gone; "unsure" or "changed"]
@@ -426,7 +427,14 @@ func (c *InputCheck) compareSettings(sp M) {
 
 // CheckInputs compares today's files with the record in the trial's output
 // folder. It writes nothing.
-func CheckInputs(sp M) *InputCheck {
+func CheckInputs(sp M) *InputCheck { return checkInputs(sp, false) }
+
+// CheckInputsForDoctor is CheckInputs for the answer to "would a run refuse
+// this?". A file that the attempts knew and that the command's own output goes
+// to is then a changed one (`ajx doctor t.toml > expected.csv`), never ajx's.
+func CheckInputsForDoctor(sp M) *InputCheck { return checkInputs(sp, true) }
+
+func checkInputs(sp M, doctor bool) *InputCheck {
 	out := util.S(util.Get(sp, "trial", "output_dir"))
 	c := &InputCheck{Record: readInputs(out)}
 	states, _ := filepath.Glob(filepath.Join(out, "runs", "*", "state.json"))
@@ -450,16 +458,22 @@ func CheckInputs(sp M) *InputCheck {
 			outputs = append(outputs, st)
 		}
 	}
+	isOutput := func(real string) bool {
+		for _, o := range outputs {
+			if st, err := os.Stat(real); err == nil && os.SameFile(o, st) {
+				return true
+			}
+		}
+		return false
+	}
 	skip := func(notThis string) func(string) bool {
 		return func(real string) bool {
 			if real == notThis || real == trialFile || own[real] {
 				return true
 			}
-			for _, o := range outputs {
-				if st, err := os.Stat(real); err == nil && os.SameFile(o, st) {
-					own[real], c.saved = true, append(c.saved, real)
-					return true
-				}
+			if !doctor && isOutput(real) { // doctor's: see compareFiles
+				own[real], c.saved = true, append(c.saved, real)
+				return true
 			}
 			return false
 		}
@@ -472,6 +486,7 @@ func CheckInputs(sp M) *InputCheck {
 		}
 	}
 	files, opened, began := M{}, []any{}, util.Now()
+	said := []string{} // files that hold an answer of doctor
 	var times *commandTimes
 	for _, r := range roots {
 		r.now, r.seen = inputTree(sp, r.path, skip(r.except))
@@ -483,7 +498,7 @@ func CheckInputs(sp M) *InputCheck {
 			if times == nil {
 				times = readCommandTimes(out, c.Record)
 			}
-			c.compareFiles(r, base, fixture, own, times)
+			c.compareFiles(r, base, fixture, own, times, isOutput, doctor)
 			continue
 		}
 		for _, key := range util.SortedKeys(r.now) {
@@ -492,10 +507,12 @@ func CheckInputs(sp M) *InputCheck {
 				delete(r.now, key) // never compared, and its digest could be of an [env] value
 				continue
 			}
+			if r.label == "trial" && !(fixture != "" && inside(f.path, fixture)) && doctorSaid(f) {
+				said = append(said, key) // the next answer has other words: see compareFiles
+			}
 			// Written since this command began, or made for it (`ajx run | tee run.txt`): the
 			// output of this very command, or of the one before it in a pipe.
-			at := f.info.ModTime()
-			if r.label == "trial" && dirOf(key) == "" && (at.After(processStart) || f.info.Size() == 0 && at.After(processStart.Add(-2*time.Second))) {
+			if r.label == "trial" && dirOf(key) == "" && sinceStart(f.info) {
 				opened = append(opened, key)
 			}
 		}
@@ -510,8 +527,45 @@ func CheckInputs(sp M) *InputCheck {
 		}
 	}
 	sort.Strings(paths)
-	c.now = M{"schema_version": int64(1), "recorded_at": began, "files": files, "opened": opened, "ajx_files": anyList(paths)}
+	c.now = M{"schema_version": int64(1), "recorded_at": began, "files": files, "opened": opened, "doctor_said": anyList(said), "ajx_files": anyList(paths)}
 	return c
+}
+
+// doctorSaid reports whether a file holds the whole answer of one `ajx doctor`,
+// from the banner to the verdict, or its --json document. The name proves
+// nothing, and a file with anything after the answer is the person's.
+func doctorSaid(f inputFile) bool {
+	if f.info.Size() < 100 || f.info.Size() > 4<<20 {
+		return false
+	}
+	file, err := os.Open(f.path)
+	if err != nil {
+		return false
+	}
+	defer file.Close()
+	head := make([]byte, len(bannerLine))
+	if _, err := io.ReadFull(file, head); err != nil || head[0] != '{' && string(head) != bannerLine {
+		return false
+	}
+	rest, err := io.ReadAll(file)
+	if err != nil {
+		return false
+	}
+	if head[0] == '{' {
+		v, err := util.DecodeJSON(append(head, rest...))
+		return err == nil && util.Get(v, "command") == "doctor" && util.Get(v, "schema_version") != nil && util.Get(v, "exit_code") != nil
+	}
+	lines := strings.Split(strings.TrimRight(string(rest), "\n"), "\n")
+	return doctorVerdict.MatchString(lines[len(lines)-1])
+}
+
+const bannerLine = "   ░███        ░█████ ░██    ░██"
+
+var doctorVerdict = regexp.MustCompile(`^(READY: |NOT READY|NOT FULLY CHECKED: |CONFIG OK, SIGN-IN NOT CHECKED: )`)
+
+func sinceStart(info fs.FileInfo) bool {
+	at := info.ModTime()
+	return at.After(processStart) || info.Size() == 0 && at.After(processStart.Add(-2*time.Second))
 }
 
 // inputRoot is a folder whose files are compared.
@@ -521,7 +575,7 @@ type inputRoot struct {
 	seen                map[string]inputFile
 }
 
-func (c *InputCheck) compareFiles(r inputRoot, base, fixture string, own map[string]bool, times *commandTimes) {
+func (c *InputCheck) compareFiles(r inputRoot, base, fixture string, own map[string]bool, times *commandTimes, isOutput func(string) bool, doctor bool) {
 	rel, err := filepath.Rel(base, r.path)
 	if err != nil {
 		rel = r.path
@@ -562,7 +616,11 @@ func (c *InputCheck) compareFiles(r inputRoot, base, fixture string, own map[str
 			key256 = key
 		}
 	}
-	opened := util.Strings(c.Record["opened"])
+	opened, said := util.Strings(c.Record["opened"]), util.Strings(c.Record["doctor_said"])
+	var known []string // a file has more names when links lead to it: known or refused by one is no file of doctor's
+	defer func() {
+		c.saved = slices.DeleteFunc(c.saved, func(real string) bool { return util.Contains(known, real) })
+	}()
 	for _, key := range keys {
 		markV, there := r.now[key]
 		oldV, then := was[key]
@@ -574,6 +632,9 @@ func (c *InputCheck) compareFiles(r inputRoot, base, fixture string, own map[str
 				c.Unsure = append(c.Unsure, show(key)+" (was there when a run ended)")
 			}
 			continue
+		}
+		if then && there && isOutput(r.seen[key].path) {
+			known = append(known, r.seen[key].path)
 		}
 		if there && strings.HasPrefix(old, "keyed") {
 			if key256 == "" || old == "keyed" {
@@ -595,10 +656,19 @@ func (c *InputCheck) compareFiles(r inputRoot, base, fixture string, own map[str
 		only := onlyStarting(path, base, fixture)
 		f := r.seen[key]
 		var at time.Time
+		// Where doctor's answer may lie: beside the trial, not in a starting file, also not behind a link.
+		beside := there && !starting && r.label == "trial" && !(fixture != "" && inside(f.path, fixture))
+		answer := then && util.Contains(said, key) // it held one when the attempts were made
+		isNew := !then && len(ended) == 0          // a command of the attempts did not write it either
 		switch {
 		case !there && own[Resolve(path)]:
 			continue // ajx writes there now
 		case there && !only && otherTrial(f.path):
+			continue
+		case beside && (isNew || answer) && doctorSaid(f), beside && answer && doctor && isOutput(f.path):
+			continue
+		case beside && isNew && isOutput(f.path):
+			c.saved = append(c.saved, f.path) // new, and no starting file: only what this command says
 			continue
 		case there:
 			at = changedAt(f.info)
@@ -647,6 +717,12 @@ func (c *InputCheck) compareFiles(r inputRoot, base, fixture string, own map[str
 		case then || only || !log && inHeldFolder(key, held):
 			note("changed")
 			c.Changed = append(c.Changed, show(key)+what)
+			if there && isOutput(f.path) {
+				known = append(known, f.path) // refused under this name: not doctor's under another
+			}
+			if beside && (isNew || answer) && sinceStart(f.info) {
+				c.Fresh = append(c.Fresh, show(key)+what)
+			}
 		default:
 			c.Unsure = append(c.Unsure, show(key)+what)
 		}
@@ -715,7 +791,7 @@ func (c *InputCheck) Save(sp M) error {
 	record["settings"] = settings
 	if c.Record != nil {
 		today := util.MapOr(record["files"])
-		for _, name := range []string{"files", "opened", "recorded_at", "preflights", "during", "ended_at"} {
+		for _, name := range []string{"files", "opened", "doctor_said", "recorded_at", "preflights", "during", "ended_at"} {
 			record[name] = c.Record[name]
 		}
 		newKey := util.MapOr(c.Record["settings"])["key"] != settings["key"]

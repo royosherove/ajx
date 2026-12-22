@@ -182,12 +182,14 @@ func TestSynthesisThatCannotBeSavedOrMade(t *testing.T) {
 	trial, out, _, _ := oneAttemptTrial(t, 1)
 	kept := filepath.Join(out, "synthesis", "clusters.json")
 	os.Remove(kept)
-	if err := os.Mkdir(kept+".tmp", 0o755); err != nil {
-		t.Fatal(err)
-	}
+	t.Setenv("AJX_FAKE_SYNTHESIS", "taken")
 	if code, _, stderr := run(t, "report", trial); code != 0 || !strings.Contains(stderr, "could not be kept") || shownSynthesis(t, out) == "" {
 		t.Fatalf("an answer that cannot be saved: exit %d, shown %q\n%s", code, shownSynthesis(t, out), stderr)
 	}
+	if got, _ := os.ReadFile(kept); string(got) != "mine\n" {
+		t.Fatalf("the file that appeared during the call was replaced: %.80s", got)
+	}
+	os.Remove(kept)
 	for _, id := range []string{"a-r2", "a-r3", "b-r1", "b-r2", "b-r3"} {
 		os.WriteFile(filepath.Join(out, "runs", id, "asks.json"), []byte(`{"asks": []}`), 0o644)
 	}

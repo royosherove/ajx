@@ -1422,7 +1422,7 @@ func MatrixData(sp M, o MatrixOpts) (matrix M, err error) {
 	matrix = M{"schema_version": int64(1), "trial": trialRec, "plan": plan, "consistency": consistency,
 		"runs": rowsAny, "cells": cellsAny, "clusters": clustersVal, "generated_at": util.Now()}
 	// Asked again: the reporter call takes a while, and another step may have written here meanwhile.
-	if found := foreignReports(out); len(found) > 0 {
+	if found := foreignPages(out); len(found) > 0 {
 		return nil, &ForeignError{found}
 	}
 	if err := pyfmt.WriteJSON(filepath.Join(out, "matrix.json"), matrix); err != nil {
@@ -1715,7 +1715,9 @@ func newClusters(goCtx context.Context, sp M, synDir, path, inputs, prompt strin
 	for i, c := range clusters {
 		cl[i] = c
 	}
-	if err := pyfmt.WriteJSON(path, M{"clusters": cl, "reporter": proc, "inputs_sha256": inputs}); err != nil {
+	if Foreign(path, ownClusters) { // written there during the call
+		log("synthesis: the new answer is shown but could not be kept: ajx did not write " + path)
+	} else if err := pyfmt.WriteJSON(path, M{"clusters": cl, "reporter": proc, "inputs_sha256": inputs}); err != nil {
 		log("synthesis: the new answer is shown but could not be kept: " + err.Error())
 	}
 	return clusters, nil

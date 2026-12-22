@@ -80,6 +80,11 @@ func relativeOf(pid int) (relative, bool) {
 	return relative{pid: pid, id: started<<22 | uint64(pid)}, err == nil
 }
 
+func programName(pid int) string {
+	name, _ := os.ReadFile("/proc/" + strconv.Itoa(pid) + "/comm")
+	return strings.TrimSpace(string(name))
+}
+
 // startedBy: relativeOf has no parent here; the caller asks about its own.
 func startedBy(child, parent relative) bool { return child.id >= parent.id }
 

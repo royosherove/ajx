@@ -2,6 +2,7 @@ package console
 
 import (
 	"errors"
+	"maps"
 	"os/exec"
 	"path/filepath"
 	"regexp"
@@ -56,7 +57,14 @@ func planMismatch(plan *string, current string) (string, bool) {
 // readiness and launches. plan may be the full plan id or a prefix of at least
 // 7 characters (as `since` prints it); an empty plan is refused as a mismatch.
 func PreflightStart(trial, plan string) error {
-	_, _, err := preflightStart(trial, &plan)
+	trial, err := TrialFile(trial)
+	if err != nil {
+		return err
+	}
+	_, _, err = preflightStart(trial, &plan)
+	if _, ok := asConsoleError(err); ok { // the page shows it, as it shows a start refused later
+		record(trial, "agent", "start_blocked", M{"reason": clip(err.Error(), 1000)})
+	}
 	return err
 }
 
@@ -90,6 +98,9 @@ func preflightStart(trial string, plan *string) (M, string, error) {
 	if blocked := outputView(sp, out, runViews(sp, out, 0)); blocked["blocker"] != nil {
 		return nil, "", Errorf("%s", py(blocked["blocker"]))
 	}
+	if err := runner.OutputError(sp); err != nil {
+		return nil, "", Errorf("%s", err.Error())
+	}
 	return sp, current, nil
 }
 
@@ -111,7 +122,7 @@ func start(trial string, o StartOpts, plan *string, again string, launched onLau
 	cmd, entry, err := startInner(trial, o, plan, again)
 	if err != nil {
 		if _, ok := asConsoleError(err); ok {
-			record(trial, o.Actor, "start_blocked", M{"reason": clip(err.Error(), 300)})
+			record(trial, o.Actor, "start_blocked", M{"reason": clip(err.Error(), 1000)})
 		}
 		return nil, err
 	}
@@ -199,7 +210,7 @@ func runAgain(trial string, o AgainOpts, plan *string, launched onLaunch) (M, er
 	if err != nil {
 		// A new attempt that was asked for and did not start leaves a line, as a refused Start does.
 		if _, ok := asConsoleError(err); ok {
-			record(trial, o.Actor, "start_blocked", M{"reason": clip(err.Error(), 300)})
+			record(trial, o.Actor, "start_blocked", M{"reason": clip(err.Error(), 1000)})
 		}
 		return nil, err
 	}
@@ -236,6 +247,12 @@ func againPreflight(trial, mode string, plan *string) (current, fileSha, rest st
 		view := outputView(sp, out, runViews(sp, out, 0))
 		if view["blocker_kind"] == "changed" {
 			return "", "", "", Errorf("%s", py(view["blocker"]))
+		}
+		next, trialTable := maps.Clone(sp), maps.Clone(util.Map(sp["trial"]))
+		trialTable["repetitions"] = util.Int(trialTable["repetitions"], 1) + 1 // the attempt that is asked for
+		next["trial"] = trialTable
+		if err := runner.OutputError(next); err != nil {
+			return "", "", "", Errorf("%s", err.Error())
 		}
 	}
 	return current, fileSha, rest, nil

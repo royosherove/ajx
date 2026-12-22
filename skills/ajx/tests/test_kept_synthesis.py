@@ -134,9 +134,10 @@ class KeptSynthesisTest(attempts.OneAttemptCase):
 
     def test_an_answer_that_cannot_be_saved_is_still_shown(self):
         self.kept.unlink()
-        self.kept.with_name("clusters.json.tmp").mkdir()
+        self.env["AJX_FAKE_SYNTHESIS"] = "taken"
         self.assertTrue(self.report(calls=CALL))
         self.assertIn("could not be kept", self.notes)
+        self.assertEqual(self.kept.read_text(), "mine\n")   # what appeared there during the call
 
     def test_nothing_to_group_is_said_when_a_new_one_is_asked_for(self):
         for run in (self.out / "runs").iterdir():

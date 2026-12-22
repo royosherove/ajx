@@ -235,13 +235,9 @@ def acquire_lock(out_dir):
             except FileNotFoundError:
                 continue
             if pinned.st_size > 0:
-                info = _lock_record(path)
-                same_host = info.get("host") == socket.gethostname()
-                if same_host and info.get("pid") and _pid_alive(int(info["pid"])):
-                    raise LockedError(f"another ajx (pid {info['pid']}) is running this matrix since {info.get('at')}; "
-                                      f"stop it or wait. Remove {path} only if that process is gone.")
-                if not same_host:
-                    raise LockedError(f"lock held by {info.get('host')} (pid {info.get('pid')}); remove {path} if stale")
+                held = _held_by(path)
+                if held:
+                    raise LockedError(held)
             os.ftruncate(fd, 0)  # stale: its process is gone. A longer old record must not show through.
             written = True
             with os.fdopen(fd, "w", encoding="utf-8", closefd=False) as fh:
@@ -265,6 +261,31 @@ def acquire_lock(out_dir):
 
 
 _LOCK_FDS = {}  # lock path -> the open handle that carries the kernel lock
+
+
+def _held_by(path):
+    """Why the record in the lock file refuses a run; "" when it is stale."""
+    info = _lock_record(path)
+    if info.get("host") != socket.gethostname():
+        return f"lock held by {info.get('host')} (pid {info.get('pid')}); remove {path} if stale"
+    try:
+        alive = bool(info.get("pid")) and _pid_alive(int(info["pid"]))
+    except (TypeError, ValueError, OverflowError):
+        alive = False   # no number, so no process
+    if alive:
+        return (f"another ajx (pid {info['pid']}) is running this matrix since {info.get('at')}; "
+                f"stop it or wait. Remove {path} only if that process is gone.")
+    return ""
+
+
+def lock_problem(out_dir):
+    """Why a run would refuse out_dir now because another ajx is at work there; "" when it would not. It only
+    reads the lock's record."""
+    path = Path(out_dir) / ".lock"
+    try:
+        return _held_by(path) if path.lstat().st_size else ""
+    except OSError:
+        return ""
 
 
 def _lock_record(path):
@@ -405,6 +426,8 @@ def _purge_reporter_copy(scratch, log):
 def _purge_old_synthesis_copy(spec, out, log):
     """A killed ajx can leave the reporter's sign-in copy in <out>/synthesis. `ajx report` holds no lock, so only a
     copy older than any call may last is taken away."""
+    if (out / "synthesis").is_symlink():
+        return   # it leads to a person's folder; the run refuses it next
     limit = int(spec["trial"].get("narrate_timeout_seconds") or 900) + 60
     for scratch in _reporter_folders(out / "synthesis"):
         try:
@@ -539,17 +562,34 @@ class Run:
     _check_leftovers = ()  # what the checks left running (util.Leftover)
     _wanted = STAGES  # the stages of this call
 
-    def __init__(self, spec, cell, rep, log):
+    def __init__(self, spec, cell, rep, log, read_only=False):
+        """`read_only` checks what is recorded and writes nothing."""
         self.spec, self.cell, self.rep, self.log = spec, cell, rep, never_raising(log)
         self.run_id = f"{cell['id']}-r{rep}"
         self._gate = SimpleNamespace(open=True)  # see go()
         self._auth_cleaned = False  # the auth plugin's own cleanup was called: once per copy
         self.out_dir = Path(spec["trial"]["output_dir"])
         self.run_dir = self.out_dir / "runs" / self.run_id
-        self.run_dir.mkdir(parents=True, exist_ok=True)
         self.state_path = self.run_dir / "state.json"
         self.process_record = self.run_dir / "execute.process.json"
-        self.state = read_json(self.state_path, {"stages": {}})
+        self._refuse_missing_state()
+        if not read_only:
+            self.run_dir.mkdir(parents=True, exist_ok=True)
+        try:
+            self.state = read_json(self.state_path, {"stages": {}})
+        except (ValueError, RecursionError):
+            self.state = None
+        except OSError as exc:
+            raise specmod.SpecError(f"cannot read {self.state_path}: {exc.strerror or exc}") from None
+        if not isinstance(self.state, dict):
+            raise specmod.SpecError(f"{self.run_id}: state.json contains no run state; preserve the evidence and use a "
+                                    "new output directory")
+        marks = self.state.get("stages")
+        if not isinstance(marks, dict):
+            raise specmod.SpecError(f"{self.run_id}: state.json has no valid stages object; refusing to treat it as an "
+                                    "unstarted attempt")
+        if read_only:   # a cleanup takes what is there
+            self._refuse_bad_history(marks)
         self.harness = specmod.harness_for(spec, cell["harness"])
         self.auth = specmod.auth_for(spec, cell)
         self.runner = specmod.runner_for(spec, cell)
@@ -567,13 +607,34 @@ class Run:
                 if self.state["environment_contract_sha256"] != legacy_sha256:
                     raise specmod.SpecError(f"{self.run_id}: environment, agent configuration, or task changed; "
                                             "use a new trial output directory for a new comparison")
-                self.state["environment_contract_sha256"] = self.contract_sha256
-                self.save()
+                if not read_only:
+                    self.state["environment_contract_sha256"] = self.contract_sha256
+                    self.save()
         elif self.environment_profile and self.state.get("paths"):
             raise specmod.SpecError(f"{self.run_id}: cannot add environment profiles to an existing attempt; "
                                     "use a new trial output directory")
 
     # ------------------------------------------------------------------ state
+
+    def _refuse_missing_state(self):
+        try:
+            missing = any(self.run_dir.iterdir()) and not self.state_path.exists()
+        except FileNotFoundError:
+            return
+        except OSError as exc:
+            raise specmod.SpecError(f"cannot read {self.run_dir}: {exc.strerror or exc}") from None
+        if missing:
+            raise specmod.SpecError(f"{self.run_id}: state.json is missing from a nonempty run directory; "
+                                    "preserve this evidence and use a new output directory")
+
+    def _refuse_bad_history(self, marks):
+        for name, mark in marks.items():
+            if not isinstance(mark, dict) or mark.get("status") not in (*TERMINAL, "running"):
+                raise specmod.SpecError(f"{self.run_id}: state.json has an invalid {name} stage record; preserve the "
+                                        "original attempt")
+        if self.state.get("execute") and "execute" not in marks or self.state.get("paths") and "prepare" not in marks:
+            raise specmod.SpecError(f"{self.run_id}: state.json is missing stage history for an existing attempt; "
+                                    "refusing to replay it")
 
     def save(self):
         write_json(self.state_path, self.state)
@@ -804,7 +865,7 @@ class Run:
             return None
         try:
             res = context_shell(cmd, ctx, timeout=60, location="environment")
-        except RuntimeError as exc:
+        except (RuntimeError, ValueError) as exc:
             return f"unavailable ({type(exc).__name__})"
         text = (res["stdout"] or res["stderr"]).strip()
         return text.splitlines()[0][:160] if res["exit_code"] == 0 and text else f"unavailable (exit {res['exit_code']})"
@@ -982,13 +1043,40 @@ class Run:
             # the record of an earlier attempt is replaced only once this one really starts
             write_json(self.run_dir / "teardown.json", results)
             for cmd in self.spec["teardown"]:
-                res = self._command(cmd, ctx)
+                try:
+                    res = self._command(cmd, ctx)
+                except ValueError as exc:  # the environment refuses the attempt's paths, as once it is archived
+                    at = now()
+                    res = {"cmd": cmd["run"], "exit_code": None, "timed_out": False, "started_at": at, "stopped_at": at,
+                           "stdout": "", "stderr": f"ValueError: {exc}", "location": "environment"}
                 results.append({**{k: res[k] for k in ("cmd", "exit_code", "timed_out", "started_at", "stopped_at",
                                                         "stdout", "stderr", "location")},
                                 "auth_errors": [] if cmd.get("allow_auth_errors")
                                 else envcheck.auth_error_lines(res["stdout"], res["stderr"])})
                 write_json(self.run_dir / "teardown.json", results)  # each finished command is on record
         return ran
+
+    def _teardown_settled(self):
+        """Every [[teardown]] command the trial has now ran and passed, and the environment it ran in is released
+        (such an attempt is prepared only once). It cannot be repeated, and trying would turn a confirmed cleanup
+        into a failed one. A command added or changed since is not settled; host commands can be repeated."""
+        if (not self.environment_profile or (self.state.get("teardown") or {}).get("status") != "ok"
+                or (self.state.get("environment_cleanup") or {}).get("confirmed") is not True
+                or util.worker_may_run(self.state)):
+            return False
+        commands = self.spec["teardown"]
+        try:
+            ran = read_json(self.run_dir / "teardown.json", []) or []
+        except (OSError, ValueError):
+            return False
+        if not isinstance(ran, list) or len(ran) != len(commands):
+            return False
+        for saved, cmd in zip(ran, commands):
+            if (not isinstance(saved, dict) or (saved.get("cmd"), saved.get("location")) != (cmd["run"], cmd.get("location"))
+                    or not cmd.get("allow_auth_errors")
+                    and envcheck.auth_error_lines(saved.get("stdout") or "", saved.get("stderr") or "")):
+                return False
+        return not commands or any(cmd.get("location") == "environment" for cmd in commands)
 
     def stage_teardown(self):
         try:
@@ -997,6 +1085,9 @@ class Run:
             self._stop_check_leftovers()  # also when it was cut: the archive moves the workspace next
 
     def _run_teardown(self):
+        if self._teardown_settled():
+            self.log(f"[{self.run_id}] teardown is confirmed and its environment is released; nothing is repeated")
+            return
         ctx = self.ctx()
         results = []
         retry = "teardown,release,render,archive" if self.environment_profile else "teardown,render"
@@ -1047,7 +1138,7 @@ class Run:
         if self.environment_profile:
             try:
                 env["harness_version_after"] = self._harness_facts(ctx, refresh=True)["version_before"]
-            except RuntimeError:
+            except (RuntimeError, ValueError):
                 env["harness_version_after"] = None
         else:
             env["harness_version_after"] = self.harness.version()
@@ -1781,6 +1872,64 @@ def _go_parallel(runs, parallel, stages, keep_workspace):
         future.result()
 
 
+def refuse_output(spec, plan=None, doctor=False, piped=False):
+    """Raise when `ajx run` would refuse the output folder for what it holds, in the run's own words. It is the
+    run's own inspection and writes nothing; doctor and the console ask it for the whole trial before a start.
+    Whether another ajx is at work there is lock_problem's answer. Returns the InputCheck.
+    `doctor`: like `ajx status` it notes, in a record that is there already, a file that its own output goes to and
+    that the attempts did not know (`2> logs/doctor.err`), and writes nothing else. `piped`: that output goes into a pipe, and
+    a file beside the trial, new or with an old answer of doctor, that was written since it began is where the pipe leads
+    (`ajx doctor trial.toml | tee logs/doctor.txt`). Once it holds the whole answer, the run knows it as doctor's."""
+    out = Path(spec["trial"]["output_dir"])
+    found = render.foreign_files(out, spec["task"]["prompt_sha256"])
+    if found:
+        raise render.ForeignFileError(found)
+    if (out / "task-prompt.md").is_dir():
+        raise specmod.SpecError(f"cannot save a copy of the task prompt as {out / 'task-prompt.md'}: a folder has that "
+                                "name; use another output folder, or move it away")
+    meta, profiles = read_json(out / "matrix-plan.json", {}) or {}, _profiles(spec)
+    if any((out / "runs").glob("*/state.json")):
+        # Old evidence must not answer for other checks, commands or task conditions.
+        if "task_inputs" not in meta:
+            raise specmod.SpecError("the existing attempts have no recorded task-input contract; "
+                                    "use a new output directory, or request only cleanup stages")
+        if not same_inputs(meta["task_inputs"], task_inputs(spec)):
+            raise specmod.SpecError("verification, setup, preflight, teardown or task inputs changed; "
+                                    "use a new output directory, or request only cleanup stages to "
+                                    "recover the original attempts")
+    if meta.get("normalized_profiles") and any((out / "runs").glob("*/state.json")):
+        # A subset run must not replace the only saved inputs for another cell's cleanup.
+        if (_profile_contract(meta["normalized_profiles"]) != _profile_contract(profiles)
+                or meta.get("task_prompt_sha256") != spec["task"]["prompt_sha256"]):
+            raise specmod.SpecError("matrix profiles or task changed; use a new trial output directory "
+                                    "or request only cleanup stages to recover the original attempts")
+    if meta.get("cells_contract") and any((out / "runs").glob("*/state.json")):
+        changed = contract_changes(meta["cells_contract"], cells_contract(spec))
+        if changed:
+            raise specmod.SpecError("this output folder holds attempts made with other settings ("
+                                    + "; ".join(changed[:6]) + "); use a new trial output directory so the "
+                                    "attempts stay comparable, or request only cleanup stages")
+    inputs = inputfiles.check(spec, doctor)
+    if doctor and inputs.started and inputs.saved:
+        inputfiles.note_own_files(spec, inputs.saved)
+    if piped:
+        inputs.changed = [name for name in inputs.changed if name not in inputs.fresh]
+    if inputs.changed:
+        raise specmod.SpecError(
+            f"the attempts in this output folder are older than these changes: {inputfiles.listing(inputs.changed)}. "
+            "A check, a command or the worker may depend on them, so the recorded results are not today's, and nothing "
+            "was run or checked again; use a new output directory, undo the changes, or request only cleanup "
+            "stages to recover the original attempts")
+    for cell, rep in specmod.run_plan(spec) if plan is None else plan:
+        Run(spec, cell, rep, None, read_only=True)
+    return inputs
+
+
+def _profiles(spec):
+    return {"schema_version": 1, "environments": spec.get("environments", {}),
+            "agent_configurations": spec.get("agent_configurations", {})}
+
+
 def run_matrix(spec, only_cells=None, stages=None, keep_workspace=False, log=print, dry_run=False, synthesize=True,
                only_runs=None):
     log = never_raising(log)
@@ -1811,41 +1960,9 @@ def run_matrix(spec, only_cells=None, stages=None, keep_workspace=False, log=pri
     try:
         util.note_originals(spec)
         _purge_old_synthesis_copy(spec, out, log)
-        # Cleanup of recorded attempts is not held up by a report file.
-        found = [] if recovery else render.foreign_files(out, spec["task"]["prompt_sha256"])
-        if found:
-            raise render.ForeignFileError(found)
-        meta = read_json(out / "matrix-plan.json", {}) or {}
-        profiles = {"schema_version": 1, "environments": spec.get("environments", {}),
-                    "agent_configurations": spec.get("agent_configurations", {})}
-        if not recovery and any((out / "runs").glob("*/state.json")):
-            # Old evidence must not answer for other checks, commands or task conditions.
-            if "task_inputs" not in meta:
-                raise specmod.SpecError("the existing attempts have no recorded task-input contract; "
-                                        "use a new output directory, or request only cleanup stages")
-            if not same_inputs(meta["task_inputs"], task_inputs(spec)):
-                raise specmod.SpecError("verification, setup, preflight, teardown or task inputs changed; "
-                                        "use a new output directory, or request only cleanup stages to "
-                                        "recover the original attempts")
-        if not recovery and meta.get("normalized_profiles") and any((out / "runs").glob("*/state.json")):
-            # A subset run must not replace the only saved inputs for another cell's cleanup.
-            if (_profile_contract(meta["normalized_profiles"]) != _profile_contract(profiles)
-                    or meta.get("task_prompt_sha256") != spec["task"]["prompt_sha256"]):
-                raise specmod.SpecError("matrix profiles or task changed; use a new trial output directory "
-                                        "or request only cleanup stages to recover the original attempts")
-        if not recovery and meta.get("cells_contract") and any((out / "runs").glob("*/state.json")):
-            changed = contract_changes(meta["cells_contract"], cells_contract(spec))
-            if changed:
-                raise specmod.SpecError("this output folder holds attempts made with other settings ("
-                                        + "; ".join(changed[:6]) + "); use a new trial output directory so the "
-                                        "attempts stay comparable, or request only cleanup stages")
-        inputs = None if recovery else inputfiles.check(spec)
-        if inputs and inputs.changed:
-            raise specmod.SpecError(
-                f"the attempts in this output folder are older than these changes: {inputfiles.listing(inputs.changed)}. "
-                "A check, a command or the worker may depend on them, so the recorded results are not today's, and nothing "
-                "was run or checked again; use a new output directory, undo the changes, or request only cleanup "
-                "stages to recover the original attempts")
+        # Cleanup of recorded attempts is not held up by a report file or a change.
+        inputs = None if recovery else refuse_output(spec, plan)
+        meta, profiles = read_json(out / "matrix-plan.json", {}) or {}, _profiles(spec)
         if recovery:
             # Unstarted repetitions own nothing; never create new attempts during recovery.
             plan = [(c, r) for c, r in plan

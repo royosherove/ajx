@@ -293,7 +293,10 @@ says what failed here. For a cell with an environment profile see
 [what doctor checks](../skills/ajx/references/environments.md#what-doctor-checks).
 A stop (Ctrl-C, `TERM`, `HUP`) ends `doctor` without a verdict, together with the
 program it was waiting for. `trial.workspace_root` and `trial.output_dir`
-must be folders a run can write to (also with `--offline`). Only the Go CLI
+must be folders a run can write to (also with `--offline`), and `doctor` names
+what a run would refuse in the output folder, with the run's own words: a file AJX
+did not write under a name it writes, an attempt's folder without its `state.json`,
+attempts older than a changed file or setting, or another `ajx` at work there. Only the Go CLI
 checks its coordinator and names Python plugins it cannot load.
 `doctor --offline` checks configuration only. It runs no sign-in, model or task
 identity, preflight or container-engine command, prints one `SKIPPED (--offline)`

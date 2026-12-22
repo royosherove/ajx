@@ -189,11 +189,13 @@ auth = "a"
         runner.run_matrix(spec, log=lambda _: None, synthesize=False)
         out = root / "ajx-reports" / "p" / "t"
         (out / "runs" / "c-r1" / "extract.reporter").symlink_to(root / "login")
+        runner.run_matrix(spec, log=lambda _: None, synthesize=False)
         (out / "synthesis").mkdir(exist_ok=True)
         (out / "synthesis" / "synthesize.reporter").symlink_to(root / "login")
         (root / "login" / "config").mkdir()
         os.utime(root / "login" / "config", (1, 1))
-        runner.run_matrix(spec, log=lambda _: None, synthesize=False)
+        with self.assertRaises(runner.render.ForeignFileError):
+            runner.run_matrix(spec, log=lambda _: None, synthesize=False)
         self.assertTrue((root / "login" / "auth.json").exists(), "the person's own sign-in was deleted")
 
     def test_a_ctrl_c_during_the_last_removal(self):
