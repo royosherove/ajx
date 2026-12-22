@@ -119,43 +119,95 @@ def _ps_table():
 _libproc = None
 
 
-def _relative(pid):
-    """(unique number, that of the process that started it), or None when it ended or is another user's."""
+class _Relative(tuple):
+    """What the system says about one process: (id, version, starter, ended).
+
+    `id` is never given twice and never changes. `version` is new at each start of a program (exec), and is
+    never given twice either in one run of the system. `starter` is the version the parent had when it made
+    this process: it stays when the parent ends and when this process starts another program (macOS 15.4 and
+    later). `ended`: and not collected yet."""
+    id, version, starter, ended = (property(lambda self, n=n: self[n]) for n in range(4))
+
+    def started_by(self, parent):
+        return parent.version != 0 and self.starter == parent.version and self.id > parent.id
+
+
+def _all_pids():
+    """Every process of macOS, ended ones too; None when the list was cut off. The kernel, pid 0, is the
+    oldest and so the last. Nothing may ever take 0 or 1 for a process of the worker: the calls that take a
+    pid read 0 as "myself"."""
+    import ctypes
+    size = 8192
+    while True:
+        pids = (ctypes.c_int * size)()
+        count = _calls().proc_listallpids(pids, ctypes.sizeof(pids))
+        if count < size:
+            break
+        size *= 2
+    pids = pids[:max(count, 0)]
+    return [pid for pid in pids if pid > 1] if 0 in pids else None
+
+
+def _calls():
     global _libproc
-    if sys.platform == "darwin":
+    if _libproc is None:
         import ctypes
-        if _libproc is None:
-            _libproc = ctypes.CDLL(None)
-            _libproc.proc_pidinfo.argtypes = [ctypes.c_int, ctypes.c_int, ctypes.c_uint64, ctypes.c_void_p, ctypes.c_int]
-            _libproc.info = ctypes.create_string_buffer(56)  # struct proc_uniqidentifierinfo
-        if _libproc.proc_pidinfo(pid, 17, 0, _libproc.info, 56) != 56:
-            return None
-        return struct.unpack_from("<16xQQ", _libproc.info)
-    try:  # Linux, in tests only: start time and pid stand in for the unique number; see _relatives
+        _libproc = ctypes.CDLL(None)
+        _libproc.proc_pidinfo.argtypes = [ctypes.c_int, ctypes.c_int, ctypes.c_uint64, ctypes.c_void_p, ctypes.c_int]
+        _libproc.info = ctypes.create_string_buffer(56)  # struct proc_uniqidentifierinfo
+    return _libproc
+
+
+def _relative(pid):
+    """The _Relative of one process, or None."""
+    if sys.platform == "darwin":
+        calls = _calls()
+        for ended in (0, 1):  # 1: also one that ended and is not collected
+            if calls.proc_pidinfo(pid, 17, ended, calls.info, 56) == 56:
+                return _Relative((*struct.unpack_from("<16xQ8xII", calls.info), bool(ended)))
+        return None
+    found = _stat(pid)
+    if not found:
+        return None
+    own, parent, ended = found
+    return _Relative((own, own, (_stat(parent) or (0,))[0], ended))
+
+
+def _stat(pid):
+    """Linux, in tests only: it has no such numbers. Start time and pid stand in for them, and the starter
+    is the parent of now, so an orphan has none."""
+    try:
         with open(f"/proc/{pid}/stat", "rb") as fh:
             fields = fh.read().rpartition(b")")[2].split()
-        return (int(fields[19]) << 22 | pid, int(fields[1])) if fields[0] not in (b"Z", b"X") else None
+        return int(fields[19]) << 22 | pid, int(fields[1]), fields[0] in (b"Z", b"X")
     except (OSError, IndexError, ValueError):
         return None
 
 
 def _relatives():
-    """{pid: (unique number, that of the process that started it)}, or None where that cannot be known."""
+    """{pid: _Relative} of all processes but 0 and 1, or None where that cannot be known."""
     if sys.platform == "darwin":
-        import ctypes
-        _relative(os.getpid())
-        size = 8192
-        while True:
-            pids = (ctypes.c_int * size)()
-            count = _libproc.proc_listallpids(pids, ctypes.sizeof(pids))
-            if count < size:
-                break
-            size *= 2
-        return {pid: found for pid in pids[:max(count, 0)] if (found := _relative(pid))} or None
-    if _proc_table() is None:
-        return None
-    found = {int(name): row for name in os.listdir("/proc") if name.isdigit() and (row := _relative(int(name)))}
-    return {pid: (own, found.get(parent, (0,))[0]) for pid, (own, parent) in found.items()}
+        pids = _all_pids()
+    else:
+        pids = None if _proc_table() is None else [int(name) for name in os.listdir("/proc") if name.isdigit() and int(name) > 1]
+    return None if pids is None else {pid: found for pid in pids if (found := _relative(pid))} or None
+
+
+def _group_members(group):
+    """How many living processes are in a group, its leader left out; None when that cannot be known."""
+    if sys.platform == "darwin":
+        pids = _all_pids()
+        if pids is None:
+            return None
+        members = 0
+        for pid in pids:
+            try:
+                members += pid != group and os.getpgid(pid) == group
+            except OSError:
+                pass  # it ended meanwhile
+        return members
+    table = _proc_table()
+    return None if table is None else sum(pid != group and row[1] == group and row[2] not in "ZX" for pid, row in table.items())
 
 
 def group_active(group):
@@ -233,17 +285,13 @@ class _Family:
         self.running = []       # without a subreaper: what still runs outside the owner's group, by name
         self.force_group = False  # the group is to get KILL, the owner with it, once its last word is said
         self.above, self.above_groups = _above(os.getppid())  # ajx, the shell it runs in, and so on
-        # Without a subreaper: the unique numbers of the owner and of all descendants ever seen, and the
-        # sessions that one of them leads or led, with a live member at every look since.
-        self.kin, self.sessions = set(), {self.me}
-        self.blind = not self.whole  # no way to look either
-        self.own = 0
-        if not self.whole and (everyone := _relatives()):
-            me, parent = everyone.get(self.me), everyone.get(os.getppid())
-            # The numbers are trusted only when they name what is known: our parent.
-            if me and parent and me[0] > parent[0] > 0 and me[1] == parent[0]:
-                self.blind, self.own = False, me[0]  # every descendant has a higher number than the owner
-                self.kin.add(me[0])
+        # Without a subreaper: the unique numbers of the worker and all its descendants ever seen, and every
+        # version one of them was seen with, and whose it is.
+        self.members, self.versions = set(), {}
+        me, parent = (None, None) if self.whole else (_relative(self.me), _relative(os.getppid()))
+        # The numbers are trusted only when they name what is known: our parent. Else no way to look either.
+        self.blind = not self.whole and not (me and parent and _relatives() and me.started_by(parent))
+        self.self = me
         self.forks = None
         self.watched = set()
         self.unseen = False     # a new watch was set after the last look: what it forked before is not seen yet
@@ -358,48 +406,37 @@ class _Family:
     # -------------------------------------------------- without one
 
     def look(self):
-        """Bring `kin` up to date and return {pid: unique number} of the live descendants.
+        """Bring `members` up to date and return {pid: unique number} of the live ones.
 
-        One belongs to the family when it is younger than the owner and a member started it, or it is in a
-        session a member leads or led. A session holds its number while it has a member, so one that was never
-        seen empty is still the same one."""
+        Only one thing makes a member: its starter is a version that a member had. No session, no group, no
+        pid, no name. On 2026-12-22 "is in the owner's session" took the kernel (pid 0) for family, and so
+        every process of a Mac. One whose parent was never seen is not a member: ajx says that it can miss some."""
         everyone = _relatives()
         if not everyone:
             raise OSError("no process list")
-        everyone = {pid: row for pid, row in everyone.items() if pid > 1}
-        # Not 0 above all: macOS lists the kernel as pid 0, and getsid(0) answers for the caller itself. That
-        # once made the kernel, launchd and so every process a member of the family.
-        if len({own for own, _ in everyone.values()}) != len(everyone):
-            raise OSError("two processes with one unique number")
-        session = {}
-        for pid in everyone:
-            try:
-                session[pid] = os.getsid(pid)
-            except OSError:
-                session[pid] = 0
-        used = set(session.values())
-        self.sessions = {s for s in self.sessions if s in used and (s not in everyone or everyone[s][0] in self.kin)}
+        if any(len({row[n] for row in everyone.values()}) != len(everyone) for n in (0, 1)):
+            raise OSError("two processes with one number")
         found = True
         while found:
             found = False
-            for pid, (own, parent) in everyone.items():
-                if own <= self.own:  # older than the owner: never one of its own
-                    continue
-                if own not in self.kin and (parent in self.kin or session[pid] in self.sessions):
-                    self.kin.add(own)
+            for row in everyone.values():
+                if row.id not in self.members and row.id > self.versions.get(row.starter, row.id):
+                    self.members.add(row.id)
+                if row.id in self.members and row.version not in self.versions:
+                    self.versions[row.version] = row.id
                     found = True
-                if own in self.kin and session[pid] == pid and pid not in self.sessions:
-                    self.sessions.add(pid)
-                    found = True
-        live = {pid: own for pid, (own, _) in everyone.items() if own in self.kin and pid != self.me}
+        if any(self.versions.get(row.version, row.id) != row.id for row in everyone.values()):
+            self.blind = True  # the numbers came round: they prove nothing any more
+            raise OSError("a version of the family belongs to another process")
+        live = {pid: row.id for pid, row in everyone.items() if row.id in self.members and not row.ended}
         self.unseen = False
         if self.forks is not None:
             self.watched &= set(live.values())
             for pid, own in live.items():
                 if own not in self.watched:
                     try:
-                        self.forks.control([select.kevent(pid, select.KQ_FILTER_PROC,
-                                                          select.KQ_EV_ADD | select.KQ_EV_CLEAR, select.KQ_NOTE_FORK)], 0, 0)
+                        self.forks.control([select.kevent(pid, select.KQ_FILTER_PROC, select.KQ_EV_ADD | select.KQ_EV_CLEAR,
+                                                          select.KQ_NOTE_FORK | select.KQ_NOTE_EXEC)], 0, 0)
                         self.watched.add(own)
                         self.unseen = True
                     except OSError:
@@ -407,11 +444,13 @@ class _Family:
         return live
 
     def check_worker(self):
-        """The numbers must name our own child too, else follow nobody."""
+        """The worker alone is the root: the owner starts others itself (ps). The numbers must name our own
+        child too, else follow nobody."""
         if not self.whole and not self.blind:
-            everyone = _relatives() or {}
-            found = everyone.get(self.worker)
-            if found and not (found[0] > self.own and found[1] == self.own):
+            worker = _relative(self.worker)
+            if worker and worker.started_by(self.self):
+                self.members, self.versions = {worker.id}, {worker.version: worker.id}
+            else:
                 self.blind = True
 
     def follow(self, forked):
@@ -444,27 +483,33 @@ class _Family:
         self.signal(self.me, signal.SIGTERM, group=True)
         while True:
             self.collect()
-            inside = None  # not known
+            inside = _group_members(self.me)
             if not self.blind:
                 try:
-                    live, inside = self.look(), []
-                    others = {}
+                    live, others = self.look(), {}
                     for pid, own in live.items():
                         try:
-                            (inside.append(pid) if os.getpgid(pid) == self.me else others.update({pid: own}))
+                            if os.getpgid(pid) != self.me:
+                                others[pid] = own
                         except OSError:
                             pass  # it ended meanwhile
                 except OSError:
                     pass
-            if inside == [] or time.monotonic() >= begun + ask:
+            if self.blind:
+                others = {}
+            if inside == 0 or time.monotonic() >= begun + ask:
                 break
             time.sleep(0.02)
-        self.running, self.force_group = [_name(pid) for pid in sorted(others)], inside != []
+        named = {pid: _name(pid) for pid in sorted(others)}  # and still the same one after that
+        self.running = [name for pid, name in named.items() if (row := _relative(pid)) and row.id == others[pid] and not row.ended]
+        self.force_group = inside != 0
 
     def empty(self):
         """Whether the worker and all it started have ended by themselves."""
         try:
-            return self.worker is None and (self.collect() if self.whole else not self.blind and not self.look())
+            if self.worker is not None or self.whole:
+                return self.worker is None and self.collect()
+            return _group_members(self.me) == 0 and (self.blind or not self.look())
         except OSError:
             return False
 
@@ -746,7 +791,8 @@ def unproven_reason(path):
         left = []
     if left:
         return ("the worker's process group has ended, but these processes that it started may still run: "
-                f"{', '.join(left)}. ajx does not end them on this system: end them yourself if you do not need them. "
+                f"{', '.join(left)}. ajx does not end them on this system. If you do not need them, end them yourself: "
+                f"kill {' '.join(name.partition(' ')[0] for name in left)}. "
                 "There may be others that ajx did not see")
     return ("the worker's process group has ended; ajx saw no other process of the worker, and cannot prove that "
             "there is none")
