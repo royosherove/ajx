@@ -119,7 +119,7 @@ func Since(trial string, cursor int, touch bool) (M, error) {
 		output = util.Copy(output)
 		output["blocker"], output["blocker_kind"] = trialError, "invalid_trial"
 	}
-	where, short := Short(filepath.Dir(trial)), util.S(plan["short"])
+	where, short := ShortTrial(trial), util.S(plan["short"])
 	doNot := []any{fmt.Sprintf("approve, start, stop or retry for the user. If they approve in chat, run `ajx console start %s "+
 		"--plan %s --quote \"<their words>\"`", where, short)}
 	kind := output["blocker_kind"]

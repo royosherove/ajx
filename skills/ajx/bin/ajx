@@ -1166,7 +1166,8 @@ def _console_open(trial, args):
     foreground = getattr(args, "foreground", False)
     if foreground:
         trial = consolemod.trial_file(trial)
-        if not consolemod.server_info(trial):
+        release = None if consolemod.server_info(trial) else consolemod.reserve_foreground(trial)
+        if release:
             # It goes on as `ajx console serve <absolute trial> ... --foreground`, in this terminal and
             # under this pid, so `console list` and `stop --all` see it.
             argv = consolemod.foreground_argv(trial, args.port, not args.no_open)
@@ -1176,9 +1177,11 @@ def _console_open(trial, args):
                 os.execv(argv[0], argv)
             except OSError as exc:
                 raise consolemod.ConsoleError(f"the console did not start: {exc}")
+            finally:
+                release()
         # One console serves this trial already: it is reused, as without the flag.
     info = consolemod.open_console(trial, port=getattr(args, "port", 0), open_browser=not args.no_open)
-    where = consolemod._short(consolemod.trial_file(trial).parent)
+    where = consolemod.short_trial(consolemod.trial_file(trial))
     print(f"AJX Console: {info['url']}")
     started, stops = "Already running in the background", "it stops after 30 idle minutes or with"
     if info.get("started"):
@@ -1190,7 +1193,11 @@ def _console_open(trial, args):
         print("Not started in this terminal: one trial has one console. Stop that one first to serve here.")
     print("Closing the page, this terminal or the chat never stops a run.")
     print(f"Agents catch up with: {consolemod.CLI} console since {where} --cursor 0")
-    others = [c for c in consolemod.list_consoles() if c["pid"] != info["pid"]]
+    others = []
+    try:
+        others = [c for c in consolemod.list_consoles() if c["pid"] != info["pid"]]
+    except consolemod.ConsoleError as exc:
+        print(f"Other consoles were not counted: {exc}")
     if others:
         print(f"{len(others)} other console(s) running: ajx console list (ajx console stop --all stops them)")
     return 0
@@ -1267,11 +1274,18 @@ def cmd_console(args):
             results = consolemod.stop_all(before=lambda consoles: _announce_stop_all(consoles, args.json))
             return _report_stop_all(results, args.json)
         if not args.trial:
-            running = consolemod.list_consoles()
-            return _fail("console stop: name a trial, or stop every console with: ajx console stop --all"
-                         + (f" ({len(running)} running; see ajx console list)" if running else " (none is running)"))
-        print("console stopped; runs keep going" if consolemod.stop_console(args.trial)
-              else "no console was running for this trial")
+            try:
+                running = consolemod.list_consoles()
+                many = f"{len(running)} running; see ajx console list" if running else "none is running"
+            except consolemod.ConsoleError as exc:
+                many = f"how many run is not known: {exc}"
+            return _fail(f"console stop: name a trial, or stop every console with: ajx console stop --all ({many})")
+        if consolemod.stop_console(args.trial):
+            print("console stopped; runs keep going")
+            return 0
+        pid, other = consolemod.other_console(args.trial)
+        print("no console was running for this trial" + (
+            f"; process {pid} serves another trial file of the folder and goes on: {other}" if pid else ""))
         return 0
     if act == "list":
         consoles = consolemod.list_consoles()
