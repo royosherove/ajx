@@ -1184,9 +1184,9 @@ func WorkerProblem(state M) string {
 	case util.Truthy(ex["interrupted"]) || stop == "interrupted" || status == "interrupted":
 		return "the worker was interrupted"
 	case hasCode && code < 0:
-		return fmt.Sprintf("the worker was ended by signal %d", int64(-code))
+		return fmt.Sprintf("the worker was ended by signal %.0f", -code)
 	case hasCode && code != 0:
-		return fmt.Sprintf("the worker exited with an error (exit %d)", int64(code))
+		return fmt.Sprintf("the worker exited with an error (exit %.0f)", code)
 	case status == "error":
 		return "running the worker failed"
 	case strings.HasPrefix(stop, "exit_"):

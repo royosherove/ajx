@@ -96,11 +96,47 @@ func TestParityDeadWorkerIsNotSucceeded(t *testing.T) {
 				if !strings.Contains(rg.stdout, outcome) || !strings.Contains(rg.stdout, c.problem) {
 					t.Errorf("%s folder: status does not say %s and why\n%s", impl, outcome, rg.stdout)
 				}
-				for _, reader := range []string{"py", "go"} {
-					runCLI(t, reader, base, "report", trial, "--no-synthesis")
+				old := map[string][]byte{}
+				for _, name := range []string{"run.json", "digest.md"} {
+					data, _ := os.ReadFile(filepath.Join(run, name))
+					old[name] = []byte(strings.ReplaceAll(string(data), "-> worker_failed", "-> succeeded"))
+				}
+				for _, use := range [][]string{{"py", "report"}, {"go", "report"}, {"py", "run"}, {"go", "run"}, {"py", "export"}, {"go", "export"}} {
+					reader, command := use[0], use[1]
+					for name, data := range old {
+						if err := os.WriteFile(filepath.Join(run, name), data, 0o644); err != nil {
+							t.Fatal(err)
+						}
+					}
+					if c.problem != "" { // old pages
+						for _, name := range []string{"report.html", "asks.md"} {
+							os.WriteFile(filepath.Join(run, name), []byte("Verified success\n"), 0o644)
+						}
+					}
+					if command == "export" {
+						dest := filepath.Join(base, "shared-"+reader)
+						if r := runCLI(t, reader, base, "export", trial, "--run", "a-r1", "--dest", dest); r.code != 0 {
+							t.Fatalf("export: %d\n%s", r.code, r.stderr)
+						}
+						html, _ := os.ReadFile(filepath.Join(dest, "report.html"))
+						if c.problem != "" && (strings.Contains(string(html), "Verified success") || !strings.Contains(string(html), badge)) {
+							t.Errorf("%s folder: %s shares a report that says Verified success", impl, reader)
+						}
+						continue
+					}
+					runCLI(t, reader, base, command, trial, "--no-synthesis")
+					if command == "report" {
+						runCLI(t, reader, base, command, trial, "--no-synthesis") // the second one keeps the correction
+					}
 					rows := util.Maps(util.ReadMap(filepath.Join(dir, "out", "matrix.json"))["runs"])
 					if len(rows) != 1 || rows[0]["verified"] != outcome || util.S(rows[0]["worker_problem"]) != c.problem {
 						t.Errorf("%s folder: the matrix of %s reads it as %v", impl, reader, rows)
+					}
+					html, _ := os.ReadFile(filepath.Join(run, "report.html"))
+					asks, _ := os.ReadFile(filepath.Join(run, "asks.md"))
+					if !strings.Contains(string(html), badge) || !strings.Contains(string(asks), "verified outcome: **"+outcome+"**") ||
+						(c.problem != "" && (strings.Contains(string(html), "Verified success") || strings.Contains(string(html), "succeeded"))) {
+						t.Errorf("%s folder: the run's pages written by %s do not say %s", impl, reader, outcome)
 					}
 				}
 			}

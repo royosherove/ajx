@@ -409,13 +409,34 @@ def asks_markdown(run, asks_data, tel):
 
 # ----------------------------------------------------------------------------- run report
 
+def _saved_as_succeeded(run, state):
+    """An older ajx saved "succeeded" for a run whose worker did not end well."""
+    saved = run.get("task_outcome_verified")
+    return envcheck.task_outcome(saved, state) != saved
+
+
+def refresh_outcome(run_dir):
+    """Render the pages of such a run again: the matrix links to them and an export copies them. Any
+    other run is left as it is."""
+    try:
+        run, state = (read_json(Path(run_dir) / name, None) for name in ("run.json", "state.json"))
+    except (OSError, ValueError):
+        return  # a file that cannot be read is named by its own reader
+    if isinstance(run, dict) and isinstance(state, dict) and _saved_as_succeeded(run, state):
+        run_report(run_dir)
+
+
 def run_report(run_dir):
     run_dir = Path(run_dir)
     run = read_json(run_dir / "run.json", {})
     asks_data = read_json(run_dir / "asks.json", {"asks": []})
     tel = read_json(run_dir / "telemetry.execute.json", {"events": []})
     meas = read_json(run_dir / "measurements.json", {})
-    run.update(profile_records(run_dir, read_json(run_dir / "state.json", {}) or {}, existing=run))
+    state = read_json(run_dir / "state.json", {}) or {}
+    if _saved_as_succeeded(run, state):
+        run["task_outcome_verified"] = envcheck.task_outcome(run["task_outcome_verified"], state)
+        run["verification_scope"] = f"{envcheck.worker_problem(state)}; {run.get('verification_scope')}"
+    run.update(profile_records(run_dir, state, existing=run))
     artifacts = run.setdefault("artifacts", {})
     for key in ("environment", "agent_configuration"):
         artifacts.pop(key, None)
@@ -428,6 +449,8 @@ def run_report(run_dir):
     journey = journey_path.read_text(encoding="utf-8") if journey_path.exists() else ""
     digest_path = run_dir / "digest.md"
     digest = digest_path.read_text(encoding="utf-8") if digest_path.exists() else ""
+    if envcheck.worker_problem(state):  # digest.md of an older ajx
+        digest = digest.replace(" checks passed -> succeeded\n", " checks passed -> worker_failed\n", 1)
     summary = meas.get("task_summary") or {}
     agent = run.get("agent") or {}
     product = run.get("product") or {}
@@ -505,6 +528,9 @@ def _profile_variants(rows, key):
 def matrix_report(spec, synthesize=True, log=print):
     out = Path(spec["trial"]["output_dir"])
     runs_dir = out / "runs"
+    for d in runs_dir.iterdir() if runs_dir.exists() else []:
+        if (d / "state.json").exists():
+            refresh_outcome(d)
     rows = [_cell_row(d) for d in sorted(runs_dir.iterdir(), key=_run_sort_key)
             if d.is_dir() and (d / "state.json").exists()] if runs_dir.exists() else []
     plan = read_json(out / "matrix-plan.json", {})

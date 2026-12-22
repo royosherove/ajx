@@ -909,6 +909,30 @@ func readText(path string) (string, error) {
 	return string(data), nil
 }
 
+// markDeadWorker corrects the outcome that an older ajx saved as "succeeded"
+// for a run whose worker did not end well; it reports whether it did so.
+func markDeadWorker(run, state M) bool {
+	saved := run["task_outcome_verified"]
+	outcome := envcheck.TaskOutcome(saved, state)
+	if outcome == saved {
+		return false
+	}
+	run["task_outcome_verified"] = outcome
+	run["verification_scope"] = envcheck.WorkerProblem(state) + "; " + pyfmt.Str(run["verification_scope"])
+	return true
+}
+
+// RefreshOutcome renders the pages of a run again when an older ajx saved it
+// as "succeeded" although its worker did not end well: the matrix links to
+// them and an export copies them. Any other run is left as it is.
+func RefreshOutcome(runDir string) error {
+	run, err := util.ReadMapStrict(filepath.Join(runDir, "run.json"))
+	if err != nil || !markDeadWorker(run, util.ReadMap(filepath.Join(runDir, "state.json"))) {
+		return nil // a file that cannot be read is named by its own reader
+	}
+	return RunReport(runDir)
+}
+
 // RunReport renders asks.md, report.html and pretty-journey.html for a run
 // and refreshes run.json's profile records, artifacts and review status.
 func RunReport(runDir string) (err error) {
@@ -935,6 +959,7 @@ func RunReport(runDir string) (err error) {
 	if err != nil {
 		return err
 	}
+	markDeadWorker(run, state)
 	profiles, err := profileRecords(sc, runDir, state, nil, run)
 	if err != nil {
 		return err
@@ -978,6 +1003,9 @@ func RunReport(runDir string) (err error) {
 	digest, err := readText(filepath.Join(runDir, "digest.md"))
 	if err != nil {
 		return err
+	}
+	if envcheck.TaskOutcome("succeeded", state) != "succeeded" { // digest.md of an older ajx
+		digest = strings.Replace(digest, " checks passed -> succeeded\n", " checks passed -> worker_failed\n", 1)
 	}
 	summary := rec(meas["task_summary"])
 	agent, product := rec(run["agent"]), rec(run["product"])
@@ -1223,6 +1251,9 @@ func MatrixData(sp M, o MatrixOpts) (matrix M, err error) {
 	}
 	var rows []M
 	for _, d := range dirs {
+		if err := RefreshOutcome(d); err != nil {
+			return nil, err
+		}
 		row, err := cellRow(sc, d)
 		if err != nil {
 			return nil, err

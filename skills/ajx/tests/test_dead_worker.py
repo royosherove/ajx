@@ -38,6 +38,7 @@ class DeadWorkerTest(unittest.TestCase):
                 (None, {}),
                 (None, {"stages": {"execute": {"status": "running"}}, "execute": {"stop_reason": "running"}}),
                 (None, {"stages": {"execute": "x"}, "execute": "x"}),
+                (None, {"stages": "x", "execute": {"exit_code": True}}),
                 ("the worker exited with an error (exit 1)", {"stages": DONE, "execute": {"exit_code": 1, "stop_reason": "exit_1"}}),
                 ("the worker reached the time limit", {"stages": DONE, "execute": {"exit_code": 0, "timed_out": True}}),
                 ("the worker was ended by signal 9", {"stages": DONE, "execute": {"exit_code": -9, "stop_reason": "exit_-9"}}),

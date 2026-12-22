@@ -510,17 +510,19 @@ def worker_problem(state):
     """Why the worker of a run did not end well, in plain words: the time limit, an interruption, an error
     exit, a signal or a failed launch. None: it exited 0, or the run records nothing about it.
     The native CLI's envcheck.WorkerProblem is the same rule."""
-    ex, stage = state.get("execute"), (state.get("stages") or {}).get("execute")
-    ex, stage = (value if isinstance(value, dict) else {} for value in (ex, stage))
+    def record(value):
+        return value if isinstance(value, dict) else {}
+
+    ex, stage = record(state.get("execute")), record(record(state.get("stages")).get("execute"))
     stop, status, code = str(ex.get("stop_reason") or ""), stage.get("status"), ex.get("exit_code")
     if ex.get("timed_out") or stop == "timeout":
         return "the worker reached the time limit"
     if ex.get("interrupted") or "interrupted" in (stop, status):
         return "the worker was interrupted"
-    if isinstance(code, (int, float)) and code < 0:
-        return f"the worker was ended by signal {int(-code)}"
-    if isinstance(code, (int, float)) and code != 0:
-        return f"the worker exited with an error (exit {int(code)})"
+    if type(code) in (int, float) and code < 0:
+        return f"the worker was ended by signal {-code:.0f}"
+    if type(code) in (int, float) and code != 0:
+        return f"the worker exited with an error (exit {code:.0f})"
     if status == "error":
         return "running the worker failed"
     if stop.startswith("exit_"):

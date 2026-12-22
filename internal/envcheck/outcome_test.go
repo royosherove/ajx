@@ -14,6 +14,7 @@ func TestTaskOutcomeOfAWorkerThatDidNotEndWell(t *testing.T) {
 		{"nothing recorded", "", M{}},
 		{"still running", "", M{"stages": M{"execute": M{"status": "running"}}, "execute": M{"stop_reason": "running"}}},
 		{"records that are no objects", "", M{"stages": M{"execute": "x"}, "execute": "x"}},
+		{"stages that are no object", "", M{"stages": "x", "execute": M{"exit_code": true}}},
 		{"error exit", "the worker exited with an error (exit 1)", M{"stages": done, "execute": M{"exit_code": int64(1), "stop_reason": "exit_1"}}},
 		{"time limit", "the worker reached the time limit", M{"stages": done, "execute": M{"exit_code": int64(-9), "timed_out": true, "stop_reason": "timeout"}}},
 		{"time limit, exit 0", "the worker reached the time limit", M{"stages": done, "execute": M{"exit_code": int64(0), "timed_out": true}}},
