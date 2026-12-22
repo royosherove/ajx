@@ -158,7 +158,7 @@ check the cleanup.
 
 Each attempt's card starts with its **verified outcome**: whether the success checks passed, each
 check by name, and where they ran. A check that hit credential errors, or a worker that could not
-start, means the checks do not show what the worker achieved: the attempt reads **Not verified**
+start, stopped with an error or reached the time limit, means the checks do not show what the worker achieved: the attempt reads **Not verified**
 with the reason, whatever the checks returned. What the worker said when it stopped is shown below
 as its own claim; the checks are what AJX verified.
 
@@ -198,6 +198,8 @@ not copied, so they are not part of the plan and do not count toward its limit o
   cannot be approved unseen.
 - The launched `ajx run --expect-plan <id>` refuses to start if the files changed between approval
   and launch.
+- A plan over that limit has no ID that would show a change: `complete` is `false`, and Start, Restart,
+  Run again and `--expect-plan` refuse it. Review the files yourself and start it with `ajx run`.
 - Scripts that your checks call from elsewhere are not part of the plan.
 
 ## Output folders, running again and stopping

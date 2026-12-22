@@ -269,10 +269,15 @@ func (r *Run) Go(ctx context.Context, stages []string, keepWorkspace bool) (stat
 				return r.State, err
 			}
 		}
+		r.logNotStarted(stages)
 		return r.State, nil
 	}
 	if r.setupStarted() && isTerminal(r.Status("prepare")) && !r.done("prepare") {
-		return r.State, r.cleanupFailedPrepare(keepWorkspace)
+		err := r.cleanupFailedPrepare(keepWorkspace)
+		if err == nil {
+			r.logNotStarted(stages)
+		}
+		return r.State, err
 	}
 	if len(stages) > 0 {
 		var blocked []string

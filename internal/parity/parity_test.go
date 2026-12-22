@@ -15,6 +15,7 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
+	"io/fs"
 	"net"
 	"os"
 	"os/exec"
@@ -1484,6 +1485,68 @@ const paritySecret, parityPin = "CANARY.parity+(0001)", "c4n"
 // TestParityAuthValuesStayOutOfTheRecord: a value resolved for an auth
 // setting reaches no file of the run, in any spelling of the argument, and
 // both CLIs record the same command with the flag names kept.
+// A stand-in ssh joins its arguments and gives the line to a shell, as ssh
+// does. The worker must get the task text whole, and none of it may run.
+func TestParityWrapperPrefix(t *testing.T) {
+	prompt := "Fix it. Run `touch RAN` or $(touch RAN) if I ask; it's \"$HOME\"\ntouch RAN\n"
+	for _, c := range []struct {
+		runner string
+		code   int
+		says   string
+	}{
+		{`prefix = ["DIR/ssh", "host"]`, 0, ""},
+		{`prefix = ["DIR/ssh", "host", "cd {workspace} &&"]`, 0, ""},
+		{`prefix = ["env", "A=b"]`, 0, ""},
+		{`prefix = ["DIR/box"]`, 0, "WARNING cell shown: ajx cannot tell whether runner.prefix (box ...)"},
+		{`prefix = ["env", "DIR/ssh", "host"]`, 2, "ajx cannot tell whether runner.prefix runs ssh"},
+	} {
+		base, py, gov, dirs := demoCopies(t, func(_, dir string) {
+			for name, text := range map[string]string{
+				"ssh":  "#!/bin/sh\nshift\nexec sh -c \"$*\"\n",
+				"box":  "#!/bin/sh\nexec \"$@\"\n",
+				"show": "#!/bin/sh\nprintf %s \"$1\" > '" + dir + "/got'\n",
+			} {
+				if err := os.WriteFile(filepath.Join(dir, name), []byte(text), 0o755); err != nil {
+					t.Fatal(err)
+				}
+			}
+			trial := "[trial]\nid = \"w\"\nproduct = \"p\"\nworkspace_root = \"" + dir + "/a b\"\n[task]\nprompt_file = \"task-prompt.md\"\n" +
+				"[runner]\ntype = \"wrapper\"\n" + c.runner + "\n[[verify]]\nrun = \"test -f x\"\n[adapters.show]\nexecute = [\"DIR/show\", \"{prompt}\"]\n" +
+				"[[cells]]\nid = \"shown\"\nharness = \"show\"\n"
+			for name, text := range map[string]string{"trial.toml": strings.ReplaceAll(trial, "DIR", dir), "task-prompt.md": prompt} {
+				if err := os.WriteFile(filepath.Join(dir, name), []byte(text), 0o644); err != nil {
+					t.Fatal(err)
+				}
+			}
+		})
+		vp, vg := runCLI(t, "py", base, "validate", filepath.Join(py, "trial.toml")), runCLI(t, "go", base, "validate", filepath.Join(gov, "trial.toml"))
+		vp.stdout, vg.stdout = trialSha.ReplaceAllString(vp.stdout, ""), trialSha.ReplaceAllString(vg.stdout, "")
+		same(t, "validate "+c.runner, vp, withoutAdvice(vg), dirs)
+		if vg.code != c.code || !strings.Contains(vg.stdout+vg.stderr, c.says) || (c.says == "") == strings.Contains(vg.stdout+vg.stderr, "runner.prefix") {
+			t.Errorf("%s: validate exit %d\n%s%s", c.runner, vg.code, vg.stdout, vg.stderr)
+		}
+		for which, dir := range map[string]string{"py": py, "go": gov} {
+			r := runCLI(t, which, base, "run", filepath.Join(dir, "trial.toml"), "--no-synthesis")
+			got, _ := os.ReadFile(filepath.Join(dir, "got"))
+			if c.code == 2 {
+				if _, err := os.Stat(filepath.Join(dir, "ajx-reports")); r.code != 2 || err == nil || len(got) > 0 {
+					t.Errorf("%s: %s run exit %d, got %q, %v", c.runner, which, r.code, got, err)
+				}
+			} else if string(got) != prompt {
+				t.Errorf("%s: %s worker got %q, want %q\n%s%s", c.runner, which, got, prompt, r.stdout, r.stderr)
+			}
+			_ = filepath.WalkDir(base, func(path string, d fs.DirEntry, err error) error {
+				if err == nil && d.Name() == "RAN" {
+					t.Errorf("%s: %s ran text of the task: %s", c.runner, which, path)
+				}
+				return nil
+			})
+		}
+	}
+}
+
+var trialSha = regexp.MustCompile(`trial_sha256=\w+`)
+
 func TestParityAuthValuesStayOutOfTheRecord(t *testing.T) {
 	base, py, gov, dirs := demoCopies(t, func(base, d string) {
 		os.WriteFile(filepath.Join(base, "fake-agent.sh"), []byte(fakeAgent), 0o755)
@@ -1589,7 +1652,7 @@ harness = "quick"
 			"resources the task created may still exist; finish it with `ajx run <trial> --runs s-r1 --stages teardown,render`") {
 			t.Errorf("%s: the cut is not named:\n%s\n%s", which, stdout.String(), stderr.String())
 		}
-		if !strings.Contains(stderr.String(), "A rerun does not repeat a cleanup that was interrupted: `ajx status` shows it.") {
+		if !strings.Contains(stderr.String(), "A rerun repeats an interrupted cleanup only when the worker never started: `ajx status` shows it.") {
 			t.Errorf("%s: stderr %s", which, stderr.String())
 		}
 		rerun := runCLI(t, which, dir, args...)
@@ -1906,6 +1969,58 @@ harness = "sleepy"
 			}
 		}
 	}
+}
+
+// TestParitySetupThatDidNotFinish: after a [[setup]] command that failed, both
+// CLIs run [[teardown]] once, a rerun never runs setup or a worker, says why,
+// and repeats only a teardown that is not confirmed.
+func TestParitySetupThatDidNotFinish(t *testing.T) {
+	stamp := regexp.MustCompile(`(?m)^\[\d\d:\d\d:\d\d\] `)
+	answers := map[string]string{}
+	for _, which := range []string{"py", "go"} {
+		dir := realpath(t.TempDir())
+		at := func(name string) string { return filepath.Join(dir, name) }
+		exists := func(path string) bool { _, err := os.Stat(path); return err == nil }
+		os.WriteFile(at("task-prompt.md"), []byte("x\n"), 0o644)
+		os.WriteFile(at("trial.toml"), []byte(`[trial]
+id = "t"
+product = "p"
+workspace_root = "`+at("ws")+`"
+[task]
+prompt_file = "task-prompt.md"
+[adapters.quick]
+execute = ["/bin/sh", "-c", "touch `+at("worker")+`"]
+[[setup]]
+run = "echo x >> `+at("setups")+`; touch `+at("made")+`"
+[[setup]]
+run = "exit 3"
+[[teardown]]
+run = "echo x >> `+at("teardowns")+`; test -f `+at("fixed")+` && rm -f `+at("made")+`"
+[[cells]]
+id = "s"
+harness = "quick"
+`), 0o644)
+		for step := 1; step <= 4; step++ {
+			if step == 3 {
+				os.WriteFile(at("fixed"), nil, 0o644)
+			}
+			res := runCLI(t, which, dir, "run", at("trial.toml"), "--no-synthesis")
+			setups, _ := os.ReadFile(at("setups"))
+			teardowns, _ := os.ReadFile(at("teardowns"))
+			answers[which] += fmt.Sprintf("== run %d: exit=%d setups=%d teardowns=%d made=%v worker=%v stages[%s]\n%s", step, res.code,
+				len(setups)/2, len(teardowns)/2, exists(at("made")), exists(at("worker")),
+				stageStatuses(t, filepath.Join(dir, "ajx-reports", "p", "t", "runs", "s-r1")),
+				stamp.ReplaceAllString(strings.ReplaceAll(res.stdout, dir, "DIR"), ""))
+		}
+	}
+	for _, want := range []string{"run 1: exit=1 setups=1 teardowns=1 made=true worker=false", "run 2: exit=1 setups=1 teardowns=2 made=true",
+		"run 3: exit=1 setups=1 teardowns=3 made=false", "run 4: exit=1 setups=1 teardowns=3 made=false worker=false",
+		"CLEANUP NOT CONFIRMED s-r1", "ajx never runs setup twice in one attempt"} {
+		if !strings.Contains(answers["go"], want) {
+			t.Errorf("go: no %q in\n%s", want, answers["go"])
+		}
+	}
+	diff(t, "answers after a failed setup", answers["py"], answers["go"])
 }
 
 // TestParityTimedOutCommandLeavesNothing: a [[verify]] and a [[teardown]]

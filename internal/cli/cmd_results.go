@@ -7,6 +7,7 @@ import (
 	"strings"
 	"unicode"
 
+	"github.com/royosherove/ajx/internal/envcheck"
 	"github.com/royosherove/ajx/internal/runner"
 	"github.com/royosherove/ajx/internal/util"
 )
@@ -164,6 +165,9 @@ func resultsDoc(path string) (int, util.M, error) {
 				problems = append(problems, "report files are missing: "+strings.Join(util.Strings(missing), ", "))
 			}
 		}
+		if s["verified"] == "worker_failed" {
+			problems = append(problems, "not verified: "+util.S(s["worker_problem"])+"; "+envcheck.ChecksProveNothing)
+		}
 		if s["cleanup_confirmed"] != true && s["teardown_status"] != nil {
 			problems = append(problems, "cleanup is not confirmed")
 		}
@@ -229,9 +233,9 @@ func cmdResults(ns *Namespace) (int, error) {
 		return code, nil
 	}
 	text := func(v any) string { return util.OrStr(util.S(v), "-") }
-	outf("%-24s %-11s %-10s %-12s %-10s %s\n", "run", "state", "verified", "cleanup", "report", "asks")
+	outf("%-24s %-11s %-13s %-12s %-10s %s\n", "run", "state", "verified", "cleanup", "report", "asks")
 	for _, r := range runs {
-		outf("%-24s %-11s %-10s %-12s %-10s %s\n", util.S(r["run_id"]), text(r["state"]), text(r["verified"]), text(r["cleanup"]),
+		outf("%-24s %-11s %-13s %-12s %-10s %s\n", util.S(r["run_id"]), text(r["state"]), text(r["verified"]), text(r["cleanup"]),
 			text(r["review_status"]), text(util.Str(r["asks_total"])))
 		for _, problem := range util.Strings(r["problems"]) {
 			outln("  ! " + problem)

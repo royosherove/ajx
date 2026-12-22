@@ -869,6 +869,18 @@ func Load(path string, o LoadOpts) (M, error) {
 		if problem := FixtureProblem(spec); problem != "" {
 			return nil, Errorf("%s", problem)
 		}
+		for _, cell := range util.Maps(cells) {
+			prefix, err := wrapperPrefix(spec, cell)
+			if err != nil {
+				return nil, err
+			}
+			if prefix != nil { // the workspace is a new folder under workspace_root
+				values := map[string]string{"workspace": util.S(trial["workspace_root"]) + "/run", "run_token": "token"}
+				if _, err := prefix.Command([]string{"worker"}, values); err != nil {
+					return nil, Errorf("cell %s: %s", PyStr(cell["id"]), err)
+				}
+			}
+		}
 	}
 	return spec, nil
 }
@@ -1159,6 +1171,20 @@ func RunnerFor(spec, cell M) (plugin.Runner, error) {
 		typ = util.Str(t)
 	}
 	return plugin.NewRunner(typ, m)
+}
+
+// wrapperPrefix is the parsed prefix of a cell that uses the built-in wrapper
+// runner, else nil.
+func wrapperPrefix(spec, cell M) (*builtin.WrapperPrefix, error) {
+	conf, _ := util.Or(cell["runner"], spec["runner"]).(M)
+	if EnvironmentFor(spec, cell) != nil || conf["type"] != "wrapper" {
+		return nil, nil
+	}
+	rn, err := RunnerFor(spec, cell)
+	if err != nil {
+		return nil, err
+	}
+	return builtin.WrapperPrefixOf(rn), nil
 }
 
 func cellOrTrial(spec, cell M, key string) any {

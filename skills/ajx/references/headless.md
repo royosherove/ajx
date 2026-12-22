@@ -114,7 +114,7 @@ fields for checks authored directly in TOML.
 
 `ajx ci` exits 0 only when every cell meets the policy's verified-success target
 (default: every attempt). A failed target exits 1; missing, interrupted or
-untrustworthy evidence, a doctor problem or a trial without checks exits 4
+untrustworthy evidence, a worker that did not end well (error exit, signal, time limit) although the checks pass, a doctor problem or a trial without checks exits 4
 (inconclusive); configuration errors exit 2, a locked output folder 3, and
 cancellation 130 after cleanup. It writes `ci-result.json`, `junit.xml` and
 `ci-summary.md` (Markdown: verdict, checks, top asks) in the output folder. When

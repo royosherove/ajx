@@ -155,6 +155,7 @@ def write_run_json(spec, cell, rep, run_dir, state, harness, auth, runner):
                            "listing does not establish their origin, activation, or exposure to evaluation instructions")
     inventory = {key: hr[key] for key in ("skills_visible", "skills_inventory", "slash_commands_visible",
                                         "ajx_skills_visible", "ajx_slash_commands_visible") if key in hr}
+    problem = envcheck.worker_problem(state)
     limitations += credential_limitations(env, verify, state.get("teardown"))
     profiles = profile_records(run_dir, state, cell)
     limitations += report_ui.profile_limitations(profiles)
@@ -215,8 +216,8 @@ def write_run_json(spec, cell, rep, run_dir, state, harness, auth, runner):
         "task_started_at": ex.get("started_at"), "task_stopped_at": ex.get("stopped_at"),
         "task_stop_reason": ex.get("stop_reason"),
         "task_outcome_declared": (tel.get("final_text") or "")[:2000] or None,
-        "task_outcome_verified": verify.get("outcome"),
-        "verification_scope": f"{verify.get('passed', 0)}/{verify.get('total', 0)} ajx checks passed; "
+        "task_outcome_verified": envcheck.task_outcome(verify.get("outcome"), state),
+        "verification_scope": f"{problem + '; ' if problem else ''}{verify.get('passed', 0)}/{verify.get('total', 0)} ajx checks passed; "
                               + "; ".join(c["name"] for c in verify.get("checks", [])) if verify.get("checks") else "no checks defined",
         "journey_provenance": state.get("journey_provenance"),
         "narration_failure": state.get("narration_failure"),
@@ -417,13 +418,42 @@ def asks_markdown(run, asks_data, tel):
 
 # ----------------------------------------------------------------------------- run report
 
+def _saved_as_succeeded(run, state):
+    """An older ajx saved "succeeded" for a run whose worker did not end well."""
+    saved = run.get("task_outcome_verified")
+    return envcheck.task_outcome(saved, state) != saved
+
+
+def refresh_outcome(run_dir):
+    """Render the pages of such a run again: the matrix links to them and an export copies them. Any
+    other run is left as it is."""
+    try:
+        run, state = (read_json(Path(run_dir) / name, None) for name in ("run.json", "state.json"))
+    except (OSError, ValueError):
+        return  # a file that cannot be read is named by its own reader
+    if isinstance(run, dict) and isinstance(state, dict) and _saved_as_succeeded(run, state):
+        try:
+            run_report(run_dir)
+        except Exception as exc:  # noqa: BLE001 - whatever the saved files hold
+            raise RefreshError("an older ajx saved this run as succeeded although its worker failed, and its "
+                               f"pages could not be rendered again: {exc}") from exc
+
+
+class RefreshError(Exception):
+    """The pages of a run still say what an older ajx got wrong."""
+
+
 def run_report(run_dir):
     run_dir = Path(run_dir)
     run = read_json(run_dir / "run.json", {})
     asks_data = read_json(run_dir / "asks.json", {"asks": []})
     tel = read_json(run_dir / "telemetry.execute.json", {"events": []})
     meas = read_json(run_dir / "measurements.json", {})
-    run.update(profile_records(run_dir, read_json(run_dir / "state.json", {}) or {}, existing=run))
+    state = read_json(run_dir / "state.json", {}) or {}
+    if _saved_as_succeeded(run, state):
+        run["task_outcome_verified"] = envcheck.task_outcome(run["task_outcome_verified"], state)
+        run["verification_scope"] = f"{envcheck.worker_problem(state)}; {run.get('verification_scope')}"
+    run.update(profile_records(run_dir, state, existing=run))
     artifacts = run.setdefault("artifacts", {})
     for key in ("environment", "agent_configuration"):
         artifacts.pop(key, None)
@@ -431,11 +461,12 @@ def run_report(run_dir):
     (run_dir / "asks.md").write_text(asks_markdown(run, asks_data, tel), encoding="utf-8")
     run["review_status"] = review_status(run_dir, {"journey_provenance": run.get("journey_provenance")})
     run.setdefault("artifacts", {})["pretty_journey"] = "pretty-journey.html"
-    write_json(run_dir / "run.json", run)
     journey_path = run_dir / "journey.md"
     journey = journey_path.read_text(encoding="utf-8") if journey_path.exists() else ""
     digest_path = run_dir / "digest.md"
     digest = digest_path.read_text(encoding="utf-8") if digest_path.exists() else ""
+    if envcheck.worker_problem(state):  # digest.md of an older ajx
+        digest = digest.replace(" checks passed -> succeeded\n", " checks passed -> worker_failed\n", 1)
     summary = meas.get("task_summary") or {}
     agent = run.get("agent") or {}
     product = run.get("product") or {}
@@ -448,6 +479,7 @@ def run_report(run_dir):
     body = report_ui.journey_body(run, asks_data, tel, summary, journey)
     (run_dir / "pretty-journey.html").write_text(page(f"{product.get('name')}: agent journey", body, subtitle,
                                                        view="journey", example=example), encoding="utf-8")
+    write_json(run_dir / "run.json", run)  # last: refresh_outcome reads here whether the pages still need it
 
 
 # ----------------------------------------------------------------------------- matrix
@@ -459,6 +491,7 @@ def _cell_row(run_dir):
     state = read_json(run_dir / "state.json", {"stages": {}})
     s = meas.get("task_summary", {})
     hr = s.get("harness_reported") or {}
+    verified = envcheck.task_outcome(run.get("task_outcome_verified"), state)
     return {
         "run_id": run.get("run_id") or run_dir.name, "dir": run_dir.name,
         "harness": run.get("agent", {}).get("harness_name"),
@@ -467,7 +500,8 @@ def _cell_row(run_dir):
         "config": run.get("agent", {}).get("settings", {}).get("config"), "auth": run.get("auth", {}).get("type"),
         "runner": run.get("runner"),
         "product_version": run.get("product", {}).get("version"),
-        "declared": (run.get("task_outcome_declared") or "")[:160], "verified": run.get("task_outcome_verified"),
+        "declared": (run.get("task_outcome_declared") or "")[:160], "verified": verified,
+        "worker_problem": envcheck.worker_problem(state) if verified == "worker_failed" else None,
         "stop_reason": run.get("task_stop_reason"), "elapsed_seconds": s.get("elapsed_seconds"),
         "tool_calls": s.get("tool_calls"), "tool_status": s.get("tool_status"), "failed_tool_calls": s.get("failed_tool_calls"),
         "retries": s.get("retries_after_error"), "output_tokens": s.get("output_tokens"), "usage_status": s.get("usage_status"),
@@ -658,6 +692,12 @@ def _matrix_report(spec, synthesize, log, fresh):
     if found:
         raise ForeignFileError(found)
     runs_dir = out / "runs"
+    for d in runs_dir.iterdir() if runs_dir.exists() else []:
+        if (d / "state.json").exists():
+            try:
+                refresh_outcome(d)
+            except RefreshError as exc:
+                log(f"{d.name}: {exc}")
     rows = [_cell_row(d) for d in sorted(runs_dir.iterdir(), key=_run_sort_key)
             if d.is_dir() and (d / "state.json").exists()] if runs_dir.exists() else []
     plan = read_json(out / "matrix-plan.json", {})
@@ -732,6 +772,10 @@ def _matrix_report(spec, synthesize, log, fresh):
     if creds:
         md += ["", "Verify checks that hit credential errors (their result reflects ajx's credentials, not the agent's work):", ""]
         md += [f"- {r['run_id']}: {r['verify_auth_errors']} check(s); see verify.json" for r in creds]
+    dead = [r for r in rows if r["worker_problem"]]
+    if dead:
+        md += ["", "Not verified (the checks passed, but they do not show that the worker did the task):", ""]
+        md += [f"- {r['run_id']}: {r['worker_problem']}" for r in dead]
     if int(spec["trial"]["repetitions"]) > 1:
         md += ["", "## Per-cell variance (min / median / max)", "",
                "| Cell | Runs | Verified outcomes | Wall clock s | Tool calls | Failed | Output tokens | Asks |", "|---|---|---|---|---|---|---|---|"]
