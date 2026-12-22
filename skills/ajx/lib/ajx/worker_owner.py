@@ -67,13 +67,21 @@ def _write_json(path, value):
 
 
 def collect(process):
-    """Wait for a child to end and return its exit code. Asked again and again, never one wait without a limit:
-    on macOS such a wait can sleep on although the child has ended, and ajx would hang for ever."""
-    while True:
+    """Wait for an ended or killed child and return its exit code, for a clean-up after a stop.
+
+    Not process.wait(): a Ctrl-C that lands inside subprocess just after that took its lock leaves the lock
+    taken, and the next wait() hangs for ever. Only for a child that no other thread waits for."""
+    while process.returncode is None:
         try:
-            return process.wait(timeout=1)
-        except subprocess.TimeoutExpired:
-            pass
+            pid, status = os.waitpid(process.pid, os.WNOHANG)
+        except ChildProcessError:  # collected in the moment of the stop: its code is lost, as in subprocess
+            process.returncode = 0
+            break
+        if pid:
+            process.returncode = os.waitstatus_to_exitcode(status)
+        else:
+            time.sleep(0.005)
+    return process.returncode
 
 
 def _stamp():
