@@ -14,7 +14,8 @@
 //   - Teardown runs once execute has started, including on a later invocation after a crash. Its
 //     stage status says it ran; state["teardown"]["status"] says whether it could have cleaned up.
 //     An interrupted teardown stays "unfinished" and is never repeated implicitly: its commands
-//     may be half done, so the person redoes it with --stages teardown,render.
+//     may be half done, so the person redoes it with --stages teardown,render. One that ran in
+//     a container cannot be redone: the interruption removes the container.
 //   - Archival moves evidence under the run dir after confirmed environment release.
 //     Failed release preserves the original directories for cleanup; --keep-workspace retains them too.
 //

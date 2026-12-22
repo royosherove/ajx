@@ -13,10 +13,12 @@ import copy
 import json
 import os
 import shlex
+import signal
 import socket
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import unittest
 from pathlib import Path
@@ -27,7 +29,7 @@ import _guard  # noqa: F401, E402  (no test starts a real agent program)
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent / "lib"))
 
-from ajx import base as basemod, environments as envmod, runner as runmod, spec as specmod  # noqa: E402
+from ajx import base as basemod, environments as envmod, runner as runmod, spec as specmod, util  # noqa: E402
 from ajx.environments import EnvironmentError, EnvironmentRunner, normalize_profiles, validate_for_cell  # noqa: E402
 
 
@@ -1077,6 +1079,49 @@ class ContainerEnvironmentTest(TempTest):
         self.assertIn("--config", command.call_args.args[0])
         self.assertIn("--host", command.call_args.args[0])
 
+    def test_docker_commands_are_short_after_an_interruption(self):
+        """A Docker that does not answer must not hold up the person who pressed Ctrl-C."""
+        runner = FakeRunner(profile(self.base), self.engine)
+        ctx = context(self.root)
+        persist(runner, ctx)
+        runner.prepare(ctx)
+        self.assertIsNone(runner._hurried)
+        self.process.side_effect = KeyboardInterrupt
+        with self.assertRaises(KeyboardInterrupt):
+            runner.shell("sleep 60", ctx)
+        self.assertEqual(runner._hurried, envmod._HURRIED_DOCKER)
+        silent = subprocess.TimeoutExpired("docker", 1)
+        with mock.patch.object(envmod.subprocess, "run", side_effect=silent) as command:
+            runner._docker_binary = "/synthetic/docker"
+            for _ in range(2):
+                with self.assertRaises(EnvironmentError):
+                    EnvironmentRunner._docker(runner, ["info"])
+        self.assertEqual([call.kwargs["timeout"] for call in command.call_args_list],
+                         [envmod._HURRIED_DOCKER, envmod._SILENT_DOCKER])
+
+
+class PoolThreadStopTest(unittest.TestCase):
+    def test_a_stop_ends_a_container_command_of_a_parallel_run(self):
+        """A signal reaches the main thread only; request_stop() passes it on. A command that starts after
+        the stop is cleanup and runs to its end."""
+        self.addCleanup(util.clear_stop)
+        util.clear_stop()
+        seen = []
+
+        def attempt():
+            try:
+                envmod._tail_process(["sleep", "30"], "/", 60, dict(os.environ))
+            except KeyboardInterrupt:
+                seen.append("cut")
+            seen.append(envmod._tail_process(["sleep", "0.5"], "/", 60, dict(os.environ))["exit_code"])
+
+        thread = threading.Thread(target=attempt)
+        thread.start()
+        time.sleep(0.5)
+        util.request_stop()
+        thread.join(15)
+        self.assertEqual(seen, ["cut", 0])
+
 
 @unittest.skipUnless(os.environ.get("AJX_TEST_CONTAINER_IMAGE"), "set AJX_TEST_CONTAINER_IMAGE to opt into real Docker")
 class RealDockerIntegrationTest(TempTest):
@@ -1285,6 +1330,67 @@ auth = "test"
         self.assertEqual((retried.run_dir / "workspace" / "task-ran").read_text(), "x")
         self.assertTrue((retried.run_dir / "agent-home" / "teardown-ran").exists())
         self.assertIsNone(retried.runner._find(handle, retried.ctx()))
+
+    def test_ctrl_c_during_a_teardown_removes_the_containers(self):
+        """The real CLI, one and two attempts at a time, one and two Ctrl-C."""
+        for name, extra, attempts, presses in (("one", "", 1, 1), ("twice", "", 1, 2),
+                                               ("parallel", "parallel = 2\nrepetitions = 2", 2, 1)):
+            with self.subTest(name):
+                root = self.root / name
+                root.mkdir()
+                (root / "task-prompt.md").write_text("Synthetic.\n")
+                (root / "trial.toml").write_text(f"""
+[trial]
+id = "t"
+product = "p"
+workspace_root = {json.dumps(str(root / "ws"))}
+environment = "box"
+{extra}
+[task]
+prompt_file = "task-prompt.md"
+[environments.box]
+backend = "container"
+image = {json.dumps(os.environ["AJX_TEST_CONTAINER_IMAGE"])}
+network = "none"
+[auth.none]
+type = "env"
+isolates_config = true
+[adapters.quick]
+execute = ["/bin/sh", "-c", "true"]
+[[teardown]]
+run = "trap '' TERM INT; touch started; while :; do sleep 1; done"
+[[teardown]]
+run = "touch second"
+[[cells]]
+id = "c"
+harness = "quick"
+auth = "none"
+""")
+                ajx = Path(__file__).resolve().parents[1] / "bin" / "ajx"
+                proc = subprocess.Popen([sys.executable, "-I", str(ajx), "run", str(root / "trial.toml"), "--no-synthesis"],
+                                        stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, start_new_session=True)
+                self.addCleanup(proc.stdout.close)
+                self.addCleanup(proc.kill)
+                deadline = time.monotonic() + 90
+                while len(list((root / "ws").glob("*/started"))) < attempts and time.monotonic() < deadline:
+                    time.sleep(0.1)
+                for _ in range(presses):
+                    os.killpg(proc.pid, signal.SIGINT)  # as a terminal does: the whole foreground group
+                    time.sleep(0.2)
+                out = proc.communicate(timeout=60)[0]
+                self.assertEqual(proc.returncode, 130, out)
+                states = [json.loads(path.read_text()) for path in sorted(root.glob("ajx-reports/p/t/runs/*/state.json"))]
+                self.assertEqual(len(states), attempts, out)
+                for state in states:
+                    box = state["environment"]["name"]
+                    left = subprocess.run(["docker", "container", "inspect", box], capture_output=True, text=True)
+                    if left.returncode == 0:
+                        subprocess.run(["docker", "rm", "-f", box], capture_output=True)  # this attempt's own
+                    self.assertNotEqual(left.returncode, 0, out)
+                    self.assertTrue(state["environment_cleanup"]["confirmed"], out)
+                    self.assertEqual(state["teardown"]["status"], "unfinished")
+                    self.assertIn(f"container {box} is removed", out)
+                self.assertEqual(list(root.rglob("second")), [])
 
     def test_lifetime_expiry_without_release_or_a_coordinator_timer(self):
         runner, ctx, handle, _ = self.make_real("expiry", limits={"lifetime_seconds": 12})

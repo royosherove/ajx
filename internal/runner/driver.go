@@ -114,7 +114,7 @@ func (r *Run) cleanupInterrupted(stage string, keepWorkspace bool) error {
 		r.goctx = outer
 		var result M
 		switch {
-		case err == nil && !interrupted:
+		case err == nil && (!interrupted || name == "release"): // the removal is not cut short
 			result = M{"status": "done"}
 		case util.Interrupted(err) || interrupted:
 			result = M{"status": "interrupted", "error": "KeyboardInterrupt: " + watcher.lastSignal()}
@@ -142,10 +142,11 @@ func (r *Run) cleanupInterrupted(stage string, keepWorkspace bool) error {
 	// Harness.Run reaps an interrupted launch and cancels container workers.
 	// A completed execution can still have descendants retained for verification.
 	attempt("stop_processes", r.ensureWorkerStopped)
-	if ((r.done("prepare") && isTerminal(r.Status("execute"))) || r.setupStarted()) && !r.done("teardown") && stage != "teardown" {
+	if ((r.done("prepare") && isTerminal(r.Status("execute"))) || r.setupStarted()) && !r.done("teardown") && !r.staysCut() && stage != "teardown" {
 		attempt("teardown", func() error { return r.callStage("teardown") })
 	}
-	if !released() {
+	// A removal that just failed is not tried twice: with a silent Docker that doubles the wait.
+	if !released() && !(stage == "release" && util.Get(r.State, "environment_cleanup", "status") == "failed") {
 		attempt("release", func() error { return r.callStage("release") })
 	}
 	if !keepWorkspace && util.Truthy(r.State["paths"]) {
@@ -257,6 +258,9 @@ func (r *Run) Go(ctx context.Context, stages []string, keepWorkspace bool) (stat
 			return r.State, valueErr("unknown stage(s) %s; stages are %s", pyList(unknown), pyList(Stages))
 		}
 	}
+	if r.setupStarted() && isTerminal(r.Status("prepare")) && !r.done("prepare") && util.Contains(stages, "teardown") {
+		delete(r.stages(), "teardown") // asked for by name: repeat it, also when a signal cut it
+	}
 	if r.EnvironmentProfile != nil && r.Status("prepare") == "interrupted" {
 		// As with failed preparation, release before archiving and purging credentials.
 		// Retry unconfirmed cleanup against the same paths, even with --stages prepare.
@@ -278,6 +282,9 @@ func (r *Run) Go(ctx context.Context, stages []string, keepWorkspace bool) (stat
 			r.logNotStarted(stages)
 		}
 		return r.State, err
+	}
+	if len(stages) == 0 && r.containerOwed() {
+		return r.State, r.removeOwedContainer(keepWorkspace)
 	}
 	if len(stages) > 0 {
 		var blocked []string
@@ -368,6 +375,9 @@ func (r *Run) Go(ctx context.Context, stages []string, keepWorkspace bool) (stat
 		}
 		_ = r.mark(stage, "error", M{"error": pyErrString(err), "trace": traceText(err)})
 		r.Log(fmt.Sprintf("[%s] %s failed: %s", r.RunID, stage, pyMessage(err)))
+		if stage == "release" {
+			r.logContainer()
+		}
 		if stage == "execute" {
 			// A lost process owner is not a normal task failure. Verification
 			// and reporting must not race a worker whose stop is uncertain.
@@ -388,6 +398,9 @@ func (r *Run) Go(ctx context.Context, stages []string, keepWorkspace bool) (stat
 // handleInterrupt is Python's `except BaseException` branch of Run.go.
 func (r *Run) handleInterrupt(stage string, keepWorkspace bool) error {
 	ie := &interruptError{}
+	if h, ok := r.Runner.(interface{ Hurry() }); ok {
+		h.Hurry() // someone waits for this run to end
+	}
 	if stage == "execute" {
 		execution := util.Copy(r.execState())
 		execution["stop_reason"] = "interrupted"
@@ -399,6 +412,7 @@ func (r *Run) handleInterrupt(stage string, keepWorkspace bool) error {
 	}
 	merr := r.mark(stage, "interrupted", M{"note": "execution interrupted; keeping captured evidence"})
 	cerr := r.cleanupInterrupted(stage, keepWorkspace)
+	r.logContainer()
 	if merr != nil || cerr != nil {
 		bad := merr
 		if bad == nil {

@@ -894,11 +894,11 @@ def cmd_status(args):
               f"When ready and authorized, start with: {consolemod.CLI} run {_quoted(trial)}")
     elif not runs and ((out / "runs").is_dir() or (out / "matrix-plan.json").is_file()):
         print("No runs yet.")
-    bad, cleanup, states = 0, [], []
+    bad, cleanup, states, redo = 0, [], [], False
     for d in runs:
         st = _run_state(d)
         states.append((d, st))
-        marks = []
+        marks, bad_before = [], bad
         for s in runner.STAGES:
             v = st["stages"].get(s, {}).get("status")
             mark = {"done": "ok", "error": "ERR", "running": "run", "interrupted": "INT", None: "-"}.get(v, v or "-")
@@ -906,10 +906,19 @@ def cmd_status(args):
             td = (st.get("teardown") or {}).get("status")
             if s == "teardown" and v in ("done", "interrupted") and td in TEARDOWN_MARKS:
                 mark = TEARDOWN_MARKS[td]
-                cleanup.append(f"{d.name}: {render.TEARDOWN_PROBLEMS[td]}; see {d / 'teardown.json'}")
+                cleanup.append(f"{d.name}: {render.teardown_problem(td, st)}; see {d / 'teardown.json'}")
+                redo = redo or not render.teardown_gone(st) and not render.left_container(st, d.name)  # that line has the command
             marks.append(mark)
             # an interrupted prepare: the worker never ran
             bad += v == "error" or (s, v) == ("prepare", "interrupted") or (s == "teardown" and mark in TEARDOWN_MARKS.values())
+        # an interruption was cleaned up, and the report still waits for a run
+        stages = {name: (rec or {}).get("status") for name, rec in st["stages"].items()}
+        waits = (st.get("interruption_cleanup") and stages.get("execute") and stages.get("render") != "done"
+                 and "running" not in stages.values() and bad == bad_before)
+        bad += bool(waits)
+        waits = waits and "interrupted" not in stages.values()  # else the INT mark says it
+        if left := render.left_container(st, d.name):
+            cleanup.append(f"{d.name}: {left}")
         verify = read_json(d / "verify.json", {})
         verified = verify.get("outcome") or read_json(d / "run.json", {}).get("task_outcome_verified") or ""
         if envcheck.task_outcome(verified, st) == "worker_failed":
@@ -922,9 +931,13 @@ def cmd_status(args):
             elapsed = f"{elapsed:.1f}s" if elapsed is not None else "unknown"
             print(f"  {active['stage']}: started {active['started_at'] or 'unknown'}; elapsed {elapsed}"
                   " (stage marker age; process liveness unverified)")
+        if waits:
+            print(f"  {d.name}: stopped before its report was written; run the trial again to finish it")
     for line in cleanup:
         print(f"CLEANUP NOT CONFIRMED {line}")
-    if cleanup:
+    if cleanup and not redo:
+        print("Resources the task created may still exist: check for them by hand.")
+    elif cleanup:
         print("Resources the task created may still exist. A plain rerun repeats this cleanup only when the worker never started. After fixing the cause: "
               "ajx run <trial> --runs <attempt> --stages teardown,render "
               "(with an environment profile: --stages teardown,release,render,archive)")

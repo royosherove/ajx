@@ -1970,6 +1970,38 @@ harness = "sleepy"
 	}
 }
 
+// TestParityStatusNamesALeftContainer: after a cut teardown both CLIs name the
+// container that is left and the command that removes it, and give no redo
+// advice once the container is gone.
+func TestParityStatusNamesALeftContainer(t *testing.T) {
+	for name, c := range map[string]struct{ host, cleanup, want, not string }{
+		"report":  {"unix:///var/run/docker.sock", `{"status":"released","confirmed":true}`, "stopped before its report was written; run the trial again", "CLEANUP NOT CONFIRMED"},
+		"left":    {"unix:///var/run/docker.sock", `{"status":"failed","confirmed":false,"error":"x"}`, "remove it with `docker rm -f ajx-box`, or let ajx try again: `ajx run <trial> --runs s-r1 --stages release,archive`", "--stages teardown"},
+		"host":    {"unix:///run/my docker.sock", `{"status":"failed","confirmed":false}`, "`docker --host 'unix:///run/my docker.sock' rm -f ajx-box`", "is removed"},
+		"foreign": {"unix:///var/run/docker.sock", `{"status":"failed","confirmed":false,"error":"Container ownership labels do not match; refusing"}`, "does not carry this run's labels", "rm -f"},
+		"gone":    {"unix:///var/run/docker.sock", `{"status":"released","confirmed":true,"teardown_repeatable":false}`, "its container is removed, so the commands that ran in it cannot be repeated", "--stages teardown"},
+	} {
+		dir := realpath(t.TempDir())
+		os.WriteFile(filepath.Join(dir, "task-prompt.md"), []byte("x\n"), 0o644)
+		os.WriteFile(filepath.Join(dir, "trial.toml"), []byte("[trial]\nid = \"t\"\nproduct = \"p\"\n[task]\nprompt_file = \"task-prompt.md\"\n"+
+			"[adapters.quick]\nexecute = [\"true\"]\n[[teardown]]\nrun = \"true\"\n[[cells]]\nid = \"s\"\nharness = \"quick\"\n"), 0o644)
+		run := filepath.Join(dir, "ajx-reports", "p", "t", "runs", "s-r1")
+		os.MkdirAll(run, 0o755)
+		os.WriteFile(filepath.Join(run, "state.json"), []byte(`{"stages":{"prepare":{"status":"done"},"execute":{"status":"done"},"teardown":{"status":"interrupted"}},`+
+			`"execute":{"reaped":true},"teardown":{"status":"unfinished"},"interruption_cleanup":{"stage":"teardown"},`+
+			`"environment":{"name":"ajx-box","docker_host":"`+c.host+`"},"environment_cleanup":`+c.cleanup+`}`), 0o644)
+		if name == "report" { // cleaned up well after a stop during release: all that is missing is the report
+			text, _ := os.ReadFile(filepath.Join(run, "state.json"))
+			os.WriteFile(filepath.Join(run, "state.json"), []byte(strings.NewReplacer(`"interrupted"`, `"done"`, `"unfinished"`, `"ok"`).Replace(string(text))), 0o644)
+		}
+		py, goRes := runCLI(t, "py", dir, "status", "trial.toml"), runCLI(t, "go", dir, "status", "trial.toml")
+		diff(t, name, py.stdout, goRes.stdout)
+		if goRes.code != 1 || py.code != 1 || !strings.Contains(goRes.stdout, c.want) || strings.Contains(goRes.stdout, c.not) {
+			t.Errorf("%s: exit %d and %d\n%s", name, py.code, goRes.code, goRes.stdout)
+		}
+	}
+}
+
 // TestParitySetupThatDidNotFinish: after a [[setup]] command that failed, both
 // CLIs run [[teardown]] once, a rerun never runs setup or a worker, says why,
 // and repeats only a teardown that is not confirmed.

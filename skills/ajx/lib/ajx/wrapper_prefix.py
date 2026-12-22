@@ -53,11 +53,12 @@ _SPECIAL = re.compile(r"[^\w@%+=:,./ -]")
 
 def _line(argv):
     """argv as one line for a shell ajx does not know. Between single quotes csh still reads a line end and `!`,
-    and fish a backslash: a line with one of them goes as printf text without any, for sh to put back."""
+    and fish a backslash: a line with one of them goes as printf text without any, for sh to put back.
+    Braces are hidden too: bash 3.2 (macOS) expands {a,b} in this form."""
     line = shlex.join(argv)
     if not re.search(r"[\n!\\]", line):
         return line
-    text = re.sub(r"""[\n!\\'"$`]""", lambda m: f"\\{ord(m[0]):03o}", line).replace("%", "%%")
+    text = re.sub(r"""[\n!\\'"$`{}]""", lambda m: f"\\{ord(m[0]):03o}", line).replace("%", "%%")
     return f"""sh -c 'eval "exec $(printf "{text}")"'"""
 
 

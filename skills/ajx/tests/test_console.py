@@ -1955,6 +1955,12 @@ class InterruptedCleanupRecoveryTest(unittest.TestCase):
         kept = console._recovery(Path("demo-r1"), {"teardown": {"status": "interrupted"}}, "unfinished",
                                  {"status": "deferred_teardown", "confirmed": False})
         self.assertEqual([r["stages"] for r in kept], ["teardown,release,render,archive"])
+        left = console._recovery(Path("demo-r1"), {"teardown": {"status": "interrupted"}}, "unfinished",
+                                 {"status": "failed", "confirmed": False, "name": "ajx-box"})
+        self.assertEqual([(r["stages"], r["why"]) for r in left],
+                         [("release,render", "Container ajx-box was not confirmed removed and may still run.")])
+        self.assertEqual(console._recovery(Path("demo-r1"), {"teardown": {"status": "interrupted"}}, "unfinished",
+                                           {"status": "released", "confirmed": True, "teardown_repeatable": False}), [])
         self.assertEqual(console._recovery(Path("demo-r1"), {"teardown": {"status": "running"}}, "unfinished", None), [])
         self.assertEqual(console._recovery(Path("demo-r1"), {"teardown": {"status": "done"}}, "ok", None), [])
 
