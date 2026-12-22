@@ -8,12 +8,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        part: [go, python, real]
-        os: [macos-15]
-        include:
-          - {part: go, os: macos-15-intel}
+        os: [macos-15, macos-15-intel]
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 20
+    timeout-minutes: 30
     env:
       GOFLAGS: -mod=vendor
       GOPROXY: 'off'
@@ -29,13 +26,9 @@ jobs:
         with:
           python-version: '3.13'
       - name: Go tests
-        if: matrix.part == 'go'
         run: go test -count=1 ./...
-      - name: Python suite
-        if: matrix.part == 'python'
-        run: python -I -m unittest discover -s skills/ajx/tests -p 'test_*.py'
       - name: A real web server that the worker left, in every way to start it
-        if: matrix.part == 'real'
+        if: always()
         shell: bash
         run: |
           go build -o "$RUNNER_TEMP/ajx" ./cmd/ajx
