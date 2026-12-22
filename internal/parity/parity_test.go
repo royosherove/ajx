@@ -1581,20 +1581,14 @@ func TestParityFullRunStatusReport(t *testing.T) {
 	if vp["outcome"] != vg["outcome"] || fmt.Sprint(vp["passed"]) != fmt.Sprint(vg["passed"]) {
 		t.Errorf("verify.json: python %v/%v go %v/%v", vp["outcome"], vp["passed"], vg["outcome"], vg["passed"])
 	}
-	// Native execution records worker ownership for recovery. This extra file
-	// must confirm a stopped group after a complete run, while common evidence
-	// and reports remain present in both implementations.
-	record := readJSON(filepath.Join(gov, runDir, "execute.process.json"))
-	if record["stopped"] != true || record["version"] != float64(1) {
-		t.Fatal("native run did not retain a stopped worker ownership record")
-	}
-	nativeFiles := []string{}
-	for _, name := range listFiles(t, filepath.Join(gov, runDir)) {
-		if name != "execute.process.json" {
-			nativeFiles = append(nativeFiles, name)
+	// Both record worker ownership, and after a complete run that it ended.
+	for _, d := range []string{py, gov} {
+		record := readJSON(filepath.Join(d, runDir, "execute.process.json"))
+		if record["stopped"] != true || record["version"] != float64(1) {
+			t.Fatalf("%s: no stopped worker ownership record: %v", d, record)
 		}
 	}
-	diff(t, "run files", strings.Join(listFiles(t, filepath.Join(py, runDir)), "\n"), strings.Join(nativeFiles, "\n"))
+	diff(t, "run files", strings.Join(listFiles(t, filepath.Join(py, runDir)), "\n"), strings.Join(listFiles(t, filepath.Join(gov, runDir)), "\n"))
 	// each CLI reads the other's output the same way
 	for _, d := range []string{py, gov} {
 		trial := filepath.Join(d, "trial.toml")
@@ -2074,6 +2068,242 @@ harness = "leaver"
 	}
 	if len(statuses) == 2 {
 		diff(t, "left server stage statuses", statuses[0], statuses[1])
+	}
+}
+
+// TestParityRerunStopsAWorkerOfAKilledRun: ajx is killed (kill -9) while its worker and a child in a
+// session of its own run. A rerun, by the same CLI or by the other one, ends both before its checks,
+// does not start the task again, and records what it can prove. A process of the person with the same
+// words stays.
+func TestParityRerunStopsAWorkerOfAKilledRun(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("a child in a session of its own is ended on Linux only")
+	}
+	statuses := map[string]string{}
+	for _, first := range []string{"py", "go"} {
+		for _, second := range []string{"py", "go"} {
+			what := first + " then " + second
+			dir := t.TempDir()
+			pidFile := filepath.Join(dir, "pids")
+			child := "import os, time; os.setsid(); open('" + pidFile + "', 'a').write(str(os.getpid()) + chr(10)); time.sleep(600)"
+			os.WriteFile(filepath.Join(dir, "child.py"), []byte(child), 0o644)
+			os.WriteFile(filepath.Join(dir, "task-prompt.md"), []byte("x\n"), 0o644)
+			os.WriteFile(filepath.Join(dir, "trial.toml"), []byte(`[trial]
+id = "t"
+product = "p"
+workspace_root = "`+filepath.Join(dir, "ws")+`"
+[task]
+prompt_file = "task-prompt.md"
+[adapters.sleepy]
+execute = ["/bin/sh", "-c", "echo $$ >> `+pidFile+`; `+python+` `+filepath.Join(dir, "child.py")+` & wait; sleep 600"]
+[[verify]]
+name = "nothing runs beside the checks"
+run = '''for p in $(cat `+pidFile+`); do case "$(ps -o stat= -p $p)" in ""|Z*) ;; *) exit 1;; esac; done'''
+[[cells]]
+id = "s"
+harness = "sleepy"
+`), 0o644)
+			mine := exec.Command(python, filepath.Join(dir, "child.py")) // it notes its pid too: read and cleared below
+			if err := mine.Start(); err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { mine.Process.Kill(); mine.Wait() })
+			for i := 0; i < 400 && len(pidsIn(pidFile)) < 1; i++ {
+				time.Sleep(50 * time.Millisecond)
+			}
+			os.Remove(pidFile)
+			cmd, stderr := startRun(t, first, dir, "--stages", "prepare,execute")
+			for i := 0; i < 400 && len(pidsIn(pidFile)) < 2; i++ {
+				time.Sleep(50 * time.Millisecond)
+			}
+			cmd.Process.Kill()
+			endsWithin(t, cmd, 10*time.Second, what)
+			workers := pidsIn(pidFile)
+			if len(workers) != 2 {
+				t.Fatalf("%s: noted %v\n%s", what, workers, stderr.String())
+			}
+			again, stderr := startRun(t, second, dir, "--stages", "verify,teardown")
+			endsWithin(t, again, 60*time.Second, what)
+			if left := stillRunning(t, workers); len(left) != 0 {
+				t.Errorf("%s: left running: %v\n%s", what, left, stderr.String())
+			}
+			if noted := pidsIn(pidFile); len(noted) != 2 {
+				t.Errorf("%s: the task ran again: %v", what, noted)
+			}
+			if err := mine.Process.Signal(syscall.Signal(0)); err != nil {
+				t.Errorf("%s: a process that is not the worker's was ended: %v", what, err)
+			}
+			runDir := filepath.Join(dir, "ajx-reports", "p", "t", "runs", "s-r1")
+			if v := readJSON(filepath.Join(runDir, "verify.json")); v["passed"] != float64(1) {
+				t.Errorf("%s: a process ran beside the checks: %v\n%s", what, v, stderr.String())
+			}
+			cleanup, _ := readJSON(filepath.Join(runDir, "state.json"))["worker_cleanup"].(map[string]any)
+			if want := runtime.GOOS == "linux"; cleanup["confirmed"] != want {
+				t.Errorf("%s: worker_cleanup %v", what, cleanup)
+			}
+			statuses[what] = stageStatuses(t, runDir) + fmt.Sprint(cleanup)
+		}
+	}
+	for what, got := range statuses {
+		diff(t, "stages and worker_cleanup, "+what, statuses["go then go"], got)
+	}
+}
+
+// TestParityOwnerOfAKilledRunEndsWithItsWorker: ajx is killed and nobody resumes. When the worker has
+// ended, its owner has nothing left to do and ends too; a later rerun by the other CLI still knows.
+func TestParityOwnerOfAKilledRunEndsWithItsWorker(t *testing.T) {
+	for first, second := range map[string]string{"py": "go", "go": "py"} {
+		dir := t.TempDir()
+		pidFile := filepath.Join(dir, "pids")
+		os.WriteFile(filepath.Join(dir, "task-prompt.md"), []byte("x\n"), 0o644)
+		os.WriteFile(filepath.Join(dir, "trial.toml"), []byte(`[trial]
+id = "t"
+product = "p"
+workspace_root = "`+filepath.Join(dir, "ws")+`"
+[task]
+prompt_file = "task-prompt.md"
+[adapters.brief]
+execute = ["/bin/sh", "-c", "echo $$ >> `+pidFile+`; sleep 2"]
+[[cells]]
+id = "s"
+harness = "brief"
+`), 0o644)
+		cmd, stderr := startRun(t, first, dir, "--stages", "prepare,execute")
+		for i := 0; i < 400 && len(pidsIn(pidFile)) < 1; i++ {
+			time.Sleep(50 * time.Millisecond)
+		}
+		cmd.Process.Kill()
+		endsWithin(t, cmd, 10*time.Second, first)
+		runDir := filepath.Join(dir, "ajx-reports", "p", "t", "runs", "s-r1")
+		owner, _ := readJSON(filepath.Join(runDir, "execute.process.json"))["pid"].(float64)
+		if owner <= 1 || len(pidsIn(pidFile)) != 1 {
+			t.Fatalf("%s: owner %v\n%s", first, owner, stderr.String())
+		}
+		time.Sleep(3 * time.Second)
+		if left := stillRunning(t, []int{int(owner)}); len(left) != 0 {
+			t.Errorf("%s: the owner outlives its worker: %v", first, left)
+		}
+		again, stderr := startRun(t, second, dir, "--stages", "teardown")
+		endsWithin(t, again, 60*time.Second, second)
+		cleanup, _ := readJSON(filepath.Join(runDir, "state.json"))["worker_cleanup"].(map[string]any)
+		if cleanup["confirmed"] != (runtime.GOOS == "linux") {
+			t.Errorf("%s then %s: worker_cleanup %v\n%s", first, second, cleanup, stderr.String())
+		}
+	}
+}
+
+// TestParitySplitStages: `--stages prepare,execute` and later the rest, by the same CLI or the other one.
+// A server the worker left stays up for the checks, also one in a session of its own, and ends at
+// teardown; when the worker left nothing, no helper process of ajx stays between the two runs.
+func TestParitySplitStages(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("a child in a session of its own is ended on Linux only")
+	}
+	alive := func(pid int) bool { return syscall.Kill(pid, 0) == nil }
+	for _, c := range []struct{ name, first, second, worker string }{
+		{"nothing left", "py", "go", "true"},
+		{"nothing left", "go", "py", "true"},
+		{"a server", "py", "go", "sleep 600 & echo $! >> PIDS"},
+		{"a server", "go", "go", "sleep 600 & echo $! >> PIDS"},
+		{"a server in its own session", "go", "py", python + " child.py &"},
+		{"a server in its own session", "py", "py", python + " child.py &"},
+		{"a server in its own session", "go", "go", python + " child.py &"},
+	} {
+		t.Run(c.name+"/"+c.first+" then "+c.second, func(t *testing.T) {
+			dir := t.TempDir()
+			pidFile := filepath.Join(dir, "pids")
+			os.MkdirAll(filepath.Join(dir, "fixture"), 0o755)
+			os.WriteFile(filepath.Join(dir, "fixture", "child.py"), []byte("import os, time; os.setsid(); open('"+pidFile+
+				"', 'a').write(str(os.getpid()) + chr(10)); time.sleep(600)"), 0o644)
+			os.WriteFile(filepath.Join(dir, "task-prompt.md"), []byte("x\n"), 0o644)
+			wait := ""
+			if c.worker != "true" {
+				wait = "; while ! test -s " + pidFile + "; do sleep 0.1; done"
+			}
+			os.WriteFile(filepath.Join(dir, "trial.toml"), []byte(`[trial]
+id = "t"
+product = "p"
+workspace_root = "`+filepath.Join(dir, "ws")+`"
+[task]
+prompt_file = "task-prompt.md"
+fixture_dir = "fixture"
+[adapters.a]
+execute = ["/bin/sh", "-c", "`+strings.ReplaceAll(c.worker, "PIDS", pidFile)+strings.Replace(wait, "; ", "\\n", 1)+`"]
+[[verify]]
+name = "what the worker left is up"
+run = "for p in $(cat `+pidFile+` 2>/dev/null); do kill -0 $p || exit 1; done"
+[[cells]]
+id = "s"
+harness = "a"
+`), 0o644)
+			cmd, stderr := startRun(t, c.first, dir, "--stages", "prepare,execute")
+			if code := endsWithin(t, cmd, 60*time.Second, c.first); code != 0 {
+				t.Fatalf("first run: exit %d\n%s", code, stderr.String())
+			}
+			runDir := filepath.Join(dir, "ajx-reports", "p", "t", "runs", "s-r1")
+			owner, _ := readJSON(filepath.Join(runDir, "execute.process.json"))["pid"].(float64)
+			servers := pidsIn(pidFile)
+			if owner <= 1 || (len(servers) == 0) != (c.worker == "true") {
+				t.Fatalf("owner %v, servers %v\n%s", owner, servers, stderr.String())
+			}
+			if len(servers) == 0 {
+				if left := stillRunning(t, []int{int(owner)}); len(left) != 0 {
+					t.Errorf("a helper process stays with nothing to look after: %v", left)
+				}
+			} else if time.Sleep(1500 * time.Millisecond); !alive(int(owner)) || !alive(servers[0]) {
+				t.Error("the server and its owner must stay up between the two runs")
+			}
+			cmd, stderr = startRun(t, c.second, dir, "--stages", "verify,teardown")
+			endsWithin(t, cmd, 60*time.Second, c.second)
+			if v := readJSON(filepath.Join(runDir, "verify.json")); v["outcome"] != "succeeded" {
+				t.Errorf("the check did not find the server: %v\n%s", v["outcome"], stderr.String())
+			}
+			if left := stillRunning(t, append(servers, int(owner))); len(left) != 0 {
+				t.Errorf("left after teardown: %v", left)
+			}
+			cleanup, _ := readJSON(filepath.Join(runDir, "state.json"))["worker_cleanup"].(map[string]any)
+			if cleanup["confirmed"] != (runtime.GOOS == "linux") {
+				t.Errorf("worker_cleanup %v", cleanup)
+			}
+		})
+	}
+}
+
+// TestParityServerAfterACutTeardown: teardown was interrupted before it ended what the worker left. A
+// rerun does not repeat that teardown, so it must end the server itself, whatever stage it is asked for.
+func TestParityServerAfterACutTeardown(t *testing.T) {
+	for _, which := range []string{"py", "go"} {
+		dir := t.TempDir()
+		pidFile := filepath.Join(dir, "pids")
+		os.WriteFile(filepath.Join(dir, "task-prompt.md"), []byte("x\n"), 0o644)
+		os.WriteFile(filepath.Join(dir, "trial.toml"), []byte(`[trial]
+id = "t"
+product = "p"
+workspace_root = "`+filepath.Join(dir, "ws")+`"
+[task]
+prompt_file = "task-prompt.md"
+[adapters.a]
+execute = ["/bin/sh", "-c", "sleep 600 & echo $! >> `+pidFile+`"]
+[[cells]]
+id = "s"
+harness = "a"
+`), 0o644)
+		cmd, stderr := startRun(t, which, dir, "--stages", "prepare,execute")
+		endsWithin(t, cmd, 60*time.Second, which)
+		path := filepath.Join(dir, "ajx-reports", "p", "t", "runs", "s-r1", "state.json")
+		state := readJSON(path)
+		stages, _ := state["stages"].(map[string]any)
+		if stages == nil || len(pidsIn(pidFile)) != 1 {
+			t.Fatalf("%s: %v\n%s", which, state, stderr.String())
+		}
+		stages["teardown"] = map[string]any{"status": "interrupted", "at": "2026-01-01T00:00:00.000Z"}
+		data, _ := json.Marshal(state)
+		os.WriteFile(path, data, 0o644)
+		cmd, stderr = startRun(t, which, dir, "--stages", "render")
+		endsWithin(t, cmd, 60*time.Second, which)
+		if left := stillRunning(t, pidsIn(pidFile)); len(left) != 0 {
+			t.Errorf("%s: the server is left: %v\n%s", which, left, stderr.String())
+		}
 	}
 }
 

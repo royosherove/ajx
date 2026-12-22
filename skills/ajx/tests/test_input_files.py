@@ -29,10 +29,6 @@ class InputFilesTest(unittest.TestCase):
 
     def setUp(self):
         test_rerun_inputs.RerunInputsTest.setUp(self)
-        # The simulated worker has ended by itself; the second that a real one gets to end is not needed.
-        patch = mock.patch.object(runner, "kill_group", lambda pid: None)
-        patch.start()
-        self.addCleanup(patch.stop)
 
     def run_matrix(self, *args, began=None, **kwargs):
         inputfiles._MARKS.clear()   # another process, which began now

@@ -1443,7 +1443,7 @@ func (r *Run) ownedPath(p string) bool {
 func (r *Run) purgeCredentials() error {
 	paths, archived := r.paths(), r.archived()
 	confirmed := (r.EnvironmentProfile == nil || !util.Truthy(r.State["environment"]) || cleanupConfirmed(r.State)) &&
-		util.Get(r.State, "worker_cleanup", "confirmed") != false
+		!util.WorkerMayRun(r.State)
 	type rootRec struct {
 		path string
 		dir  *pinnedDir

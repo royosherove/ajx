@@ -210,6 +210,12 @@ func (r *Run) detectInterrupted() error {
 		}
 		r.Log(fmt.Sprintf("[%s] execute was interrupted; keeping its evidence, not re-running the task", r.RunID))
 	}
+	if r.Status("execute") == "done" && !isTerminal(r.Status("teardown")) && r.State["worker_cleanup"] == nil {
+		// The worker ended by itself in an earlier run (--stages prepare,execute).
+		// What it left stays up for the checks, as in one run; teardown ends it.
+		// (Not when teardown was cut: a rerun does not repeat that one.)
+		return nil
+	}
 	if isTerminal(r.Status("execute")) || util.Get(r.State, "worker_cleanup", "confirmed") == false {
 		return r.ensureWorkerStopped()
 	}

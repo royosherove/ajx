@@ -21,7 +21,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import _guard  # noqa: E402,F401
 
 from ajx import util  # noqa: E402
-from ajx.util import kill_group, run_streaming  # noqa: E402
+from ajx.util import run_streaming  # noqa: E402
 
 AJX = Path(__file__).resolve().parents[1] / "bin" / "ajx"
 LIMIT = 60  # seconds a test waits before it calls the run hung
@@ -151,7 +151,7 @@ class StreamingNeverWaitsForEverTest(unittest.TestCase):
         self.assertEqual(self.lines(), ["done"])
         worker, server = _pids(self.pids)
         self.assertTrue(_alive(server), "the server left for the checks must stay up until teardown")
-        kill_group(result["pid"])  # what teardown does
+        os.killpg(result["pid"], signal.SIGKILL)
         self.assertEqual(_gone([worker, server]), [])
 
     def test_a_left_server_that_keeps_writing_is_not_cut_off_before_teardown(self):
@@ -159,7 +159,7 @@ class StreamingNeverWaitsForEverTest(unittest.TestCase):
         _, server = _pids(self.pids)
         time.sleep(1.0)  # many writes after ajx went on: a closed pipe would end the server here
         self.assertTrue(_alive(server), "the server must not lose its output while the checks run")
-        kill_group(result["pid"])
+        os.killpg(result["pid"], signal.SIGKILL)
         self.assertEqual(_gone([server]), [])
 
     def test_narrate_goes_on_and_reaps_the_group_when_a_child_holds_the_output(self):
@@ -297,6 +297,19 @@ class StreamingNeverWaitsForEverTest(unittest.TestCase):
     def test_a_last_line_without_an_end_is_recorded_while_a_child_holds_the_output(self):
         self.stream("holder-no-end", timeout=300, grace=0.3, reap_after_exit=False)
         self.assertEqual(self.lines(), ["one", "no end"])
+
+
+class LateLimitTest(unittest.TestCase):
+    def test_the_time_limit_does_not_hit_a_worker_that_has_ended(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            code = ("import subprocess; p = subprocess.Popen(['sleep', '60'], start_new_session=True); "
+                    "open('pid', 'w').write(str(p.pid))")
+            try:
+                result = run_streaming([sys.executable, "-c", code], tmp, tmp / "o", tmp / "e", 1.5, grace=2.0)
+            finally:
+                _stop_own(_pids(tmp / "pid"))
+            self.assertEqual((result["exit_code"], result["timed_out"]), (0, False))
 
 
 def _stop_own_file(path):

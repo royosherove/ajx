@@ -43,8 +43,9 @@ from pathlib import Path
 
 from . import agent_configuration, envcheck, inputfiles, plugins, reporter, render, spec as specmod
 from .evidence import assign_ids, build_digest, isolation_scan, measure_run
+from . import util, worker_owner
 from .base import probe_command
-from .util import (check_stop, clear_stop, context_shell, kill_group, noted_stops, now, read_json, request_stop,
+from .util import (check_stop, clear_stop, context_shell, noted_stops, now, read_json, request_stop,
                    run_shell, sha256_bytes, skill_fingerprint, stop_requested, stop_waits, write_json)
 
 STAGES = ("prepare", "execute", "verify", "teardown", "normalize", "narrate", "release", "extract",
@@ -165,6 +166,14 @@ def _profile_contract(profiles):
 
 class LockedError(RuntimeError):
     pass
+
+
+class ProcessRecoveryError(RuntimeError):
+    """The attempt stays as it is: its worker is not confirmed stopped, so nothing may verify or archive it."""
+
+    def __init__(self, run_id, reason):
+        super().__init__(f"{run_id}: worker cleanup is not confirmed: {reason}; preserving the original workspace "
+                         "and evidence")
 
 
 def _pid_alive(pid):
@@ -486,6 +495,7 @@ class Run:
         self.run_dir = self.out_dir / "runs" / self.run_id
         self.run_dir.mkdir(parents=True, exist_ok=True)
         self.state_path = self.run_dir / "state.json"
+        self.process_record = self.run_dir / "execute.process.json"
         self.state = read_json(self.state_path, {"stages": {}})
         self.harness = specmod.harness_for(spec, cell["harness"])
         self.auth = specmod.auth_for(spec, cell)
@@ -768,11 +778,26 @@ class Run:
         planned = self.harness.plan(ctx) or {}
         requested = {k: self.cell.get(k) for k in ("harness", "model", "effort", "config", "auth")}
         self.state["execute"] = {**planned, "requested": requested, "started_at": now(), "stopped_at": None,
-                                 "stop_reason": "running"}
+                                 "stop_reason": "running", "process_record": str(self.process_record)}
         self.save()
-        proc = self.harness.execute(self.ctx())
+        try:
+            proc = self.harness.execute({**self.ctx(), "process_record": self.process_record})
+        except BaseException:
+            if not self.process_record.exists():
+                self._no_worker_started()
+            raise
         stop = "timeout" if proc["timed_out"] else ("exit" if proc["exit_code"] == 0 else f"exit_{proc['exit_code']}")
         self.state["execute"] = {**self.state["execute"], **proc, "stop_reason": stop}
+        if not self.process_record.exists():
+            self._no_worker_started()
+        self.save()
+
+    def _no_worker_started(self):
+        """The launch record is written before any process starts: without it ajx started none."""
+        self.state["execute"].pop("process_record", None)
+        if not self.state["execute"].get("pid"):  # a plugin can name a process of its own
+            self.state["worker_cleanup"] = {"status": "not_started", "confirmed": True,
+                                            "reason": "harness returned without launching a tracked process"}
         self.save()
 
     def _stop_check_leftovers(self):
@@ -838,13 +863,64 @@ class Run:
             self.log(f"[{self.run_id}] {stopped['reason']}")
             raise RuntimeError(stopped["reason"])
 
+    def _worker_stopped(self, proven, reason):
+        """`confirmed` only when the system itself says that no process of the worker is left."""
+        if proven:
+            self.state["worker_cleanup"] = {"status": "stopped", "confirmed": True, "reason": reason}
+        else:
+            self.state["worker_cleanup"] = {"status": util.UNPROVEN, "confirmed": False, "reason": reason}
+            self.log(f"[{self.run_id}] worker stopped, not confirmed: {reason}")
+        if self.state.get("execute"):
+            self.state["execute"]["reaped"] = True
+        self.save()
+
+    def _worker_unconfirmed(self, reason):
+        self.state["worker_cleanup"] = {"status": "unconfirmed", "confirmed": False, "reason": reason}
+        if self.state.get("execute"):
+            self.state["execute"]["reaped"] = False
+        # An earlier cleanup result alone cannot confirm that the worker ended.
+        self.state["teardown"] = {"status": "skipped", "reason": "worker termination is unconfirmed"}
+        self.save()
+        raise ProcessRecoveryError(self.run_id, reason)
+
+    def _ensure_worker_stopped(self):
+        self._end_worker()
+        self._stop_runner_worker()
+
+    def _end_worker(self, recovery=False):
+        """End the worker and every process it started, through its owner (Go ensureWorkerStopped). Raises
+        ProcessRecoveryError when it may still run. No process is signalled by a number read from disk.
+        `recovery`: ajx was gone while the worker ran, so a container worker is stopped too."""
+        if not util.worker_settled(self.state):
+            ex = self.state.get("execute") or {}
+            if ex.get("process_record") and not os.path.lexists(self.process_record):
+                self._worker_stopped(False, "there is no launch record, and ajx writes it before it starts a worker; "
+                                            "no signal sent")
+            elif ex.get("process_record"):
+                try:  # the run may have moved; the record lies beside its state
+                    proven = worker_owner.stop_recorded(self.process_record)
+                except worker_owner.WorkerStopError as exc:
+                    self._worker_unconfirmed(str(exc))
+                if recovery and self.environment_profile and self.environment_profile["backend"] != "local":
+                    # The docker client ended; the process inside the container did not.
+                    ex["environment_abort"] = self.runner.abort(self.ctx())
+                    if ex["environment_abort"].get("confirmed") is not True:
+                        self._worker_unconfirmed("the environment did not confirm that its workers stopped")
+                self._worker_stopped(proven, util.ENDED if proven else
+                                     worker_owner.unproven_reason(self.process_record))
+            elif ex.get("pid") and not ex.get("reaped"):  # an attempt of an older ajx
+                try:
+                    active = worker_owner.group_active(int(ex["pid"]))
+                except (worker_owner.WorkerStopError, ValueError, TypeError):
+                    active = True
+                if active:
+                    self._worker_unconfirmed("launch identity is missing; the original worker cannot be safely "
+                                             "identified")
+                self._worker_stopped(False, "the group of an attempt without a launch record has no live members; "
+                                            "no signal sent")
+
     def _teardown_commands(self, ctx, results):
-        """Stop what the worker left running, then run each [[teardown]] command. False: no workspace."""
-        pid = (self.state.get("execute") or {}).get("pid")
-        if pid and self.status("execute") == "done" and not self.state["execute"].get("reaped"):
-            kill_group(int(pid))  # servers the agent left running were kept alive for verification
-            self.state["execute"]["reaped"] = True  # a redone teardown must not signal a reused pid
-            self.save()
+        """Run each [[teardown]] command. False: no workspace."""
         ran = Path(ctx["workspace"]).exists()
         if ran:
             # the record of an earlier attempt is replaced only once this one really starts
@@ -885,7 +961,9 @@ class Run:
             # One that came before the teardown began does not cut it.
             with nullcontext() if in_container and not stop_requested() else stop_waits():
                 try:
-                    self._stop_runner_worker()
+                    self._ensure_worker_stopped()  # servers the agent left were kept alive for verification
+                except ProcessRecoveryError:
+                    raise
                 except RuntimeError:
                     # No command was started: keep what an earlier cleanup recorded, else say it did not run.
                     self.state["teardown"] = earlier or {"status": "skipped",
@@ -1120,6 +1198,7 @@ class Run:
         owned = self.state.get("owned_paths")
         confirmed = (not self.environment_profile or not self.state.get("environment")
                      or (self.state.get("environment_cleanup") or {}).get("confirmed") is True)
+        confirmed = confirmed and not util.worker_may_run(self.state)
         with ExitStack() as descriptors:
             roots, errors = {}, []
             for key in ("config_dir", "home_dir"):
@@ -1282,14 +1361,6 @@ class Run:
             else:
                 self.save()
 
-        def stop_processes():
-            execution = self.state.get("execute") or {}
-            if execution.get("pid") and not execution.get("reaped"):
-                kill_group(int(execution["pid"]))
-                execution["reaped"] = True
-                self.save()
-            self._stop_runner_worker()
-
         def released():
             return (not self.environment_profile or not self.state.get("environment")
                     or (self.state.get("environment_cleanup") or {}).get("confirmed") is True)
@@ -1297,7 +1368,7 @@ class Run:
         try:
             # Harness.run reaps an interrupted launch and cancels container workers.
             # A completed execution can still have descendants retained for verification.
-            attempt("stop_processes", stop_processes)
+            attempt("stop_processes", self._ensure_worker_stopped)
             if (prepared or self.state.get("setup_started") or self.done("prepare") and self.status("execute") in TERMINAL) \
                     and not self.done("teardown") and not self._stays_cut() and stage != "teardown":
                 attempt("teardown", self.stage_teardown)
@@ -1306,7 +1377,9 @@ class Run:
             if not released() and not just_failed:
                 attempt("release", self.stage_release)
             if not keep_workspace and self.state.get("paths"):
-                if cleanup["steps"]["stop_processes"]["status"] != "done":
+                # A teardown that is done has ended the worker first, also when a signal cut the step before it.
+                if "done" not in (cleanup["steps"]["stop_processes"]["status"],
+                                  (cleanup["steps"].get("teardown") or {}).get("status")):
                     self.mark("archive", "error", error="the worker is not confirmed stopped; keeping the "
                               "workspace where it is")
                 elif released():
@@ -1335,11 +1408,19 @@ class Run:
                       started_at=None)   # when it was cut is not known: see "cut"
             self.log(f"[{self.run_id}] prepare was interrupted; cleaning up the recorded attempt")
         if self.status("execute") == "running":
+            self._end_worker(recovery=True)
             ex = self.state.get("execute") or {}
             self.state["execute"] = {**ex, "stop_reason": "interrupted", "interrupted": True}
             self.mark("execute", "interrupted", note="ajx was not running when this run was resumed; the worker "
                                                      "may have been killed or finished unobserved")
             self.log(f"[{self.run_id}] execute was interrupted; keeping its evidence, not re-running the task")
+        elif self.status("execute") == "done" and self.status("teardown") not in TERMINAL and not self.state.get("worker_cleanup"):
+            # The worker ended by itself in an earlier run (--stages prepare,execute). What it left stays
+            # up for the checks, as in one run; teardown ends it. (Not when teardown was cut: a rerun does not
+            # repeat that one.)
+            pass
+        elif self.status("execute") in TERMINAL and not util.worker_settled(self.state):
+            self._end_worker()  # ajx was killed before teardown, or could not confirm the stop
 
     def _ready(self, stage):
         if stage == "execute":
@@ -1436,18 +1517,34 @@ class Run:
             if not self._ready(stage):
                 self.log(f"[{self.run_id}] skip {stage}: prerequisites {PREREQS.get(stage)} not reached")
                 continue
+            unstopped = None
             try:
                 # Inside the try: an interruption while marking still takes the handled cleanup below.
                 if stage not in CLEANUP_STAGES:
                     check_stop()  # a parallel run was stopped: start nothing more, clean up
                 self.mark(stage, "running")
-                if stage in ("verify", "release", "archive"):
-                    self._stop_runner_worker()  # never check, release or move files under a worker that may be live
-                getattr(self, f"stage_{stage}")()
+                # Never check, release or move files under a worker that may be live. The checks still see
+                # the servers it left; everything it started ends before the files move.
+                if stage == "verify":
+                    self._stop_runner_worker()
+                elif stage in ("release", "archive"):
+                    self._ensure_worker_stopped()
+                try:
+                    getattr(self, f"stage_{stage}")()
+                except Exception:
+                    if stage == "execute":  # here, so that a stop during this wait takes the interruption path
+                        try:
+                            self._end_worker()
+                        except ProcessRecoveryError as problem:
+                            unstopped = problem
+                    raise
                 self.mark(stage, "done")
             except Exception as exc:  # noqa: BLE001
                 self.mark(stage, "error", error=f"{type(exc).__name__}: {exc}", trace=traceback.format_exc()[-3000:])
                 self.log(f"[{self.run_id}] {stage} failed: {exc}")
+                if unstopped:
+                    # A lost owner is not a normal task failure: do not verify beside a worker that may run.
+                    raise unstopped from exc
                 if stage == "release":
                     self._log_container()
                 if stage == "prepare":
