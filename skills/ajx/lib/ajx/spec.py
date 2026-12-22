@@ -322,6 +322,9 @@ def _load(path, raw, cleanup_only, readiness):
                     problems = auth.environment_problems(env, environment)
                     _need(not problems, f"auth {auth.profile!r} is not ready for the selected environment: "
                           + "; ".join(problems))
+            elif not cleanup_only:
+                problem = location_problem(raw, spec, cell)
+                _need(not problem, problem)
             if configuration:
                 agent_configuration.validate_for_cell(
                     configuration, cell, harness_for(spec, cell["harness"]), auth, environment)
@@ -630,6 +633,23 @@ def _own_above(real, fixture):
             return True
         folder = os.path.dirname(folder)
     return False
+
+
+def location_problem(raw, spec, cell):
+    """Names a command whose written location = "environment" a cell without an environment profile
+    cannot give: a docker or wrapper runner starts the worker elsewhere and trial commands on the host.
+    With the local runner both run in the same place. A location that is not written is no request."""
+    runner = cell.get("runner") or spec.get("runner") or "local"
+    kind = runner if isinstance(runner, str) else runner.get("type", "local")
+    if kind == "local":
+        return ""
+    for key in ("setup", "preflight", "verify", "teardown"):
+        for i, item in enumerate(raw.get(key) or []):
+            if item.get("location") == "environment":
+                return (f'{key}[{i}].location = "environment" needs an environment profile; with the {kind} runner '
+                        f'ajx runs this command on the host. Write location = "host" to run it there, or give the '
+                        f'cell an [environments.NAME] profile in place of the runner')
+    return ""
 
 
 def fixture_problem(spec, copying=False):
