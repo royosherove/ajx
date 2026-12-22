@@ -247,6 +247,9 @@ func Resolve(o *Options) error {
 			return spec.Errorf("init values must be valid UTF-8 text")
 		}
 	}
+	if problem := spec.ProductFolderProblem(o.Product); problem != "" {
+		return spec.Errorf("--product %s", problem)
+	}
 	if o.ID != "" && !trialSlug.MatchString(o.ID) {
 		return spec.Errorf("--id must be a short lowercase slug")
 	}

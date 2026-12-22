@@ -202,7 +202,7 @@ def output_dir(trial, spec=None):
         return Path(spec["trial"]["output_dir"])
     raw = _raw(trial).get("trial") or {}
     base_dir = Path(trial).parent
-    default = base_dir / "ajx-reports" / str(raw.get("product") or "product") / str(raw.get("id") or "trial")
+    default = specmod.default_output_dir(base_dir, str(raw.get("product") or "product"), str(raw.get("id") or "trial"))
     return (base_dir / str(raw.get("output_dir") or default)).resolve()
 
 

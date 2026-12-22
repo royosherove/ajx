@@ -43,6 +43,48 @@ def keys(value, prefix=""):
     return [prefix]
 
 
+class ProductFolderTest(unittest.TestCase):
+    """Without an output_dir, reports go to ajx-reports/<product>/<id>/: never outside ajx-reports."""
+
+    def load(self, product, more=""):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        base = Path(temporary.name).resolve()
+        (base / "task.md").write_text("Do the task.\n")
+        (base / "trial.toml").write_text(
+            f'[trial]\nid = "t"\nproduct = "{product}"\n{more}\n[task]\nprompt_file = "task.md"\n'
+            '[[cells]]\nid = "a"\nharness = "claude-code"\n')
+        return base, specmod.load(base / "trial.toml")["trial"]["output_dir"]
+
+    def test_a_product_that_leads_out_of_ajx_reports_is_refused(self):
+        for product in ("..", "../x", "../../x", "/../x", "a/../../x", "x\\u0000y"):
+            with self.subTest(product=product):
+                with self.assertRaisesRegex(specmod.SpecError, r"^trial\.product .* cannot name the report folder"):
+                    self.load(product)
+                base, output = self.load(product, 'output_dir = "out"')
+                self.assertEqual(output, str(base / "out"))
+
+    def test_a_slash_in_the_product_stays_inside_ajx_reports(self):
+        for product, folder in (("/abs/x", "abs/x"), ("//x", "x"), ("a/b", "a/b"), ("@s/p", "@s/p"), (".", "."),
+                                ("a/../b", "b"), ("..x", "..x")):
+            with self.subTest(product=product):
+                base, output = self.load(product)
+                self.assertEqual(output, str(base / "ajx-reports" / folder / "t"))
+
+    def test_init_refuses_a_product_its_trial_could_not_load(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            folder = Path(temporary) / "trial"
+            errors = io.StringIO()
+            with contextlib.redirect_stderr(errors):
+                try:
+                    code = load_cli().main(["init", str(folder), "--product", "../x"])
+                except SystemExit as exc:
+                    code = exc.code
+            self.assertEqual(code, 2)
+            self.assertIn("--product '../x' cannot name the report folder", errors.getvalue())
+            self.assertFalse(folder.exists())
+
+
 class InitFreeTextTest(unittest.TestCase):
     def init(self, *flags):
         temporary = tempfile.TemporaryDirectory()
