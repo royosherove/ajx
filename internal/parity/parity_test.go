@@ -557,10 +557,11 @@ func TestParityValidateAndDoctor(t *testing.T) {
 		py.stdout = strings.SplitN(py.stdout, "\n", 2)[1]
 		gov.stdout = strings.SplitN(gov.stdout, "\n", 2)[1]
 		// A failed identity command is not ready in both CLIs, though its text
-		// holds no credential error any rule knows: the fake aws exits 97.
+		// holds no credential error any rule knows: the fake aws exits 97. These
+		// trials have a [[setup]], which may sign in, so it is not called a fault.
 		if trial == example("") || trial == example("aws-cloud") {
 			for which, r := range map[string]result{"python": py, "go": gov} {
-				if r.code == 0 || !strings.Contains(r.stdout, "    FAILED model identity check: exit 97\n") {
+				if r.code == 0 || strings.Contains(r.stdout, "\nREADY") || !strings.Contains(r.stdout, ": model sign-in. It failed here (exit 97") {
 					t.Fatalf("%s doctor did not reject the blocked identity probe: %d %s", which, r.code, r.stdout)
 				}
 			}

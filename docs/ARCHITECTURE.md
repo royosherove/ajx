@@ -80,7 +80,7 @@ coordinator tool lookup, excluding worker-writable search paths. Legacy runner
 behavior remains unchanged.
 
 `doctor` checks profiles and backend prerequisites without provisioning. It asks
-the sign-ins and preflights of a local profile in the environment `prepare` would
+the required tools, sign-ins and preflights of a local profile in the environment `prepare` would
 give it, and lists what only a container can answer as `NOT CHECKED`.
 `prepare` performs actual inventory and permission checks before the task.
 The [implementation guide](../skills/ajx/references/environments.md) describes the

@@ -35,6 +35,7 @@ import json
 import math
 import re
 import os
+import shlex
 import signal
 import stat
 import sys
@@ -359,12 +360,13 @@ DOCTOR_UNCHECKED = consolemod.DOCTOR_UNCHECKED
 # Why doctor leaves a check of a cell with an environment profile open, and what makes it.
 WHY_CONTAINER = ("Only the container can answer, and doctor does not start it. The run does not ask it either: "
                  "add a [[preflight]] that asks it, and no worker starts when it fails")
-WHY_CONTAINER_PREFLIGHT = ("It runs inside the container, which doctor does not start. `ajx run` runs it in prepare, "
-                           "and starts no worker when it fails")
+WHY_CONTAINER_RUNS = ("It runs inside the container, which doctor does not start. `ajx run` runs it in prepare, "
+                      "and starts no worker when it fails")
 WHY_LATER = ("`ajx run` asks again in prepare, when that is done, and writes the answer to environment.json; "
              "the worker starts either way")
 WHY_ELSEWHERE = ("Only the place where the worker runs can answer. The run does not ask it either: "
                  "ask it there by hand")
+WHY_REPORT = "The run does not ask it again: without this sign-in the workers run and the report fails"
 
 
 def _first_in_a_run(unsigned, preflight=0, setup=0):
@@ -375,6 +377,39 @@ def _first_in_a_run(unsigned, preflight=0, setup=0):
     if preflight:
         return "a run first does [[preflight]], which may sign in"
     return "a run first does [[setup]], which may sign in" if setup else ""
+
+
+def _sign_in_first(spec):
+    """_first_in_a_run for a sign-in on this machine, outside every environment: only a step that runs there
+    can make it."""
+    plain = any(not specmod.environment_for(spec, cell) for cell in spec["cells"])
+    preflight, setup = (sum(plain or cmd.get("location") == "host" for cmd in spec.get(key) or [])
+                        for key in ("preflight", "setup"))
+    return _first_in_a_run(False, preflight, setup)
+
+
+def _doctor_tools(cell, profile, rn, ctx, skipped, unchecked):
+    """Ask the declared starting tools of an environment profile as prepare does, before anything else runs
+    there: without a required one the run stops. Only the container can answer for its own."""
+    ok = True
+    for tool in profile.get("tools") or []:
+        name = tool["name"]
+        if skipped is not None:
+            _skip(skipped, cell["id"], f"tool {name}")
+        elif profile["backend"] != "local":
+            if tool["required"]:
+                _uncheck(unchecked, cell["id"], f"tool {name}", WHY_CONTAINER_RUNS)
+        else:
+            res = run_shell(shlex.join(tool["argv"]), ctx["workspace"], timeout=15,
+                            env=rn.child_env(ctx["env"], ctx["unset_env"]))
+            if res["exit_code"] == 0 and not res["timed_out"]:
+                print(f"    tool {name}: ok")
+            elif not tool["required"]:
+                print(f"    tool {name}: unavailable ({_why(res)}), not required")
+            else:
+                print(f"    FAILED required tool {name}: {_why(res)}")
+                ok = False
+    return ok
 
 
 def _failed_here(failure, output, first):
@@ -521,12 +556,19 @@ def _doctor_cells(spec, tmp, skipped=None, unchecked=None):
         _skip(skipped, "reporter", "model sign-in and credentials")
         _skip(skipped, "reporter", "model identity")
     reporter_problems = [] if offline else reporter_auth.problems()
+    first = _sign_in_first(spec)
+    if reporter_problems and first and envcheck.only_the_saved_sign_in_is_missing(reporter_auth):
+        _uncheck(unchecked, "reporter", "saved sign-in", f"{_failed_here('; '.join(reporter_problems), '', first)}. {WHY_REPORT}")
+        reporter_problems = []
     if not offline:  # the report is a model call too: its sign-in is checked like a cell's
         reporter_env = child_env(reporter_auth.env(), reporter_auth.unset())
-        failure = envcheck.auth_probe_failure(once(
-            ("auth", reporter_auth.profile, reporter_auth.harness, sig(reporter_env)),
-            lambda: envcheck.probe_auth_identity(reporter_auth, reporter_env)))
-        if failure:
+        reporter_probe = once(("auth", reporter_auth.profile, reporter_auth.harness, sig(reporter_env)),
+                              lambda: envcheck.probe_auth_identity(reporter_auth, reporter_env))
+        failure = envcheck.auth_probe_failure(reporter_probe)
+        if failure and first:
+            _uncheck(unchecked, "reporter", "model sign-in",
+                     f"{_failed_here(failure, reporter_probe['output'], first)}. {WHY_REPORT}")
+        elif failure:
             reporter_problems.append(f"model identity check failed: {failure}")
     if reporter_problems:
         print(f"    PROBLEMS: {reporter_problems}")
@@ -581,6 +623,7 @@ def _doctor_cells(spec, tmp, skipped=None, unchecked=None):
                   "are checked during prepare.")
             print("    Setup/teardown use their declared location; verification defaults to the host.")
             ctx = envcheck.environment_ctx(spec, cell, auth, rn, tmp)
+            ok &= _doctor_tools(cell, profile, rn, ctx, skipped, unchecked)
         else:
             ctx = envcheck.placeholder_ctx(spec, cell, auth, rn, tmp)
         ws = ctx["workspace"] if profile else shared_ws
@@ -626,7 +669,11 @@ def _doctor_cells(spec, tmp, skipped=None, unchecked=None):
         else:
             print(f"    harness auth identity (model credentials): {checks['auth_identity'] or 'n/a'}")
         failure = envcheck.auth_probe_failure(auth_probe)
-        first = _first_in_a_run(unsigned, may_log_in, setup) if profile else _first_in_a_run(unsigned)
+        first = _first_in_a_run(unsigned, may_log_in, setup)
+        if probs and first and not unsigned and envcheck.only_the_saved_sign_in_is_missing(auth):
+            _uncheck(unchecked, cell["id"], "saved sign-in",
+                     f"{_failed_here('; '.join(probs), '', first)}. The worker starts either way")
+            probs = []
         if failure and first:
             _uncheck(unchecked, cell["id"], "model sign-in", f"{_failed_here(failure, auth_probe['output'], first)}. {WHY_LATER}")
         elif profile and (auth_probe["error"] or "").startswith(NO_PROGRAM):
@@ -705,7 +752,7 @@ def _doctor_cells(spec, tmp, skipped=None, unchecked=None):
         ws = group["ctx"]["workspace"] if group["ctx"] else shared_ws
         if ident_cmd and not group["container"]:
             res = envcheck.identity_result(ident_cmd, ws, group["env"])
-            first = _first_in_a_run(group["unsigned"], may_log_in, setup) if group["ctx"] else ""
+            first = _first_in_a_run(group["unsigned"], may_log_in, setup)
             if not res["ok"] and first:
                 _uncheck(unchecked, scope, "task identity in the verify/teardown shell",
                          f"{_failed_here(_why(res), res['output'], first)}. The run does not ask it in this shell: "
@@ -724,7 +771,7 @@ def _doctor_cells(spec, tmp, skipped=None, unchecked=None):
             if group["container"]:
                 for i, cmd in enumerate(here):
                     if inside(cmd):
-                        _uncheck(unchecked, scope, f"preflight {cmd['name']}", WHY_CONTAINER_PREFLIGHT)
+                        _uncheck(unchecked, scope, f"preflight {cmd['name']}", WHY_CONTAINER_RUNS)
                     else:  # does a run start it after one in the container?
                         late.append("an earlier preflight runs inside the container first" if any(map(inside, here[:i])) else "")
                 here = [cmd for cmd in here if not inside(cmd)]

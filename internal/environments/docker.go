@@ -96,11 +96,38 @@ func (r *EnvironmentRunner) realDocker(args []string, handle util.M, timeout flo
 	if r.hurried > 0 {
 		timeout = min(timeout, r.hurried)
 	}
-	result, err := runManagement(r.stop, argv, env, timeout, args[0], r.shielded)
+	stop, cancel := r.stop, func() {}
+	making := r.making && args[0] == "run" // a cut one leaves open what Docker still makes: let it end, also at a terminal's Ctrl-C
+	if making && stop != nil {
+		stop, cancel = after(stop, createGrace)
+	}
+	defer cancel()
+	begin := time.Now()
+	result, err := runManagement(stop, argv, env, timeout, args[0], r.shielded || making)
 	if err != nil && r.hurried > 0 && timeout >= r.hurried { // not a command with a shorter limit of its own
 		r.hurried = silentDocker
+	} else if util.Interrupted(err) && time.Since(begin) >= silentDocker*time.Second {
+		r.hurried = silentDocker // it gave no answer before the stop either
 	}
 	return result, err
+}
+
+// after is done some time after stop is.
+func after(stop context.Context, grace time.Duration) (context.Context, context.CancelFunc) {
+	ctx, cancel := context.WithCancel(context.Background())
+	forget := context.AfterFunc(stop, func() { time.AfterFunc(grace, cancel) })
+	return ctx, func() { forget(); cancel() }
+}
+
+// stopWith lets a stop of ctx end the Docker command that r waits for, until
+// the returned function is called or the clean-up begins (Hurry, Release).
+func (r *EnvironmentRunner) stopWith(ctx *plugin.Ctx) func() {
+	if ctx == nil || r.shielded {
+		return func() {}
+	}
+	before := r.stop
+	r.stop = ctx.Go
+	return func() { r.stop = before }
 }
 
 // Someone waits for an interrupted run to end: each Docker command gets
@@ -108,6 +135,9 @@ func (r *EnvironmentRunner) realDocker(args []string, handle util.M, timeout flo
 const (
 	hurriedDocker = 10
 	silentDocker  = 2
+	// While the environment is being made there is no work of a person to end:
+	preparingDocker = 3
+	createGrace     = 3 * time.Second // what a stop leaves the command that makes the container
 )
 
 func runManagement(stop context.Context, argv []string, env map[string]string, timeout float64, verb string, shielded bool) (DockerResult, error) {
@@ -127,6 +157,9 @@ func runManagement(stop context.Context, argv []string, env map[string]string, t
 	if ctx.Err() == context.DeadlineExceeded {
 		return DockerResult{}, envError("Docker " + verb + " unavailable (TimeoutExpired); " +
 			"check the local daemon; ownership/cleanup is unconfirmed")
+	}
+	if err != nil && ctx.Err() != nil {
+		return DockerResult{}, util.ErrInterrupted
 	}
 	var exitErr *exec.ExitError
 	if err != nil && !errors.As(err, &exitErr) {

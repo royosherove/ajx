@@ -164,13 +164,14 @@ while a trial runs.
 
 ### What doctor checks
 
-`ajx doctor` does not say `READY` while a declared sign-in check or preflight is open.
+`ajx doctor` does not say `READY` while a declared sign-in check, required tool or preflight is open.
 A cell whose auth profile has no `identity_cmd` has nothing to ask: its line says `n/a`.
 
 | Check | `backend = "local"` | `backend = "container"` |
 |---|---|---|
 | model sign-in (`[auth.*] identity_cmd`) | asked in the profile's environment, with a fresh home | `NOT CHECKED`: only the container can answer |
 | task identity (`[task] identity_cmd`) | asked the same way | `NOT CHECKED` |
+| a required tool (`tools`) | run first, as `prepare` does; a missing one is `NOT READY` | `NOT CHECKED`: `prepare` runs it before the worker starts |
 | `[[preflight]]`, `location = "environment"` | run the same way | `NOT CHECKED`: `prepare` runs it before the worker starts |
 | `[[preflight]]`, `location = "host"` | run on this machine | run on this machine |
 
@@ -184,9 +185,9 @@ name = "model sign-in"
 run = "my-cli whoami"
 ```
 
-With a local profile a sign-in that fails here is also only `NOT CHECKED` when
-the run does something first that `doctor` does not: it copies the sign-in of the
-auth profile (`codex-chatgpt`), or it runs `[[preflight]]` or `[[setup]]`, which may sign in. So is a
+With a local profile, or with none, a sign-in that fails here is also only `NOT CHECKED` when
+the run does something first that may sign in: it copies the sign-in of the
+auth profile (`codex-chatgpt`), or it runs `[[preflight]]` or `[[setup]]`. So is a
 sign-in whose program is not on the `PATH` of the environment, and a failing preflight
 of a cell with an `agent_configuration`: the run installs that before the preflight.
 
@@ -360,6 +361,10 @@ If `ajx status` names a container that is not confirmed removed, run its
 explicitly run `--stages release,render,archive` without `teardown`. Host-located
 cleanup failures do not retain the worker environment when the teardown has no
 environment-located commands.
+
+A stop while `prepare` makes the container waits a few seconds for Docker. When Docker
+gives no answer, `run` and `status` name the container that it may still make, and the
+next run removes it.
 
 Resume never recreates a missing container or silently repeats a task. Changing
 a recorded profile, cell or prompt requires a new output directory. A failed

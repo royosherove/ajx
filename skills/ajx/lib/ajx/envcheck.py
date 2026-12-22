@@ -358,6 +358,11 @@ def stages_sign_in(auth):
     return getattr(type(auth), "prepare", Auth.prepare) is not Auth.prepare
 
 
+def only_the_saved_sign_in_is_missing(auth):
+    """problems() is about a file that a sign-in writes, not about the configuration."""
+    return stages_sign_in(auth) and not Auth.problems(auth)
+
+
 def auth_probe_failure(probe):
     """Why a model identity check fails doctor: how the command ended first, then what it printed."""
     if probe["checked"] and not probe["ok"]:

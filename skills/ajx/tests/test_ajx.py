@@ -1529,8 +1529,7 @@ class DoctorValidateTest(unittest.TestCase):
         code, out = _run_cli(["doctor", str(trial)])
         self.assertEqual(code, 1, out)
         self.assertIn("harness auth identity (model credentials): model-acct", out)
-        self.assertIn("task identity (worker tool shell", out)
-        self.assertIn("FAILED (exit 253)", out)
+        self.assertIn("NOT CHECKED f: task identity. It failed here (exit 253: ", out)  # the preflight may sign in
         self.assertIn("preflight task creds: FAILED", out)
         self.assertIn("NOT READY", out)
 
@@ -1764,6 +1763,64 @@ class DoctorValidateTest(unittest.TestCase):
             code, out = self._doctor_with(image + '[auth.m]\ntype = "own"\n', self.PROFILE_CELL)
             self.assertEqual(code, 4, out)
             self.assertFalse(mark.exists())
+
+    def test_doctor_asks_the_required_tools_of_an_environment_profile(self):
+        body = ('[environments.here]\nbackend = "%s"\n%stools = [{ name = "copy", argv = ["test", "-d", "."] }, '
+                '{ name = "frob", argv = ["ajx-no-such-tool", "--version"]%s }]\n[auth.m]\ntype = "env"\n')
+        code, out = self._doctor_with(body % ("local", "", ""), self.PROFILE_CELL)
+        self.assertEqual(code, 1, out)
+        self.assertIn("    tool copy: ok\n    FAILED required tool frob: exit 127\n", out)
+        code, out = self._doctor_with(body % ("local", "", ", required = false"), self.PROFILE_CELL)
+        self.assertEqual(code, 0, out)
+        self.assertIn("    tool frob: unavailable (exit 127), not required\n", out)
+        code, out = self._doctor_with(body % ("local", "", ""), self.PROFILE_CELL, ["--offline"])
+        self.assertEqual(code, 0, out)
+        self.assertIn("    SKIPPED (--offline) p: tool frob\n", out)
+        from ajx import environments
+        with mock.patch.object(environments.EnvironmentRunner, "doctor", lambda self, ctx=None: {"status": "available"}):
+            code, out = self._doctor_with(body % ("container", 'image = "sha256:%s"\n' % ("a" * 64), ""), self.PROFILE_CELL)
+        self.assertEqual(code, 4, out)
+        self.assertIn("    WARNING NOT CHECKED p: tool frob. It runs inside the container", out)
+
+    def test_doctor_does_not_blame_a_sign_in_that_a_step_of_the_trial_may_make(self):
+        who = 'identity_cmd = ["sh", "-c", "exit 3"]\n'
+        body = 'identity_cmd = "exit 5"\n%s[auth.m]\ntype = "env"\n' + who
+        step = '[[%s]]\nrun = "true"\n'
+        for key in ("setup", "preflight"):
+            code, out = self._doctor_with(body % (step % key))
+            self.assertEqual(code, 4, out)
+            for what in ("model sign-in. It failed here (exit 3)", "task identity. It failed here (exit 5)",
+                         "task identity in the verify/teardown shell. It failed here (exit 5)"):
+                self.assertIn(f"    WARNING NOT CHECKED f: {what}, but a run first does [[{key}]], which may sign in. ", out)
+        for steps in ("", '[[teardown]]\nrun = "true"\n'):
+            code, out = self._doctor_with(body % steps)
+            self.assertEqual(code, 1, out)
+            self.assertIn("    FAILED model identity check: exit 3\n", out)
+
+        # The reporter works on this machine: a step inside an environment does not sign it in.
+        body = ('%s[environments.here]\nbackend = "local"\n[auth.m]\ntype = "env"\n[auth.r]\ntype = "env"\n' + who +
+                '[reporter]\nharness = "claude-code"\nauth = "r"\n')
+        for steps, cells, want in ((step % "setup", self.PROFILE_CELL, 1),
+                                   (step % "setup" + 'location = "host"\n', self.PROFILE_CELL, 4),
+                                   (step % "setup", '[[cells]]\nid = "f"\nharness = "fake"\nauth = "m"\n', 4)):
+            code, out = self._doctor_with(body % steps, cells)
+            self.assertEqual(code, want, out)
+            self.assertIn("    WARNING NOT CHECKED reporter: model sign-in. It failed here (exit 3), but" if want == 4 else
+                          "    PROBLEMS: ['model identity check failed: exit 3']\n", out)
+
+    def test_doctor_does_not_blame_a_saved_sign_in_that_a_step_may_write(self):
+        body = '%s[auth.m]\ntype = "codex-chatgpt"\n%s' + f'codex_home = "{self.tmp / "no-codex"}"\n'
+        cell = '[[cells]]\nid = "c"\nharness = "codex"\nauth = "m"\nconfig = "%s"\n'
+        codex = plugins.get("harness", "codex")
+        with mock.patch.object(codex, "available", lambda self: True), \
+                mock.patch.object(codex, "version_probe", lambda self: unchecked_probe("x")):
+            for setup, env, config, want in (('[[setup]]\nrun = "true"\n', "", "user", 4), ("", "", "user", 1),
+                                             ('[[setup]]\nrun = "true"\n', "", "clean", 1),  # prepare copies it before setup
+                                             ('[[setup]]\nrun = "true"\n', 'env = { A = "${AJX_NOT_SET}" }\n', "user", 1)):
+                code, out = self._doctor_with(body % (setup, env), cell % config)
+                self.assertEqual(code, want, out)
+                self.assertIn("NOT CHECKED c: saved sign-in. It failed here (no codex login found at" if want == 4 else
+                              "    PROBLEMS: ['no codex login found at", out)
 
     def test_doctor_does_not_take_this_machine_for_the_docker_runner(self):
         code, out = self._doctor_with('[runner]\ntype = "docker"\nimage = "example/none:1"\n[auth.m]\ntype = "env"\n'
