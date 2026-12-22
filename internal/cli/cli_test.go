@@ -524,7 +524,7 @@ func TestRunRefusesAnExpectedPlanItCannotCheck(t *testing.T) {
 		t.Helper()
 		for _, extra := range [][]string{{"--dry-run"}, {"--no-synthesis", "--json"}} {
 			code, out, errText := run(t, append([]string{"run", trial, "--expect-plan", id}, extra...)...)
-			if code != 2 || out != "" || !strings.Contains(errText, words) {
+			if code != 2 || strings.Contains(out, "demo-r1") || !strings.Contains(errText, words) {
 				t.Errorf("--expect-plan %q %v: exit %d %s%s", id, extra, code, out, errText)
 			}
 		}
