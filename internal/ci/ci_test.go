@@ -53,6 +53,7 @@ type attempt struct {
 	teardown string // ok | auth_errors | ""
 	errStage string
 	authErrs bool
+	exitCode int // of the worker
 }
 
 func fakeRun(attempts map[string]attempt, err error) func(context.Context, util.M, runner.MatrixOpts, *runner.MatrixLock) (util.M, error) {
@@ -74,7 +75,7 @@ func fakeRun(attempts map[string]attempt, err error) func(context.Context, util.
 			if a.errStage != "" {
 				stages[a.errStage] = util.M{"status": "error", "error": "RuntimeError: boom"}
 			}
-			st := util.M{"stages": stages, "journey_provenance": "reconstructed", "execute": util.M{"started_at": "2026-01-01T00:00:00Z", "stopped_at": "2026-01-01T00:00:05Z"}}
+			st := util.M{"stages": stages, "journey_provenance": "reconstructed", "execute": util.M{"started_at": "2026-01-01T00:00:00Z", "stopped_at": "2026-01-01T00:00:05Z", "exit_code": a.exitCode}}
 			if a.teardown != "" {
 				st["teardown"] = util.M{"status": a.teardown}
 			}
@@ -151,6 +152,27 @@ func TestPassedOnlyWhenEveryPlannedRunVerified(t *testing.T) {
 	}
 	if util.Get(res, "plan", "sha256") == nil || util.Get(res, "trial", "sha256") == nil {
 		t.Fatalf("hashes missing: %v %v", res["plan"], res["trial"])
+	}
+}
+
+// The result names no plan id for a plan too large to fingerprint: the same id would stand for changed files.
+func TestAPlanTooLargeToFingerprintHasNoID(t *testing.T) {
+	trial := writeTrial(t, 1, oneCheck)
+	dir := filepath.Dir(trial)
+	data, _ := os.ReadFile(trial)
+	os.WriteFile(trial, []byte(strings.Replace(string(data), "[task]\n", "[task]\nfixture_dir = \"fixture\"\n", 1)), 0o644)
+	os.Mkdir(filepath.Join(dir, "fixture"), 0o755)
+	for i := 0; i < 2001; i++ {
+		os.WriteFile(filepath.Join(dir, "fixture", fmt.Sprint(i)), nil, 0o644)
+	}
+	var said []string
+	code, res, _ := evaluate(t, Options{Trial: trial, Say: func(line string) { said = append(said, line) }}, hooks(0, fakeRun(map[string]attempt{
+		"a-r1": {outcome: "succeeded", teardown: "ok"}, "b-r1": {outcome: "succeeded", teardown: "ok"}}, nil)))
+	if sha, given := util.Map(res["plan"])["sha256"]; code != ExitPassed || !given || sha != nil {
+		t.Fatalf("exit %d, plan %v, %s", code, res["plan"], codes(res))
+	}
+	if text := strings.Join(said, "\n"); !strings.Contains(text, "ci: validate ok (2 run(s) planned, no plan id: ") {
+		t.Fatalf("said %s", text)
 	}
 }
 
@@ -502,5 +524,41 @@ func TestOutputBesideALinkToTheTrialIsAccepted(t *testing.T) {
 	s := New(Options{Trial: link, Output: other}, hooks(0, run))
 	if code := s.Run(context.Background()); !ran || code == ExitInvalid {
 		t.Fatalf("ran %v code %d reasons %s", ran, code, codes(s.Result()))
+	}
+}
+
+// TestAWorkerThatFailedIsNeverPassed: its checks can hold on the starting
+// files, so the decision has no evidence, whatever the policy tolerates.
+func TestAWorkerThatFailedIsNeverPassed(t *testing.T) {
+	dead := attempt{outcome: "succeeded", teardown: "ok", exitCode: 1}
+	good := attempt{outcome: "succeeded", teardown: "ok"}
+	trial := writeTrial(t, 2, oneCheck)
+	for _, rate := range []float64{1, 0.5, 0} {
+		attempts := map[string]attempt{"a-r1": good, "a-r2": dead, "b-r1": good, "b-r2": good}
+		code, result, junit := evaluate(t, Options{Trial: trial, MinSuccessRate: &rate}, hooks(0, fakeRun(attempts, nil)))
+		if code != ExitInconclusive || !strings.Contains(codes(result), "worker_failed/inconclusive") {
+			t.Fatalf("rate %v: exit %d, reasons %s", rate, code, codes(result))
+		}
+		run := util.M{}
+		for _, r := range util.Maps(result["runs"]) {
+			if r["run_id"] == "a-r2" {
+				run = r
+			}
+		}
+		if run["outcome"] != "worker_failed" || util.Get(run, "verification", "outcome") != "worker_failed" ||
+			util.Int(util.Get(run, "verification", "passed"), 0) != 1 || run["worker_problem"] != "the worker exited with an error (exit 1)" {
+			t.Fatalf("run %v", run)
+		}
+		if !strings.Contains(junit, `<error type="worker_failed" message="the worker exited with an error (exit 1); the checks passed`) {
+			t.Fatalf("junit does not name the worker:\n%s", junit)
+		}
+		if md := SummaryMarkdown(result); !strings.Contains(md, "the worker exited with an error (exit 1)") || !strings.Contains(md, "3 of 4 runs passed") {
+			t.Fatalf("summary:\n%s", md)
+		}
+	}
+	attempts := map[string]attempt{"a-r1": {outcome: "failed", teardown: "ok", exitCode: 1}, "b-r1": good}
+	code, _, junit := evaluate(t, Options{Trial: writeTrial(t, 1, oneCheck)}, hooks(0, fakeRun(attempts, nil)))
+	if code != ExitFailed || !strings.Contains(junit, "check(s) passed; the worker exited with an error (exit 1)") {
+		t.Fatalf("a failed check after a failed worker: exit %d\n%s", code, junit)
 	}
 }

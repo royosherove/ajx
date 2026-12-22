@@ -635,7 +635,10 @@ func BuildDigest(sp, cell, state, tel, verify, environment M, o DigestOpts) stri
 		lines = append(lines, "## Reporter verification (run by ajx AFTER the task agent stopped; not done by the task agent)", "")
 		if checks := util.Maps(verify["checks"]); len(checks) > 0 {
 			lines = append(lines, fmt.Sprintf("Result: %s/%s checks passed -> %s", number(verify["passed"]),
-				number(verify["total"]), spec.PyStr(verify["outcome"])))
+				number(verify["total"]), spec.PyStr(envcheck.TaskOutcome(verify["outcome"], state))))
+			if problem := envcheck.WorkerProblem(state); problem != "" {
+				lines = append(lines, "Note: "+problem+"; a check that passes does not show that the worker did the task.")
+			}
 			lines = append(lines, "")
 			for _, c := range checks {
 				mark := "FAIL"
