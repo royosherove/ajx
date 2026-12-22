@@ -20,6 +20,7 @@ import os
 import re
 from pathlib import Path
 
+from .envcheck import task_outcome
 from .export import ExportError, load_rules, rewrite_paths
 
 ASK_ID = re.compile("ASK-[0-9]{1,9}")
@@ -967,7 +968,7 @@ def ask_issue(run_dir, ask_id, *, home=None):
     stop = _str(run.get("task_stop_reason")) or _str(execute.get("stop_reason"))
     if stop and stop != "completed":
         w.add(f"Note: the agent's run did not complete (stop reason {w.span(stop)}), so the evidence may be partial.\n")
-    verified = _str(run.get("task_outcome_verified"))
+    verified = _str(task_outcome(run.get("task_outcome_verified"), state))
     if verified and verified != "succeeded":
         w.add(f"Note: the task's verified outcome was {w.span(verified)}.\n")
 
