@@ -654,7 +654,7 @@ type testServer struct {
 
 func newTestServer(t *testing.T, pace string) *testServer {
 	d := newDemo(t, pace)
-	s, err := newServer(d.trial, 0, 0)
+	s, err := newServer(d.trial, 0, 0, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1385,7 +1385,7 @@ func TestRestartRefusesAPlanTooLargeToApproveBeforeTheStop(t *testing.T) {
 
 func TestShutdownStopsTheServerButNotRuns(t *testing.T) {
 	d := newDemo(t, "0")
-	s, err := newServer(d.trial, 0, 0)
+	s, err := newServer(d.trial, 0, 0, false)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -43,6 +43,18 @@ private key. Run it again to reuse the server and print the link again. Use `--n
 the link only, or `--foreground` to keep the server in the terminal until Ctrl-C.
 The server stops after 30 idle minutes, or with `ajx console stop trials/my-cli`.
 
+A console kept in the terminal is a console like any other. `ajx console list` shows it with its
+folder and link, whatever folder the terminal stood in, and `ajx console stop` and
+`ajx console stop --all` stop it. The 30 idle minutes end it too. When it stops, the terminal
+prints `AJX Console stopped; runs keep going.` and the command exits with code 0. In the process
+table it reads `ajx console serve <absolute trial file> --port N --foreground`.
+
+One trial has one console. When one already serves the trial, `ajx console open` starts no second
+server, with `--foreground` too: it prints the link again, says where the console runs
+(`Already running in the background (pid N)` or `Already running in a terminal (pid N)`) and exits
+with code 0. With `--foreground` it adds `Not started in this terminal: one trial has one console.
+Stop that one first to serve here.`
+
 Closing the page, the terminal or the chat never stops a run. Runs started from the page use the
 environment of the process that opened the console, including its credential variables.
 
@@ -247,7 +259,8 @@ no signal is sent and the command exits with code 2:
   `.ajx-console/server.json` whose process id now belongs to something else): `console: ... named process <pid>, which is not this trial's console.
   No signal was sent and the stale file was removed. ...`
 - The process is a console, but not provably this folder's (another folder's, or one that does
-  not answer and runs in the foreground, was started with a relative path, or was moved), or `ps`
+  not answer and was started by hand with a relative path, was started in the foreground by an
+  ajx older than this rule, or was moved), or `ps`
   cannot be run or says nothing about it: `console: ... names process
   <pid>, which could not be proven to be this trial's console ... No signal was sent and the file
   was kept. ...` Find it with `ajx console list`.
@@ -274,7 +287,10 @@ output on stdout: no `stopped N console(s)` line follows it.
 `ajx console list` and `--all` take a process for a console only when it is yours and either its
 command line is a console's word for word (a program named `ajx`, alone or as the script file of a
 Python, then `console serve`), or the folder it names has a `server.json` for it and it passes the proof
-above. A shell wrapper, an editor or a search whose command line only shows those words is never
+above. A console kept in a terminal (`--foreground`) has such a command line too. A console
+started in the foreground by an older ajx reads `ajx console open ...` there and is not listed:
+stop it with Ctrl-C or `ajx console stop <trial>`. A shell wrapper, an editor or a search whose
+command line only shows those words is never
 listed or signalled, and neither is another user's console. `--all` looks each console up again
 just before its signal. One that has ended by then is counted on a line of its own
 (`1 console(s) had already ended`). One that could not be stopped does not keep the rest from being
@@ -342,7 +358,7 @@ The console keeps its state in `<trial-dir>/.ajx-console/`:
 - `actions.jsonl`: the journal
 - `readiness.json`: the last readiness check
 - `agent.json`: the agent's last check-in
-- `server.json`: the port and the page key, mode 0600
+- `server.json`: the port and the page key, mode 0600; `foreground: true` when the console holds a terminal
 - `logs/`: output of the commands the console started
 
 None of this is given to the worker: the fixture copy leaves every folder named `.ajx-console`

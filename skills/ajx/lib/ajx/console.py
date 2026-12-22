@@ -2412,8 +2412,9 @@ class _LoopbackServer(http.server.ThreadingHTTPServer):
         self.server_name, self.server_port = self.server_address[:2]
 
 
-def make_server(trial, port=0, idle=IDLE_SECONDS):
-    """(httpd, app, info) bound to 127.0.0.1; `serve` runs it until shutdown or idle."""
+def make_server(trial, port=0, idle=IDLE_SECONDS, foreground=False):
+    """(httpd, app, info) bound to 127.0.0.1; `serve` runs it until shutdown or idle. `foreground`: it
+    holds a terminal (`console open --foreground`), and server.json says so."""
     trial = trial_file(trial)
     app = App(trial, secrets.token_urlsafe(24), idle)
     httpd = _LoopbackServer(("127.0.0.1", int(port)), _handler(app))
@@ -2423,14 +2424,16 @@ def make_server(trial, port=0, idle=IDLE_SECONDS):
     url = f"http://127.0.0.1:{app.port}/#token={app.token}"
     info = {"pid": os.getpid(), "port": app.port, "token": app.token, "url": url, "started_at": now(),
             "trial": str(trial)}
+    if foreground:
+        info["foreground"] = True
     _write_private(_server_path(trial), info)
     record(trial, "console", "console_started", port=app.port)
     return httpd, app, info
 
 
-def serve(trial, port=0, open_browser=False, idle=IDLE_SECONDS, announce=print):
+def serve(trial, port=0, open_browser=False, idle=IDLE_SECONDS, announce=print, foreground=False):
     trial = trial_file(trial)
-    httpd, app, info = make_server(trial, port, idle)
+    httpd, app, info = make_server(trial, port, idle, foreground)
     url = info["url"]
 
     def shutdown(*_):
@@ -2460,6 +2463,28 @@ def serve(trial, port=0, open_browser=False, idle=IDLE_SECONDS, announce=print):
             _server_path(trial).unlink(missing_ok=True)
         record(trial, "console", "console_stopped")
     return 0
+
+
+def foreground_argv(trial, port=0, open_browser=False, launcher=AJX_BIN):
+    """The command that serves trial (an absolute trial file) in the terminal: the `console serve` line
+    of a background console plus --foreground. `console open --foreground` becomes this command, so the
+    process table shows a foreground console as it shows any other, with an absolute trial path, and
+    list, stop and stop --all need no second rule. `launcher` is the Python launcher that runs now (in a
+    release install that is bin/ajx-python; bin/ajx is the native program there)."""
+    return [sys.executable, *_interpreter_flags(), str(launcher), "console", "serve", str(trial),
+            "--port", str(port), "--foreground", *(["--open"] if open_browser else [])]
+
+
+def _interpreter_flags():
+    """The flags this Python was started with that say what it may load or write (-I, or -E -s -P,
+    and -B): the console that goes on in the terminal keeps them."""
+    flags = sys.flags
+    if flags.isolated:
+        keep = ["-I"]
+    else:
+        keep = [flag for flag, on in (("-E", flags.ignore_environment), ("-s", flags.no_user_site),
+                                      ("-P", getattr(flags, "safe_path", False))) if on]
+    return keep + (["-B"] if flags.dont_write_bytecode else [])
 
 
 _SPAWNED = {}  # servers this process started, so it can reap them when it stops one
