@@ -463,17 +463,30 @@ harness = "quick"
         sigs = (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)
         for sig in sigs:
             self.addCleanup(signal.signal, sig, signal.signal(sig, stop))
-        real = signal.signal
+        real, calls = signal.signal, []
 
         def put_back(sig, handler):
             real(sig, handler)
-            if handler is stop:
+            calls.append(sig)
+            if handler is stop and sig == sigs[0]:  # back already, the other two are not
                 os.kill(os.getpid(), sig)
                 time.sleep(0.01)
 
-        with mock.patch.object(util.signal, "signal", side_effect=put_back), self.assertRaises(KeyboardInterrupt):
-            run_shell("true", self.tmp)
-        self.assertEqual([signal.getsignal(sig) for sig in sigs], [stop] * 3)
+        def took_by_another_thread(sig, handler):
+            real(sig, handler)
+            calls.append(sig)
+            if handler is stop:
+                raise KeyboardInterrupt
+
+        for restore in (put_back, took_by_another_thread):
+            with self.subTest(restore=restore.__name__):
+                calls.clear()
+                with mock.patch.object(util.signal, "signal", side_effect=restore), \
+                        self.assertRaises(KeyboardInterrupt):
+                    run_shell("true", self.tmp)
+                self.assertEqual([signal.getsignal(sig) for sig in sigs], [stop] * 3)
+                self.assertEqual(len(calls), 6, "each handler is set once and put back once, whatever arrives")
+                self.assertEqual(signal.pthread_sigmask(signal.SIG_BLOCK, ()), set())
 
     def test_a_parallel_run_stopped_during_the_worker_cleans_up(self):
         self._parallel_run_stopped(signal.SIGTERM, worker=f"echo $$ >> @PIDS@; exec {NAP}")

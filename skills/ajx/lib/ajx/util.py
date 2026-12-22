@@ -331,7 +331,7 @@ def _noted_stops():
                     raise SystemExit(128 + signum)
                 handler(signum, frame)
             except BaseException as stop:  # noqa: BLE001  (raised by raise_noted)
-                noted.append(stop)
+                noted[:] = noted or [stop]  # one is enough
         return note
 
     def raise_noted():
@@ -347,13 +347,15 @@ def _noted_stops():
                     signal.signal(sig, noting(handler))
         yield raise_noted
     finally:
-        while replaced:
-            try:
-                sig = next(iter(replaced))
-                signal.signal(sig, replaced[sig])
-                del replaced[sig]
-            except BaseException as stop:  # noqa: BLE001  (a stop on a handler that is back already)
-                noted.append(stop)
+        if replaced:
+            # Held back until every handler is back, so a stop cannot cut this short. Each step runs once.
+            held = signal.pthread_sigmask(signal.SIG_BLOCK, replaced)
+            for sig, handler in replaced.items():
+                try:
+                    signal.signal(sig, handler)
+                except BaseException as stop:  # noqa: BLE001  (one that another thread took; the handler is back)
+                    noted[:] = noted or [stop]
+            signal.pthread_sigmask(signal.SIG_SETMASK, held)
     raise_noted()
 
 
