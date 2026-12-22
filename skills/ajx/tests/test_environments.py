@@ -1113,7 +1113,7 @@ class PoolThreadStopTest(unittest.TestCase):
                 envmod._tail_process(["sleep", "30"], "/", 60, dict(os.environ))
             except KeyboardInterrupt:
                 seen.append("cut")
-            seen.append(envmod._tail_process(["true"], "/", 60, dict(os.environ))["exit_code"])
+            seen.append(envmod._tail_process(["sleep", "0.5"], "/", 60, dict(os.environ))["exit_code"])
 
         thread = threading.Thread(target=attempt)
         thread.start()

@@ -827,7 +827,8 @@ class Run:
         in_container = self._in_container() and self._teardown_in_environment()
         try:
             # A stop cuts a teardown in a container also in a parallel run: its container is removed next.
-            with nullcontext() if in_container else stop_waits():
+            # One that came before the teardown began does not cut it.
+            with nullcontext() if in_container and not stop_requested() else stop_waits():
                 try:
                     self._stop_runner_worker()
                 except RuntimeError:
@@ -1003,7 +1004,7 @@ class Run:
             self.save()
         if self._released():
             self.log(f"[{self.run_id}] container {self.state['environment'].get('name')} is removed")
-        elif left := render.left_container(self.state):
+        elif left := render.left_container(self.state, self.run_id):
             self.log(f"[{self.run_id}] {left}")
 
     def stage_release(self):

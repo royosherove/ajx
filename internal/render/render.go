@@ -36,7 +36,7 @@ var Stages = []string{"prepare", "execute", "verify", "teardown", "normalize", "
 
 // LeftContainer names the container a run could not confirm removed, and the
 // one command that removes it. "" when there is none, or it is kept on purpose.
-func LeftContainer(state M) string {
+func LeftContainer(state M, runID string) string {
 	environment, cleanup := rec(state["environment"]), rec(state["environment_cleanup"])
 	name := util.S(environment["name"])
 	if name == "" || len(cleanup) == 0 || cleanup["confirmed"] == true || cleanup["status"] == "deferred_teardown" {
@@ -50,7 +50,7 @@ func LeftContainer(state M) string {
 		docker += " --host " + util.ShellQuote(host)
 	}
 	return "container " + name + " is not confirmed removed and may still run: remove it with `" + docker + " rm -f " + name +
-		"`, or run the trial again: ajx then tries again"
+		"`, or let ajx try again: `ajx run <trial> --runs " + runID + "`"
 }
 
 const containerGone = "its container is removed, so the commands that ran in it cannot be repeated"

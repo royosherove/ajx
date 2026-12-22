@@ -138,9 +138,20 @@ type runRow struct {
 	authErrs []string
 	teardown string
 	bad      bool
-	redo     bool // its cleanup problem can be redone with --stages teardown
+	note     string // why it is bad, when no mark says so
+	redo     bool   // its cleanup problem can be redone with --stages teardown
 	liveness string
 	started  bool // a stage has a status, or the state records an attempt
+}
+
+// reportCut: an interruption was cleaned up, and the report still waits for a run.
+func reportCut(row runRow) bool {
+	for _, status := range row.stages {
+		if status == "running" {
+			return false
+		}
+	}
+	return util.Truthy(row.state["interruption_cleanup"]) && row.stages["execute"] != nil && row.stages["render"] != "done"
 }
 
 // damagedRun is the refusal for a run folder that started and lost its state.
@@ -231,7 +242,11 @@ func readRun(d string) (runRow, []string, error) {
 			row.bad = true
 		}
 	}
-	if left := render.LeftContainer(row.state); left != "" {
+	if !row.bad && reportCut(row) {
+		row.bad = true
+		row.note = filepath.Base(d) + ": stopped before its report was written; run the trial again to finish it"
+	}
+	if left := render.LeftContainer(row.state, filepath.Base(d)); left != "" {
 		cleanup = append(cleanup, filepath.Base(d)+": "+left)
 	}
 	verify := util.ReadMap(filepath.Join(d, "verify.json"))
@@ -253,6 +268,9 @@ func readRun(d string) (runRow, []string, error) {
 func countBad(rows []runRow) int {
 	n := 0
 	for _, r := range rows {
+		if r.note != "" {
+			n++
+		}
 		for i, s := range runner.Stages {
 			v := util.S(r.stages[s])
 			if v == "error" || v == "interrupted" || (r.marks[i] == "AUTH" || r.marks[i] == "FAIL" || r.marks[i] == "SKIP") ||
@@ -321,6 +339,9 @@ func status(path string, tail int, _ bool) (int, error) {
 			}
 			outf("  %s: started %s; elapsed %s (runner: %s)\n",
 				util.S(active["stage"]), util.Str(util.Or(active["started_at"], "unknown")), elapsed, row.liveness)
+		}
+		if row.note != "" {
+			outln("  " + row.note)
 		}
 	}
 	for _, line := range cleanup {

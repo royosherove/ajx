@@ -801,13 +801,13 @@ an environment profile: `--stages teardown,release,render,archive`).
 
 When the cut `[[teardown]]` ran in a container environment, ajx then removes that
 attempt's container, found by its owner label. A further signal does not cut the
-removal, and a Docker that does not answer holds ajx up for about 15 seconds at
-most. The commands that ran in the container cannot be repeated after that, so the
+removal, and a Docker that does not answer holds ajx up for half a minute at most. The commands that ran in the container cannot be repeated after that, so the
 cleanup stays `unfinished`: check by hand for what the task created outside the
 container. If the removal is not confirmed, `run` and `status` name the container
 and print the `docker rm -f` command for it. A plain rerun then does nothing for
 that attempt but try the removal again: it starts no worker and calls no model.
-Once the container is gone, the next plain run finishes the report.
+Once the container is gone, the next plain run finishes the report; to get a report
+while Docker stays away, name the stages: `--stages normalize,extract,measure,render`.
 
 ## Shell completion
 

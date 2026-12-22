@@ -96,7 +96,7 @@ func (r *EnvironmentRunner) realDocker(args []string, handle util.M, timeout flo
 	if r.hurried > 0 {
 		timeout = min(timeout, r.hurried)
 	}
-	result, err := runManagement(argv, env, timeout, args[0])
+	result, err := runManagement(argv, env, timeout, args[0], r.shielded)
 	if err != nil && r.hurried > 0 {
 		r.hurried = silentDocker
 	}
@@ -110,7 +110,7 @@ const (
 	silentDocker  = 2
 )
 
-func runManagement(argv []string, env map[string]string, timeout float64, verb string) (DockerResult, error) {
+func runManagement(argv []string, env map[string]string, timeout float64, verb string, shielded bool) (DockerResult, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), time.Duration(timeout*float64(time.Second)))
 	defer cancel()
 	cmd := exec.CommandContext(ctx, argv[0], argv[1:]...)
@@ -119,7 +119,7 @@ func runManagement(argv []string, env map[string]string, timeout float64, verb s
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
 	cmd.WaitDelay = time.Second
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true} // a terminal's Ctrl-C must not cut a removal
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: shielded} // a terminal's Ctrl-C must not cut a removal
 	err := cmd.Run()
 	if ctx.Err() == context.DeadlineExceeded {
 		return DockerResult{}, envError("Docker " + verb + " unavailable (TimeoutExpired); " +

@@ -251,7 +251,7 @@ def teardown_problem(status, state):
     return TEARDOWN_PROBLEMS[status] + (f"; {_CONTAINER_GONE}" if teardown_gone(state) else "")
 
 
-def left_container(state):
+def left_container(state, run_id):
     """Names the container a run could not confirm removed, and the one command that removes it.
     "" when there is none, or it is kept on purpose."""
     environment, cleanup = state.get("environment") or {}, state.get("environment_cleanup") or {}
@@ -263,7 +263,7 @@ def left_container(state):
     host = environment.get("docker_host")
     docker = "docker" if host in (None, "", "unix:///var/run/docker.sock") else f"docker --host {shlex.quote(host)}"
     return (f"container {name} is not confirmed removed and may still run: remove it with `{docker} rm -f {name}`, "
-            "or run the trial again: ajx then tries again")
+            f"or let ajx try again: `ajx run <trial> --runs {run_id}`")
 
 
 def teardown_record(state, spec):

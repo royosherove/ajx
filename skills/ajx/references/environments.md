@@ -328,7 +328,7 @@ keeps its original expiry deadline and is never restarted or recreated for a
 retry. A teardown that a signal cut (Ctrl-C, the console's Stop) is different: ajx
 removes the container at once, and the commands that ran in it cannot be repeated.
 If `ajx status` names a container that is not confirmed removed, run its
-`docker rm -f` command or run the trial again. To discard the environment while leaving task cleanup recorded as failed,
+`docker rm -f` command or the `ajx run` command beside it. To discard the environment while leaving task cleanup recorded as failed,
 explicitly run `--stages release,render,archive` without `teardown`. Host-located
 cleanup failures do not retain the worker environment when the teardown has no
 environment-located commands.

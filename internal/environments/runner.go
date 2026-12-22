@@ -46,6 +46,7 @@ type EnvironmentRunner struct {
 	preparationFailed bool
 	creationFailure   util.M
 	released          bool
+	shielded          bool    // from an interruption or the start of a removal: Docker commands get their own session
 	hurried           float64 // after an interruption: the most seconds one Docker command may take (0: no such limit)
 	dockerBinary      string
 	coordinatorPath   string
@@ -1433,7 +1434,7 @@ func (r *EnvironmentRunner) ShellChecked(command string, ctx *plugin.Ctx, timeou
 	}
 	if err != nil {
 		if util.Interrupted(err) || ctx.Context().Err() != nil {
-			r.hurried = hurriedDocker
+			r.hurried, r.shielded = hurriedDocker, true
 		}
 		if r.backend == "container" {
 			r.self().Abort(ctx)
@@ -1851,7 +1852,7 @@ func (r *EnvironmentRunner) release(ctx *plugin.Ctx) (util.M, error) {
 	if err != nil {
 		return nil, err
 	}
-	r.freshOwner = ""
+	r.freshOwner, r.shielded = "", true
 	if r.backend == "local" {
 		if _, err := os.Stat(r.markerPath(ctx, handle)); err == nil {
 			if err := r.writeMarker(ctx, handle, "released", false); err != nil {

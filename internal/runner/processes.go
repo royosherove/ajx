@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 
 	"github.com/royosherove/ajx/internal/plugin"
+	"github.com/royosherove/ajx/internal/render"
 	"github.com/royosherove/ajx/internal/util"
 )
 
@@ -116,20 +117,20 @@ func (r *Run) setupStarted() bool {
 }
 
 func (r *Run) cleanupFailedPrepare(keep bool) error {
-	if r.setupStarted() && (r.Status("teardown") != "done" || util.Get(r.State, "teardown", "status") != "ok") {
-		if err := r.safeOrStop("teardown", keep); err != nil {
+	if r.setupStarted() && !render.TeardownGone(r.State) && (r.Status("teardown") != "done" || util.Get(r.State, "teardown", "status") != "ok") {
+		if err := r.safeOrInterrupt("teardown", keep); err != nil {
 			return err
 		}
 	}
 	if !keep && !r.done("archive") {
-		return r.safeOrStop("archive", keep)
+		return r.safeOrInterrupt("archive", keep)
 	}
 	return nil
 }
 
-// safeOrStop is safe, and an interruption takes the cleanup path of any other
+// safeOrInterrupt is safe, and an interruption takes the cleanup path of any other
 // stage: a cut teardown must not leave the environment behind.
-func (r *Run) safeOrStop(stage string, keep bool) error {
+func (r *Run) safeOrInterrupt(stage string, keep bool) error {
 	err := r.safe(stage)
 	if util.Interrupted(err) {
 		return r.handleInterrupt(stage, keep)
@@ -141,11 +142,11 @@ func (r *Run) safeOrStop(stage string, keep bool) error {
 // an interrupted run left behind: no worker, no narration, no report.
 func (r *Run) removeOwedContainer(keep bool) error {
 	r.Log(fmt.Sprintf("[%s] an interrupted run did not confirm that its container is gone; this run only cleans up", r.RunID))
-	if err := r.safeOrStop("release", keep); err != nil {
+	if err := r.safeOrInterrupt("release", keep); err != nil {
 		return err
 	}
 	if !keep && cleanupConfirmed(r.State) && !r.done("archive") {
-		if err := r.safeOrStop("archive", keep); err != nil {
+		if err := r.safeOrInterrupt("archive", keep); err != nil {
 			return err
 		}
 	}

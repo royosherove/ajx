@@ -140,4 +140,14 @@ func TestTeardownCutAfterAFailedSetupRemovesItsContainer(t *testing.T) {
 	if s.releases != 1 || !cleanupConfirmed(r.State) || r.Status("teardown") != "interrupted" || r.Status("execute") != "" {
 		t.Fatalf("releases=%d %v", s.releases, statuses(r.State))
 	}
+	// Its commands cannot run again: a rerun does not try, and nothing holds the folders back.
+	again := freshRun(t, sp)
+	inBox(t, again, boxRemoved)
+	again.Override["teardown"] = func(*Run) error { t.Error("teardown repeated without its container"); return nil }
+	if _, err := again.Go(context.Background(), nil, false); err != nil {
+		t.Fatal(err)
+	}
+	if util.Get(again.State, "teardown", "status") != "unfinished" || !again.done("archive") {
+		t.Fatalf("%v %v", statuses(again.State), again.State["teardown"])
+	}
 }

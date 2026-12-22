@@ -1279,9 +1279,18 @@ func (r *Run) logContainer() {
 	if !r.inContainer() || !util.Truthy(r.State["environment"]) {
 		return
 	}
+	cleanup := util.Map(r.State["environment_cleanup"])
+	if len(cleanup) == 0 || cleanup["status"] == "deferred_teardown" && r.Status("teardown") == "interrupted" {
+		// The removal never began. Without a record nothing would name the container.
+		r.State["environment_cleanup"] = M{"status": "interrupted", "confirmed": false, "backend": "container",
+			"name": util.Get(r.State, "environment", "name"), "error": "stopped before the container was removed"}
+		if err := r.save(); err != nil {
+			r.Log(fmt.Sprintf("[%s] %v", r.RunID, err))
+		}
+	}
 	if cleanupConfirmed(r.State) {
 		r.Log(fmt.Sprintf("[%s] container %s is removed", r.RunID, util.S(util.Get(r.State, "environment", "name"))))
-	} else if left := render.LeftContainer(r.State); left != "" {
+	} else if left := render.LeftContainer(r.State, r.RunID); left != "" {
 		r.Log(fmt.Sprintf("[%s] %s", r.RunID, left))
 	}
 }
@@ -1465,7 +1474,7 @@ func (r *Run) stageArchive() error {
 	if err := r.ensureWorkerStopped(); err != nil {
 		return err
 	}
-	if r.setupStarted() && !r.done("prepare") && util.Get(r.State, "teardown", "status") != "ok" {
+	if r.setupStarted() && !r.done("prepare") && util.Get(r.State, "teardown", "status") != "ok" && !render.TeardownGone(r.State) {
 		_ = r.purgeCredentials()
 		return runtimeErr("setup may have changed resources and teardown is not confirmed; retaining original paths for cleanup")
 	}

@@ -117,7 +117,7 @@ import uuid
 from pathlib import Path, PurePosixPath
 
 from .base import Runner
-from .util import check_stop, env_name_matches, now, stop_requested
+from .util import check_stop, env_name_matches, now
 
 
 _NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,63}\Z")
@@ -792,16 +792,13 @@ def _tail_process(argv, cwd, timeout, env):
                threading.Thread(target=read, args=(proc.stderr, tails[1], 4000), daemon=True)]
     for thread in readers:
         thread.start()
-    # In a pool thread a stop is passed on by request_stop(). A command started after the stop is
-    # cleanup, so it runs to its end (as in util.run_shell).
-    check = (lambda: None) if stop_requested() else check_stop
     end = time.monotonic() + timeout
     try:
         while result["exit_code"] is None and not result["timed_out"]:
             try:
                 result["exit_code"] = proc.wait(timeout=max(min(end - time.monotonic(), 0.2), 0))
             except subprocess.TimeoutExpired:
-                check()
+                check_stop()  # a stop passed on to this pool thread, once: cleanup commands run to their end
                 result["timed_out"] = time.monotonic() >= end
     finally:
         # Even after a normal shell exit, do not leave local shell descendants.
@@ -847,6 +844,7 @@ class EnvironmentRunner(Runner):
         self._creation_failure = None
         self._released = False
         self._hurried = None  # after an interruption: the most seconds one Docker command may take
+        self._shielded = False  # from an interruption or the start of a removal: Docker commands get their own session
         self._docker_binary = None
         # PATH is runtime selection, not credential inheritance. Capture before worker execution.
         self._coordinator_path = os.environ.get("PATH", _MANAGER_PATH)
@@ -1034,10 +1032,9 @@ class EnvironmentRunner(Runner):
         if self._hurried:
             timeout = min(timeout, self._hurried)
         try:
-            # A session of its own: a terminal's Ctrl-C must not cut a removal.
             proc = subprocess.run(self._docker_prefix(ctx, handle) + list(args), capture_output=True,
                                   text=True, errors="replace", env=env, stdin=subprocess.DEVNULL, timeout=timeout,
-                                  start_new_session=True)
+                                  start_new_session=self._shielded)  # a terminal's Ctrl-C must not cut a removal
         except (OSError, subprocess.TimeoutExpired) as exc:
             if self._hurried:
                 self._hurried = _SILENT_DOCKER
@@ -1624,7 +1621,7 @@ class EnvironmentRunner(Runner):
                                    ctx["workspace"], timeout, full_env)
         except BaseException as exc:
             if not isinstance(exc, Exception):
-                self._hurried = _HURRIED_DOCKER
+                self._hurried, self._shielded = _HURRIED_DOCKER, True
             if self.backend == "container":
                 self.abort(ctx)
             raise
@@ -1808,7 +1805,7 @@ class EnvironmentRunner(Runner):
     def _release(self, ctx):
         try:
             handle = self._handle(ctx, cleanup=True)
-            self._fresh_owner = None
+            self._fresh_owner, self._shielded = None, True
             if self.backend == "local":
                 marker = self._marker_path(ctx, handle)
                 if marker.exists():
