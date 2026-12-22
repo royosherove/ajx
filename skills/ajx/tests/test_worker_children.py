@@ -75,6 +75,9 @@ class FamilyTest(unittest.TestCase):
         self.tmp = Path(os.path.realpath(holder.name))
         (self.tmp / "family.py").write_text(FAMILY)
         self.records = []
+        shorter = mock.patch.object(worker_owner, "LIMIT_ASK_SECONDS", 1.0)  # for children that ignore TERM
+        shorter.start()
+        self.addCleanup(shorter.stop)
         self.addCleanup(self.stop_records)
 
     def stop_records(self):
@@ -143,7 +146,7 @@ class FamilyTest(unittest.TestCase):
                 self.addCleanup(alike.kill)
                 self.addCleanup(_stop_own_file, self.tmp / f"alike-{follow}")
                 _, other, other_pids = self.start("daemon", f"other-{follow}")  # another attempt at the same time
-                _, record, pids = self.start("session", f"mine-{follow}")
+                _, record, pids = self.start("session", f"mine-{follow}", then=1)
                 worker_owner.stop_recorded(record)
                 self.assertEqual(_gone(_pids(pids), 1), [])
                 self.assertTrue(all(_alive(p) for p in _pids(self.tmp / f"alike-{follow}")))
@@ -165,7 +168,7 @@ class FamilyTest(unittest.TestCase):
                 self.records.append(record)
                 run_streaming(["sh", "-c", "trap 'while :; do kill 0; done' TERM; "
                                f"'{sys.executable}' '{self.tmp}/family.py' stubborn '{pids}' 600 & sleep 600 & wait; wait"],
-                              self.tmp, self.tmp / "o", self.tmp / "e", 2, record=record)
+                              self.tmp, self.tmp / "o", self.tmp / "e", 1.5, record=record)
                 self.assertEqual(len(_pids(pids)), 2)
                 self.assertEqual(_gone(_pids(pids), 1), [])
 
@@ -216,6 +219,7 @@ class FamilyTest(unittest.TestCase):
         self.assertEqual((len(_pids(pids)), _gone(_pids(pids), 1)), (2, []))
 
     def test_a_worker_can_save_its_work_at_the_time_limit(self):
+        worker_owner.LIMIT_ASK_SECONDS = 5.0  # setUp puts it back
         record = self.tmp / "s.json"
         self.records.append(record)
         result = run_streaming(["sh", "-c", "trap 'sleep 2; echo saved > saved; exit 0' TERM; sleep 600 & wait"], self.tmp,
@@ -268,7 +272,8 @@ class RecordTest(unittest.TestCase):
 
     def test_a_record_without_a_pid_is_a_worker_that_never_ran(self):
         # ajx was killed between the record and the pid: the start is granted only after the pid is on record.
-        self.assertTrue(worker_owner.stop_recorded(self.record(pid=0)))
+        with mock.patch.object(worker_owner.time, "monotonic", side_effect=iter(range(0, 100000, 3))):
+            self.assertTrue(worker_owner.stop_recorded(self.record(pid=0)))
         self.assertIs(read_json(self.tmp / "r.json")["stopped"], True)
 
     def test_the_owners_last_word_counts_whatever_the_machine_is_called(self):

@@ -53,44 +53,51 @@ func TestNoDescendantOutlivesTheWorker(t *testing.T) {
 		t.Skip("needs python3")
 	}
 	for _, mode := range []string{"1", "follow"} { // follow: as on macOS, by parent links
-		for name, shape := range familyShapes {
-			t.Run(name+"/"+mode, func(t *testing.T) {
-				root, record, opts := recordedFixture(t)
-				defer func(old string) { guardMode = old }(guardMode)
-				guardMode = mode
-				opts.Env = map[string]string{"PATH": os.Getenv("PATH"), "HOME": root}
-				opts.Grace = 100 * time.Millisecond
-				alike := exec.Command("sleep", "600") // the person's own, same words
-				alike.Dir, alike.SysProcAttr = root, &syscall.SysProcAttr{Setsid: true}
-				if err := alike.Start(); err != nil {
-					t.Fatal(err)
-				}
-				defer func() { _ = alike.Process.Kill(); _ = alike.Wait() }()
-				res, err := RunStreaming(WithProcessRecord(context.Background(), record),
-					[]string{"/bin/sh", "-c", shape + "\nsleep 2; exit 7"}, root,
-					filepath.Join(root, "out"), filepath.Join(root, "err"), time.Minute, opts)
-				if err != nil || Int(res["exit_code"], 0) != 7 {
-					t.Fatalf("%v %v %s", res, err, readText(filepath.Join(root, "err")))
-				}
-				pids := notedPids(t, root)
-				if len(pids) != 1 || !running(pids[0]) {
-					t.Fatalf("what the worker left must stay up for the checks: %v", pids)
-				}
-				if err := StopRecordedProcess(record); err != nil {
-					t.Fatal(err)
-				}
-				if running(pids[0]) {
-					_ = syscall.Kill(pids[0], syscall.SIGKILL)
-					t.Fatal("a process of the worker is left")
-				}
-				if !running(alike.Process.Pid) {
-					t.Fatal("a process that is not the worker's was ended")
-				}
-				if want := runtime.GOOS == "linux" && mode == "1"; RecordedFamilyEnded(record) != want {
-					t.Fatalf("proof %v, want %v", !want, want)
-				}
-			})
-		}
+		t.Run(mode, func(t *testing.T) { // its shapes run side by side and end before the mode changes
+			defer func(old string) { guardMode = old }(guardMode)
+			guardMode = mode
+			t.Run("shapes", func(t *testing.T) { endShapes(t, mode) })
+		})
+	}
+}
+
+func endShapes(t *testing.T, mode string) {
+	for name, shape := range familyShapes {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			root, record, opts := recordedFixture(t)
+			opts.Env = map[string]string{"PATH": os.Getenv("PATH"), "HOME": root}
+			opts.Grace = 100 * time.Millisecond
+			alike := exec.Command("sleep", "600") // the person's own, same words
+			alike.Dir, alike.SysProcAttr = root, &syscall.SysProcAttr{Setsid: true}
+			if err := alike.Start(); err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = alike.Process.Kill(); _ = alike.Wait() }()
+			res, err := RunStreaming(WithProcessRecord(context.Background(), record),
+				[]string{"/bin/sh", "-c", shape + "\nsleep 2; exit 7"}, root,
+				filepath.Join(root, "out"), filepath.Join(root, "err"), time.Minute, opts)
+			if err != nil || Int(res["exit_code"], 0) != 7 {
+				t.Fatalf("%v %v %s", res, err, readText(filepath.Join(root, "err")))
+			}
+			pids := notedPids(t, root)
+			if len(pids) != 1 || !running(pids[0]) {
+				t.Fatalf("what the worker left must stay up for the checks: %v", pids)
+			}
+			if err := StopRecordedProcess(record); err != nil {
+				t.Fatal(err)
+			}
+			if running(pids[0]) {
+				_ = syscall.Kill(pids[0], syscall.SIGKILL)
+				t.Fatal("a process of the worker is left")
+			}
+			if !running(alike.Process.Pid) {
+				t.Fatal("a process that is not the worker's was ended")
+			}
+			if want := runtime.GOOS == "linux" && mode == "1"; RecordedFamilyEnded(record) != want {
+				t.Fatalf("proof %v, want %v", !want, want)
+			}
+		})
 	}
 }
 
