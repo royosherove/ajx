@@ -232,6 +232,9 @@ func doctorCases() []doctorCase {
 		{check: "profile", way: "a host preflight signs in through the workspace", cells: profileCells,
 			task: "identity_cmd = \"test -f signed-in\"\n[[preflight]]\nname = \"login\"\nlocation = \"host\"\nrun = \"touch signed-in\"\n", bins: ok,
 			want: "NOT FULLY CHECKED", code: 4, says: "WARNING NOT CHECKED boxed: task identity. It failed here (exit 1), but a run first does [[preflight]]"},
+		{check: "profile", way: "a preflight uses the folders and caches of the environment", cells: profileCells,
+			task: "[[preflight]]\nname = \"tool\"\nrun = \"set -u; touch $HOME/.local/bin/tool $XDG_DATA_HOME/x $GOPATH/x $TMPDIR/x; echo $GOMODCACHE\"\n",
+			bins: ok, want: "READY", says: "preflight tool: ok\n"},
 		{check: "profile", way: "each cell has its own workspace", cells: profileCells + "\n[[cells]]\nid = \"other\"\nharness = \"claude-code\"\nauth = \"mine\"\n" +
 			"environment = \"here\"\nenv = { OTHER = \"1\" }\n", task: "[[preflight]]\nname = \"clone\"\nrun = \"mkdir project\"\n", bins: ok, want: "READY",
 			says: "preflight clone: ok\n"},

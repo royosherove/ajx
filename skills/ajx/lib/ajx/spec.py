@@ -421,6 +421,12 @@ def environment_for(spec, cell):
     return None
 
 
+# Point package managers at the per-run cache when trial.cache = "isolated".
+CACHE_VARS = ("npm_config_cache", "YARN_CACHE_FOLDER", "PNPM_STORE_DIR", "UV_CACHE_DIR",
+              "PIP_CACHE_DIR", "POETRY_CACHE_DIR", "GOCACHE", "GOMODCACHE", "BUN_INSTALL_CACHE_DIR",
+              "DENO_DIR", "NUGET_PACKAGES", "GRADLE_USER_HOME")
+
+
 def agent_configuration_for(spec, cell):
     ref = cell.get("agent_configuration", spec["trial"].get("agent_configuration"))
     return (spec.get("agent_configurations") or {}).get(ref) if ref else None

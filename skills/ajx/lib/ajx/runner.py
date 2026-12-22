@@ -245,10 +245,6 @@ def release_lock(path):
     finally:
         os.close(fd)  # the kernel lock ends here, after the unlink
 
-CACHE_VARS = ("npm_config_cache", "YARN_CACHE_FOLDER", "PNPM_STORE_DIR", "UV_CACHE_DIR",
-              "PIP_CACHE_DIR", "POETRY_CACHE_DIR", "GOCACHE", "GOMODCACHE", "BUN_INSTALL_CACHE_DIR",
-              "DENO_DIR", "NUGET_PACKAGES", "GRADLE_USER_HOME")
-
 DEFAULT_PROBES = {"python": ["python3", "--version"], "node": ["node", "--version"],
                   "npm": ["npm", "--version"], "uv": ["uv", "--version"], "git": ["git", "--version"],
                   "docker": ["docker", "--version"]}
@@ -536,7 +532,7 @@ class Run:
             env.update(specmod.SHELL_STARTUP_SKIP_ENV, ZDOTDIR=str(quiet))
             unset += list(specmod.SHELL_STARTUP_DROP)
         if self.spec["trial"]["cache"] == "isolated" and paths.get("cache_dir"):
-            env.update({v: str(Path(paths["cache_dir"]) / v.lower()) for v in CACHE_VARS})
+            env.update({v: str(Path(paths["cache_dir"]) / v.lower()) for v in specmod.CACHE_VARS})
         workspace = archived.get("workspace") or paths.get("workspace") or str(self.run_dir / "workspace")
         config_dir = archived.get("config_dir") or paths.get("config_dir", "")
         ctx = {

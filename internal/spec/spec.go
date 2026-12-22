@@ -1180,6 +1180,11 @@ func EnvironmentFor(spec, cell M) M {
 	return nil
 }
 
+// CacheVars point package managers at the per-run cache when trial.cache = "isolated".
+var CacheVars = []string{"npm_config_cache", "YARN_CACHE_FOLDER", "PNPM_STORE_DIR", "UV_CACHE_DIR",
+	"PIP_CACHE_DIR", "POETRY_CACHE_DIR", "GOCACHE", "GOMODCACHE", "BUN_INSTALL_CACHE_DIR",
+	"DENO_DIR", "NUGET_PACKAGES", "GRADLE_USER_HOME"}
+
 // AgentConfigurationFor is the cell's normalized agent configuration profile, or nil.
 func AgentConfigurationFor(spec, cell M) M {
 	if ref := cellOrTrial(spec, cell, "agent_configuration"); util.Truthy(ref) {

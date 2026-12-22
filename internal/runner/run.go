@@ -260,7 +260,7 @@ func (r *Run) Ctx() *plugin.Ctx {
 	}
 	trial := util.MapOr(r.Spec["trial"])
 	if util.S(trial["cache"]) == "isolated" && util.S(paths["cache_dir"]) != "" {
-		for _, v := range CacheVars {
+		for _, v := range spec.CacheVars {
 			env[v] = filepath.Join(util.S(paths["cache_dir"]), strings.ToLower(v))
 		}
 	}

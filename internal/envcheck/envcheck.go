@@ -392,7 +392,7 @@ func EnvironmentCtx(sp, cell M, auth plugin.Auth, runner plugin.ManagedRunner, t
 	base := filepath.Join(tmp, "environment-"+util.Sha256Bytes([]byte(util.PyJSON(M{"cell": key, "env": util.AnyMap(ctx.Env)})))[:16])
 	ctx.RunDir, ctx.HomeDir = filepath.Join(base, "run"), filepath.Join(base, "home")
 	ctx.ConfigDir, ctx.CacheDir = filepath.Join(base, "config"), filepath.Join(base, "cache")
-	for _, dir := range []string{ctx.RunDir, ctx.HomeDir, ctx.ConfigDir, filepath.Join(ctx.CacheDir, "tmp")} {
+	for _, dir := range []string{ctx.RunDir, ctx.HomeDir, ctx.ConfigDir, ctx.CacheDir} {
 		if err := os.MkdirAll(dir, 0o700); err != nil {
 			return nil, err
 		}
@@ -408,9 +408,23 @@ func EnvironmentCtx(sp, cell M, auth plugin.Auth, runner plugin.ManagedRunner, t
 	ctx.EnvironmentProfile = spec.EnvironmentFor(sp, cell)
 	ctx.Cell = util.Copy(cell)
 	delete(ctx.Cell, "agent_configuration") // prepare installs it; the sign-in does not depend on it
+	if util.S(util.Get(sp, "trial", "cache")) == "isolated" {
+		for _, v := range spec.CacheVars {
+			ctx.Env[v] = filepath.Join(ctx.CacheDir, strings.ToLower(v))
+		}
+	}
 	declared, hasPath := ctx.Env["PATH"]
+	folders := []string{filepath.Join(ctx.HomeDir, ".local", "bin")}
 	for k, v := range runner.EnvironmentEnv(ctx) {
 		ctx.Env[k] = v
+		if k != "PATH" {
+			folders = append(folders, v)
+		}
+	}
+	for _, dir := range folders { // prepare makes them too
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			return nil, err
+		}
 	}
 	if hasPath {
 		ctx.Env["PATH"] = declared

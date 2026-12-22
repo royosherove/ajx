@@ -158,7 +158,7 @@ def environment_ctx(spec, cell, auth, runner, tmp):
     key = json.dumps([cell.get("environment"), auth.profile, cell["harness"], ctx["env"]], sort_keys=True)
     base = tmp / f"environment-{hashlib.sha256(key.encode()).hexdigest()[:16]}"
     folders = {"run_dir": base / "run", "home_dir": base / "home", "config_dir": base / "config", "cache_dir": base / "cache"}
-    for folder in (*folders.values(), base / "cache" / "tmp"):
+    for folder in folders.values():
         folder.mkdir(mode=0o700, parents=True, exist_ok=True)
     workspace = tmp / "workspace"
     if spec["preflight"]:  # its own copy of the fixture: what one cell's preflight leaves is not another's
@@ -169,8 +169,13 @@ def environment_ctx(spec, cell, auth, runner, tmp):
                environment_profile=specmod.environment_for(spec, cell),
                # prepare installs the agent configuration; the sign-in does not depend on it
                cell={k: v for k, v in cell.items() if k != "agent_configuration"})
-    env, declared = ctx["env"], ctx["env"].get("PATH")
-    env.update(runner.environment_env(ctx))
+    env = ctx["env"]
+    if spec["trial"]["cache"] == "isolated":
+        env.update({v: str(folders["cache_dir"] / v.lower()) for v in specmod.CACHE_VARS})
+    declared, own = env.get("PATH"), runner.environment_env(ctx)
+    env.update(own)
+    for folder in (folders["home_dir"] / ".local" / "bin", *(v for k, v in own.items() if k != "PATH")):
+        Path(folder).mkdir(mode=0o700, parents=True, exist_ok=True)  # prepare makes them too
     if declared is not None:
         env["PATH"] = declared
     ctx["check_env"] = {**env, **check_vars(spec, "doctor")}
