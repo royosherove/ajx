@@ -1161,6 +1161,13 @@ class ContainerEnvironmentTest(TempTest):
             raise subprocess.TimeoutExpired("docker", timeout)
         with mock.patch.object(envmod.subprocess.Popen, "communicate", late), self.assertRaises(KeyboardInterrupt):
             envmod._run_docker(["sleep", "30"], timeout=0.1, grace=0, watch=True)
+        for error in (OSError("no such program"), subprocess.TimeoutExpired("docker", 1)):
+            with self.assertRaises(KeyboardInterrupt), util.noted_stops():
+                signal.raise_signal(signal.SIGINT)
+                raise error
+            with self.assertRaises(type(error)) as caught, util.noted_stops():
+                raise error
+            self.assertIs(caught.exception, error)
 
     def _looked(self, ctx, engine):
         clock = [time.time()]

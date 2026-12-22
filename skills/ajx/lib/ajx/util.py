@@ -339,8 +339,9 @@ def noted_stops():
     at a point of its own with the function this gives. An exception raised by a handler can land
     inside Popen and lose the process it just made, or in a weakref callback, where Python drops it.
     TERM and HUP left at their default (ajx doctor) are noted too: the command is in a session of its
-    own and would outlive ajx. The exit code stays the signal's."""
-    noted, replaced = [], {}
+    own and would outlive ajx. The exit code stays the signal's. A noted stop wins over an error of the
+    block, which can come just after it (a time limit, a program that does not start)."""
+    noted, replaced, failed = [], {}, None
     main = threading.current_thread() is threading.main_thread()
 
     def noting(handler):
@@ -367,6 +368,8 @@ def noted_stops():
                     replaced[sig] = handler
                     signal.signal(sig, noting(handler))
         yield raise_noted
+    except Exception as exc:  # noqa: BLE001  (raised below, once no further stop can be noted)
+        failed = exc
     finally:
         if main:
             _noting.pop()
@@ -380,6 +383,8 @@ def noted_stops():
                     noted[:] = noted or [stop]
             signal.pthread_sigmask(signal.SIG_SETMASK, held)
     raise_noted()
+    if failed is not None:
+        raise failed
 
 
 def run_shell(cmd, cwd, timeout=600, env=None, shell=None, keep=8000):
