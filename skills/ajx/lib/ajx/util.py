@@ -242,6 +242,8 @@ def _run_streaming(argv, cwd, out_path, err_path, timeout, env, stdin_data, grac
         timed_out, gone = threading.Event(), threading.Event()
 
         def killer():
+            if gone.is_set():  # it ended in time; only its output is still waited for
+                return
             timed_out.set()
             _killpg(proc.pid, signal.SIGTERM)
             if not gone.wait(5):  # once it is collected, its number can belong to anybody

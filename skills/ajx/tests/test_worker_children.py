@@ -269,6 +269,26 @@ class FamilyTest(unittest.TestCase):
                 self.assertEqual(seen, [] if how == "limit" else ["stopped"])
                 self.assertEqual(self.output(name), ["one", "two", "half"])
 
+    def test_an_owner_that_is_slow_to_answer_does_not_end_the_worker(self):
+        record = self.tmp / "z.json"
+        self.records.append(record)
+
+        def pause():
+            deadline = time.monotonic() + 30
+            while not (self.tmp / "runs").exists() and time.monotonic() < deadline:
+                time.sleep(0.02)
+            own = next(iter(o.process for o in worker_owner._OWNERS.values() if o.process.pid == read_json(record)["pid"]))
+            own.send_signal(signal.SIGSTOP)
+            time.sleep(2.6)
+            own.send_signal(signal.SIGCONT)
+
+        thread = threading.Thread(target=pause)
+        thread.start()
+        result = run_streaming(["sh", "-c", ": > runs; sleep 4; echo done"], self.tmp, self.tmp / "o", self.tmp / "e", 60,
+                               record=record)
+        thread.join()
+        self.assertEqual((result["exit_code"], self.output()), (0, ["done"]))
+
     def test_a_last_line_without_an_end_is_kept_while_a_left_server_holds_the_output(self):
         record = self.tmp / "h.json"
         self.records.append(record)

@@ -613,7 +613,7 @@ class _Owner:
             self.line = None
 
 
-def _call(record, action, deadline, ask=ASK_SECONDS):
+def _call(record, action, deadline, ask=ASK_SECONDS, wait=2):
     """One message to the owner. OSError or ValueError: not reached. WorkerStopError: it is not ours."""
     left = deadline - time.monotonic()
     if left <= 0:
@@ -622,7 +622,7 @@ def _call(record, action, deadline, ask=ASK_SECONDS):
     own = _OWNERS.get(record["socket"])
     if own and own.line:
         try:
-            own.line.settimeout(left if action == "start" else min(left, 2))
+            own.line.settimeout(min(left, wait))
             own.line.sendall(message)
             reply = json.loads(own.lines.readline())
         except BaseException:  # a late answer must not be read as the next one: the socket from now on
@@ -830,7 +830,7 @@ class OwnedWorker:
                 mine.sendall(spec.encode() + b"\n")
                 json.loads(own.lines.readline())  # it listens now
                 # The worker starts only now that its owner is on record.
-                self.done = _call(self.record, "start", time.monotonic() + 10).get("result")
+                self.done = _call(self.record, "start", time.monotonic() + 10, wait=10).get("result")
             except (OSError, ValueError) as exc:
                 raise WorkerStopError(f"worker owner did not start: {type(exc).__name__}") from None
         except BaseException:
@@ -852,7 +852,8 @@ class OwnedWorker:
     def result(self):
         """How the worker ended, or None while it runs."""
         try:
-            done = self.done or _call(self.record, "status", time.monotonic() + 5).get("result")
+            # An owner that ended is known at once. One that is only slow (a very busy machine) is waited for.
+            done = self.done or _call(self.record, "status", time.monotonic() + 30, wait=30).get("result")
         except (OSError, ValueError):
             raise WorkerStopError("worker owner ended before it reported the task result") from None
         if done and done.get("error"):

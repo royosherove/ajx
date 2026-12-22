@@ -186,6 +186,19 @@ class StreamingNeverWaitsForEverTest(unittest.TestCase):
         self.assertEqual(_gone(_pids(self.pids)[:1]), [])
 
 
+class LateLimitTest(unittest.TestCase):
+    def test_the_time_limit_does_not_hit_a_worker_that_has_ended(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            code = ("import subprocess; p = subprocess.Popen(['sleep', '60'], start_new_session=True); "
+                    "open('pid', 'w').write(str(p.pid))")
+            try:
+                result = run_streaming([sys.executable, "-c", code], tmp, tmp / "o", tmp / "e", 1.5, grace=2.0)
+            finally:
+                _stop_own(_pids(tmp / "pid"))
+            self.assertEqual((result["exit_code"], result["timed_out"]), (0, False))
+
+
 def _stop_own_file(path):
     _stop_own(_pids(path))
 
