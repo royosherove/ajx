@@ -137,6 +137,36 @@ func TestAPressInALaterRunDoesNotRepeatACutTeardown(t *testing.T) {
 	}
 }
 
+// The worker was stopped while Docker was away, so the teardown never ran. The
+// rerun runs it, in its own workspace, before it removes and archives anything.
+func TestRerunRunsATeardownThatNeverRan(t *testing.T) {
+	sp, r, _ := copiedAuthRun(t, resolvePath(t.TempDir()))
+	inBox(t, r, boxKept)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	r.Override["verify"] = func(r *Run) error {
+		util.Map(r.State["environment"])["name"] = boxName
+		cancel()
+		return util.ErrInterrupted
+	}
+	r.Override["teardown"] = func(*Run) error { return runtimeErr("Docker is away") }
+	if _, err := r.Go(ctx, nil, false); !util.Interrupted(err) {
+		t.Fatalf("want interruption, got %v", err)
+	}
+	again := freshRun(t, sp)
+	inBox(t, again, boxRemoved)
+	if again.containerOwed() {
+		t.Fatal("a teardown that never ran comes before the removal")
+	}
+	stubExtract(again)
+	if _, err := again.Go(context.Background(), nil, false); err != nil {
+		t.Fatal(err)
+	}
+	if util.Get(again.State, "teardown", "status") != "ok" || !again.done("archive") {
+		t.Fatalf("%v %v", statuses(again.State), again.State["teardown"])
+	}
+}
+
 // Nobody stopped this one: the container stays for the retry that the docs describe.
 func TestTeardownThatFailsByItselfKeepsItsContainer(t *testing.T) {
 	sp, r, _ := copiedAuthRun(t, resolvePath(t.TempDir()))
@@ -152,16 +182,23 @@ func TestTeardownThatFailsByItselfKeepsItsContainer(t *testing.T) {
 }
 
 func TestTeardownCutAfterAFailedSetupRemovesItsContainer(t *testing.T) {
+	for _, first := range []M{boxRemoved, boxKept} { // removed at once, or by the rerun (or by hand before it)
+		cutAfterFailedSetup(t, first)
+	}
+}
+
+func cutAfterFailedSetup(t *testing.T, first M) {
+	t.Helper()
 	sp := envTrial(t, resolvePath(t.TempDir()), "exit 9", "")
 	r := freshRun(t, sp)
-	s, _ := inBox(t, r, boxRemoved)
+	s, _ := inBox(t, r, first)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	cutTeardown(t, r, cancel)
 	if _, err := r.Go(ctx, nil, false); !util.Interrupted(err) {
 		t.Fatalf("want interruption, got %v", err)
 	}
-	if s.releases != 1 || !cleanupConfirmed(r.State) || r.Status("teardown") != "interrupted" || r.Status("execute") != "" {
+	if s.releases != 1 || cleanupConfirmed(r.State) != (first["confirmed"] == true) || r.Status("teardown") != "interrupted" || r.Status("execute") != "" {
 		t.Fatalf("releases=%d %v", s.releases, statuses(r.State))
 	}
 	// Its commands cannot run again: a rerun does not try, and nothing holds the folders back.

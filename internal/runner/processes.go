@@ -117,8 +117,14 @@ func (r *Run) setupStarted() bool {
 }
 
 func (r *Run) cleanupFailedPrepare(keep bool) error {
-	if r.setupStarted() && !render.TeardownGone(r.State) && (r.Status("teardown") != "done" || util.Get(r.State, "teardown", "status") != "ok") {
+	if r.setupStarted() && !render.TeardownGone(r.State) && !r.teardownCut() && (r.Status("teardown") != "done" || util.Get(r.State, "teardown", "status") != "ok") {
 		if err := r.safeOrInterrupt("teardown", keep); err != nil {
+			return err
+		}
+	}
+	if r.setupStarted() && r.EnvironmentProfile != nil && util.Truthy(r.State["environment"]) && !cleanupConfirmed(r.State) {
+		// keeps the environment when the teardown still needs it
+		if err := r.safeOrInterrupt("release", keep); err != nil {
 			return err
 		}
 	}

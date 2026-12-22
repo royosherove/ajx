@@ -97,7 +97,7 @@ func (r *EnvironmentRunner) realDocker(args []string, handle util.M, timeout flo
 		timeout = min(timeout, r.hurried)
 	}
 	result, err := runManagement(argv, env, timeout, args[0], r.shielded)
-	if err != nil && r.hurried > 0 {
+	if err != nil && r.hurried > 0 && timeout >= r.hurried { // not a command with a shorter limit of its own
 		r.hurried = silentDocker
 	}
 	return result, err

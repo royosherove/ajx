@@ -1036,7 +1036,7 @@ class EnvironmentRunner(Runner):
                                   text=True, errors="replace", env=env, stdin=subprocess.DEVNULL, timeout=timeout,
                                   start_new_session=self._shielded)  # a terminal's Ctrl-C must not cut a removal
         except (OSError, subprocess.TimeoutExpired) as exc:
-            if self._hurried:
+            if self._hurried and timeout >= self._hurried:  # not a command with a shorter limit of its own
                 self._hurried = _SILENT_DOCKER
             raise EnvironmentError(f"Docker {args[0]} unavailable ({type(exc).__name__}); "
                                    "check the local daemon; ownership/cleanup is unconfirmed") from None

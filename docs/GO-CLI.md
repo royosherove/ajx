@@ -806,8 +806,7 @@ cleanup stays `unfinished`: check by hand for what the task created outside the
 container. If the removal is not confirmed, `run` and `status` name the container
 and print the `docker rm -f` command for it. A plain rerun then does nothing for
 that attempt but try the removal again: it starts no worker and calls no model.
-Once the container is gone, the next plain run finishes the report; to get a report
-while Docker stays away, name the stages: `--stages normalize,extract,measure,render`.
+Once the container is gone, the next plain run finishes the report.
 
 ## Shell completion
 

@@ -984,19 +984,20 @@ class Run:
         return (self.state.get("environment_cleanup") or {}).get("confirmed") is True
 
     def _container_owed(self):
-        """An interrupted run could not confirm that its container is gone. Not after a kill during its
-        teardown: a rerun repeats that first. Not when the container is kept on purpose, for a teardown
-        that failed by itself."""
+        """An interrupted run could not confirm that its container is gone, and nothing else is left to
+        clean up. A teardown that never ran or was killed with ajx comes first. A container that is kept on
+        purpose, for a teardown that failed by itself, is not owed."""
         return (self._in_container() and self.state.get("environment") and not self._released()
-                and self.state.get("interruption_cleanup") and self.status("teardown") in TERMINAL
-                and (not self._teardown_needs_environment() or self.status("teardown") == "interrupted"))
+                and self.state.get("interruption_cleanup")
+                and (self.status("teardown") == "interrupted"
+                     or self.done("teardown") and not self._teardown_needs_environment()))
 
     def _log_container(self):
         """Say what became of the container after an interruption."""
         if not self._in_container() or not self.state.get("environment"):
             return
         cleanup = self.state.get("environment_cleanup") or {}
-        if not cleanup or cleanup.get("status") == "deferred_teardown" and self.status("teardown") == "interrupted":
+        if not cleanup or cleanup.get("status") == "deferred_teardown" and not self.done("teardown"):
             # A further signal came before the removal began. Without a record nothing would name the container.
             self.state["environment_cleanup"] = {
                 "status": "interrupted", "confirmed": False, "backend": "container",

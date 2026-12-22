@@ -49,8 +49,12 @@ func LeftContainer(state M, runID string) string {
 	if host := util.S(environment["docker_host"]); host != "" && host != "unix:///var/run/docker.sock" {
 		docker += " --host " + util.ShellQuote(host)
 	}
+	again := " --stages release,archive`"
+	if util.Get(state, "stages", "teardown", "status") == "error" { // it never ran: a plain rerun runs it first
+		again = "`"
+	}
 	return "container " + name + " is not confirmed removed and may still run: remove it with `" + docker + " rm -f " + name +
-		"`, or let ajx try again: `ajx run <trial> --runs " + runID + " --stages release,archive`"
+		"`, or let ajx try again: `ajx run <trial> --runs " + runID + again
 }
 
 const containerGone = "its container is removed, so the commands that ran in it cannot be repeated"

@@ -1265,13 +1265,20 @@ func (r *Run) inContainer() bool {
 
 func (r *Run) teardownRunsInContainer() bool { return r.inContainer() && r.teardownInEnvironment() }
 
+// teardownCut: a signal cut a teardown that ran in a container. It is not
+// repeated: the container is removed, or was not confirmed removed.
+func (r *Run) teardownCut() bool {
+	return r.teardownRunsInContainer() && r.Status("teardown") == "interrupted"
+}
+
 // containerOwed: an interrupted run could not confirm that its container is
-// gone. Not after a kill during its teardown: a rerun repeats that first. Not
-// when the container is kept on purpose, for a teardown that failed by itself.
+// gone, and nothing else is left to clean up. A teardown that never ran or was
+// killed with ajx comes first. A container that is kept on purpose, for a
+// teardown that failed by itself, is not owed.
 func (r *Run) containerOwed() bool {
 	return r.inContainer() && util.Truthy(r.State["environment"]) && !cleanupConfirmed(r.State) &&
-		util.Truthy(r.State["interruption_cleanup"]) && isTerminal(r.Status("teardown")) &&
-		(!r.teardownNeedsEnvironment() || r.Status("teardown") == "interrupted")
+		util.Truthy(r.State["interruption_cleanup"]) &&
+		(r.Status("teardown") == "interrupted" || r.done("teardown") && !r.teardownNeedsEnvironment())
 }
 
 // logContainer says what became of the container after an interruption.
@@ -1280,7 +1287,7 @@ func (r *Run) logContainer() {
 		return
 	}
 	cleanup := util.Map(r.State["environment_cleanup"])
-	if len(cleanup) == 0 || cleanup["status"] == "deferred_teardown" && r.Status("teardown") == "interrupted" {
+	if len(cleanup) == 0 || cleanup["status"] == "deferred_teardown" && !r.done("teardown") {
 		// The removal never began. Without a record nothing would name the container.
 		r.State["environment_cleanup"] = M{"status": "interrupted", "confirmed": false, "backend": "container",
 			"name": util.Get(r.State, "environment", "name"), "error": "stopped before the container was removed"}

@@ -736,11 +736,12 @@ def cmd_status(args):
                 redo = redo or not render.teardown_gone(st)
             marks.append(mark)
             bad += v == "error" or (s == "teardown" and mark in TEARDOWN_MARKS.values())
-        # an interruption was cleaned up, no mark shows it, and the report still waits for a run
+        # an interruption was cleaned up, and the report still waits for a run
         stages = {name: (rec or {}).get("status") for name, rec in st["stages"].items()}
         waits = (st.get("interruption_cleanup") and stages.get("execute") and stages.get("render") != "done"
-                 and not {"running", "interrupted", "error"} & set(stages.values()) and bad == bad_before)
+                 and "running" not in stages.values() and bad == bad_before)
         bad += bool(waits)
+        waits = waits and "interrupted" not in stages.values()  # else the INT mark says it
         if left := render.left_container(st, d.name):
             cleanup.append(f"{d.name}: {left}")
         verify = read_json(d / "verify.json", {})

@@ -262,8 +262,10 @@ def left_container(state, run_id):
         return f"container {name} does not carry this run's labels, so ajx did not touch it; look at it before you remove it"
     host = environment.get("docker_host")
     docker = "docker" if host in (None, "", "unix:///var/run/docker.sock") else f"docker --host {shlex.quote(host)}"
+    # A teardown that never ran: a plain rerun runs it first.
+    again = "" if ((state.get("stages") or {}).get("teardown") or {}).get("status") == "error" else " --stages release,archive"
     return (f"container {name} is not confirmed removed and may still run: remove it with `{docker} rm -f {name}`, "
-            f"or let ajx try again: `ajx run <trial> --runs {run_id} --stages release,archive`")
+            f"or let ajx try again: `ajx run <trial> --runs {run_id}{again}`")
 
 
 def teardown_record(state, spec):

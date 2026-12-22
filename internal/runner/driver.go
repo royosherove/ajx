@@ -273,6 +273,9 @@ func (r *Run) Go(ctx context.Context, stages []string, keepWorkspace bool) (stat
 		return r.State, nil
 	}
 	if r.setupStarted() && isTerminal(r.Status("prepare")) && !r.done("prepare") {
+		if util.Contains(stages, "teardown") {
+			delete(r.stages(), "teardown") // asked for by name: repeat it, also when a signal cut it
+		}
 		return r.State, r.cleanupFailedPrepare(keepWorkspace)
 	}
 	if len(stages) == 0 && r.containerOwed() {
