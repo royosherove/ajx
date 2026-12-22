@@ -7,19 +7,25 @@ import (
 	"os"
 	"path/filepath"
 
+	"github.com/royosherove/ajx/internal/render"
 	"github.com/royosherove/ajx/internal/util"
 )
 
 // writeArtifact publishes a complete, synced file. A unique temporary filename
 // avoids colliding with another invocation's temporary data. When the output
-// folder is unknown (early invalid input), exclusive publication preserves any
-// existing standalone result supplied by --result or --junit.
-func writeArtifact(path string, data []byte, replace bool) (err error) {
+// folder is unknown (early invalid input), exclusive publication (own is nil)
+// preserves any existing standalone result supplied by --result or --junit.
+// Otherwise own says what a file ajx wrote looks like, and only such a file is
+// replaced: another step can write the same name while the evaluation runs.
+func writeArtifact(path string, data []byte, own func([]byte) bool) (err error) {
 	defer func() {
 		if err != nil {
 			err = fmt.Errorf("cannot write %s: %w", path, err)
 		}
 	}()
+	if own != nil && render.Foreign(path, own) {
+		return errors.New("ajx did not write what is there now, and will not replace it")
+	}
 	parent := filepath.Dir(path)
 	if err = os.MkdirAll(parent, 0o755); err != nil {
 		return err
@@ -42,7 +48,7 @@ func writeArtifact(path string, data []byte, replace bool) (err error) {
 	if err = f.Close(); err != nil {
 		return err
 	}
-	if replace {
+	if own != nil {
 		err = os.Rename(f.Name(), path)
 	} else {
 		err = os.Link(f.Name(), path)
@@ -81,9 +87,11 @@ func (s *Session) writeSummaryLocked() {
 	}
 	path := filepath.Join(s.paths.out, SummaryFile)
 	s.summary = SummaryMarkdown(s.result)
-	if err := writeArtifact(path, []byte(s.summary), true); err != nil {
+	if err := writeArtifact(path, []byte(s.summary), ownSummary); err != nil {
 		// An older summary must not stay behind and contradict the result.
-		os.Remove(path)
+		if !render.Foreign(path, ownSummary) {
+			os.Remove(path)
+		}
 		s.written.summary = ""
 		s.o.Say("ci: summary not written: " + err.Error())
 		return
@@ -103,8 +111,15 @@ func (s *Session) writeLocked(failureCode int) error {
 	art := util.MapOr(s.result["artifacts"])
 	s.result["artifacts"] = art
 	junitWritten := false
+	junitOwn, resultOwn := ownJUnit, ownResult
+	if s.lock == nil && s.written.junit == "" {
+		junitOwn = nil
+	}
+	if s.lock == nil && s.written.result == "" {
+		resultOwn = nil
+	}
 	if s.paths.junit != "" {
-		err := writeArtifact(s.paths.junit, []byte(JUnit(s.result)), s.lock != nil || s.written.junit != "")
+		err := writeArtifact(s.paths.junit, []byte(JUnit(s.result)), junitOwn)
 		if err != nil {
 			s.written.junit = ""
 			art["junit"] = nil
@@ -121,7 +136,7 @@ func (s *Session) writeLocked(failureCode int) error {
 		// Standard encoding rejects non-finite values instead of emitting NaN.
 		data, err := json.MarshalIndent(s.result, "", "  ")
 		if err == nil {
-			err = writeArtifact(s.paths.result, append(data, '\n'), s.lock != nil || s.written.result != "")
+			err = writeArtifact(s.paths.result, append(data, '\n'), resultOwn)
 		}
 		if err != nil {
 			s.written.result = ""
@@ -129,7 +144,7 @@ func (s *Session) writeLocked(failureCode int) error {
 			s.artifactErrorLocked(err, failureCode)
 			errs = append(errs, err)
 			if junitWritten {
-				if e := writeArtifact(s.paths.junit, []byte(JUnit(s.result)), true); e != nil {
+				if e := writeArtifact(s.paths.junit, []byte(JUnit(s.result)), ownJUnit); e != nil {
 					s.written.junit = ""
 					art["junit"] = nil
 					errs = append(errs, e)
