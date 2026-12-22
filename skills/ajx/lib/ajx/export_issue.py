@@ -58,6 +58,9 @@ _ESCAPED = "\\\\{1,8}\"[^\"\\\\\\n]*(?:\\\\{1,8}[^\"\\\\\\n][^\"\\\\\\n]*)*\\\\{
 # starts with << opens a here-document or is <<<, and a lone < is a redirect: not a value. After { or [
 # the value is somewhere inside: the rest of the line.
 _FLAG_VALUE = "(?:" + _QUOTED + "|" + _ESCAPED + "[^ \\t\\n\\]\\\\]*|\\\\{1,8}\"[^\\n]*|\"[^\"\\n]*|'[^'\\n]*|\\\\\\n[ \\t]*[^ \\t\\n]+|[{\\[][^\\n]*|(?:[^ \\t\\n\\]<]|<[^ \\t\\n\\]<])[^ \\t\\n\\]]*)"
+# "user:pass word", in quotes as a whole.
+_QUOTED_PAIR = ("(?:\"[^\"\\\\\\n:]{1,64}:(?:[^\"\\\\\\n]|\\\\[^\\n])*\"|'[^'\\n:]{1,64}:[^'\\n]*'"
+                "|\\\\{1,8}\"[^\"\\\\\\n:]{1,64}:[^\"\\\\\\n]*(?:\\\\{1,8}[^\"\\\\\\n][^\"\\\\\\n]*)*\\\\{1,8}\")")
 # A command recorded as a list of arguments, ["--password", "value"]: the flag's closing quote and the
 # comma, then the value as the next item of the list.
 _BLANKS = "(?:[ \\t\\n]|\\\\[nt])*"   # also a line end written out, as in a JSON text
@@ -109,6 +112,8 @@ MASK_RULES = (
     ("private key", _KEY_BLOCK + "[\\s\\S]*", "<private key removed>"),
     ("private key", _ci("private-lines") + "[\\s\\S]*", "<private key removed>"),
     ("", "://[^/ \\t\\n@:]{1,200}:[0-9]{1,5}/", ""),   # host:port/ is not a sign-in part
+    # A command whose name ends in password: the flag after it is not its value.
+    ("", "(?:add-(?:generic|internet)-password|ldappasswd)(?:[ \\t]+|\\\\{0,8}[\"'][ \\t\\n]*,[ \\t\\n]*\\\\{0,8}[\"'])-", ""),
     ("secret", "(://)[^/ \\t\\n@]{0,100}:[^ \\t\\n]{0,300}@", _S + "@"),
     ("secret", "(://)[^/ \\t\\n@]{1,200}@", _S + "@"),
     ("secret", "(" + _ci("authorization") + _SEP + ")" + _VALUE, _S),
@@ -123,7 +128,7 @@ MASK_RULES = (
     ("secret", "eyJ[A-Za-z0-9_-]{8,500}\\.eyJ[A-Za-z0-9_-]{8,}\\.[A-Za-z0-9_-]*", _S),
     ("secret", "(--?" + _NAME + _SECRET_WORDS + _NAME + _FLAG_END + ")" + _FLAG_VALUE, _S),
     ("secret", "(--?" + _NAME + _EXACT_WORDS + _FLAG_END + ")" + _FLAG_VALUE, _S),
-    ("secret", "(-u[ \\t]*)[^ \\t\\n:]{1,64}:" + _FLAG_VALUE, _S),
+    ("secret", "(-u[ \\t]*)(?:" + _QUOTED_PAIR + "|[^ \\t\\n:]{1,64}:" + _FLAG_VALUE + ")", _S),
     ("secret", "(" + _SECRET_WORDS + _NAME + _SEP + ")" + _VALUE, _S),
     ("secret", "(" + _EXACT_WORDS + _SEP + ")" + _VALUE, _S),
     # A header as a pair, 'X-Acme-Key', 'value', or as {"name": "Authorization", "value": "..."}.
@@ -152,11 +157,7 @@ _MARKER = re.compile(_MARKERS)
 # Later passes, over the masked text. A rule is (kept)(value) or (kept)(value)(kept): the value becomes a
 # secret marker. A rule with no group keeps its match as it is.
 _EDGE = "(?:^|[^A-Za-z0-9_.-])"   # the command word does not sit inside another word
-_WORD = "(?:" + _MARKERS + "|\\\\[^\\n]|[^ \\t\\n;|&])+"
-_P_VALUE = "(\\$?" + _QUOTED + "|" + _ESCAPED + "(?:" + _WORD + ")?|\\\\\\n[ \\t]*" + _WORD + "|" + _WORD + ")"
 _REST = "[^\\n;|&]{0,200}?"   # the rest of one command
-# From inside one item of a list of arguments to inside the next; an item may be masked already.
-_NEXT_ITEM = "(?:\\\\{0,8}[\"']|" + _MARKERS + ")" + _BLANKS + "," + _BLANKS + "\\\\{0,8}[\"']"
 # First a value sent to a command that reads a password from its input: echo VALUE | docker login
 # --password-stdin, and the same with <<< VALUE. After echo, a lone $VARIABLE holds no value and stays.
 _READS_INPUT = "(?:" + "|".join([_ci(w) for w in ("stdin", "login", "passw", "passphrase", "secret", "token",
@@ -180,32 +181,338 @@ _HERE = re.compile(_READS_INPUT + _REST + _HERE_WORD + "[^\\n<]{0,60}?(\\n|\\\\n
                    + _HERE_WORD + "[^\\n<]{0,200}?" + _READS_INPUT + "[^\\n<]{0,60}?(\\n|\\\\n)")   # cat <<EOF | docker login
 _INDENT = re.compile("(?:[ \\t]|\\\\{1,8}t)*")
 _HERE_LINES = 100   # how far the end word is looked for
-# Then a password after -p, only for the commands that take one there (-p is a port for ssh and psql):
-# the command line up to -p is kept, and it stops at ; | & so that the next command's -p is left alone.
-# The words of the command may be the items of a list of arguments: ["docker","login","-p","value"].
-_LINE = "(?:\\\\\\n|,[ \\t]*\\n|[^\\n;|&]){0,120}?"   # the same line, or the next one after a line continuation or a list item
-_GAP = "(?:[ \\t]|\\\\\\n|" + _NEXT_ITEM + ")"
-_SPACE = "(?:[ \\t]+|" + _NEXT_ITEM + ")"
-_P = "-p(?:" + _ITEM_END + "|[ \\t]*)"
-_LOGIN_TOOLS = _EDGE + "(?:docker|podman|nerdctl|buildah|skopeo|oras|helm|oc|az|cf)(?:\\.exe)?"
-_MYSQL_TOOLS = _EDGE + "(?:mysql|mariadb)(?:-?(?:dump|admin|import|check|show|pump|binlog|slap)|sh)?(?:\\.exe)?"
-_PLAIN_WORD = "[ \\t]+[^- \\t\\n;|&][^ \\t\\n;|&]*"
-P_RULES = (
-    # Not a password: `login` run as a program inside a container, and -port after plain words.
-    _EDGE + "(?:docker|podman|nerdctl)(?:\\.exe)?(?:[ \\t]+compose)?[ \\t]+exec(?:[ \\t]+-[^ \\t\\n;|&]+)*" + _PLAIN_WORD + "[ \\t]+login[ \\t]+-p",
-    _MYSQL_TOOLS + "(?:" + _PLAIN_WORD + "){0,6}[ \\t]+-port[ \\t=]+[0-9]{1,5}",
-    "(sshpass(?:[ \\t]+(?:(?:-v|-P[ \\t]*[^ \\t\\n]+)[ \\t]+){0,3}|" + _NEXT_ITEM + "(?:(?:-v|-P" + _NEXT_ITEM + "[^\"'\\\\\\n,]{0,80})"
-    + _NEXT_ITEM + "){0,3})" + _P + ")" + _P_VALUE,
-    "(" + _LOGIN_TOOLS + "(?:[ \\t]+[^ \\t\\n;|&]+|" + _NEXT_ITEM + "[^\"'\\\\\\n]{0,80}){0,3}?" + _SPACE + "login"
-    "(?:" + _GAP + _LINE + ")??" + _GAP + _P + ")" + _P_VALUE,   # also helm registry login, az acr login
-    "(" + _MYSQL_TOOLS + "(?:" + _GAP + _LINE + ")??" + _GAP + "-p)" + _P_VALUE,   # -p VALUE, with a space, names a database
-)
+# Then the password argument of everyday tools, by a table: a flag is read only for a tool that takes a
+# password there (-p is a port for ssh and docker run, a parent folder for mkdir). One row: the names of the
+# tools | words of which one must come before the flag | one-letter flags that may stand in the same word
+# in front of the flag, curl -sSu | the flags. After a flag, * means that the value may also be glued to it
+# (-pVALUE), + that it only can be, ~: that the value counts only with a ":" in it (user:password), and
+# ~= that it is what follows the "=" (key=value).
+# The Go CLI holds the same table.
+TOOLS = r"""
+redis-cli valkey-cli keydb-cli redis-benchmark valkey-benchmark iredis | | | -a
+mongosh mongo mongodump mongorestore mongoexport mongoimport mongostat mongotop mongofiles | | | -p*
+mysql mysqldump mysqladmin mysqlimport mysqlcheck mysqlshow mysqlpump mysqlbinlog mysqlslap mysqlsh | | ABCEHNTVXbcfinoqrstvw | -p+
+mysql-dump mysql-admin mysql-import mysql-check mysql-show mysql-pump mysql-binlog mysql-slap | | ABCEHNTVXbcfinoqrstvw | -p+
+mariadb mariadbdump mariadbadmin mariadbimport mariadbcheck mariadbshow mariadbbinlog mariadbslap | | ABCEHNTVXbcfinoqrstvw | -p+
+mariadb-dump mariadb-admin mariadb-import mariadb-check mariadb-show mariadb-binlog mariadb-slap mariadb-backup | | ABCEHNTVXbcfinoqrstvw | -p+
+mycli mydumper myloader cqlsh cypher-shell beeline hdbsql rabbitmqadmin rdesktop | | | -p*
+couchbase-cli cbq cbc cbimport cbexport cbbackupmgr elasticsearch-users ncftp ncftpget ncftpput ncftpls psexec | | | -p*
+sqlcmd bcp mssql-cli tsql osql isql mosquitto_pub mosquitto_sub mosquitto_rr ipmitool p4 | | | -P*
+nodetool plink pscp psftp putty | | | -pw
+influx | | | -p -t
+vsql kadmin | | | -w*
+ldapsearch ldapadd ldapmodify ldapdelete ldapmodrdn ldapwhoami ldapcompare ldapexop | | cnvxLMZCAINQ | -w*
+ldappasswd | | cnvxLMZCAINQ | -w* -s* -a*
+snmpget snmpgetnext snmpwalk snmpbulkget snmpbulkwalk snmpset snmptrap | | | -A* -X* -c*
+smbclient rpcclient smbget smbcacls | | | -U*~%
+lftp | | | -u*~,
+curl | | 0123469afgGiIjJklLMnNOpqRsSvVZ# | -u*~: -U*~: -b*~= -E*~: --cert~: --proxy-cert~: --oauth2-bearer
+http https httpie xh xhs | | | -a*
+hey | | | -a*~:
+ab | | | -A*~: -P*~:
+ctr | | | -u*~: --user~:
+docker podman nerdctl buildah skopeo helm oc az cf crane gcrane regctl cosign notation ibmcloud bx | login | | -p*
+oras | | | -p*
+az | sql mysql postgres mariadb | | -p*
+skopeo podman buildah | | | --creds~: --src-creds~: --dest-creds~:
+kubectl oc | secret | | --from-literal~=
+aws | put-parameter | | --value
+gh | secret | | -b* --body
+glab | login | | -t*
+glab | variable | | -v* --value
+flyctl doctl vercel anaconda | | | -t
+twine | upload | | -p*
+poetry | publish | | -p*
+uv | publish | | -p* -t*
+conan | login user | | -p
+dotnet nuget | push | | -k
+dotnet | source | | -p
+zip | | 0123456789ADFSTXdefghjklmoqruvwyz@ | -P*
+unzip | | CDKLMTUVWXZabcfjlnopqtuvz: | -P*
+7z 7za 7zr 7zz 7zzs p7zip | | | -p+
+rar unrar | | | -p+ -hp+
+unar lsar | | | -p* -password
+openssl | | | -k -K
+pdftotext pdfinfo pdfimages pdffonts pdftoppm pdftocairo pdftohtml pdftops pdfdetach | | | -opw -upw
+pdftk | | | user_pw owner_pw input_pw
+ssh-keygen | | q | -N* -P*
+security | unlock-keychain create-keychain | | -p*
+security | import export | | -P*
+security | add-generic-password add-internet-password | | -w*
+security | set-key-partition-list | | -k*
+useradd usermod | | mMrNUo | -p*
+xfreerdp wlfreerdp | | | /p:+
+nmcli | | | password
+swaks | | | -ap
+sshpass | | veV | -p*
+"""
+
+
+class _Tool:
+    def __init__(self, row, line):
+        names, needs, letters, flags = [part.split() for part in line.split("|")]
+        self.row, self.names, self.needs, self.flags = row, names, needs, []
+        for flag in flags:
+            flag, _, sep = flag.partition("~")
+            mode = flag[-1] if flag[-1] in "*+" else ""
+            flag = flag[:-1] if mode else flag
+            one = re.fullmatch("-[A-Za-z]", flag) and letters
+            pattern = "-[" + letters[0] + "]*" + flag[1] if one else re.escape(flag)
+            self.flags.append((re.compile(pattern), flag, mode, sep))
+
+
+_TOOLS = {}
+for _row, _line in enumerate(TOOLS.strip().split("\n")):
+    _tool = _Tool(_row, _line)
+    for _word in _tool.names:
+        _TOOLS.setdefault(_word, []).append(_tool)
+
+_RUN = re.compile("[A-Za-z0-9_.-]+")   # a whole run: the name does not sit inside another word
+# Between two words: blanks and line continuations (\ at a line end, ` in PowerShell, ^ in cmd), also written
+# out as in a JSON text, where \ and a line end are three backslashes and an n (six in a JSON text inside another).
+_BETWEEN = re.compile("(?:[ \\t]|[\\\\`^]\\n|\\\\{3}n|\\\\{6}n)*")
+_BETWEEN_WRITTEN = re.compile("(?:[ \\t]|[\\\\`^]\\n|\\\\{3}n|\\\\{6}n|\\\\{1,8}t)*")
+_ITEM_GAP = "(?:[ \\t\\n]|\\\\{1,8}[nrt])*"
+# From one item of a list to the next. "command": "redis-cli", "args": ["-a", "value"] is one list too.
+_TO_ITEM = re.compile(_ITEM_GAP + "[,:]" + _ITEM_GAP + "(?:\\[" + _ITEM_GAP + ")?")
+_OPENS = re.compile("[bBuU]?(\\\\{0,8})([\"'])")
+_STRING = {'"': re.compile("\"(?:[^\"\\\\\\n]|\\\\[^\\n])*\""), "'": re.compile("'(?:[^'\\\\\\n]|\\\\[^\\n])*'")}
+_SHELL_STRING = {'"': _STRING['"'], "'": re.compile("'[^'\\n]*'(?:\\\\{1,8}''[^'\\n]*')*")}   # 'it'\\''s' is one word
+_PLAIN = re.compile("[^ \\t\\n;|&<\\\\\"']+")
+_BARE_ITEM = re.compile("(?:" + _MARKERS + "|[^ \\t\\n,:{}\\[\\]\"'\\\\])+")
+_BACKSLASHES = re.compile("\\\\+")
+_PORTS = re.compile("(?:[0-9.]{1,15}:)?[0-9]{1,5}(?:-[0-9]{1,5})?:[0-9]{1,5}(?:-[0-9]{1,5})?(?:/[a-z]{3,4})?")   # -p 8080:80
+_PORT = re.compile("[0-9]{1,5}")
+# A command of its own after a word that is a container's or a host's name: docker exec mongo mkdir -p /data.
+_OTHER_COMMANDS = ("mkdir", "ssh", "scp", "psql", "pg_dump", "nc", "ps")
+_LIST_ENDS = ("&&", "||", ";", "|", "&")
+
+
+def _string_end(text, at, slashes, quote, strings):
+    """Where the string that opens at `at` ends, on the same line; -1 when it stays open. Its quotes may be
+    escaped, as in a JSON text: then it ends at the next quote with as many backslashes."""
+    if not slashes:
+        match = strings[quote].match(text, at)
+        return match.end() if match else -1
+    end = text.find("\n", at)
+    end = len(text) if end < 0 else end
+    start = at = at + slashes + 1
+    while True:
+        at = text.find(quote, at, end)
+        if at < 0:
+            return -1
+        first = at
+        while first > start and text[first - 1] == "\\":
+            first -= 1
+        if at - first == slashes:
+            return at + 1
+        at += 1
+
+
+def _line_end(text, at):
+    end = text.find("\n", at)
+    return len(text) if end < 0 else end
+
+
+def _shell_word(text, at, inside):
+    """(end of the word at `at`, start of the next word or -1), or None at the end of the command.
+    `inside`: the command stands inside a string, where a line end may be written out."""
+    i, size, after_string = at, len(text), False
+    while i < size:
+        c = text[i]
+        if c in " \t\n;|&":
+            break
+        if c == "<":
+            marker = _MARKER.match(text, i)
+            i = marker.end() if marker else i + (2 if text[i + 1:i + 2] == "&" else 1)
+            after_string = False
+            continue
+        slashes = 0
+        if c == "\\":
+            slashes = _BACKSLASHES.match(text, i).end() - i
+            follows = text[i + slashes:i + slashes + 1]
+            if slashes > 8 or follows not in ("\"", "'"):
+                if inside and slashes <= 8 and follows and follows in "nrt":
+                    break
+                if follows == "\n" and slashes % 2:
+                    i += slashes - 1   # a line continuation ends the word
+                    break
+                i = min(size, i + slashes + slashes % 2)   # an odd one takes the next character with it
+                after_string = False
+                continue
+            c = follows
+        if c not in "\"'":
+            end = _PLAIN.match(text, i).end()
+            if text[end - 1] == ">" and text[end:end + 1] == "&":
+                end += 1   # 2>&1 is not the end of the command
+            i, after_string = end, False
+            continue
+        # A quote: it opens a string, or it closes the one that the whole command stands in.
+        after = i + slashes + 1
+        follows = text[after:after + 1]
+        starts = i == at or text[i - 1] == "="
+        if not starts:
+            if follows == "" or follows in " \t\n,;|&)]}" or (inside and follows == "\\"):
+                break
+            if follows in "\"'" and not (after_string or text[i - 1] in "$:,%" or text[after + 1:after + 2] == c):
+                break
+        end = _string_end(text, i, slashes, c, _SHELL_STRING)
+        if end < 0:
+            end = _line_end(text, i) if starts else after   # when in doubt, the rest of the line
+        i, after_string = end, True
+    if i == at:
+        return None
+    gap = (_BETWEEN_WRITTEN if inside else _BETWEEN).match(text, i).end()
+    return i, gap if gap > i else -1
+
+
+def _list_item(text, at, _inside):
+    """The same for the items of a list of arguments: ["redis-cli", "-a", "value"]."""
+    opens = _OPENS.match(text, at)
+    if opens:
+        end = _string_end(text, opens.start(1), len(opens.group(1)), opens.group(2), _STRING)
+        if end < 0:
+            return _line_end(text, at), -1
+    else:
+        bare = _BARE_ITEM.match(text, at)
+        if not bare:
+            return None
+        end = bare.end()
+    gap = _TO_ITEM.match(text, end)
+    return end, gap.end() if gap else -1
+
+
+def _unquoted(text, start, end):
+    opens = _OPENS.match(text, start)
+    if not opens or opens.end() > end:
+        return start, end
+    quote = opens.group(1) + opens.group(2)
+    closed = end - len(quote) >= opens.end() and text.endswith(quote, start, end)
+    return opens.end(), end - len(quote) if closed else end
+
+
+def _password_flag(tool, word):
+    """(flag, separator, where the value starts in the word or -1 when it is the next word), or None."""
+    if word == "-password" and word not in (flag for _, flag, _, _ in tool.flags):
+        return None   # masked by its name
+    for pattern, flag, mode, sep in tool.flags:
+        match = pattern.match(word)
+        if not match:
+            continue
+        rest = word[match.end():]
+        if not rest:
+            if mode != "+":
+                return flag, sep, -1
+        elif (mode or rest[0] == "=") and sep in rest:
+            return flag, sep, match.end() + (rest[0] == "=")
+    return None
+
+
+def _tool_spans(text, at, tool, next_word, inside, seen, spans):
+    """Collect where the passwords of one command are; `at` is the first word after the tool's name."""
+    def read(at):
+        key = (next_word is _list_item, inside, at)
+        if key not in seen:
+            seen[key] = next_word(text, at, inside) if at >= 0 else None
+        return seen[key]
+    met, plain, before = not tool.needs, True, ""
+    while at >= 0:
+        # Two readings that meet at a word go on the same way: each word is read once per row of the table.
+        key = (tool.row, met, plain, next_word is _list_item, inside, at)
+        found = None if key in seen else read(at)
+        if not found:
+            return
+        seen[key] = True
+        end, following = found
+        start, stop = _unquoted(text, at, end)
+        word = text[start:stop]
+        if word in _LIST_ENDS or (word in _OTHER_COMMANDS and before[:1] != "-"):
+            return
+        value = read(following)
+        hit = _password_flag(tool, word) if met else None
+        if word[:5] == "-port" and plain and (
+                _PORT.fullmatch(word[6:]) if word[5:6] == "=" else word == "-port" and value and _PORT.fullmatch(text, following, value[0])):
+            hit = None   # connecting to mysql server -port 3306
+        if not met:
+            if word == "exec" and "login" in tool.needs:
+                return   # docker exec c login -p root: `login` is a program in the container
+            met = word in tool.needs
+        elif not hit and tool.names[0] == "sshpass" and word[:1] != "-" and before not in ("-P", "-f", "-d"):
+            return   # the command that sshpass starts
+        plain, before, at = plain and word[:1] != "-", word, following
+        if not hit:
+            continue
+        flag, sep, cut = hit
+        if cut >= 0:
+            if not (flag == "-p" and _PORTS.fullmatch(word[cut:])):
+                spans.append((start + (word.index("=", cut) + 1 if sep == "=" else cut), stop))
+        elif value and (text[following] not in "<>" or _MARKER.match(text, following)):
+            start, stop = _unquoted(text, following, value[0])
+            word = text[start:stop]
+            if sep == "=" and sep in word:
+                spans.append((start + word.index("=") + 1, stop))
+            elif sep in word and not (flag == "-p" and _PORTS.fullmatch(word)):
+                spans.append((following, value[0]))
+            if word[:1] != "-":   # a value that looks like a flag is masked, and read as a flag too
+                before, at = "", value[1]
+
+
+def _mask_tools(text, counts):
+    """Mask the password argument of the tools in TOOLS, on a command line, in a command inside a string and in
+    a list of arguments. Every name is read on its own, so a value read too far never hides the next command."""
+    spans, seen, line_end, quote = [], {}, -1, -1
+    for run in _RUN.finditer(text):
+        name, at = run.group().lower(), run.end()
+        if text[at:at + 1] not in (" ", "\t", "\\", "\"", "'", "`", "^"):
+            continue
+        name = name[:-4] if name.endswith(".exe") else name
+        tools = _TOOLS.get(name)
+        if not tools and text[run.start() - 1:run.start()] == "\\" and name[0] in "nrt":
+            tools = _TOOLS.get(name[1:])   # after a line end written out, \\nredis-cli
+        if not tools:
+            continue
+        if run.start() > line_end:
+            line_end = _line_end(text, at)
+            start = text.rfind("\n", 0, run.start()) + 1
+            quotes = [q for q in (text.find("\"", start, line_end), text.find("'", start, line_end)) if q >= 0]
+            quote = min(quotes) if quotes else line_end
+        inside, next_word = quote < run.start(), _shell_word
+        closes = _OPENS.match(text, at)
+        if closes and closes.start(1) == at:
+            at = closes.end()
+            gap = _TO_ITEM.match(text, at)
+            if gap:
+                next_word, at = _list_item, gap.end()
+        if next_word is _shell_word:
+            gap = (_BETWEEN_WRITTEN if inside else _BETWEEN).match(text, at).end()
+            if gap == at:
+                continue
+            at = gap
+        for tool in tools:
+            _tool_spans(text, at, tool, next_word, inside, seen, spans)
+    out, last, i = [], 0, 0
+    spans.sort()
+    while i < len(spans):
+        start, end = spans[i]
+        while i < len(spans) and spans[i][0] <= end:
+            end = max(end, spans[i][1])
+            i += 1
+        if start == end or _MASKED_ALREADY.fullmatch(text, start, end):
+            continue
+        if counts is not None:
+            counts["secret"] = counts.get("secret", 0) + 1
+        out.append(text[last:start] + _S)
+        last = end
+    out.append(text[last:])
+    return "".join(out)
+
+
 # Then the token shapes that no name announces, where a word does not run into them.
 TOKEN_RULES = (
     "(^|[^A-Za-z0-9]|\\\\[nrt])(" + _TOKENS + ")",   # \n: a line end written out, as in JSON
     "(hooks\\.slack\\.com/(?:services|workflows|triggers)/)([A-Za-z0-9/_+-]{20,})",
 )
-_LATER = tuple(re.compile("|".join(rules)) for rules in (INPUT_RULES, P_RULES, TOKEN_RULES))
+_LATER = tuple(re.compile("|".join(rules)) for rules in (INPUT_RULES, TOKEN_RULES))
 _MASKED_ALREADY = re.compile("(?:" + _MARKERS + "|[\"'\\\\ \\t\\n])+")   # markers, quotes and a line continuation only
 
 
@@ -274,8 +581,10 @@ def mask(text, counts=None):
     text = _MASK.sub(sub, text)
     if "<<" in text:
         text = _mask_here_documents(text, counts)
-    for pattern in _LATER if "|" in text or "<<<" in text else _LATER[1:]:   # every input rule needs a | or a <<<
-        text = pattern.sub(later, text)
+    if "|" in text or "<<<" in text:   # every input rule needs a | or a <<<
+        text = _LATER[0].sub(later, text)
+    text = _mask_tools(text, counts)
+    text = _LATER[1].sub(later, text)
     return text
 
 

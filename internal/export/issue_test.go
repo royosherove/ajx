@@ -824,16 +824,16 @@ func TestIssueTextMasksAListOfArgumentsAPipedValueAndAVendorHeader(t *testing.T)
 	value := madeUpValues[0]
 	runDir, l := issueRun(t, []any{askOf("ASK-001", "Login fails", "E-001")}, []util.M{
 		tool("E-001", `["docker", "login", "-u", "bob", "-p", "`+value+`"]`,
-			"echo "+value+" | docker login --password-stdin\n> X-Acme-Key: "+value+"\n", true)}, nil)
+			"echo "+value+" | docker login --password-stdin\n> X-Acme-Key: "+value+"\nmongosh -u bob -p "+value+" shop\n", true)}, nil)
 	text, summary := issueText(t, runDir, l, "ASK-001")
 	if strings.Contains(text, value) {
 		t.Errorf("the made-up value is in the text:\n%s", text)
 	}
-	if got := compactJSON(summary["masked"]); got != `{"secret":3}` {
+	if got := compactJSON(summary["masked"]); got != `{"secret":4}` {
 		t.Errorf("masked = %s", got)
 	}
 	for _, want := range []string{`["docker", "login", "-u", "bob", "-p", <secret removed>]`,
-		"echo <secret removed> | docker login --password-stdin\n> X-Acme-Key: <secret removed>"} {
+		"echo <secret removed> | docker login --password-stdin\n> X-Acme-Key: <secret removed>\nmongosh -u bob -p <secret removed> shop"} {
 		if !strings.Contains(text, want) {
 			t.Errorf("%q is not in the text:\n%s", want, text)
 		}
