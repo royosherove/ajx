@@ -137,16 +137,21 @@ class OutputSearch:
         return self
 
     def __exit__(self, *_):
+        from .worker_owner import collect
         self.closed = True
         if self.child is not None:
             self.child.kill()
-            with self.busy:  # a feed that was waiting for the child has ended with it
-                self.child.wait()
-                self.child.stdout.close()
-                try:
-                    self.child.stdin.close()
-                except OSError:
-                    pass
+            # A feed that was waiting for the child ends with it. A Ctrl-C just after the lock was taken leaves
+            # it taken, so this is no wait without a limit.
+            free = self.busy.acquire(timeout=1)
+            collect(self.child)
+            self.child.stdout.close()
+            try:
+                self.child.stdin.close()
+            except OSError:
+                pass
+            if free:
+                self.busy.release()
 
 
 if __name__ == "__main__":

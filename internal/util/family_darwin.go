@@ -1,6 +1,7 @@
 package util
 
 import (
+	"bytes"
 	"encoding/binary"
 	"syscall"
 	"time"
@@ -50,6 +51,21 @@ func relativeOf(pid int) (relative, bool) {
 		return relative{}, false // it ended, or is another user's
 	}
 	return relative{pid, binary.LittleEndian.Uint64(info[16:]), binary.LittleEndian.Uint64(info[24:])}, true
+}
+
+// programName reads pbi_name of struct proc_bsdinfo, or for another user's
+// process pbsi_comm of struct proc_bsdshortinfo (its first 15 letters).
+func programName(pid int) string {
+	const pidInfo = 2
+	for _, from := range []struct{ flavor, size, name, end uintptr }{{3, 136, 64, 96}, {13, 64, 16, 32}} {
+		var info [136]byte
+		n, _, errno := syscall.Syscall6(syscall.SYS_PROC_INFO, pidInfo, uintptr(pid), from.flavor, 0,
+			uintptr(unsafe.Pointer(&info)), from.size)
+		if name, _, _ := bytes.Cut(info[from.name:from.end], []byte{0}); errno == 0 && n == from.size && len(name) > 0 {
+			return string(name)
+		}
+	}
+	return ""
 }
 
 func startedBy(child, parent relative) bool { return child.parent == parent.id }

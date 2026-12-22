@@ -19,12 +19,23 @@ NO_AGENT = {"generic": "runs the command a trial file declares"}
 
 
 class GuardTest(unittest.TestCase):
-    def _child(self, body):
+    def _child(self, body, **more):
         """Run a test process of its own, with its own guard, and return (exit code, output)."""
-        env = {k: v for k, v in os.environ.items() if k != _guard.ENV}
+        env = {k: v for k, v in os.environ.items() if k != _guard.ENV} | more
         code = f"import sys, subprocess, os, tempfile\nsys.path.insert(0, {str(HERE)!r})\nimport _guard\n{body}"
         done = subprocess.run([sys.executable, "-I", "-c", code], env=env, capture_output=True, text=True, timeout=120)
         return done.returncode, done.stdout + done.stderr
+
+    def test_a_test_that_hangs_names_itself(self):
+        code, out = self._child("def test_waits_for_ever():\n    import time; time.sleep(100)\ntest_waits_for_ever()",
+                                AJX_TEST_LIMIT_SECONDS="0.5")
+        self.assertNotEqual(code, 0)
+        self.assertIn("in test_waits_for_ever", out)
+
+    def test_a_forked_child_ends_with_that_limit_set(self):
+        code, out = self._child("pid = os.fork()\nif not pid: sys.exit(0)\nprint(os.waitpid(pid, 0)[1])",
+                                AJX_TEST_LIMIT_SECONDS="60")
+        self.assertEqual((code, out), (0, "0\n"))
 
     def test_every_harness_program_is_behind_the_guard(self):
         builtin = Path(plugins.__file__).resolve().parent / "builtin"

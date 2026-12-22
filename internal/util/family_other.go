@@ -14,6 +14,7 @@ func childless() bool                 { return false }
 func relatives() ([]relative, bool)   { return nil, false }
 func relativeOf(int) (relative, bool) { return relative{}, false }
 
+func programName(int) string            { return "" }
 func startedBy(relative, relative) bool { return false }
 
 type forkWatch struct{}
