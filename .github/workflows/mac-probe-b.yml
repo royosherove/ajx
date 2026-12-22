@@ -1,0 +1,41 @@
+name: Mac probe B (never merged)
+on:
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  probe:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, macos-15-intel]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
+    env:
+      GOFLAGS: -mod=vendor
+      GOPROXY: 'off'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.13'
+      - name: The tests
+        timeout-minutes: 8
+        shell: bash
+        run: |
+          go test -count=1 ./internal/util; a=$?
+          cd skills/ajx/tests; python -m unittest test_worker_children 2>&1 | tail -25; exit $((a + PIPESTATUS[0]))
+      - name: The list against the truth
+        if: always()
+        timeout-minutes: 18
+        run: python probe/probe_b.py "$RUNNER_TEMP/b" "$PWD" 8
+      - name: The proof broken on purpose
+        if: always()
+        timeout-minutes: 8
+        run: python probe/probe_b.py "$RUNNER_TEMP/c" "$PWD" 1 broken
