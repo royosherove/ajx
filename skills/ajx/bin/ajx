@@ -974,8 +974,7 @@ def _console_open(trial, args):
                 release()
         # One console serves this trial already: it is reused, as without the flag.
     info = consolemod.open_console(trial, port=getattr(args, "port", 0), open_browser=not args.no_open)
-    where = consolemod.trial_file(trial)
-    where = consolemod._short(where.parent if where.name == "trial.toml" else where)   # a folder names its trial.toml
+    where = consolemod.short_trial(consolemod.trial_file(trial))
     print(f"AJX Console: {info['url']}")
     started, stops = "Already running in the background", "it stops after 30 idle minutes or with"
     if info.get("started"):

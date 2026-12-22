@@ -296,7 +296,7 @@ func (a *app) route(method, path string, body M, raw []byte) (int, any, error) {
 	case "/api/shutdown":
 		record(t, "user", "shutdown_requested", nil)
 		time.AfterFunc(300*time.Millisecond, a.shutdown)
-		return 200, M{"ok": true, "reopen": "ajx console open " + Short(filepath.Dir(t))}, nil
+		return 200, M{"ok": true, "reopen": "ajx console open " + ShortTrial(t)}, nil
 	case "/api/stages":
 		entry, err := runStages(t, "user", body["run"], body["stages"], a.watch)
 		return 200, M{"ok": true, "entry": entry}, err
@@ -655,8 +655,9 @@ func ServerInfo(trial string) M {
 	if answer == nil {
 		return nil
 	}
-	// It may serve another trial file of the folder, or the folder that this one is a copy of.
-	if at := util.S(answer["trial"]); filepath.IsAbs(at) && !sameTrial(at, trial) {
+	// It may serve another trial file of the folder (renamed or not there right now, too: its page would
+	// show and start that one), or the folder that this one is a copy of.
+	if at := util.S(answer["trial"]); filepath.IsAbs(at) && !(isFile(at) && sameTrial(at, trial)) {
 		return nil
 	}
 	return normalizeInfo(info)
@@ -923,6 +924,9 @@ func OpenConsole(trial string, o OpenOpts) (M, error) {
 			default:
 			}
 			if exited || time.Now().After(deadline) {
+				if !exited {
+					_ = terminate(pid) // it would serve on, though this open says that it did not start
+				}
 				tail := tailLines(logPath, 8)
 				msg := "the console did not start"
 				if len(tail) > 0 {
@@ -1425,15 +1429,11 @@ func ListConsoles() ([]M, error) {
 	}
 	for _, c := range consoles {
 		info := readMap(filepath.Join(filepath.Dir(c.trial), StateDirName, "server.json"))
-		short := Short(filepath.Dir(c.trial))
-		if filepath.Base(c.trial) != "trial.toml" {
-			short = Short(c.trial)
-		}
 		var link any
 		if p, _ := intOf(info["pid"]); p == c.pid {
 			link = info["url"]
 		}
-		found = append(found, M{"pid": c.pid, "elapsed": c.elapsed, "trial": c.trial, "short": short,
+		found = append(found, M{"pid": c.pid, "elapsed": c.elapsed, "trial": c.trial, "short": ShortTrial(c.trial),
 			"url": link, "started_at": info["started_at"]})
 	}
 	return found, nil

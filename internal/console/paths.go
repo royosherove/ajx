@@ -285,6 +285,15 @@ func writePrivate(path string, data any) error {
 	return os.Rename(tmp, path)
 }
 
+// ShortTrial is how a command names trial: by its folder, which means the
+// trial.toml in it, or by the file when it has another name.
+func ShortTrial(trial string) string {
+	if filepath.Base(trial) == "trial.toml" {
+		return Short(filepath.Dir(trial))
+	}
+	return Short(trial)
+}
+
 // Short shows a path with the home directory as ~ (Python _short).
 func Short(path string) string {
 	home := util.Home()

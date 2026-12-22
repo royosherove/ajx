@@ -393,6 +393,21 @@ func TestProcStandsInForAMissingPs(t *testing.T) {
 	}
 }
 
+// A branch switch or a rename takes the served file away. Its console must not
+// be handed out for another file: its page starts the old one when it is back.
+func TestOpenNeverReusesAConsoleWhoseTrialFileIsGone(t *testing.T) {
+	d := newDemo(t, "0")
+	pid := openOwn(t, d.trial)
+	second := filepath.Join(filepath.Dir(d.trial), "b.toml")
+	if err := os.Rename(d.trial, second); err != nil {
+		t.Fatal(err)
+	}
+	other := openOwn(t, second)
+	if other == pid || util.PidAlive(pid) || util.S(pingIdentity(ServerInfo(second), 2*time.Second)["trial"]) != second {
+		t.Fatalf("the open of the other file got console %d, the old one was %d (alive: %v)", other, pid, util.PidAlive(pid))
+	}
+}
+
 func TestAnotherTrialFileOfTheFolderIsAnotherTrial(t *testing.T) {
 	d := newDemo(t, "0")
 	second := filepath.Join(filepath.Dir(d.trial), "b.toml")
@@ -427,6 +442,9 @@ func TestAnotherTrialFileOfTheFolderIsAnotherTrial(t *testing.T) {
 		t.Fatalf("stop said %v, %v", ok, err)
 	}
 	other := openOwn(t, second)
+	if data, err := Since(second, 0, false); err != nil || !strings.Contains(fmt.Sprint(data["do_not"]), "ajx console start "+Short(second)+" --plan") {
+		t.Fatalf("since names another trial: %v %v", data["do_not"], err)
+	}
 	onlyPids(t, other)
 	if got := mustList(t); len(got) != 1 || got[0]["short"] != Short(second) {
 		t.Fatalf("listed %v", got)

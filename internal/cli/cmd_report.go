@@ -399,10 +399,7 @@ func consoleOpen(trial string, o consoleOpenOpts) (int, error) {
 	if err != nil {
 		return 2, err
 	}
-	where := shortHome(filepath.Dir(tf))
-	if filepath.Base(tf) != "trial.toml" {
-		where = shortHome(tf) // the folder alone would name its trial.toml
-	}
+	where := console.ShortTrial(tf)
 	outf("AJX Console: %s\n", util.Str(info["url"]))
 	started, stops := "Already running in the background", "it stops after 30 idle minutes or with"
 	if util.Truthy(info["started"]) {

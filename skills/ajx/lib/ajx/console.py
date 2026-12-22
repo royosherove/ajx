@@ -129,6 +129,13 @@ def _short(path):
     return "~" + text[len(home):] if text == home or text.startswith(home + os.sep) else text
 
 
+def short_trial(trial):
+    """How a command names trial: by its folder, which means the trial.toml in it, or by the file when it
+    has another name."""
+    trial = Path(trial)
+    return _short(trial.parent if trial.name == "trial.toml" else trial)
+
+
 def _alive(pid):
     try:
         return bool(pid) and runner._pid_alive(int(pid))
@@ -1492,7 +1499,7 @@ def since(trial, cursor=0, touch=True):
     replied = {e.get("reply_to") for e in all_entries if e.get("kind") == "note"}
     messages = [{"n": e["n"], "at": e.get("at"), "text": e.get("text"), "about": e.get("about")}
                 for e in all_entries if e.get("kind") == "message" and e["n"] not in replied]
-    where, short = _short(trial.parent), snap["plan"]["short"]
+    where, short = short_trial(trial), snap["plan"]["short"]
     do_not = [f"approve, start, stop or retry for the user. If they approve in chat, run `ajx console start {where} "
               f"--plan {short} --quote \"<their words>\"`"]
     kind = snap["output"]["blocker_kind"]
@@ -2262,7 +2269,7 @@ def _handler(app):
             if path == "/api/shutdown":
                 record(t, "user", "shutdown_requested")
                 threading.Timer(0.3, app.shutdown).start()
-                return 200, {"ok": True, "reopen": f"ajx console open {_short(Path(t).parent)}"}
+                return 200, {"ok": True, "reopen": f"ajx console open {short_trial(t)}"}
             if path == "/api/stages":
                 return 200, {"ok": True, "entry": run_stages(t, "user", body.get("run"), body.get("stages"), app.watch)}
             if path == "/api/report":
@@ -2463,9 +2470,10 @@ def server_info(trial):
     answer = _ping_identity(info)
     if answer is None:
         return None
-    # It may serve another trial file of the folder, or the folder that this one is a copy of.
+    # It may serve another trial file of the folder (renamed or not there right now, too: its page would
+    # show and start that one), or the folder that this one is a copy of.
     at = str(answer.get("trial") or "")
-    return info if not os.path.isabs(at) or _same_trial(at, trial) else None
+    return info if not os.path.isabs(at) or (os.path.isfile(at) and _same_trial(at, trial)) else None
 
 
 class _LoopbackServer(http.server.ThreadingHTTPServer):
@@ -2660,6 +2668,8 @@ def _start_console(trial, port, timeout):
             info["started"] = True
             return info
         if proc.poll() is not None or time.time() > deadline:
+            if proc.poll() is None:
+                proc.terminate()   # it would serve on, though this open says that it did not start
             tail = log.read_text(encoding="utf-8", errors="replace").splitlines()[-8:] if log.exists() else []
             raise ConsoleError("the console did not start" + (":\n" + "\n".join(tail) if tail else ""))
         time.sleep(0.1)
@@ -3079,7 +3089,7 @@ def list_consoles():
         info = read_json(Path(trial).parent / STATE_DIR / "server.json", {})
         info = info if isinstance(info, dict) else {}
         found.append({"pid": pid, "elapsed": elapsed, "trial": trial,
-                      "short": _short(Path(trial) if Path(trial).name != "trial.toml" else Path(trial).parent),
+                      "short": short_trial(trial),
                       "url": info.get("url") if _pid_of(info) == pid else None, "started_at": info.get("started_at")})
     return found
 

@@ -1934,6 +1934,15 @@ class ConsoleScanTest(DemoCase):
             self.assertEqual(console._ps_command(pid), "")
         self.assertFalse(console._alive(pid))
 
+    def test_open_never_reuses_a_console_whose_trial_file_is_gone(self):
+        """A branch switch or a rename: the old page would start the old file when it is back."""
+        pid = self._open()
+        second = self.trial.rename(self.trial.with_name("b.toml"))
+        other = self._open(second)
+        self.assertNotEqual(other, pid)
+        self.assertFalse(console._alive(pid))
+        self.assertEqual(console._ping_identity(console.server_info(second))["trial"], str(second))
+
     def test_another_trial_file_of_the_folder_is_another_trial(self):
         second = self.trial.with_name("b.toml")
         second.write_bytes(self.trial.read_bytes())
@@ -1953,6 +1962,7 @@ class ConsoleScanTest(DemoCase):
         refused()
         self.assertTrue(console.stop_console(self.trial))
         other = self._open(second)
+        self.assertIn(f"ajx console start {console._short(second)} --plan", console.since(second, touch=False)["do_not"][0])
         self._only(other)
         self.assertEqual([c["short"] for c in console.list_consoles()], [console._short(second)])
         self.assertFalse(console.stop_console(self.trial))

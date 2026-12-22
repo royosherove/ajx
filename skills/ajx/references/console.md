@@ -262,8 +262,8 @@ ajx console stop --all           # every console (same as: ajx console stop all)
 `ajx console stop <trial>` looks for the trial's consoles in `.ajx-console/server.json` and in the
 process table, by the trial's folder, and looks again after the wait. So `console stopped; runs keep
 going` and `no console was running for this trial` (both exit code 0) mean that none is left, also
-after `git clean -fdx` removed `.ajx-console`. Given a folder it stops the console of any trial file in
-it. Given a trial file it leaves the console of another file in the folder alone and says so. A console it could
+after `git clean -fdx` removed `.ajx-console`. Given a folder (one with a
+`trial.toml`) it stops the console of any trial file in it. Given a trial file it leaves the console of another file in the folder alone and says so. A console it could
 not stop makes the exit code 2, and the message names the process:
 
 - `console: not stopped: process <pid> is a console of this trial and still runs after the signal (a
