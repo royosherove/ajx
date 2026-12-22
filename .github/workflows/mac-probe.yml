@@ -25,46 +25,23 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: '3.13'
-      - name: How often ps is silent while the group is signalled
-        timeout-minutes: 4
-        shell: bash
-        run: |
-          cat > "$RUNNER_TEMP/storm.py" <<'P'
-          # Own process group: this process, 1 to 3 loops of `kill 0`. Counts how often the program name is missing. Signals only this script's own group.
-          import os,sys,signal,subprocess,time
-          sys.path.insert(0,sys.argv[1]); from ajx import worker_owner as w
-          if os.getpgrp()!=os.getpid(): os.setsid()
-          signal.signal(signal.SIGTERM,lambda *_:None)
-          target=subprocess.Popen(['sleep','60'],start_new_session=True)
-          real,codes=subprocess.run,{}
-          def run(*a,**k):
-              b=time.time()
-              try: r=real(*a,**k); key=(r.returncode,bool(r.stdout))
-              except Exception as e: key=(type(e).__name__,False); raise
-              finally:
-                  codes[key]=codes.get(key,0)+1; codes['slowest']=max(codes.get('slowest',0),round(time.time()-b,2))
-              return r
-          w.subprocess.run=run
-          for loops in (0,1,3):
-              codes.clear(); kids=[subprocess.Popen(['sh','-c',"trap '' TERM; while :; do kill 0; done"]) for _ in range(loops)]
-              time.sleep(.2); names=[w._names([target.pid])[0] for _ in range(300)]
-              for k in kids: k.kill(); k.wait()
-              print(loops,'loops: name missing',sum('(' not in n for n in names),'of 300, exit codes of ps',codes,flush=True)
-          target.kill(); target.wait()
-          P
-          python "$RUNNER_TEMP/storm.py" skills/ajx/lib
-      - name: The test that failed, 40 times
+      - name: Go, also while the worker signals its group without pause
+        timeout-minutes: 8
+        run: go test -count=6 ./internal/util -run 'NoDescendant|JustStarted|ProgramName|WhatIsLeftHas|MacReader'
+      - name: The same in Python, 15 times, and the test that failed, 25 times
         if: always()
-        timeout-minutes: 10
+        timeout-minutes: 14
         shell: bash
         run: |
           cd skills/ajx/tests; bad=0
-          for i in $(seq 40); do python -m unittest test_worker_children.FamilyTest.test_a_worker_that_signals_its_group_while_it_is_ended_saves_no_child > out.txt 2>&1 || { bad=$((bad+1)); tail -5 out.txt; }; done
-          echo "RESULT failed $bad of 40"; test $bad = 0
-      - name: Its neighbours, and Go
+          one() { python -m unittest test_worker_children.$1 > out.txt 2>&1 || { bad=$((bad+1)); tail -6 out.txt; }; }
+          one SignalTest.test_the_program_name
+          for i in $(seq 15); do one FamilyTest.test_what_is_left_has_its_name_while_the_worker_signals_its_group_without_pause; done
+          for i in $(seq 25); do one FamilyTest.test_a_worker_that_signals_its_group_while_it_is_ended_saves_no_child; done
+          echo "RESULT failed $bad of 41"; test $bad = 0
+      - name: Its neighbours
         if: always()
-        timeout-minutes: 8
+        timeout-minutes: 5
         shell: bash
         run: |
-          go test -count=5 ./internal/util -run 'NoDescendant|JustStarted|ProgramName'
-          cd skills/ajx/tests; for i in 1 2 3; do python -m unittest test_worker_children.FamilyTest test_worker_children.SignalTest 2>&1 | tail -3; done
+          cd skills/ajx/tests; python -m unittest test_worker_children.FamilyTest test_worker_children.SignalTest 2>&1 | tail -3
