@@ -199,39 +199,108 @@ def prompt_path(trial, spec=None):
 _DIGESTS = {}  # root -> (file stats, digest, complete): polling must not re-read unchanged files
 
 
-def _tree_digest(root, max_files=2000, max_bytes=64 << 20):
-    """(digest, complete) over a directory's files, excluding the console's own state and caches."""
-    root = Path(root)
+def _tree_digest(root, ignore, omit="", max_files=2000, max_bytes=64 << 20):
+    """(digest, complete) over a directory's files. `ignore` (as for shutil.copytree) names the folders and
+    links that do not count. A link is its own text; when that text names something the walk does not meet
+    in root, the files it leads to count as well, because a workspace gets their content. `omit`
+    is a file the caller covers itself."""
+    root = str(root)
+    base = os.path.realpath(root)
     entries, total = [], 0
-    for p in sorted(root.rglob("*")):
-        parts = p.relative_to(root).parts
-        if STATE_DIR in parts or "__pycache__" in parts:
-            continue
-        if p.is_symlink():
-            entries.append(("link", str(p.relative_to(root)), os.readlink(p)))
-        elif p.is_file():
-            st = p.stat()
-            total += st.st_size
-            entries.append(("file", str(p.relative_to(root)), st.st_size, st.st_mtime_ns))
-            if len(entries) > max_files or total > max_bytes:
-                return hashlib.sha256(b"<too large>").hexdigest(), False
+    open_folders = set()   # the folders the walk is in: a link back to one of them is not followed
+
+    def met(real, text):
+        """Whether the walk itself comes past what the text of a link in the folder real names, each link on
+        the way included. Only the text is looked at: a link outside root on the way back in is not met.
+        Asked only for a link the walk came to without a link: below one, the same text can lead elsewhere."""
+        down = False
+        for part in text.split("/"):
+            if part == ".." and down:
+                return False   # the way up from a folder that may itself be a link
+            down = down or part not in ("..", ".", "")
+        folder = os.path.normpath(os.path.join(real, text))
+        folder = folder[1:] if folder.startswith("//") else folder   # normpath keeps two
+        if not specmod._inside(folder, base):
+            return False
+        if os.path.isfile(folder) and not os.path.islink(folder):
+            folder = os.path.dirname(folder)
+        while folder != base:
+            if ignore(os.path.dirname(folder), [os.path.basename(folder)]):
+                return False
+            folder = os.path.dirname(folder)
+        return True
+
+    def add(path, real, rel, info):   # False when the limit is reached
+        nonlocal total
+        if stat.S_ISDIR(info.st_mode):
+            return real in open_folders or walk(path, real, rel + "/")
+        if stat.S_ISREG(info.st_mode) and real != omit:
+            total += info.st_size
+            # real: a swapped link can lead to another file of the same size and time
+            entries.append(("file", rel, info.st_size, info.st_mtime_ns, real))
+        return len(entries) <= max_files and total <= max_bytes
+
+    def walk(folder, real, rel):
+        try:
+            names = sorted(os.listdir(folder), key=os.fsencode)
+        except OSError:
+            return True   # a folder that cannot be read has no files to copy
+        open_folders.add(real)
+        try:
+            for name in names:
+                path, target = os.path.join(folder, name), os.path.join(real, name)
+                try:
+                    info = os.lstat(path)
+                    link = stat.S_ISLNK(info.st_mode)
+                    if (link or stat.S_ISDIR(info.st_mode)) and ignore(folder, [name]):
+                        continue
+                    if link:
+                        text = os.readlink(path)
+                        entries.append(("link", rel + name, text))
+                        if len(entries) > max_files:
+                            return False   # links to folders that hold only links
+                        info = os.stat(path)
+                        target = os.path.realpath(path, strict=True)
+                        if real == os.path.normpath(os.path.join(base, rel)) and met(real, text):
+                            continue
+                except OSError:
+                    continue   # gone, or a link that leads nowhere
+                if not add(path, target, rel + name, info):
+                    return False
+            return True
+        finally:
+            open_folders.discard(real)
+
+    if not walk(root, base, ""):
+        return hashlib.sha256(b"<too large>").hexdigest(), False
     stats = tuple(entries)
-    cached = _DIGESTS.get(str(root))
+    cached = _DIGESTS.get(root)
     if cached and cached[0] == stats:
         return cached[1], cached[2]
     h = hashlib.sha256()
     for item in entries:
         if item[0] == "link":
-            h.update(b"link\0" + item[1].encode() + b"\0" + item[2].encode())
+            h.update(b"link\0" + os.fsencode(item[1]) + b"\0" + os.fsencode(item[2]))
         else:
-            h.update(b"file\0" + item[1].encode() + b"\0" + hashlib.sha256((root / item[1]).read_bytes()).digest())
-    _DIGESTS[str(root)] = (stats, h.hexdigest(), True)
+            try:
+                data = Path(root, item[1]).read_bytes()
+            except OSError:   # as the Go CLI: an id all the same; the copy says what it cannot read
+                data = b""
+            h.update(b"file\0" + os.fsencode(item[1]) + b"\0" + hashlib.sha256(data).digest())
+    _DIGESTS[root] = (stats, h.hexdigest(), True)
     return h.hexdigest(), True
+
+
+def _plugin_caches(folder, names):
+    """What in a trial's plugins folder is no plugin."""
+    return [n for n in names if n in (STATE_DIR, "__pycache__")]
 
 
 def plan_info(trial, spec=None):
     """What an approval covers, byte for byte: trial.toml, the task prompt, the starting files and
-    the trial's own plugins. `complete` is False when those files are too large to fingerprint."""
+    the trial's own plugins. `complete` is False when those files are too large to fingerprint. The
+    starting files are those a run copies into a workspace: a trial may live inside its own fixture, and
+    the reports and workspaces ajx writes there are no part of the plan."""
     return _plan_parts(trial, spec)[0]
 
 
@@ -250,9 +319,12 @@ def _plan_parts(trial, spec=None):
     update(b"\0prompt\0" + (pp.read_bytes() if pp and pp.is_file() else b""))
     complete, covers = True, ["trial.toml", "the task prompt"]
     fixture = (spec or {}).get("task", {}).get("fixture_dir")
-    for label, root in (("the starting files", fixture), ("the trial's plugins", Path(trial).parent / "plugins")):
+    for label, root, ignore in (("the starting files", fixture, fixture and specmod.fixture_leaves_out(spec)),
+                                ("the trial's plugins", Path(trial).parent / "plugins", _plugin_caches)):
         if root and Path(root).is_dir():
-            digest, ok = _tree_digest(root)
+            # The trial file is covered above; inside the fixture it must not count twice, or run again's
+            # own edit of it would look like a change to the starting files.
+            digest, ok = _tree_digest(root, ignore, omit=os.path.realpath(trial))
             update(b"\0" + label.encode() + b"\0" + digest.encode())
             complete &= ok
             covers.append(label)

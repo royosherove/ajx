@@ -19,9 +19,14 @@ import (
 //
 // ajx's own folders are: this trial's output folder, workspace root and temp
 // folder; the ajx-reports folder beside trial.toml; any folder named
-// .ajx-console (a console's state, with its page key); and any output folder
+// .ajx-console (a console's state, with its page key) or .ajx-workspaces (the
+// workspaces of a console demo); and any output folder
 // of a trial that is itself inside the fixture (another trial of the same
-// repo, an earlier `ajx ci --output`), known by its matrix-plan.json.
+// repo, an earlier `ajx ci --output`), known by its matrix-plan.json. Folders
+// named __pycache__ are left out too: Python rebuilds them, and it writes them
+// beside a trial's plugins and checks while a run is going.
+//
+// The plan id (console.PlanInfo) covers what is copied, by this same rule.
 
 // inside reports whether path is dir or below it. Both are resolved paths.
 func inside(path, dir string) bool {
@@ -42,6 +47,12 @@ func ownFolders(sp M) (output, reports, console, workspaces, temp string) {
 // consoleState is the name of a console's state folder (console.StateDirName).
 const consoleState = ".ajx-console"
 
+// demoWorkspaces is the name of a console demo's workspace root (console.CopyDemo).
+const demoWorkspaces = ".ajx-workspaces"
+
+// pythonCache is the name of the folders Python keeps compiled files in.
+const pythonCache = "__pycache__"
+
 // outputOfTrialIn reports whether dir is the output folder of a trial whose
 // trial.toml is inside the fixture: ajx's own reports, not the person's files.
 // An output folder kept as data (its trial is elsewhere) is the person's.
@@ -61,14 +72,14 @@ func outputOfTrialIn(dir, fixture string) bool {
 
 const maxPlanBytes = 16 << 20
 
-// ownAbove reports whether a link's target is inside a console's state folder
-// or inside the output folder of a trial in the fixture. The walk itself never
+// ownAbove reports whether a link's target is inside a console's state folder,
+// a demo's workspaces or inside the output folder of a trial in the fixture. The walk itself never
 // enters those; only a link can lead into the middle of one. The folders that
 // hold the fixture do not count: a fixture inside such a folder is the
 // person's choice.
 func ownAbove(real, fixture string) bool {
 	for dir := filepath.Dir(real); dir != filepath.Dir(dir) && !inside(fixture, dir); dir = filepath.Dir(dir) {
-		if filepath.Base(dir) == consoleState || outputOfTrialIn(dir, fixture) {
+		if name := filepath.Base(dir); name == consoleState || name == demoWorkspaces || outputOfTrialIn(dir, fixture) {
 			return true
 		}
 	}
@@ -113,21 +124,12 @@ func fixtureProblem(sp M, copying bool) string {
 	return ""
 }
 
-// FixtureFilter checks that task.fixture_dir can be copied and returns the
-// test the copy uses to leave a folder or link out. Left out: ajx's own
-// folders when they are inside the fixture or a link in it leads to them or
-// into them, and dst, the copy's own target. A link that leads back to a
-// folder that holds it is a spec.Error: the copy follows links and would
-// never end. The check reads folder names and plan files and writes nothing.
-func FixtureFilter(sp M, dst string) (func(path string) bool, error) {
-	fixture := util.S(util.Get(sp, "task", "fixture_dir"))
-	if fixture == "" {
-		return func(string) bool { return false }, nil
-	}
-	if problem := FixtureCopyProblem(sp); problem != "" {
-		return nil, Errorf("%s", problem)
-	}
-	fixture = Resolve(fixture)
+// fixtureRule is the one rule for what a copy of the resolved fixture leaves
+// out: ajx's own folders when they are inside the fixture or a link in it
+// leads to them or into them, Python's caches, and dst, the copy's own target.
+// leftOut takes the resolved path of a folder or of a link's target; leaveOut
+// takes a folder or link as the copy meets it.
+func fixtureRule(sp M, fixture, dst string) (leftOut, leaveOut func(path string) bool) {
 	output, reports, console, workspaces, temp := ownFolders(sp)
 	var own, shared []string
 	for _, dir := range []string{output, reports, console} {
@@ -150,7 +152,7 @@ func FixtureFilter(sp M, dst string) (func(path string) bool, error) {
 	if dst != "" {
 		own = append(own, Resolve(dst))
 	}
-	leftOut := func(real string) bool {
+	leftOut = func(real string) bool {
 		for _, dir := range own {
 			if inside(real, dir) {
 				return true
@@ -161,8 +163,43 @@ func FixtureFilter(sp M, dst string) (func(path string) bool, error) {
 				return true
 			}
 		}
-		return filepath.Base(real) == consoleState || outputOfTrialIn(real, fixture)
+		name := filepath.Base(real)
+		return name == consoleState || name == demoWorkspaces || name == pythonCache || outputOfTrialIn(real, fixture)
 	}
+	return leftOut, func(path string) bool {
+		real, err := filepath.EvalSymlinks(path)
+		if err != nil {
+			return false
+		}
+		if st, err := os.Lstat(path); err == nil && st.Mode()&os.ModeSymlink != 0 && ownAbove(real, fixture) {
+			return true
+		}
+		return leftOut(real)
+	}
+}
+
+// FixtureLeavesOut is the test the copy uses to leave a folder or link out,
+// for a caller that copies nothing and only needs to know what would be copied.
+func FixtureLeavesOut(sp M) func(path string) bool {
+	_, leaveOut := fixtureRule(sp, Resolve(util.S(util.Get(sp, "task", "fixture_dir"))), "")
+	return leaveOut
+}
+
+// FixtureFilter checks that task.fixture_dir can be copied and returns the
+// test the copy uses to leave a folder or link out (fixtureRule). A link that
+// leads back to a folder that holds it is a spec.Error: the copy follows links
+// and would never end. The check reads folder names and plan files and writes
+// nothing.
+func FixtureFilter(sp M, dst string) (func(path string) bool, error) {
+	fixture := util.S(util.Get(sp, "task", "fixture_dir"))
+	if fixture == "" {
+		return func(string) bool { return false }, nil
+	}
+	if problem := FixtureCopyProblem(sp); problem != "" {
+		return nil, Errorf("%s", problem)
+	}
+	fixture = Resolve(fixture)
+	leftOut, leaveOut := fixtureRule(sp, fixture, dst)
 	open := map[string]bool{}
 	var walk func(dir, real, rel string) error
 	walk = func(dir, real, rel string) error {
@@ -203,14 +240,5 @@ func FixtureFilter(sp M, dst string) (func(path string) bool, error) {
 	if err := walk(fixture, fixture, ""); err != nil {
 		return nil, err
 	}
-	return func(path string) bool {
-		real, err := filepath.EvalSymlinks(path)
-		if err != nil {
-			return false
-		}
-		if st, err := os.Lstat(path); err == nil && st.Mode()&os.ModeSymlink != 0 && ownAbove(real, fixture) {
-			return true
-		}
-		return leftOut(real)
-	}, nil
+	return leaveOut, nil
 }
