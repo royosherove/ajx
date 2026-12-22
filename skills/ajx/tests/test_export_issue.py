@@ -409,12 +409,12 @@ class AskIssueTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             d, lay = _issue_run(tmp, [_ask("ASK-001", "Login fails", "E-001")], [
                 _tool("E-001", json.dumps(["docker", "login", "-u", "bob", "-p", value]),
-                      f"echo {value} | docker login --password-stdin\n> X-Acme-Key: {value}\n", True)])
+                      f"echo {value} | docker login --password-stdin\n> X-Acme-Key: {value}\nmongosh -u bob -p {value} shop\n", True)])
             text, summary = export_issue.ask_issue(d, "ASK-001", home=lay["home"])
         self.assertNotIn(value, text)
-        self.assertEqual(summary["masked"], {"secret": 3})
+        self.assertEqual(summary["masked"], {"secret": 4})
         self.assertIn('["docker", "login", "-u", "bob", "-p", <secret removed>]', text)
-        self.assertIn("echo <secret removed> | docker login --password-stdin\n> X-Acme-Key: <secret removed>", text)
+        self.assertIn("echo <secret removed> | docker login --password-stdin\n> X-Acme-Key: <secret removed>\nmongosh -u bob -p <secret removed> shop", text)
 
     def test_a_uuid_keeps_its_last_group(self):
         for text in ("request id 123e4567-e89b-12d3-a456-426614174000 failed",
@@ -453,9 +453,12 @@ class AskIssueTest(unittest.TestCase):
                      "<<A login " * 2000, "token\",\"value\":" * 3000, "echo a | " * 1000, "key: \\\n" * 5000,
                      "a|b\necho" + " " * 20000, "echo a |" + " " * 20000, "a|echo a" + " " * 20000,
                      "sudo -S id <<-E\n" * 99 + "\\t" * 20000 + "x", "-key: a" * 5000, "--token \\\"" * 4000, "token\", \"a\": {" * 3000,
+                     "redis-cli " * 4000, "redis-cli -a \\\"" * 3000, "redis-cli " + "a " * 15000, "\"mongosh\",\"-p\"," * 3000,
+                     "docker login -p " * 3000, "-u \"a:b" * 6000, "curl -" + "s" * 15000, "redis-cli " + "\\" * 15000, "redis-cli\\\\\\n" * 3000, "mongosh =\\''" * 2500,
+                     "redis-cli a\\'b'c " * 2500, 'redis-cli", a\\\\"' * 2500, "\\\\\"\"mongosh -a " * 1500, "mysql -e '\\''x'\\'' " * 2500,
                      "SG." * 60000, "0a0a-" * 40000, " login <secret removed>" * 8000):
             export_issue.mask(text)
-        self.assertLess(time.monotonic() - start, 30)   # 53 strings; one that is not linear takes minutes
+        self.assertLess(time.monotonic() - start, 60)   # 67 strings; one that is not linear takes minutes
 
     def test_deeply_nested_state_file_is_a_warning_not_a_traceback(self):
         with tempfile.TemporaryDirectory() as tmp:
