@@ -12,6 +12,7 @@ import signal
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import unittest
 from pathlib import Path
@@ -1699,6 +1700,122 @@ class DoctorValidateTest(unittest.TestCase):
                         os.kill(probe, signal.SIGKILL)
                     except ProcessLookupError:
                         pass
+
+    PROFILE_CELL = '[[cells]]\nid = "p"\nharness = "fake"\nconfig = "clean"\nauth = "m"\nenvironment = "here"\n'
+
+    def test_doctor_asks_the_sign_in_of_a_cell_with_a_local_environment_profile(self):
+        body = '[environments.here]\nbackend = "local"\n[auth.m]\ntype = "env"\nidentity_cmd = ["sh", "-c", "%s"]\n'
+        code, out = self._doctor_with(body % "echo as $HOME", self.PROFILE_CELL)  # the profile's own home, as in the run
+        self.assertEqual(code, 0, out)
+        self.assertRegex(out, r"harness auth identity \(model credentials\): as /.*/environment-[0-9a-f]{16}/home\n")
+        for cells in (self.PROFILE_CELL, '[[cells]]\nid = "plain"\nharness = "fake"\nauth = "m"\n' + self.PROFILE_CELL):
+            code, out = self._doctor_with(body % "exit 3", cells)
+            self.assertEqual(code, 1, out)
+            self.assertEqual(out.count("    FAILED model identity check: exit 3\n"), cells.count("[[cells]]"), out)
+            self.assertNotIn("\nREADY", out)
+
+    def test_doctor_runs_a_preflight_of_a_cell_with_a_local_environment_profile(self):
+        body = '[[preflight]]\nname = "acct"\nrun = "exit 4"\n%s[environments.here]\nbackend = "local"\n[auth.m]\ntype = "env"\n'
+        for location in ("", 'location = "host"\n'):
+            code, out = self._doctor_with(body % location, self.PROFILE_CELL)
+            self.assertEqual(code, 1, out)
+            self.assertIn("    preflight acct: FAILED (exit 4)\n", out)
+
+    def test_doctor_is_not_ready_about_what_only_the_container_can_answer(self):
+        from ajx import environments
+        mark, image = self.tmp / "asked-on-this-machine", '[environments.here]\nbackend = "container"\nimage = "sha256:%s"\n' % ("a" * 64)
+        body = (f'identity_cmd = "touch {mark}"\n[[preflight]]\nname = "inside"\nrun = "touch {mark}"\n'
+                f'[[preflight]]\nname = "outside"\nlocation = "host"\nrun = "true"\n{image}'
+                f'[auth.m]\ntype = "env"\nidentity_cmd = ["touch", "{mark}"]\n')
+        with mock.patch.object(environments.EnvironmentRunner, "doctor", lambda self, ctx=None: {"status": "available"}):
+            code, out = self._doctor_with(body, self.PROFILE_CELL)
+            self.assertEqual(code, 4, out)
+            for what in ("model sign-in", "task identity", "preflight inside"):
+                self.assertIn(f"    WARNING NOT CHECKED p: {what}. ", out)
+            self.assertIn("    preflight outside: ok\n", out)
+            self.assertIn("\nNOT FULLY CHECKED: ", out)
+            self.assertNotIn("\nREADY", out)
+            self.assertFalse(mark.exists(), "the answer here may differ from the one in the container")
+            code, out = self._doctor_with(image + '[auth.m]\ntype = "env"\n', self.PROFILE_CELL)
+            self.assertEqual(code, 0, out)  # nothing is left open
+            self.assertIn("harness auth identity (model credentials): n/a\n", out)
+
+            # A host preflight that fails here may need what one in the container makes first.
+            code, out = self._doctor_with('[[preflight]]\nname = "inside"\nrun = "touch made"\n[[preflight]]\nname = "outside"\n'
+                                          'location = "host"\nrun = "test -f made"\n' + image + '[auth.m]\ntype = "env"\n', self.PROFILE_CELL)
+            self.assertEqual(code, 4, out)
+            self.assertIn("NOT CHECKED p: preflight outside. It failed here (exit 1), but an earlier preflight runs inside", out)
+            # Bedrock: the container brings its own aws, so none on this machine is no answer.
+            bedrock = plugins.get("auth", "inherit")({"isolates_config": True})
+            bedrock.harness = "claude-code"
+            with mock.patch("ajx.builtin.generic.which", lambda name: None):
+                self.assertTrue(envcheck.asks_identity(bedrock, {"CLAUDE_CODE_USE_BEDROCK": "1"}))
+                self.assertIsNone(bedrock.identity({"CLAUDE_CODE_USE_BEDROCK": "1"}))
+
+            class Own(plugins.get("auth", "env")):  # a plugin may ask in a way of its own
+                plugin_name = "own"
+
+                def identity(self, env=None):
+                    mark.write_text("asked")
+                    return "somebody"
+            plugins.register("auth", "own")(Own)
+            for table in (plugins._REGISTRY, plugins._SOURCES):
+                self.addCleanup(table["auth"].pop, "own", None)
+            code, out = self._doctor_with(image + '[auth.m]\ntype = "own"\n', self.PROFILE_CELL)
+            self.assertEqual(code, 4, out)
+            self.assertFalse(mark.exists())
+
+    def test_doctor_does_not_take_this_machine_for_the_docker_runner(self):
+        code, out = self._doctor_with('[runner]\ntype = "docker"\nimage = "example/none:1"\n[auth.m]\ntype = "env"\n'
+                                      'identity_cmd = ["echo", "me"]\n')
+        self.assertEqual(code, 4, out)
+        self.assertIn("    WARNING NOT CHECKED f: model sign-in where the worker runs. ", out)
+        with mock.patch("ajx.builtin.generic.which", lambda name: None), mock.patch.dict(os.environ, {"CLAUDE_CODE_USE_BEDROCK": "1"}):
+            code, out = self._doctor_with('[runner]\ntype = "docker"\nimage = "example/none:1"\n',
+                                          '[[cells]]\nid = "f"\nharness = "claude-code"\n')
+        self.assertEqual(code, 4, out)  # no aws here is no answer from the container
+        self.assertIn("    WARNING NOT CHECKED f: model sign-in where the worker runs. ", out)
+
+    def test_doctor_does_not_blame_a_sign_in_that_prepare_has_yet_to_copy(self):
+        class Staged(plugins.get("auth", "env")):
+            plugin_name = "staged"
+
+            def prepare(self, ctx):
+                pass
+        plugins.register("auth", "staged")(Staged)
+        for table in (plugins._REGISTRY, plugins._SOURCES):
+            self.addCleanup(table["auth"].pop, "staged", None)
+        code, out = self._doctor_with('[[preflight]]\nname = "acct"\nrun = "exit 4"\n[environments.here]\nbackend = "local"\n'
+                                      '[auth.m]\ntype = "staged"\nidentity_cmd = ["sh", "-c", "exit 3"]\n', self.PROFILE_CELL)
+        self.assertEqual(code, 4, out)
+        self.assertIn("NOT CHECKED p: model sign-in. It failed here (exit 3), but a run first copies the sign-in", out)
+        self.assertIn("NOT CHECKED p: preflight acct. It failed here (exit 4), but a run first copies the sign-in", out)
+
+    def test_a_stop_takes_a_hung_version_command_or_shell_startup_file_along(self):
+        pid_file, main = self.tmp / "hung.pid", threading.main_thread().ident
+        hang = f"echo $$ > {pid_file}; sleep 60 & wait"
+        rc = self.tmp / "rc"
+        rc.write_text(hang + "\n")
+        bash = shutil.which("bash")
+        probes = [lambda: base.version_of(["sh", "-c", hang])]
+        if bash:
+            probes.append(lambda: envcheck.shell_env(bash, {**os.environ, "BASH_ENV": str(rc)}, self.tmp))
+
+        def stop():
+            for _ in range(200):
+                if pid_file.exists() and pid_file.read_text().strip():
+                    signal.pthread_kill(main, signal.SIGINT)
+                    return
+                time.sleep(0.05)
+        self.addCleanup(signal.signal, signal.SIGINT, signal.signal(signal.SIGINT, signal.default_int_handler))
+        for probe in probes:
+            pid_file.unlink(missing_ok=True)
+            stopper = threading.Thread(target=stop, daemon=True)
+            stopper.start()
+            with self.assertRaises(KeyboardInterrupt):
+                probe()
+            stopper.join(20)
+            self.assertTrue(_group_ended(int(pid_file.read_text())), "a stop left the program or its child running")
 
     @unittest.skipIf(signal.getsignal(signal.SIGTERM) is not signal.SIG_DFL, "the caller handles TERM itself")
     def test_a_stop_while_the_probe_program_starts_still_ends_it(self):

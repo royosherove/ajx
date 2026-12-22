@@ -1072,6 +1072,7 @@ func runLocal(parent context.Context, argv []string, cwd string, env map[string]
 	c, cancel := context.WithTimeout(parent, timeout)
 	defer cancel()
 	cmd := exec.CommandContext(c, argv[0], argv[1:]...)
+	util.OwnGroup(cmd)
 	cmd.Dir = cwd
 	cmd.Env = util.EnvList(env)
 	var stdout, stderr strings.Builder

@@ -55,7 +55,7 @@ func TestMain(m *testing.M) {
 	if err != nil {
 		panic(err)
 	}
-	goBin = filepath.Join(tmp, "ajx-go")
+	goBin = filepath.Join(tmp, "ajx")
 	build := exec.Command("go", "build", "-o", goBin, "./cmd/ajx")
 	build.Dir = root
 	build.Env = append(os.Environ(), "GOFLAGS=-mod=vendor", "GOPROXY=off")
@@ -1315,6 +1315,192 @@ func TestParityForegroundConsole(t *testing.T) {
 	diff(t, "console open --foreground on a background console", answers["py"], answers["go"])
 }
 
+// TestParityOneConsolePerTrial: a console whose .ajx-console folder is gone
+// (`git clean -fdx`) is found by the stop and replaced by the open of either
+// CLI, and opens at the same moment by both, in the background and in a
+// terminal, end with one console whose link all of them print.
+func TestParityOneConsolePerTrial(t *testing.T) {
+	base := realpath(t.TempDir())
+	link := regexp.MustCompile(`http://127\.0\.0\.1:\d+/#token=[\w-]+`)
+	dir := filepath.Join(base, "my trials", "x")
+	copyTree(t, example("console-demo"), dir)
+	program := func(which string) []string {
+		if which == "py" {
+			return []string{python, "-I", filepath.Join(root, "skills", "ajx", "bin", "ajx")}
+		}
+		return []string{goBin}
+	}
+	serving := func() (found []string) { // the pids of the trial's consoles
+		t.Helper()
+		r := runCLI(t, "go", base, "console", "list", "--json")
+		var rows []map[string]any
+		if err := json.Unmarshal([]byte(r.stdout), &rows); err != nil {
+			t.Fatalf("list: %v\n%s\n%s", err, r.stdout, r.stderr)
+		}
+		for _, row := range rows {
+			if row["trial"] == filepath.Join(dir, "trial.toml") {
+				found = append(found, fmt.Sprintf("%.0f", row["pid"]))
+			}
+		}
+		return found
+	}
+	t.Cleanup(func() { runCLI(t, "go", base, "console", "stop", dir) })
+	clean := func() {
+		if err := os.RemoveAll(filepath.Join(dir, ".ajx-console")); err != nil {
+			t.Fatal(err)
+		}
+	}
+	stop := func(which, want string) {
+		t.Helper()
+		if r := runCLI(t, which, base, "console", "stop", dir); r.code != 0 || r.stdout != want+"\n" {
+			t.Errorf("%s stop: exit %d, want %q\n%s\n%s", which, r.code, want, r.stdout, r.stderr)
+		}
+	}
+	for which, other := range map[string]string{"py": "go", "go": "py"} {
+		runCLI(t, which, base, "console", "open", dir, "--no-open")
+		first := serving()
+		clean()
+		runCLI(t, other, base, "console", "open", dir, "--no-open")
+		if second := serving(); len(first) != 1 || len(second) != 1 || first[0] == second[0] {
+			t.Errorf("%s opened %v, then after a clean %s left %v", which, first, other, second)
+		}
+		clean()
+		stop(which, "console stopped; runs keep going")
+		if left := serving(); left != nil {
+			t.Errorf("after the stop by %s, %v serve", which, left)
+		}
+		stop(other, "no console was running for this trial")
+	}
+	for round := 0; round < 3; round++ {
+		var asks []*exec.Cmd
+		var screens []string
+		for i, which := range []string{"go", "py", "go", "py"} {
+			argv := append(program(which), "console", "open", dir, "--no-open")
+			if i >= 2-round%2*2 { // two in a terminal, then all four
+				argv = append(argv, "--foreground")
+			}
+			cmd := exec.Command(argv[0], argv[1:]...)
+			screens = append(screens, filepath.Join(base, fmt.Sprintf("screen-%d-%d", round, i)))
+			screen, err := os.Create(screens[i])
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer screen.Close()
+			cmd.Dir, cmd.Env, cmd.Stdout, cmd.Stderr = base, env(), screen, screen
+			if err := cmd.Start(); err != nil {
+				t.Fatal(err)
+			}
+			asks = append(asks, cmd)
+		}
+		links := map[string]bool{}
+		for i, path := range screens {
+			for wait := 0; ; wait++ {
+				text, _ := os.ReadFile(path)
+				if got := link.FindString(string(text)); got != "" {
+					links[got] = true
+					break
+				}
+				if wait > 600 {
+					t.Errorf("round %d: open %d printed no link:\n%s", round, i, text)
+					break
+				}
+				time.Sleep(100 * time.Millisecond)
+			}
+		}
+		if got := serving(); len(got) != 1 || len(links) != 1 {
+			t.Errorf("round %d: consoles %v serve and the opens printed %d links", round, got, len(links))
+		}
+		stop([]string{"go", "py"}[round%2], "console stopped; runs keep going")
+		for i, cmd := range asks {
+			cmd := cmd
+			ended := time.AfterFunc(20*time.Second, func() { _ = cmd.Process.Kill() })
+			if err := cmd.Wait(); err != nil {
+				text, _ := os.ReadFile(screens[i])
+				t.Errorf("round %d: open %d ended with %v\n%s", round, i, err, text)
+			}
+			ended.Stop()
+		}
+		if left := serving(); left != nil {
+			t.Errorf("round %d: %v serve after the stop", round, left)
+		}
+	}
+}
+
+// TestParityConsoleOfAnotherFileAndNoPs: with two trial files in one folder
+// neither CLI gives one file the console of the other, and on a system without
+// `ps` neither says that nothing runs while a console does.
+func TestParityConsoleOfAnotherFileAndNoPs(t *testing.T) {
+	base := realpath(t.TempDir())
+	dir := filepath.Join(base, "x")
+	copyTree(t, example("console-demo"), dir)
+	first, second := filepath.Join(dir, "trial.toml"), filepath.Join(dir, "b.toml")
+	data, err := os.ReadFile(first)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(second, data, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	pidRe := regexp.MustCompile(`(pid|process) +\d+`)
+	mask := func(r result) string {
+		return fmt.Sprintf("exit %d\n%s%s", r.code, pidRe.ReplaceAllString(r.stdout, "<PID>"), pidRe.ReplaceAllString(r.stderr, "<PID>"))
+	}
+	bare := t.TempDir() // a PATH with Python and no ps
+	real, err := filepath.EvalSymlinks(python)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(bare, "python3"), []byte("#!/bin/sh\nexec '"+real+"' \"$@\"\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	_, noProc := os.Stat("/proc/self/status")
+	for _, opener := range []string{"go", "py"} {
+		if r := runCLI(t, opener, base, "console", "open", first, "--no-open"); r.code != 0 {
+			t.Fatalf("%s open: %+v", opener, r)
+		}
+		t.Cleanup(func() { runCLI(t, "go", base, "console", "stop", dir) })
+		answers := map[string]string{}
+		for _, which := range []string{"go", "py"} {
+			open := runCLI(t, which, base, "console", "open", second, "--no-open")
+			term := runCLI(t, which, base, "console", "open", second, "--no-open", "--foreground")
+			stop := runCLI(t, which, base, "console", "stop", second)
+			if open.code != 2 || open.stdout != "" || !strings.Contains(open.stderr, " serves "+first+". ") || term != open ||
+				stop.code != 0 || !strings.HasPrefix(stop.stdout, "no console was running for this trial; process ") {
+				t.Errorf("%s on the other file: open %+v, in a terminal %+v, stop %+v", which, open, term, stop)
+			}
+			answers[which] = mask(open) + mask(stop)
+			var ps []string
+			for _, words := range [][]string{{"list"}, {"stop"}, {"stop", dir}} {
+				argv := append([]string{goBin, "console"}, words...)
+				if which == "py" {
+					argv = append([]string{python, "-I", filepath.Join(root, "skills", "ajx", "bin", "ajx"), "console"}, words...)
+				}
+				if len(words) == 2 && noProc == nil && which == "go" {
+					continue // it would stop the console that the Python CLI is asked about next
+				}
+				cmd := exec.Command(argv[0], argv[1:]...)
+				cmd.Env = append(env(), "PATH="+bare)
+				out, _ := cmd.CombinedOutput()
+				ps = append(ps, fmt.Sprintf("%v: exit %d %s", words, cmd.ProcessState.ExitCode(), out))
+				known := noProc == nil
+				switch {
+				case known && words[0] == "list" && (cmd.ProcessState.ExitCode() != 0 || !strings.Contains(string(out), filepath.Base(base))):
+					t.Errorf("%s without ps misses the console: %s", which, ps)
+				case known && len(words) == 2 && string(out) != "console stopped; runs keep going\n":
+					t.Errorf("%s without ps does not stop the console: %s", which, ps)
+				case !known && (cmd.ProcessState.ExitCode() == 0 || !strings.Contains(string(out), "could not be ")):
+					t.Errorf("%s without ps and /proc: %s", which, ps)
+				}
+			}
+			if noProc != nil {
+				answers[which] += pidRe.ReplaceAllString(strings.Join(ps, ""), "<PID>")
+			}
+		}
+		diff(t, "another trial file, no ps", answers["py"], answers["go"])
+		runCLI(t, "go", base, "console", "stop", dir)
+	}
+}
+
 // TestParityFinishedDemo runs `console demo DIR --finished` with both CLIs:
 // each must leave a finished simulated trial whose `since` view agrees.
 func TestParityFinishedDemo(t *testing.T) {
@@ -1966,6 +2152,38 @@ harness = "sleepy"
 			if got := stageStatuses(t, filepath.Dir(raw)); !strings.Contains(got, "execute=interrupted") || !strings.Contains(got, "teardown=done") {
 				t.Errorf("%s %v: stages %s", which, sig, got)
 			}
+		}
+	}
+}
+
+// TestParityStatusNamesALeftContainer: after a cut teardown both CLIs name the
+// container that is left and the command that removes it, and give no redo
+// advice once the container is gone.
+func TestParityStatusNamesALeftContainer(t *testing.T) {
+	for name, c := range map[string]struct{ host, cleanup, want, not string }{
+		"report":  {"unix:///var/run/docker.sock", `{"status":"released","confirmed":true}`, "stopped before its report was written; run the trial again", "CLEANUP NOT CONFIRMED"},
+		"left":    {"unix:///var/run/docker.sock", `{"status":"failed","confirmed":false,"error":"x"}`, "remove it with `docker rm -f ajx-box`, or let ajx try again: `ajx run <trial> --runs s-r1 --stages release,archive`", "--stages teardown"},
+		"host":    {"unix:///run/my docker.sock", `{"status":"failed","confirmed":false}`, "`docker --host 'unix:///run/my docker.sock' rm -f ajx-box`", "is removed"},
+		"foreign": {"unix:///var/run/docker.sock", `{"status":"failed","confirmed":false,"error":"Container ownership labels do not match; refusing"}`, "does not carry this run's labels", "rm -f"},
+		"gone":    {"unix:///var/run/docker.sock", `{"status":"released","confirmed":true,"teardown_repeatable":false}`, "its container is removed, so the commands that ran in it cannot be repeated", "--stages teardown"},
+	} {
+		dir := realpath(t.TempDir())
+		os.WriteFile(filepath.Join(dir, "task-prompt.md"), []byte("x\n"), 0o644)
+		os.WriteFile(filepath.Join(dir, "trial.toml"), []byte("[trial]\nid = \"t\"\nproduct = \"p\"\n[task]\nprompt_file = \"task-prompt.md\"\n"+
+			"[adapters.quick]\nexecute = [\"true\"]\n[[teardown]]\nrun = \"true\"\n[[cells]]\nid = \"s\"\nharness = \"quick\"\n"), 0o644)
+		run := filepath.Join(dir, "ajx-reports", "p", "t", "runs", "s-r1")
+		os.MkdirAll(run, 0o755)
+		os.WriteFile(filepath.Join(run, "state.json"), []byte(`{"stages":{"prepare":{"status":"done"},"execute":{"status":"done"},"teardown":{"status":"interrupted"}},`+
+			`"execute":{"reaped":true},"teardown":{"status":"unfinished"},"interruption_cleanup":{"stage":"teardown"},`+
+			`"environment":{"name":"ajx-box","docker_host":"`+c.host+`"},"environment_cleanup":`+c.cleanup+`}`), 0o644)
+		if name == "report" { // cleaned up well after a stop during release: all that is missing is the report
+			text, _ := os.ReadFile(filepath.Join(run, "state.json"))
+			os.WriteFile(filepath.Join(run, "state.json"), []byte(strings.NewReplacer(`"interrupted"`, `"done"`, `"unfinished"`, `"ok"`).Replace(string(text))), 0o644)
+		}
+		py, goRes := runCLI(t, "py", dir, "status", "trial.toml"), runCLI(t, "go", dir, "status", "trial.toml")
+		diff(t, name, py.stdout, goRes.stdout)
+		if goRes.code != 1 || py.code != 1 || !strings.Contains(goRes.stdout, c.want) || strings.Contains(goRes.stdout, c.not) {
+			t.Errorf("%s: exit %d and %d\n%s", name, py.code, goRes.code, goRes.stdout)
 		}
 	}
 }

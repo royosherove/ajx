@@ -119,7 +119,7 @@ func Since(trial string, cursor int, touch bool) (M, error) {
 		output = util.Copy(output)
 		output["blocker"], output["blocker_kind"] = trialError, "invalid_trial"
 	}
-	where, short := Short(filepath.Dir(trial)), util.S(plan["short"])
+	where, short := ShortTrial(trial), util.S(plan["short"])
 	doNot := []any{fmt.Sprintf("approve, start, stop or retry for the user. If they approve in chat, run `ajx console start %s "+
 		"--plan %s --quote \"<their words>\"`", where, short)}
 	kind := output["blocker_kind"]
@@ -188,7 +188,7 @@ func Since(trial string, cursor int, touch bool) (M, error) {
 		"plan": M{"sha": short, "complete": plan["complete"], "approval": plan["approval"],
 			"ready_to_start": plan["ready_to_start"], "not_ready": plan["not_ready"]},
 		"readiness": M{"status": ready["status"], "current": ready["current"], "problems": problems, "warnings": warnings,
-			"warnings_need_acceptance": util.Truthy(ready["needs_ack"])},
+			"warnings_need_acceptance": util.Truthy(ready["needs_ack"]), "unchecked": util.Truthy(ready["unchecked"])},
 		"process": pick(process, "state", "job", "pid", "since", "by", "command", "stale_lock"),
 		"output": pick(output, "dir", "started", "planned", "complete", "blocker", "blocker_kind", "index",
 			"pending_reports", "unstarted"),
