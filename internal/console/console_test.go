@@ -1862,6 +1862,8 @@ func TestARefusedStartIsNotAFinishedRun(t *testing.T) {
 		{"[10:00:00] [demo-r1] stage prepare: running\n" + strings.Repeat("x\n", 20000) + "trial file error: " + why + "\n", 2, "ended with an error: " + why},
 		{"[10:00:00] [demo-r1] stage prepare: running\nall ok\n", nil, "finished"},
 		{"", nil, "finished"},
+		{"[10:00:00] [demo-r1] stage prepare: running\nlocked: printed by a tool\n", 0, "finished"},
+		{"[10:00:00] [demo-r1] stage prepare: running\ncleanup unconfirmed: the worker may be alive\n", nil, "ended with an error: the worker may be alive"},
 		{"trial file error\n", 2, "did not start: the trial file has an error (see the log)"},
 		{"[10:00:00] [demo-r1] stage execute: running\najx: interrupted. Captured evidence is kept\n", 130, "was stopped; the evidence so far is kept"},
 	} {
@@ -1879,6 +1881,12 @@ func TestARefusedStartIsNotAFinishedRun(t *testing.T) {
 	os.WriteFile(page, []byte("mine"), 0o644)
 	if _, err := Start(d.trial, StartOpts{Actor: "user", Via: "page", Plan: util.S(util.Get(d.snap(), "plan", "sha"))}); err == nil || !strings.Contains(err.Error(), "ajx did not write "+page) {
 		t.Fatalf("start: %v", err)
+	}
+	if err := PreflightStart(d.trial, util.S(util.Get(d.snap(), "plan", "sha"))); err == nil {
+		t.Fatal("a start asked from chat was not refused")
+	}
+	if got := strings.Count(strings.Join(d.kinds(), " "), "start_blocked"); got != 2 {
+		t.Fatalf("each refused start leaves a line: %v", d.kinds())
 	}
 	for _, kind := range d.kinds() {
 		if kind == "job_started" || kind == "check_started" {

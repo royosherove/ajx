@@ -402,6 +402,8 @@ class SnapshotTest(DemoCase):
                 ("Traceback (most recent call last):\n  File x\nOSError: no room\n", None, "did not start: OSError: no room"),
                 (touched + "x\n" * 20000 + f"trial file error: {why}\n", 2, f"ended with an error: {why}"),
                 (touched + "all ok\n", None, "finished"), ("", None, "finished"),
+                (touched + "Traceback (most recent call last):\nValueError: x\ndemo-r1  ok  succeeded\n", None, "finished"),
+                (touched + "locked: printed by a tool\n", 0, "finished"),
                 (touched + "ajx: interrupted. Captured evidence is kept\n", 130, "was stopped; the evidence so far is kept")):
             (logs / "r.log").write_text(log)
             self.assertEqual(console._job_summary(self.trial, "run", code, "r.log"), want)
@@ -410,7 +412,12 @@ class SnapshotTest(DemoCase):
         page.write_text("mine")
         with self.assertRaisesRegex(console.ConsoleError, "ajx did not write .*index.html"):   # before anything is launched
             console.start(self.trial, actor="user", via="page", plan=self.plan())
-        self.assertFalse([e for e in console.read_entries(self.trial)[0] if e["kind"] in ("job_started", "check_started")])
+        with self.assertRaisesRegex(console.ConsoleError, "ajx did not write"):
+            console.preflight_chat_start(self.trial, self.plan())
+        entries = console.read_entries(self.trial)[0]
+        self.assertFalse([e for e in entries if e["kind"] in ("job_started", "check_started")])
+        self.assertEqual([(e["actor"], str(page) in e["reason"]) for e in entries if e["kind"] == "start_blocked"],
+                         [("user", True), ("agent", True)])
 
     def test_changed_checks_or_unrecorded_inputs_block_the_output_folder(self):
         """The runner refuses such a folder, so the console must not offer or start an attempt in it."""

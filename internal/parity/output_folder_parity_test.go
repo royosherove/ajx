@@ -97,7 +97,9 @@ func TestParityTemporaryNamesOfThePersonAreKept(t *testing.T) {
 		var top []string
 		entries, _ := os.ReadDir(filepath.Join(dir, "out"))
 		for _, e := range entries {
-			top = append(top, e.Name())
+			if e.Name() != ".report.lock" {
+				top = append(top, e.Name())
+			}
 		}
 		if got := strings.Join(top, " "); got != "index.html matrix-plan.json matrix-plan.json.tmp matrix.json matrix.json.tmp matrix.md runs task-prompt.md" {
 			t.Errorf("%s: the folder holds %s", which, got)
@@ -124,6 +126,7 @@ execute = ["/bin/sh", "-c", "true"]
 		"no command":   {"", "ok"},
 		"passed":       {"[[teardown]]\nrun = \"echo cleaned\"\n", "ok"},
 		"failed":       {"[[teardown]]\nrun = \"exit 3\"\n", "failed"},
+		"kept":         {"[[teardown]]\nrun = \"echo cleaned\"\n", "ok"}, // released, not archived
 		"on the host":  {"[[teardown]]\nrun = \"true\"\nlocation = \"host\"\n", "ok"},
 		"with version": {"", "ok"},
 	} {
@@ -144,7 +147,11 @@ execute = ["/bin/sh", "-c", "true"]
 		for i, maker := range []string{"py", "go"} {
 			dir := []string{py, gov}[i]
 			trial, state := filepath.Join(dir, "trial.toml"), filepath.Join(dir, "out", "runs", "demo-r1", "state.json")
-			runCLI(t, maker, base, "run", trial, "--no-synthesis")
+			keep := []string{}
+			if name == "kept" {
+				keep = []string{"--keep-workspace"}
+			}
+			runCLI(t, maker, base, append([]string{"run", trial, "--no-synthesis"}, keep...)...)
 			status := func() (string, string) {
 				st := readJSON(state)
 				teardown, _ := st["teardown"].(map[string]any)
@@ -157,10 +164,12 @@ execute = ["/bin/sh", "-c", "true"]
 			if a, b := status(); a != c.want || b != "done" {
 				t.Fatalf("%s: %s made teardown %s, stage %s", name, maker, a, b)
 			}
-			for _, which := range []string{"py", "go"} {
-				r := runCLI(t, which, base, "run", trial, "--stages", "teardown,release")
-				if a, b := status(); a != c.want || b != "done" {
-					t.Errorf("%s: made by %s, cleaned again by %s: teardown %s, stage %s\n%s%s", name, maker, which, a, b, r.stdout, r.stderr)
+			for _, stages := range []string{"teardown,release", "teardown,release,render,archive"} { // the second is what ajx advises
+				for _, which := range []string{"py", "go"} {
+					r := runCLI(t, which, base, append([]string{"run", trial, "--stages", stages}, keep...)...)
+					if a, b := status(); a != c.want || b != "done" {
+						t.Errorf("%s: made by %s, %s again by %s: teardown %s, stage %s\n%s%s", name, maker, stages, which, a, b, r.stdout, r.stderr)
+					}
 				}
 			}
 		}

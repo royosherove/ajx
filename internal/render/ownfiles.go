@@ -115,8 +115,12 @@ func foreignSynthesis(out string) []string {
 	return found
 }
 
-// foreignReports are the matrix report files in out that ajx did not write.
+// foreignReports are what a matrix report would replace in out and ajx did not write.
 func foreignReports(out string) []string {
+	return append(foreignPages(out), foreignSynthesis(out)...)
+}
+
+func foreignPages(out string) []string {
 	var found []string
 	for _, f := range []struct {
 		name string
@@ -126,7 +130,7 @@ func foreignReports(out string) []string {
 			found = append(found, path)
 		}
 	}
-	return append(found, foreignSynthesis(out)...)
+	return found
 }
 
 // ForeignFiles are the files in out that a run would replace and ajx did not

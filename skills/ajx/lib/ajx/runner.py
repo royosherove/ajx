@@ -815,11 +815,11 @@ class Run:
         return ran
 
     def _teardown_settled(self):
-        """The cleanup is confirmed and the environment it ran in is released and archived: its commands cannot
-        be repeated, and trying would turn a confirmed cleanup into a failed one. Host commands can be."""
+        """The cleanup is confirmed and the environment it ran in is released (such an attempt is prepared only
+        once): its commands cannot be repeated, and trying would turn a confirmed cleanup into a failed one. Host commands can be."""
         commands = self.spec["teardown"]
         return (bool(self.environment_profile) and (self.state.get("teardown") or {}).get("status") == "ok"
-                and (self.state.get("environment_cleanup") or {}).get("confirmed") is True and self.done("archive")
+                and (self.state.get("environment_cleanup") or {}).get("confirmed") is True
                 and (not commands or any(c.get("location") == "environment" for c in commands)))
 
     def stage_teardown(self):
@@ -1405,12 +1405,12 @@ def refuse_output(spec, plan=None):
         run_id = f"{cell['id']}-r{rep}"
         folder = out / "runs" / run_id
         try:
-            held = any(folder.iterdir())
+            missing = any(folder.iterdir()) and not (folder / "state.json").exists()
         except FileNotFoundError:
             continue
         except OSError as exc:
             raise specmod.SpecError(f"cannot read {folder}: {exc.strerror or exc}") from None
-        if held and not (folder / "state.json").exists():
+        if missing:
             raise specmod.SpecError(f"{run_id}: state.json is missing from a nonempty run directory; "
                                     "preserve this evidence and use a new output directory")
 

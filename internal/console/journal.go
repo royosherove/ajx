@@ -187,7 +187,7 @@ func jobAlive(e M) bool {
 
 var (
 	attemptLine = regexp.MustCompile(`(?m)^(\[[0-9:]+\] )?\[[^\]\s]+-r[0-9]+\] `)
-	refusalLine = regexp.MustCompile(`^(trial file error|console|locked|stage refused|ajx: error): (.+)$`)
+	refusalLine = regexp.MustCompile(`^(trial file error|console|locked|stage refused|cleanup unconfirmed|ajx: error): (.+)$`)
 )
 
 // refusal reads a command's log: the reason ajx gave on its last line when it
@@ -200,7 +200,7 @@ func refusal(trial string, log any) (reason string, touched bool) {
 	}
 	lines := logTail(trial, log, 40)
 	if f, err := os.Open(filepath.Join(StateDir(trial), "logs", filepath.Base(pstr(log)))); err == nil {
-		head, _ := io.ReadAll(io.LimitReader(f, 65536)) // an attempt's first line comes early
+		head, _ := io.ReadAll(io.LimitReader(f, 16<<20))
 		f.Close()
 		touched = attemptLine.Match(head)
 	}
@@ -218,6 +218,9 @@ func refusal(trial string, log any) (reason string, touched bool) {
 // jobSummary is what a finished command left behind, in words, rather than its exit code.
 func jobSummary(trial string, job, code, log any) string {
 	reason, touched := refusal(trial, log)
+	if c, ok := intOf(code); ok && code != nil && c == 0 {
+		reason = "" // it ended well, whatever its last line looks like
+	}
 	if reason != "" && !touched {
 		return "did not start: " + clip(reason, 1000)
 	}

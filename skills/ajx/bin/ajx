@@ -1136,7 +1136,7 @@ def cmd_console(args):
         print(f"posted note #{entry['n']}" + (f" replying to #{args.reply_to}" if args.reply_to else "") + f" {where}")
         return 0
     if act == "start":
-        consolemod.preflight_start(args.trial, args.plan)
+        consolemod.preflight_chat_start(args.trial, args.plan)
         print("checking readiness (ajx validate, then ajx doctor) for this plan...", flush=True)
         entry = consolemod.start(args.trial, actor="agent", via="chat", plan=args.plan, quote=args.quote,
                                  accept_warnings=args.accept_warnings)

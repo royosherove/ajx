@@ -464,7 +464,7 @@ def _job_alive(e):
 
 
 _ATTEMPT_LINE = re.compile(r"(?m)^(\[[0-9:]+\] )?\[[^\]\s]+-r[0-9]+\] ")
-_REFUSAL_LINE = re.compile(r"(trial file error|console|locked|stage refused|ajx: error): (.+)")
+_REFUSAL_LINE = re.compile(r"(trial file error|console|locked|stage refused|cleanup unconfirmed|ajx: error): (.+)")
 
 
 def _refusal(trial, log):
@@ -475,17 +475,21 @@ def _refusal(trial, log):
     if not lines:
         return None, False
     with open(state_dir(trial) / "logs" / Path(str(log)).name, encoding="utf-8", errors="replace") as fh:
-        touched = bool(_ATTEMPT_LINE.search(fh.read(65536)))   # an attempt's first line comes early
+        touched = bool(_ATTEMPT_LINE.search(fh.read(16 << 20)))
     last = lines[-1].strip()
     found = _REFUSAL_LINE.fullmatch(last)
     if found:
         return found.group(2), touched
-    return (last if "Traceback (most recent call last):" in lines else None), touched
+    # A program that broke ends with the error's own line; a run that only printed a traceback goes on after it.
+    broke = "Traceback (most recent call last):" in lines and re.match(r"[A-Za-z_][\w.]*(Error|Exception)\b", last)
+    return (last if broke else None), touched
 
 
 def _job_summary(trial, job, code, log=None):
     """What a finished command left behind, in words, rather than its exit code."""
     reason, touched = _refusal(trial, log)
+    if code == 0:
+        reason = None   # it ended well, whatever its last line looks like
     if reason and not touched:
         return "did not start: " + _clip(reason, 1000)
     if not reason:
@@ -1682,6 +1686,16 @@ def preflight_start(trial, plan=None):
     except specmod.SpecError as exc:
         raise ConsoleError(str(exc)) from None
     return spec, current
+
+
+def preflight_chat_start(trial, plan):
+    """preflight_start for a start asked from chat: the page shows a refusal, as it shows one that comes later."""
+    trial = trial_file(trial)
+    try:
+        preflight_start(trial, plan)
+    except ConsoleError as exc:
+        record(trial, "agent", "start_blocked", reason=_clip(str(exc), 1000))
+        raise
 
 
 def start(trial, *, actor, via, plan=None, quote=None, accept_warnings=False, again=None, on_launch=None):

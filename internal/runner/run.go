@@ -58,8 +58,6 @@ func NewRun(sp, cell M, rep int, log func(string)) (*Run, error) {
 	return loadRun(sp, cell, rep, log, false)
 }
 
-// loadRun also supports input validation without creating directories,
-// constructing plugins, or persisting a legacy fingerprint upgrade.
 // stateMissing refuses a nonempty attempt folder without state.json. A missing
 // state file is not permission to replay a partially recorded attempt, or to
 // write over files ajx did not make. Asked before anything is created.
@@ -75,6 +73,8 @@ func stateMissing(dir, id string) error {
 	return nil
 }
 
+// loadRun also supports input validation without creating directories,
+// constructing plugins, or persisting a legacy fingerprint upgrade.
 func loadRun(sp, cell M, rep int, log func(string), readOnly bool) (*Run, error) {
 	if log == nil {
 		log = func(m string) { fmt.Println(m) }
@@ -921,11 +921,11 @@ func runCheck(plug plugin.Check, check M, ctx *plugin.Ctx) (res M, err error) {
 }
 
 // teardownSettled: the cleanup is confirmed and the environment it ran in is
-// released and archived. Its commands cannot be repeated, and trying would turn
+// released (such an attempt is prepared only once). Its commands cannot be repeated, and trying would turn
 // a confirmed cleanup into a failed one. Host commands can be repeated.
 func (r *Run) teardownSettled() bool {
 	if r.EnvironmentProfile == nil || util.S(util.Get(r.State, "teardown", "status")) != "ok" ||
-		!cleanupConfirmed(r.State) || !r.done("archive") {
+		!cleanupConfirmed(r.State) {
 		return false
 	}
 	commands := util.Maps(r.Spec["teardown"])

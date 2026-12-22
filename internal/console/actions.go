@@ -56,7 +56,14 @@ func planMismatch(plan *string, current string) (string, bool) {
 // readiness and launches. plan may be the full plan id or a prefix of at least
 // 7 characters (as `since` prints it); an empty plan is refused as a mismatch.
 func PreflightStart(trial, plan string) error {
-	_, _, err := preflightStart(trial, &plan)
+	trial, err := TrialFile(trial)
+	if err != nil {
+		return err
+	}
+	_, _, err = preflightStart(trial, &plan)
+	if _, ok := asConsoleError(err); ok { // the page shows it, as it shows a start refused later
+		record(trial, "agent", "start_blocked", M{"reason": clip(err.Error(), 1000)})
+	}
 	return err
 }
 
