@@ -317,3 +317,67 @@ func TestFailedSetupRunsTeardownAndNeverReplaysSetup(t *testing.T) {
 		})
 	}
 }
+
+// One signal during the teardown that follows a failed setup: the cut teardown
+// is named, copied credentials are not left behind, and a rerun repeats it.
+func TestSignalDuringTeardownAfterFailedSetup(t *testing.T) {
+	root := resolvePath(t.TempDir())
+	started, fast := filepath.Join(root, "started"), filepath.Join(root, "fast")
+	body := fmt.Sprintf("[[setup]]\nrun = \"exit 9\"\n[[teardown]]\nrun = %q\n",
+		"touch "+util.ShellQuote(started)+"; test -f "+util.ShellQuote(fast)+" || sleep 60")
+	sp := loadSpec(t, writeTrial(t, root, body, ""))
+	r := newRun(t, sp, nil)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go func() {
+		for i := 0; i < 600 && !exists(started); i++ {
+			time.Sleep(50 * time.Millisecond)
+		}
+		cancel()
+	}()
+	if _, err := r.Go(ctx, nil, false); !util.Interrupted(err) {
+		t.Fatalf("not an interruption: %v", err)
+	}
+	if r.Status("teardown") != "interrupted" || util.Get(r.State, "teardown", "status") != "unfinished" ||
+		util.Get(r.State, "interruption_cleanup", "steps", "credentials", "status") != "done" {
+		t.Fatalf("the cut cleanup is not on record: %v", r.State)
+	}
+	if err := os.WriteFile(fast, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	again := newRun(t, sp, nil)
+	if _, err := again.Go(context.Background(), nil, false); err != nil {
+		t.Fatal(err)
+	}
+	if util.Get(again.State, "teardown", "status") != "ok" || !again.done("archive") || again.Status("execute") != "" {
+		t.Fatalf("cleanup did not finish: %v", statuses(again.State))
+	}
+}
+
+// A teardown asked for after a failed preflight does not answer for what a
+// setup that runs later makes.
+func TestTeardownBeforeSetupDoesNotAnswerForALaterSetup(t *testing.T) {
+	root := resolvePath(t.TempDir())
+	ready, made := filepath.Join(root, "ready"), filepath.Join(root, "made")
+	body := fmt.Sprintf("[[preflight]]\nname = \"p\"\nrun = %q\n[[setup]]\nrun = %q\n[[teardown]]\nrun = %q\n",
+		"test -f "+util.ShellQuote(ready), "touch "+util.ShellQuote(made)+"; exit 9", "rm -f "+util.ShellQuote(made))
+	sp := loadSpec(t, writeTrial(t, root, body, ""))
+	for step, stages := range [][]string{nil, {"teardown", "render"}, nil, nil} {
+		run := newRun(t, sp, nil)
+		if _, err := run.Go(context.Background(), stages, false); err != nil {
+			t.Fatal(err)
+		}
+		if step == 2 {
+			if util.Get(run.State, "teardown", "status") != "ok" {
+				t.Fatal("a preflight that failed again dropped the record of the teardown")
+			}
+			if err := os.WriteFile(ready, nil, 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	r := newRun(t, sp, nil)
+	if !r.setupStarted() || util.Get(r.State, "teardown", "status") != "ok" || exists(made) {
+		t.Fatalf("setup's resource left: exists %v, %v", exists(made), statuses(r.State))
+	}
+}

@@ -4,11 +4,13 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
 	"time"
 
+	"github.com/royosherove/ajx/internal/envcheck"
 	"github.com/royosherove/ajx/internal/plugin"
 	"github.com/royosherove/ajx/internal/render"
 	"github.com/royosherove/ajx/internal/runner"
@@ -134,11 +136,24 @@ type runRow struct {
 	stages   util.M
 	verified string
 	outcome  any
+	problem  string // why the worker did not end well ("" = it did)
 	authErrs []string
 	teardown string
 	bad      bool
+	note     string // why it is bad, when no mark says so
+	redo     bool   // its cleanup problem can be redone with --stages teardown
 	liveness string
 	started  bool // a stage has a status, or the state records an attempt
+}
+
+// reportCut: an interruption was cleaned up, and the report still waits for a run.
+func reportCut(row runRow) bool {
+	for _, status := range row.stages {
+		if status == "running" {
+			return false
+		}
+	}
+	return util.Truthy(row.state["interruption_cleanup"]) && row.stages["execute"] != nil && row.stages["render"] != "done"
 }
 
 // damagedRun is the refusal for a run folder that started and lost its state.
@@ -219,7 +234,8 @@ func readRun(d string) (runRow, []string, error) {
 			if m, problem := TeardownMarks[td]; problem {
 				mark = m
 				row.bad = true
-				cleanup = append(cleanup, fmt.Sprintf("%s: %s; see %s", filepath.Base(d), render.TeardownProblems[td],
+				row.redo = !render.TeardownGone(row.state)
+				cleanup = append(cleanup, fmt.Sprintf("%s: %s; see %s", filepath.Base(d), render.TeardownProblem(td, row.state),
 					filepath.Join(d, "teardown.json")))
 			}
 		}
@@ -228,14 +244,25 @@ func readRun(d string) (runRow, []string, error) {
 			row.bad = true
 		}
 	}
+	if !row.bad && reportCut(row) {
+		row.bad = true
+		row.note = filepath.Base(d) + ": stopped before its report was written; run the trial again to finish it"
+	}
+	if left := render.LeftContainer(row.state, filepath.Base(d)); left != "" {
+		row.redo = false // one advice: this line has the command
+		cleanup = append(cleanup, filepath.Base(d)+": "+left)
+	}
 	verify := util.ReadMap(filepath.Join(d, "verify.json"))
 	outcome := verify["outcome"]
 	if !util.Truthy(outcome) {
 		outcome = util.ReadMap(filepath.Join(d, "run.json"))["task_outcome_verified"]
 	}
-	row.outcome = outcome
+	row.outcome, row.problem = envcheck.TaskOutcome(outcome, state), envcheck.WorkerProblem(state)
 	if util.Truthy(outcome) {
-		row.verified = spec.PyStr(outcome)
+		row.verified = spec.PyStr(row.outcome)
+	}
+	if row.outcome == "worker_failed" {
+		row.verified += ": " + row.problem + "; " + envcheck.ChecksProveNothing
 	}
 	if errs := util.Strings(verify["checks_with_auth_errors"]); len(errs) > 0 {
 		row.authErrs = errs
@@ -247,6 +274,9 @@ func readRun(d string) (runRow, []string, error) {
 func countBad(rows []runRow) int {
 	n := 0
 	for _, r := range rows {
+		if r.note != "" {
+			n++
+		}
 		for i, s := range runner.Stages {
 			v := util.S(r.stages[s])
 			if v == "error" || v == "interrupted" || (r.marks[i] == "AUTH" || r.marks[i] == "FAIL" || r.marks[i] == "SKIP") ||
@@ -316,12 +346,17 @@ func status(path string, tail int, _ bool) (int, error) {
 			outf("  %s: started %s; elapsed %s (runner: %s)\n",
 				util.S(active["stage"]), util.Str(util.Or(active["started_at"], "unknown")), elapsed, row.liveness)
 		}
+		if row.note != "" {
+			outln("  " + row.note)
+		}
 	}
 	for _, line := range cleanup {
 		outln("CLEANUP NOT CONFIRMED " + line)
 	}
-	if len(cleanup) > 0 {
-		outln("Resources the task created may still exist. A plain rerun does not repeat this cleanup. After fixing the cause: " +
+	if len(cleanup) > 0 && !slices.ContainsFunc(rows, func(r runRow) bool { return r.redo }) {
+		outln("Resources the task created may still exist: check for them by hand.")
+	} else if len(cleanup) > 0 {
+		outln("Resources the task created may still exist. A plain rerun repeats this cleanup only when the worker never started. After fixing the cause: " +
 			"ajx run <trial> --runs <attempt> --stages teardown,render " +
 			"(with an environment profile: --stages teardown,release,render,archive)")
 	}
@@ -368,7 +403,7 @@ func statusDoc(path string, tail *int) (int, util.M, error) {
 			confirmed = false
 		}
 		rec := util.M{"run_id": filepath.Base(d), "dir": d, "stages": row.stages, "marks": strs(row.marks),
-			"verified": row.outcome, "checks_with_auth_errors": strs(row.authErrs), "teardown_status": nilIfEmpty(row.teardown),
+			"verified": row.outcome, "worker_problem": nilIfEmpty(row.problem), "checks_with_auth_errors": strs(row.authErrs), "teardown_status": nilIfEmpty(row.teardown),
 			"cleanup_confirmed": confirmed, "started": row.started, "runner_state": row.liveness, "stage_errors": stageErrors(row.state),
 			"active_stages": activeStages(row, time.Now())}
 		if tail != nil && *tail > 0 {

@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 
 	"github.com/royosherove/ajx/internal/plugin"
+	"github.com/royosherove/ajx/internal/render"
 	"github.com/royosherove/ajx/internal/util"
 )
 
@@ -116,13 +117,74 @@ func (r *Run) setupStarted() bool {
 }
 
 func (r *Run) cleanupFailedPrepare(keep bool) error {
-	if r.setupStarted() && (r.Status("teardown") != "done" || util.Get(r.State, "teardown", "status") != "ok") {
-		if err := r.safe("teardown"); err != nil {
+	if r.setupStarted() && util.Get(r.State, "teardown", "status") != "ok" {
+		if !render.TeardownGone(r.State) && !r.teardownCut() { // else its commands have nowhere to run
+			if err := r.safeOrInterrupt("teardown", keep); err != nil {
+				return err
+			}
+		}
+	} else if r.setupStarted() && !r.done("teardown") {
+		// every command had passed; only what follows them was cut
+		if err := r.mark("teardown", "done", nil); err != nil {
 			return err
 		}
 	}
-	if !keep && !r.done("archive") {
-		return r.safe("archive")
+	if r.setupStarted() && r.EnvironmentProfile != nil && util.Truthy(r.State["environment"]) && !cleanupConfirmed(r.State) {
+		// keeps the environment when the teardown still needs it
+		if err := r.safeOrInterrupt("release", keep); err != nil {
+			return err
+		}
+	}
+	if r.done("archive") {
+		return nil
+	}
+	if keep {
+		if err := r.purgeCredentials(); err != nil { // a kept workspace never keeps copied credentials
+			r.Log(fmt.Sprintf("[%s] %v", r.RunID, err))
+		}
+		return nil
+	}
+	return r.safeOrInterrupt("archive", keep)
+}
+
+// safeOrInterrupt is safe; a signal that cuts the stage gets the cleanup of any other interruption.
+func (r *Run) safeOrInterrupt(stage string, keep bool) error {
+	err := r.safe(stage)
+	if util.Interrupted(err) {
+		return r.handleInterrupt(stage, keep)
+	}
+	return err
+}
+
+// removeOwedContainer is all a plain rerun does for an attempt whose container
+// an interrupted run left behind: no worker, no narration, no report.
+func (r *Run) removeOwedContainer(keep bool) error {
+	r.Log(fmt.Sprintf("[%s] an interrupted run did not confirm that its container is gone; this run only cleans up", r.RunID))
+	if err := r.safeOrInterrupt("release", keep); err != nil {
+		return err
+	}
+	if !keep && cleanupConfirmed(r.State) && !r.done("archive") {
+		if err := r.safeOrInterrupt("archive", keep); err != nil {
+			return err
+		}
+	}
+	r.logContainer()
+	if cleanupConfirmed(r.State) {
+		r.Log(fmt.Sprintf("[%s] to finish its report, run the same command again", r.RunID))
 	}
 	return nil
+}
+
+// logNotStarted says why a rerun started no worker. The run folder is what a
+// cleanup is retried from: deleting it is no advice before that is done.
+func (r *Run) logNotStarted(stages []string) {
+	if !r.setupStarted() || CleanupOnly(stages) {
+		return
+	}
+	or := ""
+	if r.done("archive") {
+		or = " or delete " + r.RunDir
+	}
+	r.Log(fmt.Sprintf("[%s] the worker was not started: an earlier run stopped after [[setup]] had begun, "+
+		"and ajx never runs setup twice in one attempt. For a fresh attempt, use a new output_dir%s", r.RunID, or))
 }

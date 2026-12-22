@@ -4,6 +4,7 @@ import json
 import os
 import shlex
 import shutil
+import signal
 import sys
 import tempfile
 import unittest
@@ -237,8 +238,11 @@ class EnvironmentLifecycleTests(unittest.TestCase):
                 spec, run, source = self.copied_auth_run(tmp)
                 interruption = KeyboardInterrupt("synthetic user interruption")
                 target, method = (run, "_command") if stage == "prepare" else (run.harness, "execute")
-                with mock.patch.object(target, method,
-                                       side_effect=self.interrupt_with_evidence(run, source, interruption)):
+                interrupt, command = self.interrupt_with_evidence(run, source, interruption), run._command
+                if stage == "prepare":  # the stop cuts the [[setup]] command; the teardown command runs
+                    setup, interrupt_setup = run.spec["setup"][0], interrupt
+                    interrupt = lambda cmd, ctx: (interrupt_setup if cmd is setup else command)(cmd, ctx)  # noqa: E731
+                with mock.patch.object(target, method, side_effect=interrupt):
                     with self.assertRaises(KeyboardInterrupt) as raised:
                         run.go(keep_workspace=True)
                 self.assertIs(raised.exception, interruption)
@@ -246,8 +250,7 @@ class EnvironmentLifecycleTests(unittest.TestCase):
                 self.assertIsNone(run.status("archive"))
                 self.assertNotIn("archived", run.state)
                 self.assertTrue(run.state["environment_cleanup"]["confirmed"])
-                if stage == "execute":
-                    self.assertTrue(run.done("teardown"), run.state)
+                self.assertTrue(run.done("teardown"), run.state)
                 self.assertEqual(run.state["interruption_cleanup"]["steps"]["credentials"]["status"], "done")
                 self.assertTrue(all(Path(path).is_dir() for path in run.state["paths"].values()))
                 self.assert_purged_evidence(run.state["paths"], source)
@@ -745,6 +748,50 @@ class EnvironmentLifecycleTests(unittest.TestCase):
             self.assertEqual(again.state["paths"], original_paths)
             self.assertEqual(sentinel.read_text(), "preserve the failed attempt")
 
+    def test_killed_setup_and_a_rerun_that_keeps_the_workspace_leaves_no_copied_login(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            spec, run, source = self.interrupted_prepare(tmp)
+            again = runner.Run(spec, spec["cells"][0], 1, lambda _: None)
+            again.go(keep_workspace=True)
+            self.assertEqual((again.state["teardown"]["status"], again.status("archive")), ("ok", None))
+            self.assertIs(again.state["environment_cleanup"]["confirmed"], True)
+            self.assertTrue(source.is_file())
+            self.assertTrue(Path(again.state["paths"]["workspace"]).is_dir())
+            self.assertFalse((Path(again.state["paths"]["config_dir"]) / "auth.json").exists())
+
+    def test_teardown_cut_after_its_last_command_passed_is_not_repeated(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            spec = trial_at(tmp, setup="exit 9")
+            count = Path(tmp) / "teardowns"
+            spec["teardown"][0].update(run=f"echo x >> {shlex.quote(str(count))}", location="host")
+            run = runner.Run(spec, spec["cells"][0], 1, lambda _: None)
+            with mock.patch.object(run, "_harness_facts", side_effect=KeyboardInterrupt("synthetic Ctrl-C")):
+                with self.assertRaises(KeyboardInterrupt):
+                    run.go()
+            self.assertEqual((run.status("teardown"), run.state["teardown"]["status"]), ("interrupted", "ok"))
+            again = runner.Run(spec, spec["cells"][0], 1, lambda _: None)
+            again.go()
+            self.assertEqual((again.status("teardown"), again.status("archive"), count.read_text()), ("done", "done", "x\n"))
+
+    def test_failed_setup_keeps_the_environment_until_its_teardown_worked(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            spec, run, source = self.copied_auth_run(tmp)
+            spec["setup"][0]["run"] = 'test -f "$HOME/../"*/auth.json && exit 9'
+            spec["teardown"][0]["run"] = f"test -f {shlex.quote(tmp)}/fixed"
+            run.go()
+            self.assertEqual(read_json(run.run_dir / "setup.json")[0]["exit_code"], 9)  # the copied login was there
+            self.assertFalse((Path(run.state["paths"]["config_dir"]) / "auth.json").exists())
+            self.assertTrue(source.is_file())
+            self.assertEqual((run.status("prepare"), run.state["teardown"]["status"]), ("error", "failed"))
+            self.assertEqual(run.state["environment_cleanup"]["status"], "deferred_teardown")
+            self.assertTrue(Path(run.state["paths"]["workspace"]).is_dir())
+            (Path(tmp) / "fixed").touch()
+            again = runner.Run(spec, spec["cells"][0], 1, lambda _: None)
+            with mock.patch.object(EnvironmentProbe, "execute", side_effect=AssertionError("worker must not start")):
+                again.go()
+            self.assertEqual((again.state["teardown"]["status"], again.status("archive")), ("ok", "done"))
+            self.assertIs(again.state["environment_cleanup"]["confirmed"], True)
+
     def test_fixture_symlink_is_rejected_without_reading_target(self):
         with tempfile.TemporaryDirectory() as tmp:
             spec = trial_at(tmp)
@@ -773,6 +820,128 @@ class EnvironmentLifecycleTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             with self.assertRaisesRegex(specmod.SpecError, "legacy runner"):
                 trial_at(tmp, extra='runner = "docker"')
+
+
+
+class ContainerTeardownStopTests(unittest.TestCase):
+    """Ctrl-C during a [[teardown]] in a container. The runner is the local one seen as a container backend."""
+
+    REMOVED = {"status": "released", "confirmed": True, "backend": "container"}
+    KEPT = {"status": "failed", "confirmed": False, "backend": "container", "error": "Docker container unavailable"}
+    NAME = "ajx-synthetic"
+
+    def in_box(self, spec):
+        logs = []
+        run = runner.Run(spec, spec["cells"][0], 1, logs.append)
+        run.environment_profile = {**run.environment_profile, "backend": "container"}
+        return run, logs
+
+    def cut(self, run, release):
+        """Run until the teardown command starts, stop it there, and answer the removal with `release`."""
+        command = run._command
+
+        def interrupted(cmd, ctx, *args):
+            if run.status("teardown") != "running":
+                return command(cmd, ctx, *args)
+            run.state["environment"]["name"] = self.NAME
+            raise KeyboardInterrupt
+
+        with mock.patch.object(run, "_command", side_effect=interrupted), \
+                mock.patch.object(run.runner, "release", side_effect=release) as released, \
+                self.assertRaises(KeyboardInterrupt):
+            run.go()
+        return released.call_count
+
+    def test_the_container_is_removed_and_the_teardown_is_not_called_clean(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            run, logs = self.in_box(trial_at(tmp))
+            self.assertEqual(self.cut(run, [dict(self.REMOVED)]), 1)
+            self.assertTrue(run.done("release") and run.done("archive"), run.state["stages"])
+            self.assertEqual((run.status("teardown"), run.state["teardown"]["status"]), ("interrupted", "unfinished"))
+            self.assertIs(run.state["environment_cleanup"]["teardown_repeatable"], False)
+            self.assertIn(f"container {self.NAME} is removed", "\n".join(logs))
+            self.assertNotIn("--stages teardown", "\n".join(logs))
+
+    def test_a_rerun_after_a_failed_removal_only_removes_the_container(self):
+        for failure in ([dict(self.KEPT)], KeyboardInterrupt):
+            with self.subTest(failure=failure), tempfile.TemporaryDirectory() as tmp:
+                spec = trial_at(tmp)
+                run, logs = self.in_box(spec)
+                self.cut(run, failure)
+                self.assertIn(f"`docker rm -f {self.NAME}`", "\n".join(logs))
+                for release, archive, says in ((self.KEPT, "error", f"docker rm -f {self.NAME}"),
+                                               (self.REMOVED, "done", f"container {self.NAME} is removed")):
+                    again, logs = self.in_box(spec)
+                    with mock.patch.object(again.runner, "release", return_value=dict(release)) as released, \
+                            mock.patch.object(again, "_command") as command, \
+                            mock.patch.object(again.harness, "run") as started, \
+                            mock.patch.object(again, "stage_extract") as extract:
+                        again.go()
+                    released.assert_called_once()
+                    for unwanted in (command, started, extract):
+                        unwanted.assert_not_called()
+                    self.assertEqual((again.status("archive"), again.status("teardown"), again.status("normalize")),
+                                     (archive, "interrupted", None))
+                    self.assertIn(says, "\n".join(logs))
+
+    def test_a_press_in_a_later_run_does_not_repeat_a_cut_teardown(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            spec = trial_at(tmp)
+            run, _ = self.in_box(spec)
+            self.cut(run, [dict(self.KEPT)])
+            again, logs = self.in_box(spec)
+
+            def pressed(ctx):
+                os.kill(os.getpid(), signal.SIGINT)
+                return dict(self.KEPT)
+
+            with mock.patch.object(again.runner, "release", side_effect=pressed) as released, \
+                    mock.patch.object(again, "stage_teardown") as teardown, self.assertRaises(KeyboardInterrupt):
+                again.go()
+            released.assert_called_once()
+            teardown.assert_not_called()
+            self.assertTrue(again._container_owed())
+            self.assertIn(f"docker rm -f {self.NAME}", "\n".join(logs))
+
+    def test_a_teardown_cut_after_a_failed_setup_removes_the_container_and_is_not_repeated(self):
+        for first in (self.REMOVED, self.KEPT):  # removed at once, or by the rerun (or by hand before it)
+            with self.subTest(first=first), tempfile.TemporaryDirectory() as tmp:
+                spec = trial_at(tmp)
+                spec["setup"][0]["run"] = "exit 9"
+                run, _ = self.in_box(spec)
+                self.assertEqual(self.cut(run, [dict(first)]), 1)
+                self.assertEqual((run.status("teardown"), run.status("execute")), ("interrupted", None))
+                self.assertEqual(run._released(), first["confirmed"])
+                again, _ = self.in_box(spec)
+                with mock.patch.object(again, "stage_teardown") as teardown, \
+                        mock.patch.object(again.runner, "release", return_value=dict(self.REMOVED)):
+                    again.go()
+                teardown.assert_not_called()
+                self.assertEqual(again.state["teardown"]["status"], "unfinished")
+                self.assertTrue(again.done("archive"), again.state)
+
+    def test_a_further_signal_does_not_cut_the_removal(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            run, logs = self.in_box(trial_at(tmp))
+
+            def pressed_again(ctx):
+                os.kill(os.getpid(), signal.SIGINT)
+                return dict(self.REMOVED)
+
+            self.cut(run, pressed_again)
+            self.assertTrue(run.done("release") and run.done("archive"), run.state["stages"])
+            self.assertIn(f"container {self.NAME} is removed", "\n".join(logs))
+
+    def test_a_teardown_that_fails_by_itself_keeps_its_container(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            spec = trial_at(tmp)
+            spec["teardown"][0]["run"] = "exit 4"
+            run, _ = self.in_box(spec)
+            with mock.patch.object(run.runner, "release") as released:
+                run.go(["prepare", "execute", "teardown", "release", "archive"])
+            released.assert_not_called()
+            self.assertEqual(run.state["environment_cleanup"]["status"], "deferred_teardown")
+            self.assertFalse(run._container_owed())
 
 
 if __name__ == "__main__":

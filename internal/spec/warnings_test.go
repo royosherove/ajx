@@ -1,6 +1,9 @@
 package spec
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
 
 // The rule both CLIs share: these commands exit 0 whatever the worker did.
 // The Python suite checks the same table (test_check_never_fails_rule).
@@ -43,6 +46,34 @@ func TestNeverFailsWarningWords(t *testing.T) {
 	} {
 		if got := NeverFailsWarning(cmd); got != want+"check the outcome instead (for example a file the task creates, or a command that tests it)" {
 			t.Errorf("NeverFailsWarning(%q) = %q", cmd, got)
+		}
+	}
+}
+
+func TestWrapperPrefixIsRefusedOrWarnedAboutBeforeARun(t *testing.T) {
+	dir := t.TempDir()
+	path := write(t, dir, "[runner]\ntype = \"wrapper\"\nprefix = [\"env\", \"TOKEN=hidden\", \"ssh\", \"h\"]\n")
+	wantSpecError(t, path, "cell a: ajx cannot tell whether runner.prefix runs ssh")
+	if _, err := Load(path, LoadOpts{}); strings.Contains(err.Error(), "hidden") {
+		t.Fatal(err)
+	}
+	if _, err := Load(path, LoadOpts{CleanupOnly: true}); err != nil { // status and cleanup start no worker
+		t.Fatal(err)
+	}
+	for prefix, want := range map[string]string{
+		`["my-box", "hidden"]`:                 "cell a: ajx cannot tell whether runner.prefix (my-box ...) keeps",
+		`["ssh", "h", "cd {workspace} &&"]`:    "",
+		`["sudo", "-u", "x"]`:                  "",
+		`["my-box", "x"]` + "\nshell_join = 1": "",
+	} {
+		sp := mustLoad(t, write(t, dir, "[runner]\ntype = \"wrapper\"\nprefix = "+prefix+"\n"))
+		plan, err := RunPlan(sp, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := strings.Join(RunnerWarnings(sp, plan), "\n")
+		if (got == "") != (want == "") || !strings.HasPrefix(got, want) || strings.Contains(got, "hidden") {
+			t.Errorf("%s: %q, want %q", prefix, got, want)
 		}
 	}
 }

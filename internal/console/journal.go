@@ -184,6 +184,14 @@ func jobAlive(e M) bool {
 	return util.S(e["host"]) == hostname() && alive(e["pid"]) && isAjx(e["pid"], verb) != 0
 }
 
+// verifiedWords is an attempt's verified outcome for a sentence.
+func verifiedWords(run M) string {
+	if outcome := pstr(util.Get(run, "verify", "outcome")); outcome != "worker_failed" {
+		return util.OrStr(outcome, "not verified")
+	}
+	return "not verified (the worker failed)"
+}
+
 // jobSummary is what a finished command left behind, in words, rather than its exit code.
 func jobSummary(trial string, job any, code any) string {
 	if c, ok := intOf(code); ok && code != nil {
@@ -212,7 +220,7 @@ func jobSummary(trial string, job any, code any) string {
 			case util.Truthy(result["interrupted"]):
 				worker = "stopped"
 			default:
-				worker = util.OrStr(pstr(util.Get(r, "verify", "outcome")), "not verified")
+				worker = verifiedWords(r)
 			}
 			report := "no report yet"
 			switch r["review_status"] {
@@ -381,6 +389,10 @@ func readiness(trial, currentPlan string) M {
 
 var problemRe = regexp.MustCompile(`(?i)NOT READY|FAILED|PROBLEMS|WARNING|trial file error|error:`)
 
+// doctorUnchecked is the exit code of `ajx doctor` when no check failed and it
+// could not make them all.
+const doctorUnchecked = 4
+
 // check runs `ajx validate` then `ajx doctor`, recorded for the plan they checked.
 func check(trial, actor string) (M, error) {
 	trial, err := TrialFile(trial)
@@ -392,7 +404,7 @@ func check(trial, actor string) (M, error) {
 	_ = writePrivate(readinessPath(trial), M{"status": "checking", "plan": plan, "started_at": util.Now(), "pid": os.Getpid()})
 	record(trial, actor, "check_started", M{"plan": util.Clip(plan, 12)})
 	var steps []any
-	ok := true
+	ok, unchecked := true, false
 	for _, step := range []struct {
 		name    string
 		timeout time.Duration
@@ -403,7 +415,10 @@ func check(trial, actor string) (M, error) {
 			entry[k] = v
 		}
 		steps = append(steps, entry)
-		if c, isNum := intOf(res["exit_code"]); res["exit_code"] == nil || !isNum || c != 0 {
+		c, isNum := intOf(res["exit_code"])
+		if step.name == "doctor" && isNum && c == doctorUnchecked {
+			unchecked = true
+		} else if res["exit_code"] == nil || !isNum || c != 0 {
 			ok = false
 			break
 		}
@@ -414,15 +429,18 @@ func check(trial, actor string) (M, error) {
 			lines = append(lines, strings.TrimSpace(line))
 		}
 	}
-	warnings, problems := []any{}, []any{}
+	warnings, problems, open := []any{}, []any{}, []any{}
 	for _, line := range lines {
-		if strings.HasPrefix(line, "WARNING ") {
-			if len(warnings) < 12 {
-				warnings = append(warnings, line[len("WARNING "):])
-			}
+		if strings.HasPrefix(line, "WARNING NOT CHECKED ") { // these come first: a start hangs on them
+			open = append(open, line[len("WARNING "):])
+		} else if strings.HasPrefix(line, "WARNING ") {
+			warnings = append(warnings, line[len("WARNING "):])
 		} else if problemRe.MatchString(line) && len(problems) < 12 {
 			problems = append(problems, line)
 		}
+	}
+	if warnings = append(open, warnings...); len(warnings) > 12 {
+		warnings = warnings[:12]
 	}
 	account := sp != nil && (util.Truthy(util.Get(sp, "task", "identity_cmd")) || util.Truthy(sp["preflight"]))
 	status := "not_ready"
@@ -433,9 +451,13 @@ func check(trial, actor string) (M, error) {
 		steps = []any{}
 	}
 	result := M{"status": status, "plan": plan, "checked_at": util.Now(), "steps": steps, "problems": problems,
-		"warnings": warnings, "needs_ack": len(warnings) > 0 && account}
+		"warnings": warnings, "needs_ack": len(warnings) > 0 && (account || unchecked), "unchecked": unchecked}
 	_ = writePrivate(readinessPath(trial), result)
-	record(trial, actor, "checked", M{"plan": util.Clip(plan, 12), "status": status})
+	entry := M{"plan": util.Clip(plan, 12), "status": status}
+	if unchecked {
+		entry["unchecked"] = true
+	}
+	record(trial, actor, "checked", entry)
 	return result, nil
 }
 

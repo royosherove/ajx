@@ -11,6 +11,7 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/royosherove/ajx/internal/envcheck"
 	"github.com/royosherove/ajx/internal/modelcatalog"
 	"github.com/royosherove/ajx/internal/planedit"
 	"github.com/royosherove/ajx/internal/plugin"
@@ -161,7 +162,8 @@ func recovery(dir, rid string, marks M, teardown any, envCleanup M) []any {
 	}
 	td := pstr(teardown)
 	ended := util.Get(marks, "teardown", "status")
-	if (ended == "done" || ended == "interrupted") && teardown != nil &&
+	left := len(cleanup) > 0 && cleanup["confirmed"] != true && cleanup["status"] != "deferred_teardown"
+	if !(left && ended == "interrupted") && cleanup["teardown_repeatable"] != false && (ended == "done" || ended == "interrupted") && teardown != nil &&
 		(td == "failed" || td == "auth_errors" || td == "skipped" || td == "unfinished") {
 		stagesKey := "teardown,render"
 		if cleanup["status"] == "deferred_teardown" {
@@ -169,9 +171,13 @@ func recovery(dir, rid string, marks M, teardown any, envCleanup M) []any {
 		}
 		out = append(out, M{"stages": stagesKey, "label": StageSets[stagesKey], "command": command(stagesKey),
 			"why": "Cleanup was not confirmed; resources the task created may still exist."})
-	} else if len(cleanup) > 0 && cleanup["confirmed"] != true && cleanup["status"] != "deferred_teardown" {
+	} else if left {
+		why := "The worker's environment was not confirmed removed."
+		if name := pstr(cleanup["name"]); name != "" {
+			why = "Container " + name + " was not confirmed removed and may still run."
+		}
 		out = append(out, M{"stages": "release,render", "label": StageSets["release,render"], "command": command("release,render"),
-			"why": "The worker's environment was not confirmed removed."})
+			"why": why})
 	}
 	if util.Get(marks, "extract", "status") == "error" {
 		out = append(out, M{"stages": "extract,measure,render", "label": StageSets["extract,measure,render"],
@@ -368,6 +374,9 @@ func progressText(rid, stage, status, d string, st, mark, sp M) string {
 		if len(v) == 0 {
 			return rid + ": verification recorded no results"
 		}
+		if envcheck.TaskOutcome(v["outcome"], st) == "worker_failed" {
+			return fmt.Sprintf("%s: not verified: %s (%s/%s checks passed)", rid, envcheck.WorkerProblem(st), py(v["passed"]), py(v["total"]))
+		}
 		return fmt.Sprintf("%s: verification %s (%s/%s checks passed)", rid, py(v["outcome"]), py(v["passed"]), py(v["total"]))
 	case "teardown":
 		words := map[string]string{"ok": "ok", "failed": "failed; resources may still exist",
@@ -496,8 +505,12 @@ func runView(sp M, out, rid string, planned bool, feedLimit int) M {
 	ownedEnv := cell != nil && specEnvironmentFor(sp, cell) != nil
 	prepared := util.Get(marks, "prepare", "status")
 	// Finished means a resume can do nothing more: rendered, or a preparation that cannot be retried.
-	neverRan := prepared == "interrupted" || (prepared == "error" && ownedEnv)
-	complete := util.Get(marks, "render", "status") == "done" || neverRan
+	neverRan := prepared == "interrupted" || (prepared == "error" && (ownedEnv || util.Truthy(st["setup_started"])))
+	// A resume still has the cleanup of an unfinished setup to do until that is confirmed.
+	cleanupOwed := neverRan && util.Truthy(st["setup_started"]) &&
+		(teardown != "ok" || util.Get(marks, "teardown", "status") != "done" ||
+			util.Truthy(st["environment"]) && envCleanup["confirmed"] != true)
+	complete := util.Get(marks, "render", "status") == "done" || (neverRan && !cleanupOwed)
 	feedItems, note := []any{}, any(nil)
 	if util.Truthy(execStatus) && feedLimit > 0 {
 		feedItems, note = feed(sp, d, feedLimit)
@@ -518,7 +531,7 @@ func runView(sp M, out, rid string, planned bool, feedLimit int) M {
 			checks = append(checks, M{"name": c["name"], "passed": c["passed"], "detail": clip(c["detail"], 200),
 				"location": location})
 		}
-		verifyView = M{"outcome": verify["outcome"], "passed": verify["passed"], "total": verify["total"],
+		verifyView = M{"outcome": envcheck.TaskOutcome(verify["outcome"], st), "passed": verify["passed"], "total": verify["total"],
 			"auth_errors": listOr(verify["checks_with_auth_errors"]), "checks": checks}
 	}
 	var envView any
@@ -1259,6 +1272,9 @@ func describe(e M) string {
 	}
 	switch k {
 	case "checked":
+		if e["status"] == "ready" && util.Truthy(e["unchecked"]) {
+			return "Readiness: not fully checked"
+		}
 		if e["status"] == "ready" {
 			return "Readiness: ready"
 		}

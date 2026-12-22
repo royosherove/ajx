@@ -53,6 +53,7 @@ type attempt struct {
 	teardown string // ok | auth_errors | ""
 	errStage string
 	authErrs bool
+	exitCode int // of the worker
 }
 
 func fakeRun(attempts map[string]attempt, err error) func(context.Context, util.M, runner.MatrixOpts, *runner.MatrixLock) (util.M, error) {
@@ -74,7 +75,7 @@ func fakeRun(attempts map[string]attempt, err error) func(context.Context, util.
 			if a.errStage != "" {
 				stages[a.errStage] = util.M{"status": "error", "error": "RuntimeError: boom"}
 			}
-			st := util.M{"stages": stages, "journey_provenance": "reconstructed", "execute": util.M{"started_at": "2026-01-01T00:00:00Z", "stopped_at": "2026-01-01T00:00:05Z"}}
+			st := util.M{"stages": stages, "journey_provenance": "reconstructed", "execute": util.M{"started_at": "2026-01-01T00:00:00Z", "stopped_at": "2026-01-01T00:00:05Z", "exit_code": a.exitCode}}
 			if a.teardown != "" {
 				st["teardown"] = util.M{"status": a.teardown}
 			}
@@ -247,6 +248,12 @@ func TestStopsEarlyAndMapsExitCodes(t *testing.T) {
 	code, res, _ := evaluate(t, Options{Trial: trial}, hooks(1, runFn))
 	if code != ExitInconclusive || called || !strings.Contains(codes(res), "not_ready") {
 		t.Fatalf("doctor: %d %v %s", code, called, codes(res))
+	}
+	// Exit 4: no check failed, and doctor could not make them all. That is no reason to stop, and it is said.
+	passed := map[string]attempt{"a-r1": {outcome: "succeeded", teardown: "ok"}, "b-r1": {outcome: "succeeded", teardown: "ok"}}
+	code, res, _ = evaluate(t, Options{Trial: trial}, hooks(ExitInconclusive, fakeRun(passed, nil)))
+	if code != ExitPassed || !strings.Contains(codes(res), "doctor_unchecked/warning") || util.Get(res, "doctor", "ready") != nil {
+		t.Fatalf("not fully checked: %d %s %v", code, codes(res), res["doctor"])
 	}
 	code, res, _ = evaluate(t, Options{Trial: trial}, hooks(0, fakeRun(nil, &runner.LockedError{Msg: "held"})))
 	if code != ExitLocked || !strings.Contains(codes(res), "locked") {
@@ -523,5 +530,41 @@ func TestOutputBesideALinkToTheTrialIsAccepted(t *testing.T) {
 	s := New(Options{Trial: link, Output: other}, hooks(0, run))
 	if code := s.Run(context.Background()); !ran || code == ExitInvalid {
 		t.Fatalf("ran %v code %d reasons %s", ran, code, codes(s.Result()))
+	}
+}
+
+// TestAWorkerThatFailedIsNeverPassed: its checks can hold on the starting
+// files, so the decision has no evidence, whatever the policy tolerates.
+func TestAWorkerThatFailedIsNeverPassed(t *testing.T) {
+	dead := attempt{outcome: "succeeded", teardown: "ok", exitCode: 1}
+	good := attempt{outcome: "succeeded", teardown: "ok"}
+	trial := writeTrial(t, 2, oneCheck)
+	for _, rate := range []float64{1, 0.5, 0} {
+		attempts := map[string]attempt{"a-r1": good, "a-r2": dead, "b-r1": good, "b-r2": good}
+		code, result, junit := evaluate(t, Options{Trial: trial, MinSuccessRate: &rate}, hooks(0, fakeRun(attempts, nil)))
+		if code != ExitInconclusive || !strings.Contains(codes(result), "worker_failed/inconclusive") {
+			t.Fatalf("rate %v: exit %d, reasons %s", rate, code, codes(result))
+		}
+		run := util.M{}
+		for _, r := range util.Maps(result["runs"]) {
+			if r["run_id"] == "a-r2" {
+				run = r
+			}
+		}
+		if run["outcome"] != "worker_failed" || util.Get(run, "verification", "outcome") != "worker_failed" ||
+			util.Int(util.Get(run, "verification", "passed"), 0) != 1 || run["worker_problem"] != "the worker exited with an error (exit 1)" {
+			t.Fatalf("run %v", run)
+		}
+		if !strings.Contains(junit, `<error type="worker_failed" message="the worker exited with an error (exit 1); the checks passed`) {
+			t.Fatalf("junit does not name the worker:\n%s", junit)
+		}
+		if md := SummaryMarkdown(result); !strings.Contains(md, "the worker exited with an error (exit 1)") || !strings.Contains(md, "3 of 4 runs passed") {
+			t.Fatalf("summary:\n%s", md)
+		}
+	}
+	attempts := map[string]attempt{"a-r1": {outcome: "failed", teardown: "ok", exitCode: 1}, "b-r1": good}
+	code, _, junit := evaluate(t, Options{Trial: writeTrial(t, 1, oneCheck)}, hooks(0, fakeRun(attempts, nil)))
+	if code != ExitFailed || !strings.Contains(junit, "check(s) passed; the worker exited with an error (exit 1)") {
+		t.Fatalf("a failed check after a failed worker: exit %d\n%s", code, junit)
 	}
 }

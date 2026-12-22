@@ -12,6 +12,7 @@ import signal
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import unittest
 from pathlib import Path
@@ -22,7 +23,7 @@ sys.path.insert(0, str(HERE.parent / "lib"))
 
 import _guard  # noqa: E402
 import _testenv  # noqa: F401, E402  (own HOME, TMPDIR and sign-in variables)
-from ajx import base, envcheck, evidence, mdlite, plugins, render, runner, spec as specmod  # noqa: E402
+from ajx import base, console, envcheck, evidence, mdlite, plugins, render, runner, spec as specmod  # noqa: E402
 from ajx.base import Harness, empty_telemetry, tool_event, text_event, finish_tool, unchecked_probe  # noqa: E402
 from ajx.util import now, read_json, write_json  # noqa: E402
 
@@ -525,6 +526,141 @@ harness = "fake"
             self.assertEqual([p for p in (tmp / "ws").iterdir()], [])
             self.assertTrue((run.run_dir / "workspace").exists())
             self.assertEqual(read_json(run.run_dir / "setup.json")[0]["exit_code"], 3)
+
+    def _setup_trial(self, tmp, second, teardown, extra=""):
+        """[[setup]]: one command that makes something and counts itself, then `second`."""
+        first = f"echo x >> {tmp}/setups; touch {tmp}/made-$AJX_RUN_TOKEN"
+        return self._trial(tmp, setup=extra + "".join(f"[[{kind}]]\nrun = {json.dumps(cmd)}\ntimeout = 5\n" for kind, cmd in
+                                                      (("setup", first), ("setup", second), ("teardown", teardown))))
+
+    def _attempt(self, spec, logs=None, **options):
+        run = runner.Run(spec, spec["cells"][0], 1, (logs if logs is not None else []).append)
+        run.harness.execute = mock.Mock(side_effect=AssertionError("the worker must not start"))
+        run.go(**options)
+        return run
+
+    def test_failed_setup_is_torn_down_once_and_never_run_again(self):
+        for label, second in (("fails", "exit 3"), ("hits its time limit", "sleep 30")):
+            with self.subTest(label), tempfile.TemporaryDirectory() as tmp:
+                tmp = Path(tmp)
+                spec = self._setup_trial(tmp, second, f"echo x >> {tmp}/teardowns; rm -f {tmp}/made-*")
+                spec["setup"][1]["timeout"] = 1
+                run = self._attempt(spec)
+                self.assertEqual((run.status("prepare"), run.status("teardown"), run.state["teardown"]["status"]),
+                                 ("error", "done", "ok"))
+                self.assertEqual(list(tmp.glob("made-*")), [])
+                self.assertEqual(list((tmp / "ws").iterdir()), [])
+                logs = []
+                again = self._attempt(spec, logs)
+                self.assertIn("an earlier run stopped after [[setup]] had begun", " ".join(logs))
+                self.assertIn(f"or delete {again.run_dir}", " ".join(logs))
+                self.assertIsNone(again.status("execute"))
+                self.assertEqual([(tmp / name).read_text() for name in ("setups", "teardowns")], ["x\n", "x\n"])
+                self.assertEqual(_run_cli(["status", str(tmp / "trial.toml")])[0], 1)
+                view = console._run_view(spec, spec["trial"]["output_dir"], "f-r1", True, 0)
+                self.assertEqual((view["never_ran"], view["complete"], view["teardown"]), (True, True, "ok"))
+
+    def test_failed_teardown_after_a_failed_setup_is_named_and_retried_by_a_rerun(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            spec = self._setup_trial(tmp, "exit 3", f"test -f {tmp}/fixed && rm -f {tmp}/made-*")
+            run = self._attempt(spec)
+            self.assertEqual((run.state["teardown"]["status"], run.status("archive")), ("failed", "error"))
+            self.assertTrue(Path(run.state["paths"]["workspace"]).is_dir())  # the retry needs it
+            code, out = _run_cli(["status", str(tmp / "trial.toml")])
+            self.assertEqual(code, 1)
+            self.assertIn("CLEANUP NOT CONFIRMED f-r1: a teardown command failed or timed out", out)
+            view = console._run_view(spec, spec["trial"]["output_dir"], "f-r1", True, 0)
+            self.assertEqual((view["never_ran"], view["complete"]), (True, False))  # a resume retries the cleanup
+            logs = []
+            self._attempt(spec, logs)
+            self.assertNotIn("or delete", " ".join(logs))  # the retry needs the folder
+            (tmp / "fixed").touch()
+            again = self._attempt(spec)
+            self.assertEqual((again.state["teardown"]["status"], again.status("archive")), ("ok", "done"))
+            self.assertEqual(list(tmp.glob("made-*")), [])
+            self.assertEqual((tmp / "setups").read_text(), "x\n")
+
+    def test_teardown_after_a_failed_setup_cut_by_a_stop_is_repeated_by_a_rerun(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            spec = self._setup_trial(tmp, "exit 3", f"rm -f {tmp}/made-*")
+            run, logs = runner.Run(spec, spec["cells"][0], 1, lambda m: logs.append(m)), []
+            real = run._command
+            with mock.patch.object(run, "_command", side_effect=lambda cmd, ctx: real(cmd, ctx) if cmd in spec["setup"]
+                                   else (_ for _ in ()).throw(KeyboardInterrupt("synthetic Ctrl-C"))):
+                with self.assertRaises(KeyboardInterrupt):
+                    run.go()
+            self.assertEqual((run.status("teardown"), run.state["teardown"]["status"]), ("interrupted", "unfinished"))
+            self.assertEqual(run.state["interruption_cleanup"]["steps"]["credentials"]["status"], "done")
+            self.assertIn("a rerun repeats it", " ".join(logs))
+            code, out = _run_cli(["status", str(tmp / "trial.toml")])
+            self.assertEqual((code, "CLEANUP NOT CONFIRMED" in out), (1, True))
+            again = self._attempt(spec)
+            self.assertEqual((again.state["teardown"]["status"], again.status("archive")), ("ok", "done"))
+            self.assertEqual(list(tmp.glob("made-*")), [])
+
+    def test_ajx_killed_during_setup_tears_down_on_the_rerun(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            spec = self._setup_trial(tmp, "exit 3", f"rm -f {tmp}/made-*")
+            run = runner.Run(spec, spec["cells"][0], 1, lambda m: None)
+            real = run._command
+            with mock.patch.object(run, "_command", side_effect=lambda cmd, ctx: real(cmd, ctx) if cmd is spec["setup"][0]
+                                   else (_ for _ in ()).throw(SystemExit)):
+                with self.assertRaises(SystemExit):
+                    run.stage_prepare()  # nothing after it runs, as after kill -9
+            state = read_json(run.state_path)
+            state["stages"]["prepare"] = {"status": "running", "at": now()}
+            write_json(run.state_path, state)
+            again = self._attempt(spec)
+            self.assertEqual((again.status("prepare"), again.state["teardown"]["status"]), ("interrupted", "ok"))
+            self.assertEqual((list(tmp.glob("made-*")), list((tmp / "ws").iterdir())), ([], []))
+            self.assertEqual((tmp / "setups").read_text(), "x\n")
+            self.assertEqual(_run_cli(["status", str(tmp / "trial.toml")])[0], 1)
+
+    def test_teardown_asked_for_before_setup_does_not_answer_for_a_later_setup(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            spec = self._setup_trial(tmp, "exit 3", f"rm -f {tmp}/made-*",
+                                     extra=f'[[preflight]]\nname = "p"\nrun = "test -f {tmp}/ready"\n')
+            self._attempt(spec)
+            self.assertEqual(self._attempt(spec, stages=["teardown", "render"]).state["teardown"]["status"], "ok")
+            self.assertEqual(self._attempt(spec).state["teardown"]["status"], "ok")  # no setup yet: its record stays
+            (tmp / "ready").touch()
+            run = self._attempt(spec)
+            self.assertEqual((run.status("prepare"), run.state["teardown"]["status"]), ("error", "ok"))
+            self.assertEqual(((tmp / "setups").read_text(), list(tmp.glob("made-*"))), ("x\n", []))
+
+    def test_failed_prepare_before_any_setup_command_is_retried_without_teardown(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            spec = self._setup_trial(tmp, "true", f"echo x >> {tmp}/teardowns",
+                                     extra=f'[[preflight]]\nname = "p"\nrun = "test -f {tmp}/ready"\n')
+            run = self._attempt(spec)
+            self.assertEqual((run.status("prepare"), run.status("teardown")), ("error", None))
+            (tmp / "ready").touch()
+            again = self._attempt(spec, stages=["measure"])  # not an execute request: only shows the state is untouched
+            self.assertIsNone(again.status("teardown"))
+            again = runner.Run(spec, spec["cells"][0], 1, lambda m: None)
+            _stub_extract(again)
+            again.go()
+            self.assertEqual((again.status("execute"), again.state["teardown"]["status"]), ("done", "ok"))
+            self.assertEqual([(tmp / name).read_text() for name in ("setups", "teardowns")], ["x\n", "x\n"])
+
+    def test_demo_plugin_gives_a_second_attempt_a_valid_register(self):
+        demo = Path(__file__).resolve().parent.parent / "examples" / "console-demo"
+        with tempfile.TemporaryDirectory() as tmp:
+            trial = Path(tmp).resolve() / "demo"
+            shutil.copytree(demo, trial)
+            text = (trial / "trial.toml").read_text()
+            text = re.sub(r"(?m)^workspace_root = .*$", f'workspace_root = "{trial}/.ws"', text)
+            (trial / "trial.toml").write_text(text.replace("[trial]\n", "[trial]\nrepetitions = 2\n", 1))
+            cli = Path(__file__).resolve().parent.parent / "bin" / "ajx"
+            done = subprocess.run([sys.executable, "-I", str(cli), "run", str(trial / "trial.toml")], capture_output=True,
+                                  text=True, timeout=120, env={**os.environ, "AJX_DEMO_PACE": "0.01"})
+            runs = sorted(trial.glob("ajx-reports/*/*/runs/*/asks.json"))
+            self.assertEqual([read_json(path)["extraction_status"] for path in runs], ["ok", "ok"], done.stdout + done.stderr)
 
 
 class SafetyTest(unittest.TestCase):
@@ -1564,6 +1700,122 @@ class DoctorValidateTest(unittest.TestCase):
                         os.kill(probe, signal.SIGKILL)
                     except ProcessLookupError:
                         pass
+
+    PROFILE_CELL = '[[cells]]\nid = "p"\nharness = "fake"\nconfig = "clean"\nauth = "m"\nenvironment = "here"\n'
+
+    def test_doctor_asks_the_sign_in_of_a_cell_with_a_local_environment_profile(self):
+        body = '[environments.here]\nbackend = "local"\n[auth.m]\ntype = "env"\nidentity_cmd = ["sh", "-c", "%s"]\n'
+        code, out = self._doctor_with(body % "echo as $HOME", self.PROFILE_CELL)  # the profile's own home, as in the run
+        self.assertEqual(code, 0, out)
+        self.assertRegex(out, r"harness auth identity \(model credentials\): as /.*/environment-[0-9a-f]{16}/home\n")
+        for cells in (self.PROFILE_CELL, '[[cells]]\nid = "plain"\nharness = "fake"\nauth = "m"\n' + self.PROFILE_CELL):
+            code, out = self._doctor_with(body % "exit 3", cells)
+            self.assertEqual(code, 1, out)
+            self.assertEqual(out.count("    FAILED model identity check: exit 3\n"), cells.count("[[cells]]"), out)
+            self.assertNotIn("\nREADY", out)
+
+    def test_doctor_runs_a_preflight_of_a_cell_with_a_local_environment_profile(self):
+        body = '[[preflight]]\nname = "acct"\nrun = "exit 4"\n%s[environments.here]\nbackend = "local"\n[auth.m]\ntype = "env"\n'
+        for location in ("", 'location = "host"\n'):
+            code, out = self._doctor_with(body % location, self.PROFILE_CELL)
+            self.assertEqual(code, 1, out)
+            self.assertIn("    preflight acct: FAILED (exit 4)\n", out)
+
+    def test_doctor_is_not_ready_about_what_only_the_container_can_answer(self):
+        from ajx import environments
+        mark, image = self.tmp / "asked-on-this-machine", '[environments.here]\nbackend = "container"\nimage = "sha256:%s"\n' % ("a" * 64)
+        body = (f'identity_cmd = "touch {mark}"\n[[preflight]]\nname = "inside"\nrun = "touch {mark}"\n'
+                f'[[preflight]]\nname = "outside"\nlocation = "host"\nrun = "true"\n{image}'
+                f'[auth.m]\ntype = "env"\nidentity_cmd = ["touch", "{mark}"]\n')
+        with mock.patch.object(environments.EnvironmentRunner, "doctor", lambda self, ctx=None: {"status": "available"}):
+            code, out = self._doctor_with(body, self.PROFILE_CELL)
+            self.assertEqual(code, 4, out)
+            for what in ("model sign-in", "task identity", "preflight inside"):
+                self.assertIn(f"    WARNING NOT CHECKED p: {what}. ", out)
+            self.assertIn("    preflight outside: ok\n", out)
+            self.assertIn("\nNOT FULLY CHECKED: ", out)
+            self.assertNotIn("\nREADY", out)
+            self.assertFalse(mark.exists(), "the answer here may differ from the one in the container")
+            code, out = self._doctor_with(image + '[auth.m]\ntype = "env"\n', self.PROFILE_CELL)
+            self.assertEqual(code, 0, out)  # nothing is left open
+            self.assertIn("harness auth identity (model credentials): n/a\n", out)
+
+            # A host preflight that fails here may need what one in the container makes first.
+            code, out = self._doctor_with('[[preflight]]\nname = "inside"\nrun = "touch made"\n[[preflight]]\nname = "outside"\n'
+                                          'location = "host"\nrun = "test -f made"\n' + image + '[auth.m]\ntype = "env"\n', self.PROFILE_CELL)
+            self.assertEqual(code, 4, out)
+            self.assertIn("NOT CHECKED p: preflight outside. It failed here (exit 1), but an earlier preflight runs inside", out)
+            # Bedrock: the container brings its own aws, so none on this machine is no answer.
+            bedrock = plugins.get("auth", "inherit")({"isolates_config": True})
+            bedrock.harness = "claude-code"
+            with mock.patch("ajx.builtin.generic.which", lambda name: None):
+                self.assertTrue(envcheck.asks_identity(bedrock, {"CLAUDE_CODE_USE_BEDROCK": "1"}))
+                self.assertIsNone(bedrock.identity({"CLAUDE_CODE_USE_BEDROCK": "1"}))
+
+            class Own(plugins.get("auth", "env")):  # a plugin may ask in a way of its own
+                plugin_name = "own"
+
+                def identity(self, env=None):
+                    mark.write_text("asked")
+                    return "somebody"
+            plugins.register("auth", "own")(Own)
+            for table in (plugins._REGISTRY, plugins._SOURCES):
+                self.addCleanup(table["auth"].pop, "own", None)
+            code, out = self._doctor_with(image + '[auth.m]\ntype = "own"\n', self.PROFILE_CELL)
+            self.assertEqual(code, 4, out)
+            self.assertFalse(mark.exists())
+
+    def test_doctor_does_not_take_this_machine_for_the_docker_runner(self):
+        code, out = self._doctor_with('[runner]\ntype = "docker"\nimage = "example/none:1"\n[auth.m]\ntype = "env"\n'
+                                      'identity_cmd = ["echo", "me"]\n')
+        self.assertEqual(code, 4, out)
+        self.assertIn("    WARNING NOT CHECKED f: model sign-in where the worker runs. ", out)
+        with mock.patch("ajx.builtin.generic.which", lambda name: None), mock.patch.dict(os.environ, {"CLAUDE_CODE_USE_BEDROCK": "1"}):
+            code, out = self._doctor_with('[runner]\ntype = "docker"\nimage = "example/none:1"\n',
+                                          '[[cells]]\nid = "f"\nharness = "claude-code"\n')
+        self.assertEqual(code, 4, out)  # no aws here is no answer from the container
+        self.assertIn("    WARNING NOT CHECKED f: model sign-in where the worker runs. ", out)
+
+    def test_doctor_does_not_blame_a_sign_in_that_prepare_has_yet_to_copy(self):
+        class Staged(plugins.get("auth", "env")):
+            plugin_name = "staged"
+
+            def prepare(self, ctx):
+                pass
+        plugins.register("auth", "staged")(Staged)
+        for table in (plugins._REGISTRY, plugins._SOURCES):
+            self.addCleanup(table["auth"].pop, "staged", None)
+        code, out = self._doctor_with('[[preflight]]\nname = "acct"\nrun = "exit 4"\n[environments.here]\nbackend = "local"\n'
+                                      '[auth.m]\ntype = "staged"\nidentity_cmd = ["sh", "-c", "exit 3"]\n', self.PROFILE_CELL)
+        self.assertEqual(code, 4, out)
+        self.assertIn("NOT CHECKED p: model sign-in. It failed here (exit 3), but a run first copies the sign-in", out)
+        self.assertIn("NOT CHECKED p: preflight acct. It failed here (exit 4), but a run first copies the sign-in", out)
+
+    def test_a_stop_takes_a_hung_version_command_or_shell_startup_file_along(self):
+        pid_file, main = self.tmp / "hung.pid", threading.main_thread().ident
+        hang = f"echo $$ > {pid_file}; sleep 60 & wait"
+        rc = self.tmp / "rc"
+        rc.write_text(hang + "\n")
+        bash = shutil.which("bash")
+        probes = [lambda: base.version_of(["sh", "-c", hang])]
+        if bash:
+            probes.append(lambda: envcheck.shell_env(bash, {**os.environ, "BASH_ENV": str(rc)}, self.tmp))
+
+        def stop():
+            for _ in range(200):
+                if pid_file.exists() and pid_file.read_text().strip():
+                    signal.pthread_kill(main, signal.SIGINT)
+                    return
+                time.sleep(0.05)
+        self.addCleanup(signal.signal, signal.SIGINT, signal.signal(signal.SIGINT, signal.default_int_handler))
+        for probe in probes:
+            pid_file.unlink(missing_ok=True)
+            stopper = threading.Thread(target=stop, daemon=True)
+            stopper.start()
+            with self.assertRaises(KeyboardInterrupt):
+                probe()
+            stopper.join(20)
+            self.assertTrue(_group_ended(int(pid_file.read_text())), "a stop left the program or its child running")
 
     @unittest.skipIf(signal.getsignal(signal.SIGTERM) is not signal.SIG_DFL, "the caller handles TERM itself")
     def test_a_stop_while_the_probe_program_starts_still_ends_it(self):

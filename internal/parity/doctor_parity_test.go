@@ -72,6 +72,25 @@ harness = "claude-code"
 id = "cc"
 harness = "claude-code"
 `
+	// The same worker in an environment profile that runs on this machine.
+	profileCells = `
+[reporter]
+harness = "claude-code"
+
+[auth.mine]
+type = "env"
+env = { PATH = "@DIR@/bin:/usr/bin:/bin" }
+identity_cmd = ["model-who"]
+
+[environments.here]
+backend = "local"
+
+[[cells]]
+id = "boxed"
+harness = "claude-code"
+auth = "mine"
+environment = "here"
+`
 	// Only the reporter signs in: the worker is a plain command.
 	reporterOnlyCells = `
 [reporter]
@@ -100,12 +119,13 @@ type doctorCase struct {
 	offline    bool
 	breakRoot  bool   // put trial.workspace_root under a regular file
 	want       string // the verdict both CLIs must print
+	says       string // a line, or the start of one, that both must print
 	code       int
 	slow       bool // waits for a time limit that cannot be set
 	minutes    bool // waits for more than a minute of them
 }
 
-var verdictRe = regexp.MustCompile(`(?m)^(READY|NOT READY \(offline\)|NOT READY|CONFIG OK, SIGN-IN NOT CHECKED):`)
+var verdictRe = regexp.MustCompile(`(?m)^(READY|NOT FULLY CHECKED|NOT READY \(offline\)|NOT READY|CONFIG OK, SIGN-IN NOT CHECKED):`)
 
 func verdict(out string) string {
 	found := verdictRe.FindAllString(out, -1)
@@ -132,6 +152,8 @@ func doctorCases() []doctorCase {
 		return bins
 	}
 	bedrock := []string{"CLAUDE_CODE_USE_BEDROCK=1"}
+	setup := "[[setup]]\nrun = \"true\"\n"
+	hosted := "[[preflight]]\nname = \"access\"\nrun = \"pf-check\"\nlocation = \"host\"\n"
 	taskWho := "identity_cmd = \"task-who\"\n"
 	preflight := "\n[[preflight]]\nname = \"account\"\nrun = \"pf-check\"\ntimeout = 2\n"
 	const expired = "An error occurred (ExpiredToken) when calling the GetCallerIdentity operation"
@@ -182,6 +204,47 @@ func doctorCases() []doctorCase {
 		{check: "trial folders", way: "workspace_root under a file, --offline", cells: claudeCells, bins: ok, breakRoot: true, offline: true, want: "NOT READY (offline)", code: 1},
 		{check: "offline", way: "a sign-in that would fail is not asked", cells: claudeCells, bins: with("model-who", standInSilent), offline: true, want: "CONFIG OK, SIGN-IN NOT CHECKED"},
 		{check: "offline", way: "program missing (harness)", cells: claudeCells, bins: with("claude", ""), offline: true, want: "NOT READY (offline)", code: 1},
+		// An environment profile changes where a cell runs, never whether doctor says what it did not check.
+		{check: "profile", way: "every program answers", cells: profileCells, task: taskWho + preflight, bins: ok, want: "READY",
+			says: "harness auth identity (model credentials): me@example.com\n"},
+		{check: "profile", way: "sign-in fails", cells: profileCells, bins: with("model-who", standInSilent), want: "NOT READY", code: 1,
+			says: "FAILED model identity check: exit 3\n"},
+		{check: "profile", way: "sign-in fails before setup", cells: profileCells, task: setup, bins: with("model-who", standInText(expired, 3)),
+			want: "NOT FULLY CHECKED", code: 4, says: "WARNING NOT CHECKED boxed: model sign-in. It failed here (exit 3: "},
+		{check: "profile", way: "sign-in program not in the environment", cells: profileCells, bins: with("model-who", ""),
+			want: "NOT FULLY CHECKED", code: 4, says: "WARNING NOT CHECKED boxed: model sign-in. Nothing was asked (executable not found: model-who "},
+		{check: "profile", way: "sign-in fails without the profile too", cells: strings.Replace(profileCells, "[[cells]]",
+			"[[cells]]\nid = \"plain\"\nharness = \"claude-code\"\nauth = \"mine\"\n\n[[cells]]", 1), bins: with("model-who", standInSilent),
+			want: "NOT READY", code: 1, says: "FAILED model identity check: exit 3\n"},
+		{check: "profile", way: "task identity fails", cells: profileCells, task: taskWho, bins: with("task-who", standInSilent),
+			want: "NOT READY", code: 1, says: "task identity (worker tool shell, "},
+		{check: "profile", way: "task identity fails before setup", cells: profileCells, task: taskWho + setup, bins: with("task-who", standInSilent),
+			want: "NOT FULLY CHECKED", code: 4, says: "WARNING NOT CHECKED boxed: task identity. It failed here (exit 3), "},
+		{check: "profile", way: "preflight fails", cells: profileCells, task: preflight, bins: with("pf-check", standInSilent),
+			want: "NOT READY", code: 1, says: "preflight account: FAILED (exit 3)\n"},
+		{check: "profile", way: "preflight fails before the agent configuration is there", cells: strings.Replace(profileCells, "[[cells]]",
+			"[agent_configurations.plain]\nskills = { mode = \"none\" }\nplugins = { mode = \"none\" }\nhooks = { mode = \"none\" }\n\n[[cells]]\nagent_configuration = \"plain\"", 1),
+			task: preflight, bins: with("pf-check", standInSilent), want: "NOT FULLY CHECKED", code: 4,
+			says: "WARNING NOT CHECKED boxed: preflight account. It failed here (exit 3), but a run first installs the agent configuration"},
+		{check: "profile", way: "a preflight signs in", cells: strings.Replace(profileCells, "[\"model-who\"]", `["sh", "-c", "test -f $HOME/signed-in"]`, 1),
+			task: "[[preflight]]\nname = \"login\"\nrun = \"touch $HOME/signed-in\"\n", bins: ok, want: "NOT FULLY CHECKED", code: 4,
+			says: "WARNING NOT CHECKED boxed: model sign-in. It failed here (exit 1), but a run first does [[preflight]]"},
+		{check: "profile", way: "a host preflight signs in through the workspace", cells: profileCells,
+			task: "identity_cmd = \"test -f signed-in\"\n[[preflight]]\nname = \"login\"\nlocation = \"host\"\nrun = \"touch signed-in\"\n", bins: ok,
+			want: "NOT FULLY CHECKED", code: 4, says: "WARNING NOT CHECKED boxed: task identity. It failed here (exit 1), but a run first does [[preflight]]"},
+		{check: "profile", way: "a preflight uses the folders and caches of the environment", cells: profileCells,
+			task: "[[preflight]]\nname = \"tool\"\nrun = \"set -u; touch $HOME/.local/bin/tool $XDG_DATA_HOME/x $GOPATH/x $TMPDIR/x; echo $GOMODCACHE\"\n",
+			bins: ok, want: "READY", says: "preflight tool: ok\n"},
+		{check: "profile", way: "TMPDIR is a place an environment refuses", cells: profileCells, env: []string{"TMPDIR=@DIR@/a:b"},
+			task: "[[preflight]]\nname = \"tool\"\nrun = \"touch $HOME/.local/bin/tool\"\n", bins: ok, want: "READY",
+			says: "preflight tool: ok\n"},
+		{check: "profile", way: "each cell has its own workspace", cells: profileCells + "\n[[cells]]\nid = \"other\"\nharness = \"claude-code\"\nauth = \"mine\"\n" +
+			"environment = \"here\"\nenv = { OTHER = \"1\" }\n", task: "[[preflight]]\nname = \"clone\"\nrun = \"mkdir project\"\n", bins: ok, want: "READY",
+			says: "preflight clone: ok\n"},
+		{check: "profile", way: "host preflight fails", cells: profileCells, task: hosted, bins: with("pf-check", standInSilent),
+			want: "NOT READY", code: 1, says: "preflight access: FAILED (exit 3)\n"},
+		{check: "profile", way: "sign-in would fail, --offline", cells: profileCells, task: taskWho + preflight, bins: with("model-who", standInSilent),
+			offline: true, want: "CONFIG OK, SIGN-IN NOT CHECKED", says: "SKIPPED (--offline) boxed: model identity\n"},
 	}
 	for _, text := range awsSignInFailures {
 		way := "exit 255: " + strings.SplitN(text, ":", 2)[0]
@@ -198,7 +261,7 @@ func doctorCases() []doctorCase {
 // through the error, so both CLIs can run at once.
 func runDoctorCase(c doctorCase, which, dir string) (result, error) {
 	bin := filepath.Join(dir, "bin")
-	for _, d := range []string{bin, filepath.Join(dir, "ws"), filepath.Join(dir, "home")} {
+	for _, d := range []string{bin, filepath.Join(dir, "a:b"), filepath.Join(dir, "ws"), filepath.Join(dir, "home")} {
 		if err := os.MkdirAll(d, 0o755); err != nil {
 			return result{}, err
 		}
@@ -234,6 +297,9 @@ func runDoctorCase(c doctorCase, which, dir string) (result, error) {
 	// Only this case's stand-ins and the system folders (without aws or an agent program).
 	cmd.Env = append([]string{"HOME=" + filepath.Join(dir, "home"), "PATH=" + bin + ":" + testenv.SystemPath(), "COLUMNS=80",
 		"CI=1", "LANG=C.UTF-8", "TMPDIR=" + os.TempDir(), "SHELL=/bin/sh", "NO_COLOR=1"}, c.env...)
+	for i := range cmd.Env {
+		cmd.Env[i] = strings.ReplaceAll(cmd.Env[i], "@DIR@", dir)
+	}
 	var out, errb strings.Builder
 	cmd.Stdout, cmd.Stderr = &out, &errb
 	err := cmd.Run()
@@ -290,6 +356,9 @@ func TestParityDoctorFailedChecks(t *testing.T) {
 				if verdict(r.stdout) != c.want || r.code != c.code {
 					t.Errorf("%s: verdict %q, exit %d; want %q, exit %d\n%s%s", which, verdict(r.stdout), r.code,
 						c.want, c.code, r.stdout, r.stderr)
+				}
+				if !strings.Contains(r.stdout, "\n    "+c.says) {
+					t.Errorf("%s: no line %q in\n%s", which, c.says, r.stdout)
 				}
 			}
 			same(t, "doctor: "+c.check+", "+c.way, py, gov, nil)

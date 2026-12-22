@@ -86,8 +86,10 @@ var AWSCredentialEnv = []string{"AWS_PROFILE", "AWS_DEFAULT_PROFILE", "AWS_REGIO
 
 // VersionOf runs argv and returns the first output line (<=120 chars); "" when
 // the binary printed nothing; "unavailable (<ErrType>)" when it failed to run.
-func VersionOf(argv []string) string {
-	out, err := util.Output(argv, 20*time.Second, nil)
+func VersionOf(argv []string) string { return versionOf(nil, argv) }
+
+func versionOf(ctx context.Context, argv []string) string {
+	out, err := util.Output(ctx, argv, 20*time.Second, nil)
 	if err != nil && out == "" {
 		return fmt.Sprintf("unavailable (%T)", err)
 	}

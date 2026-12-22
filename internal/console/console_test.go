@@ -1199,6 +1199,33 @@ func TestACheckWithWarningsOnAnAccountTaskNeedsAcceptance(t *testing.T) {
 	}
 }
 
+// What doctor could not check is never "Ready", on no account and with no
+// task account, and a start waits until a person accepts it.
+func TestACheckThatCouldNotCheckEverythingNeedsAcceptance(t *testing.T) {
+	d := newDemo(t, "0")
+	t.Setenv("AJX_FAKE_DOCTOR", strings.Repeat("WARNING other|", 12)+"WARNING NOT CHECKED a: model sign-in. Only the container can answer|NOT FULLY CHECKED: doctor found no fault, but could not settle 1 check(s) here.")
+	res, err := check(d.trial, "user")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res["status"] != "ready" || res["unchecked"] != true || res["needs_ack"] != true {
+		t.Fatalf("check %v", res)
+	}
+	if w := util.Strings(res["warnings"]); len(w) != 12 || w[0] != "NOT CHECKED a: model sign-in. Only the container can answer" {
+		t.Fatalf("warnings %v", w)
+	}
+	if p := util.Strings(res["problems"]); len(p) != 0 {
+		t.Fatalf("an open check is no problem to fix: %v", p)
+	}
+	entries, _ := readEntries(d.trial, 0)
+	if got := describe(last(entries, "checked")); got != "Readiness: not fully checked" {
+		t.Fatalf("activity %q", got)
+	}
+	if _, err := Start(d.trial, StartOpts{Actor: "user", Plan: util.S(res["plan"])}); err == nil || !strings.Contains(err.Error(), "could not check everything") {
+		t.Fatalf("start %v", err)
+	}
+}
+
 func TestRunAgainHereAddsAComparableAttemptAndAFreshFolderStartsOver(t *testing.T) {
 	ts := newTestServer(t, "0")
 	if status, _, raw := ts.request("/api/start", M{"plan": util.Get(ts.state(), "plan", "sha")}, true, nil); status != 202 {
@@ -1566,13 +1593,13 @@ func TestOpenReusesTheBackgroundServerAndStopEndsIt(t *testing.T) {
 		t.Fatalf("server info %v", info)
 	}
 	found := false
-	for _, c := range ListConsoles() {
+	for _, c := range mustList(t) {
 		if c["pid"] == first["pid"] {
 			found = c["url"] == first["url"] && c["trial"] == d.trial
 		}
 	}
 	if !found {
-		t.Fatalf("list %v", ListConsoles())
+		t.Fatalf("list %v", mustList(t))
 	}
 	view, _ := Since(d.trial, 0, false)
 	if util.Get(view, "console", "running") != true || !strings.HasSuffix(util.S(util.Get(view, "console", "results_url")), "&tab=results") {
@@ -1608,7 +1635,7 @@ func TestStopAllStopsEveryConsoleServerAndNoRun(t *testing.T) {
 		pids = append(pids, util.Int(info["pid"], 0))
 	}
 	var ours []M
-	for _, c := range ListConsoles() {
+	for _, c := range mustList(t) {
 		for _, p := range pids {
 			if c["pid"] == p {
 				ours = append(ours, c)
@@ -1619,7 +1646,7 @@ func TestStopAllStopsEveryConsoleServerAndNoRun(t *testing.T) {
 		t.Fatalf("ours %v", ours)
 	}
 	saved := listConsoles
-	listConsoles = func() []M { return ours } // never touch consoles outside the test
+	listConsoles = func() ([]M, error) { return ours, nil } // never touch consoles outside the test
 	defer func() { listConsoles = saved }()
 	told := 0
 	before := func(consoles []M) {
@@ -1630,7 +1657,7 @@ func TestStopAllStopsEveryConsoleServerAndNoRun(t *testing.T) {
 			}
 		}
 	}
-	results := StopAll(before)
+	results := mustStopAll(t, before)
 	if len(results) != 2 || results[0].Outcome != "stopped" || results[1].Outcome != "stopped" || told != 2 {
 		t.Fatalf("results %+v, told of %d", results, told)
 	}
@@ -1784,6 +1811,14 @@ func TestRecoveryOffersCleanupRetryAfterAnInterruptedCleanup(t *testing.T) {
 	kept := recovery("", "demo-r1", M{"teardown": M{"status": "interrupted"}}, "unfinished", M{"status": "deferred_teardown", "confirmed": false})
 	if len(kept) != 1 || kept[0].(M)["stages"] != "teardown,release,render,archive" {
 		t.Fatalf("%v", kept)
+	}
+	left := recovery("", "demo-r1", M{"teardown": M{"status": "interrupted"}}, "unfinished", M{"status": "failed", "confirmed": false, "name": "ajx-box"})
+	if len(left) != 1 || left[0].(M)["stages"] != "release,render" || left[0].(M)["why"] != "Container ajx-box was not confirmed removed and may still run." {
+		t.Fatalf("%v", left)
+	}
+	if gone := recovery("", "demo-r1", M{"teardown": M{"status": "interrupted"}}, "unfinished",
+		M{"status": "released", "confirmed": true, "teardown_repeatable": false}); len(gone) != 0 {
+		t.Fatalf("a teardown whose container is removed cannot be retried: %v", gone)
 	}
 	if live := recovery("", "demo-r1", M{"teardown": M{"status": "running"}}, "unfinished", nil); len(live) != 0 {
 		t.Fatalf("a cleanup that is still running needs no retry: %v", live)
