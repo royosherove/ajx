@@ -23,4 +23,5 @@ secret scan.
 `recording-claude` is a shell stand-in for the `claude` program. It answers like a
 finished `claude -p` call and adds one line per call (its kind and the folder it
 ran in) to the file named by `AJX_FAKE_REC`. Tests put it first on `PATH` to
-count the model calls a command would make. It calls no model and no network.
+count the model calls a command would make. `AJX_FAKE_SYNTHESIS=fail` or `slow`
+makes its synthesis answer an error or late. It calls no model and no network.

@@ -457,7 +457,7 @@ It performs these steps, in order:
 | `--allow-reuse` | resume an output folder that already holds attempts |
 | `--timeout-grace S` | after SIGINT, SIGTERM or SIGHUP, wait at most S seconds for cleanup, then write the result and exit 130 |
 | `--cells A,B` | evaluate only these cells or model groups |
-| `--no-synthesis` | skip the model-written matrix synthesis |
+| `--no-synthesis` | skip the model-written matrix synthesis (at most one reporter call, see [the synthesis](#the-synthesis-and-its-model-call)) |
 | `--skip-doctor` | run even when doctor reports problems (recorded) |
 
 Command-line options override the policy file. An `ajx status` of a CI
@@ -776,10 +776,35 @@ recorded, and `--dry-run` prints that recorded order.
 Re-running `extract` calls the reporter model once per attempt it acts on.
 Unless `--no-synthesis` is given, the matrix report is then rebuilt with one
 more reporter call (the synthesis that groups asks across all attempts) when
-two or more attempts have asks. So `--runs ONE --stages extract,measure,render`
+two or more attempts have asks and those changed. So `--runs ONE --stages extract,measure,render`
 makes at most two model calls. The synthesis reads the other attempts' asks and
 does not change their files. The console's per-attempt buttons run exactly this
 command, and the confirm box states these calls.
+
+## The synthesis and its model call
+
+`ajx report`, `ajx run` and `ajx ci` end with the matrix report. When two or
+more attempts have asks, the reporter model groups them across attempts: one
+paid call. The answer is kept in `<output>/synthesis/clusters.json` with a hash
+of what it was made from, and both CLIs read it.
+
+| Case | Model call |
+|---|---|
+| fewer than two attempts have asks | none, also with `--new-synthesis` |
+| nothing changed since the kept synthesis | none; the kept one is shown |
+| an attempt with asks was added or removed, the text of an ask that is sent to the model changed (title, status, requested behavior, the first 400 characters of what was observed), or the `[reporter]` settings, its sign-in profile or the prompt changed | one |
+| the last call failed, or the kept file does not fit its form or is from AJX 1.2.3 or older | one |
+| `clusters.json` is cut, or another tool wrote it | none; the report stops and names the file: move it away |
+| `ajx report --new-synthesis` | one, also when nothing changed; if it fails, a kept one that is still current is shown |
+| `--no-synthesis`, and the console's **Rebuild reports** | none; the page has no synthesis, and the kept one stays for a later report |
+
+A kept synthesis that is out of date is never shown. AJX cannot see a change
+outside the trial file, such as another default model of the reporter's program:
+name `reporter.model`, or use `--new-synthesis`. Two reports of one folder wait
+for each other, so the second one uses what the first one paid for. `ajx report`
+says on standard error whether it calls the model; standard output is only the
+path of `index.html`, or the `--json` document. SIGINT, SIGTERM and SIGHUP end
+`ajx report` and its reporter call with exit code 130, also under `nohup`.
 
 ## Interruption
 
