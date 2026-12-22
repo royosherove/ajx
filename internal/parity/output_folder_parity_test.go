@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 // outTrial points a demo copy's output folder at <dir>/out.
@@ -325,9 +326,15 @@ func TestParityDoctorIntoTeeBesideTheTrial(t *testing.T) {
 	data, _ := json.Marshal(record)
 	put(t, filepath.Join(dir, "out", "input-files.json"), string(data))
 	for _, which := range []string{"py", "go"} {
-		put(t, said, "")
-		if r := runCLI(t, which, base, "doctor", trial); r.code != 0 {
-			t.Errorf("%s: exit %d\n%s", which, r.code, r.stdout)
+		for _, text := range []string{"", "the first lines"} { // the Go CLI writes line by line
+			put(t, said, text)
+			if text != "" { // written while doctor runs
+				soon := time.Now().Add(time.Hour)
+				os.Chtimes(said, soon, soon)
+			}
+			if r := runCLI(t, which, base, "doctor", trial); r.code != 0 {
+				t.Errorf("%s, %q: exit %d\n%s", which, text, r.code, r.stdout)
+			}
 		}
 	}
 	put(t, said, "other text\n")

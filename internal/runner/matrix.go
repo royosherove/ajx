@@ -165,7 +165,7 @@ func inspectMatrix(sp M, o MatrixOpts) (*matrixInspection, error) {
 	if !recovery {
 		inputs = spec.CheckInputs(sp)
 		if o.piped {
-			inputs.Changed = slices.DeleteFunc(inputs.Changed, func(name string) bool { return util.Contains(inputs.Emptied, name) })
+			inputs.Changed = slices.DeleteFunc(inputs.Changed, func(name string) bool { return util.Contains(inputs.Fresh, name) })
 		}
 		if len(inputs.Changed) > 0 {
 			return nil, spec.Errorf("the attempts in this output folder are older than these changes: %s. A check, a command or "+
@@ -217,8 +217,10 @@ func inspectMatrix(sp M, o MatrixOpts) (*matrixInspection, error) {
 // inspection and writes nothing. doctor and the console ask it before a start.
 // Whether another ajx is at work there is LockError's answer.
 // piped: the command's own output goes into a pipe, and a file beside the
-// trial that is empty since the command began is where the pipe leads
+// trial that was written since the command began is where the pipe leads
 // (`ajx doctor trial.toml | tee doctor.txt`), not a change of the person's.
+// shortcut: a file that the person emptied less than 2 s before is not named
+// then either; the run itself still refuses it.
 func OutputError(sp M, piped bool) error {
 	_, err := inspectMatrix(sp, MatrixOpts{piped: piped})
 	return err

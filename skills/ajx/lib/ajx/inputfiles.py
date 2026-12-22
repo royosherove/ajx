@@ -40,7 +40,7 @@ class InputCheck:
     """What a comparison of the record with today's files found."""
 
     def __init__(self):
-        self.emptied = []     # of changed: emptied as this command began, as `| tee doctor.txt` does
+        self.fresh = []       # of changed: written since this command began, or emptied for it, as `| tee doctor.txt` does
         self.changed = []     # the verdicts are older than these: "expected.csv (changed)"
         self.unsure = []      # "notes.md (new)", or a file the trial's own commands may have written
         self.unknown = ""     # why (some of) the files cannot be compared
@@ -398,14 +398,17 @@ def check(spec):
                 del files[label][key]   # never compared, and its digest could be of an [env] value
             # Written since this command began, or made for it (`ajx run | tee run.txt`): the output of this very
             # command, or of the one before it in a pipe.
-            elif label == "trial" and "/" not in key and (info.st_mtime > _STARTED
-                                                          or not info.st_size and info.st_mtime > _STARTED - 2):
+            elif label == "trial" and "/" not in key and _since_start(info):
                 opened.append(key)
     if c.record is not None:
         _compare_settings(c, spec)
     c.now = {"schema_version": 1, "recorded_at": began, "files": files, "opened": opened,
              "ajx_files": sorted(_key(os.path.relpath(p, base)) for p in own)}
     return c
+
+
+def _since_start(info):
+    return info.st_mtime > _STARTED or not info.st_size and info.st_mtime > _STARTED - 2
 
 
 def _compare_files(c, label, root, today, seen, base, fixture, own, times):
@@ -481,8 +484,8 @@ def _compare_files(c, label, root, today, seen, base, fixture, own, times):
         elif then or only or not log and _in_held_folder(key, held):
             c.ended[f"{label}/{key}"] = [*end, "changed"]
             c.changed.append(f"{name} ({what})")
-            if then and there and label == "trial" and not starting and not info.st_size and info.st_mtime > _STARTED - 2:
-                c.emptied.append(f"{name} ({what})")
+            if then and there and label == "trial" and not starting and _since_start(info):
+                c.fresh.append(f"{name} ({what})")
         else:
             c.unsure.append(f"{name} ({what})")
 

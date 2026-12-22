@@ -520,13 +520,8 @@ class Run:
         if not isinstance(marks, dict):
             raise specmod.SpecError(f"{self.run_id}: state.json has no valid stages object; refusing to treat it as an "
                                     "unstarted attempt")
-        for name, mark in marks.items():
-            if not isinstance(mark, dict) or mark.get("status") not in (*TERMINAL, "running"):
-                raise specmod.SpecError(f"{self.run_id}: state.json has an invalid {name} stage record; preserve the "
-                                        "original attempt")
-        if self.state.get("execute") and "execute" not in marks or self.state.get("paths") and "prepare" not in marks:
-            raise specmod.SpecError(f"{self.run_id}: state.json is missing stage history for an existing attempt; "
-                                    "refusing to replay it")
+        if read_only:   # a cleanup takes what is there
+            self._refuse_bad_history(marks)
         self.harness = specmod.harness_for(spec, cell["harness"])
         self.auth = specmod.auth_for(spec, cell)
         self.runner = specmod.runner_for(spec, cell)
@@ -563,6 +558,15 @@ class Run:
         if missing:
             raise specmod.SpecError(f"{self.run_id}: state.json is missing from a nonempty run directory; "
                                     "preserve this evidence and use a new output directory")
+
+    def _refuse_bad_history(self, marks):
+        for name, mark in marks.items():
+            if not isinstance(mark, dict) or mark.get("status") not in (*TERMINAL, "running"):
+                raise specmod.SpecError(f"{self.run_id}: state.json has an invalid {name} stage record; preserve the "
+                                        "original attempt")
+        if self.state.get("execute") and "execute" not in marks or self.state.get("paths") and "prepare" not in marks:
+            raise specmod.SpecError(f"{self.run_id}: state.json is missing stage history for an existing attempt; "
+                                    "refusing to replay it")
 
     def save(self):
         write_json(self.state_path, self.state)
@@ -1639,7 +1643,7 @@ def refuse_output(spec, plan=None, piped=False):
     """Raise when `ajx run` would refuse the output folder for what it holds, in the run's own words. It is the
     run's own inspection and writes nothing; doctor and the console ask it for the whole trial before a start.
     Whether another ajx is at work there is lock_problem's answer. Returns the InputCheck.
-    `piped`: the command's own output goes into a pipe, and a file beside the trial that is empty since the
+    `piped`: the command's own output goes into a pipe, and a file beside the trial that was written since the
     command began is where the pipe leads (`ajx doctor trial.toml | tee doctor.txt`), not a change of the person's."""
     out = Path(spec["trial"]["output_dir"])
     found = render.foreign_files(out, spec["task"]["prompt_sha256"])
@@ -1672,7 +1676,7 @@ def refuse_output(spec, plan=None, piped=False):
                                     "attempts stay comparable, or request only cleanup stages")
     inputs = inputfiles.check(spec)
     if piped:
-        inputs.changed = [name for name in inputs.changed if name not in inputs.emptied]
+        inputs.changed = [name for name in inputs.changed if name not in inputs.fresh]
     if inputs.changed:
         raise specmod.SpecError(
             f"the attempts in this output folder are older than these changes: {inputfiles.listing(inputs.changed)}. "

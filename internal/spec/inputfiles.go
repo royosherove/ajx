@@ -75,7 +75,7 @@ type InputCheck struct {
 	Unknown string   // why (some of) the files cannot be compared; "" when all were
 	Record  M        // the record the attempts were made with, nil when there is none
 	Started bool     // the output folder holds attempts
-	Emptied []string // of Changed: emptied as this command began, as `| tee doctor.txt` does
+	Fresh   []string // of Changed: written since this command began, or emptied for it, as `| tee doctor.txt` does
 	now     M
 	saved   []string // files this command's own output goes to
 	ended   M        // "<folder>/<file>" -> [its mark today, or nil when gone; "unsure" or "changed"]
@@ -495,8 +495,7 @@ func CheckInputs(sp M) *InputCheck {
 			}
 			// Written since this command began, or made for it (`ajx run | tee run.txt`): the
 			// output of this very command, or of the one before it in a pipe.
-			at := f.info.ModTime()
-			if r.label == "trial" && dirOf(key) == "" && (at.After(processStart) || f.info.Size() == 0 && at.After(processStart.Add(-2*time.Second))) {
+			if r.label == "trial" && dirOf(key) == "" && sinceStart(f.info) {
 				opened = append(opened, key)
 			}
 		}
@@ -513,6 +512,11 @@ func CheckInputs(sp M) *InputCheck {
 	sort.Strings(paths)
 	c.now = M{"schema_version": int64(1), "recorded_at": began, "files": files, "opened": opened, "ajx_files": anyList(paths)}
 	return c
+}
+
+func sinceStart(info fs.FileInfo) bool {
+	at := info.ModTime()
+	return at.After(processStart) || info.Size() == 0 && at.After(processStart.Add(-2*time.Second))
 }
 
 // inputRoot is a folder whose files are compared.
@@ -648,8 +652,8 @@ func (c *InputCheck) compareFiles(r inputRoot, base, fixture string, own map[str
 		case then || only || !log && inHeldFolder(key, held):
 			note("changed")
 			c.Changed = append(c.Changed, show(key)+what)
-			if then && there && r.label == "trial" && !starting && f.info.Size() == 0 && f.info.ModTime().After(processStart.Add(-2*time.Second)) {
-				c.Emptied = append(c.Emptied, show(key)+what)
+			if then && there && r.label == "trial" && !starting && sinceStart(f.info) {
+				c.Fresh = append(c.Fresh, show(key)+what)
 			}
 		default:
 			c.Unsure = append(c.Unsure, show(key)+what)
