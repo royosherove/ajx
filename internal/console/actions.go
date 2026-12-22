@@ -279,10 +279,11 @@ func prepareAgain(trial string, o AgainOpts, plan *string) (string, error) {
 	return util.S(info["sha"]), nil
 }
 
-// Stop sends SIGINT to the running `ajx run`: AJX stops the worker, runs task
-// cleanup, releases the environment and archives the evidence. Returns M{pid}.
+// Stop sends SIGINT to the running `ajx run`: AJX stops the worker of every
+// running attempt, runs task cleanup, releases the environment and archives the
+// evidence; an attempt that waits its turn never starts. Returns M{pid}.
 func Stop(trial, actor string) (M, error) {
-	trial, err := TrialFile(trial)
+	trial, err := watchedTrial(trial)
 	if err != nil {
 		return nil, err
 	}
@@ -299,12 +300,7 @@ func Stop(trial, actor string) (M, error) {
 				"that cleanup short")
 		}
 	}
-	parallel := util.Int(util.Get(sp, "trial", "parallel"), 1)
-	if job["job"] == "run" && parallel > 1 {
-		return nil, Errorf("Stop is unavailable when trial.parallel is above 1: AJX would stop only after every " +
-			"running attempt ends, which can take until their time limits")
-	}
-	// SIGINT takes the runner's handled interruption: stop the worker, tear down, release, archive.
+	// SIGINT takes the runner's handled interruption: stop every running worker, tear down, release, archive.
 	if err := syscall.Kill(pid, syscall.SIGINT); err != nil {
 		if errors.Is(err, syscall.ESRCH) {
 			return nil, Errorf("the run already ended")
@@ -366,7 +362,7 @@ func rebuildReports(trial, actor string, launched onLaunch) (M, error) {
 }
 
 func exportRun(trial, actor string, runID any) (M, error) {
-	trial, err := TrialFile(trial)
+	trial, err := watchedTrial(trial)
 	if err != nil {
 		return nil, err
 	}
@@ -376,7 +372,7 @@ func exportRun(trial, actor string, runID any) (M, error) {
 	if !isStr || !runIDRe.MatchString(rid) {
 		return nil, Errorf("export needs a run id")
 	}
-	res := runCLI([]string{"export", trial, "--run", rid, "--force"}, 120*time.Second, filepath.Dir(trial))
+	res := runCLI([]string{"export", out, "--run", rid, "--force"}, 120*time.Second, filepath.Dir(trial))
 	if c, ok := intOf(res["exit_code"]); res["exit_code"] == nil || !ok || c != 0 {
 		return nil, Errorf("%s", util.OrStr(strings.TrimSpace(util.S(res["output"])), "export failed"))
 	}
