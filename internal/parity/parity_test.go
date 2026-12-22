@@ -884,7 +884,8 @@ func TestParityOutputFolderThatHoldsThePrompt(t *testing.T) {
 // anything starts, name each file, and leave it (and what a link leads to) as it
 // is. What either CLI wrote earlier is replaced as before.
 func TestParityRunKeepsFilesAjxDidNotWrite(t *testing.T) {
-	for _, name := range []string{"task-prompt.md", "matrix-plan.json", "index.html", "matrix.md", "matrix.json", "input-files.json", "synthesis/clusters.json"} {
+	for _, name := range []string{"task-prompt.md", "matrix-plan.json", "index.html", "matrix.md", "matrix.json", "input-files.json", "synthesis/clusters.json",
+		"synthesis/synthesize.raw.jsonl", "synthesis/synthesize.stderr.txt"} {
 		for _, kind := range []string{"file", "link", "dangling link", "hard link"} {
 			base, py, gov, dirs := demoCopies(t, func(base, dir string) {
 				trial := filepath.Join(dir, "trial.toml")
@@ -952,6 +953,8 @@ func TestParityRunKeepsFilesAjxDidNotWrite(t *testing.T) {
 					t.Errorf("%s after %s: %s exit %d\n%s", which, first, args[0], r.code, r.stderr)
 				}
 			}
+			// The reporter's error text without the raw output that was beside it (`git clean -X` took it).
+			put(t, filepath.Join(filepath.Dir(trial), "ajx-reports", "orders-cli", "console-demo", "synthesis", "synthesize.stderr.txt"), "warning: x\n")
 		}
 	}
 }

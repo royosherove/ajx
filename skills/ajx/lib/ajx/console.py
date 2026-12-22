@@ -601,20 +601,48 @@ def _job_alive(e):
     return e.get("host") == socket.gethostname() and _alive(e["pid"]) and _is_ajx(e["pid"], verb) is not False
 
 
+_ATTEMPT_LINE = re.compile(r"(?m)^(\[[0-9:]+\] )?\[[^\]\s]+-r[0-9]+\] ")
+_REFUSAL_LINE = re.compile(r"(trial file error|console|locked|stage refused|cleanup unconfirmed|ajx: error): (.+)")
+
+
+def _refusal(trial, log):
+    """Read a command's log: the reason ajx gave on its last line when it refused or failed (None when it did
+    not), and whether an attempt was touched before that. A run that refuses at once and one that ends well can
+    both be left without an exit code, so the code alone does not tell them apart."""
+    lines = [line for line in _log_tail(trial, log) if line.strip()]
+    if not lines:
+        return None, False
+    with open(state_dir(trial) / "logs" / Path(str(log)).name, encoding="utf-8", errors="replace") as fh:
+        touched = bool(_ATTEMPT_LINE.search(fh.read(16 << 20)))
+    last = lines[-1].strip()
+    found = _REFUSAL_LINE.fullmatch(last)
+    if found:
+        return found.group(2), touched
+    # A program that broke ends with the error's own line; a run that only printed a traceback goes on after it.
+    broke = "Traceback (most recent call last):" in lines and re.match(r"[A-Za-z_][\w.]*(Error|Exception)\b", last)
+    return (last if broke else None), touched
+
+
 def _verified_words(run):
     """An attempt's verified outcome for a sentence."""
     outcome = (run.get("verify") or {}).get("outcome") or "not verified"
     return "not verified (the worker failed)" if outcome == "worker_failed" else outcome
 
 
-def _job_summary(trial, job, code):
+def _job_summary(trial, job, code, log=None):
     """What a finished command left behind, in words, rather than its exit code."""
-    if code in (130, -2):
-        return "was stopped; the evidence so far is kept"
-    if code == 2:
-        return "did not start: the trial file has an error (see the log)"
-    if code == 3:
-        return "did not start: another ajx run holds this output folder"
+    reason, touched = _refusal(trial, log)
+    if code == 0:
+        reason = None   # it ended well, whatever its last line looks like
+    if reason and not touched:
+        return "did not start: " + _clip(reason, 1000)
+    if not reason:
+        if code in (130, -2):
+            return "was stopped; the evidence so far is kept"
+        if code == 2:
+            return "did not start: the trial file has an error (see the log)"
+        if code == 3:
+            return "did not start: another ajx run holds this output folder"
     try:
         spec, _ = load(trial)
         runs = [r for r in _runs(spec, output_dir(trial, spec), 0) if r["started"]]
@@ -627,11 +655,12 @@ def _job_summary(trial, job, code):
                   "stopped" if result.get("interrupted") else _verified_words(r))
         report = {"ready": "report ready", "incomplete": "report incomplete"}.get(r.get("review_status"), "no report yet")
         parts.append(f"{r['id']} {worker}, {report}")
-    lead = "finished" if code in (0, None) or job == "report" else "finished with problems"
-    return lead + (": " + "; ".join(parts) if parts else "")
+    lead = ("ended with an error: " + _clip(reason, 1000) if reason else
+            "finished" if code in (0, None) or job == "report" else "finished with problems")
+    return lead + ((". " if reason else ": ") + "; ".join(parts) if parts else "")
 
 
-def finish_job(trial, job_n, pid, exit_code=None, job=None):
+def finish_job(trial, job_n, pid, exit_code=None, job=None, log=None):
     """Record a launched command's end once, whichever process notices first."""
     marker = state_dir(trial) / f"finished-{int(job_n)}"
     try:
@@ -639,7 +668,7 @@ def finish_job(trial, job_n, pid, exit_code=None, job=None):
     except FileExistsError:
         return False
     record(trial, "console", "job_finished", job_n=int(job_n), pid=int(pid), job=job, exit_code=exit_code,
-           summary=_job_summary(trial, job, exit_code))
+           summary=_job_summary(trial, job, exit_code, log))
     return True
 
 
@@ -654,7 +683,7 @@ def reconcile(trial, entries, skip=()):
         log = state_dir(trial) / "logs" / Path(str(e.get("log") or "none")).name
         if log.exists() and time.time() - log.stat().st_mtime < 3:
             continue
-        changed |= finish_job(trial, e["n"], e["pid"], None, e.get("job"))
+        changed |= finish_job(trial, e["n"], e["pid"], None, e.get("job"), e.get("log"))
     return changed
 
 
@@ -1843,7 +1872,26 @@ def preflight_start(trial, plan=None):
     blocked = _output(spec, out, _runs(spec, out, 0))
     if blocked["blocker"]:
         raise ConsoleError(blocked["blocker"])
+    _refuse_output(spec)
     return spec, current
+
+
+def _refuse_output(spec):
+    """What `ajx run` would refuse in the output folder, before a start."""
+    try:
+        runner.refuse_output(spec)
+    except specmod.SpecError as exc:
+        raise ConsoleError(str(exc)) from None
+
+
+def preflight_chat_start(trial, plan):
+    """preflight_start for a start asked from chat: the page shows a refusal, as it shows one that comes later."""
+    trial = trial_file(trial)
+    try:
+        preflight_start(trial, plan)
+    except ConsoleError as exc:
+        record(trial, "agent", "start_blocked", reason=_clip(str(exc), 1000))
+        raise
 
 
 def start(trial, *, actor, via, plan=None, quote=None, accept_warnings=False, again=None, on_launch=None):
@@ -1873,7 +1921,7 @@ def start(trial, *, actor, via, plan=None, quote=None, accept_warnings=False, ag
         proc, entry = launch(trial, "run", ["run", str(trial), "--expect-plan", current], actor,
                              plan=current[:12], via=via)
     except ConsoleError as exc:
-        record(trial, actor, "start_blocked", reason=_clip(str(exc), 300))
+        record(trial, actor, "start_blocked", reason=_clip(str(exc), 1000))
         raise
     if on_launch:
         on_launch(proc, entry)
@@ -1889,7 +1937,7 @@ def run_again(trial, *, actor, via, mode, plan=None, quote=None, accept_warnings
         following = _prepare_again(trial, actor, mode, plan)
     except ConsoleError as exc:
         # A new attempt that was asked for and did not start leaves a line, as a refused Start does.
-        record(trial, actor, "start_blocked", reason=_clip(str(exc), 300))
+        record(trial, actor, "start_blocked", reason=_clip(str(exc), 1000))
         raise
     return start(trial, actor=actor, via=via, plan=following, quote=quote, accept_warnings=accept_warnings,
                  again=mode, on_launch=on_launch)
@@ -1918,6 +1966,8 @@ def _again_preflight(trial, mode, plan):
         view = _output(spec, out, _runs(spec, out, 0))
         if view["blocker_kind"] == "changed":
             raise ConsoleError(view["blocker"])
+        # with the attempt that is asked for
+        _refuse_output({**spec, "trial": {**spec["trial"], "repetitions": spec["trial"]["repetitions"] + 1}})
     return current, file_sha, rest
 
 
@@ -2378,7 +2428,7 @@ class App:
 
         def reap():
             code = proc.wait()
-            finish_job(self.trial, entry["n"], proc.pid, code, entry.get("job"))
+            finish_job(self.trial, entry["n"], proc.pid, code, entry.get("job"), entry.get("log"))
             self.children.pop(proc.pid, None)
         threading.Thread(target=reap, daemon=True).start()
 

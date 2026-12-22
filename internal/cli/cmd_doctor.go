@@ -14,6 +14,7 @@ import (
 	"github.com/royosherove/ajx/internal/ci"
 	"github.com/royosherove/ajx/internal/envcheck"
 	"github.com/royosherove/ajx/internal/plugin"
+	"github.com/royosherove/ajx/internal/runner"
 	"github.com/royosherove/ajx/internal/spec"
 	"github.com/royosherove/ajx/internal/util"
 )
@@ -22,6 +23,7 @@ import (
 type report struct {
 	json       bool
 	showBanner bool
+	ci         bool            // asked by ajx ci
 	ctx        context.Context // once a stop cancelled it, nothing more is printed (nil: no stop)
 	lines      []string
 	doc        util.M
@@ -78,6 +80,7 @@ func cmdDoctor(ns *Namespace) (int, error) {
 // cancelled ctx stops it, with the programs it started: util.ErrInterrupted.
 func Doctor(ctx context.Context, trial string, json bool) (int, []string, util.M, error) {
 	r := newReport("doctor", json)
+	r.ci = true // ajx ci has asked this of its own output folder, which --output can move
 	r.ctx = ctx
 	code, err := doctor(trial, r, false)
 	return code, r.lines, r.doc, err
@@ -252,6 +255,16 @@ func doctor(trial string, r *report, offline bool) (int, error) {
 		for _, key := range []string{"workspace_root", "output_dir"} {
 			path := util.S(util.Get(sp, "trial", key))
 			problem := doctorDirectory(path)
+			if problem == "" && key == "output_dir" && !r.ci {
+				err := runner.LockError(path)
+				if err == nil {
+					st, statErr := os.Stdout.Stat()
+					err = runner.DoctorOutputError(sp, statErr == nil && st.Mode()&os.ModeNamedPipe != 0)
+				}
+				if err != nil {
+					problem = err.Error() // the words with which the run would refuse
+				}
+			}
 			r.list("paths", util.M{"field": "trial." + key, "path": path,
 				"ready": problem == "", "problem": nilIfEmpty(problem)})
 			if problem != "" {
