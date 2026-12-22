@@ -15,7 +15,7 @@ func fixtureTrial(t *testing.T) (repo string, sp M) {
 	repo = Resolve(t.TempDir())
 	trial := filepath.Join(repo, "trials", "x")
 	for _, dir := range []string{"src/runs", "ajx-reports", "trials/x/ajx-reports/p/x/runs/r1/workspace",
-		"trials/x/ajx-reports/p/old", "trials/x/.ajx-console", "work/abc", "tmp"} {
+		"trials/x/ajx-reports/p/old", "trials/x/.ajx-console", "trials/x/plugins/__pycache__", "work/abc", "tmp"} {
 		if err := os.MkdirAll(filepath.Join(repo, dir), 0o755); err != nil {
 			t.Fatal(err)
 		}
@@ -37,6 +37,7 @@ func TestFixtureFilterLeavesOutOnlyWhatAjxWrites(t *testing.T) {
 	}
 	for path, want := range map[string]bool{
 		"trials/x/ajx-reports": true, "trials/x/ajx-reports/p/old": true, "trials/x/.ajx-console": true,
+		"trials/x/plugins/__pycache__": true, "trials/x/plugins": false,
 		"work": true, "work/abc": true, "tmp": true, "last-runs": true,
 		// The person's own folders with the same names stay.
 		"ajx-reports": false, "src/runs": false, "src": false, "trials": false, "trials/x": false,
