@@ -511,7 +511,7 @@ func StopRecordedProcess(path string) error {
 	if err := readProcessJSON(path, &rec); err != nil {
 		return fmt.Errorf("cannot read worker launch identity: %w", err)
 	}
-	if rec.Version != 1 || len(rec.Token) != 64 || filepath.Base(rec.Socket) != "control.sock" {
+	if rec.Version != 1 || rec.PID < 0 || rec.PID == 1 || len(rec.Token) != 64 || filepath.Base(rec.Socket) != "control.sock" {
 		return errors.New("invalid worker launch identity")
 	}
 	if rec.Stopped {

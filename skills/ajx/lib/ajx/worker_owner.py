@@ -429,6 +429,7 @@ def _read_record(path):
     except (OSError, ValueError) as exc:
         raise WorkerStopError(f"cannot read worker launch identity: {exc}") from None
     if (not isinstance(record, dict) or record.get("version") != 1 or not isinstance(record.get("pid"), int)
+            or record["pid"] < 0 or record["pid"] == 1
             or not isinstance(record.get("token"), str) or len(record["token"]) != 64
             or not isinstance(record.get("socket"), str) or os.path.basename(record["socket"]) != "control.sock"):
         raise WorkerStopError("invalid worker launch identity")
