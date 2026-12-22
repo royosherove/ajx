@@ -104,8 +104,8 @@ class RunOneAttemptTest(OneAttemptCase):
         self.record.unlink()
         res = self.run_cli("--runs", "a-r2", "--stages", "extract,measure,render")
         self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
-        self.assertEqual(self.model_calls(), ["report-schema a-r2/extract.reporter",
-                                              "report-schema synthesis/synthesize.reporter"])
+        # the asks came out the same, so the kept synthesis is used and not paid for again
+        self.assertEqual(self.model_calls(), ["report-schema a-r2/extract.reporter"])
         after = self.files()
         self.assertEqual(self.changed(before, after), ["a-r2"])
         self.assertEqual(read_json(self.out / "matrix-plan.json")["order"], order)
