@@ -26,9 +26,10 @@ mariadb mariadbdump mariadbadmin mariadbimport mariadbcheck mariadbshow mariadbb
 mariadb-dump mariadb-admin mariadb-import mariadb-check mariadb-show mariadb-binlog mariadb-slap mariadb-backup mariadb-upgrade mariabackup | | ABCEHNTVXbcfinoqrstvw | -p+
 mycli mydumper myloader cqlsh cypher-shell beeline hdbsql rabbitmqadmin rdesktop | | | -p*
 couchbase-cli cbq cbimport cbexport cbbackupmgr elasticsearch-users ncftp ncftpget ncftpput ncftpls | | | -p*
-psexec psexec64 altool yt-dlp youtube-dl evil-winrm netexec nxc crackmapexec smbmap hydra airflow | | | -p*
+psexec psexec64 altool yt-dlp youtube-dl evil-winrm netexec nxc crackmapexec smbmap hydra | | | -p*
+airflow | users | | -p*
 cbc cbc-cat cbc-n1ql cbc-pillowfight | | | -p* -P*
-kcadm kcadm.sh kcadm.bat | set-password | | -p*
+kcadm kcadm.sh kcadm.bat | set-password credentials | | -p*
 sqlcmd bcp mssql-cli tsql osql isql mosquitto_pub mosquitto_sub mosquitto_rr ipmitool p4 | | | -P*
 nodetool plink pscp psftp putty | | | -pw
 influx | | | -p -t
@@ -53,9 +54,10 @@ gh | secret | | -b* --body
 glab | login | | -t*
 glab | variable | | -v* --value
 flyctl doctl vercel anaconda | | | -t
-fly | deploy secrets apps status logs | | -t
-fly flyctl doppler supabase heroku | secrets config:set | | @pair
+fly | deploy secrets apps status logs ssh auth machine machines launch | | -t
+fly flyctl doppler supabase heroku | secrets config:set config:add | | @pair
 vault | put write patch | | @pair
+npm pnpm yarn | set | | @secret
 aws git npm pnpm yarn poetry pip composer bundle gcloud az gh glab firebase cargo | configure config | | @secret
 setx doppler | | | @secret
 twine | upload | | -p*
@@ -101,7 +103,7 @@ type passwordTool struct {
 var passwordTools = func() map[string][]*passwordTool {
 	tools := map[string][]*passwordTool{}
 	named := map[string]string{
-		"@secret": `[^-="'<][^="' \t\n<]{0,100}` + secretWords + `[^="' \t\n<]*$`,
+		"@secret": `(?:[^-="'<][^="' \t\n<]{0,100})?(?:` + secretWords + `[^="' \t\n<]*|[_-]` + ci("key") + "|" + ci("oauth") + `[^="' \t\n<]*|_auth)$`,
 		"@pair":   `[A-Za-z_][A-Za-z0-9_.-]{0,100}=`,
 	}
 	oneLetter := regexp.MustCompile(`^-[A-Za-z]$`)
@@ -138,14 +140,14 @@ const (
 	onePort = `(?:[0-9]{1,5}(?:-[0-9]{1,5})?|\$\{?[A-Za-z_][A-Za-z0-9_]*\}?)`
 	// A word of more pieces than this is read to the end of its line, so that
 	// overlapping words stay cheap.
-	mostSteps = 500
+	mostSteps = 100
 )
 
 var (
 	runRe = regexp.MustCompile(`[A-Za-z0-9_.-]+`) // a whole run: the name does not sit inside another word
 	// The letters in front of a name may belong to a line end or a color code
 	// that is written out: \nredis-cli, \u001b[1mredis-cli.
-	writtenBeforeRe = regexp.MustCompile(`^(?:[nrt]|[0-9]{1,3}m)`)
+	writtenBeforeRe = regexp.MustCompile(`^(?:[nrt]-?|[0-9]{1,3}m)`)
 	// Between two words: blanks and line continuations (\ at a line end, a
 	// backtick in PowerShell, ^ in cmd), also written out as in a JSON text,
 	// where \ and a line end are three backslashes and an n (six in a JSON text
@@ -153,7 +155,7 @@ var (
 	betweenRe        = regexp.MustCompile("^(?:[ \\t]|[\\\\`^]\\n|(?:\\\\{3}|\\\\{6})(?:r\\\\{1,2})?n)*")
 	betweenWrittenRe = regexp.MustCompile("^(?:[ \\t]|[\\\\`^]\\n|(?:\\\\{3}|\\\\{6}|[`^]\\\\{1,2})(?:r\\\\{1,2})?n|\\\\{1,8}t)*")
 	// From one item of a list to the next. "command": "redis-cli", "args": ["-a", "value"] is one list too.
-	toItemRe       = regexp.MustCompile(`^` + itemGap + `(?:[,:]` + itemGap + `(?:` + keyName + `)?|\]` + itemGap + `,` + itemGap + keyName + `)(?:\[` + itemGap + `)?`)
+	toItemRe       = regexp.MustCompile(`^` + itemGap + `(?:[,:]` + itemGap + `(?:` + keyName + `\[` + itemGap + `\]` + itemGap + `,` + itemGap + `){0,9}(?:` + keyName + `)?|\]` + itemGap + `,` + itemGap + keyName + `|\][ \t]*\n[ \t]*args:[ \t]*)(?:\[` + itemGap + `)?`)
 	toYAMLItemRe   = regexp.MustCompile(`^[ \t]*\n[ \t]*-[ \t]+`)
 	yamlItemRe     = regexp.MustCompile(`^[^ \t\n]+(?:[ \t]+[^ \t\n]+)*`)
 	opensRe        = regexp.MustCompile(`^[A-Za-z$]{0,2}(\\{0,8})(["'])`) // with a prefix, as in f"..." and b'...'
@@ -167,7 +169,7 @@ var (
 	substitutionRe = regexp.MustCompile(`^\$\([^()\n]*(?:\([^()\n]*\)[^()\n]*)*\)`)
 	backticksCmdRe = regexp.MustCompile("^`[^`\\n]*`")
 	urlPartRe      = regexp.MustCompile(`^&[A-Za-z0-9_.-]{1,40}=`) // the & of a URL that is not in quotes
-	groupRe        = regexp.MustCompile(`^(?:\[[^\[\]\n]*\]|\([^()\n]*\)|\{[^{}\n]*\})`)
+	groupRe        = regexp.MustCompile(`^(?:\[[^\[\]\n]*(?:\[[^\[\]\n]*\][^\[\]\n]*)*\]|\([^()\n]*(?:\([^()\n]*\)[^()\n]*)*\)|\{[^{}\n]*(?:\{[^{}\n]*\}[^{}\n]*)*\})`)
 	bareItemRe     = regexp.MustCompile(`^(?:` + markers + `|[^ \t\n,:{}()\[\]"'\\])+`)
 	markerHereRe   = regexp.MustCompile(`^` + markers)
 	portsRe        = regexp.MustCompile(`^(?:[0-9.]{1,15}:|\[[0-9A-Fa-f:]{2,40}\]:)?` + onePort + `?:` + onePort + `(?:/[a-z]{3,4})?$`) // -p 8080:80
@@ -363,7 +365,10 @@ func betweenWords(inside bool) *regexp.Regexp {
 // cfg["host"], "-a", "value"]. An item is a string or an expression.
 func listItem(text string, at int) aWord {
 	end := at
-	for i := at; ; end = i {
+	for i, steps := at, 1; ; end, steps = i, steps+1 {
+		if steps > mostSteps {
+			return aWord{lineEnd(text, at), -1}
+		}
 		for oneOf(text, i, " \t") {
 			i++
 		}
@@ -561,6 +566,9 @@ func (s *toolScan) readWords(tool *passwordTool, from reading) (more []reading) 
 		} else if value.end >= 0 && (!oneOf(text, following, "<>") || markerHereRe.MatchString(text[following:])) {
 			start, stop = unquoted(text, following, value.end)
 			word = text[start:stop]
+			if flag.flag == "@secret" && strings.HasPrefix(word, "--") {
+				continue // aws configure get aws_secret_access_key --profile x
+			}
 			if i := strings.Index(word, "="); flag.sep == "=" && i >= 0 {
 				s.spans = append(s.spans, [2]int{start + i + 1, stop})
 			} else if strings.Contains(word, flag.sep) && !(flag.flag == "-p" && portsRe.MatchString(word)) {

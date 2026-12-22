@@ -14,6 +14,7 @@ secret, and it keeps the rest of the command output: the text must be read befor
 Nothing here opens a network connection or files anything.
 """
 
+import itertools
 import json
 import os
 import re
@@ -63,15 +64,15 @@ _FLAG_VALUE = "(?:" + _QUOTED + "|" + _ESCAPED + "[^ \\t\\n\\]\\\\]*|\\\\{1,8}\"
 _QUOTED_PAIR = ("(?:\"[^\"\\\\\\n:]{1,64}:(?:[^\"\\\\\\n]|\\\\[^\\n])*\"|'[^'\\n:]{1,64}:[^'\\n]*'"
                 "|\\\\{1,8}\"[^\"\\\\\\n:]{1,64}:[^\"\\\\\\n]*(?:\\\\{1,8}[^\"\\\\\\n][^\"\\\\\\n]*)*\\\\{1,8}\")")
 # The same as an item of a list; "http://host" is not a pair.
-_LIST_PAIR = ("(?:\"[^\"\\\\\\n:]{1,64}:(?:[^\"\\\\\\n/]|\\\\[^\\n])(?:[^\"\\\\\\n]|\\\\[^\\n])*\"|'[^'\\n:]{1,64}:[^'\\n/][^'\\n]*'"
-              "|\\\\{1,8}\"[^\"\\\\\\n:]{1,64}:[^\"\\\\\\n/][^\"\\\\\\n]*(?:\\\\{1,8}[^\"\\\\\\n][^\"\\\\\\n]*)*\\\\{1,8}\")")
+_LIST_PAIR = ("(?:\"[^\"\\\\\\n:]{1,64}:(?:[^\"\\\\\\n/]|\\\\[^\\n]|/[^\"/\\\\\\n])(?:[^\"\\\\\\n]|\\\\[^\\n])*\"|'[^'\\n:]{1,64}:(?:[^'\\n/]|/[^'/\\n])[^'\\n]*'"
+              "|\\\\{1,8}\"[^\"\\\\\\n:]{1,64}:(?:[^\"\\\\\\n/]|/[^\"/\\\\\\n])[^\"\\\\\\n]*(?:\\\\{1,8}[^\"\\\\\\n][^\"\\\\\\n]*)*\\\\{1,8}\")")
 # A command recorded as a list of arguments, ["--password", "value"]: the flag's closing quote and the
 # comma, then the value as the next item of the list.
 _BLANKS = "(?:[ \\t\\n]|\\\\[nt])*"   # also a line end written out, as in a JSON text
 _ITEM_END = "\\\\{0,8}[\"']" + _BLANKS + "," + _BLANKS
 # The next item may be a key of its own, "--with-token", "token": "value": then the value is that key's.
 _KEY_ITEM = "\\\\{0,8}[\"'][^\"'\\\\\\n]{1,80}\\\\{0,8}[\"'][ \\t]*:[ \\t]*(?:\\n[ \\t]*)?"   # the value may stand on the next line
-_FLAG_END = "(?:[ \\t]+(?:\\\\{3}n[ \\t]*)?|" + _ITEM_END + "(?:" + _KEY_ITEM + ")?)"   # between a flag and its value; \ and a line end may be written out
+_FLAG_END = "(?:[ \\t]+(?:(?:(?:\\\\{3}|\\\\{6}|[`^]\\\\{1,2})(?:r\\\\{1,2})?n|[`^]\\n)[ \\t]*)?|" + _ITEM_END + "(?:" + _KEY_ITEM + ")?)"   # between a flag and its value; \ and a line end may be written out
 _DASHES = "-{4,5} ?"
 _KEY_WORDS = " [A-Za-z0-9 ]{0,40}" + _ci("private") + " " + _ci("key") + "[A-Za-z0-9 ]{0,40} ?-{4,5}"
 _KEY_BLOCK = _DASHES + _ci("begin") + _KEY_WORDS
@@ -116,9 +117,6 @@ MASK_RULES = (
     ("private key", _KEY_BLOCK + "[\\s\\S]*", "<private key removed>"),
     ("private key", _ci("private-lines") + "[\\s\\S]*", "<private key removed>"),
     ("", "://[^/ \\t\\n@:]{1,200}:[0-9]{1,5}/", ""),   # host:port/ is not a sign-in part
-    # A command whose name ends in password, or a user called __token__ or apikey: the flag after it is not its value.
-    ("", "(?:[A-Za-z0-9_][A-Za-z0-9_-]{0,40}-passwords?|ldappasswd)(?:[ \\t]+|" + _ITEM_END + "\\\\{0,8}[\"'])-", ""),
-    ("", _SECRET_WORDS + _NAME + _ITEM_END + "\\\\{0,8}[\"']-[A-Za-z]\\\\{0,8}[\"']", ""),
     ("secret", "(://)[^/ \\t\\n@]{0,100}:[^ \\t\\n]{0,300}@", _S + "@"),
     ("secret", "(://)[^/ \\t\\n@]{1,200}@", _S + "@"),
     ("secret", "(" + _ci("authorization") + _SEP + ")" + _VALUE, _S),
@@ -133,12 +131,15 @@ MASK_RULES = (
     ("secret", "eyJ[A-Za-z0-9_-]{8,500}\\.eyJ[A-Za-z0-9_-]{8,}\\.[A-Za-z0-9_-]*", _S),
     ("secret", "(--?" + _NAME + _SECRET_WORDS + _NAME + _FLAG_END + ")" + _FLAG_VALUE, _S),
     ("secret", "(--?" + _NAME + _EXACT_WORDS + _FLAG_END + ")" + _FLAG_VALUE, _S),
-    ("secret", "(-u[ \\t]*)(?:" + _QUOTED_PAIR + "|[^ \\t\\n:,]{1,64}:" + _FLAG_VALUE + ")", _S),
+    ("secret", "(-u[ \\t]*)(?:" + _QUOTED_PAIR + "|(?:[^ \\t\\n:,]|,[^\"' \\t\\n:\\\\]){1,64}:" + _FLAG_VALUE + ")", _S),
     ("secret", "(-u" + _ITEM_END + ")" + _LIST_PAIR, _S),
     ("secret", "(" + _SECRET_WORDS + _NAME + _SEP + ")" + _VALUE, _S),
-    ("secret", "((?:" + _EXACT_WORDS + "|" + _ci("pw") + ")" + _SEP + ")" + _VALUE, _S),
-    # DATABASE_KEY=value: a variable whose name ends in _KEY, up to the end of the word.
-    ("secret", "([A-Z0-9]_KEY" + _SEP + ")(?:" + _QUOTED + "|" + _ESCAPED + "|[^ \\t\\n\"';|&)\\\\=][^ \\t\\n\"';|&)\\\\]*)", _S),
+    ("secret", "(" + _EXACT_WORDS + _SEP + ")" + _VALUE, _S),
+    # DATABASE_KEY=value, pw=value: up to the end of the word. A bare PRIMARY_KEY or CACHE_KEY names no secret.
+    ("", "(?:^|[^A-Za-z0-9_])(?:PRIMARY|FOREIGN|SORT|PARTITION|CACHE)_KEY", ""),
+    ("secret", "([A-Z0-9]_KEY" + _SEP + "|" + _ci("pw") + "=)(?:" + _QUOTED + "|" + _ESCAPED + "|[^ \\t\\n\"';|&)\\\\=][^ \\t\\n\"';|&)\\\\]*)", _S),
+    # A list with one argument on a line: - --password, - value.
+    ("secret", "(-[ \\t]+[\"']?--?" + _NAME + "(?:" + _SECRET_WORDS + _NAME + "|" + _EXACT_WORDS + ")[\"']?[ \\t]*\\n[ \\t]*-[ \\t]+)[^- \\t\\n][^\\n]*", _S),
     # A header as a pair, 'X-Acme-Key', 'value', or as {"name": "Authorization", "value": "..."}.
     # When the next item is a key, "token", "refresh_token": "...", the value is that key's.
     ("secret", "(" + _PAIR_NAME + _ITEM_END + _KEY_ITEM + ")(?:" + _PAIR_VALUE + "|[{\\[][^\\n]*|[^ \\t\\n,;})\\]]+)", _S),
@@ -159,6 +160,12 @@ MASK_RULES = (
     ("user", _WIN_HOMES + _WIN_NAME, _U),
     ("email", "[^ \\t\\n@<>()\\[\\]\"',;:=/`]{1,64}@(?:[A-Za-z0-9-]+\\.)+[A-Za-z]{2,}", "<email removed>"),
 )
+
+# A word that is no flag and in front of one: add-generic-password -w value, "__token__", "-p", "value", and a line
+# that a diff takes away, -sshpass -p value. Its name says secret, but the flag is not its value: a stop is put
+# behind the name while the rules run, and taken out again.
+_NOT_ITS_VALUE = re.compile("((?:(?:^|[^A-Za-z0-9_\\\\-]|\\\\[nrt])(?:[A-Za-z0-9_]{1,40}(?:-[A-Za-z0-9_]{1,40}){0,5}-passwords?|ldappasswd)|(?:^|\\n|\\\\n)-sshpass)|[\"'][A-Za-z0-9_][A-Za-z0-9_-]{0,60})((?:[ \\t]+|" + _ITEM_END + ")\\\\{0,8}[\"']?(?:-[A-Za-z]|--?[a-z][a-z-]{2,40})(?:[ \\t=]|\\\\{0,8}[\"']))")
+_STOP = "\ue000"
 
 _MARKERS = "<(?:private key|secret|account|user|email) removed>"
 _MARKER = re.compile(_MARKERS)
@@ -206,9 +213,10 @@ mariadb mariadbdump mariadbadmin mariadbimport mariadbcheck mariadbshow mariadbb
 mariadb-dump mariadb-admin mariadb-import mariadb-check mariadb-show mariadb-binlog mariadb-slap mariadb-backup mariadb-upgrade mariabackup | | ABCEHNTVXbcfinoqrstvw | -p+
 mycli mydumper myloader cqlsh cypher-shell beeline hdbsql rabbitmqadmin rdesktop | | | -p*
 couchbase-cli cbq cbimport cbexport cbbackupmgr elasticsearch-users ncftp ncftpget ncftpput ncftpls | | | -p*
-psexec psexec64 altool yt-dlp youtube-dl evil-winrm netexec nxc crackmapexec smbmap hydra airflow | | | -p*
+psexec psexec64 altool yt-dlp youtube-dl evil-winrm netexec nxc crackmapexec smbmap hydra | | | -p*
+airflow | users | | -p*
 cbc cbc-cat cbc-n1ql cbc-pillowfight | | | -p* -P*
-kcadm kcadm.sh kcadm.bat | set-password | | -p*
+kcadm kcadm.sh kcadm.bat | set-password credentials | | -p*
 sqlcmd bcp mssql-cli tsql osql isql mosquitto_pub mosquitto_sub mosquitto_rr ipmitool p4 | | | -P*
 nodetool plink pscp psftp putty | | | -pw
 influx | | | -p -t
@@ -233,9 +241,10 @@ gh | secret | | -b* --body
 glab | login | | -t*
 glab | variable | | -v* --value
 flyctl doctl vercel anaconda | | | -t
-fly | deploy secrets apps status logs | | -t
-fly flyctl doppler supabase heroku | secrets config:set | | @pair
+fly | deploy secrets apps status logs ssh auth machine machines launch | | -t
+fly flyctl doppler supabase heroku | secrets config:set config:add | | @pair
 vault | put write patch | | @pair
+npm pnpm yarn | set | | @secret
 aws git npm pnpm yarn poetry pip composer bundle gcloud az gh glab firebase cargo | configure config | | @secret
 setx doppler | | | @secret
 twine | upload | | -p*
@@ -268,7 +277,7 @@ sshpass | | veV | -p*
 """
 
 
-_NAMED = {"@secret": "[^-=\"'<][^=\"' \\t\\n<]{0,100}" + _SECRET_WORDS + "[^=\"' \\t\\n<]*$", "@pair": "[A-Za-z_][A-Za-z0-9_.-]{0,100}="}
+_NAMED = {"@secret": "(?:[^-=\"'<][^=\"' \\t\\n<]{0,100})?(?:" + _SECRET_WORDS + "[^=\"' \\t\\n<]*|[_-]" + _ci("key") + "|" + _ci("oauth") + "[^=\"' \\t\\n<]*|_auth)$", "@pair": "[A-Za-z_][A-Za-z0-9_.-]{0,100}="}
 
 
 class _Tool:
@@ -291,7 +300,7 @@ for _row, _line in enumerate(TOOLS.strip().split("\n")):
         _TOOLS.setdefault(_word, []).append(_tool)
 
 _RUN = re.compile("[A-Za-z0-9_.-]+")   # a whole run: the name does not sit inside another word
-_WRITTEN_BEFORE = re.compile("[nrt]|[0-9]{1,3}m")
+_WRITTEN_BEFORE = re.compile("[nrt]-?|[0-9]{1,3}m")
 # Between two words: blanks and line continuations (\ at a line end, ` in PowerShell, ^ in cmd), also written
 # out as in a JSON text, where \ and a line end are three backslashes and an n (six in a JSON text inside another).
 _BETWEEN = re.compile("(?:[ \\t]|[\\\\`^]\\n|(?:\\\\{3}|\\\\{6})(?:r\\\\{1,2})?n)*")
@@ -299,8 +308,8 @@ _BETWEEN_WRITTEN = re.compile("(?:[ \\t]|[\\\\`^]\\n|(?:\\\\{3}|\\\\{6}|[`^]\\\\
 _ITEM_GAP = "(?:[ \\t\\n]|\\\\{1,8}[nrt])*"
 _KEY_NAME = "\\\\{0,8}[\"'][A-Za-z_]{1,30}\\\\{0,8}[\"']" + _ITEM_GAP + ":" + _ITEM_GAP
 # From one item of a list to the next. "command": "redis-cli", "args": ["-a", "value"] is one list too.
-_TO_ITEM = re.compile(_ITEM_GAP + "(?:[,:]" + _ITEM_GAP + "(?:" + _KEY_NAME + ")?|\\]" + _ITEM_GAP + "," + _ITEM_GAP + _KEY_NAME
-                      + ")(?:\\[" + _ITEM_GAP + ")?")
+_TO_ITEM = re.compile(_ITEM_GAP + "(?:[,:]" + _ITEM_GAP + "(?:" + _KEY_NAME + "\\[" + _ITEM_GAP + "\\]" + _ITEM_GAP + "," + _ITEM_GAP + "){0,9}(?:" + _KEY_NAME + ")?|\\]" + _ITEM_GAP + "," + _ITEM_GAP + _KEY_NAME
+                      + "|\\][ \\t]*\\n[ \\t]*args:[ \\t]*)(?:\\[" + _ITEM_GAP + ")?")
 _TO_YAML_ITEM = re.compile("[ \\t]*\\n[ \\t]*-[ \\t]+")
 _YAML_ITEM = re.compile("[^ \\t\\n]+(?:[ \\t]+[^ \\t\\n]+)*")
 _OPENS = re.compile("[A-Za-z$]{0,2}(\\\\{0,8})([\"'])")   # with a prefix, as in f"..." and b'...'
@@ -314,7 +323,7 @@ _SUBSTITUTION = re.compile("\\$\\([^()\\n]*(?:\\([^()\\n]*\\)[^()\\n]*)*\\)")
 _BACKTICKS = re.compile("`[^`\\n]*`")
 _URL_PART = re.compile("&[A-Za-z0-9_.-]{1,40}=")   # the & of a URL that is not in quotes
 _TO_FILE = re.compile("&>")
-_GROUP = re.compile("\\[[^\\[\\]\\n]*\\]|\\([^()\\n]*\\)|\\{[^{}\\n]*\\}")
+_GROUP = re.compile("\\[[^\\[\\]\\n]*(?:\\[[^\\[\\]\\n]*\\][^\\[\\]\\n]*)*\\]|\\([^()\\n]*(?:\\([^()\\n]*\\)[^()\\n]*)*\\)|\\{[^{}\\n]*(?:\\{[^{}\\n]*\\}[^{}\\n]*)*\\}")
 _BARE_ITEM = re.compile("(?:" + _MARKERS + "|[^ \\t\\n,:{}()\\[\\]\"'\\\\])+")
 _BACKSLASHES = re.compile("\\\\+")
 _ONE_PORT = "(?:[0-9]{1,5}(?:-[0-9]{1,5})?|\\$\\{?[A-Za-z_][A-Za-z0-9_]*\\}?)"
@@ -322,7 +331,7 @@ _PORTS = re.compile("(?:[0-9.]{1,15}:|\\[[0-9A-Fa-f:]{2,40}\\]:)?" + _ONE_PORT +
 _BLANK = re.compile("[ \\t]+")
 _RUNS_STRING = re.compile("-[a-z]{0,3}c")   # sh -c "...": another command
 _PORT = re.compile("[0-9]{1,5}")
-_MOST_STEPS = 500   # a word of more pieces than this is read to the end of its line, so that overlapping words stay cheap
+_MOST_STEPS = 100   # a word of more pieces than this is read to the end of its line, so that overlapping words stay cheap
 _LIST_ENDS = ("&&", "||", ";", "|", "&")
 
 
@@ -432,7 +441,9 @@ def _list_item(text, at, _inside):
     """The same for the items of a list of arguments: ["redis-cli", "-h", cfg["host"], "-a", "value"]. An item
     is a string or an expression."""
     i = end = at
-    while True:
+    for steps in itertools.count(1):
+        if steps > _MOST_STEPS:
+            return _line_end(text, at), -1
         blank = _BLANK.match(text, i)
         i = blank.end() if blank else i
         opens = _OPENS.match(text, i)
@@ -538,6 +549,8 @@ def _read_words(text, at, met, tool, next_word, inside, seen, spans, more):
         elif value and (text[following] not in "<>" or _MARKER.match(text, following)):
             start, stop = _unquoted(text, following, value[0])
             word = text[start:stop]
+            if flag == "@secret" and word[:2] == "--":
+                continue   # aws configure get aws_secret_access_key --profile x
             if sep == "=" and sep in word:
                 spans.append((start + word.index("=") + 1, stop))
             elif sep in word and not (flag == "-p" and _PORTS.fullmatch(word)):
@@ -673,7 +686,10 @@ def mask(text, counts=None):
         if counts is not None:
             counts["secret"] = counts.get("secret", 0) + 1
         return groups[0] + _S + "".join(groups[2:])
-    text = _MASK.sub(sub, text)
+    if _STOP not in text:
+        text = _MASK.sub(sub, _NOT_ITS_VALUE.sub("\\1" + _STOP + "\\2", text)).replace(_STOP, "")
+    else:
+        text = _MASK.sub(sub, text)
     if "<<" in text:
         text = _mask_here_documents(text, counts)
     if "|" in text or "<<<" in text:   # every input rule needs a | or a <<<

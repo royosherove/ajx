@@ -78,9 +78,11 @@ var indentRe = regexp.MustCompile(`^(?:[ \t]|\\{1,8}t)*`)
 
 const (
 	secretMarker = "<secret removed>"
-	markers      = `<(?:private key|secret|account|user|email) removed>`
-	quotedValue  = `(?:"(?:[^"\\\n]|\\[^\n])*"|'[^'\n]*')[^ \t\n,;})\]]*` // with what is glued to the closing quote
-	twelve       = `[0-9]{12}`
+	// A wrapped line, its end written out; ` in PowerShell, ^ in cmd.
+	wrapped     = `(?:(?:\\{3}|\\{6}|[` + "`" + `^]\\{1,2})(?:r\\{1,2})?n|[` + "`" + `^]\n)[ \t]*`
+	markers     = `<(?:private key|secret|account|user|email) removed>`
+	quotedValue = `(?:"(?:[^"\\\n]|\\[^\n])*"|'[^'\n]*')[^ \t\n,;})\]]*` // with what is glued to the closing quote
+	twelve      = `[0-9]{12}`
 	// A value between escaped quotes, as in a JSON text inside a JSON text: \"value\".
 	escapedValue = `\\{1,8}"[^"\\\n]*(?:\\{1,8}[^"\\\n][^"\\\n]*)*\\{1,8}"`
 	// A command recorded as a list of arguments, ["--password", "value"]: the
@@ -88,8 +90,8 @@ const (
 	blanks  = `(?:[ \t\n]|\\[nt])*` // also a line end written out, as in a JSON text
 	itemEnd = `\\{0,8}["']` + blanks + "," + blanks
 	// The next item may be a key of its own, "--with-token", "token": "value": then the value is that key's.
-	keyItem = `\\{0,8}["'][^"'\\\n]{1,80}\\{0,8}["'][ \t]*:[ \t]*(?:\n[ \t]*)?` // the value may stand on the next line
-	flagEnd = `(?:[ \t]+(?:\\{3}n[ \t]*)?|` + itemEnd + "(?:" + keyItem + ")?)" // between a flag and its value; \ and a line end may be written out
+	keyItem = `\\{0,8}["'][^"'\\\n]{1,80}\\{0,8}["'][ \t]*:[ \t]*(?:\n[ \t]*)?`    // the value may stand on the next line
+	flagEnd = `(?:[ \t]+(?:` + wrapped + `)?|` + itemEnd + "(?:" + keyItem + ")?)" // between a flag and its value; \ and a line end may be written out
 )
 
 // knownTokens are token shapes known by their prefix alone: the common ones,
@@ -193,8 +195,8 @@ var maskRe, maskRules = func() (*regexp.Regexp, []maskRule) {
 	quotedPair := `(?:"[^"\\\n:]{1,64}:(?:[^"\\\n]|\\[^\n])*"|'[^'\n:]{1,64}:[^'\n]*'` +
 		`|\\{1,8}"[^"\\\n:]{1,64}:[^"\\\n]*(?:\\{1,8}[^"\\\n][^"\\\n]*)*\\{1,8}")`
 	// The same as an item of a list; "http://host" is not a pair.
-	listPair := `(?:"[^"\\\n:]{1,64}:(?:[^"\\\n/]|\\[^\n])(?:[^"\\\n]|\\[^\n])*"|'[^'\n:]{1,64}:[^'\n/][^'\n]*'` +
-		`|\\{1,8}"[^"\\\n:]{1,64}:[^"\\\n/][^"\\\n]*(?:\\{1,8}[^"\\\n][^"\\\n]*)*\\{1,8}")`
+	listPair := `(?:"[^"\\\n:]{1,64}:(?:[^"\\\n/]|\\[^\n]|/[^"/\\\n])(?:[^"\\\n]|\\[^\n])*"|'[^'\n:]{1,64}:(?:[^'\n/]|/[^'/\n])[^'\n]*'` +
+		`|\\{1,8}"[^"\\\n:]{1,64}:(?:[^"\\\n/]|/[^"/\\\n])[^"\\\n]*(?:\\{1,8}[^"\\\n][^"\\\n]*)*\\{1,8}")`
 	dashes := `-{4,5} ?`
 	keyWords := ` [A-Za-z0-9 ]{0,40}` + ci("private") + " " + ci("key") + `[A-Za-z0-9 ]{0,40} ?-{4,5}`
 	keyBlock := dashes + ci("begin") + keyWords
@@ -213,9 +215,6 @@ var maskRe, maskRules = func() (*regexp.Regexp, []maskRule) {
 		{kind: "private key", pattern: keyBlock + `[\s\S]*`, replacement: "<private key removed>"},
 		{kind: "private key", pattern: ci("private-lines") + `[\s\S]*`, replacement: "<private key removed>"},
 		{pattern: `://[^/ \t\n@:]{1,200}:[0-9]{1,5}/`}, // host:port/ is not a sign-in part
-		// A command whose name ends in password, or a user called __token__ or apikey: the flag after it is not its value.
-		{pattern: `(?:[A-Za-z0-9_][A-Za-z0-9_-]{0,40}-passwords?|ldappasswd)(?:[ \t]+|` + itemEnd + `\\{0,8}["'])-`},
-		{pattern: secretWords + name + itemEnd + `\\{0,8}["']-[A-Za-z]\\{0,8}["']`},
 		{kind: "secret", pattern: `(://)[^/ \t\n@]{0,100}:[^ \t\n]{0,300}@`, replacement: secret + "@"},
 		{kind: "secret", pattern: `(://)[^/ \t\n@]{1,200}@`, replacement: secret + "@"},
 		{kind: "secret", pattern: "(" + ci("authorization") + sep + ")" + value, replacement: secret},
@@ -230,12 +229,15 @@ var maskRe, maskRules = func() (*regexp.Regexp, []maskRule) {
 		{kind: "secret", pattern: `eyJ[A-Za-z0-9_-]{8,500}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]*`, replacement: secret},
 		{kind: "secret", pattern: "(--?" + name + secretWords + name + flagEnd + ")" + flagValue, replacement: secret},
 		{kind: "secret", pattern: "(--?" + name + exactWords + flagEnd + ")" + flagValue, replacement: secret},
-		{kind: "secret", pattern: `(-u[ \t]*)(?:` + quotedPair + `|[^ \t\n:,]{1,64}:` + flagValue + ")", replacement: secret},
+		{kind: "secret", pattern: `(-u[ \t]*)(?:` + quotedPair + `|(?:[^ \t\n:,]|,[^"' \t\n:\\]){1,64}:` + flagValue + ")", replacement: secret},
 		{kind: "secret", pattern: "(-u" + itemEnd + ")" + listPair, replacement: secret},
 		{kind: "secret", pattern: "(" + secretWords + name + sep + ")" + value, replacement: secret},
-		{kind: "secret", pattern: "((?:" + exactWords + "|" + ci("pw") + ")" + sep + ")" + value, replacement: secret},
-		// DATABASE_KEY=value: a variable whose name ends in _KEY, up to the end of the word.
-		{kind: "secret", pattern: "([A-Z0-9]_KEY" + sep + ")(?:" + quoted + "|" + escapedValue + `|[^ \t\n"';|&)\\=][^ \t\n"';|&)\\]*)`, replacement: secret},
+		{kind: "secret", pattern: "(" + exactWords + sep + ")" + value, replacement: secret},
+		// DATABASE_KEY=value, pw=value: up to the end of the word. A bare PRIMARY_KEY or CACHE_KEY names no secret.
+		{pattern: `(?:^|[^A-Za-z0-9_])(?:PRIMARY|FOREIGN|SORT|PARTITION|CACHE)_KEY`},
+		{kind: "secret", pattern: "([A-Z0-9]_KEY" + sep + "|" + ci("pw") + "=)(?:" + quoted + "|" + escapedValue + `|[^ \t\n"';|&)\\=][^ \t\n"';|&)\\]*)`, replacement: secret},
+		// A list with one argument on a line: - --password, - value.
+		{kind: "secret", pattern: `(-[ \t]+["']?--?` + name + "(?:" + secretWords + name + "|" + exactWords + `)["']?[ \t]*\n[ \t]*-[ \t]+)[^- \t\n][^\n]*`, replacement: secret},
 		// A header as a pair, 'X-Acme-Key', 'value', or as {"name": "Authorization", "value": "..."}.
 		// When the next item is a key, "token", "refresh_token": "...", the value is that key's.
 		{kind: "secret", pattern: "(" + pairName + itemEnd + keyItem + ")(?:" + pairValue + `|[{\[][^\n]*|[^ \t\n,;})\]]+)`, replacement: secret},
@@ -270,10 +272,23 @@ var maskRe, maskRules = func() (*regexp.Regexp, []maskRule) {
 	return regexp.MustCompile(strings.Join(parts, "|")), rules
 }()
 
+// notItsValueRe finds a word that is no flag and stands in front of one:
+// add-generic-password -w value, "__token__", "-p", "value", and a line that a
+// diff takes away, -sshpass -p value. Its name says secret, but the flag is not
+// its value: a stop is put behind the name while the rules run, and taken out
+// again.
+var notItsValueRe = regexp.MustCompile(`((?:(?:^|[^A-Za-z0-9_\\-]|\\[nrt])(?:[A-Za-z0-9_]{1,40}(?:-[A-Za-z0-9_]{1,40}){0,5}-passwords?|ldappasswd)|(?:^|\n|\\n)-sshpass)|["'][A-Za-z0-9_][A-Za-z0-9_-]{0,60})((?:[ \t]+|` + itemEnd + `)\\{0,8}["']?(?:-[A-Za-z]|--?[a-z][a-z-]{2,40})(?:[ \t=]|\\{0,8}["']))`)
+
+const nameStop = "\ue000"
+
 // Mask replaces what the patterns find with markers and counts the hits per
 // kind in counts (nil = not counted).
 func Mask(text string, counts map[string]int) string {
-	text = maskFirst(text, counts)
+	if !strings.Contains(text, nameStop) {
+		text = strings.ReplaceAll(maskFirst(notItsValueRe.ReplaceAllString(text, "${1}"+nameStop+"${2}"), counts), nameStop, "")
+	} else {
+		text = maskFirst(text, counts)
+	}
 	if strings.Contains(text, "<<") {
 		text = maskHereDocuments(text, counts)
 	}

@@ -1005,12 +1005,12 @@
    "[\"mongofiles\", \"-p<secret removed>\"]"
   ],
   [
-   "mysqlsh -p{V}",
-   "mysqlsh -p<secret removed>"
+   "mysql_upgrade -p{V}",
+   "mysql_upgrade -p<secret removed>"
   ],
   [
-   "[\"mysqlsh\", \"-p{V}\"]",
-   "[\"mysqlsh\", \"-p<secret removed>\"]"
+   "[\"mysql_upgrade\", \"-p{V}\"]",
+   "[\"mysql_upgrade\", \"-p<secret removed>\"]"
   ],
   [
    "mysql-slap -p{V}",
@@ -1029,12 +1029,12 @@
    "[\"mariadbslap\", \"-p<secret removed>\"]"
   ],
   [
-   "mariadb-backup -p{V}",
-   "mariadb-backup -p<secret removed>"
+   "mariabackup -p{V}",
+   "mariabackup -p<secret removed>"
   ],
   [
-   "[\"mariadb-backup\", \"-p{V}\"]",
-   "[\"mariadb-backup\", \"-p<secret removed>\"]"
+   "[\"mariabackup\", \"-p{V}\"]",
+   "[\"mariabackup\", \"-p<secret removed>\"]"
   ],
   [
    "rdesktop -p {V}",
@@ -1053,20 +1053,100 @@
    "[\"rdesktop\", \"-p<secret removed>\"]"
   ],
   [
-   "psexec -p {V}",
-   "psexec -p <secret removed>"
+   "ncftpls -p {V}",
+   "ncftpls -p <secret removed>"
   ],
   [
-   "[\"psexec\", \"-p\", \"{V}\"]",
-   "[\"psexec\", \"-p\", <secret removed>]"
+   "[\"ncftpls\", \"-p\", \"{V}\"]",
+   "[\"ncftpls\", \"-p\", <secret removed>]"
   ],
   [
-   "psexec -p{V}",
-   "psexec -p<secret removed>"
+   "ncftpls -p{V}",
+   "ncftpls -p<secret removed>"
   ],
   [
-   "[\"psexec\", \"-p{V}\"]",
-   "[\"psexec\", \"-p<secret removed>\"]"
+   "[\"ncftpls\", \"-p{V}\"]",
+   "[\"ncftpls\", \"-p<secret removed>\"]"
+  ],
+  [
+   "hydra -p {V}",
+   "hydra -p <secret removed>"
+  ],
+  [
+   "[\"hydra\", \"-p\", \"{V}\"]",
+   "[\"hydra\", \"-p\", <secret removed>]"
+  ],
+  [
+   "hydra -p{V}",
+   "hydra -p<secret removed>"
+  ],
+  [
+   "[\"hydra\", \"-p{V}\"]",
+   "[\"hydra\", \"-p<secret removed>\"]"
+  ],
+  [
+   "airflow users -p {V}",
+   "airflow users -p <secret removed>"
+  ],
+  [
+   "[\"airflow\", \"users\", \"-p\", \"{V}\"]",
+   "[\"airflow\", \"users\", \"-p\", <secret removed>]"
+  ],
+  [
+   "airflow users -p{V}",
+   "airflow users -p<secret removed>"
+  ],
+  [
+   "[\"airflow\", \"users\", \"-p{V}\"]",
+   "[\"airflow\", \"users\", \"-p<secret removed>\"]"
+  ],
+  [
+   "cbc-pillowfight -p {V}",
+   "cbc-pillowfight -p <secret removed>"
+  ],
+  [
+   "[\"cbc-pillowfight\", \"-p\", \"{V}\"]",
+   "[\"cbc-pillowfight\", \"-p\", <secret removed>]"
+  ],
+  [
+   "cbc-pillowfight -p{V}",
+   "cbc-pillowfight -p<secret removed>"
+  ],
+  [
+   "[\"cbc-pillowfight\", \"-p{V}\"]",
+   "[\"cbc-pillowfight\", \"-p<secret removed>\"]"
+  ],
+  [
+   "cbc-pillowfight -P {V}",
+   "cbc-pillowfight -P <secret removed>"
+  ],
+  [
+   "[\"cbc-pillowfight\", \"-P\", \"{V}\"]",
+   "[\"cbc-pillowfight\", \"-P\", <secret removed>]"
+  ],
+  [
+   "cbc-pillowfight -P{V}",
+   "cbc-pillowfight -P<secret removed>"
+  ],
+  [
+   "[\"cbc-pillowfight\", \"-P{V}\"]",
+   "[\"cbc-pillowfight\", \"-P<secret removed>\"]"
+  ],
+  [
+   "kcadm.bat credentials -p {V}",
+   "kcadm.bat credentials -p <secret removed>"
+  ],
+  [
+   "[\"kcadm.bat\", \"credentials\", \"-p\", \"{V}\"]",
+   "[\"kcadm.bat\", \"credentials\", \"-p\", <secret removed>]"
+  ],
+  [
+   "kcadm.bat credentials -p{V}",
+   "kcadm.bat credentials -p<secret removed>"
+  ],
+  [
+   "[\"kcadm.bat\", \"credentials\", \"-p{V}\"]",
+   "[\"kcadm.bat\", \"credentials\", \"-p<secret removed>\"]"
   ],
   [
    "p4 -P {V}",
@@ -1154,7 +1234,7 @@
   ],
   [
    "[\"ldappasswd\", \"-w{V}\"]",
-   "[\"ldappasswd\", \"-w<secret removed>\"]"
+   "[\"ldappasswd\", <secret removed>]"
   ],
   [
    "ldappasswd -s {V}",
@@ -1170,7 +1250,7 @@
   ],
   [
    "[\"ldappasswd\", \"-s{V}\"]",
-   "[\"ldappasswd\", \"-s<secret removed>\"]"
+   "[\"ldappasswd\", <secret removed>]"
   ],
   [
    "ldappasswd -a {V}",
@@ -1186,7 +1266,7 @@
   ],
   [
    "[\"ldappasswd\", \"-a{V}\"]",
-   "[\"ldappasswd\", \"-a<secret removed>\"]"
+   "[\"ldappasswd\", <secret removed>]"
   ],
   [
    "snmptrap -A {V}",
@@ -1441,52 +1521,68 @@
    "[\"ctr\", \"--user\", <account removed>]"
   ],
   [
-   "bx login -p {V}",
-   "bx login -p <secret removed>"
+   "hub login -p {V}",
+   "hub login -p <secret removed>"
   ],
   [
-   "[\"bx\", \"login\", \"-p\", \"{V}\"]",
-   "[\"bx\", \"login\", \"-p\", <secret removed>]"
+   "[\"hub\", \"login\", \"-p\", \"{V}\"]",
+   "[\"hub\", \"login\", \"-p\", <secret removed>]"
   ],
   [
-   "bx login -p{V}",
-   "bx login -p<secret removed>"
+   "hub login -p{V}",
+   "hub login -p<secret removed>"
   ],
   [
-   "[\"bx\", \"login\", \"-p{V}\"]",
-   "[\"bx\", \"login\", \"-p<secret removed>\"]"
+   "[\"hub\", \"login\", \"-p{V}\"]",
+   "[\"hub\", \"login\", \"-p<secret removed>\"]"
   ],
   [
-   "buildah --creds bob:{V}",
-   "buildah --creds <secret removed>"
+   "crictl --creds bob:{V}",
+   "crictl --creds <secret removed>"
   ],
   [
-   "[\"buildah\", \"--creds\", \"bob:{V}\"]",
-   "[\"buildah\", \"--creds\", <secret removed>]"
+   "[\"crictl\", \"--creds\", \"bob:{V}\"]",
+   "[\"crictl\", \"--creds\", <secret removed>]"
   ],
   [
-   "buildah --src-creds bob:{V}",
-   "buildah --src-creds <secret removed>"
+   "crictl --src-creds bob:{V}",
+   "crictl --src-creds <secret removed>"
   ],
   [
-   "[\"buildah\", \"--src-creds\", \"bob:{V}\"]",
-   "[\"buildah\", \"--src-creds\", <secret removed>]"
+   "[\"crictl\", \"--src-creds\", \"bob:{V}\"]",
+   "[\"crictl\", \"--src-creds\", <secret removed>]"
   ],
   [
-   "buildah --dest-creds bob:{V}",
-   "buildah --dest-creds <secret removed>"
+   "crictl --dest-creds bob:{V}",
+   "crictl --dest-creds <secret removed>"
   ],
   [
-   "[\"buildah\", \"--dest-creds\", \"bob:{V}\"]",
-   "[\"buildah\", \"--dest-creds\", <secret removed>]"
+   "[\"crictl\", \"--dest-creds\", \"bob:{V}\"]",
+   "[\"crictl\", \"--dest-creds\", <secret removed>]"
   ],
   [
-   "oc secret set --from-literal key={V}",
-   "oc secret set --from-literal key=<secret removed>"
+   "crictl --screds bob:{V}",
+   "crictl --screds <secret removed>"
   ],
   [
-   "[\"oc\", \"secret\", \"set\", \"--from-literal\", \"key={V}\"]",
-   "[\"oc\", \"secret\", <secret removed>, \"--from-literal\", \"key=<secret removed>\"]"
+   "[\"crictl\", \"--screds\", \"bob:{V}\"]",
+   "[\"crictl\", \"--screds\", <secret removed>]"
+  ],
+  [
+   "crictl --dcreds bob:{V}",
+   "crictl --dcreds <secret removed>"
+  ],
+  [
+   "[\"crictl\", \"--dcreds\", \"bob:{V}\"]",
+   "[\"crictl\", \"--dcreds\", <secret removed>]"
+  ],
+  [
+   "kustomize secret set --from-literal key={V}",
+   "kustomize secret set --from-literal key=<secret removed>"
+  ],
+  [
+   "[\"kustomize\", \"secret\", \"set\", \"--from-literal\", \"key={V}\"]",
+   "[\"kustomize\", \"secret\", <secret removed>, \"--from-literal\", \"key=<secret removed>\"]"
   ],
   [
    "az mariadb -p {V}",
@@ -1503,6 +1599,14 @@
   [
    "[\"az\", \"mariadb\", \"-p{V}\"]",
    "[\"az\", \"mariadb\", \"-p<secret removed>\"]"
+  ],
+  [
+   "cargo config x.api_token {V}",
+   "cargo config x.api_token <secret removed>"
+  ],
+  [
+   "[\"cargo\", \"config\", \"x.api_token\", \"{V}\"]",
+   "[\"cargo\", \"config\", \"x.api_token\", <secret removed>]"
   ],
   [
    "oras -p {V}",
@@ -1601,20 +1705,44 @@
    "[\"anaconda\", \"-t\", <secret removed>]"
   ],
   [
-   "twine upload -p {V}",
-   "twine upload -p <secret removed>"
+   "heroku config:add DB={V}",
+   "heroku config:add DB=<secret removed>"
   ],
   [
-   "[\"twine\", \"upload\", \"-p\", \"{V}\"]",
-   "[\"twine\", \"upload\", \"-p\", <secret removed>]"
+   "[\"heroku\", \"config:add\", \"DB={V}\"]",
+   "[\"heroku\", \"config:add\", \"DB=<secret removed>\"]"
   ],
   [
-   "twine upload -p{V}",
-   "twine upload -p<secret removed>"
+   "fly launch -t {V}",
+   "fly launch -t <secret removed>"
   ],
   [
-   "[\"twine\", \"upload\", \"-p{V}\"]",
-   "[\"twine\", \"upload\", \"-p<secret removed>\"]"
+   "[\"fly\", \"launch\", \"-t\", \"{V}\"]",
+   "[\"fly\", \"launch\", \"-t\", <secret removed>]"
+  ],
+  [
+   "doppler x.api_token {V}",
+   "doppler x.api_token <secret removed>"
+  ],
+  [
+   "[\"doppler\", \"x.api_token\", \"{V}\"]",
+   "[\"doppler\", \"x.api_token\", <secret removed>]"
+  ],
+  [
+   "vault patch DB={V}",
+   "vault patch DB=<secret removed>"
+  ],
+  [
+   "[\"vault\", \"patch\", \"DB={V}\"]",
+   "[\"vault\", \"patch\", \"DB=<secret removed>\"]"
+  ],
+  [
+   "yarn set x.api_token {V}",
+   "yarn set x.api_token <secret removed>"
+  ],
+  [
+   "[\"yarn\", \"set\", \"x.api_token\", \"{V}\"]",
+   "[\"yarn\", \"set\", \"x.api_token\", <secret removed>]"
   ],
   [
    "poetry publish -p {V}",
@@ -1631,6 +1759,22 @@
   [
    "[\"poetry\", \"publish\", \"-p{V}\"]",
    "[\"poetry\", \"publish\", \"-p<secret removed>\"]"
+  ],
+  [
+   "twine upload -p {V}",
+   "twine upload -p <secret removed>"
+  ],
+  [
+   "[\"twine\", \"upload\", \"-p\", \"{V}\"]",
+   "[\"twine\", \"upload\", \"-p\", <secret removed>]"
+  ],
+  [
+   "twine upload -p{V}",
+   "twine upload -p<secret removed>"
+  ],
+  [
+   "[\"twine\", \"upload\", \"-p{V}\"]",
+   "[\"twine\", \"upload\", \"-p<secret removed>\"]"
   ],
   [
    "uv publish -p {V}",
@@ -1671,6 +1815,14 @@
   [
    "[\"conan\", \"user\", \"-p\", \"{V}\"]",
    "[\"conan\", \"user\", \"-p\", <secret removed>]"
+  ],
+  [
+   "conan user -p{V}",
+   "conan user -p<secret removed>"
+  ],
+  [
+   "[\"conan\", \"user\", \"-p{V}\"]",
+   "[\"conan\", \"user\", \"-p<secret removed>\"]"
   ],
   [
    "nuget push -k {V}",
@@ -1785,6 +1937,22 @@
    "[\"openssl\", \"-K\", <secret removed>]"
   ],
   [
+   "openssl -hmac {V}",
+   "openssl -hmac <secret removed>"
+  ],
+  [
+   "[\"openssl\", \"-hmac\", \"{V}\"]",
+   "[\"openssl\", \"-hmac\", <secret removed>]"
+  ],
+  [
+   "openssl -psk {V}",
+   "openssl -psk <secret removed>"
+  ],
+  [
+   "[\"openssl\", \"-psk\", \"{V}\"]",
+   "[\"openssl\", \"-psk\", <secret removed>]"
+  ],
+  [
    "pdfdetach -opw {V}",
    "pdfdetach -opw <secret removed>"
   ],
@@ -1873,6 +2041,38 @@
    "[\"security\", \"create-keychain\", \"-p<secret removed>\"]"
   ],
   [
+   "security set-keychain-password -o {V}",
+   "security set-keychain-password -o <secret removed>"
+  ],
+  [
+   "[\"security\", \"set-keychain-password\", \"-o\", \"{V}\"]",
+   "[\"security\", \"set-keychain-password\", \"-o\", <secret removed>]"
+  ],
+  [
+   "security set-keychain-password -o{V}",
+   "security set-keychain-password <secret removed>"
+  ],
+  [
+   "[\"security\", \"set-keychain-password\", \"-o{V}\"]",
+   "[\"security\", \"set-keychain-password\", <secret removed>]"
+  ],
+  [
+   "security set-keychain-password -p {V}",
+   "security set-keychain-password -p <secret removed>"
+  ],
+  [
+   "[\"security\", \"set-keychain-password\", \"-p\", \"{V}\"]",
+   "[\"security\", \"set-keychain-password\", \"-p\", <secret removed>]"
+  ],
+  [
+   "security set-keychain-password -p{V}",
+   "security set-keychain-password <secret removed>"
+  ],
+  [
+   "[\"security\", \"set-keychain-password\", \"-p{V}\"]",
+   "[\"security\", \"set-keychain-password\", <secret removed>]"
+  ],
+  [
    "security export -P {V}",
    "security export -P <secret removed>"
   ],
@@ -1898,11 +2098,11 @@
   ],
   [
    "security add-internet-password -w{V}",
-   "security add-internet-password -w<secret removed>"
+   "security add-internet-password <secret removed>"
   ],
   [
    "[\"security\", \"add-internet-password\", \"-w{V}\"]",
-   "[\"security\", \"add-internet-password\", \"-w<secret removed>\"]"
+   "[\"security\", \"add-internet-password\", <secret removed>]"
   ],
   [
    "security set-key-partition-list -k {V}",
@@ -1937,12 +2137,28 @@
    "[\"usermod\", \"-p<secret removed>\"]"
   ],
   [
-   "wlfreerdp /p:{V}",
-   "wlfreerdp /p:<secret removed>"
+   "wlfreerdp3 /p:{V}",
+   "wlfreerdp3 /p:<secret removed>"
   ],
   [
-   "[\"wlfreerdp\", \"/p:{V}\"]",
-   "[\"wlfreerdp\", \"/p:<secret removed>\"]"
+   "[\"wlfreerdp3\", \"/p:{V}\"]",
+   "[\"wlfreerdp3\", \"/p:<secret removed>\"]"
+  ],
+  [
+   "signtool /p {V}",
+   "signtool /p <secret removed>"
+  ],
+  [
+   "[\"signtool\", \"/p\", \"{V}\"]",
+   "[\"signtool\", \"/p\", <secret removed>]"
+  ],
+  [
+   "signtool -p {V}",
+   "signtool -p <secret removed>"
+  ],
+  [
+   "[\"signtool\", \"-p\", \"{V}\"]",
+   "[\"signtool\", \"-p\", <secret removed>]"
   ],
   [
    "nmcli password {V}",
@@ -1959,6 +2175,14 @@
   [
    "[\"swaks\", \"-ap\", \"{V}\"]",
    "[\"swaks\", \"-ap\", <secret removed>]"
+  ],
+  [
+   "sendemail -xp {V}",
+   "sendemail -xp <secret removed>"
+  ],
+  [
+   "[\"sendemail\", \"-xp\", \"{V}\"]",
+   "[\"sendemail\", \"-xp\", <secret removed>]"
   ],
   [
    "sshpass -p {V}",
@@ -1997,8 +2221,8 @@
    "REDIS-CLI -a <secret removed> ping"
   ],
   [
-   "redis-cli -a {V}\nmongosh -p {V}\n",
-   "redis-cli -a <secret removed>\nmongosh -p <secret removed>\n"
+   "redis-cli -a {V}\nmongosh -p {V}",
+   "redis-cli -a <secret removed>\nmongosh -p <secret removed>"
   ],
   [
    "mongosh -u docker -p {V}",
@@ -2055,306 +2279,6 @@
   [
    "[\"bash\", \"-lc\", \"curl -u \\\"bob:{V} x\\\" https://x\"]",
    "[\"bash\", \"-lc\", \"curl -u <secret removed> https://x\"]"
-  ],
-  [
-   "ctr image pull -u 'bob:{V} W' https://x",
-   "ctr image pull -u <secret removed> https://x"
-  ],
-  [
-   "mysql_upgrade -p{V}",
-   "mysql_upgrade -p<secret removed>"
-  ],
-  [
-   "[\"mysql_upgrade\", \"-p{V}\"]",
-   "[\"mysql_upgrade\", \"-p<secret removed>\"]"
-  ],
-  [
-   "mariabackup -p{V}",
-   "mariabackup -p<secret removed>"
-  ],
-  [
-   "[\"mariabackup\", \"-p{V}\"]",
-   "[\"mariabackup\", \"-p<secret removed>\"]"
-  ],
-  [
-   "ncftpls -p {V}",
-   "ncftpls -p <secret removed>"
-  ],
-  [
-   "[\"ncftpls\", \"-p\", \"{V}\"]",
-   "[\"ncftpls\", \"-p\", <secret removed>]"
-  ],
-  [
-   "ncftpls -p{V}",
-   "ncftpls -p<secret removed>"
-  ],
-  [
-   "[\"ncftpls\", \"-p{V}\"]",
-   "[\"ncftpls\", \"-p<secret removed>\"]"
-  ],
-  [
-   "airflow -p {V}",
-   "airflow -p <secret removed>"
-  ],
-  [
-   "[\"airflow\", \"-p\", \"{V}\"]",
-   "[\"airflow\", \"-p\", <secret removed>]"
-  ],
-  [
-   "airflow -p{V}",
-   "airflow -p<secret removed>"
-  ],
-  [
-   "[\"airflow\", \"-p{V}\"]",
-   "[\"airflow\", \"-p<secret removed>\"]"
-  ],
-  [
-   "cbc-pillowfight -p {V}",
-   "cbc-pillowfight -p <secret removed>"
-  ],
-  [
-   "[\"cbc-pillowfight\", \"-p\", \"{V}\"]",
-   "[\"cbc-pillowfight\", \"-p\", <secret removed>]"
-  ],
-  [
-   "cbc-pillowfight -p{V}",
-   "cbc-pillowfight -p<secret removed>"
-  ],
-  [
-   "[\"cbc-pillowfight\", \"-p{V}\"]",
-   "[\"cbc-pillowfight\", \"-p<secret removed>\"]"
-  ],
-  [
-   "cbc-pillowfight -P {V}",
-   "cbc-pillowfight -P <secret removed>"
-  ],
-  [
-   "[\"cbc-pillowfight\", \"-P\", \"{V}\"]",
-   "[\"cbc-pillowfight\", \"-P\", <secret removed>]"
-  ],
-  [
-   "cbc-pillowfight -P{V}",
-   "cbc-pillowfight -P<secret removed>"
-  ],
-  [
-   "[\"cbc-pillowfight\", \"-P{V}\"]",
-   "[\"cbc-pillowfight\", \"-P<secret removed>\"]"
-  ],
-  [
-   "kcadm.bat set-password -p {V}",
-   "kcadm.bat set-password -p <secret removed>"
-  ],
-  [
-   "[\"kcadm.bat\", \"set-password\", \"-p\", \"{V}\"]",
-   "[\"kcadm.bat\", \"set-password\", \"-p\", <secret removed>]"
-  ],
-  [
-   "kcadm.bat set-password -p{V}",
-   "kcadm.bat set-password -p<secret removed>"
-  ],
-  [
-   "[\"kcadm.bat\", \"set-password\", \"-p{V}\"]",
-   "[\"kcadm.bat\", \"set-password\", \"-p<secret removed>\"]"
-  ],
-  [
-   "hub login -p {V}",
-   "hub login -p <secret removed>"
-  ],
-  [
-   "[\"hub\", \"login\", \"-p\", \"{V}\"]",
-   "[\"hub\", \"login\", \"-p\", <secret removed>]"
-  ],
-  [
-   "hub login -p{V}",
-   "hub login -p<secret removed>"
-  ],
-  [
-   "[\"hub\", \"login\", \"-p{V}\"]",
-   "[\"hub\", \"login\", \"-p<secret removed>\"]"
-  ],
-  [
-   "crictl --creds bob:{V}",
-   "crictl --creds <secret removed>"
-  ],
-  [
-   "[\"crictl\", \"--creds\", \"bob:{V}\"]",
-   "[\"crictl\", \"--creds\", <secret removed>]"
-  ],
-  [
-   "crictl --src-creds bob:{V}",
-   "crictl --src-creds <secret removed>"
-  ],
-  [
-   "[\"crictl\", \"--src-creds\", \"bob:{V}\"]",
-   "[\"crictl\", \"--src-creds\", <secret removed>]"
-  ],
-  [
-   "crictl --dest-creds bob:{V}",
-   "crictl --dest-creds <secret removed>"
-  ],
-  [
-   "[\"crictl\", \"--dest-creds\", \"bob:{V}\"]",
-   "[\"crictl\", \"--dest-creds\", <secret removed>]"
-  ],
-  [
-   "crictl --screds bob:{V}",
-   "crictl --screds <secret removed>"
-  ],
-  [
-   "[\"crictl\", \"--screds\", \"bob:{V}\"]",
-   "[\"crictl\", \"--screds\", <secret removed>]"
-  ],
-  [
-   "crictl --dcreds bob:{V}",
-   "crictl --dcreds <secret removed>"
-  ],
-  [
-   "[\"crictl\", \"--dcreds\", \"bob:{V}\"]",
-   "[\"crictl\", \"--dcreds\", <secret removed>]"
-  ],
-  [
-   "kustomize secret set --from-literal key={V}",
-   "kustomize secret set --from-literal key=<secret removed>"
-  ],
-  [
-   "[\"kustomize\", \"secret\", \"set\", \"--from-literal\", \"key={V}\"]",
-   "[\"kustomize\", \"secret\", <secret removed>, \"--from-literal\", \"key=<secret removed>\"]"
-  ],
-  [
-   "cargo config x.api_token {V}",
-   "cargo config x.api_token <secret removed>"
-  ],
-  [
-   "[\"cargo\", \"config\", \"x.api_token\", \"{V}\"]",
-   "[\"cargo\", \"config\", \"x.api_token\", <secret removed>]"
-  ],
-  [
-   "heroku config:set DB={V}",
-   "heroku config:set DB=<secret removed>"
-  ],
-  [
-   "[\"heroku\", \"config:set\", \"DB={V}\"]",
-   "[\"heroku\", \"config:set\", \"DB=<secret removed>\"]"
-  ],
-  [
-   "fly logs -t {V}",
-   "fly logs -t <secret removed>"
-  ],
-  [
-   "[\"fly\", \"logs\", \"-t\", \"{V}\"]",
-   "[\"fly\", \"logs\", \"-t\", <secret removed>]"
-  ],
-  [
-   "doppler x.api_token {V}",
-   "doppler x.api_token <secret removed>"
-  ],
-  [
-   "[\"doppler\", \"x.api_token\", \"{V}\"]",
-   "[\"doppler\", \"x.api_token\", <secret removed>]"
-  ],
-  [
-   "vault patch DB={V}",
-   "vault patch DB=<secret removed>"
-  ],
-  [
-   "[\"vault\", \"patch\", \"DB={V}\"]",
-   "[\"vault\", \"patch\", \"DB=<secret removed>\"]"
-  ],
-  [
-   "conan user -p{V}",
-   "conan user -p<secret removed>"
-  ],
-  [
-   "[\"conan\", \"user\", \"-p{V}\"]",
-   "[\"conan\", \"user\", \"-p<secret removed>\"]"
-  ],
-  [
-   "openssl -hmac {V}",
-   "openssl -hmac <secret removed>"
-  ],
-  [
-   "[\"openssl\", \"-hmac\", \"{V}\"]",
-   "[\"openssl\", \"-hmac\", <secret removed>]"
-  ],
-  [
-   "openssl -psk {V}",
-   "openssl -psk <secret removed>"
-  ],
-  [
-   "[\"openssl\", \"-psk\", \"{V}\"]",
-   "[\"openssl\", \"-psk\", <secret removed>]"
-  ],
-  [
-   "security set-keychain-password -o {V}",
-   "security set-keychain-password -o <secret removed>"
-  ],
-  [
-   "[\"security\", \"set-keychain-password\", \"-o\", \"{V}\"]",
-   "[\"security\", \"set-keychain-password\", \"-o\", <secret removed>]"
-  ],
-  [
-   "security set-keychain-password -o{V}",
-   "security set-keychain-password -o<secret removed>"
-  ],
-  [
-   "[\"security\", \"set-keychain-password\", \"-o{V}\"]",
-   "[\"security\", \"set-keychain-password\", \"-o<secret removed>\"]"
-  ],
-  [
-   "security set-keychain-password -p {V}",
-   "security set-keychain-password -p <secret removed>"
-  ],
-  [
-   "[\"security\", \"set-keychain-password\", \"-p\", \"{V}\"]",
-   "[\"security\", \"set-keychain-password\", \"-p\", <secret removed>]"
-  ],
-  [
-   "security set-keychain-password -p{V}",
-   "security set-keychain-password -p<secret removed>"
-  ],
-  [
-   "[\"security\", \"set-keychain-password\", \"-p{V}\"]",
-   "[\"security\", \"set-keychain-password\", \"-p<secret removed>\"]"
-  ],
-  [
-   "wlfreerdp3 /p:{V}",
-   "wlfreerdp3 /p:<secret removed>"
-  ],
-  [
-   "[\"wlfreerdp3\", \"/p:{V}\"]",
-   "[\"wlfreerdp3\", \"/p:<secret removed>\"]"
-  ],
-  [
-   "signtool /p {V}",
-   "signtool /p <secret removed>"
-  ],
-  [
-   "[\"signtool\", \"/p\", \"{V}\"]",
-   "[\"signtool\", \"/p\", <secret removed>]"
-  ],
-  [
-   "signtool -p {V}",
-   "signtool -p <secret removed>"
-  ],
-  [
-   "[\"signtool\", \"-p\", \"{V}\"]",
-   "[\"signtool\", \"-p\", <secret removed>]"
-  ],
-  [
-   "sendemail -xp {V}",
-   "sendemail -xp <secret removed>"
-  ],
-  [
-   "[\"sendemail\", \"-xp\", \"{V}\"]",
-   "[\"sendemail\", \"-xp\", <secret removed>]"
-  ],
-  [
-   "redis-cli -a {V}\nmongosh -p {V}",
-   "redis-cli -a <secret removed>\nmongosh -p <secret removed>"
-  ],
-  [
-   "ctr image pull -u bob:'{V}' https://x",
-   "ctr image pull -u <secret removed> https://x"
   ],
   [
    "mysql -h \"$(kubectl get svc db -o jsonpath=\"{.spec.clusterIP}\")\" -u root -p{V}",
@@ -2742,7 +2666,7 @@
   ],
   [
    "DB_PW={V} ./x",
-   "DB_PW=<secret removed>"
+   "DB_PW=<secret removed> ./x"
   ],
   [
    "{\"command\":\"docker login -u b -p {V}\\nls\"}",
@@ -2770,11 +2694,131 @@
   ],
   [
    "doppler secrets set API_TOKEN {V}",
-   "doppler secrets set API_TOKEN <secret removed>"
+   "doppler secrets <secret removed> API_TOKEN <secret removed>"
   ],
   [
    "[\"doppler\",\"secrets\",\"set\",\"API_TOKEN\",\"{V}\"]",
    "[\"doppler\",\"secrets\",<secret removed>,\"API_TOKEN\",<secret removed>]"
+  ],
+  [
+   "{\"a\":\"cd /x\\nmongosh \\\\\\n--password -{V}\"}",
+   "{\"a\":\"cd /x\\nmongosh \\\\\\n--password <secret removed>"
+  ],
+  [
+   "[\"twine\",\"upload\",\"-u\",\"__token__\",\"--password\",\"{V}\"]",
+   "[\"twine\",\"upload\",\"-u\",\"__token__\",\"--password\",<secret removed>]"
+  ],
+  [
+   "[\"twine\",\"upload\",\"--username\",\"__token__\",\"--password\",\"{V}\"]",
+   "[\"twine\",\"upload\",\"--username\",<account removed>,\"--password\",<secret removed>]"
+  ],
+  [
+   "setx API_KEY {V}",
+   "setx API_KEY <secret removed>"
+  ],
+  [
+   "setx TOKEN {V}",
+   "setx TOKEN <secret removed>"
+  ],
+  [
+   "setx MY_KEY {V}",
+   "setx MY_KEY <secret removed>"
+  ],
+  [
+   "gh config set token {V}",
+   "gh config set token <secret removed>"
+  ],
+  [
+   "npm config set _auth {V}",
+   "npm config set _auth <secret removed>"
+  ],
+  [
+   "npm set //registry.npmjs.org/:_authToken {V}",
+   "npm set //registry.npmjs.org/:_authToken <secret removed>"
+  ],
+  [
+   "composer config github-oauth.github.com {V}",
+   "composer config github-oauth.github.com <secret removed>"
+  ],
+  [
+   "doppler secrets set API_KEY {V}",
+   "doppler secrets <secret removed> API_KEY <secret removed>"
+  ],
+  [
+   "{\"patch\":\"@@ -1 +1 @@\\n-redis-cli -a {V}\\n+x\"}",
+   "{\"patch\":\"@@ -1 +1 @@\\n-redis-cli -a <secret removed>\\n+x\"}"
+  ],
+  [
+   "{\"patch\":\"@@ -1 +1 @@\\n-sshpass -p {V} ssh h\\n+x\"}",
+   "{\"patch\":\"@@ -1 +1 @@\\n-sshpass -p <secret removed> ssh h\\n+x\"}"
+  ],
+  [
+   "-sshpass -p {V} ssh h",
+   "-sshpass -p <secret removed> ssh h"
+  ],
+  [
+   "kcadm.sh config credentials --server u --realm master --user admin -p {V}",
+   "kcadm.sh config credentials --server u --realm master --user <account removed> -p <secret removed>"
+  ],
+  [
+   "fly ssh console -t {V}",
+   "fly ssh console -t <secret removed>"
+  ],
+  [
+   "heroku config:add FOO={V}",
+   "heroku config:add FOO=<secret removed>"
+  ],
+  [
+   "{\"command\":\"docker login --password \\\\\\r\\n {V}\"}",
+   "{\"command\":\"docker login --password \\\\\\r\\n <secret removed>"
+  ],
+  [
+   "{\"command\":\"docker login --password `\\n {V}\"}",
+   "{\"command\":\"docker login --password `\\n <secret removed>"
+  ],
+  [
+   "newman -u cn=admin,dc=x:{V}",
+   "newman -u <secret removed>"
+  ],
+  [
+   "[\"tool\",\"-u\",\"bob:/{V}\"]",
+   "[\"tool\",\"-u\",<secret removed>]"
+  ],
+  [
+   "[\"mysql\", \"-h\", f(g(1)), \"-p{V}\"]",
+   "[\"mysql\", \"-h\", f(g(1)), \"-p<secret removed>\"]"
+  ],
+  [
+   "{\"command\":\"redis-cli\",\"autoApprove\":[],\"args\":[\"-a\",\"{V}\"]}",
+   "{\"command\":\"redis-cli\",\"autoApprove\":[],\"args\":[\"-a\",<secret removed>]}"
+  ],
+  [
+   "./reset-password -u admin:{V}",
+   "./reset-password -u <secret removed>"
+  ],
+  [
+   "elasticsearch-reset-password -u elastic:{V} -i",
+   "elasticsearch-reset-password -u <secret removed> -i"
+  ],
+  [
+   "export DB_PW={V}; ls",
+   "export DB_PW=<secret removed>; ls"
+  ],
+  [
+   "args:\n  - --requirepass\n  - {V}",
+   "args:\n  - --requirepass\n  - <secret removed>"
+  ],
+  [
+   "args:\n  - \"--password\"\n  - \"{V}\"\n  - x",
+   "args:\n  - \"--password\"\n  - <secret removed>\n  - x"
+  ],
+  [
+   "command: [\"redis-cli\"]\nargs: [\"-a\",\"{V}\"]",
+   "command: [\"redis-cli\"]\nargs: [\"-a\",<secret removed>]"
+  ],
+  [
+   "docker login --password `\n  {V}",
+   "docker login --password `\n  <secret removed>"
   ]
  ],
  "kept": [
@@ -2868,6 +2912,14 @@
   "PRIMARY KEY (id), FOREIGN KEY (x)",
   "redis-cli get key",
   "gcloud config set project p1",
-  "docker exec mongo sh -c 'cp -p a b'"
+  "docker exec mongo sh -c 'cp -p a b'",
+  "pr, pw := io.Pipe()",
+  "pw = progress.New()",
+  "vipw: added a mode",
+  "PRIMARY_KEY=id FOREIGN_KEY: user_id",
+  "CACHE_KEY=deps-v1",
+  "aws configure get aws_secret_access_key --profile x",
+  "airflow webserver -p 8080",
+  "- --password\n- --verbose"
  ]
 }
