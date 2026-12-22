@@ -1288,6 +1288,10 @@ class Run:
             self.mark("execute", "interrupted", note="ajx was not running when this run was resumed; the worker "
                                                      "may have been killed or finished unobserved")
             self.log(f"[{self.run_id}] execute was interrupted; keeping its evidence, not re-running the task")
+        elif self.status("execute") == "done" and not self.done("teardown") and not self.state.get("worker_cleanup"):
+            # The worker ended by itself in an earlier run (--stages prepare,execute). What it left stays
+            # up for the checks, as in one run; teardown ends it.
+            pass
         elif self.status("execute") in TERMINAL and not util.worker_settled(self.state):
             self._end_worker()  # ajx was killed before teardown, or could not confirm the stop
 

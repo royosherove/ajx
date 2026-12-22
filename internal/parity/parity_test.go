@@ -2003,6 +2003,80 @@ harness = "brief"
 	}
 }
 
+// TestParitySplitStages: `--stages prepare,execute` and later the rest, by the same CLI or the other one.
+// A server the worker left stays up for the checks, also one in a session of its own, and ends at
+// teardown; when the worker left nothing, no helper process of ajx stays between the two runs.
+func TestParitySplitStages(t *testing.T) {
+	alive := func(pid int) bool { return syscall.Kill(pid, 0) == nil }
+	for _, c := range []struct{ name, first, second, worker string }{
+		{"nothing left", "py", "go", "true"},
+		{"nothing left", "go", "py", "true"},
+		{"a server", "py", "go", "sleep 600 & echo $! >> PIDS"},
+		{"a server", "go", "go", "sleep 600 & echo $! >> PIDS"},
+		{"a server in its own session", "go", "py", python + " child.py &"},
+		{"a server in its own session", "py", "py", python + " child.py &"},
+		{"a server in its own session", "go", "go", python + " child.py &"},
+	} {
+		t.Run(c.name+"/"+c.first+" then "+c.second, func(t *testing.T) {
+			dir := t.TempDir()
+			pidFile := filepath.Join(dir, "pids")
+			os.MkdirAll(filepath.Join(dir, "fixture"), 0o755)
+			os.WriteFile(filepath.Join(dir, "fixture", "child.py"), []byte("import os, time; os.setsid(); open('"+pidFile+
+				"', 'a').write(str(os.getpid()) + chr(10)); time.sleep(600)"), 0o644)
+			os.WriteFile(filepath.Join(dir, "task-prompt.md"), []byte("x\n"), 0o644)
+			wait := ""
+			if c.worker != "true" {
+				wait = "; while ! test -s " + pidFile + "; do sleep 0.1; done"
+			}
+			os.WriteFile(filepath.Join(dir, "trial.toml"), []byte(`[trial]
+id = "t"
+product = "p"
+workspace_root = "`+filepath.Join(dir, "ws")+`"
+[task]
+prompt_file = "task-prompt.md"
+fixture_dir = "fixture"
+[adapters.a]
+execute = ["/bin/sh", "-c", "`+strings.ReplaceAll(c.worker, "PIDS", pidFile)+strings.Replace(wait, "; ", "\\n", 1)+`"]
+[[verify]]
+name = "what the worker left is up"
+run = "for p in $(cat `+pidFile+` 2>/dev/null); do kill -0 $p || exit 1; done"
+[[cells]]
+id = "s"
+harness = "a"
+`), 0o644)
+			cmd, stderr := startRun(t, c.first, dir, "--stages", "prepare,execute")
+			if code := endsWithin(t, cmd, 60*time.Second, c.first); code != 0 {
+				t.Fatalf("first run: exit %d\n%s", code, stderr.String())
+			}
+			runDir := filepath.Join(dir, "ajx-reports", "p", "t", "runs", "s-r1")
+			owner, _ := readJSON(filepath.Join(runDir, "execute.process.json"))["pid"].(float64)
+			servers := pidsIn(pidFile)
+			if owner <= 1 || (len(servers) == 0) != (c.worker == "true") {
+				t.Fatalf("owner %v, servers %v\n%s", owner, servers, stderr.String())
+			}
+			if len(servers) == 0 {
+				if left := stillRunning(t, []int{int(owner)}); len(left) != 0 {
+					t.Errorf("a helper process stays with nothing to look after: %v", left)
+				}
+			} else if time.Sleep(1500 * time.Millisecond); !alive(int(owner)) || !alive(servers[0]) {
+				t.Error("the server and its owner must stay up between the two runs")
+			}
+			cmd, stderr = startRun(t, c.second, dir, "--stages", "verify,teardown")
+			endsWithin(t, cmd, 60*time.Second, c.second)
+			if v := readJSON(filepath.Join(runDir, "verify.json")); v["outcome"] != "succeeded" {
+				t.Errorf("the check did not find the server: %v\n%s", v["outcome"], stderr.String())
+			}
+			if left := stillRunning(t, append(servers, int(owner))); len(left) != 0 {
+				t.Errorf("left after teardown: %v", left)
+			}
+			cleanup, _ := readJSON(filepath.Join(runDir, "state.json"))["worker_cleanup"].(map[string]any)
+			if cleanup["confirmed"] != (runtime.GOOS == "linux") {
+				t.Errorf("worker_cleanup %v", cleanup)
+			}
+		})
+	}
+}
+
 // TestParityInterrupt stops a sleeping worker with SIGTERM, and with SIGINT
 // from a launcher that left SIGINT ignored (a background job of a
 // non-interactive shell): both CLIs must stop the worker, tear down and exit
