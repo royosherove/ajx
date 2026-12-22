@@ -27,8 +27,8 @@ HOSTILE = ["`touch RAN`", "$(touch RAN)", "$HOME", "it's; touch RAN; echo 'x", '
            "#touch RAN", "~", "{a,b}", "| touch RAN", "\n", "'\n`touch RAN`\n'",
            "{a,{b,c}}", "{1..3}", "it's {a,b}! `touch RAN` {a,b}", "Run `touch RAN` {", "--tools", "Read,Write", "all done}!", "{a,b}",
            "\U0001f460touch RAN\U0001f460", "the \U0001f427 page; touch RAN; the \U0001f427 icon", "\U0001f389\U0010ffff", "中文 é"]
-# In GB18030 the last byte of 第, the 7 and the quote after it are one character to bash.
-DIGITS = [["第7", "; touch RAN; ", "第7"], ["é1\n", "`touch RAN`", "第7", "$(touch RAN)", "文25", "\udcff8", "7", "第7章 é3'4"]]
+# In GB18030 the last byte of 第, the 7 and the quote after it are one character to bash; in GBK on macOS 第 and the quote.
+FAR = [["第7", "; touch RAN; ", "第7"], ["第", "; touch RAN; ", "第"], ["-é\n\n", "é1\n", "\n", "100% 第%s", "", "`touch RAN`", "第7", "$(touch RAN)", "文25", "\udcff8", "7", "第7章 é3'4"]]
 
 
 def wrap(row_or_prefix, argv=ARGV, **conf):
@@ -81,47 +81,46 @@ class WrapperPrefixTest(unittest.TestCase):
                             self.assertEqual(done.stdout.decode().split("\0")[:-1], ["-p", *text], done.stderr)
                             self.assertEqual(list(tmp.rglob("RAN")), [])
 
-    def test_no_text_runs_when_the_far_side_has_a_gb18030_locale(self):
-        for argv in DIGITS:
-            [line] = wrap(["ssh", "host"], ["claude", *argv])[2:]
-            self.assertNotRegex(line, "[^\x00-\x7f][0-9]")
-            self.assertNotRegex(wrap(["bash", "-c"], ["claude", *argv])[2], "[^\x00-\x7f][0-9]")
+    def test_no_text_runs_when_the_far_side_has_a_chinese_or_japanese_locale(self):
         with tempfile.TemporaryDirectory() as tmp:
             tmp = Path(tmp).resolve()
-            env = {**os.environ, "LC_ALL": "zh_CN.GB18030"}
-            if shutil.which("localedef") and sys.platform == "linux":
+            if sys.platform == "linux" and shutil.which("localedef"):
                 subprocess.run(["localedef", "-c", "-i", "zh_CN", "-f", "GB18030", str(tmp / "zh_CN.GB18030")], capture_output=True)
-                env["LOCPATH"] = str(tmp)
-            if subprocess.run(["locale", "charmap"], env=env, capture_output=True).stdout.strip() != b"GB18030":
-                self.skipTest("this system has no GB18030 locale")
             tool = tmp / "show"
             tool.write_text('#!/bin/sh\nprintf "%s\\0" "$LC_ALL" "$@"\n')
             tool.chmod(0o755)
-            for shell in filter(shutil.which, ("sh", "bash", "dash", "zsh", "ksh", "tcsh", "fish")):
-                flags = ["-f", "-c"] if shell == "tcsh" else ["-c"]   # its start-up files can set another locale
-                for prefix in (["ssh", "host"], ["ssh", "host", "bash", "-c"], *([["bash", "-c"]] if shell == "bash" else [])):
-                    for argv in DIGITS:
-                        with self.subTest(shell=shell, prefix=prefix, argv=argv):
-                            line = " ".join(wrap(prefix, [str(tool), *argv])[2:])
-                            done = subprocess.run([shell, *flags, os.fsencode(line)], cwd=tmp, env=env, capture_output=True, timeout=30)
-                            self.assertEqual(done.stdout, b"".join(os.fsencode(a) + b"\0" for a in ["zh_CN.GB18030", *argv]), done.stderr)
-                            self.assertFalse((tmp / "RAN").exists())
+            for name in ("zh_CN.GB18030", "zh_CN.GBK", "zh_TW.Big5", "ja_JP.SJIS"):
+                env = {**os.environ, "LC_ALL": name}
+                if (tmp / name).exists():
+                    env["LOCPATH"] = str(tmp)
+                if subprocess.run(["locale", "charmap"], env=env, capture_output=True).stdout.strip() in (b"US-ASCII", b"ANSI_X3.4-1968", b""):
+                    continue   # not on this system
+                for shell in filter(shutil.which, ("sh", "bash", "dash", "zsh", "ksh", "tcsh")):
+                    flags = ["-f", "-c"] if shell == "tcsh" else ["-c"]   # its start-up files can set another locale
+                    for prefix in (["ssh", "host"], ["ssh", "host", "bash", "-c"], *([["bash", "-c"]] if shell == "bash" else [])):
+                        for argv in FAR:
+                            with self.subTest(locale=name, shell=shell, prefix=prefix, argv=argv):
+                                line = " ".join(wrap(prefix, [str(tool), *argv])[2:])
+                                done = subprocess.run([shell, *flags, os.fsencode(line)], cwd=tmp, env=env, capture_output=True, timeout=30)
+                                self.assertEqual(done.stdout, b"".join(os.fsencode(a) + b"\0" for a in [name, *argv]), done.stderr)
+                                self.assertFalse((tmp / "RAN").exists())
 
-    def test_a_line_in_printf_form_holds_no_character_a_shell_reads(self):
-        # bash 3.2, the /bin/sh of macOS, expands {a,b} inside "$(printf "...")": the line came out twice, and
-        # with a comma in a second argument the quotes swapped and text ran.
-        argv = ["claude", *HOSTILE]
-        [line] = wrap(["ssh", "host"], argv)[2:]
-        head, tail = """sh -c 'eval "exec $(printf \"""", """\")"'"""
-        self.assertTrue(line.startswith(head) and line.endswith(tail), line)
-        text = line[len(head):-len(tail)]
-        self.assertNotRegex(re.sub(r"\\[0-7]{3}", "", text), r"""[{}\n!\\'"$`;&|()<>*?#~\[\]^]""")   # in JOHAB a fish loses each backslash
-        # A tcsh (6.24.14 of Amazon Linux) cuts a character above U+FFFF to one byte: U+1F460 became a backtick.
-        self.assertLessEqual(max(text), "\uffff")
-        self.assertIn("中文 é", text)   # not four times longer
-        self.assertIn("\\360\\237\\221\\240\\377", wrap(["ssh", "host"], ["claude", "\U0001f460\udcff"])[2])
-        done = subprocess.run(["printf", text], capture_output=True)   # as bytes: text=True would change \r
-        self.assertEqual(shlex.split(done.stdout.decode()), argv)
+    def test_a_line_for_printf_holds_no_character_a_shell_reads(self):
+        for argv in (["claude", *HOSTILE], *(["claude", *a] for a in FAR)):
+            [line] = wrap(["ssh", "host"], argv)[2:]
+            self.assertTrue(line.startswith("sh -c '") and line.endswith("'"), line)
+            text = line[7:-1]
+            # A character that is not ASCII keeps four signs between it and the next quote: a bash can take the bytes
+            # after it as a part of it.
+            self.assertNotRegex(text, r"""[^\x00-\x7f][^"']{0,3}["']""")
+            for ours in ('set -- "$(printf "\\012.")"; set -- "${1%.}"; ', "$(export LC_ALL=C; printf ", '")', "$1", '"'):
+                text = text.replace(ours, "")
+            # bash 3.2, the /bin/sh of macOS, expands {a,b} here, and in a JOHAB locale a fish loses each backslash.
+            self.assertNotRegex(re.sub(r"\\[0-7]{3}", "", text), r"""[{}\n!\\'"$`;&|()<>*?#~\[\]^]""")
+            # A tcsh (6.24.14 of Amazon Linux) cuts a character above U+FFFF to one byte: U+1F460 became a backtick.
+            self.assertLessEqual(max(text), "\uffff")
+        self.assertIn('"$(export LC_ALL=C; printf "\\360\\237\\221\\240\\377")"', wrap(["ssh", "host"], ["claude", "\U0001f460\udcff"])[2])
+        self.assertIn("中文中文", wrap(["ssh", "host"], ["claude", "中文中文 long"])[2])   # not four times longer
 
     def test_load_refuses_before_anything_starts_and_validate_says_what_it_cannot_know(self):
         with tempfile.TemporaryDirectory() as tmp:

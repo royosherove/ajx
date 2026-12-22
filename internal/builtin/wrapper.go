@@ -81,48 +81,66 @@ var (
 	sshValue       = regexp.MustCompile(`^-[^BbcDEeFIiJLlmOoPpQRSWw-]*[BbcDEeFIiJLlmOoPpQRSWw]$`)
 	prefixValue    = regexp.MustCompile(`^\{([a-z_]+)\}`)
 	hiddenInPrintf = regexp.MustCompile(`[^\w \t@%+=:,./\x{80}-\x{10ffff}-]`)
-	digitAfterWide = regexp.MustCompile(`([^\x00-\x7f])([0-9])`)
 	specialInPath  = regexp.MustCompile(`[^\p{L}\p{N}_@%+=:,./ -]`)
 )
 
 // joinedLine is argv as one line for a shell ajx does not know. Between
-// single quotes csh still reads a line end and `!`, and fish a backslash: a
-// line with one of them goes as printf text without any, for sh to put back.
-// That text keeps only signs that mean nothing to a shell: bash 3.2 (macOS)
-// expands {a,b} in this form, and a fish in a JOHAB locale loses each
-// backslash, so the quotes go and `; id;` would run. Characters above U+FFFF
-// are hidden too: a tcsh cuts them to one byte, and an emoji becomes a quote
-// or a backtick (bytes that are no UTF-8 can too). It keeps all others, so
-// Chinese text stays short.
+// single quotes csh still reads a line end and `!`, fish a backslash, and a
+// bash in a Chinese or Japanese locale takes the last byte of a character and
+// the quote after it as one character (GBK on macOS; with a digit between
+// them GB18030 on Linux too). A line with one of these goes to sh, as words
+// that printf puts back: sh reads none of the text as code, and the worker's
+// locale stays what it is.
 func joinedLine(argv []string) string {
-	line := joinQuoted(argv)
-	if !strings.ContainsAny(line, "\n!\\") && !hasWide(line) {
+	line := util.ShellJoin(argv)
+	if !strings.ContainsAny(line, "\n!\\") && isASCII(line) {
 		return line
 	}
-	var text strings.Builder
-	for i, c := range line {
-		_, size := utf8.DecodeRuneInString(line[i:])
-		switch raw := line[i : i+size]; {
-		case hasWide(raw) || hiddenInPrintf.MatchString(raw):
-			for _, b := range []byte(raw) {
-				fmt.Fprintf(&text, `\%03o`, b)
-			}
-		case c == '%':
-			text.WriteString("%%")
-		default:
-			text.WriteString(raw)
+	words, newline := make([]string, len(argv)), ""
+	for i, word := range argv {
+		if words[i] = printedWord(word); strings.HasSuffix(word, "\n") {
+			newline = `set -- "$(printf "\012.")"; set -- "${1%.}"; `
 		}
 	}
-	return `sh -c 'eval "exec $(printf "` + text.String() + `")"'`
+	return "sh -c '" + newline + "exec " + strings.Join(words, " ") + "'"
 }
 
-// joinQuoted is util.ShellJoin, with the quotes closed and opened again
-// between a character that is not ASCII and a digit: 'é”7'. In a GB18030
-// locale bash takes the last byte of the character, the digit and a quote
-// after it as one character.
-func joinQuoted(argv []string) string {
-	return digitAfterWide.ReplaceAllString(util.ShellJoin(argv), "$1''$2")
+// printedWord is word for sh, in double quotes, with nothing in it that a
+// shell reads. $(...) drops line ends: they follow as $1. Hidden as octal is
+// every sign that means something to a shell (bash 3.2 of macOS expands {a,b}
+// here, and a fish in a JOHAB locale loses each backslash), characters above
+// U+FFFF (a tcsh cuts them to one byte: an emoji becomes a backtick), bytes
+// that are no UTF-8, and characters that are not ASCII among the last four,
+// next to the quote.
+func printedWord(word string) string {
+	text := strings.TrimRight(word, "\n")
+	var out strings.Builder
+	left, hidden := utf8.RuneCountInString(text), false
+	for i, c := range text {
+		_, size := utf8.DecodeRuneInString(text[i:])
+		raw := text[i : i+size]
+		if hasWide(raw) || hiddenInPrintf.MatchString(raw) || c > 0x7f && left <= 4 {
+			hidden = true
+			for _, b := range []byte(raw) {
+				fmt.Fprintf(&out, `\%03o`, b)
+			}
+		} else {
+			out.WriteString(strings.ReplaceAll(raw, "%", "%%"))
+		}
+		left--
+	}
+	ends := strings.Repeat("$1", len(word)-len(text))
+	if !hidden {
+		return `"` + text + ends + `"`
+	}
+	octal := out.String()
+	if octal[0] == '-' {
+		octal = `\055` + octal[1:] // no option of printf
+	}
+	return `"$(export LC_ALL=C; printf "` + octal + `")` + ends + `"`
 }
+
+func isASCII(s string) bool { return !strings.ContainsFunc(s, func(c rune) bool { return c > 0x7f }) }
 
 // hasWide says whether s holds a character above U+FFFF or a byte that is no
 // UTF-8.
@@ -539,8 +557,8 @@ func (p *WrapperPrefix) Command(argv []string, values map[string]string) ([]stri
 	}
 	line := joinedLine(argv)
 	// A local `bash -c` is a shell ajx knows; so is no shell at all (`tool -c`).
-	if p.at < 0 && !p.operator && (p.posix || !p.awaits) && (p.explicit == nil || !*p.explicit) {
-		line = joinQuoted(argv)
+	if p.at < 0 && !p.operator && (p.posix || !p.awaits) && (p.explicit == nil || !*p.explicit) && isASCII(strings.Join(argv, "")) {
+		line = util.ShellJoin(argv)
 	}
 	if p.awaits && p.at >= 0 && !onlyNamed { // ssh host bash -lc: the remote shell reads the line first, then bash does
 		line = util.ShellQuote(line)
