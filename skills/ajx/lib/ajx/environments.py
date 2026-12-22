@@ -784,11 +784,12 @@ def _tail_process(argv, cwd, timeout, env, watch=None):
 
     def read(stream, tail, limit, watch=None):
         try:
-            while chunk := stream.read1(65536):
-                tail.extend(chunk)
-                del tail[:-limit]
-                if watch:
-                    piece.take(chunk)
+            with stream:  # closed here, also when this outlives the call
+                while chunk := stream.read1(65536):
+                    tail.extend(chunk)
+                    del tail[:-limit]
+                    if watch:
+                        piece.take(chunk)
         except (OSError, ValueError):
             pass
 
@@ -818,9 +819,6 @@ def _tail_process(argv, cwd, timeout, env, watch=None):
             left_of = piece.clock(1, PIPE_BYTES if result["exit_code"] is not None else -1)
             while thread.is_alive() and left_of() > 0:
                 thread.join(0.1)
-        for stream in (proc.stdout, proc.stderr):
-            if not any(t.is_alive() for t in readers):
-                stream.close()
     result.update(stdout=bytes(tails[0]).decode(errors="replace"),
                   stderr=bytes(tails[1]).decode(errors="replace"), stopped_at=now())
     return result
