@@ -1150,8 +1150,10 @@ class OutputFolderTest(unittest.TestCase):
             trial = self._trial(d, lambda d: 'output_dir = "out"')
             spec = specmod.load(trial)
             (d / "task-prompt.md").write_text("edited while doctor ran\n")
+            (d / "task-prompt.md").chmod(0o600)
             runner.run_matrix(spec, dry_run=True, log=lambda m: None)
             self.assertEqual((d / "out" / "task-prompt.md").read_text(), "do the thing\n")
+            self.assertEqual((d / "out" / "task-prompt.md").stat().st_mode & 0o777, 0o600)
             (d / "task-prompt.md").write_text("do the thing\n")
             runner.run_matrix(specmod.load(trial), dry_run=True, log=lambda m: None)   # not refused as someone else's
 

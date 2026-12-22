@@ -1472,7 +1472,7 @@ def run_matrix(spec, only_cells=None, stages=None, keep_workspace=False, log=pri
                 # The text the worker gets and the plan's hash names, not what the file may hold by now.
                 with os.fdopen(handle, "wb") as copy:
                     copy.write(spec["task"]["prompt_text"].encode("utf-8"))
-                os.chmod(tmp, 0o644)
+                shutil.copymode(spec["task"]["prompt_path"], tmp)   # as open to others as the prompt itself
                 os.replace(tmp, saved)
             except OSError as exc:
                 if tmp:

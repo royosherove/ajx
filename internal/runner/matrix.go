@@ -256,7 +256,11 @@ func runMatrixLocked(ctx context.Context, sp M, o MatrixOpts) (M, error) {
 		if err == nil {
 			// The text the worker gets and the plan's hash names, not what the file may hold by now.
 			_, err = tmp.WriteString(util.S(task["prompt_text"]))
-			if err = errors.Join(err, tmp.Chmod(0o644), tmp.Close()); err == nil {
+			// As open to others as the prompt itself, never more.
+			if info, statErr := os.Stat(util.S(task["prompt_path"])); statErr == nil {
+				err = errors.Join(err, tmp.Chmod(info.Mode().Perm()))
+			}
+			if err = errors.Join(err, tmp.Close()); err == nil {
 				err = os.Rename(tmp.Name(), saved)
 			}
 			if err != nil {
