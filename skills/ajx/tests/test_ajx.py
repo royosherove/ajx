@@ -1621,15 +1621,7 @@ class DoctorValidateTest(unittest.TestCase):
                 base.probe_command(["sh", "-c", f"echo $$ > {pid_file}; sleep 60 & wait"], 30)
         self.assertEqual(stop.exception.code, 128 + signal.SIGTERM)
         self.assertIs(signal.getsignal(signal.SIGTERM), signal.SIG_DFL)
-        group = int(pid_file.read_text())
-        for _ in range(50):
-            try:
-                os.killpg(group, 0)
-            except ProcessLookupError:
-                return
-            time.sleep(0.1)
-        os.killpg(group, signal.SIGKILL)
-        self.fail("a stop during the start left the program running")
+        self.assertTrue(_group_ended(int(pid_file.read_text())), "a stop during the start left the program running")
 
     def test_a_stop_during_the_probe_clean_up_still_ends_the_program(self):
         real_killpg, groups = os.killpg, []
@@ -1649,15 +1641,25 @@ class DoctorValidateTest(unittest.TestCase):
                         base.probe_command(argv, limit)
                 self.assertEqual(stop.exception.code, 128 + signal.SIGTERM)
                 self.assertIs(signal.getsignal(signal.SIGTERM), signal.SIG_DFL)
-                for _ in range(50):
-                    try:
-                        os.killpg(groups[0], 0)
-                    except ProcessLookupError:
-                        break
-                    time.sleep(0.1)
-                else:
-                    os.killpg(groups[0], signal.SIGKILL)
-                    self.fail("a stop during the clean-up left the program running")
+                self.assertTrue(_group_ended(groups[0]), "a stop during the clean-up left the program running")
+
+    def test_the_group_check_waits_for_ended_processes_and_reports_a_live_one(self):
+        def answers(*errors):  # each look gives the next answer, then the last one for good
+            errors = list(errors)
+
+            def killpg(pgid, sig):
+                error = errors.pop(0) if len(errors) > 1 else errors[0]
+                if error:
+                    raise error
+            return killpg
+
+        ended, uncollected = ProcessLookupError(), PermissionError()
+        for name, killpg, expected in (("collected late", answers(uncollected, uncollected, ended), True),
+                                       ("alive, then ended", answers(None, uncollected, ended), True),
+                                       ("stays alive", answers(None), False),
+                                       ("never collected", answers(uncollected), False)):
+            with self.subTest(name), mock.patch.object(os, "killpg", killpg):
+                self.assertIs(_group_ended(4242, within=10.0 if expected else 0.5), expected)
 
     def test_validate_warns_without_running_identity(self):
         marker = self.tmp / "identity-ran"
