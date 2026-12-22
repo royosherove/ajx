@@ -760,10 +760,13 @@ class EnvironmentLifecycleTests(unittest.TestCase):
 
     def test_failed_setup_keeps_the_environment_until_its_teardown_worked(self):
         with tempfile.TemporaryDirectory() as tmp:
-            spec = trial_at(tmp, setup="exit 9")
+            spec, run, source = self.copied_auth_run(tmp)
+            spec["setup"][0]["run"] = 'test -f "$HOME/../"*/auth.json && exit 9'
             spec["teardown"][0]["run"] = f"test -f {shlex.quote(tmp)}/fixed"
-            run = runner.Run(spec, spec["cells"][0], 1, lambda _: None)
             run.go()
+            self.assertEqual(read_json(run.run_dir / "setup.json")[0]["exit_code"], 9)  # the copied login was there
+            self.assertFalse((Path(run.state["paths"]["config_dir"]) / "auth.json").exists())
+            self.assertTrue(source.is_file())
             self.assertEqual((run.status("prepare"), run.state["teardown"]["status"]), ("error", "failed"))
             self.assertEqual(run.state["environment_cleanup"]["status"], "deferred_teardown")
             self.assertTrue(Path(run.state["paths"]["workspace"]).is_dir())

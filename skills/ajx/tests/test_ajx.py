@@ -591,6 +591,7 @@ harness = "fake"
                 with self.assertRaises(KeyboardInterrupt):
                     run.go()
             self.assertEqual((run.status("teardown"), run.state["teardown"]["status"]), ("interrupted", "unfinished"))
+            self.assertEqual(run.state["interruption_cleanup"]["steps"]["credentials"]["status"], "done")
             self.assertIn("a rerun repeats it", " ".join(logs))
             code, out = _run_cli(["status", str(tmp / "trial.toml")])
             self.assertEqual((code, "CLEANUP NOT CONFIRMED" in out), (1, True))
