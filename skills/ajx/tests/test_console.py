@@ -24,6 +24,7 @@ import urllib.error
 import urllib.parse
 from unittest import mock
 import urllib.request
+from concurrent.futures import ThreadPoolExecutor
 from importlib.machinery import SourceFileLoader
 from pathlib import Path
 
@@ -692,6 +693,30 @@ class StopTest(DemoCase):
         self.assertFalse((self.out() / ".lock").exists())
 
 
+class ParallelStopTest(ServerCase):
+    pace = "1"
+
+    def test_stop_ends_every_attempt_of_a_parallel_run(self):
+        """Each running attempt is stopped and cleaned up, an attempt that waits its turn never starts,
+        and of several Stops at once only one signal reaches the run."""
+        text = console.set_value(self.trial.read_text(), "trial", "parallel", 2)
+        text = console.set_value(text, "trial", "repetitions", 3)
+        self.trial.write_text(text + '\n[[teardown]]\nrun = "sleep 1; echo cleaned"\n')
+        self.assertEqual(self.request("/api/start", {"plan": self.state()["plan"]["sha"]})[0], 202)
+        _until(lambda: sum(r["execute"]["status"] == "running" and bool(r["feed"]) for r in self.state()["runs"]) == 2, 60)
+        with ThreadPoolExecutor(4) as pool:
+            stops = list(pool.map(lambda _: self.request("/api/stop", {})[0], range(4)))
+        # A refused Stop is 409 while the run stops, 400 when it ended meanwhile (a slow machine).
+        self.assertEqual((stops.count(200), sum(s in (400, 409) for s in stops)), (1, 3), stops)
+        _until(lambda: self.state()["process"]["state"] == "idle", 30)
+        for run in ("demo-r1", "demo-r2"):
+            state = read_json(self.out() / "runs" / run / "state.json")
+            self.assertEqual((state["stages"]["execute"]["status"], state["teardown"]["status"]), ("interrupted", "ok"))
+        self.assertEqual(self.kinds().count("stop_requested"), 1)
+        self.assertFalse((self.out() / "runs" / "demo-r3" / "state.json").exists())
+        self.assertFalse((self.out() / ".lock").exists())
+
+
 class ProcessIdentityTest(DemoCase):
     def _sleeper(self, *argv):
         proc = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)", *argv], start_new_session=True,
@@ -707,14 +732,6 @@ class ProcessIdentityTest(DemoCase):
         self._journal_job(self._sleeper("not-it"))
         self.assertEqual(console.snapshot(self.trial)["process"]["state"], "idle")
         with self.assertRaisesRegex(console.ConsoleError, "no run is in progress"):
-            console.stop(self.trial, "user")
-
-    def test_stop_is_refused_for_parallel_runs(self):
-        text = console.set_value(self.trial.read_text(), "trial", "parallel", 2)
-        self.trial.write_text(text)
-        self._journal_job(self._sleeper("ajx", "run"))
-        self.assertEqual(console.snapshot(self.trial)["process"]["state"], "running")
-        with self.assertRaisesRegex(console.ConsoleError, "parallel"):
             console.stop(self.trial, "user")
 
     def test_ajx_run_refuses_a_plan_that_changed_after_approval(self):

@@ -1160,7 +1160,7 @@ func pendingStart(entries []M, ready M) any {
 	return nil
 }
 
-func processView(trial string, entries []M, job M, out string, ready M, parallel int) M {
+func processView(trial string, entries []M, job M, out string, ready M) M {
 	lock := lockInfo(out)
 	lastJob := last(entries, "job_started")
 	src := job
@@ -1168,7 +1168,7 @@ func processView(trial string, entries []M, job M, out string, ready M, parallel
 		src = lastJob
 	}
 	logName := util.MapOr(src)["log"]
-	view := M{"state": "idle", "stale_lock": lock != nil && util.Truthy(lock["same_host"]) && !util.Truthy(lock["alive"]), "parallel": parallel,
+	view := M{"state": "idle", "stale_lock": lock != nil && util.Truthy(lock["same_host"]) && !util.Truthy(lock["alive"]),
 		"log": logName, "log_tail": logTail(trial, logName, 40)}
 	if job != nil {
 		stop := last(entries, "stop_requested")
@@ -1364,11 +1364,7 @@ func snapshot(trial string, feedLimit int, skip map[int]bool) (M, error) {
 	journalProgress(trial, out, sp)
 	entries, _ = readEntries(trial, 0)
 	output := outputView(sp, out, runs)
-	parallel := util.Int(util.Get(sp, "trial", "parallel"), 1)
-	if parallel == 0 {
-		parallel = 1
-	}
-	process := processView(trial, entries, job, out, ready, parallel)
+	process := processView(trial, entries, job, out, ready)
 	started := false
 	for _, r := range runs {
 		if util.Truthy(r["has_state"]) {
