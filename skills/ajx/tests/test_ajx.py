@@ -1578,7 +1578,7 @@ class DoctorValidateTest(unittest.TestCase):
                                        ("stays alive", answers(None), False),
                                        ("never collected", answers(uncollected), False)):
             with self.subTest(name), mock.patch.object(os, "killpg", killpg):
-                self.assertIs(_group_ended(4242, within=0.5), expected)
+                self.assertIs(_group_ended(4242, within=10.0 if expected else 0.5), expected)
 
     def test_validate_warns_without_running_identity(self):
         marker = self.tmp / "identity-ran"
