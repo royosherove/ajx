@@ -421,6 +421,29 @@ def _failed_here(failure, output, first):
 
 
 def cmd_doctor(args):
+    """_doctor; TERM and HUP end what it waits for (a tool, docker) and remove its scratch folder, as Ctrl-C
+    does. One that ajx inherited as ignored stays ignored. The exit code stays the signal's."""
+    previous, got = {}, []
+
+    def stop(signum, frame):
+        got.append(signum)
+        (_hangup if signum == signal.SIGHUP else _interrupt)(signum, frame)
+    if threading.current_thread() is threading.main_thread():
+        for sig in (signal.SIGTERM, signal.SIGHUP):
+            if signal.getsignal(sig) is signal.SIG_DFL:
+                previous[sig] = signal.signal(sig, stop)
+    try:
+        return _doctor(args)
+    except KeyboardInterrupt:
+        if got:
+            return 128 + got[0]
+        raise
+    finally:
+        for sig, handler in previous.items():
+            signal.signal(sig, handler)
+
+
+def _doctor(args):
     offline = getattr(args, "offline", False)
     skipped, unchecked = [], []
     spec = specmod.load(args.trial) if args.trial else None

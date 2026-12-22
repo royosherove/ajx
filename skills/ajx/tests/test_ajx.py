@@ -1662,11 +1662,16 @@ class DoctorValidateTest(unittest.TestCase):
         trial = _trial(self.tmp, f'[auth.m]\ntype = "env"\nidentity_cmd = ["{who}"]\n'
                        '[adapters.plain]\nexecute = ["sh", "-c", "true"]\n',
                        '[[cells]]\nid = "f"\nharness = "plain"\nauth = "m"\n')
+        (self.tmp / "tool").mkdir()
         (self.tmp / "fakes").mkdir()
         _guard.fake_versions(self.tmp / "fakes")  # the reporter's claude: asked for its version only
         env = {**os.environ, "PATH": f"{self.tmp / 'fakes'}{os.pathsep}{os.environ['PATH']}"}
         cli = Path(__file__).resolve().parents[1] / "bin" / "ajx"
-        for stop in (signal.SIGTERM, signal.SIGHUP):
+        tool = _trial(self.tmp / "tool", '[environments.here]\nbackend = "local"\n'
+                      f'tools = [{{ name = "slow", argv = ["{who}"] }}]\n[auth.m]\ntype = "env"\n'
+                      '[adapters.plain]\nexecute = ["sh", "-c", "true"]\n',
+                      '[[cells]]\nid = "f"\nharness = "plain"\nauth = "m"\nenvironment = "here"\n')
+        for trial, stop in ((trial, signal.SIGTERM), (trial, signal.SIGHUP), (tool, signal.SIGTERM), (tool, signal.SIGHUP)):
             if signal.getsignal(stop) is signal.SIG_IGN:
                 continue  # run under nohup: doctor inherits the ignored signal, rightly
             pid_file.unlink(missing_ok=True)

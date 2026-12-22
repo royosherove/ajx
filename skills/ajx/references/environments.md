@@ -363,8 +363,8 @@ cleanup failures do not retain the worker environment when the teardown has no
 environment-located commands.
 
 A stop while `prepare` makes the container waits a few seconds for Docker. When Docker
-gives no answer, `run` and `status` name the container that it may still make, and the
-next run removes it.
+gives no answer, `run` and `status` name the container that it may still make. The next
+run removes it; right after such a stop that run first looks for it, for up to 30 seconds.
 
 Resume never recreates a missing container or silently repeats a task. Changing
 a recorded profile, cell or prompt requires a new output directory. A failed

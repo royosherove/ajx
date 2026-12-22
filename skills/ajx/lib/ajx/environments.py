@@ -117,7 +117,7 @@ import uuid
 from pathlib import Path, PurePosixPath
 
 from .base import Runner
-from .util import check_stop, env_name_matches, now
+from .util import check_stop, env_name_matches, now, stop_pressed
 
 
 _NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,63}\Z")
@@ -1891,9 +1891,9 @@ class EnvironmentRunner(Runner):
             if data is None:
                 # Docker never answered the request to make it, to this run or to one that was stopped a moment ago.
                 before = ((ctx.get("state") or {}).get("environment_cleanup") or {}).get("unanswered_at")
-                asked = before or time.time()
+                asked = min(before or math.inf, time.time())  # a clock that was set back must not make this wait long
                 while (before and not self._unanswered and not self._hurried and data is None
-                       and time.time() < asked + _LATE_CREATE):
+                       and not stop_pressed() and time.time() < asked + _LATE_CREATE):
                     time.sleep(1)
                     data = self._find(handle, ctx)
                 if data is None and (self._unanswered or before and time.time() < asked + _LATE_CREATE):

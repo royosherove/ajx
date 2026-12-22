@@ -1138,8 +1138,29 @@ class ContainerEnvironmentTest(TempTest):
         with mock.patch.object(envmod.time, "sleep", lambda seconds: engine.call(creates[0])):
             self.assertEqual(FakeRunner(profile(self.base), engine).release(ctx)["status"], "released")
         self.assertEqual(engine.containers, {})
-        ctx["state"]["environment_cleanup"]["unanswered_at"] -= envmod._LATE_CREATE
+        self.addCleanup(util.clear_stop)
+        util.request_stop()  # a stop while the rerun looks: it says so at once, and the next one looks again
+        self.assertIs(FakeRunner(profile(self.base), engine).release(ctx)["confirmed"], False)
+        util.clear_stop()
+        with self.assertRaises(KeyboardInterrupt):
+            with util.noted_stops():  # as the release stage does: the stop is held back, and seen
+                threading.Timer(0.2, _thread.interrupt_main).start()
+                begin = time.monotonic()
+                self.assertIs(FakeRunner(profile(self.base), engine).release(ctx)["confirmed"], False)
+                self.assertLess(time.monotonic() - begin, 10)
+        self.assertFalse(util.stop_pressed())
+        ctx["state"]["environment_cleanup"]["unanswered_at"] += 3600  # the clock was set back
+        self.assertLessEqual(self._looked(ctx, engine), envmod._LATE_CREATE + 1)
+        ctx["state"]["environment_cleanup"]["unanswered_at"] = time.time() - envmod._LATE_CREATE
         self.assertIs(FakeRunner(profile(self.base), engine).release(ctx)["confirmed"], True)
+
+    def _looked(self, ctx, engine):
+        clock = [time.time()]
+        begin = clock[0]
+        with mock.patch.object(envmod.time, "sleep", lambda seconds: clock.__setitem__(0, clock[0] + seconds)), \
+                mock.patch.object(envmod.time, "time", lambda: clock[0]):
+            FakeRunner(profile(self.base), engine).release(ctx)
+        return clock[0] - begin
 
     def test_a_stop_before_the_create_asks_docker_nothing_more(self):
         runner = FakeRunner(profile(self.base), self.engine)

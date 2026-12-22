@@ -1905,7 +1905,7 @@ func (r *EnvironmentRunner) release(ctx *plugin.Ctx) (util.M, error) {
 	if data == nil {
 		// Docker never answered the request to make it, to this run or to one that was stopped a moment ago.
 		asked, before := util.Num(util.Get(ctxState(ctx), "environment_cleanup", "unanswered_at"))
-		if r.unanswered && !before {
+		if asked = math.Min(asked, timeNow()); !before { // a clock that was set back must not make this wait long
 			asked = timeNow()
 		}
 		for before && !r.unanswered && r.hurried == 0 && data == nil && timeNow() < asked+lateCreate && ctx.Context().Err() == nil {

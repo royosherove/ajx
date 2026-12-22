@@ -145,6 +145,14 @@ def stop_requested():
     return _stop.is_set()
 
 
+_noting = []  # what each noted_stops() of the main thread that is open now has noted
+
+
+def stop_pressed():
+    """A stop came, also one that noted_stops() holds back: a wait that nothing depends on can end."""
+    return _stop.is_set() or any(_noting)
+
+
 def check_stop():
     """Raise KeyboardInterrupt once in a pool thread after request_stop(), as a signal does in the
     main thread, so a parallel attempt takes the same interruption path as a single one. Once only:
@@ -333,6 +341,7 @@ def noted_stops():
     TERM and HUP left at their default (ajx doctor) are noted too: the command is in a session of its
     own and would outlive ajx. The exit code stays the signal's."""
     noted, replaced = [], {}
+    main = threading.current_thread() is threading.main_thread()
 
     def noting(handler):
         def note(signum, frame):
@@ -348,8 +357,10 @@ def noted_stops():
         if noted:
             raise noted[0]
 
+    if main:
+        _noting.append(noted)
     try:
-        if threading.current_thread() is threading.main_thread():
+        if main:
             for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
                 handler = signal.getsignal(sig)
                 if callable(handler) or handler is signal.SIG_DFL:  # an ignored signal stays ignored
@@ -357,6 +368,8 @@ def noted_stops():
                     signal.signal(sig, noting(handler))
         yield raise_noted
     finally:
+        if main:
+            _noting.pop()
         if replaced:
             # Held back until every handler is back, so a stop cannot cut this short. Each step runs once.
             held = signal.pthread_sigmask(signal.SIG_BLOCK, replaced)
