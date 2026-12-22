@@ -1619,6 +1619,8 @@ class ConsoleScanTest(DemoCase):
         def kill(pid, sig):
             if sig == 0:
                 raise ProcessLookupError
+            if sig == signal.SIGCONT:
+                raise ProcessLookupError   # the first signal ended it
             sent.append(pid)
             if pid in answers:
                 raise answers[pid]
@@ -1927,27 +1929,37 @@ class ConsoleScanTest(DemoCase):
         self.assertEqual(sum(bool(info.get("started")) for info in infos), 1)
         self.assertEqual([p for p, _, t in console._scan_consoles() if console._in_folder(t, self.trial)], [infos[0]["pid"]])
 
-    def test_a_frozen_console_is_never_called_stopped(self):
-        pid = self._open()
-        own = console._SPAWNED[pid]
-        os.kill(pid, signal.SIGSTOP)
-        self.addCleanup(lambda: own.poll() is None and own.kill())
-        # A frozen console answers no ping and never ends: the test need not wait for either.
+    def test_a_frozen_console_is_stopped_or_replaced(self):
+        """On macOS a console of the Go CLI that got SIGTERM while it was frozen served on when it was resumed."""
+        def freeze():
+            pid = self._open()
+            own = console._SPAWNED[pid]
+            self.addCleanup(lambda: own.poll() is None and own.kill())
+            os.kill(pid, signal.SIGSTOP)
+            return own
+        # A frozen console answers no ping: the test need not wait for that.
+        ping = console._ping_identity
+        with mock.patch.object(console, "_ping_identity", lambda info, timeout=2: ping(info, 0.3)):
+            own = freeze()
+            self.assertTrue(console.stop_console(self.trial))
+            self.assertIsNotNone(own.poll())
+            own = freeze()
+            self.assertNotEqual(self._open(), own.pid)
+            self.assertIsNotNone(own.poll())
+
+    def test_a_console_that_ignores_the_signal_is_never_called_stopped(self):
+        proc = self._stand_in(self._script("deaf", "#!/bin/sh\ntrap '' TERM\n: > \"$0.ready\"\nread line\n"), "console", "serve",
+                              str(self.trial), "--port", "0")
+        _until(lambda: console._serves_trial(proc.pid, self.trial) and (self.tmp / "deaf" / "ajx.ready").exists(), 5)
+        self._server_file(self.trial, proc.pid)
+        want = f"not stopped: process {proc.pid} is a console of this trial and still runs after the signal."
         wait = console._await_end
-        for name, short in (("_ping_identity", lambda info, timeout=2: None), ("_await_end", lambda p, timeout: wait(p, 0.3))):
-            patch = mock.patch.object(console, name, short)
-            patch.start()
-            self.addCleanup(patch.stop)
-        with self.assertRaises(console.ConsoleError) as caught:
-            console.stop_console(self.trial)
-        self.assertIn(f"not stopped: process {pid} is a console of this trial and still runs", str(caught.exception))
-        with self.assertRaises(console.ConsoleError) as caught:
-            console.open_console(self.trial, open_browser=False)
-        self.assertIn(f"no new console was started, because one may still serve this trial: not stopped: process {pid} ",
-                      str(caught.exception))
-        os.kill(pid, signal.SIGCONT)
-        own.wait(10)
-        self.assertFalse(console.stop_console(self.trial))
+        with mock.patch.object(console, "_await_end", lambda pid, timeout: wait(pid, 0.3)):
+            with self.assertRaisesRegex(console.ConsoleError, re.escape(want)):
+                console.stop_console(self.trial)
+            with self.assertRaisesRegex(console.ConsoleError, "no new console was started, because .*" + re.escape(want)):
+                console.open_console(self.trial, open_browser=False)
+        self.assertIsNone(proc.poll())
 
     def test_stop_signals_only_consoles_of_exactly_this_trial(self):
         folder, me = self.trial.parent, os.geteuid()
