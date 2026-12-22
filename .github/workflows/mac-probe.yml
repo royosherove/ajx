@@ -9,7 +9,7 @@ jobs:
       fail-fast: false
       matrix:
         os: [macos-15, macos-15-intel]
-        part: [whole, sign-in]
+        part: [ajx-1, ajx-2, truth-1, truth-2]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 22
     steps:
@@ -26,11 +26,11 @@ jobs:
           python - <<'EOF'
           import faulthandler, os, signal, subprocess, sys, threading, time, unittest
           sys.path.insert(0, "skills/ajx/tests")
-          LIMIT = 150
+          LIMIT = 100
           class Named(unittest.TextTestResult):
               def startTest(self, test):
                   self.began = time.monotonic()
-                  print(f"{time.strftime('%H:%M:%S')} START {test.id()}", flush=True)
+                  self.name = test.id()
                   faulthandler.dump_traceback_later(LIMIT, exit=True)
                   self.watch = threading.Timer(LIMIT - 10, self.others, [test.id()]); self.watch.daemon = True; self.watch.start()
                   super().startTest(test)
@@ -40,7 +40,7 @@ jobs:
                   if took > 20: print(f"SLOW {took:.0f} s {test.id()}", flush=True)
                   super().stopTest(test)
               def others(self, name):
-                  print("HANG", name, flush=True)
+                  print("HANG", time.strftime("%H:%M:%S"), name, flush=True)
                   rows = [r.split(None, 5) for r in subprocess.run(["ps", "-axo", "pid,ppid,pgid,stat,etime,command"], capture_output=True, text=True).stdout.splitlines()[1:]]
                   mine, more = {str(os.getpid())}, True
                   while more:
@@ -51,13 +51,13 @@ jobs:
                   for pid in mine - {str(os.getpid())}:
                       out = subprocess.run(["sample", pid, "1", "-mayDie"], capture_output=True, text=True, timeout=30).stdout
                       print(f"SAMPLE {pid}", "\n".join(out.splitlines()[:70]), flush=True)
-          pattern = "test_*.py" if os.environ["PART"] == "whole" else "test_[er]*.py"
-          loops = 1
-          if os.environ["PART"] == "sign-in": pattern, loops = "test_sign_in_copy.py", 12
+          pattern, loops = {"ajx": "test_ajx.py", "truth": "test_check_truth.py"}[os.environ["PART"].split("-")[0]], 400
+          over = time.monotonic() + 960
           bad = 0
           for n in range(loops):
+              if time.monotonic() > over: break
               suite = unittest.defaultTestLoader.discover("skills/ajx/tests", pattern)
               got = unittest.TextTestRunner(resultclass=Named, stream=sys.stdout, verbosity=0, warnings="ignore").run(suite)
               bad += not got.wasSuccessful()
-          print("LOOPS", loops, "BAD", bad); sys.exit(bool(bad))
+          print("LOOPS", n, "BAD", bad); sys.exit(bool(bad))
           EOF
