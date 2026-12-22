@@ -33,12 +33,16 @@ _RCFILE = re.compile(r" --(?:rcfile|init-file) \S+", re.A)
 _FLAG_C = re.compile("-[A-Za-z]*c|--command(?:=.*)?")
 _SUDO = re.compile(r"(?: -[A-Za-z]*[ugpCDhRrtT] [^-\s]\S*| -\S+)*", re.A)
 _SUDO_SHELL = re.compile(" (?:-[A-Za-z]*[is]|--login|--shell)")
+# steps that start with one of these run what stands behind it
+LAUNCHERS = APART | {"exec", "command", "srun", "apptainer", "singularity", "distrobox", "toolbox"}
 # steps that only name a shell: `test -x /bin/bash`, `. init/bash`, `apt-get install zsh`
-NAMES_ONLY = {"eval", "source", ".", "test", "[", "[[", "if", "which", "type", "hash", "cd", "pushd", "export", "set",
-              "alias", "unset", "mkdir", "ls", "echo", "printf", "touch", "rm", "cp", "mv", "ln", "cat", "module", "chsh",
-              "install", "pull", "add"}
+NAMES_ONLY = {"eval", "source", "test", "if", "for", "which", "type", "hash", "cd", "pushd", "export", "set", "alias", "unset", "mkdir",
+              "ls", "echo", "printf", "touch", "rm", "cp", "mv", "ln", "cat", "module", "chsh", "install", "pull", "add", "dpkg", "rpm",
+              "pacman", "git", "make", "rsync", "grep"}
 _CLUSTER_C = re.compile("-[A-Za-z]*c[A-Za-z]*")
-_EVAL = re.compile(r"eval(?:[^;&|\n]*\$\{?[@*\w]|[^;&|\n]*\Z)")   # `eval "$@"`, not `eval "$(mise activate)"; ...`
+# `eval "$@"`, `eval` at the end, and `cmd="$*"; eval "$cmd"`; not `eval "$(mise activate)"; ...`
+_EVAL = re.compile(r"eval(?:[^;&|\n]*\$\{?[@*1-9]|[^;&|\n]*\Z)")
+_EVAL_SAVED = re.compile(r"=[\"']?\$\{?[@*](?s:.*)eval[^;&|\n]*\$", re.A)
 _TAKES_COMMAND = re.compile("-[A-Za-z]*c|-c[a-z]{1,2}|--run")
 _ONLY_OPTIONS = re.compile(_OPTIONS, re.A)
 # ssh's own options that take the next item as their value: `-p 22`, `-tp 22`
@@ -71,7 +75,7 @@ def _joins(word):
 def _joiners(item, first):
     if first:
         return int(_name(item) in JOINS)
-    return sum(_joins(w) and (w != "eval" or bool(_EVAL.search(item))) for w in _words(item))
+    return sum(_joins(w) and (w != "eval" or bool(_EVAL.search(_plain(item)) or _EVAL_SAVED.search(_plain(item)))) for w in _words(item))
 
 
 def _text(tail):
@@ -84,27 +88,40 @@ def _awaits(name, tail):
 
 def _starts_shell(step, k, operator):
     """Whether word k of this step starts a shell that reads its commands from standard input: `bash -s`, and before
-    an operator also `bash -l`, `su - x` and `sudo -i`. Not `test -x /bin/bash` or `eval "$(mise activate bash)"`."""
+    an operator also `bash -l`, `su - x` and `sudo -i`. None: ajx cannot tell (`conda run -n e bash &&`)."""
     name, tail = _name(step[k]), step[k + 1:]
-    shell = _is_shell(step[k]) and name not in USER_SHELLS
-    if shell and not _awaits(name, tail) and _READS.fullmatch(_text(tail)):
+    shell = _is_shell(step[k]) and name not in USER_SHELLS and not _awaits(name, tail)
+    if shell and _READS.fullmatch(_text(tail)):
         return True
-    if not operator or step[0].startswith("#"):
-        return False
-    if any(w in NAMES_ONLY for w in step[:k]) or (step[0] == "command" and step[1:2] in (["-v"], ["-V"])):
+    if not operator or step[0].startswith("#") or step[0] in (".", "[", "[[") or NAMES_ONLY & set(step[:k]) or (
+            step[0] == "command" and step[1:2] in (["-v"], ["-V"])):
         return False
     if name in ("sudo", "doas"):
-        return bool(_SUDO.fullmatch(_text(tail)) and _SUDO_SHELL.search(_text(tail)))
-    if name in ("su", "runuser", "newgrp"):
-        return not any(_FLAG_C.fullmatch(w) or _CLUSTER_C.fullmatch(w) for w in tail)
-    return shell and not _awaits(name, tail) and bool(_ONLY_OPTIONS.fullmatch(_text(tail)))
+        starts = _SUDO.fullmatch(_text(tail)) and _SUDO_SHELL.search(_text(tail))
+    elif name in ("su", "runuser", "newgrp"):
+        starts = not any(_FLAG_C.fullmatch(w) or _CLUSTER_C.fullmatch(w) for w in tail)
+    else:
+        starts = shell and _ONLY_OPTIONS.fullmatch(_text(tail))
+    return (True if k == 0 or _name(step[0]) in LAUNCHERS else None) if starts else False
+
+
+def _plain(text):
+    """text without `$(...)`."""
+    return re.sub(r"\$\([^()]*\)|`[^`]*`", " ", re.sub(r"\$\([^()]*\)", " ", text))
+
+
+def _command(words):
+    """words without what can stand before a command: `!`, `then`, `NAME=value`."""
+    while words and (words[0] in ("!", "then", "do", "else", "time") or re.match(r"[A-Za-z_]\w*=", words[0], re.A)):
+        words = words[1:]
+    return words
 
 
 def _steps(text):
     """The words of each step of a shell text. `$(...)` is left out, and a step with < or |, whose shell reads that:
     `bash -s < file`, `cmd | bash -s`."""
-    text = re.sub(r"\$\([^()]*\)|`[^`]*`", " ", re.sub(r"\$\([^()]*\)", " ", text))
-    return [[] if re.search("[<|]", part) else _words(part) for part in re.split(r"&&|\|\||[;\n]", text)]
+    text = re.sub("=[\"']", "=", _plain(text))
+    return [[] if re.search("[<|]", part) else _command(_words(part)) for part in re.split(r"&&|\|\||[;\n]", text)]
 
 
 def _is_shell(word):
@@ -142,15 +159,25 @@ class Prefix:
         remote = self.items if self.at is None or self.explicit is False else self._behind_host()
         texts = [" ".join(remote)]
         if remote is self.items and self.script is not None:
-            texts = [" ".join(self.items[:self.script]), self.items[self.script]]
-        self.reads = any(_starts_shell(step, k, i < len(steps) - 1) for text in texts for steps in [_steps(text)]
-                         for i, step in enumerate(steps) for k in range(len(step)))
+            texts = [" ".join(self.items[self.script + 1:]), " ".join(self.items[:self.script]), self.items[self.script]]
+        self.reads = self.may_read = ""   # the shell that would read the task text
+        for steps in map(_steps, texts):
+            for i, step in enumerate(steps):
+                for k, word in enumerate(step):
+                    starts = _starts_shell(step, k, i < len(steps) - 1)
+                    if starts:
+                        self.reads = self.reads or _name(word)
+                    elif starts is None:
+                        self.may_read = self.may_read or _name(word)
         # `ssh host $SHELL -c`: the line would need quoting twice if a shell reads it. `vagrant ssh box -c` is that
         # program's own option, and `nix develop -c` takes words
         end = _words(re.split(r"&&|[|;\n]", texts[-1])[-1])
+        end = _command(end)
+        end = end[end[:1] == ["exec"]:]
         while len(end) > 1 and _TAKES_COMMAND.fullmatch(end[-2]) and end[-1].startswith("-"):
             end = end[:-1]
-        nix = end and _name(end[0]) == "nix" and not any(_is_shell(w) or "SHELL" in w or "=" in w for w in end)
+        nix = end and _name(end[0]) == "nix" and not any(
+            _name(w.split("=")[-1]) in SHELLS or "SHELL" in w or _TAKES_COMMAND.fullmatch(w) for w in end[:-1])
         self.unclear = bool(self.at is not None and not awaits and not self.operator and not nix and end
                             and not all(w.startswith("-") for w in end[:-1])
                             and (_TAKES_COMMAND.fullmatch(end[-1]) or (end[-1] == "--command" and self.at == 0)))
@@ -176,7 +203,7 @@ class Prefix:
         """Why this prefix cannot be used, or ""."""
         apart = self.explicit is False
         if self.reads:
-            return ("runner.prefix ends in a shell that reads its commands from standard input, where the task text can be: "
+            return (f"runner.prefix starts a shell ({self.reads}) that reads its commands from standard input, where the task text can be: "
                     f"it would run as commands. Give that shell its command (bash -lc), or leave it out, for example {RIGHT}")
         if (self.script == len(self.items) - 1 and "$0" not in self.items[self.script]
                 and (self.at is None or self.at >= self.script)):
@@ -204,6 +231,9 @@ class Prefix:
 
     def warning(self):
         """What ajx cannot know about this prefix, or ""."""
+        if self.may_read:
+            return (f"ajx cannot tell whether runner.prefix starts {self.may_read} with nothing to run. That shell would read its "
+                    "commands from standard input, where the task text can be: give it its command (bash -lc)")
         rejoined = any("$*" in item for item in self.items)
         if not self.items or (self.joins and self.explicit is not False and not (rejoined and self.explicit is None)):
             return ""
