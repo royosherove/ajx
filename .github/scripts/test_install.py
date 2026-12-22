@@ -1,6 +1,7 @@
 """Offline installer regression tests; optionally exercise a real native package."""
 import errno
 import hashlib
+import importlib.util
 import io
 import json
 import os
@@ -637,6 +638,64 @@ else:
         finally:
             if trial.exists():
                 cli("console", "stop", str(trial))
+
+    def packaged_skill(self, dest):
+        """The skill as a package holds it: from the real package, or laid out by package_go.py with a
+        stand-in for the native program."""
+        if REAL_PACKAGE:
+            with tarfile.open(self.archive, "r:gz") as archive:
+                archive.extractall(self.root / "unpacked", filter="data")
+            shutil.copytree(self.root / "unpacked" / f"ajx-{TARGET}" / "skill", dest)
+            return
+        spec = importlib.util.spec_from_file_location("package_go", ROOT / ".github/scripts/package_go.py")
+        package_go = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(package_go)
+        native = self.root / "native"
+        native.write_bytes(b"\x7fELF\x00not python")
+        native.chmod(0o755)
+        package_go.skill_folder(dest, native)
+
+    def test_the_packaged_python_launcher_starts_itself(self):
+        """bin/ajx is the native program in a package. The Python launcher beside it must start its
+        console, and the runs of that console, with itself; and its hints must name it."""
+        for name in ("skill", "my skill"):
+            with self.subTest(name=name):
+                skill, trial = self.root / name, self.root / f"trial of {name}"
+                self.packaged_skill(skill)
+                launcher = skill / "bin/ajx-python"
+                link = self.root / f"py link {name}"   # its name says nothing of ajx
+                link.symlink_to(launcher)
+                pids = []
+
+                def cli(program, *args, ok=True):
+                    result = subprocess.run([*program, *args], cwd=self.home, env=self.env,
+                                            text=True, capture_output=True, timeout=120)
+                    pids.extend(int(n) for n in re.findall(r"\(pid (\d+)\)", result.stdout))
+                    if ok:
+                        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                    return result.stdout
+                python, linked = [sys.executable, str(launcher)], [sys.executable, str(link)]
+                try:
+                    opened = cli(linked, "console", "demo", str(trial), "--no-open")
+                    self.assertIn("ajx-python", opened)
+                    self.assertNotIn("with: ajx ", opened)
+                    listed = [python] + ([[str(skill / "bin/ajx")]] if REAL_PACKAGE else [])
+                    for program in listed:
+                        found = [c for c in json.loads(cli(program, "console", "list", "--json"))
+                                 if Path(c["trial"]).parent == trial.resolve()]
+                        self.assertEqual([c["pid"] for c in found], pids[:1])
+                    plan = json.loads(cli(python, "console", "state", str(trial)))["plan"]["short"]
+                    started = cli(python, "console", "start", str(trial), "--plan", plan, "--quote", "yes",
+                                  "--accept-warnings")
+                    self.assertIn("ajx-python run ", started.replace("'", ""))
+                    deadline = time.monotonic() + 90
+                    while "report ready" not in (state := cli(python, "console", "since", str(trial))):
+                        self.assertLess(time.monotonic(), deadline, state)
+                        time.sleep(1)
+                finally:
+                    stopper = [str(skill / "bin/ajx")] if REAL_PACKAGE else python
+                    stopped = cli(stopper, "console", "stop", str(trial), ok=False)
+                self.assertIn("console stopped", stopped)
 
     def make_home(self, files):
         for name, body in files.items():

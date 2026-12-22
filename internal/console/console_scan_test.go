@@ -124,7 +124,10 @@ func TestListTakesOnlyThisUsersRealConsoles(t *testing.T) {
 		// Started with `console open --foreground`:
 		fmt.Sprintf("  105 %5d S+   00:12 /usr/local/bin/ajx console serve /w/fg/trial.toml --port 0 --foreground", me),
 		fmt.Sprintf("  106 %5d S+   00:12 /usr/bin/python3 /s/bin/ajx console serve /w/fg open/trial.toml --port 7002 --foreground --open", me),
+		// The Python launcher of a release package:
+		fmt.Sprintf("  107 %5d S    00:11 /usr/bin/python3 -B /s/bin/ajx-python console serve /w/packaged/trial.toml --port 0", me),
 		// Not consoles of this user:
+		fmt.Sprintf("  223 %5d S    00:21 vim /s/bin/ajx-python console serve /w/edited/trial.toml", me),
 		fmt.Sprintf("  201 %5d S    00:13 /usr/local/bin/ajx console serve /w/theirs/trial.toml --port 0", other),
 		fmt.Sprintf("  202 %5d S    00:14 bash -c ajx console serve /w/wrapped/trial.toml --port 0; echo done", me),
 		fmt.Sprintf("  203 %5d S    00:15 /bin/sh -c cd /w && /usr/local/bin/ajx console serve /w/wrapped/trial.toml --port 0", me),
@@ -153,7 +156,7 @@ func TestListTakesOnlyThisUsersRealConsoles(t *testing.T) {
 	}
 	cannedPS(t, strings.Join(rows, "\n")+"\n")
 	got := mustList(t)
-	if pids := pidsOf(got); !reflect.DeepEqual(pids, []int{101, 102, 103, 104, 105, 106}) {
+	if pids := pidsOf(got); !reflect.DeepEqual(pids, []int{101, 102, 103, 104, 105, 106, 107}) {
 		t.Fatalf("listed %v", pids)
 	}
 	if got[4]["trial"] != "/w/fg/trial.toml" || got[5]["trial"] != "/w/fg open/trial.toml" {

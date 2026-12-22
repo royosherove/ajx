@@ -1321,22 +1321,20 @@ type psConsole struct {
 }
 
 // consoleArgv reports whether command is, word for word, how a console server
-// is started: a program named ajx, alone or as the script file of a Python,
-// and then `console serve`. A shell wrapper, an editor or a search that only
-// shows those words is not, and neither is a Python module (`-m ajx`).
+// is started: a program named ajx, alone or as the script file of a Python
+// (ajx-python in a release package), and then `console serve`. A shell
+// wrapper, an editor or a search that only shows those words is not, and
+// neither is a Python module (`-m ajx`).
 func consoleArgv(command string) bool {
 	head, _, ok := strings.Cut(" "+command+" ", " console serve ")
 	words := strings.Fields(head)
 	n := len(words)
-	if !ok || n == 0 {
+	if !ok || n == 0 || strings.HasSuffix(words[n-1], "/") {
 		return false
 	}
-	// A release keeps its Python program as bin/ajx-python.
-	if name := filepath.Base(words[n-1]); (name != "ajx" && name != "ajx-python") || strings.HasSuffix(words[n-1], "/") {
-		return false
-	}
-	if n == 1 {
-		return true
+	name := filepath.Base(words[n-1])
+	if n == 1 || name != "ajx-python" && name != "ajx" {
+		return n == 1 && name == "ajx"
 	}
 	if !strings.Contains(words[n-1], "/") || !strings.HasPrefix(strings.ToLower(filepath.Base(words[0])), "python") {
 		return false

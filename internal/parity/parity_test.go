@@ -312,7 +312,7 @@ func TestParityBrandedHelp(t *testing.T) {
 }
 
 func TestParityInit(t *testing.T) {
-	for _, harness := range []string{"claude-code", "codex", "kiro-cli"} {
+	for _, harness := range []string{"claude-code", "codex", "kiro-cli", "copilot-cli"} {
 		base := t.TempDir()
 		py, gov := filepath.Join(base, "py", "My Trial"), filepath.Join(base, "go", "My Trial")
 		rp := runCLI(t, "py", base, "init", py, "--product", "example", "--harness", harness)
