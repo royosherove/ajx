@@ -759,7 +759,7 @@ func SimulatedNotice(run M) string {
 // ReviewNotice names a simulated run and warns about an incomplete review, failed extraction or unconfirmed cleanup.
 func ReviewNotice(run, data M) string {
 	var b strings.Builder
-	b.WriteString(SimulatedNotice(run))
+	b.WriteString(SimulatedNotice(run) + changedNotice(run["changed_since_this_run"]))
 	if pyfmt.Equal(run["review_status"], "incomplete") {
 		b.WriteString(`<div class="notice bad"><strong>Review incomplete.</strong> The journey or extraction is missing. ` +
 			`The number of asks cannot establish a clean result.</div>`)
@@ -775,6 +775,20 @@ func ReviewNotice(run, data M) string {
 			`Inspect this run’s <a href="teardown.json">teardown record</a>.</div>`)
 	}
 	return b.String() + EnvironmentCleanupNotice(run, "")
+}
+
+// ChangedSince and ChangedSinceHelp frame the files that changed after the
+// attempts of a report were made.
+const (
+	ChangedSince     = "Changed since these runs:"
+	ChangedSinceHelp = "The results are from before that change, and the worker or a check may depend on it. To check today's files and settings, run in a new output directory."
+)
+
+func changedNotice(files any) string {
+	if !util.Truthy(files) {
+		return ""
+	}
+	return `<div class="notice bad"><strong>` + ChangedSince + `</strong> ` + Esc(files) + `. ` + ChangedSinceHelp + `</div>`
 }
 
 // EmptyRegister explains an empty ask register.
@@ -1453,6 +1467,9 @@ func MatrixBody(spec M, rows, cells []M, consistency M, registers map[string]M, 
 			fmt.Sprintf(`<p>%d runs across %d configurations</p></div>`, len(rows), len(cells))+
 			`<p class="section-intro">Read the requested changes side by side. Each column retains its product version, `+
 			`agent, evidence status, and measured costs.</p>`)
+	}
+	if notice := changedNotice(consistency["changed_since_these_runs"]); notice != "" {
+		out = append(out, notice)
 	}
 	if !util.Truthy(consistency["wall_clock_comparable"]) {
 		out = append(out, `<div class="notice warn"><strong>Concurrent runs.</strong> Run times are shown for context and cannot be compared.</div>`)
