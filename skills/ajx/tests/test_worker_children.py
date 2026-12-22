@@ -380,6 +380,7 @@ class RerunTest(unittest.TestCase):
         if not LINUX:  # the child in a session of its own stays, and ajx says so
             self.assertIn(f"may still run: {first[1]} (", state["worker_cleanup"]["reason"])
             self.assertIn(f"may still run: {first[1]} (", done.stdout + done.stderr)
+            self.assertIn("There may be others that ajx did not see", state["worker_cleanup"]["reason"])
         self.assertEqual(state["stages"]["execute"]["status"], "interrupted")
         self.assertEqual(state["worker_cleanup"]["confirmed"], LINUX)
         self.assertEqual(_pids(self.pids), first, "the task must not run again")

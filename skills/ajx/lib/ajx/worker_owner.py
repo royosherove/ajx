@@ -704,7 +704,8 @@ def unproven_reason(path):
         left = []
     if left:
         return ("the worker's process group has ended, but these processes that it started may still run: "
-                f"{', '.join(left)}. ajx does not end them on this system: end them yourself if you do not need them")
+                f"{', '.join(left)}. ajx does not end them on this system: end them yourself if you do not need them. "
+                "There may be others that ajx did not see")
     return ("the worker's process group has ended; ajx saw no other process of the worker, and cannot prove that "
             "there is none")
 

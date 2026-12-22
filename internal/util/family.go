@@ -579,7 +579,8 @@ func UnprovenReason(record string) string {
 	var rec ProcessRecord
 	if readProcessJSON(record, &rec) == nil && len(rec.Left) > 0 {
 		return "the worker's process group has ended, but these processes that it started may still run: " +
-			strings.Join(rec.Left, ", ") + ". ajx does not end them on this system: end them yourself if you do not need them"
+			strings.Join(rec.Left, ", ") + ". ajx does not end them on this system: end them yourself if you do not need them. " +
+			"There may be others that ajx did not see"
 	}
 	return "the worker's process group has ended; ajx saw no other process of the worker, and cannot prove that there is none"
 }
