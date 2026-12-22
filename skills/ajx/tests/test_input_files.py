@@ -136,7 +136,17 @@ class InputFilesTest(unittest.TestCase):
         (self.root / "notes.md").write_text("a neighbour")   # moves the folder's own time
         self.assertEqual((self.since().changed, self.since().unsure),
                          ([], ["expected.csv (was different when a run ended)", "hint.txt (was there when a run ended)",
-                               "notes.md (new)", "old.out (gone while the attempts ran)", "password.txt (new)"]))
+                               "notes.md (new)", "old.out (gone while the attempts ran)",
+                               "password.txt (new while the attempts ran)"]))
+        (self.root / "password.txt").unlink()
+        self.assertIn("password.txt (was there when a run ended)", self.since().unsure)
+
+    def test_names_of_secrets(self):
+        for name in (".env", ".env.local", "prod.env", "dbpassword.txt", "accessToken.json", "a/api-key.txt", "tls.key.bak",
+                     "pass.txt", "id_rsa", "server.pem", "auth.json"):
+            self.assertTrue(inputfiles._secret_file(name), name)
+        for name in ("tokenizer.py", "passing.csv", "test_passes.py", "bypass.json", "secretary.md", "keys.json"):
+            self.assertFalse(inputfiles._secret_file(name), name)
 
     def test_a_changed_setting_is_refused_and_its_value_is_kept_nowhere(self):
         secret = "hunter" + "2"

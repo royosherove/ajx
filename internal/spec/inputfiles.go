@@ -615,9 +615,9 @@ func (c *InputCheck) compareFiles(r inputRoot, base, fixture string, own map[str
 		case !there:
 			what = " (gone)"
 		}
-		endMark := mark // "" when it is gone, or has a secret's name and there is no key
+		endMark := mark // "keyed" for a secret's name when there is no key
 		if there && secretFile(key) && !strings.HasPrefix(mark, "keyed") {
-			if endMark = ""; key256 != "" {
+			if endMark = "keyed"; key256 != "" {
 				endMark = sealMark(key256, key, mark)
 			}
 		}
@@ -625,13 +625,14 @@ func (c *InputCheck) compareFiles(r inputRoot, base, fixture string, own map[str
 			if c.ended == nil {
 				c.ended = M{}
 			}
-			if endMark != "" {
+			if there {
 				c.ended[r.label+"/"+key] = []any{endMark, kind}
-			} else if !there {
+			} else {
 				c.ended[r.label+"/"+key] = []any{nil, kind}
 			}
 		}
-		asItEnded := len(ended) == 2 && ended[1] == "unsure" && (there && ended[0] == any(endMark) || !there && ended[0] == nil)
+		asItEnded := len(ended) == 2 && ended[1] == "unsure" && (!there && ended[0] == nil || there && (ended[0] == any(endMark) ||
+			strings.HasPrefix(util.S(ended[0]), "keyed") && (key256 == "" || ended[0] == "keyed"))) // cannot be compared
 		switch {
 		case then && there && util.Contains(opened, key):
 			c.Unsure = append(c.Unsure, show(key)+" (written while a run began)")
@@ -690,8 +691,8 @@ func secretFile(key string) bool {
 	return secretName.MatchString(strings.ToLower(key[strings.LastIndex(key, "/")+1:]))
 }
 
-var secretName = regexp.MustCompile(`(^|[^a-z])(secrets?|tokens?|credentials?|api[_-]?keys?|passwords?|passwd|pgpass|netrc|npmrc|pypirc|envrc|id_rsa|id_ed25519)([^a-z]|$)` +
-	`|\.(key|pem|env)$|^\.env\.|^auth\.json$`)
+var secretName = regexp.MustCompile(`(secrets?|tokens?|credentials?|api[_-]?keys?|passwords?|passwd|passphrase|pgpass|netrc|npmrc|pypirc|envrc|id_rsa|id_ed25519)([^a-z]|$)` +
+	`|\.(key|pem|env)(\.|$)|^pass\.|^auth\.json$`)
 
 func sealMark(key, name, mark string) string {
 	return "keyed " + keyedDigest(key, "file\x00"+name+"\x00"+mark)
@@ -718,6 +719,11 @@ func (c *InputCheck) Save(sp M) error {
 		}
 		newKey := util.MapOr(c.Record["settings"])["key"] != settings["key"]
 		if newKey { // the old one is gone: compared with today's file from now on, and named as that
+			for _, end := range util.MapOr(record["during"]) {
+				if end := util.List(end); len(end) == 2 && strings.HasPrefix(util.S(end[0]), "keyed") {
+					end[0] = "keyed"
+				}
+			}
 			for label, files := range util.MapOr(record["files"]) {
 				for name, mark := range util.MapOr(files) {
 					if now := util.S(util.MapOr(today[label])[name]); key != "" && now != "" && strings.HasPrefix(util.S(mark), "keyed") {

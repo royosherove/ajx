@@ -88,8 +88,10 @@ class InputCheck:
                 lost = {f"{label}/{name}": ["", _LOST_KEY] for label, files in record["files"].items() if key
                         for name, mark in _dict(files).items()
                         if str(mark).startswith("keyed") and name in (today.get(label) or {})}
-                if lost:
-                    record["during"] = {**_dict(record.get("during")), **lost}
+                during = {name: ["keyed", end[1]] if isinstance(end, list) and len(end) == 2
+                          and str(end[0]).startswith("keyed") else end for name, end in _dict(record.get("during")).items()}
+                if during or lost:
+                    record["during"] = {**during, **lost}
                 record["files"] = {label: {
                     name: _seal(key, name, today[label][name]) if key and str(mark).startswith("keyed")
                     and name in (today.get(label) or {}) else mark
@@ -460,22 +462,22 @@ def _compare_files(c, label, root, today, seen, base, fixture, own, times):
         before_checks = content and not starting and label == "trial" and times.before_checks(at)
         log = _log_file(os.path.basename(key)) and not only
         what = "new" if not then else "changed" if there else "gone"
-        end, noted = [mark if there else None], True
+        end = [mark if there else None]
         if there and _secret_file(key) and not mark.startswith("keyed"):
-            end, noted = [_seal(secret, key, mark) if secret else ""], bool(secret)
+            end = [_seal(secret, key, mark) if secret else "keyed"]
+        as_it_ended = bool(ended) and ended[1] == "unsure" and (
+            ended[0] == end[0] or there and str(ended[0]).startswith("keyed") and (not secret or ended[0] == "keyed"))
         if then and there and key in opened:
             c.unsure.append(f"{name} (written while a run began)")
         elif then and there and log and _grown(old, real):
             c.unsure.append(f"{name} (longer)")
         elif then and there and _same_ends(old, mark):
             c.unsure.append(f"{name} (too big to compare whole; its time changed)")
-        elif by_command or before_checks or ended == [*end, "unsure"]:
-            if noted:
-                c.ended[f"{label}/{key}"] = [*end, "unsure"]
+        elif by_command or before_checks or as_it_ended:
+            c.ended[f"{label}/{key}"] = [*end, "unsure"]
             c.unsure.append(f"{name} ({what} while the attempts ran)")
         elif then or only or not log and _in_held_folder(key, held):
-            if noted:
-                c.ended[f"{label}/{key}"] = [*end, "changed"]
+            c.ended[f"{label}/{key}"] = [*end, "changed"]
             c.changed.append(f"{name} ({what})")
         else:
             c.unsure.append(f"{name} ({what})")
@@ -514,8 +516,8 @@ def _same_ends(a, b):
     return len(y) >= 4 and x[1] == y[2]
 
 
-_SECRET_NAME = re.compile(r"(^|[^a-z])(secrets?|tokens?|credentials?|api[_-]?keys?|passwords?|passwd|pgpass|netrc|npmrc|pypirc"
-                          r"|envrc|id_rsa|id_ed25519)([^a-z]|\Z)|\.(key|pem|env)\Z|^\.env\.|^auth\.json\Z")
+_SECRET_NAME = re.compile(r"(secrets?|tokens?|credentials?|api[_-]?keys?|passwords?|passwd|passphrase|pgpass|netrc|npmrc|pypirc"
+                          r"|envrc|id_rsa|id_ed25519)([^a-z]|\Z)|\.(key|pem|env)(\.|\Z)|^pass\.|^auth\.json\Z")
 _LOST_KEY = "key lost"   # the file's digest was made again with a new key, without a comparison
 
 
