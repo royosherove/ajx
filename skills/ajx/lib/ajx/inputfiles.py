@@ -18,6 +18,7 @@ import secrets
 import stat
 import time
 import tomllib
+import unicodedata
 from pathlib import Path
 
 from . import spec as specmod
@@ -63,7 +64,7 @@ class InputCheck:
         settings, key = _settings_record(spec, True, secret or bool(keyed))
         record = {**self.now, "settings": settings}
         if self.record is not None:
-            record.update({name: self.record.get(name) for name in ("files", "opened", "recorded_at")})
+            record.update({name: self.record.get(name) for name in ("files", "opened", "recorded_at", "preflights")})
             # A cell that is out of the plan today can come back.
             settings["cells"] = {**_dict(_dict(self.record.get("settings")).get("cells")), **settings["cells"]}
         elif secret:
@@ -135,7 +136,9 @@ def _log_file(name):
 
 def _never_input(name):
     """Files of tools and editors, which no person means as an input."""
-    return (name in (".git", ".DS_Store", ".pytest_cache") or name.endswith((".swp", "~"))
+    return (name in (".git", ".DS_Store", ".pytest_cache", ".idea", ".vscode")
+            or name in (".lock", "matrix-plan.json.tmp")   # another trial's output folder, just being made
+            or name.endswith((".swp", "~"))
             or name.startswith(".") and name.endswith(".tmp"))   # the console's, while it saves
 
 
@@ -225,6 +228,8 @@ def _settings_key(trial_file, create):
         return read()
     try:
         folder.mkdir(mode=0o700, exist_ok=True)
+        if not (folder / ".gitignore").exists():
+            (folder / ".gitignore").write_text("*\n", encoding="ascii")   # the key must not be committed beside the digests
         try:
             fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
         except FileExistsError:
@@ -386,7 +391,7 @@ def _compare_files(c, label, root, today, seen, base, fixture, own, times):
         starting = bool(fixture) and specmod._inside(path, fixture)
         only = starting and not specmod._inside(base, fixture)   # a folder of starting files and nothing else
         real, info = seen.get(key, (path, None))
-        if not there and os.path.realpath(path) in own or there and _other_trial(real):
+        if not there and os.path.realpath(path) in own or there and not only and _other_trial(real):
             continue   # ajx writes there now, or it belongs to another trial
         at = _changed_at(info) if there else _folder_time(path)
         content = not then or not there or old.removesuffix(" x") != mark.removesuffix(" x")
@@ -395,8 +400,7 @@ def _compare_files(c, label, root, today, seen, base, fixture, own, times):
         log = _log_file(os.path.basename(key)) and not only
         what = "new" if not then else "changed" if there else "gone"
         if then and there and key in opened and _grown(old, real):
-            if not log:
-                c.unsure.append(f"{name} (longer)")
+            c.unsure.append(f"{name} (longer)")
         elif then and there and log and _grown(old, real):
             c.unsure.append(f"{name} (longer)")
         elif then and there and _same_ends(old, mark):
@@ -412,7 +416,7 @@ def _compare_files(c, label, root, today, seen, base, fixture, own, times):
 
 
 def _texts(value):
-    return [v for v in value if isinstance(v, str)] if isinstance(value, list) else []
+    return [v for v in value if isinstance(v, str) and "\0" not in v] if isinstance(value, list) else []
 
 
 def _folder_time(path):
@@ -466,6 +470,19 @@ def note_own_files(spec, paths):
         pass   # a missing note only means one more file is named
 
 
+def note_preflights(spec, start, end):
+    """Record when `ajx doctor` ran the trial's preflight commands: they can write files, as they do in a run."""
+    path = Path(spec["trial"]["output_dir"]) / INPUTS_FILE
+    try:
+        record = _dict(read_json(path, {}))
+        if record and spec["preflight"]:
+            known = record.get("preflights")
+            record["preflights"] = [*(known if isinstance(known, list) else []), [start, end]][-50:]
+            write_json(path, record)
+    except (OSError, ValueError, TypeError):
+        pass
+
+
 def _in_held_folder(key, held):
     """A new file where files were before (cases/new.json) can be one a check picks up. Tools put theirs in
     folders whose name starts with a dot."""
@@ -508,12 +525,24 @@ class _CommandTimes:
     def __init__(self, out, recorded_at):
         self.windows, self.first_verify = [], None   # None: no attempt has a verdict
         self.recorded = self._time(recorded_at)
+        preflights = _dict(self._load(out / INPUTS_FILE)).get("preflights")
+        for window in preflights if isinstance(preflights, list) else []:
+            if isinstance(window, list) and len(window) == 2:
+                self._add(*window)
         for run in (out / "runs").glob("*"):
             if (run / "verify.json").exists():
                 window = _dict(_dict(self._load(run / "verify.json")).get("window"))
                 self._add(window.get("start"), window.get("end"))
                 start = self._time(window.get("start")) or 0
                 self.first_verify = start if self.first_verify is None else min(start, self.first_verify)
+            # A stage that was cut short has no such file; its marks say when it ran.
+            stages = _dict(_dict(self._load(run / "state.json")).get("stages"))
+            for name in ("prepare", "verify", "teardown"):
+                stage = _dict(stages.get(name))
+                if stage.get("status") == "running":   # now, or until ajx was killed
+                    self._add(stage.get("at"), "9999-01-01T00:00:00Z")
+                else:
+                    self._add(stage.get("started_at"), stage.get("at"))
             for name in ("preflight.json", "setup.json", "teardown.json"):
                 results = self._load(run / name)
                 for res in results if isinstance(results, list) else []:
@@ -551,5 +580,5 @@ class _CommandTimes:
 def listing(names):
     """Names for one line: the first five, then how many more."""
     text = ", ".join(names[:5])
-    return ("".join("?" if ord(ch) < 32 or 127 <= ord(ch) < 160 else ch for ch in text)
+    return ("".join("?" if unicodedata.category(ch) in ("Cc", "Cf", "Cs") else ch for ch in text)
             + (f" and {len(names) - 5} more" if len(names) > 5 else ""))

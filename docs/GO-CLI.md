@@ -758,7 +758,7 @@ changed is no change.
 | ajx only names it, or does not see it | |
 |---|---|
 | a new file elsewhere (notes beside `trial.toml`, a saved output), a new or longer `*.log`, a file that the trial's own commands changed while they ran, and one that changed after the start and before the first check | one line, "ajx cannot tell whether these files matter"; the run goes on |
-| ajx's own folders and files, `.git`, `__pycache__`, `.pytest_cache`, editor files, another trial's `trial.toml` | never a change |
+| ajx's own folders and files, `.git`, `__pycache__`, `.pytest_cache`, `.idea`, `.vscode`, editor backup files, another trial's `trial.toml` | never a change |
 | a file outside the trial folder and the fixture that no link there leads to; the product itself when it is installed elsewhere; an `[auth]` table | not seen: use a new output folder yourself |
 | a folder with more than 100000 files; the middle of a file over 64 MB | said in one line |
 | attempts made by an older ajx | said once, by the next run; compared from then on |

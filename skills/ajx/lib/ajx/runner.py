@@ -525,7 +525,9 @@ class Run:
         return self.status(stage) == "done"
 
     def mark(self, stage, status, **extra):
-        self.state["stages"][stage] = {"status": status, "at": now(), **extra}
+        before = self.state["stages"].get(stage) or {}
+        started = {"started_at": before.get("at")} if before.get("status") == "running" else {}
+        self.state["stages"][stage] = {"status": status, "at": now(), **started, **extra}
         self.save()
         try:
             self.log(f"[{self.run_id}] stage {stage}: {status}")

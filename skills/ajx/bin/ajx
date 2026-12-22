@@ -45,7 +45,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
 
 from ajx import __version__, console as consolemod, envcheck, export as exportmod, export_issue as issuemod, inputfiles, plugins, render, runner, spec as specmod  # noqa: E402,E501
 from ajx.base import probe_failure, unchecked_probe  # noqa: E402
-from ajx.util import child_env, parse_ts, read_json  # noqa: E402
+from ajx.util import child_env, now, parse_ts, read_json  # noqa: E402
 from ajx.branding import banner  # noqa: E402
 
 TRIAL_TEMPLATE = '''# AJX trial file. Everything the matrix needs, in one place. See examples/trial.toml.
@@ -571,7 +571,10 @@ def _doctor_cells(spec, tmp, skipped=None):
                 if differs:
                     print("    WARNING this differs from the worker's tool shell identity: verify and teardown act as a "
                           "different identity than the agent and may not see what it created")
-        for rec in envcheck.run_preflight(spec["preflight"], ws, group["env"]):
+        started = now()
+        records = envcheck.run_preflight(spec["preflight"], ws, group["env"])
+        inputfiles.note_preflights(spec, started, now())
+        for rec in records:
             print(f"    preflight {rec['name']}: " + ("ok" if rec["passed"] else f"FAILED ({envcheck.preflight_failure(rec)})"))
             ok &= rec["passed"]
     return ok

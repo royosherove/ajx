@@ -185,7 +185,8 @@ func logFile(name string) bool { return strings.HasSuffix(name, ".log") || name 
 
 // neverInput: files of tools and editors, which no person means as an input.
 func neverInput(name string) bool {
-	return name == ".git" || name == ".DS_Store" || name == ".pytest_cache" ||
+	return util.Contains([]string{".git", ".DS_Store", ".pytest_cache", ".idea", ".vscode"}, name) ||
+		name == ".lock" || name == "matrix-plan.json.tmp" || // another trial's output folder, just being made
 		strings.HasSuffix(name, ".swp") || strings.HasSuffix(name, "~") ||
 		strings.HasPrefix(name, ".") && strings.HasSuffix(name, ".tmp") // the console's, while it saves
 }
@@ -307,6 +308,10 @@ func settingsKey(trialFile string, create bool) string {
 		return ""
 	}
 	_ = os.Mkdir(dir, 0o700)
+	if f, err := os.OpenFile(filepath.Join(dir, ".gitignore"), os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644); err == nil {
+		_, _ = f.WriteString("*\n") // the key must not be committed beside the digests
+		f.Close()
+	}
 	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
 	if errors.Is(err, fs.ErrExist) {
 		for range 10 { // another run is writing it now
@@ -551,7 +556,7 @@ func (c *InputCheck) compareFiles(r inputRoot, base, fixture string, own map[str
 		switch {
 		case !there && own[Resolve(path)]:
 			continue // ajx writes there now
-		case there && otherTrial(f.path):
+		case there && !only && otherTrial(f.path):
 			continue
 		case there:
 			at = changedAt(f.info)
@@ -571,9 +576,7 @@ func (c *InputCheck) compareFiles(r inputRoot, base, fixture string, own map[str
 		}
 		switch {
 		case then && there && util.Contains(opened, key) && grown(old, f.path):
-			if !log {
-				c.Unsure = append(c.Unsure, show(key)+" (longer)")
-			}
+			c.Unsure = append(c.Unsure, show(key)+" (longer)")
 		case then && there && log && grown(old, f.path):
 			c.Unsure = append(c.Unsure, show(key)+" (longer)")
 		case then && there && sameEnds(old, mark):
@@ -648,7 +651,7 @@ func (c *InputCheck) Save(sp M) error {
 	settings, key := settingsRecord(sp, true, secret || keyed)
 	record["settings"] = settings
 	if c.Record != nil {
-		for _, name := range []string{"files", "opened", "recorded_at"} {
+		for _, name := range []string{"files", "opened", "recorded_at", "preflights"} {
 			record[name] = c.Record[name]
 		}
 		// A cell that is out of the plan today can come back.
@@ -697,6 +700,19 @@ func NoteOwnFiles(sp M, paths []string) {
 	}
 	record["ajx_files"] = list
 	_ = util.WriteJSON(filepath.Join(out, InputsFile), record) // a missing note only means one more file is named
+}
+
+// NotePreflights records when `ajx doctor` ran the trial's preflight commands:
+// they can write files, as they do in a run.
+func NotePreflights(sp M, from, to string) {
+	path := filepath.Join(util.S(util.Get(sp, "trial", "output_dir")), InputsFile)
+	record := util.ReadMap(path)
+	if len(record) == 0 || len(util.List(sp["preflight"])) == 0 {
+		return
+	}
+	list := append(util.List(record["preflights"]), []any{from, to})
+	record["preflights"] = list[max(0, len(list)-50):]
+	_ = util.WriteJSON(path, record)
 }
 
 func dirOf(key string) string {
@@ -768,6 +784,11 @@ func readCommandTimes(out, recordedAt string) *commandTimes {
 			t.windows = append(t.windows, [2]time.Time{a.Add(-25 * time.Millisecond), b.Add(time.Millisecond)})
 		}
 	}
+	for _, w := range util.List(util.ReadMap(filepath.Join(out, InputsFile))["preflights"]) {
+		if w := util.List(w); len(w) == 2 {
+			add(w[0], w[1])
+		}
+	}
 	dirs, _ := filepath.Glob(filepath.Join(out, "runs", "*"))
 	for _, d := range dirs {
 		if _, err := os.Stat(filepath.Join(d, "verify.json")); err == nil {
@@ -779,6 +800,16 @@ func readCommandTimes(out, recordedAt string) *commandTimes {
 			}
 			if t.firstVerify.IsZero() || start.Before(t.firstVerify) {
 				t.firstVerify = start
+			}
+		}
+		// A stage that was cut short has no such file; its marks say when it ran.
+		stages := util.MapOr(util.ReadMap(filepath.Join(d, "state.json"))["stages"])
+		for _, name := range []string{"prepare", "verify", "teardown"} {
+			stage := util.MapOr(stages[name])
+			if stage["status"] == "running" { // now, or until ajx was killed
+				add(stage["at"], "9999-01-01T00:00:00Z")
+			} else {
+				add(stage["started_at"], stage["at"])
 			}
 		}
 		for _, name := range []string{"preflight.json", "setup.json", "teardown.json"} {
@@ -824,7 +855,7 @@ func InputList(names []string) string {
 		names, more = names[:5], fmt.Sprintf(" and %d more", len(names)-5)
 	}
 	return strings.Map(func(r rune) rune {
-		if unicode.IsControl(r) {
+		if unicode.IsControl(r) || unicode.Is(unicode.Cf, r) {
 			return '?'
 		}
 		return r

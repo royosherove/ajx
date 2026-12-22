@@ -194,6 +194,29 @@ class InputFilesTest(unittest.TestCase):
         (self.root / "expected.csv").write_text("NEVER\n")
         self.assertEqual(self.since().changed, [])
 
+    def test_a_command_that_was_cut_short_does_not_block_the_folder(self):
+        """Ctrl-C or a kill during a command that writes: the attempts already paid for can be resumed."""
+        self.run_matrix()
+        verify = self.out / "runs" / "demo-r1"
+        state = json.loads((verify / "state.json").read_text())
+        self.assertLessEqual(state["stages"]["verify"]["started_at"], state["stages"]["verify"]["at"])
+        for mark in ({"status": "interrupted", "started_at": inputfiles.now()}, {"status": "running"}):
+            with self.subTest(mark["status"]):
+                began = inputfiles.now()
+                (self.root / "fixture" / "gen.txt").write_text(began)
+                time.sleep(0.01)
+                state["stages"]["prepare"] = {**mark, "at": began if mark["status"] == "running" else inputfiles.now()}
+                (verify / "state.json").write_text(json.dumps(state))
+                self.assertEqual(self.since().changed, [])
+
+    def test_what_doctor_ran_does_not_block_the_folder(self):
+        (self.root / "fixture" / "build.txt").write_text("0")
+        self.edit('[[preflight]]\nrun = "true"', '[[preflight]]\nrun = "date +%s%N > $AJX_TRIAL_DIR/fixture/build.txt"')
+        self.run_matrix()
+        self.assertNotIn("Traceback", self.cli("doctor", str(self.trial)).stderr)
+        self.assertEqual((self.since().changed, self.since().unsure),
+                         ([], ["fixture/build.txt (changed while the attempts ran)"]))
+
     def test_ajx_writes_again_where_a_recorded_file_was(self):
         exported = self.root / "fixture" / "report.html"
         exported.write_text("old")

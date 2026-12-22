@@ -386,7 +386,9 @@ func (s *Session) run(ctx context.Context) int {
 			"the trial has no [[verify]] checks, so no attempt can show the task was done; nothing was run: "+
 				"add a [[verify]] check of the requested outcome to the trial file", nil))
 	}
+	doctorFrom := util.Now()
 	code, dlines, err := s.h.Doctor(o.Trial)
+	spec.NotePreflights(sp, doctorFrom, util.Now())
 	doctorFile := filepath.Join(out, "ci-doctor.txt")
 	if err := writeArtifact(doctorFile, []byte(strings.Join(dlines, "\n")+"\n"), true); err != nil {
 		return s.finish(Inconclusive, ExitInconclusive, reason("artifact_write_error", SevInconclusive, err.Error(), nil))

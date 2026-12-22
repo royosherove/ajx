@@ -593,7 +593,9 @@ func doctorCells(sp util.M, tmp string, r *report, offline bool) (bool, error) {
 				}
 			}
 		}
+		from := util.Now()
 		recs, err := envcheck.RunPreflight(ctx, util.Maps(sp["preflight"]), ws, g.env, envcheck.PreflightOpts{})
+		spec.NotePreflights(sp, from, util.Now())
 		if err != nil {
 			return false, err
 		}

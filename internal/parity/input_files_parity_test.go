@@ -50,6 +50,10 @@ func TestParityChangedInputFiles(t *testing.T) {
 				write("trial.toml", strings.Replace(original, "timeout_seconds = 60", "timeout_seconds = 61", 1))
 			}, func() { write("trial.toml", original) }},
 			{"the [env] values of demo (changed)", func() { write("trial.toml", strings.Replace(original, "yes", "no", 1)) }, func() { write("trial.toml", original) }},
+			{"trial.toml (changed, and the key to compare", func() {
+				os.RemoveAll(filepath.Join(dir, ".ajx-console"))
+				write("trial.toml", strings.Replace(original, "yes", "no", 1))
+			}, func() { write("trial.toml", original) }},
 		} {
 			c.change()
 			for _, args := range [][]string{{"run", trial, "--no-synthesis"}, {"run", trial, "--dry-run"}} {
