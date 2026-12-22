@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"sync"
 
 	"github.com/royosherove/ajx/internal/render"
@@ -25,6 +26,7 @@ type MatrixOpts struct {
 	DryRun        bool
 	Synthesize    bool
 	Log           func(string) // nil = print to stdout
+	piped         bool         // see OutputError
 }
 
 // RunMatrix runs (or resumes) every planned attempt of a trial and renders the
@@ -118,6 +120,10 @@ func inspectMatrix(sp M, o MatrixOpts) (*matrixInspection, error) {
 	if found := render.ForeignFiles(out, util.S(util.Get(sp, "task", "prompt_sha256"))); !recovery && len(found) > 0 {
 		return nil, &render.ForeignError{Paths: found}
 	}
+	if saved := filepath.Join(out, "task-prompt.md"); !recovery && isDir(saved) {
+		return nil, spec.Errorf("cannot save a copy of the task prompt as %s: a folder has that name; "+
+			"use another output folder, or move it away", saved)
+	}
 	metaV, err := ReadJSON(filepath.Join(out, "matrix-plan.json"), nil)
 	if err != nil {
 		return nil, err
@@ -158,6 +164,9 @@ func inspectMatrix(sp M, o MatrixOpts) (*matrixInspection, error) {
 	var inputs *spec.InputCheck
 	if !recovery {
 		inputs = spec.CheckInputs(sp)
+		if o.piped {
+			inputs.Changed = slices.DeleteFunc(inputs.Changed, func(name string) bool { return util.Contains(inputs.Emptied, name) })
+		}
 		if len(inputs.Changed) > 0 {
 			return nil, spec.Errorf("the attempts in this output folder are older than these changes: %s. A check, a command or "+
 				"the worker may depend on them, so the recorded results are not today's, and nothing was run or checked again; use a new "+
@@ -207,8 +216,11 @@ func inspectMatrix(sp M, o MatrixOpts) (*matrixInspection, error) {
 // folder, in the run's own words; nil: it would not. It is the run's own
 // inspection and writes nothing. doctor and the console ask it before a start.
 // Whether another ajx is at work there is LockError's answer.
-func OutputError(sp M) error {
-	_, err := inspectMatrix(sp, MatrixOpts{})
+// piped: the command's own output goes into a pipe, and a file beside the
+// trial that is empty since the command began is where the pipe leads
+// (`ajx doctor trial.toml | tee doctor.txt`), not a change of the person's.
+func OutputError(sp M, piped bool) error {
+	_, err := inspectMatrix(sp, MatrixOpts{piped: piped})
 	return err
 }
 

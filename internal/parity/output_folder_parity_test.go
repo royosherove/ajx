@@ -1,6 +1,7 @@
 package parity
 
 import (
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -276,15 +277,27 @@ func TestParityDoctorKnowsWhatChangedSinceTheAttempts(t *testing.T) {
 
 		state := filepath.Join(out, "runs", "demo-r1", "state.json")
 		saved, _ := os.ReadFile(state)
-		put(t, state, "null\n")
-		doctorSaysAsRun(t, base, trial, maker+", a damaged state.json")
+		for _, damaged := range []string{"null\n", "{", "{}", `{"stages": []}`, `{"stages": {"prepare": "done"}}`, `{"stages": {}, "paths": {"workspace": "x"}}`} {
+			put(t, state, damaged)
+			doctorSaysAsRun(t, base, trial, maker+", state.json is "+damaged, "--offline")
+		}
 		put(t, state, string(saved))
 
 		lock := filepath.Join(out, ".lock")
 		host, _ := os.Hostname()
 		put(t, lock, fmt.Sprintf(`{"pid": %d, "host": %q, "at": "x"}`, os.Getpid(), host))
 		doctorSaysAsRun(t, base, trial, maker+", a run is at work")
+		put(t, lock, fmt.Sprintf(`{"pid": "abc", "host": %q}`, host))
+		ready("a lock that names no process")
 		os.Remove(lock)
+
+		prompt := filepath.Join(out, "task-prompt.md")
+		text, _ := os.ReadFile(prompt)
+		os.Remove(prompt)
+		os.Mkdir(prompt, 0o755)
+		doctorSaysAsRun(t, base, trial, maker+", a folder named as the prompt's copy")
+		os.Remove(prompt)
+		put(t, prompt, string(text))
 
 		if err := os.Remove(filepath.Join(out, "input-files.json")); err != nil {
 			t.Fatal(err)
@@ -293,4 +306,30 @@ func TestParityDoctorKnowsWhatChangedSinceTheAttempts(t *testing.T) {
 		os.RemoveAll(out)
 		ready("a fresh folder")
 	}
+}
+
+// `ajx doctor trial.toml | tee doctor.txt` once more: tee has emptied the file
+// that the attempts know when doctor looks. That is no change of the person's.
+func TestParityDoctorIntoTeeBesideTheTrial(t *testing.T) {
+	base, trial, original, _ := rerunFolder(t, "go", "[[preflight]]\nrun = \"true\"\n", "")
+	dir := filepath.Dir(trial)
+	said := filepath.Join(dir, "doctor.txt")
+	put(t, said, "READY\n")
+	put(t, trial, original+"# \n")
+	os.RemoveAll(filepath.Join(dir, "out"))
+	if r := runCLI(t, "go", base, "run", trial, "--no-synthesis"); r.code != 0 {
+		t.Fatalf("run: %d\n%s", r.code, r.stderr)
+	}
+	record := readJSON(filepath.Join(dir, "out", "input-files.json"))
+	record["opened"] = []any{} // as if doctor.txt was older than the run
+	data, _ := json.Marshal(record)
+	put(t, filepath.Join(dir, "out", "input-files.json"), string(data))
+	for _, which := range []string{"py", "go"} {
+		put(t, said, "")
+		if r := runCLI(t, which, base, "doctor", trial); r.code != 0 {
+			t.Errorf("%s: exit %d\n%s", which, r.code, r.stdout)
+		}
+	}
+	put(t, said, "other text\n")
+	doctorSaysAsRun(t, base, trial, "doctor.txt holds another text")
 }

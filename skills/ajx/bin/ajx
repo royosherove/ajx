@@ -384,6 +384,13 @@ def _failed_here(failure, output, first):
     return f"It failed here ({failure}{': ' + output if output else ''}), but {first}"
 
 
+def _piped():
+    try:
+        return stat.S_ISFIFO(os.fstat(1).st_mode)
+    except OSError:
+        return False
+
+
 def cmd_doctor(args):
     offline = getattr(args, "offline", False)
     skipped, unchecked = [], []
@@ -428,7 +435,7 @@ def cmd_doctor(args):
                 problem = runner.lock_problem(spec["trial"][key])
                 try:
                     if not problem:
-                        runner.refuse_output(spec)
+                        runner.refuse_output(spec, piped=_piped())
                 except specmod.SpecError as exc:
                     problem = str(exc)   # the words with which the run would refuse
             if problem:

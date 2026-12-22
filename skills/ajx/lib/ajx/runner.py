@@ -247,7 +247,11 @@ def _held_by(path):
     info = _lock_record(path)
     if info.get("host") != socket.gethostname():
         return f"lock held by {info.get('host')} (pid {info.get('pid')}); remove {path} if stale"
-    if info.get("pid") and _pid_alive(int(info["pid"])):
+    try:
+        alive = bool(info.get("pid")) and _pid_alive(int(info["pid"]))
+    except (TypeError, ValueError, OverflowError):
+        alive = False   # no number, so no process
+    if alive:
         return (f"another ajx (pid {info['pid']}) is running this matrix since {info.get('at')}; "
                 f"stop it or wait. Remove {path} only if that process is gone.")
     return ""
@@ -505,11 +509,24 @@ class Run:
             self.run_dir.mkdir(parents=True, exist_ok=True)
         try:
             self.state = read_json(self.state_path, {"stages": {}})
-        except ValueError:
+        except (ValueError, RecursionError):
             self.state = None
+        except OSError as exc:
+            raise specmod.SpecError(f"cannot read {self.state_path}: {exc.strerror or exc}") from None
         if not isinstance(self.state, dict):
             raise specmod.SpecError(f"{self.run_id}: state.json contains no run state; preserve the evidence and use a "
                                     "new output directory")
+        marks = self.state.get("stages")
+        if not isinstance(marks, dict):
+            raise specmod.SpecError(f"{self.run_id}: state.json has no valid stages object; refusing to treat it as an "
+                                    "unstarted attempt")
+        for name, mark in marks.items():
+            if not isinstance(mark, dict) or mark.get("status") not in (*TERMINAL, "running"):
+                raise specmod.SpecError(f"{self.run_id}: state.json has an invalid {name} stage record; preserve the "
+                                        "original attempt")
+        if self.state.get("execute") and "execute" not in marks or self.state.get("paths") and "prepare" not in marks:
+            raise specmod.SpecError(f"{self.run_id}: state.json is missing stage history for an existing attempt; "
+                                    "refusing to replay it")
         self.harness = specmod.harness_for(spec, cell["harness"])
         self.auth = specmod.auth_for(spec, cell)
         self.runner = specmod.runner_for(spec, cell)
@@ -1618,14 +1635,19 @@ def _go_parallel(runs, parallel, stages, keep_workspace):
         future.result()
 
 
-def refuse_output(spec, plan=None):
+def refuse_output(spec, plan=None, piped=False):
     """Raise when `ajx run` would refuse the output folder for what it holds, in the run's own words. It is the
     run's own inspection and writes nothing; doctor and the console ask it for the whole trial before a start.
-    Whether another ajx is at work there is lock_problem's answer. Returns the InputCheck."""
+    Whether another ajx is at work there is lock_problem's answer. Returns the InputCheck.
+    `piped`: the command's own output goes into a pipe, and a file beside the trial that is empty since the
+    command began is where the pipe leads (`ajx doctor trial.toml | tee doctor.txt`), not a change of the person's."""
     out = Path(spec["trial"]["output_dir"])
     found = render.foreign_files(out, spec["task"]["prompt_sha256"])
     if found:
         raise render.ForeignFileError(found)
+    if (out / "task-prompt.md").is_dir():
+        raise specmod.SpecError(f"cannot save a copy of the task prompt as {out / 'task-prompt.md'}: a folder has that "
+                                "name; use another output folder, or move it away")
     meta, profiles = read_json(out / "matrix-plan.json", {}) or {}, _profiles(spec)
     if any((out / "runs").glob("*/state.json")):
         # Old evidence must not answer for other checks, commands or task conditions.
@@ -1649,6 +1671,8 @@ def refuse_output(spec, plan=None):
                                     + "; ".join(changed[:6]) + "); use a new trial output directory so the "
                                     "attempts stay comparable, or request only cleanup stages")
     inputs = inputfiles.check(spec)
+    if piped:
+        inputs.changed = [name for name in inputs.changed if name not in inputs.emptied]
     if inputs.changed:
         raise specmod.SpecError(
             f"the attempts in this output folder are older than these changes: {inputfiles.listing(inputs.changed)}. "

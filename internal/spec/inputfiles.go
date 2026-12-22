@@ -75,6 +75,7 @@ type InputCheck struct {
 	Unknown string   // why (some of) the files cannot be compared; "" when all were
 	Record  M        // the record the attempts were made with, nil when there is none
 	Started bool     // the output folder holds attempts
+	Emptied []string // of Changed: emptied as this command began, as `| tee doctor.txt` does
 	now     M
 	saved   []string // files this command's own output goes to
 	ended   M        // "<folder>/<file>" -> [its mark today, or nil when gone; "unsure" or "changed"]
@@ -647,6 +648,9 @@ func (c *InputCheck) compareFiles(r inputRoot, base, fixture string, own map[str
 		case then || only || !log && inHeldFolder(key, held):
 			note("changed")
 			c.Changed = append(c.Changed, show(key)+what)
+			if then && there && r.label == "trial" && !starting && f.info.Size() == 0 && f.info.ModTime().After(processStart.Add(-2*time.Second)) {
+				c.Emptied = append(c.Emptied, show(key)+what)
+			}
 		default:
 			c.Unsure = append(c.Unsure, show(key)+what)
 		}

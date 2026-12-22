@@ -40,6 +40,7 @@ class InputCheck:
     """What a comparison of the record with today's files found."""
 
     def __init__(self):
+        self.emptied = []     # of changed: emptied as this command began, as `| tee doctor.txt` does
         self.changed = []     # the verdicts are older than these: "expected.csv (changed)"
         self.unsure = []      # "notes.md (new)", or a file the trial's own commands may have written
         self.unknown = ""     # why (some of) the files cannot be compared
@@ -480,6 +481,8 @@ def _compare_files(c, label, root, today, seen, base, fixture, own, times):
         elif then or only or not log and _in_held_folder(key, held):
             c.ended[f"{label}/{key}"] = [*end, "changed"]
             c.changed.append(f"{name} ({what})")
+            if then and there and label == "trial" and not starting and not info.st_size and info.st_mtime > _STARTED - 2:
+                c.emptied.append(f"{name} ({what})")
         else:
             c.unsure.append(f"{name} ({what})")
 

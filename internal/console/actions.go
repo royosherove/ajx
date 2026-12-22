@@ -98,7 +98,7 @@ func preflightStart(trial string, plan *string) (M, string, error) {
 	if blocked := outputView(sp, out, runViews(sp, out, 0)); blocked["blocker"] != nil {
 		return nil, "", Errorf("%s", py(blocked["blocker"]))
 	}
-	if err := runner.OutputError(sp); err != nil {
+	if err := runner.OutputError(sp, false); err != nil {
 		return nil, "", Errorf("%s", err.Error())
 	}
 	return sp, current, nil
@@ -251,7 +251,7 @@ func againPreflight(trial, mode string, plan *string) (current, fileSha, rest st
 		next, trialTable := maps.Clone(sp), maps.Clone(util.Map(sp["trial"]))
 		trialTable["repetitions"] = util.Int(trialTable["repetitions"], 1) + 1 // the attempt that is asked for
 		next["trial"] = trialTable
-		if err := runner.OutputError(next); err != nil {
+		if err := runner.OutputError(next, false); err != nil {
 			return "", "", "", Errorf("%s", err.Error())
 		}
 	}

@@ -93,10 +93,11 @@ func loadRun(sp, cell M, rep int, log func(string), readOnly bool) (*Run, error)
 	}
 	r.StatePath = filepath.Join(r.RunDir, "state.json")
 	st, err := ReadJSON(r.StatePath, nil)
-	if err != nil {
-		return nil, err
+	var file *os.PathError
+	if errors.As(err, &file) {
+		return nil, spec.Errorf("cannot read %s: %v", r.StatePath, file.Err)
 	}
-	if st == nil {
+	if err != nil || st == nil {
 		if exists(r.StatePath) {
 			return nil, spec.Errorf("%s: state.json contains no run state; preserve the evidence and use a new output directory", r.RunID)
 		}
@@ -104,7 +105,7 @@ func loadRun(sp, cell M, rep int, log func(string), readOnly bool) (*Run, error)
 	}
 	state, ok := st.(M)
 	if !ok {
-		return nil, runtimeErr("%s: state.json is not an object", r.RunID)
+		return nil, spec.Errorf("%s: state.json contains no run state; preserve the evidence and use a new output directory", r.RunID)
 	}
 	stages := util.Map(state["stages"])
 	if stages == nil {
