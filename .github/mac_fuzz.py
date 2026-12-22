@@ -10,6 +10,7 @@ if MAC:
     L="zh_CN.GB18030 zh_CN.GBK zh_CN.GB2312 zh_TW.Big5 zh_HK.Big5HKSCS ja_JP.SJIS ja_JP.eucJP en_US.UTF-8 C".split()
 SHOW=os.environ.get("SHOW","/w/show")
 seed=int(sys.argv[2]) if len(sys.argv)>2 else 1; secs=float(sys.argv[1]); rnd=random.Random(seed)
+for k in("LC_ALL","LC_CTYPE","LANG"): os.environ.pop(k,None)
 CH="第中文号年月日çéüñĀ한글テストあЖΩ✓—“”…中級銀行\u0080\u07ff\u0800\uffff\U0001f460\U00020060"
 BIT=["; touch RAN; ","`touch RAN`","$(touch RAN)","'",'"',"\\","\n","!","{a,b}","{","}","%s","%"," ","$HOME","|","&&","~","*","#","0","7","81","30","a","Z","@","[","^","_","-","/",".",":","\t","\x01","\x7f","\r","\n\n","-"]
 def text():
@@ -31,9 +32,9 @@ while time.time()-t<secs:
     full=wp.Prefix({"prefix":["ssh","h",*pre]}).command(argv,{})[2:]
     line=" ".join(full)
     for s in SH:
-        l=rnd.choice(L) if rnd.random()<.6 else L[1 if MAC else 0]; i=rnd.choice(list(inner))
+        l=rnd.choice(L) if rnd.random()<.8 else L[1 if MAC else 0]; i=rnd.choice(list(inner))
         cwd=root+"/c"; os.makedirs(cwd,exist_ok=True)
-        e={**os.environ,"LC_ALL":l,"PATH":inner[i]+":"+os.environ["PATH"]}
+        e={**os.environ,rnd.choice(("LC_ALL","LC_ALL","LC_CTYPE","LANG")):l,"PATH":inner[i]+":"+os.environ["PATH"]}
         a=[SH[s],"-f","-c",line] if s in("tcsh","zsh") else [SH[s],"-c",line]
         if pre[:1]==["cd /tmp &&"]: cwd2="/tmp"
         else: cwd2=cwd
@@ -46,6 +47,6 @@ while time.time()-t<secs:
 print("runs",n,"changed",sum(bad.values()),"RAN",sum(ran.values()))
 agg=collections.Counter()
 for k,v in bad.items(): agg[(k[0],k[1],k[2])]+=v
-for k,v in agg.most_common(12): print(v,k)
+for k,v in agg.most_common(30): print(v,k)
 print("RAN by", collections.Counter({(k[0],k[1],k[2]):v for k,v in ran.items()}))
-for k in [k for k in eg if k in ran][:3] or list(eg)[:3]: print(k,eg[k])
+for k in [k for k in eg if k in ran][:3] or list(eg)[:3]: print(k,eg[k][0],eg[k][2:])

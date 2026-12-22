@@ -28,7 +28,7 @@ jobs:
         shell: bash
         run: |
           cc -o "$RUNNER_TEMP/show" .github/mac_show.c
-          for seed in 1 2 3; do SHOW="$RUNNER_TEMP/show" python3 .github/mac_fuzz.py 70 $seed & done; wait
+          for seed in 1 2 3 4; do SHOW="$RUNNER_TEMP/show" python3 .github/mac_fuzz.py 100 $seed & done; wait
       - name: The Python wrapper tests
         run: python3 -I -m unittest discover -v -s skills/ajx/tests -p 'test_wrapper_prefix.py'
       - name: The Go tests
