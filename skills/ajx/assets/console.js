@@ -719,7 +719,7 @@
       h("button", { id: "start-btn", class: "primary start-btn", disabled: st.disabled ? true : null, "aria-describedby": "start-reason",
                     onclick: (e) => { e.currentTarget.disabled = true; act("/api/start", { plan: s.plan.sha, accept_warnings: ui.acceptWarnings }, "Checking readiness, then starting\u2026"); } }, st.label),
       h("p", { id: "start-reason", class: "reason" + (st.disabled ? " block" : ""), text: st.reason }),
-      h("p", { class: "note" }, "Starting approves plan ",
+      !s.plan.complete ? null : h("p", { class: "note" }, "Starting approves plan ",
         h("span", { class: "mono", title: "A fingerprint of " + (s.plan.covers || []).join(", ") + ". Any change to them gives a new plan id.", text: s.plan.short.slice(0, 7) }),
         `: ${(s.plan.covers || []).join(", ")}. Any later change needs a new approval.`),
       s.plan.approval.state !== "none" ? h("p", { class: "tiny muted", text: `Last approval: ${s.plan.approval.state === "valid" ? "this plan" : "an earlier plan"}, ${s.plan.approval.via === "chat" ? "in chat" : "in the console"} at ${clock(s.plan.approval.at)}.` }) : null,
@@ -2133,7 +2133,7 @@
           h("span", { text: "runs ajx validate, then ajx doctor; nothing starts" }),
           (r.steps || []).length ? h("details", { "data-key": "cp-ready-steps" }, h("summary", { text: "What the checks printed" }),
             (r.steps || []).map((x) => h("div", {}, h("b", { class: "tiny", text: `${x.name}: ${x.exit_code === 0 ? "passed" : x.timed_out ? "timed out" : "exit " + x.exit_code}` }), h("pre", { class: "logtail", text: x.output })))) : null),
-        running ? null : h("div", { class: "cp-small cp-approves" }, done ? "Run again approves plan " : "Pressing Start approves plan ", h("code", { text: s.plan.short.slice(0, 7) }),
+        running || !s.plan.complete ? null : h("div", { class: "cp-small cp-approves" }, done ? "Run again approves plan " : "Pressing Start approves plan ", h("code", { text: s.plan.short.slice(0, 7) }),
           `: ${(s.plan.covers || []).join(", ")}, exactly as they are now. A later change needs a new approval.`),
         done ? null : runAgainBox(s)]);
     }

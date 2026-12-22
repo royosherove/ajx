@@ -840,7 +840,14 @@ def _run(args):
     stages = [s.strip() for s in args.stages.split(",")] if args.stages else None
     spec = specmod.load(args.trial, cleanup_only=runner.cleanup_only(stages))
     expected = getattr(args, "expect_plan", None)
-    if expected and consolemod.plan_sha(spec["path"], spec) != expected:
+    if expected == "":   # a script's unset variable: refused, never a run without the check
+        raise specmod.SpecError("--expect-plan names no plan; give the approved plan id, or leave the option out")
+    plan = consolemod.plan_info(spec["path"], spec) if expected else None
+    if plan and not plan["complete"]:   # its id stays the same when a file changes
+        raise specmod.SpecError("the starting files or the trial's plugins are too large to fingerprint (over 2000 files "
+                                "or 64 MB), so --expect-plan cannot tell whether they changed; review them, then run it "
+                                "without --expect-plan")
+    if plan and plan["sha"] != expected:
         raise specmod.SpecError("the trial changed after it was approved (trial.toml, the task prompt, the starting "
                                 "files or the trial's plugins); review it and approve it again")
     log = lambda m: print(f"[{__import__('datetime').datetime.now().strftime('%H:%M:%S')}] {m}", flush=True)  # noqa: E731
