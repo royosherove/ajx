@@ -43,7 +43,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
 
-from ajx import __version__, console as consolemod, envcheck, export as exportmod, export_issue as issuemod, plugins, render, runner, spec as specmod  # noqa: E402,E501
+from ajx import __version__, console as consolemod, envcheck, export as exportmod, export_issue as issuemod, inputfiles, plugins, render, runner, spec as specmod  # noqa: E402,E501
 from ajx.base import probe_failure, unchecked_probe  # noqa: E402
 from ajx.util import child_env, parse_ts, read_json  # noqa: E402
 from ajx.branding import banner  # noqa: E402
@@ -751,10 +751,39 @@ def cmd_status(args):
         print("Resources the task created may still exist. A plain rerun does not repeat this cleanup. After fixing the cause: "
               "ajx run <trial> --runs <attempt> --stages teardown,render "
               "(with an environment profile: --stages teardown,release,render,archive)")
+    trial = _trial_of(out, spec)
+    since = runner.inputs_since(trial) if trial else None
+    if since and since.changed:
+        print(_changed_line(inputfiles.listing(since.changed)))
+    for line in since.unsure_lines() if since else []:
+        print(line)
     tail = getattr(args, "tail", None) or 0   # `run` calls cmd_status without the option
     if tail > 0:
         _status_tail(spec, states, tail)
     return 1 if bad else 0
+
+
+def _trial_of(out, spec):
+    """The trial of an output folder: the one given, else the one recorded in the folder; None when that
+    trial file is gone or has an error."""
+    if spec is None:
+        try:
+            spec = specmod.load((read_json(out / "matrix-plan.json", {}) or {})["trial_file"], cleanup_only=True)
+        except Exception:  # noqa: BLE001 - a saved folder is read without its trial
+            return None
+        spec["trial"]["output_dir"] = str(out)
+    return spec
+
+
+def _changed_line(changed):
+    return f"CHANGED SINCE THESE RUNS: {changed}\n{inputfiles.CHANGED_SINCE_HELP}"
+
+
+def _note_export(out, spec, summary):
+    """Keeps a copy written beside the trial from looking like a new input file."""
+    spec = _trial_of(out, spec)
+    if spec:
+        inputfiles.note_own_files(spec, [Path(summary["dest"]) / name for name in summary["files"]])
 
 
 TEARDOWN_MARKS = {"auth_errors": "AUTH", "failed": "FAIL", "skipped": "SKIP", "unfinished": "INT"}
@@ -869,7 +898,8 @@ def _one_line(text, limit=200):
 
 def cmd_export(args):
     path = Path(args.trial)
-    out = Path(specmod.load(path, cleanup_only=True)["trial"]["output_dir"]) if path.is_file() else path
+    spec = specmod.load(path, cleanup_only=True) if path.is_file() else None
+    out = Path(spec["trial"]["output_dir"]) if spec else path
     run_id = args.run
     if not run_id or Path(run_id).name != run_id or run_id in (".", ".."):
         return _fail(f"export: --run takes a run id such as my-cell-r1, not {run_id!r}")
@@ -892,13 +922,14 @@ def cmd_export(args):
     if dest.resolve() == run_dir.resolve():
         return _fail(f"export: --dest must not be the run directory itself ({run_dir})")
     if issue:
-        return _export_ask_issue(args, run_dir, dest)
+        return _export_ask_issue(args, run_dir, dest, lambda summary: _note_export(out, spec, summary))
     if dest.is_dir() and any(dest.iterdir()) and not args.force:
         return _fail(f"export: {dest} is not empty; pass --force to overwrite its report.html, journey.html and asks.md")
     try:
         summary = exportmod.export_run(run_dir, dest)
     except (exportmod.ExportError, OSError) as exc:
         return _fail(f"export: {exc}")
+    _note_export(out, spec, summary)
     print(summary["dest"])
     for name in summary["files"]:
         print(f"  {name}")
@@ -911,12 +942,13 @@ def cmd_export(args):
     return 0
 
 
-def _export_ask_issue(args, run_dir, dest):
+def _export_ask_issue(args, run_dir, dest, note_export):
     """`export --ask ID --format issue`: one ask as a Markdown file."""
     try:
         summary = issuemod.export_ask_issue(run_dir, dest, args.ask, force=args.force)
     except (exportmod.ExportError, OSError) as exc:
         return _fail(f"export: {exc}")
+    note_export(summary)
     name = summary["files"][0]
     masked = ", ".join(f"{n} x {kind}" for kind, n in summary["masked"].items())
     print("masked by pattern: " + (masked or "nothing matched"), file=sys.stderr)
@@ -939,10 +971,13 @@ def _fail(message):
 def cmd_report(args):
     spec = specmod.load(args.trial)
     out = Path(spec["trial"]["output_dir"])
+    changed = inputfiles.listing(runner.inputs_since(spec).changed)
     for d in sorted((out / "runs").iterdir()) if (out / "runs").exists() else []:
         if (d / "run.json").exists():
-            render.run_report(d)
-    render.matrix_report(spec, synthesize=not args.no_synthesis)
+            render.run_report(d, changed)
+    render.matrix_report(spec, synthesize=not args.no_synthesis, changed_since=changed)
+    if changed:
+        print(_changed_line(changed))
     print(f"{out / 'index.html'}")
     return 0
 

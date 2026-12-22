@@ -16,6 +16,7 @@ import (
 	"github.com/royosherove/ajx/internal/demo"
 	"github.com/royosherove/ajx/internal/export"
 	"github.com/royosherove/ajx/internal/render"
+	"github.com/royosherove/ajx/internal/runner"
 	"github.com/royosherove/ajx/internal/spec"
 	"github.com/royosherove/ajx/internal/util"
 )
@@ -32,10 +33,12 @@ func cmdReport(ns *Namespace) (int, error) {
 	}
 	jsonMode := ns.Bool("json")
 	out := util.S(util.Get(sp, "trial", "output_dir"))
+	since := runner.InputsSince(sp).Changed
+	changed := spec.InputList(since)
 	var rendered []any
 	for _, d := range runDirs(out) {
 		if isFile(filepath.Join(d, "run.json")) {
-			if err := render.RunReport(d); err != nil {
+			if err := render.RunReport(d, changed); err != nil {
 				return 1, err
 			}
 			rendered = append(rendered, filepath.Base(d))
@@ -47,7 +50,7 @@ func cmdReport(ns *Namespace) (int, error) {
 	} else {
 		log = func(m string) { fmt.Fprintln(Stdout, m) }
 	}
-	if err := render.MatrixReport(sp, render.MatrixOpts{Synthesize: !ns.Bool("no_synthesis"), Log: log, Ctx: context.Background()}); err != nil {
+	if err := render.MatrixReport(sp, render.MatrixOpts{Synthesize: !ns.Bool("no_synthesis"), Log: log, Ctx: context.Background(), ChangedSince: changed}); err != nil {
 		return 1, err
 	}
 	index := filepath.Join(out, "index.html")
@@ -57,8 +60,11 @@ func cmdReport(ns *Namespace) (int, error) {
 		}
 		emitJSON(util.M{"schema_version": SchemaVersion, "command": "report", "ok": true, "exit_code": 0, "output_dir": out,
 			"index": index, "matrix_markdown": filepath.Join(out, "matrix.md"), "matrix_json": filepath.Join(out, "matrix.json"),
-			"runs_rendered": rendered, "synthesis": !ns.Bool("no_synthesis")})
+			"runs_rendered": rendered, "synthesis": !ns.Bool("no_synthesis"), "changed_since": strs(since)})
 		return 0, nil
+	}
+	if changed != "" {
+		outln(changedLine(changed))
 	}
 	outln(index)
 	return 0, nil
@@ -89,7 +95,7 @@ func absClean(p string) string {
 }
 
 func cmdExport(ns *Namespace) (int, error) {
-	out, _, err := outputOf(ns.Str("trial"))
+	out, sp, err := outputOf(ns.Str("trial"))
 	if err != nil {
 		return 2, err
 	}
@@ -144,7 +150,7 @@ func cmdExport(ns *Namespace) (int, error) {
 		return failJ(fmt.Sprintf("export: --dest must not be the run directory itself (%s)", runDir))
 	}
 	if issue {
-		return exportAskIssue(ns, id, runDir, dest, failJ)
+		return exportAskIssue(ns, id, runDir, dest, failJ, func(names []string) { noteExport(out, sp, dest, names) })
 	}
 	if isDir(dest) && dirNonEmpty(dest) && !ns.Bool("force") {
 		return failJ(fmt.Sprintf("export: %s is not empty; pass --force to overwrite its report.html, journey.html and asks.md", dest))
@@ -158,6 +164,7 @@ func cmdExport(ns *Namespace) (int, error) {
 		}
 		return failJ("export: " + err.Error())
 	}
+	noteExport(out, sp, dest, util.Strings(summary["files"]))
 	counts := util.MapOr(summary["replacements"])
 	order := util.Strings(summary["replacement_order"])
 	if len(order) == 0 {
@@ -190,6 +197,17 @@ func cmdExport(ns *Namespace) (int, error) {
 	return 0, nil
 }
 
+// noteExport keeps a copy written beside the trial from looking like a new input file.
+func noteExport(out string, sp util.M, dest string, names []string) {
+	if sp = trialOf(out, sp); sp == nil {
+		return
+	}
+	for i, name := range names {
+		names[i] = filepath.Join(dest, name)
+	}
+	spec.NoteOwnFiles(sp, names)
+}
+
 var askIDRe = regexp.MustCompile(`^[Aa][Ss][Kk]-[0-9]{1,9}$`)
 
 // issueReadFirst is printed on standard error after every issue text.
@@ -198,11 +216,12 @@ const issueReadFirst = "Read %s before you paste it anywhere: AJX masks by patte
 	"the command output stays as recorded."
 
 // exportAskIssue is `export --ask ID --format issue`: one ask as a Markdown file.
-func exportAskIssue(ns *Namespace, id, runDir, dest string, failJ func(string) (int, error)) (int, error) {
+func exportAskIssue(ns *Namespace, id, runDir, dest string, failJ func(string) (int, error), noteExport func([]string)) (int, error) {
 	summary, err := export.ExportAskIssue(runDir, dest, ns.Str("ask"), ns.Bool("force"), export.ExportOpts{})
 	if err != nil {
 		return failJ("export: " + err.Error())
 	}
+	noteExport(util.Strings(summary["files"]))
 	name := util.Strings(summary["files"])[0]
 	masked := util.MapOr(summary["masked"])
 	var maskedParts []string

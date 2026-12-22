@@ -2765,7 +2765,7 @@
       return h("section", { class: "cp-card lv-mapcard", "aria-label": "Where each attempt is" },
         h("div", { class: "lv-mh" }, h("h2", { text: "Where each attempt is" }),
           h("span", { class: "small muted", text: "The pulse marks what each attempt is doing now. Select an attempt to see what it produced." })),
-        s.output.blocker_kind === "changed" ? h("div", { class: "warnbox lv-mnote", text: "These attempts were recorded with other settings. The boxes show the current trial.toml." }) : null,
+        s.output.blocker_kind === "changed" ? h("div", { class: "warnbox lv-mnote", text: "These attempts were recorded with other settings or files. The boxes show the current trial.toml." }) : null,
         h("div", { class: "cp-map" }, yourSide(s, started), cross, z2),
         h("div", { class: "cp-legend" },
           h("span", {}, h("i", { class: "lv-dot" }), " pulsing: what an attempt is doing now"),

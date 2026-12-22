@@ -34,7 +34,7 @@ import webbrowser
 from datetime import datetime
 from pathlib import Path
 
-from . import base, plan_edit, plugins, runner, spec as specmod
+from . import base, inputfiles, plan_edit, plugins, runner, spec as specmod
 from . import model_catalog
 from .report_ui import LABELS, STATUSES
 from .util import SKILL_ROOT, now, parse_ts, sha256_bytes
@@ -1058,6 +1058,23 @@ def _runs(spec, out, feed_limit):
     return [_run_view(spec, out, rid, rid in planned, feed_limit) for rid in ids]
 
 
+_INPUTS = {}  # (output folder, trial id) -> (when, how long it took, answer): of the last comparison only
+
+
+def _inputs_changed(spec, out):
+    """inputfiles.check for a page that asks every second: a folder that takes long to compare is compared
+    less often."""
+    key = (str(out), spec["sha256"])
+    known = _INPUTS.get(key)
+    if known and time.monotonic() - known[0] < 20 * known[1]:
+        return known[2]
+    start = time.monotonic()
+    changed = inputfiles.check(spec).changed
+    _INPUTS.clear()
+    _INPUTS[key] = (time.monotonic(), time.monotonic() - start, changed)
+    return changed
+
+
 def _output(spec, out, runs):
     meta = read_json(Path(out) / "matrix-plan.json", {}) or {}
     started = [r for r in runs if r["started"]]
@@ -1091,6 +1108,11 @@ def _output(spec, out, runs):
             blocker = ("The success checks, the setup, preflight or cleanup commands, or the task inputs changed "
                        "after this output folder was started. Use a fresh output folder; the recorded attempts "
                        "keep their original checks.")
+        elif files := _inputs_changed(spec, out):
+            kind = "changed"
+            blocker = (f"This changed after this output folder was started: {inputfiles.listing(files)}. The worker or a "
+                       "check may depend on it, so the recorded results are not today's. Use a fresh output folder, or "
+                       "undo the change.")
         elif planned and len(done) == len(planned):
             kind = "complete"
             blocker = ("Every planned attempt in this output folder has finished. Add another attempt (same folder, "
@@ -1515,7 +1537,7 @@ def since(trial, cursor=0, touch=True):
         do_not.append(f"start again: every planned attempt finished. To run it again, use `ajx console again {where} "
                       "--same-folder` (one more comparable attempt) or `--fresh-folder`, with the user's approval")
     elif kind == "changed":
-        do_not.append("start in this output folder: the task or profiles changed. Offer a fresh output folder")
+        do_not.append("start in this output folder: the task, its files or profiles changed. Offer a fresh output folder")
     if snap["output"]["started"] and kind != "changed":
         do_not.append("edit the task prompt, models or limits for this output folder; to change them, offer "
                       f"`ajx console again {where} --fresh-folder`")

@@ -348,6 +348,8 @@ func (s *Session) run(ctx context.Context) int {
 		s.mu.Unlock()
 		return s.finish(Inconclusive, ExitInvalid, reason("invalid_config", SevInconclusive, err.Error(), nil))
 	}
+	// Result files a person keeps beside the trial are ajx's own, not inputs of a check.
+	sp["_ajx_files"] = []any{s.paths.result, s.paths.junit}
 	matrixOpts := runner.MatrixOpts{OnlyCells: o.Cells, Synthesize: !o.NoSynthesis, Log: o.Log}
 	// Refuse incompatible or damaged saved attempts before publishing anything.
 	// The same held lock covers this read-only check, execution and final writes.
@@ -421,6 +423,13 @@ func (s *Session) run(ctx context.Context) int {
 		default:
 			extra = append(extra, reason("run_error", SevInconclusive, runErr.Error(), nil))
 		}
+	}
+	since := runner.InputsSince(sp)
+	if len(since.Changed) > 0 {
+		s.o.Say("ci: changed since these runs were made: " + spec.InputList(since.Changed))
+	}
+	for _, line := range since.UnsureLines() {
+		s.o.Say("ci: " + line)
 	}
 	decision, code, reasons := s.evaluate()
 	reasons = append(extra, reasons...)

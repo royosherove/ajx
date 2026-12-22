@@ -561,6 +561,33 @@ func TestChangedChecksOrUnrecordedInputsBlockTheOutputFolder(t *testing.T) {
 	}
 }
 
+// A file that a check can read changed since: the same block, with the file's name.
+func TestAChangedFileBlocksTheOutputFolder(t *testing.T) {
+	d := newDemo(t, "0")
+	d.state(map[string]string{"prepare": "done", "execute": "done", "render": "done"}, nil)
+	sp := d.spec()
+	writeJSONFile(t, filepath.Join(d.out(), "matrix-plan.json"), M{"task_prompt_sha256": util.Get(sp, "task", "prompt_sha256"), "order": []any{"demo-r1"},
+		"task_inputs": runner.TaskInputs(sp)})
+	if err := spec.CheckInputs(sp).Save(sp); err != nil {
+		t.Fatal(err)
+	}
+	if got := util.Get(d.snap(), "output", "blocker_kind"); got != "complete" {
+		t.Fatalf("nothing changed: blocker %v", got)
+	}
+	if err := os.WriteFile(filepath.Join(filepath.Dir(d.trial), "expected.csv"), []byte("NEVER\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	inputsAnswers = map[string]inputsAnswer{} // the page would see it a moment later
+	output := util.Map(d.snap()["output"])
+	if output["blocker_kind"] != "changed" || !strings.Contains(util.S(output["blocker"]), "expected.csv (changed)") {
+		t.Fatalf("output %v", output)
+	}
+	if _, err := RunAgain(d.trial, AgainOpts{Mode: "same-folder", Actor: "user", Via: "console", Plan: planSha(d.trial, sp)}); err == nil ||
+		!strings.Contains(err.Error(), "expected.csv") {
+		t.Fatalf("run again in the same folder: %v", err)
+	}
+}
+
 func TestAFinishedOutputOffersAnotherAttempt(t *testing.T) {
 	d := newDemo(t, "0")
 	d.state(map[string]string{"prepare": "done", "execute": "done", "render": "done"}, nil)

@@ -8,6 +8,7 @@ import (
 	"unicode"
 
 	"github.com/royosherove/ajx/internal/runner"
+	"github.com/royosherove/ajx/internal/spec"
 	"github.com/royosherove/ajx/internal/util"
 )
 
@@ -104,6 +105,9 @@ func resultsDoc(path string) (int, util.M, error) {
 	doc := util.M{"schema_version": SchemaVersion, "command": "results", "output_dir": out, "index": nil,
 		"ok": code == 0, "exit_code": code, "cleanup_not_confirmed": notConfirmed,
 		"run_files": strs(resultsFiles)}
+	if changed := util.List(status["changed_since"]); len(changed) > 0 {
+		doc["changed_since"] = changed
+	}
 	if isFile(filepath.Join(out, "index.html")) {
 		doc["index"] = "index.html"
 	}
@@ -243,6 +247,9 @@ func cmdResults(ns *Namespace) (int, error) {
 			outf("  %s  %s (%s; %s)\n", util.S(a["id"]), util.S(a["title"]), text(a["status"]),
 				strings.Join(util.Strings(a["evidence"]), ", "))
 		}
+	}
+	if changed := util.Strings(doc["changed_since"]); len(changed) > 0 {
+		outln(changedLine(spec.InputList(changed)))
 	}
 	for _, line := range util.Strings(doc["cleanup_not_confirmed"]) {
 		outln("cleanup not confirmed: " + line)

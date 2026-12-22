@@ -48,6 +48,7 @@ An older artifact may lack fields introduced by a later AJX version.
 | `state.json` | `execute.requested` | Requested harness, model, effort, configuration, and auth profile |
 | `state.json` | `execute.argv` | Recorded worker launch arguments, when supplied by the adapter |
 | `state.json` | `paths`, `archived` | Original per-run directories and their saved destinations; see below |
+| `run.json` | `changed_since_this_run` | When present, files or settings that changed after the run; the verdict is not about today's |
 | `verify.json` | `outcome`, `passed`, `total` | Verification outcome and number of passing/total checks |
 | `verify.json` | `checks`, `checks_with_auth_errors` | Individual check evidence and credential-related problems |
 | `measurements.json` | `task_summary.elapsed_seconds` | Task process start-to-stop duration; not total trial duration |

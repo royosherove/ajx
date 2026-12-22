@@ -10,11 +10,13 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/royosherove/ajx/internal/modelcatalog"
 	"github.com/royosherove/ajx/internal/planedit"
 	"github.com/royosherove/ajx/internal/plugin"
 	"github.com/royosherove/ajx/internal/runner"
+	"github.com/royosherove/ajx/internal/spec"
 	"github.com/royosherove/ajx/internal/util"
 )
 
@@ -763,6 +765,32 @@ func startReadiness(sp M, loadErr string, complete bool, ready, process, output 
 	return len(reasons) == 0, reasons
 }
 
+type inputsAnswer struct {
+	at      time.Time
+	took    time.Duration
+	changed []string
+}
+
+var (
+	inputsMu      sync.Mutex
+	inputsAnswers = map[string]inputsAnswer{}
+)
+
+// inputsChanged is spec.CheckInputs for a page that asks every second: a
+// folder that takes long to compare is compared less often.
+func inputsChanged(sp M, out string) []string {
+	inputsMu.Lock()
+	defer inputsMu.Unlock()
+	key := out + "\x00" + util.S(sp["sha256"])
+	if a, ok := inputsAnswers[key]; ok && time.Since(a.at) < 20*a.took {
+		return a.changed
+	}
+	start := time.Now()
+	changed := spec.CheckInputs(sp).Changed
+	inputsAnswers = map[string]inputsAnswer{key: {time.Now(), time.Since(start), changed}}
+	return changed
+}
+
 func outputView(sp M, out string, runs []M) M {
 	meta := readMap(filepath.Join(out, "matrix-plan.json"))
 	var started, planned, done []M
@@ -788,6 +816,7 @@ func outputView(sp M, out string, runs []M) M {
 			"agent_configurations": util.MapOr(sp["agent_configurations"])}
 		savedContract := util.Map(meta["cells_contract"])
 		savedInputs, inputsRecorded := meta["task_inputs"]
+		files := inputsChanged(sp, out)
 		switch {
 		case util.Truthy(meta["task_prompt_sha256"]) && !eq(meta["task_prompt_sha256"], util.Get(sp, "task", "prompt_sha256")):
 			kind = "changed"
@@ -815,6 +844,10 @@ func outputView(sp M, out string, runs []M) M {
 			blocker = "The success checks, the setup, preflight or cleanup commands, or the task inputs changed " +
 				"after this output folder was started. Use a fresh output folder; the recorded attempts " +
 				"keep their original checks."
+		case len(files) > 0:
+			kind = "changed"
+			blocker = "This changed after this output folder was started: " + spec.InputList(files) +
+				". The worker or a check may depend on it, so the recorded results are not today's. Use a fresh output folder, or undo the change."
 		case len(planned) > 0 && len(done) == len(planned):
 			kind = "complete"
 			blocker = "Every planned attempt in this output folder has finished. Add another attempt (same folder, " +

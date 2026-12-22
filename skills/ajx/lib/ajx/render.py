@@ -7,7 +7,7 @@ import statistics
 from pathlib import Path
 from urllib.parse import quote
 
-from . import __version__, envcheck, mdlite, report_ui
+from . import __version__, envcheck, inputfiles, mdlite, report_ui
 from .util import SKILL_ROOT, now, read_json, skill_fingerprint, write_json
 
 page = report_ui.page
@@ -408,13 +408,17 @@ def asks_markdown(run, asks_data, tel):
 
 # ----------------------------------------------------------------------------- run report
 
-def run_report(run_dir):
+def run_report(run_dir, changed_since=""):
+    """changed_since names files that changed after the run (inputfiles.listing)."""
     run_dir = Path(run_dir)
     run = read_json(run_dir / "run.json", {})
     asks_data = read_json(run_dir / "asks.json", {"asks": []})
     tel = read_json(run_dir / "telemetry.execute.json", {"events": []})
     meas = read_json(run_dir / "measurements.json", {})
     run.update(profile_records(run_dir, read_json(run_dir / "state.json", {}) or {}, existing=run))
+    run.pop("changed_since_this_run", None)
+    if changed_since:
+        run["changed_since_this_run"] = changed_since
     artifacts = run.setdefault("artifacts", {})
     for key in ("environment", "agent_configuration"):
         artifacts.pop(key, None)
@@ -499,7 +503,7 @@ def _profile_variants(rows, key):
     return list(unique.values())
 
 
-def matrix_report(spec, synthesize=True, log=print):
+def matrix_report(spec, synthesize=True, log=print, changed_since=""):
     out = Path(spec["trial"]["output_dir"])
     runs_dir = out / "runs"
     rows = [_cell_row(d) for d in sorted(runs_dir.iterdir(), key=_run_sort_key)
@@ -533,6 +537,8 @@ def matrix_report(spec, synthesize=True, log=print):
                       "per-cell token variance includes only runs with complete (reconciled) usage",
         "cost_note": "cost_estimate_usd (Claude Code) and credits (Kiro) are harness estimates in different units; never summed or sorted across harnesses",
     }
+    if changed_since:
+        consistency["changed_since_these_runs"] = changed_since
     clusters = None
     if synthesize and len(rows) > 1:
         try:
@@ -547,6 +553,8 @@ def matrix_report(spec, synthesize=True, log=print):
           f"Task prompt sha256 `{consistency['prompt_sha256'][:16]}…`; {len(rows)} run(s) across {len(cells)} cell(s); "
           f"order seed {spec['trial']['order_seed']}; parallel {spec['trial']['parallel']}"
           + ("" if consistency["wall_clock_comparable"] else " (**concurrent runs: wall clock not comparable**)") + ".", "",
+          *([f"**{inputfiles.CHANGED_SINCE}** {_profile_md(changed_since)}. {inputfiles.CHANGED_SINCE_HELP}", ""]
+            if changed_since else []),
           "## Runs", "",
           "| Run | Harness | Model (observed) | Config | Environment / backend | Agent profile / skills / plugins / hooks (declared) | Environment cleanup | Verified | Declared (excerpt) | Stop | Wall clock | Tool calls | Failed | Retries | Output tokens | Asks (defects) | Gates | Journey | Report |",
           "|" + "---|" * 19]

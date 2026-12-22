@@ -908,7 +908,8 @@ func readText(path string) (string, error) {
 
 // RunReport renders asks.md, report.html and pretty-journey.html for a run
 // and refreshes run.json's profile records, artifacts and review status.
-func RunReport(runDir string) (err error) {
+// changedSince names files that changed after the run (spec.InputList).
+func RunReport(runDir string, changedSince ...string) (err error) {
 	defer pyfmt.Recover(&err)
 	sc := pyfmt.NewScope()
 	defer sc.Close()
@@ -938,6 +939,10 @@ func RunReport(runDir string) (err error) {
 	}
 	for k, v := range profiles {
 		run[k] = v
+	}
+	delete(run, "changed_since_this_run")
+	if text := strings.Join(changedSince, ""); text != "" {
+		run["changed_since_this_run"] = text
 	}
 	artifacts, ok := run["artifacts"].(M)
 	if !ok {
@@ -1182,9 +1187,10 @@ func listRuns(runsDir string) ([]string, error) {
 
 // MatrixOpts are MatrixReport's optional arguments.
 type MatrixOpts struct {
-	Synthesize bool
-	Log        func(string)    // nil = print to stdout
-	Ctx        context.Context // cancels the synthesis reporter call
+	Synthesize   bool
+	Log          func(string)    // nil = print to stdout
+	Ctx          context.Context // cancels the synthesis reporter call
+	ChangedSince string          // files that changed after the attempts were made (spec.InputList)
 }
 
 // MatrixReport writes matrix.json, matrix.md and index.html for the trial.
@@ -1283,6 +1289,9 @@ func MatrixData(sp M, o MatrixOpts) (matrix M, err error) {
 			"per-cell token variance includes only runs with complete (reconciled) usage",
 		"cost_note": "cost_estimate_usd (Claude Code) and credits (Kiro) are harness estimates in different units; never summed or sorted across harnesses",
 	}
+	if o.ChangedSince != "" {
+		consistency["changed_since_these_runs"] = o.ChangedSince
+	}
 	var clusters []M
 	clustersSet := false
 	if o.Synthesize && len(rows) > 1 {
@@ -1330,9 +1339,14 @@ func MatrixData(sp M, o MatrixOpts) (matrix M, err error) {
 		"Task prompt sha256 `" + util.Clip(pyfmt.Str(consistency["prompt_sha256"]), 16) + "…`; " +
 			fmt.Sprintf("%d run(s) across %d cell(s); ", len(rows), len(cells)) +
 			"order seed " + pyfmt.Str(ix(trial, "order_seed")) + "; parallel " + pyfmt.Str(ix(trial, "parallel")) + wall + ".", "",
+	}
+	if o.ChangedSince != "" {
+		md = append(md, "**"+reportui.ChangedSince+"** "+ProfileMD(o.ChangedSince)+". "+reportui.ChangedSinceHelp, "")
+	}
+	md = append(md,
 		"## Runs", "",
 		"| Run | Harness | Model (observed) | Config | Environment / backend | Agent profile / skills / plugins / hooks (declared) | Environment cleanup | Verified | Declared (excerpt) | Stop | Wall clock | Tool calls | Failed | Retries | Output tokens | Asks (defects) | Gates | Journey | Report |",
-		"|" + strings.Repeat("---|", 19)}
+		"|"+strings.Repeat("---|", 19))
 	for _, r := range rows {
 		var profiles []string
 		for _, v := range reportui.ConfigurationValues(r) {

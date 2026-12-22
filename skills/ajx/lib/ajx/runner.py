@@ -41,7 +41,7 @@ from concurrent.futures import wait as wait_futures
 from contextlib import ExitStack
 from pathlib import Path
 
-from . import agent_configuration, envcheck, plugins, reporter, render, spec as specmod
+from . import agent_configuration, envcheck, inputfiles, plugins, reporter, render, spec as specmod
 from .evidence import assign_ids, build_digest, isolation_scan, measure_run
 from .util import (check_stop, clear_stop, context_shell, kill_group, now, read_json, request_stop, run_shell,
                    sha256_bytes, skill_fingerprint, stop_requested, stop_waits, write_json)
@@ -95,6 +95,28 @@ def same_inputs(saved, current):
     if isinstance(saved, list) and isinstance(current, list):
         return len(saved) == len(current) and all(map(same_inputs, saved, current))
     return saved == current
+
+
+def inputs_since(spec):
+    """Compares the files a check can read, and what the trial file says about checks and conditions, with
+    those the recorded attempts were made with (InputCheck)."""
+    c = inputfiles.check(spec)
+    meta = read_json(Path(spec["trial"]["output_dir"]) / "matrix-plan.json", {}) or {} if c.started else {}
+    if "task_inputs" in meta and not same_inputs(meta["task_inputs"], task_inputs(spec)):
+        c.changed.insert(0, f"the checks, commands or task inputs in {Path(spec['path']).name} (changed)")
+    if meta.get("cells_contract"):
+        c.changed += contract_changes(meta["cells_contract"], cells_contract(spec))
+    return c
+
+
+def _record_inputs(c, spec, log):
+    """Keeps what the attempts are made with for later comparisons, and says once what cannot be compared."""
+    if c.started:
+        if c.record is None:
+            log("This output folder has no record of the files and settings its attempts were made with (an older ajx "
+                "made it), so ajx cannot tell whether a file, an [env] value or the worker's command changed since. "
+                "From now on it can.")
+    c.save(spec)
 
 
 def cleanup_only(stages):
@@ -1428,6 +1450,13 @@ def run_matrix(spec, only_cells=None, stages=None, keep_workspace=False, log=pri
                 raise specmod.SpecError("this output folder holds attempts made with other settings ("
                                         + "; ".join(changed[:6]) + "); use a new trial output directory so the "
                                         "attempts stay comparable, or request only cleanup stages")
+        inputs = None if recovery else inputfiles.check(spec)
+        if inputs and inputs.changed:
+            raise specmod.SpecError(
+                f"the attempts in this output folder are older than these changes: {inputfiles.listing(inputs.changed)}. "
+                "A check, a command or the worker may depend on them, so the recorded results are not today's, and nothing "
+                "was run or checked again; use a new output directory, undo the changes, or request only cleanup "
+                "stages to recover the original attempts")
         if recovery:
             # Unstarted repetitions own nothing; never create new attempts during recovery.
             plan = [(c, r) for c, r in plan
@@ -1460,6 +1489,8 @@ def run_matrix(spec, only_cells=None, stages=None, keep_workspace=False, log=pri
                 } for c in spec["cells"]],
             })
             write_json(out / "matrix-plan.json", meta)
+            if not dry_run:
+                _record_inputs(inputs, spec, log)
             # The saved copy is replaced, never written through: a link or a hard link left under its
             # name must not lead the copy onto another file.
             saved, tmp = out / "task-prompt.md", None
@@ -1480,7 +1511,8 @@ def run_matrix(spec, only_cells=None, stages=None, keep_workspace=False, log=pri
                 run.go(stages, keep_workspace)
         else:
             _go_parallel(runs, parallel, stages, keep_workspace)
-        render.matrix_report(spec, synthesize=synthesize and not recovery, log=log)
+        render.matrix_report(spec, synthesize=synthesize and not recovery, log=log,
+                             changed_since=inputfiles.listing(inputs_since(spec).changed))
     finally:
         release_lock(lock)
     return meta

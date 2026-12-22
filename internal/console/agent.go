@@ -132,7 +132,7 @@ func Since(trial string, cursor int, touch bool) (M, error) {
 			doNot = append(doNot, fmt.Sprintf("start again: every planned attempt finished. To run it again, use `ajx console again %s "+
 				"--same-folder` (one more comparable attempt) or `--fresh-folder`, with the user's approval", where))
 		case "changed":
-			doNot = append(doNot, "start in this output folder: the task or profiles changed. Offer a fresh output folder")
+			doNot = append(doNot, "start in this output folder: the task, its files or profiles changed. Offer a fresh output folder")
 		}
 	}
 	if util.Truthy(output["started"]) && kind != "changed" {
