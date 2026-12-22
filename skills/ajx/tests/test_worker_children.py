@@ -139,14 +139,14 @@ class FamilyTest(unittest.TestCase):
         self.assertEqual(_gone(_pids(self.tmp / "b.pids"), 1), [])
 
     def test_a_child_that_just_started_is_ended_too(self):
-        for follow in (False, True):  # following looks twice a second: the stop comes before the next look
+        for follow in (False, True):  # it starts after one look, and the stop comes before the next
             with self.subTest(follow=follow), mock.patch.object(worker_owner, "FOLLOW", follow):
                 pids, record = self.tmp / f"j{follow}.pids", self.tmp / f"j{follow}.json"
                 self.addCleanup(_stop_own_file, pids)
                 self.records.append(record)
                 with (self.tmp / "o").open("w") as out:
-                    worker = worker_owner.OwnedWorker(record, [sys.executable, str(self.tmp / "family.py"), "session", str(pids),
-                                                               "600"], self.tmp, None, subprocess.DEVNULL, out, out)
+                    worker = worker_owner.OwnedWorker(record, ["sh", "-c", 'sleep 0.25; exec "$@"', "sh", sys.executable,
+                                                               str(self.tmp / "family.py"), "session", str(pids), "600"], self.tmp, None, subprocess.DEVNULL, out, out)
                 deadline = time.monotonic() + 30
                 while len(_pids(pids)) < 2 and time.monotonic() < deadline:
                     time.sleep(0.005)

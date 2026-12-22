@@ -145,7 +145,8 @@ func TestTheOwnersLastWordCountsWhateverTheMachineIsCalled(t *testing.T) {
 	}
 }
 
-// Following looks twice a second: here the stop comes before the next look.
+// Following looks at the start and then twice a second: here the child starts
+// after one look, and the stop comes before the next.
 func TestAChildThatJustStartedIsEndedToo(t *testing.T) {
 	if _, err := exec.LookPath("python3"); err != nil {
 		t.Skip("needs python3")
@@ -164,7 +165,7 @@ func TestAChildThatJustStartedIsEndedToo(t *testing.T) {
 				}
 				cancel()
 			}()
-			if _, err := RunStreaming(WithProcessRecord(ctx, record), []string{"/bin/sh", "-c", familyShapes["session"] + "\nsleep 600"},
+			if _, err := RunStreaming(WithProcessRecord(ctx, record), []string{"/bin/sh", "-c", "sleep 0.25; " + familyShapes["session"] + "\nsleep 600"},
 				root, filepath.Join(root, "out"), filepath.Join(root, "err"), time.Minute, opts); !Interrupted(err) {
 				t.Fatal(err)
 			}
