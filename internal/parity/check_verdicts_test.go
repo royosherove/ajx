@@ -126,8 +126,41 @@ harness = "quick"
 	}
 }
 
-// The checks alone, after the teardown: what their server writes while ajx ends
-// it was written by the trial, so the next run is not refused for a changed file.
+// A stop while ajx ends a server that ignores TERM: every teardown command had
+// passed, and that stays on record.
+func TestParityStopWhileACheckServerIsEnded(t *testing.T) {
+	for _, which := range []string{"py", "go"} {
+		dir := realpath(t.TempDir())
+		pidFile := filepath.Join(dir, "server.pid")
+		os.WriteFile(filepath.Join(dir, "task-prompt.md"), []byte("x\n"), 0o644)
+		trial := filepath.Join(dir, "trial.toml")
+		os.WriteFile(trial, []byte(`[trial]
+id = "t"
+product = "p"
+workspace_root = "`+filepath.Join(dir, "ws")+`"
+[task]
+prompt_file = "task-prompt.md"
+[adapters.quick]
+execute = ["/bin/sh", "-c", "true"]
+[[verify]]
+run = "(trap '' TERM; echo > ready; while :; do sleep 0.2; done) >/dev/null 2>&1 & echo $! > `+pidFile+`; while [ ! -e ready ]; do sleep 0.05; done"
+[[teardown]]
+run = "ajx=$PPID; (sleep 1; kill -INT $ajx) >/dev/null 2>&1 &"
+[[cells]]
+id = "s"
+harness = "quick"
+`), 0o644)
+		res := runCLI(t, which, dir, "run", trial, "--stages", "prepare,execute,verify,teardown")
+		state := readJSON(filepath.Join(dir, "ajx-reports", "p", "t", "runs", "s-r1", "state.json"))
+		teardown, _ := state["teardown"].(map[string]any)
+		if res.code != 130 || teardown["status"] != "ok" || len(stillRunning(t, pidsIn(pidFile))) > 0 {
+			t.Errorf("%s: exit %d, teardown %v, server left: %v\n%s%s", which, res.code, teardown, stillRunning(t, pidsIn(pidFile)), res.stdout, res.stderr)
+		}
+	}
+}
+
+// Checks without a teardown: what their server writes while ajx ends it was
+// written by the trial, so the next run is not refused for a changed file.
 func TestParityCheckServerWritesAsItEnds(t *testing.T) {
 	for _, which := range []string{"py", "go"} {
 		dir := realpath(t.TempDir())
@@ -153,11 +186,11 @@ run = 'rm -f ready; sh `+filepath.Join(dir, "server.sh")+` ready >/dev/null 2>&1
 id = "s"
 harness = "quick"
 `), 0o644)
-		for _, stages := range []string{"prepare,execute,verify,teardown", "verify", "verify"} {
+		for _, stages := range []string{"prepare,execute,verify", "teardown", "verify", "verify"} {
 			before, _ := os.ReadFile(data)
 			res := runCLI(t, which, dir, "run", trial, "--stages", stages)
 			after, _ := os.ReadFile(data)
-			if res.code != 0 || string(after) == string(before) {
+			if res.code != 0 || (string(after) != string(before)) != (stages != "teardown") {
 				t.Errorf("%s: --stages %s: exit %d, data %q then %q\n%s%s", which, stages, res.code, before, after, res.stdout, res.stderr)
 			}
 		}

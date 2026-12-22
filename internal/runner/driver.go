@@ -368,6 +368,7 @@ func (r *Run) Go(ctx context.Context, stages []string, keepWorkspace bool) (stat
 	if isTerminal(r.Status("execute")) && !r.done("teardown") && !util.Contains(wanted, "teardown") {
 		wanted = append(wanted, "teardown") // a crash between execute and teardown must still tear down
 	}
+	r.wanted = wanted
 	for _, stage := range Stages {
 		if !util.Contains(wanted, stage) || r.skip(stage) {
 			continue

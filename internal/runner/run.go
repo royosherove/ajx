@@ -52,6 +52,7 @@ type Run struct {
 	explicitRelease bool
 	goctx           context.Context
 	checkLeftovers  []*util.Leftover // what the checks left running
+	wanted          []string         // the stages of this call
 }
 
 // NewRun loads (or starts) the state of one attempt.
@@ -860,9 +861,10 @@ func (r *Run) stopCheckLeftovers() {
 	r.checkLeftovers = nil
 }
 
-func (r *Run) stageVerify() error {
+func (r *Run) stageVerify() (err error) {
 	defer func() {
-		if r.skip("teardown") { // none follows: what a server writes as it ends belongs to this stage
+		// Without a teardown, what a server writes as it ends belongs to this stage. An interruption runs it itself.
+		if err == nil && !util.Contains(r.wanted, "teardown") || r.skip("teardown") {
 			r.stopCheckLeftovers()
 		}
 	}()
@@ -1016,7 +1018,6 @@ func (r *Run) stageTeardown() error {
 			}
 		}
 	}
-	r.stopCheckLeftovers()
 	if err := r.writeJSON("teardown.json", mapsList(results)); err != nil {
 		return err
 	}
@@ -1525,6 +1526,7 @@ func callCleanup(a plugin.Auth, ctx *plugin.Ctx) (err error) {
 // later workers cannot discover them; purges copied credentials; drops
 // package caches; repoints evidence paths.
 func (r *Run) stageArchive() error {
+	r.stopCheckLeftovers() // a stop can come before the teardown began
 	if err := r.ensureWorkerStopped(); err != nil {
 		return err
 	}
