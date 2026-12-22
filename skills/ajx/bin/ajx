@@ -10,7 +10,9 @@ Commands:
   validate <trial.toml>            check the trial file, print the run plan, prompt hash and env warnings
   run <trial.toml> [--cells a,b] [--runs a-r1,b-r2] [--stages s1,s2] [--dry-run] [--keep-workspace] [--no-synthesis]
   status <trial.toml|matrix-dir> [--tail N]   per-run stage table; --tail adds each executing worker's last N events
-  report <trial.toml> [--no-synthesis]   re-render run reports and the matrix report
+  report <trial.toml> [--no-synthesis | --new-synthesis]   rebuild the report pages from saved files; calls the
+                                   reporter model once (paid) only when two or more runs have asks and these
+                                   changed since the kept synthesis, or with --new-synthesis
   export <trial.toml|matrix-dir> --run ID [--dest DIR] [--force]   shareable copy of one run: report.html,
                                    journey.html, asks.md with the worker's directories relabeled
   export <trial.toml|matrix-dir> --run ID --ask ASK-001 --format issue   one ask as Markdown text to paste
@@ -175,11 +177,36 @@ def cmd_init(args):
             print(f"wrote {path}")
     if args.task_file is not None:
         print(f"task-prompt.md sha256: {hashlib.sha256(prompt.read_bytes()).hexdigest()}")
+    writer = _report_writer(consolemod._raw(trial))
+    if writer:
+        print(f"The report is written by {writer}. To use another agent, set harness under [reporter] in trial.toml "
+              "(ajx plugins shows which can: reporter=True).")
+    ajx = consolemod.CLI
     print(f"Next: describe the task in task-prompt.md and add a [[verify]] check of the requested outcome to trial.toml. "
-          f"Validate with ajx validate {_quoted(trial)}, then check readiness with ajx doctor {_quoted(trial)}. "
-          f"When ready and authorized: if a person is present, hand off with ajx console {_quoted(d)} --no-open and give "
-          f"them the link; if unattended, use ajx run {_quoted(trial)}.")
+          f"Validate with {ajx} validate {_quoted(trial)}, then check readiness with {ajx} doctor {_quoted(trial)}. "
+          f"When ready and authorized: if a person is present, hand off with {ajx} console {_quoted(d)} --no-open and give "
+          f"them the link; if unattended, use {ajx} run {_quoted(trial)}.")
     return 0
+
+
+def _report_writer(raw):
+    """The harness that writes the report of a trial file, by the rule of spec.load, or None when the file
+    does not say it well. The file can be an older one that was kept: its own plugins are not run here."""
+    adapters = raw.get("adapters")   # one of the trial's own replaces the built-in of that name
+
+    def known(name):
+        return (isinstance(name, str) and name in plugins.names("harness")
+                and not (isinstance(adapters, dict) and name in adapters))
+
+    def can(name):
+        return known(name) and plugins.get("harness", name)().can_report
+    reporter, cells = raw.get("reporter", {}), raw.get("cells")
+    if not isinstance(reporter, dict) or not isinstance(cells, list):
+        return None
+    workers = [c.get("harness") for c in cells if isinstance(c, dict)]
+    # A worker of the trial's own plugin may write reports itself, so it ends the search without an answer.
+    name = reporter.get("harness") or next((w for w in workers if can(w) or not known(w)), "claude-code")
+    return name if can(name) else None
 
 
 def _version_cmd_line(cmd):
@@ -716,8 +743,8 @@ def cmd_status(args):
     print(f"{'run':20s} " + " ".join(f"{s[:7]:>7s}" for s in runner.STAGES) + "  verified")
     if not runs and spec:
         trial = os.path.abspath(path)   # absolute, so the commands paste from any folder
-        print(f"No runs yet. Check the plan with: ajx validate {_quoted(trial)}\n"
-              f"When ready and authorized, start with: ajx run {_quoted(trial)}")
+        print(f"No runs yet. Check the plan with: {consolemod.CLI} validate {_quoted(trial)}\n"
+              f"When ready and authorized, start with: {consolemod.CLI} run {_quoted(trial)}")
     elif not runs and ((out / "runs").is_dir() or (out / "matrix-plan.json").is_file()):
         print("No runs yet.")
     bad, cleanup, states = 0, [], []
@@ -937,12 +964,26 @@ def _fail(message):
 
 
 def cmd_report(args):
+    return _with_signals(_report, args)  # a stop also ends the reporter call
+
+
+def _report(args):
     spec = specmod.load(args.trial)
     out = Path(spec["trial"]["output_dir"])
-    for d in sorted((out / "runs").iterdir()) if (out / "runs").exists() else []:
-        if (d / "run.json").exists():
-            render.run_report(d)
-    render.matrix_report(spec, synthesize=not args.no_synthesis)
+
+    def log(message):
+        if sys.stderr is None:  # closed by the caller; print() would use stdout, which is the path only
+            return
+        try:
+            print(message, file=sys.stderr)
+        except OSError:
+            pass  # nobody reads the notes: the pages are still written
+
+    with render.report_lock(out, log):
+        for d in sorted((out / "runs").iterdir()) if (out / "runs").exists() else []:
+            if (d / "run.json").exists():
+                render.run_report(d)
+    render.matrix_report(spec, synthesize=not args.no_synthesis, fresh=args.new_synthesis, log=log)
     print(f"{out / 'index.html'}")
     return 0
 
@@ -962,7 +1003,7 @@ def _console_open(trial, args):
         if not consolemod.server_info(trial):
             # It goes on as `ajx console serve <absolute trial> ... --foreground`, in this terminal and
             # under this pid, so `console list` and `stop --all` see it.
-            argv = consolemod.foreground_argv(trial, args.port, not args.no_open, launcher=os.path.abspath(__file__))
+            argv = consolemod.foreground_argv(trial, args.port, not args.no_open)
             sys.stdout.flush()
             sys.stderr.flush()
             try:
@@ -978,11 +1019,11 @@ def _console_open(trial, args):
         started = "Started in the background"
     elif info.get("foreground"):
         started, stops = "Already running in a terminal", "it stops after 30 idle minutes, with Ctrl-C there or with"
-    print(f"{started} (pid {info['pid']}); {stops}: ajx console stop {where}")
+    print(f"{started} (pid {info['pid']}); {stops}: {consolemod.CLI} console stop {where}")
     if foreground:
         print("Not started in this terminal: one trial has one console. Stop that one first to serve here.")
     print("Closing the page, this terminal or the chat never stops a run.")
-    print(f"Agents catch up with: ajx console since {where} --cursor 0")
+    print(f"Agents catch up with: {consolemod.CLI} console since {where} --cursor 0")
     others = [c for c in consolemod.list_consoles() if c["pid"] != info["pid"]]
     if others:
         print(f"{len(others)} other console(s) running: ajx console list (ajx console stop --all stops them)")
@@ -1185,7 +1226,7 @@ def main(argv=None):
     s.add_argument("--dry-run", action="store_true", help="start no worker: print the matrix plan as JSON and save "
                    "it as matrix-plan.json in the trial's output folder")
     s.add_argument("--keep-workspace", action="store_true")
-    s.add_argument("--no-synthesis", action="store_true")
+    s.add_argument("--no-synthesis", action="store_true", help="no synthesis at the end. Without this, one more reporter model call groups the asks when two or more runs have asks and no kept synthesis fits them. The calls that narrate each run and extract its asks are made either way")
     s.add_argument("--expect-plan", metavar="SHA", help="refuse to start unless the trial still matches this approved "
                    "plan id (set by `ajx console`)")
     s.set_defaults(fn=cmd_run)
@@ -1193,7 +1234,11 @@ def main(argv=None):
     s.add_argument("--tail", type=int, metavar="N",
                    help="after the table, the last N worker events of each run still executing (of every run when none is)")
     s.set_defaults(fn=cmd_status)
-    s = sub.add_parser("report"); s.add_argument("trial"); s.add_argument("--no-synthesis", action="store_true"); s.set_defaults(fn=cmd_report)
+    s = sub.add_parser("report", description="Rebuild the run pages and the matrix report from saved files. No worker runs. When two or more runs have asks, the matrix report groups them (the synthesis). That is one paid call to the reporter model the first time; the answer is kept, and later reports use it without a call. A new call is made only when the runs, their asks, the [reporter] settings or the prompt changed, when the last call failed, or with --new-synthesis.")
+    s.add_argument("trial"); s.set_defaults(fn=cmd_report)
+    synthesis = s.add_mutually_exclusive_group()
+    synthesis.add_argument("--no-synthesis", action="store_true", help="never call a model: leave the synthesis out of the matrix report (a kept one stays saved for a later report)")
+    synthesis.add_argument("--new-synthesis", action="store_true", help="make one reporter model call for a new synthesis even when nothing changed; if it fails, a kept one that is still current is used")
     s = sub.add_parser("export"); s.add_argument("trial")
     s.add_argument("--run", required=True, metavar="RUN_ID", help="run id, for example my-cell-r1")
     s.add_argument("--dest", metavar="DIR", help="default <output>/share/<run-id>")

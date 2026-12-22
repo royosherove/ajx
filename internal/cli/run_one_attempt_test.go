@@ -144,7 +144,7 @@ func changedAttempts(before, after map[string]string) []string {
 }
 
 // `ajx run --runs a-r2` acts on that attempt only: one analysis call for it,
-// one synthesis call for the matrix, one teardown, and every other attempt's
+// no second synthesis call while the asks stay the same, one teardown, and every other attempt's
 // files stay byte for byte the same.
 func TestRunOneAttemptLeavesTheOtherAttemptsAlone(t *testing.T) {
 	for _, parallel := range []int{1, 2} {
@@ -160,7 +160,8 @@ func TestRunOneAttemptLeavesTheOtherAttemptsAlone(t *testing.T) {
 			if code, stdout, stderr := run(t, "run", trial, "--runs", "a-r2", "--stages", "extract,measure,render"); code != 0 {
 				t.Fatalf("analysis of one attempt: %d\n%s\n%s", code, stdout, stderr)
 			}
-			want := []string{"report-schema a-r2/extract.reporter", "report-schema synthesis/synthesize.reporter"}
+			// the asks came out the same, so the kept synthesis is used and not paid for again
+			want := []string{"report-schema a-r2/extract.reporter"}
 			if got := modelCalls(t, record); !reflect.DeepEqual(got, want) {
 				t.Fatalf("model calls %v, want %v", got, want)
 			}
