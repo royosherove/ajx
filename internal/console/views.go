@@ -644,8 +644,11 @@ func plannedIDs(sp M) []string {
 // runViews lists every run: the saved order, then the run directories, then
 // the planned ones. feedLimit <= 0 carries no live feed.
 func runViews(sp M, out string, feedLimit int) []M {
-	planned := plannedIDs(sp)
 	meta := readMap(filepath.Join(out, "matrix-plan.json"))
+	planned := plannedIDs(sp)
+	if sp == nil {
+		planned = util.Strings(meta["order"])
+	}
 	var ids []string
 	seen := map[string]bool{}
 	add := func(id string) {
@@ -1160,7 +1163,7 @@ func pendingStart(entries []M, ready M) any {
 	return nil
 }
 
-func processView(trial string, entries []M, job M, out string, ready M, parallel int) M {
+func processView(trial string, entries []M, job M, out string, ready M) M {
 	lock := lockInfo(out)
 	lastJob := last(entries, "job_started")
 	src := job
@@ -1168,7 +1171,7 @@ func processView(trial string, entries []M, job M, out string, ready M, parallel
 		src = lastJob
 	}
 	logName := util.MapOr(src)["log"]
-	view := M{"state": "idle", "stale_lock": lock != nil && util.Truthy(lock["same_host"]) && !util.Truthy(lock["alive"]), "parallel": parallel,
+	view := M{"state": "idle", "stale_lock": lock != nil && util.Truthy(lock["same_host"]) && !util.Truthy(lock["alive"]),
 		"log": logName, "log_tail": logTail(trial, logName, 40)}
 	if job != nil {
 		stop := last(entries, "stop_requested")
@@ -1328,7 +1331,7 @@ func entryView(e M, texts map[int]any, replied map[int]bool) M {
 
 // Snapshot is everything the page shows, as JSON (`ajx console state`).
 func Snapshot(trial string, o SnapshotOpts) (M, error) {
-	trial, err := TrialFile(trial)
+	trial, err := watchedTrial(trial)
 	if err != nil {
 		return nil, err
 	}
@@ -1345,6 +1348,7 @@ func Snapshot(trial string, o SnapshotOpts) (M, error) {
 
 func snapshot(trial string, feedLimit int, skip map[int]bool) (M, error) {
 	sp, loadErr := load(trial)
+	rememberOutput(trial, sp)
 	out := outputDir(trial, sp)
 	entries, _ := readEntries(trial, 0)
 	if reconcile(trial, entries, skip) {
@@ -1364,11 +1368,7 @@ func snapshot(trial string, feedLimit int, skip map[int]bool) (M, error) {
 	journalProgress(trial, out, sp)
 	entries, _ = readEntries(trial, 0)
 	output := outputView(sp, out, runs)
-	parallel := util.Int(util.Get(sp, "trial", "parallel"), 1)
-	if parallel == 0 {
-		parallel = 1
-	}
-	process := processView(trial, entries, job, out, ready, parallel)
+	process := processView(trial, entries, job, out, ready)
 	started := false
 	for _, r := range runs {
 		if util.Truthy(r["has_state"]) {
@@ -1384,8 +1384,10 @@ func snapshot(trial string, feedLimit int, skip map[int]bool) (M, error) {
 		lockKind = "attempts"
 		lockReason = "This output folder already holds attempts of this task. Use a fresh output folder to change " +
 			"the task; recorded attempts keep their original prompt."
-		settingsLock = "Locked for this output folder: its attempts used these settings. To change them, run again " +
-			"in a fresh output folder."
+		if loadErr == "" { // a broken file can be repaired
+			settingsLock = "Locked for this output folder: its attempts used these settings. To change them, run again " +
+				"in a fresh output folder."
+		}
 	}
 	texts := map[int]any{}
 	replied := map[int]bool{}

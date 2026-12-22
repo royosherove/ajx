@@ -95,13 +95,17 @@ class Conflict(ConsoleError):
 
 # --------------------------------------------------------------------------- paths and files
 
-def trial_file(path):
+def trial_file(path, gone_ok=False):
+    """The trial's full path. `gone_ok`, to look at a run or to stop it: a file that was deleted or renamed
+    still has its path when a run of it left its records, or a console was opened for it."""
     p = Path(path).expanduser()
     if p.is_dir():
         p = p / "trial.toml"
     p = p.resolve()
     if not p.is_file():
-        raise ConsoleError(f"trial file not found: {p}")
+        served = (read_json(p.parent / STATE_DIR / "server.json", None) or {}) if gone_ok else {}
+        if not (gone_ok and (served.get("trial") == str(p) or any(_own_outputs(p, "matrix-plan.json")))):
+            raise ConsoleError(f"trial file not found: {p}")
     return p
 
 
@@ -257,13 +261,78 @@ def _raw(trial):
 
 def load(trial):
     """(spec, error). The page shows the trial as written, without the caller's secrets."""
+    if not Path(trial).is_file():
+        return None, f"trial file not found: {trial}"
     try:
         return specmod.load(trial, readiness=False), None
     except Exception as exc:  # noqa: BLE001 - an invalid trial is something to show, not a crash
         return None, str(exc) if isinstance(exc, specmod.SpecError) else f"{type(exc).__name__}: {exc}"
 
 
+def _has_file(path):
+    try:
+        return path.is_file()
+    except OSError:  # a folder that cannot be read, a path that is too long
+        return False
+
+
+def _last_run(folder):
+    try:
+        return (folder / "matrix-plan.json").stat().st_mtime
+    except OSError:
+        return 0
+
+
+def _own_outputs(trial, holds):
+    """The output folders with the file `holds` whose last run was of this trial file: those remembered and
+    the default ones (ajx-reports/<product>/<id>). The run's own record there names the trial file, so
+    another trial's run is never taken for this one's."""
+    base, seen = Path(trial).parent, read_json(Path(trial).parent / STATE_DIR / "outputs.json", None)
+    seen = seen.get(Path(trial).name) if isinstance(seen, dict) else None
+    folders = [Path(d) for d in (seen if isinstance(seen, list) else []) if isinstance(d, str)]
+    for d in folders + [f.parent for f in sorted((base / "ajx-reports").glob(f"*/*/{holds}"))]:
+        if _has_file(d / holds):
+            plan = read_json(d / "matrix-plan.json", None)
+            if isinstance(plan, dict) and plan.get("trial_file") == str(trial):
+                yield d
+
+
+def _live_output(trial):
+    """The output folder of a run of this trial file that goes on, or None."""
+    return next((d for d in _own_outputs(trial, ".lock") if (_lock(d) or {}).get("alive")), None)
+
+
+def _remember_output(trial, spec):
+    """Keep where this trial's runs write, for a trial file that breaks later. The default folders
+    (ajx-reports/<product>/<id>) are found without it."""
+    if not spec:
+        return
+    out, name, path = Path(spec["trial"]["output_dir"]), Path(trial).name, state_dir(trial) / "outputs.json"
+    if out.parent.parent == Path(trial).parent / "ajx-reports":
+        return
+    seen = read_json(path, None)
+    seen = seen if isinstance(seen, dict) else {}
+    mine = seen.get(name) if isinstance(seen.get(name), list) else []
+    if str(out) not in mine:
+        try:
+            _write_private(path, {**seen, name: [*mine, str(out)][-10:]})
+        except OSError:
+            pass  # another request wrote it at the same moment, or the folder is read only
+
+
 def output_dir(trial, spec=None):
+    """Where this trial's runs write. The file can be edited, broken or deleted after a run started: while the
+    run goes on that is the run's own folder, and with a file that cannot be read the last run's."""
+    out = _configured_output(trial, spec)
+    if (_lock(out) or {}).get("alive"):
+        return out
+    live = _live_output(trial)
+    if live or spec or _has_file(out / "matrix-plan.json"):
+        return live or out
+    return max(_own_outputs(trial, "matrix-plan.json"), key=_last_run, default=out)
+
+
+def _configured_output(trial, spec=None):
     if spec:
         return Path(spec["trial"]["output_dir"])
     raw = _raw(trial).get("trial") or {}
@@ -395,7 +464,7 @@ def _plan_parts(trial, spec=None):
     and a digest of everything else the id covers. Run again rewrites the trial file itself, so it
     proves with these that nothing but its own edit changed between the plan the caller named and
     the plan it starts."""
-    data = Path(trial).read_bytes()
+    data = Path(trial).read_bytes() if Path(trial).is_file() else b""
     h, rest = hashlib.sha256(b"ajx-console-plan-2\0trial\0" + data), hashlib.sha256()
 
     def update(part):
@@ -1157,8 +1226,8 @@ def _run_view(spec, out, rid, planned, feed_limit):
 
 
 def _runs(spec, out, feed_limit):
-    planned = [f"{c['id']}-r{r}" for c, r in specmod.run_plan(spec)] if spec else []
     meta = read_json(Path(out) / "matrix-plan.json", {}) or {}
+    planned = [f"{c['id']}-r{r}" for c, r in specmod.run_plan(spec)] if spec else list(meta.get("order") or [])
     runs_dir = Path(out) / "runs"
     existing = sorted(d.name for d in runs_dir.iterdir() if d.is_dir()) if runs_dir.is_dir() else []
     ids = []
@@ -1270,10 +1339,11 @@ def _check_view(c):
 
 
 def _trial_view(trial, spec, error, out):
-    text = Path(trial).read_text(encoding="utf-8", errors="replace")
+    data = Path(trial).read_bytes() if Path(trial).is_file() else b""
+    text = data.decode("utf-8", "replace").replace("\r\n", "\n").replace("\r", "\n")
     raw = _raw(trial)
     view = {"path": str(trial), "short": _short(trial), "dir": str(Path(trial).parent),
-            "sha256": sha256_bytes(Path(trial).read_bytes()),  # what _write_trial checks (CRLF files too)
+            "sha256": sha256_bytes(data),  # what _write_trial checks (CRLF files too)
             "error": error, "text_size": len(text)}
     pp = prompt_path(trial, spec)
     prompt_bytes = pp.read_bytes() if pp and pp.is_file() else b""
@@ -1369,10 +1439,10 @@ def _pending_start(entries, ready):
     return None
 
 
-def _process(trial, entries, job, out, ready, parallel=1):
+def _process(trial, entries, job, out, ready):
     lock = _lock(out)
     last_job = _last(entries, "job_started")
-    view = {"state": "idle", "stale_lock": bool(lock and lock["same_host"] and not lock["alive"]), "parallel": parallel,
+    view = {"state": "idle", "stale_lock": bool(lock and lock["same_host"] and not lock["alive"]),
             "log": (job or last_job or {}).get("log"), "log_tail": _log_tail(trial, (job or last_job or {}).get("log"))}
     if job:
         stop = _last(entries, "stop_requested")
@@ -1509,8 +1579,9 @@ def _start_readiness(spec, error, complete, ready, process, output, lock):
 
 
 def snapshot(trial, *, feed_limit=14, skip=()):
-    trial = trial_file(trial)
+    trial = trial_file(trial, gone_ok=True)
     spec, error = load(trial)
+    _remember_output(trial, spec)
     out = output_dir(trial, spec)
     entries, _ = read_entries(trial)
     if reconcile(trial, entries, skip=skip):
@@ -1522,14 +1593,14 @@ def snapshot(trial, *, feed_limit=14, skip=()):
     journal_progress(trial, out, spec)
     entries, _ = read_entries(trial)
     output = _output(spec, out, runs)
-    process = _process(trial, entries, job, out, ready, int(((spec or {}).get("trial") or {}).get("parallel") or 1))
+    process = _process(trial, entries, job, out, ready)
     started = any(r["has_state"] for r in runs)
     lock_reason = ("Locked while a run or command is in progress." if job else
                    "This output folder already holds attempts of this task. Use a fresh output folder to change "
                    "the task; recorded attempts keep their original prompt." if started else None)
     settings_lock = ("Locked while a run or command is in progress." if job else
                      "Locked for this output folder: its attempts used these settings. To change them, run again "
-                     "in a fresh output folder." if started else None)
+                     "in a fresh output folder." if started and not error else None)  # a broken file can be repaired
     texts = {m["n"]: m.get("text") for m in entries if m.get("kind") == "message"}
     replied = {m.get("reply_to") for m in entries if m.get("kind") == "note"}
     try:
@@ -1570,7 +1641,7 @@ def _console_view(trial):
 
 def _headline(snap):
     proc, out, runs = snap["process"], snap["output"], snap["runs"]
-    if snap["trial"].get("error"):
+    if snap["trial"].get("error") and proc["state"] not in ("running", "stopping"):
         head = "The trial configuration is invalid: " + snap["trial"]["error"]
     elif proc.get("stale_lock"):
         head = "The runner is no longer active; inspect the interrupted attempt and resume cleanup before trusting its results"
@@ -1578,6 +1649,8 @@ def _headline(snap):
         active = [f"{r['id']} at {r['current']}" for r in runs if r.get("current")]
         head = ("Stopping the run" if proc["state"] == "stopping" else "A run is in progress") + \
                (": " + ", ".join(active) if active else "")
+        if snap["trial"].get("error"):
+            head += ". The trial file cannot be used now: " + snap["trial"]["error"]
     elif proc["state"] in ("checking", "starting"):
         head = "Checking readiness" + (" before starting" if proc["state"] == "starting" else "")
     elif proc["state"] == "busy":
@@ -1600,7 +1673,7 @@ def _headline(snap):
 
 def since(trial, cursor=0, touch=True):
     """What changed after `cursor`, for an agent catching up before it replies."""
-    trial = trial_file(trial)
+    trial = trial_file(trial, gone_ok=True)
     snap = snapshot(trial, feed_limit=3)
     trial_error = snap["trial"].get("error")
     if trial_error:
@@ -1667,7 +1740,7 @@ def since(trial, cursor=0, touch=True):
 def wait(trial, cursor=0, timeout=90):
     """Block until the journal gains an entry after `cursor` (an action, or a run milestone such as
     verification or a finished report), or `timeout` seconds pass; then return `since`."""
-    trial = trial_file(trial)
+    trial = trial_file(trial, gone_ok=True)
     timeout = max(1, min(int(timeout), 3600))
     deadline = time.time() + timeout
     touch_agent(trial, "watching", until=deadline)
@@ -1844,7 +1917,7 @@ def _prepare_again(trial, actor, mode, plan):
 
 
 def stop(trial, actor):
-    trial = trial_file(trial)
+    trial = trial_file(trial, gone_ok=True)
     spec, _ = load(trial)
     entries, _ = read_entries(trial)
     job = active_job(trial, entries, output_dir(trial, spec))
@@ -1855,10 +1928,7 @@ def stop(trial, actor):
     if last and int(last.get("pid") or 0) == pid and last.get("job_n") == job.get("n"):
         raise Conflict("already stopping: AJX is stopping the worker and cleaning up, and a second signal could cut "
                        "that cleanup short")
-    if job.get("job") == "run" and int(((spec or {}).get("trial") or {}).get("parallel") or 1) > 1:
-        raise ConsoleError("Stop is unavailable when trial.parallel is above 1: AJX would stop only after every "
-                           "running attempt ends, which can take until their time limits")
-    # SIGINT takes the runner's handled interruption: stop the worker, tear down, release, archive.
+    # SIGINT takes the runner's handled interruption: stop every running worker, tear down, release, archive.
     try:
         os.kill(pid, signal.SIGINT)
     except ProcessLookupError:
@@ -1893,12 +1963,12 @@ def rebuild_reports(trial, actor, on_launch=None):
 
 
 def export(trial, actor, run_id):
-    trial = trial_file(trial)
+    trial = trial_file(trial, gone_ok=True)
     spec, _ = load(trial)
     out = output_dir(trial, spec)
     if not re.fullmatch(r"[a-z0-9][a-z0-9._-]*-r\d+", str(run_id)):
         raise ConsoleError("export needs a run id")
-    res = _run_cli(["export", str(trial), "--run", run_id, "--force"], 120, trial.parent)
+    res = _run_cli(["export", str(out), "--run", run_id, "--force"], 120, trial.parent)
     if res["exit_code"] != 0:
         raise ConsoleError(res["output"].strip() or "export failed")
     dest = out / "share" / run_id
@@ -2289,6 +2359,9 @@ def _restart_preflight(trial, spec, mode, plan):
     if shown:
         raise Conflict(f"{goes_on}the plan changed since you last looked at it (you saw {shown}, it is now "
                        f"{current[:12]}). Look at the Plan tab, then restart.")
+    if mode == "same-folder" and output_dir(trial, spec) != _configured_output(trial, spec):
+        raise ConsoleError(f"{goes_on}the trial file names another output folder now, so a restart here would start "
+                           "the whole trial there. Put the old output_dir back, or restart in a fresh folder.")
     try:
         _again_preflight(trial, mode, plan)
     except ConsoleError as exc:
@@ -2382,7 +2455,8 @@ def _handler(app):
                 app.background(run_start)
                 return 202, {"ok": True}
             if path == "/api/stop":
-                return 200, stop(t, "user")
+                with app.lock:  # of two Stops at once the second is refused: its signal could cut the cleanup short
+                    return 200, stop(t, "user")
             if path in ("/api/again", "/api/restart"):
                 return self._again(t, path, body)
             if path == "/api/shutdown":
@@ -2580,7 +2654,7 @@ def _ping(info, timeout=2):
 
 def server_info(trial):
     try:
-        trial = trial_file(trial)
+        trial = trial_file(trial, gone_ok=True)
     except ConsoleError:
         return None
     info = read_json(_server_path(trial), None)
@@ -2618,6 +2692,7 @@ def make_server(trial, port=0, idle=IDLE_SECONDS, foreground=False):
     if foreground:
         info["foreground"] = True
     _write_private(_server_path(trial), info)
+    _remember_output(trial, load(trial)[0])
     record(trial, "console", "console_started", port=app.port)
     return httpd, app, info
 
