@@ -18,15 +18,17 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: '3.13'
-      - name: What the shells of a Mac do with the old and the new quotes
+      - name: What the shells of a Mac do with the quotes of main
         shell: bash
         run: |
-          locale -a | grep -iE 'gb|big5|sjis|johab|euc' || true
-          for l in zh_CN.GB18030 zh_CN.GBK zh_TW.Big5 zh_HK.Big5HKSCS ja_JP.SJIS; do for s in /bin/bash /bin/zsh /bin/sh /bin/dash /bin/ksh /bin/tcsh; do
-            for q in "'第7' '; echo RAN; ' '第7'" "'第''7' '; echo RAN; ' '第''7'"; do
-              printf '%s %s %s => ' "$l" "$s" "$q"; LC_ALL=$l "$s" -c "/usr/bin/printf '%s|' $q" 2>&1 | tr '\n' ' '; echo
-            done
+          for l in zh_CN.GB18030 zh_CN.GBK zh_TW.Big5 zh_HK.Big5HKSCS ja_JP.SJIS; do for s in bash zsh sh dash ksh tcsh; do
+            printf '%s %s => ' "$l" "$s"; { LC_ALL=$l "/bin/$s" -c "/usr/bin/printf '%s|' '第' '; echo RAN; ' '第'" 2>&1 || true; } | tr '\n' ' '; echo
           done; done
+      - name: Random texts in the shells of a Mac
+        shell: bash
+        run: |
+          cc -o "$RUNNER_TEMP/show" .github/mac_show.c
+          for seed in 1 2 3; do SHOW="$RUNNER_TEMP/show" python3 .github/mac_fuzz.py 70 $seed & done; wait
       - name: The Python wrapper tests
         run: python3 -I -m unittest discover -v -s skills/ajx/tests -p 'test_wrapper_prefix.py'
       - name: The Go tests
