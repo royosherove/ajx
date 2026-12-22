@@ -1727,7 +1727,7 @@ func (r *EnvironmentRunner) report(ctx *plugin.Ctx, handle util.M, fresh bool) (
 	if fresh {
 		for _, tool := range util.Maps(r.profile["tools"]) {
 			argv := util.Strings(tool["argv"])
-			result, err := r.ShellChecked(util.ShellJoin(argv), ctx, 15, nil)
+			result, err := r.ShellChecked(util.ShellJoin(argv), ctx, toolSeconds, nil)
 			if err != nil {
 				return nil, err
 			}

@@ -4,6 +4,9 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"strconv"
+	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -79,5 +82,56 @@ func TestAStopBeforeTheCreateAsksDockerNothingMore(t *testing.T) {
 	}
 	if record, err := r.Release(ctx); err != nil || record["confirmed"] != true {
 		t.Fatalf("%v %v", record, err)
+	}
+}
+
+// A stop reaches the Docker command that Plan or Wrap waits for.
+func TestAStopEndsTheDockerCommandThatPlanAndWrapWaitFor(t *testing.T) {
+	tr := newTemp(t)
+	engine := newFakeDocker()
+	r := engine.runner(t, containerProfile(t, tr.base, nil))
+	ctx := newCtx(t, tr.root, "attempt", true)
+	installFakeProcesses(t, engine)
+	silent := filepath.Join(tr.root, "docker")
+	if err := os.WriteFile(silent, []byte("#!/bin/sh\nexec sleep 60\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	ends := func(what string, call func() error) {
+		t.Helper()
+		var stop context.CancelFunc
+		ctx.Go, stop = context.WithCancel(context.Background())
+		time.AfterFunc(200*time.Millisecond, stop)
+		r.SetDocker(silent, nil)
+		begin := time.Now()
+		if err := call(); !util.Interrupted(err) || time.Since(begin) > 10*time.Second {
+			t.Fatalf("%s: err %v after %s", what, err, time.Since(begin))
+		}
+		ctx.Go = context.Background()
+		r.SetDocker(silent, engine.call)
+	}
+	ends("plan", func() error { _, err := r.Plan(ctx); return err })
+	persist(t, r, ctx)
+	if _, err := r.Prepare(ctx); err != nil {
+		t.Fatal(err)
+	}
+	ends("wrap", func() error { _, err := r.Wrap([]string{"true"}, ctx, nil); return err })
+}
+
+func TestAskToolEndsWhatTheToolLeavesBehind(t *testing.T) {
+	pid := filepath.Join(t.TempDir(), "pid")
+	begin := time.Now()
+	res, err := AskTool(context.Background(), []string{"sh", "-c", "sleep 60 & echo $! > " + pid + "; echo 1.0"}, t.TempDir(),
+		map[string]string{"PATH": os.Getenv("PATH")})
+	if err != nil || !isZero(res["exit_code"]) || time.Since(begin) > 10*time.Second {
+		t.Fatalf("%v %v after %s", res, err, time.Since(begin))
+	}
+	left, err := strconv.Atoi(strings.TrimSpace(readFile(t, pid)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for end := time.Now().Add(5 * time.Second); syscall.Kill(left, 0) == nil; time.Sleep(20 * time.Millisecond) {
+		if time.Now().After(end) {
+			t.Fatal("the tool's background program is still there")
+		}
 	}
 }

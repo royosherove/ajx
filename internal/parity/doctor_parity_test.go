@@ -110,6 +110,23 @@ harness = "plain"
 `
 )
 
+// A worker and reporter on a saved codex sign-in that is not there.
+const codexCells = `
+[reporter]
+harness = "codex"
+auth = "saved"
+
+[auth.saved]
+type = "codex-chatgpt"
+codex_home = "@DIR@/no-codex"
+
+[[cells]]
+id = "cx"
+harness = "codex"
+auth = "saved"
+config = "user"
+`
+
 type doctorCase struct {
 	check, way string
 	cells      string            // which cells and reporter the trial has
@@ -151,6 +168,7 @@ func doctorCases() []doctorCase {
 		}
 		return bins
 	}
+	codex := with("codex", standInOK)
 	bedrock := []string{"CLAUDE_CODE_USE_BEDROCK=1"}
 	setup := "[[setup]]\nrun = \"true\"\n"
 	hosted := "[[preflight]]\nname = \"access\"\nrun = \"pf-check\"\nlocation = \"host\"\n"
@@ -249,6 +267,17 @@ func doctorCases() []doctorCase {
 		{check: "profile", way: "a required tool answers", cells: strings.Replace(profileCells, "backend = \"local\"",
 			"backend = \"local\"\ntools = [{ name = \"who\", argv = [\"task-who\", \"it's me\"] }]", 1), bins: ok,
 			want: "READY", says: "tool who: ok\n"},
+		{check: "profile", way: "a required tool leaves a server behind", cells: strings.Replace(profileCells, "backend = \"local\"",
+			"backend = \"local\"\ntools = [{ name = \"srv\", argv = [\"sh\", \"-c\", \"sleep 40 & echo 1.0\"] }]", 1), bins: ok,
+			want: "READY", says: "tool srv: ok\n"},
+		{check: "saved sign-in", way: "setup may write it", cells: codexCells, task: setup, bins: codex, want: "NOT FULLY CHECKED", code: 4,
+			says: "WARNING NOT CHECKED cx: saved sign-in. It failed here (no codex login found at "},
+		{check: "saved sign-in", way: "setup may write the reporter's", cells: codexCells, task: setup, bins: codex, want: "NOT FULLY CHECKED", code: 4,
+			says: "WARNING NOT CHECKED reporter: saved sign-in. It failed here (no codex login found at "},
+		{check: "saved sign-in", way: "missing, no step", cells: codexCells, bins: codex, want: "NOT READY", code: 1,
+			says: "PROBLEMS: ['no codex login found at "},
+		{check: "saved sign-in", way: "a clean cell copies it before setup", cells: strings.Replace(codexCells, "\"user\"", "\"clean\"", 1), task: setup,
+			bins: codex, want: "NOT READY", code: 1, says: "PROBLEMS: ['no codex login found at "},
 		{check: "plain cell", way: "setup may sign in", cells: claudeCells, task: taskWho + setup, bins: with("model-who", standInSilent),
 			want: "NOT FULLY CHECKED", code: 4, says: "WARNING NOT CHECKED cc: model sign-in. It failed here (exit 3), but a run first does [[setup]]"},
 		{check: "plain cell", way: "task identity fails, a preflight may sign in", cells: claudeCells, task: taskWho + preflight,

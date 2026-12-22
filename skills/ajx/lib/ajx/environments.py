@@ -794,6 +794,15 @@ def _run_docker(argv, *, timeout, grace, watch, **kwargs):
             proc.kill()
 
 
+def ask_tool(argv, cwd, env):
+    """Run a declared starting tool on this machine as prepare does in a local environment: what it leaves
+    in the background is not waited for and is ended."""
+    return _tail_process(["/bin/sh", "-c", shlex.join(argv)], cwd, _TOOL_SECONDS, env)
+
+
+_TOOL_SECONDS = 15
+
+
 def _tail_process(argv, cwd, timeout, env):
     """Process-group timeout plus bounded in-memory output (never shell=True)."""
     started = now()
@@ -1802,7 +1811,7 @@ class EnvironmentRunner(Runner):
                 "read_mount_writes_denied": True, "scope": "synthetic sentinels, not an exhaustive escape proof"}
         if fresh:
             for tool in self.profile["tools"]:
-                result = self.shell(shlex.join(tool["argv"]), ctx, timeout=15)
+                result = self.shell(shlex.join(tool["argv"]), ctx, timeout=_TOOL_SECONDS)
                 observed = {"name": tool["name"], "required": tool["required"], "argv": list(tool["argv"]),
                             **{k: result[k] for k in ("exit_code", "timed_out", "stdout", "stderr")}}
                 for stream in ("stdout", "stderr"):

@@ -13,6 +13,7 @@ import (
 	ajx "github.com/royosherove/ajx"
 	"github.com/royosherove/ajx/internal/ci"
 	"github.com/royosherove/ajx/internal/envcheck"
+	"github.com/royosherove/ajx/internal/environments"
 	"github.com/royosherove/ajx/internal/plugin"
 	"github.com/royosherove/ajx/internal/spec"
 	"github.com/royosherove/ajx/internal/util"
@@ -431,7 +432,7 @@ func onlySavedSignInMissing(auth plugin.Auth) bool {
 // doctorTools asks the declared starting tools of an environment profile as
 // prepare does, before anything else runs there: without a required one the
 // run stops. Only the container can answer for its own.
-func doctorTools(ctx context.Context, r *report, id string, profile util.M, managed plugin.ManagedRunner, pctx *plugin.Ctx, offline bool) (problems []string) {
+func doctorTools(ctx context.Context, r *report, id string, profile util.M, managed plugin.ManagedRunner, pctx *plugin.Ctx, offline bool) (problems []string, err error) {
 	for _, tool := range util.Maps(profile["tools"]) {
 		name, required := util.Str(tool["name"]), util.Truthy(tool["required"])
 		switch {
@@ -442,8 +443,10 @@ func doctorTools(ctx context.Context, r *report, id string, profile util.M, mana
 				r.uncheck(id, "tool", "tool "+name, name, whyContainerRuns)
 			}
 		default:
-			res := util.RunShell(ctx, util.ShellJoin(util.Strings(tool["argv"])), pctx.Workspace, 15*time.Second,
-				util.ShellOpts{Env: managed.ChildEnv(pctx.Env, pctx.UnsetEnv)})
+			res, err := environments.AskTool(ctx, util.Strings(tool["argv"]), pctx.Workspace, managed.ChildEnv(pctx.Env, pctx.UnsetEnv))
+			if err != nil {
+				return nil, err
+			}
 			code, isNum := util.Num(res["exit_code"])
 			if !util.Truthy(res["timed_out"]) && isNum && code == 0 {
 				r.line("    tool %s: ok", name)
@@ -455,7 +458,7 @@ func doctorTools(ctx context.Context, r *report, id string, profile util.M, mana
 			}
 		}
 	}
-	return problems
+	return problems, nil
 }
 
 // firstInARun is what a run does before it asks who is signed in and doctor
@@ -639,7 +642,10 @@ func doctorCells(sp util.M, tmp string, r *report, offline bool) (bool, error) {
 			r.line("    Profile schema and adapter controls validated. Runtime inventory and permissions " +
 				"are checked during prepare.")
 			r.line("    Setup/teardown use their declared location; verification defaults to the host.")
-			missing := doctorTools(ctx, r, id, profile, managed, pctx, offline)
+			missing, err := doctorTools(ctx, r, id, profile, managed, pctx, offline)
+			if err != nil {
+				return false, err
+			}
 			cellProblems, ok = append(cellProblems, missing...), ok && len(missing) == 0
 			cellDoc["environment"] = util.OrStr(util.S(cell["environment"]), "ajx-local")
 			cellDoc["backend"] = profile["backend"]

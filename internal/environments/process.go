@@ -37,6 +37,15 @@ func (t *tailBuffer) String() string {
 	return decodeReplace(t.data)
 }
 
+// AskTool runs a declared starting tool on this machine as Prepare does in a
+// local environment: what it leaves in the background is not waited for and
+// is ended.
+func AskTool(ctx context.Context, argv []string, cwd string, env map[string]string) (util.M, error) {
+	return tailProcess(ctx, []string{"/bin/sh", "-c", util.ShellJoin(argv)}, cwd, toolSeconds, env)
+}
+
+const toolSeconds = 15
+
 // runTailProcess runs argv (never through a shell) in its own process group
 // with a timeout and bounded in-memory output: the last 8000 bytes of stdout
 // and 4000 of stderr (Python _tail_process). Even after a normal exit the

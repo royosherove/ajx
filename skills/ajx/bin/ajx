@@ -35,7 +35,6 @@ import json
 import math
 import re
 import os
-import shlex
 import signal
 import stat
 import sys
@@ -48,6 +47,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
 
 from ajx import __version__, console as consolemod, envcheck, export as exportmod, export_issue as issuemod, plugins, render, runner, spec as specmod  # noqa: E402,E501
 from ajx.base import NO_PROGRAM, probe_failure, unchecked_probe  # noqa: E402
+from ajx.environments import ask_tool  # noqa: E402
 from ajx.util import child_env, context_shell, parse_ts, read_json, run_shell  # noqa: E402
 from ajx.branding import banner  # noqa: E402
 
@@ -400,8 +400,7 @@ def _doctor_tools(cell, profile, rn, ctx, skipped, unchecked):
             if tool["required"]:
                 _uncheck(unchecked, cell["id"], f"tool {name}", WHY_CONTAINER_RUNS)
         else:
-            res = run_shell(shlex.join(tool["argv"]), ctx["workspace"], timeout=15,
-                            env=rn.child_env(ctx["env"], ctx["unset_env"]))
+            res = ask_tool(tool["argv"], ctx["workspace"], rn.child_env(ctx["env"], ctx["unset_env"]))
             if res["exit_code"] == 0 and not res["timed_out"]:
                 print(f"    tool {name}: ok")
             elif not tool["required"]:
