@@ -667,6 +667,25 @@ class SignalTest(unittest.TestCase):
                 mock.patch.object(worker_owner.os, "getsid", session.__getitem__):
             self.assertEqual(family.look(), {7001: 101, 7003: 103})
 
+    def test_the_program_name_is_asked_again(self):
+        real, asked = subprocess.run, []
+        sleeper = subprocess.Popen(["sleep", "600"], start_new_session=True)
+        self.addCleanup(sleeper.wait)
+        self.addCleanup(sleeper.kill)
+        ended = subprocess.Popen(["true"])
+        ended.wait()
+        for pid, silent, answer, times in ((sleeper.pid, 2, f"{sleeper.pid} (sleep)", 3), (sleeper.pid, 99, str(sleeper.pid), 5),
+                                           (ended.pid, 99, str(ended.pid), 1)):
+            with self.subTest(silent=silent, answer=answer):
+                del asked[:]
+
+                def ps(*args, **options):
+                    asked.append(args)
+                    return subprocess.CompletedProcess(args, -15, b"", b"") if len(asked) <= silent else real(*args, **options)
+
+                with mock.patch.object(worker_owner.subprocess, "run", ps):
+                    self.assertEqual((worker_owner._name(pid), len(asked)), (answer, times))
+
     def test_there_is_one_place_that_signals(self):
         text = Path(worker_owner.__file__).read_text()
         self.assertEqual(text.count("os.kill"), text.count("_send = os.kill ") + text.count("os.killpg(group, 0)"))

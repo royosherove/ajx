@@ -217,14 +217,28 @@ def _above(pid):
 
 
 def _name(pid):
-    """"12 (node)". The program's name only: arguments can hold a secret."""
-    try:
-        name = subprocess.run(["/bin/ps", "-o", "comm=", "-p", str(pid)], capture_output=True, timeout=5, start_new_session=True,
-                              env={"PATH": "/usr/bin:/bin", "LC_ALL": "C"}).stdout.decode("utf-8", "replace").strip()
-    except (OSError, subprocess.SubprocessError):
-        name = ""
-    name = "".join(c for c in name.rpartition("/")[2] if c.isprintable())[:40]
-    return f"{pid} ({name})" if name else str(pid)
+    """"12 (node)". The program's name only: arguments can hold a secret. ps can come back with nothing (seen on
+    a Mac while the worker signalled its group without pause), so it is asked a few times. The number alone
+    is the answer when it stays silent."""
+    end = time.monotonic() + 5
+    for _ in range(5):
+        try:
+            name = subprocess.run(["/bin/ps", "-o", "comm=", "-p", str(pid)], capture_output=True, start_new_session=True,
+                                  timeout=max(0.1, end - time.monotonic()),
+                                  env={"PATH": "/usr/bin:/bin", "LC_ALL": "C"}).stdout.decode("utf-8", "replace").strip()
+        except (OSError, subprocess.SubprocessError):
+            name = ""
+        name = "".join(c for c in name.rpartition("/")[2] if c.isprintable())[:40]
+        if name:
+            return f"{pid} ({name})"
+        try:
+            os.getpgid(pid)
+        except OSError:
+            break  # it ended meanwhile
+        if time.monotonic() >= end:
+            break
+        time.sleep(0.02)
+    return str(pid)
 
 
 def _become_subreaper():

@@ -284,6 +284,31 @@ func TestTheOwnerSignalsOnlyItsOwnChildren(t *testing.T) {
 	}
 }
 
+func TestTheProgramNameIsAskedAgain(t *testing.T) {
+	real, asked := askName, 0
+	defer func() { askName = real }()
+	silent := 2
+	askName = func(ctx context.Context, pid int) string {
+		if asked++; asked <= silent {
+			return ""
+		}
+		return real(ctx, pid)
+	}
+	sleeper := startSleep(t, true)
+	if got, want := processName(sleeper), fmt.Sprintf("%d (sleep)", sleeper); got != want || asked != 3 {
+		t.Errorf("%q after %d questions, want %q after 3", got, asked, want)
+	}
+	asked, silent = 0, 99
+	if got := processName(sleeper); got != strconv.Itoa(sleeper) || asked != 5 {
+		t.Errorf("silent: %q after %d questions", got, asked)
+	}
+	ended := exec.Command("true")
+	_ = ended.Run()
+	if asked = 0; processName(ended.Process.Pid) != strconv.Itoa(ended.Process.Pid) || asked != 1 {
+		t.Errorf("ended: %d questions", asked)
+	}
+}
+
 // The narrator and the reporter have no owner: a KILL five seconds after the
 // time limit would hit whoever has the number then.
 func TestNoSignalAfterAProcessAtItsTimeLimitIsGone(t *testing.T) {

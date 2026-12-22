@@ -551,10 +551,26 @@ func (f *family) endGroup(ask time.Duration) {
 }
 
 // processName gives "12 (node)": the program's name only, arguments can hold a
-// secret.
+// secret. ps can come back with nothing (seen on a Mac while the worker
+// signalled its group without pause), so it is asked a few times. The number
+// alone is the answer when it stays silent.
 func processName(pid int) string {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
+	for try := 0; try < 5 && ctx.Err() == nil; try++ {
+		if name := askName(ctx, pid); name != "" {
+			return fmt.Sprintf("%d (%s)", pid, name)
+		}
+		if _, err := syscall.Getpgid(pid); err != nil {
+			break // it ended meanwhile
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	return strconv.Itoa(pid)
+}
+
+// askName is a variable for a test.
+var askName = func(ctx context.Context, pid int) string {
 	cmd := exec.CommandContext(ctx, "/bin/ps", "-o", "comm=", "-p", strconv.Itoa(pid))
 	cmd.Env = []string{"PATH=/usr/bin:/bin", "LC_ALL=C"}
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
@@ -568,10 +584,10 @@ func processName(pid int) string {
 	if len([]rune(name)) > 40 {
 		name = string([]rune(name)[:40])
 	}
-	if name == "" || name == "." {
-		return strconv.Itoa(pid)
+	if name == "." {
+		return ""
 	}
-	return fmt.Sprintf("%d (%s)", pid, name)
+	return name
 }
 
 // UnprovenReason is what to say when the end of the whole family is not proven.
