@@ -269,6 +269,30 @@ class FamilyTest(unittest.TestCase):
                 self.assertEqual(seen, [] if how == "limit" else ["stopped"])
                 self.assertEqual(self.output(name), ["one", "two", "half"])
 
+    def test_a_stop_just_as_the_worker_ends_leaves_no_process_of_it(self):
+        previous = signal.signal(signal.SIGINT, signal.default_int_handler)
+        self.addCleanup(signal.signal, signal.SIGINT, previous)
+        code = ("import os,signal,subprocess,sys,time\n"
+                "null = dict(stdin=-3, stdout=-3, stderr=-3)\n"
+                "a = subprocess.Popen(['sleep', '600'], **null)\n"
+                "b = subprocess.Popen(['sleep', '600'], start_new_session=True, **null)\n"
+                "open(sys.argv[1], 'w').write(f'{a.pid} {b.pid} ')\n"
+                "print('last words', flush=True)\n"
+                f"os.kill({os.getpid()}, signal.SIGINT)\n"
+                "time.sleep(float(sys.argv[2]))")
+        for n, lag in enumerate(("0", "0.01", "0.02", "0.04", "0.06")):
+            with self.subTest(lag=lag):
+                pids, record = self.tmp / f"e{n}.pids", self.tmp / f"e{n}.json"
+                self.addCleanup(_stop_own_file, pids)
+                self.records.append(record)
+                with self.assertRaises(KeyboardInterrupt):
+                    run_streaming([sys.executable, "-c", code, str(pids), lag], self.tmp, self.tmp / "o", self.tmp / "e", 60,
+                                  record=record, reap_after_exit=False)
+                noted = _pids(pids)
+                self.assertEqual(len(noted), 2)
+                self.assertEqual(_gone(noted if LINUX else noted[:1], 1), [])
+                self.assertEqual(self.output(), ["last words"])
+
     def test_an_owner_that_is_slow_to_answer_does_not_end_the_worker(self):
         record = self.tmp / "z.json"
         self.records.append(record)
@@ -288,6 +312,14 @@ class FamilyTest(unittest.TestCase):
                                record=record)
         thread.join()
         self.assertEqual((result["exit_code"], self.output()), (0, ["done"]))
+
+    def test_a_stop_during_a_launch_that_fails_is_still_a_stop(self):
+        util.clear_stop()
+        self.addCleanup(util.clear_stop)
+        util.request_stop()
+        with ThreadPoolExecutor(1) as pool, self.assertRaises(KeyboardInterrupt):
+            with mock.patch.object(worker_owner, "OwnedWorker", side_effect=FileNotFoundError("no such program")):
+                pool.submit(run_streaming, ["x"], self.tmp, self.tmp / "o", self.tmp / "e", 60, record=self.tmp / "q.json").result()
 
     def test_a_last_line_without_an_end_is_kept_while_a_left_server_holds_the_output(self):
         record = self.tmp / "h.json"

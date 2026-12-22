@@ -1,0 +1,101 @@
+package util
+
+import (
+	"context"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"syscall"
+	"testing"
+	"time"
+)
+
+func capturedLines(t *testing.T, path string) string {
+	t.Helper()
+	var lines []string
+	for _, row := range Maps(ReadJSONL(path)) {
+		lines = append(lines, S(row["line"]))
+	}
+	return strings.Join(lines, "\n")
+}
+
+// What the worker wrote before it ended is in the capture, however it ended:
+// also a full pipe, and a last line that has no end because a child of the
+// worker still holds the pipe.
+func TestStreamingKeepsAllTheWorkerWrote(t *testing.T) {
+	var text strings.Builder
+	for i := 0; i < 11000; i++ {
+		text.WriteString(strconv.Itoa(i) + "\n")
+	}
+	burst := text.String() + "the last words"
+	for _, recorded := range []bool{false, true} {
+		for _, how := range []string{"exit", "stop", "time limit", "stop that cannot be confirmed"} {
+			if how == "stop that cannot be confirmed" && !recorded {
+				continue
+			}
+			t.Run(how+map[bool]string{false: "", true: ", recorded"}[recorded], func(t *testing.T) {
+				root, record, opts := recordedFixture(t)
+				opts.Grace = 300 * time.Millisecond
+				if err := os.WriteFile(filepath.Join(root, "text"), []byte(burst), 0o600); err != nil {
+					t.Fatal(err)
+				}
+				script, limit := "sleep 60 & echo $! > holder; cat text; : > written", 30*time.Second
+				if how != "exit" {
+					script += "; wait"
+				}
+				if how == "time limit" {
+					limit = 2 * time.Second
+				}
+				ctx, cancel := context.WithCancel(context.Background())
+				defer cancel()
+				stopper := make(chan struct{})
+				var kept []byte
+				if strings.HasPrefix(how, "stop") {
+					go func() {
+						defer close(stopper)
+						for i := 0; i < 6000; i++ {
+							if _, err := os.Stat(filepath.Join(root, "written")); err == nil {
+								break
+							}
+							time.Sleep(2 * time.Millisecond)
+						}
+						if how != "stop" { // the owner does not accept this token
+							kept, _ = os.ReadFile(record)
+							var rec ProcessRecord
+							_ = readProcessJSON(record, &rec)
+							rec.Token = strings.Repeat("0", 64)
+							_ = writeProcessJSON(record, rec)
+						}
+						cancel()
+					}()
+				} else {
+					close(stopper)
+				}
+				use := ctx
+				if recorded {
+					use = WithProcessRecord(ctx, record)
+				}
+				out := filepath.Join(root, "out")
+				_, err := RunStreaming(use, []string{"/bin/sh", "-c", script}, root, out, filepath.Join(root, "err"), limit, opts)
+				<-stopper
+				if kept != nil { // the cleanup below ends the worker with the true record
+					if err := os.WriteFile(record, kept, 0o600); err != nil {
+						t.Fatal(err)
+					}
+				}
+				if pid, e := strconv.Atoi(strings.TrimSpace(string(must(os.ReadFile(filepath.Join(root, "holder")))))); e == nil && !recorded {
+					defer func() { _ = syscall.Kill(pid, syscall.SIGKILL) }() // our own child
+				}
+				if (err != nil) != strings.HasPrefix(how, "stop") || how == "stop" && !Interrupted(err) {
+					t.Fatalf("result %v", err)
+				}
+				if got := capturedLines(t, out); got != burst {
+					t.Fatalf("%d of %d bytes kept; the end is %q", len(got), len(burst), got[max(0, len(got)-20):])
+				}
+			})
+		}
+	}
+}
+
+func must(data []byte, _ error) []byte { return data }
