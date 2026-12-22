@@ -21,7 +21,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import _guard  # noqa: E402,F401
 from test_worker_stop import _alive, _gone, _pids, _stop_own_file, _trial  # noqa: E402
 
-from ajx import console, util, worker_owner  # noqa: E402
+from ajx import console, runner, spec as specmod, util, worker_owner  # noqa: E402
 from ajx.util import read_json, run_streaming, write_json  # noqa: E402
 
 AJX = Path(__file__).resolve().parents[1] / "bin" / "ajx"
@@ -382,6 +382,31 @@ class RerunTest(unittest.TestCase):
         self.assertEqual(done.returncode, 1)
         self.assertIn("launch identity is missing", done.stderr)
         self.assertTrue(all(_alive(p) for p in _pids(self.pids)))
+
+    def test_a_stop_while_a_failed_task_is_ended_still_cleans_up(self):
+        spec = specmod.load(self.trial)
+        run = runner.Run(spec, spec["cells"][0], 1, lambda text: None)
+        real, tries = worker_owner.stop_recorded, []
+
+        def failing(ctx):
+            run_streaming(["sleep", "0"], self.tmp, self.tmp / "o", self.tmp / "e", 60, record=ctx["process_record"],
+                          reap_after_exit=False)
+            raise RuntimeError("the adapter failed")
+
+        def cut(path, *ask):
+            tries.append(path)
+            if len(tries) <= 2:  # the wait after the failure, then the first step of the cleanup
+                raise KeyboardInterrupt
+            return real(path, *ask)
+
+        run.harness.execute = failing
+        with mock.patch.object(worker_owner, "stop_recorded", cut), self.assertRaises(KeyboardInterrupt):
+            run.go()
+        state = read_json(run.run_dir / "state.json")
+        self.assertEqual({s: state["stages"][s]["status"] for s in ("execute", "teardown", "archive")},
+                         {"execute": "interrupted", "teardown": "done", "archive": "done"})
+        self.assertTrue((self.tmp / "teardown-ran").exists())
+        self.assertEqual(state["worker_cleanup"]["confirmed"], LINUX)
 
     def test_a_fresh_folder_stops_what_a_killed_run_left(self):
         run_dir = self.kill_ajx_while_the_worker_runs()

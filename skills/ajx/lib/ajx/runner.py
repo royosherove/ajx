@@ -1321,7 +1321,9 @@ class Run:
             if not released() and not just_failed:
                 attempt("release", self.stage_release)
             if not keep_workspace and self.state.get("paths"):
-                if cleanup["steps"]["stop_processes"]["status"] != "done":
+                # A teardown that is done has ended the worker first, also when a signal cut the step before it.
+                if "done" not in (cleanup["steps"]["stop_processes"]["status"],
+                                  (cleanup["steps"].get("teardown") or {}).get("status")):
                     self.mark("archive", "error", error="the worker is not confirmed stopped; keeping the "
                               "workspace where it is")
                 elif released():
@@ -1445,6 +1447,7 @@ class Run:
             if not self._ready(stage):
                 self.log(f"[{self.run_id}] skip {stage}: prerequisites {PREREQS.get(stage)} not reached")
                 continue
+            unstopped = None
             try:
                 # Inside the try: an interruption while marking still takes the handled cleanup below.
                 if stage not in CLEANUP_STAGES:
@@ -1456,14 +1459,22 @@ class Run:
                     self._stop_runner_worker()
                 elif stage in ("release", "archive"):
                     self._ensure_worker_stopped()
-                getattr(self, f"stage_{stage}")()
+                try:
+                    getattr(self, f"stage_{stage}")()
+                except Exception:
+                    if stage == "execute":  # here, so that a stop during this wait takes the interruption path
+                        try:
+                            self._end_worker()
+                        except ProcessRecoveryError as problem:
+                            unstopped = problem
+                    raise
                 self.mark(stage, "done")
             except Exception as exc:  # noqa: BLE001
                 self.mark(stage, "error", error=f"{type(exc).__name__}: {exc}", trace=traceback.format_exc()[-3000:])
                 self.log(f"[{self.run_id}] {stage} failed: {exc}")
-                if stage == "execute":
+                if unstopped:
                     # A lost owner is not a normal task failure: do not verify beside a worker that may run.
-                    self._end_worker()
+                    raise unstopped from exc
                 if stage == "release":
                     self._log_container()
                 if stage == "prepare":
