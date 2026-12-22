@@ -43,6 +43,10 @@ func reportCmd(ctx context.Context, ns *Namespace) (int, error) {
 	}
 	var rendered []any
 	for _, d := range runDirs(out) {
+		if ctx.Err() != nil {
+			unlock()
+			return 1, ctx.Err()
+		}
 		if isFile(filepath.Join(d, "run.json")) {
 			if err := render.RunReport(d); err != nil {
 				unlock()
