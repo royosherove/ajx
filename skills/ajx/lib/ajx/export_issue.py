@@ -331,12 +331,12 @@ _BARE_ITEM = re.compile("(?:" + _MARKERS + "|[^ \\t\\n,:{}()\\[\\]\"'\\\\])+")
 _BACKSLASHES = re.compile("\\\\+")
 _ONE_PORT = "(?:[0-9]{1,5}(?:-[0-9]{1,5})?|\\$\\{?[A-Za-z_][A-Za-z0-9_]*\\}?)"
 _PORTS = re.compile("(?:[0-9.]{1,15}:|\\[[0-9A-Fa-f:]{2,40}\\]:)?" + _ONE_PORT + "?:" + _ONE_PORT + "(?:/[a-z]{3,4})?")   # -p 8080:80
-_PLAIN_ITEMS = re.compile(",[ \\t]*-")
+_PLAIN_ITEMS = re.compile(",[ \\t]*")
 _OTHER_QUOTES = re.compile("'\"[^\"\\\\\\n]*\"'|\"'[^'\\n]*'\"")   # -p'"value"', where the outer string stops for a moment
 _BLANK = re.compile("[ \\t]+")
 _RUNS_STRING = re.compile("-[a-z]{0,3}c")   # sh -c "...": another command
 _PORT = re.compile("[0-9]{1,5}")
-_MOST_STEPS = 100   # a word of more pieces than this is read to the end of its line, so that overlapping words stay cheap
+_MOST_STEPS = 40   # a word of more pieces than this is read to the end of its line, so that overlapping words stay cheap
 _LIST_ENDS = ("&&", "||", ";", "|", "&")
 
 
@@ -371,10 +371,11 @@ def _shell_word(text, at, inside):
     `inside`: the command stands inside a string, where a line end may be written out. A quote that closes
     that string ends the word only: in "$(cat "a b")" and "..." + x + "..." the command goes on behind it."""
     i, size, after_string, steps = at, len(text), False, 0
+    line_end = _line_end(text, at)
     while i < size:
         steps += 1
         if steps > _MOST_STEPS:
-            return _line_end(text, i), -1
+            return max(i, line_end), -1
         c, fresh = text[i], after_string
         after_string = False
         if c in " \t\n;|&":
@@ -419,8 +420,8 @@ def _shell_word(text, at, inside):
         inner = _INNER_QUOTE.match(text, i)
         if inner:
             after = inner.end()
-            end = text.find(inner.group(), after, _line_end(text, i))
-            i, after_string = (end + len(inner.group()) if end >= 0 else _line_end(text, i) if starts else after), True
+            end = text.find(inner.group(), after, line_end)
+            i, after_string = (end + len(inner.group()) if end >= 0 else max(after, line_end) if starts else after), True
             continue
         between = _OTHER_QUOTES.match(text, i) if not starts else None
         if between:
@@ -542,6 +543,10 @@ def _read_words(text, at, met, tool, next_word, inside, seen, spans, more):
             return   # another command; docker exec mongo mkdir -p /data
         value = read(following)
         hit = _password_flag(tool, word) if met else None
+        if met and not hit and value and following > end and text[following - 1] in "\"'" and text[following] not in ")]}":
+            glued = next((f for _, f, mode, _ in tool.flags if f == word and mode == "+"), None)
+            if glued:
+                hit = glued, "", -1   # -p'\\"value\\"', a quote between the flag and its value
         if word[:5] == "-port" and plain and (
                 _PORT.fullmatch(word[6:]) if word[5:6] == "=" else word == "-port" and value and _PORT.fullmatch(text, following, value[0])):
             hit = None   # connecting to mysql server -port 3306
@@ -603,9 +608,9 @@ def _mask_tools(text, counts):
             gap = _TO_ITEM.match(text, at)
             if gap:
                 next_word, at = _list_item, gap.end()
-        plain = _PLAIN_ITEMS.match(text, at)
+        plain = before == "[" and _PLAIN_ITEMS.match(text, at)
         if plain:
-            next_word, at = _list_item, plain.end() - 1   # [redis-cli, -a, value]
+            next_word, at = _list_item, plain.end()   # [redis-cli, -a, value]
         lines = _TO_YAML_ITEM.match(text, at)
         if lines and next_word is _shell_word:
             next_word, at = _yaml_item, lines.end()

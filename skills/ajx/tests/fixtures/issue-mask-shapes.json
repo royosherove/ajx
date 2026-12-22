@@ -2871,6 +2871,38 @@
   [
    "command: [mysql, -uroot, -p{V}]",
    "command: [mysql, -uroot, -p<secret removed>]"
+  ],
+  [
+   "{\"command\": \"bash -c 'mysql -uroot -p'\\\"{V}\\\"' app'\"}",
+   "{\"command\": \"bash -c 'mysql -uroot -p'\\\"<secret removed>\\\"' app'\"}"
+  ],
+  [
+   "{\"command\": \"ssh h 'mysql -uroot -p'\\\"{V}\\\"' app'\"}",
+   "{\"command\": \"ssh h 'mysql -uroot -p'\\\"<secret removed>\\\"' app'\"}"
+  ],
+  [
+   "ssh h 'mysql -uroot -p'\"{V}\"",
+   "ssh h 'mysql -uroot -p'\"<secret removed>\""
+  ],
+  [
+   "ssh h \"mysql -uroot -p\"'{V}'",
+   "ssh h \"mysql -uroot -p\"'<secret removed>'"
+  ],
+  [
+   "run: 'mysql -uroot -p''{V}'' app'",
+   "run: 'mysql -uroot -p''<secret removed>'' app'"
+  ],
+  [
+   "command: [mysqladmin, ping, -uroot, -p{V}]",
+   "command: [mysqladmin, ping, -uroot, -p<secret removed>]"
+  ],
+  [
+   "command: [docker, login, -u, b, -p, {V}]",
+   "command: [docker, login, -u, b, -p, <secret removed>]"
+  ],
+  [
+   "command: [redis-cli, \"-a\", \"{V}\", ping]",
+   "command: [redis-cli, \"-a\", <secret removed>, ping]"
   ]
  ],
  "kept": [
@@ -2978,6 +3010,10 @@
   "kubectl create secret generic x --from-literal=",
   "curl -b=cookies.txt https://a",
   "{\"argv\": [\"claude\", \"-p\", \"hi\"], \"id\": \"00000000-0000-4000-8000-123456789012\"}",
-  "use redis-cli, mongosh or mysql"
+  "use redis-cli, mongosh or mysql",
+  "Use mysql, -p is the password flag and -P the port.",
+  "run(\"mysql -uroot -p\")",
+  "{\"command\":\"mysql -uroot -p\"}",
+  "sh -c \"mysql -uroot -p\" x"
  ]
 }

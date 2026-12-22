@@ -141,7 +141,7 @@ const (
 	onePort = `(?:[0-9]{1,5}(?:-[0-9]{1,5})?|\$\{?[A-Za-z_][A-Za-z0-9_]*\}?)`
 	// A word of more pieces than this is read to the end of its line, so that
 	// overlapping words stay cheap.
-	mostSteps = 100
+	mostSteps = 40
 )
 
 var (
@@ -169,7 +169,7 @@ var (
 	// and close a string of the inner command.
 	innerQuoteRe   = regexp.MustCompile(`^(?:'\\{1,8}''|'\\{0,8}"'\\{0,8}"')`)
 	otherQuotesRe  = regexp.MustCompile(`^(?:'"[^"\\\n]*"'|"'[^'\n]*'")`) // -p'"value"', where the outer string stops for a moment
-	plainItemsRe   = regexp.MustCompile(`^,[ \t]*-`)
+	plainItemsRe   = regexp.MustCompile(`^,[ \t]*`)
 	longDoubleRe   = regexp.MustCompile(`^"(?:[^"\\]|\\[\s\S]){0,1000}"`) // over more than one line
 	longSingleRe   = regexp.MustCompile(`^'[^']{0,1000}'`)
 	substitutionRe = regexp.MustCompile(`^\$\([^()\n]*(?:\([^()\n]*\)[^()\n]*)*\)`)
@@ -241,11 +241,11 @@ var noWord = aWord{-1, -1}
 // quote that closes that string ends the word only: in "$(cat "a b")" and
 // "..." + x + "..." the command goes on behind it.
 func shellWord(text string, at int, inside bool) aWord {
-	i, afterString := at, false
+	i, afterString, end := at, false, lineEnd(text, at)
 scan:
 	for steps := 1; i < len(text); steps++ {
 		if steps > mostSteps {
-			return aWord{lineEnd(text, i), -1}
+			return aWord{max(i, end), -1}
 		}
 		fresh, slashes := afterString, 0
 		afterString = false
@@ -315,9 +315,9 @@ scan:
 		// A quote: it opens a string, or it closes the one that the whole command stands in.
 		after := i + slashes + 1
 		starts := i == at || text[i-1] == '='
-		if m := innerQuoteRe.FindStringIndex(text[i:]); m != nil {
+		if m := innerQuoteRe.FindStringIndex(text[i:min(i+30, len(text))]); m != nil {
 			after = i + m[1]
-			end := lineEnd(text, i)
+			end := max(after, end)
 			if j := strings.Index(text[after:end], text[i:after]); j >= 0 {
 				i = after + j + m[1]
 			} else if starts {
@@ -328,9 +328,11 @@ scan:
 			afterString = true
 			continue
 		}
-		if m := otherQuotesRe.FindStringIndex(text[i:]); m != nil && !starts {
-			i, afterString = i+m[1], true
-			continue
+		if !starts && oneOf(text, i+1, `"'`) {
+			if m := otherQuotesRe.FindStringIndex(text[i:]); m != nil {
+				i, afterString = i+m[1], true
+				continue
+			}
 		}
 		if !starts {
 			if after == len(text) || oneOf(text, after, " \t\n,;|&)]}") || (inside && oneOf(text, after, `\`)) {
@@ -556,6 +558,14 @@ func (s *toolScan) readWords(tool *passwordTool, from reading) (more []reading) 
 		if met {
 			flag, cut = tool.passwordFlag(word)
 		}
+		if met && flag == nil && value.end >= 0 && following > found.end && oneOf(text, following-1, `"'`) && !oneOf(text, following, ")]}") {
+			for i := range tool.flags {
+				if f := tool.flags[i]; f.flag == word && f.mode == "+" {
+					flag, cut = &toolFlag{flag: f.flag}, -1 // -p'\"value\"', a quote between the flag and its value
+					break
+				}
+			}
+		}
 		if port, glued := strings.CutPrefix(word, "-port="); plain && ((glued && portRe.MatchString(port)) ||
 			(word == "-port" && value.end >= 0 && portRe.MatchString(text[following:value.end]))) {
 			flag = nil // connecting to mysql server -port 3306
@@ -644,9 +654,9 @@ func maskTools(text string, counts map[string]int) string {
 				at.at += gap[1]
 			}
 		}
-		if m := plainItemsRe.FindStringIndex(text[at.at:]); m != nil {
+		if m := plainItemsRe.FindStringIndex(text[at.at:]); m != nil && run[0] > 0 && text[run[0]-1] == '[' {
 			at.form = listForm // [redis-cli, -a, value]
-			at.at += m[1] - 1
+			at.at += m[1]
 		}
 		if m := toYAMLItemRe.FindStringIndex(text[at.at:]); m != nil && at.form == shellForm {
 			at.form = yamlForm
