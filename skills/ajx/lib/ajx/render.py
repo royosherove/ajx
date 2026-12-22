@@ -146,6 +146,7 @@ def write_run_json(spec, cell, rep, run_dir, state, harness, auth, runner):
                            "listing does not establish their origin, activation, or exposure to evaluation instructions")
     inventory = {key: hr[key] for key in ("skills_visible", "skills_inventory", "slash_commands_visible",
                                         "ajx_skills_visible", "ajx_slash_commands_visible") if key in hr}
+    problem = envcheck.worker_problem(state)
     limitations += credential_limitations(env, verify, state.get("teardown"))
     profiles = profile_records(run_dir, state, cell)
     limitations += report_ui.profile_limitations(profiles)
@@ -206,8 +207,8 @@ def write_run_json(spec, cell, rep, run_dir, state, harness, auth, runner):
         "task_started_at": ex.get("started_at"), "task_stopped_at": ex.get("stopped_at"),
         "task_stop_reason": ex.get("stop_reason"),
         "task_outcome_declared": (tel.get("final_text") or "")[:2000] or None,
-        "task_outcome_verified": verify.get("outcome"),
-        "verification_scope": f"{verify.get('passed', 0)}/{verify.get('total', 0)} ajx checks passed; "
+        "task_outcome_verified": envcheck.task_outcome(verify.get("outcome"), state),
+        "verification_scope": f"{problem + '; ' if problem else ''}{verify.get('passed', 0)}/{verify.get('total', 0)} ajx checks passed; "
                               + "; ".join(c["name"] for c in verify.get("checks", [])) if verify.get("checks") else "no checks defined",
         "journey_provenance": state.get("journey_provenance"),
         "narration_failure": state.get("narration_failure"),
@@ -450,6 +451,7 @@ def _cell_row(run_dir):
     state = read_json(run_dir / "state.json", {"stages": {}})
     s = meas.get("task_summary", {})
     hr = s.get("harness_reported") or {}
+    verified = envcheck.task_outcome(run.get("task_outcome_verified"), state)
     return {
         "run_id": run.get("run_id") or run_dir.name, "dir": run_dir.name,
         "harness": run.get("agent", {}).get("harness_name"),
@@ -458,7 +460,8 @@ def _cell_row(run_dir):
         "config": run.get("agent", {}).get("settings", {}).get("config"), "auth": run.get("auth", {}).get("type"),
         "runner": run.get("runner"),
         "product_version": run.get("product", {}).get("version"),
-        "declared": (run.get("task_outcome_declared") or "")[:160], "verified": run.get("task_outcome_verified"),
+        "declared": (run.get("task_outcome_declared") or "")[:160], "verified": verified,
+        "worker_problem": envcheck.worker_problem(state) if verified == "worker_failed" else None,
         "stop_reason": run.get("task_stop_reason"), "elapsed_seconds": s.get("elapsed_seconds"),
         "tool_calls": s.get("tool_calls"), "tool_status": s.get("tool_status"), "failed_tool_calls": s.get("failed_tool_calls"),
         "retries": s.get("retries_after_error"), "output_tokens": s.get("output_tokens"), "usage_status": s.get("usage_status"),
@@ -572,6 +575,10 @@ def matrix_report(spec, synthesize=True, log=print):
     if creds:
         md += ["", "Verify checks that hit credential errors (their result reflects ajx's credentials, not the agent's work):", ""]
         md += [f"- {r['run_id']}: {r['verify_auth_errors']} check(s); see verify.json" for r in creds]
+    dead = [r for r in rows if r["worker_problem"]]
+    if dead:
+        md += ["", "Not verified (the checks passed, but they do not show that the worker did the task):", ""]
+        md += [f"- {r['run_id']}: {r['worker_problem']}" for r in dead]
     if int(spec["trial"]["repetitions"]) > 1:
         md += ["", "## Per-cell variance (min / median / max)", "",
                "| Cell | Runs | Verified outcomes | Wall clock s | Tool calls | Failed | Output tokens | Asks |", "|---|---|---|---|---|---|---|---|"]

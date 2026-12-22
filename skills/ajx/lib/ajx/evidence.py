@@ -7,7 +7,7 @@ import re
 from datetime import timedelta
 from pathlib import Path
 
-from .envcheck import recorded_notes
+from .envcheck import recorded_notes, task_outcome, worker_problem
 from .measure import measure as measure_events
 from .util import SKILL_ROOT, parse_ts, read_json, seconds_between, write_json
 
@@ -246,7 +246,10 @@ def build_digest(spec, cell, state, tel, verify, environment, include_verificati
     if include_verification:
         lines += ["## Reporter verification (run by ajx AFTER the task agent stopped; not done by the task agent)", ""]
         if verify.get("checks"):
-            lines.append(f"Result: {verify['passed']}/{verify['total']} checks passed -> {verify['outcome']}")
+            lines.append(f"Result: {verify['passed']}/{verify['total']} checks passed -> "
+                         f"{task_outcome(verify['outcome'], state)}")
+            if worker_problem(state):
+                lines.append(f"Note: {worker_problem(state)}; a check that passes does not show that the worker did the task.")
             lines.append("")
             for c in verify["checks"]:
                 lines.append(f"- {'PASS' if c['passed'] else 'FAIL'}: {c['name']} ({c['type']}; {c.get('detail')})"

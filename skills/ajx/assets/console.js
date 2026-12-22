@@ -78,8 +78,9 @@
   }
 
   function verificationBadge(verify) {
-    const cls = { succeeded: "good", partial: "warn", failed: "bad" }[verify.outcome] || "";
-    const label = { succeeded: "Verified", partial: "Some checks failed", failed: "Checks failed", not_run: "No checks" }[verify.outcome] || verify.outcome;
+    const cls = { succeeded: "good", partial: "warn", failed: "bad", worker_failed: "warn" }[verify.outcome] || "";
+    const label = { succeeded: "Verified", partial: "Some checks failed", failed: "Checks failed", not_run: "No checks",
+                    worker_failed: "Not verified: the worker failed" }[verify.outcome] || verify.outcome;
     return h("span", { class: "badge " + cls, text: `${label} (${verify.passed}/${verify.total})` });
   }
 
@@ -2607,7 +2608,8 @@
       const err = r.stages.find((x) => x.status === "error"), v = r.verify;
       const checks = !v || v.outcome === "not_run" ? "" : v.outcome === "succeeded" ? `verified ${v.passed}/${v.total}` : `checks ${v.passed}/${v.total}`;
       if (r.never_ran) out = { tone: "bad", text: "never ran" };
-      else if (r.complete && !err) out = { tone: v && ["failed", "partial"].includes(v.outcome) ? "warn" : "ok", text: ["finished", checks].filter(Boolean).join(" · ") };
+      else if (r.complete && !err) out = { tone: v && ["failed", "partial", "worker_failed"].includes(v.outcome) ? "warn" : "ok",
+                                                   text: ["finished", v && v.outcome === "worker_failed" ? "the worker failed" : "", checks].filter(Boolean).join(" · ") };
       else if (r.execute.interrupted) out = { tone: "warn", text: r.complete ? "stopped; report written" : "stopped; resume to write the report" };
       else if (err) out = { tone: "bad", text: `error in ${err.name}` };
       else out = { tone: "warn", text: "waiting to resume" };
@@ -3494,6 +3496,10 @@
         // As the report says: these results do not show what the worker achieved, pass or fail.
         if (res.could_not_start) return ["warn", `could not start · ${p}/${n}`, "Not verified: the worker could not start, so the checks say little about the product."];
         if (auth) return ["warn", `credential errors · ${p}/${n}`, `Not verified: ${auth === 1 ? "a check" : `${auth} checks`} hit credential errors, so ${p} of ${n} passing reflects AJX's access, not only the worker's work. Inspect the checks before comparing outcomes.`];
+        if (v.outcome === "worker_failed") {
+          const why = res.timed_out ? "reached the time limit" : res.interrupted ? "was stopped" : "stopped with an error";
+          return ["warn", `${res.timed_out ? "time limit" : res.interrupted ? "stopped" : "worker error"} · ${p}/${n}`, `Not verified: the worker ${why}, so passing checks do not show that it did the task.`];
+        }
         if (v.outcome === "succeeded") return ["good", `verified ${p}/${n}`, n === 1 ? "Verified: the success check passed." : `Verified: all ${n} success checks passed.`];
         if (v.outcome === "partial") return ["warn", `${p}/${n} checks passed`, `Not verified: ${p} of ${n} success checks passed.`];
         if (v.outcome === "failed") return ["bad", `checks failed 0/${n}`, n === 1 ? "Not verified: the success check failed." : `Not verified: none of the ${n} success checks passed.`];

@@ -464,6 +464,9 @@ func WriteRunJSON(sp, cellM M, rep int, runDir string, state M, h plugin.Harness
 		}
 		scope = fmt.Sprintf("%s/%s ajx checks passed; ", pyfmt.Str(getd(verify, "passed", int64(0))),
 			pyfmt.Str(getd(verify, "total", int64(0)))) + strings.Join(names, "; ")
+		if problem := envcheck.WorkerProblem(state); problem != "" {
+			scope = problem + "; " + scope
+		}
 	}
 	reporterRec := M{}
 	rp := rec(pyfmt.Index(sp, "reporter"))
@@ -533,7 +536,7 @@ func WriteRunJSON(sp, cellM M, rep int, runDir string, state M, h plugin.Harness
 		"task_started_at": ex["started_at"], "task_stopped_at": ex["stopped_at"],
 		"task_stop_reason":      ex["stop_reason"],
 		"task_outcome_declared": declared,
-		"task_outcome_verified": verify["outcome"],
+		"task_outcome_verified": envcheck.TaskOutcome(verify["outcome"], state),
 		"verification_scope":    scope,
 		"journey_provenance":    state["journey_provenance"],
 		"narration_failure":     state["narration_failure"],
@@ -1055,6 +1058,10 @@ func cellRow(sc *pyfmt.Scope, runDir string) (M, error) {
 	if register == nil {
 		register = []any{}
 	}
+	verified, workerProblem := envcheck.TaskOutcome(run["task_outcome_verified"], state), any(nil)
+	if verified == "worker_failed" {
+		workerProblem = envcheck.WorkerProblem(state)
+	}
 	row := M{
 		"run_id": util.Or(run["run_id"], filepath.Base(runDir)), "dir": filepath.Base(runDir),
 		"harness":         agent["harness_name"],
@@ -1063,7 +1070,7 @@ func cellRow(sc *pyfmt.Scope, runDir string) (M, error) {
 		"config": rec(getd(agent, "settings", M{}))["config"], "auth": rec(getd(run, "auth", M{}))["type"],
 		"runner":          run["runner"],
 		"product_version": rec(getd(run, "product", M{}))["version"],
-		"declared":        util.Clip(pyfmt.Str(util.Or(run["task_outcome_declared"], "")), 160), "verified": run["task_outcome_verified"],
+		"declared":        util.Clip(pyfmt.Str(util.Or(run["task_outcome_declared"], "")), 160), "verified": verified, "worker_problem": workerProblem,
 		"stop_reason": run["task_stop_reason"], "elapsed_seconds": s["elapsed_seconds"],
 		"tool_calls": s["tool_calls"], "tool_status": s["tool_status"], "failed_tool_calls": s["failed_tool_calls"],
 		"retries": s["retries_after_error"], "output_tokens": s["output_tokens"], "usage_status": s["usage_status"],
@@ -1395,6 +1402,18 @@ func MatrixData(sp M, o MatrixOpts) (matrix M, err error) {
 		md = append(md, "", "Verify checks that hit credential errors (their result reflects ajx's credentials, not the agent's work):", "")
 		for _, r := range creds {
 			md = append(md, "- "+pyfmt.Str(r["run_id"])+": "+pyfmt.Str(r["verify_auth_errors"])+" check(s); see verify.json")
+		}
+	}
+	var dead []M
+	for _, r := range rows {
+		if util.Truthy(r["worker_problem"]) {
+			dead = append(dead, r)
+		}
+	}
+	if len(dead) > 0 {
+		md = append(md, "", "Not verified (the checks passed, but they do not show that the worker did the task):", "")
+		for _, r := range dead {
+			md = append(md, "- "+pyfmt.Str(r["run_id"])+": "+pyfmt.Str(r["worker_problem"]))
 		}
 	}
 	if repetitions(ix(trial, "repetitions")) > 1 {
