@@ -15,6 +15,7 @@ import (
 
 	"github.com/royosherove/ajx/internal/planedit"
 	"github.com/royosherove/ajx/internal/plugin"
+	"github.com/royosherove/ajx/internal/runner"
 	"github.com/royosherove/ajx/internal/spec"
 	"github.com/royosherove/ajx/internal/util"
 )
@@ -282,7 +283,8 @@ func TestSinceMatchesPython(t *testing.T) {
 	writeJSONFile(t, filepath.Join(rd, "run.json"), M{"review_status": "ready"})
 	os.WriteFile(filepath.Join(rd, "report.html"), []byte("<p>r</p>"), 0o644)
 	sp := d.spec()
-	writeJSONFile(t, filepath.Join(d.out(), "matrix-plan.json"), M{"task_prompt_sha256": util.Get(sp, "task", "prompt_sha256"), "order": []any{"demo-r1"}})
+	writeJSONFile(t, filepath.Join(d.out(), "matrix-plan.json"), M{"task_prompt_sha256": util.Get(sp, "task", "prompt_sha256"), "order": []any{"demo-r1"},
+		"task_inputs": runner.TaskInputs(sp)})
 	_, _ = message(d.trial, "is it done?", nil)
 	goView, err := Since(d.trial, 0, false) // journals the milestones first; Python must not repeat them
 	if err != nil {
@@ -533,7 +535,8 @@ func TestReadyToStartNamesWhatStopsAStart(t *testing.T) {
 
 	writeJSONFile(t, readinessPath(d.trial), ready)
 	d.state(map[string]string{"prepare": "done", "execute": "done", "render": "done"}, nil)
-	writeJSONFile(t, filepath.Join(d.out(), "matrix-plan.json"), M{"task_prompt_sha256": util.Get(d.spec(), "task", "prompt_sha256"), "order": []any{"demo-r1"}})
+	writeJSONFile(t, filepath.Join(d.out(), "matrix-plan.json"), M{"task_prompt_sha256": util.Get(d.spec(), "task", "prompt_sha256"), "order": []any{"demo-r1"},
+		"task_inputs": runner.TaskInputs(d.spec())})
 	blocker := util.S(util.Get(d.snap(), "output", "blocker"))
 	if blocker == "" {
 		t.Fatal("a finished output folder gave no blocker")

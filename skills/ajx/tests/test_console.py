@@ -31,7 +31,7 @@ import _guard  # noqa: F401, E402  (no test starts a real agent program)
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent / "lib"))
 
-from ajx import console, envcheck, plan_edit, plugins, spec as specmod  # noqa: E402
+from ajx import console, envcheck, plan_edit, plugins, runner, spec as specmod  # noqa: E402
 from ajx.util import now, read_json, sha256_bytes, write_json  # noqa: E402
 
 plan_edit._DOCKER.update(at=float("inf"), info={"images": [], "host": ""})  # never ask Docker in tests
@@ -357,6 +357,8 @@ class SnapshotTest(DemoCase):
     def _state(self, stages, **extra):
         marks = {name: {"status": status, "at": "2026-01-01T10:00:00Z"} for name, status in stages.items()}
         write_json(self.out() / "runs" / "demo-r1" / "state.json", {"stages": marks, **extra})
+        if not (self.out() / "matrix-plan.json").exists():  # as `ajx run` records before any attempt
+            write_json(self.out() / "matrix-plan.json", {"task_inputs": runner.task_inputs(console.load(self.trial)[0])})
 
     def test_a_run_in_reporting_shows_its_stage_cleanup_and_pending_asks(self):
         done = ("prepare", "execute", "verify", "teardown", "normalize", "narrate", "release")
@@ -378,10 +380,28 @@ class SnapshotTest(DemoCase):
         with self.assertRaisesRegex(console.ConsoleError, "different task prompt"):
             console.preflight_start(self.trial, self.plan())
 
+    def test_changed_checks_or_unrecorded_inputs_block_the_output_folder(self):
+        """The runner refuses such a folder, so the console must not offer or start an attempt in it."""
+        self._state({"prepare": "done", "execute": "done", "render": "done"})
+        self.trial.write_text(self.trial.read_text().replace('run = "cmp', 'run = "false && cmp', 1))
+        for case, words in (("changed", "checks"), ("unrecorded", "no record of the checks")):
+            if case == "unrecorded":
+                write_json(self.out() / "matrix-plan.json", {"order": ["demo-r1"]})
+            before = self.trial.read_text()
+            output = console.snapshot(self.trial)["output"]
+            self.assertEqual(output["blocker_kind"], "changed", case)
+            self.assertIn(words, output["blocker"])
+            self.assertIn("fresh output folder", output["blocker"])
+            with self.assertRaisesRegex(console.ConsoleError, words):
+                console.run_again(self.trial, actor="user", via="console", mode="same-folder",
+                                  plan=console.plan_sha(self.trial, console.load(self.trial)[0]))
+            self.assertEqual(self.trial.read_text(), before, case)
+
     def test_a_finished_output_offers_another_attempt(self):
         self._state({"prepare": "done", "execute": "done", "render": "done"})
         spec = console.load(self.trial)[0]
-        write_json(self.out() / "matrix-plan.json", {"task_prompt_sha256": spec["task"]["prompt_sha256"], "order": ["demo-r1"]})
+        write_json(self.out() / "matrix-plan.json", {"task_prompt_sha256": spec["task"]["prompt_sha256"], "order": ["demo-r1"],
+                                                      "task_inputs": runner.task_inputs(spec)})
         self.assertEqual(console.snapshot(self.trial)["output"]["blocker_kind"], "complete")
         console.add_attempt(self.trial, sha256_bytes(self.trial.read_bytes()))
         snap = console.snapshot(self.trial)
