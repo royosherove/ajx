@@ -280,6 +280,8 @@ class Harness:
         except BaseException as interrupted:
             if environment:
                 try:
+                    if not isinstance(interrupted, Exception) and hasattr(ctx["runner"], "hurry"):
+                        ctx["runner"].hurry()
                     ctx["runner"].abort(ctx)
                 except BaseException as cleanup_error:
                     interrupted.add_note(f"Worker cancellation did not finish: {type(cleanup_error).__name__}")

@@ -174,6 +174,14 @@ def stop_requested():
     return _stop.is_set()
 
 
+_noting = []  # what each noted_stops() of the main thread that is open now has noted
+
+
+def stop_pressed():
+    """A stop came, also one that noted_stops() holds back: a wait that nothing depends on can end."""
+    return _stop.is_set() or any(_noting)
+
+
 def check_stop():
     """Raise KeyboardInterrupt once in a pool thread after request_stop(), as a signal does in the
     main thread, so a parallel attempt takes the same interruption path as a single one. Once only:
@@ -613,9 +621,11 @@ def noted_stops(gate=None):
     at a point of its own with the function this gives. An exception raised by a handler can land
     inside Popen and lose the process it just made, or in a weakref callback, where Python drops it.
     TERM and HUP left at their default (ajx doctor) are noted too: the command is in a session of its
-    own and would outlive ajx. The exit code stays the signal's.
+    own and would outlive ajx. The exit code stays the signal's. A noted stop wins over an error of the
+    block, which can come just after it (a time limit, a program that does not start).
     While `gate.open` is true, a stop is raised where it lands, as without this."""
-    noted, replaced = [], {}
+    noted, replaced, failed = [], {}, None
+    main = threading.current_thread() is threading.main_thread()
 
     def noting(handler):
         def note(signum, frame):
@@ -635,20 +645,21 @@ def noted_stops(gate=None):
         if noted:
             raise noted[0]
 
+    if main:
+        _noting.append(noted)
     try:
-        if threading.current_thread() is threading.main_thread():
+        if main:
             for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
                 handler = signal.getsignal(sig)
                 if callable(handler) or handler is signal.SIG_DFL:  # an ignored signal stays ignored
                     replaced[sig] = handler
                     signal.signal(sig, noting(handler))
-        try:
-            yield raise_noted
-        except Exception as failed:
-            if noted:  # a failure on the way out must not hide the stop
-                raise noted[0] from failed
-            raise
+        yield raise_noted
+    except Exception as exc:  # noqa: BLE001  (raised below, once no further stop can be noted)
+        failed = exc
     finally:
+        if main:
+            _noting.pop()
         if replaced:
             # Held back until every handler is back, so a stop cannot cut this short. Each step runs once.
             held = signal.pthread_sigmask(signal.SIG_BLOCK, replaced)
@@ -659,6 +670,8 @@ def noted_stops(gate=None):
                     noted[:] = noted or [stop]
             signal.pthread_sigmask(signal.SIG_SETMASK, held)
     raise_noted()
+    if failed is not None:
+        raise failed
 
 
 def run_shell(cmd, cwd, timeout=600, env=None, shell=None, watch=None, left=None, keep=8000):

@@ -81,7 +81,7 @@ runner every trial command runs on the host. A cell with the `docker` or
 `wrapper` runner refuses a command that asks for `location = "environment"`.
 
 `doctor` checks profiles and backend prerequisites without provisioning. It asks
-the sign-ins and preflights of a local profile in the environment `prepare` would
+the required tools, sign-ins and preflights of a local profile in the environment `prepare` would
 give it, and lists what only a container can answer as `NOT CHECKED`.
 `prepare` performs actual inventory and permission checks before the task.
 The [implementation guide](../skills/ajx/references/environments.md) describes the

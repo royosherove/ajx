@@ -161,7 +161,8 @@ def environment_ctx(spec, cell, auth, runner, tmp):
     for folder in folders.values():
         folder.mkdir(mode=0o700, parents=True, exist_ok=True)
     workspace = tmp / "workspace"
-    if spec["preflight"]:  # its own copy of the fixture: what one cell's preflight leaves is not another's
+    # Its own copy of the fixture: what one cell's preflight or tool leaves is not another's.
+    if spec["preflight"] or specmod.environment_for(spec, cell).get("tools"):
         workspace = base / "workspace"
         if not workspace.exists():
             scratch_workspace(spec, base)
@@ -356,6 +357,11 @@ def asks_identity(auth, env):
 def stages_sign_in(auth):
     """prepare() copies a sign-in into the attempt: without it the sign-in is not there yet."""
     return getattr(type(auth), "prepare", Auth.prepare) is not Auth.prepare
+
+
+def only_the_saved_sign_in_is_missing(auth):
+    """problems() is about a file that a sign-in writes, not about the configuration."""
+    return stages_sign_in(auth) and not Auth.problems(auth)
 
 
 def auth_probe_failure(probe):
