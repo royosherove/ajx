@@ -501,6 +501,28 @@ class SignalTest(unittest.TestCase):
         self.assertEqual(self.family.signal(leader, signal.SIGTERM, group=True), -leader)
         self.assertEqual(self.sent, [inside, -leader])
 
+    @unittest.skipUnless(LINUX, "elsewhere only the own group is signalled")
+    def test_a_group_a_live_child_could_leave_is_refused(self):
+        """Its number could go to a stranger between the look and the signal."""
+        leader = subprocess.Popen(["sleep", "600"], process_group=0)
+        member = self.child(process_group=leader.pid)
+        leader.kill()
+        leader.wait()
+        self.assertIsNone(self.family.signal(member, signal.SIGKILL, group=True))
+        self.assertEqual(self.family.signal(member, signal.SIGKILL), member)
+        os.kill(member, signal.SIGKILL)
+        os.waitid(os.P_PID, member, os.WEXITED | os.WNOWAIT)  # ended, not collected: it holds the number
+        self.assertEqual(self.family.signal(member, signal.SIGKILL, group=True), -leader.pid)
+        self.assertEqual(self.sent, [member, -leader.pid])
+
+    def test_no_signal_comes_after_a_process_at_its_time_limit_is_gone(self):
+        """The narrator and the reporter have no owner: a late KILL would hit whoever has the number then."""
+        with tempfile.TemporaryDirectory() as tmp:
+            result = run_streaming(["sleep", "600"], tmp, Path(tmp) / "o", Path(tmp) / "e", 0.3)
+            self.assertTrue(result["timed_out"])
+            time.sleep(0.2)
+            self.assertEqual([t for t in threading.enumerate() if isinstance(t, threading.Timer)], [])
+
     def test_without_a_subreaper_no_single_process_is_signalled(self):
         self.family.whole = False
         self.assertIsNone(self.family.signal(self.child(start_new_session=True), signal.SIGTERM))

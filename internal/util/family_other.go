@@ -9,6 +9,8 @@ import "time"
 
 func becomeSubreaper() bool           { return false }
 func uncollected(int) bool            { return false }
+func childEnded(int) bool             { return false }
+func childless() bool                 { return false }
 func relatives() ([]relative, bool)   { return nil, false }
 func relativeOf(int) (relative, bool) { return relative{}, false }
 

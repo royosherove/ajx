@@ -19,19 +19,30 @@ func becomeSubreaper() bool {
 	return errno == 0
 }
 
-// uncollected is the kernel's own word that pid is a child of this process,
-// alive or ended, so its number cannot be reused.
-func uncollected(pid int) bool {
-	const byPid, noWait = 1, 0x01000000
-	var info [128]byte // siginfo_t
+// waitState asks the kernel about own children without collecting any: which
+// is P_PID or P_ALL. It gives whether there is one, and whether it has ended.
+func waitState(which, pid int) (there, ended bool) {
+	const noWait = 0x01000000
+	var info [128]byte // siginfo_t; si_signo comes first and stays 0 when none has ended
 	for {
-		_, _, errno := syscall.Syscall6(syscall.SYS_WAITID, byPid, uintptr(pid), uintptr(unsafe.Pointer(&info)),
+		_, _, errno := syscall.Syscall6(syscall.SYS_WAITID, uintptr(which), uintptr(pid), uintptr(unsafe.Pointer(&info)),
 			syscall.WEXITED|syscall.WNOHANG|noWait, 0, 0)
 		if errno != syscall.EINTR {
-			return errno == 0
+			return errno == 0, errno == 0 && (info[0] != 0 || info[1] != 0 || info[2] != 0 || info[3] != 0)
 		}
 	}
 }
+
+// uncollected: pid is a child of this process, alive or ended, so its number
+// cannot be reused.
+func uncollected(pid int) bool { there, _ := waitState(1, pid); return there }
+
+// childEnded: it has ended and is not collected yet. It holds its pid and its
+// group's number.
+func childEnded(pid int) bool { _, ended := waitState(1, pid); return ended }
+
+// childless: there is no child, alive or ended.
+func childless() bool { there, _ := waitState(0, 0); return !there }
 
 // relatives is what following uses in tests on Linux, where the owner is a
 // subreaper otherwise. Linux has no unique number: start time and pid stand in

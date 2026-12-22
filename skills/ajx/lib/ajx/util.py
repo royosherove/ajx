@@ -237,13 +237,13 @@ def _run_streaming(argv, cwd, out_path, err_path, timeout, env, stdin_data, grac
     with _capture(out_path, err_path, stdin_data) as cap:
         proc = subprocess.Popen(argv, cwd=str(cwd), env=env, stdout=cap.stdout, stderr=cap.stderr, stdin=cap.stdin,
                                 start_new_session=True)
-        timed_out = threading.Event()
+        timed_out, gone = threading.Event(), threading.Event()
 
         def killer():
             timed_out.set()
             _killpg(proc.pid, signal.SIGTERM)
-            time.sleep(5)
-            _killpg(proc.pid, signal.SIGKILL)
+            if not gone.wait(5):  # once it is collected, its number can belong to anybody
+                _killpg(proc.pid, signal.SIGKILL)
 
         timer = threading.Timer(timeout, killer) if timeout else None
         try:
@@ -253,9 +253,12 @@ def _run_streaming(argv, cwd, out_path, err_path, timeout, env, stdin_data, grac
             while True:
                 try:
                     code = proc.wait(0.2)
+                    gone.set()
                     break
                 except subprocess.TimeoutExpired:
                     check_stop()  # a stop passed on to this pool thread ends the worker as a signal does
+            if timed_out.is_set():
+                _killpg(proc.pid, signal.SIGKILL)  # what is left of its group, at once
             # The pipe stays open while grandchildren hold it; give them a moment, then reap
             # (or leave them for the runner when the stage wants survivors kept alive).
             cap.reader.join(grace)
@@ -274,6 +277,7 @@ def _run_streaming(argv, cwd, out_path, err_path, timeout, env, stdin_data, grac
                 pass
             raise
         finally:
+            gone.set()
             if timer:
                 timer.cancel()
     return {"exit_code": code, "timed_out": timed_out.is_set(), "pid": proc.pid,

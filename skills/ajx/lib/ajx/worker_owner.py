@@ -288,7 +288,11 @@ class _Family:
                     number = os.getpgid(child)
                 except OSError:
                     return None
-                if number <= 1 or number == self.me or number in self.above_groups:
+                # A number is safe while its holder cannot let go of it: a leader's own pid, or the group of a
+                # child that ended and is not collected. A live child could leave its group right now, and
+                # the number could go to a stranger before the signal.
+                if number <= 1 or number == self.me or number in self.above_groups \
+                        or number != child and not self._ended(child):
                     return None
                 target = -number
         try:
@@ -310,6 +314,21 @@ class _Family:
         except (OSError, OverflowError):  # not a child, or not a pid at all
             return False
 
+    def _ended(self, pid):
+        """An own child that ended and is not collected yet. It holds its pid and its group's number."""
+        try:
+            return os.waitid(os.P_PID, pid, os.WEXITED | os.WNOHANG | os.WNOWAIT) is not None
+        except (OSError, OverflowError):
+            return False
+
+    def _childless(self):
+        """The kernel says that there is no child, alive or ended."""
+        try:
+            os.waitid(os.P_ALL, 0, os.WEXITED | os.WNOHANG | os.WNOWAIT)
+            return False
+        except ChildProcessError:
+            return True
+
     def _end_children(self, ask):
         begun, asked = time.monotonic(), set()
         self.signal(self.me, signal.SIGTERM, group=True)  # the owner itself does not end on TERM
@@ -317,17 +336,19 @@ class _Family:
             force = time.monotonic() >= begun + ask
             for pid in self._children():
                 if force:
-                    # KILL first, whatever its state: one whose main thread ended looks ended and still runs.
-                    # Then its group, all at once: a child that forks and ends faster than one look cannot
-                    # outrun that. The number is held by the uncollected child.
+                    # KILL by pid, whatever /proc says: one whose main thread ended looks ended and still runs.
+                    # Once it has ended, its group, all at once, and only then collect it: a child that forks
+                    # and ends faster than one look cannot outrun that.
                     self.signal(pid, signal.SIGKILL)
-                    self.signal(pid, signal.SIGKILL, group=True)
+                    if self._ended(pid):
+                        self.signal(pid, signal.SIGKILL, group=True)
+                        self._collected(*os.waitpid(pid, 0))
                 elif pid not in asked and self._uncollected(pid):
                     asked.add(pid)
                     group = os.getpgid(pid)
                     if group != self.me:  # TERM once each: some programs read a second one as "quit now"
                         self.signal(pid, signal.SIGTERM, group=group == pid)
-            if self.collect():
+            if self._childless() if force else self.collect():
                 return []
             if time.monotonic() >= begun + ask + FORCE_SECONDS:
                 return sorted(filter(self._uncollected, self._children())) or [0]  # 0: one we cannot see

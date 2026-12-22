@@ -173,6 +173,7 @@ func RunStreaming(ctx context.Context, argv []string, cwd, outPath, errPath stri
 
 	var timedOut bool
 	var timedMu sync.Mutex
+	gone := make(chan struct{})
 	var timer *time.Timer
 	if timeout > 0 {
 		timer = time.AfterFunc(timeout, func() {
@@ -180,12 +181,24 @@ func RunStreaming(ctx context.Context, argv []string, cwd, outPath, errPath stri
 			timedOut = true
 			timedMu.Unlock()
 			killpg(pid, syscall.SIGTERM)
-			time.Sleep(5 * time.Second)
-			killpg(pid, syscall.SIGKILL)
+			select {
+			case <-gone: // once it is collected, its number can belong to anybody
+			case <-time.After(5 * time.Second):
+				killpg(pid, syscall.SIGKILL)
+			}
 		})
 	}
 	waitDone := make(chan error, 1)
-	go func() { waitDone <- cmd.Wait() }()
+	go func() {
+		err := cmd.Wait()
+		close(gone)
+		timedMu.Lock()
+		if timedOut {
+			killpg(pid, syscall.SIGKILL) // what is left of its group, at once
+		}
+		timedMu.Unlock()
+		waitDone <- err
+	}()
 
 	var interrupted bool
 	select {

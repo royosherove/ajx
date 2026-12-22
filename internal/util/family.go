@@ -366,7 +366,11 @@ func (f *family) signal(child int, group bool, sig syscall.Signal) int {
 		return 0
 	case group:
 		number, err := syscall.Getpgid(child)
-		if err != nil || number <= 1 || number == f.me || f.aboveGroups[number] {
+		// A number is safe while its holder cannot let go of it: a leader's own
+		// pid, or the group of a child that ended and is not collected. A live
+		// child could leave its group right now, and the number could go to a
+		// stranger before the signal.
+		if err != nil || number <= 1 || number == f.me || f.aboveGroups[number] || number != child && !childEnded(child) {
 			return 0
 		}
 		target = -number
@@ -393,12 +397,18 @@ func (f *family) endChildren(ask time.Duration) []int {
 		force := time.Since(begun) >= ask
 		for _, pid := range f.children() {
 			if force {
-				// KILL first, whatever its state: one whose main thread ended
-				// looks ended and still runs. Then its group, all at once: a
-				// child that forks and ends faster than one look cannot outrun
-				// that. The number is held by the uncollected child.
+				// KILL by pid, whatever /proc says: one whose main thread ended
+				// looks ended and still runs. Once it has ended, its group, all
+				// at once, and only then collect it: a child that forks and ends
+				// faster than one look cannot outrun that.
 				f.signal(pid, false, syscall.SIGKILL)
-				f.signal(pid, true, syscall.SIGKILL)
+				if childEnded(pid) {
+					f.signal(pid, true, syscall.SIGKILL)
+					var status syscall.WaitStatus
+					if got, err := syscall.Wait4(pid, &status, 0, nil); err == nil && got == pid {
+						f.collected(pid, status)
+					}
+				}
 			} else if !asked[pid] {
 				asked[pid] = true
 				group, _ := syscall.Getpgid(pid)
@@ -407,7 +417,7 @@ func (f *family) endChildren(ask time.Duration) []int {
 				}
 			}
 		}
-		if f.collect() {
+		if force && childless() || !force && f.collect() {
 			return nil
 		}
 		if time.Since(begun) >= ask+familyForce {

@@ -9,7 +9,10 @@ import (
 
 func becomeSubreaper() bool { return false }
 
-func uncollected(int) bool { return false } // only used with a subreaper
+// Only used with a subreaper:
+func uncollected(int) bool { return false }
+func childEnded(int) bool  { return false }
+func childless() bool      { return false }
 
 // relatives asks the kernel (libproc's proc_pidinfo) for every process: its
 // unique number, which is never used again, and that of the process that

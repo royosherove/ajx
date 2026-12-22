@@ -246,6 +246,32 @@ func TestTheOwnerSignalsOnlyItsOwnChildren(t *testing.T) {
 			t.Errorf("sent %v, want %d and %d", *sent, inside, -leader)
 		}
 	}
+	if f.whole { // the group of a live child, which it could leave right now, and then of the ended one
+		first := exec.Command("sleep", "600")
+		first.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+		if err := first.Start(); err != nil {
+			t.Fatal(err)
+		}
+		group := first.Process.Pid
+		last := exec.Command("sleep", "600")
+		last.SysProcAttr = &syscall.SysProcAttr{Setpgid: true, Pgid: group}
+		if err := last.Start(); err != nil {
+			t.Fatal(err)
+		}
+		_, _ = first.Process.Kill(), first.Wait()
+		member := last.Process.Pid
+		if to := f.signal(member, true, syscall.SIGKILL); to != 0 {
+			t.Errorf("a group its last member could leave was signalled: %d", to)
+		}
+		_ = last.Process.Kill()
+		for i := 0; i < 500 && !childEnded(member); i++ {
+			time.Sleep(10 * time.Millisecond)
+		}
+		if to := f.signal(member, true, syscall.SIGKILL); to != -group {
+			t.Errorf("group of an ended child: %d, want %d", to, -group)
+		}
+		_ = last.Wait()
+	}
 	*sent, f.whole = nil, false // as on macOS: no single process
 	if f.signal(leader, false, syscall.SIGTERM) != 0 || f.signal(leader, true, syscall.SIGTERM) != 0 || len(*sent) != 0 {
 		t.Errorf("without a subreaper %v was signalled", *sent)
@@ -255,5 +281,22 @@ func TestTheOwnerSignalsOnlyItsOwnChildren(t *testing.T) {
 		if left := strings.Count(text, "syscall.Kill") - strings.Count(text, "sendSignal = syscall.Kill") - strings.Count(text, "syscall.Kill(-pid, 0)"); left != 0 || text == "" {
 			t.Errorf("%s signals in %d more places", name, left)
 		}
+	}
+}
+
+// The narrator and the reporter have no owner: a KILL five seconds after the
+// time limit would hit whoever has the number then.
+func TestNoSignalAfterAProcessAtItsTimeLimitIsGone(t *testing.T) {
+	root, before := t.TempDir(), runtime.NumGoroutine()
+	res, err := RunStreaming(context.Background(), []string{"sleep", "600"}, root, filepath.Join(root, "o"), filepath.Join(root, "e"),
+		200*time.Millisecond, StreamOpts{ReapAfterExit: true, Grace: 100 * time.Millisecond})
+	if err != nil || res["timed_out"] != true {
+		t.Fatal(res, err)
+	}
+	for i := 0; i < 100 && runtime.NumGoroutine() > before; i++ {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if now := runtime.NumGoroutine(); now > before {
+		t.Fatalf("%d goroutines still wait to act", now-before)
 	}
 }
