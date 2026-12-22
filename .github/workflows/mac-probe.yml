@@ -1,0 +1,88 @@
+name: Mac probe (temporary)
+on:
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  probe:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, macos-15-intel]
+        part: [measure, suite]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.13'
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: The whole Python suite, as CI runs it
+        if: matrix.part == 'suite'
+        env:
+          AJX_TEST_LIMIT_SECONDS: '1380'
+        run: python -I -m unittest discover -v -s skills/ajx/tests -p 'test_*.py'
+      - name: How often a wait sleeps on
+        if: matrix.part == 'measure'
+        run: |
+          mkdir -p "$RUNNER_TEMP/m" && cd "$RUNNER_TEMP/m"
+          cat > m.py <<'EOF'
+          import os, signal, subprocess, sys, threading, time
+          kind, seconds = sys.argv[1], float(sys.argv[2])
+          class Stuck(Exception): pass
+          def ring(*_): raise Stuck
+          signal.signal(signal.SIGALRM, ring)
+          end, n, stuck, later = time.monotonic() + seconds, 0, 0, {}
+          while time.monotonic() < end and stuck < 5:
+              n += 1
+              p = subprocess.Popen(["/bin/sh", "-c", "echo slow; sleep 30"], stdout=subprocess.PIPE, start_new_session=True)
+              p.stdout.read(1)
+              time.sleep((n % 20) / 2000)
+              os.killpg(p.pid, signal.SIGKILL)
+              signal.alarm(8)
+              try:
+                  if kind == "blocking": os.waitpid(p.pid, 0)
+                  else:
+                      while os.waitpid(p.pid, os.WNOHANG)[0] == 0: time.sleep(0.001)
+                  signal.alarm(0)
+              except Stuck:
+                  stuck += 1
+                  state = subprocess.run(["ps", "-o", "stat=", "-p", str(p.pid)], capture_output=True, text=True).stdout.strip()
+                  got = None
+                  for _ in range(200):
+                      got = os.waitpid(p.pid, os.WNOHANG)
+                      if got[0]: break
+                      time.sleep(0.01)
+                  print("STUCK try", n, "state", state, "asked again:", got, flush=True)
+              p.returncode = 0; p.stdout.close()
+          print("RESULT python", kind, "tries", n, "stuck", stuck, flush=True)
+          EOF
+          cat > m.go <<'EOF'
+          package main
+          import ("fmt"; "os/exec"; "syscall"; "time")
+          func main() {
+            end, n, stuck := time.Now().Add(300*time.Second), 0, 0
+            for time.Now().Before(end) && stuck < 5 {
+              n++
+              c := exec.Command("/bin/sh", "-c", "echo slow; sleep 30")
+              c.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+              out, _ := c.StdoutPipe()
+              if err := c.Start(); err != nil { panic(err) }
+              out.Read(make([]byte, 1))
+              time.Sleep(time.Duration(n%20) * time.Millisecond / 2)
+              syscall.Kill(-c.Process.Pid, syscall.SIGKILL)
+              done := make(chan int, 1)
+              go func() { c.Wait(); done <- 1 }()
+              select { case <-done: case <-time.After(8 * time.Second): stuck++; fmt.Println("STUCK try", n) }
+            }
+            fmt.Println("RESULT go tries", n, "stuck", stuck)
+          }
+          EOF
+          python m.py blocking 420 & python m.py asked-again 420 & wait
+          go run m.go
