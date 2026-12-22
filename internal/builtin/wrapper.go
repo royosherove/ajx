@@ -81,7 +81,7 @@ var (
 	sshValue      = regexp.MustCompile(`^-[^BbcDEeFIiJLlmOoPpQRSWw-]*[BbcDEeFIiJLlmOoPpQRSWw]$`)
 	prefixValue   = regexp.MustCompile(`^\{([a-z_]+)\}`)
 	nearQuote     = regexp.MustCompile(`[^\x00-\x7f].{0,3}'`) // there a quote can be taken as a part of the character
-	nearAnyQuote  = regexp.MustCompile(`[^\x00-\x7f].{0,3}["']`)
+	nearAnyQuote  = regexp.MustCompile("[^\\x00-\\x7f].{0,3}[\"'`]")
 	specialInPath = regexp.MustCompile(`[^\p{L}\p{N}_@%+=:,./ -]`)
 )
 

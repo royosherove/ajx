@@ -272,7 +272,7 @@ class Prefix:
         if self.may_read:
             return (f"ajx cannot tell whether runner.prefix starts {self.may_read} with nothing to run. That shell would read its "
                     "commands from standard input, where the task text can be: give it its command (bash -lc)")
-        if self.joins and self.explicit is not False and re.search("[^\x00-\x7f].{0,3}[\"']", " ".join(self.items)):
+        if self.joins and self.explicit is not False and re.search("[^\x00-\x7f].{0,3}[\"'`]", " ".join(self.items)):
             return ("runner.prefix has a character that is not ASCII right before a quote. A shell whose locale is Chinese and not "
                     "UTF-8 (GBK, Big5, GB18030) can lose that quote, and words of the task text can run as commands: use only "
                     "plain letters there, unless the locale on that side is UTF-8")

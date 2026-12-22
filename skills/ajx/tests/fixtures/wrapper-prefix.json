@@ -121,6 +121,7 @@
     {"prefix": ["docker", "exec", "-i", "c", "bash", "-c", "bash --version; exec \"$@\"", "_"], "gets": "words"},
     {"prefix": ["ssh", "h", "sudo usermod bob -s /bin/bash; cd {workspace} &&"], "gets": "line", "warning": "with nothing to run"},
     {"prefix": ["ssh", "h", "cd \"/第7\" &&"], "gets": "line", "warning": "a character that is not ASCII right before a quote"},
+    {"prefix": ["ssh", "h", "cd `echo /第` &&"], "gets": "line", "warning": "a character that is not ASCII right before a quote"},
     {"prefix": ["ssh", "h", "env", "N='第'"], "gets": "line", "warning": "a character that is not ASCII right before a quote"},
     {"prefix": ["ssh", "h", "cd '/第7/work' &&"], "gets": "line"},
     {"prefix": ["ssh", "h", "docker start fish; cd {workspace} &&"], "gets": "line", "warning": "with nothing to run"},
