@@ -24,8 +24,8 @@ jobs:
           python-version: '3.13'
       - name: The Python tests of a stop
         run: |
-          for t in test_environment_lifecycle.py test_worker_stop.py; do python3 -I -m unittest discover -s skills/ajx/tests -p "$t" || exit 1; done
+          for t in test_environment_lifecycle.py test_worker_stop.py test_sign_in_copy.py; do python3 -I -m unittest discover -s skills/ajx/tests -p "$t" || exit 1; done
       - name: The Go tests
         env:
           GOFLAGS: -mod=vendor
-        run: go test -count=1 ./internal/environments ./internal/runner ./internal/util
+        run: go test -count=1 ./internal/environments ./internal/runner ./internal/util ./internal/reporter ./internal/builtin
