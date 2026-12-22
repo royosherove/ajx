@@ -233,9 +233,9 @@ not copied, so they are not part of the plan and do not count toward its limit o
   while cleanup runs. `ajx run` treats SIGTERM and SIGHUP the same way. With `parallel` above 1,
   Stop ends every running attempt at once, and attempts that wait for their turn do not start;
   **Resume** runs them later. A `[[teardown]]` command that already runs when you press Stop can
-  be cut short. The page then says that the cleanup is not confirmed and offers to run it again.
-  Success checks that a stop cuts are not run again, and an attempt stopped during setup never
-  runs its worker.
+  be cut short. The page then says that the cleanup is not confirmed and, unless its container is
+  already removed, offers to run it again. Success checks that a stop cuts are not run again, and
+  an attempt stopped during setup never runs its worker.
 - **Restart.** While a run is in progress, **Restart** stops it the same way, waits for the
   cleanup, then runs again here or in a fresh folder. **Restart here** also finishes the report of
   each stopped attempt whose worker had started, which calls the worker's model and the reporter's

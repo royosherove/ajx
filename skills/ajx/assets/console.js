@@ -3139,7 +3139,7 @@
     const cut = [
       setup.length ? `${setup.join(", ")}: still in setup. A stop in setup means the worker never starts, also not later.` : "",
       checks.length ? `${checks.join(", ")}: the success checks are running. Stopping now ends them for good, so there is no verdict.` : "",
-      cleaning.length ? `${cleaning.join(", ")}: task cleanup is running. Stopping now can cut it short: what the task created may still exist then. If so, this page says it and offers to run the cleanup again.` : "",
+      cleaning.length ? `${cleaning.join(", ")}: task cleanup is running. Stopping now can cut it short: what the task created may still exist then. If so, this page says it and, where that is still possible, offers to run the cleanup again.` : "",
     ].filter(Boolean);
     const ask = (...lines) => [...lines, ...cut].join("\n\n");
     if (!whole) return { label: "Stop", cleaning, cut, ask: ask("Stop this command?", "It works on one attempt again. Stopping leaves that work unfinished.") };
