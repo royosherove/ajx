@@ -117,7 +117,7 @@ import uuid
 from pathlib import Path, PurePosixPath
 
 from .base import Runner
-from .util import check_stop, env_name_matches, now, stop_pressed
+from .util import check_stop, env_name_matches, noted_stops, now, stop_pressed
 
 
 _NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,63}\Z")
@@ -772,41 +772,50 @@ _LATE_CREATE = 30  # the seconds in which a rerun looks for a container that Doc
 def _run_docker(argv, *, timeout, grace, watch, **kwargs):
     """subprocess.run for a Docker command; a stop ends it, after `grace` seconds in which it may end by itself.
     A terminal's Ctrl-C reaches ajx only: it must not cut a removal, nor look like Docker's own answer.
-    With `watch` a stop passed on to a pool thread counts too."""
-    with subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                          text=True, errors="replace", start_new_session=True, **kwargs) as proc:
-        ends = time.monotonic() + timeout
-        try:
-            while True:
-                try:
-                    out, err = proc.communicate(timeout=max(0, min(0.2, ends - time.monotonic())))
-                    return subprocess.CompletedProcess(argv, proc.returncode, out, err)
-                except subprocess.TimeoutExpired:
-                    if time.monotonic() >= ends:
-                        raise
-                    if watch:
-                        check_stop()
-        except KeyboardInterrupt as stop:
+    With `watch` a stop passed on to a pool thread counts too. A KeyboardInterrupt from here has `answered`
+    when Docker's command ended by itself."""
+    proc = None
+    try:
+        with noted_stops() as raise_noted, subprocess.Popen(
+                argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                text=True, errors="replace", start_new_session=True, **kwargs) as proc:
+            ends = time.monotonic() + timeout
             try:
-                proc.wait(grace)
-                stop.answered = True
-            except subprocess.TimeoutExpired:
-                pass
-            raise
-        finally:
-            proc.kill()
+                while True:
+                    try:
+                        out, err = proc.communicate(timeout=max(0, min(0.2, ends - time.monotonic())))
+                        break
+                    except subprocess.TimeoutExpired:
+                        if time.monotonic() >= ends:
+                            raise
+                        raise_noted()
+                        if watch:
+                            check_stop()
+            except KeyboardInterrupt:
+                try:
+                    proc.wait(grace)
+                except subprocess.TimeoutExpired:
+                    pass
+                raise
+            finally:
+                proc.kill()
+    except KeyboardInterrupt as stop:
+        stop.answered = proc is not None and proc.returncode is not None and proc.returncode >= 0
+        raise
+    return subprocess.CompletedProcess(argv, proc.returncode, out, err)
 
 
 def ask_tool(argv, cwd, env):
     """Run a declared starting tool on this machine as prepare does in a local environment: what it leaves
     in the background is not waited for and is ended."""
-    return _tail_process(["/bin/sh", "-c", shlex.join(argv)], cwd, _TOOL_SECONDS, env)
+    with noted_stops() as raise_noted:  # TERM and HUP end doctor by themselves, and would leave the tool
+        return _tail_process(["/bin/sh", "-c", shlex.join(argv)], cwd, _TOOL_SECONDS, env, raise_noted)
 
 
 _TOOL_SECONDS = 15
 
 
-def _tail_process(argv, cwd, timeout, env):
+def _tail_process(argv, cwd, timeout, env, check=check_stop):
     """Process-group timeout plus bounded in-memory output (never shell=True)."""
     started = now()
     result = {"exit_code": None, "timed_out": False, "stdout": "", "stderr": "",
@@ -839,7 +848,7 @@ def _tail_process(argv, cwd, timeout, env):
             try:
                 result["exit_code"] = proc.wait(timeout=max(min(end - time.monotonic(), 0.2), 0))
             except subprocess.TimeoutExpired:
-                check_stop()  # a stop passed on to this pool thread, once: cleanup commands run to their end
+                check()  # a stop passed on to this pool thread, once: cleanup commands run to their end
                 result["timed_out"] = time.monotonic() >= end
     finally:
         # Even after a normal shell exit, do not leave local shell descendants.
