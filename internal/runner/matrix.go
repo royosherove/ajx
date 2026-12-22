@@ -26,7 +26,7 @@ type MatrixOpts struct {
 	DryRun        bool
 	Synthesize    bool
 	Log           func(string) // nil = print to stdout
-	piped         bool         // see OutputError
+	doctor, piped bool         // see DoctorOutputError
 }
 
 // RunMatrix runs (or resumes) every planned attempt of a trial and renders the
@@ -163,7 +163,11 @@ func inspectMatrix(sp M, o MatrixOpts) (*matrixInspection, error) {
 	}
 	var inputs *spec.InputCheck
 	if !recovery {
-		inputs = spec.CheckInputs(sp)
+		if o.doctor {
+			inputs = spec.CheckInputsForDoctor(sp)
+		} else {
+			inputs = spec.CheckInputs(sp)
+		}
 		if o.piped {
 			inputs.Changed = slices.DeleteFunc(inputs.Changed, func(name string) bool { return util.Contains(inputs.Fresh, name) })
 		}
@@ -216,13 +220,18 @@ func inspectMatrix(sp M, o MatrixOpts) (*matrixInspection, error) {
 // folder, in the run's own words; nil: it would not. It is the run's own
 // inspection and writes nothing. doctor and the console ask it before a start.
 // Whether another ajx is at work there is LockError's answer.
-// piped: the command's own output goes into a pipe, and a file beside the
-// trial that was written since the command began is where the pipe leads
-// (`ajx doctor trial.toml | tee doctor.txt`), not a change of the person's.
-// shortcut: a file that the person emptied less than 2 s before is not named
-// then either; the run itself still refuses it.
-func OutputError(sp M, piped bool) error {
-	_, err := inspectMatrix(sp, MatrixOpts{piped: piped})
+func OutputError(sp M) error {
+	_, err := inspectMatrix(sp, MatrixOpts{})
+	return err
+}
+
+// DoctorOutputError is OutputError for doctor, which leaves no note about the
+// file its own output goes to. piped: the output goes into a pipe, and a new
+// file beside the trial that was written since doctor began is where the pipe
+// leads (`ajx doctor trial.toml | tee logs/doctor.txt`). Once it holds the
+// whole answer, the run knows it as doctor's.
+func DoctorOutputError(sp M, piped bool) error {
+	_, err := inspectMatrix(sp, MatrixOpts{doctor: true, piped: piped})
 	return err
 }
 

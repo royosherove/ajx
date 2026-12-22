@@ -40,7 +40,7 @@ class InputCheck:
     """What a comparison of the record with today's files found."""
 
     def __init__(self):
-        self.fresh = []       # of changed: written since this command began, or emptied for it, as `| tee doctor.txt` does
+        self.fresh = []       # of changed: a new file, written since this command began, as `| tee logs/doctor.txt` makes
         self.changed = []     # the verdicts are older than these: "expected.csv (changed)"
         self.unsure = []      # "notes.md (new)", or a file the trial's own commands may have written
         self.unknown = ""     # why (some of) the files cannot be compared
@@ -356,8 +356,33 @@ def _saved_outputs():
     return out
 
 
-def check(spec):
-    """Compare today's files with the record in the trial's output folder. Writes nothing."""
+_BANNER = "   ░███        ░█████ ░██    ░██".encode()
+_VERDICT = re.compile(rb"(READY: |NOT READY|NOT FULLY CHECKED: |CONFIG OK, SIGN-IN NOT CHECKED: )")
+
+
+def _doctor_said(path, info):
+    """Whether a file holds the whole answer of one `ajx doctor`, from the banner to the verdict, or its --json
+    document. The name proves nothing, and a file with anything after the answer is the person's."""
+    if not 100 <= info.st_size <= 4 << 20:
+        return False
+    try:
+        with open(path, "rb") as fh:
+            head = fh.read(len(_BANNER))
+            if head[:1] != b"{" and head != _BANNER:
+                return False
+            rest = fh.read()
+        if head[:1] == b"{":
+            said = json.loads(head + rest)
+            return said.get("command") == "doctor" and None not in (said.get("schema_version"), said.get("exit_code"))
+    except (OSError, ValueError, RecursionError):
+        return False
+    return bool(_VERDICT.match(rest.rstrip(b"\n").rpartition(b"\n")[2]))
+
+
+def check(spec, doctor=False):
+    """Compare today's files with the record in the trial's output folder. Writes nothing.
+    `doctor`: for a command that leaves no note: the run that comes next compares the file that its output went
+    to. A file that the attempts knew is then a changed one (`ajx doctor t.toml > expected.csv`)."""
     out = Path(spec["trial"]["output_dir"])
     c = InputCheck()
     record = _read(out / INPUTS_FILE)
@@ -367,13 +392,13 @@ def check(spec):
     trial_file = str(Path(spec["path"]).resolve())
     base = os.path.dirname(trial_file)
     own = {os.path.realpath(os.path.join(base, p)) for p in _texts(record.get("ajx_files"))}   # files ajx wrote
-    outputs = _saved_outputs()
+    outputs, known = _saved_outputs(), _dict(_dict((c.record or {}).get("files")).get("trial"))
 
     def skip_but(folder):
         def skip(real, info):
             if real in (folder, trial_file) or real in own:
                 return True
-            if any(os.path.samestat(o, info) for o in outputs):
+            if any(os.path.samestat(o, info) for o in outputs) and not (doctor and _key(os.path.relpath(real, base)) in known):
                 own.add(real)
                 c.saved.append(real)
                 return True
@@ -396,6 +421,9 @@ def check(spec):
         for key, (path, info) in sorted(seen.items()):
             if _other_trial(path) and not _only_starting(path, base, fixture):
                 del files[label][key]   # never compared, and its digest could be of an [env] value
+            elif label == "trial" and not (fixture and specmod._inside(path, fixture)) and _doctor_said(path, info):
+                del files[label][key]   # the next one says other words, and no check reads it
+                own.add(path)
             # Written since this command began, or made for it (`ajx run | tee run.txt`): the output of this very
             # command, or of the one before it in a pipe.
             elif label == "trial" and "/" not in key and _since_start(info):
@@ -461,6 +489,9 @@ def _compare_files(c, label, root, today, seen, base, fixture, own, times):
         real, info = seen.get(key, (path, None))
         if not there and os.path.realpath(path) in own or there and not only and _other_trial(real):
             continue   # ajx writes there now, or it belongs to another trial
+        if there and not then and not starting and label == "trial" and _doctor_said(real, info):
+            own.add(real)
+            continue
         at = _changed_at(info) if there else _folder_time(path)
         content = not then or not there or old.removesuffix(" x") != mark.removesuffix(" x")
         by_command = content and times.during(at)
@@ -484,7 +515,7 @@ def _compare_files(c, label, root, today, seen, base, fixture, own, times):
         elif then or only or not log and _in_held_folder(key, held):
             c.ended[f"{label}/{key}"] = [*end, "changed"]
             c.changed.append(f"{name} ({what})")
-            if then and there and label == "trial" and not starting and _since_start(info):
+            if not then and label == "trial" and not starting and _since_start(info):
                 c.fresh.append(f"{name} ({what})")
         else:
             c.unsure.append(f"{name} ({what})")

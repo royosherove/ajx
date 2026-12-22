@@ -1,13 +1,12 @@
 package parity
 
 import (
-	"encoding/json"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
-	"time"
 )
 
 // outTrial points a demo copy's output folder at <dir>/out.
@@ -309,34 +308,78 @@ func TestParityDoctorKnowsWhatChangedSinceTheAttempts(t *testing.T) {
 	}
 }
 
-// `ajx doctor trial.toml | tee doctor.txt` once more: tee has emptied the file
-// that the attempts know when doctor looks. That is no change of the person's.
-func TestParityDoctorIntoTeeBesideTheTrial(t *testing.T) {
-	base, trial, original, _ := rerunFolder(t, "go", "[[preflight]]\nrun = \"true\"\n", "")
-	dir := filepath.Dir(trial)
-	said := filepath.Join(dir, "doctor.txt")
-	put(t, said, "READY\n")
-	put(t, trial, original+"# \n")
-	os.RemoveAll(filepath.Join(dir, "out"))
-	if r := runCLI(t, "go", base, "run", trial, "--no-synthesis"); r.code != 0 {
-		t.Fatalf("run: %d\n%s", r.code, r.stderr)
-	}
-	record := readJSON(filepath.Join(dir, "out", "input-files.json"))
-	record["opened"] = []any{} // as if doctor.txt was older than the run
-	data, _ := json.Marshal(record)
-	put(t, filepath.Join(dir, "out", "input-files.json"), string(data))
-	for _, which := range []string{"py", "go"} {
-		for _, text := range []string{"", "the first lines"} { // the Go CLI writes line by line
-			put(t, said, text)
-			if text != "" { // written while doctor runs
-				soon := time.Now().Add(time.Hour)
-				os.Chtimes(said, soon, soon)
+// What doctor says is saved beside the trial, again and again, by `>` and by
+// `| tee`, and the run goes on; a file of the person's stays "changed", also
+// when doctor's words went over it. Neither CLI leaves a note.
+func TestParityDoctorSavedBesideTheTrial(t *testing.T) {
+	for _, maker := range []string{"py", "go"} {
+		_, trial, _, _ := rerunFolder(t, maker, "[[preflight]]\nrun = \"true\"\n", "")
+		dir := filepath.Dir(trial)
+		out, expected := filepath.Join(dir, "out"), filepath.Join(dir, "expected.csv")
+		os.RemoveAll(out)
+		put(t, filepath.Join(dir, "logs", "kept.txt"), "a file that a check can read\n") // new files in logs/ count
+		binary := map[string]string{"go": `"$AJX_GO"`, "py": `"$AJX_PYTHON" -I "$AJX_PY"`}
+		sh := func(which, line string) (int, string) {
+			t.Helper()
+			cmd := exec.Command("sh", "-c", strings.ReplaceAll(line, "AJX ", binary[which]+" "))
+			cmd.Dir = dir
+			cmd.Env = env("AJX_GO="+goBin, "AJX_PYTHON="+python, "AJX_PY="+filepath.Join(root, "skills", "ajx", "bin", "ajx"))
+			said, err := cmd.CombinedOutput()
+			if err != nil && cmd.ProcessState == nil {
+				t.Fatal(err)
 			}
-			if r := runCLI(t, which, base, "doctor", trial); r.code != 0 {
-				t.Errorf("%s, %q: exit %d\n%s", which, text, r.code, r.stdout)
+			return cmd.ProcessState.ExitCode(), string(said)
+		}
+		lines := []string{"AJX doctor trial.toml > doctor.txt", "AJX doctor trial.toml | tee doctor2.txt",
+			"AJX doctor trial.toml --offline > doctor.txt", "AJX doctor trial.toml --offline | tee doctor2.txt"}
+		for _, line := range lines[:2] {
+			sh(maker, line)
+		}
+		if code, said := sh(maker, "AJX run trial.toml --no-synthesis"); code != 0 {
+			t.Fatalf("%s: first run %d\n%s", maker, code, said)
+		}
+		record, _ := os.ReadFile(filepath.Join(out, "input-files.json"))
+		lines = append(lines, "AJX doctor trial.toml > logs/new.txt", "AJX doctor trial.toml | tee logs/new2.txt")
+		for _, which := range []string{"py", "go"} {
+			for _, line := range lines {
+				_, said := sh(which, line)
+				if file := line[strings.LastIndex(line, " ")+1:]; !strings.Contains(line, "tee") {
+					data, _ := os.ReadFile(filepath.Join(dir, file))
+					said = string(data)
+				}
+				if !strings.Contains(said, "\nREADY: ") && !strings.Contains(said, "\nCONFIG OK") {
+					t.Errorf("%s: %s %s\n%s", maker, which, line, said)
+				}
+				for _, next := range []string{"py", "go"} {
+					if code, said := sh(next, "AJX run trial.toml --dry-run"); code != 0 {
+						t.Errorf("%s: %s run after %s %s: %d\n%s", maker, next, which, line, code, said)
+					}
+				}
+				if strings.Contains(line, "logs/") {
+					os.Remove(filepath.Join(dir, line[strings.LastIndex(line, " ")+1:]))
+				}
+			}
+			if after, _ := os.ReadFile(filepath.Join(out, "input-files.json")); string(after) != string(record) {
+				t.Errorf("%s: %s doctor left a note", maker, which)
+			}
+			mine, _ := os.ReadFile(expected)
+			for _, line := range []string{"AJX doctor trial.toml > expected.csv", "AJX doctor trial.toml | tee expected.csv",
+				": > expected.csv; AJX doctor trial.toml | cat"} {
+				_, said := sh(which, line)
+				if strings.HasSuffix(line, "> expected.csv") {
+					data, _ := os.ReadFile(expected)
+					said = string(data)
+				}
+				if !strings.Contains(said, "\nNOT READY") || !strings.Contains(said, "expected.csv (changed)") {
+					t.Errorf("%s: %s %s\n%s", maker, which, line, said)
+				}
+				for _, next := range []string{"py", "go"} {
+					if code, said := sh(next, "AJX run trial.toml --no-synthesis"); code != 2 || !strings.Contains(said, "expected.csv (changed)") {
+						t.Errorf("%s: %s run after %s %s: %d\n%s", maker, next, which, line, code, said)
+					}
+				}
+				put(t, expected, string(mine))
 			}
 		}
 	}
-	put(t, said, "other text\n")
-	doctorSaysAsRun(t, base, trial, "doctor.txt holds another text")
 }

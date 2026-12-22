@@ -75,7 +75,7 @@ type InputCheck struct {
 	Unknown string   // why (some of) the files cannot be compared; "" when all were
 	Record  M        // the record the attempts were made with, nil when there is none
 	Started bool     // the output folder holds attempts
-	Fresh   []string // of Changed: written since this command began, or emptied for it, as `| tee doctor.txt` does
+	Fresh   []string // of Changed: a new file, written since this command began, as `| tee logs/doctor.txt` makes
 	now     M
 	saved   []string // files this command's own output goes to
 	ended   M        // "<folder>/<file>" -> [its mark today, or nil when gone; "unsure" or "changed"]
@@ -427,7 +427,14 @@ func (c *InputCheck) compareSettings(sp M) {
 
 // CheckInputs compares today's files with the record in the trial's output
 // folder. It writes nothing.
-func CheckInputs(sp M) *InputCheck {
+func CheckInputs(sp M) *InputCheck { return checkInputs(sp, false) }
+
+// CheckInputsForDoctor is CheckInputs for a command that leaves no note: the
+// run that comes next compares the file that its output went to. A file that
+// the attempts knew is then a changed one (`ajx doctor t.toml > expected.csv`).
+func CheckInputsForDoctor(sp M) *InputCheck { return checkInputs(sp, true) }
+
+func checkInputs(sp M, doctor bool) *InputCheck {
 	out := util.S(util.Get(sp, "trial", "output_dir"))
 	c := &InputCheck{Record: readInputs(out)}
 	states, _ := filepath.Glob(filepath.Join(out, "runs", "*", "state.json"))
@@ -457,7 +464,7 @@ func CheckInputs(sp M) *InputCheck {
 				return true
 			}
 			for _, o := range outputs {
-				if st, err := os.Stat(real); err == nil && os.SameFile(o, st) {
+				if st, err := os.Stat(real); err == nil && os.SameFile(o, st) && !(doctor && c.knew(base, real)) {
 					own[real], c.saved = true, append(c.saved, real)
 					return true
 				}
@@ -493,6 +500,11 @@ func CheckInputs(sp M) *InputCheck {
 				delete(r.now, key) // never compared, and its digest could be of an [env] value
 				continue
 			}
+			if r.label == "trial" && !(fixture != "" && inside(f.path, fixture)) && doctorSaid(f) {
+				delete(r.now, key) // the next one says other words, and no check reads it
+				own[f.path] = true
+				continue
+			}
 			// Written since this command began, or made for it (`ajx run | tee run.txt`): the
 			// output of this very command, or of the one before it in a pipe.
 			if r.label == "trial" && dirOf(key) == "" && sinceStart(f.info) {
@@ -513,6 +525,45 @@ func CheckInputs(sp M) *InputCheck {
 	c.now = M{"schema_version": int64(1), "recorded_at": began, "files": files, "opened": opened, "ajx_files": anyList(paths)}
 	return c
 }
+
+// knew: the attempts were made with real, a file of the trial folder.
+func (c *InputCheck) knew(base, real string) bool {
+	rel, err := filepath.Rel(base, real)
+	_, was := util.MapOr(util.MapOr(c.Record["files"])["trial"])[inputKey(filepath.ToSlash(rel))]
+	return err == nil && was
+}
+
+// doctorSaid reports whether a file holds the whole answer of one `ajx doctor`,
+// from the banner to the verdict, or its --json document. The name proves
+// nothing, and a file with anything after the answer is the person's.
+func doctorSaid(f inputFile) bool {
+	if f.info.Size() < 100 || f.info.Size() > 4<<20 {
+		return false
+	}
+	file, err := os.Open(f.path)
+	if err != nil {
+		return false
+	}
+	defer file.Close()
+	head := make([]byte, len(bannerLine))
+	if _, err := io.ReadFull(file, head); err != nil || head[0] != '{' && string(head) != bannerLine {
+		return false
+	}
+	rest, err := io.ReadAll(file)
+	if err != nil {
+		return false
+	}
+	if head[0] == '{' {
+		v, err := util.DecodeJSON(append(head, rest...))
+		return err == nil && util.Get(v, "command") == "doctor" && util.Get(v, "schema_version") != nil && util.Get(v, "exit_code") != nil
+	}
+	lines := strings.Split(strings.TrimRight(string(rest), "\n"), "\n")
+	return doctorVerdict.MatchString(lines[len(lines)-1])
+}
+
+const bannerLine = "   ░███        ░█████ ░██    ░██"
+
+var doctorVerdict = regexp.MustCompile(`^(READY: |NOT READY|NOT FULLY CHECKED: |CONFIG OK, SIGN-IN NOT CHECKED: )`)
 
 func sinceStart(info fs.FileInfo) bool {
 	at := info.ModTime()
@@ -605,6 +656,9 @@ func (c *InputCheck) compareFiles(r inputRoot, base, fixture string, own map[str
 			continue // ajx writes there now
 		case there && !only && otherTrial(f.path):
 			continue
+		case there && !then && !starting && r.label == "trial" && doctorSaid(f):
+			own[f.path] = true
+			continue
 		case there:
 			at = changedAt(f.info)
 		default:
@@ -652,7 +706,7 @@ func (c *InputCheck) compareFiles(r inputRoot, base, fixture string, own map[str
 		case then || only || !log && inHeldFolder(key, held):
 			note("changed")
 			c.Changed = append(c.Changed, show(key)+what)
-			if then && there && r.label == "trial" && !starting && sinceStart(f.info) {
+			if !then && r.label == "trial" && !starting && sinceStart(f.info) {
 				c.Fresh = append(c.Fresh, show(key)+what)
 			}
 		default:

@@ -435,7 +435,7 @@ def cmd_doctor(args):
                 problem = runner.lock_problem(spec["trial"][key])
                 try:
                     if not problem:
-                        runner.refuse_output(spec, piped=_piped())
+                        runner.refuse_output(spec, doctor=True, piped=_piped())
                 except specmod.SpecError as exc:
                     problem = str(exc)   # the words with which the run would refuse
             if problem:

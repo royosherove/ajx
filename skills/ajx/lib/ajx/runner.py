@@ -1639,12 +1639,13 @@ def _go_parallel(runs, parallel, stages, keep_workspace):
         future.result()
 
 
-def refuse_output(spec, plan=None, piped=False):
+def refuse_output(spec, plan=None, doctor=False, piped=False):
     """Raise when `ajx run` would refuse the output folder for what it holds, in the run's own words. It is the
     run's own inspection and writes nothing; doctor and the console ask it for the whole trial before a start.
     Whether another ajx is at work there is lock_problem's answer. Returns the InputCheck.
-    `piped`: the command's own output goes into a pipe, and a file beside the trial that was written since the
-    command began is where the pipe leads (`ajx doctor trial.toml | tee doctor.txt`), not a change of the person's."""
+    `doctor`: it leaves no note about the file its own output goes to. `piped`: that output goes into a pipe, and
+    a new file beside the trial that was written since doctor began is where the pipe leads
+    (`ajx doctor trial.toml | tee logs/doctor.txt`). Once it holds the whole answer, the run knows it as doctor's."""
     out = Path(spec["trial"]["output_dir"])
     found = render.foreign_files(out, spec["task"]["prompt_sha256"])
     if found:
@@ -1674,7 +1675,7 @@ def refuse_output(spec, plan=None, piped=False):
             raise specmod.SpecError("this output folder holds attempts made with other settings ("
                                     + "; ".join(changed[:6]) + "); use a new trial output directory so the "
                                     "attempts stay comparable, or request only cleanup stages")
-    inputs = inputfiles.check(spec)
+    inputs = inputfiles.check(spec, doctor)
     if piped:
         inputs.changed = [name for name in inputs.changed if name not in inputs.fresh]
     if inputs.changed:
