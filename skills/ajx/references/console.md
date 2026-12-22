@@ -201,6 +201,11 @@ files and the trial's own `plugins/`. The page shows the plan ID. Before launchi
 runs `ajx validate` and `ajx doctor`, unless both already passed for this exact plan, and it
 starts only if both pass. Any later change to those files voids the approval.
 
+The starting files are the files a run copies into a workspace, the content behind a link included. When
+the trial lives inside its own fixture, the reports, workspaces and console state AJX writes there are
+not copied, so they are not part of the plan and do not count toward its limit of 2000 files or 64 MB
+(see "What the fixture copy leaves out" in the skill). Folders named `__pycache__` never count.
+
 - A plan that changed after the page showed it is refused, so a change your agent made meanwhile
   cannot be approved unseen.
 - The launched `ajx run --expect-plan <id>` refuses to start if the files changed between approval

@@ -12,7 +12,6 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
-	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -474,6 +473,7 @@ type digestEntry struct {
 	target string
 	size   int64
 	mtime  int64
+	real   string // the file read: a swapped link can lead to one of the same size and time
 }
 
 type digestCache struct {
@@ -499,65 +499,93 @@ func sameStats(a, b []digestEntry) bool {
 	return true
 }
 
-// partsLess orders relative paths the way Python sorts Path objects (by parts).
-func partsLess(a, b string) bool {
-	pa, pb := strings.Split(a, "/"), strings.Split(b, "/")
-	for i := 0; i < len(pa) && i < len(pb); i++ {
-		if pa[i] != pb[i] {
-			return pa[i] < pb[i]
-		}
-	}
-	return len(pa) < len(pb)
-}
-
-// treeDigest is (digest, complete) over a directory's files, excluding the
-// console's own state and caches (Python _tree_digest, byte for byte).
-func treeDigest(root string) (string, bool) {
+// treeDigest is (digest, complete) over a directory's files (Python
+// _tree_digest, byte for byte). leaveOut names the folders and links that do
+// not count. A link is its own text; when that text names something the walk
+// does not meet in root, the files it leads to count as well, because a
+// workspace gets their content. omit is a file the caller covers itself.
+func treeDigest(root string, leaveOut func(path string) bool, omit string) (string, bool) {
 	const maxFiles, maxBytes = 2000, 64 << 20
-	var rels []string
-	_ = filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
-		if err != nil {
-			if d != nil && d.IsDir() && p != root {
-				return fs.SkipDir
+	base := resolvePath(root)
+	// met: the walk itself comes past what the text of a link in the folder real names, each link on the
+	// way included. Only the text is looked at: a link outside root on the way back in is not met.
+	// Asked only for a link the walk came to without a link: below one, the same text can lead elsewhere.
+	met := func(real, text string) bool {
+		down := false
+		for _, part := range strings.Split(text, "/") {
+			if part == ".." && down {
+				return false // the way up from a folder that may itself be a link
 			}
-			return nil
+			down = down || (part != ".." && part != "." && part != "")
 		}
-		if p == root {
-			return nil
+		dir := filepath.Join(real, text)
+		if filepath.IsAbs(text) {
+			dir = filepath.Clean(text)
 		}
-		rel, rerr := filepath.Rel(root, p)
-		if rerr != nil {
-			return nil
+		if rel, err := filepath.Rel(base, dir); err != nil || !filepath.IsLocal(rel) {
+			return false
 		}
-		rels = append(rels, filepath.ToSlash(rel))
-		return nil
-	})
-	sort.Slice(rels, func(i, j int) bool { return partsLess(rels[i], rels[j]) })
+		if info, err := os.Lstat(dir); err == nil && info.Mode().IsRegular() {
+			dir = filepath.Dir(dir)
+		}
+		for ; dir != base; dir = filepath.Dir(dir) {
+			if leaveOut(dir) {
+				return false
+			}
+		}
+		return true
+	}
 	var entries []digestEntry
 	var total int64
-	for _, rel := range rels {
-		parts := strings.Split(rel, "/")
-		if util.Contains(parts, StateDirName) || util.Contains(parts, "__pycache__") {
-			continue
+	open := map[string]bool{} // the folders the walk is in: a link back to one of them is not followed
+	var walk func(dir, real, rel string) bool
+	// add is false when the limit is reached.
+	add := func(path, real, rel string, info fs.FileInfo) bool {
+		if info.IsDir() {
+			return open[real] || walk(path, real, rel+"/")
 		}
-		p := filepath.Join(root, filepath.FromSlash(rel))
-		lst, err := os.Lstat(p)
-		if err != nil {
-			continue
+		if info.Mode().IsRegular() && real != omit {
+			total += info.Size()
+			entries = append(entries, digestEntry{rel: rel, size: info.Size(), mtime: info.ModTime().UnixNano(), real: real})
 		}
-		if lst.Mode()&os.ModeSymlink != 0 {
-			target, _ := os.Readlink(p)
-			entries = append(entries, digestEntry{link: true, rel: rel, target: target})
-			continue
+		return len(entries) <= maxFiles && total <= maxBytes
+	}
+	walk = func(dir, real, rel string) bool {
+		open[real] = true
+		defer delete(open, real)
+		names, _ := os.ReadDir(dir) // sorted by name; a folder that cannot be read has no files to copy
+		for _, e := range names {
+			path, target, name := filepath.Join(dir, e.Name()), filepath.Join(real, e.Name()), rel+e.Name()
+			info, err := os.Lstat(path)
+			if err != nil {
+				continue
+			}
+			link := info.Mode()&os.ModeSymlink != 0
+			if (link || info.IsDir()) && leaveOut(path) {
+				continue
+			}
+			if link {
+				text, _ := os.Readlink(path)
+				entries = append(entries, digestEntry{link: true, rel: name, target: text})
+				if len(entries) > maxFiles {
+					return false // links to folders that hold only links
+				}
+				if info, err = os.Stat(path); err != nil {
+					continue // it leads nowhere
+				}
+				if target, err = filepath.EvalSymlinks(path); err != nil ||
+					real == filepath.Join(base, rel) && met(real, text) {
+					continue
+				}
+			}
+			if !add(path, target, name, info) {
+				return false
+			}
 		}
-		if !lst.Mode().IsRegular() {
-			continue
-		}
-		total += lst.Size()
-		entries = append(entries, digestEntry{rel: rel, size: lst.Size(), mtime: lst.ModTime().UnixNano()})
-		if len(entries) > maxFiles || total > maxBytes {
-			return sha256Hex([]byte("<too large>")), false
-		}
+		return true
+	}
+	if !walk(root, base, "") {
+		return sha256Hex([]byte("<too large>")), false
 	}
 	digestsMu.Lock()
 	cached, ok := digests[root]
@@ -588,10 +616,18 @@ func treeDigest(root string) (string, bool) {
 
 // PlanInfo is what an approval covers, byte for byte: trial.toml, the task
 // prompt, the starting files and the trial's own plugins. "complete" is false
-// when those files are too large to fingerprint. Returns M{sha, complete, covers}.
+// when those files are too large to fingerprint. The starting files are those a
+// run copies into a workspace: a trial may live inside its own fixture, and the
+// reports and workspaces ajx writes there are no part of the plan. Returns M{sha, complete, covers}.
 func PlanInfo(trial string, sp M) (M, error) {
 	info, _, _, err := planParts(trial, sp)
 	return info, err
+}
+
+// pluginCache names what in a trial's plugins folder is no plugin.
+func pluginCache(path string) bool {
+	name := filepath.Base(path)
+	return name == StateDirName || name == "__pycache__"
 }
 
 // planParts is PlanInfo plus the two halves of the plan id, taken in the same
@@ -615,16 +651,21 @@ func planParts(trial string, sp M) (M, string, string, error) {
 		}
 	}
 	complete, covers := true, []any{"trial.toml", "the task prompt"}
-	fixture := ""
+	fixture, notCopied := "", pluginCache
 	if sp != nil {
-		fixture = util.S(util.Get(sp, "task", "fixture_dir"))
+		fixture, notCopied = util.S(util.Get(sp, "task", "fixture_dir")), spec.FixtureLeavesOut(sp)
 	}
-	for _, part := range []struct{ label, root string }{
-		{"the starting files", fixture},
-		{"the trial's plugins", filepath.Join(filepath.Dir(trial), "plugins")},
+	for _, part := range []struct {
+		label, root string
+		leaveOut    func(path string) bool
+	}{
+		{"the starting files", fixture, notCopied},
+		{"the trial's plugins", filepath.Join(filepath.Dir(trial), "plugins"), pluginCache},
 	} {
 		if part.root != "" && isDir(part.root) {
-			digest, ok := treeDigest(part.root)
+			// The trial file is covered above; inside the fixture it must not count twice, or run again's
+			// own edit of it would look like a change to the starting files.
+			digest, ok := treeDigest(part.root, part.leaveOut, resolvePath(trial))
 			h.Write([]byte("\x00" + part.label + "\x00" + digest))
 			complete = complete && ok
 			covers = append(covers, part.label)
