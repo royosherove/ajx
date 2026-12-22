@@ -11,9 +11,10 @@ descendants in one of two ways:
   fork, nohup), the kernel makes it a child of the owner when its parent ends. The owner signals only
   its own children that it has not collected yet, and their groups: such a pid cannot be reused. When
   the kernel says that no child is left, no descendant is left. Only this counts as confirmed.
-- Elsewhere: it follows the parent links while the worker runs, remembers (pid, start time) and looks
-  again right before each signal. A
-  process that left the family between two looks is missed, so the result is never "confirmed".
+- On macOS: it follows the family while the worker runs. The kernel gives every process a number that is
+  never used again, and that of the process that started it; the owner checks that number again right
+  before each signal. A process whose parent came and went between two looks is missed, so the result is
+  never "confirmed". Where neither works, the owner ends its own group only and says so.
 
 Run as a script this file is the owner. It is started with `python -I`, so it imports only the standard
 library and nothing from ajx."""
@@ -27,6 +28,7 @@ import shutil
 import signal
 import socket
 import stat
+import struct
 import subprocess
 import sys
 import tempfile
@@ -91,8 +93,8 @@ def _proc_table():
 
 
 def _ps_table():
-    """{pid: (parent, group, state, start time)} from ps; the ps process itself is left out."""
-    ps = subprocess.Popen(["/bin/ps", "-axo", "pid=,ppid=,pgid=,stat=,lstart="], stdin=subprocess.DEVNULL,
+    """{pid: (parent, group, state)} from ps; the ps process itself is left out."""
+    ps = subprocess.Popen(["/bin/ps", "-axo", "pid=,ppid=,pgid=,stat="], stdin=subprocess.DEVNULL,
                           stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
                           env={"PATH": "/usr/bin:/bin", "LC_ALL": "C"},
                           start_new_session=True)  # a worker's `kill 0` must not hit it
@@ -106,10 +108,52 @@ def _ps_table():
         raise OSError("ps failed")
     table = {}
     for line in out.splitlines():
-        fields = line.split(None, 4)
-        if len(fields) == 5 and all(f.isdigit() for f in fields[:3]) and int(fields[0]) != ps.pid:
-            table[int(fields[0])] = (int(fields[1]), int(fields[2]), fields[3], fields[4].strip())
+        fields = line.split()
+        if len(fields) == 4 and all(f.isdigit() for f in fields[:3]) and int(fields[0]) != ps.pid:
+            table[int(fields[0])] = (int(fields[1]), int(fields[2]), fields[3])
     return table
+
+
+_libproc = None
+
+
+def _relative(pid):
+    """(unique number, that of the process that started it), or None when it ended or is another user's."""
+    global _libproc
+    if sys.platform == "darwin":
+        import ctypes
+        if _libproc is None:
+            _libproc = ctypes.CDLL(None)
+            _libproc.proc_pidinfo.argtypes = [ctypes.c_int, ctypes.c_int, ctypes.c_uint64, ctypes.c_void_p, ctypes.c_int]
+            _libproc.info = ctypes.create_string_buffer(56)  # struct proc_uniqidentifierinfo
+        if _libproc.proc_pidinfo(pid, 17, 0, _libproc.info, 56) != 56:
+            return None
+        return struct.unpack_from("<16xQQ", _libproc.info)
+    try:  # Linux, in tests only: start time and pid stand in for the unique number; see _relatives
+        with open(f"/proc/{pid}/stat", "rb") as fh:
+            fields = fh.read().rpartition(b")")[2].split()
+        return (int(fields[19]) << 22 | pid, int(fields[1])) if fields[0] not in (b"Z", b"X") else None
+    except (OSError, IndexError, ValueError):
+        return None
+
+
+def _relatives():
+    """{pid: (unique number, that of the process that started it)}, or None where that cannot be known."""
+    if sys.platform == "darwin":
+        import ctypes
+        _relative(os.getpid())
+        size = 8192
+        while True:
+            pids = (ctypes.c_int * size)()
+            count = _libproc.proc_listallpids(pids, ctypes.sizeof(pids))
+            if count < size:
+                break
+            size *= 2
+        return {pid: found for pid in pids[:max(count, 0)] if (found := _relative(pid))} or None
+    if _proc_table() is None:
+        return None
+    found = {int(name): row for name in os.listdir("/proc") if name.isdigit() and (row := _relative(int(name)))}
+    return {pid: (own, found.get(parent, (0,))[0]) for pid, (own, parent) in found.items()}
 
 
 def group_active(group):
@@ -164,15 +208,19 @@ class _Family:
         self.worker = None      # pid of the worker until it is collected
         self.code = None        # its exit code after that
         self.left = []          # what the last stop could not end
-        self.known = {}         # without a subreaper: pid -> start time
-        self.groups = {}        # group a known process led -> that leader's start time
-        # Linux without a /proc of its own: ps would show another pid namespace. Only the owner's group then.
-        self.blind = not self.whole and sys.platform.startswith("linux") and _proc_table() is None
+        # Without a subreaper: the unique numbers of the owner and of all descendants ever seen, and the
+        # sessions that one of them leads or led, with a live member at every look since.
+        self.kin, self.sessions = set(), {self.me}
+        self.blind = not self.whole  # no way to follow: only the owner's group can be ended
+        if not self.whole and (everyone := _relatives()) and self.me in everyone:
+            self.blind = False
+            self.kin.add(everyone[self.me][0])
         self.forks = None
         self.watched = set()
         self.unseen = False     # a new watch was set after the last look: what it forked before is not seen yet
         self.next_look = 0.0
-        if not self.whole and hasattr(select, "kqueue"):
+        self.spare, self.last_look = 0.0, time.monotonic()
+        if not self.blind and not self.whole and hasattr(select, "kqueue"):
             self.forks = select.kqueue()
 
     def _collected(self, pid, status):
@@ -235,64 +283,80 @@ class _Family:
     # -------------------------------------------------- without one
 
     def look(self):
-        """Bring `known` up to date and return {pid: group} of the live descendants."""
-        table = _ps_table()
-        live = {pid: row for pid, row in table.items() if row[2][:1] != "Z" and pid != self.me}
-        known = {pid: start for pid, start in self.known.items() if pid in live and live[pid][3] == start}
-        used = {row[1] for row in live.values()}
-        groups = {}
-        for group, start in self.groups.items():
-            leader = table.get(group)
-            if group in used and (leader is None or leader[3] == start):
-                groups[group] = start
+        """Bring `kin` up to date and return {pid: unique number} of the live descendants.
+
+        One belongs to the family when a member started it, or when it is in a session a member leads or
+        led. A session holds its number while it has a member, so one that was never seen empty is still
+        the same one."""
+        everyone = _relatives()
+        if not everyone:
+            raise OSError("no process list")
+        session = {}
+        for pid in everyone:
+            try:
+                session[pid] = os.getsid(pid)
+            except OSError:
+                session[pid] = 0
+        used = set(session.values())
+        self.sessions = {s for s in self.sessions if s in used and (s not in everyone or everyone[s][0] in self.kin)}
         found = True
         while found:
             found = False
-            for pid, (parent, group, _, start) in live.items():
-                if pid not in known and (parent == self.me or parent in known or group == self.me or group in groups):
-                    known[pid], found = start, True
-                if pid in known and group == pid and group not in groups:
-                    groups[group], found = start, True
-        self.known, self.groups = known, groups
+            for pid, (own, parent) in everyone.items():
+                if own not in self.kin and (parent in self.kin or session[pid] in self.sessions):
+                    self.kin.add(own)
+                    found = True
+                if own in self.kin and session[pid] == pid and pid not in self.sessions:
+                    self.sessions.add(pid)
+                    found = True
+        live = {pid: own for pid, (own, _) in everyone.items() if own in self.kin and pid != self.me}
         self.unseen = False
         if self.forks is not None:
-            self.watched &= set(known)
-            for pid in set(known) - self.watched:
-                try:
-                    self.forks.control([select.kevent(pid, select.KQ_FILTER_PROC, select.KQ_EV_ADD | select.KQ_EV_CLEAR,
-                                                      select.KQ_NOTE_FORK)], 0, 0)
-                    self.watched.add(pid)
-                    self.unseen = True
-                except OSError:
-                    pass  # it ended meanwhile
-        return {pid: live[pid][1] for pid in known}
+            self.watched &= set(live.values())
+            for pid, own in live.items():
+                if own not in self.watched:
+                    try:
+                        self.forks.control([select.kevent(pid, select.KQ_FILTER_PROC,
+                                                          select.KQ_EV_ADD | select.KQ_EV_CLEAR, select.KQ_NOTE_FORK)], 0, 0)
+                        self.watched.add(own)
+                        self.unseen = True
+                    except OSError:
+                        pass  # it ended meanwhile
+        return live
 
     def follow(self, forked):
         """One look when a known process forked, or when the last one is old."""
         if self.whole or self.blind or time.monotonic() < self.next_look and not forked:
             return
+        began = time.monotonic()
         try:
             for _ in range(4):
                 self.look()
                 if not self.unseen:
                     break
-        except (OSError, subprocess.SubprocessError):
+        except OSError:
             pass  # the next look may work; the result is never "confirmed" here
-        self.next_look = time.monotonic() + (2.0 if self.forks is not None else 0.5)
+        now = time.monotonic()
+        self.next_look = now + (2.0 if self.forks is not None else 0.5)
+        # In a fork storm (a build) looking may use a tenth of the time that passes.
+        self.spare = min(0.1, self.spare + (began - self.last_look) / 10) - (now - began)
+        self.last_look = began
+        if self.spare < 0:
+            time.sleep(min(0.05, -10 * self.spare))
 
     def _end_known(self, ask):
         begun, asked = time.monotonic(), set()
         try:
-            self.look()  # first of all: a child that just started loses its link when its parent ends
-        except (OSError, subprocess.SubprocessError):
+            self.look()  # first of all: a member is best known while its parent lives
+        except OSError:
             pass  # looked for again below
         _signal(os.killpg, self.me, signal.SIGTERM)
         while True:
             self.collect()
             force = time.monotonic() >= begun + ask
             try:
-                live = self.look()  # a fresh look before every signal: same pid, same start time
-            except (OSError, subprocess.SubprocessError):
+                live = self.look()
+            except OSError:
                 if time.monotonic() >= begun + ask + FORCE_SECONDS:
                     raise
                 time.sleep(0.05)
@@ -301,18 +365,24 @@ class _Family:
                 return []
             if time.monotonic() >= begun + ask + FORCE_SECONDS:
                 return sorted(live)
-            for pid, group in live.items():
-                if force or pid not in asked:
-                    if force or group != self.me:
-                        _signal(os.kill, pid, signal.SIGKILL if force else signal.SIGTERM)
-                    asked.add(pid)
+            for pid, own in live.items():
+                if not force:
+                    try:
+                        if own in asked or os.getpgid(pid) == self.me:  # its group had it already
+                            continue
+                    except OSError:
+                        continue
+                asked.add(own)
+                now = _relative(pid)
+                if now and now[0] == own:  # still that very process
+                    _signal(os.kill, pid, signal.SIGKILL if force else signal.SIGTERM)
             time.sleep(0.02)
 
     def empty(self):
         """Whether the worker and all it started have ended by themselves."""
         try:
             return self.worker is None and (self.collect() if self.whole else not self.blind and not self.look())
-        except (OSError, subprocess.SubprocessError):
+        except OSError:
             return False
 
     def end(self, ask):
@@ -323,7 +393,7 @@ class _Family:
                 time.sleep(ask)
                 raise OSError("no process list")
             self.left = self._end_children(ask) if self.whole else self._end_known(ask)
-        except (OSError, subprocess.SubprocessError):  # no way to look: end the owner's own group, itself included
+        except OSError:  # no way to look: end the owner's own group, itself included
             os.killpg(self.me, signal.SIGKILL)
         return not self.left
 
@@ -381,10 +451,7 @@ def _serve(spec, line, lines):
             family.collect()
             if family.code is not None and result is None:
                 result = ended(exit_code=family.code, worker_pid=proc.pid)
-            forked = family.forks is not None and family.forks in ready and bool(family.forks.control(None, 64, 0))
-            family.follow(forked)
-            if forked:
-                time.sleep(0.05)  # a build forks a lot: look at most about ten times a second
+            family.follow(family.forks is not None and family.forks in ready and bool(family.forks.control(None, 64, 0)))
         elif started_at is None and time.monotonic() > began + IDLE_SECONDS:
             return  # ajx went away before it let the worker start
         if result and os.getppid() != parent and time.monotonic() > next_check:

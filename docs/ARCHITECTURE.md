@@ -123,7 +123,7 @@ At teardown, at the time limit, on a stop and at such a rerun the owner ends the
 | System | How the owner knows a descendant | `worker_cleanup` in `state.json` |
 |---|---|---|
 | Linux | The owner is the worker's child subreaper: the kernel hands it every descendant whose parent ends. It signals only its own uncollected children and their groups, so no reused number and no foreign process can be hit. | `confirmed: true` when the kernel says no child is left |
-| macOS and others | It follows parent links while the worker runs and remembers process number and start time. A process that leaves its parent between two looks is missed. | `status: "stopped_unproven"`, `confirmed: false`; AJX prints that and goes on |
+| macOS | It follows the family while the worker runs. The kernel gives every process a number that is never used again, and that of the process that started it; the owner checks it again right before each signal. A process whose parent came and went between two looks is missed. | `status: "stopped_unproven"`, `confirmed: false`; AJX prints that and goes on |
 
 `stopped_unproven` is also what remains when the owner itself was killed. When a process cannot be ended (another user's, for example), AJX says so with its number, keeps the workspace, and tries again at the next run.
 

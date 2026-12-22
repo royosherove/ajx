@@ -1,7 +1,19 @@
-//go:build !linux
+//go:build !linux && !darwin
 
 package util
 
-func becomeSubreaper() bool { return false }
+import "time"
 
-func uncollected(int) bool { return false } // only used with a subreaper
+// On other systems the owner ends its own group only, and says that it cannot
+// prove more.
+
+func becomeSubreaper() bool           { return false }
+func uncollected(int) bool            { return false }
+func relatives() ([]relative, bool)   { return nil, false }
+func relativeOf(int) (relative, bool) { return relative{}, false }
+
+type forkWatch struct{}
+
+func newForkWatch() *forkWatch          { return nil }
+func (*forkWatch) add(int) bool         { return false }
+func (*forkWatch) wait(d time.Duration) { time.Sleep(d) }

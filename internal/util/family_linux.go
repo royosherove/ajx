@@ -1,7 +1,12 @@
 package util
 
 import (
+	"bytes"
+	"os"
+	"strconv"
+	"strings"
 	"syscall"
+	"time"
 	"unsafe"
 )
 
@@ -27,3 +32,46 @@ func uncollected(pid int) bool {
 		}
 	}
 }
+
+// relatives is what following uses in tests on Linux, where the owner is a
+// subreaper otherwise. Linux has no unique number: start time and pid stand in
+// for it, and the parent is the present one.
+func relatives() ([]relative, bool) {
+	rows, err := procTable()
+	if err != nil {
+		return nil, false
+	}
+	ids := map[int]uint64{}
+	for _, r := range rows {
+		if own, ok := relativeOf(r.pid); ok && !r.ended() {
+			ids[r.pid] = own.id
+		}
+	}
+	var out []relative
+	for _, r := range rows {
+		if id, ok := ids[r.pid]; ok {
+			out = append(out, relative{r.pid, id, ids[r.parent]})
+		}
+	}
+	return out, true
+}
+
+func relativeOf(pid int) (relative, bool) {
+	data, err := os.ReadFile("/proc/" + strconv.Itoa(pid) + "/stat")
+	if err != nil {
+		return relative{}, false
+	}
+	f := strings.Fields(string(data[bytes.LastIndexByte(data, ')')+1:]))
+	if len(f) < 20 {
+		return relative{}, false
+	}
+	started, err := strconv.ParseUint(f[19], 10, 64)
+	return relative{pid: pid, id: started<<22 | uint64(pid)}, err == nil
+}
+
+// forkWatch needs kqueue; here the owner looks at a fixed pace.
+type forkWatch struct{}
+
+func newForkWatch() *forkWatch          { return nil }
+func (*forkWatch) add(int) bool         { return false }
+func (*forkWatch) wait(d time.Duration) { time.Sleep(d) }

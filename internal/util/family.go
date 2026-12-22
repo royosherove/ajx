@@ -27,10 +27,11 @@ import (
 // children the owner's own. The owner signals only its own children that it
 // has not collected yet, and their groups; such a pid cannot be reused. When
 // the kernel says that no child is left, no descendant is left, and only that
-// is recorded as confirmed. Elsewhere the owner follows parent links while
-// the worker runs, remembers (pid, start time) and looks again right before
-// each signal; a process that left the
-// family between two looks is missed, so that result is never "confirmed".
+// is recorded as confirmed. On macOS the owner follows the family while the
+// worker runs: the kernel gives every process a number that is never used
+// again, and that of the process that started it. The owner checks that number
+// again right before each signal. A process whose parent came and went between
+// two looks is missed, so that result is never "confirmed".
 
 const (
 	familyAsk        = time.Second     // from TERM to KILL; ends as soon as nothing is left
@@ -65,7 +66,7 @@ func WorkerMayRun(state M) bool {
 
 type procRow struct {
 	pid, parent, group int
-	state, start       string // start: only from ps
+	state              string
 }
 
 // procTable reads /proc. It fails where /proc does not show this process.
@@ -104,7 +105,7 @@ func procTable() ([]procRow, error) {
 func psTable() ([]procRow, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, "/bin/ps", "-axo", "pid=,ppid=,pgid=,stat=,lstart=")
+	cmd := exec.CommandContext(ctx, "/bin/ps", "-axo", "pid=,ppid=,pgid=,stat=")
 	cmd.Env = []string{"PATH=/usr/bin:/bin", "LC_ALL=C"}
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true} // a worker's `kill 0` must not hit it
 	data, err := cmd.Output()
@@ -114,14 +115,14 @@ func psTable() ([]procRow, error) {
 	var rows []procRow
 	for _, line := range strings.Split(string(data), "\n") {
 		f := strings.Fields(line)
-		if len(f) < 5 {
+		if len(f) != 4 {
 			continue
 		}
 		pid, err1 := strconv.Atoi(f[0])
 		parent, err2 := strconv.Atoi(f[1])
 		group, err3 := strconv.Atoi(f[2])
 		if err1 == nil && err2 == nil && err3 == nil && pid != cmd.Process.Pid {
-			rows = append(rows, procRow{pid, parent, group, f[3], strings.Join(f[4:], " ")})
+			rows = append(rows, procRow{pid, parent, group, f[3]})
 		}
 	}
 	return rows, nil
@@ -157,8 +158,8 @@ func (r procRow) ended() bool {
 type family struct {
 	me    int
 	whole bool // the kernel keeps the family together
-	// Linux without a /proc of its own: ps would show another pid namespace,
-	// so only the owner's own group can be ended.
+	// No way to follow (Linux without a /proc of its own, say): only the
+	// owner's own group can be ended.
 	blind bool
 	// mu is held while children are collected and while signals are sent, so
 	// no pid can be freed between the look at a child and its signal.
@@ -168,20 +169,24 @@ type family struct {
 	parent int      // the ajx that started this owner
 	left   []int    // what the last stop could not end
 
-	known   map[int]string // without a subreaper: pid -> start time
-	groups  map[int]string // a group a known process led -> that leader's start time
-	forks   *forkWatch
-	watched map[int]bool
-	unseen  bool // a new watch was set after the last look: what it forked before is not seen yet
+	// Without a subreaper:
+	kin      map[uint64]bool // unique numbers of the owner and all its descendants ever seen
+	sessions map[int]bool    // sessions that one of them leads or led, with a live member at every look since
+	forks    *forkWatch
+	watched  map[uint64]bool
+	unseen   bool // a new watch was set after the last look: what it forked before is not seen yet
 }
 
 func newFamily(follow bool) *family {
 	f := &family{me: os.Getpid(), ended: make(chan int, 1)}
 	_, err := procTable()
 	f.whole = err == nil && !follow && becomeSubreaper()
-	f.blind = err != nil && runtime.GOOS == "linux"
-	if !f.whole && !f.blind {
+	foreign := err != nil && runtime.GOOS == "linux" // a /proc of another pid namespace
+	if me, ok := relativeOf(f.me); !f.whole && ok && !foreign {
+		f.kin, f.sessions = map[uint64]bool{me.id: true}, map[int]bool{f.me: true}
 		f.forks = newForkWatch()
+	} else {
+		f.blind = !f.whole
 	}
 	return f
 }
@@ -239,7 +244,9 @@ func (f *family) watch(childEnded <-chan os.Signal, alone func()) {
 	var next time.Time
 	if !f.whole && !f.blind {
 		go func() {
-			for {
+			spare := 0.0 // seconds this may still use: a tenth of the time that passes, a fork storm or not
+			for last := time.Now(); ; {
+				began := time.Now()
 				f.mu.Lock()
 				for i := 0; i < 4; i++ {
 					if _, err := f.look(); err != nil || !f.unseen {
@@ -247,10 +254,14 @@ func (f *family) watch(childEnded <-chan os.Signal, alone func()) {
 					}
 				}
 				f.mu.Unlock()
+				spare = min(0.1, spare+began.Sub(last).Seconds()/10) - time.Since(began).Seconds()
+				last = began
 				if f.forks == nil {
 					time.Sleep(500 * time.Millisecond)
 				} else {
-					time.Sleep(100 * time.Millisecond) // a build forks a lot
+					if spare < 0 {
+						time.Sleep(min(50*time.Millisecond, time.Duration(-10*spare*float64(time.Second))))
+					}
 					f.forks.wait(2 * time.Second)
 				}
 			}
@@ -267,7 +278,7 @@ func (f *family) watch(childEnded <-chan os.Signal, alone func()) {
 			next = time.Now().Add(time.Second)
 			if !f.whole {
 				live, err := f.look()
-				none = !f.blind && err == nil && len(live) == 0
+				none = err == nil && len(live) == 0
 			}
 			if none {
 				alone()
@@ -368,68 +379,78 @@ func (f *family) endChildren(ask time.Duration) []int {
 	}
 }
 
-// look brings `known` up to date and returns the live descendants with their
-// groups. The caller holds mu.
-func (f *family) look() (map[int]int, error) {
-	rows, err := psTable()
-	if err != nil {
-		return nil, err
+// relative is a process with its unique number and that of the process that
+// started it.
+type relative struct {
+	pid        int
+	id, parent uint64
+}
+
+func sessionOf(pid int) int {
+	sid, _, errno := syscall.RawSyscall(syscall.SYS_GETSID, uintptr(pid), 0, 0)
+	if errno != 0 {
+		return 0
 	}
-	starts, live, used := map[int]string{}, map[int]procRow{}, map[int]bool{}
+	return int(sid)
+}
+
+// look brings `kin` up to date and returns the live descendants, pid to unique
+// number. The caller holds mu.
+//
+// One belongs to the family when a member started it, or when it is in a
+// session a member leads or led. A session holds its number while it has a
+// member, so a session that was never seen empty is still the same one.
+func (f *family) look() (map[int]uint64, error) {
+	rows, ok := relatives()
+	if !ok {
+		return nil, errors.New("no process list")
+	}
+	ids, session, used := map[int]uint64{}, map[int]int{}, map[int]bool{}
 	for _, r := range rows {
-		starts[r.pid] = r.start
-		if !r.ended() && r.pid != f.me {
-			live[r.pid] = r
-			used[r.group] = true
-		}
+		ids[r.pid], session[r.pid] = r.id, sessionOf(r.pid)
+		used[session[r.pid]] = true
 	}
-	known, groups := map[int]string{}, map[int]string{}
-	for pid, start := range f.known {
-		if r, ok := live[pid]; ok && r.start == start {
-			known[pid] = start
-		}
-	}
-	for group, start := range f.groups {
-		if leader, there := starts[group]; used[group] && (!there || leader == start) {
-			groups[group] = start
+	for s := range f.sessions {
+		if leader, there := ids[s]; !used[s] || there && !f.kin[leader] {
+			delete(f.sessions, s)
 		}
 	}
 	for found := true; found; {
 		found = false
-		for pid, r := range live {
-			_, mine := known[pid]
-			_, parent := known[r.parent]
-			_, group := groups[r.group]
-			if !mine && (parent || group || r.parent == f.me || r.group == f.me) {
-				known[pid], mine, found = r.start, true, true
+		for _, r := range rows {
+			if !f.kin[r.id] && (f.kin[r.parent] || f.sessions[session[r.pid]]) {
+				f.kin[r.id], found = true, true
 			}
-			if mine && r.group == pid && !group {
-				groups[pid], found = r.start, true
+			if f.kin[r.id] && session[r.pid] == r.pid && !f.sessions[r.pid] {
+				f.sessions[r.pid], found = true, true
 			}
 		}
 	}
-	f.known, f.groups, f.unseen = known, groups, false
-	out, watched := map[int]int{}, map[int]bool{}
-	for pid := range known {
-		out[pid] = live[pid].group
-		if f.forks != nil && f.watched[pid] {
-			watched[pid] = true
-		} else if f.forks != nil && f.forks.add(pid) {
-			watched[pid], f.unseen = true, true
+	f.unseen = false
+	live, watched := map[int]uint64{}, map[uint64]bool{}
+	for _, r := range rows {
+		if !f.kin[r.id] || r.pid == f.me {
+			continue
+		}
+		live[r.pid] = r.id
+		if f.forks != nil && f.watched[r.id] {
+			watched[r.id] = true
+		} else if f.forks != nil && f.forks.add(r.pid) {
+			watched[r.id], f.unseen = true, true
 		}
 	}
 	f.watched = watched
-	return out, nil
+	return live, nil
 }
 
 func (f *family) endKnown(ask time.Duration) ([]int, error) {
-	begun, asked := time.Now(), map[int]bool{}
-	_, _ = f.look() // first of all: a child that just started loses its link when its parent ends
+	begun, asked := time.Now(), map[uint64]bool{}
+	_, _ = f.look() // first of all: a member is best known while its parent lives
 	_ = syscall.Kill(-f.me, syscall.SIGTERM)
 	for {
 		f.collect()
 		force := time.Since(begun) >= ask
-		live, err := f.look() // a fresh look before every signal: same pid, same start time
+		live, err := f.look()
 		if err != nil {
 			if time.Since(begun) >= ask+familyForce {
 				return nil, err
@@ -448,13 +469,19 @@ func (f *family) endKnown(ask time.Duration) ([]int, error) {
 			sort.Ints(left)
 			return left, nil
 		}
-		for pid, group := range live {
-			if force {
-				_ = syscall.Kill(pid, syscall.SIGKILL)
-			} else if !asked[pid] && group != f.me {
-				_ = syscall.Kill(pid, syscall.SIGTERM)
+		for pid, id := range live {
+			sig := syscall.SIGKILL
+			if !force {
+				sig = syscall.SIGTERM
+				group, err := syscall.Getpgid(pid)
+				if asked[id] || err != nil || group == f.me { // its group had it already
+					continue
+				}
 			}
-			asked[pid] = true
+			asked[id] = true
+			if now, ok := relativeOf(pid); ok && now.id == id { // still that very process
+				_ = syscall.Kill(pid, sig)
+			}
 		}
 		time.Sleep(20 * time.Millisecond)
 	}
