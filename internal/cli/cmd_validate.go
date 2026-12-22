@@ -72,7 +72,8 @@ func taskWarnings(sp util.M) []string {
 // trialWarnings are the warnings about the trial as a whole, in the order
 // validate and the dry run print them.
 func trialWarnings(sp util.M, plan []spec.PlanItem) []string {
-	return append(append(taskWarnings(sp), spec.CheckWarnings(sp)...), spec.BudgetWarnings(sp, plan)...)
+	warnings := append(append(taskWarnings(sp), spec.CheckWarnings(sp)...), spec.BudgetWarnings(sp, plan)...)
+	return append(warnings, spec.RunnerWarnings(sp, plan)...)
 }
 
 func runID(cell util.M, rep int) string { return fmt.Sprintf("%s-r%d", util.Str(cell["id"]), rep) }
