@@ -171,8 +171,14 @@ func (r *Run) detectInterrupted() error {
 	// trial may have written a file in that time (spec.commandTimes), whatever becomes of the stage's mark.
 	cut := util.List(r.State["cut"])
 	for _, stage := range []string{"prepare", "verify", "teardown"} {
-		if r.Status(stage) == "running" {
-			cut = append(cut, []any{util.Get(r.stages(), stage, "at"), util.Now()})
+		at := util.Get(r.stages(), stage, "at")
+		known := false // a cleanup leaves a cut verify as it was
+		for _, c := range cut {
+			c := util.List(c)
+			known = known || len(c) == 2 && c[0] == at
+		}
+		if r.Status(stage) == "running" && !known {
+			cut = append(cut, []any{at, util.Now()})
 		}
 	}
 	if len(cut) > len(util.List(r.State["cut"])) {

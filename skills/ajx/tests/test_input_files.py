@@ -305,6 +305,28 @@ class InputFilesTest(unittest.TestCase):
                     (self.root / "count.txt").write_text(f"{ago}{first}\n")
                     self.assertEqual(self.since().changed, changed)
 
+    def test_how_long_a_killed_command_is_excused(self):
+        self.edit("timeout_seconds = 60", "timeout_seconds = 60\nrepetitions = 2")
+        self.run_matrix()
+        path = self.out / "runs" / "demo-r2" / "state.json"
+        state = json.loads(path.read_text())
+        at = [datetime.fromtimestamp(time.time() - ago, timezone.utc).isoformat(timespec="milliseconds") for ago in (30, 10, 0)]
+        longer = [{"started_at": "2020-01-01T00:00:00.000Z", "stopped_at": "2020-01-01T00:00:20.000Z"}]   # of a run that ended
+        later = [{"started_at": at[1], "stopped_at": at[2]}] * 2   # of the cleanup, which began after the cut was found
+        path.write_text(json.dumps({**state, "cut": [[at[0], at[1]]], "stages": {
+            **state["stages"], "verify": {"status": "running", "at": at[0]}}}))
+        (self.root / "expected.csv").write_text("NEVER\n")
+        record = json.loads((self.out / inputfiles.INPUTS_FILE).read_text())
+        (self.out / inputfiles.INPUTS_FILE).write_text(json.dumps({**record, "ended_at": "2020-06-01T00:00:00.000Z"}))
+        with mock.patch.object(inputfiles, "_changed_at", lambda info: time.time() + 1):
+            for name, results, changed in (("later", later, ["expected.csv (changed)"]), ("longer", longer, [])):
+                with self.subTest(name):
+                    (path.parent / "setup.json").write_text(json.dumps(results))
+                    self.assertEqual(self.since().changed, changed)
+        path.write_text(json.dumps({**state, "cut": 5, "stages": {**state["stages"], "verify": {"status": "running", "at": at[2]}}}))
+        runner.Run(specmod.load(self.trial), specmod.load(self.trial)["cells"][0], 2, lambda *_: None)._detect_interrupted()
+        self.assertEqual(len(json.loads(path.read_text())["cut"]), 1)
+
     def test_a_change_right_after_the_end_is_not_from_before_the_checks(self):
         self.run_matrix()
         verify = json.loads((self.out / "runs" / "demo-r1" / "verify.json").read_text())

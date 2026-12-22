@@ -734,8 +734,10 @@ def _doctor_cells(spec, tmp, skipped=None, unchecked=None):
                     return run_shell(cmd["run"], ws, timeout=cmd["timeout"], env=group["env"])
                 return context_shell(cmd["run"], group["ctx"], timeout=cmd["timeout"], location="host")
         started = now()
-        records = envcheck.run_preflight(here, ws, group["env"], executor=executor)
-        inputfiles.note_preflights(spec, started, now())
+        try:
+            records = envcheck.run_preflight(here, ws, group["env"], executor=executor)
+        finally:   # also when Ctrl-C cuts it: the command may have written by then
+            inputfiles.note_preflights(spec, started, now())
         for i, rec in enumerate(records):
             before = group["before"] if rec.get("location") != "host" else late[i] if late else ""
             if not rec["passed"] and before:

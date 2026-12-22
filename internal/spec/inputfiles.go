@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -876,6 +877,7 @@ func grown(mark, path string) bool {
 // to the millisecond.
 type commandTimes struct {
 	windows     [][2]time.Time
+	ran         [][2]time.Time // the same, with those of runs that have ended: how long a command takes
 	cuts        [][2]time.Time // since when an ajx that is gone left a command unfinished, and when a later one found that
 	recorded    time.Time
 	ended       time.Time // zero: no run has ended
@@ -892,14 +894,19 @@ func readCommandTimes(out string, record M) *commandTimes {
 	add := func(from, to any) {
 		a, errA := util.ParseTS(util.S(from))
 		b, errB := util.ParseTS(util.S(to))
-		if errA == nil && errB == nil && b.After(ended) {
+		if errA != nil || errB != nil {
+			return
+		}
+		t.ran = append(t.ran, [2]time.Time{a, b})
+		if b.After(ended) {
 			t.windows = append(t.windows, [2]time.Time{a.Add(-25 * time.Millisecond), b.Add(time.Millisecond)})
 		}
 	}
 	addCut := func(since, found any) {
 		a, errA := util.ParseTS(util.S(since))
 		b, errB := util.ParseTS(util.S(found))
-		if errA == nil && errB == nil && !a.Before(ended) {
+		known := slices.ContainsFunc(t.cuts, func(c [2]time.Time) bool { return c[0].Equal(a) })
+		if errA == nil && errB == nil && !a.Before(ended) && !known {
 			t.cuts = append(t.cuts, [2]time.Time{a, b})
 		}
 	}
@@ -970,8 +977,8 @@ func (t *commandTimes) during(at time.Time) bool {
 			continue
 		}
 		longest := time.Duration(0)
-		for _, w := range t.windows {
-			if w[0].Add(25 * time.Millisecond).Before(cut[1]) { // not one of the cleanup that came later
+		for _, w := range t.ran {
+			if w[0].Before(cut[1]) { // not one of the cleanup that came later
 				longest = max(longest, w[1].Sub(w[0]))
 			}
 		}

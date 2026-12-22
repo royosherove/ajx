@@ -600,6 +600,7 @@ class _CommandTimes:
 
     def __init__(self, out, record):
         self.windows, self.first_verify = [], None   # None: no attempt has a verdict
+        self.ran = []   # the windows, with those of runs that have ended: how long a command takes
         self.cuts = []   # since when an ajx that is gone left a command unfinished, and when a later one found that
         live = self._other_runner(out)
         self.recorded = self._time(record.get("recorded_at"))
@@ -651,12 +652,16 @@ class _CommandTimes:
 
     def _add(self, start, end):
         start, end = self._time(start), self._time(end)
-        if start is not None and end is not None and end > self.ended:
+        if start is None or end is None:
+            return
+        self.ran.append((start, end))
+        if end > self.ended:
             self.windows.append((start - 0.025, end + 0.001))
 
     def _add_cut(self, since, found):
         since, found = self._time(since), self._time(found)
-        if since is not None and found is not None and since >= self.ended:
+        if since is not None and found is not None and since >= self.ended \
+                and since not in [cut[0] for cut in self.cuts]:
             self.cuts.append((since, found))
 
     def _other_runner(self, out):
@@ -680,7 +685,7 @@ class _CommandTimes:
             if at < since - 0.025:
                 continue
             # not a command of the cleanup that came later
-            longest = max((b - a for a, b in self.windows if a + 0.025 < found), default=0)
+            longest = max((b - a for a, b in self.ran if a < found), default=0)
             if self.first_verify is None or at < self.first_verify or at < since + 2 * longest + 5:
                 return True
         return any(a <= at <= b for a, b in self.windows)

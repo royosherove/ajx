@@ -1291,10 +1291,12 @@ class Run:
     def _detect_interrupted(self):
         # A stage that still runs was cut by a kill: since when, and when that was found. A command of the trial may
         # have written a file in that time (inputfiles._CommandTimes), whatever becomes of the stage's mark.
+        before = self.state["cut"] if isinstance(self.state.get("cut"), list) else []
+        known = [c[0] for c in before if isinstance(c, list) and len(c) == 2]   # a cleanup leaves a cut verify as it was
         cut = [[self.state["stages"][stage].get("at"), now()] for stage in ("prepare", "verify", "teardown")
-               if self.status(stage) == "running"]
+               if self.status(stage) == "running" and self.state["stages"][stage].get("at") not in known]
         if cut:
-            self.state["cut"] = [*(self.state.get("cut") or []), *cut]
+            self.state["cut"] = [*before, *cut]
             self.save()
         if (self.environment_profile or self.state.get("setup_started")) and self.status("prepare") == "running":
             self.mark("prepare", "interrupted", note="ajx stopped during preparation; keeping the original "
