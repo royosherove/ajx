@@ -16,7 +16,7 @@ import _guard  # noqa: F401, E402  (no test starts a real agent program)
 SKILL = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(SKILL / "lib"))
 
-from ajx import plugins, spec as specmod  # noqa: E402
+from ajx import plugins, spec as specmod, wrapper_prefix  # noqa: E402
 
 ROWS = json.loads((SKILL / "tests/fixtures/wrapper-prefix.json").read_text(encoding="utf-8"))["rows"]
 ARGV = ["claude", "-p", "it's `id`"]
@@ -109,17 +109,18 @@ class WrapperPrefixTest(unittest.TestCase):
         for argv in (["claude", *HOSTILE], *(["claude", *a] for a in FAR)):
             [line] = wrap(["ssh", "host"], argv)[2:]
             self.assertTrue(line.startswith("sh -c '") and line.endswith("'"), line)
-            text = line[7:-1]
+            self.assertIn(wrapper_prefix._PUT_BACK, line)
+            text = line[7:-1].replace(wrapper_prefix._PUT_BACK, "")
             # A character that is not ASCII keeps four signs between it and the next quote: a bash can take the bytes
             # after it as a part of it.
             self.assertNotRegex(text, r"""[^\x00-\x7f][^"']{0,3}["']""")
-            for ours in ('set -- "$(printf "\\012.")"; set -- "${1%.}"; ', "$(export LC_ALL=C; printf ", '")', "$1", '"'):
+            for ours in ("$(printf ", '")', "${1%.}", '"'):
                 text = text.replace(ours, "")
             # bash 3.2, the /bin/sh of macOS, expands {a,b} here, and in a JOHAB locale a fish loses each backslash.
             self.assertNotRegex(re.sub(r"\\[0-7]{3}", "", text), r"""[{}\n!\\'"$`;&|()<>*?#~\[\]^]""")
             # A tcsh (6.24.14 of Amazon Linux) cuts a character above U+FFFF to one byte: U+1F460 became a backtick.
             self.assertLessEqual(max(text), "\uffff")
-        self.assertIn('"$(export LC_ALL=C; printf "\\360\\237\\221\\240\\377")"', wrap(["ssh", "host"], ["claude", "\U0001f460\udcff"])[2])
+        self.assertIn('"$(printf "\\360\\237\\221\\240\\377")"', wrap(["ssh", "host"], ["claude", "\U0001f460\udcff"])[2])
         self.assertIn("中文中文", wrap(["ssh", "host"], ["claude", "中文中文 long"])[2])   # not four times longer
 
     def test_load_refuses_before_anything_starts_and_validate_says_what_it_cannot_know(self):

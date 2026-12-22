@@ -57,27 +57,31 @@ _SPECIAL = re.compile(r"[^\w@%+=:,./ -]")
 _HIDDEN = re.compile("[^\\w \t@%+=:,./\x80-\uffff-]|[\udc80-\udcff]|[^\x00-\x7f](?=(?s:.{0,3})\\Z)", re.A)
 
 
+# $1 is a line end and a dot. In a locale that is not UTF-8 a bash or ksh of macOS adds bytes to what $(...) gives, so
+# sh puts the words together in the C locale, and env gives the worker its own LC_ALL ($2; empty when it had none).
+_PUT_BACK = ("""set -- "$(printf "\\012.")"; case ${LC_ALL:-${LC_CTYPE:-$LANG}} in ""|C|POSIX|*[Uu][Tt][Ff]*);; """
+             """*) set -- "$1" "$LC_ALL"; export LC_ALL=C;; esac; exec ${2+env} ${2+"LC_ALL=$2"} """)
+
+
 def _line(argv):
     """argv as one line for a shell ajx does not know. Between single quotes csh still reads a line end and `!`, fish a
     backslash, and a bash in a Chinese or Japanese locale takes the last byte of a character and the quote after it as
     one character (GBK on macOS; with a digit between them GB18030 on Linux too). A line with one of these goes to sh,
-    as words that printf puts back: sh reads none of the text as code, and the worker's locale stays what it is."""
+    as words that printf puts back: sh reads none of the text as code."""
     line = shlex.join(argv)
     if not re.search(r"[\n!\\]|[^\x00-\x7f]", line):
         return line
-    words = " ".join(map(_printed, argv))
-    newline = """set -- "$(printf "\\012.")"; set -- "${1%.}"; """ if "$1" in words else ""
-    return f"sh -c '{newline}exec {words}'"
+    return f"sh -c '{_PUT_BACK}{' '.join(map(_printed, argv))}'"
 
 
 def _printed(word):
-    """word for sh, in double quotes, with nothing in it that a shell reads. $(...) drops line ends: they follow as $1."""
+    """word for sh, in double quotes, with nothing in it that a shell reads. $(...) drops line ends: they follow as ${1%.}."""
     text = word.rstrip("\n")
-    ends = "$1" * (len(word) - len(text))
+    ends = "${1%.}" * (len(word) - len(text))
     hidden = _HIDDEN.sub(lambda m: "".join(f"\\{byte:03o}" for byte in m[0].encode("utf-8", "surrogateescape")), text)
     if hidden != text:
         hidden = re.sub("^-", r"\\055", hidden)   # no option of printf
-        hidden = f"""$(export LC_ALL=C; printf "{hidden.replace("%", "%%")}")"""
+        hidden = f"""$(printf "{hidden.replace("%", "%%")}")"""
     return f'"{hidden}{ends}"'
 
 

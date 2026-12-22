@@ -84,29 +84,33 @@ var (
 	specialInPath  = regexp.MustCompile(`[^\p{L}\p{N}_@%+=:,./ -]`)
 )
 
+// $1 is a line end and a dot. In a locale that is not UTF-8 a bash or ksh of
+// macOS adds bytes to what $(...) gives, so sh puts the words together in the
+// C locale, and env gives the worker its own LC_ALL ($2; empty when it had
+// none).
+const putBack = `set -- "$(printf "\012.")"; case ${LC_ALL:-${LC_CTYPE:-$LANG}} in ""|C|POSIX|*[Uu][Tt][Ff]*);; ` +
+	`*) set -- "$1" "$LC_ALL"; export LC_ALL=C;; esac; exec ${2+env} ${2+"LC_ALL=$2"} `
+
 // joinedLine is argv as one line for a shell ajx does not know. Between
 // single quotes csh still reads a line end and `!`, fish a backslash, and a
 // bash in a Chinese or Japanese locale takes the last byte of a character and
 // the quote after it as one character (GBK on macOS; with a digit between
 // them GB18030 on Linux too). A line with one of these goes to sh, as words
-// that printf puts back: sh reads none of the text as code, and the worker's
-// locale stays what it is.
+// that printf puts back: sh reads none of the text as code.
 func joinedLine(argv []string) string {
 	line := util.ShellJoin(argv)
 	if !strings.ContainsAny(line, "\n!\\") && isASCII(line) {
 		return line
 	}
-	words, newline := make([]string, len(argv)), ""
+	words := make([]string, len(argv))
 	for i, word := range argv {
-		if words[i] = printedWord(word); strings.HasSuffix(word, "\n") {
-			newline = `set -- "$(printf "\012.")"; set -- "${1%.}"; `
-		}
+		words[i] = printedWord(word)
 	}
-	return "sh -c '" + newline + "exec " + strings.Join(words, " ") + "'"
+	return "sh -c '" + putBack + strings.Join(words, " ") + "'"
 }
 
 // printedWord is word for sh, in double quotes, with nothing in it that a
-// shell reads. $(...) drops line ends: they follow as $1. Hidden as octal is
+// shell reads. $(...) drops line ends: they follow as ${1%.}. Hidden as octal is
 // every sign that means something to a shell (bash 3.2 of macOS expands {a,b}
 // here, and a fish in a JOHAB locale loses each backslash), characters above
 // U+FFFF (a tcsh cuts them to one byte: an emoji becomes a backtick), bytes
@@ -129,7 +133,7 @@ func printedWord(word string) string {
 		}
 		left--
 	}
-	ends := strings.Repeat("$1", len(word)-len(text))
+	ends := strings.Repeat("${1%.}", len(word)-len(text))
 	if !hidden {
 		return `"` + text + ends + `"`
 	}
@@ -137,7 +141,7 @@ func printedWord(word string) string {
 	if octal[0] == '-' {
 		octal = `\055` + octal[1:] // no option of printf
 	}
-	return `"$(export LC_ALL=C; printf "` + octal + `")` + ends + `"`
+	return `"$(printf "` + octal + `")` + ends + `"`
 }
 
 func isASCII(s string) bool { return !strings.ContainsFunc(s, func(c rune) bool { return c > 0x7f }) }

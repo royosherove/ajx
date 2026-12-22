@@ -81,10 +81,10 @@ func TestNoTextRunsWhenTheFarSideHasAChineseOrJapaneseLocale(t *testing.T) {
 	texts := [][]string{{"第7", "; touch RAN; ", "第7"}, {"第", "; touch RAN; ", "第"},
 		{"-é\n\n", "é1\n", "\n", "100% 第%s", "", "`touch RAN`", "第7", "$(touch RAN)", "文25", "\xff8", "7", "第7章 é3'4", "(*?#~[]^<>|&"}}
 	nearQuote, octal := regexp.MustCompile(`[^\x00-\x7f][^"']{0,3}["']`), regexp.MustCompile(`\\[0-7]{3}`)
-	ours := strings.NewReplacer(`set -- "$(printf "\012.")"; set -- "${1%.}"; `, "", `$(export LC_ALL=C; printf `, "", `")`, "", "$1", "", `"`, "")
+	ours := strings.NewReplacer("$(printf ", "", `")`, "", "${1%.}", "", `"`, "")
 	for _, args := range texts {
 		line := joinedLine(args)
-		text := strings.TrimSuffix(strings.TrimPrefix(line, "sh -c '"), "'")
+		text := strings.TrimSuffix(strings.TrimPrefix(line, "sh -c '"+putBack), "'")
 		// What is left when a fish in a JOHAB locale loses each backslash must mean nothing to a shell either.
 		if nearQuote.MatchString(text) || strings.ContainsAny(octal.ReplaceAllString(ours.Replace(text), ""), "\n!\\'\"$`{};&|()<>*?#~[]^") {
 			t.Errorf("a shell can read a sign of the text: %s", line)
@@ -163,7 +163,7 @@ func TestShellThatGetsTheJoinedLineRunsNoText(t *testing.T) {
 	// bash 3.2, the /bin/sh of macOS, expands {a,b} inside "$(printf "...")": the line came out twice, and with a
 	// comma in a second argument the quotes swapped and text ran. So the printf text holds no brace.
 	line := joinedLine(append([]string{tool}, args...))
-	if !strings.HasPrefix(line, "sh -c 'set ") || strings.ContainsAny(strings.Replace(line, "${1%.}", "", 1), "{}") {
+	if !strings.HasPrefix(line, "sh -c '"+putBack) || strings.ContainsAny(strings.ReplaceAll(strings.Replace(line, putBack, "", 1), "${1%.}", ""), "{}") {
 		t.Fatalf("the printf form holds a brace: %s", line)
 	}
 	// A tcsh (6.24.14 of Amazon Linux) cuts a character above U+FFFF to one byte: U+1F460 became a backtick. Chinese
