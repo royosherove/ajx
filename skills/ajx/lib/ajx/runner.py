@@ -864,6 +864,8 @@ class Run:
                          f"it; resources the task created may still exist; finish it with "
                          f"`ajx run <trial> --runs {self.run_id} --stages {retry}`")
             raise
+        finally:
+            self._stop_check_leftovers()  # also when it was cut: the archive moves the workspace next
         write_json(self.run_dir / "teardown.json", results)
         self.state["teardown"] = envcheck.teardown_summary(results, len(self.spec["teardown"]), ran)
         self.save()

@@ -85,3 +85,43 @@ harness = "quick"
 	}
 	diff(t, "a location the cell cannot give", refusals["py"], refusals["go"])
 }
+
+// A stop cuts the teardown: the server a check left ends before the archive
+// moves the workspace it may still write in.
+func TestParityCheckServerEndsBeforeTheArchive(t *testing.T) {
+	for _, which := range []string{"py", "go"} {
+		dir := realpath(t.TempDir())
+		pidFile, ended := filepath.Join(dir, "server.pid"), filepath.Join(dir, "ended")
+		os.WriteFile(filepath.Join(dir, "task-prompt.md"), []byte("x\n"), 0o644)
+		os.WriteFile(filepath.Join(dir, "server.sh"), []byte(`trap 'if [ -d "$1" ]; then echo before; else echo after; fi > `+ended+`; exit' TERM
+echo $$ > `+pidFile+`
+while :; do sleep 0.1; done
+`), 0o644)
+		trial := filepath.Join(dir, "trial.toml")
+		os.WriteFile(trial, []byte(`[trial]
+id = "t"
+product = "p"
+workspace_root = "`+filepath.Join(dir, "ws")+`"
+[task]
+prompt_file = "task-prompt.md"
+[adapters.quick]
+execute = ["/bin/sh", "-c", "true"]
+[[verify]]
+run = 'sh `+filepath.Join(dir, "server.sh")+` "$PWD" >/dev/null 2>&1 & while [ ! -s `+pidFile+` ]; do sleep 0.05; done'
+[[teardown]]
+run = "kill -INT $PPID; sleep 30"
+[[cells]]
+id = "s"
+harness = "quick"
+`), 0o644)
+		res := runCLI(t, which, dir, "run", trial, "--stages", "prepare,execute,verify,teardown")
+		if left := stillRunning(t, pidsIn(pidFile)); len(left) > 0 {
+			t.Errorf("%s: the server outlived the run: %v", which, left)
+		}
+		run := filepath.Join(dir, "ajx-reports", "p", "t", "runs", "s-r1")
+		when, _ := os.ReadFile(ended)
+		if stages := stageStatuses(t, run); string(when) != "before\n" || !strings.Contains(stages, "archive") {
+			t.Errorf("%s: the server ended %q the archive (exit %d, stages %s)\n%s%s", which, when, res.code, stages, res.stdout, res.stderr)
+		}
+	}
+}

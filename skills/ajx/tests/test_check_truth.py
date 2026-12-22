@@ -312,6 +312,15 @@ class OwnExitCode(Folder):
             left.stop()
         killpg.assert_not_called()
 
+    def test_only_the_commands_group_is_signalled(self):
+        util.run_shell("sleep 617 >/dev/null 2>&1 & echo $! > pid", self.tmp, timeout=60, left=self.left)
+        group = os.getpgid(self.pid())
+        self.assertNotEqual(group, os.getpgrp())
+        with mock.patch.object(util.os, "killpg", side_effect=os.killpg) as killpg:
+            self.left.pop().stop()
+        self.assertEqual({call.args[0] for call in killpg.call_args_list}, {group})
+        self.assertTrue(_gone(self.pid()))
+
     def test_nothing_is_kept_when_nothing_was_left(self):
         util.run_shell("true", self.tmp, timeout=60, left=self.left)
         self.assertEqual(self.left, [])

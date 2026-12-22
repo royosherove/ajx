@@ -95,6 +95,44 @@ func TestRunShellStopWhileAChildHoldsTheOutput(t *testing.T) {
 	}
 }
 
+// Only the group ajx made for the command is signalled: a process of ajx's own
+// group and one in a session of its own go on, also while Stop has to use KILL.
+func TestLeftoverSignalsOnlyTheCommandsGroup(t *testing.T) {
+	t.Parallel()
+	var others []int
+	for _, attr := range []*syscall.SysProcAttr{nil, {Setsid: true}} {
+		other := exec.Command("sleep", "60")
+		other.SysProcAttr = attr
+		if err := other.Start(); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = other.Process.Kill(); _ = other.Wait() })
+		others = append(others, other.Process.Pid)
+	}
+	dir := t.TempDir()
+	var left []*Leftover
+	RunShell(context.Background(), "(trap '' TERM; echo > ready; while :; do sleep 0.2; done) >/dev/null 2>&1 & echo $! > pid; "+
+		"while [ ! -e ready ]; do sleep 0.05; done", dir, time.Minute, ShellOpts{Left: func(l *Leftover) { left = append(left, l) }})
+	pid := leftPid(t, dir)
+	if len(left) != 1 {
+		_ = syscall.Kill(pid, syscall.SIGKILL)
+		t.Fatalf("%d left", len(left))
+	}
+	group, err := syscall.Getpgid(pid)
+	if err != nil || group != left[0].pid || group == syscall.Getpgrp() {
+		t.Errorf("the child is in group %d (%v), Leftover signals %d, ajx is in %d", group, err, left[0].pid, syscall.Getpgrp())
+	}
+	left[0].Stop()
+	if !goneSoon(pid) {
+		t.Error("left running after Stop")
+	}
+	for _, other := range others {
+		if !stillThere(other) {
+			t.Errorf("a process outside the group ended: %d", other)
+		}
+	}
+}
+
 func TestLeftoverForgetsAnEmptyGroup(t *testing.T) {
 	var left []*Leftover
 	RunShell(context.Background(), "sleep 1 >/dev/null 2>&1 &", t.TempDir(), time.Minute,

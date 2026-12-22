@@ -940,6 +940,7 @@ func runCheck(plug plugin.Check, check M, ctx *plugin.Ctx) (res M, err error) {
 }
 
 func (r *Run) stageTeardown() error {
+	defer r.stopCheckLeftovers() // also when it is cut: the archive moves the workspace next
 	results := []M{}
 	teardown := util.Maps(r.Spec["teardown"])
 	retry := "teardown,render"
