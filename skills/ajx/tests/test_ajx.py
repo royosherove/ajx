@@ -2194,6 +2194,32 @@ class PortableReporterTest(unittest.TestCase):
                 self.assertEqual(spec["cells"][0]["harness"], harness)
                 self.assertEqual(spec["reporter"]["harness"], harness)
 
+    def test_init_says_which_agent_writes_the_report(self):
+        for harness, extra, reporter in (("codex", [], "codex"), ("copilot-cli", [], "claude-code"),
+                                         ("gemini-cli", [], "claude-code"), ("cursor-agent", ["--reporter", "codex"], "codex")):
+            with self.subTest(harness=harness), tempfile.TemporaryDirectory() as tmp:
+                argv = ["init", tmp, "--product", "example"]
+                code, out = _run_cli([*argv, "--harness", harness, *extra])
+                line = f"The report is written by {reporter}. To use another agent, set harness under [reporter] in trial.toml"
+                self.assertEqual((code, out.count("The report is written by"), line in out), (0, 1, True), out)
+                # A kept file decides, not the new command.
+                code, out = _run_cli([*argv, "--harness", "kiro-cli"])
+                self.assertEqual((code, line in out), (0, True), out)
+
+    def test_init_names_the_reporter_of_a_kept_trial_as_the_loader_does(self):
+        cell = '[[cells]]\nid = "a"\nharness = "codex"\n'
+        for text, reporter in ((cell, "codex"), ('[reporter]\nharness = ""\n' + cell, "codex"),
+                               (cell.replace("codex", "gemini-cli"), "claude-code"),
+                               (cell.replace("codex", "of-a-trial-plugin"), None),
+                               (cell + '[adapters.codex]\nexecute = ["true"]\n', None),
+                               ("adapters = 5\n" + cell, "codex"),
+                               ('[reporter]\nharness = "gemini-cli"\n' + cell, None),
+                               ('[reporter]\nharness = "x\\u001b[31m"\n' + cell, None), ("reporter = 5\n", None), ("= x", None)):
+            with self.subTest(text=text), tempfile.TemporaryDirectory() as tmp:
+                (Path(tmp) / "trial.toml").write_text(text)
+                code, out = _run_cli(["init", tmp, "--product", "example"])
+                self.assertEqual((code, re.findall(r"The report is written by (.*?)\. ", out)), (0, [reporter] if reporter else []))
+
     def test_init_turns_any_folder_name_into_a_trial_id_that_loads(self):
         name = "Vercel CLI and Supabase CLI - Set up a TODO app that allows creating and listing todo items."
         with tempfile.TemporaryDirectory() as tmp:
