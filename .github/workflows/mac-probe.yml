@@ -15,29 +15,29 @@ jobs:
         with:
           go-version-file: go.mod
           cache: false
-      - name: Frozen console, signals in both orders
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.13'
+      - name: Each CLI stops and replaces the frozen console of the other
         env:
           GOFLAGS: -mod=vendor
         shell: bash
         run: |
-          set +e
-          uname -v
           go build -o "$RUNNER_TEMP/bin/ajx" ./cmd/ajx
-          A="$RUNNER_TEMP/bin/ajx"
-          look() { for i in 1 2 4 8; do sleep "$i"; echo "  +$i s: $(ps -o pid=,stat=,etime=,command= -p "$1" | cut -c1-60 || echo gone)"; done; }
-          for order in "TERM" "STOP TERM CONT" "STOP TERM TERM CONT" "STOP CONT TERM" "STOP TERM CONT CONT" "STOP TERM CONT TERM"; do
-            D="$RUNNER_TEMP/t/$(echo "$order" | tr ' ' -)"; mkdir -p "$RUNNER_TEMP/t"; cp -R skills/ajx/examples/console-demo "$D"
-            "$A" console open "$D" --no-open > /dev/null
+          run() { if [ "$1" = go ]; then shift; "$RUNNER_TEMP/bin/ajx" "$@"; else shift; python3 -I skills/ajx/bin/ajx "$@"; fi; }
+          for first in go py; do for second in go py; do for act in stop open; do
+            D="$RUNNER_TEMP/t/$first-$second-$act"; mkdir -p "$RUNNER_TEMP/t"; cp -R skills/ajx/examples/console-demo "$D"
+            run $first console open "$D" --no-open > /dev/null
             pid=$(python3 -c 'import json,sys;print(json.load(open(sys.argv[1]))["pid"])' "$D/.ajx-console/server.json")
-            echo "== $order (pid $pid)"
-            for s in $order; do kill -"$s" "$pid"; sleep 0.5; done
-            look "$pid"
-            if kill -0 "$pid" 2>/dev/null; then
-              sample "$pid" 1 2>/dev/null | grep -A60 'Call graph' | head -70
-              kill -QUIT "$pid"; sleep 1; tail -80 "$D/.ajx-console/server.log"; kill -KILL "$pid"
-            fi
-          done
-      - name: The test that failed
+            kill -STOP "$pid"; sleep 0.3
+            run $second console $act "$D" $([ $act = open ] && echo --no-open) | sed -n '1,2p' | sed 's/token=.*/token/'
+            echo "== $first frozen, $second $act: $(ps -o stat=,command= -p "$pid" | cut -c1-60 || true)."
+            if kill -0 "$pid" 2>/dev/null; then echo "STILL THERE"; exit 1; fi
+            run $second console stop "$D" | tail -1
+          done; done; done
+      - name: The Go console tests
         env:
           GOFLAGS: -mod=vendor
-        run: go test -count=2 -v ./internal/console -run 'Frozen|Zombie|StopAllLeaves'
+        run: go test -count=2 ./internal/console
+      - name: The Python console tests
+        run: python3 -I -m unittest discover -s skills/ajx/tests -p 'test_console.py' -k ConsoleScan -k StopProof

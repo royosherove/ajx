@@ -2787,7 +2787,7 @@ def _start_console(trial, port, timeout):
             return info
         if proc.poll() is not None or time.time() > deadline:
             if proc.poll() is None:
-                proc.terminate()   # it would serve on, though this open says that it did not start
+                _terminate(proc.pid)   # it would serve on, though this open says that it did not start
             tail = log.read_text(encoding="utf-8", errors="replace").splitlines()[-8:] if log.exists() else []
             raise ConsoleError("the console did not start" + (":\n" + "\n".join(tail) if tail else ""))
         time.sleep(0.1)
@@ -3026,7 +3026,7 @@ def _stop_serving(trial, first, ours, timeout=5):
     def term(pid):
         seen.add(pid)
         try:
-            os.kill(pid, signal.SIGTERM)
+            _terminate(pid)
         except ProcessLookupError:
             return
         except OSError:
@@ -3062,14 +3062,23 @@ def _stop_serving(trial, first, ours, timeout=5):
             left += unsure
             break
     alive = [pid for pid in sent if _still_runs(pid)]
-    left += [f"process {pid} is a console of this trial and still runs after the signal (a suspended one ends when "
-             "it is resumed)" for pid in alive]
+    left += [f"process {pid} is a console of this trial and still runs after the signal" for pid in alive]
     stopped = len(sent) - len(alive)
     if left:
         raise ConsoleError(f"not stopped: {'; '.join(left)}."
                            + (f" {stopped} other console(s) of this trial stopped." if stopped else "")
                            + " See what is running with: ajx console list")
     return stopped
+
+
+def _terminate(pid):
+    """Ask a process to stop. It is woken first: a frozen one (Ctrl-Z) cannot end, and on macOS a Go
+    program that got SIGTERM while it was frozen never sees it, so it would serve on once it is resumed."""
+    try:
+        os.kill(pid, signal.SIGCONT)
+    except OSError:
+        pass   # SIGTERM says why
+    os.kill(pid, signal.SIGTERM)
 
 
 def _await_end(pid, timeout):
@@ -3241,7 +3250,7 @@ def stop_all(timeout=5, before=None):
             results.append((c, "ended", ""))
             continue
         try:
-            os.kill(pid, signal.SIGTERM)
+            _terminate(pid)
         except ProcessLookupError:
             results.append((c, "ended", ""))
             continue

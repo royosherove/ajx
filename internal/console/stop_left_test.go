@@ -138,28 +138,52 @@ func rowsOf(rows []psConsole, trial string) (found []psConsole) {
 	return found
 }
 
-func TestAFrozenConsoleIsNeverCalledStopped(t *testing.T) {
-	shortStopWait(t)
+// A frozen console (Ctrl-Z) really ends, and an open replaces it. On macOS one
+// that got SIGTERM while it was frozen served on after it was resumed.
+func TestAFrozenConsoleIsStoppedOrReplaced(t *testing.T) {
 	d := newDemo(t, "0")
-	pid := openOwn(t, d.trial)
-	if err := syscall.Kill(pid, syscall.SIGSTOP); err != nil {
-		t.Fatal(err)
+	freeze := func() int {
+		pid := openOwn(t, d.trial)
+		if err := syscall.Kill(pid, syscall.SIGSTOP); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = syscall.Kill(pid, syscall.SIGCONT) }) // runs before stopOwn
+		return pid
 	}
-	t.Cleanup(func() { _ = syscall.Kill(pid, syscall.SIGCONT) }) // runs before stopOwn
-	ok, err := StopConsole(d.trial)
-	if ok || err == nil || !strings.Contains(err.Error(), fmt.Sprintf("not stopped: process %d is a console of this trial and still runs", pid)) {
-		t.Fatalf("stop said %v, %v", ok, err)
+	pid := freeze()
+	if ok, err := StopConsole(d.trial); !ok || err != nil || util.PidAlive(pid) {
+		t.Fatalf("stop said %v, %v; it runs: %v", ok, err, util.PidAlive(pid))
 	}
-	info, err := OpenConsole(d.trial, OpenOpts{})
-	if err == nil || !strings.Contains(err.Error(), fmt.Sprintf("no new console was started, because one may still serve this trial: not stopped: process %d ", pid)) {
-		t.Fatalf("open said %v, %v", info, err)
+	pid = freeze()
+	if other := openOwn(t, d.trial); other == pid || util.PidAlive(pid) {
+		t.Fatalf("open gave %d; the frozen console %d runs: %v", other, pid, util.PidAlive(pid))
 	}
-	if err := syscall.Kill(pid, syscall.SIGCONT); err != nil {
-		t.Fatal(err)
-	}
-	until(t, 10*time.Second, func() bool { return !stillRuns(pid) })
-	if ok, err := StopConsole(d.trial); ok || err != nil {
-		t.Fatalf("stop after it ended said %v, %v", ok, err)
+}
+
+func TestAConsoleThatIgnoresTheSignalIsNeverCalledStopped(t *testing.T) {
+	shortStopWait(t)
+	for name, prepare := range map[string]func(*testing.T){"ps or proc": func(*testing.T) {}, "ps alone, as on macOS": noProc} {
+		t.Run(name, func(t *testing.T) {
+			prepare(t)
+			d := newDemo(t, "0")
+			deaf := filepath.Join(resolvePath(t.TempDir()), "ajx")
+			if err := os.WriteFile(deaf, []byte("#!/bin/sh\ntrap '' TERM\n: > \"$0.ready\"\nread line\n"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			pid, running := standIn(t, deaf, "console", "serve", d.trial, "--port", "0")
+			until(t, 5*time.Second, func() bool { return servesTrial(pid, d.trial) && exists(deaf+".ready") })
+			writeServerFile(t, d.trial, M{"pid": pid, "port": deadPort(t), "token": "old", "trial": d.trial})
+			want := fmt.Sprintf("not stopped: process %d is a console of this trial and still runs after the signal.", pid)
+			if ok, err := StopConsole(d.trial); ok || err == nil || !strings.Contains(err.Error(), want) {
+				t.Fatalf("stop said %v, %v", ok, err)
+			}
+			if info, err := OpenConsole(d.trial, OpenOpts{}); err == nil || !strings.Contains(err.Error(), "no new console was started, because one may still serve this trial: "+want) {
+				t.Fatalf("open said %v, %v", info, err)
+			}
+			if !running() {
+				t.Fatal("the console that was called not stopped has ended")
+			}
+		})
 	}
 }
 

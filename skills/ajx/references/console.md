@@ -278,8 +278,8 @@ after `git clean -fdx` removed `.ajx-console`. Given a folder (one with a
 `trial.toml`) it stops the console of any trial file in it. Given a trial file it leaves the console of another file in the folder alone and says so. A console it could
 not stop makes the exit code 2, and the message names the process:
 
-- `console: not stopped: process <pid> is a console of this trial and still runs after the signal (a
-  suspended one ends when it is resumed). ...` The wait is 5 seconds.
+- `console: not stopped: process <pid> is a console of this trial and still runs after the
+  signal. ...` The wait is 5 seconds. (A console suspended with Ctrl-Z is woken, so that it can end.)
 - `... process <pid> is a console of this trial, and the signal was refused ...`
 - `... process <pid> names this trial as a console does, but could not be proven to be one, so it got
   no signal ...`: a console started by a program under another name or with a space in its path, or a

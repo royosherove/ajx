@@ -1120,8 +1120,13 @@ func isThisConsole(pid int, info M, trial string) (bool, int) {
 	return inFolder(served, trial), 1
 }
 
-// terminate asks a process to stop; a test hook.
-var terminate = func(pid int) error { return syscall.Kill(pid, syscall.SIGTERM) }
+// terminate asks a process to stop; a test hook. It wakes the process first: a
+// frozen one (Ctrl-Z) cannot end, and on macOS a Go program that got SIGTERM
+// while it was frozen never sees it, so it would serve on once it is resumed.
+var terminate = func(pid int) error {
+	_ = syscall.Kill(pid, syscall.SIGCONT)
+	return syscall.Kill(pid, syscall.SIGTERM)
+}
 
 // StopConsole stops every console server of this trial (never a run); false
 // when none was running. A trial folder means every trial file in it; a trial
@@ -1237,7 +1242,7 @@ func stopServing(trial string, first int, ours func(served, trial string) bool) 
 	for _, pid := range sent {
 		if stillRuns(pid) {
 			stopped--
-			left = append(left, fmt.Sprintf("process %d is a console of this trial and still runs after the signal (a suspended one ends when it is resumed)", pid))
+			left = append(left, fmt.Sprintf("process %d is a console of this trial and still runs after the signal", pid))
 		}
 	}
 	if len(left) == 0 {
