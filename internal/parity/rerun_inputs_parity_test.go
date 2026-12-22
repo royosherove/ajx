@@ -57,7 +57,7 @@ var rerunChanges = [][3]string{
 }
 
 // rerunFolder is a trial folder with one finished attempt made by the CLI `first`.
-func rerunFolder(t *testing.T, first string) (base, trial, original string, dirs map[string]string) {
+func rerunFolder(t *testing.T, first string, edits ...string) (base, trial, original string, dirs map[string]string) {
 	t.Helper()
 	base = t.TempDir()
 	dir := filepath.Join(base, "trial")
@@ -67,11 +67,11 @@ func rerunFolder(t *testing.T, first string) (base, trial, original string, dirs
 	if err := os.MkdirAll(ws, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	trial, original = filepath.Join(dir, "trial.toml"), fmt.Sprintf(rerunTrial, ws)
+	trial, original = filepath.Join(dir, "trial.toml"), strings.NewReplacer(edits...).Replace(fmt.Sprintf(rerunTrial, ws))
 	if err := os.WriteFile(trial, []byte(original), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if r := runCLI(t, first, base, "run", trial, "--no-synthesis"); r.code != 0 {
+	if r := runCLI(t, first, base, "run", trial, "--no-synthesis"); r.code != 0 && len(edits) == 0 {
 		t.Fatalf("%s first run: %d\n%s\n%s", first, r.code, r.stdout, r.stderr)
 	}
 	return base, trial, original, marks("TRIAL", dir)

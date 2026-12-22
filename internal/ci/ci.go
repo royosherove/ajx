@@ -349,6 +349,8 @@ func (s *Session) run(ctx context.Context) int {
 		s.mu.Unlock()
 		return s.finish(Inconclusive, ExitInvalid, reason("invalid_config", SevInconclusive, err.Error(), nil))
 	}
+	// Result files a person keeps beside the trial are ajx's own, not inputs of a check.
+	sp["_ajx_files"] = []any{s.paths.result, s.paths.junit}
 	matrixOpts := runner.MatrixOpts{OnlyCells: o.Cells, Synthesize: !o.NoSynthesis, Log: o.Log}
 	// Refuse incompatible or damaged saved attempts before publishing anything.
 	// The same held lock covers this read-only check, execution and final writes.
@@ -389,7 +391,9 @@ func (s *Session) run(ctx context.Context) int {
 			"the trial has no [[verify]] checks, so no attempt can show the task was done; nothing was run: "+
 				"add a [[verify]] check of the requested outcome to the trial file", nil))
 	}
+	doctorFrom := util.Now()
 	code, dlines, err := s.h.Doctor(o.Trial)
+	spec.NotePreflights(sp, doctorFrom, util.Now())
 	if ctx.Err() != nil {
 		return s.finish(Inconclusive, ExitInterrupted, reason("interrupted", SevInconclusive, "cancelled before the run started", nil))
 	}
@@ -437,7 +441,18 @@ func (s *Session) run(ctx context.Context) int {
 			extra = append(extra, reason("run_error", SevInconclusive, runErr.Error(), nil))
 		}
 	}
+	since := runner.InputsSince(sp)
+	if len(since.Changed) > 0 {
+		s.o.Say("ci: changed since these runs were made: " + spec.InputList(since.Changed))
+	}
+	for _, line := range since.UnsureLines() {
+		s.o.Say("ci: " + line)
+	}
 	decision, code, reasons := s.evaluate()
+	if len(since.Changed) > 0 {
+		reasons = append(reasons, reason("inputs_changed", SevWarning,
+			"files or settings changed while the attempts were made: "+spec.InputList(since.Changed), nil))
+	}
 	reasons = append(extra, reasons...)
 	if unchecked {
 		reasons = append(reasons, reason("doctor_unchecked", SevWarning,

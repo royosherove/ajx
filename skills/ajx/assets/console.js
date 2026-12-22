@@ -169,7 +169,7 @@
                                                        r.complete, r.declared, r.teardown, r.result, r.strengths, r.gates,
                                                        r.journey, r.journey_provenance, r.cell, r.group, r.model, r.never_ran,
                                                        r.current, r.stages, r.execute && [r.execute.status, r.execute.interrupted]]),
-                                    s.output.index, s.process.state, s.process.since, ui.exports, s.vocabulary]),
+                                    s.output.index, s.output.blocker, s.output.unsure, s.process.state, s.process.since, ui.exports, s.vocabulary]),
     activity: (s) => JSON.stringify([s.journal, s.agent]),
   };
   const RENDER = { plan: renderPlan, live: renderLive, results: renderResults, activity: renderActivity };
@@ -2771,7 +2771,7 @@
       return h("section", { class: "cp-card lv-mapcard", "aria-label": "Where each attempt is" },
         h("div", { class: "lv-mh" }, h("h2", { text: "Where each attempt is" }),
           h("span", { class: "small muted", text: "The pulse marks what each attempt is doing now. Select an attempt to see what it produced." })),
-        s.output.blocker_kind === "changed" ? h("div", { class: "warnbox lv-mnote", text: "These attempts were recorded with other settings. The boxes show the current trial.toml." }) : null,
+        s.output.blocker_kind === "changed" ? h("div", { class: "warnbox lv-mnote", text: "These attempts were recorded with other settings or files. The boxes show the current trial.toml." }) : null,
         h("div", { class: "cp-map" }, yourSide(s, started), cross, z2),
         h("div", { class: "cp-legend" },
           h("span", {}, h("i", { class: "lv-dot" }), " pulsing: what an attempt is doing now"),
@@ -3292,7 +3292,10 @@
   // self_narration_rejected) gets the outcome-first view with the journey timeline. An older one
   // keeps the classic cards.
   function renderResults(s) {
-    return Results.supported(s) ? Results.render(s) : renderResultsClassic(s);
+    const changed = s.output.blocker_kind === "changed" ? s.output.blocker : null, unsure = s.output.unsure || [];
+    return [...(changed ? [h("div", { class: "warnbox", text: changed })] : []),
+      ...unsure.map((text) => h("p", { class: "small muted", text })),
+      ...(Results.supported(s) ? Results.render(s) : renderResultsClassic(s))];
   }
 
   function renderResultsClassic(s) {

@@ -201,7 +201,7 @@ Profiled runs record the actual environment and extension manifest. `doctor`
 checks configuration/backend prerequisites and, for a local profile, the sign-ins
 and preflights; `prepare` checks the real runtime
 before the worker starts. A missing/expired container is never recreated on
-resume, and a changed profile, prompt, cell, model, limit or reporter requires a new
+resume, and a changed profile, prompt, cell, model, limit, reporter, `[env]` value, worker command, starting file or file beside `trial.toml` requires a new
 output directory; adding cells or repetitions does not.
 The `release` stage follows narration and precedes extraction; a full run releases
 its container even with `--keep-workspace`. Failed release is a separate error,
