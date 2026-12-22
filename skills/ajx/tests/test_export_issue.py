@@ -455,10 +455,10 @@ class AskIssueTest(unittest.TestCase):
                      "sudo -S id <<-E\n" * 99 + "\\t" * 20000 + "x", "-key: a" * 5000, "--token \\\"" * 4000, "token\", \"a\": {" * 3000,
                      "redis-cli " * 4000, "redis-cli -a \\\"" * 3000, "redis-cli " + "a " * 15000, "\"mongosh\",\"-p\"," * 3000,
                      "docker login -p " * 3000, "-u \"a:b" * 6000, "curl -" + "s" * 15000, "redis-cli " + "\\" * 15000, "redis-cli\\\\\\n" * 3000, "mongosh =\\''" * 2500,
-                     "redis-cli a\\'b'c " * 2500, 'redis-cli", a\\\\"' * 2500, "\\\\\"\"mongosh -a " * 1500,
+                     "redis-cli a\\'b'c " * 2500, 'redis-cli", a\\\\"' * 2500, "\\\\\"\"mongosh -a " * 1500, "mysql -e '\\''x'\\'' " * 2500,
                      "SG." * 60000, "0a0a-" * 40000, " login <secret removed>" * 8000):
             export_issue.mask(text)
-        self.assertLess(time.monotonic() - start, 60)   # 66 strings; one that is not linear takes minutes
+        self.assertLess(time.monotonic() - start, 60)   # 67 strings; one that is not linear takes minutes
 
     def test_deeply_nested_state_file_is_a_warning_not_a_traceback(self):
         with tempfile.TemporaryDirectory() as tmp:

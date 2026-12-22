@@ -1005,12 +1005,12 @@
    "[\"mongofiles\", \"-p<secret removed>\"]"
   ],
   [
-   "mysql_upgrade -p{V}",
-   "mysql_upgrade -p<secret removed>"
+   "mysql_secure_installation -p{V}",
+   "mysql_secure_installation -p<secret removed>"
   ],
   [
-   "[\"mysql_upgrade\", \"-p{V}\"]",
-   "[\"mysql_upgrade\", \"-p<secret removed>\"]"
+   "[\"mysql_secure_installation\", \"-p{V}\"]",
+   "[\"mysql_secure_installation\", \"-p<secret removed>\"]"
   ],
   [
    "mysql-slap -p{V}",
@@ -1599,6 +1599,14 @@
   [
    "[\"az\", \"mariadb\", \"-p{V}\"]",
    "[\"az\", \"mariadb\", \"-p<secret removed>\"]"
+  ],
+  [
+   "az keyvault --value {V}",
+   "az keyvault --value <secret removed>"
+  ],
+  [
+   "[\"az\", \"keyvault\", \"--value\", \"{V}\"]",
+   "[\"az\", \"keyvault\", \"--value\", <secret removed>]"
   ],
   [
    "cargo config x.api_token {V}",
@@ -2541,6 +2549,10 @@
    "fly deploy -t <secret removed>"
   ],
   [
+   "mysql_upgrade -p{V}",
+   "mysql_upgrade -p<secret removed>"
+  ],
+  [
    "xcrun altool --upload-app -u b -p {V}",
    "xcrun altool --upload-app -u b -p <secret removed>"
   ],
@@ -2819,6 +2831,46 @@
   [
    "docker login --password `\n  {V}",
    "docker login --password `\n  <secret removed>"
+  ],
+  [
+   "ssh h 'mysql -uroot -p'\\''{V}'\\'' app'",
+   "ssh h 'mysql -uroot -p<secret removed> app'"
+  ],
+  [
+   "ssh h 'mysql -uroot -p'\\''{V} W'\\'' app'",
+   "ssh h 'mysql -uroot -p<secret removed> app'"
+  ],
+  [
+   "ssh h 'redis-cli -a '\\''{V}'\\'' ping'",
+   "ssh h 'redis-cli -a <secret removed> ping'"
+  ],
+  [
+   "{\"command\": \"bash -lc 'mysql -uroot -p'\\\"'\\\"'{V}'\\\"'\\\"' app'\"}",
+   "{\"command\": \"bash -lc 'mysql -uroot -p<secret removed> app'\"}"
+  ],
+  [
+   "{\"command\":\"docker exec db sh -c 'mysqldump -uroot -p'\\\\''{V}'\\\\'' app'\"}",
+   "{\"command\":\"docker exec db sh -c 'mysqldump -uroot -p<secret removed> app'\"}"
+  ],
+  [
+   "bash -c 'mysql -uroot -p'\"{V}\"' app'",
+   "bash -c 'mysql -uroot -p<secret removed> app'"
+  ],
+  [
+   "az keyvault secret set --vault-name kv --name n --value {V}",
+   "az keyvault secret set --vault-name kv --name n --value <secret removed>"
+  ],
+  [
+   "{\"content\":\"command:\\n  - redis-cli\\n  - -a\\n  - {V}\\n\"}",
+   "{\"content\":\"command:\\n  - redis-cli\\n  - -a\\n  - <secret removed>\\n\"}"
+  ],
+  [
+   "command: [redis-cli, -a, {V}, ping]",
+   "command: [redis-cli, -a, <secret removed>, ping]"
+  ],
+  [
+   "command: [mysql, -uroot, -p{V}]",
+   "command: [mysql, -uroot, -p<secret removed>]"
   ]
  ],
  "kept": [
@@ -2920,6 +2972,12 @@
   "CACHE_KEY=deps-v1",
   "aws configure get aws_secret_access_key --profile x",
   "airflow webserver -p 8080",
-  "- --password\n- --verbose"
+  "- --password\n- --verbose",
+  "kubectl create secret generic x --from-literal=$KV",
+  "kubectl create secret generic x --from-literal=\"$KV\"",
+  "kubectl create secret generic x --from-literal=",
+  "curl -b=cookies.txt https://a",
+  "{\"argv\": [\"claude\", \"-p\", \"hi\"], \"id\": \"00000000-0000-4000-8000-123456789012\"}",
+  "use redis-cli, mongosh or mysql"
  ]
 }

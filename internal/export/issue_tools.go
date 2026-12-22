@@ -20,7 +20,7 @@ import (
 const toolTable = `
 redis-cli valkey-cli keydb-cli redis-benchmark valkey-benchmark iredis | | cx | -a
 mongosh mongo mongodump mongorestore mongoexport mongoimport mongostat mongotop mongofiles | | | -p*
-mysql mysqldump mysqladmin mysqlimport mysqlcheck mysqlshow mysqlpump mysqlbinlog mysqlslap mysqlsh mysql_upgrade | | ABCEHNTVXbcfinoqrstvw | -p+
+mysql mysqldump mysqladmin mysqlimport mysqlcheck mysqlshow mysqlpump mysqlbinlog mysqlslap mysqlsh mysql_upgrade mysql_secure_installation | | ABCEHNTVXbcfinoqrstvw | -p+
 mysql-dump mysql-admin mysql-import mysql-check mysql-show mysql-pump mysql-binlog mysql-slap | | ABCEHNTVXbcfinoqrstvw | -p+
 mariadb mariadbdump mariadbadmin mariadbimport mariadbcheck mariadbshow mariadbbinlog mariadbslap | | ABCEHNTVXbcfinoqrstvw | -p+
 mariadb-dump mariadb-admin mariadb-import mariadb-check mariadb-show mariadb-binlog mariadb-slap mariadb-backup mariadb-upgrade mariabackup | | ABCEHNTVXbcfinoqrstvw | -p+
@@ -50,6 +50,7 @@ az | sql mysql postgres mariadb | | -p*
 skopeo podman buildah crictl | | | --creds~: --src-creds~: --dest-creds~: --screds~: --dcreds~:
 kubectl oc kustomize | secret | | --from-literal~=
 aws | put-parameter | | --value
+az | keyvault | | --value
 gh | secret | | -b* --body
 glab | login | | -t*
 glab | variable | | -v* --value
@@ -155,16 +156,21 @@ var (
 	betweenRe        = regexp.MustCompile("^(?:[ \\t]|[\\\\`^]\\n|(?:\\\\{3}|\\\\{6})(?:r\\\\{1,2})?n)*")
 	betweenWrittenRe = regexp.MustCompile("^(?:[ \\t]|[\\\\`^]\\n|(?:\\\\{3}|\\\\{6}|[`^]\\\\{1,2})(?:r\\\\{1,2})?n|\\\\{1,8}t)*")
 	// From one item of a list to the next. "command": "redis-cli", "args": ["-a", "value"] is one list too.
-	toItemRe       = regexp.MustCompile(`^` + itemGap + `(?:[,:]` + itemGap + `(?:` + keyName + `\[` + itemGap + `\]` + itemGap + `,` + itemGap + `){0,9}(?:` + keyName + `)?|\]` + itemGap + `,` + itemGap + keyName + `|\][ \t]*\n[ \t]*args:[ \t]*)(?:\[` + itemGap + `)?`)
-	toYAMLItemRe   = regexp.MustCompile(`^[ \t]*\n[ \t]*-[ \t]+`)
-	yamlItemRe     = regexp.MustCompile(`^[^ \t\n]+(?:[ \t]+[^ \t\n]+)*`)
-	opensRe        = regexp.MustCompile(`^[A-Za-z$]{0,2}(\\{0,8})(["'])`) // with a prefix, as in f"..." and b'...'
-	closesRe       = regexp.MustCompile(`^(?:\\{0,8}["'])+`)
-	nextFieldRe    = regexp.MustCompile(`^[)\]} \t]*[,:]`)
-	doubleRe       = regexp.MustCompile(`^"(?:[^"\\\n]|\\[^\n])*"`)
-	singleRe       = regexp.MustCompile(`^'(?:[^'\\\n]|\\[^\n])*'`)
-	shellSingleRe  = regexp.MustCompile(`^'[^'\n]*'(?:\\{1,8}''[^'\n]*')*`) // 'it'\''s' is one word
-	longDoubleRe   = regexp.MustCompile(`^"(?:[^"\\]|\\[\s\S]){0,1000}"`)   // over more than one line
+	toItemRe      = regexp.MustCompile(`^` + itemGap + `(?:[,:]` + itemGap + `(?:` + keyName + `\[` + itemGap + `\]` + itemGap + `,` + itemGap + `){0,9}(?:` + keyName + `)?|\]` + itemGap + `,` + itemGap + keyName + `|\][ \t]*\n[ \t]*args:[ \t]*)(?:\[` + itemGap + `)?`)
+	toYAMLItemRe  = regexp.MustCompile(`^[ \t]*(?:\n|\\{1,8}n)[ \t]*-[ \t]+`)
+	yamlItemRe    = regexp.MustCompile(`^(?:[^ \t\n\\]|\\+[^n\n\\])+(?:[ \t]+(?:[^ \t\n\\]|\\+[^n\n\\])+)*`)
+	opensRe       = regexp.MustCompile(`^[A-Za-z$]{0,2}(\\{0,8})(["'])`) // with a prefix, as in f"..." and b'...'
+	closesRe      = regexp.MustCompile(`^(?:\\{0,8}["'])+`)
+	nextFieldRe   = regexp.MustCompile(`^[)\]} \t]*[,:]`)
+	doubleRe      = regexp.MustCompile(`^"(?:[^"\\\n]|\\[^\n])*"`)
+	singleRe      = regexp.MustCompile(`^'(?:[^'\\\n]|\\[^\n])*'`)
+	shellSingleRe = regexp.MustCompile(`^'[^'\n]*'(?:\\{1,8}''[^'\n]*'){0,20}`) // 'it'\''s' is one word
+	// A single quote written inside single quotes: '\'' and '"'"', which open
+	// and close a string of the inner command.
+	innerQuoteRe   = regexp.MustCompile(`^(?:'\\{1,8}''|'\\{0,8}"'\\{0,8}"')`)
+	otherQuotesRe  = regexp.MustCompile(`^(?:'"[^"\\\n]*"'|"'[^'\n]*'")`) // -p'"value"', where the outer string stops for a moment
+	plainItemsRe   = regexp.MustCompile(`^,[ \t]*-`)
+	longDoubleRe   = regexp.MustCompile(`^"(?:[^"\\]|\\[\s\S]){0,1000}"`) // over more than one line
 	longSingleRe   = regexp.MustCompile(`^'[^']{0,1000}'`)
 	substitutionRe = regexp.MustCompile(`^\$\([^()\n]*(?:\([^()\n]*\)[^()\n]*)*\)`)
 	backticksCmdRe = regexp.MustCompile("^`[^`\\n]*`")
@@ -309,6 +315,23 @@ scan:
 		// A quote: it opens a string, or it closes the one that the whole command stands in.
 		after := i + slashes + 1
 		starts := i == at || text[i-1] == '='
+		if m := innerQuoteRe.FindStringIndex(text[i:]); m != nil {
+			after = i + m[1]
+			end := lineEnd(text, i)
+			if j := strings.Index(text[after:end], text[i:after]); j >= 0 {
+				i = after + j + m[1]
+			} else if starts {
+				i = end
+			} else {
+				i = after
+			}
+			afterString = true
+			continue
+		}
+		if m := otherQuotesRe.FindStringIndex(text[i:]); m != nil && !starts {
+			i, afterString = i+m[1], true
+			continue
+		}
 		if !starts {
 			if after == len(text) || oneOf(text, after, " \t\n,;|&)]}") || (inside && oneOf(text, after, `\`)) {
 				break
@@ -437,7 +460,7 @@ func (tool *passwordTool) passwordFlag(word string) (found *toolFlag, cut int) {
 			if f.mode != "+" {
 				return f, -1
 			}
-		} else if (f.mode != "" || rest[0] == '=') && strings.Contains(rest, f.sep) {
+		} else if (f.mode != "" || rest[0] == '=') && strings.Contains(strings.TrimPrefix(rest, "="), f.sep) {
 			if rest[0] == '=' {
 				return f, m[1] + 1
 			}
@@ -590,7 +613,7 @@ func maskTools(text string, counts map[string]int) string {
 	s := toolScan{text: text, words: map[wordKey]aWord{}, seen: map[visitKey]bool{}}
 	end, quote := -1, -1 // of the line, and its first quote
 	for _, run := range runRe.FindAllStringIndex(text, -1) {
-		if !oneOf(text, run[1], " \t\n\\\"'`^") {
+		if !oneOf(text, run[1], " \t\n\\\"'`^,") {
 			continue
 		}
 		name, atLineStart := strings.ToLower(text[run[0]:run[1]]), run[0] == 0 || text[run[0]-1] == '\n'
@@ -620,6 +643,10 @@ func maskTools(text string, counts map[string]int) string {
 				at.form = listForm
 				at.at += gap[1]
 			}
+		}
+		if m := plainItemsRe.FindStringIndex(text[at.at:]); m != nil {
+			at.form = listForm // [redis-cli, -a, value]
+			at.at += m[1] - 1
 		}
 		if m := toYAMLItemRe.FindStringIndex(text[at.at:]); m != nil && at.form == shellForm {
 			at.form = yamlForm

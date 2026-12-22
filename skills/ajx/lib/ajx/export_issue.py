@@ -207,7 +207,7 @@ _HERE_LINES = 100   # how far the end word is looked for
 TOOLS = r"""
 redis-cli valkey-cli keydb-cli redis-benchmark valkey-benchmark iredis | | cx | -a
 mongosh mongo mongodump mongorestore mongoexport mongoimport mongostat mongotop mongofiles | | | -p*
-mysql mysqldump mysqladmin mysqlimport mysqlcheck mysqlshow mysqlpump mysqlbinlog mysqlslap mysqlsh mysql_upgrade | | ABCEHNTVXbcfinoqrstvw | -p+
+mysql mysqldump mysqladmin mysqlimport mysqlcheck mysqlshow mysqlpump mysqlbinlog mysqlslap mysqlsh mysql_upgrade mysql_secure_installation | | ABCEHNTVXbcfinoqrstvw | -p+
 mysql-dump mysql-admin mysql-import mysql-check mysql-show mysql-pump mysql-binlog mysql-slap | | ABCEHNTVXbcfinoqrstvw | -p+
 mariadb mariadbdump mariadbadmin mariadbimport mariadbcheck mariadbshow mariadbbinlog mariadbslap | | ABCEHNTVXbcfinoqrstvw | -p+
 mariadb-dump mariadb-admin mariadb-import mariadb-check mariadb-show mariadb-binlog mariadb-slap mariadb-backup mariadb-upgrade mariabackup | | ABCEHNTVXbcfinoqrstvw | -p+
@@ -237,6 +237,7 @@ az | sql mysql postgres mariadb | | -p*
 skopeo podman buildah crictl | | | --creds~: --src-creds~: --dest-creds~: --screds~: --dcreds~:
 kubectl oc kustomize | secret | | --from-literal~=
 aws | put-parameter | | --value
+az | keyvault | | --value
 gh | secret | | -b* --body
 glab | login | | -t*
 glab | variable | | -v* --value
@@ -310,13 +311,15 @@ _KEY_NAME = "\\\\{0,8}[\"'][A-Za-z_]{1,30}\\\\{0,8}[\"']" + _ITEM_GAP + ":" + _I
 # From one item of a list to the next. "command": "redis-cli", "args": ["-a", "value"] is one list too.
 _TO_ITEM = re.compile(_ITEM_GAP + "(?:[,:]" + _ITEM_GAP + "(?:" + _KEY_NAME + "\\[" + _ITEM_GAP + "\\]" + _ITEM_GAP + "," + _ITEM_GAP + "){0,9}(?:" + _KEY_NAME + ")?|\\]" + _ITEM_GAP + "," + _ITEM_GAP + _KEY_NAME
                       + "|\\][ \\t]*\\n[ \\t]*args:[ \\t]*)(?:\\[" + _ITEM_GAP + ")?")
-_TO_YAML_ITEM = re.compile("[ \\t]*\\n[ \\t]*-[ \\t]+")
-_YAML_ITEM = re.compile("[^ \\t\\n]+(?:[ \\t]+[^ \\t\\n]+)*")
+_TO_YAML_ITEM = re.compile("[ \\t]*(?:\\n|\\\\{1,8}n)[ \\t]*-[ \\t]+")
+_YAML_ITEM = re.compile("(?:[^ \\t\\n\\\\]|\\\\+[^n\\n\\\\])+(?:[ \\t]+(?:[^ \\t\\n\\\\]|\\\\+[^n\\n\\\\])+)*")
 _OPENS = re.compile("[A-Za-z$]{0,2}(\\\\{0,8})([\"'])")   # with a prefix, as in f"..." and b'...'
 _CLOSES = re.compile("(?:\\\\{0,8}[\"'])+")
 _NEXT_FIELD = re.compile("[)\\]} \\t]*[,:]")
 _STRING = {'"': re.compile("\"(?:[^\"\\\\\\n]|\\\\[^\\n])*\""), "'": re.compile("'(?:[^'\\\\\\n]|\\\\[^\\n])*'")}
-_SHELL_STRING = {'"': _STRING['"'], "'": re.compile("'[^'\\n]*'(?:\\\\{1,8}''[^'\\n]*')*")}   # 'it'\\''s' is one word
+_SHELL_STRING = {'"': _STRING['"'], "'": re.compile("'[^'\\n]*'(?:\\\\{1,8}''[^'\\n]*'){0,20}")}   # 'it'\\''s' is one word
+# A single quote written inside single quotes: '\\'' and '"'"', which open and close a string of the inner command.
+_INNER_QUOTE = re.compile("'\\\\{1,8}''|'\\\\{0,8}\"'\\\\{0,8}\"'")
 _LONG_STRING = {'"': re.compile("\"(?:[^\"\\\\]|\\\\[\\s\\S]){0,1000}\""), "'": re.compile("'[^']{0,1000}'")}   # over more than one line
 _PLAIN = re.compile("[^ \\t\\n;|&<$`\\\\\"']+")
 _SUBSTITUTION = re.compile("\\$\\([^()\\n]*(?:\\([^()\\n]*\\)[^()\\n]*)*\\)")
@@ -328,6 +331,8 @@ _BARE_ITEM = re.compile("(?:" + _MARKERS + "|[^ \\t\\n,:{}()\\[\\]\"'\\\\])+")
 _BACKSLASHES = re.compile("\\\\+")
 _ONE_PORT = "(?:[0-9]{1,5}(?:-[0-9]{1,5})?|\\$\\{?[A-Za-z_][A-Za-z0-9_]*\\}?)"
 _PORTS = re.compile("(?:[0-9.]{1,15}:|\\[[0-9A-Fa-f:]{2,40}\\]:)?" + _ONE_PORT + "?:" + _ONE_PORT + "(?:/[a-z]{3,4})?")   # -p 8080:80
+_PLAIN_ITEMS = re.compile(",[ \\t]*-")
+_OTHER_QUOTES = re.compile("'\"[^\"\\\\\\n]*\"'|\"'[^'\\n]*'\"")   # -p'"value"', where the outer string stops for a moment
 _BLANK = re.compile("[ \\t]+")
 _RUNS_STRING = re.compile("-[a-z]{0,3}c")   # sh -c "...": another command
 _PORT = re.compile("[0-9]{1,5}")
@@ -411,6 +416,16 @@ def _shell_word(text, at, inside):
         after = i + slashes + 1
         follows = text[after:after + 1]
         starts = i == at or text[i - 1] == "="
+        inner = _INNER_QUOTE.match(text, i)
+        if inner:
+            after = inner.end()
+            end = text.find(inner.group(), after, _line_end(text, i))
+            i, after_string = (end + len(inner.group()) if end >= 0 else _line_end(text, i) if starts else after), True
+            continue
+        between = _OTHER_QUOTES.match(text, i) if not starts else None
+        if between:
+            i, after_string = between.end(), True
+            continue
         if not starts:
             if follows == "" or follows in " \t\n,;|&)]}" or (inside and follows == "\\"):
                 break
@@ -493,7 +508,7 @@ def _password_flag(tool, word):
         if not rest:
             if mode != "+":
                 return flag, sep, -1
-        elif (mode or rest[0] == "=") and sep in rest:
+        elif (mode or rest[0] == "=") and sep in rest[rest[0] == "=":]:
             return flag, sep, match.end() + (rest[0] == "=")
     return None
 
@@ -565,7 +580,7 @@ def _mask_tools(text, counts):
     spans, seen, line_end, quote = [], {}, -1, -1
     for run in _RUN.finditer(text):
         name, at = run.group().lower(), run.end()
-        if text[at:at + 1] not in (" ", "\t", "\n", "\\", "\"", "'", "`", "^"):
+        if text[at:at + 1] not in (" ", "\t", "\n", "\\", "\"", "'", "`", "^", ","):
             continue
         before = text[max(0, run.start() - 1):run.start()]
         if name[:1] == "-" and before in ("", "\n"):
@@ -588,6 +603,9 @@ def _mask_tools(text, counts):
             gap = _TO_ITEM.match(text, at)
             if gap:
                 next_word, at = _list_item, gap.end()
+        plain = _PLAIN_ITEMS.match(text, at)
+        if plain:
+            next_word, at = _list_item, plain.end() - 1   # [redis-cli, -a, value]
         lines = _TO_YAML_ITEM.match(text, at)
         if lines and next_word is _shell_word:
             next_word, at = _yaml_item, lines.end()
@@ -672,7 +690,7 @@ def mask(text, counts=None):
     def sub(match):
         for outer, keep, kind, replacement, uuid_tail in _MASK_TABLE:
             if match.group(outer) is not None:
-                if not kind or (uuid_tail and _UUID_HEAD.fullmatch(text, max(0, match.start() - 24), match.start())):
+                if not kind or (uuid_tail and _UUID_HEAD.fullmatch(match.string, max(0, match.start() - 24), match.start())):
                     return match.group(0)
                 if counts is not None:
                     counts[kind] = counts.get(kind, 0) + 1
