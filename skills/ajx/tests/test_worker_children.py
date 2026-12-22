@@ -525,8 +525,9 @@ class SignalTest(unittest.TestCase):
                 self.assertTrue(left)
 
     def own_children(self):
-        """This test's other direct children, by the kernel's word."""
-        return {pid for pid, row in worker_owner._proc_table().items() if row[0] == os.getpid()} if LINUX else set()
+        """This process's direct children, by /proc, and the groups they are in: other tests leave some."""
+        rows = {pid: row for pid, row in worker_owner._proc_table().items() if row[0] == os.getpid()}
+        return set(rows) | {-row[1] for row in rows.values()} - {-os.getpgrp()}
 
     def test_the_kernel_is_nobodys_family(self):
         """macOS lists pid 0, whose session getsid() gives as the caller's own."""
