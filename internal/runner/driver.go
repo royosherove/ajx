@@ -114,7 +114,7 @@ func (r *Run) cleanupInterrupted(stage string, keepWorkspace bool) error {
 		r.goctx = outer
 		var result M
 		switch {
-		case err == nil && !interrupted:
+		case err == nil && (!interrupted || name == "release"): // the removal is not cut short
 			result = M{"status": "done"}
 		case util.Interrupted(err) || interrupted:
 			result = M{"status": "interrupted", "error": "KeyboardInterrupt: " + watcher.lastSignal()}
@@ -274,6 +274,9 @@ func (r *Run) Go(ctx context.Context, stages []string, keepWorkspace bool) (stat
 	if r.setupStarted() && isTerminal(r.Status("prepare")) && !r.done("prepare") {
 		return r.State, r.cleanupFailedPrepare(keepWorkspace)
 	}
+	if len(stages) == 0 && r.containerOwed() {
+		return r.State, r.removeOwedContainer(keepWorkspace)
+	}
 	if len(stages) > 0 {
 		var blocked []string
 		for _, s := range stages {
@@ -363,6 +366,9 @@ func (r *Run) Go(ctx context.Context, stages []string, keepWorkspace bool) (stat
 		}
 		_ = r.mark(stage, "error", M{"error": pyErrString(err), "trace": traceText(err)})
 		r.Log(fmt.Sprintf("[%s] %s failed: %s", r.RunID, stage, pyMessage(err)))
+		if stage == "release" {
+			r.logContainer()
+		}
 		if stage == "execute" {
 			// A lost process owner is not a normal task failure. Verification
 			// and reporting must not race a worker whose stop is uncertain.
@@ -394,6 +400,7 @@ func (r *Run) handleInterrupt(stage string, keepWorkspace bool) error {
 	}
 	merr := r.mark(stage, "interrupted", M{"note": "execution interrupted; keeping captured evidence"})
 	cerr := r.cleanupInterrupted(stage, keepWorkspace)
+	r.logContainer()
 	if merr != nil || cerr != nil {
 		bad := merr
 		if bad == nil {

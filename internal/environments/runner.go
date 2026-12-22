@@ -46,6 +46,7 @@ type EnvironmentRunner struct {
 	preparationFailed bool
 	creationFailure   util.M
 	released          bool
+	hurried           float64 // after an interruption: the most seconds one Docker command may take (0: no such limit)
 	dockerBinary      string
 	coordinatorPath   string
 
@@ -1431,6 +1432,9 @@ func (r *EnvironmentRunner) ShellChecked(command string, ctx *plugin.Ctx, timeou
 		result, err = tailProcess(ctx.Context(), argv, cwd, timeout, fullEnv)
 	}
 	if err != nil {
+		if util.Interrupted(err) || ctx.Context().Err() != nil {
+			r.hurried = hurriedDocker
+		}
 		if r.backend == "container" {
 			r.self().Abort(ctx)
 		}

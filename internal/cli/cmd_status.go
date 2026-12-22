@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -137,6 +138,7 @@ type runRow struct {
 	authErrs []string
 	teardown string
 	bad      bool
+	redo     bool // its cleanup problem can be redone with --stages teardown
 	liveness string
 	started  bool // a stage has a status, or the state records an attempt
 }
@@ -219,7 +221,8 @@ func readRun(d string) (runRow, []string, error) {
 			if m, problem := TeardownMarks[td]; problem {
 				mark = m
 				row.bad = true
-				cleanup = append(cleanup, fmt.Sprintf("%s: %s; see %s", filepath.Base(d), render.TeardownProblems[td],
+				row.redo = !render.TeardownGone(row.state)
+				cleanup = append(cleanup, fmt.Sprintf("%s: %s; see %s", filepath.Base(d), render.TeardownProblem(td, row.state),
 					filepath.Join(d, "teardown.json")))
 			}
 		}
@@ -227,6 +230,9 @@ func readRun(d string) (runRow, []string, error) {
 		if v == "error" || v == "interrupted" || mark == "AUTH" || mark == "FAIL" || mark == "SKIP" {
 			row.bad = true
 		}
+	}
+	if left := render.LeftContainer(row.state); left != "" {
+		cleanup = append(cleanup, filepath.Base(d)+": "+left)
 	}
 	verify := util.ReadMap(filepath.Join(d, "verify.json"))
 	outcome := verify["outcome"]
@@ -320,7 +326,9 @@ func status(path string, tail int, _ bool) (int, error) {
 	for _, line := range cleanup {
 		outln("CLEANUP NOT CONFIRMED " + line)
 	}
-	if len(cleanup) > 0 {
+	if len(cleanup) > 0 && !slices.ContainsFunc(rows, func(r runRow) bool { return r.redo }) {
+		outln("Resources the task created may still exist: check for them by hand.")
+	} else if len(cleanup) > 0 {
 		outln("Resources the task created may still exist. A plain rerun does not repeat this cleanup. After fixing the cause: " +
 			"ajx run <trial> --runs <attempt> --stages teardown,render " +
 			"(with an environment profile: --stages teardown,release,render,archive)")

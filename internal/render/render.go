@@ -34,6 +34,41 @@ type M = util.M
 var Stages = []string{"prepare", "execute", "verify", "teardown", "normalize", "narrate", "release", "extract",
 	"measure", "render", "archive"}
 
+// LeftContainer names the container a run could not confirm removed, and the
+// one command that removes it. "" when there is none, or it is kept on purpose.
+func LeftContainer(state M) string {
+	environment, cleanup := rec(state["environment"]), rec(state["environment_cleanup"])
+	name := util.S(environment["name"])
+	if name == "" || len(cleanup) == 0 || cleanup["confirmed"] == true || cleanup["status"] == "deferred_teardown" {
+		return ""
+	}
+	if strings.Contains(util.S(cleanup["error"]), "ownership labels do not match") {
+		return "container " + name + " does not carry this run's labels, so ajx did not touch it; look at it before you remove it"
+	}
+	docker := "docker"
+	if host := util.S(environment["docker_host"]); host != "" && host != "unix:///var/run/docker.sock" {
+		docker += " --host " + util.ShellQuote(host)
+	}
+	return "container " + name + " is not confirmed removed and may still run: remove it with `" + docker + " rm -f " + name +
+		"`, or run the trial again: ajx then tries again"
+}
+
+const containerGone = "its container is removed, so the commands that ran in it cannot be repeated"
+
+// TeardownGone: the container was removed before its teardown was ok. The
+// record is in state.json and in environment.json.
+func TeardownGone(record M) bool {
+	return rec(rec(record)["environment_cleanup"])["teardown_repeatable"] == false
+}
+
+// TeardownProblem is the text of TeardownProblems for one attempt.
+func TeardownProblem(status string, state M) string {
+	if TeardownGone(state) {
+		return TeardownProblems[status] + "; " + containerGone
+	}
+	return TeardownProblems[status]
+}
+
 // TeardownProblems maps a teardown status to the problem it reports.
 var TeardownProblems = map[string]string{
 	"auth_errors": "teardown printed credential or permission errors",
@@ -583,8 +618,12 @@ func TeardownRecord(state, sp M) M {
 func CredentialLimitations(env, verify, teardown M) []string {
 	var out []string
 	if problem, ok := TeardownProblems[util.S(rec(teardown)["status"])]; ok {
+		redo := "redo with --stages teardown,render"
+		if TeardownGone(env) {
+			redo = containerGone
+		}
 		out = append(out, "cleanup: "+problem+"; resources the task created outside the workspace may still exist "+
-			"(see teardown.json; redo with --stages teardown,render)")
+			"(see teardown.json; "+redo+")")
 	}
 	if names := strs(rec(verify)["checks_with_auth_errors"]); len(names) > 0 {
 		out = append(out, fmt.Sprintf("verify: %d check(s) printed credential or permission errors (%s); "+

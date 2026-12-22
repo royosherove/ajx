@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 	"unicode"
 	"unicode/utf8"
@@ -89,13 +90,27 @@ func (r *EnvironmentRunner) realDocker(args []string, handle util.M, timeout flo
 	}
 	env := util.MergeEnv(baseEnv, map[string]string{"PATH": managerPath, "HOME": "/nonexistent"})
 	argv := append(prefix, args...)
-	return runManagement(argv, env, timeout, args[0])
-}
-
-func runManagement(argv []string, env map[string]string, timeout float64, verb string) (DockerResult, error) {
 	if timeout <= 0 {
 		timeout = 30
 	}
+	if r.hurried > 0 {
+		timeout = min(timeout, r.hurried)
+	}
+	result, err := runManagement(argv, env, timeout, args[0])
+	if err != nil && r.hurried > 0 {
+		r.hurried = silentDocker
+	}
+	return result, err
+}
+
+// Someone waits for an interrupted run to end: each Docker command gets
+// hurriedDocker seconds, and once one got no answer the next get silentDocker.
+const (
+	hurriedDocker = 10
+	silentDocker  = 2
+)
+
+func runManagement(argv []string, env map[string]string, timeout float64, verb string) (DockerResult, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), time.Duration(timeout*float64(time.Second)))
 	defer cancel()
 	cmd := exec.CommandContext(ctx, argv[0], argv[1:]...)
@@ -104,6 +119,7 @@ func runManagement(argv []string, env map[string]string, timeout float64, verb s
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
 	cmd.WaitDelay = time.Second
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true} // a terminal's Ctrl-C must not cut a removal
 	err := cmd.Run()
 	if ctx.Err() == context.DeadlineExceeded {
 		return DockerResult{}, envError("Docker " + verb + " unavailable (TimeoutExpired); " +

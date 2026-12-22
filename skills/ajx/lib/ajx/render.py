@@ -3,6 +3,7 @@
 import html
 import json
 import re
+import shlex
 import statistics
 from pathlib import Path
 from urllib.parse import quote
@@ -238,6 +239,33 @@ TEARDOWN_PROBLEMS = {
 }
 
 
+_CONTAINER_GONE = "its container is removed, so the commands that ran in it cannot be repeated"
+
+
+def teardown_gone(record):
+    """The container was removed before its teardown was ok (in state.json and in environment.json)."""
+    return ((record or {}).get("environment_cleanup") or {}).get("teardown_repeatable") is False
+
+
+def teardown_problem(status, state):
+    return TEARDOWN_PROBLEMS[status] + (f"; {_CONTAINER_GONE}" if teardown_gone(state) else "")
+
+
+def left_container(state):
+    """Names the container a run could not confirm removed, and the one command that removes it.
+    "" when there is none, or it is kept on purpose."""
+    environment, cleanup = state.get("environment") or {}, state.get("environment_cleanup") or {}
+    name = environment.get("name")
+    if not name or not cleanup or cleanup.get("confirmed") is True or cleanup.get("status") == "deferred_teardown":
+        return ""
+    if "ownership labels do not match" in (cleanup.get("error") or ""):
+        return f"container {name} does not carry this run's labels, so ajx did not touch it; look at it before you remove it"
+    host = environment.get("docker_host")
+    docker = "docker" if host in (None, "", "unix:///var/run/docker.sock") else f"docker --host {shlex.quote(host)}"
+    return (f"container {name} is not confirmed removed and may still run: remove it with `{docker} rm -f {name}`, "
+            "or run the trial again: ajx then tries again")
+
+
 def teardown_record(state, spec):
     if not spec["teardown"]:
         return {"status": "none defined"}
@@ -254,8 +282,9 @@ def credential_limitations(env, verify, teardown):
     out = []
     problem = TEARDOWN_PROBLEMS.get((teardown or {}).get("status"))
     if problem:
+        redo = _CONTAINER_GONE if teardown_gone(env) else "redo with --stages teardown,render"
         out.append(f"cleanup: {problem}; resources the task created outside the workspace may still exist "
-                   "(see teardown.json; redo with --stages teardown,render)")
+                   f"(see teardown.json; {redo})")
     names = verify.get("checks_with_auth_errors") or []
     if names:
         out.append(f"verify: {len(names)} check(s) printed credential or permission errors ({'; '.join(names)}); "

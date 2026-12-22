@@ -1877,6 +1877,32 @@ harness = "sleepy"
 	}
 }
 
+// TestParityStatusNamesALeftContainer: after a cut teardown both CLIs name the
+// container that is left and the command that removes it, and give no redo
+// advice once the container is gone.
+func TestParityStatusNamesALeftContainer(t *testing.T) {
+	for name, c := range map[string]struct{ host, cleanup, want, not string }{
+		"left":    {"unix:///var/run/docker.sock", `{"status":"failed","confirmed":false,"error":"x"}`, "remove it with `docker rm -f ajx-box`", "is removed"},
+		"host":    {"unix:///run/my docker.sock", `{"status":"failed","confirmed":false}`, "`docker --host 'unix:///run/my docker.sock' rm -f ajx-box`", "is removed"},
+		"foreign": {"unix:///var/run/docker.sock", `{"status":"failed","confirmed":false,"error":"Container ownership labels do not match; refusing"}`, "does not carry this run's labels", "rm -f"},
+		"gone":    {"unix:///var/run/docker.sock", `{"status":"released","confirmed":true,"teardown_repeatable":false}`, "its container is removed, so the commands that ran in it cannot be repeated", "--stages teardown"},
+	} {
+		dir := realpath(t.TempDir())
+		os.WriteFile(filepath.Join(dir, "task-prompt.md"), []byte("x\n"), 0o644)
+		os.WriteFile(filepath.Join(dir, "trial.toml"), []byte("[trial]\nid = \"t\"\nproduct = \"p\"\n[task]\nprompt_file = \"task-prompt.md\"\n"+
+			"[adapters.quick]\nexecute = [\"true\"]\n[[teardown]]\nrun = \"true\"\n[[cells]]\nid = \"s\"\nharness = \"quick\"\n"), 0o644)
+		run := filepath.Join(dir, "ajx-reports", "p", "t", "runs", "s-r1")
+		os.MkdirAll(run, 0o755)
+		os.WriteFile(filepath.Join(run, "state.json"), []byte(`{"stages":{"prepare":{"status":"done"},"execute":{"status":"done"},"teardown":{"status":"interrupted"}},`+
+			`"execute":{"reaped":true},"teardown":{"status":"unfinished"},"environment":{"name":"ajx-box","docker_host":"`+c.host+`"},"environment_cleanup":`+c.cleanup+`}`), 0o644)
+		py, goRes := runCLI(t, "py", dir, "status", "trial.toml"), runCLI(t, "go", dir, "status", "trial.toml")
+		diff(t, name, py.stdout, goRes.stdout)
+		if goRes.code != 1 || py.code != 1 || !strings.Contains(goRes.stdout, c.want) || strings.Contains(goRes.stdout, c.not) {
+			t.Errorf("%s: exit %d and %d\n%s", name, py.code, goRes.code, goRes.stdout)
+		}
+	}
+}
+
 // TestParityTimedOutCommandLeavesNothing: a [[verify]] and a [[teardown]]
 // command that hit their time limit get the same answers from both CLIs, and
 // neither CLI leaves the command's child (the far end of a pipe) running.

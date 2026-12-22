@@ -600,14 +600,19 @@ def _recovery(run_dir, marks, teardown, env_cleanup):
     rid = run_dir.name
     command = lambda stages: f"ajx run <trial> --runs {rid} --stages {stages}"  # noqa: E731
     cleanup = env_cleanup or {}
-    if (marks.get("teardown") or {}).get("status") in ("done", "interrupted") \
+    ended = (marks.get("teardown") or {}).get("status")
+    left = cleanup and cleanup.get("confirmed") is not True and cleanup.get("status") != "deferred_teardown"
+    if ended in ("done", "interrupted") and not (left and ended == "interrupted") \
+            and cleanup.get("teardown_repeatable") is not False \
             and teardown in ("failed", "auth_errors", "skipped", "unfinished"):
         stages = "teardown,release,render,archive" if cleanup.get("status") == "deferred_teardown" else "teardown,render"
         out.append({"stages": stages, "label": STAGE_SETS[stages], "command": command(stages),
                     "why": "Cleanup was not confirmed; resources the task created may still exist."})
-    elif cleanup and cleanup.get("confirmed") is not True and cleanup.get("status") != "deferred_teardown":
+    elif left:
+        name = cleanup.get("name")
         out.append({"stages": "release,render", "label": STAGE_SETS["release,render"], "command": command("release,render"),
-                    "why": "The worker's environment was not confirmed removed."})
+                    "why": f"Container {name} was not confirmed removed and may still run." if name
+                    else "The worker's environment was not confirmed removed."})
     if (marks.get("extract") or {}).get("status") == "error":
         # the attempts the matrix report reads: run folders with a state file
         attempts = sum(1 for d in run_dir.parent.iterdir() if (d / "state.json").is_file())

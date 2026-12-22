@@ -117,12 +117,41 @@ func (r *Run) setupStarted() bool {
 
 func (r *Run) cleanupFailedPrepare(keep bool) error {
 	if r.setupStarted() && (r.Status("teardown") != "done" || util.Get(r.State, "teardown", "status") != "ok") {
-		if err := r.safe("teardown"); err != nil {
+		if err := r.safeOrStop("teardown", keep); err != nil {
 			return err
 		}
 	}
 	if !keep && !r.done("archive") {
-		return r.safe("archive")
+		return r.safeOrStop("archive", keep)
+	}
+	return nil
+}
+
+// safeOrStop is safe, and an interruption takes the cleanup path of any other
+// stage: a cut teardown must not leave the environment behind.
+func (r *Run) safeOrStop(stage string, keep bool) error {
+	err := r.safe(stage)
+	if util.Interrupted(err) {
+		return r.handleInterrupt(stage, keep)
+	}
+	return err
+}
+
+// removeOwedContainer is all a plain rerun does for an attempt whose container
+// an interrupted run left behind: no worker, no narration, no report.
+func (r *Run) removeOwedContainer(keep bool) error {
+	r.Log(fmt.Sprintf("[%s] an interrupted run did not confirm that its container is gone; this run only cleans up", r.RunID))
+	if err := r.safeOrStop("release", keep); err != nil {
+		return err
+	}
+	if !keep && cleanupConfirmed(r.State) && !r.done("archive") {
+		if err := r.safeOrStop("archive", keep); err != nil {
+			return err
+		}
+	}
+	r.logContainer()
+	if cleanupConfirmed(r.State) {
+		r.Log(fmt.Sprintf("[%s] to finish its report, run the same command again", r.RunID))
 	}
 	return nil
 }

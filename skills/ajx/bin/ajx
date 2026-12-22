@@ -720,7 +720,7 @@ def cmd_status(args):
               f"When ready and authorized, start with: ajx run {_quoted(trial)}")
     elif not runs and ((out / "runs").is_dir() or (out / "matrix-plan.json").is_file()):
         print("No runs yet.")
-    bad, cleanup, states = 0, [], []
+    bad, cleanup, states, redo = 0, [], [], False
     for d in runs:
         st = _run_state(d)
         states.append((d, st))
@@ -732,9 +732,12 @@ def cmd_status(args):
             td = (st.get("teardown") or {}).get("status")
             if s == "teardown" and v in ("done", "interrupted") and td in TEARDOWN_MARKS:
                 mark = TEARDOWN_MARKS[td]
-                cleanup.append(f"{d.name}: {render.TEARDOWN_PROBLEMS[td]}; see {d / 'teardown.json'}")
+                cleanup.append(f"{d.name}: {render.teardown_problem(td, st)}; see {d / 'teardown.json'}")
+                redo = redo or not render.teardown_gone(st)
             marks.append(mark)
             bad += v == "error" or (s == "teardown" and mark in TEARDOWN_MARKS.values())
+        if left := render.left_container(st):
+            cleanup.append(f"{d.name}: {left}")
         verify = read_json(d / "verify.json", {})
         verified = verify.get("outcome") or read_json(d / "run.json", {}).get("task_outcome_verified") or ""
         if verify.get("checks_with_auth_errors"):
@@ -747,7 +750,9 @@ def cmd_status(args):
                   " (stage marker age; process liveness unverified)")
     for line in cleanup:
         print(f"CLEANUP NOT CONFIRMED {line}")
-    if cleanup:
+    if cleanup and not redo:
+        print("Resources the task created may still exist: check for them by hand.")
+    elif cleanup:
         print("Resources the task created may still exist. A plain rerun does not repeat this cleanup. After fixing the cause: "
               "ajx run <trial> --runs <attempt> --stages teardown,render "
               "(with an environment profile: --stages teardown,release,render,archive)")
