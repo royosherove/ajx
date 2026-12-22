@@ -117,7 +117,7 @@ import uuid
 from pathlib import Path, PurePosixPath
 
 from .base import Runner
-from .util import env_name_matches, now
+from .util import check_stop, env_name_matches, now
 
 
 _NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,63}\Z")
@@ -760,6 +760,11 @@ def _private_host_directories(run_dir, paths):
         os.close(anchor)
 
 
+# Someone waits for an interrupted run to end: each Docker command gets _HURRIED_DOCKER seconds, and
+# once one got no answer the next get _SILENT_DOCKER.
+_HURRIED_DOCKER, _SILENT_DOCKER = 10, 2
+
+
 def _tail_process(argv, cwd, timeout, env):
     """Process-group timeout plus bounded in-memory output (never shell=True)."""
     started = now()
@@ -787,10 +792,14 @@ def _tail_process(argv, cwd, timeout, env):
                threading.Thread(target=read, args=(proc.stderr, tails[1], 4000), daemon=True)]
     for thread in readers:
         thread.start()
+    end = time.monotonic() + timeout
     try:
-        result["exit_code"] = proc.wait(timeout=timeout)
-    except subprocess.TimeoutExpired:
-        result["timed_out"] = True
+        while result["exit_code"] is None and not result["timed_out"]:
+            try:
+                result["exit_code"] = proc.wait(timeout=max(min(end - time.monotonic(), 0.2), 0))
+            except subprocess.TimeoutExpired:
+                check_stop()  # a stop passed on to this pool thread, once: cleanup commands run to their end
+                result["timed_out"] = time.monotonic() >= end
     finally:
         # Even after a normal shell exit, do not leave local shell descendants.
         # This kills the Docker client only; the runner separately stops container workers.
@@ -834,6 +843,8 @@ class EnvironmentRunner(Runner):
         self._preparation_failed = False
         self._creation_failure = None
         self._released = False
+        self._hurried = None  # after an interruption: the most seconds one Docker command may take
+        self._shielded = False  # from an interruption or the start of a removal: Docker commands get their own session
         self._docker_binary = None
         # PATH is runtime selection, not credential inheritance. Capture before worker execution.
         self._coordinator_path = os.environ.get("PATH", _MANAGER_PATH)
@@ -1018,10 +1029,15 @@ class EnvironmentRunner(Runner):
     def _docker(self, args, *, ctx=None, handle=None, timeout=30):
         """Small fakeable command interface; management never receives worker/host secrets."""
         env = {**_BASE_ENV, "PATH": _MANAGER_PATH, "HOME": "/nonexistent"}
+        if self._hurried:
+            timeout = min(timeout, self._hurried)
         try:
             proc = subprocess.run(self._docker_prefix(ctx, handle) + list(args), capture_output=True,
-                                  text=True, errors="replace", env=env, stdin=subprocess.DEVNULL, timeout=timeout)
+                                  text=True, errors="replace", env=env, stdin=subprocess.DEVNULL, timeout=timeout,
+                                  start_new_session=self._shielded)  # a terminal's Ctrl-C must not cut a removal
         except (OSError, subprocess.TimeoutExpired) as exc:
+            if self._hurried and timeout >= self._hurried:  # not a command with a shorter limit of its own
+                self._hurried = _SILENT_DOCKER
             raise EnvironmentError(f"Docker {args[0]} unavailable ({type(exc).__name__}); "
                                    "check the local daemon; ownership/cleanup is unconfirmed") from None
         return {"code": proc.returncode, "stdout": proc.stdout, "stderr": proc.stderr}
@@ -1596,6 +1612,10 @@ class EnvironmentRunner(Runner):
         script = "umask 077; exec /usr/bin/env -i " + assignments + ' "$@"'
         return args + [data["Id"], "/bin/sh", "-c", script, "ajx-env", *argv]
 
+    def hurry(self):
+        """Keep every later Docker command short: the run was interrupted."""
+        self._hurried, self._shielded = self._hurried or _HURRIED_DOCKER, True
+
     def shell(self, command, ctx, timeout=600, env=None):
         if not isinstance(command, str) or "\0" in command:
             _fail("environment.shell", "expected a shell command string without NUL bytes")
@@ -1603,7 +1623,9 @@ class EnvironmentRunner(Runner):
         try:
             result = _tail_process(self.wrap(["/bin/sh", "-c", command], ctx, full_env),
                                    ctx["workspace"], timeout, full_env)
-        except BaseException:
+        except BaseException as exc:
+            if not isinstance(exc, Exception):
+                self.hurry()
             if self.backend == "container":
                 self.abort(ctx)
             raise
@@ -1787,7 +1809,7 @@ class EnvironmentRunner(Runner):
     def _release(self, ctx):
         try:
             handle = self._handle(ctx, cleanup=True)
-            self._fresh_owner = None
+            self._fresh_owner, self._shielded = None, True
             if self.backend == "local":
                 marker = self._marker_path(ctx, handle)
                 if marker.exists():

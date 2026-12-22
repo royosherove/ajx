@@ -11,6 +11,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -283,6 +284,15 @@ func writePrivate(path string, data any) error {
 	return os.Rename(tmp, path)
 }
 
+// ShortTrial is how a command names trial: by its folder, which means the
+// trial.toml in it, or by the file when it has another name.
+func ShortTrial(trial string) string {
+	if filepath.Base(trial) == "trial.toml" {
+		return Short(filepath.Dir(trial))
+	}
+	return Short(trial)
+}
+
 // Short shows a path with the home directory as ~ (Python _short).
 func Short(path string) string {
 	home := util.Home()
@@ -297,11 +307,36 @@ func alive(pid any) bool {
 	return ok && n != 0 && util.PidAlive(n)
 }
 
+// psEnv makes `ps` print a path as it is: in the C locale (ssh, cron) it shows
+// "?" for each byte of a letter outside ASCII, and the trial's folder is not found.
+func psEnv() []string {
+	locale := "C.UTF-8"
+	if runtime.GOOS == "darwin" {
+		locale = "en_US.UTF-8" // older macOS has no C.UTF-8
+	}
+	return append(os.Environ(), "LC_ALL="+locale)
+}
+
 // psCommand is pid's command line from the process table: state 1 with the
-// text, 0 when there is no such process, -1 when `ps` cannot tell.
+// text, 0 when there is no such process, -1 when neither `ps` nor /proc can tell.
 func psCommand(pid int) (string, int) {
+	text, state := psOne(pid)
+	if state != 1 || text == "" {
+		if _, self, _ := procRow(os.Getpid()); self != "" {
+			command, alive, _ := procRow(pid)
+			if alive == "" {
+				return "", 0
+			}
+			return command, 1
+		}
+	}
+	return text, state
+}
+
+func psOne(pid int) (string, int) {
 	// -ww: without it `ps` cuts the line to $COLUMNS, also when its output is a pipe.
 	cmd := exec.Command("ps", "-ww", "-o", "command=", "-p", strconv.Itoa(pid))
+	cmd.Env = psEnv()
 	done := make(chan struct{})
 	var out []byte
 	var err error
@@ -405,7 +440,11 @@ func outputDir(trial string, sp M) string {
 	}
 	raw := util.MapOr(rawTOML(trial)["trial"])
 	base := filepath.Dir(trial)
-	def := filepath.Join(base, "ajx-reports", util.OrStr(pstr(raw["product"]), "product"), util.OrStr(pstr(raw["id"]), "trial"))
+	product, id := util.OrStr(pstr(raw["product"]), "product"), util.OrStr(pstr(raw["id"]), "trial")
+	if spec.ProductFolderProblem(product+"/"+id) != "" { // the trial is refused; its page must not read a folder elsewhere
+		product, id = "product", "trial"
+	}
+	def := filepath.Join(base, "ajx-reports", product, id)
 	od := pstr(raw["output_dir"])
 	if od == "" {
 		return resolvePath(def)

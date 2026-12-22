@@ -49,7 +49,8 @@ An older artifact may lack fields introduced by a later AJX version.
 | `state.json` | `execute.argv` | Recorded worker launch arguments, when supplied by the adapter |
 | `state.json` | `paths`, `archived` | Original per-run directories and their saved destinations; see below |
 | `run.json` | `changed_since_this_run` | When present, files or settings that changed after the run; the verdict is not about today's |
-| `verify.json` | `outcome`, `passed`, `total` | Verification outcome and number of passing/total checks |
+| `verify.json` | `outcome`, `passed`, `total` | Verification outcome (`succeeded`, `partial`, `failed`, `not_run` or `worker_failed`) and number of passing/total checks. `worker_failed`: every check passed, but the worker did not end well, so they do not show that it did the task |
+| `verify.json` | `worker_problem` | Why the worker did not end well (error exit, signal, time limit, interruption); `null` when it exited 0. A file from an older AJX lacks it and can say `succeeded` for such a run: read `ajx status`, or `state.execute` |
 | `verify.json` | `checks`, `checks_with_auth_errors` | Individual check evidence and credential-related problems |
 | `measurements.json` | `task_summary.elapsed_seconds` | Task process start-to-stop duration; not total trial duration |
 | `measurements.json` | `task_summary.tool_calls`, `task_summary.tool_status` | Observed tool-call count and coverage |

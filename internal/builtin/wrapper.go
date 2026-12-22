@@ -1,0 +1,591 @@
+package builtin
+
+import (
+	"errors"
+	"fmt"
+	"regexp"
+	"strings"
+	"unicode/utf8"
+
+	"github.com/royosherove/ajx/internal/plugin"
+	"github.com/royosherove/ajx/internal/util"
+)
+
+// How [runner] type = "wrapper" puts the worker's command behind its prefix
+// (Python: lib/ajx/wrapper_prefix.py).
+//
+// Some programs keep their arguments apart (sudo, docker exec): they get the
+// worker's words as they are. ssh joins its arguments with spaces and hands
+// the line to a shell on the other side: it gets one quoted line, so nothing
+// in the task text, an argument or a path is read as a command there.
+
+func wordSet(words string) map[string]bool {
+	set := map[string]bool{}
+	for _, w := range strings.Fields(words) {
+		set[w] = true
+	}
+	return set
+}
+
+const (
+	rightPrefix  = `prefix = ["ssh", "user@host", "cd {workspace} &&"]`
+	rightScript  = `prefix = ["sh", "-c", "cd {workspace} && exec \"$@\"", "sh"]`
+	shellOptions = `(?: [-+]\w*[oO] \w+| [-+]\S*)*`
+	shellCommand = `-(?:\w*(?:c\w*[oO]|[oO]\w*c)\w* \w+|[A-Za-z]*c[A-Za-z]*)`
+)
+
+var (
+	sshPrograms = wordSet("ssh slogin autossh rsh remsh dbclient plink")
+	joinsArgs   = wordSet("ssh slogin autossh rsh remsh dbclient plink watch eval")
+	shellNames  = wordSet("sh bash rbash dash zsh ksh mksh yash ash csh tcsh fish nu xonsh elvish pwsh su runuser script")
+	// shortcut: only the first program is looked up. A program further on
+	// (`sudo ./my-script`) is trusted to keep its arguments apart too; read
+	// each program's own options when that must be told apart.
+	keepsApart = wordSet("sudo doas env nice ionice nohup setsid stdbuf timeout gtimeout time docker podman nerdctl " +
+		"kubectl oc devcontainer firejail bwrap sandbox-exec chroot unshare nsenter chrt taskset numactl systemd-run " +
+		"caffeinate arch strace xvfb-run")
+
+	shellBreaks = regexp.MustCompile("[\\s\\v\\x00;&|()<>'\"`$\\\\{}]+")
+	// A step that starts with a launcher (or one of keepsApart) runs the
+	// program behind its options; a container program does so after exec, run
+	// or enter.
+	containers = wordSet("docker podman nerdctl kubectl oc apptainer singularity distrobox toolbox")
+	launchers  = wordSet("exec command srun")
+	optionLike = regexp.MustCompile(`^(?:-|\d|[A-Za-z_]\w*=)`)
+	// steps that only name a shell: `test -x /bin/bash`, `. init/bash`, `apt-get install zsh`
+	namesOnly = wordSet("eval source test if for which type hash cd pushd export set alias unset mkdir ls echo printf touch rm cp " +
+		"mv ln cat module chsh install pull add dpkg rpm pacman git make rsync grep")
+	posixShells = wordSet("sh bash rbash dash zsh ksh mksh yash ash")
+	userShells  = wordSet("su runuser script") // these take a user or a file before -c
+	// What follows the last shell's name: it waits for its command (`-lc`,
+	// `-c --`), or reads commands from its input (`-s`).
+	awaitsCommand     = regexp.MustCompile(`^` + shellOptions + ` ` + shellCommand + shellOptions + `$`)
+	userAwaitsCommand = regexp.MustCompile(`^.* ` + shellCommand + shellOptions + `$`)
+	readsInput        = regexp.MustCompile(`^` + shellOptions + ` (?:-[A-Za-z]*s[A-Za-z]*|/dev/stdin)(?: .*)?$`)
+	rcfile            = regexp.MustCompile(` --(?:rcfile|init-file) \S+`)
+	flagC             = regexp.MustCompile(`^(?:-[A-Za-z]*c|--command(?:=.*)?)$`)
+	sudoOptions       = regexp.MustCompile(`^(?: -[A-Za-z]*[ugpCDhRrtT] [^-\s]\S*| -\S+)*$`)
+	sudoShell         = regexp.MustCompile(` (?:-[A-Za-z]*[is]|--login|--shell)`)
+	substitution      = regexp.MustCompile("\\$\\([^()]*\\)|`[^`]*`")
+	innerSubstitution = regexp.MustCompile(`\$\([^()]*\)`)
+	lastStep          = regexp.MustCompile(`&&|[|;\n]`)
+	clusterC          = regexp.MustCompile(`^-[A-Za-z]*c[A-Za-z]*$`)
+	takesCommand      = regexp.MustCompile(`^(?:-[A-Za-z]*c|-c[a-z]{1,2}|--run)$`)
+	// `eval "$@"`, `eval` at the end, and `cmd="$*"; eval "$cmd"`; not `eval "$(mise activate)"; ...`
+	evalsArgs   = regexp.MustCompile(`eval(?:[^;&|\n]*\$\{?[@*1-9]|[^;&|\n]*$)|=["']?\$\{?[@*](?s:.*)eval[^;&|\n]*\$`)
+	assignment  = regexp.MustCompile(`^[A-Za-z_]\w*=`)
+	quotedValue = regexp.MustCompile(`=(?:"[^"]*"|'[^']*')`)
+	shellSteps  = regexp.MustCompile(`&&|\|\||[;\n]`)
+	onlyOptions = regexp.MustCompile(`^` + shellOptions + `$`)
+	// ssh's own options that take the next item as their value: `-p 22`, `-tp 22`
+	sshValue      = regexp.MustCompile(`^-[^BbcDEeFIiJLlmOoPpQRSWw-]*[BbcDEeFIiJLlmOoPpQRSWw]$`)
+	prefixValue   = regexp.MustCompile(`^\{([a-z_]+)\}`)
+	specialInPath = regexp.MustCompile(`[^\p{L}\p{N}_@%+=:,./ -]`)
+)
+
+// joinedLine is argv as one line for a shell ajx does not know. Between
+// single quotes csh still reads a line end and `!`, and fish a backslash: a
+// line with one of them goes as printf text without any, for sh to put back.
+// Braces are hidden too: bash 3.2 (macOS) expands {a,b} in this form. So are
+// characters above U+FFFF: a tcsh cuts them to one byte, and an emoji becomes
+// a quote or a backtick (bytes that are no UTF-8 can too). It keeps all
+// others, so Chinese text stays short.
+func joinedLine(argv []string) string {
+	line := util.ShellJoin(argv)
+	if !strings.ContainsAny(line, "\n!\\") && !hasWide(line) {
+		return line
+	}
+	var text strings.Builder
+	for i, c := range line {
+		_, size := utf8.DecodeRuneInString(line[i:])
+		switch raw := line[i : i+size]; {
+		case hasWide(raw) || strings.Contains("\n!\\'\"$`{}", raw):
+			for _, b := range []byte(raw) {
+				fmt.Fprintf(&text, `\%03o`, b)
+			}
+		case c == '%':
+			text.WriteString("%%")
+		default:
+			text.WriteString(raw)
+		}
+	}
+	return `sh -c 'eval "exec $(printf "` + text.String() + `")"'`
+}
+
+// hasWide says whether s holds a character above U+FFFF or a byte that is no
+// UTF-8.
+func hasWide(s string) bool {
+	return !utf8.ValidString(s) || strings.ContainsFunc(s, func(c rune) bool { return c > 0xffff })
+}
+
+func programName(word string) string {
+	return strings.TrimSuffix(word[strings.LastIndexByte(word, '/')+1:], ".exe")
+}
+
+func isShell(word string) bool { return shellNames[programName(word)] && !strings.Contains(word, "=") }
+
+func tailText(tail []string) string {
+	text := ""
+	for _, w := range tail {
+		text += " " + w
+	}
+	return rcfile.ReplaceAllString(text, "")
+}
+
+func awaits(shell string, tail []string) bool {
+	if userShells[shell] {
+		return userAwaitsCommand.MatchString(tailText(tail))
+	}
+	return awaitsCommand.MatchString(tailText(tail))
+}
+
+// startsShell says whether word k of this step starts a shell that reads its
+// commands from standard input: `bash -s`, and before an operator also
+// `bash -l`, `su - x` and `sudo -i`. sure is false when ajx cannot tell
+// (`conda run -n e bash &&`).
+func startsShell(step []string, k int, operator bool) (starts, sure bool) {
+	name, tail := programName(step[k]), step[k+1:]
+	text := tailText(tail)
+	shell := isShell(step[k]) && !userShells[name] && !awaits(name, tail)
+	if shell && readsInput.MatchString(text) {
+		return true, true
+	}
+	if !operator || strings.HasPrefix(step[0], "#") || step[0] == "." || step[0] == "[" || step[0] == "[[" ||
+		step[0] == "command" && len(step) > 1 && (step[1] == "-v" || step[1] == "-V") {
+		return false, true
+	}
+	for _, w := range step[:k] {
+		if namesOnly[w] {
+			return false, true
+		}
+	}
+	switch name {
+	case "sudo", "doas":
+		starts = sudoOptions.MatchString(text) && sudoShell.MatchString(text)
+	case "su", "runuser", "newgrp":
+		starts = true
+		for _, w := range tail {
+			if flagC.MatchString(w) || clusterC.MatchString(w) {
+				starts = false
+			}
+		}
+	default:
+		starts = shell && onlyOptions.MatchString(text) && !util.Contains(tail, "--version") && !util.Contains(tail, "--help")
+	}
+	return starts, runsWord(step, k)
+}
+
+// runsWord says whether ajx sees that this step runs word k as a program: it
+// stands first, or behind a launcher and its options.
+func runsWord(step []string, k int) bool {
+	for i, word := range step[:k] {
+		name := programName(word)
+		if containers[name] {
+			between := step[i:k]
+			return util.Contains(between, "exec") || util.Contains(between, "run") || util.Contains(between, "enter")
+		}
+		if !keepsApart[name] && !launchers[name] && !optionLike.MatchString(word) && !(i > 0 && strings.HasPrefix(step[i-1], "-")) {
+			return false
+		}
+	}
+	return true
+}
+
+// plainText is text without `$(...)`.
+func plainText(text string) string {
+	return substitution.ReplaceAllString(innerSubstitution.ReplaceAllString(text, " "), " ")
+}
+
+// commandWords is words without what can stand before a command: `!`,
+// `then`, `NAME=value`.
+func commandWords(words []string) []string {
+	for len(words) > 0 && (util.Contains([]string{"!", "then", "do", "else", "time"}, words[0]) || assignment.MatchString(words[0])) {
+		words = words[1:]
+	}
+	return words
+}
+
+// shellStepWords is the words of each step of a shell text. `$(...)` is left
+// out, and a step with < or |, whose shell reads that: `bash -s < file`,
+// `cmd | bash -s`.
+func shellStepWords(text string) [][]string {
+	var out [][]string
+	for _, part := range shellSteps.Split(quotedValue.ReplaceAllString(plainText(text), "=x"), -1) {
+		if strings.ContainsAny(part, "<|") {
+			part = ""
+		}
+		out = append(out, commandWords(shellWords(part)))
+	}
+	return out
+}
+
+func shellWords(text string) []string {
+	var out []string
+	for _, w := range shellBreaks.Split(text, -1) {
+		if w != "" {
+			out = append(out, w)
+		}
+	}
+	return out
+}
+
+func isJoiner(word string) bool {
+	return joinsArgs[word] || (sshPrograms[programName(word)] && !strings.ContainsAny(word, ":=@"))
+}
+
+func countJoiners(words []string) (n int) {
+	for _, w := range words {
+		if isJoiner(w) {
+			n++
+		}
+	}
+	return n
+}
+
+func namesShell(items ...string) bool {
+	for _, item := range items {
+		for _, w := range shellWords(item) {
+			if isShell(w) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// WrapperPrefix is a parsed [runner] prefix.
+type WrapperPrefix struct {
+	items    []string
+	program  string // for messages: the first word, nothing after it
+	explicit *bool  // shell_join, when set
+	joiners  int
+	at       int    // the first item that names a joining program, or -1
+	operator bool   // ends in a shell operator
+	awaits   bool   // ends in a shell that waits for its command: `sh -c`, `bash -lc`
+	reads    string // the shell that reads its commands from its input: `bash -s`
+	mayRead  string // the same, when ajx cannot tell whether it is started
+	posix    bool   // that shell is one whose quoting ajx knows
+	unclear  bool   // ends in an option that takes a command, and ajx cannot tell whether a shell reads it
+	behind   bool   // the item at `at` names a shell after the joining program
+	joins    bool
+	script   int // the script of a shell further to the left (`sh -c '... "$@"' sh`), or -1
+}
+
+// WrapperPrefixOf is the prefix of a built-in wrapper runner, else nil.
+func WrapperPrefixOf(r plugin.Runner) *WrapperPrefix {
+	if w, ok := r.(*WrapperRunner); ok {
+		return w.prefix()
+	}
+	return nil
+}
+
+func (r *WrapperRunner) prefix() *WrapperPrefix {
+	p := &WrapperPrefix{items: util.Strings(r.Conf["prefix"]), at: -1, script: -1}
+	if v, ok := r.Conf["shell_join"]; ok && v != nil {
+		set := util.Truthy(v)
+		p.explicit = &set
+	}
+	last := ""
+	var words []string
+	if len(p.items) > 0 {
+		if first := pySplit(p.items[0]); len(first) > 0 {
+			p.program = programName(first[0])
+		}
+	}
+	for i, item := range p.items {
+		n := 0
+		for _, w := range shellWords(item) {
+			if isJoiner(w) && (w != "eval" || evalsArgs.MatchString(plainText(item))) {
+				n++
+			}
+		}
+		if i == 0 {
+			n = 0
+			if joinsArgs[programName(item)] {
+				n = 1
+			}
+		} else if !joinsArgs[programName(p.items[0])] && (item == "eval" || item == "watch") {
+			n = 0 // `docker exec eval`: as an item of its own that is a name
+		} else if p.at == 0 && p.takesValue(p.items[i-1]) {
+			n = 0
+		}
+		if n > 0 && p.at < 0 {
+			p.at = i
+		}
+		p.joiners += n
+		last = pyRStrip(item)
+		words = append(words, shellWords(item)...)
+	}
+	for _, op := range []string{"&&", ";", "||", "|"} {
+		if strings.HasSuffix(last, op) && !(len(last) > 1 && last[len(last)-2] == '\\') {
+			p.operator = true
+		}
+	}
+	for i := len(words) - 1; i >= 0; i-- {
+		if isShell(words[i]) {
+			name, tail := programName(words[i]), words[i+1:]
+			waits := awaits(name, tail)
+			p.awaits = waits && !p.operator
+			p.posix = waits && posixShells[name]
+			break
+		}
+	}
+	for i, item := range p.items {
+		for k := i + 1; k < len(p.items) && p.script < 0 && isShell(item); k++ {
+			if name := programName(item); awaits(name, p.items[i+1:k]) && !awaits(name, p.items[i+1:k+1]) {
+				p.script = k
+			}
+		}
+	}
+	// The texts that a shell reads step by step: what ssh hands over, or what
+	// stands before a script and the script.
+	texts := []string{strings.Join(p.items, " ")}
+	if p.at >= 0 && (p.explicit == nil || *p.explicit) {
+		texts = []string{strings.Join(p.behindHost(), " ")}
+	} else if p.script >= 0 {
+		texts = []string{strings.Join(p.items[p.script+1:], " "), strings.Join(p.items[:p.script], " "), p.items[p.script]}
+	}
+	for _, text := range texts {
+		steps := shellStepWords(text)
+		for i, step := range steps {
+			for k, word := range step {
+				starts, sure := startsShell(step, k, i < len(steps)-1)
+				if starts && sure && p.reads == "" {
+					p.reads = programName(word)
+				} else if starts && !sure && p.mayRead == "" {
+					p.mayRead = programName(word)
+				}
+			}
+		}
+	}
+	// `ssh host $SHELL -c`: the line would need quoting twice if a shell reads
+	// it. `vagrant ssh box -c` is that program's own option, and
+	// `nix develop -c` takes words.
+	parts := lastStep.Split(texts[len(texts)-1], -1)
+	end := commandWords(shellWords(parts[len(parts)-1]))
+	if len(end) > 0 && end[0] == "exec" {
+		end = end[1:]
+	}
+	for len(end) > 1 && takesCommand.MatchString(end[len(end)-2]) && strings.HasPrefix(end[len(end)-1], "-") {
+		end = end[:len(end)-1]
+	}
+	if p.at >= 0 && !p.awaits && !p.operator && len(end) > 0 {
+		nix, program := programName(end[0]) == "nix", false
+		for i, w := range end {
+			if i < len(end)-1 {
+				value := programName(w[strings.LastIndexByte(w, '=')+1:])
+				nix = nix && !shellNames[value] && !strings.Contains(w, "SHELL") && !takesCommand.MatchString(w)
+			}
+			program = program || i < len(end)-1 && !strings.HasPrefix(w, "-")
+		}
+		flag := end[len(end)-1]
+		p.unclear = program && !nix && (takesCommand.MatchString(flag) || flag == "--command" && p.at == 0)
+	}
+	// `sh -c 'ssh host bash -lc "$@"' sh`: a shell behind the ssh in one item.
+	if p.at > 0 {
+		seen := false
+		for _, w := range shellWords(p.items[p.at]) {
+			p.behind = p.behind || seen && isShell(w)
+			seen = seen || isJoiner(w)
+		}
+	}
+	p.joins = p.operator || strings.HasSuffix(last, "-c") || p.awaits || p.at == 0
+	if p.explicit != nil { // false: ssh is only a name, but `sh -c` still takes one line
+		p.joins = *p.explicit || (p.awaits && p.at > 0)
+	}
+	return p
+}
+
+func (p *WrapperPrefix) takesValue(item string) bool {
+	return sshValue.MatchString(item) || item == "-M" && programName(p.items[0]) == "autossh"
+}
+
+// behindHost is the items the remote shell reads, without ssh, its options
+// and the host.
+func (p *WrapperPrefix) behindHost() []string {
+	rest, host := p.items[p.at+1:], false
+	for len(rest) > 0 && (!host || strings.HasPrefix(rest[0], "-")) {
+		host = host || !strings.HasPrefix(rest[0], "-")
+		skip := 1
+		if p.takesValue(rest[0]) {
+			skip = min(2, len(rest))
+		}
+		rest = rest[skip:]
+	}
+	return rest
+}
+
+// Problem says why this prefix cannot be used, or "".
+func (p *WrapperPrefix) Problem() string {
+	apart := p.explicit != nil && !*p.explicit
+	several := p.joiners > 1 || p.behind && p.at == p.script
+	switch {
+	case p.reads != "":
+		return "runner.prefix starts a shell (" + p.reads + ") that reads its commands from standard input, where the task text can be: " +
+			"it would run as commands. Give that shell its command (bash -lc), or leave it out, for example " + rightPrefix
+	case p.script >= 0 && p.script == len(p.items)-1 && !strings.Contains(p.items[p.script], "$0") && (p.at < 0 || p.at >= p.script):
+		return "runner.prefix ends in the script of a shell, which would drop the worker's command. End the script with " +
+			`exec "$@" and add a name after it, for example ` + rightScript
+	case p.at == 0 && apart:
+		return fmt.Sprintf("runner.shell_join = false cannot be used with %s: it joins its arguments into "+
+			"one line for a shell, so words of the task text could run as commands. Leave shell_join out",
+			p.program)
+	case p.at < 0 || p.operator || apart:
+		return ""
+	case several && (p.at == 0 || p.explicit != nil):
+		return "runner.prefix hands the worker's command to more than one remote shell, and ajx cannot quote it for " +
+			"all of them. Use one ssh (for a jump host: ssh -J), for example " + rightPrefix
+	case p.at > 0 && p.explicit == nil && (several || p.awaits || !p.joins):
+		name := ""
+		for _, w := range shellWords(p.items[p.at]) {
+			if isJoiner(w) {
+				name = programName(w)
+				break
+			}
+		}
+		return fmt.Sprintf("ajx cannot tell whether runner.prefix runs %s, which joins its arguments into one line for a "+
+			"shell, or only names it. Set runner.shell_join = true when it runs %s (ajx then quotes the "+
+			"worker's command once), or shell_join = false when it does not", name, name)
+	case p.unclear:
+		return "runner.prefix ends in an option that takes a command behind ssh, and ajx cannot tell whether a shell reads " +
+			"that command once more. End it in a shell ajx knows (bash -lc) or in an operator, for example " + rightPrefix
+	}
+	return ""
+}
+
+// Warning says what ajx cannot know about this prefix, or "".
+func (p *WrapperPrefix) Warning() string {
+	if p.mayRead != "" {
+		return "ajx cannot tell whether runner.prefix starts " + p.mayRead + " with nothing to run. That shell would read its " +
+			"commands from standard input, where the task text can be: give it its command (bash -lc)"
+	}
+	rejoined := strings.Contains(strings.Join(p.items, " "), "$*")
+	if len(p.items) == 0 || (p.joins && (p.explicit == nil && !rejoined || p.explicit != nil && *p.explicit)) {
+		return ""
+	}
+	if p.explicit != nil {
+		if p.at < 0 {
+			return ""
+		}
+		return "runner.shell_join = false, and runner.prefix names a program that joins its arguments for a shell: if " +
+			"that program gets the worker's command, words of the task text can run as commands there"
+	}
+	known := keepsApart[programName(p.items[0])] && !namesShell(p.items...)
+	if p.script >= 0 {
+		script := p.items[p.script]
+		known = strings.Contains(script, `"$@"`) && !rejoined
+	}
+	if known {
+		return ""
+	}
+	return fmt.Sprintf("ajx cannot tell whether runner.prefix (%s ...) keeps the worker's arguments apart. If it "+
+		"joins them into one line for a shell, words of the task text can run as commands: set runner.shell_join = "+
+		"true then, or shell_join = false when it keeps them apart", p.program)
+}
+
+// Command is the full argv, or an error when there is no safe one.
+func (p *WrapperPrefix) Command(argv []string, values map[string]string) ([]string, error) {
+	if problem := p.Problem(); problem != "" {
+		return nil, errors.New(problem)
+	}
+	items := append([]string{}, p.items...)
+	// From start on a shell reads the items as text: there a path is quoted too.
+	start := len(items)
+	onlyNamed := p.explicit != nil && !*p.explicit // what looks like ssh is not run
+	if p.joins && p.at >= 0 && !onlyNamed {
+		start = max(p.at, 1)
+	} else if p.joins && p.operator {
+		start = min(1, len(items)-1)
+	} else if p.joins && p.explicit != nil && !p.awaits { // which of the items the shell reads is not known
+		for _, name := range util.SortedKeys(values) {
+			if strings.Contains(strings.Join(items, ""), "{"+name+"}") &&
+				(strings.Contains(values[name], " ") || specialInPath.MatchString(values[name])) {
+				return nil, badPath(name)
+			}
+		}
+	}
+	for i := 0; i < min(start, len(items)); i++ {
+		if i != p.script {
+			items[i] = util.Fill(items[i], values)
+			continue
+		}
+		filled, err := fillShell(items[i], values, false)
+		if err != nil {
+			return nil, err
+		}
+		items[i] = filled
+	}
+	if start < len(items) {
+		filled, err := fillShell(strings.Join(items[start:], "\x00"), values, true)
+		if err != nil {
+			return nil, err
+		}
+		items = append(items[:start], strings.Split(filled, "\x00")...)
+	}
+	if !p.joins {
+		return append(items, argv...), nil
+	}
+	line := joinedLine(argv)
+	// A local `bash -c` is a shell ajx knows; so is no shell at all (`tool -c`).
+	if p.at < 0 && !p.operator && (p.posix || !p.awaits) && (p.explicit == nil || !*p.explicit) {
+		line = util.ShellJoin(argv)
+	}
+	if p.awaits && p.at >= 0 && !onlyNamed { // ssh host bash -lc: the remote shell reads the line first, then bash does
+		line = util.ShellQuote(line)
+	}
+	return append(items, line), nil
+}
+
+func badPath(name string) error {
+	return fmt.Errorf("the %s path has a character that the shell in runner.prefix would read as its own: use a path of letters, "+
+		"digits, '-', '_' and '.' (trial.workspace_root)", name)
+}
+
+// fillShell fills {name} in shell text. joined: the worker's command follows
+// this text, so an open quote or comment would swallow the start of it and
+// lay the rest open.
+func fillShell(text string, values map[string]string, joined bool) (string, error) {
+	words := shellWords(text)
+	nested := namesShell(text) || (len(words) > 0 && countJoiners(words[1:]) > 0) // a second shell reads a part of it again
+	var out strings.Builder
+	inside := byte(0)
+	for i := 0; i < len(text); {
+		if found := prefixValue.FindStringSubmatch(text[i:]); found != nil {
+			if value, ok := values[found[1]]; ok {
+				unsafe := map[byte]string{'\'': "'", '"': "\"$`"}[inside] + "\n!\\"
+				if (nested && specialInPath.MatchString(value)) || (joined && hasWide(value)) || strings.ContainsAny(value, unsafe) {
+					return "", badPath(found[1])
+				}
+				if inside == 0 {
+					value = util.ShellQuote(value)
+				}
+				out.WriteString(value)
+				i += len(found[0])
+				continue
+			}
+		}
+		c, step := text[i], 1
+		switch {
+		case c == '\\' && inside != '\'':
+			step = min(2, len(text)-i)
+		case inside != 0:
+			if c == inside {
+				inside = 0
+			}
+		case c == '\'' || c == '"':
+			inside = c
+		case c == '#' && (i == 0 || strings.IndexByte(" \t\n\x00;&|(", text[i-1]) >= 0):
+			step = strings.IndexByte(text[i:], '\n')
+			if step < 0 {
+				inside, step = '#', len(text)-i
+			}
+		}
+		out.WriteString(text[i : i+step])
+		i += step
+	}
+	if joined && inside != 0 {
+		return "", errors.New("runner.prefix leaves a quote or a comment open, so the shell would misread the worker's " +
+			"command after it. Close it, for example " + rightPrefix)
+	}
+	return out.String(), nil
+}

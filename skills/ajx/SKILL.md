@@ -153,7 +153,9 @@ check `SKIPPED (--offline)`, ends with `CONFIG OK, SIGN-IN NOT CHECKED` when the
 not replace plain `ajx doctor` before a run. Summarize readiness
 and any missing prerequisite. Doctor checks configuration and auth; explicit
 profiles also perform runtime checks during preparation. It does not prove the
-task will succeed. Do not launch while it reports NOT READY. For account-bearing
+task will succeed. Do not launch while it reports NOT READY. On `NOT FULLY CHECKED`
+(exit code 4) no check failed, but the ones marked `NOT CHECKED` are open: tell the
+user which, and launch only when they accept that. For account-bearing
 tasks, follow the identity/preflight rules in the briefing reference.
 
 Show a compact plan: task, materials, success check, worker/model and fixed
@@ -196,7 +198,8 @@ When a console is open, the user starts the run there, or you start it with
 a user who stays in chat, launch `ajx run trial.toml` using the host's background-command facility or a persistent terminal, then report progress from `ajx status trial.toml` (before any run it prints `No runs yet` and the commands to check and start the trial); `ajx status trial.toml --tail 10` adds, after the table, the worker's last 10 tool calls and messages for each cell still executing (for every run when none is), so you can tell the user what the agent is doing without opening raw transcripts; adapters without a progress feed print a one-line note instead. `status` needs no cell secrets. The runner is resumable: rerun the same command after a crash and it skips completed stages, finishes pending teardowns, and marks a worker that was cut off as `interrupted` (its evidence is kept; the task is never silently re-run). Use `--cells a,b` to run a subset, `--stages` to redo post-processing stages (for example `--stages extract,measure,render` to rebuild analysis from saved evidence; `prepare`/`execute` cannot be redone, use a fresh output for a new attempt), `--keep-workspace` to inspect a workspace, `--no-synthesis` to skip the cross-run clustering call. `ajx report trial.toml` rebuilds the pages; it calls the reporter model for that clustering only when the runs, their asks, the reporter settings or the prompt changed, or with `--new-synthesis`.
 
 Profiled runs record the actual environment and extension manifest. `doctor`
-checks configuration/backend prerequisites; `prepare` checks the real runtime
+checks configuration/backend prerequisites and, for a local profile, the sign-ins
+and preflights; `prepare` checks the real runtime
 before the worker starts. A missing/expired container is never recreated on
 resume, and a changed profile, prompt, cell, model, limit, reporter, `[env]` value, worker command, starting file or file beside `trial.toml` requires a new
 output directory; adding cells or repetitions does not.
@@ -204,7 +207,7 @@ The `release` stage follows narration and precedes extraction; a full run releas
 its container even with `--keep-workspace`. Failed release is a separate error,
 retriable with the unchanged trial and `--stages release,render`.
 
-A teardown that ran is not a teardown that cleaned up: `ajx status` marks one that failed `FAIL`, printed credential or permission errors `AUTH` (even with exit 0), never ran `SKIP`, or was interrupted before it finished `INT` (a second Ctrl-C or a Stop during cleanup; `teardown.status` is `unfinished`), and `run`/`status` then exit 1 with a `CLEANUP NOT CONFIRMED` line. A plain rerun does not repeat cleanup. Tell the user at once that resources may still exist, and after the cause is fixed rerun it for that attempt only with `ajx run trial.toml --runs <attempt> --stages teardown,render` (render refreshes `run.json` and the reports; `--cells <cell>` instead repeats the teardown of every attempt of the cell).
+A teardown that ran is not a teardown that cleaned up: `ajx status` marks one that failed `FAIL`, printed credential or permission errors `AUTH` (even with exit 0), never ran `SKIP`, or was interrupted before it finished `INT` (a second Ctrl-C or a Stop during cleanup; `teardown.status` is `unfinished`), and `run`/`status` then exit 1 with a `CLEANUP NOT CONFIRMED` line. A plain rerun does not repeat cleanup, except for an attempt that stopped after `[[setup]]` had begun, before its worker started: there it only repeats the cleanup, never setup or the worker. A cut teardown of a container environment also removes the container, so it cannot be redone; when a line names a container that is not confirmed removed, give the user its `docker rm -f` command or the `ajx run ... --stages release,archive` command beside it. Tell the user at once that resources may still exist, and after the cause is fixed rerun it for that attempt only with `ajx run trial.toml --runs <attempt> --stages teardown,render` (render refreshes `run.json` and the reports; `--cells <cell>` instead repeats the teardown of every attempt of the cell).
 
 Per run the stages are: prepare (fresh directories, environment/profile checks, preflight and setup) -> execute (task prompt only) -> verify (separate check window) -> teardown -> normalize (events and digest) -> narrate (resume with adapter restrictions; labeled reconstruction if unavailable) -> release (owned environment) -> extract (fixed reporter, schema-validated asks and event references) -> measure -> render -> archive (workspace/configuration/home, with copied credentials purged).
 

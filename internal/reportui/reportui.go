@@ -36,7 +36,7 @@ var Labels = map[string][2]string{
 
 // StatusNames is the Python STATUSES order.
 var StatusNames = []string{"verified_defect", "observed_friction", "untested_risk", "feature_request",
-	"succeeded", "partial", "failed", "not_run"}
+	"succeeded", "partial", "failed", "not_run", "worker_failed"}
 
 // Statuses maps an evidence or verification status to [text, tone].
 var Statuses = map[string][2]string{
@@ -44,6 +44,7 @@ var Statuses = map[string][2]string{
 	"untested_risk": {"Untested risk", "info"}, "feature_request": {"Feature request", "info"},
 	"succeeded": {"Verified success", "good"}, "partial": {"Partially verified", "warn"},
 	"failed": {"Verification failed", "bad"}, "not_run": {"Not verified", "warn"},
+	"worker_failed": {"Not verified: the worker failed", "warn"},
 }
 
 // ExtensionHeadings are the extension-state table headings.
@@ -1545,6 +1546,9 @@ func MatrixBody(spec M, rows, cells []M, consistency M, registers map[string]M, 
 			out = append(out, `<div class="notice bad">Cleanup not confirmed. <a href="`+prefix+`teardown.json">Inspect cleanup</a>.</div>`)
 		}
 		out = append(out, EnvironmentCleanupNotice(row, prefix))
+		if util.Truthy(row["worker_problem"]) {
+			out = append(out, `<div class="notice warn">Not verified: `+Esc(row["worker_problem"])+`; the checks passed, but they do not show that the worker did the task.</div>`)
+		}
 		if util.Truthy(row["verify_auth_errors"]) {
 			out = append(out, `<div class="notice warn">Verification encountered credential errors. Inspect the checks before comparing outcomes.</div>`)
 		}

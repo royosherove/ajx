@@ -379,6 +379,70 @@ func PlaceholderCtx(sp, cell M, auth plugin.Auth, runner plugin.Runner, tmp stri
 	}
 }
 
+// EnvironmentCtx is PlaceholderCtx for a cell with an environment profile: the
+// environment that prepare gives the cell, in fresh folders under tmp. Cells
+// with the same profile, auth and variables share them.
+func EnvironmentCtx(sp, cell M, auth plugin.Auth, runner plugin.ManagedRunner, tmp string) (*plugin.Ctx, error) {
+	tmp, err := filepath.EvalSymlinks(tmp) // an environment refuses a linked path, as in a run
+	if err != nil {
+		return nil, err
+	}
+	ctx := PlaceholderCtx(sp, cell, auth, runner, tmp)
+	key := []string{util.Str(cell["environment"]), auth.Base().Profile, util.Str(cell["harness"])}
+	base := filepath.Join(tmp, "environment-"+util.Sha256Bytes([]byte(util.PyJSON(M{"cell": key, "env": util.AnyMap(ctx.Env)})))[:16])
+	ctx.RunDir, ctx.HomeDir = filepath.Join(base, "run"), filepath.Join(base, "home")
+	ctx.ConfigDir, ctx.CacheDir = filepath.Join(base, "config"), filepath.Join(base, "cache")
+	for _, dir := range []string{ctx.RunDir, ctx.HomeDir, ctx.ConfigDir, ctx.CacheDir} {
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			return nil, err
+		}
+	}
+	if len(util.List(sp["preflight"])) > 0 { // its own copy of the fixture: what one cell's preflight leaves is not another's
+		ctx.Workspace = filepath.Join(base, "workspace")
+		if _, err := os.Stat(ctx.Workspace); err != nil {
+			if _, err := ScratchWorkspace(sp, base); err != nil {
+				return nil, err
+			}
+		}
+	}
+	ctx.EnvironmentProfile = spec.EnvironmentFor(sp, cell)
+	ctx.Cell = util.Copy(cell)
+	delete(ctx.Cell, "agent_configuration") // prepare installs it; the sign-in does not depend on it
+	if util.S(util.Get(sp, "trial", "cache")) == "isolated" {
+		for _, v := range spec.CacheVars {
+			ctx.Env[v] = filepath.Join(ctx.CacheDir, strings.ToLower(v))
+		}
+	}
+	declared, hasPath := ctx.Env["PATH"]
+	folders := []string{filepath.Join(ctx.HomeDir, ".local", "bin")}
+	own := map[string]string{}
+	if checked, ok := runner.(interface {
+		EnvironmentEnvChecked(*plugin.Ctx) (map[string]string, error)
+	}); ok {
+		if own, err = checked.EnvironmentEnvChecked(ctx); err != nil {
+			return nil, err // for example a TMPDIR in a system folder
+		}
+	} else {
+		own = runner.EnvironmentEnv(ctx)
+	}
+	for k, v := range own {
+		ctx.Env[k] = v
+		if k != "PATH" {
+			folders = append(folders, v)
+		}
+	}
+	for _, dir := range folders { // prepare makes them too
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			return nil, err
+		}
+	}
+	if hasPath {
+		ctx.Env["PATH"] = declared
+	}
+	ctx.CheckEnv = util.MergeEnv(ctx.Env, CheckVars(sp, "doctor"))
+	return ctx, nil
+}
+
 func cleanEnv(h plugin.Harness, ctx *plugin.Ctx) (extra map[string]string, errs []string) {
 	defer func() {
 		if r := recover(); r != nil {
@@ -488,6 +552,7 @@ func ShellEnv(ctx context.Context, shell string, env map[string]string, cwd stri
 	for _, dump := range dumpers {
 		cctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 		cmd := exec.CommandContext(cctx, path, "-c", "printf %s "+envMark+"; exec "+dump)
+		util.OwnGroup(cmd) // a startup file can start programs of its own
 		cmd.Args[0] = shell
 		cmd.Dir = cwd
 		cmd.Env = util.EnvList(env)
@@ -1169,6 +1234,45 @@ func TeardownSummary(results []M, defined int, ran bool) M {
 		errs = errs[:10]
 	}
 	return M{"status": status, "commands": int64(len(results)), "failed": failed, "auth_errors": util.List(errs)}
+}
+
+// WorkerProblem says in plain words why the worker of a run did not end well:
+// the time limit, an interruption, an error exit, a signal or a failed launch.
+// "" means that it exited 0, or that the run records nothing about it.
+func WorkerProblem(state M) string {
+	ex, stage := util.MapOr(state["execute"]), util.MapOr(util.Get(state, "stages", "execute"))
+	stop, status := util.S(ex["stop_reason"]), util.S(stage["status"])
+	code, hasCode := util.Num(ex["exit_code"])
+	switch {
+	case util.Truthy(ex["timed_out"]) || stop == "timeout":
+		return "the worker reached the time limit"
+	case util.Truthy(ex["interrupted"]) || stop == "interrupted" || status == "interrupted":
+		return "the worker was interrupted"
+	case hasCode && code < 0:
+		return fmt.Sprintf("the worker was ended by signal %.0f", -code)
+	case hasCode && code != 0:
+		return fmt.Sprintf("the worker exited with an error (exit %.0f)", code)
+	case status == "error":
+		return "running the worker failed"
+	case strings.HasPrefix(stop, "exit_"):
+		return "the worker ended without an exit code"
+	}
+	return ""
+}
+
+// ChecksProveNothing follows a WorkerProblem wherever a "worker_failed" outcome is explained.
+const ChecksProveNothing = "the checks passed, but they do not show that the worker did the task"
+
+// TaskOutcome is the verified outcome of a run: what its checks returned,
+// except that checks that all pass after a worker that did not end well are
+// "worker_failed", never "succeeded". They can hold on the starting files
+// ("the tests still pass"), so they do not show that the task was done. Every
+// reader goes through it, so a folder an older ajx made reads the same way.
+func TaskOutcome(outcome any, state M) any {
+	if outcome == "succeeded" && WorkerProblem(state) != "" {
+		return "worker_failed"
+	}
+	return outcome
 }
 
 // errTypeName is the Python exception class name a typed error reports

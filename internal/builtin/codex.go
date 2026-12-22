@@ -380,6 +380,7 @@ func registerCodex() {
 		b.Harnesses = []string{"codex"}
 		b.Description = "ChatGPT sign-in (auth.json in ~/.codex); copied into an isolated CODEX_HOME for clean runs"
 		b.ModelEnv = []string{"CODEX_HOME"}
+		b.StagesSignIn = true
 		return &CodexChatGPT{AuthBase: b}
 	})
 	plugin.RegisterAuth("openai-api", "builtin", func(conf M) plugin.Auth {

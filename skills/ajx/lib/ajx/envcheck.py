@@ -16,17 +16,17 @@ and verify output is scanned for credential errors so an exit 0 cannot hide a cl
 never authenticated.
 """
 
+import hashlib
 import inspect
 import json
 import re
 import shlex
 import shutil
-import subprocess
 import sys
 from pathlib import Path
 
 from . import spec as specmod
-from .base import AWS_CREDENTIAL_ENV, excerpt, probe_failure, unchecked_probe
+from .base import AWS_CREDENTIAL_ENV, Auth, excerpt, probe_failure, unchecked_probe
 from .util import child_env, env_name_matches, run_shell
 
 # Values are printed only for names that are routinely non-secret; anything else shows as hidden.
@@ -150,6 +150,38 @@ def placeholder_ctx(spec, cell, auth, runner, tmp):
             "check_env": {**env, **check_vars(spec, "doctor")}}
 
 
+def environment_ctx(spec, cell, auth, runner, tmp):
+    """placeholder_ctx for a cell with an environment profile: the environment that prepare gives the
+    cell, in fresh folders under tmp. Cells with the same profile, auth and variables share them."""
+    tmp = Path(tmp).resolve()  # an environment refuses a linked path, as in a run
+    ctx = placeholder_ctx(spec, cell, auth, runner, tmp)
+    key = json.dumps([cell.get("environment"), auth.profile, cell["harness"], ctx["env"]], sort_keys=True)
+    base = tmp / f"environment-{hashlib.sha256(key.encode()).hexdigest()[:16]}"
+    folders = {"run_dir": base / "run", "home_dir": base / "home", "config_dir": base / "config", "cache_dir": base / "cache"}
+    for folder in folders.values():
+        folder.mkdir(mode=0o700, parents=True, exist_ok=True)
+    workspace = tmp / "workspace"
+    if spec["preflight"]:  # its own copy of the fixture: what one cell's preflight leaves is not another's
+        workspace = base / "workspace"
+        if not workspace.exists():
+            scratch_workspace(spec, base)
+    ctx.update({k: str(v) for k, v in folders.items()}, run_dir=folders["run_dir"], workspace=workspace,
+               environment_profile=specmod.environment_for(spec, cell),
+               # prepare installs the agent configuration; the sign-in does not depend on it
+               cell={k: v for k, v in cell.items() if k != "agent_configuration"})
+    env = ctx["env"]
+    if spec["trial"]["cache"] == "isolated":
+        env.update({v: str(folders["cache_dir"] / v.lower()) for v in specmod.CACHE_VARS})
+    declared, own = env.get("PATH"), runner.environment_env(ctx)
+    env.update(own)
+    for folder in (folders["home_dir"] / ".local" / "bin", *(v for k, v in own.items() if k != "PATH")):
+        Path(folder).mkdir(mode=0o700, parents=True, exist_ok=True)  # prepare makes them too
+    if declared is not None:
+        env["PATH"] = declared
+    ctx["check_env"] = {**env, **check_vars(spec, "doctor")}
+    return ctx
+
+
 def worker_view(spec, harness, auth, ctx):
     """The env a worker's harness process gets (as Harness.run builds it from `ctx`), the harness's own
     settings env on top of it, and the shell its tool commands run in. Holds secrets: never record it."""
@@ -178,14 +210,12 @@ def shell_env(shell, env, cwd, timeout=30):
     dumpers = [shlex.quote(shutil.which("env") or "/usr/bin/env") + " -0",
                f"{shlex.quote(sys.executable)} -I -c 'import os, sys; sys.stdout.write(chr(0).join(k + \"=\" + v for k, v in os.environ.items()))'"]
     for dump in dumpers:
-        try:
-            out = subprocess.run([shell, "-c", f"printf %s {_MARK}; exec {dump}"], cwd=str(cwd), env=env,
-                                 stdin=subprocess.DEVNULL, capture_output=True, text=True, errors="replace",
-                                 timeout=timeout)
-        except (OSError, subprocess.TimeoutExpired):
+        # In a session of its own: a stop or the time limit takes along what a startup file started.
+        out = run_shell(f"printf %s {_MARK}; exec {dump}", cwd, timeout=timeout, env=env, shell=shell, keep=1 << 24)
+        if out["exit_code"] is None:
             return None
-        if out.returncode == 0 and _MARK in out.stdout:
-            pairs = (item.partition("=") for item in out.stdout.rsplit(_MARK, 1)[1].split("\0") if item)
+        if out["exit_code"] == 0 and _MARK in out["stdout"]:
+            pairs = (item.partition("=") for item in out["stdout"].rsplit(_MARK, 1)[1].split("\0") if item)
             return {k: v for k, _, v in pairs}
     return None
 
@@ -305,6 +335,27 @@ def probe_auth_identity(auth, env):
     text = auth_identity(auth, env)
     probe = getattr(auth, "identity_probe", None)
     return {**probe, "output": excerpt(probe["output"], 400)} if probe else unchecked_probe(text)
+
+
+def asks_identity(auth, env):
+    """Would identity(env) run an identity command? Runs none of the recorded kind: for a sign-in that
+    can only be asked somewhere else. A plugin's own identity() may run any command, so it counts as a
+    question and is not called."""
+    if not type(auth).identity.__module__.startswith("ajx."):
+        return True
+    asked = []
+    auth.identity_dry = True
+    auth._identity_of = lambda argv, env=None: asked.append(argv) if argv else None
+    try:
+        auth_identity(auth, env)
+    finally:
+        del auth._identity_of, auth.identity_dry
+    return bool(asked)
+
+
+def stages_sign_in(auth):
+    """prepare() copies a sign-in into the attempt: without it the sign-in is not there yet."""
+    return getattr(type(auth), "prepare", Auth.prepare) is not Auth.prepare
 
 
 def auth_probe_failure(probe):
@@ -501,6 +552,41 @@ def preflight_failure(rec):
     why = "timed out" if rec["timed_out"] else f"exit {rec['exit_code']}"
     detail = "; ".join(rec["auth_errors"]) or excerpt((rec["stderr"] or rec["stdout"]).strip(), 300)
     return f"{why}" + (f": {detail}" if detail else "")
+
+
+CHECKS_PROVE_NOTHING = "the checks passed, but they do not show that the worker did the task"
+
+
+def worker_problem(state):
+    """Why the worker of a run did not end well, in plain words: the time limit, an interruption, an error
+    exit, a signal or a failed launch. None: it exited 0, or the run records nothing about it.
+    The native CLI's envcheck.WorkerProblem is the same rule."""
+    def record(value):
+        return value if isinstance(value, dict) else {}
+
+    ex, stage = record(state.get("execute")), record(record(state.get("stages")).get("execute"))
+    stop, status, code = str(ex.get("stop_reason") or ""), stage.get("status"), ex.get("exit_code")
+    if ex.get("timed_out") or stop == "timeout":
+        return "the worker reached the time limit"
+    if ex.get("interrupted") or "interrupted" in (stop, status):
+        return "the worker was interrupted"
+    if type(code) in (int, float) and code < 0:
+        return f"the worker was ended by signal {-code:.0f}"
+    if type(code) in (int, float) and code != 0:
+        return f"the worker exited with an error (exit {code:.0f})"
+    if status == "error":
+        return "running the worker failed"
+    if stop.startswith("exit_"):
+        return "the worker ended without an exit code"
+    return None
+
+
+def task_outcome(outcome, state):
+    """The verified outcome of a run: what its checks returned, except that checks that all pass after a
+    worker that did not end well are "worker_failed", never "succeeded". They can hold on the starting
+    files ("the tests still pass"), so they do not show that the task was done. Every reader goes through
+    it, so a folder an older ajx made reads the same way."""
+    return "worker_failed" if outcome == "succeeded" and worker_problem(state) else outcome
 
 
 def teardown_summary(results, defined, ran):

@@ -1,0 +1,184 @@
+package cli
+
+import (
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"syscall"
+	"testing"
+	"time"
+
+	"github.com/royosherove/ajx/internal/util"
+)
+
+// uncheckedChecks lists doctor's unchecked[] as scope:check[:name].
+func uncheckedChecks(t *testing.T, out string) string {
+	t.Helper()
+	var got []string
+	for _, u := range util.Maps(decode(t, out)["unchecked"]) {
+		row := util.S(u["scope"]) + ":" + util.S(u["check"])
+		if name := util.S(u["name"]); name != "" {
+			row += ":" + name
+		}
+		got = append(got, row)
+	}
+	return strings.Join(got, " ")
+}
+
+// A container cell: what only the container can answer is listed, and never
+// asked on this machine, where the answer may differ. The image does not
+// exist, so the verdict here is NOT READY whether docker is installed or not.
+func TestDoctorListsWhatOnlyTheContainerCanAnswer(t *testing.T) {
+	offline(t)
+	path, marks := offlineDoctorFixture(t, "#!/bin/sh\necho synthetic-v1\n")
+	rewrite(t, path, func(text string) string {
+		text = strings.Replace(text, "[reporter]\nharness='codex'\nauth='synthetic'\n", "[environments.box]\nbackend='container'\nimage='sha256:"+
+			strings.Repeat("a", 64)+"'\n[reporter]\nharness='codex'\nauth='quiet'\n[auth.quiet]\ntype='env'\n", 1)
+		text = strings.Replace(text, "id='worker'\n", "id='worker'\nenvironment='box'\n", 1)
+		return text + "[[preflight]]\nname='hosted'\nlocation='host'\nrun='/usr/bin/touch " + filepath.Join(marks, "hosted") + "'\n"
+	})
+	code, out, diagnostic := run(t, "doctor", path, "--json")
+	if want := "worker:model_identity worker:task_identity worker:preflight:reach"; code != 1 || uncheckedChecks(t, out) != want {
+		t.Fatalf("exit %d, unchecked %q, want %q\n%s%s", code, uncheckedChecks(t, out), want, out, diagnostic)
+	}
+	if left, _ := os.ReadDir(marks); len(left) != 1 || left[0].Name() != "hosted" {
+		t.Fatalf("only the host-located preflight can be made here: %v", left)
+	}
+	if text := strings.Join(util.Strings(decode(t, out)["lines"]), "\n"); !strings.Contains(text, "\n    preflight hosted: ok") ||
+		!strings.Contains(text, "WARNING NOT CHECKED worker: preflight reach. It runs inside the container") {
+		t.Fatal(text)
+	}
+}
+
+func TestDoctorNotFullyCheckedIsNotReadyInJSON(t *testing.T) {
+	offline(t)
+	path := headlessDoctorFixture(t, `['ajx-no-such-program']`, "#!/bin/sh\necho synthetic-v1\n", "", "")
+	rewrite(t, path, func(text string) string {
+		text = strings.Replace(text, "[reporter]\nharness='codex'\nauth='synthetic'\n", "[environments.here]\nbackend='local'\n[reporter]\nharness='codex'\nauth='quiet'\n[auth.quiet]\ntype='env'\n", 1)
+		return strings.Replace(text, "id='worker'\n", "id='worker'\nenvironment='here'\n", 1)
+	})
+	code, out, diagnostic := run(t, "doctor", path, "--json")
+	doc := decode(t, out)
+	if ready, there := doc["ready"]; code != doctorUnchecked || !there || ready != nil || doc["exit_code"] != float64(doctorUnchecked) ||
+		uncheckedChecks(t, out) != "worker:model_identity" {
+		t.Fatalf("%d %s %s", code, out, diagnostic)
+	}
+}
+
+// A stop during doctor, or during a run's prepare, takes the program that
+// hangs there along, with a child of its own.
+func TestAStopTakesAHungProbeAlong(t *testing.T) {
+	const quick = "['/bin/sh','-c','echo me']"
+	for _, command := range []string{"doctor", "run"} {
+		for _, where := range []string{"identity", "version", "preflight", "shell startup"} {
+			for _, sig := range []syscall.Signal{syscall.SIGINT, syscall.SIGTERM} {
+				t.Run(fmt.Sprintf("%s/%s/%s", command, where, sig), func(t *testing.T) {
+					offline(t)
+					pids := filepath.Join(t.TempDir(), "pids")
+					hang := "echo $$ > " + pids + "; sleep 120 & echo $! >> " + pids + "; wait"
+					identity, version := quick, "echo synthetic-v1"
+					switch where {
+					case "identity":
+						identity = "['/bin/sh','-c','" + hang + "']"
+					case "version":
+						version = hang
+					}
+					path := headlessDoctorFixture(t, identity, "#!/bin/sh\n"+version+"\n", "", "")
+					rewrite(t, path, func(text string) string { // the reporter has nothing to ask, so the cell is asked
+						text = strings.Replace(text, "[reporter]\nharness='codex'\nauth='synthetic'\n", "[reporter]\nharness='codex'\nauth='quiet'\n[auth.quiet]\ntype='env'\n", 1)
+						if where == "preflight" {
+							text += "[[preflight]]\nname='reach'\nrun='" + hang + "'\n"
+						}
+						return text
+					})
+					if where == "shell startup" {
+						if _, err := os.Stat("/bin/bash"); err != nil {
+							t.Skip("no bash")
+						}
+						rc := filepath.Join(t.TempDir(), "rc")
+						if err := os.WriteFile(rc, []byte(hang+"\n"), 0o600); err != nil {
+							t.Fatal(err)
+						}
+						t.Setenv("SHELL", "/bin/bash")
+						t.Setenv("BASH_ENV", rc)
+					}
+					var started []int
+					sent := make(chan error, 1)
+					go func() {
+						for end := time.Now().Add(30 * time.Second); time.Now().Before(end); time.Sleep(20 * time.Millisecond) {
+							data, _ := os.ReadFile(pids)
+							var a, b int
+							if n, _ := fmt.Sscan(string(data), &a, &b); n == 2 && strings.HasSuffix(string(data), "\n") {
+								started = []int{a, b}
+								sent <- syscall.Kill(os.Getpid(), sig) // the command under test runs in this process
+								return
+							}
+						}
+						sent <- fmt.Errorf("the program never started")
+					}()
+					begun := time.Now()
+					code, text, diagnostic := run(t, command, path)
+					if err := <-sent; err != nil {
+						t.Fatalf("%v\n%d %s%s", err, code, text, diagnostic)
+					}
+					want := 130
+					if command == "doctor" {
+						want = 128 + int(sig)
+					}
+					if took := time.Since(begun); code != want || took > 15*time.Second {
+						t.Errorf("exit %d after %s, want %d soon\n%s%s", code, took, want, text, diagnostic)
+					}
+					if command == "doctor" && strings.Contains(text, "READY") {
+						t.Errorf("a stopped doctor gave a verdict:\n%s", text)
+					}
+					for _, pid := range started {
+						gone := false
+						for i := 0; i < 100 && !gone; i++ {
+							if gone = syscall.Kill(pid, 0) == syscall.ESRCH; !gone {
+								time.Sleep(50 * time.Millisecond)
+							}
+						}
+						if !gone {
+							_ = syscall.Kill(pid, syscall.SIGKILL)
+							t.Errorf("process %d of the hung program was left running", pid)
+						}
+					}
+				})
+			}
+		}
+	}
+}
+
+// A command can leave a read-only folder in the fresh home it is given.
+func TestDoctorRemovesItsScratchFolderAlsoWhenACommandMadeItReadOnly(t *testing.T) {
+	offline(t)
+	scratch := t.TempDir()
+	t.Setenv("TMPDIR", scratch)
+	path := headlessDoctorFixture(t, `['/bin/sh','-c','mkdir $HOME/mod && touch $HOME/mod/f && chmod 500 $HOME/mod && echo me']`,
+		"#!/bin/sh\necho synthetic-v1\n", "", "")
+	rewrite(t, path, func(text string) string {
+		text = strings.Replace(text, "[reporter]\nharness='codex'\nauth='synthetic'\n", "[environments.here]\nbackend='local'\n[reporter]\nharness='codex'\nauth='quiet'\n[auth.quiet]\ntype='env'\n", 1)
+		return strings.Replace(text, "id='worker'\n", "id='worker'\nenvironment='here'\n", 1)
+	})
+	if code, out, diagnostic := run(t, "doctor", path); code != 0 {
+		t.Fatalf("%d %s %s", code, out, diagnostic)
+	}
+	if left, _ := os.ReadDir(scratch); len(left) != 0 {
+		t.Fatalf("doctor left %v", left)
+	}
+}
+
+// The docker runner's worker signs in inside its container: a sign-in that
+// works on this machine says nothing about it.
+func TestDoctorDoesNotTakeThisMachineForTheDockerRunner(t *testing.T) {
+	offline(t)
+	path := headlessDoctorFixture(t, `['/bin/sh','-c','echo me']`, "#!/bin/sh\necho synthetic-v1\n", "", "")
+	rewrite(t, path, func(text string) string {
+		return strings.Replace(text, "[reporter]\n", "[runner]\ntype='docker'\nimage='example/none:1'\n[reporter]\n", 1)
+	})
+	code, out, diagnostic := run(t, "doctor", path, "--json")
+	if code != doctorUnchecked || uncheckedChecks(t, out) != "worker:model_identity" {
+		t.Fatalf("%d %s %s", code, out, diagnostic)
+	}
+}

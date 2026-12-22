@@ -180,6 +180,7 @@ improvement loops remain proposals.
 | `ajx: command not found` | Open a new terminal, run `export PATH="$HOME/.local/bin:$PATH"`, or invoke `~/.local/bin/ajx` directly. The skill can also invoke its own `bin/ajx`. See [installation](INSTALL.md). |
 | The coordinator runs, but the worker cannot start | Check the separate CLI installation, adapter status, and selected auth route. Run `doctor` on the prepared trial. |
 | `doctor` says `NOT READY` | Resolve the named prerequisite before launching. Do not bypass it with a prompt instruction. |
+| `doctor` says `NOT FULLY CHECKED` | No check failed. Read the `WARNING NOT CHECKED` lines: each names what is open and what checks it. Decide on those, then run. |
 | The local machine cannot enforce a requested restriction | Choose a qualified container profile, or explicitly revise the scope after discussing the access limit. |
 | A run is interrupted | Resume the unchanged trial/output. Keep evidence; use a fresh output for a new attempt. |
 | Task or environment cleanup fails | Treat cleanup as unfinished. Follow the reported recovery path and [environment recovery guidance](../skills/ajx/references/environments.md#setup-verification-and-cleanup). |

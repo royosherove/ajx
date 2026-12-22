@@ -21,6 +21,7 @@ STATUSES = {
     "untested_risk": ("Untested risk", "info"), "feature_request": ("Feature request", "info"),
     "succeeded": ("Verified success", "good"), "partial": ("Partially verified", "warn"),
     "failed": ("Verification failed", "bad"), "not_run": ("Not verified", "warn"),
+    "worker_failed": ("Not verified: the worker failed", "warn"),
 }
 EVENT_ID = re.compile(r"^E-\d{3,}$")
 
@@ -754,6 +755,9 @@ def matrix_body(spec, rows, cells, consistency, registers, markdown, clusters=No
         if row.get("teardown") in ("failed", "auth_errors", "skipped", "unfinished"):
             out.append(f'<div class="notice bad">Cleanup not confirmed. <a href="{prefix}teardown.json">Inspect cleanup</a>.</div>')
         out.append(environment_cleanup_notice(row, prefix))
+        if row.get("worker_problem"):
+            out.append(f'<div class="notice warn">Not verified: {esc(row["worker_problem"])}; the checks passed, but they do '
+                       'not show that the worker did the task.</div>')
         if row.get("verify_auth_errors"):
             out.append('<div class="notice warn">Verification encountered credential errors. Inspect the checks before comparing outcomes.</div>')
         out.append("".join(ask_card(ask, n, prefix=prefix, compact=True) for n, ask in enumerate(asks)) if asks else empty_register(data))
