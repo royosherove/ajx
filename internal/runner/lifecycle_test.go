@@ -42,9 +42,10 @@ func newFakeHarness(script string) func() plugin.Harness {
 
 func init() {
 	plugin.RegisterHarness("fake", "test", newFakeHarness("echo fake-run; sleep 0.2; echo done"))
-	// Records its pid and a background child's, then runs until stopped.
+	// Says "started", records its pid and a background child's, then runs until stopped. The word
+	// comes first: a test that stops the run as soon as child.pid is there expects it in the capture.
 	plugin.RegisterHarness("fake-slow", "test", newFakeHarness(
-		`echo $$ > worker.pid; sleep 60 & echo $! > child.pid; echo started; wait`))
+		`echo started; echo $$ > worker.pid; sleep 60 & echo $! > child.pid; wait`))
 	// Leaves a server running after a normal exit (kept alive for verification).
 	plugin.RegisterHarness("fake-server", "test", newFakeHarness(
 		`sleep 60 & echo $! > server.pid; echo fake-run; echo done`))
