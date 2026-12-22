@@ -405,7 +405,11 @@ func outputDir(trial string, sp M) string {
 	}
 	raw := util.MapOr(rawTOML(trial)["trial"])
 	base := filepath.Dir(trial)
-	def := filepath.Join(base, "ajx-reports", util.OrStr(pstr(raw["product"]), "product"), util.OrStr(pstr(raw["id"]), "trial"))
+	product, id := util.OrStr(pstr(raw["product"]), "product"), util.OrStr(pstr(raw["id"]), "trial")
+	if spec.ProductFolderProblem(product+"/"+id) != "" { // the trial is refused; its page must not read a folder elsewhere
+		product, id = "product", "trial"
+	}
+	def := filepath.Join(base, "ajx-reports", product, id)
 	od := pstr(raw["output_dir"])
 	if od == "" {
 		return resolvePath(def)
