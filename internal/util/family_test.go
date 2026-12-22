@@ -197,7 +197,8 @@ func TestAChildThatJustStartedIsEndedToo(t *testing.T) {
 	}
 }
 
-// ps, which gives the names, is born in the owner's group.
+// A helper program that gave the names would be born in the owner's group and
+// be hit by this storm.
 func TestWhatIsLeftHasItsNameWhileTheWorkerSignalsItsGroup(t *testing.T) {
 	if _, err := exec.LookPath("python3"); err != nil {
 		t.Skip("needs python3")
@@ -207,12 +208,17 @@ func TestWhatIsLeftHasItsNameWhileTheWorkerSignalsItsGroup(t *testing.T) {
 	root, record, opts := recordedFixture(t)
 	opts.Env = map[string]string{"PATH": os.Getenv("PATH"), "HOME": root}
 	res, err := RunStreaming(WithProcessRecord(context.Background(), record), []string{"/bin/sh", "-c", "trap '' TERM; " + familyShapes["session"] +
-		"\nwhile ! test -s pids; do sleep 0.1; done; sleep 1; while :; do kill 0; done"},
-		root, filepath.Join(root, "out"), filepath.Join(root, "err"), 4*time.Second, opts)
-	if err != nil || res["timed_out"] != true {
-		t.Fatal(res, err)
+		"\nwhile ! test -s pids; do sleep 0.1; done; sleep 1; python3 -c \"$1\"", "sh",
+		"import os, time; end = time.time() + 40\nwhile time.time() < end:\n for _ in range(1000): os.kill(0, 15)"},
+		root, filepath.Join(root, "out"), filepath.Join(root, "err"), 8*time.Second, opts)
+	pids := notedPids(t, root)
+	if err != nil || res["timed_out"] != true || len(pids) != 1 {
+		for _, pid := range pids {
+			_ = syscall.Kill(pid, syscall.SIGKILL) // this test's own
+		}
+		t.Fatal(res, err, pids)
 	}
-	checkFamily(t, record, notedPids(t, root), "follow", false)
+	checkFamily(t, record, pids, "follow", false)
 }
 
 // recorded gives a family of this test process with a recorder in place of kill.

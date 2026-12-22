@@ -518,8 +518,11 @@ def _serve(spec, line, lines):
     os.set_blocking(wake_read, False)
     os.set_blocking(wake_write, False)
     signal.set_wakeup_fd(wake_write, warn_on_full_buffer=False)
-    for signum in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP, signal.SIGQUIT, signal.SIGUSR1, signal.SIGUSR2,
-                   signal.SIGALRM, signal.SIGCHLD):
+    sent_to_group = (signal.SIGTERM, signal.SIGINT, signal.SIGHUP, signal.SIGQUIT, signal.SIGUSR1, signal.SIGUSR2, signal.SIGALRM)
+    # Held back, for good: a worker that signals its group without pause would keep this process busy with
+    # nothing but handlers. The worker gets the mask that ajx has.
+    mask = signal.pthread_sigmask(signal.SIG_BLOCK, sent_to_group)
+    for signum in (*sent_to_group, signal.SIGCHLD):
         # The owner must outlive what is sent to its group (a worker's `kill 0`, its own TERM). An ignored
         # signal stays ignored, also for the worker.
         if signal.getsignal(signum) is not signal.SIG_IGN or signum == signal.SIGCHLD:
@@ -600,7 +603,8 @@ def _serve(spec, line, lines):
         if action == "start" and started_at is None:
             started_at = _stamp()
             try:
-                proc = subprocess.Popen(argv, env=env)
+                # (No other thread runs here yet, so preexec_fn is safe.)
+                proc = subprocess.Popen(argv, env=env, preexec_fn=lambda: signal.pthread_sigmask(signal.SIG_SETMASK, mask))
                 family.worker = proc.pid
                 family.check_worker()
                 family.next_look = 0.0
