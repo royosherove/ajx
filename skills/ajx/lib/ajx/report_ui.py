@@ -5,7 +5,7 @@ import json
 import re
 from urllib.parse import quote
 
-from . import __version__, mdlite
+from . import __version__, inputfiles, mdlite
 from .util import SKILL_ROOT, now, seconds_between
 
 # Same vocabulary as references/vocabulary.md. Labels are observations, not severity scores.
@@ -398,7 +398,7 @@ def simulated_notice(run):
 
 
 def review_notice(run, data):
-    out = [simulated_notice(run)]
+    out = [simulated_notice(run), changed_notice(run.get("changed_since_this_run"))]
     if run.get("review_status") == "incomplete":
         out.append('<div class="notice bad"><strong>Review incomplete.</strong> The journey or extraction is missing. '
                    'The number of asks cannot establish a clean result.</div>')
@@ -410,6 +410,13 @@ def review_notice(run, data):
         out.append('<div class="notice bad"><strong>Cleanup not confirmed.</strong> Resources may still exist. '
                    'Inspect this run’s <a href="teardown.json">teardown record</a>.</div>')
     return "".join(out) + environment_cleanup_notice(run)
+
+
+def changed_notice(files):
+    if not files:
+        return ""
+    return (f'<div class="notice bad"><strong>{inputfiles.CHANGED_SINCE}</strong> {esc(files)}. '
+            f'{inputfiles.CHANGED_SINCE_HELP}</div>')
 
 
 def empty_register(data):
@@ -701,6 +708,8 @@ def matrix_body(spec, rows, cells, consistency, registers, markdown, clusters=No
                f'<p>{len(rows)} runs across {len(cells)} configurations</p></div>'
                '<p class="section-intro">Read the requested changes side by side. Each column retains its product version, '
                'agent, evidence status, and measured costs.</p>']
+    if consistency.get("changed_since_these_runs"):
+        out.append(changed_notice(consistency["changed_since_these_runs"]))
     if not consistency["wall_clock_comparable"]:
         out.append('<div class="notice warn"><strong>Concurrent runs.</strong> Run times are shown for context and cannot be compared.</div>')
     if len(consistency["product_versions"]) > 1:

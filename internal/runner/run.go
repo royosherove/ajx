@@ -197,6 +197,9 @@ func (r *Run) done(stage string) bool { return r.Status(stage) == "done" }
 
 func (r *Run) mark(stage, status string, extra M) error {
 	rec := M{"status": status, "at": util.Now()}
+	if before := util.MapOr(r.stages()[stage]); before["status"] == "running" {
+		rec["started_at"] = before["at"]
+	}
 	for k, v := range extra {
 		rec[k] = v
 	}

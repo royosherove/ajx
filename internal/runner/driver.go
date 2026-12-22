@@ -167,9 +167,30 @@ func (r *Run) cleanupInterrupted(stage string, keepWorkspace bool) error {
 }
 
 func (r *Run) detectInterrupted() error {
+	// A stage that still runs was cut by a kill: since when, and when that was found. A command of the
+	// trial may have written a file in that time (spec.commandTimes), whatever becomes of the stage's mark.
+	cut := util.List(r.State["cut"])
+	for _, stage := range []string{"prepare", "verify", "teardown"} {
+		at := util.Get(r.stages(), stage, "at")
+		known := false // a cleanup leaves a cut verify as it was
+		for _, c := range cut {
+			c := util.List(c)
+			known = known || len(c) == 2 && c[0] == at
+		}
+		if r.Status(stage) == "running" && !known {
+			cut = append(cut, []any{at, util.Now()})
+		}
+	}
+	if len(cut) > len(util.List(r.State["cut"])) {
+		r.State["cut"] = cut
+		if err := r.save(); err != nil {
+			return err
+		}
+	}
 	if (r.EnvironmentProfile != nil || r.setupStarted()) && r.Status("prepare") == "running" {
 		if err := r.mark("prepare", "interrupted", M{"note": "ajx stopped during preparation; keeping the original " +
-			"owned paths and environment for cleanup without replay"}); err != nil {
+			"owned paths and environment for cleanup without replay",
+			"started_at": nil}); err != nil { // when it was cut is not known: see "cut"
 			return err
 		}
 		r.Log(fmt.Sprintf("[%s] prepare was interrupted; cleaning up the recorded attempt", r.RunID))

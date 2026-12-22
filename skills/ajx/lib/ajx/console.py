@@ -36,7 +36,7 @@ import webbrowser
 from datetime import datetime
 from pathlib import Path
 
-from . import base, envcheck, plan_edit, plugins, runner, spec as specmod
+from . import base, envcheck, inputfiles, plan_edit, plugins, runner, spec as specmod
 from . import model_catalog
 from .report_ui import LABELS, STATUSES
 from .util import SKILL_ROOT, now, parse_ts, sha256_bytes
@@ -1237,14 +1237,32 @@ def _runs(spec, out, feed_limit):
     return [_run_view(spec, out, rid, rid in planned, feed_limit) for rid in ids]
 
 
+_INPUTS = {}  # (output folder, trial id) -> (when, how long it took, answer): of the last comparison only
+
+
+def _inputs_since(spec, out):
+    """inputfiles.check for a page that asks every second: a folder that takes long to compare is compared
+    less often."""
+    key = (str(out), spec["sha256"])
+    known = _INPUTS.get(key)
+    if known and time.monotonic() - known[0] < 5 * known[1]:
+        return known[2]
+    start = time.monotonic()
+    answer = inputfiles.check(spec)
+    _INPUTS.clear()
+    _INPUTS[key] = (time.monotonic(), time.monotonic() - start, answer)
+    return answer
+
+
 def _output(spec, out, runs):
     meta = read_json(Path(out) / "matrix-plan.json", {}) or {}
     started = [r for r in runs if r["started"]]
     planned = [r for r in runs if r["planned"]]
     done = [r for r in planned if r["complete"]]
-    blocker, kind = None, None
+    blocker, kind, since = None, None, None
     # The runner refuses a changed task or profile as soon as any attempt has a state file.
     if spec and any(r["has_state"] for r in runs):
+        since = _inputs_since(spec, out)
         current_profiles = {"schema_version": 1, "environments": spec.get("environments", {}),
                             "agent_configurations": spec.get("agent_configurations", {})}
         if meta.get("task_prompt_sha256") and meta["task_prompt_sha256"] != spec["task"]["prompt_sha256"]:
@@ -1270,6 +1288,11 @@ def _output(spec, out, runs):
             blocker = ("The success checks, the setup, preflight or cleanup commands, or the task inputs changed "
                        "after this output folder was started. Use a fresh output folder; the recorded attempts "
                        "keep their original checks.")
+        elif since.changed:
+            kind = "changed"
+            blocker = (f"This changed after this output folder was started: {inputfiles.listing(since.changed)}. The worker or a "
+                       "check may depend on it, so the recorded results are not today's. Use a fresh output folder, or "
+                       "undo the change.")
         elif planned and len(done) == len(planned):
             kind = "complete"
             blocker = ("Every planned attempt in this output folder has finished. Add another attempt (same folder, "
@@ -1280,7 +1303,8 @@ def _output(spec, out, runs):
             "planned": len(planned), "complete": len(done), "blocker": blocker, "blocker_kind": kind,
             "resumable": bool(started) and not blocker, "pending_reports": pending, "unstarted": unstarted,
             "attempts_exist": any(r["has_state"] for r in runs),
-            "index": "index.html" if (Path(out) / "index.html").is_file() else None}
+            "index": "index.html" if (Path(out) / "index.html").is_file() else None,
+            "unsure": since.unsure_lines() if since else []}
 
 
 def _place(spec, cell):
@@ -1698,7 +1722,7 @@ def since(trial, cursor=0, touch=True):
         do_not.append(f"start again: every planned attempt finished. To run it again, use `{CLI} console again {where} "
                       "--same-folder` (one more comparable attempt) or `--fresh-folder`, with the user's approval")
     elif kind == "changed":
-        do_not.append("start in this output folder: the task or profiles changed. Offer a fresh output folder")
+        do_not.append("start in this output folder: the task, its files or profiles changed. Offer a fresh output folder")
     if snap["output"]["started"] and kind != "changed":
         do_not.append("edit the task prompt, models or limits for this output folder; to change them, offer "
                       f"`{CLI} console again {where} --fresh-folder`")
