@@ -874,6 +874,11 @@ func Load(path string, o LoadOpts) (M, error) {
 		}
 		environment := EnvironmentFor(spec, cell)
 		configuration := AgentConfigurationFor(spec, cell)
+		if environment == nil && !cleanupOnly {
+			if problem := locationProblem(raw, spec, cell); problem != "" {
+				return nil, Errorf("cell %s: %s", PyStr(cell["id"]), problem)
+			}
+		}
 		if err := validateCell(spec, cell, auth, environment, configuration, cleanupOnly, readiness); err != nil {
 			return nil, profileError(err, fmt.Sprintf("cell %s: ", PyStr(cell["id"])))
 		}
@@ -899,6 +904,37 @@ func Load(path string, o LoadOpts) (M, error) {
 		}
 	}
 	return spec, nil
+}
+
+// locationProblem names a command whose written location = "environment" a cell
+// without an environment profile cannot give: a docker or wrapper runner starts
+// the worker elsewhere and trial commands on the host. With the local runner
+// both run in the same place. A location that is not written is no request.
+func locationProblem(raw, spec, cell M) string {
+	kind := "local"
+	switch runner := util.Or(cell["runner"], spec["runner"]).(type) {
+	case string:
+		if runner != "" {
+			kind = runner
+		}
+	case M:
+		if t, ok := runner["type"]; ok {
+			kind = util.Str(t)
+		}
+	}
+	if kind == "local" {
+		return ""
+	}
+	for _, key := range []string{"setup", "preflight", "verify", "teardown"} {
+		for i, item := range iterItems(raw[key]) {
+			if m, ok := item.(M); ok && m["location"] == "environment" {
+				return fmt.Sprintf("%s[%d].location = \"environment\" needs an environment profile; with the %s runner "+
+					"ajx runs this command on the host. Write location = \"host\" to run it there, or give the "+
+					"cell an [environments.NAME] profile in place of the runner", key, i, kind)
+			}
+		}
+	}
+	return ""
 }
 
 func validateCell(spec, cell M, auth plugin.Auth, environment, configuration M, cleanupOnly, readiness bool) error {

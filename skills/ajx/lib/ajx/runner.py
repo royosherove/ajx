@@ -485,6 +485,9 @@ def _archive_left_message(left, differs):
 
 
 class Run:
+    _check_leftovers = ()  # what the checks left running (util.Leftover)
+    _wanted = STAGES  # the stages of this call
+
     def __init__(self, spec, cell, rep, log):
         self.spec, self.cell, self.rep, self.log = spec, cell, rep, log
         self.run_id = f"{cell['id']}-r{rep}"
@@ -797,8 +800,29 @@ class Run:
                                             "reason": "harness returned without launching a tracked process"}
         self.save()
 
+    def _stop_check_leftovers(self):
+        """End what the checks left running: a later check or a teardown command may still need it, nothing else."""
+        leftovers, self._check_leftovers = self._check_leftovers, []
+        try:
+            for left in leftovers:
+                left.stop()
+        except BaseException:  # another Ctrl-C: no more waiting, but none stays
+            for left in leftovers:
+                left.kill()
+            raise
+
     def stage_verify(self):
-        ctx = self.ctx()
+        follows = True  # an interruption runs the teardown itself
+        try:
+            self._run_checks()
+            follows = "teardown" in self._wanted
+        finally:
+            if not follows or self._skip("teardown"):  # what a server writes as it ends belongs to this stage
+                self._stop_check_leftovers()
+
+    def _run_checks(self):
+        self._check_leftovers = []
+        ctx = {**self.ctx(), "left_running": self._check_leftovers}
         results = []
         started = now()
         for check in self.spec["verify"]:
@@ -911,6 +935,12 @@ class Run:
         return ran
 
     def stage_teardown(self):
+        try:
+            self._run_teardown()
+        finally:
+            self._stop_check_leftovers()  # also when it was cut: the archive moves the workspace next
+
+    def _run_teardown(self):
         ctx = self.ctx()
         results = []
         retry = "teardown,release,render,archive" if self.environment_profile else "teardown,render"
@@ -1210,6 +1240,7 @@ class Run:
     def stage_archive(self):
         """Move the workspace and harness config under the run dir so later workers cannot discover
         them; purge copied credentials; drop package caches; repoint evidence paths."""
+        self._stop_check_leftovers()  # a stop can come before the teardown began
         if self._setup_cut() and (self.state.get("teardown") or {}).get("status") != "ok" \
                 and not render.teardown_gone(self.state):
             self._purge_credentials()
@@ -1406,15 +1437,18 @@ class Run:
 
     def go(self, stages=None, keep_workspace=False):
         try:
-            state = self._go(stages, keep_workspace)
-        except BaseException:
             try:
-                self._sync_run_record()
-            except Exception as exc:  # preserve the original interruption/failure
-                self.log(f"[{self.run_id}] final run.json update failed: {exc}")
-            raise
-        self._sync_run_record()
-        return state
+                state = self._go(stages, keep_workspace)
+            except BaseException:
+                try:
+                    self._sync_run_record()
+                except Exception as exc:  # preserve the original interruption/failure
+                    self.log(f"[{self.run_id}] final run.json update failed: {exc}")
+                raise
+            self._sync_run_record()
+            return state
+        finally:
+            self._stop_check_leftovers()  # when no teardown followed the checks
 
     def _go(self, stages=None, keep_workspace=False):
         if self.spec.get("_cleanup_only") and not cleanup_only(stages):
@@ -1474,6 +1508,7 @@ class Run:
             wanted.remove("archive")
         if self.status("execute") in TERMINAL and not self.done("teardown") and "teardown" not in wanted:
             wanted.append("teardown")  # a crash between execute and teardown must still tear down
+        self._wanted = wanted
         for stage in STAGES:
             if stage not in wanted or self._skip(stage):
                 continue
