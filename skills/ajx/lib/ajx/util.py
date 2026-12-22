@@ -326,7 +326,7 @@ def _drained(readers, end, check):
 
 
 @contextmanager
-def _noted_stops():
+def noted_stops():
     """While a command runs in the main thread, a stop signal is only noted, and the caller raises it
     at a point of its own with the function this gives. An exception raised by a handler can land
     inside Popen and lose the process it just made, or in a weakref callback, where Python drops it.
@@ -381,7 +381,7 @@ def run_shell(cmd, cwd, timeout=600, env=None, shell=None):
 
     ajx does not collect the shell before the output is closed: while the shell is uncollected its
     pid, which is the group's id, cannot be reused, so the group signal can only reach this command."""
-    with _noted_stops() as raise_noted:
+    with noted_stops() as raise_noted:
         if threading.current_thread() is threading.main_thread():
             return _run_shell(cmd, cwd, timeout, env, shell, raise_noted)
         # In a pool thread a stop is passed on by request_stop(). A command started after the stop is

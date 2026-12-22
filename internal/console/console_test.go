@@ -1769,6 +1769,14 @@ func TestRecoveryOffersCleanupRetryAfterAnInterruptedCleanup(t *testing.T) {
 	if len(kept) != 1 || kept[0].(M)["stages"] != "teardown,release,render,archive" {
 		t.Fatalf("%v", kept)
 	}
+	left := recovery("", "demo-r1", M{"teardown": M{"status": "interrupted"}}, "unfinished", M{"status": "failed", "confirmed": false, "name": "ajx-box"})
+	if len(left) != 1 || left[0].(M)["stages"] != "release,render" || left[0].(M)["why"] != "Container ajx-box was not confirmed removed and may still run." {
+		t.Fatalf("%v", left)
+	}
+	if gone := recovery("", "demo-r1", M{"teardown": M{"status": "interrupted"}}, "unfinished",
+		M{"status": "released", "confirmed": true, "teardown_repeatable": false}); len(gone) != 0 {
+		t.Fatalf("a teardown whose container is removed cannot be retried: %v", gone)
+	}
 	if live := recovery("", "demo-r1", M{"teardown": M{"status": "running"}}, "unfinished", nil); len(live) != 0 {
 		t.Fatalf("a cleanup that is still running needs no retry: %v", live)
 	}
