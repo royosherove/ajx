@@ -60,6 +60,10 @@ elif mode in ("burst", "burst-holder"):              # one full pipe of output, 
     os.write(1, b"".join(b"%d\n" % n for n in range(11000)) + b"the last words")
     open(pids + ".written", "w").close()
     time.sleep(600)
+elif mode == "stop-and-end":                         # asks for the stop, and ends by itself at once
+    child(SLEEP, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    os.kill(os.getppid(), signal.SIGINT)
+    time.sleep(float(sys.argv[3]))
 elif mode == "holder-no-end":
     child(SLEEP, own_session=True)
     os.write(1, b"one\nno end")
@@ -253,6 +257,26 @@ class StreamingNeverWaitsForEverTest(unittest.TestCase):
         with mock.patch.object(util.subprocess, "Popen", side_effect=slow_launch):
             self.stopped_after_the_burst("burst", lambda: os.kill(os.getpid(), signal.SIGINT), late=0)
         self.assertEqual(self.lines(), self.BURST)
+
+    def test_a_stop_just_as_the_worker_ends_leaves_no_server_of_it(self):
+        self.addCleanup(signal.signal, signal.SIGINT, signal.signal(signal.SIGINT, signal.default_int_handler))
+        for lag in ("0", "0.01", "0.02", "0.04"):
+            with self.subTest(lag=lag), self.assertRaises(KeyboardInterrupt):
+                run_streaming([sys.executable, str(self.tmp / "worker.py"), "stop-and-end", str(self.pids), lag],
+                              self.tmp, self.tmp / "out.jsonl", self.tmp / "err.txt", timeout=300,
+                              reap_after_exit=False)
+        self.assertEqual(len(_pids(self.pids)), 8)
+        self.assertEqual(_gone(_pids(self.pids)), [])
+
+    def test_a_stop_during_a_launch_that_fails_is_still_a_stop(self):
+        self.addCleanup(signal.signal, signal.SIGINT, signal.signal(signal.SIGINT, signal.default_int_handler))
+
+        def fails(*args, **options):
+            os.kill(os.getpid(), signal.SIGINT)
+            raise FileNotFoundError("no such program")
+
+        with mock.patch.object(util.subprocess, "Popen", side_effect=fails), self.assertRaises(KeyboardInterrupt):
+            run_streaming(["x"], self.tmp, self.tmp / "out.jsonl", self.tmp / "err.txt", timeout=300)
 
     def test_all_the_worker_wrote_before_a_stop_of_a_parallel_run_is_recorded(self):
         util.clear_stop()

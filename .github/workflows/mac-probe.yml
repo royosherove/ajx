@@ -25,7 +25,7 @@ jobs:
       - name: The Python tests of a stopped worker
         run: |
           for i in 1 2 3; do python3 -I skills/ajx/tests/test_worker_stop.py || exit 1; done
-          python3 -I skills/ajx/tests/test_shell_timeout.py
+          python3 -I -m unittest discover -s skills/ajx/tests -p 'test_shell_timeout.py'
       - name: The Go tests of the worker's output, many times
         env:
           GOFLAGS: -mod=vendor

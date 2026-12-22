@@ -215,7 +215,7 @@ func RunStreaming(ctx context.Context, argv []string, cwd, outPath, errPath stri
 		join(o.Grace)
 	}
 	pr.Close()
-	<-readerDone // it still records what it has, a line without an end included
+	lastWrite(readerDone)
 
 	timedMu.Lock()
 	to := timedOut
@@ -226,6 +226,15 @@ func RunStreaming(ctx context.Context, argv []string, cwd, outPath, errPath stri
 		return res, ErrInterrupted
 	}
 	return res, nil
+}
+
+// lastWrite waits for a reader whose pipe is closed: it still records what it
+// has, a line without an end included. Only a line of gigabytes takes longer.
+func lastWrite(readerDone <-chan struct{}) {
+	select {
+	case <-readerDone:
+	case <-time.After(2 * time.Second):
+	}
 }
 
 func trimNewline(s string) string {
@@ -915,7 +924,7 @@ wait:
 	case <-time.After(o.Grace):
 	}
 	pr.Close()
-	<-readerDone // do not race capture writes with closing the output file
+	lastWrite(readerDone)
 	if lost != nil {
 		return result, lost
 	}

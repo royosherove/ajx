@@ -185,9 +185,17 @@ def run_streaming(argv, cwd, out_path, err_path, timeout, env=None, stdin_data=N
     A stop is noted, and raised only where the worker can be ended and its output kept: not inside the
     launch, which would lose the worker, and a further one does not cut the wait for the reader short.
     """
-    with noted_stops() as raise_noted:
-        check = raise_noted if threading.current_thread() is threading.main_thread() else check_stop
-        return _run_streaming(argv, cwd, out_path, err_path, timeout, env, stdin_data, grace, reap_after_exit, check)
+    result = None
+    try:
+        with noted_stops() as raise_noted:
+            check = raise_noted if threading.current_thread() is threading.main_thread() else check_stop
+            result = _run_streaming(argv, cwd, out_path, err_path, timeout, env, stdin_data, grace, reap_after_exit, check)
+    except BaseException:
+        if result:  # a stop just as the worker ended: nobody learns the pid, so what it left ends here
+            _killpg(result["pid"], signal.SIGTERM)
+            _killpg(result["pid"], signal.SIGKILL)
+        raise
+    return result
 
 
 def _run_streaming(argv, cwd, out_path, err_path, timeout, env, stdin_data, grace, reap_after_exit, check):
@@ -237,6 +245,7 @@ def _run_streaming(argv, cwd, out_path, err_path, timeout, env, stdin_data, grac
         except BaseException:
             if feed_fd is not None:
                 os.close(feed_fd)
+            check()  # a stop counts more than a launch that failed
             raise
         finally:
             for fd in (write_fd, feed_read):
