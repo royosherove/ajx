@@ -325,8 +325,9 @@ Where one action stands for more than one call in the code:
   more, only to word the refusal. `PyReadOpen`: `read_json` checks that the
   file exists and then opens it; the model has the open.
 - `GoRecheck`, `PyRecheck`: the lock call returns right after this check.
-- `LoadRun`: Go reads the run folder and `state.json`, and does so twice
-  (`inspectMatrix`, then `NewRun`); the first read can only refuse.
+- `LoadRun`: both read the run folder and `state.json`, and do so twice
+  (`inspectMatrix`, then `NewRun`; `refuse_output`, then `Run`); the first read
+  can only refuse.
 - `DetectInterrupted` in Go: stop the old worker, save, then save `interrupted`.
 - `LaunchWorker`: `Harness.Plan`, a save, then `Harness.Execute`. A save that
   fails stops before the worker starts, so the model can count a start that
