@@ -90,7 +90,9 @@ func inputsSince(out string, sp util.M) *spec.InputCheck {
 	if sp = trialOf(out, sp); sp == nil {
 		return nil
 	}
-	return runner.InputsSince(sp)
+	c := runner.InputsSince(sp)
+	c.NoteSaved(sp)
+	return c
 }
 
 func changedLine(changed string) string {
@@ -427,7 +429,7 @@ func statusDoc(path string, tail *int) (int, util.M, error) {
 	// null: this folder has no record to compare with, or its trial file is gone
 	doc["changed_since"], doc["unsure_since"] = nil, nil
 	if c := inputsSince(out, sp); c != nil && (c.Record != nil || len(c.Changed) > 0) {
-		doc["changed_since"], doc["unsure_since"] = strs(c.Changed), strs(c.Unsure)
+		doc["changed_since"], doc["unsure_since"] = strs(c.Changed), strs(c.UnsureLines())
 	}
 	doc["runs"] = runs
 	doc["cleanup_not_confirmed"] = cleanup

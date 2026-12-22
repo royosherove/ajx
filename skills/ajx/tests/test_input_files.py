@@ -85,7 +85,7 @@ class InputFilesTest(unittest.TestCase):
     def test_what_ajx_and_its_tools_write_is_no_change(self):
         self.edit('fixture_dir = "fixture"', 'fixture_dir = "."')
         self.run_matrix()
-        for name in (".git/index", ".ajx-console/server.json", "plugins/__pycache__/x.pyc", "run.log", ".DS_Store",
+        for name in (".git/index", ".ajx-console/server.json", "plugins/__pycache__/x.pyc", ".DS_Store",
                      "ajx-reports/p/other/index.html"):
             path = self.root / name
             path.parent.mkdir(parents=True, exist_ok=True)
@@ -110,7 +110,7 @@ class InputFilesTest(unittest.TestCase):
         self.run_matrix()
         since = self.since()
         self.assertEqual((since.changed, since.unsure),
-                         ([], ["made/count.txt (changed while the trial's commands ran)"]))
+                         ([], ["made/count.txt (changed while the attempts ran)"]))
         self.run_matrix()
         os.utime(self.root / "made" / "count.txt", (1, 1))   # written at another time: by the person
         self.assertEqual(self.since().changed, ["made/count.txt (changed)"])
@@ -145,10 +145,85 @@ class InputFilesTest(unittest.TestCase):
         self.edit("timeout_seconds = 60", "timeout_seconds = 60\nrepetitions = 2")
         self.assertEqual((self.since().changed, self.since().unsure_lines()), ([], []))
         key.unlink()   # `git clean`: another key could not tell a changed value from the same one
-        self.assertEqual(self.since().changed, [])
-        self.assertIn("compared with is gone", self.since().unsure_lines()[0])
+        self.assertIn("is gone from .ajx-console", self.since().changed[0])
+        for kwargs in ({"dry_run": True}, {}, {}):   # and no refused run makes it forget
+            with self.assertRaisesRegex(specmod.SpecError, "is gone from .ajx-console"):
+                self.run_matrix(**kwargs)
         self.trial.write_text(original)
-        self.assertEqual(self.since().unsure_lines(), [])   # the very same trial file needs no key
+        self.assertEqual(self.since().changed, [])   # the very same trial file needs no key
+        self.run_matrix()
+
+    def test_a_cell_that_comes_back_is_still_compared(self):
+        one = self.trial.read_text()
+        two = one + '\n[[cells]]\nid = "b"\nharness = "console-demo"\nenv = { FLAG = "yes" }\n'
+        self.trial.write_text(two)
+        self.run_matrix()
+        self.trial.write_text(one)
+        self.run_matrix()
+        self.trial.write_text(two.replace('"yes"', '"no"'))
+        self.assertEqual(self.since().changed, ["the [env] values of b (changed)"])
+
+    def test_starting_files_count_whatever_their_name_and_age(self):
+        (self.root / "fixture" / "__init__.py").touch()   # made in the very moment the run starts
+        (self.root / "fixture" / "old.log").write_text("1\n")
+        self.run_matrix()
+        self.assertEqual((self.since().changed, self.since().unsure), ([], []))
+        (self.root / "fixture" / "new.log").write_text("x")
+        (self.root / "fixture" / "old.log").write_text("1\n2\n")
+        self.assertEqual(self.since().changed, ["fixture/new.log (new)", "fixture/old.log (changed)"])
+
+    def test_a_secret_file_has_no_plain_digest(self):
+        pin = self.root / "fixture" / ".env"
+        pin.write_text("PIN=1234\n")
+        self.run_matrix()
+        saved = (self.out / inputfiles.INPUTS_FILE).read_text()
+        self.assertNotIn(hashlib.sha256(b"PIN=1234\n").hexdigest(), saved)
+        self.assertEqual((self.since().changed, self.since().unsure), ([], []))
+        pin.write_text("PIN=1235\n")
+        self.assertEqual(self.since().changed, ["fixture/.env (changed)"])
+        (self.root / ".ajx-console" / "settings.key").unlink()
+        self.assertEqual(self.since().unsure, ["fixture/.env (its key is gone from .ajx-console)"])
+
+    def test_a_file_changed_before_the_first_check_does_not_block_the_folder(self):
+        self.edit('[[setup]]\nrun = "true"', '[[setup]]\nrun = "(sleep 0.3; echo 1 > $AJX_TRIAL_DIR/state.db) >/dev/null 2>&1 & true"')
+        (self.root / "state.db").write_text("0\n")
+        with mock.patch.dict(os.environ, {"AJX_DEMO_PACE": "0.2"}):
+            self.run_matrix()
+        self.assertEqual((self.since().changed, self.since().unsure), ([], ["state.db (changed while the attempts ran)"]))
+        (self.out / "runs" / "demo-r1" / "verify.json").unlink()   # stopped in a check: no verdict yet
+        (self.root / "expected.csv").write_text("NEVER\n")
+        self.assertEqual(self.since().changed, [])
+
+    def test_ajx_writes_again_where_a_recorded_file_was(self):
+        exported = self.root / "fixture" / "report.html"
+        exported.write_text("old")
+        self.run_matrix()
+        inputfiles.note_own_files(specmod.load(self.trial, cleanup_only=True), [exported])
+        exported.write_text("new")
+        self.assertEqual((self.since().changed, self.since().unsure), ([], []))
+
+    def test_a_big_file_does_not_switch_the_comparison_off(self):
+        with mock.patch.object(inputfiles, "MAX_WHOLE", 20):
+            (self.root / "big.bin").write_text("x" * 50)
+            self.run_matrix()
+            self.assertEqual((self.since().changed, self.since().unsure), ([], []))
+            os.utime(self.root / "big.bin", (1, 1))
+            self.assertEqual(self.since().unsure, ["big.bin (too big to compare whole; its time changed)"])
+            (self.root / "big.bin").write_text("y" * 50)
+            (self.root / "expected.csv").write_text("NEVER\n")
+            self.assertEqual(self.since().changed, ["big.bin (changed)", "expected.csv (changed)"])
+
+    def test_a_damaged_record_is_no_crash(self):
+        self.run_matrix()
+        path = self.out / inputfiles.INPUTS_FILE
+        good = json.loads(path.read_text())
+        for name in good:
+            for bad in (None, 5, "x", [None, 5], {"trial": None}, {"trial": {"expected.csv": None}}, {"cells": 5}):
+                path.write_text(json.dumps({**good, name: bad}))
+                self.since()
+        for text in ("", "[]", "{", '{"files": 5}'):
+            path.write_text(text)
+            self.assertEqual(self.since().changed, [])
 
     def test_a_folder_of_an_older_ajx_is_said_once_and_compared_from_then_on(self):
         self.run_matrix()

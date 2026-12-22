@@ -5,6 +5,7 @@ import (
 	"math"
 	"strconv"
 	"strings"
+	"time"
 	"unicode"
 
 	"github.com/royosherove/ajx/internal/util"
@@ -64,6 +65,9 @@ func Repr(v any) string {
 func PyStr(v any) string {
 	if s, ok := v.(string); ok {
 		return s
+	}
+	if at, ok := v.(time.Time); ok { // str(date), where repr() names the type
+		return DatesAsText(at).(string)
 	}
 	return Repr(v)
 }

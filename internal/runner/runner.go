@@ -36,9 +36,9 @@ import (
 	"sort"
 	"strconv"
 	"strings"
-	"time"
 
 	"github.com/royosherove/ajx/internal/agentconfig"
+	"github.com/royosherove/ajx/internal/spec"
 	"github.com/royosherove/ajx/internal/util"
 )
 
@@ -112,54 +112,21 @@ var TaskInputKeys = []string{"materials", "fixture_dir", "human", "identity_cmd"
 // TaskInputs is what attempts were checked and started with: the [[verify]]
 // checks, lifecycle commands and task conditions. Recorded in matrix-plan.json
 // so resuming cannot attribute old evidence to different checks or commands.
-func TaskInputs(spec M) M {
-	out := M{"verify": spec["verify"], "setup": spec["setup"], "preflight": spec["preflight"],
-		"teardown": spec["teardown"]}
-	task := util.MapOr(spec["task"])
+func TaskInputs(sp M) M {
+	out := M{"verify": sp["verify"], "setup": sp["setup"], "preflight": sp["preflight"],
+		"teardown": sp["teardown"]}
+	task := util.MapOr(sp["task"])
 	for _, k := range TaskInputKeys {
 		out[k] = task[k]
 	}
 	// Relative to the trial folder, so moving both keeps the record equal.
 	if fixture := util.S(out["fixture_dir"]); fixture != "" {
-		if rel, err := filepath.Rel(filepath.Dir(util.S(spec["path"])), fixture); err == nil {
+		if rel, err := filepath.Rel(filepath.Dir(util.S(sp["path"])), fixture); err == nil {
 			out["fixture_dir"] = rel
 		}
 	}
 	// Values JSON cannot hold (TOML dates and times) are recorded as Python's str() of them.
-	return util.MapOr(datesAsText(out))
-}
-
-// datesAsText is json.loads(json.dumps(v, default=str)) for TOML dates and times.
-func datesAsText(v any) any {
-	switch t := v.(type) {
-	case M:
-		out := make(M, len(t))
-		for k, x := range t {
-			out[k] = datesAsText(x)
-		}
-		return out
-	case []any:
-		out := make([]any, len(t))
-		for i, x := range t {
-			out[i] = datesAsText(x)
-		}
-		return out
-	case time.Time:
-		frac := ""
-		if us := t.Nanosecond() / 1000; us != 0 {
-			frac = fmt.Sprintf(".%06d", us)
-		}
-		switch t.Location().String() {
-		case "date-local":
-			return t.Format("2006-01-02")
-		case "time-local":
-			return t.Format("15:04:05") + frac
-		case "datetime-local":
-			return t.Format("2006-01-02 15:04:05") + frac
-		}
-		return t.Format("2006-01-02 15:04:05") + frac + t.Format("-07:00")
-	}
-	return v
+	return util.MapOr(spec.DatesAsText(out))
 }
 
 var contractCellKeys = []string{"harness", "model", "effort", "config", "auth", "args", "runner", "environment",

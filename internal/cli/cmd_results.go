@@ -108,6 +108,9 @@ func resultsDoc(path string) (int, util.M, error) {
 	if changed := util.List(status["changed_since"]); len(changed) > 0 {
 		doc["changed_since"] = changed
 	}
+	if unsure := util.List(status["unsure_since"]); len(unsure) > 0 {
+		doc["unsure_since"] = unsure
+	}
 	if isFile(filepath.Join(out, "index.html")) {
 		doc["index"] = "index.html"
 	}
@@ -250,6 +253,9 @@ func cmdResults(ns *Namespace) (int, error) {
 	}
 	if changed := util.Strings(doc["changed_since"]); len(changed) > 0 {
 		outln(changedLine(spec.InputList(changed)))
+	}
+	for _, line := range util.Strings(doc["unsure_since"]) {
+		outln(line)
 	}
 	for _, line := range util.Strings(doc["cleanup_not_confirmed"]) {
 		outln("cleanup not confirmed: " + line)

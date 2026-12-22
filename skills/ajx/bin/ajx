@@ -753,6 +753,8 @@ def cmd_status(args):
               "(with an environment profile: --stages teardown,release,render,archive)")
     trial = _trial_of(out, spec)
     since = runner.inputs_since(trial) if trial else None
+    if since and since.started and since.saved:   # `ajx status trial.toml > status.txt`: not an input file
+        inputfiles.note_own_files(trial, since.saved)
     if since and since.changed:
         print(_changed_line(inputfiles.listing(since.changed)))
     for line in since.unsure_lines() if since else []:

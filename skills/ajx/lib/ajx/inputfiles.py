@@ -16,21 +16,21 @@ import json
 import os
 import secrets
 import stat
-import tempfile
 import time
 import tomllib
 from pathlib import Path
 
 from . import spec as specmod
-from .util import parse_ts, read_json, write_json
+from .util import now, parse_ts, read_json, write_json
 
 INPUTS_FILE = "input-files.json"
-MAX_FILES, MAX_BYTES = 100000, 1 << 30   # the most one folder may hold to be compared
+# the most files one folder may hold to be compared, and how much of it is read whole: one file, and all together
+MAX_FILES, MAX_WHOLE, MAX_BYTES = 100000, 64 << 20, 1 << 30
 CHANGED_SINCE = "Changed since these runs:"
 CHANGED_SINCE_HELP = ("The results are from before that change, and the worker or a check may depend on it. "
                       "To check today's files and settings, run in a new output directory.")
 _STARTED = time.time()
-_MARKS = {}   # path -> (size, mtime, mark): one process reads an unchanged file once
+_MARKS = {}   # (path, read whole) -> (stats, mark): one process reads an unchanged file once
 
 
 class InputCheck:
@@ -43,6 +43,7 @@ class InputCheck:
         self.record = None    # the record the attempts were made with
         self.started = False  # the output folder holds attempts
         self.now = {}
+        self.saved = []       # files this command's own output goes to
 
     def unsure_lines(self):
         """The sentences for what ajx cannot tell."""
@@ -57,9 +58,18 @@ class InputCheck:
         """Write the record. With one already there, its files stay what the recorded attempts were made
         with; only ajx's own files are added. The settings are those of today: a changed one was refused
         before."""
-        record = {**self.now, "settings": _settings_record(spec, True)}
+        secret = any(_secret_file(name) for files in self.now["files"].values() for name in files or {})
+        keyed = _dict(_dict(self.record).get("settings")).get("key")   # by a cell that is out of the plan today
+        settings, key = _settings_record(spec, True, secret or bool(keyed))
+        record = {**self.now, "settings": settings}
         if self.record is not None:
-            record["files"] = self.record["files"]
+            record.update({name: self.record.get(name) for name in ("files", "opened", "recorded_at")})
+            # A cell that is out of the plan today can come back.
+            settings["cells"] = {**_dict(_dict(self.record.get("settings")).get("cells")), **settings["cells"]}
+        elif secret:
+            record["files"] = {label: files and {
+                name: mark if not _secret_file(name) else _seal(key, name, mark) if key else "keyed"
+                for name, mark in files.items()} for label, files in record["files"].items()}
         write_json(Path(spec["trial"]["output_dir"]) / INPUTS_FILE, record)
 
 
@@ -84,17 +94,38 @@ def _hash_file(path, limit=None):
     return h.hexdigest(), read
 
 
-def _mark(path, info):
-    """What is recorded of a file: its content's sha256 and size, and whether it can be executed."""
+def _changed_at(info):
+    """When the file's content, name or mode last changed: a copy or an unpacked archive can carry an old
+    modification time."""
+    return max(info.st_mtime, info.st_ctime)
+
+
+def _hash_ends(path, size):
+    h = hashlib.sha256()
+    with open(path, "rb") as fh:
+        for at in (0, max(0, size - (1 << 20))):
+            fh.seek(at)
+            h.update(fh.read(1 << 20))
+    return h.hexdigest()
+
+
+def _mark(path, info, whole):
+    """What is recorded of a file: its content's sha256 and size, and whether it can be executed. Of a file
+    too big to read each time it is "part", the sha256 of its two ends, the size and the modification time."""
     executable = " x" if info.st_mode & 0o111 else ""
-    old = _MARKS.get(path)
-    if not old or old[:2] != (info.st_size, info.st_mtime_ns):
+    stats = (info.st_size, info.st_mtime_ns, info.st_ctime_ns)
+    old = _MARKS.get((path, whole))
+    if not old or old[0] != stats:
         try:
-            digest, size = _hash_file(path)
+            if whole:
+                digest, size = _hash_file(path)
+                text = f"{digest} {size}"
+            else:
+                text = f"part {_hash_ends(path, info.st_size)} {info.st_size} {info.st_mtime_ns}"
         except OSError:
             return "unreadable"
-        old = _MARKS[path] = (info.st_size, info.st_mtime_ns, f"{digest} {size}")
-    return old[2] + executable
+        old = _MARKS[path, whole] = (stats, text)
+    return old[1] + executable
 
 
 def _log_file(name):
@@ -146,10 +177,11 @@ def _tree(spec, root, skip):
                     continue
                 if not stat.S_ISREG(info.st_mode):
                     continue
-                total += info.st_size
-                if total > MAX_BYTES or len(files) >= MAX_FILES:
+                if len(files) >= MAX_FILES:
                     return False
-                files[key] = _mark(target, info)
+                whole = info.st_size <= MAX_WHOLE and total + info.st_size <= MAX_BYTES
+                total += info.st_size if whole else 0
+                files[key] = _mark(target, info, whole)
                 seen[key] = (target, info)
             return True
         finally:
@@ -191,18 +223,20 @@ def _settings_key(trial_file, create):
 
     if read() or not create:
         return read()
-    tmp = None
     try:
         folder.mkdir(mode=0o700, exist_ok=True)
-        fd, tmp = tempfile.mkstemp(dir=folder, prefix=".settings.", suffix=".tmp")   # readable by its owner only
+        try:
+            fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        except FileExistsError:
+            for _ in range(10):   # another run is writing it now
+                time.sleep(0.02)
+                if read():
+                    return read()
+            fd = os.open(path, os.O_WRONLY | os.O_TRUNC)   # damaged: no digest can be tested with it
         with os.fdopen(fd, "w", encoding="ascii") as fh:
             fh.write(secrets.token_hex(32) + "\n")
-        os.link(tmp, path)
     except OSError:
-        pass   # another run was first: its key is read below
-    finally:
-        if tmp:
-            Path(tmp).unlink(missing_ok=True)
+        return ""
     return read()
 
 
@@ -210,10 +244,11 @@ def _keyed_digest(key, text):
     return hmac.new(key.encode(), text.encode("utf-8", "surrogatepass"), "sha256").hexdigest()
 
 
-def _settings_record(spec, create):
-    """What is kept of the settings: that one is set, and its keyed digest."""
+def _settings_record(spec, create, used=False):
+    """(what is kept of the settings: that one is set, and its keyed digest; the key). used: something else
+    needs a key."""
     settings = _settings(spec)
-    used = any(v is not None for values in settings.values() for v in values.values())
+    used = used or any(v is not None for values in settings.values() for v in values.values())
     key = _settings_key(Path(spec["path"]).resolve(), create) if used else ""
 
     def tag(name, value):
@@ -222,32 +257,35 @@ def _settings_record(spec, create):
         text = json.dumps(value, ensure_ascii=False, sort_keys=True, default=str)
         return _keyed_digest(key, f"{name}\0{text}") if key else "set"
 
-    return {"key": _keyed_digest(key, "key") if key else None,
-            "cells": {cell: {name: tag(name, v) for name, v in values.items()} for cell, values in settings.items()}}
+    return {"key": _keyed_digest(key, "key") if key else None, "trial_sha256": spec["sha256"],
+            "cells": {cell: {name: tag(name, v) for name, v in values.items()} for cell, values in settings.items()}}, key
 
 
-def _compare_settings(c, spec, same_file):
-    """Adds the settings that changed. same_file: trial.toml is, byte for byte, the one the last run read."""
-    if same_file:
-        return
-    saved, now = _dict(c.record.get("settings")), _settings_record(spec, False)
-    comparable = saved.get("key") is not None and saved["key"] == now["key"]
+def _compare_settings(c, spec):
+    """Adds the settings that changed."""
+    saved = _dict(c.record.get("settings"))
+    if saved.get("trial_sha256") == spec["sha256"]:
+        return   # the trial file is, byte for byte, the one the last run read
+    today, unknown = _settings_record(spec, False)[0], False
+    comparable = saved.get("key") is not None and saved["key"] == today["key"]
     cells = _dict(saved.get("cells"))
     for name, words in SETTINGS:
         changed = []
         for cell in sorted(cells):
-            if cell not in now["cells"]:
+            if cell not in today["cells"]:
                 continue
-            was, is_ = _dict(cells[cell]).get(name), now["cells"][cell][name]
+            was, is_ = _dict(cells[cell]).get(name), today["cells"][cell][name]
             if was is None and is_ is None:
                 continue
             if was is None or is_ is None or comparable and was != is_:
                 changed.append(cell)
             elif not comparable:
-                c.unknown = (f"the key that {words} are compared with is gone from .ajx-console, and the trial file "
-                             "changed")
+                unknown = True
         if changed:
             c.changed.append(f"{words} of {'+'.join(changed)} (changed)")
+    if unknown:
+        c.changed.append(f"{Path(spec['path']).name} (changed, and the key to compare its [env], [adapters] and [runner] "
+                         "with is gone from .ajx-console)")
 
 
 def _saved_outputs():
@@ -269,14 +307,14 @@ def check(spec):
     c = InputCheck()
     try:
         record = _dict(read_json(out / INPUTS_FILE, {}))
-    except (OSError, ValueError):
+    except (OSError, ValueError, RecursionError):
         record = {}
     c.started = any((out / "runs").glob("*/state.json"))
     if c.started and _dict(record.get("files")):
         c.record = record
     trial_file = str(Path(spec["path"]).resolve())
     base = os.path.dirname(trial_file)
-    own = {os.path.realpath(os.path.join(base, p)) for p in record.get("ajx_files") or [] if isinstance(p, str)}
+    own = {os.path.realpath(os.path.join(base, p)) for p in _texts(record.get("ajx_files"))}   # files ajx wrote
     outputs = _saved_outputs()
 
     def skip_but(folder):
@@ -285,6 +323,7 @@ def check(spec):
                 return True
             if any(os.path.samestat(o, info) for o in outputs):
                 own.add(real)
+                c.saved.append(real)
                 return True
             return False
         return skip
@@ -295,71 +334,122 @@ def check(spec):
         fixture = str(Path(fixture).resolve())
         if not specmod._inside(fixture, base):
             roots.append(("fixture", fixture, base))
-    files, windows = {}, None
+    files, opened, times = {}, [], None
     for label, root, other in roots:
-        now, seen = _tree(spec, root, skip_but(other))
-        if now is not None and c.record is None:
-            for key, (path, info) in seen.items():
-                # A log that was opened for this very run (`ajx run | tee run.log`) is not an input.
-                if info.st_mtime > _STARTED - 2 and (_log_file(os.path.basename(path)) or not info.st_size):
-                    del now[key]
-        files[label] = now
-        if c.record is None:
-            continue
-        where = _key(os.path.relpath(root, base))
-        was = c.record["files"].get(label)
-        if not isinstance(was, dict):
-            c.unknown = (f"ajx compares a folder of up to 100000 files and 1 GB, and {root} held more when these "
-                         "attempts were made")
-            continue
-        if now is None:
-            c.changed.append(f"{where} (holds more files than ajx can compare)")
-            continue
-
-        def written(key):   # while a check or another command of the trial ran
-            nonlocal windows
-            if windows is None:
-                windows = _command_times(out)
-            return key in seen and any(a <= seen[key][1].st_mtime <= b for a, b in windows)
-
-        held = set()   # the folders that held files
-        for key in was:
-            folder = os.path.dirname(key)
-            while folder and folder not in held:
-                held.add(folder)
-                folder = os.path.dirname(folder)
-        for key in sorted(was.keys() | now.keys()):
-            name = os.path.normpath(os.path.join(where, key))
-            log = _log_file(os.path.basename(key))
-            if key not in now:
-                c.changed.append(f"{name} (gone)")
-            elif key in was:
-                if was[key] == now[key] or _other_trial(key, seen):
-                    continue
-                if log and key in seen and _grown(was[key], seen[key][0]):
-                    c.unsure.append(f"{name} (longer)")
-                elif was[key].removesuffix(" x") != now[key].removesuffix(" x") and written(key):
-                    c.unsure.append(f"{name} (changed while the trial's commands ran)")
-                else:
-                    c.changed.append(f"{name} (changed)")
-            elif not log and not _other_trial(key, seen):
-                if written(key):
-                    continue   # a check or another command of the trial wrote it
-                starting = (fixture and specmod._inside(os.path.join(root, key), fixture)
-                            and not specmod._inside(base, fixture))   # a starting file
-                if starting or _in_held_folder(key, held):
-                    c.changed.append(f"{name} (new)")
-                else:
-                    c.unsure.append(f"{name} (new)")
+        files[label], seen = _tree(spec, root, skip_but(other))
+        if c.record is not None:
+            times = times or _CommandTimes(out, c.record.get("recorded_at"))
+            _compare_files(c, label, root, files[label], seen, base, fixture, own, times)
+        elif label == "trial":
+            # Opened for this very run (`ajx run | tee run.log`): it grows while the run goes.
+            opened = [key for key, (_, info) in sorted(seen.items()) if "/" not in key and info.st_mtime > _STARTED - 2
+                      and (_log_file(key) or not info.st_size)]
     if c.record is not None:
-        try:
-            plan = _dict(read_json(out / "matrix-plan.json", {}))
-        except (OSError, ValueError):
-            plan = {}
-        _compare_settings(c, spec, plan.get("trial_sha256") == spec["sha256"])
-    c.now = {"schema_version": 1, "files": files,
+        _compare_settings(c, spec)
+    c.now = {"schema_version": 1, "recorded_at": now(), "files": files, "opened": opened,
              "ajx_files": sorted(_key(os.path.relpath(p, base)) for p in own)}
     return c
+
+
+def _compare_files(c, label, root, today, seen, base, fixture, own, times):
+    where = _key(os.path.relpath(root, base))
+    was = c.record["files"].get(label)
+    if not isinstance(was, dict):
+        c.unknown = (f"ajx compares a folder of up to {MAX_FILES} files, and {root} held more when these attempts "
+                     "were made")
+        return
+    if today is None:
+        c.changed.append(f"{where} (holds more files than ajx can compare)")
+        return
+    held = set()   # the folders that held files
+    for key in was:
+        folder = os.path.dirname(key)
+        while folder and folder not in held:
+            held.add(folder)
+            folder = os.path.dirname(folder)
+    secret = _settings_key(os.path.join(base, "x"), False)
+    if not secret or _dict(c.record.get("settings")).get("key") != _keyed_digest(secret, "key"):
+        secret = ""
+    opened = set(_texts(c.record.get("opened")))
+    for key in sorted(was.keys() | today.keys()):
+        then, there = key in was, key in today
+        old, mark = str(was.get(key) or ""), today.get(key, "")
+        name = os.path.normpath(os.path.join(where, key))
+        if there and old.startswith("keyed"):
+            if not secret:
+                c.unsure.append(f"{name} (its key is gone from .ajx-console)")
+                continue
+            mark = _seal(secret, key, mark)
+        if then and there and mark == old:
+            continue
+        path = os.path.join(root, key)
+        starting = bool(fixture) and specmod._inside(path, fixture)
+        only = starting and not specmod._inside(base, fixture)   # a folder of starting files and nothing else
+        real, info = seen.get(key, (path, None))
+        if not there and os.path.realpath(path) in own or there and _other_trial(real):
+            continue   # ajx writes there now, or it belongs to another trial
+        at = _changed_at(info) if there else _folder_time(path)
+        content = not then or not there or old.removesuffix(" x") != mark.removesuffix(" x")
+        by_command = content and times.during(at)
+        before_checks = content and not starting and label == "trial" and times.before_checks(at)
+        log = _log_file(os.path.basename(key)) and not only
+        what = "new" if not then else "changed" if there else "gone"
+        if then and there and key in opened and _grown(old, real):
+            if not log:
+                c.unsure.append(f"{name} (longer)")
+        elif then and there and log and _grown(old, real):
+            c.unsure.append(f"{name} (longer)")
+        elif then and there and _same_ends(old, mark):
+            c.unsure.append(f"{name} (too big to compare whole; its time changed)")
+        elif not then and by_command:
+            pass   # a check or another command of the trial wrote it
+        elif by_command or before_checks:
+            c.unsure.append(f"{name} ({what} while the attempts ran)")
+        elif then or only or not log and _in_held_folder(key, held):
+            c.changed.append(f"{name} ({what})")
+        else:
+            c.unsure.append(f"{name} ({what})")
+
+
+def _texts(value):
+    return [v for v in value if isinstance(v, str)] if isinstance(value, list) else []
+
+
+def _folder_time(path):
+    """When the folder that held path last changed."""
+    folder = os.path.dirname(path)
+    while True:
+        try:
+            return os.stat(folder).st_mtime
+        except OSError:
+            if folder == os.path.dirname(folder):
+                return 0
+            folder = os.path.dirname(folder)
+
+
+def _same_ends(a, b):
+    """One of the marks is of a file read in part, and as far as they can be compared they agree."""
+    x, y = a.split(), b.split()
+    if len(x) < 2 or len(y) < 2 or "part" not in (x[0], y[0]):
+        return False
+    if x[0] == y[0]:
+        return len(x) >= 4 and len(y) >= 4 and x[1:3] == y[1:3] and x[3] != y[3]
+    if x[0] == "part":
+        x, y = y, x
+    return len(y) >= 4 and x[1] == y[2]
+
+
+def _secret_file(key):
+    """By its name a file that may hold a password or token. A plain digest of a short one could be guessed,
+    so its digest is keyed like a setting's."""
+    name = key[key.rfind("/") + 1:].lower()
+    return (any(part in name for part in ("secret", "token", "passw", "credential", ".key", ".pem", "netrc", "npmrc",
+                                          "pypirc"))
+            or name == "auth.json" or name.startswith(".env.") or name.endswith(".env"))
+
+
+def _seal(secret, name, mark):
+    return "keyed " + _keyed_digest(secret, f"file\0{name}\0{mark}")
 
 
 def note_own_files(spec, paths):
@@ -371,7 +461,7 @@ def note_own_files(spec, paths):
         if record:
             base = Path(spec["path"]).resolve().parent
             own = [_key(os.path.relpath(os.path.realpath(p), base)) for p in paths]
-            write_json(path, {**record, "ajx_files": sorted({*(record.get("ajx_files") or []), *own})})
+            write_json(path, {**record, "ajx_files": sorted({*_texts(record.get("ajx_files")), *own})})
     except (OSError, ValueError, TypeError):
         pass   # a missing note only means one more file is named
 
@@ -389,16 +479,16 @@ def _in_held_folder(key, held):
     return False
 
 
-def _other_trial(key, seen):
+def _other_trial(path):
     """Whether the file is the trial file of another trial: the person, or ajx itself for one more attempt,
     edits it for that trial."""
-    if not key.endswith(".toml") or key not in seen:
+    if not path.endswith(".toml"):
         return False
     try:
-        raw = tomllib.loads(Path(seen[key][0]).read_text(encoding="utf-8"))
+        raw = tomllib.loads(Path(path).read_text(encoding="utf-8"))
     except (OSError, ValueError, RecursionError):
         return False
-    return isinstance(raw.get("trial"), dict) and bool(raw.get("cells"))
+    return isinstance(raw.get("trial"), dict) and "cells" in raw
 
 
 def _grown(mark, path):
@@ -410,30 +500,52 @@ def _grown(mark, path):
         return False
 
 
-def _command_times(out):
-    """The times in which the recorded attempts ran the trial's own commands and checks. A file's time can lag
-    the clock by a kernel tick or two, and the recorded times are cut to the millisecond."""
-    times = []
+class _CommandTimes:
+    """The times in which the recorded attempts ran the trial's own commands and checks, and the time from the
+    record to the first check. A file's time can lag the clock by a kernel tick or two, and the recorded times
+    are cut to the millisecond."""
 
-    def load(path):
+    def __init__(self, out, recorded_at):
+        self.windows, self.first_verify = [], None   # None: no attempt has a verdict
+        self.recorded = self._time(recorded_at)
+        for run in (out / "runs").glob("*"):
+            if (run / "verify.json").exists():
+                window = _dict(_dict(self._load(run / "verify.json")).get("window"))
+                self._add(window.get("start"), window.get("end"))
+                start = self._time(window.get("start")) or 0
+                self.first_verify = start if self.first_verify is None else min(start, self.first_verify)
+            for name in ("preflight.json", "setup.json", "teardown.json"):
+                results = self._load(run / name)
+                for res in results if isinstance(results, list) else []:
+                    self._add(_dict(res).get("started_at"), _dict(res).get("stopped_at"))
+
+    @staticmethod
+    def _load(path):
         try:
             return read_json(path, None)
-        except (OSError, ValueError):
+        except (OSError, ValueError, RecursionError):
             return None
 
-    def add(start, end):
+    @staticmethod
+    def _time(text):
         try:
-            times.append((parse_ts(start).timestamp() - 0.025, parse_ts(end).timestamp() + 0.001))
+            return parse_ts(text).timestamp()
         except (AttributeError, TypeError, ValueError, OverflowError):
-            pass
+            return None
 
-    for run in (out / "runs").glob("*"):
-        window = _dict(_dict(load(run / "verify.json")).get("window"))
-        add(window.get("start"), window.get("end"))
-        for name in ("preflight.json", "setup.json", "teardown.json"):
-            for res in load(run / name) or []:
-                add(_dict(res).get("started_at"), _dict(res).get("stopped_at"))
-    return times
+    def _add(self, start, end):
+        start, end = self._time(start), self._time(end)
+        if start is not None and end is not None:
+            self.windows.append((start - 0.025, end + 0.001))
+
+    def during(self, at):
+        return any(a <= at <= b for a, b in self.windows)
+
+    def before_checks(self, at):
+        """at is after the record was made and before any check that gave a verdict: every verdict is about the
+        file as it was after that."""
+        return (self.recorded is not None and at >= self.recorded - 0.025
+                and (self.first_verify is None or at < self.first_verify))
 
 
 def listing(names):

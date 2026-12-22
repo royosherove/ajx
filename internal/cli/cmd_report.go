@@ -16,7 +16,6 @@ import (
 	"github.com/royosherove/ajx/internal/demo"
 	"github.com/royosherove/ajx/internal/export"
 	"github.com/royosherove/ajx/internal/render"
-	"github.com/royosherove/ajx/internal/runner"
 	"github.com/royosherove/ajx/internal/spec"
 	"github.com/royosherove/ajx/internal/util"
 )
@@ -33,7 +32,7 @@ func cmdReport(ns *Namespace) (int, error) {
 	}
 	jsonMode := ns.Bool("json")
 	out := util.S(util.Get(sp, "trial", "output_dir"))
-	since := runner.InputsSince(sp).Changed
+	since := inputsSince(out, sp).Changed
 	changed := spec.InputList(since)
 	var rendered []any
 	for _, d := range runDirs(out) {

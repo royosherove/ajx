@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"io"
 	"io/fs"
@@ -14,6 +15,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 	"unicode"
 	"unicode/utf8"
@@ -40,8 +42,13 @@ import (
 // InputsFile is the record's name in the output folder.
 const InputsFile = "input-files.json"
 
-// The most one folder may hold to be compared. Variables for tests.
-var maxInputFiles, maxInputBytes = 100000, int64(1 << 30)
+// The most files one folder may hold to be compared, and how much of it is read
+// whole: one file, and all together.
+const (
+	maxInputFiles = 100000
+	maxWholeFile  = 64 << 20
+	maxInputBytes = 1 << 30
+)
 
 var processStart = time.Now()
 
@@ -53,6 +60,7 @@ type InputCheck struct {
 	Record  M        // the record the attempts were made with, nil when there is none
 	Started bool     // the output folder holds attempts
 	now     M
+	saved   []string // files this command's own output goes to
 }
 
 type inputFile struct {
@@ -78,39 +86,82 @@ func inputKey(name string) string {
 	return b.String()
 }
 
+type markKey struct {
+	path  string
+	whole bool
+}
+
 type markEntry struct {
-	size, mtime int64
-	mark        string
+	size    int64
+	changed time.Time
+	mark    string
 }
 
 var (
 	marksMu sync.Mutex
-	marks   = map[string]markEntry{} // one process reads an unchanged file once: a console asks again and again
+	marks   = map[markKey]markEntry{} // one process reads an unchanged file once: a console asks again and again
 )
 
+// changedAt is when the file's content, name or mode last changed: a copy or
+// an unpacked archive can carry an old modification time.
+func changedAt(info fs.FileInfo) time.Time {
+	at := info.ModTime()
+	if st, ok := info.Sys().(*syscall.Stat_t); ok {
+		ts := changeTime(st)
+		if c := time.Unix(ts.Unix()); c.After(at) {
+			at = c
+		}
+	}
+	return at
+}
+
 // fileMark is what is recorded of a file: its content's sha256 and size, and
-// whether it can be executed.
-func fileMark(path string, info fs.FileInfo) string {
+// whether it can be executed. Of a file too big to read each time it is "part",
+// the sha256 of its two ends, the size and the modification time.
+func fileMark(path string, info fs.FileInfo, whole bool) string {
 	exec := ""
 	if info.Mode()&0o111 != 0 {
 		exec = " x"
 	}
-	key := markEntry{size: info.Size(), mtime: info.ModTime().UnixNano()}
+	key, now := markKey{path, whole}, markEntry{size: info.Size(), changed: changedAt(info)}
 	marksMu.Lock()
-	old, ok := marks[path]
+	old, ok := marks[key]
 	marksMu.Unlock()
-	if ok && old.size == key.size && old.mtime == key.mtime {
+	if ok && old.size == now.size && old.changed.Equal(now.changed) {
 		return old.mark + exec
 	}
-	sum, n, err := hashFile(path, -1)
-	if err != nil {
-		return "unreadable"
+	if whole {
+		sum, n, err := hashFile(path, -1)
+		if err != nil {
+			return "unreadable"
+		}
+		now.mark = fmt.Sprintf("%s %d", sum, n)
+	} else {
+		sum, err := hashEnds(path, info.Size())
+		if err != nil {
+			return "unreadable"
+		}
+		now.mark = fmt.Sprintf("part %s %d %d", sum, info.Size(), info.ModTime().UnixNano())
 	}
-	key.mark = fmt.Sprintf("%s %d", sum, n)
 	marksMu.Lock()
-	marks[path] = key
+	marks[key] = now
 	marksMu.Unlock()
-	return key.mark + exec
+	return now.mark + exec
+}
+
+func hashEnds(path string, size int64) (string, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return "", err
+	}
+	defer f.Close()
+	h := sha256.New()
+	for _, at := range []int64{0, max(0, size-1<<20)} {
+		if _, err := io.Copy(h, io.NewSectionReader(f, at, 1<<20)); err != nil {
+			return "", err
+		}
+	}
+	return hex.EncodeToString(h.Sum(nil)), nil
 }
 
 // hashFile is the sha256 of a file's first limit bytes (-1: all) and how many it read.
@@ -184,10 +235,14 @@ func inputTree(sp M, root string, skip func(real string) bool) (M, map[string]in
 			if !info.Mode().IsRegular() {
 				continue
 			}
-			if total += info.Size(); total > maxInputBytes || len(files) >= maxInputFiles {
+			if len(files) >= maxInputFiles {
 				return false
 			}
-			files[key] = fileMark(target, info)
+			whole := info.Size() <= maxWholeFile && total+info.Size() <= maxInputBytes
+			if whole {
+				total += info.Size()
+			}
+			files[key] = fileMark(target, info, whole)
 			seen[key] = inputFile{target, info}
 		}
 		return true
@@ -252,16 +307,23 @@ func settingsKey(trialFile string, create bool) string {
 		return ""
 	}
 	_ = os.Mkdir(dir, 0o700)
-	f, err := os.CreateTemp(dir, ".settings.*.tmp") // readable by its owner only
+	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	if errors.Is(err, fs.ErrExist) {
+		for range 10 { // another run is writing it now
+			time.Sleep(20 * time.Millisecond)
+			if key := read(); key != "" {
+				return key
+			}
+		}
+		f, err = os.OpenFile(path, os.O_WRONLY|os.O_TRUNC, 0o600) // damaged: no digest can be tested with it
+	}
 	if err != nil {
 		return ""
 	}
-	defer os.Remove(f.Name())
 	_, err = f.WriteString(hex.EncodeToString(random) + "\n")
 	if cerr := f.Close(); err != nil || cerr != nil {
 		return ""
 	}
-	_ = os.Link(f.Name(), path) // fails when another run was first: its key is read below
 	return read()
 }
 
@@ -271,10 +333,10 @@ func keyedDigest(key, text string) string {
 	return hex.EncodeToString(h.Sum(nil))
 }
 
-// settingsRecord is what is kept of the settings: that one is set, and its keyed digest.
-func settingsRecord(sp M, create bool) M {
+// settingsRecord is what is kept of the settings: that one is set, and its keyed
+// digest. It returns the key too; used says that something else needs one.
+func settingsRecord(sp M, create, used bool) (M, string) {
 	settings := inputSettings(sp)
-	used := false
 	for _, values := range settings {
 		for _, v := range values {
 			used = used || v != nil
@@ -294,27 +356,27 @@ func settingsRecord(sp M, create bool) M {
 			case key == "":
 				tags[name] = "set"
 			default:
-				tags[name] = keyedDigest(key, name+"\x00"+util.PyJSON(v))
+				tags[name] = keyedDigest(key, name+"\x00"+util.PyJSON(DatesAsText(v)))
 			}
 		}
 		cells[cell] = tags
 	}
-	record := M{"key": nil, "cells": cells}
+	record := M{"key": nil, "cells": cells, "trial_sha256": sp["sha256"]}
 	if key != "" {
 		record["key"] = keyedDigest(key, "key")
 	}
-	return record
+	return record, key
 }
 
-// compareSettings adds the settings that changed. sameFile: trial.toml is, byte
-// for byte, the one the last run read.
-func (c *InputCheck) compareSettings(sp M, sameFile bool) {
-	saved, now := util.Map(c.Record["settings"]), settingsRecord(sp, false)
-	if sameFile {
-		return
+// compareSettings adds the settings that changed.
+func (c *InputCheck) compareSettings(sp M) {
+	saved := util.MapOr(c.Record["settings"])
+	if saved["trial_sha256"] == sp["sha256"] {
+		return // the trial file is, byte for byte, the one the last run read
 	}
+	now, _ := settingsRecord(sp, false, false)
 	comparable := saved["key"] != nil && saved["key"] == now["key"]
-	unknown := ""
+	unknown := false
 	savedCells, cells := util.MapOr(saved["cells"]), util.MapOr(now["cells"])
 	for _, setting := range settingNames {
 		var changed []string
@@ -328,15 +390,15 @@ func (c *InputCheck) compareSettings(sp M, sameFile bool) {
 			case was == nil || is == nil || comparable && was != is:
 				changed = append(changed, cell)
 			case !comparable:
-				unknown = "the key that " + setting[1] + " are compared with is gone from " + consoleState + ", and the trial file changed"
+				unknown = true
 			}
 		}
 		if len(changed) > 0 {
 			c.Changed = append(c.Changed, setting[1]+" of "+strings.Join(changed, "+")+" (changed)")
 		}
 	}
-	if unknown != "" {
-		c.Unknown = unknown
+	if unknown {
+		c.Changed = append(c.Changed, filepath.Base(util.S(sp["path"]))+" (changed, and the key to compare its [env], [adapters] and [runner] with is gone from "+consoleState+")")
 	}
 }
 
@@ -353,7 +415,7 @@ func CheckInputs(sp M) *InputCheck {
 	}
 	trialFile := Resolve(util.S(sp["path"]))
 	base := filepath.Dir(trialFile)
-	own := map[string]bool{trialFile: true}
+	own := map[string]bool{} // files ajx wrote
 	for _, p := range ownPaths {
 		if !filepath.IsAbs(p) {
 			p = filepath.Join(base, filepath.FromSlash(p))
@@ -366,136 +428,209 @@ func CheckInputs(sp M) *InputCheck {
 			outputs = append(outputs, st)
 		}
 	}
-	saved := map[string]bool{}
 	skip := func(notThis string) func(string) bool {
 		return func(real string) bool {
-			if real == notThis || own[real] {
+			if real == notThis || real == trialFile || own[real] {
 				return true
 			}
 			for _, o := range outputs {
 				if st, err := os.Stat(real); err == nil && os.SameFile(o, st) {
-					saved[real] = true
+					own[real], c.saved = true, append(c.saved, real)
 					return true
 				}
 			}
 			return false
 		}
 	}
-	type root struct{ label, path, except string }
-	roots := []root{{"trial", base, ""}}
+	roots := []inputRoot{{label: "trial", path: base}}
 	fixture := util.S(util.Get(sp, "task", "fixture_dir"))
 	if fixture != "" {
 		if fixture = Resolve(fixture); !inside(fixture, base) {
-			roots = append(roots, root{"fixture", fixture, base})
+			roots = append(roots, inputRoot{label: "fixture", path: fixture, except: base})
 		}
 	}
-	files, windows := M{}, [][2]time.Time(nil)
-	written := func(at time.Time) bool { // while a check or another command of the trial ran
-		if windows == nil {
-			windows = commandTimes(out)
-		}
-		for _, t := range windows {
-			if !at.Before(t[0]) && !at.After(t[1]) {
-				return true
-			}
-		}
-		return false
-	}
-	before := util.MapOr(c.Record["files"])
+	files, opened := M{}, []any{}
+	var times *commandTimes
 	for _, r := range roots {
-		now, seen := inputTree(sp, r.path, skip(r.except))
-		if now == nil {
-			files[r.label] = nil
-		} else {
-			for key, f := range seen {
-				// A log that was opened for this very run (`ajx run | tee run.log`) is not an input.
-				name := filepath.Base(f.path)
-				if c.Record == nil && f.info.ModTime().After(processStart.Add(-2*time.Second)) && (logFile(name) || f.info.Size() == 0) {
-					delete(now, key)
-				}
-			}
-			files[r.label] = now
+		r.now, r.seen = inputTree(sp, r.path, skip(r.except))
+		files[r.label] = nil
+		if r.now != nil {
+			files[r.label] = r.now
 		}
-		if c.Record == nil {
+		if c.Record != nil {
+			if times == nil {
+				times = readCommandTimes(out, util.S(c.Record["recorded_at"]))
+			}
+			c.compareFiles(r, base, fixture, own, times)
 			continue
 		}
-		rel, err := filepath.Rel(base, r.path)
-		if err != nil {
-			rel = r.path
-		}
-		show := func(key string) string { return filepath.ToSlash(filepath.Join(inputKey(rel), key)) }
-		was, ok := before[r.label].(M)
-		if !ok {
-			c.Unknown = "ajx compares a folder of up to 100000 files and 1 GB, and " + r.path + " held more when these attempts were made"
-			continue
-		}
-		if now == nil {
-			c.Changed = append(c.Changed, show("")+" (holds more files than ajx can compare)")
-			continue
-		}
-		held := map[string]bool{} // the folders that held files
-		for key := range was {
-			for d := dirOf(key); d != "" && !held[d]; d = dirOf(d) {
-				held[d] = true
-			}
-		}
-		keys := make([]string, 0, len(was)+len(now))
-		for key := range was {
-			keys = append(keys, key)
-		}
-		for key := range now {
-			if _, ok := was[key]; !ok {
-				keys = append(keys, key)
-			}
-		}
-		sort.Strings(keys)
-		for _, key := range keys {
-			mark, there := now[key]
-			old, then := was[key]
-			switch {
-			case then && !there:
-				c.Changed = append(c.Changed, show(key)+" (gone)")
-			case then && mark == old:
-			case there && otherTrial(seen[key].path):
-			case then && logFile(filepath.Base(key)) && grown(util.S(old), seen[key].path):
-				c.Unsure = append(c.Unsure, show(key)+" (longer)")
-			case then && strings.TrimSuffix(util.S(old), " x") != strings.TrimSuffix(util.S(mark), " x") && written(seen[key].info.ModTime()):
-				c.Unsure = append(c.Unsure, show(key)+" (changed while the trial's commands ran)")
-			case then:
-				c.Changed = append(c.Changed, show(key)+" (changed)")
-			case logFile(filepath.Base(key)):
-			default:
-				if f, ok := seen[key]; ok && written(f.info.ModTime()) {
-					continue // a check or another command of the trial wrote it
-				}
-				path := filepath.Join(r.path, filepath.FromSlash(key))
-				if inHeldFolder(key, held) || fixture != "" && inside(path, fixture) && !inside(base, fixture) { // a starting file
-					c.Changed = append(c.Changed, show(key)+" (new)")
-				} else {
-					c.Unsure = append(c.Unsure, show(key)+" (new)")
-				}
+		for _, key := range util.SortedKeys(r.now) {
+			// Opened for this very run (`ajx run | tee run.log`): it grows while the run goes.
+			info := r.seen[key].info
+			if r.label == "trial" && dirOf(key) == "" && info.ModTime().After(processStart.Add(-2*time.Second)) && (logFile(key) || info.Size() == 0) {
+				opened = append(opened, key)
 			}
 		}
 	}
 	if c.Record != nil {
-		c.compareSettings(sp, util.ReadMap(filepath.Join(out, "matrix-plan.json"))["trial_sha256"] == sp["sha256"])
-	}
-	for real := range own {
-		saved[real] = real != trialFile
+		c.compareSettings(sp)
 	}
 	paths := []string{}
-	for real, yes := range saved {
-		if rel, err := filepath.Rel(base, real); yes && err == nil {
+	for real := range own {
+		if rel, err := filepath.Rel(base, real); err == nil {
 			paths = append(paths, filepath.ToSlash(rel))
 		}
 	}
 	sort.Strings(paths)
-	list := make([]any, len(paths))
-	for i, p := range paths {
-		list[i] = p
-	}
-	c.now = M{"schema_version": int64(1), "files": files, "ajx_files": list}
+	c.now = M{"schema_version": int64(1), "recorded_at": util.Now(), "files": files, "opened": opened, "ajx_files": anyList(paths)}
 	return c
+}
+
+// inputRoot is a folder whose files are compared.
+type inputRoot struct {
+	label, path, except string
+	now                 M
+	seen                map[string]inputFile
+}
+
+func (c *InputCheck) compareFiles(r inputRoot, base, fixture string, own map[string]bool, times *commandTimes) {
+	rel, err := filepath.Rel(base, r.path)
+	if err != nil {
+		rel = r.path
+	}
+	show := func(key string) string { return filepath.ToSlash(filepath.Join(inputKey(rel), key)) }
+	was, ok := util.MapOr(c.Record["files"])[r.label].(M)
+	if !ok {
+		c.Unknown = fmt.Sprintf("ajx compares a folder of up to %d files, and %s held more when these attempts were made", maxInputFiles, r.path)
+		return
+	}
+	if r.now == nil {
+		c.Changed = append(c.Changed, show("")+" (holds more files than ajx can compare)")
+		return
+	}
+	held := map[string]bool{} // the folders that held files
+	keys := make([]string, 0, len(was)+len(r.now))
+	for key := range was {
+		keys = append(keys, key)
+		for d := dirOf(key); d != "" && !held[d]; d = dirOf(d) {
+			held[d] = true
+		}
+	}
+	for key := range r.now {
+		if _, ok := was[key]; !ok {
+			keys = append(keys, key)
+		}
+	}
+	sort.Strings(keys)
+	key256 := ""
+	if saved := util.MapOr(c.Record["settings"])["key"]; saved != nil {
+		if key := settingsKey(filepath.Join(base, "x"), false); key != "" && saved == keyedDigest(key, "key") {
+			key256 = key
+		}
+	}
+	opened := util.Strings(c.Record["opened"])
+	for _, key := range keys {
+		markV, there := r.now[key]
+		oldV, then := was[key]
+		mark, old := util.S(markV), util.S(oldV)
+		if sealed := strings.HasPrefix(old, "keyed "); sealed && there {
+			if key256 == "" {
+				c.Unsure = append(c.Unsure, show(key)+" (its key is gone from "+consoleState+")")
+				continue
+			}
+			mark = sealMark(key256, key, mark)
+		}
+		if then && there && mark == old {
+			continue
+		}
+		path := filepath.Join(r.path, filepath.FromSlash(key))
+		starting := fixture != "" && inside(path, fixture)
+		only := starting && !inside(base, fixture) // a folder of starting files and nothing else
+		f := r.seen[key]
+		var at time.Time
+		switch {
+		case !there && own[Resolve(path)]:
+			continue // ajx writes there now
+		case there && otherTrial(f.path):
+			continue
+		case there:
+			at = changedAt(f.info)
+		default:
+			at = folderTime(path)
+		}
+		content := !then || !there || strings.TrimSuffix(old, " x") != strings.TrimSuffix(mark, " x")
+		byCommand := content && times.during(at)
+		beforeChecks := content && !starting && r.label == "trial" && times.beforeChecks(at)
+		log := logFile(filepath.Base(key)) && !only
+		what := " (changed)"
+		switch {
+		case !then:
+			what = " (new)"
+		case !there:
+			what = " (gone)"
+		}
+		switch {
+		case then && there && util.Contains(opened, key) && grown(old, f.path):
+			if !log {
+				c.Unsure = append(c.Unsure, show(key)+" (longer)")
+			}
+		case then && there && log && grown(old, f.path):
+			c.Unsure = append(c.Unsure, show(key)+" (longer)")
+		case then && there && sameEnds(old, mark):
+			c.Unsure = append(c.Unsure, show(key)+" (too big to compare whole; its time changed)")
+		case !then && byCommand: // a check or another command of the trial wrote it
+		case byCommand || beforeChecks:
+			c.Unsure = append(c.Unsure, show(key)+strings.TrimSuffix(what, ")")+" while the attempts ran)")
+		case then || only || !log && inHeldFolder(key, held):
+			c.Changed = append(c.Changed, show(key)+what)
+		default:
+			c.Unsure = append(c.Unsure, show(key)+what)
+		}
+	}
+}
+
+// folderTime is when the folder that held path last changed.
+func folderTime(path string) time.Time {
+	for dir := filepath.Dir(path); ; dir = filepath.Dir(dir) {
+		if st, err := os.Stat(dir); err == nil {
+			return st.ModTime()
+		}
+		if dir == filepath.Dir(dir) {
+			return time.Time{}
+		}
+	}
+}
+
+// sameEnds: one of the marks is of a file read in part, and as far as they can
+// be compared they agree.
+func sameEnds(a, b string) bool {
+	x, y := strings.Fields(a), strings.Fields(b)
+	if len(x) < 2 || len(y) < 2 || x[0] != "part" && y[0] != "part" {
+		return false
+	}
+	if x[0] == y[0] {
+		return len(x) >= 4 && len(y) >= 4 && x[1] == y[1] && x[2] == y[2] && x[3] != y[3]
+	}
+	if x[0] == "part" {
+		x, y = y, x
+	}
+	return len(y) >= 4 && x[1] == y[2]
+}
+
+// secretFile: by its name a file that may hold a password or token. A plain
+// digest of a short one could be guessed, so its digest is keyed like a setting's.
+func secretFile(key string) bool {
+	name := strings.ToLower(key[strings.LastIndex(key, "/")+1:])
+	for _, part := range []string{"secret", "token", "passw", "credential", ".key", ".pem", "netrc", "npmrc", "pypirc"} {
+		if strings.Contains(name, part) {
+			return true
+		}
+	}
+	return name == ".env" || strings.HasPrefix(name, ".env.") || strings.HasSuffix(name, ".env") || name == "auth.json"
+}
+
+func sealMark(key, name, mark string) string {
+	return "keyed " + keyedDigest(key, "file\x00"+name+"\x00"+mark)
 }
 
 // Save writes the record. With one already there, its files stay what the
@@ -503,11 +638,46 @@ func CheckInputs(sp M) *InputCheck {
 // are those of today: a changed one was refused before.
 func (c *InputCheck) Save(sp M) error {
 	record, out := c.now, util.S(util.Get(sp, "trial", "output_dir"))
-	record["settings"] = settingsRecord(sp, true)
+	secret := false
+	for _, files := range util.MapOr(record["files"]) {
+		for name := range util.MapOr(files) {
+			secret = secret || secretFile(name)
+		}
+	}
+	keyed := util.MapOr(util.MapOr(c.Record)["settings"])["key"] != nil // by a cell that is out of the plan today
+	settings, key := settingsRecord(sp, true, secret || keyed)
+	record["settings"] = settings
 	if c.Record != nil {
-		record["files"] = c.Record["files"]
+		for _, name := range []string{"files", "opened", "recorded_at"} {
+			record[name] = c.Record[name]
+		}
+		// A cell that is out of the plan today can come back.
+		cells := util.MapOr(settings["cells"])
+		for cell, tags := range util.MapOr(util.MapOr(c.Record["settings"])["cells"]) {
+			if _, ok := cells[cell]; !ok {
+				cells[cell] = tags
+			}
+		}
+	} else if secret {
+		for _, files := range util.MapOr(record["files"]) {
+			for name, mark := range util.MapOr(files) {
+				if secretFile(name) && key == "" {
+					util.MapOr(files)[name] = "keyed"
+				} else if secretFile(name) {
+					util.MapOr(files)[name] = sealMark(key, name, util.S(mark))
+				}
+			}
+		}
 	}
 	return util.WriteJSON(filepath.Join(out, InputsFile), record)
+}
+
+// NoteSaved records the file this command's own output goes to, when it is one
+// beside the trial (`ajx status trial.toml > status.txt`).
+func (c *InputCheck) NoteSaved(sp M) {
+	if c.Started && len(c.saved) > 0 {
+		NoteOwnFiles(sp, c.saved)
+	}
 }
 
 // NoteOwnFiles records files ajx wrote for a person outside its output folder
@@ -579,21 +749,38 @@ func grown(mark, path string) bool {
 }
 
 // commandTimes are the times in which the recorded attempts ran the trial's own
-// commands and checks. A file's time can lag the clock by a kernel tick or two, and
-// the recorded times are cut to the millisecond.
-func commandTimes(out string) [][2]time.Time {
-	times := [][2]time.Time{}
+// commands and checks, and the time from the record to the first check. A file's
+// time can lag the clock by a kernel tick or two, and the recorded times are cut
+// to the millisecond.
+type commandTimes struct {
+	windows     [][2]time.Time
+	recorded    time.Time
+	firstVerify time.Time // zero: no attempt has a verdict
+}
+
+func readCommandTimes(out, recordedAt string) *commandTimes {
+	t := &commandTimes{}
+	t.recorded, _ = util.ParseTS(recordedAt)
 	add := func(from, to any) {
 		a, errA := util.ParseTS(util.S(from))
 		b, errB := util.ParseTS(util.S(to))
 		if errA == nil && errB == nil {
-			times = append(times, [2]time.Time{a.Add(-25 * time.Millisecond), b.Add(time.Millisecond)})
+			t.windows = append(t.windows, [2]time.Time{a.Add(-25 * time.Millisecond), b.Add(time.Millisecond)})
 		}
 	}
 	dirs, _ := filepath.Glob(filepath.Join(out, "runs", "*"))
 	for _, d := range dirs {
-		window := util.MapOr(util.ReadMap(filepath.Join(d, "verify.json"))["window"])
-		add(window["start"], window["end"])
+		if _, err := os.Stat(filepath.Join(d, "verify.json")); err == nil {
+			window := util.MapOr(util.ReadMap(filepath.Join(d, "verify.json"))["window"])
+			add(window["start"], window["end"])
+			start, err := util.ParseTS(util.S(window["start"]))
+			if err != nil {
+				start = time.Unix(0, 0)
+			}
+			if t.firstVerify.IsZero() || start.Before(t.firstVerify) {
+				t.firstVerify = start
+			}
+		}
 		for _, name := range []string{"preflight.json", "setup.json", "teardown.json"} {
 			list, _ := util.ReadJSON(filepath.Join(d, name), nil)
 			for _, res := range util.Maps(list) {
@@ -601,7 +788,22 @@ func commandTimes(out string) [][2]time.Time {
 			}
 		}
 	}
-	return times
+	return t
+}
+
+func (t *commandTimes) during(at time.Time) bool {
+	for _, w := range t.windows {
+		if !at.Before(w[0]) && !at.After(w[1]) {
+			return true
+		}
+	}
+	return false
+}
+
+// beforeChecks: at is after the record was made and before any check that gave a
+// verdict: every verdict is about the file as it was after that.
+func (t *commandTimes) beforeChecks(at time.Time) bool {
+	return !t.recorded.IsZero() && !at.Before(t.recorded.Add(-25*time.Millisecond)) && (t.firstVerify.IsZero() || at.Before(t.firstVerify))
 }
 
 // UnsureLines are the sentences for what ajx cannot tell; nil for none.
@@ -627,4 +829,45 @@ func InputList(names []string) string {
 		}
 		return r
 	}, strings.Join(names, ", ")) + more
+}
+
+// DatesAsText is json.loads(json.dumps(v, default=str)) for TOML dates and times.
+func DatesAsText(v any) any {
+	switch t := v.(type) {
+	case M:
+		out := make(M, len(t))
+		for k, x := range t {
+			out[k] = DatesAsText(x)
+		}
+		return out
+	case []any:
+		out := make([]any, len(t))
+		for i, x := range t {
+			out[i] = DatesAsText(x)
+		}
+		return out
+	case time.Time:
+		frac := ""
+		if us := t.Nanosecond() / 1000; us != 0 {
+			frac = fmt.Sprintf(".%06d", us)
+		}
+		switch t.Location().String() {
+		case "date-local":
+			return t.Format("2006-01-02")
+		case "time-local":
+			return t.Format("15:04:05") + frac
+		case "datetime-local":
+			return t.Format("2006-01-02 15:04:05") + frac
+		}
+		return t.Format("2006-01-02 15:04:05") + frac + t.Format("-07:00")
+	}
+	return v
+}
+
+func anyList(items []string) []any {
+	out := make([]any, len(items))
+	for i, x := range items {
+		out[i] = x
+	}
+	return out
 }

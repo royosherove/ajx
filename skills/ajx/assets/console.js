@@ -168,7 +168,7 @@
                                                        r.complete, r.declared, r.teardown, r.result, r.strengths, r.gates,
                                                        r.journey, r.journey_provenance, r.cell, r.group, r.model, r.never_ran,
                                                        r.current, r.stages, r.execute && [r.execute.status, r.execute.interrupted]]),
-                                    s.output.index, s.process.state, s.process.since, ui.exports, s.vocabulary]),
+                                    s.output.index, s.output.blocker, s.output.unsure, s.process.state, s.process.since, ui.exports, s.vocabulary]),
     activity: (s) => JSON.stringify([s.journal, s.agent]),
   };
   const RENDER = { plan: renderPlan, live: renderLive, results: renderResults, activity: renderActivity };
@@ -3255,7 +3255,10 @@
   // self_narration_rejected) gets the outcome-first view with the journey timeline. An older one
   // keeps the classic cards.
   function renderResults(s) {
-    return Results.supported(s) ? Results.render(s) : renderResultsClassic(s);
+    const changed = s.output.blocker_kind === "changed" ? s.output.blocker : null, unsure = s.output.unsure || [];
+    return [...(changed ? [h("div", { class: "warnbox", text: changed })] : []),
+      ...unsure.map((text) => h("p", { class: "small muted", text })),
+      ...(Results.supported(s) ? Results.render(s) : renderResultsClassic(s))];
   }
 
   function renderResultsClassic(s) {

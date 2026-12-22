@@ -757,17 +757,22 @@ changed is no change.
 
 | ajx only names it, or does not see it | |
 |---|---|
-| a new file elsewhere (notes beside `trial.toml`, a saved output), and a file that changed while the trial's own commands ran | one line, "ajx cannot tell whether these files matter"; the run goes on |
-| ajx's own folders and files, `.git`, `__pycache__`, `.pytest_cache`, editor files, another trial's `trial.toml`, a new or longer `*.log` | never a change |
+| a new file elsewhere (notes beside `trial.toml`, a saved output), a new or longer `*.log`, a file that the trial's own commands changed while they ran, and one that changed after the start and before the first check | one line, "ajx cannot tell whether these files matter"; the run goes on |
+| ajx's own folders and files, `.git`, `__pycache__`, `.pytest_cache`, editor files, another trial's `trial.toml` | never a change |
 | a file outside the trial folder and the fixture that no link there leads to; the product itself when it is installed elsewhere; an `[auth]` table | not seen: use a new output folder yourself |
-| a folder with more than 100000 files or 1 GB | said in one line |
+| a folder with more than 100000 files; the middle of a file over 64 MB | said in one line |
 | attempts made by an older ajx | said once, by the next run; compared from then on |
 
+In the fixture, a log and a new file count like every other starting file, unless the
+trial itself is inside that fixture.
+
 The record is `input-files.json` in the output folder: a digest per file, and no
-setting's value. The digests of the settings are made with a random key that stays in
-`.ajx-console/settings.key` beside the trial file, so a shared output folder does not
-let anyone test guesses of an `[env]` value. When that key is gone (`git clean`) and
-the trial file changed as well, ajx says that it cannot tell.
+setting's value. The digests of the settings, and of files whose name says that they
+hold a secret (`.env`, `*.pem`, `*token*`), are made with a random key that stays in
+`.ajx-console/settings.key` beside the trial file, so nobody can test guesses against
+this record in a shared output folder. When that key is gone (`git clean`, another
+checkout) and the trial file changed as well, the settings cannot be compared and the
+folder is refused; with the same trial file it is not needed.
 
 ## Run part of a trial again: `--cells`, `--runs`, `--stages`
 

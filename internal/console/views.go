@@ -766,9 +766,9 @@ func startReadiness(sp M, loadErr string, complete bool, ready, process, output 
 }
 
 type inputsAnswer struct {
-	at      time.Time
-	took    time.Duration
-	changed []string
+	at    time.Time
+	took  time.Duration
+	check *spec.InputCheck
 }
 
 var (
@@ -776,19 +776,22 @@ var (
 	inputsAnswers = map[string]inputsAnswer{}
 )
 
-// inputsChanged is spec.CheckInputs for a page that asks every second: a
+// inputsSince is spec.CheckInputs for a page that asks every second: a
 // folder that takes long to compare is compared less often.
-func inputsChanged(sp M, out string) []string {
-	inputsMu.Lock()
-	defer inputsMu.Unlock()
+func inputsSince(sp M, out string) *spec.InputCheck {
 	key := out + "\x00" + util.S(sp["sha256"])
-	if a, ok := inputsAnswers[key]; ok && time.Since(a.at) < 20*a.took {
-		return a.changed
+	inputsMu.Lock()
+	a, ok := inputsAnswers[key]
+	inputsMu.Unlock()
+	if ok && time.Since(a.at) < 20*a.took {
+		return a.check
 	}
 	start := time.Now()
-	changed := spec.CheckInputs(sp).Changed
-	inputsAnswers = map[string]inputsAnswer{key: {time.Now(), time.Since(start), changed}}
-	return changed
+	check := spec.CheckInputs(sp)
+	inputsMu.Lock()
+	inputsAnswers = map[string]inputsAnswer{key: {time.Now(), time.Since(start), check}}
+	inputsMu.Unlock()
+	return check
 }
 
 func outputView(sp M, out string, runs []M) M {
@@ -810,13 +813,15 @@ func outputView(sp M, out string, runs []M) M {
 		}
 	}
 	var blocker, kind any
+	unsure := []string{}
 	// The runner refuses a changed task or profile as soon as any attempt has a state file.
 	if sp != nil && attempts {
 		currentProfiles := M{"schema_version": 1, "environments": util.MapOr(sp["environments"]),
 			"agent_configurations": util.MapOr(sp["agent_configurations"])}
 		savedContract := util.Map(meta["cells_contract"])
 		savedInputs, inputsRecorded := meta["task_inputs"]
-		files := inputsChanged(sp, out)
+		since := inputsSince(sp, out)
+		unsure = since.UnsureLines()
 		switch {
 		case util.Truthy(meta["task_prompt_sha256"]) && !eq(meta["task_prompt_sha256"], util.Get(sp, "task", "prompt_sha256")):
 			kind = "changed"
@@ -844,9 +849,9 @@ func outputView(sp M, out string, runs []M) M {
 			blocker = "The success checks, the setup, preflight or cleanup commands, or the task inputs changed " +
 				"after this output folder was started. Use a fresh output folder; the recorded attempts " +
 				"keep their original checks."
-		case len(files) > 0:
+		case len(since.Changed) > 0:
 			kind = "changed"
-			blocker = "This changed after this output folder was started: " + spec.InputList(files) +
+			blocker = "This changed after this output folder was started: " + spec.InputList(since.Changed) +
 				". The worker or a check may depend on it, so the recorded results are not today's. Use a fresh output folder, or undo the change."
 		case len(planned) > 0 && len(done) == len(planned):
 			kind = "complete"
@@ -872,7 +877,7 @@ func outputView(sp M, out string, runs []M) M {
 	return M{"dir": out, "short": Short(out), "exists": isDir(out), "started": len(started),
 		"planned": len(planned), "complete": len(done), "blocker": blocker, "blocker_kind": kind,
 		"resumable": len(started) > 0 && blocker == nil, "pending_reports": pending, "unstarted": unstarted,
-		"attempts_exist": attempts, "index": index}
+		"attempts_exist": attempts, "index": index, "unsure": listOr(unsure)}
 }
 
 func place(sp, cell M) M {
