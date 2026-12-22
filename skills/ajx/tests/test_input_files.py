@@ -28,6 +28,10 @@ class InputFilesTest(unittest.TestCase):
 
     def setUp(self):
         test_rerun_inputs.RerunInputsTest.setUp(self)
+        # The simulated worker has ended by itself; the second that a real one gets to end is not needed.
+        patch = mock.patch.object(runner, "kill_group", lambda pid: None)
+        patch.start()
+        self.addCleanup(patch.stop)
 
     def run_matrix(self, *args, began=None, **kwargs):
         inputfiles._MARKS.clear()   # another process, which began now
@@ -233,9 +237,9 @@ class InputFilesTest(unittest.TestCase):
                          ([], ["token.py (its key is gone from .ajx-console)"]))
 
     def test_a_file_changed_before_the_first_check_does_not_block_the_folder(self):
-        self.edit('[[setup]]\nrun = "true"', '[[setup]]\nrun = "(sleep 0.3; echo 1 > $AJX_TRIAL_DIR/state.db) >/dev/null 2>&1 & true"')
+        self.edit('[[setup]]\nrun = "true"', '[[setup]]\nrun = "(sleep 0.05; echo 1 > $AJX_TRIAL_DIR/state.db) >/dev/null 2>&1 & true"')
         (self.root / "state.db").write_text("0\n")
-        with mock.patch.dict(os.environ, {"AJX_DEMO_PACE": "0.2"}):
+        with mock.patch.dict(os.environ, {"AJX_DEMO_PACE": "0.03"}):
             self.run_matrix()
         self.assertEqual((self.since().changed, self.since().unsure), ([], ["state.db (changed while the attempts ran)"]))
         (self.out / "runs" / "demo-r1" / "verify.json").unlink()   # stopped in a check: no verdict yet
