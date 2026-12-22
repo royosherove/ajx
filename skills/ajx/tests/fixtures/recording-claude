@@ -3,7 +3,7 @@
 # Each call adds one line to $AJX_FAKE_REC: its kind, a tab, the folder it ran in.
 # The synthesis answer groups the first ask of a-r1 and b-r1 under a title that ends with the process
 # id, so two answers do not look alike. AJX_FAKE_SYNTHESIS=fail makes that call fail,
-# AJX_FAKE_SYNTHESIS=slow makes it take a second.
+# AJX_FAKE_SYNTHESIS=slow makes it take a second, AJX_FAKE_SYNTHESIS=taken puts another file where the answer is kept.
 sid=00000000-0000-4000-8000-000000000000 schema= error=false prev= version= report= narrate= execute= tools= print=
 for a in "$@"; do
   case "$prev" in --session-id) sid=$a ;; --json-schema) schema=$a ;; esac
@@ -26,7 +26,7 @@ structured=
 if [ "$kind" = report-schema ]; then
   case "$schema" in
     *'"clusters"'*)
-      case "$AJX_FAKE_SYNTHESIS" in fail) error=true ;; slow) sleep 1 ;; esac
+      case "$AJX_FAKE_SYNTHESIS" in fail) error=true ;; slow) sleep 1 ;; taken) echo mine > ../clusters.json ;; esac
       structured='"structured_output": {"clusters": [{"title": "Shared ask '$$'", "requested_behavior": "x", "evidence_status": "observed_friction", "members": [{"run_id": "a-r1", "ask_id": "ASK-001"}, {"run_id": "b-r1", "ask_id": "ASK-001"}], "representative_observation": {"run_id": "a-r1", "text": "x"}}]}, ' ;;
     *) structured='"structured_output": {"asks": [{"title": "Fake ask", "requested_behavior": "x", "evidence_status": "observed_friction", "how_observed": "x", "consequence": "x", "event_refs": [], "journey_anchors": [], "labels": [], "priority_rationale": "x", "verification": "x"}], "journey_errata": [], "strengths": [], "gates": [], "no_obstacles_observed": false}, ' ;;
   esac

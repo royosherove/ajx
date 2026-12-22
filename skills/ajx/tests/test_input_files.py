@@ -292,6 +292,7 @@ class InputFilesTest(unittest.TestCase):
         time.sleep(0.05)   # a file's time can lag by a tick or two, back into the teardown
         path = self.out / "runs" / "demo-r2" / "state.json"
         state = json.loads(path.read_text())
+        time.sleep(0.05)   # the clock of the disk lags a tick: a file written now must not look as if the run wrote it
         for ago, changed in ((0, []), (60, ["count.txt (changed)"])):   # 5 s and twice the longest command
             at = datetime.fromtimestamp(time.time() - ago, timezone.utc).isoformat(timespec="milliseconds")
             for first in ({}, {"cut": [["2020-01-01T00:00:00.000Z", "2020-01-02T00:00:00.000Z"]]}):

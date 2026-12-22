@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"sync"
 
 	"github.com/royosherove/ajx/internal/render"
@@ -25,6 +26,7 @@ type MatrixOpts struct {
 	DryRun        bool
 	Synthesize    bool
 	Log           func(string) // nil = print to stdout
+	doctor, piped bool         // see DoctorOutputError
 }
 
 // RunMatrix runs (or resumes) every planned attempt of a trial and renders the
@@ -118,6 +120,10 @@ func inspectMatrix(sp M, o MatrixOpts) (*matrixInspection, error) {
 	if found := render.ForeignFiles(out, util.S(util.Get(sp, "task", "prompt_sha256"))); !recovery && len(found) > 0 {
 		return nil, &render.ForeignError{Paths: found}
 	}
+	if saved := filepath.Join(out, "task-prompt.md"); !recovery && isDir(saved) {
+		return nil, spec.Errorf("cannot save a copy of the task prompt as %s: a folder has that name; "+
+			"use another output folder, or move it away", saved)
+	}
 	metaV, err := ReadJSON(filepath.Join(out, "matrix-plan.json"), nil)
 	if err != nil {
 		return nil, err
@@ -157,7 +163,15 @@ func inspectMatrix(sp M, o MatrixOpts) (*matrixInspection, error) {
 	}
 	var inputs *spec.InputCheck
 	if !recovery {
-		inputs = spec.CheckInputs(sp)
+		if o.doctor {
+			inputs = spec.CheckInputsForDoctor(sp)
+			inputs.NoteSaved(sp)
+		} else {
+			inputs = spec.CheckInputs(sp)
+		}
+		if o.piped {
+			inputs.Changed = slices.DeleteFunc(inputs.Changed, func(name string) bool { return util.Contains(inputs.Fresh, name) })
+		}
 		if len(inputs.Changed) > 0 {
 			return nil, spec.Errorf("the attempts in this output folder are older than these changes: %s. A check, a command or "+
 				"the worker may depend on them, so the recorded results are not today's, and nothing was run or checked again; use a new "+
@@ -201,6 +215,26 @@ func inspectMatrix(sp M, o MatrixOpts) (*matrixInspection, error) {
 	}
 	return &matrixInspection{trial: trial, meta: meta, profiles: profiles,
 		out: out, plan: plan, parallel: parallel, recovery: recovery, inputs: inputs}, nil
+}
+
+// OutputError is why `ajx run` of the whole trial would refuse its output
+// folder, in the run's own words; nil: it would not. It is the run's own
+// inspection and writes nothing. doctor and the console ask it before a start.
+// Whether another ajx is at work there is LockError's answer.
+func OutputError(sp M) error {
+	_, err := inspectMatrix(sp, MatrixOpts{})
+	return err
+}
+
+// DoctorOutputError is OutputError for doctor. Like `ajx status` it notes, in a
+// record that is there already, a file that its own output goes to and that
+// the attempts did not know (`2> logs/doctor.err`), and writes nothing else. piped: the output goes into a pipe, and a file
+// beside the trial, new or with an old answer of doctor, that was written since doctor began is where the pipe
+// leads (`ajx doctor trial.toml | tee logs/doctor.txt`). Once it holds the
+// whole answer, the run knows it as doctor's.
+func DoctorOutputError(sp M, piped bool) error {
+	_, err := inspectMatrix(sp, MatrixOpts{doctor: true, piped: piped})
+	return err
 }
 
 func runMatrixLocked(ctx context.Context, sp M, o MatrixOpts) (M, error) {
