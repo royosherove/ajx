@@ -1945,8 +1945,8 @@ harness = "sleepy"
 				t.Errorf("%s: a process that is not the worker's was ended: %v", what, err)
 			}
 			runDir := filepath.Join(dir, "ajx-reports", "p", "t", "runs", "s-r1")
-			if v := readJSON(filepath.Join(runDir, "verify.json")); v["outcome"] != "succeeded" {
-				t.Errorf("%s: verify outcome %v\n%s", what, v["outcome"], stderr.String())
+			if v := readJSON(filepath.Join(runDir, "verify.json")); v["passed"] != float64(1) {
+				t.Errorf("%s: a process ran beside the checks: %v\n%s", what, v, stderr.String())
 			}
 			cleanup, _ := readJSON(filepath.Join(runDir, "state.json"))["worker_cleanup"].(map[string]any)
 			if want := runtime.GOOS == "linux"; cleanup["confirmed"] != want {
