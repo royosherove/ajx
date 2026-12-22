@@ -618,6 +618,18 @@ harness = "fake"
             self.assertEqual((tmp / "setups").read_text(), "x\n")
             self.assertEqual(_run_cli(["status", str(tmp / "trial.toml")])[0], 1)
 
+    def test_teardown_asked_for_before_setup_does_not_answer_for_a_later_setup(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            spec = self._setup_trial(tmp, "exit 3", f"rm -f {tmp}/made-*",
+                                     extra=f'[[preflight]]\nname = "p"\nrun = "test -f {tmp}/ready"\n')
+            self._attempt(spec)
+            self.assertEqual(self._attempt(spec, stages=["teardown", "render"]).state["teardown"]["status"], "ok")
+            (tmp / "ready").touch()
+            run = self._attempt(spec)
+            self.assertEqual((run.status("prepare"), run.state["teardown"]["status"]), ("error", "ok"))
+            self.assertEqual(((tmp / "setups").read_text(), list(tmp.glob("made-*"))), ("x\n", []))
+
     def test_failed_prepare_before_any_setup_command_is_retried_without_teardown(self):
         with tempfile.TemporaryDirectory() as tmp:
             tmp = Path(tmp)

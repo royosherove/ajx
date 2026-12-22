@@ -595,6 +595,9 @@ class Run:
         # archive stage would leave these new dirs, and any copied credentials, in workspace_root.
         self.state.pop("archived", None)
         self.state["stages"].pop("archive", None)
+        # Nor may a teardown asked for after that failure answer for what this setup makes.
+        self.state.pop("teardown", None)
+        self.state["stages"].pop("teardown", None)
         self.state["run_token"] = _rand()
         self.save()
         if self.spec["task"]["fixture_dir"]:

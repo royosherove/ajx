@@ -456,6 +456,9 @@ func (r *Run) stagePrepare() error {
 	// archive stage would leave these new dirs, and any copied credentials, in workspace_root.
 	delete(r.State, "archived")
 	delete(r.stages(), "archive")
+	// Nor may a teardown asked for after that failure answer for what this setup makes.
+	delete(r.State, "teardown")
+	delete(r.stages(), "teardown")
 	r.State["run_token"] = randHex()
 	if err := r.save(); err != nil {
 		return err

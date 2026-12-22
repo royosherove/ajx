@@ -11,10 +11,13 @@ import (
 // can still be retried.
 func TestAttemptWhoseSetupFailedNeverRan(t *testing.T) {
 	for state, want := range map[string][2]bool{ // never_ran, complete
-		`{"stages":{"prepare":{"status":"error"},"teardown":{"status":"done"}},"setup_started":true,"teardown":{"status":"ok"}}`:                  {true, true},
-		`{"stages":{"prepare":{"status":"error"},"teardown":{"status":"done"}},"setup_started":true,"teardown":{"status":"failed"}}`:              {true, false},
-		`{"stages":{"prepare":{"status":"interrupted"},"teardown":{"status":"running"}},"setup_started":true,"teardown":{"status":"unfinished"}}`: {true, false},
-		`{"stages":{"prepare":{"status":"error"}},"setup_started":true}`:                                                                          {true, false},
+		`{"stages":{"prepare":{"status":"error"},"teardown":{"status":"done"}},"setup_started":true,"teardown":{"status":"ok"}}`:                                                                   {true, true},
+		`{"stages":{"prepare":{"status":"error"},"teardown":{"status":"done"}},"setup_started":true,"teardown":{"status":"failed"}}`:                                                               {true, false},
+		`{"stages":{"prepare":{"status":"error"},"teardown":{"status":"running"}},"setup_started":true,"teardown":{"status":"ok"}}`:                                                                {true, false},
+		`{"stages":{"prepare":{"status":"error"},"teardown":{"status":"done"}},"setup_started":true,"teardown":{"status":"ok"},"environment":{"id":"e"}}`:                                          {true, false},
+		`{"stages":{"prepare":{"status":"error"},"teardown":{"status":"done"}},"setup_started":true,"teardown":{"status":"ok"},"environment":{"id":"e"},"environment_cleanup":{"confirmed":true}}`: {true, true},
+		`{"stages":{"prepare":{"status":"interrupted"},"teardown":{"status":"running"}},"setup_started":true,"teardown":{"status":"unfinished"}}`:                                                  {true, false},
+		`{"stages":{"prepare":{"status":"error"}},"setup_started":true}`:                                                                                                                           {true, false},
 		`{"stages":{"prepare":{"status":"error"}}}`: {false, false},
 	} {
 		out := t.TempDir()

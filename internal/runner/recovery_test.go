@@ -353,3 +353,27 @@ func TestSignalDuringTeardownAfterFailedSetup(t *testing.T) {
 		t.Fatalf("cleanup did not finish: %v", statuses(again.State))
 	}
 }
+
+// A teardown asked for after a failed preflight does not answer for what a
+// setup that runs later makes.
+func TestTeardownBeforeSetupDoesNotAnswerForALaterSetup(t *testing.T) {
+	root := resolvePath(t.TempDir())
+	ready, made := filepath.Join(root, "ready"), filepath.Join(root, "made")
+	body := fmt.Sprintf("[[preflight]]\nname = \"p\"\nrun = %q\n[[setup]]\nrun = %q\n[[teardown]]\nrun = %q\n",
+		"test -f "+util.ShellQuote(ready), "touch "+util.ShellQuote(made)+"; exit 9", "rm -f "+util.ShellQuote(made))
+	sp := loadSpec(t, writeTrial(t, root, body, ""))
+	for _, stages := range [][]string{nil, {"teardown", "render"}, nil} {
+		if _, err := newRun(t, sp, nil).Go(context.Background(), stages, false); err != nil {
+			t.Fatal(err)
+		}
+		if stages != nil {
+			if err := os.WriteFile(ready, nil, 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	r := newRun(t, sp, nil)
+	if !r.setupStarted() || util.Get(r.State, "teardown", "status") != "ok" || exists(made) {
+		t.Fatalf("setup's resource left: exists %v, %v", exists(made), statuses(r.State))
+	}
+}
