@@ -165,6 +165,7 @@ func RunMatrixLocked(ctx context.Context, sp M, o MatrixOpts, l *MatrixLock) (M,
 	if log == nil {
 		log = func(string) {}
 	}
+	util.NoteOriginals(sp)
 	purgeOldSynthesisCopy(sp, output, log)
 	return runMatrixLocked(ctx, sp, o)
 }

@@ -354,7 +354,10 @@ def _open_directory_nofollow(path):
 
 def _purge_credential_tree(fd):
     """Unlink known names only inside pinned directories, including a symlink entry itself. What cannot be
-    opened or removed does not keep the rest; the first such error is raised at the end."""
+    opened or removed does not keep the rest; the first such error is raised at the end. The person's own
+    sign-in is never touched, whatever moved it in here."""
+    if util.original_folder(os.fstat(fd)):
+        return
     flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_NONBLOCK
     failed = None
     for name in os.listdir(fd):
@@ -364,7 +367,7 @@ def _purge_credential_tree(fd):
             except OSError as exc:
                 if exc.errno not in (errno.ENOTDIR, errno.ELOOP, errno.ENOENT):
                     raise
-                if name in CREDENTIAL_FILES:
+                if name in CREDENTIAL_FILES and not util.originals_last_name(os.stat(name, dir_fd=fd, follow_symlinks=False)):
                     os.unlink(name, dir_fd=fd)
             else:
                 try:
@@ -377,6 +380,11 @@ def _purge_credential_tree(fd):
             failed = failed or exc
     if failed:
         raise failed
+
+
+def _reporter_folders(folder):
+    """The folders ajx makes for its report calls, by its own names only."""
+    return [found for stage in ("extract", "reconstruct", "synthesize") if (found := folder / f"{stage}.reporter").exists()]
 
 
 def _purge_reporter_copy(scratch, log):
@@ -397,7 +405,7 @@ def _purge_old_synthesis_copy(spec, out, log):
     """A killed ajx can leave the reporter's sign-in copy in <out>/synthesis. `ajx report` holds no lock, so only a
     copy older than any call may last is taken away."""
     limit = int(spec["trial"].get("narrate_timeout_seconds") or 900) + 60
-    for scratch in (out / "synthesis").glob("*.reporter"):
+    for scratch in _reporter_folders(out / "synthesis"):
         try:
             made = (scratch / "config").stat().st_mtime  # the copy's own time is that of the original
         except OSError:
@@ -1293,7 +1301,7 @@ class Run:
         except Exception as exc:  # noqa: BLE001
             self.log(f"[{self.run_id}] a copy of the sign-in may still be in "
                      f"{(self.state.get('paths') or {}).get('config_dir')}; delete it there: {exc}")
-        for scratch in self.run_dir.glob("*.reporter"):  # a killed ajx left it; this run holds the lock
+        for scratch in _reporter_folders(self.run_dir):  # a killed ajx left it; this run holds the lock
             _purge_reporter_copy(scratch, lambda line: self.log(f"[{self.run_id}] {line}"))
 
     def stage_archive(self):
@@ -1779,6 +1787,7 @@ def run_matrix(spec, only_cells=None, stages=None, keep_workspace=False, log=pri
     parallel = int(spec["trial"]["parallel"])
     lock = acquire_lock(out)
     try:
+        util.note_originals(spec)
         _purge_old_synthesis_copy(spec, out, log)
         # Cleanup of recorded attempts is not held up by a report file.
         found = [] if recovery else render.foreign_files(out, spec["task"]["prompt_sha256"])

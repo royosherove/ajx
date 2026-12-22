@@ -39,3 +39,60 @@ func TestCodexCleanupNeverRemovesTheOriginal(t *testing.T) {
 		}
 	}
 }
+
+// The copy is a new file: nothing is written through what an agent left there.
+func TestCodexCopyIsAlwaysANewFile(t *testing.T) {
+	for _, link := range []func(string, string) error{os.Symlink, os.Link} {
+		root := t.TempDir()
+		at := func(name string) string { return filepath.Join(root, name) }
+		for name, text := range map[string]string{"own/auth.json": "own", "precious": "precious"} {
+			if err := os.MkdirAll(filepath.Dir(at(name)), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(at(name), []byte(text), 0o640); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := os.Mkdir(at("config"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := link(at("precious"), at("config/auth.json")); err != nil {
+			t.Fatal(err)
+		}
+		auth := &CodexChatGPT{plugin.NewAuthBase(M{"codex_home": at("own")})}
+		if err := auth.Prepare(&plugin.Ctx{ConfigDir: at("config")}); err != nil {
+			t.Fatal(err)
+		}
+		for name, want := range map[string]string{"precious": "precious", "config/auth.json": "own", "own/auth.json": "own"} {
+			if got, _ := os.ReadFile(at(name)); string(got) != want {
+				t.Errorf("%s holds %q", name, got)
+			}
+		}
+		if st, err := os.Stat(at("config/auth.json")); err != nil || st.Mode().Perm() != 0o640 {
+			t.Errorf("mode %v %v", st, err)
+		}
+	}
+}
+
+// codex writes a new auth.json in place of the old one. The system may then
+// give the old file's number to ajx's copy: that must not look like the original.
+func TestCodexRenewedSignInDoesNotLendItsNumber(t *testing.T) {
+	root := t.TempDir()
+	at := func(name string) string { return filepath.Join(root, name) }
+	if err := os.Mkdir(at("own"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	auth := &CodexChatGPT{plugin.NewAuthBase(M{"codex_home": at("own")})}
+	for i := 0; i < 30; i++ {
+		ctx := &plugin.Ctx{ConfigDir: at("config" + string(rune('A'+i)))}
+		for _, err := range []error{os.Mkdir(ctx.ConfigDir, 0o700), os.WriteFile(at("own/new"), []byte("{}"), 0o600),
+			os.Rename(at("own/new"), at("own/auth.json")), auth.Prepare(ctx), auth.Cleanup(ctx)} {
+			if err != nil {
+				t.Fatal(err)
+			}
+		}
+		if _, err := os.Lstat(filepath.Join(ctx.ConfigDir, "auth.json")); err == nil {
+			t.Fatalf("round %d: the copy stayed", i)
+		}
+	}
+}

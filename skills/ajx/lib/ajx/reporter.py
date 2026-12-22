@@ -10,7 +10,7 @@ import re
 from pathlib import Path
 
 from . import plugins
-from .util import SKILL_ROOT, read_json, write_json
+from .util import SKILL_ROOT, note_originals, read_json, write_json
 
 PROMPTS = SKILL_ROOT / "prompts"
 SCHEMAS = SKILL_ROOT / "schemas"
@@ -62,20 +62,17 @@ def full_prompt(prompt, schema=None):
 def _reporter_call(spec, run_dir, stage, prompt, schema=None):
     """Run the reporter harness once; return dict(proc, text, structured, output_tokens)."""
     from .spec import harness_for
+    note_originals(spec)
     ctx = _reporter_ctx(spec, run_dir, stage)
     harness = harness_for(spec, spec["reporter"]["harness"])
     prompt = full_prompt(prompt, schema)
-    made = os.lstat(ctx["config_dir"])
+    place = os.path.realpath(ctx["config_dir"])
     os.utime(ctx["config_dir"])  # from now on it holds a live copy (runner._purge_old_synthesis_copy)
     try:
         ctx["auth"].prepare(ctx)
         result = harness.report(ctx, prompt, schema)
     finally:
-        try:
-            same = os.path.samestat(os.lstat(ctx["config_dir"]), made)
-        except OSError:
-            same = False
-        if same:  # else the agent put another folder or a link there: that is not ajx's to clean
+        if os.path.realpath(ctx["config_dir"]) == place:  # else the agent put a link on the way: not ajx's folder
             ctx["auth"].cleanup(ctx)
     proc = result["proc"]
     proc.update(role="reporter", harness=harness.name)

@@ -1205,3 +1205,36 @@ func TestPurgeSignInsNowStaysInItsOwnFolder(t *testing.T) {
 		t.Error("the copy stayed")
 	}
 }
+
+// An agent can move the person's own sign-in into the folder that ajx cleans.
+func TestPurgeLeavesAnOriginalThatWasMovedIn(t *testing.T) {
+	for _, what := range []string{"its folder", "the file"} {
+		root := resolvePath(t.TempDir())
+		at := func(name string) string { return filepath.Join(root, name) }
+		for _, name := range []string{"login/auth.json", "x.reporter/config/auth.json", "x.reporter/config/sub/auth.json"} {
+			if err := os.MkdirAll(filepath.Dir(at(name)), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(at(name), []byte("{}"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		util.NoteOriginal(at("login/auth.json"))
+		from, to := at("login"), at("x.reporter/config/in")
+		original := filepath.Join(to, "auth.json")
+		if what == "the file" {
+			from, to = at("login/auth.json"), at("x.reporter/config/token.json")
+			original = to
+		}
+		if err := os.Rename(from, to); err != nil {
+			t.Fatal(err)
+		}
+		purgeReporterCopy(at("x.reporter"), func(m string) { t.Error(m) })
+		if !exists(original) {
+			t.Errorf("%s: the person's own sign-in was deleted", what)
+		}
+		if exists(at("x.reporter/config/auth.json")) || exists(at("x.reporter/config/sub/auth.json")) {
+			t.Errorf("%s: a copy stayed", what)
+		}
+	}
+}

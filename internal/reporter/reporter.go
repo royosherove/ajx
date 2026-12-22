@@ -182,6 +182,7 @@ func FullPrompt(prompt string, schema M) string {
 // With a schema, structured is the validated object or nil (and the proc is
 // marked as an error with result_subtype "invalid structured response").
 func ReporterCall(goCtx context.Context, sp M, runDir, stage, prompt string, schema M) (M, error) {
+	util.NoteOriginals(sp)
 	ctx, err := reporterCtx(goCtx, sp, runDir, stage)
 	if err != nil {
 		return nil, err
@@ -192,10 +193,6 @@ func ReporterCall(goCtx context.Context, sp M, runDir, stage, prompt string, sch
 	}
 	prompt = FullPrompt(prompt, schema)
 	result, callErr := func() (result M, err error) {
-		made, err := os.Lstat(ctx.ConfigDir)
-		if err != nil {
-			return nil, err
-		}
 		place, err := filepath.EvalSymlinks(ctx.ConfigDir)
 		if err != nil {
 			return nil, err
@@ -203,8 +200,8 @@ func ReporterCall(goCtx context.Context, sp M, runDir, stage, prompt string, sch
 		defer util.HoldsSignIn(place)()
 		_ = os.Chtimes(place, time.Now(), time.Now()) // from now on it holds a live copy (runner.purgeOldSynthesisCopy)
 		defer func() {                                // also when the plugin panics
-			if now, gone := os.Lstat(ctx.ConfigDir); gone != nil || !os.SameFile(now, made) {
-				return // the agent put another folder or a link there: that is not ajx's to clean
+			if now, gone := filepath.EvalSymlinks(ctx.ConfigDir); gone != nil || now != place {
+				return // the agent put a link on the way: not ajx's folder
 			}
 			if cleanupErr := ctx.Auth.Cleanup(ctx); cleanupErr != nil {
 				result, err = nil, cleanupErr

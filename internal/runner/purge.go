@@ -95,8 +95,12 @@ func openDirectoryNofollow(path string) (*pinnedDir, error) {
 // purgeCredentialTree unlinks known credential names only inside pinned
 // directories, including a symlink entry itself; never follows a symlink. What
 // cannot be opened or removed does not keep the rest; the first such error is
-// returned at the end.
+// returned at the end. The person's own sign-in is never touched, whatever
+// moved it in here.
 func purgeCredentialTree(dir *os.Root) error {
+	if st, err := dir.Stat("."); err != nil || util.OriginalFolder(st) {
+		return err
+	}
 	f, err := dir.Open(".")
 	if err != nil {
 		return err
@@ -131,7 +135,7 @@ func purgeCredentialEntry(dir *os.Root, name string) error {
 		}
 		// Replaced by a symlink or a file since the listing: unlink it only if it has a known name.
 	}
-	if util.Contains(CredentialFiles, name) {
+	if util.Contains(CredentialFiles, name) && !util.OriginalsLastName(st) {
 		return dir.Remove(name)
 	}
 	return nil

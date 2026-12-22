@@ -1531,8 +1531,7 @@ func (r *Run) leaveNoSignIn() {
 		r.Log(fmt.Sprintf("[%s] a copy of the sign-in may still be in %s; delete it there: %v", r.RunID, util.S(r.paths()["config_dir"]), err))
 	}
 	// A killed ajx left it; this run holds the lock.
-	scratch, _ := filepath.Glob(filepath.Join(r.RunDir, "*.reporter"))
-	for _, dir := range scratch {
+	for _, dir := range reporterFolders(r.RunDir) {
 		purgeReporterCopy(dir, func(m string) { r.Log(fmt.Sprintf("[%s] %s", r.RunID, m)) })
 	}
 }
@@ -1563,6 +1562,16 @@ func PurgeSignInsNow() {
 	}
 }
 
+// reporterFolders are the folders ajx makes for its report calls, by its own
+// names only.
+func reporterFolders(folder string) []string {
+	var found []string
+	for _, stage := range []string{"extract", "reconstruct", "synthesize"} {
+		found = append(found, filepath.Join(folder, stage+".reporter"))
+	}
+	return found
+}
+
 // purgeReporterCopy: a link in its place is not ajx's folder. What it leads to
 // can be the person's own sign-in.
 func purgeReporterCopy(dir string, log func(string)) {
@@ -1590,8 +1599,7 @@ func purgeOldSynthesisCopy(sp M, out string, log func(string)) {
 	if limit == 0 {
 		limit = 900
 	}
-	scratch, _ := filepath.Glob(filepath.Join(out, "synthesis", "*.reporter"))
-	for _, dir := range scratch {
+	for _, dir := range reporterFolders(filepath.Join(out, "synthesis")) {
 		info, err := os.Stat(filepath.Join(dir, "config")) // the copy's own time is that of the original
 		if err == nil && time.Since(info.ModTime()) > time.Duration(limit+60)*time.Second {
 			purgeReporterCopy(dir, log)

@@ -160,7 +160,7 @@ auth = "a"
         spec = specmod.load(root / "trial.toml")
         runner.run_matrix(spec, log=lambda _: None, synthesize=False)
         out = root / "ajx-reports" / "p" / "t"
-        old, live = out / "synthesis" / "synthesize.reporter" / "config", out / "synthesis" / "other.reporter" / "config"
+        old, live = out / "synthesis" / "synthesize.reporter" / "config", out / "synthesis" / "extract.reporter" / "config"
         attempt = out / "runs" / "c-r1" / "extract.reporter" / "config"
         for folder in (old, live, attempt):
             folder.mkdir(parents=True, exist_ok=True)
@@ -188,9 +188,9 @@ auth = "a"
         spec = specmod.load(root / "trial.toml")
         runner.run_matrix(spec, log=lambda _: None, synthesize=False)
         out = root / "ajx-reports" / "p" / "t"
-        (out / "runs" / "c-r1" / "mine.reporter").symlink_to(root / "login")
+        (out / "runs" / "c-r1" / "extract.reporter").symlink_to(root / "login")
         (out / "synthesis").mkdir(exist_ok=True)
-        (out / "synthesis" / "mine.reporter").symlink_to(root / "login")
+        (out / "synthesis" / "synthesize.reporter").symlink_to(root / "login")
         (root / "login" / "config").mkdir()
         os.utime(root / "login" / "config", (1, 1))
         runner.run_matrix(spec, log=lambda _: None, synthesize=False)
@@ -283,6 +283,99 @@ timeout = 100
                         self.assertTrue((root / "own" / "config" / "auth.json").exists(),
                                         "the person's own sign-in was deleted")
                 self.assertEqual(seen, [True] * 4, "a call had no live copy of its own, or it looked old")
+
+    def test_whatever_a_reporter_puts_in_place_of_its_folder(self):
+        """Three calls in a row. Neither the person's sign-in nor another file of the person's is removed or
+        written to, and no copy stays in the folder."""
+        def fresh(config):
+            config.rename(config.with_name(f"old{time.monotonic_ns()}"))
+            config.mkdir()
+
+        def link(root, config):
+            fresh(config)
+            (config / "auth.json").symlink_to(root / "precious")
+
+        def second_name(root, config):
+            fresh(config)
+            os.link(root / "precious", config / "auth.json")
+
+        def link_to_the_original(root, config):
+            fresh(config)
+            (config / "auth.json").symlink_to(root / "login" / "auth.json")
+
+        def folder_moved_in(root, config):
+            fresh(config)
+            if (root / "login").exists():
+                (root / "login").rename(config / "in")
+
+        def file_moved_in(root, config):
+            fresh(config)
+            if (root / "login" / "auth.json").exists():
+                (root / "login" / "auth.json").rename(config / "auth.json")
+
+        def copied(root, config):
+            fresh(config)
+            (config / "auth.json").write_text("a copy")
+
+        for act in (link, second_name, link_to_the_original, folder_moved_in, file_moved_in, copied):
+            with self.subTest(act.__name__):
+                root = self.make()
+                (root / "precious").write_text("the person's")
+                trial = root / "trial.toml"
+                trial.write_text(trial.read_text() + '[reporter]\nharness = "codex"\nauth = "a"\n')
+                spec = specmod.load(trial)
+                (root / "out").mkdir()
+
+                def report(harness, ctx, prompt, schema):
+                    act(root, Path(ctx["config_dir"]))
+                    return {"proc": {"exit_code": 0}, "text": "", "structured": None}
+
+                with mock.patch.object(type(specmod.harness_for(spec, "codex")), "report", report):
+                    for _ in range(3):
+                        try:
+                            reporter._reporter_call(spec, root / "out", "synthesize", "x")
+                        except OSError:
+                            self.assertIs(act, file_moved_in)  # it says that the person's own sign-in lies there
+                runner._purge_reporter_copy(root / "out" / "synthesize.reporter", self.fail)
+                self.assertEqual((root / "precious").read_text(), "the person's")
+                kept = [p for p in root.rglob("auth.json") if not p.is_symlink() and p.read_text() == '{"made-up": "no sign-in"}'
+                        and not p.parent.name.startswith("old")]
+                own = [p for p in root.rglob("auth.json") if not p.is_symlink() and "made-up" in p.read_text()]
+                self.assertTrue(own, "the person's own sign-in is gone")
+                if act in (link, second_name, copied, link_to_the_original):
+                    self.assertEqual(kept, [root / "login" / "auth.json"])
+
+    def test_a_person_whose_own_folder_is_named_as_one_of_ajx(self):
+        for name in ("synthesis/mine.reporter/config", "synthesis/synthesize.reporter/config", "synthesis/extract.reporter"):
+            with self.subTest(name):
+                root = self.make()
+                own = root / "ajx-reports" / "p" / "t" / name
+                own.parent.mkdir(parents=True)
+                (root / "login").rename(own)
+                (own / "config").mkdir()
+                for folder in (own / "config", own):
+                    os.utime(folder, (1, 1))
+                trial = root / "trial.toml"
+                trial.write_text(trial.read_text().replace(f"{root}/login", str(own)))
+                for _ in range(2):
+                    runner.run_matrix(specmod.load(trial), log=lambda _: None, synthesize=False)
+                    self.assertTrue((own / "auth.json").exists(), "the person's own sign-in was deleted")
+
+    def test_a_renewed_sign_in_does_not_lend_its_number_to_the_copy(self):
+        """codex writes a new auth.json in place of the old one. The system may then give the old file's number
+        to the next new file, which is ajx's copy: that must not look like the original."""
+        root = self.make()
+        spec = specmod.load(root / "trial.toml")
+        auth = specmod.auth_for(spec, spec["cells"][0])
+        for n in range(30):
+            config = root / f"config{n}"
+            config.mkdir()
+            new = root / "login" / "new"
+            new.write_text(f"{{}} {n}")
+            new.replace(root / "login" / "auth.json")
+            auth.prepare({"config_dir": str(config)})
+            auth.cleanup({"config_dir": str(config)})
+            self.assertFalse((config / "auth.json").exists())
 
     def test_the_sign_in_plugin_never_removes_the_original(self):
         root = self.make()

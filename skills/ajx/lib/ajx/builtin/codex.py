@@ -9,13 +9,13 @@ exit_code,status}, file_change{changes}, mcp_tool_call{server,tool,status}, web_
 
 import json
 import os
-import shutil
 from pathlib import Path
 
 from ..base import auth_args, Auth, Harness, empty_telemetry, finish_tool, stream_records, text_event, tool_event
 from ..agent_configuration import (configuration, ensure_reporter_context, launch_args, launch_binary,
                                    launch_context, launch_env)
 from ..plugins import register
+from ..util import copy_sign_in, note_original, original_folder, originals_last_name
 
 _TOOL_ITEMS = ("command_execution", "file_change", "mcp_tool_call", "web_search", "todo_list")
 
@@ -148,24 +148,28 @@ class CodexChatGPT(Auth):
     description = "ChatGPT sign-in (auth.json in ~/.codex); copied into an isolated CODEX_HOME for clean runs"
     model_env = ("CODEX_HOME",)
 
+    def _own(self):
+        return Path(self.conf.get("codex_home") or Path.home() / ".codex") / "auth.json"
+
     def prepare(self, ctx):
-        src = Path(self.conf.get("codex_home") or Path.home() / ".codex") / "auth.json"
+        src = self._own()
         if src.exists() and ctx.get("config_dir"):
+            note_original(src)
             Path(ctx["config_dir"]).mkdir(parents=True, exist_ok=True)
+            if original_folder(os.stat(ctx["config_dir"])):
+                return  # the person's own folder: there is nothing to copy, and nothing to clean
             target = Path(ctx["config_dir"]) / "auth.json"
-            shutil.copy2(src, target)
+            copy_sign_in(src, target)
             if getattr(ctx.get("runner"), "backend", None) == "container" and os.geteuid() == 0:
                 owner = Path(ctx["config_dir"]).stat()
                 os.chown(target, owner.st_uid, owner.st_gid)
 
     def cleanup(self, ctx):
+        """Whatever the agent put in place of ajx's folder or file: never the person's own sign-in."""
+        note_original(self._own())
         copied = Path(ctx.get("config_dir") or "") / "auth.json"
-        if ctx.get("config_dir") and copied.exists():
-            own = Path(self.conf.get("codex_home") or Path.home() / ".codex") / "auth.json"
-            for place in (own, own.resolve()):
-                # Whatever folder the agent put in place of ajx's: never the person's own sign-in.
-                if place.parent.exists() and os.path.samefile(copied.parent, place.parent):
-                    return
+        if ctx.get("config_dir") and copied.exists() and not original_folder(copied.parent.stat()) \
+                and not originals_last_name(copied.lstat()):
             copied.unlink()
 
     def problems(self):
