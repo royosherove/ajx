@@ -772,7 +772,7 @@ trial itself is inside that fixture.
 
 The record is `input-files.json` in the output folder: a digest per file, and no
 setting's value. The digests of the settings, and of files whose name says that they
-hold a secret (`.env`, `*.pem`, `*token*`), are made with a random key that stays in
+hold a secret (`.env`, `*.pem`, `token.txt`), are made with a random key that stays in
 `.ajx-console/settings.key` beside the trial file, so nobody can test guesses against
 them in a shared output folder. (`matrix-plan.json` holds a digest of the whole trial
 file, as before.) When that key is gone (`git clean`, another

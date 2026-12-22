@@ -11,6 +11,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -547,6 +548,12 @@ func (c *InputCheck) compareFiles(r inputRoot, base, fixture string, own map[str
 			keys = append(keys, key)
 		}
 	}
+	during := util.MapOr(c.Record["during"])
+	for key := range during {
+		if key, here := strings.CutPrefix(key, r.label+"/"); here && was[key] == nil && r.now[key] == nil {
+			keys = append(keys, key)
+		}
+	}
 	sort.Strings(keys)
 	key256 := ""
 	if saved := util.MapOr(c.Record["settings"])["key"]; saved != nil {
@@ -560,7 +567,13 @@ func (c *InputCheck) compareFiles(r inputRoot, base, fixture string, own map[str
 		oldV, then := was[key]
 		mark, old := util.S(markV), util.S(oldV)
 		// What the file was when a run ended: its time moves on, by a copy or a neighbour's change.
-		ended := util.List(util.MapOr(c.Record["during"])[r.label+"/"+key])
+		ended := util.List(during[r.label+"/"+key])
+		if !then && !there {
+			if len(ended) == 2 && ended[0] != nil {
+				c.Unsure = append(c.Unsure, show(key)+" (was there when a run ended)")
+			}
+			continue
+		}
 		if there && strings.HasPrefix(old, "keyed") {
 			if key256 == "" || old == "keyed" {
 				c.Unsure = append(c.Unsure, show(key)+" (its key is gone from "+consoleState+")")
@@ -569,7 +582,9 @@ func (c *InputCheck) compareFiles(r inputRoot, base, fixture string, own map[str
 			mark = sealMark(key256, key, mark)
 		}
 		if then && there && mark == old {
-			if len(ended) == 2 && ended[0] != markV && ended[0] != any(mark) {
+			if len(ended) == 2 && ended[1] == lostKey {
+				c.Unsure = append(c.Unsure, show(key)+" (not compared when its key was lost)")
+			} else if len(ended) == 2 && ended[0] != markV && ended[0] != any(mark) {
 				c.Unsure = append(c.Unsure, show(key)+" (was different when a run ended)")
 			}
 			continue
@@ -600,19 +615,23 @@ func (c *InputCheck) compareFiles(r inputRoot, base, fixture string, own map[str
 		case !there:
 			what = " (gone)"
 		}
+		endMark := mark // "" when it is gone, or has a secret's name and there is no key
+		if there && secretFile(key) && !strings.HasPrefix(mark, "keyed") {
+			if endMark = ""; key256 != "" {
+				endMark = sealMark(key256, key, mark)
+			}
+		}
 		note := func(kind string) {
 			if c.ended == nil {
 				c.ended = M{}
 			}
-			var end any
-			if there {
-				end = mark
-			}
-			if !there || strings.HasPrefix(mark, "keyed ") || !secretFile(key) {
-				c.ended[r.label+"/"+key] = []any{end, kind}
+			if endMark != "" {
+				c.ended[r.label+"/"+key] = []any{endMark, kind}
+			} else if !there {
+				c.ended[r.label+"/"+key] = []any{nil, kind}
 			}
 		}
-		asItEnded := len(ended) == 2 && ended[1] == "unsure" && (there && ended[0] == any(mark) || !there && ended[0] == nil)
+		asItEnded := len(ended) == 2 && ended[1] == "unsure" && (there && ended[0] == any(endMark) || !there && ended[0] == nil)
 		switch {
 		case then && there && util.Contains(opened, key):
 			c.Unsure = append(c.Unsure, show(key)+" (written while a run began)")
@@ -668,14 +687,11 @@ func sameEnds(a, b string) bool {
 // secretFile: by its name a file that may hold a password or token. A plain
 // digest of a short one could be guessed, so its digest is keyed like a setting's.
 func secretFile(key string) bool {
-	name := strings.ToLower(key[strings.LastIndex(key, "/")+1:])
-	for _, part := range []string{"secret", "token", "pass", "credential", ".key", ".pem", "netrc", "npmrc", "pypirc", "envrc", "id_rsa", "id_ed25519", "apikey", "api_key"} {
-		if strings.Contains(name, part) {
-			return true
-		}
-	}
-	return name == ".env" || strings.HasPrefix(name, ".env.") || strings.HasSuffix(name, ".env") || name == "auth.json"
+	return secretName.MatchString(strings.ToLower(key[strings.LastIndex(key, "/")+1:]))
 }
+
+var secretName = regexp.MustCompile(`(^|[^a-z])(secrets?|tokens?|credentials?|api[_-]?keys?|passwords?|passwd|pgpass|netrc|npmrc|pypirc|envrc|id_rsa|id_ed25519)([^a-z]|$)` +
+	`|\.(key|pem|env)$|^\.env\.|^auth\.json$`)
 
 func sealMark(key, name, mark string) string {
 	return "keyed " + keyedDigest(key, "file\x00"+name+"\x00"+mark)
@@ -701,11 +717,14 @@ func (c *InputCheck) Save(sp M) error {
 			record[name] = c.Record[name]
 		}
 		newKey := util.MapOr(c.Record["settings"])["key"] != settings["key"]
-		if newKey { // the old one is gone, as this run said: from now on compared with today's file
+		if newKey { // the old one is gone: compared with today's file from now on, and named as that
 			for label, files := range util.MapOr(record["files"]) {
 				for name, mark := range util.MapOr(files) {
 					if now := util.S(util.MapOr(today[label])[name]); key != "" && now != "" && strings.HasPrefix(util.S(mark), "keyed") {
 						util.MapOr(files)[name] = sealMark(key, name, now)
+						during := util.MapOr(record["during"])
+						during[label+"/"+name] = []any{"", lostKey}
+						record["during"] = during
 					}
 				}
 			}
@@ -792,6 +811,9 @@ func NotePreflights(sp M, from, to string) {
 	record["preflights"] = list[max(0, len(list)-50):]
 	_ = util.WriteJSON(path, record)
 }
+
+// lostKey: the file's digest was made again with a new key, without a comparison.
+const lostKey = "key lost"
 
 func dirOf(key string) string {
 	if i := strings.LastIndex(key, "/"); i >= 0 {
@@ -919,10 +941,16 @@ func otherRunner(out string) bool {
 }
 
 func (t *commandTimes) during(at time.Time) bool {
-	// How long a killed command went on is not known. A file changed since then is its work or
-	// the person's; that does no harm only while no attempt has a verdict from before.
-	if !t.killed.IsZero() && !at.Before(t.killed.Add(-25*time.Millisecond)) && (t.firstVerify.IsZero() || at.Before(t.firstVerify)) {
-		return true
+	// How long a killed command went on is not known: while no attempt has a verdict from before, a
+	// change since then can do no harm. Else it gets twice the time of the longest command, and 5 s.
+	if !t.killed.IsZero() && !at.Before(t.killed.Add(-25*time.Millisecond)) {
+		longest := time.Duration(0)
+		for _, w := range t.windows {
+			longest = max(longest, w[1].Sub(w[0]))
+		}
+		if t.firstVerify.IsZero() || at.Before(t.firstVerify) || at.Before(t.killed.Add(2*longest+5*time.Second)) {
+			return true
+		}
 	}
 	for _, w := range t.windows {
 		if !at.Before(w[0]) && !at.After(w[1]) {

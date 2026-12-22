@@ -14,6 +14,7 @@ import hashlib
 import hmac
 import json
 import os
+import re
 import secrets
 import socket
 import stat
@@ -81,9 +82,14 @@ class InputCheck:
             before = _dict(self.record.get("settings"))
             cells = _dict(before.get("cells"))
             if before.get("key") != settings["key"]:
-                # The old key is gone, as this run said: from now on compared with today's file. The settings of a
+                # The old key is gone: compared with today's file from now on, and named as that. The settings of a
                 # cell that is out of the plan cannot be compared any more.
                 today = self.now["files"]
+                lost = {f"{label}/{name}": ["", _LOST_KEY] for label, files in record["files"].items() if key
+                        for name, mark in _dict(files).items()
+                        if str(mark).startswith("keyed") and name in (today.get(label) or {})}
+                if lost:
+                    record["during"] = {**_dict(record.get("during")), **lost}
                 record["files"] = {label: {
                     name: _seal(key, name, today[label][name]) if key and str(mark).startswith("keyed")
                     and name in (today.get(label) or {}) else mark
@@ -418,7 +424,9 @@ def _compare_files(c, label, root, today, seen, base, fixture, own, times):
     if not secret or _dict(c.record.get("settings")).get("key") != _keyed_digest(secret, "key"):
         secret = ""
     opened = set(_texts(c.record.get("opened")))
-    for key in sorted(was.keys() | today.keys()):
+    during = _dict(c.record.get("during"))
+    other = {key.removeprefix(f"{label}/") for key in during if key.startswith(f"{label}/")}
+    for key in sorted(was.keys() | today.keys() | other):
         then, there = key in was, key in today
         old, mark = str(was.get(key) or ""), today.get(key, "")
         name = os.path.normpath(os.path.join(where, key))
@@ -428,10 +436,16 @@ def _compare_files(c, label, root, today, seen, base, fixture, own, times):
                 continue
             mark = _seal(secret, key, mark)
         # What the file was when a run ended: its time moves on, by a copy or a neighbour's change.
-        ended = _dict(c.record.get("during")).get(f"{label}/{key}")
+        ended = during.get(f"{label}/{key}")
         ended = ended if isinstance(ended, list) and len(ended) == 2 else None
+        if not then and not there:
+            if ended and ended[0] is not None:
+                c.unsure.append(f"{name} (was there when a run ended)")
+            continue
         if then and there and mark == old:
-            if ended and ended[0] != mark:
+            if ended and ended[1] == _LOST_KEY:
+                c.unsure.append(f"{name} (not compared when its key was lost)")
+            elif ended and ended[0] != mark:
                 c.unsure.append(f"{name} (was different when a run ended)")
             continue
         path = os.path.join(root, key)
@@ -446,8 +460,9 @@ def _compare_files(c, label, root, today, seen, base, fixture, own, times):
         before_checks = content and not starting and label == "trial" and times.before_checks(at)
         log = _log_file(os.path.basename(key)) and not only
         what = "new" if not then else "changed" if there else "gone"
-        end = [mark if there else None]
-        noted = not there or mark.startswith("keyed ") or not _secret_file(key)
+        end, noted = [mark if there else None], True
+        if there and _secret_file(key) and not mark.startswith("keyed"):
+            end, noted = [_seal(secret, key, mark) if secret else ""], bool(secret)
         if then and there and key in opened:
             c.unsure.append(f"{name} (written while a run began)")
         elif then and there and log and _grown(old, real):
@@ -499,13 +514,15 @@ def _same_ends(a, b):
     return len(y) >= 4 and x[1] == y[2]
 
 
+_SECRET_NAME = re.compile(r"(^|[^a-z])(secrets?|tokens?|credentials?|api[_-]?keys?|passwords?|passwd|pgpass|netrc|npmrc|pypirc"
+                          r"|envrc|id_rsa|id_ed25519)([^a-z]|\Z)|\.(key|pem|env)\Z|^\.env\.|^auth\.json\Z")
+_LOST_KEY = "key lost"   # the file's digest was made again with a new key, without a comparison
+
+
 def _secret_file(key):
     """By its name a file that may hold a password or token. A plain digest of a short one could be guessed,
     so its digest is keyed like a setting's."""
-    name = key[key.rfind("/") + 1:].lower()
-    return (any(part in name for part in ("secret", "token", "pass", "credential", ".key", ".pem", "netrc", "npmrc",
-                                          "pypirc", "envrc", "id_rsa", "id_ed25519", "apikey", "api_key"))
-            or name == "auth.json" or name.startswith(".env.") or name.endswith(".env"))
+    return bool(_SECRET_NAME.search(key[key.rfind("/") + 1:].lower()))
 
 
 def _seal(secret, name, mark):
@@ -643,10 +660,12 @@ class _CommandTimes:
         return True
 
     def during(self, at):
-        # How long a killed command went on is not known. A file changed since then is its work or the person's;
-        # that does no harm only while no attempt has a verdict from before.
-        if self.killed is not None and at >= self.killed - 0.025 and (self.first_verify is None or at < self.first_verify):
-            return True
+        # How long a killed command went on is not known: while no attempt has a verdict from before, a change since
+        # then can do no harm. Else it gets twice the time of the longest command, and 5 s.
+        if self.killed is not None and at >= self.killed - 0.025:
+            longest = max((b - a for a, b in self.windows), default=0)
+            if self.first_verify is None or at < self.first_verify or at < self.killed + 2 * longest + 5:
+                return True
         return any(a <= at <= b for a, b in self.windows)
 
     def before_checks(self, at):

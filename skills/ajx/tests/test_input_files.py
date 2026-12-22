@@ -128,13 +128,15 @@ class InputFilesTest(unittest.TestCase):
         text = expected.read_text()
         gone.write_text("x")
         self.edit('[[teardown]]\nrun = "true"',
-                  '[[teardown]]\nrun = "echo lax > $AJX_TRIAL_DIR/expected.csv; rm $AJX_TRIAL_DIR/old.out"')
+                  '[[teardown]]\nrun = "cd $AJX_TRIAL_DIR; echo lax > expected.csv; rm old.out; echo > hint.txt; echo > password.txt"')
         self.run_matrix()
+        (self.root / "hint.txt").unlink()
+        os.utime(self.root / "password.txt")
         expected.write_text(text)
         (self.root / "notes.md").write_text("a neighbour")   # moves the folder's own time
         self.assertEqual((self.since().changed, self.since().unsure),
-                         ([], ["expected.csv (was different when a run ended)", "notes.md (new)",
-                               "old.out (gone while the attempts ran)"]))
+                         ([], ["expected.csv (was different when a run ended)", "hint.txt (was there when a run ended)",
+                               "notes.md (new)", "old.out (gone while the attempts ran)", "password.txt (new)"]))
 
     def test_a_changed_setting_is_refused_and_its_value_is_kept_nowhere(self):
         secret = "hunter" + "2"
@@ -205,19 +207,21 @@ class InputFilesTest(unittest.TestCase):
         (self.root / ".ajx-console" / "settings.key").unlink()
         self.assertEqual(self.since().unsure, ["fixture/.env (its key is gone from .ajx-console)"])
         pin.write_text("PIN=1234\n")
-        self.run_matrix()   # makes a new key
-        self.assertEqual((self.since().changed, self.since().unsure), ([], []))
+        for _ in range(2):   # makes a new key, and does not forget that the old one was lost
+            self.run_matrix()
+            self.assertEqual((self.since().changed, self.since().unsure),
+                             ([], ["fixture/.env (not compared when its key was lost)"]))
         self.run_matrix()
         pin.write_text("PIN=1235\n")
         self.assertEqual(self.since().changed, ["fixture/.env (changed)"])
 
     def test_a_folder_where_no_key_can_be_made(self):
-        (self.root / "tokenizer.py").write_text("x = 1\n")
+        (self.root / "token.py").write_text("x = 1\n")
         (self.root / ".ajx-console").write_text("in the way")
         self.run_matrix()
         self.run_matrix()
         self.assertEqual((self.since().changed, self.since().unsure),
-                         ([], ["tokenizer.py (its key is gone from .ajx-console)"]))
+                         ([], ["token.py (its key is gone from .ajx-console)"]))
 
     def test_a_file_changed_before_the_first_check_does_not_block_the_folder(self):
         self.edit('[[setup]]\nrun = "true"', '[[setup]]\nrun = "(sleep 0.3; echo 1 > $AJX_TRIAL_DIR/state.db) >/dev/null 2>&1 & true"')
@@ -250,7 +254,7 @@ class InputFilesTest(unittest.TestCase):
         self.run_matrix()
         path = self.out / "runs" / "demo-r2" / "state.json"
         state = json.loads(path.read_text())
-        state["stages"]["verify"] = {"status": "running", "at": inputfiles.now()}
+        state["stages"]["verify"] = {"status": "running", "at": "2020-01-01T00:00:00.000Z"}
         path.write_text(json.dumps(state))
         (self.root / "expected.csv").write_text("NEVER\n")
         self.assertEqual(self.since().changed, ["expected.csv (changed)"])
