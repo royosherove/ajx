@@ -903,7 +903,8 @@ func (r *Run) stageVerify() error {
 	}
 	return r.writeJSON("verify.json", M{
 		"window": M{"start": started, "end": util.Now()}, "passed": int64(passed), "total": int64(total),
-		"outcome":                 outcome,
+		"outcome":                 envcheck.TaskOutcome(outcome, r.State),
+		"worker_problem":          util.Or(envcheck.WorkerProblem(r.State), nil),
 		"note":                    "ajx reporter verification, run after the task agent stopped; not part of the task",
 		"checks_with_auth_errors": withAuthErrors,
 		"checks":                  mapsList(results)})
