@@ -44,6 +44,7 @@ func ownSummary(data []byte) bool {
 	return false
 }
 
-var doctorHead = regexp.MustCompile(`\Ago \S+ \(ajx \S+\)\n`)
+// The Go version of a vendor's toolchain can hold spaces: "1.27.5 (Red Hat 1.27.5-1)".
+var doctorHead = regexp.MustCompile(`\Ago [^\n]+ \(ajx \S+\)\n`)
 
 func ownDoctor(data []byte) bool { return doctorHead.Match(data) }

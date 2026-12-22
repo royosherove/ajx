@@ -2,6 +2,7 @@ package runner
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -253,8 +254,9 @@ func runMatrixLocked(ctx context.Context, sp M, o MatrixOpts) (M, error) {
 		saved := filepath.Join(out, "task-prompt.md")
 		tmp, err := os.CreateTemp(out, ".task-prompt-*")
 		if err == nil {
-			tmp.Close()
-			if err = copyFile(util.S(task["prompt_path"]), tmp.Name(), nil); err == nil {
+			// The text the worker gets and the plan's hash names, not what the file may hold by now.
+			_, err = tmp.WriteString(util.S(task["prompt_text"]))
+			if err = errors.Join(err, tmp.Chmod(0o644), tmp.Close()); err == nil {
 				err = os.Rename(tmp.Name(), saved)
 			}
 			if err != nil {

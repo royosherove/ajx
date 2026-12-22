@@ -164,6 +164,7 @@ func TestOwnFileMarks(t *testing.T) {
 		{ownSummary, "## AJX: ❌ failed\n\nmore", true},
 		{ownSummary, "## AJX: our notes\n", false},
 		{ownDoctor, "go 1.27.5 (ajx 1.2.3)\nharness x\n", true},
+		{ownDoctor, "go 1.27.5 (Red Hat 1.27.5-1.el9) (ajx 1.2.3)\nharness x\n", true},
 		{ownDoctor, "all good\ngo 1.27.5 (ajx 1.2.3)\n", false},
 	} {
 		if got := c.own([]byte(c.text)); got != c.want {

@@ -628,6 +628,10 @@ def matrix_report(spec, synthesize=True, log=print):
             log(f"synthesis skipped: {exc}")
     matrix = {"schema_version": 1, "trial": {k: spec["trial"][k] for k in ("id", "product", "repetitions", "parallel", "order_seed")},
               "plan": plan, "consistency": consistency, "runs": rows, "cells": cells, "clusters": clusters, "generated_at": now()}
+    # Asked again: the reporter call takes a while, and another step may have written here meanwhile.
+    found = _foreign_reports(out)
+    if found:
+        raise ForeignFileError(found)
     write_json(out / "matrix.json", matrix)
 
     md = [f"# AJX matrix: {spec['trial']['product']} / {spec['trial']['id']}", "",
