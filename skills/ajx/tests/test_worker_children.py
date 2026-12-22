@@ -71,15 +71,16 @@ time.sleep(then)
 '''
 # A dev server as a worker starts it: it says a word for each request.
 SERVER = '''\
-import http.server, sys
+import http.server, socketserver, sys
 out = {"stdout": [sys.stdout], "stderr": [sys.stderr], "both": [sys.stdout, sys.stderr]}[sys.argv[2]]
 class Page(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
         for stream in out: print("served", self.path, file=stream, flush=True)
         self.send_response(200); self.end_headers(); self.wfile.write(b"hello")
     def log_message(self, *words): pass
+http.server.HTTPServer.server_bind = socketserver.TCPServer.server_bind  # without the name lookup, slow on a Mac
 server = http.server.HTTPServer(("127.0.0.1", 0), Page)
-open(sys.argv[1] + ".new", "w").write(str(server.server_port))
+open(sys.argv[1] + ".new", "w").write(str(server.server_address[1]))
 import os; open(sys.argv[1] + ".pid", "w").write(str(os.getpid())); os.rename(sys.argv[1] + ".new", sys.argv[1])
 server.serve_forever()
 '''

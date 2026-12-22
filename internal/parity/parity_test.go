@@ -2273,16 +2273,17 @@ harness = "a"
 // not die of a broken pipe before the checks, also when the ajx that started it is gone; what it says then
 // is not the worker's output.
 func TestParityLeftServerCanGoOnWriting(t *testing.T) {
-	const server = `import http.server, os, sys
+	const server = `import http.server, os, socketserver, sys
 out = {"stdout": [sys.stdout], "stderr": [sys.stderr], "both": [sys.stdout, sys.stderr]}[sys.argv[2]]
 class Page(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
         for stream in out: print("served", self.path, file=stream, flush=True)
         self.send_response(200); self.end_headers(); self.wfile.write(b"hello")
     def log_message(self, *words): pass
+http.server.HTTPServer.server_bind = socketserver.TCPServer.server_bind  # without the name lookup, slow on a Mac
 server = http.server.HTTPServer(("127.0.0.1", 0), Page)
 open(sys.argv[1] + ".pid", "w").write(str(os.getpid()) + chr(10))
-open(sys.argv[1] + ".new", "w").write(str(server.server_port)); os.rename(sys.argv[1] + ".new", sys.argv[1])
+open(sys.argv[1] + ".new", "w").write(str(server.server_address[1])); os.rename(sys.argv[1] + ".new", sys.argv[1])
 server.serve_forever()
 `
 	for _, c := range []struct{ talk, redirect, first, second string }{
