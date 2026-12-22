@@ -271,7 +271,8 @@ class Harness:
                 full_argv = prepare(ctx, full_argv, full_env)
             proc = run_streaming(full_argv, ctx["workspace"], ctx["run_dir"] / f"{stage}.raw.jsonl",
                                  ctx["run_dir"] / f"{stage}.stderr.txt", timeout or ctx["timeout"],
-                                 env=full_env, stdin_data=stdin_data, reap_after_exit=(stage != "execute"))
+                                 env=full_env, stdin_data=stdin_data, reap_after_exit=(stage != "execute"),
+                                 record=ctx.get("process_record") if stage == "execute" else None)
         except BaseException as interrupted:
             if environment:
                 try:

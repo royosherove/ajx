@@ -1364,20 +1364,14 @@ func TestParityFullRunStatusReport(t *testing.T) {
 	if vp["outcome"] != vg["outcome"] || fmt.Sprint(vp["passed"]) != fmt.Sprint(vg["passed"]) {
 		t.Errorf("verify.json: python %v/%v go %v/%v", vp["outcome"], vp["passed"], vg["outcome"], vg["passed"])
 	}
-	// Native execution records worker ownership for recovery. This extra file
-	// must confirm a stopped group after a complete run, while common evidence
-	// and reports remain present in both implementations.
-	record := readJSON(filepath.Join(gov, runDir, "execute.process.json"))
-	if record["stopped"] != true || record["version"] != float64(1) {
-		t.Fatal("native run did not retain a stopped worker ownership record")
-	}
-	nativeFiles := []string{}
-	for _, name := range listFiles(t, filepath.Join(gov, runDir)) {
-		if name != "execute.process.json" {
-			nativeFiles = append(nativeFiles, name)
+	// Both record worker ownership, and after a complete run that it ended.
+	for _, d := range []string{py, gov} {
+		record := readJSON(filepath.Join(d, runDir, "execute.process.json"))
+		if record["stopped"] != true || record["version"] != float64(1) {
+			t.Fatalf("%s: no stopped worker ownership record: %v", d, record)
 		}
 	}
-	diff(t, "run files", strings.Join(listFiles(t, filepath.Join(py, runDir)), "\n"), strings.Join(nativeFiles, "\n"))
+	diff(t, "run files", strings.Join(listFiles(t, filepath.Join(py, runDir)), "\n"), strings.Join(listFiles(t, filepath.Join(gov, runDir)), "\n"))
 	// each CLI reads the other's output the same way
 	for _, d := range []string{py, gov} {
 		trial := filepath.Join(d, "trial.toml")
@@ -1795,6 +1789,81 @@ harness = "leaver"
 	}
 	if len(statuses) == 2 {
 		diff(t, "left server stage statuses", statuses[0], statuses[1])
+	}
+}
+
+// TestParityRerunStopsAWorkerOfAKilledRun: ajx is killed (kill -9) while its worker and a child in a
+// session of its own run. A rerun, by the same CLI or by the other one, ends both before its checks,
+// does not start the task again, and records what it can prove. A process of the person with the same
+// words stays.
+func TestParityRerunStopsAWorkerOfAKilledRun(t *testing.T) {
+	statuses := map[string]string{}
+	for _, first := range []string{"py", "go"} {
+		for _, second := range []string{"py", "go"} {
+			what := first + " then " + second
+			dir := t.TempDir()
+			pidFile := filepath.Join(dir, "pids")
+			child := "import os, time; os.setsid(); open('" + pidFile + "', 'a').write(str(os.getpid()) + chr(10)); time.sleep(600)"
+			os.WriteFile(filepath.Join(dir, "child.py"), []byte(child), 0o644)
+			os.WriteFile(filepath.Join(dir, "task-prompt.md"), []byte("x\n"), 0o644)
+			os.WriteFile(filepath.Join(dir, "trial.toml"), []byte(`[trial]
+id = "t"
+product = "p"
+workspace_root = "`+filepath.Join(dir, "ws")+`"
+[task]
+prompt_file = "task-prompt.md"
+[adapters.sleepy]
+execute = ["/bin/sh", "-c", "echo $$ >> `+pidFile+`; `+python+` `+filepath.Join(dir, "child.py")+` & wait; sleep 600"]
+[[verify]]
+name = "nothing runs beside the checks"
+run = "for p in $(cat `+pidFile+`); do kill -0 $p && exit 1; done; true"
+[[cells]]
+id = "s"
+harness = "sleepy"
+`), 0o644)
+			mine := exec.Command(python, filepath.Join(dir, "child.py")) // it notes its pid too: read and cleared below
+			if err := mine.Start(); err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { mine.Process.Kill(); mine.Wait() })
+			for i := 0; i < 400 && len(pidsIn(pidFile)) < 1; i++ {
+				time.Sleep(50 * time.Millisecond)
+			}
+			os.Remove(pidFile)
+			cmd, stderr := startRun(t, first, dir, "--stages", "prepare,execute")
+			for i := 0; i < 400 && len(pidsIn(pidFile)) < 2; i++ {
+				time.Sleep(50 * time.Millisecond)
+			}
+			cmd.Process.Kill()
+			endsWithin(t, cmd, 10*time.Second, what)
+			workers := pidsIn(pidFile)
+			if len(workers) != 2 {
+				t.Fatalf("%s: noted %v\n%s", what, workers, stderr.String())
+			}
+			again, stderr := startRun(t, second, dir, "--stages", "verify,teardown")
+			endsWithin(t, again, 60*time.Second, what)
+			if left := stillRunning(t, workers); len(left) != 0 {
+				t.Errorf("%s: left running: %v\n%s", what, left, stderr.String())
+			}
+			if noted := pidsIn(pidFile); len(noted) != 2 {
+				t.Errorf("%s: the task ran again: %v", what, noted)
+			}
+			if err := mine.Process.Signal(syscall.Signal(0)); err != nil {
+				t.Errorf("%s: a process that is not the worker's was ended: %v", what, err)
+			}
+			runDir := filepath.Join(dir, "ajx-reports", "p", "t", "runs", "s-r1")
+			if v := readJSON(filepath.Join(runDir, "verify.json")); v["outcome"] != "succeeded" {
+				t.Errorf("%s: verify outcome %v\n%s", what, v["outcome"], stderr.String())
+			}
+			cleanup, _ := readJSON(filepath.Join(runDir, "state.json"))["worker_cleanup"].(map[string]any)
+			if want := runtime.GOOS == "linux"; cleanup["confirmed"] != want {
+				t.Errorf("%s: worker_cleanup %v", what, cleanup)
+			}
+			statuses[what] = stageStatuses(t, runDir) + fmt.Sprint(cleanup)
+		}
+	}
+	for what, got := range statuses {
+		diff(t, "stages and worker_cleanup, "+what, statuses["go then go"], got)
 	}
 }
 

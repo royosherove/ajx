@@ -1280,6 +1280,9 @@ def main(argv=None):
     except runner.LockedError as exc:
         print(f"locked: {exc}", file=sys.stderr)
         return 3
+    except runner.ProcessRecoveryError as exc:
+        print(f"cleanup unconfirmed: {exc}", file=sys.stderr)
+        return 1
     except KeyboardInterrupt:
         print("ajx: interrupted. Captured evidence is kept; rerun the same command to finish the remaining "
               "stages. A rerun does not repeat a cleanup that was interrupted: `ajx status` shows it.", file=sys.stderr)
@@ -1287,4 +1290,6 @@ def main(argv=None):
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    code = main()
+    signal.signal(signal.SIGINT, signal.SIG_IGN)  # all is done: one more Ctrl-C must not change the exit code
+    sys.exit(code)

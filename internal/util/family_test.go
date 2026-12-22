@@ -1,0 +1,115 @@
+package util
+
+import (
+	"context"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"strconv"
+	"strings"
+	"syscall"
+	"testing"
+	"time"
+)
+
+// Each shape writes the pids it starts to the file "pids" in its folder.
+var familyShapes = map[string]string{
+	"session":  `python3 -c 'import os,time; os.setsid(); open("pids","a").write("%d\n"%os.getpid()); time.sleep(600)' &`,
+	"stubborn": `python3 -c 'import os,signal,time; signal.signal(15,signal.SIG_IGN); os.setsid(); open("pids","a").write("%d\n"%os.getpid()); time.sleep(600)' &`,
+	"nohup":    `nohup sleep 600 >/dev/null 2>&1 & echo $! >> pids`,
+	"bare":     `env -i /usr/bin/env python3 -c 'import os,time; os.setsid(); open("pids","a").write("%d\n"%os.getpid()); time.sleep(600)' &`,
+	"daemon": `python3 -c '
+import os,time
+os.setsid()
+if os.fork() == 0:
+    open("pids","a").write("%d\n"%os.getpid()); time.sleep(600)
+time.sleep(1.5)' &`,
+}
+
+func notedPids(t *testing.T, root string) (pids []int) {
+	t.Helper()
+	for _, line := range strings.Fields(readText(filepath.Join(root, "pids"))) {
+		pid, err := strconv.Atoi(line)
+		if err != nil || pid <= 1 {
+			t.Fatalf("not a pid: %q", line)
+		}
+		pids = append(pids, pid)
+	}
+	return pids
+}
+
+func readText(path string) string { data, _ := os.ReadFile(path); return string(data) }
+
+func running(pid int) bool {
+	out, _ := exec.Command("ps", "-o", "stat=", "-p", fmt.Sprint(pid)).Output()
+	state := strings.TrimSpace(string(out))
+	return state != "" && !strings.HasPrefix(state, "Z")
+}
+
+func TestNoDescendantOutlivesTheWorker(t *testing.T) {
+	if _, err := exec.LookPath("python3"); err != nil {
+		t.Skip("needs python3")
+	}
+	for _, mode := range []string{"1", "follow"} { // follow: as on macOS, by parent links
+		for name, shape := range familyShapes {
+			t.Run(name+"/"+mode, func(t *testing.T) {
+				root, record, opts := recordedFixture(t)
+				defer func(old string) { guardMode = old }(guardMode)
+				guardMode = mode
+				opts.Env = map[string]string{"PATH": os.Getenv("PATH"), "HOME": root}
+				opts.Grace = 100 * time.Millisecond
+				alike := exec.Command("sleep", "600") // the person's own, same words
+				alike.Dir, alike.SysProcAttr = root, &syscall.SysProcAttr{Setsid: true}
+				if err := alike.Start(); err != nil {
+					t.Fatal(err)
+				}
+				defer func() { _ = alike.Process.Kill(); _ = alike.Wait() }()
+				res, err := RunStreaming(WithProcessRecord(context.Background(), record),
+					[]string{"/bin/sh", "-c", shape + "\nsleep 2; exit 7"}, root,
+					filepath.Join(root, "out"), filepath.Join(root, "err"), time.Minute, opts)
+				if err != nil || Int(res["exit_code"], 0) != 7 {
+					t.Fatalf("%v %v %s", res, err, readText(filepath.Join(root, "err")))
+				}
+				pids := notedPids(t, root)
+				if len(pids) != 1 || !running(pids[0]) {
+					t.Fatalf("what the worker left must stay up for the checks: %v", pids)
+				}
+				if err := StopRecordedProcess(record); err != nil {
+					t.Fatal(err)
+				}
+				if running(pids[0]) {
+					_ = syscall.Kill(pids[0], syscall.SIGKILL)
+					t.Fatal("a process of the worker is left")
+				}
+				if !running(alike.Process.Pid) {
+					t.Fatal("a process that is not the worker's was ended")
+				}
+				if want := runtime.GOOS == "linux" && mode == "1"; RecordedFamilyEnded(record) != want {
+					t.Fatalf("proof %v, want %v", !want, want)
+				}
+			})
+		}
+	}
+}
+
+func TestAKilledOwnerIsNotCalledConfirmed(t *testing.T) {
+	root, record, opts := recordedFixture(t)
+	if _, err := RunStreaming(WithProcessRecord(context.Background(), record), []string{"/bin/echo", "ok"}, root,
+		filepath.Join(root, "out"), filepath.Join(root, "err"), time.Minute, opts); err != nil {
+		t.Fatal(err)
+	}
+	var rec ProcessRecord
+	if err := readProcessJSON(record, &rec); err != nil {
+		t.Fatal(err)
+	}
+	_ = syscall.Kill(rec.PID, syscall.SIGKILL) // this test's own owner process
+	if err := StopRecordedProcess(record); err != nil {
+		t.Fatal(err)
+	}
+	if RecordedFamilyEnded(record) {
+		t.Fatal("no owner said so")
+	}
+	_ = os.RemoveAll(filepath.Dir(rec.Socket))
+}

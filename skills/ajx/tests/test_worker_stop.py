@@ -20,7 +20,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import _guard  # noqa: E402,F401
 
 from ajx import util  # noqa: E402
-from ajx.util import kill_group, run_streaming  # noqa: E402
+from ajx.util import run_streaming  # noqa: E402
 
 AJX = Path(__file__).resolve().parents[1] / "bin" / "ajx"
 LIMIT = 60  # seconds a test waits before it calls the run hung
@@ -137,7 +137,7 @@ class StreamingNeverWaitsForEverTest(unittest.TestCase):
         self.assertEqual(self.lines(), ["done"])
         worker, server = _pids(self.pids)
         self.assertTrue(_alive(server), "the server left for the checks must stay up until teardown")
-        kill_group(result["pid"])  # what teardown does
+        os.killpg(result["pid"], signal.SIGKILL)
         self.assertEqual(_gone([worker, server]), [])
 
     def test_a_left_server_that_keeps_writing_is_not_cut_off_before_teardown(self):
@@ -145,7 +145,7 @@ class StreamingNeverWaitsForEverTest(unittest.TestCase):
         _, server = _pids(self.pids)
         time.sleep(1.0)  # many writes after ajx went on: a closed pipe would end the server here
         self.assertTrue(_alive(server), "the server must not lose its output while the checks run")
-        kill_group(result["pid"])
+        os.killpg(result["pid"], signal.SIGKILL)
         self.assertEqual(_gone([server]), [])
 
     def test_narrate_goes_on_and_reaps_the_group_when_a_child_holds_the_output(self):

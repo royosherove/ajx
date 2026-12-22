@@ -126,9 +126,10 @@ Both CLIs:
 - take the same matrix lock, so they never run the same output folder at once;
 - preserve the rule that a completed task is not silently repeated.
 
-Native AJX additionally rejects malformed input and incompatible reuse, and
-records ownership of running workers for crash recovery. An older attempt
-without that identity may need manual cleanup; AJX refuses to claim it stopped
+Both record ownership of running workers, so either can end the worker of a
+run that was killed. Native AJX additionally rejects malformed input and
+incompatible reuse. An older attempt
+without a launch record may need manual cleanup; AJX refuses to claim it stopped
 a worker it cannot identify. Python plugins require the Python launcher.
 
 The repository's parity tests run both CLIs side by side; see
@@ -779,8 +780,8 @@ command, and the confirm box states these calls.
 
 ## Interruption
 
-The native coordinator needs permission to create a local Unix socket and
-inspect its process groups with `ps`. These let it identify and stop its own
+AJX needs permission to create a local Unix socket and to list processes
+(`/proc` on Linux, `ps` elsewhere). These let it identify and stop its own
 workers after an interruption. A sandbox that forbids local IPC or process
 inspection must permit those operations, or run the coordinator outside it.
 This is separate from the restrictions of the worker's configured environment.
