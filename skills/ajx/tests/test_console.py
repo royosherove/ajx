@@ -1907,6 +1907,7 @@ class ConsoleScanTest(DemoCase):
             proc = self._stand_in(sys.executable, str(AJX), "console", "serve", str(self.trial), "--port", "0",
                                   stdout=subprocess.DEVNULL)
             _until(lambda: (console.server_info(self.trial) or {}).get("pid") == proc.pid, 30)
+            threading.Thread(target=proc.wait, daemon=True).start()   # reaped at once, or the stop waits for a zombie
             procs.append(proc)
         self.assertTrue(console.stop_console(self.trial))
         for proc in procs:
@@ -1931,8 +1932,14 @@ class ConsoleScanTest(DemoCase):
         own = console._SPAWNED[pid]
         os.kill(pid, signal.SIGSTOP)
         self.addCleanup(lambda: own.poll() is None and own.kill())
+        # A frozen console answers no ping and never ends: the test need not wait for either.
+        wait = console._await_end
+        for name, short in (("_ping_identity", lambda info, timeout=2: None), ("_await_end", lambda p, timeout: wait(p, 0.3))):
+            patch = mock.patch.object(console, name, short)
+            patch.start()
+            self.addCleanup(patch.stop)
         with self.assertRaises(console.ConsoleError) as caught:
-            console.stop_console(self.trial, timeout=0.3)
+            console.stop_console(self.trial)
         self.assertIn(f"not stopped: process {pid} is a console of this trial and still runs", str(caught.exception))
         with self.assertRaises(console.ConsoleError) as caught:
             console.open_console(self.trial, open_browser=False)
