@@ -54,11 +54,14 @@ _SPECIAL = re.compile(r"[^\w@%+=:,./ -]")
 def _line(argv):
     """argv as one line for a shell ajx does not know. Between single quotes csh still reads a line end and `!`,
     and fish a backslash: a line with one of them goes as printf text without any, for sh to put back.
-    Braces are hidden too: bash 3.2 (macOS) expands {a,b} in this form."""
+    Braces are hidden too: bash 3.2 (macOS) expands {a,b} in this form. So are characters above U+FFFF: a tcsh cuts
+    them to one byte, and an emoji becomes a quote or a backtick (bytes that are no UTF-8 can too). It keeps all others, so Chinese text
+    stays short."""
     line = shlex.join(argv)
-    if not re.search(r"[\n!\\]", line):
+    if not re.search("[\n!\\\\\udc80-\udcff\U00010000-\U0010ffff]", line):
         return line
-    text = re.sub(r"""[\n!\\'"$`{}]""", lambda m: f"\\{ord(m[0]):03o}", line).replace("%", "%%")
+    text = re.sub("""[\n!\\\\'"$`{}\udc80-\udcff\U00010000-\U0010ffff]""",
+                  lambda m: "".join(f"\\{byte:03o}" for byte in m[0].encode("utf-8", "surrogateescape")), line).replace("%", "%%")
     return f"""sh -c 'eval "exec $(printf "{text}")"'"""
 
 
@@ -311,7 +314,7 @@ def _fill_shell(text, values, joined):
         found = _PLACEHOLDER.match(text, i)
         if found and found[1] in values:
             value = values[found[1]]
-            if (nested and _SPECIAL.search(value)) or any(c in value for c in {"": "", "'": "'", '"': '"$`'}[inside] + "\n!\\"):
+            if (nested and _SPECIAL.search(value)) or (joined and re.search("[\udc80-\udcff\U00010000-\U0010ffff]", value)) or any(c in value for c in {"": "", "'": "'", '"': '"$`'}[inside] + "\n!\\"):
                 raise ValueError(_bad_path(found[1]))
             out.append(value if inside else shlex.quote(value))
             i = found.end()

@@ -1,6 +1,7 @@
 """[runner] type = "wrapper": no text of the task, an argument or a path runs as a command through the prefix."""
 
 import json
+import os
 import re
 import shlex
 import shutil
@@ -24,7 +25,8 @@ TWICE = """'claude -p '"'"'it'"'"'"'"'"'"'"'"'s `id`'"'"''"""
 HOSTILE = ["`touch RAN`", "$(touch RAN)", "$HOME", "it's; touch RAN; echo 'x", '"; touch RAN; "', "a\ntouch RAN\nb", "a && touch RAN",
            "*", "-rf", "--", "", " ", "hist!x !! !$", "a\\' $(touch RAN) (touch RAN) \\", "%s %d 100% \\n \\047", "tab\tcr\r", "é ✓",
            "#touch RAN", "~", "{a,b}", "| touch RAN", "\n", "'\n`touch RAN`\n'",
-           "{a,{b,c}}", "{1..3}", "it's {a,b}! `touch RAN` {a,b}", "Run `touch RAN` {", "--tools", "Read,Write", "all done}!", "{a,b}"]
+           "{a,{b,c}}", "{1..3}", "it's {a,b}! `touch RAN` {a,b}", "Run `touch RAN` {", "--tools", "Read,Write", "all done}!", "{a,b}",
+           "\U0001f460touch RAN\U0001f460", "the \U0001f427 page; touch RAN; the \U0001f427 icon", "\U0001f389\U0010ffff", "中文 é"]
 
 
 def wrap(row_or_prefix, argv=ARGV, **conf):
@@ -68,10 +70,11 @@ class WrapperPrefixTest(unittest.TestCase):
                                      (["env", str(ssh), "host"], {"shell_join": True}),
                                      (["env", str(ssh), "host", "bash", "-lc"], {"shell_join": True}),
                                      ([shutil.which(shell), "-c"], {"shell_join": True})):
-                    for text in [HOSTILE, ["{a,b}", *HOSTILE], HOSTILE[-5:], *([t] for t in HOSTILE if prefix[2:] == [])]:
+                    for text in [HOSTILE, ["{a,b}", *HOSTILE], HOSTILE[-9:-4], *([t] for t in HOSTILE if prefix[2:] == [])]:
                         with self.subTest(shell=shell, prefix=prefix[1:], text=text):
                             full = wrap({"prefix": prefix, "workspace": str(tmp / "a b"), **conf}, [str(tool), "-p", *text])
                             done = subprocess.run(full, cwd=tmp, capture_output=True, timeout=30,
+                                                  env={**os.environ, "LC_ALL": "C.UTF-8"},   # there a tcsh cuts emoji
                                                   input=b"touch RAN\n")   # adapters put the task text here
                             self.assertEqual(done.stdout.decode().split("\0")[:-1], ["-p", *text], done.stderr)
                             self.assertEqual(list(tmp.rglob("RAN")), [])
@@ -85,6 +88,10 @@ class WrapperPrefixTest(unittest.TestCase):
         self.assertTrue(line.startswith(head) and line.endswith(tail), line)
         text = line[len(head):-len(tail)]
         self.assertNotRegex(re.sub(r"\\[0-7]{3}", "", text), r"""[{}\n!\\'"$`]""")
+        # A tcsh (6.24.14 of Amazon Linux) cuts a character above U+FFFF to one byte: U+1F460 became a backtick.
+        self.assertLessEqual(max(text), "\uffff")
+        self.assertIn("中文 é", text)   # not four times longer
+        self.assertIn("\\360\\237\\221\\240\\377", wrap(["ssh", "host"], ["claude", "\U0001f460\udcff"])[2])
         done = subprocess.run(["printf", text], capture_output=True)   # as bytes: text=True would change \r
         self.assertEqual(shlex.split(done.stdout.decode()), argv)
 

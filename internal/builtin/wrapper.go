@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"regexp"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/royosherove/ajx/internal/plugin"
 	"github.com/royosherove/ajx/internal/util"
@@ -85,24 +86,36 @@ var (
 // joinedLine is argv as one line for a shell ajx does not know. Between
 // single quotes csh still reads a line end and `!`, and fish a backslash: a
 // line with one of them goes as printf text without any, for sh to put back.
-// Braces are hidden too: bash 3.2 (macOS) expands {a,b} in this form.
+// Braces are hidden too: bash 3.2 (macOS) expands {a,b} in this form. So are
+// characters above U+FFFF: a tcsh cuts them to one byte, and an emoji becomes
+// a quote or a backtick (bytes that are no UTF-8 can too). It keeps all
+// others, so Chinese text stays short.
 func joinedLine(argv []string) string {
 	line := util.ShellJoin(argv)
-	if !strings.ContainsAny(line, "\n!\\") {
+	if !strings.ContainsAny(line, "\n!\\") && !hasWide(line) {
 		return line
 	}
 	var text strings.Builder
-	for i := 0; i < len(line); i++ {
-		switch c := line[i]; {
-		case strings.IndexByte("\n!\\'\"$`{}", c) >= 0:
-			fmt.Fprintf(&text, `\%03o`, c)
+	for i, c := range line {
+		_, size := utf8.DecodeRuneInString(line[i:])
+		switch raw := line[i : i+size]; {
+		case hasWide(raw) || strings.Contains("\n!\\'\"$`{}", raw):
+			for _, b := range []byte(raw) {
+				fmt.Fprintf(&text, `\%03o`, b)
+			}
 		case c == '%':
 			text.WriteString("%%")
 		default:
-			text.WriteByte(c)
+			text.WriteString(raw)
 		}
 	}
 	return `sh -c 'eval "exec $(printf "` + text.String() + `")"'`
+}
+
+// hasWide says whether s holds a character above U+FFFF or a byte that is no
+// UTF-8.
+func hasWide(s string) bool {
+	return !utf8.ValidString(s) || strings.ContainsFunc(s, func(c rune) bool { return c > 0xffff })
 }
 
 func programName(word string) string {
@@ -540,7 +553,7 @@ func fillShell(text string, values map[string]string, joined bool) (string, erro
 		if found := prefixValue.FindStringSubmatch(text[i:]); found != nil {
 			if value, ok := values[found[1]]; ok {
 				unsafe := map[byte]string{'\'': "'", '"': "\"$`"}[inside] + "\n!\\"
-				if (nested && specialInPath.MatchString(value)) || strings.ContainsAny(value, unsafe) {
+				if (nested && specialInPath.MatchString(value)) || (joined && hasWide(value)) || strings.ContainsAny(value, unsafe) {
 					return "", badPath(found[1])
 				}
 				if inside == 0 {

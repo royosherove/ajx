@@ -91,12 +91,20 @@ func TestShellThatGetsTheJoinedLineRunsNoText(t *testing.T) {
 	args := []string{"-p", "`touch RAN`", "$(touch RAN)", "$HOME", "it's; touch RAN; echo 'x", `"; touch RAN; "`, "a\ntouch RAN\nb",
 		"a && touch RAN", "*", "-rf", "", " ", "hist!x !! !$", `a\' $(touch RAN) (touch RAN) \`, `%s %d 100% \n \047`, "é ✓", "#touch RAN",
 		"\n", "'\n`touch RAN`\n'", "{a,b}", "{a,{b,c}}", "{1..3}", "it's {a,b}! `touch RAN` {a,b}", "Run `touch RAN` {", "--tools", "Read,Write",
-		"all done}!", "{a,b}"}
+		"all done}!", "{a,b}", "\U0001f460touch RAN\U0001f460", "the \U0001f427 page; touch RAN; the \U0001f427 icon", "\U0001f389\U0010ffff", "中文 é"}
 	// bash 3.2, the /bin/sh of macOS, expands {a,b} inside "$(printf "...")": the line came out twice, and with a
 	// comma in a second argument the quotes swapped and text ran. So the printf text holds no brace.
 	line := joinedLine(append([]string{tool}, args...))
 	if !strings.HasPrefix(line, "sh -c 'eval ") || strings.ContainsAny(line, "{}") {
 		t.Fatalf("the printf form holds a brace: %s", line)
+	}
+	// A tcsh (6.24.14 of Amazon Linux) cuts a character above U+FFFF to one byte: U+1F460 became a backtick. Chinese
+	// text stays as it is, not four times longer, and a byte that is no UTF-8 is hidden too.
+	if hasWide(line) || !strings.Contains(line, "中文 é") {
+		t.Fatalf("characters: %s", line)
+	}
+	if got := joinedLine([]string{"x", "\U0001f460\xff\ufffd"}); !strings.Contains(got, `\360\237\221\240\377`+"\ufffd") {
+		t.Fatalf("%q", got)
 	}
 	for _, shell := range []string{"sh", "bash", "dash", "zsh", "ksh", "tcsh", "csh", "fish"} {
 		path, err := exec.LookPath(shell)
@@ -120,7 +128,8 @@ func TestShellThatGetsTheJoinedLineRunsNoText(t *testing.T) {
 			}
 			cmd := exec.Command(full[0], full[1:]...)
 			cmd.Dir = tmp
-			cmd.Stdin = strings.NewReader("touch RAN\n") // adapters put the task text here
+			cmd.Env = append(os.Environ(), "LC_ALL=C.UTF-8") // there a tcsh cuts emoji
+			cmd.Stdin = strings.NewReader("touch RAN\n")     // adapters put the task text here
 			out, err := cmd.Output()
 			if want := strings.Join(args, "\x00") + "\x00"; err != nil || string(out) != want {
 				t.Errorf("%s %q: got %q, %v", shell, conf, out, err)
