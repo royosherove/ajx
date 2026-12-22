@@ -5,7 +5,7 @@
     "url": "https://github.com/tlaplus/tlaplus/releases/download/v1.7.4/tla2tools.jar",
     "sha256": "936a262061c914694dfd669a543be24573c45d5aa0ff20a8b96b23d01e050e88"
   },
-  "sync_commit": "21c5347ac18625be7237cdc4052597eba18d322d",
+  "sync_commit": "02705abb2d557a3a6108012ce9df5c6bbc985433",
   "checks": [
     {
       "id": "go",
@@ -673,7 +673,7 @@
     {
       "file": "internal/runner/run.go",
       "function": "Run.callStage",
-      "sha256": "f5edf2c7160f5ecaa54cc931dd6d58c7ea8985d0e4070ec4425084b275bfbbcb"
+      "sha256": "e373937f702bf8a024ed8452dee673a9fb47f9560cefd990450c2ceb1e03c181"
     },
     {
       "file": "internal/runner/run.go",
