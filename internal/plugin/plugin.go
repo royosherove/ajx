@@ -12,6 +12,7 @@ package plugin
 import (
 	"context"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -52,7 +53,9 @@ type Ctx struct {
 	AgentConfigurationProfile M    // nil when no profile is selected
 	AgentConfiguration        M    // prepared manifest (ctx["agent_configuration"]); nil until prepared
 	StageName                 string
-	Extra                     M // anything else a plugin needs to stash
+	WatchStdout               io.Writer            // given all standard output of a ContextShell command; may be nil
+	LeftRunning               func(*util.Leftover) // given what a host command left running; nil leaves it alone
+	Extra                     M                    // anything else a plugin needs to stash
 }
 
 // Context returns the cancellation context (never nil).
@@ -308,7 +311,7 @@ func ContextShellChecked(cmd string, ctx *Ctx, timeout int, location string) (M,
 	default:
 		env = util.ChildEnv(extra, ctx.UnsetEnv)
 	}
-	res := util.RunShell(ctx.Context(), cmd, ctx.Workspace, time.Duration(timeout)*time.Second, util.ShellOpts{Env: env})
+	res := util.RunShell(ctx.Context(), cmd, ctx.Workspace, time.Duration(timeout)*time.Second, util.ShellOpts{Env: env, Watch: ctx.WatchStdout, Left: ctx.LeftRunning})
 	res["location"] = "host"
 	return res, nil
 }

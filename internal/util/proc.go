@@ -249,11 +249,125 @@ func trimNewline(s string) string {
 type ShellOpts struct {
 	Env   map[string]string // full environment (nil = inherit)
 	Shell string            // default /bin/sh
+	// Watch is given every piece of the standard output (the result holds
+	// only its end). It must not fail.
+	Watch io.Writer
+	// Left is given what the command left running in its process group, for
+	// the caller to stop. Without it that is not signalled.
+	Left func(*Leftover)
+}
+
+// tailWriter keeps enough bytes for the last chars characters of an output.
+type tailWriter struct {
+	mu   sync.Mutex
+	size int
+	data []byte
+	also io.Writer
+}
+
+func newTail(chars int, also io.Writer) *tailWriter {
+	return &tailWriter{size: 4*chars + 4, also: also}
+}
+
+func (t *tailWriter) Write(p []byte) (int, error) {
+	if t.also != nil {
+		_, _ = t.also.Write(p)
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.data = append(t.data, p...)
+	if len(t.data) > 2*t.size {
+		t.data = append([]byte(nil), t.data[len(t.data)-t.size:]...)
+	}
+	return len(p), nil
+}
+
+func (t *tailWriter) String() string {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return toValidUTF8(string(t.data))
+}
+
+// Leftover is what an ended command left running in the process group ajx
+// made for it. The shell is collected, so its pid, the group's id, is the
+// command's only while the group has a member. This looks five times a second,
+// and an empty group is never signalled again. As long as it runs, its output
+// is read (a server that logs must not end with a broken pipe); only a tail
+// is kept.
+type Leftover struct {
+	pid   int
+	mu    sync.Mutex
+	empty bool
+	over  bool
+	pipes []*os.File
+}
+
+func (l *Leftover) alive() bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	// EPERM: macOS says this of a group whose processes have all ended.
+	if !l.empty && errors.Is(syscall.Kill(-l.pid, 0), syscall.ESRCH) {
+		l.empty = true
+	}
+	return !l.empty
+}
+
+func (l *Leftover) signal(sig syscall.Signal) {
+	if l.alive() {
+		killpg(l.pid, sig)
+	}
+}
+
+// end closes the output: a child in another session that still writes gets a
+// broken pipe, and nothing is read for it.
+func (l *Leftover) end() {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.over = true
+	for _, f := range l.pipes {
+		_ = f.Close()
+	}
+}
+
+func (l *Leftover) watch() {
+	for {
+		time.Sleep(200 * time.Millisecond)
+		l.mu.Lock()
+		over := l.over
+		l.mu.Unlock()
+		if over {
+			return
+		}
+		if !l.alive() {
+			l.end()
+			return
+		}
+	}
+}
+
+func (l *Leftover) gone(within time.Duration) {
+	for end := time.Now().Add(within); l.alive() && time.Now().Before(end); {
+		time.Sleep(50 * time.Millisecond)
+	}
+}
+
+// Stop ends the group: TERM, and KILL for what is left after two seconds.
+func (l *Leftover) Stop() {
+	l.signal(syscall.SIGTERM)
+	l.gone(2 * time.Second)
+	if l.alive() {
+		l.signal(syscall.SIGKILL)
+		l.gone(time.Second)
+	}
+	l.end()
 }
 
 // RunShell runs `<shell> -c cmd` non-interactively (stdin /dev/null) in its
 // own process group, keeping output tails (stdout 8000, stderr 4000 chars).
 // A timeout kills the group and records exit_code nil and timed_out true.
+// Otherwise the answer is the command's own exit code: a background child that
+// keeps the output open holds it for at most 5 seconds, and stays (see
+// ShellOpts.Left).
 // Returns M{cmd, exit_code, timed_out, stdout, stderr, started_at, stopped_at}.
 func RunShell(ctx context.Context, command, cwd string, timeout time.Duration, o ShellOpts) M {
 	if ctx == nil {
@@ -272,16 +386,32 @@ func RunShell(ctx context.Context, command, cwd string, timeout time.Duration, o
 	if o.Env != nil {
 		cmd.Env = EnvList(o.Env)
 	}
-	var stdout, stderr bytes.Buffer
-	cmd.Stdout = &stdout
-	cmd.Stderr = &stderr
 	cmd.Stdin = nil
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
-	// Do not wait forever for grandchildren holding the pipes after exit.
-	cmd.WaitDelay = 5 * time.Second
 	res := M{"cmd": command, "exit_code": nil, "timed_out": false, "stdout": "", "stderr": "",
 		"started_at": started}
-	if err := cmd.Start(); err != nil {
+	tails := []*tailWriter{newTail(8000, o.Watch), newTail(4000, nil)}
+	var reads, writes []*os.File
+	closeAll := func(files []*os.File) {
+		for _, f := range files {
+			_ = f.Close()
+		}
+	}
+	var err error
+	for range tails {
+		var r, w *os.File
+		if r, w, err = os.Pipe(); err != nil {
+			break
+		}
+		reads, writes = append(reads, r), append(writes, w)
+	}
+	if err == nil {
+		cmd.Stdout, cmd.Stderr = writes[0], writes[1]
+		err = cmd.Start()
+	}
+	closeAll(writes)
+	if err != nil {
+		closeAll(reads)
 		res["stderr"] = fmt.Sprintf("%T: %v", err, err)
 		if pe, ok := err.(*os.PathError); ok {
 			res["stderr"] = "FileNotFoundError: " + pe.Error()
@@ -289,12 +419,41 @@ func RunShell(ctx context.Context, command, cwd string, timeout time.Duration, o
 		res["stopped_at"] = Now()
 		return res
 	}
+	closed := make(chan struct{})
+	var readers sync.WaitGroup
+	for i, f := range reads {
+		readers.Add(1)
+		go func(w io.Writer, f *os.File) {
+			defer readers.Done()
+			_, _ = io.Copy(w, f)
+		}(tails[i], f)
+	}
+	go func() { readers.Wait(); close(closed) }()
+	rest := &Leftover{pid: cmd.Process.Pid, pipes: reads}
 	done := make(chan error, 1)
 	go func() { done <- cmd.Wait() }()
-	var interrupted bool
+	var interrupted, held bool
 	select {
 	case <-done:
 		res["exit_code"] = int64(ExitCode(cmd.ProcessState))
+		// A child it left can hold the output open.
+		limit := time.After(5 * time.Second)
+		tick := time.NewTicker(100 * time.Millisecond)
+		for waiting := true; waiting; {
+			select {
+			case <-closed:
+				waiting = false
+			case <-tick.C:
+				rest.alive()
+			case <-limit:
+				held, waiting = true, false
+			case <-ctx.Done():
+				interrupted, waiting = true, false
+				rest.signal(syscall.SIGTERM)
+				rest.signal(syscall.SIGKILL)
+			}
+		}
+		tick.Stop()
 	case <-time.After(timeout):
 		killpg(cmd.Process.Pid, syscall.SIGKILL)
 		<-done
@@ -305,8 +464,24 @@ func RunShell(ctx context.Context, command, cwd string, timeout time.Duration, o
 		killpg(cmd.Process.Pid, syscall.SIGKILL)
 		<-done
 	}
-	res["stdout"] = Tail(toValidUTF8(stdout.String()), 8000)
-	res["stderr"] = Tail(toValidUTF8(stderr.String()), 4000)
+	if !interrupted && res["timed_out"] == false && (held || o.Left != nil) && rest.alive() {
+		go rest.watch()
+		if o.Left != nil {
+			o.Left(rest)
+		}
+	} else {
+		if held {
+			rest.end()
+		}
+		// Do not wait forever for a child in another session.
+		select {
+		case <-closed:
+		case <-time.After(5 * time.Second):
+		}
+		rest.end()
+	}
+	res["stdout"] = Tail(tails[0].String(), 8000)
+	res["stderr"] = Tail(tails[1].String(), 4000)
 	res["stopped_at"] = Now()
 	if interrupted {
 		res["interrupted"] = true

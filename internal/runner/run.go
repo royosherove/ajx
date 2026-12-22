@@ -51,6 +51,7 @@ type Run struct {
 
 	explicitRelease bool
 	goctx           context.Context
+	checkLeftovers  []*util.Leftover // what the checks left running
 }
 
 // NewRun loads (or starts) the state of one attempt.
@@ -832,8 +833,18 @@ func (r *Run) stageExecute() error {
 	return executeErr
 }
 
+// stopCheckLeftovers ends what the checks left running: a later check or a
+// teardown command may still need it, nothing else.
+func (r *Run) stopCheckLeftovers() {
+	for _, left := range r.checkLeftovers {
+		left.Stop()
+	}
+	r.checkLeftovers = nil
+}
+
 func (r *Run) stageVerify() error {
 	ctx := r.Ctx()
+	ctx.LeftRunning = func(left *util.Leftover) { r.checkLeftovers = append(r.checkLeftovers, left) }
 	results := []M{}
 	started := util.Now()
 	for _, check := range util.Maps(r.Spec["verify"]) {
@@ -970,6 +981,7 @@ func (r *Run) stageTeardown() error {
 			}
 		}
 	}
+	r.stopCheckLeftovers()
 	if err := r.writeJSON("teardown.json", mapsList(results)); err != nil {
 		return err
 	}

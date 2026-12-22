@@ -115,17 +115,30 @@ func ShellCheck(check M, ctx *plugin.Ctx) (M, error) {
 	if location == "" {
 		location = "host"
 	}
+	pattern := util.Str(check["expect_stdout"])
+	var search *outputSearch
+	if pattern != "" {
+		re, err := regexp.Compile("(?m)" + pattern)
+		if err != nil {
+			return nil, fmt.Errorf("expect_stdout is not a valid regular expression: %v", err)
+		}
+		search = newOutputSearch(re)
+		defer search.found()
+		ctx = ctx.Clone()
+		ctx.WatchStdout = search
+	}
 	res := plugin.ContextShell(util.Str(check["run"]), ctx, checkTimeout(check), location)
 	timedOut := util.Truthy(res["timed_out"])
 	code, hasCode := res["exit_code"]
 	passed := !timedOut && hasCode && code != nil && util.Int(code, -1<<31) == checkInt(check, "expect_exit", 0)
-	if pattern := util.Str(check["expect_stdout"]); passed && pattern != "" {
-		re, err := regexp.Compile("(?m)" + pattern)
-		passed = err == nil && re.MatchString(util.S(res["stdout"]))
-	}
 	detail := "exit=" + newScope().pyStr(code)
 	if timedOut {
 		detail += " timeout"
+	}
+	if passed && search != nil {
+		if passed = search.found(); !passed {
+			detail += "; expect_stdout not found"
+		}
 	}
 	out := util.Copy(res)
 	out["passed"] = passed

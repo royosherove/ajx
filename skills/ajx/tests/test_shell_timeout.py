@@ -107,8 +107,11 @@ class TimeLimitLeavesNothing(ShellTimeoutCase):
         self._timed_out_and_gone(f"{self.child} & wait")
 
     def test_background_child_of_a_shell_that_already_exited(self):
-        # The shell is gone; the child holds the output pipes until the time limit.
-        self._timed_out_and_gone(f"{self.child} &")
+        # The shell is gone; the child holds the output pipes. The answer is the shell's exit code, and
+        # what stays belongs to the caller (setUp stops it here).
+        res = run_shell(f"{self.child} & exit 4", self.tmp, timeout=60)
+        self.assertEqual((res["exit_code"], res["timed_out"]), (4, False))
+        self.assertTrue(_alive(self._child_pid()))
 
     def test_children_that_ignore_term(self):
         self._timed_out_and_gone(f"trap '' TERM; {self.child} | cat")
@@ -207,11 +210,18 @@ class OnlyItsOwnGroup(ShellTimeoutCase):
             util.request_stop()
             real(seconds)
 
-        with mock.patch.object(util.os, "killpg") as killpg, mock.patch.object(util.time, "sleep", side_effect=nap):
+        sent, ask = [], os.killpg  # signal 0 only asks whether the group is there
+
+        def record(pgid, sig):
+            sent.append(sig) if sig else None
+            ask(pgid, 0)
+
+        with mock.patch.object(util.os, "killpg", side_effect=record), \
+                mock.patch.object(util.time, "sleep", side_effect=nap):
             thread = threading.Thread(target=attempt)
             thread.start()
             thread.join(30)
-        killpg.assert_not_called()
+        self.assertEqual(sent, [])
 
     def test_the_time_limit_signals_the_shell_group_and_nothing_else(self):
         real, seen = os.killpg, []

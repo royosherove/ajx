@@ -1,0 +1,115 @@
+package util
+
+import (
+	"context"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"syscall"
+	"testing"
+	"time"
+)
+
+// stillThere: the pid runs and is no zombie (ps, the same on Linux and macOS).
+func stillThere(pid int) bool {
+	out, _ := exec.Command("ps", "-o", "stat=", "-p", strconv.Itoa(pid)).Output()
+	state := strings.TrimSpace(string(out))
+	return state != "" && !strings.HasPrefix(state, "Z")
+}
+
+func leftPid(t *testing.T, dir string) int {
+	t.Helper()
+	text, err := os.ReadFile(filepath.Join(dir, "pid"))
+	pid, _ := strconv.Atoi(strings.TrimSpace(string(text)))
+	if err != nil || pid <= 1 {
+		t.Fatalf("the background child never started: %v", err)
+	}
+	return pid
+}
+
+func goneSoon(pid int) bool {
+	for i := 0; i < 100 && stillThere(pid); i++ {
+		time.Sleep(50 * time.Millisecond)
+	}
+	return !stillThere(pid)
+}
+
+func TestRunShellAnswersWithTheCommandsOwnExitCode(t *testing.T) {
+	for name, c := range map[string]struct {
+		run  string
+		code int64
+		most time.Duration
+	}{
+		"holds the output": {"echo out; sleep 619 & echo $! > pid; exit 7", 7, 15 * time.Second},
+		"keeps logging":    {"echo out; (while :; do echo log >&2; sleep 0.05; done) & echo $! > pid", 0, 15 * time.Second},
+		"output elsewhere": {"echo out; sleep 619 >/dev/null 2>&1 & echo $! > pid", 0, 4 * time.Second},
+		"ignores TERM": {"echo out; (trap '' TERM; echo > ready; while :; do sleep 0.2; done) >/dev/null 2>&1 & echo $! > pid; " +
+			"while [ ! -e ready ]; do sleep 0.05; done", 0, 4 * time.Second},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			dir := t.TempDir()
+			var left []*Leftover
+			began := time.Now()
+			res := RunShell(context.Background(), c.run, dir, time.Minute, ShellOpts{Left: func(l *Leftover) { left = append(left, l) }})
+			if took := time.Since(began); took > c.most {
+				t.Errorf("it took %v", took)
+			}
+			pid := leftPid(t, dir)
+			if res["exit_code"] != c.code || res["timed_out"] != false || len(left) != 1 {
+				t.Errorf("code %v timed out %v, %d left", res["exit_code"], res["timed_out"], len(left))
+			}
+			if name != "output elsewhere" && name != "ignores TERM" && res["stdout"] != "out\n" {
+				t.Errorf("stdout %q", res["stdout"])
+			}
+			time.Sleep(500 * time.Millisecond)
+			if !stillThere(pid) {
+				t.Error("a later command could not use it")
+			}
+			for _, l := range left {
+				l.Stop()
+			}
+			if !goneSoon(pid) {
+				t.Error("left running after Stop")
+				_ = syscall.Kill(pid, syscall.SIGKILL)
+			}
+		})
+	}
+}
+
+func TestRunShellStopWhileAChildHoldsTheOutput(t *testing.T) {
+	dir := t.TempDir()
+	ctx, cancel := context.WithCancel(context.Background())
+	time.AfterFunc(time.Second, cancel)
+	res := RunShell(ctx, "sleep 619 & echo $! > pid", dir, time.Minute, ShellOpts{})
+	if res["interrupted"] != true {
+		t.Errorf("not a stop: %v", res)
+	}
+	if pid := leftPid(t, dir); !goneSoon(pid) {
+		t.Error("left running after the stop")
+		_ = syscall.Kill(pid, syscall.SIGKILL)
+	}
+}
+
+func TestLeftoverForgetsAnEmptyGroup(t *testing.T) {
+	var left []*Leftover
+	RunShell(context.Background(), "sleep 1 >/dev/null 2>&1 &", t.TempDir(), time.Minute,
+		ShellOpts{Left: func(l *Leftover) { left = append(left, l) }})
+	RunShell(context.Background(), "true", t.TempDir(), time.Minute,
+		ShellOpts{Left: func(l *Leftover) { left = append(left, l) }})
+	if len(left) != 1 {
+		t.Fatalf("%d left, want the one with a child", len(left))
+	}
+	for i := 0; i < 100; i++ {
+		left[0].mu.Lock()
+		over := left[0].over && left[0].empty
+		left[0].mu.Unlock()
+		if over {
+			return
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	t.Error("the watch did not notice that the group is empty")
+}

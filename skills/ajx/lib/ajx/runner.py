@@ -459,6 +459,7 @@ def _archive_left_message(left, differs):
 
 class Run:
     _setup_began = False  # a [[setup]] command was started by this process
+    _check_leftovers = ()  # what the checks left running (util.Leftover)
 
     def __init__(self, spec, cell, rep, log):
         self.spec, self.cell, self.rep, self.log = spec, cell, rep, log
@@ -748,8 +749,14 @@ class Run:
         self.state["execute"] = {**self.state["execute"], **proc, "stop_reason": stop}
         self.save()
 
+    def _stop_check_leftovers(self):
+        """End what the checks left running: a later check or a teardown command may still need it, nothing else."""
+        while self._check_leftovers:
+            self._check_leftovers.pop().stop()
+
     def stage_verify(self):
-        ctx = self.ctx()
+        self._check_leftovers = []
+        ctx = {**self.ctx(), "left_running": self._check_leftovers}
         results = []
         started = now()
         for check in self.spec["verify"]:
@@ -807,6 +814,7 @@ class Run:
                                 "auth_errors": [] if cmd.get("allow_auth_errors")
                                 else envcheck.auth_error_lines(res["stdout"], res["stderr"])})
                 write_json(self.run_dir / "teardown.json", results)  # each finished command is on record
+        self._stop_check_leftovers()
         return ran
 
     def stage_teardown(self):
@@ -1229,6 +1237,8 @@ class Run:
             except Exception as exc:  # preserve the original interruption/failure
                 self.log(f"[{self.run_id}] final run.json update failed: {exc}")
             raise
+        finally:
+            self._stop_check_leftovers()  # when no teardown followed the checks
         self._sync_run_record()
         return state
 

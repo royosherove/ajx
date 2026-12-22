@@ -267,10 +267,16 @@ usability improvement is inferred merely from enabling a skill.
 
 Setup, preflight and teardown default to `location = "environment"`. Verification
 defaults to `location = "host"`, using trusted check code outside the container.
-Shell checks can explicitly select either location. File and HTTP checks run on
+Shell checks can explicitly select either location. A cell with a legacy
+`docker` or `wrapper` runner has no such environment: `ajx validate` refuses
+`location = "environment"` there, and says to write `"host"` or to use an
+environment profile. File and HTTP checks run on
 the host; host file checks inspect collected/bind-mounted output. `file_exists`
 globs must stay beneath the workspace. Only regular files reached without
 symlinks in the workspace or any path component can satisfy a file check.
+
+A check may start a server in the background for the checks after it. The check
+is judged by its own exit code, and ajx stops the server after teardown.
 
 HTTP checks use a fresh direct connection with ambient and global-opener proxies
 disabled, recorded as `proxy_policy = "disabled"` in verification results.

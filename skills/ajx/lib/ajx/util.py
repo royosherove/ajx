@@ -295,9 +295,68 @@ def run_streaming(argv, cwd, out_path, err_path, timeout, env=None, stdin_data=N
             "started_at": started, "stopped_at": now()}
 
 
-def _drain(stream, chunks, over):
-    """Collect a command's output until it is closed or `over` is set, then close this end: a child
-    that left the group and still writes gets a broken pipe, and nothing is collected for it."""
+class _Tail:
+    """The end of an output: enough bytes for its last `chars` characters. `watch` is given all of it."""
+
+    def __init__(self, chars, watch=None):
+        self.size, self.watch, self.data, self.busy = 4 * chars + 4, watch, bytearray(), False
+
+    def take(self, chunk):
+        if self.watch:
+            self.busy = True
+            self.watch(chunk)
+            self.busy = False
+        self.data += chunk
+        if len(self.data) > 2 * self.size:
+            del self.data[:-self.size]
+
+
+class Leftover:
+    """What an ended command left running in the process group ajx made for it.
+
+    The shell is collected, so its pid, the group's id, is the command's only while the group has a
+    member. This looks five times a second, and an empty group is never signalled again. As long as it
+    runs, its output is read (a server that logs must not end with a broken pipe); only a tail is kept."""
+
+    def __init__(self, pid):
+        self.pid, self.empty, self.over = pid, False, threading.Event()
+
+    def alive(self):
+        if not self.empty:
+            try:
+                os.killpg(self.pid, 0)
+            except ProcessLookupError:
+                self.empty = True
+            except PermissionError:  # macOS says this of a group whose processes have all ended
+                pass
+        return not self.empty
+
+    def watch(self):
+        while not self.over.wait(0.2) and self.alive():
+            pass
+        self.over.set()
+
+    def _gone(self, seconds):
+        end = time.monotonic() + seconds
+        while self.alive() and time.monotonic() < end:
+            time.sleep(0.05)
+        return not self.alive()
+
+    def stop(self):
+        try:
+            if self.alive():
+                _killpg(self.pid, signal.SIGTERM)
+                self._gone(2)
+        finally:
+            if self.alive():
+                _killpg(self.pid, signal.SIGKILL)
+                self._gone(1)
+            self.over.set()
+
+
+def _drain(stream, tail, over):
+    """Read a command's output until it is closed or `over` is set, then close this end: a child
+    that left the group and still writes gets a broken pipe, and nothing is read for it."""
     try:
         ready = select.poll()
         ready.register(stream, select.POLLIN)
@@ -306,7 +365,7 @@ def _drain(stream, chunks, over):
                 chunk = os.read(stream.fileno(), 65536)
                 if not chunk:
                     break
-                chunks.append(chunk)
+                tail.take(chunk)
     except (OSError, ValueError):
         pass
     finally:
@@ -369,30 +428,35 @@ def _noted_stops():
     raise_noted()
 
 
-def run_shell(cmd, cwd, timeout=600, env=None, shell=None):
+def run_shell(cmd, cwd, timeout=600, env=None, shell=None, watch=None, left=None):
     """`/bin/sh -c cmd` (or `<shell> -c cmd`), non-interactive, output tails kept.
 
     The command runs in a session of its own, like the Go CLI's RunShell. At the time limit, or when
     ajx is interrupted, its whole process group is stopped: a pipe, `make`, a script's children and
     background jobs go with the shell (also for a command of a parallel run, which the signal does
     not reach by itself). A child that moved to a session or process group of its own is out of
-    reach; ajx then stops waiting for the output after 5 seconds. A command that ends by itself is
-    not signalled, so a server that `[[setup]]` started in the background, with its output redirected, stays up.
+    reach; ajx then stops waiting for the output after 5 seconds.
 
-    ajx does not collect the shell before the output is closed: while the shell is uncollected its
-    pid, which is the group's id, cannot be reused, so the group signal can only reach this command."""
+    The answer is the command's own exit code. A background child that keeps the output open holds it
+    for at most 5 seconds. What the command left running is not signalled here: a server that `[[setup]]`
+    started stays up. With `left` (a list) it is added there as a Leftover, for the caller to stop.
+    `watch` is called with every piece of the standard output; the result holds only its end.
+
+    While the shell is not collected its pid, which is the group's id, cannot be reused, so the group
+    signal can only reach this command. After that Leftover keeps watch."""
     with _noted_stops() as raise_noted:
         if threading.current_thread() is threading.main_thread():
-            return _run_shell(cmd, cwd, timeout, env, shell, raise_noted)
+            return _run_shell(cmd, cwd, timeout, env, shell, raise_noted, watch, left)
         # In a pool thread a stop is passed on by request_stop(). A command started after the stop is
         # cleanup (the runner starts nothing else then), so it runs to its end.
-        return _run_shell(cmd, cwd, timeout, env, shell, (lambda: None) if stop_requested() else check_stop)
+        return _run_shell(cmd, cwd, timeout, env, shell, (lambda: None) if stop_requested() else check_stop,
+                          watch, left)
 
 
-def _run_shell(cmd, cwd, timeout, env, shell, check):
+def _run_shell(cmd, cwd, timeout, env, shell, check, watch, left):
     """`check` raises when ajx was told to stop; nothing else interrupts this."""
     started = now()
-    code, timed_out, chunks = None, False, ([], [])
+    code, timed_out, tails = None, False, (_Tail(8000, watch), _Tail(4000))
     end = math.inf if timeout is None else time.monotonic() + timeout
     try:
         proc = subprocess.Popen(cmd, shell=True, executable=shell, cwd=str(cwd), stdout=subprocess.PIPE,
@@ -400,13 +464,25 @@ def _run_shell(cmd, cwd, timeout, env, shell, check):
     except OSError as exc:  # missing shell or cwd
         return {"cmd": cmd, "exit_code": None, "timed_out": False, "stdout": "",
                 "stderr": f"{type(exc).__name__}: {exc}"[-4000:], "started_at": started, "stopped_at": now()}
-    over = threading.Event()
-    readers = [threading.Thread(target=_drain, args=(stream, part, over), daemon=True)
-               for stream, part in zip((proc.stdout, proc.stderr), chunks)]
+    rest = Leftover(proc.pid)
+    readers = [threading.Thread(target=_drain, args=(stream, tail, rest.over), daemon=True)
+               for stream, tail in zip((proc.stdout, proc.stderr), tails)]
+    held, stays = False, False
     try:
         for reader in readers:
             reader.start()
-        timed_out = not _drained(readers, end, check)
+        while not _drained(readers, min(end, time.monotonic() + 0.1), check):
+            if code is None:
+                code = proc.poll()
+                if code is not None:  # ended, but a child it left holds the output
+                    held, end = True, time.monotonic() + 5
+            if time.monotonic() >= end:
+                timed_out = code is None
+                break
+            if held:
+                rest.alive()
+                if tails[0].busy:  # there may be more to read: that is not waiting for a child
+                    end = time.monotonic() + 5
         while code is None and not timed_out:  # a shell that closed its output by hand may still run
             try:
                 code = proc.wait(max(min(end - time.monotonic(), 0.1), 0))
@@ -422,10 +498,9 @@ def _run_shell(cmd, cwd, timeout, env, shell, check):
             for _ in range(10):
                 check()
                 time.sleep(0.05)
+        stays = not timed_out and (held or left is not None) and rest.alive()
     except BaseException:
-        # Only while the shell is not collected: until then its pid, which is the group's id, cannot
-        # belong to another process.
-        if proc.returncode is None:
+        if proc.returncode is None or rest.alive():
             _killpg(proc.pid, signal.SIGTERM)
             _killpg(proc.pid, signal.SIGKILL)
         raise
@@ -435,11 +510,16 @@ def _run_shell(cmd, cwd, timeout, env, shell, check):
                 proc.wait(timeout=5)
             except subprocess.TimeoutExpired:
                 pass
-        over.set()  # a child in another session may still hold the output: read no more of it
-        for reader in readers:
-            if reader.ident:
-                reader.join(1)
-    out, err = (_shell_text(b"".join(part), timed_out) for part in chunks)
+        if stays:
+            threading.Thread(target=rest.watch, daemon=True).start()
+            if left is not None:
+                left.append(rest)
+        else:
+            rest.over.set()  # a child in another session may still hold the output: read no more of it
+            for reader in readers:
+                if reader.ident:
+                    reader.join(1)
+    out, err = (_shell_text(bytes(tail.data), timed_out) for tail in tails)
     return {"cmd": cmd, "exit_code": code, "timed_out": timed_out, "stdout": out[-8000:],
             "stderr": err[-4000:], "started_at": started, "stopped_at": now()}
 
@@ -457,7 +537,9 @@ def context_shell(cmd, ctx, timeout=600, location="host"):
 
     Host verification is deliberately independent of the worker's process and
     container. An environment-located check has that environment's trust limits.
-    Legacy runners retain their original host-side lifecycle behavior.
+    Legacy runners retain their original host-side lifecycle behavior: the trial loader refuses
+    location = "environment" for the ones whose worker runs elsewhere.
+    `ctx["watch_stdout"]` and `ctx["left_running"]` are run_shell's `watch` and `left`.
     """
     runner = ctx.get("runner")
     managed = bool(ctx.get("environment_profile"))
@@ -467,4 +549,5 @@ def context_shell(cmd, ctx, timeout=600, location="host"):
         return {**result, "location": "environment"}
     env = (runner.host_env(ctx, extra, ctx.get("unset_env") or ()) if managed else
            child_env(extra, ctx.get("unset_env") or ()))
-    return {**run_shell(cmd, ctx["workspace"], timeout=timeout, env=env), "location": "host"}
+    return {**run_shell(cmd, ctx["workspace"], timeout=timeout, env=env, watch=ctx.get("watch_stdout"),
+                        left=ctx.get("left_running")), "location": "host"}

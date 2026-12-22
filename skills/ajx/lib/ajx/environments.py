@@ -760,8 +760,9 @@ def _private_host_directories(run_dir, paths):
         os.close(anchor)
 
 
-def _tail_process(argv, cwd, timeout, env):
-    """Process-group timeout plus bounded in-memory output (never shell=True)."""
+def _tail_process(argv, cwd, timeout, env, watch=None):
+    """Process-group timeout plus bounded in-memory output (never shell=True).
+    `watch` is called with every piece of the standard output."""
     started = now()
     result = {"exit_code": None, "timed_out": False, "stdout": "", "stderr": "",
               "started_at": started, "stopped_at": None}
@@ -775,15 +776,20 @@ def _tail_process(argv, cwd, timeout, env):
         result.update(stderr=f"Cannot start environment command ({type(exc).__name__})", stopped_at=now())
         return result
 
-    def read(stream, tail, limit):
+    def read(stream, tail, limit, watch=None):
         try:
-            while chunk := stream.read(4096):
+            while chunk := stream.read1(65536):
+                if watch:
+                    watching.set()
+                    watch(chunk)
+                    watching.clear()
                 tail.extend(chunk)
                 del tail[:-limit]
         except (OSError, ValueError):
             pass
 
-    readers = [threading.Thread(target=read, args=(proc.stdout, tails[0], 8000), daemon=True),
+    watching = threading.Event()
+    readers = [threading.Thread(target=read, args=(proc.stdout, tails[0], 8000, watch), daemon=True),
                threading.Thread(target=read, args=(proc.stderr, tails[1], 4000), daemon=True)]
     for thread in readers:
         thread.start()
@@ -800,7 +806,11 @@ def _tail_process(argv, cwd, timeout, env):
             pass
         proc.wait()
         for thread in readers:
-            thread.join(1)
+            end = time.monotonic() + 1
+            while thread.is_alive() and time.monotonic() < end:
+                thread.join(0.1)
+                if watching.is_set():  # there may be more to read
+                    end = time.monotonic() + 1
         for stream in (proc.stdout, proc.stderr):
             if not any(t.is_alive() for t in readers):
                 stream.close()
@@ -1602,7 +1612,8 @@ class EnvironmentRunner(Runner):
         full_env = self._worker_env(ctx, env)
         try:
             result = _tail_process(self.wrap(["/bin/sh", "-c", command], ctx, full_env),
-                                   ctx["workspace"], timeout, full_env)
+                                   ctx["workspace"], timeout, full_env,
+                                   **({"watch": ctx["watch_stdout"]} if ctx.get("watch_stdout") else {}))
         except BaseException:
             if self.backend == "container":
                 self.abort(ctx)
