@@ -3,6 +3,7 @@ package environments
 import (
 	"context"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -500,7 +501,7 @@ func (p *fakeProcesses) defaultResult(argv []string) util.M {
 	return result("", int64(0), false)
 }
 
-func (p *fakeProcesses) run(_ context.Context, argv []string, cwd string, timeout float64, env map[string]string) (util.M, error) {
+func (p *fakeProcesses) run(_ context.Context, argv []string, cwd string, timeout float64, env map[string]string, _ io.Writer) (util.M, error) {
 	p.executions = append(p.executions, util.M{"argv": argv, "env": env, "cwd": cwd, "timeout": timeout})
 	if p.handler != nil {
 		return p.handler(argv), nil

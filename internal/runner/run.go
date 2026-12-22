@@ -51,6 +51,8 @@ type Run struct {
 
 	explicitRelease bool
 	goctx           context.Context
+	checkLeftovers  []*util.Leftover // what the checks left running
+	wanted          []string         // the stages of this call
 }
 
 // NewRun loads (or starts) the state of one attempt.
@@ -859,8 +861,24 @@ func (r *Run) stageExecute() error {
 	return executeErr
 }
 
-func (r *Run) stageVerify() error {
+// stopCheckLeftovers ends what the checks left running: a later check or a
+// teardown command may still need it, nothing else.
+func (r *Run) stopCheckLeftovers() {
+	for _, left := range r.checkLeftovers {
+		left.Stop()
+	}
+	r.checkLeftovers = nil
+}
+
+func (r *Run) stageVerify() (err error) {
+	defer func() {
+		// Without a teardown, what a server writes as it ends belongs to this stage. An interruption runs it itself.
+		if err == nil && !util.Contains(r.wanted, "teardown") || r.skip("teardown") {
+			r.stopCheckLeftovers()
+		}
+	}()
 	ctx := r.Ctx()
+	ctx.LeftRunning = func(left *util.Leftover) { r.checkLeftovers = append(r.checkLeftovers, left) }
 	results := []M{}
 	started := util.Now()
 	for _, check := range util.Maps(r.Spec["verify"]) {
@@ -967,6 +985,7 @@ func (r *Run) teardownSettled() bool {
 }
 
 func (r *Run) stageTeardown() error {
+	defer r.stopCheckLeftovers() // also when it is cut: the archive moves the workspace next
 	if r.teardownSettled() {
 		r.Log(fmt.Sprintf("[%s] teardown is confirmed and its environment is released; nothing is repeated", r.RunID))
 		return nil
@@ -1546,6 +1565,7 @@ func callCleanup(a plugin.Auth, ctx *plugin.Ctx) (err error) {
 // later workers cannot discover them; purges copied credentials; drops
 // package caches; repoints evidence paths.
 func (r *Run) stageArchive() error {
+	r.stopCheckLeftovers() // a stop can come before the teardown began
 	if err := r.ensureWorkerStopped(); err != nil {
 		return err
 	}

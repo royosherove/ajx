@@ -6,6 +6,8 @@ import (
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"regexp"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -72,6 +74,75 @@ func TestWrapperPrefixGivesWordsOrOneQuotedLine(t *testing.T) {
 	}
 }
 
+// In GB18030 the last byte of 第, the 7 and the quote after it are one character to bash; in GBK on macOS 第 and the
+// quote. So text ran.
+func TestNoTextRunsWhenTheFarSideHasAChineseOrJapaneseLocale(t *testing.T) {
+	tmp := t.TempDir()
+	texts := [][]string{{"第7", "; touch RAN; ", "第7"}, {"第", "; touch RAN; ", "第"},
+		{"-é\n\n", "é1\n", "\n", "100% 第%s", "", "`touch RAN`", "第7", "$(touch RAN)", "文25", "\xff8", "7", "第7章 é3'4", "(*?#~[]^<>|&"}}
+	closeToQuote, octal := regexp.MustCompile(`[^\x00-\x7f][^"']{0,3}["']`), regexp.MustCompile(`\\[0-7]{3}`)
+	ours := strings.NewReplacer("$(printf ", "", `")`, "", "${1%.}", "", `"`, "")
+	for _, args := range texts {
+		line := joinedLine(args)
+		text := strings.TrimSuffix(strings.TrimPrefix(line, "sh -c '"+putBack), "'")
+		if closeToQuote.MatchString(text) || strings.ContainsAny(octal.ReplaceAllString(ours.Replace(text), ""), "\n!\\'\"$`{}") {
+			t.Errorf("a shell can read a sign of the text: %s", line)
+		}
+	}
+	// env would take a=b as an assignment and run the first argument.
+	if line := joinedLine([]string{"/a=b", "é"}); !strings.Contains(line, `${2+nice} ${2+-n} ${2+0} "/a=b" `) {
+		t.Errorf("env would run an argument: %s", line)
+	}
+	if runtime.GOOS == "linux" {
+		_ = exec.Command("localedef", "-c", "-i", "zh_CN", "-f", "GB18030", filepath.Join(tmp, "zh_CN.GB18030")).Run()
+	}
+	tool := filepath.Join(tmp, "show")
+	if err := os.WriteFile(tool, []byte("#!/bin/sh\nwas=$LC_ALL; export LC_ALL=C; printf '%s\\0' \"$was\" \"$@\"\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"zh_CN.GB18030", "zh_CN.GBK", "zh_TW.Big5", "ja_JP.SJIS"} {
+		env := append(os.Environ(), "LC_ALL="+name)
+		if _, err := os.Stat(filepath.Join(tmp, name)); err == nil {
+			env = append(env, "LOCPATH="+tmp)
+		}
+		charmap := exec.Command("locale", "charmap")
+		charmap.Env = env
+		out, _ := charmap.Output()
+		if set := strings.TrimSpace(string(out)); set == "" || set == "US-ASCII" || set == "ANSI_X3.4-1968" {
+			continue // not on this system
+		}
+		for _, shell := range []string{"sh", "bash", "dash", "zsh", "ksh", "tcsh"} {
+			if _, err := exec.LookPath(shell); err != nil {
+				continue
+			}
+			flags, prefixes := []string{"-c"}, [][]any{{"ssh", "host"}, {"ssh", "host", "bash", "-c"}}
+			switch shell {
+			case "bash":
+				prefixes = append(prefixes, []any{"bash", "-c"})
+			case "tcsh":
+				flags = []string{"-f", "-c"} // its start-up files can set another locale
+			}
+			for _, prefix := range prefixes {
+				for _, args := range texts {
+					full, err := wrapWith(t, M{"prefix": prefix}, "/ws", append([]string{tool}, args...))
+					if err != nil {
+						t.Fatal(err)
+					}
+					cmd := exec.Command(shell, append(flags, strings.Join(full[2:], " "))...)
+					cmd.Dir, cmd.Env = tmp, env
+					out, err := cmd.CombinedOutput()
+					if want := name + "\x00" + strings.Join(args, "\x00") + "\x00"; err != nil || string(out) != want {
+						t.Errorf("%s %s %q: got %q, %v", name, shell, prefix, out, err)
+					}
+					if _, err := os.Stat(filepath.Join(tmp, "RAN")); err == nil {
+						t.Fatalf("%s %s %q: text of an argument ran as a command", name, shell, prefix)
+					}
+				}
+			}
+		}
+	}
+}
+
 func TestShellThatGetsTheJoinedLineRunsNoText(t *testing.T) {
 	tmp := t.TempDir()
 	write := func(path, text string) string {
@@ -95,15 +166,15 @@ func TestShellThatGetsTheJoinedLineRunsNoText(t *testing.T) {
 	// bash 3.2, the /bin/sh of macOS, expands {a,b} inside "$(printf "...")": the line came out twice, and with a
 	// comma in a second argument the quotes swapped and text ran. So the printf text holds no brace.
 	line := joinedLine(append([]string{tool}, args...))
-	if !strings.HasPrefix(line, "sh -c 'eval ") || strings.ContainsAny(line, "{}") {
+	if !strings.HasPrefix(line, "sh -c '"+putBack) || strings.ContainsAny(strings.ReplaceAll(strings.Replace(line, putBack, "", 1), "${1%.}", ""), "{}") {
 		t.Fatalf("the printf form holds a brace: %s", line)
 	}
 	// A tcsh (6.24.14 of Amazon Linux) cuts a character above U+FFFF to one byte: U+1F460 became a backtick. Chinese
 	// text stays as it is, not four times longer, and a byte that is no UTF-8 is hidden too.
-	if hasWide(line) || !strings.Contains(line, "中文 é") {
+	if hasWide(line) || !strings.Contains(joinedLine([]string{"x", "中文中文 long"}), "中文中文") {
 		t.Fatalf("characters: %s", line)
 	}
-	if got := joinedLine([]string{"x", "\U0001f460\xff\ufffd"}); !strings.Contains(got, `\360\237\221\240\377`+"\ufffd") {
+	if got := joinedLine([]string{"x", "\U0001f460\xff\ufffd long"}); !strings.Contains(got, `\360\237\221\240\377`+"\ufffd") {
 		t.Fatalf("%q", got)
 	}
 	for _, shell := range []string{"sh", "bash", "dash", "zsh", "ksh", "tcsh", "csh", "fish"} {

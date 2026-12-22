@@ -10,11 +10,12 @@ import time
 import urllib.error
 import urllib.request
 import uuid
-from contextlib import ExitStack, contextmanager
+from contextlib import ExitStack, contextmanager, nullcontext
 from pathlib import Path
 
 from ..base import (AWS_CREDENTIAL_ENV, Auth, Check, Harness, Runner, auth_args, empty_telemetry, fill, read_jsonl,
                     resolve, version_of, which)
+from ..outsearch import OutputSearch
 from ..plugins import names as plugin_names, register
 from ..util import child_env, context_shell, fill_all, run_shell
 from ..wrapper_prefix import Prefix
@@ -408,11 +409,19 @@ class ShellCheck(Check):
     """run = "<shell command>"; expect_exit (default 0); expect_stdout = "<regex>" (optional)."""
 
     def run(self, check, ctx):
-        res = context_shell(check["run"], ctx, timeout=check["timeout"], location=check.get("location", "host"))
-        passed = (not res["timed_out"]) and res["exit_code"] == int(check.get("expect_exit", 0))
-        if passed and check.get("expect_stdout"):
-            passed = re.search(check["expect_stdout"], res["stdout"], re.M) is not None
-        detail = f"exit={res['exit_code']}" + (" timeout" if res["timed_out"] else "")
+        pattern = check.get("expect_stdout")
+        with OutputSearch(pattern, min(max(check["timeout"], 10), 60)) if pattern else nullcontext() as search:
+            if search:
+                ctx = {**ctx, "watch_stdout": search.feed}
+            res = context_shell(check["run"], ctx, timeout=check["timeout"], location=check.get("location", "host"))
+            passed = (not res["timed_out"]) and res["exit_code"] == int(check.get("expect_exit", 0))
+            detail = f"exit={res['exit_code']}" + (" timeout" if res["timed_out"] else "")
+            if passed and search:
+                passed, note = search.found(res["stdout"])
+                detail += f"; {note}" if note else ""
+                if note and res.get("output_held_open"):
+                    detail += ("; a background process still held the output 5 seconds after the command ended, "
+                               "and what it wrote later was not looked at")
         return {**res, "passed": passed, "detail": detail}
 
 

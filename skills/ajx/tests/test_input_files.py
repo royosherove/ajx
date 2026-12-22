@@ -293,6 +293,7 @@ class InputFilesTest(unittest.TestCase):
         self.edit("timeout_seconds = 60", "timeout_seconds = 60\nrepetitions = 2")
         (self.root / "count.txt").write_text("0\n")
         self.run_matrix()
+        time.sleep(0.05)   # a file's time can lag by a tick or two, back into the teardown
         path = self.out / "runs" / "demo-r2" / "state.json"
         state = json.loads(path.read_text())
         time.sleep(0.05)   # the clock of the disk lags a tick: a file written now must not look as if the run wrote it
