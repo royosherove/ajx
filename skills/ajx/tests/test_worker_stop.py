@@ -346,6 +346,13 @@ class StopInsideSubprocessTest(unittest.TestCase):
             return True
         self.in_time(run)
 
+    def test_a_docker_command(self):
+        def run():
+            with self.assertRaises(KeyboardInterrupt):
+                environments._run_docker(["sleep", "60"], timeout=30, grace=0, watch=True)
+            return True
+        self.in_time(run)
+
     def test_a_search_in_the_output(self):
         def run():
             with self.assertRaises(KeyboardInterrupt), outsearch.OutputSearch("(a+)+b", 9) as search:
