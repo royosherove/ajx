@@ -882,7 +882,7 @@ On a Mac, a program that starts a session of its own can outlive the run: an
 agent's shell tool does that for each command, so a server the agent left in the
 background can stay. AJX ends only the worker's own process group there. It names
 what it still sees running, by number and program name ("may still run: 123
-(node)"), but it can miss one, and it never records the end as confirmed. End
+(node)"), but it often misses some, the Python CLI most of all, and it never records the end as confirmed. End
 such a program yourself, or in `[[teardown]]`. On Linux AJX ends them all. See
 [Ending a worker](ARCHITECTURE.md#ending-a-worker).
 

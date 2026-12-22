@@ -124,7 +124,7 @@ At teardown, at the time limit, on a stop and at such a rerun the owner ends the
 | System | What gets a signal | `worker_cleanup` in `state.json` |
 |---|---|---|
 | Linux | The owner is the worker's child subreaper: the kernel hands it every descendant whose parent ends. It signals only its own uncollected children and their groups, so no reused number and no foreign process can be hit. | `confirmed: true` when the kernel says no child is left |
-| macOS and others | The worker's own process group, nothing else. While the worker runs the owner looks, reading only, who else descends from it. | `status: "stopped_unproven"`, `confirmed: false`. AJX prints which processes of the worker it saw still running (number and program name), and goes on. It can miss one. End them yourself, or in `[[teardown]]`. |
+| macOS and others | The worker's own process group, nothing else. While the worker runs the owner looks, reading only, who else descends from it. | `status: "stopped_unproven"`, `confirmed: false`. AJX prints which processes of the worker it saw still running (number and program name), and goes on. It often misses some, the Python CLI most of all, and says that there may be others. End them yourself, or in `[[teardown]]`. |
 
 `stopped_unproven` is also what remains when the owner itself was killed. When a process cannot be ended (another user's, for example), AJX says so with its number, keeps the workspace, and tries again at the next run.
 
