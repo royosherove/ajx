@@ -6,6 +6,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -68,6 +69,67 @@ func TestWrapperPrefixGivesWordsOrOneQuotedLine(t *testing.T) {
 		r, _ := plugin.NewRunner("wrapper", conf)
 		if w := WrapperPrefixOf(r).Warning(); (w == "") != (row.Warning == "") || !strings.Contains(w, row.Warning) {
 			t.Errorf("%q: warning %q, want %q", row.Prefix, w, row.Warning)
+		}
+	}
+}
+
+// In a GB18030 locale the last byte of 第, the 7 and the quote after it are one character to bash, so text ran.
+func TestNoTextRunsWhenTheFarSideHasAGB18030Locale(t *testing.T) {
+	tmp := t.TempDir()
+	texts := [][]string{{"第7", "; touch RAN; ", "第7"},
+		{"é1\n", "`touch RAN`", "第7", "$(touch RAN)", "文25", "\xff8", "7", "第7章 é3'4", "(*?#~[]^<>|&"}}
+	for _, args := range texts {
+		for _, line := range []string{joinQuoted(args), joinedLine(args)} {
+			if digitAfterWide.MatchString(line) {
+				t.Errorf("a digit stands behind a character that is not ASCII: %s", line)
+			}
+		}
+	}
+	// A fish in a JOHAB locale loses each backslash: what is left must mean nothing to a shell.
+	if line := joinedLine(texts[1]); strings.ContainsAny(strings.TrimSuffix(strings.TrimPrefix(line, `sh -c 'eval "exec $(printf "`), `")"'`), "(*?#~[]^<>|&;") {
+		t.Errorf("the printf form holds a sign of the shell: %s", line)
+	}
+	env := append(os.Environ(), "LC_ALL=zh_CN.GB18030")
+	if runtime.GOOS == "linux" {
+		_ = exec.Command("localedef", "-c", "-i", "zh_CN", "-f", "GB18030", filepath.Join(tmp, "zh_CN.GB18030")).Run()
+		env = append(env, "LOCPATH="+tmp)
+	}
+	charmap := exec.Command("locale", "charmap")
+	charmap.Env = env
+	if out, _ := charmap.Output(); strings.TrimSpace(string(out)) != "GB18030" {
+		t.Skip("this system has no GB18030 locale")
+	}
+	tool := filepath.Join(tmp, "show")
+	if err := os.WriteFile(tool, []byte("#!/bin/sh\nprintf '%s\\0' \"$LC_ALL\" \"$@\"\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, shell := range []string{"sh", "bash", "dash", "zsh", "ksh", "tcsh", "fish"} {
+		if _, err := exec.LookPath(shell); err != nil {
+			continue
+		}
+		flags, prefixes := []string{"-c"}, [][]any{{"ssh", "host"}, {"ssh", "host", "bash", "-c"}}
+		switch shell {
+		case "bash":
+			prefixes = append(prefixes, []any{"bash", "-c"})
+		case "tcsh":
+			flags = []string{"-f", "-c"} // its start-up files can set another locale
+		}
+		for _, prefix := range prefixes {
+			for _, args := range texts {
+				full, err := wrapWith(t, M{"prefix": prefix}, "/ws", append([]string{tool}, args...))
+				if err != nil {
+					t.Fatal(err)
+				}
+				cmd := exec.Command(shell, append(flags, strings.Join(full[2:], " "))...)
+				cmd.Dir, cmd.Env = tmp, env
+				out, err := cmd.CombinedOutput()
+				if want := "zh_CN.GB18030\x00" + strings.Join(args, "\x00") + "\x00"; err != nil || string(out) != want {
+					t.Errorf("%s %q: got %q, %v", shell, prefix, out, err)
+				}
+				if _, err := os.Stat(filepath.Join(tmp, "RAN")); err == nil {
+					t.Fatalf("%s %q: text of an argument ran as a command", shell, prefix)
+				}
+			}
 		}
 	}
 }

@@ -54,15 +54,22 @@ _SPECIAL = re.compile(r"[^\w@%+=:,./ -]")
 def _line(argv):
     """argv as one line for a shell ajx does not know. Between single quotes csh still reads a line end and `!`,
     and fish a backslash: a line with one of them goes as printf text without any, for sh to put back.
-    Braces are hidden too: bash 3.2 (macOS) expands {a,b} in this form. So are characters above U+FFFF: a tcsh cuts
-    them to one byte, and an emoji becomes a quote or a backtick (bytes that are no UTF-8 can too). It keeps all others, so Chinese text
-    stays short."""
-    line = shlex.join(argv)
+    That text keeps only signs that mean nothing to a shell: bash 3.2 (macOS) expands {a,b} in this form, and a fish
+    in a JOHAB locale loses each backslash, so the quotes go and `; id;` would run. Characters above U+FFFF are hidden
+    too: a tcsh cuts them to one byte, and an emoji becomes a quote or a backtick (bytes that are no UTF-8 can too).
+    It keeps all others, so Chinese text stays short."""
+    line = _join(argv)
     if not re.search("[\n!\\\\\udc80-\udcff\U00010000-\U0010ffff]", line):
         return line
-    text = re.sub("""[\n!\\\\'"$`{}\udc80-\udcff\U00010000-\U0010ffff]""",
-                  lambda m: "".join(f"\\{byte:03o}" for byte in m[0].encode("utf-8", "surrogateescape")), line).replace("%", "%%")
+    text = re.sub("[^\\w \t@%+=:,./\x80-\uffff-]|[\udc80-\udcff]",
+                  lambda m: "".join(f"\\{byte:03o}" for byte in m[0].encode("utf-8", "surrogateescape")), line, flags=re.A).replace("%", "%%")
     return f"""sh -c 'eval "exec $(printf "{text}")"'"""
+
+
+def _join(argv):
+    """shlex.join, with the quotes closed and opened again between a character that is not ASCII and a digit: 'é''7'.
+    In a GB18030 locale bash takes the last byte of the character, the digit and a quote after it as one character."""
+    return re.sub("([^\x00-\x7f])(?=[0-9])", r"\1''", shlex.join(argv))
 
 
 def _name(word):
@@ -293,7 +300,7 @@ class Prefix:
             return items + list(argv)
         # a local `bash -c` is a shell ajx knows; so is no shell at all (`tool -c`)
         plain = self.at is None and not self.operator and (self.posix or not self.awaits) and not self.explicit
-        line = shlex.join(argv) if plain else _line(argv)
+        line = _join(argv) if plain else _line(argv)
         if self.awaits and self.at is not None and self.explicit is not False:
             # ssh host bash -lc: the remote shell reads the line first, then bash does
             line = shlex.quote(line)

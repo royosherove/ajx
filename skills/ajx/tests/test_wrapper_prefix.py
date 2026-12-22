@@ -27,6 +27,8 @@ HOSTILE = ["`touch RAN`", "$(touch RAN)", "$HOME", "it's; touch RAN; echo 'x", '
            "#touch RAN", "~", "{a,b}", "| touch RAN", "\n", "'\n`touch RAN`\n'",
            "{a,{b,c}}", "{1..3}", "it's {a,b}! `touch RAN` {a,b}", "Run `touch RAN` {", "--tools", "Read,Write", "all done}!", "{a,b}",
            "\U0001f460touch RAN\U0001f460", "the \U0001f427 page; touch RAN; the \U0001f427 icon", "\U0001f389\U0010ffff", "中文 é"]
+# In GB18030 the last byte of 第, the 7 and the quote after it are one character to bash.
+DIGITS = [["第7", "; touch RAN; ", "第7"], ["é1\n", "`touch RAN`", "第7", "$(touch RAN)", "文25", "\udcff8", "7", "第7章 é3'4"]]
 
 
 def wrap(row_or_prefix, argv=ARGV, **conf):
@@ -79,6 +81,32 @@ class WrapperPrefixTest(unittest.TestCase):
                             self.assertEqual(done.stdout.decode().split("\0")[:-1], ["-p", *text], done.stderr)
                             self.assertEqual(list(tmp.rglob("RAN")), [])
 
+    def test_no_text_runs_when_the_far_side_has_a_gb18030_locale(self):
+        for argv in DIGITS:
+            [line] = wrap(["ssh", "host"], ["claude", *argv])[2:]
+            self.assertNotRegex(line, "[^\x00-\x7f][0-9]")
+            self.assertNotRegex(wrap(["bash", "-c"], ["claude", *argv])[2], "[^\x00-\x7f][0-9]")
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp).resolve()
+            env = {**os.environ, "LC_ALL": "zh_CN.GB18030"}
+            if shutil.which("localedef") and sys.platform == "linux":
+                subprocess.run(["localedef", "-c", "-i", "zh_CN", "-f", "GB18030", str(tmp / "zh_CN.GB18030")], capture_output=True)
+                env["LOCPATH"] = str(tmp)
+            if subprocess.run(["locale", "charmap"], env=env, capture_output=True).stdout.strip() != b"GB18030":
+                self.skipTest("this system has no GB18030 locale")
+            tool = tmp / "show"
+            tool.write_text('#!/bin/sh\nprintf "%s\\0" "$LC_ALL" "$@"\n')
+            tool.chmod(0o755)
+            for shell in filter(shutil.which, ("sh", "bash", "dash", "zsh", "ksh", "tcsh", "fish")):
+                flags = ["-f", "-c"] if shell == "tcsh" else ["-c"]   # its start-up files can set another locale
+                for prefix in (["ssh", "host"], ["ssh", "host", "bash", "-c"], *([["bash", "-c"]] if shell == "bash" else [])):
+                    for argv in DIGITS:
+                        with self.subTest(shell=shell, prefix=prefix, argv=argv):
+                            line = " ".join(wrap(prefix, [str(tool), *argv])[2:])
+                            done = subprocess.run([shell, *flags, os.fsencode(line)], cwd=tmp, env=env, capture_output=True, timeout=30)
+                            self.assertEqual(done.stdout, b"".join(os.fsencode(a) + b"\0" for a in ["zh_CN.GB18030", *argv]), done.stderr)
+                            self.assertFalse((tmp / "RAN").exists())
+
     def test_a_line_in_printf_form_holds_no_character_a_shell_reads(self):
         # bash 3.2, the /bin/sh of macOS, expands {a,b} inside "$(printf "...")": the line came out twice, and
         # with a comma in a second argument the quotes swapped and text ran.
@@ -87,7 +115,7 @@ class WrapperPrefixTest(unittest.TestCase):
         head, tail = """sh -c 'eval "exec $(printf \"""", """\")"'"""
         self.assertTrue(line.startswith(head) and line.endswith(tail), line)
         text = line[len(head):-len(tail)]
-        self.assertNotRegex(re.sub(r"\\[0-7]{3}", "", text), r"""[{}\n!\\'"$`]""")
+        self.assertNotRegex(re.sub(r"\\[0-7]{3}", "", text), r"""[{}\n!\\'"$`;&|()<>*?#~\[\]^]""")   # in JOHAB a fish loses each backslash
         # A tcsh (6.24.14 of Amazon Linux) cuts a character above U+FFFF to one byte: U+1F460 became a backtick.
         self.assertLessEqual(max(text), "\uffff")
         self.assertIn("中文 é", text)   # not four times longer
