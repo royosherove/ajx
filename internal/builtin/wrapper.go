@@ -56,6 +56,8 @@ var (
 	flagC             = regexp.MustCompile(`^(?:-[A-Za-z]*c|--command(?:=.*)?)$`)
 	sudoShell         = regexp.MustCompile(`^(?: -[A-Za-z]*[ugpCDhRrtT] [^-\s]\S*| -\S+)*(?: -[A-Za-z]*[is]| --login| --shell)(?: -[A-Za-z]*[ugpCDhRrtT] [^-\s]\S*| -\S+)*$`)
 	clusterC          = regexp.MustCompile(`^-[A-Za-z]*c[A-Za-z]*$`)
+	takesCommand      = regexp.MustCompile(`^(?:-[A-Za-z]*c|-c[a-z]{1,2}|--run)$`)
+	evalsArgs         = regexp.MustCompile(`eval(?:[^;&|\n]*\$\{?[@*1-9]|[^;&|\n]*$)`) // `eval "$@"`, not `eval "$(mise activate)"; ...`
 	shellSteps        = regexp.MustCompile(`&&|\|\||[;\n]`)
 	onlyOptions       = regexp.MustCompile(`^` + shellOptions + `$`)
 	sshValue          = regexp.MustCompile(`^-[BbcDEeFIiJLlmOoPpQRSWw]$`) // ssh's own options that take a value: `-o "ProxyCommand ssh ..."`
@@ -106,15 +108,19 @@ func awaits(shell string, tail []string) bool {
 	return awaitsCommand.MatchString(tailText(tail))
 }
 
-// startsShell says whether this word starts a shell that reads its commands
-// from standard input: `bash -s`, and before an operator also `bash -l`,
-// `su - x` and `sudo -i`.
-func startsShell(word string, tail []string, operator bool) bool {
-	name, text := programName(word), tailText(tail)
-	if isShell(word) && !userShells[name] {
-		return !awaits(name, tail) && (readsInput.MatchString(text) || operator && onlyOptions.MatchString(text))
+// startsShell says whether word k of this step starts a shell that reads its
+// commands from standard input: `bash -s`, and before an operator also
+// `bash -l`, `su - x` and `sudo -i`. Not `test -x /bin/bash` or
+// `eval "$(mise activate bash)"`.
+func startsShell(step []string, k int, operator bool) bool {
+	name, tail := programName(step[k]), step[k+1:]
+	text := tailText(tail)
+	shell := isShell(step[k]) && !userShells[name] && !awaits(name, tail)
+	if shell && readsInput.MatchString(text) {
+		return true
 	}
-	if dirs := strings.Split(word, "/"); !operator || len(dirs) > 1 && dirs[len(dirs)-2] != "bin" && dirs[len(dirs)-2] != "sbin" {
+	first := programName(step[0])
+	if !operator || k > 0 && !keepsApart[first] && first != "exec" || strings.HasPrefix(step[0], "#") {
 		return false
 	}
 	switch name {
@@ -128,7 +134,7 @@ func startsShell(word string, tail []string, operator bool) bool {
 		}
 		return true
 	}
-	return false
+	return shell && onlyOptions.MatchString(text)
 }
 
 func shellWords(text string) []string {
@@ -176,7 +182,7 @@ type WrapperPrefix struct {
 	awaits   bool // ends in a shell that waits for its command: `sh -c`, `bash -lc`
 	reads    bool // ends in a shell that reads commands from its input: `bash -s`
 	posix    bool // that shell is one whose quoting ajx knows
-	unclear  bool // names a shell and ends in -c, and ajx cannot tell whether they belong together
+	unclear  bool // ends in an option that takes a command, and ajx cannot tell whether a shell reads it
 	behind   bool // the item at `at` names a shell after the joining program
 	joins    bool
 	script   int // the script of a shell further to the left (`sh -c '... "$@"' sh`), or -1
@@ -204,7 +210,12 @@ func (r *WrapperRunner) prefix() *WrapperPrefix {
 		}
 	}
 	for i, item := range p.items {
-		n := countJoiners(shellWords(item))
+		n := 0
+		for _, w := range shellWords(item) {
+			if isJoiner(w) && (w != "eval" || evalsArgs.MatchString(item)) {
+				n++
+			}
+		}
 		if i == 0 {
 			n = 0
 			if joinsArgs[programName(item)] {
@@ -232,19 +243,37 @@ func (r *WrapperRunner) prefix() *WrapperPrefix {
 			name, tail := programName(words[i]), words[i+1:]
 			waits := awaits(name, tail)
 			p.awaits = waits && !p.operator
-			p.unclear = !waits && !p.operator && flagC.MatchString(words[len(words)-1])
 			p.posix = waits && posixShells[name]
 			break
 		}
 	}
-	parts := shellSteps.Split(strings.Join(p.items, " "), -1)
+	// `ssh host $SHELL -c`: the line would need quoting twice if a shell reads
+	// it. `vagrant ssh box -c` is that program's own option, and nix takes words.
+	if p.at >= 0 && !p.awaits && !p.operator && len(words) > 0 {
+		from, others, nix := 0, 0, false
+		for i, w := range words {
+			if isJoiner(w) || i == 0 && p.at == 0 {
+				from = i + 1
+				break
+			}
+		}
+		for i := from; i < len(words)-1; i++ {
+			if !strings.HasPrefix(words[i], "-") {
+				others++
+				nix = nix || words[i] == "nix"
+			}
+		}
+		flag := words[len(words)-1]
+		p.unclear = others > 1 && !nix && (takesCommand.MatchString(flag) || flag == "--command" && p.at == 0)
+	}
+	parts := shellSteps.Split(strings.Join(p.behindHost(), " "), -1)
 	for i, part := range parts {
 		if strings.ContainsAny(part, "<|") { // `bash -s < file`, `cmd | bash -s`
 			continue
 		}
 		step := shellWords(part)
-		for k, w := range step {
-			p.reads = p.reads || startsShell(w, step[k+1:], i < len(parts)-1)
+		for k := range step {
+			p.reads = p.reads || startsShell(step, k, i < len(parts)-1)
 		}
 	}
 	// `sh -c 'ssh host bash -lc "$@"' sh`: a shell behind the ssh in one item.
@@ -269,6 +298,24 @@ func (r *WrapperRunner) prefix() *WrapperPrefix {
 	return p
 }
 
+// behindHost is the items the remote shell reads, without ssh, its options
+// and the host; all items when there is no ssh.
+func (p *WrapperPrefix) behindHost() []string {
+	if p.at < 0 {
+		return p.items
+	}
+	rest, host := p.items[p.at+1:], false
+	for len(rest) > 0 && (!host || strings.HasPrefix(rest[0], "-")) {
+		host = host || !strings.HasPrefix(rest[0], "-")
+		skip := 1
+		if sshValue.MatchString(rest[0]) {
+			skip = min(2, len(rest))
+		}
+		rest = rest[skip:]
+	}
+	return rest
+}
+
 // Problem says why this prefix cannot be used, or "".
 func (p *WrapperPrefix) Problem() string {
 	apart := p.explicit != nil && !*p.explicit
@@ -276,7 +323,7 @@ func (p *WrapperPrefix) Problem() string {
 	switch {
 	case p.reads:
 		return "runner.prefix ends in a shell that reads its commands from standard input, where the task text can be: " +
-			"it would run as commands. Leave out -s, for example " + rightPrefix
+			"it would run as commands. Give that shell its command (bash -lc), or leave it out, for example " + rightPrefix
 	case p.script >= 0 && p.script == len(p.items)-1 && !strings.Contains(p.items[p.script], "$0") && (p.at < 0 || p.at >= p.script):
 		return "runner.prefix ends in the script of a shell, which would drop the worker's command. End the script with " +
 			`exec "$@" and add a name after it, for example ` + rightScript
@@ -301,8 +348,8 @@ func (p *WrapperPrefix) Problem() string {
 			"shell, or only names it. Set runner.shell_join = true when it runs %s (ajx then quotes the "+
 			"worker's command once), or shell_join = false when it does not", name, name)
 	case p.unclear:
-		return "runner.prefix names a shell and ends in -c, and ajx cannot tell whether that shell reads the worker's " +
-			"command. End it in an operator, for example " + rightPrefix
+		return "runner.prefix ends in an option that takes a command behind ssh, and ajx cannot tell whether a shell reads " +
+			"that command once more. End it in a shell ajx knows (bash -lc) or in an operator, for example " + rightPrefix
 	}
 	return ""
 }
