@@ -74,15 +74,27 @@ def _narration_failure_summary(message):
 
 def task_inputs(spec):
     """The checks, lifecycle commands and task conditions attempts were made with. Recorded in
-    matrix-plan.json so the console can keep a folder's attempts comparable (`ajx run` does not
-    enforce these). The fixture folder is relative to the trial folder, so moving both keeps it equal;
-    values JSON cannot hold (TOML dates) are recorded as text."""
+    matrix-plan.json: `ajx run` and the console refuse to add to a folder whose attempts were made
+    with other ones, so old evidence is never read as the answer to a changed plan. The fixture
+    folder is relative to the trial folder, so moving both keeps it equal; values JSON cannot hold
+    (TOML dates) are recorded as text."""
     task = spec["task"]
     out = {"verify": spec["verify"], "setup": spec["setup"], "preflight": spec["preflight"],
            "teardown": spec["teardown"], **{k: task.get(k) for k in TASK_INPUT_KEYS}}
     if out.get("fixture_dir"):
         out["fixture_dir"] = os.path.relpath(out["fixture_dir"], Path(spec["path"]).parent)
     return json.loads(json.dumps(out, default=str))
+
+
+def same_inputs(saved, current):
+    """== for JSON values, as the Go CLI compares them: 1 equals 1.0, true does not equal 1."""
+    if isinstance(saved, bool) or isinstance(current, bool):
+        return isinstance(saved, bool) and isinstance(current, bool) and saved == current
+    if isinstance(saved, dict) and isinstance(current, dict):
+        return saved.keys() == current.keys() and all(same_inputs(v, current[k]) for k, v in saved.items())
+    if isinstance(saved, list) and isinstance(current, list):
+        return len(saved) == len(current) and all(map(same_inputs, saved, current))
+    return saved == current
 
 
 def cleanup_only(stages):
@@ -1361,6 +1373,15 @@ def run_matrix(spec, only_cells=None, stages=None, keep_workspace=False, log=pri
         meta = read_json(out / "matrix-plan.json", {}) or {}
         profiles = {"schema_version": 1, "environments": spec.get("environments", {}),
                     "agent_configurations": spec.get("agent_configurations", {})}
+        if not recovery and any((out / "runs").glob("*/state.json")):
+            # Old evidence must not answer for other checks, commands or task conditions.
+            if "task_inputs" not in meta:
+                raise specmod.SpecError("the existing attempts have no recorded task-input contract; "
+                                        "use a new output directory, or request only cleanup stages")
+            if not same_inputs(meta["task_inputs"], task_inputs(spec)):
+                raise specmod.SpecError("verification, setup, preflight, teardown or task inputs changed; "
+                                        "use a new output directory, or request only cleanup stages to "
+                                        "recover the original attempts")
         if not recovery and meta.get("normalized_profiles") and any((out / "runs").glob("*/state.json")):
             # A subset run must not replace the only saved inputs for another cell's cleanup.
             if (_profile_contract(meta["normalized_profiles"]) != _profile_contract(profiles)
