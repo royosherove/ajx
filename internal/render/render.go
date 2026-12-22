@@ -1209,6 +1209,9 @@ func MatrixData(sp M, o MatrixOpts) (matrix M, err error) {
 	ix := pyfmt.Index
 	trial := ix(sp, "trial")
 	out := pyfmt.Str(ix(trial, "output_dir"))
+	if found := foreignReports(out); len(found) > 0 {
+		return nil, &ForeignError{found}
+	}
 	runsDir := filepath.Join(out, "runs")
 	dirs, err := listRuns(runsDir)
 	if err != nil {

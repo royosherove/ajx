@@ -1404,6 +1404,10 @@ def run_matrix(spec, only_cells=None, stages=None, keep_workspace=False, log=pri
     parallel = int(spec["trial"]["parallel"])
     lock = acquire_lock(out)
     try:
+        # Cleanup of recorded attempts is not held up by a report file.
+        found = [] if recovery else render.foreign_files(out, spec["task"]["prompt_sha256"])
+        if found:
+            raise render.ForeignFileError(found)
         meta = read_json(out / "matrix-plan.json", {}) or {}
         profiles = {"schema_version": 1, "environments": spec.get("environments", {}),
                     "agent_configurations": spec.get("agent_configurations", {})}

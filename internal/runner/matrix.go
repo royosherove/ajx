@@ -95,6 +95,10 @@ func inspectMatrix(sp M, o MatrixOpts) (*matrixInspection, error) {
 		}
 	}
 	parallel := util.Int(trial["parallel"], 1)
+	// Cleanup of recorded attempts is not held up by a report file.
+	if found := render.ForeignFiles(out, util.S(util.Get(sp, "task", "prompt_sha256"))); !recovery && len(found) > 0 {
+		return nil, &render.ForeignError{Paths: found}
+	}
 	metaV, err := ReadJSON(filepath.Join(out, "matrix-plan.json"), nil)
 	if err != nil {
 		return nil, err

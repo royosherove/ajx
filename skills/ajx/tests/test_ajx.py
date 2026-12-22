@@ -1115,6 +1115,22 @@ class OutputFolderTest(unittest.TestCase):
                 self.assertEqual((d / "task-prompt.md").read_text(), "do the thing\n")
                 self.assertEqual(sorted(str(p) for p in d.rglob("*")), before)
 
+    def test_a_file_ajx_did_not_write_is_kept_and_cleanup_goes_on(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            d = Path(tmp).resolve() / "trial"
+            spec = specmod.load(self._trial(d, lambda d: 'output_dir = "out"'))
+            page = d / "out" / "index.html"
+            page.parent.mkdir()
+            page.write_text("mine")
+            for dry_run in (True, False):
+                with self.assertRaisesRegex(specmod.SpecError, "^ajx did not write .*/out/index.html and will not replace it: "):
+                    runner.run_matrix(spec, dry_run=dry_run, synthesize=False, log=lambda m: None)
+            self.assertEqual([p.name for p in page.parent.iterdir()], ["index.html"])
+            # A cleanup request is not turned away for it: here it goes on to find no attempt.
+            with self.assertRaisesRegex(specmod.SpecError, "no recorded attempts were found for cleanup"):
+                runner.run_matrix(specmod.load(d / "trial.toml", cleanup_only=True), stages=["teardown"], log=lambda m: None)
+            self.assertEqual(page.read_text(), "mine")
+
     def test_a_folder_inside_the_trial_folder_is_an_output_folder_like_any_other(self):
         with tempfile.TemporaryDirectory() as tmp:
             d = Path(tmp).resolve() / "trial"
