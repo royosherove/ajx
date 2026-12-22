@@ -154,6 +154,27 @@ func TestPassedOnlyWhenEveryPlannedRunVerified(t *testing.T) {
 	}
 }
 
+// The result names no plan id for a plan too large to fingerprint: the same id would stand for changed files.
+func TestAPlanTooLargeToFingerprintHasNoID(t *testing.T) {
+	trial := writeTrial(t, 1, oneCheck)
+	dir := filepath.Dir(trial)
+	data, _ := os.ReadFile(trial)
+	os.WriteFile(trial, []byte(strings.Replace(string(data), "[task]\n", "[task]\nfixture_dir = \"fixture\"\n", 1)), 0o644)
+	os.Mkdir(filepath.Join(dir, "fixture"), 0o755)
+	for i := 0; i < 2001; i++ {
+		os.WriteFile(filepath.Join(dir, "fixture", fmt.Sprint(i)), nil, 0o644)
+	}
+	var said []string
+	code, res, _ := evaluate(t, Options{Trial: trial, Say: func(line string) { said = append(said, line) }}, hooks(0, fakeRun(map[string]attempt{
+		"a-r1": {outcome: "succeeded", teardown: "ok"}, "b-r1": {outcome: "succeeded", teardown: "ok"}}, nil)))
+	if sha, given := util.Map(res["plan"])["sha256"]; code != ExitPassed || !given || sha != nil {
+		t.Fatalf("exit %d, plan %v, %s", code, res["plan"], codes(res))
+	}
+	if text := strings.Join(said, "\n"); !strings.Contains(text, "ci: validate ok (2 run(s) planned, no plan id: ") {
+		t.Fatalf("said %s", text)
+	}
+}
+
 func TestFailedVerificationFailsTheCell(t *testing.T) {
 	trial := writeTrial(t, 2, oneCheck)
 	runs := map[string]attempt{"a-r1": {outcome: "succeeded", teardown: "ok"}, "a-r2": {outcome: "failed", teardown: "ok"},
