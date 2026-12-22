@@ -189,6 +189,9 @@ func ReporterCall(goCtx context.Context, sp M, runDir, stage, prompt string, sch
 	result, callErr := func() (result M, err error) {
 		defer util.HoldsSignIn(ctx.ConfigDir)()
 		defer func() { // also when the plugin panics
+			if st, statErr := os.Lstat(ctx.ConfigDir); statErr == nil && st.Mode()&os.ModeSymlink != 0 {
+				return // swapped by the agent: it can lead to the person's own sign-in
+			}
 			if cleanupErr := ctx.Auth.Cleanup(ctx); cleanupErr != nil {
 				result, err = nil, cleanupErr
 			}

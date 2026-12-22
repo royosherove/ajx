@@ -353,42 +353,47 @@ def _open_directory_nofollow(path):
 
 
 def _purge_credential_tree(fd):
-    """Unlink known names only inside pinned directories, including a symlink entry itself."""
+    """Unlink known names only inside pinned directories, including a symlink entry itself. What cannot be
+    opened or removed does not keep the rest; the first such error is raised at the end."""
     flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_NONBLOCK
+    failed = None
     for name in os.listdir(fd):
         try:
-            child = os.open(name, flags, dir_fd=fd)
+            try:
+                child = os.open(name, flags, dir_fd=fd)
+            except OSError as exc:
+                if exc.errno not in (errno.ENOTDIR, errno.ELOOP, errno.ENOENT):
+                    raise
+                if name in CREDENTIAL_FILES:
+                    os.unlink(name, dir_fd=fd)
+            else:
+                try:
+                    _purge_credential_tree(child)
+                finally:
+                    os.close(child)
         except FileNotFoundError:
             continue
         except OSError as exc:
-            if exc.errno not in (errno.ENOTDIR, errno.ELOOP):
-                raise
-            if name in CREDENTIAL_FILES:
-                try:
-                    os.unlink(name, dir_fd=fd)
-                except FileNotFoundError:
-                    pass
-        else:
-            try:
-                _purge_credential_tree(child)
-            finally:
-                os.close(child)
+            failed = failed or exc
+    if failed:
+        raise failed
 
 
-def _purge_reporter_copy(scratch):
-    try:
-        fd = _open_directory_nofollow(Path(scratch).resolve())
-    except (OSError, RuntimeError):
+def _purge_reporter_copy(scratch, log):
+    """A link in its place is not ajx's folder: what it leads to can be the person's own sign-in."""
+    if os.path.islink(scratch):
         return
     try:
-        _purge_credential_tree(fd)
-    except OSError:
-        pass
-    finally:
-        os.close(fd)
+        fd = _open_directory_nofollow(Path(scratch).parent.resolve() / Path(scratch).name)
+        try:
+            _purge_credential_tree(fd)
+        finally:
+            os.close(fd)
+    except (OSError, RuntimeError) as exc:
+        log(f"a copy of the sign-in may still be in {scratch}; delete it there: {exc}")
 
 
-def _purge_old_synthesis_copy(spec, out):
+def _purge_old_synthesis_copy(spec, out, log):
     """A killed ajx can leave the reporter's sign-in copy in <out>/synthesis. `ajx report` holds no lock, so only a
     copy older than any call may last is taken away."""
     limit = int(spec["trial"].get("narrate_timeout_seconds") or 900) + 60
@@ -398,7 +403,7 @@ def _purge_old_synthesis_copy(spec, out):
         except OSError:
             continue
         if time.time() - made > limit:
-            _purge_reporter_copy(scratch)
+            _purge_reporter_copy(scratch, log)
 
 
 def _move_tree(src, dst):
@@ -648,6 +653,8 @@ class Run:
             raise RuntimeError(f"harness binary {self.harness.binary!r} not found on PATH")
         root = Path(self.spec["trial"]["workspace_root"])
         root.mkdir(parents=True, exist_ok=True)
+        if self.state.get("paths"):  # ajx was killed in an earlier prepare: its folders are about to be forgotten
+            self._leave_no_sign_in()
         # Unnamed random dirs: nothing in the path reveals an evaluation, a cell, or a sibling run.
         paths = {"workspace": str((root / _rand()).resolve()), "config_dir": str((root / _rand()).resolve()),
                  "cache_dir": str((root / _rand()).resolve())}
@@ -1258,7 +1265,7 @@ class Run:
             try:
                 # Hooks take filesystem paths, not fds. Never give a still-active worker
                 # the opportunity to redirect those paths during unconfirmed release.
-                if confirmed and "config_dir" in roots and not errors and not (again and self._auth_cleaned):
+                if confirmed and "config_dir" in roots and not errors and not again:
                     self._auth_cleaned = True
                     ctx = self.ctx()
                     ctx["config_dir"] = roots["config_dir"][0]
@@ -1282,12 +1289,12 @@ class Run:
         """The last act of a run, however it ends: also after an error of ajx's own, a failed archive, or with
         --keep-workspace. The stages remove the copy in good order; this is for all the ways past them."""
         try:
-            self._purge_credentials(again=True)
+            self._purge_credentials(again=self._auth_cleaned or bool(self.state.get("archived")))
         except Exception as exc:  # noqa: BLE001
             self.log(f"[{self.run_id}] a copy of the sign-in may still be in "
                      f"{(self.state.get('paths') or {}).get('config_dir')}; delete it there: {exc}")
         for scratch in self.run_dir.glob("*.reporter"):  # a killed ajx left it; this run holds the lock
-            _purge_reporter_copy(scratch)
+            _purge_reporter_copy(scratch, lambda line: self.log(f"[{self.run_id}] {line}"))
 
     def stage_archive(self):
         """Move the workspace and harness config under the run dir so later workers cannot discover
@@ -1505,9 +1512,11 @@ class Run:
             try:
                 self._stop_check_leftovers()  # when no teardown followed the checks
             finally:
-                # Who runs stage by stage needs the sign-in once more: narrate resumes the agent's session.
-                if not (ended and stages and self.done("prepare") and self.status("narrate") not in TERMINAL):
-                    self._leave_no_sign_in()
+                with noted_stops():  # a stop waits until the copy is gone
+                    # Who runs stage by stage needs the sign-in once more: narrate resumes the agent's session.
+                    if not (ended and stages and "archive" not in stages and self.done("prepare")
+                            and self.status("narrate") not in TERMINAL):
+                        self._leave_no_sign_in()
 
     def _go(self, stages=None, keep_workspace=False):
         if self.spec.get("_cleanup_only") and not cleanup_only(stages):
@@ -1770,7 +1779,7 @@ def run_matrix(spec, only_cells=None, stages=None, keep_workspace=False, log=pri
     parallel = int(spec["trial"]["parallel"])
     lock = acquire_lock(out)
     try:
-        _purge_old_synthesis_copy(spec, out)
+        _purge_old_synthesis_copy(spec, out, log)
         # Cleanup of recorded attempts is not held up by a report file.
         found = [] if recovery else render.foreign_files(out, spec["task"]["prompt_sha256"])
         if found:

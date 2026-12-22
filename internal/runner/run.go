@@ -438,6 +438,9 @@ func (r *Run) stagePrepare() error {
 	if err := os.MkdirAll(root, 0o755); err != nil {
 		return err
 	}
+	if util.Truthy(r.State["paths"]) { // ajx was killed in an earlier prepare: its folders are about to be forgotten
+		r.leaveNoSignIn()
+	}
 	// Unnamed random dirs: nothing in the path reveals an evaluation, a cell, or a sibling run.
 	keys := []string{"workspace", "config_dir", "cache_dir"}
 	paths := M{}
@@ -1484,7 +1487,7 @@ func (r *Run) purgeCredentials(again bool) error {
 	var hookErr error
 	// Hooks take filesystem paths, not fds. Never give a still-active worker
 	// the opportunity to redirect those paths during unconfirmed release.
-	if cfg, ok := roots["config_dir"]; confirmed && ok && len(errs) == 0 && r.Auth != nil && !(again && r.authCleaned) {
+	if cfg, ok := roots["config_dir"]; confirmed && ok && len(errs) == 0 && r.Auth != nil && !again {
 		r.authCleaned = true
 		ctx := r.Ctx()
 		ctx.ConfigDir = cfg.path
@@ -1524,13 +1527,13 @@ func (r *Run) purgeCredentials(again bool) error {
 // error of ajx's own, a failed archive, or with --keep-workspace. The stages
 // remove the copy in good order; this is for all the ways past them.
 func (r *Run) leaveNoSignIn() {
-	if err := r.purgeCredentials(true); err != nil {
+	if err := r.purgeCredentials(r.authCleaned || util.Truthy(r.State["archived"])); err != nil {
 		r.Log(fmt.Sprintf("[%s] a copy of the sign-in may still be in %s; delete it there: %v", r.RunID, util.S(r.paths()["config_dir"]), err))
 	}
 	// A killed ajx left it; this run holds the lock.
 	scratch, _ := filepath.Glob(filepath.Join(r.RunDir, "*.reporter"))
 	for _, dir := range scratch {
-		purgeReporterCopy(dir)
+		purgeReporterCopy(dir, func(m string) { r.Log(fmt.Sprintf("[%s] %s", r.RunID, m)) })
 	}
 }
 
@@ -1553,23 +1556,33 @@ func (r *Run) liveRoot(key string) string {
 // removes the copies of the sign-in that runs and reporter calls still hold.
 func PurgeSignInsNow() {
 	for _, path := range util.SignInRoots() {
-		purgeReporterCopy(path)
+		purgeReporterCopy(path, func(string) {})
 	}
 }
 
-func purgeReporterCopy(dir string) {
-	if real, err := filepath.EvalSymlinks(dir); err == nil {
-		if pinned, err := openDirectoryNofollow(real); err == nil {
-			_ = purgeCredentialTree(pinned.root)
+// purgeReporterCopy: a link in its place is not ajx's folder. What it leads to
+// can be the person's own sign-in.
+func purgeReporterCopy(dir string, log func(string)) {
+	if st, err := os.Lstat(dir); err != nil || !st.IsDir() {
+		return
+	}
+	parent, err := filepath.EvalSymlinks(filepath.Dir(dir))
+	if err == nil {
+		var pinned *pinnedDir
+		if pinned, err = openDirectoryNofollow(filepath.Join(parent, filepath.Base(dir))); err == nil {
+			err = purgeCredentialTree(pinned.root)
 			pinned.Close()
 		}
+	}
+	if err != nil {
+		log(fmt.Sprintf("a copy of the sign-in may still be in %s; delete it there: %v", dir, err))
 	}
 }
 
 // purgeOldSynthesisCopy: a killed ajx can leave the reporter's sign-in copy in
 // <out>/synthesis. `ajx report` holds no lock, so only a copy older than any
 // call may last is taken away.
-func purgeOldSynthesisCopy(sp M, out string) {
+func purgeOldSynthesisCopy(sp M, out string, log func(string)) {
 	limit := util.Int(util.Get(sp, "trial", "narrate_timeout_seconds"), 0)
 	if limit == 0 {
 		limit = 900
@@ -1578,7 +1591,7 @@ func purgeOldSynthesisCopy(sp M, out string) {
 	for _, dir := range scratch {
 		info, err := os.Stat(filepath.Join(dir, "config")) // the copy's own time is that of the original
 		if err == nil && time.Since(info.ModTime()) > time.Duration(limit+60)*time.Second {
-			purgeReporterCopy(dir)
+			purgeReporterCopy(dir, log)
 		}
 	}
 }

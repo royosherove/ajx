@@ -1138,3 +1138,40 @@ func TestFixtureSymlinkIsRejectedWithoutReadingTarget(t *testing.T) {
 		t.Fatal("target changed")
 	}
 }
+
+// The last removal of a sign-in copy: never through a link (it can lead to the
+// person's own sign-in), and one folder it cannot open does not keep the rest.
+func TestReporterCopyIsPurgedButNeverThroughALink(t *testing.T) {
+	root := resolvePath(t.TempDir())
+	at := func(name string) string { return filepath.Join(root, name) }
+	for _, dir := range []string{"login", "x.reporter/config/aaa", "x.reporter/config/zzz"} {
+		if err := os.MkdirAll(at(dir), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, name := range []string{"login/auth.json", "x.reporter/config/auth.json", "x.reporter/config/zzz/.credentials.json"} {
+		if err := os.WriteFile(at(name), []byte("{}"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Symlink(at("login"), at("mine.reporter")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(at("x.reporter/config/aaa"), 0); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(at("x.reporter/config/aaa"), 0o700) })
+	var said []string
+	for _, dir := range []string{"mine.reporter", "x.reporter"} {
+		purgeReporterCopy(at(dir), func(m string) { said = append(said, m) })
+	}
+	if !exists(at("login/auth.json")) {
+		t.Error("the person's own sign-in was deleted")
+	}
+	if exists(at("x.reporter/config/auth.json")) || exists(at("x.reporter/config/zzz/.credentials.json")) {
+		t.Error("a copy stayed")
+	}
+	if os.Geteuid() != 0 && (len(said) != 1 || !strings.Contains(said[0], "may still be in")) {
+		t.Errorf("said %q", said)
+	}
+}

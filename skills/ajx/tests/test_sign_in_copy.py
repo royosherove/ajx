@@ -170,6 +170,87 @@ auth = "a"
         self.assertEqual(self.copies(root), [str((live / "auth.json").relative_to(root))],
                          "only the copy of a call that may still run stays")
 
+    def test_python_without_output_buffers(self):
+        root = self.make()
+        run = subprocess.run([sys.executable, "-u", str(AJX), "run", str(root / "trial.toml"), "--no-synthesis"],
+                             cwd=root, capture_output=True, text=True, timeout=60)
+        self.assertEqual(run.returncode, 0, run.stderr)
+        self.assertIn("stage archive: done", run.stdout)
+        self.assert_clean(root)
+
+    @unittest.skipUnless(os.path.exists("/dev/full"), "needs /dev/full")
+    def test_a_plan_that_was_cut_short_does_not_look_whole(self):
+        root = self.make()
+        self.assertNotEqual(self.ajx(root, '"$@" >/dev/full 2>&1', "--dry-run").wait(60), 0)
+
+    def test_the_original_is_never_touched_through_a_link(self):
+        root = self.make()
+        spec = specmod.load(root / "trial.toml")
+        runner.run_matrix(spec, log=lambda _: None, synthesize=False)
+        out = root / "ajx-reports" / "p" / "t"
+        (out / "runs" / "c-r1" / "mine.reporter").symlink_to(root / "login")
+        (out / "synthesis").mkdir(exist_ok=True)
+        (out / "synthesis" / "mine.reporter").symlink_to(root / "login")
+        (root / "login" / "config").mkdir()
+        os.utime(root / "login" / "config", (1, 1))
+        runner.run_matrix(spec, log=lambda _: None, synthesize=False)
+        self.assertTrue((root / "login" / "auth.json").exists(), "the person's own sign-in was deleted")
+
+    def test_a_ctrl_c_during_the_last_removal(self):
+        root = self.make()
+        self.addCleanup(signal.signal, signal.SIGINT, signal.signal(signal.SIGINT, signal.default_int_handler))
+        real = runner._purge_credential_tree
+
+        def pressed(fd):
+            os.kill(os.getpid(), signal.SIGINT)
+            real(fd)
+
+        with mock.patch.object(runner, "_purge_credential_tree", pressed), self.assertRaises(KeyboardInterrupt):
+            runner.run_matrix(specmod.load(root / "trial.toml"), keep_workspace=True, log=lambda _: None, synthesize=False)
+        self.assertEqual(self.copies(root), [])
+
+    @unittest.skipIf(hasattr(os, "geteuid") and os.geteuid() == 0, "root opens every folder")
+    def test_a_folder_that_cannot_be_opened_does_not_keep_the_rest(self):
+        root = self.make()
+        folder = root / "config"
+        (folder / "aaa").mkdir(parents=True)
+        (folder / "zzz").mkdir()
+        for name in ("auth.json", "zzz/.credentials.json"):
+            (folder / name).write_text("{}")
+        (folder / "aaa").chmod(0)
+        self.addCleanup((folder / "aaa").chmod, 0o700)
+        said = []
+        runner._purge_reporter_copy(folder, said.append)
+        self.assertEqual([p.name for p in folder.rglob("*.json")], [])
+        self.assertIn("may still be in", said[0])
+
+    def test_the_run_after_a_kill_in_prepare_removes_the_copy(self):
+        root = self.make()
+        trial = root / "trial.toml"
+        trial.write_text(trial.read_text() + f'''[[preflight]]
+name = "slow"
+run = "[ -e {root}/again ] || {{ touch {root}/started; sleep 300; }}"
+timeout = 100
+''')
+        proc = self.ajx(root, 'exec "$@" >/dev/null 2>&1', "--stages", "prepare,execute,verify,teardown,normalize,narrate,archive")
+        deadline = time.monotonic() + 60
+        while not (root / "started").exists():
+            self.assertLess(time.monotonic(), deadline, "the preflight did not start")
+            time.sleep(0.05)
+        had = self.copies(root)
+        proc.kill()
+        proc.wait(10)
+        (root / "again").touch()
+        self.ajx(root, 'exec "$@" >/dev/null 2>&1').wait(60)
+        self.assertEqual(len(had), 1, "the copy was not there yet: this test proves nothing")
+        self.assertEqual(self.copies(root), [])
+
+    def test_stages_that_end_with_the_archive_keep_no_copy(self):
+        root = self.make()
+        runner.run_matrix(specmod.load(root / "trial.toml"), stages=["prepare", "execute", "archive"],
+                          log=lambda _: None, synthesize=False)
+        self.assertEqual(self.copies(root), [])
+
 
 if __name__ == "__main__":
     unittest.main()

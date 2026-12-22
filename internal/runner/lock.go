@@ -161,6 +161,10 @@ func RunMatrixLocked(ctx context.Context, sp M, o MatrixOpts, l *MatrixLock) (M,
 	if err := l.validate(filepath.Clean(output)); err != nil {
 		return nil, err
 	}
-	purgeOldSynthesisCopy(sp, output)
+	log := o.Log
+	if log == nil {
+		log = func(string) {}
+	}
+	purgeOldSynthesisCopy(sp, output, log)
 	return runMatrixLocked(ctx, sp, o)
 }

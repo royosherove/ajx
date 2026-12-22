@@ -5,6 +5,7 @@ matrix confounder. AJX validates structured results and computes measured costs 
 """
 
 import json
+import os
 import re
 from pathlib import Path
 
@@ -66,7 +67,8 @@ def _reporter_call(spec, run_dir, stage, prompt, schema=None):
         ctx["auth"].prepare(ctx)
         result = harness.report(ctx, prompt, schema)
     finally:
-        ctx["auth"].cleanup(ctx)
+        if not os.path.islink(ctx["config_dir"]):  # swapped by the agent: it can lead to the person's own sign-in
+            ctx["auth"].cleanup(ctx)
     proc = result["proc"]
     proc.update(role="reporter", harness=harness.name)
     proc["is_error"] = bool(proc.get("is_error") or proc.get("timed_out")

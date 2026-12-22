@@ -844,17 +844,22 @@ class _Lenient(io.FileIO):
 def _outlive_the_reader():
     for name, fd in (("stdout", 1), ("stderr", 2)):
         stream = getattr(sys, name)
-        if stream is None or stream is not getattr(sys, f"__{name}__") or isinstance(stream.buffer.raw, _Lenient):
+        if stream is None or stream is not getattr(sys, f"__{name}__"):
             continue  # closed by the caller, or not the process's own
+        whole = isinstance(stream.buffer, io.FileIO)  # python -u, PYTHONUNBUFFERED: no buffer between
+        if isinstance(stream.buffer if whole else stream.buffer.raw, _Lenient):
+            continue
         stream.flush()
-        lenient = io.TextIOWrapper(io.BufferedWriter(_Lenient(fd, "wb", closefd=False)), encoding=stream.encoding,
-                                   errors=stream.errors, line_buffering=stream.line_buffering)
+        raw = _Lenient(fd, "wb", closefd=False)
+        lenient = io.TextIOWrapper(raw if whole else io.BufferedWriter(raw), encoding=stream.encoding, errors=stream.errors,
+                                   line_buffering=stream.line_buffering, write_through=stream.write_through)
         setattr(sys, name, lenient)
         setattr(sys, f"__{name}__", lenient)  # Python flushes this one as it exits
 
 
 def _with_signals(fn, *args):
-    _outlive_the_reader()
+    if not getattr(args[0], "dry_run", False):  # its plan is the result: a plan cut short must not look whole
+        _outlive_the_reader()
     previous = {}
     if threading.current_thread() is threading.main_thread():
         # A launcher can leave SIGINT ignored (a background job of a non-interactive shell), and SIGTERM or

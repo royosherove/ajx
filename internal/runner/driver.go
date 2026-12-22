@@ -257,7 +257,7 @@ func (r *Run) Go(ctx context.Context, stages []string, keepWorkspace bool) (stat
 	defer func() {
 		// Who runs stage by stage needs the sign-in once more: narrate resumes the agent's session.
 		var refused *StageRefusalError
-		if !((ended || errors.As(err, &refused)) && len(stages) > 0 && r.done("prepare") && !isTerminal(r.Status("narrate"))) {
+		if !((ended || errors.As(err, &refused)) && len(stages) > 0 && !util.Contains(stages, "archive") && r.done("prepare") && !isTerminal(r.Status("narrate"))) {
 			r.leaveNoSignIn()
 		}
 		r.signInGone()

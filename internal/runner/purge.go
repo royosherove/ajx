@@ -93,7 +93,9 @@ func openDirectoryNofollow(path string) (*pinnedDir, error) {
 }
 
 // purgeCredentialTree unlinks known credential names only inside pinned
-// directories, including a symlink entry itself; never follows a symlink.
+// directories, including a symlink entry itself; never follows a symlink. What
+// cannot be opened or removed does not keep the rest; the first such error is
+// returned at the end.
 func purgeCredentialTree(dir *os.Root) error {
 	f, err := dir.Open(".")
 	if err != nil {
@@ -104,38 +106,33 @@ func purgeCredentialTree(dir *os.Root) error {
 	if err != nil {
 		return err
 	}
+	var failed error
 	for _, e := range entries {
-		name := e.Name()
-		st, err := dir.Lstat(name)
-		if errors.Is(err, fs.ErrNotExist) {
-			continue
+		if err := purgeCredentialEntry(dir, e.Name()); err != nil && !errors.Is(err, fs.ErrNotExist) && failed == nil {
+			failed = err
 		}
-		if err != nil {
+	}
+	return failed
+}
+
+func purgeCredentialEntry(dir *os.Root, name string) error {
+	st, err := dir.Lstat(name)
+	if err != nil {
+		return err
+	}
+	if st.IsDir() && st.Mode()&os.ModeSymlink == 0 {
+		child, _, err := openChildNofollow(dir, name, name)
+		if err == nil {
+			defer child.Close()
+			return purgeCredentialTree(child)
+		}
+		if !errors.Is(err, syscall.ELOOP) && !errors.Is(err, syscall.ENOTDIR) {
 			return err
 		}
-		if st.IsDir() && st.Mode()&os.ModeSymlink == 0 {
-			child, _, err := openChildNofollow(dir, name, name)
-			if errors.Is(err, fs.ErrNotExist) {
-				continue
-			}
-			if err == nil {
-				perr := purgeCredentialTree(child)
-				child.Close()
-				if perr != nil {
-					return perr
-				}
-				continue
-			}
-			if !errors.Is(err, syscall.ELOOP) && !errors.Is(err, syscall.ENOTDIR) {
-				return err
-			}
-			// Replaced by a symlink or a file since the listing: unlink it only if it has a known name.
-		}
-		if util.Contains(CredentialFiles, name) {
-			if err := dir.Remove(name); err != nil && !errors.Is(err, fs.ErrNotExist) {
-				return err
-			}
-		}
+		// Replaced by a symlink or a file since the listing: unlink it only if it has a known name.
+	}
+	if util.Contains(CredentialFiles, name) {
+		return dir.Remove(name)
 	}
 	return nil
 }
