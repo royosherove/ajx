@@ -48,7 +48,6 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
 from ajx import __version__, console as consolemod, envcheck, export as exportmod, export_issue as issuemod, inputfiles, plugins, render, runner, spec as specmod  # noqa: E402,E501
 from ajx.base import NO_PROGRAM, probe_failure, unchecked_probe  # noqa: E402
 from ajx.environments import ask_tool  # noqa: E402
-from ajx.util import child_env, context_shell, parse_ts, read_json, run_shell  # noqa: E402
 from ajx.util import child_env, context_shell, now, parse_ts, read_json, run_shell  # noqa: E402
 from ajx.branding import banner  # noqa: E402
 
