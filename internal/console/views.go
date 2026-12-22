@@ -496,7 +496,7 @@ func runView(sp M, out, rid string, planned bool, feedLimit int) M {
 	ownedEnv := cell != nil && specEnvironmentFor(sp, cell) != nil
 	prepared := util.Get(marks, "prepare", "status")
 	// Finished means a resume can do nothing more: rendered, or a preparation that cannot be retried.
-	neverRan := prepared == "interrupted" || (prepared == "error" && ownedEnv)
+	neverRan := prepared == "interrupted" || (prepared == "error" && (ownedEnv || util.Truthy(st["setup_started"])))
 	complete := util.Get(marks, "render", "status") == "done" || neverRan
 	feedItems, note := []any{}, any(nil)
 	if util.Truthy(execStatus) && feedLimit > 0 {

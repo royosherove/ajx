@@ -272,7 +272,13 @@ func (r *Run) Go(ctx context.Context, stages []string, keepWorkspace bool) (stat
 		return r.State, nil
 	}
 	if r.setupStarted() && isTerminal(r.Status("prepare")) && !r.done("prepare") {
-		return r.State, r.cleanupFailedPrepare(keepWorkspace)
+		err := r.cleanupFailedPrepare(keepWorkspace)
+		if err == nil && !CleanupOnly(stages) {
+			r.Log(fmt.Sprintf("[%s] the worker was not started: [[setup]] did not finish in an earlier run, and "+
+				"ajx never runs setup twice in one attempt. For a fresh attempt, use a new output_dir, or "+
+				"delete %s once its teardown shows ok", r.RunID, r.RunDir))
+		}
+		return r.State, err
 	}
 	if len(stages) > 0 {
 		var blocked []string

@@ -6,6 +6,7 @@ cleanup and reporting can be tried for free. Every command and output is invente
 reports carry a limitation saying so. AJX_DEMO_PACE scales the pauses (default 1, about a minute).
 """
 
+import copy
 import json
 import os
 import sys
@@ -216,7 +217,7 @@ class ConsoleDemo(Harness):
             data = {"clusters": list(groups.values())}
         proc.update(model_ids="simulated", output_tokens=None, result_subtype="success" if data else "unsupported",
                     is_error=data is None)
-        return {"proc": proc, "text": json.dumps(data) if data else "", "structured": data}
+        return {"proc": proc, "text": json.dumps(data) if data else "", "structured": copy.deepcopy(data)}  # ajx writes ids into what it gets
 
 
 def _stopped_journey(events):

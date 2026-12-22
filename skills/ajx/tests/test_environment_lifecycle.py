@@ -237,8 +237,11 @@ class EnvironmentLifecycleTests(unittest.TestCase):
                 spec, run, source = self.copied_auth_run(tmp)
                 interruption = KeyboardInterrupt("synthetic user interruption")
                 target, method = (run, "_command") if stage == "prepare" else (run.harness, "execute")
-                with mock.patch.object(target, method,
-                                       side_effect=self.interrupt_with_evidence(run, source, interruption)):
+                interrupt, command = self.interrupt_with_evidence(run, source, interruption), run._command
+                if stage == "prepare":  # the stop cuts the [[setup]] command; the teardown command runs
+                    setup, interrupt_setup = run.spec["setup"][0], interrupt
+                    interrupt = lambda cmd, ctx: (interrupt_setup if cmd is setup else command)(cmd, ctx)  # noqa: E731
+                with mock.patch.object(target, method, side_effect=interrupt):
                     with self.assertRaises(KeyboardInterrupt) as raised:
                         run.go(keep_workspace=True)
                 self.assertIs(raised.exception, interruption)
@@ -246,8 +249,7 @@ class EnvironmentLifecycleTests(unittest.TestCase):
                 self.assertIsNone(run.status("archive"))
                 self.assertNotIn("archived", run.state)
                 self.assertTrue(run.state["environment_cleanup"]["confirmed"])
-                if stage == "execute":
-                    self.assertTrue(run.done("teardown"), run.state)
+                self.assertTrue(run.done("teardown"), run.state)
                 self.assertEqual(run.state["interruption_cleanup"]["steps"]["credentials"]["status"], "done")
                 self.assertTrue(all(Path(path).is_dir() for path in run.state["paths"].values()))
                 self.assert_purged_evidence(run.state["paths"], source)
@@ -744,6 +746,22 @@ class EnvironmentLifecycleTests(unittest.TestCase):
             self.assertIsNone(again.status("execute"), again.state)
             self.assertEqual(again.state["paths"], original_paths)
             self.assertEqual(sentinel.read_text(), "preserve the failed attempt")
+
+    def test_failed_setup_keeps_the_environment_until_its_teardown_worked(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            spec = trial_at(tmp, setup="exit 9")
+            spec["teardown"][0]["run"] = f"test -f {shlex.quote(tmp)}/fixed"
+            run = runner.Run(spec, spec["cells"][0], 1, lambda _: None)
+            run.go()
+            self.assertEqual((run.status("prepare"), run.state["teardown"]["status"]), ("error", "failed"))
+            self.assertEqual(run.state["environment_cleanup"]["status"], "deferred_teardown")
+            self.assertTrue(Path(run.state["paths"]["workspace"]).is_dir())
+            (Path(tmp) / "fixed").touch()
+            again = runner.Run(spec, spec["cells"][0], 1, lambda _: None)
+            with mock.patch.object(EnvironmentProbe, "execute", side_effect=AssertionError("worker must not start")):
+                again.go()
+            self.assertEqual((again.state["teardown"]["status"], again.status("archive")), ("ok", "done"))
+            self.assertIs(again.state["environment_cleanup"]["confirmed"], True)
 
     def test_fixture_symlink_is_rejected_without_reading_target(self):
         with tempfile.TemporaryDirectory() as tmp:

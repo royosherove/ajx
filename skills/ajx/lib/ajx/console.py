@@ -917,7 +917,7 @@ def _run_view(spec, out, rid, planned, feed_limit):
     owned_env = bool(cell and specmod.environment_for(spec, cell))
     prepared = (marks.get("prepare") or {}).get("status")
     # Finished means a resume can do nothing more: rendered, or a preparation that cannot be retried.
-    never_ran = prepared == "interrupted" or (prepared == "error" and owned_env)
+    never_ran = prepared == "interrupted" or (prepared == "error" and (owned_env or bool(st.get("setup_started"))))
     complete = (marks.get("render") or {}).get("status") == "done" or never_ran
     feed, note = (_feed(spec, d, feed_limit) if exec_mark.get("status") and feed_limit > 0 else ([], None))
     asks_data = read_json(d / "asks.json", None)

@@ -934,11 +934,15 @@ func (r *Run) stageTeardown() error {
 			return err
 		}
 	}
+	rerun := "does not repeat"
+	if r.setupStarted() && !r.done("prepare") {
+		rerun = "repeats"
+	}
 	cut := func(err error) error {
 		if len(teardown) > 0 && util.Interrupted(err) {
-			r.Log(fmt.Sprintf("[%s] teardown unfinished: it was interrupted and a rerun does not repeat it; "+
+			r.Log(fmt.Sprintf("[%s] teardown unfinished: it was interrupted and a rerun %s it; "+
 				"resources the task created may still exist; finish it with "+
-				"`ajx run <trial> --runs %s --stages %s`", r.RunID, r.RunID, retry))
+				"`ajx run <trial> --runs %s --stages %s`", r.RunID, rerun, r.RunID, retry))
 		}
 		return err
 	}
