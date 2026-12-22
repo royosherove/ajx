@@ -114,6 +114,9 @@ func TestErrorOutputJustAfterTheWorkerIsRecorded(t *testing.T) {
 // it must be able to, and nothing of it is recorded any more. One that floods
 // ends the wait for the worker's children early.
 func TestALeftServerWritesOnAndIsNotRecorded(t *testing.T) {
+	before := leftBytes
+	leftBytes = 1 << 20
+	defer func() { leftBytes = before }()
 	for _, c := range []struct{ name, server string }{
 		{"a word now and then", "while :; do echo tick; echo tock >&2; echo x >> beats; sleep 0.02; done"},
 		{"a flood", "while :; do head -c 20000000 /dev/zero | tr '\\0' 'a\\n'; echo x >> beats; done"},

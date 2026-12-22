@@ -967,6 +967,14 @@ func serveRecordedProcess(socket, token string, argv []string, follow bool) {
 		for range sigs {
 		}
 	}()
+	// Before anything here opens a file: a number 3 that is no socket was not
+	// given by ajx, and can be the Go runtime's own.
+	var hand *os.File
+	var st syscall.Stat_t
+	if syscall.Fstat(processHand, &st) == nil && uint32(st.Mode)&syscall.S_IFMT == syscall.S_IFSOCK {
+		syscall.CloseOnExec(processHand) // not for the worker
+		hand = os.NewFile(processHand, "ajx")
+	}
 	ln, err := net.Listen("unix", socket)
 	if err != nil {
 		return
@@ -976,8 +984,9 @@ func serveRecordedProcess(socket, token string, argv []string, follow bool) {
 	control := filepath.Dir(socket)
 	kin := newFamily(follow)
 	kin.parent = os.Getppid()
-	syscall.CloseOnExec(processHand) // not for the worker
-	go kin.readOn(os.NewFile(processHand, "ajx"))
+	if hand != nil {
+		go kin.readOn(hand)
+	}
 	// If the launching coordinator dies before granting permission, no worker
 	// starts and the idle owner cannot remain forever.
 	idle := time.AfterFunc(10*time.Second, func() { os.Exit(1) })

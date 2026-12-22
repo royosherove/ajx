@@ -30,8 +30,8 @@ type capture struct {
 
 // leftBytes is what is recorded of an output after the worker's own end, while
 // its children get a moment to finish. A server that floods must not fill the
-// disk or the memory in that time.
-const leftBytes = 64 << 20
+// disk or the memory in that time. Tests lower it.
+var leftBytes = 64 << 20
 
 // lateErrors is how long the error output is waited for when it alone is still
 // held: a filter behind the worker's stderr can lag. A server that only holds
