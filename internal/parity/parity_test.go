@@ -1837,7 +1837,7 @@ harness = "quick"
 			"resources the task created may still exist; finish it with `ajx run <trial> --runs s-r1 --stages teardown,render`") {
 			t.Errorf("%s: the cut is not named:\n%s\n%s", which, stdout.String(), stderr.String())
 		}
-		if !strings.Contains(stderr.String(), "A rerun does not repeat a cleanup that was interrupted: `ajx status` shows it.") {
+		if !strings.Contains(stderr.String(), "A rerun repeats an interrupted cleanup only when the worker never started: `ajx status` shows it.") {
 			t.Errorf("%s: stderr %s", which, stderr.String())
 		}
 		rerun := runCLI(t, which, dir, args...)
@@ -2154,6 +2154,58 @@ harness = "sleepy"
 			}
 		}
 	}
+}
+
+// TestParitySetupThatDidNotFinish: after a [[setup]] command that failed, both
+// CLIs run [[teardown]] once, a rerun never runs setup or a worker, says why,
+// and repeats only a teardown that is not confirmed.
+func TestParitySetupThatDidNotFinish(t *testing.T) {
+	stamp := regexp.MustCompile(`(?m)^\[\d\d:\d\d:\d\d\] `)
+	answers := map[string]string{}
+	for _, which := range []string{"py", "go"} {
+		dir := realpath(t.TempDir())
+		at := func(name string) string { return filepath.Join(dir, name) }
+		exists := func(path string) bool { _, err := os.Stat(path); return err == nil }
+		os.WriteFile(at("task-prompt.md"), []byte("x\n"), 0o644)
+		os.WriteFile(at("trial.toml"), []byte(`[trial]
+id = "t"
+product = "p"
+workspace_root = "`+at("ws")+`"
+[task]
+prompt_file = "task-prompt.md"
+[adapters.quick]
+execute = ["/bin/sh", "-c", "touch `+at("worker")+`"]
+[[setup]]
+run = "echo x >> `+at("setups")+`; touch `+at("made")+`"
+[[setup]]
+run = "exit 3"
+[[teardown]]
+run = "echo x >> `+at("teardowns")+`; test -f `+at("fixed")+` && rm -f `+at("made")+`"
+[[cells]]
+id = "s"
+harness = "quick"
+`), 0o644)
+		for step := 1; step <= 4; step++ {
+			if step == 3 {
+				os.WriteFile(at("fixed"), nil, 0o644)
+			}
+			res := runCLI(t, which, dir, "run", at("trial.toml"), "--no-synthesis")
+			setups, _ := os.ReadFile(at("setups"))
+			teardowns, _ := os.ReadFile(at("teardowns"))
+			answers[which] += fmt.Sprintf("== run %d: exit=%d setups=%d teardowns=%d made=%v worker=%v stages[%s]\n%s", step, res.code,
+				len(setups)/2, len(teardowns)/2, exists(at("made")), exists(at("worker")),
+				stageStatuses(t, filepath.Join(dir, "ajx-reports", "p", "t", "runs", "s-r1")),
+				stamp.ReplaceAllString(strings.ReplaceAll(res.stdout, dir, "DIR"), ""))
+		}
+	}
+	for _, want := range []string{"run 1: exit=1 setups=1 teardowns=1 made=true worker=false", "run 2: exit=1 setups=1 teardowns=2 made=true",
+		"run 3: exit=1 setups=1 teardowns=3 made=false", "run 4: exit=1 setups=1 teardowns=3 made=false worker=false",
+		"CLEANUP NOT CONFIRMED s-r1", "ajx never runs setup twice in one attempt"} {
+		if !strings.Contains(answers["go"], want) {
+			t.Errorf("go: no %q in\n%s", want, answers["go"])
+		}
+	}
+	diff(t, "answers after a failed setup", answers["py"], answers["go"])
 }
 
 // TestParityTimedOutCommandLeavesNothing: a [[verify]] and a [[teardown]]

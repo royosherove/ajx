@@ -839,7 +839,9 @@ progress, as in the Python CLI. A `[[teardown]]` cut this way is recorded as
 say the cleanup is not confirmed, and `run` and `status` exit 1. A rerun finishes
 the remaining stages but does not repeat the cleanup, because its commands may be
 half done; `ajx run <trial> --runs <attempt> --stages teardown,render` does (with
-an environment profile: `--stages teardown,release,render,archive`).
+an environment profile: `--stages teardown,release,render,archive`). The exception
+is an attempt that stopped after `[[setup]]` had begun: its worker never started, so a rerun
+repeats the cleanup until it is `ok` and does nothing else.
 
 ## Shell completion
 

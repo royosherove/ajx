@@ -1080,8 +1080,12 @@ def _run_view(spec, out, rid, planned, feed_limit):
     owned_env = bool(cell and specmod.environment_for(spec, cell))
     prepared = (marks.get("prepare") or {}).get("status")
     # Finished means a resume can do nothing more: rendered, or a preparation that cannot be retried.
-    never_ran = prepared == "interrupted" or (prepared == "error" and owned_env)
-    complete = (marks.get("render") or {}).get("status") == "done" or never_ran
+    never_ran = prepared == "interrupted" or (prepared == "error" and (owned_env or bool(st.get("setup_started"))))
+    # A resume still has the cleanup of an unfinished setup to do until that is confirmed.
+    cleanup_owed = never_ran and bool(st.get("setup_started")) and (
+        teardown != "ok" or (marks.get("teardown") or {}).get("status") != "done"
+        or bool(st.get("environment")) and (env_cleanup or {}).get("confirmed") is not True)
+    complete = (marks.get("render") or {}).get("status") == "done" or (never_ran and not cleanup_owed)
     feed, note = (_feed(spec, d, feed_limit) if exec_mark.get("status") and feed_limit > 0 else ([], None))
     asks_data = read_json(d / "asks.json", None)
     outputs, truncated = (_outputs(d, st, fixture=((spec or {}).get("task") or {}).get("fixture_dir"))

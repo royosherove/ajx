@@ -769,7 +769,8 @@ def cmd_status(args):
                 mark = TEARDOWN_MARKS[td]
                 cleanup.append(f"{d.name}: {render.TEARDOWN_PROBLEMS[td]}; see {d / 'teardown.json'}")
             marks.append(mark)
-            bad += v == "error" or (s == "teardown" and mark in TEARDOWN_MARKS.values())
+            # an interrupted prepare: the worker never ran
+            bad += v == "error" or (s, v) == ("prepare", "interrupted") or (s == "teardown" and mark in TEARDOWN_MARKS.values())
         verify = read_json(d / "verify.json", {})
         verified = verify.get("outcome") or read_json(d / "run.json", {}).get("task_outcome_verified") or ""
         if envcheck.task_outcome(verified, st) == "worker_failed":
@@ -785,7 +786,7 @@ def cmd_status(args):
     for line in cleanup:
         print(f"CLEANUP NOT CONFIRMED {line}")
     if cleanup:
-        print("Resources the task created may still exist. A plain rerun does not repeat this cleanup. After fixing the cause: "
+        print("Resources the task created may still exist. A plain rerun repeats this cleanup only when the worker never started. After fixing the cause: "
               "ajx run <trial> --runs <attempt> --stages teardown,render "
               "(with an environment profile: --stages teardown,release,render,archive)")
     tail = getattr(args, "tail", None) or 0   # `run` calls cmd_status without the option
@@ -1352,7 +1353,7 @@ def main(argv=None):
         return 3
     except KeyboardInterrupt:
         print("ajx: interrupted. Captured evidence is kept; rerun the same command to finish the remaining "
-              "stages. A rerun does not repeat a cleanup that was interrupted: `ajx status` shows it.", file=sys.stderr)
+              "stages. A rerun repeats an interrupted cleanup only when the worker never started: `ajx status` shows it.", file=sys.stderr)
         return 130
 
 
