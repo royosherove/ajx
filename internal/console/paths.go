@@ -438,6 +438,7 @@ type digestEntry struct {
 	target string
 	size   int64
 	mtime  int64
+	real   string // the file read: a swapped link can lead to one of the same size and time
 }
 
 type digestCache struct {
@@ -473,6 +474,7 @@ func treeDigest(root string, leaveOut func(path string) bool, omit string) (stri
 	base := resolvePath(root)
 	// met: the walk itself comes past what the text of a link in the folder real names, each link on the
 	// way included. Only the text is looked at: a link outside root on the way back in is not met.
+	// Asked only for a link the walk came to without a link: below one, the same text can lead elsewhere.
 	met := func(real, text string) bool {
 		down := false
 		for _, part := range strings.Split(text, "/") {
@@ -509,7 +511,7 @@ func treeDigest(root string, leaveOut func(path string) bool, omit string) (stri
 		}
 		if info.Mode().IsRegular() && real != omit {
 			total += info.Size()
-			entries = append(entries, digestEntry{rel: rel, size: info.Size(), mtime: info.ModTime().UnixNano()})
+			entries = append(entries, digestEntry{rel: rel, size: info.Size(), mtime: info.ModTime().UnixNano(), real: real})
 		}
 		return len(entries) <= maxFiles && total <= maxBytes
 	}
@@ -536,7 +538,8 @@ func treeDigest(root string, leaveOut func(path string) bool, omit string) (stri
 				if info, err = os.Stat(path); err != nil {
 					continue // it leads nowhere
 				}
-				if target, err = filepath.EvalSymlinks(path); err != nil || met(real, text) {
+				if target, err = filepath.EvalSymlinks(path); err != nil ||
+					real == filepath.Join(base, rel) && met(real, text) {
 					continue
 				}
 			}

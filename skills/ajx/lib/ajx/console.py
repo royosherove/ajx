@@ -211,13 +211,15 @@ def _tree_digest(root, ignore, omit="", max_files=2000, max_bytes=64 << 20):
 
     def met(real, text):
         """Whether the walk itself comes past what the text of a link in the folder real names, each link on
-        the way included. Only the text is looked at: a link outside root on the way back in is not met."""
+        the way included. Only the text is looked at: a link outside root on the way back in is not met.
+        Asked only for a link the walk came to without a link: below one, the same text can lead elsewhere."""
         down = False
         for part in text.split("/"):
             if part == ".." and down:
                 return False   # the way up from a folder that may itself be a link
             down = down or part not in ("..", ".", "")
         folder = os.path.normpath(os.path.join(real, text))
+        folder = folder[1:] if folder.startswith("//") else folder   # normpath keeps two
         if not specmod._inside(folder, base):
             return False
         if os.path.isfile(folder) and not os.path.islink(folder):
@@ -234,7 +236,8 @@ def _tree_digest(root, ignore, omit="", max_files=2000, max_bytes=64 << 20):
             return real in open_folders or walk(path, real, rel + "/")
         if stat.S_ISREG(info.st_mode) and real != omit:
             total += info.st_size
-            entries.append(("file", rel, info.st_size, info.st_mtime_ns))
+            # real: a swapped link can lead to another file of the same size and time
+            entries.append(("file", rel, info.st_size, info.st_mtime_ns, real))
         return len(entries) <= max_files and total <= max_bytes
 
     def walk(folder, real, rel):
@@ -258,7 +261,7 @@ def _tree_digest(root, ignore, omit="", max_files=2000, max_bytes=64 << 20):
                             return False   # links to folders that hold only links
                         info = os.stat(path)
                         target = os.path.realpath(path, strict=True)
-                        if met(real, text):
+                        if real == os.path.normpath(os.path.join(base, rel)) and met(real, text):
                             continue
                 except OSError:
                     continue   # gone, or a link that leads nowhere

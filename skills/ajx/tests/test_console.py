@@ -194,6 +194,17 @@ class TrialInsideItsFixtureTest(DemoCase):
                 outcomes.append(now != plan)
                 plan, copied = now, holds
         self.assertEqual(outcomes, [False] * 7 + [True] * 12)
+        # Two folders in the repo hold the same link text; a way to one of them, outside the repo, is swapped.
+        for folder, text in (("v1", "one"), ("v2", "two")):
+            self.write(self.repo / folder / "g", text)
+            (self.repo / folder / "d").mkdir()
+            (self.repo / folder / "d" / "m").symlink_to("../g")
+        (self.tmp / "way").symlink_to("repo/v1/d")
+        (self.repo / "through").symlink_to("../way")
+        plan = self.plan()
+        (self.tmp / "way").unlink()
+        (self.tmp / "way").symlink_to("repo/v2/d")
+        self.assertNotEqual(self.plan(), plan)
         # The way back into the repo is swapped outside it: the copy gets another file.
         plan = self.plan()
         (self.tmp / "hop").unlink()

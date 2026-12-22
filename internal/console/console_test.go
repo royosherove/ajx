@@ -150,6 +150,19 @@ func TestThePlanCoversTheFilesARunCopies(t *testing.T) {
 		}
 		os.RemoveAll(filepath.Join(repo, path, "many"))
 	}
+	// Two folders in the repo hold the same link text; a way to one of them, outside the repo, is swapped.
+	writeTree(t, repo, map[string]string{"v1/g": "one", "v2/g": "two", "v1/d/.k": "", "v2/d/.k": ""})
+	for link, target := range map[string]string{"repo/v1/d/m": "../g", "repo/v2/d/m": "../g", "way": "repo/v1/d", "repo/through": "../way"} {
+		if err := os.Symlink(target, filepath.Join(d.tmp, link)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	id = planSha(d.trial, d.spec())
+	os.Remove(filepath.Join(d.tmp, "way"))
+	os.Symlink("repo/v2/d", filepath.Join(d.tmp, "way"))
+	if planSha(d.trial, d.spec()) == id {
+		t.Error("a link below a swapped link leads to another file and left the plan id as it was")
+	}
 	// The way back into the repo is swapped outside it: the copy gets another file.
 	id = planSha(d.trial, d.spec())
 	os.Remove(filepath.Join(d.tmp, "hop"))

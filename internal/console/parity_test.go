@@ -116,7 +116,7 @@ func TestPlanShaOfATrialInsideItsFixtureMatchesPython(t *testing.T) {
 	writeTree(t, d.tmp, map[string]string{"shared/helper.py": "x = 1\n", "reports/r.txt": "r"})
 	for name, target := range map[string]string{
 		"trials/x/plugins/shared": "../../../../shared", "trials/x/plugins/cache": "keep/__pycache__", // plugins by link
-		"nowhere": "missing", "chain": "again/a.txt", "up-down": "src/../src/a.txt", "absolute": repo + "/src", "dot": "./src/a.txt",
+		"nowhere": "missing", "chain": "again/a.txt", "up-down": "src/../src/a.txt", "absolute": repo + "/src", "slashes": "/" + repo + "//src/", "way-in": "../out-and-in", "dot": "./src/a.txt",
 		"src/up": "../ajx-reports/mine.txt", "via-out": "data/d.txt", "left-out-hop": "trials/x/ajx-reports/hop", "cached": "trials/x/plugins/keep/__pycache__/c.pyc", "to-trial": "trials/x/trial.toml",
 	} {
 		os.Symlink(target, filepath.Join(repo, name))
@@ -125,6 +125,8 @@ func TestPlanShaOfATrialInsideItsFixtureMatchesPython(t *testing.T) {
 	writeTree(t, repo, map[string]string{"trials/x/ajx-reports/.keep": ""})
 	_ = os.WriteFile(filepath.Join(repo, "caf\xe9.txt"), nil, 0o644) // not UTF-8: macOS refuses the name
 	os.Symlink("../../../src/a.txt", filepath.Join(repo, "trials/x/ajx-reports/hop"))
+	os.Symlink("repo/trials/y", filepath.Join(d.tmp, "out-and-in")) // below it, a link that is plain in its own place
+	os.Symlink("../../src/a.txt", filepath.Join(repo, "trials/y/plain"))
 	states := []func(){func() {}}
 	for _, w := range nestedWrites(repo) {
 		states = append(states, func() { writeTree(t, repo, map[string]string{w.path: w.text}) })
