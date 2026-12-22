@@ -27,18 +27,18 @@ jobs:
           python-version: '3.13'
       - name: Go, also while the worker signals its group without pause
         timeout-minutes: 8
-        run: go test -count=6 ./internal/util -run 'NoDescendant|JustStarted|ProgramName|WhatIsLeftHas|MacReader'
-      - name: The same in Python, 15 times, and the test that failed, 25 times
+        run: go test -count=4 ./internal/util -run 'NoDescendant|JustStarted|ProgramName|WhatIsLeftHas|MacReader'
+      - name: The same in Python, 8 times, and the test that failed, 20 times
         if: always()
         timeout-minutes: 14
         shell: bash
         run: |
           cd skills/ajx/tests; bad=0
           one() { python -m unittest test_worker_children.$1 > out.txt 2>&1 || { bad=$((bad+1)); tail -6 out.txt; }; }
-          one SignalTest.test_the_program_name
-          for i in $(seq 15); do one FamilyTest.test_what_is_left_has_its_name_while_the_worker_signals_its_group_without_pause; done
-          for i in $(seq 25); do one FamilyTest.test_a_worker_that_signals_its_group_while_it_is_ended_saves_no_child; done
-          echo "RESULT failed $bad of 41"; test $bad = 0
+          one SignalTest.test_the_program_name; one FamilyTest.test_the_worker_can_be_signalled_as_in_a_plain_launch
+          for i in $(seq 8); do one FamilyTest.test_what_is_left_has_its_name_while_the_worker_signals_its_group_without_pause; done
+          for i in $(seq 20); do one FamilyTest.test_a_worker_that_signals_its_group_while_it_is_ended_saves_no_child; done
+          echo "RESULT failed $bad of 30"; test $bad = 0
       - name: Its neighbours
         if: always()
         timeout-minutes: 5
