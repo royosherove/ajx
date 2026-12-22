@@ -9,6 +9,7 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/royosherove/ajx/internal/agentconfig"
 	"github.com/royosherove/ajx/internal/envcheck"
@@ -51,6 +52,8 @@ type Run struct {
 
 	explicitRelease bool
 	goctx           context.Context
+	signInGone      func()           // ends holdsSignIn
+	authCleaned     bool             // the auth plugin's own cleanup was called: once per copy
 	checkLeftovers  []*util.Leftover // what the checks left running
 	wanted          []string         // the stages of this call
 }
@@ -81,7 +84,7 @@ func loadRun(sp, cell M, rep int, log func(string), readOnly bool) (*Run, error)
 	if log == nil {
 		log = func(m string) { fmt.Println(m) }
 	}
-	r := &Run{Spec: sp, Cell: cell, Rep: rep, Log: log, Override: map[string]StageFunc{}, goctx: context.Background()}
+	r := &Run{Spec: sp, Cell: cell, Rep: rep, Log: log, Override: map[string]StageFunc{}, goctx: context.Background(), signInGone: func() {}}
 	r.RunID = fmt.Sprintf("%s-r%d", util.Str(cell["id"]), rep)
 	r.OutDir = util.S(util.Get(sp, "trial", "output_dir"))
 	r.RunDir = filepath.Join(r.OutDir, "runs", r.RunID)
@@ -444,6 +447,9 @@ func (r *Run) stagePrepare() error {
 	if err := os.MkdirAll(root, 0o755); err != nil {
 		return err
 	}
+	if util.Truthy(r.State["paths"]) { // ajx was killed in an earlier prepare: its folders are about to be forgotten
+		r.leaveNoSignIn()
+	}
 	// Unnamed random dirs: nothing in the path reveals an evaluation, a cell, or a sibling run.
 	keys := []string{"workspace", "config_dir", "cache_dir"}
 	paths := M{}
@@ -563,6 +569,8 @@ func (r *Run) stagePrepare() error {
 		ctx = r.Ctx()
 	}
 	if r.Auth != nil {
+		r.holdsSignIn()
+		r.authCleaned = false
 		if err := r.Auth.Prepare(ctx); err != nil {
 			return err
 		}
@@ -1478,8 +1486,9 @@ func (r *Run) ownedPath(p string) bool {
 }
 
 // purgeCredentials purges known files through owned directory descriptors;
-// auth cleanup hooks are deferred until a confirmed release.
-func (r *Run) purgeCredentials() error {
+// auth cleanup hooks are deferred until a confirmed release. again: do not
+// call the auth plugin's own cleanup a second time.
+func (r *Run) purgeCredentials(again bool) error {
 	paths, archived := r.paths(), r.archived()
 	confirmed := (r.EnvironmentProfile == nil || !util.Truthy(r.State["environment"]) || cleanupConfirmed(r.State)) &&
 		!util.WorkerMayRun(r.State)
@@ -1517,7 +1526,8 @@ func (r *Run) purgeCredentials() error {
 	var hookErr error
 	// Hooks take filesystem paths, not fds. Never give a still-active worker
 	// the opportunity to redirect those paths during unconfirmed release.
-	if cfg, ok := roots["config_dir"]; confirmed && ok && len(errs) == 0 && r.Auth != nil {
+	if cfg, ok := roots["config_dir"]; confirmed && ok && len(errs) == 0 && r.Auth != nil && !again {
+		r.authCleaned = true
 		ctx := r.Ctx()
 		ctx.ConfigDir = cfg.path
 		ctx.HomeDir = ""
@@ -1552,6 +1562,90 @@ func (r *Run) purgeCredentials() error {
 	return nil
 }
 
+// leaveNoSignIn is the last act of a run, however it ends: also after an
+// error of ajx's own, a failed archive, or with --keep-workspace. The stages
+// remove the copy in good order; this is for all the ways past them.
+func (r *Run) leaveNoSignIn() {
+	if err := r.purgeCredentials(r.authCleaned || util.Truthy(r.State["archived"])); err != nil {
+		r.Log(fmt.Sprintf("[%s] a copy of the sign-in may still be in %s; delete it there: %v", r.RunID, util.S(r.paths()["config_dir"]), err))
+	}
+	// A killed ajx left it; this run holds the lock.
+	for _, dir := range reporterFolders(r.RunDir) {
+		purgeReporterCopy(dir, func(m string) { r.Log(fmt.Sprintf("[%s] %s", r.RunID, m)) })
+	}
+}
+
+// holdsSignIn notes the folders of this run for PurgeSignInsNow.
+func (r *Run) holdsSignIn() {
+	r.signInGone()
+	config, home := util.HoldsSignIn(r.liveRoot("config_dir")), util.HoldsSignIn(r.liveRoot("home_dir"))
+	r.signInGone = func() { config(); home() }
+}
+
+func (r *Run) liveRoot(key string) string {
+	path := util.S(r.paths()[key])
+	if path == "" || !r.ownedPath(path) {
+		return ""
+	}
+	return path
+}
+
+// PurgeSignInsNow is for an end of the process that waits for nothing: it
+// removes the copies of the sign-in that runs and reporter calls still hold.
+func PurgeSignInsNow() {
+	for _, path := range util.SignInRoots() { // resolved when they were noted: a link on the way now is not ajx's
+		if pinned, err := openDirectoryNofollow(path); err == nil {
+			_ = purgeCredentialTree(pinned.root)
+			pinned.Close()
+		}
+	}
+}
+
+// reporterFolders are the folders ajx makes for its report calls, by its own
+// names only.
+func reporterFolders(folder string) []string {
+	var found []string
+	for _, stage := range []string{"extract", "reconstruct", "synthesize"} {
+		found = append(found, filepath.Join(folder, stage+".reporter"))
+	}
+	return found
+}
+
+// purgeReporterCopy: a link in its place is not ajx's folder. What it leads to
+// can be the person's own sign-in.
+func purgeReporterCopy(dir string, log func(string)) {
+	if st, err := os.Lstat(dir); err != nil || !st.IsDir() {
+		return
+	}
+	parent, err := filepath.EvalSymlinks(filepath.Dir(dir))
+	if err == nil {
+		var pinned *pinnedDir
+		if pinned, err = openDirectoryNofollow(filepath.Join(parent, filepath.Base(dir))); err == nil {
+			err = purgeCredentialTree(pinned.root)
+			pinned.Close()
+		}
+	}
+	if err != nil {
+		log(fmt.Sprintf("a copy of the sign-in may still be in %s; delete it there: %v", dir, err))
+	}
+}
+
+// purgeOldSynthesisCopy: a killed ajx can leave the reporter's sign-in copy in
+// <out>/synthesis. `ajx report` holds no lock, so only a copy older than any
+// call may last is taken away.
+func purgeOldSynthesisCopy(sp M, out string, log func(string)) {
+	limit := util.Int(util.Get(sp, "trial", "narrate_timeout_seconds"), 0)
+	if limit == 0 {
+		limit = 900
+	}
+	for _, dir := range reporterFolders(filepath.Join(out, "synthesis")) {
+		info, err := os.Stat(filepath.Join(dir, "config")) // the copy's own time is that of the original
+		if err == nil && time.Since(info.ModTime()) > time.Duration(limit+60)*time.Second {
+			purgeReporterCopy(dir, log)
+		}
+	}
+}
+
 func callCleanup(a plugin.Auth, ctx *plugin.Ctx) (err error) {
 	defer func() {
 		if p := recover(); p != nil {
@@ -1570,7 +1664,7 @@ func (r *Run) stageArchive() error {
 		return err
 	}
 	if r.setupStarted() && !r.done("prepare") && util.Get(r.State, "teardown", "status") != "ok" && !render.TeardownGone(r.State) {
-		_ = r.purgeCredentials()
+		_ = r.purgeCredentials(false)
 		return runtimeErr("setup may have changed resources and teardown is not confirmed; retaining original paths for cleanup")
 	}
 	paths := r.paths()
@@ -1580,11 +1674,11 @@ func (r *Run) stageArchive() error {
 		if err := r.callStage("release"); err != nil {
 			// Keep the original ownership and paths for retry, but never retain known
 			// staged credentials just because the backend cannot confirm release.
-			_ = r.purgeCredentials()
+			_ = r.purgeCredentials(false)
 			return err
 		}
 	}
-	if err := r.purgeCredentials(); err != nil {
+	if err := r.purgeCredentials(false); err != nil {
 		return err
 	}
 	var left, differs []string

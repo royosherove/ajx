@@ -735,6 +735,10 @@ func TestHandledInterruptionArchivesAfterAlreadyConfirmedReleaseWithoutBackend(t
 	s.forbidRelease = true
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
+	// As an older ajx left it: the copy was kept until the archive.
+	if err := os.WriteFile(filepath.Join(util.S(r.paths()["config_dir"]), "auth.json"), []byte(syntheticLogin), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	interruptAt(t, r, "measure", source, cancel)
 	if _, err := r.Go(ctx, []string{"measure"}, false); !util.Interrupted(err) {
 		t.Fatalf("want interruption, got %v", err)
@@ -1002,7 +1006,8 @@ func TestArchiveKeepsConfirmedReleaseWhenBackendBecomesUnavailable(t *testing.T)
 	if _, err := r.Go(context.Background(), []string{"prepare", "execute", "verify", "teardown", "normalize", "narrate", "release"}, false); err != nil {
 		t.Fatal(err)
 	}
-	if !r.done("release") || !cleanupConfirmed(r.State) || !exists(filepath.Join(util.S(util.Get(r.State, "paths", "config_dir")), "auth.json")) {
+	// Nothing needs the sign-in after narrate, so its copy is gone before the archive.
+	if !r.done("release") || !cleanupConfirmed(r.State) || exists(filepath.Join(util.S(util.Get(r.State, "paths", "config_dir")), "auth.json")) {
 		t.Fatalf("%v", statuses(r.State))
 	}
 	confirmed := util.DeepCopy(r.State["environment_cleanup"])
@@ -1131,5 +1136,105 @@ func TestFixtureSymlinkIsRejectedWithoutReadingTarget(t *testing.T) {
 	}
 	if readFile(t, secret) != "synthetic outside fixture" {
 		t.Fatal("target changed")
+	}
+}
+
+// The last removal of a sign-in copy: never through a link (it can lead to the
+// person's own sign-in), and one folder it cannot open does not keep the rest.
+func TestReporterCopyIsPurgedButNeverThroughALink(t *testing.T) {
+	root := resolvePath(t.TempDir())
+	at := func(name string) string { return filepath.Join(root, name) }
+	for _, dir := range []string{"login", "x.reporter/config/aaa", "x.reporter/config/zzz"} {
+		if err := os.MkdirAll(at(dir), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, name := range []string{"login/auth.json", "x.reporter/config/auth.json", "x.reporter/config/zzz/.credentials.json"} {
+		if err := os.WriteFile(at(name), []byte("{}"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Symlink(at("login"), at("mine.reporter")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(at("x.reporter/config/aaa"), 0); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(at("x.reporter/config/aaa"), 0o700) })
+	var said []string
+	for _, dir := range []string{"mine.reporter", "x.reporter"} {
+		purgeReporterCopy(at(dir), func(m string) { said = append(said, m) })
+	}
+	if !exists(at("login/auth.json")) {
+		t.Error("the person's own sign-in was deleted")
+	}
+	if exists(at("x.reporter/config/auth.json")) || exists(at("x.reporter/config/zzz/.credentials.json")) {
+		t.Error("a copy stayed")
+	}
+	if os.Geteuid() != 0 && (len(said) != 1 || !strings.Contains(said[0], "may still be in")) {
+		t.Errorf("said %q", said)
+	}
+}
+
+// The hard end of `ajx ci` does not follow a link that came on the way to the
+// noted folder since.
+func TestPurgeSignInsNowStaysInItsOwnFolder(t *testing.T) {
+	root := resolvePath(t.TempDir())
+	at := func(name string) string { return filepath.Join(root, name) }
+	for _, dir := range []string{"own/config", "x.reporter/config", "y.reporter/config"} {
+		if err := os.MkdirAll(at(dir), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(at(dir+"/auth.json"), []byte("{}"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	defer util.HoldsSignIn(at("x.reporter/config"))()
+	defer util.HoldsSignIn(at("y.reporter/config"))()
+	if err := os.Rename(at("x.reporter"), at("moved")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(at("own"), at("x.reporter")); err != nil {
+		t.Fatal(err)
+	}
+	PurgeSignInsNow()
+	if !exists(at("own/config/auth.json")) {
+		t.Error("the person's own sign-in was deleted")
+	}
+	if exists(at("y.reporter/config/auth.json")) {
+		t.Error("the copy stayed")
+	}
+}
+
+// An agent can move the person's own sign-in into the folder that ajx cleans.
+func TestPurgeLeavesAnOriginalThatWasMovedIn(t *testing.T) {
+	for _, what := range []string{"its folder", "the file"} {
+		root := resolvePath(t.TempDir())
+		at := func(name string) string { return filepath.Join(root, name) }
+		for _, name := range []string{"login/auth.json", "x.reporter/config/auth.json", "x.reporter/config/sub/auth.json"} {
+			if err := os.MkdirAll(filepath.Dir(at(name)), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(at(name), []byte("{}"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		util.NoteOriginal(at("login/auth.json"))
+		from, to := at("login"), at("x.reporter/config/in")
+		original := filepath.Join(to, "auth.json")
+		if what == "the file" {
+			from, to = at("login/auth.json"), at("x.reporter/config/token.json")
+			original = to
+		}
+		if err := os.Rename(from, to); err != nil {
+			t.Fatal(err)
+		}
+		purgeReporterCopy(at("x.reporter"), func(m string) { t.Error(m) })
+		if !exists(original) {
+			t.Errorf("%s: the person's own sign-in was deleted", what)
+		}
+		if exists(at("x.reporter/config/auth.json")) || exists(at("x.reporter/config/sub/auth.json")) {
+			t.Errorf("%s: a copy stayed", what)
+		}
 	}
 }
