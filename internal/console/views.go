@@ -11,6 +11,7 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/royosherove/ajx/internal/envcheck"
 	"github.com/royosherove/ajx/internal/modelcatalog"
 	"github.com/royosherove/ajx/internal/planedit"
 	"github.com/royosherove/ajx/internal/plugin"
@@ -368,6 +369,9 @@ func progressText(rid, stage, status, d string, st, mark, sp M) string {
 		if len(v) == 0 {
 			return rid + ": verification recorded no results"
 		}
+		if envcheck.TaskOutcome(v["outcome"], st) == "worker_failed" {
+			return fmt.Sprintf("%s: not verified: %s (%s/%s checks passed)", rid, envcheck.WorkerProblem(st), py(v["passed"]), py(v["total"]))
+		}
 		return fmt.Sprintf("%s: verification %s (%s/%s checks passed)", rid, py(v["outcome"]), py(v["passed"]), py(v["total"]))
 	case "teardown":
 		words := map[string]string{"ok": "ok", "failed": "failed; resources may still exist",
@@ -518,7 +522,7 @@ func runView(sp M, out, rid string, planned bool, feedLimit int) M {
 			checks = append(checks, M{"name": c["name"], "passed": c["passed"], "detail": clip(c["detail"], 200),
 				"location": location})
 		}
-		verifyView = M{"outcome": verify["outcome"], "passed": verify["passed"], "total": verify["total"],
+		verifyView = M{"outcome": envcheck.TaskOutcome(verify["outcome"], st), "passed": verify["passed"], "total": verify["total"],
 			"auth_errors": listOr(verify["checks_with_auth_errors"]), "checks": checks}
 	}
 	var envView any
