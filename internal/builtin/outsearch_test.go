@@ -68,15 +68,6 @@ func TestOutputSearchAnswersAsOnTheWholeText(t *testing.T) {
 	}
 }
 
-func TestASlowSearchIsNotTheCommandsTime(t *testing.T) {
-	// About 5 MB/s for this pattern: slower than the command's limit of a second.
-	run := "yes '2026 ERROR request failed path=/ status=500 ms=3' | head -c 40000000; echo 'rollback done'"
-	res, err := ShellCheck(M{"run": run, "expect_stdout": `(?s)ERROR.{0,500}rollback done`, "timeout": 1}, &plugin.Ctx{Workspace: t.TempDir()})
-	if err != nil || res["passed"] != true || res["detail"] != "exit=0" {
-		t.Errorf("%v %v %v", res["passed"], res["detail"], err)
-	}
-}
-
 func TestASearchIsGivenUpAndTheEndIsStillLookedAt(t *testing.T) {
 	line := []byte(strings.Repeat("ERROR request failed\n", 1000))
 	re := regexp.MustCompile(`(?ms)ERROR.{0,500}done`)

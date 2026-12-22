@@ -10,6 +10,7 @@ import signal
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import unittest
 from pathlib import Path
@@ -104,11 +105,12 @@ class WholeOutput(Folder):
         (self.tmp / "many.py").write_text(lines)
 
         def feed(search, chunk, real=outsearch.OutputSearch.feed):
-            time.sleep(6 if b"the end" not in chunk and len(chunk) > 60 and not slept else 0)
+            time.sleep(1.5 if b"the end" not in chunk and len(chunk) > 60 and not slept else 0)
             slept.append(1) if len(chunk) > 60 else None
             real(search, chunk)
 
         slept = []
+        self.enterContext(mock.patch.object(util, "HELD_SECONDS", 1))
         with mock.patch.object(outsearch.OutputSearch, "feed", feed):
             res = self.check(f"{sys.executable} -I many.py", "^the end$", timeout=60)
         self.assertTrue(res["passed"], res["detail"])
@@ -130,12 +132,30 @@ class WholeOutput(Folder):
 
     def test_a_slow_search_is_not_the_commands_time(self):
         def feed(search, chunk, real=outsearch.OutputSearch.feed):
-            time.sleep(3 if b"end" in chunk else 0)
+            time.sleep(2.5 if b"end" in chunk else 0)
             real(search, chunk)
 
         with mock.patch.object(outsearch.OutputSearch, "feed", feed):
-            res = self.check("echo end; sleep 1; echo more", "more", timeout=2)
+            res = self.check("echo end; sleep 0.2; echo more", "more", timeout=2)
         self.assertEqual((res["passed"], res["detail"]), (True, "exit=0"))
+
+    def test_a_silent_command_does_not_end_the_search(self):
+        # The search child has an alarm for the case that ajx is gone; silence is not that case.
+        child = subprocess.Popen([sys.executable, "-I", outsearch.__file__], stdin=subprocess.PIPE,
+                                 stdout=subprocess.PIPE)
+        child.stdin.write(json.dumps(["wanted", -4]).encode() + b"\nwanted\n")  # an alarm of one second
+        child.stdin.flush()
+        time.sleep(1.5)
+        self.assertEqual(child.communicate(b"more\n", timeout=30)[0], b"found")
+
+    def test_the_clock_counts_only_what_the_command_can_have_written(self):
+        for size, least, most in ((10, 0.9, 5), (100, 0, 0.9)):
+            tail = util._Tail(1, lambda chunk: time.sleep(1))
+            began, left = time.monotonic(), tail.clock(0.2, 50)
+            threading.Thread(target=tail.take, args=(b"x" * size,), daemon=True).start()
+            while left() > 0:
+                time.sleep(0.02)
+            self.assertTrue(least < time.monotonic() - began < most, size)
 
     def test_a_child_that_writes_without_a_pause_is_waited_for_5_seconds(self):
         began = time.monotonic()
@@ -226,6 +246,7 @@ class OwnExitCode(Folder):
     def setUp(self):
         super().setUp()
         self.left = []
+        self.enterContext(mock.patch.object(util, "HELD_SECONDS", 1))  # for the commands run in this process
         self.addCleanup(lambda: [left.stop() for left in self.left])
 
     def pid(self, name="pid"):
@@ -324,8 +345,8 @@ harness = "quick"
         verify = self.tmp / "ajx-reports" / "p" / "t" / "runs" / "s-r1" / "verify.json"
         return out, json.loads(verify.read_text()) if verify.exists() else None
 
-    def server(self, rest=""):
-        return f'[[verify]]\nrun = "sleep 617 & echo $! > {self.tmp}/pid{rest}"\ntimeout = 60\n'
+    def server(self, rest="", output=">/dev/null 2>&1"):
+        return f'[[verify]]\nrun = "sleep 617 {output} & echo $! > {self.tmp}/pid{rest}"\ntimeout = 60\n'
 
     def test_a_later_check_and_the_teardown_still_have_the_server(self):
         self.addCleanup(lambda: _alive(self.pid()) and os.kill(self.pid(), signal.SIGKILL))
@@ -345,7 +366,7 @@ run = "kill -0 $(cat {self.tmp}/pid) && echo yes > {self.tmp}/teardown"
 
     def test_ctrl_c_while_ajx_waits_for_the_output(self):
         self.addCleanup(lambda: _alive(self.pid()) and os.kill(self.pid(), signal.SIGKILL))
-        self._run(self.server(f"; echo > {self.tmp}/ended"), stop_when=self.tmp / "ended")
+        self._run(self.server(f"; echo > {self.tmp}/ended", output=""), stop_when=self.tmp / "ended")
         self.assertTrue(_gone(self.pid(), 1), "the server outlived ajx")
 
     def test_checks_run_again_after_the_teardown(self):

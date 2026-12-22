@@ -117,7 +117,7 @@ import uuid
 from pathlib import Path, PurePosixPath
 
 from .base import Runner
-from .util import _Tail, env_name_matches, now
+from .util import PIPE_BYTES, _Tail, env_name_matches, now
 
 
 _NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,63}\Z")
@@ -779,10 +779,10 @@ def _tail_process(argv, cwd, timeout, env, watch=None):
     def read(stream, tail, limit, watch=None):
         try:
             while chunk := stream.read1(65536):
-                if watch:
-                    piece.take(chunk)
                 tail.extend(chunk)
                 del tail[:-limit]
+                if watch:
+                    piece.take(chunk)
         except (OSError, ValueError):
             pass
 
@@ -791,14 +791,14 @@ def _tail_process(argv, cwd, timeout, env, watch=None):
                threading.Thread(target=read, args=(proc.stderr, tails[1], 4000), daemon=True)]
     for thread in readers:
         thread.start()
-    end = time.monotonic() + timeout
+    left_of = piece.clock(timeout)
     try:
         while True:
             try:
-                result["exit_code"] = proc.wait(timeout=max(end + piece.blocked() - time.monotonic(), 0))
+                result["exit_code"] = proc.wait(timeout=max(left_of(), 0))
                 break
             except subprocess.TimeoutExpired:
-                if time.monotonic() >= end + piece.blocked():
+                if left_of() <= 0:
                     result["timed_out"] = True
                     break
     finally:
@@ -810,12 +810,9 @@ def _tail_process(argv, cwd, timeout, env, watch=None):
             pass
         proc.wait()
         for thread in readers:
-            end = time.monotonic() + 1
-            while thread.is_alive() and time.monotonic() < end:
+            left_of = piece.clock(1, PIPE_BYTES)
+            while thread.is_alive() and left_of() > 0:
                 thread.join(0.1)
-                began = piece.busy
-                if began and time.monotonic() - began > 0.5:  # `watch` is slow: there may be more to read
-                    end = time.monotonic() + 1
         for stream in (proc.stdout, proc.stderr):
             if not any(t.is_alive() for t in readers):
                 stream.close()

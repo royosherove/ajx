@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"testing"
+	"time"
 
 	"github.com/royosherove/ajx/internal/util"
 )
@@ -21,5 +22,23 @@ func TestTailProcessGivesAllOutputToTheWatcher(t *testing.T) {
 	}
 	if got := len(util.S(res["stdout"])); got != 8000 {
 		t.Errorf("%d bytes are kept", got)
+	}
+}
+
+type slowWriter struct{ bytes.Buffer }
+
+func (s *slowWriter) Write(p []byte) (int, error) {
+	if s.Len() == 0 {
+		time.Sleep(1500 * time.Millisecond)
+	}
+	return s.Buffer.Write(p)
+}
+
+func TestTailProcessReadsWhatIsBehindASlowWatcher(t *testing.T) {
+	var all slowWriter
+	res, err := runTailProcess(context.Background(), []string{"/bin/sh", "-c", "echo first; sleep 0.2; echo the end"},
+		t.TempDir(), 30, map[string]string{"PATH": "/usr/bin:/bin"}, &all)
+	if err != nil || all.String() != "first\nthe end\n" || res["stdout"] != "first\nthe end\n" {
+		t.Errorf("%q %q %v", all.String(), res["stdout"], err)
 	}
 }

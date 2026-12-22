@@ -274,6 +274,7 @@ func newTail(chars int, also io.Writer) *tailWriter {
 type Watcher struct {
 	W      io.Writer
 	mu     sync.Mutex
+	count  int
 	since  time.Time
 	waited time.Duration
 }
@@ -284,6 +285,7 @@ func (w *Watcher) Write(p []byte) (int, error) {
 	}
 	w.mu.Lock()
 	w.since = time.Now()
+	w.count += len(p)
 	w.mu.Unlock()
 	_, _ = w.W.Write(p)
 	w.mu.Lock()
@@ -293,28 +295,37 @@ func (w *Watcher) Write(p []byte) (int, error) {
 	return len(p), nil
 }
 
-func (w *Watcher) blocked() time.Duration {
+func (w *Watcher) state() (blocked time.Duration, count int) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	if w.since.IsZero() {
-		return w.waited
+		return w.waited, w.count
 	}
-	return w.waited + time.Since(w.since)
+	return w.waited + time.Since(w.since), w.count
 }
 
-// After is time.After(limit) for the command's own time. stop frees it.
-func (w *Watcher) After(limit time.Duration) (over <-chan struct{}, stop func()) {
+// PipeBytes is more than an ended command can have left in its pipe.
+const PipeBytes = 1 << 18
+
+// After is time.After(limit) without the time spent in W. After most more
+// bytes (0: no such end) that time counts too. stop frees it.
+func (w *Watcher) After(limit time.Duration, most int) (over <-chan struct{}, stop func()) {
 	ch, quit := make(chan struct{}), make(chan struct{})
 	end := time.Now().Add(limit)
+	waited, begun := w.state()
 	go func() {
+		var extra time.Duration
 		for {
-			left := time.Until(end.Add(w.blocked()))
+			if blocked, count := w.state(); most == 0 || count-begun <= most {
+				extra = blocked - waited
+			}
+			left := time.Until(end.Add(extra))
 			if left <= 0 {
 				close(ch)
 				return
 			}
 			select {
-			case <-time.After(left):
+			case <-time.After(min(left, 100*time.Millisecond)):
 			case <-quit:
 				return
 			}
@@ -324,14 +335,13 @@ func (w *Watcher) After(limit time.Duration) (over <-chan struct{}, stop func())
 }
 
 func (t *tailWriter) Write(p []byte) (int, error) {
-	_, _ = t.also.Write(p)
 	t.mu.Lock()
-	defer t.mu.Unlock()
 	t.data = append(t.data, p...)
 	if len(t.data) > 2*t.size {
 		t.data = append([]byte(nil), t.data[len(t.data)-t.size:]...)
 	}
-	return len(p), nil
+	t.mu.Unlock()
+	return t.also.Write(p)
 }
 
 func (t *tailWriter) String() string {
@@ -488,13 +498,14 @@ func RunShell(ctx context.Context, command, cwd string, timeout time.Duration, o
 	done := make(chan error, 1)
 	go func() { done <- cmd.Wait() }()
 	var interrupted, held bool
-	timeUp, stopClock := tails[0].also.After(timeout)
+	timeUp, stopClock := tails[0].also.After(timeout, 0)
 	defer stopClock()
 	select {
 	case <-done:
 		res["exit_code"] = int64(ExitCode(cmd.ProcessState))
 		// A child it left can hold the output open.
-		limit := time.After(5 * time.Second)
+		limit, stopLimit := tails[0].also.After(5*time.Second, PipeBytes)
+		defer stopLimit()
 		tick := time.NewTicker(100 * time.Millisecond)
 		for waiting := true; waiting; {
 			select {

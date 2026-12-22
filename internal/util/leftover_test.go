@@ -1,7 +1,9 @@
 package util
 
 import (
+	"bytes"
 	"context"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -112,4 +114,55 @@ func TestLeftoverForgetsAnEmptyGroup(t *testing.T) {
 		time.Sleep(100 * time.Millisecond)
 	}
 	t.Error("the watch did not notice that the group is empty")
+}
+
+// slowOn is a watcher that needs a while for the piece that holds a word.
+type slowOn struct {
+	word string
+	wait time.Duration
+}
+
+func (s slowOn) Write(p []byte) (int, error) {
+	if bytes.Contains(p, []byte(s.word)) {
+		time.Sleep(s.wait)
+	}
+	return len(p), nil
+}
+
+func TestTheTimeOfTheWatcherIsNotTheCommands(t *testing.T) {
+	t.Parallel()
+	res := RunShell(context.Background(), "echo slow; sleep 0.2; echo more", t.TempDir(), 2*time.Second,
+		ShellOpts{Watch: slowOn{"slow", 2500 * time.Millisecond}})
+	if res["exit_code"] != int64(0) || res["timed_out"] != false || res["stdout"] != "slow\nmore\n" {
+		t.Errorf("%v", res)
+	}
+}
+
+func TestOutputBehindASlowWatcherIsStillRead(t *testing.T) {
+	t.Parallel()
+	res := RunShell(context.Background(), "echo slow; sleep 0.2; echo the end", t.TempDir(), time.Minute,
+		ShellOpts{Watch: slowOn{"slow", 5500 * time.Millisecond}})
+	if res["stdout"] != "slow\nthe end\n" || res["output_held_open"] != nil {
+		t.Errorf("%v", res)
+	}
+}
+
+func TestWatcherClock(t *testing.T) {
+	for _, c := range []struct {
+		piece    int
+		from, to time.Duration
+	}{
+		{10, 900 * time.Millisecond, 5 * time.Second}, // the second it blocks does not count
+		{100, 0, 900 * time.Millisecond},              // more than the command can have written: it counts
+	} {
+		w := &Watcher{W: slowOn{"x", time.Second}}
+		began := time.Now()
+		over, stop := w.After(200*time.Millisecond, 50)
+		go func() { _, _ = io.WriteString(w, strings.Repeat("x", c.piece)) }()
+		<-over
+		stop()
+		if took := time.Since(began); took < c.from || took > c.to {
+			t.Errorf("%d bytes: over after %v", c.piece, took)
+		}
+	}
 }

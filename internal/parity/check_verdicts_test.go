@@ -23,7 +23,7 @@ func TestParityCheckVerdicts(t *testing.T) {
 			{long, "absent"},
 			{`printf "a\342\202b\r\nno end"`, "^a.b$"},
 			{`printf "a\342\202b\r\nno end"; exit 3`, "end$"},
-			{"sleep 623 & echo $! > " + pidFile + "; echo up", "^up$"},
+			{"sleep 623 >/dev/null 2>&1 & echo $! > " + pidFile + "; echo up", "^up$"},
 			{"kill -0 $(cat " + pidFile + ") && echo there", "there"},
 			{"sleep 623 & echo $! >> " + pidFile, "late"},
 		} {
@@ -74,7 +74,7 @@ harness = "quick"
 		"false exit=0; expect_stdout not found; a background process still held the output 5 seconds after the command ended, " +
 			"and what it wrote later was not looked at code=0"} {
 		passed, rest, _ := strings.Cut(c, " ")
-		want += "\npassed=" + passed + " detail=" + rest + " timed_out=false held=" + fmt.Sprint(i == 4 || i == 6)
+		want += "\npassed=" + passed + " detail=" + rest + " timed_out=false held=" + fmt.Sprint(i == 6)
 	}
 	if !strings.HasSuffix(answers["go"], want) {
 		t.Errorf("go: not the right answers:\n%s\nwant the end:%s", answers["go"], want)

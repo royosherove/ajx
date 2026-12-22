@@ -153,6 +153,7 @@ if __name__ == "__main__":
     pattern, seconds = json.loads(sys.stdin.buffer.readline())
 
     def read(size):
+        signal.alarm(0)  # a command may be silent for long
         chunk = sys.stdin.buffer.read1(size)
         signal.alarm(int(seconds) + 5)  # ends a search whose ajx was killed; ajx itself gives up before
         return chunk

@@ -111,10 +111,10 @@ func runTailProcess(ctx context.Context, argv []string, cwd string, timeout floa
 			for {
 				n, err := r.Read(buf)
 				if n > 0 {
+					w.Write(buf[:n])
 					if i == 0 {
 						watched.Write(buf[:n])
 					}
-					w.Write(buf[:n])
 				}
 				if err != nil {
 					return
@@ -125,7 +125,7 @@ func runTailProcess(ctx context.Context, argv []string, cwd string, timeout floa
 	waited := make(chan error, 1)
 	go func() { waited <- cmd.Wait() }()
 	interrupted := false
-	timeUp, stopClock := watched.After(time.Duration(timeout * float64(time.Second)))
+	timeUp, stopClock := watched.After(time.Duration(timeout*float64(time.Second)), 0)
 	select {
 	case <-waited:
 		result["exit_code"] = int64(util.ExitCode(cmd.ProcessState))
@@ -141,10 +141,12 @@ func runTailProcess(ctx context.Context, argv []string, cwd string, timeout floa
 		<-waited
 	}
 	for _, d := range done {
+		late, stop := watched.After(time.Second, util.PipeBytes)
 		select {
 		case <-d:
-		case <-time.After(time.Second):
+		case <-late:
 		}
+		stop()
 	}
 	outR.Close()
 	errR.Close()

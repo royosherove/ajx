@@ -295,26 +295,43 @@ def run_streaming(argv, cwd, out_path, err_path, timeout, env=None, stdin_data=N
             "started_at": started, "stopped_at": now()}
 
 
+HELD_SECONDS = 5  # how long an ended command's output is waited for when a child holds it open
+PIPE_BYTES = 1 << 18  # more than an ended command can have left in its pipe
+
+
 class _Tail:
     """The end of an output: enough bytes for its last `chars` characters. `watch` is given all of it."""
 
     def __init__(self, chars, watch=None):
-        self.size, self.watch, self.data, self.busy = 4 * chars + 4, watch, bytearray(), None
-        self.waited = 0.0
+        self.size, self.watch, self.data = 4 * chars + 4, watch, bytearray()
+        self.count, self.busy, self.waited = 0, None, 0.0
 
     def take(self, chunk):
+        self.count += len(chunk)
+        self.data += chunk
+        if len(self.data) > 2 * self.size:
+            del self.data[:-self.size]
         if self.watch:
             self.busy = time.monotonic()
             self.watch(chunk)
             self.waited, self.busy = self.blocked(), None
-        self.data += chunk
-        if len(self.data) > 2 * self.size:
-            del self.data[:-self.size]
 
     def blocked(self):
         """How long `watch` kept the command waiting: that is not the command's time."""
         began = self.busy
         return self.waited + (time.monotonic() - began if began else 0)
+
+    def clock(self, seconds, most=math.inf):
+        """A function that gives the seconds left of `seconds`, the time in `watch` not counted. After
+        `most` more bytes that time counts too: an ended command had no more than that in its pipe."""
+        end, waited, count, extra = time.monotonic() + seconds, self.blocked(), self.count, 0.0
+
+        def left():
+            nonlocal extra
+            if self.count - count <= most:
+                extra = self.blocked() - waited
+            return end + extra - time.monotonic()
+        return left
 
 
 class Leftover:
@@ -468,7 +485,7 @@ def _run_shell(cmd, cwd, timeout, env, shell, check, watch, left):
     """`check` raises when ajx was told to stop; nothing else interrupts this."""
     started = now()
     code, timed_out, tails = None, False, (_Tail(8000, watch), _Tail(4000))
-    end = math.inf if timeout is None else time.monotonic() + timeout
+    left_of = tails[0].clock(math.inf if timeout is None else timeout)
     try:
         proc = subprocess.Popen(cmd, shell=True, executable=shell, cwd=str(cwd), stdout=subprocess.PIPE,
                                 stderr=subprocess.PIPE, env=env, stdin=subprocess.DEVNULL, start_new_session=True)
@@ -482,26 +499,22 @@ def _run_shell(cmd, cwd, timeout, env, shell, check, watch, left):
     try:
         for reader in readers:
             reader.start()
-        while not _drained(readers, time.monotonic() + max(min(end - time.monotonic(), 0.1), 0.01), check):
+        while not _drained(readers, time.monotonic() + max(min(left_of(), 0.1), 0.01), check):
             if code is None:
                 code = proc.poll()
                 if code is not None:  # ended, but a child it left holds the output
-                    held, end = True, time.monotonic() + 5
-            if time.monotonic() >= end + (tails[0].blocked() if code is None else 0):
+                    held, left_of = True, tails[0].clock(HELD_SECONDS, PIPE_BYTES)
+            if left_of() <= 0:
                 timed_out = code is None
                 break
             if held:
                 rest.alive()
-                began = tails[0].busy
-                if began and time.monotonic() - began > 0.5:  # `watch` is slow: that is not waiting for a child
-                    end = time.monotonic() + 5
-        end += tails[0].blocked()
         while code is None and not timed_out:  # a shell that closed its output by hand may still run
             try:
-                code = proc.wait(max(min(end - time.monotonic(), 0.1), 0))
+                code = proc.wait(max(min(left_of(), 0.1), 0))
             except subprocess.TimeoutExpired:
                 check()
-                timed_out = time.monotonic() >= end
+                timed_out = left_of() <= 0
         cut_off = held and readers[0].is_alive()
         if timed_out:
             _killpg(proc.pid, signal.SIGKILL)
