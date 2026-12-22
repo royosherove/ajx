@@ -1154,6 +1154,14 @@ class ContainerEnvironmentTest(TempTest):
         ctx["state"]["environment_cleanup"]["unanswered_at"] = time.time() - envmod._LATE_CREATE
         self.assertIs(FakeRunner(profile(self.base), engine).release(ctx)["confirmed"], True)
 
+    def test_a_stop_just_before_a_docker_time_limit_is_not_a_docker_error(self):
+        def late(proc, timeout=None):
+            signal.raise_signal(signal.SIGINT)
+            time.sleep(0.2)
+            raise subprocess.TimeoutExpired("docker", timeout)
+        with mock.patch.object(envmod.subprocess.Popen, "communicate", late), self.assertRaises(KeyboardInterrupt):
+            envmod._run_docker(["sleep", "30"], timeout=0.1, grace=0, watch=True)
+
     def _looked(self, ctx, engine):
         clock = [time.time()]
         begin = clock[0]

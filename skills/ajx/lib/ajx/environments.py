@@ -786,11 +786,11 @@ def _run_docker(argv, *, timeout, grace, watch, **kwargs):
                         out, err = proc.communicate(timeout=max(0, min(0.2, ends - time.monotonic())))
                         break
                     except subprocess.TimeoutExpired:
-                        if time.monotonic() >= ends:
-                            raise
-                        raise_noted()
+                        raise_noted()  # before the time limit: a stop is never taken for a Docker error
                         if watch:
                             check_stop()
+                        if time.monotonic() >= ends:
+                            raise
             except KeyboardInterrupt:
                 try:
                     proc.wait(grace)
@@ -808,15 +808,20 @@ def _run_docker(argv, *, timeout, grace, watch, **kwargs):
 def ask_tool(argv, cwd, env):
     """Run a declared starting tool on this machine as prepare does in a local environment: what it leaves
     in the background is not waited for and is ended."""
-    with noted_stops() as raise_noted:  # TERM and HUP end doctor by themselves, and would leave the tool
-        return _tail_process(["/bin/sh", "-c", shlex.join(argv)], cwd, _TOOL_SECONDS, env, raise_noted)
+    return _tail_process(["/bin/sh", "-c", shlex.join(argv)], cwd, _TOOL_SECONDS, env)
 
 
 _TOOL_SECONDS = 15
 
 
-def _tail_process(argv, cwd, timeout, env, check=check_stop):
-    """Process-group timeout plus bounded in-memory output (never shell=True)."""
+def _tail_process(argv, cwd, timeout, env):
+    """Process-group timeout plus bounded in-memory output (never shell=True). A stop is raised between two
+    waits only: inside Popen it would lose the process, inside wait() its lock, and the next wait() would hang."""
+    with noted_stops() as raise_noted:
+        return _tail_noted(argv, cwd, timeout, env, raise_noted)
+
+
+def _tail_noted(argv, cwd, timeout, env, raise_noted):
     started = now()
     result = {"exit_code": None, "timed_out": False, "stdout": "", "stderr": "",
               "started_at": started, "stopped_at": None}
@@ -848,7 +853,8 @@ def _tail_process(argv, cwd, timeout, env, check=check_stop):
             try:
                 result["exit_code"] = proc.wait(timeout=max(min(end - time.monotonic(), 0.2), 0))
             except subprocess.TimeoutExpired:
-                check()  # a stop passed on to this pool thread, once: cleanup commands run to their end
+                raise_noted()
+                check_stop()  # a stop passed on to this pool thread, once: cleanup commands run to their end
                 result["timed_out"] = time.monotonic() >= end
     finally:
         # Even after a normal shell exit, do not leave local shell descendants.
