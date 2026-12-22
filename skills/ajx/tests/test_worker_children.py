@@ -438,6 +438,10 @@ class FamilyTest(unittest.TestCase):
         self.assertEqual((result["exit_code"], result["timed_out"]), (-9, True))
         self.assertTrue((self.tmp / "saved").exists())
 
+    def test_the_owner_needs_no_thread(self):
+        """At a container's process limit none can be started, and the owner must still end the worker."""
+        self.assertNotIn("import threading", Path(worker_owner.__file__).read_text())
+
     def test_the_launch_is_like_a_plain_one(self):
         record = self.tmp / "l.json"
         self.records.append(record)

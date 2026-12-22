@@ -33,7 +33,6 @@ import struct
 import subprocess
 import sys
 import tempfile
-import threading
 import time
 from pathlib import Path
 
@@ -507,38 +506,34 @@ class _Family:
         return not self.left
 
 
-def _read_on(hand):
-    """The end of a worker's output that ajx hands over when the stage is over: read until no writer is
-    left, and keep nothing. So a server the worker left can go on writing, also when that ajx is gone."""
+def _take_over(hand):
+    """The end of a worker's output that ajx hands over when the stage is over, or None when that ajx is gone.
+    The owner reads it until no writer is left, and keeps nothing: so a server the worker left can go on
+    writing, also when that ajx is gone."""
     try:
         got, fds, _, _ = socket.recv_fds(hand, 1, 1)
     except OSError:
-        got, fds = b"", []
+        return None
+    if not got:
+        return None
+    try:
+        hand.sendall(b"k")
+    except OSError:  # that ajx went away meanwhile; the pipe is here
+        pass
+    return fds
 
-    def read(fd):
-        ready = select.poll()  # ajx made it non-blocking, for itself and so for us
-        ready.register(fd, select.POLLIN)
-        try:
-            while ready.poll():
-                try:
-                    if not os.read(fd, 65536):
-                        return
-                except BlockingIOError:  # ajx took it
-                    pass
-        except OSError:
-            pass
-        finally:
-            os.close(fd)
 
-    readers = [threading.Thread(target=read, args=(fd,), daemon=True) for fd in fds]
-    for reader in readers:
-        reader.start()
-    if got:
-        try:
-            hand.sendall(b"k")
-        except OSError:
-            pass
-    return bool(got), readers
+def _drained(fd):
+    """Read what is there. True when no writer is left, and then fd is closed."""
+    try:
+        if os.read(fd, 65536):
+            return False
+    except BlockingIOError:  # ajx, which reads too, took it
+        return False
+    except OSError:
+        pass
+    os.close(fd)
+    return True
 
 
 def _serve(spec, line, lines, hand):
@@ -568,7 +563,7 @@ def _serve(spec, line, lines, hand):
     server.listen(8)
     line.sendall(json.dumps({"pid": family.me}).encode() + b"\n")
     started_at, proc, result, began = None, None, None, time.monotonic()
-    parent, next_check, readers = os.getppid(), 0.0, []
+    parent, next_check, pipes = os.getppid(), 0.0, []
 
     def close_books():
         last = {"descendants": "none" if family.whole else "unproven", "left": family.running,
@@ -587,7 +582,7 @@ def _serve(spec, line, lines, hand):
         return {"started_at": started_at, "stopped_at": _stamp(), "worker_pid": 0, **fields}
 
     while True:
-        watch = [server, wake_read] + ([line] if line else []) + ([hand] if hand else []) + ([family.forks] if family.forks is not None else [])
+        watch = [server, wake_read] + ([line] if line else []) + ([hand] if hand else []) + pipes + ([family.forks] if family.forks is not None else [])
         ready = select.select(watch, [], [], 0.2)[0]
         if wake_read in ready:
             try:
@@ -595,11 +590,12 @@ def _serve(spec, line, lines, hand):
             except BlockingIOError:
                 pass
         if hand in ready:
-            open_, more = _read_on(hand)
-            readers += more
-            if not open_:
+            more = _take_over(hand)
+            if more is None:
                 hand.close()
                 hand = None
+            pipes += more or []
+        pipes = [fd for fd in pipes if fd not in ready or not _drained(fd)]
         if proc is not None:
             family.collect()
             if family.code is not None and result is None:
@@ -610,7 +606,7 @@ def _serve(spec, line, lines, hand):
         if result and os.getppid() != parent and time.monotonic() > next_check:
             next_check = time.monotonic() + 1
             # Without a subreaper one that still writes can be one the owner did not see.
-            if family.empty() and (family.whole or not any(r.is_alive() for r in readers)):  # ajx is gone and so is everything it could ask for
+            if family.empty() and (family.whole or not pipes):  # ajx is gone and so is everything it could ask for
                 close_books()
                 return
         if line in ready:
@@ -645,7 +641,7 @@ def _serve(spec, line, lines, hand):
         if action == "start" and started_at is None:
             started_at = _stamp()
             try:
-                # (No other thread runs here yet, so preexec_fn is safe: _read_on starts some, after the stage.)
+                # (No other thread runs here, so preexec_fn is safe.)
                 proc = subprocess.Popen(argv, env=env, preexec_fn=lambda: signal.pthread_sigmask(signal.SIG_SETMASK, mask))
                 family.worker = proc.pid
                 family.check_worker()
@@ -952,15 +948,17 @@ class OwnedWorker:
         """Give the read ends of `outputs` to the owner too: it reads on when this ajx is gone."""
         with self.hand:
             self.hand.settimeout(2)
-            for output in outputs:
-                try:
+            try:
+                sent = 0
+                for output in outputs:
                     with output.recording:
-                        if output.fd < 0:
-                            continue
-                        socket.send_fds(self.hand, [b"r"], [output.fd])
+                        if output.fd >= 0:
+                            socket.send_fds(self.hand, [b"r"], [output.fd])
+                            sent += 1
+                for _ in range(sent):
                     self.hand.recv(1)  # the owner holds it now, so this ajx may go
-                except OSError:  # the owner is gone; this ajx reads on
-                    return
+            except OSError:  # the owner is gone, or very slow; this ajx reads on
+                pass
 
     def stop(self, ask=ASK_SECONDS):
         self.hand.close()
