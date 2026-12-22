@@ -270,6 +270,41 @@ func TestHyphenWrap(t *testing.T) {
 	}
 }
 
+func TestInitNamesTheReporterThatIsNotTheWorker(t *testing.T) {
+	offline(t)
+	for _, harness := range []string{"copilot-cli", "gemini-cli", "cursor-agent"} {
+		dir := t.TempDir()
+		// The second time the files are kept: the kept file decides, not the new command.
+		for _, h := range []string{harness, "codex"} {
+			code, out, errText := run(t, "init", dir, "--product", "example", "--harness", h)
+			if code != 0 || strings.Count(out, "The report is written by claude-code. ") != 1 {
+				t.Fatalf("%s: %d %s %s", harness, code, out, errText)
+			}
+		}
+	}
+}
+
+func TestInitDoesNotGuessTheReporterOfAKeptPluginTrial(t *testing.T) {
+	offline(t)
+	dir := t.TempDir()
+	if err := os.Mkdir(filepath.Join(dir, "plugins"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for name, text := range map[string]string{
+		"plugins/m.py":   "@register(\"harness\", \"kept-init-agent\")\nclass Agent: pass\n",
+		"task-prompt.md": "say hi\n",
+		"trial.toml":     "[trial]\nid = \"x\"\nproduct = \"p\"\n[task]\nprompt_file = \"task-prompt.md\"\n[[cells]]\nid = \"a\"\nharness = \"kept-init-agent\"\n",
+	} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(text), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	code, out, errText := run(t, "init", dir, "--product", "p", "--harness", "codex")
+	if code != 0 || strings.Contains(out, "The report is written by") {
+		t.Fatalf("%d %s %s", code, out, errText)
+	}
+}
+
 func TestInitWritesTheScaffoldThatLoads(t *testing.T) {
 	offline(t)
 	for _, harness := range []string{"claude-code", "codex", "kiro-cli"} {
@@ -281,6 +316,9 @@ func TestInitWritesTheScaffoldThatLoads(t *testing.T) {
 		}
 		if !strings.Contains(out, "wrote "+filepath.Join(dir, "trial.toml")) || !strings.Contains(out, "Next: describe the task") {
 			t.Fatalf("%s: %s", harness, out)
+		}
+		if !strings.Contains(out, "The report is written by "+harness+". To use another agent, set harness under [reporter] in trial.toml ") {
+			t.Fatalf("%s: init does not say who writes the report: %s", harness, out)
 		}
 		sp, err := spec.Load(filepath.Join(dir, "trial.toml"), spec.LoadOpts{})
 		if err != nil {
