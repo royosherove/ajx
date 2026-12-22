@@ -140,8 +140,12 @@ func runTailProcess(ctx context.Context, argv []string, cwd string, timeout floa
 	if result["exit_code"] == nil {
 		<-waited
 	}
+	most := util.PipeBytes
+	if result["exit_code"] == nil {
+		most = -1 // stopped or out of time: do not wait for the search as well
+	}
 	for _, d := range done {
-		late, stop := watched.After(time.Second, util.PipeBytes)
+		late, stop := watched.After(time.Second, most)
 		select {
 		case <-d:
 		case <-late:

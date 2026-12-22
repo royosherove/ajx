@@ -810,7 +810,8 @@ def _tail_process(argv, cwd, timeout, env, watch=None):
             pass
         proc.wait()
         for thread in readers:
-            left_of = piece.clock(1, PIPE_BYTES)
+            # Stopped or out of time: do not wait for the search as well.
+            left_of = piece.clock(1, PIPE_BYTES if result["exit_code"] is not None else -1)
             while thread.is_alive() and left_of() > 0:
                 thread.join(0.1)
         for stream in (proc.stdout, proc.stderr):

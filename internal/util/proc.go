@@ -308,7 +308,7 @@ func (w *Watcher) state() (blocked time.Duration, count int) {
 const PipeBytes = 1 << 18
 
 // After is time.After(limit) without the time spent in W. After most more
-// bytes (0: no such end) that time counts too. stop frees it.
+// bytes that time counts too (0: never, -1: from the start). stop frees it.
 func (w *Watcher) After(limit time.Duration, most int) (over <-chan struct{}, stop func()) {
 	ch, quit := make(chan struct{}), make(chan struct{})
 	end := time.Now().Add(limit)

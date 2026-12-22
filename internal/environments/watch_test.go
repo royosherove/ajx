@@ -42,3 +42,21 @@ func TestTailProcessReadsWhatIsBehindASlowWatcher(t *testing.T) {
 		t.Errorf("%q %q %v", all.String(), res["stdout"], err)
 	}
 }
+
+func TestAStopDoesNotWaitForTheWatcher(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
+	defer cancel()
+	began := time.Now()
+	_, err := runTailProcess(ctx, []string{"/bin/sh", "-c", "echo slow; sleep 30"}, t.TempDir(), 60,
+		map[string]string{"PATH": "/usr/bin:/bin"}, sleeper(8*time.Second))
+	if took := time.Since(began); err == nil || took > 5*time.Second {
+		t.Errorf("%v after %v", err, took)
+	}
+}
+
+type sleeper time.Duration
+
+func (s sleeper) Write(p []byte) (int, error) {
+	time.Sleep(time.Duration(s))
+	return len(p), nil
+}

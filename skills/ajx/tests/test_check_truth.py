@@ -22,7 +22,7 @@ SKILL = Path(__file__).resolve().parents[1]
 
 sys.path.insert(0, str(SKILL / "lib"))
 
-from ajx import outsearch, runner, spec, util  # noqa: E402
+from ajx import environments, outsearch, runner, spec, util  # noqa: E402
 from ajx.builtin.generic import ShellCheck  # noqa: E402
 
 
@@ -147,6 +147,18 @@ class WholeOutput(Folder):
         child.stdin.flush()
         time.sleep(1.5)
         self.assertEqual(child.communicate(b"more\n", timeout=30)[0], b"found")
+
+    def test_a_stop_does_not_wait_for_the_search_in_an_environment(self):
+        def stop(signum, frame):
+            raise KeyboardInterrupt
+
+        self.addCleanup(signal.signal, signal.SIGALRM, signal.signal(signal.SIGALRM, stop))
+        signal.setitimer(signal.ITIMER_REAL, 0.5)
+        began = time.monotonic()
+        with self.assertRaises(KeyboardInterrupt):
+            environments._tail_process(["/bin/sh", "-c", "echo slow; sleep 30"], self.tmp, 60, dict(os.environ),
+                                       watch=lambda chunk: time.sleep(8))
+        self.assertLess(time.monotonic() - began, 5)
 
     def test_the_clock_counts_only_what_the_command_can_have_written(self):
         for size, least, most in ((10, 0.9, 5), (100, 0, 0.9)):
