@@ -113,7 +113,7 @@ At teardown, at the time limit, on a stop and at such a rerun the owner ends the
 
 `stopped_unproven` is also what remains when the owner itself was killed. When a process cannot be ended (another user's, for example), AJX says so with its number, keeps the workspace, and tries again at the next run.
 
-A background service that the worker started counts as the worker's: a build daemon, `gpg-agent`, an `ssh` control master, a new `tmux` server (also when you attached to it since). One that ran before is never touched. What another service starts on request is not a descendant and is not ended: `docker run -d`, `systemd-run`, `at`, `launchctl`, a window in a `tmux` server that ran before. End those in `[[teardown]]`.
+A background service that the worker started counts as the worker's: a build daemon, `gpg-agent`, an `ssh` control master, a new `tmux` server (also when you attached to it since). One that ran before is never touched. What another service starts on request is not a descendant and is not ended: `docker run -d`, `systemd-run`, `at`, `launchctl`, a window in a `tmux` server that ran before. End those in `[[teardown]]`. The same holds for a Python plugin that starts a process by itself and not with `self.run(...)`.
 
 ### Host commands
 

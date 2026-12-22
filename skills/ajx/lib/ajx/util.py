@@ -219,11 +219,14 @@ def _run_owned(argv, cwd, out_path, err_path, timeout, env, stdin_data, grace, r
                     timed_out = True
                     break
                 time.sleep(0.02)
-            if timed_out:
+        except BaseException as stopped:
+            try:
                 worker.stop()
-        except BaseException:
-            worker.stop()
+            except worker_owner.WorkerStopError as exc:  # the stop itself must not be lost; the runner tries again
+                stopped.add_note(str(exc))
             raise
+        if timed_out:
+            worker.stop()
         cap.reader.join(grace)  # a server left for the checks can hold the output open
     return {"exit_code": -signal.SIGKILL if timed_out else done["exit_code"], "timed_out": timed_out,
             "pid": worker.pid, "worker_pid": worker.worker_pid, "process_record": str(record),
@@ -430,7 +433,12 @@ def _noted_stops():
                 if callable(handler) or handler is signal.SIG_DFL:  # an ignored signal stays ignored
                     replaced[sig] = handler
                     signal.signal(sig, noting(handler))
-        yield raise_noted
+        try:
+            yield raise_noted
+        except Exception as failed:
+            if noted:  # a failure on the way out must not hide the stop
+                raise noted[0] from failed
+            raise
     finally:
         if replaced:
             # Held back until every handler is back, so a stop cannot cut this short. Each step runs once.

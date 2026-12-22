@@ -22,13 +22,14 @@ import (
 // that moved to a session of their own. The Python CLI has the same owner
 // (skills/ajx/lib/ajx/worker_owner.py).
 //
-// Nothing is signalled that is not surely a descendant. On Linux the owner is
+// Only descendants are signalled. On Linux the owner is
 // the family's "child subreaper": when a process ends, the kernel makes its
 // children the owner's own. The owner signals only its own children that it
 // has not collected yet, and their groups; such a pid cannot be reused. When
 // the kernel says that no child is left, no descendant is left, and only that
 // is recorded as confirmed. Elsewhere the owner follows parent links while
-// the worker runs and remembers (pid, start time); a process that left the
+// the worker runs, remembers (pid, start time) and looks again right before
+// each signal; a process that left the
 // family between two looks is missed, so that result is never "confirmed".
 
 const (
@@ -104,6 +105,7 @@ func psTable() ([]procRow, error) {
 	defer cancel()
 	cmd := exec.CommandContext(ctx, "/bin/ps", "-axo", "pid=,ppid=,pgid=,stat=,lstart=")
 	cmd.Env = []string{"PATH=/usr/bin:/bin", "LC_ALL=C"}
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true} // a worker's `kill 0` must not hit it
 	data, err := cmd.Output()
 	if err != nil {
 		return nil, err
@@ -396,7 +398,11 @@ func (f *family) endKnown() ([]int, error) {
 		force := time.Since(begun) >= familyAsk
 		live, err := f.look() // a fresh look before every signal: same pid, same start time
 		if err != nil {
-			return nil, err
+			if time.Since(begun) >= familyAsk+familyForce {
+				return nil, err
+			}
+			time.Sleep(50 * time.Millisecond)
+			continue
 		}
 		if len(live) == 0 {
 			return nil, nil

@@ -3,7 +3,7 @@
 The same launch record (execute.process.json) and the same messages as the Go CLI (internal/util/proc.go
 and family.go), so either CLI can stop what the other one started, also after `kill -9` of ajx.
 
-ajx never signals a process it cannot prove to be a descendant of this worker. It signals nothing
+Only descendants of this worker are signalled, and none by a number read from disk. ajx signals nothing
 itself: it asks the owner, through a private socket and with a random token. The owner knows the
 descendants in one of two ways:
 
@@ -11,7 +11,8 @@ descendants in one of two ways:
   fork, nohup), the kernel makes it a child of the owner when its parent ends. The owner signals only
   its own children that it has not collected yet, and their groups: such a pid cannot be reused. When
   the kernel says that no child is left, no descendant is left. Only this counts as confirmed.
-- Elsewhere: it follows the parent links while the worker runs and remembers (pid, start time). A
+- Elsewhere: it follows the parent links while the worker runs, remembers (pid, start time) and looks
+  again right before each signal. A
   process that left the family between two looks is missed, so the result is never "confirmed".
 
 Run as a script this file is the owner. It is started with `python -I`, so it imports only the standard
@@ -92,7 +93,8 @@ def _ps_table():
     """{pid: (parent, group, state, start time)} from ps; the ps process itself is left out."""
     ps = subprocess.Popen(["/bin/ps", "-axo", "pid=,ppid=,pgid=,stat=,lstart="], stdin=subprocess.DEVNULL,
                           stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
-                          env={"PATH": "/usr/bin:/bin", "LC_ALL": "C"})
+                          env={"PATH": "/usr/bin:/bin", "LC_ALL": "C"},
+                          start_new_session=True)  # a worker's `kill 0` must not hit it
     try:
         out = ps.communicate(timeout=5)[0].decode("utf-8", "replace")
     except BaseException:
@@ -277,7 +279,13 @@ class _Family:
         while True:
             self.collect()
             force = time.monotonic() >= begun + ASK_SECONDS
-            live = self.look()  # a fresh look before every signal: same pid, same start time
+            try:
+                live = self.look()  # a fresh look before every signal: same pid, same start time
+            except (OSError, subprocess.SubprocessError):
+                if time.monotonic() >= begun + ASK_SECONDS + FORCE_SECONDS:
+                    raise
+                time.sleep(0.05)
+                continue
             if not live:
                 return []
             if time.monotonic() >= begun + ASK_SECONDS + FORCE_SECONDS:
@@ -323,10 +331,10 @@ def _serve(spec):
     server.bind(spec["socket"])
     server.listen(8)
     started_at, proc, reported, began = None, None, False, time.monotonic()
+    unwritten = None  # the worker's result until it is on disk: a full disk must not end the owner
 
     def result(**fields):
-        _write_json(os.path.join(control, "result.json"),
-                    {"started_at": started_at, "stopped_at": _stamp(), "worker_pid": 0, **fields})
+        return {"started_at": started_at, "stopped_at": _stamp(), "worker_pid": 0, **fields}
 
     while True:
         watch = [server, wake_read] + ([family.forks] if family.forks is not None else [])
@@ -340,13 +348,19 @@ def _serve(spec):
             family.collect()
             if family.code is not None and not reported:
                 reported = True
-                result(exit_code=family.code, worker_pid=proc.pid)
+                unwritten = result(exit_code=family.code, worker_pid=proc.pid)
             forked = family.forks is not None and family.forks in ready and bool(family.forks.control(None, 64, 0))
             family.follow(forked)
             if forked:
                 time.sleep(0.05)  # a build forks a lot: look at most about ten times a second
         elif started_at is None and time.monotonic() > began + IDLE_SECONDS:
             return  # ajx went away before it let the worker start
+        if unwritten:
+            try:
+                _write_json(os.path.join(control, "result.json"), unwritten)
+                unwritten = None
+            except OSError:
+                pass  # tried again at the next turn
         if server not in ready:
             continue
         client, _ = server.accept()
@@ -358,7 +372,7 @@ def _serve(spec):
                 if not isinstance(request, dict) or not secrets.compare_digest(str(request.get("token")), spec["token"]):
                     raise ValueError
                 action = request.get("action")
-            except (OSError, ValueError):
+            except (OSError, ValueError, TypeError):
                 reply["error"] = "worker control identity rejected"
             else:
                 if action not in ("status", "start", "stop"):
@@ -372,7 +386,7 @@ def _serve(spec):
                     family.worker = proc.pid
                     family.next_look = 0.0
                 except (OSError, ValueError) as exc:
-                    result(exit_code=-1, error=f"{type(exc).__name__}: {exc}", errno=getattr(exc, "errno", None))
+                    unwritten = result(exit_code=-1, error=f"{type(exc).__name__}: {exc}", errno=getattr(exc, "errno", None))
                 quiet = os.open(os.devnull, os.O_RDWR)  # the owner must not hold the worker's output open
                 for fd in (0, 1, 2):
                     os.dup2(quiet, fd)
@@ -382,7 +396,10 @@ def _serve(spec):
             except OSError:
                 pass
         if action == "stop" and family.end():
-            _write_json(os.path.join(control, "ended.json"), {"descendants": "none" if family.whole else "unproven"})
+            try:
+                _write_json(os.path.join(control, "ended.json"), {"descendants": "none" if family.whole else "unproven"})
+            except OSError:
+                pass  # ajx then says "not proven"
             return
 
 
@@ -445,6 +462,10 @@ def _remove_control(record):
         os.close(fd)
 
 
+def _way_out(path, when):
+    return f'{when} (a restart, a new container), set "stopped" to true in {path} and run again'
+
+
 def stop_recorded(path):
     """Ask the recorded owner to end the worker and everything it started, and wait until that is done.
 
@@ -452,15 +473,15 @@ def stop_recorded(path):
     worker's own group ended. Raises WorkerStopError when it may still run; nothing was signalled then
     that is not surely the worker's."""
     record = _read_record(path)
-    if record.get("stopped"):
+    if record.get("stopped") is True:
         return record.get("descendants") == "none"
     host = socket.gethostname()
     if not host or record.get("host") != host:
         try:  # a machine can get a new name: an owner that answers with our token is here all the same
             _call(record, "status", time.monotonic() + 2)
         except (OSError, ValueError, WorkerStopError):
-            raise WorkerStopError("worker launch host is missing or differs from this host; cleanup is "
-                                  "unconfirmed") from None
+            raise WorkerStopError("worker launch host is missing or differs from this host; cleanup is unconfirmed. "
+                                  f"{_way_out(path, 'If that machine or container is gone')}") from None
     deadline = time.monotonic() + 5  # a fresh owner needs a moment before it listens
     reached = asked = False
     while True:
@@ -475,6 +496,8 @@ def stop_recorded(path):
                 asked, deadline = True, time.monotonic() + ASK_SECONDS + FORCE_SECONDS + 4
             except (OSError, ValueError):
                 pass
+        if str(path) in _OWNERS:
+            _OWNERS[str(path)].poll()  # collected, so that an ended owner does not look like a live group
         if record["pid"] > 1 and not group_active(record["pid"]):
             ended = {}
             if reached:
@@ -494,8 +517,8 @@ def stop_recorded(path):
             if record["pid"] <= 1:
                 raise WorkerStopError("worker launch was not acknowledged; cannot establish whether its owner stopped")
             if not asked:
-                raise WorkerStopError("worker owner is unreachable and its group is still active; "
-                                      "no process was signaled")
+                raise WorkerStopError("worker owner is unreachable and its group is still active; no process was "
+                                      f"signaled. {_way_out(path, 'If pid %d is not the worker' % record['pid'])}")
             try:
                 left = [pid for pid in _call(record, "status", time.monotonic() + 2).get("left") or [] if pid]
             except (OSError, ValueError, WorkerStopError):
@@ -550,7 +573,10 @@ class OwnedWorker:
                     time.sleep(0.01)
         except BaseException:
             if launched:
-                self.stop()
+                try:
+                    self.stop()
+                except WorkerStopError:
+                    pass  # the first problem counts; the record stays, and the runner tries again
             else:
                 self.record.update(stopped=True, descendants="none")  # nothing was started
                 try:

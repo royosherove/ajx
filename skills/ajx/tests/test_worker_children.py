@@ -157,6 +157,61 @@ class FamilyTest(unittest.TestCase):
                                60, record=record, reap_after_exit=False)
         self.assertEqual(result["exit_code"], 7)
 
+    def test_a_worker_that_signals_its_group_while_it_is_ended_saves_no_child(self):
+        for follow in (False, True):  # following needs ps, which that signal must not hit
+            with self.subTest(follow=follow), mock.patch.object(worker_owner, "FOLLOW", follow):
+                pids, record = self.tmp / f"g{follow}.pids", self.tmp / f"g{follow}.json"
+                self.addCleanup(_stop_own_file, pids)
+                self.records.append(record)
+                run_streaming(["sh", "-c", "trap 'while :; do kill 0; done' TERM; "
+                               f"'{sys.executable}' '{self.tmp}/family.py' stubborn '{pids}' 600 & sleep 600 & wait; wait"],
+                              self.tmp, self.tmp / "o", self.tmp / "e", 2, record=record)
+                self.assertEqual(len(_pids(pids)), 2)
+                self.assertEqual(_gone(_pids(pids), 1), [])
+
+    def test_a_stop_that_cannot_be_confirmed_at_once_is_still_a_stop(self):
+        real, tries = worker_owner.stop_recorded, []
+
+        def slow(path):
+            tries.append(path)
+            if len(tries) == 1:
+                raise worker_owner.WorkerStopError("not yet")
+            return real(path)
+
+        timer = threading.Timer(1.0, os.kill, (os.getpid(), signal.SIGINT))
+        self.addCleanup(timer.cancel)
+        previous = signal.signal(signal.SIGINT, signal.default_int_handler)
+        self.addCleanup(signal.signal, signal.SIGINT, previous)
+        timer.start()
+        with mock.patch.object(worker_owner, "stop_recorded", slow), self.assertRaises(KeyboardInterrupt):
+            self.start("session", then=600)
+        with mock.patch.object(worker_owner, "stop_recorded", slow):
+            worker_owner.stop_recorded(self.records[-1])
+
+    def test_a_result_that_cannot_be_written_at_first_is_not_lost(self):
+        record = self.tmp / "w.json"
+        self.records.append(record)
+        folder = []
+
+        def watch():
+            while not folder:
+                time.sleep(0.02)
+                try:
+                    folder.append(Path(read_json(record)["socket"]).parent)
+                except (TypeError, OSError, ValueError):
+                    pass
+            time.sleep(0.6)
+            folder[0].chmod(0o500)
+            time.sleep(1.5)
+            folder[0].chmod(0o700)
+
+        thread = threading.Thread(target=watch)
+        thread.start()
+        result = run_streaming(["sh", "-c", "sleep 1.2; exit 7"], self.tmp, self.tmp / "o", self.tmp / "e", 60, record=record,
+                               reap_after_exit=False)
+        thread.join()
+        self.assertEqual((result["exit_code"], result["timed_out"]), (7, False))
+
     def test_the_launch_is_like_a_plain_one(self):
         record = self.tmp / "l.json"
         self.records.append(record)

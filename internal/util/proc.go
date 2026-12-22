@@ -524,7 +524,8 @@ func StopRecordedProcess(path string) error {
 		_, err = processCall(rec, "status")
 	}
 	if err != nil || host == "" {
-		return errors.New("worker launch host is missing or differs from this host; cleanup is unconfirmed")
+		return errors.New("worker launch host is missing or differs from this host; cleanup is unconfirmed. " +
+			wayOut(path, "If that machine or container is gone"))
 	}
 	// A durable PID can precede the owner's listening socket. Cancellation
 	// during that window must wait for authenticated control, not abandon a
@@ -583,7 +584,8 @@ func StopRecordedProcess(path string) error {
 				return errors.New("worker launch was not acknowledged; cannot establish whether its owner stopped")
 			}
 			if !stopRequested {
-				return errors.New("worker owner is unreachable and its group is still active; no process was signaled")
+				return errors.New("worker owner is unreachable and its group is still active; no process was signaled. " +
+					wayOut(path, fmt.Sprintf("If pid %d is not the worker", rec.PID)))
 			}
 			var left []string
 			reply, _ := processCall(rec, "status")
@@ -599,6 +601,10 @@ func StopRecordedProcess(path string) error {
 		}
 		time.Sleep(25 * time.Millisecond)
 	}
+}
+
+func wayOut(path, when string) string {
+	return fmt.Sprintf(`%s (a restart, a new container), set "stopped" to true in %s and run again`, when, path)
 }
 
 func removeProcessControl(rec ProcessRecord) {
@@ -700,7 +706,10 @@ func serveRecordedProcess(socket, token string, argv []string, follow bool) {
 						go kin.watch(childEnded)
 						go func() {
 							code := <-kin.ended // the family collects the worker; exec's Wait must not
-							_ = writeProcessJSON(filepath.Join(control, "result.json"), processResult{ExitCode: code, PID: child.Process.Pid, StartedAt: began, StoppedAt: Now()})
+							result := processResult{ExitCode: code, PID: child.Process.Pid, StartedAt: began, StoppedAt: Now()}
+							for writeProcessJSON(filepath.Join(control, "result.json"), result) != nil {
+								time.Sleep(200 * time.Millisecond) // a full disk; ajx waits for this file
+							}
 						}()
 					}
 					// The owner must not keep the worker's output pipe open.
