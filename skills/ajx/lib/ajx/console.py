@@ -1187,10 +1187,10 @@ def _pending_start(entries, ready):
     return None
 
 
-def _process(trial, entries, job, out, ready, parallel=1):
+def _process(trial, entries, job, out, ready):
     lock = _lock(out)
     last_job = _last(entries, "job_started")
-    view = {"state": "idle", "stale_lock": bool(lock and lock["same_host"] and not lock["alive"]), "parallel": parallel,
+    view = {"state": "idle", "stale_lock": bool(lock and lock["same_host"] and not lock["alive"]),
             "log": (job or last_job or {}).get("log"), "log_tail": _log_tail(trial, (job or last_job or {}).get("log"))}
     if job:
         stop = _last(entries, "stop_requested")
@@ -1340,7 +1340,7 @@ def snapshot(trial, *, feed_limit=14, skip=()):
     journal_progress(trial, out, spec)
     entries, _ = read_entries(trial)
     output = _output(spec, out, runs)
-    process = _process(trial, entries, job, out, ready, int(((spec or {}).get("trial") or {}).get("parallel") or 1))
+    process = _process(trial, entries, job, out, ready)
     started = any(r["has_state"] for r in runs)
     lock_reason = ("Locked while a run or command is in progress." if job else
                    "This output folder already holds attempts of this task. Use a fresh output folder to change "
@@ -1670,10 +1670,7 @@ def stop(trial, actor):
     if last and int(last.get("pid") or 0) == pid and last.get("job_n") == job.get("n"):
         raise Conflict("already stopping: AJX is stopping the worker and cleaning up, and a second signal could cut "
                        "that cleanup short")
-    if job.get("job") == "run" and int(((spec or {}).get("trial") or {}).get("parallel") or 1) > 1:
-        raise ConsoleError("Stop is unavailable when trial.parallel is above 1: AJX would stop only after every "
-                           "running attempt ends, which can take until their time limits")
-    # SIGINT takes the runner's handled interruption: stop the worker, tear down, release, archive.
+    # SIGINT takes the runner's handled interruption: stop every running worker, tear down, release, archive.
     try:
         os.kill(pid, signal.SIGINT)
     except ProcessLookupError:
@@ -2197,7 +2194,8 @@ def _handler(app):
                 app.background(run_start)
                 return 202, {"ok": True}
             if path == "/api/stop":
-                return 200, stop(t, "user")
+                with app.lock:  # of two Stops at once the second is refused: its signal could cut the cleanup short
+                    return 200, stop(t, "user")
             if path in ("/api/again", "/api/restart"):
                 return self._again(t, path, body)
             if path == "/api/shutdown":

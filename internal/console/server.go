@@ -287,6 +287,9 @@ func (a *app) route(method, path string, body M, raw []byte) (int, any, error) {
 		})
 		return 202, M{"ok": true}, nil
 	case "/api/stop":
+		// One at a time: of two Stops at once the second is refused, for its signal could cut the cleanup short.
+		a.lock.Lock()
+		defer a.lock.Unlock()
 		res, err := Stop(t, "user")
 		return 200, res, err
 	case "/api/again", "/api/restart":

@@ -1007,25 +1007,40 @@ func TestAReusedPidIsNeverTreatedAsTheRun(t *testing.T) {
 	}
 }
 
-func TestStopIsRefusedForParallelRuns(t *testing.T) {
-	d := newDemo(t, "0")
-	d.set("trial", "parallel", 2, 0)
-	// Set argv[0] directly: /bin/sh need not support `exec -a`, and a
-	// wrapper that execs sleep loses the command line this test needs.
-	sleeper := exec.Command("sleep", "60")
-	sleeper.Args[0] = "ajx run x"
-	if err := sleeper.Start(); err != nil {
-		t.Fatal(err)
+// The page stops a run with parallel above 1 like any other, and of several Stops at once only one
+// signal reaches the run: a second one would cut the cleanup short. (The runner of this package's
+// tests goes through the attempts in turn; internal/parity stops real parallel runs.)
+func TestStopTakesAParallelRunAndSignalsItOnce(t *testing.T) {
+	ts := newTestServer(t, "8")
+	ts.set("trial", "parallel", 2, 0)
+	ts.set("trial", "repetitions", 2, 0)
+	if status, _, raw := ts.request("/api/start", M{"plan": util.Get(ts.state(), "plan", "sha")}, true, nil); status != 202 {
+		t.Fatalf("start %d %s", status, raw)
 	}
-	t.Cleanup(func() { _ = sleeper.Process.Kill(); _ = sleeper.Wait() })
-	until(t, 5*time.Second, func() bool { return isAjx(sleeper.Process.Pid, "run") == 1 })
-	record(d.trial, "user", "job_started", M{"job": "run", "pid": sleeper.Process.Pid, "host": hostname(),
-		"command": "ajx run", "log": "none.log"})
-	if got := util.Get(d.snap(), "process", "state"); got != "running" {
-		t.Fatalf("state %v", got)
+	until(t, 60*time.Second, func() bool {
+		return util.Get(util.Maps(ts.state()["runs"])[0], "execute", "status") == "running"
+	})
+	statuses := make(chan int, 4)
+	for range cap(statuses) {
+		go func() {
+			status, _, _ := ts.request("/api/stop", M{}, true, nil)
+			statuses <- status
+		}()
 	}
-	if _, err := Stop(d.trial, "user"); err == nil || !strings.Contains(err.Error(), "parallel") {
-		t.Fatalf("stop: %v", err)
+	count := map[int]int{}
+	for range cap(statuses) {
+		count[<-statuses]++
+	}
+	if count[200] != 1 || count[409] != 3 {
+		t.Fatalf("stops %v", count)
+	}
+	until(t, 30*time.Second, func() bool { return util.Get(ts.state(), "process", "state") == "idle" })
+	st := readMap(filepath.Join(ts.out(), "runs", "demo-r1", "state.json"))
+	if util.Get(st, "stages", "execute", "status") != "interrupted" {
+		t.Fatalf("state %v", st["stages"])
+	}
+	if exists(filepath.Join(ts.out(), "runs", "demo-r2", "state.json")) || exists(filepath.Join(ts.out(), ".lock")) {
+		t.Fatal("a second attempt started, or the lock was left behind")
 	}
 }
 
