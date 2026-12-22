@@ -873,6 +873,8 @@ def _tail_noted(argv, cwd, timeout, env, watch, raise_noted):
             left_of = piece.clock(1, PIPE_BYTES if result["exit_code"] is not None else -1)
             while thread.is_alive() and left_of() > 0:
                 thread.join(0.1)
+                if result["exit_code"] is not None:
+                    raise_noted()  # the search can take long
         for stream in (proc.stdout, proc.stderr):
             if not any(t.is_alive() for t in readers):
                 stream.close()

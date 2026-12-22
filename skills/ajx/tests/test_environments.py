@@ -1220,6 +1220,16 @@ class ContainerEnvironmentTest(TempTest):
 
 
 class PoolThreadStopTest(unittest.TestCase):
+    def test_a_stop_ends_the_wait_for_a_slow_search_of_the_output(self):
+        def slow(_):
+            threading.Timer(0.5, os.kill, (os.getpid(), signal.SIGINT)).start()
+            time.sleep(6)
+
+        begin = time.monotonic()
+        with self.assertRaises(KeyboardInterrupt):
+            envmod._tail_process(["echo", "x"], "/", 60, dict(os.environ), slow)
+        self.assertLess(time.monotonic() - begin, 4)
+
     def test_a_stop_ends_a_container_command_of_a_parallel_run(self):
         """A signal reaches the main thread only; request_stop() passes it on. A command that starts after
         the stop is cleanup and runs to its end."""

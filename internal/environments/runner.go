@@ -1833,6 +1833,9 @@ func (r *EnvironmentRunner) Abort(ctx *plugin.Ctx) util.M {
 }
 
 func (r *EnvironmentRunner) stopWorkers(ctx *plugin.Ctx) (util.M, util.M, error) {
+	shielded := r.shielded
+	r.shielded = true // a terminal's Ctrl-C reaches ajx only
+	defer func() { r.shielded = shielded }()
 	handle, err := r.handle(ctx, true)
 	if err != nil {
 		return nil, nil, err

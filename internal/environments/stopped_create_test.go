@@ -188,7 +188,7 @@ func TestAStopDoesNotCutTheCommandThatEndsTheWorkers(t *testing.T) {
 	r.docker = func(args []string, handle util.M, timeout float64) (DockerResult, error) {
 		if args[0] == "exec" {
 			stop()
-			if r.stop != nil {
+			if r.stop != nil || !r.shielded {
 				t.Error("a stop can cut it")
 			}
 		}
