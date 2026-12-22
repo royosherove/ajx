@@ -5,6 +5,8 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -80,5 +82,32 @@ func TestAbortAfterAStopIsShort(t *testing.T) {
 	stop()
 	if r.Abort(ctx); r.hurried != hurriedDocker {
 		t.Fatalf("hurried %v", r.hurried)
+	}
+}
+
+// A terminal's Ctrl-C can hit a docker command before it has its own session.
+// During a clean-up it is then asked again, or the container would stay.
+func TestADockerCommandCutBeforeItHadItsOwnSessionIsAskedAgain(t *testing.T) {
+	tr := newTemp(t)
+	r := newFakeDocker().runner(t, containerProfile(t, tr.base, nil))
+	at := func(name string) string { return filepath.Join(tr.root, name) }
+	script := "#!/bin/sh\necho x >> '" + at("asked") + "'\n[ -e '" + at("once") + "' ] || { : > '" + at("once") + "'; kill -INT $$; }\necho removed\n"
+	if err := os.WriteFile(at("docker"), []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	r.SetDocker(at("docker"), nil)
+	if got, err := r.docker([]string{"container", "rm"}, nil, 30); err != nil || got.Code != -int(syscall.SIGINT) {
+		t.Fatalf("not a clean-up: %+v %v", got, err)
+	}
+	for _, name := range []string{"asked", "once"} {
+		if err := os.Remove(at(name)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	r.Hurry()
+	got, err := r.docker([]string{"container", "rm"}, nil, 30)
+	asked, _ := os.ReadFile(at("asked"))
+	if err != nil || got.Code != 0 || got.Stdout != "removed\n" || strings.Count(string(asked), "x") != 2 {
+		t.Fatalf("%+v %v, asked %q", got, err, asked)
 	}
 }

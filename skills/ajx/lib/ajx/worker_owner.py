@@ -66,6 +66,24 @@ def _write_json(path, value):
         raise
 
 
+def collect(process):
+    """Wait for an ended or killed child and return its exit code, for a clean-up after a stop.
+
+    Not process.wait(): a Ctrl-C that lands inside subprocess just after that took its lock leaves the lock
+    taken, and the next wait() hangs for ever. Only for a child that no other thread waits for."""
+    while process.returncode is None:
+        try:
+            pid, status = os.waitpid(process.pid, os.WNOHANG)
+        except ChildProcessError:  # collected in the moment of the stop: its code is lost, as in subprocess
+            process.returncode = 0
+            break
+        if pid:
+            process.returncode = os.waitstatus_to_exitcode(status)
+        else:
+            time.sleep(0.005)
+    return process.returncode
+
+
 def _stamp():
     return time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime(now := time.time())) + f".{int(now * 1000) % 1000:03d}Z"
 
@@ -103,7 +121,7 @@ def _ps_table():
         out = ps.communicate(timeout=5)[0].decode("utf-8", "replace")
     except BaseException:
         ps.kill()
-        ps.wait()
+        collect(ps)
         raise
     if ps.returncode:
         raise OSError("ps failed")
@@ -769,7 +787,7 @@ def stop_recorded(path, ask=ASK_SECONDS):
             _write_json(path, record)
             if own:
                 del _OWNERS[record["socket"]]
-                own.process.wait()  # its group has no live member: this only collects it
+                collect(own.process)  # its group has no live member: this only collects it
                 own.close()
             if reached or ended:
                 _remove_control(record)

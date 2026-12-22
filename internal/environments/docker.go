@@ -107,7 +107,11 @@ func (r *EnvironmentRunner) realDocker(args []string, handle util.M, timeout flo
 	}
 	defer cancel()
 	begin := time.Now()
-	result, err := runManagement(stop, argv, env, timeout, args[0], r.shielded || making)
+	shielded := r.shielded || making
+	result, err := runManagement(stop, argv, env, timeout, args[0], shielded)
+	for tries := 1; tries < 3 && err == nil && shielded && cutByTerminal(result.Code); tries++ {
+		result, err = runManagement(stop, argv, env, timeout, args[0], shielded)
+	}
 	if err != nil && limit > 0 && timeout >= limit { // not a command with a shorter limit of its own
 		r.hurried = silentDocker
 	} else if util.Interrupted(err) && time.Since(begin) >= silentDocker*time.Second {
@@ -144,6 +148,12 @@ const (
 	createGrace  = 3 * time.Second // what a stop leaves the command that makes the container
 	lateCreate   = 30              // the seconds in which a rerun looks for a container that Docker may still make
 )
+
+// cutByTerminal: a terminal's Ctrl-C can hit the new process before that has
+// its own session; docker did not run then.
+func cutByTerminal(code int) bool {
+	return code == -int(syscall.SIGINT) || code == -int(syscall.SIGTERM) || code == -int(syscall.SIGHUP)
+}
 
 func runManagement(stop context.Context, argv []string, env map[string]string, timeout float64, verb string, shielded bool) (DockerResult, error) {
 	if stop == nil {

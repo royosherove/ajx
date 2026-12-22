@@ -118,6 +118,7 @@ from pathlib import Path, PurePosixPath
 
 from .base import Runner
 from .util import PIPE_BYTES, _Tail, check_stop, env_name_matches, noted_stops, now, stop_pressed
+from .worker_owner import collect
 
 
 _NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,63}\Z")
@@ -799,6 +800,7 @@ def _run_docker(argv, *, timeout, grace, watch, **kwargs):
                 raise
             finally:
                 proc.kill()
+                collect(proc)
     except KeyboardInterrupt as stop:
         stop.answered = proc is not None and proc.returncode is not None and proc.returncode >= 0
         raise
@@ -867,7 +869,7 @@ def _tail_noted(argv, cwd, timeout, env, watch, raise_noted):
             os.killpg(proc.pid, signal.SIGKILL)
         except (ProcessLookupError, PermissionError):
             pass
-        proc.wait()
+        collect(proc)
         for thread in readers:
             # Stopped or out of time: do not wait for the search as well.
             left_of = piece.clock(1, PIPE_BYTES if result["exit_code"] is not None else -1)
@@ -1105,8 +1107,12 @@ class EnvironmentRunner(Runner):
         making = self._making and args[0] == "run"
         begin = time.monotonic()
         try:
-            proc = _run_docker(self._docker_prefix(ctx, handle) + list(args), env=env, timeout=timeout,
-                               grace=_CREATE_GRACE if making else 0, watch=not self._shielded)
+            for tries in range(3):
+                proc = _run_docker(self._docker_prefix(ctx, handle) + list(args), env=env, timeout=timeout,
+                                   grace=_CREATE_GRACE if making else 0, watch=not self._shielded)
+                # A Ctrl-C can hit the new process before that has its own session; docker did not run then.
+                if not self._shielded or -proc.returncode not in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
+                    break
         except KeyboardInterrupt as stop:
             if making and getattr(stop, "answered", False):
                 self._unanswered = False

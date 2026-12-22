@@ -601,18 +601,23 @@ def _drained(readers, end, check):
 
 
 @contextmanager
-def noted_stops():
+def noted_stops(gate=None):
     """While a command runs in the main thread, a stop signal is only noted, and the caller raises it
     at a point of its own with the function this gives. An exception raised by a handler can land
     inside Popen and lose the process it just made, or in a weakref callback, where Python drops it.
     TERM and HUP left at their default (ajx doctor) are noted too: the command is in a session of its
     own and would outlive ajx. The exit code stays the signal's. A noted stop wins over an error of the
-    block, which can come just after it (a time limit, a program that does not start)."""
+    block, which can come just after it (a time limit, a program that does not start).
+    While `gate.open` is true, a stop is raised where it lands, as without this."""
     noted, replaced, failed = [], {}, None
     main = threading.current_thread() is threading.main_thread()
 
     def noting(handler):
         def note(signum, frame):
+            if gate and gate.open:
+                if handler is signal.SIG_DFL:
+                    raise SystemExit(128 + signum)
+                return handler(signum, frame)
             try:
                 if handler is signal.SIG_DFL:
                     raise SystemExit(128 + signum)

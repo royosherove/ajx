@@ -20,7 +20,7 @@ from unittest import mock
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import _guard  # noqa: E402,F401
 
-from ajx import util  # noqa: E402
+from ajx import environments, outsearch, util, worker_owner  # noqa: E402
 from ajx.util import run_streaming  # noqa: E402
 
 AJX = Path(__file__).resolve().parents[1] / "bin" / "ajx"
@@ -297,6 +297,84 @@ class StreamingNeverWaitsForEverTest(unittest.TestCase):
     def test_a_last_line_without_an_end_is_recorded_while_a_child_holds_the_output(self):
         self.stream("holder-no-end", timeout=300, grace=0.3, reap_after_exit=False)
         self.assertEqual(self.lines(), ["one", "no end"])
+
+
+class StopInsideSubprocessTest(unittest.TestCase):
+    """A Ctrl-C can land just after Popen took its own lock, which then stays taken. Every later wait() of that
+    process would hang for ever; ajx's clean-up must not."""
+
+    def setUp(self):
+        test, self.fired = self, 0
+
+        class Lock:
+            def __init__(self, real):
+                self.real, self.release = real, real.release
+
+            def acquire(self, blocking=True):
+                got = self.real.acquire(blocking, -1 if not blocking else 20)
+                if not blocking and got and not test.fired:
+                    test.fired += 1
+                    raise KeyboardInterrupt
+                return got
+
+            def __enter__(self):
+                test.assertTrue(self.acquire(), "waits for ever for the lock")
+
+            def __exit__(self, *_):
+                self.release()
+
+        class Popen(subprocess.Popen):
+            def __init__(self, *args, **kwargs):
+                super().__init__(*args, **kwargs)
+                self._waitpid_lock = Lock(self._waitpid_lock)
+
+        self.enterContext(mock.patch.object(subprocess, "Popen", Popen))
+        self.addCleanup(lambda: self.assertEqual(self.fired, 1, "the stop never landed: this test proves nothing"))
+
+    def in_time(self, fn, *args):
+        """fn in a thread of its own, so that a hang fails the test."""
+        ended = []
+        thread = threading.Thread(target=lambda: ended.append(fn(*args)), daemon=True)
+        thread.start()
+        thread.join(15)
+        self.assertTrue(ended, "hangs")
+
+    def test_a_command_of_an_environment(self):
+        def run():
+            with self.assertRaises(KeyboardInterrupt):
+                environments._tail_process(["/bin/sh", "-c", "sleep 60"], "/", 30, dict(os.environ))
+            return True
+        self.in_time(run)
+
+    def test_a_search_in_the_output(self):
+        def run():
+            with self.assertRaises(KeyboardInterrupt), outsearch.OutputSearch("(a+)+b", 9) as search:
+                search.feed(b"a" * 9000)
+                search.found()
+            return True
+        self.in_time(run)
+
+    def test_a_stop_just_after_the_search_took_its_own_lock(self):
+        self.fired = 1  # the other lock is not meant here
+
+        def run():
+            with self.assertRaises(KeyboardInterrupt), outsearch.OutputSearch("(a+)+b", 9) as search:
+                real = search.busy
+                search.busy = mock.MagicMock(wraps=real, __enter__=lambda _: real.__enter__())
+                search.busy.acquire.side_effect = [KeyboardInterrupt, False]
+                real.acquire()  # it was taken when the stop landed
+                search.found()
+            return True
+        self.in_time(run)
+
+    def test_the_owner_of_a_worker(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            record = Path(tmp) / "execute.process.json"
+            run_streaming(["/bin/sh", "-c", "true"], tmp, Path(tmp) / "out", Path(tmp) / "err", 30, record=record)
+            with self.assertRaises(KeyboardInterrupt):
+                worker_owner.stop_recorded(record)
+            self.in_time(lambda: worker_owner.stop_recorded(record) in (True, False))
+            self.assertTrue(json.loads(record.read_text())["stopped"])
 
 
 class LateLimitTest(unittest.TestCase):
