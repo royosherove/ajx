@@ -44,7 +44,7 @@ from pathlib import Path
 from . import agent_configuration, envcheck, plugins, reporter, render, spec as specmod
 from .evidence import assign_ids, build_digest, isolation_scan, measure_run
 from .util import (check_stop, clear_stop, context_shell, kill_group, now, read_json, request_stop, run_shell,
-                   sha256_bytes, skill_fingerprint, stop_requested, write_json)
+                   sha256_bytes, skill_fingerprint, stop_requested, stop_waits, write_json)
 
 STAGES = ("prepare", "execute", "verify", "teardown", "normalize", "narrate", "release", "extract",
           "measure", "render", "archive")
@@ -772,7 +772,8 @@ class Run:
                 write_json(self.run_dir / "teardown.json", results)
             self.save()
         try:
-            ran = self._teardown_commands(ctx, results)
+            with stop_waits():
+                ran = self._teardown_commands(ctx, results)
         except KeyboardInterrupt:
             if self.spec["teardown"]:
                 self.log(f"[{self.run_id}] teardown unfinished: it was interrupted and a rerun does not repeat "

@@ -184,11 +184,16 @@ class OnlyItsOwnGroup(ShellTimeoutCase):
     def test_no_signal_once_the_shell_is_collected(self):
         # A collected pid can be handed to another process: a stop that comes then sends nothing.
         def attempt():
-            threading.Timer(0.1, util.request_stop).start()
             with self.assertRaises(KeyboardInterrupt):
                 run_shell("kill -INT $$", self.tmp, timeout=30)
 
-        with mock.patch.object(util.os, "killpg") as killpg:
+        real = time.sleep  # run_shell first sleeps after it collected this command
+
+        def nap(seconds):
+            util.request_stop()
+            real(seconds)
+
+        with mock.patch.object(util.os, "killpg") as killpg, mock.patch.object(util.time, "sleep", side_effect=nap):
             thread = threading.Thread(target=attempt)
             thread.start()
             thread.join(30)
@@ -392,7 +397,7 @@ class CancelLeavesNothing(ShellTimeoutCase):
         thread.join(30)
         self.assertEqual(seen, ["cleaned\n", "stopped"])
 
-    def _parallel_run_stopped(self, sig, worker="true", check="true", setup="true"):
+    def _parallel_run_stopped(self, sig, worker="true", check="true", setup="true", teardown="sleep 0.5"):
         """A real `ajx run` with two attempts at once, stopped by one signal when both long commands
         run. They end at once with their children, and each attempt's teardown runs to its end."""
         tmp = Path(tempfile.mkdtemp(dir=self.tmp))
@@ -414,7 +419,7 @@ timeout = 120
 run = """{check}"""
 timeout = 120
 [[teardown]]
-run = "sleep 0.5; echo cleaned >> {tmp}/cleaned"
+run = """{teardown}; echo cleaned >> {tmp}/cleaned"""
 [[cells]]
 id = "s"
 harness = "quick"
@@ -445,6 +450,30 @@ harness = "quick"
             for kind in ("setup", "check"):
                 with self.subTest(sig=sig, kind=kind):
                     self._parallel_run_stopped(sig, **{kind: nap})
+
+    def test_a_stop_during_the_teardown_of_a_parallel_run_lets_it_finish(self):
+        for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
+            with self.subTest(sig=sig):
+                self._parallel_run_stopped(sig, teardown="sh -c 'echo $$ >> @PIDS@; exec sleep 2' | cat")
+
+    def test_every_handler_is_put_back_when_a_stop_lands_in_between(self):
+        def stop(signum, frame):
+            raise KeyboardInterrupt
+
+        sigs = (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)
+        for sig in sigs:
+            self.addCleanup(signal.signal, sig, signal.signal(sig, stop))
+        real = signal.signal
+
+        def put_back(sig, handler):
+            real(sig, handler)
+            if handler is stop:
+                os.kill(os.getpid(), sig)
+                time.sleep(0.01)
+
+        with mock.patch.object(util.signal, "signal", side_effect=put_back), self.assertRaises(KeyboardInterrupt):
+            run_shell("true", self.tmp)
+        self.assertEqual([signal.getsignal(sig) for sig in sigs], [stop] * 3)
 
     def test_a_parallel_run_stopped_during_the_worker_cleans_up(self):
         self._parallel_run_stopped(signal.SIGTERM, worker=f"echo $$ >> @PIDS@; exec {NAP}")

@@ -149,10 +149,20 @@ def check_stop():
     """Raise KeyboardInterrupt once in a pool thread after request_stop(), as a signal does in the
     main thread, so a parallel attempt takes the same interruption path as a single one. Once only:
     the cleanup that follows must run."""
-    if (_stop.is_set() and not getattr(_stop_taken, "done", False)
+    if (_stop.is_set() and not getattr(_stop_taken, "done", False) and not getattr(_stop_taken, "waits", False)
             and threading.current_thread() is not threading.main_thread()):
         _stop_taken.done = True
         raise KeyboardInterrupt("stop requested")
+
+
+@contextmanager
+def stop_waits():
+    """In a pool thread check_stop() raises only after this block: a cleanup that began runs to its end."""
+    _stop_taken.waits = True
+    try:
+        yield
+    finally:
+        _stop_taken.waits = False
 
 
 def run_streaming(argv, cwd, out_path, err_path, timeout, env=None, stdin_data=None, grace=3.0,
@@ -337,8 +347,13 @@ def _noted_stops():
                     signal.signal(sig, noting(handler))
         yield raise_noted
     finally:
-        for sig, handler in replaced.items():
-            signal.signal(sig, handler)
+        while replaced:
+            try:
+                sig = next(iter(replaced))
+                signal.signal(sig, replaced[sig])
+                del replaced[sig]
+            except BaseException as stop:  # noqa: BLE001  (a stop on a handler that is back already)
+                noted.append(stop)
     raise_noted()
 
 
