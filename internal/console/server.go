@@ -670,7 +670,8 @@ type server struct {
 	once sync.Once
 }
 
-func newServer(trial string, port int, idle time.Duration) (*server, error) {
+// foreground: it holds a terminal (`console open --foreground`); server.json says so.
+func newServer(trial string, port int, idle time.Duration, foreground bool) (*server, error) {
 	trial, err := TrialFile(trial)
 	if err != nil {
 		return nil, err
@@ -691,6 +692,9 @@ func newServer(trial string, port int, idle time.Duration) (*server, error) {
 	a.shutdown = s.shutdown
 	link := fmt.Sprintf("http://127.0.0.1:%d/#token=%s", a.port, a.token)
 	s.info = M{"pid": os.Getpid(), "port": a.port, "token": a.token, "url": link, "started_at": util.Now(), "trial": trial}
+	if foreground {
+		s.info["foreground"] = true
+	}
 	if err := writePrivate(serverPath(trial), s.info); err != nil {
 		ln.Close()
 		return nil, err
@@ -747,7 +751,7 @@ func openBrowser(link string) {
 // (SIGINT, SIGTERM, SIGHUP) or the idle timeout (30 minutes without a request
 // while nothing the console started is running). Runs keep going.
 func Serve(trial string, o ServeOpts) error {
-	s, err := newServer(trial, o.Port, o.Idle)
+	s, err := newServer(trial, o.Port, o.Idle, o.Foreground)
 	if err != nil {
 		return err
 	}
@@ -827,6 +831,19 @@ func tailLines(path string, n int) []string {
 		lines = lines[len(lines)-n:]
 	}
 	return lines
+}
+
+// ForegroundArgv is the command that serves trial (an absolute trial file) in
+// the terminal: the `console serve` line of a background console plus
+// --foreground. `console open --foreground` becomes this command, so the
+// process table shows a foreground console as it shows any other, with an
+// absolute trial path, and list, stop and stop --all need no second rule.
+func ForegroundArgv(trial string, port int, openBrowser bool) []string {
+	argv := append(ajxCommand(), "console", "serve", trial, "--port", strconv.Itoa(port), "--foreground")
+	if openBrowser {
+		argv = append(argv, "--open")
+	}
+	return argv
 }
 
 // OpenConsole reuses this trial's console or starts one in the background

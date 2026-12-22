@@ -59,6 +59,7 @@ type ServeOpts struct {
 	OpenBrowser bool
 	Idle        time.Duration // 0 = 30 minutes
 	Announce    func(url string)
+	Foreground  bool // it holds a terminal (`console open --foreground`); server.json says so
 }
 
 // OpenOpts configure OpenConsole.

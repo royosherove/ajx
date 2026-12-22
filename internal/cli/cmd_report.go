@@ -6,9 +6,11 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
 	"strings"
+	"syscall"
 
 	"github.com/royosherove/ajx/internal/console"
 	"github.com/royosherove/ajx/internal/demo"
@@ -355,15 +357,30 @@ type consoleOpenOpts struct {
 	Foreground  bool
 }
 
+// execProgram replaces this process with argv; a test hook.
+var execProgram = func(argv []string) error {
+	path, err := exec.LookPath(argv[0])
+	if err != nil {
+		return err
+	}
+	return syscall.Exec(path, argv, os.Environ())
+}
+
 func consoleOpen(trial string, o consoleOpenOpts) (int, error) {
 	if o.Foreground {
-		err := console.Serve(trial, console.ServeOpts{Port: o.Port, OpenBrowser: o.OpenBrowser, Announce: func(url string) {
-			outf("AJX Console: %s\nPress Ctrl-C to stop it; runs keep going.\n", url)
-		}})
+		tf, err := console.TrialFile(trial)
 		if err != nil {
 			return 2, err
 		}
-		return 0, nil
+		if console.ServerInfo(tf) == nil {
+			// It goes on as `ajx console serve <absolute trial> ... --foreground`, in this
+			// terminal and under this pid, so `console list` and `stop --all` see it.
+			if err := execProgram(console.ForegroundArgv(tf, o.Port, o.OpenBrowser)); err != nil {
+				return 2, console.Errorf("the console did not start: %s", err.Error())
+			}
+			return 0, nil
+		}
+		// One console serves this trial already: it is reused, as without the flag.
 	}
 	info, err := console.OpenConsole(trial, console.OpenOpts{Port: o.Port, OpenBrowser: o.OpenBrowser})
 	if err != nil {
@@ -375,12 +392,16 @@ func consoleOpen(trial string, o consoleOpenOpts) (int, error) {
 	}
 	where := shortHome(filepath.Dir(tf))
 	outf("AJX Console: %s\n", util.Str(info["url"]))
-	started := "Already running"
+	started, stops := "Already running in the background", "it stops after 30 idle minutes or with"
 	if util.Truthy(info["started"]) {
-		started = "Started"
+		started = "Started in the background"
+	} else if util.Truthy(info["foreground"]) {
+		started, stops = "Already running in a terminal", "it stops after 30 idle minutes, with Ctrl-C there or with"
 	}
-	outf("%s in the background (pid %s); it stops after 30 idle minutes or with: ajx console stop %s\n", started,
-		num(info["pid"]), where)
+	outf("%s (pid %s); %s: ajx console stop %s\n", started, num(info["pid"]), stops, where)
+	if o.Foreground {
+		outln("Not started in this terminal: one trial has one console. Stop that one first to serve here.")
+	}
 	outln("Closing the page, this terminal or the chat never stops a run.")
 	outf("Agents catch up with: ajx console since %s --cursor 0\n", where)
 	others := 0
@@ -422,10 +443,20 @@ func cmdConsole(ns *Namespace) (int, error) {
 		return consoleOpen(trial, consoleOpenOpts{Port: ns.Int("port", 0), OpenBrowser: !ns.Bool("no_open"),
 			Foreground: ns.Bool("foreground")})
 	case "serve":
+		foreground := ns.Bool("foreground")
+		announce := func(url string) { outf("serving %s\n", url) }
+		if foreground {
+			announce = func(url string) {
+				outf("AJX Console: %s\nPress Ctrl-C to stop it; runs keep going.\n", url)
+			}
+		}
 		err := console.Serve(trial, console.ServeOpts{Port: ns.Int("port", 0), OpenBrowser: ns.Bool("open"),
-			Announce: func(url string) { outf("serving %s\n", url) }})
+			Announce: announce, Foreground: foreground})
 		if err != nil {
 			return 2, err
+		}
+		if foreground {
+			outln("AJX Console stopped; runs keep going.")
 		}
 		return 0, nil
 	case "stop":
