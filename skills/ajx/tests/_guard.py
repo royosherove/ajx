@@ -6,10 +6,12 @@ call and refuses it; when a test reached an agent's stand-in the run ends as a f
 needs such a program brings a fake of its own, ahead on PATH. Import it in every test module."""
 
 import atexit
+import faulthandler
 import os
 import shutil
 import sys
 import tempfile
+import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "lib"))
@@ -131,3 +133,20 @@ def install():
 
 
 FOLDER = install()
+
+
+def _name_a_hang(seconds):
+    """CI sets the seconds a little under the job's own limit: a test that hangs then names itself with a stack
+    of every thread. The job's limit would end it without a word."""
+    end = time.monotonic() + seconds
+
+    def arm():
+        faulthandler.dump_traceback_later(max(end - time.monotonic(), 0.1), exit=True)
+
+    arm()
+    # A forked child has no such thread and would wait for it as it exits.
+    os.register_at_fork(before=faulthandler.cancel_dump_traceback_later, after_in_parent=arm)
+
+
+if os.environ.get("AJX_TEST_LIMIT_SECONDS"):
+    _name_a_hang(float(os.environ["AJX_TEST_LIMIT_SECONDS"]))
