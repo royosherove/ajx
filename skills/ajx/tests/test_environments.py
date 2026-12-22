@@ -538,8 +538,9 @@ class LocalEnvironmentTest(TempTest):
         self.assertTrue(out["timed_out"])
         self.assertIsNone(out["exit_code"])
         child = int(out["stdout"].strip())
-        # A killed child can briefly be a zombie until the host init reaps it.
-        for _ in range(50):
+        # A killed child can briefly be a zombie until the host init reaps it. Without /proc (macOS)
+        # it counts as running until then, so give it time.
+        for _ in range(1000):
             try:
                 os.kill(child, 0)
                 proc_status = Path(f"/proc/{child}/stat")
