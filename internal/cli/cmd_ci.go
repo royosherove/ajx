@@ -140,6 +140,7 @@ func cmdCI(ns *Namespace) (int, error) {
 							fmt.Fprintln(Stderr, "ci: result "+p)
 						}
 						appendStep(func(m string) { fmt.Fprintln(Stderr, m) })
+						runner.PurgeSignInsNow()
 						exit(code)
 					})
 				}

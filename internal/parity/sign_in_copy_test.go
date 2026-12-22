@@ -25,11 +25,17 @@ func TestParitySignInCopyIsGone(t *testing.T) {
 		{name: "keep the workspace", shell: `"$@" >/dev/null 2>&1`, more: []string{"--keep-workspace"}},
 		{name: "tee and Ctrl-C in the task", shell: `"$@" 2>&1 | tee log >/dev/null; exit ${PIPESTATUS[0]}`, slow: "execute", code: 130},
 		{name: "tee and Ctrl-C in the teardown", shell: `"$@" 2>&1 | tee log >/dev/null; exit ${PIPESTATUS[0]}`, slow: "teardown", code: 130},
+		// The hard end of `ajx ci` waits for nothing. (The Python CLI has no ci.)
+		{name: "ci and its grace time", shell: `shift 4; exec "$1" ci "$3" --output res --skip-doctor --no-synthesis --timeout-grace 1 >/dev/null 2>&1`,
+			slow: "ci", code: 130},
 		// ajx can write no file any more, as on a full disk: it says so with exit 1.
 		{name: "full disk", shell: `"$@" >/dev/null 2>&1`, slow: "disk", code: 1},
 	} {
 		for _, which := range []string{"py", "go"} {
 			t.Run(which+" "+c.name, func(t *testing.T) {
+				if c.slow == "ci" && which == "py" {
+					t.Skip("no ci in the Python CLI")
+				}
 				if c.slow == "disk" {
 					if _, err := exec.LookPath("prlimit"); err != nil {
 						t.Skip("no prlimit")
@@ -56,8 +62,10 @@ echo '{"type":"thread.started","thread_id":"th-1"}'
 [ "$SLOW" = execute ] && { touch "$HERE/started"; exec sleep 300; }
 echo '{"type":"turn.completed","usage":{"input_tokens":1,"cached_input_tokens":0,"output_tokens":1}}'
 `, 0o755)
-				check, last := "true", "true"
+				check, last, agent := "true", "true", c.slow
 				switch c.slow {
+				case "ci": // the stop comes in the task, and the teardown outlasts the grace time
+					agent, last = "execute", "sleep 300"
 				case "teardown":
 					last = "touch " + at("started") + "; sleep 300"
 				case "disk":
@@ -68,7 +76,7 @@ id = "t"
 product = "p"
 workspace_root = "`+at("ws")+`"
 [env]
-SLOW = "`+c.slow+`"
+SLOW = "`+agent+`"
 HERE = "`+dir+`"
 [task]
 prompt_file = "task-prompt.md"

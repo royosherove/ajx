@@ -187,6 +187,7 @@ func ReporterCall(goCtx context.Context, sp M, runDir, stage, prompt string, sch
 	}
 	prompt = FullPrompt(prompt, schema)
 	result, callErr := func() (result M, err error) {
+		defer util.HoldsSignIn(ctx.ConfigDir)()
 		defer func() { // also when the plugin panics
 			if cleanupErr := ctx.Auth.Cleanup(ctx); cleanupErr != nil {
 				result, err = nil, cleanupErr

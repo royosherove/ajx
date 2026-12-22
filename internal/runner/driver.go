@@ -260,7 +260,9 @@ func (r *Run) Go(ctx context.Context, stages []string, keepWorkspace bool) (stat
 		if !((ended || errors.As(err, &refused)) && len(stages) > 0 && r.done("prepare") && !isTerminal(r.Status("narrate"))) {
 			r.leaveNoSignIn()
 		}
+		r.signInGone()
 	}()
+	r.holdsSignIn()
 	defer r.stopCheckLeftovers() // when no teardown followed the checks
 	defer func() {
 		if syncErr := r.syncRunRecord(); syncErr != nil {

@@ -52,6 +52,7 @@ type Run struct {
 
 	explicitRelease bool
 	goctx           context.Context
+	signInGone      func()           // ends holdsSignIn
 	checkLeftovers  []*util.Leftover // what the checks left running
 	wanted          []string         // the stages of this call
 }
@@ -67,7 +68,7 @@ func loadRun(sp, cell M, rep int, log func(string), readOnly bool) (*Run, error)
 	if log == nil {
 		log = func(m string) { fmt.Println(m) }
 	}
-	r := &Run{Spec: sp, Cell: cell, Rep: rep, Log: log, Override: map[string]StageFunc{}, goctx: context.Background()}
+	r := &Run{Spec: sp, Cell: cell, Rep: rep, Log: log, Override: map[string]StageFunc{}, goctx: context.Background(), signInGone: func() {}}
 	r.RunID = fmt.Sprintf("%s-r%d", util.Str(cell["id"]), rep)
 	r.OutDir = util.S(util.Get(sp, "trial", "output_dir"))
 	r.RunDir = filepath.Join(r.OutDir, "runs", r.RunID)
@@ -555,6 +556,7 @@ func (r *Run) stagePrepare() error {
 		ctx = r.Ctx()
 	}
 	if r.Auth != nil {
+		r.holdsSignIn()
 		if err := r.Auth.Prepare(ctx); err != nil {
 			return err
 		}
@@ -1525,6 +1527,29 @@ func (r *Run) leaveNoSignIn() {
 	scratch, _ := filepath.Glob(filepath.Join(r.RunDir, "*.reporter"))
 	for _, dir := range scratch {
 		purgeReporterCopy(dir)
+	}
+}
+
+// holdsSignIn notes the folders of this run for PurgeSignInsNow.
+func (r *Run) holdsSignIn() {
+	r.signInGone()
+	config, home := util.HoldsSignIn(r.liveRoot("config_dir")), util.HoldsSignIn(r.liveRoot("home_dir"))
+	r.signInGone = func() { config(); home() }
+}
+
+func (r *Run) liveRoot(key string) string {
+	path := util.S(r.paths()[key])
+	if path == "" || !r.ownedPath(path) {
+		return ""
+	}
+	return path
+}
+
+// PurgeSignInsNow is for an end of the process that waits for nothing: it
+// removes the copies of the sign-in that runs and reporter calls still hold.
+func PurgeSignInsNow() {
+	for _, path := range util.SignInRoots() {
+		purgeReporterCopy(path)
 	}
 }
 
