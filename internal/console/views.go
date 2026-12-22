@@ -1368,8 +1368,10 @@ func snapshot(trial string, feedLimit int, skip map[int]bool) (M, error) {
 		lockKind = "attempts"
 		lockReason = "This output folder already holds attempts of this task. Use a fresh output folder to change " +
 			"the task; recorded attempts keep their original prompt."
-		settingsLock = "Locked for this output folder: its attempts used these settings. To change them, run again " +
-			"in a fresh output folder."
+		if loadErr == "" { // a broken file can be repaired
+			settingsLock = "Locked for this output folder: its attempts used these settings. To change them, run again " +
+				"in a fresh output folder."
+		}
 	}
 	texts := map[int]any{}
 	replied := map[int]bool{}

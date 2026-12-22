@@ -163,7 +163,7 @@
   const SIG = {
     plan: (s) => JSON.stringify([s.trial, s.plan, s.readiness, s.process.state, s.process.by, s.process.since,
                                  s.output, s.locks, s.pending_start, s.plan_model, s.plan_options]),
-    live: (s) => JSON.stringify([s.runs, s.process, s.output, s.plan_model, s.plan_options && s.plan_options.harnesses, mustAccept(s.readiness), ui.acceptWarnings, restartPlan(s), restartFailed(s)]),
+    live: (s) => JSON.stringify([s.trial.error, s.trial.output_dir, s.runs, s.process, s.output, s.plan_model, s.plan_options && s.plan_options.harnesses, mustAccept(s.readiness), ui.acceptWarnings, restartPlan(s), restartFailed(s)]),
     results: (s) => JSON.stringify([s.runs.map((r) => [r.id, r.started, r.asks, r.verify, r.links, r.review_status,
                                                        r.complete, r.declared, r.teardown, r.result, r.strengths, r.gates,
                                                        r.journey, r.journey_provenance, r.cell, r.group, r.model, r.never_ran,
@@ -734,7 +734,7 @@
     const out = s.output, t = s.trial;
     if (!out.attempts_exist || ACTIVE.includes(s.process.state)) return null;
     const changed = out.blocker_kind === "changed";
-    const blocked = !s.plan.complete || (s.readiness.current && s.readiness.needs_ack && (s.readiness.warnings || []).length && !ui.acceptWarnings);
+    const blocked = Boolean(s.trial.error) || !s.plan.complete || (s.readiness.current && s.readiness.needs_ack && (s.readiness.warnings || []).length && !ui.acceptWarnings);
     const edits = anyDirty(s), why = edits ? "Save or discard your changes first." : null;
     const where = t.short.replace(/\/trial\.toml$/, "");
     const go = (mode, msg) => act("/api/again", { mode, plan: s.plan.sha, accept_warnings: ui.acceptWarnings }, msg);
@@ -3104,7 +3104,7 @@
       if (L.preview && (L.preview.dir !== s.output.dir || !s.runs.some((r) => r.id === L.preview.run))) L.preview = null;
       refreshPreview(s);
       const root = L.root || (L.root = h("div", { class: "lv-page" }));
-      const head = part("head", C.stable([liveCounts(s), s.process, ui.restartOpen, ui.acceptWarnings, mustAccept(s.readiness), restartPlan(s), restartFailed(s), s.runs.map((r) => [r.current, r.started])]), "div", {},
+      const head = part("head", C.stable([liveCounts(s), s.trial.error, s.trial.output_dir, s.output.dir, s.process, ui.restartOpen, ui.acceptWarnings, mustAccept(s.readiness), restartPlan(s), restartFailed(s), s.runs.map((r) => [r.current, r.started])]), "div", {},
         () => [h("h1", { text: "Live" }), h("p", { class: "sub", text: liveCounts(s) }), processCard(s), nothingYet(s)]);
       const map = part("map", C.stable([s.plan_model, (s.plan_options || {}).harnesses, s.output, s.process.state, s.process.since || null, s.process.job || null, s.runs.map(lean)]),
         "div", {}, () => mapCard(s));

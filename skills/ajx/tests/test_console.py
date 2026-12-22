@@ -801,6 +801,7 @@ class BrokenTrialFileTest(DemoCase):
         proc.wait(10)
         snap = console.snapshot(self.trial)
         self.assertEqual((snap["process"]["state"], snap["output"]["dir"]), ("idle", str(out)))  # still in view after it
+        self.assertIsNone(snap["locks"]["settings"])  # and the page lets the person repair the file
 
     def test_the_run_is_seen_and_stopped_whatever_the_trial_file_says(self):
         self._check_every_break()

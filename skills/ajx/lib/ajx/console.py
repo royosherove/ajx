@@ -210,6 +210,13 @@ def _has_file(path):
         return False
 
 
+def _last_run(folder):
+    try:
+        return (folder / "matrix-plan.json").stat().st_mtime
+    except OSError:
+        return 0
+
+
 def _own_outputs(trial, holds):
     """The output folders with the file `holds` whose last run was of this trial file: those remembered and
     the default ones (ajx-reports/<product>/<id>). The run's own record there names the trial file, so
@@ -256,7 +263,7 @@ def output_dir(trial, spec=None):
     live = _live_output(trial)
     if live or spec or _has_file(out / "matrix-plan.json"):
         return live or out
-    return max(_own_outputs(trial, "matrix-plan.json"), key=lambda d: (d / "matrix-plan.json").stat().st_mtime, default=out)
+    return max(_own_outputs(trial, "matrix-plan.json"), key=_last_run, default=out)
 
 
 def _configured_output(trial, spec=None):
@@ -1500,7 +1507,7 @@ def snapshot(trial, *, feed_limit=14, skip=()):
                    "the task; recorded attempts keep their original prompt." if started else None)
     settings_lock = ("Locked while a run or command is in progress." if job else
                      "Locked for this output folder: its attempts used these settings. To change them, run again "
-                     "in a fresh output folder." if started else None)
+                     "in a fresh output folder." if started and not error else None)  # a broken file can be repaired
     texts = {m["n"]: m.get("text") for m in entries if m.get("kind") == "message"}
     replied = {m.get("reply_to") for m in entries if m.get("kind") == "note"}
     try:
@@ -1865,7 +1872,7 @@ def export(trial, actor, run_id):
     out = output_dir(trial, spec)
     if not re.fullmatch(r"[a-z0-9][a-z0-9._-]*-r\d+", str(run_id)):
         raise ConsoleError("export needs a run id")
-    res = _run_cli(["export", str(trial), "--run", run_id, "--force"], 120, trial.parent)
+    res = _run_cli(["export", str(out), "--run", run_id, "--force"], 120, trial.parent)
     if res["exit_code"] != 0:
         raise ConsoleError(res["output"].strip() or "export failed")
     dest = out / "share" / run_id

@@ -368,7 +368,7 @@ func exportRun(trial, actor string, runID any) (M, error) {
 	if !isStr || !runIDRe.MatchString(rid) {
 		return nil, Errorf("export needs a run id")
 	}
-	res := runCLI([]string{"export", trial, "--run", rid, "--force"}, 120*time.Second, filepath.Dir(trial))
+	res := runCLI([]string{"export", out, "--run", rid, "--force"}, 120*time.Second, filepath.Dir(trial))
 	if c, ok := intOf(res["exit_code"]); res["exit_code"] == nil || !ok || c != 0 {
 		return nil, Errorf("%s", util.OrStr(strings.TrimSpace(util.S(res["output"])), "export failed"))
 	}

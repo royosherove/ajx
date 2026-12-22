@@ -315,6 +315,8 @@ test("Restart names the plan the person saw, and is off when the plan changed si
   const sig = all.split("\n").find((l) => l.trimStart().startsWith("live: (s) => JSON.stringify("));
   const head = all.split("\n").find((l) => l.includes('const head = part("head",'));
   for (const line of [sig, head]) assert.ok(line && line.includes("restartPlan(s)") && line.includes("restartFailed(s)"));
+  // And when the trial file breaks, is repaired, or names another output folder.
+  for (const line of [sig, head]) assert.ok(line.includes("s.trial.error") && line.includes("s.trial.output_dir"));
 });
 
 test("a restart whose new attempt did not start says so until a run starts", () => {

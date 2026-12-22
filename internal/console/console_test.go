@@ -1917,6 +1917,8 @@ func TestARunIsSeenAndStoppedWhateverTheTrialFileSays(t *testing.T) {
 			_ = sleeper.Wait()
 			if s := d.snap(); util.Get(s, "process", "state") != "idle" || util.Get(s, "output", "dir") != out {
 				t.Fatalf("after the stop: %v %v", s["process"], util.Get(s, "output", "dir"))
+			} else if util.Get(s, "locks", "settings") != nil {
+				t.Fatal("the page does not let the person repair the file")
 			}
 		})
 	}
