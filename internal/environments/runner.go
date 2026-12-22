@@ -1809,6 +1809,8 @@ func (r *EnvironmentRunner) Abort(ctx *plugin.Ctx) util.M {
 	if util.Interrupted(err) { // a stop came while it waited: ask again, shortly
 		r.Hurry()
 		data, handle, err = r.stopWorkers(ctx)
+	} else if err != nil && ctx.Context().Err() != nil {
+		r.Hurry()
 	}
 	if err != nil && r.hurried == silentDocker {
 		// The caller's own Release asks once more. Here the teardown may still need the container.
@@ -1847,9 +1849,12 @@ func (r *EnvironmentRunner) stopWorkers(ctx *plugin.Ctx) (util.M, util.M, error)
 		return nil, nil, err
 	}
 	user := util.S(handle["worker_user"])
+	stop := r.stop // cut, its script would go on in the container and end the next one too; it has 5 seconds
+	r.stop = nil
 	stopped, err := r.docker([]string{"exec", "--user", user, "--workdir", "/", util.S(data["Id"]),
 		"/usr/bin/env", "-i", "PATH=" + containerPath, "HOME=/nonexistent",
 		"/bin/sh", "-c", StopWorkers, "ajx-stop-workers", strings.SplitN(user, ":", 2)[0]}, handle, 5)
+	r.stop = stop
 	if err != nil {
 		return nil, nil, err
 	}

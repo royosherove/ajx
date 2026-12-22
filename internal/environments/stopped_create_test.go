@@ -170,3 +170,34 @@ func TestAskToolEndsWhatTheToolLeavesBehind(t *testing.T) {
 		}
 	}
 }
+
+// A stop never cuts the command that ends the workers: it would go on in the
+// container, and the environment would look as if it could not be cleaned up.
+func TestAStopDoesNotCutTheCommandThatEndsTheWorkers(t *testing.T) {
+	tr := newTemp(t)
+	engine := newFakeDocker()
+	r := engine.runner(t, containerProfile(t, tr.base, nil))
+	ctx := newCtx(t, tr.root, "attempt", true)
+	installFakeProcesses(t, engine)
+	persist(t, r, ctx)
+	if _, err := r.Prepare(ctx); err != nil {
+		t.Fatal(err)
+	}
+	var stop context.CancelFunc
+	ctx.Go, stop = context.WithCancel(context.Background())
+	r.docker = func(args []string, handle util.M, timeout float64) (DockerResult, error) {
+		if args[0] == "exec" {
+			stop()
+			if r.stop != nil {
+				t.Error("a stop can cut it")
+			}
+		}
+		if r.stop != nil && r.stop.Err() != nil {
+			return DockerResult{}, util.ErrInterrupted
+		}
+		return engine.call(args, handle, timeout)
+	}
+	if record := r.Abort(ctx); record["confirmed"] != true || record["environment_retained"] != true || len(engine.containers) != 1 {
+		t.Fatalf("%v, %d containers", record, len(engine.containers))
+	}
+}
