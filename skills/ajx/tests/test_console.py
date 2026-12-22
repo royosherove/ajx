@@ -24,6 +24,7 @@ import urllib.error
 import urllib.parse
 from unittest import mock
 import urllib.request
+from concurrent.futures import ThreadPoolExecutor
 from importlib.machinery import SourceFileLoader
 from pathlib import Path
 
@@ -409,6 +410,26 @@ class SnapshotTest(DemoCase):
                                   plan=console.plan_sha(self.trial, console.load(self.trial)[0]))
             self.assertEqual(self.trial.read_text(), before, case)
 
+    def test_a_changed_file_blocks_the_output_folder(self):
+        """A file that a check can read changed since: the same block, with the file's name."""
+        self._state({"prepare": "done", "execute": "done", "render": "done"})
+        spec = console.load(self.trial)[0]
+        write_json(self.out() / "matrix-plan.json", {"task_prompt_sha256": spec["task"]["prompt_sha256"], "order": ["demo-r1"],
+                                                      "task_inputs": runner.task_inputs(spec)})
+        os.utime(self.trial.parent / "expected.csv", (1, 1))   # there before this process began
+        console.inputfiles.check(spec).save(spec)
+        write_json(self.out() / "runs" / "demo-r1" / "verify.json", {"window": {"start": console.now(), "end": console.now()}})
+        time.sleep(0.05)   # the file changes after the check, by the clock of the disk too
+        self.assertEqual(console.snapshot(self.trial)["output"]["blocker_kind"], "complete")
+        (self.trial.parent / "expected.csv").write_text("NEVER\n")
+        console._INPUTS.clear()   # the page would see it a moment later
+        output = console.snapshot(self.trial)["output"]
+        self.assertEqual(output["blocker_kind"], "changed")
+        self.assertIn("expected.csv (changed)", output["blocker"])
+        with self.assertRaisesRegex(console.ConsoleError, "expected.csv"):
+            console.run_again(self.trial, actor="user", via="console", mode="same-folder",
+                              plan=console.plan_sha(self.trial, spec))
+
     def test_a_finished_output_offers_another_attempt(self):
         self._state({"prepare": "done", "execute": "done", "render": "done"})
         spec = console.load(self.trial)[0]
@@ -692,6 +713,30 @@ class StopTest(DemoCase):
         self.assertFalse((self.out() / ".lock").exists())
 
 
+class ParallelStopTest(ServerCase):
+    pace = "1"
+
+    def test_stop_ends_every_attempt_of_a_parallel_run(self):
+        """Each running attempt is stopped and cleaned up, an attempt that waits its turn never starts,
+        and of several Stops at once only one signal reaches the run."""
+        text = console.set_value(self.trial.read_text(), "trial", "parallel", 2)
+        text = console.set_value(text, "trial", "repetitions", 3)
+        self.trial.write_text(text + '\n[[teardown]]\nrun = "sleep 1; echo cleaned"\n')
+        self.assertEqual(self.request("/api/start", {"plan": self.state()["plan"]["sha"]})[0], 202)
+        _until(lambda: sum(r["execute"]["status"] == "running" and bool(r["feed"]) for r in self.state()["runs"]) == 2, 60)
+        with ThreadPoolExecutor(4) as pool:
+            stops = list(pool.map(lambda _: self.request("/api/stop", {})[0], range(4)))
+        # A refused Stop is 409 while the run stops, 400 when it ended meanwhile (a slow machine).
+        self.assertEqual((stops.count(200), sum(s in (400, 409) for s in stops)), (1, 3), stops)
+        _until(lambda: self.state()["process"]["state"] == "idle", 30)
+        for run in ("demo-r1", "demo-r2"):
+            state = read_json(self.out() / "runs" / run / "state.json")
+            self.assertEqual((state["stages"]["execute"]["status"], state["teardown"]["status"]), ("interrupted", "ok"))
+        self.assertEqual(self.kinds().count("stop_requested"), 1)
+        self.assertFalse((self.out() / "runs" / "demo-r3" / "state.json").exists())
+        self.assertFalse((self.out() / ".lock").exists())
+
+
 class ProcessIdentityTest(DemoCase):
     def _sleeper(self, *argv):
         proc = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)", *argv], start_new_session=True,
@@ -707,14 +752,6 @@ class ProcessIdentityTest(DemoCase):
         self._journal_job(self._sleeper("not-it"))
         self.assertEqual(console.snapshot(self.trial)["process"]["state"], "idle")
         with self.assertRaisesRegex(console.ConsoleError, "no run is in progress"):
-            console.stop(self.trial, "user")
-
-    def test_stop_is_refused_for_parallel_runs(self):
-        text = console.set_value(self.trial.read_text(), "trial", "parallel", 2)
-        self.trial.write_text(text)
-        self._journal_job(self._sleeper("ajx", "run"))
-        self.assertEqual(console.snapshot(self.trial)["process"]["state"], "running")
-        with self.assertRaisesRegex(console.ConsoleError, "parallel"):
             console.stop(self.trial, "user")
 
     def test_ajx_run_refuses_a_plan_that_changed_after_approval(self):
@@ -741,6 +778,87 @@ class ProcessIdentityTest(DemoCase):
         (fixture / "f0007").write_text("changed")
         refused(plan, "run it without --expect-plan")
         self.assertFalse((self.trial.parent / "ajx-reports").exists())
+
+
+class BrokenTrialFileTest(DemoCase):
+    """The trial file is edited, broken or deleted while a run started in a terminal goes on."""
+
+    _sleeper = ProcessIdentityTest._sleeper
+
+    def _terminal_run(self, output=None, trial=None):
+        if output:
+            self.trial.write_text(console.set_value(self.trial.read_text(), "trial", "output_dir", str(output)))
+        out, proc = self.out(), self._sleeper("ajx", "run")
+        (out / "runs").mkdir(parents=True)
+        write_json(out / "matrix-plan.json", {"trial_file": str(trial or self.trial), "order": ["demo-r1"]})
+        write_json(out / ".lock", {"pid": proc.pid, "host": socket.gethostname(), "at": now()})
+        console.snapshot(self.trial)  # a console has looked once
+        return out, proc
+
+    def _breaks(self):
+        text = self.trial.read_text()
+        yield "broken", lambda: self.trial.write_text(text.replace("[trial]", "[trial"))
+        yield "half saved", lambda: self.trial.write_text(text[:text.index("id =") + 6])
+        yield "empty", lambda: self.trial.write_text("")
+        yield "other id", lambda: self.trial.write_text(console.set_value(text, "trial", "id", "other"))
+        yield "other folder", lambda: self.trial.write_text(console.set_value(text, "trial", "output_dir", "elsewhere"))
+        yield "renamed", lambda: self.trial.rename(self.trial.with_name("moved.toml"))
+        yield "deleted", lambda: self.trial.unlink()
+
+    def _check_every_break(self, output=None):
+        out, proc = self._terminal_run(output)
+        text = self.trial.read_text()
+        for name, break_it in self._breaks():
+            with self.subTest(name):
+                break_it()
+                snap = console.snapshot(self.trial)
+                self.assertEqual((snap["process"]["state"], snap["process"].get("pid")), ("running", proc.pid))
+                self.assertEqual((snap["output"]["dir"], snap["runs"][0]["id"]), (str(out), "demo-r1"))
+                self.assertEqual(bool(snap["trial"]["error"]), name not in ("other id", "other folder"))
+                self.assertTrue(console.since(self.trial)["headline"].startswith("A run is in progress"))
+                self.trial.write_text(text)
+        self.trial.unlink()
+        self.assertEqual(console.stop(self.trial, "user"), {"pid": proc.pid})
+        proc.wait(10)
+        snap = console.snapshot(self.trial)
+        self.assertEqual((snap["process"]["state"], snap["output"]["dir"]), ("idle", str(out)))  # still in view after it
+        self.assertIsNone(snap["locks"]["settings"])  # and the page lets the person repair the file
+        with mock.patch.object(console, "_run_cli", return_value={"exit_code": 0, "output": ""}) as cli:
+            console.export(self.trial, "user", "demo-r1")
+        self.assertEqual(cli.call_args[0][0][:2], ["export", str(out)])
+
+    def test_the_run_is_seen_and_stopped_whatever_the_trial_file_says(self):
+        self._check_every_break()
+
+    def test_so_is_a_run_that_writes_outside_the_default_folders(self):
+        self._check_every_break(self.tmp / "far" / "away")
+
+    def test_a_restart_here_is_refused_when_the_file_names_another_folder_now(self):
+        _, proc = self._terminal_run()
+        self.trial.write_text(console.set_value(self.trial.read_text(), "trial", "output_dir", "elsewhere"))
+        spec, _ = console.load(self.trial)
+        with self.assertRaisesRegex(console.ConsoleError, "the run goes on: the trial file names another output folder"):
+            console._restart_preflight(self.trial, spec, "same-folder", self.plan())
+        console._restart_preflight(self.trial, spec, "fresh-folder", self.plan())
+        self.assertIsNone(proc.poll())
+
+    def test_a_remembered_folder_that_cannot_be_read_is_passed_over(self):
+        write_json(console.state_dir(self.trial) / "outputs.json", {self.trial.name: ["/" + "x" * 5000, str(self.tmp / "gone")]})
+        self.trial.write_text("[trial")
+        self.assertEqual(console.snapshot(self.trial)["process"]["state"], "idle")
+
+    def test_a_missing_trial_file_nobody_runs_is_still_not_found(self):
+        self.trial.unlink()
+        with self.assertRaisesRegex(console.ConsoleError, "trial file not found"):
+            console.snapshot(self.trial)
+
+    def test_another_trials_run_in_the_same_folder_is_not_taken_for_this_one(self):
+        _, proc = self._terminal_run(trial=self.trial.with_name("b.toml"))
+        self.trial.write_text("[trial")
+        self.assertEqual(console.snapshot(self.trial)["process"]["state"], "idle")
+        with self.assertRaisesRegex(console.ConsoleError, "no run is in progress"):
+            console.stop(self.trial, "user")
+        self.assertIsNone(proc.poll())
 
 
 class CliTest(DemoCase):

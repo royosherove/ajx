@@ -13,6 +13,7 @@ import (
 	"github.com/royosherove/ajx/internal/envcheck"
 	"github.com/royosherove/ajx/internal/plugin"
 	"github.com/royosherove/ajx/internal/render"
+	"github.com/royosherove/ajx/internal/reportui"
 	"github.com/royosherove/ajx/internal/runner"
 	"github.com/royosherove/ajx/internal/spec"
 	"github.com/royosherove/ajx/internal/util"
@@ -67,6 +68,37 @@ func outputOf(path string) (string, util.M, error) {
 		return "", nil, spec.Errorf("not a trial or matrix output directory: %s; pass the trial.toml for a trial that has not started", path)
 	}
 	return path, nil, nil
+}
+
+// trialOf is the trial of an output folder: the one given, else the one
+// recorded in the folder; nil when that trial file is gone or has an error.
+func trialOf(out string, sp util.M) util.M {
+	if sp == nil {
+		path := util.S(util.ReadMap(filepath.Join(out, "matrix-plan.json"))["trial_file"])
+		if path == "" || !isFile(path) {
+			return nil
+		}
+		var err error
+		if sp, err = spec.Load(path, spec.LoadOpts{CleanupOnly: true}); err != nil {
+			return nil
+		}
+		util.MapOr(sp["trial"])["output_dir"] = out
+	}
+	return sp
+}
+
+// inputsSince is runner.InputsSince for a saved output folder; nil when its trial is not known.
+func inputsSince(out string, sp util.M) *spec.InputCheck {
+	if sp = trialOf(out, sp); sp == nil {
+		return nil
+	}
+	c := runner.InputsSince(sp)
+	c.NoteSaved(sp)
+	return c
+}
+
+func changedLine(changed string) string {
+	return "CHANGED SINCE THESE RUNS: " + changed + "\n" + reportui.ChangedSinceHelp
 }
 
 // statusRunDirs distinguishes a valid, unstarted trial from unreadable output.
@@ -360,6 +392,14 @@ func status(path string, tail int, _ bool) (int, error) {
 			"ajx run <trial> --runs <attempt> --stages teardown,render " +
 			"(with an environment profile: --stages teardown,release,render,archive)")
 	}
+	if c := inputsSince(out, sp); c != nil {
+		if len(c.Changed) > 0 {
+			outln(changedLine(spec.InputList(c.Changed)))
+		}
+		for _, line := range c.UnsureLines() {
+			outln(line)
+		}
+	}
 	if tail > 0 {
 		statusTail(sp, rows, tail)
 	}
@@ -420,6 +460,11 @@ func statusDoc(path string, tail *int) (int, util.M, error) {
 	code := 0
 	if countBad(rows) > 0 {
 		code = 1
+	}
+	// null: this folder has no record to compare with, or its trial file is gone
+	doc["changed_since"], doc["unsure_since"] = nil, nil
+	if c := inputsSince(out, sp); c != nil && (c.Record != nil || len(c.Changed) > 0) {
+		doc["changed_since"], doc["unsure_since"] = strs(c.Changed), strs(c.UnsureLines())
 	}
 	doc["runs"] = runs
 	doc["cleanup_not_confirmed"] = cleanup

@@ -36,6 +36,8 @@ func reportCmd(ctx context.Context, ns *Namespace) (int, error) {
 	}
 	jsonMode := ns.Bool("json")
 	out := util.S(util.Get(sp, "trial", "output_dir"))
+	since := inputsSince(out, sp).Changed
+	changed := spec.InputList(since)
 	log := func(m string) { fmt.Fprintln(Stderr, m) } // stdout is the path or the JSON document only
 	unlock, err := render.LockReport(ctx, out, log)
 	if err != nil {
@@ -48,7 +50,7 @@ func reportCmd(ctx context.Context, ns *Namespace) (int, error) {
 			return 1, ctx.Err()
 		}
 		if isFile(filepath.Join(d, "run.json")) {
-			if err := render.RunReport(d); err != nil {
+			if err := render.RunReport(d, changed); err != nil {
 				unlock()
 				return 1, err
 			}
@@ -56,7 +58,7 @@ func reportCmd(ctx context.Context, ns *Namespace) (int, error) {
 		}
 	}
 	unlock()
-	if err := render.MatrixReport(sp, render.MatrixOpts{Synthesize: !ns.Bool("no_synthesis"), Fresh: ns.Bool("new_synthesis"), Log: log, Ctx: ctx}); err != nil {
+	if err := render.MatrixReport(sp, render.MatrixOpts{Synthesize: !ns.Bool("no_synthesis"), Fresh: ns.Bool("new_synthesis"), Log: log, Ctx: ctx, ChangedSince: changed}); err != nil {
 		return 1, err
 	}
 	index := filepath.Join(out, "index.html")
@@ -66,8 +68,11 @@ func reportCmd(ctx context.Context, ns *Namespace) (int, error) {
 		}
 		emitJSON(util.M{"schema_version": SchemaVersion, "command": "report", "ok": true, "exit_code": 0, "output_dir": out,
 			"index": index, "matrix_markdown": filepath.Join(out, "matrix.md"), "matrix_json": filepath.Join(out, "matrix.json"),
-			"runs_rendered": rendered, "synthesis": !ns.Bool("no_synthesis")})
+			"runs_rendered": rendered, "synthesis": !ns.Bool("no_synthesis"), "changed_since": strs(since)})
 		return 0, nil
+	}
+	if changed != "" {
+		log(changedLine(changed))
 	}
 	outln(index)
 	return 0, nil
@@ -98,7 +103,7 @@ func absClean(p string) string {
 }
 
 func cmdExport(ns *Namespace) (int, error) {
-	out, _, err := outputOf(ns.Str("trial"))
+	out, sp, err := outputOf(ns.Str("trial"))
 	if err != nil {
 		return 2, err
 	}
@@ -152,14 +157,26 @@ func cmdExport(ns *Namespace) (int, error) {
 	if absClean(dest) == absClean(runDir) {
 		return failJ(fmt.Sprintf("export: --dest must not be the run directory itself (%s)", runDir))
 	}
+	changed := ""
+	since := inputsSince(out, sp)
+	if since != nil {
+		changed = spec.InputList(since.Changed)
+	}
+	if changed != "" {
+		fmt.Fprintln(Stderr, changedLine(changed))
+	}
 	if issue {
-		return exportAskIssue(ns, id, runDir, dest, failJ)
+		return exportAskIssue(ns, id, runDir, dest, failJ, func(names []string) { noteExport(out, sp, dest, names) })
 	}
 	if isDir(dest) && dirNonEmpty(dest) && !ns.Bool("force") {
 		return failJ(fmt.Sprintf("export: %s is not empty; pass --force to overwrite its report.html, journey.html and asks.md", dest))
 	}
 	if err := render.RefreshOutcome(runDir); err != nil {
 		return failJ("export: " + err.Error())
+	}
+	if run := util.ReadMap(filepath.Join(runDir, "run.json")); since != nil && len(run) > 0 && util.S(run["changed_since_this_run"]) != changed {
+		// The copy must say it too. Pages that cannot be written again are copied as they are: the line above said it.
+		_ = render.RunReport(runDir, changed)
 	}
 	summary, err := export.ExportRun(runDir, dest, export.ExportOpts{})
 	if err != nil {
@@ -170,6 +187,7 @@ func cmdExport(ns *Namespace) (int, error) {
 		}
 		return failJ("export: " + err.Error())
 	}
+	noteExport(out, sp, dest, util.Strings(summary["files"]))
 	counts := util.MapOr(summary["replacements"])
 	order := util.Strings(summary["replacement_order"])
 	if len(order) == 0 {
@@ -178,7 +196,8 @@ func cmdExport(ns *Namespace) (int, error) {
 	if jsonMode {
 		emitJSON(util.M{"schema_version": SchemaVersion, "command": "export", "ok": true, "exit_code": 0,
 			"run_id": id, "dest": summary["dest"], "files": util.Or(summary["files"], []any{}), "replacements": counts,
-			"replacement_order": strs(order), "warnings": util.Or(summary["warnings"], []any{})})
+			"replacement_order": strs(order), "warnings": util.Or(summary["warnings"], []any{}),
+			"changed_since": changedList(since)})
 		return 0, nil
 	}
 	outln(util.Str(summary["dest"]))
@@ -202,6 +221,25 @@ func cmdExport(ns *Namespace) (int, error) {
 	return 0, nil
 }
 
+// changedList is what changed since the runs, for a JSON document; null when that is not known.
+func changedList(c *spec.InputCheck) any {
+	if c == nil || c.Record == nil && len(c.Changed) == 0 {
+		return nil
+	}
+	return strs(c.Changed)
+}
+
+// noteExport keeps a copy written beside the trial from looking like a new input file.
+func noteExport(out string, sp util.M, dest string, names []string) {
+	if sp = trialOf(out, sp); sp == nil {
+		return
+	}
+	for i, name := range names {
+		names[i] = filepath.Join(dest, name)
+	}
+	spec.NoteOwnFiles(sp, names)
+}
+
 var askIDRe = regexp.MustCompile(`^[Aa][Ss][Kk]-[0-9]{1,9}$`)
 
 // issueReadFirst is printed on standard error after every issue text.
@@ -210,11 +248,12 @@ const issueReadFirst = "Read %s before you paste it anywhere: AJX masks by patte
 	"the command output stays as recorded."
 
 // exportAskIssue is `export --ask ID --format issue`: one ask as a Markdown file.
-func exportAskIssue(ns *Namespace, id, runDir, dest string, failJ func(string) (int, error)) (int, error) {
+func exportAskIssue(ns *Namespace, id, runDir, dest string, failJ func(string) (int, error), noteExport func([]string)) (int, error) {
 	summary, err := export.ExportAskIssue(runDir, dest, ns.Str("ask"), ns.Bool("force"), export.ExportOpts{})
 	if err != nil {
 		return failJ("export: " + err.Error())
 	}
+	noteExport(util.Strings(summary["files"]))
 	name := util.Strings(summary["files"])[0]
 	masked := util.MapOr(summary["masked"])
 	var maskedParts []string

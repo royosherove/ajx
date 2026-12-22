@@ -17,7 +17,7 @@ func headline(snap M) string {
 	runs := util.Maps(snap["runs"])
 	state := util.S(proc["state"])
 	switch {
-	case util.Truthy(util.Get(snap, "trial", "error")):
+	case util.Truthy(util.Get(snap, "trial", "error")) && state != "running" && state != "stopping":
 		return "The trial configuration is invalid: " + util.S(util.Get(snap, "trial", "error"))
 	case util.Truthy(proc["stale_lock"]):
 		return "The runner is no longer active; inspect the interrupted attempt and resume cleanup before trusting its results"
@@ -34,6 +34,9 @@ func headline(snap M) string {
 		}
 		if len(active) > 0 {
 			head += ": " + strings.Join(active, ", ")
+		}
+		if e := util.Get(snap, "trial", "error"); util.Truthy(e) {
+			head += ". The trial file cannot be used now: " + util.S(e)
 		}
 		return head
 	case state == "checking" || state == "starting":
@@ -79,7 +82,7 @@ func pick(m M, keys ...string) M {
 // Since is what changed after cursor, for an agent catching up before it
 // replies (`ajx console since`). touch records the agent's check-in.
 func Since(trial string, cursor int, touch bool) (M, error) {
-	trial, err := TrialFile(trial)
+	trial, err := watchedTrial(trial)
 	if err != nil {
 		return nil, err
 	}
@@ -132,7 +135,7 @@ func Since(trial string, cursor int, touch bool) (M, error) {
 			doNot = append(doNot, fmt.Sprintf("start again: every planned attempt finished. To run it again, use `ajx console again %s "+
 				"--same-folder` (one more comparable attempt) or `--fresh-folder`, with the user's approval", where))
 		case "changed":
-			doNot = append(doNot, "start in this output folder: the task or profiles changed. Offer a fresh output folder")
+			doNot = append(doNot, "start in this output folder: the task, its files or profiles changed. Offer a fresh output folder")
 		}
 	}
 	if util.Truthy(output["started"]) && kind != "changed" {
@@ -203,7 +206,7 @@ func Since(trial string, cursor int, touch bool) (M, error) {
 // seconds pass; then returns Since with "woke" set to "journal" or "timeout".
 // Cancelling ctx returns util.ErrInterrupted.
 func Wait(ctx context.Context, trial string, cursor, timeoutSec int) (M, error) {
-	trial, err := TrialFile(trial)
+	trial, err := watchedTrial(trial)
 	if err != nil {
 		return nil, err
 	}

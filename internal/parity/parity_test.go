@@ -884,7 +884,7 @@ func TestParityOutputFolderThatHoldsThePrompt(t *testing.T) {
 // anything starts, name each file, and leave it (and what a link leads to) as it
 // is. What either CLI wrote earlier is replaced as before.
 func TestParityRunKeepsFilesAjxDidNotWrite(t *testing.T) {
-	for _, name := range []string{"task-prompt.md", "matrix-plan.json", "index.html", "matrix.md", "matrix.json", "synthesis/clusters.json"} {
+	for _, name := range []string{"task-prompt.md", "matrix-plan.json", "index.html", "matrix.md", "matrix.json", "input-files.json", "synthesis/clusters.json"} {
 		for _, kind := range []string{"file", "link", "dangling link", "hard link"} {
 			base, py, gov, dirs := demoCopies(t, func(base, dir string) {
 				trial := filepath.Join(dir, "trial.toml")
@@ -909,7 +909,7 @@ func TestParityRunKeepsFilesAjxDidNotWrite(t *testing.T) {
 				}
 			})
 			commands := [][]string{{"run", "--no-synthesis"}, {"run", "--dry-run"}}
-			if name != "task-prompt.md" && name != "matrix-plan.json" { // a report writes neither
+			if name != "task-prompt.md" && name != "matrix-plan.json" && name != "input-files.json" { // a report writes none of them
 				commands = append(commands, []string{"report", "--no-synthesis"})
 			}
 			for _, args := range commands {
@@ -1775,7 +1775,7 @@ func TestParityInterruptedCleanup(t *testing.T) {
 	status := map[string]string{}
 	for _, which := range []string{"py", "go"} {
 		dir := realpath(t.TempDir())
-		started, fast := filepath.Join(dir, "cleanup-started"), filepath.Join(dir, "fast")
+		started, fast := filepath.Join(dir, "cleanup-started"), filepath.Join(realpath(t.TempDir()), "fast")
 		os.WriteFile(filepath.Join(dir, "task-prompt.md"), []byte("x\n"), 0o644)
 		os.WriteFile(filepath.Join(dir, "trial.toml"), []byte(`[trial]
 id = "t"

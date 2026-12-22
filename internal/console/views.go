@@ -10,12 +10,14 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/royosherove/ajx/internal/envcheck"
 	"github.com/royosherove/ajx/internal/modelcatalog"
 	"github.com/royosherove/ajx/internal/planedit"
 	"github.com/royosherove/ajx/internal/plugin"
 	"github.com/royosherove/ajx/internal/runner"
+	"github.com/royosherove/ajx/internal/spec"
 	"github.com/royosherove/ajx/internal/util"
 )
 
@@ -644,8 +646,11 @@ func plannedIDs(sp M) []string {
 // runViews lists every run: the saved order, then the run directories, then
 // the planned ones. feedLimit <= 0 carries no live feed.
 func runViews(sp M, out string, feedLimit int) []M {
-	planned := plannedIDs(sp)
 	meta := readMap(filepath.Join(out, "matrix-plan.json"))
+	planned := plannedIDs(sp)
+	if sp == nil {
+		planned = util.Strings(meta["order"])
+	}
 	var ids []string
 	seen := map[string]bool{}
 	add := func(id string) {
@@ -776,6 +781,35 @@ func startReadiness(sp M, loadErr string, complete bool, ready, process, output 
 	return len(reasons) == 0, reasons
 }
 
+type inputsAnswer struct {
+	at    time.Time
+	took  time.Duration
+	check *spec.InputCheck
+}
+
+var (
+	inputsMu      sync.Mutex
+	inputsAnswers = map[string]inputsAnswer{}
+)
+
+// inputsSince is spec.CheckInputs for a page that asks every second: a
+// folder that takes long to compare is compared less often.
+func inputsSince(sp M, out string) *spec.InputCheck {
+	key := out + "\x00" + util.S(sp["sha256"])
+	inputsMu.Lock()
+	a, ok := inputsAnswers[key]
+	inputsMu.Unlock()
+	if ok && time.Since(a.at) < 5*a.took {
+		return a.check
+	}
+	start := time.Now()
+	check := spec.CheckInputs(sp)
+	inputsMu.Lock()
+	inputsAnswers = map[string]inputsAnswer{key: {time.Now(), time.Since(start), check}}
+	inputsMu.Unlock()
+	return check
+}
+
 func outputView(sp M, out string, runs []M) M {
 	meta := readMap(filepath.Join(out, "matrix-plan.json"))
 	var started, planned, done []M
@@ -795,12 +829,15 @@ func outputView(sp M, out string, runs []M) M {
 		}
 	}
 	var blocker, kind any
+	unsure := []string{}
 	// The runner refuses a changed task or profile as soon as any attempt has a state file.
 	if sp != nil && attempts {
 		currentProfiles := M{"schema_version": 1, "environments": util.MapOr(sp["environments"]),
 			"agent_configurations": util.MapOr(sp["agent_configurations"])}
 		savedContract := util.Map(meta["cells_contract"])
 		savedInputs, inputsRecorded := meta["task_inputs"]
+		since := inputsSince(sp, out)
+		unsure = since.UnsureLines()
 		switch {
 		case util.Truthy(meta["task_prompt_sha256"]) && !eq(meta["task_prompt_sha256"], util.Get(sp, "task", "prompt_sha256")):
 			kind = "changed"
@@ -828,6 +865,10 @@ func outputView(sp M, out string, runs []M) M {
 			blocker = "The success checks, the setup, preflight or cleanup commands, or the task inputs changed " +
 				"after this output folder was started. Use a fresh output folder; the recorded attempts " +
 				"keep their original checks."
+		case len(since.Changed) > 0:
+			kind = "changed"
+			blocker = "This changed after this output folder was started: " + spec.InputList(since.Changed) +
+				". The worker or a check may depend on it, so the recorded results are not today's. Use a fresh output folder, or undo the change."
 		case len(planned) > 0 && len(done) == len(planned):
 			kind = "complete"
 			blocker = "Every planned attempt in this output folder has finished. Add another attempt (same folder, " +
@@ -852,7 +893,7 @@ func outputView(sp M, out string, runs []M) M {
 	return M{"dir": out, "short": Short(out), "exists": isDir(out), "started": len(started),
 		"planned": len(planned), "complete": len(done), "blocker": blocker, "blocker_kind": kind,
 		"resumable": len(started) > 0 && blocker == nil, "pending_reports": pending, "unstarted": unstarted,
-		"attempts_exist": attempts, "index": index}
+		"attempts_exist": attempts, "index": index, "unsure": listOr(unsure)}
 }
 
 func place(sp, cell M) M {
@@ -1160,7 +1201,7 @@ func pendingStart(entries []M, ready M) any {
 	return nil
 }
 
-func processView(trial string, entries []M, job M, out string, ready M, parallel int) M {
+func processView(trial string, entries []M, job M, out string, ready M) M {
 	lock := lockInfo(out)
 	lastJob := last(entries, "job_started")
 	src := job
@@ -1168,7 +1209,7 @@ func processView(trial string, entries []M, job M, out string, ready M, parallel
 		src = lastJob
 	}
 	logName := util.MapOr(src)["log"]
-	view := M{"state": "idle", "stale_lock": lock != nil && util.Truthy(lock["same_host"]) && !util.Truthy(lock["alive"]), "parallel": parallel,
+	view := M{"state": "idle", "stale_lock": lock != nil && util.Truthy(lock["same_host"]) && !util.Truthy(lock["alive"]),
 		"log": logName, "log_tail": logTail(trial, logName, 40)}
 	if job != nil {
 		stop := last(entries, "stop_requested")
@@ -1328,7 +1369,7 @@ func entryView(e M, texts map[int]any, replied map[int]bool) M {
 
 // Snapshot is everything the page shows, as JSON (`ajx console state`).
 func Snapshot(trial string, o SnapshotOpts) (M, error) {
-	trial, err := TrialFile(trial)
+	trial, err := watchedTrial(trial)
 	if err != nil {
 		return nil, err
 	}
@@ -1345,6 +1386,7 @@ func Snapshot(trial string, o SnapshotOpts) (M, error) {
 
 func snapshot(trial string, feedLimit int, skip map[int]bool) (M, error) {
 	sp, loadErr := load(trial)
+	rememberOutput(trial, sp)
 	out := outputDir(trial, sp)
 	entries, _ := readEntries(trial, 0)
 	if reconcile(trial, entries, skip) {
@@ -1364,11 +1406,7 @@ func snapshot(trial string, feedLimit int, skip map[int]bool) (M, error) {
 	journalProgress(trial, out, sp)
 	entries, _ = readEntries(trial, 0)
 	output := outputView(sp, out, runs)
-	parallel := util.Int(util.Get(sp, "trial", "parallel"), 1)
-	if parallel == 0 {
-		parallel = 1
-	}
-	process := processView(trial, entries, job, out, ready, parallel)
+	process := processView(trial, entries, job, out, ready)
 	started := false
 	for _, r := range runs {
 		if util.Truthy(r["has_state"]) {
@@ -1384,8 +1422,10 @@ func snapshot(trial string, feedLimit int, skip map[int]bool) (M, error) {
 		lockKind = "attempts"
 		lockReason = "This output folder already holds attempts of this task. Use a fresh output folder to change " +
 			"the task; recorded attempts keep their original prompt."
-		settingsLock = "Locked for this output folder: its attempts used these settings. To change them, run again " +
-			"in a fresh output folder."
+		if loadErr == "" { // a broken file can be repaired
+			settingsLock = "Locked for this output folder: its attempts used these settings. To change them, run again " +
+				"in a fresh output folder."
+		}
 	}
 	texts := map[int]any{}
 	replied := map[int]bool{}

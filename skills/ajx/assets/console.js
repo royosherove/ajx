@@ -164,12 +164,12 @@
   const SIG = {
     plan: (s) => JSON.stringify([s.trial, s.plan, s.readiness, s.process.state, s.process.by, s.process.since,
                                  s.output, s.locks, s.pending_start, s.plan_model, s.plan_options]),
-    live: (s) => JSON.stringify([s.runs, s.process, s.output, s.plan_model, s.plan_options && s.plan_options.harnesses, mustAccept(s.readiness), ui.acceptWarnings, restartPlan(s), restartFailed(s)]),
+    live: (s) => JSON.stringify([s.trial.error, s.trial.output_dir, s.runs, s.process, s.output, s.plan_model, s.plan_options && s.plan_options.harnesses, mustAccept(s.readiness), ui.acceptWarnings, restartPlan(s), restartFailed(s)]),
     results: (s) => JSON.stringify([s.runs.map((r) => [r.id, r.started, r.asks, r.verify, r.links, r.review_status,
                                                        r.complete, r.declared, r.teardown, r.result, r.strengths, r.gates,
                                                        r.journey, r.journey_provenance, r.cell, r.group, r.model, r.never_ran,
                                                        r.current, r.stages, r.execute && [r.execute.status, r.execute.interrupted]]),
-                                    s.output.index, s.process.state, s.process.since, ui.exports, s.vocabulary]),
+                                    s.output.index, s.output.blocker, s.output.unsure, s.process.state, s.process.since, ui.exports, s.vocabulary]),
     activity: (s) => JSON.stringify([s.journal, s.agent]),
   };
   const RENDER = { plan: renderPlan, live: renderLive, results: renderResults, activity: renderActivity };
@@ -643,7 +643,7 @@
       h("dt", { text: "Materials" }), h("dd", { text: (t.materials || []).join(", ") || "none listed" }),
       h("dt", { text: "Setup / cleanup" }), h("dd", { text: `${(t.setup || []).length} setup, ${(t.teardown || []).length} cleanup, ${(t.preflight || []).length} preflight command(s)` }),
       h("dt", { text: "Task account" }), h("dd", { class: "mono", text: t.identity_cmd || "none (no cloud or SaaS account declared)" }),
-      h("dt", { text: "Parallel" }), h("dd", { text: String(t.parallel || 1) + ((t.parallel || 1) > 1 ? " (Stop waits for running attempts to finish)" : "") }));
+      h("dt", { text: "Parallel" }), h("dd", { text: String(t.parallel || 1) }));
     const editor = [];
     if (ui.trialText) {
       const tt = ui.trialText;
@@ -735,7 +735,7 @@
     const out = s.output, t = s.trial;
     if (!out.attempts_exist || ACTIVE.includes(s.process.state)) return null;
     const changed = out.blocker_kind === "changed";
-    const blocked = !s.plan.complete || (s.readiness.current && s.readiness.needs_ack && (s.readiness.warnings || []).length && !ui.acceptWarnings);
+    const blocked = Boolean(s.trial.error) || !s.plan.complete || (s.readiness.current && s.readiness.needs_ack && (s.readiness.warnings || []).length && !ui.acceptWarnings);
     const edits = anyDirty(s), why = edits ? "Save or discard your changes first." : null;
     const where = t.short.replace(/\/trial\.toml$/, "");
     const go = (mode, msg) => act("/api/again", { mode, plan: s.plan.sha, accept_warnings: ui.acceptWarnings }, msg);
@@ -1280,7 +1280,7 @@
         : { id: "box", st: "ok", t: "“On your machine” is not a sandbox", w: mine.length ? "Workers on your machine run as you. Fine for a task that works only in its folder; use a container if it could touch your files or accounts." : "Every worker runs in a container. It still has the credentials you give it, and the network unless that is set to none." });
       const par = Number(m.run.parallel) || 1;
       I.push(par > 1
-        ? { id: "par", st: "warn", t: "Attempts run one at a time", w: `${par} attempts run at once: their timings are not comparable, and Stop waits for every running attempt.`, fix: "Run one at a time", fn: (x) => { x.run.parallel = 1; }, show: "run" }
+        ? { id: "par", st: "warn", t: "Attempts run one at a time", w: `${par} attempts run at once: their timings are not comparable.`, fix: "Run one at a time", fn: (x) => { x.run.parallel = 1; }, show: "run" }
         : { id: "par", st: "ok", t: "Attempts run one at a time", w: "One at a time, so timings are comparable." });
       return I;
     }
@@ -1693,7 +1693,7 @@
         total,
         F("Budget per attempt (USD)", inp("run.budget", { num: 1, min: 0, ph: "no budget" }), budgetHint(m)),
         h("details", { class: "cp-adv", "data-key": "cp-adv-run" }, h("summary", { text: "Advanced" }),
-          F("Attempts at the same time", inp("run.parallel", { num: 1, min: 1, step: 1 }), "1 by default. With more, timings cannot be compared, and Stop waits for every running attempt."),
+          F("Attempts at the same time", inp("run.parallel", { num: 1, min: 1, step: 1 }), "1 by default. With more, timings cannot be compared."),
           F("Reporting time limit (minutes)", inp("run.report_minutes", { num: 1, min: 0.1 }), "Time for writing the report after each attempt. It is not part of the time limit above."),
           F("Workspace location", inp("run.workspace", { mono: 1, ph: "/tmp" }), "Each attempt gets a fresh folder here."),
           F("Shell startup files", sel("run.shell", SHELL, { label: "Changed the shell startup files" }),
@@ -2461,7 +2461,7 @@
     // Repaint what depends on edits made outside the coach (the trial.toml editor under Advanced).
     function touch() { if (P.el && P.el.isConnected && P.snap) { paintStart(); paintBar(); } }
     return { render, touch, dirty: () => Boolean(P.el && P.el.isConnected) && (dirty() || P.stale),
-             shared: { envName, envFacts, modelsOf, plural, stable, FOLDER, BOUNDARY } };  // pure helpers the Live map reuses
+             shared: { envName, envFacts, modelsOf, simulated, plural, stable, FOLDER, BOUNDARY } };  // pure helpers the Live map reuses
   })();
 
   // ------------------------------------------------------------------ live tab
@@ -2521,7 +2521,7 @@
   }
 
   function nothingYet(s) {
-    return !s.runs.some((r) => r.started) && !ACTIVE.includes(s.process.state)
+    return !s.runs.some((r) => r.started) && !ACTIVE.includes(s.process.state) && !s.trial.error
       ? h("div", { class: "card empty" }, "Nothing has run yet. Review the plan and press ", h("b", { text: "Check and start" }), ".") : null;
   }
 
@@ -2771,7 +2771,7 @@
       return h("section", { class: "cp-card lv-mapcard", "aria-label": "Where each attempt is" },
         h("div", { class: "lv-mh" }, h("h2", { text: "Where each attempt is" }),
           h("span", { class: "small muted", text: "The pulse marks what each attempt is doing now. Select an attempt to see what it produced." })),
-        s.output.blocker_kind === "changed" ? h("div", { class: "warnbox lv-mnote", text: "These attempts were recorded with other settings. The boxes show the current trial.toml." }) : null,
+        s.output.blocker_kind === "changed" ? h("div", { class: "warnbox lv-mnote", text: "These attempts were recorded with other settings or files. The boxes show the current trial.toml." }) : null,
         h("div", { class: "cp-map" }, yourSide(s, started), cross, z2),
         h("div", { class: "cp-legend" },
           h("span", {}, h("i", { class: "lv-dot" }), " pulsing: what an attempt is doing now"),
@@ -3110,7 +3110,7 @@
       if (L.preview && (L.preview.dir !== s.output.dir || !s.runs.some((r) => r.id === L.preview.run))) L.preview = null;
       refreshPreview(s);
       const root = L.root || (L.root = h("div", { class: "lv-page" }));
-      const head = part("head", C.stable([liveCounts(s), s.process, ui.restartOpen, ui.acceptWarnings, mustAccept(s.readiness), restartPlan(s), restartFailed(s), s.runs.map((r) => [r.current, r.started])]), "div", {},
+      const head = part("head", C.stable([liveCounts(s), s.trial.error, s.trial.output_dir, s.output.dir, s.process, ui.restartOpen, ui.acceptWarnings, mustAccept(s.readiness), restartPlan(s), restartFailed(s), s.runs.map((r) => [r.current, r.started])]), "div", {},
         () => [h("h1", { text: "Live" }), h("p", { class: "sub", text: liveCounts(s) }), processCard(s), nothingYet(s)]);
       const map = part("map", C.stable([s.plan_model, (s.plan_options || {}).harnesses, s.output, s.process.state, s.process.since || null, s.process.job || null, s.runs.map(lean)]),
         "div", {}, () => mapCard(s));
@@ -3126,15 +3126,38 @@
 
   function renderLiveClassic(s) {
     const runs = s.runs.filter((r) => r.started || r.planned);
-    const items = [h("h1", { text: "Live" }), h("p", { class: "sub", text: liveCounts(s) }), processCard(s), nothingYet(s)];
+    const items = [h("h1", { text: "Live" }), h("p", { class: "sub", text: liveCounts(s) }), processCard(s), nothingYet(s)].filter(Boolean);
     return items.concat(runs.map((r) => runCard(s, r)));
+  }
+
+  // What the Stop button says and asks. Its words follow what runs now: attempts in setup, workers,
+  // checks or a cleanup that a stop cuts short, attempts that wait their turn, or only the report.
+  function stopWords(s) {
+    const now = s.runs.filter((r) => liveStage(s, r)), at = (stage) => now.filter((r) => r.current === stage).map((r) => r.id);
+    const whole = s.process.job === "run", waiting = whole ? (s.output.unstarted || []).length : 0;
+    const setup = whole ? at("prepare") : [], checks = at("verify");
+    // A trial file that cannot be read does not say whether there are cleanup commands: assume there are.
+    const cleaning = !s.plan_model || ((s.plan_model.account || {}).teardown || []).length ? at("teardown") : [];
+    const cut = [
+      setup.length ? `${setup.join(", ")}: still in setup. A stop in setup means the worker never starts, also not later.` : "",
+      checks.length ? `${checks.join(", ")}: the success checks are running. Stopping now ends them for good, so there is no verdict.` : "",
+      cleaning.length ? `${cleaning.join(", ")}: task cleanup is running. Stopping now can cut it short: what the task created may still exist then. If so, this page says it and, where that is still possible, offers to run the cleanup again.` : "",
+    ].filter(Boolean);
+    const ask = (...lines) => [...lines, ...cut].join("\n\n");
+    if (!whole) return { label: "Stop", cleaning, cut, ask: ask("Stop this command?", "It works on one attempt again. Stopping leaves that work unfinished.") };
+    if (!waiting && !cut.length && !at("execute").length) {
+      return { label: "Stop reporting", cleaning, cut, ask: ask("Stop reporting?", "The worker already finished. Stopping now leaves the report unfinished; Finish the report writes it later.") };
+    }
+    return { label: "Stop", cleaning, cut, ask: ask("Stop the run?", `AJX stops ${now.length > 1 ? `all ${now.length} running attempts` : "the attempt"}, runs cleanup and keeps the evidence captured so far. ` +
+      (waiting ? `${waiting} attempt(s) that did not start yet will not start. Resume on the Plan tab runs them later.` : setup.length === now.length ? "" : "Finish the report later from the Plan tab.")) };
   }
 
   function processCard(s) {
     const p = s.process;
-    const active = ACTIVE.includes(p.state);
-    const reporting = p.state === "running" && p.job === "run" && !s.runs.some((r) => ["prepare", "execute"].includes(r.current));
-    const text = { idle: "Nothing is running.", running: "AJX is running the trial.", stopping: "Stopping. AJX stops the worker, cleans up and keeps the evidence.",
+    const active = ACTIVE.includes(p.state), stop = stopWords(s);
+    const broken = s.trial && s.trial.error;
+    const moved = !broken && p.job === "run" && s.trial && s.trial.output_dir && s.output.dir && s.trial.output_dir !== s.output.dir;
+    const text = { idle: broken ? "AJX sees no run in progress." : "Nothing is running.", running: "AJX is running the trial.", stopping: "Stopping. AJX stops what is running, cleans up and keeps the evidence.",
                    checking: "Checking readiness.", starting: "Checking readiness, then starting.", busy: "Rebuilding the reports." }[p.state] || p.state;
     const lines = p.log_tail || [];
     const plan = restartPlan(s), failed = restartFailed(s);
@@ -3145,30 +3168,38 @@
           p.command && active ? h("p", { class: "small muted", style: "margin:0", text: `Started ${byText(p.by)} at ${clock(p.since)}.` }) : null),
         (p.state === "running" || p.state === "stopping")
           ? h("div", { class: "row" },
-              p.state === "running" && p.job === "run" && !(p.parallel > 1)
+              p.state === "running" && p.job === "run" && !broken
                 ? h("button", { "data-key": "restart", title: "Stop this run, then start a new attempt of the same task. You choose where next.", onclick: () => { ui.restartOpen = !ui.restartOpen; renderTab("live", true); } }, "Restart\u2026") : null,
-              h("button", { class: "danger", "data-key": "stop", disabled: p.state === "stopping" || (p.parallel > 1 && p.job === "run") ? true : null,
-                            onclick: () => { if (confirm(reporting
-                              ? "Stop reporting?\n\nThe worker already finished. Stopping now leaves the report unfinished; Finish the report writes it later."
-                              : "Stop the run?\n\nAJX stops the worker, runs cleanup and keeps the evidence captured so far. Finish the report later from the Plan tab.")) act("/api/stop", {}, "Stop requested. Cleanup runs before AJX exits."); } },
-                p.state === "stopping" ? "Stopping\u2026" : reporting ? "Stop reporting" : "Stop"))
+              h("button", { class: "danger", "data-key": "stop", disabled: p.state === "stopping" ? true : null,
+                            onclick: () => { if (confirm(stop.ask)) act("/api/stop", {}, "Stop requested. Cleanup runs before AJX exits."); } },
+                p.state === "stopping" ? "Stopping\u2026" : stop.label))
           : null),
-      ui.restartOpen && p.state === "running" ? h("div", { class: "againbox" },
+      broken ? h("div", { class: "errbox", "data-key": "trial-broken", style: "margin:8px 0" },
+        p.state === "running" || p.state === "stopping" ? "The trial file cannot be used now. This run goes on with the settings it started with, and you can stop it here. A new start needs a trial file that works."
+          : "The trial file cannot be used, so a run that writes to a folder AJX has not seen before would not show here.",
+        h("div", { class: "tiny", text: broken })) : null,
+      moved && active ? h("div", { class: "notebox", "data-key": "output-moved", style: "margin:8px 0" },
+        `This run writes to ${s.output.dir}. The trial file was changed since and names ${s.trial.output_dir} now.`) : null,
+      ui.restartOpen && p.state === "running" && !broken ? h("div", { class: "againbox" },
         h("p", { class: "small", style: "margin:0 0 8px", text: "Restart stops this run (AJX cleans up first and keeps its evidence), then starts a new attempt of the plan you last saw or approved. If the plan changes before the new attempt starts, nothing new starts and this page says why." }),
+        h("p", { class: "small", style: "margin:0 0 8px", "data-key": "restart-calls", text: "\u201cRestart here\u201d also finishes the report of each stopped attempt whose worker had started"
+          + (s.plan_model && Coach.shared.simulated(s.plan_model) ? "." : ", and that calls the model again: the worker's agent for the journey, the reporter for the asks.")
+          + ((s.output.unstarted || []).length ? " It also runs the attempts that did not start yet." : "") + " \u201cRestart in a fresh folder\u201d leaves those reports unfinished." }),
+        stop.cut.map((line) => h("div", { class: "warnbox", style: "margin:0 0 8px", "data-key": "restart-cuts", text: line })),
         plan ? null : h("div", { class: "errbox", "data-key": "restart-plan-changed", text: (ui.seenPlan || s.plan.approval.state !== "none" ? "The plan changed since you last looked at it, so Restart is off." : "You have not looked at the plan on this page yet, so Restart is off.") + " Look at the Plan tab, then come back and restart. The run goes on." }),
         // The Start card has no box to tick while a run is on, so the new attempt's acceptance is asked for here.
         mustAccept(s.readiness) ? h("label", { class: "small", style: "display:block;margin:0 0 8px" },
           h("input", { type: "checkbox", "data-key": "lv-accept", checked: ui.acceptWarnings ? true : null, onchange: (e) => { ui.acceptWarnings = e.target.checked; renderTab("live", true); } }),
           " I accept the setup check's warnings for the new attempt. They are on the Plan tab.") : null,
         h("div", { class: "row" },
-          h("button", { class: "primary", disabled: off, onclick: () => { ui.restartOpen = false; act("/api/restart", { mode: "same-folder", plan, accept_warnings: ui.acceptWarnings }, "Stopping, then starting a new attempt here\u2026"); } }, "Restart here (adds an attempt)"),
+          h("button", { class: "primary", disabled: off || moved || null, onclick: () => { ui.restartOpen = false; act("/api/restart", { mode: "same-folder", plan, accept_warnings: ui.acceptWarnings }, "Stopping, then starting a new attempt here\u2026"); } }, "Restart here (adds an attempt)"),
           h("button", { disabled: off, onclick: () => { ui.restartOpen = false; act("/api/restart", { mode: "fresh-folder", plan, accept_warnings: ui.acceptWarnings }, "Stopping, then starting in a fresh folder\u2026"); } }, "Restart in a fresh folder"),
           h("button", { class: "link", onclick: () => { ui.restartOpen = false; renderTab("live", true); } }, "Cancel"))) : null,
       p.restarting ? h("div", { class: "okbox", text: "Restarting: AJX is cleaning up this run. A new attempt starts when it ends, unless the plan changes first." }) : null,
       failed && !active ? h("div", { class: "errbox", "data-key": "restart-failed", text: `The run was stopped, and the new attempt did not start: ${failed}. Look at the Plan tab, then start from there.` }) : null,
-      (p.state === "running" || p.state === "stopping") ? h("p", { class: "note", text: p.parallel > 1 && p.job === "run"
-        ? "Stop is unavailable for parallel runs: AJX would stop only after every running attempt ends."
-        : "Stop ends the run safely: AJX stops the worker, cleans up and keeps what was recorded so far. Restart does the same, then starts a new attempt. You can close this page, the terminal and the chat: the run goes on." }) : null,
+      (p.state === "running" || p.state === "stopping") ? h("p", { class: "note", text: p.state === "stopping" && stop.cleaning.length
+        ? `The run ends when the cleanup commands of ${stop.cleaning.join(", ")} are done.`
+        : "Stop ends the run safely: AJX stops every running attempt, cleans up and keeps what was recorded so far. " + (p.job === "run" && !broken ? "Restart does the same, then starts a new attempt. " : "") + "You can close this page, the terminal and the chat: the run goes on." }) : null,
       p.stale_lock && !active ? h("p", { class: "note", text: "A previous ajx run ended without releasing its lock. The next run replaces it." }) : null,
       lines.length || (p.command && active) ? h("details", { "data-key": active ? "log-active" : "log-idle" }, h("summary", { text: p.command && active ? "AJX output and the command it runs" : "AJX output" }),
         p.command && active ? h("p", { class: "cmd", text: `${p.command} \u00b7 pid ${p.pid}` }) : null,
@@ -3261,7 +3292,10 @@
   // self_narration_rejected) gets the outcome-first view with the journey timeline. An older one
   // keeps the classic cards.
   function renderResults(s) {
-    return Results.supported(s) ? Results.render(s) : renderResultsClassic(s);
+    const changed = s.output.blocker_kind === "changed" ? s.output.blocker : null, unsure = s.output.unsure || [];
+    return [...(changed ? [h("div", { class: "warnbox", text: changed })] : []),
+      ...unsure.map((text) => h("p", { class: "small muted", text })),
+      ...(Results.supported(s) ? Results.render(s) : renderResultsClassic(s))];
   }
 
   function renderResultsClassic(s) {

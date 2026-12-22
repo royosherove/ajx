@@ -289,6 +289,9 @@ func (a *app) route(method, path string, body M, raw []byte) (int, any, error) {
 		})
 		return 202, M{"ok": true}, nil
 	case "/api/stop":
+		// One at a time: of two Stops at once the second is refused, for its signal could cut the cleanup short.
+		a.lock.Lock()
+		defer a.lock.Unlock()
 		res, err := Stop(t, "user")
 		return 200, res, err
 	case "/api/again", "/api/restart":
@@ -425,6 +428,10 @@ func restartPreflight(t string, sp M, mode string, plan *string) error {
 	if shown, bad := planMismatch(plan, planSha(t, sp)); bad {
 		return Conflict(goesOn+"the plan changed since you last looked at it (you saw %s, it is now %s). "+
 			"Look at the Plan tab, then restart.", shown, util.Clip(planSha(t, sp), 12))
+	}
+	if mode == "same-folder" && outputDir(t, sp) != configuredOutput(t, sp) {
+		return Errorf(goesOn + "the trial file names another output folder now, so a restart here would start " +
+			"the whole trial there. Put the old output_dir back, or restart in a fresh folder.")
 	}
 	if _, _, _, err := againPreflight(t, mode, plan); err != nil {
 		if ce, ok := asConsoleError(err); ok {
@@ -643,7 +650,7 @@ func normalizeInfo(info M) M {
 // ServerInfo is this trial's running console (server.json: pid, port, token,
 // url, started_at, trial), or nil when none answers.
 func ServerInfo(trial string) M {
-	trial, err := TrialFile(trial)
+	trial, err := watchedTrial(trial)
 	if err != nil {
 		return nil
 	}
@@ -707,6 +714,8 @@ func newServer(trial string, port int, idle time.Duration, foreground bool) (*se
 		ln.Close()
 		return nil, err
 	}
+	sp, _ := load(trial)
+	rememberOutput(trial, sp)
 	record(trial, "console", "console_started", M{"port": a.port})
 	return s, nil
 }

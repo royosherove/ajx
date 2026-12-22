@@ -13,7 +13,7 @@ import (
 
 // Every file ajx ci can replace, by the option or folder that leads to it.
 var replaced = []string{"ci-result.json", "junit.xml", "ci-summary.md", "ci-doctor.txt", "index.html", "matrix.md",
-	"matrix.json", "matrix-plan.json", "task-prompt.md", "synthesis/clusters.json"}
+	"matrix.json", "matrix-plan.json", "task-prompt.md", "input-files.json", "synthesis/clusters.json"}
 
 // A CI job's reports/ folder holds files of other steps. ajx ci refuses before
 // doctor and the worker, names each file, and changes none of them, whether
