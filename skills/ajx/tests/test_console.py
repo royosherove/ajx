@@ -139,6 +139,84 @@ class JournalTest(DemoCase):
         self.assertIn("Yes: verified, three asks.", [c["text"] for c in view["changes"]])
 
 
+class TrialInsideItsFixtureTest(DemoCase):
+    """The layout `ajx init trials/x --fixture .` writes: the repo is the fixture of the trial inside it. The
+    plan covers what a run copies into a workspace, and nothing ajx writes there."""
+
+    def setUp(self):
+        super().setUp()
+        self.repo = self.tmp / "repo"
+        for name, text in {"repo/src/a.txt": "a", "repo/ajx-reports/mine.txt": "mine", "repo/trials/y/trial.toml": "# y",
+                           "data/d.txt": "d", "one.txt": "1"}.items():
+            self.write(self.tmp / name, text)
+        for name, target in {"data": "../data", "one": "../one.txt", "again": "src"}.items():
+            (self.repo / name).symlink_to(target)
+        self.trial.parent.rename(self.repo / "trials" / "x")
+        self.trial = self.repo / "trials" / "x" / "trial.toml"
+        self.trial.write_text(console.set_value(self.trial.read_text(), "task", "fixture_dir", "../.."))
+
+    @staticmethod
+    def write(path, text):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text)
+
+    def copied(self):
+        """What a run's own copy of the starting files holds now."""
+        spec = console.load(self.trial)[0]
+        dst = self.tmp / "copy"
+        shutil.rmtree(dst, ignore_errors=True)
+        shutil.copytree(self.repo, dst, ignore=console.specmod.fixture_filter(spec, dst))
+        return {str(p.relative_to(dst)): p.read_bytes() for p in dst.rglob("*") if p.is_file()}
+
+    def test_the_plan_id_changes_exactly_when_the_copy_does(self):
+        def plan_of(trial):
+            return json.dumps({"trial_file": str(trial)})
+        plan, copied = self.plan(), self.copied()
+        outcomes = []
+        for name, text in {
+                "trials/x/ajx-reports/orders-cli/console-demo/runs/demo-r1/events.jsonl": "{}",
+                "trials/x/.ajx-console/actions.jsonl": "{}",
+                "trials/x/plugins/__pycache__/console_demo.cpython-313.pyc": "cache",
+                "trials/y/out/matrix-plan.json": plan_of(self.repo / "trials/y/trial.toml"),
+                "trials/y/out/runs/r1/state.json": "{}",
+                "ci-out/build-1/matrix-plan.json": plan_of(self.trial),
+                "src/a.txt": "b", "src/new.txt": "", "ajx-reports/mine.txt": "yours", "trials/x/expected.csv": "other",
+                "trials/y/ajx-reports-old/r.txt": "r", "docs/kept/matrix-plan.json": plan_of("/elsewhere/trial.toml"),
+                "docs/kept/runs/r1/state.json": "{}", "src/.ajx-console": "a file, not a console's folder",
+                "../data/d.txt": "through a link", "../data/sub/new.txt": "through a link", "../one.txt": "2",
+                "trials/x/trial.toml": self.trial.read_text() + "# edited\n"}.items():
+            with self.subTest(name):
+                self.write(self.repo / name, text)
+                now, holds = self.plan(), self.copied()
+                self.assertEqual(now != plan, holds != copied)
+                outcomes.append(now != plan)
+                plan, copied = now, holds
+        self.assertEqual(outcomes, [False] * 6 + [True] * 12)
+        (self.repo / "src/new.txt").unlink()
+        self.assertNotEqual(self.plan(), plan)
+
+    def test_only_copied_files_count_toward_the_limit(self):
+        for folder, complete in (("trials/x/ajx-reports/orders-cli/console-demo/runs/demo-r1", True), ("src", False)):
+            many = self.repo / folder / "many"
+            many.mkdir(parents=True)
+            for i in range(2001):
+                (many / str(i)).touch()
+            self.assertEqual(console.plan_info(self.trial, console.load(self.trial)[0])["complete"], complete)
+            shutil.rmtree(many)
+
+    def test_runs_and_new_attempts_keep_the_plan(self):
+        plan = self.plan()
+        console.start(self.trial, actor="agent", via="chat", plan=plan, quote="go", on_launch=self.capture)
+        self.assertEqual(self.procs[-1].wait(120), 0)
+        self.assertTrue((self.out() / "runs" / "demo-r1" / "state.json").is_file())
+        self.assertEqual(self.plan(), plan)
+        for mode in ("same-folder", "fresh-folder"):
+            with self.subTest(mode):
+                console._restart_preflight(self.trial, console.load(self.trial)[0], mode, self.plan())
+                console.run_again(self.trial, actor="agent", via="chat", mode=mode, plan=self.plan(), on_launch=self.capture)
+                self.assertEqual(self.procs[-1].wait(120), 0)
+
+
 class PlanTest(DemoCase):
     def test_plan_covers_the_trial_file_prompt_and_starting_files(self):
         spec = console.load(self.trial)[0]
@@ -148,6 +226,19 @@ class PlanTest(DemoCase):
         (self.trial.parent / "task-prompt.md").write_text("Convert the orders.\n")
         third = console.plan_sha(self.trial, spec)
         self.assertEqual(len({first, second, third}), 3)
+
+    def test_the_plan_id_of_ordinary_starting_files_is_unchanged(self):
+        """Approvals made by an earlier version hold: this id was computed by it."""
+        fixture = self.tmp / "plain"
+        for name, text in {"a/b.txt": "ab", "a-c.txt": "a-c", "a.txt": "a", ".hidden": "h", "z/__pycache__/x.pyc": "cache",
+                           ".ajx-console/actions.jsonl": "{}"}.items():
+            (fixture / name).parent.mkdir(parents=True, exist_ok=True)
+            (fixture / name).write_text(text)
+        (fixture / "link-to-a").symlink_to("a.txt")
+        self.trial.write_text(console.set_value(self.trial.read_text(), "task", "fixture_dir", str(fixture)))
+        ignore = console.specmod.fixture_leaves_out(console.load(self.trial)[0])
+        self.assertEqual(console._tree_digest(fixture, ignore), (
+            "057ea726818052b71d688ec1ebec6a29be8a4d87aa79c5eaa97c44afde037d09", True))
 
     def test_an_approval_goes_stale_when_the_task_changes(self):
         snap = console.snapshot(self.trial)

@@ -453,6 +453,58 @@ func newDemo(t *testing.T, pace string) *demo {
 	return &demo{t: t, tmp: tmp, trial: trial}
 }
 
+// newNestedDemo is the layout `ajx init trials/x --fixture .` writes: a repo
+// that is the fixture of the demo trial inside it. Links in the repo lead to
+// the person's data outside it and to a folder inside it.
+func newNestedDemo(t *testing.T) (*demo, string) {
+	t.Helper()
+	d := newDemo(t, "0")
+	repo := filepath.Join(d.tmp, "repo")
+	writeTree(t, repo, map[string]string{"src/a.txt": "a", "ajx-reports/mine.txt": "mine", "trials/y/trial.toml": "# y"})
+	writeTree(t, d.tmp, map[string]string{"data/d.txt": "d", "one.txt": "1"})
+	for name, target := range map[string]string{"data": "../data", "one": "../one.txt", "again": "src"} {
+		if err := os.Symlink(target, filepath.Join(repo, name)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Rename(filepath.Dir(d.trial), filepath.Join(repo, "trials", "x")); err != nil {
+		t.Fatal(err)
+	}
+	d.trial = filepath.Join(repo, "trials", "x", "trial.toml")
+	d.set("task", "fixture_dir", "../..", 0)
+	return d, repo
+}
+
+// nestedWrites are files written into a nested demo's repo, and whether a run
+// copies them into a workspace, so whether they are part of the plan.
+func nestedWrites(repo string) []struct {
+	path, text string
+	copied     bool
+} {
+	return []struct {
+		path, text string
+		copied     bool
+	}{
+		{"trials/x/ajx-reports/orders-cli/console-demo/runs/demo-r1/events.jsonl", "{}", false},
+		{"trials/x/.ajx-console/actions.jsonl", "{}", false},
+		{"trials/x/plugins/__pycache__/console_demo.cpython-313.pyc", "cache", false},
+		{"trials/y/out/matrix-plan.json", `{"trial_file": "` + repo + `/trials/y/trial.toml"}`, false},
+		{"trials/y/out/runs/r1/state.json", "{}", false},
+		{"ci-out/build-1/matrix-plan.json", `{"trial_file": "` + repo + `/trials/x/trial.toml"}`, false},
+		{"src/a.txt", "b", true},
+		{"src/new.txt", "", true},
+		{"ajx-reports/mine.txt", "yours", true},
+		{"trials/x/expected.csv", "other", true},
+		{"trials/y/ajx-reports-old/r.txt", "r", true},
+		{"docs/kept/matrix-plan.json", `{"trial_file": "/elsewhere/trial.toml"}`, true},
+		{"docs/kept/runs/r1/state.json", "{}", true},
+		{"src/.ajx-console", "a file, not a console's folder", true},
+		{"../data/d.txt", "through a link", true},
+		{"../data/sub/new.txt", "through a link", true},
+		{"../one.txt", "2", true},
+	}
+}
+
 func (d *demo) out() string {
 	sp, _ := load(d.trial)
 	return outputDir(d.trial, sp)
