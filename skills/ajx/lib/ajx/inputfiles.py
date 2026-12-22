@@ -5,8 +5,8 @@ or gone, or a new file in a folder that held files then, means the recorded verd
 files: `ajx run` refuses the folder and the other surfaces say so. Another new file (notes, a saved log), and
 a file that was written while the trial's own commands ran, is only mentioned.
 
-Not compared: ajx's own folders (spec._fixture_rule), .git, the trial file itself (its tables are compared
-by themselves), and any file outside the two folders.
+Not compared: ajx's own folders (spec._fixture_rule), .git, trial files (the tables of this trial's are
+compared by themselves), and any file outside the two folders.
 
 internal/spec/inputfiles.go is the same code; the record is shared."""
 
@@ -18,6 +18,7 @@ import secrets
 import stat
 import tempfile
 import time
+import tomllib
 from pathlib import Path
 
 from . import spec as specmod
@@ -333,7 +334,7 @@ def check(spec):
             if key not in now:
                 c.changed.append(f"{name} (gone)")
             elif key in was:
-                if was[key] == now[key]:
+                if was[key] == now[key] or _other_trial(key, seen):
                     continue
                 if log and key in seen and _grown(was[key], seen[key][0]):
                     c.unsure.append(f"{name} (longer)")
@@ -341,7 +342,7 @@ def check(spec):
                     c.unsure.append(f"{name} (changed while the trial's commands ran)")
                 else:
                     c.changed.append(f"{name} (changed)")
-            elif not log:
+            elif not log and not _other_trial(key, seen):
                 if written(key):
                     continue   # a check or another command of the trial wrote it
                 starting = (fixture and specmod._inside(os.path.join(root, key), fixture)
@@ -386,6 +387,18 @@ def _in_held_folder(key, held):
             return True
         folder = os.path.dirname(folder)
     return False
+
+
+def _other_trial(key, seen):
+    """Whether the file is the trial file of another trial: the person, or ajx itself for one more attempt,
+    edits it for that trial."""
+    if not key.endswith(".toml") or key not in seen:
+        return False
+    try:
+        raw = tomllib.loads(Path(seen[key][0]).read_text(encoding="utf-8"))
+    except (OSError, ValueError, RecursionError):
+        return False
+    return isinstance(raw.get("trial"), dict) and bool(raw.get("cells"))
 
 
 def _grown(mark, path):

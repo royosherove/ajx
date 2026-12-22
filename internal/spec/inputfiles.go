@@ -18,6 +18,8 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/BurntSushi/toml"
+
 	"github.com/royosherove/ajx/internal/util"
 )
 
@@ -30,8 +32,8 @@ import (
 // surfaces say so. Another new file (notes, a saved log), and a file that was
 // written while the trial's own commands ran, is only mentioned.
 //
-// Not compared: ajx's own folders (fixtureRule), .git, the trial file itself
-// (its tables are compared by themselves), and any file outside the two folders.
+// Not compared: ajx's own folders (fixtureRule), .git, trial files (the tables
+// of this trial's are compared by themselves), and any file outside the two folders.
 //
 // skills/ajx/lib/ajx/inputfiles.py is the same code; the record is shared.
 
@@ -454,6 +456,7 @@ func CheckInputs(sp M) *InputCheck {
 			case then && !there:
 				c.Changed = append(c.Changed, show(key)+" (gone)")
 			case then && mark == old:
+			case there && otherTrial(seen[key].path):
 			case then && logFile(filepath.Base(key)) && grown(util.S(old), seen[key].path):
 				c.Unsure = append(c.Unsure, show(key)+" (longer)")
 			case then && strings.TrimSuffix(util.S(old), " x") != strings.TrimSuffix(util.S(mark), " x") && written(seen[key].info.ModTime()):
@@ -545,6 +548,20 @@ func inHeldFolder(key string, held map[string]bool) bool {
 		}
 	}
 	return false
+}
+
+// otherTrial reports whether the file is the trial file of another trial: the
+// person, or ajx itself for one more attempt, edits it for that trial.
+func otherTrial(path string) bool {
+	if !strings.HasSuffix(path, ".toml") {
+		return false
+	}
+	var raw M
+	if _, err := toml.DecodeFile(path, &raw); err != nil {
+		return false
+	}
+	_, trial := raw["trial"].(M)
+	return trial && raw["cells"] != nil
 }
 
 // grown reports whether the file still starts with the content of mark.

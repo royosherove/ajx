@@ -1502,7 +1502,7 @@ func TestParityInterruptedCleanup(t *testing.T) {
 	status := map[string]string{}
 	for _, which := range []string{"py", "go"} {
 		dir := realpath(t.TempDir())
-		started, fast := filepath.Join(dir, "cleanup-started"), filepath.Join(dir, "fast")
+		started, fast := filepath.Join(dir, "cleanup-started"), filepath.Join(dir, "fast.log") // a log is no input file
 		os.WriteFile(filepath.Join(dir, "task-prompt.md"), []byte("x\n"), 0o644)
 		os.WriteFile(filepath.Join(dir, "trial.toml"), []byte(`[trial]
 id = "t"

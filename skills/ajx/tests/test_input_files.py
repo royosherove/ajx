@@ -92,6 +92,8 @@ class InputFilesTest(unittest.TestCase):
             path.write_text("x")
         since = self.since()
         self.assertEqual((since.changed, since.unsure), ([], []))
+        (self.root / "second.toml").write_text(self.trial.read_text())   # another trial in the same folder
+        self.assertEqual((self.since().changed, self.since().unsure), ([], []))
         inputfiles.note_own_files(specmod.load(self.trial, cleanup_only=True), [self.root / "fixture" / "report.html"])
         (self.root / "fixture" / "report.html").write_text("x")
         self.assertEqual(self.since().changed, [])
