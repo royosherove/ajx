@@ -101,6 +101,11 @@ func groupMembers(group int) (n int, known bool) {
 	return n, err == nil
 }
 
+func programName(pid int) string {
+	name, _ := os.ReadFile("/proc/" + strconv.Itoa(pid) + "/comm")
+	return strings.TrimSpace(string(name))
+}
+
 // forkWatch needs kqueue; here the owner looks at a fixed pace.
 type forkWatch struct{}
 

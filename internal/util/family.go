@@ -560,27 +560,19 @@ func (f *family) endGroup(ask time.Duration) {
 }
 
 // processName gives "12 (node)": the program's name only, arguments can hold a
-// secret.
+// secret. The system is asked and not ps: that is born in the owner's group,
+// and a worker that signals its group without pause ends it at once.
 func processName(pid int) string {
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	cmd := exec.CommandContext(ctx, "/bin/ps", "-o", "comm=", "-p", strconv.Itoa(pid))
-	cmd.Env = []string{"PATH=/usr/bin:/bin", "LC_ALL=C"}
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
-	out, _ := cmd.Output()
-	name := strings.Map(func(c rune) rune {
+	name := []rune(strings.Map(func(c rune) rune {
 		if unicode.IsPrint(c) {
 			return c
 		}
 		return -1
-	}, filepath.Base(strings.TrimSpace(string(out))))
-	if len([]rune(name)) > 40 {
-		name = string([]rune(name)[:40])
-	}
-	if name == "" || name == "." {
+	}, programName(pid)))
+	if len(name) == 0 {
 		return strconv.Itoa(pid)
 	}
-	return fmt.Sprintf("%d (%s)", pid, name)
+	return fmt.Sprintf("%d (%s)", pid, string(name[:min(len(name), 40)]))
 }
 
 // UnprovenReason is what to say when the end of the whole family is not proven.

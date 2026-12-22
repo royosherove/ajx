@@ -1,6 +1,7 @@
 package util
 
 import (
+	"bytes"
 	"encoding/binary"
 	"slices"
 	"syscall"
@@ -60,21 +61,40 @@ func groupMembers(group int) (n int, known bool) {
 	return n, ok
 }
 
-// relativeOf reads struct proc_uniqidentifierinfo. The same system call with
-// another first number sends signals: here it is 2, "tell about a process", in
-// allPids 1, "list", and nothing else (a test holds that).
+// tell reads one struct about a process. The same system call with another
+// first number sends signals: here it is 2, "tell about a process", in allPids
+// 1, "list", and nothing else (a test holds that).
+func tell(pid int, flavor, argument uintptr, info []byte) bool {
+	const pidInfo = 2
+	n, _, errno := syscall.Syscall6(syscall.SYS_PROC_INFO, pidInfo, uintptr(pid), flavor, argument,
+		uintptr(unsafe.Pointer(&info[0])), uintptr(len(info)))
+	return errno == 0 && n == uintptr(len(info))
+}
+
+// relativeOf reads struct proc_uniqidentifierinfo.
 func relativeOf(pid int) (relative, bool) {
-	const pidInfo, uniqueIdentifier = 2, 17
-	var info [56]byte
+	info := make([]byte, 56)
 	for _, ended := range []uintptr{0, 1} { // 1: also one that ended and is not collected
-		n, _, errno := syscall.Syscall6(syscall.SYS_PROC_INFO, pidInfo, uintptr(pid), uniqueIdentifier, ended,
-			uintptr(unsafe.Pointer(&info)), uintptr(len(info)))
-		if errno == 0 && n == uintptr(len(info)) {
+		if tell(pid, 17, ended, info) {
 			return relative{pid, binary.LittleEndian.Uint64(info[16:]), uint64(binary.LittleEndian.Uint32(info[32:])),
 				uint64(binary.LittleEndian.Uint32(info[36:])), ended == 1}, true
 		}
 	}
 	return relative{}, false
+}
+
+// programName reads pbi_name of struct proc_bsdinfo, or for another user's
+// process pbsi_comm of struct proc_bsdshortinfo (its first 15 letters).
+func programName(pid int) string {
+	for _, from := range []struct{ flavor, size, name, end int }{{3, 136, 64, 96}, {13, 64, 16, 32}} {
+		info := make([]byte, from.size)
+		if tell(pid, uintptr(from.flavor), 0, info) {
+			if name, _, _ := bytes.Cut(info[from.name:from.end], []byte{0}); len(name) > 0 {
+				return string(name)
+			}
+		}
+	}
+	return ""
 }
 
 // forkWatch tells when a watched process forks or starts a program, so a short-lived one is seen

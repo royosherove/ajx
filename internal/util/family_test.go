@@ -198,6 +198,30 @@ func TestAChildThatJustStartedIsEndedToo(t *testing.T) {
 	}
 }
 
+// A helper program that gave the names would be born in the owner's group and
+// be hit by this storm.
+func TestWhatIsLeftHasItsNameWhileTheWorkerSignalsItsGroup(t *testing.T) {
+	if _, err := exec.LookPath("python3"); err != nil {
+		t.Skip("needs python3")
+	}
+	defer func(old string) { guardMode = old }(guardMode)
+	guardMode = "follow"
+	root, record, opts := recordedFixture(t)
+	opts.Env = map[string]string{"PATH": os.Getenv("PATH"), "HOME": root}
+	res, err := RunStreaming(WithProcessRecord(context.Background(), record), []string{"/bin/sh", "-c", "trap '' TERM; " + familyShapes["session"] +
+		"\nwhile ! test -s pids; do sleep 0.1; done; sleep 1; python3 -c \"$1\"", "sh",
+		"import os, time; end = time.time() + 40\nwhile time.time() < end:\n for _ in range(1000): os.kill(0, 15)"},
+		root, filepath.Join(root, "out"), filepath.Join(root, "err"), 8*time.Second, opts)
+	pids := notedPids(t, root)
+	if err != nil || res["timed_out"] != true || len(pids) != 1 {
+		for _, pid := range pids {
+			_ = syscall.Kill(pid, syscall.SIGKILL) // this test's own
+		}
+		t.Fatal(res, err, pids)
+	}
+	checkFamily(t, record, pids, "follow", false)
+}
+
 // recorded gives a family of this test process with a recorder in place of kill.
 func recorded(t *testing.T) (*family, *[]int) {
 	sent := &[]int{}
@@ -336,7 +360,7 @@ func TestOnlyAMembersVersionMakesAMember(t *testing.T) {
 func TestTheMacReaderOnlyReads(t *testing.T) {
 	text := readText("family_darwin.go")
 	for _, one := range []string{"const listPids, everyone = 1, 1\n", "syscall.Syscall6(syscall.SYS_PROC_INFO, listPids, everyone, 0, 0, ",
-		"const pidInfo, uniqueIdentifier = 2, 17\n", "syscall.Syscall6(syscall.SYS_PROC_INFO, pidInfo, uintptr(pid), uniqueIdentifier, ended,\n"} {
+		"const pidInfo = 2\n", "syscall.Syscall6(syscall.SYS_PROC_INFO, pidInfo, uintptr(pid), flavor, argument,\n"} {
 		if strings.Count(text, one) != 1 {
 			t.Errorf("want once: %s", one)
 		}
@@ -350,6 +374,20 @@ func TestTheMacReaderOnlyReads(t *testing.T) {
 	}
 	if len(files) < 50 || strings.Count(text, "Syscall") != 2 {
 		t.Errorf("%d files, %d raw calls", len(files), strings.Count(text, "Syscall"))
+	}
+}
+
+func TestTheProgramName(t *testing.T) {
+	sleeper := startSleep(t, true)
+	ended := exec.Command("true")
+	_ = ended.Run()
+	for pid, want := range map[int]string{sleeper: fmt.Sprintf("%d (sleep)", sleeper), ended.Process.Pid: strconv.Itoa(ended.Process.Pid)} {
+		if got := processName(pid); got != want {
+			t.Errorf("%q, want %q", got, want)
+		}
+	}
+	if name := programName(1); name == "" {
+		t.Error("a process of another user has no name")
 	}
 }
 

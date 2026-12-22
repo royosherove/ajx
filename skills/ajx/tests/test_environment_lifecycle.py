@@ -5,8 +5,10 @@ import os
 import shlex
 import shutil
 import signal
+import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -886,6 +888,127 @@ class ContainerTeardownStopTests(unittest.TestCase):
                     self.assertEqual((again.status("archive"), again.status("teardown"), again.status("normalize")),
                                      (archive, "interrupted", None))
                     self.assertIn(says, "\n".join(logs))
+
+    def test_a_further_signal_beside_the_removal_does_not_lose_the_container(self):
+        """It lands in what ajx itself does before, between and after the clean-up steps."""
+        def pressing(run, name, when=lambda *a: True):
+            real = getattr(run, name)
+
+            def press_first(*args, **kwargs):
+                if when(*args):
+                    os.kill(os.getpid(), signal.SIGINT)
+                return real(*args, **kwargs)
+            return mock.patch.object(run, name, side_effect=press_first)
+
+        places = {
+            "before the stop is answered": lambda run: pressing(run, "_answer_stop"),
+            "as the clean-up begins": lambda run: pressing(run, "mark", lambda stage, status: status == "interrupted"),
+            "before the removal": lambda run: pressing(run, "mark", lambda stage, status: (stage, status) == ("release", "running")),
+            "between two steps": lambda run: pressing(run, "save"),
+            "as the result is said": lambda run: pressing(run, "_log_container"),
+        }
+        for place, patch in places.items():
+            with self.subTest(place), tempfile.TemporaryDirectory() as tmp:
+                run, logs = self.in_box(trial_at(tmp))
+                command, presses = run._command, []
+
+                def cut(cmd, ctx, *args):
+                    if run.status("teardown") != "running":
+                        return command(cmd, ctx, *args)
+                    run.state["environment"]["name"] = self.NAME
+                    presses.append(patch(run))
+                    presses[0].start()
+                    raise KeyboardInterrupt
+
+                try:
+                    with mock.patch.object(run, "_command", side_effect=cut), \
+                            mock.patch.object(run.runner, "release", return_value=dict(self.REMOVED)) as released, \
+                            self.assertRaises(KeyboardInterrupt):
+                        run.go()
+                finally:
+                    presses[0].stop()
+                released.assert_called_once()
+                self.assertTrue(run._released(), run.state["environment_cleanup"])
+                self.assertIn(f"container {self.NAME} is removed", "\n".join(logs))
+
+    def test_a_burst_of_signals_does_not_lose_the_container(self):
+        """Every further one lands as early as it can: at the next step Python takes."""
+        for tries in range(20):
+            with self.subTest(tries), tempfile.TemporaryDirectory() as tmp:
+                run, logs = self.in_box(trial_at(tmp))
+                command = run._command
+
+                def burst(cmd, ctx, *args):
+                    if run.status("teardown") != "running":
+                        return command(cmd, ctx, *args)
+                    run.state["environment"]["name"] = self.NAME
+                    self.presses = subprocess.Popen(["/bin/sh", "-c", f"sleep 0.1; for n in 1 2 3 4 5; do kill -INT {os.getpid()}; done"])
+                    time.sleep(10)
+                    self.fail("the signal did not cut the teardown")
+
+                with mock.patch.object(run, "_command", side_effect=burst), \
+                        mock.patch.object(run.runner, "release", return_value=dict(self.REMOVED)) as released, \
+                        self.assertRaises(KeyboardInterrupt):
+                    run.go()
+                self.presses.wait(10)
+                released.assert_called_once()
+                self.assertIn(f"container {self.NAME} is removed", "\n".join(logs))
+
+    def test_a_stop_that_python_drops_does_not_make_the_next_one_deaf(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            run, _ = self.in_box(trial_at(tmp))
+            command = run._command
+
+            class Dropper:
+                def __del__(self):
+                    os.kill(os.getpid(), signal.SIGINT)  # "Exception ignored in"
+                    len("")
+
+            def dropped(cmd, ctx, *args):
+                if run.status("teardown") != "running":
+                    return command(cmd, ctx, *args)
+                run.state["environment"]["name"] = self.NAME
+                with mock.patch.object(sys, "unraisablehook", lambda *_: None):
+                    Dropper()
+                os.kill(os.getpid(), signal.SIGINT)
+                time.sleep(5)
+                self.fail("the second signal was not raised")
+
+            with mock.patch.object(run, "_command", side_effect=dropped), \
+                    mock.patch.object(run.runner, "release", return_value=dict(self.REMOVED)), \
+                    self.assertRaises(KeyboardInterrupt):
+                run.go()
+            self.assertTrue(run._released())
+
+    def test_a_further_signal_still_cuts_a_clean_up_step_that_runs(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            run, _ = self.in_box(trial_at(tmp))
+
+            def pressed(*args):
+                os.kill(os.getpid(), signal.SIGINT)
+                time.sleep(5)
+                self.fail("the signal did not cut the step")
+
+            with mock.patch.object(run, "stage_archive", side_effect=pressed):
+                self.cut(run, lambda ctx: dict(self.REMOVED))
+            self.assertEqual(run.status("archive"), "interrupted")
+            self.assertTrue(run._released())
+
+    def test_a_docker_command_cut_before_it_had_its_own_session_is_asked_again(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            run, _ = self.in_box(trial_at(tmp))
+            docker = Path(tmp) / "docker"
+            docker.write_text(f'#!/bin/sh\necho x >> "{tmp}/asked"\n[ -e "{tmp}/once" ] || {{ : > "{tmp}/once"; kill -INT $$; }}\necho removed\n')
+            docker.chmod(0o755)
+            box = run.runner
+            box._docker_binary = str(docker)
+            handle = {"docker_host": "unix:///nowhere.sock", "docker_config_dir": tmp}
+            self.assertEqual(box._docker(["container", "rm"], handle=handle)["code"], -signal.SIGINT)  # not a clean-up
+            for name in ("once", "asked"):
+                (Path(tmp) / name).unlink()
+            box.hurry()
+            self.assertEqual(box._docker(["container", "rm"], handle=handle)["stdout"], "removed\n")
+            self.assertEqual((Path(tmp) / "asked").read_text(), "x\nx\n")
 
     def test_a_press_in_a_later_run_does_not_repeat_a_cut_teardown(self):
         with tempfile.TemporaryDirectory() as tmp:

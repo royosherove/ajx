@@ -15,6 +15,7 @@ func relatives() ([]relative, bool)   { return nil, false }
 func relativeOf(int) (relative, bool) { return relative{}, false }
 
 func groupMembers(int) (int, bool) { return 0, false }
+func programName(int) string       { return "" }
 
 type forkWatch struct{}
 

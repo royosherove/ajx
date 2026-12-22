@@ -34,6 +34,8 @@ jobs:
         with:
           python-version: ${{ matrix.python }}
       - name: Offline regression tests
+        env:
+          AJX_TEST_LIMIT_SECONDS: '1080'  # under the job's 20 minutes: a hang prints its stack
         run: python -I -m unittest discover -s skills/ajx/tests -p 'test_*.py'
       - name: CLI smoke test
         run: |
@@ -112,6 +114,8 @@ jobs:
           image=$(docker image inspect python:3.13-alpine --format '{{.Id}}')
           echo "AJX_TEST_CONTAINER_IMAGE=$image" >> "$GITHUB_ENV"
       - name: Exercise real container boundaries and lifecycle
+        env:
+          AJX_TEST_LIMIT_SECONDS: '1080'  # under the job's 20 minutes: a hang prints its stack
         run: python -I -m unittest discover -s skills/ajx/tests -p 'test_*.py'
       - name: Exercise root coordinator ownership
         shell: bash
