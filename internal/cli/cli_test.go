@@ -3,6 +3,7 @@ package cli
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -509,6 +510,41 @@ func TestStatusAndExportOverTheExampleReport(t *testing.T) {
 	code, _, errText = run(t, "export", out, "--run", "baseline-codex-r1")
 	if code != 1 || !strings.Contains(errText, "is not empty; pass --force") {
 		t.Fatalf("export twice: %d %s", code, errText)
+	}
+}
+
+// A plan too large to fingerprint has no id that tells one state of its files
+// from another, so no id lets a run start: not the one the console shows for it.
+func TestRunRefusesAnExpectedPlanItCannotCheck(t *testing.T) {
+	offline(t)
+	dir := filepath.Join(t.TempDir(), "demo")
+	copyTree(t, filepath.Join(repoRoot(t), "skills", "ajx", "examples", "console-demo"), dir)
+	trial := filepath.Join(dir, "trial.toml")
+	refused := func(id, words string) {
+		t.Helper()
+		for _, extra := range [][]string{{"--dry-run"}, {"--no-synthesis", "--json"}} {
+			code, out, errText := run(t, append([]string{"run", trial, "--expect-plan", id}, extra...)...)
+			if code != 2 || out != "" || !strings.Contains(errText, words) {
+				t.Errorf("--expect-plan %q %v: exit %d %s%s", id, extra, code, out, errText)
+			}
+		}
+	}
+	refused("", "--expect-plan names no plan")
+	for i := 0; i < 2001; i++ {
+		if err := os.WriteFile(filepath.Join(dir, "fixture", fmt.Sprintf("f%04d", i)), nil, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	code, out, errText := run(t, "console", "state", trial)
+	id := util.S(util.Get(decode(t, out), "plan", "sha"))
+	if code != 0 || id == "" {
+		t.Fatalf("console state: %d %s", code, errText)
+	}
+	refused(id, "too large to fingerprint (over 2000 files or 64 MB)") // unchanged: the id proves nothing
+	os.WriteFile(filepath.Join(dir, "fixture", "f0007"), []byte("changed"), 0o644)
+	refused(id, "run it without --expect-plan")
+	if _, err := os.Stat(filepath.Join(dir, "ajx-reports")); err == nil {
+		t.Error("a refused run made its output folder")
 	}
 }
 
