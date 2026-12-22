@@ -525,6 +525,16 @@ func stopRecordedProcess(path string, ask time.Duration) error {
 	if rec.Stopped {
 		return nil
 	}
+	// The owner's last word counts whatever this machine is called now, and
+	// whoever has its pid.
+	if proof, told := familyProof(rec); told {
+		rec.Stopped, rec.Descendants = true, proof
+		if err := writeProcessJSON(path, rec); err != nil {
+			return err
+		}
+		removeProcessControl(rec)
+		return nil
+	}
 	host, err := os.Hostname()
 	if err != nil || host == "" || rec.Host != host {
 		// A machine can get a new name: an owner that answers with our token
@@ -743,6 +753,7 @@ func serveRecordedProcess(socket, token string, argv []string, follow bool) {
 				ask = min(time.Duration(seconds*float64(time.Second)), familyAskAtLimit)
 			}
 			if kin.end(ask) {
+				kin.mu.Lock() // watch can come to the same end: one of them writes
 				kin.closeBooks(control, token)
 			}
 			// Something could not be ended: stay reachable, so the next run can try again.

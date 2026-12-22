@@ -113,3 +113,27 @@ func TestAKilledOwnerIsNotCalledConfirmed(t *testing.T) {
 	}
 	_ = os.RemoveAll(filepath.Dir(rec.Socket))
 }
+
+func TestTheOwnersLastWordCountsWhateverTheMachineIsCalled(t *testing.T) {
+	for _, token := range []string{strings.Repeat("a", 64), strings.Repeat("b", 64)} {
+		root := t.TempDir()
+		folder := filepath.Join(root, ".ajx-worker-x")
+		if err := os.Mkdir(folder, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		record := filepath.Join(root, "process.json")
+		// The recorded pid now belongs to somebody else: this test itself.
+		rec := ProcessRecord{Version: 1, PID: os.Getpid(), Host: "old-name.invalid", Token: strings.Repeat("a", 64),
+			Socket: filepath.Join(folder, "control.sock")}
+		if err := writeProcessJSON(record, rec); err != nil {
+			t.Fatal(err)
+		}
+		if err := writeProcessJSON(filepath.Join(folder, "ended.json"), M{"descendants": "none", "token": token}); err != nil {
+			t.Fatal(err)
+		}
+		known := token == rec.Token
+		if err := StopRecordedProcess(record); (err == nil) != known || RecordedFamilyEnded(record) != known {
+			t.Fatalf("token known %v: %v", known, err)
+		}
+	}
+}

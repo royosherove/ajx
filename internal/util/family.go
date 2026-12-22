@@ -273,7 +273,7 @@ func (f *family) watch(childEnded <-chan os.Signal, alone func()) {
 }
 
 // closeBooks leaves the owner's last word for an ajx that comes later, and
-// ends the owner. The token shows whose word it is.
+// ends the owner. The token shows whose word it is. The caller holds mu.
 func (f *family) closeBooks(control, token string) {
 	proof := "unproven"
 	if f.whole {

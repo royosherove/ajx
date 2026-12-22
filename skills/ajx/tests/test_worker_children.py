@@ -271,6 +271,21 @@ class RecordTest(unittest.TestCase):
         self.assertTrue(worker_owner.stop_recorded(self.record(pid=0)))
         self.assertIs(read_json(self.tmp / "r.json")["stopped"], True)
 
+    def test_the_owners_last_word_counts_whatever_the_machine_is_called(self):
+        folder = self.tmp / ".ajx-worker-x"
+        for token, expected in (("0" * 64, True), ("1" * 64, None)):
+            folder.mkdir(mode=0o700)
+            write_json(folder / "ended.json", {"descendants": "none", "token": token})
+            record = self.record(host="old-name.invalid", socket=str(folder / "control.sock"))
+            with self.subTest(expected):
+                if expected:
+                    self.assertTrue(worker_owner.stop_recorded(record))
+                    self.assertFalse(folder.exists())
+                else:
+                    with self.assertRaisesRegex(worker_owner.WorkerStopError, "launch host .* run again"):
+                        worker_owner.stop_recorded(record)
+        self.assertIsNone(self.bystander.poll())
+
     def test_a_killed_owner_is_not_called_confirmed(self):
         ended = subprocess.Popen(["true"], start_new_session=True)
         ended.wait()

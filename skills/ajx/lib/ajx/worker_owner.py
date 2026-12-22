@@ -522,6 +522,15 @@ def _remove_control(record):
         os.close(fd)
 
 
+def _last_word(record):
+    """What the owner left in its folder when it ended, or None. The token shows that it was this owner."""
+    try:
+        ended = json.loads(Path(record["socket"]).with_name("ended.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None  # it runs, was killed, or is an older one
+    return ended if isinstance(ended, dict) and ended.get("token") == record["token"] else None
+
+
 def _way_out(path, when):
     return f'{when} (a restart, a new container), set "stopped" to true in {path} and run again'
 
@@ -535,6 +544,12 @@ def stop_recorded(path, ask=ASK_SECONDS):
     record = _read_record(path)
     if record.get("stopped") is True:
         return record.get("descendants") == "none"
+    own = _OWNERS.get(record["socket"])
+    if not own and (ended := _last_word(record)):  # whatever this machine is called now, or who has that pid
+        record.update(stopped=True, descendants="none" if ended.get("descendants") == "none" else "unproven")
+        _write_json(path, record)
+        _remove_control(record)
+        return record["descendants"] == "none"
     host = socket.gethostname()
     if not host or record.get("host") != host:
         try:  # a machine can get a new name: an owner that answers with our token is here all the same
@@ -544,7 +559,6 @@ def stop_recorded(path, ask=ASK_SECONDS):
                                   f"{_way_out(path, 'If that machine or container is gone')}") from None
     deadline = time.monotonic() + 5  # a fresh owner needs a moment before it listens
     reached = asked = False
-    own = _OWNERS.get(record["socket"])
     if own and own.asked:  # a Ctrl-C cut the first wait short; the owner went on
         reached = asked = True
         deadline += ask + FORCE_SECONDS
@@ -565,25 +579,21 @@ def stop_recorded(path, ask=ASK_SECONDS):
         if own:
             own.process.poll()  # collected, so that an ended owner does not look like a live group
         if record["pid"] > 1 and not group_active(record["pid"]):
-            ended = None  # it stays so when the owner was killed, or is an older one
-            try:
-                ended = json.loads(Path(record["socket"]).with_name("ended.json").read_text(encoding="utf-8"))
-            except (OSError, ValueError):
-                if own and own.line:  # the worker emptied or filled the temporary folder
-                    try:
-                        own.line.settimeout(1)
-                        ended = json.loads(own.lines.readline())
-                    except (OSError, ValueError):
-                        pass
-            told = isinstance(ended, dict) and ended.get("token") == record["token"]  # its owner wrote this
-            proven = told and ended.get("descendants") == "none"
+            ended = _last_word(record)
+            if not ended and own and own.line:  # the worker emptied or filled the temporary folder
+                try:
+                    own.line.settimeout(1)
+                    ended = json.loads(own.lines.readline())
+                except (OSError, ValueError):
+                    pass
+            proven = bool(ended) and ended.get("descendants") == "none"
             record.update(stopped=True, descendants="none" if proven else "unproven")
             _write_json(path, record)
             if own:
                 del _OWNERS[record["socket"]]
                 own.process.wait()  # its group has no live member: this only collects it
                 own.close()
-            if reached or told:
+            if reached or ended:
                 _remove_control(record)
             return record["descendants"] == "none"
         if time.monotonic() > deadline:
