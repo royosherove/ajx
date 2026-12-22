@@ -144,6 +144,12 @@ func TestAStopEndsTheDockerCommandThatPlanAndWrapWaitFor(t *testing.T) {
 		t.Fatal(err)
 	}
 	ends("wrap", func() error { _, err := r.Wrap([]string{"true"}, ctx, nil); return err })
+	ends("abort", func() error {
+		if record := r.Abort(ctx); record["confirmed"] != false || r.hurried != silentDocker {
+			t.Fatalf("%v, hurried %v", record, r.hurried)
+		}
+		return util.ErrInterrupted
+	})
 }
 
 func TestAskToolEndsWhatTheToolLeavesBehind(t *testing.T) {

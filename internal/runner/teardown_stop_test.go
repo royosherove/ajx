@@ -2,6 +2,8 @@ package runner
 
 import (
 	"context"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -256,6 +258,8 @@ func cutAfterFailedSetup(t *testing.T, first M) {
 // mutedBox is a container whose Docker gives no answer any more.
 type mutedBox struct{ *boxRunner }
 
+func (m *mutedBox) Abort(*plugin.Ctx) M { return M{"status": "failed", "confirmed": false} }
+
 func (m *mutedBox) ShellChecked(string, *plugin.Ctx, float64, map[string]string) (M, error) {
 	return nil, runtimeErr("Docker gave no answer")
 }
@@ -264,6 +268,8 @@ func (m *mutedBox) ShellChecked(string, *plugin.Ctx, float64, map[string]string)
 // cannot run, so the container is named, and a rerun runs it and removes it.
 func TestAStopInSetupWithASilentDockerNamesTheContainer(t *testing.T) {
 	sp := envTrial(t, resolvePath(t.TempDir()), "", "")
+	here := filepath.Join(t.TempDir(), "here")
+	sp["teardown"] = append(util.List(sp["teardown"]), M{"run": "touch " + here, "location": "host"})
 	r := freshRun(t, sp)
 	_, logs := inBox(t, r, boxKept)
 	r.Runner = &mutedBox{r.Runner.(*boxRunner)}
@@ -278,6 +284,12 @@ func TestAStopInSetupWithASilentDockerNamesTheContainer(t *testing.T) {
 	}
 	if text := strings.Join(*logs, "\n"); r.Status("teardown") != "error" || !strings.Contains(text, "`docker rm -f "+boxName+"`") {
 		t.Fatalf("%v\n%s", statuses(r.State), text)
+	}
+	if _, err := os.Stat(here); err != nil {
+		t.Fatalf("the teardown command on this machine did not run: %v", err)
+	}
+	if text := strings.Join(*logs, "\n"); !strings.Contains(text, "resources the task created may still exist") {
+		t.Fatal(text)
 	}
 	again := freshRun(t, sp)
 	s, _ := inBox(t, again, boxRemoved)

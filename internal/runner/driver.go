@@ -266,6 +266,10 @@ func (r *Run) Go(ctx context.Context, stages []string, keepWorkspace bool) (stat
 	// that also names release must still retain the environment if that retry fails.
 	r.explicitRelease = util.Contains(stages, "release") && !util.Contains(stages, "teardown")
 	if err := r.detectInterrupted(); err != nil {
+		if r.interrupted() {
+			r.logContainer()
+			return r.State, &interruptError{}
+		}
 		return r.State, err
 	}
 	if len(stages) > 0 {

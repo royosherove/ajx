@@ -1803,7 +1803,13 @@ func (r *EnvironmentRunner) Abort(ctx *plugin.Ctx) util.M {
 	if ctx.Context().Err() != nil {
 		r.Hurry()
 	}
+	restore := r.stopWith(ctx)
 	data, handle, err := r.stopWorkers(ctx)
+	restore()
+	if util.Interrupted(err) { // a stop came while it waited: ask again, shortly
+		r.Hurry()
+		data, handle, err = r.stopWorkers(ctx)
+	}
 	if err != nil && r.hurried == silentDocker {
 		// The caller's own Release asks once more. Here the teardown may still need the container.
 		return util.M{"status": "failed", "confirmed": false, "backend": r.backend, "error": pyStrErr(err),

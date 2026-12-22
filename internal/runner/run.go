@@ -976,6 +976,7 @@ func (r *Run) stageTeardown() error {
 		return cut(err)
 	}
 	ctx := r.Ctx()
+	unrun := "" // why a command did not run after a stop: Docker gave no answer
 	ran := exists(ctx.Workspace)
 	if ran {
 		// the record of an earlier attempt is replaced only once this one really starts
@@ -987,8 +988,8 @@ func (r *Run) stageTeardown() error {
 			if err != nil {
 				return cut(err)
 			}
-			if r.stopped && util.Truthy(res["error"]) {
-				return runtimeErr("%s", util.S(res["error"])) // it did not run: the container is named, and a rerun runs it
+			if r.stopped && unrun == "" { // go on: a command on this machine can still run
+				unrun = util.S(res["error"])
 			}
 			rec := pick(res, "cmd", "exit_code", "timed_out", "started_at", "stopped_at", "stdout", "stderr", "location")
 			if util.Truthy(cmd["allow_auth_errors"]) {
@@ -1014,6 +1015,9 @@ func (r *Run) stageTeardown() error {
 		r.Log(fmt.Sprintf("[%s] teardown %s: resources the task created may still exist; see teardown.json, "+
 			"then `ajx run <trial> --runs %s --stages %s`", r.RunID, pyStr(util.Get(r.State, "teardown", "status")),
 			r.RunID, retry))
+	}
+	if unrun != "" {
+		return runtimeErr("%s", unrun) // an error, not done: the container is named, and a rerun runs the teardown
 	}
 	env, err := r.readMap("environment.json")
 	if err != nil {
