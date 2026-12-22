@@ -51,18 +51,41 @@ _SSH_VALUE = re.compile("-[^BbcDEeFIiJLlmOoPpQRSWw-]*[BbcDEeFIiJLlmOoPpQRSWw]")
 _SPECIAL = re.compile(r"[^\w@%+=:,./ -]")
 
 
+# What _printed hides as octal: the signs that sh reads in double quotes, those that a csh or fish reads in single ones,
+# braces (bash 3.2 of macOS expands {a,b} here), characters above U+FFFF (a tcsh cuts them to one byte: an emoji becomes
+# a backtick), bytes that are no UTF-8, and characters that are not ASCII among the last four, next to the quote.
+_HIDDEN = re.compile("""[\n!\\\\'"$`{}\udc80-\udcff\U00010000-\U0010ffff]|[^\x00-\x7f](?=(?s:.{0,3})\\Z)""")
+_NEAR_QUOTE = re.compile("[^\x00-\x7f].{0,3}'")   # there a quote can be taken as a part of the character
+
+
+# $1 is a line end and a dot. In a locale that is not UTF-8 a bash or ksh of macOS adds bytes to what $(...) gives, so
+# sh puts the words together in the C locale, and env gives the worker its own LC_ALL ($2; empty when it had none).
+_PUT_BACK = ("""set -- "$(printf "\\012.")"; case ${LC_ALL:-${LC_CTYPE:-${LANG-}}} in ""|C|POSIX|*[Uu][Tt][Ff]*);; """
+             """*) set -- "$1" "${LC_ALL-}"; export LC_ALL=C;; esac; exec ${2+env} ${2+"LC_ALL=$2"} """)
+
+
 def _line(argv):
-    """argv as one line for a shell ajx does not know. Between single quotes csh still reads a line end and `!`,
-    and fish a backslash: a line with one of them goes as printf text without any, for sh to put back.
-    Braces are hidden too: bash 3.2 (macOS) expands {a,b} in this form. So are characters above U+FFFF: a tcsh cuts
-    them to one byte, and an emoji becomes a quote or a backtick (bytes that are no UTF-8 can too). It keeps all others, so Chinese text
-    stays short."""
+    """argv as one line for a shell ajx does not know. Between single quotes csh still reads a line end and `!`, fish a
+    backslash, and a bash in a Chinese or Japanese locale takes the last byte of a character and the quote after it as
+    one character (GBK on macOS; with a digit between them GB18030 on Linux too). A line with one of these goes to sh,
+    as words that printf puts back: sh reads none of the text as code."""
     line = shlex.join(argv)
-    if not re.search("[\n!\\\\\udc80-\udcff\U00010000-\U0010ffff]", line):
+    if not re.search(r"[\n!\\]|[^\x00-\x7f]", line) or "\0" in line:   # no program starts with a NUL in its arguments
         return line
-    text = re.sub("""[\n!\\\\'"$`{}\udc80-\udcff\U00010000-\U0010ffff]""",
-                  lambda m: "".join(f"\\{byte:03o}" for byte in m[0].encode("utf-8", "surrogateescape")), line).replace("%", "%%")
-    return f"""sh -c 'eval "exec $(printf "{text}")"'"""
+    # env would take a=b/tool as an assignment; nice takes it as the program
+    start = _PUT_BACK + ("${2+nice} ${2+-n} ${2+0} " if "=" in argv[0] else "")
+    return f"sh -c '{start}{' '.join(map(_printed, argv))}'"
+
+
+def _printed(word):
+    """word for sh, in double quotes, with nothing in it that a shell reads. $(...) drops line ends: they follow as ${1%.}."""
+    text = word.rstrip("\n")
+    ends = "${1%.}" * (len(word) - len(text))
+    hidden = _HIDDEN.sub(lambda m: "".join(f"\\{byte:03o}" for byte in m[0].encode("utf-8", "surrogateescape")), text)
+    if hidden != text:
+        hidden = re.sub("^-", r"\\055", hidden)   # no option of printf
+        hidden = f"""$(printf "{hidden.replace("%", "%%")}")"""
+    return f'"{hidden}{ends}"'
 
 
 def _name(word):
@@ -249,6 +272,10 @@ class Prefix:
         if self.may_read:
             return (f"ajx cannot tell whether runner.prefix starts {self.may_read} with nothing to run. That shell would read its "
                     "commands from standard input, where the task text can be: give it its command (bash -lc)")
+        if self.joins and self.explicit is not False and re.search("[^\x00-\x7f].{0,3}[\"'`]", " ".join(self.items)):
+            return ("runner.prefix has a character that is not ASCII right before a quote. A shell whose locale is Chinese and not "
+                    "UTF-8 (GBK, Big5, GB18030) can lose that quote, and words of the task text can run as commands: use only "
+                    "plain letters there, unless the locale on that side is UTF-8")
         rejoined = any("$*" in item for item in self.items)
         if not self.items or (self.joins and self.explicit is not False and not (rejoined and self.explicit is None)):
             return ""
@@ -293,7 +320,7 @@ class Prefix:
             return items + list(argv)
         # a local `bash -c` is a shell ajx knows; so is no shell at all (`tool -c`)
         plain = self.at is None and not self.operator and (self.posix or not self.awaits) and not self.explicit
-        line = shlex.join(argv) if plain else _line(argv)
+        line = shlex.join(argv) if plain and all(map(str.isascii, argv)) else _line(argv)
         if self.awaits and self.at is not None and self.explicit is not False:
             # ssh host bash -lc: the remote shell reads the line first, then bash does
             line = shlex.quote(line)
@@ -316,7 +343,11 @@ def _fill_shell(text, values, joined):
             value = values[found[1]]
             if (nested and _SPECIAL.search(value)) or (joined and re.search("[\udc80-\udcff\U00010000-\U0010ffff]", value)) or any(c in value for c in {"": "", "'": "'", '"': '"$`'}[inside] + "\n!\\"):
                 raise ValueError(_bad_path(found[1]))
-            out.append(value if inside else shlex.quote(value))
+            if not inside:
+                value = shlex.quote(value)
+                if _NEAR_QUOTE.search(value):
+                    raise ValueError(_bad_path(found[1]))
+            out.append(value)
             i = found.end()
             continue
         c, step = text[i], 1
