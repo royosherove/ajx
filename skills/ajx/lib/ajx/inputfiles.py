@@ -461,7 +461,7 @@ def _compare_files(c, label, root, today, seen, base, fixture, own, times, outpu
     opened, said = set(_texts(c.record.get("opened"))), set(_texts(c.record.get("doctor_said")))
     during = _dict(c.record.get("during"))
     other = {key.removeprefix(f"{label}/") for key in during if key.startswith(f"{label}/")}
-    known = set()   # a file has more names when links lead to it: known by one is known
+    known = set()   # a file has more names when links lead to it: known or refused by one is no file of doctor's
     for key in sorted(was.keys() | today.keys() | other):
         then, there = key in was, key in today
         old, mark = str(was.get(key) or ""), today.get(key, "")
@@ -495,10 +495,11 @@ def _compare_files(c, label, root, today, seen, base, fixture, own, times, outpu
         # Where doctor's answer may lie: beside the trial, not in a starting file, also not behind a link.
         beside = there and not starting and label == "trial" and not (fixture and specmod._inside(real, fixture))
         answer = then and key in said   # it held one when the attempts were made
+        new = not then and not ended   # a command of the attempts did not write it either
         to_it = there and any(os.path.samestat(o, info) for o in outputs)
-        if beside and ((not then or answer) and _doctor_said(real, info) or answer and doctor and to_it):
+        if beside and ((new or answer) and _doctor_said(real, info) or answer and doctor and to_it):
             continue
-        if beside and not then and to_it:
+        if beside and new and to_it:
             c.saved.append(real)   # new, and no starting file: only what this command says
             continue
         at = _changed_at(info) if there else _folder_time(path)
@@ -524,7 +525,9 @@ def _compare_files(c, label, root, today, seen, base, fixture, own, times, outpu
         elif then or only or not log and _in_held_folder(key, held):
             c.ended[f"{label}/{key}"] = [*end, "changed"]
             c.changed.append(f"{name} ({what})")
-            if beside and (not then or answer) and _since_start(info):
+            if to_it:
+                known.add(real)   # refused under this name: not doctor's under another
+            if beside and (new or answer) and _since_start(info):
                 c.fresh.append(f"{name} ({what})")
         else:
             c.unsure.append(f"{name} ({what})")

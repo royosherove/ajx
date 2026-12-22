@@ -617,7 +617,7 @@ func (c *InputCheck) compareFiles(r inputRoot, base, fixture string, own map[str
 		}
 	}
 	opened, said := util.Strings(c.Record["opened"]), util.Strings(c.Record["doctor_said"])
-	var known []string // a file has more names when links lead to it: known by one is known
+	var known []string // a file has more names when links lead to it: known or refused by one is no file of doctor's
 	defer func() {
 		c.saved = slices.DeleteFunc(c.saved, func(real string) bool { return util.Contains(known, real) })
 	}()
@@ -659,14 +659,15 @@ func (c *InputCheck) compareFiles(r inputRoot, base, fixture string, own map[str
 		// Where doctor's answer may lie: beside the trial, not in a starting file, also not behind a link.
 		beside := there && !starting && r.label == "trial" && !(fixture != "" && inside(f.path, fixture))
 		answer := then && util.Contains(said, key) // it held one when the attempts were made
+		isNew := !then && len(ended) == 0          // a command of the attempts did not write it either
 		switch {
 		case !there && own[Resolve(path)]:
 			continue // ajx writes there now
 		case there && !only && otherTrial(f.path):
 			continue
-		case beside && (!then || answer) && doctorSaid(f), beside && answer && doctor && isOutput(f.path):
+		case beside && (isNew || answer) && doctorSaid(f), beside && answer && doctor && isOutput(f.path):
 			continue
-		case beside && !then && isOutput(f.path):
+		case beside && isNew && isOutput(f.path):
 			c.saved = append(c.saved, f.path) // new, and no starting file: only what this command says
 			continue
 		case there:
@@ -716,7 +717,10 @@ func (c *InputCheck) compareFiles(r inputRoot, base, fixture string, own map[str
 		case then || only || !log && inHeldFolder(key, held):
 			note("changed")
 			c.Changed = append(c.Changed, show(key)+what)
-			if beside && (!then || answer) && sinceStart(f.info) {
+			if there && isOutput(f.path) {
+				known = append(known, f.path) // refused under this name: not doctor's under another
+			}
+			if beside && (isNew || answer) && sinceStart(f.info) {
 				c.Fresh = append(c.Fresh, show(key)+what)
 			}
 		default:

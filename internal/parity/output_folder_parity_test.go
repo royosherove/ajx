@@ -1,6 +1,7 @@
 package parity
 
 import (
+	"encoding/json"
 	"fmt"
 	"os"
 	"os/exec"
@@ -427,6 +428,30 @@ func TestParityDoctorSavedBesideTheTrial(t *testing.T) {
 			}
 			os.Remove(filepath.Join(dir, "logs", "link.txt"))
 			os.Remove(filepath.Join(dir, "..", "fx", "new.txt"))
+			// A new file that is a starting file too, by a link among the starting files.
+			if err := os.Symlink("../trial/both.txt", filepath.Join(dir, "..", "fx", "both.txt")); err != nil {
+				t.Fatal(err)
+			}
+			for range 2 {
+				sh(which, "AJX doctor trial.toml > both.txt")
+				if code, said := sh(which, "AJX run trial.toml --no-synthesis"); code != 2 || !strings.Contains(said, "fx/both.txt (new)") {
+					t.Errorf("%s: %s run with a new starting file that leads beside the trial: %d\n%s", maker, which, code, said)
+				}
+			}
+			os.Remove(filepath.Join(dir, "..", "fx", "both.txt"))
+			os.Remove(filepath.Join(dir, "both.txt"))
+			// What a command of the attempts wrote.
+			record := readJSON(filepath.Join(out, "input-files.json"))
+			before, _ := os.ReadFile(filepath.Join(out, "input-files.json"))
+			record["during"] = map[string]any{"trial/logs/made.csv": []any{"0 1", "unsure"}}
+			data, _ := json.Marshal(record)
+			put(t, filepath.Join(out, "input-files.json"), string(data))
+			sh(which, "AJX doctor trial.toml > logs/made.csv")
+			if code, said := sh(which, "AJX run trial.toml --no-synthesis"); code != 2 || !strings.Contains(said, "logs/made.csv (new)") {
+				t.Errorf("%s: %s run after doctor went over a file the attempts wrote: %d\n%s", maker, which, code, said)
+			}
+			os.Remove(filepath.Join(dir, "logs", "made.csv"))
+			put(t, filepath.Join(out, "input-files.json"), string(before))
 			if noted := fmt.Sprint(readJSON(filepath.Join(out, "input-files.json"))["ajx_files"]); strings.Contains(noted, ".csv") || strings.Contains(noted, "fx/") {
 				t.Errorf("%s: %s doctor took the person's file for its own: %s", maker, which, noted)
 			}
