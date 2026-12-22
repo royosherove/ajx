@@ -54,7 +54,7 @@ func TestMain(m *testing.M) {
 	if err != nil {
 		panic(err)
 	}
-	goBin = filepath.Join(tmp, "ajx-go")
+	goBin = filepath.Join(tmp, "ajx")
 	build := exec.Command("go", "build", "-o", goBin, "./cmd/ajx")
 	build.Dir = root
 	build.Env = append(os.Environ(), "GOFLAGS=-mod=vendor", "GOPROXY=off")
@@ -1282,6 +1282,117 @@ func TestParityForegroundConsole(t *testing.T) {
 		answers[other] = mask(r.stdout, dirs[which])
 	}
 	diff(t, "console open --foreground on a background console", answers["py"], answers["go"])
+}
+
+// TestParityOneConsolePerTrial: a console whose .ajx-console folder is gone
+// (`git clean -fdx`) is found by the stop and replaced by the open of either
+// CLI, and opens at the same moment by both, in the background and in a
+// terminal, end with one console whose link all of them print.
+func TestParityOneConsolePerTrial(t *testing.T) {
+	base := realpath(t.TempDir())
+	link := regexp.MustCompile(`http://127\.0\.0\.1:\d+/#token=[\w-]+`)
+	dir := filepath.Join(base, "my trials", "x")
+	copyTree(t, example("console-demo"), dir)
+	program := func(which string) []string {
+		if which == "py" {
+			return []string{python, "-I", filepath.Join(root, "skills", "ajx", "bin", "ajx")}
+		}
+		return []string{goBin}
+	}
+	serving := func() (found []string) { // the pids of the trial's consoles
+		t.Helper()
+		r := runCLI(t, "go", base, "console", "list", "--json")
+		var rows []map[string]any
+		if err := json.Unmarshal([]byte(r.stdout), &rows); err != nil {
+			t.Fatalf("list: %v\n%s\n%s", err, r.stdout, r.stderr)
+		}
+		for _, row := range rows {
+			if row["trial"] == filepath.Join(dir, "trial.toml") {
+				found = append(found, fmt.Sprintf("%.0f", row["pid"]))
+			}
+		}
+		return found
+	}
+	t.Cleanup(func() { runCLI(t, "go", base, "console", "stop", dir) })
+	clean := func() {
+		if err := os.RemoveAll(filepath.Join(dir, ".ajx-console")); err != nil {
+			t.Fatal(err)
+		}
+	}
+	stop := func(which, want string) {
+		t.Helper()
+		if r := runCLI(t, which, base, "console", "stop", dir); r.code != 0 || r.stdout != want+"\n" {
+			t.Errorf("%s stop: exit %d, want %q\n%s\n%s", which, r.code, want, r.stdout, r.stderr)
+		}
+	}
+	for which, other := range map[string]string{"py": "go", "go": "py"} {
+		runCLI(t, which, base, "console", "open", dir, "--no-open")
+		first := serving()
+		clean()
+		runCLI(t, other, base, "console", "open", dir, "--no-open")
+		if second := serving(); len(first) != 1 || len(second) != 1 || first[0] == second[0] {
+			t.Errorf("%s opened %v, then after a clean %s left %v", which, first, other, second)
+		}
+		clean()
+		stop(which, "console stopped; runs keep going")
+		if left := serving(); left != nil {
+			t.Errorf("after the stop by %s, %v serve", which, left)
+		}
+		stop(other, "no console was running for this trial")
+	}
+	for round := 0; round < 3; round++ {
+		var asks []*exec.Cmd
+		var screens []string
+		for i, which := range []string{"go", "py", "go", "py"} {
+			argv := append(program(which), "console", "open", dir, "--no-open")
+			if i >= 2-round%2*2 { // two in a terminal, then all four
+				argv = append(argv, "--foreground")
+			}
+			cmd := exec.Command(argv[0], argv[1:]...)
+			screens = append(screens, filepath.Join(base, fmt.Sprintf("screen-%d-%d", round, i)))
+			screen, err := os.Create(screens[i])
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer screen.Close()
+			cmd.Dir, cmd.Env, cmd.Stdout, cmd.Stderr = base, env(), screen, screen
+			if err := cmd.Start(); err != nil {
+				t.Fatal(err)
+			}
+			asks = append(asks, cmd)
+		}
+		links := map[string]bool{}
+		for i, path := range screens {
+			for wait := 0; ; wait++ {
+				text, _ := os.ReadFile(path)
+				if got := link.FindString(string(text)); got != "" {
+					links[got] = true
+					break
+				}
+				if wait > 600 {
+					t.Errorf("round %d: open %d printed no link:\n%s", round, i, text)
+					break
+				}
+				time.Sleep(100 * time.Millisecond)
+			}
+		}
+		if got := serving(); len(got) != 1 || len(links) != 1 {
+			t.Errorf("round %d: consoles %v serve and the opens printed %d links", round, got, len(links))
+		}
+		stop([]string{"go", "py"}[round%2], "console stopped; runs keep going")
+		for i, cmd := range asks {
+			cmd := cmd
+			ended := time.AfterFunc(20*time.Second, func() { _ = cmd.Process.Kill() })
+			if err := cmd.Wait(); err != nil {
+				text, _ := os.ReadFile(screens[i])
+				t.Errorf("round %d: open %d ended with %v\n%s", round, i, err, text)
+			}
+			ended.Stop()
+		}
+		if left := serving(); left != nil {
+			t.Errorf("round %d: %v serve after the stop", round, left)
+		}
+	}
 }
 
 // TestParityFinishedDemo runs `console demo DIR --finished` with both CLIs:

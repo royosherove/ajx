@@ -53,7 +53,13 @@ One trial has one console. When one already serves the trial, `ajx console open`
 server, with `--foreground` too: it prints the link again, says where the console runs
 (`Already running in the background (pid N)` or `Already running in a terminal (pid N)`) and exits
 with code 0. With `--foreground` it adds `Not started in this terminal: one trial has one console.
-Stop that one first to serve here.`
+Stop that one first to serve here.` Two opens at the same moment, by a person and an agent say,
+end with one console too, and both print its link.
+
+A console can lose its `.ajx-console/server.json` while it runs, for example to `git clean -fdx`. Its
+link then cannot be printed again, so the next `ajx console open` stops that console and starts a new
+one; runs keep going. When the old one cannot be stopped, no new one is started and the command
+exits with code 2 and names the process.
 
 Closing the page, the terminal or the chat never stops a run. Runs started from the page use the
 environment of the process that opened the console, including its credential variables.
@@ -247,9 +253,24 @@ ajx console stop trials/my-cli   # one trial's console
 ajx console stop --all           # every console (same as: ajx console stop all)
 ```
 
-`ajx console stop <trial>` signals a process only after proving it is the console of that trial's
-folder. The process table must show it as an `ajx console` process. Then either the server on the
-recorded port answers with this folder's session key, as that process, serving a trial in this
+`ajx console stop <trial>` looks for the trial's consoles in `.ajx-console/server.json` and in the
+process table, by the trial's folder, and looks again after the wait. So `console stopped; runs keep
+going` and `no console was running for this trial` (both exit code 0) mean that none is left, also
+after `git clean -fdx` removed `.ajx-console`. It stops every console of the folder. A console it could
+not stop makes the exit code 2, and the message names the process:
+
+- `console: not stopped: process <pid> is a console of this trial and still runs after the signal (a
+  suspended one ends when it is resumed). ...` The wait is 5 seconds.
+- `... process <pid> is a console of this trial, and the signal was refused ...`
+- `... process <pid> names this trial as a console does, but could not be proven to be one, so it got
+  no signal ...`: a console started by a program under another name or with a space in its path, or a
+  wrapper that shows a console's command line. Look at the process, and end it yourself if it is one.
+- `console: the process table (`ps`) could not be read, so it is not known whether a console of this
+  trial still runs`
+
+The process that `server.json` names gets a signal only after proving it is the console of that trial's
+folder. (One found in the process table must pass the test of `ajx console list` below.) The process
+table must show it as an `ajx console` process. Then either the server on the recorded port answers with this folder's session key, as that process, serving a trial in this
 folder; or, failing that, its command line is `ajx console serve` with an absolute trial path in
 this folder. A console that answers but serves a trial elsewhere is this folder's only when
 no folder it names still has a `server.json` for it (the folder was moved, not copied). Otherwise
@@ -264,9 +285,6 @@ no signal is sent and the command exits with code 2:
   cannot be run or says nothing about it: `console: ... names process
   <pid>, which could not be proven to be this trial's console ... No signal was sent and the file
   was kept. ...` Find it with `ajx console list`.
-
-With no console and no such process it prints `no console was running for this trial` and exits
-with 0.
 
 `--all` stops every console server running for you on this machine, in any folder, other sessions'
 too. So it must be written in full: a shortened spelling such as `--al` is a usage error (exit
@@ -285,11 +303,12 @@ stopped 2 console(s); runs keep going
 output on stdout: no `stopped N console(s)` line follows it.
 
 `ajx console list` and `--all` take a process for a console only when it is yours and either its
-command line is a console's word for word (a program named `ajx`, alone or as the script file of a
-Python, then `console serve`), or the folder it names has a `server.json` for it and it passes the proof
-above. A console kept in a terminal (`--foreground`) has such a command line too. A console
+command line is a console's word for word (a program named `ajx` or `ajx-python`, alone or as the
+script file of a Python, or the very program that asks; then `console serve`), or the folder it names has a `server.json`
+for it and it passes the proof above. A console kept in a terminal (`--foreground`) has such a command line too. A console
 started in the foreground by an older ajx reads `ajx console open ...` there and is not listed:
-stop it with Ctrl-C or `ajx console stop <trial>`. A shell wrapper, an editor or a search whose
+stop it with Ctrl-C or `ajx console stop <trial>`, which finds it only while its
+`server.json` is there. A shell wrapper, an editor or a search whose
 command line only shows those words is never
 listed or signalled, and neither is another user's console. `--all` looks each console up again
 just before its signal. One that has ended by then is counted on a line of its own

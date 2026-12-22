@@ -10,6 +10,7 @@ coordinating agent see the same trial, and closing either one never stops a run.
 
 import hashlib
 import codecs
+import fcntl
 import hmac
 import http.client
 import http.server
@@ -134,13 +135,19 @@ def _alive(pid):
         return False
 
 
+def _ps_env():
+    """Make `ps` print a path as it is: in the C locale (ssh, cron) it shows "?" for each byte of a
+    letter outside ASCII, and the trial's folder is not found. (Older macOS has no C.UTF-8.)"""
+    return {**os.environ, "LC_ALL": "en_US.UTF-8" if sys.platform == "darwin" else "C.UTF-8"}
+
+
 def _ps_command(pid):
     """pid's command line from the process table; "" when there is no such process, None when `ps`
     cannot tell."""
     try:
         # -ww: without it `ps` cuts the line to $COLUMNS, also when its output is a pipe.
-        res = subprocess.run(["ps", "-ww", "-o", "command=", "-p", str(int(pid))], capture_output=True, text=True,
-                             timeout=5)
+        res = subprocess.run(["ps", "-ww", "-o", "command=", "-p", str(int(pid))], capture_output=True,
+                             encoding="utf-8", errors="replace", timeout=5, env=_ps_env())
     except (OSError, ValueError, subprocess.TimeoutExpired):
         return None
     return res.stdout.strip()
@@ -2431,9 +2438,81 @@ def make_server(trial, port=0, idle=IDLE_SECONDS, foreground=False):
     return httpd, app, info
 
 
+_LOCK_ENV = "AJX_CONSOLE_LOCK"   # the open lock's descriptor, for the foreground console that an open becomes
+_OPEN_WAIT = 30   # seconds; longer than one open takes to stop an old console and start a new one
+
+
+def _open_lock(trial):
+    """Make the opens of one trial take turns, those of the Go CLI too, so that two at once end with one
+    console. It is an OS lock on the trial folder itself: a file in .ajx-console would go with
+    `git clean -fdx`. It ends with the process that holds it. None means no lock: the file system has
+    none, or the holder hangs; the open then goes on by what the process table shows."""
+    try:
+        fd = os.open(trial.parent, os.O_RDONLY)
+    except OSError:
+        return None
+    deadline = time.time() + _OPEN_WAIT
+    while True:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            return fd
+        except BlockingIOError:
+            if time.time() < deadline:
+                time.sleep(0.05)
+                continue
+        except OSError:
+            pass
+        os.close(fd)
+        return None
+
+
+def reserve_foreground(trial):
+    """Give this process its turn to become trial's console in the terminal (foreground_argv): wait for
+    other opens, stop a console that serves the trial but cannot be reached, and leave the lock to the
+    command it becomes, which lets go once it serves. None when a console serves the trial already, else
+    a function that gives the turn back when that command never ran."""
+    lock = _open_lock(trial)
+
+    def release():
+        os.environ.pop(_LOCK_ENV, None)
+        if lock is not None:
+            os.close(lock)
+    try:
+        if server_info(trial):
+            release()
+            return None
+        _clear_unreachable(trial)
+    except BaseException:
+        release()
+        raise
+    if lock is not None:
+        os.set_inheritable(lock, True)
+        os.environ[_LOCK_ENV] = str(lock)
+    return release
+
+
+def _inherited_lock(trial):
+    """The lock that reserve_foreground left to this process, or None."""
+    text = os.environ.pop(_LOCK_ENV, "")   # not for the commands this console starts
+    if not re.fullmatch(r"[0-9]{1,9}", text, re.ASCII) or int(text) <= 2:
+        return None
+    try:
+        if not os.path.samestat(os.fstat(int(text)), os.stat(trial.parent)):
+            return None   # some other file of this process
+        os.set_inheritable(int(text), False)
+    except OSError:
+        return None
+    return int(text)
+
+
 def serve(trial, port=0, open_browser=False, idle=IDLE_SECONDS, announce=print, foreground=False):
     trial = trial_file(trial)
-    httpd, app, info = make_server(trial, port, idle, foreground)
+    lock = _inherited_lock(trial)
+    try:
+        httpd, app, info = make_server(trial, port, idle, foreground)
+    finally:
+        if lock is not None:
+            os.close(lock)   # server.json is there now: the next open finds this console
     url = info["url"]
 
     def shutdown(*_):
@@ -2491,30 +2570,42 @@ _SPAWNED = {}  # servers this process started, so it can reap them when it stops
 
 
 def open_console(trial, *, port=0, open_browser=True, timeout=15):
-    """Reuse this trial's console or start one in the background; return its server info."""
+    """Reuse this trial's console or start one in the background; return its server info. A console that
+    serves the trial but cannot be reached (server.json is gone or it does not answer) is stopped first,
+    so a trial never gets a second one."""
     trial = trial_file(trial)
     info = server_info(trial)
     if not info:
-        _server_path(trial).unlink(missing_ok=True)
-        log = state_dir(trial) / "server.log"
-        with open(log, "ab") as fh:
-            proc = subprocess.Popen([sys.executable, str(AJX_BIN), "console", "serve", str(trial), "--port", str(port)],
-                                    cwd=str(trial.parent), stdin=subprocess.DEVNULL, stdout=fh, stderr=subprocess.STDOUT,
-                                    start_new_session=True, env=_job_env())
-        _SPAWNED[proc.pid] = proc
-        deadline = time.time() + timeout
-        while True:
-            info = read_json(_server_path(trial), None)
-            if isinstance(info, dict) and info.get("pid") == proc.pid and _ping(info):
-                info["started"] = True
-                break
-            if proc.poll() is not None or time.time() > deadline:
-                tail = log.read_text(encoding="utf-8", errors="replace").splitlines()[-8:] if log.exists() else []
-                raise ConsoleError("the console did not start" + (":\n" + "\n".join(tail) if tail else ""))
-            time.sleep(0.1)
+        lock = _open_lock(trial)
+        try:
+            info = server_info(trial) or _start_console(trial, port, timeout)   # another open may have started one
+        finally:
+            if lock is not None:
+                os.close(lock)
     if open_browser:
         webbrowser.open(info["url"])
     return info
+
+
+def _start_console(trial, port, timeout):
+    _clear_unreachable(trial)
+    _server_path(trial).unlink(missing_ok=True)
+    log = state_dir(trial) / "server.log"
+    with open(log, "ab") as fh:
+        proc = subprocess.Popen([sys.executable, str(AJX_BIN), "console", "serve", str(trial), "--port", str(port)],
+                                cwd=str(trial.parent), stdin=subprocess.DEVNULL, stdout=fh, stderr=subprocess.STDOUT,
+                                start_new_session=True, env=_job_env())
+    _SPAWNED[proc.pid] = proc
+    deadline = time.time() + timeout
+    while True:
+        info = read_json(_server_path(trial), None)
+        if isinstance(info, dict) and info.get("pid") == proc.pid and _ping(info):
+            info["started"] = True
+            return info
+        if proc.poll() is not None or time.time() > deadline:
+            tail = log.read_text(encoding="utf-8", errors="replace").splitlines()[-8:] if log.exists() else []
+            raise ConsoleError("the console did not start" + (":\n" + "\n".join(tail) if tail else ""))
+        time.sleep(0.1)
 
 
 def _console_kind(text):
@@ -2639,54 +2730,159 @@ def _forget(path):
             pass
 
 
+def _live_pid(info):
+    """The process that info (server.json) names, or None when it names none that runs."""
+    pid = _pid_of(info)
+    return pid if pid is not None and 1 < pid <= _PID_MAX and _alive(pid) else None
+
+
+def _server_file(trial):
+    try:
+        return json.loads(_server_path(trial).read_bytes().decode("utf-8", "replace"))
+    except (OSError, ValueError, RecursionError):
+        return None
+
+
 def stop_console(trial, timeout=5):
-    """Stop this trial's console server (never a run); False when none was running. Only a process
-    proven to be that server is signalled: when server.json names a live process that is not, no signal
-    is sent and ConsoleError says so (the file is removed when that process is no console)."""
+    """Stop every console server of this trial's folder (never a run); False when none was running. It
+    looks in server.json and in the process table (server.json may be gone, or name only the newest one),
+    and looks again after the wait, so True and False both mean that none is left. Only a process proven
+    to be such a server is signalled: when server.json names a live process that is not, ConsoleError
+    says so (the file is removed when that process is no console). A console that could not be stopped is
+    a ConsoleError too."""
     trial = trial_file(trial)
     path = _server_path(trial)
-    try:
-        info = json.loads(path.read_bytes().decode("utf-8", "replace"))
-    except (OSError, ValueError, RecursionError):
-        info = None
-    pid = _pid_of(info)
-    if pid is None or not 1 < pid <= _PID_MAX or not _alive(pid):
+    info = _server_file(trial)
+    pid = _live_pid(info)
+    stale = None
+    if pid is None:
         _forget(path)
-        return False
-    proven, kind = _is_this_console(pid, info, trial)
-    if not proven:
-        if kind is not False:
+    else:
+        proven, kind = _is_this_console(pid, info, trial)
+        if not proven and kind is not False:
             raise ConsoleError(f"{path} names process {pid}, which could not be proven to be this trial's console: "
                                "it may be another trial's, or one that does not answer. No signal was sent and the file "
                                "was kept. See what is running with: ajx console list")
-        _forget(path)
-        raise ConsoleError(f"{path} named process {pid}, which is not this trial's console. No signal was "
-                           "sent and the stale file was removed. See what is running with: ajx console list")
-    try:
-        os.kill(pid, signal.SIGTERM)
-    except ProcessLookupError:
-        _forget(path)
-        return False
+        if not proven:
+            _forget(path)
+            stale = ConsoleError(f"{path} named process {pid}, which is not this trial's console. No signal was "
+                                 "sent and the stale file was removed. See what is running with: ajx console list")
+            pid = None
+    stopped = _stop_serving(trial, pid, timeout)
+    if not stopped and stale:
+        raise stale
+    return stopped > 0
+
+
+class _NoTable(ConsoleError):
+    """Nobody can say which consoles run."""
+
+    def __init__(self):
+        super().__init__("the process table (`ps`) could not be read, so it is not known whether a console of this "
+                         "trial still runs")
+
+
+def _stop_serving(trial, first, timeout=5):
+    """Stop `first` (a pid proven to be a console of trial's folder, or None) and every console the
+    process table shows for that folder, until a look after the wait finds no other. Returns how many it
+    stopped; ConsoleError names each process that is left."""
+    sent, left, seen, waited = [], [], {os.getpid()}, 0
+
+    def term(pid):
+        seen.add(pid)
+        try:
+            os.kill(pid, signal.SIGTERM)
+        except ProcessLookupError:
+            return
+        except OSError:
+            left.append(f"process {pid} is a console of this trial, and the signal was refused")
+            return
+        sent.append(pid)
+
+    if first is not None:
+        term(first)
+    while True:
+        for pid in sent[waited:]:
+            _await_end(pid, timeout)
+        waited = len(sent)
+        consoles = _scan_table()
+        if consoles is None:
+            raise _NoTable()
+        unsure = []
+        for pid, _, served, proven in consoles:
+            if pid in seen or not _in_folder(served, trial):
+                continue
+            if not proven:
+                unsure.append(f"process {pid} names this trial as a console does, but could not be proven to be one, "
+                              "so it got no signal")
+                continue
+            still = _still_console(pid, served)
+            if still is None:
+                raise _NoTable()
+            if still:
+                term(pid)
+        if waited == len(sent):
+            left += unsure
+            break
+    alive = [pid for pid in sent if _still_runs(pid)]
+    left += [f"process {pid} is a console of this trial and still runs after the signal (a suspended one ends when "
+             "it is resumed)" for pid in alive]
+    stopped = len(sent) - len(alive)
+    if left:
+        raise ConsoleError(f"not stopped: {'; '.join(left)}."
+                           + (f" {stopped} other console(s) of this trial stopped." if stopped else "")
+                           + " See what is running with: ajx console list")
+    return stopped
+
+
+def _await_end(pid, timeout):
+    """Wait for a console that got its signal."""
     own = _SPAWNED.pop(pid, None)
     if own:
-        own.wait(timeout)
-        return True
+        try:
+            own.wait(timeout)
+        except subprocess.TimeoutExpired:
+            pass
+        return
     deadline = time.time() + timeout
     while time.time() < deadline and _alive(pid):
         time.sleep(0.1)
-    return True
+
+
+def _still_runs(pid):
+    """Whether pid, a console that got its signal, is still there. A zombie, or a process that took over
+    the pid, is not; when `ps` cannot tell, it is."""
+    return _alive(pid) and _served_by(pid)[1] is not False and _alive(pid)
+
+
+def _clear_unreachable(trial):
+    """Stop the consoles that serve trial though none answers for it, before a new one starts. When the
+    process table cannot be read, or server.json names a process that is not provably this trial's, that
+    says nothing and the new one starts."""
+    info = _server_file(trial)
+    pid = _live_pid(info)
+    if pid is not None and not _is_this_console(pid, info, trial)[0]:
+        pid = None
+    try:
+        _stop_serving(trial, pid)
+    except _NoTable:
+        pass
+    except ConsoleError as exc:
+        raise ConsoleError(f"no new console was started, because the one before it was {exc}") from None
 
 
 def _list_ps():
     """The process table, one `pid uid stat etime command` row per process; None when `ps` cannot tell.
     -ww: without it `ps` cuts each row to $COLUMNS (and BSD `ps` to the terminal width), also when its
-    output is a pipe, and a cut row hides a console."""
+    output is a pipe, and a cut row hides a console. A table without this very process is not the whole
+    table."""
     try:
-        res = subprocess.run(["ps", "-axww", "-o", "pid=,uid=,stat=,etime=,command="], capture_output=True, text=True,
-                             errors="replace", timeout=10)
+        res = subprocess.run(["ps", "-axww", "-o", "pid=,uid=,stat=,etime=,command="], capture_output=True,
+                             encoding="utf-8", errors="replace", timeout=10, env=_ps_env())
     except (OSError, subprocess.TimeoutExpired):
         return None
-    return res.stdout if res.returncode == 0 else None   # as the Go CLI: a failed `ps` tells nothing
+    whole = res.returncode == 0 and re.search(rf"^ *{os.getpid()} ", res.stdout, re.MULTILINE)
+    return res.stdout if whole else None   # as the Go CLI: a failed `ps` tells nothing
 
 
 def _console_argv(command):
@@ -2696,7 +2892,8 @@ def _console_argv(command):
     if " console serve " not in f" {command} ":
         return False
     words = f" {command} ".split(" console serve ", 1)[0].split()
-    if not words or os.path.basename(words[-1]) != "ajx":
+    # A release keeps its Python program as bin/ajx-python.
+    if not words or os.path.basename(words[-1]) not in ("ajx", "ajx-python"):
         return False
     if len(words) == 1:
         return True
@@ -2707,12 +2904,12 @@ def _console_argv(command):
 def _proven_console(pid, command, trial):
     """Whether the row (pid, command) of the process table is a real console server and not a process
     whose line only looks like one. Either the command is a console's word for word (_console_argv), or
-    the folder it names has a server.json for pid and pid passes the proof that `console stop <trial>`
+    it starts with this very program, whatever its name, or the folder it names has a server.json for pid and pid passes the proof that `console stop <trial>`
     asks for (_is_this_console).
     shortcut: a program under another name, or a program or Python path with a space in it, fails the
-    first test, so such a console is seen only while its folder has its server.json; read the argv
+    first test, so to other programs such a console is seen only while its folder has its server.json; read the argv
     itself (/proc, sysctl) when that matters."""
-    if _console_argv(command):
+    if _console_argv(command) or command.startswith(f"{sys.executable} {AJX_BIN} console serve "):
         return True
     try:
         info = json.loads((Path(trial).parent / STATE_DIR / "server.json").read_bytes().decode("utf-8", "replace"))
@@ -2726,6 +2923,12 @@ def _scan_consoles(known=0):
     other users, zombies and look-alikes are left out. None when the process table could not be read.
     `known` is a pid that was proven a console before: its row needs no second proof (a console removes
     its server.json while it shuts down)."""
+    rows = _scan_table(known)
+    return None if rows is None else [row[:3] for row in rows if row[3]]
+
+
+def _scan_table(known=0):
+    """_scan_consoles with the unproven rows left in, as (pid, elapsed, trial, proven)."""
     text = _list_ps()
     if text is None:
         return None
@@ -2738,8 +2941,8 @@ def _scan_consoles(known=0):
         if not 1 < pid <= _PID_MAX or int(parts[1]) != os.geteuid() or parts[2].startswith("Z"):
             continue
         trial = _served_path(command)
-        if trial and (pid == known or _proven_console(pid, command, trial)):
-            found.append((pid, parts[3], trial))
+        if trial:
+            found.append((pid, parts[3], trial, pid == known or _proven_console(pid, command, trial)))
     return found
 
 

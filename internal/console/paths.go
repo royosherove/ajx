@@ -11,6 +11,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"sort"
 	"strconv"
 	"strings"
@@ -298,11 +299,22 @@ func alive(pid any) bool {
 	return ok && n != 0 && util.PidAlive(n)
 }
 
+// psEnv makes `ps` print a path as it is: in the C locale (ssh, cron) it shows
+// "?" for each byte of a letter outside ASCII, and the trial's folder is not found.
+func psEnv() []string {
+	locale := "C.UTF-8"
+	if runtime.GOOS == "darwin" {
+		locale = "en_US.UTF-8" // older macOS has no C.UTF-8
+	}
+	return append(os.Environ(), "LC_ALL="+locale)
+}
+
 // psCommand is pid's command line from the process table: state 1 with the
 // text, 0 when there is no such process, -1 when `ps` cannot tell.
 func psCommand(pid int) (string, int) {
 	// -ww: without it `ps` cuts the line to $COLUMNS, also when its output is a pipe.
 	cmd := exec.Command("ps", "-ww", "-o", "command=", "-p", strconv.Itoa(pid))
+	cmd.Env = psEnv()
 	done := make(chan struct{})
 	var out []byte
 	var err error

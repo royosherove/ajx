@@ -17,7 +17,9 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"regexp"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -751,7 +753,14 @@ func openBrowser(link string) {
 // (SIGINT, SIGTERM, SIGHUP) or the idle timeout (30 minutes without a request
 // while nothing the console started is running). Runs keep going.
 func Serve(trial string, o ServeOpts) error {
+	var lock *os.File
+	if tf, err := TrialFile(trial); err == nil {
+		lock = inheritedLock(tf)
+	}
 	s, err := newServer(trial, o.Port, o.Idle, o.Foreground)
+	if lock != nil {
+		lock.Close() // server.json is there now: the next open finds this console
+	}
 	if err != nil {
 		return err
 	}
@@ -848,7 +857,9 @@ func ForegroundArgv(trial string, port int, openBrowser bool) []string {
 
 // OpenConsole reuses this trial's console or starts one in the background
 // (`ajx console serve <trial> --port N`, detached); returns its server info,
-// with "started": true when it was started now.
+// with "started": true when it was started now. A console that serves the trial
+// but cannot be reached (server.json is gone or it does not answer) is stopped
+// first, so a trial never gets a second one.
 func OpenConsole(trial string, o OpenOpts) (M, error) {
 	trial, err := TrialFile(trial)
 	if err != nil {
@@ -860,6 +871,15 @@ func OpenConsole(trial string, o OpenOpts) (M, error) {
 	}
 	info := ServerInfo(trial)
 	if info == nil {
+		if lock := openLock(trial); lock != nil {
+			defer lock.Close()
+		}
+		info = ServerInfo(trial) // another open may have started one meanwhile
+	}
+	if info == nil {
+		if err := clearUnreachable(trial); err != nil {
+			return nil, err
+		}
 		os.Remove(serverPath(trial))
 		logPath := filepath.Join(StateDir(trial), "server.log")
 		fh, err := os.OpenFile(logPath, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o644)
@@ -1034,56 +1054,175 @@ func isThisConsole(pid int, info M, trial string) (bool, int) {
 // terminate asks a process to stop; a test hook.
 var terminate = func(pid int) error { return syscall.Kill(pid, syscall.SIGTERM) }
 
-// StopConsole stops this trial's console server (never a run); false when none
-// was running. It signals only a process proven to be that server: when
-// server.json names a live process that is not, it sends no signal and returns
-// an Error saying so (and removes the file when that process is no console).
+// StopConsole stops every console server of this trial's folder (never a run);
+// false when none was running. It looks in server.json and in the process table
+// (server.json may be gone, or name only the newest one), and looks again after
+// the wait, so true and false both mean that none is left. It signals only a
+// process proven to be such a server: when server.json names a live process
+// that is not, it returns an Error saying so (and removes the file when that
+// process is no console). A console that could not be stopped is an Error too.
 func StopConsole(trial string) (bool, error) {
 	trial, err := TrialFile(trial)
 	if err != nil {
 		return false, err
 	}
 	info := readMapOrNil(serverPath(trial))
-	pid, _ := intOf(info["pid"])
-	// No system gives a process an id above 2^31-1; a larger number would be cut short.
-	if info == nil || pid <= 1 || pid > 1<<31-1 || !util.PidAlive(pid) {
+	pid := livePid(info)
+	var stale error
+	if pid == 0 {
 		os.Remove(serverPath(trial))
-		return false, nil
-	}
-	if proven, kind := isThisConsole(pid, info, trial); !proven {
+	} else if proven, kind := isThisConsole(pid, info, trial); !proven {
 		if kind != 0 {
 			return false, Errorf("%s names process %d, which could not be proven to be this trial's console: "+
 				"it may be another trial's, or one that does not answer. No signal was sent and the file was kept. "+
 				"See what is running with: ajx console list", serverPath(trial), pid)
 		}
 		os.Remove(serverPath(trial))
-		return false, Errorf("%s named process %d, which is not this trial's console. No signal was sent and the stale file was removed. "+
+		stale = Errorf("%s named process %d, which is not this trial's console. No signal was sent and the stale file was removed. "+
 			"See what is running with: ajx console list", serverPath(trial), pid)
+		pid = 0
 	}
-	if err := terminate(pid); err != nil {
-		if errors.Is(err, syscall.ESRCH) {
-			os.Remove(serverPath(trial))
-			return false, nil
-		}
+	stopped, err := stopServing(trial, pid)
+	if err != nil {
 		return false, err
 	}
-	if waitSpawned(pid, 5*time.Second) {
-		return true, nil
-	}
-	deadline := time.Now().Add(5 * time.Second)
-	for time.Now().Before(deadline) && util.PidAlive(pid) {
-		time.Sleep(100 * time.Millisecond)
+	if stopped == 0 {
+		return false, stale
 	}
 	return true, nil
+}
+
+// livePid is the process that info (server.json) names, or 0 when it names none that runs.
+func livePid(info M) int {
+	pid, _ := intOf(info["pid"])
+	// No system gives a process an id above 2^31-1; a larger number would be cut short.
+	if info == nil || pid <= 1 || pid > 1<<31-1 || !util.PidAlive(pid) {
+		return 0
+	}
+	return pid
+}
+
+// errNoTable: nobody can say which consoles run.
+var errNoTable = &Error{Msg: "the process table (`ps`) could not be read, so it is not known whether a console of this trial still runs", Status: 400}
+
+// stopServing stops first (a pid proven to be a console of trial's folder; 0
+// for none) and every console the process table shows for that folder, until a
+// look after the wait finds no other. It returns how many it stopped, and an
+// Error that names each process that is left.
+func stopServing(trial string, first int) (int, error) {
+	var sent []int
+	var left []string
+	seen := map[int]bool{os.Getpid(): true}
+	term := func(pid int) {
+		seen[pid] = true
+		if err := terminate(pid); err == nil {
+			sent = append(sent, pid)
+		} else if !errors.Is(err, syscall.ESRCH) {
+			left = append(left, fmt.Sprintf("process %d is a console of this trial, and the signal was refused", pid))
+		}
+	}
+	if first != 0 {
+		term(first)
+	}
+	for waited := 0; ; {
+		for ; waited < len(sent); waited++ {
+			awaitEnd(sent[waited])
+		}
+		consoles, ok := scanTable(0)
+		if !ok {
+			return 0, errNoTable
+		}
+		var unsure []string
+		for _, c := range consoles {
+			if seen[c.pid] || !inFolder(c.trial, trial) {
+				continue
+			}
+			if c.unsure {
+				unsure = append(unsure, fmt.Sprintf("process %d names this trial as a console does, but could not be proven to be one, so it got no signal", c.pid))
+				continue
+			}
+			still, known := stillConsole(c.pid, c.trial, false)
+			if !known {
+				return 0, errNoTable
+			}
+			if still {
+				term(c.pid)
+			}
+		}
+		if waited == len(sent) {
+			left = append(left, unsure...)
+			break
+		}
+	}
+	stopped := len(sent)
+	for _, pid := range sent {
+		if stillRuns(pid) {
+			stopped--
+			left = append(left, fmt.Sprintf("process %d is a console of this trial and still runs after the signal (a suspended one ends when it is resumed)", pid))
+		}
+	}
+	if len(left) == 0 {
+		return stopped, nil
+	}
+	others := ""
+	if stopped > 0 {
+		others = fmt.Sprintf(" %d other console(s) of this trial stopped.", stopped)
+	}
+	return stopped, Errorf("not stopped: %s.%s See what is running with: ajx console list", strings.Join(left, "; "), others)
+}
+
+// awaitEnd waits for a console that got its signal.
+func awaitEnd(pid int) {
+	if waitSpawned(pid, stopWait) {
+		return
+	}
+	for deadline := time.Now().Add(stopWait); time.Now().Before(deadline) && util.PidAlive(pid); {
+		time.Sleep(100 * time.Millisecond)
+	}
+}
+
+// stillRuns reports whether pid, a console that got its signal, is still
+// there. A zombie, or a process that took over the pid, is not; when `ps`
+// cannot tell, it is.
+func stillRuns(pid int) bool {
+	if !util.PidAlive(pid) {
+		return false
+	}
+	_, kind := servedBy(pid)
+	return kind != 0 && util.PidAlive(pid)
+}
+
+// clearUnreachable stops the consoles that serve trial though none answers
+// for it, before a new one starts. When the process table cannot be read, or
+// server.json names a process that is not provably this trial's, that says
+// nothing and the new one starts.
+func clearUnreachable(trial string) error {
+	info := readMapOrNil(serverPath(trial))
+	pid := livePid(info)
+	if pid != 0 {
+		if proven, _ := isThisConsole(pid, info, trial); !proven {
+			pid = 0
+		}
+	}
+	if _, err := stopServing(trial, pid); err != nil && err != error(errNoTable) {
+		return Errorf("no new console was started, because the one before it was %s", err.Error())
+	}
+	return nil
 }
 
 // listPS is the process table, one `pid uid stat etime command` row per process; a
 // test hook. -ww: without it `ps` cuts each row to $COLUMNS (and BSD `ps` to
 // the terminal width), also when its output is a pipe, and a cut row hides a console.
+// A table without this very process is not the whole table.
 var listPS = func() (string, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	out, err := exec.CommandContext(ctx, "ps", "-axww", "-o", "pid=,uid=,stat=,etime=,command=").Output()
+	cmd := exec.CommandContext(ctx, "ps", "-axww", "-o", "pid=,uid=,stat=,etime=,command=")
+	cmd.Env = psEnv()
+	out, err := cmd.Output()
+	if err == nil && !regexp.MustCompile(`(?m)^ *`+strconv.Itoa(os.Getpid())+` `).Match(out) {
+		err = errNoTable
+	}
 	return string(out), err
 }
 
@@ -1091,6 +1230,7 @@ var listPS = func() (string, error) {
 type psConsole struct {
 	pid            int
 	elapsed, trial string
+	unsure         bool // it names a trial as a console does, but is not proven to be one
 }
 
 // consoleArgv reports whether command is, word for word, how a console server
@@ -1101,7 +1241,11 @@ func consoleArgv(command string) bool {
 	head, _, ok := strings.Cut(" "+command+" ", " console serve ")
 	words := strings.Fields(head)
 	n := len(words)
-	if !ok || n == 0 || filepath.Base(words[n-1]) != "ajx" || strings.HasSuffix(words[n-1], "/") {
+	if !ok || n == 0 {
+		return false
+	}
+	// A release keeps its Python program as bin/ajx-python.
+	if name := filepath.Base(words[n-1]); (name != "ajx" && name != "ajx-python") || strings.HasSuffix(words[n-1], "/") {
 		return false
 	}
 	if n == 1 {
@@ -1120,15 +1264,16 @@ func consoleArgv(command string) bool {
 
 // provenConsole reports whether the row (pid, command) of the process table
 // is a real console server and not a process whose line only looks like one.
-// Either the command is a console's word for word (consoleArgv), or the
+// Either the command is a console's word for word (consoleArgv), or it starts
+// with this very program, whatever its name, or the
 // folder it names has a server.json for pid and pid passes the proof that
 // `console stop <trial>` asks for (isThisConsole).
 // shortcut: a program under another name, or a program or Python path with a
-// space in it, fails the first test, so such a console is seen only while its
+// space in it, fails the first test, so to other programs such a console is seen only while its
 // folder has its server.json; read the argv itself (/proc, sysctl) when that
 // matters.
 func provenConsole(pid int, command, trial string) bool {
-	if consoleArgv(command) {
+	if consoleArgv(command) || strings.HasPrefix(command, strings.Join(ajxCommand(), " ")+" console serve ") {
 		return true
 	}
 	info := readMapOrNil(filepath.Join(filepath.Dir(trial), StateDirName, "server.json"))
@@ -1145,6 +1290,12 @@ func provenConsole(pid int, command, trial string) bool {
 // known, when not 0, is a pid that was proven a console before: its row needs
 // no second proof (a console removes its server.json while it shuts down).
 func scanConsoles(known int) ([]psConsole, bool) {
+	rows, ok := scanTable(known)
+	return slices.DeleteFunc(rows, func(c psConsole) bool { return c.unsure }), ok
+}
+
+// scanTable is scanConsoles with the unproven rows left in, marked unsure.
+func scanTable(known int) ([]psConsole, bool) {
 	text, err := listPS()
 	if err != nil {
 		return nil, false
@@ -1166,10 +1317,11 @@ func scanConsoles(known int) ([]psConsole, bool) {
 			command = strings.TrimSpace(strings.TrimPrefix(command, field))
 		}
 		trial := servedPath(command)
-		if trial == "" || (pid != known && !provenConsole(pid, command, trial)) {
+		if trial == "" {
 			continue
 		}
-		found = append(found, psConsole{pid: pid, elapsed: parts[3], trial: trial})
+		found = append(found, psConsole{pid: pid, elapsed: parts[3], trial: trial,
+			unsure: pid != known && !provenConsole(pid, command, trial)})
 	}
 	return found, true
 }
@@ -1201,7 +1353,7 @@ type StopOutcome struct {
 	Outcome, Why string
 }
 
-// stopWait is how long StopAll waits for the consoles it signalled; tests shorten it.
+// stopWait is how long StopConsole and StopAll wait for the consoles it signalled; tests shorten it.
 var stopWait = 5 * time.Second
 
 // stillConsole reports whether a fresh look at the process table shows pid

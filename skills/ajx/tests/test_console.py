@@ -1733,6 +1733,148 @@ class ConsoleScanTest(DemoCase):
         self.assertIsNone(wrapper.poll(), "the look-alike wrapper was signalled")
         self.assertIsNone(hung.poll(), "the console reported as not stopped has ended")
 
+    # `console stop <trial>` may say "stopped" or "none running" only when no console of the trial is left,
+    # whatever server.json says or whether it exists.
+
+    def _open(self, trial=None):
+        info = console.open_console(trial or self.trial, open_browser=False)
+        self.addCleanup(self._end, info["pid"])
+        return info["pid"]
+
+    def test_stop_finds_a_console_whose_folder_was_cleaned(self):
+        trial = console.copy_demo(self.tmp / "my trials" / ("x \u00e9 " + "long-" * 40))
+        (self.tmp / "link").symlink_to(trial.parent)
+        with mock.patch.dict(os.environ, {"LC_ALL": "C", "COLUMNS": "40"}):   # as in ssh or cron
+            pid = self._open(trial)
+            shutil.rmtree(trial.parent / console.STATE_DIR)   # as `git clean -fdx` does
+            self.assertTrue(console.stop_console(self.tmp / "link"))
+            self.assertFalse(console._alive(pid), "the console serves on")
+            self.assertFalse(console.stop_console(trial))
+
+    def test_open_after_a_clean_replaces_the_console_that_still_serves(self):
+        first = self._open()
+        own = console._SPAWNED[first]
+        shutil.rmtree(self.trial.parent / console.STATE_DIR)
+        second = self._open()
+        self.assertIsNotNone(own.poll(), "the first console serves on")
+        self.assertTrue(console._alive(second))
+
+    def test_stop_stops_every_console_of_the_folder(self):
+        # Two consoles, as an older ajx could leave them; server.json names the last one.
+        procs = []
+        for _ in range(2):
+            proc = self._stand_in(sys.executable, str(AJX), "console", "serve", str(self.trial), "--port", "0",
+                                  stdout=subprocess.DEVNULL)
+            _until(lambda: (console.server_info(self.trial) or {}).get("pid") == proc.pid, 30)
+            procs.append(proc)
+        self.assertTrue(console.stop_console(self.trial))
+        for proc in procs:
+            self.assertEqual(proc.wait(2), 0)
+
+    def test_opens_at_the_same_moment_share_one_console(self):
+        infos = []
+        threads = [threading.Thread(target=lambda: infos.append(console.open_console(self.trial, open_browser=False)))
+                   for _ in range(4)]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join(60)
+        for pid in {info["pid"] for info in infos}:
+            self.addCleanup(self._end, pid)
+        self.assertEqual((len(infos), len({info["url"] for info in infos})), (4, 1))
+        self.assertEqual(sum(bool(info.get("started")) for info in infos), 1)
+        self.assertEqual([p for p, _, t in console._scan_consoles() if console._in_folder(t, self.trial)], [infos[0]["pid"]])
+
+    def test_a_frozen_console_is_never_called_stopped(self):
+        pid = self._open()
+        own = console._SPAWNED[pid]
+        os.kill(pid, signal.SIGSTOP)
+        self.addCleanup(lambda: own.poll() is None and own.kill())
+        with self.assertRaises(console.ConsoleError) as caught:
+            console.stop_console(self.trial, timeout=0.3)
+        self.assertIn(f"not stopped: process {pid} is a console of this trial and still runs", str(caught.exception))
+        with self.assertRaises(console.ConsoleError) as caught:
+            console.open_console(self.trial, open_browser=False)
+        self.assertIn(f"no new console was started, because the one before it was not stopped: process {pid} ",
+                      str(caught.exception))
+        os.kill(pid, signal.SIGCONT)
+        own.wait(10)
+        self.assertFalse(console.stop_console(self.trial))
+
+    def test_stop_signals_only_consoles_of_exactly_this_trial(self):
+        folder, me = self.trial.parent, os.geteuid()
+        for name in (f"{folder}2", f"{folder} b", folder / "inner"):
+            Path(name).mkdir()
+        (folder / "second.toml").write_text("")
+        rows = [
+            (me, f"/usr/local/bin/ajx console serve {self.trial} --port 0"),
+            (me, f"/usr/bin/python3 -I /s/bin/ajx console serve {folder}/second.toml --port 7001 --foreground"),
+            (me, f"/usr/bin/python3 /s/bin/ajx-python console serve {self.trial} --port 0 --foreground --open"),
+            # No signal for these:
+            (me, f"/usr/local/bin/ajx console serve {folder}2/trial.toml --port 0"),
+            (me, f"/usr/local/bin/ajx console serve {folder} b/trial.toml --port 0"),
+            (me, f"/usr/local/bin/ajx console serve {folder}/inner/trial.toml --port 0"),
+            (me + 1, f"/usr/local/bin/ajx console serve {self.trial} --port 0"),
+            (me, f"vim {self.trial}"),
+            (me, "vim /notes/ajx console serve ideas.md"),
+            (me, f"/usr/local/bin/ajx run {self.trial}"),
+            (me, f"/usr/local/bin/ajx console wait {self.trial}"),
+            (me, "/usr/local/bin/ajx console serve trial.toml --port 0"),
+            (me, f"tail -f {folder}/.ajx-console/server.log"),
+        ]
+        self.addCleanup(os.chdir, os.getcwd())
+        os.chdir(folder)   # a wrong reading of "trial.toml" against this folder would match
+        self._canned("".join(f"{3000001 + i} {uid} Ss 00:10 {command}\n" for i, (uid, command) in enumerate(rows)))
+        sent = self._signals({})
+        self.assertTrue(console.stop_console(self.trial, timeout=0.3))
+        self.assertEqual(sent, [3000001, 3000002, 3000003])
+
+    def test_stop_leaves_a_pid_that_changed_hands_alone(self):
+        me = os.geteuid()
+        self._canned(f"3000001 {me} S 00:10 /usr/local/bin/ajx console serve {self.trial} --port 0\n",
+                     f"3000001 {me} S 00:10 sleep 600\n")
+        sent = self._signals({})
+        self.assertFalse(console.stop_console(self.trial))
+        self.assertEqual(sent, [])
+
+    def test_stop_names_what_it_could_not_stop(self):
+        me = os.geteuid()
+        self._canned(f"3000001 {me} S 00:10 /usr/local/bin/ajx console serve {self.trial} --port 0\n"
+                     f"3000002 {me} S 00:10 /usr/local/bin/ajx console serve {self.trial} --port 0\n"
+                     f"3000003 {me} S 00:10 /My Tools/ajx console serve {self.trial} --port 0\n")
+        sent = self._signals({3000001: PermissionError(1, "Operation not permitted")})
+        with self.assertRaises(console.ConsoleError) as caught:
+            console.stop_console(self.trial, timeout=0.3)
+        self.assertEqual(str(caught.exception),
+                         "not stopped: process 3000001 is a console of this trial, and the signal was refused; process 3000003 "
+                         "names this trial as a console does, but could not be proven to be one, so it got no signal. "
+                         "1 other console(s) of this trial stopped. See what is running with: ajx console list")
+        self.assertEqual(sent, [3000001, 3000002])
+
+    def test_stop_says_so_when_the_process_table_cannot_be_read(self):
+        for name, code, table in (("fails", 1, ""), ("is empty", 0, ""), ("hides this process", 0, "1 0 S 00:01 /sbin/init\n")):
+            done = subprocess.CompletedProcess(["ps"], code, stdout=table, stderr="")
+            with self.subTest(name), mock.patch.object(console.subprocess, "run", return_value=done), \
+                    self.assertRaisesRegex(console.ConsoleError, "it is not known whether a console of this trial still runs"):
+                console.stop_console(self.trial)
+
+    def test_the_inherited_lock_is_only_the_trial_folder(self):
+        release = console.reserve_foreground(self.trial)
+        with mock.patch.object(console, "_OPEN_WAIT", 0.1):
+            self.assertIsNone(console._open_lock(self.trial), "a second open got the turn too")
+            self.assertTrue(os.environ[console._LOCK_ENV])
+            release()
+            self.assertNotIn(console._LOCK_ENV, os.environ)
+            lock = console._open_lock(self.trial)
+        self.assertIsNotNone(lock, "the turn was not given back")
+        os.close(lock)
+        with open(self.trial) as other:
+            for value in ("", "x", "1", "-1", "99999", str(other.fileno())):
+                os.environ[console._LOCK_ENV] = value
+                self.assertIsNone(console._inherited_lock(self.trial), value)
+                self.assertNotIn(console._LOCK_ENV, os.environ)
+            self.assertTrue(other.read())
+
     def test_a_zombie_is_no_console(self):
         proc = subprocess.Popen([self._script("gone", "#!/bin/sh\nexit 0\n"), "console", "serve", str(self.trial)])
         self.addCleanup(proc.wait)

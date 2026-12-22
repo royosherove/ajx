@@ -959,7 +959,8 @@ def _console_open(trial, args):
     foreground = getattr(args, "foreground", False)
     if foreground:
         trial = consolemod.trial_file(trial)
-        if not consolemod.server_info(trial):
+        release = None if consolemod.server_info(trial) else consolemod.reserve_foreground(trial)
+        if release:
             # It goes on as `ajx console serve <absolute trial> ... --foreground`, in this terminal and
             # under this pid, so `console list` and `stop --all` see it.
             argv = consolemod.foreground_argv(trial, args.port, not args.no_open, launcher=os.path.abspath(__file__))
@@ -969,6 +970,8 @@ def _console_open(trial, args):
                 os.execv(argv[0], argv)
             except OSError as exc:
                 raise consolemod.ConsoleError(f"the console did not start: {exc}")
+            finally:
+                release()
         # One console serves this trial already: it is reused, as without the flag.
     info = consolemod.open_console(trial, port=getattr(args, "port", 0), open_browser=not args.no_open)
     where = consolemod._short(consolemod.trial_file(trial).parent)
