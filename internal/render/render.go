@@ -930,7 +930,10 @@ func RefreshOutcome(runDir string) error {
 	if err != nil || !markDeadWorker(run, util.ReadMap(filepath.Join(runDir, "state.json"))) {
 		return nil // a file that cannot be read is named by its own reader
 	}
-	return RunReport(runDir)
+	if err := RunReport(runDir); err != nil {
+		return fmt.Errorf("an older ajx saved this run as succeeded although its worker failed, and its pages could not be rendered again: %w", err)
+	}
+	return nil
 }
 
 // RunReport renders asks.md, report.html and pretty-journey.html for a run
@@ -993,9 +996,6 @@ func RunReport(runDir string) (err error) {
 	}
 	run["review_status"] = review
 	artifacts["pretty_journey"] = "pretty-journey.html"
-	if err := pyfmt.WriteJSON(filepath.Join(runDir, "run.json"), run); err != nil {
-		return err
-	}
 	journey, err := readText(filepath.Join(runDir, "journey.md"))
 	if err != nil {
 		return err
@@ -1019,7 +1019,11 @@ func RunReport(runDir string) (err error) {
 	}
 	body = reportui.JourneyBody(run, asksData, tel, summary, journey)
 	page = reportui.Page(pyfmt.Str(product["name"])+": agent journey", body, subtitle, "journey", example)
-	return os.WriteFile(filepath.Join(runDir, "pretty-journey.html"), []byte(page), 0o644)
+	if err := os.WriteFile(filepath.Join(runDir, "pretty-journey.html"), []byte(page), 0o644); err != nil {
+		return err
+	}
+	// last: RefreshOutcome reads here whether the pages still need it
+	return pyfmt.WriteJSON(filepath.Join(runDir, "run.json"), run)
 }
 
 // ---------------------------------------------------------------- matrix
@@ -1252,7 +1256,7 @@ func MatrixData(sp M, o MatrixOpts) (matrix M, err error) {
 	var rows []M
 	for _, d := range dirs {
 		if err := RefreshOutcome(d); err != nil {
-			return nil, err
+			log(filepath.Base(d) + ": " + err.Error())
 		}
 		row, err := cellRow(sc, d)
 		if err != nil {

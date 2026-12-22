@@ -900,7 +900,7 @@ def cmd_export(args):
     try:
         render.refresh_outcome(run_dir)
         summary = exportmod.export_run(run_dir, dest)
-    except (exportmod.ExportError, OSError) as exc:
+    except (exportmod.ExportError, render.RefreshError, OSError) as exc:
         return _fail(f"export: {exc}")
     print(summary["dest"])
     for name in summary["files"]:

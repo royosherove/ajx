@@ -423,7 +423,15 @@ def refresh_outcome(run_dir):
     except (OSError, ValueError):
         return  # a file that cannot be read is named by its own reader
     if isinstance(run, dict) and isinstance(state, dict) and _saved_as_succeeded(run, state):
-        run_report(run_dir)
+        try:
+            run_report(run_dir)
+        except Exception as exc:  # noqa: BLE001 - whatever the saved files hold
+            raise RefreshError("an older ajx saved this run as succeeded although its worker failed, and its "
+                               f"pages could not be rendered again: {exc}") from exc
+
+
+class RefreshError(Exception):
+    """The pages of a run still say what an older ajx got wrong."""
 
 
 def run_report(run_dir):
@@ -444,7 +452,6 @@ def run_report(run_dir):
     (run_dir / "asks.md").write_text(asks_markdown(run, asks_data, tel), encoding="utf-8")
     run["review_status"] = review_status(run_dir, {"journey_provenance": run.get("journey_provenance")})
     run.setdefault("artifacts", {})["pretty_journey"] = "pretty-journey.html"
-    write_json(run_dir / "run.json", run)
     journey_path = run_dir / "journey.md"
     journey = journey_path.read_text(encoding="utf-8") if journey_path.exists() else ""
     digest_path = run_dir / "digest.md"
@@ -463,6 +470,7 @@ def run_report(run_dir):
     body = report_ui.journey_body(run, asks_data, tel, summary, journey)
     (run_dir / "pretty-journey.html").write_text(page(f"{product.get('name')}: agent journey", body, subtitle,
                                                        view="journey", example=example), encoding="utf-8")
+    write_json(run_dir / "run.json", run)  # last: refresh_outcome reads here whether the pages still need it
 
 
 # ----------------------------------------------------------------------------- matrix
@@ -530,7 +538,10 @@ def matrix_report(spec, synthesize=True, log=print):
     runs_dir = out / "runs"
     for d in runs_dir.iterdir() if runs_dir.exists() else []:
         if (d / "state.json").exists():
-            refresh_outcome(d)
+            try:
+                refresh_outcome(d)
+            except RefreshError as exc:
+                log(f"{d.name}: {exc}")
     rows = [_cell_row(d) for d in sorted(runs_dir.iterdir(), key=_run_sort_key)
             if d.is_dir() and (d / "state.json").exists()] if runs_dir.exists() else []
     plan = read_json(out / "matrix-plan.json", {})

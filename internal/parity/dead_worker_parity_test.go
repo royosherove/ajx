@@ -115,6 +115,14 @@ func TestParityDeadWorkerIsNotSucceeded(t *testing.T) {
 					}
 					if command == "export" {
 						dest := filepath.Join(base, "shared-"+reader)
+						if c.problem != "" { // a page that cannot be written: refused, and tried again next time
+							os.Remove(filepath.Join(run, "report.html"))
+							os.Mkdir(filepath.Join(run, "report.html"), 0o755)
+							if r := runCLI(t, reader, base, "export", trial, "--run", "a-r1", "--dest", dest); r.code != 1 || !strings.Contains(r.stderr, "could not be rendered again") {
+								t.Errorf("%s: export of a page it could not correct: %d\n%s", reader, r.code, r.stderr)
+							}
+							os.Remove(filepath.Join(run, "report.html"))
+						}
 						if r := runCLI(t, reader, base, "export", trial, "--run", "a-r1", "--dest", dest); r.code != 0 {
 							t.Fatalf("export: %d\n%s", r.code, r.stderr)
 						}
