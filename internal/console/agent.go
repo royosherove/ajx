@@ -49,7 +49,7 @@ func headline(snap M) string {
 			if !util.Truthy(r["started"]) {
 				continue
 			}
-			verified := util.OrStr(pstr(util.Get(r, "verify", "outcome")), "not verified")
+			verified := verifiedWords(r)
 			asks := util.MapOr(r["asks"])
 			text := "asks " + py(asks["status"])
 			if asks["status"] == "ready" {

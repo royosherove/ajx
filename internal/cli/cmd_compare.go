@@ -26,6 +26,7 @@ type compareRun struct {
 	compare.Run
 	state    string
 	verified any
+	problem  string // why the worker did not end well ("" = it did)
 }
 
 // compareSide reads the runs of one input: a run folder
@@ -59,7 +60,7 @@ func compareSide(name, path string) ([]compareRun, error) {
 		}
 		if row, _, err := readRun(dir); err == nil {
 			r.state, _ = runState(util.M{"stages": row.stages, "stage_errors": stageErrors(row.state), "started": row.started})
-			r.verified = row.outcome
+			r.verified, r.problem = row.outcome, row.problem
 		}
 		runs = append(runs, r)
 	}
@@ -170,7 +171,9 @@ func compareDoc(beforePath, afterPath string) (int, util.M, error) {
 			if r.state != "finished" {
 				warnings = append(warnings, fmt.Sprintf("%s: %s is %s: asks from later in the task may be missing.", name, id, r.state))
 			}
-			if r.verified != "succeeded" {
+			if r.verified == "worker_failed" {
+				warnings = append(warnings, fmt.Sprintf("%s: %s is not verified (%s): asks from steps it never reached may be missing.", name, id, r.problem))
+			} else if r.verified != "succeeded" {
 				outcome := "no verified outcome"
 				if r.verified != nil {
 					outcome = cut(r.verified, resultsIDMax)

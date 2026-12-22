@@ -453,8 +453,6 @@ def _archive_left_message(left, differs):
 
 
 class Run:
-    _setup_began = False  # a [[setup]] command was started by this process
-
     def __init__(self, spec, cell, rep, log):
         self.spec, self.cell, self.rep, self.log = spec, cell, rep, log
         self.run_id = f"{cell['id']}-r{rep}"
@@ -638,10 +636,16 @@ class Run:
             if failed:
                 raise RuntimeError(f"preflight {failed[0]['name']!r} failed ({envcheck.preflight_failure(failed[0])}); "
                                    "the worker was not started")
+        if self.state.pop("teardown", None):
+            # A teardown asked for after an earlier failed prepare does not answer for what this attempt makes now.
+            self.state["stages"].pop("teardown", None)
+            self.save()
         setup_results = []
         for cmd in self.spec["setup"]:
             check_stop()  # a parallel run was stopped: start no further command
-            self._setup_began = True
+            if not self.state.get("setup_started"):
+                self.state["setup_started"] = True  # on disk first: a command can make something and then fail
+                self.save()
             res = self._command(cmd, ctx)
             setup_results.append({k: res[k] for k in ("cmd", "exit_code", "timed_out", "started_at",
                                                        "stopped_at", "stdout", "stderr", "location")})
@@ -765,7 +769,8 @@ class Run:
         total = len(results)
         outcome = "not_run" if total == 0 else "succeeded" if passed == total else "partial" if passed else "failed"
         write_json(self.run_dir / "verify.json", {
-            "window": {"start": started, "end": now()}, "passed": passed, "total": total, "outcome": outcome,
+            "window": {"start": started, "end": now()}, "passed": passed, "total": total,
+            "outcome": envcheck.task_outcome(outcome, self.state), "worker_problem": envcheck.worker_problem(self.state),
             "note": "ajx reporter verification, run after the task agent stopped; not part of the task",
             "checks_with_auth_errors": [r["name"] for r in results if r.get("auth_errors")],
             "checks": results})
@@ -808,6 +813,7 @@ class Run:
         ctx = self.ctx()
         results = []
         retry = "teardown,release,render,archive" if self.environment_profile else "teardown,render"
+        rerun = "repeats" if self._setup_cut() else "does not repeat"
         earlier = self.state.get("teardown")
         if self.spec["teardown"]:
             # Until every command has finished, the cleanup is unfinished. A stop that cuts it
@@ -831,7 +837,7 @@ class Run:
                 ran = self._teardown_commands(ctx, results)
         except KeyboardInterrupt:
             if self.spec["teardown"]:
-                self.log(f"[{self.run_id}] teardown unfinished: it was interrupted and a rerun does not repeat "
+                self.log(f"[{self.run_id}] teardown unfinished: it was interrupted and a rerun {rerun} "
                          f"it; resources the task created may still exist; finish it with "
                          f"`ajx run <trial> --runs {self.run_id} --stages {retry}`")
             raise
@@ -954,7 +960,8 @@ class Run:
 
     def _teardown_needs_environment(self):
         """A teardown retry repeats every command, including previously successful environment steps."""
-        if not self.environment_profile or not self.done("prepare") or self.status("teardown") not in TERMINAL:
+        if not self.environment_profile or not (self.done("prepare") or self.state.get("setup_started")) \
+                or self.status("teardown") not in TERMINAL:
             return False
         commands = self.spec["teardown"]
         required = [index for index, cmd in enumerate(commands) if cmd.get("location") == "environment"]
@@ -1042,6 +1049,10 @@ class Run:
     def stage_archive(self):
         """Move the workspace and harness config under the run dir so later workers cannot discover
         them; purge copied credentials; drop package caches; repoint evidence paths."""
+        if self._setup_cut() and (self.state.get("teardown") or {}).get("status") != "ok":
+            self._purge_credentials()
+            raise RuntimeError("setup may have changed resources and teardown is not confirmed; "
+                               "retaining original paths for cleanup")
         paths = self.state.get("paths", {})
         moved = dict(self.state.get("archived") or {})
         # A confirmed release is durable; archiving no longer needs the backend to be available.
@@ -1135,7 +1146,7 @@ class Run:
     def _cleanup_interrupted(self, stage, keep_workspace, prepared=False):
         """Try each cleanup step once; keep failed release recoverable and the interruption intact.
         `prepared`: prepare had finished when the stop came before the worker started, so teardown runs.
-        It runs too when the stop cut a [[setup]] command short: what setup made must be torn down."""
+        It runs too once a [[setup]] command was started: what setup made must be torn down."""
         cleanup = self.state["interruption_cleanup"] = {"stage": stage, "at": now(), "steps": {}}
 
         def attempt(name, action):
@@ -1171,7 +1182,7 @@ class Run:
             # Harness.run reaps an interrupted launch and cancels container workers.
             # A completed execution can still have descendants retained for verification.
             attempt("stop_processes", stop_processes)
-            if (prepared or self._setup_began or self.done("prepare") and self.status("execute") in TERMINAL) \
+            if (prepared or self.state.get("setup_started") or self.done("prepare") and self.status("execute") in TERMINAL) \
                     and not self.done("teardown") and stage != "teardown":
                 attempt("teardown", self.stage_teardown)
             if not released():
@@ -1191,7 +1202,7 @@ class Run:
                 attempt("credentials", self._purge_credentials)
 
     def _detect_interrupted(self):
-        if self.environment_profile and self.status("prepare") == "running":
+        if (self.environment_profile or self.state.get("setup_started")) and self.status("prepare") == "running":
             self.mark("prepare", "interrupted", note="ajx stopped during preparation; keeping the original "
                                                      "owned paths and environment for cleanup without replay")
             self.log(f"[{self.run_id}] prepare was interrupted; cleaning up the recorded attempt")
@@ -1238,6 +1249,15 @@ class Run:
             unknown = [s for s in stages if s not in STAGES]
             if unknown:
                 raise ValueError(f"unknown stage(s) {unknown}; stages are {list(STAGES)}")
+        if self._setup_cut() and self.status("prepare") in TERMINAL:
+            # Setup never runs twice in one attempt: only what is left of its cleanup is done.
+            self._clean_up_unprepared(keep_workspace)
+            if not cleanup_only(stages):
+                # The run folder is what a cleanup is retried from: deleting it is no advice before that is done.
+                self.log(f"[{self.run_id}] the worker was not started: an earlier run stopped after [[setup]] had begun, "
+                         "and ajx never runs setup twice in one attempt. For a fresh attempt, use a new output_dir"
+                         + (f" or delete {self.run_dir}" if self.done("archive") else ""))
+            return self.state
         if self.environment_profile and self.status("prepare") == "interrupted":
             # As with failed preparation, release before archiving and purging credentials.
             # Retry unconfirmed cleanup against the same paths, even with --stages prepare.
@@ -1292,7 +1312,7 @@ class Run:
                 self.mark(stage, "error", error=f"{type(exc).__name__}: {exc}", trace=traceback.format_exc()[-3000:])
                 self.log(f"[{self.run_id}] {stage} failed: {exc}")
                 if stage == "prepare":
-                    self._safe("archive")
+                    self._clean_up_unprepared()
                     break
             except BaseException as exc:
                 try:
@@ -1315,6 +1335,37 @@ class Run:
                     exc.add_note(f"AJX interruption cleanup also failed: {type(cleanup_exc).__name__}")
                 raise
         return self.state
+
+    def _setup_cut(self):
+        """A [[setup]] command was started and prepare did not finish."""
+        return bool(self.state.get("setup_started")) and not self.done("prepare")
+
+    def _clean_up_unprepared(self, keep_workspace=False):
+        """Close an attempt whose prepare did not finish; a rerun repeats what is not confirmed yet."""
+        steps = []
+        if self._setup_cut() and (self.state.get("teardown") or {}).get("status") != "ok":
+            steps.append("teardown")
+        elif self._setup_cut() and not self.done("teardown"):
+            self.mark("teardown", "done")  # every command had passed; only what follows them was cut
+        if self._setup_cut() and self.environment_profile and self.state.get("environment") \
+                and (self.state.get("environment_cleanup") or {}).get("confirmed") is not True:
+            steps.append("release")  # keeps the environment when the teardown still needs it
+        if not keep_workspace and not self.done("archive"):
+            steps.append("archive")
+        for stage in steps:
+            try:
+                self._safe(stage)
+            except BaseException:
+                try:
+                    self.mark(stage, "interrupted", note="cleanup interrupted; a rerun repeats it")
+                finally:
+                    self._cleanup_interrupted(stage, keep_workspace)
+                raise
+        if keep_workspace and not self.done("archive"):
+            try:
+                self._purge_credentials()  # a kept workspace never keeps copied credentials
+            except RuntimeError as exc:
+                self.log(f"[{self.run_id}] {exc}")
 
     def _safe(self, stage):
         try:

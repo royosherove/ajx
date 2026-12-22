@@ -158,7 +158,7 @@ check the cleanup.
 
 Each attempt's card starts with its **verified outcome**: whether the success checks passed, each
 check by name, and where they ran. A check that hit credential errors, or a worker that could not
-start, means the checks do not show what the worker achieved: the attempt reads **Not verified**
+start, stopped with an error or reached the time limit, means the checks do not show what the worker achieved: the attempt reads **Not verified**
 with the reason, whatever the checks returned. What the worker said when it stopped is shown below
 as its own claim; the checks are what AJX verified.
 

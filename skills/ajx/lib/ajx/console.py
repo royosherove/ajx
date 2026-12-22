@@ -34,7 +34,7 @@ import webbrowser
 from datetime import datetime
 from pathlib import Path
 
-from . import base, plan_edit, plugins, runner, spec as specmod
+from . import base, envcheck, plan_edit, plugins, runner, spec as specmod
 from . import model_catalog
 from .report_ui import LABELS, STATUSES
 from .util import SKILL_ROOT, now, parse_ts, sha256_bytes
@@ -463,6 +463,12 @@ def _job_alive(e):
     return e.get("host") == socket.gethostname() and _alive(e["pid"]) and _is_ajx(e["pid"], verb) is not False
 
 
+def _verified_words(run):
+    """An attempt's verified outcome for a sentence."""
+    outcome = (run.get("verify") or {}).get("outcome") or "not verified"
+    return "not verified (the worker failed)" if outcome == "worker_failed" else outcome
+
+
 def _job_summary(trial, job, code):
     """What a finished command left behind, in words, rather than its exit code."""
     if code in (130, -2):
@@ -480,7 +486,7 @@ def _job_summary(trial, job, code):
     for r in runs:
         result = r.get("result") or {}
         worker = ("could not start" if result.get("could_not_start") else
-                  "stopped" if result.get("interrupted") else (r.get("verify") or {}).get("outcome") or "not verified")
+                  "stopped" if result.get("interrupted") else _verified_words(r))
         report = {"ready": "report ready", "incomplete": "report incomplete"}.get(r.get("review_status"), "no report yet")
         parts.append(f"{r['id']} {worker}, {report}")
     lead = "finished" if code in (0, None) or job == "report" else "finished with problems"
@@ -838,6 +844,8 @@ def _progress_text(rid, stage, status, d, st, mark, spec=None):
         v = read_json(d / "verify.json", {}) or {}
         if not v:
             return f"{rid}: verification recorded no results"
+        if envcheck.task_outcome(v.get("outcome"), st) == "worker_failed":
+            return f"{rid}: not verified: {envcheck.worker_problem(st)} ({v.get('passed')}/{v.get('total')} checks passed)"
         return f"{rid}: verification {v.get('outcome')} ({v.get('passed')}/{v.get('total')} checks passed)"
     if stage == "teardown":
         td = (st.get("teardown") or {}).get("status")
@@ -1013,8 +1021,12 @@ def _run_view(spec, out, rid, planned, feed_limit):
     owned_env = bool(cell and specmod.environment_for(spec, cell))
     prepared = (marks.get("prepare") or {}).get("status")
     # Finished means a resume can do nothing more: rendered, or a preparation that cannot be retried.
-    never_ran = prepared == "interrupted" or (prepared == "error" and owned_env)
-    complete = (marks.get("render") or {}).get("status") == "done" or never_ran
+    never_ran = prepared == "interrupted" or (prepared == "error" and (owned_env or bool(st.get("setup_started"))))
+    # A resume still has the cleanup of an unfinished setup to do until that is confirmed.
+    cleanup_owed = never_ran and bool(st.get("setup_started")) and (
+        teardown != "ok" or (marks.get("teardown") or {}).get("status") != "done"
+        or bool(st.get("environment")) and (env_cleanup or {}).get("confirmed") is not True)
+    complete = (marks.get("render") or {}).get("status") == "done" or (never_ran and not cleanup_owed)
     feed, note = (_feed(spec, d, feed_limit) if exec_mark.get("status") and feed_limit > 0 else ([], None))
     asks_data = read_json(d / "asks.json", None)
     outputs, truncated = (_outputs(d, st, fixture=((spec or {}).get("task") or {}).get("fixture_dir"))
@@ -1030,7 +1042,7 @@ def _run_view(spec, out, rid, planned, feed_limit):
                     "timed_out": execution.get("timed_out"), "stop_reason": execution.get("stop_reason"),
                     "interrupted": bool(execution.get("interrupted"))},
         "verify": None if verify is None else {
-            "outcome": verify.get("outcome"), "passed": verify.get("passed"), "total": verify.get("total"),
+            "outcome": envcheck.task_outcome(verify.get("outcome"), st), "passed": verify.get("passed"), "total": verify.get("total"),
             "auth_errors": verify.get("checks_with_auth_errors") or [],
             "checks": [{"name": c.get("name"), "passed": c.get("passed"), "detail": _clip(c.get("detail"), 200),
                         "location": c.get("location") or (c.get("definition") or {}).get("location")}
@@ -1501,7 +1513,7 @@ def _headline(snap):
         for r in runs:
             if not r["started"]:
                 continue
-            verified = (r.get("verify") or {}).get("outcome") or "not verified"
+            verified = _verified_words(r)
             asks = r["asks"]
             parts.append(f"{r['id']}: {verified}, " + (f"{asks['count']} asks" if asks["status"] == "ready" else f"asks {asks['status']}"))
         head = f"{out['complete']} of {out['planned']} attempts finished" + ("; " + "; ".join(parts) if parts else "")

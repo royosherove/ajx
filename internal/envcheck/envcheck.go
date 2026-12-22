@@ -1236,6 +1236,45 @@ func TeardownSummary(results []M, defined int, ran bool) M {
 	return M{"status": status, "commands": int64(len(results)), "failed": failed, "auth_errors": util.List(errs)}
 }
 
+// WorkerProblem says in plain words why the worker of a run did not end well:
+// the time limit, an interruption, an error exit, a signal or a failed launch.
+// "" means that it exited 0, or that the run records nothing about it.
+func WorkerProblem(state M) string {
+	ex, stage := util.MapOr(state["execute"]), util.MapOr(util.Get(state, "stages", "execute"))
+	stop, status := util.S(ex["stop_reason"]), util.S(stage["status"])
+	code, hasCode := util.Num(ex["exit_code"])
+	switch {
+	case util.Truthy(ex["timed_out"]) || stop == "timeout":
+		return "the worker reached the time limit"
+	case util.Truthy(ex["interrupted"]) || stop == "interrupted" || status == "interrupted":
+		return "the worker was interrupted"
+	case hasCode && code < 0:
+		return fmt.Sprintf("the worker was ended by signal %.0f", -code)
+	case hasCode && code != 0:
+		return fmt.Sprintf("the worker exited with an error (exit %.0f)", code)
+	case status == "error":
+		return "running the worker failed"
+	case strings.HasPrefix(stop, "exit_"):
+		return "the worker ended without an exit code"
+	}
+	return ""
+}
+
+// ChecksProveNothing follows a WorkerProblem wherever a "worker_failed" outcome is explained.
+const ChecksProveNothing = "the checks passed, but they do not show that the worker did the task"
+
+// TaskOutcome is the verified outcome of a run: what its checks returned,
+// except that checks that all pass after a worker that did not end well are
+// "worker_failed", never "succeeded". They can hold on the starting files
+// ("the tests still pass"), so they do not show that the task was done. Every
+// reader goes through it, so a folder an older ajx made reads the same way.
+func TaskOutcome(outcome any, state M) any {
+	if outcome == "succeeded" && WorkerProblem(state) != "" {
+		return "worker_failed"
+	}
+	return outcome
+}
+
 // errTypeName is the Python exception class name a typed error reports
 // (TypeName), else "ValueError" for validation errors and "Exception" otherwise.
 func errTypeName(err error) string {
