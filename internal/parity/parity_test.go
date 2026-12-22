@@ -1897,6 +1897,49 @@ harness = "sleepy"
 	}
 }
 
+// TestParityOwnerOfAKilledRunEndsWithItsWorker: ajx is killed and nobody resumes. When the worker has
+// ended, its owner has nothing left to do and ends too; a later rerun by the other CLI still knows.
+func TestParityOwnerOfAKilledRunEndsWithItsWorker(t *testing.T) {
+	for first, second := range map[string]string{"py": "go", "go": "py"} {
+		dir := t.TempDir()
+		pidFile := filepath.Join(dir, "pids")
+		os.WriteFile(filepath.Join(dir, "task-prompt.md"), []byte("x\n"), 0o644)
+		os.WriteFile(filepath.Join(dir, "trial.toml"), []byte(`[trial]
+id = "t"
+product = "p"
+workspace_root = "`+filepath.Join(dir, "ws")+`"
+[task]
+prompt_file = "task-prompt.md"
+[adapters.brief]
+execute = ["/bin/sh", "-c", "echo $$ >> `+pidFile+`; sleep 2"]
+[[cells]]
+id = "s"
+harness = "brief"
+`), 0o644)
+		cmd, stderr := startRun(t, first, dir, "--stages", "prepare,execute")
+		for i := 0; i < 400 && len(pidsIn(pidFile)) < 1; i++ {
+			time.Sleep(50 * time.Millisecond)
+		}
+		cmd.Process.Kill()
+		endsWithin(t, cmd, 10*time.Second, first)
+		runDir := filepath.Join(dir, "ajx-reports", "p", "t", "runs", "s-r1")
+		owner, _ := readJSON(filepath.Join(runDir, "execute.process.json"))["pid"].(float64)
+		if owner <= 1 || len(pidsIn(pidFile)) != 1 {
+			t.Fatalf("%s: owner %v\n%s", first, owner, stderr.String())
+		}
+		time.Sleep(3 * time.Second)
+		if left := stillRunning(t, []int{int(owner)}); len(left) != 0 {
+			t.Errorf("%s: the owner outlives its worker: %v", first, left)
+		}
+		again, stderr := startRun(t, second, dir, "--stages", "teardown")
+		endsWithin(t, again, 60*time.Second, second)
+		cleanup, _ := readJSON(filepath.Join(runDir, "state.json"))["worker_cleanup"].(map[string]any)
+		if cleanup["confirmed"] != (runtime.GOOS == "linux") {
+			t.Errorf("%s then %s: worker_cleanup %v\n%s", first, second, cleanup, stderr.String())
+		}
+	}
+}
+
 // TestParityInterrupt stops a sleeping worker with SIGTERM, and with SIGINT
 // from a launcher that left SIGINT ignored (a background job of a
 // non-interactive shell): both CLIs must stop the worker, tear down and exit

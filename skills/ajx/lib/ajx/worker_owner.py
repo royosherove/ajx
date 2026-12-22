@@ -298,6 +298,13 @@ class _Family:
                     asked.add(pid)
             time.sleep(0.02)
 
+    def empty(self):
+        """Whether the worker and all it started have ended by themselves."""
+        try:
+            return self.worker is None and (self.collect() if self.whole else not self.blind and not self.look())
+        except (OSError, subprocess.SubprocessError):
+            return False
+
     def end(self, ask):
         """End every descendant. What cannot be ended is kept in `left`."""
         try:
@@ -335,6 +342,19 @@ def _serve(spec, line, lines):
     server.listen(8)
     line.sendall(json.dumps({"pid": family.me}).encode() + b"\n")
     started_at, proc, result, began = None, None, None, time.monotonic()
+    parent, next_check = os.getppid(), 0.0
+
+    def close_books():
+        last = {"descendants": "none" if family.whole else "unproven", "token": spec["token"]}
+        try:
+            if line:
+                line.sendall(json.dumps(last).encode() + b"\n")
+        except OSError:
+            pass
+        try:
+            _write_json(os.path.join(control, "ended.json"), last)  # for an ajx that comes later
+        except OSError:
+            pass  # it then says "not proven"
 
     def ended(**fields):
         return {"started_at": started_at, "stopped_at": _stamp(), "worker_pid": 0, **fields}
@@ -357,6 +377,11 @@ def _serve(spec, line, lines):
                 time.sleep(0.05)  # a build forks a lot: look at most about ten times a second
         elif started_at is None and time.monotonic() > began + IDLE_SECONDS:
             return  # ajx went away before it let the worker start
+        if result and os.getppid() != parent and time.monotonic() > next_check:
+            next_check = time.monotonic() + 1
+            if family.empty():  # ajx is gone and so is everything it could ask for
+                close_books()
+                return
         if line in ready:
             client, reader = line, lines
         elif server in ready:
@@ -408,16 +433,7 @@ def _serve(spec, line, lines):
             reader.close()
             client.close()
         if action == "stop" and family.end(ask):
-            last = {"descendants": "none" if family.whole else "unproven"}
-            try:
-                if line:
-                    line.sendall(json.dumps(last).encode() + b"\n")
-            except OSError:
-                pass
-            try:
-                _write_json(os.path.join(control, "ended.json"), last)  # for an ajx that came later
-            except OSError:
-                pass  # it then says "not proven"
+            close_books()
             return
 
 
@@ -429,6 +445,7 @@ class _Owner:
 
     def __init__(self, process, line):
         self.process, self.line, self.lines = process, line, line.makefile("rb")
+        self.asked = False  # it was told to end: its next word is its last one, not an answer
 
     def close(self):
         if self.line:
@@ -527,6 +544,10 @@ def stop_recorded(path, ask=ASK_SECONDS):
                                   f"{_way_out(path, 'If that machine or container is gone')}") from None
     deadline = time.monotonic() + 5  # a fresh owner needs a moment before it listens
     reached = asked = False
+    own = _OWNERS.get(record["socket"])
+    if own and own.asked:  # a Ctrl-C cut the first wait short; the owner went on
+        reached = asked = True
+        deadline += ask + FORCE_SECONDS
     while True:
         if not asked:
             try:
@@ -536,31 +557,33 @@ def stop_recorded(path, ask=ASK_SECONDS):
                     record["pid"] = reply["pid"]
                     _write_json(path, record)  # kept first: this ajx can die too
                 _call(record, "stop", deadline, ask)
+                if own:
+                    own.asked = True
                 asked, deadline = True, time.monotonic() + ask + FORCE_SECONDS + 4
             except (OSError, ValueError):
                 pass
-        own = _OWNERS.get(record["socket"])
         if own:
             own.process.poll()  # collected, so that an ended owner does not look like a live group
         if record["pid"] > 1 and not group_active(record["pid"]):
-            ended = None
-            if reached:
-                try:
-                    if own and own.line:
+            ended = None  # it stays so when the owner was killed, or is an older one
+            try:
+                ended = json.loads(Path(record["socket"]).with_name("ended.json").read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                if own and own.line:  # the worker emptied or filled the temporary folder
+                    try:
                         own.line.settimeout(1)
                         ended = json.loads(own.lines.readline())
-                    else:
-                        ended = json.loads(Path(record["socket"]).with_name("ended.json").read_text(encoding="utf-8"))
-                except (OSError, ValueError):
-                    pass  # the owner was killed, or is an older one
-            proven = isinstance(ended, dict) and ended.get("descendants") == "none"
+                    except (OSError, ValueError):
+                        pass
+            told = isinstance(ended, dict) and ended.get("token") == record["token"]  # its owner wrote this
+            proven = told and ended.get("descendants") == "none"
             record.update(stopped=True, descendants="none" if proven else "unproven")
             _write_json(path, record)
             if own:
                 del _OWNERS[record["socket"]]
                 own.process.wait()  # its group has no live member: this only collects it
                 own.close()
-            if reached:
+            if reached or told:
                 _remove_control(record)
             return record["descendants"] == "none"
         if time.monotonic() > deadline:
@@ -573,6 +596,8 @@ def stop_recorded(path, ask=ASK_SECONDS):
             if not asked:
                 raise WorkerStopError("worker owner is unreachable and its group is still active; no process was "
                                       f"signaled. {_way_out(path, 'If pid %d is not the worker' % record['pid'])}")
+            if own:
+                own.asked = False  # it stays reachable: the next stop asks again
             try:
                 left = [pid for pid in _call(record, "status", time.monotonic() + 2).get("left") or [] if pid]
             except (OSError, ValueError, WorkerStopError):

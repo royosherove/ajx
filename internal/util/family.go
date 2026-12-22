@@ -165,6 +165,7 @@ type family struct {
 	mu     sync.Mutex
 	worker int
 	ended  chan int // the worker's exit code, once
+	parent int      // the ajx that started this owner
 	left   []int    // what the last stop could not end
 
 	known   map[int]string // without a subreaper: pid -> start time
@@ -231,8 +232,10 @@ func (f *family) collect() bool {
 }
 
 // watch collects ended children, and follows the family where the kernel does
-// not keep it together, for as long as the owner lives.
-func (f *family) watch(childEnded <-chan os.Signal) {
+// not keep it together. When ajx is gone and nothing of the family is left,
+// it calls alone: there is nothing an owner could still be asked for.
+func (f *family) watch(childEnded <-chan os.Signal, alone func()) {
+	var next time.Time
 	if !f.whole && !f.blind {
 		go func() {
 			for {
@@ -254,9 +257,30 @@ func (f *family) watch(childEnded <-chan os.Signal) {
 		case <-time.After(200 * time.Millisecond):
 		}
 		f.mu.Lock()
-		f.collect()
+		none := f.collect()
+		if os.Getppid() != f.parent && f.worker == 0 && time.Now().After(next) {
+			next = time.Now().Add(time.Second)
+			if !f.whole {
+				live, err := f.look()
+				none = !f.blind && err == nil && len(live) == 0
+			}
+			if none {
+				alone()
+			}
+		}
 		f.mu.Unlock()
 	}
+}
+
+// closeBooks leaves the owner's last word for an ajx that comes later, and
+// ends the owner. The token shows whose word it is.
+func (f *family) closeBooks(control, token string) {
+	proof := "unproven"
+	if f.whole {
+		proof = "none"
+	}
+	_ = writeProcessJSON(filepath.Join(control, "ended.json"), map[string]string{"descendants": proof, "token": token})
+	os.Exit(0)
 }
 
 // end ends every descendant; false when something is left, which is then in
@@ -436,12 +460,14 @@ func RecordedFamilyEnded(record string) bool {
 	return readProcessJSON(record, &rec) == nil && rec.Stopped && rec.Descendants == "none"
 }
 
-func familyProof(rec ProcessRecord) string {
-	var ended struct {
-		Descendants string `json:"descendants"`
+// familyProof is the last word of the record's owner; false when it left none.
+func familyProof(rec ProcessRecord) (string, bool) {
+	var ended struct{ Descendants, Token string }
+	if readProcessJSON(filepath.Join(filepath.Dir(rec.Socket), "ended.json"), &ended) != nil || ended.Token != rec.Token {
+		return "", false
 	}
-	if readProcessJSON(filepath.Join(filepath.Dir(rec.Socket), "ended.json"), &ended) == nil && ended.Descendants == "none" {
-		return "none"
+	if ended.Descendants == "none" {
+		return "none", true
 	}
-	return "unproven"
+	return "unproven", true
 }

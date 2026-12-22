@@ -574,14 +574,15 @@ func stopRecordedProcess(path string, ask time.Duration) error {
 			}
 			if !active {
 				rec.Stopped, rec.Descendants = true, "unproven"
-				if authenticated {
-					rec.Descendants = familyProof(rec)
+				proof, told := familyProof(rec)
+				if told {
+					rec.Descendants = proof
 				}
 				if err := writeProcessJSON(path, rec); err != nil {
 					return err
 				}
 				// A stale/corrupted record cannot authorize filesystem deletion.
-				if authenticated {
+				if authenticated || told {
 					removeProcessControl(rec)
 				}
 				return nil
@@ -682,6 +683,7 @@ func serveRecordedProcess(socket, token string, argv []string, follow bool) {
 	pid := os.Getpid()
 	control := filepath.Dir(socket)
 	kin := newFamily(follow)
+	kin.parent = os.Getppid()
 	// If the launching coordinator dies before granting permission, no worker
 	// starts and the idle owner cannot remain forever.
 	idle := time.AfterFunc(10*time.Second, func() { os.Exit(1) })
@@ -714,7 +716,7 @@ func serveRecordedProcess(socket, token string, argv []string, follow bool) {
 					if err := kin.start(child); err != nil {
 						_ = writeProcessJSON(filepath.Join(control, "result.json"), processResult{ExitCode: -1, StartedAt: began, StoppedAt: Now(), Error: err.Error()})
 					} else {
-						go kin.watch(childEnded)
+						go kin.watch(childEnded, func() { kin.closeBooks(control, token) })
 						go func() {
 							code := <-kin.ended // the family collects the worker; exec's Wait must not
 							result := processResult{ExitCode: code, PID: child.Process.Pid, StartedAt: began, StoppedAt: Now()}
@@ -741,12 +743,7 @@ func serveRecordedProcess(socket, token string, argv []string, follow bool) {
 				ask = min(time.Duration(seconds*float64(time.Second)), familyAskAtLimit)
 			}
 			if kin.end(ask) {
-				proof := "unproven"
-				if kin.whole {
-					proof = "none"
-				}
-				_ = writeProcessJSON(filepath.Join(control, "ended.json"), map[string]string{"descendants": proof})
-				os.Exit(0)
+				kin.closeBooks(control, token)
 			}
 			// Something could not be ended: stay reachable, so the next run can try again.
 		}

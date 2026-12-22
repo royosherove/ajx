@@ -188,6 +188,22 @@ class FamilyTest(unittest.TestCase):
         with mock.patch.object(worker_owner, "stop_recorded", slow):
             worker_owner.stop_recorded(self.records[-1])
 
+    def test_a_second_try_after_a_cut_stop_gets_the_owners_last_word(self):
+        _, record, pids = self.start("stubborn")  # it ignores TERM: the stop takes a second
+        cuts = []
+
+        def cut(seconds, real=time.sleep):
+            if worker_owner._OWNERS[read_json(record)["socket"]].asked and not cuts:
+                cuts.append(seconds)
+                raise KeyboardInterrupt
+            real(seconds)
+
+        with mock.patch.object(worker_owner.time, "sleep", cut):
+            with self.assertRaises(KeyboardInterrupt):
+                worker_owner.stop_recorded(record)
+            self.assertEqual(worker_owner.stop_recorded(record), LINUX)
+        self.assertEqual(_gone(_pids(pids), 0.2), [])
+
     def test_a_worker_that_empties_the_temporary_folder_is_still_known_and_ended(self):
         # As with a full one: neither its result nor its end goes through a file there.
         record, pids = self.tmp / "w.json", self.tmp / "w.pids"
