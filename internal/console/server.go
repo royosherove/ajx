@@ -644,7 +644,7 @@ func normalizeInfo(info M) M {
 // ServerInfo is this trial's running console (server.json: pid, port, token,
 // url, started_at, trial), or nil when none answers.
 func ServerInfo(trial string) M {
-	trial, err := TrialFile(trial)
+	trial, err := watchedTrial(trial)
 	if err != nil {
 		return nil
 	}
@@ -702,6 +702,8 @@ func newServer(trial string, port int, idle time.Duration, foreground bool) (*se
 		ln.Close()
 		return nil, err
 	}
+	sp, _ := load(trial)
+	rememberOutput(trial, sp)
 	record(trial, "console", "console_started", M{"port": a.port})
 	return s, nil
 }

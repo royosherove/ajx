@@ -279,7 +279,7 @@ func prepareAgain(trial string, o AgainOpts, plan *string) (string, error) {
 // running attempt, runs task cleanup, releases the environment and archives the
 // evidence; an attempt that waits its turn never starts. Returns M{pid}.
 func Stop(trial, actor string) (M, error) {
-	trial, err := TrialFile(trial)
+	trial, err := watchedTrial(trial)
 	if err != nil {
 		return nil, err
 	}

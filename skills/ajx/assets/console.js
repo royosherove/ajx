@@ -2517,7 +2517,7 @@
   }
 
   function nothingYet(s) {
-    return !s.runs.some((r) => r.started) && !ACTIVE.includes(s.process.state)
+    return !s.runs.some((r) => r.started) && !ACTIVE.includes(s.process.state) && !s.trial.error
       ? h("div", { class: "card empty" }, "Nothing has run yet. Review the plan and press ", h("b", { text: "Check and start" }), ".") : null;
   }
 
@@ -3120,7 +3120,7 @@
 
   function renderLiveClassic(s) {
     const runs = s.runs.filter((r) => r.started || r.planned);
-    const items = [h("h1", { text: "Live" }), h("p", { class: "sub", text: liveCounts(s) }), processCard(s), nothingYet(s)];
+    const items = [h("h1", { text: "Live" }), h("p", { class: "sub", text: liveCounts(s) }), processCard(s), nothingYet(s)].filter(Boolean);
     return items.concat(runs.map((r) => runCard(s, r)));
   }
 
@@ -3129,7 +3129,9 @@
   function stopWords(s) {
     const now = s.runs.filter((r) => liveStage(s, r)), at = (stage) => now.filter((r) => r.current === stage).map((r) => r.id);
     const whole = s.process.job === "run", waiting = whole ? (s.output.unstarted || []).length : 0;
-    const setup = whole ? at("prepare") : [], checks = at("verify"), cleaning = ((s.plan_model && s.plan_model.account || {}).teardown || []).length ? at("teardown") : [];
+    const setup = whole ? at("prepare") : [], checks = at("verify");
+    // A trial file that cannot be read does not say whether there are cleanup commands: assume there are.
+    const cleaning = !s.plan_model || ((s.plan_model.account || {}).teardown || []).length ? at("teardown") : [];
     const cut = [
       setup.length ? `${setup.join(", ")}: still in setup. A stop in setup means the worker never starts, also not later.` : "",
       checks.length ? `${checks.join(", ")}: the success checks are running. Stopping now ends them for good, so there is no verdict.` : "",
@@ -3147,7 +3149,8 @@
   function processCard(s) {
     const p = s.process;
     const active = ACTIVE.includes(p.state), stop = stopWords(s);
-    const text = { idle: "Nothing is running.", running: "AJX is running the trial.", stopping: "Stopping. AJX stops what is running, cleans up and keeps the evidence.",
+    const broken = s.trial && s.trial.error;
+    const text = { idle: broken ? "AJX sees no run in progress." : "Nothing is running.", running: "AJX is running the trial.", stopping: "Stopping. AJX stops what is running, cleans up and keeps the evidence.",
                    checking: "Checking readiness.", starting: "Checking readiness, then starting.", busy: "Rebuilding the reports." }[p.state] || p.state;
     const lines = p.log_tail || [];
     const plan = restartPlan(s), failed = restartFailed(s);
@@ -3158,13 +3161,17 @@
           p.command && active ? h("p", { class: "small muted", style: "margin:0", text: `Started ${byText(p.by)} at ${clock(p.since)}.` }) : null),
         (p.state === "running" || p.state === "stopping")
           ? h("div", { class: "row" },
-              p.state === "running" && p.job === "run"
+              p.state === "running" && p.job === "run" && !broken
                 ? h("button", { "data-key": "restart", title: "Stop this run, then start a new attempt of the same task. You choose where next.", onclick: () => { ui.restartOpen = !ui.restartOpen; renderTab("live", true); } }, "Restart\u2026") : null,
               h("button", { class: "danger", "data-key": "stop", disabled: p.state === "stopping" ? true : null,
                             onclick: () => { if (confirm(stop.ask)) act("/api/stop", {}, "Stop requested. Cleanup runs before AJX exits."); } },
                 p.state === "stopping" ? "Stopping\u2026" : stop.label))
           : null),
-      ui.restartOpen && p.state === "running" ? h("div", { class: "againbox" },
+      broken ? h("div", { class: "errbox", "data-key": "trial-broken", style: "margin:8px 0" },
+        p.state === "running" || p.state === "stopping" ? "The trial file cannot be used now. This run goes on with the settings it started with, and you can stop it here. A new start needs a trial file that works."
+          : "The trial file cannot be used, so a run that writes to a folder AJX has not seen before would not show here.",
+        h("div", { class: "tiny", text: broken })) : null,
+      ui.restartOpen && p.state === "running" && !broken ? h("div", { class: "againbox" },
         h("p", { class: "small", style: "margin:0 0 8px", text: "Restart stops this run (AJX cleans up first and keeps its evidence), then starts a new attempt of the plan you last saw or approved. If the plan changes before the new attempt starts, nothing new starts and this page says why." }),
         h("p", { class: "small", style: "margin:0 0 8px", "data-key": "restart-calls", text: "\u201cRestart here\u201d also finishes the report of each stopped attempt whose worker had started"
           + (s.plan_model && Coach.shared.simulated(s.plan_model) ? "." : ", and that calls the model again: the worker's agent for the journey, the reporter for the asks.")
@@ -3183,7 +3190,7 @@
       failed && !active ? h("div", { class: "errbox", "data-key": "restart-failed", text: `The run was stopped, and the new attempt did not start: ${failed}. Look at the Plan tab, then start from there.` }) : null,
       (p.state === "running" || p.state === "stopping") ? h("p", { class: "note", text: p.state === "stopping" && stop.cleaning.length
         ? `The run ends when the cleanup commands of ${stop.cleaning.join(", ")} are done.`
-        : "Stop ends the run safely: AJX stops every running attempt, cleans up and keeps what was recorded so far. " + (p.job === "run" ? "Restart does the same, then starts a new attempt. " : "") + "You can close this page, the terminal and the chat: the run goes on." }) : null,
+        : "Stop ends the run safely: AJX stops every running attempt, cleans up and keeps what was recorded so far. " + (p.job === "run" && !broken ? "Restart does the same, then starts a new attempt. " : "") + "You can close this page, the terminal and the chat: the run goes on." }) : null,
       p.stale_lock && !active ? h("p", { class: "note", text: "A previous ajx run ended without releasing its lock. The next run replaces it." }) : null,
       lines.length || (p.command && active) ? h("details", { "data-key": active ? "log-active" : "log-idle" }, h("summary", { text: p.command && active ? "AJX output and the command it runs" : "AJX output" }),
         p.command && active ? h("p", { class: "cmd", text: `${p.command} \u00b7 pid ${p.pid}` }) : null,

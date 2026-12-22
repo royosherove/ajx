@@ -204,7 +204,7 @@ test("Restart on the Live tab asks for the acceptance the Start card no longer s
   assert.equal(ui.mustAccept({ ...r, warnings: [] }), false);
   assert.equal(ui.mustAccept(undefined), false);
   const all = fs.readFileSync(path.resolve(__dirname, "../../skills/ajx/assets/console.js"), "utf8");
-  const from = all.indexOf('ui.restartOpen && p.state === "running" ? h("div", { class: "againbox" }'), box = all.slice(from, all.indexOf('"Cancel")', from));
+  const from = all.indexOf('ui.restartOpen && p.state === "running" && !broken ? h("div", { class: "againbox" }'), box = all.slice(from, all.indexOf('"Cancel")', from));
   assert.ok(from > 0, "the Restart box");
   assert.ok(box.includes('"data-key": "lv-accept"'), "a box to tick, in the Restart box itself");
   assert.equal(box.split("disabled: off,").length, 3, "both Restart buttons wait for it");
@@ -250,6 +250,18 @@ test("Stop is on for a run with several attempts at once, and its words follow w
   assert.match(ui.processCard(stopping).textContent, /ends when the cleanup commands of a-r1 are done/);
 });
 
+test("a trial file that cannot be used never reads as nothing running", () => {
+  const s = running({ "a-r1": "teardown" });
+  Object.assign(s, { trial: { error: "bad line 2" }, plan_model: null });
+  assert.match(ui.processCard(s).textContent, /AJX is running the trial\.[^]*The trial file cannot be used now\. This run goes on[^]*bad line 2/);
+  assert.match(ui.stopWords(s).ask, /task cleanup is running/, "the file cannot say whether there are cleanup commands");
+  assert.doesNotMatch(ui.processCard(s).textContent, /Restart/, "a restart needs a trial file that works");
+  s.process.state = "idle";
+  s.runs = [];
+  assert.match(ui.processCard(s).textContent, /AJX sees no run in progress\.[^]*would not show here/);
+  assert.doesNotMatch(ui.processCard(s).textContent, /Nothing is running/);
+});
+
 test("the Restart box names the model calls that Restart here makes first", () => {
   ui.pageState.restartOpen = true;
   const box = (s) => descendants(ui.processCard(s)).find((n) => n.attributes["data-key"] === "restart-calls").textContent;
@@ -272,7 +284,7 @@ test("Restart names the plan the person saw, and is off when the plan changed si
   assert.equal(ui.restartPlan(snap("b".repeat(64), { state: "stale", plan: sha.slice(0, 12) })), "", "the plan changed during the run: nothing to name");
   assert.equal(ui.restartPlan(snap(sha, { state: "none" })), "", "no approval and no look at the Plan tab: nothing to name");
   const all = fs.readFileSync(path.resolve(__dirname, "../../skills/ajx/assets/console.js"), "utf8");
-  const from = all.indexOf('ui.restartOpen && p.state === "running" ? h("div", { class: "againbox" }'), box = all.slice(from, all.indexOf('"Cancel")', from));
+  const from = all.indexOf('ui.restartOpen && p.state === "running" && !broken ? h("div", { class: "againbox" }'), box = all.slice(from, all.indexOf('"Cancel")', from));
   assert.equal(box.split('act("/api/restart", { mode: ').length, 3);
   assert.equal(box.split(", plan, accept_warnings: ui.acceptWarnings }").length, 3, "both Restart buttons send the plan");
   assert.ok(box.includes('"data-key": "restart-plan-changed"'), "the box says why Restart is off");
