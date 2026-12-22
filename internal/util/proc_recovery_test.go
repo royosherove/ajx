@@ -326,7 +326,9 @@ func TestOwnerKilledBeforeStartGrantNeverStartsWorker(t *testing.T) {
 	assertRecordedStopped(t, record)
 }
 
-func TestMissingLaunchAcknowledgementRemainsUnconfirmed(t *testing.T) {
+// The pid is on record before the start is granted, so a record without one
+// belongs to a worker that never ran: a rerun must not be blocked by it.
+func TestRecordWithoutAPidIsAWorkerThatNeverRan(t *testing.T) {
 	root := t.TempDir()
 	path := filepath.Join(root, "process.json")
 	rec := ProcessRecord{Version: 1, Token: strings.Repeat("b", 64), Socket: filepath.Join(root, "control.sock")}
@@ -334,14 +336,14 @@ func TestMissingLaunchAcknowledgementRemainsUnconfirmed(t *testing.T) {
 	if err := writeProcessJSON(path, rec); err != nil {
 		t.Fatal(err)
 	}
-	if err := StopRecordedProcess(path); err == nil {
-		t.Fatal("missing owner identity was treated as stopped")
+	if err := StopRecordedProcess(path); err != nil {
+		t.Fatal(err)
 	}
 	data, _ := os.ReadFile(path)
 	var saved ProcessRecord
 	_ = json.Unmarshal(data, &saved)
-	if saved.Stopped {
-		t.Fatal("unconfirmed record was marked stopped")
+	if !saved.Stopped || !RecordedFamilyEnded(path) {
+		t.Fatalf("saved %+v", saved)
 	}
 }
 

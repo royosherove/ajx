@@ -965,7 +965,7 @@ func runCheck(plug plugin.Check, check M, ctx *plugin.Ctx) (res M, err error) {
 // can be repeated.
 func (r *Run) teardownSettled() bool {
 	if r.EnvironmentProfile == nil || util.S(util.Get(r.State, "teardown", "status")) != "ok" ||
-		!cleanupConfirmed(r.State) {
+		!cleanupConfirmed(r.State) || util.WorkerMayRun(r.State) {
 		return false
 	}
 	saved, err := ReadJSON(filepath.Join(r.RunDir, "teardown.json"), nil)
@@ -1482,7 +1482,7 @@ func (r *Run) ownedPath(p string) bool {
 func (r *Run) purgeCredentials() error {
 	paths, archived := r.paths(), r.archived()
 	confirmed := (r.EnvironmentProfile == nil || !util.Truthy(r.State["environment"]) || cleanupConfirmed(r.State)) &&
-		util.Get(r.State, "worker_cleanup", "confirmed") != false
+		!util.WorkerMayRun(r.State)
 	type rootRec struct {
 		path string
 		dir  *pinnedDir

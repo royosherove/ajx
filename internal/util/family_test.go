@@ -1,0 +1,302 @@
+package util
+
+import (
+	"context"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"slices"
+	"strconv"
+	"strings"
+	"syscall"
+	"testing"
+	"time"
+)
+
+// Each shape writes the pids it starts to the file "pids" in its folder.
+var familyShapes = map[string]string{
+	"session":  `python3 -c 'import os,time; os.setsid(); open("pids","a").write("%d\n"%os.getpid()); time.sleep(600)' &`,
+	"stubborn": `python3 -c 'import os,signal,time; signal.signal(15,signal.SIG_IGN); os.setsid(); open("pids","a").write("%d\n"%os.getpid()); time.sleep(600)' &`,
+	"nohup":    `nohup sleep 600 >/dev/null 2>&1 & echo $! >> pids`,
+	"bare":     `env -i "$(command -v python3)" -c 'import os,time; os.setsid(); open("pids","a").write("%d\n"%os.getpid()); time.sleep(600)' &`,
+	"daemon": `python3 -c '
+import os,time
+os.setsid()
+if os.fork() == 0:
+    open("pids","a").write("%d\n"%os.getpid()); time.sleep(600)
+time.sleep(1.5)' &`,
+}
+
+func notedPids(t *testing.T, root string) (pids []int) {
+	t.Helper()
+	for _, line := range strings.Fields(readText(filepath.Join(root, "pids"))) {
+		pid, err := strconv.Atoi(line)
+		if err != nil || pid <= 1 {
+			t.Fatalf("not a pid: %q", line)
+		}
+		pids = append(pids, pid)
+	}
+	return pids
+}
+
+func readText(path string) string { data, _ := os.ReadFile(path); return string(data) }
+
+func running(pid int) bool {
+	out, _ := exec.Command("ps", "-o", "stat=", "-p", fmt.Sprint(pid)).Output()
+	state := strings.TrimSpace(string(out))
+	return state != "" && !strings.HasPrefix(state, "Z")
+}
+
+func TestNoDescendantOutlivesTheWorker(t *testing.T) {
+	if _, err := exec.LookPath("python3"); err != nil {
+		t.Skip("needs python3")
+	}
+	for _, mode := range []string{"1", "follow"} { // follow: as on macOS, by parent links
+		t.Run(mode, func(t *testing.T) { // its shapes run side by side and end before the mode changes
+			defer func(old string) { guardMode = old }(guardMode)
+			guardMode = mode
+			t.Run("shapes", func(t *testing.T) { endShapes(t, mode) })
+		})
+	}
+}
+
+func endShapes(t *testing.T, mode string) {
+	for name, shape := range familyShapes {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			root, record, opts := recordedFixture(t)
+			opts.Env = map[string]string{"PATH": os.Getenv("PATH"), "HOME": root}
+			opts.Grace = 100 * time.Millisecond
+			alike := exec.Command("sleep", "600") // the person's own, same words
+			alike.Dir, alike.SysProcAttr = root, &syscall.SysProcAttr{Setsid: true}
+			if err := alike.Start(); err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = alike.Process.Kill(); _ = alike.Wait() }()
+			res, err := RunStreaming(WithProcessRecord(context.Background(), record),
+				[]string{"/bin/sh", "-c", shape + "\nwhile ! test -s pids; do sleep 0.1; done; sleep 1.5; exit 7"}, root,
+				filepath.Join(root, "out"), filepath.Join(root, "err"), time.Minute, opts)
+			if err != nil || Int(res["exit_code"], 0) != 7 {
+				t.Fatalf("%v %v %s", res, err, readText(filepath.Join(root, "err")))
+			}
+			pids := notedPids(t, root)
+			if len(pids) != 1 || !running(pids[0]) {
+				t.Fatalf("what the worker left must stay up for the checks: %v", pids)
+			}
+			if err := StopRecordedProcess(record); err != nil {
+				t.Fatal(err)
+			}
+			checkFamily(t, record, pids, mode, name == "nohup")
+			if !running(alike.Process.Pid) {
+				t.Fatal("a process that is not the worker's was ended")
+			}
+			if want := runtime.GOOS == "linux" && mode == "1"; RecordedFamilyEnded(record) != want {
+				t.Fatalf("proof %v, want %v", !want, want)
+			}
+		})
+	}
+}
+
+// checkFamily: what the worker noted has ended, or, where ajx may not end it,
+// still runs and is named.
+func checkFamily(t *testing.T, record string, pids []int, mode string, ends bool) {
+	t.Helper()
+	var rec ProcessRecord
+	if err := readProcessJSON(record, &rec); err != nil {
+		t.Fatal(err)
+	}
+	ends = ends || runtime.GOOS == "linux" && mode == "1"
+	for _, pid := range pids {
+		named := slices.ContainsFunc(rec.Left, func(one string) bool { return strings.HasPrefix(one, fmt.Sprintf("%d (", pid)) })
+		alive := running(pid)
+		if alive {
+			_ = syscall.Kill(pid, syscall.SIGKILL) // this test's own
+		}
+		if alive == ends || named == ends {
+			t.Fatalf("pid %d runs: %v, named: %v (%v), want it ended: %v", pid, alive, named, rec.Left, ends)
+		}
+	}
+}
+
+func TestAKilledOwnerIsNotCalledConfirmed(t *testing.T) {
+	root, record, opts := recordedFixture(t)
+	if _, err := RunStreaming(WithProcessRecord(context.Background(), record), []string{"/bin/echo", "ok"}, root,
+		filepath.Join(root, "out"), filepath.Join(root, "err"), time.Minute, opts); err != nil {
+		t.Fatal(err)
+	}
+	var rec ProcessRecord
+	if err := readProcessJSON(record, &rec); err != nil {
+		t.Fatal(err)
+	}
+	_ = syscall.Kill(rec.PID, syscall.SIGKILL) // this test's own owner process
+	if err := StopRecordedProcess(record); err != nil {
+		t.Fatal(err)
+	}
+	if RecordedFamilyEnded(record) {
+		t.Fatal("no owner said so")
+	}
+	_ = os.RemoveAll(filepath.Dir(rec.Socket))
+}
+
+func TestTheOwnersLastWordCountsWhateverTheMachineIsCalled(t *testing.T) {
+	for _, token := range []string{strings.Repeat("a", 64), strings.Repeat("b", 64)} {
+		root := t.TempDir()
+		folder := filepath.Join(root, ".ajx-worker-x")
+		if err := os.Mkdir(folder, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		record := filepath.Join(root, "process.json")
+		// The recorded pid now belongs to somebody else: this test itself.
+		rec := ProcessRecord{Version: 1, PID: os.Getpid(), Host: "old-name.invalid", Token: strings.Repeat("a", 64),
+			Socket: filepath.Join(folder, "control.sock")}
+		if err := writeProcessJSON(record, rec); err != nil {
+			t.Fatal(err)
+		}
+		if err := writeProcessJSON(filepath.Join(folder, "ended.json"), M{"descendants": "none", "token": token}); err != nil {
+			t.Fatal(err)
+		}
+		known := token == rec.Token
+		if err := StopRecordedProcess(record); (err == nil) != known || RecordedFamilyEnded(record) != known {
+			t.Fatalf("token known %v: %v", known, err)
+		}
+	}
+}
+
+// Following looks at the start and then twice a second: here the child starts
+// after one look, and the stop comes before the next.
+func TestAChildThatJustStartedIsEndedToo(t *testing.T) {
+	if _, err := exec.LookPath("python3"); err != nil {
+		t.Skip("needs python3")
+	}
+	for _, mode := range []string{"1", "follow"} {
+		t.Run(mode, func(t *testing.T) {
+			defer func(old string) { guardMode = old }(guardMode)
+			guardMode = mode
+			root, record, opts := recordedFixture(t)
+			opts.Env = map[string]string{"PATH": os.Getenv("PATH"), "HOME": root}
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			go func() {
+				for i := 0; i < 6000 && readText(filepath.Join(root, "pids")) == ""; i++ {
+					time.Sleep(5 * time.Millisecond)
+				}
+				cancel()
+			}()
+			if _, err := RunStreaming(WithProcessRecord(ctx, record), []string{"/bin/sh", "-c", "sleep 0.25; " + familyShapes["session"] + "\nsleep 600"},
+				root, filepath.Join(root, "out"), filepath.Join(root, "err"), time.Minute, opts); !Interrupted(err) {
+				t.Fatal(err)
+			}
+			pids := notedPids(t, root)
+			if len(pids) != 1 {
+				t.Fatalf("noted %v", pids)
+			}
+			checkFamily(t, record, pids, mode, false)
+		})
+	}
+}
+
+// recorded gives a family of this test process with a recorder in place of kill.
+func recorded(t *testing.T) (*family, *[]int) {
+	sent := &[]int{}
+	sendSignal = func(number int, _ syscall.Signal) error { *sent = append(*sent, number); return nil }
+	t.Cleanup(func() { sendSignal = syscall.Kill })
+	rows, _ := procTable()
+	f := &family{me: os.Getpid(), whole: runtime.GOOS == "linux", ended: make(chan int, 1)}
+	f.above, f.aboveGroups = aboveOf(os.Getppid(), rows)
+	return f, sent
+}
+
+func startSleep(t *testing.T, ownSession bool) int {
+	t.Helper()
+	cmd := exec.Command("sleep", "600")
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: ownSession}
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = cmd.Process.Kill(); _ = cmd.Wait() })
+	return cmd.Process.Pid
+}
+
+// On 2026-12-22 a follower for macOS that signalled what it found took the
+// kernel (pid 0) for family, and with it every process of a machine.
+func TestTheOwnerSignalsOnlyItsOwnChildren(t *testing.T) {
+	f, sent := recorded(t)
+	ended := exec.Command("true")
+	if err := ended.Run(); err != nil { // collected: its number can belong to anybody now
+		t.Fatal(err)
+	}
+	me, parent := os.Getpid(), os.Getppid()
+	refused := []int{0, 1, -1, -me, -parent, me, parent, ended.Process.Pid, 1<<22 + 1}
+	for pid := range f.above {
+		refused = append(refused, pid)
+	}
+	for _, number := range refused {
+		for _, group := range []bool{false, true} {
+			if to := f.signal(number, group, syscall.SIGKILL); to != 0 {
+				t.Errorf("%d (group %v) was signalled as %d", number, group, to)
+			}
+		}
+	}
+	inside, leader := startSleep(t, false), startSleep(t, true)
+	if f.whole {
+		if f.signal(inside, false, syscall.SIGTERM) != inside || f.signal(inside, true, syscall.SIGTERM) != 0 ||
+			f.signal(leader, true, syscall.SIGTERM) != -leader || !slices.Equal(*sent, []int{inside, -leader}) {
+			t.Errorf("sent %v, want %d and %d", *sent, inside, -leader)
+		}
+	}
+	if f.whole { // the group of a live child, which it could leave right now, and then of the ended one
+		first := exec.Command("sleep", "600")
+		first.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+		if err := first.Start(); err != nil {
+			t.Fatal(err)
+		}
+		group := first.Process.Pid
+		last := exec.Command("sleep", "600")
+		last.SysProcAttr = &syscall.SysProcAttr{Setpgid: true, Pgid: group}
+		if err := last.Start(); err != nil {
+			t.Fatal(err)
+		}
+		_, _ = first.Process.Kill(), first.Wait()
+		member := last.Process.Pid
+		if to := f.signal(member, true, syscall.SIGKILL); to != 0 {
+			t.Errorf("a group its last member could leave was signalled: %d", to)
+		}
+		_ = last.Process.Kill()
+		for i := 0; i < 500 && !childEnded(member); i++ {
+			time.Sleep(10 * time.Millisecond)
+		}
+		if to := f.signal(member, true, syscall.SIGKILL); to != -group {
+			t.Errorf("group of an ended child: %d, want %d", to, -group)
+		}
+		_ = last.Wait()
+	}
+	*sent, f.whole = nil, false // as on macOS: no single process
+	if f.signal(leader, false, syscall.SIGTERM) != 0 || f.signal(leader, true, syscall.SIGTERM) != 0 || len(*sent) != 0 {
+		t.Errorf("without a subreaper %v was signalled", *sent)
+	}
+	for _, name := range []string{"family.go", "family_linux.go", "family_darwin.go", "family_other.go"} {
+		text := readText(name)
+		if left := strings.Count(text, "syscall.Kill") - strings.Count(text, "sendSignal = syscall.Kill") - strings.Count(text, "syscall.Kill(-pid, 0)"); left != 0 || text == "" {
+			t.Errorf("%s signals in %d more places", name, left)
+		}
+	}
+}
+
+// The narrator and the reporter have no owner: a KILL five seconds after the
+// time limit would hit whoever has the number then.
+func TestNoSignalAfterAProcessAtItsTimeLimitIsGone(t *testing.T) {
+	root, before := t.TempDir(), runtime.NumGoroutine()
+	res, err := RunStreaming(context.Background(), []string{"sleep", "600"}, root, filepath.Join(root, "o"), filepath.Join(root, "e"),
+		200*time.Millisecond, StreamOpts{ReapAfterExit: true, Grace: 100 * time.Millisecond})
+	if err != nil || res["timed_out"] != true {
+		t.Fatal(res, err)
+	}
+	for i := 0; i < 100 && runtime.NumGoroutine() > before; i++ {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if now := runtime.NumGoroutine(); now > before {
+		t.Fatalf("%d goroutines still wait to act", now-before)
+	}
+}

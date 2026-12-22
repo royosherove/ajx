@@ -37,7 +37,7 @@ from datetime import datetime
 from pathlib import Path
 
 from . import base, envcheck, inputfiles, plan_edit, plugins, runner, spec as specmod
-from . import model_catalog
+from . import model_catalog, worker_owner
 from .report_ui import LABELS, STATUSES
 from .util import SKILL_ROOT, now, parse_ts, sha256_bytes
 
@@ -2204,7 +2204,32 @@ def fresh_output(trial, base_sha, actor="user"):
     except ValueError:
         value = str(target)
     text = set_value(Path(trial).read_text(encoding="utf-8"), "trial", "output_dir", value)
-    return {"sha256": _write_trial(trial, text, base_sha, actor, "fresh_output", output_dir=value), "output_dir": value}
+    sha = _write_trial(trial, text, base_sha, actor, "fresh_output", output_dir=value)
+    _release_abandoned(current)
+    return {"sha256": sha, "output_dir": value}
+
+
+def _release_abandoned(out):
+    """Stop what a killed attempt in `out` left behind: only a later start in the same folder would, and a
+    fresh folder never does. Its owner is reached through the launch record and proves itself with the
+    record's token; one that cannot be reached is left. Side by side: giving up takes seconds."""
+    def release(record):
+        try:
+            worker_owner.stop_recorded(record)
+        except (OSError, RuntimeError):
+            pass
+
+    threads = []
+    for record in Path(out).glob("runs/*/execute.process.json"):
+        try:
+            launched = ((read_json(record.with_name("state.json"), {}) or {}).get("execute") or {}).get("process_record")
+        except (OSError, ValueError, AttributeError):
+            continue
+        if launched:
+            threads.append(threading.Thread(target=release, args=(record,)))
+            threads[-1].start()
+    for thread in threads:
+        thread.join()
 
 
 def add_attempt(trial, base_sha, actor="user"):
