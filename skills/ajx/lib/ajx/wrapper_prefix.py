@@ -21,10 +21,15 @@ APART = {"sudo", "doas", "env", "nice", "ionice", "nohup", "setsid", "stdbuf", "
          "strace", "xvfb-run"}
 RIGHT = 'prefix = ["ssh", "user@host", "cd {workspace} &&"]'
 SCRIPT = 'prefix = ["sh", "-c", "cd {workspace} && exec \\"$@\\"", "sh"]'
-_OPTIONS = r"(?: [-+]\w*[oO] \w+| [-+]\S*)*"
+USER_SHELLS = {"su", "runuser", "script"}   # these take a user or a file before -c
+_OPTIONS = r"(?: [-+]\w*[oO] \w+| --(?:rcfile|init-file) \S+| [-+]\S*)*"
+_COMMAND = r"-(?:\w*(?:c\w*[oO]|[oO]\w*c)\w* \w+|[A-Za-z]*c[A-Za-z]*)"
 # what follows the last shell's name: it waits for its command (`-lc`, `-c --`), or reads commands from its input (`-s`)
-_AWAITS = re.compile(rf"(?:.* )?-[A-Za-z]*c[A-Za-z]*{_OPTIONS}")
-_READS = re.compile(rf"{_OPTIONS} -[A-Za-z]*s[A-Za-z]*{_OPTIONS}")
+_AWAITS = re.compile(f"{_OPTIONS} {_COMMAND}{_OPTIONS}", re.A)
+_USER_AWAITS = re.compile(f".* {_COMMAND}{_OPTIONS}", re.A)
+_READS = re.compile(f"{_OPTIONS} (?:-[A-Za-z]*s[A-Za-z]*|/dev/stdin)(?: .*)?", re.A)
+_ONLY_OPTIONS = re.compile(_OPTIONS, re.A)
+_SSH_VALUE = re.compile("-[BbcDEeFIiJLlmOoPpQRSWw]")   # ssh's own options that take a value: `-o "ProxyCommand ssh ..."`
 _SPECIAL = re.compile(r"[^\w@%+=:,./ -]")
 
 
@@ -39,7 +44,7 @@ def _line(argv):
 
 
 def _name(word):
-    return word.rsplit("/", 1)[-1]
+    return word.rsplit("/", 1)[-1].removesuffix(".exe")
 
 
 def _words(text):
@@ -54,8 +59,16 @@ def _joiners(item, first):
     return int(_name(item) in JOINS) if first else sum(map(_joins, _words(item)))
 
 
+def _awaits(name, tail):
+    return bool((_USER_AWAITS if name in USER_SHELLS else _AWAITS).fullmatch("".join(" " + w for w in tail)))
+
+
+def _is_shell(word):
+    return _name(word) in SHELLS and "=" not in word
+
+
 def _shell(item):
-    return any(_name(w) in SHELLS for w in _words(item))
+    return any(map(_is_shell, _words(item)))
 
 
 class Prefix:
@@ -65,25 +78,30 @@ class Prefix:
         self.program = _name((self.items[0].split() or [""])[0]) if self.items else ""   # for messages: nothing after it
         last = self.items[-1].rstrip() if self.items else ""
         found = [_joiners(item, i == 0) for i, item in enumerate(self.items)]
-        if found and found[0]:   # ssh's own options: `-o "ProxyCommand ssh ..."`, `-l ssh`
-            found = [0 if i and self.items[i - 1] in ("-o", "-l") else n for i, n in enumerate(found)]
+        if found and found[0]:
+            found = [0 if i and _SSH_VALUE.fullmatch(self.items[i - 1]) else n for i, n in enumerate(found)]
         self.joiners = sum(found)
         self.at = next((i for i, n in enumerate(found) if n), None)   # the first item that names a joining program
         self.operator = last.endswith(("&&", ";", "||", "|")) and last[-2:-1] != "\\"
         words = [w for item in self.items for w in _words(item)]
-        shell = next((i for i in range(len(words) - 1, -1, -1) if _name(words[i]) in SHELLS), len(words))
-        tail = "".join(" " + w for w in words[shell + 1:])
-        self.awaits = bool(_AWAITS.fullmatch(tail)) and not self.operator
-        self.reads = bool(_READS.fullmatch(tail)) and not self.awaits and not self.operator
+        shell = next((i for i in range(len(words) - 1, -1, -1) if _is_shell(words[i])), len(words))
+        name, tail = _name(words[shell]) if shell < len(words) else "", words[shell + 1:]
+        awaits = bool(name) and _awaits(name, tail)
+        self.awaits = awaits and not self.operator
+        # a shell started with -s, or with nothing to run (`bash -l &&`); not `bash -s < file` or `cmd | bash -s`
+        self.reads = not awaits and not re.search("[<|]", " ".join(self.items).replace("||", "").rstrip(" |")) and any(
+            (_READS.fullmatch(rest) or (self.operator and _ONLY_OPTIONS.fullmatch(rest)))
+            for i, w in enumerate(words) if _is_shell(w) and _name(w) not in USER_SHELLS
+            for rest in ["".join(" " + w for w in words[i + 1:])])
+        # `sh -c 'ssh host bash -lc "$@"' sh`: a shell behind the ssh in one item
+        names = _words(self.items[self.at]) if self.at else []
+        self.behind = any(_joins(w) and any(map(_is_shell, names[i + 1:])) for i, w in enumerate(names))
         self.joins = (self.operator or last.endswith("-c") or self.awaits or self.at == 0) if self.explicit is None else (
             self.explicit or (self.awaits and bool(self.at)))   # false: ssh is only a name, but `sh -c` still takes one line
         # the script of a shell further to the left: `sh -c '... "$@"' sh`
-        self.script = None
-        for i in range(1, len(self.items) - 1):
-            if re.fullmatch("-[A-Za-z]*c[A-Za-z]*", self.items[i]) and any(map(_shell, self.items[:i])):
-                self.script = next((k for k in range(i + 1, len(self.items)) if self.items[k][:1] not in ("-", "+")
-                                    and not re.fullmatch(r"[-+]\w*[oO]", self.items[k - 1])), None)
-                break
+        self.script = next((k for i, item in enumerate(self.items) if _is_shell(item) for k in range(i + 1, len(self.items))
+                            if _awaits(_name(item), self.items[i + 1:k])
+                            and not _awaits(_name(item), self.items[i + 1:k + 1])), None)
 
     def problem(self):
         """Why this prefix cannot be used, or ""."""
@@ -91,7 +109,8 @@ class Prefix:
         if self.reads:
             return ("runner.prefix ends in a shell that reads its commands from standard input, where the task text can be: "
                     f"it would run as commands. Leave out -s, for example {RIGHT}")
-        if self.script == len(self.items) - 1 and (self.at is None or self.at >= self.script):
+        if (self.script == len(self.items) - 1 and "$0" not in self.items[self.script]
+                and (self.at is None or self.at >= self.script)):
             return ("runner.prefix ends in the script of a shell, which would drop the worker's command. End the script with "
                     f'exec "$@" and add a name after it, for example {SCRIPT}')
         if self.at == 0 and apart:
@@ -99,7 +118,7 @@ class Prefix:
                     "one line for a shell, so words of the task text could run as commands. Leave shell_join out")
         if self.at is None or self.operator or apart:
             return ""
-        if self.joiners > 1:
+        if self.joiners > 1 or (self.behind and self.at == self.script):
             return ("runner.prefix hands the worker's command to more than one remote shell, and ajx cannot quote it for "
                     f"all of them. Use one ssh (for a jump host: ssh -J), for example {RIGHT}")
         if self.at > 0 and self.explicit is None and (self.awaits or not self.joins):
@@ -111,7 +130,8 @@ class Prefix:
 
     def warning(self):
         """What ajx cannot know about this prefix, or ""."""
-        if not self.items or (self.joins and self.explicit is not False):
+        rejoined = any("$*" in item for item in self.items)
+        if not self.items or (self.joins and self.explicit is not False and not (rejoined and self.explicit is None)):
             return ""
         if self.explicit is not None:
             return "" if self.at is None else (
@@ -119,7 +139,7 @@ class Prefix:
                 "that program gets the worker's command, words of the task text can run as commands there")
         if self.script is not None:
             script = self.items[self.script]
-            known = '"$@"' in script and "$*" not in script
+            known = '"$@"' in script and not rejoined
         else:
             known = _name(self.items[0]) in APART and not any(map(_shell, self.items))
         return "" if known else (
