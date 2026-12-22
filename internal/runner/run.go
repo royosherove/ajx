@@ -1283,6 +1283,12 @@ func (r *Run) teardownCut() bool {
 	return r.teardownRunsInContainer() && r.Status("teardown") == "interrupted"
 }
 
+// staysCut: a cut teardown is not repeated. The exception is an attempt whose
+// setup did not finish: its reruns repeat it, unless its container goes.
+func (r *Run) staysCut() bool {
+	return r.Status("teardown") == "interrupted" && (r.done("prepare") || r.teardownCut())
+}
+
 // containerOwed: an interrupted run could not confirm that its container is
 // gone, and nothing else is left to clean up. A teardown that never ran or was
 // killed with ajx comes first. A container that is kept on purpose, for a

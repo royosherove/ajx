@@ -994,6 +994,11 @@ class Run:
         was not confirmed removed."""
         return self._in_container() and self._teardown_in_environment() and self.status("teardown") == "interrupted"
 
+    def _stays_cut(self):
+        """A cut teardown is not repeated. The exception is an attempt whose setup did not finish: its reruns
+        repeat it, unless its container goes."""
+        return self.status("teardown") == "interrupted" and (self.done("prepare") or self._teardown_cut())
+
     def _container_owed(self):
         """An interrupted run could not confirm that its container is gone, and nothing else is left to
         clean up. A teardown that never ran or was killed with ajx comes first. A container that is kept on
@@ -1243,7 +1248,7 @@ class Run:
             # A completed execution can still have descendants retained for verification.
             attempt("stop_processes", stop_processes)
             if (prepared or self.state.get("setup_started") or self.done("prepare") and self.status("execute") in TERMINAL) \
-                    and self.status("teardown") not in ("done", "interrupted") and stage != "teardown":
+                    and not self.done("teardown") and not self._stays_cut() and stage != "teardown":
                 attempt("teardown", self.stage_teardown)
             # A removal that just failed is not tried twice: with a silent Docker that doubles the wait.
             just_failed = stage == "release" and (self.state.get("environment_cleanup") or {}).get("status") == "failed"

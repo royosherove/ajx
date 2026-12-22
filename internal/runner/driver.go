@@ -142,7 +142,7 @@ func (r *Run) cleanupInterrupted(stage string, keepWorkspace bool) error {
 	// Harness.Run reaps an interrupted launch and cancels container workers.
 	// A completed execution can still have descendants retained for verification.
 	attempt("stop_processes", r.ensureWorkerStopped)
-	if ((r.done("prepare") && isTerminal(r.Status("execute"))) || r.setupStarted()) && !r.done("teardown") && r.Status("teardown") != "interrupted" && stage != "teardown" {
+	if ((r.done("prepare") && isTerminal(r.Status("execute"))) || r.setupStarted()) && !r.done("teardown") && !r.staysCut() && stage != "teardown" {
 		attempt("teardown", func() error { return r.callStage("teardown") })
 	}
 	// A removal that just failed is not tried twice: with a silent Docker that doubles the wait.
@@ -258,6 +258,9 @@ func (r *Run) Go(ctx context.Context, stages []string, keepWorkspace bool) (stat
 			return r.State, valueErr("unknown stage(s) %s; stages are %s", pyList(unknown), pyList(Stages))
 		}
 	}
+	if r.setupStarted() && isTerminal(r.Status("prepare")) && !r.done("prepare") && util.Contains(stages, "teardown") {
+		delete(r.stages(), "teardown") // asked for by name: repeat it, also when a signal cut it
+	}
 	if r.EnvironmentProfile != nil && r.Status("prepare") == "interrupted" {
 		// As with failed preparation, release before archiving and purging credentials.
 		// Retry unconfirmed cleanup against the same paths, even with --stages prepare.
@@ -274,9 +277,6 @@ func (r *Run) Go(ctx context.Context, stages []string, keepWorkspace bool) (stat
 		return r.State, nil
 	}
 	if r.setupStarted() && isTerminal(r.Status("prepare")) && !r.done("prepare") {
-		if util.Contains(stages, "teardown") {
-			delete(r.stages(), "teardown") // asked for by name: repeat it, also when a signal cut it
-		}
 		err := r.cleanupFailedPrepare(keepWorkspace)
 		if err == nil {
 			r.logNotStarted(stages)

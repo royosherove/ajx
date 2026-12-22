@@ -137,6 +137,46 @@ func TestAPressInALaterRunDoesNotRepeatACutTeardown(t *testing.T) {
 	}
 }
 
+// Setup was stopped too: a local environment's cut teardown is repeated by a
+// rerun, also with --keep-workspace; a container's only when asked for by name.
+func TestCutTeardownAfterAStoppedSetup(t *testing.T) {
+	for _, c := range []struct {
+		box    bool
+		stages []string
+		keep   bool
+		runs   int
+	}{{false, nil, true, 1}, {false, nil, false, 1}, {true, nil, false, 0}, {true, nil, true, 0},
+		{true, []string{"teardown", "release", "render", "archive"}, false, 1}} {
+		sp := envTrial(t, resolvePath(t.TempDir()), "", "")
+		r := freshRun(t, sp)
+		if c.box {
+			inBox(t, r, boxKept)
+		}
+		commandHook = func(r *Run, cmd M) error { // the setup, then the teardown
+			if c.box {
+				util.Map(r.State["environment"])["name"] = boxName
+			}
+			return util.ErrInterrupted
+		}
+		if _, err := r.Go(context.Background(), nil, false); !util.Interrupted(err) {
+			t.Fatalf("want interruption, got %v", err)
+		}
+		runs := 0
+		commandHook = func(*Run, M) error { runs++; return nil }
+		again := freshRun(t, sp)
+		if c.box {
+			inBox(t, again, boxRemoved)
+		}
+		if _, err := again.Go(context.Background(), c.stages, c.keep); err != nil && !util.Interrupted(err) {
+			t.Fatal(err)
+		}
+		commandHook = nil
+		if runs != c.runs {
+			t.Errorf("%+v: teardown ran %d times in the rerun: %v", c, runs, statuses(again.State))
+		}
+	}
+}
+
 // The worker was stopped while Docker was away, so the teardown never ran. The
 // rerun runs it, in its own workspace, before it removes and archives anything.
 func TestRerunRunsATeardownThatNeverRan(t *testing.T) {
