@@ -142,10 +142,11 @@ func (r *Run) cleanupInterrupted(stage string, keepWorkspace bool) error {
 	// Harness.Run reaps an interrupted launch and cancels container workers.
 	// A completed execution can still have descendants retained for verification.
 	attempt("stop_processes", r.ensureWorkerStopped)
-	if ((r.done("prepare") && isTerminal(r.Status("execute"))) || r.setupStarted()) && !r.done("teardown") && stage != "teardown" {
+	if ((r.done("prepare") && isTerminal(r.Status("execute"))) || r.setupStarted()) && !r.done("teardown") && r.Status("teardown") != "interrupted" && stage != "teardown" {
 		attempt("teardown", func() error { return r.callStage("teardown") })
 	}
-	if !released() {
+	// A removal that just failed is not tried twice: with a silent Docker that doubles the wait.
+	if !released() && !(stage == "release" && util.Get(r.State, "environment_cleanup", "status") == "failed") {
 		attempt("release", func() error { return r.callStage("release") })
 	}
 	if !keepWorkspace && util.Truthy(r.State["paths"]) {
@@ -389,6 +390,9 @@ func (r *Run) Go(ctx context.Context, stages []string, keepWorkspace bool) (stat
 // handleInterrupt is Python's `except BaseException` branch of Run.go.
 func (r *Run) handleInterrupt(stage string, keepWorkspace bool) error {
 	ie := &interruptError{}
+	if h, ok := r.Runner.(interface{ Hurry() }); ok {
+		h.Hurry() // someone waits for this run to end
+	}
 	if stage == "execute" {
 		execution := util.Copy(r.execState())
 		execution["stop_reason"] = "interrupted"

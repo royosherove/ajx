@@ -838,6 +838,25 @@ class ContainerTeardownStopTests(unittest.TestCase):
                                      (archive, "interrupted", None))
                     self.assertIn(says, "\n".join(logs))
 
+    def test_a_press_in_a_later_run_does_not_repeat_a_cut_teardown(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            spec = trial_at(tmp)
+            run, _ = self.in_box(spec)
+            self.cut(run, [dict(self.KEPT)])
+            again, logs = self.in_box(spec)
+
+            def pressed(ctx):
+                os.kill(os.getpid(), signal.SIGINT)
+                return dict(self.KEPT)
+
+            with mock.patch.object(again.runner, "release", side_effect=pressed) as released, \
+                    mock.patch.object(again, "stage_teardown") as teardown, self.assertRaises(KeyboardInterrupt):
+                again.go()
+            released.assert_called_once()
+            teardown.assert_not_called()
+            self.assertTrue(again._container_owed())
+            self.assertIn(f"docker rm -f {self.NAME}", "\n".join(logs))
+
     def test_a_further_signal_does_not_cut_the_removal(self):
         with tempfile.TemporaryDirectory() as tmp:
             run, logs = self.in_box(trial_at(tmp))

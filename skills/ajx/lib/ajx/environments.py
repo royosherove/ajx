@@ -1612,6 +1612,10 @@ class EnvironmentRunner(Runner):
         script = "umask 077; exec /usr/bin/env -i " + assignments + ' "$@"'
         return args + [data["Id"], "/bin/sh", "-c", script, "ajx-env", *argv]
 
+    def hurry(self):
+        """Keep every later Docker command short: the run was interrupted."""
+        self._hurried, self._shielded = self._hurried or _HURRIED_DOCKER, True
+
     def shell(self, command, ctx, timeout=600, env=None):
         if not isinstance(command, str) or "\0" in command:
             _fail("environment.shell", "expected a shell command string without NUL bytes")
@@ -1621,7 +1625,7 @@ class EnvironmentRunner(Runner):
                                    ctx["workspace"], timeout, full_env)
         except BaseException as exc:
             if not isinstance(exc, Exception):
-                self._hurried, self._shielded = _HURRIED_DOCKER, True
+                self.hurry()
             if self.backend == "container":
                 self.abort(ctx)
             raise

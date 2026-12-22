@@ -113,6 +113,30 @@ func TestRerunAfterAFailedRemovalOnlyRemovesTheContainer(t *testing.T) {
 	}
 }
 
+// A press during a later run must not repeat the teardown that was cut.
+func TestAPressInALaterRunDoesNotRepeatACutTeardown(t *testing.T) {
+	sp, r, _ := copiedAuthRun(t, resolvePath(t.TempDir()))
+	inBox(t, r, boxKept)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	cutTeardown(t, r, cancel)
+	if _, err := r.Go(ctx, nil, false); !util.Interrupted(err) {
+		t.Fatalf("want interruption, got %v", err)
+	}
+	again := freshRun(t, sp)
+	s, logs := inBox(t, again, boxKept)
+	again.Override["teardown"] = func(*Run) error { t.Error("teardown repeated"); return nil }
+	ctx, cancel = context.WithCancel(context.Background())
+	defer cancel()
+	again.Override["release"] = func(r *Run) error { cancel(); return r.stageRelease() }
+	if _, err := again.Go(ctx, nil, false); !util.Interrupted(err) {
+		t.Fatalf("want interruption, got %v", err)
+	}
+	if s.releases != 1 || !again.containerOwed() || !strings.Contains(strings.Join(*logs, "\n"), "docker rm -f "+boxName) {
+		t.Fatalf("releases=%d %v %q", s.releases, statuses(again.State), *logs)
+	}
+}
+
 // Nobody stopped this one: the container stays for the retry that the docs describe.
 func TestTeardownThatFailsByItselfKeepsItsContainer(t *testing.T) {
 	sp, r, _ := copiedAuthRun(t, resolvePath(t.TempDir()))

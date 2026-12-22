@@ -50,7 +50,7 @@ func LeftContainer(state M, runID string) string {
 		docker += " --host " + util.ShellQuote(host)
 	}
 	return "container " + name + " is not confirmed removed and may still run: remove it with `" + docker + " rm -f " + name +
-		"`, or let ajx try again: `ajx run <trial> --runs " + runID + "`"
+		"`, or let ajx try again: `ajx run <trial> --runs " + runID + " --stages release,archive`"
 }
 
 const containerGone = "its container is removed, so the commands that ran in it cannot be repeated"

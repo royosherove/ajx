@@ -1226,9 +1226,11 @@ class Run:
             # A completed execution can still have descendants retained for verification.
             attempt("stop_processes", stop_processes)
             if (prepared or self._setup_began or self.done("prepare") and self.status("execute") in TERMINAL) \
-                    and not self.done("teardown") and stage != "teardown":
+                    and self.status("teardown") not in ("done", "interrupted") and stage != "teardown":
                 attempt("teardown", self.stage_teardown)
-            if not released():
+            # A removal that just failed is not tried twice: with a silent Docker that doubles the wait.
+            just_failed = stage == "release" and (self.state.get("environment_cleanup") or {}).get("status") == "failed"
+            if not released() and not just_failed:
                 attempt("release", self.stage_release)
             if not keep_workspace and self.state.get("paths"):
                 if cleanup["steps"]["stop_processes"]["status"] != "done":
@@ -1355,6 +1357,8 @@ class Run:
                     break
             except BaseException as exc:
                 try:
+                    if self._in_container():
+                        self.runner.hurry()  # someone waits for this run to end
                     # A parallel run stopped while this attempt prepared: the worker never started. Close
                     # prepare as interrupted, as a stop during prepare does (a rerun then runs no check
                     # and no report for a task that never ran), and tear down what setup made.
@@ -1382,6 +1386,8 @@ class Run:
             self._safe(stage)
         except BaseException:
             try:
+                if self._in_container():
+                    self.runner.hurry()
                 self.mark(stage, "interrupted", note="cleanup interrupted; a rerun repeats it")
                 self._cleanup_interrupted(stage, keep_workspace)
             finally:
