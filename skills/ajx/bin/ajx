@@ -1283,7 +1283,7 @@ def main(argv=None):
         return 3
     except KeyboardInterrupt:
         print("ajx: interrupted. Captured evidence is kept; rerun the same command to finish the remaining "
-              "stages. A rerun does not repeat a cleanup that was interrupted: `ajx status` shows it.", file=sys.stderr)
+              "stages. A rerun repeats an interrupted cleanup only when the worker never started: `ajx status` shows it.", file=sys.stderr)
         return 130
 
 

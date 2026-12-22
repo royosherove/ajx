@@ -758,6 +758,20 @@ class EnvironmentLifecycleTests(unittest.TestCase):
             self.assertTrue(Path(again.state["paths"]["workspace"]).is_dir())
             self.assertFalse((Path(again.state["paths"]["config_dir"]) / "auth.json").exists())
 
+    def test_teardown_cut_after_its_last_command_passed_is_not_repeated(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            spec = trial_at(tmp, setup="exit 9")
+            count = Path(tmp) / "teardowns"
+            spec["teardown"][0].update(run=f"echo x >> {shlex.quote(str(count))}", location="host")
+            run = runner.Run(spec, spec["cells"][0], 1, lambda _: None)
+            with mock.patch.object(run, "_harness_facts", side_effect=KeyboardInterrupt("synthetic Ctrl-C")):
+                with self.assertRaises(KeyboardInterrupt):
+                    run.go()
+            self.assertEqual((run.status("teardown"), run.state["teardown"]["status"]), ("interrupted", "ok"))
+            again = runner.Run(spec, spec["cells"][0], 1, lambda _: None)
+            again.go()
+            self.assertEqual((again.status("teardown"), again.status("archive"), count.read_text()), ("done", "done", "x\n"))
+
     def test_failed_setup_keeps_the_environment_until_its_teardown_worked(self):
         with tempfile.TemporaryDirectory() as tmp:
             spec, run, source = self.copied_auth_run(tmp)

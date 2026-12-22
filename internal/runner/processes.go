@@ -116,8 +116,13 @@ func (r *Run) setupStarted() bool {
 }
 
 func (r *Run) cleanupFailedPrepare(keep bool) error {
-	if r.setupStarted() && (r.Status("teardown") != "done" || util.Get(r.State, "teardown", "status") != "ok") {
+	if r.setupStarted() && util.Get(r.State, "teardown", "status") != "ok" {
 		if err := r.safeOrInterrupt("teardown", keep); err != nil {
+			return err
+		}
+	} else if r.setupStarted() && !r.done("teardown") {
+		// every command had passed; only what follows them was cut
+		if err := r.mark("teardown", "done", nil); err != nil {
 			return err
 		}
 	}

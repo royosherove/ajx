@@ -1558,7 +1558,7 @@ harness = "quick"
 			"resources the task created may still exist; finish it with `ajx run <trial> --runs s-r1 --stages teardown,render`") {
 			t.Errorf("%s: the cut is not named:\n%s\n%s", which, stdout.String(), stderr.String())
 		}
-		if !strings.Contains(stderr.String(), "A rerun does not repeat a cleanup that was interrupted: `ajx status` shows it.") {
+		if !strings.Contains(stderr.String(), "A rerun repeats an interrupted cleanup only when the worker never started: `ajx status` shows it.") {
 			t.Errorf("%s: stderr %s", which, stderr.String())
 		}
 		rerun := runCLI(t, which, dir, args...)

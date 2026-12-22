@@ -1342,8 +1342,11 @@ class Run:
 
     def _clean_up_unprepared(self, keep_workspace=False):
         """Close an attempt whose prepare did not finish; a rerun repeats what is not confirmed yet."""
-        torn_down = self.done("teardown") and (self.state.get("teardown") or {}).get("status") == "ok"
-        steps = ["teardown"] if self._setup_cut() and not torn_down else []
+        steps = []
+        if self._setup_cut() and (self.state.get("teardown") or {}).get("status") != "ok":
+            steps.append("teardown")
+        elif self._setup_cut() and not self.done("teardown"):
+            self.mark("teardown", "done")  # every command had passed; only what follows them was cut
         if self._setup_cut() and self.environment_profile and self.state.get("environment") \
                 and (self.state.get("environment_cleanup") or {}).get("confirmed") is not True:
             steps.append("release")  # keeps the environment when the teardown still needs it
