@@ -40,7 +40,7 @@ class InputCheck:
     """What a comparison of the record with today's files found."""
 
     def __init__(self):
-        self.fresh = []       # of changed: a new file, written since this command began, as `| tee logs/doctor.txt` makes
+        self.fresh = []       # of changed: a new file or an old answer of doctor, written since this command began, as by `| tee doctor.txt`
         self.changed = []     # the verdicts are older than these: "expected.csv (changed)"
         self.unsure = []      # "notes.md (new)", or a file the trial's own commands may have written
         self.unknown = ""     # why (some of) the files cannot be compared
@@ -80,7 +80,7 @@ class InputCheck:
         settings, key = _settings_record(spec, True, secret or bool(keyed))
         record = {**self.now, "settings": settings}
         if self.record is not None:
-            record.update({name: self.record.get(name) for name in ("files", "opened", "recorded_at", "preflights", "during", "ended_at")})
+            record.update({name: self.record.get(name) for name in ("files", "opened", "doctor_said", "recorded_at", "preflights", "during", "ended_at")})
             before = _dict(self.record.get("settings"))
             cells = _dict(before.get("cells"))
             if before.get("key") != settings["key"]:
@@ -412,25 +412,25 @@ def check(spec, doctor=False):
         if not specmod._inside(fixture, base):
             roots.append(("fixture", fixture, base))
     files, opened, times, began = {}, [], None, now()
+    said = []   # files that hold an answer of doctor
     for label, root, other in roots:
         files[label], seen = _tree(spec, root, skip_but(other))
         if c.record is not None:
             times = times or _CommandTimes(out, c.record)
-            _compare_files(c, label, root, files[label], seen, base, fixture, own, times, outputs)
+            _compare_files(c, label, root, files[label], seen, base, fixture, own, times, outputs, doctor)
             continue
         for key, (path, info) in sorted(seen.items()):
             if _other_trial(path) and not _only_starting(path, base, fixture):
                 del files[label][key]   # never compared, and its digest could be of an [env] value
             elif label == "trial" and not (fixture and specmod._inside(path, fixture)) and _doctor_said(path, info):
-                del files[label][key]   # the next one says other words, and no check reads it
-                own.add(path)
+                said.append(key)   # the next answer has other words: see _compare_files
             # Written since this command began, or made for it (`ajx run | tee run.txt`): the output of this very
             # command, or of the one before it in a pipe.
             elif label == "trial" and "/" not in key and _since_start(info):
                 opened.append(key)
     if c.record is not None:
         _compare_settings(c, spec)
-    c.now = {"schema_version": 1, "recorded_at": began, "files": files, "opened": opened,
+    c.now = {"schema_version": 1, "recorded_at": began, "files": files, "opened": opened, "doctor_said": said,
              "ajx_files": sorted(_key(os.path.relpath(p, base)) for p in own)}
     return c
 
@@ -439,7 +439,7 @@ def _since_start(info):
     return info.st_mtime > _STARTED or not info.st_size and info.st_mtime > _STARTED - 2
 
 
-def _compare_files(c, label, root, today, seen, base, fixture, own, times, outputs):
+def _compare_files(c, label, root, today, seen, base, fixture, own, times, outputs, doctor):
     where = _key(os.path.relpath(root, base))
     was = c.record["files"].get(label)
     if not isinstance(was, dict):
@@ -458,7 +458,7 @@ def _compare_files(c, label, root, today, seen, base, fixture, own, times, outpu
     secret = _settings_key(os.path.join(base, "x"), False)
     if not secret or _dict(c.record.get("settings")).get("key") != _keyed_digest(secret, "key"):
         secret = ""
-    opened = set(_texts(c.record.get("opened")))
+    opened, said = set(_texts(c.record.get("opened"))), set(_texts(c.record.get("doctor_said")))
     during = _dict(c.record.get("during"))
     other = {key.removeprefix(f"{label}/") for key in during if key.startswith(f"{label}/")}
     known = set()   # a file has more names when links lead to it: known by one is known
@@ -466,6 +466,8 @@ def _compare_files(c, label, root, today, seen, base, fixture, own, times, outpu
         then, there = key in was, key in today
         old, mark = str(was.get(key) or ""), today.get(key, "")
         name = os.path.normpath(os.path.join(where, key))
+        if then and there and any(os.path.samestat(o, seen[key][1]) for o in outputs):
+            known.add(seen[key][0])
         if there and old.startswith("keyed"):
             if not secret or old == "keyed":
                 c.unsure.append(f"{name} (its key is gone from .ajx-console)")
@@ -478,8 +480,6 @@ def _compare_files(c, label, root, today, seen, base, fixture, own, times, outpu
             if ended and ended[0] is not None:
                 c.unsure.append(f"{name} (was there when a run ended)")
             continue
-        if then and there and any(os.path.samestat(o, seen[key][1]) for o in outputs):
-            known.add(seen[key][0])
         if then and there and mark == old:
             if ended and ended[1] == _LOST_KEY:
                 c.unsure.append(f"{name} (not compared when its key was lost)")
@@ -492,10 +492,13 @@ def _compare_files(c, label, root, today, seen, base, fixture, own, times, outpu
         real, info = seen.get(key, (path, None))
         if not there and os.path.realpath(path) in own or there and not only and _other_trial(real):
             continue   # ajx writes there now, or it belongs to another trial
-        if there and not then and not starting and label == "trial" and _doctor_said(real, info):
-            own.add(real)
+        # Where doctor's answer may lie: beside the trial, not in a starting file, also not behind a link.
+        beside = there and not starting and label == "trial" and not (fixture and specmod._inside(real, fixture))
+        answer = then and key in said   # it held one when the attempts were made
+        to_it = there and any(os.path.samestat(o, info) for o in outputs)
+        if beside and ((not then or answer) and _doctor_said(real, info) or answer and doctor and to_it):
             continue
-        if there and not then and not starting and label == "trial" and any(os.path.samestat(o, info) for o in outputs):
+        if beside and not then and to_it:
             c.saved.append(real)   # new, and no starting file: only what this command says
             continue
         at = _changed_at(info) if there else _folder_time(path)
@@ -521,7 +524,7 @@ def _compare_files(c, label, root, today, seen, base, fixture, own, times, outpu
         elif then or only or not log and _in_held_folder(key, held):
             c.ended[f"{label}/{key}"] = [*end, "changed"]
             c.changed.append(f"{name} ({what})")
-            if not then and label == "trial" and not starting and _since_start(info):
+            if beside and (not then or answer) and _since_start(info):
                 c.fresh.append(f"{name} ({what})")
         else:
             c.unsure.append(f"{name} ({what})")

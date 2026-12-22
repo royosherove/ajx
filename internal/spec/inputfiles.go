@@ -75,7 +75,7 @@ type InputCheck struct {
 	Unknown string   // why (some of) the files cannot be compared; "" when all were
 	Record  M        // the record the attempts were made with, nil when there is none
 	Started bool     // the output folder holds attempts
-	Fresh   []string // of Changed: a new file, written since this command began, as `| tee logs/doctor.txt` makes
+	Fresh   []string // of Changed: a new file or an old answer of doctor, written since this command began, as by `| tee doctor.txt`
 	now     M
 	saved   []string // files this command's own output goes to
 	ended   M        // "<folder>/<file>" -> [its mark today, or nil when gone; "unsure" or "changed"]
@@ -486,6 +486,7 @@ func checkInputs(sp M, doctor bool) *InputCheck {
 		}
 	}
 	files, opened, began := M{}, []any{}, util.Now()
+	said := []string{} // files that hold an answer of doctor
 	var times *commandTimes
 	for _, r := range roots {
 		r.now, r.seen = inputTree(sp, r.path, skip(r.except))
@@ -497,7 +498,7 @@ func checkInputs(sp M, doctor bool) *InputCheck {
 			if times == nil {
 				times = readCommandTimes(out, c.Record)
 			}
-			c.compareFiles(r, base, fixture, own, times, isOutput)
+			c.compareFiles(r, base, fixture, own, times, isOutput, doctor)
 			continue
 		}
 		for _, key := range util.SortedKeys(r.now) {
@@ -507,9 +508,7 @@ func checkInputs(sp M, doctor bool) *InputCheck {
 				continue
 			}
 			if r.label == "trial" && !(fixture != "" && inside(f.path, fixture)) && doctorSaid(f) {
-				delete(r.now, key) // the next one says other words, and no check reads it
-				own[f.path] = true
-				continue
+				said = append(said, key) // the next answer has other words: see compareFiles
 			}
 			// Written since this command began, or made for it (`ajx run | tee run.txt`): the
 			// output of this very command, or of the one before it in a pipe.
@@ -528,7 +527,7 @@ func checkInputs(sp M, doctor bool) *InputCheck {
 		}
 	}
 	sort.Strings(paths)
-	c.now = M{"schema_version": int64(1), "recorded_at": began, "files": files, "opened": opened, "ajx_files": anyList(paths)}
+	c.now = M{"schema_version": int64(1), "recorded_at": began, "files": files, "opened": opened, "doctor_said": anyList(said), "ajx_files": anyList(paths)}
 	return c
 }
 
@@ -576,7 +575,7 @@ type inputRoot struct {
 	seen                map[string]inputFile
 }
 
-func (c *InputCheck) compareFiles(r inputRoot, base, fixture string, own map[string]bool, times *commandTimes, isOutput func(string) bool) {
+func (c *InputCheck) compareFiles(r inputRoot, base, fixture string, own map[string]bool, times *commandTimes, isOutput func(string) bool, doctor bool) {
 	rel, err := filepath.Rel(base, r.path)
 	if err != nil {
 		rel = r.path
@@ -617,7 +616,7 @@ func (c *InputCheck) compareFiles(r inputRoot, base, fixture string, own map[str
 			key256 = key
 		}
 	}
-	opened := util.Strings(c.Record["opened"])
+	opened, said := util.Strings(c.Record["opened"]), util.Strings(c.Record["doctor_said"])
 	var known []string // a file has more names when links lead to it: known by one is known
 	defer func() {
 		c.saved = slices.DeleteFunc(c.saved, func(real string) bool { return util.Contains(known, real) })
@@ -634,15 +633,15 @@ func (c *InputCheck) compareFiles(r inputRoot, base, fixture string, own map[str
 			}
 			continue
 		}
+		if then && there && isOutput(r.seen[key].path) {
+			known = append(known, r.seen[key].path)
+		}
 		if there && strings.HasPrefix(old, "keyed") {
 			if key256 == "" || old == "keyed" {
 				c.Unsure = append(c.Unsure, show(key)+" (its key is gone from "+consoleState+")")
 				continue
 			}
 			mark = sealMark(key256, key, mark)
-		}
-		if then && there && isOutput(r.seen[key].path) {
-			known = append(known, r.seen[key].path)
 		}
 		if then && there && mark == old {
 			if len(ended) == 2 && ended[1] == lostKey {
@@ -657,15 +656,17 @@ func (c *InputCheck) compareFiles(r inputRoot, base, fixture string, own map[str
 		only := onlyStarting(path, base, fixture)
 		f := r.seen[key]
 		var at time.Time
+		// Where doctor's answer may lie: beside the trial, not in a starting file, also not behind a link.
+		beside := there && !starting && r.label == "trial" && !(fixture != "" && inside(f.path, fixture))
+		answer := then && util.Contains(said, key) // it held one when the attempts were made
 		switch {
 		case !there && own[Resolve(path)]:
 			continue // ajx writes there now
 		case there && !only && otherTrial(f.path):
 			continue
-		case there && !then && !starting && r.label == "trial" && doctorSaid(f):
-			own[f.path] = true
+		case beside && (!then || answer) && doctorSaid(f), beside && answer && doctor && isOutput(f.path):
 			continue
-		case there && !then && !starting && r.label == "trial" && isOutput(f.path):
+		case beside && !then && isOutput(f.path):
 			c.saved = append(c.saved, f.path) // new, and no starting file: only what this command says
 			continue
 		case there:
@@ -715,7 +716,7 @@ func (c *InputCheck) compareFiles(r inputRoot, base, fixture string, own map[str
 		case then || only || !log && inHeldFolder(key, held):
 			note("changed")
 			c.Changed = append(c.Changed, show(key)+what)
-			if !then && r.label == "trial" && !starting && sinceStart(f.info) {
+			if beside && (!then || answer) && sinceStart(f.info) {
 				c.Fresh = append(c.Fresh, show(key)+what)
 			}
 		default:
@@ -786,7 +787,7 @@ func (c *InputCheck) Save(sp M) error {
 	record["settings"] = settings
 	if c.Record != nil {
 		today := util.MapOr(record["files"])
-		for _, name := range []string{"files", "opened", "recorded_at", "preflights", "during", "ended_at"} {
+		for _, name := range []string{"files", "opened", "doctor_said", "recorded_at", "preflights", "during", "ended_at"} {
 			record[name] = c.Record[name]
 		}
 		newKey := util.MapOr(c.Record["settings"])["key"] != settings["key"]

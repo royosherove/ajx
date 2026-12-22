@@ -228,8 +228,8 @@ func OutputError(sp M) error {
 
 // DoctorOutputError is OutputError for doctor. Like `ajx status` it notes, in a
 // record that is there already, a file that its own output goes to and that
-// the attempts did not know (`2> logs/doctor.err`), and writes nothing else. piped: the output goes into a pipe, and a new
-// file beside the trial that was written since doctor began is where the pipe
+// the attempts did not know (`2> logs/doctor.err`), and writes nothing else. piped: the output goes into a pipe, and a file
+// beside the trial, new or with an old answer of doctor, that was written since doctor began is where the pipe
 // leads (`ajx doctor trial.toml | tee logs/doctor.txt`). Once it holds the
 // whole answer, the run knows it as doctor's.
 func DoctorOutputError(sp M, piped bool) error {

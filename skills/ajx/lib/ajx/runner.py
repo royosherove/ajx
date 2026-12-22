@@ -1778,7 +1778,7 @@ def refuse_output(spec, plan=None, doctor=False, piped=False):
     Whether another ajx is at work there is lock_problem's answer. Returns the InputCheck.
     `doctor`: like `ajx status` it notes, in a record that is there already, a file that its own output goes to and
     that the attempts did not know (`2> logs/doctor.err`), and writes nothing else. `piped`: that output goes into a pipe, and
-    a new file beside the trial that was written since doctor began is where the pipe leads
+    a file beside the trial, new or with an old answer of doctor, that was written since it began is where the pipe leads
     (`ajx doctor trial.toml | tee logs/doctor.txt`). Once it holds the whole answer, the run knows it as doctor's."""
     out = Path(spec["trial"]["output_dir"])
     found = render.foreign_files(out, spec["task"]["prompt_sha256"])

@@ -410,6 +410,23 @@ func TestParityDoctorSavedBesideTheTrial(t *testing.T) {
 					os.Remove(filepath.Join(dir, name))
 				}
 			}
+			// A file that held doctor's answer when the attempts were made is the person's again with other words in it.
+			answer, _ := os.ReadFile(filepath.Join(dir, "doctor.txt"))
+			put(t, filepath.Join(dir, "doctor.txt"), "mine\n")
+			if code, said := sh(which, "AJX run trial.toml --no-synthesis"); code != 2 || !strings.Contains(said, "doctor.txt (changed)") {
+				t.Errorf("%s: %s run after doctor.txt was the person's: %d\n%s", maker, which, code, said)
+			}
+			put(t, filepath.Join(dir, "doctor.txt"), string(answer))
+			// A new starting file behind a link beside the trial.
+			if err := os.Symlink("../../fx/new.txt", filepath.Join(dir, "logs", "link.txt")); err != nil {
+				t.Fatal(err)
+			}
+			sh(which, "AJX doctor trial.toml 2> ../fx/new.txt")
+			if code, said := sh(which, "AJX run trial.toml --no-synthesis"); code != 2 || !strings.Contains(said, "fx/new.txt (new)") {
+				t.Errorf("%s: %s run with a new starting file behind a link: %d\n%s", maker, which, code, said)
+			}
+			os.Remove(filepath.Join(dir, "logs", "link.txt"))
+			os.Remove(filepath.Join(dir, "..", "fx", "new.txt"))
 			if noted := fmt.Sprint(readJSON(filepath.Join(out, "input-files.json"))["ajx_files"]); strings.Contains(noted, ".csv") || strings.Contains(noted, "fx/") {
 				t.Errorf("%s: %s doctor took the person's file for its own: %s", maker, which, noted)
 			}
