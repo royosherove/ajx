@@ -45,6 +45,9 @@ var (
 		"caffeinate arch strace xvfb-run")
 
 	shellBreaks = regexp.MustCompile("[\\s\\v\\x00;&|()<>'\"`$\\\\{}]+")
+	// steps that only name a shell: `test -x /bin/bash`, `. init/bash`, `apt-get install zsh`
+	namesOnly = wordSet("eval source . test [ [[ if which type hash cd pushd export set alias unset mkdir ls echo printf touch " +
+		"rm cp mv ln cat module chsh install pull add")
 	posixShells = wordSet("sh bash rbash dash zsh ksh mksh yash ash")
 	userShells  = wordSet("su runuser script") // these take a user or a file before -c
 	// What follows the last shell's name: it waits for its command (`-lc`,
@@ -54,15 +57,20 @@ var (
 	readsInput        = regexp.MustCompile(`^` + shellOptions + ` (?:-[A-Za-z]*s[A-Za-z]*|/dev/stdin)(?: .*)?$`)
 	rcfile            = regexp.MustCompile(` --(?:rcfile|init-file) \S+`)
 	flagC             = regexp.MustCompile(`^(?:-[A-Za-z]*c|--command(?:=.*)?)$`)
-	sudoShell         = regexp.MustCompile(`^(?: -[A-Za-z]*[ugpCDhRrtT] [^-\s]\S*| -\S+)*(?: -[A-Za-z]*[is]| --login| --shell)(?: -[A-Za-z]*[ugpCDhRrtT] [^-\s]\S*| -\S+)*$`)
+	sudoOptions       = regexp.MustCompile(`^(?: -[A-Za-z]*[ugpCDhRrtT] [^-\s]\S*| -\S+)*$`)
+	sudoShell         = regexp.MustCompile(` (?:-[A-Za-z]*[is]|--login|--shell)`)
+	substitution      = regexp.MustCompile("\\$\\([^()]*\\)|`[^`]*`")
+	innerSubstitution = regexp.MustCompile(`\$\([^()]*\)`)
+	lastStep          = regexp.MustCompile(`&&|[|;\n]`)
 	clusterC          = regexp.MustCompile(`^-[A-Za-z]*c[A-Za-z]*$`)
 	takesCommand      = regexp.MustCompile(`^(?:-[A-Za-z]*c|-c[a-z]{1,2}|--run)$`)
-	evalsArgs         = regexp.MustCompile(`eval(?:[^;&|\n]*\$\{?[@*1-9]|[^;&|\n]*$)`) // `eval "$@"`, not `eval "$(mise activate)"; ...`
+	evalsArgs         = regexp.MustCompile(`eval(?:[^;&|\n]*\$\{?[@*\w]|[^;&|\n]*$)`) // `eval "$@"`, not `eval "$(mise activate)"; ...`
 	shellSteps        = regexp.MustCompile(`&&|\|\||[;\n]`)
 	onlyOptions       = regexp.MustCompile(`^` + shellOptions + `$`)
-	sshValue          = regexp.MustCompile(`^-[BbcDEeFIiJLlmOoPpQRSWw]$`) // ssh's own options that take a value: `-o "ProxyCommand ssh ..."`
-	prefixValue       = regexp.MustCompile(`^\{([a-z_]+)\}`)
-	specialInPath     = regexp.MustCompile(`[^\p{L}\p{N}_@%+=:,./ -]`)
+	// ssh's own options that take the next item as their value: `-p 22`, `-tp 22`
+	sshValue      = regexp.MustCompile(`^-[^BbcDEeFIiJLlmOoPpQRSWw-]*[BbcDEeFIiJLlmOoPpQRSWw]$`)
+	prefixValue   = regexp.MustCompile(`^\{([a-z_]+)\}`)
+	specialInPath = regexp.MustCompile(`[^\p{L}\p{N}_@%+=:,./ -]`)
 )
 
 // joinedLine is argv as one line for a shell ajx does not know. Between
@@ -119,13 +127,18 @@ func startsShell(step []string, k int, operator bool) bool {
 	if shell && readsInput.MatchString(text) {
 		return true
 	}
-	first := programName(step[0])
-	if !operator || k > 0 && !keepsApart[first] && first != "exec" || strings.HasPrefix(step[0], "#") {
+	if !operator || strings.HasPrefix(step[0], "#") ||
+		step[0] == "command" && len(step) > 1 && (step[1] == "-v" || step[1] == "-V") {
 		return false
+	}
+	for _, w := range step[:k] {
+		if namesOnly[w] {
+			return false
+		}
 	}
 	switch name {
 	case "sudo", "doas":
-		return sudoShell.MatchString(text)
+		return sudoOptions.MatchString(text) && sudoShell.MatchString(text)
 	case "su", "runuser", "newgrp":
 		for _, w := range tail {
 			if flagC.MatchString(w) || clusterC.MatchString(w) {
@@ -135,6 +148,21 @@ func startsShell(step []string, k int, operator bool) bool {
 		return true
 	}
 	return shell && onlyOptions.MatchString(text)
+}
+
+// shellStepWords is the words of each step of a shell text. `$(...)` is left
+// out, and a step with < or |, whose shell reads that: `bash -s < file`,
+// `cmd | bash -s`.
+func shellStepWords(text string) [][]string {
+	text = substitution.ReplaceAllString(innerSubstitution.ReplaceAllString(text, " "), " ")
+	var out [][]string
+	for _, part := range shellSteps.Split(text, -1) {
+		if strings.ContainsAny(part, "<|") {
+			part = ""
+		}
+		out = append(out, shellWords(part))
+	}
+	return out
 }
 
 func shellWords(text string) []string {
@@ -223,7 +251,7 @@ func (r *WrapperRunner) prefix() *WrapperPrefix {
 			}
 		} else if !joinsArgs[programName(p.items[0])] && (item == "eval" || item == "watch") {
 			n = 0 // `docker exec eval`: as an item of its own that is a name
-		} else if p.at == 0 && sshValue.MatchString(p.items[i-1]) {
+		} else if p.at == 0 && p.takesValue(p.items[i-1]) {
 			n = 0
 		}
 		if n > 0 && p.at < 0 {
@@ -247,34 +275,45 @@ func (r *WrapperRunner) prefix() *WrapperPrefix {
 			break
 		}
 	}
-	// `ssh host $SHELL -c`: the line would need quoting twice if a shell reads
-	// it. `vagrant ssh box -c` is that program's own option, and nix takes words.
-	if p.at >= 0 && !p.awaits && !p.operator && len(words) > 0 {
-		from, others, nix := 0, 0, false
-		for i, w := range words {
-			if isJoiner(w) || i == 0 && p.at == 0 {
-				from = i + 1
-				break
+	for i, item := range p.items {
+		for k := i + 1; k < len(p.items) && p.script < 0 && isShell(item); k++ {
+			if name := programName(item); awaits(name, p.items[i+1:k]) && !awaits(name, p.items[i+1:k+1]) {
+				p.script = k
 			}
 		}
-		for i := from; i < len(words)-1; i++ {
-			if !strings.HasPrefix(words[i], "-") {
-				others++
-				nix = nix || words[i] == "nix"
-			}
-		}
-		flag := words[len(words)-1]
-		p.unclear = others > 1 && !nix && (takesCommand.MatchString(flag) || flag == "--command" && p.at == 0)
 	}
-	parts := shellSteps.Split(strings.Join(p.behindHost(), " "), -1)
-	for i, part := range parts {
-		if strings.ContainsAny(part, "<|") { // `bash -s < file`, `cmd | bash -s`
-			continue
+	// The texts that a shell reads step by step: what ssh hands over, or what
+	// stands before a script and the script.
+	texts := []string{strings.Join(p.items, " ")}
+	if p.at >= 0 && (p.explicit == nil || *p.explicit) {
+		texts = []string{strings.Join(p.behindHost(), " ")}
+	} else if p.script >= 0 {
+		texts = []string{strings.Join(p.items[:p.script], " "), p.items[p.script]}
+	}
+	for _, text := range texts {
+		steps := shellStepWords(text)
+		for i, step := range steps {
+			for k := range step {
+				p.reads = p.reads || startsShell(step, k, i < len(steps)-1)
+			}
 		}
-		step := shellWords(part)
-		for k := range step {
-			p.reads = p.reads || startsShell(step, k, i < len(parts)-1)
+	}
+	// `ssh host $SHELL -c`: the line would need quoting twice if a shell reads
+	// it. `vagrant ssh box -c` is that program's own option, and
+	// `nix develop -c` takes words.
+	parts := lastStep.Split(texts[len(texts)-1], -1)
+	end := shellWords(parts[len(parts)-1])
+	for len(end) > 1 && takesCommand.MatchString(end[len(end)-2]) && strings.HasPrefix(end[len(end)-1], "-") {
+		end = end[:len(end)-1]
+	}
+	if p.at >= 0 && !p.awaits && !p.operator && len(end) > 0 {
+		nix, program := programName(end[0]) == "nix", false
+		for i, w := range end {
+			nix = nix && !isShell(w) && !strings.Contains(w, "SHELL") && !strings.Contains(w, "=")
+			program = program || i < len(end)-1 && !strings.HasPrefix(w, "-")
 		}
+		flag := end[len(end)-1]
+		p.unclear = program && !nix && (takesCommand.MatchString(flag) || flag == "--command" && p.at == 0)
 	}
 	// `sh -c 'ssh host bash -lc "$@"' sh`: a shell behind the ssh in one item.
 	if p.at > 0 {
@@ -288,27 +327,21 @@ func (r *WrapperRunner) prefix() *WrapperPrefix {
 	if p.explicit != nil { // false: ssh is only a name, but `sh -c` still takes one line
 		p.joins = *p.explicit || (p.awaits && p.at > 0)
 	}
-	for i, item := range p.items {
-		for k := i + 1; k < len(p.items) && p.script < 0 && isShell(item); k++ {
-			if name := programName(item); awaits(name, p.items[i+1:k]) && !awaits(name, p.items[i+1:k+1]) {
-				p.script = k
-			}
-		}
-	}
 	return p
 }
 
+func (p *WrapperPrefix) takesValue(item string) bool {
+	return sshValue.MatchString(item) || item == "-M" && programName(p.items[0]) == "autossh"
+}
+
 // behindHost is the items the remote shell reads, without ssh, its options
-// and the host; all items when there is no ssh.
+// and the host.
 func (p *WrapperPrefix) behindHost() []string {
-	if p.at < 0 {
-		return p.items
-	}
 	rest, host := p.items[p.at+1:], false
 	for len(rest) > 0 && (!host || strings.HasPrefix(rest[0], "-")) {
 		host = host || !strings.HasPrefix(rest[0], "-")
 		skip := 1
-		if sshValue.MatchString(rest[0]) {
+		if p.takesValue(rest[0]) {
 			skip = min(2, len(rest))
 		}
 		rest = rest[skip:]

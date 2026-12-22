@@ -31,11 +31,18 @@ _USER_AWAITS = re.compile(f".* {_COMMAND}{_OPTIONS}", re.A)
 _READS = re.compile(f"{_OPTIONS} (?:-[A-Za-z]*s[A-Za-z]*|/dev/stdin)(?: .*)?", re.A)
 _RCFILE = re.compile(r" --(?:rcfile|init-file) \S+", re.A)
 _FLAG_C = re.compile("-[A-Za-z]*c|--command(?:=.*)?")
-_SUDO_SHELL = re.compile(r"(?: -[A-Za-z]*[ugpCDhRrtT] [^-\s]\S*| -\S+)*(?: -[A-Za-z]*[is]| --login| --shell)(?: -[A-Za-z]*[ugpCDhRrtT] [^-\s]\S*| -\S+)*", re.A)
+_SUDO = re.compile(r"(?: -[A-Za-z]*[ugpCDhRrtT] [^-\s]\S*| -\S+)*", re.A)
+_SUDO_SHELL = re.compile(" (?:-[A-Za-z]*[is]|--login|--shell)")
+# steps that only name a shell: `test -x /bin/bash`, `. init/bash`, `apt-get install zsh`
+NAMES_ONLY = {"eval", "source", ".", "test", "[", "[[", "if", "which", "type", "hash", "cd", "pushd", "export", "set",
+              "alias", "unset", "mkdir", "ls", "echo", "printf", "touch", "rm", "cp", "mv", "ln", "cat", "module", "chsh",
+              "install", "pull", "add"}
 _CLUSTER_C = re.compile("-[A-Za-z]*c[A-Za-z]*")
-_EVAL = re.compile(r"eval(?:[^;&|\n]*\$\{?[@*1-9]|[^;&|\n]*\Z)")   # `eval "$@"`, not `eval "$(mise activate)"; ...`
+_EVAL = re.compile(r"eval(?:[^;&|\n]*\$\{?[@*\w]|[^;&|\n]*\Z)")   # `eval "$@"`, not `eval "$(mise activate)"; ...`
+_TAKES_COMMAND = re.compile("-[A-Za-z]*c|-c[a-z]{1,2}|--run")
 _ONLY_OPTIONS = re.compile(_OPTIONS, re.A)
-_SSH_VALUE = re.compile("-[BbcDEeFIiJLlmOoPpQRSWw]")   # ssh's own options that take a value: `-o "ProxyCommand ssh ..."`
+# ssh's own options that take the next item as their value: `-p 22`, `-tp 22`
+_SSH_VALUE = re.compile("-[^BbcDEeFIiJLlmOoPpQRSWw-]*[BbcDEeFIiJLlmOoPpQRSWw]")
 _SPECIAL = re.compile(r"[^\w@%+=:,./ -]")
 
 
@@ -82,13 +89,22 @@ def _starts_shell(step, k, operator):
     shell = _is_shell(step[k]) and name not in USER_SHELLS
     if shell and not _awaits(name, tail) and _READS.fullmatch(_text(tail)):
         return True
-    if not operator or (k > 0 and _name(step[0]) not in APART | {"exec"}) or step[0].startswith("#"):
+    if not operator or step[0].startswith("#"):
+        return False
+    if any(w in NAMES_ONLY for w in step[:k]) or (step[0] == "command" and step[1:2] in (["-v"], ["-V"])):
         return False
     if name in ("sudo", "doas"):
-        return bool(_SUDO_SHELL.fullmatch(_text(tail)))
+        return bool(_SUDO.fullmatch(_text(tail)) and _SUDO_SHELL.search(_text(tail)))
     if name in ("su", "runuser", "newgrp"):
         return not any(_FLAG_C.fullmatch(w) or _CLUSTER_C.fullmatch(w) for w in tail)
     return shell and not _awaits(name, tail) and bool(_ONLY_OPTIONS.fullmatch(_text(tail)))
+
+
+def _steps(text):
+    """The words of each step of a shell text. `$(...)` is left out, and a step with < or |, whose shell reads that:
+    `bash -s < file`, `cmd | bash -s`."""
+    text = re.sub(r"\$\([^()]*\)|`[^`]*`", " ", re.sub(r"\$\([^()]*\)", " ", text))
+    return [[] if re.search("[<|]", part) else _words(part) for part in re.split(r"&&|\|\||[;\n]", text)]
 
 
 def _is_shell(word):
@@ -107,7 +123,7 @@ class Prefix:
         last = self.items[-1].rstrip() if self.items else ""
         found = [_joiners(item, i == 0) for i, item in enumerate(self.items)]
         if found and found[0]:
-            found = [0 if i and _SSH_VALUE.fullmatch(self.items[i - 1]) else n for i, n in enumerate(found)]
+            found = [0 if i and self._takes_value(self.items[i - 1]) else n for i, n in enumerate(found)]
         elif found:   # `docker exec eval`: as an item of its own that is a name
             found = [0 if item in ("eval", "watch") else n for item, n in zip(self.items, found)]
         self.joiners = sum(found)
@@ -118,36 +134,42 @@ class Prefix:
         name, tail = _name(words[shell]) if shell < len(words) else "", words[shell + 1:]
         awaits = bool(name) and _awaits(name, tail)
         self.awaits = awaits and not self.operator
-        parts = re.split(r"&&|\|\||[;\n]", " ".join(self._behind_host()))
-        self.reads = any(_starts_shell(_words(part), k, i < len(parts) - 1) for i, part in enumerate(parts)
-                         if not re.search("[<|]", part)   # `bash -s < file`, `cmd | bash -s`
-                         for k in range(len(_words(part))))
+        # the script of a shell further to the left: `sh -c '... "$@"' sh`
+        self.script = next((k for i, item in enumerate(self.items) if _is_shell(item) for k in range(i + 1, len(self.items))
+                            if _awaits(_name(item), self.items[i + 1:k])
+                            and not _awaits(_name(item), self.items[i + 1:k + 1])), None)
+        # the texts that a shell reads step by step: what ssh hands over, or what stands before a script and the script
+        remote = self.items if self.at is None or self.explicit is False else self._behind_host()
+        texts = [" ".join(remote)]
+        if remote is self.items and self.script is not None:
+            texts = [" ".join(self.items[:self.script]), self.items[self.script]]
+        self.reads = any(_starts_shell(step, k, i < len(steps) - 1) for text in texts for steps in [_steps(text)]
+                         for i, step in enumerate(steps) for k in range(len(step)))
         # `ssh host $SHELL -c`: the line would need quoting twice if a shell reads it. `vagrant ssh box -c` is that
-        # program's own option, and nix takes words
-        flag = words[-1] if words else ""
-        after = [w for w in words[next((i + 1 for i, w in enumerate(words) if _joins(w) or (i == 0 and self.at == 0)), 0):-1]
-                 if not w.startswith("-")]
-        self.unclear = (self.at is not None and not awaits and not self.operator and "nix" not in after and len(after) > 1
-                        and bool(re.fullmatch("-[A-Za-z]*c|-c[a-z]{1,2}|--run", flag) or (flag == "--command" and self.at == 0)))
+        # program's own option, and `nix develop -c` takes words
+        end = _words(re.split(r"&&|[|;\n]", texts[-1])[-1])
+        while len(end) > 1 and _TAKES_COMMAND.fullmatch(end[-2]) and end[-1].startswith("-"):
+            end = end[:-1]
+        nix = end and _name(end[0]) == "nix" and not any(_is_shell(w) or "SHELL" in w or "=" in w for w in end)
+        self.unclear = bool(self.at is not None and not awaits and not self.operator and not nix and end
+                            and not all(w.startswith("-") for w in end[:-1])
+                            and (_TAKES_COMMAND.fullmatch(end[-1]) or (end[-1] == "--command" and self.at == 0)))
         self.posix = awaits and name in POSIX
         # `sh -c 'ssh host bash -lc "$@"' sh`: a shell behind the ssh in one item
         names = _words(self.items[self.at]) if self.at else []
         self.behind = any(_joins(w) and any(map(_is_shell, names[i + 1:])) for i, w in enumerate(names))
         self.joins = (self.operator or last.endswith("-c") or self.awaits or self.at == 0) if self.explicit is None else (
             self.explicit or (self.awaits and bool(self.at)))   # false: ssh is only a name, but `sh -c` still takes one line
-        # the script of a shell further to the left: `sh -c '... "$@"' sh`
-        self.script = next((k for i, item in enumerate(self.items) if _is_shell(item) for k in range(i + 1, len(self.items))
-                            if _awaits(_name(item), self.items[i + 1:k])
-                            and not _awaits(_name(item), self.items[i + 1:k + 1])), None)
+
+    def _takes_value(self, item):
+        return bool(_SSH_VALUE.fullmatch(item)) or (item == "-M" and _name(self.items[0]) == "autossh")
 
     def _behind_host(self):
-        """The items the remote shell reads, without ssh, its options and the host; all items when there is no ssh."""
-        if self.at is None:
-            return self.items
+        """The items the remote shell reads, without ssh, its options and the host."""
         rest, host = self.items[self.at + 1:], False
         while rest and (not host or rest[0].startswith("-")):
             host = host or not rest[0].startswith("-")
-            rest = rest[2 if _SSH_VALUE.fullmatch(rest[0]) else 1:]
+            rest = rest[2 if self._takes_value(rest[0]) else 1:]
         return rest
 
     def problem(self):
