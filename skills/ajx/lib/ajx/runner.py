@@ -751,8 +751,14 @@ class Run:
 
     def _stop_check_leftovers(self):
         """End what the checks left running: a later check or a teardown command may still need it, nothing else."""
-        while self._check_leftovers:
-            self._check_leftovers.pop().stop()
+        leftovers, self._check_leftovers = self._check_leftovers, []
+        try:
+            for left in leftovers:
+                left.stop()
+        except BaseException:  # another Ctrl-C: no more waiting, but none stays
+            for left in leftovers:
+                left.kill()
+            raise
 
     def stage_verify(self):
         self._check_leftovers = []
@@ -1230,17 +1236,18 @@ class Run:
 
     def go(self, stages=None, keep_workspace=False):
         try:
-            state = self._go(stages, keep_workspace)
-        except BaseException:
             try:
-                self._sync_run_record()
-            except Exception as exc:  # preserve the original interruption/failure
-                self.log(f"[{self.run_id}] final run.json update failed: {exc}")
-            raise
+                state = self._go(stages, keep_workspace)
+            except BaseException:
+                try:
+                    self._sync_run_record()
+                except Exception as exc:  # preserve the original interruption/failure
+                    self.log(f"[{self.run_id}] final run.json update failed: {exc}")
+                raise
+            self._sync_run_record()
+            return state
         finally:
             self._stop_check_leftovers()  # when no teardown followed the checks
-        self._sync_run_record()
-        return state
 
     def _go(self, stages=None, keep_workspace=False):
         if self.spec.get("_cleanup_only") and not cleanup_only(stages):

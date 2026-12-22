@@ -780,15 +780,15 @@ def _tail_process(argv, cwd, timeout, env, watch=None):
         try:
             while chunk := stream.read1(65536):
                 if watch:
-                    watching.set()
+                    watching[0] = time.monotonic()
                     watch(chunk)
-                    watching.clear()
+                    watching[0] = None
                 tail.extend(chunk)
                 del tail[:-limit]
         except (OSError, ValueError):
             pass
 
-    watching = threading.Event()
+    watching = [None]  # since when `watch` works on a piece
     readers = [threading.Thread(target=read, args=(proc.stdout, tails[0], 8000, watch), daemon=True),
                threading.Thread(target=read, args=(proc.stderr, tails[1], 4000), daemon=True)]
     for thread in readers:
@@ -809,7 +809,8 @@ def _tail_process(argv, cwd, timeout, env, watch=None):
             end = time.monotonic() + 1
             while thread.is_alive() and time.monotonic() < end:
                 thread.join(0.1)
-                if watching.is_set():  # there may be more to read
+                began = watching[0]
+                if began and time.monotonic() - began > 0.5:  # `watch` is slow: there may be more to read
                     end = time.monotonic() + 1
         for stream in (proc.stdout, proc.stderr):
             if not any(t.is_alive() for t in readers):

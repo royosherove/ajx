@@ -275,8 +275,11 @@ the host; host file checks inspect collected/bind-mounted output. `file_exists`
 globs must stay beneath the workspace. Only regular files reached without
 symlinks in the workspace or any path component can satisfy a file check.
 
-A check may start a server in the background for the checks after it. The check
-is judged by its own exit code, and ajx stops the server after teardown.
+A check on the host may start a server in the background for the checks after
+it. The check is judged by its own exit code, and ajx stops the server after
+teardown. In a container environment such a server lives until the container is
+removed; with the `local` backend a command with `location = "environment"`
+ends together with everything it started.
 
 HTTP checks use a fresh direct connection with ambient and global-opener proxies
 disabled, recorded as `proxy_policy = "disabled"` in verification results.

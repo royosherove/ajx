@@ -17,7 +17,7 @@ import threading
 import time
 
 SHORT = 8000          # bytes searched without a child process
-HOLD = 4_000_000      # characters kept from one step to the next; a longer match can be missed
+HOLD = 16_000_000     # characters kept from one step to the next; a longer match can be missed
 BEFORE = 1000         # characters kept in front of them, for `^`, `\b` and lookbehind
 
 FOUND, ABSENT, LONG, END_ONLY = "found", "absent", "long", "end-only"
@@ -59,13 +59,14 @@ def search(pattern, read, hold=HOLD):
 
 
 class OutputSearch:
-    """`feed` takes the output as it comes; `found` gives (verdict, what to tell the person). When the
-    search makes no progress for `seconds` it is given up, so neither can hang."""
+    """`feed` takes the output as it comes; `found` gives (verdict, what to tell the person). A
+    search that kept the command waiting for half of `seconds`, or needs `seconds` after its end, is
+    given up and said to be: a slow pattern is not the command's time limit."""
 
     def __init__(self, pattern, seconds):
         re.compile(pattern, re.M)  # a bad pattern is an error before the command runs
         self.pattern, self.head, self.child, self.problem = pattern, b"", None, ""
-        self.busy, self.closed, self.seconds = threading.Lock(), False, seconds
+        self.busy, self.closed, self.seconds, self.waited = threading.Lock(), False, seconds, 0.0
 
     def feed(self, chunk):
         with self.busy:
@@ -89,8 +90,11 @@ class OutputSearch:
                 ready.register(self.child.stdin, select.POLLOUT)
                 data = memoryview(chunk)
                 while data:
-                    if not ready.poll(self.seconds * 1000):
-                        self.problem = self._slow()
+                    began = time.monotonic()
+                    can_write = ready.poll(max(self.seconds / 2 - self.waited, 0) * 1000)
+                    self.waited += time.monotonic() - began
+                    if not can_write:
+                        self.problem = "the search is slower than the command"
                         self.child.kill()
                         return
                     try:
@@ -100,9 +104,6 @@ class OutputSearch:
             except (OSError, ValueError):  # it has its answer, or was stopped
                 self.closed = True
 
-    def _slow(self):
-        return f"the search took longer than {self.seconds} seconds"
-
     def found(self):
         from .util import check_stop
         end = time.monotonic() + self.seconds
@@ -110,7 +111,7 @@ class OutputSearch:
         while not self.busy.acquire(timeout=0.1):
             check_stop()
             if time.monotonic() >= end:
-                return False, self._unseen(self._slow())
+                return False, self._unseen(f"the search took longer than {self.seconds} seconds")
         self.busy.release()
         if self.problem:
             return False, self._unseen(self.problem)
@@ -124,7 +125,7 @@ class OutputSearch:
         while self.child.poll() is None:
             check_stop()
             if time.monotonic() >= end:
-                return False, self._unseen(self._slow())
+                return False, self._unseen(f"the search took longer than {self.seconds} seconds")
             time.sleep(0.02)
         answer = self.child.stdout.read().decode()
         if answer == FOUND or answer in NOTES:
@@ -142,9 +143,11 @@ class OutputSearch:
         self.closed = True
         if self.child is not None:
             self.child.kill()
-            self.child.wait()
-            self.child.stdout.close()
-            with self.busy:  # a feed that was waiting for the child has ended with it
+        with self.busy:  # a feed that was waiting for the child has ended with it
+            if self.child is not None:
+                self.child.kill()
+                self.child.wait()
+                self.child.stdout.close()
                 try:
                     self.child.stdin.close()
                 except OSError:

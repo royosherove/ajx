@@ -299,13 +299,13 @@ class _Tail:
     """The end of an output: enough bytes for its last `chars` characters. `watch` is given all of it."""
 
     def __init__(self, chars, watch=None):
-        self.size, self.watch, self.data, self.busy = 4 * chars + 4, watch, bytearray(), False
+        self.size, self.watch, self.data, self.busy = 4 * chars + 4, watch, bytearray(), None
 
     def take(self, chunk):
         if self.watch:
-            self.busy = True
+            self.busy = time.monotonic()
             self.watch(chunk)
-            self.busy = False
+            self.busy = None
         self.data += chunk
         if len(self.data) > 2 * self.size:
             del self.data[:-self.size]
@@ -341,6 +341,11 @@ class Leftover:
         while self.alive() and time.monotonic() < end:
             time.sleep(0.05)
         return not self.alive()
+
+    def kill(self):
+        if self.alive():
+            _killpg(self.pid, signal.SIGKILL)
+        self.over.set()
 
     def stop(self):
         try:
@@ -481,7 +486,8 @@ def _run_shell(cmd, cwd, timeout, env, shell, check, watch, left):
                 break
             if held:
                 rest.alive()
-                if tails[0].busy:  # there may be more to read: that is not waiting for a child
+                began = tails[0].busy
+                if began and time.monotonic() - began > 0.5:  # `watch` is slow: that is not waiting for a child
                     end = time.monotonic() + 5
         while code is None and not timed_out:  # a shell that closed its output by hand may still run
             try:

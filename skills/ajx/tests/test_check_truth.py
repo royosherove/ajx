@@ -21,7 +21,7 @@ SKILL = Path(__file__).resolve().parents[1]
 
 sys.path.insert(0, str(SKILL / "lib"))
 
-from ajx import outsearch, spec, util  # noqa: E402
+from ajx import outsearch, runner, spec, util  # noqa: E402
 from ajx.builtin.generic import ShellCheck  # noqa: E402
 
 
@@ -106,13 +106,30 @@ class WholeOutput(Folder):
         self.assertTrue(res["passed"], res["detail"])
 
     def test_a_search_that_makes_no_progress_is_given_up(self):
-        (self.tmp / "long.py").write_text("print('a' * 9000000)\nprint('b')\n")
+        (self.tmp / "long.py").write_text("print('a' * 33000000)\nprint('b')\n")
         with outsearch.OutputSearch("(a+)+c", 2) as search:
             res = util.run_shell(f"{sys.executable} -I long.py", self.tmp, timeout=60, watch=search.feed)
             self.assertEqual((res["exit_code"], res["stdout"][-3:]), (0, "\nb\n"))
             passed, note = search.found()
         self.assertFalse(passed)
-        self.assertIn("took longer than 2 seconds", note)
+        self.assertIn("slower than the command", note)
+
+    def test_a_slow_pattern_is_not_the_commands_time_limit(self):
+        # Until the end of the match is there, this pattern tries again from every line.
+        (self.tmp / "log.py").write_text("print('INFO a line of the log, as long as most of them are\\n' * 170000 + 'DONE')")
+        res = self.check(f"{sys.executable} -I log.py", "(?s)INFO.*DONE", timeout=20)
+        self.assertEqual((res["passed"], res["detail"]), (True, "exit=0"))
+
+    def test_a_child_that_writes_without_a_pause_is_waited_for_5_seconds(self):
+        began = time.monotonic()
+        left = []
+        with outsearch.OutputSearch("^absent$", 60) as search:
+            res = util.run_shell("yes & echo $! > pid", self.tmp, timeout=60, watch=search.feed, left=left)
+            self.assertFalse(search.found()[0])
+        self.assertLess(time.monotonic() - began, 20)
+        self.assertEqual(res["exit_code"], 0)
+        left[0].stop()
+        self.assertTrue(_gone(int((self.tmp / "pid").read_text())))
 
     def test_a_search_that_cannot_start_is_said(self):
         with mock.patch.object(outsearch.subprocess, "Popen", side_effect=OSError("no more processes")), \
@@ -230,6 +247,19 @@ class OwnExitCode(Folder):
     def test_nothing_is_kept_when_nothing_was_left(self):
         util.run_shell("true", self.tmp, timeout=60, left=self.left)
         self.assertEqual(self.left, [])
+
+    def test_a_second_stop_leaves_no_server(self):
+        pids = []
+        for _ in range(2):
+            util.run_shell("(trap '' TERM; echo > ready; while :; do sleep 0.2; done) >/dev/null 2>&1 & echo $! > pid; "
+                           "while [ ! -e ready ]; do sleep 0.05; done; rm ready", self.tmp, timeout=60, left=self.left)
+            pids.append(self.pid())
+        attempt = runner.Run.__new__(runner.Run)
+        attempt._check_leftovers = list(self.left)
+        with mock.patch.object(util.Leftover, "_gone", side_effect=KeyboardInterrupt), \
+                self.assertRaises(KeyboardInterrupt):
+            attempt._stop_check_leftovers()
+        self.assertEqual([pid for pid in pids if not _gone(pid)], [])
 
     def _run(self, tables, stages="prepare,execute,verify,teardown", stop_when=None):
         (self.tmp / "task-prompt.md").write_text("x\n")
