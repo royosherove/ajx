@@ -362,11 +362,15 @@ func TestTeardownBeforeSetupDoesNotAnswerForALaterSetup(t *testing.T) {
 	body := fmt.Sprintf("[[preflight]]\nname = \"p\"\nrun = %q\n[[setup]]\nrun = %q\n[[teardown]]\nrun = %q\n",
 		"test -f "+util.ShellQuote(ready), "touch "+util.ShellQuote(made)+"; exit 9", "rm -f "+util.ShellQuote(made))
 	sp := loadSpec(t, writeTrial(t, root, body, ""))
-	for _, stages := range [][]string{nil, {"teardown", "render"}, nil} {
-		if _, err := newRun(t, sp, nil).Go(context.Background(), stages, false); err != nil {
+	for step, stages := range [][]string{nil, {"teardown", "render"}, nil, nil} {
+		run := newRun(t, sp, nil)
+		if _, err := run.Go(context.Background(), stages, false); err != nil {
 			t.Fatal(err)
 		}
-		if stages != nil {
+		if step == 2 {
+			if util.Get(run.State, "teardown", "status") != "ok" {
+				t.Fatal("a preflight that failed again dropped the record of the teardown")
+			}
 			if err := os.WriteFile(ready, nil, 0o600); err != nil {
 				t.Fatal(err)
 			}

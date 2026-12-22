@@ -595,9 +595,6 @@ class Run:
         # archive stage would leave these new dirs, and any copied credentials, in workspace_root.
         self.state.pop("archived", None)
         self.state["stages"].pop("archive", None)
-        # Nor may a teardown asked for after that failure answer for what this setup makes.
-        self.state.pop("teardown", None)
-        self.state["stages"].pop("teardown", None)
         self.state["run_token"] = _rand()
         self.save()
         if self.spec["task"]["fixture_dir"]:
@@ -644,6 +641,10 @@ class Run:
             if failed:
                 raise RuntimeError(f"preflight {failed[0]['name']!r} failed ({envcheck.preflight_failure(failed[0])}); "
                                    "the worker was not started")
+        if self.state.pop("teardown", None):
+            # A teardown asked for after an earlier failed prepare does not answer for what this attempt makes now.
+            self.state["stages"].pop("teardown", None)
+            self.save()
         setup_results = []
         for cmd in self.spec["setup"]:
             check_stop()  # a parallel run was stopped: start no further command

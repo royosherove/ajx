@@ -625,6 +625,7 @@ harness = "fake"
                                      extra=f'[[preflight]]\nname = "p"\nrun = "test -f {tmp}/ready"\n')
             self._attempt(spec)
             self.assertEqual(self._attempt(spec, stages=["teardown", "render"]).state["teardown"]["status"], "ok")
+            self.assertEqual(self._attempt(spec).state["teardown"]["status"], "ok")  # no setup yet: its record stays
             (tmp / "ready").touch()
             run = self._attempt(spec)
             self.assertEqual((run.status("prepare"), run.state["teardown"]["status"]), ("error", "ok"))
