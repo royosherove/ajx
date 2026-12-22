@@ -216,29 +216,36 @@ def _above(pid):
     return pids, groups
 
 
-def _name(pid):
-    """"12 (node)". The program's name only: arguments can hold a secret. ps can come back with nothing (seen on
-    a Mac while the worker signalled its group without pause), so it is asked a few times. The number alone
-    is the answer when it stays silent."""
-    end = time.monotonic() + 5
+def _names(pids):
+    """["12 (node)", ...]. The programs' names only: arguments can hold a secret. ps can come back with nothing
+    (seen once, on a busy Mac), so it is asked again for the ones that miss; the number alone is the answer
+    when it stays silent. 3 seconds for all: ajx waits for the owner's last word."""
+    end, names = time.monotonic() + 3, {}
     for _ in range(5):
-        try:
-            name = subprocess.run(["/bin/ps", "-o", "comm=", "-p", str(pid)], capture_output=True, start_new_session=True,
-                                  timeout=max(0.1, end - time.monotonic()),
-                                  env={"PATH": "/usr/bin:/bin", "LC_ALL": "C"}).stdout.decode("utf-8", "replace").strip()
-        except (OSError, subprocess.SubprocessError):
-            name = ""
-        name = "".join(c for c in name.rpartition("/")[2] if c.isprintable())[:40]
-        if name:
-            return f"{pid} ({name})"
-        try:
-            os.getpgid(pid)
-        except OSError:
-            break  # it ended meanwhile
-        if time.monotonic() >= end:
+        missing = [pid for pid in pids if pid not in names and _exists(pid)]
+        if not missing or time.monotonic() >= end:
             break
-        time.sleep(0.02)
-    return str(pid)
+        try:
+            out = subprocess.run(["/bin/ps", "-o", "pid=,comm=", "-p", ",".join(map(str, missing))], capture_output=True,
+                                 start_new_session=True, timeout=1, env={"PATH": "/usr/bin:/bin", "LC_ALL": "C"}).stdout
+        except (OSError, subprocess.SubprocessError):
+            out = b""
+        for line in out.decode("utf-8", "replace").splitlines():
+            pid, _, name = line.strip().partition(" ")
+            name = "".join(c for c in name.strip().rpartition("/")[2] if c.isprintable())[:40]
+            if name and pid.isdigit():
+                names[int(pid)] = f"{pid} ({name})"
+        if len(names) < len(pids):
+            time.sleep(0.02)
+    return [names.get(pid, str(pid)) for pid in pids]
+
+
+def _exists(pid):
+    try:
+        os.getpgid(pid)
+        return True
+    except OSError:
+        return False
 
 
 def _become_subreaper():
@@ -490,7 +497,7 @@ class _Family:
             if inside == [] or time.monotonic() >= begun + ask:
                 break
             time.sleep(0.02)
-        self.running, self.force_group = [_name(pid) for pid in sorted(others)], inside != []
+        self.running, self.force_group = _names(sorted(others)), inside != []
 
     def empty(self):
         """Whether the worker and all it started have ended by themselves."""

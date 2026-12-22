@@ -668,23 +668,26 @@ class SignalTest(unittest.TestCase):
             self.assertEqual(family.look(), {7001: 101, 7003: 103})
 
     def test_the_program_name_is_asked_again(self):
-        real, asked = subprocess.run, []
-        sleeper = subprocess.Popen(["sleep", "600"], start_new_session=True)
-        self.addCleanup(sleeper.wait)
-        self.addCleanup(sleeper.kill)
+        sleepers = [subprocess.Popen(["sleep", "600"], start_new_session=True) for _ in range(2)]
+        for one in sleepers:
+            self.addCleanup(one.wait)
+            self.addCleanup(one.kill)
         ended = subprocess.Popen(["true"])
         ended.wait()
-        for pid, silent, answer, times in ((sleeper.pid, 2, f"{sleeper.pid} (sleep)", 3), (sleeper.pid, 99, str(sleeper.pid), 5),
-                                           (ended.pid, 99, str(ended.pid), 1)):
-            with self.subTest(silent=silent, answer=answer):
-                del asked[:]
+        first, other = (one.pid for one in sleepers)
+        self.assertEqual(worker_owner._names([first, other]), [f"{first} (sleep)", f"{other} (sleep)"])
+        for pids, answers, want, times in (
+                ([first, other], [b"", b"  %d /bin/my prog\n" % other, b"%d sleep\n" % first], [f"{first} (sleep)", f"{other} (my prog)"], 3),
+                ([first], [], [str(first)], 5), ([ended.pid], [], [str(ended.pid)], 0)):
+            with self.subTest(want=want):
+                asked = []
 
-                def ps(*args, **options):
-                    asked.append(args)
-                    return subprocess.CompletedProcess(args, -15, b"", b"") if len(asked) <= silent else real(*args, **options)
+                def ps(words, answers=answers, asked=asked, **options):
+                    asked.append(words)
+                    return subprocess.CompletedProcess(words, 0, answers[len(asked) - 1] if len(asked) <= len(answers) else b"", b"")
 
                 with mock.patch.object(worker_owner.subprocess, "run", ps):
-                    self.assertEqual((worker_owner._name(pid), len(asked)), (answer, times))
+                    self.assertEqual((worker_owner._names(pids), len(asked)), (want, times))
 
     def test_there_is_one_place_that_signals(self):
         text = Path(worker_owner.__file__).read_text()

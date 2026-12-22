@@ -285,27 +285,36 @@ func TestTheOwnerSignalsOnlyItsOwnChildren(t *testing.T) {
 }
 
 func TestTheProgramNameIsAskedAgain(t *testing.T) {
-	real, asked := askName, 0
-	defer func() { askName = real }()
-	silent := 2
-	askName = func(ctx context.Context, pid int) string {
-		if asked++; asked <= silent {
-			return ""
-		}
-		return real(ctx, pid)
+	sleeper, other := startSleep(t, true), startSleep(t, true)
+	want := []string{fmt.Sprintf("%d (sleep)", sleeper), fmt.Sprintf("%d (sleep)", other)}
+	if got := processNames([]int{sleeper, other}); !slices.Equal(got, want) {
+		t.Errorf("%v, want %v", got, want)
 	}
-	sleeper := startSleep(t, true)
-	if got, want := processName(sleeper), fmt.Sprintf("%d (sleep)", sleeper); got != want || asked != 3 {
-		t.Errorf("%q after %d questions, want %q after 3", got, asked, want)
-	}
-	asked, silent = 0, 99
-	if got := processName(sleeper); got != strconv.Itoa(sleeper) || asked != 5 {
-		t.Errorf("silent: %q after %d questions", got, asked)
-	}
+	defer func(real func([]string) string) { askNames = real }(askNames)
 	ended := exec.Command("true")
 	_ = ended.Run()
-	if asked = 0; processName(ended.Process.Pid) != strconv.Itoa(ended.Process.Pid) || asked != 1 {
-		t.Errorf("ended: %d questions", asked)
+	gone := ended.Process.Pid
+	for _, c := range []struct {
+		pids    []int
+		answers []string
+		want    []string
+		asked   int
+	}{
+		{[]int{sleeper, other}, []string{"", fmt.Sprintf("  %d /bin/my prog\n", other), fmt.Sprintf("%d sleep\n", sleeper)},
+			[]string{want[0], fmt.Sprintf("%d (my prog)", other)}, 3},
+		{[]int{sleeper}, nil, []string{strconv.Itoa(sleeper)}, 5},
+		{[]int{gone}, nil, []string{strconv.Itoa(gone)}, 0},
+	} {
+		asked := 0
+		askNames = func([]string) string {
+			if asked++; asked <= len(c.answers) {
+				return c.answers[asked-1]
+			}
+			return ""
+		}
+		if got := processNames(c.pids); !slices.Equal(got, c.want) || asked != c.asked {
+			t.Errorf("%q after %d questions, want %q after %d", got, asked, c.want, c.asked)
+		}
 	}
 }
 
