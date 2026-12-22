@@ -1462,7 +1462,7 @@ func (r *Run) stageArchive() error {
 					}
 				} else {
 					aside := freeName(target + ".previous-")
-					if err := os.Rename(target, aside); err != nil {
+					if err := renameOwnTree(target, aside); err != nil {
 						return err
 					}
 					r.State["archive_kept"] = append(util.List(r.State["archive_kept"]), aside)
