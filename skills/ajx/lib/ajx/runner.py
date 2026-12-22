@@ -528,6 +528,7 @@ class Run:
     def __init__(self, spec, cell, rep, log):
         self.spec, self.cell, self.rep, self.log = spec, cell, rep, never_raising(log)
         self.run_id = f"{cell['id']}-r{rep}"
+        self._auth_cleaned = False  # the auth plugin's own cleanup was called: once per copy
         self.out_dir = Path(spec["trial"]["output_dir"])
         self.run_dir = self.out_dir / "runs" / self.run_id
         self.run_dir.mkdir(parents=True, exist_ok=True)
@@ -699,6 +700,7 @@ class Run:
             write_json(self.run_dir / "agent-configuration.json", manifest)
             self.save()
             ctx = self.ctx()
+        self._auth_cleaned = False
         self.auth.prepare(ctx)
         if self.environment_profile:
             self.runner.restore_worker_ownership(ctx)
@@ -1228,8 +1230,9 @@ class Run:
                               self.runner)
         render.run_report(self.run_dir)
 
-    def _purge_credentials(self):
-        """Purge known files through owned directory fds; defer hooks until confirmed release."""
+    def _purge_credentials(self, again=False):
+        """Purge known files through owned directory fds; defer hooks until confirmed release.
+        `again`: do not call the auth plugin's own cleanup a second time."""
         paths = self.state.get("paths", {})
         archived = self.state.get("archived") or {}
         owned = self.state.get("owned_paths")
@@ -1255,7 +1258,8 @@ class Run:
             try:
                 # Hooks take filesystem paths, not fds. Never give a still-active worker
                 # the opportunity to redirect those paths during unconfirmed release.
-                if confirmed and "config_dir" in roots and not errors:
+                if confirmed and "config_dir" in roots and not errors and not (again and self._auth_cleaned):
+                    self._auth_cleaned = True
                     ctx = self.ctx()
                     ctx["config_dir"] = roots["config_dir"][0]
                     ctx["home_dir"] = roots["home_dir"][0] if "home_dir" in roots else ""
@@ -1278,7 +1282,7 @@ class Run:
         """The last act of a run, however it ends: also after an error of ajx's own, a failed archive, or with
         --keep-workspace. The stages remove the copy in good order; this is for all the ways past them."""
         try:
-            self._purge_credentials()
+            self._purge_credentials(again=True)
         except Exception as exc:  # noqa: BLE001
             self.log(f"[{self.run_id}] a copy of the sign-in may still be in "
                      f"{(self.state.get('paths') or {}).get('config_dir')}; delete it there: {exc}")

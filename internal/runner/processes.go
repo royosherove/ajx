@@ -155,7 +155,7 @@ func (r *Run) cleanupFailedPrepare(keep bool) error {
 		return nil
 	}
 	if keep {
-		if err := r.purgeCredentials(); err != nil { // a kept workspace never keeps copied credentials
+		if err := r.purgeCredentials(false); err != nil { // a kept workspace never keeps copied credentials
 			r.Log(fmt.Sprintf("[%s] %v", r.RunID, err))
 		}
 		return nil

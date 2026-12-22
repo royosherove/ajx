@@ -735,6 +735,10 @@ func TestHandledInterruptionArchivesAfterAlreadyConfirmedReleaseWithoutBackend(t
 	s.forbidRelease = true
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
+	// As an older ajx left it: the copy was kept until the archive.
+	if err := os.WriteFile(filepath.Join(util.S(r.paths()["config_dir"]), "auth.json"), []byte(syntheticLogin), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	interruptAt(t, r, "measure", source, cancel)
 	if _, err := r.Go(ctx, []string{"measure"}, false); !util.Interrupted(err) {
 		t.Fatalf("want interruption, got %v", err)
@@ -1002,7 +1006,8 @@ func TestArchiveKeepsConfirmedReleaseWhenBackendBecomesUnavailable(t *testing.T)
 	if _, err := r.Go(context.Background(), []string{"prepare", "execute", "verify", "teardown", "normalize", "narrate", "release"}, false); err != nil {
 		t.Fatal(err)
 	}
-	if !r.done("release") || !cleanupConfirmed(r.State) || !exists(filepath.Join(util.S(util.Get(r.State, "paths", "config_dir")), "auth.json")) {
+	// Nothing needs the sign-in after narrate, so its copy is gone before the archive.
+	if !r.done("release") || !cleanupConfirmed(r.State) || exists(filepath.Join(util.S(util.Get(r.State, "paths", "config_dir")), "auth.json")) {
 		t.Fatalf("%v", statuses(r.State))
 	}
 	confirmed := util.DeepCopy(r.State["environment_cleanup"])

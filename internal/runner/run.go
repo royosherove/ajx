@@ -53,6 +53,7 @@ type Run struct {
 	explicitRelease bool
 	goctx           context.Context
 	signInGone      func()           // ends holdsSignIn
+	authCleaned     bool             // the auth plugin's own cleanup was called: once per copy
 	checkLeftovers  []*util.Leftover // what the checks left running
 	wanted          []string         // the stages of this call
 }
@@ -557,6 +558,7 @@ func (r *Run) stagePrepare() error {
 	}
 	if r.Auth != nil {
 		r.holdsSignIn()
+		r.authCleaned = false
 		if err := r.Auth.Prepare(ctx); err != nil {
 			return err
 		}
@@ -1442,8 +1444,9 @@ func (r *Run) ownedPath(p string) bool {
 }
 
 // purgeCredentials purges known files through owned directory descriptors;
-// auth cleanup hooks are deferred until a confirmed release.
-func (r *Run) purgeCredentials() error {
+// auth cleanup hooks are deferred until a confirmed release. again: do not
+// call the auth plugin's own cleanup a second time.
+func (r *Run) purgeCredentials(again bool) error {
 	paths, archived := r.paths(), r.archived()
 	confirmed := (r.EnvironmentProfile == nil || !util.Truthy(r.State["environment"]) || cleanupConfirmed(r.State)) &&
 		!util.WorkerMayRun(r.State)
@@ -1481,7 +1484,8 @@ func (r *Run) purgeCredentials() error {
 	var hookErr error
 	// Hooks take filesystem paths, not fds. Never give a still-active worker
 	// the opportunity to redirect those paths during unconfirmed release.
-	if cfg, ok := roots["config_dir"]; confirmed && ok && len(errs) == 0 && r.Auth != nil {
+	if cfg, ok := roots["config_dir"]; confirmed && ok && len(errs) == 0 && r.Auth != nil && !(again && r.authCleaned) {
+		r.authCleaned = true
 		ctx := r.Ctx()
 		ctx.ConfigDir = cfg.path
 		ctx.HomeDir = ""
@@ -1520,7 +1524,7 @@ func (r *Run) purgeCredentials() error {
 // error of ajx's own, a failed archive, or with --keep-workspace. The stages
 // remove the copy in good order; this is for all the ways past them.
 func (r *Run) leaveNoSignIn() {
-	if err := r.purgeCredentials(); err != nil {
+	if err := r.purgeCredentials(true); err != nil {
 		r.Log(fmt.Sprintf("[%s] a copy of the sign-in may still be in %s; delete it there: %v", r.RunID, util.S(r.paths()["config_dir"]), err))
 	}
 	// A killed ajx left it; this run holds the lock.
@@ -1597,7 +1601,7 @@ func (r *Run) stageArchive() error {
 		return err
 	}
 	if r.setupStarted() && !r.done("prepare") && util.Get(r.State, "teardown", "status") != "ok" && !render.TeardownGone(r.State) {
-		_ = r.purgeCredentials()
+		_ = r.purgeCredentials(false)
 		return runtimeErr("setup may have changed resources and teardown is not confirmed; retaining original paths for cleanup")
 	}
 	paths := r.paths()
@@ -1607,11 +1611,11 @@ func (r *Run) stageArchive() error {
 		if err := r.callStage("release"); err != nil {
 			// Keep the original ownership and paths for retry, but never retain known
 			// staged credentials just because the backend cannot confirm release.
-			_ = r.purgeCredentials()
+			_ = r.purgeCredentials(false)
 			return err
 		}
 	}
-	if err := r.purgeCredentials(); err != nil {
+	if err := r.purgeCredentials(false); err != nil {
 		return err
 	}
 	var left, differs []string

@@ -162,7 +162,7 @@ func (r *Run) cleanupInterrupted(stage string, keepWorkspace bool) error {
 	}
 	if !r.done("archive") {
 		// Failed release and --keep-workspace retain evidence roots, never copied auth.
-		attempt("credentials", r.purgeCredentials)
+		attempt("credentials", func() error { return r.purgeCredentials(false) })
 	}
 	return saveErr
 }
