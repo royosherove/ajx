@@ -165,6 +165,7 @@ func RunStreaming(ctx context.Context, argv []string, cwd, outPath, errPath stri
 
 	var timedOut bool
 	var timedMu sync.Mutex
+	gone := make(chan struct{})
 	var timer *time.Timer
 	if timeout > 0 {
 		timer = time.AfterFunc(timeout, func() {
@@ -172,12 +173,24 @@ func RunStreaming(ctx context.Context, argv []string, cwd, outPath, errPath stri
 			timedOut = true
 			timedMu.Unlock()
 			killpg(pid, syscall.SIGTERM)
-			time.Sleep(5 * time.Second)
-			killpg(pid, syscall.SIGKILL)
+			select {
+			case <-gone: // once it is collected, its number can belong to anybody
+			case <-time.After(5 * time.Second):
+				killpg(pid, syscall.SIGKILL)
+			}
 		})
 	}
 	waitDone := make(chan error, 1)
-	go func() { waitDone <- cmd.Wait() }()
+	go func() {
+		err := cmd.Wait()
+		close(gone)
+		timedMu.Lock()
+		if timedOut {
+			killpg(pid, syscall.SIGKILL) // what is left of its group, at once
+		}
+		timedMu.Unlock()
+		waitDone <- err
+	}()
 
 	var interrupted bool
 	select {
@@ -647,7 +660,7 @@ func Output(ctx context.Context, argv []string, timeout time.Duration, env map[s
 // Recovery never sends a signal to a PID read from disk: the authenticated
 // leader signals its own group. This avoids the check-then-kill PID reuse race.
 // The leader remains alive after the task exits so task-created servers can be
-// verified, then stopped at teardown. An unavailable leader with live group
+// verified, then stopped at teardown (family.go says how). An unavailable leader with live group
 // members is an explicit, recoverable uncertainty, not permission to signal.
 type processRecordKey struct{}
 
@@ -662,10 +675,16 @@ type ProcessRecord struct {
 	Token   string `json:"token"`
 	Socket  string `json:"socket"`
 	Stopped bool   `json:"stopped"`
+	// Descendants is "none" when the owner had the system's word that no
+	// process of the worker is left, else "unproven".
+	Descendants string `json:"descendants,omitempty"`
+	// Left names what ajx saw still running then and does not end itself.
+	Left []string `json:"left,omitempty"`
 }
 
 type processReply struct {
 	PID   int    `json:"pid"`
+	Left  []int  `json:"left,omitempty"` // what the last stop could not end
 	Error string `json:"error,omitempty"`
 }
 
@@ -687,9 +706,9 @@ const processGuardEnv = "_AJX_OWNED_PROCESS_GUARD"
 // This private helper mode works in the native CLI and in Go test binaries.
 // No shell is used to encode worker argv, environment, or standard input.
 func init() {
-	if len(os.Args) >= 5 && os.Args[1] == processGuardArg && os.Getenv(processGuardEnv) == "1" {
+	if mode := os.Getenv(processGuardEnv); len(os.Args) >= 5 && os.Args[1] == processGuardArg && mode != "" {
 		os.Unsetenv(processGuardEnv)
-		serveRecordedProcess(os.Args[2], os.Args[3], os.Args[4:])
+		serveRecordedProcess(os.Args[2], os.Args[3], os.Args[4:], mode == "follow")
 		os.Exit(1)
 	}
 }
@@ -738,6 +757,11 @@ func processCall(rec ProcessRecord, action string) (processReply, error) {
 }
 
 func processCallUntil(rec ProcessRecord, action string, deadline time.Time) (processReply, error) {
+	return processSend(rec, map[string]string{"action": action}, deadline)
+}
+
+func processSend(rec ProcessRecord, message map[string]string, deadline time.Time) (processReply, error) {
+	message["token"] = rec.Token
 	var reply processReply
 	remaining := time.Until(deadline)
 	if remaining <= 0 {
@@ -752,7 +776,7 @@ func processCallUntil(rec ProcessRecord, action string, deadline time.Time) (pro
 		deadline = perCall
 	}
 	_ = c.SetDeadline(deadline)
-	if err = json.NewEncoder(c).Encode(map[string]string{"token": rec.Token, "action": action}); err != nil {
+	if err = json.NewEncoder(c).Encode(message); err != nil {
 		return reply, err
 	}
 	if err = json.NewDecoder(c).Decode(&reply); err != nil {
@@ -767,50 +791,43 @@ func processCallUntil(rec ProcessRecord, action string, deadline time.Time) (pro
 	return reply, nil
 }
 
-// ProcessGroupActive excludes zombies, which cannot act. A failed inventory is
-// uncertainty. It must never be treated as proof that a group has stopped.
-func ProcessGroupActive(pid int) (bool, error) {
-	if pid <= 1 {
-		return false, errors.New("invalid recorded process group")
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-	defer cancel()
-	cmd := exec.CommandContext(ctx, "/bin/ps", "-axo", "pgid=,stat=")
-	cmd.Env = []string{"PATH=/usr/bin:/bin", "LC_ALL=C"}
-	data, err := cmd.Output()
-	if err != nil {
-		return false, fmt.Errorf("cannot inspect recorded process group: %w", err)
-	}
-	for _, line := range strings.Split(string(data), "\n") {
-		fields := strings.Fields(line)
-		if len(fields) != 2 {
-			continue
-		}
-		pgid, err := strconv.Atoi(fields[0])
-		if err == nil && pgid == pid && !strings.HasPrefix(fields[1], "Z") {
-			return true, nil
-		}
-	}
-	return false, nil
-}
-
-// StopRecordedProcess requests termination from the recorded owner, then proves
-// that no live group members remain. Missing identity or a lost owner with live
+// StopRecordedProcess asks the recorded owner to end the worker and every
+// process it started, and waits until no live group member remains.
+// RecordedFamilyEnded then says whether that is proven. Missing identity or a lost owner with live
 // descendants fails closed, without signaling any potentially reused PID.
-func StopRecordedProcess(path string) error {
+func StopRecordedProcess(path string) error { return stopRecordedProcess(path, familyAsk) }
+
+// stopRecordedProcess: ask is the time from TERM to KILL.
+func stopRecordedProcess(path string, ask time.Duration) error {
 	var rec ProcessRecord
 	if err := readProcessJSON(path, &rec); err != nil {
 		return fmt.Errorf("cannot read worker launch identity: %w", err)
 	}
-	if rec.Version != 1 || len(rec.Token) != 64 || filepath.Base(rec.Socket) != "control.sock" {
+	if rec.Version != 1 || rec.PID < 0 || rec.PID == 1 || len(rec.Token) != 64 || filepath.Base(rec.Socket) != "control.sock" {
 		return errors.New("invalid worker launch identity")
 	}
 	if rec.Stopped {
 		return nil
 	}
+	// The owner's last word counts whatever this machine is called now, and
+	// whoever has its pid.
+	if rec.lastWord() {
+		rec.Stopped = true
+		if err := writeProcessJSON(path, rec); err != nil {
+			return err
+		}
+		removeProcessControl(rec)
+		return nil
+	}
 	host, err := os.Hostname()
 	if err != nil || host == "" || rec.Host != host {
-		return errors.New("worker launch host is missing or differs from this host; cleanup is unconfirmed")
+		// A machine can get a new name: an owner that answers with our token
+		// is here all the same.
+		_, err = processCall(rec, "status")
+	}
+	if err != nil || host == "" {
+		return errors.New("worker launch host is missing or differs from this host; cleanup is unconfirmed. " +
+			wayOut(path, "If that machine or container is gone"))
 	}
 	// A durable PID can precede the owner's listening socket. Cancellation
 	// during that window must wait for authenticated control, not abandon a
@@ -834,11 +851,14 @@ func StopRecordedProcess(path string) error {
 						return err
 					}
 				}
-				_, stopErr := processCallUntil(rec, "stop", deadline)
+				_, stopErr := processSend(rec, map[string]string{"action": "stop", "ask": fmt.Sprint(ask.Seconds())}, deadline)
 				if errors.As(stopErr, &identityErr) {
 					return stopErr
 				}
-				stopRequested = stopErr == nil
+				if stopErr == nil {
+					stopRequested = true
+					deadline = time.Now().Add(ask + familyForce + 4*time.Second)
+				}
 			}
 		}
 		if rec.PID > 1 {
@@ -847,12 +867,13 @@ func StopRecordedProcess(path string) error {
 				return err
 			}
 			if !active {
-				rec.Stopped = true
+				rec.Stopped, rec.Descendants = true, "unproven"
+				told := rec.lastWord()
 				if err := writeProcessJSON(path, rec); err != nil {
 					return err
 				}
 				// A stale/corrupted record cannot authorize filesystem deletion.
-				if authenticated {
+				if authenticated || told {
 					removeProcessControl(rec)
 				}
 				return nil
@@ -860,15 +881,33 @@ func StopRecordedProcess(path string) error {
 		}
 		if time.Now().After(deadline) {
 			if rec.PID <= 1 {
-				return errors.New("worker launch was not acknowledged; cannot establish whether its owner stopped")
+				// The start is granted only after the pid is on record: this
+				// worker never ran, and an owner without a grant ends by itself.
+				rec.Stopped, rec.Descendants = true, "none"
+				return writeProcessJSON(path, rec)
 			}
 			if !stopRequested {
-				return errors.New("worker owner is unreachable and its group is still active; no process was signaled")
+				return errors.New("worker owner is unreachable and its group is still active; no process was signaled. " +
+					wayOut(path, fmt.Sprintf("If pid %d is not the worker", rec.PID)))
+			}
+			var left []string
+			reply, _ := processCall(rec, "status")
+			for _, pid := range reply.Left {
+				if pid > 0 {
+					left = append(left, strconv.Itoa(pid))
+				}
+			}
+			if left != nil {
+				return fmt.Errorf("worker process group did not stop; cleanup is unconfirmed (still running: pid %s)", strings.Join(left, ", "))
 			}
 			return errors.New("worker process group did not stop; cleanup is unconfirmed")
 		}
 		time.Sleep(25 * time.Millisecond)
 	}
+}
+
+func wayOut(path, when string) string {
+	return fmt.Sprintf(`%s (a restart, a new container), set "stopped" to true in %s and run again`, when, path)
 }
 
 func removeProcessControl(rec ProcessRecord) {
@@ -895,7 +934,7 @@ func removeProcessControl(rec ProcessRecord) {
 	if err != nil || !os.SameFile(st, pinned) {
 		return
 	}
-	for _, name := range []string{"control.sock", "result.json"} {
+	for _, name := range []string{"control.sock", "result.json", "ended.json"} {
 		info, err := root.Lstat(name)
 		if err != nil || info.Mode()&os.ModeSymlink != 0 {
 			continue
@@ -905,7 +944,7 @@ func removeProcessControl(rec ProcessRecord) {
 			continue
 		}
 		if name == "control.sock" && info.Mode()&os.ModeSocket == 0 ||
-			name == "result.json" && !info.Mode().IsRegular() {
+			name != "control.sock" && !info.Mode().IsRegular() {
 			continue
 		}
 		_ = root.Remove(name)
@@ -915,14 +954,14 @@ func removeProcessControl(rec ProcessRecord) {
 	_ = os.Remove(dir)
 }
 
-func serveRecordedProcess(socket, token string, argv []string) {
+func serveRecordedProcess(socket, token string, argv []string, follow bool) {
 	if len(token) != 64 || len(argv) == 0 {
 		return
 	}
 	// A caught disposition resets to default in the exec'ed worker. The owner
-	// itself must survive TERM long enough to escalate its own group to KILL.
+	// itself must outlive what is sent to its group: its own TERM, a worker's `kill 0`.
 	sigs := make(chan os.Signal, 8)
-	signal.Notify(sigs, syscall.SIGTERM, syscall.SIGINT, syscall.SIGHUP)
+	signal.Notify(sigs, syscall.SIGTERM, syscall.SIGINT, syscall.SIGHUP, syscall.SIGQUIT, syscall.SIGUSR1, syscall.SIGUSR2, syscall.SIGALRM)
 	go func() {
 		for range sigs {
 		}
@@ -933,14 +972,12 @@ func serveRecordedProcess(socket, token string, argv []string) {
 	}
 	defer ln.Close()
 	pid := os.Getpid()
-	stop := func() {
-		_ = syscall.Kill(-pid, syscall.SIGTERM)
-		time.Sleep(100 * time.Millisecond)
-		_ = syscall.Kill(-pid, syscall.SIGKILL)
-	}
+	control := filepath.Dir(socket)
+	kin := newFamily(follow)
+	kin.parent = os.Getppid()
 	// If the launching coordinator dies before granting permission, no worker
 	// starts and the idle owner cannot remain forever.
-	idle := time.AfterFunc(10*time.Second, stop)
+	idle := time.AfterFunc(10*time.Second, func() { os.Exit(1) })
 	started := false
 	for {
 		c, err := ln.Accept()
@@ -956,21 +993,27 @@ func serveRecordedProcess(socket, token string, argv []string) {
 		} else {
 			switch req["action"] {
 			case "status":
+				reply.Left = kin.left
 			case "stop":
 				stopNow = true
 			case "start":
-				if !started {
+				if !started && idle.Stop() {
 					started = true
-					idle.Stop()
 					child := exec.Command(argv[0], argv[1:]...)
 					child.Stdin, child.Stdout, child.Stderr = os.Stdin, os.Stdout, os.Stderr
 					began := Now()
-					if err := child.Start(); err != nil {
-						_ = writeProcessJSON(filepath.Join(filepath.Dir(socket), "result.json"), processResult{ExitCode: -1, StartedAt: began, StoppedAt: Now(), Error: err.Error()})
+					childEnded := make(chan os.Signal, 1)
+					signal.Notify(childEnded, syscall.SIGCHLD)
+					if err := kin.start(child); err != nil {
+						_ = writeProcessJSON(filepath.Join(control, "result.json"), processResult{ExitCode: -1, StartedAt: began, StoppedAt: Now(), Error: err.Error()})
 					} else {
+						go kin.watch(childEnded, func() { kin.closeBooks(control, token) })
 						go func() {
-							_ = child.Wait()
-							_ = writeProcessJSON(filepath.Join(filepath.Dir(socket), "result.json"), processResult{ExitCode: ExitCode(child.ProcessState), PID: child.Process.Pid, StartedAt: began, StoppedAt: Now()})
+							code := <-kin.ended // the family collects the worker; exec's Wait must not
+							result := processResult{ExitCode: code, PID: child.Process.Pid, StartedAt: began, StoppedAt: Now()}
+							for writeProcessJSON(filepath.Join(control, "result.json"), result) != nil {
+								time.Sleep(200 * time.Millisecond) // a full disk; ajx waits for this file
+							}
 						}()
 					}
 					// The owner must not keep the worker's output pipe open.
@@ -986,8 +1029,15 @@ func serveRecordedProcess(socket, token string, argv []string) {
 		c.Close()
 		if stopNow {
 			idle.Stop()
-			stop()
-			return
+			ask := familyAsk
+			if seconds, err := strconv.ParseFloat(req["ask"], 64); err == nil && seconds > 0 {
+				ask = min(time.Duration(seconds*float64(time.Second)), familyAskAtLimit)
+			}
+			if kin.end(ask) {
+				kin.mu.Lock() // watch can come to the same end: one of them writes
+				kin.closeBooks(control, token)
+			}
+			// Something could not be ended: stay reachable, so the next run can try again.
 		}
 	}
 }
@@ -1037,7 +1087,7 @@ func runRecordedStreaming(ctx context.Context, path string, argv []string, cwd, 
 		if !launched {
 			// No child can act: retain that positive evidence even if creating
 			// capture files or spawning the owner failed.
-			rec.Stopped = true
+			rec.Stopped, rec.Descendants = true, "none"
 			retErr = errors.Join(retErr, writeProcessJSON(path, rec))
 			_ = os.Remove(dir)
 		} else if !keepOwner {
@@ -1075,7 +1125,7 @@ func runRecordedStreaming(ctx context.Context, path string, argv []string, cwd, 
 	if env == nil {
 		env = Environ()
 	}
-	cmd.Env = append(EnvList(env), processGuardEnv+"=1")
+	cmd.Env = append(EnvList(env), processGuardEnv+"="+guardMode)
 	cmd.Stdout, cmd.Stderr = pw, errFile
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
 	var stdin io.WriteCloser
@@ -1161,7 +1211,11 @@ wait:
 		if interrupted || timedOut {
 			result["exit_code"], result["timed_out"] = int64(-int(syscall.SIGKILL)), timedOut
 		}
-		lost = StopRecordedProcess(path)
+		ask := familyAsk
+		if timedOut {
+			ask = familyAskAtLimit
+		}
+		lost = stopRecordedProcess(path, ask)
 		if lost != nil && interrupted && !granted {
 			lost = errors.Join(ErrInterrupted, lost)
 		}

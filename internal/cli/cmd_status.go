@@ -435,8 +435,8 @@ func statusDoc(path string, tail *int) (int, util.M, error) {
 		}
 		confirmed := row.teardown == "ok" && row.stages["teardown"] == "done" &&
 			row.stages["execute"] != "running" &&
-			(row.stages["execute"] != "interrupted" || util.Get(row.state, "worker_cleanup", "confirmed") == true)
-		if util.Get(row.state, "worker_cleanup", "confirmed") == false {
+			(row.stages["execute"] != "interrupted" || util.WorkerSettled(row.state))
+		if util.WorkerMayRun(row.state) {
 			confirmed = false
 		}
 		if util.Truthy(row.state["environment"]) && util.Get(row.state, "environment_cleanup", "confirmed") != true {

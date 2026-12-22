@@ -133,8 +133,8 @@ not establish which startup files the worker actually opened.
 AWS-related harness settings, without their values. See
 [the briefing reference](briefing.md) for interpreting inherited configuration.
 
-The native CLI's `execute.process.json` has a different purpose: safely
-identifying and stopping an owned process group during recovery.
+`execute.process.json` has a different purpose: safely identifying and
+stopping the worker and every process it started, also during recovery.
 
 | Field in `execute.process.json` | Meaning |
 |---|---|
@@ -143,9 +143,11 @@ identifying and stopping an owned process group during recovery.
 | `host` | Host where the process was launched |
 | `token`, `socket` | Private control authentication token and endpoint |
 | `stopped` | Whether the launcher recorded that the owned process group stopped |
+| `descendants` | `none`: the system itself said that no process of the worker is left; `unproven`: AJX cannot say that |
+| `left` | Processes of the worker that AJX saw still running and does not end itself (macOS) |
 
 Keep this file private and unchanged; it is not a command trace or a public
-report. It may be absent for older runs, the Python launcher, or a harness that
+report. It may be absent for older runs, or a harness that
 never launched a tracked process. Use `state.execute.worker_pid` when available
 for the task process, and `state.execute` for its timing, exit and stop reason.
 Do not signal a process based only on a copied or old PID; use AJX's recovery
@@ -183,8 +185,11 @@ jq '{paths, archived, worker_cleanup, teardown, environment_cleanup,
 
 The cleanup records answer different questions:
 
-- `worker_cleanup.confirmed` records whether the native runner confirmed no
-  owned worker remains.
+- `worker_cleanup.confirmed` is `true` only when the system itself says that
+  no process of the worker is left. `status: "stopped_unproven"` means that the
+  worker's own process group has ended and nothing more can be proven (always so
+  on macOS); `reason` names the processes AJX saw still running, and the attempt
+  goes on. `status: "unconfirmed"` means one may still run.
 - `teardown.status` summarizes the configured commands that clean up task
   resources; details are in `teardown.json`.
 - `environment_cleanup.confirmed` records explicit backend release
