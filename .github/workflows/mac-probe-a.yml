@@ -1,0 +1,238 @@
+name: Mac probe A (reads only, never merged)
+on:
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  probe:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, macos-15-intel, macos-14, macos-26]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    steps:
+      - name: What the kernel says about processes
+        timeout-minutes: 4
+        shell: bash
+        run: |
+          cat > "$RUNNER_TEMP/probe_a.py" <<'P'
+          """Probe A: what macOS says about processes. It only reads. It sends no signal to any process, not even
+          to its own: everything it starts ends by itself."""
+          import ctypes, os, plistlib, pwd, stat, struct, subprocess, sys, tempfile, time
+          from collections import Counter
+
+          lib = ctypes.CDLL("/usr/lib/libproc.dylib", use_errno=True)
+          lib.proc_pidinfo.argtypes = [ctypes.c_int, ctypes.c_int, ctypes.c_uint64, ctypes.c_void_p, ctypes.c_int]
+          KEYS = ("unique", "parent_unique", "version", "orig_parent_version")
+          failed = []
+
+
+          def info(pid, flavor, size, arg=0):
+              buf = ctypes.create_string_buffer(size)
+              n = lib.proc_pidinfo(pid, flavor, arg, buf, size)
+              return buf.raw if n == size else None
+
+
+          def rd(pid, arg=0):
+              raw = info(pid, 17, 56, arg)
+              return dict(zip(KEYS, struct.unpack("<16xQQii16x", raw))) if raw else None
+
+
+          def say(name, value):
+              print(f"FACT  {name}: {value}", flush=True)
+
+
+          def check(name, ok, *seen, key=True):
+              print(f"{'ok   ' if ok else 'WRONG'} {name}: {' | '.join(map(str, seen))}", flush=True)
+              if not ok and key:
+                  failed.append(name)
+
+
+          def listed():
+              size = 16384
+              pids = (ctypes.c_int * size)()
+              n = lib.proc_listallpids(pids, ctypes.sizeof(pids))
+              return list(pids[:n])
+
+
+          def section(name, body):
+              print(f"\n== {name}", flush=True)
+              try:
+                  body()
+              except Exception as exc:  # one part that cannot run must not hide the others
+                  check(f"{name} could run", False, type(exc).__name__, exc)
+
+
+          me, launchd = rd(os.getpid()), rd(1)
+          here = tempfile.mkdtemp()
+
+
+          def system():
+              say("macOS", " ".join(subprocess.run(["sw_vers"], capture_output=True, text=True).stdout.split()))
+              say("kernel", " ".join(os.uname()[2:]))
+              say("me", me); say("pid 1", launchd); say("pid 0", rd(0))
+              pid, chain = os.getppid(), []
+              while pid > 0 and len(chain) < 12:
+                  raw = info(pid, 13, 64)  # PROC_PIDT_SHORTBSDINFO: pid, ppid, pgid, status, name[16], flags, uids
+                  if not raw:
+                      break
+                  chain.append((pid, raw[16:32].split(b"\0")[0].decode("utf-8", "replace"), rd(pid)))
+                  pid = struct.unpack_from("<I", raw, 4)[0]
+              for one in chain:
+                  say("above me", one)
+              check("my own four numbers are filled", all(me.values()), me)
+              parent = rd(os.getppid())
+              check("my fourth field is not 0", me["orig_parent_version"] != 0, me["orig_parent_version"], "parent now", parent)
+              say("signal by version, looked up only", hasattr(lib, "proc_signal_with_audittoken"))
+              mode = os.stat("/bin/ps")
+              say("/bin/ps", f"owner {mode.st_uid}, setuid {bool(mode.st_mode & stat.S_ISUID)}")
+
+
+          def forked(child):
+              pid = os.fork()
+              if pid == 0:
+                  try:
+                      child()
+                  finally:
+                      os._exit(0)
+              return pid
+
+
+          def fork():
+              pid = forked(lambda: time.sleep(1))
+              got = rd(pid)
+              check("fork: fourth field is my version", got["orig_parent_version"] == me["version"], got, "me", me)
+              check("fork: parent number is mine", got["parent_unique"] == me["unique"])
+              check("fork: the child is younger", got["unique"] > me["unique"])
+              os.waitpid(pid, 0)
+              pid = forked(lambda: (os.setsid(), time.sleep(1)))
+              time.sleep(0.3)
+              check("setsid: fourth field stays", rd(pid)["orig_parent_version"] == me["version"], rd(pid), "session", os.getsid(pid))
+              os.waitpid(pid, 0)
+              pid = forked(lambda: (time.sleep(0.6), os.execv("/bin/sleep", ["sleep", "1"])))
+              before = rd(pid); time.sleep(1); after = rd(pid)
+              check("exec: same process number", before["unique"] == after["unique"], before, after)
+              check("exec: a new version", before["version"] != after["version"])
+              check("exec: fourth field stays", after["orig_parent_version"] == me["version"])
+              check("exec: parent number stays while the parent lives", after["parent_unique"] == me["unique"])
+              os.waitpid(pid, 0)
+              pid = os.posix_spawn("/bin/sleep", ["sleep", "1"], os.environ)
+              got = rd(pid)
+              check("posix_spawn: fourth field is my version", got["orig_parent_version"] == me["version"], got)
+              os.waitpid(pid, 0)
+              check("my own version did not change", rd(os.getpid()) == me)
+
+
+          def orphan():
+              up, down = os.pipe(), os.pipe()
+
+              def middle():
+                  def lower():
+                      os.setsid()
+                      while os.getppid() != 1:
+                          time.sleep(0.01)
+                      time.sleep(1)
+                      os.execv("/bin/sleep", ["sleep", "3"])
+                  os.write(up[1], str(forked(lower)).encode())
+                  os.read(down[0], 1)
+              mid = forked(middle)
+              low = int(os.read(up[0], 20)); m, first = rd(mid), rd(low)
+              os.write(down[1], b"x"); time.sleep(0.3)
+              dead, dead_asked = rd(mid), rd(mid, 1)
+              say("a process that ended and is not collected", f"plain {dead}, asked for {dead_asked}, in the list {mid in listed()}")
+              check("ended, not collected: still shows its version when asked", bool(dead_asked) and dead_asked["version"] == m["version"], key=False)
+              os.waitpid(mid, 0); time.sleep(0.2)
+              second = rd(low); time.sleep(1.2); third = rd(low)
+              check("orphan: fourth field is the ended parent's version", first["orig_parent_version"] == second["orig_parent_version"] == m["version"], first, second, "middle", m)
+              check("orphan: parent number stays without an exec", second["parent_unique"] == m["unique"], key=False)
+              check("orphan after exec: fourth field still the ended parent's version", third["orig_parent_version"] == m["version"], third)
+              say("orphan after exec: parent number is now", f"{third['parent_unique']} (middle was {m['unique']}, launchd is {launchd['unique']})")
+
+
+          def shells():
+              for shell in ("/bin/zsh", "/bin/bash", "/bin/sh"):
+                  for line in ("nohup sleep 3 >/dev/null 2>&1 & echo $!; sleep 0.5; true", "(nohup sleep 3 >/dev/null 2>&1 & echo $!); sleep 0.5; true"):
+                      p = subprocess.Popen([shell, "-c", line], stdout=subprocess.PIPE, text=True, start_new_session=True)
+                      pid = int(p.stdout.readline()); time.sleep(0.2); s = rd(p.pid); p.wait(); time.sleep(0.2); got = rd(pid)
+                      direct = not line.startswith("(")
+                      if direct:
+                          check(f"{shell} &: the server names the shell", got["orig_parent_version"] == s["version"], got, "shell", s)
+                      else:
+                          say(f"{shell} ( & ): names a subshell in between", f"{got}, shell {s}")
+                      say(f"{shell}: today's number after the shell ended", f"{got['parent_unique']}, shell was {s['unique']}")
+                      p.stdout.close()
+
+
+          def strangers():
+              label, out = f"ajx.probe.{os.getpid()}", here + "/service.pid"
+              job = here + "/job.plist"
+              with open(job, "wb") as f:
+                  plistlib.dump({"Label": label, "ProgramArguments": ["/bin/sh", "-c", f"echo $$ > {out}; sleep 4"], "RunAtLoad": True}, f)
+              for domain in (f"gui/{os.getuid()}", f"user/{os.getuid()}"):
+                  r = subprocess.run(["launchctl", "bootstrap", domain, job], capture_output=True, text=True)
+                  say(f"launchctl bootstrap {domain}", (r.returncode, r.stderr.strip()[:120]))
+                  if r.returncode == 0:
+                      break
+              time.sleep(1.5)
+              if os.path.exists(out):
+                  got = rd(int(open(out).read()))
+                  check("a launchd service: fourth field is not mine", got["orig_parent_version"] not in (me["version"],), got)
+                  check("a launchd service: fourth field is launchd's version", got["orig_parent_version"] == launchd["version"], launchd, key=False)
+                  time.sleep(4)
+                  subprocess.run(["launchctl", "bootout", f"{domain}/{label}"], capture_output=True)  # its process has ended by itself
+              else:
+                  say("a launchd service", "did not start here")
+              app = here + "/Probe.app/Contents"
+              os.makedirs(app + "/MacOS")
+              with open(app + "/Info.plist", "wb") as f:
+                  plistlib.dump({"CFBundleExecutable": "Probe", "CFBundleIdentifier": label + ".app", "CFBundlePackageType": "APPL", "LSBackgroundOnly": True}, f)
+              with open(app + "/MacOS/Probe", "w") as f:
+                  f.write(f"#!/bin/sh\necho $$ > {here}/app.pid\nsleep 4\n")
+              os.chmod(app + "/MacOS/Probe", 0o755)
+              r = subprocess.run(["open", "-g", here + "/Probe.app"], capture_output=True, text=True, timeout=30)
+              time.sleep(2)
+              if os.path.exists(here + "/app.pid") and (got := rd(int(open(here + "/app.pid").read()))):
+                  check("open: fourth field is not mine", got["orig_parent_version"] != me["version"], got)
+              else:
+                  say("open", f"did not start here: {r.returncode} {r.stderr.strip()[:160]}")
+              p = subprocess.Popen(["sudo", "-n", "/bin/sleep", "2"], stderr=subprocess.PIPE)
+              time.sleep(0.8)
+              raw = info(p.pid, 13, 64)
+              say("a sudo child", f"{rd(p.pid)}, users {struct.unpack_from('<6I', raw, 36) if raw else None} (uid gid ruid rgid svuid svgid), mine {os.getuid()}")
+              p.wait(); p.stderr.close()
+
+
+          def whole_list():
+              pids = listed(); rows = {pid: rd(pid) for pid in pids}
+              readable = {pid: row for pid, row in rows.items() if row}
+              say("list", f"{len(pids)} processes, {len(readable)} readable, pid 0 at place {pids.index(0) + 1 if 0 in pids else None}, pid 1 at {pids.index(1) + 1 if 1 in pids else None}")
+              check("pid 0 is in the list, all its numbers 0", 0 in pids and not any(rows[0].values()), rows.get(0), key=False)
+              ids = Counter(r["unique"] for r in readable.values()); versions = Counter(r["version"] for r in readable.values())
+              check("no process number twice", max(ids.values()) == 1)
+              check("no version twice", max(versions.values()) == 1, versions.most_common(2))
+              zero = [pid for pid, r in readable.items() if r["orig_parent_version"] == 0]
+              say("fourth field 0", f"{len(zero)} processes: {zero[:20]}")
+              say("started by launchd by the fourth field", sum(r["orig_parent_version"] == launchd["version"] for r in readable.values()))
+              known = {r["version"] for r in readable.values()}
+              say("fourth field names a living process", f"{sum(r['orig_parent_version'] in known for r in readable.values())} of {len(readable)}")
+              other = [pid for pid, row in readable.items() if (raw := info(pid, 13, 64)) and struct.unpack_from("<I", raw, 36)[0] != os.getuid()]
+              say("processes of other users that can be read", len(other))
+              mine = [pid for pid, r in readable.items() if r["orig_parent_version"] == me["version"]]
+              check("nobody else names me as parent", not mine, mine)
+
+
+          def counter():
+              boot = struct.unpack("<q", subprocess.run([sys.executable, "-c", "import ctypes,sys;b=ctypes.create_string_buffer(16);n=ctypes.c_size_t(16);"
+                                   "ctypes.CDLL(None).sysctlbyname(b'kern.boottime',b,ctypes.byref(n),None,0);sys.stdout.buffer.write(b.raw[:8])"], capture_output=True).stdout)[0]
+              pid = forked(lambda: time.sleep(0.2)); now = rd(pid); os.waitpid(pid, 0); up = time.time() - boot
+              say("version counter", f"{now['version']} after {up:.0f} s up: {now['version'] / up:.1f} per second, {2**32 / max(now['version'] / up, 1e-9) / 86400:.0f} days to come round")
+
+
+          for name, body in (("system", system), ("fork, setsid, exec, spawn", fork), ("orphan", orphan), ("shells", shells), ("strangers", strangers),
+                             ("the whole list", whole_list), ("counter", counter)):
+              section(name, body)
+          print("\nRESULT", "WRONG: " + ", ".join(failed) if failed else "the fourth field holds", flush=True)
+          sys.exit(bool(failed))
+          P
+          python3 "$RUNNER_TEMP/probe_a.py"
