@@ -5,6 +5,7 @@ import os
 import shlex
 import shutil
 import signal
+import subprocess
 import sys
 import tempfile
 import time
@@ -897,6 +898,7 @@ class ContainerTeardownStopTests(unittest.TestCase):
             return mock.patch.object(run, name, side_effect=press_first)
 
         places = {
+            "before the stop is answered": lambda run: pressing(run, "_answer_stop"),
             "as the clean-up begins": lambda run: pressing(run, "mark", lambda stage, status: status == "interrupted"),
             "before the removal": lambda run: pressing(run, "mark", lambda stage, status: (stage, status) == ("release", "running")),
             "between two steps": lambda run: pressing(run, "save"),
@@ -925,7 +927,55 @@ class ContainerTeardownStopTests(unittest.TestCase):
                 released.assert_called_once()
                 self.assertTrue(run._released(), run.state["environment_cleanup"])
                 self.assertIn(f"container {self.NAME} is removed", "\n".join(logs))
-                self.assertIsNone(run._gate)
+
+    def test_a_burst_of_signals_does_not_lose_the_container(self):
+        """Every further one lands as early as it can: at the next step Python takes."""
+        for tries in range(20):
+            with self.subTest(tries), tempfile.TemporaryDirectory() as tmp:
+                run, logs = self.in_box(trial_at(tmp))
+                command = run._command
+
+                def burst(cmd, ctx, *args):
+                    if run.status("teardown") != "running":
+                        return command(cmd, ctx, *args)
+                    run.state["environment"]["name"] = self.NAME
+                    self.presses = subprocess.Popen(["/bin/sh", "-c", f"sleep 0.1; for n in 1 2 3 4 5; do kill -INT {os.getpid()}; done"])
+                    time.sleep(10)
+                    self.fail("the signal did not cut the teardown")
+
+                with mock.patch.object(run, "_command", side_effect=burst), \
+                        mock.patch.object(run.runner, "release", return_value=dict(self.REMOVED)) as released, \
+                        self.assertRaises(KeyboardInterrupt):
+                    run.go()
+                self.presses.wait(10)
+                released.assert_called_once()
+                self.assertIn(f"container {self.NAME} is removed", "\n".join(logs))
+
+    def test_a_stop_that_python_drops_does_not_make_the_next_one_deaf(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            run, _ = self.in_box(trial_at(tmp))
+            command = run._command
+
+            class Dropper:
+                def __del__(self):
+                    os.kill(os.getpid(), signal.SIGINT)  # "Exception ignored in"
+                    len("")
+
+            def dropped(cmd, ctx, *args):
+                if run.status("teardown") != "running":
+                    return command(cmd, ctx, *args)
+                run.state["environment"]["name"] = self.NAME
+                with mock.patch.object(sys, "unraisablehook", lambda *_: None):
+                    Dropper()
+                os.kill(os.getpid(), signal.SIGINT)
+                time.sleep(5)
+                self.fail("the second signal was not raised")
+
+            with mock.patch.object(run, "_command", side_effect=dropped), \
+                    mock.patch.object(run.runner, "release", return_value=dict(self.REMOVED)), \
+                    self.assertRaises(KeyboardInterrupt):
+                run.go()
+            self.assertTrue(run._released())
 
     def test_a_further_signal_still_cuts_a_clean_up_step_that_runs(self):
         with tempfile.TemporaryDirectory() as tmp:
