@@ -803,6 +803,9 @@ class BrokenTrialFileTest(DemoCase):
         snap = console.snapshot(self.trial)
         self.assertEqual((snap["process"]["state"], snap["output"]["dir"]), ("idle", str(out)))  # still in view after it
         self.assertIsNone(snap["locks"]["settings"])  # and the page lets the person repair the file
+        with mock.patch.object(console, "_run_cli", return_value={"exit_code": 0, "output": ""}) as cli:
+            console.export(self.trial, "user", "demo-r1")
+        self.assertEqual(cli.call_args[0][0][:2], ["export", str(out)])
 
     def test_the_run_is_seen_and_stopped_whatever_the_trial_file_says(self):
         self._check_every_break()

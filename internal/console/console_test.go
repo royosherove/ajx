@@ -1955,6 +1955,9 @@ func TestARunIsSeenAndStoppedWhateverTheTrialFileSays(t *testing.T) {
 			} else if util.Get(s, "locks", "settings") != nil {
 				t.Fatal("the page does not let the person repair the file")
 			}
+			if res, err := exportRun(d.trial, "user", "demo-r1"); err != nil || len(util.List(res["files"])) != 3 {
+				t.Fatalf("export: %v %v", res, err)
+			}
 		})
 	}
 }

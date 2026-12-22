@@ -1963,7 +1963,7 @@ def rebuild_reports(trial, actor, on_launch=None):
 
 
 def export(trial, actor, run_id):
-    trial = trial_file(trial)
+    trial = trial_file(trial, gone_ok=True)
     spec, _ = load(trial)
     out = output_dir(trial, spec)
     if not re.fullmatch(r"[a-z0-9][a-z0-9._-]*-r\d+", str(run_id)):

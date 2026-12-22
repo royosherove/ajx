@@ -362,7 +362,7 @@ func rebuildReports(trial, actor string, launched onLaunch) (M, error) {
 }
 
 func exportRun(trial, actor string, runID any) (M, error) {
-	trial, err := TrialFile(trial)
+	trial, err := watchedTrial(trial)
 	if err != nil {
 		return nil, err
 	}
