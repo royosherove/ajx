@@ -2,6 +2,7 @@ package runner
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -95,6 +96,10 @@ func inspectMatrix(sp M, o MatrixOpts) (*matrixInspection, error) {
 		}
 	}
 	parallel := util.Int(trial["parallel"], 1)
+	// Cleanup of recorded attempts is not held up by a report file.
+	if found := render.ForeignFiles(out, util.S(util.Get(sp, "task", "prompt_sha256"))); !recovery && len(found) > 0 {
+		return nil, &render.ForeignError{Paths: found}
+	}
 	metaV, err := ReadJSON(filepath.Join(out, "matrix-plan.json"), nil)
 	if err != nil {
 		return nil, err
@@ -249,8 +254,13 @@ func runMatrixLocked(ctx context.Context, sp M, o MatrixOpts) (M, error) {
 		saved := filepath.Join(out, "task-prompt.md")
 		tmp, err := os.CreateTemp(out, ".task-prompt-*")
 		if err == nil {
-			tmp.Close()
-			if err = copyFile(util.S(task["prompt_path"]), tmp.Name(), nil); err == nil {
+			// The text the worker gets and the plan's hash names, not what the file may hold by now.
+			_, err = tmp.WriteString(util.S(task["prompt_text"]))
+			// As open to others as the prompt itself, never more.
+			if info, statErr := os.Stat(util.S(task["prompt_path"])); statErr == nil {
+				err = errors.Join(err, tmp.Chmod(info.Mode().Perm()))
+			}
+			if err = errors.Join(err, tmp.Close()); err == nil {
 				err = os.Rename(tmp.Name(), saved)
 			}
 			if err != nil {
