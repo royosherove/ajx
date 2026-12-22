@@ -238,8 +238,11 @@ class EnvironmentLifecycleTests(unittest.TestCase):
                 spec, run, source = self.copied_auth_run(tmp)
                 interruption = KeyboardInterrupt("synthetic user interruption")
                 target, method = (run, "_command") if stage == "prepare" else (run.harness, "execute")
-                with mock.patch.object(target, method,
-                                       side_effect=self.interrupt_with_evidence(run, source, interruption)):
+                interrupt, command = self.interrupt_with_evidence(run, source, interruption), run._command
+                if stage == "prepare":  # the stop cuts the [[setup]] command; the teardown command runs
+                    setup, interrupt_setup = run.spec["setup"][0], interrupt
+                    interrupt = lambda cmd, ctx: (interrupt_setup if cmd is setup else command)(cmd, ctx)  # noqa: E731
+                with mock.patch.object(target, method, side_effect=interrupt):
                     with self.assertRaises(KeyboardInterrupt) as raised:
                         run.go(keep_workspace=True)
                 self.assertIs(raised.exception, interruption)
@@ -247,8 +250,7 @@ class EnvironmentLifecycleTests(unittest.TestCase):
                 self.assertIsNone(run.status("archive"))
                 self.assertNotIn("archived", run.state)
                 self.assertTrue(run.state["environment_cleanup"]["confirmed"])
-                if stage == "execute":
-                    self.assertTrue(run.done("teardown"), run.state)
+                self.assertTrue(run.done("teardown"), run.state)
                 self.assertEqual(run.state["interruption_cleanup"]["steps"]["credentials"]["status"], "done")
                 self.assertTrue(all(Path(path).is_dir() for path in run.state["paths"].values()))
                 self.assert_purged_evidence(run.state["paths"], source)
@@ -746,6 +748,50 @@ class EnvironmentLifecycleTests(unittest.TestCase):
             self.assertEqual(again.state["paths"], original_paths)
             self.assertEqual(sentinel.read_text(), "preserve the failed attempt")
 
+    def test_killed_setup_and_a_rerun_that_keeps_the_workspace_leaves_no_copied_login(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            spec, run, source = self.interrupted_prepare(tmp)
+            again = runner.Run(spec, spec["cells"][0], 1, lambda _: None)
+            again.go(keep_workspace=True)
+            self.assertEqual((again.state["teardown"]["status"], again.status("archive")), ("ok", None))
+            self.assertIs(again.state["environment_cleanup"]["confirmed"], True)
+            self.assertTrue(source.is_file())
+            self.assertTrue(Path(again.state["paths"]["workspace"]).is_dir())
+            self.assertFalse((Path(again.state["paths"]["config_dir"]) / "auth.json").exists())
+
+    def test_teardown_cut_after_its_last_command_passed_is_not_repeated(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            spec = trial_at(tmp, setup="exit 9")
+            count = Path(tmp) / "teardowns"
+            spec["teardown"][0].update(run=f"echo x >> {shlex.quote(str(count))}", location="host")
+            run = runner.Run(spec, spec["cells"][0], 1, lambda _: None)
+            with mock.patch.object(run, "_harness_facts", side_effect=KeyboardInterrupt("synthetic Ctrl-C")):
+                with self.assertRaises(KeyboardInterrupt):
+                    run.go()
+            self.assertEqual((run.status("teardown"), run.state["teardown"]["status"]), ("interrupted", "ok"))
+            again = runner.Run(spec, spec["cells"][0], 1, lambda _: None)
+            again.go()
+            self.assertEqual((again.status("teardown"), again.status("archive"), count.read_text()), ("done", "done", "x\n"))
+
+    def test_failed_setup_keeps_the_environment_until_its_teardown_worked(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            spec, run, source = self.copied_auth_run(tmp)
+            spec["setup"][0]["run"] = 'test -f "$HOME/../"*/auth.json && exit 9'
+            spec["teardown"][0]["run"] = f"test -f {shlex.quote(tmp)}/fixed"
+            run.go()
+            self.assertEqual(read_json(run.run_dir / "setup.json")[0]["exit_code"], 9)  # the copied login was there
+            self.assertFalse((Path(run.state["paths"]["config_dir"]) / "auth.json").exists())
+            self.assertTrue(source.is_file())
+            self.assertEqual((run.status("prepare"), run.state["teardown"]["status"]), ("error", "failed"))
+            self.assertEqual(run.state["environment_cleanup"]["status"], "deferred_teardown")
+            self.assertTrue(Path(run.state["paths"]["workspace"]).is_dir())
+            (Path(tmp) / "fixed").touch()
+            again = runner.Run(spec, spec["cells"][0], 1, lambda _: None)
+            with mock.patch.object(EnvironmentProbe, "execute", side_effect=AssertionError("worker must not start")):
+                again.go()
+            self.assertEqual((again.state["teardown"]["status"], again.status("archive")), ("ok", "done"))
+            self.assertIs(again.state["environment_cleanup"]["confirmed"], True)
+
     def test_fixture_symlink_is_rejected_without_reading_target(self):
         with tempfile.TemporaryDirectory() as tmp:
             spec = trial_at(tmp)
@@ -856,6 +902,23 @@ class ContainerTeardownStopTests(unittest.TestCase):
             teardown.assert_not_called()
             self.assertTrue(again._container_owed())
             self.assertIn(f"docker rm -f {self.NAME}", "\n".join(logs))
+
+    def test_a_teardown_cut_after_a_failed_setup_removes_the_container_and_is_not_repeated(self):
+        for first in (self.REMOVED, self.KEPT):  # removed at once, or by the rerun (or by hand before it)
+            with self.subTest(first=first), tempfile.TemporaryDirectory() as tmp:
+                spec = trial_at(tmp)
+                spec["setup"][0]["run"] = "exit 9"
+                run, _ = self.in_box(spec)
+                self.assertEqual(self.cut(run, [dict(first)]), 1)
+                self.assertEqual((run.status("teardown"), run.status("execute")), ("interrupted", None))
+                self.assertEqual(run._released(), first["confirmed"])
+                again, _ = self.in_box(spec)
+                with mock.patch.object(again, "stage_teardown") as teardown, \
+                        mock.patch.object(again.runner, "release", return_value=dict(self.REMOVED)):
+                    again.go()
+                teardown.assert_not_called()
+                self.assertEqual(again.state["teardown"]["status"], "unfinished")
+                self.assertTrue(again.done("archive"), again.state)
 
     def test_a_further_signal_does_not_cut_the_removal(self):
         with tempfile.TemporaryDirectory() as tmp:

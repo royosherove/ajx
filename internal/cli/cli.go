@@ -45,7 +45,9 @@ Commands:
   results <trial.toml|matrix-dir>  what to deliver: per run the verified outcome, cleanup, report state, top asks
   compare <before> <after>         after a product change: which asks are gone, still there or new, and the
                                    measured change; each side is a run folder or a trial; no model call
-  report <trial.toml> [--no-synthesis]   re-render run reports and the matrix report
+  report <trial.toml> [--no-synthesis | --new-synthesis]   rebuild the report pages from saved files; calls the
+                                   reporter model once (paid) only when two or more runs have asks and these
+                                   changed since the kept synthesis, or with --new-synthesis
   export <trial.toml|matrix-dir> --run ID [--dest DIR] [--force]   shareable copy of one run: report.html,
                                    journey.html, asks.md with the worker's directories relabeled
   export <trial.toml|matrix-dir> --run ID --ask ASK-001 --format issue   one ask as Markdown text to paste
@@ -67,6 +69,9 @@ Trial syntax: ajx docs trial   |   Checks: ajx docs checks
 Public quickstart: https://ajx.dev/agents/
 CLI and JSON reference: https://github.com/royosherove/ajx/blob/main/docs/GO-CLI.md
 `
+
+// noSynthesisRun is the help of --no-synthesis for the commands that run a trial.
+const noSynthesisRun = "no synthesis at the end. Without this, one more reporter model call groups the asks when two or more runs have asks and no kept synthesis fits them. The calls that narrate each run and extract its asks are made either way"
 
 // ConsoleActions are the console subcommands; anything else after
 // `ajx console` is a trial (`ajx console trials/x` opens it).
@@ -155,7 +160,7 @@ func BuildParser() *Parser {
 	s.Opt("--stages", "", "")
 	s.Flag("--dry-run", "start no worker: print the matrix plan as JSON and save it as matrix-plan.json in the trial's output folder")
 	s.Flag("--keep-workspace", "")
-	s.Flag("--no-synthesis", "")
+	s.Flag("--no-synthesis", noSynthesisRun)
 	s.Opt("--expect-plan", "SHA", "refuse to start unless the trial still matches this approved plan id (set by `ajx console`)")
 	jsonFlag(s, "the final summary (progress lines go to stderr)")
 
@@ -174,8 +179,13 @@ func BuildParser() *Parser {
 	jsonFlag(s, "the comparison")
 
 	s = on(sub.Add("report", ""), cmdReport)
+	s.Description = "Rebuild the run pages and the matrix report from saved files. No worker runs. When two or more runs have asks, the matrix report groups them (the synthesis). That is one paid call to the reporter model the first time; the answer is kept, and later reports use it without a call. A new call is made only when the runs, their asks, the [reporter] settings or the prompt changed, when the last call failed, or with --new-synthesis."
 	s.Pos("trial", "")
-	s.Flag("--no-synthesis", "")
+	synthesis := s.MutexGroup(false)
+	synthesis.Add(s, &Arg{Flags: []string{"--no-synthesis"}, Kind: StoreTrue, Default: false,
+		Help: "never call a model: leave the synthesis out of the matrix report (a kept one stays saved for a later report)"})
+	synthesis.Add(s, &Arg{Flags: []string{"--new-synthesis"}, Kind: StoreTrue, Default: false,
+		Help: "make one reporter model call for a new synthesis even when nothing changed; if it fails, a kept one that is still current is used"})
 	jsonFlag(s, "the rendered files")
 
 	s = on(sub.Add("export", ""), cmdExport)
@@ -254,7 +264,7 @@ func BuildParser() *Parser {
 	s.Flag("--allow-reuse", "resume an output folder that already holds attempts")
 	s.IntOpt("--timeout-grace", "S", "after a cancel signal, seconds to wait for cleanup before writing the result and exiting (default: wait)", nil)
 	s.Opt("--cells", "", "only these cells (or model groups)")
-	s.Flag("--no-synthesis", "skip the model-written matrix synthesis")
+	s.Flag("--no-synthesis", noSynthesisRun)
 	s.Flag("--skip-doctor", "do not stop when doctor reports problems (still recorded)")
 
 	on(sub.Add("version", "print the AJX version, build and skill fingerprint"), cmdVersion).Flag("--json", "")
@@ -340,7 +350,7 @@ func ExitCode(err error) (int, string, string) {
 	case errors.As(err, &pr):
 		return 1, "cleanup_unconfirmed", "cleanup unconfirmed: " + pr.Error()
 	case util.Interrupted(err):
-		return 130, "interrupted", "ajx: interrupted. Captured evidence is kept; rerun the same command to finish the remaining stages. A rerun does not repeat a cleanup that was interrupted: `ajx status` shows it."
+		return 130, "interrupted", "ajx: interrupted. Captured evidence is kept; rerun the same command to finish the remaining stages. A rerun repeats an interrupted cleanup only when the worker never started: `ajx status` shows it."
 	}
 	return 1, "error", "ajx: error: " + err.Error()
 }

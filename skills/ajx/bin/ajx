@@ -10,7 +10,9 @@ Commands:
   validate <trial.toml>            check the trial file, print the run plan, prompt hash and env warnings
   run <trial.toml> [--cells a,b] [--runs a-r1,b-r2] [--stages s1,s2] [--dry-run] [--keep-workspace] [--no-synthesis]
   status <trial.toml|matrix-dir> [--tail N]   per-run stage table; --tail adds each executing worker's last N events
-  report <trial.toml> [--no-synthesis]   re-render run reports and the matrix report
+  report <trial.toml> [--no-synthesis | --new-synthesis]   rebuild the report pages from saved files; calls the
+                                   reporter model once (paid) only when two or more runs have asks and these
+                                   changed since the kept synthesis, or with --new-synthesis
   export <trial.toml|matrix-dir> --run ID [--dest DIR] [--force]   shareable copy of one run: report.html,
                                    journey.html, asks.md with the worker's directories relabeled
   export <trial.toml|matrix-dir> --run ID --ask ASK-001 --format issue   one ask as Markdown text to paste
@@ -760,7 +762,8 @@ def cmd_status(args):
                 cleanup.append(f"{d.name}: {render.teardown_problem(td, st)}; see {d / 'teardown.json'}")
                 redo = redo or not render.teardown_gone(st) and not render.left_container(st, d.name)  # that line has the command
             marks.append(mark)
-            bad += v == "error" or (s == "teardown" and mark in TEARDOWN_MARKS.values())
+            # an interrupted prepare: the worker never ran
+            bad += v == "error" or (s, v) == ("prepare", "interrupted") or (s == "teardown" and mark in TEARDOWN_MARKS.values())
         # an interruption was cleaned up, and the report still waits for a run
         stages = {name: (rec or {}).get("status") for name, rec in st["stages"].items()}
         waits = (st.get("interruption_cleanup") and stages.get("execute") and stages.get("render") != "done"
@@ -786,7 +789,7 @@ def cmd_status(args):
     if cleanup and not redo:
         print("Resources the task created may still exist: check for them by hand.")
     elif cleanup:
-        print("Resources the task created may still exist. A plain rerun does not repeat this cleanup. After fixing the cause: "
+        print("Resources the task created may still exist. A plain rerun repeats this cleanup only when the worker never started. After fixing the cause: "
               "ajx run <trial> --runs <attempt> --stages teardown,render "
               "(with an environment profile: --stages teardown,release,render,archive)")
     tail = getattr(args, "tail", None) or 0   # `run` calls cmd_status without the option
@@ -975,12 +978,26 @@ def _fail(message):
 
 
 def cmd_report(args):
+    return _with_signals(_report, args)  # a stop also ends the reporter call
+
+
+def _report(args):
     spec = specmod.load(args.trial)
     out = Path(spec["trial"]["output_dir"])
-    for d in sorted((out / "runs").iterdir()) if (out / "runs").exists() else []:
-        if (d / "run.json").exists():
-            render.run_report(d)
-    render.matrix_report(spec, synthesize=not args.no_synthesis)
+
+    def log(message):
+        if sys.stderr is None:  # closed by the caller; print() would use stdout, which is the path only
+            return
+        try:
+            print(message, file=sys.stderr)
+        except OSError:
+            pass  # nobody reads the notes: the pages are still written
+
+    with render.report_lock(out, log):
+        for d in sorted((out / "runs").iterdir()) if (out / "runs").exists() else []:
+            if (d / "run.json").exists():
+                render.run_report(d)
+    render.matrix_report(spec, synthesize=not args.no_synthesis, fresh=args.new_synthesis, log=log)
     print(f"{out / 'index.html'}")
     return 0
 
@@ -1223,7 +1240,7 @@ def main(argv=None):
     s.add_argument("--dry-run", action="store_true", help="start no worker: print the matrix plan as JSON and save "
                    "it as matrix-plan.json in the trial's output folder")
     s.add_argument("--keep-workspace", action="store_true")
-    s.add_argument("--no-synthesis", action="store_true")
+    s.add_argument("--no-synthesis", action="store_true", help="no synthesis at the end. Without this, one more reporter model call groups the asks when two or more runs have asks and no kept synthesis fits them. The calls that narrate each run and extract its asks are made either way")
     s.add_argument("--expect-plan", metavar="SHA", help="refuse to start unless the trial still matches this approved "
                    "plan id (set by `ajx console`)")
     s.set_defaults(fn=cmd_run)
@@ -1231,7 +1248,11 @@ def main(argv=None):
     s.add_argument("--tail", type=int, metavar="N",
                    help="after the table, the last N worker events of each run still executing (of every run when none is)")
     s.set_defaults(fn=cmd_status)
-    s = sub.add_parser("report"); s.add_argument("trial"); s.add_argument("--no-synthesis", action="store_true"); s.set_defaults(fn=cmd_report)
+    s = sub.add_parser("report", description="Rebuild the run pages and the matrix report from saved files. No worker runs. When two or more runs have asks, the matrix report groups them (the synthesis). That is one paid call to the reporter model the first time; the answer is kept, and later reports use it without a call. A new call is made only when the runs, their asks, the [reporter] settings or the prompt changed, when the last call failed, or with --new-synthesis.")
+    s.add_argument("trial"); s.set_defaults(fn=cmd_report)
+    synthesis = s.add_mutually_exclusive_group()
+    synthesis.add_argument("--no-synthesis", action="store_true", help="never call a model: leave the synthesis out of the matrix report (a kept one stays saved for a later report)")
+    synthesis.add_argument("--new-synthesis", action="store_true", help="make one reporter model call for a new synthesis even when nothing changed; if it fails, a kept one that is still current is used")
     s = sub.add_parser("export"); s.add_argument("trial")
     s.add_argument("--run", required=True, metavar="RUN_ID", help="run id, for example my-cell-r1")
     s.add_argument("--dest", metavar="DIR", help="default <output>/share/<run-id>")
@@ -1320,7 +1341,7 @@ def main(argv=None):
         return 3
     except KeyboardInterrupt:
         print("ajx: interrupted. Captured evidence is kept; rerun the same command to finish the remaining "
-              "stages. A rerun does not repeat a cleanup that was interrupted: `ajx status` shows it.", file=sys.stderr)
+              "stages. A rerun repeats an interrupted cleanup only when the worker never started: `ajx status` shows it.", file=sys.stderr)
         return 130
 
 

@@ -117,8 +117,15 @@ func (r *Run) setupStarted() bool {
 }
 
 func (r *Run) cleanupFailedPrepare(keep bool) error {
-	if r.setupStarted() && !render.TeardownGone(r.State) && !r.teardownCut() && (r.Status("teardown") != "done" || util.Get(r.State, "teardown", "status") != "ok") {
-		if err := r.safeOrInterrupt("teardown", keep); err != nil {
+	if r.setupStarted() && util.Get(r.State, "teardown", "status") != "ok" {
+		if !render.TeardownGone(r.State) && !r.teardownCut() { // else its commands have nowhere to run
+			if err := r.safeOrInterrupt("teardown", keep); err != nil {
+				return err
+			}
+		}
+	} else if r.setupStarted() && !r.done("teardown") {
+		// every command had passed; only what follows them was cut
+		if err := r.mark("teardown", "done", nil); err != nil {
 			return err
 		}
 	}
@@ -128,14 +135,19 @@ func (r *Run) cleanupFailedPrepare(keep bool) error {
 			return err
 		}
 	}
-	if !keep && !r.done("archive") {
-		return r.safeOrInterrupt("archive", keep)
+	if r.done("archive") {
+		return nil
 	}
-	return nil
+	if keep {
+		if err := r.purgeCredentials(); err != nil { // a kept workspace never keeps copied credentials
+			r.Log(fmt.Sprintf("[%s] %v", r.RunID, err))
+		}
+		return nil
+	}
+	return r.safeOrInterrupt("archive", keep)
 }
 
-// safeOrInterrupt is safe, and an interruption takes the cleanup path of any other
-// stage: a cut teardown must not leave the environment behind.
+// safeOrInterrupt is safe; a signal that cuts the stage gets the cleanup of any other interruption.
 func (r *Run) safeOrInterrupt(stage string, keep bool) error {
 	err := r.safe(stage)
 	if util.Interrupted(err) {
@@ -161,4 +173,18 @@ func (r *Run) removeOwedContainer(keep bool) error {
 		r.Log(fmt.Sprintf("[%s] to finish its report, run the same command again", r.RunID))
 	}
 	return nil
+}
+
+// logNotStarted says why a rerun started no worker. The run folder is what a
+// cleanup is retried from: deleting it is no advice before that is done.
+func (r *Run) logNotStarted(stages []string) {
+	if !r.setupStarted() || CleanupOnly(stages) {
+		return
+	}
+	or := ""
+	if r.done("archive") {
+		or = " or delete " + r.RunDir
+	}
+	r.Log(fmt.Sprintf("[%s] the worker was not started: an earlier run stopped after [[setup]] had begun, "+
+		"and ajx never runs setup twice in one attempt. For a fresh attempt, use a new output_dir%s", r.RunID, or))
 }

@@ -351,7 +351,7 @@ func status(path string, tail int, _ bool) (int, error) {
 	if len(cleanup) > 0 && !slices.ContainsFunc(rows, func(r runRow) bool { return r.redo }) {
 		outln("Resources the task created may still exist: check for them by hand.")
 	} else if len(cleanup) > 0 {
-		outln("Resources the task created may still exist. A plain rerun does not repeat this cleanup. After fixing the cause: " +
+		outln("Resources the task created may still exist. A plain rerun repeats this cleanup only when the worker never started. After fixing the cause: " +
 			"ajx run <trial> --runs <attempt> --stages teardown,render " +
 			"(with an environment profile: --stages teardown,release,render,archive)")
 	}

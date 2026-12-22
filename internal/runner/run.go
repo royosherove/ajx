@@ -583,6 +583,14 @@ func (r *Run) stagePrepare() error {
 			}
 		}
 	}
+	if util.Truthy(r.State["teardown"]) {
+		// A teardown asked for after an earlier failed prepare does not answer for what this attempt makes now.
+		delete(r.State, "teardown")
+		delete(r.stages(), "teardown")
+		if err := r.save(); err != nil {
+			return err
+		}
+	}
 	setupResults := []any{}
 	for _, cmd := range util.Maps(r.Spec["setup"]) {
 		// A setup command can mutate resources before it fails or AJX dies.
@@ -934,6 +942,10 @@ func (r *Run) stageTeardown() error {
 			return err
 		}
 	}
+	rerun := "does not repeat"
+	if r.setupStarted() && !r.done("prepare") {
+		rerun = "repeats"
+	}
 	cut := func(err error) error {
 		if len(teardown) > 0 && util.Interrupted(err) {
 			if r.teardownRunsInContainer() {
@@ -942,9 +954,9 @@ func (r *Run) stageTeardown() error {
 					"may still exist: see teardown.json", r.RunID))
 				return err
 			}
-			r.Log(fmt.Sprintf("[%s] teardown unfinished: it was interrupted and a rerun does not repeat it; "+
+			r.Log(fmt.Sprintf("[%s] teardown unfinished: it was interrupted and a rerun %s it; "+
 				"resources the task created may still exist; finish it with "+
-				"`ajx run <trial> --runs %s --stages %s`", r.RunID, r.RunID, retry))
+				"`ajx run <trial> --runs %s --stages %s`", r.RunID, rerun, r.RunID, retry))
 		}
 		return err
 	}
