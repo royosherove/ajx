@@ -2076,6 +2076,9 @@ harness = "leaver"
 // does not start the task again, and records what it can prove. A process of the person with the same
 // words stays.
 func TestParityRerunStopsAWorkerOfAKilledRun(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("a child in a session of its own is ended on Linux only")
+	}
 	statuses := map[string]string{}
 	for _, first := range []string{"py", "go"} {
 		for _, second := range []string{"py", "go"} {
@@ -2193,6 +2196,9 @@ harness = "brief"
 // A server the worker left stays up for the checks, also one in a session of its own, and ends at
 // teardown; when the worker left nothing, no helper process of ajx stays between the two runs.
 func TestParitySplitStages(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("a child in a session of its own is ended on Linux only")
+	}
 	alive := func(pid int) bool { return syscall.Kill(pid, 0) == nil }
 	for _, c := range []struct{ name, first, second, worker string }{
 		{"nothing left", "py", "go", "true"},

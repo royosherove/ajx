@@ -11,10 +11,11 @@ descendants in one of two ways:
   fork, nohup), the kernel makes it a child of the owner when its parent ends. The owner signals only
   its own children that it has not collected yet, and their groups: such a pid cannot be reused. When
   the kernel says that no child is left, no descendant is left. Only this counts as confirmed.
-- On macOS: it follows the family while the worker runs. The kernel gives every process a number that is
-  never used again, and that of the process that started it; the owner checks that number again right
-  before each signal. A process whose parent came and went between two looks is missed, so the result is
-  never "confirmed". Where neither works, the owner ends its own group only and says so.
+- Elsewhere (macOS): it signals its own process group and nothing else. While the worker runs it looks,
+  reading only, who else descends from it, and names those that still run at the end. It can miss one, so
+  the result is never "confirmed".
+
+Every signal of the owner goes through _Family.signal.
 
 Run as a script this file is the owner. It is started with `python -I`, so it imports only the standard
 library and nothing from ajx."""
@@ -181,11 +182,31 @@ def group_active(group):
 # ------------------------------------------------------------------ the owner process
 
 
-def _signal(send, number, signum):
+_send = os.kill  # tests put a recorder here
+
+
+def _above(pid):
+    """`pid` and every process above it, with the groups they are in: never to be signalled."""
+    table, pids, groups = _proc_table() or {}, set(), set()
+    while pid > 1 and pid not in pids:
+        pids.add(pid)
+        try:
+            groups.add(os.getpgid(pid))
+        except OSError:
+            pass
+        pid = table.get(pid, (0,))[0]
+    return pids, groups
+
+
+def _name(pid):
+    """"12 (node)". The program's name only: arguments can hold a secret."""
     try:
-        send(number, signum)
-    except (ProcessLookupError, PermissionError):
-        pass
+        name = subprocess.run(["/bin/ps", "-o", "comm=", "-p", str(pid)], capture_output=True, timeout=5, start_new_session=True,
+                              env={"PATH": "/usr/bin:/bin", "LC_ALL": "C"}).stdout.decode("utf-8", "replace").strip()
+    except (OSError, subprocess.SubprocessError):
+        name = ""
+    name = "".join(c for c in name.rpartition("/")[2] if c.isprintable())[:40]
+    return f"{pid} ({name})" if name else str(pid)
 
 
 def _become_subreaper():
@@ -208,13 +229,20 @@ class _Family:
         self.worker = None      # pid of the worker until it is collected
         self.code = None        # its exit code after that
         self.left = []          # what the last stop could not end
+        self.running = []       # without a subreaper: what still runs outside the owner's group, by name
+        self.force_group = False  # the group is to get KILL, the owner with it, once its last word is said
+        self.above, self.above_groups = _above(os.getppid())  # ajx, the shell it runs in, and so on
         # Without a subreaper: the unique numbers of the owner and of all descendants ever seen, and the
         # sessions that one of them leads or led, with a live member at every look since.
         self.kin, self.sessions = set(), {self.me}
-        self.blind = not self.whole  # no way to follow: only the owner's group can be ended
-        if not self.whole and (everyone := _relatives()) and self.me in everyone:
-            self.blind = False
-            self.kin.add(everyone[self.me][0])
+        self.blind = not self.whole  # no way to look either
+        self.own = 0
+        if not self.whole and (everyone := _relatives()):
+            me, parent = everyone.get(self.me), everyone.get(os.getppid())
+            # The numbers are trusted only when they name what is known: our parent.
+            if me and parent and me[0] > parent[0] > 0 and me[1] == parent[0]:
+                self.blind, self.own = False, me[0]  # every descendant has a higher number than the owner
+                self.kin.add(me[0])
         self.forks = None
         self.watched = set()
         self.unseen = False     # a new watch was set after the last look: what it forked before is not seen yet
@@ -240,6 +268,35 @@ class _Family:
                 return False
             self._collected(pid, status)
 
+    def signal(self, child, signum, group=False):
+        """The one place that sends a signal. Allowed is the owner's own group, and, where the kernel keeps
+        the family together, a child of the owner that is not collected yet, or that child's group. The
+        kernel itself is asked whether it is one. Everything else is refused: 0, 1, a negative number, the
+        owner alone, ajx and all above it. Returns the number it went to, or None."""
+        if type(child) is not int or child <= 1 or child in self.above or child == os.getppid():
+            return None
+        if child == self.me:
+            if not group or os.getpgrp() != self.me:  # a group this process does not lead is not its own
+                return None
+            target = -self.me
+        else:
+            if not self.whole or not self._uncollected(child):
+                return None
+            target = child
+            if group:
+                try:
+                    number = os.getpgid(child)
+                except OSError:
+                    return None
+                if number <= 1 or number == self.me or number in self.above_groups:
+                    return None
+                target = -number
+        try:
+            _send(target, signum)
+        except (ProcessLookupError, PermissionError):
+            pass
+        return target
+
     # -------------------------------------------------- with a subreaper
 
     def _children(self):
@@ -250,30 +307,26 @@ class _Family:
         try:
             os.waitid(os.P_PID, pid, os.WEXITED | os.WNOHANG | os.WNOWAIT)
             return True
-        except ChildProcessError:
+        except (OSError, OverflowError):  # not a child, or not a pid at all
             return False
 
     def _end_children(self, ask):
         begun, asked = time.monotonic(), set()
-        _signal(os.killpg, self.me, signal.SIGTERM)  # the owner itself does not end on TERM
+        self.signal(self.me, signal.SIGTERM, group=True)  # the owner itself does not end on TERM
         while True:
             force = time.monotonic() >= begun + ask
-            children = [pid for pid in self._children() if self._uncollected(pid)]
-            for pid in children:
-                group = os.getpgid(pid)
+            for pid in self._children():
                 if force:
                     # KILL first, whatever its state: one whose main thread ended looks ended and still runs.
                     # Then its group, all at once: a child that forks and ends faster than one look cannot
                     # outrun that. The number is held by the uncollected child.
-                    _signal(os.kill, pid, signal.SIGKILL)
-                    if group not in (self.me, 0, 1):
-                        _signal(os.killpg, group, signal.SIGKILL)
-                elif pid not in asked:
+                    self.signal(pid, signal.SIGKILL)
+                    self.signal(pid, signal.SIGKILL, group=True)
+                elif pid not in asked and self._uncollected(pid):
                     asked.add(pid)
-                    if group == pid:  # TERM once each: some programs read a second one as "quit now"
-                        _signal(os.killpg, pid, signal.SIGTERM)
-                    elif group != self.me:
-                        _signal(os.kill, pid, signal.SIGTERM)
+                    group = os.getpgid(pid)
+                    if group != self.me:  # TERM once each: some programs read a second one as "quit now"
+                        self.signal(pid, signal.SIGTERM, group=group == pid)
             if self.collect():
                 return []
             if time.monotonic() >= begun + ask + FORCE_SECONDS:
@@ -285,12 +338,17 @@ class _Family:
     def look(self):
         """Bring `kin` up to date and return {pid: unique number} of the live descendants.
 
-        One belongs to the family when a member started it, or when it is in a session a member leads or
-        led. A session holds its number while it has a member, so one that was never seen empty is still
-        the same one."""
+        One belongs to the family when it is younger than the owner and a member started it, or it is in a
+        session a member leads or led. A session holds its number while it has a member, so one that was never
+        seen empty is still the same one."""
         everyone = _relatives()
         if not everyone:
             raise OSError("no process list")
+        everyone = {pid: row for pid, row in everyone.items() if pid > 1}
+        # Not 0 above all: macOS lists the kernel as pid 0, and getsid(0) answers for the caller itself. That
+        # once made the kernel, launchd and so every process a member of the family.
+        if len({own for own, _ in everyone.values()}) != len(everyone):
+            raise OSError("two processes with one unique number")
         session = {}
         for pid in everyone:
             try:
@@ -303,6 +361,8 @@ class _Family:
         while found:
             found = False
             for pid, (own, parent) in everyone.items():
+                if own <= self.own:  # older than the owner: never one of its own
+                    continue
                 if own not in self.kin and (parent in self.kin or session[pid] in self.sessions):
                     self.kin.add(own)
                     found = True
@@ -324,6 +384,14 @@ class _Family:
                         pass  # it ended meanwhile
         return live
 
+    def check_worker(self):
+        """The numbers must name our own child too, else follow nobody."""
+        if not self.whole and not self.blind:
+            everyone = _relatives() or {}
+            found = everyone.get(self.worker)
+            if found and not (found[0] > self.own and found[1] == self.own):
+                self.blind = True
+
     def follow(self, forked):
         """One look when a known process forked, or when the last one is old."""
         if self.whole or self.blind or time.monotonic() < self.next_look and not forked:
@@ -344,39 +412,32 @@ class _Family:
         if self.spare < 0:
             time.sleep(min(0.05, -10 * self.spare))
 
-    def _end_known(self, ask):
-        begun, asked = time.monotonic(), set()
+    def _end_group(self, ask):
+        """End the owner's own group; look who else of the family still runs, and signal nobody else."""
+        begun, others = time.monotonic(), {}
         try:
-            self.look()  # first of all: a member is best known while its parent lives
+            self.follow(True)  # first of all: a member is best known while its parent lives
         except OSError:
-            pass  # looked for again below
-        _signal(os.killpg, self.me, signal.SIGTERM)
+            pass
+        self.signal(self.me, signal.SIGTERM, group=True)
         while True:
             self.collect()
-            force = time.monotonic() >= begun + ask
-            try:
-                live = self.look()
-            except OSError:
-                if time.monotonic() >= begun + ask + FORCE_SECONDS:
-                    raise
-                time.sleep(0.05)
-                continue
-            if not live:
-                return []
-            if time.monotonic() >= begun + ask + FORCE_SECONDS:
-                return sorted(live)
-            for pid, own in live.items():
-                if not force:
-                    try:
-                        if own in asked or os.getpgid(pid) == self.me:  # its group had it already
-                            continue
-                    except OSError:
-                        continue
-                asked.add(own)
-                now = _relative(pid)
-                if now and now[0] == own:  # still that very process
-                    _signal(os.kill, pid, signal.SIGKILL if force else signal.SIGTERM)
+            inside = None  # not known
+            if not self.blind:
+                try:
+                    live, inside = self.look(), []
+                    others = {}
+                    for pid, own in live.items():
+                        try:
+                            (inside.append(pid) if os.getpgid(pid) == self.me else others.update({pid: own}))
+                        except OSError:
+                            pass  # it ended meanwhile
+                except OSError:
+                    pass
+            if inside == [] or time.monotonic() >= begun + ask:
+                break
             time.sleep(0.02)
+        self.running, self.force_group = [_name(pid) for pid in sorted(others)], inside != []
 
     def empty(self):
         """Whether the worker and all it started have ended by themselves."""
@@ -386,15 +447,11 @@ class _Family:
             return False
 
     def end(self, ask):
-        """End every descendant. What cannot be ended is kept in `left`."""
-        try:
-            if self.blind:
-                _signal(os.killpg, self.me, signal.SIGTERM)
-                time.sleep(ask)
-                raise OSError("no process list")
-            self.left = self._end_children(ask) if self.whole else self._end_known(ask)
-        except OSError:  # no way to look: end the owner's own group, itself included
-            os.killpg(self.me, signal.SIGKILL)
+        """End every descendant that may be signalled. What a subreaper cannot end is kept in `left`."""
+        if self.whole:
+            self.left = self._end_children(ask)
+        else:
+            self._end_group(ask)
         return not self.left
 
 
@@ -425,7 +482,8 @@ def _serve(spec, line, lines):
     parent, next_check = os.getppid(), 0.0
 
     def close_books():
-        last = {"descendants": "none" if family.whole else "unproven", "token": spec["token"]}
+        last = {"descendants": "none" if family.whole else "unproven", "left": family.running,
+                "token": spec["token"]}
         try:
             if line:
                 line.sendall(json.dumps(last).encode() + b"\n")
@@ -493,6 +551,7 @@ def _serve(spec, line, lines):
             try:
                 proc = subprocess.Popen(argv, env=env)
                 family.worker = proc.pid
+                family.check_worker()
                 family.next_look = 0.0
             except (OSError, ValueError) as exc:
                 result = ended(exit_code=-1, error=f"{type(exc).__name__}: {exc}", errno=getattr(exc, "errno", None))
@@ -511,6 +570,8 @@ def _serve(spec, line, lines):
             client.close()
         if action == "stop" and family.end(ask):
             close_books()
+            if family.force_group:
+                family.signal(family.me, signal.SIGKILL, group=True)
             return
 
 
@@ -608,6 +669,25 @@ def _last_word(record):
     return ended if isinstance(ended, dict) and ended.get("token") == record["token"] else None
 
 
+def _close_record(record, ended):
+    left = ended.get("left")
+    record.update(stopped=True, descendants="none" if ended.get("descendants") == "none" else "unproven",
+                  left=[str(one) for one in left] if isinstance(left, list) else [])
+
+
+def unproven_reason(path):
+    """What to say when the end of the whole family is not proven."""
+    try:
+        left = json.loads(Path(path).read_text(encoding="utf-8")).get("left") or []
+    except (OSError, ValueError, AttributeError):
+        left = []
+    if left:
+        return ("the worker's process group has ended, but these processes that it started may still run: "
+                f"{', '.join(left)}. ajx does not end them on this system: end them yourself if you do not need them")
+    return ("the worker's process group has ended; ajx saw no other process of the worker, and cannot prove that "
+            "there is none")
+
+
 def _way_out(path, when):
     return f'{when} (a restart, a new container), set "stopped" to true in {path} and run again'
 
@@ -623,7 +703,7 @@ def stop_recorded(path, ask=ASK_SECONDS):
         return record.get("descendants") == "none"
     own = _OWNERS.get(record["socket"])
     if not own and (ended := _last_word(record)):  # whatever this machine is called now, or who has that pid
-        record.update(stopped=True, descendants="none" if ended.get("descendants") == "none" else "unproven")
+        _close_record(record, ended)
         _write_json(path, record)
         _remove_control(record)
         return record["descendants"] == "none"
@@ -663,8 +743,7 @@ def stop_recorded(path, ask=ASK_SECONDS):
                     ended = json.loads(own.lines.readline())
                 except (OSError, ValueError):
                     pass
-            proven = bool(ended) and ended.get("descendants") == "none"
-            record.update(stopped=True, descendants="none" if proven else "unproven")
+            _close_record(record, ended or {})
             _write_json(path, record)
             if own:
                 del _OWNERS[record["socket"]]

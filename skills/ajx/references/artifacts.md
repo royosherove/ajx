@@ -142,7 +142,8 @@ stopping the worker and every process it started, also during recovery.
 | `host` | Host where the process was launched |
 | `token`, `socket` | Private control authentication token and endpoint |
 | `stopped` | Whether the launcher recorded that the owned process group stopped |
-| `descendants` | `none`: the system itself said that no process of the worker is left; `unproven`: AJX saw none |
+| `descendants` | `none`: the system itself said that no process of the worker is left; `unproven`: AJX cannot say that |
+| `left` | Processes of the worker that AJX saw still running and does not end itself (macOS) |
 
 Keep this file private and unchanged; it is not a command trace or a public
 report. It may be absent for older runs, or a harness that
@@ -184,9 +185,10 @@ jq '{paths, archived, worker_cleanup, teardown, environment_cleanup,
 The cleanup records answer different questions:
 
 - `worker_cleanup.confirmed` is `true` only when the system itself says that
-  no process of the worker is left. `status: "stopped_unproven"` means that all
-  AJX could see have ended and nothing more can be proven (always so on macOS);
-  the attempt goes on. `status: "unconfirmed"` means one may still run.
+  no process of the worker is left. `status: "stopped_unproven"` means that the
+  worker's own process group has ended and nothing more can be proven (always so
+  on macOS); `reason` names the processes AJX saw still running, and the attempt
+  goes on. `status: "unconfirmed"` means one may still run.
 - `teardown.status` summarizes the configured commands that clean up task
   resources; details are in `teardown.json`.
 - `environment_cleanup.confirmed` records explicit backend release

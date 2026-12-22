@@ -858,7 +858,8 @@ class Run:
                     ex["environment_abort"] = self.runner.abort(self.ctx())
                     if ex["environment_abort"].get("confirmed") is not True:
                         self._worker_unconfirmed("the environment did not confirm that its workers stopped")
-                self._worker_stopped(proven, util.ENDED if proven else util.ENDED_UNPROVEN)
+                self._worker_stopped(proven, util.ENDED if proven else
+                                     worker_owner.unproven_reason(self.process_record))
             elif ex.get("pid") and not ex.get("reaped"):  # an attempt of an older ajx
                 try:
                     active = worker_owner.group_active(int(ex["pid"]))

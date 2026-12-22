@@ -1,4 +1,5 @@
-"""No process that descends from the worker outlives the attempt, and no other process is touched.
+"""No process that descends from the worker outlives the attempt, and no other process is touched. Where
+the system cannot prove descent (macOS), only the worker's own group is ended and the rest is named.
 
 The worker is a stand-in that starts children in the ways tools do: a session of its own, nohup, a
 double fork, a cleared environment, a child that ignores TERM. Everything is found by the pid it wrote
@@ -88,6 +89,17 @@ class FamilyTest(unittest.TestCase):
             if record.exists():
                 worker_owner.stop_recorded(record)
 
+    def check(self, pids, record, follow=False):
+        """Everything the worker noted has ended, or, where ajx may not end it, still runs and is named."""
+        noted, named = _pids(pids), read_json(record).get("left") or []
+        if LINUX and not follow:
+            self.assertEqual((_gone(noted, 1), named), ([], []))
+            return
+        self.assertEqual(_gone(noted[:1], 1), [])
+        for pid in noted[1:]:
+            self.assertTrue(_alive(pid) == any(one.startswith(f"{pid} (") for one in named),
+                            f"{pid} runs: {_alive(pid)}, named: {named}")
+
     def start(self, shape, name="a", then=2.0, **options):
         """Run the worker to its end, or to its limit. Returns (result, record, the pids it noted)."""
         pids, record = self.tmp / f"{name}.pids", self.tmp / f"{name}.json"
@@ -110,14 +122,16 @@ class FamilyTest(unittest.TestCase):
                     self.assertEqual((shape, len(noted)), (shape, SHAPES[shape]))
                     self.assertTrue(_alive(noted[-1]), f"{shape}: what the worker left must stay up for the checks")
                     proven = worker_owner.stop_recorded(record)
-                    self.assertEqual((shape, _gone(_pids(pids), 1)), (shape, []))
+                    self.check(pids, record, follow)
+                    if follow:
+                        self.assertEqual((shape, len(read_json(record)["left"])), (shape, 0 if shape == "nohup" else SHAPES[shape] - 1))
                     self.assertEqual((shape, proven), (shape, LINUX and not follow))
                     self.assertFalse(Path(read_json(record)["socket"]).parent.exists())
 
     def test_the_time_limit_and_a_stop_end_the_whole_family(self):
         result, record, pids = self.start("stubborn", then=600, timeout=2)
         self.assertEqual((result["exit_code"], result["timed_out"]), (-signal.SIGKILL, True))
-        self.assertEqual(_gone(_pids(pids), 1), [])
+        self.check(pids, record)
         util.clear_stop()
         self.addCleanup(util.clear_stop)
         box = []
@@ -136,7 +150,7 @@ class FamilyTest(unittest.TestCase):
         util.request_stop()
         thread.join(20)
         self.assertEqual(box, ["stopped"])
-        self.assertEqual(_gone(_pids(self.tmp / "b.pids"), 1), [])
+        self.check(self.tmp / "b.pids", self.tmp / "b.json")
 
     def test_a_child_that_just_started_is_ended_too(self):
         for follow in (False, True):  # it starts after one look, and the stop comes before the next
@@ -151,7 +165,8 @@ class FamilyTest(unittest.TestCase):
                 while len(_pids(pids)) < 2 and time.monotonic() < deadline:
                     time.sleep(0.005)
                 worker.stop()
-                self.assertEqual((len(_pids(pids)), _gone(_pids(pids), 0.5)), (2, []))
+                self.assertEqual(len(_pids(pids)), 2)
+                self.check(pids, record, follow)
 
     def test_no_other_process_is_touched(self):
         for follow in (False, True):
@@ -166,7 +181,7 @@ class FamilyTest(unittest.TestCase):
                 _, other, other_pids = self.start("daemon", f"other-{follow}")  # another attempt at the same time
                 _, record, pids = self.start("session", f"mine-{follow}", then=1)
                 worker_owner.stop_recorded(record)
-                self.assertEqual(_gone(_pids(pids), 1), [])
+                self.check(pids, record, follow)
                 self.assertTrue(all(_alive(p) for p in _pids(self.tmp / f"alike-{follow}")))
                 self.assertTrue(_alive(_pids(other_pids)[-1]))
                 self.assertIsNone(alike.poll())
@@ -188,7 +203,7 @@ class FamilyTest(unittest.TestCase):
                                f"'{sys.executable}' '{self.tmp}/family.py' stubborn '{pids}' 600 & sleep 600 & wait; wait"],
                               self.tmp, self.tmp / "o", self.tmp / "e", 3, record=record)
                 self.assertEqual(len(_pids(pids)), 2)
-                self.assertEqual(_gone(_pids(pids), 1), [])
+                self.check(pids, record, follow)
 
     def test_a_stop_that_cannot_be_confirmed_at_once_is_still_a_stop(self):
         real, tries = worker_owner.stop_recorded, []
@@ -223,7 +238,7 @@ class FamilyTest(unittest.TestCase):
             with self.assertRaises(KeyboardInterrupt):
                 worker_owner.stop_recorded(record)
             self.assertEqual(worker_owner.stop_recorded(record), LINUX)
-        self.assertEqual(_gone(_pids(pids), 0.2), [])
+        self.check(pids, record)
 
     def test_a_worker_that_empties_the_temporary_folder_is_still_known_and_ended(self):
         # As with a full one: neither its result nor its end goes through a file there.
@@ -234,7 +249,8 @@ class FamilyTest(unittest.TestCase):
         result = run_streaming([sys.executable, "-c", code], self.tmp, self.tmp / "o", self.tmp / "e", 60, record=record)
         self.assertEqual((result["exit_code"], result["timed_out"]), (0, False))
         self.assertEqual(worker_owner.stop_recorded(record), LINUX)
-        self.assertEqual((len(_pids(pids)), _gone(_pids(pids), 1)), (2, []))
+        self.assertEqual(len(_pids(pids)), 2)
+        self.check(pids, record)
 
     def test_a_worker_can_save_its_work_at_the_time_limit(self):
         worker_owner.LIMIT_ASK_SECONDS = 5.0  # setUp puts it back
@@ -359,8 +375,11 @@ class RerunTest(unittest.TestCase):
         first = _pids(self.pids)
         done = subprocess.run(self.ajx("run", str(self.trial)), capture_output=True, text=True, cwd=self.tmp,
                               env=self.env, timeout=120)
-        self.assertEqual(_gone(first, 0.2), [], done.stdout + done.stderr)
         state = read_json(run_dir / "state.json")
+        self.assertEqual(_gone(first if LINUX else first[:1], 0.2), [], done.stdout + done.stderr)
+        if not LINUX:  # the child in a session of its own stays, and ajx says so
+            self.assertIn(f"may still run: {first[1]} (", state["worker_cleanup"]["reason"])
+            self.assertIn(f"may still run: {first[1]} (", done.stdout + done.stderr)
         self.assertEqual(state["stages"]["execute"]["status"], "interrupted")
         self.assertEqual(state["worker_cleanup"]["confirmed"], LINUX)
         self.assertEqual(_pids(self.pids), first, "the task must not run again")
@@ -430,7 +449,100 @@ class RerunTest(unittest.TestCase):
     def test_a_fresh_folder_stops_what_a_killed_run_left(self):
         run_dir = self.kill_ajx_while_the_worker_runs()
         console._release_abandoned(run_dir.parents[1])
-        self.assertEqual(_gone(_pids(self.pids), 1), [])
+        self.assertEqual(_gone(_pids(self.pids) if LINUX else _pids(self.pids)[:1], 1), [])
+
+
+class SignalTest(unittest.TestCase):
+    """What the owner may signal, with a recorder in place of kill. On 2026-12-22 a follower for macOS that
+    signalled what it found took the kernel (pid 0) for family, and with it every process of a machine."""
+
+    def setUp(self):
+        self.sent = []
+        recorder = mock.patch.object(worker_owner, "_send", lambda number, signum: self.sent.append(number))
+        recorder.start()
+        self.addCleanup(recorder.stop)
+        mock_prctl = mock.patch.object(worker_owner, "_become_subreaper", return_value=LINUX)
+        mock_prctl.start()
+        self.addCleanup(mock_prctl.stop)
+        self.family = worker_owner._Family()
+
+    def child(self, **options):
+        proc = subprocess.Popen(["sleep", "600"], **options)
+        self.addCleanup(proc.wait)
+        self.addCleanup(proc.kill)
+        return proc.pid
+
+    def grandchild(self):
+        proc = subprocess.Popen(["sh", "-c", "setsid sleep 600 & echo $!; wait" if LINUX else "sleep 600 & echo $!; wait"],
+                                stdout=subprocess.PIPE, text=True)
+        pid = int(proc.stdout.readline())
+        self.addCleanup(proc.stdout.close)
+        self.addCleanup(proc.wait)
+        self.addCleanup(proc.kill)
+        self.addCleanup(os.kill, pid, signal.SIGKILL)
+        return pid
+
+    def test_everything_that_is_not_an_own_child_is_refused(self):
+        me, parent = os.getpid(), os.getppid()
+        ended = subprocess.Popen(["true"])
+        ended.wait()  # collected: its number can belong to anybody now
+        for number in (0, 1, -1, -me, -parent, me, parent, *self.family.above, self.grandchild(), ended.pid, 2 ** 22 + 1,
+                       None, "7", 7.0, True):
+            for group in (False, True):
+                with self.subTest(number, group=group):
+                    self.assertIsNone(self.family.signal(number, signal.SIGKILL, group))
+        self.assertEqual(self.sent, [])
+
+    @unittest.skipUnless(LINUX, "elsewhere only the own group is signalled")
+    def test_an_own_child_and_its_group_are_allowed(self):
+        inside, leader = self.child(), self.child(start_new_session=True)
+        self.assertEqual(self.family.signal(inside, signal.SIGTERM), inside)
+        self.assertIsNone(self.family.signal(inside, signal.SIGTERM, group=True), "that is the group of this test")
+        self.assertEqual(self.family.signal(leader, signal.SIGTERM, group=True), -leader)
+        self.assertEqual(self.sent, [inside, -leader])
+
+    def test_without_a_subreaper_no_single_process_is_signalled(self):
+        self.family.whole = False
+        self.assertIsNone(self.family.signal(self.child(start_new_session=True), signal.SIGTERM))
+        self.assertIsNone(self.family.signal(self.child(start_new_session=True), signal.SIGTERM, group=True))
+        self.assertEqual(self.sent, [])
+
+    @unittest.skipUnless(LINUX, "reads /proc")
+    def test_a_wrong_process_list_reaches_nobody_else(self):
+        """The list names everyone as a child of the owner: the kernel is asked, and only the real one is hit."""
+        mine, stranger, me = self.child(start_new_session=True), self.grandchild(), os.getpid()
+        real, children = worker_owner._proc_table(), self.own_children()
+        everyone = {pid: (me, group, "S") for pid, (_, group, _) in real.items()}
+        crowd = {pid: (me, pid, "S") for pid in range(2 ** 22 + 1, 2 ** 22 + 5000)}
+        for name, table in {"all are children": {0: (me, 0, "S"), 1: (me, 1, "S"), -1: (me, -1, "S"), **everyone}, "empty": {},
+                            "none": None, "thousands": {**everyone, **crowd}}.items():
+            with self.subTest(name), mock.patch.object(worker_owner, "_proc_table", return_value=table), \
+                    mock.patch.object(worker_owner, "FORCE_SECONDS", 0.1), mock.patch.object(self.family, "collect", return_value=False):
+                del self.sent[:]
+                left = self.family._end_children(0.05)
+                self.assertLessEqual(set(self.sent), {mine, -mine, *children})
+                self.assertNotIn(stranger, self.sent)
+                self.assertTrue(left)
+
+    def own_children(self):
+        """This test's other direct children, by the kernel's word."""
+        return {pid for pid, row in worker_owner._proc_table().items() if row[0] == os.getpid()} if LINUX else set()
+
+    def test_the_kernel_is_nobodys_family(self):
+        """macOS lists pid 0, whose session getsid() gives as the caller's own."""
+        family, me = self.family, os.getpid()
+        family.whole, family.blind, family.own, family.kin, family.sessions = False, False, 100, {100}, {me}
+        family.forks = None
+        rows = {0: (0, 0), 1: (1, 0), 50: (50, 1), me: (100, 60), 7001: (101, 100), 7002: (102, 1), 7003: (103, 101)}
+        session = {0: me, 1: 1, 50: 50, me: me, 7001: me, 7002: 7002, 7003: 7003}
+        with mock.patch.object(worker_owner, "_relatives", return_value=rows), \
+                mock.patch.object(worker_owner.os, "getsid", session.__getitem__):
+            self.assertEqual(family.look(), {7001: 101, 7003: 103})
+
+    def test_there_is_one_place_that_signals(self):
+        text = Path(worker_owner.__file__).read_text()
+        self.assertEqual(text.count("os.kill"), text.count("_send = os.kill ") + text.count("os.killpg(group, 0)"))
+        self.assertEqual(text.count("_send("), 1)
 
 
 if __name__ == "__main__":

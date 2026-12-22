@@ -115,7 +115,7 @@ func (r *Run) ensureWorkerStopped() error {
 		if util.RecordedFamilyEnded(r.processRecordPath()) {
 			return r.workerStopped(true, util.FamilyEnded)
 		}
-		return r.workerStopped(false, util.FamilyUnproven)
+		return r.workerStopped(false, util.UnprovenReason(r.processRecordPath()))
 	}
 	// Old records cannot authorize a signal. An absent recorded group can
 	// establish termination, but a live/reused PID must be left alone.

@@ -118,16 +118,16 @@ Rules: post-processing stages can run once their prerequisites reached a termina
 
 In both CLIs a small owner process starts the worker and leads its session. It lives until teardown, so servers the worker left stay up for the checks. When ajx itself is gone (`kill -9`) and nothing of the worker is left, the owner ends by itself. AJX reaches it through a private socket with a random token, both in `execute.process.json`; a later `ajx run` of either CLI can so end the worker of a run that was killed, before it checks anything. AJX itself never signals a process number it read from disk.
 
-At teardown, at the time limit, on a stop and at such a rerun the owner ends the worker and all its descendants, also those in a session of their own (`setsid`, `nohup`, a double fork): TERM first, KILL after one second (five at the time limit, so that an agent can save its session).
+At teardown, at the time limit, on a stop and at such a rerun the owner ends the worker and, on Linux, all its descendants, also those in a session of their own (`setsid`, a daemon, each command of an agent's shell tool): TERM first, KILL after one second (five at the time limit, so that an agent can save its session).
 
-| System | How the owner knows a descendant | `worker_cleanup` in `state.json` |
+| System | What gets a signal | `worker_cleanup` in `state.json` |
 |---|---|---|
 | Linux | The owner is the worker's child subreaper: the kernel hands it every descendant whose parent ends. It signals only its own uncollected children and their groups, so no reused number and no foreign process can be hit. | `confirmed: true` when the kernel says no child is left |
-| macOS | It follows the family while the worker runs. The kernel gives every process a number that is never used again, and that of the process that started it; the owner checks it again right before each signal. A process whose parent came and went between two looks is missed. | `status: "stopped_unproven"`, `confirmed: false`; AJX prints that and goes on |
+| macOS and others | The worker's own process group, nothing else. While the worker runs the owner looks, reading only, who else descends from it. | `status: "stopped_unproven"`, `confirmed: false`. AJX prints which processes of the worker it saw still running (number and program name), and goes on. It can miss one. End them yourself, or in `[[teardown]]`. |
 
 `stopped_unproven` is also what remains when the owner itself was killed. When a process cannot be ended (another user's, for example), AJX says so with its number, keeps the workspace, and tries again at the next run.
 
-A background service that the worker started counts as the worker's: a build daemon, `gpg-agent`, an `ssh` control master, a new `tmux` server (also when you attached to it since). One that ran before is never touched. What another service starts on request is not a descendant and is not ended: `docker run -d`, `systemd-run`, `at`, `launchctl`, a window in a `tmux` server that ran before. End those in `[[teardown]]`. The same holds for a Python plugin that starts a process by itself and not with `self.run(...)`.
+On Linux a background service that the worker started counts as the worker's: a build daemon, `gpg-agent`, an `ssh` control master, a new `tmux` server (also when you attached to it since). One that ran before is never touched. What another service starts on request is not a descendant and is not ended: `docker run -d`, `systemd-run`, `at`, `launchctl`, a window in a `tmux` server that ran before. End those in `[[teardown]]`. The same holds for a Python plugin that starts a process by itself and not with `self.run(...)`.
 
 ### Host commands
 

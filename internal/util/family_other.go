@@ -12,6 +12,8 @@ func uncollected(int) bool            { return false }
 func relatives() ([]relative, bool)   { return nil, false }
 func relativeOf(int) (relative, bool) { return relative{}, false }
 
+func startedBy(relative, relative) bool { return false }
+
 type forkWatch struct{}
 
 func newForkWatch() *forkWatch          { return nil }

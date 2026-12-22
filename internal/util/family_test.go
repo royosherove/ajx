@@ -7,6 +7,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -87,10 +88,7 @@ func endShapes(t *testing.T, mode string) {
 			if err := StopRecordedProcess(record); err != nil {
 				t.Fatal(err)
 			}
-			if running(pids[0]) {
-				_ = syscall.Kill(pids[0], syscall.SIGKILL)
-				t.Fatal("a process of the worker is left")
-			}
+			checkFamily(t, record, pids, mode, name == "nohup")
 			if !running(alike.Process.Pid) {
 				t.Fatal("a process that is not the worker's was ended")
 			}
@@ -98,6 +96,27 @@ func endShapes(t *testing.T, mode string) {
 				t.Fatalf("proof %v, want %v", !want, want)
 			}
 		})
+	}
+}
+
+// checkFamily: what the worker noted has ended, or, where ajx may not end it,
+// still runs and is named.
+func checkFamily(t *testing.T, record string, pids []int, mode string, ends bool) {
+	t.Helper()
+	var rec ProcessRecord
+	if err := readProcessJSON(record, &rec); err != nil {
+		t.Fatal(err)
+	}
+	ends = ends || runtime.GOOS == "linux" && mode == "1"
+	for _, pid := range pids {
+		named := slices.ContainsFunc(rec.Left, func(one string) bool { return strings.HasPrefix(one, fmt.Sprintf("%d (", pid)) })
+		alive := running(pid)
+		if alive {
+			_ = syscall.Kill(pid, syscall.SIGKILL) // this test's own
+		}
+		if alive == ends || named == ends {
+			t.Fatalf("pid %d runs: %v, named: %v (%v), want it ended: %v", pid, alive, named, rec.Left, ends)
+		}
 	}
 }
 
@@ -169,12 +188,72 @@ func TestAChildThatJustStartedIsEndedToo(t *testing.T) {
 				root, filepath.Join(root, "out"), filepath.Join(root, "err"), time.Minute, opts); !Interrupted(err) {
 				t.Fatal(err)
 			}
-			for _, pid := range notedPids(t, root) {
-				if running(pid) {
-					_ = syscall.Kill(pid, syscall.SIGKILL)
-					t.Fatal("the child is left")
-				}
+			pids := notedPids(t, root)
+			if len(pids) != 1 {
+				t.Fatalf("noted %v", pids)
 			}
+			checkFamily(t, record, pids, mode, false)
 		})
+	}
+}
+
+// recorded gives a family of this test process with a recorder in place of kill.
+func recorded(t *testing.T) (*family, *[]int) {
+	sent := &[]int{}
+	sendSignal = func(number int, _ syscall.Signal) error { *sent = append(*sent, number); return nil }
+	t.Cleanup(func() { sendSignal = syscall.Kill })
+	rows, _ := procTable()
+	f := &family{me: os.Getpid(), whole: runtime.GOOS == "linux", ended: make(chan int, 1)}
+	f.above, f.aboveGroups = aboveOf(os.Getppid(), rows)
+	return f, sent
+}
+
+func startSleep(t *testing.T, ownSession bool) int {
+	t.Helper()
+	cmd := exec.Command("sleep", "600")
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: ownSession}
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = cmd.Process.Kill(); _ = cmd.Wait() })
+	return cmd.Process.Pid
+}
+
+// On 2026-12-22 a follower for macOS that signalled what it found took the
+// kernel (pid 0) for family, and with it every process of a machine.
+func TestTheOwnerSignalsOnlyItsOwnChildren(t *testing.T) {
+	f, sent := recorded(t)
+	ended := exec.Command("true")
+	if err := ended.Run(); err != nil { // collected: its number can belong to anybody now
+		t.Fatal(err)
+	}
+	me, parent := os.Getpid(), os.Getppid()
+	refused := []int{0, 1, -1, -me, -parent, me, parent, ended.Process.Pid, 1<<22 + 1}
+	for pid := range f.above {
+		refused = append(refused, pid)
+	}
+	for _, number := range refused {
+		for _, group := range []bool{false, true} {
+			if to := f.signal(number, group, syscall.SIGKILL); to != 0 {
+				t.Errorf("%d (group %v) was signalled as %d", number, group, to)
+			}
+		}
+	}
+	inside, leader := startSleep(t, false), startSleep(t, true)
+	if f.whole {
+		if f.signal(inside, false, syscall.SIGTERM) != inside || f.signal(inside, true, syscall.SIGTERM) != 0 ||
+			f.signal(leader, true, syscall.SIGTERM) != -leader || !slices.Equal(*sent, []int{inside, -leader}) {
+			t.Errorf("sent %v, want %d and %d", *sent, inside, -leader)
+		}
+	}
+	*sent, f.whole = nil, false // as on macOS: no single process
+	if f.signal(leader, false, syscall.SIGTERM) != 0 || f.signal(leader, true, syscall.SIGTERM) != 0 || len(*sent) != 0 {
+		t.Errorf("without a subreaper %v was signalled", *sent)
+	}
+	for _, name := range []string{"family.go", "family_linux.go", "family_darwin.go", "family_other.go"} {
+		text := readText(name)
+		if left := strings.Count(text, "syscall.Kill") - strings.Count(text, "sendSignal = syscall.Kill") - strings.Count(text, "syscall.Kill(-pid, 0)"); left != 0 || text == "" {
+			t.Errorf("%s signals in %d more places", name, left)
+		}
 	}
 }

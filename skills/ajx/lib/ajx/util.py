@@ -123,12 +123,10 @@ def _killpg(pid, sig):
         pass
 
 
-# worker_cleanup in state.json. "confirmed" is only what the system itself says. UNPROVEN: everything ajx
-# could see has ended, and the attempt goes on. The Go CLI has the same (internal/util/family.go).
+# worker_cleanup in state.json. "confirmed" is only what the system itself says. UNPROVEN: its own
+# group has ended, ajx names what else it saw, and the attempt goes on. The Go CLI has the same (internal/util/family.go).
 UNPROVEN = "stopped_unproven"
 ENDED = "the worker and every process it started have ended"
-ENDED_UNPROVEN = ("every process of the worker that ajx could see has ended; ajx cannot rule out one that left "
-                  "its session unseen")
 
 
 def worker_settled(state):

@@ -49,6 +49,8 @@ func relativeOf(pid int) (relative, bool) {
 	return relative{pid, binary.LittleEndian.Uint64(info[16:]), binary.LittleEndian.Uint64(info[24:])}, true
 }
 
+func startedBy(child, parent relative) bool { return child.parent == parent.id }
+
 // forkWatch tells when a watched process forks, so a short-lived one is seen
 // before it ends: its own children cannot be told from others without it.
 type forkWatch struct{ queue int }

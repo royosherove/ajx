@@ -416,6 +416,8 @@ type ProcessRecord struct {
 	// Descendants is "none" when the owner had the system's word that no
 	// process of the worker is left, else "unproven".
 	Descendants string `json:"descendants,omitempty"`
+	// Left names what ajx saw still running then and does not end itself.
+	Left []string `json:"left,omitempty"`
 }
 
 type processReply struct {
@@ -547,8 +549,8 @@ func stopRecordedProcess(path string, ask time.Duration) error {
 	}
 	// The owner's last word counts whatever this machine is called now, and
 	// whoever has its pid.
-	if proof, told := familyProof(rec); told {
-		rec.Stopped, rec.Descendants = true, proof
+	if rec.lastWord() {
+		rec.Stopped = true
 		if err := writeProcessJSON(path, rec); err != nil {
 			return err
 		}
@@ -604,10 +606,7 @@ func stopRecordedProcess(path string, ask time.Duration) error {
 			}
 			if !active {
 				rec.Stopped, rec.Descendants = true, "unproven"
-				proof, told := familyProof(rec)
-				if told {
-					rec.Descendants = proof
-				}
+				told := rec.lastWord()
 				if err := writeProcessJSON(path, rec); err != nil {
 					return err
 				}

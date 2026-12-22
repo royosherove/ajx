@@ -69,6 +69,9 @@ func relativeOf(pid int) (relative, bool) {
 	return relative{pid: pid, id: started<<22 | uint64(pid)}, err == nil
 }
 
+// startedBy: relativeOf has no parent here; the caller asks about its own.
+func startedBy(child, parent relative) bool { return child.id >= parent.id }
+
 // forkWatch needs kqueue; here the owner looks at a fixed pace.
 type forkWatch struct{}
 
