@@ -1143,3 +1143,30 @@ func TestParallelMatrixInterruptionCleansUpEveryStartedRun(t *testing.T) {
 		t.Fatalf("not archived: %v", left)
 	}
 }
+
+// The saved prompt is the text the plan's hash names, though the file was
+// edited since the trial was loaded, and is no more open than the prompt.
+func TestSavedPromptIsTheTextThePlanNames(t *testing.T) {
+	dir := t.TempDir()
+	prompt, out := filepath.Join(dir, "p.md"), filepath.Join(dir, "out")
+	if err := os.WriteFile(prompt, []byte("edited\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	sp := M{"path": filepath.Join(dir, "trial.toml"), "sha256": "x",
+		"trial": M{"id": "t", "product": "p", "output_dir": out, "repetitions": int64(1), "parallel": int64(1), "order_seed": int64(0)},
+		"task":  M{"prompt_path": prompt, "prompt_text": "loaded\n", "prompt_sha256": util.Sha256Bytes([]byte("loaded\n"))},
+		"cells": []any{}}
+	for range 2 { // the second time the copy is taken for ajx's own
+		if err := os.MkdirAll(out, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := RunMatrix(context.Background(), sp, MatrixOpts{DryRun: true, Log: func(string) {}}); err != nil {
+			t.Fatal(err)
+		}
+		data, _ := os.ReadFile(filepath.Join(out, "task-prompt.md"))
+		info, err := os.Stat(filepath.Join(out, "task-prompt.md"))
+		if err != nil || string(data) != "loaded\n" || info.Mode().Perm() != 0o600 {
+			t.Fatalf("saved %q %v %v", data, info, err)
+		}
+	}
+}
