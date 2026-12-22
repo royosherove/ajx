@@ -109,8 +109,7 @@ func cmdCI(ns *Namespace) (int, error) {
 		})
 	}
 
-	stopPipe := survivePipe()
-	defer stopPipe()
+	survivePipe()
 	ch := make(chan os.Signal, 4)
 	signal.Notify(ch, syscall.SIGINT, syscall.SIGTERM, syscall.SIGHUP)
 	done := make(chan struct{})

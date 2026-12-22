@@ -31,6 +31,7 @@ Public quickstart: https://ajx.dev/agents/
 import argparse
 from decimal import Decimal
 import hashlib
+import io
 import json
 import math
 import re
@@ -828,7 +829,32 @@ def cmd_run(args):
     return _with_signals(_run, args)
 
 
+class _Lenient(io.FileIO):
+    """An output whose reader can go away: `| head`, `| tee` that a Ctrl-C ends too, a closed terminal, a full
+    disk. What cannot be written is dropped. Raised, it would end the run where it stands: no teardown, no
+    archive, and a copied sign-in file stays."""
+
+    def write(self, data):
+        try:
+            return super().write(data)
+        except OSError:
+            return len(data)
+
+
+def _outlive_the_reader():
+    for name, fd in (("stdout", 1), ("stderr", 2)):
+        stream = getattr(sys, name)
+        if stream is None or stream is not getattr(sys, f"__{name}__") or isinstance(stream.buffer.raw, _Lenient):
+            continue  # closed by the caller, or not the process's own
+        stream.flush()
+        lenient = io.TextIOWrapper(io.BufferedWriter(_Lenient(fd, "wb", closefd=False)), encoding=stream.encoding,
+                                   errors=stream.errors, line_buffering=stream.line_buffering)
+        setattr(sys, name, lenient)
+        setattr(sys, f"__{name}__", lenient)  # Python flushes this one as it exits
+
+
 def _with_signals(fn, *args):
+    _outlive_the_reader()
     previous = {}
     if threading.current_thread() is threading.main_thread():
         # A launcher can leave SIGINT ignored (a background job of a non-interactive shell), and SIGTERM or

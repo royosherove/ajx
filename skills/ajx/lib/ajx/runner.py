@@ -35,6 +35,7 @@ import socket
 import stat
 import tempfile
 import threading
+import time
 import traceback
 from concurrent.futures import ThreadPoolExecutor
 from concurrent.futures import wait as wait_futures
@@ -166,6 +167,16 @@ def _profile_contract(profiles):
 
 class LockedError(RuntimeError):
     pass
+
+
+def never_raising(log):
+    """`log`, for a caller whose output can be gone: a line that cannot be said must not end a stage or a clean-up."""
+    def said(*args, **kwargs):
+        try:
+            log(*args, **kwargs)
+        except (OSError, ValueError):  # ValueError: a closed file
+            pass
+    return said
 
 
 class ProcessRecoveryError(RuntimeError):
@@ -364,6 +375,32 @@ def _purge_credential_tree(fd):
                 os.close(child)
 
 
+def _purge_reporter_copy(scratch):
+    try:
+        fd = _open_directory_nofollow(Path(scratch).resolve())
+    except (OSError, RuntimeError):
+        return
+    try:
+        _purge_credential_tree(fd)
+    except OSError:
+        pass
+    finally:
+        os.close(fd)
+
+
+def _purge_old_synthesis_copy(spec, out):
+    """A killed ajx can leave the reporter's sign-in copy in <out>/synthesis. `ajx report` holds no lock, so only a
+    copy older than any call may last is taken away."""
+    limit = int(spec["trial"].get("narrate_timeout_seconds") or 900) + 60
+    for scratch in (out / "synthesis").glob("*.reporter"):
+        try:
+            made = (scratch / "config").stat().st_mtime  # the copy's own time is that of the original
+        except OSError:
+            continue
+        if time.time() - made > limit:
+            _purge_reporter_copy(scratch)
+
+
 def _move_tree(src, dst):
     """Move src to dst, which must not exist. A rename is tried first. When that is refused (another
     filesystem, a folder that may not change its parent) the tree is copied through dst + ".partial",
@@ -489,7 +526,7 @@ class Run:
     _wanted = STAGES  # the stages of this call
 
     def __init__(self, spec, cell, rep, log):
-        self.spec, self.cell, self.rep, self.log = spec, cell, rep, log
+        self.spec, self.cell, self.rep, self.log = spec, cell, rep, never_raising(log)
         self.run_id = f"{cell['id']}-r{rep}"
         self.out_dir = Path(spec["trial"]["output_dir"])
         self.run_dir = self.out_dir / "runs" / self.run_id
@@ -1237,6 +1274,17 @@ class Run:
             if errors:
                 raise RuntimeError(f"credential purge could not safely complete: {'; '.join(errors)}")
 
+    def _leave_no_sign_in(self):
+        """The last act of a run, however it ends: also after an error of ajx's own, a failed archive, or with
+        --keep-workspace. The stages remove the copy in good order; this is for all the ways past them."""
+        try:
+            self._purge_credentials()
+        except Exception as exc:  # noqa: BLE001
+            self.log(f"[{self.run_id}] a copy of the sign-in may still be in "
+                     f"{(self.state.get('paths') or {}).get('config_dir')}; delete it there: {exc}")
+        for scratch in self.run_dir.glob("*.reporter"):  # a killed ajx left it; this run holds the lock
+            _purge_reporter_copy(scratch)
+
     def stage_archive(self):
         """Move the workspace and harness config under the run dir so later workers cannot discover
         them; purge copied credentials; drop package caches; repoint evidence paths."""
@@ -1436,9 +1484,11 @@ class Run:
         return st in ("done", "interrupted") or (stage == "execute" and st == "error")
 
     def go(self, stages=None, keep_workspace=False):
+        ended = False
         try:
             try:
                 state = self._go(stages, keep_workspace)
+                ended = True
             except BaseException:
                 try:
                     self._sync_run_record()
@@ -1448,7 +1498,12 @@ class Run:
             self._sync_run_record()
             return state
         finally:
-            self._stop_check_leftovers()  # when no teardown followed the checks
+            try:
+                self._stop_check_leftovers()  # when no teardown followed the checks
+            finally:
+                # Who runs stage by stage needs the sign-in once more: narrate resumes the agent's session.
+                if not (ended and stages and self.done("prepare") and self.status("narrate") not in TERMINAL):
+                    self._leave_no_sign_in()
 
     def _go(self, stages=None, keep_workspace=False):
         if self.spec.get("_cleanup_only") and not cleanup_only(stages):
@@ -1685,6 +1740,7 @@ def _go_parallel(runs, parallel, stages, keep_workspace):
 
 def run_matrix(spec, only_cells=None, stages=None, keep_workspace=False, log=print, dry_run=False, synthesize=True,
                only_runs=None):
+    log = never_raising(log)
     recovery = bool(spec.get("_cleanup_only"))
     if recovery and not cleanup_only(stages):
         raise specmod.SpecError("saved cleanup profiles allow only teardown, release, render and archive")
@@ -1710,6 +1766,7 @@ def run_matrix(spec, only_cells=None, stages=None, keep_workspace=False, log=pri
     parallel = int(spec["trial"]["parallel"])
     lock = acquire_lock(out)
     try:
+        _purge_old_synthesis_copy(spec, out)
         # Cleanup of recorded attempts is not held up by a report file.
         found = [] if recovery else render.foreign_files(out, spec["task"]["prompt_sha256"])
         if found:

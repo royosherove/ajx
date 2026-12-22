@@ -1,0 +1,175 @@
+"""A copy of the person's sign-in never outlives the run that made it.
+
+The copy (auth `codex-chatgpt`) lies in a folder under trial.workspace_root. It stayed there when the
+reader of ajx's output went away (`ajx run | head`, `| tee` and one Ctrl-C), on a full disk, after an
+error of ajx's own, and with --keep-workspace. The sign-in and the agent here are made up."""
+
+import json
+import os
+import signal
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+from pathlib import Path
+from unittest import mock
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import _guard  # noqa: E402,F401
+
+from ajx import runner, spec as specmod  # noqa: E402
+
+AJX = Path(__file__).resolve().parents[1] / "bin" / "ajx"
+AGENT = r'''#!/bin/sh
+[ "$1" = --version ] && { echo "codex-cli 0.0.0 (fake)"; exit 0; }
+[ "$1" = login ] && { echo "Logged in (fake)"; exit 0; }
+cat > /dev/null
+echo '{"type":"thread.started","thread_id":"th-1"}'
+[ -e "$CODEX_HOME/auth.json" ] && touch "$HERE/had-sign-in"
+[ "$SLOW" = execute ] && { touch "$HERE/started"; exec sleep 300; }
+echo '{"type":"turn.completed","usage":{"input_tokens":1,"cached_input_tokens":0,"output_tokens":1}}'
+'''
+
+
+@unittest.skipUnless(hasattr(signal, "SIGHUP"), "needs POSIX signals")
+class SignInCopyTest(unittest.TestCase):
+    def make(self, slow=""):
+        holder = tempfile.TemporaryDirectory()
+        self.addCleanup(holder.cleanup)
+        root = Path(os.path.realpath(holder.name))
+        (root / "login").mkdir()
+        (root / "login" / "auth.json").write_text('{"made-up": "no sign-in"}')
+        (root / "bin").mkdir()
+        (root / "bin" / "codex").write_text(AGENT)
+        (root / "bin" / "codex").chmod(0o755)
+        (root / "task-prompt.md").write_text("x\n")
+        nap = f"touch {root}/started; sleep 300"
+        (root / "trial.toml").write_text(f'''[trial]
+id = "t"
+product = "p"
+workspace_root = "{root}/ws"
+[env]
+SLOW = "{slow}"
+HERE = "{root}"
+[task]
+prompt_file = "task-prompt.md"
+[auth.a]
+type = "codex-chatgpt"
+codex_home = "{root}/login"
+[[verify]]
+run = "true"
+[[teardown]]
+run = "touch {root}/teardown-ran; {nap if slow == "teardown" else "true"}"
+[[cells]]
+id = "c"
+harness = "codex"
+config = "clean"
+auth = "a"
+''')
+        path = mock.patch.dict(os.environ, {"PATH": f"{root / 'bin'}{os.pathsep}{os.environ['PATH']}"})
+        path.start()
+        self.addCleanup(path.stop)
+        return root
+
+    def copies(self, root):
+        return [str(p.relative_to(root)) for p in root.rglob("auth.json") if p.parent != root / "login"]
+
+    def ajx(self, root, shell, *more):
+        """`ajx run` inside a shell line, in a process group of its own, as a terminal starts it."""
+        return subprocess.Popen(["/bin/bash", "-c", shell, "x", sys.executable, "-I", str(AJX), "run",
+                                 str(root / "trial.toml"), "--no-synthesis", *more], cwd=root, start_new_session=True)
+
+    def assert_clean(self, root, stages=("teardown", "archive")):
+        self.assertTrue((root / "had-sign-in").exists(), "the agent never had the copy: this test proves nothing")
+        self.assertEqual(self.copies(root), [])
+        self.assertTrue((root / "teardown-ran").exists(), "teardown did not run")
+        state = json.loads(next(root.glob("ajx-reports/p/t/runs/*/state.json")).read_text())
+        return {name: state["stages"].get(name, {}).get("status") for name in stages}
+
+    def test_a_run_whose_output_has_no_reader_ends_as_any_other(self):
+        for name, shell in {"head": '"$@" 2>&1 | head -1 >/dev/null; exit ${PIPESTATUS[0]}',
+                            "stdout and stderr closed": '"$@" >&- 2>&-'}.items():
+            with self.subTest(name):
+                root = self.make()
+                self.assertEqual(self.ajx(root, shell).wait(60), 0)
+                self.assertEqual(self.assert_clean(root), {"teardown": "done", "archive": "done"})
+
+    @unittest.skipUnless(os.path.exists("/dev/full"), "needs /dev/full")
+    def test_a_run_whose_output_goes_to_a_full_disk_ends_as_any_other(self):
+        root = self.make()
+        self.assertEqual(self.ajx(root, '"$@" >/dev/full 2>&1').wait(60), 0)
+        self.assertEqual(self.assert_clean(root), {"teardown": "done", "archive": "done"})
+
+    def test_ctrl_c_with_the_output_in_tee(self):
+        for slow in ("execute", "teardown"):
+            with self.subTest(slow):
+                root = self.make(slow)
+                proc = self.ajx(root, '"$@" 2>&1 | tee log >/dev/null; exit ${PIPESTATUS[0]}')
+                deadline = time.monotonic() + 60
+                while not (root / "started").exists():
+                    self.assertLess(time.monotonic(), deadline, "the slow step did not start")
+                    time.sleep(0.05)
+                os.killpg(proc.pid, signal.SIGINT)  # tee gets it too
+                self.assertEqual(proc.wait(60), 130)
+                self.assertEqual(self.assert_clean(root)["archive"], "done")
+
+    def test_keep_workspace_keeps_no_sign_in(self):
+        root = self.make()
+        self.assertEqual(self.ajx(root, '"$@" >/dev/null 2>&1', "--keep-workspace").wait(60), 0)
+        self.assertEqual(self.assert_clean(root), {"teardown": "done", "archive": None})
+        self.assertEqual(len(list((root / "ws").iterdir())), 3, "the kept folders are gone")
+
+    def test_a_run_by_stages_keeps_it_until_the_session_was_asked(self):
+        root = self.make()
+        spec = specmod.load(root / "trial.toml")
+        runner.run_matrix(spec, stages=["prepare", "execute"], log=lambda _: None, synthesize=False)
+        self.assertEqual(len(self.copies(root)), 1)
+        runner.run_matrix(spec, stages=["verify", "teardown", "normalize", "narrate"], log=lambda _: None, synthesize=False)
+        self.assertEqual(self.copies(root), [])
+
+    def test_an_error_of_ajx_itself_at_any_stage(self):
+        for stage in ("execute", "verify", "teardown", "normalize", "narrate", "release", "archive"):
+            for error in (OSError(28, "No space left on device"), MemoryError(), SystemExit(3)):
+                with self.subTest(stage=stage, error=type(error).__name__):
+                    root = self.make()
+                    real = runner.Run.save
+
+                    def save(run):
+                        if run.status(stage) == "running":
+                            raise error  # also when it then writes down that the stage failed
+                        return real(run)
+
+                    with mock.patch.object(runner.Run, "save", save):
+                        try:
+                            runner.run_matrix(specmod.load(root / "trial.toml"), log=lambda _: None, synthesize=False)
+                        except BaseException as exc:  # noqa: BLE001
+                            self.assertIs(type(exc), type(error))
+                    self.assertEqual(self.copies(root), [])
+
+    def test_a_log_that_fails_ends_nothing(self):
+        def log(line):
+            raise BrokenPipeError(32, "Broken pipe")
+
+        root = self.make()
+        runner.run_matrix(specmod.load(root / "trial.toml"), log=log, synthesize=False)
+        self.assertEqual(self.assert_clean(root), {"teardown": "done", "archive": "done"})
+
+    def test_the_next_run_removes_the_reporter_copy_of_a_killed_one(self):
+        root = self.make()
+        spec = specmod.load(root / "trial.toml")
+        runner.run_matrix(spec, log=lambda _: None, synthesize=False)
+        out = root / "ajx-reports" / "p" / "t"
+        old, live = out / "synthesis" / "synthesize.reporter" / "config", out / "synthesis" / "other.reporter" / "config"
+        attempt = out / "runs" / "c-r1" / "extract.reporter" / "config"
+        for folder in (old, live, attempt):
+            folder.mkdir(parents=True, exist_ok=True)
+            (folder / "auth.json").write_text("{}")
+        os.utime(old, (1, 1))
+        runner.run_matrix(spec, log=lambda _: None, synthesize=False)
+        self.assertEqual(self.copies(root), [str((live / "auth.json").relative_to(root))],
+                         "only the copy of a call that may still run stays")
+
+
+if __name__ == "__main__":
+    unittest.main()

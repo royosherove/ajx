@@ -2,6 +2,7 @@ package runner
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"os/signal"
@@ -252,6 +253,14 @@ func (r *Run) skip(stage string) bool {
 // is an interruption: the worker is stopped, cleanup runs, and the returned
 // error satisfies util.Interrupted.
 func (r *Run) Go(ctx context.Context, stages []string, keepWorkspace bool) (state M, err error) {
+	ended := false
+	defer func() {
+		// Who runs stage by stage needs the sign-in once more: narrate resumes the agent's session.
+		var refused *StageRefusalError
+		if !((ended || errors.As(err, &refused)) && len(stages) > 0 && r.done("prepare") && !isTerminal(r.Status("narrate"))) {
+			r.leaveNoSignIn()
+		}
+	}()
 	defer r.stopCheckLeftovers() // when no teardown followed the checks
 	defer func() {
 		if syncErr := r.syncRunRecord(); syncErr != nil {
@@ -421,6 +430,7 @@ func (r *Run) Go(ctx context.Context, stages []string, keepWorkspace bool) (stat
 			break
 		}
 	}
+	ended = true
 	return r.State, nil
 }
 

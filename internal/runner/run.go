@@ -9,6 +9,7 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/royosherove/ajx/internal/agentconfig"
 	"github.com/royosherove/ajx/internal/envcheck"
@@ -1511,6 +1512,46 @@ func (r *Run) purgeCredentials() error {
 		return runtimeErr("credential purge could not safely complete: %s", strings.Join(errs, "; "))
 	}
 	return nil
+}
+
+// leaveNoSignIn is the last act of a run, however it ends: also after an
+// error of ajx's own, a failed archive, or with --keep-workspace. The stages
+// remove the copy in good order; this is for all the ways past them.
+func (r *Run) leaveNoSignIn() {
+	if err := r.purgeCredentials(); err != nil {
+		r.Log(fmt.Sprintf("[%s] a copy of the sign-in may still be in %s; delete it there: %v", r.RunID, util.S(r.paths()["config_dir"]), err))
+	}
+	// A killed ajx left it; this run holds the lock.
+	scratch, _ := filepath.Glob(filepath.Join(r.RunDir, "*.reporter"))
+	for _, dir := range scratch {
+		purgeReporterCopy(dir)
+	}
+}
+
+func purgeReporterCopy(dir string) {
+	if real, err := filepath.EvalSymlinks(dir); err == nil {
+		if pinned, err := openDirectoryNofollow(real); err == nil {
+			_ = purgeCredentialTree(pinned.root)
+			pinned.Close()
+		}
+	}
+}
+
+// purgeOldSynthesisCopy: a killed ajx can leave the reporter's sign-in copy in
+// <out>/synthesis. `ajx report` holds no lock, so only a copy older than any
+// call may last is taken away.
+func purgeOldSynthesisCopy(sp M, out string) {
+	limit := util.Int(util.Get(sp, "trial", "narrate_timeout_seconds"), 0)
+	if limit == 0 {
+		limit = 900
+	}
+	scratch, _ := filepath.Glob(filepath.Join(out, "synthesis", "*.reporter"))
+	for _, dir := range scratch {
+		info, err := os.Stat(filepath.Join(dir, "config")) // the copy's own time is that of the original
+		if err == nil && time.Since(info.ModTime()) > time.Duration(limit+60)*time.Second {
+			purgeReporterCopy(dir)
+		}
+	}
 }
 
 func callCleanup(a plugin.Auth, ctx *plugin.Ctx) (err error) {

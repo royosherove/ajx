@@ -186,15 +186,17 @@ func ReporterCall(goCtx context.Context, sp M, runDir, stage, prompt string, sch
 		return nil, err
 	}
 	prompt = FullPrompt(prompt, schema)
-	result, callErr := func() (M, error) {
+	result, callErr := func() (result M, err error) {
+		defer func() { // also when the plugin panics
+			if cleanupErr := ctx.Auth.Cleanup(ctx); cleanupErr != nil {
+				result, err = nil, cleanupErr
+			}
+		}()
 		if err := ctx.Auth.Prepare(ctx); err != nil {
 			return nil, err
 		}
 		return h.Report(ctx, prompt, schema)
 	}()
-	if err := ctx.Auth.Cleanup(ctx); err != nil {
-		return nil, err
-	}
 	if callErr != nil {
 		return nil, callErr
 	}
