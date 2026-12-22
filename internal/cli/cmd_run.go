@@ -96,10 +96,15 @@ func runCmd(ctx context.Context, ns *Namespace) (int, error) {
 	if err != nil {
 		return 2, err
 	}
-	if expected := ns.Str("expect_plan"); expected != "" {
+	if ns.Has("expect_plan") {
+		expected := ns.Str("expect_plan")
+		if expected == "" { // a script's unset variable: refused, never a run without the check
+			return 2, spec.Errorf("--expect-plan names no plan; give the approved plan id, or leave the option out")
+		}
 		sha, err := console.PlanSha(util.S(sp["path"]), sp)
 		if err != nil {
-			return 2, err
+			return 2, spec.Errorf("%s, so --expect-plan cannot tell whether they changed; review them, then run it "+
+				"without --expect-plan", err)
 		}
 		if sha != expected {
 			return 2, spec.Errorf("the trial changed after it was approved (trial.toml, the task prompt, the starting " +

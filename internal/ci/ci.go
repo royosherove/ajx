@@ -321,7 +321,7 @@ func (s *Session) run(ctx context.Context) int {
 		return s.finish(Inconclusive, ExitInvalid, reason("invalid_config", SevInconclusive, err.Error(), nil))
 	}
 	s.plan = plan
-	planSha, _ := console.PlanSha(util.S(sp["path"]), sp)
+	planSha, noID := console.PlanSha(util.S(sp["path"]), sp)
 	t := util.MapOr(sp["trial"])
 	task := util.MapOr(sp["task"])
 	var planned []any
@@ -373,7 +373,11 @@ func (s *Session) run(ctx context.Context) int {
 	}
 	s.result["reasons"] = []any{}
 	s.mu.Unlock()
-	s.o.Say(fmt.Sprintf("ci: validate ok (%d run(s) planned, plan %s)", len(plan), util.Clip(planSha, 12)))
+	id := "plan " + util.Clip(planSha, 12)
+	if noID != nil {
+		id = "no plan id: " + noID.Error()
+	}
+	s.o.Say(fmt.Sprintf("ci: validate ok (%d run(s) planned, %s)", len(plan), id))
 
 	if ctx.Err() != nil {
 		return s.finish(Inconclusive, ExitInterrupted, reason("interrupted", SevInconclusive, "cancelled before the run started", nil))

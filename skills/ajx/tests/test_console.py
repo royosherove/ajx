@@ -743,6 +743,24 @@ class ProcessIdentityTest(DemoCase):
         self.assertIn("changed after it was approved", res.stderr)
         self.assertFalse((self.out() / "runs").exists())
 
+    def test_ajx_run_refuses_an_expected_plan_it_cannot_check(self):
+        """A plan too large to fingerprint has no id that tells one state of its files from another."""
+        def refused(plan, words):
+            for extra in ("--dry-run", "--no-synthesis"):
+                res = subprocess.run([sys.executable, str(AJX), "run", str(self.trial), "--expect-plan", plan, extra],
+                                     capture_output=True, text=True, timeout=60)
+                self.assertEqual((res.returncode, res.stdout), (2, ""), res.stderr)
+                self.assertIn(words, res.stderr)
+        refused("", "--expect-plan names no plan")
+        fixture = self.trial.parent / "fixture"
+        for i in range(2001):
+            (fixture / f"f{i:04d}").touch()
+        plan = self.plan()
+        refused(plan, "too large to fingerprint (over 2000 files or 64 MB)")   # unchanged: the id proves nothing
+        (fixture / "f0007").write_text("changed")
+        refused(plan, "run it without --expect-plan")
+        self.assertFalse((self.trial.parent / "ajx-reports").exists())
+
 
 class CliTest(DemoCase):
     def test_loopback_startup_does_not_need_name_resolution(self):
@@ -1187,7 +1205,12 @@ class RunAgainTest(ServerCase):
         for i in range(2001):
             (fixture / f"f{i:04d}").write_bytes(b"")
         spec = console.load(self.trial)[0]
+        with self.assertRaisesRegex(console.ConsoleError, "too large to fingerprint"):
+            console.start(self.trial, actor="agent", via="chat", plan=self.plan(), quote="go", on_launch=self.capture)
         for mode in console.AGAIN_MODES:
+            with self.assertRaisesRegex(console.ConsoleError, "too large to fingerprint"):
+                console.run_again(self.trial, actor="agent", via="chat", mode=mode, plan=self.plan(), on_launch=self.capture)
+            self.assertFalse({"approved", "run_again", "job_started"} & set(self.kinds()))
             with self.assertRaisesRegex(console.ConsoleError, "too large to fingerprint"):
                 console._again_preflight(self.trial, mode, self.plan())
             with self.assertRaisesRegex(console.ConsoleError, "the run goes on: .*too large to fingerprint"):

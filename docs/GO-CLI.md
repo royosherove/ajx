@@ -523,7 +523,7 @@ counts as success.
 | `decision`, `exit_code` | as above |
 | `reasons[]` | `code`, `severity` (`failure`, `inconclusive` or `warning`), `message`, and `run_id` or `cell` when specific |
 | `trial` | `path`, `id`, `product`, `sha256` of `trial.toml`, `prompt_sha256` |
-| `plan` | `sha256` (the plan ID the AJX Console approves: trial file, task prompt, starting files and the trial's plugins), `runs[]`, `cells[]`, `verify_checks`, `only_cells[]` |
+| `plan` | `sha256` (the plan ID the AJX Console approves: trial file, task prompt, starting files and the trial's plugins; `null` when those files are too large to fingerprint, over 2000 files or 64 MB), `runs[]`, `cells[]`, `verify_checks`, `only_cells[]` |
 | `policy` | the effective policy and the file's `path` and `sha256` |
 | `validate`, `doctor` | their warnings and output lines; doctor's `ready` and `file` |
 | `runs[]` | per planned attempt: `run_id`, `cell`, `repetition`, `harness`, `model`, `outcome` (`passed`, `failed`, `missing`, `error`, `interrupted`, `untrusted`, `not_run`), `stages`, `stage_errors[]`, `execute_seconds`, `verification` (`outcome`, `passed`, `total`, `checks[]`, `checks_with_auth_errors[]`), `cleanup` (`status`, `confirmed`), `report_complete`, `artifacts` (report, journey, asks, run/verify/state JSON, measurements) |
