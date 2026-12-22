@@ -285,8 +285,12 @@ func (a *CodexChatGPT) Prepare(ctx *plugin.Ctx) error {
 	if err := os.MkdirAll(ctx.ConfigDir, 0o755); err != nil {
 		return err
 	}
+	util.NoteOriginal(src)
+	if st, err := os.Stat(ctx.ConfigDir); err != nil || util.OriginalFolder(st) {
+		return err // the person's own folder: there is nothing to copy, and nothing to clean
+	}
 	target := filepath.Join(ctx.ConfigDir, "auth.json")
-	if err := copyFile(src, target); err != nil {
+	if err := util.CopySignIn(src, target); err != nil {
 		return err
 	}
 	if runnerBackend(ctx) == "container" && geteuid() == 0 {
@@ -301,15 +305,29 @@ func (a *CodexChatGPT) Prepare(ctx *plugin.Ctx) error {
 	return nil
 }
 
+// Cleanup removes the copy. Whatever the agent put in place of ajx's folder or
+// file: never the person's own sign-in.
 func (a *CodexChatGPT) Cleanup(ctx *plugin.Ctx) error {
+	util.NoteOriginal(a.source())
 	if ctx.ConfigDir == "" {
 		return nil
 	}
 	copied := filepath.Join(ctx.ConfigDir, "auth.json")
-	if _, err := os.Stat(copied); err == nil {
-		return os.Remove(copied)
+	if _, err := os.Stat(copied); err != nil {
+		return nil
 	}
-	return nil
+	folder, err := os.Stat(ctx.ConfigDir)
+	if err != nil {
+		return err
+	}
+	entry, err := os.Lstat(copied)
+	if err != nil {
+		return err
+	}
+	if util.OriginalFolder(folder) || util.OriginalsLastName(entry) {
+		return nil
+	}
+	return os.Remove(copied)
 }
 
 func (a *CodexChatGPT) Problems(env map[string]string) []string {
@@ -333,23 +351,6 @@ func runnerBackend(ctx *plugin.Ctx) string {
 		return util.S(ctx.EnvironmentProfile["backend"])
 	}
 	return ""
-}
-
-// copyFile is shutil.copy2: contents, mode and modification time.
-func copyFile(src, dst string) error {
-	info, err := os.Stat(src)
-	if err != nil {
-		return err
-	}
-	data, err := os.ReadFile(src)
-	if err != nil {
-		return err
-	}
-	if err := os.WriteFile(dst, data, info.Mode().Perm()); err != nil {
-		return err
-	}
-	_ = os.Chmod(dst, info.Mode().Perm())
-	return os.Chtimes(dst, info.ModTime(), info.ModTime())
 }
 
 // CodexProvider is Azure OpenAI, Ollama, OpenRouter, or any
