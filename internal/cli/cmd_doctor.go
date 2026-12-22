@@ -830,6 +830,7 @@ func doctorCells(sp util.M, tmp string, r *report, offline bool) (bool, error) {
 				}
 			}
 		}
+		from := util.Now()
 		here, opts := preflight, envcheck.PreflightOpts{}
 		after, lates := "", map[int]string{} // host preflights that a run starts after one in the container
 		if g.ctx != nil {
@@ -856,6 +857,7 @@ func doctorCells(sp util.M, tmp string, r *report, offline bool) (bool, error) {
 			}
 		}
 		recs, err := envcheck.RunPreflight(ctx, here, ws, g.env, opts)
+		spec.NotePreflights(sp, from, util.Now())
 		if err != nil {
 			return false, err
 		}

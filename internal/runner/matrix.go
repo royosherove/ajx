@@ -65,6 +65,24 @@ type matrixInspection struct {
 	plan                  []spec.PlanItem
 	parallel              int
 	recovery              bool
+	inputs                *spec.InputCheck // nil during recovery
+}
+
+// InputsSince compares the files a check can read, and what the trial file says
+// about checks and conditions, with those the recorded attempts were made with.
+func InputsSince(sp M) *spec.InputCheck {
+	c := spec.CheckInputs(sp)
+	if !c.Started {
+		return c
+	}
+	meta := util.ReadMap(filepath.Join(util.S(util.Get(sp, "trial", "output_dir")), "matrix-plan.json"))
+	if saved, ok := meta["task_inputs"]; ok && !PyEqual(saved, TaskInputs(sp)) {
+		c.Changed = append([]string{"the checks, commands or task inputs in " + filepath.Base(util.S(sp["path"])) + " (changed)"}, c.Changed...)
+	}
+	if saved := util.Map(meta["cells_contract"]); len(saved) > 0 {
+		c.Changed = append(c.Changed, ContractChanges(saved, CellsContract(sp))...)
+	}
+	return c
 }
 
 func inspectMatrix(sp M, o MatrixOpts) (*matrixInspection, error) {
@@ -138,6 +156,16 @@ func inspectMatrix(sp M, o MatrixOpts) (*matrixInspection, error) {
 				"output directory so the attempts stay comparable, or request only cleanup stages", joinSemi(changed))
 		}
 	}
+	var inputs *spec.InputCheck
+	if !recovery {
+		inputs = spec.CheckInputs(sp)
+		if len(inputs.Changed) > 0 {
+			return nil, spec.Errorf("the attempts in this output folder are older than these changes: %s. A check, a command or "+
+				"the worker may depend on them, so the recorded results are not today's, and nothing was run or checked again; use a new "+
+				"output directory, undo the changes, or request only cleanup stages to recover the original attempts",
+				spec.InputList(inputs.Changed))
+		}
+	}
 	if recovery {
 		// Unstarted repetitions own nothing; never create new attempts during recovery.
 		var kept []spec.PlanItem
@@ -173,7 +201,7 @@ func inspectMatrix(sp M, o MatrixOpts) (*matrixInspection, error) {
 		}
 	}
 	return &matrixInspection{trial: trial, meta: meta, profiles: profiles,
-		out: out, plan: plan, parallel: parallel, recovery: recovery}, nil
+		out: out, plan: plan, parallel: parallel, recovery: recovery, inputs: inputs}, nil
 }
 
 // OutputError is why a run of the whole trial would refuse its output folder
@@ -276,6 +304,11 @@ func runMatrixLocked(ctx context.Context, sp M, o MatrixOpts) (M, error) {
 		if err := util.WriteJSON(filepath.Join(out, "matrix-plan.json"), meta); err != nil {
 			return nil, err
 		}
+		if !o.DryRun {
+			if err := recordInputs(sp, checked, log); err != nil {
+				return nil, err
+			}
+		}
 		// The saved copy is replaced, never written through: a link or a hard
 		// link left under its name must not lead the copy onto another file.
 		saved := filepath.Join(out, "task-prompt.md")
@@ -301,13 +334,19 @@ func runMatrixLocked(ctx context.Context, sp M, o MatrixOpts) (M, error) {
 	if o.DryRun {
 		return meta, nil
 	}
-	if err := runAll(ctx, runs, parallel, o.Stages, o.KeepWorkspace); err != nil {
+	err = runAll(ctx, runs, parallel, o.Stages, o.KeepWorkspace)
+	since := InputsSince(sp)
+	if !recovery { // cleanup makes no verdict
+		since.NoteEnd(sp)
+	}
+	if err != nil {
 		return meta, err
 	}
 	if ctx.Err() != nil {
 		return meta, &interruptError{}
 	}
-	if err := render.MatrixReport(sp, render.MatrixOpts{Synthesize: o.Synthesize && !recovery, Log: log, Ctx: ctx}); err != nil {
+	if err := render.MatrixReport(sp, render.MatrixOpts{Synthesize: o.Synthesize && !recovery, Log: log, Ctx: ctx,
+		ChangedSince: spec.InputList(since.Changed)}); err != nil {
 		if util.Interrupted(err) || ctx.Err() != nil {
 			return meta, &interruptError{}
 		}
@@ -317,6 +356,19 @@ func runMatrixLocked(ctx context.Context, sp M, o MatrixOpts) (M, error) {
 		return meta, &interruptError{}
 	}
 	return meta, nil
+}
+
+// recordInputs keeps what the attempts are made with for later comparisons, and
+// says once what cannot be compared.
+func recordInputs(sp M, checked *matrixInspection, log func(string)) error {
+	c := checked.inputs
+	if c.Started {
+		if c.Record == nil {
+			log("This output folder has no record of the files and settings its attempts were made with (an older ajx made it), so " +
+				"ajx cannot tell whether a file, an [env] value or the worker's command changed since. From now on it can.")
+		}
+	}
+	return c.Save(sp)
 }
 
 // runAll runs attempts in plan order, or with up to parallel at once

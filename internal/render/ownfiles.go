@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/royosherove/ajx/internal/spec"
 	"github.com/royosherove/ajx/internal/util"
 )
 
@@ -108,7 +109,11 @@ func foreignSynthesis(out string) []string {
 	if err == nil && !own {
 		found = append(found, capture)
 	}
-	// The error text has no mark of its own: it is ajx's when the capture beside it is.
+	// The error text has no mark of its own: it is ajx's when the capture beside it is, or,
+	// when that is gone, when the output folder is ajx's.
+	if plan := filepath.Join(out, "matrix-plan.json"); errors.Is(err, fs.ErrNotExist) && isFile(plan) {
+		own = !Foreign(plan, ownPlan)
+	}
 	if path := filepath.Join(dir, "synthesize.stderr.txt"); Foreign(path, func([]byte) bool { return own }) {
 		found = append(found, path)
 	}
@@ -145,6 +150,9 @@ func ForeignFiles(out, promptSHA string) []string {
 		found = append(found, plan)
 	} else if data, err := os.ReadFile(plan); err == nil {
 		saved = util.S(jsonMap(data)["task_prompt_sha256"])
+	}
+	if inputs := filepath.Join(out, spec.InputsFile); Foreign(inputs, spec.OwnInputs) {
+		found = append(found, inputs)
 	}
 	prompt := filepath.Join(out, "task-prompt.md")
 	if info, err := os.Lstat(prompt); err == nil && info.IsDir() {

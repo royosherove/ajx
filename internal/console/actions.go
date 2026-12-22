@@ -2,6 +2,7 @@ package console
 
 import (
 	"errors"
+	"maps"
 	"os/exec"
 	"path/filepath"
 	"regexp"
@@ -247,7 +248,10 @@ func againPreflight(trial, mode string, plan *string) (current, fileSha, rest st
 		if view["blocker_kind"] == "changed" {
 			return "", "", "", Errorf("%s", py(view["blocker"]))
 		}
-		if err := runner.OutputError(sp); err != nil {
+		next, trialTable := maps.Clone(sp), maps.Clone(util.Map(sp["trial"]))
+		trialTable["repetitions"] = util.Int(trialTable["repetitions"], 1) + 1 // the attempt that is asked for
+		next["trial"] = trialTable
+		if err := runner.OutputError(next); err != nil {
 			return "", "", "", Errorf("%s", err.Error())
 		}
 	}

@@ -101,7 +101,7 @@ func TestParityTemporaryNamesOfThePersonAreKept(t *testing.T) {
 				top = append(top, e.Name())
 			}
 		}
-		if got := strings.Join(top, " "); got != "index.html matrix-plan.json matrix-plan.json.tmp matrix.json matrix.json.tmp matrix.md runs task-prompt.md" {
+		if got := strings.Join(top, " "); got != "index.html input-files.json matrix-plan.json matrix-plan.json.tmp matrix.json matrix.json.tmp matrix.md runs task-prompt.md" {
 			t.Errorf("%s: the folder holds %s", which, got)
 		}
 	}

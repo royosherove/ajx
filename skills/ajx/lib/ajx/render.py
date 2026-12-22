@@ -16,7 +16,7 @@ try:
 except ImportError:  # no kernel file lock on this platform
     fcntl = None
 
-from . import __version__, envcheck, mdlite, plugins, report_ui
+from . import __version__, envcheck, inputfiles, mdlite, plugins, report_ui
 from .spec import SpecError
 from .util import SKILL_ROOT, now, read_json, sha256_bytes, sha256_file, skill_fingerprint, write_json
 
@@ -474,7 +474,8 @@ class RefreshError(Exception):
     """The pages of a run still say what an older ajx got wrong."""
 
 
-def run_report(run_dir):
+def run_report(run_dir, changed_since=""):
+    """changed_since names files that changed after the run (inputfiles.listing)."""
     run_dir = Path(run_dir)
     run = read_json(run_dir / "run.json", {})
     asks_data = read_json(run_dir / "asks.json", {"asks": []})
@@ -485,6 +486,9 @@ def run_report(run_dir):
         run["task_outcome_verified"] = envcheck.task_outcome(run["task_outcome_verified"], state)
         run["verification_scope"] = f"{envcheck.worker_problem(state)}; {run.get('verification_scope')}"
     run.update(profile_records(run_dir, state, existing=run))
+    run.pop("changed_since_this_run", None)
+    if changed_since:
+        run["changed_since_this_run"] = changed_since
     artifacts = run.setdefault("artifacts", {})
     for key in ("environment", "agent_configuration"):
         artifacts.pop(key, None)
@@ -652,7 +656,10 @@ def _foreign_synthesis(out):
     own = os.path.lexists(capture) and not _foreign(capture, _own_capture)
     if os.path.lexists(capture) and not own:
         found.append(capture)
-    # The error text has no mark of its own: it is ajx's when the capture beside it is.
+    # The error text has no mark of its own: it is ajx's when the capture beside it is, or, when that is
+    # gone, when the output folder is ajx's.
+    if not os.path.lexists(capture) and (out / "matrix-plan.json").is_file():
+        own = not _foreign(out / "matrix-plan.json", _own_plan)
     if _foreign(folder / "synthesize.stderr.txt", lambda data: own):
         found.append(folder / "synthesize.stderr.txt")
     return found
@@ -678,6 +685,8 @@ def foreign_files(out, prompt_sha):
         found.append(plan)
     elif plan.exists():
         saved = _json_map(plan.read_bytes()).get("task_prompt_sha256")
+    if _foreign(out / inputfiles.INPUTS_FILE, lambda data: inputfiles.own_record(_json_map(data))):
+        found.append(out / inputfiles.INPUTS_FILE)
     prompt = out / "task-prompt.md"
     if (prompt.is_symlink() or not prompt.is_dir()) and _foreign(prompt, lambda data: sha256_bytes(data) in (saved, prompt_sha)):
         found.append(prompt)
@@ -711,13 +720,13 @@ def report_lock(out, log):
             os.close(fd)
 
 
-def matrix_report(spec, synthesize=True, log=print, fresh=False):
+def matrix_report(spec, synthesize=True, log=print, fresh=False, changed_since=""):
     """Write matrix.json, matrix.md and index.html. `fresh` makes a new synthesis even when the kept one is current."""
     with report_lock(Path(spec["trial"]["output_dir"]), log):
-        return _matrix_report(spec, synthesize, log, fresh)
+        return _matrix_report(spec, synthesize, log, fresh, changed_since)
 
 
-def _matrix_report(spec, synthesize, log, fresh):
+def _matrix_report(spec, synthesize, log, fresh, changed_since):
     out = Path(spec["trial"]["output_dir"])
     found = _foreign_reports(out)
     if found:
@@ -760,6 +769,8 @@ def _matrix_report(spec, synthesize, log, fresh):
                       "per-cell token variance includes only runs with complete (reconciled) usage",
         "cost_note": "cost_estimate_usd (Claude Code) and credits (Kiro) are harness estimates in different units; never summed or sorted across harnesses",
     }
+    if changed_since:
+        consistency["changed_since_these_runs"] = changed_since
     clusters = None
     if synthesize and (len(rows) > 1 or fresh):
         try:
@@ -778,6 +789,8 @@ def _matrix_report(spec, synthesize, log, fresh):
           f"Task prompt sha256 `{consistency['prompt_sha256'][:16]}…`; {len(rows)} run(s) across {len(cells)} cell(s); "
           f"order seed {spec['trial']['order_seed']}; parallel {spec['trial']['parallel']}"
           + ("" if consistency["wall_clock_comparable"] else " (**concurrent runs: wall clock not comparable**)") + ".", "",
+          *([f"**{inputfiles.CHANGED_SINCE}** {_profile_md(changed_since)}. {inputfiles.CHANGED_SINCE_HELP}", ""]
+            if changed_since else []),
           "## Runs", "",
           "| Run | Harness | Model (observed) | Config | Environment / backend | Agent profile / skills / plugins / hooks (declared) | Environment cleanup | Verified | Declared (excerpt) | Stop | Wall clock | Tool calls | Failed | Retries | Output tokens | Asks (defects) | Gates | Journey | Report |",
           "|" + "---|" * 19]
