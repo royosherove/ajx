@@ -551,8 +551,8 @@ harness = "fake"
                 self.assertEqual(list((tmp / "ws").iterdir()), [])
                 logs = []
                 again = self._attempt(spec, logs)
-                self.assertIn("[[setup]] did not finish in an earlier run", " ".join(logs))
-                self.assertIn(str(again.run_dir), " ".join(logs))
+                self.assertIn("an earlier run stopped after [[setup]] had begun", " ".join(logs))
+                self.assertIn(f"or delete {again.run_dir}", " ".join(logs))
                 self.assertIsNone(again.status("execute"))
                 self.assertEqual([(tmp / name).read_text() for name in ("setups", "teardowns")], ["x\n", "x\n"])
                 self.assertEqual(_run_cli(["status", str(tmp / "trial.toml")])[0], 1)
@@ -569,6 +569,11 @@ harness = "fake"
             code, out = _run_cli(["status", str(tmp / "trial.toml")])
             self.assertEqual(code, 1)
             self.assertIn("CLEANUP NOT CONFIRMED f-r1: a teardown command failed or timed out", out)
+            view = console._run_view(spec, spec["trial"]["output_dir"], "f-r1", True, 0)
+            self.assertEqual((view["never_ran"], view["complete"]), (True, False))  # a resume retries the cleanup
+            logs = []
+            self._attempt(spec, logs)
+            self.assertNotIn("or delete", " ".join(logs))  # the retry needs the folder
             (tmp / "fixed").touch()
             again = self._attempt(spec)
             self.assertEqual((again.state["teardown"]["status"], again.status("archive")), ("ok", "done"))

@@ -117,12 +117,47 @@ func (r *Run) setupStarted() bool {
 
 func (r *Run) cleanupFailedPrepare(keep bool) error {
 	if r.setupStarted() && (r.Status("teardown") != "done" || util.Get(r.State, "teardown", "status") != "ok") {
-		if err := r.safe("teardown"); err != nil {
+		if err := r.safeOrInterrupt("teardown", keep); err != nil {
 			return err
 		}
 	}
-	if !keep && !r.done("archive") {
-		return r.safe("archive")
+	if r.setupStarted() && r.EnvironmentProfile != nil && util.Truthy(r.State["environment"]) && !cleanupConfirmed(r.State) {
+		// keeps the environment when the teardown still needs it
+		if err := r.safeOrInterrupt("release", keep); err != nil {
+			return err
+		}
 	}
-	return nil
+	if r.done("archive") {
+		return nil
+	}
+	if keep {
+		if err := r.purgeCredentials(); err != nil { // a kept workspace never keeps copied credentials
+			r.Log(fmt.Sprintf("[%s] %v", r.RunID, err))
+		}
+		return nil
+	}
+	return r.safeOrInterrupt("archive", keep)
+}
+
+// safeOrInterrupt is safe; a signal that cuts the stage gets the cleanup of any other interruption.
+func (r *Run) safeOrInterrupt(stage string, keep bool) error {
+	err := r.safe(stage)
+	if util.Interrupted(err) {
+		return r.handleInterrupt(stage, keep)
+	}
+	return err
+}
+
+// logNotStarted says why a rerun started no worker. The run folder is what a
+// cleanup is retried from: deleting it is no advice before that is done.
+func (r *Run) logNotStarted(stages []string) {
+	if !r.setupStarted() || CleanupOnly(stages) {
+		return
+	}
+	or := ""
+	if r.done("archive") {
+		or = " or delete " + r.RunDir
+	}
+	r.Log(fmt.Sprintf("[%s] the worker was not started: an earlier run stopped after [[setup]] had begun, "+
+		"and ajx never runs setup twice in one attempt. For a fresh attempt, use a new output_dir%s", r.RunID, or))
 }

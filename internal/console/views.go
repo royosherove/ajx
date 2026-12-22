@@ -497,7 +497,10 @@ func runView(sp M, out, rid string, planned bool, feedLimit int) M {
 	prepared := util.Get(marks, "prepare", "status")
 	// Finished means a resume can do nothing more: rendered, or a preparation that cannot be retried.
 	neverRan := prepared == "interrupted" || (prepared == "error" && (ownedEnv || util.Truthy(st["setup_started"])))
-	complete := util.Get(marks, "render", "status") == "done" || neverRan
+	// A resume still has the cleanup of an unfinished setup to do until that is confirmed.
+	cleanupOwed := neverRan && util.Truthy(st["setup_started"]) &&
+		!(teardown == "ok" && util.Get(marks, "teardown", "status") == "done")
+	complete := util.Get(marks, "render", "status") == "done" || (neverRan && !cleanupOwed)
 	feedItems, note := []any{}, any(nil)
 	if util.Truthy(execStatus) && feedLimit > 0 {
 		feedItems, note = feed(sp, d, feedLimit)

@@ -1253,9 +1253,10 @@ class Run:
             # Setup never runs twice in one attempt: only what is left of its cleanup is done.
             self._clean_up_unprepared(keep_workspace)
             if not cleanup_only(stages):
-                self.log(f"[{self.run_id}] the worker was not started: [[setup]] did not finish in an earlier run, and "
-                         "ajx never runs setup twice in one attempt. For a fresh attempt, use a new output_dir, or "
-                         f"delete {self.run_dir} once its teardown shows ok")
+                # The run folder is what a cleanup is retried from: deleting it is no advice before that is done.
+                self.log(f"[{self.run_id}] the worker was not started: an earlier run stopped after [[setup]] had begun, "
+                         "and ajx never runs setup twice in one attempt. For a fresh attempt, use a new output_dir"
+                         + (f" or delete {self.run_dir}" if self.done("archive") else ""))
             return self.state
         if self.environment_profile and self.status("prepare") == "interrupted":
             # As with failed preparation, release before archiving and purging credentials.
@@ -1357,6 +1358,11 @@ class Run:
                 finally:
                     self._cleanup_interrupted(stage, keep_workspace)
                 raise
+        if keep_workspace and not self.done("archive"):
+            try:
+                self._purge_credentials()  # a kept workspace never keeps copied credentials
+            except RuntimeError as exc:
+                self.log(f"[{self.run_id}] {exc}")
 
     def _safe(self, stage):
         try:

@@ -918,7 +918,10 @@ def _run_view(spec, out, rid, planned, feed_limit):
     prepared = (marks.get("prepare") or {}).get("status")
     # Finished means a resume can do nothing more: rendered, or a preparation that cannot be retried.
     never_ran = prepared == "interrupted" or (prepared == "error" and (owned_env or bool(st.get("setup_started"))))
-    complete = (marks.get("render") or {}).get("status") == "done" or never_ran
+    # A resume still has the cleanup of an unfinished setup to do until that is confirmed.
+    cleanup_owed = never_ran and bool(st.get("setup_started")) and not (
+        teardown == "ok" and (marks.get("teardown") or {}).get("status") == "done")
+    complete = (marks.get("render") or {}).get("status") == "done" or (never_ran and not cleanup_owed)
     feed, note = (_feed(spec, d, feed_limit) if exec_mark.get("status") and feed_limit > 0 else ([], None))
     asks_data = read_json(d / "asks.json", None)
     outputs, truncated = (_outputs(d, st, fixture=((spec or {}).get("task") or {}).get("fixture_dir"))

@@ -317,3 +317,39 @@ func TestFailedSetupRunsTeardownAndNeverReplaysSetup(t *testing.T) {
 		})
 	}
 }
+
+// One signal during the teardown that follows a failed setup: the cut teardown
+// is named, copied credentials are not left behind, and a rerun repeats it.
+func TestSignalDuringTeardownAfterFailedSetup(t *testing.T) {
+	root := resolvePath(t.TempDir())
+	started, fast := filepath.Join(root, "started"), filepath.Join(root, "fast")
+	body := fmt.Sprintf("[[setup]]\nrun = \"exit 9\"\n[[teardown]]\nrun = %q\n",
+		"touch "+util.ShellQuote(started)+"; test -f "+util.ShellQuote(fast)+" || sleep 60")
+	sp := loadSpec(t, writeTrial(t, root, body, ""))
+	r := newRun(t, sp, nil)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go func() {
+		for i := 0; i < 600 && !exists(started); i++ {
+			time.Sleep(50 * time.Millisecond)
+		}
+		cancel()
+	}()
+	if _, err := r.Go(ctx, nil, false); !util.Interrupted(err) {
+		t.Fatalf("not an interruption: %v", err)
+	}
+	if r.Status("teardown") != "interrupted" || util.Get(r.State, "teardown", "status") != "unfinished" ||
+		util.Get(r.State, "interruption_cleanup", "steps", "credentials", "status") != "done" {
+		t.Fatalf("the cut cleanup is not on record: %v", r.State)
+	}
+	if err := os.WriteFile(fast, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	again := newRun(t, sp, nil)
+	if _, err := again.Go(context.Background(), nil, false); err != nil {
+		t.Fatal(err)
+	}
+	if util.Get(again.State, "teardown", "status") != "ok" || !again.done("archive") || again.Status("execute") != "" {
+		t.Fatalf("cleanup did not finish: %v", statuses(again.State))
+	}
+}

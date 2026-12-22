@@ -747,6 +747,17 @@ class EnvironmentLifecycleTests(unittest.TestCase):
             self.assertEqual(again.state["paths"], original_paths)
             self.assertEqual(sentinel.read_text(), "preserve the failed attempt")
 
+    def test_killed_setup_and_a_rerun_that_keeps_the_workspace_leaves_no_copied_login(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            spec, run, source = self.interrupted_prepare(tmp)
+            again = runner.Run(spec, spec["cells"][0], 1, lambda _: None)
+            again.go(keep_workspace=True)
+            self.assertEqual((again.state["teardown"]["status"], again.status("archive")), ("ok", None))
+            self.assertIs(again.state["environment_cleanup"]["confirmed"], True)
+            self.assertTrue(source.is_file())
+            self.assertTrue(Path(again.state["paths"]["workspace"]).is_dir())
+            self.assertFalse((Path(again.state["paths"]["config_dir"]) / "auth.json").exists())
+
     def test_failed_setup_keeps_the_environment_until_its_teardown_worked(self):
         with tempfile.TemporaryDirectory() as tmp:
             spec = trial_at(tmp, setup="exit 9")

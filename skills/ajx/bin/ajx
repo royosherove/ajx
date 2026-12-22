@@ -749,7 +749,7 @@ def cmd_status(args):
     for line in cleanup:
         print(f"CLEANUP NOT CONFIRMED {line}")
     if cleanup:
-        print("Resources the task created may still exist. A plain rerun repeats this cleanup only when [[setup]] did not finish. After fixing the cause: "
+        print("Resources the task created may still exist. A plain rerun repeats this cleanup only when the worker never started. After fixing the cause: "
               "ajx run <trial> --runs <attempt> --stages teardown,render "
               "(with an environment profile: --stages teardown,release,render,archive)")
     tail = getattr(args, "tail", None) or 0   # `run` calls cmd_status without the option
