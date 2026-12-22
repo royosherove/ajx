@@ -24,7 +24,6 @@ import urllib.parse
 from unittest import mock
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor
-from concurrent.futures import ThreadPoolExecutor
 from importlib.machinery import SourceFileLoader
 from pathlib import Path
 

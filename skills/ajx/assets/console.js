@@ -3124,17 +3124,24 @@
     return items.concat(runs.map((r) => runCard(s, r)));
   }
 
-  // What the Stop button says and asks. Its words follow what runs now: workers, a cleanup that the
-  // stop can cut short, attempts that wait their turn, or only the report.
+  // What the Stop button says and asks. Its words follow what runs now: attempts in setup, workers,
+  // checks or a cleanup that a stop cuts short, attempts that wait their turn, or only the report.
   function stopWords(s) {
-    const now = s.runs.filter((r) => liveStage(s, r)), waiting = s.process.job === "run" ? (s.output.unstarted || []).length : 0;
-    const cleaning = ((s.plan_model && s.plan_model.account || {}).teardown || []).length ? now.filter((r) => r.current === "teardown").map((r) => r.id) : [];
-    const cut = cleaning.length ? `\n\nTask cleanup is running for ${cleaning.join(", ")}. Stopping now can cut it short: what the task created may still exist then. If so, this page says it and offers to run the cleanup again.` : "";
-    if (s.process.job === "run" && !waiting && !cut && !now.some((r) => ["prepare", "execute"].includes(r.current))) {
-      return { label: "Stop reporting", cleaning, ask: "Stop reporting?\n\nThe worker already finished. Stopping now leaves the report unfinished; Finish the report writes it later." };
+    const now = s.runs.filter((r) => liveStage(s, r)), at = (stage) => now.filter((r) => r.current === stage).map((r) => r.id);
+    const whole = s.process.job === "run", waiting = whole ? (s.output.unstarted || []).length : 0;
+    const setup = whole ? at("prepare") : [], checks = at("verify"), cleaning = ((s.plan_model && s.plan_model.account || {}).teardown || []).length ? at("teardown") : [];
+    const cut = [
+      setup.length ? `${setup.join(", ")}: still in setup. Its worker never starts, also not later.` : "",
+      checks.length ? `${checks.join(", ")}: the success checks are running. Stopping now ends them for good, so there is no verdict.` : "",
+      cleaning.length ? `${cleaning.join(", ")}: task cleanup is running. Stopping now can cut it short: what the task created may still exist then. If so, this page says it and offers to run the cleanup again.` : "",
+    ].filter(Boolean);
+    const ask = (...lines) => [...lines, ...cut].join("\n\n");
+    if (!whole) return { label: "Stop", cleaning, cut, ask: ask("Stop this command?", "It works on one attempt again. Stopping leaves that work unfinished.") };
+    if (!waiting && !cut.length && !at("execute").length) {
+      return { label: "Stop reporting", cleaning, cut, ask: ask("Stop reporting?", "The worker already finished. Stopping now leaves the report unfinished; Finish the report writes it later.") };
     }
-    return { label: "Stop", cleaning, ask: `Stop the run?\n\nAJX stops ${now.length > 1 ? `all ${now.length} running attempts` : "the worker"}, runs cleanup and keeps the evidence captured so far. ` +
-      (waiting ? `${waiting} attempt(s) that did not start yet will not start. Resume on the Plan tab runs them later.` : "Finish the report later from the Plan tab.") + cut };
+    return { label: "Stop", cleaning, cut, ask: ask("Stop the run?", `AJX stops ${now.length > 1 ? `all ${now.length} running attempts` : "the attempt"}, runs cleanup and keeps the evidence captured so far. ` +
+      (waiting ? `${waiting} attempt(s) that did not start yet will not start. Resume on the Plan tab runs them later.` : setup.length === now.length ? "" : "Finish the report later from the Plan tab.")) };
   }
 
   function processCard(s) {
@@ -3159,9 +3166,10 @@
           : null),
       ui.restartOpen && p.state === "running" ? h("div", { class: "againbox" },
         h("p", { class: "small", style: "margin:0 0 8px", text: "Restart stops this run (AJX cleans up first and keeps its evidence), then starts a new attempt of the plan you last saw or approved. If the plan changes before the new attempt starts, nothing new starts and this page says why." }),
-        h("p", { class: "small", style: "margin:0 0 8px", "data-key": "restart-calls", text: "\u201cRestart here\u201d first finishes the report of each stopped attempt"
+        h("p", { class: "small", style: "margin:0 0 8px", "data-key": "restart-calls", text: "\u201cRestart here\u201d also finishes the report of each stopped attempt whose worker had started"
           + (s.plan_model && Coach.shared.simulated(s.plan_model) ? "." : ", and that calls the model again: the worker's agent for the journey, the reporter for the asks.")
           + ((s.output.unstarted || []).length ? " It also runs the attempts that did not start yet." : "") + " \u201cRestart in a fresh folder\u201d leaves those reports unfinished." }),
+        stop.cut.map((line) => h("div", { class: "warnbox", "data-key": "restart-cuts", text: line })),
         plan ? null : h("div", { class: "errbox", "data-key": "restart-plan-changed", text: (ui.seenPlan || s.plan.approval.state !== "none" ? "The plan changed since you last looked at it, so Restart is off." : "You have not looked at the plan on this page yet, so Restart is off.") + " Look at the Plan tab, then come back and restart. The run goes on." }),
         // The Start card has no box to tick while a run is on, so the new attempt's acceptance is asked for here.
         mustAccept(s.readiness) ? h("label", { class: "small", style: "display:block;margin:0 0 8px" },
@@ -3175,7 +3183,7 @@
       failed && !active ? h("div", { class: "errbox", "data-key": "restart-failed", text: `The run was stopped, and the new attempt did not start: ${failed}. Look at the Plan tab, then start from there.` }) : null,
       (p.state === "running" || p.state === "stopping") ? h("p", { class: "note", text: p.state === "stopping" && stop.cleaning.length
         ? `The run ends when the cleanup commands of ${stop.cleaning.join(", ")} are done.`
-        : "Stop ends the run safely: AJX stops every running attempt, cleans up and keeps what was recorded so far. Restart does the same, then starts a new attempt. You can close this page, the terminal and the chat: the run goes on." }) : null,
+        : "Stop ends the run safely: AJX stops every running attempt, cleans up and keeps what was recorded so far. " + (p.job === "run" ? "Restart does the same, then starts a new attempt. " : "") + "You can close this page, the terminal and the chat: the run goes on." }) : null,
       p.stale_lock && !active ? h("p", { class: "note", text: "A previous ajx run ended without releasing its lock. The next run replaces it." }) : null,
       lines.length || (p.command && active) ? h("details", { "data-key": active ? "log-active" : "log-idle" }, h("summary", { text: p.command && active ? "AJX output and the command it runs" : "AJX output" }),
         p.command && active ? h("p", { class: "cmd", text: `${p.command} \u00b7 pid ${p.pid}` }) : null,

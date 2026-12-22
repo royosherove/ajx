@@ -227,7 +227,7 @@ test("Stop is on for a run with several attempts at once, and its words follow w
   assert.equal(words.label, "Stop");
   assert.match(words.ask, /stops all 3 running attempts/);
   assert.match(words.ask, /1 attempt\(s\) that did not start yet will not start/);
-  assert.match(words.ask, /Task cleanup is running for a-r3\. Stopping now can cut it short/);
+  assert.match(words.ask, /a-r3: task cleanup is running\. Stopping now can cut it short/);
   const stop = descendants(ui.processCard(s)).find((n) => n.attributes["data-key"] === "stop");
   assert.ok(stop && !("disabled" in stop.attributes), "the button can be pressed");
   assert.ok(descendants(ui.processCard(s)).some((n) => n.attributes["data-key"] === "restart"), "and Restart is there too");
@@ -237,6 +237,14 @@ test("Stop is on for a run with several attempts at once, and its words follow w
   assert.equal(ui.stopWords(running({ "a-r1": "narrate" }, ["a-r2"])).label, "Stop", "a worker is still to come");
   assert.equal(ui.stopWords(running({ "a-r1": "teardown" }, [], ["rm made"])).label, "Stop", "a cleanup is no reporting");
   assert.equal(ui.stopWords(running({ "a-r1": "teardown" })).label, "Stop reporting", "no cleanup commands: nothing to cut");
+  assert.equal(ui.stopWords(running({ "a-r1": "verify" })).label, "Stop", "checks are no reporting");
+  assert.match(ui.stopWords(running({ "a-r1": "verify" })).ask, /ends them for good, so there is no verdict/);
+  assert.match(ui.stopWords(running({ "a-r1": "prepare" })).ask, /Its worker never starts/);
+  assert.doesNotMatch(ui.stopWords(running({ "a-r1": "prepare" })).ask, /Finish the report/, "there will be no report");
+  const recovery = running({ "a-r1": "teardown" }, ["a-r2"], ["rm made"]);
+  recovery.process.job = "stages";
+  assert.match(ui.stopWords(recovery).ask, /^Stop this command\?[^]*a-r1: task cleanup is running/);
+  assert.doesNotMatch(ui.processCard(recovery).textContent, /Restart/);
   const stopping = running({ "a-r1": "teardown" }, [], ["rm made"]);
   stopping.process.state = "stopping";
   assert.match(ui.processCard(stopping).textContent, /ends when the cleanup commands of a-r1 are done/);
@@ -246,8 +254,10 @@ test("the Restart box names the model calls that Restart here makes first", () =
   ui.pageState.restartOpen = true;
   const box = (s) => descendants(ui.processCard(s)).find((n) => n.attributes["data-key"] === "restart-calls").textContent;
   const s = running({ "a-r1": "execute" }, ["a-r2"]);
-  assert.match(box(s), /first finishes the report of each stopped attempt, and that calls the model again/);
+  assert.match(box(s), /also finishes the report of each stopped attempt whose worker had started, and that calls the model again/);
   assert.match(box(s), /also runs the attempts that did not start yet/);
+  const cleaning = descendants(ui.processCard(running({ "a-r1": "teardown" }, [], ["rm made"]))).find((n) => n.attributes["data-key"] === "restart-cuts");
+  assert.match(cleaning.textContent, /can cut it short/, "Restart cuts a running cleanup as Stop does");
   s.plan_model.workers = [{ cli: "console-demo" }];
   s.plan_model.reporter = { cli: "console-demo" };
   assert.doesNotMatch(box(s), /model/, "the demo calls none");
