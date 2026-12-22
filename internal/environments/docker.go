@@ -93,8 +93,12 @@ func (r *EnvironmentRunner) realDocker(args []string, handle util.M, timeout flo
 	if timeout <= 0 {
 		timeout = 30
 	}
-	if r.hurried > 0 {
-		timeout = min(timeout, r.hurried)
+	limit := r.hurried
+	if limit > 0 && args[0] == "container" && (args[1] == "inspect" || args[1] == "ls") {
+		limit = min(limit, answerDocker) // only a removal has work to do
+	}
+	if limit > 0 {
+		timeout = min(timeout, limit)
 	}
 	stop, cancel := r.stop, func() {}
 	making := r.making && args[0] == "run" // a cut one leaves open what Docker still makes: let it end, also at a terminal's Ctrl-C
@@ -104,7 +108,7 @@ func (r *EnvironmentRunner) realDocker(args []string, handle util.M, timeout flo
 	defer cancel()
 	begin := time.Now()
 	result, err := runManagement(stop, argv, env, timeout, args[0], r.shielded || making)
-	if err != nil && r.hurried > 0 && timeout >= r.hurried { // not a command with a shorter limit of its own
+	if err != nil && limit > 0 && timeout >= limit { // not a command with a shorter limit of its own
 		r.hurried = silentDocker
 	} else if util.Interrupted(err) && time.Since(begin) >= silentDocker*time.Second {
 		r.hurried = silentDocker // it gave no answer before the stop either
@@ -135,10 +139,10 @@ func (r *EnvironmentRunner) stopWith(ctx *plugin.Ctx) func() {
 const (
 	hurriedDocker = 10
 	silentDocker  = 2
-	// While the environment is being made there is no work of a person to end:
-	preparingDocker = 3
-	createGrace     = 3 * time.Second // what a stop leaves the command that makes the container
-	lateCreate      = 30              // the seconds in which a rerun looks for a container that Docker may still make
+	// For a question, and for everything while the environment is being made:
+	answerDocker = 3
+	createGrace  = 3 * time.Second // what a stop leaves the command that makes the container
+	lateCreate   = 30              // the seconds in which a rerun looks for a container that Docker may still make
 )
 
 func runManagement(stop context.Context, argv []string, env map[string]string, timeout float64, verb string, shielded bool) (DockerResult, error) {

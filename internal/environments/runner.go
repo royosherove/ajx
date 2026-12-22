@@ -1427,7 +1427,7 @@ func (r *EnvironmentRunner) Wrap(argv []string, ctx *plugin.Ctx, env map[string]
 func (r *EnvironmentRunner) Hurry() {
 	r.shielded, r.stop = true, nil
 	if r.hurried == 0 && r.making {
-		r.hurried = preparingDocker
+		r.hurried = answerDocker
 	} else if r.hurried == 0 {
 		r.hurried = hurriedDocker
 	}
@@ -1446,6 +1446,9 @@ func (r *EnvironmentRunner) ShellChecked(command string, ctx *plugin.Ctx, timeou
 	fullEnv, err := r.WorkerEnv(ctx, env)
 	if err != nil {
 		return nil, err
+	}
+	if r.backend == "container" && r.hurried == silentDocker {
+		return nil, envError("Docker gave no answer since the stop, so the command was not started")
 	}
 	argv, err := r.self().Wrap([]string{"/bin/sh", "-c", command}, ctx, fullEnv)
 	var result util.M
@@ -1797,7 +1800,15 @@ func (r *EnvironmentRunner) Abort(ctx *plugin.Ctx) util.M {
 			"limitations": []any{"The caller must reap local process groups; abort keeps the prepared " +
 				"environment available for cleanup until final release."}}
 	}
+	if ctx.Context().Err() != nil {
+		r.Hurry()
+	}
 	data, handle, err := r.stopWorkers(ctx)
+	if err != nil && r.hurried == silentDocker {
+		// The caller's own Release asks once more. Here the teardown may still need the container.
+		return util.M{"status": "failed", "confirmed": false, "backend": r.backend, "error": pyStrErr(err),
+			"environment_retained": true, "cancellation_error": pyStrErr(err)}
+	}
 	if err != nil {
 		cleanup, rerr := r.self().Release(ctx)
 		if cleanup == nil {

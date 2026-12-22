@@ -50,6 +50,7 @@ type Run struct {
 	Override map[string]StageFunc
 
 	explicitRelease bool
+	stopped         bool // this run was interrupted: what follows is clean-up
 	goctx           context.Context
 }
 
@@ -985,6 +986,9 @@ func (r *Run) stageTeardown() error {
 			res, err := r.command(cmd, ctx, "environment")
 			if err != nil {
 				return cut(err)
+			}
+			if r.stopped && util.Truthy(res["error"]) {
+				return runtimeErr("%s", util.S(res["error"])) // it did not run: the container is named, and a rerun runs it
 			}
 			rec := pick(res, "cmd", "exit_code", "timed_out", "started_at", "stopped_at", "stdout", "stderr", "location")
 			if util.Truthy(cmd["allow_auth_errors"]) {

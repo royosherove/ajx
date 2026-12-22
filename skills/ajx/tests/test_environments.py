@@ -1099,6 +1099,37 @@ class ContainerEnvironmentTest(TempTest):
                     EnvironmentRunner._docker(runner, ["info"])
         self.assertEqual([call.kwargs["timeout"] for call in command.call_args_list],
                          [envmod._HURRIED_DOCKER, envmod._SILENT_DOCKER])
+        # Known to be silent: no command waits for it again, and abort leaves the removal to the caller.
+        self.process.side_effect = None
+        with mock.patch.object(runner, "_docker", side_effect=EnvironmentError("silent")) as docker:
+            with self.assertRaises(EnvironmentError):
+                runner.shell("true", ctx)
+            docker.assert_not_called()
+            record = runner.abort(ctx)
+            docker.assert_called_once()
+        self.assertEqual((record["confirmed"], record["environment_retained"]), (False, True))
+
+    def test_a_question_to_docker_is_shorter_than_a_removal_after_a_stop(self):
+        runner = EnvironmentRunner(profile(self.base))
+        runner._docker_binary = "/synthetic/docker"
+        runner.hurry()
+        done = subprocess.CompletedProcess([], 0, "", "")
+        with mock.patch.object(envmod, "_run_docker", return_value=done) as command:
+            for args in (["container", "inspect", "x"], ["container", "ls"], ["container", "rm", "--force", "x"]):
+                runner._docker(args)
+        self.assertEqual([call.kwargs["timeout"] for call in command.call_args_list],
+                         [envmod._ANSWER_DOCKER, envmod._ANSWER_DOCKER, envmod._HURRIED_DOCKER])
+
+    def test_a_stopped_worker_hurries_docker_before_it_is_aborted(self):
+        from ajx import base
+        order = []
+        runner = mock.Mock(spec=["hurry", "abort"], hurry=lambda: order.append("hurry"), abort=lambda ctx: order.append("abort"))
+        runner.wrap = lambda argv, ctx, env: argv
+        runner.child_env = lambda env, unset=(): dict(env)
+        ctx = {**context(self.root), "runner": runner, "environment_profile": {"backend": "container"}, "timeout": 5}
+        with mock.patch.object(base, "run_streaming", side_effect=KeyboardInterrupt), self.assertRaises(KeyboardInterrupt):
+            base.Harness().run(ctx, ["true"], "execute")
+        self.assertEqual(order, ["hurry", "abort"])
 
     def test_a_stop_during_a_silent_create_ends_soon_and_owns_the_container(self):
         silent = self.root / "docker"

@@ -763,9 +763,9 @@ def _private_host_directories(run_dir, paths):
 # Someone waits for an interrupted run to end: each Docker command gets _HURRIED_DOCKER seconds, and
 # once one got no answer the next get _SILENT_DOCKER.
 _HURRIED_DOCKER, _SILENT_DOCKER = 10, 2
-# While the environment is being made there is no work of a person to end: the limit then, and what a stop
-# leaves the command that makes the container.
-_PREPARING_DOCKER = _CREATE_GRACE = 3
+# The limit for a question, and for everything while the environment is being made; and what a stop leaves
+# the command that makes the container.
+_ANSWER_DOCKER = _CREATE_GRACE = 3
 _LATE_CREATE = 30  # the seconds in which a rerun looks for a container that Docker may still make
 
 
@@ -1087,8 +1087,11 @@ class EnvironmentRunner(Runner):
     def _docker(self, args, *, ctx=None, handle=None, timeout=30):
         """Small fakeable command interface; management never receives worker/host secrets."""
         env = {**_BASE_ENV, "PATH": _MANAGER_PATH, "HOME": "/nonexistent"}
-        if self._hurried:
-            timeout = min(timeout, self._hurried)
+        limit = self._hurried
+        if limit and args[0] == "container" and args[1] in ("inspect", "ls"):
+            limit = min(limit, _ANSWER_DOCKER)  # only a removal has work to do
+        if limit:
+            timeout = min(timeout, limit)
         # A cut one leaves open what Docker still makes: let it end, also at a terminal's Ctrl-C.
         making = self._making and args[0] == "run"
         begin = time.monotonic()
@@ -1102,7 +1105,7 @@ class EnvironmentRunner(Runner):
                 self._hurried = _SILENT_DOCKER  # it gave no answer before the stop either
             raise
         except (OSError, subprocess.TimeoutExpired) as exc:
-            if self._hurried and timeout >= self._hurried:  # not a command with a shorter limit of its own
+            if limit and timeout >= limit:  # not a command with a shorter limit of its own
                 self._hurried = _SILENT_DOCKER
             raise EnvironmentError(f"Docker {args[0]} unavailable ({type(exc).__name__}); "
                                    "check the local daemon; ownership/cleanup is unconfirmed") from None
@@ -1690,13 +1693,15 @@ class EnvironmentRunner(Runner):
 
     def hurry(self):
         """Keep every later Docker command short: the run was interrupted."""
-        self._hurried = self._hurried or (_PREPARING_DOCKER if self._making else _HURRIED_DOCKER)
+        self._hurried = self._hurried or (_ANSWER_DOCKER if self._making else _HURRIED_DOCKER)
         self._shielded = True
 
     def shell(self, command, ctx, timeout=600, env=None):
         if not isinstance(command, str) or "\0" in command:
             _fail("environment.shell", "expected a shell command string without NUL bytes")
         full_env = self._worker_env(ctx, env)
+        if self.backend == "container" and self._hurried == _SILENT_DOCKER:
+            raise EnvironmentError("Docker gave no answer since the stop, so the command was not started")
         try:
             result = _tail_process(self.wrap(["/bin/sh", "-c", command], ctx, full_env),
                                    ctx["workspace"], timeout, full_env)
@@ -1873,6 +1878,10 @@ class EnvironmentRunner(Runner):
             return {"status": "workers_stopped", "confirmed": True, "backend": "container",
                     "name": handle["name"], "container_id": data["Id"], "environment_retained": True}
         except (EnvironmentError, ValueError, OSError) as exc:
+            if self._hurried == _SILENT_DOCKER:
+                # The caller's own release asks once more. Here the teardown may still need the container.
+                return {"status": "failed", "confirmed": False, "backend": self.backend, "error": str(exc),
+                        "environment_retained": True, "cancellation_error": str(exc)}
             cleanup = self.release(ctx)
             return {**cleanup, "environment_retained": False, "cancellation_error": str(exc)}
 

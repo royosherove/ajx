@@ -252,3 +252,39 @@ func cutAfterFailedSetup(t *testing.T, first M) {
 		t.Fatalf("%v %v", statuses(again.State), again.State["teardown"])
 	}
 }
+
+// mutedBox is a container whose Docker gives no answer any more.
+type mutedBox struct{ *boxRunner }
+
+func (m *mutedBox) ShellChecked(string, *plugin.Ctx, float64, map[string]string) (M, error) {
+	return nil, runtimeErr("Docker gave no answer")
+}
+
+// Docker went silent while setup ran, and the run is stopped: the teardown
+// cannot run, so the container is named, and a rerun runs it and removes it.
+func TestAStopInSetupWithASilentDockerNamesTheContainer(t *testing.T) {
+	sp := envTrial(t, resolvePath(t.TempDir()), "", "")
+	r := freshRun(t, sp)
+	_, logs := inBox(t, r, boxKept)
+	r.Runner = &mutedBox{r.Runner.(*boxRunner)}
+	commandHook = func(r *Run, cmd M) error { // the setup; the teardown goes to Docker
+		util.Map(r.State["environment"])["name"] = boxName
+		commandHook = nil
+		return util.ErrInterrupted
+	}
+	t.Cleanup(func() { commandHook = nil })
+	if _, err := r.Go(context.Background(), nil, false); !util.Interrupted(err) {
+		t.Fatalf("want interruption, got %v", err)
+	}
+	if text := strings.Join(*logs, "\n"); r.Status("teardown") != "error" || !strings.Contains(text, "`docker rm -f "+boxName+"`") {
+		t.Fatalf("%v\n%s", statuses(r.State), text)
+	}
+	again := freshRun(t, sp)
+	s, _ := inBox(t, again, boxRemoved)
+	if _, err := again.Go(context.Background(), nil, false); err != nil {
+		t.Fatal(err)
+	}
+	if util.Get(again.State, "teardown", "status") != "ok" || s.releases != 1 || !cleanupConfirmed(again.State) {
+		t.Fatalf("releases=%d %v %v", s.releases, statuses(again.State), again.State["teardown"])
+	}
+}

@@ -49,4 +49,35 @@ func TestDockerCommandsAreShortAfterAnInterruption(t *testing.T) {
 	if r.hurried != silentDocker {
 		t.Fatalf("hurried after silence %v", r.hurried)
 	}
+	// Known to be silent: no command waits for it again, and Abort leaves the removal to the caller.
+	asked := 0
+	r.SetDocker(silent, func([]string, util.M, float64) (DockerResult, error) {
+		asked++
+		return DockerResult{}, envError("silent")
+	})
+	if _, err := r.ShellChecked("true", ctx, 60, nil); err == nil || asked != 0 {
+		t.Fatalf("err %v, asked %d times", err, asked)
+	}
+	if record := r.Abort(ctx); record["confirmed"] != false || record["environment_retained"] != true || asked != 1 {
+		t.Fatalf("%v, asked %d times", record, asked)
+	}
+}
+
+// A stop reaches Abort before anything else has said so (a stopped worker).
+func TestAbortAfterAStopIsShort(t *testing.T) {
+	tr := newTemp(t)
+	engine := newFakeDocker()
+	r := engine.runner(t, containerProfile(t, tr.base, nil))
+	ctx := newCtx(t, tr.root, "attempt", true)
+	installFakeProcesses(t, engine)
+	persist(t, r, ctx)
+	if _, err := r.Prepare(ctx); err != nil {
+		t.Fatal(err)
+	}
+	var stop context.CancelFunc
+	ctx.Go, stop = context.WithCancel(context.Background())
+	stop()
+	if r.Abort(ctx); r.hurried != hurriedDocker {
+		t.Fatalf("hurried %v", r.hurried)
+	}
 }

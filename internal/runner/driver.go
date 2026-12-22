@@ -419,6 +419,7 @@ func (r *Run) Go(ctx context.Context, stages []string, keepWorkspace bool) (stat
 // handleInterrupt is Python's `except BaseException` branch of Run.go.
 func (r *Run) handleInterrupt(stage string, keepWorkspace bool) error {
 	ie := &interruptError{}
+	r.stopped = true
 	if h, ok := r.Runner.(interface{ Hurry() }); ok {
 		h.Hurry() // someone waits for this run to end
 	}
