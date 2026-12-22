@@ -853,7 +853,12 @@ class OwnedWorker:
         self.worker_pid = 0
         own = None
         mine, its = socket.socketpair()
-        self.hand, its_hand = socket.socketpair()
+        try:
+            self.hand, its_hand = socket.socketpair()
+        except OSError:
+            mine.close()
+            its.close()
+            raise
         try:
             _write_json(self.path, self.record)
             encode = lambda value: os.fsencode(value).decode("latin-1")  # noqa: E731
@@ -929,8 +934,11 @@ class OwnedWorker:
 
 
 if __name__ == "__main__":
-    _line = socket.socket(fileno=int(sys.argv[1]))
+    # They have the numbers they had in ajx, which can be too high for select(): take the lowest free ones.
+    _line, _hand = (socket.socket(fileno=os.dup(int(n))) for n in sys.argv[1:3])
+    for _n in sys.argv[1:3]:
+        os.close(int(_n))
     _lines = _line.makefile("rb")
     _text = _lines.readline()
     if _text.endswith(b"\n"):  # else ajx went away before it said what to start
-        _serve(json.loads(_text), _line, _lines, socket.socket(fileno=int(sys.argv[2])))
+        _serve(json.loads(_text), _line, _lines, _hand)

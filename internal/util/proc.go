@@ -1247,10 +1247,16 @@ wait:
 	}
 	stdout.workerEnded()
 	stderr.workerEnded()
+	late := time.After(min(lateErrors, o.Grace))
 	select {
 	case <-stdout.done:
 	case <-stdout.full:
 	case <-time.After(o.Grace):
+	}
+	select {
+	case <-stderr.done:
+	case <-stderr.full:
+	case <-late:
 	}
 	stdout.finish()
 	stderr.finish()

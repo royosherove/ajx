@@ -98,6 +98,18 @@ func TestStreamingKeepsAllTheWorkerWrote(t *testing.T) {
 	}
 }
 
+func TestErrorOutputJustAfterTheWorkerIsRecorded(t *testing.T) {
+	root, record, opts := recordedFixture(t)
+	opts.Grace = 3 * time.Second
+	if _, err := RunStreaming(WithProcessRecord(context.Background(), record), []string{"/bin/sh", "-c",
+		"(sleep 0.1; echo late >&2) >/dev/null & echo done"}, root, filepath.Join(root, "out"), filepath.Join(root, "err"), time.Minute, opts); err != nil {
+		t.Fatal(err)
+	}
+	if data, _ := os.ReadFile(filepath.Join(root, "err")); string(data) != "late\n" {
+		t.Fatalf("stderr: %q", data)
+	}
+}
+
 // A server the worker left goes on writing to both outputs after the stage:
 // it must be able to, and nothing of it is recorded any more. One that floods
 // ends the wait for the worker's children early.

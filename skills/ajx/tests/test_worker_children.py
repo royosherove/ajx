@@ -352,6 +352,26 @@ class FamilyTest(unittest.TestCase):
         worker_owner.stop_recorded(record)
         self.assertEqual(_gone(_pids(self.tmp / "pid"), 1), [])
 
+    def test_error_output_that_comes_just_after_the_worker_is_recorded(self):
+        record = self.tmp / "g.json"
+        self.records.append(record)
+        run_streaming(["sh", "-c", "(sleep 0.1; echo late >&2) >/dev/null & echo done"], self.tmp, self.tmp / "o", self.tmp / "e", 60,
+                      record=record, reap_after_exit=False)
+        self.assertEqual((self.output(), (self.tmp / "e").read_text()), (["done"], "late\n"))
+
+    def test_a_worker_starts_also_when_ajx_holds_many_files(self):
+        import resource
+        if resource.getrlimit(resource.RLIMIT_NOFILE)[0] < 1200:
+            self.skipTest("the system allows too few open files")
+        held = [os.open(os.devnull, os.O_RDONLY) for _ in range(1100)]
+        try:
+            record = self.tmp / "i.json"
+            self.records.append(record)
+            self.assertEqual(run_streaming(["true"], self.tmp, self.tmp / "o", self.tmp / "e", 60, record=record)["exit_code"], 0)
+        finally:
+            for fd in held:
+                os.close(fd)
+
     def test_a_last_line_without_an_end_is_kept_while_a_left_server_holds_the_output(self):
         record = self.tmp / "h.json"
         self.records.append(record)

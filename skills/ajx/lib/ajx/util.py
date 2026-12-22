@@ -325,13 +325,17 @@ class _Output:
 
     def __init__(self, path, lines):
         """`lines`: one {"at", "line"} record per line; else the bytes as they are."""
-        self.file = path.open("w", encoding="utf-8") if lines else path.open("wb", buffering=0)
         self.lines, self.rest, self.over = lines, "", False  # rest: the start of a line that has no end yet
         self.left = math.inf  # after worker_ended(): how much more is recorded
         self.recording = threading.Lock()
         # The same text rules as a text-mode pipe: UTF-8 with replacement, any newline form.
         self.decoder = io.IncrementalNewlineDecoder(codecs.getincrementaldecoder("utf-8")("replace"), translate=True)
-        self.fd, self.worker_end = os.pipe()
+        self.file = path.open("w", encoding="utf-8") if lines else path.open("wb", buffering=0)
+        try:
+            self.fd, self.worker_end = os.pipe()
+        except OSError:
+            self.file.close()
+            raise
         os.set_blocking(self.fd, False)
         self.reader = threading.Thread(target=self._read, daemon=True)
         self.reader.start()  # from the launch on; it ends when every writer is gone, also when the launch fails
@@ -442,11 +446,12 @@ class _capture:
         self._close_worker_ends()
         for output in self.outputs:
             output.worker_ended()
-        end, output = time.monotonic() + grace, self.outputs[0]
-        while not output.over and time.monotonic() < end:
-            if _drained([output.reader], min(end, time.monotonic() + 0.1), check):
-                return True
-        return not output.reader.is_alive()
+        begun = time.monotonic()
+        for output, wait in zip(self.outputs, (grace, min(LATE_ERRORS, grace))):  # both from the same moment on
+            while not output.over and time.monotonic() < begun + wait:
+                if _drained([output.reader], min(begun + wait, time.monotonic() + 0.1), check):
+                    break
+        return not self.outputs[0].reader.is_alive()
 
     def left_open(self):
         """After the end: the outputs that something the worker left still holds."""
@@ -490,6 +495,9 @@ class _capture:
 # What is recorded of an output after the worker's own end, while its children get a moment to finish: a server
 # that floods must not fill the disk in that time.
 LEFT_BYTES = 64 << 20
+# How long the error output is waited for when it alone is still held: a filter behind the worker's stderr can
+# lag. A server that only holds its stderr costs the stage no more than this.
+LATE_ERRORS = 0.3
 HELD_SECONDS = 5  # how long an ended command's output is waited for when a child holds it open
 PIPE_BYTES = 1 << 18  # more than an ended command can have left in its pipe
 

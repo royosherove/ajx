@@ -33,6 +33,11 @@ type capture struct {
 // disk or the memory in that time.
 const leftBytes = 64 << 20
 
+// lateErrors is how long the error output is waited for when it alone is still
+// held: a filter behind the worker's stderr can lag. A server that only holds
+// its stderr costs the stage no more than this.
+const lateErrors = 300 * time.Millisecond
+
 func (c *capture) workerEnded() {
 	c.mu.Lock()
 	c.left = leftBytes
