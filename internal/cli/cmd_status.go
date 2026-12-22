@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/royosherove/ajx/internal/envcheck"
 	"github.com/royosherove/ajx/internal/plugin"
 	"github.com/royosherove/ajx/internal/render"
 	"github.com/royosherove/ajx/internal/runner"
@@ -135,6 +136,7 @@ type runRow struct {
 	stages   util.M
 	verified string
 	outcome  any
+	problem  string // why the worker did not end well ("" = it did)
 	authErrs []string
 	teardown string
 	bad      bool
@@ -255,9 +257,12 @@ func readRun(d string) (runRow, []string, error) {
 	if !util.Truthy(outcome) {
 		outcome = util.ReadMap(filepath.Join(d, "run.json"))["task_outcome_verified"]
 	}
-	row.outcome = outcome
+	row.outcome, row.problem = envcheck.TaskOutcome(outcome, state), envcheck.WorkerProblem(state)
 	if util.Truthy(outcome) {
-		row.verified = spec.PyStr(outcome)
+		row.verified = spec.PyStr(row.outcome)
+	}
+	if row.outcome == "worker_failed" {
+		row.verified += ": " + row.problem + "; " + envcheck.ChecksProveNothing
 	}
 	if errs := util.Strings(verify["checks_with_auth_errors"]); len(errs) > 0 {
 		row.authErrs = errs
@@ -398,7 +403,7 @@ func statusDoc(path string, tail *int) (int, util.M, error) {
 			confirmed = false
 		}
 		rec := util.M{"run_id": filepath.Base(d), "dir": d, "stages": row.stages, "marks": strs(row.marks),
-			"verified": row.outcome, "checks_with_auth_errors": strs(row.authErrs), "teardown_status": nilIfEmpty(row.teardown),
+			"verified": row.outcome, "worker_problem": nilIfEmpty(row.problem), "checks_with_auth_errors": strs(row.authErrs), "teardown_status": nilIfEmpty(row.teardown),
 			"cleanup_confirmed": confirmed, "started": row.started, "runner_state": row.liveness, "stage_errors": stageErrors(row.state),
 			"active_stages": activeStages(row, time.Now())}
 		if tail != nil && *tail > 0 {

@@ -503,6 +503,9 @@ func WriteRunJSON(sp, cellM M, rep int, runDir string, state M, h plugin.Harness
 		}
 		scope = fmt.Sprintf("%s/%s ajx checks passed; ", pyfmt.Str(getd(verify, "passed", int64(0))),
 			pyfmt.Str(getd(verify, "total", int64(0)))) + strings.Join(names, "; ")
+		if problem := envcheck.WorkerProblem(state); problem != "" {
+			scope = problem + "; " + scope
+		}
 	}
 	reporterRec := M{}
 	rp := rec(pyfmt.Index(sp, "reporter"))
@@ -572,7 +575,7 @@ func WriteRunJSON(sp, cellM M, rep int, runDir string, state M, h plugin.Harness
 		"task_started_at": ex["started_at"], "task_stopped_at": ex["stopped_at"],
 		"task_stop_reason":      ex["stop_reason"],
 		"task_outcome_declared": declared,
-		"task_outcome_verified": verify["outcome"],
+		"task_outcome_verified": envcheck.TaskOutcome(verify["outcome"], state),
 		"verification_scope":    scope,
 		"journey_provenance":    state["journey_provenance"],
 		"narration_failure":     state["narration_failure"],
@@ -949,6 +952,33 @@ func readText(path string) (string, error) {
 	return string(data), nil
 }
 
+// markDeadWorker corrects the outcome that an older ajx saved as "succeeded"
+// for a run whose worker did not end well; it reports whether it did so.
+func markDeadWorker(run, state M) bool {
+	saved := run["task_outcome_verified"]
+	outcome := envcheck.TaskOutcome(saved, state)
+	if outcome == saved {
+		return false
+	}
+	run["task_outcome_verified"] = outcome
+	run["verification_scope"] = envcheck.WorkerProblem(state) + "; " + pyfmt.Str(run["verification_scope"])
+	return true
+}
+
+// RefreshOutcome renders the pages of a run again when an older ajx saved it
+// as "succeeded" although its worker did not end well: the matrix links to
+// them and an export copies them. Any other run is left as it is.
+func RefreshOutcome(runDir string) error {
+	run, err := util.ReadMapStrict(filepath.Join(runDir, "run.json"))
+	if err != nil || !markDeadWorker(run, util.ReadMap(filepath.Join(runDir, "state.json"))) {
+		return nil // a file that cannot be read is named by its own reader
+	}
+	if err := RunReport(runDir); err != nil {
+		return fmt.Errorf("an older ajx saved this run as succeeded although its worker failed, and its pages could not be rendered again: %w", err)
+	}
+	return nil
+}
+
 // RunReport renders asks.md, report.html and pretty-journey.html for a run
 // and refreshes run.json's profile records, artifacts and review status.
 func RunReport(runDir string) (err error) {
@@ -975,6 +1005,7 @@ func RunReport(runDir string) (err error) {
 	if err != nil {
 		return err
 	}
+	markDeadWorker(run, state)
 	profiles, err := profileRecords(sc, runDir, state, nil, run)
 	if err != nil {
 		return err
@@ -1008,9 +1039,6 @@ func RunReport(runDir string) (err error) {
 	}
 	run["review_status"] = review
 	artifacts["pretty_journey"] = "pretty-journey.html"
-	if err := pyfmt.WriteJSON(filepath.Join(runDir, "run.json"), run); err != nil {
-		return err
-	}
 	journey, err := readText(filepath.Join(runDir, "journey.md"))
 	if err != nil {
 		return err
@@ -1018,6 +1046,9 @@ func RunReport(runDir string) (err error) {
 	digest, err := readText(filepath.Join(runDir, "digest.md"))
 	if err != nil {
 		return err
+	}
+	if envcheck.TaskOutcome("succeeded", state) != "succeeded" { // digest.md of an older ajx
+		digest = strings.Replace(digest, " checks passed -> succeeded\n", " checks passed -> worker_failed\n", 1)
 	}
 	summary := rec(meas["task_summary"])
 	agent, product := rec(run["agent"]), rec(run["product"])
@@ -1031,7 +1062,11 @@ func RunReport(runDir string) (err error) {
 	}
 	body = reportui.JourneyBody(run, asksData, tel, summary, journey)
 	page = reportui.Page(pyfmt.Str(product["name"])+": agent journey", body, subtitle, "journey", example)
-	return os.WriteFile(filepath.Join(runDir, "pretty-journey.html"), []byte(page), 0o644)
+	if err := os.WriteFile(filepath.Join(runDir, "pretty-journey.html"), []byte(page), 0o644); err != nil {
+		return err
+	}
+	// last: RefreshOutcome reads here whether the pages still need it
+	return pyfmt.WriteJSON(filepath.Join(runDir, "run.json"), run)
 }
 
 // ---------------------------------------------------------------- matrix
@@ -1098,6 +1133,10 @@ func cellRow(sc *pyfmt.Scope, runDir string) (M, error) {
 	if register == nil {
 		register = []any{}
 	}
+	verified, workerProblem := envcheck.TaskOutcome(run["task_outcome_verified"], state), any(nil)
+	if verified == "worker_failed" {
+		workerProblem = envcheck.WorkerProblem(state)
+	}
 	row := M{
 		"run_id": util.Or(run["run_id"], filepath.Base(runDir)), "dir": filepath.Base(runDir),
 		"harness":         agent["harness_name"],
@@ -1106,7 +1145,7 @@ func cellRow(sc *pyfmt.Scope, runDir string) (M, error) {
 		"config": rec(getd(agent, "settings", M{}))["config"], "auth": rec(getd(run, "auth", M{}))["type"],
 		"runner":          run["runner"],
 		"product_version": rec(getd(run, "product", M{}))["version"],
-		"declared":        util.Clip(pyfmt.Str(util.Or(run["task_outcome_declared"], "")), 160), "verified": run["task_outcome_verified"],
+		"declared":        util.Clip(pyfmt.Str(util.Or(run["task_outcome_declared"], "")), 160), "verified": verified, "worker_problem": workerProblem,
 		"stop_reason": run["task_stop_reason"], "elapsed_seconds": s["elapsed_seconds"],
 		"tool_calls": s["tool_calls"], "tool_status": s["tool_status"], "failed_tool_calls": s["failed_tool_calls"],
 		"retries": s["retries_after_error"], "output_tokens": s["output_tokens"], "usage_status": s["usage_status"],
@@ -1268,6 +1307,9 @@ func MatrixData(sp M, o MatrixOpts) (matrix M, err error) {
 	}
 	var rows []M
 	for _, d := range dirs {
+		if err := RefreshOutcome(d); err != nil {
+			log(filepath.Base(d) + ": " + err.Error())
+		}
 		row, err := cellRow(sc, d)
 		if err != nil {
 			return nil, err
@@ -1451,6 +1493,18 @@ func MatrixData(sp M, o MatrixOpts) (matrix M, err error) {
 		md = append(md, "", "Verify checks that hit credential errors (their result reflects ajx's credentials, not the agent's work):", "")
 		for _, r := range creds {
 			md = append(md, "- "+pyfmt.Str(r["run_id"])+": "+pyfmt.Str(r["verify_auth_errors"])+" check(s); see verify.json")
+		}
+	}
+	var dead []M
+	for _, r := range rows {
+		if util.Truthy(r["worker_problem"]) {
+			dead = append(dead, r)
+		}
+	}
+	if len(dead) > 0 {
+		md = append(md, "", "Not verified (the checks passed, but they do not show that the worker did the task):", "")
+		for _, r := range dead {
+			md = append(md, "- "+pyfmt.Str(r["run_id"])+": "+pyfmt.Str(r["worker_problem"]))
 		}
 	}
 	if repetitions(ix(trial, "repetitions")) > 1 {

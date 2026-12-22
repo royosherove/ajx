@@ -775,7 +775,8 @@ class Run:
         total = len(results)
         outcome = "not_run" if total == 0 else "succeeded" if passed == total else "partial" if passed else "failed"
         write_json(self.run_dir / "verify.json", {
-            "window": {"start": started, "end": now()}, "passed": passed, "total": total, "outcome": outcome,
+            "window": {"start": started, "end": now()}, "passed": passed, "total": total,
+            "outcome": envcheck.task_outcome(outcome, self.state), "worker_problem": envcheck.worker_problem(self.state),
             "note": "ajx reporter verification, run after the task agent stopped; not part of the task",
             "checks_with_auth_errors": [r["name"] for r in results if r.get("auth_errors")],
             "checks": results})

@@ -503,6 +503,41 @@ def preflight_failure(rec):
     return f"{why}" + (f": {detail}" if detail else "")
 
 
+CHECKS_PROVE_NOTHING = "the checks passed, but they do not show that the worker did the task"
+
+
+def worker_problem(state):
+    """Why the worker of a run did not end well, in plain words: the time limit, an interruption, an error
+    exit, a signal or a failed launch. None: it exited 0, or the run records nothing about it.
+    The native CLI's envcheck.WorkerProblem is the same rule."""
+    def record(value):
+        return value if isinstance(value, dict) else {}
+
+    ex, stage = record(state.get("execute")), record(record(state.get("stages")).get("execute"))
+    stop, status, code = str(ex.get("stop_reason") or ""), stage.get("status"), ex.get("exit_code")
+    if ex.get("timed_out") or stop == "timeout":
+        return "the worker reached the time limit"
+    if ex.get("interrupted") or "interrupted" in (stop, status):
+        return "the worker was interrupted"
+    if type(code) in (int, float) and code < 0:
+        return f"the worker was ended by signal {-code:.0f}"
+    if type(code) in (int, float) and code != 0:
+        return f"the worker exited with an error (exit {code:.0f})"
+    if status == "error":
+        return "running the worker failed"
+    if stop.startswith("exit_"):
+        return "the worker ended without an exit code"
+    return None
+
+
+def task_outcome(outcome, state):
+    """The verified outcome of a run: what its checks returned, except that checks that all pass after a
+    worker that did not end well are "worker_failed", never "succeeded". They can hold on the starting
+    files ("the tests still pass"), so they do not show that the task was done. Every reader goes through
+    it, so a folder an older ajx made reads the same way."""
+    return "worker_failed" if outcome == "succeeded" and worker_problem(state) else outcome
+
+
 def teardown_summary(results, defined, ran):
     """status: ok | failed (a command exited non-zero or timed out) | auth_errors (credential or
     permission errors printed, whatever the exit code) | skipped (no workspace, so nothing ran)."""

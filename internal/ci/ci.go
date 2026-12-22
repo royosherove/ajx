@@ -20,6 +20,7 @@ import (
 
 	ajx "github.com/royosherove/ajx"
 	"github.com/royosherove/ajx/internal/console"
+	"github.com/royosherove/ajx/internal/envcheck"
 	"github.com/royosherove/ajx/internal/render"
 	"github.com/royosherove/ajx/internal/runner"
 	"github.com/royosherove/ajx/internal/spec"
@@ -472,7 +473,8 @@ type RunRecord struct {
 	ID, Cell       string
 	Rep            int
 	Dir            string
-	Outcome        string // passed | failed | error | missing | interrupted | untrusted | not_run
+	Outcome        string // passed | failed | error | missing | interrupted | untrusted | not_run | worker_failed
+	WorkerProblem  string // why the worker did not end well ("" = it did)
 	Verify         util.M
 	StageErrors    []util.M
 	Stages         util.M
@@ -543,7 +545,10 @@ func readRecord(sp util.M, out string, it spec.PlanItem) RunRecord {
 	r.ReportProblems = reportProblems(dir, st)
 	r.ReportDone = len(r.ReportProblems) == 0
 	verify := util.ReadMap(filepath.Join(dir, "verify.json"))
-	r.Verify = verify
+	if len(verify) > 0 {
+		verify["outcome"] = envcheck.TaskOutcome(verify["outcome"], st)
+	}
+	r.Verify, r.WorkerProblem = verify, envcheck.WorkerProblem(st)
 	outcome := util.S(verify["outcome"])
 	switch {
 	case verificationHasAuthErrors(verify):
@@ -553,6 +558,8 @@ func readRecord(sp util.M, out string, it spec.PlanItem) RunRecord {
 		r.Outcome = "interrupted"
 	case util.S(util.Get(stages, "prepare", "status")) == "error" || util.S(util.Get(stages, "execute", "status")) == "error":
 		r.Outcome = "error"
+	case outcome == "worker_failed":
+		r.Outcome = "worker_failed"
 	case outcome == "succeeded":
 		r.Outcome = "passed"
 	case outcome == "failed" || outcome == "partial":
@@ -624,7 +631,8 @@ func (r RunRecord) doc() util.M {
 		"verification": util.M{"outcome": nilIfEmpty(util.S(r.Verify["outcome"])), "passed": r.Verify["passed"],
 			"total": r.Verify["total"], "checks": checks,
 			"checks_with_auth_errors": util.Or(r.Verify["checks_with_auth_errors"], []any{})},
-		"cleanup": util.M{"status": r.Cleanup, "confirmed": r.CleanupOK}, "report_complete": r.ReportDone,
+		"worker_problem": nilIfEmpty(r.WorkerProblem),
+		"cleanup":        util.M{"status": r.Cleanup, "confirmed": r.CleanupOK}, "report_complete": r.ReportDone,
 		"report_problems": strs(r.ReportProblems),
 		"artifacts":       art}
 }
@@ -635,11 +643,12 @@ func fileExists(p string) bool {
 }
 
 var unknownReason = map[string][2]string{
-	"missing":     {"run_missing", "no attempt was recorded for this planned run"},
-	"error":       {"stage_error", "the attempt stopped with a stage error before verification produced an outcome"},
-	"interrupted": {"interrupted", "the attempt was interrupted before verification produced an outcome"},
-	"untrusted":   {"verification_untrusted", "the checks printed credential or permission errors; their outcome is not trustworthy"},
-	"not_run":     {"verification_missing", "no verification checks ran for this attempt"},
+	"missing":       {"run_missing", "no attempt was recorded for this planned run"},
+	"error":         {"stage_error", "the attempt stopped with a stage error before verification produced an outcome"},
+	"interrupted":   {"interrupted", "the attempt was interrupted before verification produced an outcome"},
+	"untrusted":     {"verification_untrusted", "the checks printed credential or permission errors; their outcome is not trustworthy"},
+	"not_run":       {"verification_missing", "no verification checks ran for this attempt"},
+	"worker_failed": {"worker_failed", envcheck.ChecksProveNothing},
 }
 
 func (s *Session) evaluate() (string, int, []util.M) {
@@ -669,12 +678,15 @@ func (s *Session) evaluate() (string, int, []util.M) {
 			inc("verified")
 			inc("failed")
 			reasons = append(reasons, reason("verification_failed", SevWarning,
-				fmt.Sprintf("%s: %s of %s check(s) passed", r.ID, util.Str(r.Verify["passed"]), util.Str(r.Verify["total"])),
+				fmt.Sprintf("%s: %s of %s check(s) passed%s", r.ID, util.Str(r.Verify["passed"]), util.Str(r.Verify["total"]), after(r.WorkerProblem)),
 				util.M{"run_id": r.ID, "cell": r.Cell}))
 		default:
 			inc("unknown")
 			why := unknownReason[r.Outcome]
 			msg := why[1]
+			if r.Outcome == "worker_failed" {
+				msg = r.WorkerProblem + "; " + msg
+			}
 			if len(r.StageErrors) > 0 {
 				first := r.StageErrors[0]
 				msg += fmt.Sprintf(" (%s: %s)", util.Str(first["stage"]), util.OneLine(util.Str(first["error"]), 300))
@@ -769,6 +781,14 @@ func (s *Session) evaluate() (string, int, []util.M) {
 		}
 	}
 	return decision, code, reasons
+}
+
+// after adds a worker's problem to a sentence about its checks.
+func after(problem string) string {
+	if problem == "" {
+		return ""
+	}
+	return "; " + problem
 }
 
 func existing(p string) any {

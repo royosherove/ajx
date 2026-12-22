@@ -158,6 +158,9 @@ func cmdExport(ns *Namespace) (int, error) {
 	if isDir(dest) && dirNonEmpty(dest) && !ns.Bool("force") {
 		return failJ(fmt.Sprintf("export: %s is not empty; pass --force to overwrite its report.html, journey.html and asks.md", dest))
 	}
+	if err := render.RefreshOutcome(runDir); err != nil {
+		return failJ("export: " + err.Error())
+	}
 	summary, err := export.ExportRun(runDir, dest, export.ExportOpts{})
 	if err != nil {
 		var ee *export.Error
