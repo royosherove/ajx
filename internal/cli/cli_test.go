@@ -284,6 +284,27 @@ func TestInitNamesTheReporterThatIsNotTheWorker(t *testing.T) {
 	}
 }
 
+func TestInitDoesNotGuessTheReporterOfAKeptPluginTrial(t *testing.T) {
+	offline(t)
+	dir := t.TempDir()
+	if err := os.Mkdir(filepath.Join(dir, "plugins"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for name, text := range map[string]string{
+		"plugins/m.py":   "@register(\"harness\", \"kept-init-agent\")\nclass Agent: pass\n",
+		"task-prompt.md": "say hi\n",
+		"trial.toml":     "[trial]\nid = \"x\"\nproduct = \"p\"\n[task]\nprompt_file = \"task-prompt.md\"\n[[cells]]\nid = \"a\"\nharness = \"kept-init-agent\"\n",
+	} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(text), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	code, out, errText := run(t, "init", dir, "--product", "p", "--harness", "codex")
+	if code != 0 || strings.Contains(out, "The report is written by") {
+		t.Fatalf("%d %s %s", code, out, errText)
+	}
+}
+
 func TestInitWritesTheScaffoldThatLoads(t *testing.T) {
 	offline(t)
 	for _, harness := range []string{"claude-code", "codex", "kiro-cli"} {

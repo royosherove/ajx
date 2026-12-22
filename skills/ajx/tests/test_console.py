@@ -1626,6 +1626,10 @@ class ConsoleScanTest(DemoCase):
         self.assertIn("trial file not found", err.getvalue())
         self.assertFalse(console._server_path(trial).exists())
 
+    def test_a_path_is_shown_in_full_when_no_home_is_known(self):
+        with mock.patch.object(Path, "home", side_effect=RuntimeError("Could not determine home directory.")):
+            self.assertEqual(console._shell_word("/skills/ajx/bin/ajx-python"), "/skills/ajx/bin/ajx-python")
+
     def test_a_foreground_console_keeps_the_flags_python_was_started_with(self):
         """-E tells Python to ignore PYTHONPATH: the console that goes on in the terminal must too."""
         seen = self.tmp / "seen"

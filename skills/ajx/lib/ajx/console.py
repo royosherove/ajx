@@ -126,7 +126,10 @@ def _clip(text, limit):
 
 def _short(path):
     text = str(path)
-    home = str(Path.home())
+    try:
+        home = str(Path.home())
+    except RuntimeError:   # no HOME, and a user the system does not know
+        return text
     return "~" + text[len(home):] if text == home or text.startswith(home + os.sep) else text
 
 
