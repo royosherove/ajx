@@ -408,7 +408,7 @@ def cmd_doctor(args):
               f"NOT READY (offline): fix the FAILED/PROBLEMS or missing harnesses above. {not_run}")
         return 0 if ok else 1
     if ok and unchecked:
-        print(f"NOT FULLY CHECKED: the checks that ran passed, and {len(unchecked)} could not be made here. Each is marked "
+        print(f"NOT FULLY CHECKED: doctor found no fault, but could not settle {len(unchecked)} check(s) here. Each is marked "
               "NOT CHECKED above, with what checks it. Decide on those before `ajx run`.")
         return DOCTOR_UNCHECKED
     print("READY: the checked prerequisites passed. Run only within the authorized scope." if ok else
@@ -491,7 +491,7 @@ def _doctor_cells(spec, tmp, skipped=None, unchecked=None):
 
     def inside(cmd):
         return (cmd.get("location") or "environment") == "environment"
-    may_log_in = sum(map(inside, spec["preflight"]))  # only a command in the environment can sign in there
+    may_log_in = len(spec["preflight"])
     shared_ws = ws
 
     def add_group(env, cell, tool, ctx=None, container=False, unsigned=False):
@@ -589,7 +589,7 @@ def _doctor_cells(spec, tmp, skipped=None, unchecked=None):
         elif failure:  # how the command ended, not only what it printed: a failed sign-in can say anything
             print(f"    FAILED model identity check: {failure}")
             ok = False
-        elif auth_probe["checked"] and not checks["local_runner"]:
+        elif not offline and not checks["local_runner"] and envcheck.asks_identity(auth, eff):
             _uncheck(unchecked, cell["id"], "model sign-in where the worker runs", WHY_ELSEWHERE)
         checks["task_identity"] = None
         if ident_cmd and checks["local_runner"] and offline:

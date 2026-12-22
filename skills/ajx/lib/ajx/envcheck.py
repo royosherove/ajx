@@ -160,9 +160,12 @@ def environment_ctx(spec, cell, auth, runner, tmp):
     folders = {"run_dir": base / "run", "home_dir": base / "home", "config_dir": base / "config", "cache_dir": base / "cache"}
     for folder in (*folders.values(), base / "cache" / "tmp"):
         folder.mkdir(mode=0o700, parents=True, exist_ok=True)
-    if not (base / "workspace").exists():  # its own copy of the fixture: what one cell's commands leave is not another's
-        scratch_workspace(spec, base)
-    ctx.update({k: str(v) for k, v in folders.items()}, run_dir=folders["run_dir"], workspace=base / "workspace",
+    workspace = tmp / "workspace"
+    if spec["preflight"]:  # its own copy of the fixture: what one cell's preflight leaves is not another's
+        workspace = base / "workspace"
+        if not workspace.exists():
+            scratch_workspace(spec, base)
+    ctx.update({k: str(v) for k, v in folders.items()}, run_dir=folders["run_dir"], workspace=workspace,
                environment_profile=specmod.environment_for(spec, cell),
                # prepare installs the agent configuration; the sign-in does not depend on it
                cell={k: v for k, v in cell.items() if k != "agent_configuration"})
@@ -347,7 +350,7 @@ def asks_identity(auth, env):
 
 def stages_sign_in(auth):
     """prepare() copies a sign-in into the attempt: without it the sign-in is not there yet."""
-    return type(auth).prepare is not Auth.prepare
+    return getattr(type(auth), "prepare", Auth.prepare) is not Auth.prepare
 
 
 def auth_probe_failure(probe):

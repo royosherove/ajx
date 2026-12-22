@@ -1587,6 +1587,17 @@ class DoctorValidateTest(unittest.TestCase):
             self.assertEqual(code, 4, out)
             self.assertFalse(mark.exists())
 
+    def test_doctor_does_not_take_this_machine_for_the_docker_runner(self):
+        code, out = self._doctor_with('[runner]\ntype = "docker"\nimage = "example/none:1"\n[auth.m]\ntype = "env"\n'
+                                      'identity_cmd = ["echo", "me"]\n')
+        self.assertEqual(code, 4, out)
+        self.assertIn("    WARNING NOT CHECKED f: model sign-in where the worker runs. ", out)
+        with mock.patch("ajx.builtin.generic.which", lambda name: None), mock.patch.dict(os.environ, {"CLAUDE_CODE_USE_BEDROCK": "1"}):
+            code, out = self._doctor_with('[runner]\ntype = "docker"\nimage = "example/none:1"\n',
+                                          '[[cells]]\nid = "f"\nharness = "claude-code"\n')
+        self.assertEqual(code, 4, out)  # no aws here is no answer from the container
+        self.assertIn("    WARNING NOT CHECKED f: model sign-in where the worker runs. ", out)
+
     def test_doctor_does_not_blame_a_sign_in_that_prepare_has_yet_to_copy(self):
         class Staged(plugins.get("auth", "env")):
             plugin_name = "staged"

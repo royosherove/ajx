@@ -289,7 +289,7 @@ func doctor(trial string, r *report, offline bool) (int, error) {
 	if left := len(util.List(r.doc["unchecked"])); ok && left > 0 {
 		r.doc["ready"] = nil
 		r.doc["exit_code"] = doctorUnchecked
-		r.line("NOT FULLY CHECKED: the checks that ran passed, and %d could not be made here. Each is marked "+
+		r.line("NOT FULLY CHECKED: doctor found no fault, but could not settle %d check(s) here. Each is marked "+
 			"NOT CHECKED above, with what checks it. Decide on those before `ajx run`.", left)
 		return doctorUnchecked, nil
 	}
@@ -454,12 +454,6 @@ func doctorCells(sp util.M, tmp string, r *report, offline bool) (bool, error) {
 	r.doc["cells"] = []any{}
 	preflight, setup := util.Maps(sp["preflight"]), len(util.List(sp["setup"]))
 	inside := func(cmd util.M) bool { return util.OrStr(util.S(cmd["location"]), "environment") == "environment" }
-	mayLogIn := 0 // only a command in the environment can sign in there
-	for _, cmd := range preflight {
-		if inside(cmd) {
-			mayLogIn++
-		}
-	}
 	addGroup := func(env map[string]string, cell util.M, tool util.M, pctx *plugin.Ctx, container, unsigned bool) {
 		key := envSig(env)
 		if groups[key] == nil {
@@ -622,7 +616,7 @@ func doctorCells(sp util.M, tmp string, r *report, offline bool) (bool, error) {
 		}
 		first := ""
 		if profile != nil {
-			first = firstInARun(unsigned, mayLogIn, setup)
+			first = firstInARun(unsigned, len(preflight), setup)
 		} else if unsigned {
 			first = firstInARun(true, 0, 0)
 		}
@@ -637,7 +631,7 @@ func doctorCells(sp util.M, tmp string, r *report, offline bool) (bool, error) {
 			r.line("    FAILED model identity check: %s", failure)
 			ok, authOK = false, false
 			cellProblems = append(cellProblems, "model identity check failed: "+failure)
-		} else if authProbe.Checked && !util.Truthy(checks["local_runner"]) {
+		} else if !offline && !util.Truthy(checks["local_runner"]) && plugin.AsksIdentity(auth, eff) {
 			r.uncheck(id, "model_identity", "model sign-in where the worker runs", nil, whyElsewhere)
 		}
 		checks["task_identity"] = nil
@@ -766,7 +760,7 @@ func doctorCells(sp util.M, tmp string, r *report, offline bool) (bool, error) {
 		if identCmd != "" && !g.container {
 			res := envcheck.IdentityResult(ctx, identCmd, ws, g.env, "")
 			gdoc["task_identity"] = identityDoc(res)
-			if first := firstInARun(g.unsigned, mayLogIn, setup); !util.Truthy(res["ok"]) && g.ctx != nil && first != "" {
+			if first := firstInARun(g.unsigned, len(preflight), setup); !util.Truthy(res["ok"]) && g.ctx != nil && first != "" {
 				r.uncheck(scope, "command_task_identity", "task identity in the verify/teardown shell", nil,
 					failedHere(why(res), util.Str(res["output"]), first)+". The run does not ask it in this shell: a [[preflight]] can")
 			} else if !util.Truthy(res["ok"]) {

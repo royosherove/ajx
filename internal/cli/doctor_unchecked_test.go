@@ -168,3 +168,17 @@ func TestDoctorRemovesItsScratchFolderAlsoWhenACommandMadeItReadOnly(t *testing.
 		t.Fatalf("doctor left %v", left)
 	}
 }
+
+// The docker runner's worker signs in inside its container: a sign-in that
+// works on this machine says nothing about it.
+func TestDoctorDoesNotTakeThisMachineForTheDockerRunner(t *testing.T) {
+	offline(t)
+	path := headlessDoctorFixture(t, `['/bin/sh','-c','echo me']`, "#!/bin/sh\necho synthetic-v1\n", "", "")
+	rewrite(t, path, func(text string) string {
+		return strings.Replace(text, "[reporter]\n", "[runner]\ntype='docker'\nimage='example/none:1'\n[reporter]\n", 1)
+	})
+	code, out, diagnostic := run(t, "doctor", path, "--json")
+	if code != doctorUnchecked || uncheckedChecks(t, out) != "worker:model_identity" {
+		t.Fatalf("%d %s %s", code, out, diagnostic)
+	}
+}

@@ -203,9 +203,6 @@ func doctorCases() []doctorCase {
 		{check: "trial folders", way: "workspace_root under a file", cells: claudeCells, bins: ok, breakRoot: true, want: "NOT READY", code: 1},
 		{check: "trial folders", way: "workspace_root under a file, --offline", cells: claudeCells, bins: ok, breakRoot: true, offline: true, want: "NOT READY (offline)", code: 1},
 		{check: "offline", way: "a sign-in that would fail is not asked", cells: claudeCells, bins: with("model-who", standInSilent), offline: true, want: "CONFIG OK, SIGN-IN NOT CHECKED"},
-		{check: "legacy docker runner", way: "sign-in passes on this machine", cells: strings.Replace(profileCells, "environment = \"here\"",
-			"runner = { image = \"example/none:1\", type = \"docker\" }", 1), bins: ok, want: "NOT FULLY CHECKED", code: 4,
-			says: "WARNING NOT CHECKED boxed: model sign-in where the worker runs. "},
 		{check: "offline", way: "program missing (harness)", cells: claudeCells, bins: with("claude", ""), offline: true, want: "NOT READY (offline)", code: 1},
 		// An environment profile changes where a cell runs, never whether doctor says what it did not check.
 		{check: "profile", way: "every program answers", cells: profileCells, task: taskWho + preflight, bins: ok, want: "READY",
@@ -232,6 +229,9 @@ func doctorCases() []doctorCase {
 		{check: "profile", way: "a preflight signs in", cells: strings.Replace(profileCells, "[\"model-who\"]", `["sh", "-c", "test -f $HOME/signed-in"]`, 1),
 			task: "[[preflight]]\nname = \"login\"\nrun = \"touch $HOME/signed-in\"\n", bins: ok, want: "NOT FULLY CHECKED", code: 4,
 			says: "WARNING NOT CHECKED boxed: model sign-in. It failed here (exit 1), but a run first does [[preflight]]"},
+		{check: "profile", way: "a host preflight signs in through the workspace", cells: profileCells,
+			task: "identity_cmd = \"test -f signed-in\"\n[[preflight]]\nname = \"login\"\nlocation = \"host\"\nrun = \"touch signed-in\"\n", bins: ok,
+			want: "NOT FULLY CHECKED", code: 4, says: "WARNING NOT CHECKED boxed: task identity. It failed here (exit 1), but a run first does [[preflight]]"},
 		{check: "profile", way: "each cell has its own workspace", cells: profileCells + "\n[[cells]]\nid = \"other\"\nharness = \"claude-code\"\nauth = \"mine\"\n" +
 			"environment = \"here\"\nenv = { OTHER = \"1\" }\n", task: "[[preflight]]\nname = \"clone\"\nrun = \"mkdir project\"\n", bins: ok, want: "READY",
 			says: "preflight clone: ok\n"},

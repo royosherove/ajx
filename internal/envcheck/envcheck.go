@@ -397,11 +397,12 @@ func EnvironmentCtx(sp, cell M, auth plugin.Auth, runner plugin.ManagedRunner, t
 			return nil, err
 		}
 	}
-	// Its own copy of the fixture: what one cell's commands leave is not another's.
-	ctx.Workspace = filepath.Join(base, "workspace")
-	if _, err := os.Stat(ctx.Workspace); err != nil {
-		if _, err := ScratchWorkspace(sp, base); err != nil {
-			return nil, err
+	if len(util.List(sp["preflight"])) > 0 { // its own copy of the fixture: what one cell's preflight leaves is not another's
+		ctx.Workspace = filepath.Join(base, "workspace")
+		if _, err := os.Stat(ctx.Workspace); err != nil {
+			if _, err := ScratchWorkspace(sp, base); err != nil {
+				return nil, err
+			}
 		}
 	}
 	ctx.EnvironmentProfile = spec.EnvironmentFor(sp, cell)
