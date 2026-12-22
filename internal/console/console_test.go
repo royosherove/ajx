@@ -1091,6 +1091,30 @@ func TestACheckWithWarningsOnAnAccountTaskNeedsAcceptance(t *testing.T) {
 	}
 }
 
+// What doctor could not check is never "Ready", on no account and with no
+// task account, and a start waits until a person accepts it.
+func TestACheckThatCouldNotCheckEverythingNeedsAcceptance(t *testing.T) {
+	d := newDemo(t, "0")
+	t.Setenv("AJX_FAKE_DOCTOR", strings.Repeat("WARNING other|", 12)+"WARNING NOT CHECKED a: model sign-in. Only the container can answer|NOT FULLY CHECKED: no check failed")
+	res, err := check(d.trial, "user")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res["status"] != "ready" || res["unchecked"] != true || res["needs_ack"] != true {
+		t.Fatalf("check %v", res)
+	}
+	if w := util.Strings(res["warnings"]); len(w) != 12 || w[0] != "NOT CHECKED a: model sign-in. Only the container can answer" {
+		t.Fatalf("warnings %v", w)
+	}
+	entries, _ := readEntries(d.trial, 0)
+	if got := describe(last(entries, "checked")); got != "Readiness: not fully checked" {
+		t.Fatalf("activity %q", got)
+	}
+	if _, err := Start(d.trial, StartOpts{Actor: "user", Plan: util.S(res["plan"])}); err == nil || !strings.Contains(err.Error(), "could not check everything") {
+		t.Fatalf("start %v", err)
+	}
+}
+
 func TestRunAgainHereAddsAComparableAttemptAndAFreshFolderStartsOver(t *testing.T) {
 	ts := newTestServer(t, "0")
 	if status, _, raw := ts.request("/api/start", M{"plan": util.Get(ts.state(), "plan", "sha")}, true, nil); status != 202 {

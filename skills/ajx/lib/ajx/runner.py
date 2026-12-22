@@ -32,7 +32,6 @@ import shutil
 import signal
 import socket
 import stat
-import subprocess
 import tempfile
 import threading
 import traceback
@@ -43,6 +42,7 @@ from pathlib import Path
 
 from . import agent_configuration, envcheck, plugins, reporter, render, spec as specmod
 from .evidence import assign_ids, build_digest, isolation_scan, measure_run
+from .base import probe_command
 from .util import (check_stop, clear_stop, context_shell, kill_group, now, read_json, request_stop, run_shell,
                    sha256_bytes, skill_fingerprint, stop_requested, stop_waits, write_json)
 
@@ -285,8 +285,7 @@ def _probe(argv):
     if not argv or not shutil.which(argv[0]):
         return None
     try:
-        out = subprocess.run(argv, capture_output=True, text=True, timeout=20)
-        text = (out.stdout or out.stderr).strip()
+        text = probe_command(argv, 20)["output"]
         return text.splitlines()[0][:160] if text else None
     except Exception:  # noqa: BLE001
         return None

@@ -442,7 +442,7 @@
     if (!s.plan.complete) return { disabled: true, label: "Check and start", reason: "The starting files or trial plugins are too large to fingerprint for approval. Start this trial with ajx run." };
     const ready = r.current && r.status === "ready";
     if (r.current && r.needs_ack && (r.warnings || []).length && !ui.acceptWarnings) {
-      return { disabled: true, label: "Check and start", reason: "This task acts in an account. To start, tick “I accept these warnings for this run” above." };
+      return { disabled: true, label: "Check and start", reason: `${r.unchecked ? "The setup check could not check everything." : "This task acts in an account."} To start, tick “I accept these warnings for this run” above.` };
     }
     if (out.resumable) {
       if ((out.unstarted || []).length) {
@@ -457,7 +457,7 @@
     }
     return {
       disabled: false, label: ready ? "Start" : "Check and start",
-      reason: ready ? `Ready for this plan (checked at ${clock(r.checked_at)}).`
+      reason: ready ? `${r.unchecked ? "Not fully checked, and accepted," : "Ready"} for this plan (checked at ${clock(r.checked_at)}).`
         : r.current && r.status === "not_ready" ? "The last check failed. This checks again and starts only if it passes."
           : "Checks the setup first, and starts only if the check passes.",
     };
@@ -537,7 +537,7 @@
       c.place.sandbox ? h("p", { class: "small", style: "margin:0", text: "Separate from your machine's files and login. It still uses its network access and the credentials you give it." }) : null,
       h("p", { class: "small", style: "margin:0" }, h("b", { text: "Sign-in: " }), `${c.signin.profile || "default"} \u2014 ${c.signin.description || ""}`),
       h("p", { class: "tiny muted", style: "margin:0" }, `Credentials come from the terminal that opened this console${s.console.started_at ? ` at ${clock(s.console.started_at)}` : ""}. If you signed in or exported keys since, run ajx console stop and open it again.`,
-        s.readiness.current && s.readiness.status === "ready" ? ` Checked by ajx doctor at ${clock(s.readiness.checked_at)}.` : "")));
+        s.readiness.current && s.readiness.status === "ready" && !s.readiness.unchecked ? ` Checked by ajx doctor at ${clock(s.readiness.checked_at)}.` : "")));
     const sandboxed = cells.some((c) => c.place.sandbox);
     const inside = (s.trial.checks || []).some((c) => c.location === "environment");
     const outside = (s.trial.checks || []).some((c) => c.location !== "environment");
@@ -773,14 +773,15 @@
     let head;
     if (r.status === "checking") head = h("div", { class: "okbox", text: "Checking: ajx validate, then ajx doctor\u2026" });
     else if (!r.current) head = h("p", { class: "small", text: r.status === "unknown" ? "Not checked for this plan yet." : "Last checked for an earlier version of the plan." });
+    else if (r.status === "ready" && r.unchecked) head = h("p", { class: "small", text: `Not fully checked: no check failed at ${clock(r.checked_at)}, but doctor could not make them all.` });
     else if (r.status === "ready") head = h("div", { class: "okbox", text: `Ready: validate and doctor passed at ${clock(r.checked_at)}.` });
     else head = h("div", { class: "errbox" }, h("b", { text: "Not ready." }), " Fix these, then check again:",
       h("ul", { class: "list" }, (r.problems || []).map((p) => h("li", { class: "mono", text: p }))));
-    const steps = (r.steps || []).map((st) => h("details", { "data-key": `ready-${st.name}` }, h("summary", { text: `${st.name}: ${st.exit_code === 0 ? "passed" : st.timed_out ? "timed out" : "exit " + st.exit_code}` }),
+    const steps = (r.steps || []).map((st) => h("details", { "data-key": `ready-${st.name}` }, h("summary", { text: `${st.name}: ${st.exit_code === 0 ? "passed" : r.unchecked && st.name === "doctor" ? "not fully checked" : st.timed_out ? "timed out" : "exit " + st.exit_code}` }),
       h("pre", { class: "logtail", text: st.output })));
     const warns = r.current ? (r.warnings || []) : [];
     const warnBox = !warns.length ? null : r.needs_ack
-      ? h("div", { class: "warnbox" }, h("b", { text: "Passed with warnings." }), " This task acts in an account, so read them before starting:",
+      ? h("div", { class: "warnbox" }, h("b", { text: r.unchecked ? "Not everything was checked." : "Passed with warnings." }), r.unchecked ? " Read what is still open before starting:" : " This task acts in an account, so read them before starting:",
           h("ul", { class: "list" }, warns.map((w) => h("li", { text: w }))),
           h("label", { class: "row", style: "margin-top:6px" },
             h("input", { type: "checkbox", "data-key": "accept-warnings", checked: ui.acceptWarnings ? true : null,
@@ -2083,6 +2084,7 @@
       let head;
       if (r.status === "checking") head = h("div", { class: "okbox", text: "Checking the setup…" });
       else if (!r.current) head = h("div", { class: "cp-small", text: r.status === "unknown" ? "Not checked yet. Start checks the setup first." : "The plan changed since the last check. Start checks it again first." });
+      else if (r.status === "ready" && r.unchecked) head = ack ? null : h("div", { class: "cp-small", text: `Not fully checked: no check failed at ${clock(r.checked_at)}, but some could not be made.` });
       else if (r.status === "ready") head = ack ? null : h("div", { class: "okbox", text: `✓ Ready: the setup check passed at ${clock(r.checked_at)}.` });
       else head = h("div", { class: "errbox" }, h("b", { text: "Not ready yet. " }), "Fix these, then check again:", h("ul", { class: "list" }, (r.problems || []).slice(0, 6).map((p) => h("li", { class: "mono", text: p }))));
       // With plain words for it, the check's own text (account numbers and all) folds away; without, it stays in view.
@@ -2093,7 +2095,8 @@
       const ask = h("button", { type: "button", class: "link", onclick: () => askAgent(`About this readiness warning: “${String(warns[0]).slice(0, 300)}” What does it mean for this run, and what should I do? `) }, "Ask my agent what this means for this run");
       const warnBox = !warns.length ? null : ack
         ? h("div", { class: "warnbox" }, h("b", { text: `${warns.length === 1 ? "A warning" : `${warns.length} warnings`} to read before you start` }),
-            h("div", { class: "cp-h2" }, "The setup itself is in order. This trial names an account the task works in (",
+            r.unchecked ? h("div", { class: "cp-h2" }, "No check failed, but the setup check could not make every check here. Read what is still open. AJX starts only when you accept it.")
+            : h("div", { class: "cp-h2" }, "The setup itself is in order. This trial names an account the task works in (",
               h("button", { type: "button", class: "link", onclick: () => openNode("account", { force: true }) }, "Task account"),
               "), so AJX shows you what it noticed about accounts and starts only when you accept it."),
             list, h("div", {}, "Not sure? ", ask, " before you accept."),

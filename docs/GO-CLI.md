@@ -268,8 +268,16 @@ ANSI escape codes unless stdout is a terminal, and `NO_COLOR` turns styling off.
 
 Every document has `schema_version` (currently `1`) and `command`. New fields
 may appear within a schema version; existing fields keep their meaning.
-`doctor` ends with an explicit `READY` or `NOT READY` line; its JSON `ready`
-boolean carries the same verdict. Readiness covers the checked prerequisites,
+`doctor` ends with one verdict line, and its exit code and JSON `ready` say the
+same:
+
+| Verdict | Exit code | `ready` | Means |
+|---|---|---|---|
+| `READY` | 0 | `true` | every check passed |
+| `NOT READY` | 1 | `false` | a check failed |
+| `NOT FULLY CHECKED` | 4 | `null` | no check failed, but `doctor` could not make one of them here. Each has a `WARNING NOT CHECKED` line (`unchecked[]` in JSON: `scope`, `check`, `name`, `reason`) that says what is open and what checks it |
+
+Readiness covers the checked prerequisites,
 not authorization or a guarantee that the task will succeed.
 For the checks both CLIs make, they give the same verdict and exit code. A
 harness's version command, a model or task identity command and a preflight
@@ -278,8 +286,10 @@ answer within its time limit, whatever it printed. An identity command or a
 preflight that exits 0 but prints only a credential error fails too (a
 preflight with `allow_auth_errors` aside). With Bedrock selected and no `aws`
 on `PATH` the model sign-in is not asked and shows as `n/a`. The reporter's sign-in is checked like a
-cell's; the model sign-in of a cell with an environment profile is not
-checked by `doctor`. `trial.workspace_root` and `trial.output_dir`
+cell's. For a cell with an environment profile see
+[what doctor checks](../skills/ajx/references/environments.md#what-doctor-checks).
+A stop (Ctrl-C, `TERM`, `HUP`) ends `doctor` without a verdict, together with the
+program it was waiting for. `trial.workspace_root` and `trial.output_dir`
 must be folders a run can write to (also with `--offline`). Only the Go CLI
 checks its coordinator and names Python plugins it cannot load.
 `doctor --offline` checks configuration only. It runs no sign-in, model or task
@@ -321,7 +331,7 @@ changes the exit code.
 |---|---|
 | `docs --json` | `topics[]` (`topic`, `path`), `source`, `quickstart`; with a topic: `topic`, `source`, `content` |
 | `validate --json` | `ok`, `trial` (`id`, `product`, `path`, `sha256`), `prompt` (`path`, `sha256`), `runs[]` (`run_id`, `cell`, `repetition`, `harness`, `model`, `config`, `auth`, `environment`, `agent_configuration`, `backend`), `verify_checks`, `setup`, `teardown`, `preflight`, `identity_cmd_set`, `output_dir`, `warnings[]` (`cell`, `text`), `profiles[]`, `advice[]` (`id`, `state`: `done` or `todo`, `title`, `text`, `fix`: null, or the `file` to edit and the `change` to make), `lines[]` |
-| `doctor --json` | `ready`, `exit_code`, `harnesses[]` (`name`, `checked`: host or container, `installed`, `version`, `verified_live`, `resume`, `reporter`, `clean`, `telemetry`), `reporter` (`harness`, `model`, `auth`, `problems[]`), `cells[]` (`auth`, `auth_identity`, `task_identity`, `default_aws_identity`, `aws_profile_source`, `configuration`, `shell_startup`, `aws_settings_sources`, `warnings[]`, `problems[]`, `runner`, or for environment profiles `backend`, `backend_prerequisites`, `mount_probe`), `command_environments[]` (`cells`, `task_identity`, `preflight[]`, `warnings[]`), `verify[]`, `lines[]`; with `--offline` also `offline`, `config_ok`, `skipped[]` (`scope`, `check`, `name`, `reason`) |
+| `doctor --json` | `ready`, `exit_code`, `harnesses[]` (`name`, `checked`: host or container, `installed`, `version`, `verified_live`, `resume`, `reporter`, `clean`, `telemetry`), `reporter` (`harness`, `model`, `auth`, `problems[]`), `cells[]` (`auth`, `auth_identity`, `task_identity`, `default_aws_identity`, `aws_profile_source`, `configuration`, `shell_startup`, `aws_settings_sources`, `warnings[]`, `problems[]`, `runner`, or for environment profiles `backend`, `backend_prerequisites`, `mount_probe`), `command_environments[]` (`cells`, `task_identity`, `preflight[]`, `warnings[]`), `verify[]`, `unchecked[]`, `lines[]`; with `--offline` also `offline`, `config_ok`, `skipped[]` (`scope`, `check`, `name`, `reason`) |
 | `status --json` | `ok`, `exit_code`, `output_dir`, `stages[]`, `runs[]` (`run_id`, `dir`, `stages` (stage to status), `marks[]`, `verified`, `checks_with_auth_errors[]`, `teardown_status`, `cleanup_confirmed`, `started` (false for a planned run with no stage yet), `stage_errors[]`, and `events[]` with `--tail N`), `cleanup_not_confirmed[]` |
 | `results --json` | `ok`, `exit_code` (as `status`), `summary`, `output_dir`, `index`, `run_files[]` (report file names under `runs/<run_id>/`), `runs[]` (`run_id`, `state`: `finished`, `running`, `interrupted`, `error`, `unfinished` or `not_started`; `verified`, `cleanup`, `cleanup_confirmed`, `review_status`, `asks_total`, `asks[]`: the first three with `id`, `title`, `status`, `evidence[]`, `recheck`; `problems[]`, `missing_files[]` and `checks_with_auth_errors[]` only when not empty), `cleanup_not_confirmed[]` |
 | `compare --json` | `ok`, `exit_code`, `before` and `after` (`path`, `attempts`, `asks`: distinct asks, `null` when unknown; `runs[]`: `run_id`, `state`, `asks_known`, `asks`, `verified`, `harness`, `model`, `product_version`), `fair`, `differences[]` (`what`, `before[]`, `after[]`), `not_checked[]`, `warnings[]`, `asks` (`compared`, `counts.before`: `gone`, `still_there`, `may_be_same`; `counts.after`: `new`, `still_there`, `may_be_same`; `gone[]` and `new[]`: asks with `id`, `run_id`, `title`, `requested_behavior`, `recheck`, `attempts`, `seen_in[]`; `still_there[]` and `may_be_same[]`: pairs with `before`, `after`, `title_similarity`, `behavior_similarity`, `overall_similarity`, and for a doubtful pair `before_also_still_there`, `after_also_still_there`), `measured` (`attempts`, `verified`: per side `attempts`, `recorded`, `succeeded`; `metrics[]`: `name`, `before` and `after` with `values[]` and `median`, `change`), `caveats[]` |
@@ -437,7 +447,9 @@ It performs these steps, in order:
    no attempt could show the task was done, so nothing is started.
 4. Runs the same checks as `ajx doctor` and saves them in `ci-doctor.txt`. When
    doctor reports a problem, it stops before any worker starts (reason
-   `not_ready`), unless `--skip-doctor`.
+   `not_ready`), unless `--skip-doctor`. When doctor could not check everything
+   (its exit code 4), the run goes on, and the result has `doctor.ready` `null`
+   and the warning `doctor_unchecked`: read `NOT CHECKED` in that file.
 5. Runs the planned matrix like `ajx run`, with the same lifecycle, cleanup and
    evidence.
 6. Evaluates each planned attempt from its recorded files and writes

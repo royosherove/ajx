@@ -224,6 +224,12 @@ func TestStopsEarlyAndMapsExitCodes(t *testing.T) {
 	if code != ExitInconclusive || called || !strings.Contains(codes(res), "not_ready") {
 		t.Fatalf("doctor: %d %v %s", code, called, codes(res))
 	}
+	// Exit 4: no check failed, and doctor could not make them all. That is no reason to stop, and it is said.
+	passed := map[string]attempt{"a-r1": {outcome: "succeeded", teardown: "ok"}, "b-r1": {outcome: "succeeded", teardown: "ok"}}
+	code, res, _ = evaluate(t, Options{Trial: trial}, hooks(ExitInconclusive, fakeRun(passed, nil)))
+	if code != ExitPassed || !strings.Contains(codes(res), "doctor_unchecked/warning") || util.Get(res, "doctor", "ready") != nil {
+		t.Fatalf("not fully checked: %d %s %v", code, codes(res), res["doctor"])
+	}
 	code, res, _ = evaluate(t, Options{Trial: trial}, hooks(0, fakeRun(nil, &runner.LockedError{Msg: "held"})))
 	if code != ExitLocked || !strings.Contains(codes(res), "locked") {
 		t.Fatalf("locked: %d %s", code, codes(res))

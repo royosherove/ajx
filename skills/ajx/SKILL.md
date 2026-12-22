@@ -152,7 +152,9 @@ check `SKIPPED (--offline)`, ends with `CONFIG OK, SIGN-IN NOT CHECKED` when the
 not replace plain `ajx doctor` before a run. Summarize readiness
 and any missing prerequisite. Doctor checks configuration and auth; explicit
 profiles also perform runtime checks during preparation. It does not prove the
-task will succeed. Do not launch while it reports NOT READY. For account-bearing
+task will succeed. Do not launch while it reports NOT READY. On `NOT FULLY CHECKED`
+(exit code 4) no check failed, but the ones marked `NOT CHECKED` are open: tell the
+user which, and launch only when they accept that. For account-bearing
 tasks, follow the identity/preflight rules in the briefing reference.
 
 Show a compact plan: task, materials, success check, worker/model and fixed
@@ -195,7 +197,8 @@ When a console is open, the user starts the run there, or you start it with
 a user who stays in chat, launch `ajx run trial.toml` using the host's background-command facility or a persistent terminal, then report progress from `ajx status trial.toml` (before any run it prints `No runs yet` and the commands to check and start the trial); `ajx status trial.toml --tail 10` adds, after the table, the worker's last 10 tool calls and messages for each cell still executing (for every run when none is), so you can tell the user what the agent is doing without opening raw transcripts; adapters without a progress feed print a one-line note instead. `status` needs no cell secrets. The runner is resumable: rerun the same command after a crash and it skips completed stages, finishes pending teardowns, and marks a worker that was cut off as `interrupted` (its evidence is kept; the task is never silently re-run). Use `--cells a,b` to run a subset, `--stages` to redo post-processing stages (for example `--stages extract,measure,render` to rebuild analysis from saved evidence; `prepare`/`execute` cannot be redone, use a fresh output for a new attempt), `--keep-workspace` to inspect a workspace, `--no-synthesis` to skip the cross-run clustering call.
 
 Profiled runs record the actual environment and extension manifest. `doctor`
-checks configuration/backend prerequisites; `prepare` checks the real runtime
+checks configuration/backend prerequisites and, for a local profile, the sign-ins
+and preflights; `prepare` checks the real runtime
 before the worker starts. A missing/expired container is never recreated on
 resume, and a changed profile, prompt, cell, model, limit or reporter requires a new
 output directory; adding cells or repetitions does not.

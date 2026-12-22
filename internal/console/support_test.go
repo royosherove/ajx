@@ -260,6 +260,9 @@ func fakeCLI(args []string) int {
 				fmt.Println(line)
 			}
 		}
+		if strings.Contains(os.Getenv("AJX_FAKE_DOCTOR"), "NOT CHECKED") {
+			return doctorUnchecked
+		}
 		return 0
 	case "report":
 		fmt.Println("reports rebuilt")

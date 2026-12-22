@@ -162,6 +162,32 @@ special files and credential/configuration/report directories are rejected.
 Recorded hashes describe the starting data; read-mount sources must remain fixed
 while a trial runs.
 
+### What doctor checks
+
+`ajx doctor` never says `READY` about a sign-in or preflight it did not check.
+
+| Check | `backend = "local"` | `backend = "container"` |
+|---|---|---|
+| model sign-in (`[auth.*] identity_cmd`) | asked in the profile's environment, with a fresh home | `NOT CHECKED`: only the container can answer |
+| task identity (`[task] identity_cmd`) | asked the same way | `NOT CHECKED` |
+| `[[preflight]]`, `location = "environment"` | run the same way | `NOT CHECKED`: `prepare` runs it before the worker starts |
+| `[[preflight]]`, `location = "host"` | run on this machine | run on this machine |
+
+A `NOT CHECKED` line makes the verdict `NOT FULLY CHECKED` (exit code 4), not
+`READY`. The run asks no sign-in inside a container either. To stop before a
+worker starts with a broken one, ask it in a `[[preflight]]`:
+
+```toml
+[[preflight]]
+name = "model sign-in"
+run = "my-cli whoami"
+```
+
+With a local profile a sign-in that fails here is also only `NOT CHECKED` when
+the run does something first that `doctor` does not: it copies the sign-in of the
+auth profile (`codex-chatgpt`), or it runs `[[setup]]`, which may sign in. So is a
+sign-in whose program is not on the `PATH` of the environment.
+
 ## Select skills without changing your installation
 
 Skills support `none`, `selected` and `snapshot`. Both `selected` and `snapshot`

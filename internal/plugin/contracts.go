@@ -1,6 +1,7 @@
 package plugin
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"os"
@@ -64,6 +65,7 @@ type BaseHarness struct {
 	Telemetry         string   // human-readable summary for doctor/report
 	ToolShellObserved bool
 	ToolShellRestores []string
+	Stop              context.Context // cancelled by a stop: ends a version command that still runs (nil: none)
 }
 
 // Bind sets the Self pointer of a hand-built harness and returns it.
@@ -93,7 +95,7 @@ func (b *BaseHarness) Version() string {
 	if len(b.VersionArgv) == 0 || !b.self().Available() {
 		return ""
 	}
-	return VersionOf(b.VersionArgv)
+	return versionOf(b.Stop, b.VersionArgv)
 }
 func (b *BaseHarness) CleanEnv(ctx *Ctx) map[string]string                   { return map[string]string{} }
 func (b *BaseHarness) SettingsEnv(map[string]string, string) []SettingsLayer { return nil }
@@ -413,7 +415,10 @@ type AuthBase struct {
 	RequiredEnv      []string
 	IsolatesConfig   bool
 	ModelEnv         []string
+	StagesSignIn     bool            // Prepare copies a sign-in into the attempt: without it the sign-in is not there yet
+	Stop             context.Context // cancelled by a stop: ends an identity command that still runs (nil: none)
 	identityProbe    *CommandProbe
+	identityDry      bool // AsksIdentity: record the question, run nothing
 }
 
 // NewAuthBase builds the defaults for conf (Python Auth.__init__).
@@ -526,7 +531,11 @@ func (a *AuthBase) IdentityOf(argv []string, env map[string]string) (string, boo
 	if env == nil {
 		env = util.ChildEnv(a.self().Env(), a.self().Unset())
 	}
-	p := probeCommand(argv, 30*time.Second, env)
+	if a.identityDry {
+		a.identityProbe = &CommandProbe{}
+		return "", false
+	}
+	p := probeCommand(a.Stop, argv, 30*time.Second, env)
 	a.identityProbe = &p
 	out := Excerpt(p.Output, 400)
 	if !p.OK {

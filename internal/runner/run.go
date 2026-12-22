@@ -372,6 +372,13 @@ func (r *Run) writeJSON(name string, data any) error {
 // ------------------------------------------------------------------ stages
 
 func (r *Run) callStage(stage string) error {
+	// A stop ends a version or identity command of this stage that still runs.
+	if r.Harness != nil {
+		r.Harness.Base().Stop = r.goctx
+	}
+	if r.Auth != nil {
+		r.Auth.Base().Stop = r.goctx
+	}
 	if f := r.Override[stage]; f != nil {
 		return f(r)
 	}
@@ -638,7 +645,7 @@ func (r *Run) stagePrepare() error {
 	} else {
 		probes = M{}
 		for _, k := range util.SortedKeys(DefaultProbes) {
-			probes[k] = probe(DefaultProbes[k])
+			probes[k] = probe(ctx.Context(), DefaultProbes[k])
 		}
 		probes["os"] = platformText()
 		harnessFacts = M{"version_before": r.Harness.Version(), "available": r.Harness.Available()}

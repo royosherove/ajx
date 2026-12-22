@@ -351,15 +351,34 @@ func WhichIn(binary string, env map[string]string) string {
 	return ""
 }
 
+// OwnGroup starts cmd (from exec.CommandContext) in a process group of its
+// own and makes its context, a stop or a time limit, end that whole group:
+// the program's children go with it.
+func OwnGroup(cmd *exec.Cmd) {
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	cmd.Cancel = func() error {
+		err := syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+		if err == syscall.ESRCH {
+			return os.ErrProcessDone
+		}
+		return err
+	}
+}
+
 // Output runs argv with a timeout and returns combined stdout (or stderr when
-// stdout is empty), trimmed, and the error.
-func Output(argv []string, timeout time.Duration, env map[string]string) (string, error) {
+// stdout is empty), trimmed, and the error. A cancelled ctx ends the program
+// and its children (nil: only the time limit does).
+func Output(ctx context.Context, argv []string, timeout time.Duration, env map[string]string) (string, error) {
 	if len(argv) == 0 {
 		return "", fmt.Errorf("empty argv")
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, argv[0], argv[1:]...)
+	OwnGroup(cmd)
 	if env != nil {
 		cmd.Env = EnvList(env)
 	}
