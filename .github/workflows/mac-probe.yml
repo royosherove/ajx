@@ -1,0 +1,63 @@
+name: Mac probe (temporary)
+on:
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  probe:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, macos-15-intel]
+        part: [whole, sign-in]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 22
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.13'
+      - name: Python tests, each named, a stack of each process that hangs
+        env:
+          PART: ${{ matrix.part }}
+        run: |
+          python - <<'EOF'
+          import faulthandler, os, signal, subprocess, sys, threading, time, unittest
+          sys.path.insert(0, "skills/ajx/tests")
+          LIMIT = 150
+          class Named(unittest.TextTestResult):
+              def startTest(self, test):
+                  self.began = time.monotonic()
+                  print(f"{time.strftime('%H:%M:%S')} START {test.id()}", flush=True)
+                  faulthandler.dump_traceback_later(LIMIT, exit=True)
+                  self.watch = threading.Timer(LIMIT - 10, self.others, [test.id()]); self.watch.daemon = True; self.watch.start()
+                  super().startTest(test)
+              def stopTest(self, test):
+                  self.watch.cancel(); faulthandler.cancel_dump_traceback_later()
+                  took = time.monotonic() - self.began
+                  if took > 20: print(f"SLOW {took:.0f} s {test.id()}", flush=True)
+                  super().stopTest(test)
+              def others(self, name):
+                  print("HANG", name, flush=True)
+                  rows = [r.split(None, 5) for r in subprocess.run(["ps", "-axo", "pid,ppid,pgid,stat,etime,command"], capture_output=True, text=True).stdout.splitlines()[1:]]
+                  mine, more = {str(os.getpid())}, True
+                  while more:
+                      new = {r[0] for r in rows if r[1] in mine} - mine
+                      mine |= new; more = bool(new)
+                  for r in rows:
+                      if r[0] in mine or "unittest" in r[5] or "ajx" in r[5]: print("PS", " ".join(r)[:300], flush=True)
+                  for pid in mine - {str(os.getpid())}:
+                      out = subprocess.run(["sample", pid, "1", "-mayDie"], capture_output=True, text=True, timeout=30).stdout
+                      print(f"SAMPLE {pid}", "\n".join(out.splitlines()[:70]), flush=True)
+          pattern = "test_*.py" if os.environ["PART"] == "whole" else "test_[er]*.py"
+          loops = 1
+          if os.environ["PART"] == "sign-in": pattern, loops = "test_sign_in_copy.py", 12
+          bad = 0
+          for n in range(loops):
+              suite = unittest.defaultTestLoader.discover("skills/ajx/tests", pattern)
+              got = unittest.TextTestRunner(resultclass=Named, stream=sys.stdout, verbosity=0, warnings="ignore").run(suite)
+              bad += not got.wasSuccessful()
+          print("LOOPS", loops, "BAD", bad); sys.exit(bool(bad))
+          EOF
