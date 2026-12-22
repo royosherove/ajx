@@ -2034,6 +2034,8 @@ class PortableReporterTest(unittest.TestCase):
         for text, reporter in ((cell, "codex"), ('[reporter]\nharness = ""\n' + cell, "codex"),
                                (cell.replace("codex", "gemini-cli"), "claude-code"),
                                (cell.replace("codex", "of-a-trial-plugin"), None),
+                               (cell + '[adapters.codex]\nexecute = ["true"]\n', None),
+                               ("adapters = 5\n" + cell, "codex"),
                                ('[reporter]\nharness = "gemini-cli"\n' + cell, None),
                                ('[reporter]\nharness = "x\\u001b[31m"\n' + cell, None), ("reporter = 5\n", None), ("= x", None)):
             with self.subTest(text=text), tempfile.TemporaryDirectory() as tmp:

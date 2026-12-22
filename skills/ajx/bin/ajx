@@ -190,8 +190,11 @@ def cmd_init(args):
 def _report_writer(raw):
     """The harness that writes the report of a trial file, by the rule of spec.load, or None when the file
     does not say it well. The file can be an older one that was kept: its own plugins are not run here."""
+    adapters = raw.get("adapters")   # one of the trial's own replaces the built-in of that name
+
     def known(name):
-        return isinstance(name, str) and name in plugins.names("harness")
+        return (isinstance(name, str) and name in plugins.names("harness")
+                and not (isinstance(adapters, dict) and name in adapters))
 
     def can(name):
         return known(name) and plugins.get("harness", name)().can_report
