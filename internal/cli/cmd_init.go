@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"unicode/utf8"
@@ -191,6 +192,14 @@ func cmdInit(ns *Namespace) (int, error) {
 	}
 	if ns.Has("task_file") {
 		outf("task-prompt.md sha256: %s\n", r.PromptSHA256)
+	}
+	// In a kept trial a worker from a Python plugin may write the reports itself; this CLI cannot tell.
+	unsure := util.Contains(r.Kept, r.TrialFile) && slices.ContainsFunc(r.Harnesses, func(h string) bool {
+		return strings.HasPrefix(plugin.Source("harness", h), "python:")
+	})
+	if r.Reporter != "" && !unsure {
+		outf("The report is written by %s. To use another agent, set harness under [reporter] in trial.toml "+
+			"(ajx plugins shows which can: reporter=True).\n", r.Reporter)
 	}
 	outln(next)
 	if !r.Valid {
