@@ -231,7 +231,7 @@ auth = "a"
         trial = root / "trial.toml"
         trial.write_text(trial.read_text() + f'''[[preflight]]
 name = "slow"
-run = "[ -e {root}/again ] || {{ touch {root}/started; sleep 300; }}"
+run = "[ -e {root}/again ] || {{ echo $$ > {root}/slow.pid; touch {root}/started; exec sleep 300; }}"
 timeout = 100
 ''')
         proc = self.ajx(root, 'exec "$@" >/dev/null 2>&1', "--stages", "prepare,execute,verify,teardown,normalize,narrate,archive")
@@ -242,6 +242,7 @@ timeout = 100
         had = self.copies(root)
         proc.kill()
         proc.wait(10)
+        os.kill(int((root / "slow.pid").read_text()), signal.SIGKILL)  # the preflight outlives a killed ajx
         (root / "again").touch()
         self.ajx(root, 'exec "$@" >/dev/null 2>&1').wait(60)
         self.assertEqual(len(had), 1, "the copy was not there yet: this test proves nothing")
