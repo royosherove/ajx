@@ -1657,7 +1657,10 @@ class ConsoleScanTest(DemoCase):
             # Started with `console open --foreground`:
             f"  105 {me:5} S+   00:12 /usr/local/bin/ajx console serve /w/fg/trial.toml --port 0 --foreground",
             f"  106 {me:5} S+   00:12 /usr/bin/python3 /s/bin/ajx console serve /w/fg open/trial.toml --port 7002 --foreground --open",
+            # The Python launcher of a release package:
+            f"  107 {me:5} S    00:11 /usr/bin/python3 -B /s/bin/ajx-python console serve /w/packaged/trial.toml --port 0",
             # Not consoles of this user:
+            f"  223 {me:5} S    00:21 vim /s/bin/ajx-python console serve /w/edited/trial.toml",
             f"  201 {other:5} S    00:13 /usr/local/bin/ajx console serve /w/theirs/trial.toml --port 0",
             f"  202 {me:5} S    00:14 bash -c ajx console serve /w/wrapped/trial.toml --port 0; echo done",
             f"  203 {me:5} S    00:15 /bin/sh -c cd /w && /usr/local/bin/ajx console serve /w/wrapped/trial.toml --port 0",
@@ -1686,9 +1689,9 @@ class ConsoleScanTest(DemoCase):
         ]
         self._canned("\n".join(rows) + "\n")
         got = console.list_consoles()
-        self.assertEqual([c["pid"] for c in got], [101, 102, 103, 104, 105, 106])
+        self.assertEqual([c["pid"] for c in got], [101, 102, 103, 104, 105, 106, 107])
         self.assertEqual([c["trial"] for c in got], ["/w/go/trial.toml", "/w/py/trial.toml", "/w/mac/trial.toml", long,
-                                                     "/w/fg/trial.toml", "/w/fg open/trial.toml"])
+                                                     "/w/fg/trial.toml", "/w/fg open/trial.toml", "/w/packaged/trial.toml"])
         self.assertEqual([c["elapsed"] for c in got[:2]], ["00:10", "1-02:03:04"])
 
     def test_a_foreground_console_is_listed_and_stopped_as_any_other(self):
@@ -1755,6 +1758,10 @@ class ConsoleScanTest(DemoCase):
             self.assertEqual(cli.main(["console", "open", "nowhere", "--foreground"]), 2)
         self.assertIn("trial file not found", err.getvalue())
         self.assertFalse(console._server_path(trial).exists())
+
+    def test_a_path_is_shown_in_full_when_no_home_is_known(self):
+        with mock.patch.object(Path, "home", side_effect=RuntimeError("Could not determine home directory.")):
+            self.assertEqual(console._shell_word("/skills/ajx/bin/ajx-python"), "/skills/ajx/bin/ajx-python")
 
     def test_a_foreground_console_keeps_the_flags_python_was_started_with(self):
         """-E tells Python to ignore PYTHONPATH: the console that goes on in the terminal must too."""

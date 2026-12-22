@@ -63,7 +63,8 @@ ajx plugins
 ajx doctor trials/example-task/trial.toml
 ```
 
-`init` sets the selected worker as the reporter when it supports reporting.
+`init` sets the selected worker as the reporter when it supports reporting, and
+Claude Code when it does not. It prints which agent writes the report.
 Choose another reporter with `--reporter codex`, for example. When a hand-written
 trial omits `reporter.harness`, AJX selects the first worker harness that has a
 reporter adapter, with a Claude Code fallback if none does. The selection stays
