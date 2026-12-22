@@ -81,6 +81,7 @@ var (
 	sshValue      = regexp.MustCompile(`^-[^BbcDEeFIiJLlmOoPpQRSWw-]*[BbcDEeFIiJLlmOoPpQRSWw]$`)
 	prefixValue   = regexp.MustCompile(`^\{([a-z_]+)\}`)
 	nearQuote     = regexp.MustCompile(`[^\x00-\x7f].{0,3}'`) // there a quote can be taken as a part of the character
+	nearAnyQuote  = regexp.MustCompile(`[^\x00-\x7f].{0,3}["']`)
 	specialInPath = regexp.MustCompile(`[^\p{L}\p{N}_@%+=:,./ -]`)
 )
 
@@ -496,6 +497,11 @@ func (p *WrapperPrefix) Warning() string {
 	if p.mayRead != "" {
 		return "ajx cannot tell whether runner.prefix starts " + p.mayRead + " with nothing to run. That shell would read its " +
 			"commands from standard input, where the task text can be: give it its command (bash -lc)"
+	}
+	if p.joins && (p.explicit == nil || *p.explicit) && nearAnyQuote.MatchString(strings.Join(p.items, " ")) {
+		return "runner.prefix has a character that is not ASCII right before a quote. A shell whose locale is Chinese and not " +
+			"UTF-8 (GBK, Big5, GB18030) can lose that quote, and words of the task text can run as commands: use only " +
+			"plain letters there, unless the locale on that side is UTF-8"
 	}
 	rejoined := strings.Contains(strings.Join(p.items, " "), "$*")
 	if len(p.items) == 0 || (p.joins && (p.explicit == nil && !rejoined || p.explicit != nil && *p.explicit)) {
