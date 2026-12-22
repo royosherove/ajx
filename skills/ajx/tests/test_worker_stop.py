@@ -290,10 +290,10 @@ class ParallelStopTest(unittest.TestCase):
                 self.assertEqual(len(_pids(self.pids)), 2, "the attempt that waited its turn must not start")
                 self.assertEqual((folder / "teardown-ran").read_text().count("teardown"), 2)
 
-    def stop_in_setup(self, setup):
+    def stop_in_setup(self, setup, began="ws/*/setup-began"):
         proc = self.start(_trial(self.tmp, self.pids, parallel=2, cells=2, extra=setup))
         deadline = time.monotonic() + LIMIT
-        while len(list((self.tmp / "ws").glob("*/setup-began"))) < 2:
+        while len(list(self.tmp.glob(began))) < 2:
             self.assertLess(time.monotonic(), deadline, "the setup commands did not start")
             time.sleep(0.05)
         proc.send_signal(signal.SIGTERM)
@@ -306,11 +306,41 @@ class ParallelStopTest(unittest.TestCase):
         return [json.loads((self.out / "runs" / run_id / "state.json").read_text()) for run_id in ("c0-r1", "c1-r1")]
 
     def test_a_stop_while_attempts_prepare_starts_no_worker_and_still_tears_down(self):
-        for state in self.stop_in_setup('[[setup]]\nrun = "echo setup >> setup-began; sleep 3"\n'):
+        # After setup ajx asks each tool for its version: a slow one of this test's own holds both
+        # attempts late in prepare, where a stop is answered only before the worker would start.
+        probe = self.tmp / "bin" / "uv"
+        probe.write_text(f'#!/bin/sh\n: > "{self.tmp}/probe-began-$$"\nsleep 3\necho "uv 0 (fake)"\n')
+        probe.chmod(0o755)
+        states = self.stop_in_setup('[[setup]]\nrun = "true"\n', began="probe-began-*")
+        for state in states:
+            self.assertIn("before the worker started", state["stages"]["prepare"]["note"])
+        self.assert_torn_down_and_not_resumed(states)
+
+    def test_a_stop_that_cuts_a_setup_command_short_still_tears_down(self):
+        began = time.monotonic()
+        states = self.stop_in_setup('[[setup]]\nrun = "echo setup >> setup-began; sleep 55 | cat"\n')
+        self.assertLess(time.monotonic() - began, 40, "the stop waited for the setup command")
+        self.assert_torn_down_and_not_resumed(states)
+
+    def test_a_stop_that_cuts_the_setup_of_a_single_run_short_tears_down_too(self):
+        proc = self.start(_trial(self.tmp, self.pids, parallel=1, cells=1,
+                                 extra='[[setup]]\nrun = "echo setup >> setup-began; sleep 55 | cat"\n'))
+        deadline = time.monotonic() + LIMIT
+        while not list(self.tmp.glob("ws/*/setup-began")):
+            self.assertLess(time.monotonic(), deadline, "the setup command did not start")
+            time.sleep(0.05)
+        proc.send_signal(signal.SIGTERM)
+        self.assertEqual(self.finish(proc)[0], 130)
+        stages = self.stages("c0-r1")
+        self.assertEqual((stages.get("prepare"), stages.get("execute"), stages.get("teardown"), stages.get("archive")),
+                         ("interrupted", None, "done", "done"), stages)
+        self.assertEqual((self.tmp / "teardown-ran").read_text().count("teardown"), 1)
+
+    def assert_torn_down_and_not_resumed(self, states):
+        for state in states:
             stages = {name: record.get("status") for name, record in state["stages"].items()}
             self.assertEqual((stages.get("prepare"), stages.get("execute"), stages.get("teardown")),
                              ("interrupted", None, "done"), stages)
-            self.assertIn("before the worker started", state["stages"]["prepare"]["note"])
             self.assertNotIn("execute", state, "an execute that never started must not be recorded")
         self.assertEqual((self.tmp / "teardown-ran").read_text().count("teardown"), 2,
                          "what setup made must be torn down")

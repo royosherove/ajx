@@ -44,7 +44,7 @@ from pathlib import Path
 from . import agent_configuration, envcheck, plugins, reporter, render, spec as specmod
 from .evidence import assign_ids, build_digest, isolation_scan, measure_run
 from .util import (check_stop, clear_stop, context_shell, kill_group, now, read_json, request_stop, run_shell,
-                   sha256_bytes, skill_fingerprint, stop_requested, write_json)
+                   sha256_bytes, skill_fingerprint, stop_requested, stop_waits, write_json)
 
 STAGES = ("prepare", "execute", "verify", "teardown", "normalize", "narrate", "release", "extract",
           "measure", "render", "archive")
@@ -458,6 +458,8 @@ def _archive_left_message(left, differs):
 
 
 class Run:
+    _setup_began = False  # a [[setup]] command was started by this process
+
     def __init__(self, spec, cell, rep, log):
         self.spec, self.cell, self.rep, self.log = spec, cell, rep, log
         self.run_id = f"{cell['id']}-r{rep}"
@@ -644,6 +646,7 @@ class Run:
         setup_results = []
         for cmd in self.spec["setup"]:
             check_stop()  # a parallel run was stopped: start no further command
+            self._setup_began = True
             res = self._command(cmd, ctx)
             setup_results.append({k: res[k] for k in ("cmd", "exit_code", "timed_out", "started_at",
                                                        "stopped_at", "stdout", "stderr", "location")})
@@ -821,15 +824,16 @@ class Run:
                 write_json(self.run_dir / "teardown.json", results)
             self.save()
         try:
-            try:
-                self._stop_runner_worker()
-            except RuntimeError:
-                # No command was started: keep what an earlier cleanup recorded, else say it did not run.
-                self.state["teardown"] = earlier or {"status": "skipped",
-                                                     "reason": "worker termination is unconfirmed"}
-                self.save()
-                raise
-            ran = self._teardown_commands(ctx, results)
+            with stop_waits():
+                try:
+                    self._stop_runner_worker()
+                except RuntimeError:
+                    # No command was started: keep what an earlier cleanup recorded, else say it did not run.
+                    self.state["teardown"] = earlier or {"status": "skipped",
+                                                         "reason": "worker termination is unconfirmed"}
+                    self.save()
+                    raise
+                ran = self._teardown_commands(ctx, results)
         except KeyboardInterrupt:
             if self.spec["teardown"]:
                 self.log(f"[{self.run_id}] teardown unfinished: it was interrupted and a rerun does not repeat "
@@ -1135,7 +1139,8 @@ class Run:
 
     def _cleanup_interrupted(self, stage, keep_workspace, prepared=False):
         """Try each cleanup step once; keep failed release recoverable and the interruption intact.
-        `prepared`: prepare had finished when the stop came before the worker started, so teardown runs."""
+        `prepared`: prepare had finished when the stop came before the worker started, so teardown runs.
+        It runs too when the stop cut a [[setup]] command short: what setup made must be torn down."""
         cleanup = self.state["interruption_cleanup"] = {"stage": stage, "at": now(), "steps": {}}
 
         def attempt(name, action):
@@ -1171,7 +1176,7 @@ class Run:
             # Harness.run reaps an interrupted launch and cancels container workers.
             # A completed execution can still have descendants retained for verification.
             attempt("stop_processes", stop_processes)
-            if (prepared or self.done("prepare") and self.status("execute") in TERMINAL) \
+            if (prepared or self._setup_began or self.done("prepare") and self.status("execute") in TERMINAL) \
                     and not self.done("teardown") and stage != "teardown":
                 attempt("teardown", self.stage_teardown)
             if not released():

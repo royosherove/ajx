@@ -4,6 +4,7 @@ import codecs
 import hashlib
 import io
 import json
+import math
 import os
 import re
 import select
@@ -11,6 +12,7 @@ import signal
 import subprocess
 import threading
 import time
+from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -147,10 +149,20 @@ def check_stop():
     """Raise KeyboardInterrupt once in a pool thread after request_stop(), as a signal does in the
     main thread, so a parallel attempt takes the same interruption path as a single one. Once only:
     the cleanup that follows must run."""
-    if (_stop.is_set() and not getattr(_stop_taken, "done", False)
+    if (_stop.is_set() and not getattr(_stop_taken, "done", False) and not getattr(_stop_taken, "waits", False)
             and threading.current_thread() is not threading.main_thread()):
         _stop_taken.done = True
         raise KeyboardInterrupt("stop requested")
+
+
+@contextmanager
+def stop_waits():
+    """In a pool thread check_stop() raises only after this block: a cleanup that began runs to its end."""
+    before, _stop_taken.waits = getattr(_stop_taken, "waits", False), True
+    try:
+        yield
+    finally:
+        _stop_taken.waits = before
 
 
 def run_streaming(argv, cwd, out_path, err_path, timeout, env=None, stdin_data=None, grace=3.0,
@@ -283,21 +295,161 @@ def run_streaming(argv, cwd, out_path, err_path, timeout, env=None, stdin_data=N
             "started_at": started, "stopped_at": now()}
 
 
-def run_shell(cmd, cwd, timeout=600, env=None, shell=None):
-    """`/bin/sh -c cmd` (or `<shell> -c cmd`), non-interactive, output tails kept."""
-    started = now()
+def _drain(stream, chunks, over):
+    """Collect a command's output until it is closed or `over` is set, then close this end: a child
+    that left the group and still writes gets a broken pipe, and nothing is collected for it."""
     try:
-        proc = subprocess.run(cmd, shell=True, executable=shell, cwd=str(cwd), capture_output=True, text=True,
-                              timeout=timeout, env=env, errors="replace", stdin=subprocess.DEVNULL)
-        code, out, err, timed_out = proc.returncode, proc.stdout, proc.stderr, False
-    except subprocess.TimeoutExpired as exc:
-        code, timed_out = None, True
-        out = (exc.stdout or b"").decode(errors="replace") if isinstance(exc.stdout, bytes) else (exc.stdout or "")
-        err = (exc.stderr or b"").decode(errors="replace") if isinstance(exc.stderr, bytes) else (exc.stderr or "")
+        ready = select.poll()
+        ready.register(stream, select.POLLIN)
+        while not over.is_set():
+            if ready.poll(200):
+                chunk = os.read(stream.fileno(), 65536)
+                if not chunk:
+                    break
+                chunks.append(chunk)
+    except (OSError, ValueError):
+        pass
+    finally:
+        stream.close()
+
+
+def _drained(readers, end, check):
+    """Wait until the command's output is closed. False when `end` came first."""
+    for reader in readers:
+        while reader.is_alive():
+            left = end - time.monotonic()
+            if left <= 0:
+                return False
+            reader.join(min(left, 0.1))
+            check()
+    return True
+
+
+@contextmanager
+def _noted_stops():
+    """While a command runs in the main thread, a stop signal is only noted, and the caller raises it
+    at a point of its own with the function this gives. An exception raised by a handler can land
+    inside Popen and lose the process it just made, or in a weakref callback, where Python drops it.
+    TERM and HUP left at their default (ajx doctor) are noted too: the command is in a session of its
+    own and would outlive ajx. The exit code stays the signal's."""
+    noted, replaced = [], {}
+
+    def noting(handler):
+        def note(signum, frame):
+            try:
+                if handler is signal.SIG_DFL:
+                    raise SystemExit(128 + signum)
+                handler(signum, frame)
+            except BaseException as stop:  # noqa: BLE001  (raised by raise_noted)
+                noted[:] = noted or [stop]  # one is enough
+        return note
+
+    def raise_noted():
+        if noted:
+            raise noted[0]
+
+    try:
+        if threading.current_thread() is threading.main_thread():
+            for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
+                handler = signal.getsignal(sig)
+                if callable(handler) or handler is signal.SIG_DFL:  # an ignored signal stays ignored
+                    replaced[sig] = handler
+                    signal.signal(sig, noting(handler))
+        yield raise_noted
+    finally:
+        if replaced:
+            # Held back until every handler is back, so a stop cannot cut this short. Each step runs once.
+            held = signal.pthread_sigmask(signal.SIG_BLOCK, replaced)
+            for sig, handler in replaced.items():
+                try:
+                    signal.signal(sig, handler)
+                except BaseException as stop:  # noqa: BLE001  (one that another thread took; the handler is back)
+                    noted[:] = noted or [stop]
+            signal.pthread_sigmask(signal.SIG_SETMASK, held)
+    raise_noted()
+
+
+def run_shell(cmd, cwd, timeout=600, env=None, shell=None):
+    """`/bin/sh -c cmd` (or `<shell> -c cmd`), non-interactive, output tails kept.
+
+    The command runs in a session of its own, like the Go CLI's RunShell. At the time limit, or when
+    ajx is interrupted, its whole process group is stopped: a pipe, `make`, a script's children and
+    background jobs go with the shell (also for a command of a parallel run, which the signal does
+    not reach by itself). A child that moved to a session or process group of its own is out of
+    reach; ajx then stops waiting for the output after 5 seconds. A command that ends by itself is
+    not signalled, so a server that `[[setup]]` started in the background, with its output redirected, stays up.
+
+    ajx does not collect the shell before the output is closed: while the shell is uncollected its
+    pid, which is the group's id, cannot be reused, so the group signal can only reach this command."""
+    with _noted_stops() as raise_noted:
+        if threading.current_thread() is threading.main_thread():
+            return _run_shell(cmd, cwd, timeout, env, shell, raise_noted)
+        # In a pool thread a stop is passed on by request_stop(). A command started after the stop is
+        # cleanup (the runner starts nothing else then), so it runs to its end.
+        return _run_shell(cmd, cwd, timeout, env, shell, (lambda: None) if stop_requested() else check_stop)
+
+
+def _run_shell(cmd, cwd, timeout, env, shell, check):
+    """`check` raises when ajx was told to stop; nothing else interrupts this."""
+    started = now()
+    code, timed_out, chunks = None, False, ([], [])
+    end = math.inf if timeout is None else time.monotonic() + timeout
+    try:
+        proc = subprocess.Popen(cmd, shell=True, executable=shell, cwd=str(cwd), stdout=subprocess.PIPE,
+                                stderr=subprocess.PIPE, env=env, stdin=subprocess.DEVNULL, start_new_session=True)
     except OSError as exc:  # missing shell or cwd
-        code, timed_out, out, err = None, False, "", f"{type(exc).__name__}: {exc}"
+        return {"cmd": cmd, "exit_code": None, "timed_out": False, "stdout": "",
+                "stderr": f"{type(exc).__name__}: {exc}"[-4000:], "started_at": started, "stopped_at": now()}
+    over = threading.Event()
+    readers = [threading.Thread(target=_drain, args=(stream, part, over), daemon=True)
+               for stream, part in zip((proc.stdout, proc.stderr), chunks)]
+    try:
+        for reader in readers:
+            reader.start()
+        timed_out = not _drained(readers, end, check)
+        while code is None and not timed_out:  # a shell that closed its output by hand may still run
+            try:
+                code = proc.wait(max(min(end - time.monotonic(), 0.1), 0))
+            except subprocess.TimeoutExpired:
+                check()
+                timed_out = time.monotonic() >= end
+        if timed_out:
+            _killpg(proc.pid, signal.SIGKILL)
+            _drained(readers, time.monotonic() + 5, lambda: None)
+        elif code in (-signal.SIGINT, -signal.SIGTERM, -signal.SIGHUP):
+            # A stop sent to ajx's group can hit the command before it has its own session. That is the
+            # stop, not the command's answer: give ajx a moment to pass it on.
+            for _ in range(10):
+                check()
+                time.sleep(0.05)
+    except BaseException:
+        # Only while the shell is not collected: until then its pid, which is the group's id, cannot
+        # belong to another process.
+        if proc.returncode is None:
+            _killpg(proc.pid, signal.SIGTERM)
+            _killpg(proc.pid, signal.SIGKILL)
+        raise
+    finally:
+        if proc.returncode is None:  # stopped above: collect it
+            try:
+                proc.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                pass
+        over.set()  # a child in another session may still hold the output: read no more of it
+        for reader in readers:
+            if reader.ident:
+                reader.join(1)
+    out, err = (_shell_text(b"".join(part), timed_out) for part in chunks)
     return {"cmd": cmd, "exit_code": code, "timed_out": timed_out, "stdout": out[-8000:],
             "stderr": err[-4000:], "started_at": started, "stopped_at": now()}
+
+
+def _shell_text(data, cut_short):
+    """Output as text, as before: the locale's encoding with newlines made "\n", or, for a command
+    stopped at its time limit, the bytes read as UTF-8."""
+    if cut_short:
+        return data.decode(errors="replace")
+    return io.TextIOWrapper(io.BytesIO(data), errors="replace").read()
 
 
 def context_shell(cmd, ctx, timeout=600, location="host"):
