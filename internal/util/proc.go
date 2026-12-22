@@ -229,7 +229,8 @@ func RunStreaming(ctx context.Context, argv []string, cwd, outPath, errPath stri
 }
 
 // lastWrite waits for a reader whose pipe is closed: it still records what it
-// has, a line without an end included. Only a line of gigabytes takes longer.
+// has, a line without an end included. A last line of hundreds of megabytes can
+// take longer; it is then left out.
 func lastWrite(readerDone <-chan struct{}) {
 	select {
 	case <-readerDone:
