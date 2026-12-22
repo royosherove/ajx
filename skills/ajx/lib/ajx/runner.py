@@ -41,7 +41,7 @@ from concurrent.futures import wait as wait_futures
 from contextlib import ExitStack, nullcontext
 from pathlib import Path
 
-from . import agent_configuration, envcheck, plugins, reporter, render, spec as specmod
+from . import agent_configuration, envcheck, inputfiles, plugins, reporter, render, spec as specmod
 from .evidence import assign_ids, build_digest, isolation_scan, measure_run
 from .base import probe_command
 from .util import (check_stop, clear_stop, context_shell, kill_group, noted_stops, now, read_json, request_stop,
@@ -96,6 +96,28 @@ def same_inputs(saved, current):
     if isinstance(saved, list) and isinstance(current, list):
         return len(saved) == len(current) and all(map(same_inputs, saved, current))
     return saved == current
+
+
+def inputs_since(spec):
+    """Compares the files a check can read, and what the trial file says about checks and conditions, with
+    those the recorded attempts were made with (InputCheck)."""
+    c = inputfiles.check(spec)
+    meta = read_json(Path(spec["trial"]["output_dir"]) / "matrix-plan.json", {}) or {} if c.started else {}
+    if "task_inputs" in meta and not same_inputs(meta["task_inputs"], task_inputs(spec)):
+        c.changed.insert(0, f"the checks, commands or task inputs in {Path(spec['path']).name} (changed)")
+    if meta.get("cells_contract"):
+        c.changed += contract_changes(meta["cells_contract"], cells_contract(spec))
+    return c
+
+
+def _record_inputs(c, spec, log):
+    """Keeps what the attempts are made with for later comparisons, and says once what cannot be compared."""
+    if c.started:
+        if c.record is None:
+            log("This output folder has no record of the files and settings its attempts were made with (an older ajx "
+                "made it), so ajx cannot tell whether a file, an [env] value or the worker's command changed since. "
+                "From now on it can.")
+    c.save(spec)
 
 
 def cleanup_only(stages):
@@ -497,7 +519,9 @@ class Run:
         return self.status(stage) == "done"
 
     def mark(self, stage, status, **extra):
-        self.state["stages"][stage] = {"status": status, "at": now(), **extra}
+        before = self.state["stages"].get(stage) or {}
+        started = {"started_at": before.get("at")} if before.get("status") == "running" else {}
+        self.state["stages"][stage] = {"status": status, "at": now(), **started, **extra}
         self.save()
         try:
             self.log(f"[{self.run_id}] stage {stage}: {status}")
@@ -1265,9 +1289,19 @@ class Run:
                 attempt("credentials", self._purge_credentials)
 
     def _detect_interrupted(self):
+        # A stage that still runs was cut by a kill: since when, and when that was found. A command of the trial may
+        # have written a file in that time (inputfiles._CommandTimes), whatever becomes of the stage's mark.
+        before = self.state["cut"] if isinstance(self.state.get("cut"), list) else []
+        known = [c[0] for c in before if isinstance(c, list) and len(c) == 2]   # a cleanup leaves a cut verify as it was
+        cut = [[self.state["stages"][stage].get("at"), now()] for stage in ("prepare", "verify", "teardown")
+               if self.status(stage) == "running" and self.state["stages"][stage].get("at") not in known]
+        if cut:
+            self.state["cut"] = [*before, *cut]
+            self.save()
         if (self.environment_profile or self.state.get("setup_started")) and self.status("prepare") == "running":
             self.mark("prepare", "interrupted", note="ajx stopped during preparation; keeping the original "
-                                                     "owned paths and environment for cleanup without replay")
+                                                     "owned paths and environment for cleanup without replay",
+                      started_at=None)   # when it was cut is not known: see "cut"
             self.log(f"[{self.run_id}] prepare was interrupted; cleaning up the recorded attempt")
         if self.status("execute") == "running":
             ex = self.state.get("execute") or {}
@@ -1572,6 +1606,13 @@ def run_matrix(spec, only_cells=None, stages=None, keep_workspace=False, log=pri
                 raise specmod.SpecError("this output folder holds attempts made with other settings ("
                                         + "; ".join(changed[:6]) + "); use a new trial output directory so the "
                                         "attempts stay comparable, or request only cleanup stages")
+        inputs = None if recovery else inputfiles.check(spec)
+        if inputs and inputs.changed:
+            raise specmod.SpecError(
+                f"the attempts in this output folder are older than these changes: {inputfiles.listing(inputs.changed)}. "
+                "A check, a command or the worker may depend on them, so the recorded results are not today's, and nothing "
+                "was run or checked again; use a new output directory, undo the changes, or request only cleanup "
+                "stages to recover the original attempts")
         if recovery:
             # Unstarted repetitions own nothing; never create new attempts during recovery.
             plan = [(c, r) for c, r in plan
@@ -1604,6 +1645,8 @@ def run_matrix(spec, only_cells=None, stages=None, keep_workspace=False, log=pri
                 } for c in spec["cells"]],
             })
             write_json(out / "matrix-plan.json", meta)
+            if not dry_run:
+                _record_inputs(inputs, spec, log)
             # The saved copy is replaced, never written through: a link or a hard link left under its
             # name must not lead the copy onto another file.
             saved, tmp = out / "task-prompt.md", None
@@ -1621,12 +1664,18 @@ def run_matrix(spec, only_cells=None, stages=None, keep_workspace=False, log=pri
                                         f"{exc.strerror or exc}") from None
         if dry_run:
             return meta
-        if parallel == 1:
-            for run in runs:
-                run.go(stages, keep_workspace)
-        else:
-            _go_parallel(runs, parallel, stages, keep_workspace)
-        render.matrix_report(spec, synthesize=synthesize and not recovery, log=log)
+        try:
+            if parallel == 1:
+                for run in runs:
+                    run.go(stages, keep_workspace)
+            else:
+                _go_parallel(runs, parallel, stages, keep_workspace)
+        finally:
+            since = inputs_since(spec)
+            if not recovery:   # cleanup makes no verdict
+                since.note_end(spec)
+        render.matrix_report(spec, synthesize=synthesize and not recovery, log=log,
+                             changed_since=inputfiles.listing(since.changed))
     finally:
         release_lock(lock)
     return meta

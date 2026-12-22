@@ -410,6 +410,26 @@ class SnapshotTest(DemoCase):
                                   plan=console.plan_sha(self.trial, console.load(self.trial)[0]))
             self.assertEqual(self.trial.read_text(), before, case)
 
+    def test_a_changed_file_blocks_the_output_folder(self):
+        """A file that a check can read changed since: the same block, with the file's name."""
+        self._state({"prepare": "done", "execute": "done", "render": "done"})
+        spec = console.load(self.trial)[0]
+        write_json(self.out() / "matrix-plan.json", {"task_prompt_sha256": spec["task"]["prompt_sha256"], "order": ["demo-r1"],
+                                                      "task_inputs": runner.task_inputs(spec)})
+        os.utime(self.trial.parent / "expected.csv", (1, 1))   # there before this process began
+        console.inputfiles.check(spec).save(spec)
+        write_json(self.out() / "runs" / "demo-r1" / "verify.json", {"window": {"start": console.now(), "end": console.now()}})
+        time.sleep(0.05)   # the file changes after the check, by the clock of the disk too
+        self.assertEqual(console.snapshot(self.trial)["output"]["blocker_kind"], "complete")
+        (self.trial.parent / "expected.csv").write_text("NEVER\n")
+        console._INPUTS.clear()   # the page would see it a moment later
+        output = console.snapshot(self.trial)["output"]
+        self.assertEqual(output["blocker_kind"], "changed")
+        self.assertIn("expected.csv (changed)", output["blocker"])
+        with self.assertRaisesRegex(console.ConsoleError, "expected.csv"):
+            console.run_again(self.trial, actor="user", via="console", mode="same-folder",
+                              plan=console.plan_sha(self.trial, spec))
+
     def test_a_finished_output_offers_another_attempt(self):
         self._state({"prepare": "done", "execute": "done", "render": "done"})
         spec = console.load(self.trial)[0]

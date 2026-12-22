@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/royosherove/ajx/internal/spec"
 	"github.com/royosherove/ajx/internal/util"
 )
 
@@ -107,6 +108,9 @@ func ForeignFiles(out, promptSHA string) []string {
 		found = append(found, plan)
 	} else if data, err := os.ReadFile(plan); err == nil {
 		saved = util.S(jsonMap(data)["task_prompt_sha256"])
+	}
+	if inputs := filepath.Join(out, spec.InputsFile); Foreign(inputs, spec.OwnInputs) {
+		found = append(found, inputs)
 	}
 	prompt := filepath.Join(out, "task-prompt.md")
 	if info, err := os.Lstat(prompt); err == nil && info.IsDir() {
