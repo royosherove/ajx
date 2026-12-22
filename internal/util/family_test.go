@@ -144,3 +144,36 @@ func TestTheOwnersLastWordCountsWhateverTheMachineIsCalled(t *testing.T) {
 		}
 	}
 }
+
+// Following looks twice a second: here the stop comes before the next look.
+func TestAChildThatJustStartedIsEndedToo(t *testing.T) {
+	if _, err := exec.LookPath("python3"); err != nil {
+		t.Skip("needs python3")
+	}
+	for _, mode := range []string{"1", "follow"} {
+		t.Run(mode, func(t *testing.T) {
+			defer func(old string) { guardMode = old }(guardMode)
+			guardMode = mode
+			root, record, opts := recordedFixture(t)
+			opts.Env = map[string]string{"PATH": os.Getenv("PATH"), "HOME": root}
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			go func() {
+				for i := 0; i < 6000 && readText(filepath.Join(root, "pids")) == ""; i++ {
+					time.Sleep(5 * time.Millisecond)
+				}
+				cancel()
+			}()
+			if _, err := RunStreaming(WithProcessRecord(ctx, record), []string{"/bin/sh", "-c", familyShapes["session"] + "\nsleep 600"},
+				root, filepath.Join(root, "out"), filepath.Join(root, "err"), time.Minute, opts); !Interrupted(err) {
+				t.Fatal(err)
+			}
+			for _, pid := range notedPids(t, root) {
+				if running(pid) {
+					_ = syscall.Kill(pid, syscall.SIGKILL)
+					t.Fatal("the child is left")
+				}
+			}
+		})
+	}
+}

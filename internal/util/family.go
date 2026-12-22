@@ -424,6 +424,7 @@ func (f *family) look() (map[int]int, error) {
 
 func (f *family) endKnown(ask time.Duration) ([]int, error) {
 	begun, asked := time.Now(), map[int]bool{}
+	_, _ = f.look() // first of all: a child that just started loses its link when its parent ends
 	_ = syscall.Kill(-f.me, syscall.SIGTERM)
 	for {
 		f.collect()

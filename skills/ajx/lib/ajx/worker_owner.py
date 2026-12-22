@@ -282,6 +282,10 @@ class _Family:
 
     def _end_known(self, ask):
         begun, asked = time.monotonic(), set()
+        try:
+            self.look()  # first of all: a child that just started loses its link when its parent ends
+        except (OSError, subprocess.SubprocessError):
+            pass  # looked for again below
         _signal(os.killpg, self.me, signal.SIGTERM)
         while True:
             self.collect()
