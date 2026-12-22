@@ -458,16 +458,22 @@ func checkInputs(sp M, doctor bool) *InputCheck {
 			outputs = append(outputs, st)
 		}
 	}
+	isOutput := func(real string) bool {
+		for _, o := range outputs {
+			if st, err := os.Stat(real); err == nil && os.SameFile(o, st) {
+				return true
+			}
+		}
+		return false
+	}
 	skip := func(notThis string) func(string) bool {
 		return func(real string) bool {
 			if real == notThis || real == trialFile || own[real] {
 				return true
 			}
-			for _, o := range outputs {
-				if st, err := os.Stat(real); err == nil && os.SameFile(o, st) && !(doctor && c.knew(base, real)) {
-					own[real], c.saved = true, append(c.saved, real)
-					return true
-				}
+			if !doctor && isOutput(real) { // doctor's: see compareFiles
+				own[real], c.saved = true, append(c.saved, real)
+				return true
 			}
 			return false
 		}
@@ -491,7 +497,7 @@ func checkInputs(sp M, doctor bool) *InputCheck {
 			if times == nil {
 				times = readCommandTimes(out, c.Record)
 			}
-			c.compareFiles(r, base, fixture, own, times)
+			c.compareFiles(r, base, fixture, own, times, isOutput)
 			continue
 		}
 		for _, key := range util.SortedKeys(r.now) {
@@ -524,13 +530,6 @@ func checkInputs(sp M, doctor bool) *InputCheck {
 	sort.Strings(paths)
 	c.now = M{"schema_version": int64(1), "recorded_at": began, "files": files, "opened": opened, "ajx_files": anyList(paths)}
 	return c
-}
-
-// knew: the attempts were made with real, a file of the trial folder.
-func (c *InputCheck) knew(base, real string) bool {
-	rel, err := filepath.Rel(base, real)
-	_, was := util.MapOr(util.MapOr(c.Record["files"])["trial"])[inputKey(filepath.ToSlash(rel))]
-	return err == nil && was
 }
 
 // doctorSaid reports whether a file holds the whole answer of one `ajx doctor`,
@@ -577,7 +576,7 @@ type inputRoot struct {
 	seen                map[string]inputFile
 }
 
-func (c *InputCheck) compareFiles(r inputRoot, base, fixture string, own map[string]bool, times *commandTimes) {
+func (c *InputCheck) compareFiles(r inputRoot, base, fixture string, own map[string]bool, times *commandTimes, isOutput func(string) bool) {
 	rel, err := filepath.Rel(base, r.path)
 	if err != nil {
 		rel = r.path
@@ -619,6 +618,10 @@ func (c *InputCheck) compareFiles(r inputRoot, base, fixture string, own map[str
 		}
 	}
 	opened := util.Strings(c.Record["opened"])
+	var known []string // a file has more names when links lead to it: known by one is known
+	defer func() {
+		c.saved = slices.DeleteFunc(c.saved, func(real string) bool { return util.Contains(known, real) })
+	}()
 	for _, key := range keys {
 		markV, there := r.now[key]
 		oldV, then := was[key]
@@ -637,6 +640,9 @@ func (c *InputCheck) compareFiles(r inputRoot, base, fixture string, own map[str
 				continue
 			}
 			mark = sealMark(key256, key, mark)
+		}
+		if then && there && isOutput(r.seen[key].path) {
+			known = append(known, r.seen[key].path)
 		}
 		if then && there && mark == old {
 			if len(ended) == 2 && ended[1] == lostKey {
@@ -658,6 +664,9 @@ func (c *InputCheck) compareFiles(r inputRoot, base, fixture string, own map[str
 			continue
 		case there && !then && !starting && r.label == "trial" && doctorSaid(f):
 			own[f.path] = true
+			continue
+		case there && !then && !starting && r.label == "trial" && isOutput(f.path):
+			c.saved = append(c.saved, f.path) // new, and no starting file: only what this command says
 			continue
 		case there:
 			at = changedAt(f.info)

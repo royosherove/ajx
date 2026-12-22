@@ -317,6 +317,16 @@ func TestParityDoctorSavedBesideTheTrial(t *testing.T) {
 		dir := filepath.Dir(trial)
 		out, expected := filepath.Join(dir, "out"), filepath.Join(dir, "expected.csv")
 		os.RemoveAll(out)
+		// Known by another name than its own: a link, a folder of starting files elsewhere.
+		put(t, filepath.Join(dir, "..", "shared", "linked.csv"), "mine\n")
+		if err := os.Symlink("../shared/linked.csv", filepath.Join(dir, "linked.csv")); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Rename(filepath.Join(dir, "fixture"), filepath.Join(dir, "..", "fx")); err != nil {
+			t.Fatal(err)
+		}
+		text, _ := os.ReadFile(trial)
+		put(t, trial, strings.Replace(string(text), `fixture_dir = "fixture"`, `fixture_dir = "../fx"`, 1))
 		put(t, filepath.Join(dir, "logs", "kept.txt"), "a file that a check can read\n") // new files in logs/ count
 		binary := map[string]string{"go": `"$AJX_GO"`, "py": `"$AJX_PYTHON" -I "$AJX_PY"`}
 		sh := func(which, line string) (int, string) {
@@ -383,7 +393,24 @@ func TestParityDoctorSavedBesideTheTrial(t *testing.T) {
 				}
 				put(t, expected, string(mine))
 			}
-			if noted := fmt.Sprint(readJSON(filepath.Join(out, "input-files.json"))["ajx_files"]); strings.Contains(noted, "expected.csv") {
+			for _, name := range []string{"linked.csv", "../fx/orders.json", "../fx/new.txt"} {
+				kept, err := os.ReadFile(filepath.Join(dir, name))
+				sh(which, "AJX doctor trial.toml > "+name)
+				said, _ := os.ReadFile(filepath.Join(dir, name))
+				put(t, filepath.Join(dir, name), "a later change\n")
+				if !strings.Contains(string(said), "\nNOT READY") {
+					t.Errorf("%s: %s doctor > %s\n%s", maker, which, name, said)
+				}
+				for _, next := range []string{"py", "go"} {
+					if code, said := sh(next, "AJX run trial.toml --no-synthesis"); code != 2 || !strings.Contains(said, name+" (") {
+						t.Errorf("%s: %s run after %s doctor > %s: %d\n%s", maker, next, which, name, code, said)
+					}
+				}
+				if put(t, filepath.Join(dir, name), string(kept)); err != nil {
+					os.Remove(filepath.Join(dir, name))
+				}
+			}
+			if noted := fmt.Sprint(readJSON(filepath.Join(out, "input-files.json"))["ajx_files"]); strings.Contains(noted, ".csv") || strings.Contains(noted, "fx/") {
 				t.Errorf("%s: %s doctor took the person's file for its own: %s", maker, which, noted)
 			}
 		}

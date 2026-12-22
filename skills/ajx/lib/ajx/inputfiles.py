@@ -392,13 +392,13 @@ def check(spec, doctor=False):
     trial_file = str(Path(spec["path"]).resolve())
     base = os.path.dirname(trial_file)
     own = {os.path.realpath(os.path.join(base, p)) for p in _texts(record.get("ajx_files"))}   # files ajx wrote
-    outputs, known = _saved_outputs(), _dict(_dict((c.record or {}).get("files")).get("trial"))
+    outputs = _saved_outputs()
 
     def skip_but(folder):
         def skip(real, info):
             if real in (folder, trial_file) or real in own:
                 return True
-            if any(os.path.samestat(o, info) for o in outputs) and not (doctor and _key(os.path.relpath(real, base)) in known):
+            if not doctor and any(os.path.samestat(o, info) for o in outputs):   # doctor's: see _compare_files
                 own.add(real)
                 c.saved.append(real)
                 return True
@@ -416,7 +416,7 @@ def check(spec, doctor=False):
         files[label], seen = _tree(spec, root, skip_but(other))
         if c.record is not None:
             times = times or _CommandTimes(out, c.record)
-            _compare_files(c, label, root, files[label], seen, base, fixture, own, times)
+            _compare_files(c, label, root, files[label], seen, base, fixture, own, times, outputs)
             continue
         for key, (path, info) in sorted(seen.items()):
             if _other_trial(path) and not _only_starting(path, base, fixture):
@@ -439,7 +439,7 @@ def _since_start(info):
     return info.st_mtime > _STARTED or not info.st_size and info.st_mtime > _STARTED - 2
 
 
-def _compare_files(c, label, root, today, seen, base, fixture, own, times):
+def _compare_files(c, label, root, today, seen, base, fixture, own, times, outputs):
     where = _key(os.path.relpath(root, base))
     was = c.record["files"].get(label)
     if not isinstance(was, dict):
@@ -461,6 +461,7 @@ def _compare_files(c, label, root, today, seen, base, fixture, own, times):
     opened = set(_texts(c.record.get("opened")))
     during = _dict(c.record.get("during"))
     other = {key.removeprefix(f"{label}/") for key in during if key.startswith(f"{label}/")}
+    known = set()   # a file has more names when links lead to it: known by one is known
     for key in sorted(was.keys() | today.keys() | other):
         then, there = key in was, key in today
         old, mark = str(was.get(key) or ""), today.get(key, "")
@@ -477,6 +478,8 @@ def _compare_files(c, label, root, today, seen, base, fixture, own, times):
             if ended and ended[0] is not None:
                 c.unsure.append(f"{name} (was there when a run ended)")
             continue
+        if then and there and any(os.path.samestat(o, seen[key][1]) for o in outputs):
+            known.add(seen[key][0])
         if then and there and mark == old:
             if ended and ended[1] == _LOST_KEY:
                 c.unsure.append(f"{name} (not compared when its key was lost)")
@@ -491,6 +494,9 @@ def _compare_files(c, label, root, today, seen, base, fixture, own, times):
             continue   # ajx writes there now, or it belongs to another trial
         if there and not then and not starting and label == "trial" and _doctor_said(real, info):
             own.add(real)
+            continue
+        if there and not then and not starting and label == "trial" and any(os.path.samestat(o, info) for o in outputs):
+            c.saved.append(real)   # new, and no starting file: only what this command says
             continue
         at = _changed_at(info) if there else _folder_time(path)
         content = not then or not there or old.removesuffix(" x") != mark.removesuffix(" x")
@@ -519,6 +525,7 @@ def _compare_files(c, label, root, today, seen, base, fixture, own, times):
                 c.fresh.append(f"{name} ({what})")
         else:
             c.unsure.append(f"{name} ({what})")
+    c.saved = [real for real in c.saved if real not in known]
 
 
 def _texts(value):
