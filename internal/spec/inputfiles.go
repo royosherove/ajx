@@ -470,9 +470,15 @@ func CheckInputs(sp M) *InputCheck {
 			continue
 		}
 		for _, key := range util.SortedKeys(r.now) {
-			// Opened for this very run (`ajx run | tee run.log`): it grows while the run goes.
-			info := r.seen[key].info
-			if r.label == "trial" && dirOf(key) == "" && info.ModTime().After(processStart.Add(-2*time.Second)) && (logFile(key) || info.Size() == 0) {
+			f := r.seen[key]
+			if otherTrial(f.path) && !onlyStarting(f.path, base, fixture) {
+				delete(r.now, key) // never compared, and its digest could be of an [env] value
+				continue
+			}
+			// Written since this command began, or made for it (`ajx run | tee run.txt`): the
+			// output of this very command, or of the one before it in a pipe.
+			at := f.info.ModTime()
+			if r.label == "trial" && dirOf(key) == "" && (at.After(processStart) || f.info.Size() == 0 && at.After(processStart.Add(-2*time.Second))) {
 				opened = append(opened, key)
 			}
 		}
@@ -538,8 +544,8 @@ func (c *InputCheck) compareFiles(r inputRoot, base, fixture string, own map[str
 		markV, there := r.now[key]
 		oldV, then := was[key]
 		mark, old := util.S(markV), util.S(oldV)
-		if sealed := strings.HasPrefix(old, "keyed "); sealed && there {
-			if key256 == "" {
+		if there && strings.HasPrefix(old, "keyed") {
+			if key256 == "" || old == "keyed" {
 				c.Unsure = append(c.Unsure, show(key)+" (its key is gone from "+consoleState+")")
 				continue
 			}
@@ -550,7 +556,7 @@ func (c *InputCheck) compareFiles(r inputRoot, base, fixture string, own map[str
 		}
 		path := filepath.Join(r.path, filepath.FromSlash(key))
 		starting := fixture != "" && inside(path, fixture)
-		only := starting && !inside(base, fixture) // a folder of starting files and nothing else
+		only := onlyStarting(path, base, fixture)
 		f := r.seen[key]
 		var at time.Time
 		switch {
@@ -575,8 +581,8 @@ func (c *InputCheck) compareFiles(r inputRoot, base, fixture string, own map[str
 			what = " (gone)"
 		}
 		switch {
-		case then && there && util.Contains(opened, key) && grown(old, f.path):
-			c.Unsure = append(c.Unsure, show(key)+" (longer)")
+		case then && there && util.Contains(opened, key):
+			c.Unsure = append(c.Unsure, show(key)+" (written while a run began)")
 		case then && there && log && grown(old, f.path):
 			c.Unsure = append(c.Unsure, show(key)+" (longer)")
 		case then && there && sameEnds(old, mark):
@@ -590,6 +596,11 @@ func (c *InputCheck) compareFiles(r inputRoot, base, fixture string, own map[str
 			c.Unsure = append(c.Unsure, show(key)+what)
 		}
 	}
+}
+
+// onlyStarting: path is in a folder of starting files and nothing else.
+func onlyStarting(path, base, fixture string) bool {
+	return fixture != "" && inside(path, fixture) && !inside(base, fixture)
 }
 
 // folderTime is when the folder that held path last changed.
@@ -624,7 +635,7 @@ func sameEnds(a, b string) bool {
 // digest of a short one could be guessed, so its digest is keyed like a setting's.
 func secretFile(key string) bool {
 	name := strings.ToLower(key[strings.LastIndex(key, "/")+1:])
-	for _, part := range []string{"secret", "token", "passw", "credential", ".key", ".pem", "netrc", "npmrc", "pypirc"} {
+	for _, part := range []string{"secret", "token", "pass", "credential", ".key", ".pem", "netrc", "npmrc", "pypirc", "envrc", "id_rsa", "id_ed25519", "apikey", "api_key"} {
 		if strings.Contains(name, part) {
 			return true
 		}
@@ -651,13 +662,29 @@ func (c *InputCheck) Save(sp M) error {
 	settings, key := settingsRecord(sp, true, secret || keyed)
 	record["settings"] = settings
 	if c.Record != nil {
+		today := util.MapOr(record["files"])
 		for _, name := range []string{"files", "opened", "recorded_at", "preflights"} {
 			record[name] = c.Record[name]
+		}
+		newKey := util.MapOr(c.Record["settings"])["key"] != settings["key"]
+		if newKey { // the old one is gone, as this run said: from now on compared with today's file
+			for label, files := range util.MapOr(record["files"]) {
+				for name, mark := range util.MapOr(files) {
+					if now := util.S(util.MapOr(today[label])[name]); key != "" && now != "" && strings.HasPrefix(util.S(mark), "keyed") {
+						util.MapOr(files)[name] = sealMark(key, name, now)
+					}
+				}
+			}
 		}
 		// A cell that is out of the plan today can come back.
 		cells := util.MapOr(settings["cells"])
 		for cell, tags := range util.MapOr(util.MapOr(c.Record["settings"])["cells"]) {
 			if _, ok := cells[cell]; !ok {
+				for name, tag := range util.MapOr(tags) {
+					if newKey && tag != nil {
+						util.MapOr(tags)[name] = "set" // cannot be compared any more
+					}
+				}
 				cells[cell] = tags
 			}
 		}
@@ -770,6 +797,7 @@ func grown(mark, path string) bool {
 // to the millisecond.
 type commandTimes struct {
 	windows     [][2]time.Time
+	killed      time.Time // since when an ajx that is gone left a command unfinished; zero: none
 	recorded    time.Time
 	firstVerify time.Time // zero: no attempt has a verdict
 }
@@ -789,6 +817,7 @@ func readCommandTimes(out, recordedAt string) *commandTimes {
 			add(w[0], w[1])
 		}
 	}
+	live := otherRunner(out)
 	dirs, _ := filepath.Glob(filepath.Join(out, "runs", "*"))
 	for _, d := range dirs {
 		if _, err := os.Stat(filepath.Join(d, "verify.json")); err == nil {
@@ -806,8 +835,12 @@ func readCommandTimes(out, recordedAt string) *commandTimes {
 		stages := util.MapOr(util.ReadMap(filepath.Join(d, "state.json"))["stages"])
 		for _, name := range []string{"prepare", "verify", "teardown"} {
 			stage := util.MapOr(stages[name])
-			if stage["status"] == "running" { // now, or until ajx was killed
+			if stage["status"] == "running" && live {
 				add(stage["at"], "9999-01-01T00:00:00Z")
+			} else if at, err := util.ParseTS(util.S(stage["at"])); stage["status"] == "running" && err == nil {
+				if t.killed.IsZero() || at.Before(t.killed) {
+					t.killed = at
+				}
 			} else {
 				add(stage["started_at"], stage["at"])
 			}
@@ -822,7 +855,24 @@ func readCommandTimes(out, recordedAt string) *commandTimes {
 	return t
 }
 
+// otherRunner reports whether another ajx process runs this output folder now.
+func otherRunner(out string) bool {
+	lock := util.ReadMap(filepath.Join(out, ".lock"))
+	host, _ := os.Hostname()
+	pid := util.Int(lock["pid"], 0)
+	if pid <= 0 || pid == os.Getpid() || lock["host"] != host {
+		return false
+	}
+	err := syscall.Kill(pid, 0)
+	return err == nil || errors.Is(err, syscall.EPERM)
+}
+
 func (t *commandTimes) during(at time.Time) bool {
+	// How long a killed command went on is not known. A file changed since then is its work or
+	// the person's; that does no harm only while no attempt has a verdict from before.
+	if !t.killed.IsZero() && !at.Before(t.killed.Add(-25*time.Millisecond)) && (t.firstVerify.IsZero() || at.Before(t.firstVerify)) {
+		return true
+	}
 	for _, w := range t.windows {
 		if !at.Before(w[0]) && !at.After(w[1]) {
 			return true

@@ -3,6 +3,7 @@
 import hashlib
 import json
 import os
+import socket
 import subprocess
 import sys
 import time
@@ -28,7 +29,9 @@ class InputFilesTest(unittest.TestCase):
     def setUp(self):
         test_rerun_inputs.RerunInputsTest.setUp(self)
 
-    def run_matrix(self, *args, **kwargs):
+    def run_matrix(self, *args, began=None, **kwargs):
+        inputfiles._MARKS.clear()   # another process, which began now
+        inputfiles._STARTED = began or time.time()
         test_rerun_inputs.RerunInputsTest.run_matrix(self, *args, **kwargs)
         time.sleep(0.05)   # a file written now must not carry the time of the last command (kernel tick)
 
@@ -84,7 +87,9 @@ class InputFilesTest(unittest.TestCase):
 
     def test_what_ajx_and_its_tools_write_is_no_change(self):
         self.edit('fixture_dir = "fixture"', 'fixture_dir = "."')
+        (self.root / "earlier.toml").write_text(self.trial.read_text())
         self.run_matrix()
+        self.assertNotIn("earlier.toml", (self.out / inputfiles.INPUTS_FILE).read_text())
         for name in (".git/index", ".ajx-console/server.json", "plugins/__pycache__/x.pyc", ".DS_Store",
                      "ajx-reports/p/other/index.html"):
             path = self.root / name
@@ -183,6 +188,20 @@ class InputFilesTest(unittest.TestCase):
         self.assertEqual(self.since().changed, ["fixture/.env (changed)"])
         (self.root / ".ajx-console" / "settings.key").unlink()
         self.assertEqual(self.since().unsure, ["fixture/.env (its key is gone from .ajx-console)"])
+        pin.write_text("PIN=1234\n")
+        self.run_matrix()   # makes a new key
+        self.assertEqual((self.since().changed, self.since().unsure), ([], []))
+        self.run_matrix()
+        pin.write_text("PIN=1235\n")
+        self.assertEqual(self.since().changed, ["fixture/.env (changed)"])
+
+    def test_a_folder_where_no_key_can_be_made(self):
+        (self.root / "tokenizer.py").write_text("x = 1\n")
+        (self.root / ".ajx-console").write_text("in the way")
+        self.run_matrix()
+        self.run_matrix()
+        self.assertEqual((self.since().changed, self.since().unsure),
+                         ([], ["tokenizer.py (its key is gone from .ajx-console)"]))
 
     def test_a_file_changed_before_the_first_check_does_not_block_the_folder(self):
         self.edit('[[setup]]\nrun = "true"', '[[setup]]\nrun = "(sleep 0.3; echo 1 > $AJX_TRIAL_DIR/state.db) >/dev/null 2>&1 & true"')
@@ -200,6 +219,7 @@ class InputFilesTest(unittest.TestCase):
         verify = self.out / "runs" / "demo-r1"
         state = json.loads((verify / "state.json").read_text())
         self.assertLessEqual(state["stages"]["verify"]["started_at"], state["stages"]["verify"]["at"])
+        (verify / "verify.json").unlink()   # cut short before any check gave a verdict
         for mark in ({"status": "interrupted", "started_at": inputfiles.now()}, {"status": "running"}):
             with self.subTest(mark["status"]):
                 began = inputfiles.now()
@@ -208,6 +228,24 @@ class InputFilesTest(unittest.TestCase):
                 state["stages"]["prepare"] = {**mark, "at": began if mark["status"] == "running" else inputfiles.now()}
                 (verify / "state.json").write_text(json.dumps(state))
                 self.assertEqual(self.since().changed, [])
+
+    def test_a_killed_attempt_does_not_excuse_a_change_after_an_earlier_verdict(self):
+        self.edit("timeout_seconds = 60", "timeout_seconds = 60\nrepetitions = 2")
+        self.run_matrix()
+        path = self.out / "runs" / "demo-r2" / "state.json"
+        state = json.loads(path.read_text())
+        state["stages"]["verify"] = {"status": "running", "at": inputfiles.now()}
+        path.write_text(json.dumps(state))
+        (self.root / "expected.csv").write_text("NEVER\n")
+        self.assertEqual(self.since().changed, ["expected.csv (changed)"])
+        (self.out / ".lock").write_text(json.dumps({"pid": os.getppid(), "host": socket.gethostname()}))
+        self.assertEqual(self.since().changed, [])   # a run is going now, and its check may write
+
+    def test_a_saved_output_that_is_written_again_does_not_block_the_folder(self):
+        (self.root / "ci.txt").write_text("ci: validate ok\n")   # `ajx ci ... | tee ci.txt`
+        self.run_matrix(began=time.time() - 1)
+        (self.root / "ci.txt").write_text("another line\n")
+        self.assertEqual((self.since().changed, self.since().unsure), ([], ["ci.txt (written while a run began)"]))
 
     def test_what_doctor_ran_does_not_block_the_folder(self):
         (self.root / "fixture" / "build.txt").write_text("0")

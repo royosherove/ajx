@@ -15,6 +15,7 @@ import hmac
 import json
 import os
 import secrets
+import socket
 import stat
 import time
 import tomllib
@@ -65,8 +66,20 @@ class InputCheck:
         record = {**self.now, "settings": settings}
         if self.record is not None:
             record.update({name: self.record.get(name) for name in ("files", "opened", "recorded_at", "preflights")})
-            # A cell that is out of the plan today can come back.
-            settings["cells"] = {**_dict(_dict(self.record.get("settings")).get("cells")), **settings["cells"]}
+            before = _dict(self.record.get("settings"))
+            cells = _dict(before.get("cells"))
+            if before.get("key") != settings["key"]:
+                # The old key is gone, as this run said: from now on compared with today's file. The settings of a
+                # cell that is out of the plan cannot be compared any more.
+                today = self.now["files"]
+                record["files"] = {label: {
+                    name: _seal(key, name, today[label][name]) if key and str(mark).startswith("keyed")
+                    and name in (today.get(label) or {}) else mark
+                    for name, mark in files.items()} if isinstance(files, dict) else files
+                    for label, files in record["files"].items()}
+                cells = {cell: {name: "set" if tag is not None else None for name, tag in _dict(tags).items()}
+                         for cell, tags in cells.items()}
+            settings["cells"] = {**cells, **settings["cells"]}   # a cell that is out of the plan today can come back
         elif secret:
             record["files"] = {label: files and {
                 name: mark if not _secret_file(name) else _seal(key, name, mark) if key else "keyed"
@@ -345,10 +358,15 @@ def check(spec):
         if c.record is not None:
             times = times or _CommandTimes(out, c.record.get("recorded_at"))
             _compare_files(c, label, root, files[label], seen, base, fixture, own, times)
-        elif label == "trial":
-            # Opened for this very run (`ajx run | tee run.log`): it grows while the run goes.
-            opened = [key for key, (_, info) in sorted(seen.items()) if "/" not in key and info.st_mtime > _STARTED - 2
-                      and (_log_file(key) or not info.st_size)]
+            continue
+        for key, (path, info) in sorted(seen.items()):
+            if _other_trial(path) and not _only_starting(path, base, fixture):
+                del files[label][key]   # never compared, and its digest could be of an [env] value
+            # Written since this command began, or made for it (`ajx run | tee run.txt`): the output of this very
+            # command, or of the one before it in a pipe.
+            elif label == "trial" and "/" not in key and (info.st_mtime > _STARTED
+                                                          or not info.st_size and info.st_mtime > _STARTED - 2):
+                opened.append(key)
     if c.record is not None:
         _compare_settings(c, spec)
     c.now = {"schema_version": 1, "recorded_at": now(), "files": files, "opened": opened,
@@ -381,7 +399,7 @@ def _compare_files(c, label, root, today, seen, base, fixture, own, times):
         old, mark = str(was.get(key) or ""), today.get(key, "")
         name = os.path.normpath(os.path.join(where, key))
         if there and old.startswith("keyed"):
-            if not secret:
+            if not secret or old == "keyed":
                 c.unsure.append(f"{name} (its key is gone from .ajx-console)")
                 continue
             mark = _seal(secret, key, mark)
@@ -389,7 +407,7 @@ def _compare_files(c, label, root, today, seen, base, fixture, own, times):
             continue
         path = os.path.join(root, key)
         starting = bool(fixture) and specmod._inside(path, fixture)
-        only = starting and not specmod._inside(base, fixture)   # a folder of starting files and nothing else
+        only = _only_starting(path, base, fixture)
         real, info = seen.get(key, (path, None))
         if not there and os.path.realpath(path) in own or there and not only and _other_trial(real):
             continue   # ajx writes there now, or it belongs to another trial
@@ -399,8 +417,8 @@ def _compare_files(c, label, root, today, seen, base, fixture, own, times):
         before_checks = content and not starting and label == "trial" and times.before_checks(at)
         log = _log_file(os.path.basename(key)) and not only
         what = "new" if not then else "changed" if there else "gone"
-        if then and there and key in opened and _grown(old, real):
-            c.unsure.append(f"{name} (longer)")
+        if then and there and key in opened:
+            c.unsure.append(f"{name} (written while a run began)")
         elif then and there and log and _grown(old, real):
             c.unsure.append(f"{name} (longer)")
         elif then and there and _same_ends(old, mark):
@@ -417,6 +435,11 @@ def _compare_files(c, label, root, today, seen, base, fixture, own, times):
 
 def _texts(value):
     return [v for v in value if isinstance(v, str) and "\0" not in v] if isinstance(value, list) else []
+
+
+def _only_starting(path, base, fixture):
+    """path is in a folder of starting files and nothing else."""
+    return bool(fixture) and specmod._inside(path, fixture) and not specmod._inside(base, fixture)
 
 
 def _folder_time(path):
@@ -447,8 +470,8 @@ def _secret_file(key):
     """By its name a file that may hold a password or token. A plain digest of a short one could be guessed,
     so its digest is keyed like a setting's."""
     name = key[key.rfind("/") + 1:].lower()
-    return (any(part in name for part in ("secret", "token", "passw", "credential", ".key", ".pem", "netrc", "npmrc",
-                                          "pypirc"))
+    return (any(part in name for part in ("secret", "token", "pass", "credential", ".key", ".pem", "netrc", "npmrc",
+                                          "pypirc", "envrc", "id_rsa", "id_ed25519", "apikey", "api_key"))
             or name == "auth.json" or name.startswith(".env.") or name.endswith(".env"))
 
 
@@ -524,6 +547,8 @@ class _CommandTimes:
 
     def __init__(self, out, recorded_at):
         self.windows, self.first_verify = [], None   # None: no attempt has a verdict
+        self.killed = None   # since when an ajx that is gone left a command unfinished
+        live = self._other_runner(out)
         self.recorded = self._time(recorded_at)
         preflights = _dict(self._load(out / INPUTS_FILE)).get("preflights")
         for window in preflights if isinstance(preflights, list) else []:
@@ -539,8 +564,11 @@ class _CommandTimes:
             stages = _dict(_dict(self._load(run / "state.json")).get("stages"))
             for name in ("prepare", "verify", "teardown"):
                 stage = _dict(stages.get(name))
-                if stage.get("status") == "running":   # now, or until ajx was killed
+                if stage.get("status") == "running" and live:
                     self._add(stage.get("at"), "9999-01-01T00:00:00Z")
+                elif stage.get("status") == "running":
+                    at = self._time(stage.get("at"))
+                    self.killed = at if self.killed is None else min(at or self.killed, self.killed)
                 else:
                     self._add(stage.get("started_at"), stage.get("at"))
             for name in ("preflight.json", "setup.json", "teardown.json"):
@@ -567,7 +595,25 @@ class _CommandTimes:
         if start is not None and end is not None:
             self.windows.append((start - 0.025, end + 0.001))
 
+    def _other_runner(self, out):
+        """Whether another ajx process runs this output folder now."""
+        lock = _dict(self._load(out / ".lock"))
+        pid = lock.get("pid")
+        if not isinstance(pid, int) or pid <= 0 or pid == os.getpid() or lock.get("host") != socket.gethostname():
+            return False
+        try:
+            os.kill(pid, 0)
+        except PermissionError:
+            return True
+        except (OSError, OverflowError):
+            return False
+        return True
+
     def during(self, at):
+        # How long a killed command went on is not known. A file changed since then is its work or the person's;
+        # that does no harm only while no attempt has a verdict from before.
+        if self.killed is not None and at >= self.killed - 0.025 and (self.first_verify is None or at < self.first_verify):
+            return True
         return any(a <= at <= b for a, b in self.windows)
 
     def before_checks(self, at):
