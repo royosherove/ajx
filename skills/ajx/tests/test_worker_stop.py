@@ -354,6 +354,19 @@ class StopInsideSubprocessTest(unittest.TestCase):
             return True
         self.in_time(run)
 
+    def test_a_stop_just_after_the_search_took_its_own_lock(self):
+        self.fired = 1  # the other lock is not meant here
+
+        def run():
+            with self.assertRaises(KeyboardInterrupt), outsearch.OutputSearch("(a+)+b", 9) as search:
+                real = search.busy
+                search.busy = mock.MagicMock(wraps=real, __enter__=lambda _: real.__enter__())
+                search.busy.acquire.side_effect = [KeyboardInterrupt, False]
+                real.acquire()  # it was taken when the stop landed
+                search.found()
+            return True
+        self.in_time(run)
+
     def test_the_owner_of_a_worker(self):
         with tempfile.TemporaryDirectory() as tmp:
             record = Path(tmp) / "execute.process.json"
