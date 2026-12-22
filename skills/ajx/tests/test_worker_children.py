@@ -205,6 +205,17 @@ class FamilyTest(unittest.TestCase):
                 self.assertEqual(len(_pids(pids)), 2)
                 self.check(pids, record, follow)
 
+    def test_what_is_left_has_its_name_while_the_worker_signals_its_group_without_pause(self):
+        with mock.patch.object(worker_owner, "FOLLOW", True):
+            pids, record = self.tmp / "v.pids", self.tmp / "v.json"
+            self.addCleanup(_stop_own_file, pids)
+            self.records.append(record)
+            run_streaming(["sh", "-c", f"trap '' TERM; '{sys.executable}' '{self.tmp}/family.py' session '{pids}' 600 & "
+                           f"while ! test -s '{pids}'; do sleep 0.1; done; sleep 1; while :; do kill 0; done"],
+                          self.tmp, self.tmp / "o", self.tmp / "e", 4, record=record)
+            self.assertEqual(len(_pids(pids)), 2)
+            self.check(pids, record, True)
+
     def test_a_stop_that_cannot_be_confirmed_at_once_is_still_a_stop(self):
         real, tries = worker_owner.stop_recorded, []
 
@@ -667,27 +678,14 @@ class SignalTest(unittest.TestCase):
                 mock.patch.object(worker_owner.os, "getsid", session.__getitem__):
             self.assertEqual(family.look(), {7001: 101, 7003: 103})
 
-    def test_the_program_name_is_asked_again(self):
-        sleepers = [subprocess.Popen(["sleep", "600"], start_new_session=True) for _ in range(2)]
-        for one in sleepers:
-            self.addCleanup(one.wait)
-            self.addCleanup(one.kill)
+    def test_the_program_name(self):
+        sleeper = subprocess.Popen(["sleep", "600"], start_new_session=True)
+        self.addCleanup(sleeper.wait)
+        self.addCleanup(sleeper.kill)
         ended = subprocess.Popen(["true"])
         ended.wait()
-        first, other = (one.pid for one in sleepers)
-        self.assertEqual(worker_owner._names([first, other]), [f"{first} (sleep)", f"{other} (sleep)"])
-        for pids, answers, want, times in (
-                ([first, other], [b"", b"  %d /bin/my prog\n" % other, b"%d sleep\n" % first], [f"{first} (sleep)", f"{other} (my prog)"], 3),
-                ([first], [], [str(first)], 5), ([ended.pid], [], [str(ended.pid)], 0)):
-            with self.subTest(want=want):
-                asked = []
-
-                def ps(words, answers=answers, asked=asked, **options):
-                    asked.append(words)
-                    return subprocess.CompletedProcess(words, 0, answers[len(asked) - 1] if len(asked) <= len(answers) else b"", b"")
-
-                with mock.patch.object(worker_owner.subprocess, "run", ps):
-                    self.assertEqual((worker_owner._names(pids), len(asked)), (want, times))
+        self.assertEqual((worker_owner._name(sleeper.pid), worker_owner._name(ended.pid)), (f"{sleeper.pid} (sleep)", str(ended.pid)))
+        self.assertTrue(worker_owner._program(1), "a process of another user has no name")
 
     def test_there_is_one_place_that_signals(self):
         text = Path(worker_owner.__file__).read_text()

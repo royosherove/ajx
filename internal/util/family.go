@@ -544,64 +544,26 @@ func (f *family) endGroup(ask time.Duration) {
 		time.Sleep(20 * time.Millisecond)
 	}
 	sort.Ints(others)
-	f.running = processNames(others)
+	f.running = nil
+	for _, pid := range others {
+		f.running = append(f.running, processName(pid))
+	}
 }
 
-// processNames gives "12 (node)" for each: the program's name only, arguments
-// can hold a secret. ps can come back with nothing (seen once, on a busy Mac),
-// so it is asked again for the ones that miss; the number alone is the answer
-// when it stays silent. 3 seconds for all: ajx waits for the owner's last word.
-func processNames(pids []int) (all []string) {
-	names := map[int]string{}
-	for try, end := 0, time.Now().Add(3*time.Second); try < 5 && time.Now().Before(end); try++ {
-		var missing []string
-		for _, pid := range pids {
-			if _, err := syscall.Getpgid(pid); names[pid] == "" && err == nil {
-				missing = append(missing, strconv.Itoa(pid))
-			}
-		}
-		if len(missing) == 0 {
-			break
-		}
-		for _, line := range strings.Split(askNames(missing), "\n") {
-			number, name, _ := strings.Cut(strings.TrimSpace(line), " ")
-			if pid, err := strconv.Atoi(number); err == nil && strings.TrimSpace(name) != "" {
-				names[pid] = programName(name)
-			}
-		}
-		if len(names) < len(pids) {
-			time.Sleep(20 * time.Millisecond)
-		}
-	}
-	for _, pid := range pids {
-		if name := names[pid]; name != "" {
-			all = append(all, fmt.Sprintf("%d (%s)", pid, name))
-		} else {
-			all = append(all, strconv.Itoa(pid))
-		}
-	}
-	return all
-}
-
-func programName(path string) string {
+// processName gives "12 (node)": the program's name only, arguments can hold a
+// secret. The system is asked and not ps: that is born in the owner's group,
+// and a worker that signals its group without pause ends it at once.
+func processName(pid int) string {
 	name := []rune(strings.Map(func(c rune) rune {
 		if unicode.IsPrint(c) {
 			return c
 		}
 		return -1
-	}, filepath.Base(strings.TrimSpace(path))))
-	return string(name[:min(len(name), 40)])
-}
-
-// askNames is a variable for a test.
-var askNames = func(pids []string) string {
-	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
-	defer cancel()
-	cmd := exec.CommandContext(ctx, "/bin/ps", "-o", "pid=,comm=", "-p", strings.Join(pids, ","))
-	cmd.Env = []string{"PATH=/usr/bin:/bin", "LC_ALL=C"}
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
-	out, _ := cmd.Output()
-	return string(out)
+	}, programName(pid)))
+	if len(name) == 0 {
+		return strconv.Itoa(pid)
+	}
+	return fmt.Sprintf("%d (%s)", pid, string(name[:min(len(name), 40)]))
 }
 
 // UnprovenReason is what to say when the end of the whole family is not proven.

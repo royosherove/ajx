@@ -216,36 +216,27 @@ def _above(pid):
     return pids, groups
 
 
-def _names(pids):
-    """["12 (node)", ...]. The programs' names only: arguments can hold a secret. ps can come back with nothing
-    (seen once, on a busy Mac), so it is asked again for the ones that miss; the number alone is the answer
-    when it stays silent. 3 seconds for all: ajx waits for the owner's last word."""
-    end, names = time.monotonic() + 3, {}
-    for _ in range(5):
-        missing = [pid for pid in pids if pid not in names and _exists(pid)]
-        if not missing or time.monotonic() >= end:
-            break
-        try:
-            out = subprocess.run(["/bin/ps", "-o", "pid=,comm=", "-p", ",".join(map(str, missing))], capture_output=True,
-                                 start_new_session=True, timeout=1, env={"PATH": "/usr/bin:/bin", "LC_ALL": "C"}).stdout
-        except (OSError, subprocess.SubprocessError):
-            out = b""
-        for line in out.decode("utf-8", "replace").splitlines():
-            pid, _, name = line.strip().partition(" ")
-            name = "".join(c for c in name.strip().rpartition("/")[2] if c.isprintable())[:40]
-            if name and pid.isdigit():
-                names[int(pid)] = f"{pid} ({name})"
-        if len(names) < len(pids):
-            time.sleep(0.02)
-    return [names.get(pid, str(pid)) for pid in pids]
+def _name(pid):
+    """"12 (node)". The program's name only: arguments can hold a secret. The system is asked and not ps: that is
+    born in the owner's group, and a worker that signals its group without pause ends it at once."""
+    name = "".join(c for c in _program(pid).decode("utf-8", "replace") if c.isprintable())[:40]
+    return f"{pid} ({name})" if name else str(pid)
 
 
-def _exists(pid):
-    try:
-        os.getpgid(pid)
-        return True
+def _program(pid):
+    if sys.platform == "darwin":
+        import ctypes
+        _relative(pid)  # makes _libproc ready
+        # pbi_name of struct proc_bsdinfo, or for another user's process pbsi_comm of struct proc_bsdshortinfo.
+        for flavor, size, start, end in ((3, 136, 64, 96), (13, 64, 16, 32)):
+            info = ctypes.create_string_buffer(size)
+            if _libproc.proc_pidinfo(pid, flavor, 0, info, size) == size and (name := info.raw[start:end].partition(b"\0")[0]):
+                return name
+        return b""
+    try:  # Linux, in tests only
+        return Path(f"/proc/{pid}/comm").read_bytes().strip()
     except OSError:
-        return False
+        return b""
 
 
 def _become_subreaper():
@@ -497,7 +488,7 @@ class _Family:
             if inside == [] or time.monotonic() >= begun + ask:
                 break
             time.sleep(0.02)
-        self.running, self.force_group = _names(sorted(others)), inside != []
+        self.running, self.force_group = [_name(pid) for pid in sorted(others)], inside != []
 
     def empty(self):
         """Whether the worker and all it started have ended by themselves."""

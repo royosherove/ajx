@@ -197,6 +197,24 @@ func TestAChildThatJustStartedIsEndedToo(t *testing.T) {
 	}
 }
 
+// ps, which gives the names, is born in the owner's group.
+func TestWhatIsLeftHasItsNameWhileTheWorkerSignalsItsGroup(t *testing.T) {
+	if _, err := exec.LookPath("python3"); err != nil {
+		t.Skip("needs python3")
+	}
+	defer func(old string) { guardMode = old }(guardMode)
+	guardMode = "follow"
+	root, record, opts := recordedFixture(t)
+	opts.Env = map[string]string{"PATH": os.Getenv("PATH"), "HOME": root}
+	res, err := RunStreaming(WithProcessRecord(context.Background(), record), []string{"/bin/sh", "-c", "trap '' TERM; " + familyShapes["session"] +
+		"\nwhile ! test -s pids; do sleep 0.1; done; sleep 1; while :; do kill 0; done"},
+		root, filepath.Join(root, "out"), filepath.Join(root, "err"), 4*time.Second, opts)
+	if err != nil || res["timed_out"] != true {
+		t.Fatal(res, err)
+	}
+	checkFamily(t, record, notedPids(t, root), "follow", false)
+}
+
 // recorded gives a family of this test process with a recorder in place of kill.
 func recorded(t *testing.T) (*family, *[]int) {
 	sent := &[]int{}
@@ -284,37 +302,17 @@ func TestTheOwnerSignalsOnlyItsOwnChildren(t *testing.T) {
 	}
 }
 
-func TestTheProgramNameIsAskedAgain(t *testing.T) {
-	sleeper, other := startSleep(t, true), startSleep(t, true)
-	want := []string{fmt.Sprintf("%d (sleep)", sleeper), fmt.Sprintf("%d (sleep)", other)}
-	if got := processNames([]int{sleeper, other}); !slices.Equal(got, want) {
-		t.Errorf("%v, want %v", got, want)
-	}
-	defer func(real func([]string) string) { askNames = real }(askNames)
+func TestTheProgramName(t *testing.T) {
+	sleeper := startSleep(t, true)
 	ended := exec.Command("true")
 	_ = ended.Run()
-	gone := ended.Process.Pid
-	for _, c := range []struct {
-		pids    []int
-		answers []string
-		want    []string
-		asked   int
-	}{
-		{[]int{sleeper, other}, []string{"", fmt.Sprintf("  %d /bin/my prog\n", other), fmt.Sprintf("%d sleep\n", sleeper)},
-			[]string{want[0], fmt.Sprintf("%d (my prog)", other)}, 3},
-		{[]int{sleeper}, nil, []string{strconv.Itoa(sleeper)}, 5},
-		{[]int{gone}, nil, []string{strconv.Itoa(gone)}, 0},
-	} {
-		asked := 0
-		askNames = func([]string) string {
-			if asked++; asked <= len(c.answers) {
-				return c.answers[asked-1]
-			}
-			return ""
+	for pid, want := range map[int]string{sleeper: fmt.Sprintf("%d (sleep)", sleeper), ended.Process.Pid: strconv.Itoa(ended.Process.Pid)} {
+		if got := processName(pid); got != want {
+			t.Errorf("%q, want %q", got, want)
 		}
-		if got := processNames(c.pids); !slices.Equal(got, c.want) || asked != c.asked {
-			t.Errorf("%q after %d questions, want %q after %d", got, asked, c.want, c.asked)
-		}
+	}
+	if name := programName(1); name == "" {
+		t.Error("a process of another user has no name")
 	}
 }
 
