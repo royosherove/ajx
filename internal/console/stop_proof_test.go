@@ -417,6 +417,7 @@ func TestStopRefusesASilentConsoleNamedByARelativePath(t *testing.T) {
 }
 
 func TestStopRefusesWhenTheProcessTableCannotBeRead(t *testing.T) {
+	noProc(t)
 	d := newDemo(t, "0")
 	pid, running := standIn(t, "sleep", "60")
 	writeServerFile(t, d.trial, M{"pid": pid, "port": deadPort(t), "token": "old"})
@@ -510,6 +511,7 @@ func TestConsoleKindReadsCommandLines(t *testing.T) {
 }
 
 func TestStopRefusesAHealthyConsoleWhenTheProcessTableSaysNothing(t *testing.T) {
+	noProc(t)
 	for name, script := range map[string]string{
 		"a ps that knows no -p, as on a small system":  "#!/bin/sh\necho 'ps: unrecognized option: p' >&2\nexit 1\n",
 		"a ps that prints nothing and reports success": "#!/bin/sh\nexit 0\n",

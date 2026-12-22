@@ -260,7 +260,7 @@ func (r *Run) Ctx() *plugin.Ctx {
 	}
 	trial := util.MapOr(r.Spec["trial"])
 	if util.S(trial["cache"]) == "isolated" && util.S(paths["cache_dir"]) != "" {
-		for _, v := range CacheVars {
+		for _, v := range spec.CacheVars {
 			env[v] = filepath.Join(util.S(paths["cache_dir"]), strings.ToLower(v))
 		}
 	}
@@ -372,6 +372,13 @@ func (r *Run) writeJSON(name string, data any) error {
 // ------------------------------------------------------------------ stages
 
 func (r *Run) callStage(stage string) error {
+	// A stop ends a version or identity command of this stage that still runs.
+	if r.Harness != nil {
+		r.Harness.Base().Stop = r.goctx
+	}
+	if r.Auth != nil {
+		r.Auth.Base().Stop = r.goctx
+	}
 	if f := r.Override[stage]; f != nil {
 		return f(r)
 	}
@@ -583,6 +590,14 @@ func (r *Run) stagePrepare() error {
 			}
 		}
 	}
+	if util.Truthy(r.State["teardown"]) {
+		// A teardown asked for after an earlier failed prepare does not answer for what this attempt makes now.
+		delete(r.State, "teardown")
+		delete(r.stages(), "teardown")
+		if err := r.save(); err != nil {
+			return err
+		}
+	}
 	setupResults := []any{}
 	for _, cmd := range util.Maps(r.Spec["setup"]) {
 		// A setup command can mutate resources before it fails or AJX dies.
@@ -638,7 +653,7 @@ func (r *Run) stagePrepare() error {
 	} else {
 		probes = M{}
 		for _, k := range util.SortedKeys(DefaultProbes) {
-			probes[k] = probe(DefaultProbes[k])
+			probes[k] = probe(ctx.Context(), DefaultProbes[k])
 		}
 		probes["os"] = platformText()
 		harnessFacts = M{"version_before": r.Harness.Version(), "available": r.Harness.Available()}
@@ -895,7 +910,8 @@ func (r *Run) stageVerify() error {
 	}
 	return r.writeJSON("verify.json", M{
 		"window": M{"start": started, "end": util.Now()}, "passed": int64(passed), "total": int64(total),
-		"outcome":                 outcome,
+		"outcome":                 envcheck.TaskOutcome(outcome, r.State),
+		"worker_problem":          util.Or(envcheck.WorkerProblem(r.State), nil),
 		"note":                    "ajx reporter verification, run after the task agent stopped; not part of the task",
 		"checks_with_auth_errors": withAuthErrors,
 		"checks":                  mapsList(results)})
@@ -934,11 +950,21 @@ func (r *Run) stageTeardown() error {
 			return err
 		}
 	}
+	rerun := "does not repeat"
+	if r.setupStarted() && !r.done("prepare") {
+		rerun = "repeats"
+	}
 	cut := func(err error) error {
 		if len(teardown) > 0 && util.Interrupted(err) {
-			r.Log(fmt.Sprintf("[%s] teardown unfinished: it was interrupted and a rerun does not repeat it; "+
+			if r.teardownRunsInContainer() {
+				r.Log(fmt.Sprintf("[%s] teardown unfinished: it was interrupted. ajx now removes its container, so the "+
+					"commands that ran in it cannot be repeated; resources the task created outside the container "+
+					"may still exist: see teardown.json", r.RunID))
+				return err
+			}
+			r.Log(fmt.Sprintf("[%s] teardown unfinished: it was interrupted and a rerun %s it; "+
 				"resources the task created may still exist; finish it with "+
-				"`ajx run <trial> --runs %s --stages %s`", r.RunID, r.RunID, retry))
+				"`ajx run <trial> --runs %s --stages %s`", r.RunID, rerun, r.RunID, retry))
 		}
 		return err
 	}
@@ -1238,16 +1264,68 @@ func (r *Run) teardownNeedsEnvironment() bool {
 	if r.EnvironmentProfile == nil || (!r.done("prepare") && !r.setupStarted()) || !isTerminal(r.Status("teardown")) {
 		return false
 	}
-	required := false
-	for _, cmd := range util.Maps(r.Spec["teardown"]) {
-		if util.S(cmd["location"]) == "environment" {
-			required = true
-		}
-	}
-	if !required {
+	if !r.teardownInEnvironment() {
 		return false
 	}
 	return r.Status("teardown") != "done" || util.S(util.Get(r.State, "teardown", "status")) != "ok"
+}
+
+func (r *Run) teardownInEnvironment() bool {
+	for _, cmd := range util.Maps(r.Spec["teardown"]) {
+		if util.S(cmd["location"]) == "environment" {
+			return true
+		}
+	}
+	return false
+}
+
+func (r *Run) inContainer() bool {
+	return r.EnvironmentProfile != nil && util.S(r.EnvironmentProfile["backend"]) == "container"
+}
+
+func (r *Run) teardownRunsInContainer() bool { return r.inContainer() && r.teardownInEnvironment() }
+
+// teardownCut: a signal cut a teardown that ran in a container. It is not
+// repeated: the container is removed, or was not confirmed removed.
+func (r *Run) teardownCut() bool {
+	return r.teardownRunsInContainer() && r.Status("teardown") == "interrupted"
+}
+
+// staysCut: a cut teardown is not repeated. The exception is an attempt whose
+// setup did not finish: its reruns repeat it, unless its container goes.
+func (r *Run) staysCut() bool {
+	return r.Status("teardown") == "interrupted" && (r.done("prepare") || r.teardownCut())
+}
+
+// containerOwed: an interrupted run could not confirm that its container is
+// gone, and nothing else is left to clean up. A teardown that never ran or was
+// killed with ajx comes first. A container that is kept on purpose, for a
+// teardown that failed by itself, is not owed.
+func (r *Run) containerOwed() bool {
+	return r.inContainer() && util.Truthy(r.State["environment"]) && !cleanupConfirmed(r.State) &&
+		util.Truthy(r.State["interruption_cleanup"]) &&
+		(r.Status("teardown") == "interrupted" || r.done("teardown") && !r.teardownNeedsEnvironment())
+}
+
+// logContainer says what became of the container after an interruption.
+func (r *Run) logContainer() {
+	if !r.inContainer() || !util.Truthy(r.State["environment"]) {
+		return
+	}
+	cleanup := util.Map(r.State["environment_cleanup"])
+	if len(cleanup) == 0 || cleanup["status"] == "deferred_teardown" && !r.done("teardown") {
+		// The removal never began. Without a record nothing would name the container.
+		r.State["environment_cleanup"] = M{"status": "interrupted", "confirmed": false, "backend": "container",
+			"name": util.Get(r.State, "environment", "name"), "error": "stopped before the container was removed"}
+		if err := r.save(); err != nil {
+			r.Log(fmt.Sprintf("[%s] %v", r.RunID, err))
+		}
+	}
+	if cleanupConfirmed(r.State) {
+		r.Log(fmt.Sprintf("[%s] container %s is removed", r.RunID, util.S(util.Get(r.State, "environment", "name"))))
+	} else if left := render.LeftContainer(r.State, r.RunID); left != "" {
+		r.Log(fmt.Sprintf("[%s] %s", r.RunID, left))
+	}
 }
 
 func cleanupConfirmed(state M) bool {
@@ -1267,7 +1345,10 @@ func (r *Run) stageRelease() error {
 		return nil
 	}
 	var result M
-	if r.teardownNeedsEnvironment() && !r.explicitRelease {
+	needed := r.teardownNeedsEnvironment()
+	// Someone stopped the teardown: a container kept for a retry would only idle until its lifetime ends.
+	cut := r.inContainer() && r.Status("teardown") == "interrupted"
+	if needed && !cut && !r.explicitRelease {
 		result = M{
 			"status": "deferred_teardown", "confirmed": false, "backend": r.EnvironmentProfile["backend"],
 			"reason": "Task teardown needs its original environment. Retry teardown,release,render,archive; " +
@@ -1284,6 +1365,11 @@ func (r *Run) stageRelease() error {
 		}
 		if result == nil {
 			result = M{}
+		}
+		if r.inContainer() && result["confirmed"] != true && result["name"] == nil {
+			result["name"] = util.Get(r.State, "environment", "name")
+		} else if r.inContainer() && result["confirmed"] == true && needed {
+			result["teardown_repeatable"] = false
 		}
 	}
 	r.State["environment_cleanup"] = result
@@ -1421,7 +1507,7 @@ func (r *Run) stageArchive() error {
 	if err := r.ensureWorkerStopped(); err != nil {
 		return err
 	}
-	if r.setupStarted() && !r.done("prepare") && util.Get(r.State, "teardown", "status") != "ok" {
+	if r.setupStarted() && !r.done("prepare") && util.Get(r.State, "teardown", "status") != "ok" && !render.TeardownGone(r.State) {
 		_ = r.purgeCredentials()
 		return runtimeErr("setup may have changed resources and teardown is not confirmed; retaining original paths for cleanup")
 	}

@@ -66,6 +66,21 @@ def _same_file(a, b):
         return False
 
 
+def product_folder_problem(product):
+    """Why the default report folder, ajx-reports/<product>/<id>/, cannot be made from this product, or "".
+    The words follow the name of the setting."""
+    if "\0" not in product and os.path.normpath(product.lstrip("/")).split("/")[0] != "..":
+        return ""
+    return f"{product!r} cannot name the report folder (ajx-reports/<product>/<id>): it leads out of ajx-reports or holds a NUL"
+
+
+def default_output_dir(base, product, trial_id):
+    """ajx-reports/<product>/<id> beside the trial file. A product that starts with "/" is a name
+    here, not a path from the root."""
+    inside = str(Path("/") / product / trial_id).lstrip("/")
+    return Path(os.path.normpath(base / "ajx-reports" / inside))
+
+
 def output_dir_problem(trial_file, prompt_path, output_dir):
     """Why a run must not write into output_dir, or "". A run saves the plan, the reports and a copy of
     the prompt (task-prompt.md) there, so the folder must be neither the trial's own nor one where
@@ -117,7 +132,11 @@ def _load(path, raw, cleanup_only, readiness):
                 "shell_startup": "inherit"}
     for k, v in defaults.items():
         trial.setdefault(k, v)
-    trial.setdefault("output_dir", str(base / "ajx-reports" / trial["product"] / trial["id"]))
+    default = default_output_dir(base, trial["product"], trial["id"])
+    if "output_dir" not in trial:
+        problem = product_folder_problem(trial["product"])
+        _need(not problem, f"trial.product {problem}; name the folder in trial.output_dir")
+        trial["output_dir"] = str(default)
     _need(trial["cache"] in ("isolated", "shared"), "trial.cache must be isolated|shared")
     _need(trial["shell_startup"] in SHELL_STARTUP, "trial.shell_startup must be inherit|skip")
     for key in ("repetitions", "parallel", "timeout_seconds", "narrate_timeout_seconds", "order_seed"):
@@ -312,6 +331,13 @@ def _load(path, raw, cleanup_only, readiness):
     if not cleanup_only:
         problem = fixture_problem(spec)
         _need(not problem, problem)
+        for cell in spec["cells"]:
+            prefix = wrapper_prefix(spec, cell)
+            if prefix:
+                try:   # the workspace is a new folder under workspace_root
+                    prefix.command(["worker"], {"workspace": trial["workspace_root"] + "/run", "run_token": "token"})
+                except ValueError as exc:
+                    raise SpecError(f"cell {cell['id']}: {exc}") from exc
     return spec
 
 
@@ -412,6 +438,26 @@ def runner_for(spec, cell):
     return plugins.get("runner", conf.get("type", "local"))(conf)
 
 
+def wrapper_prefix(spec, cell):
+    """The parsed prefix of a cell that uses the built-in wrapper runner, else None."""
+    conf = cell.get("runner") or spec.get("runner")
+    if environment_for(spec, cell) or not isinstance(conf, dict) or conf.get("type") != "wrapper":
+        return None
+    prefix = getattr(runner_for(spec, cell), "prefix", None)
+    return prefix() if callable(prefix) else None
+
+
+def runner_warnings(spec, plan):
+    """Wrapper prefixes of which ajx cannot tell how they pass the worker's command on, each with its cells."""
+    planned, cells = {c["id"] for c, _ in plan}, {}
+    for c in spec["cells"]:
+        prefix = wrapper_prefix(spec, c)
+        text = prefix.warning() if prefix and c["id"] in planned else ""
+        if text:
+            cells.setdefault(text, []).append(c["id"])
+    return [f"{'cells' if len(ids) > 1 else 'cell'} {', '.join(ids)}: {text}" for text, ids in cells.items()]
+
+
 def environment_for(spec, cell):
     ref = cell.get("environment", spec["trial"].get("environment"))
     if ref:
@@ -419,6 +465,12 @@ def environment_for(spec, cell):
     if cell.get("agent_configuration", spec["trial"].get("agent_configuration")):
         return spec.get("_configuration_environment")
     return None
+
+
+# Point package managers at the per-run cache when trial.cache = "isolated".
+CACHE_VARS = ("npm_config_cache", "YARN_CACHE_FOLDER", "PNPM_STORE_DIR", "UV_CACHE_DIR",
+              "PIP_CACHE_DIR", "POETRY_CACHE_DIR", "GOCACHE", "GOMODCACHE", "BUN_INSTALL_CACHE_DIR",
+              "DENO_DIR", "NUGET_PACKAGES", "GRADLE_USER_HOME")
 
 
 def agent_configuration_for(spec, cell):

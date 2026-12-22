@@ -144,6 +144,10 @@ func startInner(trial string, o StartOpts, plan *string, again string) (*exec.Cm
 			}
 			shown = append(shown, clip(w, 200))
 		}
+		if util.Truthy(ready["unchecked"]) {
+			return nil, nil, Errorf("the readiness check could not check everything; what is open needs your acceptance before "+
+				"this task starts: %s", strings.Join(shown, " | "))
+		}
 		return nil, nil, Errorf("the readiness check passed with warnings that need your acceptance before this task "+
 			"acts in an account: %s", strings.Join(shown, " | "))
 	}

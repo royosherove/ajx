@@ -40,8 +40,15 @@ check, lists each one as `SKIPPED (--offline)` (`skipped[]` with `--json`) and,
 when the configuration is sound, ends with `CONFIG OK, SIGN-IN NOT CHECKED` and
 exits 0. Run plain `ajx doctor` before a run.
 
-For [environment profiles](environments.md), `doctor` checks prerequisites and
-`prepare` checks the actual runtime and environment-local preflight commands.
+Exit code 4 (`NOT FULLY CHECKED`) means that no check failed and that one is left
+which `doctor` cannot make, for example a sign-in inside a container: read its
+`WARNING NOT CHECKED` lines. In the `set -e` script above it ends the job; accept
+it on purpose with `ajx doctor ... || [ $? -eq 4 ]`. `ajx ci` goes on by itself and
+records the warning `doctor_unchecked`.
+
+For [environment profiles](environments.md#what-doctor-checks), `doctor` checks
+prerequisites and what can be asked on this machine; `prepare` checks the actual
+runtime and the preflight commands inside a container.
 A successful `doctor` is not proof that the worker can complete its task.
 
 Use a fresh `trial.output_dir` for each new evaluation or product revision.
@@ -114,7 +121,7 @@ fields for checks authored directly in TOML.
 
 `ajx ci` exits 0 only when every cell meets the policy's verified-success target
 (default: every attempt). A failed target exits 1; missing, interrupted or
-untrustworthy evidence, a doctor problem or a trial without checks exits 4
+untrustworthy evidence, a worker that did not end well (error exit, signal, time limit) although the checks pass, a doctor problem or a trial without checks exits 4
 (inconclusive); configuration errors exit 2, a locked output folder 3, and
 cancellation 130 after cleanup. It writes `ci-result.json`, `junit.xml` and
 `ci-summary.md` (Markdown: verdict, checks, top asks) in the output folder. When

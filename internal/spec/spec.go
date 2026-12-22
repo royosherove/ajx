@@ -205,6 +205,17 @@ func sameFile(a, b string) bool {
 	return errA == nil && errB == nil && os.SameFile(sa, sb)
 }
 
+// ProductFolderProblem says why the default report folder,
+// ajx-reports/<product>/<id>/, cannot be made from this product, or "". The
+// words follow the name of the setting.
+func ProductFolderProblem(product string) string {
+	first, _, _ := strings.Cut(filepath.Clean(strings.TrimLeft(product, "/")), "/")
+	if first != ".." && !strings.Contains(product, "\x00") {
+		return ""
+	}
+	return Repr(product) + " cannot name the report folder (ajx-reports/<product>/<id>): it leads out of ajx-reports or holds a NUL"
+}
+
 // OutputDirProblem says why a run must not write into outputDir, or "". A run
 // saves the plan, the reports and a copy of the prompt (task-prompt.md) there,
 // so the folder must be neither the trial's own nor one where that copy would
@@ -432,7 +443,12 @@ func Load(path string, o LoadOpts) (M, error) {
 	if err != nil {
 		return nil, err
 	}
-	setDefault(trial, "output_dir", filepath.Join(base, "ajx-reports", product, tid))
+	if _, set := trial["output_dir"]; !set {
+		if problem := ProductFolderProblem(product); problem != "" {
+			return nil, Errorf("trial.product %s; name the folder in trial.output_dir", problem)
+		}
+		trial["output_dir"] = filepath.Join(base, "ajx-reports", product, tid)
+	}
 	if err := need(trial["cache"] == "isolated" || trial["cache"] == "shared", "trial.cache must be isolated|shared"); err != nil {
 		return nil, err
 	}
@@ -869,6 +885,18 @@ func Load(path string, o LoadOpts) (M, error) {
 		if problem := FixtureProblem(spec); problem != "" {
 			return nil, Errorf("%s", problem)
 		}
+		for _, cell := range util.Maps(cells) {
+			prefix, err := wrapperPrefix(spec, cell)
+			if err != nil {
+				return nil, err
+			}
+			if prefix != nil { // the workspace is a new folder under workspace_root
+				values := map[string]string{"workspace": util.S(trial["workspace_root"]) + "/run", "run_token": "token"}
+				if _, err := prefix.Command([]string{"worker"}, values); err != nil {
+					return nil, Errorf("cell %s: %s", PyStr(cell["id"]), err)
+				}
+			}
+		}
 	}
 	return spec, nil
 }
@@ -1161,6 +1189,20 @@ func RunnerFor(spec, cell M) (plugin.Runner, error) {
 	return plugin.NewRunner(typ, m)
 }
 
+// wrapperPrefix is the parsed prefix of a cell that uses the built-in wrapper
+// runner, else nil.
+func wrapperPrefix(spec, cell M) (*builtin.WrapperPrefix, error) {
+	conf, _ := util.Or(cell["runner"], spec["runner"]).(M)
+	if EnvironmentFor(spec, cell) != nil || conf["type"] != "wrapper" {
+		return nil, nil
+	}
+	rn, err := RunnerFor(spec, cell)
+	if err != nil {
+		return nil, err
+	}
+	return builtin.WrapperPrefixOf(rn), nil
+}
+
 func cellOrTrial(spec, cell M, key string) any {
 	if v, ok := cell[key]; ok {
 		return v
@@ -1179,6 +1221,11 @@ func EnvironmentFor(spec, cell M) M {
 	}
 	return nil
 }
+
+// CacheVars point package managers at the per-run cache when trial.cache = "isolated".
+var CacheVars = []string{"npm_config_cache", "YARN_CACHE_FOLDER", "PNPM_STORE_DIR", "UV_CACHE_DIR",
+	"PIP_CACHE_DIR", "POETRY_CACHE_DIR", "GOCACHE", "GOMODCACHE", "BUN_INSTALL_CACHE_DIR",
+	"DENO_DIR", "NUGET_PACKAGES", "GRADLE_USER_HOME"}
 
 // AgentConfigurationFor is the cell's normalized agent configuration profile, or nil.
 func AgentConfigurationFor(spec, cell M) M {
