@@ -821,9 +821,19 @@ class Run:
         if (not self.environment_profile or (self.state.get("teardown") or {}).get("status") != "ok"
                 or (self.state.get("environment_cleanup") or {}).get("confirmed") is not True):
             return False
-        ran = [(c.get("cmd"), c.get("location")) for c in read_json(self.run_dir / "teardown.json", None) or []]
-        commands = [(c["run"], c.get("location")) for c in self.spec["teardown"]]
-        return ran == commands and (not commands or any(location == "environment" for _, location in commands))
+        commands = self.spec["teardown"]
+        try:
+            ran = read_json(self.run_dir / "teardown.json", []) or []
+        except (OSError, ValueError):
+            return False
+        if not isinstance(ran, list) or len(ran) != len(commands):
+            return False
+        for saved, cmd in zip(ran, commands):
+            if (not isinstance(saved, dict) or (saved.get("cmd"), saved.get("location")) != (cmd["run"], cmd.get("location"))
+                    or not cmd.get("allow_auth_errors")
+                    and envcheck.auth_error_lines(saved.get("stdout") or "", saved.get("stderr") or "")):
+                return False
+        return not commands or any(cmd.get("location") == "environment" for cmd in commands)
 
     def stage_teardown(self):
         if self._teardown_settled():

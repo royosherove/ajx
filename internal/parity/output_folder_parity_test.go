@@ -173,13 +173,26 @@ execute = ["/bin/sh", "-c", "true"]
 				}
 			}
 			// A command corrected since is a cleanup that did not run: that is said, not "nothing is repeated".
+			// A record that cannot be read is no proof either.
 			if name == "passed" {
-				text, _ := os.ReadFile(trial)
-				put(t, trial, strings.Replace(string(text), "echo cleaned", "echo corrected", 1))
-				which := []string{"go", "py"}[i]
-				r := runCLI(t, which, base, "run", trial, "--stages", "teardown,release")
-				if a, _ := status(); a != "failed" || r.code != 1 || strings.Contains(r.stdout, "nothing is repeated") {
-					t.Errorf("a corrected command, by %s: teardown %s, exit %d\n%s%s", which, a, r.code, r.stdout, r.stderr)
+				record := filepath.Join(filepath.Dir(state), "teardown.json")
+				for _, which := range []string{"go", "py"} {
+					ok, _ := os.ReadFile(state)
+					rec, _ := os.ReadFile(record)
+					text, _ := os.ReadFile(trial)
+					for _, change := range []func(){
+						func() { put(t, trial, strings.Replace(string(text), "echo cleaned", "echo corrected", 1)) },
+						func() { put(t, record, `[{"cmd": "e`) },
+					} {
+						change()
+						r := runCLI(t, which, base, "run", trial, "--stages", "teardown,release")
+						if a, _ := status(); a != "failed" || r.code != 1 || strings.Contains(r.stdout, "nothing is repeated") {
+							t.Errorf("made by %s, again by %s: teardown %s, exit %d\n%s%s", maker, which, a, r.code, r.stdout, r.stderr)
+						}
+						put(t, state, string(ok))
+						put(t, record, string(rec))
+						put(t, trial, string(text))
+					}
 				}
 			}
 		}

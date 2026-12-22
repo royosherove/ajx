@@ -937,7 +937,8 @@ func (r *Run) teardownSettled() bool {
 	}
 	inside := len(commands) == 0
 	for i, cmd := range commands {
-		if ran[i]["cmd"] != cmd["run"] || ran[i]["location"] != cmd["location"] {
+		if ran[i]["cmd"] != cmd["run"] || ran[i]["location"] != cmd["location"] || !util.Truthy(cmd["allow_auth_errors"]) &&
+			len(envcheck.AuthErrorLines(util.S(ran[i]["stdout"]), util.S(ran[i]["stderr"]))) > 0 {
 			return false
 		}
 		inside = inside || util.S(cmd["location"]) == "environment"
