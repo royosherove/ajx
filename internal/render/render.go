@@ -1209,6 +1209,9 @@ func MatrixData(sp M, o MatrixOpts) (matrix M, err error) {
 	ix := pyfmt.Index
 	trial := ix(sp, "trial")
 	out := pyfmt.Str(ix(trial, "output_dir"))
+	if found := foreignReports(out); len(found) > 0 {
+		return nil, &ForeignError{found}
+	}
 	runsDir := filepath.Join(out, "runs")
 	dirs, err := listRuns(runsDir)
 	if err != nil {
@@ -1318,6 +1321,10 @@ func MatrixData(sp M, o MatrixOpts) (matrix M, err error) {
 	}
 	matrix = M{"schema_version": int64(1), "trial": trialRec, "plan": plan, "consistency": consistency,
 		"runs": rowsAny, "cells": cellsAny, "clusters": clustersVal, "generated_at": util.Now()}
+	// Asked again: the reporter call takes a while, and another step may have written here meanwhile.
+	if found := foreignReports(out); len(found) > 0 {
+		return nil, &ForeignError{found}
+	}
 	if err := pyfmt.WriteJSON(filepath.Join(out, "matrix.json"), matrix); err != nil {
 		return nil, err
 	}
