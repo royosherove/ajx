@@ -111,6 +111,9 @@ id = "opencode-default"
 harness = "opencode"
 
 # per-cell runner example (docker image must contain the harness and its login/credentials via env)
+# AJX creates the container, and removes it by its id when the worker ends, at timeout_seconds and on a
+# cancel. With type = "wrapper" (a prefix such as ssh) AJX stops only the local prefix process: a remote
+# worker ends only if the prefix program ends it, so timeout_seconds does not bound it.
 # [[cells]]
 # id = "cc-in-docker"
 # harness = "claude-code"

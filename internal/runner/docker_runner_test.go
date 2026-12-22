@@ -1,0 +1,319 @@
+package runner
+
+// The docker runner must end the container it started: after the time limit,
+// after a cancel and on resume. These tests use a stand-in `docker` that
+// records its calls. A "container" is a marker file that only `docker rm`
+// (or the worker's own exit) removes, as a real container outlives its client.
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/royosherove/ajx/internal/builtin"
+	"github.com/royosherove/ajx/internal/util"
+)
+
+const standInDocker = `#!/bin/sh
+d="$FAKE_DOCKER"
+printf '%s\n' "$*" >> "$d/calls"
+down() { echo "Cannot connect to the Docker daemon at unix:///var/run/docker.sock." >&2; exit 1; }
+case "$1" in
+image) exit 0 ;;
+create)
+  [ -e "$d/create-fails" ] && { echo "Error response from daemon: Conflict. The container name is already in use." >&2; exit 125; }
+  id=$(printf '%064x' $$)
+  shift; seen=; : > "$d/$id.argv"
+  for a; do
+    [ -n "$seen" ] && printf '%s\n' "$a" >> "$d/$id.argv"
+    [ "$a" = "img:1" ] && seen=1
+  done
+  : > "$d/$id.alive"; echo "$id" ;;
+start)
+  id=$4; set --
+  while IFS= read -r line; do set -- "$@" "$line"; done < "$d/$id.argv"
+  "$@"; code=$?
+  rm -f "$d/$id.alive"; exit $code ;;
+container)
+  [ -e "$d/down" ] && down
+  [ -e "$d/$5.alive" ] && { echo "$5"; exit 0; }
+  echo "Error response from daemon: No such container: $5" >&2; exit 1 ;;
+rm)
+  [ -e "$d/down" ] && down
+  [ -e "$d/stuck" ] && { echo "Error response from daemon: cannot remove container" >&2; exit 1; }
+  rm -f "$d/$4.alive" ;;
+esac
+`
+
+// fakeDocker puts the stand-in first on PATH and returns its state folder.
+func fakeDocker(t *testing.T) string {
+	t.Helper()
+	dir := resolvePath(t.TempDir())
+	if err := os.WriteFile(filepath.Join(dir, "docker"), []byte(standInDocker), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("FAKE_DOCKER", dir)
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	return dir
+}
+
+func dockerTrial(t *testing.T, tmp, harness, trialExtra string) M {
+	t.Helper()
+	path := writeTrial(t, tmp, "[runner]\ntype = \"docker\"\nimage = \"img:1\"\nargs = [\"--name\", \"mine\"]\n",
+		"[[cells]]\nid = \"f\"\nharness = \""+harness+"\"\n")
+	text := strings.Replace(readFile(t, path), "product = \"p\"\n", "product = \"p\"\n"+trialExtra, 1)
+	if err := os.WriteFile(path, []byte(text), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	return loadSpec(t, path)
+}
+
+func liveContainers(t *testing.T, dir string) []string {
+	t.Helper()
+	found, err := filepath.Glob(filepath.Join(dir, "*.alive"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return found
+}
+
+func dockerCalls(t *testing.T, dir string) string {
+	t.Helper()
+	return readFile(t, filepath.Join(dir, "calls"))
+}
+
+func shortDockerStop(t *testing.T) {
+	t.Helper()
+	old := builtin.DockerStopWait
+	builtin.DockerStopWait = time.Second
+	t.Cleanup(func() { builtin.DockerStopWait = old })
+}
+
+func TestDockerRunnerRunThatEndsByItselfLeavesNoContainer(t *testing.T) {
+	dir := fakeDocker(t)
+	tmp := resolvePath(t.TempDir())
+	r := newRun(t, dockerTrial(t, tmp, "fake", ""), nil)
+	if _, err := r.Go(context.Background(), []string{"prepare", "execute", "teardown"}, false); err != nil {
+		t.Fatal(err)
+	}
+	if r.Status("execute") != "done" || util.Get(r.State, "execute", "stop_reason") != "exit" {
+		t.Fatalf("execute %v", r.State["execute"])
+	}
+	if !strings.Contains(readFile(t, filepath.Join(r.RunDir, "execute.raw.jsonl")), "fake-run") {
+		t.Fatal("the worker's output was not captured through the container")
+	}
+	calls := dockerCalls(t, dir)
+	if !strings.Contains(calls, "create --rm -i ") || !strings.Contains(calls, " --name mine img:1 sh -c ") ||
+		!strings.Contains(calls, "start -a -i ") {
+		t.Fatalf("the trial's own options must reach docker create:\n%s", calls)
+	}
+	if strings.Contains(calls, "\nrm ") || len(liveContainers(t, dir)) != 0 {
+		t.Fatalf("a container that ended needs no removal and leaves nothing:\n%s", calls)
+	}
+	if exists(filepath.Join(r.RunDir, "runner.container.json")) {
+		t.Fatal("the container record must go once the container is confirmed gone")
+	}
+}
+
+func TestDockerRunnerTimeLimitRemovesItsContainer(t *testing.T) {
+	dir := fakeDocker(t)
+	tmp := resolvePath(t.TempDir())
+	r := newRun(t, dockerTrial(t, tmp, "fake-slow", "timeout_seconds = 1\n"), nil)
+	if _, err := r.Go(context.Background(), []string{"prepare", "execute", "teardown"}, false); err != nil {
+		t.Fatal(err)
+	}
+	if r.Status("execute") != "done" || util.Get(r.State, "execute", "stop_reason") != "timeout" {
+		t.Fatalf("execute %v", r.State["execute"])
+	}
+	stop := util.Map(util.Get(r.State, "execute", "runner_stop"))
+	id := util.S(stop["container"])
+	if stop["confirmed"] != true || stop["status"] != "removed" || len(id) != 64 {
+		t.Fatalf("runner_stop %v", stop)
+	}
+	// Removed by the exact id docker create returned, never by a name or a filter.
+	if calls := dockerCalls(t, dir); !strings.Contains(calls, "rm -f -v "+id+"\n") || strings.Contains(calls, "rm -f -v mine") ||
+		strings.Contains(calls, "prune") || strings.Contains(calls, "--filter") {
+		t.Fatalf("calls:\n%s", calls)
+	}
+	if left := liveContainers(t, dir); len(left) != 0 {
+		t.Fatalf("container left after the time limit: %v", left)
+	}
+}
+
+func TestDockerRunnerCancelRemovesItsContainer(t *testing.T) {
+	dir := fakeDocker(t)
+	tmp := resolvePath(t.TempDir())
+	r := newRun(t, dockerTrial(t, tmp, "fake-slow", ""), nil)
+	stubExtract(r)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go func() {
+		waitWorkspaceFile(filepath.Join(tmp, "ws"), "child.pid", 20*time.Second)
+		cancel()
+	}()
+	if _, err := r.Go(ctx, nil, false); !util.Interrupted(err) {
+		t.Fatalf("want interruption, got %v", err)
+	}
+	if left := liveContainers(t, dir); len(left) != 0 {
+		t.Fatalf("container left after the cancel: %v", left)
+	}
+	if !strings.Contains(dockerCalls(t, dir), "\nrm -f -v ") {
+		t.Fatal("the cancel did not remove the container")
+	}
+	if util.Get(r.State, "worker_cleanup", "confirmed") != true {
+		t.Fatalf("worker_cleanup %v", r.State["worker_cleanup"])
+	}
+}
+
+func TestDockerRunnerCancelBeforeTheStartStillRemovesTheCreatedContainer(t *testing.T) {
+	dir := fakeDocker(t)
+	tmp := resolvePath(t.TempDir())
+	r := newRun(t, dockerTrial(t, tmp, "fake-slow", ""), nil)
+	stubExtract(r)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go func() { // cancel as soon as docker create was called
+		for i := 0; i < 20000 && !strings.Contains(readFileQuiet(filepath.Join(dir, "calls")), "create "); i++ {
+			time.Sleep(time.Millisecond)
+		}
+		cancel()
+	}()
+	if _, err := r.Go(ctx, nil, false); !util.Interrupted(err) {
+		t.Fatalf("want interruption, got %v", err)
+	}
+	if left := liveContainers(t, dir); len(left) != 0 {
+		t.Fatalf("container left after a cancel at the start: %v\n%s", left, dockerCalls(t, dir))
+	}
+}
+
+func TestDockerRunnerSaysSoWhenTheContainerCannotBeStoppedAndStopsItOnResume(t *testing.T) {
+	for _, mode := range []string{"stuck", "down"} {
+		t.Run(mode, func(t *testing.T) {
+			dir := fakeDocker(t)
+			shortDockerStop(t)
+			tmp := resolvePath(t.TempDir())
+			sp := dockerTrial(t, tmp, "fake-slow", "timeout_seconds = 1\n")
+			var logs []string
+			r := newRun(t, sp, func(s string) { logs = append(logs, s) })
+			stubExtract(r)
+			if err := os.WriteFile(filepath.Join(dir, mode), nil, 0o644); err != nil {
+				t.Fatal(err)
+			}
+			_, err := r.Go(context.Background(), nil, false)
+			var unconfirmed *ProcessRecoveryError
+			if !errors.As(err, &unconfirmed) || !strings.Contains(err.Error(), "could not confirm that the worker's container") {
+				t.Fatalf("want a plain cleanup failure, got %v", err)
+			}
+			if r.Status("execute") != "error" || util.Get(r.State, "worker_cleanup", "confirmed") != false ||
+				r.Status("teardown") == "done" {
+				t.Fatalf("stages %v cleanup %v", statuses(r.State), r.State["worker_cleanup"])
+			}
+			if text := strings.Join(logs, "\n"); !strings.Contains(text, "docker rm -f ") {
+				t.Fatalf("the person is not told how to remove it:\n%s", text)
+			}
+			if len(liveContainers(t, dir)) != 1 {
+				t.Fatal("the stand-in container should still be there")
+			}
+			// Docker answers again: the same command ends the recorded container, then tears down.
+			if err := os.Remove(filepath.Join(dir, mode)); err != nil {
+				t.Fatal(err)
+			}
+			again := newRun(t, sp, nil)
+			stubExtract(again)
+			if _, err := again.Go(context.Background(), nil, false); err != nil {
+				t.Fatal(err)
+			}
+			if len(liveContainers(t, dir)) != 0 || util.Get(again.State, "worker_cleanup", "confirmed") != true ||
+				again.Status("teardown") != "done" {
+				t.Fatalf("resume left %v, cleanup %v, stages %v", liveContainers(t, dir), again.State["worker_cleanup"], statuses(again.State))
+			}
+		})
+	}
+}
+
+func TestDockerRunnerReportsAFailedCreateInDockersWords(t *testing.T) {
+	dir := fakeDocker(t)
+	tmp := resolvePath(t.TempDir())
+	r := newRun(t, dockerTrial(t, tmp, "fake", ""), nil)
+	if err := os.WriteFile(filepath.Join(dir, "create-fails"), nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.Go(context.Background(), []string{"prepare", "execute", "teardown"}, false); err != nil {
+		t.Fatal(err)
+	}
+	problem := util.S(util.Get(r.State, "stages", "execute", "error"))
+	if r.Status("execute") != "error" || !strings.Contains(problem, "docker create did not give a container") ||
+		!strings.Contains(problem, "name is already in use") {
+		t.Fatalf("execute %v: %s", r.Status("execute"), problem)
+	}
+	if strings.Contains(dockerCalls(t, dir), "\nrm ") {
+		t.Fatal("nothing was created, so nothing may be removed")
+	}
+}
+
+// With AJX_TEST_CONTAINER_IMAGE set, the same two endings against the real
+// docker: the worker is a plain `sleep`, which ignores SIGTERM as process 1.
+func TestRealDockerRunnerRemovesItsContainer(t *testing.T) {
+	image := os.Getenv("AJX_TEST_CONTAINER_IMAGE")
+	if image == "" {
+		t.Skip("set AJX_TEST_CONTAINER_IMAGE to opt into real Docker")
+	}
+	gone := func(t *testing.T, name string) {
+		t.Helper()
+		out, err := exec.Command("docker", "container", "inspect", "--format", "{{.State.Status}}", name).CombinedOutput()
+		if err == nil {
+			_ = exec.Command("docker", "rm", "-f", "-v", name).Run() // the exact name this test chose
+			t.Fatalf("container %s is still there: %s", name, out)
+		}
+		if !strings.Contains(strings.ToLower(string(out)), "no such container") {
+			t.Fatalf("docker did not answer: %s", out)
+		}
+	}
+	trial := func(t *testing.T, name, extra string) *Run {
+		tmp := resolvePath(t.TempDir())
+		path := writeTrial(t, tmp, "[runner]\ntype = \"docker\"\nimage = \""+image+"\"\nargs = [\"--name\", \""+name+"\"]\n"+
+			"[adapters.sleeper]\nexecute = [\"sh\", \"-c\", \"echo up; exec sleep 300\"]\n",
+			"[[cells]]\nid = \"f\"\nharness = \"sleeper\"\n")
+		text := strings.Replace(readFile(t, path), "product = \"p\"\n", "product = \"p\"\n"+extra, 1)
+		if err := os.WriteFile(path, []byte(text), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		r := newRun(t, loadSpec(t, path), nil)
+		stubExtract(r)
+		return r
+	}
+	name := func() string { return fmt.Sprintf("ajx-test-runner-%d-%d", os.Getpid(), time.Now().UnixNano()) }
+	t.Run("time limit", func(t *testing.T) {
+		n := name()
+		r := trial(t, n, "timeout_seconds = 3\n")
+		if _, err := r.Go(context.Background(), []string{"prepare", "execute", "teardown"}, false); err != nil {
+			t.Fatal(err)
+		}
+		if util.Get(r.State, "execute", "stop_reason") != "timeout" || util.Get(r.State, "execute", "runner_stop", "status") != "removed" {
+			t.Fatalf("execute %v", r.State["execute"])
+		}
+		gone(t, n)
+	})
+	t.Run("cancel", func(t *testing.T) {
+		n := name()
+		r := trial(t, n, "")
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		go func() {
+			for i := 0; i < 600 && !strings.Contains(readFileQuiet(filepath.Join(r.RunDir, "execute.raw.jsonl")), "up"); i++ {
+				time.Sleep(50 * time.Millisecond)
+			}
+			cancel()
+		}()
+		if _, err := r.Go(ctx, nil, false); !util.Interrupted(err) {
+			t.Fatalf("want interruption, got %v", err)
+		}
+		gone(t, n)
+	})
+}

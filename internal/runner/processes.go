@@ -1,8 +1,10 @@
 package runner
 
 import (
+	"fmt"
 	"path/filepath"
 
+	"github.com/royosherove/ajx/internal/plugin"
 	"github.com/royosherove/ajx/internal/util"
 )
 
@@ -31,8 +33,44 @@ func (r *Run) workerUnconfirmed(reason string) error {
 	return &ProcessRecoveryError{RunID: r.RunID, Reason: reason}
 }
 
+// stopRunnerWorker asks a runner that keeps its worker elsewhere (the docker
+// runner's container) to end it; "" when it is gone or there was none.
+func (r *Run) stopRunnerWorker() string {
+	stopper, ok := r.Runner.(plugin.WorkerStopper)
+	if !ok {
+		return ""
+	}
+	stopped := stopper.StopWorker(r.Ctx())
+	if stopped == nil {
+		return ""
+	}
+	if ex := r.execState(); ex != nil {
+		ex["runner_stop"] = stopped
+	}
+	if stopped["confirmed"] == true {
+		return ""
+	}
+	reason := util.S(stopped["reason"])
+	r.Log(fmt.Sprintf("[%s] %s", r.RunID, reason))
+	return reason
+}
+
 func (r *Run) ensureWorkerStopped() error {
-	if util.Get(r.State, "worker_cleanup", "confirmed") == true {
+	// A later stage (narration) can have left a container of its own, after
+	// the worker was confirmed stopped and task cleanup ran. That keeps its
+	// own mark, so the task cleanup result is not thrown away.
+	later := util.Get(r.State, "worker_cleanup", "later_stage") == true
+	if later || util.Get(r.State, "worker_cleanup", "confirmed") == true {
+		if reason := r.stopRunnerWorker(); reason != "" {
+			r.State["worker_cleanup"] = M{"status": "unconfirmed", "confirmed": false, "reason": reason, "later_stage": true}
+			if err := r.save(); err != nil {
+				return err
+			}
+			return &ProcessRecoveryError{RunID: r.RunID, Reason: reason}
+		}
+		if later {
+			return r.workerStopped("stopped", "the container a later stage left is confirmed gone")
+		}
 		return nil
 	}
 	ex := r.execState()
@@ -56,6 +94,9 @@ func (r *Run) ensureWorkerStopped() error {
 			if result["confirmed"] != true {
 				return r.workerUnconfirmed("the environment did not confirm that its workers stopped")
 			}
+		}
+		if reason := r.stopRunnerWorker(); reason != "" {
+			return r.workerUnconfirmed(reason)
 		}
 		return r.workerStopped("stopped", "recorded worker process group has no live members")
 	}
