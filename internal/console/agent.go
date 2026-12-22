@@ -17,7 +17,7 @@ func headline(snap M) string {
 	runs := util.Maps(snap["runs"])
 	state := util.S(proc["state"])
 	switch {
-	case util.Truthy(util.Get(snap, "trial", "error")):
+	case util.Truthy(util.Get(snap, "trial", "error")) && state != "running" && state != "stopping":
 		return "The trial configuration is invalid: " + util.S(util.Get(snap, "trial", "error"))
 	case util.Truthy(proc["stale_lock"]):
 		return "The runner is no longer active; inspect the interrupted attempt and resume cleanup before trusting its results"
@@ -34,6 +34,9 @@ func headline(snap M) string {
 		}
 		if len(active) > 0 {
 			head += ": " + strings.Join(active, ", ")
+		}
+		if e := util.Get(snap, "trial", "error"); util.Truthy(e) {
+			head += ". The trial file cannot be used now: " + util.S(e)
 		}
 		return head
 	case state == "checking" || state == "starting":
@@ -79,7 +82,7 @@ func pick(m M, keys ...string) M {
 // Since is what changed after cursor, for an agent catching up before it
 // replies (`ajx console since`). touch records the agent's check-in.
 func Since(trial string, cursor int, touch bool) (M, error) {
-	trial, err := TrialFile(trial)
+	trial, err := watchedTrial(trial)
 	if err != nil {
 		return nil, err
 	}
@@ -119,7 +122,7 @@ func Since(trial string, cursor int, touch bool) (M, error) {
 		output = util.Copy(output)
 		output["blocker"], output["blocker_kind"] = trialError, "invalid_trial"
 	}
-	where, short := Short(filepath.Dir(trial)), util.S(plan["short"])
+	where, short := ShortTrial(trial), util.S(plan["short"])
 	doNot := []any{fmt.Sprintf("approve, start, stop or retry for the user. If they approve in chat, run `ajx console start %s "+
 		"--plan %s --quote \"<their words>\"`", where, short)}
 	kind := output["blocker_kind"]
@@ -188,7 +191,7 @@ func Since(trial string, cursor int, touch bool) (M, error) {
 		"plan": M{"sha": short, "complete": plan["complete"], "approval": plan["approval"],
 			"ready_to_start": plan["ready_to_start"], "not_ready": plan["not_ready"]},
 		"readiness": M{"status": ready["status"], "current": ready["current"], "problems": problems, "warnings": warnings,
-			"warnings_need_acceptance": util.Truthy(ready["needs_ack"])},
+			"warnings_need_acceptance": util.Truthy(ready["needs_ack"]), "unchecked": util.Truthy(ready["unchecked"])},
 		"process": pick(process, "state", "job", "pid", "since", "by", "command", "stale_lock"),
 		"output": pick(output, "dir", "started", "planned", "complete", "blocker", "blocker_kind", "index",
 			"pending_reports", "unstarted"),
@@ -203,7 +206,7 @@ func Since(trial string, cursor int, touch bool) (M, error) {
 // seconds pass; then returns Since with "woke" set to "journal" or "timeout".
 // Cancelling ctx returns util.ErrInterrupted.
 func Wait(ctx context.Context, trial string, cursor, timeoutSec int) (M, error) {
-	trial, err := TrialFile(trial)
+	trial, err := watchedTrial(trial)
 	if err != nil {
 		return nil, err
 	}

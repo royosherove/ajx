@@ -10,9 +10,11 @@ coordinating agent see the same trial, and closing either one never stops a run.
 
 import hashlib
 import codecs
+import fcntl
 import hmac
 import http.client
 import http.server
+import itertools
 import json
 import os
 import re
@@ -93,13 +95,17 @@ class Conflict(ConsoleError):
 
 # --------------------------------------------------------------------------- paths and files
 
-def trial_file(path):
+def trial_file(path, gone_ok=False):
+    """The trial's full path. `gone_ok`, to look at a run or to stop it: a file that was deleted or renamed
+    still has its path when a run of it left its records, or a console was opened for it."""
     p = Path(path).expanduser()
     if p.is_dir():
         p = p / "trial.toml"
     p = p.resolve()
     if not p.is_file():
-        raise ConsoleError(f"trial file not found: {p}")
+        served = (read_json(p.parent / STATE_DIR / "server.json", None) or {}) if gone_ok else {}
+        if not (gone_ok and (served.get("trial") == str(p) or any(_own_outputs(p, "matrix-plan.json")))):
+            raise ConsoleError(f"trial file not found: {p}")
     return p
 
 
@@ -133,6 +139,13 @@ def _short(path):
     return "~" + text[len(home):] if text == home or text.startswith(home + os.sep) else text
 
 
+def short_trial(trial):
+    """How a command names trial: by its folder, which means the trial.toml in it, or by the file when it
+    has another name."""
+    trial = Path(trial)
+    return _short(trial.parent if trial.name == "trial.toml" else trial)
+
+
 def _shell_word(path):
     """path as one word to paste into a shell: the home directory as ~ (unquoted, or it would not expand)."""
     short = _short(path)
@@ -151,16 +164,73 @@ def _alive(pid):
         return False
 
 
+def _ps_env():
+    """Make `ps` print a path as it is: in the C locale (ssh, cron) it shows "?" for each byte of a
+    letter outside ASCII, and the trial's folder is not found. (Older macOS has no C.UTF-8.)"""
+    return {**os.environ, "LC_ALL": "en_US.UTF-8" if sys.platform == "darwin" else "C.UTF-8"}
+
+
 def _ps_command(pid):
-    """pid's command line from the process table; "" when there is no such process, None when `ps`
-    cannot tell."""
+    """pid's command line from the process table; "" when there is no such process, None when neither
+    `ps` nor /proc can tell."""
+    text = _ps_one(pid)
+    if not text and _proc_row(os.getpid()):
+        row = _proc_row(pid)
+        return row[0] if row else ""
+    return text
+
+
+def _ps_one(pid):
     try:
         # -ww: without it `ps` cuts the line to $COLUMNS, also when its output is a pipe.
-        res = subprocess.run(["ps", "-ww", "-o", "command=", "-p", str(int(pid))], capture_output=True, text=True,
-                             timeout=5)
+        res = subprocess.run(["ps", "-ww", "-o", "command=", "-p", str(int(pid))], capture_output=True,
+                             encoding="utf-8", errors="replace", timeout=5, env=_ps_env())
     except (OSError, ValueError, subprocess.TimeoutExpired):
         return None
     return res.stdout.strip()
+
+
+_PROC = Path("/proc")   # stands in for `ps` on a Linux system that has none (slim images); macOS has no such folder
+
+
+def _proc_row(pid):
+    """(command line, state letter, effective user) of pid from /proc, or None when there is no such process."""
+    try:
+        folder = _PROC / str(int(pid))
+        status = dict(line.partition(":")[::2] for line in (folder / "status").read_text("utf-8", "replace").splitlines())
+        state, uid = status["State"].split()[0], status["Uid"].split()[1]
+    except (OSError, ValueError, KeyError, IndexError, TypeError):
+        return None
+    try:
+        command = (folder / "cmdline").read_bytes().rstrip(b"\0").replace(b"\0", b" ").decode("utf-8", "replace")
+    except OSError:
+        command = ""
+    command = (command or f"[{status.get('Name', '').strip()}]") + (" <defunct>" if state.startswith("Z") else "")
+    return re.sub(r"[\x00-\x1f\x7f]", "?", command), state, uid   # one row is one line, as `ps` prints it
+
+
+def _proc_elapsed(pid, uptime):
+    """How long pid has run, as `ps` writes it: [[days-]hours:]minutes:seconds."""
+    try:
+        ticks = int((_PROC / str(pid) / "stat").read_bytes().rpartition(b")")[2].split()[19])
+        s = max(0, int(uptime - ticks / os.sysconf("SC_CLK_TCK")))
+    except (OSError, ValueError, IndexError):
+        s = 0
+    return ((f"{s // 86400}-" if s >= 86400 else "") + (f"{s // 3600 % 24:02}:" if s >= 3600 else "")
+            + f"{s // 60 % 60:02}:{s % 60:02}")
+
+
+def _proc_table():
+    """The process table as _list_ps gives it, read from /proc; None when this very process is not in it."""
+    try:
+        pids = sorted(int(p.name) for p in _PROC.iterdir() if re.fullmatch("[0-9]+", p.name, re.ASCII))
+        uptime = float((_PROC / "uptime").read_text().split()[0])
+    except (OSError, ValueError, IndexError):
+        return None
+    rows = {pid: row for pid in pids if (row := _proc_row(pid))}
+    if os.getpid() not in rows:
+        return None
+    return "".join(f"{pid} {uid} {state} {_proc_elapsed(pid, uptime)} {command}\n" for pid, (command, state, uid) in rows.items())
 
 
 def _is_ajx(pid, verb):
@@ -191,18 +261,86 @@ def _raw(trial):
 
 def load(trial):
     """(spec, error). The page shows the trial as written, without the caller's secrets."""
+    if not Path(trial).is_file():
+        return None, f"trial file not found: {trial}"
     try:
         return specmod.load(trial, readiness=False), None
     except Exception as exc:  # noqa: BLE001 - an invalid trial is something to show, not a crash
         return None, str(exc) if isinstance(exc, specmod.SpecError) else f"{type(exc).__name__}: {exc}"
 
 
+def _has_file(path):
+    try:
+        return path.is_file()
+    except OSError:  # a folder that cannot be read, a path that is too long
+        return False
+
+
+def _last_run(folder):
+    try:
+        return (folder / "matrix-plan.json").stat().st_mtime
+    except OSError:
+        return 0
+
+
+def _own_outputs(trial, holds):
+    """The output folders with the file `holds` whose last run was of this trial file: those remembered and
+    the default ones (ajx-reports/<product>/<id>). The run's own record there names the trial file, so
+    another trial's run is never taken for this one's."""
+    base, seen = Path(trial).parent, read_json(Path(trial).parent / STATE_DIR / "outputs.json", None)
+    seen = seen.get(Path(trial).name) if isinstance(seen, dict) else None
+    folders = [Path(d) for d in (seen if isinstance(seen, list) else []) if isinstance(d, str)]
+    for d in folders + [f.parent for f in sorted((base / "ajx-reports").glob(f"*/*/{holds}"))]:
+        if _has_file(d / holds):
+            plan = read_json(d / "matrix-plan.json", None)
+            if isinstance(plan, dict) and plan.get("trial_file") == str(trial):
+                yield d
+
+
+def _live_output(trial):
+    """The output folder of a run of this trial file that goes on, or None."""
+    return next((d for d in _own_outputs(trial, ".lock") if (_lock(d) or {}).get("alive")), None)
+
+
+def _remember_output(trial, spec):
+    """Keep where this trial's runs write, for a trial file that breaks later. The default folders
+    (ajx-reports/<product>/<id>) are found without it."""
+    if not spec:
+        return
+    out, name, path = Path(spec["trial"]["output_dir"]), Path(trial).name, state_dir(trial) / "outputs.json"
+    if out.parent.parent == Path(trial).parent / "ajx-reports":
+        return
+    seen = read_json(path, None)
+    seen = seen if isinstance(seen, dict) else {}
+    mine = seen.get(name) if isinstance(seen.get(name), list) else []
+    if str(out) not in mine:
+        try:
+            _write_private(path, {**seen, name: [*mine, str(out)][-10:]})
+        except OSError:
+            pass  # another request wrote it at the same moment, or the folder is read only
+
+
 def output_dir(trial, spec=None):
+    """Where this trial's runs write. The file can be edited, broken or deleted after a run started: while the
+    run goes on that is the run's own folder, and with a file that cannot be read the last run's."""
+    out = _configured_output(trial, spec)
+    if (_lock(out) or {}).get("alive"):
+        return out
+    live = _live_output(trial)
+    if live or spec or _has_file(out / "matrix-plan.json"):
+        return live or out
+    return max(_own_outputs(trial, "matrix-plan.json"), key=_last_run, default=out)
+
+
+def _configured_output(trial, spec=None):
     if spec:
         return Path(spec["trial"]["output_dir"])
     raw = _raw(trial).get("trial") or {}
     base_dir = Path(trial).parent
-    default = base_dir / "ajx-reports" / str(raw.get("product") or "product") / str(raw.get("id") or "trial")
+    product, tid = str(raw.get("product") or "product"), str(raw.get("id") or "trial")
+    if specmod.product_folder_problem(f"{product}/{tid}"):   # the trial is refused; its page must not read a folder elsewhere
+        product, tid = "product", "trial"
+    default = specmod.default_output_dir(base_dir, product, tid.lstrip("/"))
     return (base_dir / str(raw.get("output_dir") or default)).resolve()
 
 
@@ -326,7 +464,7 @@ def _plan_parts(trial, spec=None):
     and a digest of everything else the id covers. Run again rewrites the trial file itself, so it
     proves with these that nothing but its own edit changed between the plan the caller named and
     the plan it starts."""
-    data = Path(trial).read_bytes()
+    data = Path(trial).read_bytes() if Path(trial).is_file() else b""
     h, rest = hashlib.sha256(b"ajx-console-plan-2\0trial\0" + data), hashlib.sha256()
 
     def update(part):
@@ -638,6 +776,9 @@ def readiness(trial, current_plan=None):
 _PROBLEM = re.compile(r"NOT READY|FAILED|PROBLEMS|WARNING|trial file error|error:", re.IGNORECASE)
 
 
+DOCTOR_UNCHECKED = 4  # `ajx doctor`: no check failed, and it could not make them all
+
+
 def check(trial, actor="user"):
     """`ajx validate` then `ajx doctor`, recorded for the plan they checked."""
     trial = trial_file(trial)
@@ -645,21 +786,25 @@ def check(trial, actor="user"):
     plan = plan_sha(trial, spec)
     _write_private(_readiness_path(trial), {"status": "checking", "plan": plan, "started_at": now(), "pid": os.getpid()})
     record(trial, actor, "check_started", plan=plan[:12])
-    steps, ok = [], True
+    steps, ok, unchecked = [], True, False
     for name, timeout in (("validate", 120), ("doctor", 300)):
         res = _run_cli([name, str(trial)], timeout, trial.parent)
         steps.append({"name": name, **res})
-        if res["exit_code"] != 0:
+        if name == "doctor" and res["exit_code"] == DOCTOR_UNCHECKED:
+            unchecked = True
+        elif res["exit_code"] != 0:
             ok = False
             break
     lines = [line.strip() for s in steps for line in s["output"].splitlines()]
-    warnings = [line[len("WARNING "):] for line in lines if line.startswith("WARNING ")][:12]
+    warnings = [line[len("WARNING "):] for line in lines if line.startswith("WARNING ")]
+    warnings = sorted(warnings, key=lambda w: not w.startswith("NOT CHECKED "))[:12]  # those first: a start hangs on them
     problems = [line for line in lines if _PROBLEM.search(line) and not line.startswith("WARNING ")][:12]
     account = bool(spec and (spec["task"].get("identity_cmd") or spec["preflight"]))
     result = {"status": "ready" if ok else "not_ready", "plan": plan, "checked_at": now(), "steps": steps,
-              "problems": problems, "warnings": warnings, "needs_ack": bool(warnings) and account}
+              "problems": problems, "warnings": warnings, "needs_ack": bool(warnings) and (account or unchecked),
+              "unchecked": unchecked}
     _write_private(_readiness_path(trial), result)
-    record(trial, actor, "checked", plan=plan[:12], status=result["status"])
+    record(trial, actor, "checked", plan=plan[:12], status=result["status"], **({"unchecked": True} if unchecked else {}))
     return result
 
 
@@ -724,14 +869,19 @@ def _recovery(run_dir, marks, teardown, env_cleanup):
     rid = run_dir.name
     command = lambda stages: f"ajx run <trial> --runs {rid} --stages {stages}"  # noqa: E731
     cleanup = env_cleanup or {}
-    if (marks.get("teardown") or {}).get("status") in ("done", "interrupted") \
+    ended = (marks.get("teardown") or {}).get("status")
+    left = cleanup and cleanup.get("confirmed") is not True and cleanup.get("status") != "deferred_teardown"
+    if ended in ("done", "interrupted") and not (left and ended == "interrupted") \
+            and cleanup.get("teardown_repeatable") is not False \
             and teardown in ("failed", "auth_errors", "skipped", "unfinished"):
         stages = "teardown,release,render,archive" if cleanup.get("status") == "deferred_teardown" else "teardown,render"
         out.append({"stages": stages, "label": STAGE_SETS[stages], "command": command(stages),
                     "why": "Cleanup was not confirmed; resources the task created may still exist."})
-    elif cleanup and cleanup.get("confirmed") is not True and cleanup.get("status") != "deferred_teardown":
+    elif left:
+        name = cleanup.get("name")
         out.append({"stages": "release,render", "label": STAGE_SETS["release,render"], "command": command("release,render"),
-                    "why": "The worker's environment was not confirmed removed."})
+                    "why": f"Container {name} was not confirmed removed and may still run." if name
+                    else "The worker's environment was not confirmed removed."})
     if (marks.get("extract") or {}).get("status") == "error":
         # the attempts the matrix report reads: run folders with a state file
         attempts = sum(1 for d in run_dir.parent.iterdir() if (d / "state.json").is_file())
@@ -1105,8 +1255,8 @@ def _run_view(spec, out, rid, planned, feed_limit):
 
 
 def _runs(spec, out, feed_limit):
-    planned = [f"{c['id']}-r{r}" for c, r in specmod.run_plan(spec)] if spec else []
     meta = read_json(Path(out) / "matrix-plan.json", {}) or {}
+    planned = [f"{c['id']}-r{r}" for c, r in specmod.run_plan(spec)] if spec else list(meta.get("order") or [])
     runs_dir = Path(out) / "runs"
     existing = sorted(d.name for d in runs_dir.iterdir() if d.is_dir()) if runs_dir.is_dir() else []
     ids = []
@@ -1218,10 +1368,11 @@ def _check_view(c):
 
 
 def _trial_view(trial, spec, error, out):
-    text = Path(trial).read_text(encoding="utf-8", errors="replace")
+    data = Path(trial).read_bytes() if Path(trial).is_file() else b""
+    text = data.decode("utf-8", "replace").replace("\r\n", "\n").replace("\r", "\n")
     raw = _raw(trial)
     view = {"path": str(trial), "short": _short(trial), "dir": str(Path(trial).parent),
-            "sha256": sha256_bytes(Path(trial).read_bytes()),  # what _write_trial checks (CRLF files too)
+            "sha256": sha256_bytes(data),  # what _write_trial checks (CRLF files too)
             "error": error, "text_size": len(text)}
     pp = prompt_path(trial, spec)
     prompt_bytes = pp.read_bytes() if pp and pp.is_file() else b""
@@ -1317,10 +1468,10 @@ def _pending_start(entries, ready):
     return None
 
 
-def _process(trial, entries, job, out, ready, parallel=1):
+def _process(trial, entries, job, out, ready):
     lock = _lock(out)
     last_job = _last(entries, "job_started")
-    view = {"state": "idle", "stale_lock": bool(lock and lock["same_host"] and not lock["alive"]), "parallel": parallel,
+    view = {"state": "idle", "stale_lock": bool(lock and lock["same_host"] and not lock["alive"]),
             "log": (job or last_job or {}).get("log"), "log_tail": _log_tail(trial, (job or last_job or {}).get("log"))}
     if job:
         stop = _last(entries, "stop_requested")
@@ -1377,7 +1528,7 @@ def describe(e):
     if k in labels:
         return labels[k]
     if k == "checked":
-        return "Readiness: " + ("ready" if e.get("status") == "ready" else "not ready")
+        return "Readiness: " + ("not ready" if e.get("status") != "ready" else "not fully checked" if e.get("unchecked") else "ready")
     if k == "start_blocked":
         return f"Did not start: {e.get('reason')}"
     if k == "settings_changed":
@@ -1457,8 +1608,9 @@ def _start_readiness(spec, error, complete, ready, process, output, lock):
 
 
 def snapshot(trial, *, feed_limit=14, skip=()):
-    trial = trial_file(trial)
+    trial = trial_file(trial, gone_ok=True)
     spec, error = load(trial)
+    _remember_output(trial, spec)
     out = output_dir(trial, spec)
     entries, _ = read_entries(trial)
     if reconcile(trial, entries, skip=skip):
@@ -1470,14 +1622,14 @@ def snapshot(trial, *, feed_limit=14, skip=()):
     journal_progress(trial, out, spec)
     entries, _ = read_entries(trial)
     output = _output(spec, out, runs)
-    process = _process(trial, entries, job, out, ready, int(((spec or {}).get("trial") or {}).get("parallel") or 1))
+    process = _process(trial, entries, job, out, ready)
     started = any(r["has_state"] for r in runs)
     lock_reason = ("Locked while a run or command is in progress." if job else
                    "This output folder already holds attempts of this task. Use a fresh output folder to change "
                    "the task; recorded attempts keep their original prompt." if started else None)
     settings_lock = ("Locked while a run or command is in progress." if job else
                      "Locked for this output folder: its attempts used these settings. To change them, run again "
-                     "in a fresh output folder." if started else None)
+                     "in a fresh output folder." if started and not error else None)  # a broken file can be repaired
     texts = {m["n"]: m.get("text") for m in entries if m.get("kind") == "message"}
     replied = {m.get("reply_to") for m in entries if m.get("kind") == "note"}
     try:
@@ -1518,7 +1670,7 @@ def _console_view(trial):
 
 def _headline(snap):
     proc, out, runs = snap["process"], snap["output"], snap["runs"]
-    if snap["trial"].get("error"):
+    if snap["trial"].get("error") and proc["state"] not in ("running", "stopping"):
         head = "The trial configuration is invalid: " + snap["trial"]["error"]
     elif proc.get("stale_lock"):
         head = "The runner is no longer active; inspect the interrupted attempt and resume cleanup before trusting its results"
@@ -1526,6 +1678,8 @@ def _headline(snap):
         active = [f"{r['id']} at {r['current']}" for r in runs if r.get("current")]
         head = ("Stopping the run" if proc["state"] == "stopping" else "A run is in progress") + \
                (": " + ", ".join(active) if active else "")
+        if snap["trial"].get("error"):
+            head += ". The trial file cannot be used now: " + snap["trial"]["error"]
     elif proc["state"] in ("checking", "starting"):
         head = "Checking readiness" + (" before starting" if proc["state"] == "starting" else "")
     elif proc["state"] == "busy":
@@ -1548,7 +1702,7 @@ def _headline(snap):
 
 def since(trial, cursor=0, touch=True):
     """What changed after `cursor`, for an agent catching up before it replies."""
-    trial = trial_file(trial)
+    trial = trial_file(trial, gone_ok=True)
     snap = snapshot(trial, feed_limit=3)
     trial_error = snap["trial"].get("error")
     if trial_error:
@@ -1563,7 +1717,7 @@ def since(trial, cursor=0, touch=True):
     replied = {e.get("reply_to") for e in all_entries if e.get("kind") == "note"}
     messages = [{"n": e["n"], "at": e.get("at"), "text": e.get("text"), "about": e.get("about")}
                 for e in all_entries if e.get("kind") == "message" and e["n"] not in replied]
-    where, short = _short(trial.parent), snap["plan"]["short"]
+    where, short = short_trial(trial), snap["plan"]["short"]
     do_not = [f"approve, start, stop or retry for the user. If they approve in chat, run `{CLI} console start {where} "
               f"--plan {short} --quote \"<their words>\"`"]
     kind = snap["output"]["blocker_kind"]
@@ -1592,7 +1746,8 @@ def since(trial, cursor=0, touch=True):
         "readiness": {"status": snap["readiness"].get("status"), "current": snap["readiness"].get("current"),
                       "problems": snap["readiness"].get("problems") or [],
                       "warnings": snap["readiness"].get("warnings") or [],
-                      "warnings_need_acceptance": bool(snap["readiness"].get("needs_ack"))},
+                      "warnings_need_acceptance": bool(snap["readiness"].get("needs_ack")),
+                      "unchecked": bool(snap["readiness"].get("unchecked"))},
         "process": {k: snap["process"].get(k) for k in ("state", "job", "pid", "since", "by", "command", "stale_lock")},
         "output": {k: snap["output"][k] for k in ("dir", "started", "planned", "complete", "blocker", "blocker_kind",
                                                    "index", "pending_reports", "unstarted")},
@@ -1614,7 +1769,7 @@ def since(trial, cursor=0, touch=True):
 def wait(trial, cursor=0, timeout=90):
     """Block until the journal gains an entry after `cursor` (an action, or a run milestone such as
     verification or a finished report), or `timeout` seconds pass; then return `since`."""
-    trial = trial_file(trial)
+    trial = trial_file(trial, gone_ok=True)
     timeout = max(1, min(int(timeout), 3600))
     deadline = time.time() + timeout
     touch_agent(trial, "watching", until=deadline)
@@ -1693,11 +1848,16 @@ def preflight_start(trial, plan=None):
     blocked = _output(spec, out, _runs(spec, out, 0))
     if blocked["blocker"]:
         raise ConsoleError(blocked["blocker"])
+    _refuse_output(spec)
+    return spec, current
+
+
+def _refuse_output(spec):
+    """What `ajx run` would refuse in the output folder, before a start."""
     try:
         runner.refuse_output(spec)
     except specmod.SpecError as exc:
         raise ConsoleError(str(exc)) from None
-    return spec, current
 
 
 def preflight_chat_start(trial, plan):
@@ -1723,8 +1883,10 @@ def start(trial, *, actor, via, plan=None, quote=None, accept_warnings=False, ag
         if ready.get("status") != "ready":
             raise ConsoleError("not ready; the readiness check lists what to fix")
         if ready.get("needs_ack") and ready.get("warnings") and not accept_warnings:
-            raise ConsoleError("the readiness check passed with warnings that need your acceptance before this task "
-                               "acts in an account: " + " | ".join(_clip(w, 200) for w in ready["warnings"][:3]))
+            raise ConsoleError(("the readiness check could not check everything; what is open needs your acceptance before "
+                                "this task starts: " if ready.get("unchecked") else
+                                "the readiness check passed with warnings that need your acceptance before this task "
+                                "acts in an account: ") + " | ".join(_clip(w, 200) for w in ready["warnings"][:3]))
         if plan_sha(trial, load(trial)[0]) != current:
             raise Conflict("the plan changed during the readiness check; review it and start again")
         entries, _ = read_entries(trial)
@@ -1780,6 +1942,7 @@ def _again_preflight(trial, mode, plan):
         view = _output(spec, out, _runs(spec, out, 0))
         if view["blocker_kind"] == "changed":
             raise ConsoleError(view["blocker"])
+        _refuse_output(spec)
     return current, file_sha, rest
 
 
@@ -1803,7 +1966,7 @@ def _prepare_again(trial, actor, mode, plan):
 
 
 def stop(trial, actor):
-    trial = trial_file(trial)
+    trial = trial_file(trial, gone_ok=True)
     spec, _ = load(trial)
     entries, _ = read_entries(trial)
     job = active_job(trial, entries, output_dir(trial, spec))
@@ -1814,10 +1977,7 @@ def stop(trial, actor):
     if last and int(last.get("pid") or 0) == pid and last.get("job_n") == job.get("n"):
         raise Conflict("already stopping: AJX is stopping the worker and cleaning up, and a second signal could cut "
                        "that cleanup short")
-    if job.get("job") == "run" and int(((spec or {}).get("trial") or {}).get("parallel") or 1) > 1:
-        raise ConsoleError("Stop is unavailable when trial.parallel is above 1: AJX would stop only after every "
-                           "running attempt ends, which can take until their time limits")
-    # SIGINT takes the runner's handled interruption: stop the worker, tear down, release, archive.
+    # SIGINT takes the runner's handled interruption: stop every running worker, tear down, release, archive.
     try:
         os.kill(pid, signal.SIGINT)
     except ProcessLookupError:
@@ -1852,12 +2012,12 @@ def rebuild_reports(trial, actor, on_launch=None):
 
 
 def export(trial, actor, run_id):
-    trial = trial_file(trial)
+    trial = trial_file(trial, gone_ok=True)
     spec, _ = load(trial)
     out = output_dir(trial, spec)
     if not re.fullmatch(r"[a-z0-9][a-z0-9._-]*-r\d+", str(run_id)):
         raise ConsoleError("export needs a run id")
-    res = _run_cli(["export", str(trial), "--run", run_id, "--force"], 120, trial.parent)
+    res = _run_cli(["export", str(out), "--run", run_id, "--force"], 120, trial.parent)
     if res["exit_code"] != 0:
         raise ConsoleError(res["output"].strip() or "export failed")
     dest = out / "share" / run_id
@@ -2248,6 +2408,9 @@ def _restart_preflight(trial, spec, mode, plan):
     if shown:
         raise Conflict(f"{goes_on}the plan changed since you last looked at it (you saw {shown}, it is now "
                        f"{current[:12]}). Look at the Plan tab, then restart.")
+    if mode == "same-folder" and output_dir(trial, spec) != _configured_output(trial, spec):
+        raise ConsoleError(f"{goes_on}the trial file names another output folder now, so a restart here would start "
+                           "the whole trial there. Put the old output_dir back, or restart in a fresh folder.")
     try:
         _again_preflight(trial, mode, plan)
     except ConsoleError as exc:
@@ -2341,13 +2504,14 @@ def _handler(app):
                 app.background(run_start)
                 return 202, {"ok": True}
             if path == "/api/stop":
-                return 200, stop(t, "user")
+                with app.lock:  # of two Stops at once the second is refused: its signal could cut the cleanup short
+                    return 200, stop(t, "user")
             if path in ("/api/again", "/api/restart"):
                 return self._again(t, path, body)
             if path == "/api/shutdown":
                 record(t, "user", "shutdown_requested")
                 threading.Timer(0.3, app.shutdown).start()
-                return 200, {"ok": True, "reopen": f"{CLI} console open {_short(Path(t).parent)}"}
+                return 200, {"ok": True, "reopen": f"{CLI} console open {short_trial(t)}"}
             if path == "/api/stages":
                 return 200, {"ok": True, "entry": run_stages(t, "user", body.get("run"), body.get("stages"), app.watch)}
             if path == "/api/report":
@@ -2539,13 +2703,19 @@ def _ping(info, timeout=2):
 
 def server_info(trial):
     try:
-        trial = trial_file(trial)
+        trial = trial_file(trial, gone_ok=True)
     except ConsoleError:
         return None
     info = read_json(_server_path(trial), None)
     if not isinstance(info, dict) or not _alive(info.get("pid")) or not info.get("port"):
         return None
-    return info if _ping(info) else None
+    answer = _ping_identity(info)
+    if answer is None:
+        return None
+    # It may serve another trial file of the folder (renamed or not there right now, too: its page would
+    # show and start that one), or the folder that this one is a copy of.
+    at = str(answer.get("trial") or "")
+    return info if not os.path.isabs(at) or (os.path.isfile(at) and _same_trial(at, trial)) else None
 
 
 class _LoopbackServer(http.server.ThreadingHTTPServer):
@@ -2571,13 +2741,86 @@ def make_server(trial, port=0, idle=IDLE_SECONDS, foreground=False):
     if foreground:
         info["foreground"] = True
     _write_private(_server_path(trial), info)
+    _remember_output(trial, load(trial)[0])
     record(trial, "console", "console_started", port=app.port)
     return httpd, app, info
 
 
+_LOCK_ENV = "AJX_CONSOLE_LOCK"   # the open lock's descriptor, for the foreground console that an open becomes
+_OPEN_WAIT = 30   # seconds; longer than one open takes to stop an old console and start a new one
+
+
+def _open_lock(trial):
+    """Make the opens of one trial take turns, those of the Go CLI too, so that two at once end with one
+    console. It is an OS lock on the trial folder itself: a file in .ajx-console would go with
+    `git clean -fdx`. It ends with the process that holds it. None means no lock: the file system has
+    none, or the holder hangs; the open then goes on by what the process table shows."""
+    try:
+        fd = os.open(trial.parent, os.O_RDONLY)
+    except OSError:
+        return None
+    deadline = time.time() + _OPEN_WAIT
+    while True:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            return fd
+        except BlockingIOError:
+            if time.time() < deadline:
+                time.sleep(0.05)
+                continue
+        except OSError:
+            pass
+        os.close(fd)
+        return None
+
+
+def reserve_foreground(trial):
+    """Give this process its turn to become trial's console in the terminal (foreground_argv): wait for
+    other opens, stop a console that serves the trial but cannot be reached, and leave the lock to the
+    command it becomes, which lets go once it serves. None when a console serves the trial already, else
+    a function that gives the turn back when that command never ran."""
+    lock = _open_lock(trial)
+
+    def release():
+        os.environ.pop(_LOCK_ENV, None)
+        if lock is not None:
+            os.close(lock)
+    try:
+        if server_info(trial):
+            release()
+            return None
+        _clear_unreachable(trial)
+    except BaseException:
+        release()
+        raise
+    if lock is not None:
+        os.set_inheritable(lock, True)
+        os.environ[_LOCK_ENV] = str(lock)
+    return release
+
+
+def _inherited_lock(trial):
+    """The lock that reserve_foreground left to this process, or None."""
+    text = os.environ.pop(_LOCK_ENV, "")   # not for the commands this console starts
+    if not re.fullmatch(r"[0-9]{1,9}", text, re.ASCII) or int(text) <= 2:
+        return None
+    try:
+        if not os.path.samestat(os.fstat(int(text)), os.stat(trial.parent)):
+            return None   # some other file of this process
+        os.set_inheritable(int(text), False)
+    except OSError:
+        return None
+    return int(text)
+
+
 def serve(trial, port=0, open_browser=False, idle=IDLE_SECONDS, announce=print, foreground=False):
     trial = trial_file(trial)
-    httpd, app, info = make_server(trial, port, idle, foreground)
+    lock = _inherited_lock(trial)
+    try:
+        httpd, app, info = make_server(trial, port, idle, foreground)
+    finally:
+        if lock is not None:
+            os.close(lock)   # server.json is there now: the next open finds this console
     url = info["url"]
 
     def shutdown(*_):
@@ -2634,30 +2877,44 @@ _SPAWNED = {}  # servers this process started, so it can reap them when it stops
 
 
 def open_console(trial, *, port=0, open_browser=True, timeout=15):
-    """Reuse this trial's console or start one in the background; return its server info."""
+    """Reuse this trial's console or start one in the background; return its server info. A console that
+    serves the trial but cannot be reached (server.json is gone or it does not answer) is stopped first,
+    so a trial never gets a second one."""
     trial = trial_file(trial)
     info = server_info(trial)
     if not info:
-        _server_path(trial).unlink(missing_ok=True)
-        log = state_dir(trial) / "server.log"
-        with open(log, "ab") as fh:
-            proc = subprocess.Popen([sys.executable, str(AJX_BIN), "console", "serve", str(trial), "--port", str(port)],
-                                    cwd=str(trial.parent), stdin=subprocess.DEVNULL, stdout=fh, stderr=subprocess.STDOUT,
-                                    start_new_session=True, env=_job_env())
-        _SPAWNED[proc.pid] = proc
-        deadline = time.time() + timeout
-        while True:
-            info = read_json(_server_path(trial), None)
-            if isinstance(info, dict) and info.get("pid") == proc.pid and _ping(info):
-                info["started"] = True
-                break
-            if proc.poll() is not None or time.time() > deadline:
-                tail = log.read_text(encoding="utf-8", errors="replace").splitlines()[-8:] if log.exists() else []
-                raise ConsoleError("the console did not start" + (":\n" + "\n".join(tail) if tail else ""))
-            time.sleep(0.1)
+        lock = _open_lock(trial)
+        try:
+            info = server_info(trial) or _start_console(trial, port, timeout)   # another open may have started one
+        finally:
+            if lock is not None:
+                os.close(lock)
     if open_browser:
         webbrowser.open(info["url"])
     return info
+
+
+def _start_console(trial, port, timeout):
+    _clear_unreachable(trial)
+    _server_path(trial).unlink(missing_ok=True)
+    log = state_dir(trial) / "server.log"
+    with open(log, "ab") as fh:
+        proc = subprocess.Popen([sys.executable, str(AJX_BIN), "console", "serve", str(trial), "--port", str(port)],
+                                cwd=str(trial.parent), stdin=subprocess.DEVNULL, stdout=fh, stderr=subprocess.STDOUT,
+                                start_new_session=True, env=_job_env())
+    _SPAWNED[proc.pid] = proc
+    deadline = time.time() + timeout
+    while True:
+        info = read_json(_server_path(trial), None)
+        if isinstance(info, dict) and info.get("pid") == proc.pid and _ping(info):
+            info["started"] = True
+            return info
+        if proc.poll() is not None or time.time() > deadline:
+            if proc.poll() is None:
+                _terminate(proc.pid)   # it would serve on, though this open says that it did not start
+            tail = log.read_text(encoding="utf-8", errors="replace").splitlines()[-8:] if log.exists() else []
+            raise ConsoleError("the console did not start" + (":\n" + "\n".join(tail) if tail else ""))
+        time.sleep(0.1)
 
 
 def _console_kind(text):
@@ -2675,7 +2932,10 @@ def _served_path(text):
     """The trial named after `console serve` on a command line, or ""."""
     if not text or " console serve " not in f" {text} ":
         return ""
-    return f" {text} ".split(" console serve ", 1)[1].rsplit(" --port", 1)[0].strip()
+    path = f" {text} ".split(" console serve ", 1)[1].rsplit(" --port", 1)[0].strip()
+    while path.endswith((" --foreground", " --open")):   # typed by hand, without --port
+        path = path.rsplit(" --", 1)[0].strip()
+    return path
 
 
 def _served_by(pid):
@@ -2698,6 +2958,46 @@ def _in_folder(served, trial):
         return os.path.isabs(served) and _same_folder(_folder_of(served), trial.parent)
     except (OSError, ValueError, RuntimeError):
         return False
+
+
+def _same_trial(served, trial):
+    """Whether served, as in _in_folder, is this very trial file and not another one in its folder. A
+    served file that is gone was renamed: the console counts as that of any trial in the folder."""
+    if not _in_folder(served, trial):
+        return False
+    if os.path.isdir(served):
+        served = os.path.join(served, "trial.toml")
+    try:
+        there = os.stat(served)
+    except OSError:
+        return True
+    try:
+        return os.path.samestat(there, os.stat(trial))
+    except OSError:
+        return False
+
+
+def _serves_other(pid, info, trial):
+    """The trial file that pid, a console of trial's folder, serves when it is another one than trial, or ""."""
+    served = _served_by(pid)[0]
+    if not os.path.isabs(served):   # a foreground console of an older ajx
+        served = str((info or {}).get("trial") or "")
+    return served if _in_folder(served, trial) and not _same_trial(served, trial) else ""
+
+
+def other_console(trial):
+    """The console that serves another trial file of trial's folder, as (pid, that file), or (0, ""). The
+    folder has room for one console (.ajx-console), and its page shows, starts and edits only its own
+    file."""
+    trial = trial_file(trial)
+    info = _server_file(trial)
+    pid = _live_pid(info)
+    if pid is not None:
+        other = _serves_other(pid, info, trial)
+        if other and _is_this_console(pid, info, trial)[0]:
+            return pid, other
+    return next(((p, served) for p, _, served in _scan_consoles() or []
+                 if _in_folder(served, trial) and not _same_trial(served, trial)), (0, ""))
 
 
 def _same_folder(a, b):
@@ -2732,8 +3032,8 @@ def _is_this_console(pid, info, trial):
     It answers: the server on the recorded port accepts the recorded session key (random, kept in this
     user-only file) and answers as pid, serving a trial in this folder. A reused pid does not answer
     so. When it serves a trial elsewhere, the folder was copied or moved: it is this folder's console
-    only when no folder it names (in its answer, on its command line) still has a server.json for pid;
-    a copied folder's original still has.
+    only when the trial it serves is no longer there and no folder it names (in its answer, on its
+    command line) still has a server.json for pid; a copied folder's original still has one of the two.
     It is silent (busy or hung): its command line is `ajx console serve` with an absolute trial path in
     this folder.
     The second result is False when pid is no console at all, True when it is, None when that cannot
@@ -2750,7 +3050,7 @@ def _is_this_console(pid, info, trial):
             there = _folder_of(at)
             if _same_folder(there, trial.parent):
                 return True, True
-            if not _claims(there, pid) and not (os.path.isabs(served) and _claims(_folder_of(served), pid)):
+            if not os.path.isfile(at) and not _claims(there, pid) and not (os.path.isabs(served) and _claims(_folder_of(served), pid)):
                 return True, True
         except (OSError, ValueError, RuntimeError):
             pass
@@ -2782,54 +3082,185 @@ def _forget(path):
             pass
 
 
+def _live_pid(info):
+    """The process that info (server.json) names, or None when it names none that runs."""
+    pid = _pid_of(info)
+    return pid if pid is not None and 1 < pid <= _PID_MAX and _alive(pid) else None
+
+
+def _server_file(trial):
+    try:
+        return json.loads(_server_path(trial).read_bytes().decode("utf-8", "replace"))
+    except (OSError, ValueError, RecursionError):
+        return None
+
+
 def stop_console(trial, timeout=5):
-    """Stop this trial's console server (never a run); False when none was running. Only a process
-    proven to be that server is signalled: when server.json names a live process that is not, no signal
-    is sent and ConsoleError says so (the file is removed when that process is no console)."""
+    """Stop every console server of this trial (never a run); False when none was running. A trial folder
+    means every trial file in it; a trial file leaves a console that serves another file of the folder
+    alone. It looks in server.json and in the process table (server.json may be gone, or name only the newest one),
+    and looks again after the wait, so True and False both mean that none is left. Only a process proven
+    to be such a server is signalled: when server.json names a live process that is not, ConsoleError
+    says so (the file is removed when that process is no console). A console that could not be stopped is
+    a ConsoleError too."""
+    ours = _in_folder if Path(trial).expanduser().is_dir() else _same_trial
     trial = trial_file(trial)
     path = _server_path(trial)
-    try:
-        info = json.loads(path.read_bytes().decode("utf-8", "replace"))
-    except (OSError, ValueError, RecursionError):
-        info = None
-    pid = _pid_of(info)
-    if pid is None or not 1 < pid <= _PID_MAX or not _alive(pid):
+    info = _server_file(trial)
+    pid = _live_pid(info)
+    stale = None
+    if pid is None:
         _forget(path)
-        return False
-    proven, kind = _is_this_console(pid, info, trial)
-    if not proven:
-        if kind is not False:
+    else:
+        proven, kind = _is_this_console(pid, info, trial)
+        if not proven and kind is not False:
             raise ConsoleError(f"{path} names process {pid}, which could not be proven to be this trial's console: "
                                "it may be another trial's, or one that does not answer. No signal was sent and the file "
                                "was kept. See what is running with: ajx console list")
-        _forget(path)
-        raise ConsoleError(f"{path} named process {pid}, which is not this trial's console. No signal was "
-                           "sent and the stale file was removed. See what is running with: ajx console list")
+        if not proven:
+            _forget(path)
+            stale = ConsoleError(f"{path} named process {pid}, which is not this trial's console. No signal was "
+                                 "sent and the stale file was removed. See what is running with: ajx console list")
+            pid = None
+        elif (other := _serves_other(pid, info, trial)) and not ours(other, trial):
+            pid = None
+    stopped = _stop_serving(trial, pid, ours, timeout)
+    if not stopped and stale:
+        raise stale
+    return stopped > 0
+
+
+class _NoTable(ConsoleError):
+    """Nobody can say which consoles run."""
+
+    def __init__(self):
+        super().__init__("the process table could not be read (`ps` failed, and there is no /proc), so it is not known "
+                         "which consoles run")
+
+
+_STOP_ROUNDS = 5   # something that starts a new console each time must not hold the command forever
+
+
+def _stop_serving(trial, first, ours, timeout=5):
+    """Stop `first` (a pid proven to be a console of the trial, or None) and every console in the process
+    table whose path is ours(path, trial), until a look after the wait finds no other (at most
+    _STOP_ROUNDS times). Returns how many it stopped; ConsoleError names each process that is left."""
+    sent, left, seen, waited = [], [], {os.getpid()}, 0
+
+    def term(pid):
+        seen.add(pid)
+        try:
+            _terminate(pid)
+        except ProcessLookupError:
+            return
+        except OSError:
+            left.append(f"process {pid} is a console of this trial, and the signal was refused")
+            return
+        sent.append(pid)
+
+    if first is not None:
+        term(first)
+    for turn in itertools.count(1):
+        for pid in sent[waited:]:
+            _await_end(pid, timeout)
+        waited = len(sent)
+        consoles = _scan_table()
+        if consoles is None:
+            raise _NoTable()
+        unsure = []
+        for pid, _, served, proven in consoles:
+            if pid in seen or not ours(served, trial):
+                continue
+            if not proven:
+                unsure.append(f"process {pid} names this trial as a console does, but could not be proven to be one, "
+                              "so it got no signal")
+                continue
+            still = _still_console(pid, served)
+            if still is None:
+                raise _NoTable()
+            if still and turn > _STOP_ROUNDS:
+                left.append(f"process {pid} is a console of this trial that started while others were being stopped")
+            elif still:
+                term(pid)
+        if waited == len(sent):
+            left += unsure
+            break
+    alive = [pid for pid in sent if _still_runs(pid)]
+    left += [f"process {pid} is a console of this trial and still runs after the signal" for pid in alive]
+    stopped = len(sent) - len(alive)
+    if left:
+        raise ConsoleError(f"not stopped: {'; '.join(left)}."
+                           + (f" {stopped} other console(s) of this trial stopped." if stopped else "")
+                           + " See what is running with: ajx console list")
+    return stopped
+
+
+def _terminate(pid):
+    """Ask a process to stop. A frozen one (Ctrl-Z) cannot end, so it is woken, with the signal waiting
+    for it: it should not take up work first. The signal is sent again after that, because on macOS a Go
+    program never sees one that came while it was frozen, and would serve on."""
+    os.kill(pid, signal.SIGTERM)
     try:
+        os.kill(pid, signal.SIGCONT)
         os.kill(pid, signal.SIGTERM)
-    except ProcessLookupError:
-        _forget(path)
-        return False
+    except OSError:
+        pass   # it has ended already
+
+
+def _await_end(pid, timeout):
+    """Wait for a console that got its signal."""
     own = _SPAWNED.pop(pid, None)
     if own:
-        own.wait(timeout)
-        return True
+        try:
+            own.wait(timeout)
+        except subprocess.TimeoutExpired:
+            pass
+        return
     deadline = time.time() + timeout
     while time.time() < deadline and _alive(pid):
         time.sleep(0.1)
-    return True
+
+
+def _still_runs(pid):
+    """Whether pid, a console that got its signal, is still there. A zombie, or a process that took over
+    the pid, is not; when `ps` cannot tell, it is."""
+    return _alive(pid) and _served_by(pid)[1] is not False and _alive(pid)
+
+
+def _clear_unreachable(trial):
+    """Stop the consoles that serve trial though none answers for it, before a new one starts, and refuse
+    while another trial file of the folder has a console. When the
+    process table cannot be read, or server.json names a process that is not provably this trial's, that
+    says nothing and the new one starts."""
+    pid, other = other_console(trial)
+    if pid:
+        raise ConsoleError(f"the console of another trial file runs in this folder: process {pid} serves {other}. A folder "
+                           f"has one console at a time, so none was started for {trial}. Stop that one first: "
+                           f"ajx console stop {other}")
+    info = _server_file(trial)
+    pid = _live_pid(info)
+    if pid is not None and not _is_this_console(pid, info, trial)[0]:
+        pid = None
+    try:
+        _stop_serving(trial, pid, _same_trial)
+    except _NoTable:
+        pass
+    except ConsoleError as exc:
+        raise ConsoleError(f"no new console was started, because one may still serve this trial: {exc}") from None
 
 
 def _list_ps():
-    """The process table, one `pid uid stat etime command` row per process; None when `ps` cannot tell.
+    """The process table, one `pid uid stat etime command` row per process; None when neither `ps` nor /proc can tell.
     -ww: without it `ps` cuts each row to $COLUMNS (and BSD `ps` to the terminal width), also when its
-    output is a pipe, and a cut row hides a console."""
+    output is a pipe, and a cut row hides a console. A table without this very process is not the whole
+    table."""
     try:
-        res = subprocess.run(["ps", "-axww", "-o", "pid=,uid=,stat=,etime=,command="], capture_output=True, text=True,
-                             errors="replace", timeout=10)
+        res = subprocess.run(["ps", "-axww", "-o", "pid=,uid=,stat=,etime=,command="], capture_output=True,
+                             encoding="utf-8", errors="replace", timeout=10, env=_ps_env())
     except (OSError, subprocess.TimeoutExpired):
-        return None
-    return res.stdout if res.returncode == 0 else None   # as the Go CLI: a failed `ps` tells nothing
+        return _proc_table()
+    whole = res.returncode == 0 and re.search(rf"^ *{os.getpid()} ", res.stdout, re.MULTILINE)
+    return res.stdout if whole else _proc_table()   # as the Go CLI: a failed `ps` tells nothing
 
 
 def _console_argv(command):
@@ -2851,12 +3282,12 @@ def _console_argv(command):
 def _proven_console(pid, command, trial):
     """Whether the row (pid, command) of the process table is a real console server and not a process
     whose line only looks like one. Either the command is a console's word for word (_console_argv), or
-    the folder it names has a server.json for pid and pid passes the proof that `console stop <trial>`
+    it starts with this very program, whatever its name, or the folder it names has a server.json for pid and pid passes the proof that `console stop <trial>`
     asks for (_is_this_console).
     shortcut: a program under another name, or a program or Python path with a space in it, fails the
-    first test, so such a console is seen only while its folder has its server.json; read the argv
+    first test, so to other programs such a console is seen only while its folder has its server.json; read the argv
     itself (/proc, sysctl) when that matters."""
-    if _console_argv(command):
+    if _console_argv(command) or command.startswith(f"{sys.executable} {AJX_BIN} console serve "):
         return True
     try:
         info = json.loads((Path(trial).parent / STATE_DIR / "server.json").read_bytes().decode("utf-8", "replace"))
@@ -2865,11 +3296,20 @@ def _proven_console(pid, command, trial):
     return _pid_of(info) == pid and _is_this_console(pid, info, Path(trial))[0]
 
 
+_SHELLS = ("sh", "bash", "dash", "ash", "zsh", "ksh", "fish")
+
+
 def _scan_consoles(known=0):
     """The console servers of the current user in the process table, as (pid, elapsed, trial): rows of
     other users, zombies and look-alikes are left out. None when the process table could not be read.
     `known` is a pid that was proven a console before: its row needs no second proof (a console removes
     its server.json while it shuts down)."""
+    rows = _scan_table(known)
+    return None if rows is None else [row[:3] for row in rows if row[3]]
+
+
+def _scan_table(known=0):
+    """_scan_consoles with the unproven rows left in, as (pid, elapsed, trial, proven)."""
     text = _list_ps()
     if text is None:
         return None
@@ -2882,18 +3322,27 @@ def _scan_consoles(known=0):
         if not 1 < pid <= _PID_MAX or int(parts[1]) != os.geteuid() or parts[2].startswith("Z"):
             continue
         trial = _served_path(command)
-        if trial and (pid == known or _proven_console(pid, command, trial)):
-            found.append((pid, parts[3], trial))
+        if not trial:
+            continue
+        proven = pid == known or _proven_console(pid, command, trial)
+        if not proven and os.path.basename(command.split()[0]).removeprefix("-") in _SHELLS:
+            continue   # a script that shows a console's command line: surely no console
+        found.append((pid, parts[3], trial, proven))
     return found
 
 
 def list_consoles():
-    """Console servers running for this user: [{pid, elapsed, trial, short, url, started_at}]."""
+    """Console servers running for this user: [{pid, elapsed, trial, short, url, started_at}]. short is the
+    folder, or the trial file when it is not trial.toml. ConsoleError when nobody can tell."""
     found = []
-    for pid, elapsed, trial in _scan_consoles() or []:
+    consoles = _scan_consoles()
+    if consoles is None:
+        raise _NoTable()
+    for pid, elapsed, trial in consoles:
         info = read_json(Path(trial).parent / STATE_DIR / "server.json", {})
         info = info if isinstance(info, dict) else {}
-        found.append({"pid": pid, "elapsed": elapsed, "trial": trial, "short": _short(Path(trial).parent),
+        found.append({"pid": pid, "elapsed": elapsed, "trial": trial,
+                      "short": short_trial(trial),
                       "url": info.get("url") if _pid_of(info) == pid else None, "started_at": info.get("started_at")})
     return found
 
@@ -2927,7 +3376,7 @@ def stop_all(timeout=5, before=None):
             results.append((c, "ended", ""))
             continue
         try:
-            os.kill(pid, signal.SIGTERM)
+            _terminate(pid)
         except ProcessLookupError:
             results.append((c, "ended", ""))
             continue

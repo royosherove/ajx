@@ -1099,25 +1099,41 @@ func TestAReusedPidIsNeverTreatedAsTheRun(t *testing.T) {
 	}
 }
 
-func TestStopIsRefusedForParallelRuns(t *testing.T) {
-	d := newDemo(t, "0")
-	d.set("trial", "parallel", 2, 0)
-	// Set argv[0] directly: /bin/sh need not support `exec -a`, and a
-	// wrapper that execs sleep loses the command line this test needs.
-	sleeper := exec.Command("sleep", "60")
-	sleeper.Args[0] = "ajx run x"
-	if err := sleeper.Start(); err != nil {
-		t.Fatal(err)
+// The page stops a run with parallel above 1 like any other, and of several Stops at once only one
+// signal reaches the run: a second one would cut the cleanup short. (The runner of this package's
+// tests goes through the attempts in turn; internal/parity stops real parallel runs.)
+func TestStopTakesAParallelRunAndSignalsItOnce(t *testing.T) {
+	ts := newTestServer(t, "8")
+	ts.set("trial", "parallel", 2, 0)
+	ts.set("trial", "repetitions", 2, 0)
+	if status, _, raw := ts.request("/api/start", M{"plan": util.Get(ts.state(), "plan", "sha")}, true, nil); status != 202 {
+		t.Fatalf("start %d %s", status, raw)
 	}
-	t.Cleanup(func() { _ = sleeper.Process.Kill(); _ = sleeper.Wait() })
-	until(t, 5*time.Second, func() bool { return isAjx(sleeper.Process.Pid, "run") == 1 })
-	record(d.trial, "user", "job_started", M{"job": "run", "pid": sleeper.Process.Pid, "host": hostname(),
-		"command": "ajx run", "log": "none.log"})
-	if got := util.Get(d.snap(), "process", "state"); got != "running" {
-		t.Fatalf("state %v", got)
+	until(t, 60*time.Second, func() bool {
+		return util.Get(util.Maps(ts.state()["runs"])[0], "execute", "status") == "running"
+	})
+	statuses := make(chan int, 4)
+	for range cap(statuses) {
+		go func() {
+			status, _, _ := ts.request("/api/stop", M{}, true, nil)
+			statuses <- status
+		}()
 	}
-	if _, err := Stop(d.trial, "user"); err == nil || !strings.Contains(err.Error(), "parallel") {
-		t.Fatalf("stop: %v", err)
+	count := map[int]int{}
+	for range cap(statuses) {
+		count[<-statuses]++
+	}
+	// A refused Stop is 409 while the run stops, 400 when it ended meanwhile (a slow machine).
+	if count[200] != 1 || count[409]+count[400] != 3 {
+		t.Fatalf("stops %v", count)
+	}
+	until(t, 30*time.Second, func() bool { return util.Get(ts.state(), "process", "state") == "idle" })
+	st := readMap(filepath.Join(ts.out(), "runs", "demo-r1", "state.json"))
+	if util.Get(st, "stages", "execute", "status") != "interrupted" {
+		t.Fatalf("state %v", st["stages"])
+	}
+	if exists(filepath.Join(ts.out(), "runs", "demo-r2", "state.json")) || exists(filepath.Join(ts.out(), ".lock")) {
+		t.Fatal("a second attempt started, or the lock was left behind")
 	}
 }
 
@@ -1180,6 +1196,33 @@ func TestACheckWithWarningsOnAnAccountTaskNeedsAcceptance(t *testing.T) {
 	}
 	if !found || util.Get(view, "readiness", "warnings_need_acceptance") != true {
 		t.Fatalf("do_not %v", view["do_not"])
+	}
+}
+
+// What doctor could not check is never "Ready", on no account and with no
+// task account, and a start waits until a person accepts it.
+func TestACheckThatCouldNotCheckEverythingNeedsAcceptance(t *testing.T) {
+	d := newDemo(t, "0")
+	t.Setenv("AJX_FAKE_DOCTOR", strings.Repeat("WARNING other|", 12)+"WARNING NOT CHECKED a: model sign-in. Only the container can answer|NOT FULLY CHECKED: doctor found no fault, but could not settle 1 check(s) here.")
+	res, err := check(d.trial, "user")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res["status"] != "ready" || res["unchecked"] != true || res["needs_ack"] != true {
+		t.Fatalf("check %v", res)
+	}
+	if w := util.Strings(res["warnings"]); len(w) != 12 || w[0] != "NOT CHECKED a: model sign-in. Only the container can answer" {
+		t.Fatalf("warnings %v", w)
+	}
+	if p := util.Strings(res["problems"]); len(p) != 0 {
+		t.Fatalf("an open check is no problem to fix: %v", p)
+	}
+	entries, _ := readEntries(d.trial, 0)
+	if got := describe(last(entries, "checked")); got != "Readiness: not fully checked" {
+		t.Fatalf("activity %q", got)
+	}
+	if _, err := Start(d.trial, StartOpts{Actor: "user", Plan: util.S(res["plan"])}); err == nil || !strings.Contains(err.Error(), "could not check everything") {
+		t.Fatalf("start %v", err)
 	}
 }
 
@@ -1490,7 +1533,11 @@ func TestShutdownStopsTheServerButNotRuns(t *testing.T) {
 		t.Fatal(err)
 	}
 	done := make(chan error, 1)
-	go func() { done <- s.serve(); s.finish() }()
+	go func() {
+		err := s.serve()
+		s.finish()
+		done <- err
+	}()
 	ts := &testServer{demo: d, s: s}
 	status, _, raw := ts.request("/api/shutdown", M{}, true, nil)
 	if status != 200 || !strings.Contains(util.S(decode(t, raw)["reopen"]), "ajx console open") {
@@ -1501,7 +1548,6 @@ func TestShutdownStopsTheServerButNotRuns(t *testing.T) {
 	case <-time.After(10 * time.Second):
 		t.Fatal("server kept running")
 	}
-	time.Sleep(100 * time.Millisecond)
 	if exists(serverPath(d.trial)) {
 		t.Fatal("server.json left behind")
 	}
@@ -1550,13 +1596,13 @@ func TestOpenReusesTheBackgroundServerAndStopEndsIt(t *testing.T) {
 		t.Fatalf("server info %v", info)
 	}
 	found := false
-	for _, c := range ListConsoles() {
+	for _, c := range mustList(t) {
 		if c["pid"] == first["pid"] {
 			found = c["url"] == first["url"] && c["trial"] == d.trial
 		}
 	}
 	if !found {
-		t.Fatalf("list %v", ListConsoles())
+		t.Fatalf("list %v", mustList(t))
 	}
 	view, _ := Since(d.trial, 0, false)
 	if util.Get(view, "console", "running") != true || !strings.HasSuffix(util.S(util.Get(view, "console", "results_url")), "&tab=results") {
@@ -1592,7 +1638,7 @@ func TestStopAllStopsEveryConsoleServerAndNoRun(t *testing.T) {
 		pids = append(pids, util.Int(info["pid"], 0))
 	}
 	var ours []M
-	for _, c := range ListConsoles() {
+	for _, c := range mustList(t) {
 		for _, p := range pids {
 			if c["pid"] == p {
 				ours = append(ours, c)
@@ -1603,7 +1649,7 @@ func TestStopAllStopsEveryConsoleServerAndNoRun(t *testing.T) {
 		t.Fatalf("ours %v", ours)
 	}
 	saved := listConsoles
-	listConsoles = func() []M { return ours } // never touch consoles outside the test
+	listConsoles = func() ([]M, error) { return ours, nil } // never touch consoles outside the test
 	defer func() { listConsoles = saved }()
 	told := 0
 	before := func(consoles []M) {
@@ -1614,7 +1660,7 @@ func TestStopAllStopsEveryConsoleServerAndNoRun(t *testing.T) {
 			}
 		}
 	}
-	results := StopAll(before)
+	results := mustStopAll(t, before)
 	if len(results) != 2 || results[0].Outcome != "stopped" || results[1].Outcome != "stopped" || told != 2 {
 		t.Fatalf("results %+v, told of %d", results, told)
 	}
@@ -1769,6 +1815,14 @@ func TestRecoveryOffersCleanupRetryAfterAnInterruptedCleanup(t *testing.T) {
 	if len(kept) != 1 || kept[0].(M)["stages"] != "teardown,release,render,archive" {
 		t.Fatalf("%v", kept)
 	}
+	left := recovery("", "demo-r1", M{"teardown": M{"status": "interrupted"}}, "unfinished", M{"status": "failed", "confirmed": false, "name": "ajx-box"})
+	if len(left) != 1 || left[0].(M)["stages"] != "release,render" || left[0].(M)["why"] != "Container ajx-box was not confirmed removed and may still run." {
+		t.Fatalf("%v", left)
+	}
+	if gone := recovery("", "demo-r1", M{"teardown": M{"status": "interrupted"}}, "unfinished",
+		M{"status": "released", "confirmed": true, "teardown_repeatable": false}); len(gone) != 0 {
+		t.Fatalf("a teardown whose container is removed cannot be retried: %v", gone)
+	}
 	if live := recovery("", "demo-r1", M{"teardown": M{"status": "running"}}, "unfinished", nil); len(live) != 0 {
 		t.Fatalf("a cleanup that is still running needs no retry: %v", live)
 	}
@@ -1901,4 +1955,127 @@ func TestARefusedStartIsNotAFinishedRun(t *testing.T) {
 			t.Fatalf("something ran: %v", d.kinds())
 		}
 	}
+	// Run again in this folder is refused before the trial file is edited, Restart before the run is stopped.
+	text := d.text()
+	if _, err := RunAgain(d.trial, AgainOpts{Mode: "same-folder", Actor: "user", Via: "page", Plan: planSha(d.trial, d.spec())}); err == nil ||
+		!strings.Contains(err.Error(), "ajx did not write "+page) || d.text() != text {
+		t.Fatalf("run again: %v, trial file edited: %v", err, d.text() != text)
+	}
+	if err := restartPreflight(d.trial, d.spec(), "same-folder", d.plan()); err == nil ||
+		!strings.Contains(err.Error(), "the run goes on: ajx did not write "+page) {
+		t.Fatalf("restart: %v", err)
+	}
+	if err := restartPreflight(d.trial, d.spec(), "fresh-folder", d.plan()); err != nil {
+		t.Fatalf("a fresh folder is not held up: %v", err)
+	}
+}
+
+// The trial file is edited, broken or deleted while a run started in a terminal goes on: the console
+// still sees that run and stops it, and never takes another trial's run for this one's.
+func TestARunIsSeenAndStoppedWhateverTheTrialFileSays(t *testing.T) {
+	for _, output := range []string{"", "far/away"} {
+		t.Run("output "+output, func(t *testing.T) {
+			d := newDemo(t, "0")
+			if output != "" {
+				d.set("trial", "output_dir", filepath.Join(d.tmp, output), 0)
+			}
+			out, sleeper := d.terminalRun(d.trial)
+			_, _ = Snapshot(d.trial, SnapshotOpts{}) // a console has looked once
+			text := d.text()
+			edit := func(key, value string) string {
+				s, err := SetValue(text, "trial", key, value, 0)
+				if err != nil {
+					t.Fatal(err)
+				}
+				return s
+			}
+			for name, broken := range map[string]string{
+				"broken": strings.Replace(text, "[trial]", "[trial", 1), "half saved": text[:strings.Index(text, "id =")+6], "empty": "",
+				"other id": edit("id", "other"), "other folder": edit("output_dir", "elsewhere"), "deleted": "-",
+			} {
+				d.write(broken)
+				if name == "deleted" {
+					_ = os.Remove(d.trial)
+				}
+				s := d.snap()
+				if got, _ := intOf(util.Get(s, "process", "pid")); util.Get(s, "process", "state") != "running" || got != sleeper.Process.Pid {
+					t.Errorf("%s: process %v", name, s["process"])
+				}
+				if util.Get(s, "output", "dir") != out || len(util.Maps(s["runs"])) == 0 || util.Maps(s["runs"])[0]["id"] != "demo-r1" {
+					t.Errorf("%s: output %v", name, util.Get(s, "output", "dir"))
+				}
+				if has := util.Truthy(util.Get(s, "trial", "error")); has == strings.HasPrefix(name, "other") {
+					t.Errorf("%s: trial error %v", name, util.Get(s, "trial", "error"))
+				}
+				if since, err := Since(d.trial, 0, false); err != nil || !strings.HasPrefix(util.S(since["headline"]), "A run is in progress") {
+					t.Errorf("%s: since %v %v", name, since["headline"], err)
+				}
+			}
+			_ = os.Remove(d.trial)
+			if _, err := Stop(d.trial, "user"); err != nil {
+				t.Fatal(err)
+			}
+			_ = sleeper.Wait()
+			if s := d.snap(); util.Get(s, "process", "state") != "idle" || util.Get(s, "output", "dir") != out {
+				t.Fatalf("after the stop: %v %v", s["process"], util.Get(s, "output", "dir"))
+			} else if util.Get(s, "locks", "settings") != nil {
+				t.Fatal("the page does not let the person repair the file")
+			}
+			if res, err := exportRun(d.trial, "user", "demo-r1"); err != nil || len(util.List(res["files"])) != 3 {
+				t.Fatalf("export: %v %v", res, err)
+			}
+		})
+	}
+}
+
+func TestARestartHereIsRefusedWhenTheFileNamesAnotherFolderNow(t *testing.T) {
+	d := newDemo(t, "0")
+	d.terminalRun(d.trial)
+	d.set("trial", "output_dir", "elsewhere", 0)
+	if err := restartPreflight(d.trial, d.spec(), "same-folder", d.plan()); err == nil ||
+		!strings.Contains(err.Error(), "the run goes on: the trial file names another output folder") {
+		t.Fatalf("here: %v", err)
+	}
+	if err := restartPreflight(d.trial, d.spec(), "fresh-folder", d.plan()); err != nil {
+		t.Fatalf("fresh folder: %v", err)
+	}
+}
+
+func TestAnotherTrialsRunIsNotTakenForThisOnes(t *testing.T) {
+	d := newDemo(t, "0")
+	_, sleeper := d.terminalRun(filepath.Join(filepath.Dir(d.trial), "b.toml"))
+	d.write("[trial")
+	if got := util.Get(d.snap(), "process", "state"); got != "idle" {
+		t.Fatalf("state %v", got)
+	}
+	if _, err := Stop(d.trial, "user"); err == nil || err.Error() != "no run is in progress" {
+		t.Fatalf("stop: %v", err)
+	}
+	if !alive(sleeper.Process.Pid) {
+		t.Fatal("the other trial's run was stopped")
+	}
+	_ = os.Remove(d.trial)
+	if _, err := Snapshot(d.trial, SnapshotOpts{}); err == nil || !strings.Contains(err.Error(), "trial file not found") {
+		t.Fatalf("a missing trial file nobody runs: %v", err)
+	}
+}
+
+// terminalRun is a stand-in for an `ajx run` of trial: its records in this
+// trial's output folder, and a live process that looks like one.
+func (d *demo) terminalRun(trial string) (string, *exec.Cmd) {
+	d.t.Helper()
+	sleeper := exec.Command("sleep", "60")
+	sleeper.Args[0] = "ajx run x"
+	if err := sleeper.Start(); err != nil {
+		d.t.Fatal(err)
+	}
+	d.t.Cleanup(func() { _ = sleeper.Process.Kill(); _ = sleeper.Wait() })
+	until(d.t, 5*time.Second, func() bool { return isAjx(sleeper.Process.Pid, "run") == 1 })
+	out := d.out()
+	if err := os.MkdirAll(filepath.Join(out, "runs"), 0o755); err != nil {
+		d.t.Fatal(err)
+	}
+	_ = writePrivate(filepath.Join(out, "matrix-plan.json"), M{"trial_file": trial, "order": []any{"demo-r1"}})
+	_ = writePrivate(filepath.Join(out, ".lock"), M{"pid": sleeper.Process.Pid, "host": hostname(), "at": util.Now()})
+	return out, sleeper
 }

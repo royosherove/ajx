@@ -205,6 +205,17 @@ func sameFile(a, b string) bool {
 	return errA == nil && errB == nil && os.SameFile(sa, sb)
 }
 
+// ProductFolderProblem says why the default report folder,
+// ajx-reports/<product>/<id>/, cannot be made from this product, or "". The
+// words follow the name of the setting.
+func ProductFolderProblem(product string) string {
+	first, _, _ := strings.Cut(filepath.Clean(strings.TrimLeft(product, "/")), "/")
+	if first != ".." && !strings.Contains(product, "\x00") {
+		return ""
+	}
+	return Repr(product) + " cannot name the report folder (ajx-reports/<product>/<id>): it leads out of ajx-reports or holds a NUL"
+}
+
 // OutputDirProblem says why a run must not write into outputDir, or "". A run
 // saves the plan, the reports and a copy of the prompt (task-prompt.md) there,
 // so the folder must be neither the trial's own nor one where that copy would
@@ -432,7 +443,12 @@ func Load(path string, o LoadOpts) (M, error) {
 	if err != nil {
 		return nil, err
 	}
-	setDefault(trial, "output_dir", filepath.Join(base, "ajx-reports", product, tid))
+	if _, set := trial["output_dir"]; !set {
+		if problem := ProductFolderProblem(product); problem != "" {
+			return nil, Errorf("trial.product %s; name the folder in trial.output_dir", problem)
+		}
+		trial["output_dir"] = filepath.Join(base, "ajx-reports", product, tid)
+	}
 	if err := need(trial["cache"] == "isolated" || trial["cache"] == "shared", "trial.cache must be isolated|shared"); err != nil {
 		return nil, err
 	}
@@ -1205,6 +1221,11 @@ func EnvironmentFor(spec, cell M) M {
 	}
 	return nil
 }
+
+// CacheVars point package managers at the per-run cache when trial.cache = "isolated".
+var CacheVars = []string{"npm_config_cache", "YARN_CACHE_FOLDER", "PNPM_STORE_DIR", "UV_CACHE_DIR",
+	"PIP_CACHE_DIR", "POETRY_CACHE_DIR", "GOCACHE", "GOMODCACHE", "BUN_INSTALL_CACHE_DIR",
+	"DENO_DIR", "NUGET_PACKAGES", "GRADLE_USER_HOME"}
 
 // AgentConfigurationFor is the cell's normalized agent configuration profile, or nil.
 func AgentConfigurationFor(spec, cell M) M {

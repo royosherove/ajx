@@ -40,6 +40,9 @@ AWS_CREDENTIAL_ENV = ("AWS_PROFILE", "AWS_DEFAULT_PROFILE", "AWS_REGION", "AWS_D
                       "AWS_SDK_LOAD_CONFIG", "AWS_STS_REGIONAL_ENDPOINTS", "AWS_CA_BUNDLE", "AWS_USE_FIPS_ENDPOINT")
 
 
+NO_PROGRAM = "executable not found: "  # starts the error of a probe whose program is not on the PATH: nothing was asked
+
+
 def probe_command(argv, timeout, env=None):
     """Run a version or identity command, headless and bounded, and keep how it ended apart from what
     it printed: output alone is no evidence that the command worked. Holds neither argv nor env values."""
@@ -47,7 +50,7 @@ def probe_command(argv, timeout, env=None):
     argv = list(argv) if isinstance(argv, (list, tuple)) else [argv]  # a bare value names the program
     binary = isinstance(argv[0], str) and shutil.which(argv[0], path=None if env is None else env.get("PATH", ""))
     if not binary:
-        probe["error"] = f"executable not found: {argv[0]}"
+        probe["error"] = f"{NO_PROGRAM}{argv[0]}"
         return probe
     # The program gets a session of its own, so a stop sent to ajx's group does not reach it: from
     # before it starts, a plain TERM or HUP ends ajx through the finally below, which takes it along.
@@ -129,9 +132,10 @@ def unchecked_probe(output=None):
 
 def version_of(argv):
     try:
-        out = subprocess.run(argv, capture_output=True, text=True, timeout=20)
-        text = (out.stdout or out.stderr).strip()
-        return text.splitlines()[0][:120] if text else None
+        probe = probe_command(argv, 20)  # a stop or the time limit takes the program's children along
+        if probe["timed_out"] or probe["error"]:
+            return f"unavailable ({probe_failure(probe)})"
+        return probe["output"].splitlines()[0][:120] if probe["output"] else None
     except Exception as exc:  # noqa: BLE001 - doctor/report only
         return f"unavailable ({type(exc).__name__})"
 
@@ -425,6 +429,8 @@ class Auth:
         """Who the model calls authenticate as. `env` is the environment the harness process really
         gets (worker env plus harness settings); default: the caller's env plus this profile's."""
         return self._identity_of(self.conf.get("identity_cmd"), env)
+
+    identity_dry = False  # envcheck.asks_identity: record the question, run nothing
 
     def _identity_of(self, argv, env=None):
         if not argv:

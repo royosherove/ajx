@@ -436,3 +436,20 @@ func TestCheckScreensSayWhatToType(t *testing.T) {
 		}
 	}
 }
+
+func TestAProductThatLeadsOutOfTheReportFolderIsRefused(t *testing.T) {
+	for _, product := range []string{"..", " ../x ", "/../x"} {
+		if productName(product) == nil {
+			t.Errorf("the form accepted %q", product)
+		}
+		_, err := Write(Options{Dir: filepath.Join(t.TempDir(), "trial"), Product: product, Task: "Do the task."})
+		if err == nil || !strings.HasPrefix(err.Error(), "--product ") {
+			t.Errorf("init %q: %v", product, err)
+		}
+	}
+	for _, product := range []string{"@scope/tool", "/dev/tool", "..x"} {
+		if err := productName(product); err != nil {
+			t.Errorf("the form refused %q: %v", product, err)
+		}
+	}
+}

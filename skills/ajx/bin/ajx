@@ -46,8 +46,8 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
 
 from ajx import __version__, console as consolemod, envcheck, export as exportmod, export_issue as issuemod, plugins, render, runner, spec as specmod  # noqa: E402,E501
-from ajx.base import probe_failure, unchecked_probe  # noqa: E402
-from ajx.util import child_env, parse_ts, read_json  # noqa: E402
+from ajx.base import NO_PROGRAM, probe_failure, unchecked_probe  # noqa: E402
+from ajx.util import child_env, context_shell, parse_ts, read_json, run_shell  # noqa: E402
 from ajx.branding import banner  # noqa: E402
 
 TRIAL_TEMPLATE = '''# AJX trial file. Everything the matrix needs, in one place. See examples/trial.toml.
@@ -156,6 +156,8 @@ def cmd_init(args):
         raise specmod.SpecError("--product must not be empty")
     if re.search("[\ud800-\udfff]", product + (args.task or "") + (args.product_version_cmd or "")):   # bytes of the command line that are not UTF-8
         raise specmod.SpecError("init values must be valid UTF-8 text")
+    if problem := specmod.product_folder_problem(product):
+        raise specmod.SpecError(f"--product {problem}")
     if prompt_bytes is None:
         prompt_bytes = (PROMPT_TEMPLATE.format(product=product) if args.task is None else args.task).encode("utf-8")
     if args.id and not specmod._ID.fullmatch(args.id):
@@ -344,9 +346,47 @@ def _skip(skipped, scope, label):
     print(f"    SKIPPED (--offline) {scope}: {label}")
 
 
+def _uncheck(unchecked, scope, label, why):
+    """Record one check that doctor cannot make: what, for whom, why, and what checks it instead."""
+    unchecked.append((scope, label))
+    print(f"    WARNING NOT CHECKED {scope}: {label}. {why}")
+
+
+# doctor's exit code when every check it made passed and one it could not make is left: neither ready (0)
+# nor a problem found (1).
+DOCTOR_UNCHECKED = consolemod.DOCTOR_UNCHECKED
+
+# Why doctor leaves a check of a cell with an environment profile open, and what makes it.
+WHY_CONTAINER = ("Only the container can answer, and doctor does not start it. The run does not ask it either: "
+                 "add a [[preflight]] that asks it, and no worker starts when it fails")
+WHY_CONTAINER_PREFLIGHT = ("It runs inside the container, which doctor does not start. `ajx run` runs it in prepare, "
+                           "and starts no worker when it fails")
+WHY_LATER = ("`ajx run` asks again in prepare, when that is done, and writes the answer to environment.json; "
+             "the worker starts either way")
+WHY_ELSEWHERE = ("Only the place where the worker runs can answer. The run does not ask it either: "
+                 "ask it there by hand")
+
+
+def _first_in_a_run(unsigned, preflight=0, setup=0):
+    """What a run does before it asks who is signed in and doctor does not do; "" when a failed answer
+    here is the run's answer too."""
+    if unsigned:
+        return "a run first copies the sign-in of this auth profile"
+    if preflight:
+        return "a run first does [[preflight]], which may sign in"
+    return "a run first does [[setup]], which may sign in" if setup else ""
+
+
+def _failed_here(failure, output, first):
+    """An answer that a run may not get: how it failed, what it printed and what comes first in a run."""
+    output = " ".join(output.split())
+    output = output if len(output) <= 200 else output[:197] + "..."
+    return f"It failed here ({failure}{': ' + output if output else ''}), but {first}"
+
+
 def cmd_doctor(args):
     offline = getattr(args, "offline", False)
-    skipped = []
+    skipped, unchecked = [], []
     spec = specmod.load(args.trial) if args.trial else None
     plugins.load(Path(spec["path"]).parent if spec else None)
     print(banner(), end="")
@@ -377,8 +417,8 @@ def cmd_doctor(args):
     if spec:
         for warning in envcheck.shell_syntax_warnings(spec):
             print(f"    WARNING {warning}")
-        with tempfile.TemporaryDirectory() as tmp:
-            ok &= _doctor_cells(spec, Path(tmp), skipped if offline else None)
+        with _doctor_scratch(spec) as tmp:
+            ok &= _doctor_cells(spec, Path(tmp), skipped if offline else None, unchecked)
         for cmd in spec["verify"]:
             print(f"verify  {cmd['type']:10s} {cmd['name']}")
         print(f"workspace_root={spec['trial']['workspace_root']} output_dir={spec['trial']['output_dir']}")
@@ -401,9 +441,30 @@ def cmd_doctor(args):
               "Run `ajx doctor` without --offline before `ajx run`." if ok else
               f"NOT READY (offline): fix the FAILED/PROBLEMS or missing harnesses above. {not_run}")
         return 0 if ok else 1
+    if ok and unchecked:
+        print(f"NOT FULLY CHECKED: doctor found no fault, but could not settle {len(unchecked)} check(s) here. Each is marked "
+              "NOT CHECKED above, with what checks it. Decide on those before `ajx run`.")
+        return DOCTOR_UNCHECKED
     print("READY: the checked prerequisites passed. Run only within the authorized scope." if ok else
           "NOT READY: fix the FAILED/PROBLEMS or missing harnesses above before `ajx run`.")
     return 0 if ok else 1
+
+
+def _doctor_scratch(spec):
+    """doctor's scratch folder: in TMPDIR, or in /tmp when an environment profile refuses folders there
+    (a system folder, a colon in the name). A run makes them in trial.workspace_root, so TMPDIR is no fault."""
+    cell = next((c for c in spec["cells"] if specmod.environment_for(spec, c)), None)
+    for parent in (None, "/tmp"):
+        tmp = tempfile.TemporaryDirectory(dir=parent)
+        try:
+            if cell:  # the answer is about the folder: one cell is enough
+                envcheck.environment_ctx(spec, cell, specmod.auth_for(spec, cell), specmod.runner_for(spec, cell), tmp.name)
+            return tmp
+        except (ValueError, RuntimeError) as exc:
+            tmp.cleanup()
+            refused = exc
+    raise specmod.SpecError("doctor cannot make the environment of this trial in its temporary folder; "
+                            f"set TMPDIR to an ordinary folder: {refused}")
 
 
 def _os_error(exc):
@@ -442,11 +503,12 @@ def _doctor_directory(path):
         return None
 
 
-def _doctor_cells(spec, tmp, skipped=None):
+def _doctor_cells(spec, tmp, skipped=None, unchecked=None):
     """Per cell: model credentials, the worker's tool-shell identity and env warnings; then, per distinct
     verify/teardown environment, the same identity under /bin/sh and the [[preflight]] results.
-    A `skipped` list means --offline: sign-in, identity, preflight and container checks are listed, not run."""
+    `unchecked` takes each check that cannot be made here. A `skipped` list means --offline: sign-in, identity, preflight and container checks are listed, not run."""
     offline = skipped is not None
+    unchecked = [] if unchecked is None else unchecked
     ok, memo, groups = True, {}, {}
 
     def once(key, fn):
@@ -476,6 +538,22 @@ def _doctor_cells(spec, tmp, skipped=None):
         ok = False
     ident_cmd = spec["task"].get("identity_cmd")
     ws = envcheck.scratch_workspace(spec, tmp)
+    setup = len(spec.get("setup") or [])
+
+    def inside(cmd):
+        return (cmd.get("location") or "environment") == "environment"
+    may_log_in = len(spec["preflight"])
+    shared_ws = ws
+
+    def add_group(env, cell, tool, ctx=None, container=False, unsigned=False):
+        group = groups.setdefault(sig(env), {"env": env, "cells": [], "tool": [], "ctx": ctx,
+                                             "container": container, "unsigned": unsigned, "before": ""})
+        if unsigned:
+            group["before"] = _first_in_a_run(True)
+        elif ctx and specmod.agent_configuration_for(spec, cell):
+            group["before"] = "a run first installs the agent configuration of this cell"
+        group["cells"].append(cell["id"])
+        group["tool"].append(tool)
 
     for cell in spec["cells"]:
         harness = specmod.harness_for(spec, cell["harness"])
@@ -504,23 +582,41 @@ def _doctor_cells(spec, tmp, skipped=None):
             if backend_check.get("error"):
                 print(f"    {backend_check['error']}")
             ok &= healthy
+            print("    Profile schema and adapter controls validated. Runtime inventory and permissions "
+                  "are checked during prepare.")
+            print("    Setup/teardown use their declared location; verification defaults to the host.")
+            ctx = envcheck.environment_ctx(spec, cell, auth, rn, tmp)
+        else:
+            ctx = envcheck.placeholder_ctx(spec, cell, auth, rn, tmp)
+        ws = ctx["workspace"] if profile else shared_ws
+        unsigned = bool(profile or cell.get("config") == "clean") and envcheck.stages_sign_in(auth)  # prepare copies the sign-in that is not there yet
+        if profile and profile["backend"] != "local":
+            # Nothing here can stand in for the container: its files, programs and network answer.
             if offline:
                 _skip(skipped, cell["id"], "model sign-in and credentials")
+                _skip(skipped, cell["id"], "model identity")
+                if ident_cmd:
+                    _skip(skipped, cell["id"], "task identity")
+            else:
+                if envcheck.asks_identity(auth, rn.child_env(ctx["env"], ctx["unset_env"])):
+                    _uncheck(unchecked, cell["id"], "model sign-in", WHY_CONTAINER)
+                else:
+                    print("    harness auth identity (model credentials): n/a")
+                if ident_cmd:
+                    _uncheck(unchecked, cell["id"], "task identity", WHY_CONTAINER)
             if probs:
                 print(f"    PROBLEMS: {probs}")
                 ok = False
-            print("    Profile schema and adapter controls validated. Runtime inventory, permissions, and "
-                  "environment-located preflight commands are checked during prepare.")
-            print("    Setup/teardown use their declared location; verification defaults to the host.")
+            add_group(rn.child_env(ctx["check_env"], ctx["unset_env"]), cell, None, ctx, True, unsigned)
             continue
-        ctx = envcheck.placeholder_ctx(spec, cell, auth, rn, tmp)
         checks, view = envcheck.inspect_cell(spec, cell, harness, auth, rn, ws, ctx)
         eff = view["effective"]
         auth_probe = unchecked_probe() if offline else once(
             ("auth", auth.profile, auth.harness, sig(eff)), lambda: envcheck.probe_auth_identity(auth, eff))
         checks["auth_identity"] = auth_probe["output"] or None
-        print(f"cell {cell['id']:16s} harness={cell['harness']} model={cell.get('model') or 'harness default'} "
-              f"config={cell['config']}")
+        if not profile:
+            print(f"cell {cell['id']:16s} harness={cell['harness']} model={cell.get('model') or 'harness default'} "
+                  f"config={cell['config']}")
         print(f"    auth={auth.profile} ({auth.name}) env={sorted(auth.env())} unset={auth.unset()} "
               f"isolates_config={auth.isolates_config}")
         for label, key in (("configuration", "configuration"), ("shell startup", "shell_startup")):
@@ -535,9 +631,17 @@ def _doctor_cells(spec, tmp, skipped=None):
         else:
             print(f"    harness auth identity (model credentials): {checks['auth_identity'] or 'n/a'}")
         failure = envcheck.auth_probe_failure(auth_probe)
-        if failure:  # how the command ended, not only what it printed: a failed sign-in can say anything
+        first = _first_in_a_run(unsigned, may_log_in, setup) if profile else _first_in_a_run(unsigned)
+        if failure and first:
+            _uncheck(unchecked, cell["id"], "model sign-in", f"{_failed_here(failure, auth_probe['output'], first)}. {WHY_LATER}")
+        elif profile and (auth_probe["error"] or "").startswith(NO_PROGRAM):
+            _uncheck(unchecked, cell["id"], "model sign-in", f"Nothing was asked ({failure} on the PATH that this environment "
+                     "gives the worker). Name the program by its full path, or set PATH in [env]")
+        elif failure:  # how the command ended, not only what it printed: a failed sign-in can say anything
             print(f"    FAILED model identity check: {failure}")
             ok = False
+        elif not offline and not checks["local_runner"] and envcheck.asks_identity(auth, eff):
+            _uncheck(unchecked, cell["id"], "model sign-in where the worker runs", WHY_ELSEWHERE)
         checks["task_identity"] = None
         if ident_cmd and checks["local_runner"] and offline:
             _skip(skipped, cell["id"], "task identity")
@@ -547,11 +651,18 @@ def _doctor_cells(spec, tmp, skipped=None):
             label = f"task identity (worker tool shell, {checks['tool_shell']}): "
             if checks["task_identity"]["ok"]:
                 print(f"    {label}{checks['task_identity']['output']}")
+            elif first:
+                _uncheck(unchecked, cell["id"], "task identity",
+                         f"{_failed_here(_why(checks['task_identity']), checks['task_identity']['output'], first)}. {WHY_LATER}")
             else:
                 print(f"    {label}FAILED ({_why(checks['task_identity'])}): {checks['task_identity']['output']}")
                 ok = False
         elif ident_cmd:
             print(f"    task identity: not checked here (runner {rn.name} runs the worker elsewhere)")
+            if offline:
+                _skip(skipped, cell["id"], "task identity where the worker runs")
+            else:
+                _uncheck(unchecked, cell["id"], "task identity where the worker runs", WHY_ELSEWHERE)
         else:
             print("    task identity: not checked ([task] identity_cmd unset; set it for any task that uses an account)")
         checks["default_aws_identity"] = None
@@ -575,26 +686,36 @@ def _doctor_cells(spec, tmp, skipped=None):
         if probs:
             print(f"    PROBLEMS: {probs}")
             ok = False
-        print(f"    runner={rn.name} {rn.describe()}")
-        env = envcheck.command_env(specmod.worker_env(spec, cell, auth), auth.unset(), "doctor", spec)
-        groups.setdefault(sig(env), {"env": env, "cells": [], "tool": []})
-        groups[sig(env)]["cells"].append(cell["id"])
-        groups[sig(env)]["tool"].append(checks["task_identity"])
+        if not profile:
+            print(f"    runner={rn.name} {rn.describe()}")
+        if profile:
+            add_group(rn.child_env(ctx["check_env"], ctx["unset_env"]), cell, checks["task_identity"], ctx, False, unsigned)
+        else:
+            add_group(envcheck.command_env(specmod.worker_env(spec, cell, auth), auth.unset(), "doctor", spec), cell,
+                      checks["task_identity"])
     if not (ident_cmd or spec["preflight"]):
         return ok
     for group in groups.values():
+        if group["container"] and not spec["preflight"]:
+            continue  # its task identity is listed with the cell
         print(f"verify/teardown/preflight shell (/bin/sh -c, ajx env only; no harness settings, no shell startup "
               f"files) for cells {', '.join(group['cells'])}")
+        scope = ", ".join(group["cells"])
         if offline:
-            scope = ", ".join(group["cells"])
-            if ident_cmd:
+            if ident_cmd and not group["container"]:
                 _skip(skipped, scope, "task identity in the verify/teardown shell")
             for cmd in spec["preflight"]:
                 _skip(skipped, scope, f"preflight {cmd['name']}")
             continue
-        if ident_cmd:
+        ws = group["ctx"]["workspace"] if group["ctx"] else shared_ws
+        if ident_cmd and not group["container"]:
             res = envcheck.identity_result(ident_cmd, ws, group["env"])
-            if not res["ok"]:
+            first = _first_in_a_run(group["unsigned"], may_log_in, setup) if group["ctx"] else ""
+            if not res["ok"] and first:
+                _uncheck(unchecked, scope, "task identity in the verify/teardown shell",
+                         f"{_failed_here(_why(res), res['output'], first)}. The run does not ask it in this shell: "
+                         "a [[preflight]] can")
+            elif not res["ok"]:
                 print(f"    task identity: FAILED ({_why(res)}): {res['output']}")
                 ok = False
             else:
@@ -603,7 +724,27 @@ def _doctor_cells(spec, tmp, skipped=None):
                 if differs:
                     print("    WARNING this differs from the worker's tool shell identity: verify and teardown act as a "
                           "different identity than the agent and may not see what it created")
-        for rec in envcheck.run_preflight(spec["preflight"], ws, group["env"]):
+        here, executor, late = spec["preflight"], None, []
+        if group["ctx"]:
+            if group["container"]:
+                for i, cmd in enumerate(here):
+                    if inside(cmd):
+                        _uncheck(unchecked, scope, f"preflight {cmd['name']}", WHY_CONTAINER_PREFLIGHT)
+                    else:  # does a run start it after one in the container?
+                        late.append("an earlier preflight runs inside the container first" if any(map(inside, here[:i])) else "")
+                here = [cmd for cmd in here if not inside(cmd)]
+
+            def executor(cmd, group=group, ws=ws):
+                if inside(cmd):
+                    return run_shell(cmd["run"], ws, timeout=cmd["timeout"], env=group["env"])
+                return context_shell(cmd["run"], group["ctx"], timeout=cmd["timeout"], location="host")
+        for i, rec in enumerate(envcheck.run_preflight(here, ws, group["env"], executor=executor)):
+            before = group["before"] if rec.get("location") != "host" else late[i] if late else ""
+            if not rec["passed"] and before:
+                _uncheck(unchecked, scope, f"preflight {rec['name']}",
+                         f"{_failed_here(envcheck.preflight_failure(rec), '', before)}. `ajx run` runs it "
+                         "after that, and starts no worker when it fails")
+                continue
             print(f"    preflight {rec['name']}: " + ("ok" if rec["passed"] else f"FAILED ({envcheck.preflight_failure(rec)})"))
             ok &= rec["passed"]
     return ok
@@ -760,11 +901,11 @@ def cmd_status(args):
               f"When ready and authorized, start with: {consolemod.CLI} run {_quoted(trial)}")
     elif not runs and ((out / "runs").is_dir() or (out / "matrix-plan.json").is_file()):
         print("No runs yet.")
-    bad, cleanup, states = 0, [], []
+    bad, cleanup, states, redo = 0, [], [], False
     for d in runs:
         st = _run_state(d)
         states.append((d, st))
-        marks = []
+        marks, bad_before = [], bad
         for s in runner.STAGES:
             v = st["stages"].get(s, {}).get("status")
             mark = {"done": "ok", "error": "ERR", "running": "run", "interrupted": "INT", None: "-"}.get(v, v or "-")
@@ -772,10 +913,19 @@ def cmd_status(args):
             td = (st.get("teardown") or {}).get("status")
             if s == "teardown" and v in ("done", "interrupted") and td in TEARDOWN_MARKS:
                 mark = TEARDOWN_MARKS[td]
-                cleanup.append(f"{d.name}: {render.TEARDOWN_PROBLEMS[td]}; see {d / 'teardown.json'}")
+                cleanup.append(f"{d.name}: {render.teardown_problem(td, st)}; see {d / 'teardown.json'}")
+                redo = redo or not render.teardown_gone(st) and not render.left_container(st, d.name)  # that line has the command
             marks.append(mark)
             # an interrupted prepare: the worker never ran
             bad += v == "error" or (s, v) == ("prepare", "interrupted") or (s == "teardown" and mark in TEARDOWN_MARKS.values())
+        # an interruption was cleaned up, and the report still waits for a run
+        stages = {name: (rec or {}).get("status") for name, rec in st["stages"].items()}
+        waits = (st.get("interruption_cleanup") and stages.get("execute") and stages.get("render") != "done"
+                 and "running" not in stages.values() and bad == bad_before)
+        bad += bool(waits)
+        waits = waits and "interrupted" not in stages.values()  # else the INT mark says it
+        if left := render.left_container(st, d.name):
+            cleanup.append(f"{d.name}: {left}")
         verify = read_json(d / "verify.json", {})
         verified = verify.get("outcome") or read_json(d / "run.json", {}).get("task_outcome_verified") or ""
         if envcheck.task_outcome(verified, st) == "worker_failed":
@@ -788,9 +938,13 @@ def cmd_status(args):
             elapsed = f"{elapsed:.1f}s" if elapsed is not None else "unknown"
             print(f"  {active['stage']}: started {active['started_at'] or 'unknown'}; elapsed {elapsed}"
                   " (stage marker age; process liveness unverified)")
+        if waits:
+            print(f"  {d.name}: stopped before its report was written; run the trial again to finish it")
     for line in cleanup:
         print(f"CLEANUP NOT CONFIRMED {line}")
-    if cleanup:
+    if cleanup and not redo:
+        print("Resources the task created may still exist: check for them by hand.")
+    elif cleanup:
         print("Resources the task created may still exist. A plain rerun repeats this cleanup only when the worker never started. After fixing the cause: "
               "ajx run <trial> --runs <attempt> --stages teardown,render "
               "(with an environment profile: --stages teardown,release,render,archive)")
@@ -1017,7 +1171,8 @@ def _console_open(trial, args):
     foreground = getattr(args, "foreground", False)
     if foreground:
         trial = consolemod.trial_file(trial)
-        if not consolemod.server_info(trial):
+        release = None if consolemod.server_info(trial) else consolemod.reserve_foreground(trial)
+        if release:
             # It goes on as `ajx console serve <absolute trial> ... --foreground`, in this terminal and
             # under this pid, so `console list` and `stop --all` see it.
             argv = consolemod.foreground_argv(trial, args.port, not args.no_open)
@@ -1027,9 +1182,11 @@ def _console_open(trial, args):
                 os.execv(argv[0], argv)
             except OSError as exc:
                 raise consolemod.ConsoleError(f"the console did not start: {exc}")
+            finally:
+                release()
         # One console serves this trial already: it is reused, as without the flag.
     info = consolemod.open_console(trial, port=getattr(args, "port", 0), open_browser=not args.no_open)
-    where = consolemod._short(consolemod.trial_file(trial).parent)
+    where = consolemod.short_trial(consolemod.trial_file(trial))
     print(f"AJX Console: {info['url']}")
     started, stops = "Already running in the background", "it stops after 30 idle minutes or with"
     if info.get("started"):
@@ -1041,7 +1198,11 @@ def _console_open(trial, args):
         print("Not started in this terminal: one trial has one console. Stop that one first to serve here.")
     print("Closing the page, this terminal or the chat never stops a run.")
     print(f"Agents catch up with: {consolemod.CLI} console since {where} --cursor 0")
-    others = [c for c in consolemod.list_consoles() if c["pid"] != info["pid"]]
+    others = []
+    try:
+        others = [c for c in consolemod.list_consoles() if c["pid"] != info["pid"]]
+    except consolemod.ConsoleError as exc:
+        print(f"Other consoles were not counted: {exc}")
     if others:
         print(f"{len(others)} other console(s) running: ajx console list (ajx console stop --all stops them)")
     return 0
@@ -1118,11 +1279,18 @@ def cmd_console(args):
             results = consolemod.stop_all(before=lambda consoles: _announce_stop_all(consoles, args.json))
             return _report_stop_all(results, args.json)
         if not args.trial:
-            running = consolemod.list_consoles()
-            return _fail("console stop: name a trial, or stop every console with: ajx console stop --all"
-                         + (f" ({len(running)} running; see ajx console list)" if running else " (none is running)"))
-        print("console stopped; runs keep going" if consolemod.stop_console(args.trial)
-              else "no console was running for this trial")
+            try:
+                running = consolemod.list_consoles()
+                many = f"{len(running)} running; see ajx console list" if running else "none is running"
+            except consolemod.ConsoleError as exc:
+                many = f"how many run is not known: {exc}"
+            return _fail(f"console stop: name a trial, or stop every console with: ajx console stop --all ({many})")
+        if consolemod.stop_console(args.trial):
+            print("console stopped; runs keep going")
+            return 0
+        pid, other = consolemod.other_console(args.trial)
+        print("no console was running for this trial" + (
+            f"; process {pid} serves another trial file of the folder and goes on: {other}" if pid else ""))
         return 0
     if act == "list":
         consoles = consolemod.list_consoles()

@@ -14,7 +14,8 @@
 //   - Teardown runs once execute has started, including on a later invocation after a crash. Its
 //     stage status says it ran; state["teardown"]["status"] says whether it could have cleaned up.
 //     An interrupted teardown stays "unfinished" and is never repeated implicitly: its commands
-//     may be half done, so the person redoes it with --stages teardown,render.
+//     may be half done, so the person redoes it with --stages teardown,render. One that ran in
+//     a container cannot be redone: the interruption removes the container.
 //   - Archival moves evidence under the run dir after confirmed environment release.
 //     Failed release preserves the original directories for cleanup; --keep-workspace retains them too.
 //
@@ -76,11 +77,6 @@ var CredentialFiles = []string{"auth.json", ".credentials.json", "credentials.js
 
 // JourneyUnavailable is the journey provenance when there is nothing to narrate.
 const JourneyUnavailable = "unavailable"
-
-// CacheVars point package managers at the per-run cache when trial.cache = "isolated".
-var CacheVars = []string{"npm_config_cache", "YARN_CACHE_FOLDER", "PNPM_STORE_DIR", "UV_CACHE_DIR",
-	"PIP_CACHE_DIR", "POETRY_CACHE_DIR", "GOCACHE", "GOMODCACHE", "BUN_INSTALL_CACHE_DIR",
-	"DENO_DIR", "NUGET_PACKAGES", "GRADLE_USER_HOME"}
 
 // DefaultProbes are the tool versions recorded for local runs.
 var DefaultProbes = map[string][]string{"python": {"python3", "--version"}, "node": {"node", "--version"},

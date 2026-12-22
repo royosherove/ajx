@@ -14,6 +14,7 @@ import (
 	"charm.land/lipgloss/v2"
 	"github.com/royosherove/ajx/internal/modelcatalog"
 	"github.com/royosherove/ajx/internal/plugin"
+	"github.com/royosherove/ajx/internal/spec"
 )
 
 // ErrAborted is returned when the user leaves the form (Esc / Ctrl-C).
@@ -80,6 +81,8 @@ func productName(s string) error {
 		return errors.New("the product is required")
 	case len([]rune(s)) > 60:
 		return errors.New("keep this to the product's name (for example Vercel CLI); describe the task in the next step")
+	case spec.ProductFolderProblem(s) != "":
+		return errors.New("use a plain name: this one leads out of the report folder")
 	}
 	return nil
 }

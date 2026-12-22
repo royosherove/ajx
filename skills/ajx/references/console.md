@@ -53,7 +53,19 @@ One trial has one console. When one already serves the trial, `ajx console open`
 server, with `--foreground` too: it prints the link again, says where the console runs
 (`Already running in the background (pid N)` or `Already running in a terminal (pid N)`) and exits
 with code 0. With `--foreground` it adds `Not started in this terminal: one trial has one console.
-Stop that one first to serve here.`
+Stop that one first to serve here.` Two opens at the same moment, by a person and an agent say,
+end with one console too, and both print its link.
+
+A console can lose its `.ajx-console/server.json` while it runs, for example to `git clean -fdx`. Its
+link then cannot be printed again, so the next `ajx console open` stops that console and starts a new
+one; runs keep going. When the old one cannot be stopped, no new one is started and the command
+exits with code 2 and names the process. (Where `ps` cannot be read, `open` cannot see the old one
+and starts a new one beside it.) A copy of a trial folder gets a console of its own.
+
+A folder can hold more than one trial file, but one console at a time, and its page shows and starts
+only the file it was opened for. While the console of `trial.toml` runs, `ajx console open
+trials/my-cli/b.toml` starts none, names the process and the file it serves, and exits with code 2:
+stop that one first.
 
 Closing the page, the terminal or the chat never stops a run. Runs started from the page use the
 environment of the process that opened the console, including its credential variables.
@@ -216,18 +228,31 @@ not copied, so they are not part of the plan and do not count toward its limit o
   and add workers to the existing environments. To change anything else, switch to a fresh output
   folder first. While a run or command is in progress, the Plan tab is read only.
 - **Stop.** Stop sends SIGINT to `ajx run`. AJX stops the worker, runs task cleanup, releases the
-  environment and archives the evidence. When the worker already finished, the button reads
-  **Stop reporting**: stopping then leaves the report for **Finish the report**. A second Stop is
-  refused while cleanup runs. `ajx run` treats SIGTERM and SIGHUP the same way. The page cannot
-  stop a run with `parallel` above 1, because AJX would wait for every running attempt.
+  environment and archives the evidence. When the worker already finished, the button reads **Stop
+  reporting**: stopping then leaves the report for **Finish the report**. A second Stop is refused
+  while cleanup runs. `ajx run` treats SIGTERM and SIGHUP the same way. With `parallel` above 1,
+  Stop ends every running attempt at once, and attempts that wait for their turn do not start;
+  **Resume** runs them later. A `[[teardown]]` command that already runs when you press Stop can
+  be cut short. The page then says that the cleanup is not confirmed and, unless its container is
+  already removed, offers to run it again. Success checks that a stop cuts are not run again, and
+  an attempt stopped during setup never runs its worker.
 - **Restart.** While a run is in progress, **Restart** stops it the same way, waits for the
-  cleanup, then runs again here or in a fresh folder. Restart names the plan the Plan tab last
-  showed you, or the plan you last approved when that is still the plan on disk. When the plan changed since (your agent or an editor changed the trial file, the
-  task or the starting files), Restart is refused before anything is stopped: look at the Plan
-  tab, then restart. When the plan changes while the old run cleans up, the new attempt does not
-  start and the Live tab says why. When the setup check has warnings to
-  accept, the Restart box has its own box to tick first; while a run is on, the Plan tab shows
-  those warnings as a note with nothing to tick.
+  cleanup, then runs again here or in a fresh folder. **Restart here** also finishes the report of
+  each stopped attempt whose worker had started, which calls the worker's model and the reporter's
+  again. Like Stop, Restart can cut short a cleanup that already runs, and the new attempt then
+  starts without it. Restart names the plan the Plan tab last showed you, or the plan you last
+  approved when that is still the plan on disk. When the plan changed since (your agent or an
+  editor changed the trial file, the task or the starting files), Restart is refused before
+  anything is stopped: look at the Plan tab, then restart. When the plan changes while the old run
+  cleans up, the new attempt does not start and the Live tab says why. When the setup check has
+  warnings to accept, the Restart box has its own box to tick first; while a run is on, the Plan
+  tab shows those warnings as a note with nothing to tick.
+- **A trial file that breaks during a run.** The run goes on with the settings it started with.
+  The page, `console state` and `console since` still show it, and Stop on the page still ends it,
+  when `trial.toml` has an error, names another output folder, or was renamed or deleted. The Live
+  tab says so. `console open` and `console stop` need the file: with it gone, use a page that is already open, or
+  Ctrl-C in the run's own terminal. When no console has seen the trial before and its output
+  folder is not under `ajx-reports/`, AJX cannot find that run until the file works again.
 - **A worker that could not start.** When the worker exits with an error within two minutes
   without a single tool call, for example because the agent rejected the model name, the page,
   the journal and `since` say so and quote the error. Fix the cause, then use Run again.
@@ -243,6 +268,11 @@ then rerun doctor and review the effective identity and remaining warnings.
 Skipping shell startup does not disable harness settings or establish a
 filesystem boundary; see [configuration inheritance](briefing.md#configuration-inheritance).
 
+When doctor could not check everything (`NOT CHECKED` lines, for example a sign-in that only
+a container can answer), the page does not say Ready: it lists what is open, first, and a start
+waits for the same tick, also for a task without an account.
+In `ajx console since`, `readiness.unchecked` is then `true`.
+
 ## Stop the console
 
 **Close console** in the page header stops the server for that trial; runs keep going. From a
@@ -254,12 +284,30 @@ ajx console stop trials/my-cli   # one trial's console
 ajx console stop --all           # every console (same as: ajx console stop all)
 ```
 
-`ajx console stop <trial>` signals a process only after proving it is the console of that trial's
-folder. The process table must show it as an `ajx console` process. Then either the server on the
-recorded port answers with this folder's session key, as that process, serving a trial in this
+`ajx console stop <trial>` looks for the trial's consoles in `.ajx-console/server.json` and in the
+process table, by the trial's folder, and looks again after the wait. So `console stopped; runs keep
+going` and `no console was running for this trial` (both exit code 0) mean that none is left, also
+after `git clean -fdx` removed `.ajx-console`. Given a folder (one with a
+`trial.toml`) it stops the console of any trial file in it. Given a trial file it leaves the console of another file in the folder alone and says so. A console it could
+not stop makes the exit code 2, and the message names the process:
+
+- `console: not stopped: process <pid> is a console of this trial and still runs after the
+  signal. ...` The wait is 5 seconds. (A console suspended with Ctrl-Z is woken, so that it can end.)
+- `... process <pid> is a console of this trial, and the signal was refused ...`
+- `... process <pid> names this trial as a console does, but could not be proven to be one, so it got
+  no signal ...`: a console started by a program under another name or with a space in its path, or a
+  program (not a shell) that shows a console's command line. Look at the process, and end it yourself if it is one.
+- `console: the process table could not be read (...), so it is not known which consoles run`. On Linux
+  `/proc` stands in for a missing `ps`, so this needs a system without both. `ajx console list` and
+  `--all` say the same and exit with code 2.
+
+The process that `server.json` names gets a signal only after proving it is the console of that trial's
+folder. (One found in the process table must pass the test of `ajx console list` below.) The process
+table must show it as an `ajx console` process. Then either the server on the recorded port answers with this folder's session key, as that process, serving a trial in this
 folder; or, failing that, its command line is `ajx console serve` with an absolute trial path in
 this folder. A console that answers but serves a trial elsewhere is this folder's only when
-no folder it names still has a `server.json` for it (the folder was moved, not copied). Otherwise
+that trial is gone and no folder it names still has a `server.json` for it (the folder was moved,
+not copied). Otherwise
 no signal is sent and the command exits with code 2:
 
 - The process table does not show the process as a console (usually a left-over
@@ -267,13 +315,10 @@ no signal is sent and the command exits with code 2:
   No signal was sent and the stale file was removed. ...`
 - The process is a console, but not provably this folder's (another folder's, or one that does
   not answer and was started by hand with a relative path, was started in the foreground by an
-  ajx older than this rule, or was moved), or `ps`
-  cannot be run or says nothing about it: `console: ... names process
+  ajx older than this rule, or was moved), or neither
+  `ps` nor `/proc` says anything about it: `console: ... names process
   <pid>, which could not be proven to be this trial's console ... No signal was sent and the file
   was kept. ...` Find it with `ajx console list`.
-
-With no console and no such process it prints `no console was running for this trial` and exits
-with 0.
 
 `--all` stops every console server running for you on this machine, in any folder, other sessions'
 too. So it must be written in full: a shortened spelling such as `--al` is a usage error (exit
@@ -292,11 +337,12 @@ stopped 2 console(s); runs keep going
 output on stdout: no `stopped N console(s)` line follows it.
 
 `ajx console list` and `--all` take a process for a console only when it is yours and either its
-command line is a console's word for word (a program named `ajx`, alone or as the script file of a
-Python, then `console serve`), or the folder it names has a `server.json` for it and it passes the proof
-above. A console kept in a terminal (`--foreground`) has such a command line too. A console
+command line is a console's word for word (a program named `ajx` or `ajx-python`, alone or as the
+script file of a Python, or the very program that asks; then `console serve`), or the folder it names has a `server.json`
+for it and it passes the proof above. A console kept in a terminal (`--foreground`) has such a command line too. A console
 started in the foreground by an older ajx reads `ajx console open ...` there and is not listed:
-stop it with Ctrl-C or `ajx console stop <trial>`. A shell wrapper, an editor or a search whose
+stop it with Ctrl-C or `ajx console stop <trial>`, which finds it only while its
+`server.json` is there. A shell wrapper, an editor or a search whose
 command line only shows those words is never
 listed or signalled, and neither is another user's console. `--all` looks each console up again
 just before its signal. One that has ended by then is counted on a line of its own

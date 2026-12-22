@@ -12,7 +12,8 @@ Rules:
 - Teardown runs once execute has started, including on a later invocation after a crash. Its
   stage status says it ran; state["teardown"]["status"] says whether it could have cleaned up.
   An interrupted teardown stays "unfinished" and is never repeated implicitly: its commands
-  may be half done, so the person redoes it with --stages teardown,render.
+  may be half done, so the person redoes it with --stages teardown,render. One that ran in
+  a container cannot be redone: the interruption removes the container.
 - Archival moves evidence under the run dir after confirmed environment release.
   Failed release preserves the original directories for cleanup; --keep-workspace retains them too.
 """
@@ -32,19 +33,19 @@ import shutil
 import signal
 import socket
 import stat
-import subprocess
 import tempfile
 import threading
 import traceback
 from concurrent.futures import ThreadPoolExecutor
 from concurrent.futures import wait as wait_futures
-from contextlib import ExitStack
+from contextlib import ExitStack, nullcontext
 from pathlib import Path
 
 from . import agent_configuration, envcheck, plugins, reporter, render, spec as specmod
 from .evidence import assign_ids, build_digest, isolation_scan, measure_run
-from .util import (check_stop, clear_stop, context_shell, kill_group, now, read_json, request_stop, run_shell,
-                   sha256_bytes, skill_fingerprint, stop_requested, stop_waits, write_json)
+from .base import probe_command
+from .util import (check_stop, clear_stop, context_shell, kill_group, noted_stops, now, read_json, request_stop,
+                   run_shell, sha256_bytes, skill_fingerprint, stop_requested, stop_waits, write_json)
 
 STAGES = ("prepare", "execute", "verify", "teardown", "normalize", "narrate", "release", "extract",
           "measure", "render", "archive")
@@ -245,10 +246,6 @@ def release_lock(path):
     finally:
         os.close(fd)  # the kernel lock ends here, after the unlink
 
-CACHE_VARS = ("npm_config_cache", "YARN_CACHE_FOLDER", "PNPM_STORE_DIR", "UV_CACHE_DIR",
-              "PIP_CACHE_DIR", "POETRY_CACHE_DIR", "GOCACHE", "GOMODCACHE", "BUN_INSTALL_CACHE_DIR",
-              "DENO_DIR", "NUGET_PACKAGES", "GRADLE_USER_HOME")
-
 DEFAULT_PROBES = {"python": ["python3", "--version"], "node": ["node", "--version"],
                   "npm": ["npm", "--version"], "uv": ["uv", "--version"], "git": ["git", "--version"],
                   "docker": ["docker", "--version"]}
@@ -285,8 +282,7 @@ def _probe(argv):
     if not argv or not shutil.which(argv[0]):
         return None
     try:
-        out = subprocess.run(argv, capture_output=True, text=True, timeout=20)
-        text = (out.stdout or out.stderr).strip()
+        text = probe_command(argv, 20)["output"]
         return text.splitlines()[0][:160] if text else None
     except Exception:  # noqa: BLE001
         return None
@@ -535,7 +531,7 @@ class Run:
             env.update(specmod.SHELL_STARTUP_SKIP_ENV, ZDOTDIR=str(quiet))
             unset += list(specmod.SHELL_STARTUP_DROP)
         if self.spec["trial"]["cache"] == "isolated" and paths.get("cache_dir"):
-            env.update({v: str(Path(paths["cache_dir"]) / v.lower()) for v in CACHE_VARS})
+            env.update({v: str(Path(paths["cache_dir"]) / v.lower()) for v in specmod.CACHE_VARS})
         workspace = archived.get("workspace") or paths.get("workspace") or str(self.run_dir / "workspace")
         config_dir = archived.get("config_dir") or paths.get("config_dir", "")
         ctx = {
@@ -858,8 +854,11 @@ class Run:
             if not (self.run_dir / "teardown.json").exists():  # the notices link to it
                 write_json(self.run_dir / "teardown.json", results)
             self.save()
+        in_container = self._in_container() and self._teardown_in_environment()
         try:
-            with stop_waits():
+            # A stop cuts a teardown in a container also in a parallel run: its container is removed next.
+            # One that came before the teardown began does not cut it.
+            with nullcontext() if in_container and not stop_requested() else stop_waits():
                 try:
                     self._stop_runner_worker()
                 except RuntimeError:
@@ -870,7 +869,11 @@ class Run:
                     raise
                 ran = self._teardown_commands(ctx, results)
         except KeyboardInterrupt:
-            if self.spec["teardown"]:
+            if in_container:
+                self.log(f"[{self.run_id}] teardown unfinished: it was interrupted. ajx now removes its container, so "
+                         "the commands that ran in it cannot be repeated; resources the task created outside the "
+                         "container may still exist: see teardown.json")
+            elif self.spec["teardown"]:
                 self.log(f"[{self.run_id}] teardown unfinished: it was interrupted and a rerun {rerun} "
                          f"it; resources the task created may still exist; finish it with "
                          f"`ajx run <trial> --runs {self.run_id} --stages {retry}`")
@@ -997,12 +1000,54 @@ class Run:
         if not self.environment_profile or not (self.done("prepare") or self.state.get("setup_started")) \
                 or self.status("teardown") not in TERMINAL:
             return False
-        commands = self.spec["teardown"]
-        required = [index for index, cmd in enumerate(commands) if cmd.get("location") == "environment"]
-        if not required:
+        if not self._teardown_in_environment():
             return False
         return (self.status("teardown") != "done"
                 or (self.state.get("teardown") or {}).get("status") != "ok")
+
+    def _teardown_in_environment(self):
+        return any(cmd.get("location") == "environment" for cmd in self.spec["teardown"])
+
+    def _in_container(self):
+        return bool(self.environment_profile) and self.environment_profile["backend"] == "container"
+
+    def _released(self):
+        return (self.state.get("environment_cleanup") or {}).get("confirmed") is True
+
+    def _teardown_cut(self):
+        """A signal cut a teardown that ran in a container. It is not repeated: the container is removed, or
+        was not confirmed removed."""
+        return self._in_container() and self._teardown_in_environment() and self.status("teardown") == "interrupted"
+
+    def _stays_cut(self):
+        """A cut teardown is not repeated. The exception is an attempt whose setup did not finish: its reruns
+        repeat it, unless its container goes."""
+        return self.status("teardown") == "interrupted" and (self.done("prepare") or self._teardown_cut())
+
+    def _container_owed(self):
+        """An interrupted run could not confirm that its container is gone, and nothing else is left to
+        clean up. A teardown that never ran or was killed with ajx comes first. A container that is kept on
+        purpose, for a teardown that failed by itself, is not owed."""
+        return (self._in_container() and self.state.get("environment") and not self._released()
+                and self.state.get("interruption_cleanup")
+                and (self.status("teardown") == "interrupted"
+                     or self.done("teardown") and not self._teardown_needs_environment()))
+
+    def _log_container(self):
+        """Say what became of the container after an interruption."""
+        if not self._in_container() or not self.state.get("environment"):
+            return
+        cleanup = self.state.get("environment_cleanup") or {}
+        if not cleanup or cleanup.get("status") == "deferred_teardown" and not self.done("teardown"):
+            # A further signal came before the removal began. Without a record nothing would name the container.
+            self.state["environment_cleanup"] = {
+                "status": "interrupted", "confirmed": False, "backend": "container",
+                "name": self.state["environment"].get("name"), "error": "stopped before the container was removed"}
+            self.save()
+        if self._released():
+            self.log(f"[{self.run_id}] container {self.state['environment'].get('name')} is removed")
+        elif left := render.left_container(self.state, self.run_id):
+            self.log(f"[{self.run_id}] {left}")
 
     def stage_release(self):
         """Release the worker after narration; reporting consumes exported evidence."""
@@ -1010,20 +1055,28 @@ class Run:
             return
         if (self.state.get("environment_cleanup") or {}).get("confirmed") is True:
             return
-        if self._teardown_needs_environment() and not getattr(self, "_explicit_release", False):
-            result = {
-                "status": "deferred_teardown", "confirmed": False, "backend": self.environment_profile["backend"],
-                "reason": "Task teardown needs its original environment. Retry teardown,release,render,archive; "
-                          "explicit release,render,archive discards the environment without confirming task cleanup.",
-                "expires_at": self.state["environment"].get("expires_at"),
-            }
-        else:
-            result = self.runner.release(self.ctx())
-        self.state["environment_cleanup"] = result
-        self.save()
-        environment = read_json(self.run_dir / "environment.json", {})
-        environment["environment_cleanup"] = result
-        write_json(self.run_dir / "environment.json", environment)
+        needed = self._teardown_needs_environment()
+        # Someone stopped the teardown: a container kept for a retry would only idle until its lifetime ends.
+        cut = self._in_container() and self.status("teardown") == "interrupted"
+        with noted_stops():  # a further signal does not cut the removal; it is raised once the result is saved
+            if needed and not cut and not getattr(self, "_explicit_release", False):
+                result = {
+                    "status": "deferred_teardown", "confirmed": False, "backend": self.environment_profile["backend"],
+                    "reason": "Task teardown needs its original environment. Retry teardown,release,render,archive; "
+                              "explicit release,render,archive discards the environment without confirming task cleanup.",
+                    "expires_at": self.state["environment"].get("expires_at"),
+                }
+            else:
+                result = self.runner.release(self.ctx())
+                if self._in_container() and result.get("confirmed") is not True:
+                    result.setdefault("name", self.state["environment"].get("name"))
+                elif self._in_container() and needed:
+                    result["teardown_repeatable"] = False
+            self.state["environment_cleanup"] = result
+            self.save()
+            environment = read_json(self.run_dir / "environment.json", {})
+            environment["environment_cleanup"] = result
+            write_json(self.run_dir / "environment.json", environment)
         if result.get("confirmed") is not True:
             raise RuntimeError(f"environment cleanup was not confirmed: {result.get('status', 'unknown')}")
 
@@ -1083,7 +1136,8 @@ class Run:
     def stage_archive(self):
         """Move the workspace and harness config under the run dir so later workers cannot discover
         them; purge copied credentials; drop package caches; repoint evidence paths."""
-        if self._setup_cut() and (self.state.get("teardown") or {}).get("status") != "ok":
+        if self._setup_cut() and (self.state.get("teardown") or {}).get("status") != "ok" \
+                and not render.teardown_gone(self.state):
             self._purge_credentials()
             raise RuntimeError("setup may have changed resources and teardown is not confirmed; "
                                "retaining original paths for cleanup")
@@ -1192,6 +1246,8 @@ class Run:
             except BaseException as exc:
                 result = {"status": "error" if isinstance(exc, Exception) else "interrupted",
                           "error": f"{type(exc).__name__}: {exc}"}
+                if name == "release" and self._released():
+                    result = {"status": "done"}  # the signal did not cut the removal
             else:
                 result = {"status": "done"}
             cleanup["steps"][name] = result
@@ -1217,9 +1273,11 @@ class Run:
             # A completed execution can still have descendants retained for verification.
             attempt("stop_processes", stop_processes)
             if (prepared or self.state.get("setup_started") or self.done("prepare") and self.status("execute") in TERMINAL) \
-                    and not self.done("teardown") and stage != "teardown":
+                    and not self.done("teardown") and not self._stays_cut() and stage != "teardown":
                 attempt("teardown", self.stage_teardown)
-            if not released():
+            # A removal that just failed is not tried twice: with a silent Docker that doubles the wait.
+            just_failed = stage == "release" and (self.state.get("environment_cleanup") or {}).get("status") == "failed"
+            if not released() and not just_failed:
                 attempt("release", self.stage_release)
             if not keep_workspace and self.state.get("paths"):
                 if cleanup["steps"]["stop_processes"]["status"] != "done":
@@ -1284,6 +1342,8 @@ class Run:
             if unknown:
                 raise ValueError(f"unknown stage(s) {unknown}; stages are {list(STAGES)}")
         if self._setup_cut() and self.status("prepare") in TERMINAL:
+            if stages and "teardown" in stages:
+                self.state["stages"].pop("teardown", None)  # asked for by name: repeat it, also when a signal cut it
             # Setup never runs twice in one attempt: only what is left of its cleanup is done.
             self._clean_up_unprepared(keep_workspace)
             if not cleanup_only(stages):
@@ -1300,6 +1360,9 @@ class Run:
                     self._cleanup_interrupted("prepare", keep_workspace=True)
                 else:
                     self._safe("archive")
+            return self.state
+        if not stages and self._container_owed():
+            self._remove_owed_container(keep_workspace)
             return self.state
         if stages:
             blocked = [s for s in stages if s in NOT_REDOABLE and self.status(s) in TERMINAL]
@@ -1345,11 +1408,15 @@ class Run:
             except Exception as exc:  # noqa: BLE001
                 self.mark(stage, "error", error=f"{type(exc).__name__}: {exc}", trace=traceback.format_exc()[-3000:])
                 self.log(f"[{self.run_id}] {stage} failed: {exc}")
+                if stage == "release":
+                    self._log_container()
                 if stage == "prepare":
                     self._clean_up_unprepared()
                     break
             except BaseException as exc:
                 try:
+                    if self._in_container():
+                        self.runner.hurry()  # someone waits for this run to end
                     # A parallel run stopped while this attempt prepared: the worker never started. Close
                     # prepare as interrupted, as a stop during prepare does (a rerun then runs no check
                     # and no report for a task that never ran), and tear down what setup made.
@@ -1367,6 +1434,7 @@ class Run:
                         self._cleanup_interrupted(stage, keep_workspace, prepared=unstarted)
                 except BaseException as cleanup_exc:
                     exc.add_note(f"AJX interruption cleanup also failed: {type(cleanup_exc).__name__}")
+                self._log_container()
                 raise
         return self.state
 
@@ -1378,7 +1446,8 @@ class Run:
         """Close an attempt whose prepare did not finish; a rerun repeats what is not confirmed yet."""
         steps = []
         if self._setup_cut() and (self.state.get("teardown") or {}).get("status") != "ok":
-            steps.append("teardown")
+            if not render.teardown_gone(self.state) and not self._teardown_cut():  # else they have nowhere to run
+                steps.append("teardown")
         elif self._setup_cut() and not self.done("teardown"):
             self.mark("teardown", "done")  # every command had passed; only what follows them was cut
         if self._setup_cut() and self.environment_profile and self.state.get("environment") \
@@ -1387,19 +1456,39 @@ class Run:
         if not keep_workspace and not self.done("archive"):
             steps.append("archive")
         for stage in steps:
-            try:
-                self._safe(stage)
-            except BaseException:
-                try:
-                    self.mark(stage, "interrupted", note="cleanup interrupted; a rerun repeats it")
-                finally:
-                    self._cleanup_interrupted(stage, keep_workspace)
-                raise
+            self._safe_or_stop(stage, keep_workspace)
         if keep_workspace and not self.done("archive"):
             try:
                 self._purge_credentials()  # a kept workspace never keeps copied credentials
             except RuntimeError as exc:
                 self.log(f"[{self.run_id}] {exc}")
+
+    def _safe_or_stop(self, stage, keep_workspace):
+        """_safe, and a signal takes the cleanup path of any other stage."""
+        try:
+            self._safe(stage)
+        except BaseException:
+            try:
+                if self._in_container():
+                    self.runner.hurry()
+                try:
+                    self.mark(stage, "interrupted", note="cleanup interrupted; a rerun repeats it")
+                finally:
+                    self._cleanup_interrupted(stage, keep_workspace)
+            finally:
+                self._log_container()
+            raise
+
+    def _remove_owed_container(self, keep_workspace):
+        """All a plain rerun does for an attempt whose container an interrupted run left behind: no
+        worker, no narration, no report."""
+        self.log(f"[{self.run_id}] an interrupted run did not confirm that its container is gone; this run only cleans up")
+        self._safe_or_stop("release", keep_workspace)
+        if not keep_workspace and self._released() and not self.done("archive"):
+            self._safe_or_stop("archive", keep_workspace)
+        self._log_container()
+        if self._released():
+            self.log(f"[{self.run_id}] to finish its report, run the same command again")
 
     def _safe(self, stage):
         try:
