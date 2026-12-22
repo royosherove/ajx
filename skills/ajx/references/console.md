@@ -228,18 +228,25 @@ not copied, so they are not part of the plan and do not count toward its limit o
   and add workers to the existing environments. To change anything else, switch to a fresh output
   folder first. While a run or command is in progress, the Plan tab is read only.
 - **Stop.** Stop sends SIGINT to `ajx run`. AJX stops the worker, runs task cleanup, releases the
-  environment and archives the evidence. When the worker already finished, the button reads
-  **Stop reporting**: stopping then leaves the report for **Finish the report**. A second Stop is
-  refused while cleanup runs. `ajx run` treats SIGTERM and SIGHUP the same way. The page cannot
-  stop a run with `parallel` above 1, because AJX would wait for every running attempt.
+  environment and archives the evidence. When the worker already finished, the button reads **Stop
+  reporting**: stopping then leaves the report for **Finish the report**. A second Stop is refused
+  while cleanup runs. `ajx run` treats SIGTERM and SIGHUP the same way. With `parallel` above 1,
+  Stop ends every running attempt at once, and attempts that wait for their turn do not start;
+  **Resume** runs them later. A `[[teardown]]` command that already runs when you press Stop can
+  be cut short. The page then says that the cleanup is not confirmed and, unless its container is
+  already removed, offers to run it again. Success checks that a stop cuts are not run again, and
+  an attempt stopped during setup never runs its worker.
 - **Restart.** While a run is in progress, **Restart** stops it the same way, waits for the
-  cleanup, then runs again here or in a fresh folder. Restart names the plan the Plan tab last
-  showed you, or the plan you last approved when that is still the plan on disk. When the plan changed since (your agent or an editor changed the trial file, the
-  task or the starting files), Restart is refused before anything is stopped: look at the Plan
-  tab, then restart. When the plan changes while the old run cleans up, the new attempt does not
-  start and the Live tab says why. When the setup check has warnings to
-  accept, the Restart box has its own box to tick first; while a run is on, the Plan tab shows
-  those warnings as a note with nothing to tick.
+  cleanup, then runs again here or in a fresh folder. **Restart here** also finishes the report of
+  each stopped attempt whose worker had started, which calls the worker's model and the reporter's
+  again. Like Stop, Restart can cut short a cleanup that already runs, and the new attempt then
+  starts without it. Restart names the plan the Plan tab last showed you, or the plan you last
+  approved when that is still the plan on disk. When the plan changed since (your agent or an
+  editor changed the trial file, the task or the starting files), Restart is refused before
+  anything is stopped: look at the Plan tab, then restart. When the plan changes while the old run
+  cleans up, the new attempt does not start and the Live tab says why. When the setup check has
+  warnings to accept, the Restart box has its own box to tick first; while a run is on, the Plan
+  tab shows those warnings as a note with nothing to tick.
 - **A worker that could not start.** When the worker exits with an error within two minutes
   without a single tool call, for example because the agent rejected the model name, the page,
   the journal and `since` say so and quote the error. Fix the cause, then use Run again.
