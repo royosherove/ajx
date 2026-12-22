@@ -233,7 +233,7 @@ def write_run_json(spec, cell, rep, run_dir, state, harness, auth, runner):
 TEARDOWN_PROBLEMS = {
     "auth_errors": "teardown printed credential or permission errors",
     "failed": "a teardown command failed or timed out",
-    "skipped": "teardown did not run (the workspace was missing)",
+    "skipped": "teardown did not run (the workspace was missing, or the worker was not confirmed stopped)",
     "unfinished": "teardown was interrupted before it finished",
 }
 
