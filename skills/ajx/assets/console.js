@@ -3131,7 +3131,7 @@
     const whole = s.process.job === "run", waiting = whole ? (s.output.unstarted || []).length : 0;
     const setup = whole ? at("prepare") : [], checks = at("verify"), cleaning = ((s.plan_model && s.plan_model.account || {}).teardown || []).length ? at("teardown") : [];
     const cut = [
-      setup.length ? `${setup.join(", ")}: still in setup. Its worker never starts, also not later.` : "",
+      setup.length ? `${setup.join(", ")}: still in setup. A stop in setup means the worker never starts, also not later.` : "",
       checks.length ? `${checks.join(", ")}: the success checks are running. Stopping now ends them for good, so there is no verdict.` : "",
       cleaning.length ? `${cleaning.join(", ")}: task cleanup is running. Stopping now can cut it short: what the task created may still exist then. If so, this page says it and offers to run the cleanup again.` : "",
     ].filter(Boolean);

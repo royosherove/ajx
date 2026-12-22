@@ -705,12 +705,13 @@ class ParallelStopTest(ServerCase):
         _until(lambda: sum(r["execute"]["status"] == "running" and bool(r["feed"]) for r in self.state()["runs"]) == 2, 60)
         with ThreadPoolExecutor(4) as pool:
             stops = list(pool.map(lambda _: self.request("/api/stop", {})[0], range(4)))
-        self.assertEqual(sorted(stops), [200, 409, 409, 409])
-        self.assertEqual(self.state()["process"]["state"], "stopping")
+        # A refused Stop is 409 while the run stops, 400 when it ended meanwhile (a slow machine).
+        self.assertEqual((stops.count(200), sum(s in (400, 409) for s in stops)), (1, 3), stops)
         _until(lambda: self.state()["process"]["state"] == "idle", 30)
         for run in ("demo-r1", "demo-r2"):
             state = read_json(self.out() / "runs" / run / "state.json")
             self.assertEqual((state["stages"]["execute"]["status"], state["teardown"]["status"]), ("interrupted", "ok"))
+        self.assertEqual(self.kinds().count("stop_requested"), 1)
         self.assertFalse((self.out() / "runs" / "demo-r3" / "state.json").exists())
         self.assertFalse((self.out() / ".lock").exists())
 

@@ -239,7 +239,7 @@ test("Stop is on for a run with several attempts at once, and its words follow w
   assert.equal(ui.stopWords(running({ "a-r1": "teardown" })).label, "Stop reporting", "no cleanup commands: nothing to cut");
   assert.equal(ui.stopWords(running({ "a-r1": "verify" })).label, "Stop", "checks are no reporting");
   assert.match(ui.stopWords(running({ "a-r1": "verify" })).ask, /ends them for good, so there is no verdict/);
-  assert.match(ui.stopWords(running({ "a-r1": "prepare" })).ask, /Its worker never starts/);
+  assert.match(ui.stopWords(running({ "a-r1": "prepare" })).ask, /the worker never starts/);
   assert.doesNotMatch(ui.stopWords(running({ "a-r1": "prepare" })).ask, /Finish the report/, "there will be no report");
   const recovery = running({ "a-r1": "teardown" }, ["a-r2"], ["rm made"]);
   recovery.process.job = "stages";

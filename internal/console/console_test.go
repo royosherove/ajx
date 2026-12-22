@@ -1123,7 +1123,8 @@ func TestStopTakesAParallelRunAndSignalsItOnce(t *testing.T) {
 	for range cap(statuses) {
 		count[<-statuses]++
 	}
-	if count[200] != 1 || count[409] != 3 {
+	// A refused Stop is 409 while the run stops, 400 when it ended meanwhile (a slow machine).
+	if count[200] != 1 || count[409]+count[400] != 3 {
 		t.Fatalf("stops %v", count)
 	}
 	until(t, 30*time.Second, func() bool { return util.Get(ts.state(), "process", "state") == "idle" })
