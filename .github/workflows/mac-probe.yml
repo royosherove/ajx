@@ -6,7 +6,7 @@ permissions:
 jobs:
   probe:
     runs-on: macos-15
-    timeout-minutes: 20
+    timeout-minutes: 45
     env:
       GOFLAGS: -mod=vendor
       GOPROXY: 'off'
@@ -23,6 +23,8 @@ jobs:
           python-version: '3.13'
       - name: Go tests
         run: go test -count=1 ./...
-      - name: Python tests of the changed code
+      - name: Python tests
         if: "!cancelled()"
-        run: python -I -m unittest discover -s skills/ajx/tests -p 'test_environments.py' && python -I -m unittest discover -s skills/ajx/tests -p 'test_ajx.py' -k octor
+        env:
+          AJX_TEST_LIMIT_SECONDS: '1080'
+        run: python -I -m unittest discover -s skills/ajx/tests -p 'test_*.py'
