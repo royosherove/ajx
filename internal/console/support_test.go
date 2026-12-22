@@ -331,7 +331,7 @@ func fakeRun(args []string) int {
 	for _, id := range plannedIDs(sp) {
 		order = append(order, id)
 	}
-	_ = util.WriteJSON(filepath.Join(out, "matrix-plan.json"), M{"order": order,
+	_ = util.WriteJSON(filepath.Join(out, "matrix-plan.json"), M{"order": order, "trial_file": trial, "trial_sha256": sp["sha256"],
 		"task_prompt_sha256": util.Get(sp, "task", "prompt_sha256"), "cells_contract": runner.CellsContract(sp),
 		"task_inputs": runner.TaskInputs(sp)})
 	only := flagValue(args, "--cells")
@@ -421,7 +421,8 @@ func fakeRun(args []string) int {
 		mark("render", "done")
 		mark("archive", "done")
 	}
-	_ = os.WriteFile(filepath.Join(out, "index.html"), []byte("<p>index</p>"), 0o644)
+	_ = os.WriteFile(filepath.Join(out, "index.html"), []byte("<!doctype html>\n<html lang=\"en\">"+
+		`<a class="brand" href="index.html">AJX<small>Agent Journey Experience</small></a>`), 0o644)
 	return 0
 }
 

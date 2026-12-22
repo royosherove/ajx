@@ -60,6 +60,21 @@ func NewRun(sp, cell M, rep int, log func(string)) (*Run, error) {
 
 // loadRun also supports input validation without creating directories,
 // constructing plugins, or persisting a legacy fingerprint upgrade.
+// stateMissing refuses a nonempty attempt folder without state.json. A missing
+// state file is not permission to replay a partially recorded attempt, or to
+// write over files ajx did not make. Asked before anything is created.
+func stateMissing(dir, id string) error {
+	if entries, err := os.ReadDir(dir); err == nil && len(entries) > 0 {
+		if _, err := os.Stat(filepath.Join(dir, "state.json")); errors.Is(err, os.ErrNotExist) {
+			return spec.Errorf("%s: state.json is missing from a nonempty run directory; "+
+				"preserve this evidence and use a new output directory", id)
+		}
+	} else if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	return nil
+}
+
 func loadRun(sp, cell M, rep int, log func(string), readOnly bool) (*Run, error) {
 	if log == nil {
 		log = func(m string) { fmt.Println(m) }
@@ -68,14 +83,7 @@ func loadRun(sp, cell M, rep int, log func(string), readOnly bool) (*Run, error)
 	r.RunID = fmt.Sprintf("%s-r%d", util.Str(cell["id"]), rep)
 	r.OutDir = util.S(util.Get(sp, "trial", "output_dir"))
 	r.RunDir = filepath.Join(r.OutDir, "runs", r.RunID)
-	// A missing state file is not permission to replay a partially recorded
-	// attempt. Inspect before creating anything or replacing its evidence.
-	if entries, err := os.ReadDir(r.RunDir); err == nil && len(entries) > 0 {
-		if _, err := os.Stat(filepath.Join(r.RunDir, "state.json")); errors.Is(err, os.ErrNotExist) {
-			return nil, spec.Errorf("%s: state.json is missing from a nonempty run directory; "+
-				"preserve this evidence and use a new output directory", r.RunID)
-		}
-	} else if err != nil && !errors.Is(err, os.ErrNotExist) {
+	if err := stateMissing(r.RunDir, r.RunID); err != nil {
 		return nil, err
 	}
 	if !readOnly {
@@ -912,7 +920,28 @@ func runCheck(plug plugin.Check, check M, ctx *plugin.Ctx) (res M, err error) {
 	return plug.Run(check, ctx)
 }
 
+// teardownSettled: the cleanup is confirmed and the environment it ran in is
+// released and archived. Its commands cannot be repeated, and trying would turn
+// a confirmed cleanup into a failed one. Host commands can be repeated.
+func (r *Run) teardownSettled() bool {
+	if r.EnvironmentProfile == nil || util.S(util.Get(r.State, "teardown", "status")) != "ok" ||
+		!cleanupConfirmed(r.State) || !r.done("archive") {
+		return false
+	}
+	commands := util.Maps(r.Spec["teardown"])
+	for _, cmd := range commands {
+		if util.S(cmd["location"]) == "environment" {
+			return true
+		}
+	}
+	return len(commands) == 0
+}
+
 func (r *Run) stageTeardown() error {
+	if r.teardownSettled() {
+		r.Log(fmt.Sprintf("[%s] teardown is confirmed and its environment is released; nothing is repeated", r.RunID))
+		return nil
+	}
 	results := []M{}
 	teardown := util.Maps(r.Spec["teardown"])
 	retry := "teardown,render"

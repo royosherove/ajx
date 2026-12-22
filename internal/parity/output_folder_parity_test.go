@@ -1,0 +1,168 @@
+package parity
+
+import (
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+// outTrial points a demo copy's output folder at <dir>/out.
+func outTrial(t *testing.T, dir string, more ...string) {
+	t.Helper()
+	trial := filepath.Join(dir, "trial.toml")
+	text, err := os.ReadFile(trial)
+	if err != nil {
+		t.Fatal(err)
+	}
+	put(t, trial, strings.Replace(string(text), "[trial]", "[trial]\noutput_dir = \"out\"\n"+strings.Join(more, "\n"), 1))
+}
+
+func put(t *testing.T, path, text string) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(text), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// doctor names what the run would refuse in the output folder, in the run's
+// own words, and is not READY. Nothing in the folder changes.
+func TestParityDoctorSaysWhatTheRunWouldRefuse(t *testing.T) {
+	for _, held := range []string{"index.html", "synthesis", "runs/demo-r1/report.html"} {
+		base, py, gov, dirs := demoCopies(t, func(base, dir string) {
+			outTrial(t, dir)
+			if held == "synthesis" { // a link out of the output folder
+				put(t, filepath.Join(dir, "other", "synthesize.raw.jsonl"), "mine\n")
+				put(t, filepath.Join(dir, "out", "notes.txt"), "mine\n")
+				if err := os.Symlink("../other", filepath.Join(dir, "out", held)); err != nil {
+					t.Fatal(err)
+				}
+				return
+			}
+			put(t, filepath.Join(dir, "out", held), "mine\n")
+		})
+		var runs [2]result
+		for i, which := range []string{"py", "go"} {
+			dir := []string{py, gov}[i]
+			trial := filepath.Join(dir, "trial.toml")
+			before := strings.Join(listFiles(t, filepath.Join(dir, "out")), "\n")
+			runs[i] = runCLI(t, which, base, "run", trial, "--no-synthesis")
+			refused, ok := strings.CutPrefix(strings.TrimSpace(runs[i].stderr), "trial file error: ")
+			if runs[i].code != 2 || !ok {
+				t.Errorf("%s: %s run exit %d\n%s", held, which, runs[i].code, runs[i].stderr)
+			}
+			for _, args := range [][]string{{"doctor", trial}, {"doctor", trial, "--offline"}} {
+				r := runCLI(t, which, base, args...)
+				if r.code != 1 || !strings.Contains(r.stdout, "    FAILED trial.output_dir: "+refused+"\n") || !strings.Contains(r.stdout, "\nNOT READY") {
+					t.Errorf("%s: %s %v exit %d; want the words %q\n%s", held, which, args, r.code, refused, r.stdout)
+				}
+			}
+			diff(t, held+": "+which+" files", before, strings.Join(listFiles(t, filepath.Join(dir, "out")), "\n"))
+			if held != "synthesis" {
+				if got, _ := os.ReadFile(filepath.Join(dir, "out", held)); string(got) != "mine\n" {
+					t.Errorf("%s: %s left %q", held, which, got)
+				}
+			}
+		}
+		same(t, held, runs[0], runs[1], dirs)
+	}
+}
+
+// ajx writes its JSON files through a temporary file beside them. A person's
+// file or link under that name is neither written over nor followed.
+func TestParityTemporaryNamesOfThePersonAreKept(t *testing.T) {
+	base, py, gov, _ := demoCopies(t, func(base, dir string) {
+		outTrial(t, dir)
+		put(t, filepath.Join(dir, "out", "matrix-plan.json.tmp"), "mine\n")
+		put(t, filepath.Join(dir, "keep.txt"), "mine\n")
+		if err := os.Symlink("../keep.txt", filepath.Join(dir, "out", "matrix.json.tmp")); err != nil {
+			t.Fatal(err)
+		}
+	})
+	for i, which := range []string{"py", "go"} {
+		dir := []string{py, gov}[i]
+		for range 2 {
+			if r := runCLI(t, which, base, "run", filepath.Join(dir, "trial.toml"), "--no-synthesis"); r.code != 0 {
+				t.Errorf("%s: exit %d\n%s", which, r.code, r.stderr)
+			}
+		}
+		for _, name := range []string{"keep.txt", "out/matrix-plan.json.tmp", "out/matrix.json.tmp"} {
+			if got, _ := os.ReadFile(filepath.Join(dir, name)); string(got) != "mine\n" {
+				t.Errorf("%s: %s holds %.60q", which, name, got)
+			}
+		}
+		var top []string
+		entries, _ := os.ReadDir(filepath.Join(dir, "out"))
+		for _, e := range entries {
+			top = append(top, e.Name())
+		}
+		if got := strings.Join(top, " "); got != "index.html matrix-plan.json matrix-plan.json.tmp matrix.json matrix.json.tmp matrix.md runs task-prompt.md" {
+			t.Errorf("%s: the folder holds %s", which, got)
+		}
+	}
+}
+
+// A finished attempt with an environment profile: its environment is released
+// and its workspace archived. Asking for the cleanup again leaves a confirmed
+// cleanup confirmed, whichever CLI made the attempt; a cleanup that failed
+// stays failed, with a record of why it could not be repeated.
+func TestParityCleanupAgainAfterAFinishedProfileRun(t *testing.T) {
+	const profile = `
+[environments.dev]
+backend = "local"
+[auth.none]
+type = "env"
+isolates_config = true
+[adapters.sh1]
+version = ["true"]
+execute = ["/bin/sh", "-c", "true"]
+`
+	for name, c := range map[string]struct{ teardown, want string }{
+		"no command":   {"", "ok"},
+		"passed":       {"[[teardown]]\nrun = \"echo cleaned\"\n", "ok"},
+		"failed":       {"[[teardown]]\nrun = \"exit 3\"\n", "failed"},
+		"on the host":  {"[[teardown]]\nrun = \"true\"\nlocation = \"host\"\n", "ok"},
+		"with version": {"", "ok"},
+	} {
+		base, py, gov, _ := demoCopies(t, func(base, dir string) {
+			extra := ""
+			if name == "with version" {
+				extra = "product_version_cmd = \"echo 1\""
+			}
+			outTrial(t, dir, extra)
+			trial := filepath.Join(dir, "trial.toml")
+			text, _ := os.ReadFile(trial)
+			head, _, ok := strings.Cut(string(text), "[[cells]]")
+			if !ok {
+				t.Fatal("no cells in the demo trial")
+			}
+			put(t, trial, head+"[[cells]]\nid = \"demo\"\nharness = \"sh1\"\nenvironment = \"dev\"\nauth = \"none\"\n"+c.teardown+profile)
+		})
+		for i, maker := range []string{"py", "go"} {
+			dir := []string{py, gov}[i]
+			trial, state := filepath.Join(dir, "trial.toml"), filepath.Join(dir, "out", "runs", "demo-r1", "state.json")
+			runCLI(t, maker, base, "run", trial, "--no-synthesis")
+			status := func() (string, string) {
+				st := readJSON(state)
+				teardown, _ := st["teardown"].(map[string]any)
+				stages, _ := st["stages"].(map[string]any)
+				stage, _ := stages["teardown"].(map[string]any)
+				a, _ := teardown["status"].(string)
+				b, _ := stage["status"].(string)
+				return a, b
+			}
+			if a, b := status(); a != c.want || b != "done" {
+				t.Fatalf("%s: %s made teardown %s, stage %s", name, maker, a, b)
+			}
+			for _, which := range []string{"py", "go"} {
+				r := runCLI(t, which, base, "run", trial, "--stages", "teardown,release")
+				if a, b := status(); a != c.want || b != "done" {
+					t.Errorf("%s: made by %s, cleaned again by %s: teardown %s, stage %s\n%s%s", name, maker, which, a, b, r.stdout, r.stderr)
+				}
+			}
+		}
+	}
+}

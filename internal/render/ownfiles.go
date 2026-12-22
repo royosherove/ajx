@@ -1,6 +1,7 @@
 package render
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -80,19 +81,52 @@ func ownClusters(data []byte) bool {
 	return clusters && util.Map(m["reporter"]) != nil
 }
 
+// ownCapture knows a harness call's output as ajx saves it: each line with its arrival time.
+func ownCapture(data []byte) bool {
+	line, _, _ := bytes.Cut(bytes.TrimSpace(data), []byte("\n"))
+	m := jsonMap(line)
+	_, text := m["line"].(string)
+	return len(m) == 2 && text && util.S(m["at"]) != ""
+}
+
+// foreignSynthesis is what the reporter call for the synthesis would write
+// over or through in out, and ajx did not make.
+func foreignSynthesis(out string) []string {
+	dir := filepath.Join(out, "synthesis")
+	for _, folder := range []string{dir, filepath.Join(dir, "synthesize.reporter")} {
+		if info, err := os.Lstat(folder); err == nil && !info.IsDir() {
+			return []string{folder} // a link leads out of the output folder
+		}
+	}
+	var found []string
+	if path := filepath.Join(dir, "clusters.json"); Foreign(path, ownClusters) {
+		found = append(found, path)
+	}
+	capture := filepath.Join(dir, "synthesize.raw.jsonl")
+	_, err := os.Lstat(capture)
+	own := err == nil && !Foreign(capture, ownCapture)
+	if err == nil && !own {
+		found = append(found, capture)
+	}
+	// The error text has no mark of its own: it is ajx's when the capture beside it is.
+	if path := filepath.Join(dir, "synthesize.stderr.txt"); Foreign(path, func([]byte) bool { return own }) {
+		found = append(found, path)
+	}
+	return found
+}
+
 // foreignReports are the matrix report files in out that ajx did not write.
 func foreignReports(out string) []string {
 	var found []string
 	for _, f := range []struct {
 		name string
 		own  func([]byte) bool
-	}{{"index.html", ownIndex}, {"matrix.md", ownMatrixMD}, {"matrix.json", ownMatrixJSON},
-		{filepath.Join("synthesis", "clusters.json"), ownClusters}} {
+	}{{"index.html", ownIndex}, {"matrix.md", ownMatrixMD}, {"matrix.json", ownMatrixJSON}} {
 		if path := filepath.Join(out, f.name); Foreign(path, f.own) {
 			found = append(found, path)
 		}
 	}
-	return found
+	return append(found, foreignSynthesis(out)...)
 }
 
 // ForeignFiles are the files in out that a run would replace and ajx did not

@@ -7,6 +7,7 @@ import json
 import math
 import os
 import re
+import secrets
 import select
 import signal
 import subprocess
@@ -67,9 +68,23 @@ def read_json(path, default=None):
 def write_json(path, data):
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
+    text = json.dumps(data, indent=2, ensure_ascii=False) + "\n"
+    # Always a new file: what already holds the name <path>.tmp, a person's file or a link, is neither
+    # written over nor followed.
     tmp = path.with_suffix(path.suffix + ".tmp")
-    tmp.write_text(json.dumps(data, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
-    tmp.replace(path)
+    while True:
+        try:
+            handle = tmp.open("x", encoding="utf-8")
+            break
+        except FileExistsError:
+            tmp = path.with_suffix(f"{path.suffix}.{secrets.token_hex(4)}.tmp")
+    try:
+        with handle:
+            handle.write(text)
+        tmp.replace(path)
+    except BaseException:
+        tmp.unlink(missing_ok=True)
+        raise
 
 
 def read_jsonl(path):

@@ -90,6 +90,9 @@ func preflightStart(trial string, plan *string) (M, string, error) {
 	if blocked := outputView(sp, out, runViews(sp, out, 0)); blocked["blocker"] != nil {
 		return nil, "", Errorf("%s", py(blocked["blocker"]))
 	}
+	if err := runner.OutputError(sp); err != nil {
+		return nil, "", Errorf("%s", err.Error())
+	}
 	return sp, current, nil
 }
 
@@ -111,7 +114,7 @@ func start(trial string, o StartOpts, plan *string, again string, launched onLau
 	cmd, entry, err := startInner(trial, o, plan, again)
 	if err != nil {
 		if _, ok := asConsoleError(err); ok {
-			record(trial, o.Actor, "start_blocked", M{"reason": clip(err.Error(), 300)})
+			record(trial, o.Actor, "start_blocked", M{"reason": clip(err.Error(), 1000)})
 		}
 		return nil, err
 	}
@@ -195,7 +198,7 @@ func runAgain(trial string, o AgainOpts, plan *string, launched onLaunch) (M, er
 	if err != nil {
 		// A new attempt that was asked for and did not start leaves a line, as a refused Start does.
 		if _, ok := asConsoleError(err); ok {
-			record(trial, o.Actor, "start_blocked", M{"reason": clip(err.Error(), 300)})
+			record(trial, o.Actor, "start_blocked", M{"reason": clip(err.Error(), 1000)})
 		}
 		return nil, err
 	}

@@ -280,7 +280,9 @@ preflight with `allow_auth_errors` aside). With Bedrock selected and no `aws`
 on `PATH` the model sign-in is not asked and shows as `n/a`. The reporter's sign-in is checked like a
 cell's; the model sign-in of a cell with an environment profile is not
 checked by `doctor`. `trial.workspace_root` and `trial.output_dir`
-must be folders a run can write to (also with `--offline`). Only the Go CLI
+must be folders a run can write to (also with `--offline`), and `doctor` names
+what a run would refuse in the output folder: a file AJX did not write under a
+name it writes, or an attempt's folder without its `state.json`. Only the Go CLI
 checks its coordinator and names Python plugins it cannot load.
 `doctor --offline` checks configuration only. It runs no sign-in, model or task
 identity, preflight or container-engine command, prints one `SKIPPED (--offline)`

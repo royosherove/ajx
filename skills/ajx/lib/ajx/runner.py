@@ -711,7 +711,7 @@ class Run:
             return None
         try:
             res = context_shell(cmd, ctx, timeout=60, location="environment")
-        except RuntimeError as exc:
+        except (RuntimeError, ValueError) as exc:
             return f"unavailable ({type(exc).__name__})"
         text = (res["stdout"] or res["stderr"]).strip()
         return text.splitlines()[0][:160] if res["exit_code"] == 0 and text else f"unavailable (exit {res['exit_code']})"
@@ -801,7 +801,12 @@ class Run:
             # the record of an earlier attempt is replaced only once this one really starts
             write_json(self.run_dir / "teardown.json", results)
             for cmd in self.spec["teardown"]:
-                res = self._command(cmd, ctx)
+                try:
+                    res = self._command(cmd, ctx)
+                except ValueError as exc:  # the environment refuses the attempt's paths, as once it is archived
+                    at = now()
+                    res = {"cmd": cmd["run"], "exit_code": None, "timed_out": False, "started_at": at, "stopped_at": at,
+                           "stdout": "", "stderr": f"ValueError: {exc}", "location": "environment"}
                 results.append({**{k: res[k] for k in ("cmd", "exit_code", "timed_out", "started_at", "stopped_at",
                                                         "stdout", "stderr", "location")},
                                 "auth_errors": [] if cmd.get("allow_auth_errors")
@@ -809,7 +814,18 @@ class Run:
                 write_json(self.run_dir / "teardown.json", results)  # each finished command is on record
         return ran
 
+    def _teardown_settled(self):
+        """The cleanup is confirmed and the environment it ran in is released and archived: its commands cannot
+        be repeated, and trying would turn a confirmed cleanup into a failed one. Host commands can be."""
+        commands = self.spec["teardown"]
+        return (bool(self.environment_profile) and (self.state.get("teardown") or {}).get("status") == "ok"
+                and (self.state.get("environment_cleanup") or {}).get("confirmed") is True and self.done("archive")
+                and (not commands or any(c.get("location") == "environment" for c in commands)))
+
     def stage_teardown(self):
+        if self._teardown_settled():
+            self.log(f"[{self.run_id}] teardown is confirmed and its environment is released; nothing is repeated")
+            return
         ctx = self.ctx()
         results = []
         retry = "teardown,release,render,archive" if self.environment_profile else "teardown,render"
@@ -850,7 +866,7 @@ class Run:
         if self.environment_profile:
             try:
                 env["harness_version_after"] = self._harness_facts(ctx, refresh=True)["version_before"]
-            except RuntimeError:
+            except (RuntimeError, ValueError):
                 env["harness_version_after"] = None
         else:
             env["harness_version_after"] = self.harness.version()
@@ -1377,6 +1393,28 @@ def _go_parallel(runs, parallel, stages, keep_workspace):
         future.result()
 
 
+def refuse_output(spec, plan=None):
+    """Raise SpecError when a run would refuse the output folder for what it holds: a file ajx did not write
+    under a name it writes, or an attempt's folder without its state. Reads only. doctor and the console ask
+    it for the whole trial, so that they say it before a start."""
+    out = Path(spec["trial"]["output_dir"])
+    found = render.foreign_files(out, spec["task"]["prompt_sha256"])
+    if found:
+        raise render.ForeignFileError(found)
+    for cell, rep in specmod.run_plan(spec) if plan is None else plan:
+        run_id = f"{cell['id']}-r{rep}"
+        folder = out / "runs" / run_id
+        try:
+            held = any(folder.iterdir())
+        except FileNotFoundError:
+            continue
+        except OSError as exc:
+            raise specmod.SpecError(f"cannot read {folder}: {exc.strerror or exc}") from None
+        if held and not (folder / "state.json").exists():
+            raise specmod.SpecError(f"{run_id}: state.json is missing from a nonempty run directory; "
+                                    "preserve this evidence and use a new output directory")
+
+
 def run_matrix(spec, only_cells=None, stages=None, keep_workspace=False, log=print, dry_run=False, synthesize=True,
                only_runs=None):
     recovery = bool(spec.get("_cleanup_only"))
@@ -1404,10 +1442,8 @@ def run_matrix(spec, only_cells=None, stages=None, keep_workspace=False, log=pri
     parallel = int(spec["trial"]["parallel"])
     lock = acquire_lock(out)
     try:
-        # Cleanup of recorded attempts is not held up by a report file.
-        found = [] if recovery else render.foreign_files(out, spec["task"]["prompt_sha256"])
-        if found:
-            raise render.ForeignFileError(found)
+        if not recovery:   # cleanup of recorded attempts is not held up by a report file
+            refuse_output(spec, plan)
         meta = read_json(out / "matrix-plan.json", {}) or {}
         profiles = {"schema_version": 1, "environments": spec.get("environments", {}),
                     "agent_configurations": spec.get("agent_configurations", {})}

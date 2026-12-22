@@ -96,9 +96,10 @@ func inspectMatrix(sp M, o MatrixOpts) (*matrixInspection, error) {
 		}
 	}
 	parallel := util.Int(trial["parallel"], 1)
-	// Cleanup of recorded attempts is not held up by a report file.
-	if found := render.ForeignFiles(out, util.S(util.Get(sp, "task", "prompt_sha256"))); !recovery && len(found) > 0 {
-		return nil, &render.ForeignError{Paths: found}
+	if !recovery { // cleanup of recorded attempts is not held up by a report file
+		if err := outputError(sp, plan); err != nil {
+			return nil, err
+		}
 	}
 	metaV, err := ReadJSON(filepath.Join(out, "matrix-plan.json"), nil)
 	if err != nil {
@@ -173,6 +174,32 @@ func inspectMatrix(sp M, o MatrixOpts) (*matrixInspection, error) {
 	}
 	return &matrixInspection{trial: trial, meta: meta, profiles: profiles,
 		out: out, plan: plan, parallel: parallel, recovery: recovery}, nil
+}
+
+// OutputError is why a run of the whole trial would refuse its output folder
+// for what it holds: a file ajx did not write under a name it writes, or an
+// attempt's folder without its state. nil: it would not. It reads only.
+// doctor and the console ask it, so that they say it before a start.
+func OutputError(sp M) error {
+	plan, err := spec.RunPlan(sp, nil)
+	if err != nil {
+		return err
+	}
+	return outputError(sp, plan)
+}
+
+func outputError(sp M, plan []spec.PlanItem) error {
+	out := util.S(util.Get(sp, "trial", "output_dir"))
+	if found := render.ForeignFiles(out, util.S(util.Get(sp, "task", "prompt_sha256"))); len(found) > 0 {
+		return &render.ForeignError{Paths: found}
+	}
+	for _, it := range plan {
+		id := fmt.Sprintf("%s-r%d", util.Str(it.Cell["id"]), it.Rep)
+		if err := stateMissing(filepath.Join(out, "runs", id), id); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func runMatrixLocked(ctx context.Context, sp M, o MatrixOpts) (M, error) {

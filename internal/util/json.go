@@ -5,9 +5,11 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"io/fs"
 	"math"
+	"math/rand/v2"
 	"os"
 	"path/filepath"
 	"sort"
@@ -219,16 +221,30 @@ func WriteJSON(path string, data any) error {
 	return WriteFileAtomic(path, out, 0o644)
 }
 
-// WriteFileAtomic writes via a sibling temporary file and rename.
+// WriteFileAtomic writes via a sibling temporary file and rename. The temporary
+// file is always a new one: what already holds the name <path>.tmp, a person's
+// file or a link, is neither written over nor followed.
 func WriteFileAtomic(path string, data []byte, mode os.FileMode) error {
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return err
 	}
 	tmp := path + ".tmp"
-	if err := os.WriteFile(tmp, data, mode); err != nil {
+	f, err := os.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_EXCL, mode)
+	for i := 0; errors.Is(err, os.ErrExist) && i < 100; i++ {
+		tmp = fmt.Sprintf("%s.%08x.tmp", path, rand.Uint32())
+		f, err = os.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_EXCL, mode)
+	}
+	if err != nil {
 		return err
 	}
-	return os.Rename(tmp, path)
+	_, err = f.Write(data)
+	if err = errors.Join(err, f.Close()); err == nil {
+		err = os.Rename(tmp, path)
+	}
+	if err != nil {
+		os.Remove(tmp)
+	}
+	return err
 }
 
 // ReadJSONL reads a JSON-lines file; unparsable lines become {"_unparsed": line}.

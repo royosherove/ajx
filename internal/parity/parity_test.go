@@ -883,7 +883,8 @@ func TestParityOutputFolderThatHoldsThePrompt(t *testing.T) {
 // anything starts, name each file, and leave it (and what a link leads to) as it
 // is. What either CLI wrote earlier is replaced as before.
 func TestParityRunKeepsFilesAjxDidNotWrite(t *testing.T) {
-	for _, name := range []string{"task-prompt.md", "matrix-plan.json", "index.html", "matrix.md", "matrix.json", "synthesis/clusters.json"} {
+	for _, name := range []string{"task-prompt.md", "matrix-plan.json", "index.html", "matrix.md", "matrix.json", "synthesis/clusters.json",
+		"synthesis/synthesize.raw.jsonl", "synthesis/synthesize.stderr.txt"} {
 		for _, kind := range []string{"file", "link", "dangling link", "hard link"} {
 			base, py, gov, dirs := demoCopies(t, func(base, dir string) {
 				trial := filepath.Join(dir, "trial.toml")

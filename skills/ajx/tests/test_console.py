@@ -391,6 +391,27 @@ class SnapshotTest(DemoCase):
         with self.assertRaisesRegex(console.ConsoleError, "different task prompt"):
             console.preflight_start(self.trial, self.plan())
 
+    def test_a_refused_start_is_not_a_finished_run(self):
+        why = "ajx did not write /o/index.html and will not replace it: use another output folder or file path, or move it away"
+        logs = console.state_dir(self.trial) / "logs"
+        logs.mkdir(parents=True, exist_ok=True)
+        touched = "[10:00:00] [demo-r1] stage prepare: running\n"
+        for log, code, want in (
+                (f"trial file error: {why}\n", None, f"did not start: {why}"),
+                (f"trial file error: {why}\n", 2, f"did not start: {why}"),
+                ("Traceback (most recent call last):\n  File x\nOSError: no room\n", None, "did not start: OSError: no room"),
+                (touched + "x\n" * 20000 + f"trial file error: {why}\n", 2, f"ended with an error: {why}"),
+                (touched + "all ok\n", None, "finished"), ("", None, "finished"),
+                (touched + "ajx: interrupted. Captured evidence is kept\n", 130, "was stopped; the evidence so far is kept")):
+            (logs / "r.log").write_text(log)
+            self.assertEqual(console._job_summary(self.trial, "run", code, "r.log"), want)
+        page = self.out() / "index.html"
+        page.parent.mkdir(parents=True, exist_ok=True)
+        page.write_text("mine")
+        with self.assertRaisesRegex(console.ConsoleError, "ajx did not write .*index.html"):   # before anything is launched
+            console.start(self.trial, actor="user", via="page", plan=self.plan())
+        self.assertFalse([e for e in console.read_entries(self.trial)[0] if e["kind"] in ("job_started", "check_started")])
+
     def test_changed_checks_or_unrecorded_inputs_block_the_output_folder(self):
         """The runner refuses such a folder, so the console must not offer or start an attempt in it."""
         self._state({"prepare": "done", "execute": "done", "render": "done"})

@@ -2,6 +2,7 @@
 
 import html
 import json
+import os
 import re
 import stat
 import statistics
@@ -562,10 +563,34 @@ def _own_clusters(data):
     return isinstance(value.get("clusters"), list) and isinstance(value.get("reporter"), dict)
 
 
+def _own_capture(data):
+    """A harness call's output as ajx saves it: each line with its arrival time."""
+    value = _json_map(data.strip().split(b"\n", 1)[0])
+    return len(value) == 2 and isinstance(value.get("line"), str) and isinstance(value.get("at"), str) and value["at"] != ""
+
+
+def _foreign_synthesis(out):
+    """What the reporter call for the synthesis would write over or through in out, and ajx did not make."""
+    folder = out / "synthesis"
+    for path in (folder, folder / "synthesize.reporter"):
+        if path.is_symlink() or (path.exists() and not path.is_dir()):
+            return [path]   # a link leads out of the output folder
+    found, capture = [], folder / "synthesize.raw.jsonl"
+    if _foreign(folder / "clusters.json", _own_clusters):
+        found.append(folder / "clusters.json")
+    own = os.path.lexists(capture) and not _foreign(capture, _own_capture)
+    if os.path.lexists(capture) and not own:
+        found.append(capture)
+    # The error text has no mark of its own: it is ajx's when the capture beside it is.
+    if _foreign(folder / "synthesize.stderr.txt", lambda data: own):
+        found.append(folder / "synthesize.stderr.txt")
+    return found
+
+
 def _foreign_reports(out):
     return [out / name for name, own in (("index.html", _own_index), ("matrix.md", _own_matrix_md),
-                                         ("matrix.json", _own_matrix_json), ("synthesis/clusters.json", _own_clusters))
-            if _foreign(out / name, own)]
+                                         ("matrix.json", _own_matrix_json))
+            if _foreign(out / name, own)] + _foreign_synthesis(out)
 
 
 def foreign_files(out, prompt_sha):
