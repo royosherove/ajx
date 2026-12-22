@@ -211,21 +211,23 @@ def _run_owned(argv, cwd, out_path, err_path, timeout, env, stdin_data, grace, r
         cap.start()
         timed_out = False
         try:
-            while not (done := worker.result()):
-                check()
-                if time.monotonic() >= end:
-                    timed_out = True
-                    break
-                time.sleep(0.02)
-        except BaseException as stopped:
             try:
-                worker.stop()
-            except worker_owner.WorkerStopError as exc:  # the stop itself must not be lost; the runner tries again
-                stopped.add_note(str(exc))
-            raise
-        if timed_out:
-            worker.stop(worker_owner.LIMIT_ASK_SECONDS)
-        cap.reader.join(grace)  # a server left for the checks can hold the output open
+                while not (done := worker.result()):
+                    check()
+                    if time.monotonic() >= end:
+                        timed_out = True
+                        break
+                    time.sleep(0.02)
+            except BaseException as stopped:
+                try:
+                    worker.stop()
+                except worker_owner.WorkerStopError as exc:  # the stop itself must not be lost; the runner tries again
+                    stopped.add_note(str(exc))
+                raise
+            if timed_out:
+                worker.stop(worker_owner.LIMIT_ASK_SECONDS)
+        finally:  # after a stop too: what the worker wrote before can still be in the pipe
+            cap.reader.join(grace)  # not without end: a server left for the checks can hold the output open
     return {"exit_code": -signal.SIGKILL if timed_out else done["exit_code"], "timed_out": timed_out,
             "pid": worker.pid, "worker_pid": worker.worker_pid, "process_record": str(record),
             "started_at": started if timed_out else done["started_at"],
@@ -291,6 +293,7 @@ class _capture:
     def __init__(self, out_path, err_path, stdin_data):
         self.out_path, self.err_path, self.stdin_data = Path(out_path), Path(err_path), stdin_data
         self.over = threading.Event()   # the stage ended: record nothing more, feed nothing more
+        self.rest = ""                  # the start of a line that has no end yet
         self.recording = threading.Lock()
 
     def __enter__(self):
@@ -320,6 +323,8 @@ class _capture:
 
     def __exit__(self, *_):
         with self.recording:
+            if self.rest:  # a left process holds the pipe open, so the reader never saw the end
+                self._record(self.rest)
             self.over.set()
         if not self.reader.ident:  # the launch failed
             self._close_worker_ends()
@@ -347,15 +352,14 @@ class _capture:
             os.close(self.feed_fd)
 
     def _record(self, text):
-        with self.recording:
-            if not self.over.is_set():
-                self.out.write(json.dumps({"at": now(), "line": text}) + "\n")
-                self.out.flush()
+        """The caller holds `recording`."""
+        if not self.over.is_set():
+            self.out.write(json.dumps({"at": now(), "line": text}) + "\n")
+            self.out.flush()
 
     def _read(self):
         # The same text rules as a text-mode pipe: UTF-8 with replacement, any newline form.
         decoder = io.IncrementalNewlineDecoder(codecs.getincrementaldecoder("utf-8")("replace"), translate=True)
-        rest = ""
         try:
             while True:
                 try:
@@ -364,12 +368,14 @@ class _capture:
                     continue
                 except OSError:
                     break
-                *lines, rest = (rest + decoder.decode(chunk, final=not chunk)).split("\n")
-                for line in lines:
-                    self._record(line)
+                with self.recording:
+                    *lines, self.rest = (self.rest + decoder.decode(chunk, final=not chunk)).split("\n")
+                    for line in lines:
+                        self._record(line)
+                    if self.rest and not chunk:
+                        self._record(self.rest)
+                        self.rest = ""
                 if not chunk:
-                    if rest:
-                        self._record(rest)
                     break
         finally:
             os.close(self.read_fd)

@@ -938,6 +938,7 @@ func runRecordedStreaming(ctx context.Context, path string, argv []string, cwd, 
 		go func() { _, _ = io.WriteString(stdin, *o.StdinData); _ = stdin.Close() }()
 	}
 	var proc processResult
+	var stopErr error
 	interrupted, timedOut := false, false
 	for {
 		if err := readProcessJSON(filepath.Join(dir, "result.json"), &proc); err == nil {
@@ -965,9 +966,7 @@ func runRecordedStreaming(ctx context.Context, path string, argv []string, cwd, 
 		if timedOut {
 			ask = familyAskAtLimit
 		}
-		if err := stopRecordedProcess(path, ask); err != nil {
-			return result, err
-		}
+		stopErr = stopRecordedProcess(path, ask)
 	}
 	if o.Grace <= 0 {
 		o.Grace = 3 * time.Second
@@ -978,6 +977,9 @@ func runRecordedStreaming(ctx context.Context, path string, argv []string, cwd, 
 	}
 	pr.Close()
 	<-readerDone // do not race capture writes with closing the output file
+	if stopErr != nil {
+		return result, stopErr
+	}
 	result = M{"pid": int64(rec.PID), "worker_pid": int64(proc.PID), "exit_code": int64(proc.ExitCode), "timed_out": timedOut, "started_at": proc.StartedAt, "stopped_at": proc.StoppedAt, "process_record": path}
 	if interrupted || timedOut {
 		result["exit_code"] = int64(-int(syscall.SIGKILL))

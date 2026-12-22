@@ -187,6 +187,59 @@ func TestRecordedStreamingTimeoutAndCancellationStopDescendants(t *testing.T) {
 	}
 }
 
+func TestRecordedStreamingKeepsWhatWasWrittenBeforeAStop(t *testing.T) {
+	for _, how := range []string{"timeout", "cancel", "failed stop"} {
+		t.Run(how, func(t *testing.T) {
+			root, record, opts := recordedFixture(t)
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			timeout, ready := 30*time.Second, filepath.Join(root, "ready")
+			if how == "timeout" {
+				timeout = time.Second
+			}
+			var original ProcessRecord
+			go func() {
+				for i := 0; i < 3000; i++ {
+					if _, err := os.Stat(ready); err == nil {
+						break
+					}
+					time.Sleep(10 * time.Millisecond)
+				}
+				if how == "failed stop" {
+					_ = readProcessJSON(record, &original)
+					bad := original
+					bad.Token = strings.Repeat("0", 64)
+					_ = writeProcessJSON(record, bad)
+				}
+				if how != "timeout" {
+					cancel()
+				}
+			}()
+			_, err := RunStreaming(WithProcessRecord(ctx, record),
+				[]string{"/bin/sh", "-c", "echo one; echo two; printf half; : > ready; sleep 60"}, root,
+				filepath.Join(root, "out"), filepath.Join(root, "err"), timeout, opts)
+			if how == "failed stop" {
+				if err := writeProcessJSON(record, original); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if (how == "timeout") != (err == nil) {
+				t.Fatalf("result: %v", err)
+			}
+			data, _ := os.ReadFile(filepath.Join(root, "out"))
+			var lines []string
+			for _, line := range strings.Split(strings.TrimSpace(string(data)), "\n") {
+				var rec struct{ Line string }
+				_ = json.Unmarshal([]byte(line), &rec)
+				lines = append(lines, rec.Line)
+			}
+			if strings.Join(lines, "|") != "one|two|half" {
+				t.Fatalf("output: %q", lines)
+			}
+		})
+	}
+}
+
 func TestRecordedStreamingSpawnAndCaptureFailuresLeaveNoOwner(t *testing.T) {
 	for _, failure := range []string{"command", "cwd", "capture"} {
 		t.Run(failure, func(t *testing.T) {

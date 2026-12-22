@@ -224,6 +224,58 @@ class FamilyTest(unittest.TestCase):
         with mock.patch.object(worker_owner, "stop_recorded", slow):
             worker_owner.stop_recorded(self.records[-1])
 
+    def output(self, name="o"):
+        return [json.loads(line)["line"] for line in (self.tmp / name).read_text().splitlines()]
+
+    def test_what_the_worker_wrote_before_a_stop_is_kept(self):
+        real_stop, real_read = worker_owner.stop_recorded, util._capture._read
+        self.addCleanup(util.clear_stop)
+        for how in ("limit", "stop", "failed stop"):
+            with self.subTest(how=how):
+                util.clear_stop()
+                name, may_read, seen = how.replace(" ", "-"), threading.Event(), []
+                record, wrote = self.tmp / f"{name}.json", self.tmp / f"{name}.wrote"
+                self.records.append(record)
+
+                def stop(path, *ask, how=how, may_read=may_read):
+                    try:
+                        if how == "failed stop":
+                            raise worker_owner.WorkerStopError("not yet")
+                        return real_stop(path, *ask)
+                    finally:
+                        threading.Timer(0.3, may_read.set).start()
+
+                def slow_read(capture, may_read=may_read):  # a busy machine: the reader comes late
+                    may_read.wait(30)
+                    real_read(capture)
+
+                def attempt(how=how, name=name, record=record, wrote=wrote, seen=seen):
+                    try:
+                        run_streaming(["sh", "-c", f"echo one; echo two; printf half; : > '{wrote}'; sleep 600"], self.tmp,
+                                      self.tmp / name, self.tmp / "e", 2 if how == "limit" else 60, record=record)
+                    except KeyboardInterrupt:
+                        seen.append("stopped")
+
+                with mock.patch.object(worker_owner, "stop_recorded", stop), \
+                        mock.patch.object(util._capture, "_read", slow_read):
+                    thread = threading.Thread(target=attempt)
+                    thread.start()
+                    deadline = time.monotonic() + 30
+                    while not wrote.exists() and time.monotonic() < deadline:
+                        time.sleep(0.02)
+                    if how != "limit":
+                        util.request_stop()
+                    thread.join(30)
+                self.assertEqual(seen, [] if how == "limit" else ["stopped"])
+                self.assertEqual(self.output(name), ["one", "two", "half"])
+
+    def test_a_last_line_without_an_end_is_kept_while_a_left_server_holds_the_output(self):
+        record = self.tmp / "h.json"
+        self.records.append(record)
+        run_streaming(["sh", "-c", "sleep 600 & echo one; printf half"], self.tmp, self.tmp / "o", self.tmp / "e", 60,
+                      record=record, grace=0.5, reap_after_exit=False)
+        self.assertEqual(self.output(), ["one", "half"])
+
     def test_a_second_try_after_a_cut_stop_gets_the_owners_last_word(self):
         _, record, pids = self.start("stubborn")  # it ignores TERM: the stop takes a second
         cuts = []
