@@ -78,18 +78,18 @@ var (
 	shellSteps  = regexp.MustCompile(`&&|\|\||[;\n]`)
 	onlyOptions = regexp.MustCompile(`^` + shellOptions + `$`)
 	// ssh's own options that take the next item as their value: `-p 22`, `-tp 22`
-	sshValue       = regexp.MustCompile(`^-[^BbcDEeFIiJLlmOoPpQRSWw-]*[BbcDEeFIiJLlmOoPpQRSWw]$`)
-	prefixValue    = regexp.MustCompile(`^\{([a-z_]+)\}`)
-	hiddenInPrintf = regexp.MustCompile(`[^\w \t@%+=:,./\x{80}-\x{10ffff}-]`)
-	specialInPath  = regexp.MustCompile(`[^\p{L}\p{N}_@%+=:,./ -]`)
+	sshValue      = regexp.MustCompile(`^-[^BbcDEeFIiJLlmOoPpQRSWw-]*[BbcDEeFIiJLlmOoPpQRSWw]$`)
+	prefixValue   = regexp.MustCompile(`^\{([a-z_]+)\}`)
+	nearQuote     = regexp.MustCompile(`[^\x00-\x7f].{0,3}'`) // there a quote can be taken as a part of the character
+	specialInPath = regexp.MustCompile(`[^\p{L}\p{N}_@%+=:,./ -]`)
 )
 
 // $1 is a line end and a dot. In a locale that is not UTF-8 a bash or ksh of
 // macOS adds bytes to what $(...) gives, so sh puts the words together in the
 // C locale, and env gives the worker its own LC_ALL ($2; empty when it had
 // none).
-const putBack = `set -- "$(printf "\012.")"; case ${LC_ALL:-${LC_CTYPE:-$LANG}} in ""|C|POSIX|*[Uu][Tt][Ff]*);; ` +
-	`*) set -- "$1" "$LC_ALL"; export LC_ALL=C;; esac; exec ${2+env} ${2+"LC_ALL=$2"} `
+const putBack = `set -- "$(printf "\012.")"; case ${LC_ALL:-${LC_CTYPE:-${LANG-}}} in ""|C|POSIX|*[Uu][Tt][Ff]*);; ` +
+	`*) set -- "$1" "${LC_ALL-}"; export LC_ALL=C;; esac; exec ${2+env} ${2+"LC_ALL=$2"} `
 
 // joinedLine is argv as one line for a shell ajx does not know. Between
 // single quotes csh still reads a line end and `!`, fish a backslash, and a
@@ -99,23 +99,27 @@ const putBack = `set -- "$(printf "\012.")"; case ${LC_ALL:-${LC_CTYPE:-$LANG}} 
 // that printf puts back: sh reads none of the text as code.
 func joinedLine(argv []string) string {
 	line := util.ShellJoin(argv)
-	if !strings.ContainsAny(line, "\n!\\") && isASCII(line) {
+	if !strings.ContainsAny(line, "\n!\\") && isASCII(line) || strings.Contains(line, "\x00") { // no program starts with a NUL in its arguments
 		return line
 	}
 	words := make([]string, len(argv))
 	for i, word := range argv {
 		words[i] = printedWord(word)
 	}
-	return "sh -c '" + putBack + strings.Join(words, " ") + "'"
+	start := putBack
+	if strings.Contains(argv[0], "=") { // env would take a=b/tool as an assignment; nice takes it as the program
+		start += "${2+nice} ${2+-n} ${2+0} "
+	}
+	return "sh -c '" + start + strings.Join(words, " ") + "'"
 }
 
 // printedWord is word for sh, in double quotes, with nothing in it that a
-// shell reads. $(...) drops line ends: they follow as ${1%.}. Hidden as octal is
-// every sign that means something to a shell (bash 3.2 of macOS expands {a,b}
-// here, and a fish in a JOHAB locale loses each backslash), characters above
-// U+FFFF (a tcsh cuts them to one byte: an emoji becomes a backtick), bytes
-// that are no UTF-8, and characters that are not ASCII among the last four,
-// next to the quote.
+// shell reads. $(...) drops line ends: they follow as ${1%.}. Hidden as octal
+// are the signs that sh reads in double quotes, those that a csh or fish reads
+// in single ones, braces (bash 3.2 of macOS expands {a,b} here), characters
+// above U+FFFF (a tcsh cuts them to one byte: an emoji becomes a backtick),
+// bytes that are no UTF-8, and characters that are not ASCII among the last
+// four, next to the quote.
 func printedWord(word string) string {
 	text := strings.TrimRight(word, "\n")
 	var out strings.Builder
@@ -123,7 +127,7 @@ func printedWord(word string) string {
 	for i, c := range text {
 		_, size := utf8.DecodeRuneInString(text[i:])
 		raw := text[i : i+size]
-		if hasWide(raw) || hiddenInPrintf.MatchString(raw) || c > 0x7f && left <= 4 {
+		if hasWide(raw) || strings.Contains("\n!\\'\"$`{}", raw) || c > 0x7f && left <= 4 {
 			hidden = true
 			for _, b := range []byte(raw) {
 				fmt.Fprintf(&out, `\%03o`, b)
@@ -591,7 +595,9 @@ func fillShell(text string, values map[string]string, joined bool) (string, erro
 					return "", badPath(found[1])
 				}
 				if inside == 0 {
-					value = util.ShellQuote(value)
+					if value = util.ShellQuote(value); nearQuote.MatchString(value) {
+						return "", badPath(found[1])
+					}
 				}
 				out.WriteString(value)
 				i += len(found[0])

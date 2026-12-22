@@ -51,16 +51,17 @@ _SSH_VALUE = re.compile("-[^BbcDEeFIiJLlmOoPpQRSWw-]*[BbcDEeFIiJLlmOoPpQRSWw]")
 _SPECIAL = re.compile(r"[^\w@%+=:,./ -]")
 
 
-# What _printed hides as octal: every sign that means something to a shell (bash 3.2 of macOS expands {a,b} here, and a
-# fish in a JOHAB locale loses each backslash), characters above U+FFFF (a tcsh cuts them to one byte: an emoji becomes
+# What _printed hides as octal: the signs that sh reads in double quotes, those that a csh or fish reads in single ones,
+# braces (bash 3.2 of macOS expands {a,b} here), characters above U+FFFF (a tcsh cuts them to one byte: an emoji becomes
 # a backtick), bytes that are no UTF-8, and characters that are not ASCII among the last four, next to the quote.
-_HIDDEN = re.compile("[^\\w \t@%+=:,./\x80-\uffff-]|[\udc80-\udcff]|[^\x00-\x7f](?=(?s:.{0,3})\\Z)", re.A)
+_HIDDEN = re.compile("""[\n!\\\\'"$`{}\udc80-\udcff\U00010000-\U0010ffff]|[^\x00-\x7f](?=(?s:.{0,3})\\Z)""")
+_NEAR_QUOTE = re.compile("[^\x00-\x7f].{0,3}'")   # there a quote can be taken as a part of the character
 
 
 # $1 is a line end and a dot. In a locale that is not UTF-8 a bash or ksh of macOS adds bytes to what $(...) gives, so
 # sh puts the words together in the C locale, and env gives the worker its own LC_ALL ($2; empty when it had none).
-_PUT_BACK = ("""set -- "$(printf "\\012.")"; case ${LC_ALL:-${LC_CTYPE:-$LANG}} in ""|C|POSIX|*[Uu][Tt][Ff]*);; """
-             """*) set -- "$1" "$LC_ALL"; export LC_ALL=C;; esac; exec ${2+env} ${2+"LC_ALL=$2"} """)
+_PUT_BACK = ("""set -- "$(printf "\\012.")"; case ${LC_ALL:-${LC_CTYPE:-${LANG-}}} in ""|C|POSIX|*[Uu][Tt][Ff]*);; """
+             """*) set -- "$1" "${LC_ALL-}"; export LC_ALL=C;; esac; exec ${2+env} ${2+"LC_ALL=$2"} """)
 
 
 def _line(argv):
@@ -69,9 +70,11 @@ def _line(argv):
     one character (GBK on macOS; with a digit between them GB18030 on Linux too). A line with one of these goes to sh,
     as words that printf puts back: sh reads none of the text as code."""
     line = shlex.join(argv)
-    if not re.search(r"[\n!\\]|[^\x00-\x7f]", line):
+    if not re.search(r"[\n!\\]|[^\x00-\x7f]", line) or "\0" in line:   # no program starts with a NUL in its arguments
         return line
-    return f"sh -c '{_PUT_BACK}{' '.join(map(_printed, argv))}'"
+    # env would take a=b/tool as an assignment; nice takes it as the program
+    start = _PUT_BACK + ("${2+nice} ${2+-n} ${2+0} " if "=" in argv[0] else "")
+    return f"sh -c '{start}{' '.join(map(_printed, argv))}'"
 
 
 def _printed(word):
@@ -336,7 +339,11 @@ def _fill_shell(text, values, joined):
             value = values[found[1]]
             if (nested and _SPECIAL.search(value)) or (joined and re.search("[\udc80-\udcff\U00010000-\U0010ffff]", value)) or any(c in value for c in {"": "", "'": "'", '"': '"$`'}[inside] + "\n!\\"):
                 raise ValueError(_bad_path(found[1]))
-            out.append(value if inside else shlex.quote(value))
+            if not inside:
+                value = shlex.quote(value)
+                if _NEAR_QUOTE.search(value):
+                    raise ValueError(_bad_path(found[1]))
+            out.append(value)
             i = found.end()
             continue
         c, step = text[i], 1

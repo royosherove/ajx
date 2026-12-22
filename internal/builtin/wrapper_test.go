@@ -80,21 +80,24 @@ func TestNoTextRunsWhenTheFarSideHasAChineseOrJapaneseLocale(t *testing.T) {
 	tmp := t.TempDir()
 	texts := [][]string{{"第7", "; touch RAN; ", "第7"}, {"第", "; touch RAN; ", "第"},
 		{"-é\n\n", "é1\n", "\n", "100% 第%s", "", "`touch RAN`", "第7", "$(touch RAN)", "文25", "\xff8", "7", "第7章 é3'4", "(*?#~[]^<>|&"}}
-	nearQuote, octal := regexp.MustCompile(`[^\x00-\x7f][^"']{0,3}["']`), regexp.MustCompile(`\\[0-7]{3}`)
+	closeToQuote, octal := regexp.MustCompile(`[^\x00-\x7f][^"']{0,3}["']`), regexp.MustCompile(`\\[0-7]{3}`)
 	ours := strings.NewReplacer("$(printf ", "", `")`, "", "${1%.}", "", `"`, "")
 	for _, args := range texts {
 		line := joinedLine(args)
 		text := strings.TrimSuffix(strings.TrimPrefix(line, "sh -c '"+putBack), "'")
-		// What is left when a fish in a JOHAB locale loses each backslash must mean nothing to a shell either.
-		if nearQuote.MatchString(text) || strings.ContainsAny(octal.ReplaceAllString(ours.Replace(text), ""), "\n!\\'\"$`{};&|()<>*?#~[]^") {
+		if closeToQuote.MatchString(text) || strings.ContainsAny(octal.ReplaceAllString(ours.Replace(text), ""), "\n!\\'\"$`{}") {
 			t.Errorf("a shell can read a sign of the text: %s", line)
 		}
+	}
+	// env would take a=b as an assignment and run the first argument.
+	if line := joinedLine([]string{"/a=b", "é"}); !strings.Contains(line, `${2+nice} ${2+-n} ${2+0} "/a=b" `) {
+		t.Errorf("env would run an argument: %s", line)
 	}
 	if runtime.GOOS == "linux" {
 		_ = exec.Command("localedef", "-c", "-i", "zh_CN", "-f", "GB18030", filepath.Join(tmp, "zh_CN.GB18030")).Run()
 	}
 	tool := filepath.Join(tmp, "show")
-	if err := os.WriteFile(tool, []byte("#!/bin/sh\nprintf '%s\\0' \"$LC_ALL\" \"$@\"\n"), 0o755); err != nil {
+	if err := os.WriteFile(tool, []byte("#!/bin/sh\nwas=$LC_ALL; export LC_ALL=C; printf '%s\\0' \"$was\" \"$@\"\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	for _, name := range []string{"zh_CN.GB18030", "zh_CN.GBK", "zh_TW.Big5", "ja_JP.SJIS"} {

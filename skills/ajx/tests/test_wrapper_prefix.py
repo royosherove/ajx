@@ -84,10 +84,12 @@ class WrapperPrefixTest(unittest.TestCase):
     def test_no_text_runs_when_the_far_side_has_a_chinese_or_japanese_locale(self):
         with tempfile.TemporaryDirectory() as tmp:
             tmp = Path(tmp).resolve()
+            if not shutil.which("locale"):
+                self.skipTest("no locale program")
             if sys.platform == "linux" and shutil.which("localedef"):
                 subprocess.run(["localedef", "-c", "-i", "zh_CN", "-f", "GB18030", str(tmp / "zh_CN.GB18030")], capture_output=True)
             tool = tmp / "show"
-            tool.write_text('#!/bin/sh\nprintf "%s\\0" "$LC_ALL" "$@"\n')
+            tool.write_text('#!/bin/sh\nwas=$LC_ALL; export LC_ALL=C; printf "%s\\0" "$was" "$@"\n')   # sh itself adds bytes in GBK
             tool.chmod(0o755)
             for name in ("zh_CN.GB18030", "zh_CN.GBK", "zh_TW.Big5", "ja_JP.SJIS"):
                 env = {**os.environ, "LC_ALL": name}
@@ -116,12 +118,22 @@ class WrapperPrefixTest(unittest.TestCase):
             self.assertNotRegex(text, r"""[^\x00-\x7f][^"']{0,3}["']""")
             for ours in ("$(printf ", '")', "${1%.}", '"'):
                 text = text.replace(ours, "")
-            # bash 3.2, the /bin/sh of macOS, expands {a,b} here, and in a JOHAB locale a fish loses each backslash.
-            self.assertNotRegex(re.sub(r"\\[0-7]{3}", "", text), r"""[{}\n!\\'"$`;&|()<>*?#~\[\]^]""")
+            # bash 3.2, the /bin/sh of macOS, expands {a,b} here.
+            self.assertNotRegex(re.sub(r"\\[0-7]{3}", "", text), r"""[{}\n!\\'"$`]""")
             # A tcsh (6.24.14 of Amazon Linux) cuts a character above U+FFFF to one byte: U+1F460 became a backtick.
             self.assertLessEqual(max(text), "\uffff")
         self.assertIn('"$(printf "\\360\\237\\221\\240\\377")"', wrap(["ssh", "host"], ["claude", "\U0001f460\udcff"])[2])
         self.assertIn("中文中文", wrap(["ssh", "host"], ["claude", "中文中文 long"])[2])   # not four times longer
+
+    def test_a_program_path_with_an_equals_sign_is_no_assignment_for_env(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tool = Path(tmp).resolve() / "a=b"
+            tool.write_text('#!/bin/sh\nprintf %s "$1"\n')
+            tool.chmod(0o755)
+            [line] = wrap(["ssh", "h"], [str(tool), "echo", "RAN é"])[2:]
+            for name in ("C.UTF-8", "de_DE.ISO-8859-1"):
+                done = subprocess.run(["sh", "-c", line], capture_output=True, env={**os.environ, "LC_ALL": name}, timeout=30)
+                self.assertEqual(done.stdout, b"echo", done.stderr)
 
     def test_load_refuses_before_anything_starts_and_validate_says_what_it_cannot_know(self):
         with tempfile.TemporaryDirectory() as tmp:
