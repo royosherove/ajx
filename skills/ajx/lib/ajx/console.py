@@ -39,7 +39,10 @@ from . import model_catalog
 from .report_ui import LABELS, STATUSES
 from .util import SKILL_ROOT, now, parse_ts, sha256_bytes
 
-AJX_BIN = SKILL_ROOT / "bin" / "ajx"
+# This program's own launcher. A release package keeps it as bin/ajx-python; bin/ajx is the native program there.
+AJX_BIN = SKILL_ROOT / "bin" / "ajx-python"
+if not AJX_BIN.is_file():
+    AJX_BIN = SKILL_ROOT / "bin" / "ajx"
 ASSETS = SKILL_ROOT / "assets"
 DEMO_DIR = SKILL_ROOT / "examples" / "console-demo"
 STATE_DIR = ".ajx-console"
@@ -125,6 +128,17 @@ def _short(path):
     text = str(path)
     home = str(Path.home())
     return "~" + text[len(home):] if text == home or text.startswith(home + os.sep) else text
+
+
+def _shell_word(path):
+    """path as one word to paste into a shell: the home directory as ~ (unquoted, or it would not expand)."""
+    short = _short(path)
+    return short if re.fullmatch(r"[\w@%+=:,./~-]+", short) else shlex.quote(str(path))
+
+
+# What a command to copy starts with. In a release package `ajx` is the native program, which runs no
+# Python plugins, so a hint names this launcher and the Python that runs it.
+CLI = "ajx" if AJX_BIN.name == "ajx" else f"{_shell_word(sys.executable)} {_shell_word(AJX_BIN)}"
 
 
 def _alive(pid):
@@ -359,7 +373,7 @@ def _display(args):
         if re.fullmatch(r"[0-9a-f]{40,}", a):
             return a[:12] + "\u2026"
         return a if re.fullmatch(r"[\w@%+=:,./~-]+", a) else shlex.quote(a)
-    return "ajx " + " ".join(one(a) for a in args)
+    return f"{CLI} " + " ".join(one(a) for a in args)
 
 
 def _jobs(entries):
@@ -1434,19 +1448,19 @@ def since(trial, cursor=0, touch=True):
     messages = [{"n": e["n"], "at": e.get("at"), "text": e.get("text"), "about": e.get("about")}
                 for e in all_entries if e.get("kind") == "message" and e["n"] not in replied]
     where, short = _short(trial.parent), snap["plan"]["short"]
-    do_not = [f"approve, start, stop or retry for the user. If they approve in chat, run `ajx console start {where} "
+    do_not = [f"approve, start, stop or retry for the user. If they approve in chat, run `{CLI} console start {where} "
               f"--plan {short} --quote \"<their words>\"`"]
     kind = snap["output"]["blocker_kind"]
     if snap["process"]["state"] in ("running", "stopping", "busy", "starting", "checking"):
         do_not.append("start another run or edit the trial while this one is in progress")
     elif kind == "complete":
-        do_not.append(f"start again: every planned attempt finished. To run it again, use `ajx console again {where} "
+        do_not.append(f"start again: every planned attempt finished. To run it again, use `{CLI} console again {where} "
                       "--same-folder` (one more comparable attempt) or `--fresh-folder`, with the user's approval")
     elif kind == "changed":
         do_not.append("start in this output folder: the task or profiles changed. Offer a fresh output folder")
     if snap["output"]["started"] and kind != "changed":
         do_not.append("edit the task prompt, models or limits for this output folder; to change them, offer "
-                      f"`ajx console again {where} --fresh-folder`")
+                      f"`{CLI} console again {where} --fresh-folder`")
     if snap["readiness"].get("needs_ack") and snap["readiness"].get("warnings"):
         do_not.append("pass --accept-warnings unless the user accepted those readiness warnings in their own words")
     info = server_info(trial)
@@ -2203,7 +2217,7 @@ def _handler(app):
             if path == "/api/shutdown":
                 record(t, "user", "shutdown_requested")
                 threading.Timer(0.3, app.shutdown).start()
-                return 200, {"ok": True, "reopen": f"ajx console open {_short(Path(t).parent)}"}
+                return 200, {"ok": True, "reopen": f"{CLI} console open {_short(Path(t).parent)}"}
             if path == "/api/stages":
                 return 200, {"ok": True, "entry": run_stages(t, "user", body.get("run"), body.get("stages"), app.watch)}
             if path == "/api/report":
@@ -2465,13 +2479,12 @@ def serve(trial, port=0, open_browser=False, idle=IDLE_SECONDS, announce=print, 
     return 0
 
 
-def foreground_argv(trial, port=0, open_browser=False, launcher=AJX_BIN):
+def foreground_argv(trial, port=0, open_browser=False):
     """The command that serves trial (an absolute trial file) in the terminal: the `console serve` line
     of a background console plus --foreground. `console open --foreground` becomes this command, so the
     process table shows a foreground console as it shows any other, with an absolute trial path, and
-    list, stop and stop --all need no second rule. `launcher` is the Python launcher that runs now (in a
-    release install that is bin/ajx-python; bin/ajx is the native program there)."""
-    return [sys.executable, *_interpreter_flags(), str(launcher), "console", "serve", str(trial),
+    list, stop and stop --all need no second rule."""
+    return [sys.executable, *_interpreter_flags(), str(AJX_BIN), "console", "serve", str(trial),
             "--port", str(port), "--foreground", *(["--open"] if open_browser else [])]
 
 
@@ -2691,15 +2704,16 @@ def _list_ps():
 
 def _console_argv(command):
     """Whether command is, word for word, how a console server is started: a program named ajx, alone or
-    as the script file of a Python, and then `console serve`. A shell wrapper, an editor or a search that
-    only shows those words is not, and neither is a Python module (`-m ajx`)."""
+    as the script file of a Python (ajx-python in a release package), and then `console serve`. A shell
+    wrapper, an editor or a search that only shows those words is not, and neither is a Python module
+    (`-m ajx`)."""
     if " console serve " not in f" {command} ":
         return False
     words = f" {command} ".split(" console serve ", 1)[0].split()
-    if not words or os.path.basename(words[-1]) != "ajx":
+    if not words or os.path.basename(words[-1]) not in ("ajx", "ajx-python"):
         return False
     if len(words) == 1:
-        return True
+        return os.path.basename(words[0]) == "ajx"
     return ("/" in words[-1] and os.path.basename(words[0].rstrip("/")).lower().startswith("python")
             and all(w.startswith("-") and w not in ("-c", "-m") for w in words[1:-1]))
 

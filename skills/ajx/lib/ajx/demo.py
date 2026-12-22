@@ -227,7 +227,7 @@ def finish(trial_file):
     problem = _unclean(out, runner.STAGES)
     if problem:
         raise console.ConsoleError(f"the simulated run did not finish cleanly ({problem}); choose a new folder, "
-                                   f"or see: ajx status {Path(trial_file).parent}")
+                                   f"or see: {console.CLI} status {Path(trial_file).parent}")
     return out
 
 

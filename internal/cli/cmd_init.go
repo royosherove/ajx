@@ -192,6 +192,10 @@ func cmdInit(ns *Namespace) (int, error) {
 	if ns.Has("task_file") {
 		outf("task-prompt.md sha256: %s\n", r.PromptSHA256)
 	}
+	if r.Reporter != "" {
+		outf("The report is written by %s. To use another agent, set harness under [reporter] in trial.toml "+
+			"(ajx plugins shows which can: reporter=True).\n", r.Reporter)
+	}
 	outln(next)
 	if !r.Valid {
 		return code, nil
