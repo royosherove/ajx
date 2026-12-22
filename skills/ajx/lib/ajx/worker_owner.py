@@ -853,7 +853,7 @@ class OwnedWorker:
         """How the worker ended, or None while it runs."""
         try:
             # An owner that ended is known at once. One that is only slow (a very busy machine) is waited for.
-            done = self.done or _call(self.record, "status", time.monotonic() + 30, wait=30).get("result")
+            done = self.done or _call(self.record, "status", time.monotonic() + 10, wait=10).get("result")
         except (OSError, ValueError):
             raise WorkerStopError("worker owner ended before it reported the task result") from None
         if done and done.get("error"):
