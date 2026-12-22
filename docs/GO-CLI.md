@@ -798,7 +798,8 @@ outside the trial file, such as another default model of the reporter's program:
 name `reporter.model`, or use `--new-synthesis`. Two reports of one folder wait
 for each other, so the second one uses what the first one paid for. `ajx report`
 says on standard error whether it calls the model; standard output is only the
-path of `index.html`, or the `--json` document.
+path of `index.html`, or the `--json` document. SIGINT, SIGTERM and SIGHUP end
+`ajx report` and its reporter call with exit code 130, also under `nohup`.
 
 ## Interruption
 

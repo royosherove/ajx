@@ -741,7 +741,7 @@ def synthesize_clusters(spec, out, rows, log, fresh=False):
         try:
             write_json(syn_dir / "clusters.json", {"clusters": clusters, "reporter": res["proc"], "inputs_sha256": inputs})
         except OSError as exc:
-            log(f"synthesis: could not be kept, so the next report calls the model again: {exc}")
+            log(f"synthesis: the new answer is shown but could not be kept: {exc}")
     except Exception as exc:  # noqa: BLE001
         if kept is None:
             raise

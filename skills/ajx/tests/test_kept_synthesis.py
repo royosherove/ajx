@@ -125,7 +125,7 @@ class KeptSynthesisTest(attempts.OneAttemptCase):
 
     def test_an_answer_that_cannot_be_saved_is_still_shown(self):
         self.kept.unlink()
-        (self.kept / "in the way").mkdir(parents=True)
+        self.kept.with_name("clusters.json.tmp").mkdir()
         self.assertTrue(self.report(calls=CALL))
         self.assertIn("could not be kept", self.notes)
 

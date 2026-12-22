@@ -1598,7 +1598,7 @@ func newClusters(goCtx context.Context, sp M, synDir, path, inputs, prompt strin
 		cl[i] = c
 	}
 	if err := pyfmt.WriteJSON(path, M{"clusters": cl, "reporter": proc, "inputs_sha256": inputs}); err != nil {
-		log("synthesis: could not be kept, so the next report calls the model again: " + err.Error())
+		log("synthesis: the new answer is shown but could not be kept: " + err.Error())
 	}
 	return clusters, nil
 }

@@ -71,6 +71,9 @@ func keptClusters(path, inputs string, schema M, known map[string]bool) ([]M, bo
 // system that cannot lock gives no lock: the report is still right, and may
 // then cost a second call.
 func LockReport(ctx context.Context, out string, log func(string)) (func(), error) {
+	if ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
 	f, err := os.OpenFile(filepath.Join(out, ".report.lock"), os.O_RDONLY|os.O_CREATE|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0o644)
 	if err != nil {
 		return func() {}, nil

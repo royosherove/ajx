@@ -174,7 +174,7 @@ func TestSynthesisThatCannotBeSavedOrMade(t *testing.T) {
 	trial, out, _, _ := oneAttemptTrial(t, 1)
 	kept := filepath.Join(out, "synthesis", "clusters.json")
 	os.Remove(kept)
-	if err := os.MkdirAll(filepath.Join(kept, "in the way"), 0o755); err != nil {
+	if err := os.Mkdir(kept+".tmp", 0o755); err != nil {
 		t.Fatal(err)
 	}
 	if code, _, stderr := run(t, "report", trial); code != 0 || !strings.Contains(stderr, "could not be kept") || shownSynthesis(t, out) == "" {
