@@ -1441,8 +1441,10 @@ class Run:
             try:
                 if self._in_container():
                     self.runner.hurry()
-                self.mark(stage, "interrupted", note="cleanup interrupted; a rerun repeats it")
-                self._cleanup_interrupted(stage, keep_workspace)
+                try:
+                    self.mark(stage, "interrupted", note="cleanup interrupted; a rerun repeats it")
+                finally:
+                    self._cleanup_interrupted(stage, keep_workspace)
             finally:
                 self._log_container()
             raise
