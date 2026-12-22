@@ -19,7 +19,7 @@ var familyShapes = map[string]string{
 	"session":  `python3 -c 'import os,time; os.setsid(); open("pids","a").write("%d\n"%os.getpid()); time.sleep(600)' &`,
 	"stubborn": `python3 -c 'import os,signal,time; signal.signal(15,signal.SIG_IGN); os.setsid(); open("pids","a").write("%d\n"%os.getpid()); time.sleep(600)' &`,
 	"nohup":    `nohup sleep 600 >/dev/null 2>&1 & echo $! >> pids`,
-	"bare":     `env -i /usr/bin/env python3 -c 'import os,time; os.setsid(); open("pids","a").write("%d\n"%os.getpid()); time.sleep(600)' &`,
+	"bare":     `env -i "$(command -v python3)" -c 'import os,time; os.setsid(); open("pids","a").write("%d\n"%os.getpid()); time.sleep(600)' &`,
 	"daemon": `python3 -c '
 import os,time
 os.setsid()
@@ -75,7 +75,7 @@ func endShapes(t *testing.T, mode string) {
 			}
 			defer func() { _ = alike.Process.Kill(); _ = alike.Wait() }()
 			res, err := RunStreaming(WithProcessRecord(context.Background(), record),
-				[]string{"/bin/sh", "-c", shape + "\nsleep 2; exit 7"}, root,
+				[]string{"/bin/sh", "-c", shape + "\nwhile ! test -s pids; do sleep 0.1; done; sleep 1.5; exit 7"}, root,
 				filepath.Join(root, "out"), filepath.Join(root, "err"), time.Minute, opts)
 			if err != nil || Int(res["exit_code"], 0) != 7 {
 				t.Fatalf("%v %v %s", res, err, readText(filepath.Join(root, "err")))

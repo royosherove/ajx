@@ -172,6 +172,7 @@ type family struct {
 	groups  map[int]string // a group a known process led -> that leader's start time
 	forks   *forkWatch
 	watched map[int]bool
+	unseen  bool // a new watch was set after the last look: what it forked before is not seen yet
 }
 
 func newFamily(follow bool) *family {
@@ -240,7 +241,11 @@ func (f *family) watch(childEnded <-chan os.Signal, alone func()) {
 		go func() {
 			for {
 				f.mu.Lock()
-				_, _ = f.look()
+				for i := 0; i < 4; i++ {
+					if _, err := f.look(); err != nil || !f.unseen {
+						break
+					}
+				}
 				f.mu.Unlock()
 				if f.forks == nil {
 					time.Sleep(500 * time.Millisecond)
@@ -403,12 +408,14 @@ func (f *family) look() (map[int]int, error) {
 			}
 		}
 	}
-	f.known, f.groups = known, groups
+	f.known, f.groups, f.unseen = known, groups, false
 	out, watched := map[int]int{}, map[int]bool{}
 	for pid := range known {
 		out[pid] = live[pid].group
-		if f.forks != nil && (f.watched[pid] || f.forks.add(pid)) {
+		if f.forks != nil && f.watched[pid] {
 			watched[pid] = true
+		} else if f.forks != nil && f.forks.add(pid) {
+			watched[pid], f.unseen = true, true
 		}
 	}
 	f.watched = watched

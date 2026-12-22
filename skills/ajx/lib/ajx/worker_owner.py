@@ -170,6 +170,7 @@ class _Family:
         self.blind = not self.whole and sys.platform.startswith("linux") and _proc_table() is None
         self.forks = None
         self.watched = set()
+        self.unseen = False     # a new watch was set after the last look: what it forked before is not seen yet
         self.next_look = 0.0
         if not self.whole and hasattr(select, "kqueue"):
             self.forks = select.kqueue()
@@ -253,6 +254,7 @@ class _Family:
                 if pid in known and group == pid and group not in groups:
                     groups[group], found = start, True
         self.known, self.groups = known, groups
+        self.unseen = False
         if self.forks is not None:
             self.watched &= set(known)
             for pid in set(known) - self.watched:
@@ -260,6 +262,7 @@ class _Family:
                     self.forks.control([select.kevent(pid, select.KQ_FILTER_PROC, select.KQ_EV_ADD | select.KQ_EV_CLEAR,
                                                       select.KQ_NOTE_FORK)], 0, 0)
                     self.watched.add(pid)
+                    self.unseen = True
                 except OSError:
                     pass  # it ended meanwhile
         return {pid: live[pid][1] for pid in known}
@@ -269,7 +272,10 @@ class _Family:
         if self.whole or self.blind or time.monotonic() < self.next_look and not forked:
             return
         try:
-            self.look()
+            for _ in range(4):
+                self.look()
+                if not self.unseen:
+                    break
         except (OSError, subprocess.SubprocessError):
             pass  # the next look may work; the result is never "confirmed" here
         self.next_look = time.monotonic() + (2.0 if self.forks is not None else 0.5)

@@ -2095,7 +2095,7 @@ prompt_file = "task-prompt.md"
 execute = ["/bin/sh", "-c", "echo $$ >> `+pidFile+`; `+python+` `+filepath.Join(dir, "child.py")+` & wait; sleep 600"]
 [[verify]]
 name = "nothing runs beside the checks"
-run = "for p in $(cat `+pidFile+`); do kill -0 $p && exit 1; done; true"
+run = '''for p in $(cat `+pidFile+`); do case "$(ps -o stat= -p $p)" in ""|Z*) ;; *) exit 1;; esac; done'''
 [[cells]]
 id = "s"
 harness = "sleepy"

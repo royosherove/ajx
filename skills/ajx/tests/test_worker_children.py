@@ -63,6 +63,9 @@ elif shape == "many":
 else:
     fork({"session": session, "stubborn": stubborn, "daemon": daemon, "breeder": breeder}[shape])
 print("ready", flush=True)
+end = time.time() + 30             # a slow machine: go on when every child has noted itself
+while len(open(pids).read().split()) < (41 if shape == "many" else 2) and time.time() < end:
+    time.sleep(0.05)
 time.sleep(then)
 '''
 SHAPES = {"session": 2, "stubborn": 2, "daemon": 2, "breeder": 2, "bare": 2, "nohup": 2, "many": 41}
@@ -90,7 +93,7 @@ class FamilyTest(unittest.TestCase):
         pids, record = self.tmp / f"{name}.pids", self.tmp / f"{name}.json"
         self.addCleanup(_stop_own_file, pids)
         self.records.append(record)
-        options = {"timeout": 60, "grace": 0.2, "reap_after_exit": False, **options}
+        options = {"timeout": 90, "grace": 0.2, "reap_after_exit": False, **options}
         result = run_streaming([sys.executable, str(self.tmp / "family.py"), shape, str(pids), str(then)], self.tmp,
                                self.tmp / f"{name}.jsonl", self.tmp / f"{name}.err", record=record, **options)
         return result, record, pids
@@ -168,7 +171,7 @@ class FamilyTest(unittest.TestCase):
                 self.records.append(record)
                 run_streaming(["sh", "-c", "trap 'while :; do kill 0; done' TERM; "
                                f"'{sys.executable}' '{self.tmp}/family.py' stubborn '{pids}' 600 & sleep 600 & wait; wait"],
-                              self.tmp, self.tmp / "o", self.tmp / "e", 1.5, record=record)
+                              self.tmp, self.tmp / "o", self.tmp / "e", 3, record=record)
                 self.assertEqual(len(_pids(pids)), 2)
                 self.assertEqual(_gone(_pids(pids), 1), [])
 
@@ -262,7 +265,8 @@ class RecordTest(unittest.TestCase):
         return self.tmp / "r.json"
 
     def test_a_number_from_disk_is_never_signalled(self):
-        with mock.patch.object(worker_owner.os, "kill") as kill, mock.patch.object(worker_owner.os, "killpg") as killpg:
+        with mock.patch.object(worker_owner.os, "kill") as kill, mock.patch.object(worker_owner.os, "killpg") as killpg, \
+                mock.patch.object(worker_owner, "group_active", return_value=True):
             for changes in ({}, {"host": "elsewhere.invalid"}, {"token": "short"}, {"pid": 1}):
                 with self.subTest(changes), self.assertRaises(worker_owner.WorkerStopError), \
                         mock.patch.object(worker_owner.time, "monotonic", side_effect=iter(range(0, 100000, 3))):
