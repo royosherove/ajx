@@ -33,8 +33,9 @@ _RCFILE = re.compile(r" --(?:rcfile|init-file) \S+", re.A)
 _FLAG_C = re.compile("-[A-Za-z]*c|--command(?:=.*)?")
 _SUDO = re.compile(r"(?: -[A-Za-z]*[ugpCDhRrtT] [^-\s]\S*| -\S+)*", re.A)
 _SUDO_SHELL = re.compile(" (?:-[A-Za-z]*[is]|--login|--shell)")
-# steps that start with one of these run what stands behind it
-LAUNCHERS = APART | {"exec", "command", "srun", "apptainer", "singularity", "distrobox", "toolbox"}
+CONTAINERS = {"docker", "podman", "nerdctl", "kubectl", "oc", "apptainer", "singularity", "distrobox", "toolbox"}
+# a step that starts with one of these runs the program behind its options; a container program does so after exec, run or enter
+LAUNCHERS = APART - CONTAINERS | {"exec", "command", "srun"}
 # steps that only name a shell: `test -x /bin/bash`, `. init/bash`, `apt-get install zsh`
 NAMES_ONLY = {"eval", "source", "test", "if", "for", "which", "type", "hash", "cd", "pushd", "export", "set", "alias", "unset", "mkdir",
               "ls", "echo", "printf", "touch", "rm", "cp", "mv", "ln", "cat", "module", "chsh", "install", "pull", "add", "dpkg", "rpm",
@@ -101,8 +102,18 @@ def _starts_shell(step, k, operator):
     elif name in ("su", "runuser", "newgrp"):
         starts = not any(_FLAG_C.fullmatch(w) or _CLUSTER_C.fullmatch(w) for w in tail)
     else:
-        starts = shell and _ONLY_OPTIONS.fullmatch(_text(tail))
-    return (True if k == 0 or _name(step[0]) in LAUNCHERS else None) if starts else False
+        starts = shell and _ONLY_OPTIONS.fullmatch(_text(tail)) and not {"--version", "--help"} & set(tail)
+    return (True if _runs(step, k) else None) if starts else False
+
+
+def _runs(step, k):
+    """Whether ajx sees that this step runs word k as a program: it stands first, or behind a launcher and its options."""
+    for i, word in enumerate(step[:k]):
+        if _name(word) in CONTAINERS:
+            return bool({"exec", "run", "enter"} & set(step[i:k]))
+        if not (_name(word) in LAUNCHERS or re.match(r"-|\d|[A-Za-z_]\w*=", word, re.A) or (i and step[i - 1].startswith("-"))):
+            return False
+    return True
 
 
 def _plain(text):
@@ -120,7 +131,7 @@ def _command(words):
 def _steps(text):
     """The words of each step of a shell text. `$(...)` is left out, and a step with < or |, whose shell reads that:
     `bash -s < file`, `cmd | bash -s`."""
-    text = re.sub("=[\"']", "=", _plain(text))
+    text = re.sub("=(?:\"[^\"]*\"|'[^']*')", "=x", _plain(text))
     return [[] if re.search("[<|]", part) else _command(_words(part)) for part in re.split(r"&&|\|\||[;\n]", text)]
 
 

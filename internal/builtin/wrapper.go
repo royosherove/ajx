@@ -45,8 +45,12 @@ var (
 		"caffeinate arch strace xvfb-run")
 
 	shellBreaks = regexp.MustCompile("[\\s\\v\\x00;&|()<>'\"`$\\\\{}]+")
-	// steps that start with one of these run what stands behind it
-	launchers = wordSet("exec command srun apptainer singularity distrobox toolbox")
+	// A step that starts with a launcher (or one of keepsApart) runs the
+	// program behind its options; a container program does so after exec, run
+	// or enter.
+	containers = wordSet("docker podman nerdctl kubectl oc apptainer singularity distrobox toolbox")
+	launchers  = wordSet("exec command srun")
+	optionLike = regexp.MustCompile(`^(?:-|\d|[A-Za-z_]\w*=)`)
 	// steps that only name a shell: `test -x /bin/bash`, `. init/bash`, `apt-get install zsh`
 	namesOnly = wordSet("eval source test if for which type hash cd pushd export set alias unset mkdir ls echo printf touch rm cp " +
 		"mv ln cat module chsh install pull add dpkg rpm pacman git make rsync grep")
@@ -69,7 +73,7 @@ var (
 	// `eval "$@"`, `eval` at the end, and `cmd="$*"; eval "$cmd"`; not `eval "$(mise activate)"; ...`
 	evalsArgs   = regexp.MustCompile(`eval(?:[^;&|\n]*\$\{?[@*1-9]|[^;&|\n]*$)|=["']?\$\{?[@*](?s:.*)eval[^;&|\n]*\$`)
 	assignment  = regexp.MustCompile(`^[A-Za-z_]\w*=`)
-	quotedValue = regexp.MustCompile(`=["']`)
+	quotedValue = regexp.MustCompile(`=(?:"[^"]*"|'[^']*')`)
 	shellSteps  = regexp.MustCompile(`&&|\|\||[;\n]`)
 	onlyOptions = regexp.MustCompile(`^` + shellOptions + `$`)
 	// ssh's own options that take the next item as their value: `-p 22`, `-tp 22`
@@ -152,10 +156,25 @@ func startsShell(step []string, k int, operator bool) (starts, sure bool) {
 			}
 		}
 	default:
-		starts = shell && onlyOptions.MatchString(text)
+		starts = shell && onlyOptions.MatchString(text) && !util.Contains(tail, "--version") && !util.Contains(tail, "--help")
 	}
-	first := programName(step[0])
-	return starts, k == 0 || keepsApart[first] || launchers[first]
+	return starts, runsWord(step, k)
+}
+
+// runsWord says whether ajx sees that this step runs word k as a program: it
+// stands first, or behind a launcher and its options.
+func runsWord(step []string, k int) bool {
+	for i, word := range step[:k] {
+		name := programName(word)
+		if containers[name] {
+			between := step[i:k]
+			return util.Contains(between, "exec") || util.Contains(between, "run") || util.Contains(between, "enter")
+		}
+		if !keepsApart[name] && !launchers[name] && !optionLike.MatchString(word) && !(i > 0 && strings.HasPrefix(step[i-1], "-")) {
+			return false
+		}
+	}
+	return true
 }
 
 // plainText is text without `$(...)`.
@@ -177,7 +196,7 @@ func commandWords(words []string) []string {
 // `cmd | bash -s`.
 func shellStepWords(text string) [][]string {
 	var out [][]string
-	for _, part := range shellSteps.Split(quotedValue.ReplaceAllString(plainText(text), "="), -1) {
+	for _, part := range shellSteps.Split(quotedValue.ReplaceAllString(plainText(text), "=x"), -1) {
 		if strings.ContainsAny(part, "<|") {
 			part = ""
 		}
