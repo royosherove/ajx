@@ -133,6 +133,20 @@ class TimeLimitLeavesNothing(ShellTimeoutCase):
         self.assertTrue(_gone(pid))
 
 
+    def test_nothing_is_read_for_an_escaped_child_that_keeps_writing(self):
+        # It left the group, so it is not signalled. But ajx must not collect its output for ever: its
+        # pipe is closed, no thread stays, and the child ends at its next write.
+        escape = self._script("escape.py", "")
+        escape.write_text("import os, time\nif os.fork():\n    os._exit(0)\nos.setsid()\n"
+                          f"open({str(self.pidfile)!r}, 'w').write(str(os.getpid()))\n"
+                          "for _ in range(3000):\n    os.write(1, b'x' * 1000)\n    time.sleep(0.01)\n")
+        threads = threading.active_count()
+        res = run_shell(f"{sys.executable} -I {escape}; sleep 611", self.tmp, timeout=1)
+        self.assertTrue(res["timed_out"], res)
+        self.assertEqual(threading.active_count(), threads)
+        self.assertTrue(_gone(self._child_pid()), "the pipe of the escaped child is still being read")
+
+
 class AnswersStay(ShellTimeoutCase):
     def test_a_command_that_ends_keeps_its_code_and_output(self):
         res = run_shell("echo out; echo err >&2; exit 7", self.tmp, timeout=30)

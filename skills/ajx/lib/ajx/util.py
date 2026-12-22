@@ -158,11 +158,11 @@ def check_stop():
 @contextmanager
 def stop_waits():
     """In a pool thread check_stop() raises only after this block: a cleanup that began runs to its end."""
-    _stop_taken.waits = True
+    before, _stop_taken.waits = getattr(_stop_taken, "waits", False), True
     try:
         yield
     finally:
-        _stop_taken.waits = False
+        _stop_taken.waits = before
 
 
 def run_streaming(argv, cwd, out_path, err_path, timeout, env=None, stdin_data=None, grace=3.0,
@@ -295,12 +295,22 @@ def run_streaming(argv, cwd, out_path, err_path, timeout, env=None, stdin_data=N
             "started_at": started, "stopped_at": now()}
 
 
-def _drain(stream, chunks):
+def _drain(stream, chunks, over):
+    """Collect a command's output until it is closed or `over` is set, then close this end: a child
+    that left the group and still writes gets a broken pipe, and nothing is collected for it."""
     try:
-        while chunk := stream.read1(65536):
-            chunks.append(chunk)
+        ready = select.poll()
+        ready.register(stream, select.POLLIN)
+        while not over.is_set():
+            if ready.poll(200):
+                chunk = os.read(stream.fileno(), 65536)
+                if not chunk:
+                    break
+                chunks.append(chunk)
     except (OSError, ValueError):
         pass
+    finally:
+        stream.close()
 
 
 def _drained(readers, end, check):
@@ -390,8 +400,9 @@ def _run_shell(cmd, cwd, timeout, env, shell, check):
     except OSError as exc:  # missing shell or cwd
         return {"cmd": cmd, "exit_code": None, "timed_out": False, "stdout": "",
                 "stderr": f"{type(exc).__name__}: {exc}"[-4000:], "started_at": started, "stopped_at": now()}
-    readers = [threading.Thread(target=_drain, args=pair, daemon=True)
-               for pair in zip((proc.stdout, proc.stderr), chunks)]
+    over = threading.Event()
+    readers = [threading.Thread(target=_drain, args=(stream, part, over), daemon=True)
+               for stream, part in zip((proc.stdout, proc.stderr), chunks)]
     try:
         for reader in readers:
             reader.start()
@@ -424,10 +435,10 @@ def _run_shell(cmd, cwd, timeout, env, shell, check):
                 proc.wait(timeout=5)
             except subprocess.TimeoutExpired:
                 pass
-        for reader, stream in zip(readers, (proc.stdout, proc.stderr)):
-            reader.join(1)
-            if not reader.is_alive():  # a child in another session may still hold the other end
-                stream.close()
+        over.set()  # a child in another session may still hold the output: read no more of it
+        for reader in readers:
+            if reader.ident:
+                reader.join(1)
     out, err = (_shell_text(b"".join(part), timed_out) for part in chunks)
     return {"cmd": cmd, "exit_code": code, "timed_out": timed_out, "stdout": out[-8000:],
             "stderr": err[-4000:], "started_at": started, "stopped_at": now()}
