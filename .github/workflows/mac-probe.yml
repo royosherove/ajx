@@ -38,11 +38,16 @@ jobs:
           target=subprocess.Popen(['sleep','60'],start_new_session=True)
           real,codes=subprocess.run,{}
           def run(*a,**k):
-              r=real(*a,**k); codes[r.returncode]=codes.get(r.returncode,0)+1; return r
+              b=time.time()
+              try: r=real(*a,**k); key=(r.returncode,bool(r.stdout))
+              except Exception as e: key=(type(e).__name__,False); raise
+              finally:
+                  codes[key]=codes.get(key,0)+1; codes['slowest']=max(codes.get('slowest',0),round(time.time()-b,2))
+              return r
           w.subprocess.run=run
           for loops in (0,1,3):
               codes.clear(); kids=[subprocess.Popen(['sh','-c',"trap '' TERM; while :; do kill 0; done"]) for _ in range(loops)]
-              time.sleep(.2); names=[w._name(target.pid) for _ in range(300)]
+              time.sleep(.2); names=[w._names([target.pid])[0] for _ in range(300)]
               for k in kids: k.kill(); k.wait()
               print(loops,'loops: name missing',sum('(' not in n for n in names),'of 300, exit codes of ps',codes,flush=True)
           target.kill(); target.wait()
