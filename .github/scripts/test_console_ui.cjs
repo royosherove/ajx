@@ -207,7 +207,7 @@ test("Restart on the Live tab asks for the acceptance the Start card no longer s
   const from = all.indexOf('ui.restartOpen && p.state === "running" && !broken ? h("div", { class: "againbox" }'), box = all.slice(from, all.indexOf('"Cancel")', from));
   assert.ok(from > 0, "the Restart box");
   assert.ok(box.includes('"data-key": "lv-accept"'), "a box to tick, in the Restart box itself");
-  assert.equal(box.split("disabled: off,").length, 3, "both Restart buttons wait for it");
+  assert.equal(box.split("disabled: off").length, 3, "both Restart buttons wait for it");
   assert.ok(all.includes("const off = !plan || (mustAccept(s.readiness) && !ui.acceptWarnings) ? true : null;"), "off means: no plan to name, or warnings not accepted");
   // A changed plan clears the tick and a new check can bring warnings: the Live tab must repaint then, or the box shows a tick the page no longer sends.
   const sig = all.split("\n").find((l) => l.trimStart().startsWith("live: (s) => JSON.stringify("));
@@ -260,6 +260,21 @@ test("a trial file that cannot be used never reads as nothing running", () => {
   s.runs = [];
   assert.match(ui.processCard(s).textContent, /AJX sees no run in progress\.[^]*would not show here/);
   assert.doesNotMatch(ui.processCard(s).textContent, /Nothing is running/);
+});
+
+test("a run whose trial file names another output folder now says so, and is not restarted here", () => {
+  ui.pageState.restartOpen = true;
+  const s = running({ "a-r1": "execute" });
+  s.trial = { output_dir: "/t/new" };
+  s.output.dir = "/t/old";
+  s.plan.approval = { state: "valid", plan: s.plan.sha };
+  const here = () => descendants(ui.processCard(s)).find((n) => n.tag === "button" && n.textContent.startsWith("Restart here")).attributes;
+  assert.match(ui.processCard(s).textContent, /This run writes to \/t\/old\. The trial file was changed since and names \/t\/new now/);
+  assert.ok("disabled" in here());
+  s.trial.output_dir = "/t/old";
+  assert.doesNotMatch(ui.processCard(s).textContent, /was changed since/);
+  assert.ok(!("disabled" in here()));
+  ui.pageState.restartOpen = false;
 });
 
 test("the Restart box names the model calls that Restart here makes first", () => {

@@ -808,6 +808,20 @@ class BrokenTrialFileTest(DemoCase):
     def test_so_is_a_run_that_writes_outside_the_default_folders(self):
         self._check_every_break(self.tmp / "far" / "away")
 
+    def test_a_restart_here_is_refused_when_the_file_names_another_folder_now(self):
+        _, proc = self._terminal_run()
+        self.trial.write_text(console.set_value(self.trial.read_text(), "trial", "output_dir", "elsewhere"))
+        spec, _ = console.load(self.trial)
+        with self.assertRaisesRegex(console.ConsoleError, "the run goes on: the trial file names another output folder"):
+            console._restart_preflight(self.trial, spec, "same-folder", self.plan())
+        console._restart_preflight(self.trial, spec, "fresh-folder", self.plan())
+        self.assertIsNone(proc.poll())
+
+    def test_a_remembered_folder_that_cannot_be_read_is_passed_over(self):
+        write_json(console.state_dir(self.trial) / "outputs.json", {self.trial.name: ["/" + "x" * 5000, str(self.tmp / "gone")]})
+        self.trial.write_text("[trial")
+        self.assertEqual(console.snapshot(self.trial)["process"]["state"], "idle")
+
     def test_a_missing_trial_file_nobody_runs_is_still_not_found(self):
         self.trial.unlink()
         with self.assertRaisesRegex(console.ConsoleError, "trial file not found"):

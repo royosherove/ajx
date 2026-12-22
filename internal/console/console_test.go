@@ -1922,6 +1922,19 @@ func TestARunIsSeenAndStoppedWhateverTheTrialFileSays(t *testing.T) {
 	}
 }
 
+func TestARestartHereIsRefusedWhenTheFileNamesAnotherFolderNow(t *testing.T) {
+	d := newDemo(t, "0")
+	d.terminalRun(d.trial)
+	d.set("trial", "output_dir", "elsewhere", 0)
+	if err := restartPreflight(d.trial, d.spec(), "same-folder", d.plan()); err == nil ||
+		!strings.Contains(err.Error(), "the run goes on: the trial file names another output folder") {
+		t.Fatalf("here: %v", err)
+	}
+	if err := restartPreflight(d.trial, d.spec(), "fresh-folder", d.plan()); err != nil {
+		t.Fatalf("fresh folder: %v", err)
+	}
+}
+
 func TestAnotherTrialsRunIsNotTakenForThisOnes(t *testing.T) {
 	d := newDemo(t, "0")
 	_, sleeper := d.terminalRun(filepath.Join(filepath.Dir(d.trial), "b.toml"))

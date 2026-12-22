@@ -203,6 +203,13 @@ def load(trial):
         return None, str(exc) if isinstance(exc, specmod.SpecError) else f"{type(exc).__name__}: {exc}"
 
 
+def _has_file(path):
+    try:
+        return path.is_file()
+    except OSError:  # a folder that cannot be read, a path that is too long
+        return False
+
+
 def _own_outputs(trial, holds):
     """The output folders with the file `holds` whose last run was of this trial file: those remembered and
     the default ones (ajx-reports/<product>/<id>). The run's own record there names the trial file, so
@@ -211,7 +218,7 @@ def _own_outputs(trial, holds):
     seen = seen.get(Path(trial).name) if isinstance(seen, dict) else None
     folders = [Path(d) for d in (seen if isinstance(seen, list) else []) if isinstance(d, str)]
     for d in folders + [f.parent for f in sorted((base / "ajx-reports").glob(f"*/*/{holds}"))]:
-        if (d / holds).is_file():
+        if _has_file(d / holds):
             plan = read_json(d / "matrix-plan.json", None)
             if isinstance(plan, dict) and plan.get("trial_file") == str(trial):
                 yield d
@@ -247,7 +254,7 @@ def output_dir(trial, spec=None):
     if (_lock(out) or {}).get("alive"):
         return out
     live = _live_output(trial)
-    if live or spec or (out / "matrix-plan.json").is_file():
+    if live or spec or _has_file(out / "matrix-plan.json"):
         return live or out
     return max(_own_outputs(trial, "matrix-plan.json"), key=lambda d: (d / "matrix-plan.json").stat().st_mtime, default=out)
 
@@ -2249,6 +2256,9 @@ def _restart_preflight(trial, spec, mode, plan):
     if shown:
         raise Conflict(f"{goes_on}the plan changed since you last looked at it (you saw {shown}, it is now "
                        f"{current[:12]}). Look at the Plan tab, then restart.")
+    if mode == "same-folder" and output_dir(trial, spec) != _configured_output(trial, spec):
+        raise ConsoleError(f"{goes_on}the trial file names another output folder now, so a restart here would start "
+                           "the whole trial there. Put the old output_dir back, or restart in a fresh folder.")
     try:
         _again_preflight(trial, mode, plan)
     except ConsoleError as exc:
