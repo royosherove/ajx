@@ -815,12 +815,15 @@ class Run:
         return ran
 
     def _teardown_settled(self):
-        """The cleanup is confirmed and the environment it ran in is released (such an attempt is prepared only
-        once): its commands cannot be repeated, and trying would turn a confirmed cleanup into a failed one. Host commands can be."""
-        commands = self.spec["teardown"]
-        return (bool(self.environment_profile) and (self.state.get("teardown") or {}).get("status") == "ok"
-                and (self.state.get("environment_cleanup") or {}).get("confirmed") is True
-                and (not commands or any(c.get("location") == "environment" for c in commands)))
+        """Every [[teardown]] command the trial has now ran and passed, and the environment it ran in is released
+        (such an attempt is prepared only once). It cannot be repeated, and trying would turn a confirmed cleanup
+        into a failed one. A command added or changed since is not settled; host commands can be repeated."""
+        if (not self.environment_profile or (self.state.get("teardown") or {}).get("status") != "ok"
+                or (self.state.get("environment_cleanup") or {}).get("confirmed") is not True):
+            return False
+        ran = [(c.get("cmd"), c.get("location")) for c in read_json(self.run_dir / "teardown.json", None) or []]
+        commands = [(c["run"], c.get("location")) for c in self.spec["teardown"]]
+        return ran == commands and (not commands or any(location == "environment" for _, location in commands))
 
     def stage_teardown(self):
         if self._teardown_settled():

@@ -920,21 +920,29 @@ func runCheck(plug plugin.Check, check M, ctx *plugin.Ctx) (res M, err error) {
 	return plug.Run(check, ctx)
 }
 
-// teardownSettled: the cleanup is confirmed and the environment it ran in is
-// released (such an attempt is prepared only once). Its commands cannot be repeated, and trying would turn
-// a confirmed cleanup into a failed one. Host commands can be repeated.
+// teardownSettled: every [[teardown]] command the trial has now ran and passed,
+// and the environment it ran in is released (such an attempt is prepared only
+// once). It cannot be repeated, and trying would turn a confirmed cleanup into
+// a failed one. A command added or changed since is not settled; host commands
+// can be repeated.
 func (r *Run) teardownSettled() bool {
 	if r.EnvironmentProfile == nil || util.S(util.Get(r.State, "teardown", "status")) != "ok" ||
 		!cleanupConfirmed(r.State) {
 		return false
 	}
-	commands := util.Maps(r.Spec["teardown"])
-	for _, cmd := range commands {
-		if util.S(cmd["location"]) == "environment" {
-			return true
-		}
+	saved, err := ReadJSON(filepath.Join(r.RunDir, "teardown.json"), nil)
+	ran, commands := util.Maps(saved), util.Maps(r.Spec["teardown"])
+	if err != nil || len(ran) != len(commands) {
+		return false
 	}
-	return len(commands) == 0
+	inside := len(commands) == 0
+	for i, cmd := range commands {
+		if ran[i]["cmd"] != cmd["run"] || ran[i]["location"] != cmd["location"] {
+			return false
+		}
+		inside = inside || util.S(cmd["location"]) == "environment"
+	}
+	return inside
 }
 
 func (r *Run) stageTeardown() error {
