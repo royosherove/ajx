@@ -300,15 +300,21 @@ class _Tail:
 
     def __init__(self, chars, watch=None):
         self.size, self.watch, self.data, self.busy = 4 * chars + 4, watch, bytearray(), None
+        self.waited = 0.0
 
     def take(self, chunk):
         if self.watch:
             self.busy = time.monotonic()
             self.watch(chunk)
-            self.busy = None
+            self.waited, self.busy = self.blocked(), None
         self.data += chunk
         if len(self.data) > 2 * self.size:
             del self.data[:-self.size]
+
+    def blocked(self):
+        """How long `watch` kept the command waiting: that is not the command's time."""
+        began = self.busy
+        return self.waited + (time.monotonic() - began if began else 0)
 
 
 class Leftover:
@@ -320,7 +326,6 @@ class Leftover:
 
     def __init__(self, pid):
         self.pid, self.empty, self.over = pid, False, threading.Event()
-        self.held = False  # it kept the command's output open
 
     def alive(self):
         if not self.empty:
@@ -473,16 +478,16 @@ def _run_shell(cmd, cwd, timeout, env, shell, check, watch, left):
     rest = Leftover(proc.pid)
     readers = [threading.Thread(target=_drain, args=(stream, tail, rest.over), daemon=True)
                for stream, tail in zip((proc.stdout, proc.stderr), tails)]
-    held, stays = False, False
+    held, stays, cut_off = False, False, False
     try:
         for reader in readers:
             reader.start()
-        while not _drained(readers, min(end, time.monotonic() + 0.1), check):
+        while not _drained(readers, time.monotonic() + max(min(end - time.monotonic(), 0.1), 0.01), check):
             if code is None:
                 code = proc.poll()
                 if code is not None:  # ended, but a child it left holds the output
                     held, end = True, time.monotonic() + 5
-            if time.monotonic() >= end:
+            if time.monotonic() >= end + (tails[0].blocked() if code is None else 0):
                 timed_out = code is None
                 break
             if held:
@@ -490,12 +495,14 @@ def _run_shell(cmd, cwd, timeout, env, shell, check, watch, left):
                 began = tails[0].busy
                 if began and time.monotonic() - began > 0.5:  # `watch` is slow: that is not waiting for a child
                     end = time.monotonic() + 5
+        end += tails[0].blocked()
         while code is None and not timed_out:  # a shell that closed its output by hand may still run
             try:
                 code = proc.wait(max(min(end - time.monotonic(), 0.1), 0))
             except subprocess.TimeoutExpired:
                 check()
                 timed_out = time.monotonic() >= end
+        cut_off = held and readers[0].is_alive()
         if timed_out:
             _killpg(proc.pid, signal.SIGKILL)
             _drained(readers, time.monotonic() + 5, lambda: None)
@@ -519,7 +526,6 @@ def _run_shell(cmd, cwd, timeout, env, shell, check, watch, left):
                 pass
         if stays:
             threading.Thread(target=rest.watch, daemon=True).start()
-            rest.held = held
             if left is not None:
                 left.append(rest)
         else:
@@ -528,8 +534,10 @@ def _run_shell(cmd, cwd, timeout, env, shell, check, watch, left):
                 if reader.ident:
                     reader.join(1)
     out, err = (_shell_text(bytes(tail.data), timed_out) for tail in tails)
+    # Said only when it happened: 5 seconds after the command ended, its standard output was still open.
+    late = {"output_held_open": True} if cut_off else {}
     return {"cmd": cmd, "exit_code": code, "timed_out": timed_out, "stdout": out[-8000:],
-            "stderr": err[-4000:], "started_at": started, "stopped_at": now()}
+            "stderr": err[-4000:], "started_at": started, "stopped_at": now(), **late}
 
 
 def _shell_text(data, cut_short):

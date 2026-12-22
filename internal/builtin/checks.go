@@ -117,19 +117,15 @@ func ShellCheck(check M, ctx *plugin.Ctx) (M, error) {
 	}
 	pattern := util.Str(check["expect_stdout"])
 	var search *outputSearch
-	held := false
 	if pattern != "" {
 		re, err := regexp.Compile("(?m)" + pattern)
 		if err != nil {
 			return nil, fmt.Errorf("expect_stdout is not a valid regular expression: %v", err)
 		}
-		search = newOutputSearch(re)
-		defer search.found()
+		search = newOutputSearch(re, time.Duration(min(max(checkTimeout(check), 10), 60))*time.Second)
+		defer search.end()
 		ctx = ctx.Clone()
 		ctx.WatchStdout = search
-		if keep := ctx.LeftRunning; keep != nil {
-			ctx.LeftRunning = func(left *util.Leftover) { held = left.Held; keep(left) }
-		}
 	}
 	res := plugin.ContextShell(util.Str(check["run"]), ctx, checkTimeout(check), location)
 	timedOut := util.Truthy(res["timed_out"])
@@ -140,11 +136,12 @@ func ShellCheck(check M, ctx *plugin.Ctx) (M, error) {
 		detail += " timeout"
 	}
 	if passed && search != nil {
-		if passed = search.found(); !passed {
-			detail += "; expect_stdout not found"
-			if held {
-				detail += " (a background process still held the output 5 seconds after the command ended; " +
-					"what it wrote later was not looked at)"
+		var problem string
+		if passed, problem = search.found(util.S(res["stdout"])); !passed {
+			detail += "; expect_stdout not found" + problem
+			if util.Truthy(res["output_held_open"]) {
+				detail += "; a background process still held the output 5 seconds after the command ended, " +
+					"and what it wrote later was not looked at"
 			}
 		}
 	}

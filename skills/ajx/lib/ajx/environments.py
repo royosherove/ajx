@@ -117,7 +117,7 @@ import uuid
 from pathlib import Path, PurePosixPath
 
 from .base import Runner
-from .util import env_name_matches, now
+from .util import _Tail, env_name_matches, now
 
 
 _NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,63}\Z")
@@ -780,23 +780,27 @@ def _tail_process(argv, cwd, timeout, env, watch=None):
         try:
             while chunk := stream.read1(65536):
                 if watch:
-                    watching[0] = time.monotonic()
-                    watch(chunk)
-                    watching[0] = None
+                    piece.take(chunk)
                 tail.extend(chunk)
                 del tail[:-limit]
         except (OSError, ValueError):
             pass
 
-    watching = [None]  # since when `watch` works on a piece
+    piece = _Tail(0, watch)  # for its account of how long `watch` keeps the command waiting
     readers = [threading.Thread(target=read, args=(proc.stdout, tails[0], 8000, watch), daemon=True),
                threading.Thread(target=read, args=(proc.stderr, tails[1], 4000), daemon=True)]
     for thread in readers:
         thread.start()
+    end = time.monotonic() + timeout
     try:
-        result["exit_code"] = proc.wait(timeout=timeout)
-    except subprocess.TimeoutExpired:
-        result["timed_out"] = True
+        while True:
+            try:
+                result["exit_code"] = proc.wait(timeout=max(end + piece.blocked() - time.monotonic(), 0))
+                break
+            except subprocess.TimeoutExpired:
+                if time.monotonic() >= end + piece.blocked():
+                    result["timed_out"] = True
+                    break
     finally:
         # Even after a normal shell exit, do not leave local shell descendants.
         # This kills the Docker client only; the runner separately stops container workers.
@@ -809,7 +813,7 @@ def _tail_process(argv, cwd, timeout, env, watch=None):
             end = time.monotonic() + 1
             while thread.is_alive() and time.monotonic() < end:
                 thread.join(0.1)
-                began = watching[0]
+                began = piece.busy
                 if began and time.monotonic() - began > 0.5:  # `watch` is slow: there may be more to read
                     end = time.monotonic() + 1
         for stream in (proc.stdout, proc.stderr):

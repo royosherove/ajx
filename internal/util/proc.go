@@ -262,17 +262,69 @@ type tailWriter struct {
 	mu   sync.Mutex
 	size int
 	data []byte
-	also io.Writer
+	also *Watcher
 }
 
 func newTail(chars int, also io.Writer) *tailWriter {
-	return &tailWriter{size: 4*chars + 4, also: also}
+	return &tailWriter{size: 4*chars + 4, also: &Watcher{W: also}}
+}
+
+// Watcher passes an output on to W (nil: to nobody) and counts how long that
+// kept the command waiting: that is not the command's time.
+type Watcher struct {
+	W      io.Writer
+	mu     sync.Mutex
+	since  time.Time
+	waited time.Duration
+}
+
+func (w *Watcher) Write(p []byte) (int, error) {
+	if w.W == nil {
+		return len(p), nil
+	}
+	w.mu.Lock()
+	w.since = time.Now()
+	w.mu.Unlock()
+	_, _ = w.W.Write(p)
+	w.mu.Lock()
+	w.waited += time.Since(w.since)
+	w.since = time.Time{}
+	w.mu.Unlock()
+	return len(p), nil
+}
+
+func (w *Watcher) blocked() time.Duration {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.since.IsZero() {
+		return w.waited
+	}
+	return w.waited + time.Since(w.since)
+}
+
+// After is time.After(limit) for the command's own time. stop frees it.
+func (w *Watcher) After(limit time.Duration) (over <-chan struct{}, stop func()) {
+	ch, quit := make(chan struct{}), make(chan struct{})
+	end := time.Now().Add(limit)
+	go func() {
+		for {
+			left := time.Until(end.Add(w.blocked()))
+			if left <= 0 {
+				close(ch)
+				return
+			}
+			select {
+			case <-time.After(left):
+			case <-quit:
+				return
+			}
+		}
+	}()
+	return ch, func() { close(quit) }
 }
 
 func (t *tailWriter) Write(p []byte) (int, error) {
-	if t.also != nil {
-		_, _ = t.also.Write(p)
-	}
+	_, _ = t.also.Write(p)
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	t.data = append(t.data, p...)
@@ -295,7 +347,6 @@ func (t *tailWriter) String() string {
 // is read (a server that logs must not end with a broken pipe); only a tail
 // is kept.
 type Leftover struct {
-	Held  bool // it kept the command's output open
 	pid   int
 	mu    sync.Mutex
 	empty bool
@@ -420,13 +471,16 @@ func RunShell(ctx context.Context, command, cwd string, timeout time.Duration, o
 		res["stopped_at"] = Now()
 		return res
 	}
-	closed := make(chan struct{})
+	closed, stdoutClosed := make(chan struct{}), make(chan struct{})
 	var readers sync.WaitGroup
 	for i, f := range reads {
 		readers.Add(1)
 		go func(w io.Writer, f *os.File) {
 			defer readers.Done()
 			_, _ = io.Copy(w, f)
+			if i == 0 {
+				close(stdoutClosed)
+			}
 		}(tails[i], f)
 	}
 	go func() { readers.Wait(); close(closed) }()
@@ -434,6 +488,8 @@ func RunShell(ctx context.Context, command, cwd string, timeout time.Duration, o
 	done := make(chan error, 1)
 	go func() { done <- cmd.Wait() }()
 	var interrupted, held bool
+	timeUp, stopClock := tails[0].also.After(timeout)
+	defer stopClock()
 	select {
 	case <-done:
 		res["exit_code"] = int64(ExitCode(cmd.ProcessState))
@@ -448,6 +504,12 @@ func RunShell(ctx context.Context, command, cwd string, timeout time.Duration, o
 				rest.alive()
 			case <-limit:
 				held, waiting = true, false
+				select {
+				case <-stdoutClosed:
+				default:
+					// Said only when it happened: the standard output was still open.
+					res["output_held_open"] = true
+				}
 			case <-ctx.Done():
 				interrupted, waiting = true, false
 				rest.signal(syscall.SIGTERM)
@@ -455,7 +517,7 @@ func RunShell(ctx context.Context, command, cwd string, timeout time.Duration, o
 			}
 		}
 		tick.Stop()
-	case <-time.After(timeout):
+	case <-timeUp:
 		killpg(cmd.Process.Pid, syscall.SIGKILL)
 		<-done
 		res["timed_out"] = true
@@ -466,7 +528,6 @@ func RunShell(ctx context.Context, command, cwd string, timeout time.Duration, o
 		<-done
 	}
 	if !interrupted && res["timed_out"] == false && (held || o.Left != nil) && rest.alive() {
-		rest.Held = held
 		go rest.watch()
 		if o.Left != nil {
 			o.Left(rest)

@@ -5,6 +5,7 @@ import (
 	"regexp"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/royosherove/ajx/internal/plugin"
 	"github.com/royosherove/ajx/internal/util"
@@ -52,16 +53,42 @@ func TestOutputSearchAnswersAsOnTheWholeText(t *testing.T) {
 			for i := range text {
 				text[i] = "aabc \n\r"[rng.Intn(7)]
 			}
-			s := newOutputSearch(re)
+			s := newOutputSearch(re, time.Minute)
 			for rest := text; len(rest) > 0; {
 				n := 1 + rng.Intn(len(rest))
 				_, _ = s.Write(rest[:n])
 				rest = rest[n:]
 			}
 			whole := strings.ReplaceAll(strings.ReplaceAll(string(text), "\r\n", "\n"), "\r", "\n")
-			if got, want := s.found(), re.MatchString(whole); got != want {
+			got, problem := s.found("")
+			if want := re.MatchString(whole); got != want || problem != "" {
 				t.Fatalf("%q in %q: %v, want %v", pattern, text, got, want)
 			}
+		}
+	}
+}
+
+func TestASlowSearchIsNotTheCommandsTime(t *testing.T) {
+	// About 5 MB/s for this pattern: slower than the command's limit of a second.
+	run := "yes '2026 ERROR request failed path=/ status=500 ms=3' | head -c 40000000; echo 'rollback done'"
+	res, err := ShellCheck(M{"run": run, "expect_stdout": `(?s)ERROR.{0,500}rollback done`, "timeout": 1}, &plugin.Ctx{Workspace: t.TempDir()})
+	if err != nil || res["passed"] != true || res["detail"] != "exit=0" {
+		t.Errorf("%v %v %v", res["passed"], res["detail"], err)
+	}
+}
+
+func TestASearchIsGivenUpAndTheEndIsStillLookedAt(t *testing.T) {
+	line := []byte(strings.Repeat("ERROR request failed\n", 1000))
+	re := regexp.MustCompile(`(?ms)ERROR.{0,500}done`)
+	for tail, want := range map[string]bool{"ERROR all done\n": true, "nothing\n": false} {
+		s := newOutputSearch(re, 50*time.Millisecond)
+		began := time.Now()
+		for range 2000 {
+			_, _ = s.Write(line)
+		}
+		got, problem := s.found(tail)
+		if took := time.Since(began); took > 5*time.Second || got != want || !strings.Contains(problem, "not all of the output") {
+			t.Errorf("%q: %v %q after %v", tail, got, problem, took)
 		}
 	}
 }

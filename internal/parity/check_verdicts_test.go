@@ -53,7 +53,7 @@ harness = "quick"
 		answers[which] = fmt.Sprintf("exit=%d outcome=%v stages[%s]", res.code, verify["outcome"], stageStatuses(t, run))
 		for _, item := range list {
 			c := item.(map[string]any)
-			answers[which] += fmt.Sprintf("\npassed=%v detail=%v code=%v timed_out=%v", c["passed"], c["detail"], c["exit_code"], c["timed_out"])
+			answers[which] += fmt.Sprintf("\npassed=%v detail=%v code=%v timed_out=%v held=%v", c["passed"], c["detail"], c["exit_code"], c["timed_out"], c["output_held_open"] == true)
 		}
 		if left := stillRunning(t, pidsIn(pidFile)); len(left) > 0 {
 			t.Errorf("%s: the server of a check outlived the run: %v", which, left)
@@ -69,12 +69,12 @@ harness = "quick"
 		refusals[which] = fmt.Sprintf("exit=%d %s%s", refused.code, refused.stdout, refused.stderr)
 	}
 	want := ""
-	for _, c := range []string{"true exit=0 code=0", "false exit=0; expect_stdout not found code=0", "true exit=0 code=0",
+	for i, c := range []string{"true exit=0 code=0", "false exit=0; expect_stdout not found code=0", "true exit=0 code=0",
 		"false exit=3 code=3", "true exit=0 code=0", "true exit=0 code=0",
-		"false exit=0; expect_stdout not found (a background process still held the output 5 seconds after the command ended; " +
-			"what it wrote later was not looked at) code=0"} {
+		"false exit=0; expect_stdout not found; a background process still held the output 5 seconds after the command ended, " +
+			"and what it wrote later was not looked at code=0"} {
 		passed, rest, _ := strings.Cut(c, " ")
-		want += "\npassed=" + passed + " detail=" + rest + " timed_out=false"
+		want += "\npassed=" + passed + " detail=" + rest + " timed_out=false held=" + fmt.Sprint(i == 4 || i == 6)
 	}
 	if !strings.HasSuffix(answers["go"], want) {
 		t.Errorf("go: not the right answers:\n%s\nwant the end:%s", answers["go"], want)

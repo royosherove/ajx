@@ -82,15 +82,21 @@ class WholeOutput(Folder):
                 self.assertTrue(res["passed"], res["detail"])
 
     def test_a_slow_pattern_ends_at_the_limit_and_says_so(self):
-        search = outsearch.OutputSearch("(a+)+b", 1)
-        with search:
-            search.feed(b"a" * 9000)
-            began = time.monotonic()
-            passed, note = search.found()
-            self.assertLess(time.monotonic() - began, 5)
-        self.assertFalse(passed)
-        self.assertIn("could not look for expect_stdout in all of the output", note)
-        self.assertIsNotNone(search.child.returncode)
+        for size in (60, 9000):
+            search = outsearch.OutputSearch("(a+)+b", 1)
+            with search:
+                search.feed(b"a" * size)
+                began = time.monotonic()
+                passed, note = search.found()
+                self.assertLess(time.monotonic() - began, 5)
+            self.assertFalse(passed)
+            self.assertIn("not all of the output was looked at: the search took longer than 1 seconds", note)
+            self.assertIsNotNone(search.child.returncode)
+
+    def test_the_end_is_looked_at_when_a_search_is_given_up(self):
+        with outsearch.OutputSearch("(a+)+b", 1) as search:
+            search.feed(b"a" * 9000 + b"\nok aab\n")
+            self.assertEqual(search.found("ok aab\n"), (True, ""))
 
     def test_a_slow_search_does_not_hide_the_end_of_the_output(self):
         # The search is slower than ajx waits for a child that holds the output. All of it is still read.
@@ -98,9 +104,11 @@ class WholeOutput(Folder):
         (self.tmp / "many.py").write_text(lines)
 
         def feed(search, chunk, real=outsearch.OutputSearch.feed):
-            time.sleep(6 if b"the end" not in chunk and not search.closed and search.child is None else 0)
+            time.sleep(6 if b"the end" not in chunk and len(chunk) > 60 and not slept else 0)
+            slept.append(1) if len(chunk) > 60 else None
             real(search, chunk)
 
+        slept = []
         with mock.patch.object(outsearch.OutputSearch, "feed", feed):
             res = self.check(f"{sys.executable} -I many.py", "^the end$", timeout=60)
         self.assertTrue(res["passed"], res["detail"])
@@ -118,6 +126,15 @@ class WholeOutput(Folder):
         # Until the end of the match is there, this pattern tries again from every line.
         (self.tmp / "log.py").write_text("print('INFO a line of the log, as long as most of them are\\n' * 170000 + 'DONE')")
         res = self.check(f"{sys.executable} -I log.py", "(?s)INFO.*DONE", timeout=20)
+        self.assertEqual((res["passed"], res["detail"]), (True, "exit=0"))
+
+    def test_a_slow_search_is_not_the_commands_time(self):
+        def feed(search, chunk, real=outsearch.OutputSearch.feed):
+            time.sleep(3 if b"end" in chunk else 0)
+            real(search, chunk)
+
+        with mock.patch.object(outsearch.OutputSearch, "feed", feed):
+            res = self.check("echo end; sleep 1; echo more", "more", timeout=2)
         self.assertEqual((res["passed"], res["detail"]), (True, "exit=0"))
 
     def test_a_child_that_writes_without_a_pause_is_waited_for_5_seconds(self):
@@ -230,6 +247,7 @@ class OwnExitCode(Folder):
         res = ShellCheck().run(check, ctx)
         self.assertFalse(res["passed"])
         self.assertIn("still held the output 5 seconds after the command ended", res["detail"])
+        self.assertIs(res["output_held_open"], True)
         res = ShellCheck().run({**check, "run": "true"}, ctx)
         self.assertEqual(res["detail"], "exit=0; expect_stdout not found")
 

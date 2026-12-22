@@ -94,6 +94,7 @@ func runTailProcess(ctx context.Context, argv []string, cwd string, timeout floa
 		result["stopped_at"] = util.Now()
 		return result, nil
 	}
+	watched := &util.Watcher{W: watch}
 	stdout, stderr := &tailBuffer{limit: 8000}, &tailBuffer{limit: 4000}
 	var readers sync.WaitGroup
 	done := make([]chan struct{}, 2)
@@ -110,8 +111,8 @@ func runTailProcess(ctx context.Context, argv []string, cwd string, timeout floa
 			for {
 				n, err := r.Read(buf)
 				if n > 0 {
-					if watch != nil && i == 0 {
-						watch.Write(buf[:n])
+					if i == 0 {
+						watched.Write(buf[:n])
 					}
 					w.Write(buf[:n])
 				}
@@ -124,16 +125,16 @@ func runTailProcess(ctx context.Context, argv []string, cwd string, timeout floa
 	waited := make(chan error, 1)
 	go func() { waited <- cmd.Wait() }()
 	interrupted := false
-	timer := time.NewTimer(time.Duration(timeout * float64(time.Second)))
+	timeUp, stopClock := watched.After(time.Duration(timeout * float64(time.Second)))
 	select {
 	case <-waited:
 		result["exit_code"] = int64(util.ExitCode(cmd.ProcessState))
-	case <-timer.C:
+	case <-timeUp:
 		result["timed_out"] = true
 	case <-ctx.Done():
 		interrupted = true
 	}
-	timer.Stop()
+	stopClock()
 	// Even after a normal shell exit, do not leave local shell descendants.
 	_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
 	if result["exit_code"] == nil {

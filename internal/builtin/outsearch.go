@@ -4,23 +4,31 @@ import (
 	"bufio"
 	"io"
 	"regexp"
-	"sync"
+	"sync/atomic"
+	"time"
 	"unicode/utf8"
 )
 
 // outputSearch looks for a check's expect_stdout in all of a command's output
 // while the command writes it, without keeping it. The Python CLI does the
 // same in lib/ajx/outsearch.py.
+//
+// A search that kept the command waiting for allowed is given up. Then the
+// stored end of the output is searched alone, and a miss says that this was
+// not all.
 type outputSearch struct {
-	w    *io.PipeWriter
-	once sync.Once
-	done chan struct{}
-	hit  bool
+	re      *regexp.Regexp
+	r       *io.PipeReader
+	w       *io.PipeWriter
+	done    chan struct{}
+	hit     bool
+	allowed time.Duration // what is left of it
+	gaveUp  atomic.Bool
 }
 
-func newOutputSearch(re *regexp.Regexp) *outputSearch {
+func newOutputSearch(re *regexp.Regexp, allowed time.Duration) *outputSearch {
 	r, w := io.Pipe()
-	s := &outputSearch{w: w, done: make(chan struct{})}
+	s := &outputSearch{re: re, r: r, w: w, done: make(chan struct{}), allowed: allowed}
 	go func() {
 		defer close(s.done)
 		s.hit = re.MatchReader(&outputRunes{r: bufio.NewReaderSize(r, 1<<16)})
@@ -30,16 +38,32 @@ func newOutputSearch(re *regexp.Regexp) *outputSearch {
 }
 
 // Write never fails: the command's output is read to its end in any case.
+// Only one goroutine writes.
 func (s *outputSearch) Write(p []byte) (int, error) {
+	if s.gaveUp.Load() {
+		return len(p), nil
+	}
+	began := time.Now()
+	late := time.AfterFunc(s.allowed, func() {
+		s.gaveUp.Store(true)
+		_ = s.r.Close()
+	})
 	_, _ = s.w.Write(p)
+	late.Stop()
+	s.allowed -= time.Since(began)
 	return len(p), nil
 }
 
-// found ends the output and gives the answer.
-func (s *outputSearch) found() bool {
-	s.once.Do(func() { _ = s.w.Close() })
+func (s *outputSearch) end() { _ = s.w.Close() }
+
+// found ends the output and gives the answer, and for a miss what was not looked at.
+func (s *outputSearch) found(tail string) (bool, string) {
+	s.end()
 	<-s.done
-	return s.hit
+	if !s.gaveUp.Load() {
+		return s.hit, ""
+	}
+	return s.re.MatchString(tail), ", and not all of the output was looked at: the search is slower than the command"
 }
 
 // outputRunes reads text as Python does: every line end is "\n", and one
