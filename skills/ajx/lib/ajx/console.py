@@ -202,7 +202,10 @@ def output_dir(trial, spec=None):
         return Path(spec["trial"]["output_dir"])
     raw = _raw(trial).get("trial") or {}
     base_dir = Path(trial).parent
-    default = base_dir / "ajx-reports" / str(raw.get("product") or "product") / str(raw.get("id") or "trial")
+    product, tid = str(raw.get("product") or "product"), str(raw.get("id") or "trial")
+    if specmod.product_folder_problem(f"{product}/{tid}"):   # the trial is refused; its page must not read a folder elsewhere
+        product, tid = "product", "trial"
+    default = specmod.default_output_dir(base_dir, product, tid.lstrip("/"))
     return (base_dir / str(raw.get("output_dir") or default)).resolve()
 
 
