@@ -1040,9 +1040,13 @@ class EnvironmentRunner(Runner):
         if self._hurried:
             timeout = min(timeout, self._hurried)
         try:
-            proc = subprocess.run(self._docker_prefix(ctx, handle) + list(args), capture_output=True,
-                                  text=True, errors="replace", env=env, stdin=subprocess.DEVNULL, timeout=timeout,
-                                  start_new_session=self._shielded)  # a terminal's Ctrl-C must not cut a removal
+            for tries in range(3):
+                proc = subprocess.run(self._docker_prefix(ctx, handle) + list(args), capture_output=True,
+                                      text=True, errors="replace", env=env, stdin=subprocess.DEVNULL, timeout=timeout,
+                                      start_new_session=self._shielded)  # a terminal's Ctrl-C must not cut a removal
+                # It can hit the new process before that has its own session; docker did not run then.
+                if not self._shielded or -proc.returncode not in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
+                    break
         except (OSError, subprocess.TimeoutExpired) as exc:
             if self._hurried and timeout >= self._hurried:  # not a command with a shorter limit of its own
                 self._hurried = _SILENT_DOCKER
