@@ -351,11 +351,12 @@ func WhichIn(binary string, env map[string]string) string {
 	return ""
 }
 
-// OwnGroup starts cmd (from exec.CommandContext) in a process group of its
-// own and makes its context, a stop or a time limit, end that whole group:
+// OwnGroup starts cmd (from exec.CommandContext) in a session of its own, as
+// RunShell does (a background group of our terminal would hang on /dev/tty),
+// and makes its context, a stop or a time limit, end that whole group:
 // the program's children go with it.
 func OwnGroup(cmd *exec.Cmd) {
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
 	cmd.Cancel = func() error {
 		err := syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
 		if err == syscall.ESRCH {

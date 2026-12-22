@@ -160,7 +160,9 @@ def environment_ctx(spec, cell, auth, runner, tmp):
     folders = {"run_dir": base / "run", "home_dir": base / "home", "config_dir": base / "config", "cache_dir": base / "cache"}
     for folder in (*folders.values(), base / "cache" / "tmp"):
         folder.mkdir(mode=0o700, parents=True, exist_ok=True)
-    ctx.update({k: str(v) for k, v in folders.items()}, run_dir=folders["run_dir"],
+    if not (base / "workspace").exists():  # its own copy of the fixture: what one cell's commands leave is not another's
+        scratch_workspace(spec, base)
+    ctx.update({k: str(v) for k, v in folders.items()}, run_dir=folders["run_dir"], workspace=base / "workspace",
                environment_profile=specmod.environment_for(spec, cell),
                # prepare installs the agent configuration; the sign-in does not depend on it
                cell={k: v for k, v in cell.items() if k != "agent_configuration"})
@@ -329,13 +331,17 @@ def probe_auth_identity(auth, env):
 
 def asks_identity(auth, env):
     """Would identity(env) run an identity command? Runs none of the recorded kind: for a sign-in that
-    can only be asked somewhere else."""
+    can only be asked somewhere else. A plugin's own identity() may run any command, so it counts as a
+    question and is not called."""
+    if not type(auth).identity.__module__.startswith("ajx."):
+        return True
     asked = []
+    auth.identity_dry = True
     auth._identity_of = lambda argv, env=None: asked.append(argv) if argv else None
     try:
         auth_identity(auth, env)
     finally:
-        del auth._identity_of
+        del auth._identity_of, auth.identity_dry
     return bool(asked)
 
 

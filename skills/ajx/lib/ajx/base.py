@@ -430,6 +430,8 @@ class Auth:
         gets (worker env plus harness settings); default: the caller's env plus this profile's."""
         return self._identity_of(self.conf.get("identity_cmd"), env)
 
+    identity_dry = False  # envcheck.asks_identity: record the question, run nothing
+
     def _identity_of(self, argv, env=None):
         if not argv:
             return None

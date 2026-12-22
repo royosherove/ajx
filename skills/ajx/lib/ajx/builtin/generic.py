@@ -71,7 +71,9 @@ class InheritAuth(Auth):
         if self.conf.get("identity_cmd"):
             return super().identity(env)
         # Only Bedrock model access has an AWS identity; an AWS_PROFILE alone belongs to the task.
-        if not any(h[0] == "CLAUDE_CODE_USE_BEDROCK" for h in self._hints(env, False)) or not which("aws"):
+        if not any(h[0] == "CLAUDE_CODE_USE_BEDROCK" for h in self._hints(env, False)):
+            return None
+        if not which("aws") and not self.identity_dry:  # dry: another place answers, with programs of its own
             return None
         source = os.environ if env is None else env
         for var in ("AWS_BEARER_TOKEN_BEDROCK", "CLAUDE_CODE_SKIP_BEDROCK_AUTH"):

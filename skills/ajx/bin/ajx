@@ -338,11 +338,13 @@ WHY_ELSEWHERE = ("Only the place where the worker runs can answer. The run does 
                  "ask it there by hand")
 
 
-def _first_in_a_run(unsigned, setup):
+def _first_in_a_run(unsigned, preflight=0, setup=0):
     """What a run does before it asks who is signed in and doctor does not do; "" when a failed answer
     here is the run's answer too."""
     if unsigned:
         return "a run first copies the sign-in of this auth profile"
+    if preflight:
+        return "a run first does [[preflight]], which may sign in"
     return "a run first does [[setup]], which may sign in" if setup else ""
 
 
@@ -406,7 +408,7 @@ def cmd_doctor(args):
               f"NOT READY (offline): fix the FAILED/PROBLEMS or missing harnesses above. {not_run}")
         return 0 if ok else 1
     if ok and unchecked:
-        print(f"NOT FULLY CHECKED: no check failed, but doctor could not make {len(unchecked)} of them here. Each is marked "
+        print(f"NOT FULLY CHECKED: the checks that ran passed, and {len(unchecked)} could not be made here. Each is marked "
               "NOT CHECKED above, with what checks it. Decide on those before `ajx run`.")
         return DOCTOR_UNCHECKED
     print("READY: the checked prerequisites passed. Run only within the authorized scope." if ok else
@@ -487,9 +489,18 @@ def _doctor_cells(spec, tmp, skipped=None, unchecked=None):
     ws = envcheck.scratch_workspace(spec, tmp)
     setup = len(spec.get("setup") or [])
 
+    def inside(cmd):
+        return (cmd.get("location") or "environment") == "environment"
+    may_log_in = sum(map(inside, spec["preflight"]))  # only a command in the environment can sign in there
+    shared_ws = ws
+
     def add_group(env, cell, tool, ctx=None, container=False, unsigned=False):
         group = groups.setdefault(sig(env), {"env": env, "cells": [], "tool": [], "ctx": ctx,
-                                             "container": container, "unsigned": unsigned})
+                                             "container": container, "unsigned": unsigned, "before": ""})
+        if unsigned:
+            group["before"] = _first_in_a_run(True)
+        elif ctx and specmod.agent_configuration_for(spec, cell):
+            group["before"] = "a run first installs the agent configuration of this cell"
         group["cells"].append(cell["id"])
         group["tool"].append(tool)
 
@@ -526,7 +537,8 @@ def _doctor_cells(spec, tmp, skipped=None, unchecked=None):
             ctx = envcheck.environment_ctx(spec, cell, auth, rn, tmp)
         else:
             ctx = envcheck.placeholder_ctx(spec, cell, auth, rn, tmp)
-        unsigned = bool(profile) and envcheck.stages_sign_in(auth)  # prepare copies the sign-in that is not there yet
+        ws = ctx["workspace"] if profile else shared_ws
+        unsigned = bool(profile or cell.get("config") == "clean") and envcheck.stages_sign_in(auth)  # prepare copies the sign-in that is not there yet
         if profile and profile["backend"] != "local":
             # Nothing here can stand in for the container: its files, programs and network answer.
             if offline:
@@ -568,7 +580,7 @@ def _doctor_cells(spec, tmp, skipped=None, unchecked=None):
         else:
             print(f"    harness auth identity (model credentials): {checks['auth_identity'] or 'n/a'}")
         failure = envcheck.auth_probe_failure(auth_probe)
-        first = _first_in_a_run(unsigned, setup) if profile else ""
+        first = _first_in_a_run(unsigned, may_log_in, setup) if profile else _first_in_a_run(unsigned)
         if failure and first:
             _uncheck(unchecked, cell["id"], "model sign-in", f"{_failed_here(failure, auth_probe['output'], first)}. {WHY_LATER}")
         elif profile and (auth_probe["error"] or "").startswith(NO_PROGRAM):
@@ -577,6 +589,8 @@ def _doctor_cells(spec, tmp, skipped=None, unchecked=None):
         elif failure:  # how the command ended, not only what it printed: a failed sign-in can say anything
             print(f"    FAILED model identity check: {failure}")
             ok = False
+        elif auth_probe["checked"] and not checks["local_runner"]:
+            _uncheck(unchecked, cell["id"], "model sign-in where the worker runs", WHY_ELSEWHERE)
         checks["task_identity"] = None
         if ident_cmd and checks["local_runner"] and offline:
             _skip(skipped, cell["id"], "task identity")
@@ -594,7 +608,9 @@ def _doctor_cells(spec, tmp, skipped=None, unchecked=None):
                 ok = False
         elif ident_cmd:
             print(f"    task identity: not checked here (runner {rn.name} runs the worker elsewhere)")
-            if not offline:
+            if offline:
+                _skip(skipped, cell["id"], "task identity where the worker runs")
+            else:
                 _uncheck(unchecked, cell["id"], "task identity where the worker runs", WHY_ELSEWHERE)
         else:
             print("    task identity: not checked ([task] identity_cmd unset; set it for any task that uses an account)")
@@ -640,9 +656,10 @@ def _doctor_cells(spec, tmp, skipped=None, unchecked=None):
             for cmd in spec["preflight"]:
                 _skip(skipped, scope, f"preflight {cmd['name']}")
             continue
+        ws = group["ctx"]["workspace"] if group["ctx"] else shared_ws
         if ident_cmd and not group["container"]:
             res = envcheck.identity_result(ident_cmd, ws, group["env"])
-            first = _first_in_a_run(group["unsigned"], setup) if group["ctx"] else ""
+            first = _first_in_a_run(group["unsigned"], may_log_in, setup) if group["ctx"] else ""
             if not res["ok"] and first:
                 _uncheck(unchecked, scope, "task identity in the verify/teardown shell",
                          f"{_failed_here(_why(res), res['output'], first)}. The run does not ask it in this shell: "
@@ -656,24 +673,25 @@ def _doctor_cells(spec, tmp, skipped=None, unchecked=None):
                 if differs:
                     print("    WARNING this differs from the worker's tool shell identity: verify and teardown act as a "
                           "different identity than the agent and may not see what it created")
-        here, executor = spec["preflight"], None
+        here, executor, late = spec["preflight"], None, []
         if group["ctx"]:
-            def inside(cmd):
-                return (cmd.get("location") or "environment") == "environment"
-
             if group["container"]:
-                for cmd in filter(inside, here):
-                    _uncheck(unchecked, scope, f"preflight {cmd['name']}", WHY_CONTAINER_PREFLIGHT)
+                for i, cmd in enumerate(here):
+                    if inside(cmd):
+                        _uncheck(unchecked, scope, f"preflight {cmd['name']}", WHY_CONTAINER_PREFLIGHT)
+                    else:  # does a run start it after one in the container?
+                        late.append("an earlier preflight runs inside the container first" if any(map(inside, here[:i])) else "")
                 here = [cmd for cmd in here if not inside(cmd)]
 
-            def executor(cmd, group=group):
+            def executor(cmd, group=group, ws=ws):
                 if inside(cmd):
                     return run_shell(cmd["run"], ws, timeout=cmd["timeout"], env=group["env"])
                 return context_shell(cmd["run"], group["ctx"], timeout=cmd["timeout"], location="host")
-        for rec in envcheck.run_preflight(here, ws, group["env"], executor=executor):
-            if not rec["passed"] and group["unsigned"] and rec.get("location") != "host":
+        for i, rec in enumerate(envcheck.run_preflight(here, ws, group["env"], executor=executor)):
+            before = group["before"] if rec.get("location") != "host" else late[i] if late else ""
+            if not rec["passed"] and before:
                 _uncheck(unchecked, scope, f"preflight {rec['name']}",
-                         f"{_failed_here(envcheck.preflight_failure(rec), '', _first_in_a_run(True, 0))}. `ajx run` runs it "
+                         f"{_failed_here(envcheck.preflight_failure(rec), '', before)}. `ajx run` runs it "
                          "after that, and starts no worker when it fails")
                 continue
             print(f"    preflight {rec['name']}: " + ("ok" if rec["passed"] else f"FAILED ({envcheck.preflight_failure(rec)})"))

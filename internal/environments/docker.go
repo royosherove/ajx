@@ -89,14 +89,17 @@ func (r *EnvironmentRunner) realDocker(args []string, handle util.M, timeout flo
 	}
 	env := util.MergeEnv(baseEnv, map[string]string{"PATH": managerPath, "HOME": "/nonexistent"})
 	argv := append(prefix, args...)
-	return runManagement(argv, env, timeout, args[0])
+	return runManagement(r.stop, argv, env, timeout, args[0])
 }
 
-func runManagement(argv []string, env map[string]string, timeout float64, verb string) (DockerResult, error) {
+func runManagement(stop context.Context, argv []string, env map[string]string, timeout float64, verb string) (DockerResult, error) {
 	if timeout <= 0 {
 		timeout = 30
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), time.Duration(timeout*float64(time.Second)))
+	if stop == nil {
+		stop = context.Background()
+	}
+	ctx, cancel := context.WithTimeout(stop, time.Duration(timeout*float64(time.Second)))
 	defer cancel()
 	cmd := exec.CommandContext(ctx, argv[0], argv[1:]...)
 	cmd.Env = util.EnvList(env)

@@ -418,7 +418,7 @@ type AuthBase struct {
 	StagesSignIn     bool            // Prepare copies a sign-in into the attempt: without it the sign-in is not there yet
 	Stop             context.Context // cancelled by a stop: ends an identity command that still runs (nil: none)
 	identityProbe    *CommandProbe
-	identityDry      bool // AsksIdentity: record the question, run nothing
+	IdentityDry      bool // AsksIdentity: record the question, run nothing
 }
 
 // NewAuthBase builds the defaults for conf (Python Auth.__init__).
@@ -531,7 +531,7 @@ func (a *AuthBase) IdentityOf(argv []string, env map[string]string) (string, boo
 	if env == nil {
 		env = util.ChildEnv(a.self().Env(), a.self().Unset())
 	}
-	if a.identityDry {
+	if a.IdentityDry {
 		a.identityProbe = &CommandProbe{}
 		return "", false
 	}

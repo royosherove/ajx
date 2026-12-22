@@ -164,7 +164,8 @@ while a trial runs.
 
 ### What doctor checks
 
-`ajx doctor` never says `READY` about a sign-in or preflight it did not check.
+`ajx doctor` does not say `READY` while a declared sign-in check or preflight is open.
+A cell whose auth profile has no `identity_cmd` has nothing to ask: its line says `n/a`.
 
 | Check | `backend = "local"` | `backend = "container"` |
 |---|---|---|
@@ -185,8 +186,9 @@ run = "my-cli whoami"
 
 With a local profile a sign-in that fails here is also only `NOT CHECKED` when
 the run does something first that `doctor` does not: it copies the sign-in of the
-auth profile (`codex-chatgpt`), or it runs `[[setup]]`, which may sign in. So is a
-sign-in whose program is not on the `PATH` of the environment.
+auth profile (`codex-chatgpt`), or it runs `[[preflight]]` or `[[setup]]`, which may sign in. So is a
+sign-in whose program is not on the `PATH` of the environment, and a failing preflight
+of a cell with an `agent_configuration`: the run installs that before the preflight.
 
 ## Select skills without changing your installation
 

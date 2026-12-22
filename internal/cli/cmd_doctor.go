@@ -8,7 +8,6 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
-	"syscall"
 	"time"
 
 	ajx "github.com/royosherove/ajx"
@@ -97,8 +96,15 @@ func runDoctorMode(trial string, json, showBanner, offline bool) (int, error) {
 		r.ctx = ctx
 		code, err := doctor(trial, r, offline)
 		var stop stopSignal
-		if errors.As(context.Cause(ctx), &stop) && stop.sig != syscall.SIGINT {
-			return 128 + int(stop.sig), nil // as a program ends that a TERM or HUP ends
+		if errors.As(context.Cause(ctx), &stop) {
+			const message = "ajx: doctor was stopped before it was done; there is no verdict"
+			code := 128 + int(stop.sig) // as a program ends that the signal ends
+			fmt.Fprintln(Stderr, message)
+			if json {
+				emitJSON(util.M{"schema_version": SchemaVersion, "command": "doctor", "ok": false, "exit_code": code,
+					"error": util.M{"type": "interrupted", "message": message}})
+			}
+			return code, nil
 		}
 		if err != nil {
 			return code, err
@@ -224,11 +230,14 @@ func doctor(trial string, r *report, offline bool) (int, error) {
 		}
 		r.doc["shell_syntax_warnings"] = strs(warnings)
 		tmp, err := os.MkdirTemp("", "ajx-doctor-")
+		if err == nil {
+			tmp, err = filepath.Abs(tmp) // TMPDIR may be relative; an environment takes absolute folders only
+		}
 		if err != nil {
 			return 1, err
 		}
 		cellsOK, err := doctorCells(sp, tmp, r, offline)
-		os.RemoveAll(tmp)
+		removeScratch(tmp)
 		if err != nil {
 			return 1, err
 		}
@@ -280,7 +289,7 @@ func doctor(trial string, r *report, offline bool) (int, error) {
 	if left := len(util.List(r.doc["unchecked"])); ok && left > 0 {
 		r.doc["ready"] = nil
 		r.doc["exit_code"] = doctorUnchecked
-		r.line("NOT FULLY CHECKED: no check failed, but doctor could not make %d of them here. Each is marked "+
+		r.line("NOT FULLY CHECKED: the checks that ran passed, and %d could not be made here. Each is marked "+
 			"NOT CHECKED above, with what checks it. Decide on those before `ajx run`.", left)
 		return doctorUnchecked, nil
 	}
@@ -292,6 +301,21 @@ func doctor(trial string, r *report, offline bool) (int, error) {
 	r.doc["exit_code"] = 1
 	r.line("NOT READY: fix the FAILED/PROBLEMS or missing harnesses above before `ajx run`.")
 	return 1, nil
+}
+
+// removeScratch removes doctor's own scratch folder, also what a command left
+// read-only in the fresh home it was given (a Go module cache does that).
+func removeScratch(dir string) {
+	if os.RemoveAll(dir) == nil {
+		return
+	}
+	_ = filepath.WalkDir(dir, func(p string, d os.DirEntry, _ error) error {
+		if d != nil && d.IsDir() { // never through a link
+			_ = os.Chmod(p, 0o700)
+		}
+		return nil
+	})
+	_ = os.RemoveAll(dir)
 }
 
 func why(res util.M) string {
@@ -323,6 +347,7 @@ type cmdGroup struct {
 	ctx       *plugin.Ctx // an environment profile's; nil without one
 	container bool        // what runs in the environment cannot run here
 	unsigned  bool        // prepare copies the sign-in that is not there yet
+	before    string      // what prepare does before the preflight and doctor does not; "" for nothing
 }
 
 // Why doctor leaves a check of a cell with an environment profile open, and
@@ -340,10 +365,12 @@ const (
 
 // firstInARun is what a run does before it asks who is signed in and doctor
 // does not do; "" when a failed answer here is the run's answer too.
-func firstInARun(unsigned bool, setup int) string {
+func firstInARun(unsigned bool, preflight, setup int) string {
 	switch {
 	case unsigned:
 		return "a run first copies the sign-in of this auth profile"
+	case preflight > 0:
+		return "a run first does [[preflight]], which may sign in"
 	case setup > 0:
 		return "a run first does [[setup]], which may sign in"
 	}
@@ -426,13 +453,26 @@ func doctorCells(sp util.M, tmp string, r *report, offline bool) (bool, error) {
 	}
 	r.doc["cells"] = []any{}
 	preflight, setup := util.Maps(sp["preflight"]), len(util.List(sp["setup"]))
-	addGroup := func(env map[string]string, cell string, tool util.M, pctx *plugin.Ctx, container, unsigned bool) {
+	inside := func(cmd util.M) bool { return util.OrStr(util.S(cmd["location"]), "environment") == "environment" }
+	mayLogIn := 0 // only a command in the environment can sign in there
+	for _, cmd := range preflight {
+		if inside(cmd) {
+			mayLogIn++
+		}
+	}
+	addGroup := func(env map[string]string, cell util.M, tool util.M, pctx *plugin.Ctx, container, unsigned bool) {
 		key := envSig(env)
 		if groups[key] == nil {
 			groups[key] = &cmdGroup{env: env, ctx: pctx, container: container, unsigned: unsigned}
+			if unsigned {
+				groups[key].before = firstInARun(true, 0, 0)
+			}
 			groupOrder = append(groupOrder, key)
 		}
-		groups[key].cells = append(groups[key].cells, cell)
+		if pctx != nil && groups[key].before == "" && spec.AgentConfigurationFor(sp, cell) != nil {
+			groups[key].before = "a run first installs the agent configuration of this cell"
+		}
+		groups[key].cells = append(groups[key].cells, util.Str(cell["id"]))
 		groups[key].tool = append(groups[key].tool, tool)
 	}
 	for _, cell := range util.Maps(sp["cells"]) {
@@ -515,7 +555,11 @@ func doctorCells(sp util.M, tmp string, r *report, offline bool) (bool, error) {
 			pctx = envcheck.PlaceholderCtx(sp, cell, auth, rn, tmp)
 			pctx.Go = ctx
 		}
-		unsigned := auth.Base().StagesSignIn && profile != nil
+		unsigned := auth.Base().StagesSignIn && (profile != nil || util.S(cell["config"]) == "clean")
+		ws := ws
+		if profile != nil {
+			ws = pctx.Workspace
+		}
 		if profile != nil && util.S(profile["backend"]) != "local" {
 			// Nothing here can stand in for the container: its files, programs and network answer.
 			env := managed.ChildEnv(pctx.CheckEnv, pctx.UnsetEnv)
@@ -539,7 +583,7 @@ func doctorCells(sp util.M, tmp string, r *report, offline bool) (bool, error) {
 				r.line("    PROBLEMS: %s", spec.ReprList(probs))
 				ok = false
 			}
-			addGroup(env, id, nil, pctx, true, unsigned)
+			addGroup(env, cell, nil, pctx, true, unsigned)
 			cellDoc["problems"] = strs(append(cellProblems, probs...))
 			cellDoc["warnings"] = []any{}
 			r.list("cells", cellDoc)
@@ -578,7 +622,9 @@ func doctorCells(sp util.M, tmp string, r *report, offline bool) (bool, error) {
 		}
 		first := ""
 		if profile != nil {
-			first = firstInARun(unsigned, setup)
+			first = firstInARun(unsigned, mayLogIn, setup)
+		} else if unsigned {
+			first = firstInARun(true, 0, 0)
 		}
 		if failure := authProbeFailure(authProbe); failure != "" && first != "" {
 			authOK = nil
@@ -591,6 +637,8 @@ func doctorCells(sp util.M, tmp string, r *report, offline bool) (bool, error) {
 			r.line("    FAILED model identity check: %s", failure)
 			ok, authOK = false, false
 			cellProblems = append(cellProblems, "model identity check failed: "+failure)
+		} else if authProbe.Checked && !util.Truthy(checks["local_runner"]) {
+			r.uncheck(id, "model_identity", "model sign-in where the worker runs", nil, whyElsewhere)
 		}
 		checks["task_identity"] = nil
 		local := util.Truthy(checks["local_runner"])
@@ -613,7 +661,9 @@ func doctorCells(sp util.M, tmp string, r *report, offline bool) (bool, error) {
 			}
 		} else if identCmd != "" {
 			r.line("    task identity: not checked here (runner %s runs the worker elsewhere)", rn.Name())
-			if !offline {
+			if offline {
+				r.skip(id, "task_identity", "task identity where the worker runs", nil)
+			} else {
 				r.uncheck(id, "task_identity", "task identity where the worker runs", nil, whyElsewhere)
 			}
 		} else {
@@ -660,9 +710,9 @@ func doctorCells(sp util.M, tmp string, r *report, offline bool) (bool, error) {
 		}
 		ti, _ := checks["task_identity"].(util.M)
 		if profile != nil {
-			addGroup(managed.ChildEnv(pctx.CheckEnv, pctx.UnsetEnv), id, ti, pctx, false, unsigned)
+			addGroup(managed.ChildEnv(pctx.CheckEnv, pctx.UnsetEnv), cell, ti, pctx, false, unsigned)
 		} else {
-			addGroup(envcheck.CommandEnv(spec.WorkerEnv(sp, cell, auth), auth.Unset(), "doctor", sp), id, ti, nil, false, false)
+			addGroup(envcheck.CommandEnv(spec.WorkerEnv(sp, cell, auth), auth.Unset(), "doctor", sp), cell, ti, nil, false, false)
 		}
 
 		cellDoc["auth"] = util.M{"profile": ab.Profile, "type": auth.Name(), "env_names": strs(util.SortedKeys(auth.Env())),
@@ -709,10 +759,14 @@ func doctorCells(sp util.M, tmp string, r *report, offline bool) (bool, error) {
 			r.list("command_environments", gdoc)
 			continue
 		}
+		ws := ws
+		if g.ctx != nil {
+			ws = g.ctx.Workspace
+		}
 		if identCmd != "" && !g.container {
 			res := envcheck.IdentityResult(ctx, identCmd, ws, g.env, "")
 			gdoc["task_identity"] = identityDoc(res)
-			if first := firstInARun(g.unsigned, setup); !util.Truthy(res["ok"]) && g.ctx != nil && first != "" {
+			if first := firstInARun(g.unsigned, mayLogIn, setup); !util.Truthy(res["ok"]) && g.ctx != nil && first != "" {
 				r.uncheck(scope, "command_task_identity", "task identity in the verify/teardown shell", nil,
 					failedHere(why(res), util.Str(res["output"]), first)+". The run does not ask it in this shell: a [[preflight]] can")
 			} else if !util.Truthy(res["ok"]) {
@@ -735,14 +789,18 @@ func doctorCells(sp util.M, tmp string, r *report, offline bool) (bool, error) {
 			}
 		}
 		here, opts := preflight, envcheck.PreflightOpts{}
+		after, lates := "", map[int]string{} // host preflights that a run starts after one in the container
 		if g.ctx != nil {
-			inside := func(cmd util.M) bool { return util.OrStr(util.S(cmd["location"]), "environment") == "environment" }
 			if g.container {
 				here = nil
 				for _, cmd := range preflight {
 					if inside(cmd) {
 						r.uncheck(scope, "preflight", "preflight "+util.Str(cmd["name"]), cmd["name"], whyContainerPreflight)
+						after = "an earlier preflight runs inside the container first"
 					} else {
+						if after != "" {
+							lates[len(here)] = after
+						}
 						here = append(here, cmd)
 					}
 				}
@@ -759,11 +817,15 @@ func doctorCells(sp util.M, tmp string, r *report, offline bool) (bool, error) {
 		if err != nil {
 			return false, err
 		}
-		for _, rec := range recs {
+		for i, rec := range recs {
 			passed := util.Truthy(rec["passed"])
-			if !passed && g.unsigned && util.S(rec["location"]) != "host" {
+			before := lates[i]
+			if util.S(rec["location"]) != "host" {
+				before = g.before
+			}
+			if !passed && before != "" {
 				r.uncheck(scope, "preflight", "preflight "+util.Str(rec["name"]), rec["name"],
-					failedHere(envcheck.PreflightFailure(rec), "", firstInARun(true, 0))+". `ajx run` runs it after that, and starts no worker when it fails")
+					failedHere(envcheck.PreflightFailure(rec), "", before)+". `ajx run` runs it after that, and starts no worker when it fails")
 				continue
 			}
 			text := "ok"

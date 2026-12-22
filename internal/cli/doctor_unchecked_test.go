@@ -149,3 +149,22 @@ func TestAStopTakesAHungProbeAlong(t *testing.T) {
 		}
 	}
 }
+
+// A command can leave a read-only folder in the fresh home it is given.
+func TestDoctorRemovesItsScratchFolderAlsoWhenACommandMadeItReadOnly(t *testing.T) {
+	offline(t)
+	scratch := t.TempDir()
+	t.Setenv("TMPDIR", scratch)
+	path := headlessDoctorFixture(t, `['/bin/sh','-c','mkdir $HOME/mod && touch $HOME/mod/f && chmod 500 $HOME/mod && echo me']`,
+		"#!/bin/sh\necho synthetic-v1\n", "", "")
+	rewrite(t, path, func(text string) string {
+		text = strings.Replace(text, "[reporter]\nharness='codex'\nauth='synthetic'\n", "[environments.here]\nbackend='local'\n[reporter]\nharness='codex'\nauth='quiet'\n[auth.quiet]\ntype='env'\n", 1)
+		return strings.Replace(text, "id='worker'\n", "id='worker'\nenvironment='here'\n", 1)
+	})
+	if code, out, diagnostic := run(t, "doctor", path); code != 0 {
+		t.Fatalf("%d %s %s", code, out, diagnostic)
+	}
+	if left, _ := os.ReadDir(scratch); len(left) != 0 {
+		t.Fatalf("doctor left %v", left)
+	}
+}

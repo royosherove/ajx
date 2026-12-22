@@ -138,8 +138,8 @@ func ProbeAuthIdentity(a Auth, env map[string]string) CommandProbe {
 // and runs none: for a sign-in that can only be asked somewhere else.
 func AsksIdentity(a Auth, env map[string]string) bool {
 	b := a.Base()
-	b.identityProbe, b.identityDry = nil, true
-	defer func() { b.identityProbe, b.identityDry = nil, false }()
+	b.identityProbe, b.IdentityDry = nil, true
+	defer func() { b.identityProbe, b.IdentityDry = nil, false }()
 	a.Identity(env)
 	return b.identityProbe != nil
 }

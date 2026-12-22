@@ -1562,6 +1562,31 @@ class DoctorValidateTest(unittest.TestCase):
             self.assertEqual(code, 0, out)  # nothing is left open
             self.assertIn("harness auth identity (model credentials): n/a\n", out)
 
+            # A host preflight that fails here may need what one in the container makes first.
+            code, out = self._doctor_with('[[preflight]]\nname = "inside"\nrun = "touch made"\n[[preflight]]\nname = "outside"\n'
+                                          'location = "host"\nrun = "test -f made"\n' + image + '[auth.m]\ntype = "env"\n', self.PROFILE_CELL)
+            self.assertEqual(code, 4, out)
+            self.assertIn("NOT CHECKED p: preflight outside. It failed here (exit 1), but an earlier preflight runs inside", out)
+            # Bedrock: the container brings its own aws, so none on this machine is no answer.
+            bedrock = plugins.get("auth", "inherit")({"isolates_config": True})
+            bedrock.harness = "claude-code"
+            with mock.patch("ajx.builtin.generic.which", lambda name: None):
+                self.assertTrue(envcheck.asks_identity(bedrock, {"CLAUDE_CODE_USE_BEDROCK": "1"}))
+                self.assertIsNone(bedrock.identity({"CLAUDE_CODE_USE_BEDROCK": "1"}))
+
+            class Own(plugins.get("auth", "env")):  # a plugin may ask in a way of its own
+                plugin_name = "own"
+
+                def identity(self, env=None):
+                    mark.write_text("asked")
+                    return "somebody"
+            plugins.register("auth", "own")(Own)
+            for table in (plugins._REGISTRY, plugins._SOURCES):
+                self.addCleanup(table["auth"].pop, "own", None)
+            code, out = self._doctor_with(image + '[auth.m]\ntype = "own"\n', self.PROFILE_CELL)
+            self.assertEqual(code, 4, out)
+            self.assertFalse(mark.exists())
+
     def test_doctor_does_not_blame_a_sign_in_that_prepare_has_yet_to_copy(self):
         class Staged(plugins.get("auth", "env")):
             plugin_name = "staged"
