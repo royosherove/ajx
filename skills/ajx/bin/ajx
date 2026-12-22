@@ -175,11 +175,36 @@ def cmd_init(args):
             print(f"wrote {path}")
     if args.task_file is not None:
         print(f"task-prompt.md sha256: {hashlib.sha256(prompt.read_bytes()).hexdigest()}")
+    writer = _report_writer(consolemod._raw(trial))
+    if writer:
+        print(f"The report is written by {writer}. To use another agent, set harness under [reporter] in trial.toml "
+              "(ajx plugins shows which can: reporter=True).")
+    ajx = consolemod.CLI
     print(f"Next: describe the task in task-prompt.md and add a [[verify]] check of the requested outcome to trial.toml. "
-          f"Validate with ajx validate {_quoted(trial)}, then check readiness with ajx doctor {_quoted(trial)}. "
-          f"When ready and authorized: if a person is present, hand off with ajx console {_quoted(d)} --no-open and give "
-          f"them the link; if unattended, use ajx run {_quoted(trial)}.")
+          f"Validate with {ajx} validate {_quoted(trial)}, then check readiness with {ajx} doctor {_quoted(trial)}. "
+          f"When ready and authorized: if a person is present, hand off with {ajx} console {_quoted(d)} --no-open and give "
+          f"them the link; if unattended, use {ajx} run {_quoted(trial)}.")
     return 0
+
+
+def _report_writer(raw):
+    """The harness that writes the report of a trial file, by the rule of spec.load, or None when the file
+    does not say it well. The file can be an older one that was kept: its own plugins are not run here."""
+    adapters = raw.get("adapters")   # one of the trial's own replaces the built-in of that name
+
+    def known(name):
+        return (isinstance(name, str) and name in plugins.names("harness")
+                and not (isinstance(adapters, dict) and name in adapters))
+
+    def can(name):
+        return known(name) and plugins.get("harness", name)().can_report
+    reporter, cells = raw.get("reporter", {}), raw.get("cells")
+    if not isinstance(reporter, dict) or not isinstance(cells, list):
+        return None
+    workers = [c.get("harness") for c in cells if isinstance(c, dict)]
+    # A worker of the trial's own plugin may write reports itself, so it ends the search without an answer.
+    name = reporter.get("harness") or next((w for w in workers if can(w) or not known(w)), "claude-code")
+    return name if can(name) else None
 
 
 def _version_cmd_line(cmd):
@@ -716,8 +741,8 @@ def cmd_status(args):
     print(f"{'run':20s} " + " ".join(f"{s[:7]:>7s}" for s in runner.STAGES) + "  verified")
     if not runs and spec:
         trial = os.path.abspath(path)   # absolute, so the commands paste from any folder
-        print(f"No runs yet. Check the plan with: ajx validate {_quoted(trial)}\n"
-              f"When ready and authorized, start with: ajx run {_quoted(trial)}")
+        print(f"No runs yet. Check the plan with: {consolemod.CLI} validate {_quoted(trial)}\n"
+              f"When ready and authorized, start with: {consolemod.CLI} run {_quoted(trial)}")
     elif not runs and ((out / "runs").is_dir() or (out / "matrix-plan.json").is_file()):
         print("No runs yet.")
     bad, cleanup, states = 0, [], []
@@ -962,7 +987,7 @@ def _console_open(trial, args):
         if not consolemod.server_info(trial):
             # It goes on as `ajx console serve <absolute trial> ... --foreground`, in this terminal and
             # under this pid, so `console list` and `stop --all` see it.
-            argv = consolemod.foreground_argv(trial, args.port, not args.no_open, launcher=os.path.abspath(__file__))
+            argv = consolemod.foreground_argv(trial, args.port, not args.no_open)
             sys.stdout.flush()
             sys.stderr.flush()
             try:
@@ -978,11 +1003,11 @@ def _console_open(trial, args):
         started = "Started in the background"
     elif info.get("foreground"):
         started, stops = "Already running in a terminal", "it stops after 30 idle minutes, with Ctrl-C there or with"
-    print(f"{started} (pid {info['pid']}); {stops}: ajx console stop {where}")
+    print(f"{started} (pid {info['pid']}); {stops}: {consolemod.CLI} console stop {where}")
     if foreground:
         print("Not started in this terminal: one trial has one console. Stop that one first to serve here.")
     print("Closing the page, this terminal or the chat never stops a run.")
-    print(f"Agents catch up with: ajx console since {where} --cursor 0")
+    print(f"Agents catch up with: {consolemod.CLI} console since {where} --cursor 0")
     others = [c for c in consolemod.list_consoles() if c["pid"] != info["pid"]]
     if others:
         print(f"{len(others)} other console(s) running: ajx console list (ajx console stop --all stops them)")
