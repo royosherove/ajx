@@ -2,13 +2,20 @@
 
 import html
 import json
+import os
 import re
 import statistics
+from contextlib import contextmanager
 from pathlib import Path
 from urllib.parse import quote
 
-from . import __version__, envcheck, mdlite, report_ui
-from .util import SKILL_ROOT, now, read_json, skill_fingerprint, write_json
+try:
+    import fcntl
+except ImportError:  # no kernel file lock on this platform
+    fcntl = None
+
+from . import __version__, envcheck, mdlite, plugins, report_ui
+from .util import SKILL_ROOT, now, read_json, sha256_bytes, sha256_file, skill_fingerprint, write_json
 
 page = report_ui.page
 
@@ -499,7 +506,38 @@ def _profile_variants(rows, key):
     return list(unique.values())
 
 
-def matrix_report(spec, synthesize=True, log=print):
+@contextmanager
+def report_lock(out, log):
+    """One report at a time writes the pages and makes the synthesis, so a second one started meanwhile
+    reads the kept synthesis instead of paying for its own. Not to be taken twice. The kernel drops the lock when
+    the process ends. A file system that cannot lock gives no lock: the report is still right, and may
+    then cost a second call. The same file as LockReport in internal/render/synthesis.go."""
+    try:
+        fd = os.open(out / ".report.lock", os.O_RDONLY | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK, 0o644) if fcntl else None
+    except OSError:
+        fd = None
+    try:
+        if fd is not None:
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                log("another ajx is making this matrix report; waiting for it")
+                fcntl.flock(fd, fcntl.LOCK_EX)
+            except OSError:
+                pass
+        yield
+    finally:
+        if fd is not None:
+            os.close(fd)
+
+
+def matrix_report(spec, synthesize=True, log=print, fresh=False):
+    """Write matrix.json, matrix.md and index.html. `fresh` makes a new synthesis even when the kept one is current."""
+    with report_lock(Path(spec["trial"]["output_dir"]), log):
+        return _matrix_report(spec, synthesize, log, fresh)
+
+
+def _matrix_report(spec, synthesize, log, fresh):
     out = Path(spec["trial"]["output_dir"])
     runs_dir = out / "runs"
     rows = [_cell_row(d) for d in sorted(runs_dir.iterdir(), key=_run_sort_key)
@@ -536,7 +574,7 @@ def matrix_report(spec, synthesize=True, log=print):
     clusters = None
     if synthesize and len(rows) > 1:
         try:
-            clusters = synthesize_clusters(spec, out, rows, log)
+            clusters = synthesize_clusters(spec, out, rows, log, fresh)
         except Exception as exc:  # noqa: BLE001
             log(f"synthesis skipped: {exc}")
     matrix = {"schema_version": 1, "trial": {k: spec["trial"][k] for k in ("id", "product", "repetitions", "parallel", "order_seed")},
@@ -621,28 +659,41 @@ def matrix_report(spec, synthesize=True, log=print):
     return matrix
 
 
-def synthesize_clusters(spec, out, rows, log):
+def _synthesis_inputs(spec, prompt, schema):
+    """One hash over everything the synthesis answer depends on that ajx can see: the whole text sent
+    to the reporter (runs, asks, prompt, schema) and the reporter's settings. The Go CLI computes the
+    same value, except for a reporter that is a Python plugin, which only this CLI can run.
+    shortcut: a default model or an environment variable that changes outside the trial file is not
+    seen; `ajx report --new-synthesis` is for that."""
     from . import reporter
-    registers = []
-    for r in rows:
-        a = read_json(out / "runs" / r["dir"] / "asks.json", {"asks": []})
-        if not a.get("asks"):
-            continue
-        registers.append(f"## Run {r['run_id']} ({r['harness']} / {r['model_id'] or r['model_requested']})\n\n" + "\n".join(
-            f"- {x['id']}: {x['title']} [{x['evidence_status']}] requested: {x['requested_behavior']} observed: {x['how_observed'][:400]}"
-            for x in a["asks"]))
-    if len(registers) < 2:
-        return None  # clustering needs at least two registers to compare
-    schema = json.loads((SKILL_ROOT / "schemas" / "clusters.schema.json").read_text(encoding="utf-8"))
-    prompt = reporter._prompt("synthesize.md", product=spec["trial"]["product"], registers="\n\n".join(registers))
-    syn_dir = out / "synthesis"
-    syn_dir.mkdir(exist_ok=True)
-    res = reporter._reporter_call(spec, syn_dir, "synthesize", prompt, schema)
-    if res["proc"].get("is_error"):
-        raise ValueError("reporter returned an invalid clustering response")
-    data = res["structured"] or {}
-    known = {(r["run_id"], a["id"]) for r in rows
-             for a in read_json(out / "runs" / r["dir"] / "asks.json", {}).get("asks", [])}
+    from .spec import harness_for
+    rep = spec["reporter"]
+    auth = rep.get("auth") or harness_for(spec, rep["harness"]).default_auth
+    source = Path(plugins.source("harness", rep["harness"]) or "")
+    own = source.is_file() and SKILL_ROOT / "lib" not in source.resolve().parents
+    settings = {**{k: rep.get(k) for k in ("harness", "model", "effort")}, "auth": auth,
+                "auth_profile": (spec.get("auth") or {}).get(auth), "plugin_sha256": sha256_file(source) if own else None}
+    text = reporter.full_prompt(prompt, schema) + "\0" + json.dumps(settings, sort_keys=True, default=str)
+    return sha256_bytes(text.encode("utf-8", "surrogatepass"))
+
+
+def _kept_clusters(path, inputs, schema, known):
+    """The synthesis an earlier report saved, or None when there is none, it was made from other inputs,
+    or the file is damaged."""
+    from . import reporter
+    try:
+        saved = read_json(path) if path.is_file() else None
+        if saved["inputs_sha256"] != inputs:
+            return None
+        # ajx adds these two to the reporter's answer
+        data = {"clusters": [{k: v for k, v in c.items() if k not in ("id", "observed_in")} for c in saved["clusters"]]}
+        return _number_clusters(data, known) if reporter.schema_valid(data, schema) else None
+    except (OSError, ValueError, TypeError, KeyError, AttributeError, RecursionError):
+        return None
+
+
+def _number_clusters(data, known):
+    """Check the reporter's answer against the known asks and add ids and counts."""
     clusters = []
     for i, c in enumerate(data.get("clusters") or [], 1):
         if any((m["run_id"], m["ask_id"]) not in known for m in c["members"]):
@@ -651,5 +702,44 @@ def synthesize_clusters(spec, out, rows, log):
         if c["representative_observation"]["run_id"] not in runs_seen:
             raise ValueError("cluster observation is not from a member run")
         clusters.append({"id": f"AJX-{i:03d}", **c, "observed_in": len(runs_seen)})
-    write_json(syn_dir / "clusters.json", {"clusters": clusters, "reporter": res["proc"]})
+    return clusters
+
+
+def synthesize_clusters(spec, out, rows, log, fresh=False):
+    """Group related asks across runs. The synthesis an earlier report kept is used when nothing it was
+    made from has changed; otherwise, or with `fresh`, the reporter is asked (one model call) and a
+    good answer is kept. None when fewer than two runs have asks to compare."""
+    from . import reporter
+    registers, known = [], set()
+    for r in rows:
+        a = read_json(out / "runs" / r["dir"] / "asks.json", {"asks": []})
+        if not a.get("asks"):
+            continue
+        known |= {(r["run_id"], x["id"]) for x in a["asks"]}
+        registers.append(f"## Run {r['run_id']} ({r['harness']} / {r['model_id'] or r['model_requested']})\n\n" + "\n".join(
+            f"- {x['id']}: {x['title']} [{x['evidence_status']}] requested: {x['requested_behavior']} observed: {x['how_observed'][:400]}"
+            for x in a["asks"]))
+    if len(registers) < 2:
+        return None  # clustering needs at least two registers to compare
+    schema = json.loads((SKILL_ROOT / "schemas" / "clusters.schema.json").read_text(encoding="utf-8"))
+    prompt = reporter._prompt("synthesize.md", product=spec["trial"]["product"], registers="\n\n".join(registers))
+    syn_dir = out / "synthesis"
+    inputs = _synthesis_inputs(spec, prompt, schema)
+    kept = _kept_clusters(syn_dir / "clusters.json", inputs, schema, known)
+    if kept is not None and not fresh:
+        log("synthesis: nothing it was made from has changed; the kept one is used, no model call")
+        return kept
+    log("synthesis: one reporter model call to group the asks across runs")
+    try:
+        syn_dir.mkdir(exist_ok=True)
+        res = reporter._reporter_call(spec, syn_dir, "synthesize", prompt, schema)
+        if res["proc"].get("is_error"):
+            raise ValueError("reporter returned an invalid clustering response")
+        clusters = _number_clusters(res["structured"] or {}, known)
+        write_json(syn_dir / "clusters.json", {"clusters": clusters, "reporter": res["proc"], "inputs_sha256": inputs})
+    except Exception as exc:  # noqa: BLE001
+        if kept is None:
+            raise
+        log(f"synthesis: the new call failed ({exc}); the kept one is used")
+        return kept
     return clusters

@@ -32,22 +32,23 @@ func cmdReport(ns *Namespace) (int, error) {
 	}
 	jsonMode := ns.Bool("json")
 	out := util.S(util.Get(sp, "trial", "output_dir"))
+	log := func(m string) { fmt.Fprintln(Stderr, m) } // stdout is the path or the JSON document only
+	unlock, err := render.LockReport(context.Background(), out, log)
+	if err != nil {
+		return 1, err
+	}
 	var rendered []any
 	for _, d := range runDirs(out) {
 		if isFile(filepath.Join(d, "run.json")) {
 			if err := render.RunReport(d); err != nil {
+				unlock()
 				return 1, err
 			}
 			rendered = append(rendered, filepath.Base(d))
 		}
 	}
-	var log func(string)
-	if jsonMode {
-		log = func(m string) { fmt.Fprintln(Stderr, m) }
-	} else {
-		log = func(m string) { fmt.Fprintln(Stdout, m) }
-	}
-	if err := render.MatrixReport(sp, render.MatrixOpts{Synthesize: !ns.Bool("no_synthesis"), Log: log, Ctx: context.Background()}); err != nil {
+	unlock()
+	if err := render.MatrixReport(sp, render.MatrixOpts{Synthesize: !ns.Bool("no_synthesis"), Fresh: ns.Bool("new_synthesis"), Log: log, Ctx: context.Background()}); err != nil {
 		return 1, err
 	}
 	index := filepath.Join(out, "index.html")

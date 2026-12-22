@@ -1183,6 +1183,7 @@ func listRuns(runsDir string) ([]string, error) {
 // MatrixOpts are MatrixReport's optional arguments.
 type MatrixOpts struct {
 	Synthesize bool
+	Fresh      bool            // make a new synthesis even when the kept one is current
 	Log        func(string)    // nil = print to stdout
 	Ctx        context.Context // cancels the synthesis reporter call
 }
@@ -1209,6 +1210,11 @@ func MatrixData(sp M, o MatrixOpts) (matrix M, err error) {
 	ix := pyfmt.Index
 	trial := ix(sp, "trial")
 	out := pyfmt.Str(ix(trial, "output_dir"))
+	unlock, err := LockReport(goCtx, out, log)
+	if err != nil {
+		return nil, err
+	}
+	defer unlock()
 	runsDir := filepath.Join(out, "runs")
 	dirs, err := listRuns(runsDir)
 	if err != nil {
@@ -1286,7 +1292,7 @@ func MatrixData(sp M, o MatrixOpts) (matrix M, err error) {
 	var clusters []M
 	clustersSet := false
 	if o.Synthesize && len(rows) > 1 {
-		c, err := synthesize(goCtx, sp, out, rows, log)
+		c, err := synthesize(goCtx, sp, out, rows, o.Fresh, log)
 		if err != nil {
 			if util.Interrupted(err) {
 				return nil, err
@@ -1512,13 +1518,16 @@ func repetitions(v any) int {
 // synthesize is the matrix's clustering step; tests replace it.
 var synthesize = SynthesizeClusters
 
-// SynthesizeClusters asks the reporter to group related asks across runs.
+// SynthesizeClusters groups related asks across runs. It returns the synthesis
+// an earlier report kept when nothing it was made from has changed; otherwise,
+// or with fresh, it asks the reporter (one model call) and keeps a good answer.
 // It returns nil when fewer than two runs have asks to compare.
-func SynthesizeClusters(goCtx context.Context, sp M, out string, rows []M, log func(string)) (clusters []M, err error) {
+func SynthesizeClusters(goCtx context.Context, sp M, out string, rows []M, fresh bool, log func(string)) (clusters []M, err error) {
 	defer pyfmt.Recover(&err)
 	var sc *pyfmt.Scope
 	ix := pyfmt.Index
 	var registers []string
+	known := map[string]bool{}
 	for _, r := range rows {
 		a, err := readMap(sc, filepath.Join(out, "runs", util.S(r["dir"]), "asks.json"), M{"asks": []any{}})
 		if err != nil {
@@ -1529,6 +1538,7 @@ func SynthesizeClusters(goCtx context.Context, sp M, out string, rows []M, log f
 		}
 		var lines []string
 		for _, x := range util.List(ix(a, "asks")) {
+			known[pyfmt.Repr(r["run_id"])+"\x00"+pyfmt.Repr(ix(x, "id"))] = true
 			lines = append(lines, "- "+pyfmt.Str(ix(x, "id"))+": "+pyfmt.Str(ix(x, "title"))+" ["+pyfmt.Str(ix(x, "evidence_status"))+"] requested: "+
 				pyfmt.Str(ix(x, "requested_behavior"))+" observed: "+util.Clip(pyfmt.Str(ix(x, "how_observed")), 400))
 		}
@@ -1548,6 +1558,23 @@ func SynthesizeClusters(goCtx context.Context, sp M, out string, rows []M, log f
 		return nil, err
 	}
 	synDir := filepath.Join(out, "synthesis")
+	path, inputs := filepath.Join(synDir, "clusters.json"), synthesisInputs(sp, prompt, schema)
+	kept, isKept := keptClusters(path, inputs, schema, known)
+	if isKept && !fresh {
+		log("synthesis: nothing it was made from has changed; the kept one is used, no model call")
+		return kept, nil
+	}
+	log("synthesis: one reporter model call to group the asks across runs")
+	clusters, err = newClusters(goCtx, sp, synDir, path, inputs, prompt, schema, known)
+	if err != nil && isKept && !util.Interrupted(err) {
+		log("synthesis: the new call failed (" + err.Error() + "); the kept one is used")
+		return kept, nil
+	}
+	return clusters, err
+}
+
+// newClusters makes the reporter call and keeps its answer with the hash of its inputs.
+func newClusters(goCtx context.Context, sp M, synDir, path, inputs, prompt string, schema M, known map[string]bool) ([]M, error) {
 	if err := os.Mkdir(synDir, 0o777); err != nil && !os.IsExist(err) {
 		return nil, err
 	}
@@ -1559,17 +1586,24 @@ func SynthesizeClusters(goCtx context.Context, sp M, out string, rows []M, log f
 	if util.Truthy(proc["is_error"]) {
 		return nil, pyfmt.Errorf("ValueError", "reporter returned an invalid clustering response")
 	}
-	data := rec(res["structured"])
-	known := map[string]bool{}
-	for _, r := range rows {
-		a, err := readMap(sc, filepath.Join(out, "runs", util.S(r["dir"]), "asks.json"), M{})
-		if err != nil {
-			return nil, err
-		}
-		for _, x := range util.List(getd(a, "asks", []any{})) {
-			known[pyfmt.Repr(r["run_id"])+"\x00"+pyfmt.Repr(ix(x, "id"))] = true
-		}
+	clusters, err := numberClusters(rec(res["structured"]), known)
+	if err != nil {
+		return nil, err
 	}
+	cl := make([]any, len(clusters))
+	for i, c := range clusters {
+		cl[i] = c
+	}
+	if err := pyfmt.WriteJSON(path, M{"clusters": cl, "reporter": proc, "inputs_sha256": inputs}); err != nil {
+		return nil, err
+	}
+	return clusters, nil
+}
+
+// numberClusters checks the reporter's answer against the known asks and adds ids and counts.
+func numberClusters(data M, known map[string]bool) (clusters []M, err error) {
+	defer pyfmt.Recover(&err)
+	ix := pyfmt.Index
 	clusters = []M{}
 	for i, c := range util.List(data["clusters"]) {
 		cm := rec(c)
@@ -1589,13 +1623,6 @@ func SynthesizeClusters(goCtx context.Context, sp M, out string, rows []M, log f
 		}
 		entry["observed_in"] = int64(len(runsSeen))
 		clusters = append(clusters, entry)
-	}
-	cl := make([]any, len(clusters))
-	for i, c := range clusters {
-		cl[i] = c
-	}
-	if err := pyfmt.WriteJSON(filepath.Join(synDir, "clusters.json"), M{"clusters": cl, "reporter": proc}); err != nil {
-		return nil, err
 	}
 	return clusters, nil
 }

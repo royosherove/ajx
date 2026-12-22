@@ -255,8 +255,11 @@ printed one. Read them before you share them.
 
 Choose `claude-code` or `kiro-cli` instead of `codex` as needed. `init` selects
 the same reporter when supported; use `--reporter` to choose another.
-`ajx plugins` describes adapters and their validation status. To rebuild
-existing reports without model synthesis: `ajx report trial.toml --no-synthesis`.
+`ajx plugins` describes adapters and their validation status. `ajx report trial.toml`
+rebuilds the report pages from saved files. When two or more runs have asks, it
+calls the reporter model once to group them (the synthesis), keeps the answer,
+and calls again only when the runs, their asks, the `[reporter]` settings or the
+prompt changed. `--no-synthesis` never calls a model; `--new-synthesis` always does.
 
 ### Native binary
 
