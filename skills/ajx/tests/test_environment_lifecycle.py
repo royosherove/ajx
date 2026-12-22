@@ -449,6 +449,8 @@ class EnvironmentLifecycleTests(unittest.TestCase):
             run.go(["prepare", "execute", "verify", "teardown", "normalize", "narrate", "release"])
             confirmed = dict(run.state["environment_cleanup"])
             self.assertTrue(confirmed["confirmed"])
+            # As an older ajx left it: the copy was kept until the archive.
+            (Path(run.state["paths"]["config_dir"]) / "auth.json").write_text(source.read_text())
             interruption = KeyboardInterrupt("synthetic reporting interruption")
             with mock.patch.object(run, "stage_measure",
                                    side_effect=self.interrupt_with_evidence(run, source, interruption)), \
@@ -646,7 +648,8 @@ class EnvironmentLifecycleTests(unittest.TestCase):
             self.assertTrue(run.done("release"), run.state)
             confirmed = dict(run.state["environment_cleanup"])
             self.assertTrue(confirmed["confirmed"])
-            self.assertTrue((Path(run.state["paths"]["config_dir"]) / "auth.json").exists())
+            # Nothing needs the sign-in after narrate, so its copy is gone before the archive.
+            self.assertFalse((Path(run.state["paths"]["config_dir"]) / "auth.json").exists())
             # Recover in a new coordinator, with the backend unavailable after its confirmed release.
             resumed = runner.Run(spec, spec["cells"][0], 1, lambda _: None)
             with mock.patch.object(resumed.runner, "release", return_value={
