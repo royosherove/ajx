@@ -626,7 +626,8 @@ def _task_warnings(spec):
 
 def _trial_warnings(spec, plan):
     """The warnings about the trial as a whole, in the order validate and the dry run print them."""
-    return _task_warnings(spec) + specmod.check_warnings(spec) + specmod.budget_warnings(spec, plan)
+    return (_task_warnings(spec) + specmod.check_warnings(spec) + specmod.budget_warnings(spec, plan)
+            + specmod.runner_warnings(spec, plan))
 
 
 def cmd_validate(args):
@@ -701,7 +702,14 @@ def _run(args):
     stages = [s.strip() for s in args.stages.split(",")] if args.stages else None
     spec = specmod.load(args.trial, cleanup_only=runner.cleanup_only(stages))
     expected = getattr(args, "expect_plan", None)
-    if expected and consolemod.plan_sha(spec["path"], spec) != expected:
+    if expected == "":   # a script's unset variable: refused, never a run without the check
+        raise specmod.SpecError("--expect-plan names no plan; give the approved plan id, or leave the option out")
+    plan = consolemod.plan_info(spec["path"], spec) if expected else None
+    if plan and not plan["complete"]:   # its id stays the same when a file changes
+        raise specmod.SpecError("the starting files or the trial's plugins are too large to fingerprint (over 2000 files "
+                                "or 64 MB), so --expect-plan cannot tell whether they changed; review them, then run it "
+                                "without --expect-plan")
+    if plan and plan["sha"] != expected:
         raise specmod.SpecError("the trial changed after it was approved (trial.toml, the task prompt, the starting "
                                 "files or the trial's plugins); review it and approve it again")
     log = lambda m: print(f"[{__import__('datetime').datetime.now().strftime('%H:%M:%S')}] {m}", flush=True)  # noqa: E731
@@ -761,9 +769,12 @@ def cmd_status(args):
                 mark = TEARDOWN_MARKS[td]
                 cleanup.append(f"{d.name}: {render.TEARDOWN_PROBLEMS[td]}; see {d / 'teardown.json'}")
             marks.append(mark)
-            bad += v == "error" or (s == "teardown" and mark in TEARDOWN_MARKS.values())
+            # an interrupted prepare: the worker never ran
+            bad += v == "error" or (s, v) == ("prepare", "interrupted") or (s == "teardown" and mark in TEARDOWN_MARKS.values())
         verify = read_json(d / "verify.json", {})
         verified = verify.get("outcome") or read_json(d / "run.json", {}).get("task_outcome_verified") or ""
+        if envcheck.task_outcome(verified, st) == "worker_failed":
+            verified = f"worker_failed: {envcheck.worker_problem(st)}; {envcheck.CHECKS_PROVE_NOTHING}"
         if verify.get("checks_with_auth_errors"):
             verified += f" ({len(verify['checks_with_auth_errors'])} check(s) hit credential errors)"
         print(f"{d.name:20s} " + " ".join(f"{m:>7s}" for m in marks) + f"  {verified}")
@@ -775,7 +786,7 @@ def cmd_status(args):
     for line in cleanup:
         print(f"CLEANUP NOT CONFIRMED {line}")
     if cleanup:
-        print("Resources the task created may still exist. A plain rerun does not repeat this cleanup. After fixing the cause: "
+        print("Resources the task created may still exist. A plain rerun repeats this cleanup only when the worker never started. After fixing the cause: "
               "ajx run <trial> --runs <attempt> --stages teardown,render "
               "(with an environment profile: --stages teardown,release,render,archive)")
     tail = getattr(args, "tail", None) or 0   # `run` calls cmd_status without the option
@@ -923,8 +934,9 @@ def cmd_export(args):
     if dest.is_dir() and any(dest.iterdir()) and not args.force:
         return _fail(f"export: {dest} is not empty; pass --force to overwrite its report.html, journey.html and asks.md")
     try:
+        render.refresh_outcome(run_dir)
         summary = exportmod.export_run(run_dir, dest)
-    except (exportmod.ExportError, OSError) as exc:
+    except (exportmod.ExportError, render.RefreshError, OSError) as exc:
         return _fail(f"export: {exc}")
     print(summary["dest"])
     for name in summary["files"]:
@@ -1327,7 +1339,7 @@ def main(argv=None):
         return 3
     except KeyboardInterrupt:
         print("ajx: interrupted. Captured evidence is kept; rerun the same command to finish the remaining "
-              "stages. A rerun does not repeat a cleanup that was interrupted: `ajx status` shows it.", file=sys.stderr)
+              "stages. A rerun repeats an interrupted cleanup only when the worker never started: `ajx status` shows it.", file=sys.stderr)
         return 130
 
 

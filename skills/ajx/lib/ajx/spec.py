@@ -315,6 +315,13 @@ def _load(path, raw, cleanup_only, readiness):
     if not cleanup_only:
         problem = fixture_problem(spec)
         _need(not problem, problem)
+        for cell in spec["cells"]:
+            prefix = wrapper_prefix(spec, cell)
+            if prefix:
+                try:   # the workspace is a new folder under workspace_root
+                    prefix.command(["worker"], {"workspace": trial["workspace_root"] + "/run", "run_token": "token"})
+                except ValueError as exc:
+                    raise SpecError(f"cell {cell['id']}: {exc}") from exc
     return spec
 
 
@@ -413,6 +420,26 @@ def runner_for(spec, cell):
     if isinstance(conf, str):
         conf = {"type": conf}
     return plugins.get("runner", conf.get("type", "local"))(conf)
+
+
+def wrapper_prefix(spec, cell):
+    """The parsed prefix of a cell that uses the built-in wrapper runner, else None."""
+    conf = cell.get("runner") or spec.get("runner")
+    if environment_for(spec, cell) or not isinstance(conf, dict) or conf.get("type") != "wrapper":
+        return None
+    prefix = getattr(runner_for(spec, cell), "prefix", None)
+    return prefix() if callable(prefix) else None
+
+
+def runner_warnings(spec, plan):
+    """Wrapper prefixes of which ajx cannot tell how they pass the worker's command on, each with its cells."""
+    planned, cells = {c["id"] for c, _ in plan}, {}
+    for c in spec["cells"]:
+        prefix = wrapper_prefix(spec, c)
+        text = prefix.warning() if prefix and c["id"] in planned else ""
+        if text:
+            cells.setdefault(text, []).append(c["id"])
+    return [f"{'cells' if len(ids) > 1 else 'cell'} {', '.join(ids)}: {text}" for text, ids in cells.items()]
 
 
 def environment_for(spec, cell):

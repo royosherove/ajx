@@ -18,6 +18,7 @@ from ..base import (AWS_CREDENTIAL_ENV, Auth, Check, Harness, Runner, auth_args,
 from ..outsearch import OutputSearch
 from ..plugins import names as plugin_names, register
 from ..util import child_env, context_shell, fill_all, run_shell
+from ..wrapper_prefix import Prefix
 
 
 # ----------------------------------------------------------------------------- auth
@@ -374,6 +375,10 @@ class WrapperRunner(Runner):
     prefix = ["ssh", "builder@host", "cd {workspace} &&"]
     local_transcripts = false
 
+    A program that keeps its arguments apart (sudo -u x, docker exec c) gets the worker's words as they are; ssh and
+    `sh -c` get one quoted line. shell_join = true or false says which, for a program ajx does not know: see
+    wrapper_prefix.py.
+
     AJX stops only the local prefix process (TERM, then KILL, to its process group). What the prefix
     started elsewhere (a remote shell behind ssh, a job in a sandbox service) ends only if the prefix
     program ends it when it is signaled; AJX cannot see or stop it.
@@ -382,16 +387,11 @@ class WrapperRunner(Runner):
         super().__init__(conf)
         self.local_transcripts = bool(self.conf.get("local_transcripts", False))
 
+    def prefix(self):
+        return Prefix(self.conf)
+
     def wrap(self, argv, ctx, env):
-        import shlex
-        values = {"workspace": str(ctx["workspace"]), "run_token": ctx.get("run_token", "")}
-        prefix = fill_all(self.conf.get("prefix") or [], values)
-        # ssh and friends hand the rest to a remote shell: pass argv as ONE safely quoted string
-        # whenever the prefix ends in a shell operator or the profile says shell_join = true.
-        joins = self.conf.get("shell_join")
-        if joins is None:
-            joins = bool(prefix) and prefix[-1].rstrip().endswith(("&&", ";", "||", "|", "-c"))
-        return prefix + ([shlex.join(argv)] if joins else list(argv))
+        return self.prefix().command(argv, {"workspace": str(ctx["workspace"]), "run_token": ctx.get("run_token", "")})
 
 
 # ----------------------------------------------------------------------------- checks

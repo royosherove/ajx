@@ -122,7 +122,9 @@ func JUnit(result util.M) string {
 		switch util.S(r["outcome"]) {
 		case "passed":
 		case "failed":
-			tc.failure = [2]string{"verification_failed", fmt.Sprintf("%s of %s check(s) passed", util.Str(ver["passed"]), util.Str(ver["total"]))}
+			tc.failure = [2]string{"verification_failed", fmt.Sprintf("%s of %s check(s) passed%s", util.Str(ver["passed"]), util.Str(ver["total"]), after(util.S(r["worker_problem"])))}
+		case "worker_failed":
+			tc.errorTag = [2]string{"worker_failed", util.S(r["worker_problem"]) + "; " + unknownReason["worker_failed"][1]}
 		case "missing":
 			tc.errorTag = [2]string{"run_missing", "no attempt was recorded for this planned run"}
 		case "untrusted":
