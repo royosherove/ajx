@@ -445,7 +445,7 @@ func Load(path string, o LoadOpts) (M, error) {
 	}
 	if _, set := trial["output_dir"]; !set {
 		if problem := ProductFolderProblem(product); problem != "" {
-			return nil, Errorf("trial.product %s; name another folder in trial.output_dir", problem)
+			return nil, Errorf("trial.product %s; name the folder in trial.output_dir", problem)
 		}
 		trial["output_dir"] = filepath.Join(base, "ajx-reports", product, tid)
 	}

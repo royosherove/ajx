@@ -135,7 +135,7 @@ def _load(path, raw, cleanup_only, readiness):
     default = default_output_dir(base, trial["product"], trial["id"])
     if "output_dir" not in trial:
         problem = product_folder_problem(trial["product"])
-        _need(not problem, f"trial.product {problem}; name another folder in trial.output_dir")
+        _need(not problem, f"trial.product {problem}; name the folder in trial.output_dir")
         trial["output_dir"] = str(default)
     _need(trial["cache"] in ("isolated", "shared"), "trial.cache must be isolated|shared")
     _need(trial["shell_startup"] in SHELL_STARTUP, "trial.shell_startup must be inherit|skip")

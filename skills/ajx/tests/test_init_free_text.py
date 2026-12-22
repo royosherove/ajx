@@ -15,7 +15,7 @@ import _guard  # noqa: F401, E402  (no test starts a real agent program)
 SKILL = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(SKILL / "lib"))
 
-from ajx import spec as specmod  # noqa: E402
+from ajx import console, spec as specmod  # noqa: E402
 
 # A quote that ends the string, a new line that adds a key, and the scaffold's own markers.
 FREE_TEXT = [
@@ -70,6 +70,14 @@ class ProductFolderTest(unittest.TestCase):
             with self.subTest(product=product):
                 base, output = self.load(product)
                 self.assertEqual(output, str(base / "ajx-reports" / folder / "t"))
+
+    def test_the_console_stays_inside_ajx_reports_for_a_trial_that_does_not_load(self):
+        for product, tid, folder in (("../x", "t", "product/trial"), ("x\\u0000y", "t", "product/trial"),
+                                     ("p", "../../../q", "product/trial"), ("p", "/etc", "p/etc"), ("/a", "B", "a/B")):
+            with self.subTest(product=product, id=tid), tempfile.TemporaryDirectory() as temporary:
+                trial = Path(temporary).resolve() / "trial.toml"
+                trial.write_text(f'[trial]\nid = "{tid}"\nproduct = "{product}"\n')
+                self.assertEqual(console.output_dir(trial), trial.parent / "ajx-reports" / folder)
 
     def test_init_refuses_a_product_its_trial_could_not_load(self):
         with tempfile.TemporaryDirectory() as temporary:
