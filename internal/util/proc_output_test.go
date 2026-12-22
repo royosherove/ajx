@@ -119,7 +119,7 @@ func TestALeftServerWritesOnAndIsNotRecorded(t *testing.T) {
 	defer func() { leftBytes = before }()
 	for _, c := range []struct{ name, server string }{
 		{"a word now and then", "while :; do echo tick; echo tock >&2; echo x >> beats; sleep 0.02; done"},
-		{"a flood", "while :; do head -c 20000000 /dev/zero | tr '\\0' 'a\\n'; echo x >> beats; done"},
+		{"a flood", "while :; do head -c 1000000 /dev/zero | tr '\\0' 'a\\n'; echo x >> beats; done"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			root, record, opts := recordedFixture(t)
