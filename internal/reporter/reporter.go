@@ -16,6 +16,7 @@ import (
 	"regexp"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/royosherove/ajx/internal/evidence"
 	"github.com/royosherove/ajx/internal/plugin"
@@ -134,11 +135,15 @@ func reporterCtx(goCtx context.Context, sp M, runDir, stage string) (*plugin.Ctx
 		return nil, err
 	}
 	scratch := filepath.Join(runDir, stage+".reporter")
-	if err := mkdirExist(scratch); err != nil {
-		return nil, err
-	}
-	if err := mkdirExist(filepath.Join(scratch, "config")); err != nil {
-		return nil, err
+	for _, folder := range []string{scratch, filepath.Join(scratch, "config")} {
+		if st, err := os.Lstat(folder); err == nil && st.Mode()&os.ModeSymlink != 0 {
+			if err := os.Remove(folder); err != nil { // an agent of an earlier call put it there: only the link goes
+				return nil, err
+			}
+		}
+		if err := mkdirExist(folder); err != nil {
+			return nil, err
+		}
 	}
 	timeout := util.Int(util.Get(sp, "trial", "narrate_timeout_seconds"), 0)
 	if timeout == 0 {
@@ -177,6 +182,7 @@ func FullPrompt(prompt string, schema M) string {
 // With a schema, structured is the validated object or nil (and the proc is
 // marked as an error with result_subtype "invalid structured response").
 func ReporterCall(goCtx context.Context, sp M, runDir, stage, prompt string, schema M) (M, error) {
+	util.NoteOriginals(sp)
 	ctx, err := reporterCtx(goCtx, sp, runDir, stage)
 	if err != nil {
 		return nil, err
@@ -186,15 +192,26 @@ func ReporterCall(goCtx context.Context, sp M, runDir, stage, prompt string, sch
 		return nil, err
 	}
 	prompt = FullPrompt(prompt, schema)
-	result, callErr := func() (M, error) {
+	result, callErr := func() (result M, err error) {
+		place, err := filepath.EvalSymlinks(ctx.ConfigDir)
+		if err != nil {
+			return nil, err
+		}
+		defer util.HoldsSignIn(place)()
+		_ = os.Chtimes(place, time.Now(), time.Now()) // from now on it holds a live copy (runner.purgeOldSynthesisCopy)
+		defer func() {                                // also when the plugin panics
+			if now, gone := filepath.EvalSymlinks(ctx.ConfigDir); gone != nil || now != place {
+				return // the agent put a link on the way: not ajx's folder
+			}
+			if cleanupErr := ctx.Auth.Cleanup(ctx); cleanupErr != nil {
+				result, err = nil, cleanupErr
+			}
+		}()
 		if err := ctx.Auth.Prepare(ctx); err != nil {
 			return nil, err
 		}
 		return h.Report(ctx, prompt, schema)
 	}()
-	if err := ctx.Auth.Cleanup(ctx); err != nil {
-		return nil, err
-	}
 	if callErr != nil {
 		return nil, callErr
 	}

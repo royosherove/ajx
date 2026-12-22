@@ -5,11 +5,12 @@ matrix confounder. AJX validates structured results and computes measured costs 
 """
 
 import json
+import os
 import re
 from pathlib import Path
 
 from . import plugins
-from .util import SKILL_ROOT, read_json, write_json
+from .util import SKILL_ROOT, note_originals, read_json, write_json
 
 PROMPTS = SKILL_ROOT / "prompts"
 SCHEMAS = SKILL_ROOT / "schemas"
@@ -38,8 +39,10 @@ def _reporter_ctx(spec, run_dir, stage):
     auth = specmod.auth_for(spec, cell)
     runner = plugins.get("runner", "local")()
     scratch = Path(run_dir) / f"{stage}.reporter"
-    scratch.mkdir(exist_ok=True)
-    (scratch / "config").mkdir(exist_ok=True)
+    for folder in (scratch, scratch / "config"):
+        if folder.is_symlink():  # an agent of an earlier call put it there: only the link goes
+            folder.unlink()
+        folder.mkdir(exist_ok=True)
     return {"spec": spec, "cell": cell, "run_dir": Path(run_dir), "workspace": scratch,
             "config_dir": str(scratch / "config"), "cache_dir": "", "run_token": "",
             "timeout": int(spec["trial"].get("narrate_timeout_seconds") or 900),
@@ -59,14 +62,18 @@ def full_prompt(prompt, schema=None):
 def _reporter_call(spec, run_dir, stage, prompt, schema=None):
     """Run the reporter harness once; return dict(proc, text, structured, output_tokens)."""
     from .spec import harness_for
+    note_originals(spec)
     ctx = _reporter_ctx(spec, run_dir, stage)
     harness = harness_for(spec, spec["reporter"]["harness"])
     prompt = full_prompt(prompt, schema)
+    place = os.path.realpath(ctx["config_dir"])
+    os.utime(ctx["config_dir"])  # from now on it holds a live copy (runner._purge_old_synthesis_copy)
     try:
         ctx["auth"].prepare(ctx)
         result = harness.report(ctx, prompt, schema)
     finally:
-        ctx["auth"].cleanup(ctx)
+        if os.path.realpath(ctx["config_dir"]) == place:  # else the agent put a link on the way: not ajx's folder
+            ctx["auth"].cleanup(ctx)
     proc = result["proc"]
     proc.update(role="reporter", harness=harness.name)
     proc["is_error"] = bool(proc.get("is_error") or proc.get("timed_out")

@@ -379,7 +379,7 @@ release remains an error with evidence preserved; it cannot become successful
 cleanup merely because the task succeeded. Retry release with the unchanged
 trial using `--stages release,render`.
 
-`--keep-workspace` retains local files for inspection; a full run still releases
+`--keep-workspace` retains local files for inspection, but no copied sign-in; a full run still releases
 its container. Known copied credentials are removed during archival. Real
 outputs can contain sensitive data and require review before sharing.
 

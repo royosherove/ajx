@@ -5,6 +5,9 @@ import hashlib
 import io
 import json
 import math
+import errno
+import shutil
+import stat
 import os
 import re
 import select
@@ -583,6 +586,64 @@ class Leftover:
                 _killpg(self.pid, signal.SIGKILL)
                 self._gone(1)
             self.over.set()
+
+
+# The person's own sign-in: its file and its folder, noted by identity (device, inode) before an agent runs.
+# An agent can move or link them anywhere; no clean-up of ajx may remove them there. Each is kept open (its content
+# is not read): the number of a file that is gone could else be given to ajx's own copy.
+_ORIGINAL_FILES, _ORIGINAL_FOLDERS = {}, {}
+
+
+def note_original(file):
+    """Note a sign-in file, and its folder as named and where its links lead."""
+    real = os.path.realpath(file)
+    for path, noted in ((real, _ORIGINAL_FILES), (os.path.dirname(real), _ORIGINAL_FOLDERS),
+                        (os.path.dirname(os.path.abspath(file)), _ORIGINAL_FOLDERS)):
+        try:
+            fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK)
+        except OSError:
+            continue
+        info = os.fstat(fd)
+        if stat.S_ISDIR(info.st_mode) != (noted is _ORIGINAL_FOLDERS) or (info.st_dev, info.st_ino) in noted:
+            os.close(fd)
+        else:
+            noted[info.st_dev, info.st_ino] = fd
+
+
+def note_originals(spec):
+    """Note every sign-in that a trial can copy."""
+    note_original(Path.home() / ".codex" / "auth.json")
+    for conf in (spec.get("auth") or {}).values():
+        if isinstance(conf, dict) and conf.get("codex_home"):
+            note_original(Path(conf["codex_home"]) / "auth.json")
+
+
+def original_folder(info):
+    """The folder is the one the person's own sign-in lies in."""
+    return (info.st_dev, info.st_ino) in _ORIGINAL_FOLDERS
+
+
+def originals_last_name(info):
+    """Without this name the person's own sign-in would be gone. (A second name of it, which an agent can make,
+    may go.)"""
+    return (info.st_dev, info.st_ino) in _ORIGINAL_FILES and info.st_nlink < 2
+
+
+def copy_sign_in(src, dst):
+    """Make dst a new file with the contents, mode and time of src. What lies at dst, a link or a second name of
+    another file, is not written through."""
+    with open(src, "rb") as own:
+        info = os.fstat(own.fileno())
+        try:
+            if originals_last_name(os.lstat(dst)):
+                raise FileExistsError(errno.EEXIST, "the person's own sign-in lies there", str(dst))
+            os.unlink(dst)
+        except FileNotFoundError:
+            pass
+        with open(os.open(dst, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600), "wb") as copy:
+            shutil.copyfileobj(own, copy)
+            os.fchmod(copy.fileno(), stat.S_IMODE(info.st_mode))
+    os.utime(dst, ns=(info.st_atime_ns, info.st_mtime_ns))
 
 
 def _drain(stream, tail, over):
