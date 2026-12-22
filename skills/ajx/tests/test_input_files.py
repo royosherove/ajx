@@ -8,6 +8,7 @@ import subprocess
 import sys
 import time
 import unittest
+from datetime import datetime, timezone
 from pathlib import Path
 from unittest import mock
 
@@ -287,6 +288,22 @@ class InputFilesTest(unittest.TestCase):
         done = self.cli("run", str(self.trial), "--runs", "demo-r2", "--stages", "teardown,render", "--no-synthesis")
         self.assertIn("demo-r2] stage teardown: done", done.stdout + done.stderr)
         self.assertEqual(self.since().changed, ["expected.csv (changed)"])
+
+    def test_each_kill_excuses_what_its_own_command_wrote(self):
+        self.edit("timeout_seconds = 60", "timeout_seconds = 60\nrepetitions = 2")
+        (self.root / "count.txt").write_text("0\n")
+        self.run_matrix()
+        path = self.out / "runs" / "demo-r2" / "state.json"
+        state = json.loads(path.read_text())
+        for ago, changed in ((0, []), (60, ["count.txt (changed)"])):   # 5 s and twice the longest command
+            at = datetime.fromtimestamp(time.time() - ago, timezone.utc).isoformat(timespec="milliseconds")
+            for first in ({}, {"cut": [["2020-01-01T00:00:00.000Z", "2020-01-02T00:00:00.000Z"]]}):
+                with self.subTest(ago=ago, first=first):
+                    path.write_text(json.dumps({**state, **first, "stages": {**state["stages"], "verify": {"status": "running", "at": at}}}))
+                    record = json.loads((self.out / inputfiles.INPUTS_FILE).read_text())
+                    (self.out / inputfiles.INPUTS_FILE).write_text(json.dumps({**record, "ended_at": "2019-01-01T00:00:00.000Z"}))
+                    (self.root / "count.txt").write_text(f"{ago}{first}\n")
+                    self.assertEqual(self.since().changed, changed)
 
     def test_a_change_right_after_the_end_is_not_from_before_the_checks(self):
         self.run_matrix()

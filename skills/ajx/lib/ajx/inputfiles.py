@@ -600,7 +600,7 @@ class _CommandTimes:
 
     def __init__(self, out, record):
         self.windows, self.first_verify = [], None   # None: no attempt has a verdict
-        self.killed = None   # since when an ajx that is gone left a command unfinished
+        self.cuts = []   # since when an ajx that is gone left a command unfinished, and when a later one found that
         live = self._other_runner(out)
         self.recorded = self._time(record.get("recorded_at"))
         # What a command wrote before a run ended is noted ("during"). Any other change is later, even when the
@@ -617,19 +617,19 @@ class _CommandTimes:
                 start = self._time(window.get("start")) or 0
                 self.first_verify = start if self.first_verify is None else min(start, self.first_verify)
             # A stage that was cut short has no such file; its marks say when it ran.
-            stages = _dict(_dict(self._load(run / "state.json")).get("stages"))
+            state = _dict(self._load(run / "state.json"))
+            for cut in state["cut"] if isinstance(state.get("cut"), list) else []:
+                if isinstance(cut, list) and len(cut) == 2:
+                    self._add_cut(*cut)
+            stages = _dict(state.get("stages"))
             for name in ("prepare", "verify", "teardown"):
                 stage = _dict(stages.get(name))
-                cut = stage.get("unfinished_since")
                 if stage.get("status") == "running" and live:
                     self._add(stage.get("at"), "9999-01-01T00:00:00Z")
                 elif stage.get("status") == "running":
-                    cut = cut or stage.get("at")
+                    self._add_cut(stage.get("at"), "9999-01-01T00:00:00Z")
                 else:
                     self._add(stage.get("started_at"), stage.get("at"))
-                cut = self._time(cut)
-                if cut is not None and cut >= self.ended:
-                    self.killed = cut if self.killed is None else min(cut, self.killed)
             for name in ("preflight.json", "setup.json", "teardown.json"):
                 results = self._load(run / name)
                 for res in results if isinstance(results, list) else []:
@@ -654,6 +654,11 @@ class _CommandTimes:
         if start is not None and end is not None and end > self.ended:
             self.windows.append((start - 0.025, end + 0.001))
 
+    def _add_cut(self, since, found):
+        since, found = self._time(since), self._time(found)
+        if since is not None and found is not None and since >= self.ended:
+            self.cuts.append((since, found))
+
     def _other_runner(self, out):
         """Whether another ajx process runs this output folder now."""
         lock = _dict(self._load(out / ".lock"))
@@ -671,10 +676,12 @@ class _CommandTimes:
     def during(self, at):
         # How long a killed command went on is not known: while no attempt has a verdict from before, a change since
         # then can do no harm. Else it gets twice the time of the longest command, and 5 s.
-        if self.killed is not None and at >= self.killed - 0.025:
+        for since, found in self.cuts:
+            if at < since - 0.025:
+                continue
             # not a command of the cleanup that came later
-            longest = max((b - a for a, b in self.windows if a <= self.killed), default=0)
-            if self.first_verify is None or at < self.first_verify or at < self.killed + 2 * longest + 5:
+            longest = max((b - a for a, b in self.windows if a + 0.025 < found), default=0)
+            if self.first_verify is None or at < self.first_verify or at < since + 2 * longest + 5:
                 return True
         return any(a <= at <= b for a, b in self.windows)
 

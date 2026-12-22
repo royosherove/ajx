@@ -876,7 +876,7 @@ func grown(mark, path string) bool {
 // to the millisecond.
 type commandTimes struct {
 	windows     [][2]time.Time
-	killed      time.Time // since when an ajx that is gone left a command unfinished; zero: none
+	cuts        [][2]time.Time // since when an ajx that is gone left a command unfinished, and when a later one found that
 	recorded    time.Time
 	ended       time.Time // zero: no run has ended
 	firstVerify time.Time // zero: no attempt has a verdict
@@ -894,6 +894,13 @@ func readCommandTimes(out string, record M) *commandTimes {
 		b, errB := util.ParseTS(util.S(to))
 		if errA == nil && errB == nil && b.After(ended) {
 			t.windows = append(t.windows, [2]time.Time{a.Add(-25 * time.Millisecond), b.Add(time.Millisecond)})
+		}
+	}
+	addCut := func(since, found any) {
+		a, errA := util.ParseTS(util.S(since))
+		b, errB := util.ParseTS(util.S(found))
+		if errA == nil && errB == nil && !a.Before(ended) {
+			t.cuts = append(t.cuts, [2]time.Time{a, b})
 		}
 	}
 	for _, w := range util.List(readInputs(out)["preflights"]) {
@@ -916,19 +923,21 @@ func readCommandTimes(out string, record M) *commandTimes {
 			}
 		}
 		// A stage that was cut short has no such file; its marks say when it ran.
-		stages := util.MapOr(util.ReadMap(filepath.Join(d, "state.json"))["stages"])
+		state := util.ReadMap(filepath.Join(d, "state.json"))
+		for _, cut := range util.List(state["cut"]) {
+			if cut := util.List(cut); len(cut) == 2 {
+				addCut(cut[0], cut[1])
+			}
+		}
+		stages := util.MapOr(state["stages"])
 		for _, name := range []string{"prepare", "verify", "teardown"} {
 			stage := util.MapOr(stages[name])
-			cut := stage["unfinished_since"]
 			if stage["status"] == "running" && live {
 				add(stage["at"], "9999-01-01T00:00:00Z")
 			} else if stage["status"] == "running" {
-				cut = util.Or(cut, stage["at"])
+				addCut(stage["at"], "9999-01-01T00:00:00Z")
 			} else {
 				add(stage["started_at"], stage["at"])
-			}
-			if at, err := util.ParseTS(util.S(cut)); err == nil && !at.Before(ended) && (t.killed.IsZero() || at.Before(t.killed)) {
-				t.killed = at
 			}
 		}
 		for _, name := range []string{"preflight.json", "setup.json", "teardown.json"} {
@@ -956,14 +965,17 @@ func otherRunner(out string) bool {
 func (t *commandTimes) during(at time.Time) bool {
 	// How long a killed command went on is not known: while no attempt has a verdict from before, a
 	// change since then can do no harm. Else it gets twice the time of the longest command, and 5 s.
-	if !t.killed.IsZero() && !at.Before(t.killed.Add(-25*time.Millisecond)) {
+	for _, cut := range t.cuts {
+		if at.Before(cut[0].Add(-25 * time.Millisecond)) {
+			continue
+		}
 		longest := time.Duration(0)
 		for _, w := range t.windows {
-			if !w[0].After(t.killed) { // not one of the cleanup that came later
+			if w[0].Add(25 * time.Millisecond).Before(cut[1]) { // not one of the cleanup that came later
 				longest = max(longest, w[1].Sub(w[0]))
 			}
 		}
-		if t.firstVerify.IsZero() || at.Before(t.firstVerify) || at.Before(t.killed.Add(2*longest+5*time.Second)) {
+		if t.firstVerify.IsZero() || at.Before(t.firstVerify) || at.Before(cut[0].Add(2*longest+5*time.Second)) {
 			return true
 		}
 	}
