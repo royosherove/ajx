@@ -32,6 +32,11 @@ class GuardTest(unittest.TestCase):
         self.assertNotEqual(code, 0)
         self.assertIn("in test_waits_for_ever", out)
 
+    def test_a_forked_child_ends_with_that_limit_set(self):
+        code, out = self._child("pid = os.fork()\nif not pid: sys.exit(0)\nprint(os.waitpid(pid, 0)[1])",
+                                AJX_TEST_LIMIT_SECONDS="60")
+        self.assertEqual((code, out), (0, "0\n"))
+
     def test_every_harness_program_is_behind_the_guard(self):
         builtin = Path(plugins.__file__).resolve().parent / "builtin"
         checked = 0
