@@ -13,6 +13,7 @@ import (
 	"strings"
 	"syscall"
 	"testing"
+	"time"
 
 	"github.com/royosherove/ajx/internal/util"
 )
@@ -142,6 +143,9 @@ func TestTreeCoversWantsTheSameKindOfThing(t *testing.T) {
 	}
 	_ = os.WriteFile(filepath.Join(a, "f"), []byte("x"), 0o644)
 	_ = os.WriteFile(filepath.Join(b, "f"), []byte("x"), 0o644)
+	when := time.Unix(1700000000, 0) // the same second on both sides, whenever the test runs
+	_ = os.Chtimes(filepath.Join(a, "f"), when, when)
+	_ = os.Chtimes(filepath.Join(b, "f"), when, when)
 	if !treeCovers(a, b, true) || !treeCovers(b, a, true) {
 		t.Fatal("equal trees do not cover each other")
 	}
@@ -341,7 +345,23 @@ func TestArchiveSetsAsideAnEarlierCopyThatHoldsMore(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	// The earlier copy is read-only, as the copy of a read-only workspace is.
+	unlock(t, tmp)
+	if err := os.Chmod(earlier, 0o555); err != nil {
+		t.Fatal(err)
+	}
+	rename := renameTree
+	t.Cleanup(func() { renameTree = rename })
+	renameTree = func(from, to string) error { // the macOS rule
+		if st, err := os.Lstat(from); err == nil && st.IsDir() && st.Mode().Perm()&0o200 == 0 {
+			return &os.LinkError{Op: "rename", Old: from, New: to, Err: syscall.EACCES}
+		}
+		return rename(from, to)
+	}
 	goMatrix(t, path, []string{"archive"})
+	if info, err := os.Lstat(filepath.Join(runDir, "workspace.previous-1")); err != nil || info.Mode().Perm() != 0o555 {
+		t.Fatalf("the kept copy does not have its mode: %v %v", info, err)
+	}
 	if data, _ := os.ReadFile(filepath.Join(runDir, "workspace.previous-1", "only-in-the-copy.txt")); string(data) != "earlier\n" {
 		t.Fatalf("the earlier copy was not kept: %v", names(runDir))
 	}

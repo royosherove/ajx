@@ -271,26 +271,36 @@ func moveTree(src, dst string) (copied bool, err error) {
 		_ = removeOwnTree(partial)
 		return false, err
 	}
-	// macOS refuses to rename a folder its owner may not write, also inside one
-	// parent, and the copy has the original's mode: rename it writable, then put
-	// the mode back.
-	st, statErr := os.Lstat(partial)
-	isDir := statErr == nil && st.IsDir()
-	if isDir {
-		_ = os.Chmod(partial, 0o700)
-	}
-	if err := renameTree(partial, dst); err != nil {
+	if err := renameOwnTree(partial, dst); err != nil {
 		_ = removeOwnTree(partial) // the original is whole; leave no stray copy
 		return false, err
-	}
-	if isDir {
-		_ = os.Chmod(dst, st.Mode().Perm())
 	}
 	return true, nil
 }
 
 // renameTree is os.Rename; a test puts another system's rules in its place.
 var renameTree = os.Rename
+
+// renameOwnTree renames a tree ajx itself put in the run folder. macOS refuses
+// to rename a folder its owner may not write, also inside one parent, and a
+// copy has the original's mode: rename it writable, then put the mode back.
+func renameOwnTree(from, to string) error {
+	st, err := os.Lstat(from)
+	locked := err == nil && st.IsDir() && st.Mode().Perm()&0o200 == 0
+	if locked {
+		_ = os.Chmod(from, 0o700)
+	}
+	if err := renameTree(from, to); err != nil {
+		if locked {
+			_ = os.Chmod(from, st.Mode().Perm())
+		}
+		return err
+	}
+	if locked {
+		_ = os.Chmod(to, st.Mode().Perm())
+	}
+	return nil
+}
 
 // removeOwnTree removes a tree ajx itself put in the run folder, read-only
 // folders included (a copy keeps the modes of what it copied).
