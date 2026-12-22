@@ -349,7 +349,7 @@ class StopInsideSubprocessTest(unittest.TestCase):
     def test_a_docker_command(self):
         def run():
             with self.assertRaises(KeyboardInterrupt):
-                environments._run_docker(["sleep", "60"], timeout=30, grace=0, watch=True)
+                environments._run_docker(["/bin/sh", "-c", "exec >&- 2>&-; sleep 60"], timeout=30, grace=0, watch=True)
             return True
         self.in_time(run)
 
