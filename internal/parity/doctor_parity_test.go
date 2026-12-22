@@ -235,6 +235,9 @@ func doctorCases() []doctorCase {
 		{check: "profile", way: "a preflight uses the folders and caches of the environment", cells: profileCells,
 			task: "[[preflight]]\nname = \"tool\"\nrun = \"set -u; touch $HOME/.local/bin/tool $XDG_DATA_HOME/x $GOPATH/x $TMPDIR/x; echo $GOMODCACHE\"\n",
 			bins: ok, want: "READY", says: "preflight tool: ok\n"},
+		{check: "profile", way: "TMPDIR is a place an environment refuses", cells: profileCells, env: []string{"TMPDIR=@DIR@/a:b"},
+			task: "[[preflight]]\nname = \"tool\"\nrun = \"touch $HOME/.local/bin/tool\"\n", bins: ok, want: "READY",
+			says: "preflight tool: ok\n"},
 		{check: "profile", way: "each cell has its own workspace", cells: profileCells + "\n[[cells]]\nid = \"other\"\nharness = \"claude-code\"\nauth = \"mine\"\n" +
 			"environment = \"here\"\nenv = { OTHER = \"1\" }\n", task: "[[preflight]]\nname = \"clone\"\nrun = \"mkdir project\"\n", bins: ok, want: "READY",
 			says: "preflight clone: ok\n"},
@@ -258,7 +261,7 @@ func doctorCases() []doctorCase {
 // through the error, so both CLIs can run at once.
 func runDoctorCase(c doctorCase, which, dir string) (result, error) {
 	bin := filepath.Join(dir, "bin")
-	for _, d := range []string{bin, filepath.Join(dir, "ws"), filepath.Join(dir, "home")} {
+	for _, d := range []string{bin, filepath.Join(dir, "a:b"), filepath.Join(dir, "ws"), filepath.Join(dir, "home")} {
 		if err := os.MkdirAll(d, 0o755); err != nil {
 			return result{}, err
 		}
@@ -294,6 +297,9 @@ func runDoctorCase(c doctorCase, which, dir string) (result, error) {
 	// Only this case's stand-ins and the system folders (without aws or an agent program).
 	cmd.Env = append([]string{"HOME=" + filepath.Join(dir, "home"), "PATH=" + bin + ":" + testenv.SystemPath(), "COLUMNS=80",
 		"CI=1", "LANG=C.UTF-8", "TMPDIR=" + os.TempDir(), "SHELL=/bin/sh", "NO_COLOR=1"}, c.env...)
+	for i := range cmd.Env {
+		cmd.Env[i] = strings.ReplaceAll(cmd.Env[i], "@DIR@", dir)
+	}
 	var out, errb strings.Builder
 	cmd.Stdout, cmd.Stderr = &out, &errb
 	err := cmd.Run()

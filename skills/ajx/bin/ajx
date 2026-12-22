@@ -388,7 +388,7 @@ def cmd_doctor(args):
     if spec:
         for warning in envcheck.shell_syntax_warnings(spec):
             print(f"    WARNING {warning}")
-        with tempfile.TemporaryDirectory() as tmp:
+        with _doctor_scratch(spec) as tmp:
             ok &= _doctor_cells(spec, Path(tmp), skipped if offline else None, unchecked)
         for cmd in spec["verify"]:
             print(f"verify  {cmd['type']:10s} {cmd['name']}")
@@ -414,6 +414,23 @@ def cmd_doctor(args):
     print("READY: the checked prerequisites passed. Run only within the authorized scope." if ok else
           "NOT READY: fix the FAILED/PROBLEMS or missing harnesses above before `ajx run`.")
     return 0 if ok else 1
+
+
+def _doctor_scratch(spec):
+    """doctor's scratch folder: in TMPDIR, or in /tmp when an environment profile refuses folders there
+    (a system folder, a colon in the name). A run makes them in trial.workspace_root, so TMPDIR is no fault."""
+    cell = next((c for c in spec["cells"] if specmod.environment_for(spec, c)), None)
+    for parent in (None, "/tmp"):
+        tmp = tempfile.TemporaryDirectory(dir=parent)
+        try:
+            if cell:  # the answer is about the folder: one cell is enough
+                envcheck.environment_ctx(spec, cell, specmod.auth_for(spec, cell), specmod.runner_for(spec, cell), tmp.name)
+            return tmp
+        except (ValueError, RuntimeError) as exc:
+            tmp.cleanup()
+            refused = exc
+    raise specmod.SpecError("doctor cannot make the environment of this trial in its temporary folder; "
+                            f"set TMPDIR to an ordinary folder: {refused}")
 
 
 def _os_error(exc):

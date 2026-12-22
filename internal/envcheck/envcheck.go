@@ -415,7 +415,17 @@ func EnvironmentCtx(sp, cell M, auth plugin.Auth, runner plugin.ManagedRunner, t
 	}
 	declared, hasPath := ctx.Env["PATH"]
 	folders := []string{filepath.Join(ctx.HomeDir, ".local", "bin")}
-	for k, v := range runner.EnvironmentEnv(ctx) {
+	own := map[string]string{}
+	if checked, ok := runner.(interface {
+		EnvironmentEnvChecked(*plugin.Ctx) (map[string]string, error)
+	}); ok {
+		if own, err = checked.EnvironmentEnvChecked(ctx); err != nil {
+			return nil, err // for example a TMPDIR in a system folder
+		}
+	} else {
+		own = runner.EnvironmentEnv(ctx)
+	}
+	for k, v := range own {
 		ctx.Env[k] = v
 		if k != "PATH" {
 			folders = append(folders, v)

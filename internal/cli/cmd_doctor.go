@@ -229,10 +229,7 @@ func doctor(trial string, r *report, offline bool) (int, error) {
 			r.line("    WARNING %s", w)
 		}
 		r.doc["shell_syntax_warnings"] = strs(warnings)
-		tmp, err := os.MkdirTemp("", "ajx-doctor-")
-		if err == nil {
-			tmp, err = filepath.Abs(tmp) // TMPDIR may be relative; an environment takes absolute folders only
-		}
+		tmp, err := doctorScratch(sp)
 		if err != nil {
 			return 1, err
 		}
@@ -301,6 +298,49 @@ func doctor(trial string, r *report, offline bool) (int, error) {
 	r.doc["exit_code"] = 1
 	r.line("NOT READY: fix the FAILED/PROBLEMS or missing harnesses above before `ajx run`.")
 	return 1, nil
+}
+
+// doctorScratch makes doctor's scratch folder: in TMPDIR, or in /tmp when an
+// environment profile refuses folders there (a system folder, a colon in the
+// name). A run makes them in trial.workspace_root, so TMPDIR is no fault.
+func doctorScratch(sp util.M) (string, error) {
+	var refused error
+	for _, parent := range []string{"", "/tmp"} {
+		tmp, err := os.MkdirTemp(parent, "ajx-doctor-")
+		if err != nil {
+			return "", err
+		}
+		if tmp, err = filepath.Abs(tmp); err != nil { // TMPDIR may be relative
+			return "", err
+		}
+		if refused = environmentRefuses(sp, tmp); refused == nil {
+			return tmp, nil
+		}
+		removeScratch(tmp)
+	}
+	return "", spec.Errorf("doctor cannot make the environment of this trial in its temporary folder; "+
+		"set TMPDIR to an ordinary folder: %v", refused)
+}
+
+func environmentRefuses(sp util.M, tmp string) error {
+	for _, cell := range util.Maps(sp["cells"]) {
+		if spec.EnvironmentFor(sp, cell) == nil {
+			continue
+		}
+		auth, err := spec.AuthFor(sp, cell, "")
+		if err != nil {
+			return nil // doctorCells reports it
+		}
+		rn, err := spec.RunnerFor(sp, cell)
+		if err != nil {
+			return nil
+		}
+		if managed, ok := rn.(plugin.ManagedRunner); ok {
+			_, err = envcheck.EnvironmentCtx(sp, cell, auth, managed, tmp)
+			return err // the answer is about the folder: one cell is enough
+		}
+	}
+	return nil
 }
 
 // removeScratch removes doctor's own scratch folder, also what a command left
