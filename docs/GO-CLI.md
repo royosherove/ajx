@@ -847,7 +847,17 @@ purged before the command exits with 130. A launcher that left SIGINT ignored,
 such as a background job of a non-interactive shell, does not prevent this.
 After SIGHUP, output goes to `/dev/null` so cleanup cannot fail on a closed
 terminal, and a closed pipe on stdout (`ajx run trial.toml | head`) does not end
-the run before cleanup. A further signal during cleanup interrupts only the cleanup step in
+the run before cleanup.
+
+On a Mac, a program that starts a session of its own can outlive the run: an
+agent's shell tool does that for each command, so a server the agent left in the
+background can stay. AJX ends only the worker's own process group there. It names
+what it still sees running, by number and program name ("may still run: 123
+(node)"), but it can miss one, and it never records the end as confirmed. End
+such a program yourself, or in `[[teardown]]`. On Linux AJX ends them all. See
+[Ending a worker](ARCHITECTURE.md#ending-a-worker).
+
+A further signal during cleanup interrupts only the cleanup step in
 progress, as in the Python CLI. A `[[teardown]]` cut this way is recorded as
 `unfinished`: `run`, `status`, `results`, `ci`, the console and the report pages
 say the cleanup is not confirmed, and `run` and `status` exit 1. A rerun finishes
