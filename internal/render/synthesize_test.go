@@ -106,3 +106,26 @@ func TestMatrixSynthesisFailureIsLoggedButInterruptionPropagates(t *testing.T) {
 		t.Fatal("interruption swallowed")
 	}
 }
+
+// Another step can write index.html while the reporter is called: it is kept.
+func TestMatrixReportKeepsAFileThatAppearsDuringSynthesis(t *testing.T) {
+	out := t.TempDir()
+	for _, r := range []string{"a-r1", "b-r1"} {
+		pyfmt.WriteJSON(filepath.Join(out, "runs", r, "state.json"), M{"stages": M{}})
+	}
+	sp := M{"trial": M{"id": "t", "product": "P", "output_dir": out, "repetitions": int64(1), "parallel": int64(1), "order_seed": int64(0)},
+		"task": M{"prompt_sha256": strings.Repeat("a", 64)}}
+	saved := synthesize
+	defer func() { synthesize = saved }()
+	page := filepath.Join(out, "index.html")
+	synthesize = func(context.Context, M, string, []M, bool, func(string)) ([]M, error) {
+		return nil, os.WriteFile(page, []byte("mine"), 0o644)
+	}
+	err := MatrixReport(sp, MatrixOpts{Synthesize: true, Log: func(string) {}})
+	if err == nil || !strings.Contains(err.Error(), page) {
+		t.Fatal(err)
+	}
+	if got, _ := os.ReadFile(page); string(got) != "mine" {
+		t.Fatalf("index.html was replaced: %.80s", got)
+	}
+}

@@ -113,7 +113,7 @@ class KeptSynthesisTest(attempts.OneAttemptCase):
             return json.dumps({**good, **changes})
 
         cluster = good["clusters"][0]
-        for bad in ("", text[:len(text) // 2], "[]", "null", "\xff", broken(clusters=None), broken(clusters=[1]),
+        for bad in ("", broken(clusters=[1]),
                     broken(clusters=[{**cluster, "members": []}]), broken(clusters=[{"id": "AJX-001"}]),
                     broken(clusters=[{**cluster, "members": [{"run_id": "a-r1", "ask_id": "ASK-009"}]}]),
                     broken(inputs_sha256=None), json.dumps({k: good[k] for k in ("clusters", "reporter")})):  # v1.2.3
@@ -122,6 +122,15 @@ class KeptSynthesisTest(attempts.OneAttemptCase):
                 title = self.report(calls=CALL)
                 self.assertTrue(title)
                 self.assertEqual(self.report(), title)
+
+        # ajx cannot tell a cut file from one another tool wrote: it names the file and pays for nothing
+        for bad in (text[:len(text) // 2], "[]", "null", "\xff", broken(clusters=None)):
+            with self.subTest(bad=bad[:60]):
+                self.kept.write_text(bad, encoding="latin-1")
+                self.record.unlink(missing_ok=True)
+                res = subprocess.run(self.command(), capture_output=True, text=True, timeout=180, env=self.env)
+                self.assertEqual((res.returncode, self.model_calls()), (2, []), res.stderr)
+                self.assertIn(str(self.kept), res.stderr)
 
     def test_an_answer_that_cannot_be_saved_is_still_shown(self):
         self.kept.unlink()

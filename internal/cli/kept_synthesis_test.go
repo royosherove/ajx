@@ -163,7 +163,15 @@ func TestReportKeepsTheSynthesis(t *testing.T) {
 	older := util.Copy(good) // as v1.2.3 wrote it
 	delete(older, "inputs_sha256")
 	olderText, _ := json.Marshal(older)
-	for _, bad := range []string{"", with(nil)[:200], "[]", "null", "\xff", with(util.M{"clusters": nil}), with(util.M{"clusters": []any{1}}),
+	// ajx cannot tell a cut file from one another tool wrote: it names the file and pays for nothing
+	for _, bad := range []string{with(nil)[:200], "[]", "null", "\xff", with(util.M{"clusters": nil})} {
+		os.WriteFile(kept, []byte(bad), 0o644)
+		os.Remove(record)
+		if code, _, stderr := run(t, "report", trial); code == 0 || len(modelCalls(t, record)) != 0 || !strings.Contains(stderr, "clusters.json") {
+			t.Fatalf("a cut kept file %q: exit %d, calls %v\n%s", bad, code, modelCalls(t, record), stderr)
+		}
+	}
+	for _, bad := range []string{"", with(util.M{"clusters": []any{1}}),
 		with(util.M{"clusters": []any{util.M{"id": "AJX-001"}}}), with(member()), with(member(util.M{"run_id": "a-r1", "ask_id": "ASK-009"})),
 		with(util.M{"inputs_sha256": nil}), string(olderText)} {
 		changed("a damaged kept file "+bad, func() { os.WriteFile(kept, []byte(bad), 0o644) })

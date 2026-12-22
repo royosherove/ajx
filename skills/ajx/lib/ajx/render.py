@@ -4,6 +4,7 @@ import html
 import json
 import os
 import re
+import stat
 import statistics
 from contextlib import contextmanager
 from pathlib import Path
@@ -15,6 +16,7 @@ except ImportError:  # no kernel file lock on this platform
     fcntl = None
 
 from . import __version__, envcheck, mdlite, plugins, report_ui
+from .spec import SpecError
 from .util import SKILL_ROOT, now, read_json, sha256_bytes, sha256_file, skill_fingerprint, write_json
 
 page = report_ui.page
@@ -506,16 +508,100 @@ def _profile_variants(rows, key):
     return list(unique.values())
 
 
+# An output folder can hold files ajx did not write: a CI job's reports/ folder has another tool's
+# index.html. ajx replaces a file there only when the file's own content shows that ajx wrote it; the name
+# proves nothing. Every released version (v1.0.0 on) and both CLIs write these marks.
+
+class ForeignFileError(SpecError):
+    """Refuses to replace files that ajx did not write."""
+
+    def __init__(self, paths):
+        it = "it" if len(paths) == 1 else "them"
+        super().__init__(f"ajx did not write {', '.join(map(str, paths))} and will not replace {it}: "
+                         f"use another output folder or file path, or move {it} away")
+
+
+def _foreign(path, own):
+    """Whether path holds something ajx did not write: a file without the marks own looks for, one that cannot
+    be read, or anything but a regular file (ajx makes no link). A missing or empty file is free to use."""
+    try:
+        if not stat.S_ISREG(path.lstat().st_mode):
+            return True
+        data = path.read_bytes()
+    except (FileNotFoundError, NotADirectoryError):
+        return False
+    except OSError:
+        return True
+    return bool(data.strip()) and not own(data)
+
+
+def _json_map(data):
+    try:
+        value = json.loads(data)
+    except (ValueError, RecursionError):
+        return {}
+    return value if isinstance(value, dict) else {}
+
+
+def _own_index(data):
+    return (data.startswith(b'<!doctype html>\n<html lang="en">')
+            and b'<a class="brand" href="index.html">AJX<small>Agent Journey Experience</small></a>' in data)
+
+
+def _own_matrix_md(data):
+    return data.startswith(b"# AJX matrix: ") and b"\n\nTask prompt sha256 `" in data
+
+
+def _own_matrix_json(data):
+    value = _json_map(data)
+    consistency = value.get("consistency")
+    return (value.get("schema_version") is not None and isinstance(value.get("trial"), dict)
+            and isinstance(consistency, dict) and consistency.get("configuration_note") is not None)
+
+
+def _own_plan(data):
+    value = _json_map(data)
+    return all(isinstance(value.get(key), str) and value[key] for key in ("trial_file", "trial_sha256", "task_prompt_sha256"))
+
+
+def _own_clusters(data):
+    value = _json_map(data)
+    return isinstance(value.get("clusters"), list) and isinstance(value.get("reporter"), dict)
+
+
+def _foreign_reports(out):
+    return [out / name for name, own in (("index.html", _own_index), ("matrix.md", _own_matrix_md),
+                                         ("matrix.json", _own_matrix_json), ("synthesis/clusters.json", _own_clusters))
+            if _foreign(out / name, own)]
+
+
+def foreign_files(out, prompt_sha):
+    """The files in out that a run would replace and ajx did not write. The saved copy of the task prompt has no
+    mark of its own: it is ajx's when the plan beside it records its hash; a file equal to the prompt loses
+    nothing either. A folder under that name has its own refusal."""
+    found, plan, saved = _foreign_reports(out), out / "matrix-plan.json", None
+    if _foreign(plan, _own_plan):
+        found.append(plan)
+    elif plan.exists():
+        saved = _json_map(plan.read_bytes()).get("task_prompt_sha256")
+    prompt = out / "task-prompt.md"
+    if (prompt.is_symlink() or not prompt.is_dir()) and _foreign(prompt, lambda data: sha256_bytes(data) in (saved, prompt_sha)):
+        found.append(prompt)
+    return found
+
+
 @contextmanager
 def report_lock(out, log):
     """One report at a time writes the pages and makes the synthesis, so a second one started meanwhile
     reads the kept synthesis instead of paying for its own. Not to be taken twice. The kernel drops the lock when
     the process ends. A file system that cannot lock gives no lock: the report is still right, and may
     then cost a second call. The same file as LockReport in internal/render/synthesis.go."""
-    try:
-        fd = os.open(out / ".report.lock", os.O_RDONLY | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK, 0o644) if fcntl else None
-    except OSError:
-        fd = None
+    fd = None
+    if fcntl and (out / "runs").is_dir():  # no runs, no synthesis: leave no file in a folder that may be another tool's
+        try:
+            fd = os.open(out / ".report.lock", os.O_RDONLY | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK, 0o644)
+        except OSError:
+            pass
     try:
         if fd is not None:
             try:
@@ -539,6 +625,9 @@ def matrix_report(spec, synthesize=True, log=print, fresh=False):
 
 def _matrix_report(spec, synthesize, log, fresh):
     out = Path(spec["trial"]["output_dir"])
+    found = _foreign_reports(out)
+    if found:
+        raise ForeignFileError(found)
     runs_dir = out / "runs"
     rows = [_cell_row(d) for d in sorted(runs_dir.iterdir(), key=_run_sort_key)
             if d.is_dir() and (d / "state.json").exists()] if runs_dir.exists() else []
@@ -579,6 +668,10 @@ def _matrix_report(spec, synthesize, log, fresh):
             log(f"synthesis skipped: {exc}")
     matrix = {"schema_version": 1, "trial": {k: spec["trial"][k] for k in ("id", "product", "repetitions", "parallel", "order_seed")},
               "plan": plan, "consistency": consistency, "runs": rows, "cells": cells, "clusters": clusters, "generated_at": now()}
+    # Asked again: the reporter call takes a while, and another step may have written here meanwhile.
+    found = _foreign_reports(out)
+    if found:
+        raise ForeignFileError(found)
     write_json(out / "matrix.json", matrix)
 
     md = [f"# AJX matrix: {spec['trial']['product']} / {spec['trial']['id']}", "",

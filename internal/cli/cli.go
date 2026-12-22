@@ -14,6 +14,7 @@ import (
 
 	ajx "github.com/royosherove/ajx"
 	"github.com/royosherove/ajx/internal/console"
+	"github.com/royosherove/ajx/internal/render"
 	"github.com/royosherove/ajx/internal/runner"
 	"github.com/royosherove/ajx/internal/spec"
 	"github.com/royosherove/ajx/internal/util"
@@ -327,6 +328,7 @@ func Main(argv []string) int {
 // ExitCode maps an error to the CLI's exit code and stderr line.
 func ExitCode(err error) (int, string, string) {
 	var se *spec.Error
+	var fe *render.ForeignError
 	var ce *console.Error
 	var le *runner.LockedError
 	var sr *runner.StageRefusalError
@@ -337,6 +339,8 @@ func ExitCode(err error) (int, string, string) {
 		return 2, "usage", ue.Msg
 	case errors.As(err, &se):
 		return 2, "trial_file_error", "trial file error: " + se.Error()
+	case errors.As(err, &fe):
+		return 2, "trial_file_error", "trial file error: " + fe.Error()
 	case errors.As(err, &ce):
 		return 2, "console_error", "console: " + ce.Error()
 	case errors.As(err, &le):
