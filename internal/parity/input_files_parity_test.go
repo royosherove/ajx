@@ -133,10 +133,14 @@ func TestParityChangeAfterAKilledSetup(t *testing.T) {
 		if err := os.WriteFile(filepath.Join(dir, "expected.csv"), []byte("NEVER\n"), 0o644); err != nil {
 			t.Fatal(err)
 		}
+		const changed = "CHANGED SINCE THESE RUNS: expected.csv (changed)"
+		// The time this takes also keeps the edit out of the 25 ms before the cleanup's own commands.
+		if r := runCLI(t, "py", base, "status", trial); !strings.Contains(r.stdout, changed) {
+			t.Errorf("%s, before the cleanup:\n%s", which, r.stdout)
+		}
 		if r := runCLI(t, which, base, "run", trial, "--runs", "demo-r2", "--stages", "teardown,render", "--no-synthesis"); !strings.Contains(r.stdout+r.stderr, "demo-r2] stage teardown: done") {
 			t.Fatalf("%s: no cleanup: %d\n%s\n%s", which, r.code, r.stdout, r.stderr)
 		}
-		const changed = "CHANGED SINCE THESE RUNS: expected.csv (changed)"
 		for _, reader := range []string{"py", "go"} {
 			if r := runCLI(t, reader, base, "status", trial); !strings.Contains(r.stdout, changed) {
 				t.Errorf("%s cleaned up, %s status:\n%s", which, reader, r.stdout)
