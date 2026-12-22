@@ -52,6 +52,11 @@ type DockerRunner struct {
 //	prefix = ["ssh", "builder@host", "cd {workspace} &&"]
 //	local_transcripts = false
 //
+// A program that keeps its arguments apart (sudo -u x, docker exec c) gets
+// the worker's words as they are; ssh and `sh -c` get one quoted line.
+// shell_join = true or false says which, for a program ajx does not know:
+// see wrapper.go.
+//
 // AJX stops only the local prefix process (TERM, then KILL, to its process
 // group). What the prefix started elsewhere (a remote shell behind ssh, a
 // job in a sandbox service) ends only if the prefix program ends it when it
@@ -244,26 +249,7 @@ func (r *DockerRunner) StopWorker(ctx *plugin.Ctx) M {
 }
 
 func (r *WrapperRunner) Wrap(argv []string, ctx *plugin.Ctx, env map[string]string) ([]string, error) {
-	values := map[string]string{"workspace": ctx.Workspace, "run_token": ctx.RunToken}
-	prefix := util.FillAll(util.Strings(r.Conf["prefix"]), values)
-	// ssh and friends hand the rest to a remote shell: pass argv as ONE safely
-	// quoted string whenever the prefix ends in a shell operator or the
-	// profile says shell_join = true.
-	var joins bool
-	if v, ok := r.Conf["shell_join"]; ok && v != nil {
-		joins = util.Truthy(v)
-	} else if len(prefix) > 0 {
-		last := pyRStrip(prefix[len(prefix)-1])
-		for _, suffix := range []string{"&&", ";", "||", "|", "-c"} {
-			if strings.HasSuffix(last, suffix) {
-				joins = true
-			}
-		}
-	}
-	if joins {
-		return append(prefix, util.ShellJoin(argv)), nil
-	}
-	return append(prefix, argv...), nil
+	return r.prefix().Command(argv, map[string]string{"workspace": ctx.Workspace, "run_token": ctx.RunToken})
 }
 
 // expandUser is Path.expanduser for "~" and "~/...".

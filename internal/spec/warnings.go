@@ -121,3 +121,35 @@ func CheckWarnings(sp util.M) []string {
 	}
 	return out
 }
+
+// RunnerWarnings names the planned cells whose wrapper prefix passes the
+// worker's command on in a way ajx cannot tell.
+func RunnerWarnings(sp util.M, plan []PlanItem) []string {
+	planned := map[string]bool{}
+	for _, it := range plan {
+		planned[util.Str(it.Cell["id"])] = true
+	}
+	var order []string
+	cells := map[string][]string{}
+	for _, c := range util.Maps(sp["cells"]) {
+		prefix, err := wrapperPrefix(sp, c)
+		if err != nil || prefix == nil || !planned[util.Str(c["id"])] {
+			continue
+		}
+		if text := prefix.Warning(); text != "" {
+			if cells[text] == nil {
+				order = append(order, text)
+			}
+			cells[text] = append(cells[text], util.Str(c["id"]))
+		}
+	}
+	var out []string
+	for _, text := range order {
+		word := "cell"
+		if len(cells[text]) > 1 {
+			word = "cells"
+		}
+		out = append(out, fmt.Sprintf("%s %s: %s", word, strings.Join(cells[text], ", "), text))
+	}
+	return out
+}
