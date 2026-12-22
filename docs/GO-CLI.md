@@ -431,7 +431,11 @@ It performs these steps, in order:
 1. Loads the acceptance policy, then runs the same checks as `ajx validate`.
 2. Refuses an output folder that already holds attempts, unless `--allow-reuse`
    (resuming never repeats a finished task, so a reused folder does not test a
-   new product revision).
+   new product revision). It also refuses, with or without `--allow-reuse`, when
+   a file it would replace was not written by AJX: another tool's `junit.xml` or
+   `index.html` in a shared `reports/` folder, or a link. The message names each
+   file; nothing is started and no file changes. Other files in the folder stay
+   and are no obstacle.
 3. Writes a provisional `ci-result.json` with decision `inconclusive` (reason
    `incomplete`), so a job killed later still leaves a non-passing result.
    When the trial has no `[[verify]]` check it stops here (reason `no_checks`):
@@ -447,7 +451,7 @@ It performs these steps, in order:
 | Option | Meaning |
 |---|---|
 | `--output DIR` | output folder for this evaluation, instead of the trial's `output_dir` |
-| `--result FILE`, `--junit FILE` | where to write them (default: in the output folder) |
+| `--result FILE`, `--junit FILE` | where to write them (default: in the output folder); an existing file is replaced only when it is empty or AJX wrote it |
 | `--policy FILE` | acceptance policy, below |
 | `--min-success-rate R` | the verified-success rate each cell needs, 0 to 1 (default 1: every attempt) |
 | `--require-cleanup` | unconfirmed cleanup fails the evaluation |
@@ -685,7 +689,7 @@ request.
 |---|---|
 | `trial` | the trial file or its folder, relative to the workspace (required) |
 | `version` | `source` (default) builds `ajx` from the Action's own commit with the Go on the runner; a release tag such as `v1.2.3` downloads that release and checks it against the release's `SHA256SUMS` |
-| `output-dir` | folder for the result files; it must hold no earlier evaluation (default: a new folder under the runner's temp folder) |
+| `output-dir` | folder for the result files; it must hold no earlier evaluation and no other tool's file under a name `ajx ci` writes (default: a new folder under the runner's temp folder) |
 | `policy` | an acceptance policy file, passed as `--policy` |
 
 | Output | Meaning |

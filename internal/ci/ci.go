@@ -387,7 +387,7 @@ func (s *Session) run(ctx context.Context) int {
 	}
 	code, dlines, err := s.h.Doctor(o.Trial)
 	doctorFile := filepath.Join(out, "ci-doctor.txt")
-	if err := writeArtifact(doctorFile, []byte(strings.Join(dlines, "\n")+"\n"), true); err != nil {
+	if err := writeArtifact(doctorFile, []byte(strings.Join(dlines, "\n")+"\n"), ownDoctor); err != nil {
 		return s.finish(Inconclusive, ExitInconclusive, reason("artifact_write_error", SevInconclusive, err.Error(), nil))
 	}
 	s.set("doctor", util.M{"ready": err == nil && code == 0, "exit_code": code, "lines": strs(dlines), "file": doctorFile})
