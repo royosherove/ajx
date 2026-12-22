@@ -3,10 +3,12 @@
 
 import os
 import shutil
+import stat
 import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent / "lib"))
@@ -65,7 +67,8 @@ class ArchiveSafetyTest(unittest.TestCase):
 
     def check_archived_copy(self, step):
         workspace = self.run_dir / "workspace"
-        self.assertEqual(_names(workspace), WORKER_NAMES, step)
+        archive = (read_json(self.run_dir / "state.json").get("stages") or {}).get("archive")
+        self.assertEqual(_names(workspace), WORKER_NAMES, f"{step} (archive: {archive})")
         self.assertEqual(os.readlink(workspace / "sub" / "deep" / "link"), "a.txt", step)
         self.assertEqual((workspace / "sub" / "deep" / "a.txt").read_text(), "x\n", step)
 
@@ -115,6 +118,25 @@ class ArchiveSafetyTest(unittest.TestCase):
         self.assertEqual(state["stages"]["archive"]["status"], "done")
         self.assertFalse(original.exists())
         self.check_archived_copy("after the fix by hand")
+
+    @unittest.skipIf(os.geteuid() == 0, "root removes anything")
+    def test_copy_of_a_read_only_workspace_lands_where_such_a_rename_is_refused(self):
+        # macOS refuses to rename a folder its owner may not write, also inside one parent.
+        real = os.rename
+
+        def rename_as_macos(src, dst, **kwargs):
+            if os.path.isdir(src) and not os.path.islink(src) and not os.lstat(src).st_mode & stat.S_IWUSR:
+                raise PermissionError(13, "Permission denied", str(src), None, str(dst))
+            return real(src, dst, **kwargs)
+
+        with mock.patch("os.rename", rename_as_macos):
+            state, _ = self.go(self.trial(WORKER_FILES + "; chmod 555 ."), STAGES)
+        archive = state["stages"]["archive"]
+        self.assertEqual((state.get("archived") or {}).get("workspace"), str(self.run_dir / "workspace"), archive)
+        self.check_archived_copy("run")
+        self.assertEqual(stat.S_IMODE(os.lstat(self.run_dir / "workspace").st_mode), 0o555)  # the original's mode
+        self.assertIn("Nothing is lost", archive["error"])
+        self.assertFalse((self.run_dir / "workspace.partial").exists())
 
     @unittest.skipIf(os.geteuid() == 0, "root removes anything")
     def test_goes_on_to_the_other_folders_when_one_original_cannot_be_removed(self):

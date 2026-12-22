@@ -260,7 +260,7 @@ func copyTreeLinks(src, dst string) error {
 // parent) the tree is copied through dst+".partial", so dst only ever appears
 // complete. copied reports that src is still there, for the caller to remove.
 func moveTree(src, dst string) (copied bool, err error) {
-	if os.Rename(src, dst) == nil {
+	if renameTree(src, dst) == nil {
 		return false, nil
 	}
 	partial := dst + ".partial"
@@ -271,11 +271,26 @@ func moveTree(src, dst string) (copied bool, err error) {
 		_ = removeOwnTree(partial)
 		return false, err
 	}
-	if err := os.Rename(partial, dst); err != nil {
+	// macOS refuses to rename a folder its owner may not write, also inside one
+	// parent, and the copy has the original's mode: rename it writable, then put
+	// the mode back.
+	st, statErr := os.Lstat(partial)
+	isDir := statErr == nil && st.IsDir()
+	if isDir {
+		_ = os.Chmod(partial, 0o700)
+	}
+	if err := renameTree(partial, dst); err != nil {
+		_ = removeOwnTree(partial) // the original is whole; leave no stray copy
 		return false, err
+	}
+	if isDir {
+		_ = os.Chmod(dst, st.Mode().Perm())
 	}
 	return true, nil
 }
+
+// renameTree is os.Rename; a test puts another system's rules in its place.
+var renameTree = os.Rename
 
 // removeOwnTree removes a tree ajx itself put in the run folder, read-only
 // folders included (a copy keeps the modes of what it copied).

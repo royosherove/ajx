@@ -346,7 +346,19 @@ def _move_tree(src, dst):
     except BaseException:
         _remove_own_tree(partial)
         raise
-    os.rename(partial, dst)
+    # macOS refuses to rename a folder its owner may not write, also inside one parent, and the
+    # copy has the original's mode: rename it writable, then put the mode back.
+    mode = None
+    if os.path.isdir(partial) and not os.path.islink(partial):
+        mode = stat.S_IMODE(os.lstat(partial).st_mode)
+        os.chmod(partial, 0o700)
+    try:
+        os.rename(partial, dst)
+    except OSError:
+        _remove_own_tree(partial)  # the original is whole; leave no stray copy
+        raise
+    if mode is not None:
+        os.chmod(dst, mode)
     return True
 
 
