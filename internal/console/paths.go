@@ -246,9 +246,20 @@ func TrialFile(path string) (string, error) {
 	}
 	p = resolvePath(p)
 	if !isFile(p) {
-		return "", Errorf("trial file not found: %s", p)
+		return p, Errorf("trial file not found: %s", p)
 	}
 	return p, nil
+}
+
+// watchedTrial is TrialFile to look at a run or to stop it: a file that was
+// deleted or renamed still has its path when a run of it left its records, or a
+// console was opened for it.
+func watchedTrial(path string) (string, error) {
+	p, err := TrialFile(path)
+	if err != nil && (readMap(filepath.Join(filepath.Dir(p), StateDirName, "server.json"))["trial"] == p || len(ownOutputs(p, "matrix-plan.json")) > 0) {
+		return p, nil
+	}
+	return p, err
 }
 
 // StateDirName is the console's folder inside the trial directory.
@@ -420,6 +431,9 @@ func parseTOML(text string) (M, error) {
 
 // load is (spec, error text): the page shows the trial as written, without the caller's secrets.
 func load(trial string) (M, string) {
+	if !isFile(trial) {
+		return nil, "trial file not found: " + trial
+	}
 	sp, err := specLoad(trial)
 	if err != nil {
 		var se *spec.Error
@@ -434,7 +448,97 @@ func load(trial string) (M, string) {
 	return sp, ""
 }
 
+// outputDir is where this trial's runs write. The file can be edited, broken or
+// deleted after a run started: while the run goes on that is the run's own
+// folder, and with a file that cannot be read the last run's.
 func outputDir(trial string, sp M) string {
+	out := configuredOutput(trial, sp)
+	if util.Truthy(lockInfo(out)["alive"]) {
+		return out
+	}
+	if live := liveOutput(trial); live != "" {
+		return live
+	}
+	if sp != nil || isFile(filepath.Join(out, "matrix-plan.json")) {
+		return out
+	}
+	var last time.Time
+	for _, d := range ownOutputs(trial, "matrix-plan.json") {
+		if st, err := os.Stat(filepath.Join(d, "matrix-plan.json")); err == nil && st.ModTime().After(last) {
+			out, last = d, st.ModTime()
+		}
+	}
+	return out
+}
+
+// ownOutputs are the output folders with the file holds whose last run was of
+// this trial file: those remembered and the default ones
+// (ajx-reports/<product>/<id>). The run's own record there names the trial
+// file, so another trial's run is never taken for this one's.
+func ownOutputs(trial, holds string) []string {
+	base := filepath.Join(filepath.Dir(trial), "ajx-reports")
+	folders := util.Strings(readMap(outputsPath(trial))[filepath.Base(trial)])
+	for _, product := range dirNames(base) {
+		for _, id := range dirNames(filepath.Join(base, product)) {
+			folders = append(folders, filepath.Join(base, product, id))
+		}
+	}
+	var own []string
+	for _, d := range folders {
+		if isFile(filepath.Join(d, holds)) && readMap(filepath.Join(d, "matrix-plan.json"))["trial_file"] == trial {
+			own = append(own, d)
+		}
+	}
+	return own
+}
+
+// liveOutput is the output folder of a run of this trial file that goes on, or "".
+func liveOutput(trial string) string {
+	for _, d := range ownOutputs(trial, ".lock") {
+		if util.Truthy(lockInfo(d)["alive"]) {
+			return d
+		}
+	}
+	return ""
+}
+
+func outputsPath(trial string) string {
+	return filepath.Join(filepath.Dir(trial), StateDirName, "outputs.json")
+}
+
+func dirNames(dir string) []string {
+	entries, _ := os.ReadDir(dir)
+	names := make([]string, 0, len(entries))
+	for _, e := range entries {
+		names = append(names, e.Name())
+	}
+	return names
+}
+
+// rememberOutput keeps where this trial's runs write, for a trial file that
+// breaks later. The default folders (ajx-reports/<product>/<id>) are found
+// without it.
+func rememberOutput(trial string, sp M) {
+	if sp == nil {
+		return
+	}
+	out, name := configuredOutput(trial, sp), filepath.Base(trial)
+	if filepath.Dir(filepath.Dir(out)) == filepath.Join(filepath.Dir(trial), "ajx-reports") {
+		return
+	}
+	seen := readMap(outputsPath(trial))
+	mine := util.Strings(seen[name])
+	if util.Contains(mine, out) {
+		return
+	}
+	mine = append(mine, out)
+	seen = util.Copy(seen)
+	seen[name] = mine[max(0, len(mine)-10):]
+	_ = StateDir(trial)
+	_ = writePrivate(outputsPath(trial), seen) // a race with another request, or a read-only folder: the next look tries again
+}
+
+func configuredOutput(trial string, sp M) string {
 	if sp != nil {
 		return util.Str(util.Get(sp, "trial", "output_dir"))
 	}
@@ -641,7 +745,7 @@ func pluginCache(path string) bool {
 // plan it starts.
 func planParts(trial string, sp M) (M, string, string, error) {
 	data, err := os.ReadFile(trial)
-	if err != nil {
+	if err != nil && isFile(trial) {
 		return nil, "", "", err
 	}
 	plan, rest := sha256.New(), sha256.New()

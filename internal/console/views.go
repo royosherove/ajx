@@ -646,8 +646,11 @@ func plannedIDs(sp M) []string {
 // runViews lists every run: the saved order, then the run directories, then
 // the planned ones. feedLimit <= 0 carries no live feed.
 func runViews(sp M, out string, feedLimit int) []M {
-	planned := plannedIDs(sp)
 	meta := readMap(filepath.Join(out, "matrix-plan.json"))
+	planned := plannedIDs(sp)
+	if sp == nil {
+		planned = util.Strings(meta["order"])
+	}
 	var ids []string
 	seen := map[string]bool{}
 	add := func(id string) {
@@ -1366,7 +1369,7 @@ func entryView(e M, texts map[int]any, replied map[int]bool) M {
 
 // Snapshot is everything the page shows, as JSON (`ajx console state`).
 func Snapshot(trial string, o SnapshotOpts) (M, error) {
-	trial, err := TrialFile(trial)
+	trial, err := watchedTrial(trial)
 	if err != nil {
 		return nil, err
 	}
@@ -1383,6 +1386,7 @@ func Snapshot(trial string, o SnapshotOpts) (M, error) {
 
 func snapshot(trial string, feedLimit int, skip map[int]bool) (M, error) {
 	sp, loadErr := load(trial)
+	rememberOutput(trial, sp)
 	out := outputDir(trial, sp)
 	entries, _ := readEntries(trial, 0)
 	if reconcile(trial, entries, skip) {
@@ -1418,8 +1422,10 @@ func snapshot(trial string, feedLimit int, skip map[int]bool) (M, error) {
 		lockKind = "attempts"
 		lockReason = "This output folder already holds attempts of this task. Use a fresh output folder to change " +
 			"the task; recorded attempts keep their original prompt."
-		settingsLock = "Locked for this output folder: its attempts used these settings. To change them, run again " +
-			"in a fresh output folder."
+		if loadErr == "" { // a broken file can be repaired
+			settingsLock = "Locked for this output folder: its attempts used these settings. To change them, run again " +
+				"in a fresh output folder."
+		}
 	}
 	texts := map[int]any{}
 	replied := map[int]bool{}

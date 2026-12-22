@@ -283,7 +283,7 @@ func prepareAgain(trial string, o AgainOpts, plan *string) (string, error) {
 // running attempt, runs task cleanup, releases the environment and archives the
 // evidence; an attempt that waits its turn never starts. Returns M{pid}.
 func Stop(trial, actor string) (M, error) {
-	trial, err := TrialFile(trial)
+	trial, err := watchedTrial(trial)
 	if err != nil {
 		return nil, err
 	}
@@ -362,7 +362,7 @@ func rebuildReports(trial, actor string, launched onLaunch) (M, error) {
 }
 
 func exportRun(trial, actor string, runID any) (M, error) {
-	trial, err := TrialFile(trial)
+	trial, err := watchedTrial(trial)
 	if err != nil {
 		return nil, err
 	}
@@ -372,7 +372,7 @@ func exportRun(trial, actor string, runID any) (M, error) {
 	if !isStr || !runIDRe.MatchString(rid) {
 		return nil, Errorf("export needs a run id")
 	}
-	res := runCLI([]string{"export", trial, "--run", rid, "--force"}, 120*time.Second, filepath.Dir(trial))
+	res := runCLI([]string{"export", out, "--run", rid, "--force"}, 120*time.Second, filepath.Dir(trial))
 	if c, ok := intOf(res["exit_code"]); res["exit_code"] == nil || !ok || c != 0 {
 		return nil, Errorf("%s", util.OrStr(strings.TrimSpace(util.S(res["output"])), "export failed"))
 	}

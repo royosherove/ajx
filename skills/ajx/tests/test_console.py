@@ -780,6 +780,87 @@ class ProcessIdentityTest(DemoCase):
         self.assertFalse((self.trial.parent / "ajx-reports").exists())
 
 
+class BrokenTrialFileTest(DemoCase):
+    """The trial file is edited, broken or deleted while a run started in a terminal goes on."""
+
+    _sleeper = ProcessIdentityTest._sleeper
+
+    def _terminal_run(self, output=None, trial=None):
+        if output:
+            self.trial.write_text(console.set_value(self.trial.read_text(), "trial", "output_dir", str(output)))
+        out, proc = self.out(), self._sleeper("ajx", "run")
+        (out / "runs").mkdir(parents=True)
+        write_json(out / "matrix-plan.json", {"trial_file": str(trial or self.trial), "order": ["demo-r1"]})
+        write_json(out / ".lock", {"pid": proc.pid, "host": socket.gethostname(), "at": now()})
+        console.snapshot(self.trial)  # a console has looked once
+        return out, proc
+
+    def _breaks(self):
+        text = self.trial.read_text()
+        yield "broken", lambda: self.trial.write_text(text.replace("[trial]", "[trial"))
+        yield "half saved", lambda: self.trial.write_text(text[:text.index("id =") + 6])
+        yield "empty", lambda: self.trial.write_text("")
+        yield "other id", lambda: self.trial.write_text(console.set_value(text, "trial", "id", "other"))
+        yield "other folder", lambda: self.trial.write_text(console.set_value(text, "trial", "output_dir", "elsewhere"))
+        yield "renamed", lambda: self.trial.rename(self.trial.with_name("moved.toml"))
+        yield "deleted", lambda: self.trial.unlink()
+
+    def _check_every_break(self, output=None):
+        out, proc = self._terminal_run(output)
+        text = self.trial.read_text()
+        for name, break_it in self._breaks():
+            with self.subTest(name):
+                break_it()
+                snap = console.snapshot(self.trial)
+                self.assertEqual((snap["process"]["state"], snap["process"].get("pid")), ("running", proc.pid))
+                self.assertEqual((snap["output"]["dir"], snap["runs"][0]["id"]), (str(out), "demo-r1"))
+                self.assertEqual(bool(snap["trial"]["error"]), name not in ("other id", "other folder"))
+                self.assertTrue(console.since(self.trial)["headline"].startswith("A run is in progress"))
+                self.trial.write_text(text)
+        self.trial.unlink()
+        self.assertEqual(console.stop(self.trial, "user"), {"pid": proc.pid})
+        proc.wait(10)
+        snap = console.snapshot(self.trial)
+        self.assertEqual((snap["process"]["state"], snap["output"]["dir"]), ("idle", str(out)))  # still in view after it
+        self.assertIsNone(snap["locks"]["settings"])  # and the page lets the person repair the file
+        with mock.patch.object(console, "_run_cli", return_value={"exit_code": 0, "output": ""}) as cli:
+            console.export(self.trial, "user", "demo-r1")
+        self.assertEqual(cli.call_args[0][0][:2], ["export", str(out)])
+
+    def test_the_run_is_seen_and_stopped_whatever_the_trial_file_says(self):
+        self._check_every_break()
+
+    def test_so_is_a_run_that_writes_outside_the_default_folders(self):
+        self._check_every_break(self.tmp / "far" / "away")
+
+    def test_a_restart_here_is_refused_when_the_file_names_another_folder_now(self):
+        _, proc = self._terminal_run()
+        self.trial.write_text(console.set_value(self.trial.read_text(), "trial", "output_dir", "elsewhere"))
+        spec, _ = console.load(self.trial)
+        with self.assertRaisesRegex(console.ConsoleError, "the run goes on: the trial file names another output folder"):
+            console._restart_preflight(self.trial, spec, "same-folder", self.plan())
+        console._restart_preflight(self.trial, spec, "fresh-folder", self.plan())
+        self.assertIsNone(proc.poll())
+
+    def test_a_remembered_folder_that_cannot_be_read_is_passed_over(self):
+        write_json(console.state_dir(self.trial) / "outputs.json", {self.trial.name: ["/" + "x" * 5000, str(self.tmp / "gone")]})
+        self.trial.write_text("[trial")
+        self.assertEqual(console.snapshot(self.trial)["process"]["state"], "idle")
+
+    def test_a_missing_trial_file_nobody_runs_is_still_not_found(self):
+        self.trial.unlink()
+        with self.assertRaisesRegex(console.ConsoleError, "trial file not found"):
+            console.snapshot(self.trial)
+
+    def test_another_trials_run_in_the_same_folder_is_not_taken_for_this_one(self):
+        _, proc = self._terminal_run(trial=self.trial.with_name("b.toml"))
+        self.trial.write_text("[trial")
+        self.assertEqual(console.snapshot(self.trial)["process"]["state"], "idle")
+        with self.assertRaisesRegex(console.ConsoleError, "no run is in progress"):
+            console.stop(self.trial, "user")
+        self.assertIsNone(proc.poll())
+
+
 class CliTest(DemoCase):
     def test_loopback_startup_does_not_need_name_resolution(self):
         with mock.patch.object(console.socket, "getfqdn", side_effect=AssertionError("DNS must not be used")):

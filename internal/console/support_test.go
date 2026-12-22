@@ -268,9 +268,7 @@ func fakeCLI(args []string) int {
 		fmt.Println("reports rebuilt")
 		return 0
 	case "export":
-		trial, _ := TrialFile(args[1])
-		sp, _ := load(trial)
-		dest := filepath.Join(outputDir(trial, sp), "share", flagValue(args, "--run"))
+		dest := filepath.Join(args[1], "share", flagValue(args, "--run")) // the console names the output folder
 		_ = os.MkdirAll(dest, 0o755)
 		for _, n := range []string{"report.html", "journey.html", "asks.md"} {
 			_ = os.WriteFile(filepath.Join(dest, n), []byte("shared "+n), 0o644)
