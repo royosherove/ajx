@@ -196,8 +196,16 @@ func (r *Run) done(stage string) bool { return r.Status(stage) == "done" }
 
 func (r *Run) mark(stage, status string, extra M) error {
 	rec := M{"status": status, "at": util.Now()}
-	if before := util.MapOr(r.stages()[stage]); before["status"] == "running" {
-		rec["started_at"] = before["at"]
+	before := util.MapOr(r.stages()[stage])
+	if before["status"] == "running" && status == "running" { // cut by a kill, and begun again
+		rec["unfinished_since"] = util.Or(before["unfinished_since"], before["at"])
+	} else {
+		if before["status"] == "running" {
+			rec["started_at"] = before["at"]
+		}
+		if since := before["unfinished_since"]; since != nil {
+			rec["unfinished_since"] = since
+		}
 	}
 	for k, v := range extra {
 		rec[k] = v

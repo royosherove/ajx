@@ -620,14 +620,16 @@ class _CommandTimes:
             stages = _dict(_dict(self._load(run / "state.json")).get("stages"))
             for name in ("prepare", "verify", "teardown"):
                 stage = _dict(stages.get(name))
+                cut = stage.get("unfinished_since")
                 if stage.get("status") == "running" and live:
                     self._add(stage.get("at"), "9999-01-01T00:00:00Z")
                 elif stage.get("status") == "running":
-                    at = self._time(stage.get("at"))
-                    if at is not None and at >= self.ended:
-                        self.killed = at if self.killed is None else min(at, self.killed)
+                    cut = cut or stage.get("at")
                 else:
                     self._add(stage.get("started_at"), stage.get("at"))
+                cut = self._time(cut)
+                if cut is not None and cut >= self.ended:
+                    self.killed = cut if self.killed is None else min(cut, self.killed)
             for name in ("preflight.json", "setup.json", "teardown.json"):
                 results = self._load(run / name)
                 for res in results if isinstance(results, list) else []:
@@ -670,14 +672,18 @@ class _CommandTimes:
         # How long a killed command went on is not known: while no attempt has a verdict from before, a change since
         # then can do no harm. Else it gets twice the time of the longest command, and 5 s.
         if self.killed is not None and at >= self.killed - 0.025:
-            longest = max((b - a for a, b in self.windows), default=0)
+            # not a command of the cleanup that came later
+            longest = max((b - a for a, b in self.windows if a <= self.killed), default=0)
             if self.first_verify is None or at < self.first_verify or at < self.killed + 2 * longest + 5:
                 return True
         return any(a <= at <= b for a, b in self.windows)
 
     def before_checks(self, at):
         """at is after the record was made and before any check that gave a verdict: every verdict is about the
-        file as it was after that."""
+        file as it was after that. A change that was not there when a run with a verdict ended is later, whatever
+        its time says."""
+        if self.first_verify is not None and self.first_verify < self.ended:
+            return False
         return (self.recorded is not None and at >= self.recorded - 0.025
                 and (self.first_verify is None or at < self.first_verify))
 

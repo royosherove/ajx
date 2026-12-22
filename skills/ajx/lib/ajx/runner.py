@@ -520,7 +520,11 @@ class Run:
 
     def mark(self, stage, status, **extra):
         before = self.state["stages"].get(stage) or {}
-        started = {"started_at": before.get("at")} if before.get("status") == "running" else {}
+        started = {k: before[k] for k in ("unfinished_since",) if before.get(k)}
+        if before.get("status") == "running" and status == "running":   # cut by a kill, and begun again
+            started.setdefault("unfinished_since", before.get("at"))
+        elif before.get("status") == "running":
+            started["started_at"] = before.get("at")
         self.state["stages"][stage] = {"status": status, "at": now(), **started, **extra}
         self.save()
         try:
@@ -1291,7 +1295,8 @@ class Run:
     def _detect_interrupted(self):
         if (self.environment_profile or self.state.get("setup_started")) and self.status("prepare") == "running":
             self.mark("prepare", "interrupted", note="ajx stopped during preparation; keeping the original "
-                                                     "owned paths and environment for cleanup without replay")
+                                                     "owned paths and environment for cleanup without replay",
+                      started_at=None, unfinished_since=self.state["stages"]["prepare"].get("at"))   # when it was cut is not known
             self.log(f"[{self.run_id}] prepare was interrupted; cleaning up the recorded attempt")
         if self.status("execute") == "running":
             ex = self.state.get("execute") or {}

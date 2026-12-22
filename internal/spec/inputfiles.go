@@ -878,6 +878,7 @@ type commandTimes struct {
 	windows     [][2]time.Time
 	killed      time.Time // since when an ajx that is gone left a command unfinished; zero: none
 	recorded    time.Time
+	ended       time.Time // zero: no run has ended
 	firstVerify time.Time // zero: no attempt has a verdict
 }
 
@@ -887,6 +888,7 @@ func readCommandTimes(out string, record M) *commandTimes {
 	// What a command wrote before a run ended is noted ("during"). Any other change is later, even
 	// when the clock of the disk lags behind, so only what ran after that is asked for its time.
 	ended, _ := util.ParseTS(util.S(record["ended_at"]))
+	t.ended = ended
 	add := func(from, to any) {
 		a, errA := util.ParseTS(util.S(from))
 		b, errB := util.ParseTS(util.S(to))
@@ -917,17 +919,16 @@ func readCommandTimes(out string, record M) *commandTimes {
 		stages := util.MapOr(util.ReadMap(filepath.Join(d, "state.json"))["stages"])
 		for _, name := range []string{"prepare", "verify", "teardown"} {
 			stage := util.MapOr(stages[name])
+			cut := stage["unfinished_since"]
 			if stage["status"] == "running" && live {
 				add(stage["at"], "9999-01-01T00:00:00Z")
-			} else if at, err := util.ParseTS(util.S(stage["at"])); stage["status"] == "running" && err == nil {
-				if at.Before(ended) {
-					continue
-				}
-				if t.killed.IsZero() || at.Before(t.killed) {
-					t.killed = at
-				}
+			} else if stage["status"] == "running" {
+				cut = util.Or(cut, stage["at"])
 			} else {
 				add(stage["started_at"], stage["at"])
+			}
+			if at, err := util.ParseTS(util.S(cut)); err == nil && !at.Before(ended) && (t.killed.IsZero() || at.Before(t.killed)) {
+				t.killed = at
 			}
 		}
 		for _, name := range []string{"preflight.json", "setup.json", "teardown.json"} {
@@ -958,7 +959,9 @@ func (t *commandTimes) during(at time.Time) bool {
 	if !t.killed.IsZero() && !at.Before(t.killed.Add(-25*time.Millisecond)) {
 		longest := time.Duration(0)
 		for _, w := range t.windows {
-			longest = max(longest, w[1].Sub(w[0]))
+			if !w[0].After(t.killed) { // not one of the cleanup that came later
+				longest = max(longest, w[1].Sub(w[0]))
+			}
 		}
 		if t.firstVerify.IsZero() || at.Before(t.firstVerify) || at.Before(t.killed.Add(2*longest+5*time.Second)) {
 			return true
@@ -973,8 +976,12 @@ func (t *commandTimes) during(at time.Time) bool {
 }
 
 // beforeChecks: at is after the record was made and before any check that gave a
-// verdict: every verdict is about the file as it was after that.
+// verdict: every verdict is about the file as it was after that. A change that
+// was not there when a run with a verdict ended is later, whatever its time says.
 func (t *commandTimes) beforeChecks(at time.Time) bool {
+	if !t.firstVerify.IsZero() && t.firstVerify.Before(t.ended) {
+		return false
+	}
 	return !t.recorded.IsZero() && !at.Before(t.recorded.Add(-25*time.Millisecond)) && (t.firstVerify.IsZero() || at.Before(t.firstVerify))
 }
 

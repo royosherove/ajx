@@ -157,6 +157,14 @@ func cmdExport(ns *Namespace) (int, error) {
 	if absClean(dest) == absClean(runDir) {
 		return failJ(fmt.Sprintf("export: --dest must not be the run directory itself (%s)", runDir))
 	}
+	changed := ""
+	since := inputsSince(out, sp)
+	if since != nil {
+		changed = spec.InputList(since.Changed)
+	}
+	if changed != "" {
+		fmt.Fprintln(Stderr, changedLine(changed))
+	}
 	if issue {
 		return exportAskIssue(ns, id, runDir, dest, failJ, func(names []string) { noteExport(out, sp, dest, names) })
 	}
@@ -165,6 +173,10 @@ func cmdExport(ns *Namespace) (int, error) {
 	}
 	if err := render.RefreshOutcome(runDir); err != nil {
 		return failJ("export: " + err.Error())
+	}
+	if run := util.ReadMap(filepath.Join(runDir, "run.json")); since != nil && len(run) > 0 && util.S(run["changed_since_this_run"]) != changed {
+		// The copy must say it too. Pages that cannot be written again are copied as they are: the line above said it.
+		_ = render.RunReport(runDir, changed)
 	}
 	summary, err := export.ExportRun(runDir, dest, export.ExportOpts{})
 	if err != nil {
@@ -184,7 +196,8 @@ func cmdExport(ns *Namespace) (int, error) {
 	if jsonMode {
 		emitJSON(util.M{"schema_version": SchemaVersion, "command": "export", "ok": true, "exit_code": 0,
 			"run_id": id, "dest": summary["dest"], "files": util.Or(summary["files"], []any{}), "replacements": counts,
-			"replacement_order": strs(order), "warnings": util.Or(summary["warnings"], []any{})})
+			"replacement_order": strs(order), "warnings": util.Or(summary["warnings"], []any{}),
+			"changed_since": changedList(since)})
 		return 0, nil
 	}
 	outln(util.Str(summary["dest"]))
@@ -206,6 +219,14 @@ func cmdExport(ns *Namespace) (int, error) {
 	outln("Review before sharing: exported reports still contain the agent's commands and outputs, " +
 		"account identifiers, and URLs.")
 	return 0, nil
+}
+
+// changedList is what changed since the runs, for a JSON document; null when that is not known.
+func changedList(c *spec.InputCheck) any {
+	if c == nil || c.Record == nil && len(c.Changed) == 0 {
+		return nil
+	}
+	return strs(c.Changed)
 }
 
 // noteExport keeps a copy written beside the trial from looking like a new input file.

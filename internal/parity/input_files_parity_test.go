@@ -1,6 +1,7 @@
 package parity
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
@@ -95,6 +96,70 @@ func TestParityChangedInputFiles(t *testing.T) {
 				if data, _ := os.ReadFile(filepath.Join(out, page)); !strings.Contains(string(data), "Changed since these runs:") {
 					t.Errorf("%s then %s report: %s says nothing", first, which, page)
 				}
+			}
+		}
+	}
+}
+
+// TestParityChangeAfterAKilledSetup: the cleanup of an attempt that was killed
+// in its setup does not make a later change look like one of a command, and a
+// copy of the pages names the change.
+func TestParityChangeAfterAKilledSetup(t *testing.T) {
+	for _, which := range []string{"py", "go"} {
+		base, trial, _, _ := rerunFolder(t, which, "[trial]\n", "[adapters.sh1]\nversion = [\"true\"]\n"+
+			"execute = [\"/bin/sh\", \"-c\", \"echo one > f\"]\n[trial]\nrepetitions = 2\n", "id = \"demo\"\nharness = \"console-demo\"", "id = \"demo\"\nharness = \"sh1\"")
+		dir := filepath.Dir(trial)
+		run := filepath.Join(dir, "out", "runs", "demo-r2")
+		data, err := os.ReadFile(filepath.Join(run, "state.json"))
+		var state map[string]any
+		if err != nil || json.Unmarshal(data, &state) != nil {
+			t.Fatal(err)
+		}
+		state["stages"] = map[string]any{"prepare": map[string]any{"status": "running", "at": "2020-01-01T00:00:00.000Z"}}
+		state["setup_started"] = true
+		delete(state, "teardown")
+		delete(state, "execute")
+		data, _ = json.Marshal(state)
+		if os.RemoveAll(run) != nil || os.Mkdir(run, 0o755) != nil {
+			t.Fatal("cannot empty the run folder")
+		}
+		if err := os.WriteFile(filepath.Join(run, "state.json"), data, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		expected, err := os.ReadFile(filepath.Join(dir, "expected.csv"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "expected.csv"), []byte("NEVER\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if r := runCLI(t, which, base, "run", trial, "--runs", "demo-r2", "--stages", "teardown,render", "--no-synthesis"); !strings.Contains(r.stdout+r.stderr, "demo-r2] stage teardown: done") {
+			t.Fatalf("%s: no cleanup: %d\n%s\n%s", which, r.code, r.stdout, r.stderr)
+		}
+		const changed = "CHANGED SINCE THESE RUNS: expected.csv (changed)"
+		for _, reader := range []string{"py", "go"} {
+			if r := runCLI(t, reader, base, "status", trial); !strings.Contains(r.stdout, changed) {
+				t.Errorf("%s cleaned up, %s status:\n%s", which, reader, r.stdout)
+			}
+			if r := runCLI(t, reader, base, "run", trial, "--runs", "demo-r1", "--no-synthesis"); r.code != 2 {
+				t.Errorf("%s cleaned up, %s run: %d\n%s\n%s", which, reader, r.code, r.stdout, r.stderr)
+			}
+			dest := filepath.Join(dir, "out", "copy-"+reader)
+			r := runCLI(t, reader, base, "export", trial, "--run", "demo-r1", "--dest", dest)
+			page, _ := os.ReadFile(filepath.Join(dest, "report.html"))
+			if r.code != 0 || !strings.Contains(r.stderr, changed) || !strings.Contains(string(page), "Changed since these runs:") {
+				t.Errorf("%s then %s export: %d\n%s\n%s", which, reader, r.code, r.stdout, r.stderr)
+			}
+		}
+		if err := os.WriteFile(filepath.Join(dir, "expected.csv"), expected, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		for _, reader := range []string{"py", "go"} {
+			dest := filepath.Join(dir, "out", "copy-"+reader)
+			r := runCLI(t, reader, base, "export", trial, "--run", "demo-r1", "--dest", dest, "--force")
+			page, _ := os.ReadFile(filepath.Join(dest, "report.html"))
+			if r.code != 0 || strings.Contains(r.stderr, "CHANGED") || len(page) == 0 || strings.Contains(string(page), "Changed since") {
+				t.Errorf("%s then %s export with the file put back: %d\n%s\n%s", which, reader, r.code, r.stdout, r.stderr)
 			}
 		}
 	}

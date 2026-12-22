@@ -274,6 +274,28 @@ class InputFilesTest(unittest.TestCase):
         (self.out / ".lock").write_text(json.dumps({"pid": os.getppid(), "host": socket.gethostname()}))
         self.assertEqual(self.since().changed, [])   # a run is going now, and its check may write
 
+    def test_the_cleanup_of_a_killed_setup_does_not_hide_a_change(self):
+        self.edit("timeout_seconds = 60", "timeout_seconds = 60\nrepetitions = 2")
+        self.run_matrix()
+        run = self.out / "runs" / "demo-r2"
+        state = json.loads((run / "state.json").read_text())
+        state["stages"] = {"prepare": {"status": "running", "at": "2020-01-01T00:00:00.000Z"}}
+        (run / "state.json").write_text(json.dumps({**state, "setup_started": True, "teardown": None}))
+        (run / "verify.json").unlink()
+        (self.root / "expected.csv").write_text("NEVER\n")
+        self.assertEqual(self.since().changed, ["expected.csv (changed)"])
+        done = self.cli("run", str(self.trial), "--runs", "demo-r2", "--stages", "teardown,render", "--no-synthesis")
+        self.assertIn("demo-r2] stage teardown: done", done.stdout + done.stderr)
+        self.assertEqual(self.since().changed, ["expected.csv (changed)"])
+
+    def test_a_change_right_after_the_end_is_not_from_before_the_checks(self):
+        self.run_matrix()
+        verify = json.loads((self.out / "runs" / "demo-r1" / "verify.json").read_text())
+        (self.root / "expected.csv").write_text("NEVER\n")   # the clock of a disk can lag by a tick
+        early = inputfiles.parse_ts(verify["window"]["start"]).timestamp() - 0.002
+        with mock.patch.object(inputfiles, "_changed_at", lambda info: early):
+            self.assertEqual(self.since().changed, ["expected.csv (changed)"])
+
     def test_a_saved_output_that_is_written_again_does_not_block_the_folder(self):
         (self.root / "ci.txt").write_text("ci: validate ok\n")   # `ajx ci ... | tee ci.txt`
         self.run_matrix(began=time.time() - 1)

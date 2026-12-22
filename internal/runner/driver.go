@@ -169,7 +169,8 @@ func (r *Run) cleanupInterrupted(stage string, keepWorkspace bool) error {
 func (r *Run) detectInterrupted() error {
 	if (r.EnvironmentProfile != nil || r.setupStarted()) && r.Status("prepare") == "running" {
 		if err := r.mark("prepare", "interrupted", M{"note": "ajx stopped during preparation; keeping the original " +
-			"owned paths and environment for cleanup without replay"}); err != nil {
+			"owned paths and environment for cleanup without replay",
+			"started_at": nil, "unfinished_since": util.Get(r.stages(), "prepare", "at")}); err != nil { // when it was cut is not known
 			return err
 		}
 		r.Log(fmt.Sprintf("[%s] prepare was interrupted; cleaning up the recorded attempt", r.RunID))
