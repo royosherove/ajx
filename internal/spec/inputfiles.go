@@ -61,6 +61,7 @@ type InputCheck struct {
 	Started bool     // the output folder holds attempts
 	now     M
 	saved   []string // files this command's own output goes to
+	ended   M        // "<folder>/<file>" -> [its mark today, or nil when gone; "unsure" or "changed"]
 }
 
 type inputFile struct {
@@ -544,6 +545,8 @@ func (c *InputCheck) compareFiles(r inputRoot, base, fixture string, own map[str
 		markV, there := r.now[key]
 		oldV, then := was[key]
 		mark, old := util.S(markV), util.S(oldV)
+		// What the file was when a run ended: its time moves on, by a copy or a neighbour's change.
+		ended := util.List(util.MapOr(c.Record["during"])[r.label+"/"+key])
 		if there && strings.HasPrefix(old, "keyed") {
 			if key256 == "" || old == "keyed" {
 				c.Unsure = append(c.Unsure, show(key)+" (its key is gone from "+consoleState+")")
@@ -552,6 +555,9 @@ func (c *InputCheck) compareFiles(r inputRoot, base, fixture string, own map[str
 			mark = sealMark(key256, key, mark)
 		}
 		if then && there && mark == old {
+			if len(ended) == 2 && ended[0] != markV && ended[0] != any(mark) {
+				c.Unsure = append(c.Unsure, show(key)+" (was different when a run ended)")
+			}
 			continue
 		}
 		path := filepath.Join(r.path, filepath.FromSlash(key))
@@ -580,6 +586,19 @@ func (c *InputCheck) compareFiles(r inputRoot, base, fixture string, own map[str
 		case !there:
 			what = " (gone)"
 		}
+		note := func(kind string) {
+			if c.ended == nil {
+				c.ended = M{}
+			}
+			var end any
+			if there {
+				end = mark
+			}
+			if !there || strings.HasPrefix(mark, "keyed ") || !secretFile(key) {
+				c.ended[r.label+"/"+key] = []any{end, kind}
+			}
+		}
+		asItEnded := len(ended) == 2 && ended[1] == "unsure" && (there && ended[0] == any(mark) || !there && ended[0] == nil)
 		switch {
 		case then && there && util.Contains(opened, key):
 			c.Unsure = append(c.Unsure, show(key)+" (written while a run began)")
@@ -587,10 +606,11 @@ func (c *InputCheck) compareFiles(r inputRoot, base, fixture string, own map[str
 			c.Unsure = append(c.Unsure, show(key)+" (longer)")
 		case then && there && sameEnds(old, mark):
 			c.Unsure = append(c.Unsure, show(key)+" (too big to compare whole; its time changed)")
-		case !then && byCommand: // a check or another command of the trial wrote it
-		case byCommand || beforeChecks:
+		case byCommand || beforeChecks || asItEnded:
+			note("unsure")
 			c.Unsure = append(c.Unsure, show(key)+strings.TrimSuffix(what, ")")+" while the attempts ran)")
 		case then || only || !log && inHeldFolder(key, held):
+			note("changed")
 			c.Changed = append(c.Changed, show(key)+what)
 		default:
 			c.Unsure = append(c.Unsure, show(key)+what)
@@ -663,7 +683,7 @@ func (c *InputCheck) Save(sp M) error {
 	record["settings"] = settings
 	if c.Record != nil {
 		today := util.MapOr(record["files"])
-		for _, name := range []string{"files", "opened", "recorded_at", "preflights"} {
+		for _, name := range []string{"files", "opened", "recorded_at", "preflights", "during"} {
 			record[name] = c.Record[name]
 		}
 		newKey := util.MapOr(c.Record["settings"])["key"] != settings["key"]
@@ -700,6 +720,23 @@ func (c *InputCheck) Save(sp M) error {
 		}
 	}
 	return util.WriteJSON(filepath.Join(out, InputsFile), record)
+}
+
+// NoteEnd records what differs now that a run has ended. A file that is put back
+// later must not make the verdicts look as if they were about it, and one that a
+// command of the trial wrote stays known as that.
+func (c *InputCheck) NoteEnd(sp M) {
+	path := filepath.Join(util.S(util.Get(sp, "trial", "output_dir")), InputsFile)
+	record := util.ReadMap(path)
+	if len(c.ended) == 0 || len(record) == 0 {
+		return
+	}
+	during := util.MapOr(record["during"])
+	for key, end := range c.ended {
+		during[key] = end
+	}
+	record["during"] = during
+	_ = util.WriteJSON(path, record) // without the note, one more file is refused or one fewer named
 }
 
 // NoteSaved records the file this command's own output goes to, when it is one

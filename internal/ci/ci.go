@@ -434,6 +434,10 @@ func (s *Session) run(ctx context.Context) int {
 		s.o.Say("ci: " + line)
 	}
 	decision, code, reasons := s.evaluate()
+	if len(since.Changed) > 0 {
+		reasons = append(reasons, reason("inputs_changed", SevWarning,
+			"files or settings changed while the attempts were made: "+spec.InputList(since.Changed), nil))
+	}
 	reasons = append(extra, reasons...)
 	if exitOverride >= 0 {
 		decision, code = Inconclusive, exitOverride

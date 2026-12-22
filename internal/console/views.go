@@ -783,7 +783,7 @@ func inputsSince(sp M, out string) *spec.InputCheck {
 	inputsMu.Lock()
 	a, ok := inputsAnswers[key]
 	inputsMu.Unlock()
-	if ok && time.Since(a.at) < 20*a.took {
+	if ok && time.Since(a.at) < 5*a.took {
 		return a.check
 	}
 	start := time.Now()

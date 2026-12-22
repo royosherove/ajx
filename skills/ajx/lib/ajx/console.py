@@ -1066,7 +1066,7 @@ def _inputs_since(spec, out):
     less often."""
     key = (str(out), spec["sha256"])
     known = _INPUTS.get(key)
-    if known and time.monotonic() - known[0] < 20 * known[1]:
+    if known and time.monotonic() - known[0] < 5 * known[1]:
         return known[2]
     start = time.monotonic()
     answer = inputfiles.check(spec)

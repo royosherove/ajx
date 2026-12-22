@@ -45,7 +45,19 @@ class InputCheck:
         self.record = None    # the record the attempts were made with
         self.started = False  # the output folder holds attempts
         self.now = {}
+        self.ended = {}       # "<folder>/<file>" -> [its mark today, or None when gone; "unsure" or "changed"]
         self.saved = []       # files this command's own output goes to
+
+    def note_end(self, spec):
+        """Record what differs now that a run has ended. A file that is put back later must not make the verdicts
+        look as if they were about it, and one that a command of the trial wrote stays known as that."""
+        path = Path(spec["trial"]["output_dir"]) / INPUTS_FILE
+        try:
+            record = _dict(read_json(path, {}))
+            if record and self.ended:
+                write_json(path, {**record, "during": {**_dict(record.get("during")), **self.ended}})
+        except (OSError, ValueError, TypeError):
+            pass   # without the note, one more file is refused or one fewer named
 
     def unsure_lines(self):
         """The sentences for what ajx cannot tell."""
@@ -65,7 +77,7 @@ class InputCheck:
         settings, key = _settings_record(spec, True, secret or bool(keyed))
         record = {**self.now, "settings": settings}
         if self.record is not None:
-            record.update({name: self.record.get(name) for name in ("files", "opened", "recorded_at", "preflights")})
+            record.update({name: self.record.get(name) for name in ("files", "opened", "recorded_at", "preflights", "during")})
             before = _dict(self.record.get("settings"))
             cells = _dict(before.get("cells"))
             if before.get("key") != settings["key"]:
@@ -403,7 +415,12 @@ def _compare_files(c, label, root, today, seen, base, fixture, own, times):
                 c.unsure.append(f"{name} (its key is gone from .ajx-console)")
                 continue
             mark = _seal(secret, key, mark)
+        # What the file was when a run ended: its time moves on, by a copy or a neighbour's change.
+        ended = _dict(c.record.get("during")).get(f"{label}/{key}")
+        ended = ended if isinstance(ended, list) and len(ended) == 2 else None
         if then and there and mark == old:
+            if ended and ended[0] != mark:
+                c.unsure.append(f"{name} (was different when a run ended)")
             continue
         path = os.path.join(root, key)
         starting = bool(fixture) and specmod._inside(path, fixture)
@@ -417,17 +434,21 @@ def _compare_files(c, label, root, today, seen, base, fixture, own, times):
         before_checks = content and not starting and label == "trial" and times.before_checks(at)
         log = _log_file(os.path.basename(key)) and not only
         what = "new" if not then else "changed" if there else "gone"
+        end = [mark if there else None]
+        noted = not there or mark.startswith("keyed ") or not _secret_file(key)
         if then and there and key in opened:
             c.unsure.append(f"{name} (written while a run began)")
         elif then and there and log and _grown(old, real):
             c.unsure.append(f"{name} (longer)")
         elif then and there and _same_ends(old, mark):
             c.unsure.append(f"{name} (too big to compare whole; its time changed)")
-        elif not then and by_command:
-            pass   # a check or another command of the trial wrote it
-        elif by_command or before_checks:
+        elif by_command or before_checks or ended == [*end, "unsure"]:
+            if noted:
+                c.ended[f"{label}/{key}"] = [*end, "unsure"]
             c.unsure.append(f"{name} ({what} while the attempts ran)")
         elif then or only or not log and _in_held_folder(key, held):
+            if noted:
+                c.ended[f"{label}/{key}"] = [*end, "changed"]
             c.changed.append(f"{name} ({what})")
         else:
             c.unsure.append(f"{name} ({what})")

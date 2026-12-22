@@ -568,6 +568,10 @@ func TestAChangedFileBlocksTheOutputFolder(t *testing.T) {
 	sp := d.spec()
 	writeJSONFile(t, filepath.Join(d.out(), "matrix-plan.json"), M{"task_prompt_sha256": util.Get(sp, "task", "prompt_sha256"), "order": []any{"demo-r1"},
 		"task_inputs": runner.TaskInputs(sp)})
+	old := time.Now().Add(-time.Hour) // there before this process began
+	if err := os.Chtimes(filepath.Join(filepath.Dir(d.trial), "expected.csv"), old, old); err != nil {
+		t.Fatal(err)
+	}
 	if err := spec.CheckInputs(sp).Save(sp); err != nil {
 		t.Fatal(err)
 	}

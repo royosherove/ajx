@@ -1508,13 +1508,17 @@ def run_matrix(spec, only_cells=None, stages=None, keep_workspace=False, log=pri
                                         f"{exc.strerror or exc}") from None
         if dry_run:
             return meta
-        if parallel == 1:
-            for run in runs:
-                run.go(stages, keep_workspace)
-        else:
-            _go_parallel(runs, parallel, stages, keep_workspace)
+        try:
+            if parallel == 1:
+                for run in runs:
+                    run.go(stages, keep_workspace)
+            else:
+                _go_parallel(runs, parallel, stages, keep_workspace)
+        finally:
+            since = inputs_since(spec)
+            since.note_end(spec)
         render.matrix_report(spec, synthesize=synthesize and not recovery, log=log,
-                             changed_since=inputfiles.listing(inputs_since(spec).changed))
+                             changed_since=inputfiles.listing(since.changed))
     finally:
         release_lock(lock)
     return meta

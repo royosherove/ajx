@@ -115,10 +115,26 @@ class InputFilesTest(unittest.TestCase):
         self.run_matrix()
         since = self.since()
         self.assertEqual((since.changed, since.unsure),
-                         ([], ["made/count.txt (changed while the attempts ran)"]))
+                         ([], ["made/count.txt (changed while the attempts ran)",
+                               "made/new.txt (new while the attempts ran)"]))
         self.run_matrix()
-        os.utime(self.root / "made" / "count.txt", (1, 1))   # written at another time: by the person
+        os.utime(self.root / "made" / "count.txt", (1, 1))   # only its time: still what the command wrote
+        self.assertEqual(self.since().changed, [])
+        (self.root / "made" / "count.txt").write_text("9\n")   # written at another time: by the person
         self.assertEqual(self.since().changed, ["made/count.txt (changed)"])
+
+    def test_a_file_that_was_other_during_the_run_is_named_when_it_is_put_back(self):
+        expected, gone = self.root / "expected.csv", self.root / "old.out"
+        text = expected.read_text()
+        gone.write_text("x")
+        self.edit('[[teardown]]\nrun = "true"',
+                  '[[teardown]]\nrun = "echo lax > $AJX_TRIAL_DIR/expected.csv; rm $AJX_TRIAL_DIR/old.out"')
+        self.run_matrix()
+        expected.write_text(text)
+        (self.root / "notes.md").write_text("a neighbour")   # moves the folder's own time
+        self.assertEqual((self.since().changed, self.since().unsure),
+                         ([], ["expected.csv (was different when a run ended)", "notes.md (new)",
+                               "old.out (gone while the attempts ran)"]))
 
     def test_a_changed_setting_is_refused_and_its_value_is_kept_nowhere(self):
         secret = "hunter" + "2"

@@ -297,14 +297,17 @@ func runMatrixLocked(ctx context.Context, sp M, o MatrixOpts) (M, error) {
 	if o.DryRun {
 		return meta, nil
 	}
-	if err := runAll(ctx, runs, parallel, o.Stages, o.KeepWorkspace); err != nil {
+	err = runAll(ctx, runs, parallel, o.Stages, o.KeepWorkspace)
+	since := InputsSince(sp)
+	since.NoteEnd(sp)
+	if err != nil {
 		return meta, err
 	}
 	if ctx.Err() != nil {
 		return meta, &interruptError{}
 	}
 	if err := render.MatrixReport(sp, render.MatrixOpts{Synthesize: o.Synthesize && !recovery, Log: log, Ctx: ctx,
-		ChangedSince: spec.InputList(InputsSince(sp).Changed)}); err != nil {
+		ChangedSince: spec.InputList(since.Changed)}); err != nil {
 		if util.Interrupted(err) || ctx.Err() != nil {
 			return meta, &interruptError{}
 		}

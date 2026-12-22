@@ -414,6 +414,7 @@ class SnapshotTest(DemoCase):
         spec = console.load(self.trial)[0]
         write_json(self.out() / "matrix-plan.json", {"task_prompt_sha256": spec["task"]["prompt_sha256"], "order": ["demo-r1"],
                                                       "task_inputs": runner.task_inputs(spec)})
+        os.utime(self.trial.parent / "expected.csv", (1, 1))   # there before this process began
         console.inputfiles.check(spec).save(spec)
         write_json(self.out() / "runs" / "demo-r1" / "verify.json", {"window": {"start": console.now(), "end": console.now()}})
         time.sleep(0.05)   # the file changes after the check, by the clock of the disk too
