@@ -1638,6 +1638,9 @@ func purgeOldSynthesisCopy(sp M, out string, log func(string)) {
 	if limit == 0 {
 		limit = 900
 	}
+	if st, err := os.Lstat(filepath.Join(out, "synthesis")); err != nil || !st.IsDir() {
+		return // a link leads to a person's folder; the run refuses it next
+	}
 	for _, dir := range reporterFolders(filepath.Join(out, "synthesis")) {
 		info, err := os.Stat(filepath.Join(dir, "config")) // the copy's own time is that of the original
 		if err == nil && time.Since(info.ModTime()) > time.Duration(limit+60)*time.Second {

@@ -7,6 +7,7 @@ from importlib.machinery import SourceFileLoader
 from pathlib import Path
 import tempfile
 import unittest
+import warnings
 from unittest import mock
 
 import _guard  # noqa: E402  (no test starts a real agent program)
@@ -67,7 +68,9 @@ class OnboardingTest(unittest.TestCase):
         for args in ([], ["help"], ["--help"], ["-h"]):
             with self.subTest(args=args):
                 output, diagnostic = io.StringIO(), io.StringIO()
+                # A thread that another test left behind can end now and warn of its open pipe.
                 with mock.patch("subprocess.run", side_effect=AssertionError("no commands allowed")), \
+                        warnings.catch_warnings(action="ignore", category=ResourceWarning), \
                         contextlib.redirect_stdout(output), contextlib.redirect_stderr(diagnostic), \
                         self.assertRaises(SystemExit) as result:
                     cli.main(args)

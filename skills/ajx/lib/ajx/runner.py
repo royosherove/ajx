@@ -425,6 +425,8 @@ def _purge_reporter_copy(scratch, log):
 def _purge_old_synthesis_copy(spec, out, log):
     """A killed ajx can leave the reporter's sign-in copy in <out>/synthesis. `ajx report` holds no lock, so only a
     copy older than any call may last is taken away."""
+    if (out / "synthesis").is_symlink():
+        return   # it leads to a person's folder; the run refuses it next
     limit = int(spec["trial"].get("narrate_timeout_seconds") or 900) + 60
     for scratch in _reporter_folders(out / "synthesis"):
         try:

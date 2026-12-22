@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 // outTrial points a demo copy's output folder at <dir>/out.
@@ -40,6 +41,11 @@ func TestParityDoctorSaysWhatTheRunWouldRefuse(t *testing.T) {
 			if held == "synthesis" { // a link out of the output folder
 				put(t, filepath.Join(dir, "other", "synthesize.raw.jsonl"), "mine\n")
 				put(t, filepath.Join(dir, "out", "notes.txt"), "mine\n")
+				put(t, filepath.Join(dir, "other", "synthesize.reporter", "config", "auth.json"), "{}") // no left copy of ajx's
+				old := time.Unix(1, 0)
+				if err := os.Chtimes(filepath.Join(dir, "other", "synthesize.reporter", "config"), old, old); err != nil {
+					t.Fatal(err)
+				}
 				if err := os.Symlink("../other", filepath.Join(dir, "out", held)); err != nil {
 					t.Fatal(err)
 				}
@@ -64,6 +70,9 @@ func TestParityDoctorSaysWhatTheRunWouldRefuse(t *testing.T) {
 				}
 			}
 			diff(t, held+": "+which+" files", before, strings.Join(listFiles(t, filepath.Join(dir, "out")), "\n"))
+			if _, err := os.Stat(filepath.Join(dir, "other", "synthesize.reporter", "config", "auth.json")); held == "synthesis" && err != nil {
+				t.Errorf("%s run removed a person's file through the link: %v", which, err)
+			}
 			if held != "synthesis" {
 				if got, _ := os.ReadFile(filepath.Join(dir, "out", held)); string(got) != "mine\n" {
 					t.Errorf("%s: %s left %q", held, which, got)
