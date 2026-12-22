@@ -21,13 +21,17 @@ APART = {"sudo", "doas", "env", "nice", "ionice", "nohup", "setsid", "stdbuf", "
          "strace", "xvfb-run"}
 RIGHT = 'prefix = ["ssh", "user@host", "cd {workspace} &&"]'
 SCRIPT = 'prefix = ["sh", "-c", "cd {workspace} && exec \\"$@\\"", "sh"]'
+POSIX = {"sh", "bash", "rbash", "dash", "zsh", "ksh", "mksh", "yash", "ash"}
 USER_SHELLS = {"su", "runuser", "script"}   # these take a user or a file before -c
-_OPTIONS = r"(?: [-+]\w*[oO] \w+| --(?:rcfile|init-file) \S+| [-+]\S*)*"
+_OPTIONS = r"(?: [-+]\w*[oO] \w+| [-+]\S*)*"
 _COMMAND = r"-(?:\w*(?:c\w*[oO]|[oO]\w*c)\w* \w+|[A-Za-z]*c[A-Za-z]*)"
 # what follows the last shell's name: it waits for its command (`-lc`, `-c --`), or reads commands from its input (`-s`)
 _AWAITS = re.compile(f"{_OPTIONS} {_COMMAND}{_OPTIONS}", re.A)
 _USER_AWAITS = re.compile(f".* {_COMMAND}{_OPTIONS}", re.A)
 _READS = re.compile(f"{_OPTIONS} (?:-[A-Za-z]*s[A-Za-z]*|/dev/stdin)(?: .*)?", re.A)
+_RCFILE = re.compile(r" --(?:rcfile|init-file) \S+", re.A)
+_FLAG_C = re.compile("-[A-Za-z]*c|--command(?:=.*)?")
+_SUDO_SHELL = re.compile(r"(?: -[A-Za-z]*[ugpCDhRrtT] [^-\s]\S*| -\S+)*(?: -[A-Za-z]*[is]| --login| --shell)(?: -[A-Za-z]*[ugpCDhRrtT] [^-\s]\S*| -\S+)*", re.A)
 _ONLY_OPTIONS = re.compile(_OPTIONS, re.A)
 _SSH_VALUE = re.compile("-[BbcDEeFIiJLlmOoPpQRSWw]")   # ssh's own options that take a value: `-o "ProxyCommand ssh ..."`
 _SPECIAL = re.compile(r"[^\w@%+=:,./ -]")
@@ -59,8 +63,26 @@ def _joiners(item, first):
     return int(_name(item) in JOINS) if first else sum(map(_joins, _words(item)))
 
 
+def _text(tail):
+    return _RCFILE.sub("", "".join(" " + w for w in tail))
+
+
 def _awaits(name, tail):
-    return bool((_USER_AWAITS if name in USER_SHELLS else _AWAITS).fullmatch("".join(" " + w for w in tail)))
+    return bool((_USER_AWAITS if name in USER_SHELLS else _AWAITS).fullmatch(_text(tail)))
+
+
+def _starts_shell(word, tail, operator):
+    """Whether this word starts a shell that reads its commands from standard input: `bash -s`, and before an
+    operator also `bash -l`, `su - x` and `sudo -i`."""
+    name, bare = _name(word), "/" not in word or word.rsplit("/", 2)[-2] in ("bin", "sbin")
+    if _is_shell(word) and name not in USER_SHELLS:
+        return not _awaits(name, tail) and bool(_READS.fullmatch(_text(tail)) or (operator and _ONLY_OPTIONS.fullmatch(_text(tail))))
+    if not operator or not bare:
+        return False
+    if name in ("sudo", "doas"):
+        return bool(_SUDO_SHELL.fullmatch(_text(tail)))
+    return name in ("su", "runuser", "newgrp") and not any(
+        _FLAG_C.fullmatch(w) or re.fullmatch("-[A-Za-z]*c[A-Za-z]*", w) for w in tail)
 
 
 def _is_shell(word):
@@ -80,6 +102,8 @@ class Prefix:
         found = [_joiners(item, i == 0) for i, item in enumerate(self.items)]
         if found and found[0]:
             found = [0 if i and _SSH_VALUE.fullmatch(self.items[i - 1]) else n for i, n in enumerate(found)]
+        elif found:   # `docker exec eval`: as an item of its own that is a name
+            found = [0 if item in ("eval", "watch") else n for item, n in zip(self.items, found)]
         self.joiners = sum(found)
         self.at = next((i for i, n in enumerate(found) if n), None)   # the first item that names a joining program
         self.operator = last.endswith(("&&", ";", "||", "|")) and last[-2:-1] != "\\"
@@ -88,11 +112,13 @@ class Prefix:
         name, tail = _name(words[shell]) if shell < len(words) else "", words[shell + 1:]
         awaits = bool(name) and _awaits(name, tail)
         self.awaits = awaits and not self.operator
-        # a shell started with -s, or with nothing to run (`bash -l &&`); not `bash -s < file` or `cmd | bash -s`
-        self.reads = not awaits and not re.search("[<|]", " ".join(self.items).replace("||", "").rstrip(" |")) and any(
-            (_READS.fullmatch(rest) or (self.operator and _ONLY_OPTIONS.fullmatch(rest)))
-            for i, w in enumerate(words) if _is_shell(w) and _name(w) not in USER_SHELLS
-            for rest in ["".join(" " + w for w in words[i + 1:])])
+        parts = re.split(r"&&|\|\||[;\n]", " ".join(self.items))
+        self.reads = any(_starts_shell(w, _words(part)[k + 1:], i < len(parts) - 1) for i, part in enumerate(parts)
+                         if not re.search("[<|]", part)   # `bash -s < file`, `cmd | bash -s`
+                         for k, w in enumerate(_words(part)))
+        # `ssh host docker run --entrypoint bash img -c`: ajx sees a shell and -c, and not whether they belong together
+        self.unclear = bool(name) and not awaits and not self.operator and bool(_FLAG_C.fullmatch(words[-1]))
+        self.posix = awaits and name in POSIX
         # `sh -c 'ssh host bash -lc "$@"' sh`: a shell behind the ssh in one item
         names = _words(self.items[self.at]) if self.at else []
         self.behind = any(_joins(w) and any(map(_is_shell, names[i + 1:])) for i, w in enumerate(names))
@@ -118,14 +144,18 @@ class Prefix:
                     "one line for a shell, so words of the task text could run as commands. Leave shell_join out")
         if self.at is None or self.operator or apart:
             return ""
-        if self.joiners > 1 or (self.behind and self.at == self.script):
+        several = self.joiners > 1 or (self.behind and self.at == self.script)
+        if several and (self.at == 0 or self.explicit):
             return ("runner.prefix hands the worker's command to more than one remote shell, and ajx cannot quote it for "
                     f"all of them. Use one ssh (for a jump host: ssh -J), for example {RIGHT}")
-        if self.at > 0 and self.explicit is None and (self.awaits or not self.joins):
+        if self.at > 0 and self.explicit is None and (several or self.awaits or not self.joins):
             name = _name(next(filter(_joins, _words(self.items[self.at]))))
             return (f"ajx cannot tell whether runner.prefix runs {name}, which joins its arguments into one line for a "
                     f"shell, or only names it. Set runner.shell_join = true when it runs {name} (ajx then quotes the "
                     "worker's command once), or shell_join = false when it does not")
+        if self.unclear:
+            return ("runner.prefix names a shell and ends in -c, and ajx cannot tell whether that shell reads the worker's "
+                    f"command. End it in an operator, for example {RIGHT}")
         return ""
 
     def warning(self):
@@ -172,7 +202,9 @@ class Prefix:
             items[start:] = _fill_shell("\0".join(items[start:]), values, True).split("\0")
         if not self.joins:
             return items + list(argv)
-        line = _line(argv)
+        # a local `bash -c` is a shell ajx knows; so is no shell at all (`tool -c`)
+        plain = self.at is None and not self.operator and (self.posix or not self.awaits) and not self.explicit
+        line = shlex.join(argv) if plain else _line(argv)
         if self.awaits and self.at is not None and self.explicit is not False:
             # ssh host bash -lc: the remote shell reads the line first, then bash does
             line = shlex.quote(line)
