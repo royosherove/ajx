@@ -41,6 +41,7 @@ from concurrent.futures import ThreadPoolExecutor
 from concurrent.futures import wait as wait_futures
 from contextlib import ExitStack, nullcontext
 from pathlib import Path
+from types import SimpleNamespace
 
 from . import agent_configuration, envcheck, inputfiles, plugins, reporter, render, spec as specmod
 from .evidence import assign_ids, build_digest, isolation_scan, measure_run
@@ -565,6 +566,7 @@ class Run:
         """`read_only` checks what is recorded and writes nothing."""
         self.spec, self.cell, self.rep, self.log = spec, cell, rep, never_raising(log)
         self.run_id = f"{cell['id']}-r{rep}"
+        self._gate = SimpleNamespace(open=True)  # see go()
         self._auth_cleaned = False  # the auth plugin's own cleanup was called: once per copy
         self.out_dir = Path(spec["trial"]["output_dir"])
         self.run_dir = self.out_dir / "runs" / self.run_id
@@ -1505,8 +1507,11 @@ class Run:
             try:
                 if tracked:
                     self.mark(name, "running")
+                self._gate.open = name != "release"  # nothing cuts the removal
                 action()
+                self._gate.open = False
             except BaseException as exc:
+                self._gate.open = False
                 result = {"status": "error" if isinstance(exc, Exception) else "interrupted",
                           "error": f"{type(exc).__name__}: {exc}"}
                 if name == "release" and self._released():
@@ -1594,6 +1599,16 @@ class Run:
         return st in ("done", "interrupted") or (stage == "execute" and st == "error")
 
     def go(self, stages=None, keep_workspace=False):
+        """A stop is raised where it lands while the gate is open. Who catches it closes the gate with the first
+        statement, a plain assignment: Python runs no signal handler between the two. While ajx answers the
+        stop, a further one cuts only a clean-up step that runs, never the removal of the container
+        (_cleanup_interrupted opens the gate for a step). Elsewhere it is only noted: it must not end the clean-up.
+        The raise itself does not close the gate: Python can drop it, in a __del__ for one."""
+        self._gate.open = True
+        with noted_stops(self._gate):
+            return self._go_recorded(stages, keep_workspace)
+
+    def _go_recorded(self, stages, keep_workspace):
         ended = False
         try:
             try:
@@ -1684,6 +1699,7 @@ class Run:
             if not self._ready(stage):
                 self.log(f"[{self.run_id}] skip {stage}: prerequisites {PREREQS.get(stage)} not reached")
                 continue
+            self._gate.open = True  # no stop is being answered here
             unstopped = None
             try:
                 # Inside the try: an interruption while marking still takes the handled cleanup below.
@@ -1718,29 +1734,34 @@ class Run:
                     self._clean_up_unprepared()
                     break
             except BaseException as exc:
-                try:
-                    if self._in_container():
-                        self.runner.hurry()  # someone waits for this run to end
-                    # A parallel run stopped while this attempt prepared: the worker never started. Close
-                    # prepare as interrupted, as a stop during prepare does (a rerun then runs no check
-                    # and no report for a task that never ran), and tear down what setup made.
-                    unstarted = stage == "execute" and self.status("execute") != "running"
-                    if unstarted:
-                        stage = "prepare"
-                    if stage == "execute":
-                        execution = self.state.get("execute") or {}
-                        self.state["execute"] = {**execution, "stop_reason": "interrupted", "interrupted": True,
-                                                 "stopped_at": execution.get("stopped_at") or now()}
-                    try:
-                        self.mark(stage, "interrupted", note="stopped before the worker started; the task did not run"
-                                  if unstarted else "execution interrupted; keeping captured evidence")
-                    finally:
-                        self._cleanup_interrupted(stage, keep_workspace, prepared=unstarted)
-                except BaseException as cleanup_exc:
-                    exc.add_note(f"AJX interruption cleanup also failed: {type(cleanup_exc).__name__}")
-                self._log_container()
+                self._gate.open = False
+                self._answer_stop(exc, stage, keep_workspace)
                 raise
         return self.state
+
+    def _answer_stop(self, stop, stage, keep_workspace):
+        """A stop came during `stage`: record it and clean up. The caller raises `stop`."""
+        try:
+            if self._in_container():
+                self.runner.hurry()  # someone waits for this run to end
+            # A parallel run stopped while this attempt prepared: the worker never started. Close
+            # prepare as interrupted, as a stop during prepare does (a rerun then runs no check
+            # and no report for a task that never ran), and tear down what setup made.
+            unstarted = stage == "execute" and self.status("execute") != "running"
+            if unstarted:
+                stage = "prepare"
+            if stage == "execute":
+                execution = self.state.get("execute") or {}
+                self.state["execute"] = {**execution, "stop_reason": "interrupted", "interrupted": True,
+                                         "stopped_at": execution.get("stopped_at") or now()}
+            try:
+                self.mark(stage, "interrupted", note="stopped before the worker started; the task did not run"
+                          if unstarted else "execution interrupted; keeping captured evidence")
+            finally:
+                self._cleanup_interrupted(stage, keep_workspace, prepared=unstarted)
+        except BaseException as cleanup_exc:
+            stop.add_note(f"AJX interruption cleanup also failed: {type(cleanup_exc).__name__}")
+        self._log_container()
 
     def _setup_cut(self):
         """A [[setup]] command was started and prepare did not finish."""
@@ -1772,6 +1793,7 @@ class Run:
         try:
             self._safe(stage)
         except BaseException:
+            self._gate.open = False
             try:
                 if self._in_container():
                     self.runner.hurry()

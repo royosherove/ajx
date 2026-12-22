@@ -97,6 +97,9 @@ func (r *EnvironmentRunner) realDocker(args []string, handle util.M, timeout flo
 		timeout = min(timeout, r.hurried)
 	}
 	result, err := runManagement(r.stop, argv, env, timeout, args[0], r.shielded)
+	for tries := 1; tries < 3 && err == nil && r.shielded && cutByTerminal(result.Code); tries++ {
+		result, err = runManagement(r.stop, argv, env, timeout, args[0], r.shielded)
+	}
 	if err != nil && r.hurried > 0 && timeout >= r.hurried { // not a command with a shorter limit of its own
 		r.hurried = silentDocker
 	}
@@ -109,6 +112,12 @@ const (
 	hurriedDocker = 10
 	silentDocker  = 2
 )
+
+// cutByTerminal: a terminal's Ctrl-C can hit the new process before that has
+// its own session; docker did not run then.
+func cutByTerminal(code int) bool {
+	return code == -int(syscall.SIGINT) || code == -int(syscall.SIGTERM) || code == -int(syscall.SIGHUP)
+}
 
 func runManagement(stop context.Context, argv []string, env map[string]string, timeout float64, verb string, shielded bool) (DockerResult, error) {
 	if stop == nil {
