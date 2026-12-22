@@ -358,8 +358,33 @@ def _move_tree(src, dst):
     except BaseException:
         _remove_own_tree(partial)
         raise
-    os.rename(partial, dst)
+    try:
+        _rename_own_tree(partial, dst)
+    except OSError:
+        _remove_own_tree(partial)  # the original is whole; leave no stray copy
+        raise
     return True
+
+
+def _rename_own_tree(src, dst):
+    """Rename a tree ajx itself put in the run folder. macOS refuses to rename a folder its owner
+    may not write, also inside one parent, and a copy has the original's mode: rename it writable,
+    then put the mode back."""
+    mode = os.lstat(src).st_mode
+    locked = stat.S_ISDIR(mode) and not mode & stat.S_IWUSR
+    if locked:
+        os.chmod(src, 0o700)
+    try:
+        os.rename(src, dst)
+    except OSError:
+        if locked:
+            os.chmod(src, stat.S_IMODE(mode))
+        raise
+    if locked:
+        try:
+            os.chmod(dst, stat.S_IMODE(mode))
+        except OSError:
+            pass  # the tree is in place; a mode that cannot be put back is not a failed move
 
 
 def _remove_own_tree(path):
@@ -1057,7 +1082,7 @@ class Run:
                         _remove_own_tree(target)
                     else:
                         aside = _free_name(f"{target}.previous-")
-                        os.rename(target, aside)
+                        _rename_own_tree(target, aside)
                         self.state["archive_kept"] = [*(self.state.get("archive_kept") or []), aside]
                         self.save()
                         self.log(f"[{self.run_id}] archive: an earlier copy holds files the folder coming in lacks; "

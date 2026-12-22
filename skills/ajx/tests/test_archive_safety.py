@@ -3,10 +3,12 @@
 
 import os
 import shutil
+import stat
 import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent / "lib"))
@@ -65,7 +67,8 @@ class ArchiveSafetyTest(unittest.TestCase):
 
     def check_archived_copy(self, step):
         workspace = self.run_dir / "workspace"
-        self.assertEqual(_names(workspace), WORKER_NAMES, step)
+        archive = (read_json(self.run_dir / "state.json").get("stages") or {}).get("archive")
+        self.assertEqual(_names(workspace), WORKER_NAMES, f"{step} (archive: {archive})")
         self.assertEqual(os.readlink(workspace / "sub" / "deep" / "link"), "a.txt", step)
         self.assertEqual((workspace / "sub" / "deep" / "a.txt").read_text(), "x\n", step)
 
@@ -117,6 +120,25 @@ class ArchiveSafetyTest(unittest.TestCase):
         self.check_archived_copy("after the fix by hand")
 
     @unittest.skipIf(os.geteuid() == 0, "root removes anything")
+    def test_copy_of_a_read_only_workspace_lands_where_such_a_rename_is_refused(self):
+        # macOS refuses to rename a folder its owner may not write, also inside one parent.
+        real = os.rename
+
+        def rename_as_macos(src, dst, **kwargs):
+            if os.path.isdir(src) and not os.path.islink(src) and not os.lstat(src).st_mode & stat.S_IWUSR:
+                raise PermissionError(13, "Permission denied", str(src), None, str(dst))
+            return real(src, dst, **kwargs)
+
+        with mock.patch("os.rename", rename_as_macos):
+            state, _ = self.go(self.trial(WORKER_FILES + "; chmod 555 ."), STAGES)
+        archive = state["stages"]["archive"]
+        self.assertEqual((state.get("archived") or {}).get("workspace"), str(self.run_dir / "workspace"), archive)
+        self.check_archived_copy("run")
+        self.assertEqual(stat.S_IMODE(os.lstat(self.run_dir / "workspace").st_mode), 0o555)  # the original's mode
+        self.assertIn("Nothing is lost", archive["error"])
+        self.assertFalse((self.run_dir / "workspace.partial").exists())
+
+    @unittest.skipIf(os.geteuid() == 0, "root removes anything")
     def test_goes_on_to_the_other_folders_when_one_original_cannot_be_removed(self):
         state, _ = self.go(self.trial(WORKER_FILES + "; chmod 555 ."), STAGES)
         self.assertEqual(state["archived"]["config_dir"], str(self.run_dir / "harness-config"))
@@ -149,8 +171,18 @@ class ArchiveSafetyTest(unittest.TestCase):
         earlier.mkdir()
         for name in ("top.txt", "only-in-the-copy.txt"):
             (earlier / name).write_text("earlier\n")
-        _, logs = self.go(path, ["archive"])
+        earlier.chmod(0o555)  # read-only, as the copy of a read-only workspace is
+        real = os.rename
+
+        def rename_as_macos(src, dst, **kwargs):
+            if os.path.isdir(src) and not os.path.islink(src) and not os.lstat(src).st_mode & stat.S_IWUSR:
+                raise PermissionError(13, "Permission denied", str(src), None, str(dst))
+            return real(src, dst, **kwargs)
+
+        with mock.patch("os.rename", rename_as_macos):
+            _, logs = self.go(path, ["archive"])
         aside = self.run_dir / "workspace.previous-1"
+        self.assertEqual(stat.S_IMODE(os.lstat(aside).st_mode), 0o555)
         self.assertEqual((aside / "only-in-the-copy.txt").read_text(), "earlier\n")
         self.assertEqual((self.run_dir / "workspace" / "top.txt").read_text(), "top\n")
         self.assertTrue(any(str(aside) in line for line in logs), logs)
@@ -178,6 +210,7 @@ class ArchiveSafetyTest(unittest.TestCase):
         for folder in (a, b):
             (folder / "sub").mkdir(parents=True)
             (folder / "f").write_text("x")
+            os.utime(folder / "f", (1700000000, 1700000000))  # the same second on both sides
         self.assertTrue(runner._tree_covers(str(a), str(b), same=True) and runner._tree_covers(str(b), str(a), same=True))
         (a / "f").unlink()
         (a / "f").symlink_to(b / "f")
