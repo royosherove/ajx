@@ -16,6 +16,7 @@ import (
 	"regexp"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/royosherove/ajx/internal/evidence"
 	"github.com/royosherove/ajx/internal/plugin"
@@ -188,9 +189,14 @@ func ReporterCall(goCtx context.Context, sp M, runDir, stage, prompt string, sch
 	prompt = FullPrompt(prompt, schema)
 	result, callErr := func() (result M, err error) {
 		defer util.HoldsSignIn(ctx.ConfigDir)()
-		defer func() { // also when the plugin panics
-			if st, statErr := os.Lstat(ctx.ConfigDir); statErr == nil && st.Mode()&os.ModeSymlink != 0 {
-				return // swapped by the agent: it can lead to the person's own sign-in
+		place, err := filepath.EvalSymlinks(ctx.ConfigDir)
+		if err != nil {
+			return nil, err
+		}
+		_ = os.Chtimes(place, time.Now(), time.Now()) // from now on it holds a live copy (runner.purgeOldSynthesisCopy)
+		defer func() {                                // also when the plugin panics
+			if now, gone := filepath.EvalSymlinks(ctx.ConfigDir); gone == nil && now != place {
+				return // swapped by the agent for a link: it can lead to the person's own sign-in
 			}
 			if cleanupErr := ctx.Auth.Cleanup(ctx); cleanupErr != nil {
 				result, err = nil, cleanupErr

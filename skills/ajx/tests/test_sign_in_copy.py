@@ -18,7 +18,7 @@ from unittest import mock
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import _guard  # noqa: E402,F401
 
-from ajx import runner, spec as specmod  # noqa: E402
+from ajx import reporter, runner, spec as specmod  # noqa: E402
 
 AJX = Path(__file__).resolve().parents[1] / "bin" / "ajx"
 AGENT = r'''#!/bin/sh
@@ -250,6 +250,33 @@ timeout = 100
         runner.run_matrix(specmod.load(root / "trial.toml"), stages=["prepare", "execute", "archive"],
                           log=lambda _: None, synthesize=False)
         self.assertEqual(self.copies(root), [])
+
+    def test_a_reporter_that_swaps_its_folder_does_not_reach_the_original(self):
+        """The person's folder is called `config` here, as the one that ajx makes for the reporter."""
+        root = self.make()
+        (root / "own").mkdir()
+        (root / "login").rename(root / "own" / "config")
+        trial = root / "trial.toml"
+        trial.write_text(trial.read_text().replace(f"{root}/login", f"{root}/own/config")
+                         + '[reporter]\nharness = "codex"\nauth = "a"\n')
+        spec, seen = specmod.load(trial), []
+
+        def report(harness, ctx, prompt, schema):
+            seen.append((Path(ctx["config_dir"]) / "auth.json").exists())
+            seen.append(time.time() - Path(ctx["config_dir"]).stat().st_mtime < 60)
+            scratch = Path(ctx["config_dir"]).parent
+            scratch.rename(scratch.with_name("old"))
+            scratch.symlink_to(root / "own")
+            return {"proc": {"exit_code": 0}, "text": "", "structured": None}
+
+        old = root / "out" / "synthesize.reporter" / "config"
+        old.mkdir(parents=True)
+        (old / "auth.json").write_text("{}")
+        os.utime(old, (1, 1))  # a killed ajx left it
+        with mock.patch.object(type(specmod.harness_for(spec, "codex")), "report", report):
+            reporter._reporter_call(spec, root / "out", "synthesize", "x")
+        self.assertEqual(seen, [True, True], "the call had no live copy, or it looked old")
+        self.assertTrue((root / "own" / "config" / "auth.json").exists(), "the person's own sign-in was deleted")
 
 
 if __name__ == "__main__":

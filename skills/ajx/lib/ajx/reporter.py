@@ -63,11 +63,13 @@ def _reporter_call(spec, run_dir, stage, prompt, schema=None):
     ctx = _reporter_ctx(spec, run_dir, stage)
     harness = harness_for(spec, spec["reporter"]["harness"])
     prompt = full_prompt(prompt, schema)
+    place = os.path.realpath(ctx["config_dir"])
+    os.utime(place)  # from now on it holds a live copy (runner._purge_old_synthesis_copy)
     try:
         ctx["auth"].prepare(ctx)
         result = harness.report(ctx, prompt, schema)
     finally:
-        if not os.path.islink(ctx["config_dir"]):  # swapped by the agent: it can lead to the person's own sign-in
+        if os.path.realpath(ctx["config_dir"]) == place:  # else swapped by the agent for a link: to the original?
             ctx["auth"].cleanup(ctx)
     proc = result["proc"]
     proc.update(role="reporter", harness=harness.name)
