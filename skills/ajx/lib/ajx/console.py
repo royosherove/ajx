@@ -201,19 +201,27 @@ _DIGESTS = {}  # root -> (file stats, digest, complete): polling must not re-rea
 
 def _tree_digest(root, ignore, omit="", max_files=2000, max_bytes=64 << 20):
     """(digest, complete) over a directory's files. `ignore` (as for shutil.copytree) names the folders and
-    links that do not count. A link is its own text; when it leads to something the walk does not meet
-    elsewhere in root, the files it leads to count as well, because a workspace gets their content. `omit`
+    links that do not count. A link is its own text; when that text names something the walk does not meet
+    in root, the files it leads to count as well, because a workspace gets their content. `omit`
     is a file the caller covers itself."""
     root = str(root)
     base = os.path.realpath(root)
     entries, total = [], 0
     open_folders = set()   # the folders the walk is in: a link back to one of them is not followed
 
-    def met(real):
-        """Whether the walk reaches this resolved path by itself, without a link."""
-        if not specmod._inside(real, base):
+    def met(real, text):
+        """Whether the walk itself comes past what the text of a link in the folder real names, each link on
+        the way included. Only the text is looked at: a link outside root on the way back in is not met."""
+        down = False
+        for part in text.split("/"):
+            if part == ".." and down:
+                return False   # the way up from a folder that may itself be a link
+            down = down or part not in ("..", ".", "")
+        folder = os.path.normpath(os.path.join(real, text))
+        if not specmod._inside(folder, base):
             return False
-        folder = real if os.path.isdir(real) else os.path.dirname(real)
+        if os.path.isfile(folder) and not os.path.islink(folder):
+            folder = os.path.dirname(folder)
         while folder != base:
             if ignore(os.path.dirname(folder), [os.path.basename(folder)]):
                 return False
@@ -244,10 +252,13 @@ def _tree_digest(root, ignore, omit="", max_files=2000, max_bytes=64 << 20):
                     if (link or stat.S_ISDIR(info.st_mode)) and ignore(folder, [name]):
                         continue
                     if link:
-                        entries.append(("link", rel + name, os.readlink(path)))
+                        text = os.readlink(path)
+                        entries.append(("link", rel + name, text))
+                        if len(entries) > max_files:
+                            return False   # links to folders that hold only links
                         info = os.stat(path)
                         target = os.path.realpath(path, strict=True)
-                        if met(target):
+                        if met(real, text):
                             continue
                 except OSError:
                     continue   # gone, or a link that leads nowhere
@@ -268,8 +279,11 @@ def _tree_digest(root, ignore, omit="", max_files=2000, max_bytes=64 << 20):
         if item[0] == "link":
             h.update(b"link\0" + os.fsencode(item[1]) + b"\0" + os.fsencode(item[2]))
         else:
-            h.update(b"file\0" + os.fsencode(item[1]) + b"\0"
-                     + hashlib.sha256(Path(root, item[1]).read_bytes()).digest())
+            try:
+                data = Path(root, item[1]).read_bytes()
+            except OSError:   # as the Go CLI: an id all the same; the copy says what it cannot read
+                data = b""
+            h.update(b"file\0" + os.fsencode(item[1]) + b"\0" + hashlib.sha256(data).digest())
     _DIGESTS[root] = (stats, h.hexdigest(), True)
     return h.hexdigest(), True
 

@@ -19,7 +19,8 @@ import (
 //
 // ajx's own folders are: this trial's output folder, workspace root and temp
 // folder; the ajx-reports folder beside trial.toml; any folder named
-// .ajx-console (a console's state, with its page key); and any output folder
+// .ajx-console (a console's state, with its page key) or .ajx-workspaces (the
+// workspaces of a console demo); and any output folder
 // of a trial that is itself inside the fixture (another trial of the same
 // repo, an earlier `ajx ci --output`), known by its matrix-plan.json. Folders
 // named __pycache__ are left out too: Python rebuilds them, and it writes them
@@ -46,6 +47,9 @@ func ownFolders(sp M) (output, reports, console, workspaces, temp string) {
 // consoleState is the name of a console's state folder (console.StateDirName).
 const consoleState = ".ajx-console"
 
+// demoWorkspaces is the name of a console demo's workspace root (console.CopyDemo).
+const demoWorkspaces = ".ajx-workspaces"
+
 // pythonCache is the name of the folders Python keeps compiled files in.
 const pythonCache = "__pycache__"
 
@@ -68,14 +72,14 @@ func outputOfTrialIn(dir, fixture string) bool {
 
 const maxPlanBytes = 16 << 20
 
-// ownAbove reports whether a link's target is inside a console's state folder
-// or inside the output folder of a trial in the fixture. The walk itself never
+// ownAbove reports whether a link's target is inside a console's state folder,
+// a demo's workspaces or inside the output folder of a trial in the fixture. The walk itself never
 // enters those; only a link can lead into the middle of one. The folders that
 // hold the fixture do not count: a fixture inside such a folder is the
 // person's choice.
 func ownAbove(real, fixture string) bool {
 	for dir := filepath.Dir(real); dir != filepath.Dir(dir) && !inside(fixture, dir); dir = filepath.Dir(dir) {
-		if filepath.Base(dir) == consoleState || outputOfTrialIn(dir, fixture) {
+		if name := filepath.Base(dir); name == consoleState || name == demoWorkspaces || outputOfTrialIn(dir, fixture) {
 			return true
 		}
 	}
@@ -160,7 +164,7 @@ func fixtureRule(sp M, fixture, dst string) (leftOut, leaveOut func(path string)
 			}
 		}
 		name := filepath.Base(real)
-		return name == consoleState || name == pythonCache || outputOfTrialIn(real, fixture)
+		return name == consoleState || name == demoWorkspaces || name == pythonCache || outputOfTrialIn(real, fixture)
 	}
 	return leftOut, func(path string) bool {
 		real, err := filepath.EvalSymlinks(path)

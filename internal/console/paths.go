@@ -465,20 +465,31 @@ func sameStats(a, b []digestEntry) bool {
 
 // treeDigest is (digest, complete) over a directory's files (Python
 // _tree_digest, byte for byte). leaveOut names the folders and links that do
-// not count. A link is its own text; when it leads to something the walk does
-// not meet elsewhere in root, the files it leads to count as well, because a
+// not count. A link is its own text; when that text names something the walk
+// does not meet in root, the files it leads to count as well, because a
 // workspace gets their content. omit is a file the caller covers itself.
 func treeDigest(root string, leaveOut func(path string) bool, omit string) (string, bool) {
 	const maxFiles, maxBytes = 2000, 64 << 20
 	base := resolvePath(root)
-	// met: the walk reaches this resolved path by itself, without a link.
-	met := func(real string, isDir bool) bool {
-		if rel, err := filepath.Rel(base, real); err != nil || !filepath.IsLocal(rel) {
+	// met: the walk itself comes past what the text of a link in the folder real names, each link on the
+	// way included. Only the text is looked at: a link outside root on the way back in is not met.
+	met := func(real, text string) bool {
+		down := false
+		for _, part := range strings.Split(text, "/") {
+			if part == ".." && down {
+				return false // the way up from a folder that may itself be a link
+			}
+			down = down || (part != ".." && part != "." && part != "")
+		}
+		dir := filepath.Join(real, text)
+		if filepath.IsAbs(text) {
+			dir = filepath.Clean(text)
+		}
+		if rel, err := filepath.Rel(base, dir); err != nil || !filepath.IsLocal(rel) {
 			return false
 		}
-		dir := real
-		if !isDir {
-			dir = filepath.Dir(real)
+		if info, err := os.Lstat(dir); err == nil && info.Mode().IsRegular() {
+			dir = filepath.Dir(dir)
 		}
 		for ; dir != base; dir = filepath.Dir(dir) {
 			if leaveOut(dir) {
@@ -519,10 +530,13 @@ func treeDigest(root string, leaveOut func(path string) bool, omit string) (stri
 			if link {
 				text, _ := os.Readlink(path)
 				entries = append(entries, digestEntry{link: true, rel: name, target: text})
+				if len(entries) > maxFiles {
+					return false // links to folders that hold only links
+				}
 				if info, err = os.Stat(path); err != nil {
 					continue // it leads nowhere
 				}
-				if target, err = filepath.EvalSymlinks(path); err != nil || met(target, info.IsDir()) {
+				if target, err = filepath.EvalSymlinks(path); err != nil || met(real, text) {
 					continue
 				}
 			}

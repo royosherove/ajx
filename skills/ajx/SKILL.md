@@ -124,9 +124,9 @@ each fresh workspace and follows links. It leaves out folders named
 `__pycache__` (Python rebuilds them), and what it writes itself, when that is
 inside the fixture, and links that lead to it or into it:
 `trial.output_dir`; the `ajx-reports` folder beside `trial.toml`; every folder
-named `.ajx-console`; the output folder of any other trial whose `trial.toml`
-is inside the fixture (known by its `matrix-plan.json`; an earlier
-`ajx ci --output` folder is one); `trial.workspace_root` and the temp folder
+named `.ajx-console` or `.ajx-workspaces` (a console demo's workspaces); the
+output folder of any other trial whose `trial.toml` is inside the fixture
+(known by its `matrix-plan.json`; an earlier `ajx ci --output` folder is one); `trial.workspace_root` and the temp folder
 (`TMPDIR`), with everything in them. A link to the workspace root or the temp
 folder outside the fixture is left out; a link to a folder inside them is
 followed. So a trial may live inside the repository it uses as its fixture,

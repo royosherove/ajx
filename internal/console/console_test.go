@@ -149,6 +149,15 @@ func TestThePlanCoversTheFilesARunCopies(t *testing.T) {
 		}
 		os.RemoveAll(filepath.Join(repo, path, "many"))
 	}
+	// The way back into the repo is swapped outside it: the copy gets another file.
+	id = planSha(d.trial, d.spec())
+	os.Remove(filepath.Join(d.tmp, "hop"))
+	os.Symlink("repo/one", filepath.Join(d.tmp, "hop"))
+	if now := planSha(d.trial, d.spec()); now == id {
+		t.Error("a link that leaves the repo and comes back to another file left the plan id as it was")
+	} else {
+		id = now
+	}
 	if err := os.Remove(filepath.Join(repo, "src", "new.txt")); err != nil || planSha(d.trial, d.spec()) == id {
 		t.Errorf("a removed starting file left the plan id as it was (%v)", err)
 	}

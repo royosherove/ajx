@@ -149,8 +149,9 @@ class TrialInsideItsFixtureTest(DemoCase):
         for name, text in {"repo/src/a.txt": "a", "repo/ajx-reports/mine.txt": "mine", "repo/trials/y/trial.toml": "# y",
                            "data/d.txt": "d", "one.txt": "1"}.items():
             self.write(self.tmp / name, text)
-        for name, target in {"data": "../data", "one": "../one.txt", "again": "src"}.items():
+        for name, target in {"data": "../data", "one": "../one.txt", "again": "src", "back": "../hop"}.items():
             (self.repo / name).symlink_to(target)
+        (self.tmp / "hop").symlink_to("repo/src/a.txt")   # out of the repo and back in
         self.trial.parent.rename(self.repo / "trials" / "x")
         self.trial = self.repo / "trials" / "x" / "trial.toml"
         self.trial.write_text(console.set_value(self.trial.read_text(), "task", "fixture_dir", "../.."))
@@ -177,6 +178,7 @@ class TrialInsideItsFixtureTest(DemoCase):
                 "trials/x/ajx-reports/orders-cli/console-demo/runs/demo-r1/events.jsonl": "{}",
                 "trials/x/.ajx-console/actions.jsonl": "{}",
                 "trials/x/plugins/__pycache__/console_demo.cpython-313.pyc": "cache",
+                "trials/y/.ajx-workspaces/abc/out.csv": "1",
                 "trials/y/out/matrix-plan.json": plan_of(self.repo / "trials/y/trial.toml"),
                 "trials/y/out/runs/r1/state.json": "{}",
                 "ci-out/build-1/matrix-plan.json": plan_of(self.trial),
@@ -191,7 +193,13 @@ class TrialInsideItsFixtureTest(DemoCase):
                 self.assertEqual(now != plan, holds != copied)
                 outcomes.append(now != plan)
                 plan, copied = now, holds
-        self.assertEqual(outcomes, [False] * 6 + [True] * 12)
+        self.assertEqual(outcomes, [False] * 7 + [True] * 12)
+        # The way back into the repo is swapped outside it: the copy gets another file.
+        plan = self.plan()
+        (self.tmp / "hop").unlink()
+        (self.tmp / "hop").symlink_to("repo/one")
+        self.assertNotEqual(self.plan(), plan)
+        plan = self.plan()
         (self.repo / "src/new.txt").unlink()
         self.assertNotEqual(self.plan(), plan)
 

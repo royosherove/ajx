@@ -520,7 +520,8 @@ def run_plan(spec, only_cells=None):
 # that holds it.
 #
 # ajx's own folders are: this trial's output folder, workspace root and temp folder; the ajx-reports folder
-# beside trial.toml; any folder named .ajx-console (a console's state, with its page key); and any output
+# beside trial.toml; any folder named .ajx-console (a console's state, with its page key) or .ajx-workspaces
+# (the workspaces of a console demo); and any output
 # folder of a trial that is itself inside the fixture (another trial of the same repo, an earlier
 # `ajx ci --output`), known by its matrix-plan.json. Folders named __pycache__ are left out too: Python
 # rebuilds them, and it writes them beside a trial's plugins and checks while a run is going.
@@ -568,12 +569,12 @@ def _not_json(name):
 
 
 def _own_above(real, fixture):
-    """Whether a link's target is inside a console's state folder or inside the output folder of a trial in
-    the fixture. The walk itself never enters those; only a link can lead into the middle of one. The
+    """Whether a link's target is inside a console's state folder, a demo's workspaces or the output folder
+    of a trial in the fixture. The walk itself never enters those; only a link can lead into the middle of one. The
     folders that hold the fixture do not count: a fixture inside such a folder is the person's choice."""
     folder = os.path.dirname(real)
     while folder != os.path.dirname(folder) and not _inside(fixture, folder):
-        if os.path.basename(folder) == ".ajx-console" or _output_of_trial_in(folder, fixture):
+        if os.path.basename(folder) in (".ajx-console", ".ajx-workspaces") or _output_of_trial_in(folder, fixture):
             return True
         folder = os.path.dirname(folder)
     return False
@@ -621,7 +622,8 @@ def _fixture_rule(spec, fixture, dst=None):
 
     def left_out(real):
         return (any(_inside(real, d) for d in own) or real in shared
-                or os.path.basename(real) in (".ajx-console", "__pycache__") or _output_of_trial_in(real, fixture))
+                or os.path.basename(real) in (".ajx-console", ".ajx-workspaces", "__pycache__")
+                or _output_of_trial_in(real, fixture))
 
     def ignore(folder, names):
         out = []

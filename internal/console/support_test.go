@@ -462,10 +462,13 @@ func newNestedDemo(t *testing.T) (*demo, string) {
 	repo := filepath.Join(d.tmp, "repo")
 	writeTree(t, repo, map[string]string{"src/a.txt": "a", "ajx-reports/mine.txt": "mine", "trials/y/trial.toml": "# y"})
 	writeTree(t, d.tmp, map[string]string{"data/d.txt": "d", "one.txt": "1"})
-	for name, target := range map[string]string{"data": "../data", "one": "../one.txt", "again": "src"} {
+	for name, target := range map[string]string{"data": "../data", "one": "../one.txt", "again": "src", "back": "../hop"} {
 		if err := os.Symlink(target, filepath.Join(repo, name)); err != nil {
 			t.Fatal(err)
 		}
+	}
+	if err := os.Symlink("repo/src/a.txt", filepath.Join(d.tmp, "hop")); err != nil { // out of the repo and back in
+		t.Fatal(err)
 	}
 	if err := os.Rename(filepath.Dir(d.trial), filepath.Join(repo, "trials", "x")); err != nil {
 		t.Fatal(err)
@@ -488,6 +491,7 @@ func nestedWrites(repo string) []struct {
 		{"trials/x/ajx-reports/orders-cli/console-demo/runs/demo-r1/events.jsonl", "{}", false},
 		{"trials/x/.ajx-console/actions.jsonl", "{}", false},
 		{"trials/x/plugins/__pycache__/console_demo.cpython-313.pyc", "cache", false},
+		{"trials/y/.ajx-workspaces/abc/out.csv", "1", false},
 		{"trials/y/out/matrix-plan.json", `{"trial_file": "` + repo + `/trials/y/trial.toml"}`, false},
 		{"trials/y/out/runs/r1/state.json", "{}", false},
 		{"ci-out/build-1/matrix-plan.json", `{"trial_file": "` + repo + `/trials/x/trial.toml"}`, false},
