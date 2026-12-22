@@ -172,11 +172,11 @@ class FamilyTest(unittest.TestCase):
     def test_a_stop_that_cannot_be_confirmed_at_once_is_still_a_stop(self):
         real, tries = worker_owner.stop_recorded, []
 
-        def slow(path):
+        def slow(path, *ask):
             tries.append(path)
             if len(tries) == 1:
                 raise worker_owner.WorkerStopError("not yet")
-            return real(path)
+            return real(path, *ask)
 
         timer = threading.Timer(1.0, os.kill, (os.getpid(), signal.SIGINT))
         self.addCleanup(timer.cancel)
@@ -188,29 +188,24 @@ class FamilyTest(unittest.TestCase):
         with mock.patch.object(worker_owner, "stop_recorded", slow):
             worker_owner.stop_recorded(self.records[-1])
 
-    def test_a_result_that_cannot_be_written_at_first_is_not_lost(self):
-        record = self.tmp / "w.json"
+    def test_a_worker_that_empties_the_temporary_folder_is_still_known_and_ended(self):
+        # As with a full one: neither its result nor its end goes through a file there.
+        record, pids = self.tmp / "w.json", self.tmp / "w.pids"
+        self.addCleanup(_stop_own_file, pids)
+        code = (f"import json,shutil,os; shutil.rmtree(os.path.dirname(json.load(open({str(record)!r}))['socket'])); "
+                f"os.execv({sys.executable!r}, [{sys.executable!r}, {str(self.tmp / 'family.py')!r}, 'session', {str(pids)!r}, '1'])")
+        result = run_streaming([sys.executable, "-c", code], self.tmp, self.tmp / "o", self.tmp / "e", 60, record=record)
+        self.assertEqual((result["exit_code"], result["timed_out"]), (0, False))
+        self.assertEqual(worker_owner.stop_recorded(record), LINUX)
+        self.assertEqual((len(_pids(pids)), _gone(_pids(pids), 1)), (2, []))
+
+    def test_a_worker_can_save_its_work_at_the_time_limit(self):
+        record = self.tmp / "s.json"
         self.records.append(record)
-        folder = []
-
-        def watch():
-            while not folder:
-                time.sleep(0.02)
-                try:
-                    folder.append(Path(read_json(record)["socket"]).parent)
-                except (TypeError, OSError, ValueError):
-                    pass
-            time.sleep(0.6)
-            folder[0].chmod(0o500)
-            time.sleep(1.5)
-            folder[0].chmod(0o700)
-
-        thread = threading.Thread(target=watch)
-        thread.start()
-        result = run_streaming(["sh", "-c", "sleep 1.2; exit 7"], self.tmp, self.tmp / "o", self.tmp / "e", 60, record=record,
-                               reap_after_exit=False)
-        thread.join()
-        self.assertEqual((result["exit_code"], result["timed_out"]), (7, False))
+        result = run_streaming(["sh", "-c", "trap 'sleep 2; echo saved > saved; exit 0' TERM; sleep 600 & wait"], self.tmp,
+                               self.tmp / "o", self.tmp / "e", 1, record=record)
+        self.assertEqual((result["exit_code"], result["timed_out"]), (-9, True))
+        self.assertTrue((self.tmp / "saved").exists())
 
     def test_the_launch_is_like_a_plain_one(self):
         record = self.tmp / "l.json"
@@ -328,6 +323,15 @@ class RerunTest(unittest.TestCase):
         self.assertTrue(all(_alive(p) for p in _pids(self.pids)))
         self.assertFalse((self.tmp / "later-stages").exists())
         self.assertIs(read_json(run_dir / "state.json")["worker_cleanup"]["confirmed"], False)
+
+    def test_a_kill_before_the_launch_record_does_not_block_the_attempt(self):
+        run_dir = self.kill_ajx_while_the_worker_runs()
+        worker_owner.stop_recorded(run_dir / "execute.process.json")
+        (run_dir / "execute.process.json").unlink()  # the state as it is before the record is written
+        subprocess.run(self.ajx("run", str(self.trial)), capture_output=True, cwd=self.tmp, env=self.env, timeout=120)
+        state = read_json(run_dir / "state.json")
+        self.assertEqual(state["worker_cleanup"]["status"], util.UNPROVEN)
+        self.assertEqual(state["stages"]["archive"]["status"], "done")
 
     def test_an_attempt_of_an_older_ajx_is_not_signalled(self):
         run_dir = self.kill_ajx_while_the_worker_runs()

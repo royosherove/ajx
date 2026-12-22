@@ -473,6 +473,11 @@ func processCall(rec ProcessRecord, action string) (processReply, error) {
 }
 
 func processCallUntil(rec ProcessRecord, action string, deadline time.Time) (processReply, error) {
+	return processSend(rec, map[string]string{"action": action}, deadline)
+}
+
+func processSend(rec ProcessRecord, message map[string]string, deadline time.Time) (processReply, error) {
+	message["token"] = rec.Token
 	var reply processReply
 	remaining := time.Until(deadline)
 	if remaining <= 0 {
@@ -487,7 +492,7 @@ func processCallUntil(rec ProcessRecord, action string, deadline time.Time) (pro
 		deadline = perCall
 	}
 	_ = c.SetDeadline(deadline)
-	if err = json.NewEncoder(c).Encode(map[string]string{"token": rec.Token, "action": action}); err != nil {
+	if err = json.NewEncoder(c).Encode(message); err != nil {
 		return reply, err
 	}
 	if err = json.NewDecoder(c).Decode(&reply); err != nil {
@@ -506,7 +511,10 @@ func processCallUntil(rec ProcessRecord, action string, deadline time.Time) (pro
 // process it started, and waits until no live group member remains.
 // RecordedFamilyEnded then says whether that is proven. Missing identity or a lost owner with live
 // descendants fails closed, without signaling any potentially reused PID.
-func StopRecordedProcess(path string) error {
+func StopRecordedProcess(path string) error { return stopRecordedProcess(path, familyAsk) }
+
+// stopRecordedProcess: ask is the time from TERM to KILL.
+func stopRecordedProcess(path string, ask time.Duration) error {
 	var rec ProcessRecord
 	if err := readProcessJSON(path, &rec); err != nil {
 		return fmt.Errorf("cannot read worker launch identity: %w", err)
@@ -549,13 +557,13 @@ func StopRecordedProcess(path string) error {
 						return err
 					}
 				}
-				_, stopErr := processCallUntil(rec, "stop", deadline)
+				_, stopErr := processSend(rec, map[string]string{"action": "stop", "ask": fmt.Sprint(ask.Seconds())}, deadline)
 				if errors.As(stopErr, &identityErr) {
 					return stopErr
 				}
 				if stopErr == nil {
 					stopRequested = true
-					deadline = time.Now().Add(familyAsk + familyForce + 4*time.Second)
+					deadline = time.Now().Add(ask + familyForce + 4*time.Second)
 				}
 			}
 		}
@@ -661,7 +669,7 @@ func serveRecordedProcess(socket, token string, argv []string, follow bool) {
 	// A caught disposition resets to default in the exec'ed worker. The owner
 	// itself must outlive what is sent to its group: its own TERM, a worker's `kill 0`.
 	sigs := make(chan os.Signal, 8)
-	signal.Notify(sigs, syscall.SIGTERM, syscall.SIGINT, syscall.SIGHUP, syscall.SIGQUIT, syscall.SIGUSR1, syscall.SIGUSR2)
+	signal.Notify(sigs, syscall.SIGTERM, syscall.SIGINT, syscall.SIGHUP, syscall.SIGQUIT, syscall.SIGUSR1, syscall.SIGUSR2, syscall.SIGALRM)
 	go func() {
 		for range sigs {
 		}
@@ -728,7 +736,11 @@ func serveRecordedProcess(socket, token string, argv []string, follow bool) {
 		c.Close()
 		if stopNow {
 			idle.Stop()
-			if kin.end() {
+			ask := familyAsk
+			if seconds, err := strconv.ParseFloat(req["ask"], 64); err == nil && seconds > 0 {
+				ask = min(time.Duration(seconds*float64(time.Second)), familyAskAtLimit)
+			}
+			if kin.end(ask) {
 				proof := "unproven"
 				if kin.whole {
 					proof = "none"
@@ -909,7 +921,11 @@ func runRecordedStreaming(ctx context.Context, path string, argv []string, cwd, 
 		if interrupted || timedOut {
 			result["exit_code"], result["timed_out"] = int64(-int(syscall.SIGKILL)), timedOut
 		}
-		if err := StopRecordedProcess(path); err != nil {
+		ask := familyAsk
+		if timedOut {
+			ask = familyAskAtLimit
+		}
+		if err := stopRecordedProcess(path, ask); err != nil {
 			return result, err
 		}
 	}

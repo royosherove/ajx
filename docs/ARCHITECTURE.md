@@ -104,7 +104,7 @@ Rules: post-processing stages can run once their prerequisites reached a termina
 
 In both CLIs a small owner process starts the worker and leads its session. It lives until teardown, so servers the worker left stay up for the checks. AJX reaches it through a private socket with a random token, both in `execute.process.json`; a later `ajx run` of either CLI can so end the worker of a run that was killed, before it checks anything. AJX itself never signals a process number it read from disk.
 
-At teardown, at the time limit, on a stop and at such a rerun the owner ends the worker and all its descendants, also those in a session of their own (`setsid`, `nohup`, a double fork): TERM first, KILL after one second.
+At teardown, at the time limit, on a stop and at such a rerun the owner ends the worker and all its descendants, also those in a session of their own (`setsid`, `nohup`, a double fork): TERM first, KILL after one second (five at the time limit, so that an agent can save its session).
 
 | System | How the owner knows a descendant | `worker_cleanup` in `state.json` |
 |---|---|---|

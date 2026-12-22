@@ -33,8 +33,9 @@ import (
 // family between two looks is missed, so that result is never "confirmed".
 
 const (
-	familyAsk   = time.Second     // from TERM to KILL; ends as soon as nothing is left
-	familyForce = 3 * time.Second // how long the owner goes on with KILL
+	familyAsk        = time.Second     // from TERM to KILL; ends as soon as nothing is left
+	familyAskAtLimit = 5 * time.Second // the same at the time limit: an agent may still save its session
+	familyForce      = 3 * time.Second // how long the owner goes on with KILL
 )
 
 // guardMode is what the owner finds in processGuardEnv; tests set it to
@@ -260,19 +261,19 @@ func (f *family) watch(childEnded <-chan os.Signal) {
 
 // end ends every descendant; false when something is left, which is then in
 // f.left (0: a child that cannot be seen).
-func (f *family) end() bool {
+func (f *family) end(ask time.Duration) bool {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if f.whole {
-		f.left = f.endChildren()
+		f.left = f.endChildren(ask)
 		return len(f.left) == 0
 	}
 	left, err := []int(nil), errors.New("no process list")
 	if f.blind {
 		_ = syscall.Kill(-f.me, syscall.SIGTERM)
-		time.Sleep(familyAsk)
+		time.Sleep(ask)
 	} else {
-		left, err = f.endKnown()
+		left, err = f.endKnown(ask)
 	}
 	if err != nil {
 		// No way to look: end the owner's own group, itself included.
@@ -293,11 +294,11 @@ func (f *family) children() (out []int) {
 	return out
 }
 
-func (f *family) endChildren() []int {
+func (f *family) endChildren(ask time.Duration) []int {
 	begun, asked := time.Now(), map[int]bool{}
 	_ = syscall.Kill(-f.me, syscall.SIGTERM) // the owner itself does not end on TERM
 	for {
-		force := time.Since(begun) >= familyAsk
+		force := time.Since(begun) >= ask
 		for _, pid := range f.children() {
 			group, err := syscall.Getpgid(pid)
 			if err != nil {
@@ -324,7 +325,7 @@ func (f *family) endChildren() []int {
 		if f.collect() {
 			return nil
 		}
-		if time.Since(begun) >= familyAsk+familyForce {
+		if time.Since(begun) >= ask+familyForce {
 			if left := f.children(); len(left) > 0 {
 				return left
 			}
@@ -390,15 +391,15 @@ func (f *family) look() (map[int]int, error) {
 	return out, nil
 }
 
-func (f *family) endKnown() ([]int, error) {
+func (f *family) endKnown(ask time.Duration) ([]int, error) {
 	begun, asked := time.Now(), map[int]bool{}
 	_ = syscall.Kill(-f.me, syscall.SIGTERM)
 	for {
 		f.collect()
-		force := time.Since(begun) >= familyAsk
+		force := time.Since(begun) >= ask
 		live, err := f.look() // a fresh look before every signal: same pid, same start time
 		if err != nil {
-			if time.Since(begun) >= familyAsk+familyForce {
+			if time.Since(begun) >= ask+familyForce {
 				return nil, err
 			}
 			time.Sleep(50 * time.Millisecond)
@@ -407,7 +408,7 @@ func (f *family) endKnown() ([]int, error) {
 		if len(live) == 0 {
 			return nil, nil
 		}
-		if time.Since(begun) >= familyAsk+familyForce {
+		if time.Since(begun) >= ask+familyForce {
 			var left []int
 			for pid := range live {
 				left = append(left, pid)

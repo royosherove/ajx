@@ -1,7 +1,9 @@
 package runner
 
 import (
+	"errors"
 	"fmt"
+	"os"
 	"path/filepath"
 
 	"github.com/royosherove/ajx/internal/plugin"
@@ -84,6 +86,9 @@ func (r *Run) ensureWorkerStopped() error {
 	ex := r.execState()
 	if ex == nil && r.Status("execute") == "" {
 		return nil // The task was never attempted.
+	}
+	if _, err := os.Lstat(r.processRecordPath()); util.S(ex["process_record"]) != "" && errors.Is(err, os.ErrNotExist) {
+		return r.workerStopped(false, "there is no launch record, and ajx writes it before it starts a worker; no signal sent")
 	}
 	if util.S(ex["process_record"]) != "" {
 		// The run may have moved; the record lives beside its current state.

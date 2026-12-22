@@ -226,7 +226,7 @@ def _run_owned(argv, cwd, out_path, err_path, timeout, env, stdin_data, grace, r
                 stopped.add_note(str(exc))
             raise
         if timed_out:
-            worker.stop()
+            worker.stop(worker_owner.LIMIT_ASK_SECONDS)
         cap.reader.join(grace)  # a server left for the checks can hold the output open
     return {"exit_code": -signal.SIGKILL if timed_out else done["exit_code"], "timed_out": timed_out,
             "pid": worker.pid, "worker_pid": worker.worker_pid, "process_record": str(record),

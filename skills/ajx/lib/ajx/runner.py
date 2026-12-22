@@ -844,7 +844,10 @@ class Run:
         `recovery`: ajx was gone while the worker ran, so a container worker is stopped too."""
         if not util.worker_settled(self.state):
             ex = self.state.get("execute") or {}
-            if ex.get("process_record"):
+            if ex.get("process_record") and not os.path.lexists(self.process_record):
+                self._worker_stopped(False, "there is no launch record, and ajx writes it before it starts a worker; "
+                                            "no signal sent")
+            elif ex.get("process_record"):
                 try:  # the run may have moved; the record lies beside its state
                     proven = worker_owner.stop_recorded(self.process_record)
                 except worker_owner.WorkerStopError as exc:
