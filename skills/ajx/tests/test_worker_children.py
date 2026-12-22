@@ -69,6 +69,20 @@ while len(open(pids).read().split()) < (41 if shape == "many" else 2) and time.t
     time.sleep(0.05)
 time.sleep(then)
 '''
+# A dev server as a worker starts it: it says a word for each request.
+SERVER = '''\
+import http.server, sys
+out = {"stdout": [sys.stdout], "stderr": [sys.stderr], "both": [sys.stdout, sys.stderr]}[sys.argv[2]]
+class Page(http.server.BaseHTTPRequestHandler):
+    def do_GET(self):
+        for stream in out: print("served", self.path, file=stream, flush=True)
+        self.send_response(200); self.end_headers(); self.wfile.write(b"hello")
+    def log_message(self, *words): pass
+server = http.server.HTTPServer(("127.0.0.1", 0), Page)
+open(sys.argv[1] + ".new", "w").write(str(server.server_port))
+import os; open(sys.argv[1] + ".pid", "w").write(str(os.getpid())); os.rename(sys.argv[1] + ".new", sys.argv[1])
+server.serve_forever()
+'''
 SHAPES = {"session": 2, "stubborn": 2, "daemon": 2, "breeder": 2, "bare": 2, "nohup": 2, "many": 41}
 
 
@@ -228,7 +242,7 @@ class FamilyTest(unittest.TestCase):
         return [json.loads(line)["line"] for line in (self.tmp / name).read_text().splitlines()]
 
     def test_what_the_worker_wrote_before_a_stop_is_kept(self):
-        real_stop, real_read = worker_owner.stop_recorded, util._capture._read
+        real_stop, real_read = worker_owner.stop_recorded, util._Output._read
         self.addCleanup(util.clear_stop)
         for how in ("limit", "stop", "failed stop"):
             with self.subTest(how=how):
@@ -257,7 +271,7 @@ class FamilyTest(unittest.TestCase):
                         seen.append("stopped")
 
                 with mock.patch.object(worker_owner, "stop_recorded", stop), \
-                        mock.patch.object(util._capture, "_read", slow_read):
+                        mock.patch.object(util._Output, "_read", slow_read):
                     thread = threading.Thread(target=attempt)
                     thread.start()
                     deadline = time.monotonic() + 30
@@ -320,6 +334,23 @@ class FamilyTest(unittest.TestCase):
         with ThreadPoolExecutor(1) as pool, self.assertRaises(KeyboardInterrupt):
             with mock.patch.object(worker_owner, "OwnedWorker", side_effect=FileNotFoundError("no such program")):
                 pool.submit(run_streaming, ["x"], self.tmp, self.tmp / "o", self.tmp / "e", 60, record=self.tmp / "q.json").result()
+
+    def test_what_a_left_server_says_after_the_stage_is_read_and_not_recorded(self):
+        code = ("import os,sys,time\n"
+                "open('pid','w').write(str(os.getpid()))\n"
+                "while True: os.write(1, b'out\\n' * 9999); os.write(2, b'err\\n' * 9999); open('n','a').write('x'); time.sleep(0.01)")
+        record = self.tmp / "f.json"
+        self.records.append(record)
+        run_streaming(["sh", "-c", f"{sys.executable} -c \"$1\" & while ! test -s n; do sleep 0.05; done; echo first >&2", "sh", code],
+                      self.tmp, self.tmp / "o", self.tmp / "e", 60, record=record, grace=0.3, reap_after_exit=False)
+        self.assertIn("first\n", (self.tmp / "e").read_text())
+        sizes = [(self.tmp / name).stat().st_size for name in ("o", "e")]
+        said = (self.tmp / "n").stat().st_size
+        time.sleep(1)
+        self.assertGreater((self.tmp / "n").stat().st_size, said + 5, "the server must be able to go on writing")
+        self.assertEqual([(self.tmp / name).stat().st_size for name in ("o", "e")], sizes)
+        worker_owner.stop_recorded(record)
+        self.assertEqual(_gone(_pids(self.tmp / "pid"), 1), [])
 
     def test_a_last_line_without_an_end_is_kept_while_a_left_server_holds_the_output(self):
         record = self.tmp / "h.json"
@@ -443,6 +474,53 @@ class RecordTest(unittest.TestCase):
             self.assertTrue(worker_owner.group_active(self.bystander.pid))
             family = worker_owner._Family()
         self.assertTrue(family.blind and not family.whole)
+
+
+class LeftServerTest(unittest.TestCase):
+    """The worker starts a real web server and ends well; every check asks the server for a page."""
+
+    def attempt(self, talk, redirect, split):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(os.path.realpath(tmp))
+            port = tmp / "port"
+            (tmp / "server.py").write_text(SERVER)
+            (tmp / "task-prompt.md").write_text("x\n")
+            (tmp / "worker.sh").write_text(f"'{sys.executable}' '{tmp}/server.py' '{port}' {talk} {redirect} &\n"
+                                           f"while ! test -s '{port}'; do sleep 0.05; done\necho done; echo problem >&2\n")
+            (tmp / "check.py").write_text("import sys, urllib.request\n"
+                                          f"url = 'http://127.0.0.1:' + open({str(port)!r}).read() + '/late'\n"
+                                          "sys.exit(urllib.request.urlopen(url, timeout=10).read() != b'hello')\n")
+            (tmp / "trial.toml").write_text(f"""[trial]
+id = "t"
+product = "p"
+workspace_root = "{tmp}/ws"
+[task]
+prompt_file = "task-prompt.md"
+[adapters.a]
+execute = ["/bin/sh", "{tmp}/worker.sh"]
+""" + f"[[verify]]\nrun = \"'{sys.executable}' '{tmp}/check.py'\"\n" * 3 + '[[cells]]\nid = "s"\nharness = "a"\n')
+            try:
+                for stages in ("prepare,execute", "verify,teardown") if split else ("prepare,execute,verify,teardown",):
+                    done = subprocess.run([sys.executable, "-I", str(AJX), "run", str(tmp / "trial.toml"), "--no-synthesis",
+                                           "--stages", stages], cwd=tmp, capture_output=True, text=True, timeout=120)
+                run = tmp / "ajx-reports" / "p" / "t" / "runs" / "s-r1"
+                checks = read_json(run / "verify.json")
+                self.assertEqual((checks["outcome"], checks["passed"]), ("succeeded", 3), done.stderr)
+                recorded = "".join(f.read_text() for f in run.glob("execute.*") if f.name != "execute.process.json")
+                self.assertIn('"line": "done"', recorded)
+                self.assertIn("problem", recorded)
+                self.assertNotIn("/late", recorded)
+                self.assertEqual(_gone(_pids(f"{port}.pid"), 2), [])
+            finally:
+                _stop_own_file(f"{port}.pid")
+
+    def test_it_lives_until_teardown_however_it_is_started(self):
+        cases = [(talk, redirect, split) for talk, redirect in (("stdout", ""), ("stderr", ""), ("both", ""), ("stderr", "2>&1"))
+                 for split in (False, True)]
+        with ThreadPoolExecutor(4) as pool:
+            for case, attempt in [(case, pool.submit(self.attempt, *case)) for case in cases]:
+                with self.subTest(case=case):
+                    attempt.result()
 
 
 class RerunTest(unittest.TestCase):

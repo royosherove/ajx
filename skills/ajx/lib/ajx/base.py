@@ -100,6 +100,8 @@ def probe_command(argv, timeout, env=None):
                 proc.wait(timeout=5)  # reaped here, also when a stop cut the wait above short
             except subprocess.TimeoutExpired:
                 pass
+            if not probe["timed_out"] or stop["signal"] is not None:
+                _close_pipes(proc)
         for s, handler in stops.items():
             signal.signal(s, handler)
         if stop["signal"] is not None:  # also a stop that came during the clean-up
@@ -109,11 +111,19 @@ def probe_command(argv, timeout, env=None):
             out, err = proc.communicate(timeout=5)
         except subprocess.TimeoutExpired:
             pass
+        finally:
+            _close_pipes(proc)
     probe["exit_code"] = proc.returncode
     probe["ok"] = proc.returncode == 0 and not probe["timed_out"]
     text = out[-8000:] if out.strip() else err[-8000:]
     probe["output"] = text.decode(errors="replace").strip()
     return probe
+
+
+def _close_pipes(proc):
+    """communicate() does it only when it comes to its end."""
+    proc.stdout.close()
+    proc.stderr.close()
 
 
 def probe_failure(probe):

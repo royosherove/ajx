@@ -702,6 +702,7 @@ type processResult struct {
 
 const processGuardArg = "__ajx_owned_process_v1"
 const processGuardEnv = "_AJX_OWNED_PROCESS_GUARD"
+const processHand = 3 // the owner's descriptor for capture.handOver
 
 // This private helper mode works in the native CLI and in Go test binaries.
 // No shell is used to encode worker argv, environment, or standard input.
@@ -975,6 +976,8 @@ func serveRecordedProcess(socket, token string, argv []string, follow bool) {
 	control := filepath.Dir(socket)
 	kin := newFamily(follow)
 	kin.parent = os.Getppid()
+	syscall.CloseOnExec(processHand) // not for the worker
+	go kin.readOn(os.NewFile(processHand, "ajx"))
 	// If the launching coordinator dies before granting permission, no worker
 	// starts and the idle owner cannot remain forever.
 	idle := time.AfterFunc(10*time.Second, func() { os.Exit(1) })
@@ -1112,8 +1115,29 @@ func runRecordedStreaming(ctx context.Context, path string, argv []string, cwd, 
 	if err != nil {
 		return nil, err
 	}
-	defer pr.Close()
 	defer pw.Close()
+	reading := false
+	defer func() {
+		if !reading { // else its capture closes it
+			pr.Close()
+		}
+	}()
+	errRead, errWrite, err := os.Pipe()
+	if err != nil {
+		return nil, err
+	}
+	defer errWrite.Close()
+	defer func() {
+		if !reading {
+			errRead.Close()
+		}
+	}()
+	hand, its, err := socketPair()
+	if err != nil {
+		return nil, err
+	}
+	defer hand.Close()
+	defer its.Close()
 	exe, err := os.Executable()
 	if err != nil {
 		return nil, err
@@ -1126,7 +1150,8 @@ func runRecordedStreaming(ctx context.Context, path string, argv []string, cwd, 
 		env = Environ()
 	}
 	cmd.Env = append(EnvList(env), processGuardEnv+"="+guardMode)
-	cmd.Stdout, cmd.Stderr = pw, errFile
+	cmd.Stdout, cmd.Stderr = pw, errWrite
+	cmd.ExtraFiles = []*os.File{its} // processHand
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
 	var stdin io.WriteCloser
 	if o.StdinData != nil {
@@ -1141,6 +1166,8 @@ func runRecordedStreaming(ctx context.Context, path string, argv []string, cwd, 
 	}
 	launched = true
 	pw.Close()
+	errWrite.Close()
+	its.Close()
 	ownerDone := make(chan struct{})
 	go func() { _ = cmd.Wait(); close(ownerDone) }()
 	rec.PID = cmd.Process.Pid
@@ -1150,20 +1177,15 @@ func runRecordedStreaming(ctx context.Context, path string, argv []string, cwd, 
 		return result, err
 	}
 	// Read from the start: a worker can run and write although the answer to its start is late.
-	readerDone := make(chan struct{})
-	go func() {
-		defer close(readerDone)
-		r := bufio.NewReaderSize(pr, 1<<16)
-		for {
-			line, err := r.ReadString('\n')
-			if len(line) > 0 {
-				_, _ = out.WriteString(Compact(M{"at": Now(), "line": trimNewline(line)}) + "\n")
-			}
-			if err != nil {
-				return
-			}
-		}
-	}()
+	stdout, err := newCapture(pr, out, true)
+	if err != nil {
+		return result, err
+	}
+	stderr, err := newCapture(errRead, errFile, false)
+	if err != nil {
+		return result, err
+	}
+	reading = true
 	var lost error // the worker's end is unknown; what it wrote is recorded all the same
 	granted, interrupted, timedOut := false, false, false
 	// Grant start only after the PID, endpoint and nonce are durable.
@@ -1223,12 +1245,15 @@ wait:
 	if o.Grace <= 0 {
 		o.Grace = 3 * time.Second
 	}
+	stdout.workerEnded()
+	stderr.workerEnded()
 	select {
-	case <-readerDone:
+	case <-stdout.done:
+	case <-stdout.full:
 	case <-time.After(o.Grace):
 	}
-	pr.Close()
-	lastWrite(readerDone)
+	stdout.finish()
+	stderr.finish()
 	if lost != nil {
 		return result, lost
 	}
@@ -1244,6 +1269,9 @@ wait:
 	if proc.Error != "" {
 		return result, errors.New(proc.Error)
 	}
-	keepOwner = !timedOut && !o.ReapAfterExit
+	if keepOwner = !timedOut && !o.ReapAfterExit; keepOwner {
+		stdout.handOver(hand)
+		stderr.handOver(hand)
+	}
 	return result, nil
 }
