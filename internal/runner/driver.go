@@ -246,6 +246,7 @@ func (r *Run) skip(stage string) bool {
 // is an interruption: the worker is stopped, cleanup runs, and the returned
 // error satisfies util.Interrupted.
 func (r *Run) Go(ctx context.Context, stages []string, keepWorkspace bool) (state M, err error) {
+	defer r.stopCheckLeftovers() // when no teardown followed the checks
 	defer func() {
 		if syncErr := r.syncRunRecord(); syncErr != nil {
 			if err == nil {
@@ -367,6 +368,7 @@ func (r *Run) Go(ctx context.Context, stages []string, keepWorkspace bool) (stat
 	if isTerminal(r.Status("execute")) && !r.done("teardown") && !util.Contains(wanted, "teardown") {
 		wanted = append(wanted, "teardown") // a crash between execute and teardown must still tear down
 	}
+	r.wanted = wanted
 	for _, stage := range Stages {
 		if !util.Contains(wanted, stage) || r.skip(stage) {
 			continue

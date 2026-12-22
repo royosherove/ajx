@@ -2,6 +2,7 @@ package environments
 
 import (
 	"context"
+	"io"
 	"os"
 	"path/filepath"
 	"testing"
@@ -27,7 +28,7 @@ func TestDockerCommandsAreShortAfterAnInterruption(t *testing.T) {
 	}
 	previous := tailProcess
 	t.Cleanup(func() { tailProcess = previous })
-	tailProcess = func(context.Context, []string, string, float64, map[string]string) (util.M, error) {
+	tailProcess = func(context.Context, []string, string, float64, map[string]string, io.Writer) (util.M, error) {
 		return nil, util.ErrInterrupted
 	}
 	if _, err := r.ShellChecked("sleep 60", ctx, 60, nil); !util.Interrupted(err) {

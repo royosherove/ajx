@@ -1,0 +1,161 @@
+"""Look for a check's `expect_stdout` pattern in all of a command's output, with bounded memory.
+
+The output goes, while the command writes it, to a child process that runs this file: `re` cannot be
+interrupted and holds every other thread, so a slow pattern would otherwise make ajx deaf to Ctrl-C
+and to every time limit.
+"""
+
+import codecs
+import io
+import json
+import os
+import re
+import select
+import signal
+import subprocess
+import sys
+import threading
+import time
+
+HOLD = 16_000_000     # characters kept from one step to the next; a longer match can be missed
+BEFORE = 1000         # characters kept in front of them, for `^`, `\b` and lookbehind
+
+FOUND, ABSENT, LONG, END_ONLY = "found", "absent", "long", "end-only"
+NOTES = {
+    ABSENT: "expect_stdout not found",
+    LONG: f"expect_stdout not found (the output is too long to hold at once: a match longer than {HOLD} "
+          "characters is not seen)",
+    END_ONLY: f"expect_stdout not found in the last {HOLD} characters (this pattern looks ahead to the end, and "
+              "the output is too long to hold at once: the part before was not looked at)",
+}
+
+
+def search(pattern, read, hold=HOLD):
+    """Search the text that `read(size)` gives as bytes, b"" at its end, for a multi-line `pattern`."""
+    regex = re.compile(pattern, re.M)
+    looks_ahead = re.search(r"\\Z|\(\?[=!]", pattern) is not None  # right only when the end is known
+    at_edge = re.search(r"\$|\\[bB]", pattern) is not None         # right only when the next character is known
+    decoder = io.IncrementalNewlineDecoder(codecs.getincrementaldecoder("utf-8")("replace"), translate=True)
+    text, start, cut = "", 0, False
+    while True:
+        chunk = read(1 << 20)
+        text += decoder.decode(chunk, final=not chunk)
+        if not chunk:
+            break
+        if len(text) < 2 * hold:
+            continue
+        if not looks_ahead:
+            match = regex.search(text, start)
+            if match and at_edge and match.end() == len(text):
+                # That may be no real edge. Up to a line end the answer is the same as in the whole text.
+                line_end = text.rfind("\n", start)
+                match = regex.search(text, start, line_end) if line_end >= 0 else None
+            if match:
+                return FOUND
+        text, start, cut = text[-hold - BEFORE:], BEFORE, True
+    if regex.search(text, start):
+        return FOUND
+    return ABSENT if not cut else END_ONLY if looks_ahead else LONG
+
+
+class OutputSearch:
+    """`feed` takes the output as it comes; `found(tail)` gives (verdict, what to tell the person).
+
+    A search that kept the command waiting for `seconds`, or needs `seconds` after its end, is given up.
+    Then `tail`, the stored end of the output, is searched alone, and a miss says that this was not all."""
+
+    def __init__(self, pattern, seconds):
+        re.compile(pattern, re.M)  # a bad pattern is an error before the command runs
+        self.pattern, self.seconds, self.waited, self.problem = pattern, seconds, 0.0, ""
+        self.busy, self.closed, self.child = threading.Lock(), False, None
+        try:
+            self.child = subprocess.Popen([sys.executable, "-I", "-S", __file__], stdin=subprocess.PIPE,
+                                          stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, start_new_session=True)
+            os.set_blocking(self.child.stdin.fileno(), False)
+        except (OSError, ValueError) as exc:
+            self.problem = f"{type(exc).__name__}: {exc}"
+        self.feed(json.dumps([pattern, seconds]).encode() + b"\n")
+
+    def feed(self, chunk):
+        with self.busy:
+            if self.closed or self.problem:
+                return
+            try:
+                ready = select.poll()
+                ready.register(self.child.stdin, select.POLLOUT)
+                data = memoryview(chunk)
+                while data:
+                    began = time.monotonic()
+                    can_write = ready.poll(max(self.seconds - self.waited, 0) * 1000)
+                    self.waited += time.monotonic() - began
+                    if not can_write:
+                        self.problem = "the search is slower than the command"
+                        self.child.kill()
+                        return
+                    try:
+                        data = data[os.write(self.child.stdin.fileno(), data):]
+                    except BlockingIOError:
+                        pass
+            except (OSError, ValueError):  # it has its answer, or was stopped
+                self.closed = True
+
+    def found(self, tail=None):
+        answer = self._answer()
+        if answer == FOUND or answer in NOTES:
+            return answer == FOUND, NOTES.get(answer, "")
+        if tail is not None:
+            with OutputSearch(self.pattern, 10) as last:
+                last.feed(tail.encode())
+                if last.found()[0]:
+                    return True, ""
+        return False, f"expect_stdout not found, and not all of the output was looked at: {self.problem}"
+
+    def _answer(self):
+        from .util import check_stop
+        end = time.monotonic() + self.seconds
+        self.closed = True  # what a background child still writes is not the command's output
+        while not self.busy.acquire(timeout=0.1):
+            check_stop()
+        self.busy.release()
+        if self.problem:
+            return None
+        try:
+            self.child.stdin.close()
+        except OSError:
+            pass
+        while self.child.poll() is None:
+            check_stop()
+            if time.monotonic() >= end:
+                self.problem = f"the search took longer than {self.seconds} seconds"
+                return None
+            time.sleep(0.005)
+        answer = self.child.stdout.read().decode()
+        self.problem = f"the search ended with code {self.child.returncode}"
+        return answer
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_):
+        self.closed = True
+        if self.child is not None:
+            self.child.kill()
+            with self.busy:  # a feed that was waiting for the child has ended with it
+                self.child.wait()
+                self.child.stdout.close()
+                try:
+                    self.child.stdin.close()
+                except OSError:
+                    pass
+
+
+if __name__ == "__main__":
+    pattern, seconds = json.loads(sys.stdin.buffer.readline())
+
+    def read(size):
+        signal.alarm(0)  # a command may be silent for long
+        chunk = sys.stdin.buffer.read1(size)
+        signal.alarm(int(seconds) + 5)  # ends a search whose ajx was killed; ajx itself gives up before
+        return chunk
+
+    sys.stdout.write(search(pattern, read))
