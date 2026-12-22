@@ -47,7 +47,7 @@ func childless() bool { there, _ := waitState(0, 0); return !there }
 // relatives is what following uses in tests on Linux, where the owner is a
 // subreaper otherwise. Linux has no such numbers: start time and pid stand in
 // for them, and the starter is the parent of now, so an orphan has none.
-func relatives() ([]relative, bool) {
+func relatives(map[int]relative) ([]relative, bool) {
 	rows, err := procTable()
 	if err != nil {
 		return nil, false

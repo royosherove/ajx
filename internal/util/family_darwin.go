@@ -39,11 +39,16 @@ func allPids() ([]int32, bool) {
 	return slices.DeleteFunc(pids, func(pid int32) bool { return pid <= 1 }), whole
 }
 
-func relatives() ([]relative, bool) {
+// relatives reads all but the known ones.
+func relatives(known map[int]relative) ([]relative, bool) {
 	pids, ok := allPids()
 	var out []relative
 	for _, pid := range pids {
-		if r, there := relativeOf(int(pid)); there {
+		r, there := known[int(pid)]
+		if !there {
+			r, there = relativeOf(int(pid))
+		}
+		if there {
 			out = append(out, r)
 		}
 	}

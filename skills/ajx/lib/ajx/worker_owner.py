@@ -202,13 +202,14 @@ def _stat(pid):
         return None
 
 
-def _relatives():
-    """{pid: _Relative} of all processes but 0 and 1, or None where that cannot be known."""
+def _relatives(known=()):
+    """{pid: _Relative} of all processes but 0 and 1, or None where that cannot be known. `known`: the ones that
+    need not be asked about again."""
     if sys.platform == "darwin":
         pids = _all_pids()
     else:
         pids = None if _proc_table() is None else [int(name) for name in os.listdir("/proc") if name.isdigit() and int(name) > 1]
-    return None if pids is None else {pid: found for pid in pids if (found := _relative(pid))} or None
+    return None if pids is None else {pid: found for pid in pids if (found := known[pid] if pid in known else _relative(pid))} or None
 
 
 def _group_members(group):
@@ -321,6 +322,8 @@ class _Family:
         # The numbers are trusted only when they name what is known: our parent. Else no way to look either.
         self.blind = not self.whole and not (me and parent and _relatives() and me.started_by(parent))
         self.self = me
+        self.rows = {}          # what the last look read
+        self.full = 0.0         # when a full look is due
         self.forks = None
         self.watched = set()
         self.unseen = False     # a new watch was set after the last look: what it forked before is not seen yet
@@ -434,15 +437,18 @@ class _Family:
 
     # -------------------------------------------------- without one
 
-    def look(self):
+    def look(self, quick=False):
         """Bring `members` up to date and return {pid: unique number} of the live ones.
 
         Only one thing makes a member: its starter is a version that a member had. No session, no group, no
         pid, no name. On 2026-12-22 "is in the owner's session" took the kernel (pid 0) for family, and so
         every process of a Mac. One whose parent was never seen is not a member: ajx says that it can miss some."""
-        everyone = _relatives()
+        # A shell that starts a server lives for some milliseconds, and most processes are known strangers: a quick
+        # look asks about the others only. (A stranger's pid that changed hands is found at the next full look.)
+        everyone = _relatives({pid: row for pid, row in self.rows.items() if row.id not in self.members} if quick else ())
         if not everyone:
             raise OSError("no process list")
+        self.rows = everyone
         if any(len({row[n] for row in everyone.values()}) != len(everyone) for n in (0, 1)):
             raise OSError("two processes with one number")
         found = True
@@ -489,7 +495,10 @@ class _Family:
         began = time.monotonic()
         try:
             for _ in range(4):
-                self.look()
+                quick = began < self.full
+                self.look(quick)
+                if not quick:
+                    self.full = began + 2
                 if not self.unseen:
                     break
         except OSError:

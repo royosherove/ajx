@@ -175,6 +175,7 @@ type family struct {
 
 	// Without a subreaper:
 	self     relative          // the owner: only to know its own child by
+	rows     []relative        // what the last look read
 	members  map[uint64]bool   // unique numbers of the worker and all its descendants ever seen
 	versions map[uint64]uint64 // every version one of them was seen with, and whose it is
 	forks    *forkWatch
@@ -262,12 +263,17 @@ func (f *family) watch(childEnded <-chan os.Signal, alone func()) {
 	var next time.Time
 	if !f.whole && !f.blind {
 		go func() {
-			spare := 0.0 // seconds this may still use: a tenth of the time that passes, a fork storm or not
+			spare := 0.0        // seconds this may still use: a tenth of the time that passes, a fork storm or not
+			full := time.Time{} // when a full look is due
 			for last := time.Now(); ; {
 				began := time.Now()
 				f.mu.Lock()
 				for i := 0; i < 4; i++ {
-					if _, err := f.look(); err != nil || !f.unseen {
+					quick := began.Before(full)
+					if !quick {
+						full = began.Add(2 * time.Second)
+					}
+					if _, err := f.look(quick); err != nil || !f.unseen {
 						break
 					}
 				}
@@ -298,7 +304,7 @@ func (f *family) watch(childEnded <-chan os.Signal, alone func()) {
 				inside, known := groupMembers(f.me)
 				none = known && inside == 0 && f.reading.Load() == 0 // one that writes can be one it did not see
 				if !f.blind {
-					live, err := f.look()
+					live, err := f.look(false)
 					none = none && len(live) == 0 && (err == nil || f.blind)
 				}
 			}
@@ -468,11 +474,22 @@ func (r relative) startedBy(parent relative) bool {
 // No session, no group, no pid, no name. On 2026-12-22 "is in the owner's
 // session" took the kernel (pid 0) for family, and so every process of a Mac.
 // One whose parent was never seen is not a member: ajx says that it can miss some.
-func (f *family) look() (map[int]uint64, error) {
-	rows, ok := relatives()
+//
+// A shell that starts a server lives for some milliseconds, and most processes
+// are known strangers: a quick look asks about the others only. (A stranger's
+// pid that changed hands is found at the next full look.)
+func (f *family) look(quick bool) (map[int]uint64, error) {
+	known := map[int]relative{}
+	for _, r := range f.rows {
+		if quick && !f.members[r.id] {
+			known[r.pid] = r
+		}
+	}
+	rows, ok := relatives(known)
 	if !ok {
 		return nil, errors.New("no process list")
 	}
+	f.rows = rows
 	return f.update(rows)
 }
 
@@ -523,7 +540,7 @@ func (f *family) update(rows []relative) (map[int]uint64, error) {
 func (f *family) endGroup(ask time.Duration) {
 	begun, others := time.Now(), map[int]uint64{}
 	for i := 0; i < 4 && !f.blind; i++ { // first of all: a member is best known while its parent lives
-		if _, err := f.look(); err != nil || !f.unseen {
+		if _, err := f.look(i == 0); err != nil || !f.unseen {
 			break
 		}
 	}
@@ -532,7 +549,7 @@ func (f *family) endGroup(ask time.Duration) {
 		f.collect()
 		inside, known := groupMembers(f.me)
 		if !f.blind {
-			if live, err := f.look(); err == nil {
+			if live, err := f.look(false); err == nil {
 				others = map[int]uint64{}
 				for pid, id := range live {
 					if group, err := syscall.Getpgid(pid); err == nil && group != f.me {
