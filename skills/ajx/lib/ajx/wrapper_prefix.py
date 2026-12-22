@@ -11,7 +11,8 @@ from .util import _PLACEHOLDER
 
 SSH = {"ssh", "slogin", "autossh", "rsh", "remsh", "dbclient", "plink"}
 JOINS = SSH | {"watch", "eval"}
-SHELLS = {"sh", "bash", "dash", "zsh", "ksh", "ash", "fish", "su", "runuser", "script"}
+SHELLS = {"sh", "bash", "rbash", "dash", "zsh", "ksh", "mksh", "yash", "ash", "csh", "tcsh", "fish", "nu", "xonsh", "elvish",
+          "pwsh", "su", "runuser", "script"}
 # shortcut: only the first program is looked up. A program further on (`sudo ./my-script`) is trusted to
 # keep its arguments apart too; read each program's own options when that must be told apart.
 APART = {"sudo", "doas", "env", "nice", "ionice", "nohup", "setsid", "stdbuf", "timeout", "gtimeout", "time",
@@ -19,6 +20,11 @@ APART = {"sudo", "doas", "env", "nice", "ionice", "nohup", "setsid", "stdbuf", "
          "chroot", "unshare", "nsenter", "chrt", "taskset", "numactl", "systemd-run", "caffeinate", "arch",
          "strace", "xvfb-run"}
 RIGHT = 'prefix = ["ssh", "user@host", "cd {workspace} &&"]'
+SCRIPT = 'prefix = ["sh", "-c", "cd {workspace} && exec \\"$@\\"", "sh"]'
+_OPTIONS = r"(?: [-+]\w*[oO] \w+| [-+]\S*)*"
+# what follows the last shell's name: it waits for its command (`-lc`, `-c --`), or reads commands from its input (`-s`)
+_AWAITS = re.compile(rf"(?:.* )?-[A-Za-z]*c[A-Za-z]*{_OPTIONS}")
+_READS = re.compile(rf"{_OPTIONS} -[A-Za-z]*s[A-Za-z]*{_OPTIONS}")
 _SPECIAL = re.compile(r"[^\w@%+=:,./ -]")
 
 
@@ -37,7 +43,7 @@ def _name(word):
 
 
 def _words(text):
-    return [w for w in re.split(r"""[\s\0;&|()<>'"`$\\{}]+""", text) if w]
+    return [w for w in re.split(r"""[\s\0;&|()<>'"`$\\{}]+""", text, flags=re.A) if w]
 
 
 def _joins(word):
@@ -55,32 +61,48 @@ def _shell(item):
 class Prefix:
     def __init__(self, conf):
         self.items = [str(p) for p in conf.get("prefix") or []]
-        self.explicit = conf.get("shell_join")
+        self.explicit = None if conf.get("shell_join") is None else bool(conf["shell_join"])
+        self.program = _name((self.items[0].split() or [""])[0]) if self.items else ""   # for messages: nothing after it
         last = self.items[-1].rstrip() if self.items else ""
         found = [_joiners(item, i == 0) for i, item in enumerate(self.items)]
+        if found and found[0]:   # ssh's own options: `-o "ProxyCommand ssh ..."`, `-l ssh`
+            found = [0 if i and self.items[i - 1] in ("-o", "-l") else n for i, n in enumerate(found)]
         self.joiners = sum(found)
         self.at = next((i for i, n in enumerate(found) if n), None)   # the first item that names a joining program
         self.operator = last.endswith(("&&", ";", "||", "|")) and last[-2:-1] != "\\"
-        # the command line of a shell: `sh -c`, `bash -lc`
-        self.shell_c = bool(re.search(r"(?:^|\s)-[A-Za-z]*c$", last)) and any(map(_shell, self.items))
-        self.joins = (bool(self.explicit) if self.explicit is not None else
-                      self.operator or last.endswith("-c") or self.shell_c or self.at == 0)
+        words = [w for item in self.items for w in _words(item)]
+        shell = next((i for i in range(len(words) - 1, -1, -1) if _name(words[i]) in SHELLS), len(words))
+        tail = "".join(" " + w for w in words[shell + 1:])
+        self.awaits = bool(_AWAITS.fullmatch(tail)) and not self.operator
+        self.reads = bool(_READS.fullmatch(tail)) and not self.awaits and not self.operator
+        self.joins = (self.operator or last.endswith("-c") or self.awaits or self.at == 0) if self.explicit is None else (
+            self.explicit or (self.awaits and bool(self.at)))   # false: ssh is only a name, but `sh -c` still takes one line
         # the script of a shell further to the left: `sh -c '... "$@"' sh`
-        self.script = next((i + 1 for i in range(1, len(self.items) - 1)
-                            if re.fullmatch("-[A-Za-z]*c", self.items[i]) and any(map(_shell, self.items[:i]))), None)
+        self.script = None
+        for i in range(1, len(self.items) - 1):
+            if re.fullmatch("-[A-Za-z]*c[A-Za-z]*", self.items[i]) and any(map(_shell, self.items[:i])):
+                self.script = next((k for k in range(i + 1, len(self.items)) if self.items[k][:1] not in ("-", "+")
+                                    and not re.fullmatch(r"[-+]\w*[oO]", self.items[k - 1])), None)
+                break
 
     def problem(self):
         """Why this prefix cannot be used, or ""."""
-        apart = self.explicit is not None and not self.explicit
+        apart = self.explicit is False
+        if self.reads:
+            return ("runner.prefix ends in a shell that reads its commands from standard input, where the task text can be: "
+                    f"it would run as commands. Leave out -s, for example {RIGHT}")
+        if self.script == len(self.items) - 1 and (self.at is None or self.at >= self.script):
+            return ("runner.prefix ends in the script of a shell, which would drop the worker's command. End the script with "
+                    f'exec "$@" and add a name after it, for example {SCRIPT}')
         if self.at == 0 and apart:
-            return (f"runner.shell_join = false cannot be used with {_name(self.items[0])}: it joins its arguments into "
+            return (f"runner.shell_join = false cannot be used with {self.program}: it joins its arguments into "
                     "one line for a shell, so words of the task text could run as commands. Leave shell_join out")
         if self.at is None or self.operator or apart:
             return ""
         if self.joiners > 1:
             return ("runner.prefix hands the worker's command to more than one remote shell, and ajx cannot quote it for "
                     f"all of them. Use one ssh (for a jump host: ssh -J), for example {RIGHT}")
-        if not self.joins:
+        if self.at > 0 and self.explicit is None and (self.awaits or not self.joins):
             name = _name(next(filter(_joins, _words(self.items[self.at]))))
             return (f"ajx cannot tell whether runner.prefix runs {name}, which joins its arguments into one line for a "
                     f"shell, or only names it. Set runner.shell_join = true when it runs {name} (ajx then quotes the "
@@ -89,7 +111,7 @@ class Prefix:
 
     def warning(self):
         """What ajx cannot know about this prefix, or ""."""
-        if not self.items or self.joins:
+        if not self.items or (self.joins and self.explicit is not False):
             return ""
         if self.explicit is not None:
             return "" if self.at is None else (
@@ -101,7 +123,7 @@ class Prefix:
         else:
             known = _name(self.items[0]) in APART and not any(map(_shell, self.items))
         return "" if known else (
-            f"ajx cannot tell whether runner.prefix ({_name(self.items[0])} ...) keeps the worker's arguments apart. If it "
+            f"ajx cannot tell whether runner.prefix ({self.program} ...) keeps the worker's arguments apart. If it "
             "joins them into one line for a shell, words of the task text can run as commands: set runner.shell_join = "
             "true then, or shell_join = false when it keeps them apart")
 
@@ -113,10 +135,16 @@ class Prefix:
         items = list(self.items)
         # From `start` on a shell reads the items as text: there a path is quoted too.
         start = len(items)
-        if self.joins and self.at is not None:
+        if self.awaits and self.explicit is False:
+            pass
+        elif self.joins and self.at is not None:
             start = max(self.at, 1)
         elif self.joins and self.operator:
             start = min(1, len(items) - 1)
+        elif self.joins and self.explicit and not self.awaits:   # which of the items the shell reads is not known
+            for name, value in values.items():
+                if f"{{{name}}}" in "".join(items) and (" " in value or _SPECIAL.search(value)):
+                    raise ValueError(_bad_path(name))
         for i in range(start):
             items[i] = (_fill_shell(items[i], values, False) if i == self.script else
                         _PLACEHOLDER.sub(lambda m: values.get(m[1], m[0]), items[i]))
@@ -125,9 +153,15 @@ class Prefix:
         if not self.joins:
             return items + list(argv)
         line = _line(argv)
-        if self.shell_c and self.at == 0:   # ssh host bash -lc: the remote shell reads the line first, then bash does
+        if self.awaits and self.at is not None and self.explicit is not False:
+            # ssh host bash -lc: the remote shell reads the line first, then bash does
             line = shlex.quote(line)
         return items + [line]
+
+
+def _bad_path(name):
+    return (f"the {name} path has a character that the shell in runner.prefix would read as its own: use a path of letters, "
+            "digits, '-', '_' and '.' (trial.workspace_root)")
 
 
 def _fill_shell(text, values, joined):
@@ -140,8 +174,7 @@ def _fill_shell(text, values, joined):
         if found and found[1] in values:
             value = values[found[1]]
             if (nested and _SPECIAL.search(value)) or any(c in value for c in {"": "", "'": "'", '"': '"$`'}[inside] + "\n!\\"):
-                raise ValueError(f"the {found[1]} path has a character that the shell in runner.prefix would read as its "
-                                 "own: use a path of letters, digits, '-', '_' and '.' (trial.workspace_root)")
+                raise ValueError(_bad_path(found[1]))
             out.append(value if inside else shlex.quote(value))
             i = found.end()
             continue

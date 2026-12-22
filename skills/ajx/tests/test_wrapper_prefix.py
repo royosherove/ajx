@@ -62,12 +62,15 @@ class WrapperPrefixTest(unittest.TestCase):
                 (tmp / "a b").mkdir(exist_ok=True)
                 for prefix, conf in (([str(ssh), "host"], {}), ([str(ssh), "host", "cd {workspace} &&"], {}),
                                      ([str(ssh), "host", "sh", "-c"], {}), ([str(ssh), "host", "env", "A=b"], {}),
+                                     ([str(ssh), "host", "bash", "-c", "--"], {}),
                                      (["env", str(ssh), "host"], {"shell_join": True}),
+                                     (["env", str(ssh), "host", "bash", "-lc"], {"shell_join": True}),
                                      ([shutil.which(shell), "-c"], {"shell_join": True})):
                     for text in [HOSTILE, *([t] for t in HOSTILE if prefix[2:] == [])]:
                         with self.subTest(shell=shell, prefix=prefix[1:], text=text):
                             full = wrap({"prefix": prefix, "workspace": str(tmp / "a b"), **conf}, [str(tool), "-p", *text])
-                            done = subprocess.run(full, cwd=tmp, capture_output=True, timeout=30)
+                            done = subprocess.run(full, cwd=tmp, capture_output=True, timeout=30,
+                                                  input=b"touch RAN\n")   # adapters put the task text here
                             self.assertEqual(done.stdout.decode().split("\0")[:-1], ["-p", *text], done.stderr)
                             self.assertEqual(list(tmp.rglob("RAN")), [])
 
@@ -87,7 +90,7 @@ class WrapperPrefixTest(unittest.TestCase):
             self.assertNotIn("hidden", str(caught.exception))
             self.assertFalse((Path(tmp) / "out").exists())
             load(refused, cleanup_only=True)   # status and cleanup start no worker
-            spec = load('[runner]\ntype = "wrapper"\nprefix = ["my-box", "hidden"]')
+            spec = load('[runner]\ntype = "wrapper"\nprefix = ["my-box hidden", "hidden"]')
             [warning] = specmod.runner_warnings(spec, specmod.run_plan(spec))
             self.assertTrue(warning.startswith("cells a, b: ajx cannot tell"), warning)
             self.assertNotIn("hidden", warning)

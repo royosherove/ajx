@@ -102,7 +102,9 @@ func TestShellThatGetsTheJoinedLineRunsNoText(t *testing.T) {
 			{"prefix": []any{ssh, "host"}},
 			{"prefix": []any{ssh, "host", "cd {workspace} &&"}},
 			{"prefix": []any{ssh, "host", "sh", "-c"}},
+			{"prefix": []any{ssh, "host", "bash", "-c", "--"}},
 			{"prefix": []any{"env", ssh, "host"}, "shell_join": true},
+			{"prefix": []any{"env", ssh, "host", "bash", "-lc"}, "shell_join": true},
 			{"prefix": []any{path, "-c"}},
 		} {
 			full, err := wrapWith(t, conf, workspace, append([]string{tool}, args...))
@@ -111,6 +113,7 @@ func TestShellThatGetsTheJoinedLineRunsNoText(t *testing.T) {
 			}
 			cmd := exec.Command(full[0], full[1:]...)
 			cmd.Dir = tmp
+			cmd.Stdin = strings.NewReader("touch RAN\n") // adapters put the task text here
 			out, err := cmd.Output()
 			if want := strings.Join(args, "\x00") + "\x00"; err != nil || string(out) != want {
 				t.Errorf("%s %q: got %q, %v", shell, conf, out, err)

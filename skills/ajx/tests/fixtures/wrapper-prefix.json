@@ -45,6 +45,19 @@
     {"prefix": ["docker", "exec", "ssh"], "problem": "or shell_join = false when it does not"},
     {"prefix": ["docker", "exec", "ssh"], "shell_join": false, "gets": "words", "warning": "runner.shell_join = false, and"},
     {"prefix": ["vagrant", "ssh", "-c"], "gets": "line"},
+    {"prefix": ["sshpass", "ssh", "host", "bash", "-lc"], "problem": "shell_join = true when it runs ssh"},
+    {"prefix": ["sshpass", "ssh", "host", "bash", "-lc"], "shell_join": true, "gets": "line twice"},
+    {"prefix": ["docker", "exec", "ssh", "sh", "-c"], "shell_join": false, "gets": "line", "warning": "runner.shell_join = false, and"},
+    {"prefix": ["ssh", "host", "bash", "-cl"], "gets": "line twice"},
+    {"prefix": ["ssh", "host", "bash", "-c", "--"], "gets": "line twice"},
+    {"prefix": ["ssh", "host", "bash", "-c", "-eo", "pipefail"], "gets": "line twice"},
+    {"prefix": ["ssh", "host", "tcsh", "-c"], "gets": "line twice"},
+    {"prefix": ["ssh", "host", "su", "-", "x", "-c"], "gets": "line twice"},
+    {"prefix": ["ssh", "host", "bash", "-s"], "problem": "reads its commands from standard input"},
+    {"prefix": ["docker", "exec", "-i", "c", "sh", "-s", "--"], "problem": "reads its commands from standard input"},
+    {"prefix": ["bash", "-c", "cd {workspace};"], "problem": "would drop the worker's command"},
+    {"prefix": ["sh", "-c", "exec \"$@\""], "problem": "would drop the worker's command"},
+    {"prefix": ["ssh", "-o", "ProxyCommand ssh -W %h:%p jump", "-l", "ssh", "host"], "gets": "line"},
 
     {"prefix": ["sh", "-c"], "gets": "line"},
     {"prefix": ["docker", "exec", "c", "bash", "-lc"], "gets": "line"},
@@ -58,6 +71,8 @@
     {"prefix": ["ssh", "host", "bash", "-c", "{workspace}/x.sh;"], "workspace": "/x$(id)", "problem": "workspace path has a character"},
     {"prefix": ["ssh", "host", "cd {workspace} &&"], "workspace": "/x!y", "problem": "workspace path has a character"},
     {"prefix": ["sh", "-c", "cd {workspace} && exec \"$@\"", "sh"], "workspace": "/a b;id", "filled": ["sh", "-c", "cd '/a b;id' && exec \"$@\"", "sh"], "gets": "words"},
+    {"prefix": ["/x/box", "-C", "{workspace}"], "shell_join": true, "workspace": "/a b", "problem": "workspace path has a character"},
+    {"prefix": ["docker", "exec", "-w", "{workspace}", "c", "sh", "-c"], "workspace": "/a b", "filled": ["docker", "exec", "-w", "/a b", "c", "sh", "-c"], "gets": "line"},
     {"prefix": ["docker", "exec", "-w", "{workspace}", "c"], "workspace": "/a b;id", "filled": ["docker", "exec", "-w", "/a b;id", "c"], "gets": "words"}
   ]
 }
