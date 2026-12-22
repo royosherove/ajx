@@ -149,6 +149,14 @@ for the task process, and `state.execute` for its timing, exit and stop reason.
 Do not signal a process based only on a copied or old PID; use AJX's recovery
 commands.
 
+With the legacy `[runner] type = "docker"`, `runner.container.json` holds the
+id of the container AJX created for the worker. It exists only while that
+container does: AJX removes the container by this id when the worker ends, at
+the time limit and on a cancel, then deletes the file. A file that is still
+there after `ajx run` ended means the removal was not confirmed; running the
+same command again retries it. `state.execute.runner_stop` records the last
+result (`confirmed`, the container id, and `status` or `reason`).
+
 ## Locate files and interpret cleanup
 
 `state.json` records original paths under `paths`. A path's role is determined
