@@ -38,7 +38,7 @@ import threading
 import traceback
 from concurrent.futures import ThreadPoolExecutor
 from concurrent.futures import wait as wait_futures
-from contextlib import ExitStack, nullcontext
+from contextlib import ExitStack, contextmanager, nullcontext
 from pathlib import Path
 
 from . import agent_configuration, envcheck, inputfiles, plugins, reporter, render, spec as specmod
@@ -482,6 +482,7 @@ class Run:
     def __init__(self, spec, cell, rep, log):
         self.spec, self.cell, self.rep, self.log = spec, cell, rep, log
         self.run_id = f"{cell['id']}-r{rep}"
+        self._gate = None  # see _answering_a_stop
         self.out_dir = Path(spec["trial"]["output_dir"])
         self.run_dir = self.out_dir / "runs" / self.run_id
         self.run_dir.mkdir(parents=True, exist_ok=True)
@@ -1257,10 +1258,28 @@ class Run:
 
     # ------------------------------------------------------------------ driver
 
+    @contextmanager
+    def _answering_a_stop(self):
+        """While ajx answers a stop, a further one cuts only the clean-up step that runs, and never the removal
+        of the container. Between the steps it is noted, and raised at the end: it must not end the clean-up."""
+        if self._gate is not None:
+            yield
+            return
+        self._gate = []
+        try:
+            with noted_stops(self._gate):
+                yield
+        finally:
+            self._gate = None
+
     def _cleanup_interrupted(self, stage, keep_workspace, prepared=False):
         """Try each cleanup step once; keep failed release recoverable and the interruption intact.
         `prepared`: prepare had finished when the stop came before the worker started, so teardown runs.
         It runs too once a [[setup]] command was started: what setup made must be torn down."""
+        with self._answering_a_stop():
+            self._cleanup_steps(stage, keep_workspace, prepared)
+
+    def _cleanup_steps(self, stage, keep_workspace, prepared):
         cleanup = self.state["interruption_cleanup"] = {"stage": stage, "at": now(), "steps": {}}
 
         def attempt(name, action):
@@ -1268,8 +1287,12 @@ class Run:
             try:
                 if tracked:
                     self.mark(name, "running")
+                if name != "release":  # nothing cuts the removal
+                    self._gate.append(name)
                 action()
+                self._gate.clear()
             except BaseException as exc:
+                self._gate.clear()
                 result = {"status": "error" if isinstance(exc, Exception) else "interrupted",
                           "error": f"{type(exc).__name__}: {exc}"}
                 if name == "release" and self._released():
@@ -1454,6 +1477,14 @@ class Run:
                     self._clean_up_unprepared()
                     break
             except BaseException as exc:
+                self._answer_stop(exc, stage, keep_workspace)
+                raise
+        return self.state
+
+    def _answer_stop(self, stop, stage, keep_workspace):
+        """A stop came during `stage`: record it and clean up. The caller raises `stop`."""
+        try:
+            with self._answering_a_stop():
                 try:
                     if self._in_container():
                         self.runner.hurry()  # someone waits for this run to end
@@ -1473,10 +1504,10 @@ class Run:
                     finally:
                         self._cleanup_interrupted(stage, keep_workspace, prepared=unstarted)
                 except BaseException as cleanup_exc:
-                    exc.add_note(f"AJX interruption cleanup also failed: {type(cleanup_exc).__name__}")
+                    stop.add_note(f"AJX interruption cleanup also failed: {type(cleanup_exc).__name__}")
                 self._log_container()
-                raise
-        return self.state
+        except (KeyboardInterrupt, SystemExit):
+            pass  # a further stop
 
     def _setup_cut(self):
         """A [[setup]] command was started and prepare did not finish."""
@@ -1508,15 +1539,16 @@ class Run:
         try:
             self._safe(stage)
         except BaseException:
-            try:
-                if self._in_container():
-                    self.runner.hurry()
+            with self._answering_a_stop():
                 try:
-                    self.mark(stage, "interrupted", note="cleanup interrupted; a rerun repeats it")
+                    if self._in_container():
+                        self.runner.hurry()
+                    try:
+                        self.mark(stage, "interrupted", note="cleanup interrupted; a rerun repeats it")
+                    finally:
+                        self._cleanup_interrupted(stage, keep_workspace)
                 finally:
-                    self._cleanup_interrupted(stage, keep_workspace)
-            finally:
-                self._log_container()
+                    self._log_container()
             raise
 
     def _remove_owed_container(self, keep_workspace):
