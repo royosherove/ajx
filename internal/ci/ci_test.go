@@ -60,7 +60,8 @@ func fakeRun(attempts map[string]attempt, err error) func(context.Context, util.
 		out := util.S(util.Get(sp, "trial", "output_dir"))
 		if len(attempts) > 0 {
 			// The real read-only preflight needs the contract for later reuse.
-			if e := util.WriteJSON(filepath.Join(out, "matrix-plan.json"), util.M{"task_inputs": runner.TaskInputs(sp)}); e != nil {
+			if e := util.WriteJSON(filepath.Join(out, "matrix-plan.json"), util.M{"task_inputs": runner.TaskInputs(sp),
+				"trial_file": sp["path"], "trial_sha256": sp["sha256"], "task_prompt_sha256": util.Get(sp, "task", "prompt_sha256")}); e != nil {
 				return nil, e
 			}
 		}
@@ -99,8 +100,10 @@ func fakeRun(attempts map[string]attempt, err error) func(context.Context, util.
 func hooks(doctorCode int, run func(context.Context, util.M, runner.MatrixOpts, *runner.MatrixLock) (util.M, error)) Hooks {
 	return Hooks{
 		Validate: func(trial string, cells []string) ([]string, util.M, error) { return []string{"ok"}, util.M{}, nil },
-		Doctor:   func(trial string) (int, []string, error) { return doctorCode, []string{"doctor"}, nil },
-		Run:      run,
+		Doctor: func(trial string) (int, []string, error) {
+			return doctorCode, []string{"go 1.0 (ajx 0.0.0)", "doctor"}, nil
+		},
+		Run: run,
 	}
 }
 

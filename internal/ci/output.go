@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 
+	"github.com/royosherove/ajx/internal/render"
 	"github.com/royosherove/ajx/internal/runner"
 	"github.com/royosherove/ajx/internal/spec"
 	"github.com/royosherove/ajx/internal/util"
@@ -51,6 +52,9 @@ func (s *Session) claimOutput(out string) error {
 	if attempts && !s.o.AllowReuse {
 		return &notFreshError{out}
 	}
+	if found := s.foreignFiles(out); len(found) > 0 {
+		return fmt.Errorf("%w; nothing was started", &render.ForeignError{Paths: found})
+	}
 	s.mu.Lock()
 	if !s.done {
 		// Reuse does not authorize replacing a prior result with an input
@@ -61,6 +65,31 @@ func (s *Session) claimOutput(out string) error {
 	return nil
 }
 
+// foreignFiles are the files this evaluation would replace and ajx did not
+// write: asked once the lock is held, before anything is written or started.
+// A folder under one of ci's own names is left to the write, which cannot
+// replace it and says so.
+func (s *Session) foreignFiles(out string) []string {
+	var found []string
+	for _, f := range []struct {
+		path string
+		own  func([]byte) bool
+	}{{s.paths.result, ownResult}, {s.paths.junit, ownJUnit}, {filepath.Join(out, SummaryFile), ownSummary},
+		{filepath.Join(out, "ci-doctor.txt"), ownDoctor}} {
+		if st, err := os.Lstat(f.path); err == nil && st.IsDir() {
+			continue
+		}
+		if render.Foreign(f.path, f.own) {
+			found = append(found, f.path)
+		}
+	}
+	sp := s.sp
+	if sp == nil { // --output is claimed before the evaluation loads the trial
+		sp, _ = spec.Load(s.o.Trial, spec.LoadOpts{})
+	}
+	return append(found, render.ForeignFiles(out, util.S(util.Get(sp, "task", "prompt_sha256")))...)
+}
+
 func (s *Session) refuseOutput(err error) int {
 	s.mu.Lock()
 	s.suppressWrites = true
@@ -68,10 +97,11 @@ func (s *Session) refuseOutput(err error) int {
 	code, why := ExitInvalid, "invalid_config"
 	var locked *runner.LockedError
 	var used *notFreshError
+	var foreign *render.ForeignError
 	switch {
 	case errors.As(err, &locked):
 		code, why = ExitLocked, "locked"
-	case errors.As(err, &used):
+	case errors.As(err, &used), errors.As(err, &foreign):
 		why = "output_not_fresh"
 	}
 	return s.finish(Inconclusive, code, reason(why, SevInconclusive, err.Error(), nil))
@@ -113,6 +143,11 @@ func (s *Session) checkArtifactPaths() error {
 		{"result", s.paths.result}, {"junit", s.paths.junit},
 		{"doctor", filepath.Join(s.paths.out, "ci-doctor.txt")},
 		{"summary", filepath.Join(s.paths.out, SummaryFile)},
+		{"matrix report", filepath.Join(s.paths.out, "index.html")},
+		{"matrix report", filepath.Join(s.paths.out, "matrix.md")},
+		{"matrix report", filepath.Join(s.paths.out, "matrix.json")},
+		{"matrix plan", filepath.Join(s.paths.out, "matrix-plan.json")},
+		{"saved task prompt", filepath.Join(s.paths.out, "task-prompt.md")},
 	} {
 		if item.path == "" {
 			continue

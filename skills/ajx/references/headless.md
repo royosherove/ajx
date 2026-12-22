@@ -55,7 +55,11 @@ Use a fresh `trial.output_dir` for each new evaluation or product revision.
 It must not be the trial's own folder, and must not hold the task prompt as
 `task-prompt.md`: a run saves its own copy of the prompt under that name. Both are
 refused with exit code 2 before a run writes anything; `ajx ci --output` is held
-to the same rule.
+to the same rule. A run, a report and `ajx ci` also refuse to replace a file that
+AJX did not write, such as another tool's `index.html` or `junit.xml` in a shared
+`reports/` folder: name another folder or file, or move that file away. AJX knows
+its own files by their content, so do not keep notes in them: a new report
+replaces them.
 Reusing a directory resumes its saved attempt and does not rerun completed work.
 Keep the complete output directory as a CI artifact even when execution fails;
 it contains the matrix, per-run reports, traces and cleanup results. If a task

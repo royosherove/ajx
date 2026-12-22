@@ -390,7 +390,7 @@ func (s *Session) run(ctx context.Context) int {
 	}
 	unchecked := err == nil && code == ExitInconclusive // every check doctor made passed, and it could not make them all
 	doctorFile := filepath.Join(out, "ci-doctor.txt")
-	if err := writeArtifact(doctorFile, []byte(strings.Join(dlines, "\n")+"\n"), true); err != nil {
+	if err := writeArtifact(doctorFile, []byte(strings.Join(dlines, "\n")+"\n"), ownDoctor); err != nil {
 		return s.finish(Inconclusive, ExitInconclusive, reason("artifact_write_error", SevInconclusive, err.Error(), nil))
 	}
 	var ready any = err == nil && code == 0
