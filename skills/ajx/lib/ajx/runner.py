@@ -1678,7 +1678,8 @@ def refuse_output(spec, plan=None, doctor=False, piped=False):
     """Raise when `ajx run` would refuse the output folder for what it holds, in the run's own words. It is the
     run's own inspection and writes nothing; doctor and the console ask it for the whole trial before a start.
     Whether another ajx is at work there is lock_problem's answer. Returns the InputCheck.
-    `doctor`: it leaves no note about the file its own output goes to. `piped`: that output goes into a pipe, and
+    `doctor`: like `ajx status` it notes, in a record that is there already, a file that its own output goes to and
+    that the attempts did not know (`2> logs/doctor.err`), and writes nothing else. `piped`: that output goes into a pipe, and
     a new file beside the trial that was written since doctor began is where the pipe leads
     (`ajx doctor trial.toml | tee logs/doctor.txt`). Once it holds the whole answer, the run knows it as doctor's."""
     out = Path(spec["trial"]["output_dir"])
@@ -1711,6 +1712,8 @@ def refuse_output(spec, plan=None, doctor=False, piped=False):
                                     + "; ".join(changed[:6]) + "); use a new trial output directory so the "
                                     "attempts stay comparable, or request only cleanup stages")
     inputs = inputfiles.check(spec, doctor)
+    if doctor and inputs.started and inputs.saved:
+        inputfiles.note_own_files(spec, inputs.saved)
     if piped:
         inputs.changed = [name for name in inputs.changed if name not in inputs.fresh]
     if inputs.changed:

@@ -310,7 +310,7 @@ func TestParityDoctorKnowsWhatChangedSinceTheAttempts(t *testing.T) {
 
 // What doctor says is saved beside the trial, again and again, by `>` and by
 // `| tee`, and the run goes on; a file of the person's stays "changed", also
-// when doctor's words went over it. Neither CLI leaves a note.
+// when doctor's words went over it. The record of what the attempts knew stays.
 func TestParityDoctorSavedBesideTheTrial(t *testing.T) {
 	for _, maker := range []string{"py", "go"} {
 		_, trial, _, _ := rerunFolder(t, maker, "[[preflight]]\nrun = \"true\"\n", "")
@@ -338,8 +338,9 @@ func TestParityDoctorSavedBesideTheTrial(t *testing.T) {
 		if code, said := sh(maker, "AJX run trial.toml --no-synthesis"); code != 0 {
 			t.Fatalf("%s: first run %d\n%s", maker, code, said)
 		}
-		record, _ := os.ReadFile(filepath.Join(out, "input-files.json"))
-		lines = append(lines, "AJX doctor trial.toml > logs/new.txt", "AJX doctor trial.toml | tee logs/new2.txt")
+		record := readJSON(filepath.Join(out, "input-files.json"))
+		lines = append(lines, "AJX doctor trial.toml > logs/new.txt", "AJX doctor trial.toml | tee logs/new2.txt",
+			"{ date; AJX doctor trial.toml 2> logs/new.err; } > logs/new3.txt")
 		for _, which := range []string{"py", "go"} {
 			for _, line := range lines {
 				_, said := sh(which, line)
@@ -359,9 +360,11 @@ func TestParityDoctorSavedBesideTheTrial(t *testing.T) {
 					os.Remove(filepath.Join(dir, line[strings.LastIndex(line, " ")+1:]))
 				}
 			}
-			if after, _ := os.ReadFile(filepath.Join(out, "input-files.json")); string(after) != string(record) {
-				t.Errorf("%s: %s doctor left a note", maker, which)
+			after := readJSON(filepath.Join(out, "input-files.json"))
+			if fmt.Sprint(after["files"]) != fmt.Sprint(record["files"]) || strings.Contains(fmt.Sprint(after["ajx_files"]), "expected.csv") {
+				t.Errorf("%s: %s doctor changed what the attempts knew: %v", maker, which, after["ajx_files"])
 			}
+			os.Remove(filepath.Join(dir, "logs", "new.err"))
 			mine, _ := os.ReadFile(expected)
 			for _, line := range []string{"AJX doctor trial.toml > expected.csv", "AJX doctor trial.toml | tee expected.csv",
 				": > expected.csv; AJX doctor trial.toml | cat"} {
@@ -379,6 +382,9 @@ func TestParityDoctorSavedBesideTheTrial(t *testing.T) {
 					}
 				}
 				put(t, expected, string(mine))
+			}
+			if noted := fmt.Sprint(readJSON(filepath.Join(out, "input-files.json"))["ajx_files"]); strings.Contains(noted, "expected.csv") {
+				t.Errorf("%s: %s doctor took the person's file for its own: %s", maker, which, noted)
 			}
 		}
 	}

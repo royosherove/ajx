@@ -429,9 +429,9 @@ func (c *InputCheck) compareSettings(sp M) {
 // folder. It writes nothing.
 func CheckInputs(sp M) *InputCheck { return checkInputs(sp, false) }
 
-// CheckInputsForDoctor is CheckInputs for a command that leaves no note: the
-// run that comes next compares the file that its output went to. A file that
-// the attempts knew is then a changed one (`ajx doctor t.toml > expected.csv`).
+// CheckInputsForDoctor is CheckInputs for the answer to "would a run refuse
+// this?". A file that the attempts knew and that the command's own output goes
+// to is then a changed one (`ajx doctor t.toml > expected.csv`), never ajx's.
 func CheckInputsForDoctor(sp M) *InputCheck { return checkInputs(sp, true) }
 
 func checkInputs(sp M, doctor bool) *InputCheck {

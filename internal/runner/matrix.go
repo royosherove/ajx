@@ -165,6 +165,7 @@ func inspectMatrix(sp M, o MatrixOpts) (*matrixInspection, error) {
 	if !recovery {
 		if o.doctor {
 			inputs = spec.CheckInputsForDoctor(sp)
+			inputs.NoteSaved(sp)
 		} else {
 			inputs = spec.CheckInputs(sp)
 		}
@@ -225,8 +226,9 @@ func OutputError(sp M) error {
 	return err
 }
 
-// DoctorOutputError is OutputError for doctor, which leaves no note about the
-// file its own output goes to. piped: the output goes into a pipe, and a new
+// DoctorOutputError is OutputError for doctor. Like `ajx status` it notes, in a
+// record that is there already, a file that its own output goes to and that
+// the attempts did not know (`2> logs/doctor.err`), and writes nothing else. piped: the output goes into a pipe, and a new
 // file beside the trial that was written since doctor began is where the pipe
 // leads (`ajx doctor trial.toml | tee logs/doctor.txt`). Once it holds the
 // whole answer, the run knows it as doctor's.

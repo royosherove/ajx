@@ -381,8 +381,8 @@ def _doctor_said(path, info):
 
 def check(spec, doctor=False):
     """Compare today's files with the record in the trial's output folder. Writes nothing.
-    `doctor`: for a command that leaves no note: the run that comes next compares the file that its output went
-    to. A file that the attempts knew is then a changed one (`ajx doctor t.toml > expected.csv`)."""
+    `doctor`: a file that the attempts knew and that the command's own output goes to is a changed one
+    (`ajx doctor t.toml > expected.csv`), never ajx's."""
     out = Path(spec["trial"]["output_dir"])
     c = InputCheck()
     record = _read(out / INPUTS_FILE)
