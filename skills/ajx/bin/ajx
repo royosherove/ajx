@@ -425,8 +425,10 @@ def cmd_doctor(args):
         for key in ("workspace_root", "output_dir"):
             problem = _doctor_directory(str(spec["trial"][key]))
             if not problem and key == "output_dir":
+                problem = runner.lock_problem(spec["trial"][key])
                 try:
-                    runner.refuse_output(spec)
+                    if not problem:
+                        runner.refuse_output(spec)
                 except specmod.SpecError as exc:
                     problem = str(exc)   # the words with which the run would refuse
             if problem:

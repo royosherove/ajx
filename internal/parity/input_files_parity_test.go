@@ -67,6 +67,7 @@ func TestParityChangedInputFiles(t *testing.T) {
 					}
 				}
 			}
+			doctorSaysAsRun(t, base, trial, first+" then "+c.name, "--offline")
 			for _, input := range []string{trial, out} {
 				py, gov := runCLI(t, "py", base, "status", input), runCLI(t, "go", base, "status", input)
 				same(t, first+" status after "+c.name, py, gov, dirs)

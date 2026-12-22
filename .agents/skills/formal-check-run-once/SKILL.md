@@ -22,10 +22,10 @@ coordinator counts only after `RunMatrixLocked` validated its lock.
 
 Yes, when it changes anything listed under `covered` in `record.json`. In short:
 
-- the lock: `AcquireMatrixLock`, `validate`, `Close`, `RunMatrixLocked`,
+- the lock: `AcquireMatrixLock`, `heldBy`, `validate`, `Close`, `RunMatrixLocked`,
   `ValidateMatrixLocked` in `internal/runner/lock.go`; `RunMatrix` in
   `internal/runner/matrix.go`; `claimOutput` in `internal/ci/output.go`;
-  `acquire_lock`, `_lock_record`, `release_lock`, `run_matrix` in
+  `acquire_lock`, `_held_by`, `_lock_record`, `release_lock`, `run_matrix`, `refuse_output` in
   `skills/ajx/lib/ajx/runner.py`
 - resume and skipping: `Run.Go`, `detectInterrupted`, `skip`, `ready`,
   `handleInterrupt` in `internal/runner/driver.go`; `inspectMatrix`; `_go`,
@@ -300,10 +300,10 @@ and `state.json`), apart from the merged steps listed under the table.
 
 | Model actions | Code |
 |---|---|
-| `GoOpen`, `GoFlock`, `GoFstat`, `GoPathStat`, `GoReadOpen`, `GoRead`, `GoTruncate`, `GoWrite`, `GoRecheck` | `internal/runner/lock.go` `AcquireMatrixLock`: `os.OpenFile`, `syscall.Flock`, `f.Stat`, `os.Stat` with `os.SameFile`, `util.ReadMap` (open, then read and the host and pid checks), `f.Truncate`, `f.Write`, the second `os.Stat` with `os.SameFile` |
+| `GoOpen`, `GoFlock`, `GoFstat`, `GoPathStat`, `GoReadOpen`, `GoRead`, `GoTruncate`, `GoWrite`, `GoRecheck` | `internal/runner/lock.go` `AcquireMatrixLock`: `os.OpenFile`, `syscall.Flock`, `f.Stat`, `os.Stat` with `os.SameFile`, `util.ReadMap` (open, then read) and `heldBy` (the host and pid checks), `f.Truncate`, `f.Write`, the second `os.Stat` with `os.SameFile` |
 | `GoValidateStat`, `GoValidateOpen`, `GoValidateRead` | `lock.go` `RunMatrixLocked` calling `MatrixLock.validate` |
 | `GoCloseStat`, `GoCloseOpen`, `GoCloseRead`, `GoCloseRemove`, `GoCloseFile` | `lock.go` `MatrixLock.Close`: `validate`, `os.Remove`, then the deferred `l.file.Close` |
-| `PyOpen`, `PyFlock`, `PyFstat`, `PyPathStat`, `PyReadOpen`, `PyRead`, `PyTruncate`, `PyWrite`, `PyRecheck` | `skills/ajx/lib/ajx/runner.py` `acquire_lock`: `os.open`, `fcntl.flock`, `os.fstat`, `os.stat` with `os.path.samestat`, `_lock_record` (open, then read and the host and pid checks), `os.ftruncate`, `fh.write`, the second `os.path.samestat` |
+| `PyOpen`, `PyFlock`, `PyFstat`, `PyPathStat`, `PyReadOpen`, `PyRead`, `PyTruncate`, `PyWrite`, `PyRecheck` | `skills/ajx/lib/ajx/runner.py` `acquire_lock`: `os.open`, `fcntl.flock`, `os.fstat`, `os.stat` with `os.path.samestat`, `_held_by` with `_lock_record` (open, then read and the host and pid checks), `os.ftruncate`, `fh.write`, the second `os.path.samestat` |
 | `PyReleaseStat`, `PyUnlink`, `PyClose`, `PyExit` | `runner.py` `release_lock`, called from the `finally` of `run_matrix`: `os.path.samestat`, `Path.unlink`, `os.close`; then the process ends |
 | `OldPyRelease` | the `release_lock` of an older ajx: `Path.unlink` with no check. Only the older holder takes this step. |
 | `LoadRun` | `internal/runner/run.go` `loadRun`; `runner.py` `Run.__init__` |

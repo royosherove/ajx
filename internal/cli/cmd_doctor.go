@@ -256,7 +256,11 @@ func doctor(trial string, r *report, offline bool) (int, error) {
 			path := util.S(util.Get(sp, "trial", key))
 			problem := doctorDirectory(path)
 			if problem == "" && key == "output_dir" && !r.ci {
-				if err := runner.OutputError(sp); err != nil {
+				err := runner.LockError(path)
+				if err == nil {
+					err = runner.OutputError(sp)
+				}
+				if err != nil {
 					problem = err.Error() // the words with which the run would refuse
 				}
 			}

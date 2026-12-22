@@ -447,6 +447,11 @@
     },
     {
       "file": "internal/runner/lock.go",
+      "function": "heldBy",
+      "sha256": "0000000000000000000000000000000000000000000000000000000000000000"
+    },
+    {
+      "file": "internal/runner/lock.go",
       "function": "MatrixLock.validate",
       "sha256": "e4c4cbd6610b33c494a38fdfaab5f6a1763d511502652e03ebbcdaf3dabcf65a"
     },
@@ -589,6 +594,11 @@
       "file": "skills/ajx/lib/ajx/runner.py",
       "function": "run_matrix",
       "sha256": "f3a83b4cf5fd804afac49379f1c954aa2ace8f5b2c4a8d4e7a364d605a2d41b9"
+    },
+    {
+      "file": "skills/ajx/lib/ajx/runner.py",
+      "function": "refuse_output",
+      "sha256": "0000000000000000000000000000000000000000000000000000000000000000"
     },
     {
       "file": "skills/ajx/lib/ajx/runner.py",
@@ -809,6 +819,11 @@
       "file": "skills/ajx/lib/ajx/runner.py",
       "function": "_lock_record",
       "sha256": "e4246f806db3d1543098b505ef11742a08aee9d3458c1c8b85891c17d1451b40"
+    },
+    {
+      "file": "skills/ajx/lib/ajx/runner.py",
+      "function": "_held_by",
+      "sha256": "0000000000000000000000000000000000000000000000000000000000000000"
     },
     {
       "file": "internal/runner/lock.go",

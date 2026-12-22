@@ -53,13 +53,9 @@ func AcquireMatrixLock(output string) (*MatrixLock, error) {
 		record := util.ReadMap(path)
 		lockStep("record read")
 		if pinned.Size() > 0 {
-			if util.S(record["host"]) != hostname() {
+			if err := heldBy(path, record); err != nil {
 				f.Close()
-				return nil, &LockedError{fmt.Sprintf("lock held by %s; inspect %s before removing a stale lock", util.S(record["host"]), path)}
-			}
-			if pid := lockPid(record["pid"]); pid != 0 && PidAlive(pid) {
-				f.Close()
-				return nil, &LockedError{fmt.Sprintf("another ajx (pid %d) is running this matrix; stop it or wait", pid)}
+				return nil, err
 			}
 		}
 		l := &MatrixLock{output: output, path: path, token: randHex(), file: f}
@@ -86,6 +82,27 @@ func AcquireMatrixLock(output string) (*MatrixLock, error) {
 		return l, nil
 	}
 	return nil, &LockedError{"matrix lock changed while acquiring ownership; retry"}
+}
+
+// heldBy is why the record in the lock file at path refuses a run; nil: it is stale.
+func heldBy(path string, record M) error {
+	if util.S(record["host"]) != hostname() {
+		return &LockedError{fmt.Sprintf("lock held by %s; inspect %s before removing a stale lock", util.S(record["host"]), path)}
+	}
+	if pid := lockPid(record["pid"]); pid != 0 && PidAlive(pid) {
+		return &LockedError{fmt.Sprintf("another ajx (pid %d) is running this matrix; stop it or wait", pid)}
+	}
+	return nil
+}
+
+// LockError is why a run would refuse output now because another ajx is at
+// work there; nil: it would not. It only reads the lock's record.
+func LockError(output string) error {
+	path := filepath.Join(resolvePath(output), ".lock")
+	if info, err := os.Lstat(path); err != nil || info.Size() == 0 {
+		return nil
+	}
+	return heldBy(path, util.ReadMap(path))
 }
 
 func (l *MatrixLock) validate(output string) error {

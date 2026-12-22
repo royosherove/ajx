@@ -1,6 +1,7 @@
 package parity
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -196,5 +197,100 @@ execute = ["/bin/sh", "-c", "true"]
 				}
 			}
 		}
+	}
+}
+
+// sources is evidence without what Python itself keeps of a plugin it loads.
+func sources(t *testing.T, dir string) string {
+	t.Helper()
+	var kept []string
+	for _, line := range strings.Split(evidence(t, dir), "\n") {
+		if !strings.Contains(line, "__pycache__") {
+			kept = append(kept, line)
+		}
+	}
+	return strings.Join(kept, "\n")
+}
+
+// doctorSaysAsRun checks that in both CLIs doctor is not READY for an output
+// folder that the run refuses, gives the run's reason, and changes no file.
+func doctorSaysAsRun(t *testing.T, base, trial, what string, more ...string) {
+	t.Helper()
+	dir := filepath.Dir(trial)
+	before := sources(t, dir)
+	for _, which := range []string{"py", "go"} {
+		run := runCLI(t, which, base, "run", trial, "--no-synthesis")
+		_, reason, _ := strings.Cut(strings.TrimSpace(run.stderr), ": ")
+		r := runCLI(t, which, base, append([]string{"doctor", trial}, more...)...)
+		if run.code < 2 || reason == "" || r.code != 1 || !strings.Contains(r.stdout, "    FAILED trial.output_dir: "+reason+"\n") ||
+			!strings.Contains(r.stdout, "\nNOT READY") {
+			t.Errorf("%s: %s run exit %d says %q; doctor exit %d\n%s", what, which, run.code, reason, r.code, r.stdout)
+		}
+	}
+	diff(t, what+": files", before, sources(t, dir))
+}
+
+// doctor asks what the run asks of an output folder that holds attempts, and
+// leaves no trace in it or beside the trial.
+func TestParityDoctorKnowsWhatChangedSinceTheAttempts(t *testing.T) {
+	const first, second = "first-value-of-the-setting", "second-value-of-the-setting"
+	for _, maker := range []string{"py", "go"} {
+		base, trial, original, _ := rerunFolder(t, maker, "[trial]\n", "[env]\nFLAG = \""+first+"\"\n[trial]\n",
+			"[[preflight]]\nrun = \"true\"\n", "")
+		dir := filepath.Dir(trial)
+		out := filepath.Join(dir, "out")
+		if _, err := os.Stat(filepath.Join(out, "runs", "demo-r1", "verify.json")); err != nil {
+			t.Fatalf("%s: no first run: %v", maker, err)
+		}
+		ready := func(what string) {
+			t.Helper()
+			before := sources(t, dir)
+			for _, which := range []string{"py", "go"} {
+				for _, args := range [][]string{{"doctor", trial}, {"doctor", trial, "--offline"}} {
+					r := runCLI(t, which, base, args...)
+					if r.code != 0 || strings.Contains(r.stdout, "FAILED") {
+						t.Errorf("%s, %s: %s %v exit %d\n%s", maker, what, which, args, r.code, r.stdout)
+					}
+				}
+			}
+			diff(t, maker+", "+what+": files", before, sources(t, dir))
+		}
+		ready("nothing changed")
+		put(t, trial, strings.Replace(original, "[trial]", "[trial]\nrepetitions = 2", 1))
+		ready("one more attempt")
+
+		put(t, trial, strings.Replace(original, first, second, 1))
+		doctorSaysAsRun(t, base, trial, maker+", an [env] value")
+		for _, which := range []string{"py", "go"} {
+			if r := runCLI(t, which, base, "doctor", trial); strings.Contains(r.stdout+r.stderr, "-value-of-the-setting") {
+				t.Errorf("%s: %s shows an [env] value\n%s", maker, which, r.stdout)
+			}
+		}
+		if err := os.Remove(filepath.Join(dir, ".ajx-console", "settings.key")); err != nil {
+			t.Fatal(err)
+		}
+		doctorSaysAsRun(t, base, trial, maker+", the key is lost")
+		put(t, trial, strings.Replace(original, `human = "unavailable"`, `human = "available"`, 1))
+		doctorSaysAsRun(t, base, trial, maker+", a task input")
+		put(t, trial, original)
+
+		state := filepath.Join(out, "runs", "demo-r1", "state.json")
+		saved, _ := os.ReadFile(state)
+		put(t, state, "null\n")
+		doctorSaysAsRun(t, base, trial, maker+", a damaged state.json")
+		put(t, state, string(saved))
+
+		lock := filepath.Join(out, ".lock")
+		host, _ := os.Hostname()
+		put(t, lock, fmt.Sprintf(`{"pid": %d, "host": %q, "at": "x"}`, os.Getpid(), host))
+		doctorSaysAsRun(t, base, trial, maker+", a run is at work")
+		os.Remove(lock)
+
+		if err := os.Remove(filepath.Join(out, "input-files.json")); err != nil {
+			t.Fatal(err)
+		}
+		ready("a folder of an older ajx")
+		os.RemoveAll(out)
+		ready("a fresh folder")
 	}
 }
