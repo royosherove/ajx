@@ -1913,7 +1913,7 @@ harness = "sleepy"
 func TestParityStatusNamesALeftContainer(t *testing.T) {
 	for name, c := range map[string]struct{ host, cleanup, want, not string }{
 		"report":  {"unix:///var/run/docker.sock", `{"status":"released","confirmed":true}`, "stopped before its report was written; run the trial again", "CLEANUP NOT CONFIRMED"},
-		"left":    {"unix:///var/run/docker.sock", `{"status":"failed","confirmed":false,"error":"x"}`, "remove it with `docker rm -f ajx-box`, or let ajx try again: `ajx run <trial> --runs s-r1 --stages release,archive`", "is removed"},
+		"left":    {"unix:///var/run/docker.sock", `{"status":"failed","confirmed":false,"error":"x"}`, "remove it with `docker rm -f ajx-box`, or let ajx try again: `ajx run <trial> --runs s-r1 --stages release,archive`", "--stages teardown"},
 		"host":    {"unix:///run/my docker.sock", `{"status":"failed","confirmed":false}`, "`docker --host 'unix:///run/my docker.sock' rm -f ajx-box`", "is removed"},
 		"foreign": {"unix:///var/run/docker.sock", `{"status":"failed","confirmed":false,"error":"Container ownership labels do not match; refusing"}`, "does not carry this run's labels", "rm -f"},
 		"gone":    {"unix:///var/run/docker.sock", `{"status":"released","confirmed":true,"teardown_repeatable":false}`, "its container is removed, so the commands that ran in it cannot be repeated", "--stages teardown"},

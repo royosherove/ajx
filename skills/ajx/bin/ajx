@@ -758,7 +758,7 @@ def cmd_status(args):
             if s == "teardown" and v in ("done", "interrupted") and td in TEARDOWN_MARKS:
                 mark = TEARDOWN_MARKS[td]
                 cleanup.append(f"{d.name}: {render.teardown_problem(td, st)}; see {d / 'teardown.json'}")
-                redo = redo or not render.teardown_gone(st)
+                redo = redo or not render.teardown_gone(st) and not render.left_container(st, d.name)  # that line has the command
             marks.append(mark)
             bad += v == "error" or (s == "teardown" and mark in TEARDOWN_MARKS.values())
         # an interruption was cleaned up, and the report still waits for a run

@@ -247,6 +247,7 @@ func readRun(d string) (runRow, []string, error) {
 		row.note = filepath.Base(d) + ": stopped before its report was written; run the trial again to finish it"
 	}
 	if left := render.LeftContainer(row.state, filepath.Base(d)); left != "" {
+		row.redo = false // one advice: this line has the command
 		cleanup = append(cleanup, filepath.Base(d)+": "+left)
 	}
 	verify := util.ReadMap(filepath.Join(d, "verify.json"))
