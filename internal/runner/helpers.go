@@ -72,13 +72,14 @@ func isDir(p string) bool {
 // ---------------------------------------------------------------- probes
 
 // probe runs a version command: first output line (<=160 chars) or nil.
-func probe(argv []string) any {
+func probe(parent context.Context, argv []string) any {
 	if len(argv) == 0 || util.Which(argv[0]) == "" {
 		return nil
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	ctx, cancel := context.WithTimeout(parent, 20*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, argv[0], argv[1:]...)
+	util.OwnGroup(cmd)
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
 	cmd.WaitDelay = 2 * time.Second

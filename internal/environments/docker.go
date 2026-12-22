@@ -96,7 +96,7 @@ func (r *EnvironmentRunner) realDocker(args []string, handle util.M, timeout flo
 	if r.hurried > 0 {
 		timeout = min(timeout, r.hurried)
 	}
-	result, err := runManagement(argv, env, timeout, args[0], r.shielded)
+	result, err := runManagement(r.stop, argv, env, timeout, args[0], r.shielded)
 	if err != nil && r.hurried > 0 && timeout >= r.hurried { // not a command with a shorter limit of its own
 		r.hurried = silentDocker
 	}
@@ -110,8 +110,11 @@ const (
 	silentDocker  = 2
 )
 
-func runManagement(argv []string, env map[string]string, timeout float64, verb string, shielded bool) (DockerResult, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), time.Duration(timeout*float64(time.Second)))
+func runManagement(stop context.Context, argv []string, env map[string]string, timeout float64, verb string, shielded bool) (DockerResult, error) {
+	if stop == nil {
+		stop = context.Background()
+	}
+	ctx, cancel := context.WithTimeout(stop, time.Duration(timeout*float64(time.Second)))
 	defer cancel()
 	cmd := exec.CommandContext(ctx, argv[0], argv[1:]...)
 	cmd.Env = util.EnvList(env)

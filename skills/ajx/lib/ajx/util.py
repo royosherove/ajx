@@ -369,8 +369,9 @@ def noted_stops():
     raise_noted()
 
 
-def run_shell(cmd, cwd, timeout=600, env=None, shell=None):
-    """`/bin/sh -c cmd` (or `<shell> -c cmd`), non-interactive, output tails kept.
+def run_shell(cmd, cwd, timeout=600, env=None, shell=None, keep=8000):
+    """`/bin/sh -c cmd` (or `<shell> -c cmd`), non-interactive, output tails kept: the last `keep`
+    characters of stdout.
 
     The command runs in a session of its own, like the Go CLI's RunShell. At the time limit, or when
     ajx is interrupted, its whole process group is stopped: a pipe, `make`, a script's children and
@@ -383,13 +384,13 @@ def run_shell(cmd, cwd, timeout=600, env=None, shell=None):
     pid, which is the group's id, cannot be reused, so the group signal can only reach this command."""
     with noted_stops() as raise_noted:
         if threading.current_thread() is threading.main_thread():
-            return _run_shell(cmd, cwd, timeout, env, shell, raise_noted)
+            return _run_shell(cmd, cwd, timeout, env, shell, raise_noted, keep)
         # In a pool thread a stop is passed on by request_stop(). A command started after the stop is
         # cleanup (the runner starts nothing else then), so it runs to its end.
-        return _run_shell(cmd, cwd, timeout, env, shell, (lambda: None) if stop_requested() else check_stop)
+        return _run_shell(cmd, cwd, timeout, env, shell, (lambda: None) if stop_requested() else check_stop, keep)
 
 
-def _run_shell(cmd, cwd, timeout, env, shell, check):
+def _run_shell(cmd, cwd, timeout, env, shell, check, keep):
     """`check` raises when ajx was told to stop; nothing else interrupts this."""
     started = now()
     code, timed_out, chunks = None, False, ([], [])
@@ -440,7 +441,7 @@ def _run_shell(cmd, cwd, timeout, env, shell, check):
             if reader.ident:
                 reader.join(1)
     out, err = (_shell_text(b"".join(part), timed_out) for part in chunks)
-    return {"cmd": cmd, "exit_code": code, "timed_out": timed_out, "stdout": out[-8000:],
+    return {"cmd": cmd, "exit_code": code, "timed_out": timed_out, "stdout": out[-keep:],
             "stderr": err[-4000:], "started_at": started, "stopped_at": now()}
 
 

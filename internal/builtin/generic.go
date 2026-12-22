@@ -150,7 +150,7 @@ func (a *InheritAuth) Identity(env map[string]string) (string, bool) {
 			bedrock = true
 		}
 	}
-	if !bedrock || util.Which("aws") == "" {
+	if !bedrock || util.Which("aws") == "" && !a.IdentityDry { // dry: another place answers, with programs of its own
 		return "", false
 	}
 	source := env

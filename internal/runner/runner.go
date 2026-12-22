@@ -78,11 +78,6 @@ var CredentialFiles = []string{"auth.json", ".credentials.json", "credentials.js
 // JourneyUnavailable is the journey provenance when there is nothing to narrate.
 const JourneyUnavailable = "unavailable"
 
-// CacheVars point package managers at the per-run cache when trial.cache = "isolated".
-var CacheVars = []string{"npm_config_cache", "YARN_CACHE_FOLDER", "PNPM_STORE_DIR", "UV_CACHE_DIR",
-	"PIP_CACHE_DIR", "POETRY_CACHE_DIR", "GOCACHE", "GOMODCACHE", "BUN_INSTALL_CACHE_DIR",
-	"DENO_DIR", "NUGET_PACKAGES", "GRADLE_USER_HOME"}
-
 // DefaultProbes are the tool versions recorded for local runs.
 var DefaultProbes = map[string][]string{"python": {"python3", "--version"}, "node": {"node", "--version"},
 	"npm": {"npm", "--version"}, "uv": {"uv", "--version"}, "git": {"git", "--version"},

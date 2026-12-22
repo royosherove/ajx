@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"fmt"
-	"os"
 	"os/exec"
 	"strings"
 	"syscall"
@@ -24,6 +23,10 @@ type CommandProbe struct {
 	Output   string `json:"output"`
 	Error    string `json:"error,omitempty"`
 }
+
+// NoProgram starts the Error of a probe whose program is not on the PATH, so
+// that nothing was asked.
+const NoProgram = "executable not found: "
 
 // Failure describes process failure without interpreting output as a status.
 func (p CommandProbe) Failure() string {
@@ -55,31 +58,28 @@ func (b *probeBuffer) Write(p []byte) (int, error) {
 }
 
 // probeCommand is headless and bounded, including when descendants retain
-// stdout after the initial process exits.
-func probeCommand(argv []string, timeout time.Duration, env map[string]string) CommandProbe {
+// stdout after the initial process exits. A cancelled ctx (nil: none) ends the
+// program and its children at once.
+func probeCommand(ctx context.Context, argv []string, timeout time.Duration, env map[string]string) CommandProbe {
 	if len(argv) == 0 {
 		return CommandProbe{}
 	}
 	p := CommandProbe{Checked: true}
-	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	binary := util.WhichIn(argv[0], env)
 	if binary == "" {
-		p.Error = "executable not found: " + argv[0]
+		p.Error = NoProgram + argv[0]
 		return p
 	}
 	cmd := exec.CommandContext(ctx, binary, argv[1:]...)
 	if env != nil {
 		cmd.Env = util.EnvList(env)
 	}
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-	cmd.Cancel = func() error {
-		err := syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
-		if err == syscall.ESRCH {
-			return os.ErrProcessDone
-		}
-		return err
-	}
+	util.OwnGroup(cmd)
 	cmd.WaitDelay = 250 * time.Millisecond
 	var stdout, stderr probeBuffer
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
@@ -112,7 +112,7 @@ func ProbeHarnessVersion(h Harness) CommandProbe {
 	if len(h.Base().VersionArgv) == 0 {
 		return CommandProbe{Output: h.Version()}
 	}
-	p := probeCommand(h.Base().VersionArgv, 20*time.Second, nil)
+	p := probeCommand(h.Base().Stop, h.Base().VersionArgv, 20*time.Second, nil)
 	p.Output = util.Clip(strings.SplitN(p.Output, "\n", 2)[0], 120)
 	return p
 }
@@ -132,4 +132,14 @@ func ProbeAuthIdentity(a Auth, env map[string]string) CommandProbe {
 		return p
 	}
 	return CommandProbe{Output: text}
+}
+
+// AsksIdentity reports whether Identity(env) would run an identity command,
+// and runs none: for a sign-in that can only be asked somewhere else.
+func AsksIdentity(a Auth, env map[string]string) bool {
+	b := a.Base()
+	b.identityProbe, b.IdentityDry = nil, true
+	defer func() { b.identityProbe, b.IdentityDry = nil, false }()
+	a.Identity(env)
+	return b.identityProbe != nil
 }

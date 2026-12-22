@@ -612,6 +612,9 @@ def readiness(trial, current_plan=None):
 _PROBLEM = re.compile(r"NOT READY|FAILED|PROBLEMS|WARNING|trial file error|error:", re.IGNORECASE)
 
 
+DOCTOR_UNCHECKED = 4  # `ajx doctor`: no check failed, and it could not make them all
+
+
 def check(trial, actor="user"):
     """`ajx validate` then `ajx doctor`, recorded for the plan they checked."""
     trial = trial_file(trial)
@@ -619,21 +622,25 @@ def check(trial, actor="user"):
     plan = plan_sha(trial, spec)
     _write_private(_readiness_path(trial), {"status": "checking", "plan": plan, "started_at": now(), "pid": os.getpid()})
     record(trial, actor, "check_started", plan=plan[:12])
-    steps, ok = [], True
+    steps, ok, unchecked = [], True, False
     for name, timeout in (("validate", 120), ("doctor", 300)):
         res = _run_cli([name, str(trial)], timeout, trial.parent)
         steps.append({"name": name, **res})
-        if res["exit_code"] != 0:
+        if name == "doctor" and res["exit_code"] == DOCTOR_UNCHECKED:
+            unchecked = True
+        elif res["exit_code"] != 0:
             ok = False
             break
     lines = [line.strip() for s in steps for line in s["output"].splitlines()]
-    warnings = [line[len("WARNING "):] for line in lines if line.startswith("WARNING ")][:12]
+    warnings = [line[len("WARNING "):] for line in lines if line.startswith("WARNING ")]
+    warnings = sorted(warnings, key=lambda w: not w.startswith("NOT CHECKED "))[:12]  # those first: a start hangs on them
     problems = [line for line in lines if _PROBLEM.search(line) and not line.startswith("WARNING ")][:12]
     account = bool(spec and (spec["task"].get("identity_cmd") or spec["preflight"]))
     result = {"status": "ready" if ok else "not_ready", "plan": plan, "checked_at": now(), "steps": steps,
-              "problems": problems, "warnings": warnings, "needs_ack": bool(warnings) and account}
+              "problems": problems, "warnings": warnings, "needs_ack": bool(warnings) and (account or unchecked),
+              "unchecked": unchecked}
     _write_private(_readiness_path(trial), result)
-    record(trial, actor, "checked", plan=plan[:12], status=result["status"])
+    record(trial, actor, "checked", plan=plan[:12], status=result["status"], **({"unchecked": True} if unchecked else {}))
     return result
 
 
@@ -1356,7 +1363,7 @@ def describe(e):
     if k in labels:
         return labels[k]
     if k == "checked":
-        return "Readiness: " + ("ready" if e.get("status") == "ready" else "not ready")
+        return "Readiness: " + ("not ready" if e.get("status") != "ready" else "not fully checked" if e.get("unchecked") else "ready")
     if k == "start_blocked":
         return f"Did not start: {e.get('reason')}"
     if k == "settings_changed":
@@ -1571,7 +1578,8 @@ def since(trial, cursor=0, touch=True):
         "readiness": {"status": snap["readiness"].get("status"), "current": snap["readiness"].get("current"),
                       "problems": snap["readiness"].get("problems") or [],
                       "warnings": snap["readiness"].get("warnings") or [],
-                      "warnings_need_acceptance": bool(snap["readiness"].get("needs_ack"))},
+                      "warnings_need_acceptance": bool(snap["readiness"].get("needs_ack")),
+                      "unchecked": bool(snap["readiness"].get("unchecked"))},
         "process": {k: snap["process"].get(k) for k in ("state", "job", "pid", "since", "by", "command", "stale_lock")},
         "output": {k: snap["output"][k] for k in ("dir", "started", "planned", "complete", "blocker", "blocker_kind",
                                                    "index", "pending_reports", "unstarted")},
@@ -1688,8 +1696,10 @@ def start(trial, *, actor, via, plan=None, quote=None, accept_warnings=False, ag
         if ready.get("status") != "ready":
             raise ConsoleError("not ready; the readiness check lists what to fix")
         if ready.get("needs_ack") and ready.get("warnings") and not accept_warnings:
-            raise ConsoleError("the readiness check passed with warnings that need your acceptance before this task "
-                               "acts in an account: " + " | ".join(_clip(w, 200) for w in ready["warnings"][:3]))
+            raise ConsoleError(("the readiness check could not check everything; what is open needs your acceptance before "
+                                "this task starts: " if ready.get("unchecked") else
+                                "the readiness check passed with warnings that need your acceptance before this task "
+                                "acts in an account: ") + " | ".join(_clip(w, 200) for w in ready["warnings"][:3]))
         if plan_sha(trial, load(trial)[0]) != current:
             raise Conflict("the plan changed during the readiness check; review it and start again")
         entries, _ = read_entries(trial)
