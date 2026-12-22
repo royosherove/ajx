@@ -2377,7 +2377,7 @@ class App:
         self.children[proc.pid] = proc
 
         def reap():
-            code = proc.wait()
+            code = worker_owner.collect(proc)
             finish_job(self.trial, entry["n"], proc.pid, code, entry.get("job"))
             self.children.pop(proc.pid, None)
         threading.Thread(target=reap, daemon=True).start()

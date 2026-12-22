@@ -6,6 +6,7 @@ call and refuses it; when a test reached an agent's stand-in the run ends as a f
 needs such a program brings a fake of its own, ahead on PATH. Import it in every test module."""
 
 import atexit
+import faulthandler
 import os
 import shutil
 import sys
@@ -131,3 +132,7 @@ def install():
 
 
 FOLDER = install()
+# CI sets it a little under the job's own limit: a test that hangs then names itself with a stack of every
+# thread. The job's limit would end it without a word.
+if os.environ.get("AJX_TEST_LIMIT_SECONDS"):
+    faulthandler.dump_traceback_later(float(os.environ["AJX_TEST_LIMIT_SECONDS"]), exit=True)

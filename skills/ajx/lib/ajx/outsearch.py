@@ -137,11 +137,12 @@ class OutputSearch:
         return self
 
     def __exit__(self, *_):
+        from .worker_owner import collect
         self.closed = True
         if self.child is not None:
             self.child.kill()
             with self.busy:  # a feed that was waiting for the child has ended with it
-                self.child.wait()
+                collect(self.child)
                 self.child.stdout.close()
                 try:
                     self.child.stdin.close()

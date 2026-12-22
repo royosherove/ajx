@@ -20,7 +20,7 @@ from unittest import mock
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import _guard  # noqa: E402,F401
 
-from ajx import util  # noqa: E402
+from ajx import environments, outsearch, util, worker_owner  # noqa: E402
 from ajx.util import run_streaming  # noqa: E402
 
 AJX = Path(__file__).resolve().parents[1] / "bin" / "ajx"
@@ -297,6 +297,36 @@ class StreamingNeverWaitsForEverTest(unittest.TestCase):
     def test_a_last_line_without_an_end_is_recorded_while_a_child_holds_the_output(self):
         self.stream("holder-no-end", timeout=300, grace=0.3, reap_after_exit=False)
         self.assertEqual(self.lines(), ["one", "no end"])
+
+
+class LostWakeUpTest(unittest.TestCase):
+    """macOS can leave a wait without a limit asleep although the child has ended. ajx must not start one."""
+
+    def setUp(self):
+        real = os.waitpid
+
+        def waitpid(pid, flags):
+            self.assertTrue(flags & os.WNOHANG, "a wait without a limit")
+            return real(pid, flags)
+
+        self.enterContext(mock.patch.object(os, "waitpid", waitpid))
+
+    def test_a_command_of_an_environment_at_its_time_limit(self):
+        self.assertTrue(environments._tail_process(["/bin/sh", "-c", "sleep 60"], "/", 0.3, dict(os.environ))["timed_out"])
+
+    def test_a_search_that_is_given_up(self):
+        with outsearch.OutputSearch("(a+)+b", 1) as search:
+            search.feed(b"a" * 9000)
+        self.assertIsNotNone(search.child.returncode)
+
+    def test_a_worker_and_its_owner(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            record = Path(tmp) / "execute.process.json"
+            done = run_streaming(["/bin/sh", "-c", "true"], tmp, Path(tmp) / "out", Path(tmp) / "err", 30, record=record)
+            self.assertEqual(done["exit_code"], 0)
+            with mock.patch.object(subprocess.Popen, "poll", lambda _: None):  # the owner ends just after that look
+                worker_owner.stop_recorded(record)
+            self.assertTrue(json.loads(record.read_text())["stopped"])
 
 
 class LateLimitTest(unittest.TestCase):

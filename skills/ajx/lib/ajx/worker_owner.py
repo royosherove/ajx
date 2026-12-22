@@ -66,6 +66,16 @@ def _write_json(path, value):
         raise
 
 
+def collect(process):
+    """Wait for a child to end and return its exit code. Asked again and again, never one wait without a limit:
+    on macOS such a wait can sleep on although the child has ended, and ajx would hang for ever."""
+    while True:
+        try:
+            return process.wait(timeout=1)
+        except subprocess.TimeoutExpired:
+            pass
+
+
 def _stamp():
     return time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime(now := time.time())) + f".{int(now * 1000) % 1000:03d}Z"
 
@@ -103,7 +113,7 @@ def _ps_table():
         out = ps.communicate(timeout=5)[0].decode("utf-8", "replace")
     except BaseException:
         ps.kill()
-        ps.wait()
+        collect(ps)
         raise
     if ps.returncode:
         raise OSError("ps failed")
@@ -769,7 +779,7 @@ def stop_recorded(path, ask=ASK_SECONDS):
             _write_json(path, record)
             if own:
                 del _OWNERS[record["socket"]]
-                own.process.wait()  # its group has no live member: this only collects it
+                collect(own.process)  # its group has no live member: this only collects it
                 own.close()
             if reached or ended:
                 _remove_control(record)
