@@ -1272,6 +1272,9 @@ func describe(e M) string {
 	}
 	switch k {
 	case "checked":
+		if e["status"] == "ready" && util.Truthy(e["unchecked"]) {
+			return "Readiness: not fully checked"
+		}
 		if e["status"] == "ready" {
 			return "Readiness: ready"
 		}

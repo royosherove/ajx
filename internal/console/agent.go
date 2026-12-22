@@ -188,7 +188,7 @@ func Since(trial string, cursor int, touch bool) (M, error) {
 		"plan": M{"sha": short, "complete": plan["complete"], "approval": plan["approval"],
 			"ready_to_start": plan["ready_to_start"], "not_ready": plan["not_ready"]},
 		"readiness": M{"status": ready["status"], "current": ready["current"], "problems": problems, "warnings": warnings,
-			"warnings_need_acceptance": util.Truthy(ready["needs_ack"])},
+			"warnings_need_acceptance": util.Truthy(ready["needs_ack"]), "unchecked": util.Truthy(ready["unchecked"])},
 		"process": pick(process, "state", "job", "pid", "since", "by", "command", "stale_lock"),
 		"output": pick(output, "dir", "started", "planned", "complete", "blocker", "blocker_kind", "index",
 			"pending_reports", "unstarted"),

@@ -2,6 +2,7 @@ package environments
 
 import (
 	"bytes"
+	"context"
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
@@ -52,6 +53,7 @@ type EnvironmentRunner struct {
 	coordinatorPath   string
 
 	docker   DockerFunc
+	stop     context.Context // Doctor's: a stop ends the docker client it waits for (nil: only the time limit)
 	reportFn func(ctx *plugin.Ctx, handle util.M, fresh bool) (util.M, error)
 }
 
@@ -1924,6 +1926,10 @@ func (r *EnvironmentRunner) Doctor(ctx *plugin.Ctx) util.M {
 		report["platform"] = localPlatform()
 		report["mount_probe"] = util.M{"status": "skipped", "reason": "the local backend has no container bind mounts"}
 		return report
+	}
+	if ctx != nil {
+		r.stop = ctx.Go
+		defer func() { r.stop = nil }()
 	}
 	image, err := r.inspectImage(nil)
 	var daemon util.M

@@ -33,7 +33,6 @@ import shutil
 import signal
 import socket
 import stat
-import subprocess
 import tempfile
 import threading
 import traceback
@@ -44,6 +43,7 @@ from pathlib import Path
 
 from . import agent_configuration, envcheck, plugins, reporter, render, spec as specmod
 from .evidence import assign_ids, build_digest, isolation_scan, measure_run
+from .base import probe_command
 from .util import (check_stop, clear_stop, context_shell, kill_group, noted_stops, now, read_json, request_stop,
                    run_shell, sha256_bytes, skill_fingerprint, stop_requested, stop_waits, write_json)
 
@@ -246,10 +246,6 @@ def release_lock(path):
     finally:
         os.close(fd)  # the kernel lock ends here, after the unlink
 
-CACHE_VARS = ("npm_config_cache", "YARN_CACHE_FOLDER", "PNPM_STORE_DIR", "UV_CACHE_DIR",
-              "PIP_CACHE_DIR", "POETRY_CACHE_DIR", "GOCACHE", "GOMODCACHE", "BUN_INSTALL_CACHE_DIR",
-              "DENO_DIR", "NUGET_PACKAGES", "GRADLE_USER_HOME")
-
 DEFAULT_PROBES = {"python": ["python3", "--version"], "node": ["node", "--version"],
                   "npm": ["npm", "--version"], "uv": ["uv", "--version"], "git": ["git", "--version"],
                   "docker": ["docker", "--version"]}
@@ -286,8 +282,7 @@ def _probe(argv):
     if not argv or not shutil.which(argv[0]):
         return None
     try:
-        out = subprocess.run(argv, capture_output=True, text=True, timeout=20)
-        text = (out.stdout or out.stderr).strip()
+        text = probe_command(argv, 20)["output"]
         return text.splitlines()[0][:160] if text else None
     except Exception:  # noqa: BLE001
         return None
@@ -536,7 +531,7 @@ class Run:
             env.update(specmod.SHELL_STARTUP_SKIP_ENV, ZDOTDIR=str(quiet))
             unset += list(specmod.SHELL_STARTUP_DROP)
         if self.spec["trial"]["cache"] == "isolated" and paths.get("cache_dir"):
-            env.update({v: str(Path(paths["cache_dir"]) / v.lower()) for v in CACHE_VARS})
+            env.update({v: str(Path(paths["cache_dir"]) / v.lower()) for v in specmod.CACHE_VARS})
         workspace = archived.get("workspace") or paths.get("workspace") or str(self.run_dir / "workspace")
         config_dir = archived.get("config_dir") or paths.get("config_dir", "")
         ctx = {

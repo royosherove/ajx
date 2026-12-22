@@ -379,6 +379,70 @@ func PlaceholderCtx(sp, cell M, auth plugin.Auth, runner plugin.Runner, tmp stri
 	}
 }
 
+// EnvironmentCtx is PlaceholderCtx for a cell with an environment profile: the
+// environment that prepare gives the cell, in fresh folders under tmp. Cells
+// with the same profile, auth and variables share them.
+func EnvironmentCtx(sp, cell M, auth plugin.Auth, runner plugin.ManagedRunner, tmp string) (*plugin.Ctx, error) {
+	tmp, err := filepath.EvalSymlinks(tmp) // an environment refuses a linked path, as in a run
+	if err != nil {
+		return nil, err
+	}
+	ctx := PlaceholderCtx(sp, cell, auth, runner, tmp)
+	key := []string{util.Str(cell["environment"]), auth.Base().Profile, util.Str(cell["harness"])}
+	base := filepath.Join(tmp, "environment-"+util.Sha256Bytes([]byte(util.PyJSON(M{"cell": key, "env": util.AnyMap(ctx.Env)})))[:16])
+	ctx.RunDir, ctx.HomeDir = filepath.Join(base, "run"), filepath.Join(base, "home")
+	ctx.ConfigDir, ctx.CacheDir = filepath.Join(base, "config"), filepath.Join(base, "cache")
+	for _, dir := range []string{ctx.RunDir, ctx.HomeDir, ctx.ConfigDir, ctx.CacheDir} {
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			return nil, err
+		}
+	}
+	if len(util.List(sp["preflight"])) > 0 { // its own copy of the fixture: what one cell's preflight leaves is not another's
+		ctx.Workspace = filepath.Join(base, "workspace")
+		if _, err := os.Stat(ctx.Workspace); err != nil {
+			if _, err := ScratchWorkspace(sp, base); err != nil {
+				return nil, err
+			}
+		}
+	}
+	ctx.EnvironmentProfile = spec.EnvironmentFor(sp, cell)
+	ctx.Cell = util.Copy(cell)
+	delete(ctx.Cell, "agent_configuration") // prepare installs it; the sign-in does not depend on it
+	if util.S(util.Get(sp, "trial", "cache")) == "isolated" {
+		for _, v := range spec.CacheVars {
+			ctx.Env[v] = filepath.Join(ctx.CacheDir, strings.ToLower(v))
+		}
+	}
+	declared, hasPath := ctx.Env["PATH"]
+	folders := []string{filepath.Join(ctx.HomeDir, ".local", "bin")}
+	own := map[string]string{}
+	if checked, ok := runner.(interface {
+		EnvironmentEnvChecked(*plugin.Ctx) (map[string]string, error)
+	}); ok {
+		if own, err = checked.EnvironmentEnvChecked(ctx); err != nil {
+			return nil, err // for example a TMPDIR in a system folder
+		}
+	} else {
+		own = runner.EnvironmentEnv(ctx)
+	}
+	for k, v := range own {
+		ctx.Env[k] = v
+		if k != "PATH" {
+			folders = append(folders, v)
+		}
+	}
+	for _, dir := range folders { // prepare makes them too
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			return nil, err
+		}
+	}
+	if hasPath {
+		ctx.Env["PATH"] = declared
+	}
+	ctx.CheckEnv = util.MergeEnv(ctx.Env, CheckVars(sp, "doctor"))
+	return ctx, nil
+}
+
 func cleanEnv(h plugin.Harness, ctx *plugin.Ctx) (extra map[string]string, errs []string) {
 	defer func() {
 		if r := recover(); r != nil {
@@ -488,6 +552,7 @@ func ShellEnv(ctx context.Context, shell string, env map[string]string, cwd stri
 	for _, dump := range dumpers {
 		cctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 		cmd := exec.CommandContext(cctx, path, "-c", "printf %s "+envMark+"; exec "+dump)
+		util.OwnGroup(cmd) // a startup file can start programs of its own
 		cmd.Args[0] = shell
 		cmd.Dir = cwd
 		cmd.Env = util.EnvList(env)
