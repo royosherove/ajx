@@ -37,6 +37,7 @@ class FixtureCopyTests(unittest.TestCase):
         self.repo = Path(tmp.name).resolve() / "repo"
         self.trial = self.repo / "trials" / "x" / "trial.toml"
         for name, text in {"src/a.txt": "a\n", "ajx-reports/mine.txt": "mine\n", "src/runs/mine.txt": "mine\n",
+                           "trials/x/plugins/__pycache__/p.pyc": "cache\n",
                            "trials/x/.ajx-console/server.json": "{}\n", "trials/x/task-prompt.md": "x\n"}.items():
             (self.repo / name).parent.mkdir(parents=True, exist_ok=True)
             (self.repo / name).write_text(text)
