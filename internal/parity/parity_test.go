@@ -2077,6 +2077,44 @@ harness = "a"
 	}
 }
 
+// TestParityServerAfterACutTeardown: teardown was interrupted before it ended what the worker left. A
+// rerun does not repeat that teardown, so it must end the server itself, whatever stage it is asked for.
+func TestParityServerAfterACutTeardown(t *testing.T) {
+	for _, which := range []string{"py", "go"} {
+		dir := t.TempDir()
+		pidFile := filepath.Join(dir, "pids")
+		os.WriteFile(filepath.Join(dir, "task-prompt.md"), []byte("x\n"), 0o644)
+		os.WriteFile(filepath.Join(dir, "trial.toml"), []byte(`[trial]
+id = "t"
+product = "p"
+workspace_root = "`+filepath.Join(dir, "ws")+`"
+[task]
+prompt_file = "task-prompt.md"
+[adapters.a]
+execute = ["/bin/sh", "-c", "sleep 600 & echo $! >> `+pidFile+`"]
+[[cells]]
+id = "s"
+harness = "a"
+`), 0o644)
+		cmd, stderr := startRun(t, which, dir, "--stages", "prepare,execute")
+		endsWithin(t, cmd, 60*time.Second, which)
+		path := filepath.Join(dir, "ajx-reports", "p", "t", "runs", "s-r1", "state.json")
+		state := readJSON(path)
+		stages, _ := state["stages"].(map[string]any)
+		if stages == nil || len(pidsIn(pidFile)) != 1 {
+			t.Fatalf("%s: %v\n%s", which, state, stderr.String())
+		}
+		stages["teardown"] = map[string]any{"status": "interrupted", "at": "2026-01-01T00:00:00.000Z"}
+		data, _ := json.Marshal(state)
+		os.WriteFile(path, data, 0o644)
+		cmd, stderr = startRun(t, which, dir, "--stages", "render")
+		endsWithin(t, cmd, 60*time.Second, which)
+		if left := stillRunning(t, pidsIn(pidFile)); len(left) != 0 {
+			t.Errorf("%s: the server is left: %v\n%s", which, left, stderr.String())
+		}
+	}
+}
+
 // TestParityInterrupt stops a sleeping worker with SIGTERM, and with SIGINT
 // from a launcher that left SIGINT ignored (a background job of a
 // non-interactive shell): both CLIs must stop the worker, tear down and exit
