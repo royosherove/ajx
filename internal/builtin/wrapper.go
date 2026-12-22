@@ -1,0 +1,308 @@
+package builtin
+
+import (
+	"errors"
+	"fmt"
+	"regexp"
+	"strings"
+
+	"github.com/royosherove/ajx/internal/plugin"
+	"github.com/royosherove/ajx/internal/util"
+)
+
+// How [runner] type = "wrapper" puts the worker's command behind its prefix
+// (Python: lib/ajx/wrapper_prefix.py).
+//
+// Some programs keep their arguments apart (sudo, docker exec): they get the
+// worker's words as they are. ssh joins its arguments with spaces and hands
+// the line to a shell on the other side: it gets one quoted line, so nothing
+// in the task text, an argument or a path is read as a command there.
+
+func wordSet(words string) map[string]bool {
+	set := map[string]bool{}
+	for _, w := range strings.Fields(words) {
+		set[w] = true
+	}
+	return set
+}
+
+const rightPrefix = `prefix = ["ssh", "user@host", "cd {workspace} &&"]`
+
+var (
+	sshPrograms = wordSet("ssh slogin autossh rsh remsh dbclient plink")
+	joinsArgs   = wordSet("ssh slogin autossh rsh remsh dbclient plink watch eval")
+	shellNames  = wordSet("sh bash dash zsh ksh ash fish su runuser script")
+	// shortcut: only the first program is looked up. A program further on
+	// (`sudo ./my-script`) is trusted to keep its arguments apart too; read
+	// each program's own options when that must be told apart.
+	keepsApart = wordSet("sudo doas env nice ionice nohup setsid stdbuf timeout gtimeout time docker podman nerdctl " +
+		"kubectl oc devcontainer firejail bwrap sandbox-exec chroot unshare nsenter chrt taskset numactl systemd-run " +
+		"caffeinate arch strace xvfb-run")
+
+	shellBreaks   = regexp.MustCompile("[\\s\\x00;&|()<>'\"`$\\\\{}]+")
+	commandFlag   = regexp.MustCompile(`^-[A-Za-z]*c$`)
+	endsInFlag    = regexp.MustCompile(`(?:^|\s)-[A-Za-z]*c$`)
+	prefixValue   = regexp.MustCompile(`^\{([a-z_]+)\}`)
+	specialInPath = regexp.MustCompile(`[^\p{L}\p{N}_@%+=:,./ -]`)
+)
+
+// joinedLine is argv as one line for a shell ajx does not know. Between
+// single quotes csh still reads a line end and `!`, and fish a backslash: a
+// line with one of them goes as printf text without any, for sh to put back.
+func joinedLine(argv []string) string {
+	line := util.ShellJoin(argv)
+	if !strings.ContainsAny(line, "\n!\\") {
+		return line
+	}
+	var text strings.Builder
+	for i := 0; i < len(line); i++ {
+		switch c := line[i]; {
+		case strings.IndexByte("\n!\\'\"$`", c) >= 0:
+			fmt.Fprintf(&text, `\%03o`, c)
+		case c == '%':
+			text.WriteString("%%")
+		default:
+			text.WriteByte(c)
+		}
+	}
+	return `sh -c 'eval "exec $(printf "` + text.String() + `")"'`
+}
+
+func programName(word string) string { return word[strings.LastIndexByte(word, '/')+1:] }
+
+func shellWords(text string) []string {
+	var out []string
+	for _, w := range shellBreaks.Split(text, -1) {
+		if w != "" {
+			out = append(out, w)
+		}
+	}
+	return out
+}
+
+func isJoiner(word string) bool {
+	return joinsArgs[word] || (sshPrograms[programName(word)] && !strings.ContainsAny(word, ":=@"))
+}
+
+func countJoiners(words []string) (n int) {
+	for _, w := range words {
+		if isJoiner(w) {
+			n++
+		}
+	}
+	return n
+}
+
+func namesShell(items ...string) bool {
+	for _, item := range items {
+		for _, w := range shellWords(item) {
+			if shellNames[programName(w)] {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// WrapperPrefix is a parsed [runner] prefix.
+type WrapperPrefix struct {
+	items    []string
+	explicit *bool // shell_join, when set
+	joiners  int
+	at       int  // the first item that names a joining program, or -1
+	operator bool // ends in a shell operator
+	shellC   bool // ends in the command line of a shell: `sh -c`, `bash -lc`
+	joins    bool
+	script   int // the script of a shell further to the left (`sh -c '... "$@"' sh`), or -1
+}
+
+// WrapperPrefixOf is the prefix of a built-in wrapper runner, else nil.
+func WrapperPrefixOf(r plugin.Runner) *WrapperPrefix {
+	if w, ok := r.(*WrapperRunner); ok {
+		return w.prefix()
+	}
+	return nil
+}
+
+func (r *WrapperRunner) prefix() *WrapperPrefix {
+	p := &WrapperPrefix{items: util.Strings(r.Conf["prefix"]), at: -1, script: -1}
+	if v, ok := r.Conf["shell_join"]; ok && v != nil {
+		set := util.Truthy(v)
+		p.explicit = &set
+	}
+	last := ""
+	for i, item := range p.items {
+		n := countJoiners(shellWords(item))
+		if i == 0 {
+			n = 0
+			if joinsArgs[programName(item)] {
+				n = 1
+			}
+		}
+		if n > 0 && p.at < 0 {
+			p.at = i
+		}
+		p.joiners += n
+		last = pyRStrip(item)
+	}
+	for _, op := range []string{"&&", ";", "||", "|"} {
+		if strings.HasSuffix(last, op) && !(len(last) > 1 && last[len(last)-2] == '\\') {
+			p.operator = true
+		}
+	}
+	p.shellC = endsInFlag.MatchString(last) && namesShell(p.items...)
+	p.joins = p.operator || strings.HasSuffix(last, "-c") || p.shellC || p.at == 0
+	if p.explicit != nil {
+		p.joins = *p.explicit
+	}
+	for i := 1; i < len(p.items)-1 && p.script < 0; i++ {
+		if commandFlag.MatchString(p.items[i]) && namesShell(p.items[:i]...) {
+			p.script = i + 1
+		}
+	}
+	return p
+}
+
+// Problem says why this prefix cannot be used, or "".
+func (p *WrapperPrefix) Problem() string {
+	apart := p.explicit != nil && !*p.explicit
+	switch {
+	case p.at == 0 && apart:
+		return fmt.Sprintf("runner.shell_join = false cannot be used with %s: it joins its arguments into "+
+			"one line for a shell, so words of the task text could run as commands. Leave shell_join out",
+			programName(p.items[0]))
+	case p.at < 0 || p.operator || apart:
+		return ""
+	case p.joiners > 1:
+		return "runner.prefix hands the worker's command to more than one remote shell, and ajx cannot quote it for " +
+			"all of them. Use one ssh (for a jump host: ssh -J), for example " + rightPrefix
+	case !p.joins:
+		name := ""
+		for _, w := range shellWords(p.items[p.at]) {
+			if isJoiner(w) {
+				name = programName(w)
+				break
+			}
+		}
+		return fmt.Sprintf("ajx cannot tell whether runner.prefix runs %s, which joins its arguments into one line for a "+
+			"shell, or only names it. Set runner.shell_join = true when it runs %s (ajx then quotes the "+
+			"worker's command once), or shell_join = false when it does not", name, name)
+	}
+	return ""
+}
+
+// Warning says what ajx cannot know about this prefix, or "".
+func (p *WrapperPrefix) Warning() string {
+	if len(p.items) == 0 || p.joins {
+		return ""
+	}
+	if p.explicit != nil {
+		if p.at < 0 {
+			return ""
+		}
+		return "runner.shell_join = false, and runner.prefix names a program that joins its arguments for a shell: if " +
+			"that program gets the worker's command, words of the task text can run as commands there"
+	}
+	known := keepsApart[programName(p.items[0])] && !namesShell(p.items...)
+	if p.script >= 0 {
+		script := p.items[p.script]
+		known = strings.Contains(script, `"$@"`) && !strings.Contains(script, "$*")
+	}
+	if known {
+		return ""
+	}
+	return fmt.Sprintf("ajx cannot tell whether runner.prefix (%s ...) keeps the worker's arguments apart. If it "+
+		"joins them into one line for a shell, words of the task text can run as commands: set runner.shell_join = "+
+		"true then, or shell_join = false when it keeps them apart", programName(p.items[0]))
+}
+
+// Command is the full argv, or an error when there is no safe one.
+func (p *WrapperPrefix) Command(argv []string, values map[string]string) ([]string, error) {
+	if problem := p.Problem(); problem != "" {
+		return nil, errors.New(problem)
+	}
+	items := append([]string{}, p.items...)
+	// From start on a shell reads the items as text: there a path is quoted too.
+	start := len(items)
+	if p.joins && p.at >= 0 {
+		start = max(p.at, 1)
+	} else if p.joins && p.operator {
+		start = min(1, len(items)-1)
+	}
+	for i := 0; i < min(start, len(items)); i++ {
+		if i != p.script {
+			items[i] = util.Fill(items[i], values)
+			continue
+		}
+		filled, err := fillShell(items[i], values, false)
+		if err != nil {
+			return nil, err
+		}
+		items[i] = filled
+	}
+	if start < len(items) {
+		filled, err := fillShell(strings.Join(items[start:], "\x00"), values, true)
+		if err != nil {
+			return nil, err
+		}
+		items = append(items[:start], strings.Split(filled, "\x00")...)
+	}
+	if !p.joins {
+		return append(items, argv...), nil
+	}
+	line := joinedLine(argv)
+	if p.shellC && p.at == 0 { // ssh host bash -lc: the remote shell reads the line first, then bash does
+		line = util.ShellQuote(line)
+	}
+	return append(items, line), nil
+}
+
+// fillShell fills {name} in shell text. joined: the worker's command follows
+// this text, so an open quote or comment would swallow the start of it and
+// lay the rest open.
+func fillShell(text string, values map[string]string, joined bool) (string, error) {
+	words := shellWords(text)
+	nested := namesShell(text) || (len(words) > 0 && countJoiners(words[1:]) > 0) // a second shell reads a part of it again
+	var out strings.Builder
+	inside := byte(0)
+	for i := 0; i < len(text); {
+		if found := prefixValue.FindStringSubmatch(text[i:]); found != nil {
+			if value, ok := values[found[1]]; ok {
+				unsafe := map[byte]string{'\'': "'", '"': "\"$`"}[inside] + "\n!\\"
+				if (nested && specialInPath.MatchString(value)) || strings.ContainsAny(value, unsafe) {
+					return "", fmt.Errorf("the %s path has a character that the shell in runner.prefix would read as its "+
+						"own: use a path of letters, digits, '-', '_' and '.' (trial.workspace_root)", found[1])
+				}
+				if inside == 0 {
+					value = util.ShellQuote(value)
+				}
+				out.WriteString(value)
+				i += len(found[0])
+				continue
+			}
+		}
+		c, step := text[i], 1
+		switch {
+		case c == '\\' && inside != '\'':
+			step = min(2, len(text)-i)
+		case inside != 0:
+			if c == inside {
+				inside = 0
+			}
+		case c == '\'' || c == '"':
+			inside = c
+		case c == '#' && (i == 0 || strings.IndexByte(" \t\n\x00;&|(", text[i-1]) >= 0):
+			step = strings.IndexByte(text[i:], '\n')
+			if step < 0 {
+				inside, step = '#', len(text)-i
+			}
+		}
+		out.WriteString(text[i : i+step])
+		i += step
+	}
+	if joined && inside != 0 {
+		return "", errors.New("runner.prefix leaves a quote or a comment open, so the shell would misread the worker's " +
+			"command after it. Close it, for example " + rightPrefix)
+	}
+	return out.String(), nil
+}

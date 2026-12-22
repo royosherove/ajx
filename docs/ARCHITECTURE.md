@@ -44,6 +44,18 @@ If docker does not confirm that the container is gone (AJX tries for about 20 se
 
 With `wrapper` (an `ssh` prefix, a sandbox launcher) AJX can stop only the local prefix process. What that program started elsewhere ends only if the program ends it when it is signaled; AJX cannot see or stop a remote worker, so `timeout_seconds` and a cancel do not bound it. Put the limit on the remote side yourself (for example a remote `timeout` command), or use an environment profile.
 
+A `wrapper` prefix goes in front of the worker's command. For a worker on another machine:
+
+```toml
+[runner]
+type = "wrapper"
+prefix = ["ssh", "user@host", "cd {workspace} &&"]
+```
+
+The workspace is a new folder for each run, so that machine must see it at the same path (a shared disk). `ssh` joins its arguments with spaces and gives the line to the login shell there, so AJX hands it the worker's command as one quoted line, and no text of the task, an argument or a path runs as a command. Do not add quotes yourself; `{workspace}` is quoted where it needs it. (If the text has a line end, `!` or a backslash, the line starts with `sh -c`, because csh and fish read those inside quotes.) The same goes for a prefix that ends in `sh -c`. A program that keeps its arguments apart (`sudo -u x`, `nice`, `docker exec c`, `env A=b`) gets the words as they are.
+
+For a program AJX does not know, `validate` warns and the words go apart. When AJX sees `ssh` behind another program (`sudo ssh host`), it refuses to load the trial. Say which it is with `shell_join`: `true` when the program joins its arguments into a line for a shell, `false` when it keeps them apart. A second `ssh` inside the first is refused: use `ssh -J`. `doctor`, checks and the agent's version lookup do not go through the prefix; they run on this machine.
+
 ## Environment and agent profiles
 
 Named `[environments.NAME]` and `[agent_configurations.NAME]` profiles are

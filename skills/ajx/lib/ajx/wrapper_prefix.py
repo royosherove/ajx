@@ -1,0 +1,165 @@
+"""How `[runner] type = "wrapper"` puts the worker's command behind its prefix (Go: internal/builtin/wrapper.go).
+
+Some programs keep their arguments apart (sudo, docker exec): they get the worker's words as they are.
+ssh joins its arguments with spaces and hands the line to a shell on the other side: it gets one quoted
+line, so nothing in the task text, an argument or a path is read as a command there.
+"""
+import re
+import shlex
+
+from .util import _PLACEHOLDER
+
+SSH = {"ssh", "slogin", "autossh", "rsh", "remsh", "dbclient", "plink"}
+JOINS = SSH | {"watch", "eval"}
+SHELLS = {"sh", "bash", "dash", "zsh", "ksh", "ash", "fish", "su", "runuser", "script"}
+# shortcut: only the first program is looked up. A program further on (`sudo ./my-script`) is trusted to
+# keep its arguments apart too; read each program's own options when that must be told apart.
+APART = {"sudo", "doas", "env", "nice", "ionice", "nohup", "setsid", "stdbuf", "timeout", "gtimeout", "time",
+         "docker", "podman", "nerdctl", "kubectl", "oc", "devcontainer", "firejail", "bwrap", "sandbox-exec",
+         "chroot", "unshare", "nsenter", "chrt", "taskset", "numactl", "systemd-run", "caffeinate", "arch",
+         "strace", "xvfb-run"}
+RIGHT = 'prefix = ["ssh", "user@host", "cd {workspace} &&"]'
+_SPECIAL = re.compile(r"[^\w@%+=:,./ -]")
+
+
+def _line(argv):
+    """argv as one line for a shell ajx does not know. Between single quotes csh still reads a line end and `!`,
+    and fish a backslash: a line with one of them goes as printf text without any, for sh to put back."""
+    line = shlex.join(argv)
+    if not re.search(r"[\n!\\]", line):
+        return line
+    text = re.sub(r"""[\n!\\'"$`]""", lambda m: f"\\{ord(m[0]):03o}", line).replace("%", "%%")
+    return f"""sh -c 'eval "exec $(printf "{text}")"'"""
+
+
+def _name(word):
+    return word.rsplit("/", 1)[-1]
+
+
+def _words(text):
+    return [w for w in re.split(r"""[\s\0;&|()<>'"`$\\{}]+""", text) if w]
+
+
+def _joins(word):
+    return word in JOINS or (_name(word) in SSH and not re.search("[:=@]", word))
+
+
+def _joiners(item, first):
+    return int(_name(item) in JOINS) if first else sum(map(_joins, _words(item)))
+
+
+def _shell(item):
+    return any(_name(w) in SHELLS for w in _words(item))
+
+
+class Prefix:
+    def __init__(self, conf):
+        self.items = [str(p) for p in conf.get("prefix") or []]
+        self.explicit = conf.get("shell_join")
+        last = self.items[-1].rstrip() if self.items else ""
+        found = [_joiners(item, i == 0) for i, item in enumerate(self.items)]
+        self.joiners = sum(found)
+        self.at = next((i for i, n in enumerate(found) if n), None)   # the first item that names a joining program
+        self.operator = last.endswith(("&&", ";", "||", "|")) and last[-2:-1] != "\\"
+        # the command line of a shell: `sh -c`, `bash -lc`
+        self.shell_c = bool(re.search(r"(?:^|\s)-[A-Za-z]*c$", last)) and any(map(_shell, self.items))
+        self.joins = (bool(self.explicit) if self.explicit is not None else
+                      self.operator or last.endswith("-c") or self.shell_c or self.at == 0)
+        # the script of a shell further to the left: `sh -c '... "$@"' sh`
+        self.script = next((i + 1 for i in range(1, len(self.items) - 1)
+                            if re.fullmatch("-[A-Za-z]*c", self.items[i]) and any(map(_shell, self.items[:i]))), None)
+
+    def problem(self):
+        """Why this prefix cannot be used, or ""."""
+        apart = self.explicit is not None and not self.explicit
+        if self.at == 0 and apart:
+            return (f"runner.shell_join = false cannot be used with {_name(self.items[0])}: it joins its arguments into "
+                    "one line for a shell, so words of the task text could run as commands. Leave shell_join out")
+        if self.at is None or self.operator or apart:
+            return ""
+        if self.joiners > 1:
+            return ("runner.prefix hands the worker's command to more than one remote shell, and ajx cannot quote it for "
+                    f"all of them. Use one ssh (for a jump host: ssh -J), for example {RIGHT}")
+        if not self.joins:
+            name = _name(next(filter(_joins, _words(self.items[self.at]))))
+            return (f"ajx cannot tell whether runner.prefix runs {name}, which joins its arguments into one line for a "
+                    f"shell, or only names it. Set runner.shell_join = true when it runs {name} (ajx then quotes the "
+                    "worker's command once), or shell_join = false when it does not")
+        return ""
+
+    def warning(self):
+        """What ajx cannot know about this prefix, or ""."""
+        if not self.items or self.joins:
+            return ""
+        if self.explicit is not None:
+            return "" if self.at is None else (
+                "runner.shell_join = false, and runner.prefix names a program that joins its arguments for a shell: if "
+                "that program gets the worker's command, words of the task text can run as commands there")
+        if self.script is not None:
+            script = self.items[self.script]
+            known = '"$@"' in script and "$*" not in script
+        else:
+            known = _name(self.items[0]) in APART and not any(map(_shell, self.items))
+        return "" if known else (
+            f"ajx cannot tell whether runner.prefix ({_name(self.items[0])} ...) keeps the worker's arguments apart. If it "
+            "joins them into one line for a shell, words of the task text can run as commands: set runner.shell_join = "
+            "true then, or shell_join = false when it keeps them apart")
+
+    def command(self, argv, values):
+        """The full argv. Raises ValueError when there is no safe one."""
+        problem = self.problem()
+        if problem:
+            raise ValueError(problem)
+        items = list(self.items)
+        # From `start` on a shell reads the items as text: there a path is quoted too.
+        start = len(items)
+        if self.joins and self.at is not None:
+            start = max(self.at, 1)
+        elif self.joins and self.operator:
+            start = min(1, len(items) - 1)
+        for i in range(start):
+            items[i] = (_fill_shell(items[i], values, False) if i == self.script else
+                        _PLACEHOLDER.sub(lambda m: values.get(m[1], m[0]), items[i]))
+        if start < len(items):
+            items[start:] = _fill_shell("\0".join(items[start:]), values, True).split("\0")
+        if not self.joins:
+            return items + list(argv)
+        line = _line(argv)
+        if self.shell_c and self.at == 0:   # ssh host bash -lc: the remote shell reads the line first, then bash does
+            line = shlex.quote(line)
+        return items + [line]
+
+
+def _fill_shell(text, values, joined):
+    """Fill {name} in shell text. joined: the worker's command follows this text, so an open quote or comment
+    would swallow the start of it and lay the rest open."""
+    nested = _shell(text) or any(map(_joins, _words(text)[1:]))   # a second shell reads a part of it again
+    out, inside, i = [], "", 0
+    while i < len(text):
+        found = _PLACEHOLDER.match(text, i)
+        if found and found[1] in values:
+            value = values[found[1]]
+            if (nested and _SPECIAL.search(value)) or any(c in value for c in {"": "", "'": "'", '"': '"$`'}[inside] + "\n!\\"):
+                raise ValueError(f"the {found[1]} path has a character that the shell in runner.prefix would read as its "
+                                 "own: use a path of letters, digits, '-', '_' and '.' (trial.workspace_root)")
+            out.append(value if inside else shlex.quote(value))
+            i = found.end()
+            continue
+        c, step = text[i], 1
+        if c == "\\" and inside != "'":
+            step = 2
+        elif inside:
+            inside = "" if c == inside else inside
+        elif c in "'\"":
+            inside = c
+        elif c == "#" and (i == 0 or text[i - 1] in " \t\n\0;&|("):
+            end = text.find("\n", i)
+            if end < 0:
+                inside, end = "#", len(text)
+            step = end - i
+        out.append(text[i:i + step])
+        i += step
+    if joined and inside:
+        raise ValueError("runner.prefix leaves a quote or a comment open, so the shell would misread the worker's command "
+                         f"after it. Close it, for example {RIGHT}")
+    return "".join(out)
