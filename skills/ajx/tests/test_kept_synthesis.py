@@ -123,6 +123,19 @@ class KeptSynthesisTest(attempts.OneAttemptCase):
                 self.assertTrue(title)
                 self.assertEqual(self.report(), title)
 
+    def test_an_answer_that_cannot_be_saved_is_still_shown(self):
+        self.kept.unlink()
+        (self.kept / "in the way").mkdir(parents=True)
+        self.assertTrue(self.report(calls=CALL))
+        self.assertIn("could not be kept", self.notes)
+
+    def test_nothing_to_group_is_said_when_a_new_one_is_asked_for(self):
+        for run in (self.out / "runs").iterdir():
+            if run.name != "a-r1":
+                self.edit_asks(run.name, lambda asks: asks.clear())
+        self.assertIsNone(self.report("--new-synthesis"))
+        self.assertIn("nothing to group", self.notes)
+
     def test_two_reports_at_once_make_one_call(self):
         self.kept.unlink()
         env = {**self.env, "AJX_FAKE_SYNTHESIS": "slow"}

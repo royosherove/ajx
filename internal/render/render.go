@@ -1291,7 +1291,7 @@ func MatrixData(sp M, o MatrixOpts) (matrix M, err error) {
 	}
 	var clusters []M
 	clustersSet := false
-	if o.Synthesize && len(rows) > 1 {
+	if o.Synthesize && (len(rows) > 1 || o.Fresh) {
 		c, err := synthesize(goCtx, sp, out, rows, o.Fresh, log)
 		if err != nil {
 			if util.Interrupted(err) {
@@ -1546,6 +1546,9 @@ func SynthesizeClusters(goCtx context.Context, sp M, out string, rows []M, fresh
 			pyfmt.Str(util.Or(r["model_id"], r["model_requested"]))+")\n\n"+strings.Join(lines, "\n"))
 	}
 	if len(registers) < 2 {
+		if fresh {
+			log("synthesis: fewer than two runs have asks, so there is nothing to group; no model call")
+		}
 		return nil, nil // clustering needs at least two registers to compare
 	}
 	schema, err := reporter.LoadSchema("clusters.schema.json")
@@ -1565,7 +1568,7 @@ func SynthesizeClusters(goCtx context.Context, sp M, out string, rows []M, fresh
 		return kept, nil
 	}
 	log("synthesis: one reporter model call to group the asks across runs")
-	clusters, err = newClusters(goCtx, sp, synDir, path, inputs, prompt, schema, known)
+	clusters, err = newClusters(goCtx, sp, synDir, path, inputs, prompt, schema, known, log)
 	if err != nil && isKept && !util.Interrupted(err) {
 		log("synthesis: the new call failed (" + err.Error() + "); the kept one is used")
 		return kept, nil
@@ -1574,7 +1577,7 @@ func SynthesizeClusters(goCtx context.Context, sp M, out string, rows []M, fresh
 }
 
 // newClusters makes the reporter call and keeps its answer with the hash of its inputs.
-func newClusters(goCtx context.Context, sp M, synDir, path, inputs, prompt string, schema M, known map[string]bool) ([]M, error) {
+func newClusters(goCtx context.Context, sp M, synDir, path, inputs, prompt string, schema M, known map[string]bool, log func(string)) ([]M, error) {
 	if err := os.Mkdir(synDir, 0o777); err != nil && !os.IsExist(err) {
 		return nil, err
 	}
@@ -1595,7 +1598,7 @@ func newClusters(goCtx context.Context, sp M, synDir, path, inputs, prompt strin
 		cl[i] = c
 	}
 	if err := pyfmt.WriteJSON(path, M{"clusters": cl, "reporter": proc, "inputs_sha256": inputs}); err != nil {
-		return nil, err
+		log("synthesis: could not be kept, so the next report calls the model again: " + err.Error())
 	}
 	return clusters, nil
 }

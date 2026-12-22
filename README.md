@@ -259,7 +259,8 @@ the same reporter when supported; use `--reporter` to choose another.
 rebuilds the report pages from saved files. When two or more runs have asks, it
 calls the reporter model once to group them (the synthesis), keeps the answer,
 and calls again only when the runs, their asks, the `[reporter]` settings or the
-prompt changed. `--no-synthesis` never calls a model; `--new-synthesis` always does.
+prompt changed. `--no-synthesis` never calls a model; `--new-synthesis` makes a new synthesis
+even when nothing changed.
 
 ### Native binary
 

@@ -572,7 +572,7 @@ def _matrix_report(spec, synthesize, log, fresh):
         "cost_note": "cost_estimate_usd (Claude Code) and credits (Kiro) are harness estimates in different units; never summed or sorted across harnesses",
     }
     clusters = None
-    if synthesize and len(rows) > 1:
+    if synthesize and (len(rows) > 1 or fresh):
         try:
             clusters = synthesize_clusters(spec, out, rows, log, fresh)
         except Exception as exc:  # noqa: BLE001
@@ -720,6 +720,8 @@ def synthesize_clusters(spec, out, rows, log, fresh=False):
             f"- {x['id']}: {x['title']} [{x['evidence_status']}] requested: {x['requested_behavior']} observed: {x['how_observed'][:400]}"
             for x in a["asks"]))
     if len(registers) < 2:
+        if fresh:
+            log("synthesis: fewer than two runs have asks, so there is nothing to group; no model call")
         return None  # clustering needs at least two registers to compare
     schema = json.loads((SKILL_ROOT / "schemas" / "clusters.schema.json").read_text(encoding="utf-8"))
     prompt = reporter._prompt("synthesize.md", product=spec["trial"]["product"], registers="\n\n".join(registers))
@@ -736,7 +738,10 @@ def synthesize_clusters(spec, out, rows, log, fresh=False):
         if res["proc"].get("is_error"):
             raise ValueError("reporter returned an invalid clustering response")
         clusters = _number_clusters(res["structured"] or {}, known)
-        write_json(syn_dir / "clusters.json", {"clusters": clusters, "reporter": res["proc"], "inputs_sha256": inputs})
+        try:
+            write_json(syn_dir / "clusters.json", {"clusters": clusters, "reporter": res["proc"], "inputs_sha256": inputs})
+        except OSError as exc:
+            log(f"synthesis: could not be kept, so the next report calls the model again: {exc}")
     except Exception as exc:  # noqa: BLE001
         if kept is None:
             raise

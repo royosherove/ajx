@@ -26,6 +26,10 @@ var demoGenerate = demo.Generate
 var openConsole = consoleOpen
 
 func cmdReport(ns *Namespace) (int, error) {
+	return WithSignals(func(ctx context.Context) (int, error) { return reportCmd(ctx, ns) }) // a stop also ends the reporter call
+}
+
+func reportCmd(ctx context.Context, ns *Namespace) (int, error) {
 	sp, err := spec.Load(ns.Str("trial"), spec.LoadOpts{})
 	if err != nil {
 		return 2, err
@@ -33,7 +37,7 @@ func cmdReport(ns *Namespace) (int, error) {
 	jsonMode := ns.Bool("json")
 	out := util.S(util.Get(sp, "trial", "output_dir"))
 	log := func(m string) { fmt.Fprintln(Stderr, m) } // stdout is the path or the JSON document only
-	unlock, err := render.LockReport(context.Background(), out, log)
+	unlock, err := render.LockReport(ctx, out, log)
 	if err != nil {
 		return 1, err
 	}
@@ -48,7 +52,7 @@ func cmdReport(ns *Namespace) (int, error) {
 		}
 	}
 	unlock()
-	if err := render.MatrixReport(sp, render.MatrixOpts{Synthesize: !ns.Bool("no_synthesis"), Fresh: ns.Bool("new_synthesis"), Log: log, Ctx: context.Background()}); err != nil {
+	if err := render.MatrixReport(sp, render.MatrixOpts{Synthesize: !ns.Bool("no_synthesis"), Fresh: ns.Bool("new_synthesis"), Log: log, Ctx: ctx}); err != nil {
 		return 1, err
 	}
 	index := filepath.Join(out, "index.html")

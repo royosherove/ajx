@@ -939,6 +939,10 @@ def _fail(message):
 
 
 def cmd_report(args):
+    return _with_signals(_report, args)  # a stop also ends the reporter call
+
+
+def _report(args):
     spec = specmod.load(args.trial)
     out = Path(spec["trial"]["output_dir"])
 

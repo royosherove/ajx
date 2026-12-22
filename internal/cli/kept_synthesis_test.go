@@ -40,12 +40,16 @@ func TestReportKeepsTheSynthesis(t *testing.T) {
 	if first == "" {
 		t.Fatal("the full run made no synthesis")
 	}
+	index, err := filepath.EvalSymlinks(filepath.Join(out, "index.html")) // macOS keeps the temporary folder behind a link
+	if err != nil {
+		t.Fatal(err)
+	}
 	var notes string
 	report := func(calls []string, args ...string) string {
 		t.Helper()
 		os.Remove(record)
 		code, stdout, stderr := run(t, append([]string{"report", trial}, args...)...)
-		if code != 0 || stdout != filepath.Join(out, "index.html")+"\n" {
+		if code != 0 || stdout != index+"\n" {
 			t.Fatalf("report %v: exit %d, %q\n%s", args, code, stdout, stderr)
 		}
 		if got := modelCalls(t, record); len(got)+len(calls) > 0 && !reflect.DeepEqual(got, calls) {
@@ -163,6 +167,24 @@ func TestReportKeepsTheSynthesis(t *testing.T) {
 		with(util.M{"clusters": []any{util.M{"id": "AJX-001"}}}), with(member()), with(member(util.M{"run_id": "a-r1", "ask_id": "ASK-009"})),
 		with(util.M{"inputs_sha256": nil}), string(olderText)} {
 		changed("a damaged kept file "+bad, func() { os.WriteFile(kept, []byte(bad), 0o644) })
+	}
+}
+
+func TestSynthesisThatCannotBeSavedOrMade(t *testing.T) {
+	trial, out, _, _ := oneAttemptTrial(t, 1)
+	kept := filepath.Join(out, "synthesis", "clusters.json")
+	os.Remove(kept)
+	if err := os.MkdirAll(filepath.Join(kept, "in the way"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if code, _, stderr := run(t, "report", trial); code != 0 || !strings.Contains(stderr, "could not be kept") || shownSynthesis(t, out) == "" {
+		t.Fatalf("an answer that cannot be saved: exit %d, shown %q\n%s", code, shownSynthesis(t, out), stderr)
+	}
+	for _, id := range []string{"a-r2", "a-r3", "b-r1", "b-r2", "b-r3"} {
+		os.WriteFile(filepath.Join(out, "runs", id, "asks.json"), []byte(`{"asks": []}`), 0o644)
+	}
+	if code, _, stderr := run(t, "report", trial, "--new-synthesis"); code != 0 || !strings.Contains(stderr, "nothing to group") || shownSynthesis(t, out) != "" {
+		t.Fatalf("one run with asks: exit %d\n%s", code, stderr)
 	}
 }
 

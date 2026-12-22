@@ -786,11 +786,11 @@ of what it was made from, and both CLIs read it.
 
 | Case | Model call |
 |---|---|
-| fewer than two attempts have asks | none |
+| fewer than two attempts have asks | none, also with `--new-synthesis` |
 | nothing changed since the kept synthesis | none; the kept one is shown |
 | an attempt with asks was added or removed, an ask changed, or the `[reporter]` settings, its sign-in profile or the prompt changed | one |
 | the last call failed, or the kept file is damaged or from AJX 1.2.3 or older | one |
-| `ajx report --new-synthesis` | one, always; if it fails, a kept one that is still current is shown |
+| `ajx report --new-synthesis` | one, also when nothing changed; if it fails, a kept one that is still current is shown |
 | `--no-synthesis`, and the console's **Rebuild reports** | none; the page has no synthesis, and the kept one stays for a later report |
 
 A kept synthesis that is out of date is never shown. AJX cannot see a change
