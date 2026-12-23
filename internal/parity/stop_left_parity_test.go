@@ -150,6 +150,27 @@ func TestParityADeadAttemptOfAChangedTrial(t *testing.T) {
 	}
 }
 
+// TestParityADeadAttemptOfATrialThatCannotLoad: an older ajx ran with a budget of 0, which is refused now. The
+// trial did not change and the attempt can be finished, so status names what to repair.
+func TestParityADeadAttemptOfATrialThatCannotLoad(t *testing.T) {
+	base, trial, _ := verdictFolder(t, "true", "test -d .", "slow", 60)
+	worker := killedRun(t, "go", base, trial)
+	defer syscall.Kill(worker, syscall.SIGKILL)
+	good, _ := os.ReadFile(trial)
+	bad := bytes.Replace(good, []byte("[trial]\n"), []byte("[trial]\nmax_budget_usd = 0\n"), 1)
+	for _, reader := range []string{"py", "go"} {
+		for data, want := range map[string]string{string(bad): "remove the line for no cap. The trial file cannot be used now: repair it, then ask again with: ",
+			string(good): "Repair it with: "} {
+			if err := os.WriteFile(trial, []byte(data), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			if r := runCLI(t, reader, base, "status", trial); !strings.Contains(r.stdout, want) || strings.Contains(r.stdout, "changed since") {
+				t.Errorf("%s status, want %q:\n%s", reader, want, r.stdout)
+			}
+		}
+	}
+}
+
 // TestParityAnAttemptThatIsNoLongerPlannedStillOwesItsCleanup: `repetitions`
 // was lowered after ajx was killed. The attempt is named, its command ends the
 // worker and cleans up, and `ci --require-cleanup` does not pass over it.
