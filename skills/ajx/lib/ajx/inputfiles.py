@@ -324,6 +324,7 @@ def _compare_settings(c, spec):
     today, unknown = _settings_record(spec, False)[0], False
     comparable = saved.get("key") is not None and saved["key"] == today["key"]
     cells = _dict(saved.get("cells"))
+    older = _settings_record(spec["_older"], False)[0]["cells"] if comparable and spec.get("_older") else {}
     for name, words in SETTINGS:
         changed = []
         for cell in sorted(cells):
@@ -332,7 +333,7 @@ def _compare_settings(c, spec):
             was, is_ = _dict(cells[cell]).get(name), today["cells"][cell][name]
             if was is None and is_ is None:
                 continue
-            if was is None or is_ is None or comparable and was != is_:
+            if was is None or is_ is None or comparable and was not in (is_, (older.get(cell) or {}).get(name)):
                 changed.append(cell)
             elif not comparable:
                 unknown = True

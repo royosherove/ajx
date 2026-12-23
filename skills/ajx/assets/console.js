@@ -8,7 +8,7 @@
     sessionStorage.setItem(KEY, hash.get("token"));
     history.replaceState(null, "", location.pathname + location.search);
   }
-  const TOKEN = sessionStorage.getItem(KEY) || "";
+  let TOKEN = sessionStorage.getItem(KEY) || "";
   const ACTIVE = ["running", "stopping", "checking", "starting", "busy"];
   const TABS = ["plan", "live", "results", "activity"];
   if (TABS.includes(hash.get("tab"))) sessionStorage.setItem("ajx-console-tab", hash.get("tab"));
@@ -1349,7 +1349,7 @@
       else if (!a.on) I.push({ ...acct, st: "ok", w: "No task account. Turn it on if the task acts in a cloud or SaaS account." });
       else if (!a.identity && !a.preflight.length) I.push({ ...acct, st: "warn", w: "No account check: nothing shows which account the task acts in." });
       else if (!a.preflight.length) I.push({ ...acct, st: "warn", w: "No preflight check: the worker could start in the wrong account.", fix: "Use the account check as preflight", fn: (x) => { x.account.preflight = [cmd(x.account.identity)]; } });
-      else if (!a.teardown.length) I.push({ ...acct, st: "warn", w: "No cleanup: what the task creates stays in the account. Tag it with $AJX_RUN_TOKEN and delete by that tag." });
+      else if (!a.teardown.length) I.push({ ...acct, st: "warn", w: "No cleanup: what the task creates stays in the account. Have the task text ask for the tag $AJX_RUN_TOKEN (the worker sees it too) and delete by that tag." });
       else I.push({ ...acct, st: "ok", w: `Preflight ×${a.preflight.length}, cleanup ×${a.teardown.length}, POSIX shell syntax.` });
       const mine = m.workers.filter((w) => kindOf(m, w) !== "container");
       I.push(mine.length && a.on
@@ -1841,7 +1841,7 @@
         ] : callout("info", "The task works only in its own folder. Turn this on to add an account check and preflight commands."),
         h("details", { class: "cp-adv", "data-key": "cp-adv-account", open: a.teardown.length ? true : null }, h("summary", { text: `Cleanup commands (${a.teardown.length} set)` }),
           F(null, cmdList("account.teardown", "command"),
-          "Run where the worker runs, after the checks, with /bin/sh. AJX sets $AJX_RUN_TOKEN for each attempt: tag what the task creates with it, and delete by that tag here.", { div: 1 })),
+          "Run where the worker runs, after the checks, with /bin/sh. AJX sets $AJX_RUN_TOKEN for each attempt, here and for the worker: ask for that tag in the task text, and delete by it here.", { div: 1 })),
       ] };
     }
 
@@ -3911,21 +3911,39 @@
   }
 
   // ------------------------------------------------------------------ boot
-  function showNoKey() {
+  function showNoKey(spent) {
     document.getElementById("tab-plan").replaceChildren(h("div", { class: "card empty" },
-      h("h2", { text: "Open the link printed by ajx console" }),
-      h("p", { text: "This page needs the link that `ajx console open <trial>` prints (it carries a private key). Run it again to print the link." })));
+      h("h2", { text: spent ? "This link was used already, or is too old" : "Open the link printed by ajx console" }),
+      spent ? h("p", { text: "The link that ajx opens in your browser works once, for two minutes. Run `ajx console open <trial>` for a new one, or open the link it prints." })
+        : h("p", { text: "This page needs the link that `ajx console open <trial>` prints (it carries a private key). Run it again to print the link." }),
+      spent ? h("p", { text: "Did the page never open for you? Then someone else on this machine may have used the link. Run `ajx console stop <trial>` first." }) : null));
   }
+
+  // A new link pasted into this tab changes only the part after #, so the page would not load again.
+  addEventListener("hashchange", async () => {
+    const next = new URLSearchParams(location.hash.slice(1));
+    if (!next.get("token") && !next.get("ticket")) return;
+    if (!ui.stopped && ui.snap) await refresh(false);  // the console may have restarted since the last update
+    if (ui.stopped || ui.offline || !ui.snap) location.reload();
+    else history.replaceState(null, "", location.pathname + location.search);  // this page works: keep what is typed in it
+  });
 
   document.querySelectorAll("#tabs button").forEach((b) => b.addEventListener("click", () => setTab(b.dataset.tab)));
   document.querySelectorAll(".tab").forEach((sec) => { sec.hidden = sec.id !== "tab-" + ui.tab; });
   document.querySelectorAll("#tabs button").forEach((b) => b.setAttribute("aria-selected", String(b.dataset.tab === ui.tab)));
   addEventListener("beforeunload", (e) => { if (unsavedText()) e.preventDefault(); });
   (async () => {
-    if (!TOKEN) { showNoKey(); return; }
+    // The browser's command line, which others on this machine can read, holds a ticket that works
+    // once; the key comes in the answer.
+    const ticket = hash.get("ticket");
+    if (!TOKEN && !ticket) { showNoKey(); return; }
+    const used = () => { if (ticket) history.replaceState(null, "", location.pathname + location.search); };
     try {
-      await api("/api/session", {});
+      const res = await api("/api/session", ticket ? { ticket } : {});
+      if (res.token) { TOKEN = res.token; sessionStorage.setItem(KEY, TOKEN); }
+      used();
     } catch (e) {
+      if (e.status === 410) { used(); showNoKey(true); return; }
       if (e.status === 403) { showNoKey(); return; }
     }
     poll();
