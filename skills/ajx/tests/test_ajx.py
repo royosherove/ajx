@@ -1881,10 +1881,11 @@ class DoctorValidateTest(unittest.TestCase):
 
     @unittest.skipIf(signal.getsignal(signal.SIGTERM) is not signal.SIG_DFL, "the caller handles TERM itself")
     def test_a_stop_while_the_probe_program_starts_still_ends_it(self):
-        pid_file, real_popen = self.tmp / "probe.pid", subprocess.Popen
+        pid_file, real_popen, made = self.tmp / "probe.pid", subprocess.Popen, []
 
         def stopped_while_starting(*args, **kwargs):  # the stop lands after the program began, before Popen is back
             proc = real_popen(*args, **kwargs)
+            made.append(proc)
             for _ in range(100):
                 if pid_file.exists() and pid_file.read_text().strip():
                     break
@@ -1898,6 +1899,8 @@ class DoctorValidateTest(unittest.TestCase):
         self.assertEqual(stop.exception.code, 128 + signal.SIGTERM)
         self.assertIs(signal.getsignal(signal.SIGTERM), signal.SIG_DFL)
         self.assertTrue(_group_ended(int(pid_file.read_text())), "a stop during the start left the program running")
+        # An unclosed pipe is a warning on stderr at a random later moment.
+        self.assertTrue(made[0].stdout.closed and made[0].stderr.closed)
 
     def test_a_stop_during_the_probe_clean_up_still_ends_the_program(self):
         real_killpg, groups = os.killpg, []

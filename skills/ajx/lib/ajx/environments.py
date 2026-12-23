@@ -840,11 +840,12 @@ def _tail_noted(argv, cwd, timeout, env, watch, raise_noted):
 
     def read(stream, tail, limit, watch=None):
         try:
-            while chunk := stream.read1(65536):
-                tail.extend(chunk)
-                del tail[:-limit]
-                if watch:
-                    piece.take(chunk)
+            with stream:  # closed here, also when this outlives the call
+                while chunk := stream.read1(65536):
+                    tail.extend(chunk)
+                    del tail[:-limit]
+                    if watch:
+                        piece.take(chunk)
         except (OSError, ValueError):
             pass
 
@@ -877,9 +878,6 @@ def _tail_noted(argv, cwd, timeout, env, watch, raise_noted):
                 thread.join(0.1)
                 if result["exit_code"] is not None:
                     raise_noted()  # the search can take long
-        for stream in (proc.stdout, proc.stderr):
-            if not any(t.is_alive() for t in readers):
-                stream.close()
     result.update(stdout=bytes(tails[0]).decode(errors="replace"),
                   stderr=bytes(tails[1]).decode(errors="replace"), stopped_at=now())
     return result
