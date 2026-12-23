@@ -254,3 +254,28 @@ func TestPythonGolden(t *testing.T) {
 		})
 	}
 }
+
+func TestVerbatimStandsOnlyOverAWholeMessage(t *testing.T) {
+	const end = "NOT DONE: the deploy step failed"
+	digest := func(text string) string {
+		return BuildDigest(M{"trial": M{}}, M{"harness": "h", "config": "clean"}, M{"execute": M{}},
+			plugin.EmptyTelemetry(M{"final_text": text}), M{}, M{}, DigestOpts{OmitVerification: true})
+	}
+	if d := digest(strings.Repeat("é", 5000) + end); !strings.Contains(d, "(verbatim declared outcome)") || !strings.Contains(d, end) {
+		t.Fatal(d)
+	}
+	for _, text := range []string{strings.Repeat("x", 30_000_000) + end, strings.Repeat("ok\n", 1_000_000) + end, strings.Repeat("é", 7000) + end} {
+		d := digest(text)
+		if strings.Contains(d, "verbatim") || !strings.Contains(d, "characters left out here by ajx") ||
+			!strings.Contains(d, end+"\n```") || util.RuneLen(d) > 8000 || strings.Count(d, "\n") > 300 {
+			t.Fatalf("%d characters, %d lines", util.RuneLen(d), strings.Count(d, "\n"))
+		}
+	}
+	for _, c := range [][2]string{{BothEnds("aaaaabbbbb", 10, 200, ""), "aaaaabbbbb"},
+		{BothEnds("éééééccc"+"bbbbb", 10, 200, "; here"), "ééééé\n\n(... 3 characters left out here by ajx; here ...)\n\nbbbbb"},
+		{BothEnds("1\n2\n3\n4\n5", 100, 4, ""), "1\n2\n\n(... 3 characters left out here by ajx ...)\n\n4\n5"}} {
+		if c[0] != c[1] {
+			t.Errorf("got %q, want %q", c[0], c[1])
+		}
+	}
+}

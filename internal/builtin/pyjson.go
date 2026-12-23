@@ -25,6 +25,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/royosherove/ajx/internal/plugin"
 	"github.com/royosherove/ajx/internal/util"
 )
 
@@ -471,7 +472,7 @@ func (s *scope) toolEvent(tid any, name any, rawInput any, at any, messageID any
 
 // textEvent is base.text_event.
 func (s *scope) textEvent(text string, at any, messageID any) M {
-	return M{"kind": "text", "text": s.excerpt(text, 1200), "at": at, "message_id": messageID}
+	return M{"kind": "text", "text": s.excerpt(text, plugin.TextEventMax), "at": at, "message_id": messageID}
 }
 
 // finishTool is base.finish_tool (non-string output as json.dumps, ensure_ascii).

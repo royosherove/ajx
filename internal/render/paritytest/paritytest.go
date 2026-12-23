@@ -80,13 +80,16 @@ func CopyTree(t *testing.T, src, dst string) {
 var (
 	generated = regexp.MustCompile(`Generated \d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(\.\d+)?Z`)
 	revision  = regexp.MustCompile(`<dt>Skill revision</dt><dd>sha256:[0-9a-f]{16}</dd>`)
+	pageMark  = regexp.MustCompile(`<!-- ajx page [0-9a-f]{64} -->`)
 )
 
 // Normalizations applied before comparing text files. Each one removes a
 // value that legitimately differs between the two implementations:
+//   - the mark at the end of a page: the hash of the text with the two values below.
 //   - "Generated <now>" in page footers: the render time.
 //   - the skill revision: Python hashes its own source files, Go its embedded resources.
 func Normalize(text string) string {
+	text = pageMark.ReplaceAllString(text, "<!-- ajx page <hash> -->")
 	text = generated.ReplaceAllString(text, "Generated <now>")
 	return revision.ReplaceAllString(text, "<dt>Skill revision</dt><dd>sha256:<fingerprint></dd>")
 }
