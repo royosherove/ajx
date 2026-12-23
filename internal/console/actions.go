@@ -1,6 +1,7 @@
 package console
 
 import (
+	"context"
 	"errors"
 	"os"
 	"os/exec"
@@ -96,6 +97,9 @@ func preflightStart(trial string, plan *string) (M, string, error) {
 	if _, err := ensureIdle(trial, nil); err != nil {
 		return nil, "", err
 	}
+	if err := otherCheck(trial); err != nil {
+		return nil, "", err
+	}
 	out := outputDir(trial, sp)
 	if blocked := outputView(sp, out, runViews(sp, out, 0)); blocked["blocker"] != nil {
 		return nil, "", Errorf("%s", py(blocked["blocker"]))
@@ -141,7 +145,7 @@ func startInner(trial string, o StartOpts, plan *string, again string) (*exec.Cm
 	}
 	ready := readiness(trial, current)
 	if !(ready["current"] == true && ready["status"] == "ready") {
-		if ready, err = check(trial, o.Actor); err != nil {
+		if ready, err = check(o.Ctx, trial, o.Actor); err != nil {
 			return nil, nil, err
 		}
 	}
@@ -303,6 +307,9 @@ func againInner(trial string, o AgainOpts, plan *string) (*exec.Cmd, M, error) {
 	if err != nil {
 		return nil, nil, err
 	}
+	if err := otherCheck(trial); err != nil {
+		return nil, nil, err
+	}
 	before, err := os.ReadFile(trial)
 	if err != nil {
 		return nil, nil, err
@@ -321,7 +328,7 @@ func againInner(trial string, o AgainOpts, plan *string) (*exec.Cmd, M, error) {
 		named, only = append(util.Strings(outputView(sp, out, runViews(sp, out, 0))["to_start"]), runs...), nil
 	}
 	record(trial, o.Actor, "run_again", M{"mode": o.Mode, "from_plan": util.Clip(from, 12), "runs": named, "pid": os.Getpid()})
-	ready, err := checkAgain(trial, o.Actor, from, edit)
+	ready, err := checkAgain(o.Ctx, trial, o.Actor, from, edit)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -560,7 +567,7 @@ func exportRun(trial, actor string, runID any, replace M) (M, error) {
 		return nil, &Error{Status: 409, Extra: M{"changed": changed}, Msg: "not exported: " + joinAnd(names) +
 			" in the shared folder may hold changes of yours, and an export would replace them"}
 	}
-	res := runCLI([]string{"export", out, "--run", rid, "--force"}, 120*time.Second, filepath.Dir(trial))
+	res := runCLI(context.Background(), []string{"export", out, "--run", rid, "--force"}, 120*time.Second, filepath.Dir(trial), nil)
 	if c, ok := intOf(res["exit_code"]); res["exit_code"] == nil || !ok || c != 0 {
 		return nil, Errorf("%s", util.OrStr(strings.TrimSpace(util.S(res["output"])), "export failed"))
 	}

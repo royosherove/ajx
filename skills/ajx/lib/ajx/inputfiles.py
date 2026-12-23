@@ -24,7 +24,7 @@ import unicodedata
 from pathlib import Path
 
 from . import spec as specmod
-from .util import now, own_folder, parse_ts, read_json, write_json
+from .util import now, own_folder, parse_ts, read_json, same_process, write_json
 
 INPUTS_FILE = "input-files.json"
 # the most files one folder may hold to be compared, and how much of it is read whole: one file, and all together
@@ -719,13 +719,7 @@ class _CommandTimes:
         pid = lock.get("pid")
         if not isinstance(pid, int) or pid <= 0 or pid == os.getpid() or lock.get("host") != socket.gethostname():
             return False
-        try:
-            os.kill(pid, 0)
-        except PermissionError:
-            return True
-        except (OSError, OverflowError):
-            return False
-        return True
+        return same_process(lock)
 
     def during(self, at):
         # How long a killed command went on is not known: while no attempt has a verdict from before, a change since

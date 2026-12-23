@@ -68,7 +68,7 @@ def _left(out, began):
     if not host or lock.get("host") != host:
         return False
     try:
-        if not lock.get("pid") or not runner._pid_alive(int(lock["pid"])):
+        if not lock.get("pid") or not runner._record_runs(lock):
             return True
         return util.parse_ts(began) < util.parse_ts(lock.get("at"))
     except (TypeError, ValueError, OverflowError, AttributeError):

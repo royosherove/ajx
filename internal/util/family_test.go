@@ -2,8 +2,10 @@ package util
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"maps"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -424,5 +426,174 @@ func TestNoSignalAfterAProcessAtItsTimeLimitIsGone(t *testing.T) {
 	}
 	if now := runtime.NumGoroutine(); now > before {
 		t.Fatalf("%d goroutines still wait to act", now-before)
+	}
+}
+
+// `rm -rf "$TMPDIR"` at the end of a task: the control socket is in that folder.
+func TestAWorkerThatRemovesItsTempFolderKeepsItsResultAndCanBeStopped(t *testing.T) {
+	for _, mode := range []string{"1", "follow"} {
+		t.Run(mode, func(t *testing.T) {
+			defer func(old string) { guardMode = old }(guardMode)
+			guardMode = mode
+			for _, c := range []struct {
+				name, then string
+				limit      time.Duration
+			}{{"result", "exit 7", time.Minute}, {"stop", "sleep 600", time.Minute}, {"limit", "sleep 600", 2 * time.Second}} {
+				root, record, opts := recordedFixture(t)
+				shared := filepath.Join(root, "tmp")
+				if err := os.Mkdir(shared, 0o755); err != nil {
+					t.Fatal(err)
+				}
+				t.Setenv("TMPDIR", shared)
+				opts.Env["TMPDIR"] = shared
+				ctx, cancel := context.WithCancel(context.Background())
+				gone := filepath.Join(root, "gone")
+				if c.name == "stop" {
+					go func() {
+						for i := 0; i < 6000 && readText(gone) == ""; i++ {
+							time.Sleep(5 * time.Millisecond)
+						}
+						cancel()
+					}()
+				}
+				began := time.Now()
+				res, err := RunStreaming(WithProcessRecord(ctx, record), []string{"/bin/sh", "-c", `rm -rf "$TMPDIR"; echo x > gone; ` + c.then},
+					root, filepath.Join(root, "out"), filepath.Join(root, "err"), c.limit, opts)
+				cancel()
+				if exists := readText(gone) != ""; !exists || Interrupted(err) != (c.name == "stop") || err != nil && !Interrupted(err) {
+					t.Fatalf("%s: %v %v", c.name, res, err)
+				}
+				if c.name == "result" && Int(res["exit_code"], 0) != 7 || res["timed_out"] != (c.name == "limit") || time.Since(began) > 20*time.Second {
+					t.Fatalf("%s: %v after %s", c.name, res, time.Since(began))
+				}
+				if err := StopRecordedProcess(record); err != nil {
+					t.Fatalf("%s: %v", c.name, err)
+				}
+				assertRecordedStopped(t, record)
+				if want := runtime.GOOS == "linux" && mode == "1"; RecordedFamilyEnded(record) != want {
+					t.Fatalf("%s: proof %v, want %v", c.name, !want, want)
+				}
+			}
+		})
+	}
+}
+
+// A worker removes the temporary folder while others start beside it.
+func TestWorkersStartWithoutATempFolder(t *testing.T) {
+	for _, dir := range []string{"gone", "relative"} {
+		root, record, opts := recordedFixture(t)
+		t.Chdir(root)
+		_ = os.Mkdir("relative", 0o755)
+		t.Setenv("TMPDIR", map[string]string{"gone": filepath.Join(root, "gone"), "relative": "relative"}[dir])
+		_ = os.Mkdir("elsewhere", 0o755)
+		res, err := RunStreaming(WithProcessRecord(context.Background(), record), []string{"/bin/sh", "-c", "exit 7"}, filepath.Join(root, "elsewhere"),
+			filepath.Join(root, "out"), filepath.Join(root, "err"), time.Minute, opts)
+		if err != nil || Int(res["exit_code"], 0) != 7 {
+			t.Fatalf("%s: %v %v", dir, res, err)
+		}
+		// A later ajx has only the record: the socket must lead to the owner.
+		var rec ProcessRecord
+		if err := readProcessJSON(record, &rec); err != nil || !filepath.IsAbs(rec.Socket) {
+			t.Fatalf("%s: %+v %v", dir, rec, err)
+		}
+		workerLines.Delete(rec.Socket)
+		launches.Delete(record)
+		if err := StopRecordedProcess(record); err != nil {
+			t.Fatalf("%s: %v", dir, err)
+		}
+		assertRecordedStopped(t, record)
+	}
+}
+
+// The ajx that has the line is gone (`kill -9`, `--stages prepare,execute`) and
+// the worker removed the folder of the socket: a later ajx reaches the owner all the same.
+func TestTheSocketComesBackForALaterAjx(t *testing.T) {
+	root, record, opts := recordedFixture(t)
+	shared := filepath.Join(root, "tmp")
+	if err := os.Mkdir(shared, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("TMPDIR", shared)
+	if _, err := RunStreaming(WithProcessRecord(context.Background(), record), []string{"/bin/sh", "-c", "sleep 600 & rm -rf " + shared},
+		root, filepath.Join(root, "out"), filepath.Join(root, "err"), time.Minute, opts); err != nil {
+		t.Fatal(err)
+	}
+	rec, _ := readLaunch(record)
+	lineTo(rec).conn.Close()
+	workerLines.Delete(rec.Socket)
+	launches.Delete(record)
+	if err := StopRecordedProcess(record); err != nil {
+		t.Fatal(err)
+	}
+	if want := runtime.GOOS == "linux"; RecordedFamilyEnded(record) != want {
+		t.Fatalf("proof %v, want %v", !want, want)
+	}
+}
+
+func TestAProcessIsKnownByItsStart(t *testing.T) {
+	child := exec.Command("/bin/sleep", "600")
+	if err := child.Start(); err != nil {
+		t.Fatal(err)
+	}
+	pid := child.Process.Pid
+	since, at := ProcessStart(pid)
+	const other = "another boot:1"
+	if since == "" || time.Since(at).Abs() > 5*time.Second {
+		t.Fatalf("child %q %s", since, at)
+	}
+	now, before := Now(), FormatTS(time.Now().Add(-time.Hour))
+	if !SameProcess(pid, since, before) || SameProcess(pid, other, now) || !SameProcess(pid, "", now) || SameProcess(pid, "", before) {
+		t.Fatal("told apart wrongly")
+	}
+	_ = child.Process.Kill()
+	for i := 0; runtime.GOOS == "linux" && SameProcess(pid, since, now); i++ { // ended, not collected
+		if i > 500 {
+			t.Fatal("an ended process still counts")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	_ = child.Wait()
+	if SameProcess(pid, since, now) {
+		t.Fatal("a collected process still counts")
+	}
+	if PidAlive(1<<31) || PidAlive(1<<62) {
+		t.Fatal("a number that no system gives counts as alive")
+	}
+	// The owner's number belongs to a stranger: its whole group has ended.
+	rec := ProcessRecord{PID: os.Getpid(), Started: other}
+	if active, err := rec.active(); active || err != nil {
+		t.Fatal(active, err)
+	}
+}
+
+// The result was said before ajx, frozen until then, looks at the time limit.
+func TestAResultThatWaitsOnTheLineCounts(t *testing.T) {
+	for i := 0; i < 50; i++ {
+		mine, its, err := socketPair()
+		if err != nil {
+			t.Fatal(err)
+		}
+		owner, err := net.FileConn(its)
+		its.Close()
+		if err != nil {
+			t.Fatal(err)
+		}
+		rec := ProcessRecord{PID: 4711, Token: "t", Socket: filepath.Join(t.TempDir(), "control.sock")}
+		_ = json.NewEncoder(owner).Encode(lineMessage{Result: &processResult{ExitCode: 7}})
+		go func() {
+			var asked map[string]string
+			_ = json.NewDecoder(owner).Decode(&asked)
+			_ = json.NewEncoder(owner).Encode(processReply{PID: 4711, N: asked["n"]})
+		}()
+		line := newWorkerLine(mine)
+		workerLines.Store(rec.Socket, line)
+		go line.read()
+		result, ok := line.endedBefore(rec)
+		workerLines.Delete(rec.Socket)
+		mine.Close()
+		owner.Close()
+		if !ok || result.ExitCode != 7 {
+			t.Fatalf("round %d: lost: %v %v", i, result, ok)
+		}
 	}
 }

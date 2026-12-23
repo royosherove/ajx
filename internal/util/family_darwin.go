@@ -3,6 +3,7 @@ package util
 import (
 	"bytes"
 	"encoding/binary"
+	"fmt"
 	"slices"
 	"syscall"
 	"time"
@@ -15,6 +16,8 @@ func becomeSubreaper() bool { return false }
 func uncollected(int) bool { return false }
 func childEnded(int) bool  { return false }
 func childless() bool      { return false }
+
+func processEnded(int) bool { return false }
 
 // list gives the pids of a kind, 1: all, 2: the ones in group number; one
 // moment, ended ones too.
@@ -108,6 +111,17 @@ func relativeOf(pid int) (relative, bool) {
 		}
 	}
 	return relative{}, false
+}
+
+// ProcessStart: see family_linux.go. It reads pbi_start_tvsec and
+// pbi_start_tvusec of struct proc_bsdinfo, which another user's process hides.
+func ProcessStart(pid int) (string, time.Time) {
+	info := make([]byte, 136)
+	if !tell(pid, 3, 0, info) {
+		return "", time.Time{}
+	}
+	sec, usec := binary.LittleEndian.Uint64(info[120:]), binary.LittleEndian.Uint64(info[128:])
+	return fmt.Sprintf("%d.%06d", sec, usec), time.Unix(int64(sec), int64(usec)*1000)
 }
 
 // programName reads pbi_name of struct proc_bsdinfo, or for another user's

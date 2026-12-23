@@ -18,6 +18,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 )
@@ -46,9 +47,27 @@ func KillGroup(pid int) {
 	killpg(pid, syscall.SIGKILL)
 }
 
+// SameProcess reports whether the process that a record names still runs. Its
+// number alone says nothing: after a restart of the machine or the container,
+// or some time later, another process has it, this one perhaps. started is what
+// ProcessStart gave when the record was made. A record of an older ajx has none;
+// what started after it was made, at at, is then another process.
+func SameProcess(pid int, started, at string) bool {
+	if !PidAlive(pid) || processEnded(pid) {
+		return false
+	}
+	now, since := ProcessStart(pid)
+	if now == "" || started != "" {
+		return now == "" || now == started
+	}
+	made, err := ParseTS(at)
+	// Ten seconds: the system's own start times are rounded, and a clock is set.
+	return err != nil || since.Before(made.Add(10*time.Second))
+}
+
 // PidAlive reports whether a process with pid exists (signal 0).
 func PidAlive(pid int) bool {
-	if pid <= 0 {
+	if pid <= 0 || pid > 1<<31-1 { // no system gives a larger one, and it would be cut short, to -1 perhaps
 		return false
 	}
 	err := syscall.Kill(pid, 0)
@@ -680,6 +699,8 @@ type ProcessRecord struct {
 	Token   string `json:"token"`
 	Socket  string `json:"socket"`
 	Stopped bool   `json:"stopped"`
+	// Started tells the owner from a later process with its pid (ProcessStart).
+	Started string `json:"started,omitempty"`
 	// Descendants is "none" when the owner had the system's word that no
 	// process of the worker is left, else "unproven".
 	Descendants string `json:"descendants,omitempty"`
@@ -693,6 +714,10 @@ type processReply struct {
 	PID   int    `json:"pid"`
 	Left  []int  `json:"left,omitempty"` // what the last stop could not end
 	Error string `json:"error,omitempty"`
+	N     string `json:"n,omitempty"` // the request it answers, on a workerLine
+	// Ended: the worker itself has ended. The Python CLI's owner gives its result.
+	Ended  bool            `json:"ended,omitempty"`
+	Result json.RawMessage `json:"result,omitempty"`
 }
 
 type processIdentityError struct{ message string }
@@ -709,7 +734,12 @@ type processResult struct {
 
 const processGuardArg = "__ajx_owned_process_v1"
 const processGuardEnv = "_AJX_OWNED_PROCESS_GUARD"
-const processHand = 3 // the owner's descriptor for capture.handOver
+
+// The owner's descriptors from the ajx that starts it, both ends of a socketPair.
+const (
+	processHand = 3 // for capture.handOver
+	processLine = 4 // for workerLine
+)
 
 // This private helper mode works in the native CLI and in Go test binaries.
 // No shell is used to encode worker argv, environment, or standard input.
@@ -800,6 +830,109 @@ func Launched(path string) bool {
 	return !errors.Is(err, os.ErrNotExist)
 }
 
+// workerLine leads from ajx to the owner it started. The control socket and
+// the files beside it are in the temporary folder, which the worker can empty,
+// remove or fill (`rm -rf "$TMPDIR"`), its own or that of a parallel attempt.
+// So nothing this ajx needs goes through them: they are for a later ajx.
+type workerLine struct {
+	conn    net.Conn
+	mu      sync.Mutex // one request at a time
+	n       int
+	replies chan processReply
+	result  chan processResult
+	last    chan lastWord
+	gone    chan struct{} // closed when the owner has ended and all it said is read
+}
+
+// lineMessage is what the owner says: an answer, or unasked the worker's
+// result, or its own last word.
+type lineMessage struct {
+	processReply
+	Result *processResult `json:"result,omitempty"`
+	Last   *lastWord      `json:"last,omitempty"`
+}
+
+type lastWord struct {
+	Descendants string   `json:"descendants"`
+	Token       string   `json:"token"`
+	Left        []string `json:"left"`
+	LeftAt      int64    `json:"left_at"`
+}
+
+var workerLines sync.Map // control socket -> *workerLine, until its owner is stopped
+
+func newWorkerLine(conn net.Conn) *workerLine {
+	return &workerLine{conn: conn, replies: make(chan processReply, 64), result: make(chan processResult, 1),
+		last: make(chan lastWord, 1), gone: make(chan struct{})}
+}
+
+func (l *workerLine) read() {
+	defer close(l.gone)
+	for in := json.NewDecoder(l.conn); ; {
+		var said lineMessage
+		if in.Decode(&said) != nil {
+			return
+		}
+		switch {
+		case said.Result != nil:
+			l.result <- *said.Result
+		case said.Last != nil:
+			l.last <- *said.Last
+		default:
+			select {
+			case l.replies <- said.processReply:
+			default: // answers that came too late, and nobody asked since
+			}
+		}
+	}
+}
+
+func (l *workerLine) ask(message map[string]string, deadline time.Time) (reply processReply, err error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.n++
+	message["n"] = strconv.Itoa(l.n)
+	_ = l.conn.SetWriteDeadline(deadline)
+	if err := json.NewEncoder(l.conn).Encode(message); err != nil {
+		return reply, err
+	}
+	late := time.NewTimer(time.Until(deadline))
+	defer late.Stop()
+	for {
+		select {
+		case reply = <-l.replies:
+			if reply.N == message["n"] { // else a late answer to an earlier request
+				return reply, nil
+			}
+		case <-l.gone:
+			return reply, io.EOF
+		case <-late.C:
+			return reply, context.DeadlineExceeded
+		}
+	}
+}
+
+// endedBefore gives the result of a worker that has ended by now. An ajx that
+// was frozen (Ctrl-Z, a laptop that slept) can see its time limit before the
+// result that waits on the line. What is said arrives in order: once the owner
+// has answered, all it said before is read.
+func (l *workerLine) endedBefore(rec ProcessRecord) (processResult, bool) {
+	_, _ = processCall(rec, "status")
+	select {
+	case result := <-l.result:
+		return result, true
+	default:
+		return processResult{}, false
+	}
+}
+
+// lineTo is this ajx's own line to the owner of rec, or nil.
+func lineTo(rec ProcessRecord) *workerLine {
+	line, _ := workerLines.Load(rec.Socket)
+	l, _ := line.(*workerLine)
+	return l
+}
+
 func processCall(rec ProcessRecord, action string) (processReply, error) {
 	return processCallUntil(rec, action, time.Now().Add(2*time.Second))
 }
@@ -815,19 +948,24 @@ func processSend(rec ProcessRecord, message map[string]string, deadline time.Tim
 	if remaining <= 0 {
 		return reply, context.DeadlineExceeded
 	}
-	c, err := net.DialTimeout("unix", rec.Socket, min(300*time.Millisecond, remaining))
-	if err != nil {
-		return reply, err
-	}
-	defer c.Close()
 	if perCall := time.Now().Add(2 * time.Second); perCall.Before(deadline) {
 		deadline = perCall
 	}
-	_ = c.SetDeadline(deadline)
-	if err = json.NewEncoder(c).Encode(message); err != nil {
-		return reply, err
+	var err error
+	if line := lineTo(rec); line != nil {
+		reply, err = line.ask(message, deadline)
+	} else {
+		var c net.Conn
+		if c, err = net.DialTimeout("unix", rec.Socket, min(300*time.Millisecond, remaining)); err != nil {
+			return reply, err
+		}
+		defer c.Close()
+		_ = c.SetDeadline(deadline)
+		if err = json.NewEncoder(c).Encode(message); err == nil {
+			err = json.NewDecoder(c).Decode(&reply)
+		}
 	}
-	if err = json.NewDecoder(c).Decode(&reply); err != nil {
+	if err != nil {
 		return reply, err
 	}
 	if reply.Error != "" {
@@ -859,13 +997,14 @@ func RecordedWorker(path string) (string, int) {
 		return WorkerHasEnded, 0
 	}
 	if reply, err := processCall(rec, "status"); err == nil {
-		if _, err := os.Stat(filepath.Join(filepath.Dir(rec.Socket), "result.json")); err == nil {
+		_, err := os.Stat(filepath.Join(filepath.Dir(rec.Socket), "result.json")) // of an older ajx
+		if reply.Ended || len(reply.Result) > 0 || err == nil {
 			return WorkerChildRuns, reply.PID
 		}
 		return WorkerRuns, reply.PID
 	}
 	if host, err := os.Hostname(); err == nil && rec.Host == host && rec.PID > 1 {
-		if active, err := ProcessGroupActive(rec.PID); err == nil && !active {
+		if active, err := rec.active(); err == nil && !active {
 			return WorkerHasEnded, 0
 		}
 	}
@@ -891,8 +1030,8 @@ func stopRecordedProcess(path string, ask time.Duration) error {
 		return nil
 	}
 	// The owner's last word counts whatever this machine is called now, and
-	// whoever has its pid.
-	if rec.lastWord() {
+	// whoever has its pid. (An owner of this ajx is asked below.)
+	if lineTo(rec) == nil && rec.lastWord() {
 		rec.Stopped = true
 		if err := writeLaunch(path, rec); err != nil {
 			return err
@@ -943,7 +1082,7 @@ func stopRecordedProcess(path string, ask time.Duration) error {
 			}
 		}
 		if rec.PID > 1 {
-			active, err := ProcessGroupActive(rec.PID)
+			active, err := rec.active()
 			if err != nil {
 				return err
 			}
@@ -952,6 +1091,10 @@ func stopRecordedProcess(path string, ask time.Duration) error {
 				told := rec.lastWord()
 				if err := writeLaunch(path, rec); err != nil {
 					return err
+				}
+				if line := lineTo(rec); line != nil {
+					workerLines.Delete(rec.Socket)
+					line.conn.Close()
 				}
 				// A stale/corrupted record cannot authorize filesystem deletion.
 				if authenticated || told {
@@ -1035,6 +1178,18 @@ func removeProcessControl(rec ProcessRecord) {
 	_ = os.Remove(dir)
 }
 
+// givenSocket is a descriptor that the ajx which started this owner gave it, or
+// nil. Asked before anything here opens a file: a number that is no socket was
+// not given by ajx, and can be the Go runtime's own.
+func givenSocket(fd int) *os.File {
+	var st syscall.Stat_t
+	if syscall.Fstat(fd, &st) != nil || uint32(st.Mode)&syscall.S_IFMT != syscall.S_IFSOCK {
+		return nil
+	}
+	syscall.CloseOnExec(fd) // not for the worker
+	return os.NewFile(uintptr(fd), "ajx")
+}
+
 func serveRecordedProcess(socket, token string, argv []string, follow bool) {
 	if len(token) != 64 || len(argv) == 0 {
 		return
@@ -1047,23 +1202,36 @@ func serveRecordedProcess(socket, token string, argv []string, follow bool) {
 		for range sigs {
 		}
 	}()
-	// Before anything here opens a file: a number 3 that is no socket was not
-	// given by ajx, and can be the Go runtime's own.
-	var hand *os.File
-	var st syscall.Stat_t
-	if syscall.Fstat(processHand, &st) == nil && uint32(st.Mode)&syscall.S_IFMT == syscall.S_IFSOCK {
-		syscall.CloseOnExec(processHand) // not for the worker
-		hand = os.NewFile(processHand, "ajx")
+	hand, end := givenSocket(processHand), givenSocket(processLine)
+	// line leads to the ajx that started this owner (nil: an older one, which
+	// reads result.json), the control socket is for a later ajx.
+	var line net.Conn
+	if end != nil {
+		line, _ = net.FileConn(end)
+		end.Close()
 	}
 	ln, err := net.Listen("unix", socket)
-	if err != nil {
+	if err != nil && line == nil { // with a line: a worker beside this one can have removed the folder
 		return
 	}
-	defer ln.Close()
 	pid := os.Getpid()
 	control := filepath.Dir(socket)
 	kin := newFamily(follow)
 	kin.parent = os.Getppid()
+	send := func(c net.Conn, value any) {
+		if c != nil {
+			_ = c.SetWriteDeadline(time.Now().Add(2 * time.Second))
+			_ = json.NewEncoder(c).Encode(value)
+		}
+	}
+	closeBooks := func() {
+		last := lastWord{Descendants: "unproven", Token: token, Left: kin.running, LeftAt: time.Now().Unix()}
+		if kin.whole {
+			last.Descendants = "none"
+		}
+		send(line, lineMessage{Last: &last})
+		kin.closeBooks(control, last)
+	}
 	if hand != nil {
 		go kin.readOn(hand)
 	}
@@ -1071,21 +1239,19 @@ func serveRecordedProcess(socket, token string, argv []string, follow bool) {
 	// starts and the idle owner cannot remain forever.
 	idle := time.AfterFunc(10*time.Second, func() { os.Exit(1) })
 	started := false
-	for {
-		c, err := ln.Accept()
-		if err != nil {
-			return
-		}
-		_ = c.SetDeadline(time.Now().Add(2 * time.Second))
-		var req map[string]string
-		reply := processReply{PID: pid}
+	var workerEnded atomic.Bool
+	var turn sync.Mutex // requests come through the line and through the socket
+	answer := func(req map[string]string, c net.Conn) {
+		turn.Lock()
+		defer turn.Unlock()
+		reply := processReply{PID: pid, N: req["n"]}
 		stopNow := false
-		if err := json.NewDecoder(c).Decode(&req); err != nil || req["token"] != token {
+		if req["token"] != token {
 			reply.Error = "worker control identity rejected"
 		} else {
 			switch req["action"] {
 			case "status":
-				reply.Left = kin.left
+				reply.Left, reply.Ended = kin.left, workerEnded.Load()
 			case "stop":
 				stopNow = true
 			case "start":
@@ -1094,18 +1260,23 @@ func serveRecordedProcess(socket, token string, argv []string, follow bool) {
 					child := exec.Command(argv[0], argv[1:]...)
 					child.Stdin, child.Stdout, child.Stderr = os.Stdin, os.Stdout, os.Stderr
 					began := Now()
+					ended := func(result processResult) {
+						workerEnded.Store(true)
+						result.StartedAt, result.StoppedAt = began, Now()
+						send(line, lineMessage{Result: &result})
+						for line == nil && writeProcessJSON(filepath.Join(control, "result.json"), result) != nil {
+							time.Sleep(200 * time.Millisecond) // a full disk; ajx waits for this file
+						}
+					}
 					childEnded := make(chan os.Signal, 1)
 					signal.Notify(childEnded, syscall.SIGCHLD)
 					if err := kin.start(child); err != nil {
-						_ = writeProcessJSON(filepath.Join(control, "result.json"), processResult{ExitCode: -1, StartedAt: began, StoppedAt: Now(), Error: err.Error()})
+						go ended(processResult{ExitCode: -1, Error: err.Error()})
 					} else {
-						go kin.watch(childEnded, func() { kin.closeBooks(control, token) })
+						go kin.watch(childEnded, closeBooks)
 						go func() {
 							code := <-kin.ended // the family collects the worker; exec's Wait must not
-							result := processResult{ExitCode: code, PID: child.Process.Pid, StartedAt: began, StoppedAt: Now()}
-							for writeProcessJSON(filepath.Join(control, "result.json"), result) != nil {
-								time.Sleep(200 * time.Millisecond) // a full disk; ajx waits for this file
-							}
+							ended(processResult{ExitCode: code, PID: child.Process.Pid})
 						}()
 					}
 					// The owner must not keep the worker's output pipe open.
@@ -1117,8 +1288,7 @@ func serveRecordedProcess(socket, token string, argv []string, follow bool) {
 				reply.Error = "unknown worker control action"
 			}
 		}
-		_ = json.NewEncoder(c).Encode(reply)
-		c.Close()
+		send(c, reply)
 		if stopNow {
 			idle.Stop()
 			ask := familyAsk
@@ -1127,11 +1297,81 @@ func serveRecordedProcess(socket, token string, argv []string, follow bool) {
 			}
 			if kin.end(ask) {
 				kin.mu.Lock() // watch can come to the same end: one of them writes
-				kin.closeBooks(control, token)
+				closeBooks()
 			}
 			// Something could not be ended: stay reachable, so the next run can try again.
 		}
 	}
+	serve := func(ln net.Listener) {
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			_ = c.SetReadDeadline(time.Now().Add(2 * time.Second))
+			var req map[string]string
+			if json.NewDecoder(c).Decode(&req) != nil {
+				req = nil
+			}
+			answer(req, c)
+			c.Close()
+		}
+	}
+	if line == nil {
+		serve(ln)
+		return
+	}
+	if ln != nil {
+		go serve(ln)
+	}
+	for in := json.NewDecoder(line); ; {
+		var req map[string]string
+		if in.Decode(&req) != nil {
+			break // that ajx is gone
+		}
+		answer(req, line)
+	}
+	// From now on the socket is the only way here: put it back when the worker removed it.
+	for ; ; time.Sleep(500 * time.Millisecond) {
+		if _, err := os.Lstat(socket); errors.Is(err, os.ErrNotExist) && ownFolder(control) {
+			if again, err := net.Listen("unix", socket); err == nil {
+				if ln != nil {
+					ln.(*net.UnixListener).SetUnlinkOnClose(false)
+					ln.Close()
+				}
+				ln = again
+				go serve(ln)
+			}
+		}
+	}
+}
+
+// ownFolder makes the folder at path, or finds it there, as this user's own.
+func ownFolder(path string) bool {
+	_ = os.MkdirAll(filepath.Dir(path), 0o700)
+	_ = os.Mkdir(path, 0o700)
+	info, err := os.Lstat(path)
+	if err != nil || !info.IsDir() || info.Mode().Perm() != 0o700 {
+		return false
+	}
+	st, ok := info.Sys().(*syscall.Stat_t)
+	return ok && int(st.Uid) == os.Geteuid()
+}
+
+// controlFolder makes the owner's private folder in the temporary folder, or in
+// /tmp when that one is not there (a worker can remove it) or its name is too
+// long: Unix socket paths are limited to 104 bytes on macOS (108 on Linux).
+func controlFolder() (string, error) {
+	root, err := filepath.Abs(os.TempDir()) // the owner runs in another folder
+	if err == nil {
+		dir, err := os.MkdirTemp(root, ".ajx-worker-")
+		if err == nil && len(filepath.Join(dir, "control.sock")) < 104 {
+			return dir, nil
+		} else if err == nil {
+			_ = os.Remove(dir)
+		}
+	}
+	return os.MkdirTemp("/tmp", ".ajx-worker-")
 }
 
 func runRecordedStreaming(ctx context.Context, path string, argv []string, cwd, outPath, errPath string, timeout time.Duration, o StreamOpts) (result M, retErr error) {
@@ -1146,18 +1386,9 @@ func runRecordedStreaming(ctx context.Context, path string, argv []string, cwd, 
 	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
 		return nil, err
 	}
-	dir, err := os.MkdirTemp("", ".ajx-worker-")
+	dir, err := controlFolder()
 	if err != nil {
 		return nil, err
-	}
-	// Unix socket paths are limited to 104 bytes on macOS (108 on Linux).
-	// Test and CI temporary roots can already exceed that before our suffix.
-	if len(filepath.Join(dir, "control.sock")) >= 104 {
-		_ = os.Remove(dir)
-		dir, err = os.MkdirTemp("/tmp", ".ajx-worker-")
-		if err != nil {
-			return nil, err
-		}
 	}
 	var nonce [32]byte
 	if _, err := rand.Read(nonce[:]); err != nil {
@@ -1227,6 +1458,16 @@ func runRecordedStreaming(ctx context.Context, path string, argv []string, cwd, 
 	}
 	defer hand.Close()
 	defer its.Close()
+	lineConn, lineEnd, err := socketPair()
+	if err != nil {
+		return nil, err
+	}
+	defer lineEnd.Close()
+	defer func() {
+		if !launched {
+			lineConn.Close()
+		}
+	}()
 	exe, err := os.Executable()
 	if err != nil {
 		return nil, err
@@ -1240,7 +1481,7 @@ func runRecordedStreaming(ctx context.Context, path string, argv []string, cwd, 
 	}
 	cmd.Env = append(EnvList(env), processGuardEnv+"="+guardMode)
 	cmd.Stdout, cmd.Stderr = pw, errWrite
-	cmd.ExtraFiles = []*os.File{its} // processHand
+	cmd.ExtraFiles = []*os.File{its, lineEnd} // processHand, processLine
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
 	var stdin io.WriteCloser
 	if o.StdinData != nil {
@@ -1254,11 +1495,15 @@ func runRecordedStreaming(ctx context.Context, path string, argv []string, cwd, 
 		return nil, err
 	}
 	launched = true
+	line := newWorkerLine(lineConn)
+	workerLines.Store(rec.Socket, line)
+	go line.read()
+	rec.Started, _ = ProcessStart(cmd.Process.Pid)
 	pw.Close()
 	errWrite.Close()
 	its.Close()
-	ownerDone := make(chan struct{})
-	go func() { _ = cmd.Wait(); close(ownerDone) }()
+	lineEnd.Close()
+	go func() { _ = cmd.Wait() }()
 	rec.PID = cmd.Process.Pid
 	launches.Store(path, rec)
 	result = M{"pid": int64(rec.PID), "worker_pid": int64(0), "exit_code": int64(-1),
@@ -1299,24 +1544,27 @@ func runRecordedStreaming(ctx context.Context, path string, argv []string, cwd, 
 		go func() { _, _ = io.WriteString(stdin, *o.StdinData); _ = stdin.Close() }()
 	}
 	var proc processResult
-wait:
-	for granted {
-		if err := readProcessJSON(filepath.Join(dir, "result.json"), &proc); err == nil {
-			break
-		}
-		if ctx.Err() != nil {
-			interrupted = true
-			break
-		}
-		if timeout > 0 && time.Since(began) >= timeout {
-			timedOut = true
-			break
+	if granted {
+		var limit <-chan time.Time
+		if timeout > 0 {
+			limit = time.After(timeout - time.Since(began))
 		}
 		select {
-		case <-ownerDone:
-			result, lost = nil, errors.New("worker owner exited before reporting the task result")
-			break wait
-		case <-time.After(10 * time.Millisecond):
+		case proc = <-line.result:
+		case <-ctx.Done():
+			interrupted = true
+		case <-limit:
+			timedOut = true
+		case <-line.gone:
+			lost = errors.New("worker owner exited before reporting the task result")
+		}
+		if interrupted || timedOut || lost != nil {
+			if ended, ok := line.endedBefore(rec); ok {
+				proc, interrupted, timedOut, lost = ended, false, false, nil
+			}
+		}
+		if lost != nil {
+			result = nil
 		}
 	}
 	if lost == nil && (interrupted || timedOut || o.ReapAfterExit) {

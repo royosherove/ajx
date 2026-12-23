@@ -90,7 +90,7 @@ func stageLeft(out, began string) bool {
 	if util.S(lock["host"]) != hostname() || hostname() == "" {
 		return false
 	}
-	if !PidAlive(lockPid(lock["pid"])) {
+	if !RecordRuns(lock) {
 		return true
 	}
 	taken, err1 := util.ParseTS(util.S(lock["at"]))
