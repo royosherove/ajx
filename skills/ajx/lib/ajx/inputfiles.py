@@ -29,7 +29,7 @@ import unicodedata
 from pathlib import Path
 
 from . import printed, spec as specmod
-from .util import now, parse_ts, read_json, write_json
+from .util import child_env, now, parse_ts, read_json, write_json
 
 INPUTS_FILE = "input-files.json"
 # the most files one folder may hold to be compared, and how much of it is read whole: one file, and all together
@@ -521,7 +521,8 @@ def _agent_folder_marks(spec, cell, seen):
     if kind not in ("local", "wrapper") or folders is None:
         return None
     try:
-        env = {**os.environ, **specmod.worker_env(spec, cell, specmod.auth_for(spec, cell))}
+        auth = specmod.auth_for(spec, cell)
+        env = child_env(specmod.worker_env(spec, cell, auth), auth.unset())
     except (specmod.SpecError, KeyError, ValueError):
         return None
     out = {}

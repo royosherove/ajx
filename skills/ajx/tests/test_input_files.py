@@ -521,6 +521,10 @@ class InputFilesTest(unittest.TestCase):
             (other / "skills" / "s" / "SKILL.md").write_text("x")
             found = marks(harness="codex", config="user", env={"CODEX_HOME": str(other)})
             self.assertEqual([k for k, v in found.items() if v != "none"], ["~/.codex/skills"])
+            with mock.patch.dict(os.environ, {"KIRO_HOME": str(self.root.parent / "elsewhere")}):
+                self.assertEqual(marks()["~/.kiro/skills"], "none")
+                self.edit("[trial]", '[auth.u]\ntype = "env"\nunset = ["KIRO_*"]\n\n[trial]')
+                self.assertNotEqual(marks(auth="u")["~/.kiro/skills"], "none")
         with mock.patch.dict(os.environ, {"HOME": ""}):
             self.assertIsNone(marks())
 

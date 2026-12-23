@@ -53,13 +53,8 @@ func agentFolderMarks(sp, cell M, seen M) M {
 	if err != nil {
 		return nil
 	}
-	env := WorkerEnv(sp, cell, auth)
-	look := func(name string) string {
-		if v, set := env[name]; set {
-			return v
-		}
-		return os.Getenv(name)
-	}
+	env := util.ChildEnv(WorkerEnv(sp, cell, auth), auth.Unset())
+	look := func(name string) string { return env[name] }
 	out := M{}
 	for _, folder := range folders {
 		if folder.user && cell["config"] != "user" {
