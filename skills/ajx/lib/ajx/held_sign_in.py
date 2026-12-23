@@ -235,8 +235,9 @@ def copies_in(folder, places, *contents, fixture=""):
 
 
 def _looks_like_sign_in(data):
-    """data has the form of what Codex writes: tokens with a date, or an API key with nothing beside it that Codex does not know."""
-    if b'"last_refresh"' not in data and b'"OPENAI_API_KEY"' not in data:
+    """data has a form that Codex writes. Such a file is only held, so when in doubt it is one. But an app's own settings can
+    have an OPENAI_API_KEY."""
+    if b'_token"' not in data and b'"auth_mode"' not in data and b'"OPENAI_API_KEY"' not in data:
         return False
 
     def refuse(name):
@@ -251,9 +252,13 @@ def _looks_like_sign_in(data):
     if not isinstance(form, dict):
         return False
     tokens = form.get("tokens") if isinstance(form.get("tokens"), dict) else {}
-    if text(form.get("last_refresh")) and any(map(text, map(tokens.get, ("access_token", "refresh_token", "id_token")))):
+    if any(map(text, map(tokens.get, ("access_token", "refresh_token", "id_token")))):
         return True
-    return text(form.get("OPENAI_API_KEY")) and set(form) <= {"OPENAI_API_KEY", "auth_mode", "tokens", "last_refresh"}
+    newer = {"agent_identity", "personal_access_token", "bedrock_api_key"}
+    if ("auth_mode" in form or "OPENAI_API_KEY" in form) and any(map(form.get, newer)):
+        return True
+    known = {"auth_mode", "OPENAI_API_KEY", "tokens", "last_refresh", *newer}
+    return text(form.get("OPENAI_API_KEY")) and ("auth_mode" in form or set(form) <= known)
 
 
 def file_mark(path):
@@ -642,7 +647,8 @@ class Holder:
     def _hold(self, why):
         """Tell the person, here and in the note. Raises SignInHeldError."""
         note = self.run_dir / HELD_FILE
-        folders = [self._live_root(key) for key in ("workspace", "config_dir", "home_dir", "cache_dir")] + held_calls(self.run_dir)
+        folders = [self._live_root(key) for key in ("workspace", "config_dir", "home_dir", "cache_dir")]
+        folders += [str(self.state.get("host_dir") or ""), *held_calls(self.run_dir)]
         text = (f"Your Codex sign-in was moved or changed while the agent of {self.run_id} ran: {why}. ajx does not know where it is now, so it took "
                 f"nothing of this attempt into the reports and deleted nothing. Look for it in {', '.join(f for f in folders if f and os.path.exists(f))}. "
                 "Put it back, with all that was moved with it, such as the rest of your .codex folder. If you sign in again instead, "
@@ -686,7 +692,7 @@ class Holder:
         if why or self.state.get("sign_ins_checked") is True or "sign_in_places" not in self.state \
                 or self.runner.name == "docker" or self._in_container():
             return why
-        folders = map(self._live_root, ("config_dir", "home_dir", "cache_dir"))   # these would be deleted
+        folders = [*map(self._live_root, ("config_dir", "home_dir", "cache_dir")), self.state.get("host_dir")]   # these would be deleted
         return other_sign_in(filter(None, folders), places, copied=False)
 
     def _sign_in_copies(self, copied):

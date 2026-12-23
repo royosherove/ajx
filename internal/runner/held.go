@@ -153,6 +153,9 @@ func (r *Run) holdAttempt(why string) error {
 			folders = append(folders, path)
 		}
 	}
+	if host := util.S(r.State["host_dir"]); host != "" && exists(host) {
+		folders = append(folders, host)
+	}
 	folders = append(folders, heldCalls(r.RunDir)...)
 	text := fmt.Sprintf("Your Codex sign-in was moved or changed while the agent of %s ran: %s. ajx does not know where it is now, so it took nothing "+
 		"of this attempt into the reports and deleted nothing. Look for it in %s. Put it back, with all that was moved with it, such as the rest of your .codex folder. If you sign in again instead, "+
@@ -201,6 +204,9 @@ func (r *Run) signInAway() string {
 		if folder := r.liveRoot(key); folder != "" && noted {
 			folders = append(folders, folder)
 		}
+	}
+	if host := util.S(r.State["host_dir"]); host != "" && noted {
+		folders = append(folders, host)
 	}
 	return util.OtherSignIn(folders, false, places)
 }
