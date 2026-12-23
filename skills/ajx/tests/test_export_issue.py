@@ -464,7 +464,7 @@ class AskIssueTest(unittest.TestCase):
                      "SG." * 60000, "0a0a-" * 40000, " login <secret removed>" * 8000):
             took = cpu(text)
             self.assertLess(took, 60, text[:40])  # the slowest takes about 13 seconds on a slow Mac
-            if took > 1 and len(text) >= 100000:  # on any machine: 4 when it is linear, 16 when it is not
+            if took > 1 and len(text) >= 100000:  # growth of a long text: 4 when linear, 16 when not
                 self.assertLess(took / cpu(text[:len(text) // 4]), 9, text[:40])
 
     def test_deeply_nested_state_file_is_a_warning_not_a_traceback(self):

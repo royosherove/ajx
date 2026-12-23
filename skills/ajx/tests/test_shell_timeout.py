@@ -82,7 +82,7 @@ class ShellTimeoutCase(unittest.TestCase):
 
     def _run_to_the_limit(self, command):
         """The time limit has to come while the child runs. One that came before the child started says
-        nothing (the first `make` on a Mac takes seconds), so the command then gets a longer one."""
+        nothing (seen with `make` on Macs), so the command then gets a longer one."""
         for limit in (2, 10, 60):
             res = run_shell(command, self.tmp, timeout=limit)
             if not res["timed_out"] or self.pidfile.exists() and self.pidfile.read_text().strip():
