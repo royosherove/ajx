@@ -65,7 +65,7 @@ def _report_html(lay):
 <p>Workspace {p["workspace"]} with transcript {home}/.claude/projects/{enc_ws}/sid.jsonl, settings in {p["config_dir"]}/settings.json, caches under {p["cache_dir"]}/npm, agent home {p["home_dir"]}.</p>
 <p>A stale sibling attempt {root}/{HEX_SIBLING} was visible; the trial lives in {home}/ajx/trials/demo.</p>
 <div class="links"><a class="mono" href="pretty-journey.html#E-003">E-003</a><a href="#ASK-001-detail">Inspect evidence and verification</a></div>
-<ul><li>Harness: fake (1.0)</li><li><a href="verify.json">Inspect verification checks</a> after the run</li><li>Stop: completed</li></ul>
+<ul><li>Harness: fake (1.0)</li><li><a href="verify.json">Inspect verification checks</a> after the run</li><li>Stop: exit</li></ul>
 <div class="links"><a href="environment.json">Environment evidence</a> <a href="agent-configuration.json#top">Agent configuration manifest</a><a href="run.json">Complete run evidence</a></div>
 <a href="pretty-journey.html">Open journey map and event table</a>
 </main></body></html>
@@ -179,7 +179,7 @@ class ExportRunTest(unittest.TestCase):
             # the list item that only existed to carry a verify.json link is gone; its neighbours stay
             self.assertNotIn("Inspect verification checks", report)
             self.assertNotIn("after the run", report)
-            self.assertIn("<ul><li>Harness: fake (1.0)</li><li>Stop: completed</li></ul>", report)
+            self.assertIn("<ul><li>Harness: fake (1.0)</li><li>Stop: exit</li></ul>", report)
             journey = texts["journey.html"]
             self.assertIn('<a href="journey.html" aria-current="page">Agent journey</a>', journey)
             self.assertIn('<a class="mono" href="report.html#ASK-001">ASK-001</a>', journey)

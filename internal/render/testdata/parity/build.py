@@ -111,7 +111,7 @@ write(rd / "journey.md", "# Journey: alpha\n\n## Outcome I declared\n\nDone.\n\n
       "| a | b |\n|---|---|\n| <x> | [l](http://example.invalid) |\n")
 write(rd / "digest.md", "# Evidence digest\n\n| Event | Kind |\n|---|---|\n| E-001 | tool |\n\n```text\nfinal <msg>\n```\n")
 state = {"journey_provenance": "self-narrated by the worker (resumed session)",
-         "execute": {"started_at": "2026-01-01T00:00:00Z", "stopped_at": "2026-01-01T00:03:05.500Z", "stop_reason": "completed",
+         "execute": {"started_at": "2026-01-01T00:00:00Z", "stopped_at": "2026-01-01T00:03:05.500Z", "stop_reason": "exit", "attempts_at_once": 2,
                      "config_isolated": True, "requested": {"model": "opus"}},
          "stages": {"prepare": {"status": "done"}, "execute": {"status": "done"}, "verify": {"status": "done"},
                     "teardown": {"status": "done"}, "narrate": {"status": "error", "error": "RuntimeError: boom"},
@@ -167,7 +167,8 @@ for rep, digest, cleanup, extraction in ((1, "a" * 64, {"status": "failed", "err
     write(rd / "asks.json", asks)
     write(rd / "journey.md", "# Synthetic journey\n\nNo live task was run.\n")
     state = {"journey_provenance": "reconstruction by the reporter",
-             "execute": {"started_at": "2026-01-01T00:00:00", "stopped_at": "2026-01-01T00:00:02", "stop_reason": "timeout"},
+             "execute": {"started_at": "2026-01-01T00:00:00", "stopped_at": "2026-01-01T00:00:02", "stop_reason": "timeout",
+                         **({"attempts_at_once": 1} if rep == 1 else {})},
              "stages": {"execute": {"status": "done"}, "release": {"status": "error", "error": "release failed"}},
              "environment": {"profile_id": "requested-local", "backend": "container", "ownership": "owned",
                              "owner": "synthetic-owner", "env": {"KEY": "private-plan-value"}, "limitations": ["plan note"]},
@@ -190,7 +191,7 @@ cases.append({"dir": "gamma-r1", "rep": 1, "harness": "kiro-cli", "clean_support
 # a directory without state.json and a stray file are not runs
 (out / "runs" / "not-a-run").mkdir(parents=True)
 write(out / "runs" / "stray.txt", "x")
-write(out / "matrix-plan.json", {"wall_clock_comparable": False, "note": "parallel"})
+write(out / "matrix-plan.json", {"wall_clock_comparable": True, "note": "an older ajx wrote this"})
 write(out / "cases.json", {"spec": spec, "cases": cases})
 write(out / "clusters.json", [
     {"id": "AJX-001", "title": "Unknown flags | " + attack, "evidence_status": "verified_defect", "observed_in": 1,

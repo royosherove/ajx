@@ -693,6 +693,9 @@ def _cell_row(run_dir):
     s = meas.get("task_summary", {})
     hr = s.get("harness_reported") or {}
     verified = envcheck.task_outcome(run.get("task_outcome_verified"), state)
+    # Without a register nobody knows what the run asked for: that is not 0 asks.
+    execute = state.get("execute") if isinstance(state.get("execute"), dict) else {}
+    unread = not asks.get("asks") and asks.get("extraction_status") != "ok"
     auth_errors = _auth_error_checks(read_json(run_dir / "verify.json", {}), state)
     return {
         "run_id": run.get("run_id") or run_dir.name, "dir": run_dir.name,
@@ -705,14 +708,15 @@ def _cell_row(run_dir):
         "declared": _short_text(run.get("task_outcome_declared") or "", 160), "verified": verified,
         "verified_doubt": envcheck.verdict_doubt(verified, auth_errors, state) or None,
         "worker_problem": envcheck.worker_problem(state) if verified in ("worker_failed", "failed", "partial") else None,
-        "stop_reason": run.get("task_stop_reason"), "elapsed_seconds": s.get("elapsed_seconds"),
+        "stop_reason": run.get("task_stop_reason") or execute.get("stop_reason"),
+        "elapsed_seconds": s.get("elapsed_seconds"),
         "tool_calls": s.get("tool_calls"), "tool_status": s.get("tool_status"), "failed_tool_calls": s.get("failed_tool_calls"),
         "retries": s.get("retries_after_error"), "output_tokens": s.get("output_tokens"), "usage_status": s.get("usage_status"),
         "cost_estimate_usd": hr.get("cost_estimate_usd"), "credits": hr.get("credits"),
-        "asks": len(asks.get("asks") or []), "gates": len(asks.get("gates") or []),
+        "asks": None if unread else len(asks.get("asks") or []), "gates": None if unread else len(asks.get("gates") or []),
         "ask_register": asks.get("asks") or [],
         "no_obstacles_observed": asks.get("no_obstacles_observed", False),
-        "defects": sum(1 for a in asks.get("asks") or [] if a.get("evidence_status") == "verified_defect"),
+        "defects": None if unread else sum(1 for a in asks.get("asks") or [] if a.get("evidence_status") == "verified_defect"),
         "journey_provenance": "self" if (run.get("journey_provenance") or "").startswith("self") else
                               ("unavailable" if run.get("journey_provenance") == "unavailable" else
                                ("reconstruction" if run.get("journey_provenance") else None)),
@@ -722,9 +726,15 @@ def _cell_row(run_dir):
         "teardown": (run.get("teardown") or {}).get("status"),
         **profile_records(run_dir, state, existing=run),
         "artifacts": profile_artifacts(run_dir),
+        "attempts_at_once": execute.get("attempts_at_once"),
         "verify_auth_errors": len(auth_errors),
         "limitations": len(run.get("limitations") or []),
     }
+
+
+def _asks_md(row):
+    """The "Asks (defects)" and "Gates" cells of a run in matrix.md."""
+    return "no register | not known" if row["asks"] is None else f"{row['asks']} ({row['defects']}) | {row['gates']}"
 
 
 def _variance(rows, key):
@@ -928,6 +938,7 @@ def _matrix_report(spec, synthesize, log, fresh, changed_since, kept_only):
                       "elapsed_seconds": _variance(cr, "elapsed_seconds"), "tool_calls": _variance(cr, "tool_calls"),
                       "failed_tool_calls": _variance(cr, "failed_tool_calls"), "output_tokens": _variance(cr, "output_tokens"),
                       "asks": _variance(cr, "asks")})
+    at_once, comparable = report_ui.at_once(rows)
     consistency = {
         "prompt_sha256": spec["task"]["prompt_sha256"],
         "product_versions": sorted({report_ui.plain(r["product_version"]) for r in rows}),
@@ -935,7 +946,8 @@ def _matrix_report(spec, synthesize, log, fresh, changed_since, kept_only):
         "environment_profiles": sorted({report_ui.configuration_values(r)[0][1] for r in rows}),
         "environment_backends": sorted({report_ui.configuration_values(r)[1][1] for r in rows}),
         "agent_configuration_profiles": sorted({report_ui.configuration_values(r)[2][1] for r in rows}),
-        "wall_clock_comparable": plan.get("wall_clock_comparable", True),
+        "wall_clock_comparable": comparable,
+        "attempts_at_once": at_once,
         "configuration_note": "Compare resolved environments, capabilities, extension modes, content hashes, and states. "
                               "A shared profile name does not establish identical configuration. Enabled extensions do not prove use; "
                               "missing telemetry remains unknown. Configuration differences do not establish a measured improvement.",
@@ -961,8 +973,9 @@ def _matrix_report(spec, synthesize, log, fresh, changed_since, kept_only):
 
     md = [f"# AJX matrix: {spec['trial']['product']} / {spec['trial']['id']}", "",
           f"Task prompt sha256 `{consistency['prompt_sha256'][:16]}…`; {len(rows)} run(s) across {len(cells)} cell(s); "
-          f"order seed {spec['trial']['order_seed']}; parallel {spec['trial']['parallel']}"
-          + ("" if consistency["wall_clock_comparable"] else " (**concurrent runs: wall clock not comparable**)") + ".", "",
+          f"order seed {spec['trial']['order_seed']}; attempts at once: {_profile_md(at_once)}"
+          + {True: "", False: " (**concurrent runs: wall clock not comparable**)",
+             None: " (**wall clock may not be comparable**)" if report_ui.timed(rows) > 1 else ""}[comparable] + ".", "",
           *([f"**{inputfiles.CHANGED_SINCE}** {_profile_md(changed_since)}. {inputfiles.CHANGED_SINCE_HELP}", ""]
             if changed_since else []),
           "## Runs", "",
@@ -974,9 +987,13 @@ def _matrix_report(spec, synthesize, log, fresh, changed_since, kept_only):
                   f"{_profile_md(' / '.join(profiles[:2]))} | {_profile_md(' / '.join(profiles[2:6]))} | {_profile_md(profiles[6])} | "
                   f"**{r['verified']}**{_beside(r['verified_doubt'])} | {_cell(r['declared'], 90)} | {r['stop_reason']} | {_mm(r['elapsed_seconds'])} | "
                   f"{_fmt(r['tool_calls'])} ({r['tool_status']}) | {_fmt(r['failed_tool_calls'])} | {_fmt(r['retries'])} | {_fmt(r['output_tokens'])} ({r['usage_status']}) | "
-                  f"{r['asks']} ({r['defects']}) | {r['gates']} | {r['journey_provenance'] or 'missing'} | [report](runs/{quote(r['dir'], safe='')}/report.html) |")
+                  f"{_asks_md(r)} | {r['journey_provenance'] or 'missing'} | [report](runs/{quote(r['dir'], safe='')}/report.html) |")
     if any(r["errors"] for r in rows):
         md += ["", "Stage errors:", ""] + [f"- {r['run_id']}: {'; '.join(r['errors'])}" for r in rows if r["errors"]]
+    unread = [r for r in rows if r["asks"] is None]
+    if unread:
+        md += ["", "No register of asks (what these runs asked for is not known; that is not the same as no asks):", ""]
+        md += [f"- {_profile_md(r['run_id'])}: {_profile_md(r['extraction_status'] or 'asks.json is missing or does not say that the reporter wrote it')}" for r in unread]
     cleanup = [r for r in rows if r["teardown"] in TEARDOWN_PROBLEMS]
     if cleanup:
         md += ["", "Cleanup not confirmed (resources the task created may still exist; see each run's teardown.json):", ""]
@@ -1002,8 +1019,9 @@ def _matrix_report(spec, synthesize, log, fresh, changed_since, kept_only):
         md += ["", "## Per-cell variance (min / median / max)", "",
                "| Cell | Runs | Verified outcomes | Wall clock s | Tool calls | Failed | Output tokens | Asks |", "|---|---|---|---|---|---|---|---|"]
         for c in cells:
-            def v(x):
-                return f"{_fmt(x['min'])} / {_fmt(x['median'])} / {_fmt(x['max'])}" if x else "n/a"
+            def v(x, runs=c["runs"]):
+                return (f"{_fmt(x['min'])} / {_fmt(x['median'])} / {_fmt(x['max'])}"
+                        + (f" ({x['n']} of {runs} runs)" if x["n"] != runs else "")) if x else "n/a"
             md.append(f"| {c['cell']} | {c['runs']} | {', '.join(f'{o}{_beside(d)}' for o, d in zip(c['verified'], c['verified_doubts']))} | {v(c['elapsed_seconds'])} | {v(c['tool_calls'])} | "
                       f"{v(c['failed_tool_calls'])} | {v(c['output_tokens'])} | {v(c['asks'])} |")
     md += ["", "## Configuration evidence", ""]
@@ -1023,10 +1041,13 @@ def _matrix_report(spec, synthesize, log, fresh, changed_since, kept_only):
         md.append("")
     md += ["", "## Comparability", ""] + [f"- {k}: {_comparability_md(v)}" for k, v in consistency.items()]
     if clusters:
-        md += ["", "## Asks across runs (clustered; clustering is inferred by the reporter model)", "",
-               "| Cluster | Ask | Status | Observed in | Members |", "|---|---|---|---|---|"]
+        md += ["", "## Asks across runs (clustered; clustering is inferred by the reporter model)", ""]
+        if unread:
+            md += ["Counted over the runs that have a register of asks. No register: "
+                   f"{_profile_md(', '.join(str(r['run_id']) for r in unread))}.", ""]
+        md += ["| Cluster | Ask | Status | Observed in | Members |", "|---|---|---|---|---|"]
         for c in clusters:
-            md.append(f"| {c['id']} | {c['title']} | {c['evidence_status']} | {c['observed_in']}/{len(rows)} runs | "
+            md.append(f"| {c['id']} | {c['title']} | {c['evidence_status']} | {c['observed_in']}/{len(rows) - len(unread)} runs | "
                       + ", ".join(f"[{m['run_id']}/{m['ask_id']}](runs/{m['run_id']}/asks.md)" for m in c["members"]) + " |")
         md += ["", "Representative observations:", ""]
         md += [f"- **{c['id']} {c['title']}** ({c['representative_observation']['run_id']}): {c['representative_observation']['text']}" for c in clusters]
@@ -1036,6 +1057,9 @@ def _matrix_report(spec, synthesize, log, fresh, changed_since, kept_only):
             a = read_json(runs_dir / r["dir"] / "asks.json", {"asks": []})
             listing = "; ".join(f"{x['id']} {x['title']}" for x in a.get("asks") or []) or "none"
             tag = "" if a.get("extraction_status") == "ok" else f" [extraction {a.get('extraction_status', 'missing')}]"
+            if r["asks"] is None:
+                md.append(f"- **{r['run_id']}**{tag}: not known")
+                continue
             md.append(f"- **{r['run_id']}** ({len(a.get('asks') or [])}){tag}: {listing}")
     write_page(out / "matrix.md", "\n".join(md) + "\n")
 

@@ -512,13 +512,14 @@ func runMatrixLocked(ctx context.Context, sp M, o MatrixOpts) (M, error) {
 			"trial_sha256": sp["sha256"], "task_prompt_sha256": task["prompt_sha256"],
 			"skill_revision": res.Fingerprint(), "order_seed": trial["order_seed"],
 			"order": savedOrder(meta, order, o.OnlyRuns), "parallel": int64(parallel),
-			"cells_contract":        contract,
-			"met":                   metIn(sp).record(),
-			"task_inputs":           TaskInputs(sp),
-			"wall_clock_comparable": parallel == 1, "planned_at": util.Now(),
+			"cells_contract":      contract,
+			"met":                 metIn(sp).record(),
+			"task_inputs":         TaskInputs(sp),
+			"planned_at":          util.Now(),
 			"normalized_profiles": profiles,
 			"configurations":      configurations,
 		}
+		delete(meta, "wall_clock_comparable") // an older ajx's word for the whole folder; each attempt keeps its own
 		for k, v := range update {
 			meta[k] = v
 		}
@@ -554,6 +555,10 @@ func runMatrixLocked(ctx context.Context, sp M, o MatrixOpts) (M, error) {
 	}
 	if o.DryRun {
 		return meta, nil
+	}
+	together := newCrowd(min(parallel, len(runs)))
+	for _, run := range runs {
+		run.crowd = together
 	}
 	err = runAll(ctx, runs, parallel, o.Stages, o.KeepWorkspace)
 	for _, run := range runs {

@@ -300,6 +300,11 @@ func compareDoc(beforePath, afterPath string) (int, util.M, error) {
 	}
 	doc["asks"], doc["warnings"] = group, warnings
 
+	hasTime := func(r compare.Run) bool { return r.Elapsed != nil }
+	timesDiffer, timesUnknown := false, slices.Contains(unchecked, compare.AttemptsAtOnce)
+	for _, d := range differ {
+		timesDiffer = timesDiffer || d.What == compare.AttemptsAtOnce
+	}
 	metrics := []any{}
 	for _, m := range compare.Measured(plain["before"], plain["after"]) {
 		side := func(values []float64) util.M {
@@ -315,7 +320,7 @@ func compareDoc(beforePath, afterPath string) (int, util.M, error) {
 		rec := util.M{"name": m.Name, "before": side(m.Before), "after": side(m.After), "change": nil}
 		b, okB := compare.Median(m.Before)
 		a, okA := compare.Median(m.After)
-		if change := a - b; okB && okA && !math.IsInf(change, 0) {
+		if change := a - b; okB && okA && !math.IsInf(change, 0) && !(timesDiffer && m.Name == "elapsed_seconds") {
 			rec["change"] = util.Round(change, 3)
 		}
 		metrics = append(metrics, rec)
@@ -328,6 +333,14 @@ func compareDoc(beforePath, afterPath string) (int, util.M, error) {
 		sample = fmt.Sprintf("%s before and %d after are a small sample: a difference can still be chance.", attemptsText(nb), na)
 	}
 	caveats := []any{sample}
+	switch {
+	case timesDiffer:
+		caveats = append(caveats, "The times cannot be compared: attempts that run at the same time can slow each other down, and the sides did not run the same number at once.")
+	case timesUnknown && slices.ContainsFunc(plain["before"], hasTime) && slices.ContainsFunc(plain["after"], hasTime):
+		caveats = append(caveats, "It is not recorded how many attempts ran at the same time (an older ajx does not say), so the times may not be comparable.")
+	case slices.ContainsFunc(plain["before"], func(r compare.Run) bool { return hasTime(r) && r.AtOnce != "" && compare.Label(r.AtOnce) != "1" }):
+		caveats = append(caveats, "Attempts ran at the same time on both sides: they can slow each other down, so read the times with care.")
+	}
 	for _, r := range append(append([]compareRun{}, sides["before"]...), sides["after"]...) {
 		if r.ToolsPartial {
 			caveats = append(caveats, "Tool calls were recorded only in part in some attempts: those counts are a lower bound.")
@@ -548,6 +561,8 @@ func cmdCompare(ns *Namespace) (int, error) {
 			if util.Round(c, 1) > 0 {
 				change = "+" + change
 			}
+		} else if name[0] == "time" && settled[compare.AttemptsAtOnce] && !slices.Contains(unchecked, compare.AttemptsAtOnce) {
+			change = "not comparable"
 		}
 		value := func(side string, attempts int) string {
 			text := compareNumber(util.Get(m, side, "median"), name[1])

@@ -223,7 +223,7 @@ A `.lock` or a console journal that came along in a copy does not count there: t
 
 ## Matrix
 
-A cell may list `models = [...]`: it becomes one cell per model (`<id>-<model>`, grouped under `<id>` for `--cells`), each passing its model to the harness's `--model`. `run_plan` interleaves cells (all r1 shuffled, then r2, ...) with a recorded seed. `matrix.json/md/index.html` carry per-run rows, per-cell min/median/max, and comparability notes (prompt hash, product and harness versions seen, concurrency, tokenizer and cost-unit caveats). Optional synthesis clusters asks across runs into `AJX-###` with "observed in k/n"; clustering is labeled inferred.
+A cell may list `models = [...]`: it becomes one cell per model (`<id>-<model>`, grouped under `<id>` for `--cells`), each passing its model to the harness's `--model`. `run_plan` interleaves cells (all r1 shuffled, then r2, ...) with a recorded seed. `matrix.json/md/index.html` carry per-run rows, per-cell min/median/max, and comparability notes (prompt hash, product and harness versions seen, concurrency, tokenizer and cost-unit caveats). Optional synthesis clusters asks across runs into `AJX-###` with "observed in k/n", where n is the runs that have a register of asks; clustering is labeled inferred. Run times are called comparable only when each timed attempt recorded that it ran alone; an attempt of an older ajx does not say, and then the pages say so.
 
 ## Telemetry honesty per harness
 

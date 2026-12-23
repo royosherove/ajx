@@ -62,6 +62,7 @@ type Run struct {
 	authCleaned     bool             // the auth plugin's own cleanup was called: once per copy
 	checkLeftovers  []*util.Leftover // what the checks left running
 	wanted          []string         // the stages of this call
+	crowd           *crowd           // the attempts of this call; nil: this one runs outside RunMatrix
 	hadRoom         bool             // disk space was set aside; when it is gone, the disk was full
 	unsaved         error            // why state.json is older than State; nil when it is not
 	changed         string           // recovery: what changed since the attempt, so its checks cannot be asked
@@ -291,6 +292,9 @@ func (r *Run) statusRepr(stage string) string {
 func (r *Run) done(stage string) bool { return r.Status(stage) == "done" }
 
 func (r *Run) mark(stage, status string, extra M) error {
+	if status == "running" && r.crowd != nil {
+		r.crowd.starts(r, stage)
+	}
 	rec := M{"status": status, "at": util.Now()}
 	if before := util.MapOr(r.stages()[stage]); before["status"] == "running" {
 		rec["started_at"] = before["at"]
@@ -1109,6 +1113,9 @@ func (r *Run) stageExecute() error {
 	exec["stopped_at"] = nil
 	exec["stop_reason"] = "running"
 	exec["process_record"] = r.processRecordPath()
+	if r.crowd != nil {
+		exec["attempts_at_once"] = int64(r.crowd.limit) // until the task ends and it is known
+	}
 	exec["runner_stop"] = nil // tells an ajx that records a runner's container from an older one (util.OlderWorker)
 	r.State["execute"] = exec
 	if err := r.save(); err != nil {
@@ -1140,6 +1147,9 @@ func (r *Run) stageExecute() error {
 		stop = "unknown"
 	}
 	merged["stop_reason"] = stop
+	if r.crowd != nil {
+		merged["attempts_at_once"] = int64(r.crowd.taskEnded(r))
+	}
 	r.State["execute"] = merged
 	if util.Truthy(proc["argument_problem"]) {
 		r.Log(fmt.Sprintf("[%s] %s", r.RunID, envcheck.WorkerProblem(r.State)))

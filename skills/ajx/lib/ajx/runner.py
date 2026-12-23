@@ -1351,6 +1351,7 @@ class Run:
         self.spec, self.cell, self.rep, self.log = spec, cell, rep, never_raising(log)
         self.run_id = f"{cell['id']}-r{rep}"
         self._gate = SimpleNamespace(open=True)  # see go()
+        self.crowd = None  # the attempts of this call; None: this one runs outside run_matrix
         self._auth_cleaned = False  # the auth plugin's own cleanup was called: once per copy
         self._git_asked = False     # whether git leaves the run folder out is settled
         self.out_dir = Path(spec["trial"]["output_dir"])
@@ -1517,6 +1518,8 @@ class Run:
         return self.status(stage) == "done"
 
     def mark(self, stage, status, **extra):
+        if status == "running" and self.crowd:
+            self.crowd.starts(self, stage)
         before = self.state["stages"].get(stage) or {}
         started = {"started_at": before.get("at")} if before.get("status") == "running" else {}
         self.state["stages"][stage] = {"status": status, "at": now(), **started, **extra}
@@ -1917,6 +1920,7 @@ class Run:
         requested = {k: self.cell.get(k) for k in ("harness", "model", "effort", "config", "auth")}
         self.state["execute"] = {**planned, "requested": requested, "started_at": now(), "stopped_at": None,
                                  "stop_reason": "running", "process_record": str(self.process_record),
+                                 **({"attempts_at_once": self.crowd.limit} if self.crowd else {}),  # until the task ends
                                  # tells an ajx that records a runner's container from an older one (older.worker)
                                  "runner_stop": None}
         self.save()
@@ -1936,7 +1940,8 @@ class Run:
                          "attempt raise repetitions, or use a new output_dir")
             raise
         stop = "timeout" if proc["timed_out"] else ("exit" if proc["exit_code"] == 0 else f"exit_{proc['exit_code']}")
-        self.state["execute"] = {**self.state["execute"], **proc, "stop_reason": stop}
+        self.state["execute"] = {**self.state["execute"], **proc, "stop_reason": stop,
+                                 **({"attempts_at_once": self.crowd.task_ended(self)} if self.crowd else {})}
         if proc.get("argument_problem"):
             self.log(f"[{self.run_id}] {envcheck.worker_problem(self.state)}")
         if not worker_owner.launched(self.process_record):
@@ -3163,8 +3168,12 @@ class Run:
             except RuntimeError as exc:
                 raise OSError(str(exc)) from None
         self._gate.open = True
-        with noted_stops(self._gate):
-            return self._go_recorded(stages, keep_workspace)
+        try:
+            with noted_stops(self._gate):
+                return self._go_recorded(stages, keep_workspace)
+        finally:
+            if self.crowd:
+                self.crowd.leaves(self)
 
     def _go_recorded(self, stages, keep_workspace):
         ended = False
@@ -3515,6 +3524,38 @@ class Run:
             self._mark_anyway(stage, "error", error=known_values.message(exc))
 
 
+class _Crowd:
+    """Counts the attempts of one call that are at work at the same time. An attempt is at work from its first stage
+    in the call until it is through: its checks, its report and its clean-up slow the task of another one down too.
+    The same as crowd in internal/runner/crowd.go."""
+
+    def __init__(self, limit):
+        self.limit = max(1, limit)  # no more than this many can be at work
+        # One at a time runs in the main thread, where a stop is raised: Python 3.14 can raise it with the lock just
+        # taken, and nobody would ever give it back. Alone, it needs none.
+        self._lock = threading.Lock() if self.limit > 1 else nullcontext()
+        self._working = set()
+        self._tasks = {}  # running tasks, each with the most attempts at work since it started
+
+    def starts(self, run, stage):
+        with self._lock:
+            self._working.add(run)
+            if stage == "execute":
+                self._tasks[run] = 0
+            for task, most in self._tasks.items():
+                self._tasks[task] = max(most, len(self._working))
+
+    def task_ended(self, run):
+        """The most attempts that were at work while run did its task."""
+        with self._lock:
+            return max(1, self._tasks.pop(run, 0))
+
+    def leaves(self, run):
+        with self._lock:
+            self._working.discard(run)
+            self._tasks.pop(run, None)
+
+
 def _go_parallel(runs, parallel, stages, keep_workspace):
     """Run the attempts in pool threads. A signal reaches the main thread only, so a stop is passed
     on: every running attempt takes the interruption path of a single one (worker and its group
@@ -3791,7 +3832,7 @@ def run_matrix(spec, only_cells=None, stages=None, keep_workspace=False, log=pri
                          or [f"{c['id']}-r{r}" for c, r in plan],
                 "parallel": parallel,
                 "met": met(spec), "cells_contract": contract, "task_inputs": task_inputs(spec),
-                "wall_clock_comparable": parallel == 1, "planned_at": now(),
+                "planned_at": now(),
                 "normalized_profiles": profiles,
                 "configurations": [{
                     "cell": c["id"], "environment": c.get("environment"),
@@ -3804,6 +3845,7 @@ def run_matrix(spec, only_cells=None, stages=None, keep_workspace=False, log=pri
                         if specmod.agent_configuration_for(spec, c) else None,
                 } for c in spec["cells"]],
             })
+            meta.pop("wall_clock_comparable", None)  # an older ajx's word for the whole folder; each attempt keeps its own
             write_json(out / "matrix-plan.json", meta)
             if not dry_run:
                 _record_inputs(inputs, spec, log)
@@ -3824,6 +3866,9 @@ def run_matrix(spec, only_cells=None, stages=None, keep_workspace=False, log=pri
                                         f"{exc.strerror or exc}") from None
         if dry_run:
             return meta
+        together = _Crowd(min(parallel, len(runs)))
+        for run in runs:
+            run.crowd = together
         try:
             if parallel == 1:
                 for run in runs:

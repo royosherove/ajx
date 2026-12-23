@@ -218,6 +218,18 @@ class AskIssueTest(unittest.TestCase):
             with self.assertRaisesRegex(export.ExportError, "f-r1: cannot export an ask without asks.json in "):
                 export_issue.ask_issue(d, "ASK-001", home=lay["home"])
 
+    def test_a_good_run_is_not_called_cut_off(self):
+        """The runner writes "exit" for a worker that ended by itself: that run did complete."""
+        for stop, cut in (("exit", False), ("completed", False), ("", False), ("exit_1", True), ("timeout", True), ("running", True),
+                          ("unknown", False)):
+            with self.subTest(stop=stop), tempfile.TemporaryDirectory() as tmp:
+                d, lay = _issue_run(tmp, [_ask("ASK-001", "Good", "E-001")], [_tool("E-001", "tool", "ok", False)])
+                write_json(d / "run.json", {"task_stop_reason": stop})
+                write_json(d / "state.json", {"execute": {"stop_reason": stop}})
+                text, _ = export_issue.ask_issue(d, "ASK-001", home=lay["home"])
+                self.assertEqual("did not complete" in text, cut)
+                self.assertEqual("it is not known how the agent's run ended" in text, stop == "unknown")
+
     def test_run_that_failed_or_was_cut_off(self):
         with tempfile.TemporaryDirectory() as tmp:
             d, lay = _issue_run(tmp, [_ask("ASK-001", "Cut off", "E-001")], [_tool("E-001", "tool", "partial", True)])
@@ -519,7 +531,7 @@ class AskIssueTest(unittest.TestCase):
 class PlainExportUnchangedTest(unittest.TestCase):
     def test_plain_export_bytes_are_unchanged(self):
         """The three files of an export without the new flags keep the bytes the code before this
-        change wrote for the same synthetic run (hashes recorded from main at 1ac6cf1)."""
+        change wrote for the same synthetic run (hashes recorded from main at 1ac6cf1, with the stop reason the runner writes)."""
         lay = _layout("/srv/fixed")
         with tempfile.TemporaryDirectory() as tmp:
             d = _run_dir(Path(tmp) / "out", lay)
@@ -528,7 +540,7 @@ class PlainExportUnchangedTest(unittest.TestCase):
             dest = Path(tmp) / "share"
             summary = export.export_run(d, dest, home=lay["home"])
             got = {p.name: hashlib.sha256(unmark_page(p.read_text(encoding="utf-8")).encode()).hexdigest() for p in dest.iterdir()}
-        self.assertEqual(got, {"report.html": "72f4bcc52205fb7487250c911f696ca7231682ea77400a4b19058c15352fdc8f",
+        self.assertEqual(got, {"report.html": "cadaaa7ece43272766ce977932f9551532390d614f63682eff14df02298104bb",
                                "journey.html": "0d33497e1f58641ca9f15b3f0b58b5999887a37d3e6f71e0a5dd65bf31b1fd54",
                                "asks.md": "cfc3eeafc2d3af6f892369a38c4f4bd8fd7b635d8f44ab6d07cb9bf4fff87e16"})
         self.assertEqual(summary["replacements"], {"/agent-home/.config/harness": 3, "/agent-home/.cache": 1, "/workspace": 5,
