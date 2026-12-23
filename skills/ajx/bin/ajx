@@ -476,7 +476,7 @@ def cmd_doctor(args):
         for key in ("workspace_root", "output_dir"):
             problem = _doctor_directory(str(spec["trial"][key]))
             if not problem and key == "output_dir":
-                problem = runner.lock_problem(spec["trial"][key])
+                problem = runner.lock_problem(spec["trial"][key], spec["_output_name"])
                 try:
                     if not problem:
                         runner.refuse_output(spec, doctor=True, piped=_piped())
@@ -1054,14 +1054,17 @@ def cmd_status(args):
     except FileNotFoundError:
         runs = []
     except OSError as exc:   # runs is a file, or may not be read: the Go CLI's words
-        if not out.is_dir():
+        if not os.path.isdir(out):
             runs = []
         else:
             raise specmod.SpecError(f"cannot read matrix runs in {out}: open {out / 'runs'}: "
                                     f"{(exc.strerror or str(exc)).lower()}") from None
     print(f"{'run':20s} " + " ".join(f"{s[:7]:>7s}" for s in runner.STAGES) + "  verified")
-    live = None if runs else runner.live_record(out)
-    if live:
+    live = runner.live_record(out, spec and spec["_output_name"]) or {}
+    if live.get("output", os.path.realpath(out)) != os.path.realpath(out):
+        print(f"ajx (pid {live['pid']}) is running this matrix now{runner.beside_why(out, live)} while it ran. "
+              "Stop it or wait before you start another.")
+    elif live and not runs:
         print(f"No runs recorded here, but ajx (pid {live['pid']}) is running this matrix now: it has just started, or its "
               "output folder was removed or replaced while it ran. Stop it or wait before you start another.")
     elif not runs and spec:

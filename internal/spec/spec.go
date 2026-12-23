@@ -14,6 +14,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"syscall"
 	"unicode"
 	"unicode/utf8"
 
@@ -235,6 +236,13 @@ func OutputDirProblem(trialFile, promptPath, outputDir string) string {
 			"name another folder or move task.prompt_file", saved)
 	}
 	return ""
+}
+
+// OutputName is the name under which a run of the trial file at path is found by
+// the output path as written, also when a link in it leads elsewhere now. With
+// the trial file in it: another trial may write by the same link.
+func OutputName(path, written string) string {
+	return filepath.Clean(written) + "\x00" + path
 }
 
 func joinBase(base, p string) string {
@@ -493,7 +501,8 @@ func load(path string, o LoadOpts, read func(string) string) (M, error) {
 	if err != nil {
 		return nil, err
 	}
-	outputDir := Resolve(joinBase(base, od))
+	written := joinBase(base, od)
+	outputDir := Resolve(written)
 	trial["output_dir"] = outputDir
 	wr, ok := trial["workspace_root"].(string)
 	if !ok {
@@ -504,7 +513,7 @@ func load(path string, o LoadOpts, read func(string) string) (M, error) {
 	savedPlan := M{}
 	if cleanupOnly {
 		v, err := util.ReadJSON(filepath.Join(outputDir, "matrix-plan.json"), M{})
-		if err != nil {
+		if err != nil && !errors.Is(err, syscall.ELOOP) { // a link that leads to itself: nothing is saved there
 			return nil, err
 		}
 		if util.Truthy(v) {
@@ -761,6 +770,7 @@ func load(path string, o LoadOpts, read func(string) string) (M, error) {
 		"environments": profiles["environments"], "agent_configurations": profiles["agent_configurations"],
 		"_configuration_environment": util.Map(local["ajx-local"]),
 		"_cleanup_only":              cleanupOnly,
+		"_output_name":               OutputName(path, written),
 		"_misspelt_tables":           misspeltTables(raw),
 	}
 

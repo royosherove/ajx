@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"sync"
 	"syscall"
 	"time"
@@ -27,7 +28,7 @@ type MatrixLock struct {
 	closed bool
 	note   string // what a person should hear about the folder: whether git leaves it out
 	file   *os.File
-	beside *besideLock
+	beside besideLocks
 }
 
 // lockStep lets a test hold a coordinator between two steps. It does nothing in a build.
@@ -40,8 +41,16 @@ func OwnOutput(output string) (string, error) {
 	return util.OwnFolder{Ours: filepath.Base(place) == "ajx-reports" && !lexists(filepath.Join(place, ".git")), Siblings: true}.Make(output)
 }
 
-func AcquireMatrixLock(output string) (*MatrixLock, error) {
+// AcquireMatrixLock locks an output folder. named is spec.OutputName: a link on
+// the path as written can be removed or changed during the run, and a start of the
+// same trial that finds another folder there must still be refused.
+func AcquireMatrixLock(output string, named ...string) (*MatrixLock, error) {
+	names := outputNames(output, named)
 	output = resolvePath(output)
+	// Asked before the folder is made, which would stand in the way of the link that a person puts back.
+	if record := besideRecord(names); util.S(record["output"]) != "" && record["output"] != output {
+		return nil, besideHeld(output, record)
+	}
 	note, err := OwnOutput(output)
 	if err != nil {
 		return nil, err
@@ -93,7 +102,7 @@ func AcquireMatrixLock(output string) (*MatrixLock, error) {
 			f.Close()
 			continue
 		}
-		if l.beside, err = lockBeside(output); err != nil {
+		if l.beside, err = lockBeside(output, names); err != nil {
 			l.Close()
 			return nil, err
 		}
@@ -137,30 +146,38 @@ func heldBy(path string, record M, locked bool) error {
 
 // LockError is why a run would refuse output now because another ajx is at
 // work there; nil: it would not. It only reads the lock's record.
-func LockError(output string) error {
+func LockError(output string, named ...string) error {
 	path := filepath.Join(resolvePath(output), ".lock")
 	if info, err := os.Lstat(path); err == nil && info.Size() > 0 {
 		if record := util.ReadMap(path); !lockCopied(path, record) {
-			return heldBy(path, record, false)
+			if err := heldBy(path, record, false); err != nil {
+				return err
+			}
 		}
 	}
-	if record := besideRecord(output); record != nil {
-		return besideHeld(record)
+	if record := besideRecord(outputNames(output, named)); record != nil {
+		return besideHeld(output, record)
 	}
 	return nil
 }
 
 // LockRecord is the record of the run that holds output: that of its .lock, or,
-// when the folder was removed or replaced under a run that goes on, that of the
-// second lock. nil: neither. err: the .lock cannot be read.
-func LockRecord(output string) (M, error) {
+// when the folder, or a link that led to it, was removed or replaced under a run
+// that goes on, that of the second lock: "output" in it is the folder that run
+// works in. nil: neither. err: the .lock cannot be read.
+func LockRecord(output string, named ...string) (M, error) {
 	path := filepath.Join(output, ".lock")
 	value, err := util.ReadJSON(path, nil)
 	record := util.Map(value)
-	if err != nil || value != nil && record == nil || record != nil && !lockCopied(path, record) {
-		return record, err
+	if record != nil && lockCopied(path, record) {
+		record = nil
+	} else if record != nil && heldBy(path, record, false) != nil {
+		return record, nil
 	}
-	return besideRecord(output), nil
+	if beside := besideRecord(outputNames(output, named)); beside != nil {
+		return beside, nil
+	}
+	return record, err
 }
 
 // lockCopied: the lock file came along in a copy of a folder whose run went on.
@@ -175,22 +192,44 @@ func lockCopied(path string, record M) bool {
 // The .lock goes when someone removes the folder during a run (`git clean -fdx`,
 // `rm -rf ajx-reports`), and a second run in the new folder would then end the
 // first one's worker. /tmp, not TMPDIR: every start must look in one place.
+// One file for the folder and one for the trial and its output path as written:
+// when a link that led there is removed or changed, a start comes to another
+// folder, with a free .lock.
 // shortcut: per user and per /tmp, and none where /tmp cannot be written.
 type besideLock struct {
 	path string
 	file *os.File
 }
 
+type besideLocks []besideLock
+
 var besideDir = "/tmp"
 
-func besidePath(output string) string {
-	return filepath.Join(besideDir, fmt.Sprintf(".ajx-lock-%d-%s", os.Geteuid(), util.Sha256Bytes([]byte(output))[:16]))
+func besidePath(name string) string {
+	return filepath.Join(besideDir, fmt.Sprintf(".ajx-lock-%d-%s", os.Geteuid(), util.Sha256Bytes([]byte(name))[:16]))
+}
+
+// outputNames are the names of an output folder's second lock: the folder itself
+// and named. Sorted: two starts take them in one order, so that one of them wins.
+func outputNames(output string, named []string) []string {
+	names := append([]string{resolvePath(output)}, named...)
+	slices.Sort(names)
+	return slices.Compact(names)
 }
 
 // besideRecord names the run that goes on although its output folder, and the
 // .lock in it, were removed or replaced; nil: there is none.
-func besideRecord(output string) M {
-	f := openBeside(besidePath(resolvePath(output)), os.O_RDONLY)
+func besideRecord(names []string) M {
+	for _, name := range names {
+		if record := besideRecordOf(name); record != nil {
+			return record
+		}
+	}
+	return nil
+}
+
+func besideRecordOf(name string) M {
+	f := openBeside(besidePath(name), os.O_RDONLY)
 	if f == nil {
 		return nil
 	}
@@ -223,16 +262,41 @@ func openBeside(path string, flags int) *os.File {
 	return nil
 }
 
-func besideHeld(record M) error {
+func besideHeld(output string, record M) error {
 	if record == nil { // it ended just now, or is only looked at
 		return &LockedError{"another ajx is running this matrix or has just ended; try again"}
 	}
-	return &LockedError{fmt.Sprintf("another ajx (pid %s) is still running this matrix: its output folder was removed "+
-		"or replaced while it ran; stop it or wait", pyStr(record["pid"]))}
+	return &LockedError{fmt.Sprintf("another ajx (pid %s) is still running this matrix%s while it ran; stop it or wait",
+		pyStr(record["pid"]), BesideWhy(output, record))}
 }
 
-func lockBeside(output string) (*besideLock, error) {
-	path := besidePath(output)
+// BesideWhy says where the run of a second lock's record works, and what
+// happened to output.
+func BesideWhy(output string, record M) string {
+	if at := util.S(record["output"]); at != "" && at != resolvePath(output) {
+		return " in " + at + ": a link that led there was removed or changed"
+	}
+	return ": its output folder was removed or replaced"
+}
+
+// lockBeside takes the second lock under each of the names, or under none.
+func lockBeside(output string, names []string) (besideLocks, error) {
+	var locks besideLocks
+	for _, name := range names {
+		l, err := lockBesideAs(output, name)
+		if err != nil {
+			locks.release()
+			return nil, err
+		}
+		if l != nil {
+			locks = append(locks, *l)
+		}
+	}
+	return locks, nil
+}
+
+func lockBesideAs(output, name string) (*besideLock, error) {
+	path := besidePath(name)
 	for attempt := 0; attempt < 10; attempt++ {
 		f := openBeside(path, os.O_RDWR|os.O_CREATE)
 		if f == nil {
@@ -244,7 +308,7 @@ func lockBeside(output string) (*besideLock, error) {
 				return nil, nil
 			}
 			if attempt >= 5 {
-				return nil, besideHeld(besideRecord(output))
+				return nil, besideHeld(output, besideRecordOf(name))
 			}
 			time.Sleep(20 * time.Millisecond) // status or a page can be looking at it
 			continue
@@ -256,7 +320,7 @@ func lockBeside(output string) (*besideLock, error) {
 			continue
 		}
 		// The record only words a refusal: the kernel lock decides.
-		if data, err := util.MarshalIndent(lockRecord(M{})); err == nil && f.Truncate(0) == nil {
+		if data, err := util.MarshalIndent(lockRecord(M{"output": output})); err == nil && f.Truncate(0) == nil {
 			_, _ = f.Write(data)
 		}
 		return &besideLock{path, f}, nil
@@ -264,15 +328,14 @@ func lockBeside(output string) (*besideLock, error) {
 	return nil, nil
 }
 
-func (b *besideLock) release() {
-	if b == nil {
-		return
+func (locks besideLocks) release() {
+	for _, b := range locks {
+		pinned, err := b.file.Stat()
+		if current, pathErr := os.Stat(b.path); err == nil && pathErr == nil && os.SameFile(pinned, current) {
+			_ = os.Remove(b.path)
+		}
+		b.file.Close()
 	}
-	pinned, err := b.file.Stat()
-	if current, pathErr := os.Stat(b.path); err == nil && pathErr == nil && os.SameFile(pinned, current) {
-		_ = os.Remove(b.path)
-	}
-	b.file.Close()
 }
 
 func (l *MatrixLock) validate(output string) error {

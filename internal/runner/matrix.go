@@ -45,7 +45,7 @@ func RunMatrix(ctx context.Context, sp M, o MatrixOpts) (M, error) {
 	if err := CheckStart(sp, o); err != nil {
 		return nil, err
 	}
-	l, err := AcquireMatrixLock(util.S(util.Get(sp, "trial", "output_dir")))
+	l, err := AcquireMatrixLock(util.S(util.Get(sp, "trial", "output_dir")), util.S(sp["_output_name"]))
 	if err != nil {
 		return nil, err
 	}

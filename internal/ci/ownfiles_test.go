@@ -47,7 +47,7 @@ func TestFilesOfAnotherToolAreKept(t *testing.T) {
 				s := New(o, mustNotRun(t))
 				code := s.Run(context.Background())
 				message := util.S(util.Maps(s.Result()["reasons"])[0]["message"])
-				if resolved, err := filepath.EvalSymlinks(out); configured && err == nil {
+				if resolved, err := filepath.EvalSymlinks(out); err == nil {
 					path = filepath.Join(resolved, name)
 				}
 				if code != ExitInvalid || codes(s.Result()) != "output_not_fresh/inconclusive" || !strings.Contains(message, path) ||

@@ -343,8 +343,10 @@ def output_dir(trial, spec=None):
     """Where this trial's runs write. The file can be edited, broken or deleted after a run started: while the
     run goes on that is the run's own folder, and with a file that cannot be read the last run's."""
     out = _configured_output(trial, spec)
-    if (_lock(out) or {}).get("alive"):
-        return out
+    lock = _lock(out, specmod.output_name(trial, _output_name(trial))) or {}
+    if lock.get("alive"):
+        at = lock.get("output")   # set when a link that led there was changed under the run
+        return Path(at) if at and Path(at).is_dir() else out
     live = _live_output(trial)
     if live or spec or _has_file(out / "matrix-plan.json"):
         return live or out
@@ -354,13 +356,18 @@ def output_dir(trial, spec=None):
 def _configured_output(trial, spec=None):
     if spec:
         return Path(spec["trial"]["output_dir"])
+    return Path(os.path.realpath(_output_name(trial)))
+
+
+def _output_name(trial):
+    """The path that the trial file names, before its links are followed."""
     raw = _raw(trial).get("trial") or {}
     base_dir = Path(trial).parent
     product, tid = str(raw.get("product") or "product"), str(raw.get("id") or "trial")
     if specmod.product_folder_problem(f"{product}/{tid}"):   # the trial is refused; its page must not read a folder elsewhere
         product, tid = "product", "trial"
     default = specmod.default_output_dir(base_dir, product, tid.lstrip("/"))
-    return (base_dir / str(raw.get("output_dir") or default)).resolve()
+    return str(base_dir / str(raw.get("output_dir") or default))
 
 
 def prompt_path(trial, spec=None):
@@ -765,8 +772,8 @@ def reconcile(trial, entries, skip=()):
     return changed
 
 
-def _lock(out):
-    info = runner.lock_record(out, read_json)
+def _lock(out, named=None):
+    info = runner.lock_record(out, read_json, named)
     if not isinstance(info, dict):
         return None
     same = info.get("host") == socket.gethostname()
@@ -804,7 +811,7 @@ def active_job(trial, entries, out):
     for e in reversed(started):
         if e["n"] not in finished and _own_job(trial, e) and _job_alive(e):
             return e
-    lock = _lock(out)
+    lock = _lock(out, specmod.output_name(trial, _output_name(trial)))
     if lock and lock["alive"]:
         return {"job": "run", "pid": lock["pid"], "at": lock.get("at"), "actor": "outside",
                 "command": "ajx run (started outside the console)", "outside": True}
@@ -1659,7 +1666,7 @@ def _pending_start(entries, ready):
 
 
 def _process(trial, entries, job, out, ready):
-    lock = _lock(out)
+    lock = _lock(out, specmod.output_name(trial, _output_name(trial)))
     last_job = _last(entries, "job_started")
     view = {"state": "idle", "stale_lock": bool(lock and lock["same_host"] and not lock["alive"]),
             "log": (job or last_job or {}).get("log"), "log_tail": _log_tail(trial, (job or last_job or {}).get("log"))}
@@ -2948,8 +2955,9 @@ def _restart_preflight(trial, spec, mode, plan):
         raise Conflict(f"{goes_on}the plan changed since you last looked at it (you saw {shown}, it is now "
                        f"{current[:12]}). Look at the Plan tab, then restart.")
     if mode == "same-folder" and output_dir(trial, spec) != _configured_output(trial, spec):
-        raise ConsoleError(f"{goes_on}the trial file names another output folder now, so a restart here would start "
-                           "the whole trial there. Put the old output_dir back, or restart in a fresh folder.")
+        raise ConsoleError(f"{goes_on}the trial file names another output folder now, or a link on the way there was changed, "
+                           "so a restart here would start the whole trial there. "
+                           "Put the old output_dir or link back, or restart in a fresh folder.")
     try:
         _again_preflight(trial, mode, plan)
     except ConsoleError as exc:

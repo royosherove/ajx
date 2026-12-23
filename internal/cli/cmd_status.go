@@ -107,6 +107,9 @@ func statusRunDirs(out string, sp util.M) ([]string, error) {
 	if os.IsNotExist(err) && (sp != nil || isFile(filepath.Join(out, "matrix-plan.json"))) {
 		return nil, nil
 	}
+	if err != nil && runsElsewhere(out, statusRunner(out, sp)) != "" { // a link that leads to itself now
+		return nil, nil
+	}
 	if err != nil {
 		return nil, spec.Errorf("cannot read matrix runs in %s: %v", out, err)
 	}
@@ -123,8 +126,8 @@ func statusRunDirs(out string, sp util.M) ([]string, error) {
 
 // statusRunner reports only observable liveness. A lock on another host or
 // running stages without a lock are unknown, never proof that a worker is dead.
-func statusRunner(out string) util.M {
-	info, err := runner.LockRecord(out)
+func statusRunner(out string, sp util.M) util.M {
+	info, err := runner.LockRecord(out, util.S(sp["_output_name"]))
 	if err != nil {
 		return util.M{"state": "unknown", "problem": err.Error()}
 	}
@@ -139,7 +142,11 @@ func statusRunner(out string) util.M {
 			state = "running"
 		}
 	}
-	return util.M{"state": state, "pid": info["pid"], "host": info["host"], "since": info["at"]}
+	doc := util.M{"state": state, "pid": info["pid"], "host": info["host"], "since": info["at"]}
+	if at := util.S(info["output"]); at != "" { // the second lock: out, or a link that led there, was changed
+		doc["output_dir"] = at
+	}
+	return doc
 }
 
 // runDirs lists <out>/runs/* directories, sorted by name.
@@ -244,7 +251,7 @@ func readRun(d string) (runRow, []string, error) {
 	}
 	stages := util.MapOr(row.state["stages"])
 	row.stages = util.M{}
-	row.liveness = util.S(statusRunner(filepath.Dir(filepath.Dir(d)))["state"])
+	row.liveness = util.S(statusRunner(filepath.Dir(filepath.Dir(d)), nil)["state"])
 	var cleanup []string
 	td := util.S(util.Get(row.state, "teardown", "status"))
 	row.teardown = td
@@ -332,9 +339,23 @@ func countBad(rows []runRow) int {
 
 func clip7(s string) string { return util.Clip(s, 7) }
 
+// runsElsewhere names a run of this trial that works in another folder than out,
+// because a link that led there was removed or changed under it; "": none.
+func runsElsewhere(out string, live util.M) string {
+	at := util.S(live["output_dir"])
+	if live["state"] != "running" || at == "" || at == spec.Resolve(out) {
+		return ""
+	}
+	return fmt.Sprintf("ajx (pid %s) is running this matrix now%s while it ran. Stop it or wait before you start another.",
+		util.Str(live["pid"]), runner.BesideWhy(out, util.M{"output": at}))
+}
+
 // noRunsYet explains an empty table and, for a trial file, names the next commands.
 func noRunsYet(path, out string, sp util.M) string {
-	if live := statusRunner(out); live["state"] == "running" {
+	if live := statusRunner(out, sp); live["state"] == "running" {
+		if line := runsElsewhere(out, live); line != "" {
+			return line
+		}
 		return fmt.Sprintf("No runs recorded here, but ajx (pid %s) is running this matrix now: it has just started, or its output "+
 			"folder was removed or replaced while it ran. Stop it or wait before you start another.", util.Str(live["pid"]))
 	}
@@ -369,6 +390,8 @@ func status(path string, tail int, _ bool) (int, error) {
 	outln(header + strings.Join(cols, " ") + "  verified")
 	if len(dirs) == 0 {
 		outln(noRunsYet(path, out, sp))
+	} else if line := runsElsewhere(out, statusRunner(out, sp)); line != "" {
+		outln(line)
 	}
 	var rows []runRow
 	var cleanup []string
@@ -442,7 +465,7 @@ func statusDoc(path string, tail *int) (int, util.M, error) {
 		return 2, nil, err
 	}
 	doc := util.M{"schema_version": SchemaVersion, "command": "status", "output_dir": out, "stages": strs(runner.Stages),
-		"runner": statusRunner(out)}
+		"runner": statusRunner(out, sp)}
 	var runs []any
 	var cleanup []any
 	var rows []runRow
