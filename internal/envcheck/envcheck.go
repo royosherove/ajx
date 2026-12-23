@@ -477,6 +477,7 @@ func WorkerView(sp M, h plugin.Harness, auth plugin.Auth, ctx *plugin.Ctx) M {
 		unset = auth.Unset()
 	}
 	drop := append(append([]string{}, h.Base().StripEnv...), unset...)
+	extra = util.MergeEnv(extra, plugin.ForAgent(auth, util.MergeEnv(ctx.Env, extra), drop))
 	merged := util.MergeEnv(ctx.Env, extra)
 	var process map[string]string
 	if mr, ok := ctx.Runner.(plugin.ManagedRunner); ok && ctx.EnvironmentProfile != nil {
@@ -989,6 +990,7 @@ func setForWorker(sp, cell M, auth plugin.Auth, ctx *plugin.Ctx, view M) (out []
 	add("[env]", util.SortedKeys(util.MapOr(cell["env"])))
 	if auth != nil {
 		names := append(util.SortedKeys(auth.Env()), auth.Base().RequiredEnv...)
+		names = append(names, util.SortedKeys(plugin.ForAgent(auth, ctx.Env, ctx.UnsetEnv))...)
 		sort.Strings(names)
 		add("sign-in", names)
 	}

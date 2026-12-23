@@ -286,6 +286,7 @@ class Harness:
         env = dict(ctx["env"])
         env.update(extra_env or {})
         drop = tuple(self.strip_env) + tuple(ctx.get("unset_env") or ())
+        env.update(for_agent(ctx.get("auth"), env, drop))
         environment = bool(ctx.get("environment_profile"))
         full_env = ctx["runner"].child_env(env, drop) if environment else child_env(env, drop)
         if environment and ctx.get("auth"):
@@ -434,6 +435,15 @@ class Auth:
         """Env vars to set for the worker. Default: conf['env'] with ${VAR} resolution."""
         return {k: resolve(v) for k, v in (self.conf.get("env") or {}).items()}
 
+    def for_agent(self, env, drop):
+        """What the agent's own program gets beside its environment env, and no setup, check or cleanup command.
+        drop: the caller's variables that the launch takes away."""
+        return {}
+
+    def unrecorded(self):
+        """Further values that stay out of the record of a command line."""
+        return []
+
     def extra_args(self):
         """Harness CLI args this profile needs (e.g. codex -c model_provider=...)."""
         return [resolve(a) for a in (self.conf.get("args") or [])]
@@ -513,6 +523,11 @@ def env_refs(value):
 REDACTED = known_values.REDACTED
 
 
+def for_agent(auth, env, drop):
+    give = getattr(auth, "for_agent", None)   # a plugin's own Auth may not have it
+    return give(env, drop) if give else {}
+
+
 def auth_redactor(auth):
     """A function that hides the auth profile's values in one argument.
 
@@ -526,6 +541,7 @@ def auth_redactor(auth):
     if not auth:
         return lambda arg: arg
     values = {v for v in auth.env().values() if isinstance(v, str) and len(v) >= 8}
+    values.update(getattr(auth, "unrecorded", list)())
     whole = {a for a in auth.extra_args() if not a.startswith("-")}
     conf = getattr(auth, "conf", None)   # a plugin's own Auth may keep no conf, or its own kind
     conf = conf if isinstance(conf, dict) else {}
@@ -640,5 +656,5 @@ def which(binary):
 
 
 __all__ = ["AWS_CREDENTIAL_ENV", "Harness", "Auth", "Runner", "Check", "Path", "auth_args", "env_refs", "excerpt", "empty_telemetry",
-           "fill", "finish_tool", "permission_args", "plain_output", "probe_command", "probe_failure", "prompt_args", "read_jsonl", "resolve", "stream_records", "summarize_input", "text_event",
+           "fill", "finish_tool", "for_agent", "permission_args", "plain_output", "probe_command", "probe_failure", "prompt_args", "read_jsonl", "resolve", "stream_records", "summarize_input", "text_event",
            "tool_event", "unchecked_probe", "version_of", "which"]

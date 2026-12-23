@@ -596,12 +596,60 @@ def auth_for(spec, cell, override=None):
     auth = cls(conf)
     auth.profile = ref
     auth.harness = cell["harness"]
+    from .builtin.codex import Codex, OpenAIApi
+    if isinstance(auth, OpenAIApi):
+        auth.codex = isinstance(harness, Codex)
+        auth.trial = (cell.get("env") or {}, spec.get("env") or {})
+        auth.unsure = _lost_address(spec, cell, auth)
     if cell.get("environment") or cell.get("agent_configuration"):
         environment = environment_for(spec, cell)
         # Resolve again at preparation, without caching secrets or binding host reporters
         # to the trial's worker environment.
         auth.environment_check = lambda: auth.environment_problems(worker_env(spec, cell, auth), environment)
     return auth
+
+
+_ADDRESS_NAME = re.compile("[A-Za-z0-9_]*[Bb][Aa][Ss][Ee]_[Uu][Rr][Ll][A-Za-z0-9_]*")
+_TAKES_ADDRESS = re.compile("(-u|unset)[ \\t='\"]*OPENAI_BASE_URL([^A-Za-z0-9_=]|$)")
+
+
+def _names_address(part):
+    """A part of the trial names an address that a key of OpenAI can be for: OPENAI_BASE_URL, Codex's own setting, one of
+    a provider, or a file of variables. Another product's variable is none, nor is taking it away."""
+    if isinstance(part, dict):
+        return any(_names_address(key) or _names_address(item) for key, item in part.items())
+    if isinstance(part, (list, tuple)):
+        return (_names_address(_TAKES_ADDRESS.sub(" ", " ".join(item for item in part if isinstance(item, str))))
+                or any(_names_address(item) for item in part if not isinstance(item, str)))
+    return isinstance(part, str) and ("--env-file" in part or any(
+        name.upper() == "OPENAI_BASE_URL" or name.lower().endswith("base_url") and name != name.upper()
+        for name in _ADDRESS_NAME.findall(part)))
+
+
+def _lost_address(spec, cell, auth):
+    """Why ajx does not know the address that a key of openai-api is for."""
+    name = "OPENAI_BASE_URL"
+    cure = (f": write {name} in the env of [auth.{auth.profile}], with a profile of its own for each address "
+            "(https://api.openai.com/v1 is OpenAI itself)")
+    own, mine = auth.env(), cell.get("env") or {}
+
+    def value(env):
+        return str(env[name]).strip()
+
+    if name in own:
+        if name in mine and value(mine) != value(own):   # in [env] it can be for the task: the profile's counts
+            return f"the trial names one {name} for this agent, and auth {auth.profile} another{cure}"
+        return ""
+    named = [env for env in (mine, spec.get("env") or {}, *(other.get("env") or {} for other in spec.get("cells") or [])) if name in env]
+    if named and (name in mine or name in (spec.get("env") or {})):
+        if len({value(env) for env in named}) > 1:
+            return f"the trial names more than one {name}, and auth {auth.profile} none, so its key could go to the wrong place{cure}"
+        return ""
+    profiles = [{k: v for k, v in profile.items() if k != "unset"} for profile in (spec.get("auth") or {}).values()]
+    if not any(map(_names_address, [*profiles, *(spec.get(key) for key in ("env", "cells", "adapters", "runner", "reporter"))])):
+        return ""
+    return (f"the trial names an address that an OpenAI key can be for ({name}, a base_url or --env-file), and auth {auth.profile} "
+            f"has none, so its key could go to the wrong place{cure}")
 
 
 def runner_for(spec, cell):
@@ -630,6 +678,13 @@ def setting_problems(spec, cell):
            for table, items in (("cell", cell), ("[trial]", spec.get("trial") or {})) for key in sorted(items)
            for want in ("environment", "agent_configuration", "runner") if _misspelt(key, want) or (table, key, want) == ("[trial]", "runner", "runner")]
     out += spec.get("_misspelt_tables") or []
+    for who, item in (("", cell), ("reporter: ", {**(spec.get("reporter") or {}), "id": "reporter"})):
+        try:
+            why = getattr(auth_for(spec, item), "refusal", str)()
+        except (SpecError, KeyError):   # whoever needs it says so
+            why = ""
+        out += [who + why] if why else []
+    out.sort()
     if environment_for(spec, cell):
         return out
     conf = cell.get("runner") or spec.get("runner") or {}

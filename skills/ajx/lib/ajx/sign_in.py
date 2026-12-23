@@ -21,6 +21,7 @@ OUT = "out"          # there is no sign-in, or it has ended
 # (fixed in 2.1.325).
 CLAUDE_STATUS_SINCE = (2, 1, 325)
 CODEX_STATUS_SINCE = (0, 30, 0)
+CODEX_KEY_SINCE = (0, 44, 0)  # the first that reads CODEX_API_KEY
 
 
 def asks_own_status(auth):
@@ -257,14 +258,18 @@ def _codex(query):
     there, saved = saved_env(auth, env)
     if not saved and type(auth).prepare is not Auth.prepare:
         return OPEN, "The auth plugin copies a sign-in of its own, and only a run does that"
-    if found := _given(env, "CODEX_API_KEY", "CODEX_ACCESS_TOKEN"):
-        return found  # it wins over a saved sign-in
-    if not saved and env.get("OPENAI_API_KEY"):
-        if query.run is not None:
-            kept = _codex(query._replace(env={k: v for k, v in env.items() if k != "OPENAI_API_KEY"}))
-            if kept[0] == GIVEN:
-                return kept  # a saved sign-in, which counts in every version
-        return OPEN, "OPENAI_API_KEY is set, and newer Codex versions read only CODEX_API_KEY or a saved sign-in"
+    openai, old_key = auth.name == "openai-api", False
+    if why := getattr(auth, "refusal", str)():
+        return OUT, why
+    key = next((name for name in ("CODEX_API_KEY", "CODEX_ACCESS_TOKEN") if env.get(name)), "")
+    if openai and (key or query.run is None and env.get("OPENAI_API_KEY")):
+        key = "OPENAI_API_KEY"  # ajx gives it to Codex as CODEX_API_KEY
+    if key:
+        if query.run is not None and key != "CODEX_ACCESS_TOKEN":
+            said = query.ask(query.binary, "--version")["output"]
+            old_key = bool(CODEX_VERSION.search(said)) and not _at_least(said, CODEX_VERSION, CODEX_KEY_SINCE)
+        if not old_key:
+            return GIVEN, f"{key} is set"  # it wins over a saved sign-in
     if query.run is None:
         return OPEN, ""
     if saved and query.clean:  # ajx copies the file from there
@@ -275,10 +280,19 @@ def _codex(query):
     if not _at_least(version["output"], CODEX_VERSION, CODEX_STATUS_SINCE):
         return OPEN, "`codex login status` can say it, but this Codex is older than 0.30.0, where asking is safe: update it"
     state, text = _status(query, query.binary, "login", "status")
+    if openai and _at_least(version["output"], CODEX_VERSION, CODEX_KEY_SINCE):
+        return OUT, "Codex gets no CODEX_API_KEY, the name by which it reads the key: `unset` takes it away, or a command of your own has an address"
     if state == OUT:
-        if not saved and not query.clean:
+        if old_key:
+            text += ". This Codex is older than 0.44.0, the first that reads CODEX_API_KEY: update it"
+        elif not saved and not openai and env.get("OPENAI_API_KEY"):
+            text += ". Codex does not read OPENAI_API_KEY by itself: use the auth type openai-api, and ajx gives it that key"
+        elif saved or query.clean:
+            text += ". Sign in with `codex login`"
+        if not saved and not query.clean and not openai:
             return OPEN, text + "; a model provider in your Codex configuration may not need it"
-        text += ". Sign in with `codex login`"
+    elif state == GIVEN and openai and not query.clean:
+        return OPEN, "This Codex is older than 0.44.0 and takes a sign-in saved in your Codex folder before this key: update it"
     return state, text
 
 

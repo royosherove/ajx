@@ -57,6 +57,7 @@ func AsksOwnStatus(auth plugin.Auth) bool {
 var (
 	claudeStatusSince = [3]int{2, 1, 325}
 	codexStatusSince  = [3]int{0, 30, 0}
+	codexKeySince     = [3]int{0, 44, 0} // the first that reads CODEX_API_KEY
 	// The agent's own words only: a wrapper may print the version of another program first.
 	claudeVersion = regexp.MustCompile(`(\d{1,9})\.(\d{1,9})\.(\d{1,9}) \(Claude Code\)`)
 	codexVersion  = regexp.MustCompile(`codex(?:-cli)? v?(\d{1,9})\.(\d{1,9})\.(\d{1,9})`)
@@ -308,18 +309,22 @@ func codexSignIn(q SignInQuery) SignIn {
 		}
 		return SignIn{SignInOpen, "AJX does not know whether this model provider needs a sign-in, and has nothing to ask"}
 	}
-	if v := isSet(q.Env, "CODEX_API_KEY", "CODEX_ACCESS_TOKEN"); v != "" {
-		return given(v) // it wins over a saved sign-in
+	openai := q.Auth.Name() == "openai-api"
+	if a, ok := q.Auth.(*OpenAIAPI); ok && a.Refusal() != "" {
+		return SignIn{SignInOut, a.Refusal()}
 	}
-	if saved == nil && q.Env["OPENAI_API_KEY"] != "" {
-		if q.Run != nil {
-			q.Env = util.MergeEnv(q.Env)
-			delete(q.Env, "OPENAI_API_KEY")
-			if in := codexSignIn(q); in.State == SignInGiven {
-				return in // a saved sign-in, which counts in every version
-			}
+	key, oldKey := isSet(q.Env, "CODEX_API_KEY", "CODEX_ACCESS_TOKEN"), false
+	if openai && (key != "" || q.Run == nil && q.Env["OPENAI_API_KEY"] != "") {
+		key = "OPENAI_API_KEY" // ajx gives it to Codex as CODEX_API_KEY
+	}
+	if key != "" {
+		if q.Run != nil && key != "CODEX_ACCESS_TOKEN" {
+			said := q.run(q.Binary, "--version").Output
+			oldKey = codexVersion.MatchString(said) && !atLeast(said, codexVersion, codexKeySince)
 		}
-		return SignIn{SignInOpen, "OPENAI_API_KEY is set, and newer Codex versions read only CODEX_API_KEY or a saved sign-in"}
+		if !oldKey {
+			return given(key) // it wins over a saved sign-in
+		}
 	}
 	if q.Run == nil {
 		return SignIn{State: SignInOpen}
@@ -327,17 +332,28 @@ func codexSignIn(q SignInQuery) SignIn {
 	if saved != nil && q.Clean { // ajx copies the file from there
 		q.Env = util.MergeEnv(q.Env, saved.SavedSignInEnv())
 	}
-	if p := q.run(q.Binary, "--version"); !p.OK {
+	p := q.run(q.Binary, "--version")
+	if !p.OK {
 		return SignIn{SignInOpen, "`codex --version` gave no answer (" + p.Failure() + ")"}
 	} else if !atLeast(p.Output, codexVersion, codexStatusSince) {
 		return SignIn{SignInOpen, "`codex login status` can say it, but this Codex is older than 0.30.0, where asking is safe: update it"}
 	}
+	newer := atLeast(p.Output, codexVersion, codexKeySince)
 	in := statusSignIn(q, q.Binary, "login", "status")
-	if in.State == SignInOut {
-		if saved == nil && !q.Clean {
-			return SignIn{SignInOpen, in.Text + "; a model provider in your Codex configuration may not need it"}
-		}
+	switch {
+	case openai && newer:
+		return SignIn{SignInOut, "Codex gets no CODEX_API_KEY, the name by which it reads the key: `unset` takes it away, or a command of your own has an address"}
+	case in.State == SignInOut && oldKey:
+		in.Text += ". This Codex is older than 0.44.0, the first that reads CODEX_API_KEY: update it"
+	case in.State == SignInOut && saved == nil && !openai && q.Env["OPENAI_API_KEY"] != "":
+		in.Text += ". Codex does not read OPENAI_API_KEY by itself: use the auth type openai-api, and ajx gives it that key"
+	case in.State == SignInOut && (saved != nil || q.Clean):
 		in.Text += ". Sign in with `codex login`"
+	case in.State == SignInGiven && openai && !q.Clean:
+		return SignIn{SignInOpen, "This Codex is older than 0.44.0 and takes a sign-in saved in your Codex folder before this key: update it"}
+	}
+	if in.State == SignInOut && saved == nil && !q.Clean && !openai {
+		return SignIn{SignInOpen, in.Text + "; a model provider in your Codex configuration may not need it"}
 	}
 	return in
 }

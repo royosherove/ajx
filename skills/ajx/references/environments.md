@@ -210,11 +210,24 @@ No model is called, and no secret is read or printed.
 | Agent | What doctor asks | When it cannot tell (`NOT CHECKED`) |
 |---|---|---|
 | Claude Code | `claude auth status`; with Bedrock `aws sts get-caller-identity` | before version 2.1.325, where asking is not safe; Vertex AI and Foundry without a key; Bedrock without `aws`, or with `awsCredentialExport` or `awsAuthRefresh` in its settings |
-| Codex | `codex login status`, for `codex-chatgpt` where the saved sign-in lies | a `codex-provider` without a key; `OPENAI_API_KEY` alone, which newer versions do not read |
+| Codex | `codex login status`, for `codex-chatgpt` where the saved sign-in lies | a `codex-provider` without a key; before version 0.44.0 a key beside a saved sign-in |
 | Kiro CLI | `kiro-cli whoami` | |
 | Cursor Agent | `cursor-agent status` | |
 | Gemini CLI | whether `~/.gemini` is there at all | always, when it is |
 | Copilot CLI | nothing | without a token in the environment |
+
+An OpenAI API key for Codex needs the auth type `openai-api`. Codex itself reads `OPENAI_API_KEY` only before version
+0.35.0, and `CODEX_API_KEY` from 0.44.0. With that type AJX gives your `OPENAI_API_KEY` to Codex as `CODEX_API_KEY` too. It
+stands in place of a `CODEX_API_KEY` of your own and wins over a saved sign-in. Setup, preflight, checks and cleanup do not
+get that second name. A Codex from 0.35.0 to 0.43.0 reads no key at all: update it.
+
+An `OPENAI_BASE_URL` (a gateway) goes to Codex as its setting `openai_base_url` too, because newer versions do not read the
+variable. It stands in the process list, so one that holds a user, a password or a query is refused: use `codex-provider`.
+AJX does not give Codex a gateway's key without its address. `validate`, `doctor` and `run` refuse before any start when the
+address is empty, when the trial names one anywhere (`OPENAI_BASE_URL`, a `base_url`, `--env-file`) and the auth profile has
+none, or when it names two and the profile does not settle it. Write `OPENAI_BASE_URL` in the `env` of the auth profile, with a profile of its
+own for each address; OpenAI's own is `https://api.openai.com/v1`. AJX does not see an address that is only in your own `~/.codex/config.toml`, in an
+image, or in a script that a runner starts. A command of your own from `[adapters.*]` gets the second name only when there is no address.
 
 An agent that says it is signed out, or whose sign-in has ended, is `NOT READY`. A sign-in that is there, or a
 key that is set, is `READY`: whether the provider accepts it shows only in a model call, so the `READY` line says

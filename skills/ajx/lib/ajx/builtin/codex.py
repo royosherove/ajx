@@ -9,13 +9,14 @@ exit_code,status}, file_change{changes}, mcp_tool_call{server,tool,status}, web_
 
 import json
 import os
+import re
 from pathlib import Path
 
 from ..base import auth_args, Auth, Harness, empty_telemetry, finish_tool, permission_args, stream_records, text_event, tool_event
 from ..agent_configuration import (configuration, ensure_reporter_context, launch_args, launch_binary,
                                    launch_context, launch_env)
 from ..plugins import register
-from ..util import copy_sign_in, note_original, original_folder, originals_last_name, own_codex_home
+from ..util import copy_sign_in, env_name_matches, note_original, original_folder, originals_last_name, own_codex_home
 
 _TOOL_ITEMS = ("command_execution", "file_change", "mcp_tool_call", "web_search", "todo_list")
 
@@ -54,6 +55,8 @@ class Codex(Harness):
             args += ["--model", cell["model"]]
         if cell.get("effort"):
             args += ["-c", f"model_reasoning_effort={cell['effort']}"]
+        if isinstance(ctx.get("auth"), OpenAIApi):
+            args += ctx["auth"].base_args(ctx)
         return args + auth_args(ctx) + launch_args(ctx, self)
 
     def execute(self, ctx):
@@ -193,12 +196,69 @@ class CodexChatGPT(Auth):
         return [] if src.exists() else [f"no codex login found at {src} (run `codex login`)"]
 
 
+_PLAIN_ADDRESS = re.compile(r"(?i:https?)://[!#-;=A-Z\[\]_a-z~]+")  # no user, query or quote
+
+
 @register("auth", "openai-api")
 class OpenAIApi(Auth):
+    """Codex reads OPENAI_API_KEY itself only before 0.35.0, and CODEX_API_KEY from 0.44.0; its address comes from
+    OPENAI_BASE_URL only before 0.119.0, and from openai_base_url since. So ajx hands both over in both ways, and
+    never the key without its address: a gateway's key is not for OpenAI."""
     harnesses = ("codex",)
-    description = "OpenAI API key (OPENAI_API_KEY); optional OPENAI_BASE_URL"
+    description = "OpenAI API key (OPENAI_API_KEY, which Codex gets as CODEX_API_KEY too); optional OPENAI_BASE_URL"
     required_env = ("OPENAI_API_KEY",)
-    model_env = ("OPENAI_*",)
+    model_env = ("OPENAI_*", "CODEX_API_KEY")
+    # What spec.auth_for knows of the trial.
+    trial = ()       # the cell's env, then [env]
+    codex = False    # the built-in agent, not a command of the trial's own
+    unsure = ""      # an address is named where ajx cannot follow it
+
+    def _value(self, name, env, drop):
+        """(a variable as the agent gets it, whether the trial names it). What the trial sets counts, also beside an
+        unset of the name, which takes away the caller's own only. env: the agent's environment as far as it is known."""
+        for values in (env, self.env(), *self.trial):
+            if name in values:
+                return str(values[name]).strip(), True
+        return "" if env_name_matches(name, drop) else os.environ.get(name, "").strip(), False
+
+    def _route(self, env, drop):
+        """(key, its address, why Codex gets neither)"""
+        key, key_named = self._value("OPENAI_API_KEY", env, drop)
+        base, named = self._value("OPENAI_BASE_URL", env, drop)
+        why = ""
+        if named and not base:
+            why = ("OPENAI_BASE_URL is named but empty, so ajx does not know where the key may go: write the address, "
+                   "or https://api.openai.com/v1 for OpenAI itself")
+        elif self.unsure:
+            why = self.unsure
+        elif base and not _PLAIN_ADDRESS.fullmatch(base):
+            why = ("OPENAI_BASE_URL is not a plain http address. ajx puts it on Codex's command line, so it may hold no user, "
+                   "password or query: use the auth type codex-provider for that")
+        elif not key and (key_named or os.environ.get("OPENAI_API_KEY") and not env_name_matches("OPENAI_API_KEY", drop)):
+            why = "OPENAI_API_KEY is blank"
+        return key, base, why
+
+    def refusal(self):
+        """Why no call of this profile may start; "" for none."""
+        return self._route({}, self.unset())[2] if self.codex else ""
+
+    def for_agent(self, env, drop):
+        """Give Codex the key and the address under the names that it reads."""
+        key, base, why = self._route(env, drop)
+        if why or not key or base and not self.codex:  # ajx cannot tell a command of the trial's own the address
+            return {}
+        own = env_name_matches("CODEX_API_KEY", drop) or "CODEX_API_KEY" in env and "CODEX_API_KEY" in (self.conf.get("env") or {})
+        return {"OPENAI_API_KEY": key, **({"OPENAI_BASE_URL": base} if base else {}), **({} if own else {"CODEX_API_KEY": key})}
+
+    def base_args(self, ctx):
+        _, base, why = self._route(ctx["env"], tuple(ctx.get("unset_env") or ()))
+        if why:
+            raise RuntimeError(why)
+        return ["-c", f'openai_base_url="{base}"'] if base else []
+
+    def unrecorded(self):
+        """The caller's own address stays out of the records."""
+        return [os.environ.get("OPENAI_BASE_URL", "").strip()]
 
 
 @register("auth", "codex-provider")

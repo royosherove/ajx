@@ -10,9 +10,11 @@ package builtin
 // file_change{changes}, mcp_tool_call{server,tool,status}, web_search{query}.
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"syscall"
 
@@ -73,6 +75,13 @@ func (h *Codex) commonArgs(ctx *plugin.Ctx) ([]string, error) {
 	}
 	if e := cellStr(ctx, "effort"); e != "" {
 		args = append(args, "-c", "model_reasoning_effort="+e)
+	}
+	if auth, ok := ctx.Auth.(*OpenAIAPI); ok {
+		base, err := auth.baseArgs(ctx)
+		if err != nil {
+			return nil, err
+		}
+		args = append(args, base...)
 	}
 	args = append(args, plugin.AuthArgs(ctx)...)
 	extra, err := launchArgs(ctx, h)
@@ -365,6 +374,96 @@ func runnerBackend(ctx *plugin.Ctx) string {
 	return ""
 }
 
+// OpenAIAPI is an OpenAI API key in OPENAI_API_KEY. Codex reads that variable
+// itself only before 0.35.0, and CODEX_API_KEY from 0.44.0; its address comes
+// from OPENAI_BASE_URL only before 0.119.0, and from openai_base_url since. So
+// ajx hands both over in both ways, and never the key without its address: a
+// gateway's key is not for OpenAI.
+type OpenAIAPI struct {
+	*simpleAuth
+	// What spec.AuthFor knows of the trial.
+	Trial  []map[string]string // the cell's env, then [env]
+	Codex  bool                // the built-in agent, not a command of the trial's own
+	Unsure string              // an address is named where ajx cannot follow it
+}
+
+const openaiKey, openaiBase, codexKey = "OPENAI_API_KEY", "OPENAI_BASE_URL", "CODEX_API_KEY"
+
+var plainAddress = regexp.MustCompile(`^(?i:https?)://[!#-;=A-Z\[\]_a-z~]+$`) // no user, query or quote
+
+// value is a variable as the agent gets it. What the trial sets counts, also
+// beside an unset of the name, which takes away the caller's own only. env is
+// the agent's environment as far as it is known. named: the trial names it.
+func (a *OpenAIAPI) value(name string, env map[string]string, drop []string) (value string, named bool) {
+	for _, env := range append([]map[string]string{env, a.Env()}, a.Trial...) {
+		if v, ok := env[name]; ok {
+			return strings.TrimSpace(v), true
+		}
+	}
+	if util.Dropped(name, drop) {
+		return "", false
+	}
+	return strings.TrimSpace(os.Getenv(name)), false
+}
+
+// route is the key and its address, or why Codex gets neither.
+func (a *OpenAIAPI) route(env map[string]string, drop []string) (key, base, why string) {
+	key, keyNamed := a.value(openaiKey, env, drop)
+	base, named := a.value(openaiBase, env, drop)
+	switch {
+	case named && base == "":
+		why = openaiBase + " is named but empty, so ajx does not know where the key may go: write the address, " + openaiItself
+	case a.Unsure != "":
+		why = a.Unsure
+	case base != "" && !plainAddress.MatchString(base):
+		why = openaiBase + " is not a plain http address. ajx puts it on Codex's command line, so it may hold no user, password or query: use the auth type codex-provider for that"
+	case key == "" && (keyNamed || os.Getenv(openaiKey) != "" && !util.Dropped(openaiKey, drop)):
+		why = openaiKey + " is blank"
+	}
+	return key, base, why
+}
+
+const openaiItself = "or https://api.openai.com/v1 for OpenAI itself"
+
+// Refusal is why no call of this profile may start; "" for none.
+func (a *OpenAIAPI) Refusal() string {
+	if !a.Codex {
+		return ""
+	}
+	_, _, why := a.route(nil, a.Unset())
+	return why
+}
+
+// ForAgent gives Codex the key and the address under the names that it reads.
+func (a *OpenAIAPI) ForAgent(env map[string]string, drop []string) map[string]string {
+	key, base, why := a.route(env, drop)
+	if why != "" || key == "" || base != "" && !a.Codex { // ajx cannot tell a command of the trial's own the address
+		return nil
+	}
+	out := map[string]string{openaiKey: key}
+	if base != "" {
+		out[openaiBase] = base
+	}
+	if _, own := env[codexKey]; !util.Dropped(codexKey, drop) && !(own && util.MapOr(a.Conf["env"])[codexKey] != nil) {
+		out[codexKey] = key
+	}
+	return out
+}
+
+func (a *OpenAIAPI) baseArgs(ctx *plugin.Ctx) ([]string, error) {
+	_, base, why := a.route(ctx.Env, ctx.UnsetEnv)
+	if why != "" {
+		return nil, errors.New(why)
+	}
+	if base == "" {
+		return nil, nil
+	}
+	return []string{"-c", `openai_base_url="` + base + `"`}, nil
+}
+
+// Unrecorded is the caller's own address: it stays out of the records.
+func (a *OpenAIAPI) Unrecorded() []string { return []string{strings.TrimSpace(os.Getenv(openaiBase))} }
+
 // CodexProvider is Azure OpenAI, Ollama, OpenRouter, or any
 // [model_providers.X] Codex supports:
 //
@@ -397,11 +496,11 @@ func registerCodex() {
 		return &CodexChatGPT{AuthBase: b}
 	})
 	plugin.RegisterAuth("openai-api", "builtin", func(conf M) plugin.Auth {
-		a := newSimpleAuth(conf, true)
+		a := &OpenAIAPI{simpleAuth: newSimpleAuth(conf, true)}
 		a.Harnesses = []string{"codex"}
-		a.Description = "OpenAI API key (OPENAI_API_KEY); optional OPENAI_BASE_URL"
+		a.Description = "OpenAI API key (OPENAI_API_KEY, which Codex gets as CODEX_API_KEY too); optional OPENAI_BASE_URL"
 		a.RequiredEnv = []string{"OPENAI_API_KEY"}
-		a.ModelEnv = []string{"OPENAI_*"}
+		a.ModelEnv = []string{"OPENAI_*", "CODEX_API_KEY"}
 		return a
 	})
 	plugin.RegisterAuth("codex-provider", "builtin", func(conf M) plugin.Auth {

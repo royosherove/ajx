@@ -52,7 +52,8 @@ class InheritAuth(Auth):
                ("CLOUD_ML_REGION", "ANTHROPIC_VERTEX_*", "VERTEX_REGION_*", "GOOGLE_APPLICATION_CREDENTIALS", "CLOUDSDK_*")),
               ("CLAUDE_CODE_USE_FOUNDRY", "claude via Microsoft Foundry", ("claude-code",), ("ANTHROPIC_FOUNDRY_*", "AZURE_*")),
               ("ANTHROPIC_API_KEY", "Anthropic API key", ("claude-code",), ("ANTHROPIC_BASE_URL",)),
-              ("OPENAI_API_KEY", "OpenAI API key", ("codex",), ("OPENAI_*",)),
+              ("CODEX_API_KEY", "OpenAI API key", ("codex",), ("OPENAI_*",)),
+              ("OPENAI_API_KEY", "OpenAI API key", (), ("OPENAI_*",)),  # Codex does not read it since 0.35.0
               ("GEMINI_API_KEY", "Gemini API key", ("gemini-cli",), ()),
               ("GOOGLE_GENAI_USE_VERTEXAI", "Gemini via Vertex AI", ("gemini-cli",), ("GOOGLE_*", "CLOUDSDK_*")),
               ("CURSOR_API_KEY", "Cursor API key", ("cursor-agent",), ()),
@@ -100,7 +101,7 @@ class EnvAuth(Auth):
 
     [auth.my-gateway]
     type = "env"
-    env = { OPENAI_BASE_URL = "https://gateway.example", OPENAI_API_KEY = "${GATEWAY_KEY}" }
+    env = { ANTHROPIC_BASE_URL = "https://gateway.example", ANTHROPIC_AUTH_TOKEN = "${GATEWAY_KEY}" }
     unset = ["ANTHROPIC_API_KEY"]
     args = []
     required_env = ["GATEWAY_KEY"]

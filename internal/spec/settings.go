@@ -3,6 +3,7 @@ package spec
 import (
 	"fmt"
 	"path/filepath"
+	"sort"
 	"strings"
 
 	"github.com/royosherove/ajx/internal/builtin"
@@ -32,6 +33,16 @@ func SettingProblems(sp, cell M) []string {
 		}
 	}
 	out = append(out, util.Strings(sp["_misspelt_tables"])...)
+	reporter := util.Copy(util.MapOr(sp["reporter"]))
+	reporter["id"] = "reporter"
+	for who, c := range map[string]M{"": cell, "reporter: ": reporter} {
+		if made, err := AuthFor(sp, c, ""); err == nil { // whoever needs it says the error
+			if auth, ok := made.(*builtin.OpenAIAPI); ok && auth.Refusal() != "" {
+				out = append(out, who+auth.Refusal())
+			}
+		}
+	}
+	sort.Strings(out)
 	if EnvironmentFor(sp, cell) != nil {
 		return out
 	}
