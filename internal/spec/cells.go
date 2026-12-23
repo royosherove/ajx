@@ -16,8 +16,9 @@ var cellKeys = []string{"id", "harness", "model", "models", "effort", "config", 
 	"agent_configuration", "shell_startup", "permission_mode", "permission_args", "group"}
 
 // limitKeys: where a misspelt key is refused, because the worker would start
-// with other rights, in another place or signed in otherwise.
-var limitKeys = []string{"permission_mode", "permission_args", "environment", "runner", "agent_configuration", "auth", "config"}
+// with other rights or signed in otherwise. The keys that say where it runs are
+// SettingProblems' own.
+var limitKeys = []string{"permission_mode", "permission_args", "auth", "config"}
 
 func levenshtein(a, b []rune) int {
 	row := make([]int, len(b)+1)
@@ -237,7 +238,9 @@ func CellWarnings(sp M, plan []PlanItem) []string {
 		}
 		if shipped(sp, name) {
 			for _, key := range unknownKeys(c) {
-				unknown.add(key, id)
+				if !misspelt(key, "environment") && !misspelt(key, "agent_configuration") && !misspelt(key, "runner") {
+					unknown.add(key, id)
+				}
 			}
 		}
 		if kind, problem := promptArgument(sp, c); kind == "option" {

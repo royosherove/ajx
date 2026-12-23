@@ -236,7 +236,7 @@ func TestParityCellSettings(t *testing.T) {
 		"args no list":      {cell("c", "kiro-cli", `permission_args = "-a"`), "", "permission_args must be a list of strings", ""},
 		"args not strings":  {cell("c", "kiro-cli", `permission_args = [1]`), "", "permission_args must be a list of strings", ""},
 		"near key":          {cell("c", "claude-code", `permision_mode = "plan"`), "", "did you mean 'permission_mode'?", ""},
-		"near key 2":        {cell("c", "claude-code", `Enviroment = "x"`), "", "did you mean 'environment'?", ""},
+		"near key 2":        {cell("c", "claude-code", `Auth = "inherit"`), "", "did you mean 'auth'?", ""},
 		"unknown key":       {cell("c", "kiro-cli", "retries = 3\nzeta = 1"), "", "", "'retries' in cell c is not a cell key"},
 		"effort":            {cell("a", "gemini-cli", `effort = "low"`) + cell("b", "gemini-cli", `effort = "high"`), "", "", "effort has no effect in cells a, b"},
 		"effort and config": {cell("a", "copilot-cli", "effort = \"low\"\nconfig = \"user\"") + cell("b", "copilot-cli", ""), "", "", "cells a, b start the same command (effort and config differ"},

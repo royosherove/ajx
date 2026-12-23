@@ -182,7 +182,7 @@ harness = "{reporter}"
                 ("claude-code", 'permission_args = ["--x"]', 'for claude-code set permission_mode (for example "plan")'),
                 ("other", 'permission_mode = "plan"', "[adapters.other] has no place for permission_mode"),
                 ("claude-code", 'permision_mode = "plan"', "did you mean 'permission_mode'?"),
-                ("claude-code", 'enviroment = "box"', "did you mean 'environment'?"),
+                ("claude-code", 'Auth = "inherit"', "did you mean 'auth'?"),
                 ("kiro-cli", 'permission-args = ["--trust-tools="]', "did you mean 'permission_args'?"),
                 ("kiro-cli", 'permission_args = "--trust-tools="', "permission_args must be a list of strings")):
             with self.subTest(harness=harness, line=line):
