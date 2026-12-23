@@ -107,11 +107,18 @@ def shown(name, value):
     return json.dumps(value if len(value) <= 80 else value[:77] + "...")
 
 
+# The attempt's token, for the worker and for every command of the trial; and its value when the attempt has none on
+# record: no resource has that tag.
+RUN_TOKEN_VAR = "AJX_RUN_TOKEN"
+NO_RUN_TOKEN = "no-run-token-recorded"
+
+
 def check_vars(spec, run_token):
-    """Variables ajx adds for setup, preflight, verify and teardown commands, never for the worker's
-    harness: the run token that tags and finds a run's resources, and the directory holding trial.toml
-    (so a host-located command need not hard-code it)."""
-    out = {"AJX_RUN_TOKEN": run_token}
+    """Variables ajx adds for setup, preflight, verify and teardown commands: the run token that tags and finds
+    a run's resources, which the worker gets too, and the directory holding trial.toml, which it does not
+    (so a host-located command need not hard-code it). The token is never empty: `delete everything tagged ""`
+    could reach what other runs and people made."""
+    out = {RUN_TOKEN_VAR: run_token or NO_RUN_TOKEN}
     trial_file = (spec or {}).get("path")
     if trial_file:
         out["AJX_TRIAL_DIR"] = str(Path(trial_file).parent)
@@ -136,7 +143,7 @@ def scratch_workspace(spec, tmp):
 def placeholder_ctx(spec, cell, auth, runner, tmp):
     """A full run ctx (see base.py) for doctor/validate, pointing at scratch dirs instead of a run."""
     tmp = Path(tmp)
-    env = specmod.worker_env(spec, cell, auth)
+    env = {**specmod.worker_env(spec, cell, auth), RUN_TOKEN_VAR: "doctor"}
     unset = list(auth.unset())
     if not specmod.environment_for(spec, cell) and cell.get("shell_startup") == "skip":
         quiet = tmp / "no-shell-startup"

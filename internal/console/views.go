@@ -623,7 +623,7 @@ func runView(sp M, out, rid string, planned bool, feedLimit int) M {
 		"declared":            clipOrNil(ends(runJSON["task_outcome_declared"], 400), 400),
 		"journey_provenance":  st["journey_provenance"],
 		"feed":                feedItems, "feed_note": note,
-		"links":    links,
+		"links": links, "kept_pages": util.KeptPages(d),
 		"recovery": recovery(out, rid, marks, teardown, envCleanup),
 	}
 }
@@ -844,12 +844,12 @@ func outputView(sp M, out string, runs []M) M {
 			blocker = "This output folder holds attempts of a different task prompt. Use a fresh output folder " +
 				"to run the current task; the recorded attempts keep their original prompt."
 		case util.Truthy(meta["normalized_profiles"]) &&
-			runner.ProfileContract(util.MapOr(meta["normalized_profiles"])) != runner.ProfileContract(currentProfiles):
+			runner.ProfileContract(util.MapOr(spec.AsToday(sp, meta["normalized_profiles"]))) != runner.ProfileContract(currentProfiles):
 			kind = "changed"
 			blocker = "The environment or agent profiles changed after this output folder was started. " +
 				"Use a fresh output folder."
-		case len(savedContract) > 0 && len(runner.ContractChanges(savedContract, runner.CellsContract(sp))) > 0:
-			changes := runner.ContractChanges(savedContract, runner.CellsContract(sp))
+		case len(savedContract) > 0 && len(runner.ContractChanges(util.MapOr(spec.AsToday(sp, savedContract)), runner.CellsContract(sp))) > 0:
+			changes := runner.ContractChanges(util.MapOr(spec.AsToday(sp, savedContract)), runner.CellsContract(sp))
 			if len(changes) > 3 {
 				changes = changes[:3]
 			}
@@ -860,7 +860,7 @@ func outputView(sp M, out string, runs []M) M {
 			kind = "changed"
 			blocker = "These attempts carry no record of the checks and task inputs they were made with, so no " +
 				"attempt can be added to them. Use a fresh output folder."
-		case !runner.PyEqual(savedInputs, jsonRoundTrip(runner.TaskInputs(sp))):
+		case !runner.PyEqual(spec.AsToday(sp, savedInputs), jsonRoundTrip(runner.TaskInputs(sp))):
 			kind = "changed"
 			blocker = "The success checks, the setup, preflight or cleanup commands, or the task inputs changed " +
 				"after this output folder was started. Use a fresh output folder; the recorded attempts " +
@@ -893,7 +893,7 @@ func outputView(sp M, out string, runs []M) M {
 	return M{"dir": out, "short": Short(out), "exists": isDir(out), "started": len(started),
 		"planned": len(planned), "complete": len(done), "blocker": blocker, "blocker_kind": kind,
 		"resumable": len(started) > 0 && blocker == nil, "pending_reports": pending, "unstarted": unstarted,
-		"attempts_exist": attempts, "index": index, "unsure": listOr(unsure)}
+		"attempts_exist": attempts, "index": index, "kept_pages": util.KeptPages(out), "unsure": listOr(unsure)}
 }
 
 func place(sp, cell M) M {
