@@ -11,11 +11,11 @@ spec = importlib.util.spec_from_file_location("run_parity", Path(__file__).with_
 run_parity = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(run_parity)
 
-# Stands in for the test binary: lists five tests, then ends each one it is asked for as the case says.
-BINARY = """#!/bin/sh
-if [ "$1" = -test.list ]; then printf 'TestParityA\\nTestParityAB\\nTestParityC\\nTestParityD\\nTestParityE\\n'; exit 0; fi
+# Stands in for go: lists five tests, then ends each one it is asked for as the case says.
+GO = """#!/bin/sh
+if [ "$2" = -list ]; then printf 'TestParityA\\nTestParityAB\\nTestParityC\\nFuzzParityD\\nExampleParityE\\nok  \\tparity\\t0.1s\\n'; exit 0; fi
 code=0
-for name in $(echo "$2" | tr -d '^()$' | tr '|' ' '); do
+for name in $(echo "$3" | tr -d '^()$' | tr '|' ' '); do
   case "$name" in
     TestParityC) %s ;;
     *) echo "--- PASS: $name (0.10s)" ;;
@@ -28,20 +28,20 @@ exit $code
 class RunParityTest(unittest.TestCase):
     def run_with(self, case, parts=2):
         with tempfile.TemporaryDirectory(prefix="ajx-run-parity-test-") as folder:
-            binary = Path(folder, "parity.test")
-            binary.write_text(BINARY % case)
-            binary.chmod(0o755)
+            go = Path(folder, "go")
+            go.write_text(GO % case)
+            go.chmod(0o755)
             said = io.StringIO()
             with contextlib.redirect_stdout(said):
-                code = run_parity.run(str(binary), folder, parts, "1m", folder)
+                code = run_parity.run(folder, parts, "1m", str(go), folder)
             return code, said.getvalue()
 
     def test_every_listed_test_runs_once(self):
         for parts in (1, 2, 5, 9):
             code, said = self.run_with('echo "--- PASS: $name (0.10s)"', parts)
             self.assertEqual(code, 0, said)
-            for name in ("A", "AB", "C", "D", "E"):
-                self.assertEqual(said.count(f"--- PASS: TestParity{name} ("), 1, said)
+            for name in ("TestParityA", "TestParityAB", "TestParityC", "FuzzParityD", "ExampleParityE"):
+                self.assertEqual(said.count(f"--- PASS: {name} ("), 1, said)
             self.assertIn("5 tests listed, 5 ended", said)
 
     def test_a_failure_in_one_part_fails_the_run(self):
