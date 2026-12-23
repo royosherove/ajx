@@ -515,7 +515,7 @@ func CheckInputs(sp M) *InputCheck {
 			if onlyStarting(filepath.Join(r.path, filepath.FromSlash(key)), base, fixture) {
 				continue
 			}
-			if size == 0 && (size < f.info.Size() || isOutput(f.path) || justMade(f.info)) { // made for this command's output (`| tee logs/run.txt`)
+			if size == 0 && (size < f.info.Size() || isOutput(f.path) || justMade(f.info, true)) { // made for this command's output (`| tee logs/run.txt`)
 				opened = append(opened, r.label+"/"+key)
 			} else if onlyPrinted(printed, f, util.S(r.now[key])) { // an earlier command's output
 				saved = append(saved, r.label+"/"+key)
@@ -536,10 +536,22 @@ func CheckInputs(sp M) *InputCheck {
 	return c
 }
 
-// keepPrinted notes what this command prints, for a trial whose files a record is there to compare with.
+// keepPrinted notes what this command prints, for a trial whose files a record is there to compare with, or
+// will be: before the first run only what goes straight into a file, or where the state folder is there already.
 func keepPrinted(trialFile, out string) {
-	if st, err := os.Stat(filepath.Join(out, InputsFile)); err == nil && st.Mode().IsRegular() {
-		util.KeepPrinted(filepath.Join(filepath.Dir(trialFile), consoleState))
+	state := filepath.Join(filepath.Dir(trialFile), consoleState)
+	st, err := os.Stat(filepath.Join(out, InputsFile))
+	keep := err == nil && st.Mode().IsRegular()
+	if st, err := os.Stat(state); err == nil && st.IsDir() {
+		keep = true
+	}
+	for _, f := range []*os.File{os.Stdout, os.Stderr} {
+		if st, err := f.Stat(); err == nil && st.Mode().IsRegular() {
+			keep = true
+		}
+	}
+	if keep {
+		util.KeepPrinted(state)
 	}
 }
 
@@ -593,10 +605,10 @@ var doctorVerdict = regexp.MustCompile(`^(READY: |NOT READY|NOT FULLY CHECKED: |
 func sinceStart(info fs.FileInfo) bool { return info.ModTime().After(processStart) }
 
 // justMade: an empty file from the moment this command began. `| tee logs/run.txt` makes one, and
-// `{ make; ajx run; } | tee logs/run.txt` made it a while before.
-func justMade(info fs.FileInfo) bool {
+// `{ make; ajx run; } | tee logs/run.txt` made it a while before (early).
+func justMade(info fs.FileInfo, early bool) bool {
 	before := 2 * time.Second
-	if st, err := os.Stdout.Stat(); err == nil && st.Mode()&os.ModeNamedPipe != 0 {
+	if st, err := os.Stdout.Stat(); early && err == nil && st.Mode()&os.ModeNamedPipe != 0 {
 		before = 10 * time.Minute
 	}
 	return info.Size() == 0 && info.ModTime().After(processStart.Add(-before)) && time.Since(info.ModTime()) < before+time.Minute
@@ -680,7 +692,7 @@ func (c *InputCheck) compareFiles(r inputRoot, base, fixture string, own map[str
 				if f.info.Size() == 0 && (!isNew || printed.Empty(f.path)) || onlyPrinted(printed, f, util.S(r.now[key])) {
 					continue
 				}
-				if isNew && justMade(f.info) { // made for `| tee logs/run.txt`, or by the person just now
+				if isNew && justMade(f.info, false) { // made for `| tee logs/run.txt`, or by the person just now
 					c.Unsure = append(c.Unsure, show(key)+" (new)")
 					continue
 				}
@@ -692,6 +704,9 @@ func (c *InputCheck) compareFiles(r inputRoot, base, fixture string, own map[str
 			for _, was := range []string{old, endMarkOf(ended)} {
 				if printedAfter(printed, f, was, mark) {
 					markV, mark = was, was
+					if was == old {
+						c.Unsure = append(c.Unsure, show(key)+" (ajx's output was added)")
+					}
 					break
 				}
 			}
@@ -766,7 +781,7 @@ func (c *InputCheck) compareFiles(r inputRoot, base, fixture string, own map[str
 		case byCommand || beforeChecks || asItEnded:
 			note("unsure")
 			c.Unsure = append(c.Unsure, show(key)+strings.TrimSuffix(what, ")")+" while the attempts ran)")
-		case then && !opened[key] || only || !log && inHeldFolder(key, held):
+		case then || only || !log && inHeldFolder(key, held):
 			note("changed")
 			c.Changed = append(c.Changed, show(key)+what)
 		default:

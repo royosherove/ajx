@@ -801,7 +801,7 @@ func TestCompareSeesOtherCheckAndStartingFiles(t *testing.T) {
 		"other files elsewhere": {side(after, "../fx", util.M{"expected.csv": "aaa 3"}, util.M{"in.txt": "zzz 3"}, nil), start, ""},
 		"the trial is in them":  {side(after, "..", util.M{"expected.csv": "ccc 3"}, util.M{"in.txt": "bbb 3"}, nil), check + "+" + start, ""},
 		"a saved output":        {side(after, "fixture", util.M{"expected.csv": "aaa 3", "fixture/in.txt": "bbb 3", "logs/run.txt": "o 1"}, nil, nil, "trial/logs/run.txt"), "", check},
-		"a log":                 {side(after, "fixture", util.M{"expected.csv": "aaa 3", "fixture/in.txt": "bbb 3", "a.log": "o 1"}, nil, nil), "", check},
+		"a log":                 {side(after, "fixture", util.M{"expected.csv": "aaa 3", "fixture/in.txt": "bbb 3", "a.log": "o 1"}, nil, nil), check, ""},
 		"changed in the run":    {side(after, "fixture", base, nil, util.M{"trial/expected.csv": []any{"ddd 3", "changed"}}), "", check},
 		"came in the run":       {side(after, "fixture", base, nil, util.M{"trial/cases/b": []any{"ddd 3", "changed"}}), "", check},
 		"too many files":        {side(after, "fixture", nil, nil, nil), "", check + "+" + start},
@@ -823,7 +823,7 @@ func TestCompareSeesOtherCheckAndStartingFiles(t *testing.T) {
 		if strings.Join(differ, "+") != c.differ || strings.Join(notChecked, "+") != c.notChecked || doc["fair"] != (c.differ == "") ||
 			strings.Contains(same, check) != !strings.Contains(c.differ+c.notChecked, check) ||
 			strings.Contains(same, start) != !strings.Contains(c.differ+c.notChecked, start) ||
-			strings.Contains(same, "checks") != !strings.Contains(c.differ, check) {
+			strings.Contains(same, "checks") != (!strings.Contains(c.differ+c.notChecked, check) || strings.HasPrefix(c.notChecked, check+"+")) {
 			t.Errorf("%s: fair %v, differ %v, not checked %v\n%s", name, doc["fair"], differ, notChecked, text)
 		}
 	}

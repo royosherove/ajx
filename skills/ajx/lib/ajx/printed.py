@@ -61,6 +61,17 @@ class Noted(io.FileIO):
         return super().write(data)
 
 
+def into_a_file():
+    """Whether stdout or stderr goes straight into a file."""
+    for fd in (1, 2):
+        try:
+            if stat.S_ISREG(os.fstat(fd).st_mode):
+                return True
+        except OSError:
+            pass
+    return False
+
+
 def _append(digests):
     text = "".join(f"{digest}\n" for digest in sorted(digests - _KNOWN))
     if _PATH and text:
@@ -127,6 +138,9 @@ def keep(folder):
 
 
 def _trim(path):
+    if path.stat().st_size > 4 * MAX_PRINTED:   # not ajx's work
+        path.unlink()
+        return
     data = path.read_bytes()
     data = data[len(data) // 2:]
     fd, name = tempfile.mkstemp(prefix=f".{PRINTED_FILE}-", suffix=".tmp", dir=path.parent)

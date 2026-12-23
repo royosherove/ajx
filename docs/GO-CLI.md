@@ -427,8 +427,8 @@ fair compare. The same holds when the two output folders' records
 (`input-files.json`) differ in the files a check can read (every file of the trial
 folder) or in the starting files; then the text does not call the checks the same, and
 names each file with a short digest or `not there`. A folder without
-that record (an older ajx, a run folder copied out of its output folder), a saved log
-and a digest made with another key cannot be compared: `not_checked[]` then holds
+that record (an older ajx, a run folder copied out of its output folder), a saved output
+of ajx and a digest made with another key cannot be compared: `not_checked[]` then holds
 `files a check can read` or `starting files`. The text then names the conditions that are the same and the
 ones some run did not record (`not_checked[]`), and shows a hash by its first
 12 characters, or whole when two hashes start alike; the JSON holds it whole. A run that did not finish or did not pass its checks is named in
@@ -801,7 +801,7 @@ changed is no change.
 
 | ajx only names it, or does not see it | |
 |---|---|
-| a new file elsewhere (notes beside `trial.toml`), a new or longer `*.log`, a file that held only what ajx printed when the attempts were made and that is deleted or holds other lines now (in a folder that held other files, other lines are a change), a file that the trial's own commands changed while they ran (after `kill -9`, one that changed within twice the longest command and 5 seconds, because ajx cannot know when the cut command ended), one that changed after the start and before the first check, an empty file made just before the command began (`| tee` makes one), and one that was different when a run ended and is put back since | one line, "ajx cannot tell whether these files matter"; the run goes on |
+| a new file elsewhere (notes beside `trial.toml`), a new or longer `*.log`, a file that held only what ajx printed when the attempts were made and that is deleted now, a file that the trial's own commands changed while they ran (after `kill -9`, one that changed within twice the longest command and 5 seconds, because ajx cannot know when the cut command ended), one that changed after the start and before the first check, an empty file made just before the command began (`| tee` makes one), and one that was different when a run ended and is put back since | one line, "ajx cannot tell whether these files matter"; the run goes on |
 | what ajx itself printed into a file (see below) | never a change |
 | ajx's own folders and files, `.git`, `__pycache__`, `.pytest_cache`, `.idea`, `.vscode`, editor backup files, another trial's `trial.toml` | never a change |
 | a file outside the trial folder and the fixture that no link there leads to; the product itself when it is installed elsewhere; an `[auth]` table | not seen: use a new output folder yourself |
@@ -811,12 +811,14 @@ changed is no change.
 **Saved output.** You can save what ajx prints beside the trial, with `>`, `>>` or
 `| tee`: `ajx run trial.toml | tee logs/run.txt`, `ajx status trial.toml >> NOTES.md`.
 The lines that ajx printed count as nothing there, and every other line is compared: a
-file that was there before stays compared as if nothing had been added to it, and
+file that was there before stays compared as if nothing had been added to it (one line
+says that ajx's output was added), and
 `ajx status trial.toml > expected.csv` is a changed `expected.csv`. A file that already held
 an output of ajx when the attempts were made is named when it holds another one now, and
 is a change when it holds anything else. ajx knows its own lines by short digests in
 `.ajx-console/printed.log` beside the trial file (no text is kept there; the oldest go when
-it passes 4 MB).
+it passes 4 MB). The list starts with the first run, or with the first command whose output
+goes straight into a file.
 
 | Not known as ajx's | What to do when the folder is refused for it |
 |---|---|

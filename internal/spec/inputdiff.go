@@ -11,7 +11,7 @@ import (
 type InputDiff struct {
 	Known         bool     // both folders recorded them
 	Before, After []string // the files that differ, each with a short digest: "expected.csv: 3f2a90b1c2d3", "x.json: not there"
-	Unsure        []string // files whose records cannot be compared, or that a saved log or a command of a trial explains
+	Unsure        []string // files whose records cannot be compared, or that a saved output or a command of a trial explains
 }
 
 // inputSide is the record of one output folder.
@@ -30,7 +30,7 @@ type inputMark struct{ mark, key string } // key is the file's name in the recor
 // starting files. It reads nothing else.
 func CompareInputs(before, after string) (checked, starting InputDiff) {
 	b, a := readSide(before), readSide(after)
-	checked, starting = b.compare(a, b.trial, a.trial, false), b.compare(a, b.starts, a.starts, !b.around && !a.around)
+	checked, starting = b.compare(a, b.trial, a.trial), b.compare(a, b.starts, a.starts)
 	if b.around || a.around { // each file beside the trial is a starting file too
 		starting.Known = starting.Known && checked.Known
 		starting.Unsure = append(starting.Unsure, checked.Unsure...)
@@ -96,7 +96,7 @@ func readSide(out string) inputSide {
 	return s
 }
 
-func (b inputSide) compare(a inputSide, before, after map[string]inputMark, only bool) InputDiff {
+func (b inputSide) compare(a inputSide, before, after map[string]inputMark) InputDiff {
 	d := InputDiff{Known: before != nil && after != nil}
 	if !d.Known {
 		return d
@@ -133,10 +133,8 @@ func (b inputSide) compare(a inputSide, before, after map[string]inputMark, only
 					break
 				}
 			}
-		case b.output[was.key] || a.output[is.key]:
+		case (!then || b.output[was.key]) && (!there || a.output[is.key]):
 			d.Unsure = append(d.Unsure, name+" (a saved output)")
-		case !only && logFile(filepath.Base(name)):
-			d.Unsure = append(d.Unsure, name+" (a log)")
 		case then && there && sameEnds(was.mark, is.mark):
 			d.Unsure = append(d.Unsure, name+" (too big to compare whole)")
 		case len(ended) == 2 && ended[1] == "unsure" && (there && ended[0] == any(is.mark) || !there && ended[0] == nil):

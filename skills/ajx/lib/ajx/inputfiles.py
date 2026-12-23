@@ -444,7 +444,7 @@ def check(spec):
                     files[label][key] = f"{digest} {size}{' x' if info.st_mode & 0o111 else ''}"
             if _only_starting(os.path.join(root, key), base, fixture):
                 continue
-            if not size and (info.st_size or any(os.path.samestat(o, info) for o in outputs) or _just_made(info)):
+            if not size and (info.st_size or any(os.path.samestat(o, info) for o in outputs) or _just_made(info, True)):
                 opened.append(f"{label}/{key}")   # made for this command's output (`| tee logs/run.txt`)
             elif _only_printed(notes, path, info, files[label][key]):
                 saved.append(f"{label}/{key}")   # an earlier command's output
@@ -459,13 +459,13 @@ def _since_start(info):
     return info.st_mtime > _STARTED
 
 
-def _just_made(info):
+def _just_made(info, early):
     """An empty file from the moment this command began. `| tee logs/run.txt` makes one, and `{ make; ajx run; } |
-    tee logs/run.txt` made it a while before."""
+    tee logs/run.txt` made it a while before (early)."""
     if info.st_size:
         return False
     try:
-        before = 600 if stat.S_ISFIFO(os.fstat(1).st_mode) else 2
+        before = 600 if early and stat.S_ISFIFO(os.fstat(1).st_mode) else 2
     except OSError:
         before = 2
     return info.st_mtime > _STARTED - before and time.time() - info.st_mtime < before + 60
@@ -521,7 +521,7 @@ def _compare_files(c, label, root, today, seen, base, fixture, own, times, outpu
                     continue
                 if not info.st_size and (not new or notes.empty(real)) or _only_printed(notes, real, info, mark):
                     continue
-                if new and _just_made(info):   # for `| tee logs/run.txt`, or by the person just now
+                if new and _just_made(info, False):   # for `| tee logs/run.txt`, or by the person just now
                     c.unsure.append(f"{name} (new)")
                     continue
             if key in saved and (not info.st_size or _only_printed(notes, real, info, mark)):
@@ -530,6 +530,8 @@ def _compare_files(c, label, root, today, seen, base, fixture, own, times, outpu
             for before in (old, str(ended[0]) if ended else ""):
                 if _printed_after(notes, real, info, before, mark):
                     mark = before
+                    if before == old:
+                        c.unsure.append(f"{name} (ajx's output was added)")
                     break
         if there and mark != old and old.startswith("keyed"):
             if not secret or old == "keyed":
@@ -569,7 +571,7 @@ def _compare_files(c, label, root, today, seen, base, fixture, own, times, outpu
         elif by_command or before_checks or as_it_ended:
             c.ended[f"{label}/{key}"] = [*end, "unsure"]
             c.unsure.append(f"{name} ({what} while the attempts ran)")
-        elif then and key not in opened or only or not log and _in_held_folder(key, held):
+        elif then or only or not log and _in_held_folder(key, held):
             c.ended[f"{label}/{key}"] = [*end, "changed"]
             c.changed.append(f"{name} ({what})")
         else:
