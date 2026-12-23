@@ -380,10 +380,14 @@ func progressText(rid, stage, status, d string, st, mark, sp M) string {
 		if len(v) == 0 {
 			return rid + ": verification recorded no results"
 		}
-		if envcheck.TaskOutcome(v["outcome"], st) == "worker_failed" {
-			return fmt.Sprintf("%s: not verified: %s (%s/%s checks passed)", rid, envcheck.WorkerProblem(st), py(v["passed"]), py(v["total"]))
+		outcome, doubt := envcheck.TaskOutcome(v["outcome"], st), envcheck.VerdictDoubt(v["outcome"], len(listOr(v["checks_with_auth_errors"])), st)
+		if doubt != "" {
+			doubt = "; " + doubt
 		}
-		return fmt.Sprintf("%s: verification %s (%s/%s checks passed)", rid, py(v["outcome"]), py(v["passed"]), py(v["total"]))
+		if outcome == "worker_failed" {
+			return fmt.Sprintf("%s: not verified: %s (%s/%s checks passed%s)", rid, envcheck.WorkerProblem(st), py(v["passed"]), py(v["total"]), doubt)
+		}
+		return fmt.Sprintf("%s: verification %s (%s/%s checks passed%s)", rid, py(v["outcome"]), py(v["passed"]), py(v["total"]), doubt)
 	case "teardown":
 		words := map[string]string{"ok": "ok", "failed": "failed; resources may still exist",
 			"auth_errors": "hit credential errors; resources may still exist", "skipped": "did not run"}
@@ -546,8 +550,14 @@ func runView(sp M, out, rid string, planned bool, feedLimit int) M {
 			checks = append(checks, M{"name": c["name"], "passed": c["passed"], "detail": clip(c["detail"], 200),
 				"not_made": util.Truthy(c["not_made"]), "location": location})
 		}
-		verifyView = M{"outcome": envcheck.TaskOutcome(verify["outcome"], st), "passed": verify["passed"], "total": verify["total"],
-			"auth_errors": listOr(verify["checks_with_auth_errors"]), "checks": checks}
+		outcome, authErrors := envcheck.TaskOutcome(verify["outcome"], st), listOr(verify["checks_with_auth_errors"])
+		if outcome == "check_cut" {
+			authErrors, checks = []any{}, []any{} // the earlier checks do not count, nor does what they met
+		}
+		verifyView = M{"outcome": outcome, "passed": verify["passed"], "total": verify["total"], "auth_errors": authErrors, "checks": checks, "doubt": nil}
+		if doubt := envcheck.VerdictDoubt(outcome, len(authErrors), st); doubt != "" {
+			util.MapOr(verifyView)["doubt"] = doubt
+		}
 	}
 	var envView any
 	if len(envCleanup) > 0 {
@@ -601,6 +611,18 @@ func runView(sp M, out, rid string, planned bool, feedLimit int) M {
 	if sp != nil {
 		timeout = util.Get(sp, "trial", "timeout_seconds")
 	}
+	repair := recovery(out, rid, marks, teardown, envCleanup)
+	var abandoned any
+	if left := runner.AbandonedAttempt(d, st); left != nil {
+		what := M{"stage": left.Stage, "worker": left.Worker, "left": append([]string{}, left.Left...), "cleanup": left.Cleanup, "may_run": left.MayRun(), "short": left.Short(),
+			"text": left.Text(rid, left.Repair(sp, trialPath(sp, out), out, rid, true, refused(sp, out)))}
+		abandoned = what
+		if left.MayRun() {
+			repair = append([]any{M{"stages": stopStages, "label": StageSets[stopStages],
+				"command": "ajx run <trial> --runs " + rid + " --stages " + stopStages,
+				"why":     "The ajx that ran this attempt is gone; " + left.Short() + ", with no time limit."}}, repair...)
+		}
+	}
 	files, truncated := []any{}, false
 	if started && feedLimit > 0 {
 		files, truncated = outputs(d, st, util.S(util.Get(sp, "task", "fixture_dir")))
@@ -637,8 +659,38 @@ func runView(sp M, out, rid string, planned bool, feedLimit int) M {
 		"journey_provenance":  st["journey_provenance"],
 		"feed":                feedItems, "feed_note": note,
 		"links": links, "kept_pages": util.KeptPages(d),
-		"recovery": recovery(out, rid, marks, teardown, envCleanup),
+		"recovery": repair, "abandoned": abandoned,
 	}
+}
+
+var refusals = map[string]inputsAnswer{} // under inputsMu; check is set when a run would be refused
+
+// refused: `ajx run` would refuse to go on in out, because the trial changed.
+// Asked as seldom as inputsSince.
+func refused(sp M, out string) bool {
+	if sp == nil {
+		return false
+	}
+	key := out + "\x00" + util.S(sp["sha256"])
+	inputsMu.Lock()
+	a, ok := refusals[key]
+	inputsMu.Unlock()
+	if !ok || time.Since(a.at) >= 5*a.took {
+		start := time.Now()
+		if a = (inputsAnswer{}); runner.OutputError(sp) != nil {
+			a.check = &spec.InputCheck{}
+		}
+		a.at, a.took = time.Now(), time.Since(start)
+		inputsMu.Lock()
+		refusals = map[string]inputsAnswer{key: a}
+		inputsMu.Unlock()
+	}
+	return a.check != nil
+}
+
+// trialPath is the trial's file, also when it cannot be read now.
+func trialPath(sp M, out string) string {
+	return util.OrStr(util.S(sp["path"]), util.S(readMap(filepath.Join(out, "matrix-plan.json"))["trial_file"]))
 }
 
 func plannedIDs(sp M) []string {
@@ -850,7 +902,7 @@ func outputView(sp M, out string, runs []M) M {
 	if sp != nil && attempts {
 		currentProfiles := M{"schema_version": 1, "environments": util.MapOr(sp["environments"]),
 			"agent_configurations": util.MapOr(sp["agent_configurations"])}
-		savedContract := runner.SavedContract(meta, out)
+		changes := runner.ContractChanges(runner.SavedContract(out, meta, sp), runner.CellsContract(sp))
 		savedInputs, inputsRecorded := meta["task_inputs"]
 		since := inputsSince(sp, out)
 		unsure = since.UnsureLines()
@@ -867,8 +919,7 @@ func outputView(sp M, out string, runs []M) M {
 			kind = "changed"
 			blocker = "The environment or agent profiles changed after this output folder was started. " +
 				"Use a fresh output folder."
-		case len(savedContract) > 0 && len(runner.ContractChanges(util.MapOr(spec.AsToday(sp, savedContract)), runner.CellsContract(sp))) > 0:
-			changes := runner.ContractChanges(util.MapOr(spec.AsToday(sp, savedContract)), runner.CellsContract(sp))
+		case len(changes) > 0:
 			if len(changes) > 3 {
 				changes = changes[:3]
 			}
@@ -1224,7 +1275,7 @@ func pendingStart(entries []M, ready M) any {
 }
 
 func processView(trial string, entries []M, job M, out string, ready M) M {
-	lock := lockInfo(out)
+	lock := lockInfo(out, lockName(trial))
 	lastJob := last(entries, "job_started")
 	src := job
 	if src == nil {
@@ -1333,12 +1384,15 @@ func describe(e M) string {
 		return "Put trial.toml back as it was before Run again"
 	case "attempt_added":
 		return "Added one attempt per worker: " + strings.Join(util.Strings(e["changes"]), ", ")
+	case "left_stopped":
+		return "Stopped the worker that a dead ajx left (" + py(e["run"]) + "). Its cleanup did not run: the trial file cannot name the attempt now"
 	case "restart_requested":
 		return "Restart: stop this run (AJX cleans up first), then run again"
 	}
 	fixed := map[string]string{
 		"stop_requested":     "Asked the run to stop. AJX cleans up (teardown, release, archive) before it exits.",
 		"check_started":      "Checking readiness (ajx validate, then ajx doctor)",
+		"check_stopped":      "Ended the readiness check, because the console was closed",
 		"start_requested":    "Asked to check readiness, then start",
 		"prompt_edited":      "Changed the task prompt",
 		"trial_edited":       "Edited trial.toml",

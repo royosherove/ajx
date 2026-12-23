@@ -1,12 +1,14 @@
 package console
 
 import (
+	"context"
 	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -95,6 +97,9 @@ func preflightStart(trial string, plan *string) (M, string, error) {
 	if _, err := ensureIdle(trial, nil); err != nil {
 		return nil, "", err
 	}
+	if err := otherCheck(trial); err != nil {
+		return nil, "", err
+	}
 	out := outputDir(trial, sp)
 	if blocked := outputView(sp, out, runViews(sp, out, 0)); blocked["blocker"] != nil {
 		return nil, "", Errorf("%s", py(blocked["blocker"]))
@@ -140,7 +145,7 @@ func startInner(trial string, o StartOpts, plan *string, again string) (*exec.Cm
 	}
 	ready := readiness(trial, current)
 	if !(ready["current"] == true && ready["status"] == "ready") {
-		if ready, err = check(trial, o.Actor); err != nil {
+		if ready, err = check(o.Ctx, trial, o.Actor); err != nil {
 			return nil, nil, err
 		}
 	}
@@ -302,6 +307,9 @@ func againInner(trial string, o AgainOpts, plan *string) (*exec.Cmd, M, error) {
 	if err != nil {
 		return nil, nil, err
 	}
+	if err := otherCheck(trial); err != nil {
+		return nil, nil, err
+	}
 	before, err := os.ReadFile(trial)
 	if err != nil {
 		return nil, nil, err
@@ -320,7 +328,7 @@ func againInner(trial string, o AgainOpts, plan *string) (*exec.Cmd, M, error) {
 		named, only = append(util.Strings(outputView(sp, out, runViews(sp, out, 0))["to_start"]), runs...), nil
 	}
 	record(trial, o.Actor, "run_again", M{"mode": o.Mode, "from_plan": util.Clip(from, 12), "runs": named, "pid": os.Getpid()})
-	ready, err := checkAgain(trial, o.Actor, from, edit)
+	ready, err := checkAgain(o.Ctx, trial, o.Actor, from, edit)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -379,7 +387,10 @@ func againInner(trial string, o AgainOpts, plan *string) (*exec.Cmd, M, error) {
 // Stop sends SIGINT to the running `ajx run`: AJX stops the worker of every
 // running attempt, runs task cleanup, releases the environment and archives the
 // evidence; an attempt that waits its turn never starts. Returns M{pid}.
-func Stop(trial, actor string) (M, error) {
+// When no ajx runs, it ends the workers that a killed one left.
+func Stop(trial, actor string) (M, error) { return stopRun(trial, actor, nil) }
+
+func stopRun(trial, actor string, launched onLaunch) (M, error) {
 	trial, err := watchedTrial(trial)
 	if err != nil {
 		return nil, err
@@ -387,7 +398,10 @@ func Stop(trial, actor string) (M, error) {
 	sp, _ := load(trial)
 	entries, _ := readEntries(trial, 0)
 	job := activeJob(trial, entries, outputDir(trial, sp))
-	if job == nil || (job["job"] != "run" && job["job"] != "stages") {
+	if job == nil {
+		return stopLeft(trial, actor, sp, entries, launched)
+	}
+	if job["job"] != "run" && job["job"] != "stages" {
 		return nil, Errorf("no run is in progress")
 	}
 	pid, _ := intOf(job["pid"])
@@ -406,6 +420,71 @@ func Stop(trial, actor string) (M, error) {
 	}
 	record(trial, actor, "stop_requested", M{"pid": pid, "job_n": job["n"]})
 	return M{"pid": pid}, nil
+}
+
+// stopLeft ends the workers of attempts whose ajx is gone. The proof that a
+// process is the worker's is the launch record's, as for every stop: nothing
+// else is signalled. `ajx run` does it, for it also runs the cleanup. Of an
+// attempt that the trial file cannot name any more, only the worker is ended.
+func stopLeft(trial, actor string, sp M, entries []M, launched onLaunch) (M, error) {
+	if ready := readiness(trial, ""); ready["status"] == "checking" || pendingStart(entries, ready) != nil {
+		return nil, Conflict("a start is being checked; stop the run when it runs")
+	}
+	out := outputDir(trial, sp)
+	var named, unnamed []string
+	for _, rid := range runDirs(out) {
+		d := filepath.Join(out, "runs", rid)
+		if !runner.AbandonedAttempt(d, readMap(filepath.Join(d, "state.json"))).MayRun() {
+			continue
+		}
+		if cellForRun(sp, rid) != nil {
+			named = append(named, rid)
+		} else {
+			unnamed = append(unnamed, rid)
+		}
+	}
+	if len(named)+len(unnamed) == 0 {
+		return nil, Errorf("no run is in progress")
+	}
+	answer := M{"stopped": util.List(unnamed)}
+	var wg sync.WaitGroup
+	problems := make([]error, len(unnamed))
+	for i, rid := range unnamed {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			problems[i] = stopRecorded(filepath.Join(out, "runs", rid, "execute.process.json"))
+		}()
+	}
+	wg.Wait()
+	var ended, failed []string
+	for i, err := range problems {
+		if err != nil {
+			failed = append(failed, unnamed[i]+": "+err.Error())
+		} else {
+			ended = append(ended, unnamed[i])
+		}
+	}
+	if len(ended) > 0 {
+		record(trial, actor, "left_stopped", M{"run": strings.Join(ended, ", ")})
+	}
+	if len(named) > 0 {
+		cmd, entry, err := launch(trial, "stages", []string{"run", trial, "--runs", strings.Join(named, ","), "--stages", stopStages}, actor,
+			M{"run": strings.Join(named, ", "), "stages": stopStages})
+		if err != nil {
+			return nil, err
+		}
+		answer["pid"] = cmd.Process.Pid
+		// It is the stop: another one must not cut its cleanup short.
+		record(trial, actor, "stop_requested", M{"pid": cmd.Process.Pid, "job_n": entry["n"]})
+		if launched != nil {
+			launched(cmd, entry)
+		}
+	}
+	if len(failed) > 0 {
+		return nil, Errorf("%s", strings.Join(failed, "; "))
+	}
+	return answer, nil
 }
 
 var runIDRe = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]*-r[0-9]+$`)
@@ -488,7 +567,7 @@ func exportRun(trial, actor string, runID any, replace M) (M, error) {
 		return nil, &Error{Status: 409, Extra: M{"changed": changed}, Msg: "not exported: " + joinAnd(names) +
 			" in the shared folder may hold changes of yours, and an export would replace them"}
 	}
-	res := runCLI([]string{"export", out, "--run", rid, "--force"}, 120*time.Second, filepath.Dir(trial))
+	res := runCLI(context.Background(), []string{"export", out, "--run", rid, "--force"}, 120*time.Second, filepath.Dir(trial), nil)
 	if c, ok := intOf(res["exit_code"]); res["exit_code"] == nil || !ok || c != 0 {
 		return nil, Errorf("%s", util.OrStr(strings.TrimSpace(util.S(res["output"])), "export failed"))
 	}

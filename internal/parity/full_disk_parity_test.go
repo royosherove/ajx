@@ -178,7 +178,7 @@ func TestParityTeardownThatCannotBeRecorded(t *testing.T) {
 		if r.code != 1 || !strings.Contains(r.stdout, "CLEANUP NOT CONFIRMED s-r1: no finished teardown is on record") {
 			t.Errorf("status: exit %d\n%s%s", r.code, r.stdout, r.stderr)
 		}
-		if !strings.Contains(r.stdout, "ajx ended while verify ran") {
+		if !strings.Contains(r.stdout, "was abandoned during verify") {
 			t.Errorf("status does not say where it ended:\n%s", r.stdout)
 		}
 		if err := os.Chmod(folder, 0o755); err != nil {

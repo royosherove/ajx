@@ -25,8 +25,8 @@ import shutil
 import sys
 from pathlib import Path
 
-from . import known_values, owncopy, spec as specmod
-from .auth_lines import ANSI, auth_errors_of
+from . import erroroutput, known_values, owncopy, plugins, spec as specmod
+from .auth_lines import ANSI, PASSED_TEST, auth_errors_of, auth_lines_seen, check_auth_errors_of
 from .base import AWS_CREDENTIAL_ENV, Auth, excerpt, probe_failure, unchecked_probe
 from .util import child_env, env_name_matches, run_shell
 
@@ -65,7 +65,7 @@ PERMISSION_PATTERNS = (
     r"(?i)\bauthentication (failed|required)\b",
     r"(?i)\b(401 Unauthorized|403 Forbidden|HTTP 40[13])\b",
 )
-AUTH_ERROR_PATTERNS = tuple(re.compile(p) for p in CREDENTIAL_PATTERNS + PERMISSION_PATTERNS)
+AUTH_ERROR_PATTERNS = tuple(re.compile(p, re.A) for p in CREDENTIAL_PATTERNS + PERMISSION_PATTERNS)
 
 FIX_COLLISION = (
     "The worker has one environment for both, so the task's value either breaks model calls or is replaced "
@@ -88,6 +88,57 @@ def auth_error_lines(*texts, limit=5):
             if line and line[:240] not in hits and any(p.search(line) for p in AUTH_ERROR_PATTERNS):
                 hits.append(line[:240])
     return hits[:limit]
+
+
+# These also match what a good product or its test runner prints: the name of a test, a log line, a page.
+# They count on error output, not on standard output.
+_LOOSE = (CREDENTIAL_PATTERNS[0], CREDENTIAL_PATTERNS[12],
+    r"(?i)\b(token|credentials?)( has| have| is)? expired\b",
+    r"(?i)\bno (existing |valid )?credentials (found|provided|available)\b",
+    r"(?i)\bbad credentials\b", *PERMISSION_PATTERNS)
+# What a program inside a script says about its sign-in, in whole sentences.
+_SIGN_IN_SENTENCE = re.compile(r"(?i)\btoken has expired and refresh failed\b|\bAn error occurred \([A-Za-z.]+\) when calling the \w+ operation\b", re.A)
+
+
+def check_auth_errors(check, res):
+    """The credential errors a shell check printed. Error output counts as it is. Standard output is often the
+    product's own, so it counts only where the command sends error output there (`2>&1`), and then not: the
+    line of a passed test, words that expect_stdout asks for, and words that stand in the check's own command.
+    Unless a program that signs in (aws, gcloud, gh, ...) runs in the command, only whole sentences count, not a
+    bare error code: test runners print those for good products."""
+    cmd = check.get("run") or ""
+    lines = known_values.hide(ANSI.sub("", str(res.get("stdout") or ""))).splitlines() + auth_lines_seen(res, str(cmd), "stdout")
+    hits = check_auth_errors_of(res, str(cmd))
+    if check.get("type") != "shell" or not isinstance(cmd, str) or not erroroutput.error_output(cmd)[0]:
+        return hits
+    try:
+        wanted = re.compile(check["expect_stdout"], re.M) if check.get("expect_stdout") else None
+    except (re.error, TypeError):
+        wanted = None
+    own, signs_in = cmd.lower(), erroroutput.signs_in(cmd)
+    for line in lines:
+        line = line.strip()
+        if PASSED_TEST.search(line) or not signs_in and not _strict_auth_error(line):
+            continue
+        found = [m for m in (p.search(line) for p in AUTH_ERROR_PATTERNS) if m and m[0].lower() not in own]
+        # expect_stdout names these very words: not only the line, nor just anything (`.+`)
+        names = re.findall("[a-z]{4,}", (check.get("expect_stdout") or "").lower()) if wanted else []
+        spans = [m.span() for m in found]
+        if code := _AWS_ERROR_CODE.search(line):
+            spans = [code.span(1)] if found else []  # the rest of that sentence shares words with many products ("token", "request")
+        found = [(span, any(word in line[slice(*span)].lower() for word in names)) for span in spans]
+        asked = [m.span() for m in wanted.finditer(line)] if any(named for _, named in found) else []
+        met = any(named and any(start < span[1] and span[0] < end for start, end in asked) for span, named in found)
+        if found and not met and len(hits) < 5 and line[:240] not in hits:
+            hits.append(line[:240])
+    return hits
+
+
+_AWS_ERROR_CODE = re.compile(r"\bAn error occurred \(([A-Za-z.]+)\)", re.A)
+
+
+def _strict_auth_error(line):
+    return bool(_SIGN_IN_SENTENCE.search(line) or any(p.search(line) for p in AUTH_ERROR_PATTERNS if p.pattern not in _LOOSE))
 
 
 def shown(name, value):
@@ -446,6 +497,15 @@ def _aws_settings_sources(view):
     return [{"source": source, "names": sorted(names)} for source, names in sorted(grouped.items())]
 
 
+def _set_for_worker(spec, cell, auth, ctx, view):
+    """What ajx sets for the worker as (what it is, name): the trial's [env], the sign-in and the config folder. Names only."""
+    out = [("[env]", name) for table in (spec["env"], cell.get("env") or {}) for name in sorted(table)]
+    if auth is not None:
+        out += [("sign-in", name) for name in sorted([*auth.env(), *auth.required_env])]
+    folder = str(ctx.get("config_dir") or "")
+    return out + [("config folder", name) for name, value in sorted(view["launch"].items()) if folder and str(value) == folder]
+
+
 def inspect_cell(spec, cell, harness, auth, runner, cwd, ctx, identities=False):
     """What doctor, validate and prepare report about one cell's environment. Returns (report, view);
     the report holds no env values except identity output, the view holds secrets."""
@@ -455,8 +515,20 @@ def inspect_cell(spec, cell, harness, auth, runner, cwd, ctx, identities=False):
         view.update(effective=dict(view["process"]), settings=[], source={})
     shell_vars = shell_env(view["shell"], view["effective"], cwd) if local else None
     observed = getattr(harness, "tool_shell_observed", False)
+    configuration, runs_here, env_warning, not_passed = configuration_controls(cell, harness, auth), local, "", []
+    if isinstance(runner, plugins.get("runner", "wrapper")):
+        prefix = runner.prefix()
+        env, _, runs_here = prefix.reach()
+        if env != "yes":
+            configuration["known_where_worker_runs"] = False
+            configuration["note"] += (" The worker runs behind runner.prefix: ajx cannot know which configuration it loads "
+                                      "there, nor whether that is clean.")
+        env_warning, not_passed = prefix.env_warning(_set_for_worker(spec, cell, auth, ctx, view))
     report = {
         "local_runner": local,
+        "runs_here": runs_here,   # on this machine and as this user
+        "env_warning": env_warning,
+        "env_not_passed_on": not_passed,
         "harness_settings": [{"source": s, "names": sorted(v)} for s, v in view["settings"]],
         "tool_shell": (f"{view['shell']} -c" + ("" if observed else " (assumed)")) if local else None,
         "tool_shell_probed": shell_vars is not None,
@@ -465,7 +537,7 @@ def inspect_cell(spec, cell, harness, auth, runner, cwd, ctx, identities=False):
         "snapshot_restored": sorted(n for n in (*spec["env"], *(cell.get("env") or {}))
                                     if n in getattr(harness, "tool_shell_restores", ())),
         "errors": view["errors"],
-        "configuration": configuration_controls(cell, harness, auth),
+        "configuration": configuration,
         "shell_startup": shell_startup_controls(cell, ctx),
         "aws_settings_sources": _aws_settings_sources(view),
     }
@@ -491,6 +563,8 @@ def warnings(report, auth, view):
     for name in report.get("snapshot_restored") or []:
         out.append(f"{name} is reset before every tool command from the harness's shell snapshot (taken from a login "
                    "shell with your rc files), so the agent may not see the value ajx sets; not probed")
+    if report.get("env_warning"):
+        out.append(report["env_warning"])
     if report["local_runner"] and not report["tool_shell_probed"]:
         out.append(f"could not probe the agent's tool shell ({view['shell']} -c); [env] overrides are unchecked")
     return out
@@ -518,7 +592,7 @@ def record(report):
             "tool_shell_probed": report["tool_shell_probed"], "collisions": report["collisions"],
             "snapshot_restored": report["snapshot_restored"], "errors": report["errors"],
             "configuration": report.get("configuration"), "shell_startup": report.get("shell_startup"),
-            "aws_settings_sources": report.get("aws_settings_sources"),
+            "aws_settings_sources": report.get("aws_settings_sources"), "env_not_passed_on": report.get("env_not_passed_on"),
             "overrides": [{k: f[k] for k in ("name", "origin", "settings_source", "shell_startup", "model_affected")}
                           for f in report["overrides"]]}
 
@@ -631,6 +705,11 @@ def task_outcome(outcome, state):
     return checked_outcome(outcome, state)
 
 
+def was_cut(state):
+    """Whether no verdict of this run counts, because a later check of it was begun and has not finished."""
+    return task_outcome("succeeded", state) == "check_cut"
+
+
 CHECK_CUT = ("the last check has not finished, so an earlier result does not count; `ajx run <trial>` asks again, or says "
              "why it cannot")
 
@@ -638,6 +717,17 @@ CHECK_CUT = ("the last check has not finished, so an earlier result does not cou
 def checked_outcome(outcome, state):
     """The outcome that finished checks give."""
     return "worker_failed" if outcome == "succeeded" and worker_problem(state) else outcome
+
+
+def verdict_doubt(outcome, checks_with_auth_errors, state):
+    """What must stand beside a verified outcome wherever it is shown: checks that hit credential errors
+    measured ajx's access, and checks that failed after a worker that did not end well judged only what it
+    left. "" when the outcome needs no such words. The native CLI's envcheck.VerdictDoubt is the same rule."""
+    if was_cut(state):
+        return ""  # nor does what the earlier checks met
+    count = len(checks_with_auth_errors or [])
+    problem = worker_problem(state) if outcome in ("failed", "partial") else None
+    return "; ".join(([f"{count} check(s) hit credential errors"] if count else []) + ([problem] if problem else []))
 
 
 def teardown_summary(results, defined, ran):

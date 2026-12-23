@@ -152,7 +152,7 @@ func TestStatusCleanupAndStaleRunnerAreHonest(t *testing.T) {
 		}
 	}
 	save(util.M{"stages": util.M{"execute": util.M{"status": "running"}}})
-	holdLock(t, out)
+	atWork(t, out)
 	code, text, _ := run(t, "status", out, "--json")
 	rows := util.Maps(decode(t, text)["runs"])
 	if code != 0 || len(rows) != 1 || rows[0]["cleanup_confirmed"] != false {
@@ -169,6 +169,15 @@ func TestStatusCleanupAndStaleRunnerAreHonest(t *testing.T) {
 	if code != 1 || util.Get(doc, "runner", "state") != "stale" ||
 		rows[0]["runner_state"] != "stale" || util.Get(rows[0], "stages", "execute") != "interrupted" {
 		t.Fatalf("dead runner still shown live: %d %s", code, text)
+	}
+	// another command took the dead lock away: the same answer
+	if err := os.Remove(filepath.Join(out, ".lock")); err != nil {
+		t.Fatal(err)
+	}
+	code, text, _ = run(t, "status", out, "--json")
+	row := util.Maps(decode(t, text)["runs"])[0]
+	if code != 1 || util.Get(row, "stages", "execute") != "interrupted" || util.Get(row, "abandoned", "stage") != "execute" || util.Get(row, "abandoned", "cleanup") != "not_run" {
+		t.Fatalf("dead attempt without a lock shown live: %d %s", code, text)
 	}
 	data, _ := os.ReadFile(path)
 	if !strings.Contains(string(data), `"running"`) {

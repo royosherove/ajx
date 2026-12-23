@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 
@@ -45,7 +46,7 @@ func RunMatrix(ctx context.Context, sp M, o MatrixOpts) (M, error) {
 	if err := CheckStart(sp, o); err != nil {
 		return nil, err
 	}
-	l, err := AcquireMatrixLock(util.S(util.Get(sp, "trial", "output_dir")))
+	l, err := AcquireMatrixLock(util.S(util.Get(sp, "trial", "output_dir")), util.S(sp["_output_name"]))
 	if err != nil {
 		return nil, err
 	}
@@ -125,9 +126,11 @@ func InputsSince(sp M) *spec.InputCheck {
 	if saved, ok := meta["task_inputs"]; ok && !PyEqual(spec.AsToday(sp, saved), TaskInputs(sp)) {
 		c.Changed = append([]string{"the checks, commands or task inputs in " + filepath.Base(util.S(sp["path"])) + " (changed)"}, c.Changed...)
 	}
-	if saved := SavedContract(meta, util.S(util.Get(sp, "trial", "output_dir"))); len(saved) > 0 {
-		c.Changed = append(c.Changed, ContractChanges(util.MapOr(spec.AsToday(sp, saved)), CellsContract(sp))...)
+	out := util.S(util.Get(sp, "trial", "output_dir"))
+	if other := otherTrial(out, meta, sp); other != "" {
+		c.Changed = append(c.Changed, "the trial folder: "+PyRepr(other)+" -> "+PyRepr(filepath.Dir(util.S(sp["path"]))))
 	}
+	c.Changed = append(c.Changed, ContractChanges(SavedContract(out, meta, sp), CellsContract(sp))...)
 	return c
 }
 
@@ -155,6 +158,13 @@ func inspectMatrix(sp M, o MatrixOpts) (*matrixInspection, error) {
 		return nil, err
 	}
 	if o.OnlyRuns != nil {
+		if recovery { // an attempt that is no longer planned can still owe its cleanup
+			for _, it := range Unplanned(sp, out) {
+				if it.Cell["harness"] != nil && (len(o.OnlyCells) == 0 || util.Contains(o.OnlyCells, util.Str(it.Cell["id"]))) {
+					plan = append(plan, it)
+				}
+			}
+		}
 		if plan, err = onlyRuns(plan, o.OnlyRuns); err != nil {
 			return nil, err
 		}
@@ -196,8 +206,11 @@ func inspectMatrix(sp M, o MatrixOpts) (*matrixInspection, error) {
 				"or request only cleanup stages to recover the original attempts")
 		}
 	}
-	if !recovery && util.Truthy(meta["cells_contract"]) && hasStates {
-		if changed := ContractChanges(util.MapOr(spec.AsToday(sp, SavedContract(meta, out))), CellsContract(sp)); len(changed) > 0 {
+	if !recovery && hasStates {
+		if other := otherTrial(out, meta, sp); other != "" {
+			return nil, spec.Errorf("this output folder holds the attempts of another trial (%s); give each trial its own trial.output_dir", other)
+		}
+		if changed := ContractChanges(SavedContract(out, meta, sp), CellsContract(sp)); len(changed) > 0 {
 			if len(changed) > 6 {
 				changed = changed[:6]
 			}
@@ -272,6 +285,40 @@ func inspectMatrix(sp M, o MatrixOpts) (*matrixInspection, error) {
 		out: out, plan: plan, parallel: parallel, recovery: recovery, inputs: inputs}, nil
 }
 
+// Unplanned are the recorded attempts that the trial file no longer plans:
+// `repetitions` was lowered, or the cell is gone (then it has only its id).
+func Unplanned(sp M, out string) []spec.PlanItem {
+	full, err := spec.RunPlan(sp, nil)
+	if sp == nil || err != nil {
+		return nil
+	}
+	planned := map[string]bool{}
+	for _, it := range full {
+		planned[fmt.Sprintf("%s-r%d", util.Str(it.Cell["id"]), it.Rep)] = true
+	}
+	folders, _ := os.ReadDir(filepath.Join(out, "runs"))
+	var found []spec.PlanItem
+	for _, folder := range folders {
+		id := folder.Name()
+		at := strings.LastIndex(id, "-r")
+		if planned[id] || at < 1 || !isFile(filepath.Join(out, "runs", id, "state.json")) {
+			continue
+		}
+		rep, err := strconv.Atoi(id[at+2:])
+		if err != nil || rep < 1 || strconv.Itoa(rep) != id[at+2:] {
+			continue
+		}
+		cell := M{"id": id[:at]}
+		for _, c := range util.Maps(sp["cells"]) {
+			if util.Str(c["id"]) == id[:at] {
+				cell = c
+			}
+		}
+		found = append(found, spec.PlanItem{Cell: cell, Rep: rep})
+	}
+	return found
+}
+
 // OutputError is why `ajx run` of the whole trial would refuse its output
 // folder, in the run's own words; nil: it would not. It is the run's own
 // inspection and writes nothing. doctor and the console ask it before a start.
@@ -306,6 +353,11 @@ func runMatrixLocked(ctx context.Context, sp M, o MatrixOpts) (M, error) {
 	checked, err := inspectMatrix(sp, o)
 	if err != nil {
 		return nil, err
+	}
+	if !checked.recovery && !o.DryRun && sp["_version_asked"] == nil {
+		if err := RefuseToday(ctx, sp, log); err != nil {
+			return nil, err
+		}
 	}
 	trial, out, plan := checked.trial, checked.out, checked.plan
 	meta, profiles := checked.meta, checked.profiles
@@ -354,6 +406,17 @@ func runMatrixLocked(ctx context.Context, sp M, o MatrixOpts) (M, error) {
 			}
 		}
 	}
+	if len(o.Stages) == 0 || util.Contains(o.Stages, "execute") { // said before a worker starts, as in validate and doctor
+		var starts []spec.PlanItem
+		for i, run := range runs {
+			if !isTerminal(run.Status("execute")) {
+				starts = append(starts, plan[i])
+			}
+		}
+		for _, w := range spec.RunnerWarnings(sp, starts) {
+			log("WARNING " + w)
+		}
+	}
 	if !recovery {
 		order := make([]any, len(plan))
 		for i, it := range plan {
@@ -374,12 +437,20 @@ func runMatrixLocked(ctx context.Context, sp M, o MatrixOpts) (M, error) {
 			configurations = append(configurations, rec)
 		}
 		task := util.MapOr(sp["task"])
+		contract, before := CellsContract(sp), util.MapOr(meta["cells_contract"])
+		cells := util.MapOr(contract["cells"])
+		for id, cell := range util.MapOr(before["cells"]) { // a cell that is out of the plan today can come back
+			if _, ok := cells[id]; !ok {
+				cells[id] = cell
+			}
+		}
 		update := M{
-			"trial_id": trial["id"], "product": trial["product"], "trial_file": sp["path"],
+			"trial_id": trial["id"], "product": trial["product"], "trial_file": sp["path"], "output_dir": out,
 			"trial_sha256": sp["sha256"], "task_prompt_sha256": task["prompt_sha256"],
 			"skill_revision": res.Fingerprint(), "order_seed": trial["order_seed"],
 			"order": savedOrder(meta, order, o.OnlyRuns), "parallel": int64(parallel),
-			"cells_contract":        CellsContract(sp),
+			"cells_contract":        contract,
+			"met":                   metIn(sp).record(),
 			"task_inputs":           TaskInputs(sp),
 			"wall_clock_comparable": parallel == 1, "planned_at": util.Now(),
 			"normalized_profiles": profiles,
@@ -430,6 +501,8 @@ func runMatrixLocked(ctx context.Context, sp M, o MatrixOpts) (M, error) {
 	since := InputsSince(sp)
 	if !recovery || slices.ContainsFunc(runs, func(r *Run) bool { return util.Contains(r.wanted, "verify") }) { // cleanup makes no verdict
 		since.NoteEnd(sp)
+		meta["met"] = metIn(sp).record() // a person can delete a failed attempt's folder before the next run
+		_ = util.WriteJSON(filepath.Join(out, "matrix-plan.json"), meta)
 	}
 	if err != nil {
 		return meta, err
@@ -460,7 +533,11 @@ func recordInputs(sp M, checked *matrixInspection, log func(string)) error {
 	if c.Started {
 		if c.Record == nil {
 			log("This output folder has no record of the files and settings its attempts were made with (an older ajx made it), so " +
-				"ajx cannot tell whether a file, an [env] value or the worker's command changed since. From now on it can.")
+				"ajx cannot tell whether a file, an [env] value, the worker's command, its permissions or its sign-in changed since. " +
+				"From now on it can.")
+		} else if c.Unrecorded(sp) {
+			log("This output folder has no record of the permissions, the [auth] tables and the product version command its attempts " +
+				"were made with (an older ajx made it), so ajx cannot tell whether one of them changed since. From now on it can.")
 		}
 	}
 	return c.Save(sp)

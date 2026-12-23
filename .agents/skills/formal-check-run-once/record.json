@@ -5,7 +5,7 @@
     "url": "https://github.com/tlaplus/tlaplus/releases/download/v1.7.4/tla2tools.jar",
     "sha256": "936a262061c914694dfd669a543be24573c45d5aa0ff20a8b96b23d01e050e88"
   },
-  "sync_commit": "123df20f5e0fb2c18205adab48e00694fbae7f30",
+  "sync_commit": "783acbe9a3534dec508b8dfaf077edb6928927e9",
   "checks": [
     {
       "id": "go",
@@ -131,7 +131,7 @@
         "NoStuck"
       ],
       "expect": "holds",
-      "states": 919847
+      "states": 975945
     }
   ],
   "self_test": [
@@ -193,10 +193,10 @@
     },
     {
       "id": "go-ignores-live-pid",
-      "stands_for": "lock.go AcquireMatrixLock no longer refuses a lock whose recorded pid is alive",
+      "stands_for": "lock.go AcquireMatrixLock no longer refuses a lock of a live older ajx that takes no kernel lock",
       "config": "old-python-holder.cfg",
       "breaks": "OneRunning",
-      "find": "IF sizePos[p] /\\ (rec = \"empty\" \\/ PidAlive(rec))",
+      "find": "IF sizePos[p] /\\ (rec = \"empty\" \\/ HoldsWithoutKernel(rec))",
       "put": "IF sizePos[p] /\\ rec = \"empty\""
     },
     {
@@ -209,10 +209,10 @@
     },
     {
       "id": "python-ignores-live-pid",
-      "stands_for": "runner.py acquire_lock no longer refuses a lock whose recorded pid is alive",
+      "stands_for": "runner.py acquire_lock no longer refuses a lock of a live older ajx that takes no kernel lock",
       "config": "old-python-holder.cfg",
       "breaks": "OneRunning",
-      "find": "     IF rec = \"empty\" \\/ PidAlive(rec)\n",
+      "find": "     IF rec = \"empty\" \\/ HoldsWithoutKernel(rec)\n",
       "put": "     IF rec = \"empty\"\n"
     },
     {
@@ -295,8 +295,8 @@
       "code": "internal/runner/lock.go AcquireMatrixLock: util.ReadMap"
     },
     "GoRead": {
-      "says": "reads the record; goes on when the file was empty or its pid is dead",
-      "code": "internal/runner/lock.go AcquireMatrixLock: host and PidAlive checks"
+      "says": "reads the record; goes on unless it names another host or a live older ajx without the kernel lock",
+      "code": "internal/runner/lock.go heldBy: the host, the kernel lock's word, RecordRuns"
     },
     "GoTruncate": {
       "says": "empties the lock file",
@@ -347,8 +347,8 @@
       "code": "skills/ajx/lib/ajx/runner.py _lock_record -> util.py read_json"
     },
     "PyRead": {
-      "says": "reads the record; goes on when its pid is dead",
-      "code": "skills/ajx/lib/ajx/runner.py acquire_lock: host and _pid_alive checks"
+      "says": "reads the record; goes on unless it names another host or a live older ajx without the kernel lock",
+      "code": "skills/ajx/lib/ajx/runner.py _held_by: the host, the kernel lock's word, _record_runs"
     },
     "PyUnlink": {
       "says": "release: removes .lock",
@@ -443,12 +443,12 @@
     {
       "file": "internal/runner/lock.go",
       "function": "AcquireMatrixLock",
-      "sha256": "adf840ac7929ded27ebe1591b07902f076623c3ccdd0f7db37637a19e1c984c8"
+      "sha256": "3e6ced0e69eea0c556814dad5880e5a07cee5c61aa6ad2b21b6235bb314af2be"
     },
     {
       "file": "internal/runner/lock.go",
       "function": "heldBy",
-      "sha256": "3aa40d4a0b9ede23278533c06015ff885aebf7d0fe30ee6578c5db29eb8d1260"
+      "sha256": "8e809c94ff18d7a76f26daf73668b10781aeb9230b71ebf06ba1cd555ea14f0a"
     },
     {
       "file": "internal/runner/lock.go",
@@ -468,12 +468,12 @@
     {
       "file": "internal/runner/matrix.go",
       "function": "RunMatrix",
-      "sha256": "1edec9bb028c26a8f3a17fd4407e68d9c884457c076f0f1e0bac0a970587859d"
+      "sha256": "de467b78d5b1a0199a92999f013703698845ce077603bd3656d30346f7b34efb"
     },
     {
       "file": "internal/runner/matrix.go",
       "function": "runMatrixLocked",
-      "sha256": "179dcdeb388a6161fbaac9b9d4b53bdda7e3a013ff4896b9e3aa94eefa374f90"
+      "sha256": "8599ea870650ee71d5426052e32df53b95d1b98a8cf36b7eee84076013477c58"
     },
     {
       "file": "internal/runner/matrix.go",
@@ -488,7 +488,7 @@
     {
       "file": "internal/runner/driver.go",
       "function": "Run.detectInterrupted",
-      "sha256": "321536af80533202223ddea00aedac93da7efc04b282785f8546d4a41b28a204"
+      "sha256": "3c616dd61a460246438cae231d2e468855bf3592e7c61add67cf1c5fc67f1a7a"
     },
     {
       "file": "internal/runner/driver.go",
@@ -518,7 +518,7 @@
     {
       "file": "internal/runner/run.go",
       "function": "Run.stageExecute",
-      "sha256": "2078e8e6c90e0904f13d0cb6ffd2a85dbaba3b22f068c3b63af5dfd5f85d9bf9"
+      "sha256": "f8068451d1e6f416047eab14936f47181ecd5fabaa57d1183b8c5d6d7f44945a"
     },
     {
       "file": "internal/runner/processes.go",
@@ -563,7 +563,7 @@
     {
       "file": "internal/util/proc.go",
       "function": "PidAlive",
-      "sha256": "72efc2affa9f5f6d137e17d4461442e0f9959c3c8d873965c5129329555b23b2"
+      "sha256": "1c8fda2008ae7344928aba3db3631e0475ccd0e0cea58f4c72f8c5d5da5a86a9"
     },
     {
       "file": "skills/ajx/lib/ajx/runner.py",
@@ -583,7 +583,7 @@
     {
       "file": "skills/ajx/lib/ajx/runner.py",
       "function": "acquire_lock",
-      "sha256": "388a987f73daf8293e2e99fefde884371507a24a821024a9a54c30a3db6736dc"
+      "sha256": "794cb1801ec135afb679d25a972fc9beedd8e3c23a94f095ea3186dd7b40df62"
     },
     {
       "file": "skills/ajx/lib/ajx/runner.py",
@@ -593,17 +593,17 @@
     {
       "file": "skills/ajx/lib/ajx/runner.py",
       "function": "run_matrix",
-      "sha256": "283a4ae0df89eb159c6c63686920e1176a74a0a66e0bdccbd17d7641960f39c2"
+      "sha256": "85c13c01d6c8134d307006b3facb19c31959b9a34dd43cebfc55e1c4c977b082"
     },
     {
       "file": "skills/ajx/lib/ajx/runner.py",
       "function": "refuse_output",
-      "sha256": "b1a31112726aacd42f3d62aa43ac1065f4714c7e9fcd1043f611a48538574f1f"
+      "sha256": "3453212d5e431dd823d9cd154a25163be66d1d2898136f94ae67f9365e5689b9"
     },
     {
       "file": "skills/ajx/lib/ajx/runner.py",
       "function": "Run.__init__",
-      "sha256": "be1de0cba9b3934422ac56d79b676c78965ea18337569a9a0123b65f4175008d"
+      "sha256": "f846dcc7df6d412bb9e0f6fb2569bbd344a946543371e259f8e2423e021f6db2"
     },
     {
       "file": "skills/ajx/lib/ajx/runner.py",
@@ -623,7 +623,7 @@
     {
       "file": "skills/ajx/lib/ajx/runner.py",
       "function": "Run._detect_interrupted",
-      "sha256": "b7391aa95a8d53e242767dd5cbc8cad07da58a08ab3559e45ec11851ebbe1b39"
+      "sha256": "a802cdab2c13570e7abac64c6f117484393f46bf6e2fb8ef42048b272d3fc3ff"
     },
     {
       "file": "skills/ajx/lib/ajx/runner.py",
@@ -643,7 +643,7 @@
     {
       "file": "skills/ajx/lib/ajx/runner.py",
       "function": "Run.stage_execute",
-      "sha256": "bc3aa82184a3c1029e20d1db233178542ef4fd8e2c8f456f6fc024ebe38bcb2a"
+      "sha256": "186131f32cdf0a478047aece944c0f900a2ee8d1cd04d3931d60fd4ca4f69d53"
     },
     {
       "file": "skills/ajx/lib/ajx/util.py",
@@ -663,12 +663,12 @@
     {
       "file": "internal/runner/matrix.go",
       "function": "inspectMatrix",
-      "sha256": "7c7fbcad974be8a66d77d65052c5e0eb5d38d06362f2f02e3f4fbcb4f50ae300"
+      "sha256": "ab6e7213e093d1cf67ad90edcf61f24f5d5f68f889a37058996a177cff5080f5"
     },
     {
       "file": "internal/ci/output.go",
       "function": "Session.claimOutput",
-      "sha256": "3afbb572e9ca13bf61c8926c59f35a83bd7e4415c6454e31b655126399457d1b"
+      "sha256": "55960bfbdc40aa43b7188cedfaf4fff542fc9149abbb4bfe10fbc3bd93273248"
     },
     {
       "file": "internal/runner/run.go",
@@ -703,7 +703,7 @@
     {
       "file": "internal/runner/processes.go",
       "function": "Run.workerUnconfirmed",
-      "sha256": "ef4074d50e8d9f3ead7bc708d6631e3b3658465a65a9eee9cc9a4e2925bf9954"
+      "sha256": "be435ccadb03f9121793c167e24489e66df345cd6d0bd80de90079d0c38c67c0"
     },
     {
       "file": "internal/runner/runner.go",
@@ -743,7 +743,7 @@
     {
       "file": "skills/ajx/lib/ajx/runner.py",
       "function": "Run.go",
-      "sha256": "8219198420300268c9735180ee0dbc34478d0dfc2c6b21a96f81fc424de14323"
+      "sha256": "4c282988c9d374dba2577769303fec75aad1352cc2eef502e82a1759a054bc1f"
     },
     {
       "file": "internal/runner/runner.go",
@@ -783,7 +783,7 @@
     {
       "file": "internal/runner/driver.go",
       "function": "Run.safe",
-      "sha256": "904a33a53f3f5d4c21b80e8335370bcd4e7d4cea8a462db38739618fc30a00cc"
+      "sha256": "e9ca6a25e79adaf95b6f66034a9d4dc5fbe783a0e7b18fc8c434c16beaf6375a"
     },
     {
       "file": "internal/runner/processes.go",
@@ -823,7 +823,7 @@
     {
       "file": "skills/ajx/lib/ajx/runner.py",
       "function": "_held_by",
-      "sha256": "c320db313b73d191546aefd26049f41756eb9fe076ae2b15b7e1bcfbe2c53b39"
+      "sha256": "bef45c083f8498d226e4d04945799b923d6bec89d245067583497b68ac0d347a"
     },
     {
       "file": "internal/runner/lock.go",
@@ -874,7 +874,52 @@
       "file": "skills/ajx/lib/ajx/spec.py",
       "function": "run_plan",
       "sha256": "1c76b74251373851a3a37c821ddec80524ac835ad07dd0a1769b8a6c545a6d85"
+    },
+    {
+      "file": "internal/runner/lock.go",
+      "function": "lockRecord",
+      "sha256": "ad45d6e0a08cc13f7b95b698a9f4069f64e61504d718d2582f489dba945ef783"
+    },
+    {
+      "file": "internal/runner/lock.go",
+      "function": "RecordRuns",
+      "sha256": "39fd299ae072aa14bb7619ecaca615951383b7a29c3dd50895391ab68abf24a2"
+    },
+    {
+      "file": "internal/util/proc.go",
+      "function": "SameProcess",
+      "sha256": "6a15734f098b7dec16190b3c4d3aa8a4c50eb399ac55db9c60d6d8a449858545"
+    },
+    {
+      "file": "internal/util/family_linux.go",
+      "function": "ProcessStart",
+      "sha256": "2720e23005238575136d4b4ad1216f1c8e766459132ff5ed48a6c17cd319c37e"
+    },
+    {
+      "file": "internal/util/family_darwin.go",
+      "function": "ProcessStart",
+      "sha256": "bff1ee0836ef634e849e0e85319a6f31d14ac93cbbe0922b04c3b455b7ffb60b"
+    },
+    {
+      "file": "skills/ajx/lib/ajx/runner.py",
+      "function": "_record_of_this",
+      "sha256": "86ac12d912825b22146133dd733b6e06dffecafd18bca2673af146bdd6b773b0"
+    },
+    {
+      "file": "skills/ajx/lib/ajx/runner.py",
+      "function": "_record_runs",
+      "sha256": "741d21bcc278826ca7c553452f5312e755b8dc1e0b6ad08323a4c247f374e0d6"
+    },
+    {
+      "file": "skills/ajx/lib/ajx/util.py",
+      "function": "same_process",
+      "sha256": "0823b6903b211266e6f639ca500b1750160ab2f755f8d0bf9aafda759d214f48"
+    },
+    {
+      "file": "skills/ajx/lib/ajx/worker_owner.py",
+      "function": "process_start",
+      "sha256": "109b7d908ae53017820fea3d28362313762d73a129c932682ce474f392d5ef0c"
     }
   ],
-  "model_sha256": "a7ca5209de4f690affbb88214050f9e9561e61db45faa7d229aa5a2d38ecab60"
+  "model_sha256": "d2e8cae5c5697efc4ee4358a5910fc8b331617b1785aebe53e436ccaa05d2d83"
 }

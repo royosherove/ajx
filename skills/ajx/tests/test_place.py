@@ -154,6 +154,154 @@ class PlaceTest(unittest.TestCase):
         runner.release_lock(runner.acquire_lock(out))
         self.assertFalse(runner._beside_path(out).exists())
 
+    def test_a_second_run_is_refused_after_a_link_to_the_output_folder_was_changed(self):
+        # The next start comes to another folder, whose .lock is free.
+        def link(target, name):
+            if name.is_dir() and not name.is_symlink():
+                shutil.rmtree(name)
+            name.unlink(missing_ok=True)
+            name.symlink_to(target)
+
+        for case in ("removed", "elsewhere", "real folder", "in a chain", "to itself", "a parent"):
+            with self.subTest(case):
+                shutil.rmtree(self.first, ignore_errors=True)
+                self.trial()
+                reports, middle = self.first / "ajx-reports", self.tmp / "middle"
+                for name in ("real", "other"):
+                    (self.tmp / name).mkdir(exist_ok=True)
+                link("real", middle)
+                link("../middle", reports)
+                trial = self.first / "trial.toml"
+                if case == "a parent":   # of the folder that the link leads to
+                    trial.write_text(trial.read_text().replace('id = "t"', 'id = "t"\noutput_dir = "link/../p/t"'))
+                    (self.tmp / "real/deep").mkdir(exist_ok=True)
+                    link("../real/deep", self.first / "link")
+                spec = specmod.load(trial)
+                was = Path(spec["trial"]["output_dir"])
+                self.assertEqual(was, self.tmp / "real/p/t")
+                was.mkdir(parents=True, exist_ok=True)
+                first = runner.acquire_lock(was, spec["_output_name"])
+                fds = dict(runner._LOCK_FDS), dict(runner._BESIDE)   # another process has tables of its own
+                runner._LOCK_FDS.clear()
+                runner._BESIDE.clear()
+                try:
+                    if case == "a parent":
+                        (self.first / "link").unlink()
+                    elif case == "in a chain":
+                        link("other", middle)
+                    elif case in ("elsewhere", "to itself"):
+                        link("../other" if case == "elsewhere" else "ajx-reports", reports)
+                    else:
+                        reports.unlink()
+                        if case == "real folder":
+                            (reports / "p/t").mkdir(parents=True)
+                    now = specmod.load(trial, cleanup_only=True)["trial"]["output_dir"]
+                    self.assertNotEqual(now, str(was))
+                    self.assertEqual(runner.live_record(now, spec["_output_name"])["output"], str(was))
+                    self.assertIn("link", runner.lock_problem(now, spec["_output_name"]))
+                    with unittest.mock.patch.object(console, "_is_ajx", lambda *_: True):
+                        self.assertEqual(console.output_dir(str(trial)), was)
+                        self.assertEqual(console.active_job(str(trial), [], was)["pid"], os.getpid())
+                    with self.assertRaisesRegex(runner.LockedError, f"in {was}: a link"):
+                        self.go(self.first)
+                    if case == "removed":
+                        self.assertFalse(reports.exists())   # it would stand in the way of the link that a person puts back
+                    said = subprocess.run([sys.executable, "-I", str(HERE.parent / "bin" / "ajx"), "status", str(trial)],
+                                          capture_output=True, text=True, timeout=60)
+                    self.assertIn(f"in {was}: a link", said.stdout, said.stderr)
+                finally:
+                    runner._LOCK_FDS.update(fds[0])
+                    runner._BESIDE.update(fds[1])
+                    runner.release_lock(first)
+                for name in runner._output_names(now, spec["_output_name"]):
+                    self.assertFalse(runner._beside_path(name).exists(), name)
+                if case != "to itself":
+                    self.go(self.first, STAGES)
+                    self.assertFalse((self.tmp / "ws").exists() and any((self.tmp / "ws").iterdir()))
+
+    def test_a_stale_lock_behind_a_changed_link_does_not_hide_the_run(self):
+        # The folder that the link leads to now holds the lock of a run that was killed, and another program has its
+        # number. That record names nobody: the run to name is the one that goes on in the first folder.
+        self.trial()
+        trial, reports = self.first / "trial.toml", self.first / "ajx-reports"
+        for name in ("real", "other"):
+            (self.tmp / name / "p/t").mkdir(parents=True)
+        reports.symlink_to("../real")
+        stranger = subprocess.Popen(["sleep", "60"])
+        self.addCleanup(stranger.wait)
+        self.addCleanup(stranger.kill)
+        other = self.tmp / "other/p/t"
+        (other / ".lock").write_text(json.dumps({"pid": stranger.pid, "started": "another start", "at": runner.now(),
+                                                 "host": socket.gethostname(), "owner_token": "x"}))
+        spec = specmod.load(trial)
+        was = self.tmp / "real/p/t"
+        lock = runner.acquire_lock(was, spec["_output_name"])
+        try:
+            reports.unlink()
+            reports.symlink_to("../other")
+            live = runner.live_record(other, spec["_output_name"])
+            self.assertEqual((live["pid"], live["output"]), (os.getpid(), str(was)))
+            self.assertIn(f"in {was}: a link", runner.lock_problem(other, spec["_output_name"]))
+            with unittest.mock.patch.object(console, "_is_ajx", lambda *_: True):
+                self.assertEqual(console.output_dir(str(trial)), was)
+                self.assertEqual(console.active_job(str(trial), [], was)["pid"], os.getpid())
+            with self.assertRaisesRegex(runner.LockedError, f"in {was}: a link"):
+                self.go(self.first)
+        finally:
+            runner.release_lock(lock)
+        self.go(self.first, STAGES)   # the number of another program holds nobody up
+
+    def test_the_lock_needs_no_current_folder(self):
+        gone = self.tmp / "gone"
+        gone.mkdir()
+        self.addCleanup(os.chdir, os.getcwd())
+        os.chdir(gone)
+        gone.rmdir()
+        self.assertEqual(runner.lock_problem(self.tmp / "out", specmod.output_name("/t", self.tmp / "out")), "")
+
+    def test_a_link_that_two_trials_share_holds_nobody_up(self):
+        # When the link is changed, the second trial comes to a folder of its own. It is not held up, and never shown
+        # the run of the first one, which its page could stop.
+        for name in ("one", "two"):
+            (self.tmp / name).mkdir()
+        link = self.tmp / "current"
+        link.symlink_to("one")
+        self.trial()
+        path = self.first / "trial.toml"
+        path.write_text(path.read_text().replace('id = "t"', f'id = "t"\noutput_dir = "{link}"'))
+        shutil.copytree(self.first, self.second)
+        spec = specmod.load(path)
+        lock = runner.acquire_lock(spec["trial"]["output_dir"], spec["_output_name"])
+        self.addCleanup(runner.release_lock, lock)
+        link.unlink()
+        link.symlink_to("two")
+        spec = specmod.load(self.second / "trial.toml")
+        with unittest.mock.patch.object(console, "_is_ajx", lambda *_: True):
+            self.assertIsNone(console.active_job(str(self.second / "trial.toml"), [], spec["trial"]["output_dir"]))
+            self.assertEqual(console.active_job(str(path), [], spec["trial"]["output_dir"])["pid"], os.getpid())
+        self.go(self.second, STAGES)
+
+    def test_a_link_that_a_copy_shares_holds_nobody_up(self):
+        # `cp -r first second`: both lead by the same middle link. When that one is changed, the copy comes to a folder
+        # of its own. It is not held up, and never shown the run of the first folder, which its page could stop.
+        for name in ("one", "two"):
+            (self.tmp / name).mkdir()
+        (self.tmp / "middle").symlink_to("one")
+        self.trial()
+        (self.first / "ajx-reports").symlink_to("../middle")
+        shutil.copytree(self.first, self.second, symlinks=True)
+        spec = specmod.load(self.first / "trial.toml")
+        Path(spec["trial"]["output_dir"]).mkdir(parents=True)
+        lock = runner.acquire_lock(spec["trial"]["output_dir"], spec["_output_name"])
+        self.addCleanup(runner.release_lock, lock)
+        (self.tmp / "middle").unlink()
+        (self.tmp / "middle").symlink_to("two")
+        spec = specmod.load(self.second / "trial.toml")
+        self.assertIsNone(runner.live_record(spec["trial"]["output_dir"], spec["_output_name"]))
+        with unittest.mock.patch.object(console, "_is_ajx", lambda *_: True):
+            self.assertIsNone(console.active_job(str(self.second / "trial.toml"), [], spec["trial"]["output_dir"]))
+        self.go(self.second, STAGES)
+
     def test_the_second_lock_is_believed_only_while_it_is_held(self):
         # What lies under its name in /tmp may be anybody's: a pipe must not hang status, a stale file names no run.
         out = self.tmp / "out"

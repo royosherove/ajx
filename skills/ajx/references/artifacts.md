@@ -37,6 +37,7 @@ An older artifact may lack fields introduced by a later AJX version.
 | `run.json` | `task_outcome_declared` | The worker's own result statement, not independent verification. Of a text over 6,000 characters or 200 lines: its beginning and its end, with a line between them that says how much is left out |
 | `run.json` | `final_message` | Present when `task_outcome_declared` is not all the worker said: `characters` in the whole text, `file` that holds it (`final-message.txt`), and `earlier_lines` that a worker with plain-text output printed before it (they are in `execute.raw.jsonl`) |
 | `run.json` | `task_outcome_verified`, `verification_scope` | Outcome and scope of the configured checks |
+| `run.json` | `checks_with_auth_errors` | When present, checks that hit credential errors: they measured AJX's access, so the outcome beside them proves nothing |
 | `run.json` | `review_status` | Reporting completeness; `ready` does not mean the task succeeded |
 | `run.json` | `journey_provenance` | Whether the journey was self-narrated or reconstructed |
 | `run.json` | `narration_failure` | When present, the fallback's `category`, `message`, and any recorded `stop_reason` |
@@ -47,6 +48,7 @@ An older artifact may lack fields introduced by a later AJX version.
 | `run.json` | `constraints.spending_limit` | Requested task-worker budget in USD; not total trial cost |
 | `state.json` | `stages.<stage>.status` | Live stage state, such as `running`, `done`, or `error` |
 | `state.json` | `execute.requested` | Requested harness, model, effort, configuration, and auth profile |
+| `state.json` | `cell_contract` | The settings of the cell this attempt was made with: `ajx run` compares them with the trial file |
 | `state.json` | `execute.argv` | Recorded worker launch arguments, when supplied by the adapter |
 | `state.json` | `paths`, `archived` | Original per-run directories and their saved destinations; see below |
 | `run.json` | `changed_since_this_run` | When present, files or settings that changed after the run; the verdict is not about today's |
@@ -112,6 +114,7 @@ It does not contain the worker launch arguments; look in `state.json` at
 | `taken_at`, `probes` | Snapshot time and observed platform/tool versions |
 | `harness` | Worker name, version and adapter capabilities |
 | `product_version_before`, `product_version_after` | Product version probe results, when configured |
+| `product_version_outside` | The same command asked in a scratch copy of the starting files when the attempt began: a later run compares its own answer with this one |
 | `runner`, `config`, `cache_state` | Runner description and selected configuration/cache behavior |
 | `auth`, `task_identity`, `default_aws_identity` | Recorded authentication route and identity probe results; these can contain private output |
 | `worker_env_names`, `caller_env_names` | Selected environment variable names, not their values |
@@ -155,7 +158,9 @@ for the task process, and `state.execute` for its timing, exit and stop reason.
 Do not signal a process based only on a copied or old PID; use AJX's recovery
 commands.
 
-With the legacy `[runner] type = "docker"`, `runner.container.json` holds the
+With the legacy `[runner] type = "docker"`, `runner.image.json` names the image
+of the worker and the id it had (`null` when docker did not say it): a later run
+compares it with the image behind that name. `runner.container.json` holds the
 id of the container AJX created for the worker. It exists only while that
 container does: AJX removes the container by this id when the worker ends, at
 the time limit and on a cancel, then deletes the file. A file that is still

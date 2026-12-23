@@ -18,7 +18,7 @@ import _guard  # noqa: F401, E402  (no test starts a real agent program)
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent / "lib"))
 
-from ajx import export, plugins  # noqa: E402
+from ajx import export, plugins, worker_owner  # noqa: E402
 from ajx.base import Harness  # noqa: E402
 from ajx.util import kept_pages, mark_page, unmark_page, write_json, write_page  # noqa: E402
 
@@ -104,8 +104,9 @@ def _run_dir(out, lay, run_id="f-r1", execute="done", harness="fake-tail", with_
     if with_paths:
         state["paths"] = lay["paths"]
     write_json(d / "state.json", state)
-    if execute == "running":  # the lock of the run that is at work: this process
-        write_json(Path(out) / ".lock", {"pid": os.getpid(), "host": socket.gethostname(), "at": "2026-01-01T00:00:00Z"})
+    if execute == "running":  # without the lock of an ajx at work it is one that a dead ajx left
+        write_json(Path(out) / ".lock", {"host": socket.gethostname(), "pid": os.getpid(), "at": "2020-01-01T00:00:00.000Z",
+                                            "started": worker_owner.process_start(os.getpid())[0]})
     if run_json:
         write_json(d / "run.json", {"run_id": run_id, "agent": {"harness_name": harness}})
     (d / "report.html").write_text(_report_html(lay), encoding="utf-8")

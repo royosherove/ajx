@@ -1,8 +1,10 @@
 package console
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
+	"syscall"
 	"testing"
 
 	"github.com/royosherove/ajx/internal/util"
@@ -43,5 +45,37 @@ func TestTheConsoleOfACopyLeavesTheFirstFoldersRunAlone(t *testing.T) {
 		if releaseAbandoned(out); len(asked) != want {
 			t.Fatalf("made in %s: asked %v", made, asked)
 		}
+	}
+}
+
+// The page names the run, and Stop reaches it, after the link to the reports was
+// removed under it; it shows the folder that run works in.
+func TestThePageNamesTheRunWhoseReportsLinkWasRemoved(t *testing.T) {
+	d := newDemo(t, "0")
+	named, real := outputName(d.trial), resolvePath(t.TempDir())
+	_, sleeper := d.terminalRun(d.trial)
+	if err := os.RemoveAll(named); err != nil { // as if a link had been there, and was removed
+		t.Fatal(err)
+	}
+	// Another process holds the second lock: what runner.AcquireMatrixLock leaves in /tmp.
+	path := fmt.Sprintf("/tmp/.ajx-lock-%d-%s", os.Geteuid(), util.Sha256Bytes([]byte(lockName(d.trial)))[:16])
+	writeJSONFile(t, path, M{"pid": sleeper.Process.Pid, "host": hostname(), "at": util.Now(), "output": real})
+	t.Cleanup(func() { _ = os.Remove(path) })
+	held, err := os.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer held.Close()
+	if err := syscall.Flock(int(held.Fd()), syscall.LOCK_EX); err != nil {
+		t.Fatal(err)
+	}
+	if got := outputDir(d.trial, d.spec()); got != real {
+		t.Fatal(got)
+	}
+	if process := util.Map(d.snap()["process"]); process["state"] != "running" || util.Int(process["pid"], 0) != sleeper.Process.Pid {
+		t.Fatal(process)
+	}
+	if _, err := Stop(d.trial, "user"); err != nil {
+		t.Fatal(err)
 	}
 }

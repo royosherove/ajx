@@ -10,7 +10,7 @@ import tomllib
 import urllib.parse
 from pathlib import Path
 
-from . import known_values, plugins
+from . import erroroutput, known_values, plugins
 from .base import env_refs
 from .util import codex_home, env_name_matches, read_json, sha256_bytes, sha256_file
 
@@ -81,6 +81,12 @@ def default_output_dir(base, product, trial_id):
     here, not a path from the root."""
     inside = str(Path("/") / product / trial_id).lstrip("/")
     return Path(os.path.normpath(base / "ajx-reports" / inside))
+
+
+def output_name(path, written):
+    """The name under which a run of the trial file at path is found by the output path as written, also when a link
+    in it leads elsewhere now. With the trial file in it: another trial may write by the same link."""
+    return "/" + os.path.normpath(written).lstrip("/") + "\0" + str(path)
 
 
 def output_dir_problem(trial_file, prompt_path, output_dir):
@@ -228,7 +234,8 @@ def _load(path, raw, cleanup_only, readiness, starts):
     _need(trial["repetitions"] >= 1, "trial.repetitions must be >= 1")
     _need(trial["parallel"] >= 1, "trial.parallel must be >= 1")
     _need(trial["timeout_seconds"] >= 1 and trial["narrate_timeout_seconds"] >= 1, "timeouts must be >= 1 second")
-    trial["output_dir"] = str((base / trial["output_dir"]).resolve())
+    written = base / trial["output_dir"]
+    trial["output_dir"] = os.path.realpath(written)   # resolve() of Python 3.11 breaks on a link that leads to itself
     trial["workspace_root"] = str(Path(trial["workspace_root"]).expanduser().resolve())
 
     saved_plan = (read_json(Path(trial["output_dir"]) / "matrix-plan.json", {}) or {}) if cleanup_only else {}
@@ -243,7 +250,8 @@ def _load(path, raw, cleanup_only, readiness, starts):
               and saved_plan.get("trial_id") == trial["id"]
               and saved_plan.get("product") == trial["product"],
               "saved profile contract belongs to a different trial: its attempts were made with "
-              f"{saved_plan.get('trial_file')}. Use that folder; when this one was only renamed, move it back")
+              f"{saved_plan.get('trial_file')} (id {saved_plan.get('trial_id')!r}, product {saved_plan.get('product')!r}). "
+              "Use that folder; when this one was only renamed, move it back")
 
     task = dict(raw.get("task") or {})
     _need(task.get("prompt_file"), "task.prompt_file is required")
@@ -347,6 +355,7 @@ def _load(path, raw, cleanup_only, readiness, starts):
         "_configuration_environment": environments.normalize_profiles(
             {"ajx-local": {"backend": "local"}}, base)["ajx-local"],
         "_cleanup_only": cleanup_only,
+        "_output_name": output_name(path, written),
     }
 
     seen = set()
@@ -960,8 +969,14 @@ def check_warnings(spec):
         return ["the trial has no success check, so no run can be verified and ajx ci can never end passed: "
                 f"add a [[verify]] check of the requested outcome to {spec['path']}"]
     # A check that expects another exit code or reads the output can fail.
-    return [never_fails_warning(c["run"]) for c in spec["verify"]
-            if c["type"] == "shell" and not c.get("expect_exit") and not c.get("expect_stdout") and never_fails(c["run"])]
+    out = [never_fails_warning(c["run"]) for c in spec["verify"]
+           if c["type"] == "shell" and not c.get("expect_exit") and not c.get("expect_stdout") and never_fails(c["run"])]
+    for c in spec["verify"]:
+        if c["type"] == "shell" and not c.get("allow_auth_errors"):
+            hidden = erroroutput.error_output(c["run"], bool(c.get("expect_exit")))[1]
+            if hidden:
+                out.append(erroroutput.hidden_errors_warning(c["name"], hidden))
+    return out
 
 
 def lifetime_warnings(spec, plan):
@@ -1041,7 +1056,7 @@ def _own_folders(spec):
     """The folders ajx writes for this trial, resolved: the output folder, the default report folder and the
     console's state folder beside the trial file, the workspace root and the temp folder."""
     base = Path(spec.get("path") or ".").parent
-    return (str(Path(spec["trial"]["output_dir"]).resolve()), str((base / "ajx-reports").resolve()),
+    return (os.path.realpath(spec["trial"]["output_dir"]), os.path.realpath(base / "ajx-reports"),
             str((base / ".ajx-console").resolve()), str(Path(spec["trial"]["workspace_root"]).resolve()),
             # As the Go CLI's os.TempDir(): TMPDIR or /tmp, with no probing of other folders.
             str(Path(os.environ.get("TMPDIR") or "/tmp").resolve()))

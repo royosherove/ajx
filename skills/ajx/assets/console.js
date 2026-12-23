@@ -78,6 +78,7 @@
   }
 
   function verificationBadge(verify) {
+    if ((verify.auth_errors || []).length) return h("span", { class: "badge warn", text: `Not verified: credential errors (${verify.passed}/${verify.total})` });
     const cls = { succeeded: "good", partial: "warn", failed: "bad", worker_failed: "warn", check_cut: "warn" }[verify.outcome] || "";
     const label = { succeeded: "Verified", partial: "Some checks failed", failed: "Checks failed", not_run: verify.total ? "Could not check" : "No checks",
                     worker_failed: "Not verified: the worker failed", check_cut: "Not verified: the last check has not finished" }[verify.outcome] || verify.outcome;
@@ -171,7 +172,7 @@
     results: (s) => JSON.stringify([s.runs.map((r) => [r.id, r.started, r.asks, r.verify, r.links, r.review_status,
                                                        r.complete, r.declared, r.teardown, r.result, r.strengths, r.gates,
                                                        r.journey, r.journey_provenance, r.cell, r.group, r.model, r.never_ran, r.kept_pages,
-                                                       r.current, r.stages, r.execute && [r.execute.status, r.execute.interrupted]]),
+                                                       r.current, r.abandoned, r.stages, r.execute && [r.execute.status, r.execute.interrupted]]),
                                     s.output.index, s.output.kept_pages, s.output.blocker, s.output.unsure, s.process.state, s.process.since, ui.exports, ui.exportAsks, s.vocabulary]),
     activity: (s) => JSON.stringify([s.journal, s.agent]),
   };
@@ -462,10 +463,11 @@
     const chips = [];
     if (s) {
       const p = s.process;
-      const label = { idle: "Idle", running: p.job === "stages" ? "Recovery running" : "Run in progress",
+      const left = ACTIVE.includes(p.state) ? [] : leftRunning(s);
+      const label = { idle: left.length ? "A worker was left running" : "Idle", running: p.job === "stages" ? "Recovery running" : "Run in progress",
                       stopping: "Stopping: cleaning up", checking: "Checking readiness",
                       starting: "Checking, then starting", busy: "Rebuilding reports" }[p.state] || p.state;
-      chips.push(chip(label, p.state === "stopping" ? "warn" : ACTIVE.includes(p.state) ? "live" : ""));
+      chips.push(chip(label, p.state === "stopping" || left.length ? "warn" : ACTIVE.includes(p.state) ? "live" : ""));
       const a = s.agent;
       chips.push(a.state === "watching"
         ? chip("Your agent is watching", "live", "It sees changes here within seconds.")
@@ -488,8 +490,9 @@
     const where = ui.snap ? ui.snap.trial.short.replace(/\/trial\.toml$/, "") : "<trial>";
     const unsaved = unsavedText() ? "You have text on this page that is not saved. Closing drops it.\n\n" : "";
     const drops = Boolean(ui.snap && ui.snap.start_waits);
+    const check = ui.snap && ui.snap.process.state === "checking" ? " A readiness check that this console started ends." : "";
     if (!confirm(drops ? `Close this console now?\n\n${unsaved}A start is still being prepared. Closing drops it: nothing starts, and the page says so when you open it again. To keep it, wait until the Live tab shows the run.\n\nReopen with:\najx console open ${where}`
-      : `Close this console?\n\n${unsaved}Its server stops. Runs keep going. Reopen it any time with:\najx console open ${where}`)) return;
+      : `Close this console?\n\n${unsaved}Its server stops. Runs keep going.${check} Reopen it any time with:\najx console open ${where}`)) return;
     try {
       const res = await api("/api/shutdown", { drops_start: drops });
       ui.stopped = res.reopen || `ajx console open ${where}`;
@@ -2818,16 +2821,24 @@
   // The stage an attempt is running now. A stage is live only while a job runs and only if that job
   // marked it: a mark an earlier, crashed run left behind is not progress, even during a later job.
   function liveStage(s, r) {
-    if (!r.current || !["running", "stopping"].includes(s.process.state)) return null;
+    if (r.abandoned || !r.current || !["running", "stopping"].includes(s.process.state)) return null;
     const at = Date.parse(runStage(r, r.current).at || ""), since = Date.parse(s.process.since || "");
     return Number.isNaN(at) || Number.isNaN(since) || at >= since - 2000 ? r.current : null;
   }
+
+  // Attempts whose ajx is gone while their worker runs, or may run.
+  const leftRunning = (s) => s.runs.filter((r) => r.abandoned && r.abandoned.may_run);
+  // What of them still runs: the worker, or only what it started.
+  const onlyServers = (runs) => runs.every((r) => r.abandoned.worker === "child_runs");
+  const leftWords = (runs) => runs.every((r) => r.abandoned.worker === "unknown") ? "a worker that may still run"
+    : onlyServers(runs) ? "a program that its worker started and that still runs" : "a worker that still runs";
 
   function liveCounts(s) {
     const out = s.output;
     const running = s.runs.filter((r) => liveStage(s, r)).length;
     const ready = s.runs.filter((r) => r.complete && r.links.report).length;
-    return `${running} running \u00b7 ${out.complete} of ${out.planned} planned attempt(s) finished \u00b7 ${ready} report(s) ready`;
+    const left = leftRunning(s).length;
+    return `${running} running \u00b7 ${left ? `${left} abandoned with ${leftWords(leftRunning(s))} \u00b7 ` : ""}${out.complete} of ${out.planned} planned attempt(s) finished \u00b7 ${ready} report(s) ready`;
   }
 
   function nothingYet(s) {
@@ -2904,6 +2915,7 @@
     }
 
     function staleText(r) {
+      if (r.abandoned) return `abandoned during ${r.current}; ${r.abandoned.short}`;
       return L.moving ? `stopped during ${r.current} in an earlier run` : `stopped during ${r.current}; AJX is not running`;
     }
 
@@ -2919,9 +2931,10 @@
       }
       let out;
       const err = r.stages.find((x) => x.status === "error"), v = r.verify;
-      const checks = !v || v.outcome === "not_run" && !v.total ? "" : v.outcome === "not_run" ? "could not check" : v.outcome === "check_cut" ? "last check not finished" : v.outcome === "succeeded" ? `verified ${v.passed}/${v.total}` : `checks ${v.passed}/${v.total}`;
+      const auth = Boolean(v && (v.auth_errors || []).length);
+      const checks = !v || v.outcome === "not_run" && !v.total ? "" : v.outcome === "not_run" ? "could not check" : v.outcome === "check_cut" ? "last check not finished" : auth ? `credential errors ${v.passed}/${v.total}` : v.outcome === "succeeded" ? `verified ${v.passed}/${v.total}` : `checks ${v.passed}/${v.total}`;
       if (r.never_ran) out = { tone: "bad", text: "never ran" };
-      else if (r.complete && !err) out = { tone: v && (["failed", "partial", "worker_failed", "check_cut"].includes(v.outcome) || v.outcome === "not_run" && v.total) ? "warn" : "ok",
+      else if (r.complete && !err) out = { tone: auth || v && (["failed", "partial", "worker_failed", "check_cut"].includes(v.outcome) || v.outcome === "not_run" && v.total) ? "warn" : "ok",
                                                    text: ["finished", v && v.outcome === "worker_failed" ? "the worker failed" : "", checks].filter(Boolean).join(" · ") };
       else if (r.execute.interrupted) out = { tone: "warn", text: r.complete ? "stopped; report written" : "stopped; resume to write the report" };
       else if (err) out = { tone: "bad", text: `error in ${err.name}` };
@@ -2972,8 +2985,9 @@
       const preparing = started.filter((r) => cur(r) === "prepare");
       const checking = started.filter((r) => cur(r) === "verify");
       const verified = started.filter((r) => r.verify && r.verify.outcome !== "check_cut" && (r.verify.outcome !== "not_run" || r.verify.total));
-      const passed = verified.filter((r) => r.verify.outcome === "succeeded").length;
-      const dead = verified.filter((r) => r.verify.outcome === "worker_failed").length, open = verified.filter((r) => r.verify.outcome === "not_run").length, failed = verified.length - passed - dead - open;
+      const unsure = verified.filter((r) => (r.verify.auth_errors || []).length), sure = verified.filter((r) => !unsure.includes(r));
+      const passed = sure.filter((r) => r.verify.outcome === "succeeded").length;
+      const dead = sure.filter((r) => r.verify.outcome === "worker_failed").length, open = sure.filter((r) => r.verify.outcome === "not_run").length, failed = sure.length - passed - dead - open;
       const reporting = started.filter((r) => REPORTING.includes(cur(r)));
       const reporter = m.reporter || {}, rep = reporter.cli || (m.workers.find((w) => (harnessOf(s, w.cli) || {}).reporter) || { cli: "claude-code" }).cli;
       const analysisFailed = started.filter((r) => stageStatus(r, "extract") === "error");
@@ -2991,8 +3005,8 @@
           zNode("Success checks", checking.length ? `running for ${ids(checking)}`
             : verified.length ? `${passed} of ${C.plural(verified.length, "attempt")} verified` + (inside ? ` · ${inside} inside its environment` : "")
               : nc ? `${C.plural(nc, "check")} · after the worker stops` + (inside ? ` · ${inside} inside its environment` : "") : "none: results unverified",
-            checking.length ? "checking" : failed ? "failed" : dead ? "worker failed" : open ? "could not check" : verified.length ? "passed" : nc ? "after" : "none",
-            checking.length ? "b" : failed ? "r" : dead || open ? "a" : verified.length ? "g" : nc ? "m" : "r", checking.length > 0),
+            checking.length ? "checking" : failed ? "failed" : dead ? "worker failed" : open ? "could not check" : unsure.length ? "in doubt" : verified.length ? "passed" : nc ? "after" : "none",
+            checking.length ? "b" : failed ? "r" : dead || open || unsure.length ? "a" : verified.length ? "g" : nc ? "m" : "r", checking.length > 0),
           zNode("Reporter", reporting.length ? `${DOING[cur(reporting[0])]} · ${ids(reporting)}`
             : `${harnessLabel(s, rep)}${reporter.cli ? "" : " (automatic)"} · ${reporter.model || "agent default"}`,
             reporting.length ? "reporting" : analysisFailed.length ? "failed" : "after", reporting.length ? "b" : analysisFailed.length ? "r" : "m", reporting.length > 0),
@@ -3420,7 +3434,7 @@
       if (L.preview && (L.preview.dir !== s.output.dir || !s.runs.some((r) => r.id === L.preview.run))) L.preview = null;
       refreshPreview(s);
       const root = L.root || (L.root = h("div", { class: "lv-page" }));
-      const head = part("head", C.stable([s.start_dropped, liveCounts(s), s.trial.error, s.trial.output_dir, s.output.dir, s.process, ui.restartOpen, ui.acceptWarnings, mustAccept(s.readiness), restartPlan(s), restartFailed(s), s.runs.map((r) => [r.current, r.started])]), "div", {},
+      const head = part("head", C.stable([s.start_dropped, liveCounts(s), leftRunning(s).map((r) => [r.id, r.abandoned.worker]), s.trial.error, s.trial.output_dir, s.output.dir, s.process, ui.restartOpen, ui.acceptWarnings, mustAccept(s.readiness), restartPlan(s), restartFailed(s), s.runs.map((r) => [r.current, r.started])]), "div", {},
         () => [h("h1", { text: "Live" }), h("p", { class: "sub", text: liveCounts(s) }), processCard(s), nothingYet(s)]);
       const map = part("map", C.stable([s.plan_model, (s.plan_options || {}).harnesses, s.output, s.process.state, s.process.since || null, s.process.job || null, s.runs.map(lean)]),
         "div", {}, () => mapCard(s));
@@ -3467,7 +3481,11 @@
     const active = ACTIVE.includes(p.state), stop = stopWords(s);
     const broken = s.trial && s.trial.error;
     const moved = !broken && p.job === "run" && s.trial && s.trial.output_dir && s.output.dir && s.trial.output_dir !== s.output.dir;
-    const text = { idle: broken ? "AJX sees no run in progress." : "Nothing is running.", running: "AJX is running the trial.", stopping: "Stopping. AJX stops what is running, cleans up and keeps the evidence.",
+    const dead = active ? [] : s.runs.filter((r) => r.abandoned), gone = active ? [] : leftRunning(s);
+    const jobs = s.journal.entries.filter((e) => e.kind === "job_finished" || e.kind === "job_started").slice(-2);
+    const tried = gone.length && jobs.length === 2 && jobs[1].kind === "job_finished" && jobs[0].text.startsWith("Started: Stop the worker") ? jobs[1].text : "";
+    const names = gone.map((r) => r.id).join(", ");
+    const text = gone.length ? `AJX is gone and left ${leftWords(gone)}: ${names}.` : { idle: broken || dead.length ? "AJX sees no run in progress." : "Nothing is running.", running: "AJX is running the trial.", stopping: "Stopping. AJX stops what is running, cleans up and keeps the evidence.",
                    checking: "Checking readiness.", starting: "Checking readiness, then starting.", busy: "Rebuilding the reports." }[p.state] || p.state;
     const lines = p.log_tail || [];
     const plan = restartPlan(s), failed = restartFailed(s);
@@ -3484,7 +3502,13 @@
               h("button", { class: "danger", "data-key": "stop", disabled: p.state === "stopping" ? true : null,
                             onclick: () => { if (confirm(stop.ask)) act("/api/stop", {}, "Stop requested. Cleanup runs before AJX exits."); } },
                 p.state === "stopping" ? "Stopping\u2026" : stop.label))
-          : null),
+          : gone.length ? h("button", { class: "danger", "data-key": "stop-left",
+              onclick: () => { if (confirm(`Stop ${onlyServers(gone) ? `what the worker of ${names} started` : `the worker of ${names}`}?\n\n${broken ? "AJX ends it and keeps the evidence captured so far. The trial file cannot be used now, so its cleanup does not run: repair the file, then resume." : "AJX ends it, runs the cleanup and keeps the evidence captured so far. No model is called. The report can be written later from the Plan tab."}`)) act("/api/stop", {}, "Stopping the worker, then cleaning up\u2026"); } }, "Stop it and clean up") : null),
+      gone.length ? h("div", { class: "warnbox", "data-key": "left-running", style: "margin:8px 0" },
+        "The ajx that ran it was killed or crashed. " + (onlyServers(gone) ? "The worker itself has ended, and what it started runs on until the cleanup."
+          : "No time limit holds for this worker now, its cleanup did not run, and if it is an agent it goes on using the model.")) : null,
+      tried ? h("div", { class: "errbox", "data-key": "left-not-stopped", style: "margin:8px 0" }, `The last try did not end it. ${tried}`) : null,
+      dead.filter((r) => !r.abandoned.may_run).map((r) => h("div", { class: "warnbox", "data-key": `dead-${r.id}`, style: "margin:8px 0" }, `${r.abandoned.text}.`)),
       broken ? h("div", { class: "errbox", "data-key": "trial-broken", style: "margin:8px 0" },
         p.state === "running" || p.state === "stopping" ? "The trial file cannot be used now. This run goes on with the settings it started with, and you can stop it here. A new start needs a trial file that works."
           : "The trial file cannot be used, so a run that writes to a folder AJX has not seen before would not show here.",
@@ -3515,7 +3539,7 @@
       (p.state === "running" || p.state === "stopping") ? h("p", { class: "note", text: p.state === "stopping" && stop.cleaning.length
         ? `The run ends when the cleanup commands of ${stop.cleaning.join(", ")} are done.`
         : "Stop ends the run safely: AJX stops every running attempt, cleans up and keeps what was recorded so far. " + (p.job === "run" && !broken ? "Restart does the same, then starts a new attempt. " : "") + "You can close this page, the terminal and the chat: the run goes on." }) : null,
-      p.stale_lock && !active ? h("p", { class: "note", text: "A previous ajx run ended without releasing its lock. The next run replaces it." }) : null,
+      p.stale_lock && !active && !gone.length ? h("p", { class: "note", text: "A previous ajx run ended without releasing its lock. The next run replaces it." }) : null,
       lines.length || (p.command && active) ? h("details", { "data-key": active ? "log-active" : "log-idle" }, h("summary", { text: p.command && active ? "AJX output and the command it runs" : "AJX output" }),
         p.command && active ? h("p", { class: "cmd", text: `${p.command} \u00b7 pid ${p.pid}` }) : null,
         h("pre", { class: "logtail", "data-scroll": "log", tabindex: "0", text: lines.join("\n") }),
@@ -3524,6 +3548,7 @@
 
   function runStatus(r) {
     if (!r.started) return h("span", { class: "badge", text: "not started" });
+    if (r.abandoned) return h("span", { class: "badge warn", text: `abandoned during ${r.current}; ${r.abandoned.short}` });
     if (r.current) return h("span", { class: "badge blue", text: `running: ${r.current}` });
     const err = r.stages.find((x) => x.status === "error");
     if (r.complete && !err) return h("span", { class: "badge good", text: "finished" });
@@ -3548,7 +3573,7 @@
     else if (td === "unfinished" && stageStatus(r, "teardown") === "running") parts.push(h("span", { class: "muted", text: "Task cleanup is running." }));
     else if (td === "unfinished") parts.push(h("span", { class: "badge bad", text: "task cleanup was interrupted" }));
     else if (stageStatus(r, "teardown") === "done") parts.push(h("span", { class: "badge good", text: "nothing to clean up" }));
-    else parts.push(h("span", { class: "muted", text: "Runs after verification." }));
+    else parts.push(h("span", { class: "muted", text: r.abandoned ? "Did not run: the ajx that ran it is gone." : "Runs after verification." }));
     if (env) parts.push(h("div", { class: "tiny", text: env.confirmed ? "Environment removed." : `Environment: ${env.status}` }));
     if (["failed", "auth_errors", "skipped"].includes(td) || (td === "unfinished" && stageStatus(r, "teardown") !== "running")) parts.push(h("div", { class: "errbox", text: "Resources the task created may still exist." }));
     return parts;
@@ -3873,6 +3898,7 @@
     // ---------------------------------------------------------------- the verified outcome
     function outcome(s, r) {  // [tone, short, sentence]
       const v = r.verify, res = r.result || {}, ver = stageStatus(r, "verify");
+      if (r.abandoned && !v) return ["warn", "abandoned", `Not verified: the ajx that ran this attempt is gone, and ${r.abandoned.short}.`];
       if (r.never_ran) return ["bad", "never ran", "Never ran: its preparation failed or was stopped, so the worker did not start."];
       if (v) {
         const n = Number(v.total) || 0, p = Number(v.passed) || 0, auth = (v.auth_errors || []).length;
@@ -3886,8 +3912,9 @@
           return ["warn", `${res.timed_out ? "time limit" : res.interrupted ? "stopped" : "worker error"} · ${p}/${n}`, `Not verified: the worker ${why}, so passing checks do not show that it did the task.`];
         }
         if (v.outcome === "succeeded") return ["good", `verified ${p}/${n}`, n === 1 ? "Verified: the success check passed." : `Verified: all ${n} success checks passed.`];
-        if (v.outcome === "partial") return ["warn", `${p}/${n} checks passed`, `Not verified: ${p} of ${n} success checks passed.`];
-        if (v.outcome === "failed") return ["bad", `checks failed 0/${n}`, n === 1 ? "Not verified: the success check failed." : `Not verified: none of the ${n} success checks passed.`];
+        const late = v.doubt ? ` But ${v.doubt}: the checks judged only what it left behind.` : "";
+        if (v.outcome === "partial") return ["warn", `${p}/${n} checks passed`, `Not verified: ${p} of ${n} success checks passed.${late}`];
+        if (v.outcome === "failed") return ["bad", `checks failed 0/${n}`, (n === 1 ? "Not verified: the success check failed." : `Not verified: none of the ${n} success checks passed.`) + late];
         if (v.outcome === "not_run" && n) return ["warn", "could not check", n === 1 ? "Not verified: the success check could not be made." : `Not verified: no check failed, but not all ${n} could be made.`];
         if (v.outcome === "not_run") return ["warn", "no checks", "Not verified: the trial has no success checks, so nothing confirmed the result."];
         return ["", String(v.outcome || "unknown"), `Verification: ${v.outcome || "unknown"} (${p}/${n}).`];

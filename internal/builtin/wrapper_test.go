@@ -213,3 +213,180 @@ func TestShellThatGetsTheJoinedLineRunsNoText(t *testing.T) {
 		}
 	}
 }
+
+// The rows are the Python CLI's too.
+func TestWhatAPrefixPassesOn(t *testing.T) {
+	data, err := os.ReadFile("../../skills/ajx/tests/fixtures/wrapper-prefix.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var doc struct {
+		Reach []struct {
+			Prefix       []string
+			Env, By      string
+			Here, Packed bool
+		}
+	}
+	if err := json.Unmarshal(data, &doc); err != nil || len(doc.Reach) < 25 {
+		t.Fatal(len(doc.Reach), err)
+	}
+	for _, row := range doc.Reach {
+		r, _ := plugin.NewRunner("wrapper", M{"prefix": anyList(row.Prefix)})
+		p := WrapperPrefixOf(r)
+		if env, by, here := p.Reach(); env != row.Env || by != row.By || here != row.Here || p.spoils != row.Packed {
+			t.Errorf("%q: got %q, %q, %v, %v; want %+v", row.Prefix, env, by, here, p.spoils, row)
+		}
+	}
+	r, _ := plugin.NewRunner("wrapper", M{"prefix": []any{"ssh", "-o", "SendEnv=KEPT", "h"}})
+	groups := [][2]string{{"[env]", "AWS_PROFILE"}, {"[env]", "KEPT"}, {"sign-in", "AWS_PROFILE"}, {"sign-in", "KEY"}}
+	text, names := WrapperPrefixOf(r).EnvWarning(groups)
+	if want := "the worker does not get what ajx sets here: AWS_PROFILE ([env]), KEY (sign-in). ssh in"; !strings.HasPrefix(text, want) || len(names) != 2 {
+		t.Errorf("%q, %q", text, names)
+	}
+}
+
+// asSudo does what sudo -i and sudo -s do with their command: a backslash
+// before each byte but letters, digits, _, - and $, one line, `shell -c`.
+func asSudo(shell string, command []string) *exec.Cmd {
+	var line []byte
+	for i, word := range command {
+		if i > 0 {
+			line = append(line, ' ')
+		}
+		for _, b := range []byte(word) {
+			if !(b == '_' || b == '-' || b == '$' || b >= '0' && b <= '9' || b >= 'A' && b <= 'Z' || b >= 'a' && b <= 'z') {
+				line = append(line, '\\')
+			}
+			line = append(line, b)
+		}
+	}
+	return exec.Command(shell, "-c", string(line))
+}
+
+func TestSudoWithAShellGivesTheWorkerTheExactText(t *testing.T) {
+	tmp := t.TempDir()
+	tool := filepath.Join(tmp, "show")
+	if err := os.WriteFile(tool, []byte("#!/bin/sh\nLC_ALL=C; export LC_ALL; printf '%s\\0' \"$@\"\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	args := []string{"Costs $20, $HOME and ${HOME}\nsecond line\n\n", "", "`touch RAN`", "\n`touch RAN`\n", "$(touch RAN)", "$$ $- $@", "第7", "許功蓋; touch RAN; ",
+		"\U0001f460touch RAN", "it's \"x\" \\ !x {a,b} %s %%", "a\tb\r", "-rf", "=ls", "\xff", "\n"}
+	tested := 0
+	for _, name := range []string{"sh", "bash", "dash", "zsh", "ksh", "tcsh", "csh", "fish"} {
+		shell, err := exec.LookPath(name)
+		if err != nil {
+			continue
+		}
+		for _, conf := range []M{
+			{"prefix": []any{"sudo", "-i"}},
+			{"prefix": []any{"sudo", "-s", "bash", "-c"}},
+			{"prefix": []any{"ssh", "h", "sudo", "-i"}},
+			{"prefix": []any{"ssh", "h", "sudo", "-i", "bash", "-lc"}},
+		} {
+			full, err := wrapWith(t, conf, "/ws", append([]string{tool}, args...))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if full[0] == "ssh" { // the shell of the host cuts the line into words
+				words := exec.Command(shell, "-c", tool+" "+strings.Join(full[4:], " "))
+				out, err := words.Output()
+				if err != nil {
+					t.Fatal(err)
+				}
+				full = append([]string{"sudo", "-i"}, strings.Split(strings.TrimSuffix(string(out), "\x00"), "\x00")...)
+			}
+			cmd := asSudo(shell, full[2:])
+			cmd.Dir, cmd.Stdin = tmp, strings.NewReader("touch RAN\n")
+			out, err := cmd.Output()
+			if want := strings.Join(args, "\x00") + "\x00"; err != nil || string(out) != want {
+				t.Errorf("%s %q: got %q, %v", name, conf, out, err)
+			}
+			if _, err := os.Stat(filepath.Join(tmp, "RAN")); err == nil {
+				t.Fatalf("%s %q: text of an argument ran as a command", name, conf)
+			}
+			tested++
+		}
+	}
+	if tested == 0 {
+		t.Fatal("no shell")
+	}
+	// A long Chinese text still fits into one argument of 128 KB where the locale is UTF-8.
+	t.Setenv("LC_ALL", "C.UTF-8")
+	long := strings.Repeat("中文字", 6000) + "\n"
+	if got, err := wrapWith(t, M{"prefix": []any{"sudo", "-i"}}, "/ws", []string{tool, long}); err != nil || len(backslashed(got[4])) > 131000 {
+		t.Error("too long for one argument", err)
+	} else if out, err := asSudo("sh", got[2:]).Output(); err != nil || string(out) != long+"\x00" {
+		t.Error("a long text is changed", err)
+	}
+	// What sudo leaves alone stays readable, and a path it would change is refused.
+	if got, err := wrapWith(t, M{"prefix": []any{"sudo", "-i"}}, "/ws", []string{"claude", "-p", "it's"}); err != nil || len(got) != 5 || got[4] != "it's" {
+		t.Error(got, err)
+	}
+	if _, err := wrapWith(t, M{"prefix": []any{"sudo", "-i", "env", "-C", "{workspace}"}}, "/a$b", []string{"x"}); err == nil {
+		t.Error("a path that sudo would change passed")
+	}
+}
+
+func TestAScriptThatHandsTheTextToAShellIsRefused(t *testing.T) {
+	dir := t.TempDir()
+	for text, want := range map[string]string{
+		"#!/bin/sh\nexec ssh me@host \"$@\"\n":                                                                               "ssh",
+		"#!/bin/bash\nHOST=h\ntimeout 60 /usr/bin/ssh \\\n  -t \"$HOST\" $* # x\n":                                           "ssh",
+		"#!/bin/sh\ncd /x && eval \"$@\"\n":                                                                                  "eval",
+		"#!/bin/sh\ndocker exec c bash -lc \"$*\"\n":                                                                         "bash",
+		"#!/bin/sh\n# ssh h \"$@\"\nexec \"$@\"\n":                                                                           "",
+		"#!/bin/bash\nssh h \"$(printf '%q ' \"$@\")\"\n":                                                                    "",
+		"#!/bin/sh\nssh h true && exec \"$@\"\n":                                                                             "",
+		"#!/bin/bash\neval set -- \"$(getopt -o +x -- \"$@\")\"\n[ \"$1\" = -- ] && shift\nexec \"$@\"\n":                    "",
+		"#!/bin/sh\ncat <<EOF\n  ssh host \"$@\"\nEOF\nexec \"$@\"\n":                                                        "",
+		"#!/bin/sh\nssh host \"cd /tmp && $*\"\n":                                                                            "ssh",
+		"#!/bin/sh\nsu - bob -c \"cd /x && $*\"\n":                                                                           "su",
+		"#!/bin/sh\n# quote it\nif ssh h \"$@\"; then exit 0; fi\n":                                                          "ssh",
+		"#!/bin/sh\nrun() { ssh h \"$@\"; }; run \"$@\"\n":                                                                   "",
+		"#!/bin/sh\nretry 3 ssh h \"$@\"\n":                                                                                  "ssh",
+		"#!/bin/sh\nssh -fN bastion & exec \"$@\"\n":                                                                         "",
+		"#!/bin/sh\nssh h true # for \"$@\"\nexec \"$@\"\n":                                                                  "",
+		"#!/bin/sh\necho ssh \"$@\"; exec \"$@\"\n":                                                                          "",
+		"#!/bin/sh\nexec bwrap --ro-bind /etc/ssh /etc/ssh \"$@\"\n":                                                         "",
+		"#!/bin/sh\nexec sh -c 'cd /x && exec \"$@\"' _ \"$@\"\n":                                                            "",
+		"#!/bin/bash\nGIT_SSH_COMMAND=\"ssh -i /k -o A=no\" exec \"$@\"\n":                                                   "",
+		"#!/bin/sh\nexec docker run --rm -e GIT_SSH_COMMAND=\"ssh -i /k\" img \"$@\"\n":                                      "",
+		"#!/bin/sh\nexec bash -c 'ssh -fN tunnel; exec \"$@\"' _ \"$@\"\n":                                                   "",
+		"#!/bin/sh\nlog \"no ssh here: $*\"\nexec \"$@\"\n":                                                                  "",
+		"#!/bin/sh\nnix-shell -p git ssh --run \"$*\"\n":                                                                     "",
+		"#!/bin/bash\neval set -- \"$(getopt -n \"$(basename \"$(readlink -f \"$0\")\")\" -o +v -- \"$@\")\"\nexec \"$@\"\n": "",
+		"#!/bin/sh\ncat <<END-USAGE\nx\nEND-USAGE\nssh h \"$@\"\n":                                                           "ssh",
+		"#!/bin/sh\nsshpass -f f ssh h \"$@\"\n":                                                                             "ssh",
+		"#!/bin/bash\nremote() { ssh build@h \"$@\"; }\nremote mkdir -p /c\nexec \"$@\"\n":                                   "",
+		"#!/bin/sh\nssh vault cat /key | \"$@\"\n":                                                                           "",
+		"#!/bin/sh\neval \"exec \\\"\\$@\\\"\"\n":                                                                            "",
+		"#!/bin/sh\nssh h \"echo \\$*\"; exec \"$@\"\n":                                                                      "",
+		"#!/bin/sh\nc=\"$*\"; set -- -N h; ssh \"$@\" & exec $c\n":                                                           "",
+		"#!/bin/sh\ncat x | ssh h \"$@\"\n":                                                                                  "ssh",
+		"#!/bin/bash\nset -euo pipefail\nssh build@h \"$@\"\n":                                                               "ssh",
+		"#!/bin/sh\nset -x\nssh h \"cd /srv && $*\"\n":                                                                       "ssh",
+		"#!/bin/sh\necho \"usage()\"\nssh h \"$@\"\n":                                                                        "ssh",
+		"#!/bin/sh\nset -e -- nice \"$@\"\nssh h true; exec \"$@\"\n":                                                        "",
+		"#!/bin/bash\nremote::run() {\n  ssh h \"$@\"\n}\nremote::run true\nexec \"$@\"\n":                                   "",
+		"#!/bin/bash\nif true; then run() {\nssh h \"$@\"\n}; fi\nexec \"$@\"\n":                                             "",
+		"#!/bin/bash\nset -o errexit -- -N h\nssh \"$@\"\n":                                                                  "",
+		"#!/usr/bin/env python3\nssh \"$@\"\n":                                                                               "",
+		"ssh h \"$@\"\n":                                                                                                     "",
+	} {
+		script := filepath.Join(dir, "box")
+		if err := os.WriteFile(script, []byte(text), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		for _, prefix := range [][]any{{script}, {"nice", script, "x"}} {
+			_, err := wrapWith(t, M{"prefix": prefix}, "/ws", []string{"claude"})
+			if (err == nil) != (want == "") || err != nil && !strings.Contains(err.Error(), "hands its arguments to "+want+", which") {
+				t.Errorf("%q: %v, want %q", text, err, want)
+			}
+			for _, join := range []bool{true, false} { // the person said which it is
+				if _, err := wrapWith(t, M{"prefix": prefix, "shell_join": join}, "/ws", []string{"claude"}); err != nil {
+					t.Errorf("%q, shell_join = %v: %v", text, join, err)
+				}
+			}
+		}
+	}
+}

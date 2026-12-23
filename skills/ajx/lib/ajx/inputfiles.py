@@ -24,7 +24,7 @@ import unicodedata
 from pathlib import Path
 
 from . import spec as specmod
-from .util import now, own_folder, parse_ts, read_json, write_json
+from .util import now, own_folder, parse_ts, read_json, same_process, write_json
 
 INPUTS_FILE = "input-files.json"
 # the most files one folder may hold to be compared, and how much of it is read whole: one file, and all together
@@ -101,6 +101,9 @@ class InputCheck:
                     for label, files in record["files"].items()}
                 cells = {cell: {name: "set" if tag is not None else None for name, tag in _dict(tags).items()}
                          for cell, tags in cells.items()}
+            for cell, tags in settings["cells"].items():
+                if tags[VERSION_CMD] is None:   # so can the command
+                    tags[VERSION_CMD] = _dict(cells.get(cell)).get(VERSION_CMD)
             settings["cells"] = {**cells, **settings["cells"]}   # a cell that is out of the plan today can come back
         elif secret:
             record["files"] = {label: files and {
@@ -245,6 +248,26 @@ def _tree(spec, root, skip):
 
 # the settings compared per cell, with the words a person reads
 SETTINGS = (("env", "the [env] values"), ("worker", "the worker's command ([adapters])"), ("runner", "[runner]"))
+# the cell keys that matrix-plan.json holds as they are written (runner.cells_contract), and the names of a cell
+CONTRACT_KEYS = ("harness", "model", "effort", "config", "auth", "args", "runner", "environment", "agent_configuration",
+                 "shell_startup", "permission_mode", "permission_args")
+CELL_NAMES = ("id", "group", "env")
+# compared like them; without it the version is not known any more, which runner.refuse_version says, and the run goes on
+VERSION_CMD = "trial product_version_cmd"
+# the keys of an [auth.NAME] table that ajx itself only asks or warns with
+AUTH_CHECKS = ("identity_cmd", "model_env")
+
+
+def _sign_in(spec, cell):
+    """(name, table) of the sign-in a cell or the reporter uses; the table is {} when it is a built-in type."""
+    ref = cell.get("auth") or specmod.harness_for(spec, cell["harness"]).default_auth
+    return ref, (spec.get("auth") or {}).get(ref) or {}
+
+
+def _sign_in_settings(spec, cell):
+    """"auth": the mark that the table is recorded, key by key. A value that says nothing is no value."""
+    table = _sign_in(spec, cell)[1]
+    return {"auth": None, **{f"auth {k}": v for k, v in table.items() if k not in AUTH_CHECKS and v not in ({}, [], "")}}
 
 
 def _settings(spec):
@@ -255,8 +278,49 @@ def _settings(spec):
         env = {**spec["env"], **{k: str(v) for k, v in (cell.get("env") or {}).items()}}
         conf = cell.get("runner") or spec.get("runner")
         out[cell["id"]] = {"env": env or None, "worker": spec["adapters"].get(cell["harness"]) or None,
-                           "runner": conf if conf and conf not in ("local", {"type": "local"}) else None}
+                           "runner": conf if conf and conf not in ("local", {"type": "local"}) else None,
+                           **_sign_in_settings(spec, cell), VERSION_CMD: spec["trial"].get("product_version_cmd") or None,
+                           # a plugin can read any key of its cell
+                           **{f"cell {k}": v for k, v in cell.items() if k not in (*CONTRACT_KEYS, *CELL_NAMES)}}
     return out
+
+
+def _attempts(out, every=False):
+    """[(cell id, run folder, state)] of the attempts that keep something of what they were made with. One whose
+    start failed or was cut (a preflight, the setup) has no worker's result; every: those too."""
+    found = []
+    for path in sorted((Path(out) / "runs").glob("*/state.json")):
+        try:
+            state = _dict(read_json(path, {}))
+        except (OSError, ValueError, RecursionError):
+            state = {}   # damaged: it counts
+        stages = _dict(state.get("stages"))
+        if every or _dict(stages.get("prepare")).get("status") not in ("error", "interrupted", "running") or "execute" in stages:
+            found.append((path.parent.name.rpartition("-r")[0], path.parent, state))
+    return found
+
+
+def used_cells(out):
+    """The cells whose settings the recorded attempts depend on."""
+    return {cell for cell, _, _ in _attempts(out)}
+
+
+def reporter_used(out):
+    """Whether something in the output folder was written by the reporter: a register of asks, a journey in the agent's
+    place, a synthesis. A reporter that could not sign in wrote nothing: its sign-in can be put right, and another
+    reporter can take over. A damaged record cannot say no."""
+    if (Path(out) / "synthesis" / "clusters.json").exists():
+        return True
+    for path in (Path(out) / "runs").glob("*/state.json"):
+        try:
+            state, asks = read_json(path, {}), read_json(path.parent / "asks.json", {})
+            done = state.get("extract")
+            if (state.get("narrate") or {}).get("reconstruction") or asks.get("extraction_status") == "ok" \
+                    or done and not done.get("is_error"):
+                return True
+        except (OSError, ValueError, AttributeError, RecursionError):
+            return True
+    return False
 
 
 def settings_key(trial_file, create):
@@ -300,8 +364,8 @@ def keyed_digest(key, text):
 def _settings_record(spec, create, used=False):
     """(what is kept of the settings: that one is set, and its keyed digest; the key). used: something else
     needs a key."""
-    settings = _settings(spec)
-    used = used or any(v is not None for values in settings.values() for v in values.values())
+    settings, reporter = _settings(spec), _sign_in_settings(spec, spec["reporter"])
+    used = used or any(v is not None for values in (*settings.values(), reporter) for v in values.values())
     key = settings_key(Path(spec["path"]).resolve(), create) if used else ""
 
     def tag(name, value):
@@ -310,8 +374,11 @@ def _settings_record(spec, create, used=False):
         text = json.dumps(value, ensure_ascii=False, sort_keys=True, default=str)
         return keyed_digest(key, f"{name}\0{text}") if key else "set"
 
+    def tags(values):
+        return {name: tag(name, v) for name, v in values.items()}
+
     return {"key": keyed_digest(key, "key") if key else None, "trial_sha256": spec["sha256"],
-            "cells": {cell: {name: tag(name, v) for name, v in values.items()} for cell, values in settings.items()}}, key
+            "cells": {cell: tags(values) for cell, values in settings.items()}, "reporter": tags(reporter)}, key
 
 
 def _compare_settings(c, spec):
@@ -321,25 +388,35 @@ def _compare_settings(c, spec):
         return   # the trial file is, byte for byte, the one the last run read
     today, unknown = _settings_record(spec, False)[0], False
     comparable = saved.get("key") is not None and saved["key"] == today["key"]
-    cells = _dict(saved.get("cells"))
+    cells, used = _dict(saved.get("cells")), used_cells(spec["trial"]["output_dir"])
+    pairs = [(cell["id"], cell, _dict(cells[cell["id"]]), today["cells"][cell["id"]])
+             for cell in sorted(spec["cells"], key=lambda cell: cell["id"]) if cell["id"] in cells and cell["id"] in used]
+    if isinstance(saved.get("reporter"), dict) and reporter_used(spec["trial"]["output_dir"]):
+        pairs.append(("the reporter", spec["reporter"], saved["reporter"], today["reporter"]))
     older = _settings_record(spec["_older"], False)[0]["cells"] if comparable and spec.get("_older") else {}
-    for name, words in SETTINGS:
-        changed = []
-        for cell in sorted(cells):
-            if cell not in today["cells"]:
+    words = dict(SETTINGS)
+    for name in [*words, *sorted({name for _, _, was, is_ in pairs for name in (*was, *is_)} - words.keys())]:
+        changed = {}
+        for who, cell, before, after in pairs:
+            was, is_ = before.get(name), after.get(name)
+            if was is None and is_ is None or name == VERSION_CMD and is_ is None or name not in words and "auth" not in before:   # an older ajx made the attempts
                 continue
-            was, is_ = _dict(cells[cell]).get(name), today["cells"][cell][name]
-            if was is None and is_ is None:
-                continue
-            if was is None or is_ is None or comparable and was not in (is_, (older.get(cell) or {}).get(name)):
-                changed.append(cell)
+            if was is None or is_ is None or comparable and was not in (is_, (older.get(who) or {}).get(name)):
+                kind, _, key = name.partition(" ")
+                what = (words.get(name) or (f"[auth.{_sign_in(spec, cell)[0]}] {key}" if kind == "auth" else key if kind == "trial" else f"the cell key {key}"))
+                changed.setdefault(what, []).append(who)
             elif not comparable:
                 unknown = True
-        if changed:
-            c.changed.append(f"{words} of {'+'.join(changed)} (changed)")
+        c.changed += [f"{what} of {'+'.join(who)} (changed)" for what, who in changed.items()]
     if unknown:
-        c.changed.append(f"{Path(spec['path']).name} (changed, and the key to compare its [env], [adapters] and [runner] "
-                         "with is gone from .ajx-console)")
+        c.changed.append(f"{Path(spec['path']).name} (changed, and the key to compare its [env], [adapters], [runner] and "
+                         "[auth] with is gone from .ajx-console)")
+
+
+def unrecorded(c, spec):
+    """Whether attempts of a cell of the plan were made by an ajx that did not record their permissions and sign-in."""
+    cells, used = _dict(_dict(_dict(c.record).get("settings")).get("cells")), used_cells(spec["trial"]["output_dir"])
+    return any("auth" not in _dict(cells.get(cell["id"])) for cell in spec["cells"] if cell["id"] in used)
 
 
 def _saved_outputs():
@@ -719,13 +796,7 @@ class _CommandTimes:
         pid = lock.get("pid")
         if not isinstance(pid, int) or pid <= 0 or pid == os.getpid() or lock.get("host") != socket.gethostname():
             return False
-        try:
-            os.kill(pid, 0)
-        except PermissionError:
-            return True
-        except (OSError, OverflowError):
-            return False
-        return True
+        return same_process(lock)
 
     def during(self, at):
         # How long a killed command went on is not known: while no attempt has a verdict from before, a change since

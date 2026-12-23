@@ -16,6 +16,9 @@ func relativeOf(int) (relative, bool)               { return relative{}, false }
 
 func groupMembers(int) (int, bool) { return 0, false }
 func programName(int) string       { return "" }
+func processEnded(int) bool        { return false }
+
+func ProcessStart(int) (string, time.Time) { return "", time.Time{} }
 
 type forkWatch struct{}
 

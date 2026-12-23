@@ -270,7 +270,9 @@ not copied, so they are not part of the plan and do not count toward its limit o
   **Resume** runs them later. A `[[teardown]]` command that already runs when you press Stop can
   be cut short. The page then says that the cleanup is not confirmed and, unless its container is
   already removed, offers to run it again. Success checks that a stop cuts are not run again, and
-  an attempt stopped during setup never runs its worker.
+  an attempt stopped during setup never runs its worker. When the ajx of a run was killed, its worker
+  can go on with no time limit: the Live tab says so and offers **Stop it and clean up**, which ends the
+  worker, runs task cleanup and archives the evidence, with no model call.
 - **Restart.** While a run is in progress, **Restart** stops it the same way, waits for the
   cleanup, then runs again here or in a fresh folder. **Restart here** starts the new attempt and
   the attempts that did not start yet. It also finishes the report of
@@ -311,7 +313,10 @@ In `ajx console since`, `readiness.unchecked` is then `true`.
 
 ## Stop the console
 
-**Close console** in the page header stops the server for that trial; runs keep going. A start that
+**Close console** in the page header stops the server for that trial; runs keep going. A readiness
+check that this console runs ends with it, and so do doctor and your `[[preflight]]` commands (`TERM`,
+then `KILL` for doctor after 3 seconds). After `kill -9` of a console its check goes on by itself: the
+next console shows it as `checking`, and starts no second one before it has ended. A start that
 is still being checked, or waits for a Restart, is not a run yet: closing drops it. The page asks before it does, and
 afterwards the page, the Activity list and `ajx console since` say that a start was dropped, also
 when the console was stopped from a terminal or killed. From a terminal:

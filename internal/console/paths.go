@@ -37,11 +37,14 @@ const maxText = 4000
 // AgainModes are the two ways to run a trial again.
 var AgainModes = []string{"same-folder", "fresh-folder"}
 
+const stopStages = runner.StopStages // what Stop does for a live attempt
+
 // StageSets are the recovery commands the page offers for one run.
 var StageSets = map[string]string{
 	"teardown,render":                 "Retry task cleanup",
 	"teardown,release,render,archive": "Retry task cleanup in the kept environment",
 	"release,render":                  "Release the environment",
+	stopStages:                        "Stop the worker and clean up",
 	"extract,measure,render":          "Re-run the analysis (makes reporter model calls)",
 }
 
@@ -336,6 +339,13 @@ func alive(pid any) bool {
 	return ok && n != 0 && util.PidAlive(n)
 }
 
+// recordRuns: the process that a record of ajx names (pid, started, at) is
+// still that process, and not a later one with its number.
+func recordRuns(record M) bool {
+	pid, ok := intOf(record["pid"])
+	return ok && pid != 0 && util.SameProcess(pid, util.S(record["started"]), util.OrStr(util.S(record["at"]), util.S(record["started_at"])))
+}
+
 // psEnv makes `ps` print a path as it is: in the C locale (ssh, cron) it shows
 // "?" for each byte of a letter outside ASCII, and the trial's folder is not found.
 func psEnv() []string {
@@ -471,7 +481,10 @@ func load(trial string) (M, string) {
 // folder, and with a file that cannot be read the last run's.
 func outputDir(trial string, sp M) string {
 	out := configuredOutput(trial, sp)
-	if util.Truthy(lockInfo(out)["alive"]) {
+	if lock := lockInfo(out, lockName(trial)); util.Truthy(lock["alive"]) {
+		if at := util.S(lock["output"]); isDir(at) { // a link that led there was changed under the run
+			return at
+		}
 		return out
 	}
 	if live := liveOutput(trial); live != "" {
@@ -560,6 +573,13 @@ func configuredOutput(trial string, sp M) string {
 	if sp != nil {
 		return util.Str(util.Get(sp, "trial", "output_dir"))
 	}
+	return resolvePath(outputName(trial))
+}
+
+func lockName(trial string) string { return spec.OutputName(trial, outputName(trial)) }
+
+// outputName is the path that the trial file names, before its links are followed.
+func outputName(trial string) string {
 	raw := util.MapOr(rawTOML(trial)["trial"])
 	base := filepath.Dir(trial)
 	product, id := util.OrStr(pstr(raw["product"]), "product"), util.OrStr(pstr(raw["id"]), "trial")
@@ -569,12 +589,12 @@ func configuredOutput(trial string, sp M) string {
 	def := filepath.Join(base, "ajx-reports", product, id)
 	od := pstr(raw["output_dir"])
 	if od == "" {
-		return resolvePath(def)
+		return def
 	}
 	if filepath.IsAbs(od) {
-		return resolvePath(od)
+		return od
 	}
-	return resolvePath(filepath.Join(base, od))
+	return filepath.Join(base, od)
 }
 
 func promptPath(trial string, sp M) string {
