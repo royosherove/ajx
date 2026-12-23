@@ -34,6 +34,10 @@ LOST = (
     ("{ npm run lint; npm test; } 2>&1 | tee log", "{ ... } | tee log", "pipe"),
     ("pytest && echo PASS || echo FAIL", "pytest && echo PASS || echo FAIL", "answer"),
     ("curl -f https://bob:secret-word@h/x\ntest -f b", "curl -f https://***@h/x", "line"),
+    ("[ \"$(./app 1 2)\" = \"3\" ]\n[ \"$(./app \"2\" 2)\" = \"4\" ]", "[ \"$(./app 1 2)\" = \"3\" ]", "line"),
+    ("npm run build || (echo bad; exit 1)\nnpm test", "npm run build || ( ... )", "inner"),
+    ("test -f ${OUT}/a.txt\nnpm test", "test -f ${OUT}/a.txt", "line"),
+    ("cut -d' ' -f1 a\nnpm test", "cut -d' ' -f1 a", "line"),
 )
 NOT_LOST = (
     "test -f a", "test -f a # first\n", "set -e\ntest -f a\ntest -f b", "set -eu\npytest\ntest -f b", "cd x && pytest", "X=1\ntest -f $X",
@@ -53,6 +57,9 @@ NOT_LOST = (
     "bash -c 'diff <(sort a) <(sort b)'",
     "node s.js & disown\ntest -f a",
     "test \"$?\" = 0; test -f a",
+    "[ \"$(cat a)\" = \"1\" ] || exit 1\necho \"ok\"\nnpm run x || exit 1\nnpm test",
+    "function die { echo \"$1\"; exit 1; }\nnpm run build || die \"b\"\nnpm test",
+    "eval \"npm run x || exit 1\"\nnpm test",
 )
 
 MISSING = (
@@ -92,7 +99,7 @@ class ShellChecksTest(unittest.TestCase):
         setup, verify, teardown = shellchecks.lost_failure_warnings({key: [{"name": "n", "run": two}] for key in ("setup", "verify", "teardown")})
         self.assertIn("the check 'n' can pass when 'one-tool x' fails", verify)
         self.assertIn("the worker starts all the same", setup)
-        self.assertIn("Put `|| exit 1` behind it", setup)
+        self.assertIn("put `|| exit 1` behind it", setup)
         self.assertIn("what it should remove can stay", teardown)
         self.assertIn("a [[teardown]] of its own", teardown)
 

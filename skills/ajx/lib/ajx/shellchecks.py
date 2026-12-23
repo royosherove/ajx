@@ -32,15 +32,17 @@ _LEAVES = ("exit", "return", "false", "break", "continue")
 _ENDS_WELL = ("echo", "printf", "true", ":")
 
 _HERE_DOC = re.compile(r"""(?:^|[^<])<<-?[ \t]*['"\\]?([A-Za-z_][A-Za-z0-9_]*)""")
-_FUNCTION = re.compile(r"(?:^|[;\n])[ \t]*(?:function[ \t]+)?([A-Za-z_][A-Za-z0-9_-]*)[ \t]*\([ \t]*\)[ \t\n]*\{(?:\$\{[^}]*\}|[^}])*\}")
+_FUNCTION = re.compile(r"(?:^|[;\n])[ \t]*(?:function[ \t]+([A-Za-z_][A-Za-z0-9_-]*)[ \t]*(?:\([ \t]*\))?|([A-Za-z_][A-Za-z0-9_-]*)[ \t]*\([ \t]*\))[ \t\n]*\{(?:\$\{[^}]*\}|[^}])*\}")
 _COMMENT_LINE = re.compile(r"[ \t]*#")
 _BRACE_LINE = re.compile(r"([{}])[ \t]*\n")  # the operator takes one space with it, and must leave the new line
-_UNREADABLE = re.compile(r"=~|[<>]\(|;;|[A-Za-z0-9_-][ \t]*\([ \t]*\)[ \t\n]*[{(]|\btrap\b[^\n]*\bERR\b", re.A)
+_UNREADABLE = re.compile(r"=~|\beval\b|[<>]\(|;;|[A-Za-z0-9_-][ \t]*\([ \t]*\)[ \t\n]*[{(]|\btrap\b[^\n]*\bERR\b", re.A)
+_LONGEST = 20_000  # characters of a command that are read at all
+_ASKS_FOR = re.compile(r"\b(?:command[ \t]+-[vV]|which|type|hash)[ \t]+([A-Za-z0-9_.+-]+)", re.A)
 _ASKS_RESULT = re.compile(r"\$\?|PIPESTATUS")
 _INNER_SHELL = re.compile(r"""(\b(?:ba|da|z)?sh((?:[ \t]+(?:-[A-Za-z]+|pipefail|errexit))*)[ \t]+-([A-Za-z]*)c[ \t]+['"])""", re.A)
 # a script in quotes, another quoted text, or a comment
 _QUOTED = re.compile(r"""(\b(?:(?:ba|da|z)?sh\s+(?:-\S+\s+(?:pipefail\s+)?)*?-[a-z]*c|eval)\s+(?:'[^']*'|"(?:[^"\\]|\\.)*"))|"""
-                     r"""'[^']*'|"(?:[^"$`\\]|\\.|\$[^("`])*"|(?:^|\s)#[^\n]*""", re.A | re.M)
+                     r"""'[^']*'|"(?:[^"$`\\]|\\.|\$\((?:[^()"]|"[^"]*"|\([^()]*\))*\)|\$[^("`]|`[^`"]*`)*"|\$\{[^}]*\}|\$\(\([^()]*\)\)|(?:^|\s)#[^\n]*""", re.A | re.M)
 _ERREXIT = re.compile(r"(?:^| )-[A-Za-z]*e|(?:^| )-[A-Za-z]*o errexit")
 _NO_ERREXIT = re.compile(r"(?:^| )\+[A-Za-z]*e")
 _NAME = re.compile(r"[A-Za-z][A-Za-z0-9.+-]*(?:_[A-Za-z0-9.+_-]+)?")
@@ -70,7 +72,7 @@ def _without_texts(cmd):
         lines.append(line)
         ends = _HERE_DOC.findall(line)
     text = _BRACE_LINE.sub(r"\1 \n", "\n".join(lines)).replace("\n{", "\n {").replace("\n}", "\n }")
-    return _FUNCTION.sub("\n:", text), _FUNCTION.findall(text)
+    return _FUNCTION.sub("\n:", text), [a or b for a, b in _FUNCTION.findall(text)]
 
 
 def _statements(cmd):
@@ -207,6 +209,9 @@ class _Finder:
                 if isinstance(node, _Group):
                     if condition and not followed:
                         continue
+                    if (why and not stops and start and j == start and node.kind == "(" and any(c.words[:1] == ["exit"] for c in _commands(node))
+                            and any(self.tells(p[-1]) for _, p in chain[:start])):
+                        return chain[0][1][-1], "inner", chain
                     own_shell = node.kind == "(" or len(pipeline) > 1
                     for inside in node.lists:
                         found = self.find(inside, "loop" if node.loop else why, stops and not followed and not node.negated, pipes,
@@ -237,6 +242,8 @@ def lost_failure(cmd, key="verify", asked=False):
     """(command, why) of a command whose failure the whole `cmd` passes over, or None. why: "line" (others follow it),
     "loop" (only the last round counts), "pipe" (only the pipe's last program does), "kept" (`set -e` does not stop
     there), "inner" (`exit` leaves only the brackets or the pipe) or "answer" (`|| echo` always ends well)."""
+    if len(cmd) > _LONGEST:
+        return None
     text, functions = _without_texts(cmd)
     texts = []
     if _ASKS_RESULT.search(text):
@@ -248,7 +255,7 @@ def lost_failure(cmd, key="verify", asked=False):
         if m[1]:
             return m[0]
         texts.append(m[0])
-        return f"_{len(texts) - 1}_"
+        return f"_q{len(texts) - 1}q_"
 
     text = _QUOTED.sub(keep, text)
     if _UNREADABLE.search(text):
@@ -261,9 +268,9 @@ def lost_failure(cmd, key="verify", asked=False):
     finder = _Finder(key, asked, functions)
     try:
         statements = _statements(_INNER_SHELL.sub(options, text))
-    except _Unreadable:
+        found = finder.find(statements, "", False, False, False)
+    except (_Unreadable, RecursionError):
         return None
-    found = finder.find(statements, "", False, False, False)
     if not found:
         node = finder.always_passes(statements) if key == "verify" and not asked else None
         if not node:
@@ -281,7 +288,7 @@ def _typed(node):
     return _KEYWORD.sub("", node.text)
 
 
-_KEPT = re.compile(r"\b_([0-9]+)_", re.A)
+_KEPT = re.compile(r"_q([0-9]+)q_", re.A)
 _KEYWORD = re.compile(r"^(?:(?:then|do|else) )+")
 _PASSWORD = re.compile(r"""://[^/\s'"]+@""", re.A)
 
@@ -300,10 +307,10 @@ _WHY = {
     "answer": "what stands behind `||` always ends well",
 }
 _CURE = {
-    "line": "Put `|| exit 1` behind it",
-    "loop": "Put `|| exit 1` behind it, in the loop",
-    "pipe": "Write its output to a file first (`... > out.log || exit 1`), and read that file after it",
-    "kept": "Put `|| exit 1` behind it",
+    "line": "If its failure should count, put `|| exit 1` behind it",
+    "loop": "If its failure should count, put `|| exit 1` behind it, in the loop",
+    "pipe": "If its failure should count, write its output to a file first (`... > out.log || exit 1`), and read that file after it",
+    "kept": "If its failure should count, put `|| exit 1` behind it",
     "inner": "Put `|| exit 1` behind the brackets or the pipe too",
     "answer": "Leave that out, or end it with `exit 1`: `|| { echo ...; exit 1; }`",
 }
@@ -331,7 +338,10 @@ def lost_failure_warnings(spec):
 
 def programs(cmd):
     """The programs that `cmd` starts by name. Empty when it finds them in a place of its own."""
+    if len(cmd) > _LONGEST:
+        return []
     text, functions = _without_texts(cmd)
+    asked = set(_ASKS_FOR.findall(text))
     if re.search(r"\bPATH=|(?:^|[;&|\n(])[ \t]*(?:\.|source)[ \t]|\balias\b|;;", text, re.A):
         return []
     out = []
@@ -346,7 +356,7 @@ def programs(cmd):
             names.append(part.words[0])
         for name in names:
             if (name not in out and name not in _BUILTINS and name not in functions and _NAME.fullmatch(name)
-                    and not re.search(r"\b(?:command[ \t]+-[vV]|which|type|hash)[ \t]+" + re.escape(name) + r"(?:[^\w.+-]|$)", text, re.A)):
+                    and name not in asked):
                 out.append(name)
     return out
 

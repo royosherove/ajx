@@ -41,15 +41,16 @@ var (
 	endsWell = []string{"echo", "printf", "true", ":"}
 
 	hereDoc     = regexp.MustCompile("(?:^|[^<])<<-?[ \\t]*['\"\\\\]?([A-Za-z_][A-Za-z0-9_]*)")
-	shellFunc   = regexp.MustCompile(`(?:^|[;\n])[ \t]*(?:function[ \t]+)?([A-Za-z_][A-Za-z0-9_-]*)[ \t]*\([ \t]*\)[ \t\n]*\{(?:\$\{[^}]*\}|[^}])*\}`)
+	shellFunc   = regexp.MustCompile(`(?:^|[;\n])[ \t]*(?:function[ \t]+([A-Za-z_][A-Za-z0-9_-]*)[ \t]*(?:\([ \t]*\))?|([A-Za-z_][A-Za-z0-9_-]*)[ \t]*\([ \t]*\))[ \t\n]*\{(?:\$\{[^}]*\}|[^}])*\}`)
 	commentLine = regexp.MustCompile(`^[ \t]*#`)
 	braceLine   = regexp.MustCompile(`([{}])[ \t]*\n`) // the operator takes one space with it, and must leave the new line
-	unreadable  = regexp.MustCompile(`=~|[<>]\(|;;|[A-Za-z0-9_-][ \t]*\([ \t]*\)[ \t\n]*[{(]|\btrap\b[^\n]*\bERR\b`)
+	unreadable  = regexp.MustCompile(`=~|\beval\b|[<>]\(|;;|[A-Za-z0-9_-][ \t]*\([ \t]*\)[ \t\n]*[{(]|\btrap\b[^\n]*\bERR\b`)
+	asksFor     = regexp.MustCompile(`\b(?:command[ \t]+-[vV]|which|type|hash)[ \t]+([A-Za-z0-9_.+-]+)`)
 	asksResult  = regexp.MustCompile(`\$\?|PIPESTATUS`)
 	// a script in quotes, another quoted text, or a comment
 	quotedOrComment = regexp.MustCompile(`(?m)(\b(?:(?:ba|da|z)?sh\s+(?:-\S+\s+(?:pipefail\s+)?)*?-[a-z]*c|eval)\s+(?:'[^']*'|"(?:[^"\\]|\\.)*"))|` +
-		"'[^']*'|\"(?:[^\"$`\\\\]|\\\\.|\\$[^(\"`])*\"|(?:^|\\s)#[^\\n]*")
-	keptText    = regexp.MustCompile(`\b_([0-9]+)_`)
+		"'[^']*'|\"(?:[^\"$`\\\\]|\\\\.|\\$\\((?:[^()\"]|\"[^\"]*\"|\\([^()]*\\))*\\)|\\$[^(\"`]|`[^`\"]*`)*\"|\\$\\{[^}]*\\}|\\$\\(\\([^()]*\\)\\)|(?:^|\\s)#[^\\n]*")
+	keptText    = regexp.MustCompile(`_q([0-9]+)q_`)
 	innerShell  = regexp.MustCompile(`(\b(?:ba|da|z)?sh((?:[ \t]+(?:-[A-Za-z]+|pipefail|errexit))*)[ \t]+-([A-Za-z]*)c[ \t]+['"])`)
 	errexitOn   = regexp.MustCompile(`(?:^| )-[A-Za-z]*e|(?:^| )-[A-Za-z]*o errexit`)
 	errexitOff  = regexp.MustCompile(`(?:^| )\+[A-Za-z]*e`)
@@ -66,6 +67,9 @@ var (
 
 	errUnreadable = errors.New("not read")
 )
+
+// longestRead is how many characters a command may have to be read at all.
+const longestRead = 20_000
 
 // shellNode is a command, or a group: what stands in brackets, between `if`
 // and `fi`, or between `do` and `done`.
@@ -109,7 +113,7 @@ func withoutTexts(cmd string) (string, []string) {
 	text := braceLine.ReplaceAllString(strings.Join(lines, "\n"), "$1 \n")
 	text = strings.ReplaceAll(strings.ReplaceAll(text, "\n{", "\n {"), "\n}", "\n }")
 	for _, m := range shellFunc.FindAllStringSubmatch(text, -1) {
-		names = append(names, m[1])
+		names = append(names, util.OrStr(m[1], m[2]))
 	}
 	return shellFunc.ReplaceAllString(text, "\n:"), names
 }
@@ -320,6 +324,11 @@ func (f lostFinder) find(statements []*shellStatement, own string, stops, pipes,
 				if condition && !followed {
 					continue
 				}
+				if why != "" && !stops && start > 0 && j == start && node.kind == "(" &&
+					slices.ContainsFunc(node.commands(), func(c *shellNode) bool { return c.is([]string{"exit"}) }) &&
+					slices.ContainsFunc(st.chain[:start], func(l shellLink) bool { return f.tells(l.end()) }) {
+					return &lostCommand{st.chain[0].end(), "inner", st.chain}
+				}
 				inside := why
 				if node.loop {
 					inside = "loop"
@@ -389,6 +398,9 @@ func LostFailure(cmd, key string, asked bool) (command, why string) {
 }
 
 func lostFailure(cmd, key string, asked, brief bool) (command, why string) {
+	if len([]rune(cmd)) > longestRead {
+		return "", ""
+	}
 	text, functions := withoutTexts(cmd)
 	if asksResult.MatchString(text) {
 		return "", ""
@@ -402,7 +414,7 @@ func lostFailure(cmd, key string, asked, brief bool) (command, why string) {
 			return s
 		}
 		texts = append(texts, s)
-		return fmt.Sprintf("_%d_", len(texts)-1)
+		return fmt.Sprintf("_q%dq_", len(texts)-1)
 	})
 	if unreadable.MatchString(text) {
 		return "", ""
@@ -449,7 +461,7 @@ func lostFailure(cmd, key string, asked, brief bool) (command, why string) {
 		}
 	}
 	return shownCommand(keptText.ReplaceAllStringFunc(strings.Join(shown, " "), func(s string) string {
-		n, err := strconv.Atoi(strings.Trim(s, "_"))
+		n, err := strconv.Atoi(strings.Trim(s, "_q"))
 		if err != nil || n >= len(texts) {
 			return s
 		}
@@ -490,10 +502,10 @@ var lostWhy = map[string]string{
 }
 
 var lostCure = map[string]string{
-	"line":   "Put `|| exit 1` behind it",
-	"loop":   "Put `|| exit 1` behind it, in the loop",
-	"pipe":   "Write its output to a file first (`... > out.log || exit 1`), and read that file after it",
-	"kept":   "Put `|| exit 1` behind it",
+	"line":   "If its failure should count, put `|| exit 1` behind it",
+	"loop":   "If its failure should count, put `|| exit 1` behind it, in the loop",
+	"pipe":   "If its failure should count, write its output to a file first (`... > out.log || exit 1`), and read that file after it",
+	"kept":   "If its failure should count, put `|| exit 1` behind it",
 	"inner":  "Put `|| exit 1` behind the brackets or the pipe too",
 	"answer": "Leave that out, or end it with `exit 1`: `|| { echo ...; exit 1; }`",
 }
@@ -532,9 +544,16 @@ func LostFailureWarnings(sp util.M, brief bool, keys ...string) []string {
 // Programs are the programs that cmd starts by name: none when it finds them
 // in a place of its own.
 func Programs(cmd string) []string {
+	if len([]rune(cmd)) > longestRead {
+		return nil
+	}
 	text, functions := withoutTexts(cmd)
 	if ownPlace.MatchString(text) {
 		return nil
+	}
+	asked := map[string]bool{}
+	for _, m := range asksFor.FindAllStringSubmatch(text, -1) {
+		asked[m[1]] = true
 	}
 	var out []string
 	for _, p := range shellParts(text) {
@@ -552,7 +571,7 @@ func Programs(cmd string) []string {
 		for _, name := range names {
 			if !slices.Contains(out, name) && !slices.Contains(shellsOwn, name) && (!slices.Contains(saysNothing, name) || slices.Contains(realPrograms, name)) &&
 				!slices.Contains(functions, name) && programName.MatchString(name) &&
-				!regexp.MustCompile(`\b(?:command[ \t]+-[vV]|which|type|hash)[ \t]+`+regexp.QuoteMeta(name)+`(?:[^\w.+-]|$)`).MatchString(text) {
+				!asked[name] {
 				out = append(out, name)
 			}
 		}

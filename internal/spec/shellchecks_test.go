@@ -33,6 +33,10 @@ var lostFailures = []struct{ cmd, command, why string }{
 	{"{ npm run lint; npm test; } 2>&1 | tee log", "{ ... } | tee log", "pipe"},
 	{"pytest && echo PASS || echo FAIL", "pytest && echo PASS || echo FAIL", "answer"},
 	{"curl -f https://bob:secret-word@h/x\ntest -f b", "curl -f https://***@h/x", "line"},
+	{"[ \"$(./app 1 2)\" = \"3\" ]\n[ \"$(./app \"2\" 2)\" = \"4\" ]", "[ \"$(./app 1 2)\" = \"3\" ]", "line"},
+	{"npm run build || (echo bad; exit 1)\nnpm test", "npm run build || ( ... )", "inner"},
+	{"test -f ${OUT}/a.txt\nnpm test", "test -f ${OUT}/a.txt", "line"},
+	{"cut -d' ' -f1 a\nnpm test", "cut -d' ' -f1 a", "line"},
 }
 
 var noLostFailures = []string{
@@ -53,6 +57,9 @@ var noLostFailures = []string{
 	"bash -c 'diff <(sort a) <(sort b)'",
 	"node s.js & disown\ntest -f a",
 	"test \"$?\" = 0; test -f a",
+	"[ \"$(cat a)\" = \"1\" ] || exit 1\necho \"ok\"\nnpm run x || exit 1\nnpm test",
+	"function die { echo \"$1\"; exit 1; }\nnpm run build || die \"b\"\nnpm test",
+	"eval \"npm run x || exit 1\"\nnpm test",
 }
 
 var missingPrograms = []struct {
