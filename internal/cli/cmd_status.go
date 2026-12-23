@@ -96,6 +96,9 @@ func inputsSince(out string, sp util.M) *spec.InputCheck {
 }
 
 func changedLine(changed string) string {
+	if strings.HasPrefix(changed, spec.NotKnown) {
+		return changed
+	}
 	return "CHANGED SINCE THESE RUNS: " + changed + "\n" + reportui.ChangedSinceHelp
 }
 
@@ -645,8 +648,8 @@ func statusDoc(path string, tail *int) (int, util.M, error) {
 	}
 	// null: this folder has no record to compare with, or its trial file is gone
 	doc["changed_since"], doc["unsure_since"] = nil, nil
-	if c := inputsSince(out, sp); c != nil && (c.Record != nil || len(c.Changed) > 0) {
-		doc["changed_since"], doc["unsure_since"] = strs(c.Changed), strs(c.UnsureLines())
+	if c := inputsSince(out, sp); c != nil && (c.Record != nil || c.Older || len(c.Changed) > 0) {
+		doc["changed_since"], doc["unsure_since"] = changedList(c), strs(c.UnsureLines())
 		if versions := runner.ProductVersions(trialOf(out, sp)); len(versions) > 0 {
 			doc["product_versions"] = strs(versions)
 		}

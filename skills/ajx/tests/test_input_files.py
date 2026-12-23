@@ -459,16 +459,82 @@ class InputFilesTest(unittest.TestCase):
             path.write_text(text)
             self.assertEqual(self.since().changed, [])
 
-    def test_a_folder_of_an_older_ajx_is_said_once_and_compared_from_then_on(self):
+    def test_what_an_older_ajx_did_not_record_stays_not_known(self):
         self.run_matrix()
+        expected = self.root / "expected.csv"
+        text = expected.read_text()
         (self.out / inputfiles.INPUTS_FILE).unlink()
+        expected.write_text("corrected\n")   # after the attempts, before the first run of this ajx
+        self.assertIn("an older ajx made the attempts", self.since().unknown)
         said = []
         for _ in range(2):
-            spec = specmod.load(self.trial)
-            runner.run_matrix(spec, stages=None, log=said.append, synthesize=False)
+            runner.run_matrix(specmod.load(self.trial), stages=None, log=said.append, synthesize=False)
+            self.assertIn("an older ajx made the attempts", self.since().unknown)
         self.assertEqual(len([line for line in said if "cannot tell whether a file, an [env]" in line]), 1)
-        (self.root / "expected.csv").write_text("NEVER\n")
-        self.assertEqual(self.since().changed, ["expected.csv (changed)"])
+        self.assertEqual((self.since().changed, self.since().unsure), ([], []))
+        expected.write_text(text)   # as the attempts had it: ajx cannot know that, and does not call it changed
+        for _ in range(2):
+            self.assertEqual((self.since().changed, self.since().unsure),
+                             ([], ["expected.csv (changed since ajx first recorded this folder)"]))
+            with self.assertRaisesRegex(specmod.SpecError, "it is not known whether the attempts"):
+                self.run_matrix()
+        said = self.cli("report", str(self.trial), "--no-synthesis").stderr
+        self.assertIn("It is not known whether these results", said)
+        self.assertNotIn("CHANGED SINCE", said)
+        for page in ("index.html", "matrix.md"):
+            text = (self.out / page).read_text()
+            self.assertIn("It is not known whether these results", text)
+            self.assertNotIn("Changed since these runs", text)
+        expected.write_text("corrected\n")
+        self.run_matrix()
+
+    def test_a_skill_in_the_persons_own_folder_is_named_when_it_changes(self):
+        home = self.root.parent / "own-home"
+        skill = home / ".kiro" / "skills" / "private-name" / "SKILL.md"
+        skill.parent.mkdir(parents=True)
+        skill.write_text("one\n")
+        def marks(**cell):
+            loaded = specmod.load(self.trial)
+            return inputfiles._agent_folder_marks(loaded, {"id": "a", "harness": "kiro-cli", "config": "clean", **cell}, {})
+
+        with mock.patch.dict(os.environ, {"HOME": str(home)}):
+            self.edit("timeout_seconds = 60", "timeout_seconds = 60\nrepetitions = 2")
+            with mock.patch.object(inputfiles, "_AGENT_FOLDERS", {"console-demo": inputfiles._AGENT_FOLDERS["kiro-cli"]}):
+                self.run_matrix(only_runs=["demo-r1"])
+                self.assertEqual(self.since().unsure, [])
+                skill.write_text("two\n")
+                self.assertEqual((self.since().changed, self.since().unsure), ([], ["your own ~/.kiro/skills (changed)"]))
+                self.run_matrix()   # the second attempt has the other skill
+                skill.write_text("one\n")
+                self.assertEqual(self.since().unsure, ["your own ~/.kiro/skills (changed)"])
+                states = [path.read_text() for path in self.out.glob("runs/*/state.json")]
+                self.assertNotIn("private-name", "".join(states))
+                self.assertEqual(len({str(json.loads(state)["agent_folders"]) for state in states}), 2)
+            self.assertEqual({k: v == "none" for k, v in marks().items()},
+                             {"~/.kiro/skills": False, "~/.kiro/agents": True, "~/.kiro/steering": True})
+            self.assertEqual(marks(agent_configuration="x"), {})
+            self.assertEqual(marks(runner={"type": "wrapper"}), marks())
+            self.assertEqual(marks(runner={"type": "wrapper", "prefix": ["nice", "-n", "5"]}), marks())
+            self.assertEqual(marks(runner={"type": "wrapper", "prefix": ["sh", "-c", 'cd "$HOME/x" && exec "$@"', "sh"]}), marks())
+            for cell in ({"runner": {"type": "docker"}}, {"harness": "another"}, {"runner": {"type": "wrapper", "prefix": ["ssh", "host"]}},
+                         {"runner": {"type": "wrapper", "prefix": ["sudo", "-u", "other"]}},
+                         {"runner": {"type": "wrapper", "prefix": ["env", "KIRO_HOME=/x"]}},
+                         {"runner": {"type": "wrapper", "prefix": ["env", "-u", "HOME"]}},
+                         {"runner": {"type": "wrapper", "prefix": ["env", "-uHOME"]}},
+                         {"runner": {"type": "wrapper", "prefix": ["env", "-SKIRO_HOME=/x"]}},
+                         {"runner": {"type": "wrapper", "prefix": ["sh", "-c", 'HOME=/x exec "$@"', "sh"]}}):
+                self.assertIsNone(marks(**cell))
+            other = self.root.parent / "codex-home"
+            (other / "skills" / "s").mkdir(parents=True)
+            (other / "skills" / "s" / "SKILL.md").write_text("x")
+            found = marks(harness="codex", config="user", env={"CODEX_HOME": str(other)})
+            self.assertEqual([k for k, v in found.items() if v != "none"], ["~/.codex/skills"])
+            with mock.patch.dict(os.environ, {"KIRO_HOME": str(self.root.parent / "elsewhere")}):
+                self.assertEqual(marks()["~/.kiro/skills"], "none")
+                self.edit("[trial]", '[auth.u]\ntype = "env"\nunset = ["KIRO_*"]\n\n[trial]')
+                self.assertNotEqual(marks(auth="u")["~/.kiro/skills"], "none")
+        with mock.patch.dict(os.environ, {"HOME": ""}):
+            self.assertIsNone(marks())
 
     def test_a_folder_too_big_to_compare_is_said(self):
         with mock.patch.object(inputfiles, "MAX_FILES", 2):
