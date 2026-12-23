@@ -339,22 +339,24 @@ func abandoned(dir string, state util.M, liveness string) bool {
 	return err == nil && util.PyJSON(again["stages"]) == util.PyJSON(state["stages"])
 }
 
-// cleanupOwed says what a run that did not end well may have left: the trial has
-// [[teardown]] commands with no recorded end, or the attempt has a container.
+// cleanupOwed says what a run that did not get to its end may have left: the trial
+// has [[teardown]] commands with no recorded end, or the attempt has a container.
+// A pause (--stages prepare,execute) is no such run.
 func cleanupOwed(out string, state util.M) string {
 	trouble := false
 	for _, s := range util.MapOr(state["stages"]) {
 		status := util.S(util.Get(s, "status"))
 		trouble = trouble || status == "running" || status == "interrupted" || status == "error"
 	}
-	if !trouble {
+	wanted := util.Strings(state["wanted"]) // what the last run of this attempt set out to do; an older ajx did not say
+	if !trouble && !util.Contains(wanted, "teardown") && !util.Contains(wanted, "release") {
 		return ""
 	}
 	var owed []string
 	commands := util.List(util.Get(util.ReadMap(filepath.Join(out, "matrix-plan.json")), "task_inputs", "teardown"))
 	started := util.Get(state, "stages", "prepare", "status") == "done" || util.Truthy(state["setup_started"])
 	teardown := util.S(util.Get(state, "stages", "teardown", "status"))
-	finished := teardown == "done" || teardown == "interrupted" || teardown == "error" && util.Get(state, "teardown", "status") == "ok"
+	finished := teardown == "done" || teardown == "interrupted" || util.Get(state, "teardown", "status") == "ok"
 	if len(commands) > 0 && started && !finished {
 		owed = append(owed, "no finished teardown is on record")
 	}
@@ -449,11 +451,17 @@ func status(path string, tail int, _ bool) (int, error) {
 	for _, line := range cleanup {
 		outln("CLEANUP NOT CONFIRMED " + line)
 	}
-	if len(cleanup) > 0 && !slices.ContainsFunc(rows, func(r runRow) bool { return !r.owed }) {
-		// each line says what to do
-	} else if len(cleanup) > 0 && !slices.ContainsFunc(rows, func(r runRow) bool { return r.redo }) {
+	owed := 0
+	for _, r := range rows {
+		if r.owed {
+			owed++
+		}
+	}
+	if len(cleanup) == owed {
+		// none, or each line says what to do
+	} else if !slices.ContainsFunc(rows, func(r runRow) bool { return r.redo }) {
 		outln("Resources the task created may still exist: check for them by hand.")
-	} else if len(cleanup) > 0 {
+	} else {
 		outln("Resources the task created may still exist. A plain rerun repeats this cleanup only when the worker never started. After fixing the cause: " +
 			"ajx run <trial> --runs <attempt> --stages teardown,render " +
 			"(with an environment profile: --stages teardown,release,render,archive)")

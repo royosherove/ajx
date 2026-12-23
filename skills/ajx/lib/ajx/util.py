@@ -71,9 +71,13 @@ def read_json(path, default=None):
 
 
 def write_json(path, data):
+    write_text(path, json.dumps(data, indent=2, ensure_ascii=False) + "\n")
+
+
+def write_text(path, text):
+    """A whole file or none: a page that a full disk cut would be refused later as a file that is not ajx's."""
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
-    text = json.dumps(data, indent=2, ensure_ascii=False) + "\n"
     # Always a new file: what already holds the name <path>.tmp, a person's file or a link, is neither
     # written over nor followed.
     tmp = path.with_suffix(path.suffix + ".tmp")

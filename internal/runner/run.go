@@ -405,12 +405,28 @@ func (r *Run) filesGone(ctx *plugin.Ctx, so string) error {
 }
 
 // lost reports whether the worker's folder is not there, or was not once: an
-// empty folder made in its place, for the teardown, does not bring the files back.
+// empty folder made in its place, for the teardown, does not bring the files
+// back. A folder that comes back with something in it does (a disk that was
+// not mounted), unless a teardown ran in it since.
 func (r *Run) lost(workspace string) bool {
-	if !exists(workspace) {
-		r.State["files_gone"] = true
+	entries, err := os.ReadDir(workspace)
+	switch {
+	case errors.Is(err, os.ErrNotExist) && r.State["files_gone"] == nil:
+		r.State["files_gone"] = "away"
+	case len(entries) > 0 && r.State["files_gone"] == "away":
+		delete(r.State, "files_gone")
+		if r.archived()["workspace"] == nil {
+			delete(r.stages(), "archive") // it had nothing to keep then
+		}
 	}
-	return util.Truthy(r.State["files_gone"])
+	return r.State["files_gone"] != nil
+}
+
+// swept: the worker's folder is gone and so is its neighbour, which no worker
+// knows of: something emptied the place they are in.
+func (r *Run) swept(workspace string) bool {
+	config := util.S(r.paths()["config_dir"])
+	return !exists(workspace) && config != "" && !exists(config)
 }
 
 // teardownNotRun says it aloud when the [[teardown]] commands cannot be run
@@ -792,6 +808,10 @@ func (r *Run) stagePrepare() error {
 		}
 	}
 	if err := r.hasRoom(); err != nil { // the paid worker's transcript would be lost
+		if r.setupStarted() || r.EnvironmentProfile != nil {
+			return runtimeErr("the worker was not started: the disk that holds %s is full. This attempt cannot be prepared again: "+
+				"make room there, then use a new output_dir", r.RunDir)
+		}
 		return err
 	}
 	if ti := util.Map(checks["task_identity"]); len(ti) > 0 && !util.Truthy(ti["ok"]) {
@@ -910,7 +930,7 @@ func (r *Run) stageExecute() error {
 		r.State["worker_cleanup"] = M{"status": "not_started", "confirmed": true,
 			"reason": "harness returned without launching a tracked process"}
 	}
-	if executeErr == nil && !exists(ctx.Workspace) {
+	if executeErr == nil && !exists(ctx.Workspace) && !r.swept(ctx.Workspace) {
 		merged["removed_workspace"] = true // by the worker itself: nothing of its work holds
 	}
 	if lost := envcheck.OutputLost(r.State); lost != "" {
@@ -958,8 +978,9 @@ func (r *Run) stageVerify() (err error) {
 			if util.Interrupted(err) || r.interrupted() {
 				return util.ErrInterrupted
 			}
-			if res["exit_code"] == nil && !util.Truthy(res["timed_out"]) && !util.Truthy(res["passed"]) {
-				if err := r.filesGone(ctx, noVerdict); err != nil { // they went just before it could start
+			unstarted := res["exit_code"] == nil && !util.Truthy(res["timed_out"])
+			if !util.Truthy(res["passed"]) && (unstarted || r.swept(ctx.Workspace)) {
+				if err := r.filesGone(ctx, noVerdict); err != nil { // they went before it could start, or while it ran
 					return err
 				}
 			}
@@ -1113,8 +1134,8 @@ func (r *Run) stageTeardown() error {
 	ctx := r.Ctx()
 	unrun := "" // why a command did not run after a stop: Docker gave no answer
 	ran := exists(ctx.Workspace)
-	if !ran {
-		r.lost(ctx.Workspace)
+	if r.lost(ctx.Workspace) && ran {
+		r.State["files_gone"] = "for good" // what is in the folder from now on is not the worker's
 	}
 	if ran {
 		// the record of an earlier attempt is replaced only once this one really starts
@@ -1187,7 +1208,12 @@ func (r *Run) stageTeardown() error {
 		}
 		env["product_version_after"] = pv
 	}
-	return r.writeJSON("environment.json", env)
+	if err := r.writeJSON("environment.json", env); err != nil && !util.DiskFull(err) {
+		return err
+	} else if err != nil { // the teardown itself is done and on record
+		r.Log(fmt.Sprintf("[%s] the versions after the run are not on record: %v", r.RunID, err))
+	}
+	return nil
 }
 
 func (r *Run) stageNormalize() error {

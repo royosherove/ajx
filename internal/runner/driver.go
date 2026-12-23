@@ -123,6 +123,9 @@ func (r *Run) cleanupInterrupted(stage string, keepWorkspace bool) error {
 			result = M{"status": "error", "error": pyErrString(err)}
 		}
 		steps[name] = result
+		if name == "teardown" && result["status"] == "error" {
+			r.Log(fmt.Sprintf("[%s] teardown failed: %s", r.RunID, pyMessage(err)))
+		}
 		var serr error
 		if tracked {
 			extra := util.Copy(result)
@@ -199,6 +202,12 @@ func (r *Run) detectInterrupted() error {
 		}
 		r.Log(fmt.Sprintf("[%s] prepare was interrupted; cleaning up the recorded attempt", r.RunID))
 	}
+	if r.Status("teardown") == "running" && util.Get(r.State, "teardown", "status") == "ok" {
+		// Every command had passed; only the mark of its end is missing.
+		if err := r.mark("teardown", "done", nil); err != nil {
+			return err
+		}
+	}
 	if r.Status("execute") == "running" {
 		if err := r.ensureWorkerStopped(); err != nil {
 			return err
@@ -256,8 +265,16 @@ func (r *Run) skip(stage string) bool {
 // is an interruption: the worker is stopped, cleanup runs, and the returned
 // error satisfies util.Interrupted.
 func (r *Run) Go(ctx context.Context, stages []string, keepWorkspace bool) (state M, err error) {
-	if r.done("prepare") && r.Status("execute") == "" && (len(stages) == 0 || util.Contains(stages, "execute")) {
-		if err := r.hasRoom(); err != nil { // before anything is marked: the attempt can still start
+	if r.Status("execute") == "" && !isTerminal(r.Status("prepare")) && (len(stages) == 0 || util.Contains(stages, "prepare")) {
+		// Before anything is marked: a prepare that failed cannot always be repeated. In the folder
+		// above: a run folder that holds something and no state is refused.
+		err := r.roomIn(r.OutDir)
+		util.DropRoom(r.OutDir)
+		if err != nil {
+			return r.State, err
+		}
+	} else if r.done("prepare") && r.Status("execute") == "" && (len(stages) == 0 || util.Contains(stages, "execute")) {
+		if err := r.hasRoom(); err != nil {
 			return r.State, err
 		}
 	}
@@ -403,6 +420,7 @@ func (r *Run) Go(ctx context.Context, stages []string, keepWorkspace bool) (stat
 		wanted = append(wanted, "teardown") // a crash between execute and teardown must still tear down
 	}
 	r.wanted = wanted
+	r.State["wanted"] = anyList(wanted) // saved with the next mark: `ajx status` tells a pause from an end without a word
 	for _, stage := range Stages {
 		if !util.Contains(wanted, stage) || r.skip(stage) {
 			continue
@@ -506,10 +524,17 @@ func (r *Run) begin(stage string) error {
 
 // hasRoom sets disk space aside for the records of the clean-up (util.KeepRoom).
 func (r *Run) hasRoom() error {
-	if util.KeepRoom(r.RunDir, r.hadRoom) != nil {
-		return runtimeErr("not started: the disk that holds %s is full. Make room there, then run the same command again", r.RunDir)
+	if err := r.roomIn(r.RunDir); err != nil {
+		return err
 	}
 	r.hadRoom = true
+	return nil
+}
+
+func (r *Run) roomIn(dir string) error {
+	if util.KeepRoom(dir, r.hadRoom) != nil {
+		return runtimeErr("not started: the disk that holds %s is full. Make room there, then run the same command again", dir)
+	}
 	return nil
 }
 

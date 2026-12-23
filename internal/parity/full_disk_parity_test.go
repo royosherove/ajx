@@ -75,6 +75,32 @@ func TestParityFilesGoneIsNoVerdict(t *testing.T) {
 	})
 }
 
+// TestParityFilesThatComeBackAreJudged: the workspace was away for one run (a disk that was not mounted).
+func TestParityFilesThatComeBackAreJudged(t *testing.T) {
+	both(t, func(t *testing.T, which string) {
+		dir := lostTrial(t, "echo ok > result.txt\n", "test -s result.txt\n")
+		runCLI(t, which, dir, "run", "trial.toml", "--no-synthesis", "--stages", "prepare,execute")
+		ws := filepath.Join(dir, "ws")
+		if err := os.Rename(ws, ws+"-away"); err != nil {
+			t.Fatal(err)
+		}
+		runCLI(t, which, dir, "run", "trial.toml", "--no-synthesis")
+		if err := os.RemoveAll(ws); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Rename(ws+"-away", ws); err != nil {
+			t.Fatal(err)
+		}
+		runCLI(t, which, dir, "run", "trial.toml", "--no-synthesis")
+		if v := readJSON(filepath.Join(dir, attempt, "verify.json")); v["outcome"] != "succeeded" {
+			t.Errorf("verdict: %v", v["outcome"])
+		}
+		if _, err := os.Stat(filepath.Join(dir, attempt, "workspace", "result.txt")); err != nil {
+			t.Error("the result is not in the run folder: ", err)
+		}
+	})
+}
+
 // TestParityWorkerRemovesItsWorkspace: that is the worker's own failure, not a lost folder.
 func TestParityWorkerRemovesItsWorkspace(t *testing.T) {
 	both(t, func(t *testing.T, which string) {
