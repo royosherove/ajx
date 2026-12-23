@@ -308,7 +308,19 @@ func TestHomeDefaultsToTheCoordinatorsHome(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	asks, _ := os.ReadFile(filepath.Join(tmp, "share", "asks.md"))
+	shared, theirs := filepath.Join(tmp, "share", "asks.md"), filepath.Join(tmp, "theirs.md")
+	asks, _ := os.ReadFile(shared)
+	writeFile(t, theirs, "theirs")
+	os.Remove(shared)
+	if err := os.Symlink(theirs, shared); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ExportRun(runDir, filepath.Join(tmp, "share"), ExportOpts{}); err != nil {
+		t.Fatal(err)
+	}
+	if data, _ := os.ReadFile(theirs); string(data) != "theirs" {
+		t.Fatal("an export wrote through a link")
+	}
 	if util.UnmarkPage(string(asks)) != "trial dir ~/ajx/trials/demo and /workspace\n" {
 		t.Fatalf("asks %q", asks)
 	}

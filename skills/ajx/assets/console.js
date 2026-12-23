@@ -1634,8 +1634,8 @@
                                    if (P.typing !== "add:" + path) { pushUndo(); P.typing = "add:" + path; }
                                    const text = input.value, v = text.trim();
                                    if (typedAdd(path)) getP(P.cur, path).pop();
+                                   P.adds[path] = { text, why: v && o.check ? o.check(v) : null };  // before it is in the list itself
                                    if (v) push(P.cur, v);
-                                   P.adds[path] = { text, why: v && o.check ? o.check(v) : null };
                                    if (o.cmd) input.rows = rowsOf(text);
                                    if (settle()) paintAll(); else paintLive();
                                    schedulePreview();

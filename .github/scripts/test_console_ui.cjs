@@ -546,6 +546,7 @@ test("a command field never is a one-line input", () => {
   const source = fs.readFileSync(path.resolve(__dirname, "../../skills/ajx/assets/console.js"), "utf8");
   for (const field of ['inp(`${path}.${i}.run`, { cmd: 1', 'inp(p("run"), { cmd: 1', 'inp("account.identity", { cmd: 1', '{ cmd: 1, label: "Added a command" }'])
     assert.ok(source.includes(field), field);
+  assert.ok(source.indexOf("o.check(v) : null };  // before") < source.indexOf("if (v) push(P.cur, v);"), "a typed name is not compared with itself");
   assert.match(source, /if \(o\.cmd\) o = \{ mono: 1, area: 1,/);
   assert.match(source, /h\(o\.cmd \? "textarea" : "input"/);
 });

@@ -196,6 +196,8 @@ def export_run(run_dir, dest, *, home=None):
     dest.mkdir(parents=True, exist_ok=True)
     for dst, text in outputs:
         target = dest / dst
+        if target.is_symlink():
+            target.unlink()  # the link goes, what it leads to stays as it is
         target.write_text(text, encoding="utf-8")
         os.chmod(target, 0o644)
     return {"files": [dst for dst, _ in outputs], "replacements": counts, "dest": str(dest), "warnings": warnings}

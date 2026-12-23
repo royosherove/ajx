@@ -243,7 +243,13 @@ class ExportRunTest(unittest.TestCase):
             real_home = str(Path.home())
             (run_dir / "asks.md").write_text(f"trial dir {real_home}/ajx/trials/demo and {lay['paths']['workspace']}\n")
             summary = export.export_run(run_dir, Path(tmp) / "share")
-            asks = (Path(tmp) / "share" / "asks.md").read_text()
+            shared = Path(tmp) / "share" / "asks.md"
+            asks = shared.read_text()
+            (Path(tmp) / "theirs.md").write_text("theirs")
+            shared.unlink()
+            shared.symlink_to(Path(tmp) / "theirs.md")
+            export.export_run(run_dir, Path(tmp) / "share")
+            self.assertEqual(((Path(tmp) / "theirs.md").read_text(), shared.is_symlink()), ("theirs", False))
             self.assertEqual(unmark_page(asks), "trial dir ~/ajx/trials/demo and /workspace\n")
             self.assertGreaterEqual(summary["replacements"]["~"], 1)
 
