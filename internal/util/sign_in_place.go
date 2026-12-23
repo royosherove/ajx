@@ -195,10 +195,15 @@ func TrialCommands(sp M) func() (own, removed, made []string) {
 		}
 	}
 	there, began := map[string]bool{}, time.Now().Add(-time.Second) // a disk's clock can be behind
+	signInPlaces.mu.Lock()
 	for _, path := range paths {
 		_, err := os.Lstat(path)
 		there[path] = err == nil
+		if signInPlaces.made[path] { // from now on it can go at any moment, also for an attempt beside this one
+			signInPlaces.ended[path] = true
+		}
 	}
+	signInPlaces.mu.Unlock()
 	return func() (own, removed, made []string) {
 		signInPlaces.mu.Lock()
 		defer signInPlaces.mu.Unlock()
@@ -221,13 +226,10 @@ func TrialCommands(sp M) func() (own, removed, made []string) {
 				own = append(own, path)
 			} else if there[path] && errors.Is(err, fs.ErrNotExist) {
 				removed = append(removed, path)
-				if !personal || signInPlaces.made[path] {
-					delete(signInPlaces.known, path) // it is no reason to refuse later attempts
-				}
-				if signInPlaces.made[path] {
-					delete(signInPlaces.made, path)
-					signInPlaces.ended[path] = true
-				}
+				delete(signInPlaces.known, path) // it is no reason to refuse later attempts
+				delete(signInPlaces.made, path)
+			} else if err == nil {
+				delete(signInPlaces.ended, path)
 			}
 			if signInPlaces.made[path] {
 				made = append(made, path)
@@ -252,7 +254,11 @@ func TrialSignIns(paths, made []string) {
 	signInPlaces.mu.Lock()
 	defer signInPlaces.mu.Unlock()
 	for _, path := range made {
-		signInPlaces.made[path] = true
+		if _, err := os.Lstat(path); err == nil {
+			signInPlaces.made[path] = true
+		} else { // a teardown can have removed it, of this attempt or of another
+			signInPlaces.ended[path] = true
+		}
 	}
 	for _, path := range paths {
 		signInPlaces.trial[path] = true
@@ -475,18 +481,37 @@ func eachFile(dir string, mayOpen bool, visit func(path string, data []byte)) (u
 // UnsureCall begins what TakeCopiesOut says.
 const UnsureCall = "ajx cannot tell whether it is one: "
 
+func inPlaceNow(places []SignInPlace) map[[32]byte]bool {
+	sums := map[[32]byte]bool{}
+	for _, p := range places {
+		if data := SignInContent(p.Path); p.Number == "" && len(data) > 0 {
+			sums[sha256.Sum256(data)] = true
+		}
+	}
+	return sums
+}
+
+// SameAsInPlace: those of paths that hold the same as a sign-in in its place now,
+// and the others: such a one can be the only file.
+func SameAsInPlace(paths []string, places []SignInPlace) (same, others []string) {
+	inPlace := inPlaceNow(places)
+	for _, path := range paths {
+		if data, err := readSignIn(path); err == nil && inPlace[sha256.Sum256(data)] {
+			same = append(same, path)
+		} else {
+			others = append(others, path)
+		}
+	}
+	return same, others
+}
+
 // OtherSignIn is for what an ajx that was killed left: its folders, that would be
 // deleted now. why is not empty when one holds what can be a sign-in and is not the
 // same as one that is in its place: the person can have signed in again meanwhile.
 // copied: their auth.json was a copy of the person's, so it counts in any form.
 // Else an auth plugin can have made it. ours is ajx's own copy, as it made it.
 func OtherSignIn(folders []string, copied bool, ours string, places []SignInPlace) (why string) {
-	inPlace := map[[32]byte]bool{}
-	for _, p := range places {
-		if data := SignInContent(p.Path); p.Number == "" && len(data) > 0 {
-			inPlace[sha256.Sum256(data)] = true
-		}
-	}
+	inPlace := inPlaceNow(places)
 	var all []string
 	for _, folder := range folders {
 		copies, alike, unread := CopiesIn(folder, "", places)

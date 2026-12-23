@@ -110,7 +110,7 @@ class HeldSignInTest(unittest.TestCase):
                     act()
                     self.assertEqual(done(), ([str(self.file)] if own and not personal else [], [str(self.file)] if removed else [],
                                               [str(self.file)] if own and personal else []))
-                    self.assertEqual(held_sign_in.watch({})[1], str(self.file) if removed and personal else "")
+                    self.assertEqual(held_sign_in.watch({})[1], "")
 
     def test_the_setup_makes_the_own_folder_and_the_teardown_removes_it(self):
         shutil.rmtree(self.file.parent)

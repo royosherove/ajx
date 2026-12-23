@@ -156,6 +156,9 @@ def trial_commands(spec):
         except OSError:
             return False
 
+    with _LOCK:
+        _ENDED.update(path for path in paths if path in _MADE)   # from now on it can go at any moment, also for an attempt beside this one
+
     def done():
         own, removed = [], []
         with _LOCK:
@@ -170,11 +173,10 @@ def trial_commands(spec):
                     own.append(path)
                 elif there[path] and not os.path.lexists(path):
                     removed.append(path)
-                    if not personal or path in _MADE:
-                        _KNOWN.pop(path, None)   # it is no reason to refuse later attempts
-                    if path in _MADE:
-                        _MADE.discard(path)
-                        _ENDED.add(path)
+                    _KNOWN.pop(path, None)   # it is no reason to refuse later attempts
+                    _MADE.discard(path)
+                elif os.path.lexists(path):
+                    _ENDED.discard(path)
             return own, removed, [path for path in paths if path in _MADE]
     return done
 
@@ -182,7 +184,8 @@ def trial_commands(spec):
 def trial_sign_ins(paths, made=()):
     """For a later process: what trial_commands returned as own and made."""
     with _LOCK:
-        _MADE.update(made)
+        for path in made:   # gone: a teardown can have removed it, of this attempt or of another
+            (_MADE if os.path.lexists(path) else _ENDED).add(path)
         for path in paths:
             _TRIAL.add(path)
             _KNOWN.pop(path, None)
@@ -352,12 +355,16 @@ def _listed(paths):
     return os.fsencode(leftout.listing(paths)).decode("utf-8", "replace")
 
 
+def _in_place_now(places):
+    return {_sum(data) for data in (content(place.path) for place in places if not place.number) if data}
+
+
 def other_sign_in(folders, places, copied=True, ours=""):
     """For what an ajx that was killed left: its folders, that would be deleted now. Not empty when one holds what can be a
     sign-in and is not the same as one that is in its place: the person can have signed in again meanwhile.
     copied: their auth.json was a copy of the person's, so it counts in any form. Else an auth plugin can have made it.
     ours: ajx's own copy, as it made it."""
-    in_place, found = {_sum(data) for data in (content(place.path) for place in places if not place.number) if data}, []
+    in_place, found = _in_place_now(places), []
     for folder in map(str, folders):
         copies, alike, unread = copies_in(folder, places)
         # What this process saw earlier is not what is there now.
@@ -545,7 +552,7 @@ def hold_left_call(spec, scratch):
         configs, places = [str(folder.path) for folder in left], places_from(recorded.get("places"))   # one for each call that was killed
         copy_of, mark = str(recorded.get("copy_of") or ""), recorded.get("copy_mark")
         ours = [path for path in (os.path.join(config, "auth.json") for config in configs) if mark and mark == file_mark(path) and renewed_since(copy_of, path)]
-        why = away(places) or other_sign_in([*configs, os.path.join(scratch, "config")], places, bool(copy_of), "".join(ours[:1])) \
+        why = away(places) or other_sign_in([*configs, scratch], places, bool(copy_of), "".join(ours[:1])) \
             or take_copies_out(scratch, places, *(content(os.path.join(config, "auth.json")) for config in configs))
         if why:
             hold_call(spec, str(scratch), configs, why)
@@ -737,6 +744,10 @@ class Holder:
         if not workspace or self.copied:
             return [], [], []
         copies, alike, unread = copies_in(workspace, places, copied, fixture=self.spec["task"]["fixture_dir"] or "")
+        if self._sign_ins is None:   # after a kill: a file that the agent moved can hold the same as ajx's own copy
+            in_place = _in_place_now(places)
+            alike += [path for path in copies if _sum(content(path)) not in in_place]
+            copies = [path for path in copies if path not in alike]
         told = set()
         for one in self.state.get("sign_in_copies") or []:   # found by an earlier look: what they hold may be known no more
             path = os.path.join(workspace, str(one.get("path") or "")) if isinstance(one, dict) else ""

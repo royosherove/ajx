@@ -239,6 +239,11 @@ func (r *Run) signInCopies(copied []byte) (found foundInWorkspace, err error) {
 		return found, nil
 	}
 	copies, alike, unread := util.CopiesIn(workspace, util.S(util.Get(r.Spec, "task", "fixture_dir")), places, copied)
+	if r.signIns == nil { // after a kill: a file that the agent moved can hold the same as ajx's own copy
+		var others []string
+		copies, others = util.SameAsInPlace(copies, places)
+		alike = append(alike, others...)
+	}
 	told := map[string]bool{}
 	for _, one := range util.Maps(r.State["sign_in_copies"]) { // found by an earlier look: what they hold may be known no more
 		path := filepath.Join(workspace, util.S(one["path"]))
@@ -452,7 +457,7 @@ func holdLeftCall(sp M, scratch string) bool {
 				ours = path
 			}
 		}
-		why = util.OtherSignIn(append(slices.Clone(configs), filepath.Join(scratch, "config")), util.S(record["copy_of"]) != "", ours, places)
+		why = util.OtherSignIn(append(slices.Clone(configs), scratch), util.S(record["copy_of"]) != "", ours, places)
 	}
 	if why == "" {
 		why = util.TakeCopiesOut(scratch, places, copied...)
