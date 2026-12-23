@@ -5,7 +5,7 @@ import socket
 import time
 from pathlib import Path
 
-from . import inputfiles, runner, util, worker_owner
+from . import inputfiles, older, runner, util, worker_owner
 
 
 def look(run_dir, state):
@@ -27,11 +27,11 @@ def look(run_dir, state):
     worker, left = _worker(run_dir, state) if status("execute") else ("not_started", [])
     cleanup = {"done": "ran", "running": "cut", "interrupted": "cut", "error": "cut"}.get(status("teardown"), "not_run")
     return {"stage": stage, "worker": worker, "left": left, "cleanup": cleanup,
-            "no_retry": stage == "prepare" and bool(state.get("setup_started"))}
+            "older": older.worker(state, run_dir), "no_retry": stage == "prepare" and bool(state.get("setup_started"))}
 
 
 def _worker(run_dir, state):
-    if isinstance(state.get("worker_cleanup"), (dict, type(None))) and util.worker_settled(state):
+    if isinstance(state.get("worker_cleanup"), (dict, type(None))) and util.worker_settled(state) or older.ended(run_dir):
         return worker_owner.HAS_ENDED, []
     record = run_dir / "execute.process.json"
     worker, left = worker_owner.recorded_worker(record), worker_owner.worker_left(record)
@@ -114,7 +114,10 @@ def repair(found, spec, trial, out, run_id, own, refused=False, cli="ajx"):
     """How to finish this attempt, with the command. trial and out are paths; own says that out is the output
     folder the trial file names. `ajx run` only knows that one: anywhere else it would start a new attempt.
     An attempt that the trial spec no longer plans, or that a run would refuse because the trial changed since
-    (refused), can only be cleaned up."""
+    (refused), can only be cleaned up. Beside the worker of an older ajx no command helps before a person has
+    looked for it."""
+    if found["older"]:
+        return "A" + found["older"].removeprefix("a")
     quoted = lambda path: "'" + str(path).replace("'", "'\"'\"'") + "'"  # noqa: E731
     does, again = "Repair it with: ", ""
     if found["no_retry"]:

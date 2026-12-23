@@ -83,6 +83,11 @@ def get(kind, name):
         raise KeyError(f"no {kind} plugin named {name!r}; available: {sorted(_REGISTRY[kind])}") from None
 
 
+def is_builtin(kind, name):
+    _load_builtins()
+    return getattr(_REGISTRY[kind].get(name), "__module__", "").startswith(f"{__package__}.builtin.")
+
+
 def names(kind):
     _load_builtins()
     return sorted(_REGISTRY[kind])
