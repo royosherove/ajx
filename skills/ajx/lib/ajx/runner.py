@@ -3328,6 +3328,10 @@ def run_matrix(spec, only_cells=None, stages=None, keep_workspace=False, log=pri
             run._pages, run._changed = pages, changed
             if recovery and not changed and (problems := run.auth.problems()):
                 run._changed = f"its sign-in is not ready here: {'; '.join(problems)}"
+        if not stages or "execute" in stages:   # said before a worker starts, as in validate and doctor
+            starts = [item for item, run in zip(plan, runs) if run.status("execute") not in TERMINAL]
+            for warning in specmod.runner_warnings(spec, starts):
+                log(f"WARNING {warning}")
         if not recovery:
             contract = cells_contract(spec)   # a cell that is out of the plan today can come back
             before = inputfiles._dict(meta.get("cells_contract"))

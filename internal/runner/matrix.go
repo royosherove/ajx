@@ -364,6 +364,17 @@ func runMatrixLocked(ctx context.Context, sp M, o MatrixOpts) (M, error) {
 			}
 		}
 	}
+	if len(o.Stages) == 0 || util.Contains(o.Stages, "execute") { // said before a worker starts, as in validate and doctor
+		var starts []spec.PlanItem
+		for i, run := range runs {
+			if !isTerminal(run.Status("execute")) {
+				starts = append(starts, plan[i])
+			}
+		}
+		for _, w := range spec.RunnerWarnings(sp, starts) {
+			log("WARNING " + w)
+		}
+	}
 	if !recovery {
 		order := make([]any, len(plan))
 		for i, it := range plan {
