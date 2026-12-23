@@ -1247,9 +1247,21 @@
     // An environment difference brings its own sign-in and starting setup, and another agent its own
     // models, sign-in and effort: those follow from the one thing compared.
     const ABSORBS = { env: ["auth", "config"], cli: ["model", "auth", "effort"] };
-    function wdiffs(m) {
+    const EXTRA_KEYS = ["args", "env", "runner", "shell_startup", "permission_mode", "permission_args"];
+    // A model or effort that never reaches the command of this worker's agent.
+    const unread = (w, k, H = harness) => (H(w.cli).ignores || []).includes(k)
+      && !((w.extra || {}).args || []).some((a) => String(a).includes(`{${k}}`));
+    function wdiffs(m, H = harness) {
       const f = m.workers[0], d = new Set();
-      for (const w of m.workers.slice(1)) for (const [k, , get] of ASPECTS) if (get(f) !== get(w)) d.add(k);
+      // a setting the worker's agent does not take is no difference, nor is a key that ajx does not know
+      const read = (w) => Object.fromEntries(Object.entries(w.extra || {})
+        .filter(([k, v]) => EXTRA_KEYS.includes(k) && !(k === "permission_mode" && v === "bypassPermissions")));
+      const used = (k, get, w) => {
+        const ignores = H(w.cli).ignores;   // null or absent: the agent does not say what it takes
+        if (ignores && k === "extra") return stable(read(w));
+        return unread(w, k, H) || (k === "config" && cannotClean(m, w, H)) ? "" : get(w);
+      };
+      for (const w of m.workers.slice(1)) for (const [k, , get] of ASPECTS) if (used(k, get, f) !== used(k, get, w)) d.add(k);
       for (const [k, gone] of Object.entries(ABSORBS)) if (d.has(k)) for (const g of gone) d.delete(g);
       return [...d];
     }
@@ -1324,12 +1336,20 @@
       I.push(/haiku/i.test(rm || "") || (!rm && rh.models.length)
         ? { id: "rep", st: "warn", t: "The reporter is strong and fixed", w: `The reporter model is ${rm || "the agent's default"}: a stronger model writes a better analysis.`, ...(rh.models.includes("sonnet") ? { fix: "Use sonnet", cost: "A stronger model can cost more for each report it writes.", fn: (x) => { x.reporter.model = "sonnet"; } } : {}), show: "reporter" }
         : { id: "rep", st: "ok", t: "The reporter is strong and fixed", w: `One reporter (${rh.label} · ${rm || "agent default"}) for every worker. Keep it the same between runs you compare.` });
-      if (m.workers.length < 2) {
+      if (m.workers.length === 1 && E > 1 && unread(m.workers[0], "model")) {
+        I.push({ id: "one", st: "warn", t: "Comparisons change one thing at a time", show: "worker-" + m.workers[0].id,
+                 w: "The attempts start the same command: they differ only in model, which their agent does not take. Change one thing." });
+      } else if (m.workers.length < 2) {
         I.push({ id: "one", st: "ok", t: "Comparisons change one thing at a time", w: E > 1 ? "One worker compared across models: only the model differs." : "One worker: nothing to compare. Add a worker or use a recipe to compare." });
       } else {
         const D = wdiffs(m), second = "worker-" + m.workers[1].id;
         if (D.length === 1) I.push({ id: "one", st: "ok", t: "Comparisons change one thing at a time", w: `The workers differ only in ${ASPECT[D[0]]}.` });
-        else if (!D.length) I.push({ id: "one", st: "warn", t: "Comparisons change one thing at a time", w: "The workers are identical, so there is nothing to compare. Change one thing.", show: second });
+        else if (!D.length) {
+          const unused = ASPECTS.filter(([, , get]) => m.workers.some((w) => get(w) !== get(m.workers[0]))).map((a) => a[1]);
+          I.push({ id: "one", st: "warn", t: "Comparisons change one thing at a time", show: second,
+                   w: unused.length ? `The workers start the same command: they differ only in ${unused.join(" and ")}, which their agent does not take. Change one thing.`
+                                    : "The workers are identical, so there is nothing to compare. Change one thing." });
+        }
         else {
           const keep = D.includes("skills") ? "skills" : D.includes("env") ? "env" : D.includes("cli") ? "cli" : D[0];
           I.push({ id: "one", st: "warn", t: "Comparisons change one thing at a time", w: `“${m.workers[0].id}” and the others differ in ${D.map((d) => ASPECT[d]).join(", ")}: you could not tell which one made the difference.`,
@@ -1986,7 +2006,7 @@
           F("Name", renameInput(p("id"), w.id, (v) => m.workers.some((o) => o.id === v), (x, v) => { x.workers[i].id = v; return "worker-" + v; }, "Worker")),
           F("Compare models (one run per model)", chips(p("models"), "add a model to compare", { list, label: "Added a model to compare", check: (v) => (/\s/.test(v) ? "Model names cannot contain spaces." : null) }),
             mods.length ? `${plural(mods.length, "run")} per attempt, one per model; “Model” above is not used.` : "Each model becomes its own result, with everything else the same.", { div: 1 }),
-          hh.effort ? F("Effort", sel(p("effort"), (O().efforts || ["", "low", "medium", "high"]).map((x) => [x, x || "Agent default"]), { label: "Changed the effort" })) : null,
+          hh.effort || w.effort ? F("Effort", sel(p("effort"), (O().efforts || ["", "low", "medium", "high"]).map((x) => [x, x || "Agent default"]), { label: "Changed the effort" })) : null,
           k === "folder" && !hh.clean && !w.profile
             ? F("Starting setup", h("div", { class: "cp-static", text: `Your own setup: ${hh.label} cannot start clean on your machine, so it loads your skills, settings and MCP servers. A fresh profile or a container gives it a fresh home.` }), null, { div: 1 })
             : k === "folder"

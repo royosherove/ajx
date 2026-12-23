@@ -1357,10 +1357,10 @@ def _output(spec, out, runs):
             kind = "changed"
             blocker = ("The environment or agent profiles changed after this output folder was started. "
                        "Use a fresh output folder.")
-        elif meta.get("cells_contract") and runner.contract_changes(specmod.as_today(spec, meta["cells_contract"]), runner.cells_contract(spec)):
+        elif meta.get("cells_contract") and runner.contract_changes(specmod.as_today(spec, runner.saved_contract(meta, out)), runner.cells_contract(spec)):
             kind = "changed"
             blocker = ("These attempts were recorded with other settings ("
-                       + "; ".join(runner.contract_changes(specmod.as_today(spec, meta["cells_contract"]), runner.cells_contract(spec))[:3])
+                       + "; ".join(runner.contract_changes(specmod.as_today(spec, runner.saved_contract(meta, out)), runner.cells_contract(spec))[:3])
                        + "). Run again in a fresh output folder so the results stay comparable.")
         elif "task_inputs" not in meta:
             kind = "changed"
@@ -2241,7 +2241,7 @@ def _contract_guard(trial, text):
         tmp.unlink(missing_ok=True)
     if Path(new_spec["trial"]["output_dir"]) != out:
         return  # a new output folder starts a new set of attempts
-    changed = runner.contract_changes(specmod.as_today(new_spec, meta["cells_contract"]), runner.cells_contract(new_spec))
+    changed = runner.contract_changes(specmod.as_today(new_spec, runner.saved_contract(meta, out)), runner.cells_contract(new_spec))
     if changed:
         raise ConsoleError("not saved: this output folder holds attempts made with the current settings ("
                            + "; ".join(changed[:3]) + "). Change output_dir too, or use Run again in a fresh folder.")
@@ -2410,7 +2410,7 @@ def _folder_lock(trial, new_spec, before_text, text, prompt_bytes):
     prompt_sha = meta.get("task_prompt_sha256") or (current["task"]["prompt_sha256"] if same else None)
     meta = specmod.as_today(new_spec, meta)
     recorded = meta.get("normalized_profiles") or (profiles_of(current) if same else None)
-    contract = meta.get("cells_contract") or (runner.cells_contract(current) if same else None)
+    contract = runner.saved_contract(meta, out) or (runner.cells_contract(current) if same else None)
     found = []
     if prompt_sha and prompt_sha != sha256_bytes(prompt_bytes):
         found.append("the task prompt")

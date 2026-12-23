@@ -7,6 +7,8 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"runtime"
+	"slices"
 	"strings"
 
 	"github.com/royosherove/ajx/internal/plugin"
@@ -238,8 +240,48 @@ func newDeclarative(name string, conf M) plugin.Harness {
 	_, cleanEnv := conf["clean_env"]
 	h.CleanSupported = cleanArgs || cleanEnv
 	h.StripEnv = util.Strings(conf["strip_env"])
+	// A key it has no place for changes nothing in the worker's command.
+	used := util.Compact([]any{conf["execute"], conf["resume"], conf["env"], conf["clean_args"], conf["clean_env"]})
+	h.Takes = []string{}
+	for _, k := range []string{"model", "effort"} {
+		if util.Truthy(conf[k+"_args"]) || strings.Contains(used, "{"+k+"}") {
+			h.Takes = append(h.Takes, k)
+		}
+	}
 	h.Telemetry = "wall clock and stdout only (declarative adapter)"
 	return plugin.Bind(h)
+}
+
+// PromptArgument is what can go wrong with this task text as an argument:
+// kind "option" or "long" and the words, or "".
+// shortcut: only Linux's limit for one argument is known here; macOS counts all
+// arguments together, and a text over that limit fails there when the worker
+// starts.
+func (h *Declarative) PromptArgument(text string, args []string) (kind, problem string) {
+	words := append(slices.Clone(util.Strings(h.Conf["execute"])), args...)
+	for i, arg := range words {
+		if !strings.Contains(arg, "{prompt}") {
+			continue
+		}
+		size := len(strings.ReplaceAll(arg, "{prompt}", text))
+		if runtime.GOOS == "linux" && size > 131071 {
+			return "long", fmt.Sprintf("the task text makes an argument of %d bytes for %s, and Linux takes at most 131071",
+				size, h.BinaryName)
+		}
+		if strings.HasPrefix(arg, "{prompt}") && strings.HasPrefix(text, "-") && !util.Contains(words[:i], "--") {
+			return "option", fmt.Sprintf(`the task text starts with "-" and is passed as an argument, so %s may read it as an option`,
+				h.BinaryName)
+		}
+	}
+	return "", ""
+}
+
+// model is the cell's model where it reaches the command.
+func (h *Declarative) model(ctx *plugin.Ctx) string {
+	if util.Contains(h.Takes, "model") || strings.Contains(strings.Join(cellList(ctx, "args"), " "), "{model}") {
+		return cellStr(ctx, "model")
+	}
+	return ""
 }
 
 func (h *Declarative) values(ctx *plugin.Ctx, prompt, sid string, write bool) map[string]string {
@@ -338,6 +380,11 @@ func (h *Declarative) Execute(ctx *plugin.Ctx) (M, error) {
 	}
 	proc["argv"] = safeArgv(h, ctx, argv, ctx.PromptText)
 	proc["session_id"] = h.findSession(ctx, "execute", pre)
+	if code, ended := util.Num(proc["exit_code"]); ended && code != 0 {
+		if _, problem := h.PromptArgument(ctx.PromptText, cellList(ctx, "args")); problem != "" {
+			proc["argument_problem"] = problem
+		}
+	}
 	return proc, err
 }
 
@@ -361,7 +408,7 @@ func (h *Declarative) Narrate(ctx *plugin.Ctx, prompt string) (M, error) {
 func (h *Declarative) Normalize(ctx *plugin.Ctx, stage string, excludeMessageIDs []string) (M, error) {
 	return plainTelemetry(ctx, stage, M{
 		"session_id": ctx.StageState(stage)["session_id"],
-		"model_ids":  []any{util.OrStr(cellStr(ctx, "model"), "harness default (unrecorded)")},
+		"model_ids":  []any{util.OrStr(h.model(ctx), "harness default (unrecorded)")},
 		"limitations": []any{fmt.Sprintf("%s: declarative adapter; no token or tool-call telemetry",
 			h.Name())},
 	}, stage != "execute"), nil

@@ -301,14 +301,19 @@ func readRun(d string) (runRow, []string, error) {
 	if util.Truthy(outcome) {
 		row.verified = spec.PyStr(row.outcome)
 	}
+	judged := row.outcome
 	if row.outcome == "worker_failed" {
 		row.verified += ": " + row.problem + "; " + envcheck.ChecksProveNothing
+	} else if row.verified != "" && util.Truthy(util.Get(state, "execute", "argument_problem")) {
+		row.verified += ": " + row.problem
+		judged = nil // the worker's problem is said once
 	}
 	if errs := util.Strings(verify["checks_with_auth_errors"]); len(errs) > 0 {
 		row.authErrs = errs
 	}
-	if row.doubt = envcheck.VerdictDoubt(row.outcome, len(row.authErrs), state); row.doubt != "" {
-		row.verified += " (" + row.doubt + ")"
+	row.doubt = envcheck.VerdictDoubt(row.outcome, len(row.authErrs), state)
+	if beside := envcheck.VerdictDoubt(judged, len(row.authErrs), state); beside != "" {
+		row.verified += " (" + beside + ")"
 	}
 	return row, cleanup, nil
 }
