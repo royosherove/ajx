@@ -993,8 +993,10 @@ class ProcessIdentityTest(DemoCase):
             for place in (None, {"run_dir": "/elsewhere"}):   # the second: a later ajx looked at the copy
                 write_json(run / "state.json", {**state, "place": place})
                 for sure in (None, "gone-r1 2025-01-01T00:00:00.000Z"):   # a yes to an earlier worker of that name
-                    with self.assertRaisesRegex(console.Conflict, "the worker of gone-r1 and"):
+                    with self.assertRaisesRegex(console.Conflict, "the worker of gone-r1,"):
                         console.stop(self.trial, "user", sure=sure)
+            with self.assertRaisesRegex(console.Conflict, "the worker of gone-r1"):   # the cleanup button
+                console.run_stages(self.trial, "user", "gone-r1", console.STOP_STAGES)
             self.assertEqual(stopped, [])
             console.stop(self.trial, "user", sure=f"gone-r1 {at}")
         self.assertEqual(len(stopped), 1)

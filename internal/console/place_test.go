@@ -141,7 +141,7 @@ func TestAStopAsksWhenTheRunMayBelongToAnotherFolder(t *testing.T) {
 	record(d.trial, "console", "job_finished", M{"job_n": last(entries, "job_started")["n"]})
 	asks("the lock of an older ajx", pid, nil)
 	asks("a yes to another run", pid, "1")
-	if said := util.S(util.Map(d.snap()["process"])["unplaced"]); !strings.Contains(said, "process "+pid) {
+	if said := util.S(util.Map(d.snap()["process"])["unplaced"]); !strings.Contains(said, "process "+pid) || !strings.Contains(said, "They name the trial file "+d.trial+".") {
 		t.Fatalf("the page does not say it: %q", said)
 	}
 	if _, err := stopRun(d.trial, "user", nil, pid); err != nil {
@@ -171,6 +171,9 @@ func TestAStopAsksWhenTheRunMayBelongToAnotherFolder(t *testing.T) {
 		if asks("a yes to an earlier worker", "gone-r1 "+at, "gone-r1 2025-01-01T00:00:00.000Z"); len(stopped) > 0 {
 			t.Fatal(stopped)
 		}
+	}
+	if _, err := runStages(d.trial, "user", "gone-r1", stopStages, nil, nil); !isConflict(err) || !strings.Contains(err.Error(), "the worker of gone-r1") {
+		t.Fatal("the cleanup button does not ask:", err)
 	}
 	if _, err := stopRun(d.trial, "user", nil, "gone-r1 "+at); err != nil || len(stopped) != 1 {
 		t.Fatal(err, stopped)

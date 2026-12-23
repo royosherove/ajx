@@ -274,9 +274,9 @@ not copied, so they are not part of the plan and do not count toward its limit o
   an attempt stopped during setup never runs its worker. When the ajx of a run was killed, its worker
   can go on with no time limit: the Live tab says so and offers **Stop it and clean up**, which ends the
   worker, runs task cleanup and archives the evidence, with no model call.
-  A run of an older ajx (1.2.3 and before) has no record of its folder, and a copy of a folder (`cp -r`) holds the same
-  records. The Live tab then says that the run may belong to another folder, and Stop and Restart ask once more before
-  they end it.
+  A run of an older ajx (1.2.3 and before) has no proof of its folder, and a copy of a folder (`cp -r`) holds the same
+  records. The Live tab then says that the run may belong to another folder and which trial file its records name. Stop,
+  Restart and the cleanup buttons ask once more before they end it.
 - **Restart.** While a run is in progress, **Restart** stops it the same way, waits for the
   cleanup, then runs again here or in a fresh folder. Until the new attempt begins, **Do not start a new
   attempt** on the Live tab takes the restart back: the old run still ends and cleans up, and nothing new

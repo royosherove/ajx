@@ -358,7 +358,7 @@ func (a *app) route(method, path string, body M, raw []byte) (int, any, error) {
 		time.AfterFunc(300*time.Millisecond, a.shutdown)
 		return 200, M{"ok": true, "reopen": "ajx console open " + ShortTrial(t), "dropped": ownStart(entries)}, nil
 	case "/api/stages":
-		entry, err := runStages(t, "user", body["run"], body["stages"], a.watch)
+		entry, err := runStages(t, "user", body["run"], body["stages"], a.watch, body["unplaced_ok"])
 		return 200, M{"ok": true, "entry": entry}, err
 	case "/api/report":
 		entry, err := rebuildReports(t, "user", a.watch)

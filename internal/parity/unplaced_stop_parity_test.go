@@ -101,7 +101,7 @@ func TestParityAStopInACopyAsksAboutARunOfAnOlderAjx(t *testing.T) {
 					t.Errorf("%s, %s %s: %d %v; the page says %q", impl, filepath.Base(folder), path, code, answer, shown)
 				}
 			}
-			if text := strings.ReplaceAll(shown, pid, "N"); said[filepath.Base(folder)] == "" {
+			if text := strings.NewReplacer("process "+pid, "process N", base, "BASE").Replace(shown); said[filepath.Base(folder)] == "" {
 				said[filepath.Base(folder)] = text
 			} else if said[filepath.Base(folder)] != text {
 				t.Errorf("the CLIs say %q and %q", said[filepath.Base(folder)], text)

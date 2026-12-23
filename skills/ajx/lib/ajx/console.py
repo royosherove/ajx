@@ -2593,13 +2593,16 @@ class _Restart:
         return True
 
 
-def _unplaced(run, what):
-    """What a person has to hear before a stop ends a run, or a left worker, whose records do not say which folder
-    it belongs to: an older ajx made them, and in a copy (`cp -r`) of its folder they are the same. Which of the two
-    folders this is cannot be told, so it is asked and not guessed. `run`: what the answer is for."""
-    return {"run": run, "text": f"An older ajx started {what} and did not write down for which folder. If this folder is a copy of "
-                                "another one, made while the run went on, the run belongs to that folder, and a stop here ends it "
-                                "there. If this folder is no copy, the run is its own."}
+def _unplaced(out, run, what):
+    """What a person has to hear before a stop ends a run, or a left worker, whose records do not prove which folder
+    it belongs to: an older ajx made them, and in a copy (`cp -r`) of its folder they are the same. They name the trial
+    file by its path, which a renamed folder lost and a copy in its place has: it is told, and the person decides.
+    `run`: what the answer is for."""
+    named = (read_json(Path(out) / "matrix-plan.json", None) or {}).get("trial_file")
+    named = f"They name the trial file {named}. " if named else ""
+    return {"run": run, "text": f"An older ajx started {what}, and its records do not prove which folder it belongs to. {named}"
+                                "If this folder is a copy of another one, made while the run went on, the run belongs to that "
+                                "folder, and a stop here can end it there. If this folder is no copy, the run is its own."}
 
 
 def _unplaced_job(trial, out, job):
@@ -2609,7 +2612,7 @@ def _unplaced_job(trial, out, job):
     lock = _lock(out, specmod.output_name(trial, _output_name(trial))) or {}   # not that of a copy; the second lock names its folder in output
     if lock.get("pid") == job["pid"] and (isinstance(lock.get("place"), dict) or lock.get("output")):
         return None
-    return _unplaced(str(job["pid"]), f"this run (process {job['pid']})")
+    return _unplaced(out, str(job["pid"]), f"this run (process {job['pid']})")
 
 
 def _ask_unplaced(ask, sure):
@@ -2618,6 +2621,19 @@ def _ask_unplaced(ask, sure):
         asked = Conflict("Nothing was stopped. " + ask["text"])
         asked.extra = {"unplaced": ask}
         raise asked
+
+
+def _ask_left(runs, rids, sure):
+    """_ask_unplaced for the workers that a killed ajx left in these attempts."""
+    asked, workers = [], []
+    for rid in rids:
+        state = _run_state(runs / rid)
+        place = state.get("place")
+        if place != "here" and not (isinstance(place, dict) and place.get("ino")):
+            asked.append(rid)
+            workers.append(f"{rid} {(state.get('execute') or {}).get('started_at')}")   # a later one has the same id
+    if asked:
+        _ask_unplaced(_unplaced(runs.parent, ", ".join(workers), f"the worker of {', '.join(asked)}"), sure)
 
 
 def stop(trial, actor, on_launch=None, sure=None):
@@ -2661,18 +2677,14 @@ def _stop_left(trial, actor, spec, entries, on_launch, sure=None):
     if ready.get("status") == "checking" or _pending_start(entries, ready):
         raise Conflict("a start is being checked; stop the run when it runs")
     runs = output_dir(trial, spec) / "runs"
-    states = {d.name: _run_state(d) for d in sorted(runs.iterdir()) if d.is_dir()} if runs.is_dir() else {}
-    lefts = {rid: abandoned.look(runs / rid, state) for rid, state in states.items()}
+    lefts = {d.name: abandoned.look(d, _run_state(d)) for d in sorted(runs.iterdir()) if d.is_dir()} if runs.is_dir() else {}
     lefts = {rid: left for rid, left in lefts.items() if abandoned.may_run(left)}
     # of an older ajx's worker there is no proof which process it is
     problems = {rid: f"{rid}: {left['older']}" for rid, left in lefts.items() if left["older"]}
     ids = [rid for rid in lefts if rid not in problems]
     if not lefts:
         raise ConsoleError("no run is in progress")
-    placed = lambda place: place == "here" or isinstance(place, dict) and place.get("ino")  # noqa: E731
-    asked = [rid for rid in ids if not placed(states[rid].get("place"))]
-    workers = ", ".join(f"{rid} {(states[rid].get('execute') or {}).get('started_at')}" for rid in asked)   # a later one has the same id
-    _ask_unplaced(_unplaced(workers, f"the worker of {', '.join(asked)}") if asked else None, sure)
+    _ask_left(runs, ids, sure)
     named = [rid for rid in ids if spec and _cell_for_run(spec, rid)]
     unnamed = [rid for rid in ids if rid not in named]
 
@@ -2703,7 +2715,7 @@ def _stop_left(trial, actor, spec, entries, on_launch, sure=None):
     return answer
 
 
-def run_stages(trial, actor, run_id, stages, on_launch=None):
+def run_stages(trial, actor, run_id, stages, on_launch=None, sure=None):
     trial = trial_file(trial)
     if stages not in STAGE_SETS:
         raise ConsoleError(f"unsupported stage set {stages!r}")
@@ -2711,6 +2723,8 @@ def run_stages(trial, actor, run_id, stages, on_launch=None):
     out = output_dir(trial, spec)
     if not re.fullmatch(r"[a-z0-9][a-z0-9._-]*-r\d+", str(run_id)) or not (out / "runs" / run_id / "state.json").is_file():
         raise ConsoleError(f"run {run_id!r} not found")
+    if abandoned.may_run(abandoned.look(out / "runs" / run_id, _run_state(out / "runs" / run_id))):   # it would end the worker
+        _ask_left(out / "runs", [run_id], sure)
     # One attempt only: its siblings in the cell keep their files, and no model call or cleanup command is repeated for them.
     proc, entry = launch(trial, "stages", ["run", str(trial), "--runs", run_id, "--stages", stages], actor,
                          run=run_id, stages=stages)
@@ -3346,7 +3360,8 @@ def _handler(app):
                 threading.Timer(0.3, app.shutdown).start()
                 return 200, {"ok": True, "reopen": f"{CLI} console open {short_trial(t)}", "dropped": _own_start(entries)}
             if path == "/api/stages":
-                return 200, {"ok": True, "entry": run_stages(t, "user", body.get("run"), body.get("stages"), app.watch)}
+                return 200, {"ok": True, "entry": run_stages(t, "user", body.get("run"), body.get("stages"), app.watch,
+                                                               body.get("unplaced_ok"))}
             if path == "/api/report":
                 return 200, {"ok": True, "entry": rebuild_reports(t, "user", app.watch)}
             if path == "/api/export":

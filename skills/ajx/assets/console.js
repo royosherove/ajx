@@ -149,7 +149,7 @@
     let ask = null;
     const res = await act(path, body, okMsg, (e) => Boolean(ask = e.data && e.data.unplaced));
     if (!ask) return res;
-    if (confirm(`${ask.text}\n\nStop it anyway?`)) return actStop(path, { ...body, unplaced_ok: ask.run }, okMsg);
+    if (confirm(`${ask.text}\n\n${path === "/api/restart" ? "Stop it anyway, then start a new attempt?" : "Stop it anyway?"}`)) return actStop(path, { ...body, unplaced_ok: ask.run }, okMsg);
     toast("Nothing was stopped.");
     return null;
   }
@@ -2861,7 +2861,7 @@
   function recoveryBox(s, r, x) {
     return h("div", { class: "warnbox" }, x.why, " ",
       h("button", { disabled: ACTIVE.includes(s.process.state) ? true : null,
-                    onclick: () => { if (x.stages !== "extract,measure,render" || confirm(x.confirm || "This calls the reporter model again. Continue?")) act("/api/stages", { run: r.id, stages: x.stages }, `${x.label}\u2026`); } }, x.label),
+                    onclick: () => { if (x.stages !== "extract,measure,render" || confirm(x.confirm || "This calls the reporter model again. Continue?")) actStop("/api/stages", { run: r.id, stages: x.stages }, `${x.label}\u2026`); } }, x.label),
       x.command ? h("div", { class: "cmd", text: `runs: ${x.command}` }) : null);  // an older server names no command
   }
 

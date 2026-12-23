@@ -395,13 +395,34 @@ func againInner(trial string, o AgainOpts, plan *string) (*exec.Cmd, M, error) {
 func Stop(trial, actor string) (M, error) { return stopRun(trial, actor, nil, nil) }
 
 // unplaced is what a person has to hear before a stop ends a run, or a left
-// worker, whose records do not say which folder it belongs to: an older ajx made
-// them, and in a copy (`cp -r`) of its folder they are the same. Which of the two
-// folders this is cannot be told, so it is asked and not guessed. run: what the
-// answer is for.
-func unplaced(run, what string) M {
-	return M{"run": run, "text": "An older ajx started " + what + " and did not write down for which folder. If this folder is a copy of another one, " +
-		"made while the run went on, the run belongs to that folder, and a stop here ends it there. If this folder is no copy, the run is its own."}
+// worker, whose records do not prove which folder it belongs to: an older ajx made
+// them, and in a copy (`cp -r`) of its folder they are the same. They name the trial
+// file by its path, which a renamed folder lost and a copy in its place has: it is
+// told, and the person decides. run: what the answer is for.
+func unplaced(out, run, what string) M {
+	named := util.S(readMap(filepath.Join(out, "matrix-plan.json"))["trial_file"])
+	if named != "" {
+		named = "They name the trial file " + named + ". "
+	}
+	return M{"run": run, "text": "An older ajx started " + what + ", and its records do not prove which folder it belongs to. " + named +
+		"If this folder is a copy of another one, made while the run went on, the run belongs to that folder, and a stop here can end it there. " +
+		"If this folder is no copy, the run is its own."}
+}
+
+// askLeft is askUnplaced for the workers that a killed ajx left in these attempts.
+func askLeft(out string, rids []string, sure any) error {
+	var asked, workers []string
+	for _, rid := range rids {
+		state := readMap(filepath.Join(out, "runs", rid, "state.json"))
+		if state["place"] != "here" && util.S(util.Get(state, "place", "ino")) == "" {
+			asked = append(asked, rid)
+			workers = append(workers, rid+" "+util.S(util.Get(state, "execute", "started_at"))) // a later one has the same id
+		}
+	}
+	if len(asked) == 0 {
+		return nil
+	}
+	return askUnplaced(unplaced(out, strings.Join(workers, ", "), "the worker of "+strings.Join(asked, ", ")), sure)
 }
 
 // unplacedJob is unplaced for the job of activeJob; nil: its folder is known.
@@ -414,7 +435,7 @@ func unplacedJob(trial, out string, job M) M {
 	if holder, ok := intOf(lock["pid"]); ok && holder == pid && (util.Map(lock["place"]) != nil || util.S(lock["output"]) != "") {
 		return nil
 	}
-	return unplaced(strconv.Itoa(pid), "this run (process "+strconv.Itoa(pid)+")")
+	return unplaced(out, strconv.Itoa(pid), "this run (process "+strconv.Itoa(pid)+")")
 }
 
 // askUnplaced refuses a stop until the person was told: sure is the run they said yes to.
@@ -480,11 +501,10 @@ func stopLeft(trial, actor string, sp M, entries []M, launched onLaunch, sure an
 		return nil, Conflict("a start is being checked; stop the run when it runs")
 	}
 	out := outputDir(trial, sp)
-	var named, unnamed, failed, asked, workers []string
+	var named, unnamed, failed, ids []string
 	for _, rid := range runDirs(out) {
 		d := filepath.Join(out, "runs", rid)
-		state := readMap(filepath.Join(d, "state.json"))
-		left := runner.AbandonedAttempt(d, state)
+		left := runner.AbandonedAttempt(d, readMap(filepath.Join(d, "state.json")))
 		if !left.MayRun() {
 			continue
 		}
@@ -492,10 +512,7 @@ func stopLeft(trial, actor string, sp M, entries []M, launched onLaunch, sure an
 			failed = append(failed, rid+": "+left.Older)
 			continue
 		}
-		if state["place"] != "here" && util.S(util.Get(state, "place", "ino")) == "" {
-			asked = append(asked, rid)
-			workers = append(workers, rid+" "+util.S(util.Get(state, "execute", "started_at"))) // a later one has the same id
-		}
+		ids = append(ids, rid)
 		if cellForRun(sp, rid) != nil {
 			named = append(named, rid)
 		} else {
@@ -505,10 +522,8 @@ func stopLeft(trial, actor string, sp M, entries []M, launched onLaunch, sure an
 	if len(named)+len(unnamed)+len(failed) == 0 {
 		return nil, Errorf("no run is in progress")
 	}
-	if len(asked) > 0 {
-		if err := askUnplaced(unplaced(strings.Join(workers, ", "), "the worker of "+strings.Join(asked, ", ")), sure); err != nil {
-			return nil, err
-		}
+	if err := askLeft(out, ids, sure); err != nil {
+		return nil, err
 	}
 	answer := M{"stopped": util.List(unnamed)}
 	var wg sync.WaitGroup
@@ -553,7 +568,7 @@ func stopLeft(trial, actor string, sp M, entries []M, launched onLaunch, sure an
 
 var runIDRe = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]*-r[0-9]+$`)
 
-func runStages(trial, actor string, runID, stageSet any, launched onLaunch) (M, error) {
+func runStages(trial, actor string, runID, stageSet any, launched onLaunch, sure any) (M, error) {
 	trial, err := TrialFile(trial)
 	if err != nil {
 		return nil, err
@@ -570,6 +585,12 @@ func runStages(trial, actor string, runID, stageSet any, launched onLaunch) (M, 
 	rid := pstr(runID)
 	if _, isS := runID.(string); !isS || !runIDRe.MatchString(rid) || !isFile(filepath.Join(out, "runs", rid, "state.json")) {
 		return nil, Errorf("run %s not found", pyRepr(runID))
+	}
+	d := filepath.Join(out, "runs", rid)
+	if left := runner.AbandonedAttempt(d, readMap(filepath.Join(d, "state.json"))); left.MayRun() { // it would end the worker
+		if err := askLeft(out, []string{rid}, sure); err != nil {
+			return nil, err
+		}
 	}
 	// One attempt only: its siblings in the cell keep their files, and no model call or cleanup command is repeated for them.
 	cmd, entry, err := launch(trial, "stages", []string{"run", trial, "--runs", rid, "--stages", set}, actor,
