@@ -185,7 +185,7 @@ func (s *Session) Abort(graceSeconds int, rerun string, settle func(out string) 
 	write := func(running, cleanup []string) {
 		list := append([]any{}, before...)
 		list = append(list, reason("interrupted", SevInconclusive, fmt.Sprintf("cancelled; ajx ci had not finished %ds after the signal, so it ended what still ran and did not wait for more. "+
-			"To go on with this evaluation, unfinished cleanup first: `%s`", graceSeconds, rerun), nil))
+			"To go on with this evaluation: `%s`", graceSeconds, rerun), nil))
 		for _, text := range running {
 			list = append(list, reason("still_running", SevInconclusive, text, nil))
 		}

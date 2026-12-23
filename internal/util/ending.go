@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"os/exec"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -77,6 +78,7 @@ func EndNow() (wait func(limit time.Duration) []string) {
 	ending.mu.Unlock()
 	for _, l := range groups {
 		l.signal(syscall.SIGKILL)
+		l.killSession()
 	}
 	for path, answer := range left {
 		go func() { answer <- workerLeft(path, StopRecordedProcess(path)) }()
@@ -84,18 +86,13 @@ func EndNow() (wait func(limit time.Duration) []string) {
 	return func(limit time.Duration) (said []string) {
 		until := time.Now().Add(limit)
 		for _, l := range groups {
-			runs := func() bool {
-				if !l.alive() {
-					return false
-				}
-				active, err := ProcessGroupActive(l.pid) // an ended child that nobody collected keeps the group
-				return active || err != nil
-			}
-			for runs() && time.Now().Before(until) {
+			left := l.killSession()
+			for len(left) > 0 && time.Now().Before(until) {
 				time.Sleep(10 * time.Millisecond)
+				left = l.killSession()
 			}
-			if runs() {
-				said = append(said, fmt.Sprintf("a command may still run: end it with `kill -9 -%d`", l.pid))
+			if len(left) > 0 {
+				said = append(said, "a command may still run: end it with `kill -9 "+strings.Join(left, " ")+"`")
 			}
 		}
 		for path, answer := range left {
@@ -111,6 +108,37 @@ func EndNow() (wait func(limit time.Duration) []string) {
 		}
 		return said
 	}
+}
+
+// killSession sends KILL to what still runs in the session that the command
+// leads: a `timeout` in it or a job of `set -m` has a process group of its own.
+// It gives their numbers. The session's number belongs to nobody else as long
+// as it has a member; once it was seen empty it is left alone.
+func (l *Leftover) killSession() (left []string) {
+	l.mu.Lock()
+	over := l.over
+	l.mu.Unlock()
+	if over || l.pid <= 1 {
+		return nil
+	}
+	rows, err := procTable()
+	if err != nil && runtime.GOOS != "linux" { // ps would show another pid namespace
+		rows, err = psTable()
+	}
+	if err != nil {
+		if l.alive() {
+			l.signal(syscall.SIGKILL)
+			return []string{"-" + strconv.Itoa(l.pid)}
+		}
+		return nil
+	}
+	for _, r := range rows {
+		if r.pid > 1 && !r.ended() && sessionOf(r.pid) == l.pid {
+			_ = syscall.Kill(r.pid, syscall.SIGKILL)
+			left = append(left, strconv.Itoa(r.pid))
+		}
+	}
+	return left
 }
 
 // workerLeft says what may still run of the worker with this record; "" for nothing.

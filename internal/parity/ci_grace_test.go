@@ -85,6 +85,7 @@ func TestParityCIGraceLeavesNothingRunning(t *testing.T) {
 	for _, c := range []struct{ name, teardown, grace string }{
 		{"grace 0", `echo ran >> "$HERE/cleaned"`, "0"},
 		{"grace 3 ends in the teardown", `test -e "$HERE/teardown" || { trap "" TERM INT HUP; echo $$ > "$HERE/teardown"; while :; do sleep 0.2; done; }; echo ran >> "$HERE/cleaned"`, "3"},
+		{"grace 3 ends in a teardown with a process group of its own", `test -e "$HERE/teardown" || { set -m; sh -c 'trap "" TERM INT HUP; echo $$ > "$HERE/teardown"; while :; do sleep 0.2; done' & wait; }; echo ran >> "$HERE/cleaned"`, "3"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			at, environ := graceTrial(t, deaf, c.teardown)

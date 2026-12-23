@@ -985,14 +985,13 @@ func (r *Run) teardownSettled() bool {
 	}
 	saved, err := ReadJSON(filepath.Join(r.RunDir, "teardown.json"), nil)
 	ran, commands := util.Maps(saved), util.Maps(r.Spec["teardown"])
-	// Records of commands that the trial no longer has come first (owedTeardown).
-	if err != nil || len(ran) < len(commands) {
+	if err != nil {
 		return false
 	}
-	ran = ran[len(ran)-len(commands):]
 	inside := len(commands) == 0
-	for i, cmd := range commands {
-		if ran[i]["cmd"] != cmd["run"] || ran[i]["location"] != cmd["location"] || !util.Truthy(cmd["allow_auth_errors"]) &&
+	for _, cmd := range commands { // the record can also hold commands that the trial no longer has
+		i := slices.IndexFunc(ran, func(rec M) bool { return rec["cmd"] == cmd["run"] && rec["location"] == cmd["location"] })
+		if i < 0 || !util.Truthy(cmd["allow_auth_errors"]) &&
 			len(envcheck.AuthErrorLines(util.S(ran[i]["stdout"]), util.S(ran[i]["stderr"]))) > 0 {
 			return false
 		}

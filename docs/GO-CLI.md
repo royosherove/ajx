@@ -488,7 +488,8 @@ evaluation takes the output folder: `ajx status "$AJX_RESULTS_DIR"`.
 `--timeout-grace` bounds the cleanup, not the stop of the agent. When it ends,
 with `0` at once:
 
-- a command that still runs, a `[[teardown]]` too, is killed with its process group;
+- a command that still runs, a `[[teardown]]` too, is killed with everything in its session, a child of `timeout` too. A program
+  that moved to a session of its own (`setsid`, a daemon) is not seen;
 - the agent is ended as at any stop: `TERM`, then `KILL` after a second. `ajx ci`
   writes its result first and then waits until the agent has ended, 6 seconds at
   most. An agent that obeys `TERM` ends in a moment;
