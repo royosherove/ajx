@@ -118,7 +118,11 @@ def other_trial(out, meta, spec):
     """The trial folder that uses this output folder already, when it is another one that is still there; else "".
     A trial that was moved, or copied together with its reports, is no other trial."""
     before = str(meta.get("trial_file") or "")
-    if not before or meta.get("output_dir") != str(out) or not os.path.exists(before):
+    # an older ajx did not record the folder, but the attempts know where they were archived
+    here = (meta["output_dir"] == str(out) if meta.get("output_dir") else
+            any(str(path).startswith(f"{out}{os.sep}") for _, _, state in inputfiles._attempts(out)
+                for path in inputfiles._dict(state.get("archived")).values()))
+    if not before or not here or not os.path.exists(before):
         return ""
     folder = os.path.dirname(before)
     return "" if specmod._same_file(folder, os.path.dirname(spec["path"])) else folder
@@ -159,7 +163,7 @@ def cells_contract(spec):
     return {
         "cells": {c["id"]: {k: c.get(k) for k in inputfiles.CONTRACT_KEYS} | {"env": sorted(c.get("env") or {})}
                   | {k: c.get(k) or None for k in ("permission_mode", "permission_args")} for c in spec["cells"]},
-        "trial": {"id": trial.get("id"), "product": trial.get("product"), "product_version_cmd": trial.get("product_version_cmd") or None},
+        "trial": {"id": trial.get("id"), "product": trial.get("product")},
         "reporter": {k: spec["reporter"].get(k) for k in ("harness", "model", "effort", "auth")},
         "limits": {k: trial.get(k) for k in ("timeout_seconds", "narrate_timeout_seconds", "max_budget_usd", "cache",
                                              "shell_startup")},
@@ -193,9 +197,7 @@ def contract_changes(saved, current):
         out += [f"cell {cid} {k}: {before.get(k)!r} -> {after.get(k)!r}" for k in before if before.get(k) != after.get(k)]
     for part in ("reporter", "limits", "trial"):
         before, after = saved.get(part) or {}, current.get(part) or {}
-        # Without its command the version is not known any more: refuse_version says so, and the run goes on.
-        out += [f"{part} {k}: {before.get(k)!r} -> {after.get(k)!r}" for k in before if before.get(k) != after.get(k)
-                and not (k == "product_version_cmd" and after.get(k) is None)]
+        out += [f"{part} {k}: {before.get(k)!r} -> {after.get(k)!r}" for k in before if before.get(k) != after.get(k)]
     return out
 
 
@@ -269,6 +271,7 @@ def refuse_version(spec, log):
     def doubt(why, run_id):
         unsure.setdefault(why, []).append(run_id)
 
+    moved = {was["after"] for attempts in recorded.values() for was in attempts.values() if was["after"] != was["before"]}
     for cell in spec["cells"]:
         for rid, was in recorded.get(cell["id"], {}).items():
             before, after, outside = was["before"], was["after"], was["outside"]
@@ -281,12 +284,15 @@ def refuse_version(spec, log):
                 doubt(f"product_version_cmd gives no version here: {today}", rid)
             elif isinstance(outside, str) and outside != before:
                 doubt("the command prints something else outside an attempt (it may read what the setup makes)", rid)
-            elif today in (before, after if isinstance(outside, str) else None):   # after: the worker installed it
+            elif today == before:
                 continue
             elif not isinstance(outside, str):
                 doubt(f"it was {before!r} then, product_version_cmd prints {today!r} now, and what was recorded is not enough to compare them (an older ajx)", rid)
-            elif isinstance(after, str) and after != before:
-                doubt("it printed two versions while they ran", rid)
+            elif today in moved:
+                doubt(f"it changed from {before!r} to {today!r} while an attempt ran, by the worker or by someone else", rid)
+            elif after != before:
+                doubt(f"it was {before!r} before the worker and is {today!r} now, and what it was after the worker is "
+                      + (f"{after!r}" if isinstance(after, str) else "not known"), rid)
             elif ask(cell, again=True) != today:
                 doubt("product_version_cmd prints something new each time", rid)
             else:
@@ -2125,8 +2131,6 @@ def run_matrix(spec, only_cells=None, stages=None, keep_workspace=False, log=pri
             contract = cells_contract(spec)   # a cell that is out of the plan today can come back
             before = inputfiles._dict(meta.get("cells_contract"))
             contract["cells"] = {**inputfiles._dict(before.get("cells")), **contract["cells"]}
-            if not contract["trial"]["product_version_cmd"]:   # so can the command
-                contract["trial"]["product_version_cmd"] = inputfiles._dict(before.get("trial")).get("product_version_cmd")
             meta.update({
                 "trial_id": spec["trial"]["id"], "product": spec["trial"]["product"], "trial_file": spec["path"],
                 "output_dir": str(out),

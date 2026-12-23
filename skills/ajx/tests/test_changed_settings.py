@@ -135,14 +135,17 @@ class ChangedSettingsTest(unittest.TestCase):
         self.assertEqual(self.said(), [])
         version.write_text("tool 2.0\n")
         self.assertIn("demo-r1: 'tool 1.0' -> 'tool 2.0'", self.refused("another version of the product"))
+        for path in self.out.rglob("*.json"):   # a token can be typed into the command
+            self.assertNotIn(f"cat {version}", path.read_text(), path)
         # a cleanup asked for after the upgrade does not make the attempt one of the new version
         test_rerun_inputs.RerunInputsTest.run_matrix(self, stages=["teardown"])
         self.refused("demo-r1: 'tool 1.0' -> 'tool 2.0'")
         env = self.out / "runs" / "demo-r1" / "environment.json"
         record = json.loads(env.read_text())
         self.assertEqual(record["product_version_after"], "tool 1.0")
-        for change, words in (({"after": "tool 2.0"}, None),   # the worker installed it
-                              ({"after": "tool 1.5"}, "it printed two versions while they ran"),
+        for change, words in (({"after": "tool 2.0"}, "it changed from 'tool 1.0' to 'tool 2.0' while an attempt ran"),
+                              ({"after": "tool 1.5"}, "what it was after the worker is 'tool 1.5'"),
+                              ({"after": None}, "what it was after the worker is not known"),   # cut before it was asked
                               ({"outside": "tool 0.9"}, "the command prints something else outside an attempt"),
                               ({"outside": None}, "it was 'tool 1.0' then, product_version_cmd prints 'tool 2.0' now"),
                               ({"outside": None, "after": "tool 2.0"}, "it was 'tool 1.0' then"),   # an older ajx's cleanup
@@ -150,8 +153,8 @@ class ChangedSettingsTest(unittest.TestCase):
             with self.subTest(change):
                 env.write_text(json.dumps({**record, **{f"product_version_{k}": v for k, v in change.items()}}))
                 said = self.said()
-                self.assertEqual(len(said), 1 if words else 0, said)
-                self.assertIn(words or "", "".join(said))
+                self.assertEqual(len(said), 1, said)
+                self.assertIn(words, said[0])
         # a command that reads what the setup makes: a rerun with nothing changed goes on, and says it
         shutil.rmtree(self.out)
         original = self.trial.read_text()

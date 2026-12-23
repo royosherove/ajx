@@ -68,7 +68,7 @@ func TestParityChangedSettings(t *testing.T) {
 			{"[auth.gw] type of demo (changed)", "[auth.gw]\ntype = \"env\"", "[auth.gw]\ntype = \"inherit\""},
 			{"trial id: 't' -> 't2'", "id = \"t\"", "id = \"t2\""},
 			{"trial product: 'orders-cli' -> 'orders 2'", "product = \"orders-cli\"", "product = \"orders 2\""},
-			{"trial product_version_cmd: ", "product_version_cmd = \"cat ", "product_version_cmd = \"cat  "},
+			{"product_version_cmd of demo (changed)", "product_version_cmd = \"cat ", "product_version_cmd = \"cat  "},
 		} {
 			if !strings.Contains(original, c[1]) {
 				t.Fatalf("the trial file has no %q", c[1])
@@ -144,6 +144,7 @@ func TestParityACellThatComesBackAndASharedFolder(t *testing.T) {
 					t.Fatal(err)
 				}
 				delete(v, "cell_contract")
+				delete(v, "output_dir")
 				if c, ok := v["cells_contract"].(map[string]any); ok {
 					delete(c["cells"].(map[string]any), "two")
 				}
@@ -170,6 +171,8 @@ func TestParityACellThatComesBackAndASharedFolder(t *testing.T) {
 			t.Fatal(err)
 		}
 		runCLI(t, first, base, "run", trial, "--no-synthesis")
+		forget() // also when an older ajx made the folder
+		put(trial, original+two)
 		before := evidence(t, out)
 		shared := strings.Replace(original+two, "output_dir = \"out\"", "output_dir = \"../trial/out\"", 1)
 		for _, c := range [][2]string{{"", "holds the attempts of another trial"}, {"id = \"t\"", "holds the attempts of another trial"}} {

@@ -281,6 +281,10 @@ var settingNames = [][2]string{{"env", "the [env] values"}, {"worker", "the work
 var ContractKeys = []string{"harness", "model", "effort", "config", "auth", "args", "runner", "environment",
 	"agent_configuration", "shell_startup", "permission_mode", "permission_args"}
 
+// versionCmd is compared like the settings; without it the version is not known
+// any more, which runner.RefuseVersion says, and the run goes on.
+const versionCmd = "trial product_version_cmd"
+
 // signIn is the name and the table of the sign-in a cell or the reporter uses;
 // the table is nil when it is a built-in type.
 func signIn(sp, cell M) (string, M) {
@@ -415,6 +419,10 @@ func inputSettings(sp M) map[string]M {
 			values["runner"] = runner
 		}
 		signInSettings(sp, cell, values)
+		values[versionCmd] = nil
+		if cmd := util.Get(sp, "trial", "product_version_cmd"); util.Truthy(cmd) {
+			values[versionCmd] = cmd
+		}
 		for k, v := range cell { // a plugin can read any key of its cell
 			if k != "id" && k != "group" && k != "env" && !util.Contains(ContractKeys, k) {
 				values["cell "+k] = v
@@ -559,7 +567,7 @@ func (c *InputCheck) compareSettings(sp M) {
 		changed, order := map[string][]string{}, []string{}
 		for _, p := range pairs {
 			was, is := p.before[name], p.now[name]
-			if _, recorded := p.before["auth"]; was == nil && is == nil || words[name] == "" && !recorded { // an older ajx made the attempts
+			if _, recorded := p.before["auth"]; was == nil && is == nil || is == nil && name == versionCmd || words[name] == "" && !recorded { // an older ajx made the attempts
 				continue
 			}
 			if was != nil && is != nil && !comparable {
@@ -573,6 +581,8 @@ func (c *InputCheck) compareSettings(sp M) {
 			if kind, key, _ := strings.Cut(name, " "); what == "" && kind == "auth" {
 				ref, _ := signIn(sp, p.cell)
 				what = "[auth." + ref + "] " + key
+			} else if what == "" && kind == "trial" {
+				what = key
 			} else if what == "" {
 				what = "the cell key " + key
 			}
@@ -993,6 +1003,9 @@ func (c *InputCheck) Save(sp M) error {
 		// A cell that is out of the plan today can come back.
 		cells := util.MapOr(settings["cells"])
 		for cell, tags := range util.MapOr(util.MapOr(c.Record["settings"])["cells"]) {
+			if now := util.Map(cells[cell]); now != nil && now[versionCmd] == nil { // so can the command
+				now[versionCmd] = util.MapOr(tags)[versionCmd]
+			}
 			if _, ok := cells[cell]; !ok {
 				for name, tag := range util.MapOr(tags) {
 					if newKey && tag != nil {

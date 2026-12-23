@@ -79,6 +79,12 @@ func RefuseVersion(ctx context.Context, sp M, log func(string)) error {
 		}
 		unsure[why] = append(unsure[why], id)
 	}
+	moved := map[string]bool{}
+	for _, attempts := range recorded {
+		for _, was := range attempts {
+			moved[was.After] = moved[was.After] || was.After != "" && was.After != was.Before
+		}
+	}
 	for _, cell := range util.Maps(sp["cells"]) {
 		attempts := recorded[util.Str(cell["id"])]
 		for _, id := range slices.Sorted(maps.Keys(attempts)) {
@@ -96,11 +102,17 @@ func RefuseVersion(ctx context.Context, sp M, log func(string)) error {
 				doubt("product_version_cmd gives no version here: "+today, id)
 			case was.Outside != "" && was.Outside != was.Before:
 				doubt("the command prints something else outside an attempt (it may read what the setup makes)", id)
-			case today == was.Before, was.Outside != "" && today == was.After: // the worker installed it
+			case today == was.Before:
 			case was.Outside == "":
 				doubt("it was "+PyRepr(was.Before)+" then, product_version_cmd prints "+PyRepr(today)+" now, and what was recorded is not enough to compare them (an older ajx)", id)
-			case was.After != "" && was.After != was.Before:
-				doubt("it printed two versions while they ran", id)
+			case moved[today]:
+				doubt("it changed from "+PyRepr(was.Before)+" to "+PyRepr(today)+" while an attempt ran, by the worker or by someone else", id)
+			case was.After != was.Before:
+				after := "not known"
+				if was.After != "" {
+					after = PyRepr(was.After)
+				}
+				doubt("it was "+PyRepr(was.Before)+" before the worker and is "+PyRepr(today)+" now, and what it was after the worker is "+after, id)
 			default:
 				second, err := ask(cell, true)
 				if err != nil {
