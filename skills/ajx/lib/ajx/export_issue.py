@@ -23,7 +23,7 @@ from pathlib import Path
 
 from . import issue_names
 from .envcheck import task_outcome
-from .export import ExportError, load_rules, make_dest, rewrite_paths
+from .export import ExportError, _repair, load_rules, make_dest, rewrite_paths
 
 ASK_ID = re.compile("ASK-[0-9]{1,9}")
 _ANY_CASE_ASK_ID = re.compile("[Aa][Ss][Kk]-[0-9]{1,9}")
@@ -999,7 +999,7 @@ def _asks(run_dir):
     path = run_dir / "asks.json"
     if not path.is_file():
         raise ExportError(f"{run_dir.name}: cannot export an ask without asks.json in {run_dir} "
-                          "(extract the asks first: ajx run <trial> --stages extract,measure,render)")
+                          f"({_repair(run_dir, 'extract the asks first, with one or two reporter model calls', 'extract,measure,render')})")
     data = _read_object(path)
     if data is None:
         raise ExportError(f"{run_dir.name}: asks.json is unreadable in {run_dir}")

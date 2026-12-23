@@ -2574,8 +2574,9 @@ harness = "sleepy"
 // advice once the container is gone.
 func TestParityStatusNamesALeftContainer(t *testing.T) {
 	for name, c := range map[string]struct{ host, cleanup, want, not string }{
-		"report":  {"unix:///var/run/docker.sock", `{"status":"released","confirmed":true}`, "stopped before its report was written; run the trial again", "CLEANUP NOT CONFIRMED"},
+		"report":  {"unix:///var/run/docker.sock", `{"status":"released","confirmed":true}`, "stopped before its report was written; finish it with `ajx run <trial> --runs s-r1`", "CLEANUP NOT CONFIRMED"},
 		"left":    {"unix:///var/run/docker.sock", `{"status":"failed","confirmed":false,"error":"x"}`, "remove it with `docker rm -f ajx-box`, or let ajx try again: `ajx run <trial> --runs s-r1 --stages release,archive`", "--stages teardown"},
+		"never":   {"unix:///var/run/docker.sock", `{"status":"failed","confirmed":false,"error":"x"}`, "or let ajx try again: `ajx run <trial> --runs s-r1 --stages teardown,release,render,archive`", "is removed"},
 		"host":    {"unix:///run/my docker.sock", `{"status":"failed","confirmed":false}`, "`docker --host 'unix:///run/my docker.sock' rm -f ajx-box`", "is removed"},
 		"foreign": {"unix:///var/run/docker.sock", `{"status":"failed","confirmed":false,"error":"Container ownership labels do not match; refusing"}`, "does not carry this run's labels", "rm -f"},
 		"gone":    {"unix:///var/run/docker.sock", `{"status":"released","confirmed":true,"teardown_repeatable":false}`, "its container is removed, so the commands that ran in it cannot be repeated", "--stages teardown"},
@@ -2592,6 +2593,10 @@ func TestParityStatusNamesALeftContainer(t *testing.T) {
 		if name == "report" { // cleaned up well after a stop during release: all that is missing is the report
 			text, _ := os.ReadFile(filepath.Join(run, "state.json"))
 			os.WriteFile(filepath.Join(run, "state.json"), []byte(strings.NewReplacer(`"interrupted"`, `"done"`, `"unfinished"`, `"ok"`).Replace(string(text))), 0o644)
+		}
+		if name == "never" { // the teardown never ran
+			text, _ := os.ReadFile(filepath.Join(run, "state.json"))
+			os.WriteFile(filepath.Join(run, "state.json"), []byte(strings.Replace(string(text), `"interrupted"`, `"error"`, 1)), 0o644)
 		}
 		py, goRes := runCLI(t, "py", dir, "status", "trial.toml"), runCLI(t, "go", dir, "status", "trial.toml")
 		diff(t, name, py.stdout, goRes.stdout)
@@ -2764,6 +2769,15 @@ func TestParityRunOneAttempt(t *testing.T) {
 		same(t, fmt.Sprint("refused ", args), p, g, dirs)
 		if g.code != 2 || !strings.Contains(g.stderr, "attempts are ['demo-r1', 'demo-r2', 'demo-r3']") {
 			t.Errorf("%v: exit %d %q", args, g.code, g.stderr)
+		}
+	}
+	// a refused stage starts nothing, and an empty selector is refused, in the same words
+	for _, args := range [][]string{{"--stages", "narrate"}, {"--stages", ""}, {"--cells", ""}} {
+		p := runCLI(t, "py", base, append([]string{"run", trialOf(py)}, args...)...)
+		g := runCLI(t, "go", base, append([]string{"run", trialOf(gov)}, args...)...)
+		same(t, fmt.Sprint("nothing starts ", args), p, g, dirs)
+		if strings.Contains(g.stdout, "executing task") || g.code != 2 && args[1] != "narrate" {
+			t.Errorf("%v: exit %d %q %q", args, g.code, g.stdout, g.stderr)
 		}
 	}
 	// a dry run of one attempt is accepted by both (the two print the plan's keys in different orders)

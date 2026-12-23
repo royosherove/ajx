@@ -838,7 +838,7 @@ def _free_name(prefix):
     return f"{prefix}{n}"
 
 
-def _archive_left_message(left, differs, unpruned=()):
+def _archive_left_message(run_id, left, differs, unpruned=()):
     """What a finished copy left behind (Go runner.archiveLeftMessage)."""
     parts = []
     if unpruned:
@@ -846,13 +846,13 @@ def _archive_left_message(left, differs, unpruned=()):
             "ajx keeps nothing of the agent's own home and config folder but the transcript a report is made from, and could "
             f"not remove the rest: {', '.join(unpruned)}. It stays there, outside the reports, and can hold a sign-in. "
             "Take out what is yours; then remove it, or make it removable (files made by another user, such as root in a "
-            "container, need that user) and run the trial again with `--stages archive`.")
+            f"container, need that user) and run `ajx run <trial> --runs {run_id} --stages archive`.")
     if left:
         parts.append(
             "a complete copy is in the run folder, but the original could not be removed: "
             f"{', '.join(left)}. Nothing is lost. To finish, make the original removable (`chmod -R u+w` for "
-            "read-only folders; files made by another user, such as root in a container, need that user) and run the "
-            "trial again with `--stages archive`: ajx compares the original with the copy first and removes it only "
+            "read-only folders; files made by another user, such as root in a container, need that user) and run "
+            f"`ajx run <trial> --runs {run_id} --stages archive`: ajx compares the original with the copy first and removes it only "
             "when the copy holds all of it. That run is always safe to repeat.")
     if differs:
         parts.append(
@@ -917,6 +917,9 @@ def made_elsewhere(run_dir, state):
 class Run:
     _check_leftovers = ()  # what the checks left running (util.Leftover)
     _wanted = STAGES  # the stages of this call
+    extracted = False  # this call got asks from the reporter
+    retold = False  # this call wrote a journey
+    remade = False  # this call did narrate or extract again
 
     def __init__(self, spec, cell, rep, log, read_only=False):
         """`read_only` checks what is recorded and writes nothing."""
@@ -1105,6 +1108,12 @@ class Run:
             # The cleanup result can change after the last render (a redo that was cut, a redo
             # without render): `ajx report` and the pages it rebuilds read it from here.
             record["teardown"] = render.teardown_record(self.state, self.spec)
+            try:
+                ready = render.review_status(self.run_dir, self.state) == "ready"
+            except (OSError, ValueError, TypeError, AttributeError, RecursionError):   # a damaged asks.json
+                ready = False
+            if not ready:   # only a report that is written again makes it ready
+                record["review_status"] = "incomplete"
             write_json(path, record)
 
     def ctx(self):
@@ -1358,8 +1367,12 @@ class Run:
         available = context_shell(f"command -v {shlex.quote(binary)}", ctx, timeout=20, location="environment")
         version = None
         if available["exit_code"] == 0 and self.harness.version_argv:
-            argv = [binary, *self.harness.version_argv[1:]]
-            result = context_shell(shlex.join(argv), ctx, timeout=20, location="environment")
+            # The worker's own program is asked where it was found. Another one is run as it is written, outside
+            # the workspace: never the worker's program with its arguments, which it could take for a task.
+            argv = self.harness.version_argv
+            command = (shlex.join([binary, *argv[1:]]) if argv[0] == self.harness.binary
+                       else "cd / && " + shlex.join(argv))
+            result = context_shell(command, ctx, timeout=20, location="environment")
             text = (result["stdout"] or result["stderr"]).strip()
             version = text.splitlines()[0][:160] if result["exit_code"] == 0 and text else None
         return {"available": available["exit_code"] == 0, "version_before": version,
@@ -1657,18 +1670,35 @@ class Run:
     def _write_journey(self, text, provenance):
         header = f"<!-- provenance: {provenance} -->\n"
         (self.run_dir / "journey.md").write_text(header + text.strip() + "\n", encoding="utf-8")
-        self.state["journey_provenance"] = provenance
+        self.state["journey_provenance"], self.retold = provenance, True
         self.save()
 
     def stage_narrate(self):
+        self.remade = True
         ctx = self.ctx()
         tel = read_json(self.run_dir / "telemetry.execute.json")
         if self.status("execute") not in ("done", "interrupted") or tel is None:
+            if self._has_journey():
+                raise RuntimeError("telemetry.execute.json is missing; the journey of before is kept")
             self._write_journey(
                 f"# Journey unavailable\n\nThe task never ran to a recordable stopping point (execute stage status: "
                 f"{self.status('execute')}). There is no agent experience to narrate; see state.json and digest.md.",
                 JOURNEY_UNAVAILABLE)
             return
+        # A good journey is replaced only by a better or an equal one: the worker's own account only by a new own account.
+        own = self._has_journey() and str(self.state["journey_provenance"]).startswith("self-narrated")
+        if own and (self.state.get("archived") or self.state.get("environment_cleanup")):
+            self.log(f"[{self.run_id}] the worker's session is gone, so its own account of before is kept; no model call")
+            return
+        earlier, earlier_tel = self.state.get("narrate"), read_json(self.run_dir / "telemetry.narrate.json")
+
+        def kept(why):
+            self.state["narrate"] = earlier
+            if earlier_tel is not None:
+                write_json(self.run_dir / "telemetry.narrate.json", earlier_tel)
+            self.save()
+            return RuntimeError(f"{why}; the journey of before is kept")
+
         narrator_digest = self.run_dir / "digest.narrator.md"
         digest = (narrator_digest if narrator_digest.exists() else self.run_dir / "digest.md").read_text(encoding="utf-8")
         prompt = reporter.narrate_prompt(self.spec, self.cell, self.run_id, digest)
@@ -1699,6 +1729,9 @@ class Run:
             self._write_journey(journey_text(text),
                                 f"self-narrated: the original task agent, resumed after the task; {restriction}")
             return
+        if own:
+            why = NARRATION_REJECTED[rejected] if rejected else failure["message"]
+            raise kept(f"the worker could not tell its journey again ({why}), and no reporter was asked")
         if proc:
             self.log(f"[{self.run_id}] {NARRATION_REJECTED[rejected]}; falling back to a labeled reconstruction")
             failure = {"category": rejected, "message": NARRATION_REJECTED[rejected]}
@@ -1709,10 +1742,14 @@ class Run:
         try:
             result = reporter.reconstruct(self.spec, self.run_dir)
         except Exception as exc:  # noqa: BLE001
+            if self._has_journey():
+                raise kept(f"the reporter could not tell the journey again ({known_values.error(exc)})") from exc
             self._write_journey(f"# Journey unavailable\n\nSelf-narration was not possible and the reporter "
                                 f"reconstruction failed: {known_values.error(exc)}. The evidence digest is in digest.md.",
                                 JOURNEY_UNAVAILABLE)
             raise
+        if not result["text"].strip() and self._has_journey():
+            raise kept("the reporter returned no text")
         self.state["narrate"] = {**result["proc"], "reconstruction": True,
                                  **({"self_narration_rejected": rejected} if rejected else {})}
         if result["text"].strip():
@@ -1722,18 +1759,26 @@ class Run:
                                 f"agent could not narrate ({failure['category']}: {reason}). No recollection is claimed.")
         else:
             self._write_journey("# Journey unavailable\n\nThe reporter returned no text.", JOURNEY_UNAVAILABLE)
+            raise RuntimeError("the reporter returned no text")
 
     def stage_extract(self):
+        self.remade = True
         if self.state.get("journey_provenance") == JOURNEY_UNAVAILABLE:
-            reporter.write_asks_stub(self.run_dir, "skipped: no journey to extract from")
-            return
+            return reporter.skip_asks(self.run_dir, "no journey to extract from")
         missing = [n for n in ("journey.md", "digest.md") if not (self.run_dir / n).is_file()]
         if missing:
-            reporter.write_asks_stub(self.run_dir, f"skipped: {' and '.join(missing)} missing (narration did not finish)")
-            return
-        result = reporter.extract(self.spec, self.run_dir)
+            return reporter.skip_asks(self.run_dir, f"{' and '.join(missing)} missing (narration did not finish)")
+        try:
+            result = reporter.extract(self.spec, self.run_dir)
+        except KeyboardInterrupt:
+            if read_json(self.run_dir / "asks.json", {}).get("later_extraction"):
+                self.log(f"[{self.run_id}] the extraction was stopped; the asks of the earlier one are kept")
+            raise
         self.state["extract"] = result["proc"]
         self.save()
+        if result.get("failed"):
+            raise RuntimeError(result["failed"])
+        self.extracted = True
 
     def _teardown_needs_environment(self):
         """A teardown retry repeats every command, including previously successful environment steps."""
@@ -2054,7 +2099,7 @@ class Run:
                 except OSError as exc:  # shutil.Error is an OSError
                     message = f"could not move {src} into the run folder: {exc}. That folder is untouched."
                     if left or differs or unpruned:
-                        message += " Also: " + _archive_left_message(left, differs, unpruned)
+                        message += " Also: " + _archive_left_message(self.run_id, left, differs, unpruned)
                     raise RuntimeError(message) from exc
             if moved.get(key) != target:
                 moved[key] = target
@@ -2092,7 +2137,7 @@ class Run:
             if changed:
                 write_json(self.run_dir / name, data)
         if left or differs or unpruned:
-            raise RuntimeError(_archive_left_message(left, differs, unpruned))
+            raise RuntimeError(_archive_left_message(self.run_id, left, differs, unpruned))
 
     # ------------------------------------------------------------------ driver
 
@@ -2196,7 +2241,28 @@ class Run:
             return True  # A failed owned attempt is evidence, not permission to allocate a replacement.
         if st == "interrupted" and stage in REDO_WHEN_INTERRUPTED:
             return False  # e.g. Stop during reporting: finish the report instead of leaving it half written
+        if stage == "extract" and self._asks_owed() or stage == "narrate" and self._journey_owed():
+            return False
         return st in ("done", "interrupted") or (stage == "execute" and st == "error")
+
+    def _asks_owed(self):
+        """The extract stage reads done, but it holds no answer and there is a journey to ask about. An older ajx
+        called a failed extraction done, also when only the journey was told again later."""
+        try:
+            status = str(read_json(self.run_dir / "asks.json", {}).get("extraction_status") or "")
+        except (OSError, ValueError, AttributeError, RecursionError):
+            return False
+        return status.startswith(("failed", "skipped")) and self._has_journey()
+
+    def _journey_owed(self):
+        """Narrate reads done, but the reporter had returned no text. An older ajx called that done."""
+        return self.status("execute") in ("done", "interrupted") and (self.run_dir / "telemetry.execute.json").is_file() \
+            and self.state.get("journey_provenance") == JOURNEY_UNAVAILABLE
+
+    def _has_journey(self):
+        """A journey is told, by the worker or by the reporter."""
+        return self.state.get("journey_provenance") not in (None, "", JOURNEY_UNAVAILABLE) \
+            and (self.run_dir / "journey.md").is_file()
 
     def go(self, stages=None, keep_workspace=False):
         """A stop is raised where it lands while the gate is open. Who catches it closes the gate with the first
@@ -2279,6 +2345,8 @@ class Run:
                 self.log(f"[{self.run_id}] refusing to redo {blocked}: a task runs once per repetition; add a "
                          f"repetition or delete {self.run_dir}")
                 return self.state
+            if keep_workspace:  # archive is not done, so its mark stays
+                stages = [s for s in stages if s != "archive"]
             if self.state.get("archived"):
                 if self.state.get("left_out") and "teardown" in stages and (self.state.get("teardown") or {}).get("status") == "ok":
                     self.log(f"[{self.run_id}] teardown is confirmed and the kept workspace lacks files it may need; nothing is repeated")
@@ -2301,6 +2369,8 @@ class Run:
                 self.log(f"[{self.run_id}] refusing to resume narration after environment release; "
                          "keeping the existing journey")
                 stages = [s for s in stages if s != "narrate"]
+            if not stages:  # every named stage was refused; an empty list below means all stages
+                return self.state
             for s in stages:  # explicitly requested post-processing stages are redone
                 self.state["stages"].pop(s, None)
             self.save()
@@ -2310,8 +2380,13 @@ class Run:
         if self.status("execute") in TERMINAL and not self.done("teardown") and "teardown" not in wanted:
             wanted.append("teardown")  # a crash between execute and teardown must still tear down
         self._wanted = wanted
+        # A plain rerun that tells the journey or extracts the asks again (they had failed) also does again
+        # what is made from them: finished asks or a finished report would still show the failure.
+        def stale(stage):
+            return not stages and (stage == "extract" and self.retold or stage in ("measure", "render") and self.remade)
+
         for stage in STAGES:
-            if stage not in wanted or self._skip(stage):
+            if stage not in wanted or self._skip(stage) and not stale(stage):
                 continue
             if stage == "archive" and not self.state.get("paths"):
                 continue
@@ -2693,7 +2768,9 @@ def run_matrix(spec, only_cells=None, stages=None, keep_workspace=False, log=pri
             since = inputs_since(spec)
             if not recovery:   # cleanup makes no verdict
                 since.note_end(spec)
-        render.matrix_report(spec, synthesize=synthesize and not recovery, log=log,
+        # Named stages start what they name: the asks are grouped again only when one of them extracted asks.
+        kept_only = bool(stages) and not any(run.extracted for run in runs)
+        render.matrix_report(spec, synthesize=synthesize and not recovery, kept_only=kept_only, log=log,
                              changed_since=inputfiles.listing(since.changed))
     finally:
         release_lock(lock)

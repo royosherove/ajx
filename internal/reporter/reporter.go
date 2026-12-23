@@ -495,8 +495,35 @@ func getd(m M, key string, def any) any {
 	return def
 }
 
-// WriteAsksStub writes an empty asks.json with the given extraction status.
+const keptAsks = "; the asks of the earlier extraction are kept"
+
+// goodAsks tells whether asks.json holds the asks of an extraction that ended well.
+func goodAsks(runDir string) bool {
+	v, err := pyfmt.ReadJSON(filepath.Join(runDir, "asks.json"), nil)
+	return err == nil && util.Get(v, "extraction_status") == "ok"
+}
+
+// SkipAsks records why no asks can be extracted. Good asks stay, and then it is an error.
+func SkipAsks(runDir, why string) error {
+	err := WriteAsksStub(runDir, "skipped: "+why, nil)
+	if err == nil && goodAsks(runDir) {
+		return pyfmt.Errorf("RuntimeError", "%s", why+keptAsks)
+	}
+	return err
+}
+
+// WriteAsksStub writes an empty asks.json with the given extraction status. It
+// never replaces good asks: they get that status as later_extraction, which
+// names them as old until a complete new answer replaces the file.
 func WriteAsksStub(runDir, status string, extractor M) error {
+	if goodAsks(runDir) {
+		kept, err := pyfmt.ReadJSON(filepath.Join(runDir, "asks.json"), nil)
+		if err != nil {
+			return err
+		}
+		util.MapOr(kept)["later_extraction"] = status
+		return pyfmt.WriteJSON(filepath.Join(runDir, "asks.json"), kept)
+	}
 	if len(extractor) == 0 {
 		extractor = M{}
 	}
@@ -573,6 +600,9 @@ func Extract(goCtx context.Context, sp M, runDir string) (M, error) {
 	if err != nil {
 		if !util.Interrupted(err) { // Python's `except Exception` lets KeyboardInterrupt through
 			_ = WriteAsksStub(runDir, "failed: reporter call raised "+pyfmt.TypeName(err), nil)
+			if goodAsks(runDir) {
+				err = pyfmt.Errorf(pyfmt.TypeName(err), "%s", util.Hide(err.Error())+keptAsks)
+			}
 		}
 		return nil, err
 	}
@@ -600,14 +630,18 @@ func Extract(goCtx context.Context, sp M, runDir string) (M, error) {
 		if !util.Truthy(proc["result_subtype"]) && util.Truthy(proc["timed_out"]) {
 			reason = "timeout"
 		}
-		if err := WriteAsksStub(runDir, "failed: reporter returned no valid register ("+pyfmt.Str(reason)+")", extractor); err != nil {
+		failed := "reporter returned no valid register (" + pyfmt.Str(reason) + ")"
+		if err := WriteAsksStub(runDir, "failed: "+failed, extractor); err != nil {
 			return nil, err
+		}
+		if goodAsks(runDir) {
+			failed += keptAsks
 		}
 		asks, err := pyfmt.ReadJSON(filepath.Join(runDir, "asks.json"), nil)
 		if err != nil {
 			return nil, err
 		}
-		return M{"proc": proc, "asks": asks}, nil
+		return M{"proc": proc, "asks": asks, "failed": failed}, nil
 	}
 	asks := util.Maps(dm["asks"])
 	for i, ask := range asks {

@@ -2481,7 +2481,7 @@ class PortableReporterTest(unittest.TestCase):
                 self.assertTrue(result["proc"]["is_error"])
                 self.assertIsNone(result["structured"])
 
-    def test_failed_reextraction_invalidates_previous_register(self):
+    def test_failed_reextraction_keeps_the_good_register(self):
         from ajx import reporter
         with tempfile.TemporaryDirectory() as tmp:
             tmp = Path(tmp)
@@ -2490,6 +2490,15 @@ class PortableReporterTest(unittest.TestCase):
             (tmp / "digest.md").write_text("Synthetic evidence")
             write_json(tmp / "asks.json", {**self.register(), "extraction_status": "ok"})
             with mock.patch.object(reporter, "_reporter_call", side_effect=RuntimeError("fake failure")):
+                with self.assertRaises(RuntimeError):
+                    reporter.extract(spec, tmp)
+                self.assertEqual(read_json(tmp / "asks.json"), {**self.register(), "extraction_status": "ok",
+                                                                "later_extraction": "failed: reporter call raised RuntimeError"})
+                self.assertEqual(render.review_status(tmp, {"journey_provenance": "self"}), "incomplete")
+                with self.assertRaisesRegex(RuntimeError, "no journey; the asks of the earlier extraction are kept"):
+                    reporter.skip_asks(tmp, "no journey")
+                self.assertEqual(read_json(tmp / "asks.json")["extraction_status"], "ok")
+                (tmp / "asks.json").unlink()
                 with self.assertRaises(RuntimeError):
                     reporter.extract(spec, tmp)
             self.assertIn("failed:", read_json(tmp / "asks.json")["extraction_status"])

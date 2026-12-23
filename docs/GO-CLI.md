@@ -859,10 +859,28 @@ outside the named cells is refused the same way. A request for named attempts
 is not a new plan: `matrix-plan.json` keeps the attempt order an earlier run
 recorded, and `--dry-run` prints that recorded order.
 
+`--stages S` starts only what S names. A stage that cannot be done again is
+refused and does nothing: `prepare` and `execute` of an attempt that had them
+(in Go the whole request, with exit code 2; in Python that attempt), and `narrate` after the workspace was archived or
+the environment released. An option that is given but empty (`--cells ""`,
+`--stages ""`, `--runs ""`; for `ajx ci` also `--policy ""` and
+`--min-success-rate ""`), as a script's unset variable makes it, is refused with
+exit code 2.
+
+An extraction that failed is an `error`: the run ends with exit code 1, and the
+attempt's `asks.md` names the command that repairs it. A plain `ajx run` asks
+again too, with one reporter call for each such attempt. When a later extraction
+fails or is stopped, the asks of an earlier good one stay, and `asks.md` and the
+report page say so (`later_extraction` in `asks.json` holds how the later one
+ended). The journey has the same rule: the worker's own account is
+replaced only by a new own account, never by a reconstruction, and any told
+journey only by another one. A `narrate` that brings none is an `error`.
+
 Re-running `extract` calls the reporter model once per attempt it acts on.
 Unless `--no-synthesis` is given, the matrix report is then rebuilt with one
 more reporter call (the synthesis that groups asks across all attempts) when
-two or more attempts have asks and those changed. So `--runs ONE --stages extract,measure,render`
+two or more attempts have asks and those changed. No other stage leads to that
+call. So `--runs ONE --stages extract,measure,render`
 makes at most two model calls. The synthesis reads the other attempts' asks and
 does not change their files. The console's per-attempt buttons run exactly this
 command, and the confirm box states these calls.
@@ -881,6 +899,7 @@ of what it was made from, and both CLIs read it.
 | an attempt with asks was added or removed, the text of an ask that is sent to the model changed (title, status, requested behavior, the first 400 characters of what was observed), or the `[reporter]` settings, its sign-in profile or the prompt changed | one |
 | the last call failed, or the kept file does not fit its form or is from AJX 1.2.3 or older | one |
 | `clusters.json` is cut, or another tool wrote it | none; the report stops and names the file: move it away |
+| `ajx run --stages ...` in which no attempt extracted asks | none; the kept one is shown when it is current, but not when only cleanup stages are named (`teardown`, `release`, `render`, `archive`) |
 | `ajx report --new-synthesis` | one, also when nothing changed; if it fails, a kept one that is still current is shown |
 | `--no-synthesis`, and the console's **Rebuild reports** | none; the page has no synthesis, and the kept one stays for a later report |
 
