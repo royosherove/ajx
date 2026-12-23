@@ -56,7 +56,7 @@ func (c ownCopy) walk(src, dst string) error {
 			return err
 		}
 		for _, e := range parts {
-			if !e.IsDir() || util.Contains([]string{"objects", "refs", "logs", "hooks", "info", "lfs", "annex", "worktrees"}, e.Name()) {
+			if !e.IsDir() || util.Contains([]string{"objects", "refs", "worktrees"}, e.Name()) {
 				continue
 			}
 			if err := c.walk(Resolve(filepath.Join(src, e.Name())), filepath.Join(dst, e.Name())); err != nil {
@@ -123,6 +123,11 @@ func gitOwn(name string) bool {
 
 var gitOwnName = regexp.MustCompile(`^(?:[A-Z_]+|index|sharedindex\..*|config\.worktree|worktrees|modules|rebase-.*|sequencer|fsmonitor--daemon.*)$`)
 
+// gitShared are the parts of a repository that its worktrees share. Only these
+// are taken from a bare repository's folder: people keep worktrees, trials and notes beside them.
+var gitShared = []string{"HEAD", "annex", "branches", "config", "description", "hooks", "info", "lfs", "logs", "objects",
+	"packed-refs", "refs", "reftable", "remotes", "rr-cache", "shallow", "svn"}
+
 // gitPrivate are the parts below the shared ones that each worktree has for itself.
 var gitPrivate = []string{"info/sparse-checkout", "logs/HEAD", "logs/refs/bisect", "logs/refs/rewritten",
 	"logs/refs/worktree", "refs/bisect", "refs/rewritten", "refs/worktree"}
@@ -170,7 +175,9 @@ func (c ownCopy) gitFile(src, dst string) error {
 		base, worktree = filepath.Join(file, "common"), "../.."
 	}
 	if err := copyRepo(common, gitdir, base, file, func(rel string) bool {
-		return gitOwn(rel) || util.Contains(gitPrivate, rel)
+		top, _, _ := strings.Cut(rel, "/")
+		return gitOwn(rel) || util.Contains(gitPrivate, rel) ||
+			!strings.HasPrefix(filepath.Base(common), ".") && !util.Contains(gitShared, top)
 	}); err != nil {
 		return err
 	}
@@ -286,6 +293,10 @@ func (c ownCopy) settleGit(src, dst, worktree string, moved bool) error {
 			value = strings.Trim(value, `"`)
 			place := filepath.Clean(value)
 			if key == "hookspath" {
+				if !filepath.IsAbs(place) {
+					return ""
+				}
+				place = Resolve(place)
 				if rest := strings.TrimPrefix(place, src); inside(place, src) {
 					return filepath.Join(dst, rest)
 				} else if inside(place, c.fixture) {
@@ -607,8 +618,9 @@ func OwnEnv(sp M, workspace string, env map[string]string, inherits bool) {
 	}
 	fixture = Resolve(fixture)
 	// copied is the workspace's copy of an environment in the fixture, "" for any other
-	// folder. The environment itself may be a link: the copy follows it.
-	copied := func(venv string) string {
+	// folder. The environment itself may be a link: the copy follows it. made: uv
+	// makes the environment there when there is none.
+	copied := func(venv string, made bool) string {
 		if !filepath.IsAbs(venv) {
 			return ""
 		}
@@ -629,20 +641,20 @@ func OwnEnv(sp M, workspace string, env map[string]string, inherits bool) {
 			}
 		}
 		// The worker may have removed the copy: that is no way back to the person's.
-		if own := filepath.Join(workspace, strings.TrimPrefix(place, fixture)); inside(place, fixture) && (isVenv(own) || isVenv(place)) {
+		if own := filepath.Join(workspace, strings.TrimPrefix(place, fixture)); inside(place, fixture) && (made || isVenv(own) || isVenv(place)) {
 			return own
 		}
 		return ""
 	}
 	for _, name := range []string{"VIRTUAL_ENV", "CONDA_PREFIX", "UV_PROJECT_ENVIRONMENT"} {
-		if own := copied(value(name)); own != "" {
+		if own := copied(value(name), name == "UV_PROJECT_ENVIRONMENT"); own != "" {
 			env[name] = own
 		}
 	}
 	dirs, changed := strings.Split(value("PATH"), ":"), false
 	for i, dir := range dirs {
 		dir = strings.TrimRight(dir, "/")
-		if own := copied(filepath.Dir(dir)); own != "" && filepath.Base(dir) == "bin" {
+		if own := copied(filepath.Dir(dir), false); own != "" && filepath.Base(dir) == "bin" {
 			dirs[i], changed = filepath.Join(own, "bin"), true
 		}
 	}

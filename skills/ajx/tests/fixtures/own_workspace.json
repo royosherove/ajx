@@ -242,7 +242,7 @@
   },
   {
    "name": "hooks named in full",
-   "make": "git init -q repo && cd repo && echo one > app.txt && git add . && git commit -qm one && echo two >> app.txt && git commit -qam two && git config core.hooksPath \"$PWD/.git/hooks\" && rm -rf .git/hooks && mkdir .git/hooks && ln -s /nowhere .git/hooks/gone && git worktree add -q ../wt -b w && cd ../wt && echo A > draft.txt && git add draft.txt && echo B > draft.txt && echo wip >> app.txt && echo new > untracked.txt",
+   "make": "git init -q repo && cd repo && echo one > app.txt && git add . && git commit -qm one && echo two >> app.txt && git commit -qam two && ln -s repo ../link && git config core.hooksPath \"$PWD/../link/.git/hooks\" && rm -rf .git/hooks && mkdir .git/hooks && ln -s /nowhere .git/hooks/gone && git worktree add -q ../wt -b w && cd ../wt && echo A > draft.txt && git add draft.txt && echo B > draft.txt && echo wip >> app.txt && echo new > untracked.txt",
    "fixture": "wt",
    "persons": [
     "wt"
@@ -319,6 +319,37 @@
     "repo"
    ],
    "work": "test -z \"$(git status --short)\""
+  },
+  {
+   "name": "worktree in a bare repository's folder",
+   "make": "git init -q repo && cd repo && echo one > app.txt && git add . && git commit -qm one && echo two >> app.txt && git commit -qam two && git clone -q --bare . ../proj.git && cd ../proj.git && mkdir trials && echo secret > trials/answer.txt && git worktree add -q main -b m && git worktree add -q info/hot -b hot && cd main && echo A > draft.txt && git add draft.txt && echo B > draft.txt && echo wip >> app.txt && echo new > untracked.txt",
+   "fixture": "proj.git/main",
+   "persons": [
+    "proj.git/main",
+    "proj.git/info/hot"
+   ],
+   "work": "test ! -e .git/trials && test -n \"$(git log --oneline)\" && echo w > w.txt && git add -A && git commit -qm agent && git reset -q --hard HEAD~1 && git checkout -q -b agent && echo s >> app.txt && git stash -q && git clean -fdxq && git gc -q"
+  },
+  {
+   "name": "worktrees inside a bare repository's folder",
+   "make": "git init -q repo && cd repo && echo one > app.txt && git add . && git commit -qm one && echo two >> app.txt && git commit -qam two && git clone -q --bare . ../proj.git && cd ../proj.git && git worktree add -q info/hot -b hot && cd info/hot && echo A > draft.txt && git add draft.txt && echo B > draft.txt && echo wip >> app.txt && echo new > untracked.txt",
+   "fixture": "proj.git",
+   "persons": [
+    "proj.git/info/hot"
+   ],
+   "work": "cd info/hot && test -n \"$(git log --oneline)\" && echo w > w.txt && git add -A && git commit -qm agent && git reset -q --hard HEAD~1 && git checkout -q -b agent && echo s >> app.txt && git stash -q && git clean -fdxq && git gc -q"
+  },
+  {
+   "name": "environment that uv will make",
+   "make": "git init -q repo && cd repo && echo one > app.txt && git add . && git commit -qm one && echo two >> app.txt && git commit -qam two",
+   "fixture": "repo",
+   "persons": [
+    "repo"
+   ],
+   "env": {
+    "UV_PROJECT_ENVIRONMENT": "@R@/repo/.venv"
+   },
+   "work": "test \"$UV_PROJECT_ENVIRONMENT\" = \"$PWD/.venv\""
   }
  ]
 }
