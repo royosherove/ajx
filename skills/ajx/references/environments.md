@@ -435,7 +435,8 @@ Codex sign-in looks like. The same goes for your whole `.codex` folder. A plain 
 run names it. Anything else can be your only one, so AJX deletes none of it: it goes into a folder
 `kept-sign-in-...` beside the workspaces, never into the reports, and a `SIGN-IN:` line at the end of the
 command says where it is and how to put it back. As long as a sign-in is missing, each later run says it
-again. A file that your starting files hold too is a sample and stays.
+again. A file that your starting files hold too is a sample and stays. A file that an agent made up in the form
+of a full Codex sign-in goes aside too, as AJX cannot know whether it is real.
 AJX does not find a sign-in that an agent packed, encoded, committed to a repository or wrote elsewhere.
 
 Versions up to 1.2.3 made the copy of a report call inside the output folder: if you

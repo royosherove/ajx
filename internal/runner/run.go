@@ -1571,7 +1571,7 @@ func (r *Run) purgeCredentials(again bool) error {
 		if err := r.settleSignIns(false); err != nil {
 			return runtimeErr("%s", err)
 		}
-	} else if r.signInWatch().unsettled(r.signInTrees()) {
+	} else if watch, trees := r.signInWatch(), r.signInTrees(); watch.unsettled(trees) && !watch.accounted(trees) {
 		util.TellSignIn(fmt.Sprintf("Your Codex sign-in is not in its place any more, and the agent of %s may still run. ajx deletes no "+
 			"sign-in in its folders before that is settled: look in %s and %s.", r.RunID, r.liveRoot("config_dir"), r.liveRoot("workspace")))
 		return nil
@@ -1665,7 +1665,7 @@ func (r *Run) leaveNoSignIn() {
 	// A killed ajx left it; this run holds the lock.
 	for _, dir := range reporterFolders(r.RunDir) {
 		log := func(m string) { r.Log(fmt.Sprintf("[%s] %s", r.RunID, m)) }
-		purgeOldReporterCopy(r.Spec, dir, log)
+		purgeOldReporterCopy(r.Spec, dir, r.signInWatch(), log)
 		purgeLeftReporterFolders(r.Spec, dir, log)
 	}
 }
@@ -1727,7 +1727,7 @@ func init() {
 // of the report call whose own folder is scratch.
 func purgeLeftReporterFolders(sp M, scratch string, log func(string)) {
 	for _, left := range util.LeftReporterFolders(sp, scratch) {
-		if err := settleReporter(sp, scratch, left.Path, left.Number, left.Folders, false); err != nil {
+		if err := settleReporter(sp, scratch, left.Path, left.Number, signInWatch{folders: left.Folders}); err != nil {
 			util.TellSignIn(err.Error())
 			left.Close()
 			continue
@@ -1739,9 +1739,11 @@ func purgeLeftReporterFolders(sp M, scratch string, log func(string)) {
 
 // purgeOldReporterCopy is for the folder of a report call in the reports, where
 // ajx made the copy up to version 1.2.3.
-func purgeOldReporterCopy(sp M, dir string, log func(string)) {
+// It is also the working folder of a call that made no copy: watch is what was
+// known of the person's sign-ins before the attempt.
+func purgeOldReporterCopy(sp M, dir string, watch signInWatch, log func(string)) {
 	if st, err := os.Lstat(dir); err == nil && st.IsDir() {
-		if err := settleReporter(sp, dir, filepath.Join(dir, "config"), "", nil, false); err != nil {
+		if err := settleReporter(sp, dir, filepath.Join(dir, "config"), "", signInWatch{files: watch.files, folders: watch.folders}); err != nil {
 			util.TellSignIn(err.Error())
 			return
 		}
@@ -1784,7 +1786,7 @@ func purgeOldSynthesisCopy(sp M, out string, log func(string)) {
 		// Up to version 1.2.3 the copy lay in the output folder.
 		info, err := os.Stat(filepath.Join(dir, "config")) // the copy's own time is that of the original
 		if err == nil && time.Since(info.ModTime()) > time.Duration(limit+60)*time.Second {
-			purgeOldReporterCopy(sp, dir, log)
+			purgeOldReporterCopy(sp, dir, signInWatch{}, log)
 		}
 	}
 }

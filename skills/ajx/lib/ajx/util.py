@@ -713,7 +713,7 @@ _ORIGINAL_FILES, _ORIGINAL_FOLDERS = {}, {}
 # What the person's sign-in files are known by again: identity and content. It lives in this process only: nothing of
 # it is written, logged or told.
 SignInMark = namedtuple("SignInMark", "real info sum key")   # real: where its links led; key: key_only
-_MARKS, _FOLDER_PLACES = {}, {}
+_MARKS, _FOLDER_PLACES, _BESIDE = {}, {}, {}   # _BESIDE: the folder_marks by sign-in file
 
 
 def sign_in_marks():
@@ -754,6 +754,13 @@ def note_original(file):
         with suppress(OSError):
             data, info = read_sign_in(file)
             _MARKS[str(file)] = SignInMark(real, info, hashlib.sha256(data).digest(), key_only(data))
+    if not _BESIDE.get(str(file)):   # of the first time that there was a folder: later it can be an agent's doing
+        beside = _BESIDE[str(file)] = []
+        for path in (os.path.dirname(real), os.path.realpath(os.path.dirname(os.path.abspath(file)))):
+            with suppress(OSError):
+                one = f"{folder_id(os.stat(path))} {path}"
+                if one not in beside:
+                    beside.append(one)
 
 
 def key_only(data):
@@ -771,6 +778,11 @@ def folder_marks():
     """What the person's folders (~/.codex) that note_original noted are known by again: the number the disk gave each, and
     its place. A later ajx needs them after a kill. They tell nothing about the sign-in."""
     return [f"{folder_id(info)} {path}" for path, info in _FOLDER_PLACES.items()]
+
+
+def noted_folders(spec):
+    """The folder_marks of the sign-ins that a trial can copy."""
+    return list(dict.fromkeys(mark for file in sign_in_files(spec) for mark in _BESIDE.get(file, [])))
 
 
 def folder_id(info):
@@ -971,7 +983,7 @@ class ReporterFolder:
                     raise
         try:
             with open(os.open(folder.pointer, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "wb") as note:
-                note.write(b"\0".join(os.fsencode(part) for part in [path, f"{folder.number} {path}", *folder_marks()]))
+                note.write(b"\0".join(os.fsencode(part) for part in [path, f"{folder.number} {path}", *noted_folders(spec)]))
         except BaseException:
             folder.remove()
             raise

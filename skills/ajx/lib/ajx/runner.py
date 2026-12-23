@@ -658,7 +658,7 @@ def purge_left_reporter_folders(spec, scratch, log=lambda line: None):
     """Remove the private folders that a killed ajx left of the report call whose own folder is scratch."""
     for left in util.ReporterFolder.left(spec, scratch):
         try:
-            moved_sign_in.settle_reporter(spec, scratch, left.path, left.number, left.folders)
+            moved_sign_in.settle_reporter(spec, scratch, left.path, left.number, moved_sign_in.Watch([], left.folders))
         except RuntimeError as exc:
             util.tell_sign_in(str(exc))
             left.close()
@@ -667,11 +667,13 @@ def purge_left_reporter_folders(spec, scratch, log=lambda line: None):
         left.remove_left()
 
 
-def _purge_old_reporter_copy(spec, scratch, log):
-    """For the folder of a report call in the reports, where ajx made the copy up to version 1.2.3."""
+def _purge_old_reporter_copy(spec, scratch, log, watch=None):
+    """For the folder of a report call in the reports, where ajx made the copy up to version 1.2.3. It is also the working
+    folder of a call that made no copy: watch is what was known of the person's sign-ins before the attempt."""
     if os.path.isdir(scratch) and not os.path.islink(scratch):
         try:
-            moved_sign_in.settle_reporter(spec, scratch, scratch / "config")
+            moved_sign_in.settle_reporter(spec, scratch, scratch / "config",
+                                          watch=moved_sign_in.Watch(watch.files, watch.folders) if watch else None)
         except RuntimeError as exc:
             util.tell_sign_in(str(exc))
             return
@@ -1790,7 +1792,7 @@ class Run:
             self._note_renewal(self._live_root("config_dir"))
         if confirmed:
             self._settle_sign_ins()
-        elif self._sign_in_watch().unsettled(self._sign_in_trees()):
+        elif self._sign_in_watch().unsettled(self._sign_in_trees()) and not self._sign_in_watch().accounted(self._sign_in_trees()):
             util.tell_sign_in(f"Your Codex sign-in is not in its place any more, and the agent of {self.run_id} may still run. ajx "
                               "deletes no sign-in in its folders before that is settled: look in "
                               f"{self._live_root('config_dir')} and {self._live_root('workspace')}.")
@@ -1840,7 +1842,9 @@ class Run:
 
     def _sign_in_trees(self):
         """The folders of this attempt that an agent wrote to."""
-        source = str(self.auth.sign_in_source()) if hasattr(self.auth, "sign_in_source") else ""
+        source = ""
+        if hasattr(self.auth, "sign_in_source"):   # another shell can name another place
+            source = self.state.get("sign_in_home") or str(self.auth.sign_in_source())
         archived, numbers = self.state.get("archived") or {}, self.state.get("folder_numbers") or {}
         return [moved_sign_in.Tree(archived.get(key) or self._live_root(key), home=source if key == "config_dir" else "",
                                    fixture=str(self.spec["task"].get("fixture_dir") or "") if key == "workspace" else "",
@@ -1857,11 +1861,16 @@ class Run:
             return
         self._prepared = True
         # Where, never what: a later ajx can tell whether one is gone.
+        util.note_originals(self.spec)   # the person can have signed in since ajx began
         files, folders = [], []
-        if not fresh:   # what is gone since an earlier process of this attempt stays known
+        if fresh:
+            self.state.pop("sign_in_home", None)
+            if hasattr(self.auth, "sign_in_source"):
+                self.state["sign_in_home"] = str(self.auth.sign_in_source())
+        else:   # what is gone since an earlier process of this attempt stays known
             files, folders = list(self.state.get("sign_in_files") or []), list(self.state.get("sign_in_folders") or [])
-        files += [file for file in util.noted_sign_ins(self.spec) if moved_sign_in.there(file)]
-        folders += [mark for mark in util.folder_marks() if not util.moved_folders([mark])]   # else an earlier attempt settles it
+        files += util.noted_sign_ins(self.spec)   # also one that is not there now: another agent can put it back
+        folders += util.noted_folders(self.spec)
         self.state["sign_in_files"], self.state["sign_in_folders"] = list(dict.fromkeys(files)), list(dict.fromkeys(folders))
         self.state["sign_ins_settled"] = False
 
@@ -1913,7 +1922,7 @@ class Run:
         for scratch in _reporter_folders(self.run_dir):  # a killed ajx left it; this run holds the lock
             def log(line):
                 self.log(f"[{self.run_id}] {line}")
-            _purge_old_reporter_copy(self.spec, scratch, log)
+            _purge_old_reporter_copy(self.spec, scratch, log, self._sign_in_watch())
             purge_left_reporter_folders(self.spec, scratch, log)
 
     def _remove_host_context(self):

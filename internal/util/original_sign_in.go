@@ -21,6 +21,7 @@ var originals struct {
 	mu             sync.Mutex
 	files, folders []original
 	marks          []SignInMark
+	beside         map[string][]string // the FolderMarks by sign-in file
 }
 
 type original struct {
@@ -75,6 +76,20 @@ func FolderMarks() (marks []string) {
 	return marks
 }
 
+// NotedFolders are the FolderMarks of the sign-ins that a trial can copy.
+func NotedFolders(sp M) (marks []string) {
+	originals.mu.Lock()
+	defer originals.mu.Unlock()
+	for _, file := range SignInFiles(sp) {
+		for _, mark := range originals.beside[file] {
+			if !Contains(marks, mark) {
+				marks = append(marks, mark)
+			}
+		}
+	}
+	return marks
+}
+
 // FolderID is the number the disk gave a folder.
 func FolderID(info os.FileInfo) string {
 	if st, ok := info.Sys().(*syscall.Stat_t); ok {
@@ -120,6 +135,21 @@ func NoteOriginal(file string) {
 		*list = append(*list, original{path, info, f})
 	}
 	real, err := filepath.EvalSymlinks(file)
+	defer func() { // of the first time that there was a folder: later it can be an agent's doing
+		if len(originals.beside[file]) > 0 {
+			return
+		}
+		if originals.beside == nil {
+			originals.beside = map[string][]string{}
+		}
+		for _, dir := range []string{filepath.Dir(real), filepath.Dir(file)} {
+			if to, err := filepath.EvalSymlinks(dir); err == nil && dir != "." {
+				if st, err := os.Stat(to); err == nil && !Contains(originals.beside[file], FolderID(st)+" "+to) {
+					originals.beside[file] = append(originals.beside[file], FolderID(st)+" "+to)
+				}
+			}
+		}
+	}()
 	for _, mark := range originals.marks {
 		if mark.File == file { // noted before an agent ran; what lies there now can be its doing
 			if err == nil && real == mark.Real {

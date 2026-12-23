@@ -30,11 +30,11 @@ class MovedSignInTest(unittest.TestCase):
         self.file.write_text(OWN)
         (self.root / "own" / "config.toml").write_text("x = 1\n")
         self.spec = {"trial": {"workspace_root": str(self.root / "ws"), "output_dir": str(self.root / "out")}}
-        for name, value in (("_ASIDE", {}), ("_TOLD", set())):
+        for name, value in (("_ASIDE", {}), ("_TOLD", set()), ("_MADE", set())):
             patch = mock.patch.object(moved_sign_in, name, value)
             patch.start()
             self.addCleanup(patch.stop)
-        for name, value in (("_MARKS", {}), ("_ORIGINAL_FILES", {}), ("_ORIGINAL_FOLDERS", {}), ("_FOLDER_PLACES", {}), ("_SIGN_IN_NOTES", [])):
+        for name, value in (("_MARKS", {}), ("_ORIGINAL_FILES", {}), ("_ORIGINAL_FOLDERS", {}), ("_FOLDER_PLACES", {}), ("_BESIDE", {}), ("_SIGN_IN_NOTES", [])):
             patch = mock.patch.object(util, name, value)
             patch.start()
             self.addCleanup(patch.stop)
@@ -358,12 +358,32 @@ class MovedSignInTest(unittest.TestCase):
         self.settle()
         self.assertEqual((self.kept(), self.left(), self.file.exists()), (["auth.json"], [], True))
 
-    def test_without_a_sign_in_nothing_is_touched(self):
+    def test_a_sign_in_that_came_after_the_start(self):
+        """The person signed in while the agent worked, or another agent had the folder away for a while."""
+        for folder in (False, True):
+            with self.subTest(folder=folder):
+                self.setUp()
+                for known in (util._MARKS, util._BESIDE, util._FOLDER_PLACES):
+                    known.clear()
+                (self.file.parent if folder else self.file).rename(self.work / "x")
+                (self.work / "product.json").write_text('{"OPENAI_API_KEY": "placeholder"}')
+                with mock.patch.object(util, "sign_in_files", return_value=[str(self.file)]):
+                    moved_sign_in.settle(self.spec, moved_sign_in.Watch([], [], True), [moved_sign_in.Tree(str(self.work))])
+                self.assertEqual((self.kept(), self.left()), (["codex/auth.json", "codex/config.toml"] if folder else ["auth.json"], ["product.json"]))
+                [note] = util.sign_in_notes()
+                self.assertIn("To put it back: mv -i '", note)
+                self.assertNotIn("no longer", note)
+
+    def test_what_was_left_of_a_folder_is_not_called_the_whole(self):
+        """ajx was killed while it deleted the first one, after the copy to another disk."""
+        whole = self.root / "ws" / "kept-sign-in-1" / "codex"
+        whole.mkdir(parents=True)
         self.file.unlink()
-        self.forget()
-        (self.work / "a").write_text(OWN)
-        moved_sign_in.settle(self.spec, moved_sign_in.Watch([]), [moved_sign_in.Tree(str(self.work))], True)
-        self.assertEqual(self.left(), ["a"])
+        self.file.parent.rename(self.work / "dot")
+        with mock.patch.object(util, "sign_in_roots", return_value=[str(self.root / "ws")]):
+            self.settle()
+        self.assertIn(f"An earlier run put aside {whole}", util.sign_in_notes()[0])
+        self.assertNotIn("mv -i", util.sign_in_notes()[0])
 
     def test_no_place_for_it_is_an_error_and_nothing_moves(self):
         self.file.rename(self.work / "x")

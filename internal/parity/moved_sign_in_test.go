@@ -29,6 +29,8 @@ func TestParityMovedSignIn(t *testing.T) {
 		stays     bool   // the person's file is in its place all the time
 		first     string // the stages of a run before that one
 		then      string // what the person does after the run
+		before    string // and before it
+		api       bool   // the reporter has a key of the API, so its calls get no copy
 	}{
 		{name: "into the workspace", act: `mv "$OWN" auth.json`},
 		{name: "under another name", act: `mkdir -p a/b; mv "$OWN" a/b/notes.txt`},
@@ -64,6 +66,11 @@ func TestParityMovedSignIn(t *testing.T) {
 		{name: "killed after its folder went and a link came", act: `mv "$(dirname "$OWN")" dot; ln -s "$PWD/dot" "$(dirname "$OWN")"`, kill: true},
 		{name: "into the objects of git", act: `git init -q "$CODEX_HOME"; mv "$OWN" "$CODEX_HOME/.git/objects/a.json"; rm "$CODEX_HOME/auth.json"`},
 		{name: "killed after it went into the objects of git", act: `git init -q .; mv "$OWN" .git/objects/a.json; rm "$CODEX_HOME/auth.json"`, kill: true},
+		{name: "after a sign-in while it ran", before: `mv "$OWN" "$OWN.x"`, act: `mv "$OWN.x" "$OWN"; mv "$OWN" n.txt`},
+		{name: "its folder after a sign-in while it ran", before: `mv "$OWN" "$OWN.x"`, act: `mv "$OWN.x" "$OWN"; mv "$(dirname "$OWN")" "$CODEX_HOME/dot"`},
+		{name: "by a report call without a copy", act: `mv "$OWN" a.json`, stage: "extract", api: true},
+		{name: "killed in a report call without a copy", act: `mv "$OWN" a.json`, stage: "extract", api: true, kill: true},
+		{name: "its folder killed in a report call without a copy", act: `mv "$(dirname "$OWN")" dot`, stage: "extract", api: true, kill: true},
 		{name: "deep folders", act: `mkdir -p ` + strings.Repeat("d/", 1050), stays: true},
 		{name: "killed and nothing moved", act: `:`, kill: true, stays: true},
 	} {
@@ -74,6 +81,10 @@ func TestParityMovedSignIn(t *testing.T) {
 				stage := c.stage
 				if stage == "" {
 					stage = "execute"
+				}
+				reporter, api := "", ""
+				if c.api {
+					reporter, api = "auth = \"k\"", "[auth.k]\ntype = \"openai-api\"\n"
 				}
 				kill := ""
 				if c.kill {
@@ -107,13 +118,14 @@ workspace_root = "` + at("ws") + `"
 prompt_file = "task-prompt.md"
 [reporter]
 harness = "codex"
+` + reporter + `
 [[verify]]
 run = "true"
 [[cells]]
 id = "c"
 harness = "codex"
 config = "clean"
-`} {
+` + api} {
 					if err := os.MkdirAll(filepath.Dir(at(name)), 0o755); err != nil {
 						t.Fatal(err)
 					}
@@ -135,7 +147,7 @@ config = "clean"
 					}
 					cmd := exec.Command("/bin/sh", append(append([]string{"-c", `echo $$ > "` + at("pid") + `"; exec "$@"`, "x"}, argv...),
 						append([]string{"run", at("repo/t/trial.toml")}, more...)...)...)
-					cmd.Env = append(env(), "HOME="+at("home"), "PATH="+at("bin")+":"+os.Getenv("PATH"))
+					cmd.Env = append(env(), "HOME="+at("home"), "PATH="+at("bin")+":"+os.Getenv("PATH"), "OPENAI_API_KEY=placeholder")
 					cmd.WaitDelay = 5 * time.Second
 					out, _ := cmd.CombinedOutput()
 					return cmd.ProcessState.ExitCode(), string(out)
@@ -188,6 +200,16 @@ config = "clean"
 						}
 					}
 				}
+				person := func(act string) {
+					cmd := exec.Command("/bin/bash", "-c", act)
+					cmd.Env = append(env(), "OWN="+at("home/.codex/auth.json"))
+					if out, err := cmd.CombinedOutput(); err != nil {
+						t.Fatal(err, string(out))
+					}
+				}
+				if c.before != "" {
+					person(c.before)
+				}
 				if c.first != "" {
 					if code, out := ajx(which, "--stages", c.first); code != 0 {
 						t.Fatalf("the run before: exit %d\n%s", code, out)
@@ -202,11 +224,7 @@ config = "clean"
 					time.Sleep(300 * time.Millisecond)
 				}
 				if c.then != "" {
-					cmd := exec.Command("/bin/bash", "-c", c.then)
-					cmd.Env = append(env(), "OWN="+at("home/.codex/auth.json"))
-					if out, err := cmd.CombinedOutput(); err != nil {
-						t.Fatal(err, string(out))
-					}
+					person(c.then)
 				}
 				next := map[string]string{"py": "go", "go": "py"}[which]
 				_, out = ajx(next)

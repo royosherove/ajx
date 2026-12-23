@@ -101,7 +101,7 @@ func NewReporterFolder(sp M, scratch string) (*ReporterFolder, error) {
 		}
 	}
 	f.pointer = filepath.Join(scratch, filepath.Base(dir)+pointerEnd)
-	if err := os.WriteFile(f.pointer, []byte(strings.Join(append([]string{dir, f.Number + " " + dir}, FolderMarks()...), "\x00")), 0o600); err != nil {
+	if err := os.WriteFile(f.pointer, []byte(strings.Join(append([]string{dir, f.Number + " " + dir}, NotedFolders(sp)...), "\x00")), 0o600); err != nil {
 		f.Remove()
 		return nil, err
 	}
