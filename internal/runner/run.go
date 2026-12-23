@@ -1484,7 +1484,14 @@ func (r *Run) stageTeardown() error {
 			return err
 		}
 		if left := r.strays(); len(left) > 0 {
-			return runtimeErr("a command that ajx stopped still runs and can still make things: %s; end it, look again at what it made, then repeat this", strings.Join(util.Strings(left), ", "))
+			rec := util.MapOr(r.State["teardown"])
+			if status := util.S(rec["status"]); status == "" || status == "ok" || status == "skipped" {
+				rec = M{"status": "failed", "commands": int64(0), "failed": []any{}, "auth_errors": []any{}}
+			}
+			rec["still_running"], r.State["teardown"] = left, rec
+			r.Log(fmt.Sprintf("[%s] cleanup is not confirmed: %s still runs, a command that ajx stopped, and can still make things. "+
+				"End it, look again at what it made, then repeat this", r.RunID, strings.Join(util.Strings(left), ", ")))
+			return r.save()
 		}
 		r.State["teardown"] = M{"status": "ok", "commands": int64(0), "failed": []any{}, "auth_errors": []any{}, "by_hand": util.Now()}
 		r.Log(fmt.Sprintf("[%s] cleanup is confirmed by hand (--cleaned-by-hand): no command ran", r.RunID))

@@ -574,7 +574,7 @@ harness = "fake"
             by_hand = runner.Run(spec, spec["cells"][0], 1, logs.append)
             by_hand.cleaned_by_hand = True
             by_hand.go(["teardown"])
-            self.assertEqual((by_hand.state["teardown"]["status"], by_hand.status("teardown")), ("failed", "error"))
+            self.assertEqual((by_hand.state["teardown"]["status"], by_hand.state["teardown"]["still_running"]), ("failed", ["7 (deploy)"]))
             child.kill()
             child.wait()
             for _ in range(2):  # it could go on after the command had ended well: that command is owed, also when it left the trial

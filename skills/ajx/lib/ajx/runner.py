@@ -2396,8 +2396,14 @@ class Run:
                 raise RuntimeError("the worker of this attempt has not run yet, so there is nothing to confirm")
             self._ensure_worker_stopped()
             if left := self._strays():
-                raise RuntimeError(f"a command that ajx stopped still runs and can still make things: {', '.join(left)}; "
-                                   "end it, look again at what it made, then repeat this")
+                record = self.state.get("teardown") or {}
+                if record.get("status") in (None, "ok", "skipped"):
+                    record = {"status": "failed", "commands": 0, "failed": [], "auth_errors": []}
+                self.state["teardown"] = {**record, "still_running": left}
+                self.log(f"[{self.run_id}] cleanup is not confirmed: {', '.join(left)} still runs, a command that ajx stopped, "
+                         "and can still make things. End it, look again at what it made, then repeat this")
+                self.save()
+                return
             self.state["teardown"] = {"status": "ok", "commands": 0, "failed": [], "auth_errors": [], "by_hand": now()}
             self.log(f"[{self.run_id}] cleanup is confirmed by hand (--cleaned-by-hand): no command ran")
             self.save()

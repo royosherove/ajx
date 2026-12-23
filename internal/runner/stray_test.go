@@ -35,8 +35,8 @@ func TestTeardownIsNotOkWhileAStoppedCommandRuns(t *testing.T) {
 	byHand := newRun(t, sp, nil)
 	byHand.cleanedByHand = true
 	_, _ = byHand.Go(context.Background(), []string{"teardown"}, true)
-	if td := util.MapOr(byHand.State["teardown"]); td["status"] != "failed" || byHand.Status("teardown") != "error" {
-		t.Errorf("by hand while it runs: %v %s", td, byHand.Status("teardown"))
+	if td := util.MapOr(byHand.State["teardown"]); td["status"] != "failed" || len(util.List(td["still_running"])) != 1 || td["by_hand"] != nil {
+		t.Errorf("by hand while it runs: %v", td)
 	}
 	_ = child.Process.Kill()
 	_ = child.Wait()
