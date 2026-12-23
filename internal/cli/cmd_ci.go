@@ -74,6 +74,7 @@ func stepSummary(sess *ci.Session) error {
 }
 
 func cmdCI(ns *Namespace) (int, error) {
+	defer tellSignIn()
 	var rate *float64
 	if v := ns.Str("min_success_rate"); v != "" {
 		f, err := strconv.ParseFloat(strings.TrimSpace(v), 64)
@@ -142,6 +143,7 @@ func cmdCI(ns *Namespace) (int, error) {
 						}
 						appendStep(func(m string) { fmt.Fprintln(Stderr, m) })
 						runner.PurgeSignInsNow()
+						tellSignIn()
 						exit(code)
 					})
 				}

@@ -28,7 +28,7 @@ type LocalRunner struct{ plugin.RunnerBase }
 //	[runner]                      # or per cell: runner = { type = "docker", image = "..." }
 //	type = "docker"
 //	image = "my-agent-image:latest"
-//	mounts = ["~/.claude:/root/.claude"]   # optional extra -v mounts (e.g. harness config/transcripts)
+//	mounts = ["~/.claude:/root/.claude"]   # optional extra mounts: ./x and ../x are beside trial.toml, a bare name is a docker volume
 //	args = ["--network", "bridge"]
 //	local_transcripts = false               # set true if transcripts are mounted back to the host
 //
@@ -82,16 +82,7 @@ func registerRunners() {
 	})
 }
 
-// missingKey mirrors the KeyError a Python runner raises for a missing setting.
-type missingKey string
-
-func (k missingKey) Error() string { return "KeyError: '" + string(k) + "'" }
-
 func (r *DockerRunner) Wrap(argv []string, ctx *plugin.Ctx, env map[string]string) ([]string, error) {
-	image, ok := r.Conf["image"]
-	if !ok {
-		return nil, missingKey("image")
-	}
 	ws := ctx.Workspace
 	out := []string{"docker", "run", "--rm", "-i", "-v", ws + ":" + ws, "-w", ws}
 	for _, extra := range []string{ctx.ConfigDir, ctx.CacheDir} { // keep transcripts/caches on the host
@@ -101,15 +92,26 @@ func (r *DockerRunner) Wrap(argv []string, ctx *plugin.Ctx, env map[string]strin
 			}
 		}
 	}
+	base := trialDir(ctx)
+	missing := missingMounts(r.Conf, base)
+	// The worker tells its journey after [[teardown]], which may have removed a folder again, and also when
+	// an older ajx let it work with a setting that is refused today: it goes on without that mount.
+	worked := util.Contains([]string{"done", "error", "interrupted"}, util.S(util.Get(ctx.State, "stages", "execute", "status")))
+	if problems := append(DockerProblems(r.Conf, base), MissingMounts(r.Conf, base)...); !worked && len(problems) > 0 {
+		return nil, errors.New(strings.Join(problems, "; "))
+	}
 	for _, m := range util.Strings(r.Conf["mounts"]) {
-		parts := strings.Split(m, ":")
-		out = append(out, "-v", pyPath(expandUser(parts[0]))+":"+strings.Join(parts[1:], ":"))
+		source, _, err := mountSource(m, base)
+		if err != nil || missing[m] != "" {
+			continue
+		}
+		out = append(out, "-v", source+m[strings.Index(m, ":"):])
 	}
 	for _, name := range util.SortedKeys(env) {
 		out = append(out, "-e", name)
 	}
 	out = append(out, util.Strings(r.Conf["args"])...)
-	out = append(out, util.Str(image))
+	out = append(out, util.Str(r.Conf["image"]))
 	return append(out, argv...), nil
 }
 
@@ -259,27 +261,4 @@ func expandUser(p string) string {
 		return util.Home() + p[1:]
 	}
 	return p
-}
-
-// pyPath is str(Path(p)): duplicate and trailing slashes and "." components
-// dropped ("" becomes "."); ".." is kept.
-func pyPath(p string) string {
-	lead := ""
-	switch {
-	case strings.HasPrefix(p, "//") && !strings.HasPrefix(p, "///"):
-		lead = "//"
-	case strings.HasPrefix(p, "/"):
-		lead = "/"
-	}
-	var parts []string
-	for _, part := range strings.Split(p, "/") {
-		if part != "" && part != "." {
-			parts = append(parts, part)
-		}
-	}
-	out := lead + strings.Join(parts, "/")
-	if out == "" {
-		return "."
-	}
-	return out
 }

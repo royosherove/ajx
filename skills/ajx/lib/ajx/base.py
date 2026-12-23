@@ -209,6 +209,19 @@ def empty_telemetry(**overrides):
     return out
 
 
+PLAIN_LINES = 2000
+TEXT_EVENT_MAX = 1200
+
+
+def plain_output(raw_path, whole=False):
+    """final_text of an agent that prints plain text: what it printed, or its last PLAIN_LINES lines and how
+    many came before them. The capture at raw_path keeps every line."""
+    lines = [r.get("line", "") for r in read_jsonl(raw_path)]
+    before = 0 if whole else max(len(lines) - PLAIN_LINES, 0)
+    out = {"final_text": "\n".join(lines[before:])}
+    return {**out, "final_text_lines_before": before} if before else out
+
+
 def tool_event(tid, name, raw_input, at, message_id=None):
     return {"kind": "tool", "tool_use_id": tid, "name": name, "input": summarize_input(raw_input),
             "input_raw": raw_input, "at": at, "end": None, "is_error": None, "output": "",
@@ -216,7 +229,7 @@ def tool_event(tid, name, raw_input, at, message_id=None):
 
 
 def text_event(text, at, message_id=None):
-    return {"kind": "text", "text": excerpt(text, 1200), "at": at, "message_id": message_id}
+    return {"kind": "text", "text": excerpt(text, TEXT_EVENT_MAX), "at": at, "message_id": message_id}
 
 
 def finish_tool(call, at, is_error, output):
@@ -239,6 +252,8 @@ class Harness:
     can_report = False            # fresh reporting call with restricted tool permissions
     clean_supported = False       # can run with user skills/memory/MCP/instructions disabled
     enforces_budget = False       # stops a worker at [trial] max_budget_usd
+    takes = None                  # which of the cell keys model, effort, permission_mode and permission_args it
+                                  # passes on; None: it does not say (ajx then claims nothing about them)
     verified_live = False         # adapter validated against a real installed CLI by ajx tests
     default_auth = "inherit"
     strip_env = ()                # env vars (or 'PREFIX*') coupling a child to a parent agent session
@@ -574,6 +589,27 @@ class Check:
         raise NotImplementedError
 
 
+# Linux takes at most 128 KiB in one argument, its end mark included. ajx leaves room below that for what a
+# wrapper adds when it quotes the text for another shell.
+ARG_TEXT_BYTES = 100_000
+
+
+def prompt_args(text, *before):
+    """How a text reaches an agent that takes it as an argument or on standard input: (arguments, stdin).
+    An argument that starts with "-" is an option to most programs, and a long one cannot be passed at all,
+    so such a text goes on standard input. `before`: what stands before the text as an argument."""
+    # a wrapper that joins the command for a shell writes three more bytes for each '
+    if text.startswith("-") or len(text.encode("utf-8", "replace")) + 3 * text.count("'") > ARG_TEXT_BYTES:
+        return [], text
+    return [*before, text], None
+
+
+def permission_args(ctx, default):
+    """The cell's permission_args exactly as written, also an empty list; the adapter's default without them."""
+    args = ctx["cell"].get("permission_args")
+    return [default] if args is None else list(args)
+
+
 def auth_args(ctx):
     auth = ctx.get("auth")
     return auth.extra_args() if auth else []
@@ -584,5 +620,5 @@ def which(binary):
 
 
 __all__ = ["AWS_CREDENTIAL_ENV", "Harness", "Auth", "Runner", "Check", "Path", "auth_args", "excerpt", "empty_telemetry",
-           "fill", "finish_tool", "probe_command", "probe_failure", "read_jsonl", "resolve", "stream_records", "summarize_input", "text_event",
+           "fill", "finish_tool", "permission_args", "plain_output", "probe_command", "probe_failure", "prompt_args", "read_jsonl", "resolve", "stream_records", "summarize_input", "text_event",
            "tool_event", "unchecked_probe", "version_of", "which"]

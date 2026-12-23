@@ -41,6 +41,15 @@ func strayOf(pid int) Stray {
 	return s
 }
 
+// sessionOf is the number of pid's session (0: this process's), 0 when it is not there.
+func sessionOf(pid int) int {
+	session, _, errno := syscall.RawSyscall(syscall.SYS_GETSID, uintptr(pid), 0, 0)
+	if errno != 0 {
+		return 0
+	}
+	return int(session)
+}
+
 // Runs reports whether it is still there.
 func (s Stray) Runs() bool {
 	if !PidAlive(s.PID) || processEnded(s.PID) {

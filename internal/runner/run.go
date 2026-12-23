@@ -141,16 +141,25 @@ func loadRun(sp, cell M, rep int, log func(string), readOnly bool) (*Run, error)
 	}
 	r.EnvironmentProfile = spec.EnvironmentFor(sp, cell)
 	r.ConfigurationProfile = spec.AgentConfigurationFor(sp, cell)
-	contract := M{"environment": nilIfEmpty(r.EnvironmentProfile),
-		"agent_configuration": nilIfEmpty(agentconfig.ResumeContract(r.ConfigurationProfile)),
-		"cell":                cell, "prompt_sha256": util.Get(sp, "task", "prompt_sha256")}
+	contractOf := func(sp, cell M) M {
+		return M{"environment": nilIfEmpty(spec.EnvironmentFor(sp, cell)),
+			"agent_configuration": nilIfEmpty(agentconfig.ResumeContract(spec.AgentConfigurationFor(sp, cell))),
+			"cell":                cell, "prompt_sha256": util.Get(sp, "task", "prompt_sha256")}
+	}
+	contract := contractOf(sp, cell)
 	r.ContractSHA256 = util.Sha256Bytes([]byte(PyDumps(contract)))
 	if saved := util.S(r.State["environment_contract_sha256"]); saved != "" {
 		if !contractMatches(saved, contract) {
 			// Upgrade old fingerprints only when every original field still matches.
 			legacy := util.Copy(contract)
 			legacy["agent_configuration"] = nilIfEmpty(r.ConfigurationProfile)
-			if !contractMatches(saved, legacy) {
+			matches := contractMatches(saved, legacy)
+			if older := spec.Older(sp); older != nil && !matches {
+				for _, c := range util.Maps(older["cells"]) {
+					matches = matches || c["id"] == cell["id"] && contractMatches(saved, contractOf(older, c))
+				}
+			}
+			if !matches {
 				return nil, spec.Errorf("%s: environment, agent configuration, or task changed; "+
 					"use a new trial output directory for a new comparison", r.RunID)
 			}
@@ -285,6 +294,9 @@ func (r *Run) Ctx() *plugin.Ctx {
 	workspace := util.OrStr(util.S(archived["workspace"]), util.S(paths["workspace"]), filepath.Join(r.RunDir, "workspace"))
 	configDir := util.OrStr(util.S(archived["config_dir"]), util.S(paths["config_dir"]))
 	runToken := util.S(r.State["run_token"])
+	if runToken != "" { // what the worker tags with it, a teardown finds by it
+		env[envcheck.RunTokenVar] = runToken
+	}
 	ctx := &plugin.Ctx{
 		Go: r.goctx, Spec: r.Spec, Cell: r.Cell, RunDir: r.RunDir, Workspace: workspace,
 		ConfigDir: configDir, CacheDir: util.S(paths["cache_dir"]),
@@ -454,13 +466,21 @@ func (r *Run) stagePrepare() error {
 	}
 	// Unnamed random dirs: nothing in the path reveals an evaluation, a cell, or a sibling run.
 	keys := []string{"workspace", "config_dir", "cache_dir"}
+	signInRoot := root // of the two folders that a copy of the sign-in can lie in
+	if r.Auth != nil && r.Auth.Base().StagesSignIn {
+		var err error
+		if signInRoot, err = util.SignInRoot(r.Spec); err != nil {
+			return err
+		}
+	}
 	paths := M{}
 	for _, k := range keys {
 		paths[k] = resolvePath(filepath.Join(root, randHex()))
 	}
+	paths["config_dir"] = resolvePath(filepath.Join(signInRoot, randHex()))
 	if r.EnvironmentProfile != nil {
 		keys = append(keys, "home_dir")
-		paths["home_dir"] = resolvePath(filepath.Join(root, randHex()))
+		paths["home_dir"] = resolvePath(filepath.Join(signInRoot, randHex()))
 		r.State["environment_contract_sha256"] = r.ContractSHA256
 	}
 	r.State["paths"] = paths
@@ -843,7 +863,13 @@ func (r *Run) stageExecute() error {
 	}
 	ctx = r.Ctx()
 	ctx.Go = util.WithProcessRecord(ctx.Context(), r.processRecordPath())
-	proc, executeErr := r.Harness.Execute(ctx)
+	var proc M
+	var executeErr error
+	if problems := spec.SettingProblems(r.Spec, r.Cell); len(problems) > 0 {
+		executeErr = runtimeErr("%s", strings.Join(problems, "; ")) // CheckStart let the attempt in, to clean up what it began
+	} else {
+		proc, executeErr = r.Harness.Execute(ctx)
+	}
 	if proc == nil {
 		proc = M{}
 	}
@@ -859,6 +885,9 @@ func (r *Run) stageExecute() error {
 	}
 	merged["stop_reason"] = stop
 	r.State["execute"] = merged
+	if util.Truthy(proc["argument_problem"]) {
+		r.Log(fmt.Sprintf("[%s] %s", r.RunID, envcheck.WorkerProblem(r.State)))
+	}
 	if !exists(r.processRecordPath()) {
 		// The live call returned without entering the process launcher.
 		delete(merged, "process_record")
@@ -1008,7 +1037,7 @@ func (r *Run) teardownSettled() bool {
 	}
 	inside := len(commands) == 0
 	for i, cmd := range commands {
-		if ran[i]["cmd"] != cmd["run"] || ran[i]["location"] != cmd["location"] || !util.Truthy(cmd["allow_auth_errors"]) &&
+		if spec.AsToday(r.Spec, ran[i]["cmd"]) != cmd["run"] || ran[i]["location"] != cmd["location"] || !util.Truthy(cmd["allow_auth_errors"]) &&
 			len(envcheck.AuthErrorLines(util.S(ran[i]["stdout"]), util.S(ran[i]["stderr"]))) > 0 {
 			return false
 		}
@@ -1074,8 +1103,14 @@ func (r *Run) stageTeardown() error {
 			return err
 		}
 		for _, cmd := range teardown {
-			res, err := r.command(cmd, ctx, "environment")
-			if err != nil {
+			var res M
+			var err error
+			if ctx.RunToken == "" && strings.Contains(util.S(cmd["run"]), envcheck.RunTokenVar) {
+				at := util.Now()
+				res = M{"cmd": cmd["run"], "exit_code": nil, "timed_out": false, "started_at": at, "stopped_at": at, "stdout": "",
+					"stderr":   "ajx did not run this command: the attempt has no run token on record, so it could only delete by a wrong tag",
+					"location": cmd["location"]}
+			} else if res, err = r.command(cmd, ctx, "environment"); err != nil {
 				return cut(err)
 			}
 			if r.stopped && unrun == "" { // go on: a command on this machine can still run
@@ -1563,6 +1598,9 @@ func (r *Run) purgeCredentials(again bool) error {
 		}
 		roots[key] = rootRec{root, dir}
 	}
+	if cfg, ok := roots["config_dir"]; ok {
+		r.noteRenewal(cfg.path)
+	}
 	var hookErr error
 	// Hooks take filesystem paths, not fds. Never give a still-active worker
 	// the opportunity to redirect those paths during unconfirmed release.
@@ -1592,6 +1630,9 @@ func (r *Run) purgeCredentials(again bool) error {
 		if err := purgeCredentialTree(rr.dir.root); err != nil {
 			errs = append(errs, key+": "+pyTypeName(err))
 		}
+		if confirmed && util.S(archived[key]) == "" { // before the archive takes the folder into the output folder
+			util.KeepOriginal(rr.path)
+		}
 	}
 	if hookErr != nil {
 		return hookErr
@@ -1611,7 +1652,10 @@ func (r *Run) leaveNoSignIn() {
 	}
 	// A killed ajx left it; this run holds the lock.
 	for _, dir := range reporterFolders(r.RunDir) {
-		purgeReporterCopy(dir, func(m string) { r.Log(fmt.Sprintf("[%s] %s", r.RunID, m)) })
+		log := func(m string) { r.Log(fmt.Sprintf("[%s] %s", r.RunID, m)) }
+		noteReporterRenewal(r.Spec, filepath.Join(dir, "config"))
+		purgeReporterCopy(dir, log)
+		purgeLeftReporterFolders(r.Spec, dir, log)
 	}
 }
 
@@ -1633,6 +1677,7 @@ func (r *Run) liveRoot(key string) string {
 // PurgeSignInsNow is for an end of the process that waits for nothing: it
 // removes the copies of the sign-in that runs and reporter calls still hold.
 func PurgeSignInsNow() {
+	util.NoteRenewalsNow()
 	for _, path := range util.SignInRoots() { // resolved when they were noted: a link on the way now is not ajx's
 		if pinned, err := openDirectoryNofollow(path); err == nil {
 			_ = purgeCredentialTree(pinned.root)
@@ -1649,6 +1694,35 @@ func reporterFolders(folder string) []string {
 		found = append(found, filepath.Join(folder, stage+".reporter"))
 	}
 	return found
+}
+
+// noteRenewal says it at once when Codex renewed the sign-in in the worker's copy.
+func (r *Run) noteRenewal(configDir string) {
+	if note := plugin.NoteRenewal(r.Auth, configDir); note != "" {
+		r.Log(fmt.Sprintf("[%s] SIGN-IN: %s", r.RunID, note))
+	}
+}
+
+// noteReporterRenewal: Codex may have renewed the copy a killed ajx left there.
+func noteReporterRenewal(sp M, config string) {
+	rep := util.MapOr(sp["reporter"])
+	if auth, err := spec.AuthFor(sp, M{"id": "reporter", "harness": rep["harness"], "auth": rep["auth"]}, ""); err == nil {
+		plugin.NoteRenewal(auth, config)
+	}
+}
+
+func init() {
+	reporter.PurgeLeft = func(sp M, scratch string) { purgeLeftReporterFolders(sp, scratch, func(string) {}) }
+}
+
+// purgeLeftReporterFolders removes the private folders that a killed ajx left
+// of the report call whose own folder is scratch.
+func purgeLeftReporterFolders(sp M, scratch string, log func(string)) {
+	for _, left := range util.LeftReporterFolders(sp, scratch) {
+		noteReporterRenewal(sp, left.Path)
+		purgeReporterCopy(left.Path, log)
+		left.RemoveLeft()
+	}
 }
 
 // purgeReporterCopy: a link in its place is not ajx's folder. What it leads to
@@ -1671,19 +1745,22 @@ func purgeReporterCopy(dir string, log func(string)) {
 }
 
 // purgeOldSynthesisCopy: a killed ajx can leave the reporter's sign-in copy in
-// <out>/synthesis. `ajx report` holds no lock, so only a copy older than any
-// call may last is taken away.
+// <out>/synthesis. `ajx report` holds no lock on the output folder, so of the
+// copies in it only one older than any call may last is taken away.
 func purgeOldSynthesisCopy(sp M, out string, log func(string)) {
 	limit := util.Int(util.Get(sp, "trial", "narrate_timeout_seconds"), 0)
 	if limit == 0 {
 		limit = 900
 	}
-	if st, err := os.Lstat(filepath.Join(out, "synthesis")); err != nil || !st.IsDir() {
+	if st, err := os.Lstat(filepath.Join(out, "synthesis")); err == nil && !st.IsDir() {
 		return // a link leads to a person's folder; the run refuses it next
 	}
 	for _, dir := range reporterFolders(filepath.Join(out, "synthesis")) {
+		purgeLeftReporterFolders(sp, dir, log)
+		// Up to version 1.2.3 the copy lay in the output folder.
 		info, err := os.Stat(filepath.Join(dir, "config")) // the copy's own time is that of the original
 		if err == nil && time.Since(info.ModTime()) > time.Duration(limit+60)*time.Second {
+			noteReporterRenewal(sp, filepath.Join(dir, "config"))
 			purgeReporterCopy(dir, log)
 		}
 	}
@@ -1874,14 +1951,28 @@ var NarrationRejected = map[string]string{
 	"safety_stop":        "self-narration was stopped by the model's safeguards",
 	"no_journey_heading": "self-narration did not include the # Journey account",
 	"empty_or_short":     "self-narration empty or short",
+	"cut_short":          "self-narration was cut by its adapter, so its end is missing",
 }
+
+// cutText matches how an excerpt ends that a text event holds.
+var cutText = regexp.MustCompile(`\.\.\. \[\d+ more chars\]$`)
 
 // NarrationRejection says why a self-narration cannot stand as the journey,
 // or "" when it can. A safeguard stop can leave a refusal in place of the
 // account, and an answer without the requested `# Journey` document is not one.
+// Nor is a text made of text events, which hold only the beginning of a long
+// message.
 func NarrationRejection(text string, ntel M) string {
 	if util.Truthy(util.Get(ntel, "harness_reported", "safety_stops")) {
 		return "safety_stop"
+	}
+	account := JourneyText(text)
+	for _, e := range util.Maps(ntel["events"]) {
+		t := util.S(e["text"])
+		mark := cutText.FindStringIndex(t)
+		if e["kind"] == "text" && mark != nil && util.RuneLen(t[:mark[0]]) == plugin.TextEventMax && strings.Contains(account, util.Tail(t, 100)) {
+			return "cut_short"
+		}
 	}
 	if !journeyHeading.MatchString(text) {
 		if util.RuneLen(text) >= 200 {
@@ -1889,7 +1980,7 @@ func NarrationRejection(text string, ntel M) string {
 		}
 		return "empty_or_short"
 	}
-	if util.RuneLen(JourneyText(text)) < 200 {
+	if util.RuneLen(account) < 200 {
 		return "empty_or_short"
 	}
 	return ""

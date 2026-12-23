@@ -46,7 +46,7 @@ from types import SimpleNamespace
 from . import agent_configuration, envcheck, inputfiles, plugins, reporter, render, spec as specmod
 from .evidence import assign_ids, build_digest, isolation_scan, measure_run
 from . import util, worker_owner
-from .base import probe_command
+from .base import TEXT_EVENT_MAX, probe_command
 from .util import (check_stop, clear_stop, context_shell, noted_stops, now, read_json, request_stop,
                    run_shell, sha256_bytes, skill_fingerprint, stop_requested, stop_waits, stray_runs, write_json)
 
@@ -106,10 +106,10 @@ def inputs_since(spec):
     those the recorded attempts were made with (InputCheck)."""
     c = inputfiles.check(spec)
     meta = read_json(Path(spec["trial"]["output_dir"]) / "matrix-plan.json", {}) or {} if c.started else {}
-    if "task_inputs" in meta and not same_inputs(meta["task_inputs"], task_inputs(spec)):
+    if "task_inputs" in meta and not same_inputs(specmod.as_today(spec, meta["task_inputs"]), task_inputs(spec)):
         c.changed.insert(0, f"the checks, commands or task inputs in {Path(spec['path']).name} (changed)")
     if meta.get("cells_contract"):
-        c.changed += contract_changes(meta["cells_contract"], cells_contract(spec))
+        c.changed += contract_changes(specmod.as_today(spec, saved_contract(meta, spec["trial"]["output_dir"])), cells_contract(spec))
     return c
 
 
@@ -134,11 +134,36 @@ def cells_contract(spec):
             "shell_startup")
     trial = spec["trial"]
     return {
-        "cells": {c["id"]: {k: c.get(k) for k in keys} | {"env": sorted(c.get("env") or {})} for c in spec["cells"]},
+        "cells": {c["id"]: {k: c.get(k) for k in keys} | {"env": sorted(c.get("env") or {})}
+                  | ({"mounts": "beside trial.toml"} if specmod.mounts_beside(spec, c) else {}) for c in spec["cells"]},
         "reporter": {k: spec["reporter"].get(k) for k in ("harness", "model", "effort", "auth")},
         "limits": {k: trial.get(k) for k in ("timeout_seconds", "narrate_timeout_seconds", "max_budget_usd", "cache",
                                              "shell_startup")},
     }
+
+
+def _reported(out):
+    """Whether a recorded attempt holds something the reporter made: its asks, or a journey in the agent's place.
+    A damaged record cannot say no."""
+    for path in (Path(out) / "runs").glob("*/state.json"):
+        try:
+            state, asks = read_json(path, {}), read_json(path.parent / "asks.json", {})
+            done = state.get("extract")
+            if (state.get("narrate") or {}).get("reconstruction") or asks.get("extraction_status") == "ok" \
+                    or done and not done.get("is_error"):
+                return True
+        except (OSError, ValueError, AttributeError):
+            return True
+    return False
+
+
+def saved_contract(meta, out):
+    """The recorded contract of an output folder. The reporter counts from its first result on: while every call
+    of it failed there is nothing to compare, and another one may take over in the same folder."""
+    saved = meta.get("cells_contract") or {}
+    if saved.get("reporter") and not _reported(out):
+        return {k: v for k, v in saved.items() if k != "reporter"}
+    return saved
 
 
 def contract_changes(saved, current):
@@ -148,10 +173,14 @@ def contract_changes(saved, current):
         after = (current.get("cells") or {}).get(cid)
         if after is None:
             continue
-        out += [f"cell {cid} {k}: {before.get(k)!r} -> {after.get(k)!r}" for k in before if before.get(k) != after.get(k)]
+        if after.get("mounts") and not before.get("mounts"):
+            out.append(f"cell {cid} mounts: an older ajx did not give docker the folders of ./ and ../, this one does")
+        out += [f"cell {cid} {k}: {before.get(k)!r} -> {after.get(k)!r}" for k in before
+                if not same_inputs(before.get(k), after.get(k))]
     for part in ("reporter", "limits"):
         before, after = saved.get(part) or {}, current.get(part) or {}
-        out += [f"{part} {k}: {before.get(k)!r} -> {after.get(k)!r}" for k in before if before.get(k) != after.get(k)]
+        out += [f"{part} {k}: {before.get(k)!r} -> {after.get(k)!r}" for k in before
+                if not same_inputs(before.get(k), after.get(k))]
     return out
 
 
@@ -319,21 +348,28 @@ SENSITIVE_NAME_HINTS = ("KEY", "TOKEN", "SECRET", "PASSWORD", "AWS_", "GOOGLE_",
 
 JOURNEY_UNAVAILABLE = "unavailable"
 JOURNEY_HEADING = re.compile(r"^# Journey\b", re.M)
+_CUT_TEXT = re.compile(r"\.\.\. \[\d+ more chars\]\Z")   # base.excerpt, as a text event holds it
 NARRATION_REJECTED = {
     "safety_stop": "self-narration was stopped by the model's safeguards",
     "no_journey_heading": "self-narration did not include the # Journey account",
     "empty_or_short": "self-narration empty or short",
+    "cut_short": "self-narration was cut by its adapter, so its end is missing",
 }
 
 
 def narration_rejection(text, ntel):
     """Why a self-narration cannot stand as the journey, or None. A safeguard stop can leave a refusal in
-    place of the account, and an answer without the requested `# Journey` document is not one."""
+    place of the account, and an answer without the requested `# Journey` document is not one. Nor is a text
+    made of text events, which hold only the beginning of a long message."""
     if (ntel.get("harness_reported") or {}).get("safety_stops"):
         return "safety_stop"
+    account = journey_text(text)
+    if any((m := _CUT_TEXT.search(t)) and m.start() == TEXT_EVENT_MAX and t[-100:] in account for t in
+           (e.get("text") or "" for e in ntel.get("events") or [] if e.get("kind") == "text")):
+        return "cut_short"
     if not JOURNEY_HEADING.search(text):
         return "no_journey_heading" if len(text) >= 200 else "empty_or_short"
-    return "empty_or_short" if len(journey_text(text)) < 200 else None
+    return "empty_or_short" if len(account) < 200 else None
 
 
 def journey_text(text):
@@ -406,12 +442,30 @@ def _purge_credential_tree(fd):
 
 def _reporter_folders(folder):
     """The folders ajx makes for its report calls, by its own names only."""
-    return [found for stage in ("extract", "reconstruct", "synthesize") if (found := folder / f"{stage}.reporter").exists()]
+    return [folder / f"{stage}.reporter" for stage in ("extract", "reconstruct", "synthesize")]
+
+
+def _note_reporter_renewal(spec, config):
+    """Codex may have renewed the copy that a killed ajx left there."""
+    try:
+        auth = specmod.auth_for(spec, {"id": "reporter", "harness": spec["reporter"]["harness"],
+                                       "auth": spec["reporter"].get("auth")})
+    except (KeyError, specmod.SpecError):
+        return
+    util.note_renewal(auth, config)
+
+
+def purge_left_reporter_folders(spec, scratch, log=lambda line: None):
+    """Remove the private folders that a killed ajx left of the report call whose own folder is scratch."""
+    for left in util.ReporterFolder.left(spec, scratch):
+        _note_reporter_renewal(spec, left.path)
+        _purge_reporter_copy(left.path, log)
+        left.remove_left()
 
 
 def _purge_reporter_copy(scratch, log):
     """A link in its place is not ajx's folder: what it leads to can be the person's own sign-in."""
-    if os.path.islink(scratch):
+    if os.path.islink(scratch) or not os.path.isdir(scratch):
         return
     try:
         fd = _open_directory_nofollow(Path(scratch).parent.resolve() / Path(scratch).name)
@@ -424,17 +478,19 @@ def _purge_reporter_copy(scratch, log):
 
 
 def _purge_old_synthesis_copy(spec, out, log):
-    """A killed ajx can leave the reporter's sign-in copy in <out>/synthesis. `ajx report` holds no lock, so only a
-    copy older than any call may last is taken away."""
+    """A killed ajx can leave the reporter's sign-in copy in <out>/synthesis. `ajx report` holds no lock on the
+    output folder, so of the copies in it only one older than any call may last is taken away."""
     if (out / "synthesis").is_symlink():
         return   # it leads to a person's folder; the run refuses it next
     limit = int(spec["trial"].get("narrate_timeout_seconds") or 900) + 60
     for scratch in _reporter_folders(out / "synthesis"):
-        try:
+        purge_left_reporter_folders(spec, scratch, log)
+        try:   # up to version 1.2.3 the copy lay in the output folder
             made = (scratch / "config").stat().st_mtime  # the copy's own time is that of the original
         except OSError:
             continue
         if time.time() - made > limit:
+            _note_reporter_renewal(spec, scratch / "config")
             _purge_reporter_copy(scratch, log)
 
 
@@ -595,16 +651,22 @@ class Run:
         self.runner = specmod.runner_for(spec, cell)
         self.environment_profile = specmod.environment_for(spec, cell)
         self.configuration_profile = specmod.agent_configuration_for(spec, cell)
-        contract = {"environment": self.environment_profile,
-                    "agent_configuration": agent_configuration.resume_contract(self.configuration_profile),
+
+        def contract_of(spec, cell):
+            configuration = specmod.agent_configuration_for(spec, cell)
+            return {"environment": specmod.environment_for(spec, cell),
+                    "agent_configuration": agent_configuration.resume_contract(configuration),
                     "cell": cell, "prompt_sha256": spec["task"]["prompt_sha256"]}
+        contract = contract_of(spec, cell)
         self.contract_sha256 = sha256_bytes(json.dumps(contract, sort_keys=True).encode())
         if self.state.get("environment_contract_sha256"):
             if self.state["environment_contract_sha256"] != self.contract_sha256:
                 # Upgrade old fingerprints only when every original field still matches.
                 legacy = {**contract, "agent_configuration": self.configuration_profile}
                 legacy_sha256 = sha256_bytes(json.dumps(legacy, sort_keys=True).encode())
-                if self.state["environment_contract_sha256"] != legacy_sha256:
+                older = [sha256_bytes(json.dumps(contract_of(spec["_older"], c), sort_keys=True).encode())
+                         for c in (spec.get("_older") or {}).get("cells", []) if c["id"] == cell["id"]]
+                if self.state["environment_contract_sha256"] not in (legacy_sha256, *older):
                     raise specmod.SpecError(f"{self.run_id}: environment, agent configuration, or task changed; "
                                             "use a new trial output directory for a new comparison")
                 if not read_only:
@@ -675,6 +737,8 @@ class Run:
         paths = self.state.get("paths", {})
         archived = self.state.get("archived", {})
         env = specmod.worker_env(self.spec, self.cell, self.auth)
+        if self.state.get("run_token"):  # what the worker tags with it, a teardown finds by it
+            env[envcheck.RUN_TOKEN_VAR] = self.state["run_token"]
         unset = list(self.auth.unset())
         if not self.environment_profile and self.cell.get("shell_startup") == "skip":
             quiet = self.run_dir / "no-shell-startup"
@@ -727,10 +791,12 @@ class Run:
         if self.state.get("paths"):  # ajx was killed in an earlier prepare: its folders are about to be forgotten
             self._leave_no_sign_in()
         # Unnamed random dirs: nothing in the path reveals an evaluation, a cell, or a sibling run.
-        paths = {"workspace": str((root / _rand()).resolve()), "config_dir": str((root / _rand()).resolve()),
+        # The two folders that a copy of the sign-in can lie in have a root of their own.
+        sign_in_root = util.sign_in_root(self.spec) if envcheck.stages_sign_in(self.auth) else root
+        paths = {"workspace": str((root / _rand()).resolve()), "config_dir": str((sign_in_root / _rand()).resolve()),
                  "cache_dir": str((root / _rand()).resolve())}
         if self.environment_profile:
-            paths["home_dir"] = str((root / _rand()).resolve())
+            paths["home_dir"] = str((sign_in_root / _rand()).resolve())
             self.state["environment_contract_sha256"] = self.contract_sha256
         self.state["paths"] = paths
         self.state["owned_paths"] = []
@@ -897,7 +963,10 @@ class Run:
         self.state["execute"] = {**planned, "requested": requested, "started_at": now(), "stopped_at": None,
                                  "stop_reason": "running", "process_record": str(self.process_record)}
         self.save()
+        problems = specmod.setting_problems(self.spec, self.cell)
         try:
+            if problems:   # refuse_start let the attempt in, to clean up what it began
+                raise RuntimeError("; ".join(problems))
             proc = self.harness.execute({**self.ctx(), "process_record": self.process_record})
         except BaseException:
             if not self.process_record.exists():
@@ -905,6 +974,8 @@ class Run:
             raise
         stop = "timeout" if proc["timed_out"] else ("exit" if proc["exit_code"] == 0 else f"exit_{proc['exit_code']}")
         self.state["execute"] = {**self.state["execute"], **proc, "stop_reason": stop}
+        if proc.get("argument_problem"):
+            self.log(f"[{self.run_id}] {envcheck.worker_problem(self.state)}")
         if not self.process_record.exists():
             self._no_worker_started()
         self.save()
@@ -1059,7 +1130,13 @@ class Run:
             write_json(self.run_dir / "teardown.json", results)
             for cmd in self.spec["teardown"]:
                 try:
-                    res = self._command(cmd, ctx)
+                    if not ctx["run_token"] and envcheck.RUN_TOKEN_VAR in cmd["run"]:
+                        at = now()
+                        res = {"cmd": cmd["run"], "exit_code": None, "timed_out": False, "started_at": at, "stopped_at": at,
+                               "stdout": "", "stderr": "ajx did not run this command: the attempt has no run token on record, "
+                               "so it could only delete by a wrong tag", "location": cmd["location"]}
+                    else:
+                        res = self._command(cmd, ctx)
                 except ValueError as exc:  # the environment refuses the attempt's paths, as once it is archived
                     at = now()
                     res = {"cmd": cmd["run"], "exit_code": None, "timed_out": False, "started_at": at, "stopped_at": at,
@@ -1087,7 +1164,7 @@ class Run:
         if not isinstance(ran, list) or len(ran) != len(commands):
             return False
         for saved, cmd in zip(ran, commands):
-            if (not isinstance(saved, dict) or (saved.get("cmd"), saved.get("location")) != (cmd["run"], cmd.get("location"))
+            if (not isinstance(saved, dict) or (specmod.as_today(self.spec, saved.get("cmd")), saved.get("location")) != (cmd["run"], cmd.get("location"))
                     or not cmd.get("allow_auth_errors")
                     and envcheck.auth_error_lines(saved.get("stdout") or "", saved.get("stderr") or "")):
                 return False
@@ -1387,6 +1464,8 @@ class Run:
                     descriptors.callback(os.close, fd)
                     roots[key] = (root, fd)
             try:
+                if "config_dir" in roots:
+                    self._note_renewal(roots["config_dir"][0])
                 # Hooks take filesystem paths, not fds. Never give a still-active worker
                 # the opportunity to redirect those paths during unconfirmed release.
                 if confirmed and "config_dir" in roots and not errors and not again:
@@ -1406,8 +1485,16 @@ class Run:
                         _purge_credential_tree(fd)
                     except OSError as exc:
                         errors.append(f"{key}: {type(exc).__name__}")
+                    if confirmed and not archived.get(key):  # before the archive takes the folder into the output folder
+                        util.keep_original(roots[key][0])
             if errors:
                 raise RuntimeError(f"credential purge could not safely complete: {'; '.join(errors)}")
+
+    def _note_renewal(self, config_dir):
+        """Say it at once when Codex renewed the sign-in in the worker's copy."""
+        note = util.note_renewal(self.auth, config_dir)
+        if note:
+            self.log(f"[{self.run_id}] SIGN-IN: {note}")
 
     def _leave_no_sign_in(self):
         """The last act of a run, however it ends: also after an error of ajx's own, a failed archive, or with
@@ -1418,7 +1505,11 @@ class Run:
             self.log(f"[{self.run_id}] a copy of the sign-in may still be in "
                      f"{(self.state.get('paths') or {}).get('config_dir')}; delete it there: {exc}")
         for scratch in _reporter_folders(self.run_dir):  # a killed ajx left it; this run holds the lock
-            _purge_reporter_copy(scratch, lambda line: self.log(f"[{self.run_id}] {line}"))
+            def log(line):
+                self.log(f"[{self.run_id}] {line}")
+            _note_reporter_renewal(self.spec, scratch / "config")
+            _purge_reporter_copy(scratch, log)
+            purge_left_reporter_folders(self.spec, scratch, log)
 
     def stage_archive(self):
         """Move the workspace and harness config under the run dir so later workers cannot discover
@@ -1654,6 +1745,13 @@ class Run:
                     if not (ended and stages and "archive" not in stages and self.done("prepare")
                             and self.status("narrate") not in TERMINAL):
                         self._leave_no_sign_in()
+                    elif not self.state.get("archived"):   # the process of the next stages would not know it
+                        self._note_renewal((self.state.get("paths") or {}).get("config_dir") or "")
+                        owned = self.state.get("owned_paths")
+                        for key in ("config_dir", "home_dir"):
+                            folder = (self.state.get("paths") or {}).get(key)
+                            if folder and (owned is None or folder in owned):
+                                util.keep_original(folder)
 
     def _go(self, stages=None, keep_workspace=False):
         if self.spec.get("_cleanup_only") and not cleanup_only(stages):
@@ -1895,6 +1993,35 @@ def _go_parallel(runs, parallel, stages, keep_workspace):
         future.result()
 
 
+def refuse_start(spec, only_cells=None, only_runs=None, stages=None):
+    """Raise when an attempt that would start has a cell that asks for something ajx would drop, or that mounts a folder
+    that is not there. An attempt whose worker, setup or environment profile
+    began is not asked: a rerun only cleans it up. One whose worker would still start is. A folder that [[setup]] or [[preflight]]
+    may still make is asked for right before the worker starts."""
+    if spec.get("_cleanup_only") or stages and not {"prepare", "execute"} & set(stages):
+        return
+    found = []
+    for cell, rep in specmod.run_plan(spec, only_cells):
+        attempt = f"{cell['id']}-r{rep}"
+        state = Path(spec["trial"]["output_dir"]) / "runs" / attempt / "state.json"
+        try:
+            state = read_json(state, {}) or {}
+            prepare, execute = ((state.get("stages") or {}).get(name, {}).get("status") for name in ("prepare", "execute"))
+        except (OSError, ValueError, TypeError, AttributeError):   # a damaged record is refused by itself
+            state, prepare, execute = {}, None, None
+        began = execute in (*TERMINAL, "running") or prepare == "interrupted" or prepare != "done" and bool(
+            state.get("setup_started") or state.get("environment_contract_sha256"))
+        if began or only_runs is not None and attempt not in only_runs:
+            continue
+        problems = specmod.setting_problems(spec, cell)
+        if prepare == "done" or not spec["setup"] and not spec["preflight"]:
+            problems += specmod.missing_mounts(spec, cell)
+        if problems:
+            found.append(f"cell {cell['id']}: {'; '.join(problems)}")
+    if found:
+        raise specmod.SpecError("; ".join(sorted(set(found))))
+
+
 def refuse_output(spec, plan=None, doctor=False, piped=False):
     """Raise when `ajx run` would refuse the output folder for what it holds, in the run's own words. It is the
     run's own inspection and writes nothing; doctor and the console ask it for the whole trial before a start.
@@ -1916,18 +2043,18 @@ def refuse_output(spec, plan=None, doctor=False, piped=False):
         if "task_inputs" not in meta:
             raise specmod.SpecError("the existing attempts have no recorded task-input contract; "
                                     "use a new output directory, or request only cleanup stages")
-        if not same_inputs(meta["task_inputs"], task_inputs(spec)):
+        if not same_inputs(specmod.as_today(spec, meta["task_inputs"]), task_inputs(spec)):
             raise specmod.SpecError("verification, setup, preflight, teardown or task inputs changed; "
                                     "use a new output directory, or request only cleanup stages to "
                                     "recover the original attempts")
     if meta.get("normalized_profiles") and any((out / "runs").glob("*/state.json")):
         # A subset run must not replace the only saved inputs for another cell's cleanup.
-        if (_profile_contract(meta["normalized_profiles"]) != _profile_contract(profiles)
+        if (_profile_contract(specmod.as_today(spec, meta["normalized_profiles"])) != _profile_contract(profiles)
                 or meta.get("task_prompt_sha256") != spec["task"]["prompt_sha256"]):
             raise specmod.SpecError("matrix profiles or task changed; use a new trial output directory "
                                     "or request only cleanup stages to recover the original attempts")
     if meta.get("cells_contract") and any((out / "runs").glob("*/state.json")):
-        changed = contract_changes(meta["cells_contract"], cells_contract(spec))
+        changed = contract_changes(specmod.as_today(spec, saved_contract(meta, out)), cells_contract(spec))
         if changed:
             raise specmod.SpecError("this output folder holds attempts made with other settings ("
                                     + "; ".join(changed[:6]) + "); use a new trial output directory so the "
@@ -1964,6 +2091,7 @@ def run_matrix(spec, only_cells=None, stages=None, keep_workspace=False, log=pri
         raise specmod.SpecError("cleanup requires an existing matrix output directory")
     if not recovery and not cleanup_only(stages):
         specmod.fixture_filter(spec)  # refuse a fixture that cannot be copied before anything is made
+        refuse_start(spec, only_cells, only_runs, stages)
     out.mkdir(parents=True, exist_ok=True)
     unknown = [s for s in (stages or []) if s not in STAGES]
     if unknown:

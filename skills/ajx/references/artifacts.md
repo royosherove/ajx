@@ -34,7 +34,8 @@ An older artifact may lack fields introduced by a later AJX version.
 | `run.json` | `run_id`, `ajx_version` | Run identity and producer version |
 | `run.json` | `task_prompt.sha256` | Hash of the task prompt actually supplied |
 | `run.json` | `agent.harness_name`, `agent.model_id` | Recorded worker harness and model; model can be unknown |
-| `run.json` | `task_outcome_declared` | The worker's own result statement, not independent verification |
+| `run.json` | `task_outcome_declared` | The worker's own result statement, not independent verification. Of a text over 6,000 characters or 200 lines: its beginning and its end, with a line between them that says how much is left out |
+| `run.json` | `final_message` | Present when `task_outcome_declared` is not all the worker said: `characters` in the whole text, `file` that holds it (`final-message.txt`), and `earlier_lines` that a worker with plain-text output printed before it (they are in `execute.raw.jsonl`) |
 | `run.json` | `task_outcome_verified`, `verification_scope` | Outcome and scope of the configured checks |
 | `run.json` | `review_status` | Reporting completeness; `ready` does not mean the task succeeded |
 | `run.json` | `journey_provenance` | Whether the journey was self-narrated or reconstructed |
@@ -188,8 +189,8 @@ The cleanup records answer different questions:
 - `worker_cleanup.confirmed` is `true` only when the system itself says that
   no process of the worker is left. `status: "stopped_unproven"` means that the
   worker's own process group has ended and nothing more can be proven (always so
-  on macOS); `reason` names the processes AJX saw still running, and the attempt
-  goes on. `status: "unconfirmed"` means one may still run.
+  on macOS); `reason` names the processes AJX knows to be still running, with the
+  time and, just after the run, the command that ends them; the attempt goes on. `status: "unconfirmed"` means one may still run.
 - `teardown.status` summarizes the configured commands that clean up task
   resources; details are in `teardown.json`.
 - `environment_cleanup.confirmed` records explicit backend release

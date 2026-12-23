@@ -12,10 +12,12 @@ import (
 // inTerminal types a line into bash in a real terminal, waits until `ready`
 // exists, sends the keys (or closes the terminal), and prints what `echo` said.
 const inTerminal = `
-import os, pty, select, sys, time
+import os, pty, select, signal, sys, time
 line, ready, keys, done = sys.argv[1:]
 pid, fd = pty.fork()
 if pid == 0:
+    for each in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):  # a CI runner can hand them on ignored, and a shell does so too
+        signal.signal(each, signal.SIG_DFL)
     os.execvp("bash", ["bash", "--norc", "--noprofile", "-i"])
 seen = b""
 def read(until, limit):
@@ -94,6 +96,18 @@ harness = "slow"
 				timer := time.AfterFunc(3*time.Minute, func() { cmd.Process.Kill() })
 				out, err := cmd.CombinedOutput()
 				timer.Stop()
+				if f.name == "nohup" { // it goes on to its end, and writes its log
+					log := ""
+					for i := 0; i < 600 && !strings.Contains(log, "markdown:"); i++ {
+						time.Sleep(100 * time.Millisecond)
+						data, _ := os.ReadFile(filepath.Join(dir, "log"))
+						log = string(data)
+					}
+					if !strings.Contains(log, "markdown:") {
+						t.Errorf("the log ends early\n%s", log)
+					}
+					time.Sleep(300 * time.Millisecond)
+				}
 				there := func(name string) bool { _, err := os.Stat(filepath.Join(dir, name)); return err == nil }
 				if err != nil || !there("one-began") || !there("one-cleaned") {
 					t.Fatalf("%v\n%s", err, out)

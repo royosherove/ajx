@@ -30,6 +30,7 @@ Public quickstart: https://ajx.dev/agents/
 
 import argparse
 from decimal import Decimal
+import functools
 import hashlib
 import io
 import json
@@ -46,7 +47,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
 
-from ajx import __version__, console as consolemod, envcheck, export as exportmod, export_issue as issuemod, inputfiles, plugins, render, runner, spec as specmod  # noqa: E402,E501
+from ajx import __version__, console as consolemod, envcheck, export as exportmod, export_issue as issuemod, inputfiles, plugins, render, runner, spec as specmod, util  # noqa: E402,E501
 from ajx.base import NO_PROGRAM, probe_failure, unchecked_probe  # noqa: E402
 from ajx.environments import ask_tool  # noqa: E402
 from ajx.util import child_env, context_shell, now, parse_ts, read_json, run_shell  # noqa: E402
@@ -93,7 +94,7 @@ human = "unavailable"             # headless: a required human action is recorde
 # type = "file_exists"            # shell | file_exists | http (plugins can add more)
 # path = "*/package.json"
 
-# [[teardown]]                    # always runs; $AJX_RUN_TOKEN is available for tagging/finding resources
+# [[teardown]]                    # always runs; delete here what the task text asked to tag with $AJX_RUN_TOKEN
 # run = "true"
 
 [reporter]                        # fixed across cells so report quality is not a confounder
@@ -459,10 +460,12 @@ def cmd_doctor(args):
             print(f"    FAILED {name}: version command failed: {failure}")
         ok &= avail and not failure
     if spec:
-        for warning in envcheck.shell_syntax_warnings(spec):
+        for warning in envcheck.shell_syntax_warnings(spec) + specmod.cell_warnings(spec, specmod.run_plan(spec)):
             print(f"    WARNING {warning}")
         with _doctor_scratch(spec) as tmp:
             ok &= _doctor_cells(spec, Path(tmp), skipped if offline else None, unchecked)
+        if not offline:
+            _doctor_codex_sign_ins(spec, unchecked)
         for cmd in spec["verify"]:
             print(f"verify  {cmd['type']:10s} {cmd['name']}")
         print(f"workspace_root={spec['trial']['workspace_root']} output_dir={spec['trial']['output_dir']}")
@@ -494,6 +497,23 @@ def cmd_doctor(args):
     print("READY: the checked prerequisites passed. Run only within the authorized scope." if ok else
           "NOT READY: fix the FAILED/PROBLEMS or missing harnesses above before `ajx run`.")
     return 0 if ok else 1
+
+
+def _doctor_codex_sign_ins(spec, unchecked):
+    """Name, once for each, the Codex sign-in files that the trial uses, and say when Codex is likely to renew one
+    in a copy."""
+    users, copied = {}, {}
+    for cell in [{**spec["reporter"], "id": "reporter", "config": "clean"}, *spec["cells"]]:
+        source = getattr(specmod.auth_for(spec, cell), "sign_in_source", None)
+        if source:
+            users.setdefault(str(source()), []).append(cell["id"])
+            if cell.get("config") == "clean" or specmod.environment_for(spec, cell):
+                copied.setdefault(str(source()), []).append(cell["id"])
+    for file, scopes in users.items():
+        print(f"Codex sign-in of {', '.join(scopes)}: {file}")
+        due = util.renewal_due(file) if file in copied else ""
+        if due:
+            _uncheck(unchecked, ", ".join(copied[file]), "whether the Codex sign-in stays as it is", due)
 
 
 def _doctor_scratch(spec):
@@ -614,6 +634,9 @@ def _doctor_cells(spec, tmp, skipped=None, unchecked=None):
         rn = specmod.runner_for(spec, cell)
         probs = [] if offline else auth.problems()
         profile = specmod.environment_for(spec, cell)
+        dropped, late_mounts = specmod.setting_problems(spec, cell), specmod.missing_mounts(spec, cell)
+        if not setup and not may_log_in:
+            dropped, late_mounts = dropped + late_mounts, []
         if profile:
             print(f"cell {cell['id']:16s} harness={cell['harness']} model={cell.get('model') or 'harness default'}")
             print(f"    environment={cell.get('environment') or 'ajx-local'} backend={profile['backend']} "
@@ -658,6 +681,7 @@ def _doctor_cells(spec, tmp, skipped=None, unchecked=None):
                     print("    harness auth identity (model credentials): n/a")
                 if ident_cmd:
                     _uncheck(unchecked, cell["id"], "task identity", WHY_CONTAINER)
+            probs = probs + dropped
             if probs:
                 print(f"    PROBLEMS: {probs}")
                 ok = False
@@ -741,11 +765,17 @@ def _doctor_cells(spec, tmp, skipped=None, unchecked=None):
         for w in envcheck.warnings(checks, auth, view) + [envcheck.default_identity_warning(checks)]:
             if w:
                 print(f"    WARNING {w}")
+        probs = probs + dropped
         if probs:
             print(f"    PROBLEMS: {probs}")
             ok = False
         if not profile:
             print(f"    runner={rn.name} {rn.describe()}")
+            for line in specmod.mount_lines(spec, cell):
+                print(f"    {line}")
+            if late_mounts:
+                _uncheck(unchecked, cell["id"], "mounts", f"{'; '.join(late_mounts)}. A run first does [[setup]] or "
+                         "[[preflight]], which may make it; without it no worker starts")
         if profile:
             add_group(rn.child_env(ctx["check_env"], ctx["unset_env"]), cell, checks["task_identity"], ctx, False, unsigned)
         else:
@@ -836,12 +866,15 @@ def _task_warnings(spec):
 def _trial_warnings(spec, plan):
     """The warnings about the trial as a whole, in the order validate and the dry run print them."""
     return (_task_warnings(spec) + specmod.check_warnings(spec) + specmod.budget_warnings(spec, plan)
-            + specmod.runner_warnings(spec, plan))
+            + specmod.runner_warnings(spec, plan) + specmod.cell_warnings(spec, plan))
 
 
 def cmd_validate(args):
     spec = specmod.load(args.trial)
     plan = specmod.run_plan(spec, _cells(args))
+    dropped = [f"cell {c['id']}: {problem}" for c, _ in plan for problem in specmod.setting_problems(spec, c)]
+    if dropped:
+        raise specmod.SpecError("; ".join(sorted(set(dropped))))
     print(f"trial {spec['trial']['id']} product={spec['trial']['product']} trial_sha256={spec['sha256'][:16]}")
     print(f"prompt {spec['task']['prompt_path']} sha256={spec['task']['prompt_sha256']}")
     print(f"cells={len(spec['cells'])} repetitions={spec['trial']['repetitions']} runs={len(plan)} parallel={spec['trial']['parallel']}")
@@ -885,6 +918,18 @@ def _hangup(signum, frame):
     os.dup2(devnull, 1)
     os.dup2(devnull, 2)
     raise KeyboardInterrupt(f"signal {signum}")
+
+
+def _tells_sign_in(fn):
+    """End a command that gave an agent a copy of the sign-in with what the person must hear about it."""
+    @functools.wraps(fn)
+    def told(args):
+        try:
+            return fn(args)
+        finally:
+            for note in util.sign_in_notes() if sys.stderr else []:
+                print(f"\nSIGN-IN: {note}", file=sys.stderr, flush=True)
+    return told
 
 
 def cmd_run(args):
@@ -939,9 +984,11 @@ def _with_signals(fn, *args):
             signal.signal(sig, handler)
 
 
+@_tells_sign_in
 def _run(args):
     stages = [s.strip() for s in args.stages.split(",")] if args.stages else None
-    spec = specmod.load(args.trial, cleanup_only=runner.cleanup_only(stages))
+    spec = specmod.load(args.trial, cleanup_only=runner.cleanup_only(stages),
+                        starts=not stages or bool({"prepare", "execute"} & set(stages)))
     expected = getattr(args, "expect_plan", None)
     if expected == "":   # a script's unset variable: refused, never a run without the check
         raise specmod.SpecError("--expect-plan names no plan; give the approved plan id, or leave the option out")
@@ -954,6 +1001,9 @@ def _run(args):
         raise specmod.SpecError("the trial changed after it was approved (trial.toml, the task prompt, the starting "
                                 "files or the trial's plugins); review it and approve it again")
     log = lambda m: print(f"[{__import__('datetime').datetime.now().strftime('%H:%M:%S')}] {m}", flush=True)  # noqa: E731
+    if not args.dry_run and not runner.cleanup_only(stages):
+        for warning in specmod.cell_warnings(spec, specmod.run_plan(spec, _cells(args))):
+            log(f"WARNING {warning}")
     # given but empty names no attempt: refused, never the whole matrix
     only_runs = None if args.runs is None else [r.strip() for r in args.runs.split(",")] if args.runs else []
     meta = runner.run_matrix(spec, only_cells=_cells(args), only_runs=only_runs, stages=stages,
@@ -1025,6 +1075,8 @@ def cmd_status(args):
         verified = verify.get("outcome") or read_json(d / "run.json", {}).get("task_outcome_verified") or ""
         if envcheck.task_outcome(verified, st) == "worker_failed":
             verified = f"worker_failed: {envcheck.worker_problem(st)}; {envcheck.CHECKS_PROVE_NOTHING}"
+        elif verified and (st.get("execute") or {}).get("argument_problem"):
+            verified += f": {envcheck.worker_problem(st)}"
         if verify.get("checks_with_auth_errors"):
             verified += f" ({len(verify['checks_with_auth_errors'])} check(s) hit credential errors)"
         print(f"{d.name:20s} " + " ".join(f"{m:>7s}" for m in marks) + f"  {verified}")
@@ -1286,8 +1338,9 @@ def cmd_report(args):
     return _with_signals(_report, args)  # a stop also ends the reporter call
 
 
+@_tells_sign_in
 def _report(args):
-    spec = specmod.load(args.trial)
+    spec = specmod.load(args.trial, starts=False)
     out = Path(spec["trial"]["output_dir"])
     since = runner.inputs_since(spec)
     if since.started and since.saved:   # `ajx report trial.toml > report.txt`: not an input file
@@ -1343,6 +1396,10 @@ def _console_open(trial, args):
     info = consolemod.open_console(trial, port=getattr(args, "port", 0), open_browser=not args.no_open)
     where = consolemod.short_trial(consolemod.trial_file(trial))
     print(f"AJX Console: {info['url']}")
+    if info.get("not_opened"):
+        print("Not opened in the browser: this console gave no one-time link (an older ajx may have started it), and "
+              "the link above would show its key to other users of this machine. Open the link above yourself, or start a new "
+              f"console: ajx console stop {where}, then ajx console open {where}")
     started, stops = "Already running in the background", "it stops after 30 idle minutes or with"
     if info.get("started"):
         started = "Started in the background"

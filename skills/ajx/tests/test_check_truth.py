@@ -155,7 +155,7 @@ class WholeOutput(Folder):
         self.addCleanup(signal.signal, signal.SIGALRM, signal.signal(signal.SIGALRM, stop))
         signal.setitimer(signal.ITIMER_REAL, 0.5)
         began, made, real = time.monotonic(), [], subprocess.Popen
-        with mock.patch.object(environments.subprocess, "Popen", side_effect=lambda *a, **o: made.append(real(*a, **o)) or made[0]), \
+        with mock.patch.object(environments.subprocess, "Popen", side_effect=lambda *a, **o: made.append(real(*a, **o)) or made[-1]), \
                 self.assertRaises(KeyboardInterrupt):
             environments._tail_process(["/bin/sh", "-c", "echo slow; sleep 30"], self.tmp, 60, dict(os.environ),
                                        watch=lambda chunk: time.sleep(4))

@@ -21,6 +21,10 @@ var StopSignals = func() []os.Signal {
 
 var firstStop atomic.Int32
 
+// A shell that ignored SIGINT itself hands that on; ajx answers it all the
+// same, but cannot end by it.
+var intIgnored = signal.Ignored(syscall.SIGINT)
+
 // NoteStop keeps the first signal that stopped ajx, for Exit.
 func NoteStop(sig os.Signal) {
 	if s, ok := sig.(syscall.Signal); ok {
@@ -33,10 +37,10 @@ func NoteStop(sig os.Signal) {
 // program only exits with 130. The shell sees 130 either way. Without a
 // terminal, in CI say, it is always the plain code.
 func Exit(code int) {
-	if code == 130 && firstStop.Load() == int32(syscall.SIGINT) && os.Getpid() != 1 && atTerminal() {
+	if code == 130 && firstStop.Load() == int32(syscall.SIGINT) && os.Getpid() != 1 && !intIgnored && atTerminal() {
 		signal.Reset(syscall.SIGINT)
 		_ = syscall.Kill(os.Getpid(), syscall.SIGINT)
-		time.Sleep(time.Second) // it was ignored when ajx started
+		time.Sleep(time.Second) // it comes to another thread
 	}
 	os.Exit(code)
 }
