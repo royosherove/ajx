@@ -1519,6 +1519,14 @@ func (r *EnvironmentRunner) ShellChecked(command string, ctx *plugin.Ctx, timeou
 			cwd, watch = ctx.Workspace, ctx.WatchStdout
 		}
 		result, err = tailProcess(ctx.Context(), argv, cwd, timeout, fullEnv, watch)
+		if left, ok := result["strays"].([]util.Stray); ok {
+			delete(result, "strays")
+			for _, s := range left {
+				if ctx != nil && ctx.Stray != nil {
+					ctx.Stray(s)
+				}
+			}
+		}
 	}
 	if code, ended := result["exit_code"].(int64); err == nil && ended {
 		var note, problem string

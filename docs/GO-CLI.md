@@ -412,7 +412,8 @@ interrupted or is still running, a report that was not rendered, report files
 or a `run.json` that are missing, no recorded outcome, a recorded cleanup that
 is not confirmed, credential errors in checks, a worker that did not end well,
 an attempt whose ajx is gone, or an `asks.json` that is
-missing or unreadable (then `asks_total` is `null`, not `0`). A failed check alone is not a problem: read
+missing or unreadable or holds no register because the reporter failed (then
+`asks_total` is `null`, not `0`). A failed check alone is not a problem: read
 `verified`. `cleanup` is `null` when the run recorded no cleanup. It is `unfinished` from the moment the cleanup starts until its last command ends, so also after a cleanup that was interrupted. `console since` and `wait` retain `trial_error` and
 `process.stale_lock`, so invalid configuration or a vanished runner cannot
 look like an ordinary idle trial.
@@ -448,7 +449,9 @@ value of each side and every ask says in how many attempts it was seen.
 When the sides differ in product, harness, harness version, model, agent
 settings, task text, checks or reporter, or in the share of attempts with each
 value, the first line says so (`fair` is `false`): such a pair is not a
-fair compare. The text then names the conditions that are the same and the
+fair compare. So it does when the attempts of one side ran side by side
+(`parallel`) and those of the other did not: then the times have no `change`,
+because attempts that run at the same time can slow each other down. The text then names the conditions that are the same and the
 ones some run did not record (`not_checked[]`), and shows a hash by its first
 12 characters, or whole when two hashes start alike; the JSON holds it whole. A run that did not finish or did not pass its checks is named in
 `warnings[]`. Exit code 1 means a side cannot say what its asks were (no run,
@@ -1046,7 +1049,7 @@ name `reporter.model`, or use `--new-synthesis`. Two reports of one folder wait
 for each other, so the second one uses what the first one paid for. `ajx report`
 says on standard error whether it calls the model; standard output is only the
 path of `index.html`, or the `--json` document. SIGINT, SIGTERM and SIGHUP end
-`ajx report` and its reporter call with exit code 130, also under `nohup`.
+`ajx report` and its reporter call with exit code 130.
 
 ## Interruption
 
@@ -1059,7 +1062,13 @@ This is separate from the restrictions of the worker's configured environment.
 `ajx run` and `ajx ci` treat SIGINT, SIGTERM and SIGHUP alike: the worker is
 stopped, teardown runs, the environment is released and copied credentials are
 purged before the command exits with 130. A launcher that left SIGINT ignored,
-such as a background job of a non-interactive shell, does not prevent this.
+such as a background job of a non-interactive shell, does not prevent this. A
+SIGHUP that was ignored at the start stays ignored: `nohup ajx run trial.toml &`
+lives on when its terminal closes.
+After a Ctrl-C at a terminal, ajx ends by SIGINT itself once the cleanup is done:
+the shell still shows 130, and it stops there as after any program that Ctrl-C
+ends, also in a loop over trials. (The bash 3.2 of macOS goes on after a `;`,
+whatever the program was; its loops stop.) Without a terminal (CI, a service) the exit code is a plain 130.
 After SIGHUP, output goes to `/dev/null` so cleanup cannot fail on a closed
 terminal, and a closed pipe on stdout (`ajx run trial.toml | head`) does not end
 the run before cleanup.

@@ -552,6 +552,55 @@ harness = "fake"
         run.go(**options)
         return run
 
+    def test_teardown_is_not_ok_while_a_stopped_command_runs(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            spec = self._setup_trial(tmp, "exit 3", "true")
+            child = subprocess.Popen(["sleep", "60"])
+            self.addCleanup(child.wait)
+            self.addCleanup(child.kill)
+            logs = []
+            run = runner.Run(spec, spec["cells"][0], 1, logs.append)
+            run.ctx()["stray"]({"pid": child.pid, "id": "", "name": "7 (deploy)"})
+            run.go()
+            self.assertEqual((run.state["teardown"]["status"], run.state["teardown"]["still_running"]), ("failed", ["7 (deploy)"]))
+            self.assertIn("7 (deploy)", " ".join(logs))
+            record = render.teardown_record(run.state, {"teardown": []})  # also for a trial without a teardown
+            self.assertEqual(record["status"], "failed")
+            self.assertIn("7 (deploy)", render.credential_limitations({}, {}, record, "redo")[0])
+            code, out = _run_cli(["status", str(tmp / "trial.toml")])
+            self.assertEqual(code, 1)
+            self.assertIn("CLEANUP NOT CONFIRMED f-r1: a command that ajx stopped still runs and can still make things: 7 (deploy)", out)
+            by_hand = runner.Run(spec, spec["cells"][0], 1, logs.append)
+            by_hand.cleaned_by_hand = True
+            by_hand.go(["teardown"])
+            self.assertEqual((by_hand.state["teardown"]["status"], by_hand.state["teardown"]["still_running"]), ("failed", ["7 (deploy)"]))
+            child.kill()
+            child.wait()
+            for _ in range(2):  # it could go on after the command had ended well: that command is owed, also when it left the trial
+                other = runner.Run({**spec, "teardown": []}, spec["cells"][0], 1, logs.append)
+                other.go(["teardown"])
+                self.assertEqual((other.state["teardown"]["status"], other.state["teardown"]["owed"]), ("failed", ["true"]))
+            again = runner.Run(spec, spec["cells"][0], 1, logs.append)
+            again.go()
+            self.assertEqual(again.state["teardown"]["status"], "ok")
+            self.assertNotIn("still_running", again.state)
+
+    def test_a_stopped_command_that_ends_during_the_teardown_leaves_it_in_doubt(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            child = subprocess.Popen(["sleep", "60"])
+            self.addCleanup(child.wait)
+            self.addCleanup(child.kill)
+            spec = self._setup_trial(Path(tmp), "exit 3", f"kill {child.pid} 2>/dev/null; sleep 0.3")
+            run = runner.Run(spec, spec["cells"][0], 1, [].append)
+            run.ctx()["stray"]({"pid": child.pid, "id": "", "name": "7 (deploy)"})
+            run.go()
+            self.assertEqual((run.state["teardown"]["status"], run.state["teardown"]["still_running"]), ("failed", ["7 (deploy)"]))
+            child.wait()
+            again = runner.Run(spec, spec["cells"][0], 1, [].append)
+            again.go(["teardown"])
+            self.assertEqual(again.state["teardown"]["status"], "ok")
+
     def test_failed_setup_is_torn_down_once_and_never_run_again(self):
         for label, second in (("fails", "exit 3"), ("hits its time limit", "sleep 30")):
             with self.subTest(label), tempfile.TemporaryDirectory() as tmp:
@@ -1215,18 +1264,52 @@ class ReviewRegressionTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             tmp = Path(tmp)
             (tmp / "task-prompt.md").write_text("x\n")
-            (tmp / "trial.toml").write_text(f'[trial]\nid = "t"\nproduct = "p"\nparallel = 2\nworkspace_root = "{tmp}/ws"\n[task]\nprompt_file = "task-prompt.md"\n[[cells]]\nid = "a"\nharness = "fake"\n[[cells]]\nid = "b"\nharness = "fake"\n')
+            # both attempts meet in their setup and in their check, so each task surely runs while the other is at work
+            meet = f"mktemp {tmp}/here.XXXXXX; i=0; while [ $(ls {tmp}/here.* | wc -l) -lt 2 ] && [ $i -lt 300 ]; do sleep 0.1; i=$((i+1)); done"
+            again = meet.replace("/here.", "/there.")
+            (tmp / "trial.toml").write_text(f'[trial]\nid = "t"\nproduct = "p"\nparallel = 2\nworkspace_root = "{tmp}/ws"\n[task]\nprompt_file = "task-prompt.md"\n[[setup]]\nrun = \'\'\'{meet}\'\'\'\n[[verify]]\nname = "meet again"\nrun = \'\'\'{again}\'\'\'\n[[cells]]\nid = "a"\nharness = "fake"\n[[cells]]\nid = "b"\nharness = "fake"\n')
             spec = specmod.load(tmp / "trial.toml")
-            orig = runner.Run.stage_extract
-            runner.Run.stage_extract = lambda self: write_json(self.run_dir / "asks.json", {"asks": [], "journey_errata": [], "strengths": [], "gates": [], "no_obstacles_observed": True, "extraction_status": "ok", "extractor": {}})
-            try:
+            def _ok_extract(self):
+                write_json(self.run_dir / "asks.json", {"asks": [], "journey_errata": [], "strengths": [], "gates": [], "no_obstacles_observed": True, "extraction_status": "ok", "extractor": {}})
+            with mock.patch.object(runner.Run, "stage_extract", _ok_extract):
                 runner.run_matrix(spec, log=lambda m: None, synthesize=False)
-            finally:
-                runner.Run.stage_extract = orig
             mx = read_json(tmp / "ajx-reports" / "p" / "t" / "matrix.json")
             self.assertEqual(sorted(r["run_id"] for r in mx["runs"]), ["a-r1", "b-r1"])
-            self.assertFalse(mx["plan"]["wall_clock_comparable"])
+            self.assertIs(mx["consistency"]["wall_clock_comparable"], False)
             self.assertFalse((tmp / "ajx-reports" / "p" / "t" / ".lock").exists())
+            # parallel = 1 later says nothing about the attempts that ran together, and the new ones run alone.
+            text = (tmp / "trial.toml").read_text().replace("parallel = 2\n", "parallel = 1\nrepetitions = 2\n")
+            (tmp / "trial.toml").write_text(text)
+            with mock.patch.object(runner.Run, "stage_extract", _ok_extract):
+                runner.run_matrix(specmod.load(tmp / "trial.toml"), log=lambda m: None, synthesize=False)
+            consistency = read_json(tmp / "ajx-reports" / "p" / "t" / "matrix.json")["consistency"]
+            self.assertEqual(consistency["attempts_at_once"], "2 (a-r1, b-r1); 1 (a-r2, b-r2)")
+            self.assertIs(consistency["wall_clock_comparable"], False)
+
+    def test_a_task_knows_how_many_attempts_were_at_work_beside_it(self):
+        """Whatever another attempt does in the call beside a task counts, whatever its records said before."""
+        crowd = runner._Crowd(3)
+        crowd.starts("a", "execute")
+        self.assertEqual(crowd.task_ended("a"), 1)
+        crowd.starts("a", "verify")
+        crowd.starts("b", "execute")  # beside a's checks
+        crowd.leaves("a")
+        self.assertEqual(crowd.task_ended("b"), 2)
+        crowd.leaves("b")
+        crowd.starts("a", "execute")
+        crowd.starts("b", "extract")  # a report that is redone, started during the task and over before it ends
+        crowd.leaves("b")
+        self.assertEqual(crowd.task_ended("a"), 2)
+
+    def test_a_task_that_was_cut_off_keeps_the_upper_limit(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            spec = specmod.load(_trial(tmp, ""))
+            run = runner.Run(spec, spec["cells"][0], 1, lambda m: None)
+            run.crowd = runner._Crowd(3)
+            Path(run.ctx()["workspace"]).mkdir(parents=True)
+            with mock.patch.object(run.harness, "execute", side_effect=RuntimeError("cut")), self.assertRaises(RuntimeError):
+                run.stage_execute()
+            self.assertEqual(run.state["execute"]["attempts_at_once"], 3)
 
 
 def _trial(tmp, body, cells='[[cells]]\nid = "f"\nharness = "fake"\n'):
@@ -1717,6 +1800,15 @@ class DoctorValidateTest(unittest.TestCase):
         self.assertEqual(cli._doctor_directory(str(self.tmp / "link" / "x")), f"{self.tmp}/link is a dangling link")
         self.assertIsNone(cli._doctor_directory(str(self.tmp / "not" / "yet" / "made")))
         self.assertEqual(os.listdir(self.tmp / "ws") if (self.tmp / "ws").exists() else [], [])  # the probe is gone
+
+    def test_probe_command_does_not_wait_for_a_child_that_holds_the_output(self):
+        began = time.monotonic()
+        answered = base.probe_command(["sh", "-c", "echo v1; sleep 60 &"], 30)
+        self.assertEqual((answered["ok"], answered["output"], answered["timed_out"]), (True, "v1", False))
+        silent = base.probe_command(["sh", "-c", "sleep 60 &"], 30)
+        self.assertEqual((silent["ok"], silent["timed_out"]), (False, False))
+        self.assertIn("printed nothing", base.probe_failure(silent))
+        self.assertLess(time.monotonic() - began, 15)
 
     def test_probe_command_keeps_the_time_limit_and_leaves_nothing_running(self):
         # A child that outlives the program and holds its output open must not hold doctor.

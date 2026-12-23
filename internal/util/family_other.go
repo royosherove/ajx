@@ -2,7 +2,10 @@
 
 package util
 
-import "time"
+import (
+	"syscall"
+	"time"
+)
 
 // On other systems the owner ends its own group only, and says that it cannot
 // prove more.
@@ -19,6 +22,13 @@ func programName(int) string       { return "" }
 func processEnded(int) bool        { return false }
 
 func ProcessStart(int) (string, time.Time) { return "", time.Time{} }
+
+// No pidfd here, and a child outside the command's session is only named.
+func nowOf(int) (string, int)               { return "", 0 }
+func parentOf(int) int                      { return 0 }
+func processOver(pid int) bool              { return sessionOf(pid) == 0 } // of one not collected too
+func holdProcess(int) int                   { return -1 }
+func pidfdSignal(int, syscall.Signal) error { return syscall.ENOSYS }
 
 type forkWatch struct{}
 

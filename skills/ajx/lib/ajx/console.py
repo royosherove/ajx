@@ -41,7 +41,8 @@ from pathlib import Path
 from . import abandoned, base, envcheck, export as exportmod, inputfiles, known_values, older, plan_edit, plugins, runner, spec as specmod
 from . import model_catalog, worker_owner
 from .report_ui import LABELS, STATUSES
-from .util import SKILL_ROOT, edited_page, file_id, kept_pages, now, own_folder, parse_ts, same_process, sha256_bytes, worker_may_run
+from .util import (SKILL_ROOT, clean, decode, edited_page, file_id, kept_pages, loads, now, own_folder, parse_ts, same_process,
+                   sha256_bytes, whole, worker_may_run)
 
 # This program's own launcher. A release package keeps it as bin/ajx-python; bin/ajx is the native program there.
 AJX_BIN = SKILL_ROOT / "bin" / "ajx-python"
@@ -183,6 +184,20 @@ def _alive(pid):
     try:
         return bool(pid) and runner._pid_alive(int(pid))
     except (TypeError, ValueError):
+        return False
+
+
+def _suspended(pid):
+    """Whether a process was put to sleep (Ctrl-Z)."""
+    if not _alive(pid):
+        return False
+    row = _proc_row(pid)
+    if row or sys.platform.startswith("linux"):
+        return bool(row) and row[1] == "T"
+    try:
+        return subprocess.run(["/bin/ps", "-o", "stat=", "-p", str(int(pid))], capture_output=True, text=True,
+                              timeout=2).stdout.strip().startswith("T")
+    except (OSError, subprocess.TimeoutExpired):
         return False
 
 
@@ -600,7 +615,7 @@ def _journal(trial):
 def record(trial, actor, kind, **fields):
     """Append one action and return it with its line number `n`. A single O_APPEND write keeps lines
     whole across processes."""
-    entry = {"at": now(), "actor": actor, "kind": kind, **{k: v for k, v in fields.items() if v is not None}}
+    entry = clean({"at": now(), "actor": actor, "kind": kind, **{k: v for k, v in fields.items() if v is not None}})
     raw = json.dumps(entry, ensure_ascii=False, sort_keys=True).encode("utf-8")
     path = _journal(trial)
     fd = os.open(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600)
@@ -1078,8 +1093,7 @@ def read_json(path, default=None):
     gives the default, and each byte that is no UTF-8 becomes one U+FFFD. The console shows a broken
     run folder; it does not stop on one. (The runner reads with util.read_json and still refuses it.)"""
     try:
-        text = Path(path).read_bytes().decode("utf-8", "surrogateescape")
-        return json.loads(re.sub("[\udc80-\udcff]", "\ufffd", text), parse_constant=_no_constant)
+        return loads(decode(Path(path).read_bytes()), parse_constant=_no_constant)
     except (OSError, ValueError, RecursionError):
         return default
 
@@ -1281,7 +1295,7 @@ def _outputs(d, st, limit=200, budget=4000, fixture=None):
                 continue
             if stat.S_ISREG(info.st_mode):
                 # A name that is not UTF-8 (possible on Linux) must not break the JSON of every poll.
-                rel = str(path.relative_to(root)).encode("utf-8", "surrogateescape").decode("utf-8", "replace")
+                rel = whole(str(path.relative_to(root)))
                 found.append({"path": rel, "size": info.st_size, "mtime": info.st_mtime,
                               "starting_file": _same_file(path, info, Path(fixture) / rel) if fixture else False})
     return found, False
@@ -1418,7 +1432,7 @@ def _run_view(spec, out, rid, planned, feed_limit):
             "checks": [{"name": c.get("name"), "passed": c.get("passed"), "detail": _clip(c.get("detail"), 200),
                         "not_made": bool(c.get("not_made")), "location": c.get("location") or (c.get("definition") or {}).get("location")}
                        for c in ([] if envcheck.was_cut(st) else verify.get("checks") or [])]},
-        "teardown": teardown,
+        "teardown": teardown, "still_running": (st.get("teardown") or {}).get("still_running") or [],
         "teardown_commands": [{"cmd": _clip(c.get("cmd"), 200), "exit_code": c.get("exit_code"),
                                "timed_out": bool(c.get("timed_out")), "location": c.get("location"),
                                "auth_errors": bool(c.get("auth_errors"))}
@@ -1742,7 +1756,8 @@ def _process(trial, entries, job, out, ready):
                         and stop.get("job_n") == job.get("n"))
         view.update(state="stopping" if stopping else ("running" if job.get("job") in ("run", "stages") else "busy"),
                     job=job.get("job"), pid=job.get("pid"), since=job.get("at"), by=job.get("actor"),
-                    command=job.get("command"), outside=bool(job.get("outside")), runs=job.get("runs"))
+                    command=job.get("command"), outside=bool(job.get("outside")), runs=job.get("runs"),
+                    paused=_suspended(job.get("pid")))
         restart = _last(entries, "restart_requested")
         view["restarting"] = bool(restart and restart.get("job_n") == job.get("n"))
     elif ready.get("status") == "checking":
@@ -1956,6 +1971,9 @@ def _headline(snap):
         active = [f"{r['id']} at {r['current']}" for r in runs if r.get("current") and not r["abandoned"]]
         head = ("Stopping the run" if proc["state"] == "stopping" else "A run is in progress") + \
                (": " + ", ".join(active) if active else "")
+        if proc.get("paused"):
+            head += (". AJX itself is paused in its terminal (Ctrl-Z): the worker goes on, and its time limit does not end it "
+                     "until AJX goes on. Type fg there, or stop the run")
         if snap["trial"].get("error"):
             head += ". The trial file cannot be used now: " + snap["trial"]["error"]
     elif proc["state"] in ("checking", "starting"):
@@ -2539,10 +2557,16 @@ def stop(trial, actor, on_launch=None):
     pid = int(job["pid"])
     last = _last(entries, "stop_requested")
     if last and int(last.get("pid") or 0) == pid and last.get("job_n") == job.get("n"):
+        if _suspended(pid):  # Ctrl-Z again, in the middle of the cleanup: it only goes on
+            os.kill(pid, signal.SIGCONT)
+            return {"pid": pid}
         raise Conflict("already stopping: AJX is stopping the worker and cleaning up, and a second signal could cut "
                        "that cleanup short")
     # SIGINT takes the runner's handled interruption: stop every running worker, tear down, release, archive.
+    # A run suspended with Ctrl-Z is woken first, not after it: on macOS a Go program never sees a signal that came
+    # while it was suspended, and a second one could cut the cleanup short.
     try:
+        os.kill(pid, signal.SIGCONT)
         os.kill(pid, signal.SIGINT)
     except ProcessLookupError:
         raise ConsoleError("the run already ended") from None
@@ -3318,7 +3342,7 @@ def _handler(app):
             if not 0 <= length <= 2_000_000:
                 raise ConsoleError("request too large or malformed")
             try:
-                data = json.loads(self.rfile.read(length) or b"{}")
+                data = loads(decode(self.rfile.read(length)) or "{}")
             except (ValueError, RecursionError):
                 raise ConsoleError("the request body is not valid JSON") from None
             if not isinstance(data, dict):
@@ -3559,6 +3583,19 @@ def _end_starts(trial, app):
 
 def serve(trial, port=0, open_browser=False, idle=IDLE_SECONDS, announce=print, foreground=False):
     trial = trial_file(trial)
+    httpd, stopped = None, False
+
+    def shutdown(*_):
+        nonlocal stopped
+        stopped = True
+        if httpd:
+            threading.Thread(target=httpd.shutdown, daemon=True).start()
+
+    main = threading.current_thread() is threading.main_thread()
+    if main:   # before server.json says that this console is there: whoever reads that may stop it at once
+        for sig in (signal.SIGTERM, signal.SIGHUP, signal.SIGINT):
+            if sig != signal.SIGHUP or signal.getsignal(sig) is not signal.SIG_IGN:  # nohup: it lives on when the terminal closes
+                signal.signal(sig, shutdown)
     lock = _inherited_lock(trial)
     try:
         httpd, app, info = make_server(trial, port, idle, foreground)
@@ -3566,13 +3603,8 @@ def serve(trial, port=0, open_browser=False, idle=IDLE_SECONDS, announce=print, 
         if lock is not None:
             os.close(lock)   # server.json is there now: the next open finds this console
     url = info["url"]
-
-    def shutdown(*_):
-        threading.Thread(target=httpd.shutdown, daemon=True).start()
-
-    if threading.current_thread() is threading.main_thread():
-        signal.signal(signal.SIGTERM, shutdown)
-        signal.signal(signal.SIGHUP, shutdown)
+    if stopped:   # while there was no server to tell yet
+        shutdown()
 
     def watchdog():
         while True:
@@ -3594,6 +3626,9 @@ def serve(trial, port=0, open_browser=False, idle=IDLE_SECONDS, announce=print, 
         if (read_json(_server_path(trial), {}) or {}).get("pid") == os.getpid():
             _server_path(trial).unlink(missing_ok=True)
         record(trial, "console", "console_stopped")
+        if main:   # a stop sends its signal twice: the second one must not kill what only exits now
+            for sig in (signal.SIGTERM, signal.SIGHUP, signal.SIGINT):
+                signal.signal(sig, signal.SIG_IGN)
     return 0
 
 

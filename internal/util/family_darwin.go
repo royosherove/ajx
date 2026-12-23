@@ -138,6 +138,13 @@ func programName(pid int) string {
 	return ""
 }
 
+// No pidfd here, and a child outside the command's session is only named.
+func nowOf(int) (string, int)               { return "", 0 }
+func parentOf(int) int                      { return 0 }
+func processOver(pid int) bool              { return sessionOf(pid) == 0 } // of one not collected too
+func holdProcess(int) int                   { return -1 }
+func pidfdSignal(int, syscall.Signal) error { return syscall.ENOSYS }
+
 // forkWatch tells when a watched process forks or starts a program, so a short-lived one is seen
 // before it ends: its own children cannot be told from others without it.
 type forkWatch struct{ queue int }

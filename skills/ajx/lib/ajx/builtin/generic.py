@@ -24,10 +24,11 @@ from pathlib import Path
 from .. import known_values
 from ..base import (AWS_CREDENTIAL_ENV, Auth, Check, Harness, Runner, auth_args, empty_telemetry, env_refs, fill, plain_output,
                     probe_failure, read_jsonl, resolve, version_of, which)
+from ..environments import _run_docker
 from ..outsearch import ABSENT, NOTES, OutputSearch, names_cr, without_mark
 from ..plugins import names as plugin_names, register
 from .codex import codex_account
-from ..util import check_stop, child_env, context_shell, fill_all, docker_client_words, end_of, now, one_line, run_shell, say, write_json
+from ..util import check_stop, child_env, context_shell, fill_all, docker_client_words, end_of, now, one_line, run_shell, say, whole, write_json
 from ..wrapper_prefix import Prefix
 
 
@@ -442,7 +443,7 @@ class DockerRunner(Runner):
         if not image_id(env, image)[0]:
             # Pull first, where a cancel can end the docker client and leave nothing behind.
             # A failed pull is reported by create below.
-            _docker(env, ctx.get("timeout") or 3600, "pull", image)
+            _pull(env, ctx.get("timeout") or 3600, image)
         # Not cancelled part way: a docker client killed while the daemon creates the container
         # would leave one that nothing knows about.
         with _signals_held():
@@ -632,6 +633,14 @@ def _docker(env, limit, *args):
     return proc.returncode, proc.stdout.strip(), proc.stderr.strip()[-600:]
 
 
+def _pull(env, limit, image):
+    """`docker pull`, ended at once by a stop, also one that is passed on to a pool thread (`parallel` above 1)."""
+    try:
+        _run_docker(["docker", "pull", image], env=env, timeout=limit, grace=0, watch=True)
+    except (OSError, subprocess.TimeoutExpired):
+        pass
+
+
 @contextmanager
 def _signals_held():
     """Hold SIGINT, SIGTERM and SIGHUP back until the block ends; they are then delivered."""
@@ -775,10 +784,10 @@ class FileExistsCheck(Check):
         except OSError:
             pass  # Missing, replaced, or inaccessible workspaces cannot supply file evidence.
         passed = len(hits) >= int(check.get("min_count", 1))
-        rel = [str(p.relative_to(workspace)) for p in hits[:20]]
+        rel = [whole(str(p.relative_to(workspace))) for p in hits[:20]]
         detail = f"{len(hits)} match(es): {rel}"
         for note in dict.fromkeys(note for note, _ in notes if not passed):
-            detail += f"; {note} of {[name for other, name in notes if other == note][:5]}"
+            detail += f"; {note} of {[whole(name) for other, name in notes if other == note][:5]}"
         return {"passed": passed, "detail": detail, "started_at": started,
                 "stopped_at": now()}
 

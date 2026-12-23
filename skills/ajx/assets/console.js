@@ -3312,12 +3312,14 @@
     }
 
     function failedCommands(r) {  // which cleanup commands failed, when the server says
+      const left = r.still_running || [];
+      const alive = left.length ? h("div", { class: "small", text: `A command that AJX stopped still runs: ${left.join(", ")}. End it, then retry the cleanup.` }) : null;
       const bad = (r.teardown_commands || []).filter((c) => c.exit_code !== 0 || c.timed_out || c.auth_errors);
-      if (!bad.length) return null;
-      return h("ul", { class: "lv-cmds" }, bad.map((c) => h("li", {},
+      if (!bad.length) return alive;
+      return [alive, h("ul", { class: "lv-cmds" }, bad.map((c) => h("li", {},
         h("code", { text: c.cmd || "(command)" }), " ",
         c.timed_out ? "timed out" : c.auth_errors && c.exit_code === 0 ? "printed credential errors" : `exit ${c.exit_code}${c.auth_errors ? ", credential errors" : ""}`,
-        c.location ? ` · ran ${c.location === "environment" ? "inside the environment" : "on your machine"}` : "")));
+        c.location ? ` · ran ${c.location === "environment" ? "inside the environment" : "on your machine"}` : "")))];
     }
 
     function owedCommands(r) {  // the cleanup waits for a command that the trial file no longer has
@@ -3499,6 +3501,7 @@
     const names = gone.map((r) => r.id).join(", ");
     const text = gone.length ? `AJX is gone and left ${leftWords(gone)}: ${names}.` : { idle: broken || worker || dead.length ? "AJX sees no run in progress." : "Nothing is running.", running: "AJX is running the trial.", stopping: "Stopping. AJX stops what is running, cleans up and keeps the evidence.",
                    checking: "Checking readiness.", starting: "Checking readiness, then starting.", busy: "Rebuilding the reports." }[p.state] || p.state;
+    const pausedStop = p.paused && p.state === "stopping"; // Ctrl-Z in the middle of the cleanup
     const lines = p.log_tail || [];
     const plan = restartPlan(s), failed = restartFailed(s);
     const running = new Set(s.runs.filter((r) => r.current).map((r) => r.id)), left = toStart(s).filter((id) => !running.has(id));
@@ -3512,11 +3515,14 @@
           ? h("div", { class: "row" },
               p.state === "running" && p.job === "run" && !broken
                 ? h("button", { "data-key": "restart", title: "Stop this run, then start a new attempt of the same task. You choose where next.", onclick: () => { ui.restartOpen = !ui.restartOpen; renderTab("live", true); } }, "Restart\u2026") : null,
-              h("button", { class: "danger", "data-key": "stop", disabled: p.state === "stopping" ? true : null,
-                            onclick: () => { if (confirm(stop.ask)) act("/api/stop", {}, "Stop requested. Cleanup runs before AJX exits."); } },
-                p.state === "stopping" ? "Stopping\u2026" : stop.label))
+              h("button", { class: "danger", "data-key": "stop", disabled: p.state === "stopping" && !pausedStop ? true : null,
+                            onclick: () => { if (pausedStop || confirm(stop.ask)) act("/api/stop", {}, "Stop requested. Cleanup runs before AJX exits."); } },
+                pausedStop ? "Go on stopping" : p.state === "stopping" ? "Stopping\u2026" : stop.label))
           : gone.some((r) => !r.worker_may_run) ? h("button", { class: "danger", "data-key": "stop-left",
               onclick: () => { if (confirm(`Stop ${onlyServers(gone) ? `what the worker of ${names} started` : `the worker of ${names}`}?\n\n${broken ? "AJX ends it and keeps the evidence captured so far. The trial file cannot be used now, so its cleanup does not run: repair the file, then resume." : "AJX ends it, runs the cleanup and keeps the evidence captured so far. No model is called. The report can be written later from the Plan tab."}`)) act("/api/stop", {}, "Stopping the worker, then cleaning up\u2026"); } }, "Stop it and clean up") : null),
+      p.paused && active ? h("div", { class: "warnbox", "data-key": "run-paused", style: "margin:8px 0" },
+        p.state === "stopping" ? "AJX is paused in its terminal (Ctrl-Z), so the stop and the cleanup wait. \u201cGo on stopping\u201d wakes it."
+          : "AJX is paused in its terminal (Ctrl-Z). The worker goes on, and its time limit does not end it until AJX goes on. Type fg in that terminal, or press Stop: it wakes AJX, stops the worker and cleans up.") : null,
       gone.length ? h("div", { class: "warnbox", "data-key": "left-running", style: "margin:8px 0" },
         "The ajx that ran it was killed or crashed. " + (onlyServers(gone) ? "The worker itself has ended, and what it started runs on until the cleanup."
           : "No time limit holds for this worker now, its cleanup did not run, and if it is an agent it goes on using the model.")) : null,

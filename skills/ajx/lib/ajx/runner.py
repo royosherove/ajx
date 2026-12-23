@@ -49,8 +49,8 @@ from .evidence import assign_ids, build_digest, isolation_scan, measure_run
 from . import known_values, leftout, util, worker_owner
 from .base import TEXT_EVENT_MAX, probe_command
 from .builtin.generic import IMAGE_RECORD, DockerRunner, image_id
-from .util import (check_stop, child_env, clear_stop, context_shell, noted_stops, now, read_json, request_stop,
-                   run_shell, seconds_between, sha256_bytes, skill_fingerprint, stop_requested, stop_waits, write_json,
+from .util import (check_stop, child_env, clean, clear_stop, context_shell, noted_stops, now, read_json, request_stop,
+                   run_shell, seconds_between, sha256_bytes, skill_fingerprint, stop_requested, stop_waits, stray_runs, write_json,
                    write_record)
 
 STAGES = ("prepare", "execute", "verify", "teardown", "normalize", "narrate", "release", "extract",
@@ -1351,6 +1351,7 @@ class Run:
         self.spec, self.cell, self.rep, self.log = spec, cell, rep, never_raising(log)
         self.run_id = f"{cell['id']}-r{rep}"
         self._gate = SimpleNamespace(open=True)  # see go()
+        self.crowd = None  # the attempts of this call; None: this one runs outside run_matrix
         self._auth_cleaned = False  # the auth plugin's own cleanup was called: once per copy
         self._git_asked = False     # whether git leaves the run folder out is settled
         self.out_dir = Path(spec["trial"]["output_dir"])
@@ -1517,6 +1518,8 @@ class Run:
         return self.status(stage) == "done"
 
     def mark(self, stage, status, **extra):
+        if status == "running" and self.crowd:
+            self.crowd.starts(self, stage)
         before = self.state["stages"].get(stage) or {}
         started = {"started_at": before.get("at")} if before.get("status") == "running" else {}
         self.state["stages"][stage] = {"status": status, "at": now(), **started, **extra}
@@ -1668,7 +1671,7 @@ class Run:
             "unset_env": unset, "runner": self.runner, "auth": self.auth,
             "check_env": {**env, **envcheck.check_vars(self.spec, self.state.get("run_token", ""))},
             "environment_profile": self.environment_profile, "log": lambda text: self.log(f"[{self.run_id}] {text}"),
-            "agent_configuration_profile": self.configuration_profile,
+            "agent_configuration_profile": self.configuration_profile, "stray": self._note_stray,
         }
         if not self.environment_profile:  # with the docker runner these run on the host
             owncopy.own_env(self.spec, workspace, ctx["check_env"], True)
@@ -1917,6 +1920,7 @@ class Run:
         requested = {k: self.cell.get(k) for k in ("harness", "model", "effort", "config", "auth")}
         self.state["execute"] = {**planned, "requested": requested, "started_at": now(), "stopped_at": None,
                                  "stop_reason": "running", "process_record": str(self.process_record),
+                                 **({"attempts_at_once": self.crowd.limit} if self.crowd else {}),  # until the task ends
                                  # tells an ajx that records a runner's container from an older one (older.worker)
                                  "runner_stop": None}
         self.save()
@@ -1936,7 +1940,8 @@ class Run:
                          "attempt raise repetitions, or use a new output_dir")
             raise
         stop = "timeout" if proc["timed_out"] else ("exit" if proc["exit_code"] == 0 else f"exit_{proc['exit_code']}")
-        self.state["execute"] = {**self.state["execute"], **proc, "stop_reason": stop}
+        self.state["execute"] = {**self.state["execute"], **proc, "stop_reason": stop,
+                                 **({"attempts_at_once": self.crowd.task_ended(self)} if self.crowd else {})}
         if proc.get("argument_problem"):
             self.log(f"[{self.run_id}] {envcheck.worker_problem(self.state)}")
         if not worker_owner.launched(self.process_record):
@@ -1960,11 +1965,26 @@ class Run:
         leftovers, self._check_leftovers = self._check_leftovers, []
         try:
             for left in leftovers:
-                left.stop()
+                for stray in left.stop():
+                    self._note_stray(stray)
         except BaseException:  # another Ctrl-C: no more waiting, but none stays
             for left in leftovers:
-                left.kill()
+                for stray in left.kill():
+                    self._note_stray(stray)
             raise
+
+    def _note_stray(self, stray):
+        """Keep what a stopped command left running, for the teardown's answer."""
+        self.state.setdefault("still_running", []).append(stray)
+        self.log(f"[{self.run_id}] a command was stopped, but ajx could not end this process of it: {stray['name']}. "
+                 "End it yourself")
+
+    def _strays(self):
+        """The names of those of them that run now; the others are forgotten."""
+        kept = [stray for stray in self.state.pop("still_running", ()) if stray_runs(stray)]
+        if kept:
+            self.state["still_running"] = kept
+        return [stray["name"] for stray in kept]
 
     def stage_verify(self):
         follows = True  # an interruption runs the teardown itself
@@ -2273,6 +2293,9 @@ class Run:
         # without task_inputs an older ajx made the attempt
         wrote = ((plan["task_inputs"] or {}).get("teardown") or [] if "task_inputs" in plan
                  else [{"run": r.get("cmd"), "location": r.get("location")} for r in saved])
+        # What ended well beside a stopped command that still ran proves nothing: that one could go on making things.
+        before = self.state.get("teardown") or {}
+        unsure, owes = before.get("still_running") or self.state.get("still_running"), before.get("owed") or []
         carry, owed = [], []
         for cmd in wrote:
             k = key(cmd["run"], cmd.get("location"))
@@ -2282,7 +2305,7 @@ class Run:
             same = [r for r in saved if key(r.get("cmd"), r.get("location")) == k][-1:]
             carry += same
             last = same[0] if same else {}
-            if last.get("exit_code") != 0 or last.get("timed_out") or last.get("auth_errors"):
+            if unsure or cmd["run"] in owes or last.get("exit_code") != 0 or last.get("timed_out") or last.get("auth_errors"):
                 owed.append(cmd)
         self._owed_inside = any(c.get("location") == "environment" for c in owed)
         return carry, [c["run"] for c in owed]
@@ -2372,6 +2395,15 @@ class Run:
             if self.done("prepare") and self.status("execute") not in TERMINAL:
                 raise RuntimeError("the worker of this attempt has not run yet, so there is nothing to confirm")
             self._ensure_worker_stopped()
+            if left := self._strays():
+                record = self.state.get("teardown") or {}
+                if record.get("status") in (None, "ok", "skipped"):
+                    record = {"status": "failed", "commands": 0, "failed": [], "auth_errors": []}
+                self.state["teardown"] = {**record, "still_running": left}
+                self.log(f"[{self.run_id}] cleanup is not confirmed: {', '.join(left)} still runs, a command that ajx stopped, "
+                         "and can still make things. End it, look again at what it made, then repeat this")
+                self.save()
+                return
             self.state["teardown"] = {"status": "ok", "commands": 0, "failed": [], "auth_errors": [], "by_hand": now()}
             self.log(f"[{self.run_id}] cleanup is confirmed by hand (--cleaned-by-hand): no command ran")
             self.save()
@@ -2379,6 +2411,7 @@ class Run:
         retry = "teardown,release,render,archive" if self.environment_profile else "teardown,render"
         rerun = "repeats" if self._setup_cut() else "does not repeat"
         earlier = self.state.get("teardown")
+        beside = self._strays()  # the stopped commands that run beside this cleanup
         if self.spec["teardown"]:
             # Until every command has finished, the cleanup is unfinished. A stop that cuts it
             # (a second Ctrl-C, a signal) leaves this record, so nothing reads it as confirmed:
@@ -2422,17 +2455,39 @@ class Run:
                          f"it; resources the task created may still exist; finish it with "
                          f"`ajx run <trial> --runs {self.run_id} --stages {retry}`")
             raise
-        self.state["teardown"] = envcheck.teardown_summary(results, len(self.spec["teardown"]), ran)
-        if owed and self.state["teardown"]["status"] == "ok":
-            self.state["teardown"]["status"] = (earlier or {}).get("status") or "skipped"
-        if self.state["teardown"]["status"] != "ok":
-            self.state["teardown"].update(extra)
+        summary = envcheck.teardown_summary(results, len(self.spec["teardown"]), ran)
+        if owed and summary["status"] == "ok":
+            summary["status"] = (earlier or {}).get("status") or "skipped"
+        self.state["teardown"] = summary
+
+        def still_runs():  # it can still make what the teardown was to remove, and so could one that ended meanwhile
+            more = [name for name in self._strays() if name not in beside]
+            beside.extend(more)
+            if beside:
+                summary["still_running"] = beside
+                if summary["status"] == "ok":
+                    summary["status"] = "failed"
+            if summary["status"] != "ok":
+                summary.update(extra)
+            return more
+
+        still_runs()
         try:
             write_record(self.run_dir / "teardown.json", results)
-            self.save()
+            self.save()  # before the wait below: a stop in it does not undo what has passed
         except OSError as exc:
             raise RuntimeError(f"{len(results)} of {len(self.spec['teardown'])} teardown command(s) ran, but that could not "
                                f"be recorded (a rerun runs them again): {exc}") from exc
+        cut = None
+        try:
+            self._stop_check_leftovers()
+        except BaseException as exc:  # noqa: BLE001 - raised below, once the answer is said
+            cut = exc
+        if still_runs():
+            try:
+                self.save()
+            except OSError as exc:
+                cut = cut or RuntimeError(f"the cleanup's answer could not be recorded: {exc}")
         if self.state["teardown"]["status"] == "skipped" and not ran and self.environment_profile:
             self.log(f"[{self.run_id}] teardown skipped: its commands run in {ctx['workspace']}, and that folder is gone, so "
                      "they cannot be run any more. Resources the task created may still exist: look for them and remove "
@@ -2449,6 +2504,8 @@ class Run:
             self.log(f"[{self.run_id}] teardown {self.state['teardown']['status']}: resources the task created may "
                      f"still exist; see teardown.json, then `ajx run <trial> --runs {self.run_id} --stages {retry}`"
                      + render.teardown_owed(self.state))
+        if cut:
+            raise cut
         env = read_json(self.run_dir / "environment.json", {})
         if self.environment_profile:
             try:
@@ -2469,7 +2526,7 @@ class Run:
 
     def stage_normalize(self):
         ctx = self.ctx()
-        tel = self.harness.normalize(ctx, "execute")
+        tel = clean(self.harness.normalize(ctx, "execute"))   # a plugin can parse by itself
         if lost := envcheck.output_lost(self.state):
             tel["limitations"].append(lost)
             for count in ("tool_status", "usage_status"):
@@ -2543,7 +2600,7 @@ class Run:
             if proc:
                 self.state["narrate"] = proc
                 self.save()
-                ntel = self.harness.normalize(ctx, "narrate", exclude_message_ids=tel.get("message_ids") or [])
+                ntel = clean(self.harness.normalize(ctx, "narrate", exclude_message_ids=tel.get("message_ids") or []))
                 write_json(self.run_dir / "telemetry.narrate.json", ntel)
                 text = (ntel.get("final_text") or "").strip()
         rejected = narration_rejection(text, ntel) if proc else None
@@ -3163,8 +3220,12 @@ class Run:
             except RuntimeError as exc:
                 raise OSError(str(exc)) from None
         self._gate.open = True
-        with noted_stops(self._gate):
-            return self._go_recorded(stages, keep_workspace)
+        try:
+            with noted_stops(self._gate):
+                return self._go_recorded(stages, keep_workspace)
+        finally:
+            if self.crowd:
+                self.crowd.leaves(self)
 
     def _go_recorded(self, stages, keep_workspace):
         ended = False
@@ -3515,6 +3576,38 @@ class Run:
             self._mark_anyway(stage, "error", error=known_values.message(exc))
 
 
+class _Crowd:
+    """Counts the attempts of one call that are at work at the same time. An attempt is at work from its first stage
+    in the call until it is through: its checks, its report and its clean-up slow the task of another one down too.
+    The same as crowd in internal/runner/crowd.go."""
+
+    def __init__(self, limit):
+        self.limit = max(1, limit)  # no more than this many can be at work
+        # One at a time runs in the main thread, where a stop is raised: Python 3.14 can raise it with the lock just
+        # taken, and nobody would ever give it back. Alone, it needs none.
+        self._lock = threading.Lock() if self.limit > 1 else nullcontext()
+        self._working = set()
+        self._tasks = {}  # running tasks, each with the most attempts at work since it started
+
+    def starts(self, run, stage):
+        with self._lock:
+            self._working.add(run)
+            if stage == "execute":
+                self._tasks[run] = 0
+            for task, most in self._tasks.items():
+                self._tasks[task] = max(most, len(self._working))
+
+    def task_ended(self, run):
+        """The most attempts that were at work while run did its task."""
+        with self._lock:
+            return max(1, self._tasks.pop(run, 0))
+
+    def leaves(self, run):
+        with self._lock:
+            self._working.discard(run)
+            self._tasks.pop(run, None)
+
+
 def _go_parallel(runs, parallel, stages, keep_workspace):
     """Run the attempts in pool threads. A signal reaches the main thread only, so a stop is passed
     on: every running attempt takes the interruption path of a single one (worker and its group
@@ -3799,7 +3892,7 @@ def run_matrix(spec, only_cells=None, stages=None, keep_workspace=False, log=pri
                          or [f"{c['id']}-r{r}" for c, r in plan],
                 "parallel": parallel,
                 "met": met(spec), "cells_contract": contract, "task_inputs": task_inputs(spec),
-                "wall_clock_comparable": parallel == 1, "planned_at": now(),
+                "planned_at": now(),
                 "normalized_profiles": profiles,
                 "configurations": [{
                     "cell": c["id"], "environment": c.get("environment"),
@@ -3812,6 +3905,7 @@ def run_matrix(spec, only_cells=None, stages=None, keep_workspace=False, log=pri
                         if specmod.agent_configuration_for(spec, c) else None,
                 } for c in spec["cells"]],
             })
+            meta.pop("wall_clock_comparable", None)  # an older ajx's word for the whole folder; each attempt keeps its own
             write_json(out / "matrix-plan.json", meta)
             if not dry_run:
                 _record_inputs(inputs, spec, log)
@@ -3832,6 +3926,9 @@ def run_matrix(spec, only_cells=None, stages=None, keep_workspace=False, log=pri
                                         f"{exc.strerror or exc}") from None
         if dry_run:
             return meta
+        together = _Crowd(min(parallel, len(runs)))
+        for run in runs:
+            run.crowd = together
         try:
             if parallel == 1:
                 for run in runs:

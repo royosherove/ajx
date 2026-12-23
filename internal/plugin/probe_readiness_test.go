@@ -57,6 +57,10 @@ func TestReadinessProbeTimeoutAndRetainedPipeAreBounded(t *testing.T) {
 	if p.OK || p.Failure() == "" || time.Since(start) > 3*time.Second {
 		t.Fatalf("retained pipe probe: %+v", p)
 	}
+	p = ProbeCommand(nil, []string{"/bin/sh", "-c", "echo v1; sleep 30 &"}, 10*time.Second, nil)
+	if !p.OK || p.Output != "v1" {
+		t.Fatalf("it answered, and only a child holds the pipe: %+v", p)
+	}
 }
 
 type readinessAuth struct {

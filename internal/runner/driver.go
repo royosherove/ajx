@@ -20,7 +20,7 @@ import (
 // at a time while interruption cleanup runs (tests replace it).
 var interruptSignals = func() (<-chan os.Signal, func()) {
 	ch := make(chan os.Signal, 4)
-	signal.Notify(ch, syscall.SIGINT, syscall.SIGTERM, syscall.SIGHUP)
+	signal.Notify(ch, util.StopSignals...)
 	return ch, func() { signal.Stop(ch) }
 }
 
@@ -310,6 +310,9 @@ func (r *Run) hasJourney() bool {
 // is an interruption: the worker is stopped, cleanup runs, and the returned
 // error satisfies util.Interrupted.
 func (r *Run) Go(ctx context.Context, stages []string, keepWorkspace bool) (state M, err error) {
+	if r.crowd != nil {
+		defer r.crowd.leaves(r)
+	}
 	if r.Status("execute") == "" && !isTerminal(r.Status("prepare")) && (len(stages) == 0 || util.Contains(stages, "prepare")) {
 		// Before anything is marked: a prepare that failed cannot always be repeated. In the folder
 		// above: a run folder that holds something and no state is refused.
