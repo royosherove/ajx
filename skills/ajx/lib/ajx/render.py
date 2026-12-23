@@ -17,6 +17,7 @@ except ImportError:  # no kernel file lock on this platform
     fcntl = None
 
 from . import __version__, envcheck, evidence, inputfiles, mdlite, plugins, report_ui
+from .evidence import FINAL_MESSAGE_FILE, final_message
 from .spec import SpecError
 from .util import SKILL_ROOT, now, read_json, sha256_bytes, sha256_file, skill_fingerprint, write_json
 
@@ -31,10 +32,14 @@ def _fmt(v, unit=""):
     return f"{v}{unit}"
 
 
+def _short_text(text, limit):
+    return text if len(text) <= limit else text[: limit - 1] + "…"
+
+
 def _cell(value, limit=None):
     """Markdown table cell: no pipes or newlines, optional truncation."""
     text = re.sub(r"\s+", " ", str(value if value is not None else "")).replace("|", "\\|").strip()
-    return text if not limit or len(text) <= limit else text[: limit - 1] + "…"
+    return _short_text(text, limit) if limit else text
 
 
 def _run_sort_key(path):
@@ -135,6 +140,19 @@ def profile_artifacts(run_dir):
         if (Path(run_dir) / filename).is_file()}
 
 
+def declare(run, run_dir, tel):
+    """The agent's last words on the run's record, and the whole of them in a file of their own."""
+    shown, whole, before = final_message(tel)
+    if "final_text" not in tel:   # no telemetry any more: the record stays
+        return
+    run["task_outcome_declared"] = shown or None
+    run.pop("final_message", None)
+    (Path(run_dir) / FINAL_MESSAGE_FILE).write_text(whole + "\n" if whole else "", encoding="utf-8", errors="replace")
+    if shown != whole or before:
+        run["final_message"] = {"characters": len(whole), "file": FINAL_MESSAGE_FILE if shown != whole else None,
+                                "earlier_lines": before}
+
+
 def write_run_json(spec, cell, rep, run_dir, state, harness, auth, runner):
     run_dir = Path(run_dir)
     env = read_json(run_dir / "environment.json", {})
@@ -147,6 +165,8 @@ def write_run_json(spec, cell, rep, run_dir, state, harness, auth, runner):
         limitations += [f"auth: {p}" for p in env["auth"]["problems"]]
     if not harness.clean_supported and cell["config"] == "clean" and not state.get("agent_configuration"):
         limitations.append(f"{harness.name} cannot disable user config; 'clean' here means only no AJX material was supplied")
+    if (state.get("extract") or {}).get("journey_cut"):
+        limitations.append("the journey is very long: the asks were extracted from its beginning and its end only")
     if tel.get("isolation_flags"):
         limitations.append(f"isolation flags on {len(tel['isolation_flags'])} tool call(s); see telemetry.execute.json")
     hr = tel.get("harness_reported") or {}
@@ -214,8 +234,7 @@ def write_run_json(spec, cell, rep, run_dir, state, harness, auth, runner):
                         "spending_limit": spec["trial"].get("max_budget_usd"),
                         "authorized_operations": ["all tool calls auto-approved in an unnamed workspace"]},
         "task_started_at": ex.get("started_at"), "task_stopped_at": ex.get("stopped_at"),
-        "task_stop_reason": ex.get("stop_reason"),
-        "task_outcome_declared": (tel.get("final_text") or "")[:2000] or None,
+        "task_stop_reason": ex.get("stop_reason"), "task_outcome_declared": None,
         "task_outcome_verified": envcheck.task_outcome(verify.get("outcome"), state),
         "verification_scope": _verification_scope(verify, state),
         **({"checks_with_auth_errors": verify["checks_with_auth_errors"]} if verify.get("checks_with_auth_errors") else {}),
@@ -236,6 +255,7 @@ def write_run_json(spec, cell, rep, run_dir, state, harness, auth, runner):
                       **profile_artifacts(run_dir)},
         "limitations": limitations,
     }
+    declare(run, run_dir, tel)
     write_json(run_dir / "run.json", run)
     return run
 
@@ -525,6 +545,7 @@ def run_report(run_dir, changed_since=""):
     verify = read_json(run_dir / "verify.json", {}) or {}
     _refresh_verdict(run, verify, state)
     run.update(profile_records(run_dir, state, existing=run))
+    declare(run, run_dir, tel)
     run.pop("changed_since_this_run", None)
     if changed_since:
         run["changed_since_this_run"] = changed_since
@@ -577,7 +598,7 @@ def _cell_row(run_dir):
         "config": run.get("agent", {}).get("settings", {}).get("config"), "auth": run.get("auth", {}).get("type"),
         "runner": run.get("runner"),
         "product_version": run.get("product", {}).get("version"),
-        "declared": (run.get("task_outcome_declared") or "")[:160], "verified": verified,
+        "declared": _short_text(run.get("task_outcome_declared") or "", 160), "verified": verified,
         "verified_doubt": envcheck.verdict_doubt(verified, auth_errors, state) or None,
         "worker_problem": envcheck.worker_problem(state) if verified in ("worker_failed", "failed", "partial") else None,
         "stop_reason": run.get("task_stop_reason"), "elapsed_seconds": s.get("elapsed_seconds"),

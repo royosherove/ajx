@@ -34,7 +34,8 @@ An older artifact may lack fields introduced by a later AJX version.
 | `run.json` | `run_id`, `ajx_version` | Run identity and producer version |
 | `run.json` | `task_prompt.sha256` | Hash of the task prompt actually supplied |
 | `run.json` | `agent.harness_name`, `agent.model_id` | Recorded worker harness and model; model can be unknown |
-| `run.json` | `task_outcome_declared` | The worker's own result statement, not independent verification |
+| `run.json` | `task_outcome_declared` | The worker's own result statement, not independent verification. Of a text over 6,000 characters or 200 lines: its beginning and its end, with a line between them that says how much is left out |
+| `run.json` | `final_message` | Present when `task_outcome_declared` is not all the worker said: `characters` in the whole text, `file` that holds it (`final-message.txt`), and `earlier_lines` that a worker with plain-text output printed before it (they are in `execute.raw.jsonl`) |
 | `run.json` | `task_outcome_verified`, `verification_scope` | Outcome and scope of the configured checks |
 | `run.json` | `checks_with_auth_errors` | When present, checks that hit credential errors: they measured AJX's access, so the outcome beside them proves nothing |
 | `run.json` | `review_status` | Reporting completeness; `ready` does not mean the task succeeded |
