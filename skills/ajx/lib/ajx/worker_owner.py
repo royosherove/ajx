@@ -220,10 +220,18 @@ def _relatives(known=()):
 def _group_members(group):
     """How many living processes are in a group, its living leader left out; None when that cannot be known."""
     if sys.platform == "darwin":
-        pids = _listed(2, group)
-        if group not in pids:
-            return None
-        return sum(pid != group and bool(row := _relative(pid)) and not row.ended for pid in pids)
+        before = set()
+        for _ in range(5):
+            pids = _listed(2, group)
+            if group not in pids:
+                return None
+            living = sum(pid != group and bool(row := _relative(pid)) and not row.ended for pid in pids)
+            # One can end after the list was taken, and leave a child that is not on it: none is left only when
+            # the next list has nobody new.
+            if living or before.issuperset(pids) or len(pids) == 1:
+                return living
+            before = set(pids)
+        return 1
     table = _proc_table()
     return None if table is None else sum(pid != group and row[1] == group and row[2] not in "ZX" for pid, row in table.items())
 
@@ -849,7 +857,7 @@ def unproven_reason(path):
         return ("the worker's process group has ended; ajx saw no other process of the worker, and cannot prove that "
                 "there is none")
     pids = [name.partition(" ")[0] for name in left]
-    known = isinstance(at, int) and at > 0
+    known = isinstance(at, int) and 0 < at < 1 << 34
     when = time.strftime(" at %Y-%m-%d %H:%M:%S UTC", time.gmtime(at)) if known else ""
     if known and 0 <= time.time() - at < 60:
         way = (f"If you do not need them, look first with `ps -p {','.join(pids)}` (a number can belong to another program "

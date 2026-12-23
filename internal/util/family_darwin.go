@@ -61,16 +61,31 @@ func relatives(known map[int]relative) ([]relative, bool) {
 }
 
 // groupMembers counts the living processes in a group, its living leader left
-// out.
+// out. One can end after the list was taken, and leave a child that is not on
+// it: none is left only when the next list has nobody new.
 func groupMembers(group int) (n int, known bool) {
-	for _, pid := range list(2, group) {
-		if int(pid) == group {
-			known = true
-		} else if r, ok := relativeOf(int(pid)); ok && !r.ended {
-			n++
+	before := map[int32]bool{}
+	for try := 0; try < 5; try++ {
+		pids := list(2, group)
+		if !slices.Contains(pids, int32(group)) {
+			return 0, false
+		}
+		fresh := false
+		for _, pid := range pids {
+			if int(pid) == group {
+				continue
+			}
+			if r, ok := relativeOf(int(pid)); ok && !r.ended {
+				n++
+			}
+			fresh = fresh || !before[pid]
+			before[pid] = true
+		}
+		if n > 0 || !fresh {
+			return n, true
 		}
 	}
-	return n, known
+	return 1, true
 }
 
 // tell reads one struct about a process. The same system call with another

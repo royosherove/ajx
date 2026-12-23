@@ -625,8 +625,8 @@ class RerunTest(unittest.TestCase):
         state = read_json(run_dir / "state.json")
         self.assertEqual(_gone(first if LINUX else first[:1], 0.2), [], done.stdout + done.stderr)
         if not LINUX:  # the child in a session of its own stays, and ajx says so
-            self.assertIn(f"may still run: {first[1]} (", state["worker_cleanup"]["reason"])
-            self.assertIn(f"may still run: {first[1]} (", done.stdout + done.stderr)
+            self.assertIn(f"UTC: {first[1]} (", state["worker_cleanup"]["reason"])
+            self.assertIn(f"UTC: {first[1]} (", done.stdout + done.stderr)
             self.assertIn("There may be others that ajx did not see", state["worker_cleanup"]["reason"])
         self.assertEqual(state["stages"]["execute"]["status"], "interrupted")
         self.assertEqual(state["worker_cleanup"]["confirmed"], LINUX)
@@ -834,6 +834,17 @@ class SignalTest(unittest.TestCase):
         self.assertTrue(family.blind)
         with self.assertRaises(OSError):
             look({401: (401, worker, launchd, False)})
+
+    def test_the_own_group_on_a_mac_is_empty_only_when_nobody_new_comes(self):
+        """Group 9 as the system lists it, one list after the other, and who of it lives."""
+        for name, lists, alive, want in (
+                ("one ends and leaves a child", [[9, 1], [9, 2]], {2}, 1), ("ended ones stay", [[9, 3], [9, 3]], set(), 0),
+                ("nobody", [[9]], set(), 0), ("a cut list", [[4]], {4}, None), ("two live", [[9, 5, 6]], {5, 6}, 2),
+                ("a chain without end", [[9, pid] for pid in range(10, 20)], set(), 1)):
+            with self.subTest(name), mock.patch.object(worker_owner.sys, "platform", "darwin"), \
+                    mock.patch.object(worker_owner, "_listed", side_effect=lists), \
+                    mock.patch.object(worker_owner, "_relative", lambda pid, alive=alive: worker_owner._Relative(pid, 1, 1, pid not in alive)):
+                self.assertEqual(worker_owner._group_members(9), want)
 
     def test_the_kill_line_is_only_for_numbers_the_owner_gave_a_moment_ago(self):
         record, now = Path(self.enterContext(tempfile.TemporaryDirectory())) / "r.json", int(time.time())
