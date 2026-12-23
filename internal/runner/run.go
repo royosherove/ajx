@@ -1008,7 +1008,9 @@ func (r *Run) teardownSettled() bool {
 	}
 	inside := len(commands) == 0
 	for _, cmd := range commands { // the record can also hold commands that the trial no longer has
-		i := slices.IndexFunc(ran, func(rec M) bool { return spec.AsToday(r.Spec, rec["cmd"]) == cmd["run"] && rec["location"] == cmd["location"] })
+		i := slices.IndexFunc(ran, func(rec M) bool {
+			return spec.AsToday(r.Spec, rec["cmd"]) == cmd["run"] && rec["location"] == cmd["location"]
+		})
 		if i < 0 || !util.Truthy(cmd["allow_auth_errors"]) &&
 			len(envcheck.AuthErrorLines(util.S(ran[i]["stdout"]), util.S(ran[i]["stderr"]))) > 0 {
 			return false
