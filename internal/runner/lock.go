@@ -2,12 +2,16 @@ package runner
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"sync"
 	"syscall"
+	"time"
 
+	"github.com/royosherove/ajx/internal/spec"
 	"github.com/royosherove/ajx/internal/util"
 )
 
@@ -21,15 +25,25 @@ type MatrixLock struct {
 	path   string
 	token  string
 	closed bool
+	note   string // what a person should hear about the folder: whether git leaves it out
 	file   *os.File
+	beside *besideLock
 }
 
 // lockStep lets a test hold a coordinator between two steps. It does nothing in a build.
 var lockStep = func(string) {}
 
+// OwnOutput makes the output folder and has git leave it out. A folder that was
+// there already is the person's, unless it is in the place ajx names itself.
+func OwnOutput(output string) (string, error) {
+	place := filepath.Dir(filepath.Dir(output)) // ajx-reports/<product>/<id>, unless it is a repository of that name
+	return util.OwnFolder{Ours: filepath.Base(place) == "ajx-reports" && !lexists(filepath.Join(place, ".git")), Siblings: true}.Make(output)
+}
+
 func AcquireMatrixLock(output string) (*MatrixLock, error) {
 	output = resolvePath(output)
-	if err := os.MkdirAll(output, 0o755); err != nil {
+	note, err := OwnOutput(output)
+	if err != nil {
 		return nil, err
 	}
 	path := filepath.Join(output, ".lock")
@@ -53,13 +67,13 @@ func AcquireMatrixLock(output string) (*MatrixLock, error) {
 		record := util.ReadMap(path)
 		lockStep("record read")
 		if pinned.Size() > 0 {
-			if err := heldBy(path, record); err != nil {
+			if err := heldBy(path, record, true); err != nil {
 				f.Close()
 				return nil, err
 			}
 		}
-		l := &MatrixLock{output: output, path: path, token: randHex(), file: f}
-		data, err := util.MarshalIndent(M{"pid": int64(os.Getpid()), "host": hostname(), "at": util.Now(), "owner_token": l.token})
+		l := &MatrixLock{output: output, path: path, token: randHex(), file: f, note: note}
+		data, err := util.MarshalIndent(lockRecord(M{"owner_token": l.token, "place": placeOf(output)}))
 		if err == nil {
 			err = f.Truncate(0)
 		}
@@ -79,18 +93,44 @@ func AcquireMatrixLock(output string) (*MatrixLock, error) {
 			f.Close()
 			continue
 		}
+		if l.beside, err = lockBeside(output); err != nil {
+			l.Close()
+			return nil, err
+		}
 		return l, nil
 	}
 	return nil, &LockedError{"matrix lock changed while acquiring ownership; retry"}
 }
 
+// lockRecord adds who holds the lock: this process, and since when it runs.
+func lockRecord(record M) M {
+	record["pid"], record["host"], record["at"] = int64(os.Getpid()), hostname(), util.Now()
+	record["started"], _ = util.ProcessStart(os.Getpid())
+	return record
+}
+
+// RecordRuns reports whether the ajx that made this lock record still runs on
+// this machine. The number alone does not show it: util.SameProcess.
+func RecordRuns(record M) bool {
+	pid := lockPid(record["pid"])
+	return pid != 0 && util.S(record["host"]) == hostname() &&
+		util.SameProcess(pid, util.S(record["started"]), util.S(record["at"]))
+}
+
 // heldBy is why the record in the lock file at path refuses a run; nil: it is stale.
-func heldBy(path string, record M) error {
+// locked: the caller has the kernel's lock on the file. Then no ajx that takes
+// that lock is at work here, whatever the record says. Only an older Python ajx
+// takes none; its record has neither a token nor a start.
+func heldBy(path string, record M, locked bool) error {
 	if util.S(record["host"]) != hostname() {
 		return &LockedError{fmt.Sprintf("lock held by %s; inspect %s before removing a stale lock", util.S(record["host"]), path)}
 	}
-	if pid := lockPid(record["pid"]); pid != 0 && PidAlive(pid) {
-		return &LockedError{fmt.Sprintf("another ajx (pid %d) is running this matrix; stop it or wait", pid)}
+	if lockCopied(path, record) || locked && (record["owner_token"] != nil || record["started"] != nil) {
+		return nil
+	}
+	if RecordRuns(record) && lockPid(record["pid"]) != os.Getpid() {
+		return &LockedError{fmt.Sprintf("another ajx (pid %s) is running this matrix since %s; stop it or wait. "+
+			"Remove %s only if that process is gone.", pyStr(record["pid"]), pyStr(record["at"]), path)}
 	}
 	return nil
 }
@@ -99,10 +139,140 @@ func heldBy(path string, record M) error {
 // work there; nil: it would not. It only reads the lock's record.
 func LockError(output string) error {
 	path := filepath.Join(resolvePath(output), ".lock")
-	if info, err := os.Lstat(path); err != nil || info.Size() == 0 {
+	if info, err := os.Lstat(path); err == nil && info.Size() > 0 {
+		if record := util.ReadMap(path); !lockCopied(path, record) {
+			return heldBy(path, record, false)
+		}
+	}
+	if record := besideRecord(output); record != nil {
+		return besideHeld(record)
+	}
+	return nil
+}
+
+// LockRecord is the record of the run that holds output: that of its .lock, or,
+// when the folder was removed or replaced under a run that goes on, that of the
+// second lock. nil: neither. err: the .lock cannot be read.
+func LockRecord(output string) (M, error) {
+	path := filepath.Join(output, ".lock")
+	value, err := util.ReadJSON(path, nil)
+	record := util.Map(value)
+	if err != nil || value != nil && record == nil || record != nil && !lockCopied(path, record) {
+		return record, err
+	}
+	return besideRecord(output), nil
+}
+
+// lockCopied: the lock file came along in a copy of a folder whose run went on.
+// Its record names that run, which is not at work here. Another machine can see
+// other numbers for the same folder: its lock always counts.
+func lockCopied(path string, record M) bool {
+	place := util.Map(record["place"])
+	return place != nil && util.S(record["host"]) == hostname() && copyOf(place, filepath.Dir(path))
+}
+
+// besideLock is a second lock on the same output folder, kept outside of it.
+// The .lock goes when someone removes the folder during a run (`git clean -fdx`,
+// `rm -rf ajx-reports`), and a second run in the new folder would then end the
+// first one's worker. /tmp, not TMPDIR: every start must look in one place.
+// shortcut: per user and per /tmp, and none where /tmp cannot be written.
+type besideLock struct {
+	path string
+	file *os.File
+}
+
+var besideDir = "/tmp"
+
+func besidePath(output string) string {
+	return filepath.Join(besideDir, fmt.Sprintf(".ajx-lock-%d-%s", os.Geteuid(), util.Sha256Bytes([]byte(output))[:16]))
+}
+
+// besideRecord names the run that goes on although its output folder, and the
+// .lock in it, were removed or replaced; nil: there is none.
+func besideRecord(output string) M {
+	f := openBeside(besidePath(resolvePath(output)), os.O_RDONLY)
+	if f == nil {
 		return nil
 	}
-	return heldBy(path, util.ReadMap(path))
+	defer f.Close()
+	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_SH|syscall.LOCK_NB); !errors.Is(err, syscall.EWOULDBLOCK) {
+		return nil // nobody holds it: a killed run left the file
+	}
+	data, err := io.ReadAll(io.LimitReader(f, 1<<16))
+	if err != nil {
+		return nil
+	}
+	record, _ := DecodeJSON(data)
+	return util.Map(record)
+}
+
+// openBeside opens a file that is surely this user's: anybody can put something
+// under a name in /tmp, also a pipe that nobody writes to.
+func openBeside(path string, flags int) *os.File {
+	f, err := os.OpenFile(path, flags|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0o600)
+	if err != nil {
+		return nil
+	}
+	info, err := f.Stat()
+	if err == nil && info.Mode().IsRegular() {
+		if st, ok := info.Sys().(*syscall.Stat_t); ok && int(st.Uid) == os.Geteuid() && st.Nlink < 2 {
+			return f
+		}
+	}
+	f.Close()
+	return nil
+}
+
+func besideHeld(record M) error {
+	if record == nil { // it ended just now, or is only looked at
+		return &LockedError{"another ajx is running this matrix or has just ended; try again"}
+	}
+	return &LockedError{fmt.Sprintf("another ajx (pid %s) is still running this matrix: its output folder was removed "+
+		"or replaced while it ran; stop it or wait", pyStr(record["pid"]))}
+}
+
+func lockBeside(output string) (*besideLock, error) {
+	path := besidePath(output)
+	for attempt := 0; attempt < 10; attempt++ {
+		f := openBeside(path, os.O_RDWR|os.O_CREATE)
+		if f == nil {
+			return nil, nil
+		}
+		if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+			f.Close()
+			if !errors.Is(err, syscall.EWOULDBLOCK) {
+				return nil, nil
+			}
+			if attempt >= 5 {
+				return nil, besideHeld(besideRecord(output))
+			}
+			time.Sleep(20 * time.Millisecond) // status or a page can be looking at it
+			continue
+		}
+		pinned, err := f.Stat()
+		current, pathErr := os.Stat(path)
+		if err != nil || pathErr != nil || !os.SameFile(pinned, current) {
+			f.Close() // its holder removed the name when it ended
+			continue
+		}
+		// The record only words a refusal: the kernel lock decides.
+		if data, err := util.MarshalIndent(lockRecord(M{})); err == nil && f.Truncate(0) == nil {
+			_, _ = f.Write(data)
+		}
+		return &besideLock{path, f}, nil
+	}
+	return nil, nil
+}
+
+func (b *besideLock) release() {
+	if b == nil {
+		return
+	}
+	pinned, err := b.file.Stat()
+	if current, pathErr := os.Stat(b.path); err == nil && pathErr == nil && os.SameFile(pinned, current) {
+		_ = os.Remove(b.path)
+	}
+	b.file.Close()
 }
 
 func (l *MatrixLock) validate(output string) error {
@@ -131,6 +301,7 @@ func (l *MatrixLock) Close() error {
 	if l.closed {
 		return nil
 	}
+	l.beside.release() // first: who finds .lock free must not be refused by this one
 	defer func() {
 		l.closed = true
 		if l.file != nil {
@@ -182,7 +353,12 @@ func RunMatrixLocked(ctx context.Context, sp M, o MatrixOpts, l *MatrixLock) (M,
 	if log == nil {
 		log = func(string) {}
 	}
+	if l.note != "" {
+		log(l.note)
+		l.note = ""
+	}
 	util.NoteOriginals(sp)
+	spec.NoteSecrets(sp)
 	purgeOldSynthesisCopy(sp, output, log)
 	return runMatrixLocked(ctx, sp, o)
 }

@@ -1,6 +1,7 @@
 package builtin
 
 import (
+	"slices"
 	"strings"
 
 	"github.com/royosherove/ajx/internal/cloudauth"
@@ -24,6 +25,7 @@ func newGeminiCli() plugin.Harness {
 	h.BinaryName = "gemini"
 	h.VersionArgv = []string{"gemini", "--version"}
 	h.CanResume = true
+	h.Takes = []string{"model", "permission_args"}
 	h.DefaultAuth = "gemini-login" // ~/.gemini settings/GEMINI.md/extensions are always read
 	h.Telemetry = "session output tokens + tool-call count from result.stats; event timestamps"
 	return h
@@ -40,13 +42,11 @@ func (h *GeminiCli) commonArgs(ctx *plugin.Ctx) ([]string, error) {
 func (h *GeminiCli) Execute(ctx *plugin.Ctx) (M, error) {
 	common, _ := h.commonArgs(ctx)
 	argv := append([]string{"gemini", "--output-format", "stream-json"}, common...)
-	if perm := cellList(ctx, "permission_args"); len(perm) > 0 {
-		argv = append(argv, perm...)
-	} else {
-		argv = append(argv, "--yolo")
-	}
-	argv = append(append(argv, cellList(ctx, "args")...), "-p", ctx.PromptText)
-	proc, err := run(h, ctx, argv, "execute", plugin.RunOpts{})
+	argv = append(argv, permissionArgs(ctx, "--yolo")...)
+	// without -p it reads the prompt from standard input (packages/cli/src/gemini.tsx)
+	prompt, stdin := promptArgs(ctx.PromptText, "-p")
+	argv = append(append(argv, cellList(ctx, "args")...), prompt...)
+	proc, err := run(h, ctx, argv, "execute", plugin.RunOpts{StdinData: stdin})
 	if proc == nil {
 		return proc, err
 	}
@@ -77,8 +77,9 @@ func (h *GeminiCli) Narrate(ctx *plugin.Ctx, prompt string) (M, error) {
 	common, _ := h.commonArgs(ctx)
 	argv := append([]string{"gemini", "--output-format", "stream-json", "--resume", util.Str(sidV),
 		"--approval-mode", "default"}, common...)
-	full := append(argv, "-p", prompt)
-	proc, err := run(h, ctx, full, "narrate", plugin.RunOpts{})
+	text, stdin := promptArgs(prompt, "-p")
+	full := append(argv, text...)
+	proc, err := run(h, ctx, full, "narrate", plugin.RunOpts{StdinData: stdin})
 	if proc == nil {
 		return proc, err
 	}
@@ -95,7 +96,7 @@ func (h *GeminiCli) Normalize(ctx *plugin.Ctx, stage string, excludeMessageIDs [
 		"gemini-cli reads ~/.gemini config; cannot be made clean"}
 	calls := map[string]M{}
 	events := []any{}
-	var buf []string
+	var buf, texts []string
 	var bufAt any
 	var result M
 	toolIDs := map[string]bool{}
@@ -124,6 +125,7 @@ func (h *GeminiCli) Normalize(ctx *plugin.Ctx, stage string, excludeMessageIDs [
 		}
 		if len(buf) > 0 && t != "message" {
 			events = append(events, s.textEvent(strings.Join(buf, ""), bufAt, nil))
+			texts = append(texts, pyStrip(strings.Join(buf, "")))
 			buf, bufAt = nil, nil
 		}
 		switch t {
@@ -141,14 +143,10 @@ func (h *GeminiCli) Normalize(ctx *plugin.Ctx, stage string, excludeMessageIDs [
 	}
 	if len(buf) > 0 {
 		events = append(events, s.textEvent(strings.Join(buf, ""), bufAt, nil))
+		texts = append(texts, pyStrip(strings.Join(buf, "")))
 	}
 	out["events"] = events
-	var texts []string
-	for _, e := range events {
-		if em := e.(M); em["kind"] == "text" {
-			texts = append(texts, util.S(em["text"]))
-		}
-	}
+	texts = slices.DeleteFunc(texts, func(t string) bool { return t == "" }) // a line end after the last tool call is not the last word
 	switch {
 	case len(texts) == 0:
 		out["final_text"] = ""
@@ -236,6 +234,7 @@ func newCursorAgent() plugin.Harness {
 	h.VersionArgv = []string{"cursor-agent", "--version"}
 	h.CanResume = true
 	h.DefaultAuth = "cursor-login"
+	h.Takes = []string{"model", "permission_args"}
 	h.Telemetry = "tool calls, assistant text, arrival timestamps; no tokens"
 	return h
 }
@@ -251,13 +250,13 @@ func (h *CursorAgent) commonArgs(ctx *plugin.Ctx) ([]string, error) {
 func (h *CursorAgent) Execute(ctx *plugin.Ctx) (M, error) {
 	common, _ := h.commonArgs(ctx)
 	argv := append([]string{"cursor-agent", "-p", "--output-format", "stream-json"}, common...)
-	if perm := cellList(ctx, "permission_args"); len(perm) > 0 {
-		argv = append(argv, perm...)
-	} else {
-		argv = append(argv, "--force")
-	}
-	argv = append(append(argv, cellList(ctx, "args")...), ctx.PromptText)
-	proc, err := run(h, ctx, argv, "execute", plugin.RunOpts{})
+	argv = append(argv, permissionArgs(ctx, "--force")...)
+	// Cursor's docs do not name standard input. Other public tools give
+	// cursor-agent its prompt that way, with -p and no prompt argument
+	// (nexu-io/open-design, NikolayS/pgroast).
+	prompt, stdin := promptArgs(ctx.PromptText)
+	argv = append(append(argv, cellList(ctx, "args")...), prompt...)
+	proc, err := run(h, ctx, argv, "execute", plugin.RunOpts{StdinData: stdin})
 	if proc == nil {
 		return proc, err
 	}
@@ -275,8 +274,9 @@ func (h *CursorAgent) Narrate(ctx *plugin.Ctx, prompt string) (M, error) {
 	}
 	common, _ := h.commonArgs(ctx)
 	argv := append([]string{"cursor-agent", "-p", "--output-format", "stream-json", "--resume", util.Str(sidV)}, common...)
-	full := append(argv, prompt)
-	proc, err := run(h, ctx, full, "narrate", plugin.RunOpts{})
+	text, stdin := promptArgs(prompt)
+	full := append(argv, text...)
+	proc, err := run(h, ctx, full, "narrate", plugin.RunOpts{StdinData: stdin})
 	if proc == nil {
 		return proc, err
 	}
@@ -292,6 +292,7 @@ func (h *CursorAgent) Normalize(ctx *plugin.Ctx, stage string, excludeMessageIDs
 		"limitations": []any{"cursor-agent adapter not verified live by ajx tests", "cursor-agent exposes no token counts"}})
 	calls := map[string]M{}
 	events := []any{}
+	var texts []string
 	for _, r := range s.records(rawPath(ctx.RunDir, stage)) {
 		ev := r.evMap()
 		if !util.Truthy(ev) {
@@ -317,6 +318,7 @@ func (h *CursorAgent) Normalize(ctx *plugin.Ctx, stage string, excludeMessageIDs
 			}
 			if text := strings.Join(parts, ""); pyStrip(text) != "" {
 				events = append(events, s.textEvent(text, r.at, nil))
+				texts = append(texts, pyStrip(text))
 			}
 		case "tool_call":
 			cid := ev["call_id"]
@@ -363,14 +365,11 @@ func (h *CursorAgent) Normalize(ctx *plugin.Ctx, stage string, excludeMessageIDs
 	} else {
 		out["tool_status"] = "unavailable"
 	}
-	if stage == "narrate" && !util.Truthy(out["final_text"]) {
-		var texts []string
-		for _, e := range events {
-			if em := e.(M); em["kind"] == "text" {
-				texts = append(texts, util.S(em["text"]))
-			}
-		}
+	if len(texts) > 0 && pyStrip(util.S(out["final_text"])) == "" {
 		out["final_text"] = strings.Join(texts, "\n")
+		if stage == "execute" {
+			out["final_text"] = texts[len(texts)-1]
+		}
 	}
 	return out, nil
 }
@@ -406,22 +405,21 @@ func newCopilotCli() plugin.Harness {
 	h.VersionArgv = []string{"copilot", "--version"}
 	// resume needs an interactive picker or a session id we cannot read
 	h.DefaultAuth = "github-login"
+	h.Takes = []string{"model", "permission_args"}
 	h.Telemetry = "wall clock and stdout only"
 	return h
 }
 
 func (h *CopilotCli) Execute(ctx *plugin.Ctx) (M, error) {
-	argv := []string{"copilot", "-p", ctx.PromptText}
+	// it takes a piped prompt when -p is not there ("Run Copilot CLI programmatically", docs.github.com)
+	prompt, stdin := promptArgs(ctx.PromptText, "-p")
+	argv := append([]string{"copilot"}, prompt...)
 	if m := cellStr(ctx, "model"); m != "" {
 		argv = append(argv, "--model", m)
 	}
-	if perm := cellList(ctx, "permission_args"); len(perm) > 0 {
-		argv = append(argv, perm...)
-	} else {
-		argv = append(argv, "--allow-all-tools")
-	}
+	argv = append(argv, permissionArgs(ctx, "--allow-all-tools")...)
 	argv = append(append(argv, plugin.AuthArgs(ctx)...), cellList(ctx, "args")...)
-	proc, err := run(h, ctx, argv, "execute", plugin.RunOpts{})
+	proc, err := run(h, ctx, argv, "execute", plugin.RunOpts{StdinData: stdin})
 	if proc == nil {
 		return proc, err
 	}

@@ -9,6 +9,7 @@ from pathlib import Path
 
 from .envcheck import recorded_notes, task_outcome, worker_problem
 from .measure import measure as measure_events
+from .spec import takes
 from .util import SKILL_ROOT, parse_ts, read_json, seconds_between, write_json
 
 
@@ -148,6 +149,27 @@ def task_summary(state, tel):
     }
 
 
+FINAL_MESSAGE_MAX = 6000    # characters of the final message in the digest and in the report
+FINAL_MESSAGE_FILE = "final-message.txt"
+
+
+def both_ends(text, limit, lines=200, whole=""):
+    """The text, or when it is longer than `limit` characters or `lines` lines its beginning and its end, with
+    a line between them that says how much is left out and, in `whole`, where the rest is."""
+    if len(text) <= limit and text.count("\n") < lines:
+        return text
+    head = "\n".join(text[:limit // 2].split("\n")[:lines // 2])
+    tail = "\n".join(text[-(limit // 2):].split("\n")[-(lines // 2):])
+    return f"{head}\n\n(... {len(text) - len(head) - len(tail)} characters left out here by ajx{whole} ...)\n\n{tail}"
+
+
+def final_message(tel):
+    """(the agent's last words as a digest or a report shows them, the whole text, lines printed before it)"""
+    text = (tel.get("final_text") or "").strip()
+    return (both_ends(text, FINAL_MESSAGE_MAX, whole=f"; the whole text is in {FINAL_MESSAGE_FILE}"), text,
+            tel.get("final_text_lines_before") or 0)
+
+
 def _fence(text):
     longest = max((len(m.group(0)) for m in re.finditer(r"`+", text or "")), default=0)
     return "`" * max(3, longest + 1)
@@ -203,7 +225,7 @@ def build_digest(spec, cell, state, tel, verify, environment, include_verificati
         "## Run facts",
         "",
         f"- Harness: {cell['harness']} ({environment.get('harness', {}).get('version_before')})",
-        f"- Model requested: {cell.get('model') or 'harness default'}; model ids observed: {', '.join(s['model_ids'] or []) or 'not exposed'}",
+        f"- Model requested: {(cell.get('model') if takes(spec, cell, 'model') else None) or 'harness default'}; model ids observed: {', '.join(s['model_ids'] or []) or 'not exposed'}",
         f"- Harness config: {cell['config']}",
         f"- Task window: {start} to {ex.get('stopped_at')} ({s['elapsed_seconds']} s, {s['elapsed_source']})",
         f"- Stop: {s['stop_reason']} (harness: {s['harness_stop_reason']}), exit code {s['exit_code']}",
@@ -218,7 +240,8 @@ def build_digest(spec, cell, state, tel, verify, environment, include_verificati
     hr = s["harness_reported"]
     if hr:
         lines.append(f"- Harness-reported (estimates, labeled as such): "
-                     + "; ".join(f"{k}={v}" for k, v in hr.items() if v not in (None, "", [], {})))
+                     + "; ".join(f"{k}={v}" for k, v in hr.items()
+                               if v not in (None, "", [], {}) and k != "final_text_concatenated"))
     lines += ["", "## Timeline", "",
               "| Event | +mm:ss | Kind | Tool | Input / text | Duration s | Error | Output excerpt |",
               "|---|---|---|---|---|---|---|---|"]
@@ -240,9 +263,14 @@ def build_digest(spec, cell, state, tel, verify, environment, include_verificati
         lines.append("| - | - | - | - | No event-level telemetry for this harness | - | - | - |")
     if any(e.get("kind") == "tool" for e in tel["events"]):
         lines += tool_input_evidence(tel["events"])
-    final = (tel.get("final_text") or "(none captured)").strip()[:6000]
+    final, whole, before = final_message(tel)
+    final = final or "(none captured)"
     fence = _fence(final)
-    lines += ["", "## Final message at the stopping point (verbatim declared outcome)", "", fence + "text", final, fence, ""]
+    cut = ["its beginning and its end only"] if whole and final != whole else []
+    if before:
+        cut.append(f"the end of what the agent printed; {before} earlier lines are only in execute.raw.jsonl")
+    lines += ["", f"## Final message at the stopping point ({'; '.join(cut) or 'verbatim declared outcome'})", "",
+              fence + "text", final, fence, ""]
     if include_verification:
         lines += ["## Reporter verification (run by ajx AFTER the task agent stopped; not done by the task agent)", ""]
         if verify.get("checks"):
@@ -252,7 +280,8 @@ def build_digest(spec, cell, state, tel, verify, environment, include_verificati
                 lines.append(f"Note: {worker_problem(state)}; a check that passes does not show that the worker did the task.")
             lines.append("")
             for c in verify["checks"]:
-                lines.append(f"- {'PASS' if c['passed'] else 'FAIL'}: {c['name']} ({c['type']}; {c.get('detail')})"
+                mark = "PASS" if c["passed"] else "NOT MADE (no result, not a failure)" if c.get("not_made") else "FAIL"
+                lines.append(f"- {mark}: {c['name']} ({c['type']}; {c.get('detail')})"
                              + (f" scope: {c['scope']}" if c.get("scope") else "")
                              + (" [this check's own output shows credential errors: the result reflects ajx's "
                                 "verification credentials, not the agent's work]" if c.get("auth_errors") else ""))

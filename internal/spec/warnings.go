@@ -2,6 +2,10 @@ package spec
 
 import (
 	"fmt"
+	"os"
+	"path/filepath"
+	"regexp"
+	"sort"
 	"strings"
 
 	"github.com/royosherove/ajx/internal/plugin"
@@ -122,8 +126,117 @@ func CheckWarnings(sp util.M) []string {
 	return out
 }
 
+// LifetimeWarnings names each container environment of the plan that can end
+// before its attempt does: the worker's time limit and the narration after it
+// need the container, and checks inside it do too. The Python CLI's
+// lifetime_warnings says the same.
+func LifetimeWarnings(sp util.M, plan []PlanItem) []string {
+	worker := util.Int(util.Get(sp, "trial", "timeout_seconds"), 0)
+	need := worker + util.Int(util.Get(sp, "trial", "narrate_timeout_seconds"), 0)
+	var out []string
+	for _, it := range plan {
+		profile := EnvironmentFor(sp, it.Cell)
+		life := util.Int(util.Get(profile, "limits", "lifetime_seconds"), 0)
+		if util.S(profile["backend"]) != "container" || life >= min(need, 86400) {
+			continue
+		}
+		text := fmt.Sprintf("the container of environment %s ends after %d seconds (lifetime_seconds), and the worker may take %d of them "+
+			"(timeout_seconds): a check inside it, the cleanup or the narration can come too late. Set lifetime_seconds to %d or more",
+			Repr(util.Str(profile["id"])), life, worker, min(need+600, 86400))
+		if !util.Contains(out, text) {
+			out = append(out, text)
+		}
+	}
+	return out
+}
+
+var hereURL = regexp.MustCompile(`(?i)^[^:/]+://(?:[^/@]*@)?(?:localhost|127(?:\.\d+){3}|0\.0\.0\.0|\[::1?\])(?::([^/?#]*))?(?:[/?#]|$)`)
+
+// HTTPCheckWarnings names each http check that asks this machine by a local
+// address for a planned worker that lives in a container: no port of such a
+// container is open here. It is silent when a setup command on this machine
+// names the port, for the server can then be here. The Python CLI's
+// http_check_warnings says the same.
+func HTTPCheckWarnings(sp util.M, plan []PlanItem) []string {
+	var cells []string
+	for _, it := range plan {
+		if id := util.Str(it.Cell["id"]); util.S(EnvironmentFor(sp, it.Cell)["backend"]) == "container" && !util.Contains(cells, id) {
+			cells = append(cells, id)
+		}
+	}
+	if len(cells) == 0 {
+		return nil
+	}
+	sort.Strings(cells)
+	var out []string
+	for _, c := range util.Maps(sp["verify"]) {
+		found := hereURL.FindStringSubmatch(util.S(c["url"]))
+		if c["type"] != "http" || found == nil {
+			continue
+		}
+		here := false
+		for _, cmd := range util.Maps(sp["setup"]) {
+			here = here || cmd["location"] == "host" && strings.Contains(util.S(cmd["run"]), found[1])
+		}
+		if here {
+			continue
+		}
+		word := "cell"
+		if len(cells) > 1 {
+			word = "cells"
+		}
+		out = append(out, fmt.Sprintf("the http check %s asks %s on this machine, but the worker of %s %s is in a container, and no port of it "+
+			"is open here: a server inside it is never reached, so right work counts as wrong. Ask from inside: type = \"shell\", "+
+			"location = \"environment\", run = \"curl -fsS %s\" (with a program that the image has)",
+			Repr(util.Str(c["name"])), util.S(c["url"]), word, strings.Join(cells, ", "), util.S(c["url"])))
+	}
+	return out
+}
+
+// workspaceInRepository warns of a workspace root inside a git repository when
+// the workspace gets none of its own. OwnEnv keeps git out of it with a
+// variable, and a wrapper's program may drop that.
+func workspaceInRepository(sp util.M) string {
+	fixture := util.S(util.Get(sp, "task", "fixture_dir"))
+	if fixture != "" {
+		if _, err := os.Lstat(filepath.Join(fixture, ".git")); err == nil {
+			return ""
+		}
+	}
+	root := Resolve(util.S(util.Get(sp, "trial", "workspace_root")))
+	for dir := root; ; dir = filepath.Dir(dir) {
+		if _, err := os.Lstat(filepath.Join(dir, ".git")); err == nil {
+			return fmt.Sprintf("trial.workspace_root (%s) is inside the git repository %s. If the runner's prefix does not pass "+
+				"variables on (sudo and ssh do not), git commands of the worker change that repository: set "+
+				"trial.workspace_root to a folder outside it", root, dir)
+		}
+		if dir == filepath.Dir(dir) {
+			return ""
+		}
+	}
+}
+
+// tokenWarning: the trial tags or cleans up with the run token, and nothing in
+// the wrapper prefix carries it to where the worker runs.
+func tokenWarning(sp, cell util.M) string {
+	const name = "AJX_RUN_TOKEN"
+	used := strings.Contains(util.S(util.Get(sp, "task", "prompt_text")), name)
+	for _, key := range []string{"setup", "preflight", "verify", "teardown"} {
+		for _, cmd := range util.Maps(sp[key]) {
+			used = used || strings.Contains(util.S(cmd["run"]), name)
+		}
+	}
+	conf := util.Or(cell["runner"], sp["runner"])
+	if prefix := strings.Join(util.Strings(util.Get(conf, "prefix")), " "); !used || strings.Contains(prefix, "{run_token}") || strings.Contains(prefix, name) {
+		return ""
+	}
+	return "the trial uses $" + name + ", and a wrapper passes it to the worker only if its program passes variables on, which ssh " +
+		"and sudo do not. What the worker tags would have an empty tag, and the cleanup would not find it: put {run_token} into " +
+		`the prefix, as in ["ssh", "me@host", "cd {workspace} && env ` + name + `={run_token}"] or ["sudo", "-u", "agent", "env", "` + name + `={run_token}"]`
+}
+
 // RunnerWarnings names the planned cells whose wrapper prefix passes the
-// worker's command on in a way ajx cannot tell.
+// worker's command on in a way ajx cannot tell, or may let git leave the workspace.
 func RunnerWarnings(sp util.M, plan []PlanItem) []string {
 	planned := map[string]bool{}
 	for _, it := range plan {
@@ -136,7 +249,10 @@ func RunnerWarnings(sp util.M, plan []PlanItem) []string {
 		if err != nil || prefix == nil || !planned[util.Str(c["id"])] {
 			continue
 		}
-		if text := prefix.Warning(); text != "" {
+		for _, text := range []string{prefix.Warning(), tokenWarning(sp, c), workspaceInRepository(sp)} {
+			if text == "" {
+				continue
+			}
 			if cells[text] == nil {
 				order = append(order, text)
 			}

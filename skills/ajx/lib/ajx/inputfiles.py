@@ -24,7 +24,7 @@ import unicodedata
 from pathlib import Path
 
 from . import spec as specmod
-from .util import now, parse_ts, read_json, write_json
+from .util import now, own_folder, parse_ts, read_json, same_process, write_json
 
 INPUTS_FILE = "input-files.json"
 # the most files one folder may hold to be compared, and how much of it is read whole: one file, and all together
@@ -259,7 +259,7 @@ def _settings(spec):
     return out
 
 
-def _settings_key(trial_file, create):
+def settings_key(trial_file, create):
     """The secret the settings' digests are made with. An output folder is shared (a CI artifact, a report),
     and a plain digest of a short password can be guessed there. So the key stays beside the trial file, which
     holds the values themselves; nothing in the output folder can be tested without it. "" when there is none
@@ -277,9 +277,7 @@ def _settings_key(trial_file, create):
     if read() or not create:
         return read()
     try:
-        folder.mkdir(mode=0o700, exist_ok=True)
-        if not (folder / ".gitignore").exists():
-            (folder / ".gitignore").write_text("*\n", encoding="ascii")   # the key must not be committed beside the digests
+        own_folder(folder, ours=True, mode=0o700)   # the key must not be committed beside the digests
         try:
             fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
         except FileExistsError:
@@ -295,7 +293,7 @@ def _settings_key(trial_file, create):
     return read()
 
 
-def _keyed_digest(key, text):
+def keyed_digest(key, text):
     return hmac.new(key.encode(), text.encode("utf-8", "surrogatepass"), "sha256").hexdigest()
 
 
@@ -304,15 +302,15 @@ def _settings_record(spec, create, used=False):
     needs a key."""
     settings = _settings(spec)
     used = used or any(v is not None for values in settings.values() for v in values.values())
-    key = _settings_key(Path(spec["path"]).resolve(), create) if used else ""
+    key = settings_key(Path(spec["path"]).resolve(), create) if used else ""
 
     def tag(name, value):
         if value is None:
             return None
         text = json.dumps(value, ensure_ascii=False, sort_keys=True, default=str)
-        return _keyed_digest(key, f"{name}\0{text}") if key else "set"
+        return keyed_digest(key, f"{name}\0{text}") if key else "set"
 
-    return {"key": _keyed_digest(key, "key") if key else None, "trial_sha256": spec["sha256"],
+    return {"key": keyed_digest(key, "key") if key else None, "trial_sha256": spec["sha256"],
             "cells": {cell: {name: tag(name, v) for name, v in values.items()} for cell, values in settings.items()}}, key
 
 
@@ -324,6 +322,7 @@ def _compare_settings(c, spec):
     today, unknown = _settings_record(spec, False)[0], False
     comparable = saved.get("key") is not None and saved["key"] == today["key"]
     cells = _dict(saved.get("cells"))
+    older = _settings_record(spec["_older"], False)[0]["cells"] if comparable and spec.get("_older") else {}
     for name, words in SETTINGS:
         changed = []
         for cell in sorted(cells):
@@ -332,7 +331,7 @@ def _compare_settings(c, spec):
             was, is_ = _dict(cells[cell]).get(name), today["cells"][cell][name]
             if was is None and is_ is None:
                 continue
-            if was is None or is_ is None or comparable and was != is_:
+            if was is None or is_ is None or comparable and was not in (is_, (older.get(cell) or {}).get(name)):
                 changed.append(cell)
             elif not comparable:
                 unknown = True
@@ -455,8 +454,8 @@ def _compare_files(c, label, root, today, seen, base, fixture, own, times, outpu
         while folder and folder not in held:
             held.add(folder)
             folder = os.path.dirname(folder)
-    secret = _settings_key(os.path.join(base, "x"), False)
-    if not secret or _dict(c.record.get("settings")).get("key") != _keyed_digest(secret, "key"):
+    secret = settings_key(os.path.join(base, "x"), False)
+    if not secret or _dict(c.record.get("settings")).get("key") != keyed_digest(secret, "key"):
         secret = ""
     opened, said = set(_texts(c.record.get("opened"))), set(_texts(c.record.get("doctor_said")))
     during = _dict(c.record.get("during"))
@@ -579,7 +578,7 @@ def _secret_file(key):
 
 
 def _seal(secret, name, mark):
-    return "keyed " + _keyed_digest(secret, f"file\0{name}\0{mark}")
+    return "keyed " + keyed_digest(secret, f"file\0{name}\0{mark}")
 
 
 def note_own_files(spec, paths):
@@ -720,13 +719,7 @@ class _CommandTimes:
         pid = lock.get("pid")
         if not isinstance(pid, int) or pid <= 0 or pid == os.getpid() or lock.get("host") != socket.gethostname():
             return False
-        try:
-            os.kill(pid, 0)
-        except PermissionError:
-            return True
-        except (OSError, OverflowError):
-            return False
-        return True
+        return same_process(lock)
 
     def during(self, at):
         # How long a killed command went on is not known: while no attempt has a verdict from before, a change since

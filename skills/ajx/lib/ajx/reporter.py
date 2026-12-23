@@ -4,16 +4,21 @@ The reporter is a fresh restricted session, fixed per trial so report quality is
 matrix confounder. AJX validates structured results and computes measured costs itself.
 """
 
+import contextlib
 import json
 import os
 import re
 from pathlib import Path
 
-from . import plugins
-from .util import SKILL_ROOT, note_originals, read_json, write_json
+from . import known_values, plugins
+from .envcheck import stages_sign_in
+from .evidence import both_ends
+from .util import (SKILL_ROOT, ReporterFolder, files_in, files_made, note_originals, note_renewal, read_json, remove_files,
+                   write_json)
 
 PROMPTS = SKILL_ROOT / "prompts"
 SCHEMAS = SKILL_ROOT / "schemas"
+JOURNEY_PROMPT_MAX = 60000   # characters of the journey in the extraction prompt
 
 
 def _prompt(name, **values):
@@ -43,11 +48,20 @@ def _reporter_ctx(spec, run_dir, stage):
         if folder.is_symlink():  # an agent of an earlier call put it there: only the link goes
             folder.unlink()
         folder.mkdir(exist_ok=True)
+    config, private = str(scratch / "config"), None
+    if stages_sign_in(auth):
+        if os.listdir(config):  # what a killed ajx up to version 1.2.3 left there; the next run looks again
+            with contextlib.suppress(Exception):
+                auth.cleanup({"spec": spec, "cell": cell, "config_dir": config})
+        from .runner import purge_left_reporter_folders
+        purge_left_reporter_folders(spec, scratch)
+        private = ReporterFolder.new(spec, scratch)
+        config = str(private.path)
     return {"spec": spec, "cell": cell, "run_dir": Path(run_dir), "workspace": scratch,
-            "config_dir": str(scratch / "config"), "cache_dir": "", "run_token": "",
+            "config_dir": config, "cache_dir": "", "run_token": "",
             "timeout": int(spec["trial"].get("narrate_timeout_seconds") or 900),
-            "prompt_text": "", "state": {}, "env": auth.env(), "unset_env": auth.unset(), "runner": runner,
-            "auth": auth, "stage_name": stage}
+            "prompt_text": "", "state": {}, "env": specmod.auth_env(auth), "unset_env": auth.unset(), "runner": runner,
+            "auth": auth, "stage_name": stage}, private
 
 
 def full_prompt(prompt, schema=None):
@@ -63,17 +77,42 @@ def _reporter_call(spec, run_dir, stage, prompt, schema=None):
     """Run the reporter harness once; return dict(proc, text, structured, output_tokens)."""
     from .spec import harness_for
     note_originals(spec)
-    ctx = _reporter_ctx(spec, run_dir, stage)
     harness = harness_for(spec, spec["reporter"]["harness"])
+    ctx, private = _reporter_ctx(spec, run_dir, stage)
     prompt = full_prompt(prompt, schema)
     place = os.path.realpath(ctx["config_dir"])
     os.utime(ctx["config_dir"])  # from now on it holds a live copy (runner._purge_old_synthesis_copy)
+    before = {folder: files_in(folder) for folder in {str(ctx["workspace"]), place}}
+    made = {}   # what prepare() puts there: the auth's own cleanup can fail
     try:
-        ctx["auth"].prepare(ctx)
+        try:
+            ctx["auth"].prepare(ctx)
+        finally:
+            made = {folder: files_made(folder, known) for folder, known in before.items()}
         result = harness.report(ctx, prompt, schema)
     finally:
         if os.path.realpath(ctx["config_dir"]) == place:  # else the agent put a link on the way: not ajx's folder
-            ctx["auth"].cleanup(ctx)
+            try:
+                try:
+                    note_renewal(ctx["auth"], place)  # the command says it when it ends
+                finally:
+                    ctx["auth"].cleanup(ctx)
+            except Exception as exc:
+                removed, left = [], []
+                for folder, names in made.items():
+                    gone, stay = remove_files(folder, names)
+                    removed += [f"config/{name}" if private and folder == place else name for name in gone]
+                    left += [os.path.join(folder, name) for name in stay]
+                raise RuntimeError(f"auth cleanup failed: {known_values.message(exc)}"
+                                   + (f"; ajx removed what prepare() had made: {', '.join(removed)}" if removed else "")
+                                   + (f"; delete these, they may hold a sign-in: {', '.join(left)}" if left else "")) from exc
+            except BaseException:   # a stop: what prepare() made must not stay in the reports either
+                for folder, names in made.items():
+                    remove_files(folder, names)
+                raise
+            finally:
+                if private:
+                    private.remove()
     proc = result["proc"]
     proc.update(role="reporter", harness=harness.name)
     proc["is_error"] = bool(proc.get("is_error") or proc.get("timed_out")
@@ -165,7 +204,31 @@ def write_errata(run_dir, errata):
     path.write_text(text, encoding="utf-8")
 
 
+KEPT_ASKS = "; the asks of the earlier extraction are kept"
+
+
+def _good_asks(run_dir):
+    """asks.json holds the asks of an extraction that ended well."""
+    try:
+        return read_json(Path(run_dir) / "asks.json")["extraction_status"] == "ok"
+    except (OSError, ValueError, TypeError, KeyError, RecursionError):
+        return False
+
+
+def skip_asks(run_dir, why):
+    """Record why no asks can be extracted. Good asks stay, and then it is an error."""
+    write_asks_stub(run_dir, f"skipped: {why}")
+    if _good_asks(run_dir):
+        raise RuntimeError(why + KEPT_ASKS)
+
+
 def write_asks_stub(run_dir, status, extractor=None):
+    """An empty asks.json with this extraction status. It never replaces good asks: they get that status as
+    later_extraction, which names them as old until a complete new answer replaces the file."""
+    if _good_asks(run_dir):
+        path = Path(run_dir) / "asks.json"
+        write_json(path, {**read_json(path), "later_extraction": status})
+        return
     write_json(Path(run_dir) / "asks.json", {
         "asks": [], "journey_errata": [], "strengths": [], "gates": [], "no_obstacles_observed": False,
         "extraction_status": status, "extractor": extractor or {}})
@@ -178,7 +241,8 @@ def extract(spec, run_dir):
     tel = read_json(run_dir / "telemetry.execute.json", {"events": []})
     valid_ids = [e["eid"] for e in tel["events"]]
     schema = json.loads((SCHEMAS / "asks.schema.json").read_text(encoding="utf-8"))
-    prompt = _prompt("extract.md", journey=journey, digest=digest, product=spec["trial"]["product"],
+    sent = both_ends(journey, JOURNEY_PROMPT_MAX, 2000)
+    prompt = _prompt("extract.md", journey=sent, digest=digest, product=spec["trial"]["product"],
                      valid_ids=", ".join(valid_ids) if valid_ids else "(none: this harness exposes no events; use journey_anchors only)")
     (run_dir / "extract.prompt.md").write_text(prompt, encoding="utf-8")
     write_asks_stub(run_dir, "in progress")
@@ -186,6 +250,8 @@ def extract(spec, run_dir):
         res = _reporter_call(spec, run_dir, "extract", prompt, schema)
     except Exception as exc:
         write_asks_stub(run_dir, f"failed: reporter call raised {type(exc).__name__}")
+        if _good_asks(run_dir):
+            raise RuntimeError(known_values.message(exc) + KEPT_ASKS) from exc
         raise
     data = res["structured"] or {}
     if not data and res["text"] and not res["proc"].get("is_error"):
@@ -198,8 +264,11 @@ def extract(spec, run_dir):
         data = {}
     if res["proc"].get("is_error") or not isinstance(data, dict) or "asks" not in data:
         reason = res["proc"].get("result_subtype") or ("timeout" if res["proc"].get("timed_out") else "no structured output")
-        write_asks_stub(run_dir, f"failed: reporter returned no valid register ({reason})", extractor)
-        return {"proc": res["proc"], "asks": read_json(run_dir / "asks.json")}
+        failed = f"reporter returned no valid register ({reason})"
+        write_asks_stub(run_dir, f"failed: {failed}", extractor)
+        if _good_asks(run_dir):
+            failed += KEPT_ASKS
+        return {"proc": res["proc"], "asks": read_json(run_dir / "asks.json"), "failed": failed}
     asks = data.get("asks") or []
     for i, ask in enumerate(asks, 1):
         ask["id"] = f"ASK-{i:03d}"
@@ -213,4 +282,6 @@ def extract(spec, run_dir):
            "extraction_status": "ok", "extractor": extractor}
     write_json(run_dir / "asks.json", out)
     write_errata(run_dir, out["journey_errata"])
+    if sent != journey:
+        res["proc"]["journey_cut"] = True   # a limitation of these asks (render.write_run_json)
     return {"proc": res["proc"], "asks": out}

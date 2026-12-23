@@ -1,23 +1,32 @@
 """Harness-agnostic plugins: inherit/env auth, declarative harness, runners, checks."""
 
+import base64
+import http.client
 import json
 import os
 import re
 import signal
+import socket
+import ssl
 import stat
 import subprocess
+import sys
+import threading
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 import uuid
 from contextlib import ExitStack, contextmanager, nullcontext
 from pathlib import Path
 
-from ..base import (AWS_CREDENTIAL_ENV, Auth, Check, Harness, Runner, auth_args, empty_telemetry, fill, read_jsonl,
-                    resolve, version_of, which)
-from ..outsearch import OutputSearch
+from .. import known_values
+from ..base import (AWS_CREDENTIAL_ENV, Auth, Check, Harness, Runner, auth_args, empty_telemetry, env_refs, fill, plain_output,
+                    read_jsonl, resolve, version_of, which)
+from ..outsearch import ABSENT, NOTES, OutputSearch, names_cr, without_mark
 from ..plugins import names as plugin_names, register
-from ..util import child_env, context_shell, fill_all, run_shell
+from .codex import codex_account
+from ..util import check_stop, child_env, context_shell, fill_all, docker_client_words, end_of, now, one_line, run_shell, say
 from ..wrapper_prefix import Prefix
 
 
@@ -139,7 +148,32 @@ class Declarative(Harness):
         self.can_resume = bool(conf.get("resume"))
         self.clean_supported = "clean_args" in conf or "clean_env" in conf
         self.strip_env = tuple(conf.get("strip_env") or ())
+        # A key it has no place for changes nothing in the worker's command.
+        used = json.dumps([conf.get(k) for k in ("execute", "resume", "env", "clean_args", "clean_env")], default=str)
+        self.takes = tuple(k for k in ("model", "effort") if conf.get(f"{k}_args") or "{" + k + "}" in used)
         self.telemetry = "wall clock and stdout only (declarative adapter)"
+
+    def prompt_argument(self, text, args=()):
+        """What can go wrong with this task text as an argument: ("option" or "long", the words) or None.
+        shortcut: only Linux's limit for one argument is known here; macOS counts all arguments together, and a
+        text over that limit fails there when the worker starts."""
+        words = [*self.conf["execute"], *(args or ())]
+        for i, arg in enumerate(words):
+            if not isinstance(arg, str) or "{prompt}" not in arg:
+                continue
+            size = len(arg.replace("{prompt}", text).encode("utf-8", "replace"))
+            if sys.platform == "linux" and size > 131071:
+                return "long", (f"the task text makes an argument of {size} bytes for {self.binary}, and Linux takes at "
+                                "most 131071")
+            if arg.startswith("{prompt}") and text.startswith("-") and "--" not in words[:i]:
+                return "option", (f'the task text starts with "-" and is passed as an argument, so {self.binary} may '
+                                  "read it as an option")
+        return None
+
+    def _model(self, cell):
+        """The cell's model where it reaches the command."""
+        used = "model" in self.takes or any("{model}" in a for a in cell.get("args") or [])
+        return cell.get("model") if used else None
 
     def _values(self, ctx, prompt, sid, write=True):
         pf = ctx["run_dir"] / "prompt-input.txt"
@@ -161,7 +195,8 @@ class Declarative(Harness):
         return fill_all(argv, values) + auth_args(ctx)
 
     def _env(self, ctx, values):
-        env = {k: fill(str(v), values) for k, v in (self.conf.get("env") or {}).items()}
+        env = codex_account(ctx)  # of an adapter that wraps codex
+        env.update({k: fill(str(v), values) for k, v in (self.conf.get("env") or {}).items()})
         if ctx["cell"]["config"] == "clean":
             env.update({k: fill(str(v), values) for k, v in (self.conf.get("clean_env") or {}).items()})
         return env
@@ -192,6 +227,9 @@ class Declarative(Harness):
                         extra_env=self._env(ctx, values))
         proc["argv"] = self.safe_argv(ctx, argv, hide=(ctx["prompt_text"],))
         proc["session_id"] = self._find_session(ctx, "execute", pre)
+        problem = self.prompt_argument(ctx["prompt_text"], ctx["cell"].get("args"))
+        if problem and proc.get("exit_code") not in (0, None):
+            proc["argument_problem"] = problem[1]
         return proc
 
     def narrate(self, ctx, prompt):
@@ -206,11 +244,10 @@ class Declarative(Harness):
         return proc
 
     def normalize(self, ctx, stage, exclude_message_ids=()):
-        lines = [r.get("line", "") for r in read_jsonl(ctx["run_dir"] / f"{stage}.raw.jsonl")]
         return empty_telemetry(
             session_id=self.stage_state(ctx, stage).get("session_id"),
-            model_ids=[ctx["cell"].get("model") or "harness default (unrecorded)"],
-            final_text="\n".join(lines[-80:]) if stage == "execute" else "\n".join(lines),
+            model_ids=[self._model(ctx["cell"]) or "harness default (unrecorded)"],
+            **plain_output(ctx["run_dir"] / f"{stage}.raw.jsonl", whole=stage != "execute"),
             timestamp_source="ajx process start/stop and stdout arrival",
             limitations=[f"{self.name}: declarative adapter; no token or tool-call telemetry"])
 
@@ -222,6 +259,116 @@ class LocalRunner(Runner):
     """Run the worker directly on this machine (default)."""
 
 
+# The docker runner's own settings. internal/builtin/docker_conf.go has the same rules and words.
+_DOCKER_KEYS = ("type", "image", "mounts", "args", "local_transcripts")
+# docker options people write as a [runner] key
+_DOCKER_FLAGS = ("network", "user", "memory", "cpus", "platform", "hostname", "entrypoint", "gpus")
+_DOCKER_SWITCHES = ("read_only", "privileged", "init")   # the ones that take no value
+_VOLUME_NAME = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9_.-]+")
+_HOST_PATH = re.compile(r"(~|\.\.?)?(/|\Z)")
+
+
+def docker_problems(conf, base):
+    """What docker would not get from a [runner] table with type = "docker", or would read as something else than it
+    says. base: the folder of trial.toml."""
+    out = []
+    for key in sorted(set(conf) - set(_DOCKER_KEYS)):
+        value, flag = conf[key], "--" + key.replace("_", "-")
+        hint = 'docker\'s own options go into args, as in args = ["--network", "none"]'
+        if key == "env":
+            hint = "the worker's variables go into [env], or into env of the cell"
+        elif key in ("volumes", "mount", "volume"):
+            hint = 'folders go into mounts = ["./data:/data"]'
+        elif key in _DOCKER_SWITCHES:
+            hint = f'write args = ["{flag}"]'
+        elif isinstance(value, str) and key in _DOCKER_FLAGS:
+            hint = f'write args = ["{flag}", "{value}"]'
+        out.append(f"the docker runner has no setting {key}, so docker would not get it: {hint}")
+    if not isinstance(conf.get("image"), str) or not conf["image"].strip():
+        out.append("the docker runner needs image, the name of the image to start")
+    if not _string_list(conf.get("args")):
+        out.append('the docker runner\'s args must be a list of strings, as in args = ["--network", "none"]')
+    if not _string_list(conf.get("mounts")):
+        return [*out, 'the docker runner\'s mounts must be a list of strings, as in mounts = ["./data:/data"]']
+    for m in conf.get("mounts") or []:
+        try:
+            _mount_source(m, base)
+        except ValueError as exc:
+            out.append(str(exc))
+    return out
+
+
+def _string_list(value):
+    return value is None or isinstance(value, list) and all(isinstance(v, str) for v in value)
+
+
+def _list_of(value):
+    return [value] if isinstance(value, str) else list(value or [])
+
+
+def _mount_source(m, base):
+    """(What docker gets for the left part of a mount, the path it is or None for a volume), read as docker compose
+    reads it: ./x and ../x are beside trial.toml, ~ is the home folder, a bare name is a docker volume."""
+    parts = m.split(":")
+    if not 2 <= len(parts) <= 3 or "" in parts or not parts[1].startswith("/"):
+        raise ValueError(f'the mount "{m}" must read FOLDER:/PATH/IN/THE/CONTAINER, with :ro after it for a read-only one')
+    source = parts[0]
+    if _HOST_PATH.match(source):
+        if source[0] == "~":
+            if not os.environ.get("HOME"):
+                raise ValueError(f'the mount "{m}" needs the home folder, and HOME is not set')
+            source = os.path.expanduser("~") + source[1:]
+        source = "/" + os.path.normpath(os.path.join(base, source)).lstrip("/")
+        return source, source
+    volume = _VOLUME_NAME.fullmatch(source)
+    if volume and not os.path.lexists(os.path.join(base, source)):
+        return source, None
+    if volume:
+        raise ValueError(f'the mount "{m}" names a docker volume, and {source} is also beside trial.toml: write "./{m}" for '
+                         f'that one, or args = ["-v", "{m}"] for the volume')
+    if source[0] in "$~":
+        raise ValueError(f'the mount "{m}" starts with something ajx does not fill in: write the path itself, or start it with ~/')
+    raise ValueError(f'the mount "{m}" names neither a docker volume nor a path that ajx reads: write "./{m}" for a path '
+                     "beside trial.toml, or start it with ~/ or /")
+
+
+def missing_mounts(conf, base):
+    """The mounts whose folder is not there. docker would make an empty one in its place, owned by root."""
+    return sorted(f'the mount "{m}": {path} does not exist (a path that only docker knows goes into args = ["-v", "{m}"])' for m, path in _missing_mounts(conf, base).items())
+
+
+def _missing_mounts(conf, base):
+    """The path of each mount that is not there."""
+    out = {}
+    for m in (conf.get("mounts") or []) if _string_list(conf.get("mounts")) else []:
+        try:
+            path = _mount_source(m, base)[1]
+            if path:
+                os.stat(path)
+        except (FileNotFoundError, NotADirectoryError):
+            out[m] = path
+        except (OSError, ValueError):
+            pass
+    return out
+
+
+def mounts_beside(conf):
+    """A mount of a folder named from trial.toml (./x, ../x). An older ajx gave docker something else for it."""
+    return _string_list(conf.get("mounts")) and any(m.startswith(".") for m in conf.get("mounts") or [])
+
+
+def mount_lines(conf, base):
+    """What each mount is on this machine: a path, or a docker volume."""
+    out = []
+    for m in (conf.get("mounts") or []) if _string_list(conf.get("mounts")) else []:
+        try:
+            source, path = _mount_source(m, base)
+        except ValueError:
+            continue
+        out.append(f'mount "{m}": {path or f"the docker volume {source}, no folder of yours"}')
+    return out
+
+
 @register("runner", "docker")
 class DockerRunner(Runner):
     """Run the worker inside a container. The workspace is bind-mounted at the same path so
@@ -230,22 +377,25 @@ class DockerRunner(Runner):
     [runner]                      # or per cell: runner = { type = "docker", image = "..." }
     type = "docker"
     image = "my-agent-image:latest"
-    mounts = ["~/.claude:/root/.claude"]   # optional extra -v mounts (e.g. harness config/transcripts)
+    mounts = ["~/.claude:/root/.claude"]   # optional extra mounts: ./x and ../x are beside trial.toml, a bare name is a docker volume
     args = ["--network", "bridge"]
     local_transcripts = false               # set true if transcripts are mounted back to the host
 
     Stopping a docker client does not stop its container. So AJX creates the container itself
     (`docker create` with the options above), records the id docker returns in the run folder, and
-    streams `docker start -a -i <id>`. When the worker ends, hits the time limit or is cancelled,
+    streams `docker start -a -i <id>`. When that client ends, AJX asks Docker how the container ended:
+    a lost connection is not the worker's end. When the worker ends, hits the time limit or is cancelled,
     AJX removes that one container by its id and checks that it is gone.
     """
     create_wait = 120   # seconds for `docker create`
     stop_wait = 20      # seconds for one stop_worker call
+    lost_wait = 60      # seconds in which a Docker that gives no answer is asked what became of the worker
 
     def __init__(self, conf=None):
         super().__init__(conf)
         self.local_transcripts = bool(self.conf.get("local_transcripts", False))
         self._launch_env = None  # the environment docker create ran with: the stop must reach the same daemon
+        self._container = None   # the one this ajx made and has not removed: its record can go with the run folder
         self._unstopped = None   # an unconfirmed stop, kept so one `ajx run` waits for docker once, not at every step
 
     def wrap(self, argv, ctx, env):
@@ -254,11 +404,24 @@ class DockerRunner(Runner):
         for extra in (ctx.get("config_dir"), ctx.get("cache_dir")):  # keep transcripts/caches on the host
             if extra and Path(extra).exists():
                 out += ["-v", f"{extra}:{extra}"]
-        for m in self.conf.get("mounts") or []:
-            out += ["-v", str(Path(m.split(":")[0]).expanduser()) + ":" + ":".join(m.split(":")[1:])]
+        base = Path(ctx["spec"]["path"]).parent if (ctx.get("spec") or {}).get("path") else Path(ws)
+        missing = _missing_mounts(self.conf, base)
+        # The worker tells its journey after [[teardown]], which may have removed a folder again, and also when an older
+        # ajx let it work with a setting that is refused today: it goes on without that mount.
+        execute = ((ctx.get("state") or {}).get("stages") or {}).get("execute") or {}
+        problems = docker_problems(self.conf, base) + missing_mounts(self.conf, base)
+        if problems and execute.get("status") not in ("done", "error", "interrupted"):
+            raise RuntimeError("; ".join(problems))
+        for m in _list_of(self.conf.get("mounts")):
+            try:
+                source = _mount_source(m, base)[0]
+            except ValueError:
+                continue
+            if m not in missing:
+                out += ["-v", source + m[m.index(":"):]]
         for name in sorted(env):
             out += ["-e", name]
-        out += list(self.conf.get("args") or []) + [self.conf["image"]]
+        out += _list_of(self.conf.get("args")) + [self.conf["image"]]
         return out + list(argv)
 
     def prepare_worker(self, ctx, argv, env):
@@ -274,6 +437,7 @@ class DockerRunner(Runner):
         if stopped and execution:
             execution["runner_stop"] = stopped  # an earlier "not confirmed" is no longer true
         image = str(self.conf["image"])
+        options = _without_removal(argv[2:], list(self.conf.get("args") or []), image)
         if _docker(env, 10, "image", "inspect", image)[0] != 0:
             # Pull first, where a cancel can end the docker client and leave nothing behind.
             # A failed pull is reported by create below.
@@ -281,7 +445,7 @@ class DockerRunner(Runner):
         # Not cancelled part way: a docker client killed while the daemon creates the container
         # would leave one that nothing knows about.
         with _signals_held():
-            code, out, err = _docker(env, self.create_wait, "create", *argv[2:])
+            code, out, err = _docker(env, self.create_wait, "create", *options)
             cid = (out.split() or [""])[-1]
             if code is None and "did not finish" in err:
                 err += (". If docker still makes the container, nothing starts it: look for one with status "
@@ -294,7 +458,65 @@ class DockerRunner(Runner):
             except OSError:
                 _docker(env, 10, "rm", "-f", "-v", cid)
                 raise
+            self._container = cid
         return ["docker", "start", "-a", "-i", cid]
+
+    def settle_worker(self, ctx, argv, err_path, proc, until):
+        """Ask Docker what became of the worker's container once the docker client has ended: `docker start -a`
+        ends too when it loses Docker, and also when the container never started."""
+        if len(argv) != 5 or argv[1] != "start":
+            return ""
+        cid, waited, lost, silent, looks = argv[4], False, False, None, 0
+        while True:
+            code, out, err = _docker(self._launch_env, 10, "container", "inspect", "--format", "{{json .State}}", cid)
+            check_stop()
+            state = None
+            if code == 0:
+                try:
+                    state = json.loads(out)
+                except ValueError:
+                    err = "Docker returned invalid inspection data"
+            if not isinstance(state, dict) or not state.get("StartedAt"):
+                if "no such container" in err.lower():
+                    return "the worker's container was removed while the worker ran"
+                cause = one_line(err or "Docker returned invalid inspection data", 200)
+                if silent is None:
+                    silent, lost = time.monotonic(), True
+                    say(ctx, f"the connection to Docker was lost while the worker ran ({cause}); asking again for up to "
+                             f"{self.lost_wait} seconds")
+                elif time.monotonic() - silent > self.lost_wait or time.monotonic() > until:
+                    return (f"Docker gave no answer for {time.monotonic() - silent:.0f} seconds after the connection to it was lost, so ajx "
+                            f"does not know how the worker ended ({cause})")
+            elif str(state.get("StartedAt")).startswith("0001-"):
+                printed = end_of(err_path, 600).strip()
+                cause = state.get("Error") or printed or "Docker gives no cause"
+                if 'exec: "' in cause:  # after the names of four layers of Docker
+                    cause = cause[cause.index('exec: "'):].removesuffix(": unknown")
+                return "the worker never started in its container: " + one_line(cause, 600)
+            elif not any(state.get(key) for key in ("Running", "Paused", "Restarting")):
+                printed = end_of(err_path, 4000)
+                lost = lost or waited or docker_client_words(printed)
+                if lost and proc["exit_code"] != state.get("ExitCode") and not state.get("OOMKilled") and state.get("ExitCode") in (137, 143, 255):
+                    # Docker itself ends a container so, for example when it restarts.
+                    return (f"the worker's container was stopped while the connection to Docker was lost (exit {state['ExitCode']})")
+                if lost or proc["exit_code"] != state.get("ExitCode"):
+                    proc.update(docker_note=WORKER_OUTLIVED_DOCKER, stopped_at=now())
+                proc["exit_code"] = state.get("ExitCode")
+                return ""
+            elif not str(state.get("FinishedAt") or "0001-").startswith("0001-"):
+                return "the worker's container was restarted while the worker ran, so the task began again"
+            else:  # it can end a moment after its client: say nothing at the first look
+                silent = None
+                if looks and not waited:
+                    waited = True
+                    say(ctx, "the connection to Docker was lost, but the worker still runs in its container; ajx waits for "
+                             "its end or the time limit")
+            if time.monotonic() > until:
+                proc.update(timed_out=True, stopped_at=now())
+                return ""
+            looks += 1
+            time.sleep(min(looks * 0.3, 2))
+            check_stop()
 
     def stop_worker(self, ctx):
         """Remove the container this run recorded, by its id, and prove it is gone. None: no container
@@ -303,7 +525,7 @@ class DockerRunner(Runner):
             return self._unstopped
         path = _docker_record(ctx)
         try:
-            cid = json.loads(path.read_text(encoding="utf-8"))["id"]
+            cid = self._container or json.loads(path.read_text(encoding="utf-8"))["id"]
         except FileNotFoundError:
             return None
         except (OSError, ValueError, KeyError, TypeError):
@@ -326,6 +548,7 @@ class DockerRunner(Runner):
                         last = rm_err
                 elif "no such container" in err.lower():
                     path.unlink(missing_ok=True)
+                    self._container = None
                     return {"confirmed": True, "container": cid, "status": status}
                 else:
                     last = err
@@ -336,6 +559,26 @@ class DockerRunner(Runner):
                             f"`docker rm -f {cid[:12]}`"}
                     return self._unstopped
                 time.sleep(0.2)
+
+
+WORKER_OUTLIVED_DOCKER = ("the connection to Docker was lost while the worker ran; ajx waited for the worker's own end. "
+                          "What it printed after the loss is not in this record")
+
+
+def _without_removal(argv, args, image):
+    """Drop --rm, wrap's own and one in the trial's `args`, from the options of a container that ajx makes: a
+    container that Docker removes by itself cannot be asked how it ended. ajx removes it. Docker refuses a restart
+    policy beside --rm; so does ajx, for a worker that starts again would run the task twice."""
+    for i, arg in enumerate(args):
+        policy = arg.removeprefix("--restart=") if arg.startswith("--restart=") else (
+            args[i + 1] if arg == "--restart" and i + 1 < len(args) else None)
+        if policy not in (None, "no"):
+            raise RuntimeError(f"the docker runner takes no restart policy ({policy}): the worker would run the task again")
+    argv = list(argv[1:] if argv[:1] == ["--rm"] else argv)
+    for i in range(len(argv) - len(args)):
+        if argv[i:i + len(args) + 1] == [*args, image]:
+            return argv[:i] + [arg for arg in args if arg != "--rm" and not arg.startswith("--rm=")] + argv[i + len(args):]
+    return argv
 
 
 _DOCKER_ID = re.compile(r"[0-9a-f]{64}")
@@ -419,6 +662,8 @@ class ShellCheck(Check):
             if passed and search:
                 passed, note = search.found(res["stdout"])
                 detail += f"; {note}" if note else ""
+                if not passed and res.get("docker_note"):
+                    res["error"] = f"expect_stdout was not found, but {res['docker_note']}"
                 if note and res.get("output_held_open"):
                     detail += ("; a background process still held the output 5 seconds after the command ended, "
                                "and what it wrote later was not looked at")
@@ -429,11 +674,35 @@ class ShellCheck(Check):
 class FileExistsCheck(Check):
     """path = "<glob relative to workspace>"; min_count (default 1); contains = "<regex>" (optional)."""
 
-    @staticmethod
-    def _matches(root_fd, relative, regex):
-        """Open every component beneath the workspace without following worker-created links."""
+    LIMIT = 1_000_000_000  # how much of a file, in bytes, `contains` is looked for in; the Go CLI has the same limit
+
+    @classmethod
+    def _search(cls, fd, regex):
+        """(found, what to tell the person): in pieces when the file is long, by the search of expect_stdout."""
+        too, only = names_cr(regex.pattern)
+        if os.fstat(fd).st_size <= 1 << 20:
+            with os.fdopen(fd, encoding="utf-8", errors="replace", closefd=False, newline="") as stream:
+                text = without_mark(stream.read(), regex.pattern)
+            return bool(not only and regex.search(re.sub("\r\n?", "\n", text)) or too and regex.search(text)), ""
+        for lines in (*(() if only else (True,)), *(("raw",) if too else ())):
+            os.lseek(fd, 0, os.SEEK_SET)
+            with OutputSearch(regex.pattern, 60, lines=lines) as search:
+                left = cls.LIMIT
+                while left > 0 and (chunk := os.read(fd, min(left, 1 << 20))):
+                    search.feed(chunk)
+                    left -= len(chunk)
+                found, note = search.found()
+            if found:
+                return True, ""
+        if left <= 0 and os.fstat(fd).st_size > cls.LIMIT:
+            return False, f"only the first {cls.LIMIT // 1_000_000} MB were looked at"
+        return False, "" if note == NOTES[ABSENT] else note.replace("expect_stdout", "contains")
+
+    @classmethod
+    def _matches(cls, root_fd, relative, regex):
+        """Open every component beneath the workspace without following worker-created links. Gives (match, note)."""
         if not relative.parts or any(part in (".", "..") for part in relative.parts):
-            return False
+            return False, ""
         try:
             with ExitStack() as opened:
                 parent_fd = root_fd
@@ -445,11 +714,10 @@ class FileExistsCheck(Check):
                              dir_fd=parent_fd)
                 opened.callback(os.close, fd)
                 if not stat.S_ISREG(os.fstat(fd).st_mode):
-                    return False
-                with os.fdopen(fd, encoding="utf-8", errors="replace", closefd=False) as stream:
-                    return regex is None or regex.search(stream.read()) is not None
+                    return False, ""
+                return (True, "") if regex is None else cls._search(fd, regex)
         except (OSError, ValueError):
-            return False
+            return False, ""
 
     def run(self, check, ctx):
         from ..util import now
@@ -460,49 +728,166 @@ class FileExistsCheck(Check):
             return {"passed": False, "detail": "file_exists requires a glob beneath the workspace",
                     "started_at": started, "stopped_at": now()}
         regex = re.compile(check["contains"], re.M) if check.get("contains") else None
-        hits = []
+        hits, notes = [], []
         try:
             root_fd = os.open(workspace, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
             try:
                 for path in workspace.glob(pattern):
                     relative = path.relative_to(workspace)
-                    if self._matches(root_fd, relative, regex):
+                    match, note = self._matches(root_fd, relative, regex)
+                    if match:
                         hits.append(path)
+                    elif note:
+                        notes.append((note, str(relative)))
             finally:
                 os.close(root_fd)
         except OSError:
             pass  # Missing, replaced, or inaccessible workspaces cannot supply file evidence.
         passed = len(hits) >= int(check.get("min_count", 1))
         rel = [str(p.relative_to(workspace)) for p in hits[:20]]
-        return {"passed": passed, "detail": f"{len(hits)} match(es): {rel}", "started_at": started,
+        detail = f"{len(hits)} match(es): {rel}"
+        for note in dict.fromkeys(note for note, _ in notes if not passed):
+            detail += f"; {note} of {[name for other, name in notes if other == note][:5]}"
+        return {"passed": passed, "detail": detail, "started_at": started,
                 "stopped_at": now()}
 
 
 @register("check", "http")
 class HttpCheck(Check):
-    """url = "..."; expect_status (default 200); expect_body = "<regex>" (optional)."""
+    """url = "..."; expect_status (default 200); expect_body = "<regex>" (optional), looked for in the answer
+    whatever its status is.
+
+    The url may hold ${VAR} references and a sign-in (`https://user:${PASSWORD}@host/`), sent as basic
+    authentication. A record names the url as it is written in the trial file."""
+
+    BODY = 10_000_000  # how much of an answer, in bytes, is looked at; the Go CLI has the same limit
+    HEAD = 1 << 16     # as much when no text is asked for
+
+    @staticmethod
+    def _get(open_url, request, seconds, most):
+        """Send `request` and read `most` bytes, all within `seconds`: urllib counts them for each read alone.
+        Returns (status or None, body, the error that ended it early or None)."""
+        answer, body, trouble, over = [], bytearray(), [], threading.Event()
+
+        def ask():
+            try:
+                try:
+                    resp = open_url(request, timeout=seconds)
+                except urllib.error.HTTPError as exc:  # an answer too, with a status from 400 up
+                    resp = exc
+                with resp:
+                    answer.append(resp.status)
+                    while len(body) < most and not over.is_set():
+                        chunk = resp.read1(1 << 16)
+                        if not chunk:
+                            if getattr(resp, "length", None):
+                                trouble.append(ConnectionError("the connection ended early"))
+                            break
+                        body.extend(chunk)
+            except Exception as exc:  # noqa: BLE001
+                trouble.append(exc)
+
+        reader = threading.Thread(target=ask, daemon=True)
+        end = time.monotonic() + seconds
+        reader.start()
+        while reader.is_alive() and (left := end - time.monotonic()) > 0:
+            reader.join(min(left, 0.1))
+            check_stop()
+        late = reader.is_alive()
+        over.set()
+        why = TimeoutError("timed out") if late else trouble[0] if trouble else None
+        return answer[0] if answer else None, bytes(body[:most]), why
+
+    def _look(self, pattern, body, seconds, broke, url):
+        """Look for `pattern` in the answer. Returns (found, what to tell the person)."""
+        longer, body = len(body) > self.BODY, body[:self.BODY]
+        with OutputSearch(pattern, seconds, lines=False) as search:
+            search.feed(body)
+            found, note = search.found()
+        if found:
+            return True, ""
+        if longer:
+            note += f" in the first {self.BODY // 1_000_000} MB; the answer is longer, and the rest was not looked at"
+        elif broke:
+            note += "; the answer broke off"
+            if isinstance(broke, (TimeoutError, ConnectionError)) and not broke.errno:
+                note += f": {broke}"
+            elif not env_refs(url):  # its text can name the host (_why)
+                note += f": {type(broke).__name__}: {broke}"
+        return False, "; " + note.replace("expect_stdout", "expect_body")
+
+
+    class _SameHost(urllib.request.HTTPRedirectHandler):
+        """A redirect to the same scheme, host and port keeps the sign-in; another one does not get it."""
+
+        def redirect_request(self, req, *args):
+            new = super().redirect_request(req, *args)
+            signin = req.unredirected_hdrs.get("Authorization")
+            # full_url: behind a proxy, `host` is the proxy
+            if new and signin and urllib.parse.urlsplit(new.full_url)[:2] == urllib.parse.urlsplit(req.full_url)[:2]:
+                new.add_unredirected_header("Authorization", signin)
+            return new
+
+    @staticmethod
+    def _request(url):
+        """A Request, with the sign-in that the url may hold."""
+        parts = urllib.parse.urlsplit(url)
+        signin, at, host = parts.netloc.rpartition("@")
+        if not at:
+            return urllib.request.Request(url)
+        if not re.fullmatch(r"(?:[A-Za-z0-9._:~!$&'()*+,;=@-]|%[0-9A-Fa-f]{2})*", signin):
+            raise ValueError("invalid userinfo")
+        request = urllib.request.Request(parts._replace(netloc=host).geturl())
+        user, _, password = signin.partition(":")
+        pair = urllib.parse.unquote_to_bytes(user) + b":" + urllib.parse.unquote_to_bytes(password)
+        request.add_unredirected_header("Authorization", "Basic " + base64.b64encode(pair).decode())
+        return request
+
+    @staticmethod
+    def _why(url, exc):
+        """What went wrong. The error's own text can repeat any piece of the url, cut at any place, so for a url
+        with a variable it is not used."""
+        if not env_refs(url):
+            return f"{type(exc).__name__}: {exc}"
+        cause = exc.reason if isinstance(exc, urllib.error.URLError) and isinstance(exc.reason, Exception) else exc
+        why = ("the host name was not found" if isinstance(cause, socket.gaierror)
+               else "timed out" if isinstance(cause, TimeoutError)
+               else "connection refused" if isinstance(cause, ConnectionRefusedError)
+               else "the TLS connection failed" if isinstance(cause, ssl.SSLError)
+               else "the url is not valid once its variables are filled in; percent-encode a value that holds a space, "
+               "%, or one of / ? # @ : [ ]" if isinstance(cause, (ValueError, http.client.InvalidURL))
+               or cause is exc and isinstance(exc, urllib.error.URLError)
+               else "the connection failed")
+        return f"{why} (url as written: {url})"
 
     def run(self, check, ctx):
+        from ..spec import note_url
         from ..util import now
+        note_url(check["url"])
         started = now()
         isolated = bool(ctx.get("environment_profile"))
         proxy_policy = "disabled" if isolated else "urllib_default"
         # A fresh opener avoids both ambient proxy discovery and any global opener
         # another coordinator component installed. Never mutate urllib's global state.
-        open_url = (urllib.request.build_opener(urllib.request.ProxyHandler({})).open
-                    if isolated else urllib.request.urlopen)
+        pattern = check.get("expect_body")
         try:
-            with open_url(resolve(check["url"]), timeout=check["timeout"]) as resp:
-                status, body = resp.status, resp.read(65536).decode(errors="replace")
-        except urllib.error.HTTPError as exc:
-            status, body = exc.code, ""
+            request = self._request(resolve(check["url"]))
+            open_url = (urllib.request.build_opener(urllib.request.ProxyHandler({}), self._SameHost()).open if isolated
+                        else urllib.request.build_opener(self._SameHost()).open if request.unredirected_hdrs
+                        else urllib.request.urlopen)
         except Exception as exc:  # noqa: BLE001
-            return {"passed": False, "detail": f"request failed: {type(exc).__name__}: {exc}",
+            status, broke = None, exc
+        else:
+            status, body, broke = self._get(open_url, request, check["timeout"], self.BODY + 1 if pattern else self.HEAD)
+        if status is None:
+            return {"passed": False, "detail": f"request failed: {self._why(check['url'], broke)}",
                     "proxy_policy": proxy_policy, "started_at": started, "stopped_at": now()}
-        passed = status == int(check.get("expect_status", 200))
-        if passed and check.get("expect_body"):
-            passed = re.search(check["expect_body"], body) is not None
-        return {"passed": passed, "detail": f"status={status}", "stdout": body[:2000],
+        passed, detail = status == int(check.get("expect_status", 200)), f"status={status}"
+        if passed and pattern:
+            passed, note = self._look(pattern, body, min(max(check["timeout"], 10), 60), broke, check["url"])
+            detail += note
+        return {"passed": passed, "detail": detail,
+                "stdout": known_values.hide_cut(body[:self.HEAD].decode(errors="replace"))[:2000],
                 "proxy_policy": proxy_policy, "started_at": started, "stopped_at": now()}
 
 

@@ -7,10 +7,12 @@ import re
 import shlex
 import stat
 import tomllib
+import urllib.parse
 from pathlib import Path
 
-from . import plugins
-from .util import read_json, sha256_bytes, sha256_file
+from . import known_values, plugins
+from .base import env_refs
+from .util import codex_home, env_name_matches, read_json, sha256_bytes, sha256_file
 
 CONFIGS = ("clean", "user")
 SHELL_STARTUP = ("inherit", "skip")
@@ -95,9 +97,21 @@ def output_dir_problem(trial_file, prompt_path, output_dir):
     return ""
 
 
-def load(path, *, cleanup_only=False, readiness=True):
+# A file with the text a trial file would have: the console checks a new attempt with it before it edits the
+# trial. It holds only for the trial beside whose .ajx-console folder it lies.
+CANDIDATE_ENV = "AJX_TRIAL_CANDIDATE"
+
+
+def _candidate(path):
+    named = Path(os.environ.get(CANDIDATE_ENV) or "/")
+    return named if named.parent == path.parent / ".ajx-console" and named.name.endswith("-" + path.name) else path
+
+
+def load(path, *, cleanup_only=False, readiness=True, starts=True):
     """Parse and validate a trial file. `readiness=False` skips only the checks that resolve the
     caller's credentials (`ajx console` validates edits without the trial's secrets exported).
+    `starts=False`: for a command that starts no worker (`ajx report`), so a cell a run would refuse
+    (cell_problem) does not keep finished results from being read.
     A file that is no TOML, and a value of the wrong kind that the checks trip over, are the
     user's to fix, not a crash: both are a SpecError. A plugin that fails to load is not."""
     path = Path(path).resolve()
@@ -106,21 +120,88 @@ def load(path, *, cleanup_only=False, readiness=True):
     except OSError:   # a folder on the way may not be searched
         found = False
     _need(found, f"trial file not found: {path}")
-    text = _text(_read(path, "trial file"), path, "trial file")
+    text = _text(_read(_candidate(path), "trial file"), path, "trial file").removeprefix("\ufeff")   # a byte order mark is not TOML
     try:
-        raw = tomllib.loads(text.removeprefix("\ufeff"))   # a byte order mark is not TOML; Go skips it too
+        raw = tomllib.loads(text)
     except (tomllib.TOMLDecodeError, RecursionError) as exc:
         raise SpecError(str(exc)) from None
     plugins.load(path.parent)
     try:
-        return _load(path, raw, cleanup_only, readiness)
+        spec = _load(path, raw, cleanup_only, readiness, starts)
+        older = _older_raw(text)
+        if older not in (None, raw):
+            try:
+                spec["_older"] = _load(path, older, cleanup_only, readiness, starts)
+            except (SpecError, AttributeError, TypeError, ValueError, OverflowError):
+                pass   # the older CLI refused the file, so it recorded nothing
+        return spec
     except SpecError:
         raise
     except (AttributeError, TypeError, ValueError, OverflowError) as exc:
         raise SpecError(str(exc)) from exc
 
 
-def _load(path, raw, cleanup_only, readiness):
+def _older_raw(text):
+    """The trial file as an older Go CLI read it, or None when that is no different. It kept the carriage returns of a
+    file with Windows line ends inside multi-line strings and recorded them: in matrix-plan.json, and in digests. That
+    reading is only compared with such records; nothing runs from it. internal/spec/older.go is the same."""
+    if "\r\n" not in text:
+        return None
+    lower = text.lower()
+    free = (c for c in map(chr, range(0xE000, 0xF8FF)) if c not in text and f"\\u{ord(c):04x}" not in lower and f"\\u0000{ord(c):04x}" not in lower)
+    mark, joined = next(free, None), next(free, None)
+    if not joined:
+        return None
+
+    def kept(found):
+        token = found[0]
+        if token[:3] not in ('"""', "'''"):
+            return token
+        body = token[3:-3]
+        body = body[2:] if body.startswith("\r\n") else body.removeprefix("\n")   # the first line end is not in the text
+        if token[0] == '"':   # a backslash at a line's end takes the line ends and blanks after it away
+            body = re.sub(r"\\(?:[ \t]*\r?\n[ \t\r\n]*|(.))", lambda m: m[0] if m[1] else joined, body, flags=re.S)
+        return token[:3] + "\n" + body.replace("\r\n", mark + "\n") + token[-3:]
+
+    try:
+        raw = tomllib.loads(_TOML_TOKEN.sub(kept, text))
+    except tomllib.TOMLDecodeError:
+        return None
+    return _map_texts(raw, lambda t: t.replace(mark + "\n", "\r\n").replace(joined, ""))
+
+
+# a comment, or a string of one of TOML's four kinds
+_TOML_TOKEN = re.compile(r"""#[^\n]*|\"{3}(?:\\.|[^\\])*?\"{3,5}|'{3}.*?'{3,5}|"(?:\\.|[^"\\\n])*"|'[^'\n]*'""", re.S)
+
+
+def _map_texts(value, change):
+    if isinstance(value, str):
+        return change(value)
+    if isinstance(value, dict):
+        return {k: _map_texts(v, change) for k, v in value.items()}
+    return [_map_texts(v, change) for v in value] if isinstance(value, list) else value
+
+
+def as_today(spec, saved):
+    """A recorded value with each text that an older Go CLI read differently as it is read today."""
+    texts = {}
+
+    def pair(old, now):
+        if isinstance(old, str) and isinstance(now, str) and old != now:
+            texts[old] = now
+        elif isinstance(old, dict) and isinstance(now, dict):
+            for k in old:
+                pair(old[k], now.get(k))
+        elif isinstance(old, list) and isinstance(now, list):
+            for a, b in zip(old, now):
+                pair(a, b)
+
+    if spec.get("_older"):
+        pair(spec["_older"], spec)
+    return _map_texts(saved, lambda t: texts.get(t, t)) if texts else saved
+
+
+def _load(path, raw, cleanup_only, readiness, starts):
     base = path.parent
 
     trial = dict(raw.get("trial") or {})
@@ -161,7 +242,8 @@ def _load(path, raw, cleanup_only, readiness):
         _need(saved_plan.get("trial_file") == str(path)
               and saved_plan.get("trial_id") == trial["id"]
               and saved_plan.get("product") == trial["product"],
-              "saved profile contract belongs to a different trial")
+              "saved profile contract belongs to a different trial: its attempts were made with "
+              f"{saved_plan.get('trial_file')}. Use that folder; when this one was only renamed, move it back")
 
     task = dict(raw.get("task") or {})
     _need(task.get("prompt_file"), "task.prompt_file is required")
@@ -265,6 +347,7 @@ def _load(path, raw, cleanup_only, readiness):
         "preflight": commands("preflight"),
         "reporter": reporter, "env": {str(k): str(v) for k, v in (raw.get("env") or {}).items()},
         "adapters": adapters, "auth": auth_profiles, "runner": runner, "cells": [], **profiles,
+        "_misspelt_tables": _misspelt_tables(raw),
         "_configuration_environment": environments.normalize_profiles(
             {"ajx-local": {"backend": "local"}}, base)["ajx-local"],
         "_cleanup_only": cleanup_only,
@@ -339,6 +422,8 @@ def _load(path, raw, cleanup_only, readiness):
         problem = fixture_problem(spec)
         _need(not problem, problem)
         for cell in spec["cells"]:
+            problem = starts and cell_problem(spec, cell)
+            _need(not problem, f"cell {cell['id']}: {problem}")
             prefix = wrapper_prefix(spec, cell)
             if prefix:
                 try:   # the workspace is a new folder under workspace_root
@@ -370,11 +455,79 @@ def harness_names(spec):
     return sorted(set(plugins.names("harness")) | set(spec.get("adapters") or {}))
 
 
+def note_url(url):
+    """A server can print a url's value as it came or decoded."""
+    for name in env_refs(url):
+        value = os.environ.get(name, "")
+        known_values.note(name, value)
+        known_values.note(name, urllib.parse.unquote(value))
+
+
+def auth_env(auth):
+    """auth.env(), and known_values gets every value the profile brings: a command can print it."""
+    env = auth.env()
+    for name, value in env.items():
+        known_values.note(name, value, known_values.LONG)
+    typed = _note_named(auth)
+    if not type(auth).__module__.startswith("ajx."):   # a plugin can put a value of its own into an argument
+        try:
+            for arg in auth.extra_args():
+                if arg not in typed:
+                    known_values.note("", arg.partition("=")[2] if str(arg).startswith("-") else arg, known_values.LONG)
+        except Exception:  # noqa: BLE001 - it may need what prepare() makes; the launch asks again and says so
+            pass
+    return env
+
+
+def _note_named(auth):
+    """The values of the variables that the profile names. Runs nothing of a plugin. Returns the typed arguments."""
+    conf = getattr(auth, "conf", None)   # a plugin's own Auth may keep no conf, or its own kind
+    conf = conf if isinstance(conf, dict) else {}
+    typed = conf.get("args") if isinstance(conf.get("args"), list) else []
+    for key, raw in [("", a) for a in typed] + list(conf["env"].items() if isinstance(conf.get("env"), dict) else ()):
+        for ref in env_refs(raw):
+            known_values.note(key if known_values.names_a_secret(key) else ref, os.environ.get(ref))
+    listed = [n for names in (auth.required_env, auth.model_env) if isinstance(names, (tuple, list)) for n in names]
+    for name in listed:
+        if name in auth.required_env or known_values.names_a_secret(name):
+            known_values.note(name, os.environ.get(name))
+    return typed
+
+
+def note_typed(spec, env):
+    """known_values gets what the trial file itself names: the secrets of `env`, and those in a check's url."""
+    for name, value in env.items():
+        if known_values.typed_secret(name):   # typed into the trial file: "true" or "none" is none
+            known_values.note(name, str(value), 6)
+    for check in spec.get("verify") or []:
+        if check.get("type") == "http":
+            note_url(check.get("url"))
+
+
+def note_secrets(spec):
+    """Before the first command: one cell's command can print what another cell or the reporter signs in with, and
+    what the caller's shell has for the sign-ins that ajx knows. A plugin's env() is not asked: it can sign in,
+    and this command may not need that cell."""
+    known = [n for name in plugins.names("auth") for cls in [plugins.get("auth", name)] if cls.__module__.startswith("ajx.")
+             for n in (*cls.required_env, *cls.model_env)]
+    for name, value in os.environ.items():
+        if known_values.names_a_secret(name) and env_name_matches(name, known):
+            known_values.note(name, value, known_values.LONG)
+    for cell in (*spec["cells"], {**spec["reporter"], "id": "reporter"}):
+        note_typed(spec, {**spec["env"], **(cell.get("env") or {})})
+        try:
+            auth = auth_for(spec, cell)
+            (auth_env if type(auth).__module__.startswith("ajx.") else _note_named)(auth)
+        except Exception:  # noqa: BLE001 - whoever needs it says so
+            pass
+
+
 def worker_env(spec, cell, auth):
     """Variables ajx sets for a worker: trial [env], then the cell's env, then the auth profile's."""
     env = dict(spec["env"])
     env.update({k: str(v) for k, v in (cell.get("env") or {}).items()})
-    env.update(auth.env())
+    note_typed(spec, env)
+    env.update(auth_env(auth))
     if environment_for(spec, cell):
         # Selecting an auth profile authorizes its explicitly required variables,
         # without inheriting unrelated caller credentials or harness settings.
@@ -423,6 +576,14 @@ def auth_for(spec, cell, override=None):
         cls, conf = plugins.get("auth", ref), {}
     _need("*" in cls.harnesses or cell["harness"] in cls.harnesses or cell["harness"] in (spec.get("adapters") or {}),
           f"cell {cell['id']}: auth type {cls.plugin_name!r} is for {cls.harnesses}, not {cell['harness']}")
+    if cls.plugin_name == "codex-chatgpt":   # worker, reporter and doctor: one account
+        try:
+            home = codex_home(conf.get("codex_home"), *((holder.get("env") or {}).get("CODEX_HOME") for holder in (conf, cell, spec)),
+                              "" if "CODEX_HOME" in (conf.get("unset") or ()) else None)   # the person's own does not count
+        except ValueError as exc:
+            raise SpecError(f"cell {cell['id']}: {exc}") from None
+        if home:
+            conf = {**conf, "codex_home": home}
     auth = cls(conf)
     auth.profile = ref
     auth.harness = cell["harness"]
@@ -438,11 +599,92 @@ def runner_for(spec, cell):
     environment = environment_for(spec, cell)
     if environment:
         from .environments import EnvironmentRunner
-        return EnvironmentRunner(environment)
+        made = EnvironmentRunner(environment)
+        if spec.get("_older"):
+            made.older = environment_for(spec["_older"], cell)
+        return made
     conf = cell.get("runner") or spec.get("runner") or {"type": "local"}
     if isinstance(conf, str):
         conf = {"type": conf}
     return plugins.get("runner", conf.get("type", "local"))(conf)
+
+
+def setting_problems(spec, cell):
+    """What a cell asks for and ajx would drop, so the worker would run somewhere else, or with other limits, than the
+    trial file says. A trial with one loads (its recorded results stay readable), but `ajx validate`, `ajx doctor`
+    and every start refuse it. The Go CLI's SettingProblems says the same."""
+    from .builtin.generic import docker_problems
+    def right(table, want):
+        return "a [runner] table, or runner in the cell" if (table, want) == ("[trial]", "runner") else want
+
+    out = [f"{table} has no setting {key}, so ajx would not use it: write {right(table, want)}"
+           for table, items in (("cell", cell), ("[trial]", spec.get("trial") or {})) for key in sorted(items)
+           for want in ("environment", "agent_configuration", "runner") if _misspelt(key, want) or (table, key, want) == ("[trial]", "runner", "runner")]
+    out += spec.get("_misspelt_tables") or []
+    if environment_for(spec, cell):
+        return out
+    conf = cell.get("runner") or spec.get("runner") or {}
+    if isinstance(conf, str):
+        conf = {"type": conf}
+    elif not isinstance(conf, dict):
+        return [*out, 'runner must be a table, as in runner = { type = "docker", image = "..." }']
+    given = [key for key in ("image", "mounts", "args", "prefix") if conf.get(key) is not None]
+    if "type" not in conf and given:
+        kind = "wrapper" if given[0] == "prefix" else "docker"
+        out.append(f'runner has {given[0]} but no type, so the worker would run on this machine: write type = "{kind}"')
+    if _own_docker(conf):
+        out += docker_problems(conf, Path(spec["path"]).parent)
+    return out
+
+
+def _misspelt_tables(raw):
+    """Top-level tables that are close to one ajx reads."""
+    return [f"the trial file has no table [{key}], so ajx would not use it: write [{want}]" for key in sorted(raw)
+            for want in ("environments", "agent_configurations", "runner") if _misspelt(key, want)]
+
+
+def missing_mounts(spec, cell):
+    """The folders a docker cell mounts that are not there now."""
+    from .builtin import generic
+    return _of_docker(spec, cell, generic.missing_mounts)
+
+
+def mounts_beside(spec, cell):
+    """A docker cell mounts a folder named from trial.toml, which an older ajx gave docker as something else."""
+    from .builtin import generic
+    return bool(_of_docker(spec, cell, lambda conf, base: generic.mounts_beside(conf)))
+
+
+def mount_lines(spec, cell):
+    """What each mount of a docker cell is on this machine."""
+    from .builtin import generic
+    return _of_docker(spec, cell, generic.mount_lines)
+
+
+def _of_docker(spec, cell, ask):
+    conf = cell.get("runner") or spec.get("runner") or {}
+    return [] if environment_for(spec, cell) or not _own_docker(conf) else ask(conf, Path(spec["path"]).parent)
+
+
+def _own_docker(conf):
+    """The docker runner is ajx's own, not a plugin of that name."""
+    from .builtin.generic import DockerRunner
+    return isinstance(conf, dict) and conf.get("type") == "docker" and plugins.get("runner", "docker") is DockerRunner
+
+
+def _misspelt(key, want):
+    """`key` is `want` but for its case, its separators or up to two slips of a letter (one in a short name)."""
+    if key == want:
+        return False
+    a, b = re.sub(r"[_\- ]", "", key.lower()), want.replace("_", "")
+    rows = [[i + j for j in range(len(b) + 1)] for i in range(len(a) + 1)]
+    for i, x in enumerate(a):
+        for j, y in enumerate(b):
+            cost = min(rows[i][j] + (x != y), rows[i + 1][j] + 1, rows[i][j + 1] + 1)
+            if i and j and x == b[j - 1] and a[i - 1] == y:
+                cost = min(cost, rows[i - 1][j - 1] + 1)   # two letters swapped
+            rows[i + 1][j + 1] = cost
+    return rows[-1][-1] <= min(2, len(b) // 5)
 
 
 def wrapper_prefix(spec, cell):
@@ -454,13 +696,43 @@ def wrapper_prefix(spec, cell):
     return prefix() if callable(prefix) else None
 
 
+def _workspace_in_repository(spec):
+    """A workspace root inside a git repository when the workspace gets none of its own. owncopy.own_env keeps
+    git out of it with a variable, and a wrapper's program may drop that."""
+    fixture = spec["task"].get("fixture_dir")
+    if fixture and os.path.lexists(os.path.join(fixture, ".git")):
+        return ""
+    root = Path(spec["trial"]["workspace_root"]).resolve()
+    for folder in (root, *root.parents):
+        if os.path.lexists(folder / ".git"):
+            return (f"trial.workspace_root ({root}) is inside the git repository {folder}. If the runner's prefix does not "
+                    "pass variables on (sudo and ssh do not), git commands of the worker change that repository: set "
+                    "trial.workspace_root to a folder outside it")
+    return ""
+
+
+def _token_warning(spec, cell):
+    """The trial tags or cleans up with the run token, and nothing in the wrapper prefix carries it to where the worker
+    runs."""
+    name, conf = "AJX_RUN_TOKEN", cell.get("runner") or spec.get("runner")
+    texts = [spec["task"]["prompt_text"]] + [str(cmd.get("run") or "") for key in ("setup", "preflight", "verify", "teardown") for cmd in spec[key]]
+    prefix = conf.get("prefix") or []
+    prefix = prefix if isinstance(prefix, str) else " ".join(map(str, prefix))
+    if not any(name in text for text in texts) or "{run_token}" in prefix or name in prefix:
+        return ""
+    return (f"the trial uses ${name}, and a wrapper passes it to the worker only if its program passes variables on, which ssh "
+            "and sudo do not. What the worker tags would have an empty tag, and the cleanup would not find it: put {run_token} into "
+            f'the prefix, as in ["ssh", "me@host", "cd {{workspace}} && env {name}={{run_token}}"] or ["sudo", "-u", "agent", "env", "{name}={{run_token}}"]')
+
+
 def runner_warnings(spec, plan):
-    """Wrapper prefixes of which ajx cannot tell how they pass the worker's command on, each with its cells."""
+    """Wrapper prefixes of which ajx cannot tell how they pass the worker's command on, or that may let git
+    leave the workspace, each with its cells."""
     planned, cells = {c["id"] for c, _ in plan}, {}
     for c in spec["cells"]:
         prefix = wrapper_prefix(spec, c)
-        text = prefix.warning() if prefix and c["id"] in planned else ""
-        if text:
+        for text in filter(None, (prefix.warning(), _token_warning(spec, c), _workspace_in_repository(spec))
+                           if prefix and c["id"] in planned else ()):
             cells.setdefault(text, []).append(c["id"])
     return [f"{'cells' if len(ids) > 1 else 'cell'} {', '.join(ids)}: {text}" for text, ids in cells.items()]
 
@@ -545,6 +817,147 @@ def budget_warnings(spec, plan):
     return out
 
 
+# The keys of a [[cells]] table that ajx reads. `group` is ajx's own, for a `models` list.
+CELL_KEYS = ("id", "harness", "model", "models", "effort", "config", "args", "env", "auth", "runner", "environment",
+             "agent_configuration", "shell_startup", "permission_mode", "permission_args", "group")
+
+
+# Where a misspelt key is refused: the worker would start with other rights or signed in otherwise. The keys that
+# say where it runs are setting_problems' own.
+LIMIT_KEYS = ("permission_mode", "permission_args", "auth", "config")
+
+
+def _near_key(key):
+    """The cell key that `key` looks like a misspelling of, or ""."""
+    def distance(a, b):   # Levenshtein
+        row = list(range(len(b) + 1))
+        for i, x in enumerate(a, 1):
+            last, row[0] = row[0], i
+            for j, y in enumerate(b, 1):
+                last, row[j] = row[j], min(row[j] + 1, row[j - 1] + 1, last + (x != y))
+        return row[-1]
+
+    plain = key.lower().replace("-", "_")
+    found = [(d, i, k) for i, k in enumerate(CELL_KEYS) if k != "group"
+             for d in [distance(plain, k)] if d <= (1 if len(k) < 6 else 2)]
+    return min(found)[2] if found else ""
+
+
+def _shipped(spec, name):
+    """Whether ajx knows how this agent is started: a built-in one, or one declared in the trial."""
+    return (name in (spec.get("adapters") or {})
+            or type(harness_for(spec, name)).__module__.startswith("ajx.builtin."))
+
+
+def said_takes(harness):
+    """`takes` as this agent's own class says it (a class, or an agent made from one). A plugin that builds on a
+    built-in agent may read more of the cell than that one, so it does not inherit the answer."""
+    cls = harness if isinstance(harness, type) else type(harness)
+    return getattr(harness, "__dict__", {}).get("takes", vars(cls).get("takes"))
+
+
+def takes(spec, cell, key, harness=None):
+    """Whether the worker's command depends on this cell key (model, effort, permission_mode, permission_args).
+    True also where ajx cannot tell: an agent added by a plugin."""
+    try:
+        known = said_takes(harness or harness_for(spec, cell["harness"]))
+    except KeyError:   # a saved run whose plugin is gone
+        return True
+    return known is None or key in known or any("{" + key + "}" in a for a in cell.get("args") or []
+                                                if cell.get("harness") in (spec.get("adapters") or {}))
+
+
+def cell_problem(spec, cell):
+    """Why a run of this cell must not start, or "": a key that limits the worker and would do nothing, a
+    misspelt key, or a task text that cannot be passed. A finished folder can still be read."""
+    name = cell["harness"]
+    if _shipped(spec, name):
+        for key in sorted(set(cell) - set(CELL_KEYS)):
+            near = _near_key(key)
+            if near in LIMIT_KEYS:
+                return f"{key!r} is not a cell key, so it would do nothing; did you mean {near!r}?"
+    mode, args = cell.get("permission_mode"), cell.get("permission_args")
+    _need(mode is None or isinstance(mode, str), f"cell {cell['id']}: permission_mode must be a string")
+    _need(args is None or isinstance(args, list) and all(isinstance(a, str) for a in args),
+          f"cell {cell['id']}: permission_args must be a list of strings")
+    for key, value in (("permission_mode", mode), ("permission_args", args)):
+        if value in (None, "", "bypassPermissions") or takes(spec, cell, key):   # full approval is what it gets
+            continue
+        if name in (spec.get("adapters") or {}):
+            return (f"[adapters.{name}] has no place for {key}, so it would not limit the worker; put the options "
+                    "in execute or in the cell's args")
+        other, example = (("permission_mode", 'for example "plan"') if key == "permission_args" else
+                          ("permission_args", "a list of its own options"))
+        return (f"{name} does not take {key}, so the worker would get full approval; for {name} set {other} "
+                f"({example}), or remove the key")
+    asked = getattr(harness_for(spec, name), "prompt_argument", None)
+    problem = asked and asked(spec["task"]["prompt_text"], cell["args"])
+    if problem and problem[0] == "long":
+        return f'{problem[1]}; set prompt_via = "stdin" or use {{prompt_file}} in [adapters.{name}]'
+    return ""
+
+
+def _worker_command(spec, cell):
+    """What decides the command a cell's worker is started with, without what its agent does not take."""
+    harness = harness_for(spec, cell["harness"])
+    def given(key, default=None):
+        value = cell.get(key) if takes(spec, cell, key) else None
+        return default if value is None or value == "" else value
+    runner = cell.get("runner") or spec.get("runner") or "local"
+    clean = environment_for(spec, cell) or getattr(harness, "clean_supported", False)
+    return json.dumps([cell["harness"], given("model"), given("effort"), given("permission_mode", "bypassPermissions"),
+                       given("permission_args"), cell["config"] if clean else None, cell["args"],
+                       {**spec["env"], **{k: str(v) for k, v in (cell.get("env") or {}).items()}},
+                       cell.get("auth") or harness.default_auth, {"type": runner} if isinstance(runner, str) else runner,
+                       cell["environment"], cell["agent_configuration"], cell["shell_startup"],
+                       # an agent of a plugin may read keys of its own
+                       None if _shipped(spec, cell["harness"]) else {k: v for k, v in cell.items() if k not in CELL_KEYS}],
+                      sort_keys=True, default=str)
+
+
+def cell_warnings(spec, plan):
+    """Cell settings that change nothing: a key the agent does not take, an unknown key, cells that start the
+    same command, and a task text that a declared agent may read as an option."""
+    planned = {c["id"] for c, _ in plan}
+    cells, out = [c for c in spec["cells"] if c["id"] in planned], []
+
+    def named(ids):
+        return f"{'cells' if len(ids) > 1 else 'cell'} {', '.join(ids)}"
+
+    ignored, unknown, options, same = {}, {}, {}, {}
+    for c in cells:
+        name = c["harness"]
+        for key in ("model", "effort"):
+            if c.get(key) and not takes(spec, c, key):
+                ignored.setdefault((key, name), []).append(c["id"])
+        if _shipped(spec, name):
+            for key in sorted(k for k in set(c) - set(CELL_KEYS)
+                              if not any(_misspelt(k, want) for want in ("environment", "agent_configuration", "runner"))):
+                unknown.setdefault(key, []).append(c["id"])
+        asked = getattr(harness_for(spec, name), "prompt_argument", None)
+        problem = asked and asked(spec["task"]["prompt_text"], c["args"])
+        if problem and problem[0] == "option":
+            options.setdefault((name, problem[1]), []).append(c["id"])
+        same.setdefault(_worker_command(spec, c), []).append(c)
+    for (key, name), ids in ignored.items():
+        why = f"[adapters.{name}] has no {key}_args" if name in (spec.get("adapters") or {}) else f"{name} takes no {key} setting"
+        out.append(f"{key} has no effect in {named(ids)}: {why}")
+    for key, ids in unknown.items():
+        near = _near_key(key)
+        out.append(f"{key!r} in {named(ids)} is not a cell key that ajx knows, so it has no effect"
+                   + (f"; did you mean {near!r}?" if near else ""))
+    for (name, problem), ids in options.items():
+        out.append(f'{named(ids)}: {problem}; give it the text another way in [adapters.{name}]: prompt_via = "stdin" without '
+                   "{prompt}, or {prompt_file}")
+    for group in same.values():
+        if len(group) > 1:
+            keys = [k for k in ("model", "effort", "config") if len({str(c.get(k) or "") for c in group}) > 1]
+            why = f" ({' and '.join(keys)} {'differ' if len(keys) > 1 else 'differs'}, and {group[0]['harness']} does not take that)" if keys else ""
+            out.append(f"{named([c['id'] for c in group])} start the same command{why}: a difference between their "
+                       "results is chance, not a setting")
+    return out
+
+
 def check_warnings(spec):
     """Success checks that cannot judge a run: the trial loads and runs, but its result says nothing about the task."""
     if not spec["verify"]:
@@ -553,6 +966,42 @@ def check_warnings(spec):
     # A check that expects another exit code or reads the output can fail.
     return [never_fails_warning(c["run"]) for c in spec["verify"]
             if c["type"] == "shell" and not c.get("expect_exit") and not c.get("expect_stdout") and never_fails(c["run"])]
+
+
+def lifetime_warnings(spec, plan):
+    """Each container environment of the plan that can end before its attempt does: the worker's time limit and the
+    narration after it need the container, and checks inside it do too."""
+    worker = int(spec["trial"]["timeout_seconds"])
+    need, out = worker + int(spec["trial"]["narrate_timeout_seconds"]), []
+    for cell, _ in plan:
+        profile = environment_for(spec, cell) or {}
+        life = (profile.get("limits") or {}).get("lifetime_seconds") or 0
+        if profile.get("backend") == "container" and life < min(need, 86400):
+            out.append(f"the container of environment {profile['id']!r} ends after {life} seconds (lifetime_seconds), and the "
+                       f"worker may take {worker} of them (timeout_seconds): a check inside it, the cleanup or the narration "
+                       f"can come too late. Set lifetime_seconds to {min(need + 600, 86400)} or more")
+    return list(dict.fromkeys(out))
+
+
+_HERE_URL = re.compile(r"(?i)^[^:/]+://(?:[^/@]*@)?(?:localhost|127(?:\.\d+){3}|0\.0\.0\.0|\[::1?\])(?::([^/?#]*))?(?:[/?#]|$)")
+
+
+def http_check_warnings(spec, plan):
+    """Each http check that asks this machine by a local address for a planned worker that lives in a container: no
+    port of such a container is open here. Silent when a setup command on this machine names the port, for the
+    server can then be here."""
+    cells = sorted({c["id"] for c, _ in plan if (environment_for(spec, c) or {}).get("backend") == "container"})
+    out = []
+    for check in spec["verify"] if cells else ():
+        found = _HERE_URL.match(str(check.get("url") or "")) if check["type"] == "http" else None
+        if not found or any(cmd.get("location") == "host" and (found[1] or "") in cmd["run"] for cmd in spec["setup"]):
+            continue
+        out.append(f"the http check {check['name']!r} asks {check['url']} on this machine, but the worker of "
+                   f"{'cells' if len(cells) > 1 else 'cell'} {', '.join(cells)} is in a container, and no port of it is open "
+                   "here: a server inside it is never reached, so right work counts as wrong. Ask from inside: "
+                   f"type = \"shell\", location = \"environment\", run = \"curl -fsS {check['url']}\" (with a program that "
+                   "the image has)")
+    return out
 
 
 def run_plan(spec, only_cells=None):

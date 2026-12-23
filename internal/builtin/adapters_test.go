@@ -140,7 +140,7 @@ func TestAdapterExecuteAndNarrateArgv(t *testing.T) {
 		{"codex", cell("codex", M{"effort": "high"}),
 			[]string{"codex", "exec", "--json", "--skip-git-repo-check", "--cd", tmp, "--model", "m1", "-c", "model_reasoning_effort=high",
 				"--dangerously-bypass-approvals-and-sandbox", "-"},
-			[]string{"codex", "exec", "resume", "sid", "--json", "--skip-git-repo-check", "--sandbox", "read-only", "--model", "m1",
+			[]string{"codex", "exec", "--sandbox", "read-only", "resume", "sid", "--json", "--skip-git-repo-check", "--model", "m1",
 				"-c", "model_reasoning_effort=high", "-"}, true, map[string]string{"CODEX_HOME": filepath.Join(tmp, "cfg")}},
 		{"kiro-cli", cell("kiro-cli", M{"effort": "low", "args": []any{"--a"}}),
 			[]string{"kiro-cli", "chat", "--output-format", "stream-json", "--trust-all-tools", "--model", "m1", "--effort", "low", "--a", "the prompt"},
@@ -258,11 +258,27 @@ func TestDeclarativeAdapter(t *testing.T) {
 
 // ------------------------------------------------------------ runners
 
+// Codex can keep a variable with TOKEN in its name from the commands it runs.
+func TestCodexGivesTheRunTokenToItsCommands(t *testing.T) {
+	f := &fakeRun{}
+	f.install(t)
+	h, _ := plugin.NewHarness("codex")
+	tmp := t.TempDir()
+	ctx := &plugin.Ctx{Cell: M{"harness": "codex", "config": "clean"}, RunDir: tmp, Workspace: tmp, ConfigDir: tmp, PromptText: "x", RunToken: "tok", State: M{}}
+	if _, err := h.Execute(ctx); err != nil || indexOf(f.argvs[0], `shell_environment_policy.set.AJX_RUN_TOKEN="tok"`) < 1 {
+		t.Fatal(err, f.argvs)
+	}
+}
+
 func TestDockerAndWrapperRunnerArgv(t *testing.T) {
 	tmp := t.TempDir()
 	cfg := filepath.Join(tmp, "cfg")
 	os.MkdirAll(cfg, 0o755)
-	r, _ := plugin.NewRunner("docker", M{"type": "docker", "image": "img:1", "mounts": []any{"~/.claude/:/root/.claude", "/a//b:/c:ro"},
+	there := filepath.Join(tmp, "a")
+	os.MkdirAll(filepath.Join(there, "b"), 0o755)
+	t.Setenv("HOME", filepath.Join(tmp, "home"))
+	os.MkdirAll(filepath.Join(tmp, "home", ".claude"), 0o755)
+	r, _ := plugin.NewRunner("docker", M{"type": "docker", "image": "img:1", "mounts": []any{"~/.claude/:/root/.claude", there + "//b:/c:ro"},
 		"args": []any{"--network", "bridge"}})
 	if r.LocalTranscripts() {
 		t.Fatal("docker transcripts are remote by default")
@@ -273,9 +289,9 @@ func TestDockerAndWrapperRunnerArgv(t *testing.T) {
 		t.Fatal(err)
 	}
 	eq(t, argv, []string{"docker", "run", "--rm", "-i", "-v", "/ws:/ws", "-w", "/ws", "-v", cfg + ":" + cfg,
-		"-v", util.Home() + "/.claude:/root/.claude", "-v", "/a/b:/c:ro", "-e", "A", "-e", "B", "--network", "bridge", "img:1",
+		"-v", util.Home() + "/.claude:/root/.claude", "-v", there + "/b:/c:ro", "-e", "A", "-e", "B", "--network", "bridge", "img:1",
 		"claude", "-p"}, "docker argv")
-	eq(t, r.Describe(), M{"type": "docker", "image": "img:1", "mounts": []any{"~/.claude/:/root/.claude", "/a//b:/c:ro"},
+	eq(t, r.Describe(), M{"type": "docker", "image": "img:1", "mounts": []any{"~/.claude/:/root/.claude", there + "//b:/c:ro"},
 		"args": []any{"--network", "bridge"}}, "describe")
 	noImage, _ := plugin.NewRunner("docker", nil)
 	if _, err := noImage.Wrap([]string{"x"}, ctx, nil); err == nil {
@@ -440,6 +456,39 @@ func TestHTTPCheckProxyPolicy(t *testing.T) {
 	failed := runCheck(t, "http", M{"url": "http://127.0.0.1:1/", "timeout": int64(2)}, &plugin.Ctx{EnvironmentProfile: M{}})
 	if failed["passed"] != false || !strings.HasPrefix(util.S(failed["detail"]), "request failed: URLError: ") {
 		t.Fatal(failed)
+	}
+}
+
+func TestHTTPCheckNamesItsURLAsWritten(t *testing.T) {
+	ctx := &plugin.Ctx{EnvironmentProfile: M{}}
+	for _, c := range []struct{ url, value, why string }{
+		{"http://admin:${AJX_T_URL}@127.0.0.1:1/", "CANARYfirst/tail", "the url is not valid"},
+		{"http://admin:${AJX_T_URL}@127.0.0.1:1/", "CANARYfirst", "connection refused"},
+		{"http://127.0.0.1:1/?t=${AJX_T_URL}", "CANARYfirst\n", "the url is not valid"},
+		{"${AJX_T_URL}", "host.invalid/?t=CANARYfirst", "the url is not valid"},
+		{"http://${AJX_T_URL}.invalid/", "canaryfirst", ""},
+	} {
+		t.Setenv("AJX_T_URL", c.value)
+		found := runCheck(t, "http", M{"url": c.url, "timeout": int64(5)}, ctx)
+		detail := util.S(found["detail"])
+		if found["passed"] != false || strings.Contains(strings.ToLower(detail), "canary") ||
+			!strings.HasPrefix(detail, "request failed: "+c.why) || !strings.Contains(detail, "(url as written: "+c.url+")") {
+			t.Errorf("%s: %v", c.url, found)
+		}
+	}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/first" {
+			http.Redirect(w, r, "http://"+r.Host+"/second", http.StatusFound)
+			return
+		}
+		user, password, _ := r.BasicAuth()
+		w.Write([]byte(user + " sent " + password))
+	}))
+	defer server.Close()
+	t.Setenv("AJX_T_URL", "CANARY%2Fp%40ss")
+	found := runCheck(t, "http", M{"url": strings.Replace(server.URL, "http://", "http://me:${AJX_T_URL}@", 1) + "/first", "timeout": int64(5)}, ctx)
+	if found["passed"] != true || found["stdout"] != "me sent <redacted>" {
+		t.Error(found)
 	}
 }
 
