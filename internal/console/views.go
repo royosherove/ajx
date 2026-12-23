@@ -185,6 +185,9 @@ func recovery(dir, rid string, marks M, teardown any, envCleanup M) []any {
 		out = append(out, M{"stages": "release,render", "label": StageSets["release,render"], "command": command("release,render"),
 			"why": why})
 	}
+	if runner.CopiedAttempt(filepath.Join(dir, "runs", rid), readMap(filepath.Join(dir, "runs", rid, "state.json"))) != "" {
+		out = []any{} // the cleanup belongs to the folder it was copied from, and is refused here
+	}
 	if util.Get(marks, "extract", "status") == "error" {
 		out = append(out, M{"stages": "extract,measure,render", "label": StageSets["extract,measure,render"],
 			"command": command("extract,measure,render"), "confirm": analysisConfirm(rid, startedAttempts(dir)),

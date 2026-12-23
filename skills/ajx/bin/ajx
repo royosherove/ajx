@@ -1420,7 +1420,7 @@ def cmd_status(args):
         owed = _cleanup_owed(out, st) if stopped and not older_worker else ""
         elsewhere = bool(copied and owed)   # what its records name belongs to the folder it was copied from
         owed = "" if copied else owed
-        marks, bad_before = [], bad
+        marks, bad_before, said_before = [], bad, len(cleanup)
         for s in runner.STAGES:
             v = st["stages"].get(s, {}).get("status")
             if v == "running" and left:
@@ -1455,7 +1455,9 @@ def cmd_status(args):
             bad += 1
             cleanup.append(f"{d.name}: {owed}" + ("" if left else f". Run `ajx run <trial> --runs {d.name}`: it goes on "
                                                   "where it stopped, clean-up included"))  # left: its own line has the command
-        if container := render.left_container(st, d.name):
+        container = render.left_container(st, d.name)
+        elsewhere = elsewhere or bool(copied and container)
+        if container and not copied:
             cleanup.append(f"{d.name}: {container}")
         verify = read_json(d / "verify.json", {})
         verified = verify.get("outcome") or read_json(d / "run.json", {}).get("task_outcome_verified") or ""
@@ -1494,9 +1496,11 @@ def cmd_status(args):
             elsewhere = elsewhere or bool(copied)
             if not copied:
                 print(f"  {d.name}: {servers}")
-        if elsewhere and not left:
-            print(f"  {copied}")
+        if copied and (elsewhere or left):   # that line says it
+            del cleanup[said_before:]
             bad += bad == bad_before
+            if not left:
+                print(f"  {copied}")
     for line in cleanup:
         print(f"CLEANUP NOT CONFIRMED {line}")
     if cleanup and not redo and len(cleanup) == waiting:

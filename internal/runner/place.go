@@ -46,6 +46,9 @@ func madeIn(runDir string, state, sp M) string {
 	// Prepared only. The plan names the trial file; an output folder inside the trial folder came along with it.
 	plan := util.ReadMap(filepath.Join(filepath.Dir(filepath.Dir(runDir)), "matrix-plan.json"))
 	was, is := util.S(plan["trial_file"]), util.S(sp["path"])
+	if first := firstOf(runDir, state, was); first != "" {
+		return first
+	}
 	if !util.Truthy(state["paths"]) || was == "" || is == "" {
 		return ""
 	}
@@ -54,6 +57,26 @@ func madeIn(runDir string, state, sp M) string {
 		return ""
 	}
 	return resolvePath(filepath.Join(filepath.Dir(was), rel))
+}
+
+// firstOf finds the run folder that runDir was copied from beside the trial file
+// was, under any end of runDir's own path or in the default place: the one that
+// holds the same attempt (its token). "": there is none, or only this one.
+func firstOf(runDir string, state M, was string) string {
+	here, token := resolvePath(runDir), util.S(state["run_token"])
+	if was == "" || token == "" {
+		return ""
+	}
+	parts := strings.Split(here, string(filepath.Separator))
+	for i := max(len(parts)-3, 0); i > 0; i-- {
+		for _, base := range []string{"", "ajx-reports"} {
+			first := resolvePath(filepath.Join(append([]string{filepath.Dir(was), base}, parts[i:]...)...))
+			if first != here && util.S(util.ReadMap(filepath.Join(first, "state.json"))["run_token"]) == token {
+				return first
+			}
+		}
+	}
+	return ""
 }
 
 // locate compares a run folder with the one its state was made in. from is that
@@ -88,20 +111,21 @@ func MadeElsewhere(runDir string, state M) bool {
 // other folder, which may be healthy: nobody may be told to end that.
 func CopiedAttempt(runDir string, state M) string {
 	from, copied := locate(runDir, state, nil)
-	if !copied {
-		return ""
+	if !copied || util.S(util.Get(state, "place", "ino")) == "" && !lexists(from) {
+		return "" // an older ajx kept only the path: with nothing there, this folder was renamed or moved
 	}
 	here := resolvePath(runDir)
+	mine := "Its worker and what its setup made belong to that folder, so there is nothing to stop or clean up here."
 	where, next := from, "How it goes there: ajx status '"+strings.ReplaceAll(filepath.Dir(filepath.Dir(from)), "'", `'"'"'`)+"'"
 	if from == "" || resolvePath(from) == here {
 		where = "another folder that was at this path"
 	}
 	if where != from || !lexists(from) {
-		next = fmt.Sprintf("That folder is not there now. Only if this one took its place: set \"place\" to \"here\" in %s and ask again",
-			filepath.Join(here, "state.json"))
+		mine = "That folder is not there now, and its worker may still run."
+		next = fmt.Sprintf("Only if this folder took its place: set \"place\" to \"here\" in %s and ask again; status then says "+
+			"what is left", filepath.Join(here, "state.json"))
 	}
-	return fmt.Sprintf("%s is a copy: the attempt was made in %s and was not finished when it was copied. Its worker and what its setup "+
-		"made belong to that folder, so there is nothing to stop or clean up here. %s", filepath.Base(runDir), where, next)
+	return fmt.Sprintf("%s is a copy: the attempt was made in %s and was not finished when it was copied. %s %s", filepath.Base(runDir), where, mine, next)
 }
 
 // settlePlace finds out whose attempt this is, and lets the archived paths

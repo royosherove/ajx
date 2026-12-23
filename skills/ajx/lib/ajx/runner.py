@@ -662,8 +662,27 @@ _LOCK_FDS = {}  # lock path -> the open handle that carries the kernel lock
 def lock_copied(path, info):
     """The lock file came along in a copy of a folder whose run went on. Its record names that run, which is
     not at work here. Another machine can see other numbers for the same folder: its lock always counts."""
-    place = info.get("place")
-    return isinstance(place, dict) and info.get("host") == socket.gethostname() and _copy_of(place, Path(path).parent)
+    if info.get("host") != socket.gethostname():
+        return False
+    if isinstance(info.get("place"), dict):
+        return _copy_of(info["place"], Path(path).parent)
+    # The lock of an older ajx does not say its folder. An attempt here that was made in another one, where the same
+    # lock lies, does.
+    out = Path(os.path.realpath(Path(path).parent))
+    try:
+        runs = sorted((out / "runs").iterdir())
+    except OSError:
+        return False
+    for run in runs:
+        try:
+            state = read_json(run / "state.json", {})
+            made = _made_in(run, state) if isinstance(state, dict) else ""
+        except (OSError, ValueError, AttributeError, TypeError):
+            continue
+        first = Path(made).parent.parent if made else out
+        if first != out and _lock_record(first / ".lock") == info:
+            return True
+    return False
 
 
 # A second lock on the same output folder, kept outside of it. The .lock goes when someone removes the folder
@@ -1440,9 +1459,26 @@ def _made_in(run_dir, state, spec=None):
     except (OSError, ValueError):
         plan = {}
     was, here = (plan if isinstance(plan, dict) else {}).get("trial_file"), Path(os.path.realpath(run_dir))
+    if was and (first := _first_of(here, state, Path(was).parent)):
+        return first
     if not state.get("paths") or not was or not spec or not here.is_relative_to(Path(spec["path"]).parent):
         return ""
     return os.path.realpath(Path(was).parent / here.relative_to(Path(spec["path"]).parent))
+
+
+def _first_of(here, state, trial_dir):
+    """The run folder that `here` was copied from beside the trial file, under any end of its own path or in the default
+    place: the one that holds the same attempt (its token). "": there is none, or only this one."""
+    token = state.get("run_token")
+    for start in range(len(here.parts) - 3, 0, -1) if token else ():
+        for base in (trial_dir, trial_dir / "ajx-reports"):
+            first = os.path.realpath(base.joinpath(*here.parts[start:]))
+            try:
+                if first != str(here) and read_json(Path(first) / "state.json", {}).get("run_token") == token:
+                    return first
+            except (OSError, ValueError, AttributeError):
+                pass
+    return ""
 
 
 def _locate(run_dir, state, spec=None):
@@ -1466,17 +1502,20 @@ def copied_attempt(run_dir, state):
     """What to say of an unfinished attempt that came along in a copy (`cp -r`) of its folder; "": it was made here.
     Its records name the worker of the other folder, which may be healthy: nobody may be told to end that."""
     made, copied = _locate(run_dir, state)
-    if not copied:
-        return ""
+    place = state.get("place")
+    if not copied or not (isinstance(place, dict) and place.get("ino")) and not os.path.lexists(made):
+        return ""  # an older ajx kept only the path: with nothing there, this folder was renamed or moved
     here, where = os.path.realpath(run_dir), made
+    mine = "Its worker and what its setup made belong to that folder, so there is nothing to stop or clean up here."
     next_ = "How it goes there: ajx status '" + str(Path(made).parent.parent).replace("'", "'\"'\"'") + "'"
     if not made or os.path.realpath(made) == here:
         where = "another folder that was at this path"
     if where != made or not os.path.lexists(made):
-        next_ = ('That folder is not there now. Only if this one took its place: set "place" to "here" in '
-                 f"{os.path.join(here, 'state.json')} and ask again")
-    return (f"{Path(run_dir).name} is a copy: the attempt was made in {where} and was not finished when it was copied. Its worker and "
-            f"what its setup made belong to that folder, so there is nothing to stop or clean up here. {next_}")
+        mine = "That folder is not there now, and its worker may still run."
+        next_ = ('Only if this folder took its place: set "place" to "here" in '
+                 f"{os.path.join(here, 'state.json')} and ask again; status then says what is left")
+    return (f"{Path(run_dir).name} is a copy: the attempt was made in {where} and was not finished when it was copied. "
+            f"{mine} {next_}")
 
 
 class Run(held_sign_in.Holder):

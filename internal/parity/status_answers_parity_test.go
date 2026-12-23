@@ -65,6 +65,48 @@ func TestParityStatusAlwaysAnswers(t *testing.T) {
 				t.Errorf("%s: the copy says %q\n%s", impl, words, res.stdout)
 			}
 		}
+		// An older ajx kept neither the folder's place in the state nor in the lock. A renamed folder is no copy.
+		delete(state, "place")
+		host, _ := os.Hostname()
+		started, _ := util.ProcessStart(os.Getpid())
+		live := util.M{"host": host, "pid": os.Getpid(), "started": started, "at": "2020-01-01T00:00:00.000Z"}
+		for _, dir := range []string{first, second} {
+			for name, data := range map[string]util.M{"runs/a-r1/state.json": state, ".lock": live} {
+				if err := util.WriteJSON(filepath.Join(dir, "out", name), data); err != nil {
+					t.Fatal(err)
+				}
+			}
+		}
+		if res := runCLI(t, impl, base, "status", out); strings.Contains(res.stdout, "is a copy") || strings.Contains(res.stdout, "abandoned") {
+			t.Errorf("%s: the older ajx still runs it\n%s", impl, res.stdout)
+		}
+		if res := runCLI(t, impl, base, "status", filepath.Join(second, "out")); !strings.Contains(res.stdout, "a-r1 is a copy") {
+			t.Errorf("%s: a copy of an older ajx's folder\n%s", impl, res.stdout)
+		}
+		// An older Python ajx kept no launch record either: only the attempt's token tells the copy.
+		bare := util.Copy(state)
+		bare["execute"] = util.M{"stop_reason": "running"}
+		if err := util.WriteJSON(filepath.Join(second, "out", "runs", "a-r1", "state.json"), bare); err != nil {
+			t.Fatal(err)
+		}
+		if res := runCLI(t, impl, base, "status", filepath.Join(second, "out")); !strings.Contains(res.stdout, "a-r1 is a copy") {
+			t.Errorf("%s: a copy of an older Python ajx's folder\n%s", impl, res.stdout)
+		}
+		os.Remove(lock)
+		renamed := filepath.Join(base, "renamed")
+		if err := os.Rename(first, renamed); err != nil {
+			t.Fatal(err)
+		}
+		if res := runCLI(t, impl, base, "status", filepath.Join(renamed, "out")); !strings.Contains(res.stdout, "a-r1 was abandoned during execute") {
+			t.Errorf("%s: a renamed folder of an older ajx\n%s", impl, res.stdout)
+		}
+		if err := os.Rename(renamed, first); err != nil {
+			t.Fatal(err)
+		}
+		state["place"] = util.M{"run_dir": filepath.Dir(file), "dev": "0", "ino": "1"}
+		if err := util.WriteJSON(filepath.Join(second, "out", "runs", "a-r1", "state.json"), state); err != nil {
+			t.Fatal(err)
+		}
 		if err := os.RemoveAll(first); err != nil {
 			t.Fatal(err)
 		}

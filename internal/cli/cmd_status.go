@@ -340,7 +340,9 @@ func readRun(d string) (runRow, []string, error) {
 			cleanup = []string{filepath.Base(d) + ": " + older}
 		}
 	}
-	if left := render.LeftContainer(row.state, filepath.Base(d)); left != "" {
+	if left := render.LeftContainer(row.state, filepath.Base(d)); left != "" && copied != "" {
+		elsewhere = true
+	} else if left != "" {
 		row.redo = false // one advice: this line has the command
 		cleanup = append(cleanup, filepath.Base(d)+": "+left)
 	}
@@ -350,7 +352,7 @@ func readRun(d string) (runRow, []string, error) {
 	if copied != "" {
 		row.redo = false
 		if elsewhere || row.left != nil || row.servers != "" { // one line says it, instead of advice that is refused here
-			row.bad, row.servers, row.note = true, "", ""
+			row.bad, row.servers, row.note, cleanup = true, "", "", nil
 			if row.left == nil {
 				row.note = copied
 			}

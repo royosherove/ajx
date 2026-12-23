@@ -1070,6 +1070,8 @@ def _recovery(run_dir, marks, teardown, env_cleanup):
         out.append({"stages": "release,render", "label": STAGE_SETS["release,render"], "command": command("release,render"),
                     "why": f"Container {name} was not confirmed removed and may still run." if name
                     else "The worker's environment was not confirmed removed."})
+    if runner.copied_attempt(run_dir, _run_state(run_dir)):
+        out = []   # the cleanup belongs to the folder it was copied from, and is refused here
     if (marks.get("extract") or {}).get("status") == "error":
         # the attempts the matrix report reads: run folders with a state file
         attempts = sum(1 for d in run_dir.parent.iterdir() if (d / "state.json").is_file())
