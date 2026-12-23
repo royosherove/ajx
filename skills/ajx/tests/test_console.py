@@ -590,13 +590,60 @@ class ServerTest(ServerCase):
         self.assertEqual(self.request("/api/state", token=False)[0], 403)
         self.assertEqual(self.request("/api/state", headers={"Host": f"attacker.example:{self.info['port']}"})[0], 403)
         self.assertEqual(self.state()["trial"]["id"], "console-demo")
-        status, headers, _ = self.request("/api/session", {})
-        cookie = headers["Set-Cookie"].split(";")[0]
+        _, headers, _ = self.request("/api/session", {})
         self.assertIn("SameSite=Lax", headers["Set-Cookie"])
-        # A link opened from the page carries the cookie; an action never counts on it.
-        self.assertEqual(self.request("/api/state", token=False, headers={"Cookie": cookie})[0], 200)
-        self.assertEqual(self.request("/api/message", {"text": "hi"}, token=False, headers={"Cookie": cookie})[0], 403)
+        self.assertIn("HttpOnly", headers["Set-Cookie"])
         self.assertEqual(self.request("/api/message", {"text": "hi"})[0], 200)
+
+    def test_the_cookie_opens_files_and_nothing_else(self):
+        """A browser sends the console's cookie to every server on 127.0.0.1 that the person visits, so
+        whoever reads it there must not be able to act with it."""
+        key = self.info["token"]
+        status, headers, body = self.request("/api/session", {})
+        self.assertEqual((status, key.encode() in body), (200, False))
+        cookie = headers["Set-Cookie"].split(";")[0]
+        name, _, value = cookie.partition("=")
+        self.assertEqual(name, f"ajx_console_{self.info['port']}")
+        self.assertTrue(value and value != key, "the cookie must hold a value of its own")
+        report = self.out() / "runs" / "demo-r1" / "report.html"
+        report.parent.mkdir(parents=True)
+        report.write_text("<p>report</p>")
+        self.assertEqual(self.request("/files/runs/demo-r1/report.html", token=False, headers={"Cookie": cookie})[::2],
+                         (200, b"<p>report</p>"))
+        before = self.trial.read_bytes()
+        for hdrs in ({"Cookie": cookie}, {"X-AJX-Token": value}, {"Cookie": cookie, "X-AJX-Token": value}):
+            for path in ("session", "ticket", "check", "start", "stop", "again", "restart", "shutdown", "stages", "report",
+                         "export", "plan/preview", "plan/save", "prompt", "settings", "trial-text", "fresh-output",
+                         "add-attempt", "message"):
+                status, _, _ = self.request("/api/" + path, {"ticket": value, "text": "x"}, token=False, headers=hdrs)
+                self.assertEqual(status, 403, path)
+            for path in ("ping", "state", "trial-text"):
+                self.assertEqual(self.request("/api/" + path, token=False, headers=hdrs)[0], 403, path)
+        self.assertEqual(self.trial.read_bytes(), before)
+        # A file that holds the key (server.json when the output folder is the trial's own, or a copy of
+        # it in a workspace) must not hand it to one who has only the cookie.
+        write_json(report.with_name("copy.json"), {"token": key})
+        self.assertEqual(self.request("/files/runs/demo-r1/copy.json", token=False, headers={"Cookie": cookie})[0], 404)
+
+    def test_a_one_time_link_opens_the_page_once(self):
+        key = self.info["token"]
+        link = console._browser_link(self.info)
+        ticket = link.partition("/#ticket=")[2]
+        self.assertTrue(ticket and key not in link, "the browser's link must carry a ticket and not the key")
+        self.assertEqual(self.request("/api/state", token=False, headers={"X-AJX-Token": ticket})[0], 403)
+        status, headers, raw = self.request("/api/session", {"ticket": ticket}, token=False)
+        self.assertEqual((status, json.loads(raw)["token"] == key, bool(headers["Set-Cookie"])), (200, True, True))
+        status, _, raw = self.request("/api/session", {"ticket": ticket}, token=False)
+        self.assertEqual((status, key.encode() in raw), (403, False))
+        # A tab that has the key already stays in, whatever its link says.
+        self.assertEqual(self.request("/api/session", {"ticket": ticket})[0], 200)
+        old = self.app.new_ticket()
+        self.app.tickets[old] = time.monotonic() - 1
+        self.assertEqual(self.request("/api/session", {"ticket": old}, token=False)[0], 403)
+        for bad in (None, "", 1, [], {}, "x"):
+            self.assertEqual(self.request("/api/session", {"ticket": bad}, token=False)[0], 403, bad)
+        # An older console knows no tickets: no link, rather than one with the key.
+        self.assertIsNone(console._browser_link({**self.info, "token": "not-its-key"}))
 
     def test_files_are_served_only_from_the_output_folder(self):
         report = self.out() / "runs" / "demo-r1" / "report.html"
@@ -938,6 +985,32 @@ class CliTest(DemoCase):
         with mock.patch.object(cli.consolemod, "open_console", fake), contextlib.redirect_stdout(io.StringIO()):
             self.assertEqual(cli.main(["console", str(self.trial), "--no-open"]), 0)
         self.assertEqual(calls[0][1]["open_browser"], False)
+
+    def test_the_browsers_command_line_holds_no_key(self):
+        """Other users of the machine can read it."""
+        opened = []
+        with mock.patch.object(console.webbrowser, "open", opened.append):
+            info = console.open_console(self.trial)
+            try:
+                again = console.open_console(self.trial)
+            finally:
+                console.stop_console(self.trial)
+        self.assertEqual(again["url"], info["url"])   # the printed link stays the same and works by hand
+        self.assertTrue(info["url"].endswith("/#token=" + info["token"]))
+        self.assertEqual(len(set(opened)), 2)
+        for link in opened:
+            self.assertTrue("/#ticket=" in link and info["token"] not in link, "the browser got the key")
+
+    def test_an_older_console_is_not_opened_with_its_key(self):
+        cli, out, opened = _cli(), io.StringIO(), []
+        info = {"url": "http://127.0.0.1:1/#token=k", "pid": 1, "port": 1, "token": "k"}
+        with mock.patch.object(console, "server_info", return_value=info), \
+             mock.patch.object(console, "list_consoles", return_value=[]), \
+             mock.patch.object(console.webbrowser, "open", opened.append), contextlib.redirect_stdout(out):
+            self.assertEqual(cli.main(["console", str(self.trial)]), 0)
+        self.assertEqual(opened, [])
+        self.assertIn("Not opened in the browser: ", out.getvalue())
+        self.assertIn("Open the link above yourself", out.getvalue())
 
     def test_open_reuses_the_background_server_and_stop_ends_it(self):
         first = console.open_console(self.trial, open_browser=False)

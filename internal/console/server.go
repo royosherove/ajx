@@ -38,9 +38,14 @@ import (
 // ---------------------------------------------------------------- server
 
 type app struct {
-	trial, token string
-	idle         time.Duration
-	port         int
+	trial string
+	token string // the key: everything the page can do, sent in a header by the page itself
+	view  string // the cookie's value: opens files, never acts (see viewing)
+	idle  time.Duration
+	port  int
+
+	ticketMu sync.Mutex
+	tickets  map[string]time.Time // one-time tickets that no page has used yet, and when each ends
 
 	childMu  sync.Mutex
 	children map[int]*exec.Cmd
@@ -115,6 +120,7 @@ func (a *app) background(fn func() error) {
 }
 
 const needKey = "this page needs the link printed by `ajx console` (it carries a key)"
+const spentTicket = "this link works once, for two minutes; it was used already or is too old. Run `ajx console open <trial>` for a new one"
 
 type response struct {
 	status int
@@ -188,8 +194,15 @@ func (a *app) dispatch(r *http.Request) (resp response) {
 	if method == "POST" && path == "/api/session" {
 		return a.session(r)
 	}
-	if !a.authorized(r, method) {
-		return jsonResponse(403, M{"error": needKey}, nil)
+	if !same(r.Header.Get("X-AJX-Token"), a.token) {
+		if !a.viewing(r, method, path) {
+			return jsonResponse(403, M{"error": needKey}, nil)
+		}
+		defer func() { // a file can hold the key (server.json, a copy of it): the cookie must not lead to it
+			if bytes.Contains(resp.body, []byte(a.token)) {
+				resp = notFound()
+			}
+		}()
 	}
 	if method == "GET" && strings.HasPrefix(path, "/files/") {
 		return a.file(path[len("/files/"):])
@@ -249,6 +262,8 @@ func (a *app) route(method, path string, body M, raw []byte) (int, any, error) {
 		return 0, nil, nil
 	}
 	switch path {
+	case "/api/ticket":
+		return 200, M{"ok": true, "ticket": a.newTicket()}, nil
 	case "/api/check":
 		if a.checking.Load() {
 			return 0, nil, Conflict("a readiness check is already running")
@@ -462,20 +477,51 @@ func (a *app) cookie(r *http.Request) string {
 
 func same(a, b string) bool { return subtle.ConstantTimeCompare([]byte(a), []byte(b)) == 1 }
 
-func (a *app) authorized(r *http.Request, method string) bool {
-	if same(r.Header.Get("X-AJX-Token"), a.token) {
-		return true
-	}
-	// Opened links (reports, logs) carry the session cookie; actions always need the header.
-	return method == "GET" && same(a.cookie(r), a.token)
+// viewing: a link opened from the page (a report, a log, a worker's file), in a
+// tab that has only the cookie. A browser sends the cookie to every other server
+// on 127.0.0.1 too, so its value opens these files and nothing else.
+func (a *app) viewing(r *http.Request, method, path string) bool {
+	file := strings.HasPrefix(path, "/files/") || strings.HasPrefix(path, "/logs/") || strings.HasPrefix(path, "/workspace/")
+	return method == "GET" && file && same(a.cookie(r), a.view)
 }
 
+// newTicket is what the browser gets on its command line, where other users of
+// the machine can read it: worth the key once, for two minutes.
+func (a *app) newTicket() string {
+	ticket := newToken()
+	a.ticketMu.Lock()
+	defer a.ticketMu.Unlock()
+	a.tickets[ticket] = time.Now().Add(2 * time.Minute)
+	return ticket
+}
+
+func (a *app) useTicket(ticket string) bool {
+	a.ticketMu.Lock()
+	defer a.ticketMu.Unlock()
+	ends, ok := a.tickets[ticket]
+	delete(a.tickets, ticket)
+	return ok && time.Now().Before(ends)
+}
+
+// session lets a page in that has the key or a ticket. A ticket's page gets the
+// key in the answer.
 func (a *app) session(r *http.Request) response {
-	if !same(r.Header.Get("X-AJX-Token"), a.token) {
+	body, _, err := readBody(r)
+	if err != nil {
+		return errorResponse(err)
+	}
+	answer := M{"ok": true}
+	ticket, _ := body["ticket"].(string)
+	if a.useTicket(ticket) {
+		answer["token"] = a.token
+	} else if !same(r.Header.Get("X-AJX-Token"), a.token) {
+		if ticket != "" {
+			return jsonResponse(403, M{"error": spentTicket}, nil)
+		}
 		return jsonResponse(403, M{"error": needKey}, nil)
 	}
-	cookie := fmt.Sprintf("ajx_console_%d=%s; HttpOnly; SameSite=Lax; Path=/", a.port, a.token)
-	return jsonResponse(200, M{"ok": true}, map[string]string{"Set-Cookie": cookie})
+	cookie := fmt.Sprintf("ajx_console_%d=%s; HttpOnly; SameSite=Lax; Path=/", a.port, a.view)
+	return jsonResponse(200, answer, map[string]string{"Set-Cookie": cookie})
 }
 
 func readBody(r *http.Request) (M, []byte, error) {
@@ -611,15 +657,22 @@ func ping(info M, timeout time.Duration) bool {
 // pingIdentity asks the server on info's port, with info's session key, who it
 // is: its answer ({ok, pid, trial}), or nil when no console accepts that key.
 func pingIdentity(info M, timeout time.Duration) M {
+	return askServer(info, "GET", "/api/ping", nil, timeout)
+}
+
+// askServer sends one request with info's session key to the server on info's
+// port: its answer, or nil when it did not say ok.
+func askServer(info M, method, path string, body io.Reader, timeout time.Duration) M {
 	port, ok := intOf(info["port"])
 	if !ok || port == 0 {
 		return nil
 	}
-	req, err := http.NewRequest("GET", fmt.Sprintf("http://127.0.0.1:%d/api/ping", port), nil)
+	req, err := http.NewRequest(method, fmt.Sprintf("http://127.0.0.1:%d%s", port, path), body)
 	if err != nil {
 		return nil
 	}
 	req.Header.Set("X-AJX-Token", pstr(info["token"]))
+	req.Header.Set("Content-Type", "application/json")
 	client := &http.Client{Timeout: timeout, Transport: &http.Transport{Proxy: nil, DisableKeepAlives: true}}
 	res, err := client.Do(req)
 	if err != nil {
@@ -698,7 +751,7 @@ func newServer(trial string, port int, idle time.Duration, foreground bool) (*se
 	if err != nil {
 		return nil, err
 	}
-	a := &app{trial: trial, token: newToken(), idle: idle, children: map[int]*exec.Cmd{}}
+	a := &app{trial: trial, token: newToken(), view: newToken(), idle: idle, tickets: map[string]time.Time{}, children: map[int]*exec.Cmd{}}
 	a.touch()
 	a.port = ln.Addr().(*net.TCPAddr).Port
 	srv := &http.Server{Handler: a, ReadHeaderTimeout: 30 * time.Second}
@@ -749,7 +802,22 @@ func (s *server) finish() {
 	record(s.app.trial, "console", "console_stopped", nil)
 }
 
-func openBrowser(link string) {
+func ticketLink(port any, ticket string) string {
+	return fmt.Sprintf("http://127.0.0.1:%v/#ticket=%s", port, ticket)
+}
+
+// browserLink is a link for the browser's command line, with a one-time ticket
+// in place of the key; "" when the console on info's port gives none (an older ajx).
+func browserLink(info M) string {
+	ticket := util.S(askServer(info, "POST", "/api/ticket", strings.NewReader("{}"), 5*time.Second)["ticket"])
+	if ticket == "" {
+		return ""
+	}
+	return ticketLink(info["port"], ticket)
+}
+
+// openBrowser is a variable for the tests.
+var openBrowser = func(link string) {
 	var cmd *exec.Cmd
 	switch runtime.GOOS {
 	case "darwin":
@@ -817,7 +885,7 @@ func Serve(trial string, o ServeOpts) error {
 		fmt.Println(link)
 	}
 	if o.OpenBrowser {
-		openBrowser(link)
+		openBrowser(ticketLink(s.app.port, s.app.newTicket()))
 	}
 	err = s.serve()
 	s.finish()
@@ -872,7 +940,8 @@ func ForegroundArgv(trial string, port int, openBrowser bool) []string {
 
 // OpenConsole reuses this trial's console or starts one in the background
 // (`ajx console serve <trial> --port N`, detached); returns its server info,
-// with "started": true when it was started now. A console that serves the trial
+// with "started": true when it was started now and "not_opened": true when it
+// gave no link that is safe on the browser's command line. A console that serves the trial
 // but cannot be reached (server.json is gone or it does not answer) is stopped
 // first, so a trial never gets a second one.
 func OpenConsole(trial string, o OpenOpts) (M, error) {
@@ -947,7 +1016,11 @@ func OpenConsole(trial string, o OpenOpts) (M, error) {
 		}
 	}
 	if o.OpenBrowser {
-		openBrowser(util.S(info["url"]))
+		if link := browserLink(info); link != "" {
+			openBrowser(link)
+		} else {
+			info["not_opened"] = true
+		}
 	}
 	return info, nil
 }
