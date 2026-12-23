@@ -217,7 +217,7 @@ func doctorCases() []doctorCase {
 		}
 		return bins
 	}
-	codex := with("codex", codexIn)
+	codex, signedOut := with("codex", codexIn), with("codex", codexOut)
 	bedrock := []string{"CLAUDE_CODE_USE_BEDROCK=1"}
 	plainSetup := "[[setup]]\nrun = \"true\"\n"
 	setup := plainSetup + "signs_in = [\"mine\", \"task\", \"saved\"]\n"
@@ -326,14 +326,14 @@ func doctorCases() []doctorCase {
 			"\n[[cells]]\nid = \"same\"\nharness = \"claude-code\"\nmodel = \"m2\"\nauth = \"mine\"\nenvironment = \"here\"\n" +
 			"\n[[cells]]\nid = \"other\"\nharness = \"claude-code\"\nauth = \"mine\"\nenvironment = \"here\"\nenv = { OTHER = \"1\" }\n",
 			bins: ok, want: "READY", says: "tool mk: ok\n"},
-		{check: "saved sign-in", way: "setup may write it", cells: codexCells, task: setup, bins: codex, want: "NOT FULLY CHECKED", code: 4,
+		{check: "saved sign-in", way: "setup may write it", cells: codexCells, task: setup, bins: signedOut, want: "NOT FULLY CHECKED", code: 4,
 			says: "WARNING NOT CHECKED cx: saved sign-in. It failed here (no codex login found at "},
-		{check: "saved sign-in", way: "setup may write the reporter's", cells: codexCells, task: setup, bins: codex, want: "NOT FULLY CHECKED", code: 4,
+		{check: "saved sign-in", way: "setup may write the reporter's", cells: codexCells, task: setup, bins: signedOut, want: "NOT FULLY CHECKED", code: 4,
 			says: "WARNING NOT CHECKED reporter: saved sign-in. It failed here (no codex login found at "},
-		{check: "saved sign-in", way: "missing, no step", cells: codexCells, bins: codex, want: "NOT READY", code: 1,
+		{check: "saved sign-in", way: "missing, no step", cells: codexCells, bins: signedOut, want: "NOT READY", code: 1,
 			says: "PROBLEMS: ['no codex login found at "},
 		{check: "saved sign-in", way: "a clean cell copies it before setup", cells: strings.Replace(codexCells, "\"user\"", "\"clean\"", 1), task: setup,
-			bins: codex, want: "NOT READY", code: 1, says: "PROBLEMS: ['no codex login found at "},
+			bins: signedOut, want: "NOT READY", code: 1, says: "PROBLEMS: ['no codex login found at "},
 		{check: "plain cell", way: "setup may sign in", cells: claudeCells, task: taskWho + setup, bins: with("model-who", standInSilent),
 			want: "NOT FULLY CHECKED", code: 4, says: "WARNING NOT CHECKED cc: model sign-in. It failed here (exit 3), but a run first does a [[setup]] that makes this sign-in"},
 		{check: "plain cell", way: "task identity fails, a preflight signs in", cells: claudeCells, task: taskWho + preflight + "signs_in = \"task\"\n",
@@ -357,6 +357,8 @@ func doctorCases() []doctorCase {
 			want: "NOT READY", code: 1, says: "FAILED model sign-in: not signed in, says `codex login status`. Sign in with `codex login`\n"},
 		{check: "own sign-in", way: "codex is signed in", cells: ownCells("codex", "copied"), bins: codex, want: "READY",
 			says: "harness auth identity (model credentials): signed in, says `codex login status`\n", ends: "accepts the sign-in of claude-code, codex (no model was called)"},
+		{check: "own sign-in", way: "codex is signed in at another place", cells: strings.Replace(codexCells, "harness = \"codex\"\nauth = \"saved\"\n\n", "harness = \"claude-code\"\n\n", 1),
+			bins: codex, want: "READY", says: "harness auth identity (model credentials): signed in, says `codex login status`\n"},
 		{check: "own sign-in", way: "codex with a provider of the person's own", cells: ownCells("codex", "inherit") + "config = \"user\"\n", bins: with("codex", codexOut),
 			want: "NOT FULLY CHECKED", code: 4, says: "WARNING NOT CHECKED w: model sign-in. not signed in, says `codex login status`; a model provider"},
 		{check: "own sign-in", way: "kiro is signed out", cells: ownCells("kiro-cli", "kiro-login"), bins: with("kiro-cli", codexOut), want: "NOT READY", code: 1,
@@ -414,7 +416,7 @@ func doctorCases() []doctorCase {
 			bins: with("task-who", standInSilent), want: "NOT READY", code: 1, says: "task identity (worker tool shell, ", hint: "task"},
 		{check: "plain step", way: "the reporter's sign-in fails", cells: reporterOnlyCells, task: plainSetup, bins: with("model-who", standInSilent),
 			want: "NOT READY", code: 1, says: "PROBLEMS: ['model identity check failed: exit 3']", hint: "mine"},
-		{check: "plain step", way: "the saved sign-in is missing", cells: codexCells, task: plainSetup, bins: codex, want: "NOT READY", code: 1,
+		{check: "plain step", way: "the saved sign-in is missing", cells: codexCells, task: plainSetup, bins: signedOut, want: "NOT READY", code: 1,
 			says: "PROBLEMS: ['no codex login found at ", hint: "saved"},
 		{check: "plain step", way: "a step makes another sign-in", cells: claudeCells, task: plainSetup + "signs_in = \"task\"\n",
 			bins: with("model-who", standInSilent), want: "NOT READY", code: 1, says: "FAILED model identity check: exit 3\n", hint: "mine"},
@@ -429,9 +431,9 @@ func doctorCases() []doctorCase {
 		{check: "plain step", way: "the step names one sign-in, and another failed too", cells: claudeCells, task: taskWho + plainSetup + "signs_in = \"mine\"\n",
 			bins: with("task-who", standInSilent), want: "NOT READY", code: 1, says: "task identity (worker tool shell, ", hint: "mine\", \"task"},
 		{check: "plain step", way: "a clean cell shares the profile", cells: strings.Replace(codexCells, "config = \"user\"", "config = \"user\"\n[[cells]]\nid = \"clean\"\nharness = \"codex\"\nauth = \"saved\"", 1),
-			task: plainSetup, bins: codex, want: "NOT READY", code: 1, says: "PROBLEMS: ['no codex login found at "},
+			task: plainSetup, bins: signedOut, want: "NOT READY", code: 1, says: "PROBLEMS: ['no codex login found at "},
 		{check: "plain step", way: "the saved sign-in of a worker elsewhere is not looked for here", cells: "[runner]\nprefix = [\"env\"]\ntype = \"wrapper\"\n" +
-			strings.Replace(codexCells, "harness = \"codex\"\nauth = \"saved\"\n\n[auth", "harness = \"claude-code\"\n\n[auth", 1), task: plainSetup, bins: codex,
+			strings.Replace(codexCells, "harness = \"codex\"\nauth = \"saved\"\n\n[auth", "harness = \"claude-code\"\n\n[auth", 1), task: plainSetup, bins: signedOut,
 			want: "NOT FULLY CHECKED", code: 4, says: "WARNING NOT CHECKED cx: saved sign-in where the worker runs. Not on this machine (no codex login"},
 		{check: "plain step", way: "the sign-in of a worker elsewhere is not asked here", cells: "[runner]\nprefix = [\"env\"]\ntype = \"wrapper\"\n" +
 			strings.Replace(claudeCells, "auth = \"mine\"\n", "", 1), task: plainSetup, bins: with("model-who", standInSilent),

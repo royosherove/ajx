@@ -870,6 +870,9 @@ def _doctor_cells(spec, tmp, skipped=None, unchecked=None, failed_sign_ins=None,
             if rn.name != "docker" and state == sign_in.GIVEN:  # a prefix may leave the variables behind
                 state, text = sign_in.OPEN, ""
         elif not offline:
+            if probs and envcheck.only_the_saved_sign_in_is_missing(auth) and not unsigned and sign_in.sign_in_of(
+                    harness, auth, False, eff, agent, run)[0] == sign_in.GIVEN:
+                probs = []  # it runs with the person's own configuration, which has a sign-in in another place
             auth_probe, (state, text) = _ask_sign_in(
                 harness, auth, clean, eff, agent, not probs, run,
                 lambda: once(("auth", auth.profile, auth.harness, sig(ask_env)), lambda: envcheck.probe_auth_identity(auth, ask_env)))

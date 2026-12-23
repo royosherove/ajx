@@ -1103,6 +1103,9 @@ func doctorCells(sp util.M, tmp string, r *report, offline bool) (bool, error) {
 				ask.identityEnv, asked = savedSignInEnv(auth, eff)
 			}
 			asksCopy = unsigned && !asked
+			if len(probs) > 0 && onlySavedSignInMissing(auth) && !unsigned && builtin.SignInOf(harness, auth, false, eff, agentPath, run).State == builtin.SignInGiven {
+				probs = nil // it runs with the person's own configuration, which has a sign-in in another place
+			}
 			authProbe, signIn = ask.ask(len(probs) == 0)
 			r.prove(id, harness.Name(), signIn)
 		}
