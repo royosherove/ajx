@@ -30,8 +30,8 @@ func signInRootsOf(sp M) (roots []string) {
 	return roots
 }
 
-// takenAlong: folder lies in the output folder or in a git repository.
-func takenAlong(folder, output string) bool {
+// TakenAlong: folder lies in the output folder or in a git repository.
+func TakenAlong(folder, output string) bool {
 	out, outErr := os.Stat(output)
 	for at := folder; ; at = filepath.Dir(at) {
 		if here, err := os.Stat(at); at == output || err == nil && outErr == nil && os.SameFile(here, out) {
@@ -51,7 +51,7 @@ func takenAlong(folder, output string) bool {
 func SignInRoot(sp M) (string, error) {
 	roots := signInRootsOf(sp)
 	for _, root := range roots {
-		if !takenAlong(root, S(Get(sp, "trial", "output_dir"))) && syscall.Access(root, 2|1) == nil {
+		if !TakenAlong(root, S(Get(sp, "trial", "output_dir"))) && syscall.Access(root, 2|1) == nil {
 			return root, nil
 		}
 	}
@@ -181,14 +181,19 @@ func LeftReporterFolders(sp M, scratch string) (left []*ReporterFolder) {
 	return left
 }
 
-// Remove ends the folder of a call that is over, but for KeepOriginal.
+// Remove ends the folder of a call that is over, after the runner took out what
+// can be the person's own sign-in (runner.settleSignIns).
 func (f *ReporterFolder) Remove() {
 	defer f.lock.Close()
-	if kept, unread := KeepOriginal(f.Path); unread {
-		TellSignIn("ajx could not look into all of " + f.Path + ", the folder of a report call, so it left it there.")
-	} else if !kept {
-		_ = os.RemoveAll(f.Path)
-	}
+	_ = filepath.WalkDir(f.Path, func(path string, d fs.DirEntry, _ error) error {
+		if d != nil && d.IsDir() {
+			if info, err := d.Info(); err == nil {
+				opened(path, info)
+			}
+		}
+		return nil
+	})
+	_ = os.RemoveAll(f.Path)
 	_ = os.Remove(f.pointer)
 }
 
@@ -202,60 +207,11 @@ func readNote(path string) string {
 	return string(text)
 }
 
-// holdsOriginal: without dir the person's own sign-in or its folder would be
-// gone, under whatever name an agent moved it there. A further name of a file
-// that is still elsewhere does not count. unread: a part cannot be looked at.
-func holdsOriginal(dir string) (own, unread bool) {
-	names := map[uint64]uint64{}
-	_ = filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
-		var info os.FileInfo
-		if err == nil {
-			info, err = d.Info()
-		}
-		switch {
-		case errors.Is(err, fs.ErrNotExist):
-			return nil
-		case err != nil:
-			unread = true
-		case info.IsDir() && OriginalFolder(info):
-			own = true
-		case info.IsDir():
-			opened(path, info)
-		case originalFile(info):
-			if st, ok := info.Sys().(*syscall.Stat_t); ok {
-				names[uint64(st.Ino)]++
-				own = names[uint64(st.Ino)] >= uint64(st.Nlink)
-			} else {
-				own = true
-			}
-		}
-		if own {
-			return fs.SkipAll
-		}
-		return nil
-	})
-	return own, unread
-}
-
-// KeepOriginal looks for the person's own sign-in in a folder of ajx that is
-// about to go. When an agent moved it there, the folder gets another name, which
-// no later clean-up takes for ajx's, and the person is told.
-func KeepOriginal(dir string) (kept, unread bool) {
-	if own, unread := holdsOriginal(dir); !own {
-		return false, unread
-	}
-	place := filepath.Join(filepath.Dir(dir), "kept-sign-in-"+strings.TrimPrefix(filepath.Base(dir), "ajx-reporter-"))
-	if os.Rename(dir, place) != nil {
-		place = dir
-	}
-	TellSignIn("An agent moved your own sign-in into a folder that ajx gave it. ajx did not delete it: it is in " + place +
-		". Move it back to where it was.")
-	return true, false
-}
+// Close leaves the folder for a later ajx.
+func (f *ReporterFolder) Close() { f.lock.Close() }
 
 // RemoveLeft ends a folder that a killed ajx left, after its copies are gone.
-// ajx cannot tell any more whether the person's own file was moved there: it
-// takes away empty folders only.
+// It takes away empty folders only: what else is there is not known to ajx.
 func (f *ReporterFolder) RemoveLeft() {
 	defer f.lock.Close()
 	var folders []string

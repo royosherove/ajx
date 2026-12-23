@@ -483,6 +483,14 @@ func (r *Run) stagePrepare() error {
 		r.State["environment_contract_sha256"] = r.ContractSHA256
 	}
 	r.State["paths"] = paths
+	files := []any{}
+	marks := util.SignInMarks()
+	for _, file := range util.NotedSignIns(r.Spec) {
+		if inPlace(file, nil, marks) {
+			files = append(files, file)
+		}
+	}
+	r.State["sign_in_files"] = files // where, never what: a later ajx can tell whether one is gone
 	owned := []any{}
 	r.State["owned_paths"] = owned
 	if err := r.save(); err != nil {
@@ -1535,6 +1543,16 @@ func (r *Run) purgeCredentials(again bool) error {
 	paths, archived := r.paths(), r.archived()
 	confirmed := (r.EnvironmentProfile == nil || !util.Truthy(r.State["environment"]) || cleanupConfirmed(r.State)) &&
 		!util.WorkerMayRun(r.State)
+	r.noteRenewal(r.liveRoot("config_dir"))
+	if confirmed {
+		if err := r.settleSignIns(false); err != nil {
+			return runtimeErr("%s", err)
+		}
+	} else if r.signInMissing() {
+		util.TellSignIn(fmt.Sprintf("Your Codex sign-in is not in its place any more, and the agent of %s may still run. ajx deletes no "+
+			"sign-in in its folders before that is settled: look in %s and %s.", r.RunID, r.liveRoot("config_dir"), r.liveRoot("workspace")))
+		return nil
+	}
 	type rootRec struct {
 		path string
 		dir  *pinnedDir
@@ -1566,9 +1584,6 @@ func (r *Run) purgeCredentials(again bool) error {
 		}
 		roots[key] = rootRec{root, dir}
 	}
-	if cfg, ok := roots["config_dir"]; ok {
-		r.noteRenewal(cfg.path)
-	}
 	var hookErr error
 	// Hooks take filesystem paths, not fds. Never give a still-active worker
 	// the opportunity to redirect those paths during unconfirmed release.
@@ -1598,9 +1613,6 @@ func (r *Run) purgeCredentials(again bool) error {
 		if err := purgeCredentialTree(rr.dir.root); err != nil {
 			errs = append(errs, key+": "+pyTypeName(err))
 		}
-		if confirmed && util.S(archived[key]) == "" { // before the archive takes the folder into the output folder
-			util.KeepOriginal(rr.path)
-		}
 	}
 	if hookErr != nil {
 		return hookErr
@@ -1615,14 +1627,16 @@ func (r *Run) purgeCredentials(again bool) error {
 // error of ajx's own, a failed archive, or with --keep-workspace. The stages
 // remove the copy in good order; this is for all the ways past them.
 func (r *Run) leaveNoSignIn() {
-	if err := r.purgeCredentials(r.authCleaned || util.Truthy(r.State["archived"])); err != nil {
+	if err := r.purgeCredentials(r.authCleaned || util.Truthy(r.State["archived"])); err != nil && strings.Contains(err.Error(), "your own sign-in") {
+		util.TellSignIn(err.Error())
+	} else if err != nil {
 		r.Log(fmt.Sprintf("[%s] a copy of the sign-in may still be in %s; delete it there: %v", r.RunID, util.S(r.paths()["config_dir"]), err))
 	}
 	// A killed ajx left it; this run holds the lock.
 	for _, dir := range reporterFolders(r.RunDir) {
 		log := func(m string) { r.Log(fmt.Sprintf("[%s] %s", r.RunID, m)) }
 		noteReporterRenewal(r.Spec, filepath.Join(dir, "config"))
-		purgeReporterCopy(dir, log)
+		purgeOldReporterCopy(r.Spec, dir, log)
 		purgeLeftReporterFolders(r.Spec, dir, log)
 	}
 }
@@ -1646,6 +1660,11 @@ func (r *Run) liveRoot(key string) string {
 // removes the copies of the sign-in that runs and reporter calls still hold.
 func PurgeSignInsNow() {
 	util.NoteRenewalsNow()
+	if anySignInMissing() {
+		util.TellSignIn("Your Codex sign-in is not in its place any more. ajx had no time to look for it and deleted none: the next " +
+			"`ajx run` of this trial does.")
+		return
+	}
 	for _, path := range util.SignInRoots() { // resolved when they were noted: a link on the way now is not ajx's
 		if pinned, err := openDirectoryNofollow(path); err == nil {
 			_ = purgeCredentialTree(pinned.root)
@@ -1688,9 +1707,26 @@ func init() {
 func purgeLeftReporterFolders(sp M, scratch string, log func(string)) {
 	for _, left := range util.LeftReporterFolders(sp, scratch) {
 		noteReporterRenewal(sp, left.Path)
+		if err := settleReporter(sp, scratch, left.Path); err != nil {
+			util.TellSignIn(err.Error())
+			left.Close()
+			continue
+		}
 		purgeReporterCopy(left.Path, log)
 		left.RemoveLeft()
 	}
+}
+
+// purgeOldReporterCopy is for the folder of a report call in the reports, where
+// ajx made the copy up to version 1.2.3.
+func purgeOldReporterCopy(sp M, dir string, log func(string)) {
+	if st, err := os.Lstat(dir); err == nil && st.IsDir() {
+		if err := settleReporter(sp, dir, filepath.Join(dir, "config")); err != nil {
+			util.TellSignIn(err.Error())
+			return
+		}
+	}
+	purgeReporterCopy(dir, log)
 }
 
 // purgeReporterCopy: a link in its place is not ajx's folder. What it leads to
@@ -1729,7 +1765,7 @@ func purgeOldSynthesisCopy(sp M, out string, log func(string)) {
 		info, err := os.Stat(filepath.Join(dir, "config")) // the copy's own time is that of the original
 		if err == nil && time.Since(info.ModTime()) > time.Duration(limit+60)*time.Second {
 			noteReporterRenewal(sp, filepath.Join(dir, "config"))
-			purgeReporterCopy(dir, log)
+			purgeOldReporterCopy(sp, dir, log)
 		}
 	}
 }
@@ -1768,6 +1804,9 @@ func (r *Run) stageArchive() error {
 	}
 	if err := r.purgeCredentials(false); err != nil {
 		return err
+	}
+	if err := r.settleSignIns(true); err != nil { // nothing goes into the output folder before
+		return runtimeErr("%s", err)
 	}
 	var left, differs []string
 	for _, pair := range [][2]string{{"workspace", "workspace"}, {"config_dir", "harness-config"}, {"home_dir", "agent-home"}} {

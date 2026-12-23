@@ -261,10 +261,8 @@ func (r *Run) Go(ctx context.Context, stages []string, keepWorkspace bool) (stat
 			r.leaveNoSignIn()
 		} else if len(util.Map(r.State["archived"])) == 0 { // the process of the next stages would not know it
 			r.noteRenewal(r.liveRoot("config_dir"))
-			for _, key := range []string{"config_dir", "home_dir"} {
-				if dir := r.liveRoot(key); dir != "" {
-					util.KeepOriginal(dir)
-				}
+			if settleErr := r.settleSignIns(false); settleErr != nil {
+				util.TellSignIn(settleErr.Error())
 			}
 		}
 		r.signInGone()

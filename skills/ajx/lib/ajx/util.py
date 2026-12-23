@@ -19,6 +19,7 @@ import sys
 import tempfile
 import threading
 import time
+from collections import namedtuple
 from contextlib import contextmanager, suppress
 from datetime import datetime, timezone
 from pathlib import Path
@@ -699,6 +700,25 @@ class Leftover:
 # An agent can move or link them anywhere; no clean-up of ajx may remove them there. Each is kept open (its content
 # is not read): the number of a file that is gone could else be given to ajx's own copy.
 _ORIGINAL_FILES, _ORIGINAL_FOLDERS = {}, {}
+# What the person's sign-in files are known by again: identity and content. It lives in this process only: nothing of
+# it is written, logged or told.
+SignInMark = namedtuple("SignInMark", "real info sum")   # real: where its links led
+_MARKS = {}
+
+
+def sign_in_marks():
+    """The marks of the files that note_original found, by path."""
+    return dict(_MARKS)
+
+
+def read_sign_in(file):
+    """(content, stat) of a file that can be a sign-in: a regular one, not large."""
+    fd = os.open(file, os.O_RDONLY | os.O_NONBLOCK)
+    with open(fd, "rb") as source:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode) or info.st_size > 1 << 20:
+            raise OSError(errno.EINVAL, "no sign-in", str(file))
+        return source.read((1 << 20) + 1), info
 
 
 def note_original(file):
@@ -715,10 +735,25 @@ def note_original(file):
             os.close(fd)
         else:
             noted[info.st_dev, info.st_ino] = fd
+    if str(file) not in _MARKS:
+        with suppress(OSError):
+            data, info = read_sign_in(file)
+            _MARKS[str(file)] = SignInMark(real, info, hashlib.sha256(data).digest())
 
 
 def note_originals(spec):
     """Note every sign-in that a trial can copy."""
+    for file in sign_in_files(spec):
+        note_original(file)
+
+
+def noted_sign_ins(spec):
+    """The files of sign_in_files that note_originals found."""
+    return [file for file in dict.fromkeys(sign_in_files(spec)) if file in _MARKS]
+
+
+def sign_in_files(spec):
+    """Where the sign-ins that a trial can copy would lie."""
     def env(holder):
         return (holder.get("env") or {}).get("CODEX_HOME")
     homes = [str(Path.home() / ".codex"), own_codex_home()]
@@ -731,8 +766,7 @@ def note_originals(spec):
             homes.append(codex_home(*values))
         except ValueError:
             continue
-    for home in filter(None, homes):
-        note_original(Path(home) / "auth.json")
+    return [os.path.join(home, "auth.json") for home in homes if home]
 
 
 _ENV_REF = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*)\}")
@@ -804,7 +838,7 @@ def _sign_in_roots(spec):
     return roots
 
 
-def _taken_along(folder, output):
+def taken_along(folder, output):
     """folder lies in the output folder or in a git repository."""
     at = str(folder)
     while True:
@@ -825,7 +859,7 @@ def sign_in_root(spec):
     folder when that is taken along."""
     roots = _sign_in_roots(spec)
     for root in roots:
-        if not _taken_along(root, spec["trial"].get("output_dir") or "") and os.access(root, os.W_OK | os.X_OK):
+        if not taken_along(root, spec["trial"].get("output_dir") or "") and os.access(root, os.W_OK | os.X_OK):
             return Path(root)
     raise RuntimeError(f"no place for a copy of the sign-in: {', '.join(roots)} each lie in the output folder or in a git "
                        "repository, or cannot be written; set trial.workspace_root to a folder outside of both")
@@ -923,27 +957,32 @@ class ReporterFolder:
                 continue
         return found
 
-    def _close(self):
+    def close(self):
+        """Leave the folder for a later ajx."""
         if self.fd is not None:
             os.close(self.fd)
             self.fd = None
 
     def remove(self):
-        """End the folder of a call that is over, but for keep_original."""
+        """End the folder of a call that is over, after moved_sign_in took out what can be the person's own."""
         try:
-            kept = keep_original(self.path)
-            if kept is None:
-                tell_sign_in(f"ajx could not look into all of {self.path}, the folder of a report call, so it left it there.")
-            elif not kept:
-                shutil.rmtree(self.path, ignore_errors=True)
+            with suppress(OSError):
+                _opened(self.path, os.lstat(self.path))
+            for at, folders, _ in os.walk(self.path):
+                for name in folders:
+                    with suppress(OSError):
+                        info = os.lstat(os.path.join(at, name))
+                        if stat.S_ISDIR(info.st_mode):
+                            _opened(os.path.join(at, name), info)
+            shutil.rmtree(self.path, ignore_errors=True)
             with suppress(OSError):
                 self.pointer.unlink()
         finally:
-            self._close()
+            self.close()
 
     def remove_left(self):
-        """End a folder that a killed ajx left, after its copies are gone. ajx cannot tell any more whether the
-        person's own file was moved there: it takes away empty folders only."""
+        """End a folder that a killed ajx left, after its copies are gone. It takes away empty folders only:
+        what else is there is not known to ajx."""
         try:
             for at, _, _ in os.walk(self.path, topdown=False):
                 with suppress(OSError):
@@ -952,7 +991,7 @@ class ReporterFolder:
                 with suppress(OSError):
                     self.pointer.unlink()
         finally:
-            self._close()
+            self.close()
 
 
 def _opened(folder, info):
@@ -960,49 +999,6 @@ def _opened(folder, info):
     if info.st_mode & 0o700 != 0o700:
         with suppress(OSError):
             os.chmod(folder, 0o700)
-
-
-def _holds_original(folder):
-    """Without folder the person's own sign-in or its folder would be gone, under whatever name an agent moved it
-    there. A further name of a file that is still elsewhere does not count. None when a part cannot be looked at."""
-    names = {}
-
-    def own(path):
-        info = os.lstat(path)
-        if stat.S_ISDIR(info.st_mode):
-            _opened(path, info)
-            return original_folder(info)
-        key = info.st_dev, info.st_ino
-        if key in _ORIGINAL_FILES:
-            names[key] = names.get(key, 0) + 1
-        return names.get(key, 0) >= info.st_nlink
-
-    def fail(exc):
-        raise exc
-    try:
-        return own(folder) or any(own(os.path.join(at, name)) for at, folders, files in os.walk(folder, onerror=fail)
-                                  for name in folders + files)
-    except FileNotFoundError:
-        return False
-    except OSError:
-        return None
-
-
-def keep_original(folder):
-    """Look for the person's own sign-in in a folder of ajx that is about to go. When an agent moved it there, the
-    folder gets another name, which no later clean-up takes for ajx's, and the person is told. None: ajx cannot tell."""
-    folder = Path(folder)
-    found = _holds_original(folder)
-    if not found:
-        return found
-    kept = folder.with_name("kept-sign-in-" + folder.name.removeprefix("ajx-reporter-"))
-    try:
-        folder.rename(kept)
-    except OSError:
-        kept = folder
-    tell_sign_in(f"An agent moved your own sign-in into a folder that ajx gave it. ajx did not delete it: it is in {kept}. "
-                 "Move it back to where it was.")
-    return True
 
 
 def tell_sign_in(note):

@@ -1,6 +1,7 @@
 package util
 
 import (
+	"crypto/sha256"
 	"io"
 	"os"
 	"path/filepath"
@@ -15,11 +16,28 @@ import (
 var originals struct {
 	mu             sync.Mutex
 	files, folders []original
+	marks          []SignInMark
 }
 
 type original struct {
 	info os.FileInfo
 	held *os.File
+}
+
+// SignInMark knows the person's sign-in file again, by identity or by content.
+// It lives in this process only: nothing of it is written, logged or told.
+type SignInMark struct {
+	File string
+	Real string // where its links led
+	Info os.FileInfo
+	Sum  [32]byte
+}
+
+// SignInMarks are the marks of the files that NoteOriginal found.
+func SignInMarks() []SignInMark {
+	originals.mu.Lock()
+	defer originals.mu.Unlock()
+	return append([]SignInMark{}, originals.marks...)
 }
 
 // NoteOriginal notes a sign-in file, and its folder as named and where its
@@ -44,10 +62,59 @@ func NoteOriginal(file string) {
 		note(&originals.folders, filepath.Dir(real), true)
 	}
 	note(&originals.folders, filepath.Dir(file), true)
+	for _, mark := range originals.marks {
+		if mark.File == file {
+			return
+		}
+	}
+	real, err := filepath.EvalSymlinks(file)
+	if err != nil {
+		return
+	}
+	if data, info, err := ReadSignIn(file); err == nil {
+		originals.marks = append(originals.marks, SignInMark{file, real, info, sha256.Sum256(data)})
+	}
+}
+
+// ReadSignIn reads a file that can be a sign-in: a regular one, not large.
+func ReadSignIn(file string) (data []byte, info os.FileInfo, err error) {
+	f, err := os.OpenFile(file, os.O_RDONLY|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		return nil, nil, err
+	}
+	defer f.Close()
+	if info, err = f.Stat(); err != nil {
+		return nil, nil, err
+	}
+	if !info.Mode().IsRegular() || info.Size() > 1<<20 {
+		return nil, nil, os.ErrInvalid
+	}
+	data, err = io.ReadAll(io.LimitReader(f, 1<<20+1))
+	return data, info, err
 }
 
 // NoteOriginals notes every sign-in that a trial can copy.
 func NoteOriginals(sp M) {
+	for _, file := range SignInFiles(sp) {
+		NoteOriginal(file)
+	}
+}
+
+// NotedSignIns are the files of SignInFiles that NoteOriginals found.
+func NotedSignIns(sp M) (noted []string) {
+	marks := SignInMarks()
+	for _, file := range SignInFiles(sp) {
+		for _, mark := range marks {
+			if mark.File == file && !Contains(noted, file) {
+				noted = append(noted, file)
+			}
+		}
+	}
+	return noted
+}
+
+// SignInFiles are where the sign-ins that a trial can copy would lie.
+func SignInFiles(sp M) (files []string) {
 	homes := []string{filepath.Join(Home(), ".codex"), OwnCodexHome()}
 	named := func(codexHome, env any) {
 		if home, err := CodexHome(codexHome, env); err == nil && home != "" {
@@ -63,8 +130,9 @@ func NoteOriginals(sp M) {
 		named(nil, Get(cell, "env", "CODEX_HOME"))
 	}
 	for _, home := range homes {
-		NoteOriginal(filepath.Join(home, "auth.json"))
+		files = append(files, filepath.Join(home, "auth.json"))
 	}
+	return files
 }
 
 func among(list []original, info os.FileInfo) bool {
@@ -90,13 +158,6 @@ func OriginalsLastName(info os.FileInfo) bool {
 	defer originals.mu.Unlock()
 	st, ok := info.Sys().(*syscall.Stat_t)
 	return among(originals.files, info) && (!ok || uint64(st.Nlink) < 2)
-}
-
-// originalFile: the person's own sign-in, under any name.
-func originalFile(info os.FileInfo) bool {
-	originals.mu.Lock()
-	defer originals.mu.Unlock()
-	return among(originals.files, info)
 }
 
 // CopySignIn makes dst a new file with the contents, mode and time of src. What

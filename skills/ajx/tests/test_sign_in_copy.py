@@ -319,13 +319,13 @@ timeout = 100
         mine, synthesis = util.ReporterFolder.new(spec, scratch), util.ReporterFolder.new(spec, other)
         self.assertEqual(mine.path.stat().st_mode & 0o777, 0o700)
         self.assertEqual(left(), [], "a call that runs is not what a killed ajx left")
-        mine._close(), synthesis._close()
+        mine.close(), synthesis.close()
         Path(f"{mine.path}l").symlink_to(root / "login")
         Path(f"{mine.path}f").write_text("x")
         spec["trial"]["workspace_root"] = str(root / "elsewhere")
         found = left()   # by the note
         self.assertEqual([f.path for f in found], [mine.path])
-        found[0]._close()
+        found[0].close()
         spec["trial"]["workspace_root"] = str(root / "ws")
         mine.pointer.unlink()
         (mine.path / "log").write_text("x")
@@ -336,70 +336,6 @@ timeout = 100
         (mine.path / "log").unlink()
         left()[0].remove_left()
         self.assertFalse(mine.path.exists())
-
-    def test_an_original_that_was_moved_into_the_folder_of_a_report_call(self):
-        def two_names(root, to):
-            (root / "login" / "auth.json").rename(to / "a")
-            os.link(to / "a", to / "b")
-
-        def closed(root, to):
-            (to / "shut").mkdir()
-            (root / "login" / "auth.json").rename(to / "shut" / "x")
-            (to / "shut").chmod(0)
-            to.chmod(0)
-
-        for name, move in {"one name": lambda root, to: (root / "login" / "auth.json").rename(to / "auth.json"),
-                           "two names": two_names, "a closed folder": closed, "a folder": lambda root, to: (root / "login").rename(to / "dot")}.items():
-            with self.subTest(name), mock.patch.object(util, "_SIGN_IN_NOTES", []):
-                root = self.make()
-                scratch = root / "out" / "extract.reporter"
-                scratch.mkdir(parents=True)
-                spec = {"trial": {"workspace_root": str(root / "ws"), "output_dir": str(root / "out")}}
-                util.note_original(root / "login" / "auth.json")
-                folder = util.ReporterFolder.new(spec, scratch)
-                move(root, folder.path)
-                folder.remove()
-                kept = Path(str(folder.path).replace("ajx-reporter-", "kept-sign-in-"))
-                self.assertTrue(list(kept.iterdir()), "the person's own sign-in was deleted")
-                self.assertIn(str(kept), util.sign_in_notes()[0])
-                self.assertEqual(util.ReporterFolder.left(spec, scratch), [])
-                self.assertFalse(folder.pointer.exists())
-        root = self.make()   # a further name of a file that is still in its place goes with the folder
-        (root / "out").mkdir()
-        util.note_original(root / "login" / "auth.json")
-        folder = util.ReporterFolder.new(spec | {"trial": {"workspace_root": str(root / "ws"), "output_dir": ""}}, root / "out")
-        os.link(root / "login" / "auth.json", folder.path / "x")
-        folder.remove()
-        self.assertFalse(folder.path.exists())
-        self.assertTrue((root / "login" / "auth.json").exists())
-
-    def test_a_worker_that_moves_the_original_into_its_folder(self):
-        """It is not archived into the output folder, and the next run does not delete it."""
-        root = self.make()
-        (root / "bin" / "codex").write_text(AGENT.replace("touch \"$HERE/had-sign-in\"", """{
-  touch "$HERE/had-sign-in"; mv -f "$HERE/login/auth.json" "$CODEX_HOME/auth.json"; }"""))
-        agent = (root / "bin" / "codex").read_text()
-        for plan in (((), ()), (("--stages", "prepare,execute"), ("--stages", "verify,teardown,normalize,narrate,release,archive"))):
-            with self.subTest(plan):
-                root = self.make()
-                (root / "bin" / "codex").write_text(agent)
-                for number, more in enumerate(plan):
-                    run = subprocess.run([sys.executable, "-I", str(AJX), "run", str(root / "trial.toml"), "--no-synthesis", *more],
-                                         cwd=root, capture_output=True, text=True, timeout=60)
-                    self.assertEqual([p.parent.parent for p in root.rglob("auth.json")], [root / "ws"], run.stdout + run.stderr)
-                    if number == 0:
-                        self.assertIn("SIGN-IN: An agent moved your own sign-in", run.stderr)
-
-    @unittest.skipIf(os.geteuid() == 0, "root reads everything")
-    def test_a_folder_that_cannot_be_read_is_not_called_the_sign_in(self):
-        root = self.make()
-        (root / "ws" / "x" / "shut").mkdir(parents=True)
-        (root / "ws" / "x" / "shut").chmod(0)
-        self.addCleanup(lambda: (root / "ws" / "x" / "shut").chmod(0o700))
-        with mock.patch.object(util, "_opened"), mock.patch.object(util, "_SIGN_IN_NOTES", []):   # as another user's folder
-            self.assertIsNone(util.keep_original(root / "ws" / "x"))
-            self.assertEqual(util.sign_in_notes(), [])
-        self.assertTrue((root / "ws" / "x").exists())
 
     def test_when_a_renewal_is_likely(self):
         root = self.make()

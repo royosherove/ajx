@@ -425,8 +425,17 @@ output folder and outside any git repository, so that neither an upload of the r
 takes it: in a private folder under `trial.workspace_root`, or, when that lies in one of the two, under
 `/tmp`, `TMPDIR` or `/var/tmp`. If none of them will do, the run says so and stops. The copy is removed
 when the attempt or the call ends. After a hard kill (`kill -9`) it stays there until the next `ajx run`
-of the same trial. If an agent moved your own sign-in into that folder, AJX keeps it, and a `SIGN-IN:` line
-at the end of the command says where. Versions up to 1.2.3 made the copy of a report call inside the output folder: if you
+of the same trial.
+
+An agent that runs on your machine can also move or copy your own Codex sign-in. AJX looks for it in the
+folders it gave the agent before it archives or removes them, by the file itself, by its content and by what a
+Codex sign-in looks like. If yours is no longer in its place, AJX puts what it finds into a folder
+`kept-sign-in-...` beside the workspaces, never into the reports, and a `SIGN-IN:` line at the end of the
+command gives the `mv` that puts it back. If yours is in its place, what it finds is a copy: it is
+left out of the reports, and a line of the run names it. A file that your starting files hold too is a sample and stays.
+AJX does not find a sign-in that an agent packed, encoded, committed to a repository or wrote elsewhere.
+
+Versions up to 1.2.3 made the copy of a report call inside the output folder: if you
 committed or uploaded that folder while a run was at work, or after a hard kill, look for an `auth.json`
 in it, and sign out and in again if there is one.
 

@@ -10,10 +10,10 @@ import os
 import re
 from pathlib import Path
 
-from . import plugins
+from . import moved_sign_in, plugins
 from .envcheck import stages_sign_in
 from .evidence import both_ends
-from .util import SKILL_ROOT, ReporterFolder, note_originals, note_renewal, read_json, write_json
+from .util import SKILL_ROOT, ReporterFolder, note_originals, note_renewal, read_json, tell_sign_in, write_json
 
 PROMPTS = SKILL_ROOT / "prompts"
 SCHEMAS = SKILL_ROOT / "schemas"
@@ -50,6 +50,7 @@ def _reporter_ctx(spec, run_dir, stage):
     config, private = str(scratch / "config"), None
     if stages_sign_in(auth):
         if os.listdir(config):  # what a killed ajx up to version 1.2.3 left there; the next run looks again
+            moved_sign_in.settle_reporter(spec, scratch, config)
             with contextlib.suppress(Exception):
                 auth.cleanup({"spec": spec, "cell": cell, "config_dir": config})
         from .runner import purge_left_reporter_folders
@@ -85,12 +86,19 @@ def _reporter_call(spec, run_dir, stage, prompt, schema=None):
         ctx["auth"].prepare(ctx)
         result = harness.report(ctx, prompt, schema)
     finally:
-        if os.path.realpath(ctx["config_dir"]) == place:  # else the agent put a link on the way: not ajx's folder
+        own = os.path.realpath(ctx["config_dir"]) == place  # else the agent put a link on the way: not ajx's folder
+        try:
+            if own:
+                note_renewal(ctx["auth"], place)  # the command says it when it ends
+            moved_sign_in.settle_reporter(spec, ctx["workspace"], place if own else None)
+        except RuntimeError as exc:
+            tell_sign_in(str(exc))
+            own = False
+            if private:
+                private.close()
+        if own:
             try:
-                try:
-                    note_renewal(ctx["auth"], place)  # the command says it when it ends
-                finally:
-                    ctx["auth"].cleanup(ctx)
+                ctx["auth"].cleanup(ctx)
             finally:
                 if private:
                     private.remove()
