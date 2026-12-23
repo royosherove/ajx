@@ -2189,9 +2189,8 @@ func (r *Run) purgeCredentials(again bool) error {
 	if err := r.signInHeld(); err != nil {
 		return err
 	}
-	if _, noted := r.State["sign_in_places"]; noted && r.State["sign_ins_checked"] != true && !util.WorkerMayRun(r.State) {
-		r.State["sign_ins_checked"] = true // before the copy goes: a later ajx must not miss it
-		_ = r.save()                       // the copy goes also when the disk is full
+	if err := r.lookedForSignIns(); err != nil {
+		return err
 	}
 	paths, archived := r.paths(), r.archived()
 	confirmed := (r.EnvironmentProfile == nil || !util.Truthy(r.State["environment"]) || cleanupConfirmed(r.State)) &&

@@ -3,12 +3,14 @@ package util
 import (
 	"bytes"
 	"crypto/sha256"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
 	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"syscall"
@@ -282,10 +284,51 @@ func SignInContent(file string) []byte {
 	return data
 }
 
+// OpenTree lets the caller read what is theirs in the tree and was closed to
+// them too. folders are the rights that a folder needs: with 0o500 a read-only
+// one keeps its mode. It reports whether it changed something.
+func OpenTree(root string, folders os.FileMode) (changed bool) {
+	_ = filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
+		st, serr := os.Lstat(path)
+		if serr != nil || st.Mode()&os.ModeSymlink != 0 {
+			return nil
+		}
+		need, add := os.FileMode(0o400), os.FileMode(0o400)
+		if st.IsDir() {
+			need, add = folders, 0o700
+		} else if own, ok := st.Sys().(*syscall.Stat_t); !st.Mode().IsRegular() || !ok || own.Nlink > 1 {
+			return nil // one with a second name can be the person's file elsewhere
+		}
+		if st.Mode().Perm()&need != need && os.Chmod(path, st.Mode().Perm()|add) == nil {
+			changed = true
+			if err != nil && st.IsDir() { // WalkDir could not list it
+				OpenTree(path, folders)
+			}
+		}
+		return nil
+	})
+	return changed
+}
+
+// looksLikeSignIn: data has the form of a Codex sign-in.
+func looksLikeSignIn(data []byte) bool {
+	var form struct {
+		Key    any            `json:"OPENAI_API_KEY"`
+		Tokens map[string]any `json:"tokens"`
+	}
+	if json.Unmarshal(data, &form) != nil {
+		return false
+	}
+	key, _ := form.Key.(string)
+	return key != "" || len(form.Tokens) > 0
+}
+
 // CopiesIn are the files in dir with one of contents, or with what a sign-in had
 // while this process looked. It follows no link, and leaves out the sign-in in
-// its place.
-func CopiesIn(dir string, places []SignInPlace, contents ...[]byte) (copies []string) {
+// its place. unread is what it could not look into. In what an earlier look could
+// not read (before) the form of a sign-in is enough: what it held then may be
+// known no more.
+func CopiesIn(dir string, places []SignInPlace, before []string, contents ...[]byte) (copies, unread []string) {
 	signInPlaces.mu.Lock()
 	sums := maps.Clone(signInPlaces.sums)
 	signInPlaces.mu.Unlock()
@@ -300,22 +343,34 @@ func CopiesIn(dir string, places []SignInPlace, contents ...[]byte) (copies []st
 			sums[sha256.Sum256(data)] = true
 		}
 	}
-	if len(sums) == 0 {
-		return nil
+	if len(sums)+len(before) == 0 {
+		return nil, nil
 	}
+	OpenTree(dir, 0o500) // a copy that the agent closed would be missed, and then stored
 	_ = filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
-		if err != nil || !d.Type().IsRegular() {
+		if err != nil {
+			if errors.Is(err, fs.ErrPermission) {
+				unread = append(unread, path)
+			}
+			return nil
+		}
+		if !d.Type().IsRegular() {
 			return nil
 		}
 		if info, err := d.Info(); err != nil || info.Size() < 20 || info.Size() > 1<<20 {
 			return nil
 		}
-		if data, err := readSignIn(path); err == nil && sums[sha256.Sum256(data)] && !own[RealPath(path)] {
+		data, err := readSignIn(path)
+		if errors.Is(err, fs.ErrPermission) {
+			unread = append(unread, path)
+		}
+		doubtful := slices.ContainsFunc(before, func(one string) bool { return path == one || strings.HasPrefix(path, one+"/") })
+		if err == nil && (sums[sha256.Sum256(data)] || doubtful && looksLikeSignIn(data)) && !own[RealPath(path)] {
 			copies = append(copies, path)
 		}
 		return nil
 	})
-	return copies
+	return copies, unread
 }
 
 // RemoveCopies removes what CopiesIn found.

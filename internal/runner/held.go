@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 	"syscall"
+	"unicode/utf8"
 
 	"github.com/royosherove/ajx/internal/plugin"
 	"github.com/royosherove/ajx/internal/reporter"
@@ -39,6 +40,7 @@ func (r *Run) watchSignIns() error {
 	delete(r.State, "sign_in_copy_of")
 	delete(r.State, "sign_ins_gone")
 	delete(r.State, "sign_in_copies")
+	delete(r.State, "sign_in_unread")
 	return nil
 }
 
@@ -98,10 +100,26 @@ func (r *Run) takeUpSignIns() {
 
 // signInsChecked writes down at the end of a process that all is as it was.
 func (r *Run) signInsChecked() {
-	if _, noted := r.State["sign_in_places"]; noted && r.State["sign_ins_checked"] != true && !util.WorkerMayRun(r.State) && r.signInHeld() == nil {
-		r.State["sign_ins_checked"] = true
-		_ = r.save()
+	if !util.WorkerMayRun(r.State) && r.signInHeld() == nil {
+		_ = r.lookedForSignIns()
 	}
+}
+
+// lookedForSignIns is called when all is as it was, before ajx's own copy goes.
+// Only now is it known what a copy in the workspace holds: a kept workspace can be
+// archived long after the person signed in again.
+func (r *Run) lookedForSignIns() error {
+	if _, noted := r.State["sign_in_places"]; !noted || r.State["sign_ins_checked"] == true || r.done("archive") {
+		return nil
+	}
+	if _, err := r.signInCopies(util.SignInContent(filepath.Join(r.liveRoot("config_dir"), "auth.json"))); err != nil {
+		return err
+	}
+	if !util.WorkerMayRun(r.State) {
+		r.State["sign_ins_checked"] = true // before the copy goes: a later ajx must not miss it
+	}
+	_ = r.save() // the copy goes also when the disk is full
+	return nil
 }
 
 // signInHeld is an errHeld when nothing of this attempt may go.
@@ -188,8 +206,24 @@ func (r *Run) signInCopies(copied []byte) (names []string, err error) {
 	if workspace == "" || r.copied {
 		return nil, nil
 	}
-	openClosed(workspace) // a copy in a folder the worker closed would be missed, and then stored
-	copies := util.CopiesIn(workspace, places, copied)
+	before := []string{}
+	for _, name := range util.Strings(r.State["sign_in_unread"]) {
+		before = append(before, filepath.Join(workspace, name))
+	}
+	copies, unread := util.CopiesIn(workspace, places, before, copied)
+	delete(r.State, "sign_in_unread")
+	if util.S(r.State["sign_in_copy_of"]) != "" || r.Runner.Name() != "docker" && !r.inContainer() { // else no agent could reach a sign-in
+		for i, path := range unread {
+			if name, err := filepath.Rel(workspace, path); err == nil && utf8.ValidString(name) {
+				unread[i] = name
+			} else {
+				unread[i] = "." // state.json holds no broken text
+			}
+		}
+		if len(unread) > 0 {
+			r.State["sign_in_unread"] = anyList(unread)
+		}
+	}
 	for _, path := range util.Strings(r.State["sign_ins_gone"]) {
 		if len(copies) > 0 && !lexists(path) {
 			return nil, r.holdAttempt(path + " is gone, and a copy of a sign-in is in the workspace")
@@ -198,7 +232,8 @@ func (r *Run) signInCopies(copied []byte) (names []string, err error) {
 	if copyOf := util.S(r.State["sign_in_copy_of"]); len(copies) > 0 && copyOf != "" && len(copied) > 0 && util.OtherContent(copyOf, copied) {
 		return nil, r.holdAttempt(copyOf + " does not hold any more what it held, and a copy of that is in the workspace")
 	}
-	for _, name := range util.Strings(r.State["sign_in_copies"]) { // found by an archive that waited: what they hold may be known no more
+	known := util.Strings(r.State["sign_in_copies"])
+	for _, name := range known { // found by an archive that waited: what they hold may be known no more
 		if lexists(filepath.Join(workspace, name)) {
 			names = append(names, name)
 		}
@@ -208,8 +243,10 @@ func (r *Run) signInCopies(copied []byte) (names []string, err error) {
 			names = append(names, name)
 		}
 	}
-	if len(names) > 0 {
+	if slices.ContainsFunc(names, func(name string) bool { return !util.Contains(known, name) }) {
 		r.Log(fmt.Sprintf("[%s] copies of your Codex sign-in in the workspace, which stay out of the reports: %s", r.RunID, leftOutListing(names)))
+	}
+	if len(names) > 0 {
 		r.State["sign_in_copies"] = anyList(names)
 	}
 	return names, nil

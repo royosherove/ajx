@@ -685,6 +685,11 @@ func (r *Run) leaveOut(copies []string) (stays bool, err error) {
 			"workspace stays at %s until then. Run the trial again with `--runs %s --stages %s,render`",
 			strings.Join(waits, " and "), leftOutListing(names), workspace, r.RunID, strings.Join(waits, ","))
 	}
+	not := "take out what your git ignores"
+	if unread := util.Strings(r.State["sign_in_unread"]); err == nil && len(unread) > 0 {
+		not = "look for a copy of your Codex sign-in in all of it"
+		err = &fs.PathError{Op: "open", Path: filepath.Join(workspace, unread[0]), Err: fs.ErrPermission}
+	}
 	for _, name := range names {
 		if err == nil {
 			err = drop(filepath.Join(workspace, name))
@@ -700,8 +705,8 @@ func (r *Run) leaveOut(copies []string) (stays bool, err error) {
 		if errors.Is(err, os.ErrPermission) {
 			again = fmt.Sprintf(". To keep it after all: `%s`, then run the trial again with `--runs %s --stages archive,render`", r.takeBack(workspace), r.RunID)
 		}
-		r.Log(fmt.Sprintf("[%s] the workspace is not kept with the reports, because ajx could not take out what your git ignores (%s). "+
-			"It stays at %s and can hold secrets; delete it when you do not need it%s", r.RunID, why, workspace, again))
+		r.Log(fmt.Sprintf("[%s] the workspace is not kept with the reports, because ajx could not %s (%s). "+
+			"It stays at %s and can hold secrets; delete it when you do not need it%s", r.RunID, not, why, workspace, again))
 		return true, nil
 	}
 	if err != nil {
