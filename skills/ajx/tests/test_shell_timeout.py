@@ -19,10 +19,12 @@ SKILL = Path(__file__).resolve().parents[1]
 
 sys.path.insert(0, str(SKILL / "lib"))
 
-from ajx import util  # noqa: E402
+from ajx import environments, util  # noqa: E402
+from ajx.base import probe_command  # noqa: E402
 from ajx.util import run_shell  # noqa: E402
 
 NAP = "sleep 613"  # the long-lived child every shape ends in
+BASH = "/bin/bash"  # for `set -m`: dash, the /bin/sh of Debian and Ubuntu, has no job control without a terminal
 
 
 def _state(pid):
@@ -80,19 +82,19 @@ class ShellTimeoutCase(unittest.TestCase):
         path.chmod(0o755)
         return path
 
-    def _run_to_the_limit(self, command):
+    def _run_to_the_limit(self, command, shell=None):
         """The time limit has to come while the child runs. One that came before the child started says
         nothing (seen with `make` on Macs), so the command then gets a longer one."""
         for limit in (2, 10, 60):
-            res = run_shell(command, self.tmp, timeout=limit)
+            res = run_shell(command, self.tmp, timeout=limit, shell=shell)
             if not res["timed_out"] or self.pidfile.exists() and self.pidfile.read_text().strip():
                 break
         return res
 
 
 class TimeLimitLeavesNothing(ShellTimeoutCase):
-    def _timed_out_and_gone(self, command):
-        res = self._run_to_the_limit(command)
+    def _timed_out_and_gone(self, command, shell=None):
+        res = self._run_to_the_limit(command, shell)
         self.assertTrue(res["timed_out"], res)
         self.assertIsNone(res["exit_code"], res)
         pid = self._child_pid()
@@ -122,6 +124,68 @@ class TimeLimitLeavesNothing(ShellTimeoutCase):
         self.assertEqual((res["exit_code"], res["timed_out"]), (4, False))
         self.assertTrue(_alive(self._child_pid()))
 
+    def test_a_child_in_a_group_of_its_own(self):
+        self._timed_out_and_gone(f"set -m; {self.child} & wait", BASH)
+        self.pidfile.unlink()
+        self._timed_out_and_gone(f"set -m; ({self.child} &) & sleep 612", BASH)  # its parent has ended
+
+    @unittest.skipUnless(shutil.which("timeout"), "needs timeout")
+    def test_timeout_in_the_middle_of_a_script(self):
+        self._timed_out_and_gone(f"echo a; timeout 300 {self.child}; echo b")
+
+    @unittest.skipUnless(sys.platform.startswith("linux") and shutil.which("setsid"), "Linux ends these too")
+    def test_a_child_in_a_session_of_its_own_whose_parent_is_known(self):
+        self._timed_out_and_gone(f"echo a; setsid -w {self.child}; echo b")
+
+    def test_a_leftover_in_a_group_of_its_own_ends_when_it_is_stopped(self):
+        left = []
+        run_shell(f"set -m; {self.child} >/dev/null 2>&1 & while [ ! -s {self.pidfile} ]; do sleep 0.05; done",
+                  self.tmp, timeout=60, left=left, shell=BASH)
+        self.assertTrue(_alive(self._child_pid()))
+        self.assertEqual([one.stop() for one in left], [[]])
+        self.assertTrue(_gone(self._child_pid()))
+
+    def test_a_profiles_setup_command_may_leave_a_server_in_a_group_of_its_own(self):
+        start = f"set -m; {self.child} >/dev/null 2>&1 & while [ ! -s {self.pidfile} ]; do sleep 0.05; done"
+        for end, stays in (("", True), ("; sleep 30", False)):
+            res = environments._tail_process([BASH, "-c", start + end], self.tmp, 2 if end else 60, dict(os.environ))
+            self.assertEqual(res["timed_out"], not stays)
+            self.assertEqual(_alive(self._child_pid()), stays)
+            self._stop_leftover()
+            self.pidfile.unlink()
+
+    def test_a_version_command_takes_its_other_groups_along(self):
+        probe = probe_command([BASH, "-c", f"set -m; {self.child} & wait"], 2)
+        self.assertTrue(probe["timed_out"])
+        self.assertTrue(_gone(self._child_pid()))
+
+    def test_nobody_else_is_signalled(self):
+        other = subprocess.Popen(["sleep", "60"], start_new_session=True)
+        self.addCleanup(other.wait)
+        self.addCleanup(other.kill)
+        self._timed_out_and_gone(f"set -m; {self.child} & wait", BASH)
+        self.assertIsNone(other.poll())
+        for session in (-1, 0, 1, os.getsid(0)):
+            self.assertEqual(util._session_members(session, False), ({}, []))
+
+    def test_what_cannot_be_ended_is_named(self):
+        real = util._Member.send
+
+        def refuse(member, signum):
+            if member.pid == self._child_pid():
+                raise PermissionError(1, "not permitted")
+            return real(member, signum)
+        stray = []
+        with mock.patch.object(util._Member, "send", refuse):
+            run_shell(f"set -m; {self.child} & wait", self.tmp, timeout=2, stray=stray.append, shell=BASH)
+        self.assertEqual([one["pid"] for one in stray], [self._child_pid()])
+        self.assertIn("sleep", stray[0]["name"])
+        self.assertTrue(util.stray_runs(stray[0]))
+        self.assertFalse(util.stray_runs({**stray[0], "id": "1"}))
+        self._stop_leftover()
+        self.assertTrue(_gone(stray[0]["pid"]))
+        self.assertFalse(util.stray_runs(stray[0]))
+
     def test_children_that_ignore_term(self):
         self._timed_out_and_gone(f"trap '' TERM; {self.child} | cat")
 
@@ -130,8 +194,8 @@ class TimeLimitLeavesNothing(ShellTimeoutCase):
         self.assertEqual((res["stdout"], res["stderr"]), ("before\n", "oops\n"))
 
     def test_a_child_in_a_session_of_its_own_is_out_of_reach_and_does_not_hang_ajx(self):
-        # Known limit, the same in the Go CLI: such a child left the group ajx made, and ajx never
-        # signals a process outside it. ajx must still answer, without waiting for that child.
+        # Known limit, the same in the Go CLI: such a child left the session ajx made and its parent has ended, so
+        # nothing says any more whose it is, and ajx does not signal it. ajx must still answer, without waiting for that child.
         escape = self._script("escape.py", "")
         escape.write_text("import os, sys, time\nif os.fork():\n    os._exit(0)\nos.setsid()\n"
                           f"open({str(self.pidfile)!r}, 'w').write(str(os.getpid()))\ntime.sleep(613)\n")

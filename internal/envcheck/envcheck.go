@@ -567,7 +567,7 @@ func ShellEnv(ctx context.Context, shell string, env map[string]string, cwd stri
 		cmd.Stdout = &stdout
 		cmd.Stderr = io.Discard
 		cmd.WaitDelay = time.Second
-		err := cmd.Run()
+		err := util.Answered(cmd.Run())
 		timedOut := cctx.Err() != nil
 		cancel()
 		if timedOut {

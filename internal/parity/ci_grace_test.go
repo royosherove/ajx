@@ -163,7 +163,7 @@ func TestParityCleanupStaysOwed(t *testing.T) {
 						t.Fatal(err)
 					}
 					code, text := ajx(retry...)
-					if code == 0 || !strings.Contains(text, "CLEANUP NOT CONFIRMED c-r1: a teardown command failed or timed out; still owed") ||
+					if code == 0 || !strings.Contains(text, "CLEANUP NOT CONFIRMED c-r1: a teardown command failed or timed out, or a command that ajx stopped still runs; still owed") ||
 						!strings.Contains(text, "`test -e \"$HERE/fixed\"`") {
 						t.Fatalf("exit %d\n%s", code, text)
 					}
