@@ -90,6 +90,7 @@ func TestParityAnotherAttemptsServerDoesNotCount(t *testing.T) {
 	const wait = `i=0; while [ ! -s "$DIR/pids" ] && [ $i -lt 100 ]; do sleep 0.1; i=$((i+1)); done; `
 	// With an end: when the other attempt never comes to its checks, the run ends and says why.
 	const look = `i=0; while [ ! -e "$DIR/looked" ] && [ $i -lt 600 ]; do sleep 0.1; i=$((i+1)); done; `
+	// `ln -s` says who is first: two `mkdir` of Ubuntu 26.04 (uutils) at one moment can both succeed.
 	for name, c := range map[string]struct {
 		trial, worker, check string
 		first                []string // stages of a run before the plain one
@@ -98,23 +99,23 @@ func TestParityAnotherAttemptsServerDoesNotCount(t *testing.T) {
 		good                 int  // attempts that succeed, when it is not one
 		stays                bool // the server is not ajx's to end
 	}{
-		"at once by http": {"parallel = 2", `if mkdir "$DIR/first" 2>/dev/null; then echo GOOD > page.txt; python3 "$DIR/server.py" $PORT "$DIR/pids" & ` + wait +
+		"at once by http": {"parallel = 2", `if ln -s x "$DIR/first" 2>/dev/null; then echo GOOD > page.txt; python3 "$DIR/server.py" $PORT "$DIR/pids" & ` + wait +
 			look + `sleep 1; else ` + wait + `fi`,
 			"type = \"http\"\nurl = \"http://127.0.0.1:$PORT/\"\nexpect_body = \"GOOD\"", nil, "belongs to the server of attempt", false, 1, false},
-		"at once by a command": {"parallel = 2", `if mkdir "$DIR/first" 2>/dev/null; then echo GOOD > page.txt; python3 "$DIR/server.py" $PORT "$DIR/pids" & ` + wait +
+		"at once by a command": {"parallel = 2", `if ln -s x "$DIR/first" 2>/dev/null; then echo GOOD > page.txt; python3 "$DIR/server.py" $PORT "$DIR/pids" & ` + wait +
 			look + `sleep 1; else ` + wait + `fi`,
 			"run = 'curl -s http://127.0.0.1:$PORT/ | grep GOOD'", nil, "belongs to the server of attempt", false, 1, false},
-		"stage by stage": {"", `mkdir "$DIR/first" 2>/dev/null && echo GOOD > page.txt || echo BROKEN > page.txt; python3 "$DIR/server.py" $PORT "$DIR/pids" 2>/dev/null & ` + wait,
+		"stage by stage": {"", `ln -s x "$DIR/first" 2>/dev/null && echo GOOD > page.txt || echo BROKEN > page.txt; python3 "$DIR/server.py" $PORT "$DIR/pids" 2>/dev/null & ` + wait,
 			"run = 'curl -s http://localhost:$PORT/ | grep GOOD'", []string{"--stages", "prepare,execute,verify"}, "belongs to the server of attempt", false, 1, false},
-		"a detached server of a check": {"", `mkdir "$DIR/first" 2>/dev/null && echo GOOD > page.txt || echo BROKEN > page.txt`,
+		"a detached server of a check": {"", `ln -s x "$DIR/first" 2>/dev/null && echo GOOD > page.txt || echo BROKEN > page.txt`,
 			"run = 'python3 \"$DIR/server.py\" $PORT \"$DIR/pids\" detach >/dev/null 2>&1; sleep 1; curl -s http://127.0.0.1:$PORT/ | grep GOOD'", nil, "", true, 1, false},
-		"a detached server without its environment": {"", `mkdir "$DIR/first" 2>/dev/null && echo GOOD > page.txt || echo BROKEN > page.txt`,
+		"a detached server without its environment": {"", `ln -s x "$DIR/first" 2>/dev/null && echo GOOD > page.txt || echo BROKEN > page.txt`,
 			"run = 'env -i PATH=\"$PATH\" python3 \"$DIR/server.py\" $PORT \"$DIR/pids\" detach >/dev/null 2>&1; sleep 1; curl -s http://127.0.0.1:$PORT/ | grep GOOD'",
 			nil, "can be that one's", false, 2, true}, // likely, not certain: said, not judged
 		"a service that setup starts once": {"", "true", "run = 'curl -s http://127.0.0.1:$PORT/ | grep GOOD'\n[[setup]]\n" +
 			"run = '[ -s \"$DIR/pids\" ] || { echo GOOD > page.txt; python3 \"$DIR/server.py\" $PORT \"$DIR/pids\" detach >/dev/null 2>&1; sleep 1; }'",
 			nil, "", false, 2, true},
-		"an address that is only a word": {"parallel = 2", `if mkdir "$DIR/first" 2>/dev/null; then echo GOOD > page.txt; python3 "$DIR/server.py" $PORT "$DIR/pids" & ` + wait +
+		"an address that is only a word": {"parallel = 2", `if ln -s x "$DIR/first" 2>/dev/null; then echo GOOD > page.txt; python3 "$DIR/server.py" $PORT "$DIR/pids" & ` + wait +
 			look + `sleep 1; else ` + wait + `fi`,
 			"run = 'echo see http://127.0.0.1:$PORT/ | grep see'", nil, "can be that one's", false, 2, false},
 	} {
