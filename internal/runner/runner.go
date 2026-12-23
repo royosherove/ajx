@@ -169,7 +169,8 @@ func reported(out string) bool {
 		saved, isMap := state.(M)
 		register, isRegister := asks.(M)
 		if stateErr != nil || asksErr != nil || !isMap || !isRegister ||
-			util.Truthy(util.Get(saved, "narrate", "reconstruction")) || register["extraction_status"] == "ok" {
+			util.Truthy(util.Get(saved, "narrate", "reconstruction")) || register["extraction_status"] == "ok" ||
+			util.Truthy(saved["extract"]) && !util.Truthy(util.Get(saved, "extract", "is_error")) {
 			return true
 		}
 	}

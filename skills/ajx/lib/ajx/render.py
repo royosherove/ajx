@@ -17,6 +17,7 @@ except ImportError:  # no kernel file lock on this platform
     fcntl = None
 
 from . import __version__, envcheck, inputfiles, mdlite, plugins, report_ui
+from .base import auth_redactor
 from .spec import SpecError, takes
 from .util import SKILL_ROOT, now, read_json, sha256_bytes, sha256_file, skill_fingerprint, write_json
 
@@ -135,10 +136,10 @@ def profile_artifacts(run_dir):
         if (Path(run_dir) / filename).is_file()}
 
 
-def authorized_operations(cell):
+def authorized_operations(cell, auth):
     """What the worker was allowed to do, as the cell says it."""
     if cell.get("permission_args") is not None:
-        return f"tool permissions set by the cell's permission_args: {json.dumps(cell['permission_args'], ensure_ascii=False)}"
+        return f"tool permissions set by the cell's permission_args: {json.dumps(list(map(auth_redactor(auth), cell['permission_args'])), ensure_ascii=False)}"
     if cell.get("permission_mode") not in (None, "", "bypassPermissions"):
         return f"tool permissions set by the cell's permission_mode: {cell['permission_mode']}"
     return "all tool calls auto-approved in an unnamed workspace"
@@ -224,7 +225,7 @@ def write_run_json(spec, cell, rep, run_dir, state, harness, auth, runner):
         "constraints": {"human_available": spec["task"].get("human") != "unavailable",
                         "time_limit_seconds": spec["trial"]["timeout_seconds"],
                         "spending_limit": spec["trial"].get("max_budget_usd"),
-                        "authorized_operations": [authorized_operations(cell)]},
+                        "authorized_operations": [authorized_operations(cell, auth)]},
         "task_started_at": ex.get("started_at"), "task_stopped_at": ex.get("stopped_at"),
         "task_stop_reason": ex.get("stop_reason"),
         "task_outcome_declared": (tel.get("final_text") or "")[:2000] or None,

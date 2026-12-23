@@ -44,7 +44,7 @@ function components() {
   // The Plan tab's pure helpers: what the short list and the Start card say.
   const shared = "shared: { envName,";
   assert.equal(script.split(shared).length, 2, "expected the Plan module's shared helpers");
-  script = script.replace(shared, "plan: { warnLines, gloss, totalText, budgetHint, simulated, warnKind, popRoof, cleanItem, ownSetup, wdiffs }, " + shared);
+  script = script.replace(shared, "plan: { warnLines, gloss, totalText, budgetHint, simulated, warnKind, popRoof, cleanItem, ownSetup, wdiffs, unread }, " + shared);
   script += "\nglobalThis.components = { pageState: ui, mustAccept, restartPlan, restartFailed, stopWords, processCard, runStage, stageStatus, verificationBadge, verificationWarning, verifyText, modelHint, Live, Results, Coach };\n})();";
   const context = {
     Node, URLSearchParams, location: { hash: "" },
@@ -458,6 +458,8 @@ test("a setting the agent does not take is no difference between two workers", (
   assert.deepEqual(diffs("adapter", { model: "a" }, { model: "b" }), []);
   const args = { extra: { args: ["--model", "{model}"] } };
   assert.deepEqual(diffs("adapter", { model: "a", ...args }, { model: "b", ...args }), ["model"], "the cell's own args use it");
+  assert.equal(ui.Coach.plan.unread({ cli: "adapter" }, "model", H), true);
+  assert.equal(ui.Coach.plan.unread({ cli: "adapter", ...args }, "model", H), false);
   assert.deepEqual(diffs("codex", { extra: { note: 1 } }, { extra: { note: 2 } }), []);
   assert.deepEqual(diffs("plugin", { extra: { note: 1 } }, { extra: { note: 2 } }), ["extra"], "a plugin may read its own keys");
 });

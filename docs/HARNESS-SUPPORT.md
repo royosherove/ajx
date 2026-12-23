@@ -112,8 +112,9 @@ The task text is an argument for `kiro-cli`, `gemini-cli`, `cursor-agent` and
 `copilot-cli`. A text that starts with `-`, or is longer than 100,000 bytes, goes
 to them on standard input, so it is neither read as an option nor too long for
 the system. For an `[adapters.NAME]` that passes `{prompt}` as an argument, AJX
-says so before the run. Put `"--"` before `"{prompt}"` if the program takes that,
-set `prompt_via = "stdin"`, or use `{prompt_file}`.
+says so before the run. Set `prompt_via = "stdin"` and leave `{prompt}` out, or use
+`{prompt_file}`. A `"--"` before `"{prompt}"` works only when nothing follows it:
+`model_args`, `effort_args`, `clean_args` and a cell's `args` come after `execute`.
 
 The reporter stays fixed from its first result on. While every call of it
 failed, you can change `[reporter]` and make the analysis again in the same

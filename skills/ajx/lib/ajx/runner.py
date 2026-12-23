@@ -147,7 +147,9 @@ def _reported(out):
     for path in (Path(out) / "runs").glob("*/state.json"):
         try:
             state, asks = read_json(path, {}), read_json(path.parent / "asks.json", {})
-            if (state.get("narrate") or {}).get("reconstruction") or asks.get("extraction_status") == "ok":
+            done = state.get("extract")
+            if (state.get("narrate") or {}).get("reconstruction") or asks.get("extraction_status") == "ok" \
+                    or done and not done.get("is_error"):
                 return True
         except (OSError, ValueError, AttributeError):
             return True

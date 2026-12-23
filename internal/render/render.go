@@ -369,8 +369,12 @@ func harnessFacts(h plugin.Harness) (string, bool) {
 }
 
 // authorizedOperations is what the worker was allowed to do, as the cell says it.
-func authorizedOperations(cell M) string {
-	if args := cell["permission_args"]; args != nil {
+func authorizedOperations(cell M, auth plugin.Auth) string {
+	if cell["permission_args"] != nil {
+		redact, args := plugin.AuthRedactor(auth), []any{}
+		for _, a := range util.Strings(cell["permission_args"]) {
+			args = append(args, redact(a))
+		}
 		return "tool permissions set by the cell's permission_args: " + pyfmt.Dumps(args, pyfmt.DumpOpts{})
 	}
 	if mode := util.S(cell["permission_mode"]); mode != "" && mode != "bypassPermissions" {
@@ -596,7 +600,7 @@ func WriteRunJSON(sp, cellM M, rep int, runDir string, state M, h plugin.Harness
 		"constraints": M{"human_available": !pyfmt.Equal(task["human"], "unavailable"),
 			"time_limit_seconds":    pyfmt.Index(trial, "timeout_seconds"),
 			"spending_limit":        trial["max_budget_usd"],
-			"authorized_operations": []any{authorizedOperations(cellM)}},
+			"authorized_operations": []any{authorizedOperations(cellM, auth)}},
 		"task_started_at": ex["started_at"], "task_stopped_at": ex["stopped_at"],
 		"task_stop_reason":      ex["stop_reason"],
 		"task_outcome_declared": declared,

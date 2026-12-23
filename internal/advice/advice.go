@@ -157,7 +157,11 @@ var aspects = []struct {
 	{"auth", "sign-in", func(_ util.M, w *worker) string { return util.S(w.cells[0]["auth"]) }},
 	{"extra", "other settings", func(_ util.M, w *worker) string {
 		c := w.cells[0]
-		b, _ := json.Marshal([]any{c["args"], c["env"], c["runner"], c["shell_startup"], c["permission_mode"], c["permission_args"]})
+		mode := util.S(c["permission_mode"])
+		if mode == "bypassPermissions" { // what a cell without the key gets
+			mode = ""
+		}
+		b, _ := json.Marshal([]any{c["args"], c["env"], c["runner"], c["shell_startup"], mode, c["permission_args"]})
 		return string(b)
 	}},
 }
@@ -346,7 +350,10 @@ func For(sp util.M) []Item {
 	}
 
 	const oneTitle = "Comparisons change one thing at a time"
-	if len(ws) < 2 {
+	if len(ws) == 1 && effective > 1 && ignored(sp, ws[0], "model") {
+		add("one", oneTitle, edit("change one thing on the second [[cells]] entry"),
+			"The attempts start the same command: they differ only in model, which their agent does not take. Change one thing.")
+	} else if len(ws) < 2 {
 		text := "One worker: nothing to compare. Add a worker to compare."
 		if effective > 1 {
 			text = "One worker compared across models: only the model differs."

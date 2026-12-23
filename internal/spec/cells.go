@@ -241,8 +241,8 @@ func CellWarnings(sp M, plan []PlanItem) []string {
 			}
 		}
 		if kind, problem := promptArgument(sp, c); kind == "option" {
-			options.add(fmt.Sprintf(`%s; put "--" before "{prompt}" in [adapters.%s] if the program takes that, `+
-				`set prompt_via = "stdin", or use {prompt_file}`, problem, name), id)
+			options.add(fmt.Sprintf(`%s; give it the text another way in [adapters.%s]: prompt_via = "stdin" without {prompt}, `+
+				`or {prompt_file}`, problem, name), id)
 		}
 		command := workerCommand(sp, c)
 		if byCommand[command] == nil {

@@ -586,7 +586,10 @@ def said_takes(harness):
 def takes(spec, cell, key, harness=None):
     """Whether the worker's command depends on this cell key (model, effort, permission_mode, permission_args).
     True also where ajx cannot tell: an agent added by a plugin."""
-    known = said_takes(harness or harness_for(spec, cell["harness"]))
+    try:
+        known = said_takes(harness or harness_for(spec, cell["harness"]))
+    except KeyError:   # a saved run whose plugin is gone
+        return True
     return known is None or key in known or any("{" + key + "}" in a for a in cell.get("args") or []
                                                 if cell.get("harness") in (spec.get("adapters") or {}))
 
@@ -670,8 +673,8 @@ def cell_warnings(spec, plan):
         out.append(f"{key!r} in {named(ids)} is not a cell key that ajx knows, so it has no effect"
                    + (f"; did you mean {near!r}?" if near else ""))
     for (name, problem), ids in options.items():
-        out.append(f'{named(ids)}: {problem}; put "--" before "{{prompt}}" in [adapters.{name}] if the program takes '
-                   'that, set prompt_via = "stdin", or use {prompt_file}')
+        out.append(f'{named(ids)}: {problem}; give it the text another way in [adapters.{name}]: prompt_via = "stdin" without '
+                   "{prompt}, or {prompt_file}")
     for group in same.values():
         if len(group) > 1:
             keys = [k for k in ("model", "effort", "config") if len({str(c.get(k) or "") for c in group}) > 1]
