@@ -65,6 +65,7 @@ func SignInRoot(sp M) (string, error) {
 type ReporterFolder struct {
 	Path    string
 	Folders []string // the FolderMarks of the call
+	Number  string   // the FolderID that this one was made with
 	pointer string   // a file in the call's own folder that says where this one is
 	lock    *os.File
 }
@@ -100,7 +101,7 @@ func NewReporterFolder(sp M, scratch string) (*ReporterFolder, error) {
 		}
 	}
 	f.pointer = filepath.Join(scratch, filepath.Base(dir)+pointerEnd)
-	if err := os.WriteFile(f.pointer, []byte(strings.Join(append([]string{dir}, FolderMarks()...), "\x00")), 0o600); err != nil {
+	if err := os.WriteFile(f.pointer, []byte(strings.Join(append([]string{dir, f.Number + " " + dir}, FolderMarks()...), "\x00")), 0o600); err != nil {
 		f.Remove()
 		return nil, err
 	}
@@ -126,11 +127,11 @@ func lockReporterFolder(dir string, fresh bool) *ReporterFolder {
 	case err == nil:
 		held, err := lock.Stat()
 		if now, gone := os.Lstat(dir); err == nil && gone == nil && os.SameFile(held, now) {
-			return &ReporterFolder{Path: dir, lock: lock}
+			return &ReporterFolder{Path: dir, Number: FolderID(held), lock: lock}
 		}
 	// shortcut: a disk without such locks (some network disks): a folder is left when it is a day old.
 	case !errors.Is(err, syscall.EWOULDBLOCK) && (fresh || time.Since(info.ModTime()) > 24*time.Hour):
-		return &ReporterFolder{Path: dir, lock: lock}
+		return &ReporterFolder{Path: dir, Number: FolderID(info), lock: lock}
 	}
 	lock.Close()
 	return nil
@@ -176,7 +177,14 @@ func LeftReporterFolders(sp M, scratch string) (left []*ReporterFolder) {
 	}
 	for _, dir := range SortedKeys(pointers) {
 		if f := lockReporterFolder(dir, false); f != nil {
-			f.pointer, f.Folders = pointers[dir], folders[dir]
+			f.pointer = pointers[dir]
+			for _, mark := range folders[dir] {
+				if number, place, _ := strings.Cut(mark, " "); place == dir {
+					f.Number = number
+				} else {
+					f.Folders = append(f.Folders, mark)
+				}
+			}
 			left = append(left, f)
 		}
 	}
@@ -243,6 +251,15 @@ func TellSignIn(note string) {
 	defer signInTold.mu.Unlock()
 	if !Contains(signInTold.notes, note) {
 		signInTold.notes = append(signInTold.notes, note)
+	}
+}
+
+// TellSignInFirst is TellSignIn for what must be done before the other notes.
+func TellSignInFirst(note string) {
+	signInTold.mu.Lock()
+	defer signInTold.mu.Unlock()
+	if !Contains(signInTold.notes, note) {
+		signInTold.notes = append([]string{note}, signInTold.notes...)
 	}
 }
 

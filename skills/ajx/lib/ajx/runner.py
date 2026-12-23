@@ -658,7 +658,7 @@ def purge_left_reporter_folders(spec, scratch, log=lambda line: None):
     """Remove the private folders that a killed ajx left of the report call whose own folder is scratch."""
     for left in util.ReporterFolder.left(spec, scratch):
         try:
-            moved_sign_in.settle_reporter(spec, scratch, left.path, left.folders)
+            moved_sign_in.settle_reporter(spec, scratch, left.path, left.number, left.folders)
         except RuntimeError as exc:
             util.tell_sign_in(str(exc))
             left.close()
@@ -1157,11 +1157,12 @@ class Run:
         self.state["paths"] = paths
         self._watch_sign_ins(fresh=True)
         self.made_in, self.copied = "", False  # a new attempt, made here
-        self.state["owned_paths"] = []
+        self.state["owned_paths"], self.state["folder_numbers"] = [], {}   # an agent can put another folder in the place of one
         self.save()
-        for p in paths.values():
+        for key, p in paths.items():
             Path(p).mkdir(mode=0o700, parents=True, exist_ok=False)
             self.state["owned_paths"].append(p)
+            self.state["folder_numbers"][key] = util.folder_id(os.lstat(p))
             self.save()
         # A retry after a failed prepare (say, a preflight) must not reuse the first attempt's archive:
         # ctx() prefers archived paths (this worker would land inside the report dir), and a done
@@ -1840,9 +1841,11 @@ class Run:
     def _sign_in_trees(self):
         """The folders of this attempt that an agent wrote to."""
         source = str(self.auth.sign_in_source()) if hasattr(self.auth, "sign_in_source") else ""
-        archived = self.state.get("archived") or {}
+        archived, numbers = self.state.get("archived") or {}, self.state.get("folder_numbers") or {}
         return [moved_sign_in.Tree(archived.get(key) or self._live_root(key), home=source if key == "config_dir" else "",
-                                   fixture=str(self.spec["task"].get("fixture_dir") or "") if key == "workspace" else "")
+                                   fixture=str(self.spec["task"].get("fixture_dir") or "") if key == "workspace" else "",
+                                   # a move to another disk gives another number
+                                   number=numbers.get(key, "") if archived.get(key) in (None, "", self._live_root(key)) else "")
                 for key in ("config_dir", "home_dir", "workspace", "cache_dir")
                 # what is not archived belongs to the folder that this one is a copy of
                 if self._live_root(key) and (archived.get(key) or not self.copied)]
@@ -1854,8 +1857,12 @@ class Run:
             return
         self._prepared = True
         # Where, never what: a later ajx can tell whether one is gone.
-        self.state["sign_in_files"] = [file for file in util.noted_sign_ins(self.spec) if moved_sign_in.sound(file)]
-        self.state["sign_in_folders"] = [mark for mark in util.folder_marks() if not util.moved_folders([mark])]   # else an earlier attempt settles it
+        files, folders = [], []
+        if not fresh:   # what is gone since an earlier process of this attempt stays known
+            files, folders = list(self.state.get("sign_in_files") or []), list(self.state.get("sign_in_folders") or [])
+        files += [file for file in util.noted_sign_ins(self.spec) if moved_sign_in.there(file)]
+        folders += [mark for mark in util.folder_marks() if not util.moved_folders([mark])]   # else an earlier attempt settles it
+        self.state["sign_in_files"], self.state["sign_in_folders"] = list(dict.fromkeys(files)), list(dict.fromkeys(folders))
         self.state["sign_ins_settled"] = False
 
     def _sign_in_watch(self):
@@ -1865,16 +1872,20 @@ class Run:
         return moved_sign_in.Watch(list(dict.fromkeys(util.noted_sign_ins(self.spec) + ([str(source())] if source else []))))
 
     def _settle_sign_ins(self, everything=False):
+        if self.done("archive"):
+            return   # it was settled before, or it is the report of an older ajx
         moved_sign_in.settle(self.spec, self._sign_in_watch(), self._sign_in_trees(), everything,
                              lambda line: self.log(f"[{self.run_id}] SIGN-IN: {line}"))
 
     def _sign_ins_settled(self):
-        """Write down that nothing of the person's is left in the folders of this attempt, once no agent of it runs."""
+        """Write down that everything of the person's is in its place or put aside, once no agent of this attempt runs. As
+        long as it is not, a later ajx takes nothing for granted."""
         if self.state.get("sign_ins_settled", True) is not True and not util.worker_may_run(self.state):
             with suppress(OSError, RuntimeError):
                 self._settle_sign_ins()
-                self.state["sign_ins_settled"] = True
-                self.save()
+                if self._sign_in_watch().accounted(self._sign_in_trees()):
+                    self.state["sign_ins_settled"] = True
+                    self.save()
 
     def _note_renewal(self, config_dir):
         """Say it at once when Codex renewed the sign-in in the worker's copy."""

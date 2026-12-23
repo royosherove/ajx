@@ -214,6 +214,109 @@ class MovedSignInTest(unittest.TestCase):
         self.settle()
         self.assertEqual((self.left(), self.kept()), (["package.json"], []))
 
+    def test_a_link_left_where_the_folder_was(self):
+        import subprocess
+        for killed in (False, True):
+            with self.subTest(killed=killed):
+                self.setUp()
+                self.file.parent.rename(self.work / "dot")
+                self.file.parent.symlink_to(self.work / "dot")
+                if killed:
+                    folders = self.folders
+                    self.forget()
+                    self.folders = folders
+                self.settle(everything=False)
+                self.assertEqual(self.kept(), ["codex/auth.json", "codex/config.toml"])
+                command = util.sign_in_notes()[0].split("To put it back: ")[1]
+                subprocess.run(["/bin/sh", "-c", command], check=True, stdin=subprocess.DEVNULL)
+                self.assertEqual((self.file.read_text(), self.file.parent.is_symlink()), (OWN, False))
+
+    def test_a_folder_that_came_from_another_disk(self):
+        """It has another number there: it is known by its looks, also at the top when it replaced a folder of ajx."""
+        import shutil
+        for name, to, less in (("top", self.root / "ws" / "config", ()), ("no names", self.work / "dot", ("history.jsonl", "config.toml")),
+                               ("no sign-in", self.work / "dot", ("auth.json",))):
+            with self.subTest(name):
+                self.setUp()
+                to = self.root / to.relative_to(to.parents[1] if to.parent.name == "ws" else to.parents[2])
+                (self.root / "own" / "history.jsonl").write_text("mine")
+                (self.root / "own" / "notes").write_text("mine")
+                for gone in less:
+                    (self.root / "own" / gone).unlink()
+                number = util.folder_id(os.stat(self.root / "ws" / "config"))
+                shutil.rmtree(to, ignore_errors=True)
+                os.mkdir(self.root / "ws" / "other")   # the number of the folder that is gone is not given again
+                shutil.copytree(self.root / "own", to)
+                shutil.rmtree(self.root / "own")
+                trees = [moved_sign_in.Tree(str(self.root / "ws" / "config"), home=str(self.file), number=number), moved_sign_in.Tree(str(self.work))]
+                moved_sign_in.settle(self.spec, moved_sign_in.Watch([str(self.file)], self.folders, True), trees)
+                self.assertIn("codex/notes", self.kept())
+                self.assertIn("looks like it", util.sign_in_notes()[0])
+
+    def test_a_file_with_a_key_and_nothing_else(self):
+        """Codex wrote it so once. Files of a product look so too, and stay as long as the person's own is another."""
+        key = '{"OPENAI_API_KEY": "MADE-UP"}'
+        (self.work / "product.json").write_text(key)
+        self.forget()
+        self.settle()
+        self.assertEqual((self.kept(), self.left()), ([], ["product.json"]))
+        for killed in (False, True):
+            with self.subTest(killed=killed):
+                self.setUp()
+                self.file.write_text(key)
+                util._MARKS.clear()
+                util.note_original(str(self.file))
+                self.file.rename(self.work / "a")
+                if killed:
+                    self.forget()
+                self.settle()
+                self.assertEqual((self.kept(), self.left()), (["auth.json"], []))
+        self.setUp()   # it is in its place, and a sample must not go over it
+        self.file.write_text(key)
+        (self.work / "s").write_text(OWN)
+        self.forget()
+        self.settle()
+        self.assertNotIn("put it back", util.sign_in_notes()[0])
+
+    def test_folders_of_git(self):
+        objects = self.work / ".git" / "objects"
+        (objects / "ab").mkdir(parents=True)
+        (objects / "ab" / ("0" * 38)).write_text(OWN)
+        self.file.rename(objects / "a.json")
+        self.settle()
+        self.assertEqual((self.kept(), self.left()), (["auth.json"], ["0" * 38]))
+
+    def test_deep_folders(self):
+        deep = self.work
+        at = os.open(self.work, os.O_RDONLY)
+        for _ in range(1200):
+            os.mkdir("d", dir_fd=at)
+            deeper = os.open("d", os.O_RDONLY, dir_fd=at)
+            os.close(at)
+            at = deeper
+        os.close(at)
+        self.file.rename(deep / "d" / "x")
+        self.settle()
+        self.assertEqual(self.kept(), ["auth.json"])
+
+    def test_two_places_with_the_same_content(self):
+        second = self.root / "alt" / "auth.json"
+        second.parent.mkdir()
+        second.write_text(OWN)
+        util.note_original(str(second))
+        second.rename(self.work / "x")
+        moved_sign_in.settle(self.spec, moved_sign_in.Watch([str(self.file), str(second)], [], True), [moved_sign_in.Tree(str(self.work))])
+        self.assertEqual(self.kept(), ["auth.json"])
+        self.assertIn(f"no longer at {second}", util.sign_in_notes()[0])
+
+    def test_a_sample_stays_though_another_folder_was_looked_at_first(self):
+        sample = OWN.replace("MADE-UP", "SAMPLE")
+        for place in (self.root / "fixture" / "s.json", self.work / "s.json"):
+            place.write_text(sample)
+        (self.root / "ws" / "config" / "bak.json").write_text(OWN)
+        self.settle()
+        self.assertEqual(self.left(), ["s.json"])
+
     def test_a_folder_that_was_made_again(self):
         self.file.parent.rename(self.work / "dot")
         self.file.parent.mkdir()

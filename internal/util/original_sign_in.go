@@ -2,6 +2,7 @@ package util
 
 import (
 	"crypto/sha256"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -35,6 +36,7 @@ type SignInMark struct {
 	Real string // where its links led
 	Info os.FileInfo
 	Sum  [32]byte
+	Key  bool // KeyOnly
 }
 
 // SignInMarks are the marks of the files that NoteOriginal found.
@@ -42,6 +44,23 @@ func SignInMarks() []SignInMark {
 	originals.mu.Lock()
 	defer originals.mu.Unlock()
 	return append([]SignInMark{}, originals.marks...)
+}
+
+// KeyOnly: the file for an API key as earlier versions of Codex wrote it, and as
+// people write it: a key and nothing else. Files of a product look so too.
+func KeyOnly(data []byte) bool {
+	fields, key := map[string]any{}, ""
+	if json.Unmarshal(data, &fields) != nil {
+		return false
+	}
+	for name, value := range fields {
+		if text, ok := value.(string); ok && name == "OPENAI_API_KEY" {
+			key = text
+		} else if value != nil {
+			return false
+		}
+	}
+	return key != ""
 }
 
 // FolderMarks know the person's folders (~/.codex) again that NoteOriginal
@@ -65,12 +84,15 @@ func FolderID(info os.FileInfo) string {
 }
 
 // MovedFolders are those of marks that are not in their place any more: the
-// place of each by its number.
+// place of each by its number. A link in the place does not count: an agent
+// leaves one that leads to where it moved the folder.
 func MovedFolders(marks []string) map[string]string {
 	moved := map[string]string{}
 	for _, mark := range marks {
 		id, path, _ := strings.Cut(mark, " ")
-		if now, err := os.Stat(path); err != nil && errors.Is(err, os.ErrNotExist) || err == nil && FolderID(now) != id {
+		now, err := os.Stat(path)
+		if real, linkErr := filepath.EvalSymlinks(path); err != nil && errors.Is(err, os.ErrNotExist) ||
+			err == nil && (FolderID(now) != id || linkErr == nil && real != path) {
 			moved[id] = path
 		}
 	}
@@ -92,6 +114,9 @@ func NoteOriginal(file string) {
 			f.Close()
 			return
 		}
+		if real, err := filepath.EvalSymlinks(path); err == nil {
+			path = real
+		}
 		*list = append(*list, original{path, info, f})
 	}
 	real, err := filepath.EvalSymlinks(file)
@@ -112,7 +137,7 @@ func NoteOriginal(file string) {
 		return
 	}
 	if data, info, err := ReadSignIn(file); err == nil {
-		originals.marks = append(originals.marks, SignInMark{file, real, info, sha256.Sum256(data)})
+		originals.marks = append(originals.marks, SignInMark{file, real, info, sha256.Sum256(data), KeyOnly(data)})
 	}
 }
 

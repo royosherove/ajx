@@ -1,15 +1,16 @@
 """An agent can move the person's own Codex sign-in, or copy it, into any folder it can write to. Before ajx removes
 such a folder or takes it into the output folder, `settle` looks through it. The file is known by its identity, by its
-content (a move to another disk is a copy) or, when ajx was killed since, by what a sign-in of Codex looks like. Only
-what the person has all the same is removed: a file with the content of the one in its place, or of one that was put
-aside. Anything else can be the only one: it goes into a folder of its own, outside the reports and any git
-repository, and the person is told. Nothing it is known by is written, logged or told.
+content (a move to another disk is a copy) or by what a sign-in of Codex looks like: after a kill nothing else is known,
+and an agent can have signed in itself. Only what the person has all the same is removed: a file with the content of the
+one in its place, or of one that was put aside. Anything else can be the only one: it goes into a folder of its own,
+outside the reports and any git repository, and the person is told. Nothing it is known by is written, logged or told.
 Go: internal/runner/moved_sign_in.go."""
 
 import glob
 import hashlib
 import json
 import os
+import re
 import stat
 import tempfile
 import threading
@@ -19,17 +20,25 @@ from dataclasses import dataclass, field
 from . import util
 
 LARGEST = 1 << 20
-# The sign-ins of this process that lie in a folder of their own, by content, and the places that a note told a way back to.
+# The sign-ins of this process that lie in a folder of their own, by content, and the places that a note told a way back to,
+# also those of whole folders.
 _ASIDE, _TOLD, _LOCK = {}, set(), threading.Lock()
+# A name that git gives in its folder of objects. What it holds is packed: nothing there can be known again by content.
+_GITS_OWN = re.compile(r"/\.git/objects/(.*/)?([0-9a-f]{38}|[0-9a-f]{62}|(tmp_)?(pack|obj|idx)[-_].*|multi-pack-index.*|"
+                       r"commit-graph.*|graph-.*|packs|alternates)\Z")
+_CODEX_NAMES = {"config.toml", "history.jsonl", "sessions", "archived_sessions", "version.json", "models_cache.json"}
+_SHORT_LIVED = ("/tmp/", "/private/tmp/", "/private/var/folders/", "/dev/shm/", "/run/")
 
 
 @dataclass
 class Tree:
     """A folder to look through. home: it is one that ajx gave Codex, and the auth.json in it began as a copy of that
-    file. fixture: the starting files; what looks like a sign-in there already is a sample."""
+    file. fixture: the starting files; what looks like a sign-in there already is a sample.
+    number: the util.folder_id that ajx made it with."""
     path: str
     home: str = ""
     fixture: str = ""
+    number: str = ""
 
 
 @dataclass
@@ -45,6 +54,13 @@ class Watch:
         marks = util.sign_in_marks()
         places = [_look_at_place(file, trees, marks, self.seen) for file in self.files]
         return bool(util.moved_folders(self.folders)) or any(not at.sound or at.link for at in places)
+
+    def accounted(self, trees):
+        """What is not in its place was put aside by this process."""
+        marks = util.sign_in_marks()
+        return all(home in _TOLD for home in util.moved_folders(self.folders).values()) and all(
+            _look_at_place(file, trees, marks, self.seen).sound
+            or file in marks and os.path.lexists(_ASIDE.get(marks[file].sum, "")) for file in self.files)
 
 
 @dataclass
@@ -66,6 +82,8 @@ class _Place:
     real: str = ""
     info: os.stat_result = None
     link: bool = False   # the person's own link is gone, the file it led to is not
+    full: bool = False   # it looks like one, and is more than a key
+    key: bool = False    # util.key_only
 
 
 def _no_number(name):
@@ -115,12 +133,16 @@ def _look_at_place(file, trees, marks, seen):
                     return _Place(True, mark.sum if _telling(data) else b"", mark.real, info, link=True)
         return _Place()
     content = hashlib.sha256(data).digest()
-    return _Place(bool(looks_like_sign_in(data) or seen and mark and mark.sum == content), content if _telling(data) else b"", real, info)
+    full, key = bool(looks_like_sign_in(data)), util.key_only(data)
+    noted = mark if seen else None
+    sound = bool(full or noted and noted.sum == content or key and (not noted or noted.key))
+    return _Place(sound, content if _telling(data) else b"", real, info, full=full, key=key)
 
 
-def sound(file):
+def there(file):
     """The person has a sign-in in its place, before any agent runs."""
-    return _look_at_place(file, [], util.sign_in_marks(), True).sound
+    at = _look_at_place(file, [], util.sign_in_marks(), True)
+    return at.sound or at.key
 
 
 def settle(spec, watch, trees, everything=False, log=lambda line: None):
@@ -132,8 +154,11 @@ def settle(spec, watch, trees, everything=False, log=lambda line: None):
     places = {file: _look_at_place(file, trees, marks, watch.seen) for file in watch.files}
     for file, at in places.items():
         if at.link:
-            util.tell_sign_in(f"The link {file} is gone. Your Codex sign-in itself is still at {at.real}. To put the link back: ln -s "
-                              f"{_quoted(at.real)} {_quoted(file)}")
+            link, to = file, at.real
+            if not os.path.lexists(os.path.dirname(file)) and os.path.basename(file) == os.path.basename(to):
+                link, to = os.path.dirname(file), os.path.dirname(to)   # it was the folder that is a link
+            util.tell_sign_in(f"The link {link} is gone. Your Codex sign-in itself is still at {at.real}. To put the link back: ln -s "
+                              f"{_quoted(to)} {_quoted(link)}")
     look, failed = _Look(marks, places, watch), None
     try:
         for tree in trees:
@@ -172,13 +197,6 @@ def _quoted(path):
     return "'" + path.replace("'", "'\"'\"'") + "'"
 
 
-def _way_back(source, home):
-    command = f"mv -i {_quoted(source)} {_quoted(home)}"
-    if not os.path.lexists(os.path.dirname(home)):
-        command = f"mkdir -p {_quoted(os.path.dirname(home))} && {command}"
-    return f" To put it back: {command}"
-
-
 @contextmanager
 def _writable(folder):
     """The owner may change folder meanwhile."""
@@ -203,9 +221,12 @@ class _Look:
         self.marks, self.places, self.moved = marks, places, util.moved_folders(watch.folders)
         self.missing = [file for file, at in places.items() if not at.sound]
         self.sums = {at.sum: file for file, at in places.items() if at.sum}
-        if self.seen:
-            self.sums |= {mark.sum: file for file, mark in marks.items()}
-        self.samples, self.found, self.closed = None, [], []
+        for file, mark in marks.items() if self.seen else ():   # of two with the same content, the one that is gone
+            if mark.sum not in self.sums or not places[file].sound:
+                self.sums[mark.sum] = file
+        # The person's own can be util.key_only.
+        self.keys = any(not at.full and (not self.seen or file not in marks or marks[file].key) for file, at in places.items())
+        self.samples, self.found, self.closed = {}, [], []
 
     def close(self):
         """Put the modes back of what an agent closed."""
@@ -222,46 +243,59 @@ class _Look:
                 self.closed.append((path, info))
 
     def folder(self, folder, tree):
-        try:
-            info = os.lstat(folder)
-            self._open(folder, info, 0o500)
-            names = os.listdir(folder)
-        except OSError:
-            return
-        home = self._whole_folder(folder, tree, info, names)
-        if home:
-            self.found.append(_Found(folder, info, 0, home, folder=True))
-            return
-        for name in sorted(names):
-            path = os.path.join(folder, name)
+        folders = [folder]
+        while folders:   # an agent can nest folders deeper than Python calls itself
+            folder = folders.pop()
             try:
-                entry = os.lstat(path)
+                info = os.lstat(folder)
+                self._open(folder, info, 0o500)
+                names = os.listdir(folder)
             except OSError:
                 continue
-            if stat.S_ISDIR(entry.st_mode):
-                if name != "objects" or os.path.basename(folder) != ".git":   # packed: nothing there can be known again
-                    self.folder(path, tree)
-            elif stat.S_ISREG(entry.st_mode) and 2 < entry.st_size <= LARGEST and not self._in_place(path, entry):
-                self._file(path, entry, tree)
+            home, by_looks = self._whole_folder(folder, tree, info, names)
+            if home:
+                self.found.append(_Found(folder, info, 2 if by_looks else 0, home, folder=True))
+                continue
+            inner = []
+            for name in sorted(names):
+                path = os.path.join(folder, name)
+                try:
+                    entry = os.lstat(path)
+                except OSError:
+                    continue
+                if stat.S_ISDIR(entry.st_mode):
+                    inner.append(path)
+                elif stat.S_ISREG(entry.st_mode) and 2 < entry.st_size <= LARGEST and not self._in_place(path, entry):
+                    self._file(path, entry, tree)
+            folders += reversed(inner)
 
     def _in_place(self, path, info):
         """A person can keep the sign-in in a folder where ajx looks."""
         return any(at.info and os.path.samestat(at.info, info) and os.path.realpath(path) == at.real for at in self.places.values())
 
     def _whole_folder(self, folder, tree, info, names):
-        """The place of the person's folder when `folder` is that one, moved here as a whole. One that went to another disk
-        has another number: it is known by what lies in it. The folder that ajx gave Codex looks the same, so its own top
-        is not asked that."""
-        home = self.moved.get(util.folder_id(info))
-        if home or folder == str(tree.path) or not {"config.toml", "history.jsonl", "sessions"} & set(names):
-            return home or ""
-        try:
-            data, _ = util.read_sign_in(os.path.join(folder, "auth.json"))
-        except OSError:
-            return ""
-        if not looks_like_sign_in(data) or self._sample(tree.fixture, hashlib.sha256(data).digest()):
-            return ""
-        return next((os.path.dirname(home) for home in self.missing if not os.path.lexists(os.path.dirname(home))), "")
+        """(the place of the person's folder when `folder` is that one, moved here as a whole; whether by its looks). One
+        that went to another disk has another number. As long as one is gone, a folder with a sign-in or two of the names
+        that Codex uses is taken for it: what else is in it can be the person's only one too. The folder that ajx gave
+        Codex looks the same, so its own top is asked that only when an agent put another folder in its place."""
+        number = util.folder_id(info)
+        if self.moved.get(number):
+            return self.moved[number], False
+        if folder == str(tree.path) and tree.number in ("", number):
+            return "", False
+        gone = sorted(self.moved.values()) or [os.path.dirname(file) for file in self.missing]
+        gone = [home for home in gone if not os.path.exists(home) or os.path.realpath(home) != home]
+        if not gone:
+            return "", False
+        if len(_CODEX_NAMES & set(names)) < 2:
+            try:
+                data, _ = util.read_sign_in(os.path.join(folder, "auth.json"))
+            except OSError:
+                return "", False
+            if not (looks_like_sign_in(data) or self.keys and util.key_only(data)) \
+                    or self._sample(tree.fixture, hashlib.sha256(data).digest()):
+                return "", False
+        return gone[0], True
 
     def _file(self, path, info, tree):
         one = _Found(path, info)
@@ -272,6 +306,8 @@ class _Look:
         for file, mark in self.marks.items():
             if os.path.samestat(mark.info, info):
                 one.rank, one.home, one.given = 0, file, False
+        if one.rank > 0 and _GITS_OWN.search(path):
+            return
         self._open(path, info, 0o400)
         try:
             data, _ = util.read_sign_in(path)
@@ -282,7 +318,7 @@ class _Look:
         one.sum = hashlib.sha256(data).digest()
         if one.rank > 1 and one.sum in self.sums and _telling(data):
             one.rank, one.home = 1, self.sums[one.sum]
-        if one.rank == 3 and looks_like_sign_in(data):
+        if one.rank == 3 and (looks_like_sign_in(data) or self.keys and util.key_only(data)):
             one.rank = 2
         if one.rank in (1, 2) and not one.given and self._sample(tree.fixture, one.sum):
             return
@@ -291,15 +327,15 @@ class _Look:
 
     def _sample(self, fixture, content):
         """The starting files hold a file with this content."""
-        if self.samples is None:
-            self.samples = set()
+        if fixture not in self.samples:
+            found = self.samples[fixture] = set()
             for at, _, names in os.walk(fixture) if fixture else ():
                 for name in names:
                     with suppress(OSError):
                         data, _ = util.read_sign_in(os.path.join(at, name))
                         if _telling(data):
-                            self.samples.add(hashlib.sha256(data).digest())
-        return content in self.samples
+                            found.add(hashlib.sha256(data).digest())
+        return content in self.samples[fixture]
 
     def settle(self, spec, one, log):
         from . import runner
@@ -308,7 +344,10 @@ class _Look:
             if one.given and at.sound and (self.seen or at.sum and at.sum == one.sum):
                 return   # ajx's own clean-up takes it, when the agent needs it no more
             aside = _ASIDE.get(one.sum)
-            if not one.folder and one.sum and (one.sum in [at.sum for at in self.places.values()] or aside and os.path.lexists(aside)):
+            # A second place of the person with the same content is no reason to delete the one that is gone.
+            gone = one.rank < 2 and one.home and not (at and at.sound)
+            same = [file for file, at in self.places.items() if at.sum == one.sum and (not gone or file == one.home)]
+            if not one.folder and one.sum and (same or aside and os.path.lexists(aside)):
                 try:
                     with _writable(os.path.dirname(one.path)):
                         os.unlink(one.path)
@@ -338,6 +377,7 @@ class _Look:
             file, content = to, one.sum
             if one.folder:   # what lies in it is put aside with it
                 file, content, self.aside = os.path.join(to, "auth.json"), b"", True
+                _TOLD.add(one.home)
                 with suppress(OSError):
                     data, _ = util.read_sign_in(file)
                     content = hashlib.sha256(data).digest() if _telling(data) else b""
@@ -345,31 +385,43 @@ class _Look:
                 _ASIDE[content] = file
             note = self._note(one, to)
         log(note)
-        util.tell_sign_in(note)
+        util.tell_sign_in(note, first=one.folder)   # before what other attempts say of a file that belongs in it
 
     def _note(self, one, to):
         """Tell the person what lies at `to` now, and how it gets back."""
         end = f" ajx did not delete it or take it into the reports: it is now at {to}"
+        if os.path.realpath(to).startswith(_SHORT_LIVED):
+            end += " (a restart can empty that folder)"
         home = one.home or (self.missing[0] if len(self.missing) == 1 else "")
+        if not home and not self.seen and len(self.places) == 1:
+            home = next(iter(self.places))
         if one.folder:
             text = f"Your folder {home} was moved into a folder of the agent.{end}."
-            if os.path.lexists(home):
+            if one.rank:
+                text = f"Your folder {home} is gone, and a folder that looks like it was in a folder of the agent.{end}."
+            if os.path.exists(home):
                 return f"{text} There is another {home} now: look what is in both before you put it back."
-            return text + _way_back(to, home)
+            return text + self._way_back(to, home)
         if not home and len(self.missing) > 1:
             return (f"Your Codex sign-ins are not in their place any more: {', '.join(self.missing)}. ajx found one, or a copy of one, in a "
                     f"folder of the agent.{end}. Look whose it is before you put it back.")
-        if one.given and self.places[home].sound:
-            return (f"A run was killed, and ajx's copy of your Codex sign-in in it is not what lies at {home} now: Codex renewed the copy, "
-                    f"or an agent changed one of the two.{end}. If Codex says that you are signed out, try this one: mv -i {_quoted(to)} "
+        if home and self.places[home].sound and (one.rank < 2 or one.given or not self.seen):
+            return (f"A Codex sign-in in a folder of the agent is not the same as what lies at {home} now: Codex renewed one of the two, or "
+                    f"somebody changed one.{end}. If Codex says that you are signed out, try this one: mv -i {_quoted(to)} "
                     f"{_quoted(home)}. If you do not need it, delete it.")
         if not home or self.places[home].sound:
             return ("A file in a folder of the agent is, or looks like, a Codex sign-in that is not the one you have now."
                     f"{end}. If you do not need it, delete it.")
         text = f"Your Codex sign-in is no longer at {home}. ajx found it, or a copy of it, in a folder of the agent.{end}."
-        if os.path.lexists(home):
+        try:
+            os.lstat(home)
             text = (f"What lies at {home} is not the Codex sign-in you had. ajx found that one, or a copy of it, in a folder of the "
                     f"agent.{end}.")
+        except PermissionError:
+            text = (f"ajx cannot look at {home}: an agent may have closed the folder (to open it: chmod u+rwx "
+                    f"{_quoted(os.path.dirname(home))}). A Codex sign-in was in a folder of the agent.{end}. Do this only if yours is gone.")
+        except OSError:
+            pass
         if home in _TOLD:
             return f"{text} There is more than one of them: look which one is right before you put it back."
         _TOLD.add(home)
@@ -377,10 +429,24 @@ class _Look:
             home = self.marks[home].real   # past a link of the person's own, such as to a folder of settings
         if self.aside:
             return f"{text} Put the folder back first, then this file: mv -i {_quoted(to)} {_quoted(home)}"
-        return text + _way_back(to, home)
+        return text + self._way_back(to, home)
+
+    def _way_back(self, source, home):
+        """The command that puts source back to home. What an agent left in the way is a link: the person's own place was
+        a folder (util.folder_marks)."""
+        command, folder = f"mv -i {_quoted(source)} {_quoted(home)}", os.path.dirname(home)
+        for place in self.moved.values():
+            if os.path.islink(place) and place in (home, folder):
+                made = f"mkdir -p {_quoted(folder)} && " if place == folder else ""
+                return f" To put it back: rm {_quoted(place)} && {made}{command}"
+        if not os.path.exists(folder):
+            if os.path.islink(folder):   # the person's own link, to a folder that is gone
+                folder = os.path.normpath(os.path.join(os.path.dirname(folder), os.readlink(folder)))
+            command = f"mkdir -p {_quoted(folder)} && {command}"
+        return f" To put it back: {command}"
 
 
-def settle_reporter(spec, scratch, private=None, folders=(), seen=False):
+def settle_reporter(spec, scratch, private=None, number="", folders=(), seen=False):
     """settle for the folders of one report call: the private one that held its sign-in, and its working folder in
     the reports."""
     from . import spec as specmod
@@ -391,5 +457,5 @@ def settle_reporter(spec, scratch, private=None, folders=(), seen=False):
             if hasattr(auth, "sign_in_source"):
                 home = str(auth.sign_in_source())
                 files.append(home)
-    trees = [Tree(str(scratch))] + ([Tree(str(private), home=home)] if private else [])
+    trees = [Tree(str(scratch))] + ([Tree(str(private), home=home, number=number)] if private else [])
     settle(spec, Watch(list(dict.fromkeys(files)), list(folders), seen), trees, everything=True)

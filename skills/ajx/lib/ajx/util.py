@@ -712,7 +712,7 @@ class Leftover:
 _ORIGINAL_FILES, _ORIGINAL_FOLDERS = {}, {}
 # What the person's sign-in files are known by again: identity and content. It lives in this process only: nothing of
 # it is written, logged or told.
-SignInMark = namedtuple("SignInMark", "real info sum")   # real: where its links led
+SignInMark = namedtuple("SignInMark", "real info sum key")   # real: where its links led; key: key_only
 _MARKS, _FOLDER_PLACES = {}, {}
 
 
@@ -749,11 +749,22 @@ def note_original(file):
         else:
             noted[info.st_dev, info.st_ino] = fd
             if noted is _ORIGINAL_FOLDERS:
-                _FOLDER_PLACES[path] = info
+                _FOLDER_PLACES[os.path.realpath(path)] = info
     if not mark:
         with suppress(OSError):
             data, info = read_sign_in(file)
-            _MARKS[str(file)] = SignInMark(real, info, hashlib.sha256(data).digest())
+            _MARKS[str(file)] = SignInMark(real, info, hashlib.sha256(data).digest(), key_only(data))
+
+
+def key_only(data):
+    """The file for an API key as earlier versions of Codex wrote it, and as people write it: a key and nothing else.
+    Files of a product look so too."""
+    try:
+        fields = json.loads(data.decode("utf-8", "replace"), parse_int=str)
+    except (ValueError, RecursionError):
+        return False
+    key = fields.get("OPENAI_API_KEY") if isinstance(fields, dict) else None
+    return isinstance(key, str) and key != "" and all(value is None for name, value in fields.items() if name != "OPENAI_API_KEY")
 
 
 def folder_marks():
@@ -767,12 +778,13 @@ def folder_id(info):
 
 
 def moved_folders(marks):
-    """Those of folder_marks that are not in their place any more: the place of each by its number."""
+    """Those of folder_marks that are not in their place any more: the place of each by its number.
+    A link in the place does not count: an agent leaves one that leads to where it moved the folder."""
     moved = {}
     for mark in marks:
         number, _, path = mark.partition(" ")
         try:
-            if folder_id(os.stat(path)) != number:
+            if folder_id(os.stat(path)) != number or os.path.realpath(path) != path:
                 moved[number] = path
         except FileNotFoundError:
             moved[number] = path
@@ -938,6 +950,7 @@ class ReporterFolder:
                 # shortcut: a disk without such locks (some network disks): a folder is left when it is a day old.
                 if not fresh and time.time() - info.st_mtime < 86400:
                     raise
+            self.folders, self.number = [], folder_id(os.fstat(self.fd))   # the folder_marks of the call; what this one was made with
             if not os.path.samestat(os.fstat(self.fd), os.lstat(path)):
                 raise FileNotFoundError(errno.ENOENT, "taken for a left one", str(path))
         except BaseException:
@@ -958,7 +971,7 @@ class ReporterFolder:
                     raise
         try:
             with open(os.open(folder.pointer, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "wb") as note:
-                note.write(b"\0".join(os.fsencode(part) for part in [path, *folder_marks()]))
+                note.write(b"\0".join(os.fsencode(part) for part in [path, f"{folder.number} {path}", *folder_marks()]))
         except BaseException:
             folder.remove()
             raise
@@ -993,7 +1006,11 @@ class ReporterFolder:
         for path, pointer in sorted(pointers.items()):
             try:
                 found.append(cls(path, pointer))
-                found[-1].folders = folders.get(path, [])   # the folder_marks of the call
+                for mark in folders.get(path, []):
+                    if mark.partition(" ")[2] == path:
+                        found[-1].number = mark.partition(" ")[0]
+                    else:
+                        found[-1].folders.append(mark)
             except OSError:
                 continue
         return found
@@ -1042,10 +1059,10 @@ def _opened(folder, info):
             os.chmod(folder, 0o700)
 
 
-def tell_sign_in(note):
-    """Keep what the person must hear about their sign-in until the command ends."""
+def tell_sign_in(note, first=False):
+    """Keep what the person must hear about their sign-in until the command ends. first: it must be done before the others."""
     if note not in _SIGN_IN_NOTES:
-        _SIGN_IN_NOTES.append(note)
+        _SIGN_IN_NOTES.insert(0 if first else len(_SIGN_IN_NOTES), note)
 
 
 def sign_in_notes():

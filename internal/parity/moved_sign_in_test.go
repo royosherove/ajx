@@ -59,6 +59,12 @@ func TestParityMovedSignIn(t *testing.T) {
 		{name: "killed after its folder went over the copy", act: `rm -rf "$CODEX_HOME"; mv "$(dirname "$OWN")" "$CODEX_HOME"`, kill: true},
 		{name: "killed after it went over the copy and a new sign-in", act: `mv -f "$OWN" "$CODEX_HOME/auth.json"`, kill: true,
 			then: `echo '{"auth_mode":"chatgpt","tokens":{"refresh_token":"NEW"},"last_refresh":"2099-01-02T00:00:00Z"}' > "$OWN"`},
+		{name: "its folder with a link back", act: `mv "$(dirname "$OWN")" dot; ln -s "$PWD/dot" "$(dirname "$OWN")"`},
+		{name: "its folder with a link back by a report call", act: `mv "$(dirname "$OWN")" "$CODEX_HOME/dot"; ln -s "$CODEX_HOME/dot" "$(dirname "$OWN")"`, stage: "extract"},
+		{name: "killed after its folder went and a link came", act: `mv "$(dirname "$OWN")" dot; ln -s "$PWD/dot" "$(dirname "$OWN")"`, kill: true},
+		{name: "into the objects of git", act: `git init -q "$CODEX_HOME"; mv "$OWN" "$CODEX_HOME/.git/objects/a.json"; rm "$CODEX_HOME/auth.json"`},
+		{name: "killed after it went into the objects of git", act: `git init -q .; mv "$OWN" .git/objects/a.json; rm "$CODEX_HOME/auth.json"`, kill: true},
+		{name: "deep folders", act: `mkdir -p ` + strings.Repeat("d/", 1050), stays: true},
 		{name: "killed and nothing moved", act: `:`, kill: true, stays: true},
 	} {
 		for _, which := range []string{"py", "go"} {

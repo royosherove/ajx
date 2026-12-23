@@ -90,7 +90,8 @@ def _reporter_call(spec, run_dir, stage, prompt, schema=None):
         try:
             if own:
                 note_renewal(ctx["auth"], place)  # the command says it when it ends
-            moved_sign_in.settle_reporter(spec, ctx["workspace"], place if own else None, folder_marks(), seen=True)
+            moved_sign_in.settle_reporter(spec, ctx["workspace"], place if own else None,
+                                          private.number if private else "", folder_marks(), seen=True)
         except RuntimeError as exc:
             tell_sign_in(str(exc))
             own = False

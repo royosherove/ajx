@@ -151,7 +151,7 @@ func reporterCtx(goCtx context.Context, sp M, runDir, stage string) (*plugin.Ctx
 	config, private := filepath.Join(scratch, "config"), (*util.ReporterFolder)(nil)
 	if auth.Base().StagesSignIn {
 		if left, _ := os.ReadDir(config); len(left) > 0 { // what a killed ajx up to version 1.2.3 left there; the next run looks again
-			if SettleSignIns(sp, scratch, config) != nil {
+			if SettleSignIns(sp, scratch, config, "") != nil {
 				return nil, nil, fmt.Errorf("a sign-in in %s may be your own; move it out of there", config)
 			}
 			_ = auth.Cleanup(&plugin.Ctx{Go: goCtx, Spec: sp, Cell: cell, ConfigDir: config})
@@ -177,8 +177,9 @@ func reporterCtx(goCtx context.Context, sp M, runDir, stage string) (*plugin.Ctx
 var PurgeLeft = func(sp M, scratch string) {}
 
 // SettleSignIns takes what can be the person's own sign-in out of the folders
-// of a call that is over. The runner sets it.
-var SettleSignIns = func(sp M, scratch, private string) error { return nil }
+// of a call that is over. number is the util.FolderID of the private one. The
+// runner sets it.
+var SettleSignIns = func(sp M, scratch, private, number string) error { return nil }
 
 // mkdirExist is Path.mkdir(exist_ok=True): the parent must exist.
 func mkdirExist(path string) error {
@@ -224,8 +225,12 @@ func ReporterCall(goCtx context.Context, sp M, runDir, stage, prompt string, sch
 		}
 		defer util.HoldsSignIn(place)()
 		_ = os.Chtimes(place, time.Now(), time.Now()) // from now on it holds a live copy (runner.purgeOldSynthesisCopy)
-		settled := func(private string) bool {        // what an agent moved here of the person's
-			if failed := SettleSignIns(sp, ctx.Workspace, private); failed != nil {
+		number := ""
+		if private != nil {
+			number = private.Number
+		}
+		settled := func(private string) bool { // what an agent moved here of the person's
+			if failed := SettleSignIns(sp, ctx.Workspace, private, number); failed != nil {
 				util.TellSignIn(failed.Error())
 				return false
 			}

@@ -508,8 +508,8 @@ func (r *Run) stagePrepare() error {
 	r.State["paths"] = paths
 	r.watchSignIns(true)
 	r.madeIn, r.copied = "", false // a new attempt, made here
-	owned := []any{}
-	r.State["owned_paths"] = owned
+	owned, numbers := []any{}, M{}
+	r.State["owned_paths"], r.State["folder_numbers"] = owned, numbers // an agent can put another folder in the place of one
 	if err := r.save(); err != nil {
 		return err
 	}
@@ -520,6 +520,9 @@ func (r *Run) stagePrepare() error {
 		}
 		owned = append(owned, p)
 		r.State["owned_paths"] = owned
+		if st, err := os.Lstat(p); err == nil {
+			numbers[k] = util.FolderID(st)
+		}
 		if err := r.save(); err != nil {
 			return err
 		}
@@ -1724,7 +1727,7 @@ func init() {
 // of the report call whose own folder is scratch.
 func purgeLeftReporterFolders(sp M, scratch string, log func(string)) {
 	for _, left := range util.LeftReporterFolders(sp, scratch) {
-		if err := settleReporter(sp, scratch, left.Path, left.Folders, false); err != nil {
+		if err := settleReporter(sp, scratch, left.Path, left.Number, left.Folders, false); err != nil {
 			util.TellSignIn(err.Error())
 			left.Close()
 			continue
@@ -1738,7 +1741,7 @@ func purgeLeftReporterFolders(sp M, scratch string, log func(string)) {
 // ajx made the copy up to version 1.2.3.
 func purgeOldReporterCopy(sp M, dir string, log func(string)) {
 	if st, err := os.Lstat(dir); err == nil && st.IsDir() {
-		if err := settleReporter(sp, dir, filepath.Join(dir, "config"), nil, false); err != nil {
+		if err := settleReporter(sp, dir, filepath.Join(dir, "config"), "", nil, false); err != nil {
 			util.TellSignIn(err.Error())
 			return
 		}
