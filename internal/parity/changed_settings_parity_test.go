@@ -48,7 +48,7 @@ func TestParityChangedSettings(t *testing.T) {
 			py, gov = runCLI(t, "py", base, "status", trial), runCLI(t, "go", base, "status", trial)
 			same(t, first+" status after "+what, py, gov, dirs)
 			if strings.HasPrefix(name, "trial id") || strings.HasPrefix(name, "trial product:") {
-				if gov.code != 2 || !strings.Contains(gov.stderr, "the attempts are of id 't', product 'orders-cli'") {
+				if gov.code != 2 || !strings.Contains(gov.stderr, "(id 't', product 'orders-cli')") {
 					t.Errorf("%s: status after %s: %d\n%s", first, what, gov.code, gov.stderr)
 				}
 				return

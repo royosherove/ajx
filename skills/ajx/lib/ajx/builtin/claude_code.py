@@ -254,6 +254,13 @@ class ClaudeCode(Harness):
         base = Path(ctx["config_dir"]) if isolated else Path.home() / ".claude"
         return base / "projects"
 
+    def _transcripts_of(self, ctx, sid):
+        return list(self._projects_dir(ctx).glob(f"*/{sid}.jsonl")) if sid else []
+
+    def transcripts(self, ctx):
+        return [path for stage in ("execute", "narrate")
+                for path in self._transcripts_of(ctx, self.stage_state(ctx, stage).get("session_id"))]
+
     def normalize(self, ctx, stage, exclude_message_ids=()):
         raw = ctx["run_dir"] / f"{stage}.raw.jsonl"
         sid = self.stage_state(ctx, stage).get("session_id")
@@ -316,7 +323,7 @@ class ClaudeCode(Harness):
         else:
             out["limitations"].append(f"{stage}: no result event in stream (killed, crashed, or timed out)")
 
-        hits = list(self._projects_dir(ctx).glob(f"*/{sid}.jsonl")) if sid else []
+        hits = self._transcripts_of(ctx, sid)
         if not hits:
             out["limitations"].append(f"{stage}: transcript for session {sid} not found "
                                       "(remote runner or moved config); tokens unavailable")

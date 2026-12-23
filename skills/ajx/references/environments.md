@@ -97,6 +97,12 @@ permissions = { filesystem = "isolated", root = "forbid", package_install = "use
 limits = { cpus = 1, memory_mb = 1024, pids = 256, tmpfs_mb = 64, lifetime_seconds = 3600 }
 ```
 
+`lifetime_seconds` counts from the preparation, for everything: the worker, the
+checks inside, the cleanup and the narration. Give it more than `timeout_seconds` plus
+`narrate_timeout_seconds`; `ajx validate` warns when it is less, and `ajx init` writes
+a fitting number. A check that the end of the container cut is recorded as "could not
+check", never as failed.
+
 Images must already exist on the local Linux Docker daemon. Mutable tags,
 implicit pulls, privileged containers, arbitrary Docker arguments and remote
 daemon endpoints are unsupported. `docker_host` can select an explicit local
@@ -239,6 +245,38 @@ isolates_config = true
 required_env = ["KIRO_API_KEY"]
 ```
 
+### The Codex sign-in
+
+With `codex-chatgpt`, AJX uses one Codex account for the worker, the reporter and `ajx doctor`, which
+prints the file it looked at. The account is that of the first folder that is set:
+
+1. `codex_home` in the auth profile: a path; `~/` and `${VAR}` work
+2. `CODEX_HOME` in the auth profile's `env`, in the cell's `env` or in `[env]` (a cell's own counts for that worker only)
+3. your own `CODEX_HOME`
+4. `~/.codex`
+
+```toml
+[auth.work]
+type = "codex-chatgpt"
+codex_home = "~/.codex-work"
+```
+
+Name the profile on the cell and under `[reporter]` (`auth = "work"`): each of them that does not name it uses
+the account of steps 2 to 4.
+
+A clean worker and every report call get a copy of `auth.json`, which AJX removes afterwards. AJX never
+changes your own file. Codex renews a sign-in while it runs, about 8 days after the last renewal, and
+a renewal uses up the sign-in it started from. When that happens in the copy, the renewed sign-in is removed with
+it: your own Codex, and every attempt or report call that still comes, can then fail with "refresh token was already used".
+
+- **Before the run**, `ajx doctor` says `NOT CHECKED`, not `READY`, when the last renewal is more than 7 days old,
+  or when the file has no date of it (an API key saved with `codex login` has none: use `openai-api` for that).
+  It reads that date only. Run `codex login`, then start the run.
+- **After the run**, `ajx run`, `ajx ci` and `ajx report` end with a `SIGN-IN:` line when a copy was renewed
+  (`ajx ci` also records the warning `sign_in_renewed`). Run `codex login` to sign in again.
+
+With `config = "user"` the worker uses your own folder, so a renewal stays; a Codex reporter still gets a copy.
+
 Select `auth = "kiro"` on the Kiro cell. Required variable values come from the
 caller; do not write credentials into TOML.
 
@@ -313,7 +351,25 @@ ends together with everything it started.
 
 HTTP checks use a fresh direct connection with ambient and global-opener proxies
 disabled, recorded as `proxy_policy = "disabled"` in verification results.
-The coordinator's normal TLS certificate trust still applies. An HTTP check
+They ask from the host. No port of an AJX container is open there, so
+`url = "http://localhost:3000/"` never reaches a server that the worker started
+in its container: right work would count as wrong. `ajx validate`, `ajx doctor`
+and the console's Start card warn about such a check, unless a `[[setup]]`
+command with `location = "host"` names the port. Ask from inside instead, with a
+program that the image has:
+
+```toml
+[[verify]]
+name = "the page answers"
+type = "shell"
+location = "environment"
+run = "curl -fsS http://localhost:3000/"
+```
+
+The coordinator's normal TLS certificate trust still applies. The `url` may hold
+`${VAR}` references and a sign-in (`https://user:${PASSWORD}@host/health`), which
+is sent as basic authentication; percent-encode a value that holds a space, `%`
+or one of `/ ? # @ : [ ]`. Records show the url as it is written. An HTTP check
 that needs a proxy must use an explicitly configured host shell check.
 
 With a root coordinator, AJX restores the planned non-root worker's ownership
@@ -348,6 +404,10 @@ inputs and retry the full sequence in the same environment:
 ```sh
 ajx run trial.toml --runs ATTEMPT --stages teardown,release,render,archive
 ```
+
+`ajx run` and `ajx status` name the container that waits, until when it lives,
+and the command that ends it without that cleanup
+(`--stages release,render,archive`).
 
 `--runs` names attempts by id (`mycell-r2`, as `ajx status` lists them) and acts on those only.
 `--cells CELL` repeats the stages for every attempt of the cell.
@@ -385,8 +445,20 @@ cleanup merely because the task succeeded. Retry release with the unchanged
 trial using `--stages release,render`.
 
 `--keep-workspace` retains local files for inspection, but no copied sign-in; a full run still releases
-its container. Known copied credentials are removed during archival. Real
+its container. A sign-in that `[[setup]]` made stays in the retained agent home. Without the flag the agent's
+home and configuration folder are removed during archival, but for the transcript a report
+is made from. Real
 outputs can contain sensitive data and require review before sharing.
+
+AJX makes a copy of a sign-in (`codex-chatgpt`), for a worker or for a report call, only outside the
+output folder and outside any git repository, so that neither an upload of the reports nor `git add .`
+takes it: in a private folder under `trial.workspace_root`, or, when that lies in one of the two, under
+`/tmp`, `TMPDIR` or `/var/tmp`. If none of them will do, the run says so and stops. The copy is removed
+when the attempt or the call ends. After a hard kill (`kill -9`) it stays there until the next `ajx run`
+of the same trial. If an agent moved your own sign-in into that folder, AJX keeps it, and a `SIGN-IN:` line
+at the end of the command says where. Versions up to 1.2.3 made the copy of a report call inside the output folder: if you
+committed or uploaded that folder while a run was at work, or after a hard kill, look for an `auth.json`
+in it, and sign out and in again if there is one.
 
 On a handled interruption, AJX attempts pending task teardown and environment
 release, then archives partial evidence unless `--keep-workspace` was requested.

@@ -128,35 +128,50 @@ func localRunner() plugin.Runner {
 
 // reporterCtx is a minimal ctx for a reporter harness call (clean, isolated,
 // no project files visible).
-func reporterCtx(goCtx context.Context, sp M, runDir, stage string) (*plugin.Ctx, error) {
+func reporterCtx(goCtx context.Context, sp M, runDir, stage string) (*plugin.Ctx, *util.ReporterFolder, error) {
 	rep := util.MapOr(sp["reporter"])
 	cell := M{"id": "reporter", "harness": rep["harness"], "model": rep["model"], "effort": rep["effort"],
 		"config": "clean", "args": []any{}, "env": M{}, "auth": rep["auth"], "runner": nil,
 		"environment": nil, "agent_configuration": nil}
 	auth, err := spec.AuthFor(sp, cell, "")
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	scratch := filepath.Join(runDir, stage+".reporter")
 	for _, folder := range []string{scratch, filepath.Join(scratch, "config")} {
 		if st, err := os.Lstat(folder); err == nil && st.Mode()&os.ModeSymlink != 0 {
 			if err := os.Remove(folder); err != nil { // an agent of an earlier call put it there: only the link goes
-				return nil, err
+				return nil, nil, err
 			}
 		}
 		if err := mkdirExist(folder); err != nil {
-			return nil, err
+			return nil, nil, err
 		}
+	}
+	config, private := filepath.Join(scratch, "config"), (*util.ReporterFolder)(nil)
+	if auth.Base().StagesSignIn {
+		if left, _ := os.ReadDir(config); len(left) > 0 { // what a killed ajx up to version 1.2.3 left there; the next run looks again
+			_ = auth.Cleanup(&plugin.Ctx{Go: goCtx, Spec: sp, Cell: cell, ConfigDir: config})
+		}
+		PurgeLeft(sp, scratch)
+		if private, err = util.NewReporterFolder(sp, scratch); err != nil {
+			return nil, nil, err
+		}
+		config = private.Path
 	}
 	timeout := util.Int(util.Get(sp, "trial", "narrate_timeout_seconds"), 0)
 	if timeout == 0 {
 		timeout = 900
 	}
 	return &plugin.Ctx{Go: goCtx, Spec: sp, Cell: cell, RunDir: runDir, Workspace: scratch,
-		ConfigDir: filepath.Join(scratch, "config"), CacheDir: "", RunToken: "", Timeout: timeout,
-		PromptText: "", State: M{}, Env: auth.Env(), UnsetEnv: auth.Unset(), Runner: localRunner(),
-		Auth: auth, StageName: stage}, nil
+		ConfigDir: config, CacheDir: "", RunToken: "", Timeout: timeout,
+		PromptText: "", State: M{}, Env: plugin.AuthEnv(auth), UnsetEnv: auth.Unset(), Runner: localRunner(),
+		Auth: auth, StageName: stage}, private, nil
 }
+
+// PurgeLeft removes what a killed ajx left of an earlier call with this folder.
+// The runner, which knows how to remove a sign-in safely, sets it.
+var PurgeLeft = func(sp M, scratch string) {}
 
 // mkdirExist is Path.mkdir(exist_ok=True): the parent must exist.
 func mkdirExist(path string) error {
@@ -186,11 +201,11 @@ func FullPrompt(prompt string, schema M) string {
 // marked as an error with result_subtype "invalid structured response").
 func ReporterCall(goCtx context.Context, sp M, runDir, stage, prompt string, schema M) (M, error) {
 	util.NoteOriginals(sp)
-	ctx, err := reporterCtx(goCtx, sp, runDir, stage)
+	h, err := spec.HarnessFor(sp, util.S(util.Get(sp, "reporter", "harness")))
 	if err != nil {
 		return nil, err
 	}
-	h, err := spec.HarnessFor(sp, util.S(util.Get(sp, "reporter", "harness")))
+	ctx, private, err := reporterCtx(goCtx, sp, runDir, stage)
 	if err != nil {
 		return nil, err
 	}
@@ -206,8 +221,12 @@ func ReporterCall(goCtx context.Context, sp M, runDir, stage, prompt string, sch
 			if now, gone := filepath.EvalSymlinks(ctx.ConfigDir); gone != nil || now != place {
 				return // the agent put a link on the way: not ajx's folder
 			}
+			plugin.NoteRenewal(ctx.Auth, place) // the command says it when it ends
 			if cleanupErr := ctx.Auth.Cleanup(ctx); cleanupErr != nil {
 				result, err = nil, cleanupErr
+			}
+			if private != nil {
+				private.Remove()
 			}
 		}()
 		if err := ctx.Auth.Prepare(ctx); err != nil {
@@ -476,8 +495,35 @@ func getd(m M, key string, def any) any {
 	return def
 }
 
-// WriteAsksStub writes an empty asks.json with the given extraction status.
+const keptAsks = "; the asks of the earlier extraction are kept"
+
+// goodAsks tells whether asks.json holds the asks of an extraction that ended well.
+func goodAsks(runDir string) bool {
+	v, err := pyfmt.ReadJSON(filepath.Join(runDir, "asks.json"), nil)
+	return err == nil && util.Get(v, "extraction_status") == "ok"
+}
+
+// SkipAsks records why no asks can be extracted. Good asks stay, and then it is an error.
+func SkipAsks(runDir, why string) error {
+	err := WriteAsksStub(runDir, "skipped: "+why, nil)
+	if err == nil && goodAsks(runDir) {
+		return pyfmt.Errorf("RuntimeError", "%s", why+keptAsks)
+	}
+	return err
+}
+
+// WriteAsksStub writes an empty asks.json with the given extraction status. It
+// never replaces good asks: they get that status as later_extraction, which
+// names them as old until a complete new answer replaces the file.
 func WriteAsksStub(runDir, status string, extractor M) error {
+	if goodAsks(runDir) {
+		kept, err := pyfmt.ReadJSON(filepath.Join(runDir, "asks.json"), nil)
+		if err != nil {
+			return err
+		}
+		util.MapOr(kept)["later_extraction"] = status
+		return pyfmt.WriteJSON(filepath.Join(runDir, "asks.json"), kept)
+	}
 	if len(extractor) == 0 {
 		extractor = M{}
 	}
@@ -554,6 +600,9 @@ func Extract(goCtx context.Context, sp M, runDir string) (M, error) {
 	if err != nil {
 		if !util.Interrupted(err) { // Python's `except Exception` lets KeyboardInterrupt through
 			_ = WriteAsksStub(runDir, "failed: reporter call raised "+pyfmt.TypeName(err), nil)
+			if goodAsks(runDir) {
+				err = pyfmt.Errorf(pyfmt.TypeName(err), "%s", util.Hide(err.Error())+keptAsks)
+			}
 		}
 		return nil, err
 	}
@@ -581,14 +630,18 @@ func Extract(goCtx context.Context, sp M, runDir string) (M, error) {
 		if !util.Truthy(proc["result_subtype"]) && util.Truthy(proc["timed_out"]) {
 			reason = "timeout"
 		}
-		if err := WriteAsksStub(runDir, "failed: reporter returned no valid register ("+pyfmt.Str(reason)+")", extractor); err != nil {
+		failed := "reporter returned no valid register (" + pyfmt.Str(reason) + ")"
+		if err := WriteAsksStub(runDir, "failed: "+failed, extractor); err != nil {
 			return nil, err
+		}
+		if goodAsks(runDir) {
+			failed += keptAsks
 		}
 		asks, err := pyfmt.ReadJSON(filepath.Join(runDir, "asks.json"), nil)
 		if err != nil {
 			return nil, err
 		}
-		return M{"proc": proc, "asks": asks}, nil
+		return M{"proc": proc, "asks": asks, "failed": failed}, nil
 	}
 	asks := util.Maps(dm["asks"])
 	for i, ask := range asks {

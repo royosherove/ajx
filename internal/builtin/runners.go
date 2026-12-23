@@ -36,11 +36,14 @@ type LocalRunner struct{ plugin.RunnerBase }
 // Stopping a docker client does not stop its container. So AJX creates the
 // container itself (`docker create` with the options above), records the id
 // docker returns in the run folder, and streams `docker start -a -i <id>`.
-// When the worker ends, hits the time limit or is cancelled, AJX removes that
-// one container by its id and checks that it is gone.
+// When the client ends, AJX asks Docker how the container ended: a lost
+// connection is not the worker's end (docker_settle.go). When the worker ends,
+// hits the time limit or is cancelled, AJX removes that one container by its id
+// and checks that it is gone.
 type DockerRunner struct {
 	plugin.RunnerBase
 	launchEnv map[string]string // the environment docker create ran with: the stop must reach the same daemon
+	container string            // the one this ajx made and has not removed: its record can go with the run folder
 	unstopped M                 // an unconfirmed stop, kept so one `ajx run` waits for docker once, not at every step
 }
 
@@ -142,7 +145,10 @@ func dockerCall(c context.Context, limit time.Duration, env map[string]string, a
 	cmd.WaitDelay = time.Second
 	var o, e bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &o, &e
-	if err = cmd.Run(); err != nil && e.Len() == 0 {
+	if err = cmd.Run(); err != nil && c.Err() == context.DeadlineExceeded {
+		e.Reset() // its text can hold the whole command line: the worker's arguments stay out
+		fmt.Fprintf(&e, "docker %s did not finish in %.0f seconds", args[0], limit.Seconds())
+	} else if err != nil && e.Len() == 0 {
 		e.WriteString(err.Error())
 	}
 	return strings.TrimSpace(o.String()), util.Tail(strings.TrimSpace(e.String()), 600), err
@@ -179,6 +185,10 @@ func (r *DockerRunner) PrepareWorker(ctx *plugin.Ctx, argv []string, env map[str
 		return nil, fmt.Errorf("refusing to start another container: %s", util.S(stopped["reason"]))
 	}
 	image := util.Str(r.Conf["image"])
+	options, err := withoutRemoval(argv[2:], util.Strings(r.Conf["args"]), image)
+	if err != nil {
+		return nil, err
+	}
 	if id, _ := ImageID(nil, env, image); id == "" {
 		// Pull first, where a cancel can end the docker client and leave
 		// nothing behind. A failed pull is reported by create below.
@@ -194,7 +204,7 @@ func (r *DockerRunner) PrepareWorker(ctx *plugin.Ctx, argv []string, env map[str
 	// Not cancelled part way: a docker client killed while the daemon creates
 	// the container would leave one that nothing knows about.
 	began := time.Now()
-	out, errText, err := dockerCall(nil, dockerCreateWait, env, append([]string{"create"}, argv[2:]...)...)
+	out, errText, err := dockerCall(nil, dockerCreateWait, env, append([]string{"create"}, options...)...)
 	lines := strings.Fields(out)
 	if err != nil || len(lines) == 0 || !dockerID.MatchString(lines[len(lines)-1]) {
 		why := util.OrStr(errText, out, "no output")
@@ -213,6 +223,7 @@ func (r *DockerRunner) PrepareWorker(ctx *plugin.Ctx, argv []string, env map[str
 		_, _, _ = dockerCall(nil, 10*time.Second, env, "rm", "-f", "-v", id)
 		return nil, err
 	}
+	r.container = id
 	// The worker's: a later call in this folder (its own narration) may find another.
 	if record := filepath.Join(ctx.RunDir, ImageRecord); !pathExists(record) {
 		// Asked of the container: `docker create` can have pulled another image than the name led to before.
@@ -242,13 +253,15 @@ func (r *DockerRunner) StopWorker(ctx *plugin.Ctx) M {
 	}
 	path := dockerRecordPath(ctx)
 	data, err := os.ReadFile(path)
-	if errors.Is(err, fs.ErrNotExist) {
+	if errors.Is(err, fs.ErrNotExist) && r.container == "" {
 		return nil
 	}
 	var rec struct {
 		ID string `json:"id"`
 	}
-	if err == nil {
+	if r.container != "" {
+		rec.ID, err = r.container, nil
+	} else if err == nil {
 		err = json.Unmarshal(data, &rec)
 	}
 	if err != nil || !dockerID.MatchString(rec.ID) {
@@ -271,6 +284,7 @@ func (r *DockerRunner) StopWorker(ctx *plugin.Ctx) M {
 			}
 		case strings.Contains(strings.ToLower(errText), "no such container"):
 			_ = os.Remove(path)
+			r.container = ""
 			return M{"confirmed": true, "container": rec.ID, "status": status}
 		default:
 			last = errText

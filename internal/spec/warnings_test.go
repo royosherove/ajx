@@ -1,8 +1,12 @@
 package spec
 
 import (
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/royosherove/ajx/internal/util"
 )
 
 // The rule both CLIs share: these commands exit 0 whatever the worker did.
@@ -74,6 +78,17 @@ func TestWrapperPrefixIsRefusedOrWarnedAboutBeforeARun(t *testing.T) {
 		got := strings.Join(RunnerWarnings(sp, plan), "\n")
 		if (got == "") != (want == "") || !strings.HasPrefix(got, want) || strings.Contains(got, "hidden") {
 			t.Errorf("%s: %q, want %q", prefix, got, want)
+		}
+		if err := os.MkdirAll(filepath.Join(dir, "repo", ".git"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		util.Map(sp["trial"])["workspace_root"] = filepath.Join(dir, "repo", "ws")
+		if got := strings.Join(RunnerWarnings(sp, plan), "\n"); !strings.Contains(got, "is inside the git repository") {
+			t.Errorf("%s: no warning about the repository around the workspaces: %q", prefix, got)
+		}
+		util.Map(sp["task"])["fixture_dir"] = filepath.Join(dir, "repo") // the workspace gets a repository of its own
+		if got := strings.Join(RunnerWarnings(sp, plan), "\n"); strings.Contains(got, "is inside the git repository") {
+			t.Errorf("%s: %q", prefix, got)
 		}
 	}
 }

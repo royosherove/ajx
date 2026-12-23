@@ -321,7 +321,11 @@ func TestUnconfirmedReleasedAndInvalidIdentityAttemptsAreRejected(t *testing.T) 
 	f := newOwnershipFixture(t)
 	r, ctx, handle, _ := f.prepared(t, "attempt", nil)
 	noErr(t, os.Remove(r.markerPath(ctx, handle)))
+	// The run that prepared it still knows, for a run folder that was removed under it. A later one does not.
 	_, err := r.RestoreWorkerOwnership(ctx)
+	noErr(t, err)
+	r.marker = nil
+	_, err = r.RestoreWorkerOwnership(ctx)
 	wantErr(t, err, KindEnvironment, "not confirmed")
 	r, ctx, _, _ = f.prepared(t, "released", nil)
 	r.Release(ctx)
