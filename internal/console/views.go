@@ -1221,7 +1221,7 @@ func pendingStart(entries []M, ready M) any {
 }
 
 func processView(trial string, entries []M, job M, out string, ready M) M {
-	lock := lockInfo(out)
+	lock := lockInfo(out, lockName(trial))
 	lastJob := last(entries, "job_started")
 	src := job
 	if src == nil {
