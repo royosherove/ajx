@@ -438,41 +438,33 @@ func eachFile(dir string, mayOpen bool, visit func(path string, data []byte)) (u
 // UnsureCall begins what TakeCopiesOut says.
 const UnsureCall = "ajx cannot tell whether it is one: "
 
-// UnnotedCall is for a report call that was cut, and of which no good note says
-// what the sign-in was as it began. dir is its own folder, config the private one,
-// "" when there is none. why is not empty when one of them holds what can be a
-// sign-in and is not the same as one that is in its place now.
-func UnnotedCall(dir, config string, places []SignInPlace) (why string) {
+// OtherSignIn is for what an ajx that was killed left: its folders, that would be
+// deleted now. why is not empty when one holds what can be a sign-in and is not the
+// same as one that is in its place: the person can have signed in again meanwhile.
+// copied: their auth.json was a copy of the person's, so it counts in any form.
+// Else an auth plugin can have made it.
+func OtherSignIn(folders []string, copied bool, places []SignInPlace) (why string) {
 	inPlace := map[[32]byte]bool{}
 	for _, p := range places {
 		if data := SignInContent(p.Path); p.Number == "" && len(data) > 0 {
 			inPlace[sha256.Sum256(data)] = true
 		}
 	}
-	same := func(path string) bool {
-		data, err := readSignIn(path)
-		return errors.Is(err, fs.ErrNotExist) || err == nil && inPlace[sha256.Sum256(data)]
-	}
-	if config != "" {
-		if len(inPlace) == 0 {
-			return UnsureCall + "your own is not in its place, and that call left " + config
+	var all []string
+	for _, folder := range folders {
+		copies, alike, unread := CopiesIn(folder, "", places)
+		for _, path := range copies { // what this process saw earlier is not what is there now
+			if data, err := readSignIn(path); err == nil && !inPlace[sha256.Sum256(data)] {
+				alike = append(alike, path)
+			}
 		}
-		if copied := filepath.Join(config, "auth.json"); !same(copied) {
-			return UnsureCall + copied
+		all = append(append(all, alike...), unread...)
+		for _, path := range []string{filepath.Join(folder, "auth.json"), filepath.Join(folder, "config", "auth.json")} {
+			data, err := readSignIn(path)
+			if copied && !errors.Is(err, fs.ErrNotExist) && (err != nil || !inPlace[sha256.Sum256(data)]) && !Contains(all, path) {
+				all = append(all, path)
+			}
 		}
-		_, alike, unread := CopiesIn(config, "", places)
-		if all := append(alike, unread...); len(all) > 0 {
-			return UnsureCall + listed(all)
-		}
-	}
-	copies, alike, unread := CopiesIn(dir, "", places)
-	old := filepath.Join(dir, "config", "auth.json") // there version 1.2.3 had its copy, and no private folder
-	if config == "" && len(inPlace) > 0 {
-		same = func(string) bool { return true }
-	}
-	all := slices.DeleteFunc(slices.Concat(copies, alike, unread), func(path string) bool { return path == old && same(old) })
-	if len(all) == 0 && !same(old) {
-		all = []string{old}
 	}
 	if len(all) > 0 {
 		return UnsureCall + listed(all)

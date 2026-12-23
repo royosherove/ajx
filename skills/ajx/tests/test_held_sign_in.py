@@ -278,6 +278,36 @@ class HeldSignInTest(unittest.TestCase):
                     for folder in (self.root / "ws").iterdir():
                         shutil.rmtree(folder)
 
+    def test_two_cut_report_calls_and_a_new_sign_in(self):
+        """Each private folder is looked at, whatever the order of their names, and the call's own config folder."""
+        scratch = self.root / "trials" / "t" / "ajx-reports" / "p" / "t" / "extract.reporter"
+        spec = {"trial": {"workspace_root": str(self.root / "ws"), "output_dir": str(scratch.parent)}}
+        (self.root / "ws").mkdir()
+        for place in (0, 1, "config"):
+            for noted in (False, True):
+                with self.subTest(place=place, noted=noted):
+                    (scratch / "config").mkdir(parents=True)
+                    self.file.write_text(sign_in(2))
+                    held_sign_in._KNOWN.clear()
+                    places = held_sign_in.record(held_sign_in.watch(spec)[0])
+                    folders = [util.ReporterFolder.new(spec, scratch) for _ in range(2)] if place != "config" else []
+                    for folder in folders:
+                        (folder.path / "session.log").write_text("x")
+                        folder.close()
+                    self.file.rename(scratch / "config" / "auth.json" if place == "config" else sorted(folder.path for folder in folders)[place] / "auth.json")
+                    if noted:
+                        (scratch / held_sign_in.AT_WORK).write_text(json.dumps({"places": places}))
+                    self.file.write_text(sign_in(5, "NEW"))   # the person signed in again
+                    held_sign_in._KNOWN.clear()
+                    held_sign_in._SUMS.clear()
+                    self.assertTrue(held_sign_in.hold_left_call(spec, scratch))
+                    self.assertFalse(scratch.exists())
+                    self.assertEqual([path.read_text() for path in (self.root / "ws").rglob("auth.json")], [sign_in(2)])
+                    self.assertEqual(len(list((self.root / "ws").rglob("session.log"))), len(folders))
+                    shutil.rmtree(self.root / "trials")
+                    for folder in (self.root / "ws").iterdir():
+                        shutil.rmtree(folder)
+
     def test_a_report_call_that_is_at_work_is_left_alone(self):
         import subprocess
         scratch = self.root / "out" / "synthesize.reporter"

@@ -171,7 +171,7 @@ auth = "a"
         attempt = out / "runs" / "c-r1" / "extract.reporter" / "config"
         for folder in (old, live, attempt):
             folder.mkdir(parents=True, exist_ok=True)
-            (folder / "auth.json").write_text("{}")
+            shutil.copyfile(root / "login" / "auth.json", folder / "auth.json")
         os.utime(old, (1, 1))
         runner.run_matrix(spec, log=lambda _: None, synthesize=False)
         self.assertEqual(self.copies(root), [str((live / "auth.json").relative_to(root))],

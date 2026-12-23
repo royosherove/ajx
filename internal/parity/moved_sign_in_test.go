@@ -58,6 +58,8 @@ func TestParityMovedSignIn(t *testing.T) {
 		{name: "by a report call", act: `mv "$OWN" auth.json`, stage: "extract"},
 		{name: "by a report call over its copy", act: `mv -f "$OWN" "$CODEX_HOME/auth.json"`, stage: "extract"},
 		{name: "killed in a report call whose note went", act: `mv -f "$OWN" "$CODEX_HOME/auth.json"; rm -f *.json`, stage: "extract", kill: true},
+		{name: "killed after it went over another name and a new sign-in", act: `mv "$OWN" "$CODEX_HOME/b.json"; rm "$CODEX_HOME/auth.json"`, kill: true,
+			then: `echo '{"auth_mode":"chatgpt","tokens":{"refresh_token":"NEW"},"last_refresh":"2099-01-02T00:00:00Z"}' > "$OWN"`},
 		{name: "keep the workspace", act: `mv "$OWN" auth.json`, more: []string{"--keep-workspace"}},
 		{name: "by stages", act: `mv "$OWN" auth.json`, more: []string{"--stages", "prepare,execute"}},
 		{name: "killed after it went over the copy", act: `mv -f "$OWN" "$CODEX_HOME/auth.json"`, kill: true},

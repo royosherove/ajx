@@ -328,33 +328,24 @@ def _listed(paths):
     return os.fsencode(leftout.listing(paths)).decode("utf-8", "replace")
 
 
-def unnoted_call(folder, config, places):
-    """For a report call that was cut, and of which no good note says what the sign-in was as it began. folder is its own
-    folder, config the private one, "" when there is none. Not empty when one of them holds what can be a sign-in and is not
-    the same as one that is in its place now."""
-    in_place = {_sum(data) for data in (content(place.path) for place in places if not place.number) if data}
-
-    def same(path):
-        try:
-            return _sum(_read(path)) in in_place
-        except FileNotFoundError:
-            return True
-        except OSError:
-            return False
-    if config:
-        if not in_place:
-            return f"{UNSURE_CALL}your own is not in its place, and that call left {config}"
-        copied = os.path.join(config, "auth.json")
-        if not same(copied):
-            return UNSURE_CALL + copied
-        _, alike, unread = copies_in(config, places)
-        if alike or unread:
-            return UNSURE_CALL + _listed(alike + unread)
-    old = os.path.join(folder, "config", "auth.json")   # there version 1.2.3 had its copy, and no private folder
-    goes = not config and in_place or same(old)
-    found = [path for one in copies_in(folder, places) for path in one if path != old or not goes]
-    if not found and not goes:
-        found = [old]
+def other_sign_in(folders, places, copied=True):
+    """For what an ajx that was killed left: its folders, that would be deleted now. Not empty when one holds what can be a
+    sign-in and is not the same as one that is in its place: the person can have signed in again meanwhile.
+    copied: their auth.json was a copy of the person's, so it counts in any form. Else an auth plugin can have made it."""
+    in_place, found = {_sum(data) for data in (content(place.path) for place in places if not place.number) if data}, []
+    for folder in map(str, folders):
+        copies, alike, unread = copies_in(folder, places)
+        # What this process saw earlier is not what is there now.
+        found += alike + [path for path in copies if (data := content(path)) and _sum(data) not in in_place] + unread
+        for path in (os.path.join(folder, "auth.json"), os.path.join(folder, "config", "auth.json")) if copied else ():
+            try:
+                other = _sum(_read(path)) not in in_place
+            except (FileNotFoundError, NotADirectoryError):
+                other = False
+            except OSError:
+                other = True
+            if other and path not in found:
+                found.append(path)
     return UNSURE_CALL + _listed(found) if found else ""
 
 
@@ -398,8 +389,10 @@ def mark_at_work(path, recorded):
     return file
 
 
-def hold_call(spec, scratch, config, why):
-    """Move the folders of a report call out of the output folder, whole."""
+def hold_call(spec, scratch, configs, why):
+    """Move the folders of a report call out of the output folder, whole. configs: its private ones, as calls that were killed
+    earlier can have left some."""
+    configs = [configs] if isinstance(configs, str) else configs
     from .runner import _move_tree, _remove_own_tree
     beside = os.path.dirname(scratch)
     if why.startswith(UNSURE_CALL):
@@ -417,11 +410,12 @@ def hold_call(spec, scratch, config, why):
                 raise OSError(str(exc)) from None
         kept = tempfile.mkdtemp(prefix="kept-report-call-", dir=root)
         _note_held_call(beside, kept)   # before anything moves: a kill can come
-        if config and os.path.lexists(config) and _move_tree(config, os.path.join(kept, "config")):
-            _remove_own_tree(config)
+        for i, config in enumerate(configs):
+            if config and os.path.lexists(config) and _move_tree(config, os.path.join(kept, f"config-{i + 1}" if i else "config")):
+                _remove_own_tree(config)
         _move_call(spec, scratch, kept)
     except OSError as exc:
-        util.tell_sign_in(f"ajx could not take the folders of that report call out of the reports ({exc}): look for your sign-in in {scratch}, {config} and {kept}.")
+        util.tell_sign_in(f"ajx could not take the folders of that report call out of the reports ({exc}): look for your sign-in in {scratch}, {', '.join(configs)} and {kept}.")
     tell_held_calls(beside)
     return SignInHeldError(f"your Codex sign-in may have been moved, changed or copied: {why}")
 
@@ -518,12 +512,11 @@ def hold_left_call(spec, scratch):
         return False
     left = util.ReporterFolder.left(spec, scratch)
     try:
-        config = str(left[-1].path) if left else ""
-        copy_of = str(recorded.get("copy_of") or "") if config else ""   # a restart can empty that folder
-        places, copied = places_from(recorded.get("places")), os.path.join(config, "auth.json")
-        why = away(places, copy_of, copied) or take_copies_out(scratch, places, content(copied))
+        configs, places = [str(folder.path) for folder in left], places_from(recorded.get("places"))   # one for each call that was killed
+        why = away(places) or other_sign_in([*configs, os.path.join(scratch, "config")], places, bool(recorded.get("copy_of"))) \
+            or take_copies_out(scratch, places, *(content(os.path.join(config, "auth.json")) for config in configs))
         if why:
-            hold_call(spec, str(scratch), config, why)
+            hold_call(spec, str(scratch), configs, why)
             return True
         path.unlink(missing_ok=True)
         return False
@@ -539,13 +532,18 @@ def _hold_unnoted_call(spec, scratch):
     try:
         if util.ReporterFolder.at_work(spec, scratch, left):
             return True
-        config = str(left[-1].path) if left else ""
+        configs, places = [str(folder.path) for folder in left], watch(spec)[0]   # one for each call that was killed
         if os.path.lexists(scratch) and any(not os.path.lexists(folder.pointer) for folder in left):
             why = f"{UNSURE_CALL}the agent removed ajx's own notes in {scratch}"
+        elif configs and all(place.number for place in places):
+            why = f"{UNSURE_CALL}your own is not in its place, and that call left {leftout.listing(configs)}"
         else:
-            why = unnoted_call(scratch, config, watch(spec)[0])
+            why = other_sign_in([*configs, scratch], places)
+            copies = [path for path in copies_in(scratch, places)[0] if path != os.path.join(scratch, "config", "auth.json")]   # of version 1.2.3, which goes
+            if copies and not why:
+                why = UNSURE_CALL + _listed(copies)
         if why:
-            hold_call(spec, scratch, config, why)
+            hold_call(spec, scratch, configs, why)
         return bool(why)
     finally:
         for folder in left:
@@ -683,7 +681,13 @@ class Holder:
             if not hasattr(self.auth, "sign_in_source") or not os.path.lexists(copied):
                 return ""
             recorded = [{"path": str(self.auth.sign_in_source())}]
-        return away(places_from(recorded), copy_of, copied)
+        places = places_from(recorded)
+        why = away(places, copy_of, copied)
+        if why or self.state.get("sign_ins_checked") is True or "sign_in_places" not in self.state \
+                or self.runner.name == "docker" or self._in_container():
+            return why
+        folders = map(self._live_root, ("config_dir", "home_dir", "cache_dir"))   # these would be deleted
+        return other_sign_in(filter(None, folders), places, copied=False)
 
     def _sign_in_copies(self, copied):
         """(copies, alike, unread), as paths below the workspace. copies: of the sign-in that is in its place and of what
