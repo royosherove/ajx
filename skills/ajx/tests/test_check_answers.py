@@ -17,7 +17,7 @@ import _guard  # noqa: F401, E402  (no test starts a real agent program)
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
 
-from ajx import auth_lines, envcheck, environments, outsearch, runner, spec, util  # noqa: E402
+from ajx import auth_lines, envcheck, environments, known_values, outsearch, runner, spec, util  # noqa: E402
 from ajx.builtin.generic import FileExistsCheck, HttpCheck, ShellCheck  # noqa: E402
 
 FLOOD = "i=0; while [ $i -lt 9000 ]; do echo \"delete: s3://b/$i\"; i=$((i+1)); done"
@@ -54,6 +54,19 @@ class AuthErrors(unittest.TestCase):
             scan.feed(b"x" * 9973 + (b" (AccessDenied) " if i == 200 else b""))
         self.assertLessEqual(len(scan._rest), auth_lines.WINDOW)
         self.assertIn(len(scan.lines()), (1, 2))
+
+    def test_a_known_value_is_not_kept(self):
+        # The lines go into a record: a value is taken out before a line is clipped or cut into pieces.
+        value = "zq7-" + "Rw" * 20 + "-end"
+        with mock.patch.object(known_values, "_values", set()), mock.patch.object(known_values, "_ready", None):
+            known_values.note("MY_TOKEN", value)
+            for line in ("AccessDenied for " + value, "AccessDenied " + "x" * 210 + value,
+                         "y" * (auth_lines.WINDOW - auth_lines.OVERLAP - 10) + value + " AccessDenied " + "z" * auth_lines.OVERLAP):
+                scan = auth_lines.AuthScan()
+                scan.feed(line.encode() + b"\n")
+                got = "\n".join(scan.lines() + auth_lines.auth_errors_of({"stderr": line}, "stderr"))
+                self.assertIn("<redacted>", got)
+                self.assertNotIn("RwRw", got)
 
     def test_an_error_far_from_the_end(self):
         run = f"(echo 'An error occurred (AccessDenied): no'; {FLOOD})"
