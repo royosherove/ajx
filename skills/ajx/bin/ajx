@@ -49,7 +49,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
 
-from ajx import __version__, abandoned, agent_configuration, console as consolemod, envcheck, export as exportmod, export_issue as issuemod, inputfiles, known_values, owncopy, plugins, render, runner, sign_in, spec as specmod, util  # noqa: E402,E501
+from ajx import __version__, abandoned, agent_configuration, console as consolemod, envcheck, export as exportmod, export_issue as issuemod, inputfiles, known_values, older, owncopy, plugins, render, runner, sign_in, spec as specmod, util  # noqa: E402,E501
 from ajx.base import NO_PROGRAM, probe_command, probe_failure, unchecked_probe, which  # noqa: E402
 from ajx.environments import ask_tool  # noqa: E402
 from ajx.util import child_env, context_shell, now, parse_ts, read_json, run_shell  # noqa: E402
@@ -648,7 +648,7 @@ def cmd_doctor(args):
                         if not offline:
                             for refuse in (runner.refuse_version, runner.refuse_image):
                                 refuse(whole, lambda line: print(f"    NOTE {line}"))
-                except specmod.SpecError as exc:
+                except (specmod.SpecError, runner.ProcessRecoveryError) as exc:
                     problem = str(exc)   # the words with which the run would refuse
             if problem:
                 print(f"    FAILED trial.{key}: {problem}")
@@ -1387,13 +1387,26 @@ def cmd_status(args):
     elif not runs and ((out / "runs").is_dir() or (out / "matrix-plan.json").is_file()):
         print("No runs yet.")
     bad, cleanup, states, redo, waiting = 0, [], [], False, 0
-    for d in runs:
+    try:
+        inputs = (read_json(out / "matrix-plan.json", {}) or {}).get("task_inputs") or {}
+    except (OSError, ValueError, AttributeError):
+        inputs = {}
+
+    def read(d):
         st = _run_state(d)
+        if older.setup_began(st, inputs, d):
+            st["setup_started"] = True
+        return st
+
+    for d in runs:
+        st = read(d)
         left = abandoned.look(d, st)
         if not left:
-            st = _run_state(d)  # it can have ended since
+            st = read(d)  # it can have ended since
         states.append((d, st))
-        owed = _cleanup_owed(out, st) if left or _nobodys(out, d, st) else ""
+        stopped = left or _nobodys(out, d, st)   # asked of the state as it was read
+        older_worker = older.note(st, d, live=bool(runner.lock_problem(out)))
+        owed = _cleanup_owed(out, st) if stopped and not older_worker else ""
         marks, bad_before = [], bad
         for s in runner.STAGES:
             v = st["stages"].get(s, {}).get("status")
@@ -1405,10 +1418,11 @@ def cmd_status(args):
             # (one that a dead ajx left "running" is named below, with what repairs it)
             if s == "teardown" and st["stages"].get(s, {}).get("status") in ("done", "interrupted") and td in TEARDOWN_MARKS:
                 mark = TEARDOWN_MARKS[td]
-                cleanup.append(f"{d.name}: {render.teardown_problem(td, st)}; see {d / 'teardown.json'}")
-                # With an environment, a folder made again is not the one its commands may run in.
-                lost = td == "skipped" and st.get("files_gone") and st.get("environment")
-                redo = redo or not lost and not render.teardown_gone(st) and not render.left_container(st, d.name)  # that line has the command
+                if not older_worker:
+                    cleanup.append(f"{d.name}: {render.teardown_problem(td, st)}; see {d / 'teardown.json'}")
+                    # With an environment, a folder made again is not the one its commands may run in.
+                    lost = td == "skipped" and st.get("files_gone") and st.get("environment")
+                    redo = redo or not lost and not render.teardown_gone(st) and not render.left_container(st, d.name)  # that line has the command
             marks.append(mark)
             # an interrupted prepare: the worker never ran; interrupted checks: no verdict; an interrupted report: what is shown is of before, or nothing
             bad += (v == "error" or v == "interrupted" and (s in ("prepare", "verify", "narrate", "extract", "archive") or bool(left) and s == left["stage"])
@@ -1419,6 +1433,10 @@ def cmd_status(args):
                  and "running" not in stages.values() and bad == bad_before)
         bad += bool(waits)
         waits = waits and "interrupted" not in stages.values()  # else the INT mark says it
+        if older_worker:
+            if not left:   # else that line says it
+                cleanup.append(f"{d.name}: {older_worker}")
+            bad += bad == bad_before
         if owed:
             waiting += 1
             bad += 1
@@ -1446,12 +1464,12 @@ def cmd_status(args):
                   " (stage marker age; process liveness unverified)")
         files = (st.get("paths") or {}).get("workspace")
         cut = "interrupted" if left and left["stage"] == "archive" else stages.get("archive")
-        if files and stages.get("execute") and Path(files).is_dir() and not st.get("files_gone") and files != (st.get("archived") or {}).get("workspace") \
+        if files and not older_worker and stages.get("execute") and Path(files).is_dir() and not st.get("files_gone") and files != (st.get("archived") or {}).get("workspace") \
                 and (cut == "interrupted" or cut == "error" and not (st.get("archived") or {}).get("workspace")):
             print(f"  {d.name}: the worker's files are still in {files}; move them into the run folder with `ajx run <trial> --runs {d.name}`")
         if lost := envcheck.output_lost(st):
             print(f"  {d.name}: {lost}")
-        if waits:
+        if waits and not older_worker:
             print(f"  {d.name}: stopped before its report was written; finish it with `ajx run <trial> --runs {d.name}`")
         if left:
             print(f"  {abandoned.text(left, d.name, _repair(left, path, out, d.name, spec))}")
@@ -1498,6 +1516,8 @@ def _repair(left, path, out, run_id, spec):
             full = specmod.load(path)
             full["trial"]["output_dir"] = os.path.abspath(out)
             runner.refuse_output(full, doctor=True)
+        except runner.ProcessRecoveryError:
+            pass   # the trial did not change: an attempt waits for a person, and says so itself
         except (specmod.SpecError, render.ForeignFileError, OSError, ValueError):
             refused = True
     return abandoned.repair(left, spec, os.path.abspath(path) if path.is_file() else "", os.path.abspath(out), run_id, own, refused, consolemod.CLI)

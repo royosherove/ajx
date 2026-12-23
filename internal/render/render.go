@@ -1210,6 +1210,17 @@ func refreshVerdict(run, verify, state M) bool {
 	return !pyfmt.Equal(before, []any{run["task_outcome_verified"], run["verification_scope"], names})
 }
 
+// noteOlderWorker: a report does not call an attempt clean beside a worker of
+// an older ajx that may still run, and takes that back once a person said
+// that it has ended.
+func noteOlderWorker(run, state M, runDir string) {
+	if util.NoteOlderWorker(state, runDir, false) != "" {
+		run["teardown"] = M{"status": rec(state["teardown"])["status"], "older_worker": true}
+	} else if util.Get(run, "teardown", "older_worker") == true {
+		run["teardown"] = TeardownRecord(state, M{"teardown": true})
+	}
+}
+
 // RefreshOutcome renders the pages of a run again when they show another
 // verdict than verify.json: the matrix links to them and an export copies
 // them. Any other run is left as it is.
@@ -1258,6 +1269,7 @@ func RunReport(runDir string, changedSince ...string) (err error) {
 		return err
 	}
 	refreshVerdict(run, verify, state)
+	noteOlderWorker(run, state, runDir)
 	profiles, err := profileRecords(sc, runDir, state, nil, run)
 	if err != nil {
 		return err
@@ -1350,6 +1362,7 @@ func cellRow(sc *pyfmt.Scope, runDir string) (M, error) {
 	if err != nil {
 		return nil, err
 	}
+	noteOlderWorker(run, state, runDir)
 	verify, err := readMap(sc, filepath.Join(runDir, "verify.json"), M{})
 	if err != nil {
 		return nil, err

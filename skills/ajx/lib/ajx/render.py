@@ -17,7 +17,7 @@ try:
 except ImportError:  # no kernel file lock on this platform
     fcntl = None
 
-from . import __version__, envcheck, evidence, inputfiles, known_values, mdlite, plugins, report_ui
+from . import __version__, envcheck, evidence, inputfiles, known_values, mdlite, older, plugins, report_ui
 from .base import auth_redactor
 from .evidence import FINAL_MESSAGE_FILE, final_message
 from .spec import SpecError, takes
@@ -606,6 +606,15 @@ def _refresh_verdict(run, verify, state):
     return before != [run.get(key) for key in keys]
 
 
+def _note_older_worker(run, state, run_dir):
+    """A report does not call an attempt clean beside a worker of an older ajx that may still run, and takes that
+    back once a person said that it has ended."""
+    if older.note(state, run_dir):
+        run["teardown"] = {"status": (state.get("teardown") or {}).get("status"), "older_worker": True}
+    elif (run.get("teardown") or {}).get("older_worker") is True:
+        run["teardown"] = teardown_record(state, {"teardown": True})
+
+
 def refresh_outcome(run_dir):
     """Render the pages of a run again when they show another verdict than verify.json: the matrix links to
     them and an export copies them. Any other run is left as it is."""
@@ -637,6 +646,7 @@ def run_report(run_dir, changed_since=""):
     state = read_json(run_dir / "state.json", {}) or {}
     verify = read_json(run_dir / "verify.json", {}) or {}
     _refresh_verdict(run, verify, state)
+    _note_older_worker(run, state, run_dir)
     run.update(profile_records(run_dir, state, existing=run))
     declare(run, run_dir, tel)
     run.pop("changed_since_this_run", None)
@@ -679,6 +689,7 @@ def _cell_row(run_dir):
     meas = read_json(run_dir / "measurements.json", {})
     asks = read_json(run_dir / "asks.json", {"asks": []})
     state = read_json(run_dir / "state.json", {"stages": {}})
+    _note_older_worker(run, state, run_dir)
     s = meas.get("task_summary", {})
     hr = s.get("harness_reported") or {}
     verified = envcheck.task_outcome(run.get("task_outcome_verified"), state)
