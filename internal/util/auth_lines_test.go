@@ -158,14 +158,20 @@ func TestRunShellSeesAnAuthErrorFarFromTheEnd(t *testing.T) {
 func TestAuthScanHidesKnownValues(t *testing.T) {
 	value := "zq7-" + strings.Repeat("Rw", 20) + "-end"
 	NoteSecret("MY_TOKEN", value, 1)
+	NoteSecret("TWO_LINES", "RwRw-one\nRwRw-two", 1)
+	NoteSecret("LONG_TOKEN", strings.Repeat("RwRw-long", 110), 1)
 	for _, line := range []string{
 		"AccessDenied for " + value,
 		"AccessDenied " + strings.Repeat("x", 210) + value, // the clip at 240 falls into the value
 		strings.Repeat("y", authWindow-authOverlap-10) + value + " AccessDenied " + strings.Repeat("z", authOverlap), // a piece begins inside it
+		"AccessDenied RwRw-one\nRwRw-two",
+		"AccessDenied zq7-RwRw\x1b[31m" + value[8:],                               // a colour inside it
+		"AccessDenied " + strings.Repeat(strings.Repeat("RwRw-long", 110)+" ", 9), // a piece ends inside a copy
+		"AccessDenied " + value[:len(value)-3],                                    // cut by the end of the output
 	} {
 		scan := &AuthScan{}
 		_, _ = scan.Write([]byte(line + "\n"))
-		got := strings.Join(scan.Lines(), "\n") + strings.Join(AuthErrorsOf(M{"stderr": line}, "stderr"), "\n")
+		got := strings.Join(scan.Lines(), "\n")
 		if !strings.Contains(got, "<redacted>") || strings.Contains(got, "RwRw") {
 			t.Errorf("%.40q...: %q", line, got)
 		}

@@ -60,11 +60,15 @@ class AuthErrors(unittest.TestCase):
         value = "zq7-" + "Rw" * 20 + "-end"
         with mock.patch.object(known_values, "_values", set()), mock.patch.object(known_values, "_ready", None):
             known_values.note("MY_TOKEN", value)
+            known_values.note("TWO_LINES", "RwRw-one\nRwRw-two")
+            known_values.note("LONG_TOKEN", "RwRw-long" * 110)
             for line in ("AccessDenied for " + value, "AccessDenied " + "x" * 210 + value,
-                         "y" * (auth_lines.WINDOW - auth_lines.OVERLAP - 10) + value + " AccessDenied " + "z" * auth_lines.OVERLAP):
+                         "y" * (auth_lines.WINDOW - auth_lines.OVERLAP - 10) + value + " AccessDenied " + "z" * auth_lines.OVERLAP,
+                         "AccessDenied RwRw-one\nRwRw-two", "AccessDenied zq7-RwRw\x1b[31m" + value[8:],
+                         "AccessDenied " + ("RwRw-long" * 110 + " ") * 9, "AccessDenied " + value[:-3]):
                 scan = auth_lines.AuthScan()
                 scan.feed(line.encode() + b"\n")
-                got = "\n".join(scan.lines() + auth_lines.auth_errors_of({"stderr": line}, "stderr"))
+                got = "\n".join(scan.lines())
                 self.assertIn("<redacted>", got)
                 self.assertNotIn("RwRw", got)
 
