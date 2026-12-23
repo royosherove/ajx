@@ -385,10 +385,6 @@ func TestASecondRunIsRefusedAfterALinkToTheOutputFolderWasChanged(t *testing.T) 
 		},
 		"in a chain": func(t *testing.T, tmp string) { link(t, "other", filepath.Join(tmp, "middle")) },
 		"to itself":  func(t *testing.T, tmp string) { link(t, "reports", filepath.Join(tmp, "t", "reports")) },
-		"by another name": func(t *testing.T, tmp string) {
-			link(t, "t", filepath.Join(tmp, "also-t"))
-			link(t, "../other", filepath.Join(tmp, "t", "reports"))
-		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			tmp := t.TempDir()
@@ -406,9 +402,6 @@ func TestASecondRunIsRefusedAfterALinkToTheOutputFolderWasChanged(t *testing.T) 
 			}
 			was := first.output
 			change(t, tmp)
-			if name == "by another name" {
-				named = filepath.Join(tmp, "also-t", "reports", "p")
-			}
 			now := resolvePath(named)
 			if now == was {
 				t.Fatal("the link still leads to the first folder")
@@ -442,4 +435,39 @@ func TestASecondRunIsRefusedAfterALinkToTheOutputFolderWasChanged(t *testing.T) 
 			}
 		})
 	}
+}
+
+// `cp -r a b` with a link in a chain: both lead by the same middle link. When that
+// one is changed, b comes to a folder of its own. It is not held up, and never
+// shown the run of a, which its page could stop.
+func TestALinkThatACopySharesHoldsNobodyUp(t *testing.T) {
+	tmp := resolvePath(t.TempDir())
+	for _, dir := range []string{"a", "b", "one", "two"} {
+		if err := os.Mkdir(filepath.Join(tmp, dir), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for name, target := range map[string]string{"middle": "one", "a/reports": "../middle", "b/reports": "../middle"} {
+		if err := os.Symlink(target, filepath.Join(tmp, name)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	a, b := filepath.Join(tmp, "a", "reports"), filepath.Join(tmp, "b", "reports")
+	first, err := AcquireMatrixLock(resolvePath(a), a)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer first.Close()
+	_ = os.Remove(filepath.Join(tmp, "middle"))
+	if err := os.Symlink("two", filepath.Join(tmp, "middle")); err != nil {
+		t.Fatal(err)
+	}
+	if record, _ := LockRecord(resolvePath(b), b); record != nil {
+		t.Fatalf("the copy is shown the run of the first folder: %v", record)
+	}
+	second, err := AcquireMatrixLock(resolvePath(b), b)
+	if err != nil {
+		t.Fatal(err)
+	}
+	second.Close()
 }

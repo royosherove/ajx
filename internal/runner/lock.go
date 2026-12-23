@@ -162,8 +162,8 @@ func lockCopied(path string, record M) bool {
 // The .lock goes when someone removes the folder during a run (`git clean -fdx`,
 // `rm -rf ajx-reports`), and a second run in the new folder would then end the
 // first one's worker. /tmp, not TMPDIR: every start must look in one place.
-// One file for each name of the folder: when a link that led to it is removed or
-// changed, a start by that link comes to another folder, with a free .lock.
+// One file for the folder and one for the path as written: when a link that led
+// there is removed or changed, a start comes to another folder, with a free .lock.
 // shortcut: per user and per /tmp, and none where /tmp cannot be written.
 type besideLock struct {
 	path string
@@ -178,13 +178,14 @@ func besidePath(name string) string {
 	return filepath.Join(besideDir, fmt.Sprintf(".ajx-lock-%d-%s", os.Geteuid(), util.Sha256Bytes([]byte(name))[:16]))
 }
 
-// outputNames are the names of an output folder, sorted: two starts take their
-// locks in one order, so that one of them wins.
+// outputNames are the folder itself and the path as written, sorted: two starts
+// take their locks in one order, so that one of them wins. A name in the middle
+// of a chain of links is left out: a copy of the trial can share it, and is not this run.
 func outputNames(output string, named []string) []string {
 	names := []string{resolvePath(output)}
 	for _, path := range append([]string{output}, named...) {
 		if abs, err := filepath.Abs(path); err == nil && path != "" {
-			names = append(names, util.LinkNames(abs)...)
+			names = append(names, abs)
 		}
 	}
 	slices.Sort(names)

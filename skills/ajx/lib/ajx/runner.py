@@ -312,8 +312,8 @@ def lock_copied(path, info):
 # A second lock on the same output folder, kept outside of it. The .lock goes when someone removes the folder
 # during a run (`git clean -fdx`, `rm -rf ajx-reports`), and a second run in the new folder would then end the first
 # one's worker. /tmp, not TMPDIR: every start must look in one place. The same file as in internal/runner/lock.go.
-# One file for each name of the folder: when a link that led to it is removed or changed, a start by that link comes
-# to another folder, with a free .lock.
+# One file for the folder and one for the path as written: when a link that led there is removed or changed, a start
+# comes to another folder, with a free .lock.
 # shortcut: per user and per /tmp, and none where /tmp cannot be written.
 _BESIDE_DIR = "/tmp"
 
@@ -323,9 +323,9 @@ def _beside_path(name):
 
 
 def _output_names(out, named=None):
-    """The names of an output folder, sorted: two starts take their locks in one order, so that one of them wins."""
-    return sorted({os.path.realpath(out), *util.link_names(os.path.abspath(out)), *(util.link_names(named) if named else ())},
-                  key=os.fsencode)
+    """The folder itself and the path as written, sorted: two starts take their locks in one order, so that one of them
+    wins. A name in the middle of a chain of links is left out: a copy of the trial can share it, and is not this run."""
+    return sorted({os.path.realpath(out), os.path.abspath(out), os.path.abspath(named or out)}, key=os.fsencode)
 
 
 def beside_record(out, named=None):

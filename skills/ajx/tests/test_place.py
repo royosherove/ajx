@@ -155,7 +155,7 @@ class PlaceTest(unittest.TestCase):
             name.unlink(missing_ok=True)
             name.symlink_to(target)
 
-        for case in ("removed", "elsewhere", "real folder", "in a chain", "to itself"):
+        for case in ("removed", "elsewhere", "real folder", "in a chain", "to itself", "a parent"):
             with self.subTest(case):
                 shutil.rmtree(self.first, ignore_errors=True)
                 self.trial()
@@ -165,6 +165,10 @@ class PlaceTest(unittest.TestCase):
                 link("real", middle)
                 link("../middle", reports)
                 trial = self.first / "trial.toml"
+                if case == "a parent":   # of the folder that the link leads to
+                    trial.write_text(trial.read_text().replace('id = "t"', 'id = "t"\noutput_dir = "link/../p/t"'))
+                    (self.tmp / "real/deep").mkdir(exist_ok=True)
+                    link("../real/deep", self.first / "link")
                 spec = specmod.load(trial)
                 was = Path(spec["trial"]["output_dir"])
                 self.assertEqual(was, self.tmp / "real/p/t")
@@ -174,7 +178,9 @@ class PlaceTest(unittest.TestCase):
                 runner._LOCK_FDS.clear()
                 runner._BESIDE.clear()
                 try:
-                    if case == "in a chain":
+                    if case == "a parent":
+                        (self.first / "link").unlink()
+                    elif case == "in a chain":
                         link("other", middle)
                     elif case in ("elsewhere", "to itself"):
                         link("../other" if case == "elsewhere" else "ajx-reports", reports)
@@ -201,13 +207,26 @@ class PlaceTest(unittest.TestCase):
                     self.go(self.first, STAGES)
                     self.assertFalse((self.tmp / "ws").exists() and any((self.tmp / "ws").iterdir()))
 
-    def test_link_names(self):
-        (self.tmp / "a/b").mkdir(parents=True)
-        for name, target in (("one", "two"), ("two", self.tmp / "real"), ("deep", "a/b"), ("loop", "loop")):
-            (self.tmp / name).symlink_to(target)
-        for path, names in (("real/new", ["real/new"]), ("one/new", ["one/new", "two/new", "real/new"]),
-                            ("deep/../new/", ["a/new"]), ("loop/new", ["loop/new"])):
-            self.assertEqual(util.link_names(f"{self.tmp}/{path}"), [str(self.tmp / n) for n in names])
+    def test_a_link_that_a_copy_shares_holds_nobody_up(self):
+        # `cp -r first second`: both lead by the same middle link. When that one is changed, the copy comes to a folder
+        # of its own. It is not held up, and never shown the run of the first folder, which its page could stop.
+        for name in ("one", "two"):
+            (self.tmp / name).mkdir()
+        (self.tmp / "middle").symlink_to("one")
+        self.trial()
+        (self.first / "ajx-reports").symlink_to("../middle")
+        shutil.copytree(self.first, self.second, symlinks=True)
+        spec = specmod.load(self.first / "trial.toml")
+        Path(spec["trial"]["output_dir"]).mkdir(parents=True)
+        lock = runner.acquire_lock(spec["trial"]["output_dir"], spec["_output_name"])
+        self.addCleanup(runner.release_lock, lock)
+        (self.tmp / "middle").unlink()
+        (self.tmp / "middle").symlink_to("two")
+        spec = specmod.load(self.second / "trial.toml")
+        self.assertIsNone(runner.live_record(spec["trial"]["output_dir"], spec["_output_name"]))
+        with unittest.mock.patch.object(console, "_is_ajx", lambda *_: True):
+            self.assertIsNone(console.active_job(str(self.second / "trial.toml"), [], spec["trial"]["output_dir"]))
+        self.go(self.second, STAGES)
 
     def test_the_second_lock_is_believed_only_while_it_is_held(self):
         # What lies under its name in /tmp may be anybody's: a pipe must not hang status, a stale file names no run.
