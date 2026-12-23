@@ -129,6 +129,8 @@ class KnownValuesTest(unittest.TestCase):
             self.assertIn(shown, known_values.error(RuntimeError(text)))
         text = f"{subprocess.TimeoutExpired(['login', 'CANARY'], 3)} and {subprocess.CalledProcessError(-9, ['x', 'CANARY'])}"
         self.assertNotIn("CANARY", known_values.plugin_text(text))
+        text = "Command 'foo' not found\n" * 20000 + "Command 'bar baz' died with"
+        self.assertEqual(known_values.plugin_text(text), text.replace("bar baz", "<redacted>"))
 
     def test_the_callers_sign_in_is_known_and_no_other_cells_plugin_is_asked(self):
         root = self.trial('[[preflight]]\nname = "loud"\nrun = "echo $ANTHROPIC_API_KEY $AWS_BEARER_TOKEN_BEDROCK; exit 3"\n',

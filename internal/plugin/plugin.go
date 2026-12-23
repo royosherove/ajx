@@ -503,28 +503,36 @@ func PluginDirs(trialDir string) []string {
 }
 
 // pyRegister finds a registration in any everyday spelling: an imported alias,
-// a module in front, name=, a constant of the file, a trailing comma. Comments
-// are taken out first.
+// a module in front, name=, a constant of the file, a trailing comma. It starts
+// its line, so a comment and a string do not count; long strings are taken out.
 var (
-	pyRegister = regexp.MustCompile(`(?:@\s*[\w.]+|\bregister)\(\s*(?:kind\s*=\s*)?["'](harness|auth|runner|check)["']\s*,\s*(?:name\s*=\s*)?(?:["']([^"']+)["']|([A-Za-z_]\w*))\s*,?\s*\)`)
-	pyComment  = regexp.MustCompile(`(?m)^[ \t]*#.*$`)
+	pyRegister = regexp.MustCompile(`(?m)^[ \t]*(?:@\s*)?(?:[\w.]+\.)?(\w+)\(\s*(?:kind\s*=\s*)?["'](harness|auth|runner|check)["']\s*,\s*(?:name\s*=\s*)?(?:["']([^"']+)["']|([A-Za-z_]\w*))\s*,?\s*\)`)
+	pyLongText = regexp.MustCompile(`(?s)""".*?"""|\'\'\'.*?\'\'\'`)
+	pyAlias    = regexp.MustCompile(`\bregister\s+as\s+(\w+)`)
 )
 
 type pyRegistration struct{ kind, name string }
 
 func pyRegistrations(source string) []pyRegistration {
-	source = pyComment.ReplaceAllString(source, "")
+	source = pyLongText.ReplaceAllString(source, "")
+	called := map[string]bool{"register": true}
+	for _, m := range pyAlias.FindAllStringSubmatch(source, -1) {
+		called[m[1]] = true
+	}
 	var out []pyRegistration
 	for _, m := range pyRegister.FindAllStringSubmatch(source, -1) {
-		name := m[2]
+		if !called[m[1]] {
+			continue
+		}
+		name := m[3]
 		if name == "" {
-			constant := regexp.MustCompile(`(?m)^\s*` + m[3] + `\s*(?::\s*\w+\s*)?=\s*["']([^"']+)["']`).FindStringSubmatch(source)
+			constant := regexp.MustCompile(`(?m)^\s*` + m[4] + `\s*(?::\s*\w+\s*)?=\s*["']([^"']+)["']`).FindStringSubmatch(source)
 			if constant == nil {
 				continue
 			}
 			name = constant[1]
 		}
-		out = append(out, pyRegistration{m[1], name})
+		out = append(out, pyRegistration{m[2], name})
 	}
 	return out
 }

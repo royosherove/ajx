@@ -7,7 +7,15 @@ import (
 
 func TestPythonRegistrationsInEverySpelling(t *testing.T) {
 	source := `# @register("auth", "in-a-comment")
+"""An example:
+@register("auth", "in-a-docstring")
+"""
+from ajx.plugins import register, register as reg
 NAME = "constant"
+x = 1  # @register("auth", "after-code")
+HELP = 'use @register("auth", "in-a-string")'
+@cli.command("auth", "another-library")
+@deco("harness", "another-library")
 @register("auth", "plain")
 @plugins.register('auth', 'module')
 @reg("auth", "alias")

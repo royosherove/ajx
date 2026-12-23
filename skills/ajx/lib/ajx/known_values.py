@@ -159,7 +159,7 @@ def hide_all(value):
 
 
 # What Python itself says of a failed command: the whole command, in its text.
-_FAILED_COMMAND = re.compile(r"Command '(.*?)' (?=returned non-zero exit status|died with|timed out after)", re.S)
+_FAILED_COMMAND = re.compile(r"Command '((?:(?!Command ').)*?)' (?=returned non-zero exit status|died with|timed out after)", re.S)
 _FIRST_WORD = re.compile(r"""\[('(?:[^'\\]|\\.)*'|"(?:[^"\\]|\\.)*"), """)
 
 
