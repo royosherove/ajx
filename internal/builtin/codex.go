@@ -108,12 +108,12 @@ func (h *Codex) Execute(ctx *plugin.Ctx) (M, error) {
 	if err != nil {
 		return nil, err
 	}
-	takeOut, err := putAddressInFolder(ctx)
+	key, takeOut, err := putProviderInFolder(ctx)
 	if err != nil {
 		return nil, err
 	}
 	defer takeOut()
-	proc, err := run(h, launchContext(ctx), argv, "execute", plugin.RunOpts{StdinData: strp(ctx.PromptText), ExtraEnv: env})
+	proc, err := run(h, launchContext(ctx), argv, "execute", plugin.RunOpts{StdinData: strp(ctx.PromptText), ExtraEnv: util.MergeEnv(env, key)})
 	if proc != nil {
 		proc["session_id"] = codexThread(rawPath(ctx.RunDir, "execute"))
 	}
@@ -147,12 +147,12 @@ func (h *Codex) Narrate(ctx *plugin.Ctx, prompt string) (M, error) {
 	if err != nil {
 		return nil, err
 	}
-	takeOut, err := putAddressInFolder(ctx)
+	key, takeOut, err := putProviderInFolder(ctx)
 	if err != nil {
 		return nil, err
 	}
 	defer takeOut()
-	proc, err := run(h, launchContext(ctx), argv, "narrate", plugin.RunOpts{StdinData: strp(prompt), ExtraEnv: env})
+	proc, err := run(h, launchContext(ctx), argv, "narrate", plugin.RunOpts{StdinData: strp(prompt), ExtraEnv: util.MergeEnv(env, key)})
 	if proc != nil {
 		proc["session_id"] = sidV
 		proc["tools_disabled"] = "read-only sandbox (commands may still run read-only)"
@@ -546,17 +546,24 @@ func (a *OpenAIAPI) folderAddress(ctx *plugin.Ctx) string {
 	return base
 }
 
-// putAddressInFolder: while Codex runs, its own folder says where the key goes
-// (folderAddress). takeOut ends that.
-func putAddressInFolder(ctx *plugin.Ctx) (takeOut func(), err error) {
+// putProviderInFolder: while Codex runs, its own folder says where the key goes
+// (folderAddress), and under which name it finds that key: one of ajx's own,
+// which no shell profile on the way sets. takeOut ends that.
+func putProviderInFolder(ctx *plugin.Ctx) (key map[string]string, takeOut func(), err error) {
 	base := ""
 	if a, ok := ctx.Auth.(*OpenAIAPI); ok {
 		base = a.folderAddress(ctx)
+		key = map[string]string{"AJX_OPENAI_API_KEY": a.ForAgent(ctx.Env, ctx.UnsetEnv)[codexKey]}
 	}
 	if base == "" {
-		return func() {}, nil
+		return nil, func() {}, nil
 	}
-	file, line := filepath.Join(ctx.ConfigDir, "config.toml"), `openai_base_url = "`+base+"\"\n"
+	if util.Contains(cellList(ctx, "args"), "--ignore-user-config") {
+		return nil, nil, errors.New("args has --ignore-user-config, and behind this runner ajx tells Codex OPENAI_BASE_URL in that file: take it out")
+	}
+	file := filepath.Join(ctx.ConfigDir, "config.toml")
+	line := "model_provider = \"ajx\"\n" +
+		`model_providers.ajx = { name = "ajx", base_url = "` + base + `", env_key = "AJX_OPENAI_API_KEY", wire_api = "responses" }` + "\n"
 	put := func(first string) error {
 		if at, err := os.Lstat(ctx.ConfigDir); err != nil || !at.IsDir() {
 			return errors.New("a link stands in place of the agent's Codex folder")
@@ -576,9 +583,7 @@ func putAddressInFolder(ctx *plugin.Ctx) (takeOut func(), err error) {
 			}
 			return nil
 		}
-		fresh := file + ".ajx"
-		_ = os.Remove(fresh)
-		out, err := os.OpenFile(fresh, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+		out, err := os.CreateTemp(ctx.ConfigDir, "ajx-")
 		if err != nil {
 			return err
 		}
@@ -586,9 +591,9 @@ func putAddressInFolder(ctx *plugin.Ctx) (takeOut func(), err error) {
 		if err := errors.Join(err, out.Close()); err != nil {
 			return err
 		}
-		return os.Rename(fresh, file)
+		return os.Rename(out.Name(), file)
 	}
-	return func() { _ = put("") }, put(line) // the address is no secret
+	return key, func() { _ = put("") }, put(line) // the address is no secret
 }
 
 // Unrecorded is the caller's own address: it stays out of the records.

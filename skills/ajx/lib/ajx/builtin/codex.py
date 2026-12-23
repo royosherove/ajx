@@ -11,6 +11,7 @@ import contextlib
 import json
 import os
 import re
+import tempfile
 from pathlib import Path
 
 from ..base import auth_args, Auth, Harness, empty_telemetry, env_refs, finish_tool, permission_args, stream_records, text_event, tool_event
@@ -68,8 +69,8 @@ class Codex(Harness):
             argv += ["-c", f'shell_environment_policy.set.AJX_RUN_TOKEN="{ctx["run_token"]}"']
         argv += permission_args(ctx, "--dangerously-bypass-approvals-and-sandbox")
         argv += list(ctx["cell"].get("args") or []) + ["-"]
-        with _address_in_folder(ctx):
-            proc = self.run(launch_context(ctx), argv, "execute", stdin_data=ctx["prompt_text"], extra_env=self.clean_env(ctx))
+        with _provider_in_folder(ctx) as key:
+            proc = self.run(launch_context(ctx), argv, "execute", stdin_data=ctx["prompt_text"], extra_env={**self.clean_env(ctx), **key})
         proc["session_id"] = self._thread(ctx["run_dir"] / "execute.raw.jsonl")
         return proc
 
@@ -88,8 +89,8 @@ class Codex(Harness):
         argv = [launch_binary(ctx, self), "exec", "--sandbox", "read-only", "resume", sid,
                 "--json", "--skip-git-repo-check"]
         argv += self._common(ctx) + ["-"]
-        with _address_in_folder(ctx):
-            proc = self.run(launch_context(ctx), argv, "narrate", stdin_data=prompt, extra_env=self.clean_env(ctx))
+        with _provider_in_folder(ctx) as key:
+            proc = self.run(launch_context(ctx), argv, "narrate", stdin_data=prompt, extra_env={**self.clean_env(ctx), **key})
         proc.update(session_id=sid, tools_disabled="read-only sandbox (commands may still run read-only)")
         return proc
 
@@ -205,14 +206,19 @@ _PLAIN_ADDRESS = re.compile(r"(?i:https?)://[!#-;=A-Z\[\]_a-z~]+")  # no user, q
 
 
 @contextlib.contextmanager
-def _address_in_folder(ctx):
-    """While Codex runs, its own folder says where the key goes (OpenAIApi.folder_address)."""
+def _provider_in_folder(ctx):
+    """While Codex runs, its own folder says where the key goes (OpenAIApi.folder_address), and under which name it finds that
+    key: one of ajx's own, which no shell profile on the way sets. Gives that variable."""
     auth, folder = ctx.get("auth"), Path(ctx.get("config_dir") or "")
     base = auth.folder_address(ctx) if isinstance(auth, OpenAIApi) else ""
     if not base:
-        yield
+        yield {}
         return
-    file, line = folder / "config.toml", f'openai_base_url = "{base}"\n'
+    if "--ignore-user-config" in (ctx["cell"].get("args") or []):
+        raise RuntimeError("args has --ignore-user-config, and behind this runner ajx tells Codex OPENAI_BASE_URL in that file: take it out")
+    file = folder / "config.toml"
+    line = ('model_provider = "ajx"\n'
+            f'model_providers.ajx = {{ name = "ajx", base_url = "{base}", env_key = "AJX_OPENAI_API_KEY", wire_api = "responses" }}\n')
 
     def put(first):
         if folder.is_symlink():
@@ -223,16 +229,15 @@ def _address_in_folder(ctx):
                 old = file.read_text(encoding="utf-8", errors="surrogateescape")
         text = first + old.removeprefix(line)
         if text:
-            new = folder / "config.toml.ajx"
-            new.unlink(missing_ok=True)
-            with open(os.open(new, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w", encoding="utf-8", errors="surrogateescape") as out:
+            made, new = tempfile.mkstemp(prefix="ajx-", dir=folder)
+            with open(made, "w", encoding="utf-8", errors="surrogateescape") as out:
                 out.write(text)
             os.replace(new, file)
         elif old:
             file.unlink()
     put(line)
     try:
-        yield
+        yield {"AJX_OPENAI_API_KEY": auth.for_agent(ctx["env"], tuple(ctx.get("unset_env") or ())).get("CODEX_API_KEY", "")}
     finally:
         with contextlib.suppress(OSError, RuntimeError):   # the address is no secret
             put("")
@@ -336,7 +341,7 @@ class OpenAIApi(Auth):
         from ..environments import EnvironmentRunner
         from .generic import LocalRunner
         base = self._route(ctx["env"], tuple(ctx.get("unset_env") or ()))[1]
-        direct = isinstance(ctx.get("runner"), (LocalRunner, EnvironmentRunner, type(None)))
+        direct = type(ctx.get("runner")) in (LocalRunner, EnvironmentRunner, type(None))
         return "" if direct or not self.codex or _OPENAI_ITSELF.fullmatch(base) else base
 
     def unrecorded(self):

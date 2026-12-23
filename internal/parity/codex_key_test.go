@@ -13,7 +13,7 @@ import (
 // source: before 0.35.0 with a saved sign-in, else OPENAI_API_KEY; from 0.44.0
 // with CODEX_API_KEY, else a saved sign-in; between them with a saved one only.
 // The address is OPENAI_BASE_URL before 0.119.0, and openai_base_url from
-// 0.115.0, from its folder too. It writes down which of the made-up values it used, and never one.
+// 0.115.0; a provider in its folder comes before all that. It writes down which of the made-up values it used, and never one.
 const codexByVersion = `#!/bin/sh
 here=${0%/bin/*}; minor=$(cat "$here/version")
 [ "$1" = --version ] && { echo "codex-cli 0.$minor.0"; exit 0; }
@@ -24,7 +24,9 @@ elif [ "$minor" -ge 44 ] && [ -n "$CODEX_API_KEY" ] && [ "$1" != login ]; then a
 else as=${saved:-none}; fi
 if [ "$1" = login ]; then [ "$as" = none ] && { echo "Not logged in" >&2; exit 1; }; echo "Logged in" >&2; exit 0; fi
 to=openai.com; [ "$minor" -lt 119 ] && to=${OPENAI_BASE_URL:-$to}
-own=$(sed -n 's/^openai_base_url = "\(.*\)"$/\1/p' "${CODEX_HOME:-$HOME/.codex}/config.toml" 2>/dev/null); [ "$minor" -ge 115 ] && case " $* " in *" --ignore-user-config "*) ;; *) to=${own:-$to};; esac
+own=$(sed -n 's/^model_providers.ajx = .*base_url = "\([^"]*\)", env_key = "AJX_OPENAI_API_KEY".*/\1/p' "${CODEX_HOME:-$HOME/.codex}/config.toml" 2>/dev/null)
+case " $* " in *" --ignore-user-config "*) own=;; esac
+[ -n "$own" ] && { to=$own; if [ -n "$AJX_OPENAI_API_KEY" ]; then as=$(name "$AJX_OPENAI_API_KEY"); elif [ "$minor" -ge 80 ]; then as=none; fi; }
 for a in "$@"; do case "$a" in *made-up-*) echo "A KEY ON THE COMMAND LINE" >> "$here/who";; openai_base_url=*) [ "$minor" -ge 115 ] && to=$(echo "${a#*=}" | tr -d '"');; esac
   [ "$prev" = --output-last-message ] && { response=$a; stage=$(basename "$a" .response.txt); }; prev=$a; done
 cat > /dev/null
@@ -120,6 +122,10 @@ func TestParityOpenAIKeyReachesCodex(t *testing.T) {
 			doctor: 1, says: "OPENAI_BASE_URL is not OpenAI's own address, and env in runner.prefix may not pass the key on"},
 		{name: "a gateway and a prefix that takes both away unseen", version: "180", saved: true, auth: strings.Replace(profile, " }", ", OPENAI_BASE_URL = \"https://gateway.example/v1\" }", 1),
 			more: "[runner]\ntype = \"wrapper\"\nprefix = [\"env\", \"-uCODEX_HOME\", \"-uCODEX_API_KEY\"]\n", doctor: 4},
+		{name: "a gateway and a prefix that brings another key", version: "180", auth: strings.Replace(profile, " }", ", OPENAI_BASE_URL = \"https://gateway.example/v1\" }", 1),
+			more: "[runner]\ntype = \"wrapper\"\nprefix = [\"bash\", \"-c\", \". @DIR@/keys; exec \\\"$@\\\"\", \"bash\"]\n", doctor: 4, who: "openai at https://gateway.example/v1"},
+		{name: "a gateway and a Codex that reads no key, behind a prefix", version: "40", auth: strings.Replace(profile, " }", ", OPENAI_BASE_URL = \"https://gateway.example/v1\" }", 1),
+			more: "[runner]\ntype = \"wrapper\"\nprefix = [\"nice\"]\n", doctor: -1},
 		{name: "a gateway and a prefix that passes all on", version: "180", auth: strings.Replace(profile, " }", ", OPENAI_BASE_URL = \"https://gateway.example/v1\" }", 1), more: "[runner]\ntype = \"wrapper\"\nprefix = [\"nice\", \"-n\", \"1\"]\n",
 			doctor: 4, who: "openai at https://gateway.example/v1"},
 		{name: "a person's own settings and OpenAI's own address", version: "180", cell: "config = \"user\"\n", saved: true, env: []string{"OPENAI_BASE_URL=https://api.openai.com/v1"},
@@ -140,9 +146,9 @@ func TestParityOpenAIKeyReachesCodex(t *testing.T) {
 					auth = profile
 				}
 				seen := `run = '[ -z "$CODEX_API_KEY" ] || [ "$CODEX_API_KEY" = made-up-codex ] || echo "a check got it" >> "$AJX_TRIAL_DIR/who"'` + "\n"
-				files := map[string]string{"bin/codex": codexByVersion, "version": c.version, "task-prompt.md": "x\n",
+				files := map[string]string{"bin/codex": codexByVersion, "version": c.version, "task-prompt.md": "x\n", "keys": "export CODEX_API_KEY=made-up-codex OPENAI_API_KEY=made-up-codex\n",
 					"trial.toml": "[trial]\nid = \"t\"\nproduct = \"p\"\nworkspace_root = \"" + at("ws") + "\"\n[task]\nprompt_file = \"task-prompt.md\"\n" +
-						"[reporter]\nharness = \"codex\"\nauth = \"a\"\n" + auth + c.more + "[[setup]]\n" + seen + "[[verify]]\n" + seen + "[[teardown]]\n" + seen +
+						"[reporter]\nharness = \"codex\"\nauth = \"a\"\n" + auth + strings.ReplaceAll(c.more, "@DIR@", dir) + "[[setup]]\n" + seen + "[[verify]]\n" + seen + "[[teardown]]\n" + seen +
 						"[[cells]]\nid = \"c\"\nharness = \"codex\"\nauth = \"a\"\n" + strings.ReplaceAll(c.cell, "@DIR@", dir)}
 				if c.saved {
 					files["home/.codex/auth.json"] = "{}"
