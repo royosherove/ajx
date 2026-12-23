@@ -219,6 +219,38 @@ class PlaceTest(unittest.TestCase):
                     self.go(self.first, STAGES)
                     self.assertFalse((self.tmp / "ws").exists() and any((self.tmp / "ws").iterdir()))
 
+    def test_a_stale_lock_behind_a_changed_link_does_not_hide_the_run(self):
+        # The folder that the link leads to now holds the lock of a run that was killed, and another program has its
+        # number. That record names nobody: the run to name is the one that goes on in the first folder.
+        self.trial()
+        trial, reports = self.first / "trial.toml", self.first / "ajx-reports"
+        for name in ("real", "other"):
+            (self.tmp / name / "p/t").mkdir(parents=True)
+        reports.symlink_to("../real")
+        stranger = subprocess.Popen(["sleep", "60"])
+        self.addCleanup(stranger.wait)
+        self.addCleanup(stranger.kill)
+        other = self.tmp / "other/p/t"
+        (other / ".lock").write_text(json.dumps({"pid": stranger.pid, "started": "another start", "at": runner.now(),
+                                                 "host": socket.gethostname(), "owner_token": "x"}))
+        spec = specmod.load(trial)
+        was = self.tmp / "real/p/t"
+        lock = runner.acquire_lock(was, spec["_output_name"])
+        try:
+            reports.unlink()
+            reports.symlink_to("../other")
+            live = runner.live_record(other, spec["_output_name"])
+            self.assertEqual((live["pid"], live["output"]), (os.getpid(), str(was)))
+            self.assertIn(f"in {was}: a link", runner.lock_problem(other, spec["_output_name"]))
+            with unittest.mock.patch.object(console, "_is_ajx", lambda *_: True):
+                self.assertEqual(console.output_dir(str(trial)), was)
+                self.assertEqual(console.active_job(str(trial), [], was)["pid"], os.getpid())
+            with self.assertRaisesRegex(runner.LockedError, f"in {was}: a link"):
+                self.go(self.first)
+        finally:
+            runner.release_lock(lock)
+        self.go(self.first, STAGES)   # the number of another program holds nobody up
+
     def test_the_lock_needs_no_current_folder(self):
         gone = self.tmp / "gone"
         gone.mkdir()

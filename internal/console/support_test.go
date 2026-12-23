@@ -256,6 +256,10 @@ func fakeCLI(args []string) int {
 		}
 		return 0
 	case "doctor":
+		if file := os.Getenv("AJX_FAKE_DOCTOR_HANGS"); file != "" {
+			_ = os.WriteFile(file, []byte(strconv.Itoa(os.Getpid())), 0o600)
+			time.Sleep(time.Minute)
+		}
 		if seen := os.Getenv("AJX_FAKE_SEEN"); seen != "" { // the file on disk, then what the check reads instead
 			data, _ := os.ReadFile(args[1])
 			sp, _ := load(args[1])

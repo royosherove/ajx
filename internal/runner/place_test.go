@@ -7,6 +7,7 @@ package runner
 import (
 	"context"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -508,4 +509,62 @@ func TestARunIsRefusedAfterItsReportsLinkWasRemoved(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "a link that led there") || lexists(link) {
 		t.Fatalf("%v; a folder was made: %v", err, lexists(link))
 	}
+}
+
+// The folder that a changed link leads to holds the lock of a run that was
+// killed, and another program has its number now. That record names nobody: the
+// run to name is the one that goes on in the first folder.
+func TestAStaleLockBehindAChangedLinkDoesNotHideTheRun(t *testing.T) {
+	tmp := resolvePath(t.TempDir())
+	link, other := filepath.Join(tmp, "reports"), filepath.Join(tmp, "two")
+	for _, dir := range []string{"one", "two"} {
+		if err := os.Mkdir(filepath.Join(tmp, dir), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Symlink("one", link); err != nil {
+		t.Fatal(err)
+	}
+	stranger := exec.Command("sleep", "60")
+	if err := stranger.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = stranger.Process.Kill(); _ = stranger.Wait() }()
+	stale, err := util.MarshalIndent(M{"pid": stranger.Process.Pid, "started": "another start", "host": hostname(), "at": util.Now(), "owner_token": "x"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(other, ".lock"), stale, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	named := spec.OutputName(filepath.Join(tmp, "trial.toml"), link)
+	first, err := AcquireMatrixLock(resolvePath(link), named)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer first.Close()
+	_ = os.Remove(link)
+	if err := os.Symlink("two", link); err != nil {
+		t.Fatal(err)
+	}
+	record, _ := LockRecord(other, named)
+	if util.Int(record["pid"], 0) != os.Getpid() || record["output"] != first.output || !RecordRuns(record) {
+		t.Fatalf("the live run is not named: %v", record)
+	}
+	why := LockError(other, named)
+	if why == nil || !strings.Contains(why.Error(), "in "+first.output+": a link") {
+		t.Fatal(why)
+	}
+	if second, err := AcquireMatrixLock(other, named); err == nil {
+		second.Close()
+		t.Fatal("a second run was let in beside the first")
+	}
+	if err := first.Close(); err != nil {
+		t.Fatal(err)
+	}
+	second, err := AcquireMatrixLock(other, named)
+	if err != nil {
+		t.Fatalf("the number of another program holds the trial up: %v", err)
+	}
+	second.Close()
 }
