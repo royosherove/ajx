@@ -1,0 +1,169 @@
+{
+ "comment": "Used by the Go and the Python suite: what a worker does with git or a Python environment in its workspace never reaches the person's own. @R@ is the test's folder; `make` builds it (exit 77: this git cannot), `work` runs in the workspace.",
+ "snapshot": "for d in @PERSONS@; do cd \"@R@/$d\" && echo \"== $d\" && if [ -e .git ]; then git log --all --oneline; git symbolic-ref HEAD; git ls-files -s; git stash list; git status --short; git worktree list; fi; find . -name .git -prune -o -name ws -prune -o -name __pycache__ -prune -o -type f -exec cksum {} + | sort; done 2>&1",
+ "cases": [
+  {
+   "name": "normal clone",
+   "make": "git init -q repo && cd repo && echo one > app.txt && git add . && git commit -qm one && echo two >> app.txt && git commit -qam two && echo A > draft.txt && git add draft.txt && echo B > draft.txt && echo wip >> app.txt && echo new > untracked.txt",
+   "fixture": "repo",
+   "persons": [
+    "repo"
+   ],
+   "work": "cmp .git/config @R@/repo/.git/config && test -n \"$(git log --oneline)\" && echo w > w.txt && git add -A && git commit -qm agent && git reset -q --hard HEAD~1 && git checkout -q -b agent && echo s >> app.txt && git stash -q && git clean -fdxq && git gc -q"
+  },
+  {
+   "name": "worktree",
+   "make": "git init -q repo && cd repo && echo one > app.txt && git add . && git commit -qm one && echo two >> app.txt && git commit -qam two && git worktree add -q ../wt -b feature && cd ../wt && echo A > draft.txt && git add draft.txt && echo B > draft.txt && echo wip >> app.txt && echo new > untracked.txt",
+   "fixture": "wt",
+   "persons": [
+    "repo",
+    "wt"
+   ],
+   "work": "git show :draft.txt | grep A && test ! -e .git/worktrees && test -n \"$(git log --oneline)\" && echo w > w.txt && git add -A && git commit -qm agent && git reset -q --hard HEAD~1 && git checkout -q -b agent && echo s >> app.txt && git stash -q && git clean -fdxq && git gc -q"
+  },
+  {
+   "name": "worktree inside the starting files",
+   "make": "git init -q repo && cd repo && echo one > app.txt && git add . && git commit -qm one && echo two >> app.txt && git commit -qam two && git worktree add -q .claude/worktrees/n -b n && cd .claude/worktrees/n && echo A > draft.txt && git add draft.txt && echo B > draft.txt && echo wip >> app.txt && echo new > untracked.txt",
+   "fixture": "repo",
+   "persons": [
+    "repo",
+    "repo/.claude/worktrees/n"
+   ],
+   "work": "cd .claude/worktrees/n && test -n \"$(git log --oneline)\" && echo w > w.txt && git add -A && git commit -qm agent && git reset -q --hard HEAD~1 && git checkout -q -b agent && echo s >> app.txt && git stash -q && git clean -fdxq && git gc -q"
+  },
+  {
+   "name": "worktree of a bare repository",
+   "make": "git init -q repo && cd repo && echo one > app.txt && git add . && git commit -qm one && echo two >> app.txt && git commit -qam two && git clone -q --bare . ../b.git && git -C ../b.git worktree add -q ../wt -b f && cd ../wt && echo A > draft.txt && git add draft.txt && echo B > draft.txt && echo wip >> app.txt && echo new > untracked.txt",
+   "fixture": "wt",
+   "persons": [
+    "wt"
+   ],
+   "work": "test -n \"$(git log --oneline)\" && echo w > w.txt && git add -A && git commit -qm agent && git reset -q --hard HEAD~1 && git checkout -q -b agent && echo s >> app.txt && git stash -q && git clean -fdxq && git gc -q"
+  },
+  {
+   "name": "worktree with reftable",
+   "make": "git init -q --ref-format=reftable probe 2>/dev/null || exit 77; export GIT_DEFAULT_REF_FORMAT=reftable && git init -q repo && cd repo && echo one > app.txt && git add . && git commit -qm one && echo two >> app.txt && git commit -qam two && git worktree add -q ../wt -b feature && cd ../wt && echo A > draft.txt && git add draft.txt && echo B > draft.txt && echo wip >> app.txt && echo new > untracked.txt",
+   "fixture": "wt",
+   "persons": [
+    "repo",
+    "wt"
+   ],
+   "work": "test -n \"$(git log --oneline)\" && echo w > w.txt && git add -A && git commit -qm agent && git reset -q --hard HEAD~1 && git checkout -q -b agent && echo s >> app.txt && git stash -q && git clean -fdxq && git gc -q"
+  },
+  {
+   "name": "submodule",
+   "make": "git init -q repo && cd repo && echo one > app.txt && git add . && git commit -qm one && echo two >> app.txt && git commit -qam two && git init -q ../super && cd ../super && git -c protocol.file.allow=always submodule --quiet add ../repo sub && git commit -qm s && cd sub && echo A > draft.txt && git add draft.txt && echo B > draft.txt && echo wip >> app.txt && echo new > untracked.txt",
+   "fixture": "super/sub",
+   "persons": [
+    "super",
+    "super/sub"
+   ],
+   "work": "test -n \"$(git log --oneline)\" && echo w > w.txt && git add -A && git commit -qm agent && git reset -q --hard HEAD~1 && git checkout -q -b agent && echo s >> app.txt && git stash -q && git clean -fdxq && git gc -q"
+  },
+  {
+   "name": "submodule inside the starting files",
+   "make": "git init -q repo && cd repo && echo one > app.txt && git add . && git commit -qm one && echo two >> app.txt && git commit -qam two && git init -q ../super && cd ../super && git -c protocol.file.allow=always submodule --quiet add ../repo sub && git commit -qm s && cd sub && echo A > draft.txt && git add draft.txt && echo B > draft.txt && echo wip >> app.txt && echo new > untracked.txt",
+   "fixture": "super",
+   "persons": [
+    "super",
+    "super/sub"
+   ],
+   "work": "cd sub && test -n \"$(git log --oneline)\" && echo w > w.txt && git add -A && git commit -qm agent && git reset -q --hard HEAD~1 && git checkout -q -b agent && echo s >> app.txt && git stash -q && git clean -fdxq && git gc -q && cd .. && git submodule status"
+  },
+  {
+   "name": "worktree with a submodule",
+   "make": "git init -q repo && cd repo && echo one > app.txt && git add . && git commit -qm one && echo two >> app.txt && git commit -qam two && git init -q ../super && cd ../super && git -c protocol.file.allow=always submodule --quiet add ../repo sub && git commit -qm s && git worktree add -q ../wt -b f && cd ../wt && git -c protocol.file.allow=always submodule --quiet update --init && cd sub && echo A > draft.txt && git add draft.txt && echo B > draft.txt && echo wip >> app.txt && echo new > untracked.txt",
+   "fixture": "wt",
+   "persons": [
+    "super",
+    "wt",
+    "wt/sub"
+   ],
+   "work": "cd sub && test -n \"$(git log --oneline)\" && echo w > w.txt && git add -A && git commit -qm agent && git reset -q --hard HEAD~1 && git checkout -q -b agent && echo s >> app.txt && git stash -q && git clean -fdxq && git gc -q && cd .. && git submodule status"
+  },
+  {
+   "name": "core.worktree",
+   "make": "git init -q repo && cd repo && echo one > app.txt && git add . && git commit -qm one && echo two >> app.txt && git commit -qam two && git config core.worktree \"$PWD\" && echo A > draft.txt && git add draft.txt && echo B > draft.txt && echo wip >> app.txt && echo new > untracked.txt",
+   "fixture": "repo",
+   "persons": [
+    "repo"
+   ],
+   "work": "test -n \"$(git log --oneline)\" && echo w > w.txt && git add -A && git commit -qm agent && git reset -q --hard HEAD~1 && git checkout -q -b agent && echo s >> app.txt && git stash -q && git clean -fdxq && git gc -q"
+  },
+  {
+   "name": "separate git dir",
+   "make": "mkdir s && cd s && git init -q repo && cd repo && echo one > app.txt && git add . && git commit -qm one && echo two >> app.txt && git commit -qam two && git init -q --separate-git-dir ../gd && echo A > draft.txt && git add draft.txt && echo B > draft.txt && echo wip >> app.txt && echo new > untracked.txt",
+   "fixture": "s/repo",
+   "persons": [
+    "s/repo"
+   ],
+   "work": "test -n \"$(git log --oneline)\" && echo w > w.txt && git add -A && git commit -qm agent && git reset -q --hard HEAD~1 && git checkout -q -b agent && echo s >> app.txt && git stash -q && git clean -fdxq && git gc -q"
+  },
+  {
+   "name": "relative alternates",
+   "make": "git init -q repo && cd repo && echo one > app.txt && git add . && git commit -qm one && echo two >> app.txt && git commit -qam two && git clone -q --shared . ../sh && cd ../sh && echo ../../../repo/.git/objects > .git/objects/info/alternates && echo A > draft.txt && git add draft.txt && echo B > draft.txt && echo wip >> app.txt && echo new > untracked.txt",
+   "fixture": "sh",
+   "persons": [
+    "repo",
+    "sh"
+   ],
+   "work": "test -n \"$(git log --oneline)\" && echo w > w.txt && git add -A && git commit -qm agent && git reset -q --hard HEAD~1 && git checkout -q -b agent && echo s >> app.txt && git stash -q && git clean -fdxq && git gc -q"
+  },
+  {
+   "name": "started by a git hook",
+   "make": "git init -q repo && cd repo && echo one > app.txt && git add . && git commit -qm one && echo two >> app.txt && git commit -qam two && echo A > draft.txt && git add draft.txt && echo B > draft.txt && echo wip >> app.txt && echo new > untracked.txt",
+   "fixture": "repo",
+   "persons": [
+    "repo"
+   ],
+   "work": "test -n \"$(git log --oneline)\" && echo w > w.txt && git add -A && git commit -qm agent && git reset -q --hard HEAD~1 && git checkout -q -b agent && echo s >> app.txt && git stash -q && git clean -fdxq && git gc -q",
+   "env": {
+    "GIT_DIR": "@R@/repo/.git",
+    "GIT_WORK_TREE": "@R@/repo",
+    "GIT_INDEX_FILE": "@R@/repo/.git/index"
+   }
+  },
+  {
+   "name": "workspace root inside a repository",
+   "make": "git init -q repo && cd repo && echo one > app.txt && git add . && git commit -qm one && echo two >> app.txt && git commit -qam two && echo A > draft.txt && git add draft.txt && echo B > draft.txt && echo wip >> app.txt && echo new > untracked.txt && mkdir ../plain && echo p > ../plain/p.txt",
+   "fixture": "plain",
+   "persons": [
+    "repo"
+   ],
+   "workspace_root": "repo/ws",
+   "work": "for d in . ..; do ! (cd $d && git reset -q --hard) && ! (cd $d && git clean -fdxq) || exit 1; done"
+  },
+  {
+   "name": "Python environment",
+   "make": "mkdir proj && cd proj && @PYTHON@ -m venv --without-pip .venv && for n in tool long; do { if [ $n = tool ]; then echo \"#!$PWD/.venv/bin/python3\"; else printf \"#!/bin/sh\\n'''exec' \\\"$PWD/.venv/bin/python3\\\" \\\"\\$0\\\" \\\"\\$@\\\"\\n' '''\\n\"; fi; printf 'import sys\\nopen(sys.prefix + \"/changed-by-\" + sys.argv[1], \"w\").close()\\n'; } > .venv/bin/$n && chmod +x .venv/bin/$n; done",
+   "fixture": "proj",
+   "persons": [
+    "proj"
+   ],
+   "work": ".venv/bin/tool 1 && .venv/bin/long 2 && (. .venv/bin/activate && tool 3 && test \"$VIRTUAL_ENV\" -ef .venv) && test -e .venv/changed-by-1 && test -e .venv/changed-by-2 && test -e .venv/changed-by-3 && mv .venv ../moved-venv.$$ && mkdir a && mv ../moved-venv.$$ a/.venv && a/.venv/bin/tool 4 && test -e a/.venv/changed-by-4"
+  },
+  {
+   "name": "Python environment behind a link",
+   "make": "mkdir proj && cd proj && @PYTHON@ -m venv --without-pip .venv && for n in tool long; do { if [ $n = tool ]; then echo \"#!$PWD/.venv/bin/python3\"; else printf \"#!/bin/sh\\n'''exec' \\\"$PWD/.venv/bin/python3\\\" \\\"\\$0\\\" \\\"\\$@\\\"\\n' '''\\n\"; fi; printf 'import sys\\nopen(sys.prefix + \"/changed-by-\" + sys.argv[1], \"w\").close()\\n'; } > .venv/bin/$n && chmod +x .venv/bin/$n; done && mv .venv ../env && ln -s ../env .venv && sed -i.bak \"s,/proj/.venv,/env,\" ../env/bin/tool ../env/bin/activate && rm ../env/bin/*.bak",
+   "fixture": "proj",
+   "persons": [
+    "env",
+    "proj"
+   ],
+   "work": ".venv/bin/tool 1 && .venv/bin/long 2 && (. .venv/bin/activate && tool 3 && test \"$VIRTUAL_ENV\" -ef .venv) && test -e .venv/changed-by-1 && test -e .venv/changed-by-2 && test -e .venv/changed-by-3 && mv .venv ../moved-venv.$$ && mkdir a && mv ../moved-venv.$$ a/.venv && a/.venv/bin/tool 4 && test -e a/.venv/changed-by-4"
+  },
+  {
+   "name": "active Python environment",
+   "make": "mkdir proj && cd proj && @PYTHON@ -m venv --without-pip .venv && for n in tool long; do { if [ $n = tool ]; then echo \"#!$PWD/.venv/bin/python3\"; else printf \"#!/bin/sh\\n'''exec' \\\"$PWD/.venv/bin/python3\\\" \\\"\\$0\\\" \\\"\\$@\\\"\\n' '''\\n\"; fi; printf 'import sys\\nopen(sys.prefix + \"/changed-by-\" + sys.argv[1], \"w\").close()\\n'; } > .venv/bin/$n && chmod +x .venv/bin/$n; done",
+   "fixture": "proj",
+   "persons": [
+    "proj"
+   ],
+   "env": {
+    "VIRTUAL_ENV": "@R@/proj/.venv",
+    "PATH": "@R@/proj/.venv/bin:@PATH@"
+   },
+   "work": "tool 1 && test -e .venv/changed-by-1 && test \"$VIRTUAL_ENV\" -ef .venv"
+  }
+ ]
+}

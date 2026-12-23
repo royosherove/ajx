@@ -43,7 +43,7 @@ from contextlib import ExitStack, nullcontext
 from pathlib import Path
 from types import SimpleNamespace
 
-from . import agent_configuration, envcheck, inputfiles, plugins, reporter, render, spec as specmod
+from . import agent_configuration, envcheck, inputfiles, owncopy, plugins, reporter, render, spec as specmod
 from .evidence import assign_ids, build_digest, isolation_scan, measure_run
 from . import util, worker_owner
 from .base import probe_command
@@ -684,6 +684,7 @@ class Run:
         if self.spec["trial"]["cache"] == "isolated" and paths.get("cache_dir"):
             env.update({v: str(Path(paths["cache_dir"]) / v.lower()) for v in specmod.CACHE_VARS})
         workspace = archived.get("workspace") or paths.get("workspace") or str(self.run_dir / "workspace")
+        owncopy.own_env(self.spec, workspace, env, not self.environment_profile and self.runner.name != "docker")
         config_dir = archived.get("config_dir") or paths.get("config_dir", "")
         ctx = {
             "spec": self.spec, "cell": self.cell, "run_dir": self.run_dir, "workspace": Path(workspace),
@@ -759,6 +760,7 @@ class Run:
                             raise RuntimeError("environment fixtures must contain only regular files and directories; "
                                                "symlinks and special files are not copied")
             shutil.copytree(self.spec["task"]["fixture_dir"], paths["workspace"], dirs_exist_ok=True, ignore=leave_out)
+            owncopy.own_copy(self.spec, paths["workspace"])
         ctx = self.ctx()
         problems = self.auth.problems()
         if problems and self.environment_profile:

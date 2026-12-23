@@ -283,6 +283,7 @@ func (r *Run) Ctx() *plugin.Ctx {
 		}
 	}
 	workspace := util.OrStr(util.S(archived["workspace"]), util.S(paths["workspace"]), filepath.Join(r.RunDir, "workspace"))
+	spec.OwnEnv(r.Spec, workspace, env, r.EnvironmentProfile == nil && r.Runner.Name() != "docker")
 	configDir := util.OrStr(util.S(archived["config_dir"]), util.S(paths["config_dir"]))
 	runToken := util.S(r.State["run_token"])
 	ctx := &plugin.Ctx{
@@ -517,6 +518,9 @@ func (r *Run) stagePrepare() error {
 			}
 		}
 		if err := copyTree(fixture, workspace, leaveOut); err != nil {
+			return err
+		}
+		if err := spec.OwnCopy(r.Spec, workspace); err != nil {
 			return err
 		}
 	}
