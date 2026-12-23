@@ -298,6 +298,8 @@ func fakeCLI(args []string) int {
 				fmt.Fprintln(os.Stderr, "console:", err)
 				return 2
 			}
+			linger, _ := time.ParseDuration(os.Getenv("AJX_FAKE_LINGER"))
+			time.Sleep(linger) // a slow end, after the console has stopped
 			return 0
 		}
 	}
