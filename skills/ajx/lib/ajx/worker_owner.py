@@ -259,6 +259,7 @@ class _Family:
         self.worker = None      # pid of the worker until it is collected
         self.code = None        # its exit code after that
         self.left = []          # what the last stop could not end
+        self.pipes = []         # what a left server writes to, handed over by ajx
         self.running = []       # without a subreaper: what still runs outside the owner's group, by name
         self.force_group = False  # the group is to get KILL, the owner with it, once its last word is said
         self.above, self.above_groups = _above(os.getppid())  # ajx, the shell it runs in, and so on
@@ -280,6 +281,15 @@ class _Family:
         self.spare, self.last_look = 0.0, time.monotonic()
         if not self.blind and not self.whole and hasattr(select, "kqueue"):
             self.forks = select.kqueue()
+
+    def drain(self, ready):
+        self.pipes = [fd for fd in self.pipes if fd not in ready or not _drained(fd)]
+
+    def pause(self, seconds):
+        """Sleep, but read on: a server that is told to end can have much to say before it does."""
+        end = time.monotonic() + seconds
+        while (left := end - time.monotonic()) > 0:
+            self.drain(select.select(self.pipes, [], [], left)[0])
 
     def _collected(self, pid, status):
         if pid == self.worker:
@@ -382,7 +392,7 @@ class _Family:
                 return []
             if time.monotonic() >= begun + ask + FORCE_SECONDS:
                 return sorted(filter(self._uncollected, self._children())) or [0]  # 0: one we cannot see
-            time.sleep(0.002 if force else 0.01)
+            self.pause(0.002 if force else 0.01)
 
     # -------------------------------------------------- without one
 
@@ -487,7 +497,7 @@ class _Family:
                     pass
             if inside == [] or time.monotonic() >= begun + ask:
                 break
-            time.sleep(0.02)
+            self.pause(0.02)
         self.running, self.force_group = [_name(pid) for pid in sorted(others)], inside != []
 
     def empty(self):
@@ -506,7 +516,37 @@ class _Family:
         return not self.left
 
 
-def _serve(spec, line, lines):
+def _take_over(hand):
+    """The end of a worker's output that ajx hands over when the stage is over, or None when that ajx is gone.
+    The owner reads it until no writer is left, and keeps nothing: so a server the worker left can go on
+    writing, also when that ajx is gone."""
+    try:
+        got, fds, _, _ = socket.recv_fds(hand, 1, 1)
+    except OSError:
+        return None
+    if not got:
+        return None
+    try:
+        hand.sendall(b"k")
+    except OSError:  # that ajx went away meanwhile; the pipe is here
+        pass
+    return fds
+
+
+def _drained(fd):
+    """Read what is there. True when no writer is left, and then fd is closed."""
+    try:
+        if os.read(fd, 65536):
+            return False
+    except BlockingIOError:  # ajx, which reads too, took it
+        return False
+    except OSError:
+        pass
+    os.close(fd)
+    return True
+
+
+def _serve(spec, line, lines, hand):
     """`line` leads to the ajx that started this owner, `lines` reads it; the socket is for a later one.
     The worker may empty or fill the temporary folder, so nothing that ajx needs goes through a file."""
     decode = lambda text: text.encode("latin-1")  # noqa: E731  (bytes as ajx had them, whatever the locale)
@@ -552,13 +592,20 @@ def _serve(spec, line, lines):
         return {"started_at": started_at, "stopped_at": _stamp(), "worker_pid": 0, **fields}
 
     while True:
-        watch = [server, wake_read] + ([line] if line else []) + ([family.forks] if family.forks is not None else [])
+        watch = [server, wake_read] + ([line] if line else []) + ([hand] if hand else []) + family.pipes + ([family.forks] if family.forks is not None else [])
         ready = select.select(watch, [], [], 0.2)[0]
         if wake_read in ready:
             try:
                 os.read(wake_read, 4096)
             except BlockingIOError:
                 pass
+        if hand in ready:
+            more = _take_over(hand)
+            if more is None:
+                hand.close()
+                hand = None
+            family.pipes += more or []
+        family.drain(ready)
         if proc is not None:
             family.collect()
             if family.code is not None and result is None:
@@ -568,7 +615,8 @@ def _serve(spec, line, lines):
             return  # ajx went away before it let the worker start
         if result and os.getppid() != parent and time.monotonic() > next_check:
             next_check = time.monotonic() + 1
-            if family.empty():  # ajx is gone and so is everything it could ask for
+            # Without a subreaper one that still writes can be one the owner did not see.
+            if family.empty() and (family.whole or not family.pipes):  # ajx is gone and so is everything it could ask for
                 close_books()
                 return
         if line in ready:
@@ -603,7 +651,7 @@ def _serve(spec, line, lines):
         if action == "start" and started_at is None:
             started_at = _stamp()
             try:
-                # (No other thread runs here yet, so preexec_fn is safe.)
+                # (No other thread runs here, so preexec_fn is safe.)
                 proc = subprocess.Popen(argv, env=env, preexec_fn=lambda: signal.pthread_sigmask(signal.SIG_SETMASK, mask))
                 family.worker = proc.pid
                 family.check_worker()
@@ -883,19 +931,27 @@ class OwnedWorker:
         own = None
         mine, its = socket.socketpair()
         try:
+            self.hand, its_hand = socket.socketpair()
+        except OSError:
+            mine.close()
+            its.close()
+            raise
+        try:
             _write_json(self.path, self.record)
             encode = lambda value: os.fsencode(value).decode("latin-1")  # noqa: E731
             spec = json.dumps({"argv": [encode(a) for a in argv], "socket": self.record["socket"],
                                "token": self.record["token"], "follow": FOLLOW,
                                "env": {encode(k): encode(v) for k, v in (os.environ if env is None else env).items()}})
             process = subprocess.Popen(
-                [sys.executable or "python3", "-I", "-S", os.path.abspath(__file__), str(its.fileno())], cwd=str(cwd),
-                stdin=stdin, stdout=stdout, stderr=stderr, pass_fds=(its.fileno(),), start_new_session=True)
+                [sys.executable or "python3", "-I", "-S", os.path.abspath(__file__), str(its.fileno()),
+                 str(its_hand.fileno())], cwd=str(cwd),
+                stdin=stdin, stdout=stdout, stderr=stderr, pass_fds=(its.fileno(), its_hand.fileno()), start_new_session=True)
             # It outlives this object: servers stay up for the checks.
             own = _OWNERS[self.record["socket"]] = _Owner(process, mine)
             self.pid = self.record["pid"] = process.pid
             _LAUNCHES[self.path] = dict(self.record)
             its.close()
+            its_hand.close()
             _write_json(self.path, self.record)
             try:
                 mine.settimeout(10)
@@ -906,7 +962,8 @@ class OwnedWorker:
             except (OSError, ValueError) as exc:
                 raise WorkerStopError(f"worker owner did not start: {type(exc).__name__}") from None
         except BaseException:
-            its.close()
+            for end in (its, its_hand, self.hand):
+                end.close()
             if own:
                 try:
                     self.stop()
@@ -935,13 +992,33 @@ class OwnedWorker:
             self.worker_pid = done["worker_pid"]
         return done
 
+    def read_on(self, outputs):
+        """Give the read ends of `outputs` to the owner too: it reads on when this ajx is gone."""
+        with self.hand:
+            self.hand.settimeout(2)
+            try:
+                sent = 0
+                for output in outputs:
+                    with output.recording:
+                        if output.fd >= 0:
+                            socket.send_fds(self.hand, [b"r"], [output.fd])
+                            sent += 1
+                for _ in range(sent):
+                    self.hand.recv(1)  # the owner holds it now, so this ajx may go
+            except OSError:  # the owner is gone, or very slow; this ajx reads on
+                pass
+
     def stop(self, ask=ASK_SECONDS):
+        self.hand.close()
         return stop_recorded(self.path, ask)
 
 
 if __name__ == "__main__":
-    _line = socket.socket(fileno=int(sys.argv[1]))
+    # They have the numbers they had in ajx, which can be too high for select(): take the lowest free ones.
+    _line, _hand = (socket.socket(fileno=os.dup(int(n))) for n in sys.argv[1:3])
+    for _n in sys.argv[1:3]:
+        os.close(int(_n))
     _lines = _line.makefile("rb")
     _text = _lines.readline()
     if _text.endswith(b"\n"):  # else ajx went away before it said what to start
-        _serve(json.loads(_text), _line, _lines)
+        _serve(json.loads(_text), _line, _lines, _hand)
