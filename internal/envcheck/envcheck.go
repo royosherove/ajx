@@ -36,71 +36,13 @@ import (
 	"strings"
 	"time"
 
+	"github.com/royosherove/ajx/internal/builtin"
 	"github.com/royosherove/ajx/internal/plugin"
 	"github.com/royosherove/ajx/internal/spec"
 	"github.com/royosherove/ajx/internal/util"
 )
 
 type M = util.M
-
-// Values are printed only for names that are routinely non-secret; anything else shows as hidden.
-var (
-	ShownSuffixes = []string{"_PROFILE", "_REGION", "_LOCATION", "_PROJECT", "_PROJECT_ID", "_SUBSCRIPTION_ID", "_ACCOUNT_ID"}
-	ShownNames    = []string{"CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX", "CLAUDE_CODE_USE_FOUNDRY", "AWS_PAGER",
-		"AWS_DEFAULT_OUTPUT", "LANG", "LC_ALL", "LC_CTYPE", "TZ"}
-	SensitiveHints = []string{"KEY", "TOKEN", "SECRET", "PASSWORD", "PASS", "PWD", "CREDENTIAL", "SESSION", "COOKIE", "AUTH",
-		"HEADER", "PRIVATE", "CERT"}
-)
-
-// CredentialPatterns are (heuristic) phrases that cloud/SaaS CLIs and SDKs
-// print when they cannot authenticate...
-var CredentialPatterns = []string{
-	`\b(NoCredentials|NoCredentialsError|NoCredentialProviders|CredentialsError|CredentialsProviderError|` +
-		`ExpiredToken|ExpiredTokenException|InvalidClientTokenId|UnrecognizedClientException|InvalidAccessKeyId|` +
-		`SignatureDoesNotMatch|AuthFailure|InvalidIdentityToken|ExpiredAuthenticationToken|` +
-		`InvalidAuthenticationToken|UNAUTHENTICATED|ENEEDAUTH)\b`,
-	`Unable to locate credentials`,
-	`The config profile \(.+\) could not be found`,
-	`(?i)\bcould not load credentials from any providers\b`,
-	`(?i)\bno valid credential sources found\b`,
-	`(?i)\bunable to resolve AWS account to use\b`,
-	`(?i)\bfailed to refresh cached credentials\b`,
-	`(?i)\bsecurity token included in the request is (invalid|expired)\b`,
-	`(?i)\b(token|credentials?)( has| have| is)? expired\b`,
-	`(?i)\bSSO session\b.*\b(expired|invalid)\b`,
-	`(?i)\breauthentication (failed|required)\b`,
-	`(?i)\bdo not currently have an active account\b`,
-	`(?i)\b(run|running|use)\b[:\s` + "`" + `'"$]*(aws (sso )?login|aws configure|gcloud auth|az login|gh auth login|` +
-		`(vercel|netlify|firebase|heroku|npm|docker|fly|flyctl|wrangler|doctl|supabase|railway) login)\b`,
-	`(?i)\bno (existing |valid )?credentials (found|provided|available)\b`,
-	`(?i)could not (automatically determine|find default) credentials`,
-	`(?i)\byou must be logged in to the server\b`,
-	`\bnpm (ERR!|error) code E401\b`,
-	`(?i)\bbad credentials\b`,
-	`\bAADSTS\d{5,}\b`,
-}
-
-// PermissionPatterns are printed when they are authenticated but not allowed
-// (cleanup is just as incomplete).
-var PermissionPatterns = []string{
-	`\b(AccessDenied|AccessDeniedException|UnauthorizedOperation|AuthorizationError|AuthorizationFailed|` +
-		`PERMISSION_DENIED)\b`,
-	`(?i)\bis not authorized to perform\b`,
-	`(?i)\bnot (logged|signed) in\b`,
-	`(?i)\bauthentication (failed|required)\b`,
-	`(?i)\b(401 Unauthorized|403 Forbidden|HTTP 40[13])\b`,
-}
-
-// AuthErrorPatterns are the compiled credential and permission patterns.
-var AuthErrorPatterns = compileAll(append(append([]string{}, CredentialPatterns...), PermissionPatterns...))
-
-func compileAll(patterns []string) []*regexp.Regexp {
-	out := make([]*regexp.Regexp, len(patterns))
-	for i, p := range patterns {
-		out[i] = regexp.MustCompile(p)
-	}
-	return out
-}
 
 const (
 	FixCollision = "The worker has one environment for both, so the task's value either breaks model calls or is replaced " +
@@ -122,58 +64,6 @@ type ProviderHinter interface {
 	ProviderHint(env map[string]string) string
 }
 
-// SplitLines is Python's str.splitlines().
-func SplitLines(text string) []string {
-	var out []string
-	start := 0
-	rs := []rune(text)
-	for i := 0; i < len(rs); i++ {
-		switch rs[i] {
-		case '\n', '\r', '\v', '\f', 0x1c, 0x1d, 0x1e, 0x85, 0x2028, 0x2029:
-			out = append(out, string(rs[start:i]))
-			if rs[i] == '\r' && i+1 < len(rs) && rs[i+1] == '\n' {
-				i++
-			}
-			start = i + 1
-		}
-	}
-	if start < len(rs) {
-		out = append(out, string(rs[start:]))
-	}
-	return out
-}
-
-// AuthErrorLines are lines of command output that look like a credential or
-// permission failure (heuristic), at most 5.
-func AuthErrorLines(texts ...string) []string { return AuthErrorLinesN(5, texts...) }
-
-// AuthErrorLinesN is AuthErrorLines with an explicit limit.
-func AuthErrorLinesN(limit int, texts ...string) []string {
-	hits := []string{}
-	for _, text := range texts {
-		for _, line := range SplitLines(text) {
-			line = strings.TrimSpace(line)
-			if line == "" {
-				continue
-			}
-			clipped := util.Clip(line, 240)
-			if util.Contains(hits, clipped) {
-				continue
-			}
-			for _, p := range AuthErrorPatterns {
-				if p.MatchString(line) {
-					hits = append(hits, clipped)
-					break
-				}
-			}
-		}
-	}
-	if len(hits) > limit {
-		hits = hits[:limit]
-	}
-	return hits
-}
-
 func hasSuffix(s string, suffixes []string) bool {
 	for _, x := range suffixes {
 		if strings.HasSuffix(s, x) {
@@ -190,13 +80,7 @@ func Shown(name string, value any) string {
 		return "<unset>"
 	}
 	v := util.Str(value)
-	up := strings.ToUpper(name)
-	for _, h := range SensitiveHints {
-		if strings.Contains(up, h) {
-			return "<value hidden>"
-		}
-	}
-	if !(util.Contains(ShownNames, up) || hasSuffix(up, ShownSuffixes)) {
+	if !util.MayShow(name) {
 		return "<value hidden>"
 	}
 	if util.RuneLen(v) > 80 {
@@ -284,6 +168,9 @@ func ScratchWorkspace(sp M, tmp string) (string, error) {
 			return ws, err
 		}
 		if err := CopyTree(fixture, ws, leaveOut); err != nil {
+			return ws, err
+		}
+		if err := spec.OwnCopy(sp, ws); err != nil {
 			return ws, err
 		}
 	}
@@ -379,8 +266,10 @@ func PlaceholderCtx(sp, cell M, auth plugin.Auth, runner plugin.Runner, tmp stri
 	if unset == nil {
 		unset = []string{}
 	}
+	workspace := filepath.Join(tmp, "workspace")
+	spec.OwnEnv(sp, workspace, env, spec.EnvironmentFor(sp, cell) == nil && runner != nil && runner.Name() != "docker")
 	return &plugin.Ctx{
-		Spec: sp, Cell: cell, RunDir: tmp, Workspace: filepath.Join(tmp, "workspace"),
+		Spec: sp, Cell: cell, RunDir: tmp, Workspace: workspace,
 		ConfigDir: filepath.Join(tmp, "harness-config"), CacheDir: filepath.Join(tmp, "cache"),
 		RunToken: "doctor", Timeout: util.Int(util.Get(sp, "trial", "timeout_seconds"), 1800),
 		NarrateTimeout: util.Int(util.Get(sp, "trial", "narrate_timeout_seconds"), 900),
@@ -748,7 +637,7 @@ func StartupSource(name string, env map[string]string) string {
 			continue
 		}
 		text := string(bytes.ToValidUTF8(data, []byte("�")))
-		for number, line := range SplitLines(text) {
+		for number, line := range util.SplitLines(text) {
 			if pattern.MatchString(line) {
 				shown := path
 				if strings.HasPrefix(path, home) {
@@ -841,7 +730,7 @@ func AuthIdentity(auth plugin.Auth, env map[string]string) any {
 	if !ok {
 		return nil
 	}
-	return id
+	return util.Hide(id)
 }
 
 // IdentityResult runs an identity command as `<shell> -c` (shell "": /bin/sh,
@@ -849,7 +738,7 @@ func AuthIdentity(auth plugin.Auth, env map[string]string) any {
 func IdentityResult(ctx context.Context, cmd, cwd string, env map[string]string, shell string) M {
 	res := util.RunShell(ctx, cmd, cwd, 60*time.Second, util.ShellOpts{Env: env, Shell: shell})
 	stdout, stderr := util.Str(res["stdout"]), util.Str(res["stderr"])
-	errs := AuthErrorLines(stdout, stderr)
+	errs := util.AuthErrorsOf(res, "stdout", "stderr")
 	ok := isZero(res["exit_code"]) && !util.Truthy(res["timed_out"]) && len(errs) == 0
 	var text string
 	if ok {
@@ -972,6 +861,41 @@ func awsSettingsSources(view M) []any {
 	return out
 }
 
+// runsHere: a wrapper prefix that only starts the worker (nice, timeout), on
+// this machine and as this user.
+func runsHere(runner plugin.Runner) bool {
+	prefix := builtin.WrapperPrefixOf(runner)
+	if prefix == nil {
+		return false
+	}
+	_, _, here := prefix.Reach()
+	return here
+}
+
+// setForWorker is what ajx sets for the worker as {what it is, name}: the
+// trial's [env], the sign-in and the config folder. Names only.
+func setForWorker(sp, cell M, auth plugin.Auth, ctx *plugin.Ctx, view M) (out [][2]string) {
+	add := func(what string, names []string) {
+		for _, name := range names {
+			out = append(out, [2]string{what, name})
+		}
+	}
+	add("[env]", util.SortedKeys(util.MapOr(sp["env"])))
+	add("[env]", util.SortedKeys(util.MapOr(cell["env"])))
+	if auth != nil {
+		names := append(util.SortedKeys(auth.Env()), auth.Base().RequiredEnv...)
+		sort.Strings(names)
+		add("sign-in", names)
+	}
+	launch := viewMap(view, "launch")
+	for _, name := range util.SortedKeys(launch) {
+		if ctx.ConfigDir != "" && launch[name] == ctx.ConfigDir {
+			add("config folder", []string{name})
+		}
+	}
+	return out
+}
+
 // InspectCell is what doctor, validate and prepare report about one cell's
 // environment. Returns (report, view): the report holds no env values except
 // identity output, the view holds secrets. Commands honor ctx.Go.
@@ -1014,8 +938,21 @@ func InspectCell(sp, cell M, h plugin.Harness, auth plugin.Auth, runner plugin.R
 		}
 	}
 	sort.Strings(restored)
+	configuration := ConfigurationControls(cell, h, auth)
+	notPassed, envWarning := []string{}, ""
+	if prefix := builtin.WrapperPrefixOf(runner); prefix != nil {
+		if env, _, _ := prefix.Reach(); env != "yes" {
+			configuration["known_where_worker_runs"] = false
+			configuration["note"] = util.Str(configuration["note"]) + " The worker runs behind runner.prefix: ajx cannot know which " +
+				"configuration it loads there, nor whether that is clean."
+		}
+		envWarning, notPassed = prefix.EnvWarning(setForWorker(sp, cell, auth, ctx, view))
+	}
 	report := M{
 		"local_runner":         local,
+		"runs_here":            local || runsHere(runner),
+		"env_warning":          envWarning,
+		"env_not_passed_on":    util.List(notPassed),
 		"harness_settings":     settings,
 		"tool_shell":           toolShell,
 		"tool_shell_probed":    shellVars != nil,
@@ -1023,7 +960,7 @@ func InspectCell(sp, cell M, h plugin.Harness, auth plugin.Auth, runner plugin.R
 		"collisions":           util.List(CollisionFindings(sp, cell, auth, view)),
 		"snapshot_restored":    util.List(restored),
 		"errors":               util.List(viewErrors(view)),
-		"configuration":        ConfigurationControls(cell, h, auth),
+		"configuration":        configuration,
 		"shell_startup":        ShellStartupControls(cell, ctx),
 		"aws_settings_sources": awsSettingsSources(view),
 	}
@@ -1071,6 +1008,9 @@ func Warnings(report M, auth plugin.Auth, view M) []string {
 		out = append(out, name+" is reset before every tool command from the harness's shell snapshot (taken from a login "+
 			"shell with your rc files), so the agent may not see the value ajx sets; not probed")
 	}
+	if w := util.Str(report["env_warning"]); w != "" {
+		out = append(out, w)
+	}
 	if util.Truthy(report["local_runner"]) && !util.Truthy(report["tool_shell_probed"]) {
 		out = append(out, fmt.Sprintf("could not probe the agent's tool shell (%s -c); [env] overrides are unchecked", ViewShell(view)))
 	}
@@ -1114,7 +1054,7 @@ func Record(report M) M {
 		"tool_shell_probed": report["tool_shell_probed"], "collisions": report["collisions"],
 		"snapshot_restored": report["snapshot_restored"], "errors": report["errors"], "overrides": overrides,
 		"configuration": report["configuration"], "shell_startup": report["shell_startup"],
-		"aws_settings_sources": report["aws_settings_sources"]}
+		"aws_settings_sources": report["aws_settings_sources"], "env_not_passed_on": report["env_not_passed_on"]}
 }
 
 // RecordedNotes is one sentence per recorded override or collision
@@ -1178,7 +1118,7 @@ func RunPreflight(ctx context.Context, commands []M, cwd string, env map[string]
 		}
 		authErrors := []string{}
 		if !util.Truthy(cmd["allow_auth_errors"]) {
-			authErrors = AuthErrorLines(util.Str(res["stdout"]), util.Str(res["stderr"]))
+			authErrors = util.AuthErrorsOf(res, "stdout", "stderr")
 		}
 		rec["auth_errors"] = util.List(authErrors)
 		if loc, ok := res["location"]; ok {
@@ -1256,6 +1196,8 @@ func WorkerProblem(state M) string {
 	stop, status := util.S(ex["stop_reason"]), util.S(stage["status"])
 	code, hasCode := util.Num(ex["exit_code"])
 	switch {
+	case util.S(ex["runner_problem"]) != "":
+		return util.S(ex["runner_problem"])
 	case util.Truthy(ex["timed_out"]) || stop == "timeout":
 		return "the worker reached the time limit"
 	case util.Truthy(ex["interrupted"]) || stop == "interrupted" || status == "interrupted":
@@ -1284,7 +1226,22 @@ const ChecksProveNothing = "the checks passed, but they do not show that the wor
 // "worker_failed", never "succeeded". They can hold on the starting files
 // ("the tests still pass"), so they do not show that the task was done. Every
 // reader goes through it, so a folder an older ajx made reads the same way.
+//
+// A verdict counts only while no later check was begun: one that was cut, that
+// failed to run or that still runs leaves "check_cut", never the older verdict.
 func TaskOutcome(outcome any, state M) any {
+	if status := util.S(util.Get(state, "stages", "verify", "status")); util.Truthy(outcome) &&
+		(status == "running" || status == "interrupted" || status == "error") {
+		return "check_cut"
+	}
+	return CheckedOutcome(outcome, state)
+}
+
+// CheckCut explains a "check_cut" outcome.
+const CheckCut = "the last check has not finished, so an earlier result does not count; `ajx run <trial>` asks again, or says why it cannot"
+
+// CheckedOutcome is the outcome that finished checks give.
+func CheckedOutcome(outcome any, state M) any {
 	if outcome == "succeeded" && WorkerProblem(state) != "" {
 		return "worker_failed"
 	}

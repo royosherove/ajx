@@ -142,6 +142,7 @@ func doctor(trial string, r *report, offline bool) (int, error) {
 			return 2, err
 		}
 		plugin.Load(filepath.Dir(util.S(sp["path"])))
+		spec.NoteSecrets(sp)
 		r.doc["trial"] = sp["path"]
 	} else {
 		plugin.Load("")
@@ -237,11 +238,21 @@ func doctor(trial string, r *report, offline bool) (int, error) {
 		if err != nil {
 			return 1, err
 		}
+		unreachable := spec.HTTPCheckWarnings(sp, plan)
+		for _, w := range unreachable {
+			r.line("    WARNING %s", w)
+		}
+		r.doc["check_warnings"] = strs(unreachable)
 		settings := spec.CellWarnings(sp, plan)
 		for _, w := range settings {
 			r.line("    WARNING %s", w)
 		}
 		r.doc["cell_warnings"] = strs(settings)
+		prefixes := spec.RunnerWarnings(sp, plan)
+		for _, w := range prefixes {
+			r.line("    WARNING %s", w)
+		}
+		r.doc["runner_warnings"] = strs(prefixes)
 		tmp, err := doctorScratch(sp)
 		if err != nil {
 			return 1, err
@@ -252,6 +263,9 @@ func doctor(trial string, r *report, offline bool) (int, error) {
 			return 1, err
 		}
 		ok = ok && cellsOK
+		if !offline {
+			doctorCodexSignIns(sp, r)
+		}
 		r.doc["verify"] = []any{}
 		for _, cmd := range util.Maps(sp["verify"]) {
 			r.line("verify  %-10s %s", util.Str(cmd["type"]), util.Str(cmd["name"]))
@@ -266,10 +280,13 @@ func doctor(trial string, r *report, offline bool) (int, error) {
 			path := util.S(util.Get(sp, "trial", key))
 			problem := doctorDirectory(path)
 			if problem == "" && key == "output_dir" && !r.ci {
-				err := runner.LockError(path)
+				err := runner.LockError(path, util.S(sp["_output_name"]))
 				if err == nil {
 					st, statErr := os.Stdout.Stat()
 					err = runner.DoctorOutputError(sp, statErr == nil && st.Mode()&os.ModeNamedPipe != 0)
+					if err == nil && !offline {
+						err = runner.RefuseToday(r.ctx, sp, func(line string) { r.line("    NOTE %s", line) })
+					}
 				}
 				if err != nil {
 					problem = err.Error() // the words with which the run would refuse
@@ -321,6 +338,42 @@ func doctor(trial string, r *report, offline bool) (int, error) {
 	r.doc["exit_code"] = 1
 	r.line("NOT READY: fix the FAILED/PROBLEMS or missing harnesses above before `ajx run`.")
 	return 1, nil
+}
+
+// doctorCodexSignIns names, once for each, the Codex sign-in files that the
+// trial uses, and says when Codex is likely to renew one in a copy.
+func doctorCodexSignIns(sp util.M, r *report) {
+	users, copied, order := map[string][]string{}, map[string][]string{}, []string{}
+	reporter := util.Copy(util.MapOr(sp["reporter"]))
+	reporter["id"], reporter["config"] = "reporter", "clean"
+	for _, cell := range append([]util.M{reporter}, util.Maps(sp["cells"])...) {
+		auth, err := spec.AuthFor(sp, cell, "")
+		if err != nil {
+			continue // doctorCells reports it
+		}
+		copier, ok := auth.(plugin.SignInCopier)
+		if !ok {
+			continue
+		}
+		file, id := copier.SignInSource(), util.Str(cell["id"])
+		if users[file] == nil {
+			order = append(order, file)
+		}
+		users[file] = append(users[file], id)
+		if util.S(cell["config"]) == "clean" || spec.EnvironmentFor(sp, cell) != nil {
+			copied[file] = append(copied[file], id)
+		}
+	}
+	for _, file := range order {
+		r.line("Codex sign-in of %s: %s", strings.Join(users[file], ", "), file)
+		r.list("codex_sign_ins", util.M{"file": file, "used_by": strs(users[file]), "copied_for": strs(copied[file])})
+		if len(copied[file]) == 0 {
+			continue
+		}
+		if due := util.RenewalDue(file); due != "" {
+			r.uncheck(strings.Join(copied[file], ", "), "sign_in_renewal", "whether the Codex sign-in stays as it is", nil, due)
+		}
+	}
 }
 
 // doctorScratch makes doctor's scratch folder: in TMPDIR, or in /tmp when an
@@ -410,6 +463,7 @@ type cmdGroup struct {
 	ctx       *plugin.Ctx // an environment profile's; nil without one
 	container bool        // what runs in the environment cannot run here
 	unsigned  bool        // prepare copies the sign-in that is not there yet
+	elsewhere bool        // the worker runs on another machine or as another user, and the commands run here
 	before    string      // what prepare does before the preflight and doctor does not; "" for nothing
 }
 
@@ -420,10 +474,13 @@ const (
 		"add a [[preflight]] that asks it, and no worker starts when it fails"
 	whyContainerRuns = "It runs inside the container, which doctor does not start. `ajx run` runs it in prepare, " +
 		"and starts no worker when it fails"
+	ownSide  = "the worker uses the sign-in of its own side"
 	whyLater = "`ajx run` asks again in prepare, when that is done, and writes the answer to environment.json; " +
 		"the worker starts either way"
 	whyElsewhere = "Only the place where the worker runs can answer. The run does not ask it either: " +
 		"ask it there by hand"
+	whyPreflightHere = "It passed on this machine, and the worker runs elsewhere. Ask it there by hand; when it is " +
+		"about this machine, or reaches the other side itself (ssh host ...), write location = \"host\" in it"
 	whyReport = "The run does not ask it again: without this sign-in the workers run and the report fails"
 )
 
@@ -560,7 +617,7 @@ func doctorCells(sp util.M, tmp string, r *report, offline bool) (bool, error) {
 		reporterProblems = pythonAuthProblems(reporterAuth)
 	} else {
 		reporterProblems = reporterAuth.Problems(nil)
-		reporterProbe = probeAuth(reporterAuth, util.ChildEnv(reporterAuth.Env(), reporterAuth.Unset()))
+		reporterProbe = probeAuth(reporterAuth, util.ChildEnv(plugin.AuthEnv(reporterAuth), reporterAuth.Unset()))
 	}
 	first := signInFirst(sp)
 	if len(reporterProblems) > 0 && first != "" && onlySavedSignInMissing(reporterAuth) && !offline {
@@ -586,10 +643,13 @@ func doctorCells(sp util.M, tmp string, r *report, offline bool) (bool, error) {
 	r.doc["cells"] = []any{}
 	preflight, setup := util.Maps(sp["preflight"]), len(util.List(sp["setup"]))
 	inside := func(cmd util.M) bool { return util.OrStr(util.S(cmd["location"]), "environment") == "environment" }
-	addGroup := func(env map[string]string, cell util.M, tool util.M, pctx *plugin.Ctx, container, unsigned bool) {
+	addGroup := func(env map[string]string, cell util.M, tool util.M, pctx *plugin.Ctx, container, unsigned, elsewhere bool) {
 		key := envSig(env)
+		if elsewhere {
+			key += "\x00elsewhere"
+		}
 		if groups[key] == nil {
-			groups[key] = &cmdGroup{env: env, ctx: pctx, container: container, unsigned: unsigned}
+			groups[key] = &cmdGroup{env: env, ctx: pctx, container: container, unsigned: unsigned, elsewhere: elsewhere}
 			if unsigned {
 				groups[key].before = firstInARun(true, 0, 0)
 			}
@@ -719,7 +779,7 @@ func doctorCells(sp util.M, tmp string, r *report, offline bool) (bool, error) {
 				r.line("    PROBLEMS: %s", spec.ReprList(probs))
 				ok = false
 			}
-			addGroup(env, cell, nil, pctx, true, unsigned)
+			addGroup(env, cell, nil, pctx, true, unsigned, false)
 			cellDoc["problems"] = strs(append(cellProblems, probs...))
 			cellDoc["warnings"] = []any{}
 			r.list("cells", cellDoc)
@@ -746,9 +806,13 @@ func doctorCells(sp util.M, tmp string, r *report, offline bool) (bool, error) {
 				strings.Join(util.Strings(s["names"]), ", "))
 		}
 		authIdent := util.Str(checks["auth_identity"])
+		elsewhere := !util.Truthy(checks["runs_here"])
+		behindPrefix := elsewhere && rn.Name() == "wrapper" // it signs in with what its own side has
 		if offline {
 			r.skip(id, "sign_in", "model sign-in and credentials", nil)
 			r.skip(id, "model_identity", "model identity", nil)
+		} else if elsewhere && authIdent != "" {
+			r.line("    harness auth identity (model credentials) on this machine, not where the worker runs: %s", authIdent)
 		} else {
 			r.line("    harness auth identity (model credentials): %s", util.OrStr(authIdent, "n/a"))
 		}
@@ -757,11 +821,18 @@ func doctorCells(sp util.M, tmp string, r *report, offline bool) (bool, error) {
 			authOK = authProbe.OK
 		}
 		first := firstInARun(unsigned, len(preflight), setup)
+		if len(probs) > 0 && behindPrefix && onlySavedSignInMissing(auth) && !offline {
+			r.uncheck(id, "sign_in", "saved sign-in where the worker runs", nil, failedHere(strings.Join(probs, "; "), "", ownSide)+". "+whyElsewhere)
+			probs = nil
+		}
 		if len(probs) > 0 && first != "" && onlySavedSignInMissing(auth) && !unsigned && !offline {
 			r.uncheck(id, "sign_in", "saved sign-in", nil, failedHere(strings.Join(probs, "; "), "", first)+". The worker starts either way")
 			probs = nil
 		}
-		if failure := authProbeFailure(authProbe); failure != "" && first != "" {
+		if failure := authProbeFailure(authProbe); failure != "" && behindPrefix {
+			authOK = nil
+			r.uncheck(id, "model_identity", "model sign-in where the worker runs", nil, failedHere(failure, authProbe.Output, ownSide)+". "+whyElsewhere)
+		} else if failure != "" && first != "" {
 			authOK = nil
 			r.uncheck(id, "model_identity", "model sign-in", nil, failedHere(failure, authProbe.Output, first)+". "+whyLater)
 		} else if profile != nil && strings.HasPrefix(authProbe.Error, plugin.NoProgram) {
@@ -853,9 +924,11 @@ func doctorCells(sp util.M, tmp string, r *report, offline bool) (bool, error) {
 		}
 		ti, _ := checks["task_identity"].(util.M)
 		if profile != nil {
-			addGroup(managed.ChildEnv(pctx.CheckEnv, pctx.UnsetEnv), cell, ti, pctx, false, unsigned)
+			addGroup(managed.ChildEnv(pctx.CheckEnv, pctx.UnsetEnv), cell, ti, pctx, false, unsigned, false)
 		} else {
-			addGroup(envcheck.CommandEnv(spec.WorkerEnv(sp, cell, auth), auth.Unset(), "doctor", sp), cell, ti, nil, false, false)
+			env := spec.WorkerEnv(sp, cell, auth)
+			spec.OwnEnv(sp, ws, env, true)
+			addGroup(envcheck.CommandEnv(env, auth.Unset(), "doctor", sp), cell, ti, nil, false, false, elsewhere)
 		}
 
 		cellDoc["auth"] = util.M{"profile": ab.Profile, "type": auth.Name(), "env_names": strs(util.SortedKeys(auth.Env())),
@@ -973,6 +1046,11 @@ func doctorCells(sp util.M, tmp string, r *report, offline bool) (bool, error) {
 					failedHere(envcheck.PreflightFailure(rec), "", before)+". `ajx run` runs it after that, and starts no worker when it fails")
 				continue
 			}
+			if passed && g.elsewhere && util.S(preflight[i]["location"]) != "host" {
+				r.uncheck(scope, "preflight", "preflight "+util.Str(rec["name"])+" where the worker runs", rec["name"], whyPreflightHere)
+				gdoc["preflight"] = append(util.List(gdoc["preflight"]), util.M{"name": rec["name"], "passed": true, "failure": nil})
+				continue
+			}
 			text := "ok"
 			if !passed {
 				text = "FAILED (" + envcheck.PreflightFailure(rec) + ")"
@@ -1019,7 +1097,7 @@ func authProbeFailure(p plugin.CommandProbe) string {
 	if p.Checked && !p.OK {
 		return p.Failure()
 	}
-	if len(envcheck.AuthErrorLines(p.Output)) > 0 {
+	if len(util.AuthErrorLines(p.Output)) > 0 {
 		return "credential errors in identity output"
 	}
 	return ""

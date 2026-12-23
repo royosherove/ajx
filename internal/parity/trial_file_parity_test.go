@@ -24,7 +24,9 @@ image) exit 0 ;;
 create) for a; do printf '%s\n' "$a"; done > "$HOME/docker-create.txt"
   echo "token=$AJX_RUN_TOKEN" > "$HOME/docker-token.txt"; printf '%064d\n' 7 ;;
 start) echo worked ;;
-container) echo "Error: No such container: x" >&2; exit 1 ;;
+container) # how the worker ended; after that it is gone
+  [ "$4" = "{{json .State}}" ] && { echo '{"ExitCode":0,"StartedAt":"2026-01-01T00:00:00Z","FinishedAt":"2026-01-01T00:00:01Z"}'; exit 0; }
+  echo "Error: No such container: x" >&2; exit 1 ;;
 esac
 `
 
@@ -129,7 +131,7 @@ func TestParityWindowsLineEndsMeanTheSame(t *testing.T) {
 			}
 			os.WriteFile(inputs, []byte(strings.ReplaceAll(text, digest(`one\ntwo`), digest(`one\r\ntwo`))), 0o644)
 			f.write(f.text() + "# a remark" + ends)
-			if again := runCLI(t, which, f.dir, "run", f.trial, "--stages", "verify"); strings.Contains(again.stdout+again.stderr, "changed") || again.code != res.code {
+			if again := runCLI(t, which, f.dir, "run", f.trial, "--stages", "measure"); strings.Contains(again.stdout+again.stderr, "changed") || again.code != res.code {
 				t.Errorf("%s with %q: a folder an older ajx made is refused: %+v", which, ends, again)
 			}
 			f.write(strings.Replace(f.text(), "! grep", "grep", 1))
@@ -392,6 +394,8 @@ func TestParityOlderAttemptsWithoutTheMountedFolder(t *testing.T) {
 			t.Fatalf("%s: the plan does not say what the mounts mean: %s", which, text)
 		}
 		os.WriteFile(plan, []byte(older), 0o644)
+		state := filepath.Join(f.run(), "state.json") // an older ajx kept no settings with the attempt
+		os.WriteFile(state, []byte(strings.Replace(readFile(state), `"cell_contract"`, `"-"`, 1)), 0o644)
 		if res := again(); res.code != 2 || !strings.Contains(res.stderr, "an older ajx did not give docker the folders") {
 			t.Errorf("%s: joined the attempts of an older ajx: %+v", which, res)
 		}

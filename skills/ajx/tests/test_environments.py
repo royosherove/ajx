@@ -23,6 +23,7 @@ import threading
 import time
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from unittest import mock
 
 import _guard  # noqa: F401, E402  (no test starts a real agent program)
@@ -86,6 +87,7 @@ class FakeDocker:
         self.unreachable = False
         self.replace_at_remove = False
         self.sequence = 0
+        self.events = None  # what `docker events` prints; None: an engine that keeps no log of commands
 
     @staticmethod
     def _option(args, flag):
@@ -104,6 +106,8 @@ class FakeDocker:
             return {"code": 0, "stdout": json.dumps([self.image]), "stderr": ""}
         if args[:1] == ["info"]:
             return {"code": 0, "stdout": json.dumps(self.info), "stderr": ""}
+        if args[0] == "events":
+            return {"code": int(self.events is None), "stdout": self.events() if self.events else "", "stderr": ""}
         if args[0] == "run":
             self.sequence += 1
             identity = f"{self.sequence:064x}"
@@ -186,6 +190,17 @@ class FakeRunner(EnvironmentRunner):
         super().__init__(conf)
         self.engine = engine
         self._docker_binary = "/synthetic/docker"
+
+    def _learn(self, prefix, started):
+        pass  # no real Docker is asked
+
+    def _events(self, ctx, handle, started):
+        def text():
+            try:
+                return self._docker(["events"], ctx=ctx, handle=handle)["stdout"]
+            except EnvironmentError:
+                return ""
+        return SimpleNamespace(live=False, close=lambda: None, text=text)
 
     def _docker(self, args, **kwargs):
         return self.engine.call(args, **kwargs)
@@ -1407,7 +1422,7 @@ harness = "codex"
 run = 'printf ready > "$HOME/prepared-tool"'
 
 [[teardown]]
-run = 'test -e allow-cleanup || exit 4; test "$(cat "$HOME/prepared-tool")" = ready && touch "$HOME/teardown-ran"'
+run = 'test -e allow-cleanup || exit 4; test "$(cat "$HOME/prepared-tool")" = ready && touch "$HOME/teardown-ran" teardown-ran'
 
 [[teardown]]
 location = "host"
@@ -1457,7 +1472,7 @@ auth = "test"
         self.assertEqual(retried.state["environment"], handle)
         self.assertTrue(retried.done("archive"))
         self.assertEqual((retried.run_dir / "workspace" / "task-ran").read_text(), "x")
-        self.assertTrue((retried.run_dir / "agent-home" / "teardown-ran").exists())
+        self.assertTrue((retried.run_dir / "workspace" / "teardown-ran").exists())
         self.assertIsNone(retried.runner._find(handle, retried.ctx()))
 
     def test_ctrl_c_during_a_teardown_removes_the_containers(self):

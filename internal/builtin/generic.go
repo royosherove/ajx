@@ -308,7 +308,7 @@ func (h *Declarative) argv(ctx *plugin.Ctx, template []string, values map[string
 }
 
 func (h *Declarative) env(ctx *plugin.Ctx, values map[string]string) map[string]string {
-	env := map[string]string{}
+	env := codexAccount(ctx) // of an adapter that wraps codex
 	for k, v := range util.Map(h.Conf["env"]) {
 		env[k] = util.Fill(util.Str(v), values)
 	}
