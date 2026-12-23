@@ -92,21 +92,30 @@ def short(found):
 STOP_STAGES = "teardown,release,archive"
 
 
-def repair_command(spec, trial, out, run_id, own, cli="ajx"):
-    """Resumes one attempt. trial and out are paths; own says that out is the output folder the trial file
-    names. `ajx run` only knows that one: anywhere else it would start a new attempt. An attempt that the
-    trial spec no longer plans can only be cleaned up."""
+def repair(found, spec, trial, out, run_id, own, cli="ajx"):
+    """How to finish this attempt, with the command. trial and out are paths; own says that out is the output
+    folder the trial file names. `ajx run` only knows that one: anywhere else it would start a new attempt.
+    An attempt that the trial spec no longer plans can only be cleaned up."""
     quoted = lambda path: "'" + str(path).replace("'", "'\"'\"'") + "'"  # noqa: E731
+    does, again = "Repair it with: ", "The trial file no longer plans it: "
+    if found["no_retry"]:
+        does = "Its setup had begun, so its worker never starts; finish its cleanup with: "
     if not trial:
-        return f"{cli} run <trial> --runs {run_id}"
-    if own:
-        left = {f"{c['id']}-r{r}" for c, r in runner.unplanned(spec, out)} if spec else ()
-        return f"{cli} run {quoted(trial)} --runs {run_id}" + (f" --stages {STOP_STAGES}" if run_id in left else "")
-    return f"ajx ci {quoted(trial)} --output {quoted(out)} --allow-reuse --cells {run_id.rpartition('-r')[0]}"
+        return f"{does}{cli} run <trial> --runs {run_id}"
+    cell = next((c for c, r in (runner.unplanned(spec, out) if spec else ()) if f"{c['id']}-r{r}" == run_id), None)
+    if cell and "harness" not in cell:
+        again += "put back the cell or model that made it, then "
+    elif cell and not own:
+        again += "raise `repetitions` again, then "
+    if not own:  # `ajx ci` has no way to name one attempt
+        does = (again + "finish it" if cell else "Finish it") + ", and the attempts of its cell that did not run yet, with: "
+        return f"{does}ajx ci {quoted(trial)} --output {quoted(out)} --allow-reuse --cells {run_id.rpartition('-r')[0]}"
+    command = f"{cli} run {quoted(trial)} --runs {run_id}"
+    return f"{again}end its worker and clean up with: {command} --stages {STOP_STAGES}" if cell else does + command
 
 
-def text(found, run_id, repair):
-    """What the attempt is and what repairs it."""
+def text(found, run_id, how):
+    """What the attempt is; how is what repair() says."""
     pid = found["pid"]
     worker = {"not_started": "its worker never started",
               worker_owner.RUNS: f"its worker STILL RUNS (pid {pid}), with no time limit",
@@ -116,9 +125,4 @@ def text(found, run_id, repair):
     cleanup = {"not_run": "its cleanup did not run", "cut": "its cleanup did not finish", "ran": "its cleanup ran"}[found["cleanup"]]
     if found["stage"] in ("prepare", "verify", "teardown"):
         worker += "; a command of that stage may still run"
-    does = ("Its setup had begun, so its worker never starts; finish its cleanup with" if found["no_retry"] else "Repair it with")
-    if repair.startswith("ajx ci "):  # it has no way to name one attempt
-        does = "Finish it, and the attempts of its cell that did not run yet, with"
-    if repair.endswith(STOP_STAGES):
-        does = "The trial file no longer plans it (put its cell back if you removed that); end its worker and clean up with"
-    return f"{run_id} was abandoned during {found['stage']}, the ajx that ran it is gone: {worker}; {cleanup}. {does}: {repair}"
+    return f"{run_id} was abandoned during {found['stage']}, the ajx that ran it is gone: {worker}; {cleanup}. {how}"

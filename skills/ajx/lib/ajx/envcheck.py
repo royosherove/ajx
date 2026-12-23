@@ -127,8 +127,11 @@ def check_auth_errors(check, stdout, stderr):
         if _PASSED_TEST.search(line) or not signs_in and not _strict_auth_error(line):
             continue
         found = [m for m in (p.search(line) for p in AUTH_ERROR_PATTERNS) if m and m[0].lower() not in own]
-        asked = [m.span() for m in wanted.finditer(line)] if wanted and found else []  # about these very words
-        if any(not any(start < m.end() and m.start() < end for start, end in asked) for m in found) and len(hits) < 5 and line[:240] not in hits:
+        # expect_stdout names these very words: not only the line, nor just anything (`.+`)
+        names = re.findall("[a-z]{4,}", (check.get("expect_stdout") or "").lower()) if wanted else []
+        found = [(m, any(word in m[0].lower() for word in names)) for m in found]
+        asked = [m.span() for m in wanted.finditer(line)] if any(named for _, named in found) else []
+        if any(not named or not any(start < m.end() and m.start() < end for start, end in asked) for m, named in found) and len(hits) < 5 and line[:240] not in hits:
             hits.append(line[:240])
     return hits
 

@@ -263,8 +263,8 @@ VERIFICATION_HEADING = "## Reporter verification (run by ajx AFTER the task agen
 def _verification_section(verify, state):
     lines = [VERIFICATION_HEADING, ""]
     if verify.get("checks"):
-        lines.append(f"Result: {verify['passed']}/{verify['total']} checks passed -> "
-                     f"{task_outcome(verify['outcome'], state)}")
+        lines.append(f"Result: {verify.get('passed')}/{verify.get('total')} checks passed -> "
+                     f"{task_outcome(verify.get('outcome'), state)}")
         if worker_problem(state):
             lines.append(f"Note: {worker_problem(state)}; a check that passes does not show that the worker did the task.")
         lines.append("")

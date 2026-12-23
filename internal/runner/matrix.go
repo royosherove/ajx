@@ -246,7 +246,7 @@ func Unplanned(sp M, out string) []spec.PlanItem {
 			continue
 		}
 		rep, err := strconv.Atoi(id[at+2:])
-		if err != nil || rep < 1 {
+		if err != nil || rep < 1 || strconv.Itoa(rep) != id[at+2:] {
 			continue
 		}
 		cell := M{"id": id[:at]}

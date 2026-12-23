@@ -1214,7 +1214,7 @@ def _run_view(spec, out, rid, planned, feed_limit):
     left = abandoned.look(d, st)
     if left:
         left = {**left, "may_run": abandoned.may_run(left), "short": abandoned.short(left),
-                "text": abandoned.text(left, rid, abandoned.repair_command(spec, _trial_path(spec, out), out, rid, True, CLI))}
+                "text": abandoned.text(left, rid, abandoned.repair(left, spec, _trial_path(spec, out), out, rid, True, CLI))}
         if left["may_run"]:
             recovery.insert(0, {"stages": STOP_STAGES, "label": STAGE_SETS[STOP_STAGES],
                                 "command": f"ajx run <trial> --runs {rid} --stages {STOP_STAGES}",

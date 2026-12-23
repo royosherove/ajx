@@ -42,6 +42,12 @@ func TestErrorOutput(t *testing.T) {
 		{"bash -o pipefail -c \"test -z \\\"\\$(aws s3 ls 2>/dev/null)\\\"\"", false, "aws s3 ls"},
 		{"n=$(/usr/local/bin/aws s3 ls 2>/dev/null | wc -l); [ $n -eq 0 ]", false, "/usr/local/bin/aws s3 ls"},
 		{"exec 2>/dev/null; ! aws s3 ls", false, "! aws s3 ls"},
+		{"! npx vercel ls >/dev/null 2>&1", false, "! npx vercel ls"},
+		{"! sudo -u bob aws s3 ls 2>/dev/null", false, "! sudo -u bob aws s3 ls"},
+		{"! command aws s3 ls 2>/dev/null", false, "! command aws s3 ls"},
+		{"! git -C sub ls-remote origin 2>/dev/null", false, "! git -C sub ls-remote origin"},
+		{"aws s3 ls; (cat x) 2>/dev/null", false, ""},
+		{"(aws s3 ls; cat x) 2>/dev/null", false, "aws s3 ls"},
 		{"eval '! aws s3 ls 2>/dev/null'", false, "! aws s3 ls"},
 		{"! git ls-remote origin gone 2>/dev/null", false, "! git ls-remote origin gone"},
 		// Nothing to warn about: local programs, or a failure that fails the check.

@@ -110,27 +110,43 @@ func (a *Abandoned) Short() string {
 		util.WorkerNotCertain: "its worker may still run"}[a.Worker]
 }
 
-// RepairCommand resumes one attempt. trial and out are paths; own says that out
-// is the output folder the trial file names. `ajx run` only knows that one:
-// anywhere else it would start a new attempt. An attempt that the trial sp no
-// longer plans can only be cleaned up.
-func RepairCommand(sp M, trial, out, runID string, own bool) string {
+// Repair says how to finish this attempt, with the command. trial and out are
+// paths; own says that out is the output folder the trial file names. `ajx run`
+// only knows that one: anywhere else it would start a new attempt. An attempt
+// that the trial sp no longer plans can only be cleaned up.
+func (a *Abandoned) Repair(sp M, trial, out, runID string, own bool) string {
 	quote := func(path string) string { return "'" + strings.ReplaceAll(path, "'", `'"'"'`) + "'" }
-	if trial == "" {
-		return "ajx run <trial> --runs " + runID
+	does, again := "Repair it with: ", "The trial file no longer plans it: "
+	if a.NoRetry {
+		does = "Its setup had begun, so its worker never starts; finish its cleanup with: "
 	}
-	if own {
-		for _, it := range Unplanned(sp, out) {
-			if fmt.Sprintf("%s-r%d", util.Str(it.Cell["id"]), it.Rep) == runID {
-				return "ajx run " + quote(trial) + " --runs " + runID + " --stages " + StopStages
+	if trial == "" {
+		return does + "ajx run <trial> --runs " + runID
+	}
+	planned := true
+	for _, it := range Unplanned(sp, out) {
+		if fmt.Sprintf("%s-r%d", util.Str(it.Cell["id"]), it.Rep) == runID {
+			if planned = false; it.Cell["harness"] == nil {
+				again += "put back the cell or model that made it, then "
+			} else if !own {
+				again += "raise `repetitions` again, then "
 			}
 		}
-		return "ajx run " + quote(trial) + " --runs " + runID
 	}
-	return "ajx ci " + quote(trial) + " --output " + quote(out) + " --allow-reuse --cells " + runID[:max(strings.LastIndex(runID, "-r"), 0)]
+	if !own { // `ajx ci` has no way to name one attempt
+		if does = "Finish it, and the attempts of its cell that did not run yet, with: "; !planned {
+			does = again + "finish it, and the attempts of its cell that did not run yet, with: "
+		}
+		return does + "ajx ci " + quote(trial) + " --output " + quote(out) + " --allow-reuse --cells " + runID[:max(strings.LastIndex(runID, "-r"), 0)]
+	}
+	command := "ajx run " + quote(trial) + " --runs " + runID
+	if !planned {
+		return again + "end its worker and clean up with: " + command + " --stages " + StopStages
+	}
+	return does + command
 }
 
-// Text says what the attempt is and what repairs it.
+// Text says what the attempt is; repair is what Repair says.
 func (a *Abandoned) Text(runID, repair string) string {
 	worker := map[string]string{
 		"not_started":         "its worker never started",
@@ -143,15 +159,5 @@ func (a *Abandoned) Text(runID, repair string) string {
 	if a.Stage == "prepare" || a.Stage == "verify" || a.Stage == "teardown" {
 		worker += "; a command of that stage may still run"
 	}
-	does := "Repair it with"
-	if a.NoRetry {
-		does = "Its setup had begun, so its worker never starts; finish its cleanup with"
-	}
-	if strings.HasPrefix(repair, "ajx ci ") { // it has no way to name one attempt
-		does = "Finish it, and the attempts of its cell that did not run yet, with"
-	}
-	if strings.HasSuffix(repair, StopStages) {
-		does = "The trial file no longer plans it (put its cell back if you removed that); end its worker and clean up with"
-	}
-	return fmt.Sprintf("%s was abandoned during %s, the ajx that ran it is gone: %s; %s. %s: %s", runID, a.Stage, worker, cleanup, does, repair)
+	return fmt.Sprintf("%s was abandoned during %s, the ajx that ran it is gone: %s; %s. %s", runID, a.Stage, worker, cleanup, repair)
 }

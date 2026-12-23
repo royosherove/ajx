@@ -599,7 +599,7 @@ func runView(sp M, out, rid string, planned bool, feedLimit int) M {
 	var abandoned any
 	if left := runner.AbandonedAttempt(d, st); left != nil {
 		what := M{"stage": left.Stage, "worker": left.Worker, "pid": nil, "cleanup": left.Cleanup, "may_run": left.MayRun(), "short": left.Short(),
-			"text": left.Text(rid, runner.RepairCommand(sp, trialPath(sp, out), out, rid, true))}
+			"text": left.Text(rid, left.Repair(sp, trialPath(sp, out), out, rid, true))}
 		if left.PID > 0 {
 			what["pid"] = left.PID
 		}

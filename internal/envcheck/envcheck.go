@@ -126,7 +126,14 @@ func CheckAuthErrors(check M, stdout, stderr string) []string {
 		wanted = nil
 	}
 	own, signsIn := strings.ToLower(cmd), spec.SignsIn(cmd)
-	asked := func(at []int, line string) bool { // expect_stdout is about these very words, not only about the line
+	asked := func(at []int, line string) bool { // expect_stdout names these very words: not only the line, nor just anything (`.+`)
+		names := false
+		for _, word := range longWord.FindAllString(strings.ToLower(util.S(check["expect_stdout"])), -1) {
+			names = names || strings.Contains(strings.ToLower(line[at[0]:at[1]]), word)
+		}
+		if !names {
+			return false
+		}
 		for _, w := range allMatches(wanted, line) {
 			if w[0] < at[1] && at[0] < w[1] {
 				return true
@@ -144,16 +151,16 @@ func CheckAuthErrors(check M, stdout, stderr string) []string {
 			if at == nil || strings.Contains(own, strings.ToLower(line[at[0]:at[1]])) || asked(at, line) {
 				continue
 			}
-			{
-				if clipped := util.Clip(line, 240); len(hits) < 5 && !util.Contains(hits, clipped) {
-					hits = append(hits, clipped)
-				}
-				break
+			if clipped := util.Clip(line, 240); len(hits) < 5 && !util.Contains(hits, clipped) {
+				hits = append(hits, clipped)
 			}
+			break
 		}
 	}
 	return hits
 }
+
+var longWord = regexp.MustCompile(`[a-z]{4,}`)
 
 func allMatches(p *regexp.Regexp, line string) [][]int {
 	if p == nil {

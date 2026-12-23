@@ -578,6 +578,10 @@ func readRecord(sp util.M, out string, it spec.PlanItem) RunRecord {
 		r.CleanupOK = false
 		r.Cleanup += "; environment release not confirmed"
 	}
+	if left := runner.AbandonedAttempt(dir, st); left.MayRun() {
+		r.CleanupOK = false
+		r.Cleanup += "; the ajx that ran it is gone and " + left.Short()
+	}
 	r.ReportProblems = reportProblems(dir, st)
 	r.ReportDone = len(r.ReportProblems) == 0
 	verify := util.ReadMap(filepath.Join(dir, "verify.json"))
@@ -752,14 +756,30 @@ func (s *Session) evaluate() (string, int, []util.M) {
 		}
 	}
 	// An attempt that the trial no longer plans has no verdict here, but it can still owe its cleanup.
-	for _, it := range runner.Unplanned(s.sp, s.paths.out) {
-		if r := readRecord(s.sp, s.paths.out, it); !r.CleanupOK {
+	// Nor has one outside --cells: that one counts when its worker may still run.
+	others, unplanned := runner.Unplanned(s.sp, s.paths.out), map[string]bool{}
+	for _, it := range others {
+		unplanned[fmt.Sprintf("%s-r%d", util.Str(it.Cell["id"]), it.Rep)] = true
+	}
+	if full, err := spec.RunPlan(s.sp, nil); err == nil && len(s.o.Cells) > 0 {
+		others = append(others, full...)
+	}
+	for _, it := range others {
+		r := readRecord(s.sp, s.paths.out, it)
+		why := "is no longer in the plan"
+		if !unplanned[r.ID] {
+			if byCell[r.Cell] != nil || !runner.AbandonedAttempt(r.Dir, util.ReadMap(filepath.Join(r.Dir, "state.json"))).MayRun() {
+				continue
+			}
+			why = "is not in this evaluation"
+		}
+		if !r.CleanupOK {
 			sev := SevWarning
 			if pol.RequireCleanup {
 				sev = SevFailure
 			}
 			reasons = append(reasons, reason("cleanup_not_confirmed", sev,
-				fmt.Sprintf("%s is no longer in the plan, and its cleanup is %s; its worker and resources the task created may still exist: `ajx status` shows it", r.ID, r.Cleanup),
+				fmt.Sprintf("%s %s, and its cleanup is %s; its worker and resources the task created may still exist: `ajx status` shows it", r.ID, why, r.Cleanup),
 				util.M{"run_id": r.ID, "cell": r.Cell}))
 		}
 	}

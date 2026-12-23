@@ -48,7 +48,7 @@ func ErrorOutput(cmd string, expectsFailure bool) (merged bool, hidden string) {
 		}
 		first, last := i, i+1
 		if p.group { // a redirect behind a bracket, `fi` or `done` is that of the commands before it
-			first, last = 0, i
+			first, last = p.from, i
 		} else if len(p.words) == 1 && p.words[0] == "exec" { // that of everything after it
 			first, last = i+1, len(parts)
 		}
@@ -76,6 +76,7 @@ func HiddenErrorsWarning(name, command string) string {
 type shellPart struct {
 	text, before, after string // before and after: the operators around it
 	words, redirects    []string
+	from                int  // for a group: the first part inside its bracket
 	negated             bool // its failure does not fail the check
 	captured            bool // inside $( ) or backticks
 	group               bool // only what follows a closing bracket, `fi`, `done` or `esac`
@@ -95,7 +96,10 @@ var signsNowhereIn = []string{"test", "[", "[[", "command", "type", "which", "ha
 // staysLocal: this call of a program that can sign in, or run anything, does not.
 func staysLocal(words []string) bool {
 	second := ""
-	for _, w := range words[1:] {
+	for i, w := range words[1:] {
+		if i > 0 && words[0] == "git" && (words[i] == "-C" || words[i] == "-c") {
+			continue // its value
+		}
 		if second = w; w == "--version" || w == "--help" || w == "-h" || !strings.HasPrefix(w, "-") {
 			break
 		}
@@ -114,7 +118,8 @@ func staysLocal(words []string) bool {
 }
 
 var (
-	shellPrefix   = []string{"!", "if", "elif", "while", "until", "then", "else", "do", "time", "env", "sudo", "nohup", "timeout"}
+	shellPrefix   = []string{"!", "if", "elif", "while", "until", "then", "else", "do", "time"}
+	launchers     = []string{"env", "sudo", "nohup", "timeout", "command", "xargs", "npx", "pnpx", "bunx", "uvx"}
 	quotedScript  = regexp.MustCompile(`\b(?:(?:ba|da|z)?sh\s+(?:-\S+\s+(?:pipefail\s+)?)*?-[a-z]*c|eval)\s+(?:'([^']*)'|"((?:[^"\\]|\\.)*)")`)
 	escaped       = regexp.MustCompile(`\\(["$\\` + "`" + `])`)
 	quotedText    = regexp.MustCompile("'[^']*'|\"(?:[^\"$`\\\\]|\\\\.|\\$[^(\"`])*\"")
@@ -127,7 +132,7 @@ var (
 	shellOperator = regexp.MustCompile("\\$\\(|&&|\\|\\||[;|&()\\n`]|(?:^|\\s)[{}](?:\\s|$)")
 	assignment    = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*=`)
 	interpreter   = regexp.MustCompile(`^(python[0-9.]*|node|ruby|perl|php)$`)
-	duration      = regexp.MustCompile(`^(-.*|[0-9.]+[smhd]?)$`)
+	launcherArg   = regexp.MustCompile(`^(-.*|[0-9.]+[smhd]?)$`)
 	emptyTest     = regexp.MustCompile(`-z\s|!=`)
 )
 
@@ -148,6 +153,8 @@ func shellParts(cmd string) []shellPart {
 	s = redirectFile.ReplaceAllString(s, " \x01$1:$2 ")
 	var parts []shellPart
 	var open []bool // brackets around this place: is their output captured?
+	var began []int // and the part each one began with
+	closed := 0
 	before, resumes := "", false
 	add := func(text, after string) {
 		p := shellPart{before: before, after: after, captured: slices.Contains(open, true)}
@@ -173,18 +180,25 @@ func shellParts(cmd string) []shellPart {
 			}
 		}
 		p.text = strings.Join(p.words, " ")
-		for waits := false; len(p.words) > 0; p.words = p.words[1:] {
+		for launched := false; len(p.words) > 0; p.words = p.words[1:] {
 			w := p.words[0]
-			if !slices.Contains(shellPrefix, w) && !assignment.MatchString(w) && !(waits && duration.MatchString(w)) {
+			if launches := slices.Contains(launchers, w) && !(w == "command" && len(p.words) > 1 && strings.ToLower(p.words[1]) == "-v"); !launches &&
+				!slices.Contains(shellPrefix, w) && !assignment.MatchString(w) && !(launched && launcherArg.MatchString(w)) {
 				break
+			} else if launches {
+				launched = true
+			} else if launched && w == "-u" && len(p.words) > 1 { // a user or a variable
+				p.words = p.words[1:]
 			}
-			waits = waits || w == "timeout"
 			p.negated = p.negated || slices.Contains([]string{"!", "if", "elif", "while", "until"}, w)
 		}
 		if len(p.words) > 0 && strings.HasPrefix(p.words[0], "/") { // the program, wherever it is installed
 			p.words[0] = p.words[0][strings.LastIndex(p.words[0], "/")+1:]
 		}
 		p.group = before == ")" && len(p.words) == 0 || len(p.words) == 1 && slices.Contains([]string{"fi", "done", "esac"}, p.words[0])
+		if before == ")" {
+			p.from = closed
+		}
 		if !resumes { // what follows $( ) belongs to the command around it
 			parts = append(parts, p)
 		}
@@ -199,20 +213,20 @@ func shellParts(cmd string) []shellPart {
 		before = op
 		switch op {
 		case "$(":
-			open = append(open, true)
+			open, began = append(open, true), append(began, len(parts))
 		case "(", "{":
-			open = append(open, false)
+			open, began = append(open, false), append(began, len(parts))
 		case "`":
 			if n := len(open); n > 0 && open[n-1] {
-				open, resumes = open[:n-1], true
+				open, began, resumes = open[:n-1], began[:n-1], true
 			} else {
-				open = append(open, true)
+				open, began = append(open, true), append(began, len(parts))
 			}
 		case ")", "}":
 			before = ")"
 			if n := len(open); n > 0 {
-				resumes = open[n-1]
-				open = open[:n-1]
+				resumes, closed = open[n-1], began[n-1]
+				open, began = open[:n-1], began[:n-1]
 			}
 		}
 	}
@@ -222,7 +236,7 @@ func shellParts(cmd string) []shellPart {
 // SignsIn: the command runs a program that signs in to an account.
 func SignsIn(cmd string) bool {
 	for _, p := range shellParts(cmd) {
-		if len(p.words) > 0 && slices.Contains(signsIn, p.words[0]) {
+		if len(p.words) > 0 && slices.Contains(signsIn, p.words[0]) && !staysLocal(p.words) {
 			return true
 		}
 	}

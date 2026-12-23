@@ -16,7 +16,8 @@ SIGNS_NOWHERE_IN = frozenset((
     "readlink realpath file sha256sum shasum md5sum exit return export set unset local source . lsof curl wget nc sqlite3 docker podman fi done esac "
     "for case").split())
 _NEGATES = ("!", "if", "elif", "while", "until")  # its failure does not fail the check
-_PREFIX = (*_NEGATES, "then", "else", "do", "time", "env", "sudo", "nohup", "timeout")
+_PREFIX = (*_NEGATES, "then", "else", "do", "time")
+_LAUNCHERS = ("env", "sudo", "nohup", "timeout", "command", "xargs", "npx", "pnpx", "bunx", "uvx")
 _CLOSES = ("fi", "done", "esac")
 _SHOWS = ("tee", "cat", "head", "tail", "sort", "uniq", "sed", "awk")
 
@@ -32,14 +33,15 @@ _FD = re.compile(r"([0-9]?)>&\s*([0-9-])", re.A)
 _FILE = re.compile(r"([0-9]?)>[>|]?\s*([^\s;|&()<>]+)", re.A)
 _OPERATOR = re.compile(r"\$\(|&&|\|\||[;|&()\n`]|(?:^|\s)[{}](?:\s|\Z)", re.A)
 _ASSIGNMENT = re.compile(r"[A-Za-z_][A-Za-z0-9_]*=")
-_DURATION = re.compile(r"(-.*|[0-9.]+[smhd]?)")
+_LAUNCHER_ARG = re.compile(r"(-.*|[0-9.]+[smhd]?)")
 _EMPTY_TEST = re.compile(r"-z\s|!=", re.A)
 
 
 class _Part:
     """One command of the line, with the operators around it."""
 
-    def __init__(self, text, before, after, captured):
+    def __init__(self, text, before, after, captured, first):
+        self.first = first  # for a group: the first part inside its bracket
         self.before, self.after, self.captured, self.negated = before, after, captured, False
         words, self.redirects = [], []
         for word in text.split():
@@ -56,10 +58,16 @@ class _Part:
                 self.redirects.append(source + ("=2" if target == "/dev/stderr" else "=1"))
             elif target != "/dev/tty":
                 self.redirects.append(source + ":")
-        self.text, waits = " ".join(words), False
-        while words and (words[0] in _PREFIX or _ASSIGNMENT.match(words[0]) or waits and _DURATION.fullmatch(words[0])):
-            word = words.pop(0)
-            waits = waits or word == "timeout"
+        self.text, launched = " ".join(words), False
+        while words:
+            word = words[0]
+            launches = word in _LAUNCHERS and not (word == "command" and len(words) > 1 and words[1].lower() == "-v")
+            if not (launches or word in _PREFIX or _ASSIGNMENT.match(word) or launched and _LAUNCHER_ARG.fullmatch(word)):
+                break
+            if launched and not launches and word == "-u" and len(words) > 1:  # a user or a variable
+                words.pop(0)
+            launched = launched or launches
+            words.pop(0)
             self.negated = self.negated or word in _NEGATES
         if words and words[0].startswith("/"):  # the program, wherever it is installed
             words[0] = words[0].rpartition("/")[2]
@@ -75,30 +83,31 @@ def _parts(cmd):
     s = _FD.sub(" \x01\\1=\\2 ", s)
     s = _BOTH.sub(" \x01b:\\1 ", s)
     s = _FILE.sub(" \x01\\1:\\2 ", s)
-    parts, brackets, before, resumes, at = [], [], "", False, 0  # brackets: is their output captured?
+    # brackets: is their output captured, and the part each one began with
+    parts, brackets, before, resumes, at, closed = [], [], "", False, 0, 0
     for start, end in [*(m.span() for m in _OPERATOR.finditer(s)), (len(s), len(s))]:
         operator = s[start:end].strip()
         if not resumes:  # what follows $( ) belongs to the command around it
-            parts.append(_Part(s[at:start], before, operator, True in brackets))
+            parts.append(_Part(s[at:start], before, operator, any(c for c, _ in brackets), closed if before == ")" else 0))
         resumes, at, before = False, end, operator
         if operator == "$(":
-            brackets.append(True)
+            brackets.append((True, len(parts)))
         elif operator in ("(", "{"):
-            brackets.append(False)
+            brackets.append((False, len(parts)))
         elif operator == "`":
-            if brackets and brackets[-1]:
-                resumes = brackets.pop()
+            if brackets and brackets[-1][0]:
+                resumes, _ = brackets.pop()
             else:
-                brackets.append(True)
+                brackets.append((True, len(parts)))
         elif operator in (")", "}"):
             before = ")"
-            resumes = brackets.pop() if brackets else False
+            resumes, closed = brackets.pop() if brackets else (False, closed)
     return parts
 
 
 def signs_in(cmd):
     """The command runs a program that signs in to an account."""
-    return any(p.words and p.words[0] in SIGNS_IN for p in _parts(cmd))
+    return any(p.words and p.words[0] in SIGNS_IN and not _stays_local(p.words) for p in _parts(cmd))
 
 
 def _pipe_shows(rest):
@@ -114,7 +123,9 @@ def _pipe_shows(rest):
 def _stays_local(words):
     """This call of a program that can sign in, or run anything, does not."""
     second = ""
-    for second in words[1:]:
+    for i, second in enumerate(words[1:]):
+        if i and words[0] == "git" and words[i] in ("-C", "-c"):
+            continue  # its value
         if second in ("--version", "--help", "-h") or not second.startswith("-"):
             break
     if words[0] in SIGNS_NOWHERE_IN:
@@ -169,7 +180,7 @@ def error_output(cmd, expects_failure=False):
             continue
         # a redirect behind a bracket, `fi` or `done` is that of the commands before it
         # and one of a bare `exec` that of everything after it
-        for j in range(i) if part.group else range(i + 1, len(parts)) if part.words == ["exec"] else (i,):
+        for j in range(part.first, i) if part.group else range(i + 1, len(parts)) if part.words == ["exec"] else (i,):
             wanted = expects_failure or (j == i and part.captured and bool(_EMPTY_TEST.search(cmd)))
             if _decides(parts, j, start if j == i else j, wanted):
                 hidden = parts[j].text

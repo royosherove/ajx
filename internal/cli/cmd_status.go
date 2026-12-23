@@ -330,8 +330,8 @@ func countBad(rows []runRow) int {
 	return n
 }
 
-// repairCommand resumes one attempt of this output folder, from any folder.
-func repairCommand(path, out, runID string, sp util.M) string {
+// repair is Abandoned.Repair for a command that pastes from any folder.
+func repair(left *runner.Abandoned, path, out, runID string, sp util.M) string {
 	if sp == nil {
 		path = util.S(util.ReadMap(filepath.Join(out, "matrix-plan.json"))["trial_file"])
 		if isFile(path) {
@@ -341,7 +341,7 @@ func repairCommand(path, out, runID string, sp util.M) string {
 		path = filepath.Join(path, "trial.toml")
 	}
 	if !isFile(path) {
-		return runner.RepairCommand(nil, "", out, runID, true)
+		return left.Repair(nil, "", out, runID, true)
 	}
 	abs := func(p string) string {
 		if full, err := filepath.Abs(p); err == nil {
@@ -350,7 +350,7 @@ func repairCommand(path, out, runID string, sp util.M) string {
 		return p
 	}
 	own := sp == nil || realDir(util.S(util.Get(sp, "trial", "output_dir"))) == realDir(out)
-	return runner.RepairCommand(sp, abs(path), abs(out), runID, own)
+	return left.Repair(sp, abs(path), abs(out), runID, own)
 }
 
 func clip7(s string) string { return util.Clip(s, 7) }
@@ -415,7 +415,7 @@ func status(path string, tail int, _ bool) (int, error) {
 			outln("  " + row.note)
 		}
 		if row.left != nil {
-			outln("  " + row.left.Text(filepath.Base(d), repairCommand(path, out, filepath.Base(d), sp)))
+			outln("  " + row.left.Text(filepath.Base(d), repair(row.left, path, out, filepath.Base(d), sp)))
 		}
 	}
 	for _, line := range cleanup {
@@ -484,7 +484,7 @@ func statusDoc(path string, tail *int) (int, util.M, error) {
 			"active_stages": activeStages(row, time.Now()), "abandoned": nil}
 		if row.left != nil {
 			rec["abandoned"] = util.M{"stage": row.left.Stage, "worker": row.left.Worker, "pid": nil, "cleanup": row.left.Cleanup,
-				"text": row.left.Text(filepath.Base(d), repairCommand(path, out, filepath.Base(d), sp))}
+				"text": row.left.Text(filepath.Base(d), repair(row.left, path, out, filepath.Base(d), sp))}
 			if row.left.PID > 0 {
 				util.MapOr(rec["abandoned"])["pid"] = row.left.PID
 			}

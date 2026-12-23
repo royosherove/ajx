@@ -581,3 +581,29 @@ func TestACheckThatHidesItsErrorsDoesNotPassInSilence(t *testing.T) {
 		t.Fatalf("exit %d, reasons %s\n%s", code, codes(result), said)
 	}
 }
+
+// TestALeftWorkerIsNoConfirmedCleanup: also without a [[teardown]], and also
+// when the trial no longer plans the attempt.
+func TestALeftWorkerIsNoConfirmedCleanup(t *testing.T) {
+	good := attempt{outcome: "succeeded", teardown: "ok"}
+	trial := writeTrial(t, 1, "[[verify]]\nname = \"ok\"\nrun = \"true\"\n")
+	for _, left := range []bool{false, true} {
+		inner := fakeRun(map[string]attempt{"a-r1": good, "b-r1": good}, nil)
+		run := func(ctx context.Context, sp util.M, o runner.MatrixOpts, l *runner.MatrixLock) (util.M, error) {
+			if left {
+				dir := filepath.Join(util.S(util.Get(sp, "trial", "output_dir")), "runs", "a-r9")
+				if err := os.MkdirAll(dir, 0o755); err != nil {
+					return nil, err
+				}
+				if err := util.WriteJSON(filepath.Join(dir, "state.json"), util.M{"stages": util.M{"execute": util.M{"status": "running", "at": "2020-01-01T00:00:00.000Z"}}}); err != nil {
+					return nil, err
+				}
+			}
+			return inner(ctx, sp, o, l)
+		}
+		code, result, _ := evaluate(t, Options{Trial: trial, RequireCleanup: true}, hooks(0, run))
+		if want := map[bool]int{false: ExitPassed, true: ExitFailed}[left]; code != want || strings.Contains(codes(result), "cleanup_not_confirmed/failure") != left {
+			t.Errorf("left worker %v: exit %d, reasons %s", left, code, codes(result))
+		}
+	}
+}
