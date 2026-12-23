@@ -1497,6 +1497,7 @@ func (r *Run) stageTeardown() error {
 		r.Log(fmt.Sprintf("[%s] cleanup is confirmed by hand (--cleaned-by-hand): no command ran", r.RunID))
 		return r.save()
 	}
+	beside := r.strays() // the stopped commands that run beside this cleanup
 	note := func() {
 		if len(owed) > 0 {
 			util.MapOr(r.State["teardown"])["owed"] = anyList(owed)
@@ -1592,15 +1593,24 @@ func (r *Run) stageTeardown() error {
 		summary["status"] = before
 	}
 	r.State["teardown"] = summary
-	note()
-	err = errors.Join(err, r.save()) // before the wait below: an end of ajx in it does not undo what has passed
-	r.stopCheckLeftovers()
-	if left := r.strays(); len(left) > 0 {
-		// It can still make what the teardown was to remove.
-		if summary["still_running"] = left; summary["status"] == "ok" {
-			summary["status"] = "failed"
+	stillRuns := func() (more bool) { // it can still make what the teardown was to remove, and so could one that ended meanwhile
+		for _, name := range r.strays() {
+			if !util.Contains(util.Strings(beside), util.S(name)) {
+				beside, more = append(beside, name), true
+			}
+		}
+		if len(beside) > 0 {
+			if summary["still_running"] = beside; summary["status"] == "ok" {
+				summary["status"] = "failed"
+			}
 		}
 		note()
+		return more
+	}
+	stillRuns()
+	err = errors.Join(err, r.save()) // before the wait below: an end of ajx in it does not undo what has passed
+	r.stopCheckLeftovers()
+	if stillRuns() {
 		err = errors.Join(err, r.save())
 	}
 	if err != nil {

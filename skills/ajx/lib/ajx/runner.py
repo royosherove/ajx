@@ -2411,6 +2411,7 @@ class Run:
         retry = "teardown,release,render,archive" if self.environment_profile else "teardown,render"
         rerun = "repeats" if self._setup_cut() else "does not repeat"
         earlier = self.state.get("teardown")
+        beside = self._strays()  # the stopped commands that run beside this cleanup
         if self.spec["teardown"]:
             # Until every command has finished, the cleanup is unfinished. A stop that cuts it
             # (a second Ctrl-C, a signal) leaves this record, so nothing reads it as confirmed:
@@ -2457,9 +2458,20 @@ class Run:
         summary = envcheck.teardown_summary(results, len(self.spec["teardown"]), ran)
         if owed and summary["status"] == "ok":
             summary["status"] = (earlier or {}).get("status") or "skipped"
-        if summary["status"] != "ok":
-            summary.update(extra)
         self.state["teardown"] = summary
+
+        def still_runs():  # it can still make what the teardown was to remove, and so could one that ended meanwhile
+            more = [name for name in self._strays() if name not in beside]
+            beside.extend(more)
+            if beside:
+                summary["still_running"] = beside
+                if summary["status"] == "ok":
+                    summary["status"] = "failed"
+            if summary["status"] != "ok":
+                summary.update(extra)
+            return more
+
+        still_runs()
         try:
             write_record(self.run_dir / "teardown.json", results)
             self.save()  # before the wait below: a stop in it does not undo what has passed
@@ -2471,10 +2483,7 @@ class Run:
             self._stop_check_leftovers()
         except BaseException as exc:  # noqa: BLE001 - raised below, once the answer is said
             cut = exc
-        if left := self._strays():  # it can still make what the teardown was to remove
-            summary["still_running"] = left
-            if summary["status"] == "ok":
-                summary.update(extra, status="failed")
+        if still_runs():
             try:
                 self.save()
             except OSError as exc:

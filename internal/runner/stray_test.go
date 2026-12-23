@@ -2,6 +2,7 @@ package runner
 
 import (
 	"context"
+	"fmt"
 	"maps"
 	"os/exec"
 	"strings"
@@ -57,5 +58,32 @@ func TestTeardownIsNotOkWhileAStoppedCommandRuns(t *testing.T) {
 	}
 	if td := util.MapOr(again.State["teardown"]); td["status"] != "ok" || again.State["still_running"] != nil {
 		t.Errorf("after it ended: %v", td)
+	}
+}
+
+func TestAStoppedCommandThatEndsDuringTheTeardownLeavesItInDoubt(t *testing.T) {
+	child := exec.Command("sleep", "60")
+	if err := child.Start(); err != nil {
+		t.Fatal(err)
+	}
+	ended := make(chan error, 1)
+	go func() { ended <- child.Wait() }()
+	t.Cleanup(func() { _ = child.Process.Kill() })
+	sp := loadSpec(t, writeTrial(t, t.TempDir(), fmt.Sprintf("[[teardown]]\nrun = \"kill %d 2>/dev/null; sleep 0.3\"\n", child.Process.Pid), ""))
+	r := newRun(t, sp, nil)
+	r.Ctx().Stray(util.Stray{PID: child.Process.Pid, Name: "7 (deploy)"})
+	if _, err := r.Go(context.Background(), []string{"prepare", "execute", "teardown"}, true); err != nil {
+		t.Fatal(err)
+	}
+	if td := util.MapOr(r.State["teardown"]); td["status"] != "failed" || len(util.List(td["still_running"])) != 1 {
+		t.Errorf("it ran beside the cleanup: %v", td)
+	}
+	<-ended
+	again := newRun(t, sp, nil)
+	if _, err := again.Go(context.Background(), []string{"teardown"}, true); err != nil {
+		t.Fatal(err)
+	}
+	if td := util.MapOr(again.State["teardown"]); td["status"] != "ok" {
+		t.Errorf("after it: %v", td)
 	}
 }
