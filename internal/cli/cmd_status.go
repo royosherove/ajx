@@ -173,6 +173,7 @@ type runRow struct {
 	teardown string
 	bad      bool
 	note     string // why it is bad, when no mark says so
+	older    bool   // a worker that an older ajx started may still run
 	redo     bool   // its cleanup problem can be redone with --stages teardown
 	liveness string
 	started  bool // a stage has a status, or the state records an attempt
@@ -247,6 +248,9 @@ func readRun(d string) (runRow, []string, error) {
 	stages := util.MapOr(row.state["stages"])
 	row.stages = util.M{}
 	row.liveness = util.S(statusRunner(filepath.Dir(filepath.Dir(d)))["state"])
+	if older != "" { // not noted while an ajx is at work: a stage that "runs" was cut
+		row.liveness = "stale"
+	}
 	var cleanup []string
 	td := util.S(util.Get(row.state, "teardown", "status"))
 	row.teardown = td
@@ -282,7 +286,7 @@ func readRun(d string) (runRow, []string, error) {
 		row.note = filepath.Base(d) + ": stopped before its report was written; run the trial again to finish it"
 	}
 	if older != "" { // one advice: what else is not confirmed follows from it
-		row.bad, row.redo, cleanup = true, false, []string{filepath.Base(d) + ": " + older}
+		row.older, row.bad, row.redo, cleanup = true, true, false, []string{filepath.Base(d) + ": " + older}
 	}
 	if left := render.LeftContainer(row.state, filepath.Base(d)); left != "" {
 		row.redo = false // one advice: this line has the command
@@ -310,7 +314,7 @@ func readRun(d string) (runRow, []string, error) {
 func countBad(rows []runRow) int {
 	n := 0
 	for _, r := range rows {
-		if r.note != "" {
+		if r.note != "" || r.older {
 			n++
 		}
 		for i, s := range runner.Stages {

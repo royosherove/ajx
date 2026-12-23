@@ -437,7 +437,7 @@ func CheckInputsForDoctor(sp M) *InputCheck { return checkInputs(sp, true) }
 func checkInputs(sp M, doctor bool) *InputCheck {
 	out := util.S(util.Get(sp, "trial", "output_dir"))
 	c := &InputCheck{Record: readInputs(out)}
-	states, _ := filepath.Glob(filepath.Join(out, "runs", "*", "state.json"))
+	states := util.GlobIn(out, "runs/*/state.json")
 	c.Started = len(states) > 0
 	ownPaths := append(util.Strings(sp["_ajx_files"]), util.Strings(c.Record["ajx_files"])...)
 	if !c.Started || len(util.MapOr(c.Record["files"])) == 0 {

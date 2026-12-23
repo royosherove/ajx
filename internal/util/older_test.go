@@ -41,6 +41,8 @@ func TestOlderWorkerAsksAboutWhatIsNotOnRecord(t *testing.T) {
 			M{"narrate": M{"timed_out": true}}, true},
 		{"docker, narration rebuilt", "docker", "done", "", M{"exit_code": int64(0)},
 			M{"narrate": M{"reconstruction": true}, "narration_failure": M{"category": "resume_error"}}, true},
+		{"docker, narrated too little", "docker", "done", "", M{"exit_code": int64(0)},
+			M{"narrate": M{"reconstruction": true}, "narration_failure": M{"category": "empty_or_short", "stop_reason": "success"}}, false},
 		{"docker, never resumed", "docker", "done", "", M{"exit_code": int64(0)},
 			M{"narrate": M{"reconstruction": true}, "narration_failure": M{"category": "session_unavailable"}}, false},
 		{"docker, this ajx", "docker", "interrupted", seenStop, M{"process_record": "x", "runner_stop": nil}, nil, false},

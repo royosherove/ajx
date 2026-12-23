@@ -76,6 +76,11 @@ func TestARewrittenRecordDoesNotHideAChangedCheck(t *testing.T) {
 	if err := OutputError(sp); err == nil || !strings.Contains(err.Error(), "verification changed: f-r1 had other checks") {
 		t.Fatalf("a changed check is not seen: %v", err)
 	}
+	odd := filepath.Join(root, "out[1]")
+	if err := os.Rename(out, odd); err != nil {
+		t.Fatal(err)
+	}
+	util.Map(sp["trial"])["output_dir"] = odd
 	if since := InputsSince(sp); len(since.Changed) == 0 {
 		t.Fatal("status and results would not say that a check changed")
 	}

@@ -8,12 +8,8 @@ concurrency:
   cancel-in-progress: true
 jobs:
   probe:
-    strategy:
-      fail-fast: false
-      matrix:
-        suite: [go, python]
     runs-on: macos-15-intel
-    timeout-minutes: 60
+    timeout-minutes: 75
     env:
       GOFLAGS: -mod=vendor
       GOPROXY: 'off'
@@ -29,13 +25,11 @@ jobs:
         with:
           python-version: '3.13'
       - name: Go suite
-        if: matrix.suite == 'go'
         run: go test -count=1 ./...
       - name: Parity of the new cases
-        if: matrix.suite == 'go'
         env:
           AJX_PARITY: '1'
         run: go test -count=1 ./internal/parity/ -run 'ParityFolderOfAnOlderAjx|ParityRerun'
       - name: Python suite
-        if: matrix.suite == 'python'
+        if: always()
         run: python -I -m unittest discover -s skills/ajx/tests -p 'test_*.py'

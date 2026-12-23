@@ -76,6 +76,12 @@ func TestParityFolderOfAnOlderAjx(t *testing.T) {
 				if !c.asked {
 					continue
 				}
+				if c.mark["status"] == "running" { // each `ajx run` below leaves no lock: the same answer without one
+					os.Remove(filepath.Join(dir, "out", ".lock"))
+				}
+				if unlocked := runCLI(t, impl, base, "status", trial); first.code != 1 || unlocked.code != 1 {
+					t.Errorf("%s: status exits %d, without a lock %d", impl, first.code, unlocked.code)
+				}
 				rerun, cleanup := runCLI(t, impl, base, "run", trial), runCLI(t, impl, base, "run", trial, "--stages", "teardown,render")
 				if rerun.code != 1 || cleanup.code != 1 || !strings.Contains(rerun.stderr, "may still run") {
 					t.Fatalf("%s: went on: exit %d and %d\n%s%s", impl, rerun.code, cleanup.code, rerun.stdout, rerun.stderr)

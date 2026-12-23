@@ -59,6 +59,9 @@ func olderContainerLeft(state M) bool {
 	}
 	if narrate["reconstruction"] == true { // it took the place of the first try's record
 		why := S(Get(state, "narration_failure", "category"))
+		if Get(state, "narration_failure", "stop_reason") != nil {
+			return false // the agent's own last word: it ended by itself
+		}
 		return why != "resume_unsupported" && why != "session_unavailable"
 	}
 	return cut(narrate)

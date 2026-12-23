@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/royosherove/ajx/internal/plugin"
 	"github.com/royosherove/ajx/internal/render"
 	"github.com/royosherove/ajx/internal/res"
 	"github.com/royosherove/ajx/internal/spec"
@@ -77,27 +78,40 @@ type matrixInspection struct {
 // Python CLI of v1.2.3 did that after a changed check.
 func CheckedOtherwise(sp M) []string {
 	var found []string
-	now := TaskInputs(sp)["verify"]
-	var asWritten any // the CLI of v1.2.3 wrote dates in another form there
+	now := util.List(TaskInputs(sp)["verify"])
+	var written []any // the CLI of v1.2.3 wrote dates in another form there
 	if data, err := util.MarshalIndent(M{"verify": sp["verify"]}); err == nil {
 		if again, err := util.DecodeJSON(data); err == nil {
-			asWritten = util.Get(again, "verify")
+			written = util.List(util.Get(again, "verify"))
 		}
 	}
-	files, _ := filepath.Glob(filepath.Join(util.S(util.Get(sp, "trial", "output_dir")), "runs", "*", "verify.json"))
-	for _, file := range files {
-		saved, ok := util.ReadMap(file)["checks"].([]any)
-		then := []any{}
-		for _, check := range util.Maps(saved) {
-			definition := util.Map(check["definition"])
-			if ok = ok && definition != nil; ok {
-				definition = util.Copy(definition)
-				definition["name"] = check["name"]
-				then = append(then, definition)
-			}
+	runs := filepath.Join(util.S(util.Get(sp, "trial", "output_dir")), "runs")
+	entries, _ := os.ReadDir(runs) // sorted; the path can hold a pattern sign
+	for _, entry := range entries {
+		saved, ok := util.ReadMap(filepath.Join(runs, entry.Name(), "verify.json"))["checks"].([]any)
+		if !ok {
+			continue
 		}
-		if ok && !PyEqual(then, util.Or(now, []any{})) && !PyEqual(then, asWritten) {
-			found = append(found, filepath.Base(filepath.Dir(file)))
+		differs := len(saved) != len(now)
+		for i, check := range util.Maps(saved) {
+			then := util.Copy(util.Map(check["definition"]))
+			if ok = ok && util.Map(check["definition"]) != nil; !ok || differs || i >= len(now) {
+				continue
+			}
+			then["name"] = check["name"]
+			if _, err := plugin.NewCheck(util.S(then["type"])); err != nil {
+				// A Python check plugin could write into its definition and give the result another name.
+				then["name"] = util.Get(now[i], "name")
+				for k := range then {
+					if _, today := util.Map(now[i])[k]; !today {
+						delete(then, k)
+					}
+				}
+			}
+			differs = !PyEqual(then, now[i]) && !(i < len(written) && PyEqual(then, written[i]))
+		}
+		if ok && differs { // not ok: a check without a definition, nothing to compare
+			found = append(found, entry.Name())
 		}
 	}
 	return found
@@ -164,7 +178,7 @@ func inspectMatrix(sp M, o MatrixOpts) (*matrixInspection, error) {
 	meta := util.MapOr(metaV)
 	profiles := M{"schema_version": int64(1), "environments": valueOr(sp, "environments", M{}),
 		"agent_configurations": valueOr(sp, "agent_configurations", M{})}
-	states, _ := filepath.Glob(filepath.Join(out, "runs", "*", "state.json"))
+	states := util.GlobIn(out, "runs/*/state.json")
 	hasStates := len(states) > 0
 	if !recovery && hasStates {
 		saved, recorded := meta["task_inputs"]

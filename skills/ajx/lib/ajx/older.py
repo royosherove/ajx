@@ -71,7 +71,10 @@ def _container_left(state):
     if _dict(stages.get("narrate")).get("status") in ("running", "interrupted"):
         return True
     if narrate.get("reconstruction") is True:   # it took the place of the first try's record
-        return _dict(state.get("narration_failure")).get("category") not in ("resume_unsupported", "session_unavailable")
+        failure = _dict(state.get("narration_failure"))
+        if failure.get("stop_reason") is not None:
+            return False   # the agent's own last word: it ended by itself
+        return failure.get("category") not in ("resume_unsupported", "session_unavailable")
     return _cut(narrate)
 
 
