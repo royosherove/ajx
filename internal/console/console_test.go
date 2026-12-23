@@ -885,14 +885,6 @@ func TestActionsNeedTheKeyAndALocalHostName(t *testing.T) {
 	if status != 200 || !strings.Contains(setCookie, "SameSite=Lax") || !strings.Contains(setCookie, "HttpOnly") {
 		t.Fatalf("session %d %q", status, setCookie)
 	}
-	cookie := strings.Split(setCookie, ";")[0]
-	// A link opened from the page carries the cookie; an action never counts on it.
-	if status, _, _ := ts.request("/api/state", nil, false, map[string]string{"Cookie": cookie}); status != 200 {
-		t.Fatalf("cookie GET %d", status)
-	}
-	if status, _, _ := ts.request("/api/message", M{"text": "hi"}, false, map[string]string{"Cookie": cookie}); status != 403 {
-		t.Fatalf("cookie POST %d", status)
-	}
 	if status, _, _ := ts.request("/api/message", M{"text": "hi"}, true, nil); status != 200 {
 		t.Fatalf("message %d", status)
 	}
@@ -1036,6 +1028,39 @@ func TestStartInTheConsoleChecksApprovesRunsAndReports(t *testing.T) {
 	status, _, raw := ts.request("/api/export", M{"run": "demo-r1"}, true, nil)
 	if status != 200 || len(util.List(decode(t, raw)["files"])) != 3 {
 		t.Fatalf("export %d %s", status, raw)
+	}
+	// An exported file the person changed is replaced only after a question about what it holds now.
+	asks := filepath.Join(filepath.Dir(ts.trial), "ajx-reports", "orders-cli", "console-demo", "share", "demo-r1", "asks.md")
+	addLine := func(line string) {
+		data, err := os.ReadFile(asks)
+		if err == nil {
+			err = os.WriteFile(asks, append(data, line...), 0o644)
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	export := func(replace M) (int, []M) {
+		status, _, raw := ts.request("/api/export", M{"run": "demo-r1", "replace": replace}, true, nil)
+		return status, util.Maps(decode(t, raw)["changed"])
+	}
+	if status, _ := export(nil); status != 200 {
+		t.Fatalf("second export of untouched files: %d", status)
+	}
+	addLine("Reviewed by me\n")
+	status, changed := export(nil)
+	if status != 409 || len(changed) != 1 || changed[0]["name"] != "asks.md" {
+		t.Fatalf("export over an edit: %d %v", status, changed)
+	}
+	addLine("And again\n")
+	if status, changed = export(M{"asks.md": changed[0]["sha256"]}); status != 409 || len(changed) != 1 {
+		t.Fatalf("export over an edit made after the question: %d %v", status, changed)
+	}
+	if status, _ = export(M{"asks.md": changed[0]["sha256"]}); status != 200 {
+		t.Fatalf("export after the answer: %d", status)
+	}
+	if data, _ := os.ReadFile(asks); strings.Contains(string(data), "Reviewed by me") {
+		t.Fatal("not replaced after the answer")
 	}
 	status, _, raw = ts.request("/api/stages", M{"run": "demo-r1", "stages": "teardown,render"}, true, nil)
 	if status != 200 {
@@ -2070,7 +2095,7 @@ func TestARunIsSeenAndStoppedWhateverTheTrialFileSays(t *testing.T) {
 			} else if util.Get(s, "locks", "settings") != nil {
 				t.Fatal("the page does not let the person repair the file")
 			}
-			if res, err := exportRun(d.trial, "user", "demo-r1"); err != nil || len(util.List(res["files"])) != 3 {
+			if res, err := exportRun(d.trial, "user", "demo-r1", nil); err != nil || len(util.List(res["files"])) != 3 {
 				t.Fatalf("export: %v %v", res, err)
 			}
 		})

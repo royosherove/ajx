@@ -1,6 +1,7 @@
 package console
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"math"
@@ -17,6 +18,7 @@ import (
 	"github.com/royosherove/ajx/internal/modelcatalog"
 	"github.com/royosherove/ajx/internal/planedit"
 	"github.com/royosherove/ajx/internal/runner"
+	"github.com/royosherove/ajx/internal/spec"
 	"github.com/royosherove/ajx/internal/util"
 )
 
@@ -41,6 +43,17 @@ var tmpSeq atomic.Int64
 
 func tmpTag() string { return fmt.Sprintf("%d-%d", os.Getpid(), tmpSeq.Add(1)) }
 
+// likeFile gives text the kind of line end that current, the file it replaces,
+// has on most of its lines. The page edits with plain ones. A text that brings
+// its own Windows ones was edited line by line and stays as it is.
+func likeFile(text string, current []byte) string {
+	windows := bytes.Count(current, []byte("\r\n"))
+	if strings.Contains(text, "\r\n") || 2*windows <= bytes.Count(current, []byte("\n")) {
+		return text
+	}
+	return strings.ReplaceAll(text, "\n", "\r\n")
+}
+
 func writeTrial(trial, text, baseSha, actor, kind string, fields M) (string, error) {
 	current, err := os.ReadFile(trial)
 	if err != nil {
@@ -49,6 +62,7 @@ func writeTrial(trial, text, baseSha, actor, kind string, fields M) (string, err
 	if baseSha != "" && baseSha != sha256Hex(current) {
 		return "", Conflict("trial.toml changed on disk (by your agent or an editor). Reload to see the new version.")
 	}
+	text = likeFile(text, current)
 	if _, err := parseTOML(text); err != nil {
 		return "", Errorf("not valid TOML: %s", err.Error())
 	}
@@ -88,7 +102,8 @@ func contractGuard(trial, text string) error {
 		return nil
 	}
 	tmp := filepath.Join(filepath.Dir(trial), fmt.Sprintf(".%s.contract-%d.tmp", filepath.Base(trial), os.Getpid()))
-	if err := os.WriteFile(tmp, []byte(text), 0o644); err != nil {
+	current, _ := os.ReadFile(trial)
+	if err := os.WriteFile(tmp, []byte(likeFile(text, current)), 0o644); err != nil {
 		return nil
 	}
 	newSpec, err := specLoad(tmp)
@@ -99,7 +114,7 @@ func contractGuard(trial, text string) error {
 	if util.S(util.Get(newSpec, "trial", "output_dir")) != out {
 		return nil // a new output folder starts a new set of attempts
 	}
-	changed := runner.ContractChanges(saved, runner.CellsContract(newSpec))
+	changed := runner.ContractChanges(util.MapOr(spec.AsToday(newSpec, saved)), runner.CellsContract(newSpec))
 	if len(changed) > 0 {
 		if len(changed) > 3 {
 			changed = changed[:3]
@@ -450,6 +465,7 @@ func savePrompt(trial string, text any, baseSha any, actor string) (M, error) {
 	if !strings.HasSuffix(t, "\n") {
 		t += "\n"
 	}
+	t = likeFile(t, current)
 	tmp := filepath.Join(filepath.Dir(path), fmt.Sprintf(".%s.console-%s.tmp", filepath.Base(path), tmpTag()))
 	if err := os.WriteFile(tmp, []byte(t), 0o644); err != nil {
 		return nil, err
