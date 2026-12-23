@@ -412,7 +412,8 @@ interrupted or is still running, a report that was not rendered, report files
 or a `run.json` that are missing, no recorded outcome, a recorded cleanup that
 is not confirmed, credential errors in checks, a worker that did not end well,
 an attempt whose ajx is gone, or an `asks.json` that is
-missing or unreadable (then `asks_total` is `null`, not `0`). A failed check alone is not a problem: read
+missing or unreadable or holds no register because the reporter failed (then
+`asks_total` is `null`, not `0`). A failed check alone is not a problem: read
 `verified`. `cleanup` is `null` when the run recorded no cleanup. It is `unfinished` from the moment the cleanup starts until its last command ends, so also after a cleanup that was interrupted. `console since` and `wait` retain `trial_error` and
 `process.stale_lock`, so invalid configuration or a vanished runner cannot
 look like an ordinary idle trial.
@@ -449,7 +450,10 @@ When the sides differ in product, harness, harness version, model, agent
 settings, skills and agent profile, time limit, runner, image, network, memory and other limits, mounted
 folders (by content), package caches, kind of machine ajx ran on, task text, checks or reporter, or in the share of attempts with each
 value, the first line says so (`fair` is `false`): such a pair is not a
-fair compare. The two output folders' records
+fair compare. So it does when the attempts of one side ran side by side
+(`parallel`) and those of the other did not: then the times have no `change`,
+because attempts that run at the same time can slow each other down.
+The two output folders' records
 also tell whether the `[env]` values, the worker's command, `shell_startup` (not applied in an environment), the setup and task
 inputs and your own agent folders (`~/.kiro/skills`) were others; ajx says only that they
 differ. A runner's other settings (its `args`, for example) are `runner settings`: the setting

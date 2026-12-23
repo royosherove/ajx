@@ -2,6 +2,7 @@ package cli
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"sort"
@@ -677,7 +678,7 @@ func TestCompareTextSaysWhichConditionsAreTheSame(t *testing.T) {
 	offline(t)
 	out, before, after := exampleRuns(t)
 	_, text, _ := run(t, "compare", before, after)
-	if !strings.Contains(text, "\nSame on both sides: product, harness, harness version, model, agent settings, skills and agent profile, runner, task text, checks. Not recorded, so not checked: time limit, package caches, kind of machine ajx ran on, reporter, [env] values, worker command, shell_startup, own agent folders, setup and task inputs, files a check can read, starting files.\n") ||
+	if !strings.Contains(text, "\nSame on both sides: product, harness, harness version, model, agent settings, skills and agent profile, runner, task text, checks, attempts at once. Not recorded, so not checked: time limit, package caches, kind of machine ajx ran on, reporter, [env] values, worker command, shell_startup, own agent folders, setup and task inputs, files a check can read, starting files.\n") ||
 		strings.Contains(text, "Not a fair compare") {
 		t.Errorf("text:\n%s", text)
 	}
@@ -685,7 +686,7 @@ func TestCompareTextSaysWhichConditionsAreTheSame(t *testing.T) {
 	editJSON(t, filepath.Join(after, "run.json"), func(doc util.M) { delete(util.MapOr(doc["agent"]), "model_id") })
 	_, text, _ = run(t, "compare", before, after)
 	if !strings.HasPrefix(text, "Not a fair compare: the sides differ in model.\n  model: example-model -> (not recorded)\n") ||
-		!strings.Contains(text, "\nSame on both sides: product, harness, harness version, agent settings, skills and agent profile, runner, task text, checks. Not recorded, so not checked: time limit, package caches, kind of machine ajx ran on, reporter, [env] values, worker command, shell_startup, own agent folders, setup and task inputs, files a check can read, starting files.\n") {
+		!strings.Contains(text, "\nSame on both sides: product, harness, harness version, agent settings, skills and agent profile, runner, task text, checks, attempts at once. Not recorded, so not checked: time limit, package caches, kind of machine ajx ran on, reporter, [env] values, worker command, shell_startup, own agent folders, setup and task inputs, files a check can read, starting files.\n") {
 		t.Errorf("text:\n%s", text)
 	}
 	editJSON(t, filepath.Join(after, "run.json"), func(doc util.M) { util.MapOr(doc["agent"])["model_id"] = "example-model" })
@@ -702,7 +703,7 @@ func TestCompareTextSaysWhichConditionsAreTheSame(t *testing.T) {
 	doc := compareJSON(t, 0, b, a)
 	_, text, _ = run(t, "compare", b, a)
 	if doc["fair"] != true || util.Compact(doc["not_checked"]) != `["harness","time limit","package caches","kind of machine ajx ran on","reporter","[env] values","worker command","shell_startup","own agent folders","setup and task inputs","files a check can read","starting files"]` ||
-		!strings.Contains(text, "\nSame on both sides: product, harness version, model, agent settings, skills and agent profile, runner, task text, checks. Not recorded, so not checked: harness, time limit, package caches, kind of machine ajx ran on, reporter, [env] values, worker command, shell_startup, own agent folders, setup and task inputs, files a check can read, starting files.\n") {
+		!strings.Contains(text, "\nSame on both sides: product, harness version, model, agent settings, skills and agent profile, runner, task text, checks, attempts at once. Not recorded, so not checked: harness, time limit, package caches, kind of machine ajx ran on, reporter, [env] values, worker command, shell_startup, own agent folders, setup and task inputs, files a check can read, starting files.\n") {
 		t.Errorf("%s\n%s", util.Compact(doc["not_checked"]), text)
 	}
 	// every condition recorded and equal: no second sentence
@@ -713,7 +714,7 @@ func TestCompareTextSaysWhichConditionsAreTheSame(t *testing.T) {
 		})
 	}
 	_, text, _ = run(t, "compare", before, after)
-	if !strings.Contains(text, "\nSame on both sides: product, harness, harness version, model, agent settings, skills and agent profile, runner, task text, checks, reporter. Not recorded, so not checked: time limit, package caches, kind of machine ajx ran on, [env] values, worker command, shell_startup, own agent folders, setup and task inputs, files a check can read, starting files.\n") {
+	if !strings.Contains(text, "\nSame on both sides: product, harness, harness version, model, agent settings, skills and agent profile, runner, task text, checks, reporter, attempts at once. Not recorded, so not checked: time limit, package caches, kind of machine ajx ran on, [env] values, worker command, shell_startup, own agent folders, setup and task inputs, files a check can read, starting files.\n") {
 		t.Errorf("text:\n%s", text)
 	}
 }
@@ -860,7 +861,7 @@ func TestCompareSeesOtherSkillsAndSettings(t *testing.T) {
 		})
 		folders := util.MapOr(util.Or(record["test_folders"], util.M{"c-r1": util.M{"~/.kiro/skills": "one"}}))
 		for id, marks := range folders {
-			if err := util.WriteJSON(filepath.Join(dir, "runs", id, "state.json"), util.M{"stages": util.M{}, "agent_folders": marks}); err != nil {
+			if err := util.WriteJSON(filepath.Join(dir, "runs", id, "state.json"), util.M{"stages": util.M{}, "execute": util.M{"attempts_at_once": 1}, "agent_folders": marks}); err != nil {
 				t.Fatal(err)
 			}
 		}
@@ -987,7 +988,7 @@ func TestCompareSeesAnotherRunnerOrEnvironment(t *testing.T) {
 		"a digest, one id not known":   {docker("repo@" + id("a")), ran("repo@"+id("a"), id("b")), "", "", ""},
 		"an id and a tag":              {docker(id("a")), ran("img:latest", id("a")), "", "", ""},
 
-		"the same":      {same, same, "", "", "agent profile, runner, image, network, memory and other limits, mounted folders, package caches, kind of machine ajx ran on, task text, checks, runner settings."},
+		"the same":      {same, same, "", "", "agent profile, runner, image, network, memory and other limits, mounted folders, package caches, kind of machine ajx ran on, task text, checks, attempts at once, runner settings."},
 		"image":         {same, env(func(r, e util.M) { r["image"], e["image"] = id("b"), util.M{"id": id("b")} }), "image", "", "\n  image: sha256:aaaaaaaaaaaa -> sha256:bbbbbbbbbbbb\n"},
 		"network":       {same, env(func(r, _ util.M) { r["network"] = "bridge" }), "network", "", "\n  network: none -> bridge\n"},
 		"memory":        {same, env(func(r, _ util.M) { r["limits"] = util.M{"cpus": 1.0, "memory_mb": 64} }), "memory and other limits", "", "cpus 1, memory_mb 256 -> cpus 1, memory_mb 64\n"},
@@ -1049,5 +1050,56 @@ func TestCompareSeesAnotherRunnerOrEnvironment(t *testing.T) {
 		if !strings.Contains(text, c.text) || !strings.Contains(text, "\nNever compared: the sign-in") || strings.Contains(text, "hidden-") {
 			t.Errorf("%s:\n%s", name, text)
 		}
+	}
+}
+
+// Attempts that ran side by side slow each other down: their times are not set against others as a change of the product.
+func TestCompareNamesAttemptsThatRanSideBySide(t *testing.T) {
+	offline(t)
+	_, before, after := exampleRuns(t)
+	set := func(dir string, n any) {
+		editJSON(t, filepath.Join(dir, "state.json"), func(doc util.M) { util.MapOr(doc["execute"])["attempts_at_once"] = n })
+	}
+	change := func(doc util.M) any { return util.Maps(util.Get(doc, "measured", "metrics"))[0]["change"] }
+	set(before, 3)
+	doc := compareJSON(t, 0, before, after)
+	_, text, _ := run(t, "compare", before, after)
+	if doc["fair"] != false || util.Compact(doc["differences"]) != `[{"after":["1"],"before":["3"],"what":"attempts at once"}]` || change(doc) != nil ||
+		!strings.Contains(text, "  attempts at once: 3 -> 1\n") || !strings.Contains(text, " not comparable\n") || !strings.Contains(text, "The times cannot be compared") {
+		t.Errorf("3 and 1: %s\n%s", util.Compact(doc), text)
+	}
+	// the same two numbers on both sides, in other shares
+	mixed := func(from string, counts ...int) string {
+		dir := t.TempDir()
+		for i, n := range counts {
+			rd := filepath.Join(dir, "runs", fmt.Sprintf("a-r%d", i+1))
+			copyTree(t, from, rd)
+			if n == 0 {
+				set(rd, nil) // an older ajx did not say
+			} else {
+				set(rd, n)
+			}
+		}
+		return dir
+	}
+	if doc := compareJSON(t, 0, mixed(before, 3, 3, 1), mixed(before, 3, 1, 1)); doc["fair"] != false || change(doc) != nil {
+		t.Errorf("3, 3, 1 and 3, 1, 1: %s", util.Compact(doc))
+	}
+	if doc := compareJSON(t, 0, mixed(before, 3, 3, 0), mixed(before, 1, 1, 1)); doc["fair"] != false || change(doc) != nil {
+		t.Errorf("3, 3, not recorded and 1, 1, 1 differ whatever it was: %s", util.Compact(doc))
+	}
+	if doc := compareJSON(t, 0, mixed(before, 3, 0), mixed(before, 3, 1)); doc["fair"] != true || !strings.Contains(util.Compact(doc["not_checked"]), "attempts at once") {
+		t.Errorf("3, not recorded and 3, 1 may be alike: %s", util.Compact(doc))
+	}
+	set(after, 3)
+	doc = compareJSON(t, 0, before, after)
+	if doc["fair"] != true || change(doc) == nil || !strings.Contains(util.Compact(doc["caveats"]), "Attempts ran at the same time on both sides") {
+		t.Errorf("3 and 3: %s", util.Compact(doc))
+	}
+	// an older ajx did not say: not a difference, and not "the same"
+	set(before, nil)
+	doc = compareJSON(t, 0, before, after)
+	if doc["fair"] != true || !strings.Contains(util.Compact(doc["not_checked"]), "attempts at once") || !strings.Contains(util.Compact(doc["caveats"]), "It is not recorded how many") {
+		t.Errorf("not recorded: %s", util.Compact(doc))
 	}
 }

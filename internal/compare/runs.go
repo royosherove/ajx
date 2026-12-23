@@ -40,6 +40,7 @@ type Run struct {
 	// ToolsPartial: the harness recorded its tool calls only in part, so the counts are a lower bound.
 	ToolsPartial                    bool
 	Elapsed, ToolCalls, FailedCalls *float64
+	AtOnce                          string // how many attempts ran at the same time while it did its task
 }
 
 // ReadRun reads a run folder's saved files. It never writes.
@@ -98,6 +99,9 @@ func ReadRun(dir string) Run {
 	}
 	summary := util.MapOr(util.ReadMap(filepath.Join(dir, "measurements.json"))["task_summary"])
 	r.Elapsed = number(summary["elapsed_seconds"])
+	if n := util.Int(util.Get(util.ReadMap(filepath.Join(dir, "state.json")), "execute", "attempts_at_once"), 0); n > 0 {
+		r.AtOnce = condition(strconv.Itoa(n))
+	}
 	// A harness without tool telemetry records 0 calls with status "unavailable": that is not a count.
 	if util.S(summary["tool_status"]) != "unavailable" {
 		r.ToolCalls = number(summary["tool_calls"])
@@ -373,11 +377,15 @@ var conditions = []struct {
 	{"task text", func(r Run) string { return r.Task }},
 	{"checks", func(r Run) string { return r.Checks }},
 	{"reporter", func(r Run) string { return r.Reporter }},
+	{AttemptsAtOnce, func(r Run) string { return r.AtOnce }},
 }
+
+// AttemptsAtOnce is the condition that decides whether times can be compared.
+const AttemptsAtOnce = "attempts at once"
 
 // NotCompared is what a compare never looks at, though it can change a result.
 var NotCompared = []string{"the sign-in and its provider", "the spending limit", "the ajx version", "tool versions, system release, processors and memory of the machine",
-	"variables of the shell that started ajx", "your own agent settings and MCP servers", "plugin code and settings that a plugin does not record", "what the command of a wrapper runner reaches", "how many attempts ran at the same time"}
+	"variables of the shell that started ajx", "your own agent settings and MCP servers", "plugin code and settings that a plugin does not record", "what the command of a wrapper runner reaches"}
 
 // RunnerRest names the settings of a runner that differ between the sides.
 // It gives no value: arguments can hold a secret. known is false when some run
@@ -438,6 +446,9 @@ func Conditions(before, after []Run) (differ []Difference, unchecked, equal []st
 		return nil, nil, nil // a side without runs recorded nothing to compare
 	}
 	for _, c := range conditions {
+		if c.what == AttemptsAtOnce {
+			continue // about the times only: see below
+		}
 		b, a := tally(before, c.get), tally(after, c.get)
 		switch {
 		case !sameShares(b, a, len(before), len(after)):
@@ -449,7 +460,38 @@ func Conditions(before, after []Run) (differ []Difference, unchecked, equal []st
 			equal = append(equal, c.what)
 		}
 	}
-	return differ, unchecked, equal
+	return atOnce(differ, unchecked, equal, before, after)
+}
+
+// atOnce adds how many attempts ran at the same time, for the attempts that
+// have a time. An attempt that does not record it (an older ajx made it) could
+// have any number: the sides differ only when no number would make them alike.
+func atOnce(differ []Difference, unchecked, equal []string, before, after []Run) ([]Difference, []string, []string) {
+	get := func(r Run) string { return r.AtOnce }
+	timed := func(runs []Run) []Run {
+		var out []Run
+		for _, r := range runs {
+			if r.Elapsed != nil {
+				out = append(out, r)
+			}
+		}
+		if len(out) == 0 {
+			return runs
+		}
+		return out
+	}
+	before, after = timed(before), timed(after)
+	b, a := tally(before, get), tally(after, get)
+	for _, v := range append(util.SortedKeys(b), util.SortedKeys(a)...) {
+		// the share of attempts with this number, at least and at most, over a common divisor
+		if v != "" && ((b[v]+b[""])*len(after) < a[v]*len(before) || (a[v]+a[""])*len(before) < b[v]*len(after)) {
+			return append(differ, Difference{AttemptsAtOnce, shown(b, len(before), false), shown(a, len(after), false)}), unchecked, equal
+		}
+	}
+	if b[""]+a[""] > 0 {
+		return differ, append(unchecked, AttemptsAtOnce), equal
+	}
+	return differ, unchecked, append(equal, AttemptsAtOnce)
 }
 
 // sameShares: each value was recorded by the same share of attempts on both sides.
