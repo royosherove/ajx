@@ -6,7 +6,9 @@ import (
 	"fmt"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"slices"
+	"strings"
 	"sync"
 	"syscall"
 
@@ -247,7 +249,24 @@ func (r *Run) skip(stage string) bool {
 	if st == "interrupted" && util.Contains(RedoWhenInterrupted, stage) {
 		return false // e.g. Stop during reporting: finish the report instead of leaving it half written
 	}
+	if stage == "extract" && r.asksOwed() {
+		return false
+	}
 	return st == "done" || st == "interrupted" || (stage == "execute" && st == "error")
+}
+
+// asksOwed: the extract stage reads done, but it holds no answer and there is a journey to ask about. An
+// older ajx called a failed extraction done, also when only the journey was told again later.
+func (r *Run) asksOwed() bool {
+	asks, err := r.readMap("asks.json")
+	status := util.S(asks["extraction_status"])
+	return err == nil && (strings.HasPrefix(status, "failed") || strings.HasPrefix(status, "skipped")) && r.hasJourney()
+}
+
+// hasJourney: a journey is told, by the worker or by the reporter.
+func (r *Run) hasJourney() bool {
+	told := util.S(r.State["journey_provenance"])
+	return told != "" && told != JourneyUnavailable && isFile(filepath.Join(r.RunDir, "journey.md"))
 }
 
 // Go runs the wanted stages of this attempt (Python Run.go). ctx cancellation
@@ -387,10 +406,12 @@ func (r *Run) Go(ctx context.Context, stages []string, keepWorkspace bool) (stat
 	}
 	r.wanted = wanted
 	// A plain rerun that tells the journey or extracts the asks again (they had failed) also does
-	// again what is made from them: a finished extract or report would still show the failure.
-	stale := false
+	// again what is made from them: finished asks or a finished report would still show the failure.
+	stale := func(stage string) bool {
+		return len(stages) == 0 && (stage == "extract" && r.retold || (stage == "measure" || stage == "render") && r.remade)
+	}
 	for _, stage := range Stages {
-		if !util.Contains(wanted, stage) || r.skip(stage) && !(stale && (stage == "extract" || stage == "measure" || stage == "render")) {
+		if !util.Contains(wanted, stage) || r.skip(stage) && !stale(stage) {
 			continue
 		}
 		if stage == "archive" && !util.Truthy(r.State["paths"]) {
@@ -400,7 +421,6 @@ func (r *Run) Go(ctx context.Context, stages []string, keepWorkspace bool) (stat
 			r.Log(fmt.Sprintf("[%s] skip %s: prerequisites %s not reached", r.RunID, stage, pyTuple(Prereqs[stage])))
 			continue
 		}
-		stale = stale || len(stages) == 0 && (stage == "narrate" || stage == "extract")
 		var err error
 		if r.interrupted() {
 			// The interruption landed between stages: Python marks the next stage interrupted.

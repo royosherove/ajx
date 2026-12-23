@@ -207,6 +207,8 @@ def extract(spec, run_dir):
         res = _reporter_call(spec, run_dir, "extract", prompt, schema)
     except Exception as exc:
         write_asks_stub(run_dir, f"failed: reporter call raised {type(exc).__name__}")
+        if _good_asks(run_dir):
+            raise RuntimeError(f"{exc}{KEPT_ASKS}") from exc
         raise
     data = res["structured"] or {}
     if not data and res["text"] and not res["proc"].get("is_error"):

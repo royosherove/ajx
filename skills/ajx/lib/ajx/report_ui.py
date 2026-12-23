@@ -399,14 +399,18 @@ def simulated_notice(run):
 
 def review_notice(run, data):
     out = [simulated_notice(run), changed_notice(run.get("changed_since_this_run"))]
-    if run.get("review_status") == "incomplete":
+    stages, told = run.get("stages") or {}, run.get("journey_provenance") not in (None, "unavailable")
+    if told and stages.get("narrate") in ("error", "interrupted"):
+        out.append('<div class="notice bad"><strong>The last try to tell the journey did not end well.</strong> '
+                   'The journey shown is the one of before.</div>')
+    if run.get("review_status") == "incomplete" and not (told and data.get("extraction_status") == "ok"):
         out.append('<div class="notice bad"><strong>Review incomplete.</strong> The journey or extraction is missing. '
                    'The number of asks cannot establish a clean result.</div>')
     if data.get("extraction_status") != "ok":
         out.append(f'<div class="notice bad"><strong>Extraction did not complete.</strong> '
                    f'{esc(data.get("extraction_status") or "No extraction recorded")}. '
                    'Regenerate extraction before using this register to prioritize fixes.</div>')
-    elif (run.get("stages") or {}).get("extract") in ("error", "interrupted"):
+    elif stages.get("extract") in ("error", "interrupted"):
         out.append('<div class="notice bad"><strong>The last extraction did not end well.</strong> '
                    'The asks shown are those of an earlier extraction.</div>')
     if (run.get("teardown") or {}).get("status") in ("failed", "auth_errors", "skipped", "unfinished"):

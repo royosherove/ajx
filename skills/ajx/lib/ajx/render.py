@@ -159,7 +159,7 @@ def write_run_json(spec, cell, rep, run_dir, state, harness, auth, runner):
     problem = envcheck.worker_problem(state)
     cleanup = "teardown,release,render,archive" if state.get("environment") else "teardown,render"
     limitations += credential_limitations(env, verify, state.get("teardown"),
-                                          f"redo with `ajx run <trial> --runs {cell['id']}-r{rep} --stages {cleanup}`")
+                                          f"redo with ajx run trial.toml --runs {cell['id']}-r{rep} --stages {cleanup}")
     profiles = profile_records(run_dir, state, cell)
     limitations += report_ui.profile_limitations(profiles)
     if report_ui.cleanup_problem(profiles.get("environment_cleanup")):
@@ -255,10 +255,9 @@ def repair_command(stages, run_id, named):
     """The command that makes again what is missing of one attempt's report, and starts nothing for another attempt:
     the named stages when what they are made from is there, else what is left of a report that was stopped. "" when
     the attempt's task never ran. `stages` maps each stage to its status."""
-    ended = ("done", "error", "interrupted")
-    if stages.get("narrate" if named.startswith("extract") else "measure") in ended:
+    if stages.get("narrate" if named.startswith("extract") else "measure") == "done":
         return f"ajx run <trial> --runs {run_id} --stages {named}"
-    return f"ajx run <trial> --runs {run_id}" if stages.get("execute") in ended else ""
+    return f"ajx run <trial> --runs {run_id}" if stages.get("execute") in ("done", "error", "interrupted") else ""
 
 
 _CONTAINER_GONE = "its container is removed, so the commands that ran in it cannot be repeated"
@@ -326,7 +325,9 @@ def review_status(run_dir, state):
     run_dir = Path(run_dir)
     asks = read_json(run_dir / "asks.json", {})
     journey_ok = (run_dir / "journey.md").exists() and state.get("journey_provenance") not in (None, "unavailable")
-    asks_ok = asks.get("extraction_status") == "ok"
+    # good asks beside a later extraction that failed are those of before
+    last = ((state.get("stages") or {}).get("extract") or {}).get("status")
+    asks_ok = asks.get("extraction_status") == "ok" and last not in ("error", "interrupted")
     return "ready" if journey_ok and asks_ok else "incomplete"
 
 
@@ -400,10 +401,11 @@ def asks_markdown(run, asks_data, tel):
     status, stages = asks_data.get("extraction_status", "unknown"), run.get("stages") or {}
     again = (f"Extract them again with `ajx run <trial> --runs {run['run_id']} --stages extract,measure,render`: one reporter "
              "model call for this attempt, and one more to group the asks when two or more attempts have some.")
-    if str(status).startswith("skipped"):
+    if stages.get("narrate") not in (None, "done") and not (status == "ok" and stages.get("extract") == "done"):
         again = (f"Try the journey and the asks again with `ajx run <trial> --runs {run['run_id']}`: up to three model calls for "
-                 "this attempt, and one more to group the asks when two or more attempts have some."
-                 if stages.get("narrate") == "error" else "There is no journey to extract them from, so a rerun makes none.")
+                 "this attempt, and one more to group the asks when two or more attempts have some.")
+    elif str(status).startswith("skipped"):
+        again = "There is no journey to extract them from, so a rerun makes none."
     if status == "ok" and stages.get("extract") in ("error", "interrupted"):
         lines += ["## The last extraction did not end well", "", f"The asks below are those of an earlier extraction. {again}", ""]
     elif status != "ok":
@@ -515,7 +517,9 @@ def run_report(run_dir, changed_since=""):
         artifacts.pop(key, None)
     artifacts.update(profile_artifacts(run_dir))
     (run_dir / "asks.md").write_text(asks_markdown(run, asks_data, tel), encoding="utf-8")
-    run["review_status"] = review_status(run_dir, {"journey_provenance": run.get("journey_provenance")})
+    run["review_status"] = review_status(run_dir, {
+        "journey_provenance": run.get("journey_provenance"),
+        "stages": {"extract": {"status": (run.get("stages") or {}).get("extract")}}})
     run.setdefault("artifacts", {})["pretty_journey"] = "pretty-journey.html"
     journey_path = run_dir / "journey.md"
     journey = journey_path.read_text(encoding="utf-8") if journey_path.exists() else ""

@@ -1,6 +1,7 @@
 """`ajx run --stages X` starts X and nothing else, and the commands ajx prints as advice work as typed. The model
 calls are counted with a recording stand-in for `claude`."""
 
+import json
 import os
 import re
 import shutil
@@ -161,6 +162,38 @@ harness = "claude-code"
         self.assertNotIn("execute", calls)
         self.assertNotIn("b-r1", calls)
         self.assertIn("Fake ask", self.asks("a-r1"))
+
+    def test_the_workers_own_account_is_not_replaced_by_a_reconstruction(self):
+        self.make()
+        self.env["AJX_FAKE_TOLD"] = "\\n# Journey\\n" + " The port was not in the docs, so I looked it up." * 12
+        self.run_cli("--runs", "a-r1", "--keep-workspace")
+        run = self.out / "runs" / "a-r1"
+        own = (run / "journey.md").read_text()
+        self.assertIn("provenance: self-narrated", own)
+        self.calls()
+        self.env["AJX_FAKE_TOLD"] = ""
+        res = self.run_cli("--runs", "a-r1", "--stages", "narrate,render", fail="narrate")
+        self.assertEqual((res.returncode, [call.split()[0] for call in self.calls()]), (1, ["narrate"]))
+        self.assertEqual((run / "journey.md").read_text(), own)
+        self.assertIn("the journey of before is kept", res.stdout)
+        self.assertIn("The journey shown is the one of before", (run / "report.html").read_text())
+        # after the archive the session is gone: a plain rerun keeps it, for no money, and all is well again
+        self.run_cli("--runs", "a-r1", "--stages", "archive")
+        self.calls()
+        res = self.run_cli("--runs", "a-r1")
+        self.assertEqual((res.returncode, self.calls()), (0, []), res.stdout + res.stderr)
+        self.assertEqual((run / "journey.md").read_text(), own)
+        self.assertNotIn("of before", (run / "report.html").read_text())
+
+    def test_an_old_failed_extraction_is_repaired_by_a_plain_rerun(self):
+        self.make()
+        self.run_cli("--runs", "a-r1")
+        for status in ("failed: reporter returned no valid register (error)", "skipped: no journey to extract from"):
+            (self.out / "runs" / "a-r1" / "asks.json").write_text(json.dumps({"asks": [], "extraction_status": status}))
+            self.calls()
+            self.assertEqual(self.run_cli("--runs", "a-r1").returncode, 0)
+            self.assertEqual(self.calls(), ["report-schema a-r1/extract.reporter"])
+            self.assertIn("Fake ask", self.asks("a-r1"))
 
     def test_the_advice_of_an_export_works(self):
         self.make()

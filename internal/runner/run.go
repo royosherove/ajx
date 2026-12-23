@@ -58,6 +58,8 @@ type Run struct {
 	checkLeftovers  []*util.Leftover // what the checks left running
 	wanted          []string         // the stages of this call
 	extracted       bool             // this call got asks from the reporter
+	retold          bool             // this call wrote a journey
+	remade          bool             // this call did narrate or extract again
 }
 
 // NewRun loads (or starts) the state of one attempt.
@@ -1179,11 +1181,12 @@ func (r *Run) writeJourney(text, provenance string) error {
 	if err := writeText(filepath.Join(r.RunDir, "journey.md"), header+strings.TrimSpace(text)+"\n"); err != nil {
 		return err
 	}
-	r.State["journey_provenance"] = provenance
+	r.State["journey_provenance"], r.retold = provenance, true
 	return r.save()
 }
 
 func (r *Run) stageNarrate() error {
+	r.remade = true
 	ctx := r.Ctx()
 	telV, err := ReadJSON(filepath.Join(r.RunDir, "telemetry.execute.json"), nil)
 	if err != nil {
@@ -1194,6 +1197,28 @@ func (r *Run) stageNarrate() error {
 		return r.writeJourney(fmt.Sprintf("# Journey unavailable\n\nThe task never ran to a recordable stopping point "+
 			"(execute stage status: %s). There is no agent experience to narrate; see state.json and digest.md.",
 			r.statusRepr("execute")), JourneyUnavailable)
+	}
+	// A good journey is replaced only by a better or an equal one: the worker's own account only by a new own account.
+	own := r.hasJourney() && strings.HasPrefix(util.S(r.State["journey_provenance"]), "self-narrated")
+	if own && (util.Truthy(r.State["archived"]) || util.Truthy(r.State["environment_cleanup"])) {
+		r.Log(fmt.Sprintf("[%s] the worker's session is gone, so its own account of before is kept; no model call", r.RunID))
+		return nil
+	}
+	earlier, earlierTel := r.State["narrate"], any(nil)
+	if earlierTel, err = ReadJSON(filepath.Join(r.RunDir, "telemetry.narrate.json"), nil); err != nil {
+		return err
+	}
+	keep := func(why string) error {
+		r.State["narrate"] = earlier
+		if earlierTel != nil {
+			if err := r.writeJSON("telemetry.narrate.json", earlierTel); err != nil {
+				return err
+			}
+		}
+		if err := r.save(); err != nil {
+			return err
+		}
+		return runtimeErr("%s; the journey of before is kept", why)
 	}
 	digestPath := filepath.Join(r.RunDir, "digest.narrator.md")
 	if !exists(digestPath) {
@@ -1269,6 +1294,13 @@ func (r *Run) stageNarrate() error {
 		}
 		return r.writeJourney(JourneyText(text), "self-narrated: the original task agent, resumed after the task; "+restriction)
 	}
+	if own {
+		why := util.S(failure["message"])
+		if rejected != "" {
+			why = NarrationRejected[rejected]
+		}
+		return keep("the worker could not tell its journey again (" + why + "), and no reporter was asked")
+	}
 	if len(proc) > 0 {
 		r.Log(fmt.Sprintf("[%s] %s; falling back to a labeled reconstruction", r.RunID, NarrationRejected[rejected]))
 		failure = M{"category": rejected, "message": NarrationRejected[rejected]}
@@ -1285,11 +1317,18 @@ func (r *Run) stageNarrate() error {
 		return util.ErrInterrupted
 	}
 	if err != nil {
+		if r.hasJourney() {
+			return keep("the reporter could not tell the journey again (" + pyErrString(err) + ")")
+		}
 		if jerr := r.writeJourney(fmt.Sprintf("# Journey unavailable\n\nSelf-narration was not possible and the reporter "+
 			"reconstruction failed: %s. The evidence digest is in digest.md.", pyErrString(err)), JourneyUnavailable); jerr != nil {
 			return jerr
 		}
 		return err
+	}
+	silent := strings.TrimSpace(util.S(result["text"])) == ""
+	if silent && r.hasJourney() {
+		return keep("the reporter returned no text")
 	}
 	narrate := util.Copy(util.MapOr(result["proc"]))
 	narrate["reconstruction"] = true
@@ -1297,7 +1336,7 @@ func (r *Run) stageNarrate() error {
 		narrate["self_narration_rejected"] = rejected
 	}
 	r.State["narrate"] = narrate
-	if strings.TrimSpace(util.S(result["text"])) != "" {
+	if !silent {
 		// The full message remains structured in state/run.json. Keep the
 		// provenance comment on one line and prevent closing its HTML comment.
 		reason := narrationFailureSummary(util.S(failure["message"]))
@@ -1305,7 +1344,10 @@ func (r *Run) stageNarrate() error {
 			"EDITORIAL RECONSTRUCTION by the reporter agent from recorded evidence; the original "+
 				"agent could not narrate ("+util.S(failure["category"])+": "+reason+"). No recollection is claimed.")
 	}
-	return r.writeJourney("# Journey unavailable\n\nThe reporter returned no text.", JourneyUnavailable)
+	if err := r.writeJourney("# Journey unavailable\n\nThe reporter returned no text.", JourneyUnavailable); err != nil {
+		return err
+	}
+	return runtimeErr("the reporter returned no text")
 }
 
 func narrationFailureSummary(message string) string {
@@ -1320,6 +1362,7 @@ func narrationFailureSummary(message string) string {
 }
 
 func (r *Run) stageExtract() error {
+	r.remade = true
 	if util.S(r.State["journey_provenance"]) == JourneyUnavailable {
 		return reporter.SkipAsks(r.RunDir, "no journey to extract from")
 	}

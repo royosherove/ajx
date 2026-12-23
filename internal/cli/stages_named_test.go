@@ -308,3 +308,50 @@ func TestAVersionCommandNeverStartsTheWorker(t *testing.T) {
 		}
 	}
 }
+
+// The worker's own account is replaced only by a new own account: a second try
+// that fails keeps it, says so, and starts no reporter call.
+func TestTheWorkersOwnAccountIsNotReplacedByAReconstruction(t *testing.T) {
+	trial, out, record, _ := namedStagesTrial(t, false)
+	long := `\n# Journey\n` + strings.Repeat(" The port was not in the docs, so I looked it up.", 12)
+	t.Setenv("AJX_FAKE_TOLD", long)
+	run(t, "run", trial, "--runs", "a-r1", "--keep-workspace")
+	journey := filepath.Join(out, "runs", "a-r1", "journey.md")
+	own, page := readText(t, journey), filepath.Join(out, "runs", "a-r1", "report.html")
+	if !strings.Contains(own, "provenance: self-narrated") {
+		t.Fatalf("not the worker's own account:\n%s", own)
+	}
+	os.Remove(record)
+	t.Setenv("AJX_FAKE_TOLD", "")
+	t.Setenv("AJX_FAKE_FAIL", "narrate")
+	code, stdout, _ := run(t, "run", trial, "--runs", "a-r1", "--stages", "narrate,render")
+	if calls := modelCalls(t, record); code != 1 || len(calls) != 1 || !strings.HasPrefix(calls[0], "narrate ") {
+		t.Errorf("exit %d, started %v", code, calls)
+	}
+	if readText(t, journey) != own || !strings.Contains(stdout, "the journey of before is kept") ||
+		!strings.Contains(readText(t, page), "The journey shown is the one of before") {
+		t.Errorf("the own account is gone, or it is not said:\n%s\n%s", stdout, readText(t, journey))
+	}
+	// after the archive the session is gone: a plain rerun keeps it, for no money, and all is well again
+	run(t, "run", trial, "--runs", "a-r1", "--stages", "archive")
+	os.Remove(record)
+	code, stdout, stderr := run(t, "run", trial, "--runs", "a-r1")
+	if calls := modelCalls(t, record); code != 0 || len(calls) != 0 || readText(t, journey) != own || strings.Contains(readText(t, page), "of before") {
+		t.Errorf("plain rerun: exit %d, started %v\n%s%s", code, calls, stdout, stderr)
+	}
+}
+
+// A folder of an older ajx, which called a failed extraction done, is repaired by a plain rerun.
+func TestAnOldFailedExtractionIsRepairedByAPlainRerun(t *testing.T) {
+	trial, out, record, _ := namedStagesTrial(t, false)
+	run(t, "run", trial, "--runs", "a-r1")
+	for _, status := range []string{"failed: reporter returned no valid register (error)", "skipped: no journey to extract from"} {
+		os.WriteFile(filepath.Join(out, "runs", "a-r1", "asks.json"), []byte(`{"asks": [], "extraction_status": "`+status+`"}`), 0o644)
+		os.Remove(record)
+		code, _, _ := run(t, "run", trial, "--runs", "a-r1")
+		if calls := modelCalls(t, record); code != 0 || !reflect.DeepEqual(calls, []string{"report-schema a-r1/extract.reporter"}) ||
+			!strings.Contains(readText(t, filepath.Join(out, "runs", "a-r1", "asks.md")), "Fake ask") {
+			t.Errorf("%s: exit %d, calls %v", status, code, calls)
+		}
+	}
+}
