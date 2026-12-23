@@ -551,6 +551,21 @@ def check_warnings(spec):
             if c["type"] == "shell" and not c.get("expect_exit") and not c.get("expect_stdout") and never_fails(c["run"])]
 
 
+def lifetime_warnings(spec, plan):
+    """Each container environment of the plan that can end before its attempt does: the worker's time limit and the
+    narration after it need the container, and checks inside it do too."""
+    worker = int(spec["trial"]["timeout_seconds"])
+    need, out = worker + int(spec["trial"]["narrate_timeout_seconds"]), []
+    for cell, _ in plan:
+        profile = environment_for(spec, cell) or {}
+        life = (profile.get("limits") or {}).get("lifetime_seconds") or 0
+        if profile.get("backend") == "container" and life < need:
+            out.append(f"the container of environment {profile['id']!r} ends after {life} seconds (lifetime_seconds), and the "
+                       f"worker may take {worker} of them (timeout_seconds): a check inside it, the cleanup or the narration "
+                       f"can come too late. Set lifetime_seconds to {min(need + 600, 86400)} or more")
+    return list(dict.fromkeys(out))
+
+
 def run_plan(spec, only_cells=None):
     """Interleaved, seeded order: every cell once for rep 1 (shuffled), then rep 2, ...
     `only_cells` may name a cell or the id of a `models = [...]` group."""

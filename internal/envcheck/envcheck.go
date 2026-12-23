@@ -52,56 +52,6 @@ var (
 		"HEADER", "PRIVATE", "CERT"}
 )
 
-// CredentialPatterns are (heuristic) phrases that cloud/SaaS CLIs and SDKs
-// print when they cannot authenticate...
-var CredentialPatterns = []string{
-	`\b(NoCredentials|NoCredentialsError|NoCredentialProviders|CredentialsError|CredentialsProviderError|` +
-		`ExpiredToken|ExpiredTokenException|InvalidClientTokenId|UnrecognizedClientException|InvalidAccessKeyId|` +
-		`SignatureDoesNotMatch|AuthFailure|InvalidIdentityToken|ExpiredAuthenticationToken|` +
-		`InvalidAuthenticationToken|UNAUTHENTICATED|ENEEDAUTH)\b`,
-	`Unable to locate credentials`,
-	`The config profile \(.+\) could not be found`,
-	`(?i)\bcould not load credentials from any providers\b`,
-	`(?i)\bno valid credential sources found\b`,
-	`(?i)\bunable to resolve AWS account to use\b`,
-	`(?i)\bfailed to refresh cached credentials\b`,
-	`(?i)\bsecurity token included in the request is (invalid|expired)\b`,
-	`(?i)\b(token|credentials?)( has| have| is)? expired\b`,
-	`(?i)\bSSO session\b.*\b(expired|invalid)\b`,
-	`(?i)\breauthentication (failed|required)\b`,
-	`(?i)\bdo not currently have an active account\b`,
-	`(?i)\b(run|running|use)\b[:\s` + "`" + `'"$]*(aws (sso )?login|aws configure|gcloud auth|az login|gh auth login|` +
-		`(vercel|netlify|firebase|heroku|npm|docker|fly|flyctl|wrangler|doctl|supabase|railway) login)\b`,
-	`(?i)\bno (existing |valid )?credentials (found|provided|available)\b`,
-	`(?i)could not (automatically determine|find default) credentials`,
-	`(?i)\byou must be logged in to the server\b`,
-	`\bnpm (ERR!|error) code E401\b`,
-	`(?i)\bbad credentials\b`,
-	`\bAADSTS\d{5,}\b`,
-}
-
-// PermissionPatterns are printed when they are authenticated but not allowed
-// (cleanup is just as incomplete).
-var PermissionPatterns = []string{
-	`\b(AccessDenied|AccessDeniedException|UnauthorizedOperation|AuthorizationError|AuthorizationFailed|` +
-		`PERMISSION_DENIED)\b`,
-	`(?i)\bis not authorized to perform\b`,
-	`(?i)\bnot (logged|signed) in\b`,
-	`(?i)\bauthentication (failed|required)\b`,
-	`(?i)\b(401 Unauthorized|403 Forbidden|HTTP 40[13])\b`,
-}
-
-// AuthErrorPatterns are the compiled credential and permission patterns.
-var AuthErrorPatterns = compileAll(append(append([]string{}, CredentialPatterns...), PermissionPatterns...))
-
-func compileAll(patterns []string) []*regexp.Regexp {
-	out := make([]*regexp.Regexp, len(patterns))
-	for i, p := range patterns {
-		out[i] = regexp.MustCompile(p)
-	}
-	return out
-}
-
 const (
 	FixCollision = "The worker has one environment for both, so the task's value either breaks model calls or is replaced " +
 		"before the agent sees it. Give the model an explicit, isolated auth profile of its own, and give the task " +
@@ -120,58 +70,6 @@ const (
 // provider for an env (Python Auth.provider_hint).
 type ProviderHinter interface {
 	ProviderHint(env map[string]string) string
-}
-
-// SplitLines is Python's str.splitlines().
-func SplitLines(text string) []string {
-	var out []string
-	start := 0
-	rs := []rune(text)
-	for i := 0; i < len(rs); i++ {
-		switch rs[i] {
-		case '\n', '\r', '\v', '\f', 0x1c, 0x1d, 0x1e, 0x85, 0x2028, 0x2029:
-			out = append(out, string(rs[start:i]))
-			if rs[i] == '\r' && i+1 < len(rs) && rs[i+1] == '\n' {
-				i++
-			}
-			start = i + 1
-		}
-	}
-	if start < len(rs) {
-		out = append(out, string(rs[start:]))
-	}
-	return out
-}
-
-// AuthErrorLines are lines of command output that look like a credential or
-// permission failure (heuristic), at most 5.
-func AuthErrorLines(texts ...string) []string { return AuthErrorLinesN(5, texts...) }
-
-// AuthErrorLinesN is AuthErrorLines with an explicit limit.
-func AuthErrorLinesN(limit int, texts ...string) []string {
-	hits := []string{}
-	for _, text := range texts {
-		for _, line := range SplitLines(text) {
-			line = strings.TrimSpace(line)
-			if line == "" {
-				continue
-			}
-			clipped := util.Clip(line, 240)
-			if util.Contains(hits, clipped) {
-				continue
-			}
-			for _, p := range AuthErrorPatterns {
-				if p.MatchString(line) {
-					hits = append(hits, clipped)
-					break
-				}
-			}
-		}
-	}
-	if len(hits) > limit {
-		hits = hits[:limit]
-	}
-	return hits
 }
 
 func hasSuffix(s string, suffixes []string) bool {
@@ -737,7 +635,7 @@ func StartupSource(name string, env map[string]string) string {
 			continue
 		}
 		text := string(bytes.ToValidUTF8(data, []byte("�")))
-		for number, line := range SplitLines(text) {
+		for number, line := range util.SplitLines(text) {
 			if pattern.MatchString(line) {
 				shown := path
 				if strings.HasPrefix(path, home) {
@@ -838,7 +736,7 @@ func AuthIdentity(auth plugin.Auth, env map[string]string) any {
 func IdentityResult(ctx context.Context, cmd, cwd string, env map[string]string, shell string) M {
 	res := util.RunShell(ctx, cmd, cwd, 60*time.Second, util.ShellOpts{Env: env, Shell: shell})
 	stdout, stderr := util.Str(res["stdout"]), util.Str(res["stderr"])
-	errs := AuthErrorLines(stdout, stderr)
+	errs := util.AuthErrorsOf(res, "stdout", "stderr")
 	ok := isZero(res["exit_code"]) && !util.Truthy(res["timed_out"]) && len(errs) == 0
 	var text string
 	if ok {
@@ -1167,7 +1065,7 @@ func RunPreflight(ctx context.Context, commands []M, cwd string, env map[string]
 		}
 		authErrors := []string{}
 		if !util.Truthy(cmd["allow_auth_errors"]) {
-			authErrors = AuthErrorLines(util.Str(res["stdout"]), util.Str(res["stderr"]))
+			authErrors = util.AuthErrorsOf(res, "stdout", "stderr")
 		}
 		rec["auth_errors"] = util.List(authErrors)
 		if loc, ok := res["location"]; ok {

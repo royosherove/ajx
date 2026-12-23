@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"io"
 	"regexp"
+	"strings"
 	"sync/atomic"
 	"time"
 	"unicode/utf8"
@@ -31,7 +32,7 @@ func newOutputSearch(re *regexp.Regexp, allowed time.Duration) *outputSearch {
 	s := &outputSearch{re: re, r: r, w: w, done: make(chan struct{}), allowed: allowed}
 	go func() {
 		defer close(s.done)
-		s.hit = re.MatchReader(&outputRunes{r: bufio.NewReaderSize(r, 1<<16)})
+		s.hit = matchText(re, r)
 		_ = r.Close() // the answer is known: later writes return at once
 	}()
 	return s
@@ -63,19 +64,40 @@ func (s *outputSearch) found(tail string) (bool, string) {
 	if !s.gaveUp.Load() {
 		return s.hit, ""
 	}
-	return s.re.MatchString(tail), ", and not all of the output was looked at: the search is slower than the command"
+	return matchText(s.re, strings.NewReader(tail)), ", and not all of the output was looked at: the search is slower than the command"
 }
 
-// outputRunes reads text as Python does: every line end is "\n", and one
-// replacement character stands for each cut-off or wrong UTF-8 sequence.
-type outputRunes struct{ r *bufio.Reader }
+// matchText looks for re in the lines of r, a file or an output.
+func matchText(re *regexp.Regexp, r io.Reader) bool {
+	return re.MatchReader(&outputRunes{r: bufio.NewReaderSize(r, 1<<16), lines: true, begun: asksForMark(re)})
+}
+
+const byteOrderMark = '\uFEFF'
+
+// asksForMark: the pattern itself names the byte order mark.
+func asksForMark(re *regexp.Regexp) bool {
+	return strings.Contains(strings.ToLower(re.String()), "feff") || strings.ContainsRune(re.String(), byteOrderMark)
+}
+
+// outputRunes reads text as Python does: with lines every line end is "\n", and
+// one replacement character stands for each cut-off or wrong UTF-8 sequence. A
+// byte order mark in front of the text is left out (Excel and PowerShell write
+// one), unless begun is set before the first read.
+type outputRunes struct {
+	r            *bufio.Reader
+	lines, begun bool
+}
 
 func (o *outputRunes) ReadRune() (rune, int, error) {
 	c, size, err := o.r.ReadRune()
+	if c == byteOrderMark && !o.begun && err == nil {
+		c, size, err = o.r.ReadRune()
+	}
+	o.begun = true
 	if err != nil {
 		return c, size, err
 	}
-	if c == '\r' {
+	if c == '\r' && o.lines {
 		if next, _ := o.r.Peek(1); len(next) == 1 && next[0] == '\n' {
 			_, _ = o.r.Discard(1)
 			size++

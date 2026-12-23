@@ -122,6 +122,30 @@ func CheckWarnings(sp util.M) []string {
 	return out
 }
 
+// LifetimeWarnings names each container environment of the plan that can end
+// before its attempt does: the worker's time limit and the narration after it
+// need the container, and checks inside it do too. The Python CLI's
+// lifetime_warnings says the same.
+func LifetimeWarnings(sp util.M, plan []PlanItem) []string {
+	worker := util.Int(util.Get(sp, "trial", "timeout_seconds"), 0)
+	need := worker + util.Int(util.Get(sp, "trial", "narrate_timeout_seconds"), 0)
+	var out []string
+	for _, it := range plan {
+		profile := EnvironmentFor(sp, it.Cell)
+		life := util.Int(util.Get(profile, "limits", "lifetime_seconds"), 0)
+		if util.S(profile["backend"]) != "container" || life >= need {
+			continue
+		}
+		text := fmt.Sprintf("the container of environment %s ends after %d seconds (lifetime_seconds), and the worker may take %d of them "+
+			"(timeout_seconds): a check inside it, the cleanup or the narration can come too late. Set lifetime_seconds to %d or more",
+			Repr(util.Str(profile["id"])), life, worker, min(need+600, 86400))
+		if !util.Contains(out, text) {
+			out = append(out, text)
+		}
+	}
+	return out
+}
+
 // RunnerWarnings names the planned cells whose wrapper prefix passes the
 // worker's command on in a way ajx cannot tell.
 func RunnerWarnings(sp util.M, plan []PlanItem) []string {

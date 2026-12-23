@@ -642,7 +642,7 @@ func (r RunRecord) doc() util.M {
 	checks := []any{}
 	for _, c := range util.Maps(r.Verify["checks"]) {
 		checks = append(checks, util.M{"name": c["name"], "type": c["type"], "passed": util.Truthy(c["passed"]),
-			"detail": c["detail"]})
+			"not_made": util.Truthy(c["not_made"]), "detail": c["detail"]})
 	}
 	errs := []any{}
 	for _, e := range r.StageErrors {
@@ -680,6 +680,23 @@ var unknownReason = map[string][2]string{
 	"worker_failed": {"worker_failed", envcheck.ChecksProveNothing},
 }
 
+// notMade names the checks that could not be made, and why the first was not; "" when all were.
+func notMade(checks any) string {
+	var names []string
+	why := ""
+	for _, c := range util.Maps(checks) {
+		if util.Truthy(c["not_made"]) {
+			names = append(names, util.Str(c["name"]))
+			why = util.OrStr(why, util.Str(c["detail"]))
+		}
+	}
+	if names == nil {
+		return ""
+	}
+	return fmt.Sprintf("%d check(s) could not be made, so this attempt has no verdict (%s): %s", len(names),
+		util.OneLine(strings.Join(names, "; "), 200), util.OneLine(why, 300))
+}
+
 func (s *Session) evaluate() (string, int, []util.M) {
 	pol := s.policy
 	var reasons []util.M
@@ -715,6 +732,9 @@ func (s *Session) evaluate() (string, int, []util.M) {
 			msg := why[1]
 			if r.Outcome == "worker_failed" {
 				msg = r.WorkerProblem + "; " + msg
+			}
+			if cut := notMade(r.Verify["checks"]); r.Outcome == "not_run" && cut != "" {
+				msg = cut
 			}
 			if len(r.StageErrors) > 0 {
 				first := r.StageErrors[0]

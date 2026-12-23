@@ -79,7 +79,7 @@
 
   function verificationBadge(verify) {
     const cls = { succeeded: "good", partial: "warn", failed: "bad", worker_failed: "warn" }[verify.outcome] || "";
-    const label = { succeeded: "Verified", partial: "Some checks failed", failed: "Checks failed", not_run: "No checks",
+    const label = { succeeded: "Verified", partial: "Some checks failed", failed: "Checks failed", not_run: verify.total ? "Could not check" : "No checks",
                     worker_failed: "Not verified: the worker failed" }[verify.outcome] || verify.outcome;
     return h("span", { class: "badge " + cls, text: `${label} (${verify.passed}/${verify.total})` });
   }
@@ -3541,6 +3541,7 @@
         if (v.outcome === "succeeded") return ["good", `verified ${p}/${n}`, n === 1 ? "Verified: the success check passed." : `Verified: all ${n} success checks passed.`];
         if (v.outcome === "partial") return ["warn", `${p}/${n} checks passed`, `Not verified: ${p} of ${n} success checks passed.`];
         if (v.outcome === "failed") return ["bad", `checks failed 0/${n}`, n === 1 ? "Not verified: the success check failed." : `Not verified: none of the ${n} success checks passed.`];
+        if (v.outcome === "not_run" && n) return ["warn", "could not check", `Not verified: no check failed, but not all of the ${n} could be made.`];
         if (v.outcome === "not_run") return ["warn", "no checks", "Not verified: the trial has no success checks, so nothing confirmed the result."];
         return ["", String(v.outcome || "unknown"), `Verification: ${v.outcome || "unknown"} (${p}/${n}).`];
       }
@@ -3562,7 +3563,7 @@
         h("div", { class: "rs-ol" }, h("span", { class: "rs-oi", "aria-hidden": "true", text: icon }),
           h("div", {}, h("div", { class: "rs-big", text: sentence }), where ? h("div", { class: "tiny rs-where", text: where }) : null)),
         checks.length ? h("ul", { class: "rs-checks" }, checks.map((c) => h("li", { class: c.passed ? "rs-pass" : "rs-fail" },
-          h("span", { class: "rs-ck", "aria-hidden": "true", text: c.passed ? "✓" : "×" }), h("span", { class: "rs-sr", text: c.passed ? "Passed: " : "Failed: " }),
+          h("span", { class: "rs-ck", "aria-hidden": "true", text: c.passed ? "✓" : c.not_made ? "?" : "×" }), h("span", { class: "rs-sr", text: c.passed ? "Passed: " : c.not_made ? "Not made: " : "Failed: " }),
           h("span", { text: c.name || "check" }),
           !c.passed && c.detail ? h("span", { class: "tiny rs-cd", text: c.detail }) : null,
           v && (v.auth_errors || []).map(String).includes(String(c.name)) ? h("span", { class: "tiny rs-cd rs-cred", text: "hit credential errors" }) : null,

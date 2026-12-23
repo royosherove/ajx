@@ -15,7 +15,7 @@ from pathlib import Path
 
 from ..base import (AWS_CREDENTIAL_ENV, Auth, Check, Harness, Runner, auth_args, empty_telemetry, fill, read_jsonl,
                     resolve, version_of, which)
-from ..outsearch import OutputSearch
+from ..outsearch import OutputSearch, without_mark
 from ..plugins import names as plugin_names, register
 from ..util import child_env, context_shell, fill_all, run_shell
 from ..wrapper_prefix import Prefix
@@ -447,7 +447,7 @@ class FileExistsCheck(Check):
                 if not stat.S_ISREG(os.fstat(fd).st_mode):
                     return False
                 with os.fdopen(fd, encoding="utf-8", errors="replace", closefd=False) as stream:
-                    return regex is None or regex.search(stream.read()) is not None
+                    return regex is None or regex.search(without_mark(stream.read(), regex.pattern)) is not None
         except (OSError, ValueError):
             return False
 
@@ -480,7 +480,40 @@ class FileExistsCheck(Check):
 
 @register("check", "http")
 class HttpCheck(Check):
-    """url = "..."; expect_status (default 200); expect_body = "<regex>" (optional)."""
+    """url = "..."; expect_status (default 200); expect_body = "<regex>" (optional), looked for in the answer
+    whatever its status is."""
+
+    BODY = 10_000_000  # how much of an answer, in bytes, is looked at; the Go CLI has the same limit
+    HEAD = 1 << 16
+
+    def _look(self, pattern, resp, head, seconds, end):
+        """Look for `pattern` in the answer that begins with `head`. Returns (found, what to tell the person)."""
+        whole, more, broke = bytearray(head), len(head) == self.HEAD, ""
+        # A `$` or a look ahead is right only when the end of the text is known.
+        if (not more or not re.search(r"\$|\\[bBZ]|\(\?[=!]", pattern)) \
+                and re.search(pattern, without_mark(head.decode(errors="replace"), pattern)):
+            return True, ""
+        try:
+            while more and len(whole) <= self.BODY:
+                chunk = resp.read1(self.HEAD)
+                more = bool(chunk)
+                whole += chunk
+                if more and time.monotonic() > end:
+                    raise TimeoutError
+            if getattr(resp, "length", None) and not more:
+                broke = "; the answer broke off before its end"
+        except Exception as exc:  # noqa: BLE001
+            broke = "; the answer broke off: " + ("timed out" if isinstance(exc, TimeoutError) else f"{type(exc).__name__}: {exc}")
+        note = "expect_body not found"
+        if len(whole) > self.HEAD or more:
+            with OutputSearch(pattern, seconds, lines=False) as search:
+                search.feed(bytes(whole[:self.BODY]))
+                found, note = search.found()
+            if found:
+                return True, ""
+        if len(whole) > self.BODY:
+            broke = f" in the first {self.BODY // 1_000_000} MB; the answer is longer, and the rest was not looked at"
+        return False, "; " + note.replace("expect_stdout", "expect_body") + broke
 
     def run(self, check, ctx):
         from ..util import now
@@ -491,18 +524,22 @@ class HttpCheck(Check):
         # another coordinator component installed. Never mutate urllib's global state.
         open_url = (urllib.request.build_opener(urllib.request.ProxyHandler({})).open
                     if isolated else urllib.request.urlopen)
+        end = time.monotonic() + check["timeout"]
         try:
-            with open_url(resolve(check["url"]), timeout=check["timeout"]) as resp:
-                status, body = resp.status, resp.read(65536).decode(errors="replace")
-        except urllib.error.HTTPError as exc:
-            status, body = exc.code, ""
+            try:
+                answer = open_url(resolve(check["url"]), timeout=check["timeout"])
+            except urllib.error.HTTPError as exc:  # an answer too, with a status from 400 up
+                answer = exc
+            with answer as resp:
+                status, head = answer.status, resp.read(self.HEAD)
+                passed, detail = status == int(check.get("expect_status", 200)), f"status={status}"
+                if passed and check.get("expect_body"):
+                    passed, note = self._look(check["expect_body"], resp, head, min(max(check["timeout"], 10), 60), end)
+                    detail += note
         except Exception as exc:  # noqa: BLE001
             return {"passed": False, "detail": f"request failed: {type(exc).__name__}: {exc}",
                     "proxy_policy": proxy_policy, "started_at": started, "stopped_at": now()}
-        passed = status == int(check.get("expect_status", 200))
-        if passed and check.get("expect_body"):
-            passed = re.search(check["expect_body"], body) is not None
-        return {"passed": passed, "detail": f"status={status}", "stdout": body[:2000],
+        return {"passed": passed, "detail": detail, "stdout": head.decode(errors="replace")[:2000],
                 "proxy_policy": proxy_policy, "started_at": started, "stopped_at": now()}
 
 

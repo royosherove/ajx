@@ -1,6 +1,8 @@
 package builtin
 
 import (
+	"bufio"
+	"bytes"
 	"errors"
 	"fmt"
 	"io"
@@ -229,11 +231,7 @@ func fileMatches(root *os.Root, rel string, regex *regexp.Regexp) bool {
 	if regex == nil {
 		return true
 	}
-	data, err := io.ReadAll(f)
-	if err != nil {
-		return false
-	}
-	return regex.MatchString(validUTF8(string(data)))
+	return matchText(regex, f)
 }
 
 // globRelative expands a pathlib-style glob beneath dir without following
@@ -411,8 +409,27 @@ func fnmatchRegexp(pat string) *regexp.Regexp {
 	return re
 }
 
+// bodyLimit is how much of an answer, in bytes, expect_body is looked for in.
+// The Python CLI has the same limit; docs/ARCHITECTURE.md names it.
+const bodyLimit = 10_000_000
+
+// answerBody keeps the error that ended an answer before its end.
+type answerBody struct {
+	r   io.Reader
+	err error
+}
+
+func (b *answerBody) Read(p []byte) (int, error) {
+	n, err := b.r.Read(p)
+	if err != nil && err != io.EOF {
+		b.err = err
+	}
+	return n, err
+}
+
 // HTTPCheck: url = "..."; expect_status (default 200); expect_body =
-// "<regex>" (optional). Explicit environments never use ambient proxies.
+// "<regex>" (optional), looked for in the answer whatever its status is.
+// Explicit environments never use ambient proxies.
 func HTTPCheck(check M, ctx *plugin.Ctx) (M, error) {
 	started := util.Now()
 	isolated := ctx.EnvironmentProfile != nil
@@ -443,17 +460,32 @@ func HTTPCheck(check M, ctx *plugin.Ctx) (M, error) {
 	}
 	defer resp.Body.Close()
 	status := resp.StatusCode
-	body := ""
-	if status < 400 { // urllib raises HTTPError (no body kept) from 400 up
-		data, _ := io.ReadAll(io.LimitReader(resp.Body, 65536))
-		body = validUTF8(string(data))
-	}
-	passed := status == checkInt(check, "expect_status", 200)
+	body := &answerBody{r: resp.Body}
+	head, _ := io.ReadAll(io.LimitReader(body, 65536))
+	passed, detail := status == checkInt(check, "expect_status", 200), fmt.Sprintf("status=%d", status)
 	if pattern := util.Str(check["expect_body"]); passed && pattern != "" {
 		re, err := regexp.Compile(pattern)
-		passed = err == nil && re.MatchString(body)
+		if err != nil {
+			return nil, fmt.Errorf("expect_body is not a valid regular expression: %v", err)
+		}
+		whole := &io.LimitedReader{R: io.MultiReader(bytes.NewReader(head), body), N: bodyLimit}
+		if passed = re.MatchReader(&outputRunes{r: bufio.NewReader(whole), begun: asksForMark(re)}); !passed {
+			detail += "; expect_body not found"
+			if whole.N <= 0 {
+				if n, _ := io.ReadFull(body, make([]byte, 1)); n > 0 {
+					detail += fmt.Sprintf(" in the first %d MB; the answer is longer, and the rest was not looked at", bodyLimit/1_000_000)
+				}
+			}
+			if body.err != nil {
+				why := body.err.Error()
+				if os.IsTimeout(body.err) {
+					why = "timed out"
+				}
+				detail += "; the answer broke off: " + why
+			}
+		}
 	}
-	return M{"passed": passed, "detail": fmt.Sprintf("status=%d", status), "stdout": util.Clip(body, 2000),
+	return M{"passed": passed, "detail": detail, "stdout": util.Clip(validUTF8(string(head)), 2000),
 		"proxy_policy": proxyPolicy, "started_at": started, "stopped_at": util.Now()}, nil
 }
 

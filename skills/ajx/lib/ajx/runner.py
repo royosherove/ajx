@@ -43,7 +43,8 @@ from contextlib import ExitStack, nullcontext
 from pathlib import Path
 from types import SimpleNamespace
 
-from . import agent_configuration, envcheck, inputfiles, plugins, reporter, render, spec as specmod
+from . import agent_configuration, envcheck, environments, inputfiles, plugins, reporter, render, spec as specmod
+from .auth_lines import SEEN, auth_errors_of
 from .evidence import assign_ids, build_digest, isolation_scan, measure_run
 from . import util, worker_owner
 from .base import probe_command
@@ -66,6 +67,11 @@ CREDENTIAL_FILES = ("auth.json", ".credentials.json", "credentials.json", "crede
 
 
 TASK_INPUT_KEYS = ("materials", "fixture_dir", "human", "identity_cmd")
+
+
+def _no_verdict(check):
+    """A recorded check that could not sign in, or could not be made. It says nothing about the worker's result."""
+    return bool(check.get("auth_errors") or check.get("not_made"))
 
 
 def _narration_failure_summary(message):
@@ -942,29 +948,95 @@ class Run:
         ctx = {**self.ctx(), "left_running": self._check_leftovers}
         results = []
         started = now()
-        for check in self.spec["verify"]:
+        first, refusal = self._check_again()
+        if refusal:
+            raise RuntimeError(refusal)
+        for i, check in enumerate(self.spec["verify"]):
+            if first and not _no_verdict(first[i]):
+                results.append(first[i])  # it judged the world the worker left; that is gone
+                continue
             check_stop()
             plugin = plugins.get("check", check["type"])()
             try:
                 res = plugin.run(check, ctx)
             except Exception as exc:  # noqa: BLE001
                 res = {"passed": False, "detail": f"check crashed: {type(exc).__name__}: {exc}"}
+                if self.environment_profile and isinstance(exc, (environments.EnvironmentError, ValueError)):
+                    res["error"] = str(exc)  # the environment did not start the command
+            why = self._could_not_check(check, res, ctx)
+            if why:
+                res = {**res, "passed": False, "not_made": True, "detail": f"could not check: {why}"}
             # A check that could not authenticate says nothing about the agent's work, pass or fail
             # (`! aws ... | grep -q i-` passes when aws has no credentials). stderr only: stdout is
             # often the product's own output (a 401 page, CloudTrail records, lint codes).
-            errors = [] if check.get("allow_auth_errors") else envcheck.auth_error_lines(res.get("stderr"))
+            errors = [] if check.get("allow_auth_errors") else auth_errors_of(res, "stderr")
+            res.pop(SEEN, None)
             results.append({"name": check["name"], "type": check["type"], "scope": check.get("scope"),
                             "definition": {k: v for k, v in check.items() if k != "name"}, **res,
                             **({"auth_errors": errors} if errors else {})})
         passed = sum(1 for r in results if r["passed"])
         total = len(results)
-        outcome = "not_run" if total == 0 else "succeeded" if passed == total else "partial" if passed else "failed"
+        not_made = [r["name"] for r in results if r.get("not_made")]
+        # "not_run" also when no check failed and not every one could be made
+        outcome = "not_run" if total == 0 or not_made and passed + len(not_made) == total else "succeeded" if passed == total else "partial" if passed else "failed"
         write_json(self.run_dir / "verify.json", {
             "window": {"start": started, "end": now()}, "passed": passed, "total": total,
             "outcome": envcheck.task_outcome(outcome, self.state), "worker_problem": envcheck.worker_problem(self.state),
             "note": "ajx reporter verification, run after the task agent stopped; not part of the task",
             "checks_with_auth_errors": [r["name"] for r in results if r.get("auth_errors")],
+            "checks_not_made": not_made,
             "checks": results})
+
+    def _check_again(self):
+        """Whether the checks of this attempt can still be asked. They judge the world the worker left, and the
+        cleanup takes that away: servers end, [[teardown]] removes what was made, the environment is released. So
+        once the cleanup began, only a check that gave no verdict may be repeated, and only when no cleanup
+        command can have done its work.
+
+        Returns (first, refusal). `first` is then the recorded checks: those with a verdict stay as they are.
+        Without a first record (None) every check is asked. `refusal` is why nothing can be asked, with the way
+        on. The native CLI's Run.checkAgain is the same rule."""
+        def refuse(why):
+            return None, (f"the checks are not repeated: {why}, so they would judge a world that ajx has cleaned up, "
+                          "not the worker's result. What is recorded stays. For another verdict make a new attempt: "
+                          "raise repetitions, or use a new output directory")
+
+        teardown = self.state.get("teardown")
+        if not self.status("teardown") and not teardown:
+            return None, ""
+        if self.state.get("environment_cleanup"):
+            return refuse("the attempt's environment is released")
+        try:
+            ran = read_json(self.run_dir / "teardown.json", []) or []
+        except (OSError, ValueError):
+            ran = None
+        if not isinstance(ran, list) or not all(isinstance(cmd, dict) for cmd in ran) \
+                or (teardown or {}).get("status") == "unfinished":
+            return refuse("its [[teardown]] began")
+        for cmd in ran:
+            errors = "\n".join([*(cmd.get("auth_errors") or []), *(cmd.get("allowed_auth_errors") or [])])
+            if not any(re.search(pattern, errors) for pattern in envcheck.CREDENTIAL_PATTERNS):
+                return refuse("its [[teardown]] ran")
+        try:
+            first = (read_json(self.run_dir / "verify.json", {}) or {}).get("checks") or []
+        except (OSError, ValueError, AttributeError):
+            return refuse("verify.json cannot be read, and the cleanup began")
+        if not first:
+            return None, ""
+        if len(first) != len(self.spec["verify"]) or not any(map(_no_verdict, first)):
+            return refuse("each has its verdict, and ajx has ended what the worker left running")
+        return first, ""
+
+    def _could_not_check(self, check, res, ctx):
+        """Why a check inside a managed environment was not made at all, or was cut by the end of the container;
+        "" for a check that gave an answer. That is no failure of the worker's result."""
+        if (not self.environment_profile or check.get("location") != "environment"
+                or res.get("exit_code") == 0 or res.get("timed_out")):
+            return ""
+        if res.get("error"):
+            return res["error"]
+        ended = getattr(self.runner, "ended", None)
+        return ended(ctx) if ended else ""
 
     def _stop_runner_worker(self):
         """A runner that keeps its worker elsewhere (the docker runner's container) ends it. Raises
@@ -1049,10 +1121,12 @@ class Run:
                     at = now()
                     res = {"cmd": cmd["run"], "exit_code": None, "timed_out": False, "started_at": at, "stopped_at": at,
                            "stdout": "", "stderr": f"ValueError: {exc}", "location": "environment"}
+                errors = auth_errors_of(res, "stdout", "stderr")
+                allowed = cmd.get("allow_auth_errors") and errors  # without the permission this cleanup is not settled
                 results.append({**{k: res[k] for k in ("cmd", "exit_code", "timed_out", "started_at", "stopped_at",
                                                         "stdout", "stderr", "location")},
-                                "auth_errors": [] if cmd.get("allow_auth_errors")
-                                else envcheck.auth_error_lines(res["stdout"], res["stderr"])})
+                                "auth_errors": [] if allowed else errors,
+                                **({"allowed_auth_errors": errors} if allowed else {})})
                 write_json(self.run_dir / "teardown.json", results)  # each finished command is on record
         return ran
 
@@ -1074,7 +1148,7 @@ class Run:
         for saved, cmd in zip(ran, commands):
             if (not isinstance(saved, dict) or (saved.get("cmd"), saved.get("location")) != (cmd["run"], cmd.get("location"))
                     or not cmd.get("allow_auth_errors")
-                    and envcheck.auth_error_lines(saved.get("stdout") or "", saved.get("stderr") or "")):
+                    and (saved.get("allowed_auth_errors") or auth_errors_of(saved, "stdout", "stderr"))):
                 return False
         return not commands or any(cmd.get("location") == "environment" for cmd in commands)
 
@@ -1672,6 +1746,9 @@ class Run:
                 self.log(f"[{self.run_id}] refusing to redo {blocked}: a task runs once per repetition; add a "
                          f"repetition or delete {self.run_dir}")
                 return self.state
+            refusal = self._check_again()[1] if "verify" in stages else ""
+            if refusal:
+                raise specmod.SpecError(f"{self.run_id}: {refusal}")
             if self.state.get("archived"):
                 late = [s for s in stages if s in NOT_REDOABLE_AFTER_ARCHIVE]
                 if late:
@@ -1698,6 +1775,9 @@ class Run:
                 continue
             if not self._ready(stage):
                 self.log(f"[{self.run_id}] skip {stage}: prerequisites {PREREQS.get(stage)} not reached")
+                continue
+            if stage == "verify" and (refusal := self._check_again()[1]):
+                self.log(f"[{self.run_id}] {refusal}")  # the checks were cut or broke, and the cleanup ran since
                 continue
             self._gate.open = True  # no stop is being answered here
             unstopped = None
@@ -1971,6 +2051,11 @@ def run_matrix(spec, only_cells=None, stages=None, keep_workspace=False, log=pri
                 raise specmod.SpecError("no recorded attempts were found for cleanup")
             log("Recovering original attempts with cleanup and offline rendering only.")
         runs = [] if dry_run else [Run(spec, c, r, log) for c, r in plan]
+        for run in runs if "verify" in (stages or ()) else ():  # before anything is done for the others
+            refusal = run._check_again()[1]
+            if refusal:
+                raise specmod.SpecError(f"{run.run_id}: {refusal}" + (". Nothing was done for the other attempts: name "
+                                        "those you mean with --runs" if len(runs) > 1 else ""))
         if not recovery:
             meta.update({
                 "trial_id": spec["trial"]["id"], "product": spec["trial"]["product"], "trial_file": spec["path"],
