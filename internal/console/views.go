@@ -623,7 +623,7 @@ func runView(sp M, out, rid string, planned bool, feedLimit int) M {
 		"declared":            clipOrNil(ends(runJSON["task_outcome_declared"], 400), 400),
 		"journey_provenance":  st["journey_provenance"],
 		"feed":                feedItems, "feed_note": note,
-		"links":    links,
+		"links": links, "kept_pages": util.KeptPages(d),
 		"recovery": recovery(out, rid, marks, teardown, envCleanup),
 	}
 }
@@ -899,7 +899,7 @@ func outputView(sp M, out string, runs []M) M {
 	return M{"dir": out, "short": Short(out), "exists": isDir(out), "started": len(started),
 		"planned": len(planned), "complete": len(done), "blocker": blocker, "blocker_kind": kind,
 		"resumable": len(started) > 0 && blocker == nil, "pending_reports": pending, "unstarted": unstarted,
-		"attempts_exist": attempts, "index": index, "unsure": listOr(unsure)}
+		"attempts_exist": attempts, "index": index, "kept_pages": util.KeptPages(out), "unsure": listOr(unsure)}
 }
 
 func place(sp, cell M) M {

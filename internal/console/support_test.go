@@ -275,7 +275,7 @@ func fakeCLI(args []string) int {
 		dest := filepath.Join(args[1], "share", flagValue(args, "--run")) // the console names the output folder
 		_ = os.MkdirAll(dest, 0o755)
 		for _, n := range []string{"report.html", "journey.html", "asks.md"} {
-			_ = os.WriteFile(filepath.Join(dest, n), []byte("shared "+n), 0o644)
+			_ = os.WriteFile(filepath.Join(dest, n), []byte(util.MarkPage("shared "+n)), 0o644)
 		}
 		fmt.Println("exported to " + dest)
 		return 0
