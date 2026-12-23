@@ -45,6 +45,7 @@ func TestParityMovedSignIn(t *testing.T) {
 		{name: "its folder and a new one in its place", act: `mv "$(dirname "$OWN")" dot; mkdir "$(dirname "$OWN")"`},
 		{name: "its folder by a report call", act: `mv "$(dirname "$OWN")" "$CODEX_HOME/dot"; mkdir "$(dirname "$OWN")"`, stage: "extract"},
 		{name: "a copy", act: `cp "$OWN" auth.json; cp "$CODEX_HOME/auth.json" b`, stays: true},
+		{name: "a copy in a closed folder", act: `mkdir shut; cp "$OWN" shut/x; chmod 0 shut/x shut`, stays: true},
 		{name: "a second name", act: `ln "$OWN" x`, stays: true},
 		{name: "by a report call", act: `mv "$OWN" auth.json`, stage: "extract"},
 		{name: "by a report call over its copy", act: `mv -f "$OWN" "$CODEX_HOME/auth.json"`, stage: "extract"},
@@ -153,7 +154,7 @@ config = "clean"
 				look := func(when, out string, code int, ended bool) {
 					t.Helper()
 					_ = os.Chmod(at("home/.codex"), 0o755)
-					_ = exec.Command("chmod", "-R", "u+rwX", at("ws")).Run()
+					_ = exec.Command("chmod", "-R", "u+rwX", at("ws"), at("repo")).Run()
 					signIns, mine := 0, 0
 					_ = filepath.WalkDir(dir, func(path string, d os.DirEntry, err error) error {
 						if err != nil || !d.Type().IsRegular() || strings.HasPrefix(path, at("bin")) {
