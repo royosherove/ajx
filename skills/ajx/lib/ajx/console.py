@@ -1573,9 +1573,9 @@ def _output(spec, out, runs):
         elif may_run := [f"{r['id']}: {r['worker_may_run']}" for r in runs if r["worker_may_run"]]:
             kind = "worker"
             blocker = "Worker cleanup is not confirmed. " + "\n".join(may_run)
-        elif since.changed:
+        elif since.refused():
             kind = "changed"
-            blocker = (f"This changed after this output folder was started: {inputfiles.listing(since.changed)}. The worker or a "
+            blocker = (f"This changed after this output folder was started: {inputfiles.listing(since.refused())}. The worker or a "
                        "check may depend on it, so the recorded results are not today's. Use a fresh output folder, or "
                        "undo the change.")
         elif planned and len(done) == len(planned):
