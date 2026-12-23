@@ -800,9 +800,10 @@ func TestCompareSeesOtherCheckAndStartingFiles(t *testing.T) {
 		"the same files moved":  {side(after, "../fx", util.M{"expected.csv": "aaa 3"}, util.M{"in.txt": "bbb 3"}, nil), "", ""},
 		"other files elsewhere": {side(after, "../fx", util.M{"expected.csv": "aaa 3"}, util.M{"in.txt": "zzz 3"}, nil), start, ""},
 		"the trial is in them":  {side(after, "..", util.M{"expected.csv": "ccc 3"}, util.M{"in.txt": "bbb 3"}, nil), check + "+" + start, ""},
-		"a saved output":        {side(after, "fixture", util.M{"expected.csv": "aaa 3", "fixture/in.txt": "bbb 3", "logs/run.txt": "o 1"}, nil, nil, "trial/logs/run.txt"), "", ""},
+		"a saved output":        {side(after, "fixture", util.M{"expected.csv": "aaa 3", "fixture/in.txt": "bbb 3", "logs/run.txt": "o 1"}, nil, nil, "trial/logs/run.txt"), "", check},
 		"a log":                 {side(after, "fixture", util.M{"expected.csv": "aaa 3", "fixture/in.txt": "bbb 3", "a.log": "o 1"}, nil, nil), "", check},
 		"changed in the run":    {side(after, "fixture", base, nil, util.M{"trial/expected.csv": []any{"ddd 3", "changed"}}), "", check},
+		"came in the run":       {side(after, "fixture", base, nil, util.M{"trial/cases/b": []any{"ddd 3", "changed"}}), "", check},
 		"too many files":        {side(after, "fixture", nil, nil, nil), "", check + "+" + start},
 		"an older ajx":          {filepath.Join(out, "runs", "revised-codex-r1"), "", check + "+" + start},
 	} {

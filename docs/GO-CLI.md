@@ -801,7 +801,7 @@ changed is no change.
 
 | ajx only names it, or does not see it | |
 |---|---|
-| a new file elsewhere (notes beside `trial.toml`), a new or longer `*.log`, a deleted file that held only what ajx printed when the attempts were made, a file that the trial's own commands changed while they ran (after `kill -9`, one that changed within twice the longest command and 5 seconds, because ajx cannot know when the cut command ended), one that changed after the start and before the first check, an empty file made in the two seconds before the command began, and one that was different when a run ended and is put back since | one line, "ajx cannot tell whether these files matter"; the run goes on |
+| a new file elsewhere (notes beside `trial.toml`), a new or longer `*.log`, a file that held only what ajx printed when the attempts were made and that is deleted or holds other lines now (in a folder that held other files, other lines are a change), a file that the trial's own commands changed while they ran (after `kill -9`, one that changed within twice the longest command and 5 seconds, because ajx cannot know when the cut command ended), one that changed after the start and before the first check, an empty file made just before the command began (`| tee` makes one), and one that was different when a run ended and is put back since | one line, "ajx cannot tell whether these files matter"; the run goes on |
 | what ajx itself printed into a file (see below) | never a change |
 | ajx's own folders and files, `.git`, `__pycache__`, `.pytest_cache`, `.idea`, `.vscode`, editor backup files, another trial's `trial.toml` | never a change |
 | a file outside the trial folder and the fixture that no link there leads to; the product itself when it is installed elsewhere; an `[auth]` table | not seen: use a new output folder yourself |
@@ -810,14 +810,20 @@ changed is no change.
 
 **Saved output.** You can save what ajx prints beside the trial, with `>`, `>>` or
 `| tee`: `ajx run trial.toml | tee logs/run.txt`, `ajx status trial.toml >> NOTES.md`.
-Exactly the bytes that ajx printed count as nothing there. The rest of the file is
-compared: a file that was there before stays compared as if nothing had been added to
-it, and `ajx status trial.toml > expected.csv` is a changed `expected.csv`. ajx knows its
-own words by digests in `.ajx-console/printed.log` beside the trial file (no text is kept
-there). Words that another program changed on the way (`| ts`, `script`, `{ date; ajx run ...; }`), and every
-saved output once that list is gone (`git clean -fdx`, another checkout), are not known
-as ajx's: delete such a log, or save it outside the trial folder. In a fixture folder
-apart from the trial every byte counts, because the worker gets the whole file.
+The lines that ajx printed count as nothing there, and every other line is compared: a
+file that was there before stays compared as if nothing had been added to it, and
+`ajx status trial.toml > expected.csv` is a changed `expected.csv`. A file that already held
+an output of ajx when the attempts were made is named when it holds another one now, and
+is a change when it holds anything else. ajx knows its own lines by short digests in
+`.ajx-console/printed.log` beside the trial file (no text is kept there; the oldest go when
+it passes 4 MB).
+
+| Not known as ajx's | What to do when the folder is refused for it |
+|---|---|
+| lines that another program changed on the way (`| ts`, `script`), a list that is gone (`git clean -fdx`, another checkout) | delete the log |
+| another program's lines above ajx's (`{ date; ajx run trial.toml; } > logs/run.txt`) | save it outside the trial folder, or name it `*.log`; a new output folder for the attempts that are there |
+| ajx's lines added to a file whose name says that it holds a secret (`tokens.md`) | take them out again |
+| ajx's lines in a fixture folder apart from the trial: the worker gets the whole file | take them out again |
 
 In the fixture, a log and a new file count like every other starting file, unless the
 trial itself is inside that fixture.

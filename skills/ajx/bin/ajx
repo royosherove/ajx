@@ -884,7 +884,7 @@ def cmd_run(args):
     return _with_signals(_run, args)
 
 
-class _Lenient(io.FileIO):
+class _Lenient(printed.Noted):
     """An output whose reader can go away: `| head`, `| tee` that a Ctrl-C ends too, a closed terminal, a full
     disk. What cannot be written is dropped. Raised, it would end the run where it stands: no teardown, no
     archive, and a copied sign-in file stays."""

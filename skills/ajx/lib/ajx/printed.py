@@ -1,10 +1,7 @@
 """What ajx prints is often saved beside the trial: `ajx run t.toml | tee logs/run.txt`, `ajx status t.toml >>
-NOTES.md`. Those bytes, and only those, are ajx's own there; the comparison of the trial's files takes them
-away (inputfiles.py). ajx cannot see where a pipe leads, so it keeps a digest of what it printed, after each
-write, in <trial folder>/.ajx-console/printed.log:
-
-    <digest of the command's output before this write, or -> <its size now> <its digest now>
-    empty 1 <digest of the path>    a file that a command's output went to, and nothing came
+NOTES.md`. Those lines, and only those, are ajx's own there; the comparison of the trial's files takes them away
+(inputfiles.py). ajx cannot see where a pipe leads, so it keeps a short digest of each line it printed in
+<trial folder>/.ajx-console/printed.log, one per line.
 
 internal/util/printed.go is the same code; the file is shared."""
 
@@ -21,12 +18,18 @@ PRINTED_FILE = "printed.log"
 # the size at which the older half of the list is dropped; a file that holds an output from before that is compared
 # like any other
 MAX_PRINTED = 4 << 20
+CLEAR_LINE = 12   # so many characters without spaces has a line that no person writes by chance: "}" tells nothing
+LONG_PART = 32    # a part of a line this long is noted before its end comes
 
 _LOCK = threading.RLock()   # a stop can print in the middle of a note
-_STREAMS = [[hashlib.sha256(), 0, False] for _ in range(3)]   # stdout, stderr, both as `2>&1` joins them: digest, size, text
-_OWN = []   # the notes of this process
+_OWN = set()     # digests of this process
+_KNOWN = set()   # digests that are in the file
 _PATH = None
 _WATCHED = False   # stdout or stderr goes into a file or a pipe
+
+
+def _digest(line):
+    return hashlib.sha256(line).hexdigest()[:16]
 
 
 def _saves(fd):
@@ -38,60 +41,45 @@ def _saves(fd):
     return stat.S_ISREG(mode) or stat.S_ISFIFO(mode) or stat.S_ISSOCK(mode)
 
 
-class _Noted(io.FileIO):
-    """Notes the bytes before it writes them: who reads the file at any moment finds the note of all that is
+class Noted(io.FileIO):
+    """Notes the lines before it writes them: who reads the file at any moment finds the note of all that is
     in it."""
 
+    def __init__(self, fd, *args, **kwargs):
+        super().__init__(fd, *args, **kwargs)
+        self._saves, self._part = _saves(fd), b""   # part: a line whose end has not come
+
     def write(self, data):
-        streams, data, written = (self.fileno() - 1, 2), bytes(data), 0
-        with _LOCK:
-            before = {i: [_STREAMS[i][0].copy(), *_STREAMS[i][1:]] for i in streams}
-            _note(streams, data)
-        try:
-            written = super().write(data)
-            return written
-        finally:
-            if (written or 0) < len(data):   # a stop cut it short, or the reader is gone: the rest may come again
-                with _LOCK:
-                    for i in streams:
-                        _STREAMS[i] = before[i]
-                    if written:
-                        _note(streams, data[:written])
+        if self._saves:
+            with _LOCK:
+                *lines, self._part = (self._part + bytes(data)).split(b"\n")
+                if len(self._part) >= LONG_PART:
+                    lines.append(self._part)
+                fresh = {_digest(line) for line in lines} - _OWN
+                _OWN.update(fresh)
+                _append(fresh)
+        return super().write(data)
 
 
-def _note(streams, data):
-    lines = []
-    for i in streams:
-        stream = _STREAMS[i]
-        before = stream[0].hexdigest() if stream[2] else "-"
-        stream[0].update(data)
-        stream[1] += len(data)
-        stream[2] = stream[2] or bool(data.strip(b" \t\r\n\v\f"))   # more than white space so far
-        note = (before, stream[1], stream[0].hexdigest())
-        if stream[2] and note not in _OWN[-1:]:
-            _OWN.append(note)
-            lines.append(note)
-    _append(lines)
-
-
-def _append(notes):
-    if _PATH and notes:
+def _append(digests):
+    text = "".join(f"{digest}\n" for digest in sorted(digests - _KNOWN))
+    if _PATH and text:
         try:   # opened each time: another ajx may have replaced the file
             fd = os.open(_PATH, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
             with open(fd, "wb", buffering=0) as fh:
-                fh.write("".join(f"{before} {size} {digest}\n" for before, size, digest in notes).encode())
+                fh.write(text.encode())
         except OSError:
             pass   # without a note one more file is called changed
 
 
 def _empty_note(path):
-    return "empty", 1, hashlib.sha256(os.fsencode(path)).hexdigest()
+    return "empty " + _digest(os.fsencode(path))
 
 
 def note_empty(path):
     """Note that this process's output goes to a file that is empty so far (`2> logs/doctor.err`)."""
     with _LOCK:
-        _append([_empty_note(path)])
+        _append({_empty_note(path)})
 
 
 def watch():
@@ -103,10 +91,12 @@ def watch():
             continue
         stream.flush()
         _WATCHED = True
-        raw = _Noted(fd, "wb", closefd=False)
-        setattr(sys, name, io.TextIOWrapper(
-            raw if stream.write_through else io.BufferedWriter(raw), encoding=stream.encoding, errors=stream.errors,
-            line_buffering=stream.line_buffering, write_through=stream.write_through))
+        raw = Noted(fd, "wb", closefd=False)
+        noted = io.TextIOWrapper(
+            raw if isinstance(stream.buffer, io.FileIO) else io.BufferedWriter(raw), encoding=stream.encoding,
+            errors=stream.errors, line_buffering=stream.line_buffering, write_through=stream.write_through)
+        setattr(sys, name, noted)
+        setattr(sys, f"__{name}__", noted)   # Python flushes this one as it exits
 
 
 def make_state_dir(folder):
@@ -119,7 +109,7 @@ def make_state_dir(folder):
 
 def keep(folder):
     """Save the digests of what this process printed, and will print, in a console's state folder."""
-    global _PATH
+    global _PATH, _KNOWN
     path = Path(folder) / PRINTED_FILE
     with _LOCK:
         if _PATH == path or not _WATCHED:
@@ -132,7 +122,7 @@ def keep(folder):
             make_state_dir(folder)
         except OSError:
             return
-        _PATH = path
+        _PATH, _KNOWN = path, _read(path)
         _append(_OWN)
 
 
@@ -148,96 +138,71 @@ def _trim(path):
         os.unlink(name)
 
 
-def _add(digest, fh, size):
-    """Read size bytes into digest; False when there are fewer."""
-    while size > 0:
-        block = fh.read(min(size, 1 << 20))
-        if not block:
-            return False
-        digest.update(block)
-        size -= len(block)
-    return True
+def _read(path):
+    try:
+        info = os.lstat(path)
+        if stat.S_ISREG(info.st_mode) and info.st_size <= 4 * MAX_PRINTED:
+            return set(Path(path).read_text(encoding="ascii", errors="replace").split("\n"))
+    except OSError:
+        pass
+    return set()
+
+
+def _read_part(path, start, end):
+    with open(path, "rb") as fh:
+        fh.seek(start)
+        data = fh.read(end - start)
+    return data if len(data) == end - start else None
+
+
+def _clear(line):
+    return sum(map(len, line.split())) >= CLEAR_LINE
 
 
 class Printed:
-    """What ajx printed, of all commands noted in a state folder and of this process. It is read at the first
-    question; a file's size must be taken before that: all that was in the file then is noted."""
+    """What ajx printed: all commands noted in a state folder, and this process. It is read at the first question;
+    a file's size must be taken before that: all that was in the file then is noted."""
 
     def __init__(self, folder):
-        self.path, self._next, self._all = Path(folder) / PRINTED_FILE, None, set()
+        self.path, self._known = Path(folder) / PRINTED_FILE, None
 
-    def _read(self):
-        if self._next is not None:
-            return self._next
-        with _LOCK:
-            notes = dict.fromkeys(_OWN)
+    def _all(self):
+        if self._known is None:
+            with _LOCK:
+                self._known = _read(self.path) | _OWN
+        return self._known
+
+    def only(self, path, start, end):
+        """Whether the file's bytes from start to end are lines that ajx printed."""
+        known = self._all()
+        if start >= end or len(known) <= 1:
+            return False
         try:
-            info = os.lstat(self.path)
-            text = self.path.read_text(encoding="ascii", errors="replace") \
-                if stat.S_ISREG(info.st_mode) and info.st_size <= 4 * MAX_PRINTED else ""
+            data = _read_part(path, start, end)
         except OSError:
-            text = ""
-        for line in text.split("\n"):
-            part = line.split()
-            if len(part) == 3 and len(part[2]) == 64 and part[1].isdecimal() and 0 < int(part[1]) < 1 << 62:
-                notes[part[0], int(part[1]), part[2]] = None
-        self._next = {}
-        for before, size, digest in sorted(notes, key=lambda note: note[1]):
-            self._next.setdefault(before, []).append((size, digest))
-            self._all.add(digest)
-        return self._next
-
-    def holds(self, digest):
-        """Whether content with this sha256 is the output of one command, or its beginning."""
-        self._read()
-        return digest in self._all
+            return False
+        lines = data.removesuffix(b"\n").split(b"\n") if data else []
+        return all(not line or _digest(line) in known for line in lines) and any(map(_clear, lines))
 
     def empty(self, path):
         """Whether an empty file is one that a command's output went to."""
-        return _empty_note(path)[1:] in self._read().get("empty", ())
-
-    def only(self, path, start, end):
-        """Whether the file's bytes from start to end are outputs of ajx, one after the other, each whole or, when
-        it was cut short, its beginning."""
-        following = self._read()
-        if start >= end or not following:
-            return False
-        try:
-            with open(path, "rb") as fh:
-                while start < end:
-                    fh.seek(start)
-                    digest, read, fits, at = hashlib.sha256(), 0, 0, "-"
-                    while at is not None:
-                        here, at = at, None
-                        for size, wanted in following.get(here, ()):
-                            if start + size > end:
-                                break
-                            if not _add(digest, fh, size - read):
-                                return False
-                            read = size
-                            if digest.hexdigest() == wanted:
-                                at, fits = wanted, size
-                                break
-                    if not fits:
-                        return False
-                    start += fits
-        except OSError:
-            return False
-        return True
+        return _empty_note(path) in self._all()
 
 
 def without_own_output(path, size):
     """How much of a file of this size was in it before this process printed into it."""
-    with _LOCK:
-        own = _OWN[::-1]
+    if not _OWN:
+        return size
     try:
-        with open(path, "rb") as fh:
-            for _, length, wanted in own:
-                if length <= size:
-                    digest = hashlib.sha256()
-                    fh.seek(size - length)
-                    if _add(digest, fh, length) and digest.hexdigest() == wanted:
-                        return size - length
+        data = _read_part(path, 0, size)
     except OSError:
-        pass
-    return size
+        return size
+    if not data or not data.endswith(b"\n"):
+        return size
+    lines, found = data[:-1].split(b"\n"), False
+    with _LOCK:
+        while lines and _digest(lines[-1]) in _OWN:
+            line = lines.pop()
+            found = found or _clear(line)
+            size -= len(line) + 1
+    return size if found else len(data)

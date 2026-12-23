@@ -216,7 +216,7 @@ func sources(t *testing.T, dir string) string {
 	t.Helper()
 	var kept []string
 	for _, line := range strings.Split(evidence(t, dir), "\n") {
-		if !strings.Contains(line, "__pycache__") {
+		if !strings.Contains(line, "__pycache__") && !strings.Contains(line, ".ajx-console/printed.log ") {
 			kept = append(kept, line)
 		}
 	}

@@ -476,7 +476,7 @@ func CheckInputs(sp M) *InputCheck {
 			roots = append(roots, inputRoot{label: "fixture", path: fixture, except: base})
 		}
 	}
-	files, opened, began := M{}, []any{}, util.Now()
+	files, opened, saved, began := M{}, []any{}, []any{}, util.Now()
 	said := []string{} // files that hold an answer of doctor
 	var times *commandTimes
 	for _, r := range roots {
@@ -503,17 +503,22 @@ func CheckInputs(sp M) *InputCheck {
 			if r.label == "trial" && !(fixture != "" && inside(f.path, fixture)) && doctorSaid(f) {
 				said = append(said, key) // the next answer has other words: see compareFiles
 			}
+			size := f.info.Size()
 			if sinceStart(f.info) { // this command's output may go there already: what was there before counts
-				if size := util.WithoutOwnOutput(f.path, f.info.Size()); size > 0 && size < f.info.Size() {
+				size = util.WithoutOwnOutput(f.path, size)
+				if size < f.info.Size() {
 					if sum, _, err := hashFile(f.path, size); err == nil {
 						r.now[key] = fmt.Sprintf("%s %d%s", sum, size, execMark(f.info))
 					}
 				}
 			}
-			// Made for this command's output (`| tee logs/run.txt`), or with an earlier one in it.
-			if !onlyStarting(filepath.Join(r.path, filepath.FromSlash(key)), base, fixture) &&
-				(f.info.Size() == 0 && isOutput(f.path) || justMade(f.info) || onlyPrinted(printed, f, util.S(r.now[key]))) {
+			if onlyStarting(filepath.Join(r.path, filepath.FromSlash(key)), base, fixture) {
+				continue
+			}
+			if size == 0 && (size < f.info.Size() || isOutput(f.path) || justMade(f.info)) { // made for this command's output (`| tee logs/run.txt`)
 				opened = append(opened, r.label+"/"+key)
+			} else if onlyPrinted(printed, f, util.S(r.now[key])) { // an earlier command's output
+				saved = append(saved, r.label+"/"+key)
 			}
 		}
 	}
@@ -527,7 +532,7 @@ func CheckInputs(sp M) *InputCheck {
 		}
 	}
 	sort.Strings(paths)
-	c.now = M{"schema_version": int64(1), "recorded_at": began, "files": files, "opened": opened, "doctor_said": anyList(said), "ajx_files": anyList(paths)}
+	c.now = M{"schema_version": int64(1), "recorded_at": began, "files": files, "opened": opened, "saved": saved, "doctor_said": anyList(said), "ajx_files": anyList(paths)}
 	return c
 }
 
@@ -540,8 +545,7 @@ func keepPrinted(trialFile, out string) {
 
 // onlyPrinted reports whether all that is in the file (its mark today: mark) was printed by ajx.
 func onlyPrinted(p *util.Printed, f inputFile, mark string) bool {
-	sum, _, _ := strings.Cut(mark, " ")
-	return p.Is(sum) || sum != "part" && f.info.Size() > 0 && p.Only(f.path, 0, f.info.Size())
+	return !strings.HasPrefix(mark, "part") && p.Only(f.path, 0, f.info.Size())
 }
 
 // printedAfter reports whether the file is the one of mark was, with nothing but ajx's outputs added.
@@ -588,9 +592,14 @@ var doctorVerdict = regexp.MustCompile(`^(READY: |NOT READY|NOT FULLY CHECKED: |
 
 func sinceStart(info fs.FileInfo) bool { return info.ModTime().After(processStart) }
 
-// justMade: an empty file from the moment this command began. `| tee logs/run.txt` makes one.
+// justMade: an empty file from the moment this command began. `| tee logs/run.txt` makes one, and
+// `{ make; ajx run; } | tee logs/run.txt` made it a while before.
 func justMade(info fs.FileInfo) bool {
-	return info.Size() == 0 && info.ModTime().After(processStart.Add(-2*time.Second)) && time.Since(info.ModTime()) < time.Minute
+	before := 2 * time.Second
+	if st, err := os.Stdout.Stat(); err == nil && st.Mode()&os.ModeNamedPipe != 0 {
+		before = 10 * time.Minute
+	}
+	return info.Size() == 0 && info.ModTime().After(processStart.Add(-before)) && time.Since(info.ModTime()) < before+time.Minute
 }
 
 // inputRoot is a folder whose files are compared.
@@ -616,12 +625,9 @@ func (c *InputCheck) compareFiles(r inputRoot, base, fixture string, own map[str
 		return
 	}
 	// Files that held ajx's output only when the attempts were made. They count as not there.
-	opened := map[string]bool{}
-	for _, key := range util.Strings(c.Record["opened"]) {
-		if key, here := strings.CutPrefix(key, r.label+"/"); here {
-			opened[key] = true
-		}
-	}
+	opened := keysOf(c.Record["opened"], r.label)
+	// Files with an earlier output of ajx. A check may read that: another output there is named, anything else is a change.
+	saved := keysOf(c.Record["saved"], r.label)
 	held := map[string]bool{} // the folders that held files
 	keys := make([]string, 0, len(was)+len(r.now))
 	for key := range was {
@@ -678,6 +684,10 @@ func (c *InputCheck) compareFiles(r inputRoot, base, fixture string, own map[str
 					c.Unsure = append(c.Unsure, show(key)+" (new)")
 					continue
 				}
+			}
+			if saved[key] && (f.info.Size() == 0 || onlyPrinted(printed, f, util.S(r.now[key]))) {
+				c.Unsure = append(c.Unsure, show(key)+" (another output of ajx)")
+				continue
 			}
 			for _, was := range []string{old, endMarkOf(ended)} {
 				if printedAfter(printed, f, was, mark) {
@@ -747,7 +757,7 @@ func (c *InputCheck) compareFiles(r inputRoot, base, fixture string, own map[str
 		asItEnded := len(ended) == 2 && ended[1] == "unsure" && (!there && ended[0] == nil || there && (ended[0] == any(endMark) ||
 			strings.HasPrefix(util.S(ended[0]), "keyed") && (key256 == "" || ended[0] == "keyed"))) // cannot be compared
 		switch {
-		case !there && opened[key]:
+		case !there && (opened[key] || saved[key]):
 			c.Unsure = append(c.Unsure, show(key)+what)
 		case then && there && log && grown(old, f.path):
 			c.Unsure = append(c.Unsure, show(key)+" (longer)")
@@ -763,6 +773,19 @@ func (c *InputCheck) compareFiles(r inputRoot, base, fixture string, own map[str
 			c.Unsure = append(c.Unsure, show(key)+what)
 		}
 	}
+}
+
+// keysOf are the names in a list of the record that belong to one of the compared folders.
+func keysOf(list any, label string) map[string]bool {
+	out := map[string]bool{}
+	for _, key := range util.Strings(list) {
+		if key, here := strings.CutPrefix(key, label+"/"); here {
+			out[key] = true
+		} else if label == "trial" && !strings.Contains(key, "/") {
+			out[key] = true // written before the names held their folder
+		}
+	}
+	return out
 }
 
 // endMarkOf is what a file was when a run ended; "" when that is not known.
@@ -835,7 +858,7 @@ func (c *InputCheck) Save(sp M) error {
 	record["settings"] = settings
 	if c.Record != nil {
 		today := util.MapOr(record["files"])
-		for _, name := range []string{"files", "opened", "doctor_said", "recorded_at", "preflights", "during", "ended_at"} {
+		for _, name := range []string{"files", "opened", "saved", "doctor_said", "recorded_at", "preflights", "during", "ended_at"} {
 			record[name] = c.Record[name]
 		}
 		newKey := util.MapOr(c.Record["settings"])["key"] != settings["key"]

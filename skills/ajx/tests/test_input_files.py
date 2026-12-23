@@ -4,6 +4,7 @@ import hashlib
 import json
 import os
 import shlex
+import shutil
 import socket
 import subprocess
 import sys
@@ -354,7 +355,7 @@ class InputFilesTest(unittest.TestCase):
         for name in ("logs/run.txt", "NOTES.md"):
             saved = (self.root / name).read_text()
             self.assertGreater(len(saved), 100)
-            for words in (saved + "mine\n", "mine\n" + saved, saved[:-20] + "m" + saved[-19:]):
+            for words in (saved + "mine\n", "mine\n" + saved, saved[:-20] + "\u00e9" + saved[-19:]):
                 (self.root / name).write_text(words)
                 self.assertEqual(self.since().changed, [f"{name} (changed)"])
             (self.root / name).write_text(saved)
@@ -364,18 +365,37 @@ class InputFilesTest(unittest.TestCase):
         (self.root / "logs" / "run.txt").unlink()
         self.assertEqual((self.since().changed, self.since().unsure), ([], ["logs/run.txt (gone)"]))
 
-    def test_what_a_stop_cut_short_is_still_known(self):
+    def test_a_check_can_read_a_saved_output(self):
+        """An output that was there before the attempts: another one is named, a person's words are a change."""
+        self.run_matrix()
+        base = self.root / "base.txt"
+        subprocess.run(f"{sys.executable} -I {AJX} status {self.trial} > {base}", shell=True, check=True, timeout=120)
+        saved = base.read_text()
+        shutil.rmtree(self.out)
+        os.utime(base, (1, 1))
+        self.run_matrix(began=time.time())
+        self.assertEqual((self.since().changed, self.since().unsure), ([], []))
+        subprocess.run(f"{sys.executable} -I {AJX} validate {self.trial} > {base}", shell=True, check=True, timeout=120)
+        self.assertEqual((self.since().changed, self.since().unsure), ([], ["base.txt (another output of ajx)"]))
+        base.write_text(saved + "mine\n")
+        self.assertEqual(self.since().changed, ["base.txt (changed)"])
+        base.unlink()
+        self.assertEqual((self.since().changed, self.since().unsure), ([], ["base.txt (gone)"]))
+
+    def test_only_lines_that_ajx_printed_are_its_own(self):
         file = self.root / "log.txt"
         notes = printed.Printed(self.root)
         code = ("import sys; sys.path.insert(0, sys.argv[1]); from ajx import printed; printed.watch(); printed.keep(sys.argv[2])\n"
-                "print('one'); sys.stdout.flush(); print('two', file=sys.stderr); print('three'); sys.stdout.flush()")
+                "print('first line one'); sys.stdout.flush(); print('two', file=sys.stderr); print('}'); sys.stdout.flush()")
         for redirect in ("2>&1", "2>/dev/null"):
             subprocess.run(f"{sys.executable} -I -c {shlex.quote(code)} {AJX.parents[1] / 'lib'} {self.root} >> {file} {redirect}", shell=True, check=True)
         text = file.read_text()
-        self.assertEqual(text, "one\ntwo\nthree\none\nthree\n")
-        for size, known in ((len(text), True), (len(text) - 6, True), (8, True), (9, False), (3, False), (0, False)):
-            self.assertEqual(notes.only(file, 0, size), known, size)
-        self.assertFalse(notes.only(file, 4, len(text)))
+        self.assertEqual(text, "first line one\ntwo\n}\nfirst line one\n}\n")
+        for end, known in ((len(text), True), (len(text) - 1, True), (len(text) - 4, False), (0, False)):
+            self.assertEqual(notes.only(file, 0, end), known, end)
+        for words in ("mine\n", "\n", "}\n"):
+            file.write_text(words)
+            self.assertFalse(notes.only(file, 0, len(words)), words)
 
     def test_what_doctor_ran_does_not_block_the_folder(self):
         (self.root / "fixture" / "build.txt").write_text("0")

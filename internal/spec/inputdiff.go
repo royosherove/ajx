@@ -18,6 +18,7 @@ type InputDiff struct {
 type inputSide struct {
 	key           any
 	during        M
+	output        map[string]bool      // "<folder>/<file>" that held ajx's output, or was just made for it
 	trial, starts map[string]inputMark // nil: not known
 	around        bool                 // the starting files hold the trial folder
 }
@@ -32,6 +33,7 @@ func CompareInputs(before, after string) (checked, starting InputDiff) {
 	checked, starting = b.compare(a, b.trial, a.trial, false), b.compare(a, b.starts, a.starts, !b.around && !a.around)
 	if b.around || a.around { // each file beside the trial is a starting file too
 		starting.Known = starting.Known && checked.Known
+		starting.Unsure = append(starting.Unsure, checked.Unsure...)
 		starting.Before, starting.After = append(starting.Before, checked.Before...), append(starting.After, checked.After...)
 	}
 	return checked, starting
@@ -48,9 +50,11 @@ func readSide(out string) inputSide {
 	if len(files) == 0 || !ok {
 		return s
 	}
-	printed := map[string]bool{} // held what ajx printed only: as not there
-	for _, key := range util.Strings(record["opened"]) {
-		printed[key] = true
+	s.output = map[string]bool{}
+	for _, name := range []string{"opened", "saved"} {
+		for _, key := range util.Strings(record[name]) {
+			s.output[key] = true
+		}
 	}
 	list := func(label string) map[string]inputMark {
 		marks, ok := files[label].(M)
@@ -59,8 +63,12 @@ func readSide(out string) inputSide {
 		}
 		out := map[string]inputMark{}
 		for name, mark := range marks {
-			if key := label + "/" + name; !printed[key] {
-				out[name] = inputMark{util.S(mark), key}
+			out[name] = inputMark{util.S(mark), label + "/" + name}
+		}
+		// Files that came while the attempts ran: not in the record, but a check may have read them.
+		for key := range s.during {
+			if name, here := strings.CutPrefix(key, label+"/"); here && marks[name] == nil {
+				out[name] = inputMark{"", key}
 			}
 		}
 		return out
@@ -112,16 +120,21 @@ func (b inputSide) compare(a inputSide, before, after map[string]inputMark, only
 		switch {
 		case then && there && secret && (!sameKey || was.key != is.key || was.mark == "keyed" || is.mark == "keyed"):
 			d.Unsure = append(d.Unsure, name+" (digests made with another key)")
-		case then && there && was.mark == is.mark:
+		case was.mark == "unreadable" || is.mark == "unreadable":
+			d.Unsure = append(d.Unsure, name+" (could not be read)")
+		case was.mark == is.mark && sameEnd(b.during[was.key], a.during[is.key]):
+		case was.mark == is.mark:
 			for _, s := range []struct {
 				side inputSide
 				mark inputMark
 			}{{b, was}, {a, is}} {
-				if end := util.List(s.side.during[s.mark.key]); len(end) == 2 && (end[1] == lostKey || end[0] != any(s.mark.mark)) {
+				if end := util.List(s.side.during[s.mark.key]); len(end) == 2 && (end[1] == lostKey || util.S(end[0]) != s.mark.mark) {
 					d.Unsure = append(d.Unsure, name+" (was different when a run ended)")
 					break
 				}
 			}
+		case b.output[was.key] || a.output[is.key]:
+			d.Unsure = append(d.Unsure, name+" (a saved output)")
 		case !only && logFile(filepath.Base(name)):
 			d.Unsure = append(d.Unsure, name+" (a log)")
 		case then && there && sameEnds(was.mark, is.mark):
@@ -133,6 +146,12 @@ func (b inputSide) compare(a inputSide, before, after map[string]inputMark, only
 		}
 	}
 	return d
+}
+
+// sameEnd: the attempts of both sides ended with the same content in the file.
+func sameEnd(before, after any) bool {
+	x, y := util.List(before), util.List(after)
+	return len(x) == 2 && len(y) == 2 && x[0] == y[0] && x[1] != lostKey && y[1] != lostKey
 }
 
 func (m inputMark) short() string {

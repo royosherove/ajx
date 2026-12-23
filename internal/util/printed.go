@@ -2,146 +2,112 @@ package util
 
 import (
 	"bytes"
-	"cmp"
 	"crypto/sha256"
 	"encoding/hex"
-	"fmt"
-	"hash"
 	"io"
 	"os"
 	"path/filepath"
-	"slices"
-	"strconv"
 	"strings"
 	"sync"
 )
 
 // What ajx prints is often saved beside the trial: `ajx run t.toml | tee
-// logs/run.txt`, `ajx status t.toml >> NOTES.md`. Those bytes, and only those,
+// logs/run.txt`, `ajx status t.toml >> NOTES.md`. Those lines, and only those,
 // are ajx's own there; the comparison of the trial's files takes them away
-// (spec/inputfiles.go). ajx cannot see where a pipe leads, so it keeps a digest
-// of what it printed, after each write, in <trial folder>/.ajx-console/printed.log:
-//
-//	<digest of the command's output before this write, or -> <its size now> <its digest now>
-//	empty 1 <digest of the path>    a file that a command's output went to, and nothing came
+// (spec/inputfiles.go). ajx cannot see where a pipe leads, so it keeps a short
+// digest of each line it printed in <trial folder>/.ajx-console/printed.log,
+// one per line.
 //
 // skills/ajx/lib/ajx/printed.py is the same code; the file is shared.
 
 // PrintedFile is the name of the list in a console's state folder.
 const PrintedFile = "printed.log"
 
-// maxPrinted is the size at which the older half of the list is dropped. A
-// file that holds an output from before that is compared like any other.
-const maxPrinted = 4 << 20
+const (
+	// maxPrinted is the size at which the older half of the list is dropped. A
+	// file that holds an output from before that is compared like any other.
+	maxPrinted = 4 << 20
+	// clearLine is how many characters without spaces a line has that no person
+	// writes by chance: "}" alone tells nothing.
+	clearLine = 12
+	// longPart: a part of a line this long is noted before its end comes.
+	longPart = 32
+)
 
 // Stdout and Stderr are this process's own, with a note of what goes into a file or a pipe.
 var (
-	Stdout io.Writer = &printer{file: func() *os.File { return os.Stdout }, streams: []int{0, 2}}
-	Stderr io.Writer = &printer{file: func() *os.File { return os.Stderr }, streams: []int{1, 2}}
+	Stdout io.Writer = &printer{file: func() *os.File { return os.Stdout }}
+	Stderr io.Writer = &printer{file: func() *os.File { return os.Stderr }}
 )
 
 type printer struct {
-	mu      sync.Mutex
-	file    func() *os.File
-	streams []int
-}
-
-// printedStream is stdout, stderr, or both as `2>&1` joins them.
-type printedStream struct {
-	h    hash.Hash
-	size int64
-	text bool // more than white space so far
-}
-
-func newStreams() (s [3]printedStream) {
-	for i := range s {
-		s[i].h = sha256.New()
-	}
-	return s
+	mu   sync.Mutex
+	file func() *os.File
+	part []byte // a line whose end has not come
 }
 
 var (
-	printedMu   sync.Mutex
-	printed     = newStreams()
-	printedOwn  []printedNote // of this process
-	printedPath string
+	printedMu    sync.Mutex
+	printedOwn   = map[string]bool{} // digests of this process
+	printedKnown = map[string]bool{} // digests that are in the file
+	printedPath  string
 )
 
-type printedNote struct {
-	before string
-	size   int64
-	digest string
+func lineDigest(line []byte) string {
+	sum := sha256.Sum256(line)
+	return hex.EncodeToString(sum[:8])
 }
 
-func (n printedNote) line() string { return fmt.Sprintf("%s %d %s\n", n.before, n.size, n.digest) }
-
-func (s *printedStream) digest() string {
-	if !s.text {
-		return "-"
-	}
-	return hex.EncodeToString(s.h.Sum(nil))
-}
-
-func (s *printedStream) add(p []byte) (printedNote, bool) {
-	before := s.digest()
-	s.h.Write(p)
-	s.size += int64(len(p))
-	s.text = s.text || len(bytes.TrimSpace(p)) > 0
-	return printedNote{before, s.size, s.digest()}, s.text
-}
-
-// Write notes the bytes before it writes them: who reads the file at any
+// Write notes the lines before it writes them: who reads the file at any
 // moment finds the note of all that is in it.
 func (w *printer) Write(p []byte) (int, error) {
 	f := w.file()
-	st, err := f.Stat()
-	if err != nil || len(p) == 0 || !st.Mode().IsRegular() && st.Mode()&(os.ModeNamedPipe|os.ModeSocket) == 0 {
+	if !saves(f) {
 		return f.Write(p)
 	}
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	before := notePrinted(w.streams, p)
-	n, err := f.Write(p)
-	if n < len(p) { // the disk is full, or the reader is gone: the rest may come again
-		printedMu.Lock()
-		for i, s := range before {
-			printed[i] = s
-		}
-		printedMu.Unlock()
-		if n > 0 {
-			notePrinted(w.streams, p[:n])
-		}
+	lines := bytes.Split(append(w.part, p...), []byte("\n"))
+	w.part = bytes.Clone(lines[len(lines)-1])
+	if len(w.part) < longPart {
+		lines = lines[:len(lines)-1]
 	}
-	return n, err
+	notePrinted(lines)
+	return f.Write(p)
 }
 
-// notePrinted returns the streams as they were before.
-func notePrinted(streams []int, p []byte) map[int]printedStream {
+// saves: what is written there goes into a file or a pipe.
+func saves(f *os.File) bool {
+	st, err := f.Stat()
+	return err == nil && (st.Mode().IsRegular() || st.Mode()&(os.ModeNamedPipe|os.ModeSocket) != 0)
+}
+
+func notePrinted(lines [][]byte) {
 	printedMu.Lock()
 	defer printedMu.Unlock()
-	var lines strings.Builder
-	before := map[int]printedStream{}
-	for _, i := range streams {
-		before[i] = printed[i]
-		if h, err := printed[i].h.(hash.Cloner).Clone(); err == nil {
-			printed[i].h = h
-		}
-		if note, ok := printed[i].add(p); ok && !slices.Contains(printedOwn[max(0, len(printedOwn)-1):], note) {
-			printedOwn = append(printedOwn, note)
-			lines.WriteString(note.line())
+	var fresh []string
+	for _, line := range lines {
+		if digest := lineDigest(line); !printedOwn[digest] {
+			printedOwn[digest] = true
+			fresh = append(fresh, digest)
 		}
 	}
-	appendPrinted(lines.String())
-	return before
+	appendPrinted(fresh)
 }
 
-func appendPrinted(lines string) {
-	if printedPath == "" || lines == "" {
+func appendPrinted(digests []string) {
+	var text strings.Builder
+	for _, digest := range digests {
+		if !printedKnown[digest] {
+			text.WriteString(digest + "\n")
+		}
+	}
+	if printedPath == "" || text.Len() == 0 {
 		return
 	}
 	// Opened each time: another ajx may have replaced the file. Without a note one more file is called changed.
 	if f, err := os.OpenFile(printedPath, os.O_WRONLY|os.O_CREATE|os.O_APPEND, 0o600); err == nil {
-		_, _ = f.WriteString(lines)
+		_, _ = f.WriteString(text.String())
 		f.Close()
 	}
 }
@@ -152,31 +118,19 @@ func KeepPrinted(dir string) {
 	printedMu.Lock()
 	defer printedMu.Unlock()
 	path := filepath.Join(dir, PrintedFile)
-	if printedPath == path || !savesOutput() {
+	if printedPath == path || !saves(os.Stdout) && !saves(os.Stderr) {
 		return
 	}
-	if st, err := os.Lstat(path); err == nil && !st.Mode().IsRegular() {
+	st, err := os.Lstat(path)
+	if err == nil && !st.Mode().IsRegular() {
 		return
-	} else if err == nil && st.Size() > maxPrinted {
+	}
+	if err == nil && st.Size() > maxPrinted {
 		trimPrinted(path)
 	}
 	StateDir(dir)
-	printedPath = path
-	var lines strings.Builder
-	for _, note := range printedOwn {
-		lines.WriteString(note.line())
-	}
-	appendPrinted(lines.String())
-}
-
-// savesOutput: stdout or stderr goes into a file or a pipe.
-func savesOutput() bool {
-	for _, f := range []*os.File{os.Stdout, os.Stderr} {
-		if st, err := f.Stat(); err == nil && (st.Mode().IsRegular() || st.Mode()&(os.ModeNamedPipe|os.ModeSocket) != 0) {
-			return true
-		}
-	}
-	return false
+	printedPath, printedKnown = path, readPrinted(path)
+	appendPrinted(SortedKeys(printedOwn))
 }
 
 func trimPrinted(path string) {
@@ -204,126 +158,114 @@ func StateDir(dir string) {
 	}
 }
 
-// Printed is what ajx printed, of all commands that are noted in a state folder and of this process.
+func readPrinted(path string) map[string]bool {
+	known := map[string]bool{}
+	if st, err := os.Lstat(path); err != nil || !st.Mode().IsRegular() || st.Size() > 4*maxPrinted {
+		return known
+	}
+	data, _ := os.ReadFile(path)
+	for _, line := range strings.Split(string(data), "\n") {
+		known[line] = true
+	}
+	return known
+}
+
+// Printed is what ajx printed: all commands that are noted in a state folder, and this process.
 type Printed struct {
-	dir  string
-	once sync.Once
-	next map[string][]printedNote
-	all  map[string]bool
+	path  string
+	once  sync.Once
+	known map[string]bool
 }
 
 // ReadPrinted is the notes in dir, read at the first question. A file's size must be taken before that:
 // all that was in the file then is noted.
-func ReadPrinted(dir string) *Printed { return &Printed{dir: dir} }
+func ReadPrinted(dir string) *Printed { return &Printed{path: filepath.Join(dir, PrintedFile)} }
 
 func (p *Printed) read() {
-	p.next, p.all = map[string][]printedNote{}, map[string]bool{}
+	p.known = readPrinted(p.path)
 	printedMu.Lock()
-	notes := slices.Clone(printedOwn)
-	printedMu.Unlock()
-	path := filepath.Join(p.dir, PrintedFile)
-	if st, err := os.Lstat(path); err == nil && st.Mode().IsRegular() && st.Size() <= 4*maxPrinted {
-		data, _ := os.ReadFile(path)
-		for _, line := range strings.Split(string(data), "\n") {
-			part := strings.Fields(line)
-			if len(part) != 3 || len(part[2]) != 64 {
-				continue
-			}
-			if size, err := strconv.ParseInt(part[1], 10, 64); err == nil && size > 0 {
-				notes = append(notes, printedNote{part[0], size, part[2]})
-			}
-		}
-	}
-	seen := map[printedNote]bool{}
-	for _, note := range notes {
-		if !seen[note] {
-			seen[note], p.all[note.digest] = true, true
-			p.next[note.before] = append(p.next[note.before], note)
-		}
-	}
-	for _, list := range p.next {
-		slices.SortFunc(list, func(a, b printedNote) int { return cmp.Compare(a.size, b.size) })
+	defer printedMu.Unlock()
+	for digest := range printedOwn {
+		p.known[digest] = true
 	}
 }
 
-// Is reports whether content with this sha256 is the output of one command, or its beginning.
-func (p *Printed) Is(digest string) bool {
-	p.once.Do(p.read)
-	return p.all[digest]
+// Only reports whether the file's bytes from from to size are lines that ajx printed.
+func (p *Printed) Only(path string, from, size int64) bool {
+	if p.once.Do(p.read); from >= size || len(p.known) <= 1 {
+		return false
+	}
+	data, err := readPart(path, from, size)
+	if err != nil {
+		return false
+	}
+	found := false
+	for line := range bytes.SplitSeq(bytes.TrimSuffix(data, []byte("\n")), []byte("\n")) {
+		if len(line) > 0 && !p.known[lineDigest(line)] {
+			return false
+		}
+		found = found || isClear(line)
+	}
+	return found
+}
+
+func isClear(line []byte) bool {
+	n := 0
+	for _, word := range bytes.Fields(line) {
+		n += len(word)
+	}
+	return n >= clearLine
+}
+
+func readPart(path string, from, size int64) ([]byte, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	data := make([]byte, size-from)
+	_, err = f.ReadAt(data, from)
+	return data, err
 }
 
 // Empty reports whether an empty file is one that a command's output went to.
 func (p *Printed) Empty(path string) bool {
 	p.once.Do(p.read)
-	return slices.Contains(p.next["empty"], emptyNote(path))
+	return p.known[emptyNote(path)]
 }
 
-func emptyNote(path string) printedNote {
-	return printedNote{"empty", 1, Sha256Bytes([]byte(path))}
-}
+func emptyNote(path string) string { return "empty " + lineDigest([]byte(path)) }
 
 // NoteEmpty notes that this process's output goes to a file that is empty so far (`2> logs/doctor.err`).
 func NoteEmpty(path string) {
 	printedMu.Lock()
 	defer printedMu.Unlock()
-	appendPrinted(emptyNote(path).line())
-}
-
-// Only reports whether the file's bytes from from to size are outputs of ajx, one after the other,
-// each whole or, when it was cut short, its beginning.
-func (p *Printed) Only(path string, from, size int64) bool {
-	if p.once.Do(p.read); from >= size || len(p.next) == 0 {
-		return false
-	}
-	f, err := os.Open(path)
-	if err != nil {
-		return false
-	}
-	defer f.Close()
-	for from < size {
-		h, read, fits, at := sha256.New(), int64(0), int64(0), "-"
-		for found := true; found; {
-			found = false
-			for _, note := range p.next[at] {
-				if from+note.size > size {
-					break
-				}
-				if _, err := io.Copy(h, io.NewSectionReader(f, from+read, note.size-read)); err != nil {
-					return false
-				}
-				read = note.size
-				if hex.EncodeToString(h.Sum(nil)) == note.digest {
-					at, fits, found = note.digest, note.size, true
-					break
-				}
-			}
-		}
-		if fits == 0 {
-			return false
-		}
-		from += fits
-	}
-	return true
+	appendPrinted([]string{emptyNote(path)})
 }
 
 // WithoutOwnOutput is how much of a file of this size was in it before this process printed into it.
 func WithoutOwnOutput(path string, size int64) int64 {
 	printedMu.Lock()
-	own := slices.Clone(printedOwn)
-	printedMu.Unlock()
-	f, err := os.Open(path)
-	if err != nil {
+	defer printedMu.Unlock()
+	if len(printedOwn) == 0 {
 		return size
 	}
-	defer f.Close()
-	for _, note := range slices.Backward(own) {
-		if note.size > size {
-			continue
-		}
-		h := sha256.New()
-		if _, err := io.Copy(h, io.NewSectionReader(f, size-note.size, note.size)); err == nil && hex.EncodeToString(h.Sum(nil)) == note.digest {
-			return size - note.size
-		}
+	data, err := readPart(path, 0, size)
+	if err != nil || !bytes.HasSuffix(data, []byte("\n")) {
+		return size
 	}
-	return size
+	found := false
+	for len(data) > 0 {
+		start := bytes.LastIndexByte(data[:len(data)-1], '\n') + 1
+		line := data[start : len(data)-1]
+		if !printedOwn[lineDigest(line)] {
+			break
+		}
+		found = found || isClear(line)
+		data = data[:start]
+	}
+	if !found {
+		return size
+	}
+	return int64(len(data))
 }

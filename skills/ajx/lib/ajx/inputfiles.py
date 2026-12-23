@@ -83,7 +83,7 @@ class InputCheck:
         settings, key = _settings_record(spec, True, secret or bool(keyed))
         record = {**self.now, "settings": settings}
         if self.record is not None:
-            record.update({name: self.record.get(name) for name in ("files", "opened", "doctor_said", "recorded_at", "preflights", "during", "ended_at")})
+            record.update({name: self.record.get(name) for name in ("files", "opened", "saved", "doctor_said", "recorded_at", "preflights", "during", "ended_at")})
             before = _dict(self.record.get("settings"))
             cells = _dict(before.get("cells"))
             if before.get("key") != settings["key"]:
@@ -383,8 +383,7 @@ def _doctor_said(path, info):
 
 def _only_printed(notes, path, info, mark):
     """Whether all that is in the file (its mark today: mark) was printed by ajx."""
-    digest = mark.split(" ")[0]
-    return notes.holds(digest) or digest != "part" and info.st_size > 0 and notes.only(path, 0, info.st_size)
+    return not mark.startswith("part") and notes.only(path, 0, info.st_size)
 
 
 def _printed_after(notes, path, info, was, mark):
@@ -422,7 +421,7 @@ def check(spec):
         fixture = str(Path(fixture).resolve())
         if not specmod._inside(fixture, base):
             roots.append(("fixture", fixture, base))
-    files, opened, times, began = {}, [], None, now()
+    files, opened, saved, times, began = {}, [], [], None, now()
     said = []   # files that hold an answer of doctor
     for label, root, other in roots:
         files[label], seen = _tree(spec, root, skip_but(other))
@@ -437,19 +436,21 @@ def check(spec):
                 continue
             if label == "trial" and not (fixture and specmod._inside(path, fixture)) and _doctor_said(path, info):
                 said.append(key)   # the next answer has other words: see _compare_files
+            size = info.st_size
             if _since_start(info):   # this command's output may go there already: what was there before counts
-                size = printed.without_own_output(path, info.st_size)
-                if 0 < size < info.st_size:
+                size = printed.without_own_output(path, size)
+                if size < info.st_size:
                     digest, _ = _hash_file(path, size)
                     files[label][key] = f"{digest} {size}{' x' if info.st_mode & 0o111 else ''}"
-            # Made for this command's output (`| tee logs/run.txt`), or with an earlier one in it.
-            if not _only_starting(os.path.join(root, key), base, fixture) and (
-                    not info.st_size and any(os.path.samestat(o, info) for o in outputs) or _just_made(info)
-                    or _only_printed(notes, path, info, files[label][key])):
-                opened.append(f"{label}/{key}")
+            if _only_starting(os.path.join(root, key), base, fixture):
+                continue
+            if not size and (info.st_size or any(os.path.samestat(o, info) for o in outputs) or _just_made(info)):
+                opened.append(f"{label}/{key}")   # made for this command's output (`| tee logs/run.txt`)
+            elif _only_printed(notes, path, info, files[label][key]):
+                saved.append(f"{label}/{key}")   # an earlier command's output
     if c.record is not None:
         _compare_settings(c, spec)
-    c.now = {"schema_version": 1, "recorded_at": began, "files": files, "opened": opened, "doctor_said": said,
+    c.now = {"schema_version": 1, "recorded_at": began, "files": files, "opened": opened, "saved": saved, "doctor_said": said,
              "ajx_files": sorted(_key(os.path.relpath(p, base)) for p in own)}
     return c
 
@@ -459,8 +460,15 @@ def _since_start(info):
 
 
 def _just_made(info):
-    """An empty file from the moment this command began. `| tee logs/run.txt` makes one."""
-    return not info.st_size and info.st_mtime > _STARTED - 2 and time.time() - info.st_mtime < 60
+    """An empty file from the moment this command began. `| tee logs/run.txt` makes one, and `{ make; ajx run; } |
+    tee logs/run.txt` made it a while before."""
+    if info.st_size:
+        return False
+    try:
+        before = 600 if stat.S_ISFIFO(os.fstat(1).st_mode) else 2
+    except OSError:
+        before = 2
+    return info.st_mtime > _STARTED - before and time.time() - info.st_mtime < before + 60
 
 
 def _compare_files(c, label, root, today, seen, base, fixture, own, times, outputs, notes):
@@ -474,7 +482,9 @@ def _compare_files(c, label, root, today, seen, base, fixture, own, times, outpu
         c.changed.append(f"{where} (holds more files than ajx can compare)")
         return
     # Files that held ajx's output only when the attempts were made. They count as not there.
-    opened = {key.removeprefix(f"{label}/") for key in _texts(c.record.get("opened")) if key.startswith(f"{label}/")}
+    opened = _keys_of(c.record.get("opened"), label)
+    # Files with an earlier output of ajx. A check may read that: another output there is named, anything else is a change.
+    saved = _keys_of(c.record.get("saved"), label)
     held = set()   # the folders that held files
     for key in was.keys() - opened:
         folder = os.path.dirname(key)
@@ -514,6 +524,9 @@ def _compare_files(c, label, root, today, seen, base, fixture, own, times, outpu
                 if new and _just_made(info):   # for `| tee logs/run.txt`, or by the person just now
                     c.unsure.append(f"{name} (new)")
                     continue
+            if key in saved and (not info.st_size or _only_printed(notes, real, info, mark)):
+                c.unsure.append(f"{name} (another output of ajx)")
+                continue
             for before in (old, str(ended[0]) if ended else ""):
                 if _printed_after(notes, real, info, before, mark):
                     mark = before
@@ -547,7 +560,7 @@ def _compare_files(c, label, root, today, seen, base, fixture, own, times, outpu
             end = [_seal(secret, key, mark) if secret else "keyed"]
         as_it_ended = bool(ended) and ended[1] == "unsure" and (
             ended[0] == end[0] or there and str(ended[0]).startswith("keyed") and (not secret or ended[0] == "keyed"))
-        if not there and key in opened:
+        if not there and (key in opened or key in saved):
             c.unsure.append(f"{name} ({what})")
         elif then and there and log and _grown(old, real):
             c.unsure.append(f"{name} (longer)")
@@ -561,6 +574,12 @@ def _compare_files(c, label, root, today, seen, base, fixture, own, times, outpu
             c.changed.append(f"{name} ({what})")
         else:
             c.unsure.append(f"{name} ({what})")
+
+
+def _keys_of(keys, label):
+    """The names in a list of the record that belong to one of the compared folders."""
+    return {key.removeprefix(f"{label}/") for key in _texts(keys)
+            if key.startswith(f"{label}/") or label == "trial" and "/" not in key}   # written before they held their folder
 
 
 def _texts(value):
