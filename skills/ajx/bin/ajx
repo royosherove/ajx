@@ -446,11 +446,6 @@ def _sign_in_there(query):
     return state, text
 
 
-def _passes_variables(rn):
-    """The docker runner's own args hand over variables that ajx does not follow."""
-    return any(str(arg).startswith(("-e", "--env")) for arg in rn.conf.get("args") or [])
-
-
 def _ask_sign_in(query, ready, identity):
     """(identity probe, sign-in): the identity command of the auth profile when it has one, and else what AJX
     knows about the agent's own sign-in. ready is false when the profile already reports a problem."""
@@ -950,8 +945,8 @@ def _doctor_cells(spec, tmp, skipped=None, unchecked=None, failed_sign_ins=None,
         checks, view = envcheck.inspect_cell(spec, cell, harness, auth, rn, ws, ctx)
         eff = view["effective"]
         elsewhere = not checks.get("runs_here", checks["local_runner"])
-        if rn.name == "wrapper" or rn.name == "docker" and _passes_variables(rn):
-            unsigned = False  # the prefix, its other side or these variables can sign it in without the copy
+        if rn.name == "wrapper" or rn.name == "docker" and rn.conf.get("args"):
+            unsigned = False  # the prefix, its other side or docker's own args can sign it in without the copy
         here = checks["local_runner"]  # behind any prefix not: `env HOME=...` stays on this machine and changes the sign-in
         ask_env, says_where = sign_in.saved_env(auth, eff) if unsigned else (eff, False)
         auth_probe, state, text = unchecked_probe(), "", ""

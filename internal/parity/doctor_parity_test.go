@@ -559,7 +559,7 @@ func doctorCases() []doctorCase {
 			want: "NOT FULLY CHECKED", code: 4, says: "WARNING NOT CHECKED w: model sign-in where the worker runs. "},
 		{check: "copied sign-in", way: "the caller's key does not reach docker", cells: docker + strings.Replace(ownCells("codex", "copied"), "/saved", "/no-codex", 1), env: []string{"CODEX_API_KEY=made-up"},
 			bins: with("docker", dockerIn), want: "NOT READY", code: 1, says: "PROBLEMS: ['no codex login found at "},
-		{check: "copied sign-in", way: "docker's own args may bring a key", cells: strings.Replace(docker, "\n", "\nargs = [\"-e\", \"CODEX_API_KEY\"]\n", 1) + strings.Replace(ownCells("codex", "copied"), "/saved", "/no-codex", 1),
+		{check: "copied sign-in", way: "docker's own args may bring a key", cells: strings.Replace(docker, "\n", "\nargs = [\"-ie\", \"CODEX_API_KEY\"]\n", 1) + strings.Replace(ownCells("codex", "copied"), "/saved", "/no-codex", 1),
 			bins: with("docker", dockerIn), want: "NOT FULLY CHECKED", code: 4, says: "WARNING NOT CHECKED w: saved sign-in where the worker runs. "},
 		{check: "docker runner", way: "a key file of Google's is only here", cells: docker + "[auth.gcp]\ntype = \"env\"\nenv = { CLAUDE_CODE_USE_VERTEX = \"1\", GOOGLE_APPLICATION_CREDENTIALS = \"@DIR@/task-prompt.md\" }\n" + ownCells("claude-code", "gcp"),
 			bins: with("docker", dockerIn), want: "NOT FULLY CHECKED", code: 4, says: "WARNING NOT CHECKED w: model sign-in where the worker runs. "},

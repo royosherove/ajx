@@ -779,16 +779,6 @@ func (q signInAsk) there() builtin.SignIn {
 	return in
 }
 
-// passesVariables: the docker runner's own args hand over variables that ajx does not follow.
-func passesVariables(rn plugin.Runner) bool {
-	for _, arg := range util.Strings(rn.Base().Conf["args"]) {
-		if strings.HasPrefix(arg, "-e") || strings.HasPrefix(arg, "--env") {
-			return true
-		}
-	}
-	return false
-}
-
 // ask runs the identity command of the auth profile when it has one, and else
 // says what AJX knows about the agent's own sign-in. ready is false when the
 // profile already reports a problem: then that is the answer.
@@ -1231,8 +1221,8 @@ func doctorCells(sp util.M, tmp string, r *report, offline bool) (bool, error) {
 		ab := auth.Base()
 		authProbe := plugin.CommandProbe{}
 		elsewhere := !util.Truthy(checks["runs_here"])
-		if rn.Name() == "wrapper" || rn.Name() == "docker" && passesVariables(rn) {
-			unsigned = false // the prefix, its other side or these variables can sign it in without the copy
+		if rn.Name() == "wrapper" || rn.Name() == "docker" && util.Truthy(rn.Base().Conf["args"]) {
+			unsigned = false // the prefix, its other side or docker's own args can sign it in without the copy
 		}
 		here := util.Truthy(checks["local_runner"]) // behind any prefix not: `env HOME=...` stays on this machine and changes the sign-in
 		asksCopy := unsigned                        // the answer needs the copy that only a run makes
