@@ -258,6 +258,18 @@ func TestDeclarativeAdapter(t *testing.T) {
 
 // ------------------------------------------------------------ runners
 
+// Codex can keep a variable with TOKEN in its name from the commands it runs.
+func TestCodexGivesTheRunTokenToItsCommands(t *testing.T) {
+	f := &fakeRun{}
+	f.install(t)
+	h, _ := plugin.NewHarness("codex")
+	tmp := t.TempDir()
+	ctx := &plugin.Ctx{Cell: M{"harness": "codex", "config": "clean"}, RunDir: tmp, Workspace: tmp, ConfigDir: tmp, PromptText: "x", RunToken: "tok", State: M{}}
+	if _, err := h.Execute(ctx); err != nil || indexOf(f.argvs[0], `shell_environment_policy.set.AJX_RUN_TOKEN="tok"`) < 1 {
+		t.Fatal(err, f.argvs)
+	}
+}
+
 func TestDockerAndWrapperRunnerArgv(t *testing.T) {
 	tmp := t.TempDir()
 	cfg := filepath.Join(tmp, "cfg")
