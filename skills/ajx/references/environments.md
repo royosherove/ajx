@@ -431,16 +431,18 @@ of the same trial.
 
 An agent that runs on your machine can move or change your own Codex sign-in. AJX notes where it is before
 an attempt or a report call begins, and looks again before it archives or removes anything. When the file or
-its folder is not as it was, AJX does not search for it: it takes nothing of that attempt into the reports,
-deletes nothing, and ends with exit code 1. A `SIGN-IN:` line and the file `SIGN-IN-MOVED.txt` in the
+its folder is not as it was (missing, another file, or other content without a later renewal date), AJX does not search for it: it takes nothing of that attempt into the reports,
+deletes nothing, and `ajx run` ends with exit code 1. A `SIGN-IN:` line and the file `SIGN-IN-MOVED.txt` in the
 attempt's folder name the folders to look in. Put the sign-in back, or sign in again, take every sign-in out
 of those folders, and delete `SIGN-IN-MOVED.txt`: the next `ajx run` then finishes the attempt. As nobody can
 tell whose agent it was, attempts that ran at the same time are held too, and no new one begins while the
-sign-in is away. The folders of a report call lie in the output folder, so they are moved out of it, whole.
-A renewal of the sign-in in its place is no change. While your sign-in is in its place, exact copies of it
-are left out of the reports.
+sign-in is away. The folders of a report call lie in the output folder, so they are moved out of it, whole;
+`SIGN-IN-MOVED-REPORT-CALLS.txt` beside them says where to, and each run says it again until you delete that folder.
+A renewal of the sign-in in its place, or a new `codex login`, is no change; a new API key during a run is.
+While your sign-in is in its place, exact copies of it are left out of the reports.
 AJX cannot tell a changed file from yours after a hard kill when it had made no copy, notices nothing when
-the sign-in was away already as `ajx` began, and does not find a copy that was edited, packed or committed.
+the sign-in was away already as `ajx` began, does not notice when only another file of `~/.codex` was moved,
+and does not find a copy that was edited, packed, committed or made unreadable.
 
 Versions up to 1.2.3 made the copy of a report call inside the output folder: if you
 committed or uploaded that folder while a run was at work, or after a hard kill, look for an `auth.json`

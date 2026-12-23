@@ -694,7 +694,10 @@ def _purge_old_synthesis_copy(spec, out, log):
     if (out / "synthesis").is_symlink():
         return   # it leads to a person's folder; the run refuses it next
     limit = int(spec["trial"].get("narrate_timeout_seconds") or 900) + 60
+    held_sign_in.tell_held_calls(out / "synthesis")
     for scratch in _reporter_folders(out / "synthesis"):
+        if held_sign_in.hold_left_call(spec, scratch):
+            continue
         purge_left_reporter_folders(spec, scratch, log)
         try:   # up to version 1.2.3 the copy lay in the output folder
             made = (scratch / "config").stat().st_mtime  # the copy's own time is that of the original
@@ -1779,6 +1782,8 @@ class Run(held_sign_in.Holder):
         """Purge known files through owned directory fds; defer hooks until confirmed release.
         `again`: do not call the auth plugin's own cleanup a second time."""
         self._refuse_when_held()
+        if not self.done("archive") and not util.worker_may_run(self.state):
+            self._leave_out_copies()   # before ajx's own copy goes, which tells what they hold
         if "sign_in_places" in self.state and self.state.get("sign_ins_checked") is not True and not util.worker_may_run(self.state):
             self.state["sign_ins_checked"] = True   # before the copy goes: a later ajx must not miss it
             with suppress(OSError):   # the copy goes also when the disk is full
@@ -1853,6 +1858,7 @@ class Run(held_sign_in.Holder):
             except (OSError, RuntimeError) as exc:
                 self.log(f"[{self.run_id}] a sign-in made by a host command may still be in "
                          f"{self.state.get('host_dir') or self.run_dir / 'host-environment'}; delete it there: {exc}")
+        held_sign_in.tell_held_calls(self.run_dir)
         for scratch in _reporter_folders(self.run_dir):  # a killed ajx left it; this run holds the lock
             def log(line):
                 self.log(f"[{self.run_id}] {line}")
@@ -1958,7 +1964,6 @@ class Run(held_sign_in.Holder):
                 exc.add_note(f"Credential purge also failed: {type(cleanup_exc).__name__}")
             raise
         self._purge_credentials()
-        self._leave_out_copies()
         left, differs, unpruned = [], [], []
         kept_files = self._kept_files()
         stays = self._leave_out()

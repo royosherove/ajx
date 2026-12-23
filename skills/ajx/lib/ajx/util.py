@@ -792,6 +792,12 @@ def originals_last_name(info):
     return (info.st_dev, info.st_ino) in _ORIGINAL_FILES and info.st_nlink < 2
 
 
+def original_lives(info):
+    """A file that note_original noted still has a name. One that a program wrote anew, and moved over the old one, does not."""
+    fd = _ORIGINAL_FILES.get((info.st_dev, info.st_ino))
+    return fd is None or os.fstat(fd).st_nlink > 0
+
+
 def copy_sign_in(src, dst):
     """Make dst a new file with the contents, mode and time of src. What lies at dst, a link or a second name of
     another file, is not written through."""

@@ -236,7 +236,7 @@ func ReporterCall(goCtx context.Context, sp M, runDir, stage, prompt string, sch
 		held := func() error {
 			why := util.SignInAway(places, "", "")
 			if why == "" {
-				if copies, err := util.RemoveCopies(ctx.Workspace, places); err != nil {
+				if copies, err := util.RemoveCopies(ctx.Workspace, places, filepath.Join(ctx.ConfigDir, "auth.json")); err != nil {
 					util.TellSignIn(err.Error())
 				} else if len(copies) > 0 {
 					util.TellSignIn("An agent copied your Codex sign-in into the folder of a report call. ajx took the copy out: " + strings.Join(copies, ", ") + ".")
@@ -271,10 +271,10 @@ func ReporterCall(goCtx context.Context, sp M, runDir, stage, prompt string, sch
 		if err := ctx.Auth.Prepare(ctx); err != nil {
 			return nil, err
 		}
-		record := M{"places": util.PlacesRecord(places)}
+		record := M{"places": util.PlacesRecord(places), "pid": os.Getpid()}
 		if copier, ok := ctx.Auth.(plugin.SignInCopier); ok && private != nil {
 			if _, err := os.Lstat(filepath.Join(private.Path, "auth.json")); err == nil {
-				record["copy_of"], record["config"] = copier.SignInSource(), private.Path
+				record["copy_of"] = copier.SignInSource()
 			}
 		}
 		if err := util.WriteJSON(filepath.Join(ctx.Workspace, AtWork), record); err != nil {

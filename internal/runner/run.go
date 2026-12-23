@@ -1569,6 +1569,11 @@ func (r *Run) purgeCredentials(again bool) error {
 	if err := r.signInHeld(); err != nil {
 		return err
 	}
+	if !r.done("archive") && !util.WorkerMayRun(r.State) {
+		if err := r.leaveOutCopies(); err != nil { // before ajx's own copy goes, which tells what they hold
+			return err
+		}
+	}
 	if _, noted := r.State["sign_in_places"]; noted && r.State["sign_ins_checked"] != true && !util.WorkerMayRun(r.State) {
 		r.State["sign_ins_checked"] = true // before the copy goes: a later ajx must not miss it
 		_ = r.save()                       // the copy goes also when the disk is full
@@ -1666,6 +1671,7 @@ func (r *Run) leaveNoSignIn() {
 		}
 	}
 	// A killed ajx left it; this run holds the lock.
+	tellHeldCalls(r.RunDir)
 	for _, dir := range reporterFolders(r.RunDir) {
 		log := func(m string) { r.Log(fmt.Sprintf("[%s] %s", r.RunID, m)) }
 		if holdLeftCall(r.Spec, dir) {
@@ -1780,7 +1786,11 @@ func purgeOldSynthesisCopy(sp M, out string, log func(string)) {
 	if st, err := os.Lstat(filepath.Join(out, "synthesis")); err == nil && !st.IsDir() {
 		return // a link leads to a person's folder; the run refuses it next
 	}
+	tellHeldCalls(filepath.Join(out, "synthesis"))
 	for _, dir := range reporterFolders(filepath.Join(out, "synthesis")) {
+		if holdLeftCall(sp, dir) {
+			continue
+		}
 		purgeLeftReporterFolders(sp, dir, log)
 		// Up to version 1.2.3 the copy lay in the output folder.
 		info, err := os.Stat(filepath.Join(dir, "config")) // the copy's own time is that of the original
@@ -1886,9 +1896,6 @@ func (r *Run) stageArchive() error {
 		}
 	}
 	if err := r.purgeCredentials(false); err != nil {
-		return err
-	}
-	if err := r.leaveOutCopies(); err != nil {
 		return err
 	}
 	var left, differs, unpruned []string

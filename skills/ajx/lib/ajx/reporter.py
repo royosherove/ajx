@@ -85,7 +85,7 @@ def _end_call(spec, ctx, private, places, place, failed=None):
             raise held
         return
     try:
-        copies = held_sign_in.remove_copies(ctx["workspace"], places)
+        copies = held_sign_in.remove_copies(ctx["workspace"], places, os.path.join(ctx["config_dir"], "auth.json"))
         if copies:
             tell_sign_in("An agent copied your Codex sign-in into the folder of a report call. ajx took the copy out: " + ", ".join(copies) + ".")
     except RuntimeError as exc:
@@ -117,9 +117,9 @@ def _reporter_call(spec, run_dir, stage, prompt, schema=None):
     os.utime(ctx["config_dir"])  # from now on it holds a live copy (runner._purge_old_synthesis_copy)
     try:
         ctx["auth"].prepare(ctx)
-        recorded = {"places": held_sign_in.record(places)}
+        recorded = {"places": held_sign_in.record(places), "pid": os.getpid()}
         if private and hasattr(ctx["auth"], "sign_in_source") and os.path.lexists(private.path / "auth.json"):
-            recorded |= {"copy_of": str(ctx["auth"].sign_in_source()), "config": str(private.path)}
+            recorded["copy_of"] = str(ctx["auth"].sign_in_source())
         write_json(ctx["workspace"] / held_sign_in.AT_WORK, recorded)
         result = harness.report(ctx, prompt, schema)
     except BaseException as exc:

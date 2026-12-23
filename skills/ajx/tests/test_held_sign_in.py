@@ -29,7 +29,7 @@ class HeldSignInTest(unittest.TestCase):
         self.file.parent.mkdir()
         self.work.mkdir()
         self.file.write_text(sign_in(2))
-        for target, name, value in ((held_sign_in, "_KNOWN", {}), (util, "_SIGN_IN_NOTES", []), (util, "sign_in_files", lambda spec: [str(self.file)])):
+        for target, name, value in ((held_sign_in, "_KNOWN", {}), (held_sign_in, "_SUMS", set()), (util, "_ORIGINAL_FILES", {}), (util, "_SIGN_IN_NOTES", []), (util, "sign_in_files", lambda spec: [str(self.file)])):
             patch = mock.patch.object(target, name, value)
             patch.start()
             self.addCleanup(patch.stop)
@@ -59,6 +59,8 @@ class HeldSignInTest(unittest.TestCase):
             "a link": (link, True, True, True),
             "its folder gone": (lambda: self.file.parent.rename(self.work / "dot"), True, True, True),
             "another folder": (folder_again, True, True, True),
+            "a copy in its place": (lambda: (self.file.rename(self.work / "x"), shutil.copyfile(self.work / "x", self.file)), True, False, False),
+            "written anew": (lambda: (shutil.copyfile(self.file, self.work / "x"), os.replace(self.work / "x", self.file)), False, False, False),
             "away and back": (lambda: (self.file.rename(self.work / "x"), (self.work / "x").rename(self.file)), False, False, False),
         }
         for name, (act, seen, with_copy, without) in cases.items():
@@ -113,6 +115,12 @@ class HeldSignInTest(unittest.TestCase):
         for folder in (self.root / "way", self.file.parent):   # never the original
             self.assertEqual(held_sign_in.remove_copies(folder, places), [])
         self.assertTrue(self.file.exists())
+        self.file.write_text(sign_in(5))   # renewed: a copy of what it held before is a copy too, and one of ajx's own that was renewed
+        (self.work / "before").write_text(sign_in(2))
+        (self.work / "renewed").write_text(sign_in(6))
+        (self.root / "ajx-copy").write_text(sign_in(6))
+        self.assertEqual(sorted(held_sign_in.remove_copies(self.work, places, self.root / "ajx-copy")), [str(self.work / "before"), str(self.work / "renewed")])
+        held_sign_in._SUMS.clear()
         self.file.write_text("{}")   # it says nothing: a file of the product can hold the same
         places, _ = held_sign_in.watch({})
         (self.work / "package.json").write_text("{}")
@@ -128,7 +136,25 @@ class HeldSignInTest(unittest.TestCase):
         [kept] = (self.root / "ws").iterdir()
         self.assertEqual(sorted(str(p.relative_to(kept)) for p in kept.rglob("x")), ["call/x", "config/x"])
         self.assertFalse(scratch.exists())
+        self.assertIn(str(kept), util.sign_in_notes()[1])
+        util._SIGN_IN_NOTES.clear()   # a later run says it again, as long as the folder is there
+        held_sign_in.tell_held_calls(self.root / "out")
         self.assertIn(str(kept), util.sign_in_notes()[0])
+        shutil.rmtree(kept)
+        self.assertEqual(held_sign_in.held_calls(self.root / "out"), [])
+
+    def test_a_report_call_that_is_at_work_is_left_alone(self):
+        import subprocess
+        scratch = self.root / "out" / "synthesize.reporter"
+        scratch.mkdir(parents=True)
+        spec = {"trial": {"workspace_root": str(self.root), "output_dir": str(self.root / "out")}}
+        with subprocess.Popen(["sleep", "30"]) as other:
+            (scratch / held_sign_in.AT_WORK).write_text(json.dumps({"pid": other.pid, "places": []}))
+            self.assertTrue(held_sign_in.hold_left_call(spec, scratch))
+            self.assertTrue((scratch / held_sign_in.AT_WORK).exists())
+            other.kill()
+        self.assertFalse(held_sign_in.hold_left_call(spec, scratch))
+        self.assertFalse((scratch / held_sign_in.AT_WORK).exists())
 
 
 if __name__ == "__main__":

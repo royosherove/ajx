@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
 	"sync"
@@ -24,13 +25,15 @@ type SignInPlace struct {
 	Number     string // of a folder: what the disk calls it
 	seen       bool   // by this process: the content below is known. It is never written or told
 	sum        [32]byte
+	info       os.FileInfo
 	renewed    time.Time
 }
 
 var signInPlaces = struct {
 	mu    sync.Mutex
 	known map[string]SignInPlace // as this process first saw them, or as they were when the last attempt began
-}{known: map[string]SignInPlace{}}
+	sums  map[[32]byte]bool      // all that a sign-in held while this process looked
+}{known: map[string]SignInPlace{}, sums: map[[32]byte]bool{}}
 
 // readSignIn reads what can be a sign-in: a regular file, not large.
 func readSignIn(file string) ([]byte, error) {
@@ -58,6 +61,9 @@ func signInPlace(path string, folder bool) (p SignInPlace, err error) {
 	}
 	data, err := readSignIn(p.Real)
 	p.sum = sha256.Sum256(data)
+	if err == nil {
+		p.info, err = os.Stat(p.Real)
+	}
 	if date, _, dated, dateErr := lastRenewal(p.Real, 0); err == nil && dateErr == nil && dated {
 		p.renewed = date
 	}
@@ -90,12 +96,18 @@ func WatchSignIns(sp M) (places []SignInPlace, away string) {
 				continue
 			}
 			noted[path] = true
+			if i == 1 {
+				NoteOriginal(path) // keeps it open, for originalLives
+			}
 			was, known := signInPlaces.known[path]
 			now, err := signInPlace(path, i == 0)
 			if known && (err != nil || now.Real != was.Real) {
 				away = path
 			} else if err == nil {
 				signInPlaces.known[path] = now
+				if i == 1 && now.info.Size() >= 20 { // "{}" is not known by its content
+					signInPlaces.sums[now.sum] = true
+				}
 				places = append(places, now)
 			}
 		}
@@ -114,13 +126,15 @@ func (p SignInPlace) Away(copied string) string {
 	case err != nil:
 		return p.Path + " is not there any more"
 	case p.Real != "" && now.Real != p.Real:
-		return p.Path + " now leads to " + now.Real
+		return p.Path + " now leads to another place"
 	case now.Number != p.Number:
 		return p.Path + " is another folder now"
 	case p.seen && now.sum != p.sum && !now.renewed.After(p.renewed):
 		return p.Path + " holds something else now"
-	case !p.seen && copied != "":
-		if data, err := readSignIn(copied); err != nil || sha256.Sum256(data) != now.sum {
+	case p.seen && p.info != nil && now.sum == p.sum && !os.SameFile(now.info, p.info) && originalLives(p.info): // what lay beside it can have gone with it
+		return p.Path + " is a copy of the file that was there, and that one is somewhere else now"
+	case !p.seen && copied != "": // without that copy (a restart can empty its folder) only a missing file tells something
+		if data, err := readSignIn(copied); !errors.Is(err, fs.ErrNotExist) && (err != nil || sha256.Sum256(data) != now.sum) {
 			return p.Path + " is not the same as ajx's copy of it, so one of the two was changed"
 		}
 	}
@@ -170,18 +184,22 @@ func PlacesFrom(record any) (places []SignInPlace) {
 	return places
 }
 
-// RemoveCopies removes from dir every file with the content of a sign-in that is
-// in its place now, or that it had when places were noted. It names those in
-// removed. It follows no link, and never removes the sign-in in its place.
-func RemoveCopies(dir string, places []SignInPlace) (removed []string, err error) {
-	sums, sizes, own := map[[32]byte]bool{}, map[int64]bool{}, map[string]bool{}
+// RemoveCopies removes from dir every file with the content of one of files, or
+// that a sign-in had while this process looked. It names those in removed. It
+// follows no link, and never removes the sign-in in its place.
+func RemoveCopies(dir string, places []SignInPlace, files ...string) (removed []string, err error) {
+	signInPlaces.mu.Lock()
+	sums := maps.Clone(signInPlaces.sums)
+	signInPlaces.mu.Unlock()
+	own := map[string]bool{}
 	for _, p := range places {
-		own[p.Real], own[RealPath(p.Path)] = true, true
-		if data, readErr := readSignIn(p.Path); p.Number == "" && readErr == nil && len(data) >= 20 { // "{}" is not known by its content
-			sums[sha256.Sum256(data)], sizes[int64(len(data))] = true, true
-			if p.seen {
-				sums[p.sum] = true
-			}
+		if own[p.Real], own[RealPath(p.Path)] = true, true; p.Number == "" {
+			files = append(files, p.Path)
+		}
+	}
+	for _, file := range files {
+		if data, readErr := readSignIn(file); readErr == nil && len(data) >= 20 {
+			sums[sha256.Sum256(data)] = true
 		}
 	}
 	if len(sums) == 0 {
@@ -191,7 +209,7 @@ func RemoveCopies(dir string, places []SignInPlace) (removed []string, err error
 		if walkErr != nil || !d.Type().IsRegular() {
 			return nil
 		}
-		if info, infoErr := d.Info(); infoErr != nil || info.Size() < 20 || info.Size() > 1<<20 || !sizes[info.Size()] && len(sums) == len(sizes) {
+		if info, infoErr := d.Info(); infoErr != nil || info.Size() < 20 || info.Size() > 1<<20 {
 			return nil
 		}
 		data, readErr := readSignIn(path)
