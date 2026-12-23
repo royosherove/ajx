@@ -1254,33 +1254,60 @@ func serveRecordedProcess(socket, token string, argv []string, follow bool) {
 			// Something could not be ended: stay reachable, so the next run can try again.
 		}
 	}
-	if line != nil {
-		go func() {
-			for in := json.NewDecoder(line); ; {
-				var req map[string]string
-				if in.Decode(&req) != nil {
-					return // that ajx is gone
-				}
-				answer(req, line)
+	serve := func(ln net.Listener) {
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
 			}
-		}()
-	}
-	for ln != nil {
-		c, err := ln.Accept()
-		if err != nil {
-			break
+			_ = c.SetReadDeadline(time.Now().Add(2 * time.Second))
+			var req map[string]string
+			if json.NewDecoder(c).Decode(&req) != nil {
+				req = nil
+			}
+			answer(req, c)
+			c.Close()
 		}
-		_ = c.SetReadDeadline(time.Now().Add(2 * time.Second))
+	}
+	if line == nil {
+		serve(ln)
+		return
+	}
+	if ln != nil {
+		go serve(ln)
+	}
+	for in := json.NewDecoder(line); ; {
 		var req map[string]string
-		if json.NewDecoder(c).Decode(&req) != nil {
-			req = nil
+		if in.Decode(&req) != nil {
+			break // that ajx is gone
 		}
-		answer(req, c)
-		c.Close()
+		answer(req, line)
 	}
-	if line != nil {
-		select {} // no socket: only the line leads here
+	// From now on the socket is the only way here: put it back when the worker removed it.
+	for ; ; time.Sleep(500 * time.Millisecond) {
+		if _, err := os.Lstat(socket); errors.Is(err, os.ErrNotExist) && ownFolder(control) {
+			if again, err := net.Listen("unix", socket); err == nil {
+				if ln != nil {
+					ln.(*net.UnixListener).SetUnlinkOnClose(false)
+					ln.Close()
+				}
+				ln = again
+				go serve(ln)
+			}
+		}
 	}
+}
+
+// ownFolder makes the folder at path, or finds it there, as this user's own.
+func ownFolder(path string) bool {
+	_ = os.MkdirAll(filepath.Dir(path), 0o700)
+	_ = os.Mkdir(path, 0o700)
+	info, err := os.Lstat(path)
+	if err != nil || !info.IsDir() || info.Mode().Perm() != 0o700 {
+		return false
+	}
+	st, ok := info.Sys().(*syscall.Stat_t)
+	return ok && int(st.Uid) == os.Geteuid()
 }
 
 // controlFolder makes the owner's private folder in the temporary folder, or in

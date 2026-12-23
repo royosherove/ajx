@@ -130,6 +130,13 @@ def _clip(text, limit):
     return text if len(text) <= limit else text[:limit - 1] + "\u2026"
 
 
+def _ends(text, limit):
+    """_clip for what an agent said: how it ends counts most, so the cut is in the middle."""
+    text = "" if text is None else str(text)
+    head = limit // 3
+    return text if len(text) <= limit else f"{text[:head]} [\u2026] {text[head + 5 - limit:]}"
+
+
 def _short(path):
     text = str(path)
     try:
@@ -1045,7 +1052,7 @@ def _execution_uncached(spec, d, st):
     if timed_out:
         error = "it reached the time limit"
     elif code not in (None, 0) and not ex.get("interrupted"):
-        candidates = [((tel or {}).get("final_text") or "").strip()]
+        candidates = [_ends(" ".join(((tel or {}).get("final_text") or "").split()), 300)]
         candidates += [str(i.get("text") or "").strip() for i in reversed(feed) if i.get("kind") == "text"][:1]
         stderr = d / "execute.stderr.txt"
         if stderr.is_file():
@@ -1322,7 +1329,7 @@ def _run_view(spec, out, rid, planned, feed_limit):
         "review_status": run_json.get("review_status"),
         "outputs": outputs, "outputs_truncated": truncated,
         "journey": _journey_view(d, st) if feed_limit > 0 else None,
-        "declared": _clip(run_json.get("task_outcome_declared"), 400) or None,
+        "declared": _ends(run_json.get("task_outcome_declared"), 400) or None,
         "journey_provenance": st.get("journey_provenance"),
         "feed": feed, "feed_note": note,
         "links": {key: f"runs/{rid}/{name}" for key, name in (

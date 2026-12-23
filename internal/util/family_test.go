@@ -417,6 +417,31 @@ func TestWorkersStartWithoutATempFolder(t *testing.T) {
 	}
 }
 
+// The ajx that has the line is gone (`kill -9`, `--stages prepare,execute`) and
+// the worker removed the folder of the socket: a later ajx reaches the owner all the same.
+func TestTheSocketComesBackForALaterAjx(t *testing.T) {
+	root, record, opts := recordedFixture(t)
+	shared := filepath.Join(root, "tmp")
+	if err := os.Mkdir(shared, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("TMPDIR", shared)
+	if _, err := RunStreaming(WithProcessRecord(context.Background(), record), []string{"/bin/sh", "-c", "sleep 600 & rm -rf " + shared},
+		root, filepath.Join(root, "out"), filepath.Join(root, "err"), time.Minute, opts); err != nil {
+		t.Fatal(err)
+	}
+	rec, _ := readLaunch(record)
+	lineTo(rec).conn.Close()
+	workerLines.Delete(rec.Socket)
+	launches.Delete(record)
+	if err := StopRecordedProcess(record); err != nil {
+		t.Fatal(err)
+	}
+	if want := runtime.GOOS == "linux"; RecordedFamilyEnded(record) != want {
+		t.Fatalf("proof %v, want %v", !want, want)
+	}
+}
+
 func TestAProcessIsKnownByItsStart(t *testing.T) {
 	child := exec.Command("/bin/sleep", "600")
 	if err := child.Start(); err != nil {

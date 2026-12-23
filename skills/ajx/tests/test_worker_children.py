@@ -142,6 +142,20 @@ class FamilyTest(unittest.TestCase):
                     self.assertEqual((result["exit_code"], shared.exists()), (7, False))
                     self.assertEqual(worker_owner.stop_recorded(record), LINUX)
 
+    def test_the_socket_comes_back_for_a_later_ajx(self):
+        # The ajx that has the line is gone (kill -9, --stages prepare,execute); the worker removed the socket's folder.
+        shared, record = self.tmp / "shared", self.tmp / "later.json"
+        shared.mkdir()
+        self.records.append(record)
+        with mock.patch.object(tempfile, "tempdir", str(shared)):
+            run_streaming(["/bin/sh", "-c", f'sleep 600 & rm -rf "{shared}"'], self.tmp, self.tmp / "o", self.tmp / "e",
+                          timeout=60, grace=0.2, record=record, reap_after_exit=False)
+        own = worker_owner._OWNERS.pop(read_json(record)["socket"])
+        self.addCleanup(own.process.wait)
+        own.close()
+        worker_owner._LAUNCHES.pop(str(record))
+        self.assertEqual(worker_owner.stop_recorded(record), LINUX)
+
     def test_an_owner_whose_folder_went_before_it_listened_still_works(self):
         real = subprocess.Popen
 

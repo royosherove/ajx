@@ -2128,3 +2128,31 @@ func (d *demo) terminalRun(trial string) (string, *exec.Cmd) {
 	_ = writePrivate(filepath.Join(out, ".lock"), M{"pid": sleeper.Process.Pid, "host": hostname(), "at": util.Now()})
 	return out, sleeper
 }
+
+func TestEndsShowsHowTheTextEnds(t *testing.T) {
+	const end = "NOT DONE: the deploy step failed"
+	got := ends("Begin "+strings.Repeat("é ", 500)+end, 400)
+	if !strings.HasPrefix(got, "Begin ") || !strings.HasSuffix(got, end) || !strings.Contains(got, " […] ") || util.RuneLen(got) != 400 {
+		t.Fatalf("%q", got)
+	}
+}
+
+func TestTheConsoleShowsHowTheWorkersTextEnds(t *testing.T) {
+	const end = "NOT DONE: the deploy step failed"
+	d := newDemo(t, "0")
+	rd := filepath.Join(d.out(), "runs", "demo-r1")
+	text := "Begin " + strings.Repeat("step ", 500) + end
+	writeJSONFile(t, filepath.Join(rd, "telemetry.execute.json"), M{"events": []any{}, "final_text": text})
+	writeJSONFile(t, filepath.Join(rd, "run.json"), M{"task_outcome_declared": text})
+	writeJSONFile(t, filepath.Join(rd, "state.json"), M{"stages": M{"execute": M{"status": "done"}}, "execute": M{"exit_code": int64(1)}})
+	snap, err := Snapshot(d.trial, SnapshotOpts{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if said := util.S(util.Maps(snap["runs"])[0]["declared"]); !strings.HasSuffix(said, end) || util.RuneLen(said) != 400 {
+		t.Errorf("declared: %q", said)
+	}
+	if why := util.S(executionUncached(nil, rd, M{"execute": M{"exit_code": int64(1)}})["error"]); !strings.HasSuffix(why, end) || util.RuneLen(why) != 300 {
+		t.Errorf("error: %q", why)
+	}
+}

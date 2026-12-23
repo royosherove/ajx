@@ -582,6 +582,27 @@ def _drained(fd):
     return True
 
 
+def _listen(path):
+    server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    try:
+        server.bind(path)
+        server.listen(8)
+        return server
+    except OSError:
+        server.close()
+        return None
+
+
+def _own_folder(path):
+    """Make the folder, or find it there, as this user's own."""
+    try:
+        os.makedirs(path, 0o700, exist_ok=True)
+        info = os.lstat(path)
+    except OSError:
+        return False
+    return stat.S_ISDIR(info.st_mode) and stat.S_IMODE(info.st_mode) == 0o700 and info.st_uid == os.geteuid()
+
+
 def _serve(spec, line, lines, hand):
     """`line` leads to the ajx that started this owner, `lines` reads it; the socket is for a later one.
     The worker may empty or fill the temporary folder, so nothing that ajx needs goes through a file."""
@@ -604,16 +625,10 @@ def _serve(spec, line, lines, hand):
         if signal.getsignal(signum) is not signal.SIG_IGN or signum == signal.SIGCHLD:
             signal.signal(signum, lambda *_: None)
     family = _Family()
-    server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-    try:
-        server.bind(spec["socket"])
-        server.listen(8)
-    except OSError:  # a worker beside this one removed the folder: only the line leads here then
-        server.close()
-        server = None
+    server = _listen(spec["socket"])  # None: a worker beside this one removed the folder; the line leads here
     line.sendall(json.dumps({"pid": family.me}).encode() + b"\n")
     started_at, proc, result, began = None, None, None, time.monotonic()
-    parent, next_check = os.getppid(), 0.0
+    parent, next_check, next_look = os.getppid(), 0.0, 0.0
 
     def close_books():
         last = {"descendants": "none" if family.whole else "unproven", "left": family.running,
@@ -659,6 +674,14 @@ def _serve(spec, line, lines, hand):
             if family.empty() and (family.whole or not family.pipes):  # ajx is gone and so is everything it could ask for
                 close_books()
                 return
+        if line is None and time.monotonic() > next_look:
+            next_look = time.monotonic() + 0.5
+            # From now on the socket is the only way here: put it back when the worker removed it.
+            if not os.path.lexists(spec["socket"]) and _own_folder(control) and (again := _listen(spec["socket"])):
+                if server:
+                    server.close()
+                server = again
+                continue
         if line in ready:
             client, reader = line, lines
         elif server and server in ready:
