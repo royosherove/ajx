@@ -406,6 +406,8 @@ func runDoctorCase(c doctorCase, which, dir string) (result, error) {
 	if i := strings.Index(text, "\n"); i >= 0 {
 		text = text[i+1:]
 	}
+	// Python lists a runner's settings as written, Go by name.
+	text = strings.ReplaceAll(text, "{'type': 'wrapper', 'prefix': ['env']}", "{'prefix': ['env'], 'type': 'wrapper'}")
 	return result{code, strings.ReplaceAll(text, dir, "<dir>"), errb.String()}, nil
 }
 
