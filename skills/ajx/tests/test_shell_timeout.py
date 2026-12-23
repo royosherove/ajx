@@ -80,10 +80,19 @@ class ShellTimeoutCase(unittest.TestCase):
         path.chmod(0o755)
         return path
 
+    def _run_to_the_limit(self, command):
+        """The time limit has to come while the child runs. One that came before the child started says
+        nothing (the first `make` on a Mac takes seconds), so the command then gets a longer one."""
+        for limit in (2, 10, 60):
+            res = run_shell(command, self.tmp, timeout=limit)
+            if not res["timed_out"] or self.pidfile.exists() and self.pidfile.read_text().strip():
+                break
+        return res
+
 
 class TimeLimitLeavesNothing(ShellTimeoutCase):
     def _timed_out_and_gone(self, command):
-        res = run_shell(command, self.tmp, timeout=2)
+        res = self._run_to_the_limit(command)
         self.assertTrue(res["timed_out"], res)
         self.assertIsNone(res["exit_code"], res)
         pid = self._child_pid()
@@ -176,7 +185,7 @@ class AnswersStay(ShellTimeoutCase):
         self.assertEqual((res["timed_out"], res["stdout"]), (True, "a\ufffdb\r\nc"))
 
     def test_a_shell_that_closed_its_output_still_has_a_time_limit(self):
-        res = run_shell(f"exec >&- 2>&-; {self.child}", self.tmp, timeout=2)
+        res = self._run_to_the_limit(f"exec >&- 2>&-; {self.child}")
         self.assertEqual((res["exit_code"], res["timed_out"]), (None, True))
         self.assertTrue(_gone(self._child_pid()))
 
