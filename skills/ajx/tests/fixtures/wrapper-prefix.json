@@ -221,6 +221,19 @@
     {"prefix": ["env", "A=b", "bash", "-lic", "exec \"$@\"", "sh"], "env": "yes", "by": "env", "here": true, "packed": false},
     {"prefix": ["bash", "-c", "docker compose up -d && exec \"$@\"", "sh"], "env": "yes", "by": "bash", "here": true, "packed": false},
     {"prefix": ["env", "-uEditor", "A=b"], "env": "yes", "by": "env", "here": true, "packed": false},
-    {"prefix": ["apptainer", "exec", "--containall", "img"], "env": "no", "by": "apptainer", "here": false, "packed": false}
+    {"prefix": ["apptainer", "exec", "--containall", "img"], "env": "no", "by": "apptainer", "here": false, "packed": false},
+    {"prefix": ["sh", "-c", "cd /x && exec \"$@\"", "sh", "sudo", "-u", "w"], "env": "no", "by": "sudo", "here": false, "packed": false},
+    {"prefix": ["sh", "-c", "exec \"$@\"", "sh", "mytool"], "env": "", "by": "sh", "here": false, "packed": false},
+    {"prefix": ["bash", "-c", "a=( \"$@\" ); sudo -u w \"${a[@]}\"", "sh"], "env": "", "by": "bash", "here": false, "packed": false},
+    {"prefix": ["bash", "-c", "a=(\n\"$@\"\n); sudo -u w \"${a[@]}\"", "sh"], "env": "", "by": "bash", "here": false, "packed": false},
+    {"prefix": ["bash", "-c", "cmd=\"exec $*\"; sudo sh -c \"$cmd\"", "sh"], "env": "", "by": "bash", "here": false, "packed": false},
+    {"prefix": ["bash", "-c", "if true; then a=(\"$@\"); fi; sudo \"${a[@]}\"", "sh"], "env": "", "by": "bash", "here": false, "packed": false},
+    {"prefix": ["bash", "-c", "echo \"+ $*\" >&2; exec \"$@\"", "sh"], "env": "yes", "by": "bash", "here": true, "packed": false},
+    {"prefix": ["bash", "-c", "\"$@\" 2>&1 | tee /path/log", "sh"], "env": "yes", "by": "bash", "here": true, "packed": false},
+    {"prefix": ["bash", "-c", "exec \"$@\" </dev/null", "sh"], "env": "yes", "by": "bash", "here": true, "packed": false},
+    {"prefix": ["bash", "-c", "if ! \"$@\"; then exit 3; fi", "sh"], "env": "yes", "by": "bash", "here": true, "packed": false},
+    {"prefix": ["bash", "-c", "FOO=\"a b\" \"$@\" # not sudo $@", "sh"], "env": "yes", "by": "bash", "here": true, "packed": false},
+    {"prefix": ["bash", "-euo", "pipefail", "-c", "exec \"$@\"", "sh"], "env": "yes", "by": "bash", "here": true, "packed": false},
+    {"prefix": ["bash", "-c", "Xvfb :99 & DISPLAY=:99 exec \"$@\"", "sh"], "env": "yes", "by": "bash", "here": true, "packed": false}
   ]
 }

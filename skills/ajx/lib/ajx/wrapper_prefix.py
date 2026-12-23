@@ -66,8 +66,12 @@ STARTER_LONG_VALUE = {"--signal", "--kill-after", "--unset", "--chdir", "--adjus
 CLEARS_ENV = {"--ignore-environment", "--clearenv", "--cleanenv", "--containall"}
 _ENV_CLEARS = re.compile("-(?:[v0]*i.*)?")
 _HERE_DOCUMENT = re.compile("(?:^|[^<])<<-?[ \\t]*[\"'\\\\]?([^ \\t\"'\\\\<>|;&()]+)")
-_SAVES_ARGUMENTS = re.compile(r"""[ \t\n\r\f]*\w+\+?=\(?["']?\$\{?[@*]""", re.A)
-_OPENS_STEP = re.compile(r"[ \t\n\r\f]*(?:\w+[ \t\n\r\f]*\(\)[ \t\n\r\f]*\{|\{|(?:if|while|until|!)[ \t\n\r\f])", re.A)
+_ARRAY_OR_SAVED = re.compile(r"""(?:^|[ \t\n\r\f])\w+\+?=(?:\(|"[^"]*\$\{?[@*]|\$\{?[@*])""", re.A)
+_MASKED_VALUE = re.compile("=(?:\"_*\"|'_*')")
+_REDIRECTION = re.compile(r"[0-9]*[<>]+&?[ \t\n\r\f]*[^ \t\n\r\f;]*")
+_OPENS_STEP = re.compile(r"[ \t\n\r\f]*(?:\{|(?:if|while|until|!)[ \t\n\r\f])")
+# in a script that has a function or sets "$@" itself, "$@" can be something else than the worker's command
+_OTHER_ARGUMENTS = re.compile(r"\w[ \t\n\r\f]*\([ \t\n\r\f]*\)|\bfunction[ \t\n\r\f]|\bset[ \t\n\r\f]+-", re.A)
 _OPTION_LIKE = re.compile(r"-|\d|[A-Za-z_]\w*=", re.A)
 _KEEPS_ENV = re.compile("-[A-Za-z]*E|--preserve-env|--scope")
 # sudo's options: `-i`, `-Hiu x`; and those that take the next word as their value
@@ -269,15 +273,13 @@ def _plain_steps(text, mask):
     while i < len(text):
         c = text[i]
         if c == "\\" and inside != "'" and i + 1 < len(text):
-            out.append(text[i:i + 2])
+            out.append("__" if mask else text[i:i + 2])
             i += 2
             continue
         if inside:
             if c == inside:
                 inside = ""
-            elif c in "&|;\n":
-                c = " "
-            elif mask and (inside == "'" or c.isascii() and (c.isalnum() or c == "_")):
+            elif mask and (inside == "'" or c not in "$@*{}()"):
                 c = "_" * len(os.fsencode(c))
         elif c in "'\"":
             inside = c
@@ -290,6 +292,24 @@ def _plain_steps(text, mask):
         out.append(c)
         i += 1
     return "".join(out)
+
+
+def _without_substitutions(text):
+    """text without any `$(...)`, also one in another."""
+    while len(shorter := _plain(text)) < len(text):
+        text = shorter
+    return text
+
+
+def _masked_steps(text):
+    """The steps of a script as _plain_steps masks them; what a pipe joins is two steps."""
+    text = _plain_steps(text.replace("\\\n", " "), False)
+    steps = re.split(r"&&|[;\n]", _plain_steps(_without_substitutions(text), True).replace("|", ";"))
+    for i, step in enumerate(steps):
+        while found := _OPENS_STEP.match(step):
+            step = step[found.end():]
+        steps[i] = _MASKED_VALUE.sub("=x", step)
+    return steps
 
 
 def _without_here_documents(text):
@@ -438,13 +458,9 @@ class Prefix:
             if not first.startswith("#!") or "sh" not in first:
                 continue
             text = _plain_steps(_without_here_documents(text), False)
-            if _QUOTES_ITSELF.search(text):
+            if _QUOTES_ITSELF.search(text) or _OTHER_ARGUMENTS.search(_without_substitutions(text)):
                 continue
-            while len(shorter := _plain(text)) < len(text):
-                text = shorter
-            for step in _split(_plain_steps(text, True)):
-                while found := _OPENS_STEP.match(step):
-                    step = step[found.end():]
+            for step in _masked_steps(text):
                 if not _ALL_ARGUMENTS.search(step) or "$(" in step:
                     continue
                 words, to_shell = _command(_words(step)), _ARGS_TO_SHELL.search(step)
@@ -466,11 +482,17 @@ class Prefix:
             return ("no", found, False) if found else ("", self.program, False)
         words = self.items
         if self.script is not None:   # the steps of the script that start the worker
-            steps = [step for step in _split(self.items[self.script]) if _ALL_ARGUMENTS.search(step)]
+            steps = _masked_steps(self.items[self.script])
             # `a=("$@"); sudo -u x "${a[@]}"`: ajx does not follow a variable
-            if not steps or any(map(_SAVES_ARGUMENTS.match, steps)):
+            if any(map(_ARRAY_OR_SAVED.search, steps)):
                 return "", self.program, False
-            words = self.items[:self.script] + [w for step in steps for w in _command(_words(step))]
+            starts = [own for step in steps if _ALL_ARGUMENTS.search(step)
+                      and (own := _command(_words(_REDIRECTION.sub(" ", step)))) and own[0] not in NAMES_ONLY]
+            if not starts:
+                return "", self.program, False
+            shell = next((i for i in range(self.script - 1, 0, -1) if _is_shell(self.items[i])), 0)
+            # behind the script: `sh -c '... "$@"' sh sudo -u x`
+            words = self.items[:shell] + [w for own in starts for w in own] + self.items[self.script + 2:]
         here, boxed, starter = True, False, ""   # behind a sandbox the rest can be its paths; starter: whose options we read
         for i, word in enumerate(words):
             name = _name(word)
@@ -532,7 +554,9 @@ class Prefix:
                 "that program gets the worker's command, words of the task text can run as commands there")
         if self.script is not None:
             script = self.items[self.script]
-            known = '"$@"' in script and not rejoined
+            behind = self.items[self.script + 2:]
+            known = '"$@"' in script and not rejoined and (
+                not behind or (_name(behind[0]) in APART and not any(map(_shell, behind))))
         else:
             known = _name(self.items[0]) in APART and not any(map(_shell, self.items))
         return "" if known else (

@@ -67,13 +67,16 @@ var (
 	sudoValueFlag = regexp.MustCompile(`^(?:-[^-ugpCDhRrtTU]*[ugpCDhRrtTU]|--(?:user|group|chdir|chroot|close-from|` +
 		`command-timeout|host|prompt|role|type|other-user))$`)
 	// a script that hands "$@" on to a shell, and signs that it quotes them itself
-	allArguments   = regexp.MustCompile(`\$\{?[@*]`)
-	quotesItself   = regexp.MustCompile(`(?i)%q|@Q|\(q|:q|\bsed\b|quote|escape`)
-	argsToShell    = regexp.MustCompile(`\s-[A-Za-z]*c\s+(?:"[^"]*)?\$\{?[@*]`)
-	hereDocument   = regexp.MustCompile("(?:^|[^<])<<-?[ \\t]*[\"'\\\\]?([^ \\t\"'\\\\<>|;&()]+)")
-	savesArguments = regexp.MustCompile(`^\s*\w+\+?=\(?["']?\$\{?[@*]`)
-	opensStep      = regexp.MustCompile(`^\s*(?:\w+\s*\(\)\s*\{|\{|if\s|while\s|until\s|!\s)`)
-	letters        = regexp.MustCompile(`\w`)
+	allArguments = regexp.MustCompile(`\$\{?[@*]`)
+	quotesItself = regexp.MustCompile(`(?i)%q|@Q|\(q|:q|\bsed\b|quote|escape`)
+	argsToShell  = regexp.MustCompile(`\s-[A-Za-z]*c\s+(?:"[^"]*)?\$\{?[@*]`)
+	hereDocument = regexp.MustCompile("(?:^|[^<])<<-?[ \\t]*[\"'\\\\]?([^ \\t\"'\\\\<>|;&()]+)")
+	arrayOrSaved = regexp.MustCompile(`(?:^|\s)\w+\+?=(?:\(|"[^"]*\$\{?[@*]|\$\{?[@*])`)
+	maskedValue  = regexp.MustCompile(`=(?:"_*"|'_*')`)
+	redirection  = regexp.MustCompile(`\d*[<>]+&?\s*[^\s;]*`)
+	opensStep    = regexp.MustCompile(`^\s*(?:\{|if\s|while\s|until\s|!\s)`)
+	// in a script that has a function or sets "$@" itself, "$@" can be something else than the worker's command
+	otherArguments = regexp.MustCompile(`\w\s*\(\s*\)|\bfunction\s|\bset\s+-`)
 	continued      = regexp.MustCompile(`\\\n`)
 	notPlain       = regexp.MustCompile(`[^A-Za-z0-9_]`)
 
@@ -631,15 +634,17 @@ func plainSteps(text string, mask bool) string {
 		c := text[i]
 		switch {
 		case c == '\\' && inside != '\'' && i+1 < len(text):
-			out.WriteString(text[i : i+2])
+			if mask {
+				out.WriteString("__")
+			} else {
+				out.WriteString(text[i : i+2])
+			}
 			i++
 			continue
 		case inside != 0:
 			if c == inside {
 				inside = 0
-			} else if strings.IndexByte("&|;\n", c) >= 0 {
-				c = ' '
-			} else if mask && (letters.Match([]byte{c}) || inside == '\'') {
+			} else if mask && (inside == '\'' || strings.IndexByte("$@*{}()", c) < 0) {
 				c = '_'
 			}
 		case c == '\'' || c == '"':
@@ -655,6 +660,28 @@ func plainSteps(text string, mask bool) string {
 		out.WriteByte(c)
 	}
 	return out.String()
+}
+
+// withoutSubstitutions is text without any `$(...)`, also one in another.
+func withoutSubstitutions(text string) string {
+	for shorter := plainText(text); len(shorter) < len(text); shorter = plainText(text) {
+		text = shorter
+	}
+	return text
+}
+
+// maskedSteps is the steps of a script as plainSteps masks them; what a pipe
+// joins is two steps.
+func maskedSteps(text string) []string {
+	text = plainSteps(continued.ReplaceAllString(text, " "), false)
+	steps := shellSteps.Split(strings.ReplaceAll(plainSteps(withoutSubstitutions(text), true), "|", ";"), -1)
+	for i, step := range steps {
+		for cut := opensStep.FindString(step); cut != ""; cut = opensStep.FindString(step) {
+			step = step[len(cut):]
+		}
+		steps[i] = maskedValue.ReplaceAllString(step, "=x")
+	}
+	return steps
 }
 
 // withoutHereDocuments drops the text between `<<EOF` and `EOF`.
@@ -702,16 +729,10 @@ func (p *WrapperPrefix) scriptJoins() string {
 		if err != nil || !strings.HasPrefix(first, "#!") || !strings.Contains(first, "sh") {
 			continue
 		}
-		if text = plainSteps(withoutHereDocuments(text), false); quotesItself.MatchString(text) {
+		if text = plainSteps(withoutHereDocuments(text), false); quotesItself.MatchString(text) || otherArguments.MatchString(withoutSubstitutions(text)) {
 			continue
 		}
-		for shorter := plainText(text); len(shorter) < len(text); shorter = plainText(text) {
-			text = shorter
-		}
-		for _, step := range splitSteps(plainSteps(text, true)) {
-			for cut := opensStep.FindString(step); cut != ""; cut = opensStep.FindString(step) {
-				step = step[len(cut):]
-			}
+		for _, step := range maskedSteps(text) {
 			if !allArguments.MatchString(step) || strings.Contains(step, "$(") {
 				continue
 			}
@@ -746,15 +767,23 @@ func (p *WrapperPrefix) Reach() (env, by string, here bool) {
 	}
 	words := p.items
 	if p.script >= 0 { // the steps of the script that start the worker
-		words = append([]string{}, p.items[:p.script]...)
+		shell := p.script - 1
+		for shell > 0 && !isShell(p.items[shell]) {
+			shell--
+		}
+		words = append([]string{}, p.items[:shell]...)
 		found := false
-		for _, step := range splitSteps(p.items[p.script]) {
-			if savesArguments.MatchString(step) { // `a=("$@"); sudo -u x "${a[@]}"`: ajx does not follow a variable
+		for _, step := range maskedSteps(p.items[p.script]) {
+			if arrayOrSaved.MatchString(step) { // `a=("$@"); sudo -u x "${a[@]}"`: ajx does not follow a variable
 				return "", p.program, false
 			}
-			if allArguments.MatchString(step) {
-				words, found = append(words, commandWords(shellWords(step))...), true
+			own := commandWords(shellWords(redirection.ReplaceAllString(step, " ")))
+			if allArguments.MatchString(step) && len(own) > 0 && !namesOnly[own[0]] {
+				words, found = append(words, own...), true
 			}
+		}
+		if len(p.items) > p.script+2 { // `sh -c '... "$@"' sh sudo -u x`
+			words = append(words, p.items[p.script+2:]...)
 		}
 		if !found {
 			return "", p.program, false
@@ -863,7 +892,8 @@ func (p *WrapperPrefix) Warning() string {
 	known := keepsApart[programName(p.items[0])] && !namesShell(p.items...)
 	if p.script >= 0 {
 		script := p.items[p.script]
-		known = strings.Contains(script, `"$@"`) && !rejoined
+		known = strings.Contains(script, `"$@"`) && !rejoined &&
+			(len(p.items) < p.script+3 || keepsApart[programName(p.items[p.script+2])] && !namesShell(p.items[p.script+2:]...))
 	}
 	if known {
 		return ""
