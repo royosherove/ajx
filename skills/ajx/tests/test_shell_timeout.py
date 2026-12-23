@@ -280,7 +280,8 @@ class OnlyItsOwnGroup(ShellTimeoutCase):
         real = time.sleep  # run_shell first sleeps after it collected this command
 
         def nap(seconds):
-            util.request_stop()
+            if threading.current_thread() is thread:  # one that an earlier test left behind may sleep too
+                util.request_stop()
             real(seconds)
 
         sent, ask = [], os.killpg  # signal 0 only asks whether the group is there

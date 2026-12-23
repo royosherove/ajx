@@ -474,7 +474,7 @@ class FamilyTest(unittest.TestCase):
                 raise KeyboardInterrupt
             real(seconds)
 
-        with mock.patch.object(worker_owner.time, "sleep", cut):
+        with _guard.own_sleep(cut):
             with self.assertRaises(KeyboardInterrupt):
                 worker_owner.stop_recorded(record)
             self.assertEqual(worker_owner.stop_recorded(record), LINUX)
