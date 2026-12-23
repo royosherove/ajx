@@ -97,6 +97,12 @@ permissions = { filesystem = "isolated", root = "forbid", package_install = "use
 limits = { cpus = 1, memory_mb = 1024, pids = 256, tmpfs_mb = 64, lifetime_seconds = 3600 }
 ```
 
+`lifetime_seconds` counts from the preparation, for everything: the worker, the
+checks inside, the cleanup and the narration. Give it more than `timeout_seconds` plus
+`narrate_timeout_seconds`; `ajx validate` warns when it is less, and `ajx init` writes
+a fitting number. A check that the end of the container cut is recorded as "could not
+check", never as failed.
+
 Images must already exist on the local Linux Docker daemon. Mutable tags,
 implicit pulls, privileged containers, arbitrary Docker arguments and remote
 daemon endpoints are unsupported. `docker_host` can select an explicit local

@@ -1,6 +1,9 @@
 package builtin
 
 import (
+	"bufio"
+	"bytes"
+	"context"
 	"crypto/tls"
 	"errors"
 	"fmt"
@@ -152,6 +155,23 @@ func ShellCheck(check M, ctx *plugin.Ctx) (M, error) {
 	return out, nil
 }
 
+// fileLimit is how much of a file, in bytes, contains is looked for in. The
+// Python CLI has the same limit; docs/ARCHITECTURE.md names it.
+var fileLimit = int64(1_000_000_000)
+
+// stoppable ends at a stop: a long file must not hold ajx.
+type stoppable struct {
+	ctx context.Context
+	r   io.Reader
+}
+
+func (s stoppable) Read(p []byte) (int, error) {
+	if s.ctx.Err() != nil {
+		return 0, io.EOF
+	}
+	return s.r.Read(p)
+}
+
 // FileExistsCheck: path = "<glob relative to workspace>"; min_count
 // (default 1); contains = "<regex>" (optional). Every component beneath the
 // workspace is opened without following worker-created links.
@@ -176,12 +196,15 @@ func FileExistsCheck(check M, ctx *plugin.Ctx) (M, error) {
 		}
 		regex = re
 	}
-	var hits []string
+	var hits, long []string
 	if info, err := os.Lstat(workspace); err == nil && info.IsDir() {
 		if root, err := os.OpenRoot(workspace); err == nil {
 			for _, rel := range globRelative(workspace, pattern) {
-				if fileMatches(root, rel, regex) {
+				hit, cut := fileMatches(ctx, root, rel, regex)
+				if hit {
 					hits = append(hits, rel)
+				} else if cut {
+					long = append(long, rel)
 				}
 			}
 			root.Close()
@@ -191,50 +214,62 @@ func FileExistsCheck(check M, ctx *plugin.Ctx) (M, error) {
 	if len(shown) > 20 {
 		shown = shown[:20]
 	}
-	return M{"passed": len(hits) >= minCount, "detail": fmt.Sprintf("%d match(es): %s", len(hits), newScope().repr(anyList(shown))),
+	detail := fmt.Sprintf("%d match(es): %s", len(hits), newScope().repr(anyList(shown)))
+	if len(long) > 0 && len(hits) < minCount {
+		detail += fmt.Sprintf("; only the first %d MB were looked at of %s", fileLimit/1_000_000, newScope().repr(anyList(long[:min(len(long), 5)])))
+	}
+	return M{"passed": len(hits) >= minCount, "detail": detail,
 		"started_at": started, "stopped_at": util.Now()}, nil
 }
 
 // fileMatches opens rel beneath root refusing symlinks at every component and
-// anything but a regular file, then searches its text.
-func fileMatches(root *os.Root, rel string, regex *regexp.Regexp) bool {
+// anything but a regular file, then searches its text. cut: no match, and the
+// file is longer than what was looked at.
+func fileMatches(ctx *plugin.Ctx, root *os.Root, rel string, regex *regexp.Regexp) (hit, cut bool) {
 	parts := strings.Split(rel, "/")
 	if len(parts) == 0 {
-		return false
+		return false, false
 	}
 	for i := range parts {
 		if parts[i] == "" || parts[i] == "." || parts[i] == ".." {
-			return false
+			return false, false
 		}
 		info, err := root.Lstat(strings.Join(parts[:i+1], "/"))
 		if err != nil || info.Mode()&os.ModeSymlink != 0 {
-			return false
+			return false, false
 		}
 		if i < len(parts)-1 && !info.IsDir() {
-			return false
+			return false, false
 		}
 		if i == len(parts)-1 && !info.Mode().IsRegular() {
-			return false
+			return false, false
 		}
 	}
 	before, _ := root.Lstat(rel)
 	f, err := root.OpenFile(rel, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
 	if err != nil {
-		return false
+		return false, false
 	}
 	defer f.Close()
 	info, err := f.Stat()
 	if err != nil || !info.Mode().IsRegular() || before == nil || !os.SameFile(before, info) {
-		return false
+		return false, false
 	}
 	if regex == nil {
-		return true
+		return true, false
 	}
-	data, err := io.ReadAll(f)
-	if err != nil {
-		return false
+	text := &io.LimitedReader{R: stoppable{ctx.Context(), f}, N: fileLimit}
+	too, only := namesCR(regex)
+	if !only && matchText(regex, text) {
+		return true, false
 	}
-	return regex.MatchString(validUTF8(string(data)))
+	if too { // it may ask for the line ends themselves
+		if _, err := f.Seek(0, io.SeekStart); err == nil &&
+			regex.MatchReader(&outputRunes{r: bufio.NewReaderSize(io.LimitReader(stoppable{ctx.Context(), f}, fileLimit), 1<<16), begun: asksForMark(regex)}) {
+			return true, false
+		}
+	}
+	return false, info.Size() > fileLimit
 }
 
 // globRelative expands a pathlib-style glob beneath dir without following
@@ -412,8 +447,13 @@ func fnmatchRegexp(pat string) *regexp.Regexp {
 	return re
 }
 
+// bodyLimit is how much of an answer, in bytes, expect_body is looked for in.
+// The Python CLI has the same limit; docs/ARCHITECTURE.md names it.
+const bodyLimit = 10_000_000
+
 // HTTPCheck: url = "..."; expect_status (default 200); expect_body =
-// "<regex>" (optional). Explicit environments never use ambient proxies.
+// "<regex>" (optional), looked for in the answer whatever its status is.
+// Explicit environments never use ambient proxies.
 func HTTPCheck(check M, ctx *plugin.Ctx) (M, error) {
 	started := util.Now()
 	isolated := ctx.EnvironmentProfile != nil
@@ -432,6 +472,7 @@ func HTTPCheck(check M, ctx *plugin.Ctx) (M, error) {
 		if len(via) >= 10 {
 			return errors.New("stopped after 10 redirects")
 		}
+		req.Header.Del("Referer") // it repeats the whole url, a value in it too
 		// A redirect to the same scheme, host and port keeps the url's sign-in; another one does not get it.
 		if from := via[len(via)-1].URL; req.URL.User == nil && req.URL.Scheme == from.Scheme && req.URL.Host == from.Host {
 			req.URL.User = from.User
@@ -455,17 +496,39 @@ func HTTPCheck(check M, ctx *plugin.Ctx) (M, error) {
 	}
 	defer resp.Body.Close()
 	status := resp.StatusCode
-	body := ""
-	if status < 400 { // urllib raises HTTPError (no body kept) from 400 up
-		data, _ := io.ReadAll(io.LimitReader(resp.Body, 65536))
-		body = validUTF8(string(data))
+	pattern, most := util.Str(check["expect_body"]), int64(65536)
+	if pattern != "" {
+		most = bodyLimit + 1
 	}
-	passed := status == checkInt(check, "expect_status", 200)
-	if pattern := util.Str(check["expect_body"]); passed && pattern != "" {
+	body, broke := io.ReadAll(io.LimitReader(resp.Body, most))
+	head := body[:min(len(body), 65536)]
+	passed, detail := status == checkInt(check, "expect_status", 200), fmt.Sprintf("status=%d", status)
+	if passed && pattern != "" {
 		re, err := regexp.Compile(pattern)
-		passed = err == nil && re.MatchString(body)
+		if err != nil {
+			return nil, fmt.Errorf("expect_body is not a valid regular expression: %v", err)
+		}
+		text := body[:min(len(body), bodyLimit)]
+		found := func(text []byte) bool {
+			return re.MatchReader(&outputRunes{r: bufio.NewReader(stoppable{ctx.Context(), bytes.NewReader(text)}), begun: asksForMark(re)})
+		}
+		// As in Python, "$" also stands before a last line end: many servers send one.
+		passed = found(text) || bytes.HasSuffix(text, []byte("\n")) && found(text[:len(text)-1])
+		switch {
+		case passed:
+		case len(body) > bodyLimit:
+			detail += fmt.Sprintf("; expect_body not found in the first %d MB; the answer is longer, and the rest was not looked at", bodyLimit/1_000_000)
+		case os.IsTimeout(broke):
+			detail += "; expect_body not found; the answer broke off: timed out"
+		case broke != nil && len(plugin.EnvRefs(written)) > 0: // its text can name the host (whyFailed)
+			detail += "; expect_body not found; the answer broke off"
+		case broke != nil:
+			detail += "; expect_body not found; the answer broke off: " + broke.Error()
+		default:
+			detail += "; expect_body not found"
+		}
 	}
-	return M{"passed": passed, "detail": fmt.Sprintf("status=%d", status), "stdout": util.Clip(util.Hide(body), 2000),
+	return M{"passed": passed, "detail": detail, "stdout": util.Clip(util.HideCut(validUTF8(string(head))), 2000),
 		"proxy_policy": proxyPolicy, "started_at": started, "stopped_at": util.Now()}, nil
 }
 

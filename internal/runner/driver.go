@@ -372,6 +372,11 @@ func (r *Run) Go(ctx context.Context, stages []string, keepWorkspace bool) (stat
 		if len(blocked) > 0 {
 			return r.State, &StageRefusalError{RunID: r.RunID, Stages: blocked}
 		}
+		if util.Contains(stages, "verify") {
+			if _, refusal := r.checkAgain(); refusal != "" {
+				return r.State, &StageRefusalError{RunID: r.RunID, Stages: []string{"verify"}, Reason: refusal}
+			}
+		}
 		if keepWorkspace { // archive is not done, so its mark stays
 			stages = without(stages, "archive")
 		}
@@ -439,6 +444,11 @@ func (r *Run) Go(ctx context.Context, stages []string, keepWorkspace bool) (stat
 		return len(stages) == 0 && (stage == "extract" && r.retold || (stage == "measure" || stage == "render") && r.remade)
 	}
 	for _, stage := range Stages {
+		if stage == "verify" && len(stages) == 0 && r.Status(stage) == "interrupted" {
+			_, refusal := r.checkAgain() // a plain rerun does not ask them again: say how to get a verdict
+			r.Log(fmt.Sprintf("[%s] %s", r.RunID, util.OrStr(refusal, "its checks were stopped before each had a verdict; "+
+				"to get one: `ajx run <trial> --runs "+r.RunID+" --stages verify,render`")))
+		}
 		if !util.Contains(wanted, stage) || r.skip(stage) && !stale(stage) {
 			continue
 		}
@@ -448,6 +458,12 @@ func (r *Run) Go(ctx context.Context, stages []string, keepWorkspace bool) (stat
 		if !r.ready(stage) {
 			r.Log(fmt.Sprintf("[%s] skip %s: prerequisites %s not reached", r.RunID, stage, pyTuple(Prereqs[stage])))
 			continue
+		}
+		if stage == "verify" {
+			if _, refusal := r.checkAgain(); refusal != "" { // the checks were cut or broke, and the cleanup ran since
+				r.Log(fmt.Sprintf("[%s] %s", r.RunID, refusal))
+				continue
+			}
 		}
 		var err error
 		if r.interrupted() {

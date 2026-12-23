@@ -116,6 +116,7 @@ import time
 import uuid
 from pathlib import Path, PurePosixPath
 
+from . import auth_lines
 from .base import Runner
 from .util import PIPE_BYTES, _Tail, check_stop, env_name_matches, noted_stops, now, stop_pressed
 from .worker_owner import collect
@@ -830,7 +831,7 @@ def _tail_noted(argv, cwd, timeout, env, watch, raise_noted):
               "started_at": started, "stopped_at": None}
     if not isinstance(timeout, (int, float)) or isinstance(timeout, bool) or not math.isfinite(timeout) or timeout <= 0:
         _fail("environment.timeout", "expected a finite positive number of seconds")
-    tails = [bytearray(), bytearray()]
+    tails, scans = [bytearray(), bytearray()], [auth_lines.AuthScan(), auth_lines.AuthScan()]
     try:
         proc = subprocess.Popen(argv, cwd=str(cwd), env=env, stdin=subprocess.DEVNULL,
                                 stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True)
@@ -838,20 +839,21 @@ def _tail_noted(argv, cwd, timeout, env, watch, raise_noted):
         result.update(stderr=f"Cannot start environment command ({type(exc).__name__})", stopped_at=now())
         return result
 
-    def read(stream, tail, limit, watch=None):
+    def read(stream, tail, scan, limit, watch=None):
         try:
             with stream:  # closed here, also when this outlives the call
                 while chunk := stream.read1(65536):
                     tail.extend(chunk)
                     del tail[:-limit]
+                    scan.feed(chunk)
                     if watch:
                         piece.take(chunk)
         except (OSError, ValueError):
             pass
 
     piece = _Tail(0, watch)  # for its account of how long `watch` keeps the command waiting
-    readers = [threading.Thread(target=read, args=(proc.stdout, tails[0], 8000, watch), daemon=True),
-               threading.Thread(target=read, args=(proc.stderr, tails[1], 4000), daemon=True)]
+    readers = [threading.Thread(target=read, args=(proc.stdout, tails[0], scans[0], 8000, watch), daemon=True),
+               threading.Thread(target=read, args=(proc.stderr, tails[1], scans[1], 4000), daemon=True)]
     for thread in readers:
         thread.start()
     left_of = piece.clock(timeout)
@@ -880,7 +882,7 @@ def _tail_noted(argv, cwd, timeout, env, watch, raise_noted):
                     raise_noted()  # the search can take long
     result.update(stdout=bytes(tails[0]).decode(errors="replace"),
                   stderr=bytes(tails[1]).decode(errors="replace"), stopped_at=now())
-    return result
+    return auth_lines.note(result, *scans)
 
 
 class EnvironmentRunner(Runner):
@@ -1691,6 +1693,24 @@ class EnvironmentRunner(Runner):
         if not self._preparing:
             self._confirmed_preparation(ctx, handle)
         return data
+
+    def ended(self, ctx):
+        """Why nothing can run in this attempt's container any more, "" when it still runs. A command that the
+        end of the container cut has no answer of its own."""
+        if self.backend != "container":
+            return ""
+        try:
+            handle = self._handle(ctx, cleanup=True)
+            for left in range(4, -1, -1):
+                data = self._find(handle, ctx)
+                if (data is None or (data.get("State") or {}).get("Running") is not True
+                        or time.time() >= handle["expires_at"]):
+                    return f"the container had ended (lifetime_seconds = {self.profile['limits']['lifetime_seconds']})"
+                if not left or time.time() < handle["expires_at"] - 2:
+                    return ""
+                time.sleep(0.2)  # its processes end a moment before Docker says so
+        except (EnvironmentError, ValueError) as exc:
+            return str(exc)
 
     def wrap(self, argv, ctx, env):
         argv = _arguments(argv, "environment.argv")

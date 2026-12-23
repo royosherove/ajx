@@ -112,7 +112,7 @@ func TestACopyNeverTakesWhatBelongsToTheFirstFolder(t *testing.T) {
 
 func TestChecksRunInThisFolderAfterACopyOrARename(t *testing.T) {
 	tmp, path := placeTrial(t, "")
-	goMatrix(t, path, archiveStages)
+	goMatrix(t, path, without(archiveStages, "verify")) // a check with a verdict is not asked again after the cleanup
 	copyFolder(t, filepath.Join(tmp, "first"), filepath.Join(tmp, "second"))
 	if err := os.Rename(filepath.Join(tmp, "first"), filepath.Join(tmp, "renamed")); err != nil {
 		t.Fatal(err)
@@ -139,8 +139,10 @@ func TestChecksRunInThisFolderAfterACopyOrARename(t *testing.T) {
 		t.Fatal(err)
 	}
 	// A clone whose ignore rules left the worker's files out has nothing to check.
-	if err := os.RemoveAll(filepath.Join(tmp, "second", placeRun, "workspace")); err != nil {
-		t.Fatal(err)
+	for _, name := range []string{"workspace", "verify.json"} {
+		if err := os.RemoveAll(filepath.Join(tmp, "second", placeRun, name)); err != nil {
+			t.Fatal(err)
+		}
 	}
 	wantRefusal(t, matrixError(t, filepath.Join(tmp, "second", "trial.toml"), MatrixOpts{Stages: []string{"verify"}}), "are not in this folder")
 }

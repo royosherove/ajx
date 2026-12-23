@@ -8,6 +8,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"io/fs"
 	"math"
@@ -1380,6 +1381,32 @@ func (r *EnvironmentRunner) running(ctx *plugin.Ctx, handle util.M) (util.M, err
 		}
 	}
 	return data, nil
+}
+
+// Ended says why nothing can run in this attempt's container any more, "" when
+// it still runs. A command that the end of the container cut has no answer of
+// its own.
+func (r *EnvironmentRunner) Ended(ctx *plugin.Ctx) string {
+	if r.backend != "container" {
+		return ""
+	}
+	handle, err := r.handle(ctx, true)
+	if err != nil {
+		return err.Error()
+	}
+	expires, _ := util.Num(handle["expires_at"])
+	for try := 0; ; try++ {
+		data, err := r.find(handle, "")
+		switch {
+		case err != nil:
+			return err.Error()
+		case data == nil || util.Get(data, "State", "Running") != true || timeNow() >= expires:
+			return fmt.Sprintf("the container had ended (lifetime_seconds = %d)", r.limitInt("lifetime_seconds"))
+		case try == 4 || timeNow() < expires-2:
+			return ""
+		}
+		time.Sleep(200 * time.Millisecond) // its processes end a moment before Docker says so
+	}
 }
 
 // ------------------------------------------------------------------ execution

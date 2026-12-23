@@ -11,6 +11,7 @@ import ssl
 import stat
 import subprocess
 import sys
+import threading
 import time
 import urllib.error
 import urllib.parse
@@ -22,10 +23,10 @@ from pathlib import Path
 from .. import known_values
 from ..base import (AWS_CREDENTIAL_ENV, Auth, Check, Harness, Runner, auth_args, empty_telemetry, env_refs, fill, plain_output,
                     read_jsonl, resolve, version_of, which)
-from ..outsearch import OutputSearch
+from ..outsearch import ABSENT, NOTES, OutputSearch, names_cr, without_mark
 from ..plugins import names as plugin_names, register
 from .codex import codex_account
-from ..util import child_env, context_shell, fill_all, run_shell
+from ..util import check_stop, child_env, context_shell, fill_all, run_shell
 from ..wrapper_prefix import Prefix
 
 
@@ -591,11 +592,35 @@ class ShellCheck(Check):
 class FileExistsCheck(Check):
     """path = "<glob relative to workspace>"; min_count (default 1); contains = "<regex>" (optional)."""
 
-    @staticmethod
-    def _matches(root_fd, relative, regex):
-        """Open every component beneath the workspace without following worker-created links."""
+    LIMIT = 1_000_000_000  # how much of a file, in bytes, `contains` is looked for in; the Go CLI has the same limit
+
+    @classmethod
+    def _search(cls, fd, regex):
+        """(found, what to tell the person): in pieces when the file is long, by the search of expect_stdout."""
+        too, only = names_cr(regex.pattern)
+        if os.fstat(fd).st_size <= 1 << 20:
+            with os.fdopen(fd, encoding="utf-8", errors="replace", closefd=False, newline="") as stream:
+                text = without_mark(stream.read(), regex.pattern)
+            return bool(not only and regex.search(re.sub("\r\n?", "\n", text)) or too and regex.search(text)), ""
+        for lines in (*(() if only else (True,)), *(("raw",) if too else ())):
+            os.lseek(fd, 0, os.SEEK_SET)
+            with OutputSearch(regex.pattern, 60, lines=lines) as search:
+                left = cls.LIMIT
+                while left > 0 and (chunk := os.read(fd, min(left, 1 << 20))):
+                    search.feed(chunk)
+                    left -= len(chunk)
+                found, note = search.found()
+            if found:
+                return True, ""
+        if left <= 0 and os.fstat(fd).st_size > cls.LIMIT:
+            return False, f"only the first {cls.LIMIT // 1_000_000} MB were looked at"
+        return False, "" if note == NOTES[ABSENT] else note.replace("expect_stdout", "contains")
+
+    @classmethod
+    def _matches(cls, root_fd, relative, regex):
+        """Open every component beneath the workspace without following worker-created links. Gives (match, note)."""
         if not relative.parts or any(part in (".", "..") for part in relative.parts):
-            return False
+            return False, ""
         try:
             with ExitStack() as opened:
                 parent_fd = root_fd
@@ -607,11 +632,10 @@ class FileExistsCheck(Check):
                              dir_fd=parent_fd)
                 opened.callback(os.close, fd)
                 if not stat.S_ISREG(os.fstat(fd).st_mode):
-                    return False
-                with os.fdopen(fd, encoding="utf-8", errors="replace", closefd=False) as stream:
-                    return regex is None or regex.search(stream.read()) is not None
+                    return False, ""
+                return (True, "") if regex is None else cls._search(fd, regex)
         except (OSError, ValueError):
-            return False
+            return False, ""
 
     def run(self, check, ctx):
         from ..util import now
@@ -622,30 +646,94 @@ class FileExistsCheck(Check):
             return {"passed": False, "detail": "file_exists requires a glob beneath the workspace",
                     "started_at": started, "stopped_at": now()}
         regex = re.compile(check["contains"], re.M) if check.get("contains") else None
-        hits = []
+        hits, notes = [], []
         try:
             root_fd = os.open(workspace, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
             try:
                 for path in workspace.glob(pattern):
                     relative = path.relative_to(workspace)
-                    if self._matches(root_fd, relative, regex):
+                    match, note = self._matches(root_fd, relative, regex)
+                    if match:
                         hits.append(path)
+                    elif note:
+                        notes.append((note, str(relative)))
             finally:
                 os.close(root_fd)
         except OSError:
             pass  # Missing, replaced, or inaccessible workspaces cannot supply file evidence.
         passed = len(hits) >= int(check.get("min_count", 1))
         rel = [str(p.relative_to(workspace)) for p in hits[:20]]
-        return {"passed": passed, "detail": f"{len(hits)} match(es): {rel}", "started_at": started,
+        detail = f"{len(hits)} match(es): {rel}"
+        for note in dict.fromkeys(note for note, _ in notes if not passed):
+            detail += f"; {note} of {[name for other, name in notes if other == note][:5]}"
+        return {"passed": passed, "detail": detail, "started_at": started,
                 "stopped_at": now()}
 
 
 @register("check", "http")
 class HttpCheck(Check):
-    """url = "..."; expect_status (default 200); expect_body = "<regex>" (optional).
+    """url = "..."; expect_status (default 200); expect_body = "<regex>" (optional), looked for in the answer
+    whatever its status is.
 
     The url may hold ${VAR} references and a sign-in (`https://user:${PASSWORD}@host/`), sent as basic
     authentication. A record names the url as it is written in the trial file."""
+
+    BODY = 10_000_000  # how much of an answer, in bytes, is looked at; the Go CLI has the same limit
+    HEAD = 1 << 16     # as much when no text is asked for
+
+    @staticmethod
+    def _get(open_url, request, seconds, most):
+        """Send `request` and read `most` bytes, all within `seconds`: urllib counts them for each read alone.
+        Returns (status or None, body, the error that ended it early or None)."""
+        answer, body, trouble, over = [], bytearray(), [], threading.Event()
+
+        def ask():
+            try:
+                try:
+                    resp = open_url(request, timeout=seconds)
+                except urllib.error.HTTPError as exc:  # an answer too, with a status from 400 up
+                    resp = exc
+                with resp:
+                    answer.append(resp.status)
+                    while len(body) < most and not over.is_set():
+                        chunk = resp.read1(1 << 16)
+                        if not chunk:
+                            if getattr(resp, "length", None):
+                                trouble.append(ConnectionError("the connection ended early"))
+                            break
+                        body.extend(chunk)
+            except Exception as exc:  # noqa: BLE001
+                trouble.append(exc)
+
+        reader = threading.Thread(target=ask, daemon=True)
+        end = time.monotonic() + seconds
+        reader.start()
+        while reader.is_alive() and (left := end - time.monotonic()) > 0:
+            reader.join(min(left, 0.1))
+            check_stop()
+        late = reader.is_alive()
+        over.set()
+        why = TimeoutError("timed out") if late else trouble[0] if trouble else None
+        return answer[0] if answer else None, bytes(body[:most]), why
+
+    def _look(self, pattern, body, seconds, broke, url):
+        """Look for `pattern` in the answer. Returns (found, what to tell the person)."""
+        longer, body = len(body) > self.BODY, body[:self.BODY]
+        with OutputSearch(pattern, seconds, lines=False) as search:
+            search.feed(body)
+            found, note = search.found()
+        if found:
+            return True, ""
+        if longer:
+            note += f" in the first {self.BODY // 1_000_000} MB; the answer is longer, and the rest was not looked at"
+        elif broke:
+            note += "; the answer broke off"
+            if isinstance(broke, (TimeoutError, ConnectionError)) and not broke.errno:
+                note += f": {broke}"
+            elif not env_refs(url):  # its text can name the host (_why)
+                note += f": {type(broke).__name__}: {broke}"
+        return False, "; " + note.replace("expect_stdout", "expect_body")
+
 
     class _SameHost(urllib.request.HTTPRedirectHandler):
         """A redirect to the same scheme, host and port keeps the sign-in; another one does not get it."""
@@ -699,22 +787,25 @@ class HttpCheck(Check):
         proxy_policy = "disabled" if isolated else "urllib_default"
         # A fresh opener avoids both ambient proxy discovery and any global opener
         # another coordinator component installed. Never mutate urllib's global state.
+        pattern = check.get("expect_body")
         try:
             request = self._request(resolve(check["url"]))
             open_url = (urllib.request.build_opener(urllib.request.ProxyHandler({}), self._SameHost()).open if isolated
                         else urllib.request.build_opener(self._SameHost()).open if request.unredirected_hdrs
                         else urllib.request.urlopen)
-            with open_url(request, timeout=check["timeout"]) as resp:
-                status, body = resp.status, resp.read(65536).decode(errors="replace")
-        except urllib.error.HTTPError as exc:
-            status, body = exc.code, ""
         except Exception as exc:  # noqa: BLE001
-            return {"passed": False, "detail": f"request failed: {self._why(check['url'], exc)}",
+            status, broke = None, exc
+        else:
+            status, body, broke = self._get(open_url, request, check["timeout"], self.BODY + 1 if pattern else self.HEAD)
+        if status is None:
+            return {"passed": False, "detail": f"request failed: {self._why(check['url'], broke)}",
                     "proxy_policy": proxy_policy, "started_at": started, "stopped_at": now()}
-        passed = status == int(check.get("expect_status", 200))
-        if passed and check.get("expect_body"):
-            passed = re.search(check["expect_body"], body) is not None
-        return {"passed": passed, "detail": f"status={status}", "stdout": known_values.hide(body)[:2000],
+        passed, detail = status == int(check.get("expect_status", 200)), f"status={status}"
+        if passed and pattern:
+            passed, note = self._look(pattern, body, min(max(check["timeout"], 10), 60), broke, check["url"])
+            detail += note
+        return {"passed": passed, "detail": detail,
+                "stdout": known_values.hide_cut(body[:self.HEAD].decode(errors="replace"))[:2000],
                 "proxy_policy": proxy_policy, "started_at": started, "stopped_at": now()}
 
 

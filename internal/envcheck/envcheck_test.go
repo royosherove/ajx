@@ -234,22 +234,22 @@ func TestAuthErrorScanner(t *testing.T) {
 		"botocore.exceptions.NoCredentialsError: Unable to locate credentials",
 		"Run `gh auth login` to authenticate", "AADSTS700016: Application not found",
 	} {
-		if len(AuthErrorLines(line)) == 0 {
+		if len(util.AuthErrorLines(line)) == 0 {
 			t.Errorf("missed %q", line)
 		}
 	}
 	for _, line := range []string{"running=0", "sg=0 kp=0", "run the login flow later", "Authentication succeeded",
 		"Token refreshed", "app.py:1:1: E401 multiple imports on one line"} {
-		if len(AuthErrorLines(line)) != 0 {
+		if len(util.AuthErrorLines(line)) != 0 {
 			t.Errorf("false positive %q", line)
 		}
 	}
 	long := strings.Repeat("x", 300) + " AccessDenied"
-	lines := AuthErrorLines("a AccessDenied\r\nb AccessDenied\n\n  a AccessDenied  \nc AccessDenied\nd AccessDenied\ne AccessDenied\nf AccessDenied", long)
+	lines := util.AuthErrorLines("a AccessDenied\r\nb AccessDenied\n\n  a AccessDenied  \nc AccessDenied\nd AccessDenied\ne AccessDenied\nf AccessDenied", long)
 	if len(lines) != 5 || lines[0] != "a AccessDenied" || lines[1] != "b AccessDenied" {
 		t.Fatalf("lines %v", lines)
 	}
-	if got := AuthErrorLinesN(10, long); util.RuneLen(got[0]) != 240 {
+	if got := util.AuthErrorLinesN(10, long); util.RuneLen(got[0]) != 240 {
 		t.Fatal(got)
 	}
 }
