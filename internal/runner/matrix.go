@@ -317,6 +317,7 @@ func runMatrixLocked(ctx context.Context, sp M, o MatrixOpts) (M, error) {
 			"skill_revision": res.Fingerprint(), "order_seed": trial["order_seed"],
 			"order": savedOrder(meta, order, o.OnlyRuns), "parallel": int64(parallel),
 			"cells_contract":        contract,
+			"met":                   metIn(sp).record(),
 			"task_inputs":           TaskInputs(sp),
 			"wall_clock_comparable": parallel == 1, "planned_at": util.Now(),
 			"normalized_profiles": profiles,
@@ -362,6 +363,8 @@ func runMatrixLocked(ctx context.Context, sp M, o MatrixOpts) (M, error) {
 	since := InputsSince(sp)
 	if !recovery { // cleanup makes no verdict
 		since.NoteEnd(sp)
+		meta["met"] = metIn(sp).record() // a person can delete a failed attempt's folder before the next run
+		_ = util.WriteJSON(filepath.Join(out, "matrix-plan.json"), meta)
 	}
 	if err != nil {
 		return meta, err

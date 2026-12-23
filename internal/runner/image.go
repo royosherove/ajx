@@ -18,21 +18,28 @@ type recordedImage struct {
 	image, wasID string
 }
 
-// recordedImages are the workers that ran in the docker runner; wasID is ""
-// when the image's id is not known.
-func recordedImages(sp M) []recordedImage {
-	type docker struct{ cell, conf M }
-	cells := map[string]docker{}
+type dockerCell struct{ cell, conf M }
+
+// dockerCells are the cells of the plan with the docker runner, by id.
+func dockerCells(sp M) map[string]dockerCell {
+	cells := map[string]dockerCell{}
 	for _, c := range util.Maps(sp["cells"]) {
 		if spec.EnvironmentFor(sp, c) != nil {
 			continue
 		}
 		if r, err := spec.RunnerFor(sp, c); err == nil {
 			if d, ok := r.(*builtin.DockerRunner); ok {
-				cells[util.Str(c["id"])] = docker{c, d.Conf}
+				cells[util.Str(c["id"])] = dockerCell{c, d.Conf}
 			}
 		}
 	}
+	return cells
+}
+
+// recordedImages are the workers that ran in the docker runner; wasID is ""
+// when the image's id is not known.
+func recordedImages(sp M) []recordedImage {
+	cells := dockerCells(sp)
 	var out []recordedImage
 	for _, a := range spec.Attempts(util.S(util.Get(sp, "trial", "output_dir"))) {
 		d, ok := cells[a.Cell]
@@ -79,11 +86,7 @@ func refuseImage(ctx context.Context, sp M, log func(string)) error {
 		unsure[why] = append(unsure[why], id)
 	}
 	recorded := recordedImages(sp)
-	cells := map[string]bool{} // with the docker runner
-	for _, r := range recorded {
-		cells[util.Str(r.cell["id"])] = true
-	}
-	met, cut := metImages(util.S(util.Get(sp, "trial", "output_dir")), cells)
+	folder := metIn(sp)
 	for _, r := range recorded {
 		if r.wasID == "" {
 			doubt("its id was not recorded (an older ajx, or docker did not name it)", r.runID)
@@ -105,10 +108,10 @@ func refuseImage(ctx context.Context, sp M, log func(string)) error {
 		}
 		if today.id == "" {
 			doubt("docker does not name it now: "+strings.Join(strings.Fields(today.why), " "), r.runID)
-		} else if today.id != r.wasID && cut {
+		} else if today.id != r.wasID && len(folder.cutImages) > 0 {
 			doubt(image+" was "+util.Clip(r.wasID, 19)+" then and is "+util.Clip(today.id, 19)+" now, and an attempt in this folder that was cut or "+
 				"failed after its setup began may be why", r.runID)
-		} else if today.id != r.wasID && met[image+"\x00"+today.id] {
+		} else if today.id != r.wasID && folder.images[image+"\x00"+today.id] {
 			doubt(image+" was "+util.Clip(r.wasID, 19)+" then and is "+util.Clip(today.id, 19)+" now, and attempts in this folder ran in both: "+
 				"the trial itself may build them", r.runID)
 		} else if today.id != r.wasID {
@@ -123,21 +126,4 @@ func refuseImage(ctx context.Context, sp M, log func(string)) error {
 		log("ajx cannot tell whether the image is still the one in which " + spec.InputList(unsure[why]) + " ran: " + why + ". " + reuse)
 	}
 	return nil
-}
-
-// metImages are the images, as "name\x00id", in which workers of the folder ran,
-// also of attempts that are out of the plan. cut: an attempt was cut or failed
-// after its setup began and before its worker's image was known.
-func metImages(out string, docker map[string]bool) (met map[string]bool, cut bool) {
-	met = map[string]bool{}
-	for _, a := range spec.AllAttempts(out) {
-		record := util.ReadMap(filepath.Join(a.Dir, builtin.ImageRecord))
-		if id := util.S(record["id"]); id != "" {
-			met[util.S(record["image"])+"\x00"+id] = true
-		} else if util.Truthy(a.State["setup_started"]) {
-			prepared := util.MapOr(util.MapOr(a.State["stages"])["prepare"])["status"] == "done"
-			cut = cut || docker[a.Cell] || !prepared
-		}
-	}
-	return met, cut
 }

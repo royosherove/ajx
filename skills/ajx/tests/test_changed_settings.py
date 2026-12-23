@@ -143,13 +143,13 @@ class ChangedSettingsTest(unittest.TestCase):
         env = self.out / "runs" / "demo-r1" / "environment.json"
         record = json.loads(env.read_text())
         self.assertEqual(record["product_version_after"], "tool 1.0")
-        for change, words in (({"after": "tool 2.0"}, "attempts in this folder met both"),
-                              ({"after": "tool 1.5"}, "an attempt in this folder that was cut"),
+        for change, words in (({"after": "tool 1.5"}, "an attempt in this folder that was cut"),
                               ({"after": None}, "an attempt in this folder that was cut"),   # cut before it was asked
                               ({"outside": "tool 0.9"}, "the command prints something else outside an attempt"),
                               ({"outside": None}, "it was 'tool 1.0' then, product_version_cmd prints 'tool 2.0' now"),
                               ({"outside": None, "after": "tool 2.0"}, "it was 'tool 1.0' then"),   # an older ajx's cleanup
-                              ({"before": "unavailable (exit 1)"}, "it gave no version when they were made")):
+                              ({"before": "unavailable (exit 1)"}, "it gave no version when they were made"),
+                              ({"after": "tool 2.0"}, "attempts in this folder met both")):   # the worker installed it
             with self.subTest(change):
                 env.write_text(json.dumps({**record, **{f"product_version_{k}": v for k, v in change.items()}}))
                 said = self.said()
@@ -174,6 +174,9 @@ class ChangedSettingsTest(unittest.TestCase):
         self.assertIn("attempts in this folder met both", self.said()[0])
         self.trial.write_text(whole)
         other = self.out / "runs" / "b-r1"   # cut in its setup
+        plan = json.loads((self.out / "matrix-plan.json").read_text())
+        plan["met"]["versions"] = []
+        (self.out / "matrix-plan.json").write_text(json.dumps(plan))
         for path in other.iterdir():
             if path.is_file() and path.name != "state.json":
                 path.unlink()
@@ -182,6 +185,9 @@ class ChangedSettingsTest(unittest.TestCase):
         state.pop("execute"), state.pop("paths")
         (other / "state.json").write_text(json.dumps(state))
         self.assertIn("an attempt in this folder that was cut", self.said(only_cells=["demo"])[0])
+        shutil.move(other, self.root.parent / "b-r1")   # as ajx advises for a fresh attempt
+        self.assertIn("an attempt in this folder that was cut", self.said(only_cells=["demo"])[0])
+        shutil.move(self.root.parent / "b-r1", other)
         state["setup_started"] = False   # it failed before anything could install a product
         (other / "state.json").write_text(json.dumps(state))
         self.refused("another version of the product")

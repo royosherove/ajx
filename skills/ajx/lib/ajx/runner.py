@@ -212,7 +212,7 @@ def recorded_versions(spec):
             versions = {k: record.get(f"product_version_{k}") for k in ("before", "after", "outside")}
         except (OSError, ValueError, AttributeError):
             continue
-        versions = {k: v if isinstance(v, str) else None for k, v in versions.items()}
+        versions = {k: v if v and isinstance(v, str) else None for k, v in versions.items()}
         if cell in cells and versions["before"] is not None:
             out.setdefault(cell, {})[run.name] = versions
     return out
@@ -223,36 +223,38 @@ def _changed_the_machine(state):
     return bool(state.get("setup_started")) or "execute" in inputfiles._dict(state.get("stages"))
 
 
-def met_versions(out):
-    """(every version that an attempt of the folder met, whether one of them was cut or failed before ajx asked for the
-    version that it left), also of attempts that are out of the plan."""
-    met, cut = set(), False
-    for _, run, state in inputfiles._attempts(out, every=True):
-        try:
-            record = inputfiles._dict(read_json(run / "environment.json", {}))
-        except (OSError, ValueError):
-            record = {}
-        versions = [record.get(f"product_version_{k}") for k in ("before", "outside", "after")]
-        met.update(v for v in versions if isinstance(v, str))
-        cut = cut or _changed_the_machine(state) and not isinstance(versions[2], str)
-    return met, cut
-
-
-def met_images(out, cells):
-    """({image name: every id under it in which a worker of the folder ran}, whether an attempt was cut or failed after
-    its setup began and before its worker's image was known). cells: those with the docker runner."""
-    met, cut = {}, False
+def met(spec):
+    """What attempts of the folder met or may have left on the machine, also those that are out of the plan or whose run
+    folder was deleted since (matrix-plan.json keeps it): "versions" of the product; "images", [name, id], in which
+    workers ran; and the attempts that were cut or failed before ajx asked for them, "cut_versions" and "cut_images"."""
+    out = Path(spec["trial"]["output_dir"])
+    try:
+        saved = inputfiles._dict(inputfiles._dict(read_json(out / "matrix-plan.json", {})).get("met"))
+    except (OSError, ValueError):
+        saved = {}
+    versions, docker = set(inputfiles._texts(saved.get("versions"))), _docker_cells(spec)
+    images = {tuple(pair) for pair in saved.get("images") or [] if isinstance(pair, list) and len(inputfiles._texts(pair)) == 2}
+    gone = lambda key: {r for r in inputfiles._texts(saved.get(key)) if not (out / "runs" / r / "state.json").exists()}  # noqa: E731
+    cut_versions, cut_images = gone("cut_versions"), gone("cut_images")
     for cid, run, state in inputfiles._attempts(out, every=True):
-        try:
-            record = inputfiles._dict(read_json(run / IMAGE_RECORD, {}))
-        except (OSError, ValueError):
-            record = {}
-        if isinstance(record.get("id"), str):
-            met.setdefault(str(record.get("image")), set()).add(record["id"])
-        elif state.get("setup_started"):
-            prepared = inputfiles._dict(inputfiles._dict(state.get("stages")).get("prepare")).get("status") == "done"
-            cut = cut or cid in cells or not prepared
-    return met, cut
+        found = []
+        for name in ("environment.json", IMAGE_RECORD):
+            try:
+                found.append(inputfiles._dict(read_json(run / name, {})))
+            except (OSError, ValueError):
+                found.append({})
+        record, image = found
+        met_here = [v if v and isinstance(v, str) else None for v in (record.get(f"product_version_{k}") for k in ("before", "outside", "after"))]
+        versions.update(v for v in met_here if v)
+        if _changed_the_machine(state) and not met_here[2]:
+            cut_versions.add(run.name)
+        status = lambda stage: inputfiles._dict(inputfiles._dict(state.get("stages")).get(stage)).get("status")  # noqa: E731
+        if image.get("id") and isinstance(image["id"], str):
+            images.add((str(image.get("image")), image["id"]))
+        elif state.get("setup_started") and (status("prepare") != "done" or cid in docker and status("execute") != "done"):
+            cut_images.add(run.name)
+    return {"versions": sorted(versions), "images": sorted(map(list, images)), "cut_versions": sorted(cut_versions),
+            "cut_images": sorted(cut_images)}
 
 
 def version_outside(spec, cell):
@@ -310,7 +312,7 @@ def refuse_version(spec, log):
     def doubt(why, run_id):
         unsure.setdefault(why, []).append(run_id)
 
-    met, cut = met_versions(spec["trial"]["output_dir"])
+    folder = met(spec)
     for cell in spec["cells"]:
         for rid, was in recorded.get(cell["id"], {}).items():
             before, after, outside = was["before"], was["after"], was["outside"]
@@ -329,9 +331,9 @@ def refuse_version(spec, log):
                 doubt(f"it was {after!r} after the worker, and is {today!r} again", rid)
             elif outside is None:
                 doubt(f"it was {before!r} then, product_version_cmd prints {today!r} now, and what was recorded is not enough to compare them (an older ajx)", rid)
-            elif today in met:
+            elif today in folder["versions"]:
                 doubt(f"it was {before!r} then and is {today!r} now, and attempts in this folder met both: the trial itself may install them", rid)
-            elif cut or after != before:
+            elif folder["cut_versions"] or after != before:
                 doubt(f"it was {before!r} then and is {today!r} now, and an attempt in this folder that was cut, failed or had a worker that changes it may be why", rid)
             elif ask(cell, again=True) != today:
                 doubt("product_version_cmd prints something new each time", rid)
@@ -347,12 +349,15 @@ def refuse_version(spec, log):
         log(f"ajx cannot tell whether the product is still the version of {inputfiles.listing(runs)}: {why}. {REUSE}")
 
 
+def _docker_cells(spec):
+    return {c["id"]: c for c in spec["cells"] if not specmod.environment_for(spec, c)
+            and isinstance(specmod.runner_for(spec, c), DockerRunner)}
+
+
 def recorded_images(spec):
     """[(cell, attempt id, {"image", "id"})] of the workers that ran in the docker runner; the id is None when it is
     not known."""
-    out = []
-    cells = {c["id"]: c for c in spec["cells"] if not specmod.environment_for(spec, c)
-             and isinstance(specmod.runner_for(spec, c), DockerRunner)}
+    out, cells = [], _docker_cells(spec)
     for cid, run, state in inputfiles._attempts(spec["trial"]["output_dir"]):
         if cid not in cells or "execute" not in inputfiles._dict(state.get("stages")):
             continue
@@ -374,7 +379,7 @@ def refuse_image(spec, log):
     """Raise when the docker runner's image name leads to another image today than when the recorded attempts ran. What
     cannot be compared is said through log."""
     known, unsure, changed, recorded = {}, {}, [], recorded_images(spec)
-    met, cut = met_images(spec["trial"]["output_dir"], {cell["id"] for cell, _, _ in recorded})
+    folder = met(spec)
     for cell, rid, was in recorded:
         auth, image = specmod.auth_for(spec, cell), str(specmod.runner_for(spec, cell).conf["image"])
         env = child_env(specmod.worker_env(spec, cell, auth), auth.unset())
@@ -387,10 +392,10 @@ def refuse_image(spec, log):
         today, why = known[key]
         if not today:
             unsure.setdefault(f"docker does not name it now: {' '.join(why.split())}", []).append(rid)
-        elif today != was["id"] and cut:
+        elif today != was["id"] and folder["cut_images"]:
             unsure.setdefault(f"{image} was {was['id'][:19]} then and is {today[:19]} now, and an attempt in this folder that was cut or "
                               "failed after its setup began may be why", []).append(rid)
-        elif today != was["id"] and today in met.get(image, ()):
+        elif today != was["id"] and [image, today] in folder["images"]:
             unsure.setdefault(f"{image} was {was['id'][:19]} then and is {today[:19]} now, and attempts in this folder ran in both: "
                               "the trial itself may build them", []).append(rid)
         elif today != was["id"]:
@@ -2237,7 +2242,7 @@ def run_matrix(spec, only_cells=None, stages=None, keep_workspace=False, log=pri
                 "order": (only_runs is not None and isinstance(meta.get("order"), list) and meta["order"])
                          or [f"{c['id']}-r{r}" for c, r in plan],
                 "parallel": parallel,
-                "cells_contract": contract, "task_inputs": task_inputs(spec),
+                "met": met(spec), "cells_contract": contract, "task_inputs": task_inputs(spec),
                 "wall_clock_comparable": parallel == 1, "planned_at": now(),
                 "normalized_profiles": profiles,
                 "configurations": [{
@@ -2281,6 +2286,10 @@ def run_matrix(spec, only_cells=None, stages=None, keep_workspace=False, log=pri
             since = inputs_since(spec)
             if not recovery:   # cleanup makes no verdict
                 since.note_end(spec)
+                try:   # a person can delete a failed attempt's folder before the next run
+                    write_json(out / "matrix-plan.json", {**meta, "met": met(spec)})
+                except OSError:
+                    pass
         render.matrix_report(spec, synthesize=synthesize and not recovery, log=log,
                              changed_since=inputfiles.listing(since.changed))
     finally:

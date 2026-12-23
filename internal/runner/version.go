@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/royosherove/ajx/internal/builtin"
 	"github.com/royosherove/ajx/internal/envcheck"
 	"github.com/royosherove/ajx/internal/plugin"
 	"github.com/royosherove/ajx/internal/spec"
@@ -91,7 +92,7 @@ func refuseVersion(ctx context.Context, sp M, log func(string)) error {
 		}
 		unsure[why] = append(unsure[why], id)
 	}
-	met, cut := metVersions(util.S(util.Get(sp, "trial", "output_dir")))
+	folder := metIn(sp)
 	for _, cell := range util.Maps(sp["cells"]) {
 		attempts := recorded[util.Str(cell["id"])]
 		for _, id := range slices.Sorted(maps.Keys(attempts)) {
@@ -114,9 +115,9 @@ func refuseVersion(ctx context.Context, sp M, log func(string)) error {
 				doubt("it was "+PyRepr(was.After)+" after the worker, and is "+PyRepr(today)+" again", id)
 			case was.Outside == "":
 				doubt("it was "+PyRepr(was.Before)+" then, product_version_cmd prints "+PyRepr(today)+" now, and what was recorded is not enough to compare them (an older ajx)", id)
-			case met[today]:
+			case folder.versions[today]:
 				doubt("it was "+PyRepr(was.Before)+" then and is "+PyRepr(today)+" now, and attempts in this folder met both: the trial itself may install them", id)
-			case cut || was.After != was.Before:
+			case len(folder.cutVersions) > 0 || was.After != was.Before:
 				doubt("it was "+PyRepr(was.Before)+" then and is "+PyRepr(today)+" now, and an attempt in this folder that was cut, failed or had a worker that changes it may be why", id)
 			default:
 				second, err := ask(cell, true)
@@ -142,23 +143,69 @@ func refuseVersion(ctx context.Context, sp M, log func(string)) error {
 	return nil
 }
 
-// metVersions are every version that an attempt of the folder met, also of those
-// that are out of the plan. cut: one was cut or failed before ajx asked for the
-// version that it left.
-func metVersions(out string) (met map[string]bool, cut bool) {
-	met = map[string]bool{}
+// met is what attempts of the folder met or may have left on the machine, also
+// those that are out of the plan or whose run folder was deleted since
+// (matrix-plan.json keeps it).
+type met struct {
+	versions map[string]bool // of the product
+	images   map[string]bool // "name\x00id", in which workers ran
+	// the attempts that were cut or failed before ajx asked for them
+	cutVersions, cutImages map[string]bool
+}
+
+func metIn(sp M) met {
+	out := util.S(util.Get(sp, "trial", "output_dir"))
+	saved := util.MapOr(util.ReadMap(filepath.Join(out, "matrix-plan.json"))["met"])
+	m := met{map[string]bool{}, map[string]bool{}, map[string]bool{}, map[string]bool{}}
+	for _, v := range util.Strings(saved["versions"]) {
+		m.versions[v] = true
+	}
+	for _, pair := range util.List(saved["images"]) {
+		if pair := util.Strings(pair); len(pair) == 2 {
+			m.images[pair[0]+"\x00"+pair[1]] = true
+		}
+	}
+	for key, set := range map[string]map[string]bool{"cut_versions": m.cutVersions, "cut_images": m.cutImages} {
+		for _, id := range util.Strings(saved[key]) {
+			if !exists(filepath.Join(out, "runs", id, "state.json")) {
+				set[id] = true
+			}
+		}
+	}
+	docker := dockerCells(sp)
 	for _, a := range spec.AllAttempts(out) {
+		id := filepath.Base(a.Dir)
 		record := util.ReadMap(filepath.Join(a.Dir, "environment.json"))
 		for _, k := range []string{"before", "outside", "after"} {
 			if v := util.S(record["product_version_"+k]); v != "" {
-				met[v] = true
+				m.versions[v] = true
 			}
 		}
 		// Only a setup or a worker can install a product.
-		_, executed := util.MapOr(a.State["stages"])["execute"]
-		cut = cut || (executed || util.Truthy(a.State["setup_started"])) && util.S(record["product_version_after"]) == ""
+		stages, setup := util.MapOr(a.State["stages"]), util.Truthy(a.State["setup_started"])
+		if _, executed := stages["execute"]; (executed || setup) && util.S(record["product_version_after"]) == "" {
+			m.cutVersions[id] = true
+		}
+		status := func(stage string) any { return util.MapOr(stages[stage])["status"] }
+		image := util.ReadMap(filepath.Join(a.Dir, builtin.ImageRecord))
+		_, inDocker := docker[a.Cell]
+		if ran := util.S(image["id"]); ran != "" {
+			m.images[util.S(image["image"])+"\x00"+ran] = true
+		} else if setup && (status("prepare") != "done" || inDocker && status("execute") != "done") {
+			m.cutImages[id] = true
+		}
 	}
-	return met, cut
+	return m
+}
+
+func (m met) record() M {
+	list := func(set map[string]bool) []any { return anyList(slices.Sorted(maps.Keys(set))) }
+	images := []any{}
+	for _, pair := range slices.Sorted(maps.Keys(m.images)) {
+		name, id, _ := strings.Cut(pair, "\x00")
+		images = append(images, []any{name, id})
+	}
+	return M{"versions": list(m.versions), "images": images, "cut_versions": list(m.cutVersions), "cut_images": list(m.cutImages)}
 }
 
 // versionOutside is what product_version_cmd prints for a cell outside an
