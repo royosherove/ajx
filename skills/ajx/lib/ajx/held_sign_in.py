@@ -11,7 +11,7 @@ import os
 import stat
 import tempfile
 import threading
-from contextlib import suppress
+from contextlib import contextmanager, suppress
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -22,8 +22,8 @@ AT_WORK = "at-work.json"   # in the folder of a report call: what its killed ajx
 # Beside the folder of a report call that was moved out: where it is now, one path in a line.
 HELD_CALLS_FILE = "SIGN-IN-MOVED-REPORT-CALLS.txt"
 # The places as this process first saw them, or as they were when the last attempt began. _SUMS: all that a sign-in held
-# while this process looked.
-_KNOWN, _SUMS, _LOCK = {}, set(), threading.Lock()
+# while this process looked. _TRIAL: places that a command of the trial made or changed: not the person's.
+_KNOWN, _SUMS, _TRIAL, _LOCK = {}, set(), set(), threading.Lock()
 
 
 class SignInHeldError(RuntimeError):
@@ -81,6 +81,9 @@ class Place:
         except OSError:
             return f"{self.path} is not there any more"
         if self.real and now.real != self.real:
+            if self.seen and not self.number and now.renewed > self.renewed \
+                    and os.path.dirname(now.real) == os.path.realpath(os.path.dirname(self.path)):
+                return ""   # a new sign-in took the place of the person's link
             return f"{self.path} now leads to another place"
         # A restart can give the disk another number, before the colon.
         if now.number != self.number and (self.seen or now.number.partition(":")[2] != self.number.partition(":")[2]):
@@ -104,15 +107,14 @@ class Place:
         return ""
 
 
-def watch(spec, anew=False):
+def watch(spec):
     """(places, away): the places of the sign-ins that a trial can copy, for an attempt or a report call that begins now.
-    away is one that was there earlier in this process and is not now: an agent of another attempt may have it. anew: what is
-    not there now is so by right, as after a command of the trial's own."""
+    away is one that was there earlier in this process and is not now: an agent of another attempt may have it."""
     places, away, noted = [], "", set()
     with _LOCK:
         for file in util.sign_in_files(spec):
             for path, folder in ((os.path.dirname(file), True), (file, False)):
-                if path in noted:
+                if path in noted or path in _TRIAL:
                     continue
                 noted.add(path)
                 if not folder:
@@ -120,9 +122,7 @@ def watch(spec, anew=False):
                 was, now = _KNOWN.get(path), None
                 with suppress(OSError):
                     now = Place.now(path, folder)
-                if anew and now is None:
-                    _KNOWN.pop(path, None)
-                elif was and not anew and (now is None or now.real != was.real):
+                if was and (now is None or now.real != was.real):
                     away = path
                 elif now:
                     _KNOWN[path] = now
@@ -134,7 +134,47 @@ def watch(spec, anew=False):
 
 def away(places, copy_of="", copied=""):
     """The first Place.away of places. copied is the copy of the file copy_of."""
-    return next(filter(None, (place.away(copied if place.path == copy_of else "") for place in places)), "")
+    return next(filter(None, (place.away(copied if place.path == copy_of else "") for place in places if place.path not in _TRIAL)), "")
+
+
+def trial_commands(spec):
+    """Called before commands of the trial's own run, as its setup, and what it returns after them. A place that is named
+    only in the trial and that they made or changed is the trial's own from then on, also for the other attempts: nobody's
+    sign-in is lost with it. One that is gone after them does not count: an agent of another attempt can have it. It returns
+    all of those."""
+    files = list(dict.fromkeys(util.sign_in_files(spec)))
+
+    def look():
+        found = {}
+        for file in files:
+            for path, folder in ((os.path.dirname(file), True), (file, False)):
+                with suppress(OSError):
+                    place = Place.now(path, folder)
+                    found[path] = (place.real, place.number, place.sum)
+        return found
+    before = look()
+
+    def done():
+        after, own = look(), []
+        with _LOCK:
+            for file in files:
+                home = os.path.dirname(file)
+                for path in (home, file):
+                    if path in after and after[path] != before.get(path) and home not in (str(Path.home() / ".codex"), util.own_codex_home()):
+                        _TRIAL.add(path)
+                        _KNOWN.pop(path, None)
+                    if path in _TRIAL:
+                        own.append(path)
+        return list(dict.fromkeys(own))
+    return done
+
+
+def trial_sign_ins(paths):
+    """For a later process: the places that trial_commands returned."""
+    with _LOCK:
+        for path in paths:
+            _TRIAL.add(path)
+            _KNOWN.pop(path, None)
 
 
 def record(places):
@@ -206,7 +246,8 @@ def hold_call(spec, scratch, config, why):
     """Move the folders of a report call out of the output folder, whole."""
     from .runner import _move_tree, _remove_own_tree
     beside = os.path.dirname(scratch)
-    util.tell_sign_in(f"Your Codex sign-in was moved or changed while the agent of a report call ran: {why}. ajx does not know where it is now.")
+    util.tell_sign_in(f"Your Codex sign-in was moved or changed while the agent of a report call ran: {why}. ajx does not know where it is now. "
+                      f"Look in {beside} too: that agent could write there.")
     kept = ""
     try:
         try:
@@ -290,40 +331,48 @@ class Holder:
 
     _sign_ins = None   # where the person's sign-ins were when this process took up the attempt
 
-    def _sign_in_spec(self):
-        """The trial with this attempt's cell only: the sign-in of another cell is no matter of this one."""
-        return {**self.spec, "cells": [self.cell]}
-
     def _watch_sign_ins(self):
         """Note the person's sign-ins for an attempt that begins now."""
-        places, missing = watch(self._sign_in_spec())
+        places, missing = watch(self.spec)
         if missing:
             raise RuntimeError(f"no attempt was started: your Codex sign-in was there when ajx started, and is not now: {missing}")
         self._note_sign_ins(places)
-        for key in ("sign_in_copy_of", "sign_ins_gone"):
+        for key in ("sign_in_copy_of", "sign_ins_gone", "sign_in_copies"):
             self.state.pop(key, None)
 
     def _note_sign_ins(self, places):
         self._sign_ins = places
         self.state["sign_in_places"], self.state["sign_ins_checked"] = record(places), False
 
-    def _renote_sign_ins(self):
-        """Take what is there now for what should be there. What is gone stays on record: see _sign_in_copies."""
-        before = places_from(self.state.get("sign_in_places"))
-        self._note_sign_ins(watch(self._sign_in_spec(), anew=True)[0])
-        gone = [*(self.state.get("sign_ins_gone") or []), *(place.path for place in before if not place.number and not os.path.lexists(place.path))]
-        self.state["sign_ins_gone"] = list(dict.fromkeys(gone))
+    @contextmanager
+    def _trial_commands(self):
+        """The trial's own commands run inside: trial_commands."""
+        done = trial_commands(self.spec)
+        try:
+            yield
+        finally:
+            own = done()
+            if own:
+                self.state["trial_sign_ins"] = own
 
     def _take_up_sign_ins(self):
         """For a process that goes on with an attempt, before any agent of it runs. When the last process checked all at its
         end, or the person ended a hold, what is new is the person's doing."""
         if not self.state.get("paths") or self.copied or self.done("archive"):
             return
+        trial_sign_ins(self.state.get("trial_sign_ins") or [])
         held = self.state.get("sign_in_held") is True
         if not held and self.state.get("sign_ins_checked") is not True or os.path.lexists(self.run_dir / HELD_FILE):
             return
+        before = places_from(self.state.get("sign_in_places"))
+        places, missing = watch(self.spec)
+        if missing:
+            return   # it was there when this process began: an agent of another attempt may have it
         self.state.pop("sign_in_held", None)
-        self._renote_sign_ins()
+        self._note_sign_ins(places)
+        own, gone = self.state.get("trial_sign_ins") or [], list(self.state.get("sign_ins_gone") or [])   # see _sign_in_copies
+        gone += [place.path for place in before if not place.number and not os.path.lexists(place.path) and place.path not in own]
+        self.state["sign_ins_gone"] = list(dict.fromkeys(gone))
 
     def _sign_ins_checked(self):
         """Write down at the end of a process that all is as it was."""
@@ -342,7 +391,8 @@ class Holder:
             text, refusal = "", f"your Codex sign-in was moved or changed: see {note}"
             with suppress(OSError):
                 text = note.read_text(encoding="utf-8", errors="replace").strip()
-            util.tell_sign_in(text or refusal)
+            text = text or refusal
+            util.tell_sign_in(text if str(note) in text else f"{text} The file to delete is now {note}.")
             raise SignInHeldError(refusal)
         why = self._sign_in_away()
         if why:
@@ -359,6 +409,8 @@ class Holder:
                 f"Then delete {note}: the next `ajx run` goes on with this attempt.")
         if util.in_repository(folders[0]):
             text += f" {folders[0]} lies in a git repository: do not commit it before."
+        if self.spec["teardown"]:
+            text += " The trial's own teardown commands run all the same, and can delete files in the workspace."
         util.tell_sign_in(text)
         with suppress(OSError):
             note.unlink()   # an agent can have put a link there
@@ -399,6 +451,10 @@ class Holder:
         for path in self.state.get("sign_ins_gone") or () if copies else ():
             if not os.path.lexists(path):
                 self._hold(f"{path} is gone, and a copy of a sign-in is in the workspace")
-        for path in copies:
-            self.log(f"[{self.run_id}] left out of the reports, as it is a copy of your Codex sign-in: {path}")
-        return [os.path.relpath(path, workspace) for path in copies]
+        # Found by an archive that waited: what they hold may be known no more.
+        names = [name for name in self.state.get("sign_in_copies") or [] if os.path.lexists(os.path.join(workspace, name))]
+        names = list(dict.fromkeys([*names, *(os.path.relpath(path, workspace) for path in copies)]))
+        if names:
+            self.log(f"[{self.run_id}] copies of your Codex sign-in in the workspace, which stay out of the reports: {', '.join(names)}")
+            self.state["sign_in_copies"] = names
+        return names

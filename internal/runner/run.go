@@ -676,6 +676,8 @@ func (r *Run) stagePrepare() error {
 		}
 	}
 	setupResults := []any{}
+	setupDone := r.trialCommands()
+	defer setupDone() // also when a command fails
 	for _, cmd := range util.Maps(r.Spec["setup"]) {
 		// A setup command can mutate resources before it fails or AJX dies.
 		// Persist that cleanup is owed before invoking the first command.
@@ -705,7 +707,10 @@ func (r *Run) stagePrepare() error {
 		return err
 	}
 	if len(setupResults) > 0 {
-		r.renoteSignIns() // the trial's own commands can make one
+		setupDone()
+		if places, away := util.WatchSignIns(r.Spec); away == "" {
+			r.noteSignIns(places)
+		}
 	}
 	var probes M
 	var harnessFacts M
@@ -1107,8 +1112,9 @@ func (r *Run) stageTeardown() error {
 	if err := r.ensureWorkerStopped(); err != nil {
 		return cut(err)
 	}
-	if len(teardown) > 0 && r.signInHeld() == nil {
-		defer r.renoteSignIns() // the trial's own commands can remove a sign-in that its setup made
+	if len(teardown) > 0 {
+		_ = r.signInHeld() // before these commands: what they change is no agent's doing
+		defer r.trialCommands()()
 	}
 	ctx := r.Ctx()
 	unrun := "" // why a command did not run after a stop: Docker gave no answer

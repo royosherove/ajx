@@ -108,7 +108,7 @@ def _reporter_call(spec, run_dir, stage, prompt, schema=None):
     """Run the reporter harness once; return dict(proc, text, structured, output_tokens)."""
     from .spec import harness_for
     note_originals(spec)
-    places, missing = held_sign_in.watch({**spec, "cells": []})   # the sign-ins of the cells are no matter of this call
+    places, missing = held_sign_in.watch(spec)
     if missing:
         raise RuntimeError(f"no report call was started: your Codex sign-in was there when ajx started, and is not now: {missing}")
     harness = harness_for(spec, spec["reporter"]["harness"])

@@ -29,7 +29,7 @@ class HeldSignInTest(unittest.TestCase):
         self.file.parent.mkdir()
         self.work.mkdir()
         self.file.write_text(sign_in(2))
-        for target, name, value in ((held_sign_in, "_KNOWN", {}), (held_sign_in, "_SUMS", set()), (util, "_ORIGINAL_FILES", {}), (util, "_SIGN_IN_NOTES", []), (util, "sign_in_files", lambda spec: [str(self.file)])):
+        for target, name, value in ((held_sign_in, "_KNOWN", {}), (held_sign_in, "_SUMS", set()), (held_sign_in, "_TRIAL", set()), (util, "_ORIGINAL_FILES", {}), (util, "_SIGN_IN_NOTES", []), (util, "sign_in_files", lambda spec: [str(self.file)])):
             patch = mock.patch.object(target, name, value)
             patch.start()
             self.addCleanup(patch.stop)
@@ -83,6 +83,20 @@ class HeldSignInTest(unittest.TestCase):
         recorded = held_sign_in.record(held_sign_in.watch({})[0])
         self.assertEqual([set(one) for one in recorded], [{"path", "real", "number"}] * 2)
         self.assertEqual(recorded[1]["number"], "", "the number of the file itself is written down")
+
+    def test_a_place_of_the_trials_own(self):
+        """Its setup made it, so it may go. The person's own places never count as that."""
+        for personal in (False, True):
+            with self.subTest(personal=personal), mock.patch.object(util, "own_codex_home", return_value=str(self.file.parent) if personal else "/none"):
+                held_sign_in._KNOWN.clear()
+                held_sign_in._TRIAL.clear()
+                places, _ = held_sign_in.watch({})
+                done = held_sign_in.trial_commands({})
+                self.file.write_text(sign_in(1))
+                own = done()
+                self.file.unlink()
+                self.assertEqual((own, bool(held_sign_in.away(places))), ([], True) if personal else ([str(self.file)], False))
+                self.file.write_text(sign_in(2))
 
     def test_no_attempt_begins_while_it_is_away(self):
         held_sign_in.watch({})

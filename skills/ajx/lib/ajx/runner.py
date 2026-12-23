@@ -1223,22 +1223,25 @@ class Run(held_sign_in.Holder):
             self.state["stages"].pop("teardown", None)
             self.save()
         setup_results = []
-        for cmd in self.spec["setup"]:
-            check_stop()  # a parallel run was stopped: start no further command
-            if not self.state.get("setup_started"):
-                self.state["setup_started"] = True  # on disk first: a command can make something and then fail
-                self.save()
-            res = self._command(cmd, ctx)
-            setup_results.append({k: res[k] for k in ("cmd", "exit_code", "timed_out", "started_at",
-                                                       "stopped_at", "stdout", "stderr", "location")})
-            write_json(self.run_dir / "setup.json", setup_results)
-            if res["exit_code"] != 0:
-                raise RuntimeError(f"setup command failed: {cmd['run']!r} exit={res['exit_code']}")
-            if self.environment_profile and cmd["location"] == "host":
-                self.runner.restore_worker_ownership(ctx)
+        with self._trial_commands():   # also when one fails
+            for cmd in self.spec["setup"]:
+                check_stop()  # a parallel run was stopped: start no further command
+                if not self.state.get("setup_started"):
+                    self.state["setup_started"] = True  # on disk first: a command can make something and then fail
+                    self.save()
+                res = self._command(cmd, ctx)
+                setup_results.append({k: res[k] for k in ("cmd", "exit_code", "timed_out", "started_at",
+                                                           "stopped_at", "stdout", "stderr", "location")})
+                write_json(self.run_dir / "setup.json", setup_results)
+                if res["exit_code"] != 0:
+                    raise RuntimeError(f"setup command failed: {cmd['run']!r} exit={res['exit_code']}")
+                if self.environment_profile and cmd["location"] == "host":
+                    self.runner.restore_worker_ownership(ctx)
         write_json(self.run_dir / "setup.json", setup_results)
         if setup_results:
-            self._renote_sign_ins()   # the trial's own commands can make one
+            places, missing = held_sign_in.watch(self.spec)
+            if not missing:
+                self._note_sign_ins(places)
         if self.environment_profile:
             report = self.state.get("environment_report") or {}
             actual_platform = report.get("platform") or {}
@@ -1559,16 +1562,11 @@ class Run(held_sign_in.Holder):
                                                          "reason": "worker termination is unconfirmed"}
                     self.save()
                     raise
-                held = not self.spec["teardown"]
-                try:
-                    self._refuse_when_held()
-                except held_sign_in.SignInHeldError:
-                    held = True
-                try:
+                if self.spec["teardown"]:
+                    with suppress(held_sign_in.SignInHeldError):   # before these commands: what they change is no agent's doing
+                        self._refuse_when_held()
+                with self._trial_commands():
                     ran = self._teardown_commands(ctx, results)
-                finally:
-                    if not held:   # the trial's own commands can remove a sign-in that its setup made
-                        self._renote_sign_ins()
         except KeyboardInterrupt:
             if in_container:
                 self.log(f"[{self.run_id}] teardown unfinished: it was interrupted. ajx now removes its container, so "

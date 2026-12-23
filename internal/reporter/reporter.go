@@ -230,9 +230,7 @@ func FullPrompt(prompt string, schema M) string {
 // marked as an error with result_subtype "invalid structured response").
 func ReporterCall(goCtx context.Context, sp M, runDir, stage, prompt string, schema M) (M, error) {
 	util.NoteOriginals(sp)
-	own := util.Copy(sp)
-	delete(own, "cells") // their sign-ins are no matter of this call
-	places, away := util.WatchSignIns(own, false)
+	places, away := util.WatchSignIns(sp)
 	if away != "" {
 		return nil, fmt.Errorf("no report call was started: your Codex sign-in was there when ajx started, and is not now: %s", away)
 	}

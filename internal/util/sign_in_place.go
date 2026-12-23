@@ -34,7 +34,8 @@ var signInPlaces = struct {
 	mu    sync.Mutex
 	known map[string]SignInPlace // as this process first saw them, or as they were when the last attempt began
 	sums  map[[32]byte]bool      // all that a sign-in held while this process looked
-}{known: map[string]SignInPlace{}, sums: map[[32]byte]bool{}}
+	trial map[string]bool        // places that a command of the trial made or changed: not the person's
+}{known: map[string]SignInPlace{}, sums: map[[32]byte]bool{}, trial: map[string]bool{}}
 
 // readSignIn reads what can be a sign-in: a regular file, not large.
 func readSignIn(file string) ([]byte, error) {
@@ -86,15 +87,14 @@ func FolderNumber(path string) (string, error) {
 
 // WatchSignIns notes the places of the sign-ins that a trial can copy, for an
 // attempt or a report call that begins now. away is one that was there earlier
-// in this process and is not now: an agent of another attempt may have it. anew:
-// what is not there now is so by right, as after a command of the trial's own.
-func WatchSignIns(sp M, anew bool) (places []SignInPlace, away string) {
+// in this process and is not now: an agent of another attempt may have it.
+func WatchSignIns(sp M) (places []SignInPlace, away string) {
 	signInPlaces.mu.Lock()
 	defer signInPlaces.mu.Unlock()
 	noted := map[string]bool{}
 	for _, file := range SignInFiles(sp) {
 		for i, path := range []string{filepath.Dir(file), file} {
-			if noted[path] {
+			if noted[path] || signInPlaces.trial[path] {
 				continue
 			}
 			noted[path] = true
@@ -103,9 +103,7 @@ func WatchSignIns(sp M, anew bool) (places []SignInPlace, away string) {
 			}
 			was, known := signInPlaces.known[path]
 			now, err := signInPlace(path, i == 0)
-			if anew && err != nil {
-				delete(signInPlaces.known, path)
-			} else if known && !anew && (err != nil || now.Real != was.Real) {
+			if known && (err != nil || now.Real != was.Real) {
 				away = path
 			} else if err == nil {
 				signInPlaces.known[path] = now
@@ -129,6 +127,9 @@ func (p SignInPlace) Away(copied string) string {
 		return "ajx cannot look at " + p.Path + " any more"
 	case err != nil:
 		return p.Path + " is not there any more"
+	case p.Real != "" && now.Real != p.Real && p.seen && p.Number == "" && now.renewed.After(p.renewed) &&
+		filepath.Dir(now.Real) == RealPath(filepath.Dir(p.Path)): // a new sign-in took the place of the person's link
+		return ""
 	case p.Real != "" && now.Real != p.Real:
 		return p.Path + " now leads to another place"
 	case now.Number != p.Number && (p.seen || !strings.HasSuffix(now.Number, p.Number[strings.Index(p.Number, ":")+1:])):
@@ -149,6 +150,9 @@ func (p SignInPlace) Away(copied string) string {
 // SignInAway is the first Away of places. copied is the copy of the file copyOf.
 func SignInAway(places []SignInPlace, copyOf, copied string) string {
 	for _, p := range places {
+		if trialsOwn(p.Path) {
+			continue
+		}
 		mine := ""
 		if p.Path == copyOf {
 			mine = copied
@@ -158,6 +162,61 @@ func SignInAway(places []SignInPlace, copyOf, copied string) string {
 		}
 	}
 	return ""
+}
+
+func trialsOwn(path string) bool {
+	signInPlaces.mu.Lock()
+	defer signInPlaces.mu.Unlock()
+	return signInPlaces.trial[path]
+}
+
+// TrialCommands is called before commands of the trial's own run, as its setup,
+// and what it returns after them. A place that is named only in the trial and
+// that they made or changed is the trial's own from then on, also for the other
+// attempts: nobody's sign-in is lost with it. One that is gone after them does
+// not count: an agent of another attempt can have it. It returns all of those.
+func TrialCommands(sp M) func() []string {
+	look := func() map[string]SignInPlace {
+		found := map[string]SignInPlace{}
+		for _, file := range SignInFiles(sp) {
+			for i, path := range []string{filepath.Dir(file), file} {
+				if p, err := signInPlace(path, i == 0); err == nil {
+					p.info = nil
+					found[path] = p
+				}
+			}
+		}
+		return found
+	}
+	before := look()
+	return func() (own []string) {
+		after := look()
+		signInPlaces.mu.Lock()
+		defer signInPlaces.mu.Unlock()
+		for _, file := range SignInFiles(sp) {
+			for _, path := range []string{filepath.Dir(file), file} {
+				home := filepath.Dir(file)
+				if now, there := after[path]; there && before[path] != now && home != filepath.Join(Home(), ".codex") && home != OwnCodexHome() {
+					signInPlaces.trial[path] = true
+					delete(signInPlaces.known, path)
+				}
+				if signInPlaces.trial[path] && !Contains(own, path) {
+					own = append(own, path)
+				}
+			}
+		}
+		return own
+	}
+}
+
+// TrialSignIns is for a later process: the places that TrialCommands returned.
+func TrialSignIns(paths []string) {
+	signInPlaces.mu.Lock()
+	defer signInPlaces.mu.Unlock()
+	for _, path := range paths {
+		signInPlaces.trial[path] = true
+		delete(signInPlaces.known, path)
+	}
 }
 
 // KnownSignInAway asks that of all places this process knows.

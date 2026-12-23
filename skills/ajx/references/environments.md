@@ -440,6 +440,8 @@ folders: what stays there goes into the reports or is deleted. Then delete `SIGN
 tell whose agent it was, attempts that ran at the same time are held too, and no new one begins while the
 sign-in is away. The folders of a report call lie in the output folder, so they are moved out of it, whole;
 `SIGN-IN-MOVED-REPORT-CALLS.txt` beside them says where to, and each run says it again until you delete that folder.
+The trial's own `[[teardown]]` runs also while an attempt is held, and can delete files in the workspace. A
+`CODEX_HOME` that only the trial names, and that its own setup made, may go.
 A renewal of the sign-in in its place, or a new `codex login`, is no change; a new API key during a run is.
 While your sign-in is in its place, exact copies of it are left out of the reports.
 AJX cannot tell a changed file from yours after a hard kill when it had made no copy, notices nothing when

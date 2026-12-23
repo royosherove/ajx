@@ -28,23 +28,16 @@ const heldCallsFile = "SIGN-IN-MOVED-REPORT-CALLS.txt"
 
 var errHeld = errors.New("your Codex sign-in was moved or changed")
 
-// signInSpec is the trial with this attempt's cell only: the sign-in of another
-// cell is no matter of this one.
-func (r *Run) signInSpec() M {
-	sp := util.Copy(r.Spec)
-	sp["cells"] = []any{r.Cell}
-	return sp
-}
-
 // watchSignIns notes the person's sign-ins for an attempt that begins now.
 func (r *Run) watchSignIns() error {
-	places, away := util.WatchSignIns(r.signInSpec(), false)
+	places, away := util.WatchSignIns(r.Spec)
 	if away != "" {
 		return runtimeErr("no attempt was started: your Codex sign-in was there when ajx started, and is not now: %s", away)
 	}
 	r.noteSignIns(places)
 	delete(r.State, "sign_in_copy_of")
 	delete(r.State, "sign_ins_gone")
+	delete(r.State, "sign_in_copies")
 	return nil
 }
 
@@ -53,19 +46,15 @@ func (r *Run) noteSignIns(places []util.SignInPlace) {
 	r.State["sign_in_places"], r.State["sign_ins_checked"] = util.PlacesRecord(places), false
 }
 
-// renoteSignIns takes what is there now for what should be there. What is gone
-// stays on record: see signInCopies.
-func (r *Run) renoteSignIns() {
-	before := util.PlacesFrom(r.State["sign_in_places"])
-	places, _ := util.WatchSignIns(r.signInSpec(), true)
-	r.noteSignIns(places)
-	gone := util.List(r.State["sign_ins_gone"])
-	for _, p := range before {
-		if p.Number == "" && !lexists(p.Path) && !util.Contains(util.Strings(gone), p.Path) {
-			gone = append(gone, p.Path)
+// trialCommands is called before the trial's own commands run, and what it
+// returns after them: util.TrialCommands.
+func (r *Run) trialCommands() func() {
+	done := util.TrialCommands(r.Spec)
+	return func() {
+		if own := done(); len(own) > 0 {
+			r.State["trial_sign_ins"] = anyList(own)
 		}
 	}
-	r.State["sign_ins_gone"] = gone
 }
 
 // takeUpSignIns is for a process that goes on with an attempt, before any agent
@@ -75,12 +64,25 @@ func (r *Run) takeUpSignIns() {
 	if len(r.paths()) == 0 || r.copied || r.done("archive") {
 		return
 	}
+	util.TrialSignIns(util.Strings(r.State["trial_sign_ins"]))
 	held := r.State["sign_in_held"] == true
 	if !held && r.State["sign_ins_checked"] != true || lexists(filepath.Join(r.RunDir, heldFile)) {
 		return
 	}
+	before := util.PlacesFrom(r.State["sign_in_places"])
+	places, away := util.WatchSignIns(r.Spec)
+	if away != "" {
+		return // it was there when this process began: an agent of another attempt may have it
+	}
 	delete(r.State, "sign_in_held")
-	r.renoteSignIns()
+	r.noteSignIns(places)
+	gone := util.List(r.State["sign_ins_gone"]) // see signInCopies
+	for _, p := range before {
+		if p.Number == "" && !lexists(p.Path) && !util.Contains(util.Strings(gone), p.Path) && !util.Contains(util.Strings(r.State["trial_sign_ins"]), p.Path) {
+			gone = append(gone, p.Path)
+		}
+	}
+	r.State["sign_ins_gone"] = gone
 }
 
 // signInsChecked writes down at the end of a process that all is as it was.
@@ -98,8 +100,12 @@ func (r *Run) signInHeld() error {
 	}
 	note := filepath.Join(r.RunDir, heldFile)
 	if r.State["sign_in_held"] == true || lexists(note) { // until takeUpSignIns finds that the person deleted it
-		text, _ := os.ReadFile(note)
-		util.TellSignIn(util.OrStr(strings.TrimSpace(string(text)), errHeld.Error()+": see "+note))
+		data, _ := os.ReadFile(note)
+		text := util.OrStr(strings.TrimSpace(string(data)), errHeld.Error()+": see "+note)
+		if !strings.Contains(text, note) {
+			text += " The file to delete is now " + note + "."
+		}
+		util.TellSignIn(text)
 		return fmt.Errorf("%w: see %s", errHeld, note)
 	}
 	if why := r.signInAway(); why != "" {
@@ -124,6 +130,9 @@ func (r *Run) holdAttempt(why string) error {
 		"Then delete %s: the next `ajx run` goes on with this attempt.", r.RunID, why, strings.Join(folders, ", "), note)
 	if workspace := r.liveRoot("workspace"); util.InRepository(workspace) {
 		text += " " + workspace + " lies in a git repository: do not commit it before."
+	}
+	if len(util.List(r.Spec["teardown"])) > 0 {
+		text += " The trial's own teardown commands run all the same, and can delete files in the workspace."
 	}
 	util.TellSignIn(text)
 	_ = os.Remove(note) // an agent can have put a link there
@@ -174,11 +183,19 @@ func (r *Run) signInCopies(copied []byte) (names []string, err error) {
 			return nil, r.holdAttempt(path + " is gone, and a copy of a sign-in is in the workspace")
 		}
 	}
-	for _, path := range copies {
-		r.Log(fmt.Sprintf("[%s] left out of the reports, as it is a copy of your Codex sign-in: %s", r.RunID, path))
-		if name, err := filepath.Rel(workspace, path); err == nil {
+	for _, name := range util.Strings(r.State["sign_in_copies"]) { // found by an archive that waited: what they hold may be known no more
+		if lexists(filepath.Join(workspace, name)) {
 			names = append(names, name)
 		}
+	}
+	for _, path := range copies {
+		if name, err := filepath.Rel(workspace, path); err == nil && !util.Contains(names, name) {
+			names = append(names, name)
+		}
+	}
+	if len(names) > 0 {
+		r.Log(fmt.Sprintf("[%s] copies of your Codex sign-in in the workspace, which stay out of the reports: %s", r.RunID, strings.Join(names, ", ")))
+		r.State["sign_in_copies"] = anyList(names)
 	}
 	return names, nil
 }
@@ -205,7 +222,8 @@ func holdCall(sp M, scratch, config, why string) error {
 			}
 		}
 	}
-	util.TellSignIn(fmt.Sprintf("Your Codex sign-in was moved or changed while the agent of a report call ran: %s. ajx does not know where it is now.", why))
+	util.TellSignIn(fmt.Sprintf("Your Codex sign-in was moved or changed while the agent of a report call ran: %s. ajx does not know where it is now. "+
+		"Look in %s too: that agent could write there.", why, filepath.Dir(scratch)))
 	if err != nil {
 		util.TellSignIn(fmt.Sprintf("ajx could not take the folders of that report call out of the reports (%s): look for your sign-in in %s, %s and %s.",
 			pyMessage(err), scratch, config, kept))
