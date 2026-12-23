@@ -1,0 +1,106 @@
+package runner
+
+import (
+	"fmt"
+	"path/filepath"
+
+	"github.com/royosherove/ajx/internal/spec"
+	"github.com/royosherove/ajx/internal/util"
+)
+
+// The order inside one attempt, however its stages are named and in however
+// many commands: setup, worker, checks, cleanup. What follows keeps it.
+
+// SetupMayHaveRun: a [[setup]] command of this attempt was started. An ajx that
+// did not record that cannot say; then a trial with [[setup]] may have run it.
+// Such an attempt is never prepared again.
+func SetupMayHaveRun(sp, state M) bool {
+	if started, recorded := state["setup_started"]; recorded {
+		return util.Truthy(started)
+	}
+	return len(util.List(sp["setup"])) > 0
+}
+
+// cleanupCounts drops the mark of a teardown that ran before the worker: it
+// does not speak for what the worker made. An attempt that was cleaned up and
+// whose worker is wanted only now is closed: what [[setup]] made is gone.
+func (r *Run) cleanupCounts(stages []string, keep bool) error {
+	began := util.S(util.Get(r.State, "execute", "started_at"))
+	if early := util.SecondsBetween(util.S(util.Get(r.stages(), "teardown", "at")), began); early != nil && *early > 0 {
+		return r.forgetTeardown() // an older ajx started the worker after it
+	}
+	if !r.done("prepare") || r.Status("execute") != "" || len(stages) > 0 && !util.Contains(stages, "execute") {
+		return nil
+	}
+	moved := util.Truthy(r.State["archived"]) || util.Truthy(r.State["environment_cleanup"])
+	if !moved && (!r.cleanupBegan() || r.done("teardown") && len(util.List(r.Spec["teardown"])) == 0) {
+		return r.forgetTeardown() // it had no command: nothing was taken away
+	}
+	if SetupMayHaveRun(r.Spec, r.State) {
+		r.State["setup_started"] = true
+	}
+	if err := r.mark("prepare", "error", M{"error": cleanedUpFirst}); err != nil {
+		return err
+	}
+	if r.setupStarted() || r.EnvironmentProfile != nil {
+		return nil
+	}
+	r.Log(fmt.Sprintf("[%s] this attempt was cleaned up before its worker started, so it is prepared again", r.RunID))
+	return r.cleanupFailedPrepare(keep)
+}
+
+const cleanedUpFirst = "this attempt was cleaned up before its worker started, so nothing is prepared for it any more"
+
+func (r *Run) forgetTeardown() error {
+	if !r.cleanupBegan() {
+		return nil
+	}
+	delete(r.State, "teardown")
+	delete(r.stages(), "teardown")
+	return r.save()
+}
+
+// inOrder adds to the wanted stages those that must come before them: the
+// checks before anything that takes away what they look at, and the teardown
+// before the environment it runs in goes.
+func (r *Run) inOrder(wanted []string) []string {
+	ended := isTerminal(r.Status("execute"))
+	if ended && !r.done("teardown") && !util.Contains(wanted, "teardown") {
+		wanted = append(wanted, "teardown") // a crash between execute and teardown must still tear down
+	}
+	if !ended && !util.Contains(wanted, "execute") {
+		return wanted
+	}
+	if util.Contains(wanted, "release") && !r.done("teardown") && !util.Contains(wanted, "teardown") {
+		wanted = append(wanted, "teardown")
+	}
+	if !util.Contains(wanted, "teardown") || util.Contains(wanted, "verify") || r.skip("verify") {
+		return wanted
+	}
+	if _, refusal := r.checkAgain(); refusal != "" {
+		return wanted
+	}
+	if r.changed != "" {
+		r.Log(fmt.Sprintf("[%s] cleaned up without its checks, so it gets no verdict: these changed since the attempt was made: %s",
+			r.RunID, r.changed))
+		return wanted
+	}
+	r.Log(fmt.Sprintf("[%s] the checks come first: the cleanup takes away what they look at", r.RunID))
+	return append(wanted, "verify")
+}
+
+// LeftRunning says that something the worker of an attempt started still runs,
+// for the checks that are still to come; "" when nothing does.
+func LeftRunning(state M, runDir string) string {
+	stage := func(name string) string { return util.S(util.Get(state, "stages", name, "status")) }
+	if stage("execute") != "done" || isTerminal(stage("teardown")) || state["worker_cleanup"] != nil {
+		return ""
+	}
+	left := util.RecordedWorkerLeft(filepath.Join(runDir, "execute.process.json"))
+	if len(left) == 0 {
+		return ""
+	}
+	again := "`ajx run <trial> --runs " + filepath.Base(runDir)
+	return "its worker has ended, but what it started still runs, for the checks that are still to come: " + spec.InputList(left) +
+		". " + again + "` checks, ends it and finishes the report; " + again + " --stages verify,teardown` only checks and ends it"
+}

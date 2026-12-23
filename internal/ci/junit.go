@@ -134,7 +134,7 @@ func JUnit(result util.M) string {
 		case "not_run":
 			tc.errorTag = [2]string{"verification_missing", util.OrStr(notMade(ver["checks"]), "no verification checks ran")}
 		case "check_cut":
-			tc.errorTag = [2]string{"verification_cut", envcheck.CheckCut}
+			tc.errorTag = [2]string{"verification_cut", unknownReason["check_cut"][1]}
 		default:
 			msg := "the attempt did not produce a verified outcome"
 			for _, e := range util.Maps(r["stage_errors"]) {

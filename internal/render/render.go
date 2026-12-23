@@ -13,6 +13,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -952,32 +953,39 @@ func readText(path string) (string, error) {
 	return string(data), nil
 }
 
-// markDeadWorker corrects the outcome that an older ajx saved as "succeeded"
-// for a run whose worker did not end well; it reports whether it did so.
-func markDeadWorker(run, state M) bool {
+// correctOutcome corrects a saved outcome that does not hold: an older ajx
+// saved "succeeded" for a run whose worker did not end well, or a later check
+// did not finish. It reports whether it did so.
+func correctOutcome(run, state M) bool {
 	saved := run["task_outcome_verified"]
 	outcome := envcheck.TaskOutcome(saved, state)
 	if outcome == saved {
 		return false
 	}
 	run["task_outcome_verified"] = outcome
-	run["verification_scope"] = envcheck.WorkerProblem(state) + "; " + pyfmt.Str(run["verification_scope"])
+	why := envcheck.WorkerProblem(state)
+	if outcome == "check_cut" {
+		why = envcheck.CheckCut
+	}
+	run["verification_scope"] = why + "; " + pyfmt.Str(run["verification_scope"])
 	return true
 }
 
-// RefreshOutcome renders the pages of a run again when an older ajx saved it
-// as "succeeded" although its worker did not end well: the matrix links to
-// them and an export copies them. Any other run is left as it is.
+// RefreshOutcome renders the pages of a run again when the outcome they show
+// does not hold (see correctOutcome): the matrix links to them and an export
+// copies them. Any other run is left as it is.
 func RefreshOutcome(runDir string) error {
 	run, err := util.ReadMapStrict(filepath.Join(runDir, "run.json"))
-	if err != nil || !markDeadWorker(run, util.ReadMap(filepath.Join(runDir, "state.json"))) {
+	if err != nil || !correctOutcome(run, util.ReadMap(filepath.Join(runDir, "state.json"))) {
 		return nil // a file that cannot be read is named by its own reader
 	}
 	if err := RunReport(runDir); err != nil {
-		return fmt.Errorf("an older ajx saved this run as succeeded although its worker failed, and its pages could not be rendered again: %w", err)
+		return fmt.Errorf("the saved outcome of this run does not hold (its worker failed, or its last check did not finish), and its pages could not be rendered again: %w", err)
 	}
 	return nil
 }
+
+var digestOutcome = regexp.MustCompile(`(?m)( checks passed -> )\w+$`)
 
 // RunReport renders asks.md, report.html and pretty-journey.html for a run
 // and refreshes run.json's profile records, artifacts and review status.
@@ -1006,7 +1014,7 @@ func RunReport(runDir string, changedSince ...string) (err error) {
 	if err != nil {
 		return err
 	}
-	markDeadWorker(run, state)
+	correctOutcome(run, state)
 	profiles, err := profileRecords(sc, runDir, state, nil, run)
 	if err != nil {
 		return err
@@ -1052,8 +1060,11 @@ func RunReport(runDir string, changedSince ...string) (err error) {
 	if err != nil {
 		return err
 	}
-	if envcheck.TaskOutcome("succeeded", state) != "succeeded" { // digest.md of an older ajx
+	switch envcheck.TaskOutcome("succeeded", state) { // the digest was made before
+	case "worker_failed":
 		digest = strings.Replace(digest, " checks passed -> succeeded\n", " checks passed -> worker_failed\n", 1)
+	case "check_cut":
+		digest = digestOutcome.ReplaceAllString(digest, "${1}check_cut")
 	}
 	summary := rec(meas["task_summary"])
 	agent, product := rec(run["agent"]), rec(run["product"])
@@ -1271,6 +1282,7 @@ func listRuns(runsDir string) ([]string, error) {
 type MatrixOpts struct {
 	Synthesize   bool
 	Fresh        bool            // make a new synthesis even when the kept one is current
+	KeptOnly     bool            // show the kept synthesis when it is current; never call the model
 	Log          func(string)    // nil = print to stdout
 	Ctx          context.Context // cancels the synthesis reporter call
 	ChangedSince string          // files that changed after the attempts were made (spec.InputList)
@@ -1389,7 +1401,7 @@ func MatrixData(sp M, o MatrixOpts) (matrix M, err error) {
 	var clusters []M
 	clustersSet := false
 	if o.Synthesize && (len(rows) > 1 || o.Fresh) {
-		c, err := synthesize(goCtx, sp, out, rows, o.Fresh, log)
+		c, err := synthesize(goCtx, sp, out, rows, o, log)
 		if err != nil {
 			if util.Interrupted(err) {
 				return nil, err
@@ -1638,10 +1650,12 @@ var synthesize = SynthesizeClusters
 
 // SynthesizeClusters groups related asks across runs. It returns the synthesis
 // an earlier report kept when nothing it was made from has changed; otherwise,
-// or with fresh, it asks the reporter (one model call) and keeps a good answer.
+// or with Fresh, it asks the reporter (one model call) and keeps a good answer.
+// With KeptOnly it never asks.
 // It returns nil when fewer than two runs have asks to compare.
-func SynthesizeClusters(goCtx context.Context, sp M, out string, rows []M, fresh bool, log func(string)) (clusters []M, err error) {
+func SynthesizeClusters(goCtx context.Context, sp M, out string, rows []M, o MatrixOpts, log func(string)) (clusters []M, err error) {
 	defer pyfmt.Recover(&err)
+	fresh := o.Fresh
 	var sc *pyfmt.Scope
 	ix := pyfmt.Index
 	var registers []string
@@ -1684,6 +1698,10 @@ func SynthesizeClusters(goCtx context.Context, sp M, out string, rows []M, fresh
 	if isKept && !fresh {
 		log("synthesis: nothing it was made from has changed; the kept one is used, no model call")
 		return kept, nil
+	}
+	if o.KeptOnly {
+		log("synthesis: not made, the named stages make no model call for it; `ajx report <trial>` makes it with one")
+		return nil, nil
 	}
 	log("synthesis: one reporter model call to group the asks across runs")
 	clusters, err = newClusters(goCtx, sp, synDir, path, inputs, prompt, schema, known, log)

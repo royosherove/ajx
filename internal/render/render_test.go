@@ -174,7 +174,7 @@ type profiles struct {
 func newProfiles(t *testing.T) *profiles {
 	out := t.TempDir()
 	saved := synthesize
-	synthesize = func(context.Context, M, string, []M, bool, func(string)) ([]M, error) {
+	synthesize = func(context.Context, M, string, []M, MatrixOpts, func(string)) ([]M, error) {
 		t.Fatal("No provider calls")
 		return nil, nil
 	}

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"sync"
 	"syscall"
 
@@ -243,6 +244,9 @@ func (r *Run) skip(stage string) bool {
 	if stage == "prepare" && r.setupStarted() && isTerminal(st) {
 		return true
 	}
+	if stage == "prepare" && st == "interrupted" {
+		return SetupMayHaveRun(r.Spec, r.State) // cut before any setup: as after a kill, it is prepared again
+	}
 	if st == "interrupted" && util.Contains(RedoWhenInterrupted, stage) {
 		return false // e.g. Stop during reporting: finish the report instead of leaving it half written
 	}
@@ -300,6 +304,9 @@ func (r *Run) Go(ctx context.Context, stages []string, keepWorkspace bool) (stat
 		if len(unknown) > 0 {
 			return r.State, valueErr("unknown stage(s) %s; stages are %s", pyList(unknown), pyList(Stages))
 		}
+	}
+	if err := r.cleanupCounts(stages, keepWorkspace); err != nil {
+		return r.State, err
 	}
 	if r.setupStarted() && isTerminal(r.Status("prepare")) && !r.done("prepare") && util.Contains(stages, "teardown") {
 		delete(r.stages(), "teardown") // asked for by name: repeat it, also when a signal cut it
@@ -391,17 +398,11 @@ func (r *Run) Go(ctx context.Context, stages []string, keepWorkspace bool) (stat
 		}
 		wanted = keep
 	}
-	if isTerminal(r.Status("execute")) && !r.done("teardown") && !util.Contains(wanted, "teardown") {
-		wanted = append(wanted, "teardown") // a crash between execute and teardown must still tear down
-	}
+	wanted = r.inOrder(wanted)
 	r.wanted = wanted
+	redo := []string(nil) // checks that were asked again: the report was made with the older ones
 	for _, stage := range Stages {
-		if stage == "verify" && len(stages) == 0 && r.Status(stage) == "interrupted" {
-			_, refusal := r.checkAgain() // a plain rerun does not ask them again: say how to get a verdict
-			r.Log(fmt.Sprintf("[%s] %s", r.RunID, util.OrStr(refusal, "its checks were stopped, so it has no verdict; "+
-				"to get one: `ajx run <trial> --runs "+r.RunID+" --stages verify,render`")))
-		}
-		if !util.Contains(wanted, stage) || r.skip(stage) {
+		if (!util.Contains(wanted, stage) || r.skip(stage)) && !util.Contains(redo, stage) {
 			continue
 		}
 		if stage == "archive" && !util.Truthy(r.State["paths"]) {
@@ -426,6 +427,9 @@ func (r *Run) Go(ctx context.Context, stages []string, keepWorkspace bool) (stat
 			if err == nil && !r.interrupted() {
 				err = r.mark(stage, "done", nil)
 			}
+		}
+		if err == nil && stage == "verify" && isFile(filepath.Join(r.RunDir, "run.json")) {
+			redo = []string{"measure", "render"}
 		}
 		if err == nil && !r.interrupted() {
 			continue

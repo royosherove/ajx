@@ -175,7 +175,8 @@ type runRow struct {
 	note     string // why it is bad, when no mark says so
 	redo     bool   // its cleanup problem can be redone with --stages teardown
 	liveness string
-	started  bool // a stage has a status, or the state records an attempt
+	started  bool   // a stage has a status, or the state records an attempt
+	left     string // what its worker started and still runs, for the checks to come
 }
 
 // reportCut: an interruption was cleaned up, and the report still waits for a run.
@@ -284,6 +285,9 @@ func readRun(d string) (runRow, []string, error) {
 		row.redo = false // one advice: this line has the command
 		cleanup = append(cleanup, filepath.Base(d)+": "+left)
 	}
+	if row.liveness != "running" {
+		row.left = runner.LeftRunning(row.state, d)
+	}
 	verify := util.ReadMap(filepath.Join(d, "verify.json"))
 	outcome := verify["outcome"]
 	if !util.Truthy(outcome) {
@@ -387,6 +391,9 @@ func status(path string, tail int, _ bool) (int, error) {
 		if row.note != "" {
 			outln("  " + row.note)
 		}
+		if row.left != "" {
+			outln("  " + filepath.Base(d) + ": " + row.left)
+		}
 	}
 	for _, line := range cleanup {
 		outln("CLEANUP NOT CONFIRMED " + line)
@@ -450,7 +457,7 @@ func statusDoc(path string, tail *int) (int, util.M, error) {
 		}
 		rec := util.M{"run_id": filepath.Base(d), "dir": d, "stages": row.stages, "marks": strs(row.marks),
 			"verified": row.outcome, "worker_problem": nilIfEmpty(row.problem), "checks_with_auth_errors": strs(row.authErrs), "teardown_status": nilIfEmpty(row.teardown),
-			"cleanup_confirmed": confirmed, "started": row.started, "runner_state": row.liveness, "stage_errors": stageErrors(row.state),
+			"cleanup_confirmed": confirmed, "started": row.started, "runner_state": row.liveness, "left_running": nilIfEmpty(row.left), "stage_errors": stageErrors(row.state),
 			"active_stages": activeStages(row, time.Now())}
 		if tail != nil && *tail > 0 {
 			rec["events"] = tailEvents(sp, row, *tail)

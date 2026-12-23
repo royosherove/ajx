@@ -46,7 +46,7 @@ func TestSynthesizeClustersValidatesMembers(t *testing.T) {
 		}
 		return M{"proc": M{"is_error": false}, "structured": M{"clusters": []any{cluster}}}, nil
 	}
-	clusters, err := SynthesizeClusters(context.Background(), sp, out, rows, false, func(string) {})
+	clusters, err := SynthesizeClusters(context.Background(), sp, out, rows, MatrixOpts{}, func(string) {})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -61,20 +61,20 @@ func TestSynthesizeClustersValidatesMembers(t *testing.T) {
 		t.Fatal(err)
 	}
 	cluster["members"] = []any{M{"run_id": "a-r1", "ask_id": "ASK-009"}}
-	if _, err := SynthesizeClusters(context.Background(), sp, out, rows, false, func(string) {}); err == nil || err.Error() != "cluster references an unknown run or ask" {
+	if _, err := SynthesizeClusters(context.Background(), sp, out, rows, MatrixOpts{}, func(string) {}); err == nil || err.Error() != "cluster references an unknown run or ask" {
 		t.Fatal(err)
 	}
 	cluster["members"] = []any{M{"run_id": "a-r1", "ask_id": "ASK-001"}}
-	if _, err := SynthesizeClusters(context.Background(), sp, out, rows, false, func(string) {}); err == nil || err.Error() != "cluster observation is not from a member run" {
+	if _, err := SynthesizeClusters(context.Background(), sp, out, rows, MatrixOpts{}, func(string) {}); err == nil || err.Error() != "cluster observation is not from a member run" {
 		t.Fatal(err)
 	}
 	reporter.Call = func(context.Context, M, string, string, string, M) (M, error) {
 		return M{"proc": M{"is_error": true}}, nil
 	}
-	if _, err := SynthesizeClusters(context.Background(), sp, out, rows, false, func(string) {}); err == nil || pyfmt.TypeName(err) != "ValueError" {
+	if _, err := SynthesizeClusters(context.Background(), sp, out, rows, MatrixOpts{}, func(string) {}); err == nil || pyfmt.TypeName(err) != "ValueError" {
 		t.Fatal(err)
 	}
-	if c, err := SynthesizeClusters(context.Background(), sp, out, rows[1:], false, func(string) {}); c != nil || err != nil {
+	if c, err := SynthesizeClusters(context.Background(), sp, out, rows[1:], MatrixOpts{}, func(string) {}); c != nil || err != nil {
 		t.Fatal("fewer than two registers must not call the reporter", c, err)
 	}
 }
@@ -88,7 +88,7 @@ func TestMatrixSynthesisFailureIsLoggedButInterruptionPropagates(t *testing.T) {
 		"task": M{"prompt_sha256": strings.Repeat("a", 64)}}
 	saved := synthesize
 	defer func() { synthesize = saved }()
-	synthesize = func(context.Context, M, string, []M, bool, func(string)) ([]M, error) {
+	synthesize = func(context.Context, M, string, []M, MatrixOpts, func(string)) ([]M, error) {
 		return nil, pyfmt.Errorf("ValueError", "reporter returned an invalid clustering response")
 	}
 	var logs []string
@@ -101,7 +101,7 @@ func TestMatrixSynthesisFailureIsLoggedButInterruptionPropagates(t *testing.T) {
 	if util.MapOr(pyfmt.ReadMap(filepath.Join(out, "matrix.json")))["clusters"] != nil {
 		t.Fatal("clusters recorded")
 	}
-	synthesize = func(context.Context, M, string, []M, bool, func(string)) ([]M, error) { return nil, context.Canceled }
+	synthesize = func(context.Context, M, string, []M, MatrixOpts, func(string)) ([]M, error) { return nil, context.Canceled }
 	if err := MatrixReport(sp, MatrixOpts{Synthesize: true, Log: func(string) {}}); err == nil {
 		t.Fatal("interruption swallowed")
 	}
@@ -118,7 +118,7 @@ func TestMatrixReportKeepsAFileThatAppearsDuringSynthesis(t *testing.T) {
 	saved := synthesize
 	defer func() { synthesize = saved }()
 	page := filepath.Join(out, "index.html")
-	synthesize = func(context.Context, M, string, []M, bool, func(string)) ([]M, error) {
+	synthesize = func(context.Context, M, string, []M, MatrixOpts, func(string)) ([]M, error) {
 		return nil, os.WriteFile(page, []byte("mine"), 0o644)
 	}
 	err := MatrixReport(sp, MatrixOpts{Synthesize: true, Log: func(string) {}})

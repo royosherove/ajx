@@ -281,6 +281,19 @@ func runMatrixLocked(ctx context.Context, sp M, o MatrixOpts) (M, error) {
 			}
 			runs = append(runs, run)
 		}
+		var mu sync.Mutex
+		for _, run := range runs {
+			run.pages = func() {
+				mu.Lock()
+				defer mu.Unlock()
+				if err := render.MatrixReport(sp, render.MatrixOpts{Synthesize: true, KeptOnly: true, Log: func(string) {}, Ctx: ctx}); err != nil {
+					logf(fmt.Sprintf("[%s] the pages still show the verdict from before these checks: %v", run.RunID, err))
+				}
+			}
+			if recovery {
+				run.changed = spec.InputList(InputsSince(sp).Changed)
+			}
+		}
 	}
 	if !recovery {
 		order := make([]any, len(plan))
@@ -350,8 +363,13 @@ func runMatrixLocked(ctx context.Context, sp M, o MatrixOpts) (M, error) {
 		return meta, nil
 	}
 	err = runAll(ctx, runs, parallel, o.Stages, o.KeepWorkspace)
+	for _, run := range runs {
+		if left := LeftRunning(run.State, run.RunDir); left != "" {
+			log(fmt.Sprintf("[%s] %s", run.RunID, left))
+		}
+	}
 	since := InputsSince(sp)
-	if !recovery { // cleanup makes no verdict
+	if !recovery || slices.ContainsFunc(runs, func(r *Run) bool { return util.Contains(r.wanted, "verify") }) { // cleanup makes no verdict
 		since.NoteEnd(sp)
 	}
 	if err != nil {

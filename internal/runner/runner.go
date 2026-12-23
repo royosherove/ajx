@@ -66,7 +66,7 @@ var NotRedoable = []string{"prepare", "execute"}
 
 // RedoWhenInterrupted is post-processing that an interruption left half done;
 // a resume redoes it (never prepare/execute/cleanup).
-var RedoWhenInterrupted = []string{"normalize", "narrate", "extract", "measure", "render"}
+var RedoWhenInterrupted = []string{"verify", "normalize", "narrate", "extract", "measure", "render"}
 
 // NotRedoableAfterArchive: resume needs the original cwd and harness config.
 var NotRedoableAfterArchive = []string{"narrate"}

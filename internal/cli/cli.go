@@ -358,6 +358,9 @@ func ExitCode(err error) (int, string, string) {
 func reportError(ns *Namespace, err error) int {
 	var ue *UsageError
 	code, kind, line := ExitCode(err)
+	if kind == "interrupted" && ns != nil && ns.Str("stages") != "" { // an attempt that ran already refuses the same stages
+		line = strings.Replace(line, "rerun the same command", "rerun the same command without --stages", 1)
+	}
 	if errors.As(err, &ue) {
 		PrintUsageError(Stderr, ue)
 	} else {

@@ -57,6 +57,8 @@ type Run struct {
 	authCleaned     bool             // the auth plugin's own cleanup was called: once per copy
 	checkLeftovers  []*util.Leftover // what the checks left running
 	wanted          []string         // the stages of this call
+	changed         string           // recovery: what changed since the attempt, so its checks cannot be asked
+	pages           func()           // makes the report pages again, offline
 }
 
 // NewRun loads (or starts) the state of one attempt.
@@ -450,6 +452,9 @@ func (r *Run) stagePrepare() error {
 	}
 	if util.Truthy(r.State["paths"]) { // ajx was killed in an earlier prepare: its folders are about to be forgotten
 		r.leaveNoSignIn()
+	}
+	if !r.setupStarted() {
+		r.State["setup_started"] = false // on record: until it is true, this attempt can be prepared again
 	}
 	// Unnamed random dirs: nothing in the path reveals an evaluation, a cell, or a sibling run.
 	keys := []string{"workspace", "config_dir", "cache_dir"}
@@ -892,6 +897,9 @@ func (r *Run) stageVerify() (err error) {
 	if refusal != "" {
 		return runtimeErr("%s", refusal)
 	}
+	if verify, _ := r.readMap("verify.json"); util.Truthy(verify["outcome"]) && isFile(filepath.Join(r.RunDir, "run.json")) && r.pages != nil {
+		r.pages() // from here on no page shows the older verdict, also when these checks are cut
+	}
 	home, back, err := r.workspaceAtHome()
 	if err != nil {
 		return err
@@ -978,7 +986,7 @@ func (r *Run) stageVerify() (err error) {
 	}
 	return r.writeJSON("verify.json", M{
 		"window": M{"start": started, "end": util.Now()}, "passed": int64(passed), "total": int64(total),
-		"outcome":                 envcheck.TaskOutcome(outcome, r.State),
+		"outcome":                 envcheck.CheckedOutcome(outcome, r.State),
 		"worker_problem":          util.Or(envcheck.WorkerProblem(r.State), nil),
 		"note":                    "ajx reporter verification, run after the task agent stopped; not part of the task",
 		"checks_with_auth_errors": withAuthErrors, "checks_not_made": notMade,
