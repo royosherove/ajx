@@ -448,24 +448,29 @@ func BrokenLink(sp M) (broken string) {
 	if err != nil {
 		return ""
 	}
-	_ = filepath.WalkDir(fixture, func(p string, d os.DirEntry, err error) error {
-		if err != nil || p == fixture {
-			return nil
+	seen := map[string]bool{} // linked folders, so a link that leads back ends
+	var look func(dir string)
+	look = func(dir string) {
+		if real, err := filepath.EvalSymlinks(dir); err != nil || seen[real] {
+			return
+		} else {
+			seen[real] = true
 		}
-		if leaveOut(p) {
-			if d.IsDir() {
-				return filepath.SkipDir
+		entries, _ := os.ReadDir(dir)
+		for _, d := range entries {
+			p := filepath.Join(dir, d.Name())
+			if broken != "" || leaveOut(p) {
+				continue
 			}
-			return nil
-		}
-		if d.Type()&os.ModeSymlink != 0 {
-			if _, err := os.Stat(p); err != nil {
+			st, err := os.Stat(p)
+			if err != nil && d.Type()&os.ModeSymlink != 0 {
 				broken, _ = filepath.Rel(fixture, p)
-				return filepath.SkipAll
+			} else if err == nil && st.IsDir() {
+				look(p)
 			}
 		}
-		return nil
-	})
+	}
+	look(fixture)
 	return broken
 }
 

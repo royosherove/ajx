@@ -793,8 +793,8 @@ func plainAgent(h plugin.Harness, env map[string]string, ws, under string, run f
 		return "" // the line of the agent above says it
 	}
 	if strings.Contains(binary, "/") {
-		if _, err := os.Stat(filepath.Join(ws, binary)); err != nil {
-			return binary + " is not among the starting files: the worker looks for it from its own folder. Write its full path"
+		if util.WhichIn(filepath.Join(ws, binary), env) == "" {
+			return binary + " is not a program among the starting files: the worker looks for it from its own folder. Write its full path"
 		}
 		return ""
 	}
@@ -1241,10 +1241,17 @@ func doctorCells(sp util.M, tmp string, r *report, offline bool) (bool, error) {
 					cellProblems, ok = append(cellProblems, "docker runner: "+problem), false
 				}
 			} else if prefix := util.Strings(rn.Base().Conf["prefix"]); rn.Name() == "wrapper" && len(prefix) > 0 &&
-				!strings.ContainsAny(prefix[0], "{/ ") && util.WhichIn(prefix[0], eff) == "" {
+				!strings.ContainsAny(prefix[0], "{ ") && (filepath.IsAbs(prefix[0]) || !strings.Contains(prefix[0], "/")) && util.WhichIn(prefix[0], eff) == "" {
 				problem := prefix[0] + " is not on the PATH that starts it (" + eff["PATH"] + ")"
-				r.line("    FAILED wrapper runner: %s", problem)
-				cellProblems, ok = append(cellProblems, "wrapper runner: "+problem), false
+				if filepath.IsAbs(prefix[0]) {
+					problem = prefix[0] + " is not there"
+				}
+				if mayInstall != "" {
+					r.uncheck(id, "runner", "wrapper runner", prefix[0], failedHere(problem, "", mayInstall))
+				} else {
+					r.line("    FAILED wrapper runner: %s", problem)
+					cellProblems, ok = append(cellProblems, "wrapper runner: "+problem), false
+				}
 			}
 			r.uncheck(id, "harness", "agent program", agentPath, missing+"Only the place where the worker runs can tell whether it has "+
 				agentPath+". `ajx run` does not look: without it the worker fails at its start")

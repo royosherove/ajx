@@ -485,8 +485,8 @@ def _plain_agent(harness, env, ws, under, run):
     if not binary or not which(binary) or os.path.isabs(binary):
         return ""  # the line of the agent above says it
     if "/" in binary:
-        return "" if os.path.exists(os.path.join(ws, binary)) else (
-            f"{binary} is not among the starting files: the worker looks for it from its own folder. Write its full path")
+        return "" if shutil.which(os.path.join(ws, binary)) else (
+            f"{binary} is not a program among the starting files: the worker looks for it from its own folder. Write its full path")
     found = shutil.which(binary, path=path)
     if not found:
         return _agent_missing(binary, "the PATH that this trial gives the worker", path, under)
@@ -967,10 +967,13 @@ def _doctor_cells(spec, tmp, skipped=None, unchecked=None, failed_sign_ins=None,
             problem, missing, prefix = "", "", (getattr(rn, "conf", None) or {}).get("prefix")
             if rn.name == "docker" and not offline and hasattr(rn, "ask"):
                 problem, missing = rn.ask(eff, lambda *argv: once(("docker", argv, sig(eff)), lambda: probe_command(argv, 10, eff)))
-            elif rn.name == "wrapper" and prefix and not set("{/ ") & set(str(prefix[0])) and not shutil.which(
-                    str(prefix[0]), path=eff.get("PATH", "")):
-                problem = f"{prefix[0]} is not on the PATH that starts it ({eff.get('PATH', '')})"
-            if problem:
+            elif rn.name == "wrapper" and prefix and not set("{ ") & set(str(prefix[0])) and (
+                    os.path.isabs(prefix[0]) or "/" not in str(prefix[0])) and not shutil.which(str(prefix[0]), path=eff.get("PATH", "")):
+                problem = (f"{prefix[0]} is not there" if os.path.isabs(prefix[0]) else
+                           f"{prefix[0]} is not on the PATH that starts it ({eff.get('PATH', '')})")
+            if problem and may_install and rn.name == "wrapper":
+                uncheck(cell["id"], "wrapper runner", _failed_here(problem, "", may_install))
+            elif problem:
                 print(f"    FAILED {rn.name} runner: {problem}")
                 ok = False
             uncheck(cell["id"], "agent program", f"{missing}Only the place where the worker runs can tell whether it has {agent}. "

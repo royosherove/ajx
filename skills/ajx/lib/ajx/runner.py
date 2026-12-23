@@ -567,13 +567,27 @@ def broken_link(spec):
     if not fixture:
         return None
     leave_out = specmod.fixture_filter(spec, os.path.join(spec["trial"]["workspace_root"], "attempt"))
-    for folder, names, files in os.walk(fixture):
-        names[:] = [n for n in names if not leave_out(folder, [n])]
-        for name in sorted(names + files):
+    seen = set()  # linked folders, so a link that leads back ends
+
+    def look(folder):
+        real = os.path.realpath(folder)
+        if real in seen:
+            return None
+        seen.add(real)
+        try:
+            names = sorted(os.listdir(folder))
+        except OSError:
+            return None
+        for name in names:
             path = os.path.join(folder, name)
-            if os.path.islink(path) and not os.path.exists(path) and not leave_out(folder, [name]):
+            if leave_out(folder, [name]):
+                continue
+            if os.path.islink(path) and not os.path.exists(path):
                 return os.path.relpath(path, fixture)
-    return None
+            if os.path.isdir(path) and (found := look(path)):
+                return found
+        return None
+    return look(fixture)
 
 
 def environment_fixture(spec, workspace):

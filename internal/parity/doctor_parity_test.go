@@ -433,6 +433,10 @@ func doctorCases() []doctorCase {
 			want: "READY", says: "agent program in this environment: "},
 		{check: "agent program", way: "no program for the wrapper", cells: "[runner]\nprefix = [\"no-such-wrapper\"]\ntype = \"wrapper\"\n" + claudeCells, bins: ok,
 			want: "NOT READY", code: 1, says: "FAILED wrapper runner: no-such-wrapper is not on the PATH that starts it ("},
+		{check: "agent program", way: "a setup may install the wrapper", cells: "[runner]\nprefix = [\"no-such-wrapper\"]\ntype = \"wrapper\"\n" + claudeCells, task: plainSetup, bins: ok,
+			want: "NOT FULLY CHECKED", code: 4, says: "WARNING NOT CHECKED cc: wrapper runner. It failed here (no-such-wrapper is not on the PATH"},
+		{check: "starting files", way: "a linked folder holds a link that leads nowhere", cells: claudeCells, task: "fixture_dir = \"fx\"\n", bins: ok,
+			links: map[string]string{"fx/far": "../saved", "saved/run": "gone"}, want: "NOT READY", code: 1, says: "FAILED starting files: far/run is a link that leads nowhere\n"},
 		{check: "starting files", way: "a link that leads nowhere", cells: claudeCells, task: "fixture_dir = \"fx\"\n", bins: ok, links: map[string]string{"fx/bin/run": "gone"},
 			want: "NOT READY", code: 1, says: "FAILED starting files: bin/run is a link that leads nowhere\n"},
 		{check: "agent program", way: "it is only where a runner puts the worker", cells: "[runner]\nprefix = [\"env\"]\ntype = \"wrapper\"\n[adapters.far]\nexecute = [\"far-agent\"]\n" +
