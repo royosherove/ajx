@@ -661,6 +661,7 @@ def setting_problems(spec, cell):
     """What a cell asks for and ajx would drop, so the worker would run somewhere else, or with other limits, than the
     trial file says. A trial with one loads (its recorded results stay readable), but `ajx validate`, `ajx doctor`
     and every start refuse it. The Go CLI's SettingProblems says the same."""
+    from .builtin.codex import OpenAIApi
     from .builtin.generic import docker_problems
     def right(table, want):
         return "a [runner] table, or runner in the cell" if (table, want) == ("[trial]", "runner") else want
@@ -671,7 +672,8 @@ def setting_problems(spec, cell):
     out += spec.get("_misspelt_tables") or []
     for who, item in (("", cell), ("reporter: ", {**(spec.get("reporter") or {}), "id": "reporter"})):
         try:
-            why = getattr(auth_for(spec, item), "refusal", str)()
+            auth = auth_for(spec, item)
+            why = auth.refusal() if isinstance(auth, OpenAIApi) else ""
         except (SpecError, KeyError):   # whoever needs it says so
             why = ""
         out += [who + why] if why else []
