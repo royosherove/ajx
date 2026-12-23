@@ -21,7 +21,7 @@ GIT_OWN = re.compile(r"(?!HEAD$)(?:[A-Z_]+|index|sharedindex\..*|config\.worktre
                      r"fsmonitor--daemon.*)")
 # The parts of a repository that its worktrees share. Only these are taken from a bare repository's folder: people
 # keep worktrees, trials and notes beside them.
-GIT_SHARED = ("HEAD", "annex", "branches", "config", "description", "hooks", "info", "lfs", "logs", "objects",
+GIT_SHARED = ("HEAD", "annex", "branches", "config", "description", "git-crypt", "hooks", "info", "lfs", "logs", "objects",
               "packed-refs", "refs", "reftable", "remotes", "rr-cache", "shallow", "svn")
 # The parts below the shared ones that each worktree has for itself.
 GIT_PRIVATE = ("info/sparse-checkout", "logs/HEAD", "logs/refs/bisect", "logs/refs/rewritten",
@@ -127,10 +127,12 @@ class _OwnCopy:
                 if key == "hookspath":
                     if not os.path.isabs(value):
                         return None
-                    place = os.path.realpath(value)
-                    if _inside(place, src):
-                        return dst + place[len(src):]
-                    return self.workspace + place[len(self.fixture):] if _inside(place, self.fixture) else None
+                    for place in (os.path.normpath(value), os.path.realpath(value)):  # it, or the way to it, may be a link
+                        if _inside(place, src):
+                            return dst + place[len(src):]
+                        if _inside(place, self.fixture):
+                            return self.workspace + place[len(self.fixture):]
+                    return None
                 place, to = os.path.normpath(os.path.join(dst, value)), worktree
                 if not moved:
                     to = (os.path.relpath(self.workspace + place[len(self.fixture):], dst)

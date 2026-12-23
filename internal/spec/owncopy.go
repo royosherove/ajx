@@ -125,7 +125,7 @@ var gitOwnName = regexp.MustCompile(`^(?:[A-Z_]+|index|sharedindex\..*|config\.w
 
 // gitShared are the parts of a repository that its worktrees share. Only these
 // are taken from a bare repository's folder: people keep worktrees, trials and notes beside them.
-var gitShared = []string{"HEAD", "annex", "branches", "config", "description", "hooks", "info", "lfs", "logs", "objects",
+var gitShared = []string{"HEAD", "annex", "branches", "config", "description", "git-crypt", "hooks", "info", "lfs", "logs", "objects",
 	"packed-refs", "refs", "reftable", "remotes", "rr-cache", "shallow", "svn"}
 
 // gitPrivate are the parts below the shared ones that each worktree has for itself.
@@ -296,11 +296,12 @@ func (c ownCopy) settleGit(src, dst, worktree string, moved bool) error {
 				if !filepath.IsAbs(place) {
 					return ""
 				}
-				place = Resolve(place)
-				if rest := strings.TrimPrefix(place, src); inside(place, src) {
-					return filepath.Join(dst, rest)
-				} else if inside(place, c.fixture) {
-					return filepath.Join(c.workspace, strings.TrimPrefix(place, c.fixture))
+				for _, place := range []string{place, Resolve(place)} { // the folder, or the way to it, may be a link
+					if inside(place, src) {
+						return filepath.Join(dst, strings.TrimPrefix(place, src))
+					} else if inside(place, c.fixture) {
+						return filepath.Join(c.workspace, strings.TrimPrefix(place, c.fixture))
+					}
 				}
 				return ""
 			}
