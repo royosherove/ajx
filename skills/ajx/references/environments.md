@@ -556,15 +556,16 @@ The trial's own `[[teardown]]` runs also while an attempt is held, and can delet
 lead elsewhere, AJX cannot tell that from an agent's doing, so it holds the attempt.
 A renewal of the sign-in in its place, or a new `codex login`, is no change; a new API key during a run is.
 While your sign-in is in its place, copies of it are left out of the reports, also when a later command archives a
-workspace that `--keep-workspace` or a stopped run left. A file that AJX cannot read, as one that belongs to root, or that
+workspace that `--keep-workspace` or a stopped run left. A file that AJX cannot read, as one that belongs to root, also one that git ignores, or that
 has the form of a Codex sign-in that AJX does not know, can be a sign-in too, perhaps the only file of another account. AJX
 does not delete it: the whole workspace stays outside the reports, and the run says where, and what to do to keep the rest. The folders of a report call are then moved out.
 A sample of such a file that lies in your fixture is no reason for that; one that a `[[setup]]` makes is.
 AJX cannot tell a changed file from yours after a hard kill when it had made no copy, notices nothing when
 the sign-in was away already as `ajx` began, does not notice when only another file of `~/.codex` was moved,
 and does not find a copy that is packed, part of another file or in another form.
-A process that the agent of a report call leaves running can still write a copy into the folder of that call after
-AJX has ended. The next `ajx run` moves that folder out and says so: run it once more before you share the reports.
+AJX ends all that the agent of a report call started before it looks at the folder of that call. On a Mac it can miss a
+process that moved to a session of its own, which can then still write a copy into that folder. The next `ajx run` moves
+that folder out and says so: on a Mac, run it once more before you share the reports.
 
 Versions up to 1.2.3 made the copy of a report call inside the output folder: if you
 committed or uploaded that folder while a run was at work, or after a hard kill, look for an `auth.json`

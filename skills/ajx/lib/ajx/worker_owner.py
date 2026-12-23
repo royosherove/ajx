@@ -37,6 +37,7 @@ import time
 from collections import namedtuple
 from pathlib import Path
 
+START_SECONDS = 10   # how long ajx waits for a new owner before the attempt ends in an error
 ASK_SECONDS = 1.0    # from TERM to KILL; ends as soon as nothing is left
 FORCE_SECONDS = 3.0  # how long the owner goes on with KILL before it says what is left
 IDLE_SECONDS = 10.0  # an owner that is never told to start the worker ends by itself
@@ -1242,7 +1243,7 @@ class OwnedWorker:
             its_hand.close()
             _write_json(self.path, self.record)
             try:
-                mine.settimeout(10)
+                mine.settimeout(START_SECONDS)
                 mine.sendall(spec.encode() + b"\n")
                 json.loads(own.lines.readline())  # it listens now
                 # The worker starts only now that its owner is on record.

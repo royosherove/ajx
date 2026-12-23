@@ -326,7 +326,7 @@ class Harness:
             proc = run_streaming(full_argv, ctx["workspace"], ctx["run_dir"] / f"{stage}.raw.jsonl",
                                  ctx["run_dir"] / f"{stage}.stderr.txt", timeout or ctx["timeout"],
                                  env=full_env, stdin_data=stdin_data, reap_after_exit=(stage != "execute"),
-                                 record=ctx.get("process_record") if stage == "execute" else None)
+                                 record=ctx.get("process_record"))
             if settle and not proc["timed_out"]:
                 # The launched command is only the client of the place where the worker runs.
                 problem = settle(ctx, full_argv, ctx["run_dir"] / f"{stage}.stderr.txt", proc,

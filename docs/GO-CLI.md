@@ -434,7 +434,7 @@ is not confirmed, credential errors in checks, a worker that did not end well,
 an attempt whose ajx is gone, or an `asks.json` that is
 missing or unreadable or holds no register because the reporter failed (then
 `asks_total` is `null`, not `0`). A failed check alone is not a problem: read
-`verified`. `cleanup` is `null` when the run recorded no cleanup. It is `unfinished` from the moment the cleanup starts until its last command ends, so also after a cleanup that was interrupted. `console since` and `wait` retain `trial_error` and
+`verified`. An attempt whose stage was cut (`INT`), the worker's too, is one: `run` and `status` exit 1 also after a rerun finished the rest, in both CLIs. `cleanup` is `null` when the run recorded no cleanup. It is `unfinished` from the moment the cleanup starts until its last command ends, so also after a cleanup that was interrupted. `console since` and `wait` retain `trial_error` and
 `process.stale_lock`, so invalid configuration or a vanished runner cannot
 look like an ordinary idle trial.
 

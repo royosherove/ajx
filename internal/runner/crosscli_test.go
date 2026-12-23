@@ -153,7 +153,8 @@ func TestGoCrashedExecuteIsMarkedInterruptedByPython(t *testing.T) {
 	if err := r.mark("execute", "running", nil); err != nil {
 		t.Fatal(err)
 	}
-	if code, out := runPython(t, cli, tmp, "run", path, "--stages", "teardown,archive"); code != 0 ||
+	// 1: the attempt stays a cut one, as the Go CLI says too.
+	if code, out := runPython(t, cli, tmp, "run", path, "--stages", "teardown,archive"); code != 1 ||
 		!strings.Contains(out, "execute was interrupted; keeping its evidence, not re-running the task") {
 		t.Fatalf("python resume: %d\n%s", code, out)
 	}
