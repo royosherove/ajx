@@ -1,6 +1,7 @@
 package parity
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -123,12 +124,18 @@ func TestParityADoubtStandsBesideTheVerdict(t *testing.T) {
 	}
 }
 
-// TestParityChecksRunAgainAlone: after `--stages verify` no saved file or page
+// TestParityChecksRunAgainAlone: the first check hit a credential error, so it
+// may be asked again. After `--stages verify` no saved file or page
 // of the run keeps the old verdict, and a page that kept it is repaired by
 // `ajx report`.
 func TestParityChecksRunAgainAlone(t *testing.T) {
 	for _, impl := range []string{"py", "go"} {
-		base, trial, run := verdictFolder(t, "true", "test -e BASE/flag", "good", 60)
+		base, trial, run := verdictFolder(t, "true", "test ! -e BASE/flag || { echo 'Unable to locate credentials' >&2; exit 0; }; false", "good", 60)
+		if data, err := os.ReadFile(trial); err != nil {
+			t.Fatal(err)
+		} else if err := os.WriteFile(trial, bytes.Replace(data, []byte("[[teardown]]\nrun = \"true\"\n"), nil, 1), 0o644); err != nil {
+			t.Fatal(err)
+		}
 		flag, out := filepath.Join(base, "flag"), filepath.Join(run, "..", "..")
 		if err := os.WriteFile(flag, nil, 0o644); err != nil {
 			t.Fatal(err)
@@ -138,7 +145,7 @@ func TestParityChecksRunAgainAlone(t *testing.T) {
 		for _, name := range []string{"run.json", "report.html", "asks.md", "digest.md"} {
 			old[name], _ = os.ReadFile(filepath.Join(run, name))
 		}
-		if !strings.Contains(string(old["report.html"]), "Verified success") || !strings.Contains(string(old["digest.md"]), "1/1 checks passed -> succeeded") {
+		if !strings.Contains(string(old["report.html"]), "Not verified: credential errors") || !strings.Contains(string(old["digest.md"]), "1/1 checks passed -> succeeded") {
 			t.Fatalf("%s: the first run did not pass", impl)
 		}
 		if err := os.Remove(flag); err != nil {
@@ -151,7 +158,7 @@ func TestParityChecksRunAgainAlone(t *testing.T) {
 			index, _ := os.ReadFile(filepath.Join(out, "index.html"))
 			rows := util.Maps(util.ReadMap(filepath.Join(out, "matrix.json"))["runs"])
 			for name, text := range map[string]string{"report.html": string(html), "digest.md": string(digest), "index.html": string(index)} {
-				if strings.Contains(text, "Verified success") || strings.Contains(text, "succeeded") || strings.Contains(text, "1/1") {
+				if strings.Contains(text, "Verified success") || strings.Contains(text, "credential errors") || strings.Contains(text, "succeeded") || strings.Contains(text, "1/1") {
 					t.Errorf("%s: %s: %s still says that it passed", impl, what, name)
 				}
 			}
@@ -172,7 +179,7 @@ func TestParityChecksRunAgainAlone(t *testing.T) {
 				if command == "export" {
 					dest := filepath.Join(base, "shared-"+reader)
 					runCLI(t, reader, base, "export", trial, "--run", "a-r1", "--dest", dest)
-					if html, _ := os.ReadFile(filepath.Join(dest, "report.html")); !strings.Contains(string(html), "Verification failed") || strings.Contains(string(html), "Verified success") {
+					if html, _ := os.ReadFile(filepath.Join(dest, "report.html")); !strings.Contains(string(html), "Verification failed") || strings.Contains(string(html), "credential errors") {
 						t.Errorf("%s run: export of %s shares the old verdict", impl, reader)
 					}
 					continue

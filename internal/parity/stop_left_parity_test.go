@@ -186,3 +186,34 @@ func TestParityAnAttemptThatIsNoLongerPlannedStillOwesItsCleanup(t *testing.T) {
 		}
 	}
 }
+
+// TestParityAServerOfAnEndedWorkerIsNotItsWorker: ajx was killed while a check
+// ran. The worker had ended by then, the server it started had not: each CLI
+// says so about a run of the other one, too.
+func TestParityAServerOfAnEndedWorkerIsNotItsWorker(t *testing.T) {
+	for _, impl := range []string{"py", "go"} {
+		base, trial, _ := verdictFolder(t, "sleep 90 >/dev/null 2>&1 & echo $! > server.pid",
+			"test ! -e BASE/check.pid || exit 0; echo $$ > BASE/check.pid; cp server.pid BASE/worker.pid; exec sleep 90", "good", 60)
+		server := killedRun(t, impl, base, trial)
+		data, _ := os.ReadFile(filepath.Join(base, "check.pid"))
+		check, _ := strconv.Atoi(strings.TrimSpace(string(data)))
+		t.Cleanup(func() {
+			for _, pid := range []int{server, check} {
+				if pid > 1 {
+					syscall.Kill(pid, syscall.SIGKILL)
+				}
+			}
+		})
+		for _, reader := range []string{"py", "go"} {
+			status := runCLI(t, reader, base, "status", trial)
+			if status.code != 1 || !strings.Contains(status.stdout, "a-r1 was abandoned during verify") ||
+				!strings.Contains(status.stdout, "its worker ended, but a program it started STILL RUNS") {
+				t.Errorf("%s run, %s status: exit %d\n%s", impl, reader, status.code, status.stdout)
+			}
+		}
+		runCLI(t, impl, base, "run", trial, "--runs", "a-r1", "--stages", "teardown,release,archive")
+		if after := runCLI(t, "go", base, "status", trial); syscall.Kill(server, 0) == nil || strings.Contains(after.stdout, "abandoned") {
+			t.Errorf("%s: the cleanup did not end the server\n%s", impl, after.stdout)
+		}
+	}
+}
