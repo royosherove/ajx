@@ -2011,6 +2011,26 @@ class StopProofTest(DemoCase):
         self.assertTrue(console.stop_console(self.trial))
         proc.wait(10)
 
+    def test_a_stop_at_the_first_and_at_the_last_moment_ends_a_console_in_order(self):
+        """A console is there for others as soon as server.json is: a stop that comes at once ends it in order. A
+        stop sends its signal twice, and the second one can come when the console has cleaned up and only exits."""
+        there = console._server_path(self.trial)
+        serve = ("import sys, time; sys.path.insert(0, sys.argv[1]); from ajx import console; "
+                 "console.serve(sys.argv[2], announce=lambda url: None); time.sleep(1)")
+        for sig in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
+            with self.subTest(sig=sig):
+                proc = subprocess.Popen([sys.executable, "-I", "-c", serve, str(HERE.parent / "lib"), str(self.trial)],
+                                        stderr=subprocess.DEVNULL)
+                self.procs.append(proc)
+                end = time.monotonic() + 30
+                while not there.exists() and proc.poll() is None and time.monotonic() < end:
+                    pass
+                proc.send_signal(sig)
+                _until(lambda: proc.poll() is not None or not there.exists() and self.kinds()[-1:] == ["console_stopped"], 30)
+                time.sleep(0.2)   # serve has returned
+                proc.send_signal(sig)
+                self.assertEqual((proc.wait(10), there.exists()), (0, False))
+
     def test_console_kind_reads_command_lines(self):
         for text, want in {
             "/usr/local/bin/ajx console serve /w/trial.toml --port 0": True,

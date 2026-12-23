@@ -3559,6 +3559,18 @@ def _end_starts(trial, app):
 
 def serve(trial, port=0, open_browser=False, idle=IDLE_SECONDS, announce=print, foreground=False):
     trial = trial_file(trial)
+    httpd, stopped = None, False
+
+    def shutdown(*_):
+        nonlocal stopped
+        stopped = True
+        if httpd:
+            threading.Thread(target=httpd.shutdown, daemon=True).start()
+
+    main = threading.current_thread() is threading.main_thread()
+    if main:   # before server.json says that this console is there: whoever reads that may stop it at once
+        for sig in (signal.SIGTERM, signal.SIGHUP, signal.SIGINT):
+            signal.signal(sig, shutdown)
     lock = _inherited_lock(trial)
     try:
         httpd, app, info = make_server(trial, port, idle, foreground)
@@ -3566,13 +3578,8 @@ def serve(trial, port=0, open_browser=False, idle=IDLE_SECONDS, announce=print, 
         if lock is not None:
             os.close(lock)   # server.json is there now: the next open finds this console
     url = info["url"]
-
-    def shutdown(*_):
-        threading.Thread(target=httpd.shutdown, daemon=True).start()
-
-    if threading.current_thread() is threading.main_thread():
-        signal.signal(signal.SIGTERM, shutdown)
-        signal.signal(signal.SIGHUP, shutdown)
+    if stopped:   # while there was no server to tell yet
+        shutdown()
 
     def watchdog():
         while True:
@@ -3594,6 +3601,9 @@ def serve(trial, port=0, open_browser=False, idle=IDLE_SECONDS, announce=print, 
         if (read_json(_server_path(trial), {}) or {}).get("pid") == os.getpid():
             _server_path(trial).unlink(missing_ok=True)
         record(trial, "console", "console_stopped")
+        if main:   # a stop sends its signal twice: the second one must not kill what only exits now
+            for sig in (signal.SIGTERM, signal.SIGHUP, signal.SIGINT):
+                signal.signal(sig, signal.SIG_IGN)
     return 0
 
 
