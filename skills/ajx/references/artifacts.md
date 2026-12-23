@@ -50,7 +50,7 @@ An older artifact may lack fields introduced by a later AJX version.
 | `state.json` | `execute.argv` | Recorded worker launch arguments, when supplied by the adapter |
 | `state.json` | `paths`, `archived` | Original per-run directories and their saved destinations; see below |
 | `run.json` | `changed_since_this_run` | When present, files or settings that changed after the run; the verdict is not about today's |
-| `verify.json` | `outcome`, `passed`, `total` | Verification outcome (`succeeded`, `partial`, `failed`, `not_run` or `worker_failed`) and number of passing/total checks. `worker_failed`: every check passed, but the worker did not end well, so they do not show that it did the task |
+| `verify.json` | `outcome`, `passed`, `total` | Verification outcome (`succeeded`, `partial`, `failed`, `not_run` or `worker_failed`; read as `check_cut` when the `verify` stage in `state.json` is not `done`, because a later check did not finish) and number of passing/total checks. `worker_failed`: every check passed, but the worker did not end well, so they do not show that it did the task |
 | `verify.json` | `worker_problem` | Why the worker did not end well (error exit, signal, time limit, interruption); `null` when it exited 0. A file from an older AJX lacks it and can say `succeeded` for such a run: read `ajx status`, or `state.execute` |
 | `verify.json` | `checks`, `checks_with_auth_errors` | Individual check evidence and credential-related problems |
 | `verify.json` | `checks_not_made` | Checks inside an environment that could not be made, or were cut by the end of the container, and checks asked after the cleanup whose answer the cleanup may have caused. They are not failures; `outcome` is `not_run` when no other check failed |

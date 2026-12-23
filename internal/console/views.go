@@ -508,7 +508,7 @@ func runView(sp M, out, rid string, planned bool, feedLimit int) M {
 	ownedEnv := cell != nil && specEnvironmentFor(sp, cell) != nil
 	prepared := util.Get(marks, "prepare", "status")
 	// Finished means a resume can do nothing more: rendered, or a preparation that cannot be retried.
-	neverRan := prepared == "interrupted" || (prepared == "error" && (ownedEnv || util.Truthy(st["setup_started"])))
+	neverRan := (prepared == "interrupted" && (ownedEnv || runner.SetupMayHaveRun(sp, st))) || (prepared == "error" && (ownedEnv || util.Truthy(st["setup_started"])))
 	// A resume still has the cleanup of an unfinished setup to do until that is confirmed.
 	cleanupOwed := neverRan && util.Truthy(st["setup_started"]) &&
 		(teardown != "ok" || util.Get(marks, "teardown", "status") != "done" ||
@@ -516,6 +516,10 @@ func runView(sp M, out, rid string, planned bool, feedLimit int) M {
 	// A start runs the worker of an attempt that has none yet, also after a preparation that ended before its [[setup]].
 	toStart := !util.Truthy(execMark["status"]) && !neverRan && !(prepared == "running" && (ownedEnv || util.Truthy(st["setup_started"])))
 	complete := util.Get(marks, "render", "status") == "done" || (neverRan && !cleanupOwed)
+	if complete && cell != nil && envcheck.TaskOutcome("succeeded", st) == "check_cut" {
+		rep, _ := strconv.Atoi(rid[strings.LastIndex(rid, "-r")+2:])
+		complete = !runner.CheckStillOwed(sp, cell, rep)
+	}
 	feedItems, note := []any{}, any(nil)
 	if util.Truthy(execStatus) && feedLimit > 0 {
 		feedItems, note = feed(sp, d, feedLimit)

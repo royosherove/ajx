@@ -199,6 +199,8 @@ def write_run_json(spec, cell, rep, run_dir, state, harness, auth, runner):
     inventory = {key: hr[key] for key in ("skills_visible", "skills_inventory", "slash_commands_visible",
                                         "ajx_skills_visible", "ajx_slash_commands_visible") if key in hr}
     problem = envcheck.worker_problem(state)
+    if envcheck.task_outcome(verify.get("outcome"), state) == "check_cut":
+        problem = envcheck.CHECK_CUT
     cleanup = "teardown,release,render,archive" if state.get("environment") else "teardown,render"
     limitations += credential_limitations(env, verify, state.get("teardown"),
                                           f"redo with ajx run trial.toml --runs {cell['id']}-r{rep} --stages {cleanup}")
@@ -514,10 +516,21 @@ def asks_markdown(run, asks_data, tel):
 
 # ----------------------------------------------------------------------------- run report
 
-def _saved_as_succeeded(run, state):
-    """An older ajx saved "succeeded" for a run whose worker did not end well."""
+def _outcome_now(run, run_dir, state):
+    """The outcome this run has now: a "check_cut" that is saved can have an answer since."""
     saved = run.get("task_outcome_verified")
-    return envcheck.task_outcome(saved, state) != saved
+    if saved == "check_cut":
+        try:
+            saved = (read_json(Path(run_dir) / "verify.json", {}) or {}).get("outcome") or saved
+        except (OSError, ValueError, AttributeError):
+            pass
+    return envcheck.task_outcome(saved, state)
+
+
+def _outcome_does_not_hold(run, run_dir, state):
+    """An older ajx saved "succeeded" for a run whose worker did not end well, or a later check did not finish."""
+    saved = run.get("task_outcome_verified")
+    return _outcome_now(run, run_dir, state) != saved
 
 
 def refresh_outcome(run_dir):
@@ -527,16 +540,16 @@ def refresh_outcome(run_dir):
         run, state = (read_json(Path(run_dir) / name, None) for name in ("run.json", "state.json"))
     except (OSError, ValueError):
         return  # a file that cannot be read is named by its own reader
-    if isinstance(run, dict) and isinstance(state, dict) and _saved_as_succeeded(run, state):
+    if isinstance(run, dict) and isinstance(state, dict) and _outcome_does_not_hold(run, run_dir, state):
         try:
             run_report(run_dir)
         except Exception as exc:  # noqa: BLE001 - whatever the saved files hold
-            raise RefreshError("an older ajx saved this run as succeeded although its worker failed, and its "
-                               f"pages could not be rendered again: {exc}") from exc
+            raise RefreshError("the saved outcome of this run does not hold (its worker failed, or its last check did not "
+                               f"finish), and its pages could not be rendered again: {exc}") from exc
 
 
 class RefreshError(Exception):
-    """The pages of a run still say what an older ajx got wrong."""
+    """The pages of a run still say an outcome that does not hold."""
 
 
 def run_report(run_dir, changed_since=""):
@@ -547,9 +560,11 @@ def run_report(run_dir, changed_since=""):
     tel = read_json(run_dir / "telemetry.execute.json", {"events": []})
     meas = read_json(run_dir / "measurements.json", {})
     state = read_json(run_dir / "state.json", {}) or {}
-    if _saved_as_succeeded(run, state):
-        run["task_outcome_verified"] = envcheck.task_outcome(run["task_outcome_verified"], state)
-        run["verification_scope"] = f"{envcheck.worker_problem(state)}; {run.get('verification_scope')}"
+    if _outcome_does_not_hold(run, run_dir, state):
+        scope = str(run.get("verification_scope")).removeprefix(envcheck.CHECK_CUT + "; ")
+        run["task_outcome_verified"] = _outcome_now(run, run_dir, state)
+        why = envcheck.CHECK_CUT if run["task_outcome_verified"] == "check_cut" else envcheck.worker_problem(state)
+        run["verification_scope"] = f"{why}; {scope}" if why else scope
     run.update(profile_records(run_dir, state, existing=run))
     declare(run, run_dir, tel)
     run.pop("changed_since_this_run", None)
@@ -566,7 +581,10 @@ def run_report(run_dir, changed_since=""):
     journey = journey_path.read_text(encoding="utf-8") if journey_path.exists() else ""
     digest_path = run_dir / "digest.md"
     digest = digest_path.read_text(encoding="utf-8") if digest_path.exists() else ""
-    if envcheck.worker_problem(state):  # digest.md of an older ajx
+    now_is = envcheck.task_outcome("succeeded", state)  # the digest was made before
+    if now_is == "check_cut":
+        digest = re.sub(r"( checks passed -> )\w+$", r"\1check_cut", digest, flags=re.M)
+    elif now_is == "worker_failed":
         digest = digest.replace(" checks passed -> succeeded\n", " checks passed -> worker_failed\n", 1)
     summary = meas.get("task_summary") or {}
     agent = run.get("agent") or {}

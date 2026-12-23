@@ -137,7 +137,7 @@ func (r *Run) placeProblem(stages []string) error {
 			"needs is tied to the old path, so nothing was run. %s", r.RunID, r.madeIn, advice)
 	}
 	checks := util.Contains(stages, "verify") ||
-		len(stages) == 0 && isTerminal(r.Status("execute")) && !r.done("verify") && r.Status("verify") != "interrupted"
+		len(stages) == 0 && isTerminal(r.Status("execute")) && !r.done("verify") && (r.Status("verify") != "interrupted" || r.checksRefused() == "")
 	if files := util.S(r.archived()["workspace"]); checks && files != "" && !exists(files) {
 		return spec.Errorf("%s was made in %s, and the files its worker left there are not in this folder, so its checks cannot run "+
 			"here. Copy them to %s, or set a new output_dir for new attempts", r.RunID, r.madeIn, files)

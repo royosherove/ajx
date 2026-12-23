@@ -1080,8 +1080,8 @@ def cmd_status(args):
                 cleanup.append(f"{d.name}: {render.teardown_problem(td, st)}; see {d / 'teardown.json'}")
                 redo = redo or not render.teardown_gone(st) and not render.left_container(st, d.name)  # that line has the command
             marks.append(mark)
-            # an interrupted prepare: the worker never ran; an interrupted report: what is shown is of before, or nothing
-            bad += v == "error" or v == "interrupted" and s in ("prepare", "narrate", "extract") or (s == "teardown" and mark in TEARDOWN_MARKS.values())
+            # an interrupted prepare: the worker never ran; interrupted checks: no verdict; an interrupted report: what is shown is of before, or nothing
+            bad += v == "error" or v == "interrupted" and s in ("prepare", "verify", "narrate", "extract") or (s == "teardown" and mark in TEARDOWN_MARKS.values())
         # an interruption was cleaned up, and the report still waits for a run
         stages = {name: (rec or {}).get("status") for name, rec in st["stages"].items()}
         waits = (st.get("interruption_cleanup") and stages.get("execute") and stages.get("render") != "done"
@@ -1094,6 +1094,8 @@ def cmd_status(args):
         verified = verify.get("outcome") or read_json(d / "run.json", {}).get("task_outcome_verified") or ""
         if envcheck.task_outcome(verified, st) == "worker_failed":
             verified = f"worker_failed: {envcheck.worker_problem(st)}; {envcheck.CHECKS_PROVE_NOTHING}"
+        elif envcheck.task_outcome(verified, st) == "check_cut":
+            verified = f"check_cut: {envcheck.CHECK_CUT}"
         elif verified and (st.get("execute") or {}).get("argument_problem"):
             verified += f": {envcheck.worker_problem(st)}"
         if verify.get("checks_with_auth_errors"):
@@ -1108,6 +1110,8 @@ def cmd_status(args):
                   " (stage marker age; process liveness unverified)")
         if waits:
             print(f"  {d.name}: stopped before its report was written; finish it with `ajx run <trial> --runs {d.name}`")
+        if not runner.lock_problem(out) and (left := runner.left_running(st, d)):
+            print(f"  {d.name}: {left}")
     for line in cleanup:
         print(f"CLEANUP NOT CONFIRMED {line}")
     if cleanup and not redo:
@@ -1760,8 +1764,12 @@ def main(argv=None):
         print(f"cleanup unconfirmed: {exc}", file=sys.stderr)
         return 1
     except KeyboardInterrupt:
-        print("ajx: interrupted. Captured evidence is kept; rerun the same command to finish the remaining "
-              "stages. A rerun repeats an interrupted cleanup only when the worker never started: `ajx status` shows it.", file=sys.stderr)
+        # (an attempt that is past them refuses prepare and execute; any other list is safe to type again)
+        named = [s.strip() for s in (getattr(args, "stages", None) or "").split(",")]
+        how = ("rerun the same command without --stages to finish the remaining stages, the reports and their model calls included."
+               if "execute" in named else "rerun the same command with --runs <attempt> for an attempt that is not prepared yet."
+               if "prepare" in named else "rerun the same command to finish the remaining stages.")
+        print(f"ajx: interrupted. Captured evidence is kept; {how} A rerun repeats an interrupted cleanup only when the worker never started: `ajx status` shows it.", file=sys.stderr)
         return 130
 
 

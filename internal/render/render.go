@@ -13,6 +13,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -605,7 +606,11 @@ func WriteRunJSON(sp, cellM M, rep int, runDir string, state M, h plugin.Harness
 		}
 		scope = fmt.Sprintf("%s/%s ajx checks passed%s; ", pyfmt.Str(getd(verify, "passed", int64(0))),
 			pyfmt.Str(getd(verify, "total", int64(0))), left) + strings.Join(names, "; ")
-		if problem := envcheck.WorkerProblem(state); problem != "" {
+		problem := envcheck.WorkerProblem(state)
+		if envcheck.TaskOutcome(verify["outcome"], state) == "check_cut" {
+			problem = envcheck.CheckCut
+		}
+		if problem != "" {
 			scope = problem + "; " + scope
 		}
 	}
@@ -1069,32 +1074,45 @@ func readText(path string) (string, error) {
 	return string(data), nil
 }
 
-// markDeadWorker corrects the outcome that an older ajx saved as "succeeded"
-// for a run whose worker did not end well; it reports whether it did so.
-func markDeadWorker(run, state M) bool {
+// correctOutcome corrects a saved outcome that does not hold: an older ajx
+// saved "succeeded" for a run whose worker did not end well, or a later check
+// did not finish. It reports whether it did so.
+func correctOutcome(run, verify, state M) bool {
 	saved := run["task_outcome_verified"]
-	outcome := envcheck.TaskOutcome(saved, state)
+	now, scope := saved, pyfmt.Str(run["verification_scope"])
+	if saved == "check_cut" { // the checks can have finished since
+		now, scope = util.Or(verify["outcome"], saved), strings.TrimPrefix(scope, envcheck.CheckCut+"; ")
+	}
+	outcome := envcheck.TaskOutcome(now, state)
 	if outcome == saved {
 		return false
 	}
 	run["task_outcome_verified"] = outcome
-	run["verification_scope"] = envcheck.WorkerProblem(state) + "; " + pyfmt.Str(run["verification_scope"])
+	why := envcheck.WorkerProblem(state)
+	if outcome == "check_cut" {
+		why = envcheck.CheckCut
+	}
+	if run["verification_scope"] = scope; why != "" {
+		run["verification_scope"] = why + "; " + scope
+	}
 	return true
 }
 
-// RefreshOutcome renders the pages of a run again when an older ajx saved it
-// as "succeeded" although its worker did not end well: the matrix links to
-// them and an export copies them. Any other run is left as it is.
+// RefreshOutcome renders the pages of a run again when the outcome they show
+// does not hold (see correctOutcome): the matrix links to them and an export
+// copies them. Any other run is left as it is.
 func RefreshOutcome(runDir string) error {
 	run, err := util.ReadMapStrict(filepath.Join(runDir, "run.json"))
-	if err != nil || !markDeadWorker(run, util.ReadMap(filepath.Join(runDir, "state.json"))) {
+	if err != nil || !correctOutcome(run, util.ReadMap(filepath.Join(runDir, "verify.json")), util.ReadMap(filepath.Join(runDir, "state.json"))) {
 		return nil // a file that cannot be read is named by its own reader
 	}
 	if err := RunReport(runDir); err != nil {
-		return fmt.Errorf("an older ajx saved this run as succeeded although its worker failed, and its pages could not be rendered again: %w", err)
+		return fmt.Errorf("the saved outcome of this run does not hold (its worker failed, or its last check has not finished), and its pages could not be rendered again: %w", err)
 	}
 	return nil
 }
+
+var digestOutcome = regexp.MustCompile(`(?m)( checks passed -> )\w+$`)
 
 // RunReport renders asks.md, report.html and pretty-journey.html for a run
 // and refreshes run.json's profile records, artifacts and review status.
@@ -1123,7 +1141,7 @@ func RunReport(runDir string, changedSince ...string) (err error) {
 	if err != nil {
 		return err
 	}
-	markDeadWorker(run, state)
+	correctOutcome(run, util.ReadMap(filepath.Join(runDir, "verify.json")), state)
 	profiles, err := profileRecords(sc, runDir, state, nil, run)
 	if err != nil {
 		return err
@@ -1172,8 +1190,11 @@ func RunReport(runDir string, changedSince ...string) (err error) {
 	if err != nil {
 		return err
 	}
-	if envcheck.TaskOutcome("succeeded", state) != "succeeded" { // digest.md of an older ajx
+	switch envcheck.TaskOutcome("succeeded", state) { // the digest was made before
+	case "worker_failed":
 		digest = strings.Replace(digest, " checks passed -> succeeded\n", " checks passed -> worker_failed\n", 1)
+	case "check_cut":
+		digest = digestOutcome.ReplaceAllString(digest, "${1}check_cut")
 	}
 	summary := rec(meas["task_summary"])
 	agent, product := rec(run["agent"]), rec(run["product"])
