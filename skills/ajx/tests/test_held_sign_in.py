@@ -30,7 +30,7 @@ class HeldSignInTest(unittest.TestCase):
         self.file.parent.mkdir()
         self.work.mkdir()
         self.file.write_text(sign_in(2))
-        for target, name, value in ((held_sign_in, "_KNOWN", {}), (held_sign_in, "_SUMS", set()), (held_sign_in, "_TRIAL", set()), (util, "_ORIGINAL_FILES", {}), (util, "_SIGN_IN_NOTES", []), (util, "sign_in_files", lambda spec: [str(self.file)])):
+        for target, name, value in ((held_sign_in, "_KNOWN", {}), (held_sign_in, "_SUMS", set()), (held_sign_in, "_TRIAL", set()), (held_sign_in, "_MADE", set()), (held_sign_in, "_ENDED", set()), (util, "_ORIGINAL_FILES", {}), (util, "_SIGN_IN_NOTES", []), (util, "sign_in_files", lambda spec: [str(self.file)])):
             patch = mock.patch.object(target, name, value)
             patch.start()
             self.addCleanup(patch.stop)
@@ -101,14 +101,40 @@ class HeldSignInTest(unittest.TestCase):
                         mock.patch.object(util, "own_codex_home", return_value=str(self.file.parent) if personal else "/none"):
                     held_sign_in._KNOWN.clear()
                     held_sign_in._TRIAL.clear()
+                    held_sign_in._MADE.clear()
                     self.file.unlink(missing_ok=True)
                     if before:
                         self.file.write_text(sign_in(2))
                     held_sign_in.watch({})
                     done = held_sign_in.trial_commands({})
                     act()
-                    self.assertEqual(done(), ([str(self.file)] if own and not personal else [], [str(self.file)] if removed else []))
+                    self.assertEqual(done(), ([str(self.file)] if own and not personal else [], [str(self.file)] if removed else [],
+                                              [str(self.file)] if own and personal else []))
                     self.assertEqual(held_sign_in.watch({})[1], str(self.file) if removed and personal else "")
+
+    def test_the_setup_makes_the_own_folder_and_the_teardown_removes_it(self):
+        shutil.rmtree(self.file.parent)
+        with mock.patch.object(util, "own_codex_home", return_value=str(self.file.parent)):
+            for attempt in range(2):
+                self.assertEqual(held_sign_in.watch({}), ([], ""))
+                done = held_sign_in.trial_commands({})
+                self.file.parent.mkdir()
+                self.file.write_text(sign_in(2))
+                made = done()[2]
+                self.assertEqual(made, [str(self.file.parent), str(self.file)])
+                places, _ = held_sign_in.watch({})
+                self.file.rename(self.work / "x")   # an agent: it is looked after
+                self.assertTrue(held_sign_in.away(places))
+                (self.work / "x").rename(self.file)
+                if attempt:   # another process does the teardown
+                    held_sign_in._KNOWN.clear()
+                    held_sign_in._MADE.clear()
+                    held_sign_in.trial_sign_ins([], made)
+                    held_sign_in.watch({})
+                done = held_sign_in.trial_commands({})
+                shutil.rmtree(self.file.parent)
+                self.assertEqual(done()[2], [])
+                self.assertEqual((held_sign_in.watch({}), held_sign_in.away(places)), (([], ""), ""))
 
     def test_a_link_of_the_setup_to_an_account_of_the_person(self):
         account = self.root / "account.json"
@@ -116,7 +142,7 @@ class HeldSignInTest(unittest.TestCase):
         with mock.patch.object(util, "own_codex_home", return_value="/none"), mock.patch.object(held_sign_in.time, "time", return_value=time.time() + 5):
             done = held_sign_in.trial_commands({})
             self.file.symlink_to(account)
-            self.assertEqual(done(), ([], []))
+            self.assertEqual(done(), ([], [], []))
         places, _ = held_sign_in.watch({})
         account.rename(self.work / "x")
         self.assertTrue(held_sign_in.away(places))
@@ -176,14 +202,15 @@ class HeldSignInTest(unittest.TestCase):
         (self.work / "bom.json").write_bytes(b"\xef\xbb\xbf" + sign_in(4).encode())
         (self.work / "key.json").write_text('{"OPENAI_API_KEY": "MADE-UP-KEY", "tokens": null}')
         (self.work / "newer.json").write_text('{"auth_mode": "agentIdentity", "OPENAI_API_KEY": null, "agent_identity": "MADE-UP"}')
-        (self.work / "undated.json").write_text('{"tokens": {"refresh_token": "MADE-UP"}}')
+        (self.work / "undated.json").write_text('{"OPENAI_API_KEY": null, "tokens": {"refresh_token": "MADE-UP"}}')
         (self.work / "dist").mkdir()
         (self.work / "dist" / "again.json").write_text(sign_in(1, "EXAMPLE"))
-        for name, text in {"app": '{"OPENAI_API_KEY": "sk-your-key-here", "port": 80}', "mode": '{"auth_mode": "chatgpt", "tokens": null}', "list": '["access_token"]', "null": '{"tokens": {"access_token": null}}', "text": 'x["access_token"]' * 3, "cut": sign_in(4)[:-1]}.items():
+        for name, text in {"alone": '{"OPENAI_API_KEY": "sk-your-key-here"}', "session": '{"tokens": {"access_token": "test"}, "user": "bob"}', "app": '{"OPENAI_API_KEY": "sk-your-key-here", "port": 80}', "mode": '{"auth_mode": "chatgpt", "tokens": null}', "list": '["access_token"]', "null": '{"tokens": {"access_token": null}}', "text": 'x["access_token"]' * 3, "cut": sign_in(4)[:-1]}.items():
             (self.work / name).write_text(text)
         copies, alike, _ = held_sign_in.copies_in(self.work, [], fixture=str(fixture))
         self.assertEqual((copies, [os.path.basename(path) for path in alike]), ([], ["bom.json", "changed.json", "key.json", "newer.json", "undated.json"]))
-        self.assertIn("bom.json", held_sign_in.take_copies_out(self.work, []))
+        self.assertIn("bom.json", held_sign_in.take_copies_out(self.work, held_sign_in.watch({})[0]))
+        self.assertEqual(held_sign_in.take_copies_out(self.work, []), "", "without a sign-in no agent could reach one")
         self.assertTrue((self.work / "bom.json").exists())
 
     @unittest.skipIf(os.geteuid() == 0, "root can read all")

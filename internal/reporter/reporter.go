@@ -292,6 +292,7 @@ func ReporterCall(goCtx context.Context, sp M, runDir, stage, prompt string, sch
 		if copier, ok := ctx.Auth.(plugin.SignInCopier); ok && private != nil {
 			if _, err := os.Lstat(filepath.Join(private.Path, "auth.json")); err == nil {
 				record["copy_of"] = copier.SignInSource()
+				record["copy_mark"] = util.FileMark(filepath.Join(private.Path, "auth.json"))
 			}
 		}
 		if atWork, err = markAtWork(filepath.Join(ctx.Workspace, AtWork), record); err != nil {

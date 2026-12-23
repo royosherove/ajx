@@ -825,6 +825,7 @@ func (r *Run) stagePrepare() error {
 		}
 		if copier, ok := r.Auth.(plugin.SignInCopier); ok && lexists(filepath.Join(util.S(paths["config_dir"]), "auth.json")) {
 			r.State["sign_in_copy_of"] = copier.SignInSource()
+			r.State["sign_in_copy_mark"] = util.FileMark(filepath.Join(util.S(paths["config_dir"]), "auth.json"))
 		}
 	}
 	if r.EnvironmentProfile != nil {

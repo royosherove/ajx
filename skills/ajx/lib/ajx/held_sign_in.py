@@ -23,8 +23,9 @@ AT_WORK = "at-work.json"   # in the folder of a report call: what its killed ajx
 # Beside the folder of a report call that was moved out: where it is now, one path in a line.
 HELD_CALLS_FILE = "SIGN-IN-MOVED-REPORT-CALLS.txt"
 # The places as this process first saw them, or as they were when the last attempt began. _SUMS: all that a sign-in held
-# while this process looked. _TRIAL: places that a command of the trial made: not the person's.
-_KNOWN, _SUMS, _TRIAL, _LOCK = {}, set(), set(), threading.Lock()
+# while this process looked. _TRIAL: places that a command of the trial made: not the person's. _MADE: the same in the
+# person's own folder: looked after, until a command of the trial removes it. _ENDED: those that one removed.
+_KNOWN, _SUMS, _TRIAL, _MADE, _ENDED, _LOCK = {}, set(), set(), set(), set(), threading.Lock()
 
 
 class SignInHeldError(RuntimeError):
@@ -135,14 +136,17 @@ def watch(spec):
 
 def away(places, copy_of="", copied=""):
     """The first Place.away of places. copied is the copy of the file copy_of."""
-    return next(filter(None, (place.away(copied if place.path == copy_of else "") for place in places if place.path not in _TRIAL)), "")
+    return next(filter(None, (place.away(copied if place.path == copy_of else "") for place in places
+                             if place.path not in _TRIAL and (place.path not in _ENDED or os.path.lexists(place.path)))), "")
 
 
 def trial_commands(spec):
-    """Called before commands of the trial's own run, as its setup, and what it returns after them: (own, removed).
+    """Called before commands of the trial's own run, as its setup, and what it returns after them: (own, removed, made).
     own: the places that were not there before and that they made. Those are the trial's own from then on, also for the other
     attempts. A new link to a file that is older is not: that can be an account of the person. removed: the places that were there before and are gone. No agent of this attempt ran meanwhile, so for this
-    attempt that is no loss. An agent of another attempt can have done it: that attempt still looks for them."""
+    attempt that is no loss. An agent of another attempt can have done it: that attempt still looks for them.
+    made: as own, but in the person's own folder. Such a sign-in is looked after as the person's, until a command of the
+    trial removes it again."""
     paths = list(dict.fromkeys(path for file in util.sign_in_files(spec) for path in (os.path.dirname(file), file)))
     there, began = {path: os.path.lexists(path) for path in paths}, time.time() - 1   # a disk's clock can be behind
 
@@ -159,21 +163,26 @@ def trial_commands(spec):
                 home = os.path.dirname(path) if os.path.basename(path) == "auth.json" else path
                 personal = home in (str(Path.home() / ".codex"), util.own_codex_home())
                 # One that is known was only away for a while.
-                if os.path.lexists(path) and not there[path] and path not in _KNOWN and not personal and changed(path):
-                    _TRIAL.add(path)
+                if os.path.lexists(path) and not there[path] and path not in _KNOWN and changed(path):
+                    _ENDED.discard(path)
+                    (_MADE if personal else _TRIAL).add(path)
                 if path in _TRIAL:
                     own.append(path)
                 elif there[path] and not os.path.lexists(path):
                     removed.append(path)
-                    if not personal:
+                    if not personal or path in _MADE:
                         _KNOWN.pop(path, None)   # it is no reason to refuse later attempts
-        return own, removed
+                    if path in _MADE:
+                        _MADE.discard(path)
+                        _ENDED.add(path)
+            return own, removed, [path for path in paths if path in _MADE]
     return done
 
 
-def trial_sign_ins(paths):
-    """For a later process: the places that trial_commands returned."""
+def trial_sign_ins(paths, made=()):
+    """For a later process: what trial_commands returned as own and made."""
     with _LOCK:
+        _MADE.update(made)
         for path in paths:
             _TRIAL.add(path)
             _KNOWN.pop(path, None)
@@ -187,6 +196,15 @@ def record(places):
 def places_from(recorded):
     return [Place(str(one.get("path") or ""), str(one.get("real") or ""), str(one.get("number") or ""))
             for one in recorded or [] if isinstance(one, dict)]
+
+
+def renewed_since(file, copied):
+    """file has a later renewal than copied. So with a copied that is still as ajx made it, the person's own Codex can have
+    renewed file."""
+    try:
+        return bool(0 < Place.now(copied, False).renewed < Place.now(file, False).renewed)
+    except OSError:
+        return False
 
 
 def other_content(file, data):
@@ -252,13 +270,14 @@ def _looks_like_sign_in(data):
     if not isinstance(form, dict):
         return False
     tokens = form.get("tokens") if isinstance(form.get("tokens"), dict) else {}
-    if any(map(text, map(tokens.get, ("access_token", "refresh_token", "id_token")))):
+    token = any(map(text, map(tokens.get, ("access_token", "refresh_token", "id_token"))))
+    if token and text(form.get("last_refresh")):
         return True
     newer = {"agent_identity", "personal_access_token", "bedrock_api_key"}
     if ("auth_mode" in form or "OPENAI_API_KEY" in form) and any(map(form.get, newer)):
         return True
     known = {"auth_mode", "OPENAI_API_KEY", "tokens", "last_refresh", *newer}
-    return text(form.get("OPENAI_API_KEY")) and ("auth_mode" in form or set(form) <= known)
+    return (token or text(form.get("OPENAI_API_KEY"))) and ("auth_mode" in form or len(form) > 1 and set(form) <= known)   # alone it is as often an app's
 
 
 def file_mark(path):
@@ -333,10 +352,11 @@ def _listed(paths):
     return os.fsencode(leftout.listing(paths)).decode("utf-8", "replace")
 
 
-def other_sign_in(folders, places, copied=True):
+def other_sign_in(folders, places, copied=True, ours=""):
     """For what an ajx that was killed left: its folders, that would be deleted now. Not empty when one holds what can be a
     sign-in and is not the same as one that is in its place: the person can have signed in again meanwhile.
-    copied: their auth.json was a copy of the person's, so it counts in any form. Else an auth plugin can have made it."""
+    copied: their auth.json was a copy of the person's, so it counts in any form. Else an auth plugin can have made it.
+    ours: ajx's own copy, as it made it."""
     in_place, found = {_sum(data) for data in (content(place.path) for place in places if not place.number) if data}, []
     for folder in map(str, folders):
         copies, alike, unread = copies_in(folder, places)
@@ -351,6 +371,7 @@ def other_sign_in(folders, places, copied=True):
                 other = True
             if other and path not in found:
                 found.append(path)
+    found = [path for path in found if path != ours]
     return UNSURE_CALL + _listed(found) if found else ""
 
 
@@ -363,9 +384,13 @@ def take_copies_out(folder, places, *contents):
         return UNSURE_CALL + _listed(copies)
     if copies:
         util.tell_sign_in(f"An agent copied your Codex sign-in into the folder of a report call. ajx took the copy out: {_listed(copies)}.")
-    if any(not place.number for place in places):
-        unsure += unread
-    return UNSURE_CALL + _listed(unsure) if unsure else ""
+    unsure += unread
+    return UNSURE_CALL + _listed(unsure) if unsure and has_file(places) else ""   # without a file no agent could reach one
+
+
+def has_file(places):
+    """A sign-in file is among places, not only its folder."""
+    return any(not place.number for place in places)
 
 
 def remove_copies(copies):
@@ -518,7 +543,9 @@ def hold_left_call(spec, scratch):
     left = util.ReporterFolder.left(spec, scratch)
     try:
         configs, places = [str(folder.path) for folder in left], places_from(recorded.get("places"))   # one for each call that was killed
-        why = away(places) or other_sign_in([*configs, os.path.join(scratch, "config")], places, bool(recorded.get("copy_of"))) \
+        copy_of, mark = str(recorded.get("copy_of") or ""), recorded.get("copy_mark")
+        ours = [path for path in (os.path.join(config, "auth.json") for config in configs) if mark and mark == file_mark(path) and renewed_since(copy_of, path)]
+        why = away(places) or other_sign_in([*configs, os.path.join(scratch, "config")], places, bool(copy_of), "".join(ours[:1])) \
             or take_copies_out(scratch, places, *(content(os.path.join(config, "auth.json")) for config in configs))
         if why:
             hold_call(spec, str(scratch), configs, why)
@@ -540,7 +567,7 @@ def _hold_unnoted_call(spec, scratch):
         configs, places = [str(folder.path) for folder in left], watch(spec)[0]   # one for each call that was killed
         if os.path.lexists(scratch) and any(not os.path.lexists(folder.pointer) for folder in left):
             why = f"{UNSURE_CALL}the agent removed ajx's own notes in {scratch}"
-        elif configs and all(place.number for place in places):
+        elif configs and not has_file(places):
             why = f"{UNSURE_CALL}your own is not in its place, and that call left {leftout.listing(configs)}"
         else:
             why = other_sign_in([*configs, scratch], places)
@@ -567,7 +594,7 @@ class Holder:
         if missing:
             raise RuntimeError(f"no attempt was started: your Codex sign-in was there when ajx started, and is not now: {missing}")
         self._note_sign_ins(places)
-        for key in ("sign_in_copy_of", "sign_ins_gone", "sign_in_copies"):
+        for key in ("sign_in_copy_of", "sign_in_copy_mark", "sign_ins_gone", "sign_in_copies"):
             self.state.pop(key, None)
 
     def _note_sign_ins(self, places):
@@ -581,9 +608,12 @@ class Holder:
         try:
             yield
         finally:
-            own, removed = done()
+            own, removed, made = done()
             if own:
                 self.state["trial_sign_ins"] = own
+            self.state.pop("sign_ins_made", None)
+            if made:
+                self.state["sign_ins_made"] = made
             if removed:
                 def stays(place):
                     return place.path not in removed and os.path.dirname(place.path) not in removed
@@ -595,7 +625,7 @@ class Holder:
         end, or the person ended a hold, what is new is the person's doing."""
         if not self.state.get("paths") or self.copied or self.done("archive"):
             return
-        trial_sign_ins(self.state.get("trial_sign_ins") or [])
+        trial_sign_ins(self.state.get("trial_sign_ins") or [], self.state.get("sign_ins_made") or [])
         held = self.state.get("sign_in_held") is True
         if not held and self.state.get("sign_ins_checked") is not True or os.path.lexists(self.run_dir / HELD_FILE):
             return
@@ -687,13 +717,15 @@ class Holder:
             if not hasattr(self.auth, "sign_in_source") or not os.path.lexists(copied):
                 return ""
             recorded = [{"path": str(self.auth.sign_in_source())}]
-        places = places_from(recorded)
+        places, mark, ours = places_from(recorded), self.state.get("sign_in_copy_mark"), ""
+        if mark and mark == file_mark(copied) and renewed_since(copy_of, copied):
+            copy_of, ours = "", copied
         why = away(places, copy_of, copied)
         if why or self.state.get("sign_ins_checked") is True or "sign_in_places" not in self.state \
-                or self.runner.name == "docker" or self._in_container():
+                or self.runner.name == "docker" or self._in_container() or not has_file(places):
             return why
         folders = [*map(self._live_root, ("config_dir", "home_dir", "cache_dir")), self.state.get("host_dir")]   # these would be deleted
-        return other_sign_in(filter(None, folders), places, copied=False)
+        return other_sign_in(filter(None, folders), places, copied=False, ours=ours)
 
     def _sign_in_copies(self, copied):
         """(copies, alike, unread), as paths below the workspace. copies: of the sign-in that is in its place and of what
@@ -721,8 +753,8 @@ class Holder:
             self._hold(f"{copy_of} does not hold any more what it held, and a copy of that is in the workspace")
         # An older ajx did not note the places.
         if not copy_of and (noted or not hasattr(self.auth, "sign_in_source")) \
-                and (noted and not gone and all(place.number for place in places) or self.runner.name == "docker" or self._in_container()):
-            unread = []
+                and (noted and not gone and not has_file(places) or self.runner.name == "docker" or self._in_container()):
+            alike, unread = [], []
         found = tuple([os.path.relpath(path, workspace) for path in paths] for paths in
                       (copies, [path for path in alike if path not in copies], [path for path in unread if path not in copies]))
         if set(copies) - told:

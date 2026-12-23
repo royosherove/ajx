@@ -1773,6 +1773,7 @@ class Run(held_sign_in.Holder):
         self._prepare_auth(ctx)
         if hasattr(self.auth, "sign_in_source") and os.path.lexists(os.path.join(paths["config_dir"], "auth.json")):
             self.state["sign_in_copy_of"] = str(self.auth.sign_in_source())
+            self.state["sign_in_copy_mark"] = held_sign_in.file_mark(os.path.join(paths["config_dir"], "auth.json"))
         if self.environment_profile:
             self.runner.restore_worker_ownership(ctx)
         if self.spec["preflight"]:  # same shell and env as verify/teardown: a run that cannot clean up never starts
