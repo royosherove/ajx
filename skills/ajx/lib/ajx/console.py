@@ -56,9 +56,7 @@ MAX_TEXT = 4000
 KNOWN_MODELS = model_catalog.KNOWN_MODELS
 AGAIN_MODES = ("same-folder", "fresh-folder")
 
-# These do for an attempt that a dead ajx left what Stop does for a live one: they end its worker, with the
-# proof of its launch record, run the task cleanup, release the environment and archive the evidence. No model call.
-STOP_STAGES = "teardown,release,archive"
+STOP_STAGES = abandoned.STOP_STAGES  # what Stop does for a live attempt
 
 # Recovery commands the page offers for one run. Anything else stays a CLI decision.
 STAGE_SETS = {
@@ -1216,7 +1214,7 @@ def _run_view(spec, out, rid, planned, feed_limit):
     left = abandoned.look(d, st)
     if left:
         left = {**left, "may_run": abandoned.may_run(left), "short": abandoned.short(left),
-                "text": abandoned.text(left, rid, abandoned.repair_command(_trial_path(spec, out), out, rid, True, CLI))}
+                "text": abandoned.text(left, rid, abandoned.repair_command(spec, _trial_path(spec, out), out, rid, True, CLI))}
         if left["may_run"]:
             recovery.insert(0, {"stages": STOP_STAGES, "label": STAGE_SETS[STOP_STAGES],
                                 "command": f"ajx run <trial> --runs {rid} --stages {STOP_STAGES}",
@@ -2053,8 +2051,7 @@ def _stop_left(trial, actor, spec, on_launch):
            and abandoned.may_run(abandoned.look(d, _run_state(d)))] if runs.is_dir() else []
     if not ids:
         raise ConsoleError("no run is in progress")
-    planned = {f"{c['id']}-r{r}" for c, r in specmod.run_plan(spec)} if spec else set()
-    if planned.issuperset(ids):
+    if spec and all(_cell_for_run(spec, rid) for rid in ids):
         proc, entry = launch(trial, "stages", ["run", str(trial), "--runs", ",".join(ids), "--stages", STOP_STAGES], actor,
                              run=", ".join(ids), stages=STOP_STAGES)
         # It is the stop: another one must not cut its cleanup short.

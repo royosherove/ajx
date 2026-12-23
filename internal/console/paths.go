@@ -37,10 +37,7 @@ const maxText = 4000
 // AgainModes are the two ways to run a trial again.
 var AgainModes = []string{"same-folder", "fresh-folder"}
 
-// stopStages do for an attempt that a dead ajx left what Stop does for a live
-// one: they end its worker, with the proof of its launch record, run the task
-// cleanup, release the environment and archive the evidence. No model call.
-const stopStages = "teardown,release,archive"
+const stopStages = runner.StopStages // what Stop does for a live attempt
 
 // StageSets are the recovery commands the page offers for one run.
 var StageSets = map[string]string{

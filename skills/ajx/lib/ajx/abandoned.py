@@ -87,14 +87,21 @@ def short(found):
             worker_owner.NOT_CERTAIN: "its worker may still run"}[found["worker"]]
 
 
-def repair_command(trial, out, run_id, own, cli="ajx"):
+# These do for an attempt that a dead ajx left what a stop does for a live one: they end its worker, with the
+# proof of its launch record, run the task cleanup, release the environment and archive the evidence. No model call.
+STOP_STAGES = "teardown,release,archive"
+
+
+def repair_command(spec, trial, out, run_id, own, cli="ajx"):
     """Resumes one attempt. trial and out are paths; own says that out is the output folder the trial file
-    names. `ajx run` only knows that one: anywhere else it would start a new attempt."""
+    names. `ajx run` only knows that one: anywhere else it would start a new attempt. An attempt that the
+    trial spec no longer plans can only be cleaned up."""
     quoted = lambda path: "'" + str(path).replace("'", "'\"'\"'") + "'"  # noqa: E731
     if not trial:
         return f"{cli} run <trial> --runs {run_id}"
     if own:
-        return f"{cli} run {quoted(trial)} --runs {run_id}"
+        left = {f"{c['id']}-r{r}" for c, r in runner.unplanned(spec, out)} if spec else ()
+        return f"{cli} run {quoted(trial)} --runs {run_id}" + (f" --stages {STOP_STAGES}" if run_id in left else "")
     return f"ajx ci {quoted(trial)} --output {quoted(out)} --allow-reuse --cells {run_id.rpartition('-r')[0]}"
 
 
@@ -112,4 +119,6 @@ def text(found, run_id, repair):
     does = ("Its setup had begun, so its worker never starts; finish its cleanup with" if found["no_retry"] else "Repair it with")
     if repair.startswith("ajx ci "):  # it has no way to name one attempt
         does = "Finish it, and the attempts of its cell that did not run yet, with"
+    if repair.endswith(STOP_STAGES):
+        does = "The trial file no longer plans it (put its cell back if you removed that); end its worker and clean up with"
     return f"{run_id} was abandoned during {found['stage']}, the ajx that ran it is gone: {worker}; {cleanup}. {does}: {repair}"

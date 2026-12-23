@@ -341,13 +341,13 @@ func stopRun(trial, actor string, launched onLaunch) (M, error) {
 // trial file cannot name the attempts any more, only the workers are ended.
 func stopLeft(trial, actor string, sp M, launched onLaunch) (M, error) {
 	out := outputDir(trial, sp)
-	planned, known := plannedIDs(sp), true
+	known := sp != nil
 	var ids []string
 	for _, rid := range runDirs(out) {
 		d := filepath.Join(out, "runs", rid)
 		if runner.AbandonedAttempt(d, readMap(filepath.Join(d, "state.json"))).MayRun() {
 			ids = append(ids, rid)
-			known = known && util.Contains(planned, rid)
+			known = known && cellForRun(sp, rid) != nil
 		}
 	}
 	names := strings.Join(ids, ", ")

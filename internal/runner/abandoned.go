@@ -9,6 +9,11 @@ import (
 	"github.com/royosherove/ajx/internal/util"
 )
 
+// StopStages do for an attempt that a dead ajx left what a stop does for a live
+// one: they end its worker, with the proof of its launch record, run the task
+// cleanup, release the environment and archive the evidence. No model call.
+const StopStages = "teardown,release,archive"
+
 // Abandoned is an attempt whose ajx is gone in the middle of a stage (a kill,
 // a crash, a lost machine): its state still says "running".
 type Abandoned struct {
@@ -107,13 +112,19 @@ func (a *Abandoned) Short() string {
 
 // RepairCommand resumes one attempt. trial and out are paths; own says that out
 // is the output folder the trial file names. `ajx run` only knows that one:
-// anywhere else it would start a new attempt.
-func RepairCommand(trial, out, runID string, own bool) string {
+// anywhere else it would start a new attempt. An attempt that the trial sp no
+// longer plans can only be cleaned up.
+func RepairCommand(sp M, trial, out, runID string, own bool) string {
 	quote := func(path string) string { return "'" + strings.ReplaceAll(path, "'", `'"'"'`) + "'" }
 	if trial == "" {
 		return "ajx run <trial> --runs " + runID
 	}
 	if own {
+		for _, it := range Unplanned(sp, out) {
+			if fmt.Sprintf("%s-r%d", util.Str(it.Cell["id"]), it.Rep) == runID {
+				return "ajx run " + quote(trial) + " --runs " + runID + " --stages " + StopStages
+			}
+		}
 		return "ajx run " + quote(trial) + " --runs " + runID
 	}
 	return "ajx ci " + quote(trial) + " --output " + quote(out) + " --allow-reuse --cells " + runID[:max(strings.LastIndex(runID, "-r"), 0)]
@@ -138,6 +149,9 @@ func (a *Abandoned) Text(runID, repair string) string {
 	}
 	if strings.HasPrefix(repair, "ajx ci ") { // it has no way to name one attempt
 		does = "Finish it, and the attempts of its cell that did not run yet, with"
+	}
+	if strings.HasSuffix(repair, StopStages) {
+		does = "The trial file no longer plans it (put its cell back if you removed that); end its worker and clean up with"
 	}
 	return fmt.Sprintf("%s was abandoned during %s, the ajx that ran it is gone: %s; %s. %s: %s", runID, a.Stage, worker, cleanup, does, repair)
 }

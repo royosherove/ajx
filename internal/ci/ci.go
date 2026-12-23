@@ -751,6 +751,18 @@ func (s *Session) evaluate() (string, int, []util.M) {
 				r.ID+": the report was not completed ("+strings.Join(r.ReportProblems, "; ")+")", util.M{"run_id": r.ID, "cell": r.Cell}))
 		}
 	}
+	// An attempt that the trial no longer plans has no verdict here, but it can still owe its cleanup.
+	for _, it := range runner.Unplanned(s.sp, s.paths.out) {
+		if r := readRecord(s.sp, s.paths.out, it); !r.CleanupOK {
+			sev := SevWarning
+			if pol.RequireCleanup {
+				sev = SevFailure
+			}
+			reasons = append(reasons, reason("cleanup_not_confirmed", sev,
+				fmt.Sprintf("%s is no longer in the plan, and its cleanup is %s; its worker and resources the task created may still exist: `ajx status` shows it", r.ID, r.Cleanup),
+				util.M{"run_id": r.ID, "cell": r.Cell}))
+		}
+	}
 	var cells []any
 	for _, cell := range cellOrder {
 		rs := byCell[cell]

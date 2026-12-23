@@ -916,6 +916,16 @@ what it still sees running, by number and program name ("may still run: 123
 such a program yourself, or in `[[teardown]]`. On Linux AJX ends them all. See
 [Ending a worker](ARCHITECTURE.md#ending-a-worker).
 
+When ajx itself is killed (`kill -9`, out of memory), its worker goes on, with no
+time limit, and nothing cleans up. `status`, `results`, `console since` and the
+console page then call the attempt abandoned, say whether its worker still runs,
+and name the command that repairs it: `ajx run <trial> --runs <attempt>` ends the
+worker, cleans up and finishes the report. With `--stages teardown,release,archive`
+it only ends the worker and cleans up, with no model call; the page's **Stop it and
+clean up** does the same. That also works for an attempt that the trial no longer
+plans, because `repetitions` was lowered; `ajx ci --require-cleanup` does not
+pass over such an attempt.
+
 A further signal during cleanup interrupts only the cleanup step in
 progress, as in the Python CLI. A `[[teardown]]` cut this way is recorded as
 `unfinished`: `run`, `status`, `results`, `ci`, the console and the report pages

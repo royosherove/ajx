@@ -114,3 +114,40 @@ func TestParityStopEndsTheWorkerOfAKilledRun(t *testing.T) {
 		}
 	}
 }
+
+// TestParityAnAttemptThatIsNoLongerPlannedStillOwesItsCleanup: `repetitions`
+// was lowered after ajx was killed. The attempt is named, its command ends the
+// worker and cleans up, and `ci --require-cleanup` does not pass over it.
+func TestParityAnAttemptThatIsNoLongerPlannedStillOwesItsCleanup(t *testing.T) {
+	for _, impl := range []string{"py", "go"} {
+		base, trial, run := verdictFolder(t, "true", "test -d .", "slow", 60)
+		worker := killedRun(t, impl, base, trial)
+		defer syscall.Kill(worker, syscall.SIGKILL)
+		gone := filepath.Join(filepath.Dir(run), "b-r2") // the attempt of a repetition that is not planned
+		if err := os.Rename(run, gone); err != nil {
+			t.Fatal(err)
+		}
+		runCLI(t, impl, base, "run", trial, "--no-synthesis", "--cells", "b")
+		rp, rg := runCLI(t, "py", base, "status", trial), runCLI(t, "go", base, "status", trial)
+		command := " run '" + trial + "' --runs b-r2 --stages teardown,release,archive\n"
+		for reader, r := range map[string]result{"py": rp, "go": rg} {
+			if r.code != 1 || !strings.Contains(r.stdout, "b-r2 was abandoned during execute") || !strings.Contains(r.stdout, "no longer plans it") || !strings.Contains(r.stdout, command) {
+				t.Errorf("%s run, %s status: exit %d\n%s", impl, reader, r.code, r.stdout)
+			}
+		}
+		ci := func() (int, string) {
+			r := runCLI(t, "go", base, "ci", trial, "--output", filepath.Join(base, "trial", "out"), "--allow-reuse", "--require-cleanup", "--cells", "b")
+			return r.code, r.stdout + r.stderr
+		}
+		if code, text := ci(); code != 1 || !strings.Contains(text, "b-r2 is no longer in the plan") {
+			t.Errorf("%s run: ci passes over it: exit %d\n%s", impl, code, text)
+		}
+		runCLI(t, impl, base, "run", trial, "--runs", "b-r2", "--stages", "teardown,release,archive")
+		if syscall.Kill(worker, 0) == nil {
+			t.Errorf("%s: its clean-up command left the worker", impl)
+		}
+		if code, text := ci(); strings.Contains(text, "b-r2") {
+			t.Errorf("%s run: ci after the clean-up: exit %d\n%s", impl, code, text)
+		}
+	}
+}

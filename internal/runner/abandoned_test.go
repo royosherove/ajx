@@ -48,7 +48,7 @@ func TestAbandonedAttempt(t *testing.T) {
 		if (found != nil) != c.gone {
 			t.Errorf("%s: %+v, want gone=%v", c.what, found, c.gone)
 		}
-		if found != nil && (found.Worker != util.WorkerNotCertain || !strings.Contains(found.Text("a-r1", RepairCommand("t", out, "a-r1", true)), "cannot tell whether its worker still runs; its cleanup did not run. Repair it with: ajx run 't' --runs a-r1")) {
+		if found != nil && (found.Worker != util.WorkerNotCertain || !strings.Contains(found.Text("a-r1", RepairCommand(nil, "t", out, "a-r1", true)), "cannot tell whether its worker still runs; its cleanup did not run. Repair it with: ajx run 't' --runs a-r1")) {
 			t.Errorf("%s: %+v", c.what, found)
 		}
 		// it finished between the two reads

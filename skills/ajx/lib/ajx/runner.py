@@ -1935,6 +1935,18 @@ def _profiles(spec):
             "agent_configurations": spec.get("agent_configurations", {})}
 
 
+def unplanned(spec, out):
+    """The recorded attempts that the trial file no longer plans: `repetitions` was lowered, or the cell is
+    gone (then it has only its id)."""
+    planned = {f"{c['id']}-r{r}" for c, r in specmod.run_plan(spec)}
+    cells, found = {c["id"]: c for c in spec["cells"]}, []
+    for folder in sorted((Path(out) / "runs").iterdir()) if (Path(out) / "runs").is_dir() else []:
+        named = re.fullmatch(r"(.+)-r([1-9][0-9]*)", folder.name)
+        if named and folder.name not in planned and (folder / "state.json").is_file():
+            found.append((cells.get(named[1], {"id": named[1]}), int(named[2])))
+    return found
+
+
 def run_matrix(spec, only_cells=None, stages=None, keep_workspace=False, log=print, dry_run=False, synthesize=True,
                only_runs=None):
     log = never_raising(log)
@@ -1953,6 +1965,8 @@ def run_matrix(spec, only_cells=None, stages=None, keep_workspace=False, log=pri
     plan = specmod.run_plan(spec, only_cells)
     if only_runs is not None:
         # Only the named attempts. A name that is not an attempt of the plan refuses the whole request.
+        if recovery:  # an attempt that is no longer planned can still owe its cleanup
+            plan += [(c, r) for c, r in unplanned(spec, out) if "harness" in c and (not only_cells or c["id"] in only_cells)]
         known = [f"{c['id']}-r{r}" for c, r in plan]
         unknown = [r for r in only_runs if r not in known]
         if not only_runs:

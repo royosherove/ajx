@@ -5,12 +5,8 @@ permissions:
   contents: read
 jobs:
   probe:
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 45
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [macos-15, macos-15-intel]
+    runs-on: macos-15-intel
+    timeout-minutes: 60
     env:
       GOFLAGS: -mod=vendor
       GOPROXY: 'off'
@@ -31,7 +27,7 @@ jobs:
         if: ${{ !cancelled() }}
         env:
           AJX_PARITY: '1'
-        run: go test -count=1 ./internal/parity/ -run 'ADoubtStands|ChecksRunAgain|ADeadAttempt'
+        run: go test -count=1 ./internal/parity/ -run 'ADoubtStands|ChecksRunAgain|ADead|StopEnds|NoLonger'
       - name: All Python tests
         if: ${{ !cancelled() }}
         run: python -I -m unittest discover -s skills/ajx/tests -p 'test_*.py'

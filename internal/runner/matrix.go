@@ -7,6 +7,8 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
+	"strings"
 	"sync"
 
 	"github.com/royosherove/ajx/internal/render"
@@ -111,6 +113,13 @@ func inspectMatrix(sp M, o MatrixOpts) (*matrixInspection, error) {
 		return nil, err
 	}
 	if o.OnlyRuns != nil {
+		if recovery { // an attempt that is no longer planned can still owe its cleanup
+			for _, it := range Unplanned(sp, out) {
+				if it.Cell["harness"] != nil && (len(o.OnlyCells) == 0 || util.Contains(o.OnlyCells, util.Str(it.Cell["id"]))) {
+					plan = append(plan, it)
+				}
+			}
+		}
 		if plan, err = onlyRuns(plan, o.OnlyRuns); err != nil {
 			return nil, err
 		}
@@ -215,6 +224,40 @@ func inspectMatrix(sp M, o MatrixOpts) (*matrixInspection, error) {
 	}
 	return &matrixInspection{trial: trial, meta: meta, profiles: profiles,
 		out: out, plan: plan, parallel: parallel, recovery: recovery, inputs: inputs}, nil
+}
+
+// Unplanned are the recorded attempts that the trial file no longer plans:
+// `repetitions` was lowered, or the cell is gone (then it has only its id).
+func Unplanned(sp M, out string) []spec.PlanItem {
+	full, err := spec.RunPlan(sp, nil)
+	if sp == nil || err != nil {
+		return nil
+	}
+	planned := map[string]bool{}
+	for _, it := range full {
+		planned[fmt.Sprintf("%s-r%d", util.Str(it.Cell["id"]), it.Rep)] = true
+	}
+	folders, _ := os.ReadDir(filepath.Join(out, "runs"))
+	var found []spec.PlanItem
+	for _, folder := range folders {
+		id := folder.Name()
+		at := strings.LastIndex(id, "-r")
+		if planned[id] || at < 1 || !isFile(filepath.Join(out, "runs", id, "state.json")) {
+			continue
+		}
+		rep, err := strconv.Atoi(id[at+2:])
+		if err != nil || rep < 1 {
+			continue
+		}
+		cell := M{"id": id[:at]}
+		for _, c := range util.Maps(sp["cells"]) {
+			if util.Str(c["id"]) == id[:at] {
+				cell = c
+			}
+		}
+		found = append(found, spec.PlanItem{Cell: cell, Rep: rep})
+	}
+	return found
 }
 
 // OutputError is why `ajx run` of the whole trial would refuse its output
