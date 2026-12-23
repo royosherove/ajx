@@ -21,7 +21,7 @@ import re
 from pathlib import Path
 
 from .envcheck import task_outcome
-from .export import ExportError, load_rules, rewrite_paths
+from .export import ExportError, load_rules, make_dest, rewrite_paths
 
 ASK_ID = re.compile("ASK-[0-9]{1,9}")
 _ANY_CASE_ASK_ID = re.compile("[Aa][Ss][Kk]-[0-9]{1,9}")
@@ -1020,7 +1020,7 @@ def export_ask_issue(run_dir, dest, ask_id, *, home=None, force=False):
     target = dest / f"{summary['ask_id']}-issue.md"
     if (target.exists() or target.is_symlink()) and not force:
         raise ExportError(f"{target} exists; pass --force to overwrite it")
-    dest.mkdir(parents=True, exist_ok=True)
+    make_dest(Path(run_dir), dest)
     if target.is_symlink():   # never write through a link into another file
         target.unlink()
     target.write_text(text, encoding="utf-8")

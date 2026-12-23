@@ -772,7 +772,12 @@ report, not as proof against a worker that tries to cheat.
 - Harnesses, auth profiles and setup commands must themselves work without
   interaction. `ajx ci` cannot make an interactive login unattended.
 
-Keep the whole output folder as a CI artifact, including on failure.
+Keep the whole output folder as a CI artifact, including on failure. It holds no
+file that your git ignores and no `.git` folder
+([what is not kept](../skills/ajx/references/artifacts.md#what-is-not-kept-of-the-workspace)).
+It does hold what the agent read, ran and printed: give it to no one who may not see that, and
+note that anyone can download the artifacts of a public repository.
+
 Do not delete `state.json` to force another run. An existing attempt with missing
 state is an integrity error: `run`, `ci`, `status` and `results` refuse it (exit 2).
 What tells the two cases apart is the run folder. A run makes the folder of
