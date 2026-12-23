@@ -302,7 +302,7 @@ func inspectMatrix(sp M, o MatrixOpts) (*matrixInspection, error) {
 		if err := run.placeProblem(o.Stages); err != nil { // first: a copy's worker belongs to another folder
 			return nil, err
 		}
-		if reason := util.OlderWorker(run.State, run.RunDir); reason != "" {
+		if reason := util.OlderWorker(run.State, run.RunDir); reason != "" && !run.copied {
 			if len(ids) > 0 {
 				reason = run.RunID + ": " + reason
 			}

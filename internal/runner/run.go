@@ -2092,7 +2092,8 @@ func (r *Run) stageArchive() error {
 		return err
 	}
 	stays := false
-	if !holds(filepath.Join(r.RunDir, "workspace"), util.S(paths["workspace"])) { // that copy stays as it is
+	oldCopy := filepath.Join(r.RunDir, "workspace") // stays as it is; what changed in the original since is told, not taken out
+	if !(older && util.S(moved["workspace"]) == oldCopy) && !holds(oldCopy, util.S(paths["workspace"])) {
 		if stays, err = r.leaveOut(); err != nil {
 			return err
 		}

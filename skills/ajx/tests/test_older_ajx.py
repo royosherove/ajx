@@ -102,6 +102,16 @@ class OlderAjxTest(unittest.TestCase):
         self.assertFalse((self.root / "torn.log").exists(), "no teardown beside a worker that may run")
         return done.stderr
 
+    def test_a_copy_of_a_closed_attempt_does_not_answer_for_the_other_folders_worker(self):
+        self.killed_v123()
+        state = read_json(self.state_path)
+        state["stages"].update(teardown={"status": "done"}, archive={"status": "done"})
+        write_json(self.state_path, state)
+        with self.assertRaises(runner.ProcessRecoveryError):
+            runner.refuse_output(specmod.load(self.trial))
+        write_json(self.state_path, {**state, "place": {"run_dir": str(self.run_dir.parent / "elsewhere")}})
+        runner.refuse_output(specmod.load(self.trial))
+
     def test_a_worker_without_a_record_is_not_called_ended_and_the_printed_command_is_the_way_out(self):
         self.killed_v123()
         subprocess.run(WAY_OUT.search(self.refused()).group(1), shell=True, check=True)
@@ -272,6 +282,12 @@ class OlderAjxTest(unittest.TestCase):
         self.assertIn("An older ajx tried to archive it before", str(raised.exception))
         self.assertEqual((copy / "made.txt").read_text(), "done\n")
         self.assertEqual(list(self.run_dir.glob("workspace.*")), [])
+        (source / "kept" / "f").write_text("changed since")
+        with mock.patch.object(run, "_leave_out", side_effect=AssertionError("it would take the change away")), \
+                self.assertRaisesRegex(RuntimeError, "the original differs from its copy"):
+            run.stage_archive()
+        self.assertEqual((source / "kept" / "f").read_text(), "changed since")
+        shutil.copy2(copy / "kept" / "f", source / "kept" / "f")
         run.stage_archive()
         self.assertFalse(source.exists())
         self.assertEqual((copy / "made.txt").read_text(), "done\n")

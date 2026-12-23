@@ -39,6 +39,18 @@ func TestAWorkerOfAnOlderAjxIsAskedAbout(t *testing.T) {
 	if readFile(t, filepath.Join(dir, "state.json")) != before {
 		t.Fatal("a refusal wrote the state")
 	}
+	// In a copy of a closed attempt it is the other folder's worker.
+	util.Map(state["stages"])["teardown"], util.Map(state["stages"])["archive"] = M{"status": "done"}, M{"status": "done"}
+	state["place"] = M{"run_dir": filepath.Join(filepath.Dir(dir), "elsewhere")}
+	if err := util.WriteJSON(filepath.Join(dir, "state.json"), state); err != nil {
+		t.Fatal(err)
+	}
+	if err := OutputError(sp); err != nil {
+		t.Fatalf("a copy is refused: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "state.json"), []byte(before), 0o644); err != nil {
+		t.Fatal(err)
+	}
 	if err := os.WriteFile(filepath.Join(dir, "older-worker.json"), []byte(`{"stopped": true}`), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -155,6 +167,16 @@ func TestAnOlderHalfDoneArchiveKeepsTheFullCopy(t *testing.T) {
 	}
 	if r.State["left_out"] != nil || !exists(filepath.Join(target, "left")) {
 		t.Fatalf("said to be left out: %v, but the older ajx had copied it", r.State["left_out"])
+	}
+	changed := filepath.Join(source, "left") // the original could not be removed, and something wrote to it since
+	if err := os.Mkdir(source, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(changed, []byte("changed since"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.stageArchive(); err == nil || !strings.Contains(err.Error(), "the original differs from its copy") || readFile(t, changed) != "changed since" {
+		t.Fatalf("the changed original: %v", err)
 	}
 	if text := archiveLeftMessage("a-r1", []string{"x"}, nil, nil, true); strings.Contains(text, "complete") {
 		t.Fatal(text)

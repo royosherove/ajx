@@ -2608,8 +2608,9 @@ class Run:
 
         left, differs, unpruned = [], [], []
         kept_files = self._kept_files()
-        old_copy = holds(str(self.run_dir / "workspace"), paths.get("workspace") or "")
-        stays = not old_copy and self._leave_out()   # that copy stays as it is
+        old_copy = str(self.run_dir / "workspace")   # stays as it is; what changed in the original since is told, not taken out
+        stays = not (older_tried and moved.get("workspace") == old_copy) \
+            and not holds(old_copy, paths.get("workspace") or "") and self._leave_out()
         for key, dest in (("workspace", "workspace"), ("config_dir", "harness-config"), ("home_dir", "agent-home")):
             src = paths.get(key)
             owned = self.state.get("owned_paths")
@@ -3339,7 +3340,8 @@ def refuse_older_workers(spec, plan=None):
     found = {}
     for cell, rep in specmod.run_plan(spec) if plan is None else plan:
         run_dir = Path(spec["trial"]["output_dir"]) / "runs" / f"{cell['id']}-r{rep}"
-        if reason := older.worker(older.read(run_dir / "state.json"), run_dir):
+        state = older.read(run_dir / "state.json")
+        if (reason := older.worker(state, run_dir)) and not _locate(run_dir, state, spec)[1]:   # a copy's worker is not its own
             found[run_dir.name] = reason
     if found:
         first, *rest = found
