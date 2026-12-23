@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -61,6 +62,7 @@ type Run struct {
 	gitAsked        bool               // whether git leaves the run folder out is settled
 	authCleaned     bool               // the auth plugin's own cleanup was called: once per copy
 	checkLeftovers  []*util.Leftover   // what the checks left running
+	checksRan       bool               // checks of this attempt ran since their processes were last ended
 	wanted          []string           // the stages of this call
 	crowd           *crowd             // the attempts of this call; nil: this one runs outside RunMatrix
 	hadRoom         bool               // disk space was set aside; when it is gone, the disk was full
@@ -820,9 +822,15 @@ func (r *Run) stagePrepare() error {
 	if r.Auth != nil {
 		r.holdsSignIn()
 		r.authCleaned = false
+		delete(r.State, "sign_in_copied") // unknown until it is done
+		if err := r.save(); err != nil {
+			return err
+		}
+		before := filesUnder(ctx.ConfigDir, ctx.HomeDir)
 		if err := r.Auth.Prepare(ctx); err != nil {
 			return err
 		}
+		r.State["sign_in_copied"] = len(filesUnder(ctx.ConfigDir, ctx.HomeDir)) > len(before)
 		if copier, ok := r.Auth.(plugin.SignInCopier); ok && lexists(filepath.Join(util.S(paths["config_dir"]), "auth.json")) {
 			r.State["sign_in_copy_of"] = copier.SignInSource()
 			r.State["sign_in_copy_mark"] = util.FileMark(filepath.Join(util.S(paths["config_dir"]), "auth.json"))
@@ -836,6 +844,7 @@ func (r *Run) stagePrepare() error {
 	if err := r.checkInterrupt(); err != nil {
 		return err
 	}
+	ctx.CheckEnv = util.MergeEnv(ctx.CheckEnv, map[string]string{util.CheckMark: util.SetupMark})
 	if pre := util.Maps(r.Spec["preflight"]); len(pre) > 0 {
 		// Same shell and env as verify/teardown: a run that cannot clean up never starts.
 		var interruptedCmd bool
@@ -1033,7 +1042,8 @@ func (r *Run) stagePrepare() error {
 	if len(problems) > 0 {
 		r.Log(fmt.Sprintf("[%s] auth warnings: %s", r.RunID, pyList(problems)))
 	}
-	for _, warning := range append(envcheck.Warnings(checks, r.Auth, view), envcheck.DefaultIdentityWarning(checks)) {
+	for _, warning := range append(envcheck.Warnings(checks, r.Auth, view), envcheck.DefaultIdentityWarning(checks),
+		envcheck.RootImageWarning(ctx.Context(), r.Spec, r.Cell)) {
 		if warning != "" {
 			r.Log(fmt.Sprintf("[%s] env warning: %s", r.RunID, warning))
 		}
@@ -1216,6 +1226,7 @@ func (r *Run) stopCheckLeftovers() {
 		}
 	}
 	r.checkLeftovers = nil
+	r.endCheckServers()
 }
 
 // noteStray keeps what a stopped command left running, for the teardown's answer.
@@ -1260,6 +1271,13 @@ func (r *Run) stageVerify() (err error) {
 		return err
 	}
 	defer back()
+	ctx.CheckEnv = util.MergeEnv(ctx.CheckEnv, map[string]string{util.CheckMark: util.S(r.State["run_token"])})
+	r.checksRan = true
+	if mr := r.managed(); r.EnvironmentProfile != nil && mr != nil {
+		// The worker was there, and git would start what it left in its repository.
+		ctx.Git = util.NewGitRules(ctx.Context(), mr.HostEnv(ctx, ctx.CheckEnv, ctx.UnsetEnv), ctx.Workspace,
+			util.S(util.Get(r.Spec, "task", "fixture_dir")))
+	}
 	results := []M{}
 	started := util.Now()
 	unknown := util.S(util.Get(r.State, "execute", "runner_problem")) // no end of the worker: nothing to judge
@@ -1277,6 +1295,8 @@ func (r *Run) stageVerify() (err error) {
 		name := definition["name"]
 		delete(definition, "name")
 		var res M
+		var before map[int]util.PortServer
+		asked := false
 		servers := len(r.checkLeftovers)
 		removed := unknown == "" && util.Truthy(r.execState()["removed_workspace"])
 		if unknown != "" {
@@ -1289,6 +1309,7 @@ func (r *Run) stageVerify() (err error) {
 			if err := r.filesGone(ctx, nothingToCheck); err != nil {
 				return err
 			}
+			before, asked = r.ports(check), true
 			res, err = runCheck(plug, check, ctx)
 			if util.Interrupted(err) || r.interrupted() {
 				return util.ErrInterrupted
@@ -1309,6 +1330,13 @@ func (r *Run) stageVerify() (err error) {
 		if res == nil {
 			res = M{}
 		}
+		note := ""
+		if asked {
+			note = r.judge(check, res, before, ctx)
+		}
+		if r.interrupted() {
+			return util.ErrInterrupted
+		}
 		if settled { // asked only for the server it starts, which a later check may need
 			results = append(results, first[i])
 			continue
@@ -1319,6 +1347,10 @@ func (r *Run) stageVerify() (err error) {
 		if why := r.couldNotCheck(check, res, ctx); why != "" && !util.Truthy(res["not_made"]) {
 			res["passed"], res["not_made"], res["detail"] = false, true, "could not check: "+why
 			r.Log(fmt.Sprintf("[%s] could not check %s: %s", r.RunID, PyRepr(check["name"]), why))
+		}
+		if note != "" && !util.Truthy(res["not_made"]) {
+			res["detail"], res["note"] = util.S(res["detail"])+"; "+note, note
+			r.Log(fmt.Sprintf("[%s] check %s: %s", r.RunID, util.Str(check["name"]), note))
 		}
 		// A check that could not authenticate says nothing about the agent's work, pass or fail
 		// (`! aws ... | grep -q i-` passes when aws has no credentials). stdout is often the
@@ -1349,7 +1381,7 @@ func (r *Run) stageVerify() (err error) {
 		results = append(results, rec)
 	}
 	passed := 0
-	withAuthErrors, notMade := []any{}, []any{}
+	withAuthErrors, notMade, notes := []any{}, []any{}, []any{}
 	for _, rec := range results {
 		if util.Truthy(rec["passed"]) {
 			passed++
@@ -1359,6 +1391,9 @@ func (r *Run) stageVerify() (err error) {
 		}
 		if util.Truthy(rec["not_made"]) {
 			notMade = append(notMade, rec["name"])
+		}
+		if util.Truthy(rec["note"]) {
+			notes = append(notes, fmt.Sprintf("%s: %s", util.Str(rec["name"]), util.S(rec["note"])))
 		}
 	}
 	total := len(results)
@@ -1376,7 +1411,7 @@ func (r *Run) stageVerify() (err error) {
 		"outcome":                 envcheck.CheckedOutcome(outcome, r.State),
 		"worker_problem":          util.Or(envcheck.WorkerProblem(r.State), nil),
 		"note":                    "ajx reporter verification, run after the task agent stopped; not part of the task",
-		"checks_with_auth_errors": withAuthErrors, "checks_not_made": notMade,
+		"checks_with_auth_errors": withAuthErrors, "checks_not_made": notMade, "check_notes": notes,
 		"checks": mapsList(results)})
 }
 
@@ -2167,7 +2202,7 @@ func (r *Run) purgeCredentials(again bool) error {
 		dir  *pinnedDir
 	}
 	roots := map[string]rootRec{}
-	var errs []string
+	var errs, blocked []string
 	defer func() {
 		for _, rr := range roots {
 			rr.dir.Close()
@@ -2189,6 +2224,9 @@ func (r *Run) purgeCredentials(again bool) error {
 				return err // Python raises RuntimeError here, outside the OSError handler.
 			}
 			errs = append(errs, key+": "+pyTypeName(err))
+			if errors.Is(err, os.ErrPermission) {
+				blocked = append(blocked, root)
+			}
 			continue
 		}
 		roots[key] = rootRec{root, dir}
@@ -2224,15 +2262,57 @@ func (r *Run) purgeCredentials(again bool) error {
 		}
 		if err := purgeCredentialTree(rr.dir.root); err != nil {
 			errs = append(errs, key+": "+pyTypeName(err))
+			if errors.Is(err, os.ErrPermission) {
+				blocked = append(blocked, rr.path)
+			}
 		}
 	}
 	if hookErr != nil {
 		return hookErr
 	}
 	if len(errs) > 0 {
-		return runtimeErr("credential purge could not safely complete: %s", strings.Join(errs, "; "))
+		message := "credential purge could not safely complete: " + strings.Join(errs, "; ")
+		if len(blocked) > 0 {
+			message = fmt.Sprintf("ajx looks for sign-in files in the worker's folders before it stores them, and is refused in %s "+
+				"(permission denied). To finish: `%s`, then run the trial again (what the agent wrote there is read again "+
+				"with `--stages normalize,measure,render,archive`)", strings.Join(blocked, ", "), r.takeBack(blocked...))
+		}
+		return runtimeErr("%s", message)
 	}
 	return nil
+}
+
+// holdsForeign: something in this folder belongs to somebody else.
+func holdsForeign(folder string) (foreign bool) {
+	_ = filepath.WalkDir(folder, func(path string, _ fs.DirEntry, _ error) error {
+		if _, theirs := util.ForeignOwner(path); theirs {
+			foreign = true
+			return filepath.SkipAll
+		}
+		return nil
+	})
+	return foreign
+}
+
+// takeBack is the command that lets the caller change and remove these folders.
+func (r *Run) takeBack(paths ...string) string {
+	quoted := []string{}
+	for _, p := range paths {
+		quoted = append(quoted, util.ShellQuote(p))
+	}
+	if !slices.ContainsFunc(paths, holdsForeign) {
+		return "chmod -R u+rwX " + strings.Join(quoted, " ")
+	}
+	if r.Runner.Name() == "docker" { // whoever can use Docker can do this without sudo
+		mounts := ""
+		for _, p := range quoted {
+			mounts += " -v " + p + ":" + p
+		}
+		conf := util.Map(util.Or(r.Cell["runner"], r.Spec["runner"]))
+		return fmt.Sprintf("docker run --rm --user 0 --entrypoint chown%s %s -R %d:%d %s", mounts, util.ShellQuote(util.S(conf["image"])),
+			os.Getuid(), os.Getgid(), strings.Join(quoted, " "))
+	}
+	return fmt.Sprintf("sudo chown -R %d %s", os.Getuid(), strings.Join(quoted, " "))
 }
 
 // leaveNoSignIn is the last act of a run, however it ends: also after an
@@ -2241,8 +2321,11 @@ func (r *Run) purgeCredentials(again bool) error {
 func (r *Run) leaveNoSignIn() {
 	err := r.purgeCredentials(r.authCleaned || util.Truthy(r.State["archived"]))
 	held := errors.Is(err, errHeld)
-	if err != nil && !held {
+	if copied, known := r.State["sign_in_copied"].(bool); err == nil || held {
+	} else if !known || copied {
 		r.Log(fmt.Sprintf("[%s] a copy of the sign-in may still be in %s; delete it there: %s", r.RunID, util.S(r.paths()["config_dir"]), pyMessage(err)))
+	} else if r.Status("archive") != "error" { // that one has said it
+		r.Log(fmt.Sprintf("[%s] ajx copied no sign-in, but could not look for one that the worker may have left: %s", r.RunID, pyMessage(err)))
 	}
 	if !held && (util.Get(r.State, "teardown", "status") == "ok" || r.done("teardown") && len(util.List(r.Spec["teardown"])) == 0) {
 		// With --keep-workspace no archive does it; a failed teardown needs it again.
@@ -2402,7 +2485,8 @@ func (r *Run) removeHostContext() error {
 			return runtimeErr("host check context was replaced by a symlink; refusing to archive it")
 		}
 		if err := removeOwnTree(hostContext); err != nil {
-			return err
+			return runtimeErr("could not remove %s, the private home of your checks: %s. Everything else is in place. "+
+				"To finish: `%s`, then run the trial again", hostContext, pyMessage(err), r.takeBack(hostContext))
 		}
 	}
 	return nil
@@ -2573,8 +2657,14 @@ func (r *Run) stageArchive() error {
 			var err error
 			if copied {
 				r.Log(fmt.Sprintf("[%s] archive: %s holds all that is left in %s; kept it", r.RunID, target, src))
-			} else if copied, err = moveTree(src, target); err != nil {
+			} else if copied, err = moveTree(src, target); errors.Is(err, os.ErrPermission) && unlockTree(src) {
+				copied, err = moveTree(src, target) // a file the worker itself closed to everybody
+			}
+			if err != nil {
 				message := fmt.Sprintf("could not move %s into the run folder: %s. That folder is untouched.", src, pyMessage(err))
+				if errors.Is(err, os.ErrPermission) {
+					message += fmt.Sprintf(" To finish: `%s`, then run the trial again.", r.takeBack(src))
+				}
 				if len(left)+len(differs)+len(unpruned) > 0 {
 					message += " Also: " + archiveLeftMessage(r.RunID, left, differs, unpruned, older)
 				}
@@ -2601,7 +2691,7 @@ func (r *Run) stageArchive() error {
 		}
 	}
 	if cache := util.S(paths["cache_dir"]); cache != "" && exists(cache) && r.ownedPath(cache) {
-		_ = os.RemoveAll(cache)
+		_ = removeOwnTree(cache) // a Go module cache is read-only
 	}
 	if err := r.removeHostContext(); err != nil {
 		return err

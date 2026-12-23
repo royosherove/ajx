@@ -102,6 +102,9 @@ func purgeCredentialTree(dir *os.Root) error {
 		return err
 	}
 	f, err := dir.Open(".")
+	if errors.Is(err, fs.ErrPermission) && dir.Chmod(".", 0o700) == nil {
+		f, err = dir.Open(".")
+	}
 	if err != nil {
 		return err
 	}
@@ -194,6 +197,9 @@ func purgeCredentialEntry(dir *os.Root, name string) error {
 	}
 	if st.IsDir() && st.Mode()&os.ModeSymlink == 0 {
 		child, _, err := openChildNofollow(dir, name, name)
+		if errors.Is(err, fs.ErrPermission) && dir.Chmod(name, 0o700) == nil { // the worker's own, closed to itself
+			child, _, err = openChildNofollow(dir, name, name)
+		}
 		if err == nil {
 			defer child.Close()
 			return purgeCredentialTree(child)
@@ -204,7 +210,26 @@ func purgeCredentialEntry(dir *os.Root, name string) error {
 		// Replaced by a symlink or a file since the listing: unlink it only if it has a known name.
 	}
 	if util.Contains(CredentialFiles, name) && !util.OriginalsLastName(st) {
-		return dir.Remove(name)
+		err := dir.Remove(name)
+		if errors.Is(err, fs.ErrPermission) && dir.Chmod(".", 0o700) == nil { // the worker made its own folder read-only
+			err = dir.Remove(name)
+		}
+		return err
 	}
 	return nil
+}
+
+// filesIn lists the files below these folders ("" is none).
+func filesUnder(dirs ...string) (files []string) {
+	for _, dir := range dirs {
+		if dir != "" {
+			_ = filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
+				if err == nil && !d.IsDir() {
+					files = append(files, path)
+				}
+				return nil
+			})
+		}
+	}
+	return files
 }

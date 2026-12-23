@@ -229,10 +229,23 @@ auth = "a"
             (folder / name).write_text("{}")
         (folder / "aaa").chmod(0)
         self.addCleanup((folder / "aaa").chmod, 0o700)
+        (folder / "auth.json").write_text("{}")
         said = []
-        runner._purge_reporter_copy(folder, said.append)
+        with mock.patch.object(runner.os, "chmod", side_effect=PermissionError(1, "another user's")):
+            runner._purge_reporter_copy(folder, said.append)
         self.assertEqual([p.name for p in folder.rglob("*.json")], [])
         self.assertIn("may still be in", said[0])
+
+    def test_a_folder_the_worker_closed_is_looked_through(self):
+        folder = self.make() / "config"
+        (folder / "aaa").mkdir(parents=True)
+        (folder / "aaa" / "auth.json").write_text("{}")
+        (folder / "aaa").chmod(0)
+        self.addCleanup((folder / "aaa").chmod, 0o700)
+        said = []
+        runner._purge_reporter_copy(folder, said.append)
+        (folder / "aaa").chmod(0o700)
+        self.assertEqual((said, list((folder / "aaa").iterdir())), ([], []))
 
     def test_the_run_after_a_kill_in_prepare_removes_the_copy(self):
         root = self.make()

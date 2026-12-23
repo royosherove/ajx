@@ -976,14 +976,17 @@ def _check(trial, actor, plan, env, stop):
             ok = False
             break
     lines = [line.strip() for s in steps for line in s["output"].splitlines()]
-    warnings = list(dict.fromkeys(line[len("WARNING "):] for line in lines if line.startswith("WARNING ")))  # validate and doctor can say the same
-    warnings = sorted(warnings, key=lambda w: not w.startswith("NOT CHECKED "))[:12]  # those first: a start hangs on them
-    problems = [line for line in lines if _PROBLEM.search(line) and not line.startswith("WARNING ")][:12]
+    said = list(dict.fromkeys(line for line in lines if line.startswith(("WARNING ", "NOTE "))))  # validate and doctor say some both
+    warnings = [line[len("WARNING "):] for line in said if line.startswith("WARNING ")]
+    accept = bool(warnings)
+    warnings = sorted(warnings, key=lambda w: not w.startswith("NOT CHECKED "))  # those first: a start hangs on them
+    warnings = warnings[:12] + [line[len("NOTE "):] for line in said if line.startswith("NOTE ")]  # to know, nothing to accept
+    problems = [line for line in lines if _PROBLEM.search(line) and not line.startswith(("WARNING ", "NOTE "))][:12]
     account = bool(spec and (spec["task"].get("identity_cmd") or spec["preflight"]))
     left = next((line.partition(" Not checked: ")[2] for line in lines if line.startswith("READY: ")), "")
     note = f"Not checked: {left}" if left else ""  # what READY did not prove
     result = {"status": "ready" if ok else "not_ready", "plan": plan, "checked_at": now(), "steps": steps,
-              "problems": problems, "warnings": warnings, "needs_ack": bool(warnings) and (account or unchecked),
+              "problems": problems, "warnings": warnings, "needs_ack": accept and (account or unchecked),
               "unchecked": unchecked, "note": note}
     _write_private(_readiness_path(trial), result)
     record(trial, actor, "checked", plan=plan[:12], status=result["status"], **({"unchecked": True} if unchecked else {}))
@@ -1202,7 +1205,7 @@ def _progress_text(rid, stage, status, d, st, mark, spec=None):
         v = read_json(d / "verify.json", {}) or {}
         if not v:
             return f"{rid}: verification recorded no results"
-        doubt = envcheck.verdict_doubt(v.get("outcome"), v.get("checks_with_auth_errors"), st)
+        doubt = envcheck.verdict_doubt(v.get("outcome"), v.get("checks_with_auth_errors"), st, v.get("check_notes"))
         passed = f"({v.get('passed')}/{v.get('total')} checks passed{'; ' if doubt else ''}{doubt})"
         if envcheck.task_outcome(v.get("outcome"), st) == "worker_failed":
             return f"{rid}: not verified: {envcheck.worker_problem(st)} {passed}"
@@ -1428,7 +1431,7 @@ def _run_view(spec, out, rid, planned, feed_limit):
             "outcome": envcheck.task_outcome(verify.get("outcome"), st), "passed": verify.get("passed"), "total": verify.get("total"),
             # when a later check was cut, the earlier ones do not count, nor does what they met
             "auth_errors": [] if envcheck.was_cut(st) else verify.get("checks_with_auth_errors") or [],
-            "doubt": envcheck.verdict_doubt(verify.get("outcome"), verify.get("checks_with_auth_errors"), st) or None,
+            "doubt": envcheck.verdict_doubt(verify.get("outcome"), verify.get("checks_with_auth_errors"), st, verify.get("check_notes")) or None,
             "checks": [{"name": c.get("name"), "passed": c.get("passed"), "detail": _clip(c.get("detail"), 200),
                         "not_made": bool(c.get("not_made")), "location": c.get("location") or (c.get("definition") or {}).get("location")}
                        for c in ([] if envcheck.was_cut(st) else verify.get("checks") or [])]},

@@ -583,8 +583,13 @@ func checkPlan(ctx context.Context, trial, actor, plan string, env ...string) (M
 			lines = append(lines, strings.TrimSpace(line))
 		}
 	}
-	warnings, problems, open, note := []any{}, []any{}, []any{}, ""
+	warnings, problems, open, notes, note := []any{}, []any{}, []any{}, []any{}, ""
+	said := map[string]bool{} // validate and doctor say some things both
 	for _, line := range lines {
+		if said[line] {
+			continue
+		}
+		said[line] = strings.HasPrefix(line, "WARNING ") || strings.HasPrefix(line, "NOTE ")
 		if _, left, found := strings.Cut(line, " Not checked: "); found && strings.HasPrefix(line, "READY: ") {
 			note = "Not checked: " + left // what READY did not prove
 		}
@@ -592,6 +597,8 @@ func checkPlan(ctx context.Context, trial, actor, plan string, env ...string) (M
 			open = append(open, line[len("WARNING "):])
 		} else if strings.HasPrefix(line, "WARNING ") && !slices.Contains(warnings, any(line[len("WARNING "):])) { // validate and doctor can say the same
 			warnings = append(warnings, line[len("WARNING "):])
+		} else if strings.HasPrefix(line, "NOTE ") { // to know, nothing to accept
+			notes = append(notes, line[len("NOTE "):])
 		} else if !strings.HasPrefix(line, "WARNING ") && problemRe.MatchString(line) && len(problems) < 12 {
 			problems = append(problems, line)
 		}
@@ -599,6 +606,8 @@ func checkPlan(ctx context.Context, trial, actor, plan string, env ...string) (M
 	if warnings = append(open, warnings...); len(warnings) > 12 {
 		warnings = warnings[:12]
 	}
+	accept := len(warnings) > 0
+	warnings = append(warnings, notes...)
 	account := sp != nil && (util.Truthy(util.Get(sp, "task", "identity_cmd")) || util.Truthy(sp["preflight"]))
 	status := "not_ready"
 	if ok {
@@ -608,7 +617,7 @@ func checkPlan(ctx context.Context, trial, actor, plan string, env ...string) (M
 		steps = []any{}
 	}
 	result := M{"status": status, "plan": plan, "checked_at": util.Now(), "steps": steps, "problems": problems,
-		"warnings": warnings, "needs_ack": len(warnings) > 0 && (account || unchecked), "unchecked": unchecked, "note": note}
+		"warnings": warnings, "needs_ack": accept && (account || unchecked), "unchecked": unchecked, "note": note}
 	_ = writePrivate(readinessPath(trial), result)
 	entry := M{"plan": util.Clip(plan, 12), "status": status}
 	if unchecked {

@@ -979,7 +979,10 @@ func TestStartInTheConsoleChecksApprovesRunsAndReports(t *testing.T) {
 		t.Fatalf("start %d %s", status, raw)
 	}
 	var snap M
-	until(t, 60*time.Second, func() bool { snap = ts.state(); return complete(snap, 1) })
+	until(t, 60*time.Second, func() bool { // the command is gone a moment before its end is written down
+		snap = ts.state()
+		return complete(snap, 1) && ts.count("job_finished") == 1
+	})
 	run := util.Maps(snap["runs"])[0]
 	if util.Get(run, "verify", "outcome") != "succeeded" || util.Get(run, "asks", "status") != "ready" ||
 		util.Int(util.Get(run, "asks", "count"), 0) != 3 || run["review_status"] != "ready" || util.Get(run, "links", "report") == nil {
@@ -1275,7 +1278,11 @@ func TestReadySaysWhatItDidNotProve(t *testing.T) {
 // task account, and a start waits until a person accepts it.
 func TestACheckThatCouldNotCheckEverythingNeedsAcceptance(t *testing.T) {
 	d := newDemo(t, "0")
-	t.Setenv("AJX_FAKE_DOCTOR", "WARNING "+strings.Join(strings.Fields("a b c d e f g h i j k l"), " other|WARNING ")+" other|WARNING other|WARNING other|WARNING NOT CHECKED a: model sign-in. Only the container can answer|NOT FULLY CHECKED: doctor could not settle 1 check(s) here: model sign-in (a).")
+	var others []string // one that is said twice is shown once
+	for i := range 24 {
+		others = append(others, fmt.Sprintf("WARNING other %d", i/2))
+	}
+	t.Setenv("AJX_FAKE_DOCTOR", strings.Join(others, "|")+"|"+"WARNING NOT CHECKED a: model sign-in. Only the container can answer|NOT FULLY CHECKED: doctor found no fault, but could not settle 1 check(s) here: model sign-in (a).")
 	res, err := check(nil, d.trial, "user")
 	if err != nil {
 		t.Fatal(err)

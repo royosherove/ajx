@@ -11,6 +11,7 @@ import (
 	"math"
 	"net"
 	"net/http"
+	"net/http/httptrace"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -138,6 +139,9 @@ func ShellCheck(check M, ctx *plugin.Ctx) (M, error) {
 	detail := "exit=" + newScope().pyStr(code)
 	if timedOut {
 		detail += " timeout"
+	}
+	if why := util.S(res["error"]); why != "" { // it was not run
+		detail += "; " + why
 	}
 	if passed && search != nil {
 		var problem string
@@ -488,7 +492,13 @@ func HTTPCheck(check M, ctx *plugin.Ctx) (M, error) {
 		return M{"passed": false, "detail": "request failed: " + whyFailed(written, err),
 			"proxy_policy": proxyPolicy, "started_at": started, "stopped_at": util.Now()}, nil
 	}
-	req, err := http.NewRequestWithContext(ctx.Context(), http.MethodGet, target, nil)
+	var asked chan any // whose server, of the last connection: a redirect can lead to another one. Not on the request's time
+	seen := httptrace.WithClientTrace(ctx.Context(), &httptrace.ClientTrace{GotConn: func(got httptrace.GotConnInfo) {
+		answer := make(chan any, 1)
+		asked = answer
+		go func() { answer <- serverOf(ctx, got.Conn) }()
+	}})
+	req, err := http.NewRequestWithContext(seen, http.MethodGet, target, nil)
 	if err != nil {
 		return failed(err)
 	}
@@ -530,8 +540,30 @@ func HTTPCheck(check M, ctx *plugin.Ctx) (M, error) {
 			detail += "; expect_body not found"
 		}
 	}
+	var server any
+	if asked != nil {
+		server = <-asked
+	}
 	return M{"passed": passed, "detail": detail, "stdout": util.Clip(util.HideCut(validUTF8(string(head))), 2000),
-		"proxy_policy": proxyPolicy, "started_at": started, "stopped_at": util.Now()}, nil
+		"server": server, "proxy_policy": proxyPolicy, "started_at": started, "stopped_at": util.Now()}, nil
+}
+
+// serverOf says whose server the check reached, while the connection is open:
+// {"port": 3000, "owner": "attempt a-r1" or nil, "mine", "sure", "unknown"}.
+// unknown: it is a server of this machine and ajx cannot tell whose.
+func serverOf(ctx *plugin.Ctx, conn net.Conn) M {
+	there, ok := conn.RemoteAddr().(*net.TCPAddr)
+	here, okHere := conn.LocalAddr().(*net.TCPAddr)
+	if !ok || !okHere {
+		return nil
+	}
+	out := M{"port": int64(there.Port), "owner": nil, "mine": false, "sure": false, "unknown": false}
+	if there.IP.IsLoopback() || there.IP.Equal(here.IP) { // this machine
+		is := util.ServerOwner(ctx.RunDir, there.AddrPort().Addr(), there.Port)
+		out["owner"], out["mine"], out["sure"] = util.Or(is.Owner, nil), is.Mine, is.Sure
+		out["unknown"] = is.Owner == "" && is.Listening
+	}
+	return out
 }
 
 // urllibProxies is urllib.request.getproxies_environment: <scheme>_proxy
