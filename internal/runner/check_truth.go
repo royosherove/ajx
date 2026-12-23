@@ -123,7 +123,7 @@ func (r *Run) judge(check, res M, before map[int]portState, ctx *plugin.Ctx) str
 		quiet.WatchStdout, quiet.LeftRunning = nil, nil
 		if spec.PartMatches(run, callsGit) && !spec.PartMatches(run, changesFolder) && lexists(filepath.Join(ctx.Workspace, ".git")) {
 			// It reads the index and the last commit, and no file of the work tree.
-			look := plugin.ContextShell("git diff --cached --quiet --no-ext-diff --no-textconv; test $? -le 1", quiet, 60, "host")
+			look := plugin.ContextShell("git rev-parse --git-dir >/dev/null && { git diff --cached --quiet --no-ext-diff --no-textconv; test $? -le 1; }", quiet, 60, "host")
 			if _, answered := exitCode(look); answered && !exitZero(look) {
 				res["passed"] = false
 				note := "git cannot read the repository in the workspace, so this check saw nothing"

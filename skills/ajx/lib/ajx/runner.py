@@ -1111,7 +1111,7 @@ class Run:
             if specmod.part_matches(check["run"], _CALLS_GIT) and not specmod.part_matches(check["run"], _CHANGES_FOLDER) \
                     and os.path.lexists(os.path.join(ctx["workspace"], ".git")):
                 # It reads the index and the last commit, and no file of the work tree.
-                look = context_shell("git diff --cached --quiet --no-ext-diff --no-textconv; test $? -le 1", quiet, timeout=60,
+                look = context_shell("git rev-parse --git-dir >/dev/null && { git diff --cached --quiet --no-ext-diff --no-textconv; test $? -le 1; }", quiet, timeout=60,
                                      location="host")
                 if look["exit_code"]:
                     res["passed"] = False
