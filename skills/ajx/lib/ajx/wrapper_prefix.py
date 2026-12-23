@@ -63,9 +63,11 @@ STARTER_VALUES = {"env": "uC", "nice": "n", "timeout": "sk", "gtimeout": "sk", "
                   "time": "of", "xvfb-run": "nsefwp", "taskset": "c", "sudo": "ugpCDhRrtTU"}
 STARTER_LONG_VALUE = {"--signal", "--kill-after", "--unset", "--chdir", "--adjustment", "--class", "--output", "--format", "--server-args",
                       "--server-num", "--user", "--group"}
-CLEARS_ENV = {"--ignore-environment", "--clearenv", "--cleanenv"}
-_ENV_CLEARS = re.compile("-(?:[A-Za-z]*i[A-Za-z]*)?")
-_HERE_DOCUMENT = re.compile("(?:^|[^<])<<-?[ \\t]*[\"'\\\\]?([A-Za-z_][A-Za-z0-9_]*)")
+CLEARS_ENV = {"--ignore-environment", "--clearenv", "--cleanenv", "--containall"}
+_ENV_CLEARS = re.compile("-(?:[v0]*i.*)?")
+_HERE_DOCUMENT = re.compile("(?:^|[^<])<<-?[ \\t]*[\"'\\\\]?([^ \\t\"'\\\\<>|;&()]+)")
+_SAVES_ARGUMENTS = re.compile(r"""[ \t\n\r\f]*\w+\+?=\(?["']?\$\{?[@*]""", re.A)
+_OPENS_STEP = re.compile(r"[ \t\n\r\f]*(?:\w+[ \t\n\r\f]*\(\)[ \t\n\r\f]*\{|\{|(?:if|while|until|!)[ \t\n\r\f])", re.A)
 _OPTION_LIKE = re.compile(r"-|\d|[A-Za-z_]\w*=", re.A)
 _KEEPS_ENV = re.compile("-[A-Za-z]*E|--preserve-env|--scope")
 # sudo's options: `-i`, `-Hiu x`; and those that take the next word as their value
@@ -124,7 +126,7 @@ def _packed_script(argv):
     printf text without any of these. "" when it has none of them: then it stays as it is."""
     script = _packed_text(argv, True)
     # A long text that is not ASCII would be too long for one argument (128 KB on Linux). Its characters go as they are
-    # then, which is right in UTF-8.
+    # then, which is right in UTF-8 (fish does not start it).
     if len(os.fsencode(_backslashed(script))) > 120000 and _charset_is_plain():
         return _packed_text(argv, False)
     return script
@@ -259,9 +261,10 @@ def _takes_next(starter, option):
     return option in STARTER_LONG_VALUE or (len(option) == 2 and option[0] == "-" and option[1] in STARTER_VALUES.get(starter, ""))
 
 
-def _plain_steps(text):
+def _plain_steps(text, mask):
     """A script without comments, in which only what ends a step looks like it: `ssh h "cd /x && $*"` is one step,
-    `ssh h & "$@"` is two."""
+    `ssh h & "$@"` is two. mask also makes the words in quotes unreadable, so that they name no program, but leaves
+    "$@" and $* where the shell fills them in."""
     out, inside, i = [], "", 0
     while i < len(text):
         c = text[i]
@@ -274,6 +277,8 @@ def _plain_steps(text):
                 inside = ""
             elif c in "&|;\n":
                 c = " "
+            elif mask and (inside == "'" or c.isascii() and (c.isalnum() or c == "_")):
+                c = "_" * len(os.fsencode(c))
         elif c in "'\"":
             inside = c
         elif c == "#" and (i == 0 or text[i - 1] in " \t\n;&|("):
@@ -432,19 +437,24 @@ class Prefix:
             first = text.split("\n", 1)[0]
             if not first.startswith("#!") or "sh" not in first:
                 continue
-            text = _plain_steps(_without_here_documents(text))
-            for step in [] if _QUOTES_ITSELF.search(text) else _split(text):
-                if not _ALL_ARGUMENTS.search(step):
+            text = _plain_steps(_without_here_documents(text), False)
+            if _QUOTES_ITSELF.search(text):
+                continue
+            while len(shorter := _plain(text)) < len(text):
+                text = shorter
+            for step in _split(_plain_steps(text, True)):
+                while found := _OPENS_STEP.match(step):
+                    step = step[found.end():]
+                if not _ALL_ARGUMENTS.search(step) or "$(" in step:
                     continue
-                words = _command(_words(step))
-                if not words or words[0] in NAMES_ONLY - {"eval", "if"}:
-                    continue
+                words, to_shell = _command(_words(step)), _ARGS_TO_SHELL.search(step)
+                tries = words[:1] in (["retry"], ["sshpass"])
                 for k, word in enumerate(words):
                     name = _name(word)
-                    # also `if ssh h "$@"`, `retry 3 ssh h "$@"`
-                    if (_joins(word) and name in SSH and (word == name or (_runs(words, k) and "/" not in "".join(words[:k]) and not (k and words[k - 1].startswith("-"))))) or (
-                            (name == "eval" or (_is_shell(word) and _ARGS_TO_SHELL.search(step))) and _runs(words, k)):
-                        return name
+                    if (name in SSH and _joins(word)) or name == "eval" or (to_shell and _is_shell(word)):
+                        if (_runs(words, k) and not (k and words[k - 1].startswith("-")) and "/" not in "".join(words[:k])) or tries:
+                            return name
+                        break
         return ""
 
     def reach(self):
@@ -456,17 +466,16 @@ class Prefix:
             return ("no", found, False) if found else ("", self.program, False)
         words = self.items
         if self.script is not None:   # the steps of the script that start the worker
-            steps = [(bool(_ALL_ARGUMENTS.search(step)), _command(_words(step))) for step in _split(self.items[self.script])]
-            # `a=("$@"); sudo -u x "${a[@]}"`: another step may be what starts it
-            hidden = any(_name(w) in DROPS_ENV | SSH for starts, own in steps if not starts for w in own)
-            if hidden or not any(starts for starts, _ in steps):
+            steps = [step for step in _split(self.items[self.script]) if _ALL_ARGUMENTS.search(step)]
+            # `a=("$@"); sudo -u x "${a[@]}"`: ajx does not follow a variable
+            if not steps or any(map(_SAVES_ARGUMENTS.match, steps)):
                 return "", self.program, False
-            words = self.items[:self.script] + [w for starts, own in steps if starts for w in own]
+            words = self.items[:self.script] + [w for step in steps for w in _command(_words(step))]
         here, boxed, starter = True, False, ""   # behind a sandbox the rest can be its paths; starter: whose options we read
         for i, word in enumerate(words):
             name = _name(word)
             if (word in CLEARS_ENV or (starter == "env" and _ENV_CLEARS.fullmatch(word))
-                    or (starter in ("apptainer", "singularity") and word == "-e")):
+                    or (starter in ("apptainer", "singularity") and word in ("-e", "-C"))):
                 return "no", starter or _name(words[0]), False
             if name in DROPS_ENV:
                 here, starter = False, name
@@ -478,7 +487,9 @@ class Prefix:
                 starter = name if not boxed or name == "env" else starter   # `apptainer exec img`: apptainer's own word
             elif i and (_takes_next(starter, words[i - 1]) or (starter == "taskset" and words[i - 1] == "taskset")):
                 pass
-            elif not (boxed or _OPTION_LIKE.match(word) or (_is_shell(word) and name not in USER_SHELLS)):
+            elif not boxed and _is_shell(word) and name not in USER_SHELLS:
+                starter = ""   # what follows are its options
+            elif not (boxed or _OPTION_LIKE.match(word)):
                 return "", self.program, False
         return "yes", self.program, here
 

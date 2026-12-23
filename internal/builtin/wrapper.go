@@ -59,20 +59,23 @@ var (
 	starterValues = map[string]string{"env": "uC", "nice": "n", "timeout": "sk", "gtimeout": "sk", "ionice": "cn", "stdbuf": "ioe",
 		"strace": "oes", "time": "of", "xvfb-run": "nsefwp", "taskset": "c", "sudo": "ugpCDhRrtTU"}
 	starterLongValue = wordSet("--signal --kill-after --unset --chdir --adjustment --class --output --format --server-args --server-num --user --group")
-	clearsEnv        = wordSet("--ignore-environment --clearenv --cleanenv")
-	envClears        = regexp.MustCompile(`^-(?:[A-Za-z]*i[A-Za-z]*)?$`)
+	clearsEnv        = wordSet("--ignore-environment --clearenv --cleanenv --containall")
+	envClears        = regexp.MustCompile(`^-(?:[v0]*i.*)?$`)
 	keepsEnv         = regexp.MustCompile(`^(?:-[A-Za-z]*E|--preserve-env|--scope)$`)
 	// sudo's options: `-i`, `-Hiu x`; and those that take the next word as their value
 	sudoShellFlag = regexp.MustCompile(`^(?:-[^-ugpCDhRrtTU]*[is].*|--log(?:in?)?|--sh(?:e(?:ll?)?)?)$`)
 	sudoValueFlag = regexp.MustCompile(`^(?:-[^-ugpCDhRrtTU]*[ugpCDhRrtTU]|--(?:user|group|chdir|chroot|close-from|` +
 		`command-timeout|host|prompt|role|type|other-user))$`)
 	// a script that hands "$@" on to a shell, and signs that it quotes them itself
-	allArguments = regexp.MustCompile(`\$\{?[@*]`)
-	quotesItself = regexp.MustCompile(`(?i)%q|@Q|\(q|:q|\bsed\b|quote|escape`)
-	argsToShell  = regexp.MustCompile(`\s-[A-Za-z]*c\s+(?:"[^"]*)?\$\{?[@*]`)
-	hereDocument = regexp.MustCompile("(?:^|[^<])<<-?[ \\t]*[\"'\\\\]?([A-Za-z_][A-Za-z0-9_]*)")
-	continued    = regexp.MustCompile(`\\\n`)
-	notPlain     = regexp.MustCompile(`[^A-Za-z0-9_]`)
+	allArguments   = regexp.MustCompile(`\$\{?[@*]`)
+	quotesItself   = regexp.MustCompile(`(?i)%q|@Q|\(q|:q|\bsed\b|quote|escape`)
+	argsToShell    = regexp.MustCompile(`\s-[A-Za-z]*c\s+(?:"[^"]*)?\$\{?[@*]`)
+	hereDocument   = regexp.MustCompile("(?:^|[^<])<<-?[ \\t]*[\"'\\\\]?([^ \\t\"'\\\\<>|;&()]+)")
+	savesArguments = regexp.MustCompile(`^\s*\w+\+?=\(?["']?\$\{?[@*]`)
+	opensStep      = regexp.MustCompile(`^\s*(?:\w+\s*\(\)\s*\{|\{|if\s|while\s|until\s|!\s)`)
+	letters        = regexp.MustCompile(`\w`)
+	continued      = regexp.MustCompile(`\\\n`)
+	notPlain       = regexp.MustCompile(`[^A-Za-z0-9_]`)
 
 	shellBreaks = regexp.MustCompile("[\\s\\v\\x00;&|()<>'\"`$\\\\{}]+")
 	// A step that starts with a launcher (or one of keepsApart) runs the
@@ -197,7 +200,7 @@ func packed(argv []string) []string {
 func packedScript(argv []string) string {
 	script := packedText(argv, true)
 	// A long text that is not ASCII would be too long for one argument (128 KB
-	// on Linux). Its characters go as they are then, which is right in UTF-8.
+	// on Linux). Its characters go as they are then, which is right in UTF-8 (fish does not start it).
 	if len(backslashed(script)) > 120000 && charsetIsPlain() {
 		return packedText(argv, false)
 	}
@@ -619,7 +622,9 @@ func (p *WrapperPrefix) Problem() string {
 
 // plainSteps is a script without comments, in which only what ends a step
 // looks like it: `ssh h "cd /x && $*"` is one step, `ssh h & "$@"` is two.
-func plainSteps(text string) string {
+// mask also makes the words in quotes unreadable, so that they name no
+// program, but leaves "$@" and $* where the shell fills them in.
+func plainSteps(text string, mask bool) string {
 	var out strings.Builder
 	inside := byte(0)
 	for i := 0; i < len(text); i++ {
@@ -634,6 +639,8 @@ func plainSteps(text string) string {
 				inside = 0
 			} else if strings.IndexByte("&|;\n", c) >= 0 {
 				c = ' '
+			} else if mask && (letters.Match([]byte{c}) || inside == '\'') {
+				c = '_'
 			}
 		case c == '\'' || c == '"':
 			inside = c
@@ -695,22 +702,28 @@ func (p *WrapperPrefix) scriptJoins() string {
 		if err != nil || !strings.HasPrefix(first, "#!") || !strings.Contains(first, "sh") {
 			continue
 		}
-		if text = plainSteps(withoutHereDocuments(text)); quotesItself.MatchString(text) {
+		if text = plainSteps(withoutHereDocuments(text), false); quotesItself.MatchString(text) {
 			continue
 		}
-		for _, step := range splitSteps(text) {
-			if !allArguments.MatchString(step) {
+		for shorter := plainText(text); len(shorter) < len(text); shorter = plainText(text) {
+			text = shorter
+		}
+		for _, step := range splitSteps(plainSteps(text, true)) {
+			for cut := opensStep.FindString(step); cut != ""; cut = opensStep.FindString(step) {
+				step = step[len(cut):]
+			}
+			if !allArguments.MatchString(step) || strings.Contains(step, "$(") {
 				continue
 			}
-			words := commandWords(shellWords(step))
-			if len(words) == 0 || namesOnly[words[0]] && words[0] != "eval" && words[0] != "if" {
-				continue
-			}
+			words, toShell := commandWords(shellWords(step)), argsToShell.MatchString(step)
+			tries := len(words) > 0 && (words[0] == "retry" || words[0] == "sshpass")
 			for k, word := range words {
 				name := programName(word)
-				if isJoiner(word) && sshPrograms[name] && (word == name || runsWord(words, k) && !strings.Contains(strings.Join(words[:k], " "), "/") && !(k > 0 && strings.HasPrefix(words[k-1], "-"))) || // also `if ssh h "$@"`, `retry 3 ssh h "$@"`
-					(name == "eval" || isShell(word) && argsToShell.MatchString(step)) && runsWord(words, k) {
-					return name
+				if sshPrograms[name] && isJoiner(word) || name == "eval" || toShell && isShell(word) {
+					if runsWord(words, k) && !(k > 0 && strings.HasPrefix(words[k-1], "-")) && !strings.Contains(strings.Join(words[:k], " "), "/") || tries {
+						return name
+					}
+					break
 				}
 			}
 		}
@@ -731,21 +744,19 @@ func (p *WrapperPrefix) Reach() (env, by string, here bool) {
 		}
 		return "", p.program, false
 	}
-	words, hidden := p.items, false
+	words := p.items
 	if p.script >= 0 { // the steps of the script that start the worker
 		words = append([]string{}, p.items[:p.script]...)
 		found := false
 		for _, step := range splitSteps(p.items[p.script]) {
-			own := commandWords(shellWords(step))
-			if allArguments.MatchString(step) {
-				words, found = append(words, own...), true
-				continue
+			if savesArguments.MatchString(step) { // `a=("$@"); sudo -u x "${a[@]}"`: ajx does not follow a variable
+				return "", p.program, false
 			}
-			for _, w := range own { // `a=("$@"); sudo -u x "${a[@]}"`: this step may be what starts it
-				hidden = hidden || dropsEnv[programName(w)] || sshPrograms[programName(w)]
+			if allArguments.MatchString(step) {
+				words, found = append(words, commandWords(shellWords(step))...), true
 			}
 		}
-		if !found || hidden {
+		if !found {
 			return "", p.program, false
 		}
 	}
@@ -754,7 +765,7 @@ func (p *WrapperPrefix) Reach() (env, by string, here bool) {
 	for i, w := range words {
 		name := programName(w)
 		switch {
-		case clearsEnv[w], starter == "env" && envClears.MatchString(w), (starter == "apptainer" || starter == "singularity") && w == "-e":
+		case clearsEnv[w], starter == "env" && envClears.MatchString(w), (starter == "apptainer" || starter == "singularity") && (w == "-e" || w == "-C"):
 			return "no", util.OrStr(starter, programName(words[0])), false
 		case dropsEnv[name]:
 			if here, starter = false, name; !slicesContain(words[i+1:], keepsEnv) {
@@ -767,7 +778,9 @@ func (p *WrapperPrefix) Reach() (env, by string, here bool) {
 				starter = name
 			}
 		case i > 0 && takesNext(starter, words[i-1]) || starter == "taskset" && words[i-1] == "taskset":
-		case !boxed && !optionLike.MatchString(w) && !(isShell(w) && !userShells[name]):
+		case !boxed && isShell(w) && !userShells[name]:
+			starter = "" // what follows are its options
+		case !boxed && !optionLike.MatchString(w):
 			return "", p.program, false
 		}
 	}

@@ -217,6 +217,10 @@
     {"prefix": ["ionice", "-c", "idle"], "env": "yes", "by": "ionice", "here": true, "packed": false},
     {"prefix": ["taskset", "ff"], "env": "yes", "by": "taskset", "here": true, "packed": false},
     {"prefix": ["strace", "-f", "-o", "/tmp/log"], "env": "yes", "by": "strace", "here": true, "packed": false},
-    {"prefix": ["timeout", "--signal", "KILL", "5"], "env": "yes", "by": "timeout", "here": true, "packed": false}
+    {"prefix": ["timeout", "--signal", "KILL", "5"], "env": "yes", "by": "timeout", "here": true, "packed": false},
+    {"prefix": ["env", "A=b", "bash", "-lic", "exec \"$@\"", "sh"], "env": "yes", "by": "env", "here": true, "packed": false},
+    {"prefix": ["bash", "-c", "docker compose up -d && exec \"$@\"", "sh"], "env": "yes", "by": "bash", "here": true, "packed": false},
+    {"prefix": ["env", "-uEditor", "A=b"], "env": "yes", "by": "env", "here": true, "packed": false},
+    {"prefix": ["apptainer", "exec", "--containall", "img"], "env": "no", "by": "apptainer", "here": false, "packed": false}
   ]
 }

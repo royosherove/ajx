@@ -194,6 +194,14 @@ class WrapperPrefixTest(unittest.TestCase):
                                ('#!/bin/sh\necho ssh "$@"; exec "$@"\n', ''),
                                ('#!/bin/sh\nexec bwrap --ro-bind /etc/ssh /etc/ssh "$@"\n', ''),
                                ('#!/bin/sh\nexec sh -c \'cd /x && exec "$@"\' _ "$@"\n', ''),
+                               ('#!/bin/bash\nGIT_SSH_COMMAND="ssh -i /k -o A=no" exec "$@"\n', ''),
+                               ('#!/bin/sh\nexec docker run --rm -e GIT_SSH_COMMAND="ssh -i /k" img "$@"\n', ''),
+                               ('#!/bin/sh\nexec bash -c \'ssh -fN tunnel; exec "$@"\' _ "$@"\n', ''),
+                               ('#!/bin/sh\nlog "no ssh here: $*"\nexec "$@"\n', ''),
+                               ('#!/bin/sh\nnix-shell -p git ssh --run "$*"\n', ''),
+                               ('#!/bin/bash\neval set -- "$(getopt -n "$(basename "$(readlink -f "$0")")" -o +v -- "$@")"\nexec "$@"\n', ''),
+                               ('#!/bin/sh\ncat <<END-USAGE\nx\nEND-USAGE\nssh h "$@"\n', 'ssh'),
+                               ('#!/bin/sh\nsshpass -f f ssh h "$@"\n', 'ssh'),
                                ('#!/bin/sh\nssh h true && exec "$@"\n', ""), ('#!/usr/bin/env python3\nssh "$@"\n', ""), ('ssh h "$@"\n', "")):
                 script.write_text(text)
                 for prefix in ([str(script)], ["nice", str(script), "x"]):
