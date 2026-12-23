@@ -261,36 +261,41 @@ func CheckAuthErrorsOf(res M, command string) []string {
 }
 
 var (
-	quotedText    = regexp.MustCompile(`'[^']*'|"[^"$` + "`" + `]*"`)
-	saysOtherwise = regexp.MustCompile(`\|\|\s*(exit\s+[1-9]\d*|false)\b|\bcd\s+"?\$\([^)]*\)"?|&&|\d?>&\d?-?|&>`)
-	hidingSign    = regexp.MustCompile("(^|[\\s(;&|{])!\\s|[|`]|\\$\\(")
-	stopsAtError  = regexp.MustCompile(`(^|[\n;])\s*set\s+-[a-z]*e`)
-	commandEnd    = regexp.MustCompile(`[;\n]`)
-	noProgram     = regexp.MustCompile(`^\s*($|#|(set|cd|export|unset|sleep|mkdir|echo|printf|source|trap|\.)\b|\.\s|[A-Za-z_]\w*=\S*\s*$)`)
+	quotedText     = regexp.MustCompile(`'[^']*'|"(?:\\.|[^"\\])*"`)
+	shellScript    = regexp.MustCompile(`\b(?:ba|da|z)?sh\s+-\w*c\s+(?:'([^']*)'|"((?:\\.|[^"\\])*)")`)
+	shellComment   = regexp.MustCompile(`(^|\s)#[^\n]*`)
+	localAnswer    = regexp.MustCompile(`\$\(\s*(cat|wc|pwd|date|basename|dirname|ls|stat|sed|head|tail|tr|sort|find|echo|printf)\b[^)]*\)`)
+	refusesFailure = regexp.MustCompile(`\bif\s+!\s[^;\n]*[;\n]\s*then\b[^\x01]*?\bexit\s+[1-9]`)
+	hidingSign     = regexp.MustCompile(`(^|[\s(;&|{])!\s|\|\|\s*(true|:|echo|printf|exit\s+0)(\s|[;)]|$)|\|\s*([efr]?grep|rg|jq|wc|awk)\b|(\btest|\[)\s[^;\n&|]*(\$\(|` + "`" + `)|\|\|\s*\{\s*(true|:|echo|printf)\b[^;}]*;?\s*\}|(\btest|\[)\s+\$\?\s+-(ne|gt)\s|\bcase\s[^;\n&|]*(\$\(|` + "`" + `)|=\$\([^;\n]*[;\n]\s*(test|\[)\s+-z\s|&&\s*exit\s+[1-9]|\bif\s+[^\s\[!;][^;\n]*[;\n]\s*then\b[^\x01]*?\bexit\s+[1-9]`)
+	hidingEnd      = regexp.MustCompile(`[;\n]\s*(true|:|exit\s+0|echo\b[^;\n]*|printf\b[^;\n]*)\s*$`)
+	stopsAtError   = regexp.MustCompile(`(^|[\n;])\s*set\s+-([a-z]*e|o\s+errexit)`)
 )
 
 // hidesExitCode reports whether a program in the shell command can fail and
-// the command end with 0 all the same: "!", a pipe, "|| true", $(...), or a
-// program with another one after it.
-// shortcut: read by signs, not as a shell does; a script that hides it inside
-// (sh check.sh) is not seen.
+// the command end with 0 all the same: "!", "|| true", a pipe into grep, an
+// answer inside test, a last "echo". The Python CLI has the same rule.
+// shortcut: read by signs, not as a shell does. What it does not see (a script
+// that hides it inside, a program before the last one) is judged by the stored
+// end of the output.
 func hidesExitCode(command string) bool {
-	text := saysOtherwise.ReplaceAllString(quotedText.ReplaceAllString(strings.ReplaceAll(command, "\\\n", " "), "q"), " ")
-	if hidingSign.MatchString(text) {
-		return true
-	}
-	if stopsAtError.MatchString(text) {
-		return false
-	}
-	programs := 0
-	for _, part := range commandEnd.Split(text, -1) {
-		part = part[strings.LastIndex(part, "&")+1:] // what runs in the background is not what is judged
-		if !noProgram.MatchString(part) {
-			programs++
+	command = strings.ReplaceAll(command, "\\\n", " ")
+	for _, script := range shellScript.FindAllStringSubmatch(command, -1) {
+		if hidesExitCode(script[1] + script[2]) {
+			return true
 		}
 	}
-	return programs > 1
+	text := quotedText.ReplaceAllStringFunc(command, func(quoted string) string {
+		if quoted[0] == '"' && (strings.Contains(quoted, "$(") || strings.Contains(quoted, "`")) {
+			return " " + strings.Trim(quoted, `"`) + " "
+		}
+		return "q"
+	})
+	text = localAnswer.ReplaceAllString(shellComment.ReplaceAllString(text, "$1"), "q")
+	text = refusesFailure.ReplaceAllString(shellElse.ReplaceAllString(text, "\x01"), "q")
+	return hidingSign.MatchString(text) || hidingEnd.MatchString(text) && !stopsAtError.MatchString(text)
 }
+
+var shellElse = regexp.MustCompile(`\bel(se|if)\b`)
 
 func authErrorsOf(res M, tests bool, streams ...string) []string {
 	out := []string{}

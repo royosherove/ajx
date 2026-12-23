@@ -264,7 +264,7 @@ func fileMatches(ctx *plugin.Ctx, root *os.Root, rel string, regex *regexp.Regex
 	}
 	if too { // it may ask for the line ends themselves
 		if _, err := f.Seek(0, io.SeekStart); err == nil &&
-			regex.MatchReader(bufio.NewReaderSize(io.LimitReader(stoppable{ctx.Context(), f}, fileLimit), 1<<16)) {
+			regex.MatchReader(&outputRunes{r: bufio.NewReaderSize(io.LimitReader(stoppable{ctx.Context(), f}, fileLimit), 1<<16), begun: asksForMark(regex)}) {
 			return true, false
 		}
 	}

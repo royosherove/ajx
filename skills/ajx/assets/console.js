@@ -8,14 +8,14 @@
     sessionStorage.setItem(KEY, hash.get("token"));
     history.replaceState(null, "", location.pathname + location.search);
   }
-  const TOKEN = sessionStorage.getItem(KEY) || "";
+  let TOKEN = sessionStorage.getItem(KEY) || "";
   const ACTIVE = ["running", "stopping", "checking", "starting", "busy"];
   const TABS = ["plan", "live", "results", "activity"];
   if (TABS.includes(hash.get("tab"))) sessionStorage.setItem("ajx-console-tab", hash.get("tab"));
   const ui = {
     tab: TABS.includes(sessionStorage.getItem("ajx-console-tab")) ? sessionStorage.getItem("ajx-console-tab") : "plan",
     snap: null, sigs: {}, offline: null, lastState: null,
-    drafts: { settings: {} }, trialText: null, advancedOpen: false, composer: "", exports: {}, seenEntries: 0,
+    drafts: { settings: {} }, trialText: null, advancedOpen: false, composer: "", exports: {}, exportAsks: {}, seenEntries: 0,
     openState: {}, inflight: false, acceptWarnings: false, acceptPlan: null, restartOpen: false, stopped: null,
   };
 
@@ -116,12 +116,14 @@
     if (!res.ok) {
       const err = new Error(data.error || res.statusText || "request failed");
       err.status = res.status;
+      err.data = data;
       throw err;
     }
     return data;
   }
 
-  async function act(path, body, okMsg) {
+  // onError(e) may take a refusal over: it returns true when the page says it in its own place.
+  async function act(path, body, okMsg, onError) {
     if (ui.inflight) return null;
     ui.inflight = true;
     document.body.classList.add("inflight");
@@ -131,7 +133,7 @@
       await refresh(true);
       return res;
     } catch (e) {
-      toast(e.message, true);
+      if (!(onError && onError(e))) toast(e.message, true);
       if (e.status === 409) await refresh(true);
       return null;
     } finally {
@@ -167,9 +169,9 @@
     live: (s) => JSON.stringify([s.trial.error, s.trial.output_dir, s.runs, s.process, s.output, s.plan_model, s.plan_options && s.plan_options.harnesses, mustAccept(s.readiness), ui.acceptWarnings, restartPlan(s), restartFailed(s)]),
     results: (s) => JSON.stringify([s.runs.map((r) => [r.id, r.started, r.asks, r.verify, r.links, r.review_status,
                                                        r.complete, r.declared, r.teardown, r.result, r.strengths, r.gates,
-                                                       r.journey, r.journey_provenance, r.cell, r.group, r.model, r.never_ran,
+                                                       r.journey, r.journey_provenance, r.cell, r.group, r.model, r.never_ran, r.kept_pages,
                                                        r.current, r.stages, r.execute && [r.execute.status, r.execute.interrupted]]),
-                                    s.output.index, s.output.blocker, s.output.unsure, s.process.state, s.process.since, ui.exports, s.vocabulary]),
+                                    s.output.index, s.output.kept_pages, s.output.blocker, s.output.unsure, s.process.state, s.process.since, ui.exports, ui.exportAsks, s.vocabulary]),
     activity: (s) => JSON.stringify([s.journal, s.agent]),
   };
   const RENDER = { plan: renderPlan, live: renderLive, results: renderResults, activity: renderActivity };
@@ -343,7 +345,8 @@
 
   async function stopConsole() {
     const where = ui.snap ? ui.snap.trial.short.replace(/\/trial\.toml$/, "") : "<trial>";
-    if (!confirm(`Close this console?\n\nIts server stops. Runs keep going. Reopen it any time with:\najx console open ${where}`)) return;
+    const unsaved = unsavedText() ? "You have text on this page that is not saved. Closing drops it.\n\n" : "";
+    if (!confirm(`Close this console?\n\n${unsaved}Its server stops. Runs keep going. Reopen it any time with:\najx console open ${where}`)) return;
     try {
       const res = await api("/api/shutdown", {});
       ui.stopped = res.reopen || `ajx console open ${where}`;
@@ -373,10 +376,14 @@
   // ------------------------------------------------------------------ plan tab
   function settingsBase(s) {
     const t = s.trial;
-    const cells = {};
-    for (const c of t.cells || []) if (c.model_editable) cells[c.raw_index] = c.model || "";
+    const cells = {}, names = {};
+    for (const c of t.cells || []) if (c.model_editable) { cells[c.raw_index] = c.model || ""; names[c.raw_index] = `${c.id}, model ${c.model || "agent default"}`; }
     return { timeout_minutes: t.timeout_seconds ? +(t.timeout_seconds / 60).toFixed(2) : "", repetitions: t.repetitions || 1,
-             max_budget_usd: t.max_budget_usd ?? "", reporter_model: (t.reporter || {}).model || "", cell_models: cells };
+             max_budget_usd: t.max_budget_usd ?? "", reporter_model: (t.reporter || {}).model || "", cell_models: cells, cell_names: names };
+  }
+
+  function typedSetting(s) {  // the values the typing starts from
+    if (!Object.keys(ui.drafts.settings).length) ui.drafts.settingsBase = settingsBase(s);
   }
 
   function settingsChanges(s) {
@@ -401,13 +408,30 @@
     return promptDirty || textDirty || Object.keys(settingsChanges(s)).length > 0 || Coach.dirty();
   }
 
+  // Text the person typed that is nowhere but on this page: a reload, Back or a close asks first.
+  function unsavedText() {
+    return Boolean(!ui.stopped && ui.snap && (anyDirty(ui.snap) || ui.composer.trim()));
+  }
+
+  // What the person typed stays in its box when the file under it changed on disk. They look at the
+  // file when they want to, and then choose. `disk` is the version shown, or null while it is folded.
+  function diskBox({ name, disk, show, hide, mine, theirs }) {
+    return h("div", { class: "disk-choice" },
+      h("div", { class: "row" }, h("button", { type: "button", "aria-expanded": String(Boolean(disk)), onclick: disk ? hide : show },
+        disk ? `Hide the saved ${name}` : `Show the saved ${name}`)),
+      disk ? [h("textarea", { class: "mono", rows: Math.min(10, disk.text.split("\n").length + 1), readonly: true, "aria-label": `${name} as it is saved now`, "data-key": "disk-" + name }, disk.text),
+              h("div", { class: "row" },
+                mine ? h("button", { type: "button", onclick: mine }, "Save my text over it") : null,
+                h("button", { type: "button", onclick: theirs }, "Use this one and drop my text"))] : null);
+  }
+
   function updateDirty() {
     const s = ui.snap;
     if (!s) return;
     const promptDirty = ui.drafts.prompt !== undefined && ui.drafts.prompt !== s.trial.prompt.text;
     const settingsDirty = Object.keys(settingsChanges(s)).length > 0;
     const textDirty = ui.trialText && ui.trialText.draft !== undefined && ui.trialText.draft !== ui.trialText.text;
-    for (const [id, on] of [["prompt-actions", promptDirty], ["settings-actions", settingsDirty], ["text-actions", textDirty]]) {
+    for (const [id, on] of [["prompt-actions", promptDirty && ui.drafts.promptBase === s.trial.prompt.sha256], ["settings-actions", settingsDirty], ["text-actions", textDirty && ui.trialText.sha256 === s.trial.sha256]]) {
       const el = document.getElementById(id);
       if (el) el.hidden = !on;
     }
@@ -473,6 +497,11 @@
       main.push(h("div", { class: "card err" }, h("h2", { text: "AJX cannot load this trial file" }), h("pre", { text: s.trial.error }),
                   h("p", { class: "note", text: "Fix it under Advanced, or ask your agent. Nothing can start until the trial loads." })));
     }
+    if (Coach.dirty()) {
+      main.push(h("div", { class: "warnbox", style: "margin-bottom:14px" }, h("b", { text: "You have changes that are not saved. " }),
+        "They were made in the page's usual form, which cannot show the trial file as it is now. They come back when it can.",
+        h("div", { class: "row disk-choice" }, h("button", { type: "button", onclick: () => { Coach.drop(); renderTab("plan", true); } }, "Drop those changes"))));
+    }
     main.push(promptCard(s), checksCard(s), placeCard(s), agentsCard(s), advancedCard(s));
     return [h("div", { class: "grid" }, h("div", {}, ...main), h("aside", { class: "side" }, startCard(s)))];
   }
@@ -480,9 +509,15 @@
   function promptCard(s) {
     const p = s.trial.prompt, lock = s.locks.prompt;
     const dirty = ui.drafts.prompt !== undefined && ui.drafts.prompt !== p.text;
+    const moved = dirty && ui.drafts.promptBase !== p.sha256;  // the file changed while the person typed
+    const drop = () => { delete ui.drafts.prompt; ui.promptDisk = false; renderTab("plan", true); };
     const ta = h("textarea", { rows: Math.min(14, Math.max(5, (p.text.match(/\n/g) || []).length + 3)), "data-key": "prompt",
                                readonly: lock ? true : null, "aria-label": "Task prompt",
-                               oninput: (e) => { ui.drafts.prompt = e.target.value; updateDirty(); } });
+                               oninput: (e) => {
+                                 if (ui.drafts.prompt === undefined) ui.drafts.promptBase = p.sha256;  // the version the typing starts from
+                                 if (e.target.value === p.text) delete ui.drafts.prompt; else ui.drafts.prompt = e.target.value;
+                                 updateDirty();
+                               } });
     ta.value = dirty ? ui.drafts.prompt : p.text;
     const lint = (p.lint || []).map((l) => h("li", {}, h("b", { text: `\u201c${l.match}\u201d` }), ` ${l.why}.`));
     return h("div", { class: "card" },
@@ -491,18 +526,26 @@
       ta,
       lock ? h("p", { class: "lock", text: lock }) : null,
       lint.length ? h("div", { class: "warnbox" }, "Check the wording. It can turn the task into a guided or observed one:", h("ul", { class: "list" }, lint)) : null,
-      h("div", { class: "row", id: "prompt-actions", hidden: !dirty },
-        h("button", { class: "primary", onclick: () => savePrompt(s) }, "Save task"),
-        h("button", { onclick: () => { delete ui.drafts.prompt; renderTab("plan", true); } }, "Discard")),
+      moved ? h("div", { class: "warnbox" }, h("b", { text: "The task was changed somewhere else while you typed. " }),
+        "Your text is still in the box above and is not saved yet.",
+        diskBox({ name: "task", disk: ui.promptDisk ? p : null, show: () => { ui.promptDisk = true; renderTab("plan", true); },
+                  hide: () => { ui.promptDisk = false; renderTab("plan", true); },
+                  mine: () => { ui.drafts.promptBase = p.sha256; savePrompt(); }, theirs: drop })) : null,
+      h("div", { class: "row", id: "prompt-actions", hidden: !dirty || moved },
+        h("button", { class: "primary", onclick: savePrompt }, "Save task"),
+        h("button", { onclick: drop }, "Discard")),
       h("div", { class: "row", style: "margin-top:8px" },
         h("button", { class: "link", onclick: () => askAgent("About the task prompt: ") }, "Ask my agent to change it"),
         h("span", { class: "tiny muted", text: `${p.short || ""}` })),
       h("p", { class: "note", text: "The worker is told only this. It can still read its starting files" + ((s.trial.cells || []).some((c) => !c.place.sandbox) ? " and anything else on your machine that you can read." : ".") + " Keep it neutral: the user's goal and materials, with no hints about expected problems and no mention of testing or AJX." }));
   }
 
-  async function savePrompt(s) {
-    const res = await act("/api/prompt", { text: ui.drafts.prompt, base: s.trial.prompt.sha256 }, "Task saved. The plan changed, so it is checked again before it starts.");
-    if (res) delete ui.drafts.prompt;
+  async function savePrompt() {
+    const sent = ui.drafts.prompt;
+    const res = await act("/api/prompt", { text: sent, base: ui.drafts.promptBase }, "Task saved. The plan changed, so it is checked again before it starts.");
+    if (res && ui.drafts.prompt === sent) delete ui.drafts.prompt;
+    else if (res) ui.drafts.promptBase = res.sha256;  // typed on while it was saved
+    if (res) ui.promptDisk = false;
     renderTab("plan", true);
   }
 
@@ -562,7 +605,7 @@
       const model = c.model_editable
         ? [withModelChoices(h("input", { type: "text", list: listId, "data-key": `cell-${c.raw_index}`, placeholder: "agent default", disabled: lock ? true : null,
                         spellcheck: "false", value: (ui.drafts.settings.cell_models || {})[c.raw_index] ?? (c.model || ""),
-                        oninput: (e) => { ui.drafts.settings.cell_models = { ...(ui.drafts.settings.cell_models || {}), [c.raw_index]: e.target.value }; updateDirty(); } }), c.model_suggestions),
+                        oninput: (e) => { typedSetting(s); ui.drafts.settings.cell_models = { ...(ui.drafts.settings.cell_models || {}), [c.raw_index]: e.target.value }; updateDirty(); } }), c.model_suggestions),
            h("datalist", { id: listId }, (c.model_suggestions || []).map((m) => h("option", { value: m }))),
            h("small", { text: modelHint(c.harness, c.model_suggestions, c.model_hint) })]
         : h("span", { class: "mono", text: c.model || "agent default" });
@@ -575,7 +618,7 @@
     const rep = t.reporter || {};
     const repModel = [withModelChoices(h("input", { type: "text", list: "models-reporter", "data-key": "reporter-model", placeholder: "agent default",
                                    disabled: lock ? true : null, spellcheck: "false", value: draftValue(s, "reporter_model"),
-                                   oninput: (e) => { ui.drafts.settings.reporter_model = e.target.value; updateDirty(); } }), rep.model_suggestions),
+                                   oninput: (e) => { typedSetting(s); ui.drafts.settings.reporter_model = e.target.value; updateDirty(); } }), rep.model_suggestions),
                       h("datalist", { id: "models-reporter" }, (rep.model_suggestions || []).map((m) => h("option", { value: m }))),
                       h("small", { text: modelHint(rep.harness, rep.model_suggestions, rep.model_hint) })];
     return h("div", { class: "card" },
@@ -647,16 +690,26 @@
     const editor = [];
     if (ui.trialText) {
       const tt = ui.trialText;
-      const stale = tt.sha256 !== t.sha256;
+      const stale = tt.sha256 !== t.sha256, typed = tt.draft !== undefined && tt.draft !== tt.text;
+      if (tt.disk && tt.disk.sha256 !== t.sha256) delete tt.disk;  // it changed again: no old version is shown as the saved one
       const ta = h("textarea", { rows: 22, class: "mono", "data-key": "trialtext", "aria-label": "trial.toml", readonly: s.locks.settings ? true : null,
                                  oninput: (e) => { tt.draft = e.target.value; updateDirty(); } });
       ta.value = tt.draft !== undefined ? tt.draft : tt.text;
-      editor.push(stale ? h("div", { class: "warnbox" }, "trial.toml changed on disk since you opened it. ",
-        h("button", { class: "link", onclick: () => { if (tt.draft === undefined || confirm("Discard your unsaved edits and load the file from disk?")) { ui.trialText = null; loadTrialText(s, true); } } }, "Reload")) : null,
-        ta,
-        h("div", { class: "row", id: "text-actions", hidden: !(tt.draft !== undefined && tt.draft !== tt.text) },
-          h("button", { class: "primary", onclick: () => saveTrialText() }, "Save trial.toml"),
-          h("button", { onclick: () => { delete tt.draft; renderTab("plan", true); } }, "Discard")),
+      const choice = () => diskBox({ name: "trial.toml", disk: tt.disk, show: () => showDisk(tt), hide: () => { delete tt.disk; renderTab("plan", true); },
+        mine: stale ? () => { tt.sha256 = tt.disk.sha256; saveTrialText(); } : null,
+        theirs: () => { ui.trialText = { text: tt.disk.text, sha256: tt.disk.sha256 }; renderTab("plan", true); } });
+      if (stale && !typed) {
+        editor.push(h("div", { class: "warnbox" }, "trial.toml changed on disk since you opened it. ",
+          h("button", { class: "link", onclick: () => loadTrialText(s, true) }, "Reload")));
+      }
+      editor.push(ta,
+        stale && typed ? h("div", { class: "warnbox" }, h("b", { text: "trial.toml was changed somewhere else while you typed. " }),
+          "Your text is still in the box above and is not saved yet.", choice()) : null,
+        typed && tt.error && !stale ? h("div", { class: "warnbox", role: "alert" }, h("b", { text: "Not saved. " }), tt.error,
+          h("div", { text: "Your text is still in the box above, and the file is as it was." }), choice()) : null,
+        h("div", { class: "row", id: "text-actions", hidden: !typed || stale },
+          h("button", { class: "primary", onclick: saveTrialText }, "Save trial.toml"),
+          h("button", { onclick: () => { delete tt.draft; delete tt.error; delete tt.disk; renderTab("plan", true); } }, "Discard")),
         h("p", { class: "note", text: "For people who know the file format. Nothing here needs editing by hand: the rows above write the same file. A change is saved only when you press Save trial.toml, and only if AJX can load the result; otherwise the file stays as it was." }));
     } else if (ui.advancedOpen) {
       editor.push(h("p", { class: "muted", text: "Loading trial.toml\u2026" }));
@@ -680,18 +733,33 @@
     renderTab("plan", true);
   }
 
+  async function showDisk(tt) {
+    try {
+      const res = await api("/api/trial-text");
+      tt.disk = { text: res.text, sha256: res.sha256 };
+      await refresh(true);  // the page then knows this version too
+    } catch (e) {
+      toast(e.message, true);
+    }
+  }
+
+  // A refusal keeps the typed text in its box and says why below it. A change on disk is said by the box itself.
   async function saveTrialText() {
-    const tt = ui.trialText;
-    const res = await act("/api/trial-text", { text: tt.draft, base: tt.sha256 }, "trial.toml saved. The plan changed, so it is checked again before it starts.");
-    if (res) ui.trialText = null;
-    if (ui.advancedOpen) loadTrialText(ui.snap, true);
+    const tt = ui.trialText, sent = tt.draft;
+    delete tt.error;
+    const res = await act("/api/trial-text", { text: sent, base: tt.sha256 }, "trial.toml saved. The plan changed, so it is checked again before it starts.",
+      (e) => { if (e.status !== 409 || !/changed on disk/.test(e.message)) tt.error = e.message; delete tt.disk; return true; });
+    if (res && tt.draft === sent) ui.trialText = null;
+    else if (res) Object.assign(tt, { text: sent, sha256: res.sha256 });  // typed on while it was saved
+    if (!ui.trialText && ui.advancedOpen) loadTrialText(ui.snap, true);
+    else renderTab("plan", true);
   }
 
   function startCard(s) {
     const t = s.trial, out = s.output, lock = s.locks.settings;
     const num = (key, label, hint, attrs) => h("label", { class: "field" }, h("span", { text: label }),
       h("input", { type: "number", "data-key": key, disabled: lock ? true : null, ...attrs, value: draftValue(s, key),
-                   oninput: (e) => { ui.drafts.settings[key] = e.target.value; updateDirty(); } }),
+                   oninput: (e) => { typedSetting(s); ui.drafts.settings[key] = e.target.value; updateDirty(); } }),
       hint ? h("small", { text: hint }) : null);
     const budgetHint = (t.cells || []).some((c) => c.budget_enforced)
       ? "Optional. Claude Code enforces it; other agents ignore it." : "Optional. None of these agents enforces a budget.";
@@ -759,8 +827,18 @@
       h("p", { class: "cmd", text: `agents: ajx console again ${where} --same-folder | --fresh-folder` }));
   }
 
+  // The settings a person edits that were changed on disk since they began typing, in words.
+  function settingsMoved(s, changes) {
+    const was = ui.drafts.settingsBase || settingsBase(s), now = settingsBase(s), words = [];
+    const say = (label, a, b) => { if (String(a ?? "") !== String(b ?? "")) words.push(`${label}: now ${b === "" || b === undefined ? "not set" : b}`); };
+    for (const [k, label] of [["timeout_minutes", "Time limit"], ["repetitions", "Attempts"], ["max_budget_usd", "Budget"], ["reporter_model", "Reporter model"]]) if (k in changes) say(label, was[k], now[k]);
+    for (const i of Object.keys(changes.cell_models || {})) say(`Worker ${Number(i) + 1}`, was.cell_names[i], now.cell_names[i]);
+    return words;
+  }
+
   async function saveSettings(s) {
-    const changes = settingsChanges(s);
+    const changes = settingsChanges(s), moved = settingsMoved(s, changes);
+    if (moved.length && !confirm(`These settings were changed somewhere else while you typed.\n\n${moved.join("\n")}\n\nSave yours over them?`)) return;
     const res = await act("/api/settings", { changes, base: s.trial.sha256 }, "Saved. The plan changed, so it is checked again before it starts.");
     if (res) {
       ui.drafts.settings = {};
@@ -838,7 +916,7 @@
       snap: null, saved: null, cur: null, savedSig: "", base: { sha: "", prompt: "" }, serverSig: null, stale: false,
       adoptNext: false, open: null, tab: "check", recipe: null, flash: new Set(), changed: new Set(), pv: new Set(),
       prev: false, full: false, undo: [], typing: null, note: "", preview: null, saving: false, fileText: null,
-      timer: null, flashTimer: null, drag: null, lastLock: undefined, opened: false, el: null, seq: 0,
+      timer: null, flashTimer: null, adds: {}, press: false, held: false, drag: null, lastLock: undefined, opened: false, el: null, seq: 0,
     };
 
     // ---------------------------------------------------------------- small helpers
@@ -1270,7 +1348,7 @@
       else if (!a.on) I.push({ ...acct, st: "ok", w: "No task account. Turn it on if the task acts in a cloud or SaaS account." });
       else if (!a.identity && !a.preflight.length) I.push({ ...acct, st: "warn", w: "No account check: nothing shows which account the task acts in." });
       else if (!a.preflight.length) I.push({ ...acct, st: "warn", w: "No preflight check: the worker could start in the wrong account.", fix: "Use the account check as preflight", fn: (x) => { x.account.preflight = [cmd(x.account.identity)]; } });
-      else if (!a.teardown.length) I.push({ ...acct, st: "warn", w: "No cleanup: what the task creates stays in the account. Tag it with $AJX_RUN_TOKEN and delete by that tag." });
+      else if (!a.teardown.length) I.push({ ...acct, st: "warn", w: "No cleanup: what the task creates stays in the account. Have the task text ask for the tag $AJX_RUN_TOKEN (the worker sees it too) and delete by that tag." });
       else I.push({ ...acct, st: "ok", w: `Preflight ×${a.preflight.length}, cleanup ×${a.teardown.length}, POSIX shell syntax.` });
       const mine = m.workers.filter((w) => kindOf(m, w) !== "container");
       I.push(mine.length && a.on
@@ -1341,6 +1419,7 @@
     function commit(label, fn, o = {}) {
       if (P.saving) { toast("Saving… make that change again in a moment.", true); return; }
       if (!can(o.path || "*")) { toast(lockKind() === "job" ? "Locked while a run or command is in progress." : "Locked for this output folder: its attempts used these settings.", true); return; }
+      if (addProblem().length) { toast(`Finish what you typed in the Add box first, or clear it. ${addProblem()[0]}`, true); paintAll(); return; }
       const before = clone(P.cur), x = clone(P.cur);
       P.note = "";
       const ret = fn(x);
@@ -1353,6 +1432,7 @@
       }
       const id = pushUndo(before);
       P.typing = null;
+      P.adds = {};
       P.cur = x;
       flashNodes(changeList(before, x).map((c) => c.node));
       if (target) P.open = target;
@@ -1373,6 +1453,7 @@
       const before = P.cur;
       P.cur = top.m;
       P.typing = null;
+      P.adds = {};
       flashNodes(changeList(before, P.cur).map((c) => c.node));
       settle();
       if (P.open && !popDef(P.open)) P.open = null;
@@ -1385,6 +1466,7 @@
       const before = P.cur;
       P.cur = clone(P.saved);
       P.typing = null;
+      P.adds = {};
       P.preview = null;
       flashNodes(changeList(before, P.cur).map((c) => c.node));
       settle();
@@ -1395,7 +1477,7 @@
     function onText(el, path, o) {
       if (!can(path) || P.saving) return;
       if (P.typing !== path) { pushUndo(); P.typing = path; }
-      let v = el.value;
+      let v = o.cmd ? el.value.replace(/\n+$/, "") : el.value;
       if (o.num) v = v.trim() === "" ? "" : Number.isFinite(Number(v)) ? Number(v) : v;
       setP(P.cur, path, v);
       if (o.ns) el.classList.toggle("cp-bad", /\s/.test(el.value));
@@ -1425,7 +1507,7 @@
     }
 
     async function save() {
-      if (P.saving || !dirty() || P.stale || ui.inflight) return;
+      if (P.saving || !dirty() || P.stale || ui.inflight || P.held) return;
       const a = document.activeElement;
       const keep = a && P.popRoot.contains(a) && a.dataset.key ? { key: a.dataset.key, s: a.selectionStart, e: a.selectionEnd } : null;
       P.saving = true;
@@ -1507,13 +1589,16 @@
         hint ? h("div", { class: "cp-h" }, hint) : null);
     }
     function callout(kind, ...kids) { return h("div", { class: "cp-callout cp-" + kind }, ...kids); }
+    // o.cmd: a command. Always a box of lines, for a one-line field would glue pasted lines into another command.
+    const rowsOf = (text) => Math.min(8, Math.max(1, String(text ?? "").split("\n").length));
     function inp(path, o = {}) {
+      if (o.cmd) o = { mono: 1, area: 1, cls: " cp-lines", rows: rowsOf(getP(P.cur, path)), ...o };
       const v = o.value !== undefined ? o.value : getP(P.cur, path);
       const el = h(o.area ? "textarea" : "input", {
-        type: o.area ? null : o.num ? "number" : "text", class: "cp-in" + (o.mono ? " cp-mono" : ""), "data-key": "cp:" + path,
+        type: o.area ? null : o.num ? "number" : "text", class: "cp-in" + (o.mono ? " cp-mono" : "") + (o.cls || ""), "data-key": "cp:" + path,
         placeholder: o.ph || null, list: o.list || null, rows: o.area ? o.rows || 3 : null, step: o.num ? o.step || "any" : null,
         min: o.min ?? null, spellcheck: o.mono || o.ns ? "false" : null, autocomplete: "off", disabled: !can(o.lock || path) || null, readonly: P.saving || null,
-        "aria-label": o.aria || null, oninput: (e) => onText(e.target, path, o),
+        "aria-label": o.aria || null, oninput: (e) => { if (o.cmd) e.target.rows = rowsOf(e.target.value); onText(e.target, path, o); },
       });
       el.value = v === null || v === undefined ? "" : String(v);
       if (o.ns) el.classList.toggle("cp-bad", /\s/.test(el.value));
@@ -1532,22 +1617,44 @@
                      onchange: (e) => { const c = e.target.checked; commit(o.label || text, (x) => (o.set ? o.set(x, c) : setP(x, path, c)), { path: o.lock || path, focus: "cp:" + path }); } }),
         h("span", { text }));
     }
+    // What is typed in an Add box is part of the draft from the first letter, so Save takes it in and Start
+    // waits for it. P.adds holds each such box's text by its list; the entry is then the last of that list.
+    // It shows in its box, not in the list, until it is added or the editors are drawn anew after another change.
+    const typedAdd = (path) => Boolean(P.adds[path] && P.adds[path].text.trim());
+    const listed = (path, list) => (typedAdd(path) ? list.slice(0, -1) : list);
+    const addProblem = () => Object.entries(P.adds).filter(([path, a]) => typedAdd(path) && a.why).map(([, a]) => a.why);
     function addRow(path, ph, push, o = {}) {
       const lock = o.lock || path, ok = can(lock);
-      const input = h("input", { type: "text", class: "cp-in" + (o.mono ? " cp-mono" : ""), "data-key": "cp-add:" + path, placeholder: ph,
+      const input = h(o.cmd ? "textarea" : "input", { type: o.cmd ? null : "text", rows: o.cmd ? 1 : null, class: "cp-in" + (o.mono || o.cmd ? " cp-mono" : "") + (o.cmd ? " cp-lines" : ""), "data-key": "cp-add:" + path,
+                                 placeholder: ph, title: o.cmd ? "Enter adds it. Shift+Enter starts a new line." : null, readonly: P.saving || null,
                                  list: o.list || null, spellcheck: "false", autocomplete: "off", disabled: !ok || null, "aria-label": o.aria || ph,
-                                 onkeydown: (e) => { if (e.key === "Enter") { e.preventDefault(); go(); } } });
+                                 onkeydown: (e) => { if (e.key === "Enter" && !e.shiftKey && !e.isComposing) { e.preventDefault(); go(); } },
+                                 oninput: () => {
+                                   if (!can(lock) || P.saving) return;
+                                   if (P.typing !== "add:" + path) { pushUndo(); P.typing = "add:" + path; }
+                                   const text = input.value, v = text.trim();
+                                   if (typedAdd(path)) getP(P.cur, path).pop();
+                                   P.adds[path] = { text, why: v && o.check ? o.check(v) : null };  // before it is in the list itself
+                                   if (v) push(P.cur, v);
+                                   if (o.cmd) input.rows = rowsOf(text);
+                                   if (settle()) paintAll(); else paintLive();
+                                   schedulePreview();
+                                 } });
+      input.value = P.adds[path] ? P.adds[path].text : "";
+      if (o.cmd) input.rows = rowsOf(input.value);
       const go = () => {
-        const v = input.value.trim();
-        if (!v) return;
-        const why = o.check ? o.check(v) : null;
-        if (why) { toast(why, true); return; }
-        commit(o.label || "Added it", (x) => push(x, v), { path: lock, focus: "cp-add:" + path });
+        if (!typedAdd(path) || P.saving) return;
+        if (P.adds[path].why) { toast(P.adds[path].why, true); return; }
+        const top = P.typing === "add:" + path && P.undo[P.undo.length - 1];
+        delete P.adds[path];
+        P.typing = null;
+        paintAll("cp-add:" + path);
+        toast(o.label || "Added it", false, top ? { label: "Undo", fn: () => undo(top.id) } : null);
       };
       return h("div", { class: "cp-lr" }, input, h("button", { type: "button", class: "cp-mini", disabled: !ok || null, onclick: go }, "Add"));
     }
     function chips(path, ph, o = {}) {
-      const arr = getP(P.cur, path) || [], lock = o.lock || path, ok = can(lock);
+      const arr = listed(path, getP(P.cur, path) || []), lock = o.lock || path, ok = can(lock);
       return h("div", {},
         arr.length ? h("div", { class: "cp-chips" }, arr.map((x, i) => h("span", { class: "cp-chip" }, String(x),
           h("button", { type: "button", "aria-label": `Remove ${x}`, disabled: !ok || null,
@@ -1559,21 +1666,21 @@
       return found.length ? [h("div", { class: "cp-nh", text: `⚠ Uses ${found.join(", ")}, which /bin/sh may not support; AJX runs it with /bin/sh -c. Use POSIX syntax or wrap it in bash -c '…'.` })] : [];
     }
     function cmdList(path, ph) {
-      const arr = getP(P.cur, path) || [], ok = can(path);
+      const arr = listed(path, getP(P.cur, path) || []), ok = can(path);
       return h("div", {},
         arr.map((c, i) => {
           const hint = h("div", {}, bashHint(c.run));
           return h("div", {},
             h("div", { class: "cp-lr" },
-              inp(`${path}.${i}.run`, { mono: 1, area: String(c.run).includes("\n"), rows: 3, aria: `Command ${i + 1}`, lock: path, live: (v) => hint.replaceChildren(...bashHint(v)) }),
+              inp(`${path}.${i}.run`, { cmd: 1, aria: `Command ${i + 1}`, lock: path, live: (v) => hint.replaceChildren(...bashHint(v)) }),
               h("button", { type: "button", class: "cp-x", "aria-label": `Remove command ${i + 1}`, disabled: !ok || null,
                             onclick: () => commit("Removed a command", (x) => { getP(x, path).splice(i, 1); }, { path }) }, "×")),
             hint);
         }),
-        addRow(path, ph, (x, v) => { getP(x, path).push(cmd(v)); }, { mono: 1, label: "Added a command" }));
+        addRow(path, ph, (x, v) => { getP(x, path).push(cmd(v)); }, { cmd: 1, label: "Added a command" }));
     }
     function strList(path, ph, o = {}) {
-      const arr = getP(P.cur, path) || [], lock = o.lock || path, ok = can(lock);
+      const arr = listed(path, getP(P.cur, path) || []), lock = o.lock || path, ok = can(lock);
       return h("div", {},
         arr.map((x, i) => h("div", { class: "cp-lr" },
           inp(`${path}.${i}`, { mono: 1, lock, aria: `${o.aria || "Item"} ${i + 1}` }),
@@ -1589,8 +1696,8 @@
         onchange: (e) => {
           const v = e.target.value.trim().toLowerCase().replace(/[^a-z0-9._-]+/g, "-").replace(/^[^a-z0-9]+/, "");
           if (v === current) { e.target.value = current; return; }
-          if (!SLUG.test(v)) { toast("Use a short lowercase name: letters, digits, dots, dashes and underscores.", true); e.target.value = current; return; }
-          if (taken(v)) { toast(`“${v}” is already used.`, true); e.target.value = current; return; }
+          if (!SLUG.test(v)) { toast("Use a short lowercase name: letters, digits, dots, dashes and underscores.", true); P.held = P.press; e.target.value = current; return; }
+          if (taken(v)) { toast(`“${v}” is already used.`, true); P.held = P.press; e.target.value = current; return; }
           commit(`Renamed “${current}” to “${v}”`, (x) => apply(x, v), { path, focus: "cp-rn:" + path });
         },
       });
@@ -1638,7 +1745,7 @@
         h("div", { class: "cp-h" }, `The worker is told only this. Say what a user wants done, not how, with no hints about expected problems. Saved as ${t.prompt_file || "task-prompt.md"}. `,
           h("button", { type: "button", class: "link", onclick: () => askAgent("About the task prompt: ") }, "Ask my agent to change it")),
         h("details", { class: "cp-adv", "data-key": "cp-adv-task" }, h("summary", { text: `More about the task${extras ? ` (${extras} set)` : ""}` }),
-          F("Materials the worker may use", chips("task.materials", "URL or command, e.g. mytool --help", { label: "Added a material" }),
+          F("Materials the worker may use", chips("task.materials", "URL or command, e.g. mytool --help", { cmd: 1, label: "Added a material" }),
             "Documents or commands the prompt points to. They are recorded with the trial; the worker learns of them only through the prompt, so mention them there.", { div: 1 }),
           F("Starting files", inp("task.fixture", { mono: 1, ph: "no starting files" }), "A folder next to trial.toml. AJX copies it into the fresh folder each attempt starts in."),
           F("If a step needs a person", sel("task.human", [["unavailable", "Nobody is there: AJX records that the worker needed a person"], ["available", "A person can help"]], { label: "Changed human help" })),
@@ -1663,7 +1770,7 @@
           known ? F("Type", sel(p("type"), types, { label: "Changed the check type" })) : h("div", { class: "cp-h", text: `A “${c.type}” check from a plugin. Edit it in trial.toml.` }),
           c.type === "file" ? [F("Path in the workspace (glob)", inp(p("path"), { mono: 1, ph: "out.csv" })),
                                F("Contains (regex, optional)", inp(p("contains"), { mono: 1 }))] : null,
-          c.type === "cmd" ? [F("Shell command", inp(p("run"), { mono: 1, area: String(c.run).includes("\n"), rows: 3, live: (v) => hint.replaceChildren(...bashHint(v)) })), hint,
+          c.type === "cmd" ? [F("Shell command", inp(p("run"), { cmd: 1, live: (v) => hint.replaceChildren(...bashHint(v)) })), hint,
                               h("div", { class: "cp-two" }, F("Expected exit code", inp(p("expect_exit"), { num: 1, step: 1 })), F("Output regex (optional)", inp(p("expect_stdout"), { mono: 1 }))),
                               F("Runs on", sel(p("where"), [["host", "Your machine, after the worker stops"], ["worker", "Inside the worker's environment"]], { label: "Changed where the check runs" })),
                               c.where === "worker" ? callout("warn", "This check shares the worker's files and tools, so the worker could influence it.") : null] : null,
@@ -1726,14 +1833,14 @@
           set: (x, c) => { x.account.on = c; if (!c && (x.account.identity || x.account.preflight.length)) P.note = "Saving removes the account check and the preflight commands; Undo brings them back."; } }),
         h("div", { class: "cp-h", text: "A cloud or SaaS account the task changes, not the account that pays for model calls." }),
         a.on ? [
-          F("Account check command", inp("account.identity", { mono: 1, ph: "aws sts get-caller-identity --profile my-sandbox" }),
+          F("Account check command", inp("account.identity", { cmd: 1, ph: "aws sts get-caller-identity --profile my-sandbox" }),
             acctName(P.cur) ? `Task account: ${acctName(P.cur)}. AJX records which account it is.` : "Shows which account the task acts in; AJX records its output."),
           F("Must pass before the worker starts (preflight)", cmdList("account.preflight", "command, e.g. the account check"),
             "Run where the worker runs, before each attempt. The attempt does not start if one fails.", { div: 1 }),
         ] : callout("info", "The task works only in its own folder. Turn this on to add an account check and preflight commands."),
         h("details", { class: "cp-adv", "data-key": "cp-adv-account", open: a.teardown.length ? true : null }, h("summary", { text: `Cleanup commands (${a.teardown.length} set)` }),
           F(null, cmdList("account.teardown", "command"),
-          "Run where the worker runs, after the checks, with /bin/sh. AJX sets $AJX_RUN_TOKEN for each attempt: tag what the task creates with it, and delete by that tag here.", { div: 1 })),
+          "Run where the worker runs, after the checks, with /bin/sh. AJX sets $AJX_RUN_TOKEN for each attempt, here and for the worker: ask for that tag in the task text, and delete by it here.", { div: 1 })),
       ] };
     }
 
@@ -1808,14 +1915,15 @@
         F("Docker socket", inp(p("docker_host"), { mono: 1, ph: O().docker_host || "unix:///var/run/docker.sock" }),
           O().docker_host ? "Detected from the active Docker context." : "A local unix:// socket; never a remote daemon."),
       ];
+      const have = listed(p("tools"), e.tools || []);
       const tools = k === "folder" ? null : F("Tools the worker should start with", h("div", {},
-        (e.tools || []).length ? h("div", { class: "cp-chips" }, e.tools.map((t, j) => h("span", { class: "cp-chip" }, t.name,
+        have.length ? h("div", { class: "cp-chips" }, have.map((t, j) => h("span", { class: "cp-chip" }, t.name,
           h("button", { type: "button", class: "cp-rq", disabled: !ok || null, title: "Required stops the run when the tool is missing",
                         onclick: () => commit(`${t.name}: ${t.required === false ? "required" : "optional"}`, (x) => { const y = x.envs[i].tools[j]; y.required = y.required === false; }, { path: p("tools") }) },
             t.required === false ? "optional" : "required"),
           h("button", { type: "button", "aria-label": `Remove ${t.name}`, disabled: !ok || null, onclick: () => commit(`Removed ${t.name}`, (x) => { x.envs[i].tools.splice(j, 1); }, { path: p("tools") }) }, "×")))) : null,
         addRow(p("tools"), "python3, node, jq…", (x, v) => { x.envs[i].tools.push({ name: v, argv: [v, "--version"], required: true }); },
-          { label: "Added a tool", check: (v) => (!TOOL.test(v) ? "A tool name: letters, digits, dots, dashes and underscores." : (e.tools || []).some((t) => t.name === v) ? "Already listed." : null) })),
+          { label: "Added a tool", check: (v) => (!TOOL.test(v) ? "A tool name: letters, digits, dots, dashes and underscores." : have.some((t) => t.name === v) ? "Already listed." : null) })),
         "AJX checks each one with --version before the attempt. Required stops the run when it is missing.", { div: 1 });
       const extra = Object.keys(e.extra || {});
       return { layer: "Where the worker runs", title: envName(e), wide: k === "container", body: [
@@ -2140,9 +2248,10 @@
     }
 
     function paintBar() {
+      if (P.press) return;  // a button is being pressed: a new one in its place would lose the click
       const d = dirty(), lk = lockKind(), sig = d ? stable(P.cur) : "";
       const ch = d ? changeList(P.saved, P.cur) : [], nodes = [...new Set(ch.map((c) => c.node))];
-      const pv = P.preview, fresh = pv && pv.sig === sig, blockers = d ? clientProblems(P.cur).filter((x) => x.block).map((x) => x.msg) : [];
+      const pv = P.preview, fresh = pv && pv.sig === sig, blockers = d ? [...addProblem(), ...clientProblems(P.cur).filter((x) => x.block).map((x) => x.msg)] : [];
       const probs = [...blockers, ...(d && pv ? pv.problems || [] : [])];
       const prevBtn = h("button", { type: "button", "aria-expanded": String(P.prev), onclick: () => { P.prev = !P.prev; if (P.prev) P.full = false; paintBar(); paintPrev(); } },
         `What this writes ${P.prev ? "▾" : "▴"}`);
@@ -2358,6 +2467,7 @@
       P.serverSig = stable([s.plan_model, s.trial.sha256, (s.trial.prompt || {}).sha256]);
       P.undo = [];
       P.typing = null;
+      P.adds = {};
       P.preview = null;
       P.stale = false;
       P.adoptNext = false;
@@ -2405,6 +2515,11 @@
       P.popRoot = h("div", {});
       P.prevEl = h("div", { class: "cp-prev", role: "region", "aria-label": "What this writes", hidden: true });
       P.barEl = h("div", { class: "cp-bar", role: "region", "aria-label": "Unsaved changes", hidden: true });
+      P.barEl.addEventListener("pointerdown", () => { P.press = true; });
+      // A finger's press ends before the field is left and the click comes, so a click ends it, or half a second without one.
+      for (const [end, wait] of [["click", 0], ["pointerup", 500], ["pointercancel", 0]]) {
+        addEventListener(end, () => { if (P.press) setTimeout(() => { P.press = false; P.held = false; paintBar(); }, wait); });
+      }
       P.more = h("details", { class: "cp-card cp-more", "data-key": "cp-more", "data-more": "", "data-zone": "more",
                              ontoggle: () => { const a = P.open && anchor(P.open); if (P.open && !P.more.open && !(a && onScreen(a))) closePop(); else placePop(); } },
         h("summary", {}, "More settings", h("small", { text: "the reporter, accounts, where the worker runs, the output folder, the trial file" })),
@@ -2460,7 +2575,8 @@
 
     // Repaint what depends on edits made outside the coach (the trial.toml editor under Advanced).
     function touch() { if (P.el && P.el.isConnected && P.snap) { paintStart(); paintBar(); } }
-    return { render, touch, dirty: () => Boolean(P.el && P.el.isConnected) && (dirty() || P.stale),
+    return { render, touch, dirty: () => Boolean(P.cur) && (dirty() || P.stale),
+             drop: () => { P.serverSig = null; P.cur = clone(P.saved); P.stale = false; P.adds = {}; },
              shared: { envName, envFacts, modelsOf, simulated, plural, stable, FOLDER, BOUNDARY } };  // pure helpers the Live map reuses
   })();
 
@@ -3314,6 +3430,7 @@
         h("div", { class: "row" },
           s.output.index ? link(s.output.index, "Open the matrix overview (index.html)") : h("span", { class: "muted", text: "The matrix overview appears after the first report." }),
           h("button", { disabled: ACTIVE.includes(s.process.state) ? true : null, onclick: () => act("/api/report", {}, "Rebuilding the reports (no model calls)…") }, "Rebuild reports")),
+        keptNote(s.output.kept_pages, ""),
         h("p", { class: "cmd", text: "Rebuild runs: ajx report <trial> --no-synthesis" }))];
   }
 
@@ -3370,13 +3487,42 @@
     return body;
   }
 
+  // One attempt: another output folder has an attempt of the same name.
+  const exportKey = (s, r) => [s.output.dir, r.id, (r.execute || {}).started_at].join("|");
+
+  async function exportRun(key, id, replace) {
+    delete ui.exportAsks[key];
+    const res = await act("/api/export", { run: id, replace: replace || {} }, (x) => `Exported to ${x.dest}`,
+      (e) => { const asked = Boolean(e.data && e.data.changed); if (asked) { $("#toast").hidden = true; ui.exportAsks[key] = e.data.changed; delete ui.exports[key]; } return asked; });
+    if (res) ui.exports[key] = res;
+    renderTab("results", true);
+  }
+
+  function andList(words) {
+    return words.length > 1 ? `${words.slice(0, -1).join(", ")} and ${words[words.length - 1]}` : words.join("");
+  }
+
   function exportRow(s, r) {
-    const exp = ui.exports[r.id];
+    const key = exportKey(s, r), exp = ui.exports[key], ask = ui.exportAsks[key], kept = r.kept_pages || [];
+    const names = ask && andList(ask.map((f) => f.name)), many = ask && ask.length > 1;
     return [h("div", { class: "hr" }), h("div", { class: "row" },
       h("button", { "data-key": "export-" + r.id, disabled: !r.complete || ACTIVE.includes(s.process.state) ? true : null,
-                    onclick: async () => { const res = await act("/api/export", { run: r.id }, (x) => `Exported to ${x.dest}`); if (res) { ui.exports[r.id] = res; renderTab("results", true); } } }, "Export for a team"),
+                    onclick: () => exportRun(key, r.id) }, "Export for a team"),
       h("span", { class: "tiny muted", text: "report.html, journey.html and asks.md with your local paths relabeled. Review them before sharing." })),
-      exp ? h("div", { class: "okbox" }, `Exported to ${exp.dest}: `, exp.files.map((f, i) => [i ? ", " : "", link(f, f.split("/").pop())])) : null];
+      ask ? h("div", { class: "warnbox", role: "status" },
+        h("b", { text: `Did you change ${names}? ` }), `The shared ${many ? "files" : "file"} may hold changes of yours. Exporting again replaces ${many ? "them" : "it"}. Nothing was exported yet.`,
+        h("div", { class: "row disk-choice" },
+          h("button", { type: "button", "data-key": "export-keep-" + r.id, onclick: () => { delete ui.exportAsks[key]; renderTab("results", true); } }, many ? "Keep these files" : "Keep this file"),
+          h("button", { type: "button", "data-key": "export-replace-" + r.id, disabled: ACTIVE.includes(s.process.state) ? true : null,
+                        onclick: () => exportRun(key, r.id, Object.fromEntries(ask.map((f) => [f.name, f.sha256]))) }, `Replace ${many ? "them" : "it"} with a new export`))) : null,
+      exp ? h("div", { class: "okbox" }, `Exported to ${exp.dest}: `, exp.files.map((f, i) => [i ? ", " : "", link(f, f.split("/").pop())])) : null,
+      keptNote(kept, `runs/${r.id}/`)];
+  }
+
+  // Pages the person changed: AJX wrote new ones and kept theirs beside them.
+  function keptNote(names, folder) {
+    return names && names.length ? h("p", { class: "note" }, "Kept from before the pages were last rebuilt: ",
+      names.map((n, i) => [i ? ", " : "", link(folder + n, n)]), ".") : null;
   }
 
   function resultCard(s, r) {
@@ -3767,20 +3913,39 @@
   }
 
   // ------------------------------------------------------------------ boot
-  function showNoKey() {
+  function showNoKey(spent) {
     document.getElementById("tab-plan").replaceChildren(h("div", { class: "card empty" },
-      h("h2", { text: "Open the link printed by ajx console" }),
-      h("p", { text: "This page needs the link that `ajx console open <trial>` prints (it carries a private key). Run it again to print the link." })));
+      h("h2", { text: spent ? "This link was used already, or is too old" : "Open the link printed by ajx console" }),
+      spent ? h("p", { text: "The link that ajx opens in your browser works once, for two minutes. Run `ajx console open <trial>` for a new one, or open the link it prints." })
+        : h("p", { text: "This page needs the link that `ajx console open <trial>` prints (it carries a private key). Run it again to print the link." }),
+      spent ? h("p", { text: "Did the page never open for you? Then someone else on this machine may have used the link. Run `ajx console stop <trial>` first." }) : null));
   }
+
+  // A new link pasted into this tab changes only the part after #, so the page would not load again.
+  addEventListener("hashchange", async () => {
+    const next = new URLSearchParams(location.hash.slice(1));
+    if (!next.get("token") && !next.get("ticket")) return;
+    if (!ui.stopped && ui.snap) await refresh(false);  // the console may have restarted since the last update
+    if (ui.stopped || ui.offline || !ui.snap) location.reload();
+    else history.replaceState(null, "", location.pathname + location.search);  // this page works: keep what is typed in it
+  });
 
   document.querySelectorAll("#tabs button").forEach((b) => b.addEventListener("click", () => setTab(b.dataset.tab)));
   document.querySelectorAll(".tab").forEach((sec) => { sec.hidden = sec.id !== "tab-" + ui.tab; });
   document.querySelectorAll("#tabs button").forEach((b) => b.setAttribute("aria-selected", String(b.dataset.tab === ui.tab)));
+  addEventListener("beforeunload", (e) => { if (unsavedText()) e.preventDefault(); });
   (async () => {
-    if (!TOKEN) { showNoKey(); return; }
+    // The browser's command line, which others on this machine can read, holds a ticket that works
+    // once; the key comes in the answer.
+    const ticket = hash.get("ticket");
+    if (!TOKEN && !ticket) { showNoKey(); return; }
+    const used = () => { if (ticket) history.replaceState(null, "", location.pathname + location.search); };
     try {
-      await api("/api/session", {});
+      const res = await api("/api/session", ticket ? { ticket } : {});
+      if (res.token) { TOKEN = res.token; sessionStorage.setItem(KEY, TOKEN); }
+      used();
     } catch (e) {
+      if (e.status === 410) { used(); showNoKey(true); return; }
       if (e.status === 403) { showNoKey(); return; }
     }
     poll();

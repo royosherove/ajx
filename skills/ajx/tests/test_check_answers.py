@@ -77,11 +77,25 @@ class AuthErrors(unittest.TestCase):
         self.assertEqual(len(auth_lines.auth_errors_of(res, "stderr")), 4)
 
     def test_an_early_error_of_a_plain_command_that_worked(self):
-        plain = ("npm test", "npm test && npm run e2e 2>&1", "\nset -e\ncd app\nnpm test\n", "cd .; npm test", "npm test || exit 1",
-                 'cd "$(pwd)" && npm test', 'U="http://x/?a=1&b=2" npm test', "sleep 1 & npm test", 'grep -qE "a|b" f',
-                 "FOO=1\nnpm test", "npm test > log 2>&1", "npm \\\n test", "./server & ./test.sh")
-        hiding = ("! aws x | grep -q y", "! aws x", "aws x; true", "aws x\ntrue", "aws x || true", "test -z $(aws x)",
-                  '[ -z "$(aws x)" ]', "aws x | tee log", "test -z `aws x`", "if ! aws x; then exit 0; fi", "(! aws x)")
+        plain = ("npm test\n[ $? -eq 0 ]", "v=$(cat v); test -n \"$v\" && npm test",
+                 "npm test", "npm test && npm run e2e 2>&1", "\nset -e\ncd app\nnpm test\n", "cd .; npm test",
+                 "npm test || exit 1", "cd \"$(pwd)\" && npm test", "U=\"http://x/?a=1&b=2\" npm test",
+                 "sleep 1 & npm test", "grep -qE \"a|b\" f", "FOO=1\nnpm test", "npm test > log 2>&1", "npm \\\n test",
+                 "./server & ./test.sh", "npm ci\nnpm test", "set -eo pipefail\nnpm test | tee test.log",
+                 "npm test; exit $?", "npm test || { echo failed; exit 1; }", "if ! npm test; then exit 1; fi",
+                 "if ! npm test; then echo bad; exit 1; fi", "npm test\nstatus=$?\nexit $status",
+                 "export X=$(echo 1); npm test", "npm test > out.txt\ntest -f out.txt", "npm test || (echo bad; exit 1)",
+                 "test \"$(wc -l < o)\" -eq 3 && npm test", "pytest -q \"$D\" -k \"a|b\"",
+                 "go test ./... # all; ! the tests", "set -e\nnpm test\necho ok",
+                 "if npm test; then echo ok; else exit 1; fi", "for f in t/*.sh; do sh $f || exit 1; done",
+                 "npm test | tee log")
+        hiding = ("aws x || { echo gone; }", "aws x\n[ $? -ne 0 ]", "case \"$(aws x)\" in \"\") exit 0;; esac", "out=$(aws x); test -z \"$out\"",
+                  "! aws x | grep -q y", "! aws x", "aws x; true", "aws x\ntrue", "aws x || true", "test -z $(aws x)",
+                  "[ -z \"$(aws x)\" ]", "aws x | grep -c y", "test -z `aws x`", "if ! aws x; then exit 0; fi",
+                  "(! aws x)", "aws s3 ls \"s3://$B\" || echo \"gone\"", "aws s3 ls \"s3://$B\" \"$R\" | wc -l",
+                  "set -e\nif aws s3 ls s3://b; then\n  echo still there\n  exit 1\nfi", "aws s3 rb s3://b; echo done",
+                  "aws s3 ls s3://b && exit 1; echo gone", "sh -c 'aws s3 ls s3://b || true'", "bash -c \"! aws x\"",
+                  "test \"$(aws s3 ls \"s3://$B\")\" = \"\"")
         for command, code, want in (*((c, 0, []) for c in plain), *((c, 0, ["ExpiredToken"]) for c in hiding),
                                     ("npm test", 1, ["ExpiredToken"])):
             with self.subTest(command=command):
@@ -120,7 +134,8 @@ class Lines(unittest.TestCase):
 
     def test_a_file_can_be_asked_for_its_line_ends(self):
         for big in (b"", b"x\n" * 700_000):
-            for pattern, dos, unix in ((r"a\r\nb", True, False), ("b\r\n", True, False), (r"[^\r]\nend", False, True), (r"^b[^\r\n]*$", True, True)):
+            for pattern, dos, unix in ((r"a\r\nb", True, False), ("b\r\n", True, False), (r"[^\r]\nend", False, True), (r"^b[^\r\n]*$", True, True),
+                                       (r"^b[^\r]*$", True, True)):
                 for text, want in ((b"a\r\nb\r\nend", dos), (b"a\nb\nend", unix)):
                     with self.subTest(big=len(big), pattern=pattern, text=text), tempfile.TemporaryDirectory() as folder:
                         (Path(folder) / "f").write_bytes(big + text)

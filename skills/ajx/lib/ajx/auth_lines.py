@@ -108,24 +108,38 @@ def note(result, stdout, stderr):
     return result
 
 
-_QUOTED = re.compile(r"""'[^']*'|"[^"$`]*\"""")
-_SAYS_OTHERWISE = re.compile(r'\|\|\s*(exit\s+[1-9]\d*|false)\b|\bcd\s+"?\$\([^)]*\)"?|&&|\d?>&\d?-?|&>', re.A)
-_HIDING_SIGN = re.compile(r"(^|[\s(;&|{])!\s|[|`]|\$\(", re.A)
-_STOPS_AT_ERROR = re.compile(r"(^|[\n;])\s*set\s+-[a-z]*e", re.A)
-_NO_PROGRAM = re.compile(r"\s*($|#|(set|cd|export|unset|sleep|mkdir|echo|printf|source|trap|\.)\b|\.\s|[A-Za-z_]\w*=\S*\s*$)", re.A)
+_QUOTED = re.compile(r''''[^']*'|"(?:\\.|[^"\\])*"''', re.A)
+_SCRIPT = re.compile(r'''\b(?:ba|da|z)?sh\s+-\w*c\s+(?:'([^']*)'|"((?:\\.|[^"\\])*)")''', re.A)
+_COMMENT = re.compile(r'''(^|\s)#[^\n]*''', re.A)
+_LOCAL_ANSWER = re.compile(r'''\$\(\s*(cat|wc|pwd|date|basename|dirname|ls|stat|sed|head|tail|tr|sort|find|echo|printf)\b[^)]*\)''', re.A)
+_REFUSES_FAILURE = re.compile(r'''\bif\s+!\s[^;\n]*[;\n]\s*then\b[^\x01]*?\bexit\s+[1-9]''', re.A)
+_HIDING_SIGN = re.compile(
+    r'''(^|[\s(;&|{])!\s'''
+    r'''|\|\|\s*(true|:|echo|printf|exit\s+0)(\s|[;)]|$)'''
+    r'''|\|\s*([efr]?grep|rg|jq|wc|awk)\b'''
+    r'''|(\btest|\[)\s[^;\n&|]*(\$\(|`)'''
+    r'''|\|\|\s*\{\s*(true|:|echo|printf)\b[^;}]*;?\s*\}'''
+    r'''|(\btest|\[)\s+\$\?\s+-(ne|gt)\s'''
+    r'''|\bcase\s[^;\n&|]*(\$\(|`)'''
+    r'''|=\$\([^;\n]*[;\n]\s*(test|\[)\s+-z\s'''
+    r'''|&&\s*exit\s+[1-9]'''
+    r'''|\bif\s+[^\s\[!;][^;\n]*[;\n]\s*then\b[^\x01]*?\bexit\s+[1-9]''', re.A)
+_HIDING_END = re.compile(r'''[;\n]\s*(true|:|exit\s+0|echo\b[^;\n]*|printf\b[^;\n]*)\s*$''', re.A)
+_STOPS_AT_ERROR = re.compile(r'''(^|[\n;])\s*set\s+-([a-z]*e|o\s+errexit)''', re.A)
 
 
 def _hides_exit_code(command):
-    """Whether a program in the shell command can fail and the command end with 0 all the same: "!", a pipe,
-    "|| true", $(...), or a program with another one after it.
-    shortcut: read by signs, not as a shell does; a script that hides it inside (sh check.sh) is not seen."""
-    text = _SAYS_OTHERWISE.sub(" ", _QUOTED.sub("q", command.replace("\\\n", " ")))
-    if _HIDING_SIGN.search(text):
+    """Whether a program in the shell command can fail and the command end with 0 all the same: "!", "|| true", a pipe
+    into grep, an answer inside test, a last "echo". The Go CLI has the same rule.
+    shortcut: read by signs, not as a shell does. What it does not see (a script that hides it inside, a program before
+    the last one) is judged by the stored end of the output."""
+    command = command.replace("\\\n", " ")
+    if any(_hides_exit_code(single or double) for single, double in _SCRIPT.findall(command)):
         return True
-    if _STOPS_AT_ERROR.search(text):
-        return False
-    # What runs in the background is not what is judged.
-    return sum(not _NO_PROGRAM.match(part.rpartition("&")[2]) for part in re.split(r"[;\n]", text)) > 1
+    text = _QUOTED.sub(lambda m: f" {m[0].strip(chr(34))} " if m[0][0] == '"' and ("$(" in m[0] or "`" in m[0]) else "q", command)
+    text = _LOCAL_ANSWER.sub("q", _COMMENT.sub(r"\1", text))
+    text = _REFUSES_FAILURE.sub("q", re.sub(r"\bel(se|if)\b", "\x01", text, flags=re.A))
+    return bool(_HIDING_SIGN.search(text) or _HIDING_END.search(text) and not _STOPS_AT_ERROR.search(text))
 
 
 def check_auth_errors_of(result, command):

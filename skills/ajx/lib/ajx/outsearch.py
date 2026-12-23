@@ -36,11 +36,12 @@ def without_mark(text, pattern):
 
 
 def names_cr(pattern):
-    """How a file is read for a pattern that names a carriage return: (as it is too, only as it is). `[^\\r]` asks for
-    a line end without one; `[^\\r\\n]` is just the rest of a line."""
+    """How a file is read for a pattern that names a carriage return: (as it is too, only as it is). `[^\\r]\\n`
+    asks for a line end without one; `[^\\r\\n]` and `[^\\r]*` are just the rest of a line."""
     for part in ("\\\\", r"[^\r\n]", r"[^\n\r]"):
         pattern = pattern.replace(part, "")
-    return re.search(r"\r|\\r|\\x0[dD]", pattern) is not None, r"[^\r]" in pattern
+    return re.search(r"\r|\\r|\\x0[dD]", pattern) is not None, \
+        re.search(r"\[\^\\r\]($|[^*+{])|\\A\[\^\\r\][*+]\\[Zz]", pattern) is not None
 
 
 def search(pattern, read, hold=HOLD, lines=True):
