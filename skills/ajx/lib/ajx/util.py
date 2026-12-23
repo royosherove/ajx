@@ -1171,6 +1171,12 @@ def original_lives(info):
     return fd is None or os.fstat(fd).st_nlink > 0
 
 
+def original_moved(info):
+    """A file that note_original noted has all the names it had, so nothing removed it or was moved over it."""
+    fd = _ORIGINAL_FILES.get((info.st_dev, info.st_ino))
+    return fd is not None and 0 < os.fstat(fd).st_nlink >= info.st_nlink
+
+
 def copy_sign_in(src, dst):
     """Make dst a new file with the contents, mode and time of src. What lies at dst, a link or a second name of
     another file, is not written through."""

@@ -30,7 +30,7 @@ class HeldSignInTest(unittest.TestCase):
         self.file.parent.mkdir()
         self.work.mkdir()
         self.file.write_text(sign_in(2))
-        for target, name, value in ((held_sign_in, "_KNOWN", {}), (held_sign_in, "_SUMS", set()), (held_sign_in, "_TRIAL", set()), (held_sign_in, "_MADE", set()), (held_sign_in, "_ENDED", set()), (held_sign_in, "_SETUP", set()), (held_sign_in, "_BUSY", []), (util, "_ORIGINAL_FILES", {}), (util, "_SIGN_IN_NOTES", []), (util, "sign_in_files", lambda spec: [str(self.file)])):
+        for target, name, value in ((held_sign_in, "_KNOWN", {}), (held_sign_in, "_SUMS", set()), (held_sign_in, "_TRIAL", set()), (held_sign_in, "_MADE", set()), (held_sign_in, "_ENDED", set()), (held_sign_in, "_SETUP", set()), (held_sign_in, "_BUSY", []), (held_sign_in, "_FRESH", set()), (util, "_ORIGINAL_FILES", {}), (util, "_SIGN_IN_NOTES", []), (util, "sign_in_files", lambda spec: [str(self.file)])):
             patch = mock.patch.object(target, name, value)
             patch.start()
             self.addCleanup(patch.stop)
@@ -146,7 +146,7 @@ class HeldSignInTest(unittest.TestCase):
             self.file.parent.mkdir()
             self.file.write_text("")
             two = held_sign_in.trial_commands({})   # it finds the file of the first there
-            self.assertEqual(two()[2], [])
+            self.assertEqual(two()[2], [str(self.file.parent), str(self.file)], "it can be done first, and its teardown too")
             places, _ = held_sign_in.watch({})      # and notes it, before the first is done
             self.file.write_text(sign_in(2))
             self.assertEqual(one()[2], [str(self.file.parent), str(self.file)])
@@ -185,6 +185,29 @@ class HeldSignInTest(unittest.TestCase):
             held_sign_in.trial_commands({})   # the setup of the next attempt: it is not done yet
             write()
             self.assertEqual(held_sign_in.away(places), "")
+
+    def test_the_person_signs_in_where_a_setup_wrote(self):
+        with mock.patch.object(util, "own_codex_home", return_value=str(self.file.parent)):
+            self.file.unlink()
+            done = held_sign_in.trial_commands({})
+            self.file.write_text(sign_in(3))
+            done()
+            done = held_sign_in.trial_commands({})
+            self.file.unlink()
+            done()
+            self.file.write_text(sign_in(1))   # the person's
+            places, _ = held_sign_in.watch({})
+            held_sign_in.trial_commands({})    # of another attempt, and still at work
+            self.assertEqual(held_sign_in.away(places), "")
+            self.file.rename(self.work / "x")
+            self.assertTrue(held_sign_in.away(places))
+            self.file.symlink_to(self.work / "x")
+            self.assertTrue(held_sign_in.away(places))
+            self.file.unlink()
+            self.file.write_text(sign_in(4))
+            self.assertTrue(held_sign_in.away(places))
+            (self.work / "x").unlink()
+            self.assertEqual(held_sign_in.away(places), "", "written anew, nothing is anywhere else")
 
     def test_a_container_that_reaches_the_sign_in(self):
         places, _ = held_sign_in.watch({})

@@ -29,6 +29,7 @@ HELD_CALLS_FILE = "SIGN-IN-MOVED-REPORT-CALLS.txt"
 _KNOWN, _SUMS, _TRIAL, _MADE, _ENDED, _LOCK = {}, set(), set(), set(), set(), threading.Lock()
 _SETUP = set()   # all that were ever in _MADE: when one is written again, that is a setup's doing too
 _BUSY = []       # commands of trials that run now
+_FRESH = set()   # not there when one of those began
 
 
 class SignInHeldError(RuntimeError):
@@ -111,6 +112,18 @@ class Place:
             return f"{self.path} is not the same as ajx's copy of it, so one of the two was changed"
         return ""
 
+    def moved(self):
+        """As away, for a place that setups write or remove meanwhile. What it holds then tells nothing, but a file that
+        lives on elsewhere was not written anew."""
+        now = None
+        with suppress(OSError):
+            now = Place.now(self.path, self.number != "")
+        if self.seen and now and now.real != self.real:
+            return f"{self.path} now leads to another place"
+        if self.seen and self.info and not (now and os.path.samestat(now.info, self.info)) and util.original_moved(self.info):
+            return f"the file that was at {self.path} is somewhere else now"
+        return ""
+
 
 def watch(spec):
     """(places, away): the places of the sign-ins that a trial can copy, for an attempt or a report call that begins now.
@@ -127,10 +140,10 @@ def watch(spec):
                 was, now = _KNOWN.get(path), None
                 with suppress(OSError):
                     now = Place.now(path, folder)
-                if was and now is None and path in _ENDED:   # a teardown is removing it
+                if was and now is None and path in _ENDED and not was.moved():   # a teardown is removing it
                     _KNOWN.pop(path)
                     was = None
-                if was and path not in _SETUP and (now is None or now.real != was.real and was.away()):
+                if was and path not in _MADE and (path not in _SETUP or was.moved()) and (now is None or now.real != was.real and was.away()):
                     away = path
                 elif now:
                     _KNOWN[path] = now
@@ -142,11 +155,11 @@ def watch(spec):
 
 def away(places, copy_of="", copied=""):
     """The first Place.away of places. copied is the copy of the file copy_of."""
-    return next(filter(None, (place.away(copied if place.path == copy_of else "") for place in places
-                             if place.path not in _TRIAL and (place.path not in _ENDED or os.path.lexists(place.path))
-                             # A setup made it, now or earlier, and it is there. Setups that run at once can each write it, so
-                             # what it holds, and which file it is, tells nothing.
-                             and not (place.path in _SETUP and os.path.exists(place.path)))), "")
+    def setups_own(path):   # a setup made it, now or earlier, and it is there, or a teardown can have removed it
+        return path in (_SETUP if os.path.exists(path) else _ENDED if not os.path.lexists(path) else ())
+
+    return next(filter(None, (place.moved() if setups_own(place.path) else place.away(copied if place.path == copy_of else "")
+                              for place in places if place.path not in _TRIAL)), "")
 
 
 def trial_commands(spec):
@@ -166,7 +179,7 @@ def trial_commands(spec):
             return False
 
     with _LOCK:
-        known = set(_KNOWN)   # one that is known is only away for a while. An attempt beside this one can note it from now on
+        _FRESH.update(path for path in paths if not there[path] and path not in _KNOWN)   # one that is known is only away for a while
         _ENDED.update(path for path in paths if path in _SETUP)   # from now on it can go at any moment, also for an attempt beside this one
         _BUSY.append(1)
 
@@ -177,7 +190,7 @@ def trial_commands(spec):
             for path in paths:
                 home = os.path.dirname(path) if os.path.basename(path) == "auth.json" else path
                 personal = home in (str(Path.home() / ".codex"), util.own_codex_home())
-                if os.path.lexists(path) and (not there[path] and path not in known or path in _SETUP) and changed(path):
+                if os.path.lexists(path) and path in _FRESH | _SETUP and changed(path):
                     (_MADE if personal else _TRIAL).add(path)
                     if personal:
                         _SETUP.add(path)
@@ -189,6 +202,8 @@ def trial_commands(spec):
                     _MADE.discard(path)
                 elif os.path.lexists(path) and not _BUSY:   # else a teardown beside this one can still remove it
                     _ENDED.discard(path)
+            if not _BUSY:
+                _FRESH.clear()
             return own, removed, [path for path in paths if path in _MADE]
     return done
 

@@ -41,7 +41,8 @@ var signInPlaces = struct {
 	ended map[string]bool        // those that one removed
 	setup map[string]bool        // all that were ever in made: when one is written again, that is a setup's doing too
 	busy  int                    // commands of trials that run now
-}{known: map[string]SignInPlace{}, sums: map[[32]byte]bool{}, trial: map[string]bool{}, made: map[string]bool{}, ended: map[string]bool{}, setup: map[string]bool{}}
+	fresh map[string]bool        // not there when one of those began
+}{known: map[string]SignInPlace{}, sums: map[[32]byte]bool{}, trial: map[string]bool{}, made: map[string]bool{}, ended: map[string]bool{}, setup: map[string]bool{}, fresh: map[string]bool{}}
 
 // readSignIn reads what can be a sign-in: a regular file, not large.
 func readSignIn(file string) ([]byte, error) {
@@ -109,11 +110,11 @@ func WatchSignIns(sp M) (places []SignInPlace, away string) {
 			}
 			was, known := signInPlaces.known[path]
 			now, err := signInPlace(path, i == 0)
-			if known && err != nil && signInPlaces.ended[path] { // a teardown is removing it
+			if known && err != nil && signInPlaces.ended[path] && was.moved() == "" { // a teardown is removing it
 				delete(signInPlaces.known, path)
 				known = false
 			}
-			if known && !signInPlaces.setup[path] && (err != nil || now.Real != was.Real && was.Away("") != "") {
+			if known && !signInPlaces.made[path] && (!signInPlaces.setup[path] || was.moved() != "") && (err != nil || now.Real != was.Real && was.Away("") != "") {
 				away = path
 			} else if err == nil {
 				signInPlaces.known[path] = now
@@ -157,10 +158,31 @@ func (p SignInPlace) Away(copied string) string {
 	return ""
 }
 
+// moved is Away for a place that setups write or remove meanwhile. What it holds
+// then tells nothing, but a file that lives on elsewhere was not written anew.
+func (p SignInPlace) moved() string {
+	now, err := signInPlace(p.Path, p.Number != "")
+	switch {
+	case !p.seen:
+		return ""
+	case err == nil && now.Real != p.Real:
+		return p.Path + " now leads to another place"
+	case p.info != nil && (err != nil || !os.SameFile(now.info, p.info)) && originalMoved(p.info):
+		return "the file that was at " + p.Path + " is somewhere else now"
+	}
+	return ""
+}
+
 // SignInAway is the first Away of places. copied is the copy of the file copyOf.
 func SignInAway(places []SignInPlace, copyOf, copied string) string {
 	for _, p := range places {
-		if trialsOwn(p.Path) || setupsOwn(p.Path) {
+		if trialsOwn(p.Path) {
+			continue
+		}
+		if setupsOwn(p.Path) {
+			if why := p.moved(); why != "" {
+				return why
+			}
 			continue
 		}
 		mine := ""
@@ -174,20 +196,20 @@ func SignInAway(places []SignInPlace, copyOf, copied string) string {
 	return ""
 }
 
-// setupsOwn: a setup made it, now or earlier, and it is there. Setups of attempts that run at once
-// can each write it, so what it holds, and which file it is, tells nothing.
+// setupsOwn: a setup made it, now or earlier, and it is there, or a teardown can
+// have removed it. Setups of attempts that run at once can each write it.
 func setupsOwn(path string) bool {
 	signInPlaces.mu.Lock()
 	defer signInPlaces.mu.Unlock()
 	_, err := os.Stat(path)
-	return signInPlaces.setup[path] && err == nil
+	_, gone := os.Lstat(path)
+	return signInPlaces.setup[path] && err == nil || signInPlaces.ended[path] && gone != nil
 }
 
 func trialsOwn(path string) bool {
 	signInPlaces.mu.Lock()
 	defer signInPlaces.mu.Unlock()
-	_, err := os.Lstat(path)
-	return signInPlaces.trial[path] || signInPlaces.ended[path] && err != nil
+	return signInPlaces.trial[path]
 }
 
 // TrialCommands is called before commands of the trial's own run, as its setup,
@@ -209,13 +231,15 @@ func TrialCommands(sp M) func() (own, removed, made []string) {
 			}
 		}
 	}
-	there, known, began := map[string]bool{}, map[string]bool{}, time.Now().Add(-time.Second) // a disk's clock can be behind
+	there, began := map[string]bool{}, time.Now().Add(-time.Second) // a disk's clock can be behind
 	signInPlaces.mu.Lock()
 	for _, path := range paths {
 		_, err := os.Lstat(path)
 		there[path] = err == nil
-		_, known[path] = signInPlaces.known[path] // then it is only away for a while. An attempt beside this one can note it from now on
-		if signInPlaces.setup[path] {             // from now on it can go at any moment, also for an attempt beside this one
+		if _, known := signInPlaces.known[path]; err != nil && !known { // one that is known is only away for a while
+			signInPlaces.fresh[path] = true
+		}
+		if signInPlaces.setup[path] { // from now on it can go at any moment, also for an attempt beside this one
 			signInPlaces.ended[path] = true
 		}
 	}
@@ -232,7 +256,7 @@ func TrialCommands(sp M) func() (own, removed, made []string) {
 				home = filepath.Dir(path)
 			}
 			personal := home == filepath.Join(Home(), ".codex") || home == OwnCodexHome()
-			if err == nil && (!there[path] && !known[path] || signInPlaces.setup[path]) && changedSince(path, began) {
+			if err == nil && (signInPlaces.fresh[path] || signInPlaces.setup[path]) && changedSince(path, began) {
 				if personal {
 					signInPlaces.made[path], signInPlaces.setup[path] = true, true
 				} else {
@@ -251,6 +275,9 @@ func TrialCommands(sp M) func() (own, removed, made []string) {
 			if signInPlaces.made[path] {
 				made = append(made, path)
 			}
+		}
+		if signInPlaces.busy == 0 {
+			clear(signInPlaces.fresh)
 		}
 		return own, removed, made
 	}
