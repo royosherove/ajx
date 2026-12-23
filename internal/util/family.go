@@ -153,6 +153,25 @@ func ProcessGroupActive(pid int) (bool, error) {
 	return false, nil
 }
 
+// RecordedWorkerLeft names what the worker started and still runs, before it
+// is stopped. (Not seen on a Mac: a process in a session of its own.)
+func RecordedWorkerLeft(record string) (left []string) {
+	var rec ProcessRecord
+	if readProcessJSON(record, &rec) != nil || rec.Stopped || rec.PID <= 1 {
+		return nil
+	}
+	rows, err := procTable()
+	if err != nil {
+		rows, _ = psTable()
+	}
+	for _, r := range rows {
+		if (r.group == rec.PID || r.parent == rec.PID) && r.pid != rec.PID && !r.ended() {
+			left = append(left, processName(r.pid))
+		}
+	}
+	return left
+}
+
 func (r procRow) ended() bool {
 	return strings.HasPrefix(r.state, "Z") || strings.HasPrefix(r.state, "X")
 }
@@ -328,12 +347,8 @@ func (f *family) watch(childEnded <-chan os.Signal, alone func()) {
 
 // closeBooks leaves the owner's last word for an ajx that comes later, and
 // ends the owner. The token shows whose word it is. The caller holds mu.
-func (f *family) closeBooks(control, token string) {
-	proof := "unproven"
-	if f.whole {
-		proof = "none"
-	}
-	_ = writeProcessJSON(filepath.Join(control, "ended.json"), M{"descendants": proof, "token": token, "left": f.running, "left_at": time.Now().Unix()})
+func (f *family) closeBooks(control string, last lastWord) {
+	_ = writeProcessJSON(filepath.Join(control, "ended.json"), last)
 	if f.forceGroup {
 		f.signal(f.me, true, syscall.SIGKILL)
 	}
@@ -609,8 +624,8 @@ func processName(pid int) string {
 // so: this is also read from a record of last week, and then the numbers can
 // belong to anybody.
 func UnprovenReason(record string) string {
-	var rec ProcessRecord
-	if readProcessJSON(record, &rec) != nil || len(rec.Left) == 0 {
+	rec, err := readLaunch(record)
+	if err != nil || len(rec.Left) == 0 {
 		return "the worker's process group has ended; ajx saw no other process of the worker, and cannot prove that there is none"
 	}
 	when, way := "", "If you do not need them, look for them by name: the numbers can belong to other programs now."
@@ -639,19 +654,26 @@ func pidsOf(names []string) (pids []string) {
 // that no descendant is left. False for an owner that was killed, that ran on
 // a system without such proof, or that an older ajx started.
 func RecordedFamilyEnded(record string) bool {
-	var rec ProcessRecord
-	return readProcessJSON(record, &rec) == nil && rec.Stopped && rec.Descendants == "none"
+	rec, err := readLaunch(record)
+	return err == nil && rec.Stopped && rec.Descendants == "none"
 }
 
-// lastWord is what the record's owner left when it ended; false when it left
-// nothing.
+// lastWord takes in what the record's owner said when it ended, on this ajx's
+// own line or in its folder; false when it said nothing.
 func (rec *ProcessRecord) lastWord() bool {
-	var ended struct {
-		Descendants, Token string
-		Left               []string
-		LeftAt             int64 `json:"left_at"`
+	var ended lastWord
+	if line := lineTo(*rec); line != nil {
+		select {
+		case <-line.gone:
+		case <-time.After(time.Second):
+		}
+		select {
+		case ended = <-line.last:
+		default:
+		}
 	}
-	if readProcessJSON(filepath.Join(filepath.Dir(rec.Socket), "ended.json"), &ended) != nil || ended.Token != rec.Token {
+	if ended.Token != rec.Token &&
+		(readProcessJSON(filepath.Join(filepath.Dir(rec.Socket), "ended.json"), &ended) != nil || ended.Token != rec.Token) {
 		return false
 	}
 	rec.Descendants, rec.Left, rec.LeftAt = "unproven", ended.Left, ended.LeftAt
@@ -659,4 +681,14 @@ func (rec *ProcessRecord) lastWord() bool {
 		rec.Descendants = "none"
 	}
 	return true
+}
+
+// active: a process of the owner's group can still act. No new process gets a
+// number that a living group has, so a stranger with the owner's pid (after a
+// restart of the machine or the container) shows that the whole group ended.
+func (rec *ProcessRecord) active() (bool, error) {
+	if now, _ := ProcessStart(rec.PID); rec.Started != "" && now != "" && now != rec.Started {
+		return false, nil
+	}
+	return ProcessGroupActive(rec.PID)
 }

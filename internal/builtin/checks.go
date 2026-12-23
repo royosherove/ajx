@@ -1,6 +1,10 @@
 package builtin
 
 import (
+	"bufio"
+	"bytes"
+	"context"
+	"crypto/tls"
 	"errors"
 	"fmt"
 	"io"
@@ -137,7 +141,9 @@ func ShellCheck(check M, ctx *plugin.Ctx) (M, error) {
 	}
 	if passed && search != nil {
 		var problem string
-		if passed, problem = search.found(util.S(res["stdout"])); !passed {
+		if passed, problem = search.found(util.S(res["stdout"])); !passed && res["docker_note"] != nil {
+			res["error"] = "expect_stdout was not found, but " + util.S(res["docker_note"])
+		} else if !passed {
 			detail += "; expect_stdout not found" + problem
 			if util.Truthy(res["output_held_open"]) {
 				detail += "; a background process still held the output 5 seconds after the command ended, " +
@@ -149,6 +155,23 @@ func ShellCheck(check M, ctx *plugin.Ctx) (M, error) {
 	out["passed"] = passed
 	out["detail"] = detail
 	return out, nil
+}
+
+// fileLimit is how much of a file, in bytes, contains is looked for in. The
+// Python CLI has the same limit; docs/ARCHITECTURE.md names it.
+var fileLimit = int64(1_000_000_000)
+
+// stoppable ends at a stop: a long file must not hold ajx.
+type stoppable struct {
+	ctx context.Context
+	r   io.Reader
+}
+
+func (s stoppable) Read(p []byte) (int, error) {
+	if s.ctx.Err() != nil {
+		return 0, io.EOF
+	}
+	return s.r.Read(p)
 }
 
 // FileExistsCheck: path = "<glob relative to workspace>"; min_count
@@ -175,12 +198,15 @@ func FileExistsCheck(check M, ctx *plugin.Ctx) (M, error) {
 		}
 		regex = re
 	}
-	var hits []string
+	var hits, long []string
 	if info, err := os.Lstat(workspace); err == nil && info.IsDir() {
 		if root, err := os.OpenRoot(workspace); err == nil {
 			for _, rel := range globRelative(workspace, pattern) {
-				if fileMatches(root, rel, regex) {
+				hit, cut := fileMatches(ctx, root, rel, regex)
+				if hit {
 					hits = append(hits, rel)
+				} else if cut {
+					long = append(long, rel)
 				}
 			}
 			root.Close()
@@ -190,50 +216,62 @@ func FileExistsCheck(check M, ctx *plugin.Ctx) (M, error) {
 	if len(shown) > 20 {
 		shown = shown[:20]
 	}
-	return M{"passed": len(hits) >= minCount, "detail": fmt.Sprintf("%d match(es): %s", len(hits), newScope().repr(anyList(shown))),
+	detail := fmt.Sprintf("%d match(es): %s", len(hits), newScope().repr(anyList(shown)))
+	if len(long) > 0 && len(hits) < minCount {
+		detail += fmt.Sprintf("; only the first %d MB were looked at of %s", fileLimit/1_000_000, newScope().repr(anyList(long[:min(len(long), 5)])))
+	}
+	return M{"passed": len(hits) >= minCount, "detail": detail,
 		"started_at": started, "stopped_at": util.Now()}, nil
 }
 
 // fileMatches opens rel beneath root refusing symlinks at every component and
-// anything but a regular file, then searches its text.
-func fileMatches(root *os.Root, rel string, regex *regexp.Regexp) bool {
+// anything but a regular file, then searches its text. cut: no match, and the
+// file is longer than what was looked at.
+func fileMatches(ctx *plugin.Ctx, root *os.Root, rel string, regex *regexp.Regexp) (hit, cut bool) {
 	parts := strings.Split(rel, "/")
 	if len(parts) == 0 {
-		return false
+		return false, false
 	}
 	for i := range parts {
 		if parts[i] == "" || parts[i] == "." || parts[i] == ".." {
-			return false
+			return false, false
 		}
 		info, err := root.Lstat(strings.Join(parts[:i+1], "/"))
 		if err != nil || info.Mode()&os.ModeSymlink != 0 {
-			return false
+			return false, false
 		}
 		if i < len(parts)-1 && !info.IsDir() {
-			return false
+			return false, false
 		}
 		if i == len(parts)-1 && !info.Mode().IsRegular() {
-			return false
+			return false, false
 		}
 	}
 	before, _ := root.Lstat(rel)
 	f, err := root.OpenFile(rel, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
 	if err != nil {
-		return false
+		return false, false
 	}
 	defer f.Close()
 	info, err := f.Stat()
 	if err != nil || !info.Mode().IsRegular() || before == nil || !os.SameFile(before, info) {
-		return false
+		return false, false
 	}
 	if regex == nil {
-		return true
+		return true, false
 	}
-	data, err := io.ReadAll(f)
-	if err != nil {
-		return false
+	text := &io.LimitedReader{R: stoppable{ctx.Context(), f}, N: fileLimit}
+	too, only := namesCR(regex)
+	if !only && matchText(regex, text) {
+		return true, false
 	}
-	return regex.MatchString(validUTF8(string(data)))
+	if too { // it may ask for the line ends themselves
+		if _, err := f.Seek(0, io.SeekStart); err == nil &&
+			regex.MatchReader(&outputRunes{r: bufio.NewReaderSize(io.LimitReader(stoppable{ctx.Context(), f}, fileLimit), 1<<16), begun: asksForMark(regex)}) {
+			return true, false
+		}
+	}
+	return false, info.Size() > fileLimit
 }
 
 // globRelative expands a pathlib-style glob beneath dir without following
@@ -411,8 +449,13 @@ func fnmatchRegexp(pat string) *regexp.Regexp {
 	return re
 }
 
+// bodyLimit is how much of an answer, in bytes, expect_body is looked for in.
+// The Python CLI has the same limit; docs/ARCHITECTURE.md names it.
+const bodyLimit = 10_000_000
+
 // HTTPCheck: url = "..."; expect_status (default 200); expect_body =
-// "<regex>" (optional). Explicit environments never use ambient proxies.
+// "<regex>" (optional), looked for in the answer whatever its status is.
+// Explicit environments never use ambient proxies.
 func HTTPCheck(check M, ctx *plugin.Ctx) (M, error) {
 	started := util.Now()
 	isolated := ctx.EnvironmentProfile != nil
@@ -427,10 +470,22 @@ func HTTPCheck(check M, ctx *plugin.Ctx) (M, error) {
 	if f, ok := util.Num(check["timeout"]); ok && f > 0 {
 		timeout = time.Duration(f * float64(time.Second))
 	}
-	client := &http.Client{Transport: transport, Timeout: timeout}
-	target := plugin.Resolve(check["url"])
+	client := &http.Client{Transport: transport, Timeout: timeout, CheckRedirect: func(req *http.Request, via []*http.Request) error {
+		if len(via) >= 10 {
+			return errors.New("stopped after 10 redirects")
+		}
+		req.Header.Del("Referer") // it repeats the whole url, a value in it too
+		// A redirect to the same scheme, host and port keeps the url's sign-in; another one does not get it.
+		if from := via[len(via)-1].URL; req.URL.User == nil && req.URL.Scheme == from.Scheme && req.URL.Host == from.Host {
+			req.URL.User = from.User
+		}
+		return nil
+	}}
+	written := util.S(check["url"])
+	NoteURL(written)
+	target := plugin.Resolve(written)
 	failed := func(err error) (M, error) {
-		return M{"passed": false, "detail": "request failed: " + pyErrorText(err),
+		return M{"passed": false, "detail": "request failed: " + whyFailed(written, err),
 			"proxy_policy": proxyPolicy, "started_at": started, "stopped_at": util.Now()}, nil
 	}
 	req, err := http.NewRequestWithContext(ctx.Context(), http.MethodGet, target, nil)
@@ -443,17 +498,39 @@ func HTTPCheck(check M, ctx *plugin.Ctx) (M, error) {
 	}
 	defer resp.Body.Close()
 	status := resp.StatusCode
-	body := ""
-	if status < 400 { // urllib raises HTTPError (no body kept) from 400 up
-		data, _ := io.ReadAll(io.LimitReader(resp.Body, 65536))
-		body = validUTF8(string(data))
+	pattern, most := util.Str(check["expect_body"]), int64(65536)
+	if pattern != "" {
+		most = bodyLimit + 1
 	}
-	passed := status == checkInt(check, "expect_status", 200)
-	if pattern := util.Str(check["expect_body"]); passed && pattern != "" {
+	body, broke := io.ReadAll(io.LimitReader(resp.Body, most))
+	head := body[:min(len(body), 65536)]
+	passed, detail := status == checkInt(check, "expect_status", 200), fmt.Sprintf("status=%d", status)
+	if passed && pattern != "" {
 		re, err := regexp.Compile(pattern)
-		passed = err == nil && re.MatchString(body)
+		if err != nil {
+			return nil, fmt.Errorf("expect_body is not a valid regular expression: %v", err)
+		}
+		text := body[:min(len(body), bodyLimit)]
+		found := func(text []byte) bool {
+			return re.MatchReader(&outputRunes{r: bufio.NewReader(stoppable{ctx.Context(), bytes.NewReader(text)}), begun: asksForMark(re)})
+		}
+		// As in Python, "$" also stands before a last line end: many servers send one.
+		passed = found(text) || bytes.HasSuffix(text, []byte("\n")) && found(text[:len(text)-1])
+		switch {
+		case passed:
+		case len(body) > bodyLimit:
+			detail += fmt.Sprintf("; expect_body not found in the first %d MB; the answer is longer, and the rest was not looked at", bodyLimit/1_000_000)
+		case os.IsTimeout(broke):
+			detail += "; expect_body not found; the answer broke off: timed out"
+		case broke != nil && len(plugin.EnvRefs(written)) > 0: // its text can name the host (whyFailed)
+			detail += "; expect_body not found; the answer broke off"
+		case broke != nil:
+			detail += "; expect_body not found; the answer broke off: " + broke.Error()
+		default:
+			detail += "; expect_body not found"
+		}
 	}
-	return M{"passed": passed, "detail": fmt.Sprintf("status=%d", status), "stdout": util.Clip(body, 2000),
+	return M{"passed": passed, "detail": detail, "stdout": util.Clip(util.HideCut(validUTF8(string(head))), 2000),
 		"proxy_policy": proxyPolicy, "started_at": started, "stopped_at": util.Now()}, nil
 }
 
@@ -523,6 +600,44 @@ func urllibProxy(req *http.Request) (*url.URL, error) {
 	}
 	return url.Parse(proxy)
 }
+
+// NoteURL notes the values that a url's ${VAR} references bring.
+func NoteURL(written string) {
+	for _, name := range plugin.EnvRefs(written) {
+		util.NoteURLSecret(name, os.Getenv(name))
+	}
+}
+
+// whyFailed says what went wrong. The error's own text can repeat any piece of
+// the url, cut at any place, so for a url with a variable it is not used.
+func whyFailed(written string, err error) string {
+	if len(plugin.EnvRefs(written)) == 0 {
+		return pyErrorText(err)
+	}
+	var failed *url.Error
+	var dns *net.DNSError
+	var tlsRecord tls.RecordHeaderError
+	var tlsCert *tls.CertificateVerificationError
+	why := "the connection failed"
+	switch {
+	case !errors.As(err, &failed) || failed.Op == "parse":
+		why = badURL
+	case failed.Timeout():
+		why = "timed out"
+	case errors.As(err, &dns):
+		why = "the host name was not found"
+	case errors.Is(err, syscall.ECONNREFUSED):
+		why = "connection refused"
+	case errors.As(err, &tlsRecord) || errors.As(err, &tlsCert):
+		why = "the TLS connection failed"
+	case strings.Contains(failed.Err.Error(), "unsupported protocol scheme"), strings.Contains(failed.Err.Error(), "no Host in request URL"):
+		why = badURL
+	}
+	return why + " (url as written: " + written + ")"
+}
+
+const badURL = "the url is not valid once its variables are filled in; percent-encode a value that holds a space, " +
+	"%, or one of / ? # @ : [ ]"
 
 // pyErrorText approximates "<ExceptionType>: <message>" of urllib failures.
 func pyErrorText(err error) string {

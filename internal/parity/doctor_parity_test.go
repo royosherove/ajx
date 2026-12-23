@@ -144,6 +144,8 @@ type doctorCase struct {
 
 var verdictRe = regexp.MustCompile(`(?m)^(READY|NOT FULLY CHECKED|NOT READY \(offline\)|NOT READY|CONFIG OK, SIGN-IN NOT CHECKED):`)
 
+var runnerRe = regexp.MustCompile(`(?m)^    runner=(wrapper|docker) .*\n`)
+
 func verdict(out string) string {
 	found := verdictRe.FindAllString(out, -1)
 	if len(found) != 1 {
@@ -170,6 +172,9 @@ func doctorCases() []doctorCase {
 	}
 	codex := with("codex", standInOK)
 	bedrock := []string{"CLAUDE_CODE_USE_BEDROCK=1"}
+	behind := func(prefix, cells string) string {
+		return "[runner]\ntype = \"wrapper\"\nprefix = " + prefix + "\n" + cells
+	}
 	setup := "[[setup]]\nrun = \"true\"\n"
 	hosted := "[[preflight]]\nname = \"access\"\nrun = \"pf-check\"\nlocation = \"host\"\n"
 	taskWho := "identity_cmd = \"task-who\"\n"
@@ -290,6 +295,27 @@ func doctorCases() []doctorCase {
 			says: "WARNING NOT CHECKED cc: task identity in the verify/teardown shell. It failed here (exit 3), but a run first does [[preflight]]"},
 		{check: "reporter identity", way: "setup may sign in", cells: reporterOnlyCells, task: setup, bins: with("model-who", standInSilent),
 			want: "NOT FULLY CHECKED", code: 4, says: "WARNING NOT CHECKED reporter: model sign-in. It failed here (exit 3), but a run first does [[setup]]"},
+		{check: "wrapper prefix", way: "a preflight that passes here says nothing about the worker behind ssh", cells: behind(`["ssh", "h"]`, reporterOnlyCells),
+			task: preflight, bins: ok, want: "NOT FULLY CHECKED", code: 4,
+			says: "WARNING NOT CHECKED plain: preflight account where the worker runs. It passed on this machine, and the worker runs elsewhere."},
+		{check: "wrapper prefix", way: "another user on this machine", cells: behind(`["sudo", "-u", "x"]`, reporterOnlyCells), task: preflight, bins: ok,
+			want: "NOT FULLY CHECKED", code: 4, says: "WARNING NOT CHECKED plain: preflight account where the worker runs."},
+		{check: "wrapper prefix", way: "a preflight that is about this machine", cells: behind(`["ssh", "h"]`, reporterOnlyCells), task: hosted, bins: ok,
+			want: "READY", says: "preflight access: ok\n"},
+		{check: "wrapper prefix", way: "a preflight fails here: the run would stop", cells: behind(`["ssh", "h"]`, reporterOnlyCells), task: preflight,
+			bins: with("pf-check", standInSilent), want: "NOT READY", code: 1, says: "preflight account: FAILED (exit 3)\n"},
+		{check: "wrapper prefix", way: "nice stays here", cells: behind(`["nice"]`, reporterOnlyCells), task: preflight, bins: ok, want: "READY",
+			says: "preflight account: ok\n"},
+		{check: "docker runner", way: "a preflight that passes here", cells: strings.Replace(reporterOnlyCells, "[adapters.plain]",
+			"[runner]\ntype = \"docker\"\nimage = \"i\"\n\n[adapters.plain]", 1), task: preflight, bins: ok, want: "NOT FULLY CHECKED", code: 4,
+			says: "WARNING NOT CHECKED plain: preflight account where the worker runs."},
+		{check: "wrapper prefix", way: "what does not get through", cells: behind(`["ssh", "h"]`, claudeCells), task: "[env]\nAWS_PROFILE = \"sandbox\"\n", bins: ok,
+			want: "NOT FULLY CHECKED", code: 4, says: "WARNING the worker does not get what ajx sets here: AWS_PROFILE ([env]), CLAUDE_CONFIG_DIR (config folder). ssh in"},
+		{check: "wrapper prefix", way: "signed out here says nothing about the worker", cells: behind(`["ssh", "h"]`, claudeCells),
+			bins: with("model-who", standInSilent), want: "NOT READY", code: 1,
+			says: "WARNING NOT CHECKED cc: model sign-in where the worker runs. It failed here (exit 3), but the worker uses the sign-in of its own side."},
+		{check: "wrapper prefix", way: "a program ajx does not know", cells: behind(`["my-box"]`, reporterOnlyCells), bins: ok, want: "READY",
+			says: "WARNING cell plain: ajx cannot tell whether runner.prefix (my-box ...) keeps the worker's arguments apart."},
 		{check: "profile", way: "sign-in would fail, --offline", cells: profileCells, task: taskWho + preflight, bins: with("model-who", standInSilent),
 			offline: true, want: "CONFIG OK, SIGN-IN NOT CHECKED", says: "SKIPPED (--offline) boxed: model identity\n"},
 	}
@@ -361,6 +387,7 @@ func runDoctorCase(c doctorCase, which, dir string) (result, error) {
 	if i := strings.Index(text, "\n"); i >= 0 {
 		text = text[i+1:]
 	}
+	text = runnerRe.ReplaceAllString(text, "    runner=$1\n") // the two print its keys in another order
 	return result{code, strings.ReplaceAll(text, dir, "<dir>"), errb.String()}, nil
 }
 

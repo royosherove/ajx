@@ -63,7 +63,7 @@ auth = "test"
 run = 'printf ready > "$HOME/installed-tool"'
 
 [[teardown]]
-run = 'touch "$HOME/teardown-ran"'
+run = 'touch "$HOME/teardown-ran" teardown-ran'
 
 [[cells]]
 id = "local"
@@ -102,7 +102,7 @@ auth = "test"
         for stage in ("teardown", "release", "archive"):
             self.assertTrue(attempt.done(stage), attempt.state)
         self.assertTrue(attempt.state["environment_cleanup"]["confirmed"])
-        self.assertTrue((attempt.run_dir / "agent-home" / "teardown-ran").exists())
+        self.assertTrue((attempt.run_dir / "workspace" / "teardown-ran").exists())
         self.assertEqual((attempt.run_dir / "workspace" / "executions.txt").read_text(), "one execution")
         self.assertFalse((attempt.run_dir / "harness-config" / "auth.json").exists())
         self.assertTrue(self.credential.exists())

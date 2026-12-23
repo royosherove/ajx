@@ -104,7 +104,7 @@ func probeCommand(ctx context.Context, argv []string, timeout time.Duration, env
 	if len(bytes.TrimSpace(text)) == 0 {
 		text = stderr.data
 	}
-	p.Output = strings.TrimSpace(string(bytes.ToValidUTF8(text, []byte("�"))))
+	p.Output = strings.TrimSpace(util.HideTail(string(bytes.ToValidUTF8(text, []byte("�"))), 8000))
 	return p
 }
 
@@ -134,7 +134,7 @@ func ProbeAuthIdentity(a Auth, env map[string]string) CommandProbe {
 		p.Output = Excerpt(p.Output, 400)
 		return p
 	}
-	return CommandProbe{Output: text}
+	return CommandProbe{Output: util.Hide(text)}
 }
 
 // AsksIdentity reports whether Identity(env) would run an identity command,

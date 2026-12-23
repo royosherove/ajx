@@ -19,11 +19,14 @@ func relativeOf(int) (relative, bool)               { return relative{}, false }
 
 func groupMembers(int) (int, bool) { return 0, false }
 func programName(int) string       { return "" }
+func processEnded(int) bool        { return false }
+
+func ProcessStart(int) (string, time.Time) { return "", time.Time{} }
 
 // No pidfd here, and a child outside the command's session is only named.
 func nowOf(int) (string, int)               { return "", 0 }
 func parentOf(int) int                      { return 0 }
-func processEnded(pid int) bool             { return sessionOf(pid) == 0 } // of one not collected too
+func processOver(pid int) bool              { return sessionOf(pid) == 0 } // of one not collected too
 func holdProcess(int) int                   { return -1 }
 func pidfdSignal(int, syscall.Signal) error { return syscall.ENOSYS }
 

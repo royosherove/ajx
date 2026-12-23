@@ -422,3 +422,43 @@ func TestIdenticalArtifactPathsAreRejectedBeforeWork(t *testing.T) {
 		t.Fatalf("conflicting artifact was created: %v", err)
 	}
 }
+
+// A link to the output folder is changed during an evaluation: a second one is
+// refused, and the first writes on where it began, never into the other folder.
+func TestAChangedOutputLinkLeadsNoEvaluationElsewhere(t *testing.T) {
+	for _, configured := range []bool{false, true} {
+		trial := writeTrial(t, 1, oneCheck)
+		dir := filepath.Dir(trial)
+		link := filepath.Join(dir, "ajx-reports")
+		for _, name := range []string{"real", "other"} {
+			if err := os.Mkdir(filepath.Join(dir, name), 0o755); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := os.Symlink("real", link); err != nil {
+			t.Fatal(err)
+		}
+		output := ""
+		if !configured {
+			output = filepath.Join(link, "out")
+		}
+		record := fakeRun(map[string]attempt{"a-r1": {outcome: "succeeded", teardown: "ok"}}, nil)
+		s := New(Options{Trial: trial, Output: output}, hooks(0, func(ctx context.Context, sp util.M, o runner.MatrixOpts, lock *runner.MatrixLock) (util.M, error) {
+			_ = os.Remove(link)
+			if err := os.Symlink("other", link); err != nil {
+				t.Fatal(err)
+			}
+			if code := New(Options{Trial: trial, Output: output}, mustNotRun(t)).Run(ctx); code != ExitLocked {
+				t.Errorf("configured %v: a second evaluation: exit %d", configured, code)
+			}
+			return record(ctx, sp, o, lock)
+		}))
+		code := s.Run(context.Background())
+		if entries, _ := os.ReadDir(filepath.Join(dir, "other")); len(entries) != 0 {
+			t.Errorf("configured %v: exit %d; written into the other folder: %v", configured, code, entries)
+		}
+		if result, _ := s.Paths(); !strings.Contains(result, string(filepath.Separator)+"real"+string(filepath.Separator)) {
+			t.Errorf("configured %v: exit %d; the result is in %q", configured, code, result)
+		}
+	}
+}

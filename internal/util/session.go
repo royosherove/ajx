@@ -52,7 +52,7 @@ func sessionOf(pid int) int {
 
 // Runs reports whether it is still there.
 func (s Stray) Runs() bool {
-	if !PidAlive(s.PID) || processEnded(s.PID) {
+	if !PidAlive(s.PID) || processOver(s.PID) {
 		return false
 	}
 	r, ok := relativeOf(s.PID)
@@ -198,7 +198,7 @@ func EndSession(session int) (left []Stray) {
 	killpg(session, syscall.SIGKILL)
 	for end := time.Now().Add(2 * time.Second); len(members) > 0; time.Sleep(5 * time.Millisecond) {
 		for pid, m := range members {
-			if m.send(0) != nil || processEnded(pid) {
+			if m.send(0) != nil || processOver(pid) {
 				m.release()
 				delete(members, pid)
 			} else if time.Now().After(end) {

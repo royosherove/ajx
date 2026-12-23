@@ -30,7 +30,9 @@ d="$FAKE_DOCKER"
 printf '%s\n' "$*" >> "$d/calls"
 down() { echo "Cannot connect to the Docker daemon at unix:///var/run/docker.sock." >&2; exit 1; }
 case "$1" in
-image) exit 0 ;;
+image)
+  [ -e "$d/image-fails" ] && down
+  cat "$d/image" 2>/dev/null || echo sha256:one ;;
 create)
   [ -e "$d/create-fails" ] && { echo "Error response from daemon: Conflict. The container name is already in use." >&2; exit 125; }
   id=$(printf '%064x' $$)
@@ -39,15 +41,27 @@ create)
     [ -n "$seen" ] && printf '%s\n' "$a" >> "$d/$id.argv"
     [ "$a" = "img:1" ] && seen=1
   done
+  echo '{"Status":"created","StartedAt":"0001-01-01T00:00:00Z"}' > "$d/$id.state"
   : > "$d/$id.alive"; echo "$id" ;;
 start)
   id=$4; set --
   while IFS= read -r line; do set -- "$@" "$line"; done < "$d/$id.argv"
-  "$@"; code=$?
-  rm -f "$d/$id.alive"; exit $code ;;
+  [ -e "$d/no-program" ] && { echo "Error response from daemon: exec: no such program in the image" >&2; exit 127; }
+  echo '{"Status":"running","Running":true,"StartedAt":"2026-01-01T00:00:00Z"}' > "$d/$id.state"
+  ran() { "$@"; echo "{\"Status\":\"exited\",\"ExitCode\":$?,\"StartedAt\":\"2026-01-01T00:00:00Z\"}" > "$d/$id.new"; mv "$d/$id.new" "$d/$id.state"; }
+  if [ -e "$d/cut" ]; then # the connection is lost, the container goes on
+    # exec: a dash that runs a function with its output elsewhere keeps the old output open, so the client would not end.
+    # The worker ends once ajx has asked for its state three times, however slow the machine is.
+    ( exec > /dev/null 2>&1
+      n=0; while [ $n -lt 600 ] && [ "$(grep -c 'json .State' "$d/calls")" -lt 3 ]; do n=$((n+1)); sleep 0.05; done
+      ran "$@" ) &
+    echo "error waiting for container: unexpected EOF" >&2; exit 0
+  fi
+  ran "$@"; exit "$(sed 's/.*ExitCode":\([0-9]*\).*/\1/' "$d/$id.state")" ;;
 container)
   [ -e "$d/down" ] && down
-  [ -e "$d/$5.alive" ] && { echo "$5"; exit 0; }
+  [ -e "$d/lost" ] && [ "$4" != "{{.Id}}" ] && down
+  [ -e "$d/$5.alive" ] && { [ "$4" = "{{.Id}}" ] && echo "$5" || cat "$d/$5.state"; exit 0; }
   echo "Error response from daemon: No such container: $5" >&2; exit 1 ;;
 rm)
   [ -e "$d/down" ] && down
@@ -107,6 +121,54 @@ class StandInDockerCase(unittest.TestCase):
         return (self.docker / "calls").read_text()
 
 
+class DockerRunnerImageTest(StandInDockerCase):
+    """An attempt is the answer about the image its worker ran in, not about what the tag leads to later."""
+
+    def said(self, extra="", stages=("verify",)):
+        lines, trial = [], self.root / "trial"   # the stand-in's own files are not beside it
+        trial.mkdir(exist_ok=True)
+        spec = specmod.load(write_trial(trial, ["sh", "-c", "echo fake-run"], extra=extra))
+        runner.run_matrix(spec, stages=stages, log=lines.append, synthesize=False)
+        self.spec = spec
+        return [line for line in lines if "cannot tell" in line]
+
+    def test_a_rebuilt_image_is_another_one(self):
+        self.assertEqual(self.said(stages=["prepare", "execute", "teardown"]), [])
+        run = Path(self.spec["trial"]["output_dir"]) / "runs" / "c-r1"
+        self.assertEqual(json.loads((run / "runner.image.json").read_text()), {"image": "img:1", "id": "sha256:one"})
+        self.assertIn("img:1 (sha256:one)", runner.image_line(self.spec))
+        self.assertEqual(self.said(), [])
+        (self.docker / "image").write_text("sha256:two\n")
+        for extra in ("", "repetitions = 2"):
+            with self.assertRaisesRegex(specmod.SpecError, "c-r1: img:1 sha256:one -> sha256:two"):
+                self.said(extra)
+        (self.docker / "image").unlink()
+        (self.docker / "image-fails").touch()   # not asked is not another
+        said = self.said()
+        self.assertEqual(len(said), 1, said)
+        self.assertIn("docker does not name it now: Cannot connect to the Docker daemon", said[0])
+        other = run.parent / "c-r2"   # the setup of each attempt built its own image under the name
+        shutil.copytree(run, other)
+        state = json.loads((other / "state.json").read_text())
+        (other / "state.json").write_text(json.dumps({**state, "place": "here"}))   # it stands for one made here
+        (other / "runner.image.json").write_text('{"image": "img:1", "id": "sha256:two"}')
+        (self.docker / "image").write_text("sha256:two\n")
+        (self.docker / "image-fails").unlink()
+        said = self.said("repetitions = 2")
+        self.assertEqual(len(said), 1, said)
+        self.assertIn("attempts in this folder ran in both", said[0])
+        shutil.rmtree(other)
+        (self.docker / "image").unlink()
+        (self.docker / "image-fails").touch()
+        (self.docker / "image-fails").unlink()
+        (run / "runner.image.json").unlink()   # an older ajx
+        (self.docker / "image").write_text("sha256:two\n")
+        said = self.said()
+        self.assertEqual(len(said), 1, said)
+        self.assertIn("its id was not recorded", said[0])
+        self.assertEqual(runner.image_line(self.spec), "")
+
+
 class DockerRunnerStopTest(StandInDockerCase):
     def test_a_run_that_ends_by_itself_leaves_no_container(self):
         run = self.make_run(["sh", "-c", "echo fake-run"])
@@ -115,10 +177,10 @@ class DockerRunnerStopTest(StandInDockerCase):
         self.assertEqual(state["execute"]["stop_reason"], "exit")
         self.assertIn("fake-run", (run.run_dir / "execute.raw.jsonl").read_text())
         calls = self.calls()
-        self.assertIn("create --rm -i ", calls)
+        self.assertIn("create -i ", calls)
         self.assertIn(" --name mine img:1 sh -c ", calls)  # the trial's own options reach docker create
         self.assertIn("start -a -i ", calls)
-        self.assertNotIn("\nrm ", calls)
+        self.assertEqual(calls.count("\nrm "), 1)  # once ajx knows how it ended
         self.assertEqual(self.alive(), [])
         self.assertFalse((run.run_dir / "runner.container.json").exists())
 
@@ -218,7 +280,7 @@ class DockerRunnerCancelTest(StandInDockerCase):
 class DockerPullCancelTest(StandInDockerCase):
     def test_a_cancel_ends_the_pull_of_every_parallel_run(self):
         stand_in = self.docker / "docker"
-        stand_in.write_text(STAND_IN.replace("image) exit 0 ;;", "image) exit 1 ;;\npull) echo $$ >> \"$d/pulls\"; exec sleep 50 ;;"))
+        stand_in.write_text(STAND_IN.replace("\nimage)\n", "\nimage) exit 1 ;;\npull) echo $$ >> \"$d/pulls\"; exec sleep 50 ;;\nimages-there)\n"))
         trial = write_trial(self.root, ["true"], extra="parallel = 2\nrepetitions = 2")
         pulls = self.docker / "pulls"
         began = time.monotonic()

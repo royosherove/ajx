@@ -44,7 +44,8 @@ Exit code 4 (`NOT FULLY CHECKED`) means that no check failed and that one is lef
 which `doctor` cannot make, for example a sign-in inside a container: read its
 `WARNING NOT CHECKED` lines. In the `set -e` script above it ends the job; accept
 it on purpose with `ajx doctor ... || [ $? -eq 4 ]`. `ajx ci` goes on by itself and
-records the warning `doctor_unchecked`.
+records the warning `doctor_unchecked`. A check that throws away the error output of a command
+that signs in gets the warning `check_errors_hidden`.
 
 For [environment profiles](environments.md#what-doctor-checks), `doctor` checks
 prerequisites and what can be asked on this machine; `prepare` checks the actual
@@ -64,7 +65,8 @@ one as `asks.earlier.md`, and standard error says so. So is a page of an older A
 when the new one differs. `ajx doctor` says this before a start, for the trial's own output
 folder; `ajx ci` checks its `--output` and its result files itself.
 Reusing a directory resumes its saved attempt and does not rerun completed work.
-Keep the complete output directory as a CI artifact even when execution fails;
+Keep the complete output directory as a CI artifact even when execution fails (it holds no file that git
+ignores, but all that the agent printed);
 it contains the matrix, per-run reports, traces and cleanup results. If a task
 requires unavailable human input, retain the blocked outcome and describe the
 interaction as a gate in its report.
