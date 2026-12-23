@@ -432,7 +432,6 @@ func (r *Run) Go(ctx context.Context, stages []string, keepWorkspace bool) (stat
 			r.Log(fmt.Sprintf("[%s] skip %s: prerequisites %s not reached", r.RunID, stage, pyTuple(Prereqs[stage])))
 			continue
 		}
-		again := stage == "verify" && r.Status(stage) == "error"
 		var err error
 		if r.interrupted() {
 			// The interruption landed between stages: Python marks the next stage interrupted.
@@ -440,10 +439,12 @@ func (r *Run) Go(ctx context.Context, stages []string, keepWorkspace bool) (stat
 		} else if err = r.begin(stage); err == nil {
 			err = r.callStage(stage)
 			if err == nil && !r.interrupted() {
-				if again { // the digest and the pages say that there is no verdict
+				if stage == "verify" && r.State["no_verdict"] == true { // so say the digest and the pages: make them again
+					delete(r.State, "no_verdict")
 					for _, s := range []string{"normalize", "measure", "render"} {
-						if util.Contains(wanted, s) {
+						if r.stages()[s] != nil {
 							delete(r.stages(), s)
+							wanted = append(wanted, s)
 						}
 					}
 				}
@@ -455,6 +456,9 @@ func (r *Run) Go(ctx context.Context, stages []string, keepWorkspace bool) (stat
 		}
 		if util.Interrupted(err) || r.interrupted() {
 			return r.State, r.handleInterrupt(stage, keepWorkspace)
+		}
+		if stage == "verify" {
+			r.State["no_verdict"] = true
 		}
 		_ = r.mark(stage, "error", M{"error": pyErrString(err), "trace": traceText(err)})
 		r.Log(fmt.Sprintf("[%s] %s failed: %s", r.RunID, stage, pyMessage(err)))

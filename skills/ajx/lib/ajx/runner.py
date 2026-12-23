@@ -1906,7 +1906,7 @@ class Run:
                 self.log(f"[{self.run_id}] skip {stage}: prerequisites {PREREQS.get(stage)} not reached")
                 continue
             self._gate.open = True  # no stop is being answered here
-            unstopped, again = None, stage == "verify" and self.status(stage) == "error"
+            unstopped = None
             try:
                 # Inside the try: an interruption while marking still takes the handled cleanup below.
                 if stage not in CLEANUP_STAGES:
@@ -1927,11 +1927,14 @@ class Run:
                         except ProcessRecoveryError as problem:
                             unstopped = problem
                     raise
-                for late in ("normalize", "measure", "render") if again else ():
-                    if late in wanted:  # the digest and the pages say that there is no verdict
-                        self.state["stages"].pop(late, None)
+                if stage == "verify" and self.state.pop("no_verdict", None):  # so say the digest and the pages
+                    for late in ("normalize", "measure", "render"):
+                        if self.state["stages"].pop(late, None):
+                            wanted.append(late)
                 self.mark(stage, "done")
             except Exception as exc:  # noqa: BLE001
+                if stage == "verify":
+                    self.state["no_verdict"] = True
                 self._mark_anyway(stage, "error", error=f"{type(exc).__name__}: {exc}", trace=traceback.format_exc()[-3000:])
                 self.log(f"[{self.run_id}] {stage} failed: {exc}")
                 if unstopped:
