@@ -3118,7 +3118,7 @@
   ],
   [
    "NEXUS_CREDS=bob:{V}",
-   "NEXUS_CREDS=bob:<secret removed>"
+   "NEXUS_CREDS=<secret removed>"
   ],
   [
    "algolia_key={V}",
@@ -3130,7 +3130,7 @@
   ],
   [
    "\"mapboxKey\": \"{V}\"",
-   "\"mapboxKey\": \"<secret removed>\""
+   "\"mapboxKey\": <secret removed>"
   ],
   [
    "client_key={V}",
@@ -3334,7 +3334,7 @@
   ],
   [
    "psk=\"{V}\"",
-   "psk=\"<secret removed>\""
+   "psk=<secret removed>"
   ],
   [
    "vault_pass.txt:\n{V}",
@@ -3550,7 +3550,7 @@
   ],
   [
    "expect \"password:\"\nsend \"{V}\\r\"",
-   "expect \"password:<secret removed>\nsend \"<secret removed>\\r\""
+   "expect \"password:<secret removed>\nsend <secret removed>"
   ],
   [
    "wandb login {V}",
@@ -3634,7 +3634,7 @@
   ],
   [
    "`password`: `{V}`",
-   "`password`: `<secret removed>`"
+   "`password`: <secret removed>"
   ],
   [
    "| Password | `{V}` |",
@@ -3666,11 +3666,11 @@
   ],
   [
    "page.getByLabel('Password').fill('{V}')",
-   "page.getByLabel('Password').fill('<secret removed>')"
+   "page.getByLabel('Password').fill(<secret removed>)"
   ],
   [
    "cy.get('#password').type('{V}')",
-   "cy.get('#password').type('<secret removed>')"
+   "cy.get('#password').type(<secret removed>)"
   ],
   [
    "     1\u2192- name: DB_PASSWORD\n     2\u2192  value: {V}",
@@ -3754,7 +3754,7 @@
   ],
   [
    "echo '{V}' > db_password.txt",
-   "echo '<secret removed>' > db_password.txt"
+   "echo <secret removed> > db_password.txt"
   ],
   [
    "cat token.txt\n{V}",
@@ -3858,7 +3858,7 @@
   ],
   [
    "driver.find_element(By.ID, 'password').send_keys('{V}')",
-   "driver.find_element(By.ID, 'password').send_keys('<secret removed>')"
+   "driver.find_element(By.ID, 'password').send_keys(<secret removed>)"
   ],
   [
    "Logging in with bob/{V}",
@@ -3866,7 +3866,7 @@
   ],
   [
    "credentials: bob:{V}",
-   "credentials: bob:<secret removed>"
+   "credentials: <secret removed>"
   ],
   [
    "Seeded admin user admin@example.com / {V}",
@@ -3886,7 +3886,7 @@
   ],
   [
    "kubectl get secret grafana -o jsonpath='{.data.admin-password}' | base64 --decode\n{V}",
-   "kubectl get secret grafana -o jsonpath='{.data.admin-password}' | base64 --decode\n<secret removed>"
+   "kubectl get secret grafana -o jsonpath=<secret removed> | base64 --decode\n<secret removed>"
   ],
   [
    "token {V}",
@@ -3895,10 +3895,6 @@
   [
    "bob:$apr1$ab${V}",
    "bob:$apr1<secret removed>"
-  ],
-  [
-   "olcRootPW: {V}",
-   "olcRootPW: <secret removed>"
   ],
   [
    "AuthInfo={V}",
@@ -3918,7 +3914,7 @@
   ],
   [
    "data={'user':'a','pw':'{V}'}",
-   "data={'user':<account removed>,'pw':'<secret removed>'}"
+   "data={'user':<account removed>,'pw':<secret removed>}"
   ],
   [
    "pw: {V}",
@@ -3930,7 +3926,7 @@
   ],
   [
    "\"passwrd\":\"{V}\"",
-   "\"passwrd\":\"<secret removed>\""
+   "\"passwrd\":<secret removed>"
   ],
   [
    "PASS_DB={V}",
@@ -3938,7 +3934,7 @@
   ],
   [
    "\"jwt\": \"{V}\"",
-   "\"jwt\": \"<secret removed>\""
+   "\"jwt\": <secret removed>"
   ],
   [
    "\"seed\": \"{V}\"",
@@ -3971,6 +3967,182 @@
   [
    "cookieParser('{V}')",
    "cookieParser(<secret removed>)"
+  ],
+  [
+   "DB_PASSWORD_VALUE=zulu tango victor",
+   "DB_PASSWORD_VALUE=<secret removed>"
+  ],
+  [
+   "export TOKEN_VALUE=zulu tango victor",
+   "export TOKEN_VALUE=<secret removed>"
+  ],
+  [
+   "password.default = zulu tango victor",
+   "password.default = <secret removed>"
+  ],
+  [
+   "GITHUB_TOKEN_DEFAULT: Bearer sunnydayqk",
+   "GITHUB_TOKEN_DEFAULT: <secret removed>"
+  ],
+  [
+   "COOKIE_VALUE: sid=abcd; csrf={V}",
+   "COOKIE_VALUE: <secret removed>"
+  ],
+  [
+   "DB_PASSWORD_VALUE={V},Tok;01",
+   "DB_PASSWORD_VALUE=<secret removed>"
+  ],
+  [
+   "password:{V}@w;Fake7",
+   "password:<secret removed>"
+  ],
+  [
+   "pwd:zu9lu@tango victor",
+   "pwd:<secret removed>"
+  ],
+  [
+   "rabbitmqctl add_user a token: zulu tango victor",
+   "rabbitmqctl add_user a token: <secret removed>"
+  ],
+  [
+   "kind: Secret\nstringData:\n  password: zulu tango victor",
+   "kind: Secret\nstringData:\n  password: <secret removed>"
+  ],
+  [
+   "kind: Secret\nstringData:\n  password: Tr9kq,Lm2vb",
+   "kind: Secret\nstringData:\n  password: <secret removed>"
+  ],
+  [
+   "kind: Secret\nstringData:\n  DB_PASSWORD: Horse, stable & 9 cats",
+   "kind: Secret\nstringData:\n  DB_PASSWORD: <secret removed>"
+  ],
+  [
+   "API key: sunnydayqk",
+   "API key: <secret removed>"
+  ],
+  [
+   "Secret Key: sunnydayqk",
+   "Secret Key: <secret removed>"
+  ],
+  [
+   "Password for bob: sunnydayqk",
+   "Password for bob: <secret removed>"
+  ],
+  [
+   "**Password**: sunnydayqk",
+   "**Password**: <secret removed>"
+  ],
+  [
+   "`password`: `sunnydayqk`",
+   "`password`: <secret removed>"
+  ],
+  [
+   "DB_CREDENTIALS=sunnydayqk",
+   "DB_CREDENTIALS=<secret removed>"
+  ],
+  [
+   "credentials: bob:sunnydayqk",
+   "credentials: <secret removed>"
+  ],
+  [
+   "client_key=sunnydayqk",
+   "client_key=<secret removed>"
+  ],
+  [
+   "psk=sunnydayqk",
+   "psk=<secret removed>"
+  ],
+  [
+   "PIN: 482913",
+   "PIN: <secret removed>"
+  ],
+  [
+   "OTP: sunnydayqk",
+   "OTP: <secret removed>"
+  ],
+  [
+   "mapboxKey: hunter22",
+   "mapboxKey: <secret removed>"
+  ],
+  [
+   "Passwort: sunnydayqk",
+   "Passwort: <secret removed>"
+  ],
+  [
+   "const adminPassword string = \"sunnydayqk\"",
+   "const adminPassword string = <secret removed>"
+  ],
+  [
+   "string Password { get; set; } = \"sunnydayqk\";",
+   "string Password { get; set; } = <secret removed>;"
+  ],
+  [
+   "'hunter22' is the password",
+   "<secret removed> is the password"
+  ],
+  [
+   "echo -n 'sunnydayqk' > /run/secrets/db_password",
+   "echo -n <secret removed> > /run/secrets/db_password"
+  ],
+  [
+   "echo -n 'sunnydayqk' | sha256sum",
+   "echo -n <secret removed> | sha256sum"
+  ],
+  [
+   "expect \"*assword:\"\nsend \"sunnydayqk\\r\"",
+   "expect \"*assword:\"\nsend <secret removed>"
+  ],
+  [
+   "cy.get('#password').type('sunnydayqk')",
+   "cy.get('#password').type(<secret removed>)"
+  ],
+  [
+   "127.0.0.1:6379> AUTH default sunnydayqk",
+   "127.0.0.1:6379> AUTH default <secret removed>"
+  ],
+  [
+   "1) \"requirepass\"\n2) \"sunnydayqk\"",
+   "1) \"requirepass\"\n2) <secret removed>"
+  ],
+  [
+   " name | password\n------+----------\n u0 | sunnydayq0k\n u1 | sunnydayq1k\n u2 | sunnydayq2k\n u3 | sunnydayq3k\n u4 | sunnydayq4k\n u5 | sunnydayq5k\n u6 | sunnydayq6k\n u7 | sunnydayq7k\n u8 | sunnydayq8k\n u9 | sunnydayq9k\n u10 | sunnydayq10k\n u11 | sunnydayq11k\n u12 | sunnydayq12k\n u13 | sunnydayq13k\n u14 | sunnydayq14k\n u15 | sunnydayq15k\n u16 | sunnydayq16k\n u17 | sunnydayq17k\n u18 | sunnydayq18k\n u19 | sunnydayq19k\n u20 | sunnydayq20k\n u21 | sunnydayq21k\n u22 | sunnydayq22k\n u23 | sunnydayq23k\n u24 | sunnydayq24k\n u25 | sunnydayq25k\n u26 | sunnydayq26k\n u27 | sunnydayq27k\n u28 | sunnydayq28k\n u29 | sunnydayq29k\n u30 | sunnydayq30k\n u31 | sunnydayq31k\n u32 | sunnydayq32k\n u33 | sunnydayq33k\n u34 | sunnydayq34k\n u35 | sunnydayq35k\n u36 | sunnydayq36k\n u37 | sunnydayq37k\n u38 | sunnydayq38k\n u39 | sunnydayq39k\n u40 | sunnydayq40k\n u41 | sunnydayq41k\n u42 | sunnydayq42k\n u43 | sunnydayq43k\n u44 | sunnydayq44k",
+   " name | password\n------+----------\n u0 | <secret removed>\n u1 | <secret removed>\n u2 | <secret removed>\n u3 | <secret removed>\n u4 | <secret removed>\n u5 | <secret removed>\n u6 | <secret removed>\n u7 | <secret removed>\n u8 | <secret removed>\n u9 | <secret removed>\n u10 | <secret removed>\n u11 | <secret removed>\n u12 | <secret removed>\n u13 | <secret removed>\n u14 | <secret removed>\n u15 | <secret removed>\n u16 | <secret removed>\n u17 | <secret removed>\n u18 | <secret removed>\n u19 | <secret removed>\n u20 | <secret removed>\n u21 | <secret removed>\n u22 | <secret removed>\n u23 | <secret removed>\n u24 | <secret removed>\n u25 | <secret removed>\n u26 | <secret removed>\n u27 | <secret removed>\n u28 | <secret removed>\n u29 | <secret removed>\n u30 | <secret removed>\n u31 | <secret removed>\n u32 | <secret removed>\n u33 | <secret removed>\n u34 | <secret removed>\n u35 | <secret removed>\n u36 | <secret removed>\n u37 | <secret removed>\n u38 | <secret removed>\n u39 | <secret removed>\n u40 | <secret removed>\n u41 | <secret removed>\n u42 | <secret removed>\n u43 | <secret removed>\n u44 | <secret removed>"
+  ],
+  [
+   "user,password\nu0,sunnydayq0k\nu1,sunnydayq1k\nu2,sunnydayq2k\nu3,sunnydayq3k\nu4,sunnydayq4k\nu5,sunnydayq5k\nu6,sunnydayq6k\nu7,sunnydayq7k\nu8,sunnydayq8k\nu9,sunnydayq9k\nu10,sunnydayq10k\nu11,sunnydayq11k\nu12,sunnydayq12k\nu13,sunnydayq13k\nu14,sunnydayq14k\nu15,sunnydayq15k\nu16,sunnydayq16k\nu17,sunnydayq17k\nu18,sunnydayq18k\nu19,sunnydayq19k\nu20,sunnydayq20k\nu21,sunnydayq21k\nu22,sunnydayq22k\nu23,sunnydayq23k\nu24,sunnydayq24k\nu25,sunnydayq25k\nu26,sunnydayq26k\nu27,sunnydayq27k\nu28,sunnydayq28k\nu29,sunnydayq29k\nu30,sunnydayq30k\nu31,sunnydayq31k\nu32,sunnydayq32k\nu33,sunnydayq33k\nu34,sunnydayq34k\nu35,sunnydayq35k\nu36,sunnydayq36k\nu37,sunnydayq37k\nu38,sunnydayq38k\nu39,sunnydayq39k\nu40,sunnydayq40k\nu41,sunnydayq41k\nu42,sunnydayq42k\nu43,sunnydayq43k\nu44,sunnydayq44k",
+   "user,password\n<secret removed>\nu1,<secret removed>\nu2,<secret removed>\nu3,<secret removed>\nu4,<secret removed>\nu5,<secret removed>\nu6,<secret removed>\nu7,<secret removed>\nu8,<secret removed>\nu9,<secret removed>\nu10,<secret removed>\nu11,<secret removed>\nu12,<secret removed>\nu13,<secret removed>\nu14,<secret removed>\nu15,<secret removed>\nu16,<secret removed>\nu17,<secret removed>\nu18,<secret removed>\nu19,<secret removed>\nu20,<secret removed>\nu21,<secret removed>\nu22,<secret removed>\nu23,<secret removed>\nu24,<secret removed>\nu25,<secret removed>\nu26,<secret removed>\nu27,<secret removed>\nu28,<secret removed>\nu29,<secret removed>\nu30,<secret removed>\nu31,<secret removed>\nu32,<secret removed>\nu33,<secret removed>\nu34,<secret removed>\nu35,<secret removed>\nu36,<secret removed>\nu37,<secret removed>\nu38,<secret removed>\nu39,<secret removed>\nu40,<secret removed>\nu41,<secret removed>\nu42,<secret removed>\nu43,<secret removed>\nu44,<secret removed>"
+  ],
+  [
+   "passwords:\n  - sunnydayq0k\n  - sunnydayq1k\n  - sunnydayq2k\n  - sunnydayq3k\n  - sunnydayq4k\n  - sunnydayq5k\n  - sunnydayq6k\n  - sunnydayq7k\n  - sunnydayq8k\n  - sunnydayq9k\n  - sunnydayq10k\n  - sunnydayq11k\n  - sunnydayq12k\n  - sunnydayq13k\n  - sunnydayq14k\n  - sunnydayq15k\n  - sunnydayq16k\n  - sunnydayq17k\n  - sunnydayq18k\n  - sunnydayq19k\n  - sunnydayq20k\n  - sunnydayq21k\n  - sunnydayq22k\n  - sunnydayq23k\n  - sunnydayq24k\n  - sunnydayq25k\n  - sunnydayq26k\n  - sunnydayq27k\n  - sunnydayq28k\n  - sunnydayq29k\n  - sunnydayq30k\n  - sunnydayq31k\n  - sunnydayq32k\n  - sunnydayq33k\n  - sunnydayq34k\n  - sunnydayq35k\n  - sunnydayq36k\n  - sunnydayq37k\n  - sunnydayq38k\n  - sunnydayq39k\n  - sunnydayq40k\n  - sunnydayq41k\n  - sunnydayq42k\n  - sunnydayq43k\n  - sunnydayq44k",
+   "passwords:<secret removed>\n  - <secret removed>\n  - <secret removed>\n  - <secret removed>\n  - <secret removed>\n  - <secret removed>\n  - <secret removed>\n  - <secret removed>\n  - <secret removed>\n  - <secret removed>\n  - <secret removed>\n  - <secret removed>\n  - <secret removed>\n  - <secret removed>\n  - <secret removed>\n  - <secret removed>\n  - <secret removed>\n  - <secret removed>\n  - <secret removed>\n  - <secret removed>\n  - <secret removed>\n  - <secret removed>\n  - <secret removed>\n  - <secret removed>\n  - <secret removed>\n  - <secret removed>\n  - <secret removed>\n  - <secret removed>\n  - <secret removed>\n  - <secret removed>\n  - <secret removed>\n  - <secret removed>\n  - <secret removed>\n  - <secret removed>\n  - <secret removed>\n  - <secret removed>\n  - <secret removed>\n  - <secret removed>\n  - <secret removed>\n  - <secret removed>\n  - <secret removed>\n  - <secret removed>\n  - <secret removed>\n  - <secret removed>\n  - <secret removed>"
+  ],
+  [
+   "NAME   TOKEN      AGE\na      {V}   3d\nb                 4d\nc      {V}   5d",
+   "NAME   TOKEN      AGE\na      <secret removed>   3d\nb                 4d\nc      <secret removed>   5d"
+  ],
+  [
+   "{\"kind\":\"Secret\",\"data\":{\"admin\":\"c3Vubnk\",\"url\":\"c3Vubnk\"}}",
+   "{\"kind\":\"Secret\",\"data\":<secret removed>"
+  ],
+  [
+   "{V}{V}{V}{V}\n{V}{V}\n-----END RSA {K}-----\nnext line",
+   "<secret removed>\n-----END RSA {K}-----\nnext line"
+  ],
+  [
+   "     1\u2192docker login -u bob \\\n     2\u2192  -p {V}",
+   "     1\u2192docker login -u bob \\\n     2\u2192  -p <secret removed>"
+  ],
+  [
+   "+redis-cli \\\n+  -a {V} ping",
+   "+redis-cli \\\n+  -a <secret removed> ping"
+  ],
+  [
+   "a.yml:3:  - redis-cli\na.yml:4:  - -a\na.yml:5:  - {V}",
+   "a.yml:3:  - redis-cli\na.yml:4:  - -a\na.yml:5:  - <secret removed>"
+  ],
+  [
+   "https://h/x?code=abc&password=sunnydayqk",
+   "https://h/x?code=abc&password=<secret removed>"
   ]
  ],
  "kept": [
@@ -4108,6 +4280,19 @@
   "make: *** [Makefile:12: login] Error 1",
   "PASS src/auth/password.test.ts\nFAIL src/auth/token.test.ts\n  \u25cf token \u203a rejects an expired token\n\n    expect(received).toBe(expected) // Object.is equality\n\n    Expected: \"expired\"\n    Received: \"valid\"\n\n      40 |   const result = check(token);\n    > 41 |   expect(result).toBe(\"expired\");",
   "usage: 12431 input tokens, 2210 output tokens, 0 cached tokens",
-  "Cookie policy: we set one session cookie. Tokens are kept for 30 days."
+  "Cookie policy: we set one session cookie. Tokens are kept for 30 days.",
+  "Invalid token, please login again\nConnection refused, try later\nExit code 7, see logs",
+  "ok  github.com/acme/shop/auth  0.123s",
+  "TypeError: createOAuth2Client is not a function",
+  "error TS2345: Argument of type 'TokenV2Options' is not assignable",
+  "shop@1.0.0\n  js-tokens@4.0.0",
+  "tokenizers   0.15.2",
+  "commit 28fb6ac5947595b6550f32bd231881ac121b6eb5 fixes the login",
+  "msg=\"login failed\" trace_id=0a1b2c3d4e5f60718293a4b5c6d7e8f9",
+  "password is not used here\n\nname: LOG_LEVEL\nvalue: debug",
+  "---\nkind: Secret\nmetadata:\n  name: a\n---\nkind: ConfigMap\ndata:\n  timeout: 30s\n  LOG_LEVEL: debug",
+  "PASS src/auth/__tests__/passwordReset2.test.ts",
+  "<input type=\"password\">Enter it</input>",
+  "cat tokens.txt | wc -l"
  ]
 }

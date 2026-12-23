@@ -32,7 +32,7 @@ MAX_LINES, HEAD_LINES, TAIL_LINES = 20, 12, 7   # a cut block keeps 12 + marker 
 MAX_LINE = 200          # characters kept of one line
 MAX_SPAN = 200          # characters kept of a one-line value (title, product, ids)
 WRAP = 100              # prose is wrapped to this width inside its block
-MAX_PART = 20000        # characters read at each end of a longer text
+MAX_PART = 10000        # characters read at each end of a longer text
 MAX_EVENTS = 5          # evidence events shown in full
 MAX_LISTED = 20         # further event ids named
 READ_FIRST = """> **Read all of this text before you post it.** AJX removed what looked like a secret, but it can miss one.
@@ -58,7 +58,7 @@ _ACCOUNT_WORDS = ("(?:" + "|".join([_ci("user"), _ci("login"), _ci("account"), _
                   + _ci("name") + "|" + _ci("id") + "))?")
 _SEP = "\\\\{0,8}[\"']?\\]?[ \\t]*[:=][ \\t]*"
 _QUOTED = "(?:\"(?:[^\"\\\\\\n]|\\\\[^\\n])*\"|'[^'\\n]*')[^ \\t\\n,;})\\]]*"   # with what is glued to the closing quote
-_HIDDEN = "\ue001"   # what is hidden before the rules run
+_HIDDEN, _HIDDEN_BARE = "\ue001", "\ue002"   # what is hidden before the rules run: in quotes, and not
 _GONE = _HIDDEN + "[^ \\t\\n,;})\\]]*"
 # After name= or name: a quoted value, a YAML block, the rest of the line, or else the next line: when in doubt, mask.
 _VALUE = "(?:" + _GONE + "|" + _QUOTED + "|[|>][-+]?[ \\t]*\\n(?:[ \\t]+[^\\n]*\\n?)+|[^\\n]+|\\n[^\\n]+)"
@@ -146,7 +146,7 @@ MASK_RULES = (
     ("secret", "(" + _EXACT_WORDS + _SEP + ")" + _VALUE, _S),
     # DATABASE_KEY=value, pw=value: up to the end of the word. A bare PRIMARY_KEY or CACHE_KEY names no secret.
     ("", "(?:^|[^A-Za-z0-9_])(?:PRIMARY|FOREIGN|SORT|PARTITION|CACHE)_KEY", ""),
-    ("secret", "([A-Z0-9]_KEY" + _SEP + "|" + _ci("pw") + "=)(?:" + _QUOTED + "|" + _ESCAPED + "|[^ \\t\\n\"';|&)\\\\=][^ \\t\\n\"';|&)\\\\]*)", _S),
+    ("secret", "([A-Z0-9]_KEY" + _SEP + "|" + _ci("pw") + "=)(?:" + _GONE + "|" + _QUOTED + "|" + _ESCAPED + "|[^ \\t\\n\"';|&)\\\\=][^ \\t\\n\"';|&)\\\\]*)", _S),
     # A list with one argument on a line: - --password, - value.
     ("secret", "(-[ \\t]+[\"']?--?" + _NAME + "(?:" + _SECRET_WORDS + _NAME + "|" + _EXACT_WORDS + ")[\"']?[ \\t]*\\n[ \\t]*-[ \\t]+)[^- \\t\\n][^\\n]*", _S),
     # A header as a pair, 'X-Acme-Key', 'value', or as {"name": "Authorization", "value": "..."}.
@@ -592,10 +592,10 @@ def _read_words(text, at, met, next_word, inside, tool, seen, spans, more):
                 before, at = "", value[1]
 
 
-def _mask_tools(text, found):
-    """Mask the password argument of the tools in TOOLS, on a command line, in a command inside a string and in
+def _tool_places(text):
+    """Spans of the password argument of the tools in TOOLS, on a command line, in a command inside a string and in
     a list of arguments. Every name is read on its own, so a value read too far never hides the next command."""
-    spans, seen, line_end, line_start, quote, whole = [], {}, -1, 0, -1, text
+    spans, seen, line_end, line_start, quote = [], {}, -1, 0, -1
     text = _FOLDED.sub(lambda m: m.group(1) + m.group(2).replace("\n", " "), text)
     for run in _RUN.finditer(text):
         name, at = run.group().lower(), run.end()
@@ -639,7 +639,7 @@ def _mask_tools(text, found):
     for match in _ARGS_FIRST.finditer(text):
         for tool in _TOOLS.get(match.group(2).lower(), ()):
             _tool_spans(text, match.start(1), tool, _list_item, True, seen, spans)
-    return _hide(whole, spans, found)
+    return spans
 
 
 def _hide(text, spans, found, marker=_S):
@@ -654,7 +654,7 @@ def _hide(text, spans, found, marker=_S):
         if start == end or _MASKED_ALREADY.fullmatch(text, start, end):
             continue
         found.append(text[start:end])
-        out.append(text[last:start] + marker)
+        out.append(text[last:start] + (marker or (_HIDDEN if text[start] in "\"'" else _HIDDEN_BARE)))
         last = end
     out.append(text[last:])
     return "".join(out)
@@ -740,18 +740,19 @@ def mask(text, counts=None, found=None, named=False, known=()):
     text = shorten(text)
     before = text.count(_S)
     # What is hidden first is one character while the rules run, as they take a value up to the next blank.
-    text = text.replace(_HIDDEN, "\ufffd")
-    text = _hide(text, issue_names.structures(text), found, _HIDDEN)
+    text = text.replace(_HIDDEN, "\ufffd").replace(_HIDDEN_BARE, "\ufffd")
+    text = _hide(text, issue_names.structures(text), found, None)
     if _STOP not in text:
         text = _MASK.sub(sub, _NOT_ITS_VALUE.sub("\\1" + _STOP + "\\2", text)).replace(_STOP, "")
     else:
         text = _MASK.sub(sub, text)
-    text = text.replace(_HIDDEN, _S)
+    text = text.replace(_HIDDEN, _S).replace(_HIDDEN_BARE, _S)
     if "<<" in text:
         text = _mask_here_documents(text, found)
     if "|" in text or "<<<" in text:   # every input rule needs a | or a <<<
         text = _LATER[0].sub(later, text)
-    text = _mask_tools(text, found)
+    alone = issue_names.lines_alone(text)
+    text = _hide(text, _tool_places(text) + (_tool_places(alone) if alone != text else []), found)
     text = _LATER[1].sub(later, text)
     for value in known:
         text = text.replace(value, _S)
@@ -773,7 +774,7 @@ _COLOR = re.compile("\x1b\\[[0-9;?]{0,40}[A-Za-z]")
 def clean(text):
     """Line ends as \\n; terminal color codes dropped; control, surrogate and bidirectional-override
     characters as one U+FFFD per run."""
-    text = _COLOR.sub("", text.replace("\r\n", "\n").replace("\r", "\n"))
+    text = _COLOR.sub("", text.replace("\r\n", "\n").replace("\r", "\n").replace("\u00a0", " "))
     out, last_bad = [], False
     for ch in text:
         bad = _bad_char(ch)
@@ -808,9 +809,10 @@ def shorten(text):
         text = f"{text[:at]}... [{int(cut.group(1)) + cut.start() - at} more chars]"
     if len(text) <= 2 * MAX_PART:
         return text
-    head, tail = text[:MAX_PART], text[300 - MAX_PART:]   # 300: a value whose name is on the other side
+    head, tail = text[:MAX_PART], text[-MAX_PART:]
     head = head[:_last(head, " \t\n") or MAX_PART - 300]
-    tail = tail[min((at for at in map(tail.find, " \t\n") if at >= 0), default=0):]
+    # Whole lines only, and not the first of them: its name may be on the other side.
+    tail = tail[tail.find("\n", tail.find("\n") + 1) + 1:] if tail.count("\n") > 1 else ""
     return f"{head}\n[... {len(text) - len(head) - len(tail)} characters cut by ajx ...]\n{tail}"
 
 

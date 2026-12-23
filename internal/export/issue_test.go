@@ -13,6 +13,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 	"unicode/utf8"
@@ -867,9 +868,33 @@ func TestValueIsHiddenWhereItsNameDoesNotStand(t *testing.T) {
 	}
 }
 
+func TestWhatIsFoundOnceIsKnownInOtherFormsAndCountedOnce(t *testing.T) {
+	value := "Kq8wFakePw7"
+	if known := knownValues([]string{base64.StdEncoding.EncodeToString([]byte("bob:" + value))}); !slices.Contains(known, value) {
+		t.Errorf("what is base64 of a value: %q", known)
+	}
+	if known := knownValues([]string{"see build api2server9 createOAuth2Client(x)"}); len(known) != 0 {
+		t.Errorf("ordinary words: %q", known)
+	}
+	if known := knownValues([]string{"hunter22!"}); known[len(known)-1] != "hunter22" {
+		t.Errorf("the sign at the end is no part of it: %q", known)
+	}
+	counts := map[string]int{}
+	if got := Mask("was <secret removed>\ue001\napi_token "+value, counts); got != "was <secret removed>\ufffd\napi_token <secret removed>" || counts["secret"] != 1 {
+		t.Errorf("Mask = %q, %v", got, counts)
+	}
+	if got := (&masker{}).mask("done\n "+value+" x\n", true); got != "done\n <secret removed> x\n" {
+		t.Errorf("the output of a command that names a secret: %q", got)
+	}
+}
+
 func TestMiddleOfAVeryLongTextIsLeftOutBeforeTheMask(t *testing.T) {
 	if got := shorten(strings.Repeat("a b", 30000)); len(got) > 41000 || !regexp.MustCompile(`\n\[\.\.\. [0-9]+ characters cut by ajx \.\.\.\]\n`).MatchString(got) {
 		t.Errorf("%d characters", len(got))
+	}
+	// A line of the tail whose name went with the middle is not shown.
+	if got := shorten(strings.Repeat("é ", 6000) + "password:\n" + strings.Repeat("x", 9990) + "\nend of it\nlast\n"); !strings.HasSuffix(got, " characters cut by ajx ...]\nlast\n") {
+		t.Errorf("the tail: %q", got[len(got)-60:])
 	}
 	if got := shorten("curl -u 'bob:hunt... [7 more chars]"); got != "curl -u '... [15 more chars]" {
 		t.Errorf("a value that was cut stays: %q", got)

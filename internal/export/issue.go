@@ -49,7 +49,7 @@ const (
 	maxLine                        = 200       // characters kept of one line
 	maxSpan                        = 200       // characters kept of a one-line value (title, product, ids)
 	wrapWidth                      = 100       // prose is wrapped to this width inside its block
-	maxPart                        = 20000     // characters read at each end of a longer text
+	maxPart                        = 10000     // characters read at each end of a longer text
 	maxEvents                      = 5         // evidence events shown in full
 	maxListed                      = 20        // further event ids named
 	readFirst                      = "> **Read all of this text before you post it.** AJX removed what looked like a secret, but it can miss one.\n" +
@@ -93,7 +93,8 @@ const (
 	markers     = `<(?:private key|secret|account|user|email) removed>`
 	quotedValue = `(?:"(?:[^"\\\n]|\\[^\n])*"|'[^'\n]*')[^ \t\n,;})\]]*` // with what is glued to the closing quote
 	twelve      = `[0-9]{12}`
-	hidden      = "\ue001" // what is hidden before the rules run
+	hidden      = "\ue001" // what is hidden before the rules run, in quotes
+	hiddenBare  = "\ue002" // and without
 	gone        = hidden + `[^ \t\n,;})\]]*`
 	// A value between escaped quotes, as in a JSON text inside a JSON text: \"value\".
 	escapedValue = `\\{1,8}"[^"\\\n]*(?:\\{1,8}[^"\\\n][^"\\\n]*)*\\{1,8}"`
@@ -247,7 +248,7 @@ var maskRe, maskRules = func() (*regexp.Regexp, []maskRule) {
 		{kind: "secret", pattern: "(" + exactWords + sep + ")" + value, replacement: secret},
 		// DATABASE_KEY=value, pw=value: up to the end of the word. A bare PRIMARY_KEY or CACHE_KEY names no secret.
 		{pattern: `(?:^|[^A-Za-z0-9_])(?:PRIMARY|FOREIGN|SORT|PARTITION|CACHE)_KEY`},
-		{kind: "secret", pattern: "([A-Z0-9]_KEY" + sep + "|" + ci("pw") + "=)(?:" + quoted + "|" + escapedValue + `|[^ \t\n"';|&)\\=][^ \t\n"';|&)\\]*)`, replacement: secret},
+		{kind: "secret", pattern: "([A-Z0-9]_KEY" + sep + "|" + ci("pw") + "=)(?:" + gone + "|" + quoted + "|" + escapedValue + `|[^ \t\n"';|&)\\=][^ \t\n"';|&)\\]*)`, replacement: secret},
 		// A list with one argument on a line: - --password, - value.
 		{kind: "secret", pattern: `(-[ \t]+["']?--?` + name + "(?:" + secretWords + name + "|" + exactWords + `)["']?[ \t]*\n[ \t]*-[ \t]+)[^- \t\n][^\n]*`, replacement: secret},
 		// A header as a pair, 'X-Acme-Key', 'value', or as {"name": "Authorization", "value": "..."}.
@@ -312,14 +313,14 @@ func (k *masker) mask(text string, named bool) string {
 	text = shorten(text)
 	before := strings.Count(text, secretMarker)
 	// What is hidden first is one character while the rules run, as they take a value up to the next blank.
-	text = strings.ReplaceAll(text, hidden, "\ufffd")
-	text = k.hide(text, structures(text), hidden)
+	text = strings.NewReplacer(hidden, "\ufffd", hiddenBare, "\ufffd").Replace(text)
+	text = k.hide(text, structures(text), "")
 	if !strings.Contains(text, nameStop) {
 		text = strings.ReplaceAll(k.maskFirst(notItsValueRe.ReplaceAllString(text, "${1}"+nameStop+"${2}")), nameStop, "")
 	} else {
 		text = k.maskFirst(text)
 	}
-	text = strings.ReplaceAll(text, hidden, secretMarker)
+	text = strings.NewReplacer(hidden, secretMarker, hiddenBare, secretMarker).Replace(text)
 	if strings.Contains(text, "<<") {
 		text = k.maskHereDocuments(text)
 	}
@@ -458,7 +459,7 @@ var colorRe = regexp.MustCompile("\x1b\\[[0-9;?]{0,40}[A-Za-z]")
 // clean gives line ends as \n, drops terminal color codes, and gives control
 // and bidirectional-override characters as one U+FFFD per run.
 func clean(text string) string {
-	text = colorRe.ReplaceAllString(strings.ReplaceAll(strings.ReplaceAll(text, "\r\n", "\n"), "\r", "\n"), "")
+	text = colorRe.ReplaceAllString(strings.NewReplacer("\r\n", "\n", "\r", "\n", "\u00a0", " ").Replace(text), "")
 	var b strings.Builder
 	lastBad := false
 	for _, r := range text {
@@ -505,14 +506,17 @@ func shorten(text string) string {
 		return text
 	}
 	runes := []rune(text)
-	head, tail := string(runes[:maxPart]), string(runes[n-maxPart+300:]) // 300: a value whose name is on the other side
+	head, tail := string(runes[:maxPart]), string(runes[n-maxPart:])
 	if at := strings.LastIndexAny(head, " \t\n"); at >= 0 {
 		head = head[:at+1]
 	} else {
 		head = string(runes[:maxPart-300])
 	}
-	if at := strings.IndexAny(tail, " \t\n"); at >= 0 {
-		tail = tail[at:]
+	// Whole lines only, and not the first of them: its name may be on the other side.
+	if parts := strings.SplitN(tail, "\n", 3); len(parts) == 3 {
+		tail = parts[2]
+	} else {
+		tail = ""
 	}
 	return fmt.Sprintf("%s\n[... %d characters cut by ajx ...]\n%s", head, n-utf8.RuneCountInString(head)-utf8.RuneCountInString(tail), tail)
 }

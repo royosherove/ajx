@@ -650,6 +650,15 @@ func (s *toolScan) readWords(tool *passwordTool, from reading) (more []reading) 
 // name is read on its own, so a value read too far never hides the next
 // command.
 func (k *masker) maskTools(text string) string {
+	spans := toolPlaces(text)
+	plain, starts := asciiCopy(text)
+	if alone := strings.ReplaceAll(linesAlone(plain), "\x02", " "); alone != plain {
+		spans = append(spans, inText(toolPlaces(alone), starts)...)
+	}
+	return k.hide(text, spans, secretMarker)
+}
+
+func toolPlaces(text string) [][2]int {
 	folded := text
 	if strings.Contains(text, ">") {
 		b := []byte(text)
@@ -662,7 +671,7 @@ func (k *masker) maskTools(text string) string {
 		}
 		folded = string(b)
 	}
-	return k.hide(text, toolSpans(folded), secretMarker)
+	return toolSpans(folded)
 }
 
 func toolSpans(text string) [][2]int {
@@ -749,7 +758,7 @@ func backward(text string, at, n int) int {
 }
 
 // hide puts a marker for each span; overlapping spans get one. What is a
-// marker already stays.
+// marker already stays. No marker: one character, while the rules run.
 func (k *masker) hide(text string, spans [][2]int, marker string) string {
 	slices.SortFunc(spans, func(a, b [2]int) int { return a[0] - b[0] })
 	var b strings.Builder
@@ -763,7 +772,15 @@ func (k *masker) hide(text string, spans [][2]int, marker string) string {
 			continue
 		}
 		k.found = append(k.found, text[start:stop])
-		b.WriteString(text[last:start] + marker)
+		b.WriteString(text[last:start])
+		switch {
+		case marker != "":
+			b.WriteString(marker)
+		case oneOf(text, start, `"'`):
+			b.WriteString(hidden)
+		default:
+			b.WriteString(hiddenBare)
+		}
 		last = stop
 	}
 	b.WriteString(text[last:])

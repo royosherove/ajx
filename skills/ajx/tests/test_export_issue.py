@@ -435,10 +435,24 @@ class AskIssueTest(unittest.TestCase):
         self.assertIn("api-6d5f7c9b8-x2x7q   1/1   Running", text)
         self.assertTrue(text.startswith("> **Read all of this text before you post it.** AJX removed what looked like a secret, but it can miss one.\n"))
 
+    def test_what_is_found_once_is_known_in_other_forms_and_counted_once(self):
+        value = "Kq8wFakePw7"
+        encoded = base64.b64encode(f"bob:{value}".encode()).decode()
+        self.assertIn(value, export_issue._known([encoded]))
+        self.assertEqual(export_issue._known(["see build api2server9 createOAuth2Client(x)"]), [])
+        self.assertEqual(export_issue._known(["hunter22!"])[-1], "hunter22")
+        counts = {}
+        self.assertEqual(export_issue.mask(f"was <secret removed>\ue001\napi_token {value}", counts), "was <secret removed>\ufffd\napi_token <secret removed>")
+        self.assertEqual(counts, {"secret": 1})
+        self.assertEqual(export_issue.mask(f"done\n {value} x\n", None, None, True), "done\n <secret removed> x\n")
+
     def test_the_middle_of_a_very_long_text_is_left_out_before_the_mask(self):
         got = export_issue.shorten("a b" * 30000)
         self.assertLess(len(got), 41000)
         self.assertRegex(got, r"\n\[\.\.\. [0-9]+ characters cut by ajx \.\.\.\]\n")
+        # A line of the tail whose name went with the middle is not shown.
+        got = export_issue.shorten("é " * 6000 + "password:\n" + "x" * 9990 + "\nend of it\nlast\n")
+        self.assertTrue(got.endswith(" characters cut by ajx ...]\nlast\n"), got[-60:])
         self.assertEqual(export_issue.shorten("curl -u 'bob:hunt... [7 more chars]"), "curl -u '... [15 more chars]")
 
     def test_a_uuid_keeps_its_last_group(self):
