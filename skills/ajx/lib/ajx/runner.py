@@ -1458,25 +1458,10 @@ def _made_in(run_dir, state, spec=None):
         plan = read_json(Path(run_dir).parent.parent / "matrix-plan.json", {})
     except (OSError, ValueError):
         plan = {}
-    plan = plan if isinstance(plan, dict) else {}
-    was, here = plan.get("trial_file"), Path(os.path.realpath(run_dir))
-    if first := _first_of(run_dir, state, plan):
-        return first
+    was, here = (plan if isinstance(plan, dict) else {}).get("trial_file"), Path(os.path.realpath(run_dir))
     if not state.get("paths") or not was or not spec or not here.is_relative_to(Path(spec["path"]).parent):
         return ""
     return os.path.realpath(Path(was).parent / here.relative_to(Path(spec["path"]).parent))
-
-
-def _first_of(run_dir, state, plan):
-    """The run folder that run_dir was copied from beside the trial file that plan names: under any end of its own path,
-    or in the default place. "": there is none, or only this one."""
-    if not plan.get("trial_file") or not state.get("run_token"):
-        return ""
-    parts, beside = Path(os.path.realpath(run_dir)).parts, Path(plan["trial_file"]).parent
-    places = [beside / "ajx-reports" / str(plan.get("product")) / str(plan.get("trial_id")) / "runs" / parts[-1]]
-    for start in range(len(parts) - 3, 0, -1):
-        places += [beside.joinpath(*parts[start:]), beside.joinpath("ajx-reports", *parts[start:])]
-    return next((os.path.realpath(first) for first in places if _same_attempt(first, run_dir, state)), "")
 
 
 def _same_attempt(first, run_dir, state):

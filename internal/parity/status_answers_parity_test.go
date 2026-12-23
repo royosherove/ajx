@@ -83,15 +83,6 @@ func TestParityStatusAlwaysAnswers(t *testing.T) {
 		if res := runCLI(t, impl, base, "status", filepath.Join(second, "out")); !strings.Contains(res.stdout, "a-r1 is a copy") {
 			t.Errorf("%s: a copy of an older ajx's folder\n%s", impl, res.stdout)
 		}
-		// An older Python ajx kept no launch record either: only the attempt's token tells the copy.
-		bare := util.Copy(state)
-		bare["execute"] = util.M{"stop_reason": "running"}
-		if err := util.WriteJSON(filepath.Join(second, "out", "runs", "a-r1", "state.json"), bare); err != nil {
-			t.Fatal(err)
-		}
-		if res := runCLI(t, impl, base, "status", filepath.Join(second, "out")); !strings.Contains(res.stdout, "a-r1 is a copy") {
-			t.Errorf("%s: a copy of an older Python ajx's folder\n%s", impl, res.stdout)
-		}
 		os.Remove(lock)
 		renamed := filepath.Join(base, "renamed")
 		if err := os.Rename(first, renamed); err != nil {

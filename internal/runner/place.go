@@ -46,9 +46,6 @@ func madeIn(runDir string, state, sp M) string {
 	// Prepared only. The plan names the trial file; an output folder inside the trial folder came along with it.
 	plan := util.ReadMap(filepath.Join(filepath.Dir(filepath.Dir(runDir)), "matrix-plan.json"))
 	was, is := util.S(plan["trial_file"]), util.S(sp["path"])
-	if first := firstOf(runDir, state, plan); first != "" {
-		return first
-	}
 	if !util.Truthy(state["paths"]) || was == "" || is == "" {
 		return ""
 	}
@@ -57,29 +54,6 @@ func madeIn(runDir string, state, sp M) string {
 		return ""
 	}
 	return resolvePath(filepath.Join(filepath.Dir(was), rel))
-}
-
-// firstOf finds the run folder that runDir was copied from beside the trial file
-// that plan names: under any end of runDir's own path, or in the default place.
-// "": there is none, or only this one.
-func firstOf(runDir string, state, plan M) string {
-	was := util.S(plan["trial_file"])
-	if was == "" || util.S(state["run_token"]) == "" {
-		return ""
-	}
-	parts := strings.Split(resolvePath(runDir), string(filepath.Separator))
-	reports := filepath.Join(filepath.Dir(was), "ajx-reports")
-	places := []string{filepath.Join(reports, util.S(plan["product"]), util.S(plan["trial_id"]), "runs", filepath.Base(runDir))}
-	for i := len(parts) - 3; i > 0; i-- {
-		end := filepath.Join(parts[i:]...)
-		places = append(places, filepath.Join(filepath.Dir(was), end), filepath.Join(reports, end))
-	}
-	for _, first := range places {
-		if sameAttempt(first, runDir, state) {
-			return resolvePath(first)
-		}
-	}
-	return ""
 }
 
 // sameAttempt: first is another folder than runDir (not the same one under
