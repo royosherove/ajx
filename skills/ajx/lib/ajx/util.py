@@ -34,6 +34,36 @@ def now():
     return datetime.now(timezone.utc).isoformat(timespec="milliseconds").replace("+00:00", "Z")
 
 
+def say(ctx, text):
+    """Tell the person watching the run something, when anybody listens."""
+    if ctx.get("log"):
+        ctx["log"](known_values.hide(text))
+
+
+def one_line(text, limit):
+    text = " ".join(str(text or "").split())
+    return text if len(text) <= limit else text[:limit - 3] + "..."
+
+
+def end_of(path, limit):
+    """The last `limit` characters of a text file, "" when it cannot be read."""
+    try:
+        return Path(path).read_text(encoding="utf-8", errors="replace")[-limit:]
+    except OSError:
+        return ""
+
+
+_DOCKER_TROUBLE = re.compile(
+    r'(?m)^(?:time="[^"]*" level=error msg=")?(?:Error response from daemon|error during connect|'
+    r"Cannot connect to the Docker daemon|error waiting for|unexpected EOF|OCI runtime exec failed|(?:read|write) unix ).*$")
+
+
+def docker_client_words(stderr):
+    """The lines of an error output that the docker client itself writes when a container or a command did not end
+    by its own, in one line; "" when there are none. Nothing of what the program wrote is in it."""
+    return one_line(" ".join(_DOCKER_TROUBLE.findall(stderr or "")), 600)
+
+
 def parse_ts(value):
     return datetime.fromisoformat(value.replace("Z", "+00:00"))
 

@@ -26,7 +26,7 @@ from ..base import (AWS_CREDENTIAL_ENV, Auth, Check, Harness, Runner, auth_args,
 from ..outsearch import ABSENT, NOTES, OutputSearch, names_cr, without_mark
 from ..plugins import names as plugin_names, register
 from .codex import codex_account
-from ..util import check_stop, child_env, context_shell, fill_all, run_shell
+from ..util import check_stop, child_env, context_shell, fill_all, docker_client_words, end_of, now, one_line, run_shell, say
 from ..wrapper_prefix import Prefix
 
 
@@ -383,11 +383,13 @@ class DockerRunner(Runner):
 
     Stopping a docker client does not stop its container. So AJX creates the container itself
     (`docker create` with the options above), records the id docker returns in the run folder, and
-    streams `docker start -a -i <id>`. When the worker ends, hits the time limit or is cancelled,
+    streams `docker start -a -i <id>`. When that client ends, AJX asks Docker how the container ended:
+    a lost connection is not the worker's end. When the worker ends, hits the time limit or is cancelled,
     AJX removes that one container by its id and checks that it is gone.
     """
     create_wait = 120   # seconds for `docker create`
     stop_wait = 20      # seconds for one stop_worker call
+    lost_wait = 60      # seconds in which a Docker that gives no answer is asked what became of the worker
 
     def __init__(self, conf=None):
         super().__init__(conf)
@@ -435,6 +437,7 @@ class DockerRunner(Runner):
         if stopped and execution:
             execution["runner_stop"] = stopped  # an earlier "not confirmed" is no longer true
         image = str(self.conf["image"])
+        options = _without_removal(argv[2:], list(self.conf.get("args") or []), image)
         if _docker(env, 10, "image", "inspect", image)[0] != 0:
             # Pull first, where a cancel can end the docker client and leave nothing behind.
             # A failed pull is reported by create below.
@@ -442,7 +445,7 @@ class DockerRunner(Runner):
         # Not cancelled part way: a docker client killed while the daemon creates the container
         # would leave one that nothing knows about.
         with _signals_held():
-            code, out, err = _docker(env, self.create_wait, "create", *argv[2:])
+            code, out, err = _docker(env, self.create_wait, "create", *options)
             cid = (out.split() or [""])[-1]
             if code is None and "did not finish" in err:
                 err += (". If docker still makes the container, nothing starts it: look for one with status "
@@ -457,6 +460,63 @@ class DockerRunner(Runner):
                 raise
             self._container = cid
         return ["docker", "start", "-a", "-i", cid]
+
+    def settle_worker(self, ctx, argv, err_path, proc, until):
+        """Ask Docker what became of the worker's container once the docker client has ended: `docker start -a`
+        ends too when it loses Docker, and also when the container never started."""
+        if len(argv) != 5 or argv[1] != "start":
+            return ""
+        cid, waited, lost, silent, looks = argv[4], False, False, None, 0
+        while True:
+            code, out, err = _docker(self._launch_env, 10, "container", "inspect", "--format", "{{json .State}}", cid)
+            check_stop()
+            state = None
+            if code == 0:
+                try:
+                    state = json.loads(out)
+                except ValueError:
+                    err = "Docker returned invalid inspection data"
+            if not isinstance(state, dict) or not state.get("StartedAt"):
+                if "no such container" in err.lower():
+                    return "the worker's container was removed while the worker ran"
+                cause = one_line(err or "Docker returned invalid inspection data", 200)
+                if silent is None:
+                    silent, lost = time.monotonic(), True
+                    say(ctx, f"the connection to Docker was lost while the worker ran ({cause}); asking again for up to "
+                             f"{self.lost_wait} seconds")
+                elif time.monotonic() - silent > self.lost_wait or time.monotonic() > until:
+                    return (f"Docker gave no answer for {time.monotonic() - silent:.0f} seconds after the connection to it was lost, so ajx "
+                            f"does not know how the worker ended ({cause})")
+            elif str(state.get("StartedAt")).startswith("0001-"):
+                printed = end_of(err_path, 600).strip()
+                cause = state.get("Error") or printed or "Docker gives no cause"
+                if 'exec: "' in cause:  # after the names of four layers of Docker
+                    cause = cause[cause.index('exec: "'):].removesuffix(": unknown")
+                return "the worker never started in its container: " + one_line(cause, 600)
+            elif not any(state.get(key) for key in ("Running", "Paused", "Restarting")):
+                printed = end_of(err_path, 4000)
+                lost = lost or waited or docker_client_words(printed)
+                if lost and proc["exit_code"] != state.get("ExitCode") and not state.get("OOMKilled") and state.get("ExitCode") in (137, 143, 255):
+                    # Docker itself ends a container so, for example when it restarts.
+                    return (f"the worker's container was stopped while the connection to Docker was lost (exit {state['ExitCode']})")
+                if lost or proc["exit_code"] != state.get("ExitCode"):
+                    proc.update(docker_note=WORKER_OUTLIVED_DOCKER, stopped_at=now())
+                proc["exit_code"] = state.get("ExitCode")
+                return ""
+            elif not str(state.get("FinishedAt") or "0001-").startswith("0001-"):
+                return "the worker's container was restarted while the worker ran, so the task began again"
+            else:  # it can end a moment after its client: say nothing at the first look
+                silent = None
+                if looks and not waited:
+                    waited = True
+                    say(ctx, "the connection to Docker was lost, but the worker still runs in its container; ajx waits for "
+                             "its end or the time limit")
+            if time.monotonic() > until:
+                proc.update(timed_out=True, stopped_at=now())
+                return ""
+            looks += 1
+            time.sleep(min(looks * 0.3, 2))
+            check_stop()
 
     def stop_worker(self, ctx):
         """Remove the container this run recorded, by its id, and prove it is gone. None: no container
@@ -499,6 +559,26 @@ class DockerRunner(Runner):
                             f"`docker rm -f {cid[:12]}`"}
                     return self._unstopped
                 time.sleep(0.2)
+
+
+WORKER_OUTLIVED_DOCKER = ("the connection to Docker was lost while the worker ran; ajx waited for the worker's own end. "
+                          "What it printed after the loss is not in this record")
+
+
+def _without_removal(argv, args, image):
+    """Drop --rm, wrap's own and one in the trial's `args`, from the options of a container that ajx makes: a
+    container that Docker removes by itself cannot be asked how it ended. ajx removes it. Docker refuses a restart
+    policy beside --rm; so does ajx, for a worker that starts again would run the task twice."""
+    for i, arg in enumerate(args):
+        policy = arg.removeprefix("--restart=") if arg.startswith("--restart=") else (
+            args[i + 1] if arg == "--restart" and i + 1 < len(args) else None)
+        if policy not in (None, "no"):
+            raise RuntimeError(f"the docker runner takes no restart policy ({policy}): the worker would run the task again")
+    argv = list(argv[1:] if argv[:1] == ["--rm"] else argv)
+    for i in range(len(argv) - len(args)):
+        if argv[i:i + len(args) + 1] == [*args, image]:
+            return argv[:i] + [arg for arg in args if arg != "--rm" and not arg.startswith("--rm=")] + argv[i + len(args):]
+    return argv
 
 
 _DOCKER_ID = re.compile(r"[0-9a-f]{64}")
@@ -582,6 +662,8 @@ class ShellCheck(Check):
             if passed and search:
                 passed, note = search.found(res["stdout"])
                 detail += f"; {note}" if note else ""
+                if not passed and res.get("docker_note"):
+                    res["error"] = f"expect_stdout was not found, but {res['docker_note']}"
                 if note and res.get("output_held_open"):
                     detail += ("; a background process still held the output 5 seconds after the command ended, "
                                "and what it wrote later was not looked at")

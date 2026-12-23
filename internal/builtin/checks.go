@@ -141,7 +141,9 @@ func ShellCheck(check M, ctx *plugin.Ctx) (M, error) {
 	}
 	if passed && search != nil {
 		var problem string
-		if passed, problem = search.found(util.S(res["stdout"])); !passed {
+		if passed, problem = search.found(util.S(res["stdout"])); !passed && res["docker_note"] != nil {
+			res["error"] = "expect_stdout was not found, but " + util.S(res["docker_note"])
+		} else if !passed {
 			detail += "; expect_stdout not found" + problem
 			if util.Truthy(res["output_held_open"]) {
 				detail += "; a background process still held the output 5 seconds after the command ended, " +

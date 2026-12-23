@@ -493,6 +493,7 @@ func (r *Run) Go(ctx context.Context, stages []string, keepWorkspace bool) (stat
 			// A lost process owner is not a normal task failure. Verification
 			// and reporting must not race a worker whose stop is uncertain.
 			if serr := r.ensureWorkerStopped(); serr != nil {
+				r.logContainer()
 				return r.State, serr
 			}
 		}

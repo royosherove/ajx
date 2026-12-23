@@ -36,7 +36,7 @@ type DockerFunc func(args []string, handle util.M, timeout float64) (DockerResul
 // argv, and the command function; nil keeps the real CLI). For tests.
 func (r *EnvironmentRunner) SetDocker(binary string, fn DockerFunc) {
 	r.dockerBinary = binary
-	if fn != nil {
+	if r.faked = fn != nil; r.faked {
 		r.docker = fn
 	} else {
 		r.docker = r.realDocker
@@ -82,13 +82,17 @@ func (r *EnvironmentRunner) dockerPrefix(handle util.M) ([]string, error) {
 	return []string{r.dockerBinary, "--config", config, "--host", util.S(host)}, nil
 }
 
+func managerEnv() map[string]string {
+	return util.MergeEnv(baseEnv, map[string]string{"PATH": managerPath, "HOME": "/nonexistent"})
+}
+
 // realDocker is the fakeable command interface; management never receives worker/host secrets.
 func (r *EnvironmentRunner) realDocker(args []string, handle util.M, timeout float64) (DockerResult, error) {
 	prefix, err := r.dockerPrefix(handle)
 	if err != nil {
 		return DockerResult{}, err
 	}
-	env := util.MergeEnv(baseEnv, map[string]string{"PATH": managerPath, "HOME": "/nonexistent"})
+	env := managerEnv()
 	argv := append(prefix, args...)
 	if timeout <= 0 {
 		timeout = 30
