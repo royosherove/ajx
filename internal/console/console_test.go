@@ -1398,6 +1398,59 @@ func TestRestartStopsTheRunThenStartsANewAttempt(t *testing.T) {
 	}
 }
 
+func TestARestartCanBeTakenBackUntilItsNewAttemptBegins(t *testing.T) {
+	ts := newTestServer(t, "8")
+	seen := ts.startAndWaitForWork(t)
+	again := func() {
+		t.Helper()
+		ran := ts.count("job_started")
+		if status, _, raw := ts.request("/api/again", M{"mode": "same-folder", "plan": *ts.plan()}, true, nil); status != 202 {
+			t.Fatalf("again %d %s", status, raw)
+		}
+		until(t, 60*time.Second, func() bool {
+			runs := util.Maps(ts.state()["runs"])
+			return ts.count("job_started") > ran && len(util.List(runs[len(runs)-1]["feed"])) > 0
+		})
+	}
+	idle := func() {
+		t.Helper()
+		until(t, 60*time.Second, func() bool {
+			return util.Get(ts.state(), "process", "state") == "idle" && !ts.s.app.checking.Load()
+		})
+	}
+	for i, way := range []string{"restart-back", "stop"} { // Stop says it too: whoever asks for a stop wants no new attempt
+		if i > 0 {
+			again()
+		}
+		before := ts.text()
+		if status, _, raw := ts.request("/api/restart", M{"mode": "same-folder", "plan": *ts.plan()}, true, nil); status != 202 {
+			t.Fatalf("restart of %s %d %s", seen, status, raw)
+		}
+		if util.Get(ts.state(), "process", "restarting") != true {
+			t.Fatal("the page does not say that a restart waits")
+		}
+		for _, path := range []string{"/api/" + way, "/api/restart-back"} { // pressed twice
+			if status, _, raw := ts.request(path, M{}, true, nil); status != 200 {
+				t.Fatalf("%s %d %s", path, status, raw)
+			}
+		}
+		if p := util.Map(ts.state()["process"]); p["restarting"] != false || p["restart_taken_back"] != true {
+			t.Fatalf("%s: %v", way, p)
+		}
+		idle()
+		snap := ts.state()
+		if ts.count("job_started") != i+1 || ts.text() != before || snap["start_dropped"] != nil || snap["start_waits"] != false {
+			t.Fatalf("%s: %v", way, ts.kinds())
+		}
+	}
+	again() // the new attempt runs: nothing is left to take back
+	if status, _, raw := ts.request("/api/restart-back", M{}, true, nil); status != 409 || !strings.Contains(string(raw), "too late") {
+		t.Fatalf("%d %s", status, raw)
+	}
+	ts.request("/api/stop", M{}, true, nil)
+	idle()
+}
+
 // plan is the id of the plan on disk now, as a caller names it.
 func (d *demo) plan() *string {
 	p := planSha(d.trial, d.spec())

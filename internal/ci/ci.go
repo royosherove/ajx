@@ -493,9 +493,16 @@ func (s *Session) run(ctx context.Context) int {
 	for _, line := range hidden {
 		s.o.Say("ci: WARNING " + line)
 	}
+	passedOver := spec.LostFailureWarnings(sp, true, "verify")
+	for _, line := range passedOver {
+		s.o.Say("ci: WARNING " + line)
+	}
 	decision, code, reasons := s.evaluate()
 	if exitOverride == ExitInterrupted && slices.ContainsFunc(reasons, func(r util.M) bool { return r["code"] == "cleanup_not_confirmed" }) {
 		extra[0]["message"] = "the run was cancelled, and its cleanup is NOT confirmed: `ajx status` says what may be left"
+	}
+	for _, line := range passedOver {
+		reasons = append(reasons, reason("check_failure_passed_over", SevWarning, line, nil))
 	}
 	for _, line := range hidden {
 		reasons = append(reasons, reason("check_errors_hidden", SevWarning, line, nil))
@@ -644,7 +651,7 @@ func readRecord(sp util.M, out string, it spec.PlanItem) RunRecord {
 	if len(verify) > 0 {
 		verify["outcome"] = envcheck.TaskOutcome(verify["outcome"], st)
 		if verify["outcome"] == "check_cut" { // nor does what the earlier checks met count
-			verify["checks_with_auth_errors"], verify["checks"] = []any{}, []any{}
+			verify["checks_with_auth_errors"], verify["checks_without_program"], verify["checks"] = []any{}, []any{}, []any{}
 		}
 	}
 	r.Verify, r.WorkerProblem, r.OutputLost = verify, envcheck.WorkerProblem(st), envcheck.OutputLost(st)
@@ -714,7 +721,7 @@ func (r RunRecord) doc() util.M {
 	checks := []any{}
 	for _, c := range util.Maps(r.Verify["checks"]) {
 		checks = append(checks, util.M{"name": c["name"], "type": c["type"], "passed": util.Truthy(c["passed"]),
-			"not_made": util.Truthy(c["not_made"]), "detail": c["detail"]})
+			"not_made": util.Truthy(c["not_made"]), "no_program": util.Truthy(c["no_program"]), "detail": c["detail"]})
 	}
 	errs := []any{}
 	for _, e := range r.StageErrors {
@@ -731,7 +738,8 @@ func (r RunRecord) doc() util.M {
 		"outcome": r.Outcome, "stages": r.Stages, "stage_errors": errs, "execute_seconds": r.Seconds,
 		"verification": util.M{"outcome": nilIfEmpty(util.S(r.Verify["outcome"])), "passed": r.Verify["passed"],
 			"total": r.Verify["total"], "checks": checks,
-			"checks_with_auth_errors": util.Or(r.Verify["checks_with_auth_errors"], []any{})},
+			"checks_with_auth_errors": util.Or(r.Verify["checks_with_auth_errors"], []any{}),
+			"checks_without_program":  util.Or(r.Verify["checks_without_program"], []any{})},
 		"worker_problem": nilIfEmpty(r.WorkerProblem),
 		"cleanup":        util.M{"status": r.Cleanup, "confirmed": r.CleanupOK}, "report_complete": r.ReportDone,
 		"report_problems": strs(r.ReportProblems),
@@ -769,6 +777,16 @@ func notMade(checks any) string {
 	}
 	return fmt.Sprintf("%d check(s) could not be made, so this attempt has no verdict (%s): %s", len(names),
 		util.OneLine(strings.Join(names, "; "), 200), util.OneLine(why, 300))
+}
+
+// withoutProgram is what the first check that did not find a program saw.
+func withoutProgram(checks any) string {
+	for _, c := range util.Maps(checks) {
+		if util.Truthy(c["no_program"]) {
+			return util.S(c["no_program"])
+		}
+	}
+	return ""
 }
 
 func (s *Session) evaluate() (string, int, []util.M) {
@@ -815,6 +833,11 @@ func (s *Session) evaluate() (string, int, []util.M) {
 				msg += fmt.Sprintf(" (%s: %s)", util.Str(first["stage"]), util.OneLine(util.Str(first["error"]), 300))
 			}
 			reasons = append(reasons, reason(why[0], SevInconclusive, r.ID+": "+msg, util.M{"run_id": r.ID, "cell": r.Cell}))
+		}
+		if names := util.Strings(r.Verify["checks_without_program"]); len(names) > 0 {
+			reasons = append(reasons, reason("check_program_missing", SevWarning, fmt.Sprintf("%s: %d check(s) did not find a program they need, so the "+
+				"verdict may say nothing about the work (%s): %s", r.ID, len(names), util.OneLine(strings.Join(names, "; "), 200), util.OneLine(withoutProgram(r.Verify["checks"]), 300)),
+				util.M{"run_id": r.ID, "cell": r.Cell}))
 		}
 		if r.OutputLost != "" {
 			reasons = append(reasons, reason("transcript_incomplete", SevWarning, r.ID+": "+r.OutputLost, util.M{"run_id": r.ID, "cell": r.Cell}))

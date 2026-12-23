@@ -88,6 +88,8 @@ test("shared verification badges retain every label, tone, and count", () => {
     const badge = ui.verificationBadge(verify(outcome));
     assert.equal(badge.className, "badge " + tone);
     assert.equal(badge.textContent, `${label} (1/2)`);
+    // a program that was not there stands beside the verdict, never in its place
+    assert.equal(ui.verificationBadge({ ...verify(outcome), without_program: ["a"] }).textContent, `${label} (1/2) · program not found`);
   }
   assert.equal(ui.verificationBadge({ outcome: "not_run", passed: 0, total: 0 }).textContent, "No checks (0/0)");
 });
@@ -326,6 +328,30 @@ const running = (runs, unstarted = [], teardown = []) => ({
   output: { unstarted }, plan: { sha: "a".repeat(64), approval: { state: "none" } }, journal: { entries: [] },
   plan_model: { workers: [{ cli: "claude-code" }], reporter: { cli: "claude-code" }, account: { teardown } },
   runs: Object.entries(runs).map(([id, current]) => ({ id, current, stages: [{ name: current, status: "running", at: "2026-01-01T00:00:01Z" }] })),
+});
+
+test("a Restart that waits can be taken back on the page, and the page says that it was", () => {
+  const s = running({ "a-r1": "teardown" }), keys = () => descendants(ui.processCard(s)).map((n) => n.attributes["data-key"]);
+  for (const state of ["stopping", "checking", "starting"]) {
+    Object.assign(s.process, { state, restarting: true, restart_taken_back: false });
+    assert.ok(keys().includes("restart-back"), state);
+  }
+  Object.assign(s.process, { state: "stopping", paused: true });
+  assert.match(ui.processCard(s).textContent, /Go on stopping, then restart/, "Ctrl-Z in the cleanup: the button says that a new attempt still comes");
+  Object.assign(s.process, { state: "stopping", paused: false, restarting: false, restart_taken_back: true });
+  assert.ok(!keys().includes("restart-back"));
+  assert.match(ui.processCard(s).textContent, /You took the restart back: no new attempt starts\. This run still ends/);
+  s.process.state = "running";   // another run, started since from a terminal
+  assert.ok(!keys().includes("restart-taken-back"));
+});
+
+test("a copied attempt offers nothing to stop on the page of the copy", () => {
+  const s = running({ "a-r1": "execute" });
+  s.process = { state: "idle", log_tail: [] };
+  s.runs[0].abandoned = { stage: "execute", worker: "elsewhere", may_run: false, short: "a copy of an attempt in another folder", text: "a-r1 is a copy: the attempt was made in /first" };
+  const card = ui.processCard(s);
+  assert.match(card.textContent, /a-r1 is a copy: the attempt was made in \/first/);
+  assert.ok(!descendants(card).some((n) => ["stop", "stop-left", "left-running"].includes(n.attributes["data-key"])));
 });
 
 test("Stop is on for a run with several attempts at once, and its words follow what runs", () => {
