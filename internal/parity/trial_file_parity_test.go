@@ -443,7 +443,7 @@ func TestParityABegunAttemptIsCleanedUpAndNotStarted(t *testing.T) {
 			state := readJSON(path)
 			state["stages"].(map[string]any)["prepare"].(map[string]any)["status"] = "running" // killed in setup
 			if !inSetup {                                                                      // killed in preflight: the attempt would be prepared again, so it is refused before that
-				delete(state, "setup_started")
+				state["setup_started"] = false // as prepare writes it; without the key it would be an attempt of v1.2.3
 			}
 			data, _ := json.Marshal(state)
 			os.WriteFile(path, data, 0o644)
