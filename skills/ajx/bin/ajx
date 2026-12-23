@@ -49,7 +49,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
 
-from ajx import __version__, abandoned, agent_configuration, console as consolemod, envcheck, export as exportmod, export_issue as issuemod, inputfiles, known_values, older, owncopy, plugins, printed, render, runner, sign_in, spec as specmod, util  # noqa: E402,E501
+from ajx import __version__, abandoned, agent_configuration, console as consolemod, envcheck, export as exportmod, export_issue as issuemod, inputfiles, known_values, older, owncopy, plugins, printed, render, runner, sign_in, spec as specmod, util, waysback  # noqa: E402,E501
 from ajx.base import NO_PROGRAM, probe_command, probe_failure, unchecked_probe, which  # noqa: E402
 from ajx.environments import ask_tool  # noqa: E402
 from ajx.util import child_env, context_shell, now, parse_ts, read_json, run_shell  # noqa: E402
@@ -608,6 +608,10 @@ def cmd_doctor(args):
             print(f"    FAILED {name}: version command failed: {failure}")
         ok &= avail and not failure
     if spec:
+        for found in waysback.starting_files(spec):
+            stops = found.stops and not spec["setup"]  # no attempt of this trial would start its worker
+            print(f"    {'FAILED' if stops else 'NOTE' if found.cured else 'WARNING'} {found.text}")
+            ok &= not stops
         for warning in envcheck.shell_syntax_warnings(spec) + specmod.cell_warnings(spec, specmod.run_plan(spec)):
             print(f"    WARNING {warning}")
         for warning in specmod.http_check_warnings(spec, specmod.run_plan(spec)):
@@ -1185,7 +1189,7 @@ def _task_warnings(spec):
 
 def _trial_warnings(spec, plan):
     """The warnings about the trial as a whole, in the order validate and the dry run print them."""
-    return (_task_warnings(spec) + specmod.check_warnings(spec) + specmod.budget_warnings(spec, plan)
+    return (_task_warnings(spec) + waysback.starting_file_warnings(spec) + specmod.check_warnings(spec) + specmod.budget_warnings(spec, plan)
             + specmod.runner_warnings(spec, plan) + specmod.cell_warnings(spec, plan)
             + specmod.lifetime_warnings(spec, plan) + specmod.http_check_warnings(spec, plan)
             + specmod.port_warnings(spec, plan) + specmod.shell_warnings(spec, plan))
