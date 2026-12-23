@@ -82,6 +82,16 @@ func saves(f *os.File) bool {
 	return err == nil && (st.Mode().IsRegular() || st.Mode()&(os.ModeNamedPipe|os.ModeSocket) != 0)
 }
 
+// PrintsIntoFile reports whether stdout or stderr goes straight into a file.
+func PrintsIntoFile() bool {
+	for _, f := range []*os.File{os.Stdout, os.Stderr} {
+		if st, err := f.Stat(); err == nil && st.Mode().IsRegular() {
+			return true
+		}
+	}
+	return false
+}
+
 func notePrinted(lines [][]byte) {
 	printedMu.Lock()
 	defer printedMu.Unlock()

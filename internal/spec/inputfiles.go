@@ -463,7 +463,7 @@ func CheckInputs(sp M) *InputCheck {
 		}
 		return false
 	}
-	if c.Record != nil {
+	if c.Record != nil { // `ajx ci --output` has it elsewhere than the trial file says
 		util.KeepPrinted(filepath.Join(base, consoleState))
 	}
 	skip := func(notThis string) func(string) bool {
@@ -515,7 +515,7 @@ func CheckInputs(sp M) *InputCheck {
 			if onlyStarting(filepath.Join(r.path, filepath.FromSlash(key)), base, fixture) {
 				continue
 			}
-			if size == 0 && (size < f.info.Size() || isOutput(f.path) || justMade(f.info, true)) { // made for this command's output (`| tee logs/run.txt`)
+			if size == 0 && (size < f.info.Size() || isOutput(f.path) || justMade(f.info)) { // made for this command's output (`| tee logs/run.txt`)
 				opened = append(opened, r.label+"/"+key)
 			} else if onlyPrinted(printed, f, util.S(r.now[key])) { // an earlier command's output
 				saved = append(saved, r.label+"/"+key)
@@ -534,25 +534,6 @@ func CheckInputs(sp M) *InputCheck {
 	sort.Strings(paths)
 	c.now = M{"schema_version": int64(1), "recorded_at": began, "files": files, "opened": opened, "saved": saved, "doctor_said": anyList(said), "ajx_files": anyList(paths)}
 	return c
-}
-
-// keepPrinted notes what this command prints, for a trial whose files a record is there to compare with, or
-// will be: before the first run only what goes straight into a file, or where the state folder is there already.
-func keepPrinted(trialFile, out string) {
-	state := filepath.Join(filepath.Dir(trialFile), consoleState)
-	st, err := os.Stat(filepath.Join(out, InputsFile))
-	keep := err == nil && st.Mode().IsRegular()
-	if st, err := os.Stat(state); err == nil && st.IsDir() {
-		keep = true
-	}
-	for _, f := range []*os.File{os.Stdout, os.Stderr} {
-		if st, err := f.Stat(); err == nil && st.Mode().IsRegular() {
-			keep = true
-		}
-	}
-	if keep {
-		util.KeepPrinted(state)
-	}
 }
 
 // onlyPrinted reports whether all that is in the file (its mark today: mark) was printed by ajx.
@@ -604,14 +585,9 @@ var doctorVerdict = regexp.MustCompile(`^(READY: |NOT READY|NOT FULLY CHECKED: |
 
 func sinceStart(info fs.FileInfo) bool { return info.ModTime().After(processStart) }
 
-// justMade: an empty file from the moment this command began. `| tee logs/run.txt` makes one, and
-// `{ make; ajx run; } | tee logs/run.txt` made it a while before (early).
-func justMade(info fs.FileInfo, early bool) bool {
-	before := 2 * time.Second
-	if st, err := os.Stdout.Stat(); early && err == nil && st.Mode()&os.ModeNamedPipe != 0 {
-		before = 10 * time.Minute
-	}
-	return info.Size() == 0 && info.ModTime().After(processStart.Add(-before)) && time.Since(info.ModTime()) < before+time.Minute
+// justMade: an empty file from the moment this command began. `| tee logs/run.txt` makes one.
+func justMade(info fs.FileInfo) bool {
+	return info.Size() == 0 && info.ModTime().After(processStart.Add(-2*time.Second)) && time.Since(info.ModTime()) < time.Minute
 }
 
 // inputRoot is a folder whose files are compared.
@@ -689,10 +665,10 @@ func (c *InputCheck) compareFiles(r inputRoot, base, fixture string, own map[str
 					util.NoteEmpty(f.path)
 					continue
 				}
-				if f.info.Size() == 0 && (!isNew || printed.Empty(f.path)) || onlyPrinted(printed, f, util.S(r.now[key])) {
+				if f.info.Size() == 0 && (opened[key] || answer && justMade(f.info) || printed.Empty(f.path)) || onlyPrinted(printed, f, util.S(r.now[key])) {
 					continue
 				}
-				if isNew && justMade(f.info, false) { // made for `| tee logs/run.txt`, or by the person just now
+				if isNew && justMade(f.info) { // made for `| tee logs/run.txt`, or by the person just now
 					c.Unsure = append(c.Unsure, show(key)+" (new)")
 					continue
 				}

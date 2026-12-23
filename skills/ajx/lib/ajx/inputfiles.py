@@ -444,7 +444,7 @@ def check(spec):
                     files[label][key] = f"{digest} {size}{' x' if info.st_mode & 0o111 else ''}"
             if _only_starting(os.path.join(root, key), base, fixture):
                 continue
-            if not size and (info.st_size or any(os.path.samestat(o, info) for o in outputs) or _just_made(info, True)):
+            if not size and (info.st_size or any(os.path.samestat(o, info) for o in outputs) or _just_made(info)):
                 opened.append(f"{label}/{key}")   # made for this command's output (`| tee logs/run.txt`)
             elif _only_printed(notes, path, info, files[label][key]):
                 saved.append(f"{label}/{key}")   # an earlier command's output
@@ -459,16 +459,9 @@ def _since_start(info):
     return info.st_mtime > _STARTED
 
 
-def _just_made(info, early):
-    """An empty file from the moment this command began. `| tee logs/run.txt` makes one, and `{ make; ajx run; } |
-    tee logs/run.txt` made it a while before (early)."""
-    if info.st_size:
-        return False
-    try:
-        before = 600 if early and stat.S_ISFIFO(os.fstat(1).st_mode) else 2
-    except OSError:
-        before = 2
-    return info.st_mtime > _STARTED - before and time.time() - info.st_mtime < before + 60
+def _just_made(info):
+    """An empty file from the moment this command began. `| tee logs/run.txt` makes one."""
+    return not info.st_size and info.st_mtime > _STARTED - 2 and time.time() - info.st_mtime < 60
 
 
 def _compare_files(c, label, root, today, seen, base, fixture, own, times, outputs, notes):
@@ -519,9 +512,9 @@ def _compare_files(c, label, root, today, seen, base, fixture, own, times, outpu
                 if not info.st_size and to_it:
                     printed.note_empty(real)
                     continue
-                if not info.st_size and (not new or notes.empty(real)) or _only_printed(notes, real, info, mark):
+                if not info.st_size and (key in opened or answer and _just_made(info) or notes.empty(real)) or _only_printed(notes, real, info, mark):
                     continue
-                if new and _just_made(info, False):   # for `| tee logs/run.txt`, or by the person just now
+                if new and _just_made(info):   # for `| tee logs/run.txt`, or by the person just now
                     c.unsure.append(f"{name} (new)")
                     continue
             if key in saved and (not info.st_size or _only_printed(notes, real, info, mark)):

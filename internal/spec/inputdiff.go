@@ -18,6 +18,7 @@ type InputDiff struct {
 type inputSide struct {
 	key           any
 	during        M
+	exported      any
 	output        map[string]bool      // "<folder>/<file>" that held ajx's output, or was just made for it
 	trial, starts map[string]inputMark // nil: not known
 	around        bool                 // the starting files hold the trial folder
@@ -30,6 +31,15 @@ type inputMark struct{ mark, key string } // key is the file's name in the recor
 // starting files. It reads nothing else.
 func CompareInputs(before, after string) (checked, starting InputDiff) {
 	b, a := readSide(before), readSide(after)
+	for _, s := range []inputSide{b, a} { // `ajx export --dest`: the other side does not know whose these files are
+		for _, key := range util.Strings(s.exported) {
+			for _, side := range []inputSide{b, a} {
+				if side.output != nil {
+					side.output["trial/"+key] = true
+				}
+			}
+		}
+	}
 	checked, starting = b.compare(a, b.trial, a.trial), b.compare(a, b.starts, a.starts)
 	if b.around || a.around { // each file beside the trial is a starting file too
 		starting.Known = starting.Known && checked.Known
@@ -46,7 +56,7 @@ func readSide(out string) inputSide {
 	record := readInputs(out)
 	files := util.MapOr(record["files"])
 	inputs, ok := util.ReadMap(filepath.Join(out, "matrix-plan.json"))["task_inputs"].(M)
-	s := inputSide{key: util.MapOr(record["settings"])["key"], during: util.MapOr(record["during"])}
+	s := inputSide{key: util.MapOr(record["settings"])["key"], during: util.MapOr(record["during"]), exported: record["ajx_files"]}
 	if len(files) == 0 || !ok {
 		return s
 	}
