@@ -112,6 +112,12 @@ func resultsDoc(path string) (int, util.M, error) {
 	if unsure := util.List(status["unsure_since"]); len(unsure) > 0 {
 		doc["unsure_since"] = unsure
 	}
+	if versions := util.List(status["product_versions"]); len(versions) > 0 {
+		doc["product_versions"] = versions
+	}
+	if images := util.List(status["images"]); len(images) > 0 {
+		doc["images"] = images
+	}
 	if isFile(filepath.Join(out, "index.html")) {
 		doc["index"] = "index.html"
 	}
@@ -263,6 +269,11 @@ func cmdResults(ns *Namespace) (int, error) {
 	}
 	for _, line := range util.Strings(doc["unsure_since"]) {
 		outln(line)
+	}
+	for _, line := range []string{runner.VersionLine(util.Strings(doc["product_versions"])), runner.ImageLine(util.Strings(doc["images"]))} {
+		if line != "" {
+			outln(line)
+		}
 	}
 	for _, line := range util.Strings(doc["cleanup_not_confirmed"]) {
 		outln("cleanup not confirmed: " + line)
