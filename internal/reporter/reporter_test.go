@@ -358,10 +358,13 @@ func TestAVeryLongJourneyIsBoundedInThePromptWithItsEnd(t *testing.T) {
 	saved := reporter.Call
 	reporter.Call = func(_ context.Context, _ M, _, _, prompt string, _ M) (M, error) {
 		sent = prompt
-		return nil, pyfmt.Errorf("RuntimeError", "fake failure")
+		return M{"proc": M{"is_error": false}, "text": "", "structured": M{"asks": []any{}}}, nil
 	}
 	defer func() { reporter.Call = saved }()
-	_, _ = reporter.Extract(context.Background(), testSpec(), dir)
+	res, err := reporter.Extract(context.Background(), testSpec(), dir)
+	if err != nil || util.Get(res, "proc", "journey_cut") != true {
+		t.Fatal(res, err)
+	}
 	if !strings.Contains(sent, end) || len(sent) > 80_000 || !strings.Contains(sent, "characters left out here by ajx") {
 		t.Fatal(len(sent))
 	}

@@ -141,24 +141,19 @@ def profile_artifacts(run_dir):
 
 
 def declare(run, run_dir, tel):
-    """The agent's last words on the run's record; a text too long for a page is whole in a file of its own."""
+    """The agent's last words on the run's record, and the whole of them in a file of their own."""
     shown, whole, before = final_message(tel)
     if "final_text" not in tel:   # no telemetry any more: the record stays
         return
     run["task_outcome_declared"] = shown or None
     run.pop("final_message", None)
-    path = Path(run_dir) / FINAL_MESSAGE_FILE
-    if shown != whole:
-        path.write_text(whole + "\n", encoding="utf-8")
-    else:
-        path.unlink(missing_ok=True)
+    (Path(run_dir) / FINAL_MESSAGE_FILE).write_text(whole + "\n" if whole else "", encoding="utf-8", errors="replace")
     if shown != whole or before:
         run["final_message"] = {"characters": len(whole), "file": FINAL_MESSAGE_FILE if shown != whole else None,
                                 "earlier_lines": before}
 
 
 def write_run_json(spec, cell, rep, run_dir, state, harness, auth, runner):
-    from . import reporter
     run_dir = Path(run_dir)
     env = read_json(run_dir / "environment.json", {})
     verify = read_json(run_dir / "verify.json", {})
@@ -170,10 +165,8 @@ def write_run_json(spec, cell, rep, run_dir, state, harness, auth, runner):
         limitations += [f"auth: {p}" for p in env["auth"]["problems"]]
     if not harness.clean_supported and cell["config"] == "clean" and not state.get("agent_configuration"):
         limitations.append(f"{harness.name} cannot disable user config; 'clean' here means only no AJX material was supplied")
-    if (run_dir / "journey.md").is_file():
-        journey = (run_dir / "journey.md").read_text(encoding="utf-8")
-        if reporter.journey_for_prompt(journey) != journey:
-            limitations.append("the journey is very long: the asks were extracted from its beginning and its end only")
+    if (state.get("extract") or {}).get("journey_cut"):
+        limitations.append("the journey is very long: the asks were extracted from its beginning and its end only")
     if tel.get("isolation_flags"):
         limitations.append(f"isolation flags on {len(tel['isolation_flags'])} tool call(s); see telemetry.execute.json")
     hr = tel.get("harness_reported") or {}

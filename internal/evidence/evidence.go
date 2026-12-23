@@ -498,7 +498,7 @@ func ToolInputEvidence(events []any) []string {
 }
 
 // FinalMessageMax bounds the final message in the digest and in the report;
-// FinalMessageFile holds the whole of a longer one.
+// FinalMessageFile holds the whole of it.
 const (
 	FinalMessageMax  = 6000
 	FinalMessageFile = "final-message.txt"

@@ -363,7 +363,7 @@ func (h *CursorAgent) Normalize(ctx *plugin.Ctx, stage string, excludeMessageIDs
 	} else {
 		out["tool_status"] = "unavailable"
 	}
-	if len(texts) > 0 && !util.Truthy(out["final_text"]) {
+	if len(texts) > 0 && pyStrip(util.S(out["final_text"])) == "" {
 		out["final_text"] = strings.Join(texts, "\n")
 		if stage == "execute" {
 			out["final_text"] = texts[len(texts)-1]

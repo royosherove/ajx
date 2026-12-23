@@ -77,7 +77,7 @@ class CursorAgent(Harness):
                 out["harness_reported"].update(duration_ms=ev.get("duration_ms"), is_error=ev.get("is_error"))
         out["events"] = events
         out["tool_status"] = "partial" if calls else "unavailable"
-        if texts and not out["final_text"]:
+        if texts and not str(out["final_text"]).strip():
             out["final_text"] = texts[-1] if stage == "execute" else "\n".join(texts)
         return out
 

@@ -375,8 +375,8 @@ func harnessFacts(h plugin.Harness) (string, bool) {
 	return h.Name(), h.Base().CleanSupported
 }
 
-// declare puts the agent's last words on the run's record; a text too long for
-// a page is whole in a file of its own.
+// declare puts the agent's last words on the run's record, and the whole of
+// them in a file of their own.
 func declare(run M, runDir string, tel M) error {
 	shown, whole, before := evidence.FinalMessage(tel)
 	if _, ok := tel["final_text"]; !ok { // no telemetry any more: the record stays
@@ -387,14 +387,15 @@ func declare(run M, runDir string, tel M) error {
 		run["task_outcome_declared"] = shown
 	}
 	delete(run, "final_message")
-	path := filepath.Join(runDir, evidence.FinalMessageFile)
 	var file any
 	if shown != whole {
 		file = evidence.FinalMessageFile
-		if err := os.WriteFile(path, []byte(whole+"\n"), 0o644); err != nil {
-			return err
-		}
-	} else if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
+	}
+	text := whole
+	if text != "" {
+		text += "\n"
+	}
+	if err := os.WriteFile(filepath.Join(runDir, evidence.FinalMessageFile), []byte(text), 0o644); err != nil {
 		return err
 	}
 	if file != nil || before > 0 {
@@ -439,7 +440,7 @@ func WriteRunJSON(sp, cellM M, rep int, runDir string, state M, h plugin.Harness
 	if !cleanSupported && pyfmt.Equal(pyfmt.Index(cellM, "config"), "clean") && !util.Truthy(state["agent_configuration"]) {
 		limitations = append(limitations, harnessName+" cannot disable user config; 'clean' here means only no AJX material was supplied")
 	}
-	if journey, err := readText(filepath.Join(runDir, "journey.md")); err == nil && reporter.JourneyForPrompt(journey) != journey {
+	if util.Truthy(rec(state["extract"])["journey_cut"]) {
 		limitations = append(limitations, "the journey is very long: the asks were extracted from its beginning and its end only")
 	}
 	if flags := util.List(tel["isolation_flags"]); len(flags) > 0 {

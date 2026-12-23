@@ -33,9 +33,8 @@ const (
 	ErrataEnd   = "<!-- ajx:errata:end -->"
 )
 
-// JourneyForPrompt is the journey as the extraction prompt has it: of a very
-// long one its beginning and its end.
-func JourneyForPrompt(journey string) string { return evidence.BothEnds(journey, 60000, 2000, "") }
+// journeyPromptMax bounds the journey in the extraction prompt, in characters.
+const journeyPromptMax = 60000
 
 // AskRequired are the string fields every extracted ask must carry.
 var AskRequired = []string{"title", "requested_behavior", "evidence_status", "how_observed", "consequence",
@@ -539,7 +538,8 @@ func Extract(goCtx context.Context, sp M, runDir string) (M, error) {
 	if len(validIDs) > 0 {
 		ids = strings.Join(validIDs, ", ")
 	}
-	prompt, err := Prompt("extract.md", "journey", JourneyForPrompt(journey), "digest", digest,
+	sent := evidence.BothEnds(journey, journeyPromptMax, 2000, "")
+	prompt, err := Prompt("extract.md", "journey", sent, "digest", digest,
 		"product", pyfmt.Str(util.Get(sp, "trial", "product")), "valid_ids", ids)
 	if err != nil {
 		return nil, err
@@ -621,6 +621,9 @@ func Extract(goCtx context.Context, sp M, runDir string) (M, error) {
 	}
 	if err := WriteErrata(runDir, util.Maps(out["journey_errata"])); err != nil {
 		return nil, err
+	}
+	if sent != journey {
+		proc["journey_cut"] = true // a limitation of these asks (render.WriteRunJSON)
 	}
 	return M{"proc": proc, "asks": out}, nil
 }

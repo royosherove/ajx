@@ -1,12 +1,12 @@
 package render
 
 import (
-	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/royosherove/ajx/internal/reportui"
+	"github.com/royosherove/ajx/internal/util"
 )
 
 func TestTheReportShowsTheEndAndLinksToTheWhole(t *testing.T) {
@@ -32,14 +32,14 @@ func TestTheReportShowsTheEndAndLinksToTheWhole(t *testing.T) {
 	if read(t, file) != long+"\n" {
 		t.Fatal("the file is not the whole text")
 	}
-	set(run, M{"final_text": "Done."}) // a later, short one leaves no old file
-	if _, err := os.Stat(file); !os.IsNotExist(err) || !jsonEqual(run, M{"task_outcome_declared": "Done."}) {
-		t.Fatal(err, run)
+	set(run, M{"final_text": "Done."}) // a later one replaces the old text
+	if read(t, file) != "Done.\n" || !jsonEqual(run, M{"task_outcome_declared": "Done."}) {
+		t.Fatal(run)
 	}
 	set(run, M{"final_text": long})
 	set(run, M{"final_text": ""})
-	if _, err := os.Stat(file); !os.IsNotExist(err) || run["task_outcome_declared"] != nil {
-		t.Fatal(err, run)
+	if read(t, file) != "" || run["task_outcome_declared"] != nil {
+		t.Fatal(run)
 	}
 	run = M{"task_outcome_declared": "Done."}
 	set(run, M{"events": []any{}}) // the telemetry is gone: the record stays
@@ -50,5 +50,17 @@ func TestTheReportShowsTheEndAndLinksToTheWhole(t *testing.T) {
 	expectIn(t, account, end, `<a href="journey.md">journey.md</a>`)
 	if len(account) > 400_000 {
 		t.Fatal(len(account))
+	}
+}
+
+func TestAnExtractionFromACutJourneyIsALimitation(t *testing.T) {
+	p := newProfiles(t)
+	rd, _, state := p.makeRun("sample", 1, runOpts{})
+	for _, cut := range []bool{false, true} {
+		state["extract"] = M{"journey_cut": cut}
+		run, err := WriteRunJSON(p.sp, M{"id": "sample", "config": "clean"}, 1, rd, state, fakeHarness("synthetic", true), nil, nil)
+		if err != nil || strings.Contains(util.Compact(run["limitations"]), "the journey is very long") != cut {
+			t.Fatal(cut, run["limitations"], err)
+		}
 	}
 }

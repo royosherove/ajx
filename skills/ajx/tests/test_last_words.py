@@ -42,7 +42,7 @@ class LastWordsTest(unittest.TestCase):
                 {"type": "message", "role": "assistant", "content": text[i:i + 50]} for i in range(0, len(text), 50)] + [
                 {"type": "result", "status": "success"}],
             "cursor-agent": lambda text: [{"type": "assistant", "message": {"content": [{"type": "text", "text": text}]}},
-                                          {"type": "result", "subtype": "success"}]}
+                                          {"type": "result", "subtype": "success", "result": "\n"}]}
         for name, stream in streams.items():
             with self.subTest(name):
                 harness = plugins.get("harness", name)()
@@ -112,13 +112,13 @@ class LastWordsTest(unittest.TestCase):
         self.assertIn('<a href="final-message.txt">', page)
         self.assertIn("printed 7 lines before this text", page)
         self.assertEqual((self.dir / "final-message.txt").read_text(encoding="utf-8"), text + "\n")
-        render.declare(run, self.dir, {"final_text": "Done."})   # a later, short one leaves no old file
+        render.declare(run, self.dir, {"final_text": "Done."})   # a later one replaces the old text
         self.assertEqual(run, {"task_outcome_declared": "Done."})
-        self.assertFalse((self.dir / "final-message.txt").exists())
+        self.assertEqual((self.dir / "final-message.txt").read_text(encoding="utf-8"), "Done.\n")
         render.declare(run, self.dir, {"final_text": text})
         render.declare(run, self.dir, {"final_text": ""})
         self.assertEqual(run, {"task_outcome_declared": None})
-        self.assertFalse((self.dir / "final-message.txt").exists())
+        self.assertEqual((self.dir / "final-message.txt").read_text(encoding="utf-8"), "")
         run = {"task_outcome_declared": "Done."}
         render.declare(run, self.dir, {"events": []})   # the telemetry is gone: the record stays
         self.assertEqual(run, {"task_outcome_declared": "Done."})
@@ -135,8 +135,8 @@ class LastWordsTest(unittest.TestCase):
         sent = []
         self.addCleanup(setattr, reporter, "_reporter_call", reporter._reporter_call)
         reporter._reporter_call = lambda spec, run_dir, stage, prompt, schema: sent.append(prompt) or {
-            "proc": {"is_error": True}, "structured": None, "text": ""}
-        reporter.extract({"trial": {"product": "p"}}, self.dir)
+            "proc": {}, "structured": {"asks": []}, "text": ""}
+        self.assertTrue(reporter.extract({"trial": {"product": "p"}}, self.dir)["proc"]["journey_cut"])
         self.assertIn(END, sent[0])
         self.assertLess(len(sent[0]), 80_000)
 
