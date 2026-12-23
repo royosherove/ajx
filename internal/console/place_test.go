@@ -167,11 +167,12 @@ func TestAStopAsksWhenTheRunMayBelongToAnotherFolder(t *testing.T) {
 	for _, place := range []any{nil, M{"run_dir": "/elsewhere"}} { // the second: a later ajx looked at the copy
 		state["place"] = place
 		writeJSONFile(t, filepath.Join(run, "state.json"), state)
-		if asks("a left worker", "gone-r1", nil); len(stopped) > 0 {
+		asks("a left worker", "gone-r1 "+at, nil)
+		if asks("a yes to an earlier worker", "gone-r1 "+at, "gone-r1 2025-01-01T00:00:00.000Z"); len(stopped) > 0 {
 			t.Fatal(stopped)
 		}
 	}
-	if _, err := stopRun(d.trial, "user", nil, "gone-r1"); err != nil || len(stopped) != 1 {
+	if _, err := stopRun(d.trial, "user", nil, "gone-r1 "+at); err != nil || len(stopped) != 1 {
 		t.Fatal(err, stopped)
 	}
 }

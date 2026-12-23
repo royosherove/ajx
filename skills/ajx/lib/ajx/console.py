@@ -2670,8 +2670,9 @@ def _stop_left(trial, actor, spec, entries, on_launch, sure=None):
     if not lefts:
         raise ConsoleError("no run is in progress")
     placed = lambda place: place == "here" or isinstance(place, dict) and place.get("ino")  # noqa: E731
-    asked = ", ".join(rid for rid in ids if not placed(states[rid].get("place")))
-    _ask_unplaced(_unplaced(asked, f"the worker of {asked}") if asked else None, sure)
+    asked = [rid for rid in ids if not placed(states[rid].get("place"))]
+    workers = ", ".join(f"{rid} {(states[rid].get('execute') or {}).get('started_at')}" for rid in asked)   # a later one has the same id
+    _ask_unplaced(_unplaced(workers, f"the worker of {', '.join(asked)}") if asked else None, sure)
     named = [rid for rid in ids if spec and _cell_for_run(spec, rid)]
     unnamed = [rid for rid in ids if rid not in named]
 

@@ -992,10 +992,11 @@ class ProcessIdentityTest(DemoCase):
         with mock.patch.object(console.worker_owner, "stop_recorded", lambda path: stopped.append(path)):
             for place in (None, {"run_dir": "/elsewhere"}):   # the second: a later ajx looked at the copy
                 write_json(run / "state.json", {**state, "place": place})
-                with self.assertRaisesRegex(console.Conflict, "the worker of gone-r1"):
-                    console.stop(self.trial, "user")
+                for sure in (None, "gone-r1 2025-01-01T00:00:00.000Z"):   # a yes to an earlier worker of that name
+                    with self.assertRaisesRegex(console.Conflict, "the worker of gone-r1 and"):
+                        console.stop(self.trial, "user", sure=sure)
             self.assertEqual(stopped, [])
-            console.stop(self.trial, "user", sure="gone-r1")
+            console.stop(self.trial, "user", sure=f"gone-r1 {at}")
         self.assertEqual(len(stopped), 1)
 
     def test_ajx_run_refuses_a_plan_that_changed_after_approval(self):

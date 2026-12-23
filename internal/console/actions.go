@@ -480,7 +480,7 @@ func stopLeft(trial, actor string, sp M, entries []M, launched onLaunch, sure an
 		return nil, Conflict("a start is being checked; stop the run when it runs")
 	}
 	out := outputDir(trial, sp)
-	var named, unnamed, failed, asked []string
+	var named, unnamed, failed, asked, workers []string
 	for _, rid := range runDirs(out) {
 		d := filepath.Join(out, "runs", rid)
 		state := readMap(filepath.Join(d, "state.json"))
@@ -494,6 +494,7 @@ func stopLeft(trial, actor string, sp M, entries []M, launched onLaunch, sure an
 		}
 		if state["place"] != "here" && util.S(util.Get(state, "place", "ino")) == "" {
 			asked = append(asked, rid)
+			workers = append(workers, rid+" "+util.S(util.Get(state, "execute", "started_at"))) // a later one has the same id
 		}
 		if cellForRun(sp, rid) != nil {
 			named = append(named, rid)
@@ -505,8 +506,7 @@ func stopLeft(trial, actor string, sp M, entries []M, launched onLaunch, sure an
 		return nil, Errorf("no run is in progress")
 	}
 	if len(asked) > 0 {
-		runs := strings.Join(asked, ", ")
-		if err := askUnplaced(unplaced(runs, "the worker of "+runs), sure); err != nil {
+		if err := askUnplaced(unplaced(strings.Join(workers, ", "), "the worker of "+strings.Join(asked, ", ")), sure); err != nil {
 			return nil, err
 		}
 	}
