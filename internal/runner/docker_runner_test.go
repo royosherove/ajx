@@ -265,6 +265,66 @@ func TestDockerRunnerReportsAFailedCreateInDockersWords(t *testing.T) {
 	}
 }
 
+// A worker without an end of its own is no failed worker: its checks are not made.
+func TestDockerRunnerAsksDockerHowTheWorkerEnded(t *testing.T) {
+	for _, c := range []struct {
+		mode, status, exit, problem string
+		waits                       bool
+	}{
+		{mode: "cut", status: "done", exit: "0", waits: true},
+		{mode: "no-program", status: "error", problem: "the worker never started in its container: Error response from daemon: exec: no such program"},
+		{mode: "lost", status: "error", problem: "Docker gave no answer for"},
+	} {
+		t.Run(c.mode, func(t *testing.T) {
+			dir := fakeDocker(t)
+			old := builtin.DockerLostWait
+			builtin.DockerLostWait = 500 * time.Millisecond
+			t.Cleanup(func() { builtin.DockerLostWait = old })
+			tmp := resolvePath(t.TempDir())
+			path := writeTrial(t, tmp, "[runner]\ntype = \"docker\"\nimage = \"img:1\"\n[adapters.w]\nexecute = [\"sh\", \"-c\", \"sleep 2; echo whole > out\"]\n"+
+				"[[verify]]\nname = \"whole\"\nrun = \"grep whole out\"\n", "[[cells]]\nid = \"f\"\nharness = \"w\"\n")
+			var logs []string
+			r := newRun(t, loadSpec(t, path), func(s string) { logs = append(logs, s) })
+			if err := os.WriteFile(filepath.Join(dir, c.mode), nil, 0o644); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := r.Go(context.Background(), []string{"prepare", "execute", "verify", "teardown"}, false); err != nil {
+				t.Fatal(err)
+			}
+			if r.Status("execute") != c.status || c.exit != "" && fmt.Sprint(util.Get(r.State, "execute", "exit_code")) != c.exit {
+				t.Fatalf("execute %v: %v", r.Status("execute"), r.State["execute"])
+			}
+			verify, text := util.ReadMap(filepath.Join(r.RunDir, "verify.json")), strings.Join(logs, "\n")
+			if c.waits {
+				if verify["outcome"] != "succeeded" || !strings.Contains(text, "the worker still runs in its container") ||
+					util.Get(r.State, "execute", "docker_note") == nil {
+					t.Fatalf("half-made work was judged, or the person was not told: %v\n%s", verify, text)
+				}
+			} else if verify["outcome"] != "not_run" || !strings.Contains(fmt.Sprint(verify["checks"]), "could not check: "+c.problem) ||
+				!strings.Contains(text, c.problem) {
+				t.Fatalf("%v\n%s", verify, text)
+			}
+			if left := liveContainers(t, dir); len(left) != 0 {
+				t.Fatalf("left %v", left)
+			}
+		})
+	}
+}
+
+func TestDockerRunnerRefusesARestartPolicy(t *testing.T) {
+	dir := fakeDocker(t)
+	tmp := resolvePath(t.TempDir())
+	path := writeTrial(t, tmp, "[runner]\ntype = \"docker\"\nimage = \"img:1\"\nargs = [\"--rm\", \"--restart=always\"]\n", "[[cells]]\nid = \"f\"\nharness = \"fake\"\n")
+	r := newRun(t, loadSpec(t, path), nil)
+	if _, err := r.Go(context.Background(), []string{"prepare", "execute", "teardown"}, false); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(util.S(util.Get(r.State, "stages", "execute", "error")), "takes no restart policy (always)") ||
+		strings.Contains(readFileQuiet(filepath.Join(dir, "calls")), "create ") {
+		t.Fatalf("%v", r.State["stages"])
+	}
+}
+
 // With AJX_TEST_CONTAINER_IMAGE set, the same two endings against the real
 // docker: the worker is a plain `sleep`, which ignores SIGTERM as process 1.
 func TestRealDockerRunnerRemovesItsContainer(t *testing.T) {

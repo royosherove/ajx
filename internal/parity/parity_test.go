@@ -2478,6 +2478,8 @@ func TestParityStatusNamesALeftContainer(t *testing.T) {
 		"left":    {"unix:///var/run/docker.sock", `{"status":"failed","confirmed":false,"error":"x"}`, "remove it with `docker rm -f ajx-box`, or let ajx try again: `ajx run <trial> --runs s-r1 --stages release,archive`", "--stages teardown"},
 		"host":    {"unix:///run/my docker.sock", `{"status":"failed","confirmed":false}`, "`docker --host 'unix:///run/my docker.sock' rm -f ajx-box`", "is removed"},
 		"foreign": {"unix:///var/run/docker.sock", `{"status":"failed","confirmed":false,"error":"Container ownership labels do not match; refusing"}`, "does not carry this run's labels", "rm -f"},
+		"kept":    {"unix:///var/run/docker.sock", `{"status":"deferred_teardown","confirmed":false}`, "container ajx-box was left running on purpose: its [[teardown]] did not succeed", "is not confirmed removed"},
+		"over":    {"/old", `{"status":"deferred_teardown","confirmed":false}`, "teardown was interrupted before it finished", "ajx-box"},
 		"gone":    {"unix:///var/run/docker.sock", `{"status":"released","confirmed":true,"teardown_repeatable":false}`, "its container is removed, so the commands that ran in it cannot be repeated", "--stages teardown"},
 	} {
 		dir := realpath(t.TempDir())
@@ -2488,7 +2490,7 @@ func TestParityStatusNamesALeftContainer(t *testing.T) {
 		os.MkdirAll(run, 0o755)
 		os.WriteFile(filepath.Join(run, "state.json"), []byte(`{"stages":{"prepare":{"status":"done"},"execute":{"status":"done"},"teardown":{"status":"interrupted"}},`+
 			`"execute":{"reaped":true},"teardown":{"status":"unfinished"},"interruption_cleanup":{"stage":"teardown"},`+
-			`"environment":{"name":"ajx-box","docker_host":"`+c.host+`"},"environment_cleanup":`+c.cleanup+`}`), 0o644)
+			`"environment":{"name":"ajx-box","backend":"container","expires_at":`+map[bool]string{true: "1000", false: "99999999999.5"}[name == "over"]+`,"docker_host":"`+c.host+`"},"environment_cleanup":`+c.cleanup+`}`), 0o644)
 		if name == "report" { // cleaned up well after a stop during release: all that is missing is the report
 			text, _ := os.ReadFile(filepath.Join(run, "state.json"))
 			os.WriteFile(filepath.Join(run, "state.json"), []byte(strings.NewReplacer(`"interrupted"`, `"done"`, `"unfinished"`, `"ok"`).Replace(string(text))), 0o644)

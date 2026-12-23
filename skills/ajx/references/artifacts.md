@@ -162,6 +162,12 @@ there after `ajx run` ended means the removal was not confirmed; running the
 same command again retries it. `state.execute.runner_stop` records the last
 result (`confirmed`, the container id, and `status` or `reason`).
 
+`state.execute.runner_problem` says why a worker in a container has no end of its
+own: it never started there, its container is gone, or Docker gives no answer.
+Its checks are then not made. `state.execute.docker_note` says that the
+connection to Docker was lost and ajx waited for the worker's own end; what the
+worker printed after the loss is not in `execute.raw.jsonl`.
+
 ## Locate files and interpret cleanup
 
 `state.json` records original paths under `paths`. A path's role is determined

@@ -319,6 +319,21 @@ ends together with everything it started.
 
 HTTP checks use a fresh direct connection with ambient and global-opener proxies
 disabled, recorded as `proxy_policy = "disabled"` in verification results.
+They ask from the host. No port of an AJX container is open there, so
+`url = "http://localhost:3000/"` never reaches a server that the worker started
+in its container: right work would count as wrong. `ajx validate`, `ajx doctor`
+and the console's Start card warn about such a check, unless a `[[setup]]`
+command with `location = "host"` names the port. Ask from inside instead, with a
+program that the image has:
+
+```toml
+[[verify]]
+name = "the page answers"
+type = "shell"
+location = "environment"
+run = "curl -fsS http://localhost:3000/"
+```
+
 The coordinator's normal TLS certificate trust still applies. An HTTP check
 that needs a proxy must use an explicitly configured host shell check.
 
@@ -354,6 +369,10 @@ inputs and retry the full sequence in the same environment:
 ```sh
 ajx run trial.toml --runs ATTEMPT --stages teardown,release,render,archive
 ```
+
+`ajx run` and `ajx status` name the container that waits, until when it lives,
+and the command that ends it without that cleanup
+(`--stages release,render,archive`).
 
 `--runs` names attempts by id (`mycell-r2`, as `ajx status` lists them) and acts on those only.
 `--cells CELL` repeats the stages for every attempt of the cell.

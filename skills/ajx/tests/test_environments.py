@@ -86,6 +86,7 @@ class FakeDocker:
         self.unreachable = False
         self.replace_at_remove = False
         self.sequence = 0
+        self.events = None  # what `docker events` prints; None: an engine that keeps no log of commands
 
     @staticmethod
     def _option(args, flag):
@@ -104,6 +105,8 @@ class FakeDocker:
             return {"code": 0, "stdout": json.dumps([self.image]), "stderr": ""}
         if args[:1] == ["info"]:
             return {"code": 0, "stdout": json.dumps(self.info), "stderr": ""}
+        if args[0] == "events":
+            return {"code": int(self.events is None), "stdout": self.events() if self.events else "", "stderr": ""}
         if args[0] == "run":
             self.sequence += 1
             identity = f"{self.sequence:064x}"

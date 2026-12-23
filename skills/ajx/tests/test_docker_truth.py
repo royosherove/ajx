@@ -1,0 +1,156 @@
+"""The exit code of the docker client is not the worker's or the command's: ajx asks Docker what became of the
+container or of the command. The native CLI's settle_test.go and docker_runner_test.go hold the same cases."""
+
+import json
+import unittest
+from unittest import mock
+
+import _guard  # noqa: F401, E402  (no test starts a real agent program)
+
+import test_docker_runner as stand_in  # noqa: E402
+import test_environments as fakes  # noqa: E402
+from ajx import environments as envmod, runner as runmod, spec as specmod  # noqa: E402
+from ajx.builtin.generic import DockerRunner  # noqa: E402
+from ajx.util import read_json  # noqa: E402
+
+
+def event(action, known, code=""):
+    return json.dumps({"Action": action, "Actor": {"Attributes": {"execID": known, "exitCode": code}}}) + "\n"
+
+
+class CommandInAContainerTest(fakes.TempTest):
+    def setUp(self):
+        super().setUp()
+        self.engine = fakes.FakeDocker()
+        self.client = None
+        for patch in (mock.patch.object(envmod, "_tail_process", side_effect=self.process),
+                      mock.patch.object(envmod, "_LOST_WAIT", 0.3)):
+            patch.start()
+            self.addCleanup(patch.stop)
+        self.said = []
+        self.runner = fakes.FakeRunner(fakes.profile(self.base), self.engine)
+        self.ctx = {**fakes.context(self.root), "log": self.said.append}
+        self.handle = fakes.persist(self.runner, self.ctx)
+        self.runner.prepare(self.ctx)
+        self.container = self.engine.containers[self.handle["name"]]
+        self.asked = 0
+
+    def process(self, argv, cwd, timeout, env):
+        if self.client:
+            return {**fakes.result(""), "exit_code": self.client[0], "stderr": self.client[1]}
+        if argv[-1].startswith("printf 'system='"):
+            uid, gid = self.engine._option(argv, "--user").split(":")
+            return fakes.result(f"system=Linux\nrelease=synthetic\nmachine=x86_64\nuid={uid}\ngid={gid}\n"
+                                "CapEff:=0000000000000000\nNoNewPrivs:=1\nSeccomp:=2\nsupervisor_uid=0\n"
+                                "interface=lo\nos_ID=synthetic-linux\n")
+        return fakes.result("synthetic-tool 1.0\n" if "version" in argv[-1] else "")
+
+    def mine(self, code=None):
+        text = event(f"exec_create: /bin/sh -c x {self.runner._started['mark']} /bin/sh", "mine")
+        return text + (event("exec_die", "mine", str(code)) if code is not None else "")
+
+    def shell(self, code, stderr="", events=None, timeout=5):
+        self.client, self.engine.events = (code, stderr), events
+        return self.runner.shell("x", self.ctx, timeout=timeout)
+
+    def refused(self, problem, *args):
+        with self.assertRaisesRegex(envmod.EnvironmentError, problem):
+            self.shell(*args)
+
+    def test_the_commands_own_exit_code_counts(self):
+        other = event("exec_create: sh ajx-env-other", "other")
+        for name, args, wanted in (
+                ("ended as the client says", (3, "", lambda: self.mine(3)), 3),
+                ("the client lost Docker", (1, "error during connect: EOF", lambda: self.mine(0)), 0),
+                ("another command", (0, "", lambda: other + self.mine(1) + event("exec_die", "other", "0")), 1),
+                ("the log does not name it", (0, "", lambda: event("exec_die", "mine", "5")), 5),
+                ("an engine without a log", (0,), 0),
+                ("a failure there", (7,), 7),
+                ("killed, the container lives", (137, "", lambda: self.mine(137)), 137)):
+            with self.subTest(name):
+                self.assertEqual(self.shell(*args)["exit_code"], wanted)
+
+    def test_a_command_that_outlives_its_client_is_waited_for(self):
+        def events():
+            self.asked += 1
+            self.container["ExecIDs"] = ["mine"] if self.asked < 8 else None
+            return self.mine() if self.asked < 8 else self.mine(1)
+        result = self.shell(0, "", events)
+        self.assertEqual(result["exit_code"], 1)
+        self.assertIn("waited for the end of the command", result["docker_note"])
+        self.assertIn("the command still runs in the container", self.said[0])
+
+        self.container["ExecIDs"] = ["mine"]
+        result = self.shell(0, "", self.mine, timeout=1)
+        self.assertEqual((result["timed_out"], result["exit_code"]), (True, None))
+        self.assertTrue(result["environment_abort"]["confirmed"])
+
+    def test_a_command_without_an_end_of_its_own_is_no_answer(self):
+        self.refused("Docker does not say how the command ended", 1, "Cannot connect to the Docker daemon at unix:///x")
+        self.refused("Docker could not start the command: OCI", 126, "OCI runtime exec failed: exec failed: cannot fork")
+
+        def restarted():
+            self.container["State"]["StartedAt"] = "2026-02-02T00:00:00Z"
+            return self.mine(137)
+        self.refused("the container was restarted", 137, "", restarted)
+
+        def silent():
+            self.engine.unreachable = True
+            return ""
+        self.refused("Docker gave no answer after the connection to it was lost", 1, "unexpected EOF", silent)
+
+    def test_a_container_that_is_gone_is_no_failure_of_the_command(self):
+        def removed():
+            self.engine.containers.clear()
+            return self.mine(137)
+        self.refused("the container was gone before the end of the command", 137, "", removed)
+
+    def test_a_stopped_container(self):
+        def stopped():
+            self.container["State"]["Running"] = False
+            return self.mine(137)
+        self.refused("the container was stopped, restarted or removed", 137, "", stopped)
+
+
+class WorkerInTheDockerRunnerTest(stand_in.StandInDockerCase):
+    def run_with(self, mode):
+        (self.docker / mode).touch()
+        logs = []
+        path = stand_in.write_trial(self.root, ["sh", "-c", "sleep 2; echo whole > out"])
+        path.write_text(path.read_text() + '[[verify]]\nname = "whole"\nrun = "grep whole out"\n')
+        spec = specmod.load(path)
+        run = runmod.Run(spec, spec["cells"][0], 1, logs.append)
+        with mock.patch.object(DockerRunner, "lost_wait", 0.5):
+            run.go(["prepare", "execute", "verify", "teardown"])
+        self.assertEqual(self.alive(), [])
+        return run, read_json(run.run_dir / "verify.json"), "\n".join(logs)
+
+    def test_a_worker_that_outlives_its_client_is_waited_for(self):
+        run, verify, said = self.run_with("cut")
+        self.assertEqual((run.status("execute"), run.state["execute"]["exit_code"], verify["outcome"]), ("done", 0, "succeeded"))
+        self.assertIn("the worker still runs in its container", said)
+        self.assertIn("ajx waited", run.state["execute"]["docker_note"])
+
+    def test_a_worker_without_an_end_is_not_judged(self):
+        for mode, problem in (("no-program", "the worker never started in its container: Error response from daemon: exec: no such"),):
+            run, verify, said = self.run_with(mode)
+            self.assertEqual((run.status("execute"), run.state["execute"]["exit_code"], verify["outcome"]), ("error", None, "not_run"))
+            self.assertIn("could not check: " + problem, verify["checks"][0]["detail"])
+            self.assertIn(problem, said)
+
+    def test_a_docker_that_gives_no_answer(self):
+        run, verify, said = self.run_with("lost")
+        self.assertEqual((run.status("execute"), verify["outcome"]), ("error", "not_run"))
+        self.assertIn("Docker gave no answer for 0.5 seconds", said)
+
+    def test_a_restart_policy_is_refused(self):
+        from ajx.builtin.generic import _without_removal
+        self.assertEqual(_without_removal(["--rm", "-i", "--rm=true", "--restart", "no", "img", "--rm"], "img"),
+                         ["-i", "--restart", "no", "img", "--rm"])
+        for options in (["--restart=always", "img"], ["--restart", "on-failure:2", "img"]):
+            with self.assertRaisesRegex(RuntimeError, "takes no restart policy"):
+                _without_removal(options, "img")
+
+
+if __name__ == "__main__":
+    unittest.main()
