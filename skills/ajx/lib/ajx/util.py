@@ -15,8 +15,8 @@ import secrets
 import select
 import signal
 import subprocess
-import tempfile
 import sys
+import tempfile
 import threading
 import time
 from contextlib import contextmanager, suppress
