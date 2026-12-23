@@ -195,7 +195,7 @@ func TestParityAStopThenTheAdvisedCommand(t *testing.T) {
 				data, _ := os.ReadFile(trial)
 				text := string(data)
 				for _, name := range []string{"preflight", "setup", "check"} {
-					text = strings.Replace(text, `run = "echo `+name, `run = "`+strings.ReplaceAll("test ! -e WORLD/stop-NAME || { "+stop+"}; echo ", "NAME", name)+name, 1)
+					text = strings.Replace(text, `run = "echo `+name, `run = "`+strings.ReplaceAll("if test -e WORLD/stop-NAME; then "+stop+"fi; echo ", "NAME", name)+name, 1)
 				}
 				if name == "in the second attempt" {
 					text = strings.Replace(text, "[task]", "repetitions = 2\n[task]", 1)
@@ -205,7 +205,7 @@ func TestParityAStopThenTheAdvisedCommand(t *testing.T) {
 				if c.change != nil {
 					text = c.change(strings.ReplaceAll(text, world, "WORLD"))
 				}
-				text = strings.ReplaceAll(text, "'test -e WORLD/signed-in", "'test ! -e WORLD/stop-check2 || { "+strings.ReplaceAll(stop, "NAME", "check2")+"}; test -e WORLD/signed-in")
+				text = strings.ReplaceAll(text, "'test -e WORLD/signed-in", "'if test -e WORLD/stop-check2; then "+strings.ReplaceAll(stop, "NAME", "check2")+"fi; test -e WORLD/signed-in")
 				os.WriteFile(trial, []byte(strings.ReplaceAll(text, "WORLD", world)), 0o644)
 				for i, s := range c.steps {
 					for _, file := range strings.Fields(s.before) {
