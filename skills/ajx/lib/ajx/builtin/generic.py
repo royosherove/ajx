@@ -14,7 +14,7 @@ import uuid
 from contextlib import ExitStack, contextmanager, nullcontext
 from pathlib import Path
 
-from ..base import (AWS_CREDENTIAL_ENV, Auth, Check, Harness, Runner, auth_args, empty_telemetry, fill, read_jsonl,
+from ..base import (AWS_CREDENTIAL_ENV, Auth, Check, Harness, Runner, auth_args, empty_telemetry, fill, plain_output, read_jsonl,
                     resolve, version_of, which)
 from ..outsearch import ABSENT, NOTES, OutputSearch, newlines, without_mark
 from ..plugins import names as plugin_names, register
@@ -207,11 +207,10 @@ class Declarative(Harness):
         return proc
 
     def normalize(self, ctx, stage, exclude_message_ids=()):
-        lines = [r.get("line", "") for r in read_jsonl(ctx["run_dir"] / f"{stage}.raw.jsonl")]
         return empty_telemetry(
             session_id=self.stage_state(ctx, stage).get("session_id"),
             model_ids=[ctx["cell"].get("model") or "harness default (unrecorded)"],
-            final_text="\n".join(lines[-80:]) if stage == "execute" else "\n".join(lines),
+            **plain_output(ctx["run_dir"] / f"{stage}.raw.jsonl", whole=stage != "execute"),
             timestamp_source="ajx process start/stop and stdout arrival",
             limitations=[f"{self.name}: declarative adapter; no token or tool-call telemetry"])
 
