@@ -754,6 +754,14 @@ func (p *WrapperPrefix) scriptJoins() string {
 	return ""
 }
 
+// homeName is a variable that says where an agent's own folders are, set or unset by a prefix; not `$HOME/bin/x`.
+var homeName = regexp.MustCompile(`(^|[^A-Za-z0-9_${])(HOME|KIRO_HOME|CODEX_HOME|CLAUDE_CONFIG_DIR)($|[^A-Za-z0-9_/}])`)
+
+// SetsHome: the prefix gives the worker another home folder, or may: `env HOME=/x`.
+func (p *WrapperPrefix) SetsHome() bool {
+	return homeName.MatchString(strings.Join(p.items, " "))
+}
+
 // Reach says what of ajx reaches the worker. env: "yes", "no" or "" (ajx
 // cannot tell) for the variables that ajx sets; by is the program that keeps
 // them back. here: the worker runs on this machine, as this user, with the

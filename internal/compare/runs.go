@@ -28,7 +28,7 @@ type Run struct {
 	Product, ProductVersion                string
 	Harness, Model, Task, Checks, Reporter string
 	HarnessVersion, Settings               string
-	Profile, TimeLimit                     string
+	Profile, TimeLimit, Permissions        string
 	// Where the worker ran. ImageOpen: only the image's name is recorded, and a name can be given to another image.
 	Runner, Image, Network, Limits, Mounts, Caches, Machine string
 	ImageOpen                                               bool
@@ -82,6 +82,10 @@ func ReadRun(dir string) Run {
 		r.Profile = "s:" + profile(util.MapOr(manifest))
 	}
 	r.TimeLimit = condition(util.Get(run, "constraints", "time_limit_seconds"))
+	r.Permissions = condition(util.Get(run, "constraints", "authorized_operations"))
+	if one, ok := util.Get(run, "constraints", "authorized_operations").([]any); ok && len(one) == 1 {
+		r.Permissions = condition(one[0])
+	}
 	r.readRunner(run)
 	r.Task = condition(util.Get(run, "task_prompt", "sha256"))
 	r.Reporter = condition(run["reporter"])
@@ -118,6 +122,9 @@ const notSet = "s:(not set)"
 
 // imageID ends the name of an image that can never be another one.
 var imageID = regexp.MustCompile(`sha256:[0-9a-f]{64}$`)
+
+// imageTag ends the name of an image: "reg:5000/img" has none.
+var imageTag = regexp.MustCompile(`:[^/:]*$`)
 
 // volumeFlag is Docker's -v, also behind other short flags: -iv.
 var volumeFlag = regexp.MustCompile(`^-[A-Za-z]*v`)
@@ -185,21 +192,58 @@ func (r *Run) readRunner(run util.M) {
 }
 
 // SettleImages puts the recorded ids in the place of the images' names. When some
-// attempt has none (an older ajx made it), all keep their names: a name, also one
-// with a digest, and an id do not tell two images apart.
+// attempt has none (an older ajx made it), all keep their names; but a tag, a
+// digest and an id of one repository do not tell two images apart, so the image
+// of such attempts is not known.
 func SettleImages(sides ...[]Run) {
+	var named []*Run
+	settled := true
 	for _, runs := range sides {
-		for _, r := range runs {
-			if r.Image != "" && r.Image != notSet && r.imageRan == "" && !strings.HasPrefix(r.Image, "s:sha256:") {
-				return
+		for i := range runs {
+			if r := &runs[i]; r.Image != "" && r.Image != notSet {
+				named = append(named, r)
+				settled = settled && (r.imageRan != "" || strings.HasPrefix(r.Image, "s:sha256:"))
 			}
 		}
 	}
-	for _, runs := range sides {
-		for i := range runs {
-			if runs[i].imageRan != "" {
-				runs[i].Image, runs[i].ImageOpen = runs[i].imageRan, false
+	if settled {
+		for _, r := range named {
+			if r.imageRan != "" {
+				r.Image, r.ImageOpen = r.imageRan, false
 			}
+		}
+		return
+	}
+	shared := map[string]string{} // a digest is one image, whatever repository it was taken from
+	kinds := map[string]map[string]bool{}
+	anyID := false
+	for _, r := range named {
+		repository, digest, pinned := strings.Cut(r.Image, "@")
+		kind := "tag"
+		if pinned {
+			kind = "digest"
+			if shared[digest] == "" {
+				shared[digest] = r.Image
+			}
+			r.Image = shared[digest]
+			repository, _, _ = strings.Cut(r.Image, "@")
+		} else if strings.HasPrefix(r.Image, "s:sha256:") {
+			anyID = true
+			continue
+		}
+		repository = imageTag.ReplaceAllString(repository[2:], "")
+		if kinds[repository] == nil {
+			kinds[repository] = map[string]bool{}
+		}
+		kinds[repository][kind] = true
+	}
+	mixed := anyID && len(kinds) > 0
+	for _, kind := range kinds {
+		mixed = mixed || len(kind) > 1
+	}
+	if mixed {
+		for _, r := range named {
+			r.Image, r.ImageOpen = "", true
 		}
 	}
 }
@@ -359,25 +403,27 @@ const (
 var conditions = []struct {
 	what string
 	get  func(Run) string
+	open bool // an attempt that did not record it could have had any value
 }{
-	{"product", func(r Run) string { return r.Product }},
-	{"harness", func(r Run) string { return r.Harness }},
-	{"harness version", func(r Run) string { return r.HarnessVersion }},
-	{"model", func(r Run) string { return r.Model }},
-	{"agent settings", func(r Run) string { return r.Settings }},
-	{SkillsAndProfile, func(r Run) string { return r.Profile }},
-	{"time limit", func(r Run) string { return r.TimeLimit }},
-	{RunnerKind, func(r Run) string { return r.Runner }},
-	{Image, func(r Run) string { return r.Image }},
-	{"network", func(r Run) string { return r.Network }},
-	{"memory and other limits", func(r Run) string { return r.Limits }},
-	{Mounts, func(r Run) string { return r.Mounts }},
-	{"package caches", func(r Run) string { return r.Caches }},
-	{"kind of machine ajx ran on", func(r Run) string { return r.Machine }},
-	{"task text", func(r Run) string { return r.Task }},
-	{"checks", func(r Run) string { return r.Checks }},
-	{"reporter", func(r Run) string { return r.Reporter }},
-	{AttemptsAtOnce, func(r Run) string { return r.AtOnce }},
+	{"product", func(r Run) string { return r.Product }, false},
+	{"harness", func(r Run) string { return r.Harness }, false},
+	{"harness version", func(r Run) string { return r.HarnessVersion }, false},
+	{"model", func(r Run) string { return r.Model }, false},
+	{"agent settings", func(r Run) string { return r.Settings }, false},
+	{"tool permissions", func(r Run) string { return r.Permissions }, true},
+	{SkillsAndProfile, func(r Run) string { return r.Profile }, true},
+	{"time limit", func(r Run) string { return r.TimeLimit }, true},
+	{RunnerKind, func(r Run) string { return r.Runner }, true},
+	{Image, func(r Run) string { return r.Image }, true},
+	{"network", func(r Run) string { return r.Network }, true},
+	{"memory and other limits", func(r Run) string { return r.Limits }, true},
+	{Mounts, func(r Run) string { return r.Mounts }, true},
+	{"package caches", func(r Run) string { return r.Caches }, true},
+	{"kind of machine ajx ran on", func(r Run) string { return r.Machine }, true},
+	{"task text", func(r Run) string { return r.Task }, false},
+	{"checks", func(r Run) string { return r.Checks }, false},
+	{"reporter", func(r Run) string { return r.Reporter }, false},
+	{AttemptsAtOnce, func(r Run) string { return r.AtOnce }, false},
 }
 
 // AttemptsAtOnce is the condition that decides whether times can be compared.
@@ -439,7 +485,8 @@ func shown(counts map[string]int, runs int, mark bool) []string {
 // Conditions compares what the runs of each side recorded about how they
 // ran. differ lists each condition whose values, or the share of attempts
 // with each value, are not the same on both sides; unchecked names each
-// other condition that some run did not record. The rest are the same, but a
+// other condition that some run did not record. A cut attempt recorded
+// nothing about where it ran: that alone is no difference. The rest are the same, but a
 // setting that no run has is in no list.
 func Conditions(before, after []Run) (differ []Difference, unchecked, equal []string) {
 	if len(before) == 0 || len(after) == 0 {
@@ -451,6 +498,8 @@ func Conditions(before, after []Run) (differ []Difference, unchecked, equal []st
 		}
 		b, a := tally(before, c.get), tally(after, c.get)
 		switch {
+		case c.open && b[""]+a[""] > 0 && mayBeAlike(b, a, len(before), len(after)):
+			unchecked = append(unchecked, c.what)
 		case !sameShares(b, a, len(before), len(after)):
 			alike := strings.Join(shown(b, len(before), false), "\x00") == strings.Join(shown(a, len(after), false), "\x00")
 			differ = append(differ, Difference{c.what, shown(b, len(before), alike), shown(a, len(after), alike)})
@@ -482,16 +531,24 @@ func atOnce(differ []Difference, unchecked, equal []string, before, after []Run)
 	}
 	before, after = timed(before), timed(after)
 	b, a := tally(before, get), tally(after, get)
-	for _, v := range append(util.SortedKeys(b), util.SortedKeys(a)...) {
-		// the share of attempts with this number, at least and at most, over a common divisor
-		if v != "" && ((b[v]+b[""])*len(after) < a[v]*len(before) || (a[v]+a[""])*len(before) < b[v]*len(after)) {
-			return append(differ, Difference{AttemptsAtOnce, shown(b, len(before), false), shown(a, len(after), false)}), unchecked, equal
-		}
+	if !mayBeAlike(b, a, len(before), len(after)) {
+		return append(differ, Difference{AttemptsAtOnce, shown(b, len(before), false), shown(a, len(after), false)}), unchecked, equal
 	}
 	if b[""]+a[""] > 0 {
 		return differ, append(unchecked, AttemptsAtOnce), equal
 	}
 	return differ, unchecked, append(equal, AttemptsAtOnce)
+}
+
+// mayBeAlike: some value of the attempts that recorded none would give each value the same share on both sides.
+func mayBeAlike(before, after map[string]int, runsBefore, runsAfter int) bool {
+	for _, v := range append(util.SortedKeys(before), util.SortedKeys(after)...) {
+		// the share of attempts with this value, at least and at most, over a common divisor
+		if v != "" && ((before[v]+before[""])*runsAfter < after[v]*runsBefore || (after[v]+after[""])*runsBefore < before[v]*runsAfter) {
+			return false
+		}
+	}
+	return true
 }
 
 // sameShares: each value was recorded by the same share of attempts on both sides.

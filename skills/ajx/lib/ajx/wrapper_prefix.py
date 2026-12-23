@@ -334,6 +334,10 @@ def _shell(item):
     return any(map(_is_shell, _words(item)))
 
 
+# A variable that says where an agent's own folders are, set or unset by a prefix; not `$HOME/bin/x`.
+_HOME_NAME = re.compile(r"(^|[^A-Za-z0-9_${])(HOME|KIRO_HOME|CODEX_HOME|CLAUDE_CONFIG_DIR)($|[^A-Za-z0-9_/}])", re.ASCII)
+
+
 class Prefix:
     def __init__(self, conf):
         self.items = [str(p) for p in conf.get("prefix") or []]
@@ -473,6 +477,10 @@ class Prefix:
                             return name
                         break
         return ""
+
+    def sets_home(self):
+        """The prefix gives the worker another home folder, or may: `env HOME=/x`."""
+        return bool(_HOME_NAME.search(" ".join(self.items)))
 
     def reach(self):
         """What of ajx reaches the worker: (env, by, here). env: "yes", "no" or "" (ajx cannot tell) for the variables

@@ -597,7 +597,7 @@ _AGENT_FOLDERS = {
 
 def _agent_folder_marks(spec, cell, seen):
     """The digests of today for one cell: "none" where nothing is, None for a folder with too many files. None for a
-    cell whose worker reads folders that ajx does not know: another agent, a container, a machine behind ssh."""
+    cell whose worker reads folders that ajx does not know: another agent, a container, a machine behind ssh, another HOME."""
     if cell.get("agent_configuration", spec["trial"].get("agent_configuration")):
         return {}   # a profile names its skills, and the run copies them
     environment = specmod.environment_for(spec, cell)
@@ -611,7 +611,7 @@ def _agent_folder_marks(spec, cell, seen):
     try:
         if kind == "wrapper":   # ssh, sudo: on another machine or as another user are other folders
             made = specmod.runner_for(spec, cell)
-            if isinstance(made, plugins.get("runner", "wrapper")) and not made.prefix().reach()[2]:
+            if isinstance(made, plugins.get("runner", "wrapper")) and (not made.prefix().reach()[2] or made.prefix().sets_home()):
                 return None
         auth = specmod.auth_for(spec, cell)
         env = child_env(specmod.worker_env(spec, cell, auth), auth.unset())

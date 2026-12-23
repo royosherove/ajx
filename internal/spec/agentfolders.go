@@ -30,7 +30,7 @@ var agentFolders = map[string][]struct {
 
 // agentFolderMarks are the digests of today for one cell: "none" where nothing
 // is, nil for a folder with too many files. nil for a cell whose worker reads
-// folders that ajx does not know: another agent, a container, a machine behind ssh.
+// folders that ajx does not know: another agent, a container, a machine behind ssh, another HOME.
 func agentFolderMarks(sp, cell M, seen M) M {
 	if util.Truthy(cellOrTrial(sp, cell, "agent_configuration")) { // a profile names its skills, and the run copies them
 		return M{}
@@ -56,7 +56,7 @@ func agentFolderMarks(sp, cell M, seen M) M {
 			return nil
 		}
 		if prefix := builtin.WrapperPrefixOf(made); prefix != nil {
-			if _, _, here := prefix.Reach(); !here {
+			if _, _, here := prefix.Reach(); !here || prefix.SetsHome() {
 				return nil
 			}
 		}
