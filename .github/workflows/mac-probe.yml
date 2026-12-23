@@ -24,18 +24,29 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: '3.13'
-      - name: The first make on this machine
+      - name: How long the first make takes, cold and again
         run: |
-          python -I -m unittest discover -s skills/ajx/tests -p test_shell_timeout.py -k '*TimeLimitLeavesNothing.test_make' --durations 1
-          time make --version
-      - name: The frozen console ten times
+          cat > "$RUNNER_TEMP/m.py" <<'E'
+          import subprocess, sys, tempfile, time
+          from pathlib import Path
+          sys.path.insert(0, "skills/ajx/lib")
+          from ajx.util import run_shell
+          def old(note):
+              with tempfile.TemporaryDirectory() as d:
+                  pid = Path(d) / "pid"
+                  (Path(d) / "Makefile").write_text(f"test:\n\techo $$$$ > {pid}; exec sleep 9\n")
+                  run_shell("make test", d, timeout=2)
+                  print(note, "2 s limit, child started:", pid.exists(), flush=True)
+          def took(note):
+              t = time.monotonic(); subprocess.run(["make", "--version"], capture_output=True)
+              print(note, "make --version: %.2f s" % (time.monotonic() - t), flush=True)
+          print("which", subprocess.run("which make; file $(which make); xcode-select -p", shell=True, capture_output=True, text=True).stdout, flush=True)
+          old("first of the machine,"); took("then,"); took("then,")
+          for i in range(5):
+              subprocess.run(["xcrun", "--kill-cache"]); old("cache removed,")
+              subprocess.run(["xcrun", "--kill-cache"]); took("cache removed,"); took("then,")
+          E
+          python -I "$RUNNER_TEMP/m.py"
+      - name: test_make with the cache removed
         if: always()
-        run: |
-          go test -count=10 -run 'TestAFrozenConsoleIsStoppedOrReplaced$' ./internal/console
-          for i in 1 2 3 4 5; do python -I -m unittest discover -s skills/ajx/tests -p test_console.py -k '*test_a_frozen*' || exit 1; done
-      - name: Go suite
-        if: always()
-        run: go test -count=1 ./...
-      - name: Python suite
-        if: always()
-        run: python -I -m unittest discover -s skills/ajx/tests -p 'test_*.py' --durations 15
+        run: for i in $(seq 20); do xcrun --kill-cache; python -I -m unittest discover -s skills/ajx/tests -p test_shell_timeout.py -k '*TimeLimitLeavesNothing.test_make' 2>&1 | tail -3 | tr '\n' ' '; echo; done
