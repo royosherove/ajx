@@ -266,8 +266,12 @@ func (r *Run) Go(ctx context.Context, stages []string, keepWorkspace bool) (stat
 				util.TellSignIn(settleErr.Error())
 			}
 		}
+		r.signInsSettled()
 		r.signInGone()
 	}()
+	if len(r.paths()) > 0 {
+		r.watchSignIns(false)
+	}
 	r.holdsSignIn()
 	defer r.stopCheckLeftovers() // when no teardown followed the checks
 	defer func() {

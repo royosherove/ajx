@@ -39,7 +39,7 @@ import time
 import traceback
 from concurrent.futures import ThreadPoolExecutor
 from concurrent.futures import wait as wait_futures
-from contextlib import ExitStack, nullcontext
+from contextlib import ExitStack, nullcontext, suppress
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -654,22 +654,11 @@ def _reporter_folders(folder):
     return [folder / f"{stage}.reporter" for stage in ("extract", "reconstruct", "synthesize")]
 
 
-def _note_reporter_renewal(spec, config):
-    """Codex may have renewed the copy that a killed ajx left there."""
-    try:
-        auth = specmod.auth_for(spec, {"id": "reporter", "harness": spec["reporter"]["harness"],
-                                       "auth": spec["reporter"].get("auth")})
-    except (KeyError, specmod.SpecError):
-        return
-    util.note_renewal(auth, config)
-
-
 def purge_left_reporter_folders(spec, scratch, log=lambda line: None):
     """Remove the private folders that a killed ajx left of the report call whose own folder is scratch."""
     for left in util.ReporterFolder.left(spec, scratch):
-        _note_reporter_renewal(spec, left.path)
         try:
-            moved_sign_in.settle_reporter(spec, scratch, left.path)
+            moved_sign_in.settle_reporter(spec, scratch, left.path, left.folders)
         except RuntimeError as exc:
             util.tell_sign_in(str(exc))
             left.close()
@@ -716,7 +705,6 @@ def _purge_old_synthesis_copy(spec, out, log):
         except OSError:
             continue
         if time.time() - made > limit:
-            _note_reporter_renewal(spec, scratch / "config")
             _purge_old_reporter_copy(spec, scratch, log)
 
 
@@ -1167,9 +1155,7 @@ class Run:
         self.state["host_dir"] = str((sign_in_root / _rand()).resolve())   # made when a host command first needs it
         util.agent_folders(root, [path for key, path in paths.items() if key != "workspace"] + [self.state["host_dir"]])
         self.state["paths"] = paths
-        self._prepared = True
-        # Where, never what: a later ajx can tell whether one is gone.
-        self.state["sign_in_files"] = [file for file in util.noted_sign_ins(self.spec) if moved_sign_in.sound(file)]
+        self._watch_sign_ins(fresh=True)
         self.made_in, self.copied = "", False  # a new attempt, made here
         self.state["owned_paths"] = []
         self.save()
@@ -1799,10 +1785,11 @@ class Run:
         confirmed = (not self.environment_profile or not self.state.get("environment")
                      or (self.state.get("environment_cleanup") or {}).get("confirmed") is True)
         confirmed = confirmed and not util.worker_may_run(self.state)
-        self._note_renewal(self._live_root("config_dir"))
+        if self._prepared:   # else moved_sign_in says what became of the copy
+            self._note_renewal(self._live_root("config_dir"))
         if confirmed:
             self._settle_sign_ins()
-        elif moved_sign_in.unsettled(self._sign_in_places(), self._sign_in_trees(), self._prepared):
+        elif self._sign_in_watch().unsettled(self._sign_in_trees()):
             util.tell_sign_in(f"Your Codex sign-in is not in its place any more, and the agent of {self.run_id} may still run. ajx "
                               "deletes no sign-in in its folders before that is settled: look in "
                               f"{self._live_root('config_dir')} and {self._live_root('workspace')}.")
@@ -1860,16 +1847,33 @@ class Run:
                 # what is not archived belongs to the folder that this one is a copy of
                 if self._live_root(key) and (archived.get(key) or not self.copied)]
 
-    def _sign_in_places(self):
-        """The person's sign-in files that were there when the attempt was prepared."""
+    def _watch_sign_ins(self, fresh=False):
+        """Note what there is of the person's before the agent runs. A process that goes on with an attempt has seen it
+        too, unless an earlier one was killed with its agent."""
+        if not fresh and (self.done("archive") or self.status("execute") and self.state.get("sign_ins_settled") is not True):
+            return
+        self._prepared = True
+        # Where, never what: a later ajx can tell whether one is gone.
+        self.state["sign_in_files"] = [file for file in util.noted_sign_ins(self.spec) if moved_sign_in.sound(file)]
+        self.state["sign_in_folders"], self.state["sign_ins_settled"] = util.folder_marks(), False
+
+    def _sign_in_watch(self):
         if "sign_in_files" in self.state:
-            return list(self.state["sign_in_files"] or [])
+            return moved_sign_in.Watch(list(self.state["sign_in_files"] or []), list(self.state.get("sign_in_folders") or []), self._prepared)
         source = getattr(self.auth, "sign_in_source", None)   # an attempt of an older ajx
-        return util.noted_sign_ins(self.spec) + ([str(source())] if source else [])
+        return moved_sign_in.Watch(list(dict.fromkeys(util.noted_sign_ins(self.spec) + ([str(source())] if source else []))))
 
     def _settle_sign_ins(self, everything=False):
-        moved_sign_in.settle(self.spec, self._sign_in_places(), self._sign_in_trees(), self._prepared, everything,
+        moved_sign_in.settle(self.spec, self._sign_in_watch(), self._sign_in_trees(), everything,
                              lambda line: self.log(f"[{self.run_id}] SIGN-IN: {line}"))
+
+    def _sign_ins_settled(self):
+        """Write down that nothing of the person's is left in the folders of this attempt, once no agent of it runs."""
+        if self.state.get("sign_ins_settled", True) is not True and not util.worker_may_run(self.state):
+            with suppress(OSError, RuntimeError):
+                self._settle_sign_ins()
+                self.state["sign_ins_settled"] = True
+                self.save()
 
     def _note_renewal(self, config_dir):
         """Say it at once when Codex renewed the sign-in in the worker's copy."""
@@ -1897,7 +1901,6 @@ class Run:
         for scratch in _reporter_folders(self.run_dir):  # a killed ajx left it; this run holds the lock
             def log(line):
                 self.log(f"[{self.run_id}] {line}")
-            _note_reporter_renewal(self.spec, scratch / "config")
             _purge_old_reporter_copy(self.spec, scratch, log)
             purge_left_reporter_folders(self.spec, scratch, log)
 
@@ -2202,6 +2205,8 @@ class Run:
 
     def _go_recorded(self, stages, keep_workspace):
         ended = False
+        if self.state.get("paths"):
+            self._watch_sign_ins()
         try:
             try:
                 state = self._go(stages, keep_workspace)
@@ -2229,6 +2234,7 @@ class Run:
                             self._settle_sign_ins()
                         except RuntimeError as exc:
                             util.tell_sign_in(str(exc))
+                    self._sign_ins_settled()
 
     def _go(self, stages=None, keep_workspace=False):
         if self.spec.get("_cleanup_only") and not cleanup_only(stages):

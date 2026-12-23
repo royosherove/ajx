@@ -39,12 +39,12 @@ class MovedSignInTest(unittest.TestCase):
             patch.start()
             self.addCleanup(patch.stop)
         util.note_original(str(self.file))
-        self.said, self.seen = [], True
+        self.said, self.seen, self.folders = [], True, util.folder_marks()
 
     def settle(self, everything=True):
         trees = [moved_sign_in.Tree(str(self.root / "ws" / "config"), home=str(self.file)),
                  moved_sign_in.Tree(str(self.work), fixture=str(self.root / "fixture"))]
-        moved_sign_in.settle(self.spec, [str(self.file)], trees, self.seen, everything, self.said.append)
+        moved_sign_in.settle(self.spec, moved_sign_in.Watch([str(self.file)], self.folders, self.seen), trees, everything, self.said.append)
 
     def kept(self):
         return sorted(str(p.relative_to(p.parents[len(p.relative_to(self.root / "ws").parts) - 2]))
@@ -109,7 +109,7 @@ class MovedSignInTest(unittest.TestCase):
                 self.assertFalse((self.root / "ws" / "config" / "auth.json").exists())
 
     def test_ajx_copy_is_kept_when_it_can_be_the_only_one(self):
-        (self.root / "ws" / "config" / "auth.json").write_text('{"made-up": 1}')
+        (self.root / "ws" / "config" / "auth.json").write_text('{"made-up": "another one"}')
         self.settle(everything=False)
         self.assertEqual(self.kept(), [], "the person's own one is in its place")
         self.file.unlink()
@@ -163,6 +163,57 @@ class MovedSignInTest(unittest.TestCase):
                 subprocess.run(["/bin/sh", "-c", command], check=True, stdin=subprocess.DEVNULL)
                 self.assertEqual(self.file.read_text(), OWN)
 
+    def test_a_file_goes_back_into_its_folder(self):
+        self.file.rename(self.work / "a")
+        self.file.parent.rename(self.work / "z")
+        self.settle()
+        folder, file = util.sign_in_notes()
+        self.assertIn("To put it back: mv -i", folder)
+        self.assertIn(f"Put the folder back first, then this file: mv -i '{self.root}/ws/kept-", file)
+
+    def test_a_new_sign_in_after_a_kill(self):
+        """What lies in its place then came later: ajx's copy, or what an agent put over it, can be the only old one."""
+        self.file.rename(self.root / "ws" / "config" / "auth.json")
+        self.file.write_text(OWN.replace("2026-01-01", "2026-02-02"))
+        self.forget()
+        self.settle(everything=False)
+        self.assertEqual(self.kept(), ["auth.json"])
+        self.assertIn("try this one: mv -i", util.sign_in_notes()[0])
+
+    def test_a_folder_without_the_names_of_codex(self):
+        (self.root / "own" / "config.toml").rename(self.root / "own" / "AGENTS.md")
+        self.file.parent.rename(self.work / "dot")
+        self.forget()
+        self.settle()
+        self.assertEqual(self.kept(), ["codex/AGENTS.md", "codex/auth.json"])
+
+    def test_a_folder_of_the_product_stays(self):
+        (self.work / "samples").mkdir()
+        for name, text in {"auth.json": '{"user": "x"}', "config.toml": "y", "README": "z"}.items():
+            (self.work / "samples" / name).write_text(text)
+        self.file.rename(self.work / "x")
+        self.forget()
+        self.settle()
+        self.assertEqual((self.kept(), self.left()), (["auth.json"], ["README", "auth.json", "config.toml"]))
+
+    def test_the_link_of_a_person_who_keeps_it_elsewhere(self):
+        self.file.rename(self.root / "own" / "real.json")
+        self.file.symlink_to("real.json")
+        util._MARKS.clear()
+        util.note_original(str(self.file))
+        self.file.rename(self.work / "auth.json")
+        self.settle()
+        self.assertEqual(self.kept(), [])
+        self.assertIn(f"ln -s '{self.root}/own/real.json' '{self.file}'", util.sign_in_notes()[0])
+
+    def test_a_file_that_says_nothing_is_not_known_by_its_content(self):
+        self.file.write_text("{}")
+        util._MARKS.clear()
+        util.note_original(str(self.file))
+        (self.work / "package.json").write_text("{}")
+        self.settle()
+        self.assertEqual((self.left(), self.kept()), (["package.json"], []))
+
     def test_a_folder_that_was_made_again(self):
         self.file.parent.rename(self.work / "dot")
         self.file.parent.mkdir()
@@ -175,8 +226,7 @@ class MovedSignInTest(unittest.TestCase):
         util._MARKS.clear()
         self.file.unlink()
         self.file.parent.rename(self.work / "dot")
-        util._FOLDER_PLACES[str(self.root / "own")] = os.stat(self.work / "dot")
-        moved_sign_in.settle(self.spec, [], [moved_sign_in.Tree(str(self.work))], True)
+        moved_sign_in.settle(self.spec, moved_sign_in.Watch([], self.folders), [moved_sign_in.Tree(str(self.work))], True)
         self.assertEqual(self.kept(), ["codex/config.toml"])
 
     def test_the_folder_that_ajx_gave_codex_is_not_the_persons(self):
@@ -209,7 +259,7 @@ class MovedSignInTest(unittest.TestCase):
         self.file.unlink()
         self.forget()
         (self.work / "a").write_text(OWN)
-        moved_sign_in.settle(self.spec, [], [moved_sign_in.Tree(str(self.work))], True, True)
+        moved_sign_in.settle(self.spec, moved_sign_in.Watch([]), [moved_sign_in.Tree(str(self.work))], True)
         self.assertEqual(self.left(), ["a"])
 
     def test_no_place_for_it_is_an_error_and_nothing_moves(self):

@@ -99,9 +99,9 @@ func TestArchiveLeavesThePersonsOwnSignIn(t *testing.T) {
 		r, root := claudeAttempt(t)
 		config, own := filepath.Join(root, "ws", "config_dir"), filepath.Join(root, "own")
 		_ = os.Mkdir(own, 0o755)
-		_ = os.WriteFile(filepath.Join(own, "auth.json"), []byte(`{"made-up": 1}`), 0o600)
+		_ = os.WriteFile(filepath.Join(own, "auth.json"), []byte(`{"made-up": "a sign-in"}`), 0o600)
 		util.NoteOriginal(filepath.Join(own, "auth.json"))
-		r.prepared, r.State["sign_in_files"] = true, []any{filepath.Join(own, "auth.json")}
+		r.prepared, r.State["sign_in_files"], r.State["sign_in_folders"] = true, []any{filepath.Join(own, "auth.json")}, util.List(util.FolderMarks())
 		if moved == "sign-in" {
 			_ = os.Rename(filepath.Join(own, "auth.json"), filepath.Join(config, moved))
 		} else {

@@ -95,9 +95,9 @@ class ReportFolderSecretsTest(unittest.TestCase):
                 run = self.attempt()
                 own = self.root / "own"
                 own.mkdir()
-                (own / "auth.json").write_text('{"made-up": 1}')
+                (own / "auth.json").write_text('{"made-up": "a sign-in"}')
                 util.note_original(own / "auth.json")
-                run._prepared, run.state["sign_in_files"] = True, [str(own / "auth.json")]
+                run._prepared, run.state["sign_in_files"], run.state["sign_in_folders"] = True, [str(own / "auth.json")], util.folder_marks()
                 if whole:
                     own.rename(self.config / "moved")
                 else:

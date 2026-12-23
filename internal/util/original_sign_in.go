@@ -3,9 +3,11 @@ package util
 import (
 	"crypto/sha256"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"syscall"
 )
@@ -42,15 +44,34 @@ func SignInMarks() []SignInMark {
 	return append([]SignInMark{}, originals.marks...)
 }
 
-// MovedFolders are the person's folders (~/.codex) that NoteOriginal noted and
-// that are not in their place any more, by their place.
-func MovedFolders() map[string]os.FileInfo {
+// FolderMarks know the person's folders (~/.codex) again that NoteOriginal
+// noted: the number the disk gave each, and its place. A later ajx needs them
+// after a kill. They tell nothing about the sign-in.
+func FolderMarks() (marks []string) {
 	originals.mu.Lock()
 	defer originals.mu.Unlock()
-	moved := map[string]os.FileInfo{}
 	for _, one := range originals.folders {
-		if now, err := os.Stat(one.path); err != nil && errors.Is(err, os.ErrNotExist) || err == nil && !os.SameFile(now, one.info) {
-			moved[one.path] = one.info
+		marks = append(marks, FolderID(one.info)+" "+one.path)
+	}
+	return marks
+}
+
+// FolderID is the number the disk gave a folder.
+func FolderID(info os.FileInfo) string {
+	if st, ok := info.Sys().(*syscall.Stat_t); ok {
+		return fmt.Sprintf("%d:%d", st.Dev, st.Ino)
+	}
+	return ""
+}
+
+// MovedFolders are those of marks that are not in their place any more: the
+// place of each by its number.
+func MovedFolders(marks []string) map[string]string {
+	moved := map[string]string{}
+	for _, mark := range marks {
+		id, path, _ := strings.Cut(mark, " ")
+		if now, err := os.Stat(path); err != nil && errors.Is(err, os.ErrNotExist) || err == nil && FolderID(now) != id {
+			moved[id] = path
 		}
 	}
 	return moved

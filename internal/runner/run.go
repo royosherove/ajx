@@ -506,16 +506,8 @@ func (r *Run) stagePrepare() error {
 		return err
 	}
 	r.State["paths"] = paths
-	files := []any{}
-	marks := util.SignInMarks()
-	for _, file := range util.NotedSignIns(r.Spec) {
-		if lookAtPlace(file, nil, marks, true).sound {
-			files = append(files, file)
-		}
-	}
-	r.prepared = true
-	r.State["sign_in_files"] = files // where, never what: a later ajx can tell whether one is gone
-	r.madeIn, r.copied = "", false   // a new attempt, made here
+	r.watchSignIns(true)
+	r.madeIn, r.copied = "", false // a new attempt, made here
 	owned := []any{}
 	r.State["owned_paths"] = owned
 	if err := r.save(); err != nil {
@@ -1569,12 +1561,14 @@ func (r *Run) purgeCredentials(again bool) error {
 	paths, archived := r.paths(), r.archived()
 	confirmed := (r.EnvironmentProfile == nil || !util.Truthy(r.State["environment"]) || cleanupConfirmed(r.State)) &&
 		!util.WorkerMayRun(r.State)
-	r.noteRenewal(r.liveRoot("config_dir"))
+	if r.prepared { // else settleSignIns says what became of the copy
+		r.noteRenewal(r.liveRoot("config_dir"))
+	}
 	if confirmed {
 		if err := r.settleSignIns(false); err != nil {
 			return runtimeErr("%s", err)
 		}
-	} else if signInsUnsettled(r.signInPlaces(), r.signInTrees(), r.prepared) {
+	} else if r.signInWatch().unsettled(r.signInTrees()) {
 		util.TellSignIn(fmt.Sprintf("Your Codex sign-in is not in its place any more, and the agent of %s may still run. ajx deletes no "+
 			"sign-in in its folders before that is settled: look in %s and %s.", r.RunID, r.liveRoot("config_dir"), r.liveRoot("workspace")))
 		return nil
@@ -1668,7 +1662,6 @@ func (r *Run) leaveNoSignIn() {
 	// A killed ajx left it; this run holds the lock.
 	for _, dir := range reporterFolders(r.RunDir) {
 		log := func(m string) { r.Log(fmt.Sprintf("[%s] %s", r.RunID, m)) }
-		noteReporterRenewal(r.Spec, filepath.Join(dir, "config"))
 		purgeOldReporterCopy(r.Spec, dir, log)
 		purgeLeftReporterFolders(r.Spec, dir, log)
 	}
@@ -1693,7 +1686,7 @@ func (r *Run) liveRoot(key string) string {
 // removes the copies of the sign-in that runs and reporter calls still hold.
 func PurgeSignInsNow() {
 	util.NoteRenewalsNow()
-	if signInsUnsettled(util.MarkedSignIns(), nil, true) {
+	if (signInWatch{util.MarkedSignIns(), util.FolderMarks(), true}).unsettled(nil) {
 		util.TellSignIn("Your Codex sign-in is not in its place any more. ajx had no time to look for it and deleted none: the next " +
 			"`ajx run` of this trial does.")
 		return
@@ -1723,14 +1716,6 @@ func (r *Run) noteRenewal(configDir string) {
 	}
 }
 
-// noteReporterRenewal: Codex may have renewed the copy a killed ajx left there.
-func noteReporterRenewal(sp M, config string) {
-	rep := util.MapOr(sp["reporter"])
-	if auth, err := spec.AuthFor(sp, M{"id": "reporter", "harness": rep["harness"], "auth": rep["auth"]}, ""); err == nil {
-		plugin.NoteRenewal(auth, config)
-	}
-}
-
 func init() {
 	reporter.PurgeLeft = func(sp M, scratch string) { purgeLeftReporterFolders(sp, scratch, func(string) {}) }
 }
@@ -1739,8 +1724,7 @@ func init() {
 // of the report call whose own folder is scratch.
 func purgeLeftReporterFolders(sp M, scratch string, log func(string)) {
 	for _, left := range util.LeftReporterFolders(sp, scratch) {
-		noteReporterRenewal(sp, left.Path)
-		if err := settleReporter(sp, scratch, left.Path, false); err != nil {
+		if err := settleReporter(sp, scratch, left.Path, left.Folders, false); err != nil {
 			util.TellSignIn(err.Error())
 			left.Close()
 			continue
@@ -1754,7 +1738,7 @@ func purgeLeftReporterFolders(sp M, scratch string, log func(string)) {
 // ajx made the copy up to version 1.2.3.
 func purgeOldReporterCopy(sp M, dir string, log func(string)) {
 	if st, err := os.Lstat(dir); err == nil && st.IsDir() {
-		if err := settleReporter(sp, dir, filepath.Join(dir, "config"), false); err != nil {
+		if err := settleReporter(sp, dir, filepath.Join(dir, "config"), nil, false); err != nil {
 			util.TellSignIn(err.Error())
 			return
 		}
@@ -1797,7 +1781,6 @@ func purgeOldSynthesisCopy(sp M, out string, log func(string)) {
 		// Up to version 1.2.3 the copy lay in the output folder.
 		info, err := os.Stat(filepath.Join(dir, "config")) // the copy's own time is that of the original
 		if err == nil && time.Since(info.ModTime()) > time.Duration(limit+60)*time.Second {
-			noteReporterRenewal(sp, filepath.Join(dir, "config"))
 			purgeOldReporterCopy(sp, dir, log)
 		}
 	}

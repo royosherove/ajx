@@ -756,15 +756,26 @@ def note_original(file):
             _MARKS[str(file)] = SignInMark(real, info, hashlib.sha256(data).digest())
 
 
-def moved_folders():
-    """The person's folders (~/.codex) that note_original noted and that are not in their place any more, by their place."""
+def folder_marks():
+    """What the person's folders (~/.codex) that note_original noted are known by again: the number the disk gave each, and
+    its place. A later ajx needs them after a kill. They tell nothing about the sign-in."""
+    return [f"{folder_id(info)} {path}" for path, info in _FOLDER_PLACES.items()]
+
+
+def folder_id(info):
+    return f"{info.st_dev}:{info.st_ino}"
+
+
+def moved_folders(marks):
+    """Those of folder_marks that are not in their place any more: the place of each by its number."""
     moved = {}
-    for path, info in _FOLDER_PLACES.items():
+    for mark in marks:
+        number, _, path = mark.partition(" ")
         try:
-            if not os.path.samestat(os.stat(path), info):
-                moved[path] = info
+            if folder_id(os.stat(path)) != number:
+                moved[number] = path
         except FileNotFoundError:
-            moved[path] = info
+            moved[number] = path
         except OSError:
             continue
     return moved
@@ -947,7 +958,7 @@ class ReporterFolder:
                     raise
         try:
             with open(os.open(folder.pointer, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "wb") as note:
-                note.write(os.fsencode(path))
+                note.write(b"\0".join(os.fsencode(part) for part in [path, *folder_marks()]))
         except BaseException:
             folder.remove()
             raise
@@ -957,17 +968,17 @@ class ReporterFolder:
     def left(cls, spec, scratch):
         """The private folders that killed ajx left of calls whose own folder is scratch. Each is locked now: end
         with remove_left."""
-        scratch, pointers = Path(scratch), {}
+        scratch, pointers, folders = Path(scratch), {}, {}
         for note in scratch.glob("*.at") if scratch.is_dir() and not scratch.is_symlink() else ():
             if _REPORTER_FOLDER.fullmatch(note.stem) and note.is_file() and not note.is_symlink():
                 try:
                     with open(note, "rb") as text:
-                        path = os.fsdecode(text.read(8192))
+                        path, *marks = (os.fsdecode(part) for part in text.read(65536).split(b"\0"))
                 except OSError:
                     continue
                 if os.path.isabs(path) and os.path.basename(path) == note.stem:
                     if os.path.lexists(path):
-                        pointers[path] = note
+                        pointers[path], folders[path] = note, marks
                     else:
                         note.unlink(missing_ok=True)  # gone already
         prefix = _reporter_folder_prefix(scratch)
@@ -982,6 +993,7 @@ class ReporterFolder:
         for path, pointer in sorted(pointers.items()):
             try:
                 found.append(cls(path, pointer))
+                found[-1].folders = folders.get(path, [])   # the folder_marks of the call
             except OSError:
                 continue
         return found

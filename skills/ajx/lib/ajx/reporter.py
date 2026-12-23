@@ -13,7 +13,7 @@ from pathlib import Path
 from . import moved_sign_in, plugins
 from .envcheck import stages_sign_in
 from .evidence import both_ends
-from .util import SKILL_ROOT, ReporterFolder, note_originals, note_renewal, read_json, tell_sign_in, write_json
+from .util import SKILL_ROOT, ReporterFolder, folder_marks, note_originals, note_renewal, read_json, tell_sign_in, write_json
 
 PROMPTS = SKILL_ROOT / "prompts"
 SCHEMAS = SKILL_ROOT / "schemas"
@@ -90,7 +90,7 @@ def _reporter_call(spec, run_dir, stage, prompt, schema=None):
         try:
             if own:
                 note_renewal(ctx["auth"], place)  # the command says it when it ends
-            moved_sign_in.settle_reporter(spec, ctx["workspace"], place if own else None, seen=True)
+            moved_sign_in.settle_reporter(spec, ctx["workspace"], place if own else None, folder_marks(), seen=True)
         except RuntimeError as exc:
             tell_sign_in(str(exc))
             own = False

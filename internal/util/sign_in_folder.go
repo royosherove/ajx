@@ -64,7 +64,8 @@ func SignInRoot(sp M) (string, error) {
 // runs from what a killed ajx left.
 type ReporterFolder struct {
 	Path    string
-	pointer string // a file in the call's own folder that says where this one is
+	Folders []string // the FolderMarks of the call
+	pointer string   // a file in the call's own folder that says where this one is
 	lock    *os.File
 }
 
@@ -99,7 +100,7 @@ func NewReporterFolder(sp M, scratch string) (*ReporterFolder, error) {
 		}
 	}
 	f.pointer = filepath.Join(scratch, filepath.Base(dir)+pointerEnd)
-	if err := os.WriteFile(f.pointer, []byte(dir), 0o600); err != nil {
+	if err := os.WriteFile(f.pointer, []byte(strings.Join(append([]string{dir}, FolderMarks()...), "\x00")), 0o600); err != nil {
 		f.Remove()
 		return nil, err
 	}
@@ -145,7 +146,7 @@ func opened(dir string, info os.FileInfo) {
 // LeftReporterFolders are the private folders that killed ajx left of calls
 // whose own folder is scratch. Each is locked now: end with RemoveLeft.
 func LeftReporterFolders(sp M, scratch string) (left []*ReporterFolder) {
-	pointers := map[string]string{}
+	pointers, folders := map[string]string{}, map[string][]string{}
 	if st, err := os.Lstat(scratch); err == nil && st.IsDir() {
 		notes, _ := os.ReadDir(scratch)
 		for _, note := range notes {
@@ -154,11 +155,12 @@ func LeftReporterFolders(sp M, scratch string) (left []*ReporterFolder) {
 				continue
 			}
 			pointer := filepath.Join(scratch, note.Name())
-			if dir := readNote(pointer); filepath.IsAbs(dir) && filepath.Base(dir) == name {
+			parts := strings.Split(readNote(pointer), "\x00")
+			if dir := parts[0]; filepath.IsAbs(dir) && filepath.Base(dir) == name {
 				if _, err := os.Lstat(dir); err != nil {
 					_ = os.Remove(pointer) // gone already
 				} else {
-					pointers[dir] = pointer
+					pointers[dir], folders[dir] = pointer, parts[1:]
 				}
 			}
 		}
@@ -174,7 +176,7 @@ func LeftReporterFolders(sp M, scratch string) (left []*ReporterFolder) {
 	}
 	for _, dir := range SortedKeys(pointers) {
 		if f := lockReporterFolder(dir, false); f != nil {
-			f.pointer = pointers[dir]
+			f.pointer, f.Folders = pointers[dir], folders[dir]
 			left = append(left, f)
 		}
 	}
@@ -203,7 +205,7 @@ func readNote(path string) string {
 		return ""
 	}
 	defer f.Close()
-	text, _ := io.ReadAll(io.LimitReader(f, 8192))
+	text, _ := io.ReadAll(io.LimitReader(f, 65536))
 	return string(text)
 }
 

@@ -26,7 +26,9 @@ func TestParityMovedSignIn(t *testing.T) {
 		stage     string // of the call that does it: execute when ""
 		kill      bool
 		more      []string
-		stays     bool // the person's file is in its place all the time
+		stays     bool   // the person's file is in its place all the time
+		first     string // the stages of a run before that one
+		then      string // what the person does after the run
 	}{
 		{name: "into the workspace", act: `mv "$OWN" auth.json`},
 		{name: "under another name", act: `mkdir -p a/b; mv "$OWN" a/b/notes.txt`},
@@ -53,6 +55,10 @@ func TestParityMovedSignIn(t *testing.T) {
 		{name: "killed after junk came in its place", act: `mv -f "$OWN" "$CODEX_HOME/auth.json"; echo '{"OPENAI_API_KEY":"x"}' > "$OWN"`, kill: true},
 		{name: "killed after a link back", act: `mv "$OWN" auth.json; ln -s "$PWD/auth.json" "$OWN"`, kill: true},
 		{name: "killed in a report call", act: `mv -f "$OWN" "$CODEX_HOME/auth.json"`, stage: "extract", kill: true},
+		{name: "its folder over the copy after a run of prepare alone", act: `rm -rf "$CODEX_HOME"; mv "$(dirname "$OWN")" "$CODEX_HOME"`, first: "prepare"},
+		{name: "killed after its folder went over the copy", act: `rm -rf "$CODEX_HOME"; mv "$(dirname "$OWN")" "$CODEX_HOME"`, kill: true},
+		{name: "killed after it went over the copy and a new sign-in", act: `mv -f "$OWN" "$CODEX_HOME/auth.json"`, kill: true,
+			then: `echo '{"auth_mode":"chatgpt","tokens":{"refresh_token":"NEW"},"last_refresh":"2099-01-02T00:00:00Z"}' > "$OWN"`},
 		{name: "killed and nothing moved", act: `:`, kill: true, stays: true},
 	} {
 		for _, which := range []string{"py", "go"} {
@@ -176,6 +182,11 @@ config = "clean"
 						}
 					}
 				}
+				if c.first != "" {
+					if code, out := ajx(which, "--stages", c.first); code != 0 {
+						t.Fatalf("the run before: exit %d\n%s", code, out)
+					}
+				}
 				code, out := ajx(which, c.more...)
 				look("the run", out, !c.kill && !(c.stays && c.more != nil))
 				if told := strings.Contains(out, "put it back"); !c.kill && told == c.stays {
@@ -184,10 +195,17 @@ config = "clean"
 				if c.kill { // the stand-in goes on without ajx: wait for its end
 					time.Sleep(300 * time.Millisecond)
 				}
+				if c.then != "" {
+					cmd := exec.Command("/bin/bash", "-c", c.then)
+					cmd.Env = append(env(), "OWN="+at("home/.codex/auth.json"))
+					if out, err := cmd.CombinedOutput(); err != nil {
+						t.Fatal(err, string(out))
+					}
+				}
 				next := map[string]string{"py": "go", "go": "py"}[which]
 				_, out = ajx(next)
 				look("the next run, by "+next, out, true)
-				if told := strings.Contains(out, "put it back"); c.kill && told == c.stays {
+				if told := strings.Contains(out, "mv -i '"+at("ws/"+aside)); c.kill && told == c.stays {
 					t.Errorf("after the kill: told %v\n%s", told, out)
 				}
 				if data, err := os.ReadFile(at("pid")); err == nil {

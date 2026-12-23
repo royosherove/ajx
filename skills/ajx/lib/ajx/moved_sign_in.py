@@ -14,7 +14,7 @@ import stat
 import tempfile
 import threading
 from contextlib import contextmanager, suppress
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 from . import util
 
@@ -30,6 +30,21 @@ class Tree:
     path: str
     home: str = ""
     fixture: str = ""
+
+
+@dataclass
+class Watch:
+    """What is known of the person's sign-ins from before the agent ran: the files that were there, and the folders
+    (util.folder_marks). seen: by this process, so it knows the files themselves too."""
+    files: list
+    folders: list = field(default_factory=list)
+    seen: bool = False
+
+    def unsettled(self, trees):
+        """One of the files is not sound in its place, or a folder of the person is gone from its own."""
+        marks = util.sign_in_marks()
+        places = [_look_at_place(file, trees, marks, self.seen) for file in self.files]
+        return bool(util.moved_folders(self.folders)) or any(not at.sound or at.link for at in places)
 
 
 @dataclass
@@ -50,6 +65,7 @@ class _Place:
     sum: bytes = b""     # of what lies there; empty when that is not known
     real: str = ""
     info: os.stat_result = None
+    link: bool = False   # the person's own link is gone, the file it led to is not
 
 
 def _no_number(name):
@@ -70,7 +86,13 @@ def looks_like_sign_in(data):
     tokens, mode = fields.get("tokens"), text(fields.get("auth_mode"))
     if isinstance(tokens, dict) and text(tokens.get("refresh_token")) and (mode or fields.keys() & {"OPENAI_API_KEY", "last_refresh"}):
         return True
-    return mode and any(value not in (None, "", {}) for name, value in fields.items() if name not in ("auth_mode", "last_refresh"))
+    return mode and any(fields.get(name) not in (None, "", {}) for name in ("OPENAI_API_KEY", "tokens", "agent_identity",
+                        "personal_access_token", "bedrock_api_key", "bedrock_access_keys"))
+
+
+def _telling(data):
+    """A file with this content can be known by it. "{}" says nothing."""
+    return len(data) >= 20 or looks_like_sign_in(data)
 
 
 def _look_at_place(file, trees, marks, seen):
@@ -86,9 +108,14 @@ def _look_at_place(file, trees, marks, seen):
                 return _Place()   # a link that leads into the agent's folder
         data, info = util.read_sign_in(real)
     except OSError:
+        if seen and mark and mark.real != file and not os.path.lexists(file):
+            with suppress(OSError):
+                data, info = util.read_sign_in(mark.real)
+                if hashlib.sha256(data).digest() == mark.sum:
+                    return _Place(True, mark.sum if _telling(data) else b"", mark.real, info, link=True)
         return _Place()
     content = hashlib.sha256(data).digest()
-    return _Place(bool(looks_like_sign_in(data) or seen and mark and mark.sum == content), content if len(data) > 2 else b"", real, info)
+    return _Place(bool(looks_like_sign_in(data) or seen and mark and mark.sum == content), content if _telling(data) else b"", real, info)
 
 
 def sound(file):
@@ -96,25 +123,24 @@ def sound(file):
     return _look_at_place(file, [], util.sign_in_marks(), True).sound
 
 
-def unsettled(files, trees, seen):
-    """One of files is not sound in its place, or a folder of the person that was noted is gone from its own."""
-    marks = util.sign_in_marks()
-    return bool(seen and util.moved_folders()) or any(not _look_at_place(file, trees, marks, seen).sound for file in files)
-
-
-def settle(spec, files, trees, seen, everything=False, log=lambda line: None):
-    """Do what the text at the top says. files are the sign-ins of the person that were there when the attempt began.
-    Without `everything`, nothing is done while each of them is in its place."""
-    files = list(dict.fromkeys(files))
-    if not unsettled(files, trees, seen) and not (everything and files):
+def settle(spec, watch, trees, everything=False, log=lambda line: None):
+    """Do what the text at the top says. Without `everything`, nothing is done while everything of the person is in its
+    place. After a kill only the folders can tell that: what is in its place may have come later."""
+    if not watch.unsettled(trees) and not ((everything or not watch.seen) and watch.files):
         return
-    marks = {file: mark for file, mark in util.sign_in_marks().items() if file in files}
-    look, failed = _Look(marks, {file: _look_at_place(file, trees, marks, seen) for file in files}, seen), None
+    marks = {file: mark for file, mark in util.sign_in_marks().items() if file in watch.files}
+    places = {file: _look_at_place(file, trees, marks, watch.seen) for file in watch.files}
+    for file, at in places.items():
+        if at.link:
+            util.tell_sign_in(f"The link {file} is gone. Your Codex sign-in itself is still at {at.real}. To put the link back: ln -s "
+                              f"{_quoted(at.real)} {_quoted(file)}")
+    look, failed = _Look(marks, places, watch), None
     try:
         for tree in trees:
             if os.path.isdir(tree.path) and not os.path.islink(tree.path):
                 look.folder(str(tree.path), tree)
-        for one in sorted(look.found, key=lambda one: one.rank):
+        # A folder goes back first: the way back of a file leads into it.
+        for one in sorted(look.found, key=lambda one: -1 if one.folder else one.rank):
             if not os.path.lexists(one.path):
                 continue   # it went with its folder
             try:
@@ -172,11 +198,13 @@ def _writable(folder):
 class _Look:
     """Walks folders for sign-ins. It follows no link. What it cannot look at, as a folder of another user, it passes over."""
 
-    def __init__(self, marks, places, seen):
-        self.seen = seen
-        self.marks, self.places, self.moved = marks, places, util.moved_folders() if seen else {}   # a folder can be noted through a link of an agent
+    def __init__(self, marks, places, watch):
+        self.seen, self.aside = watch.seen, False   # aside: a whole folder was put aside
+        self.marks, self.places, self.moved = marks, places, util.moved_folders(watch.folders)
         self.missing = [file for file, at in places.items() if not at.sound]
-        self.sums = {at.sum: file for file, at in places.items() if at.sum} | {mark.sum: file for file, mark in marks.items()}
+        self.sums = {at.sum: file for file, at in places.items() if at.sum}
+        if self.seen:
+            self.sums |= {mark.sum: file for file, mark in marks.items()}
         self.samples, self.found, self.closed = None, [], []
 
     def close(self):
@@ -221,14 +249,19 @@ class _Look:
         return any(at.info and os.path.samestat(at.info, info) and os.path.realpath(path) == at.real for at in self.places.values())
 
     def _whole_folder(self, folder, tree, info, names):
-        """The place of the person's folder when `folder` is that one, moved here as a whole. After a kill it is known by
-        what lies in it; the folder that ajx gave Codex looks the same, so its own top is not asked."""
-        for home, noted in self.moved.items():
-            if os.path.samestat(noted, info):
-                return home
-        if folder != str(tree.path) and self.missing and "auth.json" in names and {"config.toml", "history.jsonl", "sessions"} & set(names):
-            return os.path.dirname(self.missing[0])
-        return ""
+        """The place of the person's folder when `folder` is that one, moved here as a whole. One that went to another disk
+        has another number: it is known by what lies in it. The folder that ajx gave Codex looks the same, so its own top
+        is not asked that."""
+        home = self.moved.get(util.folder_id(info))
+        if home or folder == str(tree.path) or not {"config.toml", "history.jsonl", "sessions"} & set(names):
+            return home or ""
+        try:
+            data, _ = util.read_sign_in(os.path.join(folder, "auth.json"))
+        except OSError:
+            return ""
+        if not looks_like_sign_in(data) or self._sample(tree.fixture, hashlib.sha256(data).digest()):
+            return ""
+        return next((os.path.dirname(home) for home in self.missing if not os.path.lexists(os.path.dirname(home))), "")
 
     def _file(self, path, info, tree):
         one = _Found(path, info)
@@ -247,10 +280,12 @@ class _Look:
                 self.found.append(one)
             return
         one.sum = hashlib.sha256(data).digest()
-        if one.rank > 1 and one.sum in self.sums:
+        if one.rank > 1 and one.sum in self.sums and _telling(data):
             one.rank, one.home = 1, self.sums[one.sum]
-        if one.rank == 3 and looks_like_sign_in(data) and not self._sample(tree.fixture, one.sum):
+        if one.rank == 3 and looks_like_sign_in(data):
             one.rank = 2
+        if one.rank in (1, 2) and not one.given and self._sample(tree.fixture, one.sum):
+            return
         if one.rank < 3:
             self.found.append(one)
 
@@ -262,14 +297,15 @@ class _Look:
                 for name in names:
                     with suppress(OSError):
                         data, _ = util.read_sign_in(os.path.join(at, name))
-                        if looks_like_sign_in(data):
+                        if _telling(data):
                             self.samples.add(hashlib.sha256(data).digest())
         return content in self.samples
 
     def settle(self, spec, one, log):
         from . import runner
         with _LOCK:
-            if one.given and self.places[one.home].sound:
+            at = self.places.get(one.home)
+            if one.given and at.sound and (self.seen or at.sum and at.sum == one.sum):
                 return   # ajx's own clean-up takes it, when the agent needs it no more
             aside = _ASIDE.get(one.sum)
             if not one.folder and one.sum and (one.sum in [at.sum for at in self.places.values()] or aside and os.path.lexists(aside)):
@@ -277,7 +313,7 @@ class _Look:
                     with _writable(os.path.dirname(one.path)):
                         os.unlink(one.path)
                 except OSError as exc:
-                    raise RuntimeError(f"could not take a copy of your own sign-in out of {one.path}: {exc.strerror}") from None
+                    raise RuntimeError(f"could not take a copy of your own sign-in out of {one.path}: {exc.strerror or exc}") from None
                 if not one.given:
                     log(f"left out of the reports, as it is a copy of your Codex sign-in: {one.path}")
                 return
@@ -288,21 +324,23 @@ class _Look:
             to = os.path.join(aside, "codex" if one.folder else "auth.json")
             try:
                 with _writable(os.path.dirname(one.path)):
+                    if one.folder:
+                        os.chmod(one.path, stat.S_IMODE(one.info.st_mode) | 0o700)   # a closed folder cannot go to another one
                     if runner._move_tree(one.path, to):
                         runner._remove_own_tree(one.path)
             except OSError as exc:
                 if not os.path.lexists(to):
                     with suppress(OSError):
                         os.rmdir(aside)
-                    raise RuntimeError(f"your own sign-in may be at {one.path}; ajx could not move it out of there: {exc.strerror}") from None
+                    raise RuntimeError(f"your own sign-in may be at {one.path}; ajx could not move it out of there: {exc.strerror or exc}") from None
                 raise RuntimeError(f"your own sign-in may be at {one.path}, and a whole copy of it at {to}; ajx could not remove the "
-                                   f"first: {exc.strerror}") from None
+                                   f"first: {exc.strerror or exc}") from None
             file, content = to, one.sum
             if one.folder:   # what lies in it is put aside with it
-                file, content = os.path.join(to, "auth.json"), b""
+                file, content, self.aside = os.path.join(to, "auth.json"), b"", True
                 with suppress(OSError):
                     data, _ = util.read_sign_in(file)
-                    content = hashlib.sha256(data).digest() if len(data) > 2 else b""
+                    content = hashlib.sha256(data).digest() if _telling(data) else b""
             if content:
                 _ASIDE[content] = file
             note = self._note(one, to)
@@ -321,6 +359,10 @@ class _Look:
         if not home and len(self.missing) > 1:
             return (f"Your Codex sign-ins are not in their place any more: {', '.join(self.missing)}. ajx found one, or a copy of one, in a "
                     f"folder of the agent.{end}. Look whose it is before you put it back.")
+        if one.given and self.places[home].sound:
+            return (f"A run was killed, and ajx's copy of your Codex sign-in in it is not what lies at {home} now: Codex renewed the copy, "
+                    f"or an agent changed one of the two.{end}. If Codex says that you are signed out, try this one: mv -i {_quoted(to)} "
+                    f"{_quoted(home)}. If you do not need it, delete it.")
         if not home or self.places[home].sound:
             return ("A file in a folder of the agent is, or looks like, a Codex sign-in that is not the one you have now."
                     f"{end}. If you do not need it, delete it.")
@@ -331,11 +373,14 @@ class _Look:
         if home in _TOLD:
             return f"{text} There is more than one of them: look which one is right before you put it back."
         _TOLD.add(home)
-        # Past a link of the person's own, such as to a folder of settings.
-        return text + _way_back(to, self.marks[home].real if self.seen and home in self.marks else home)
+        if self.seen and home in self.marks and os.path.lexists(home):
+            home = self.marks[home].real   # past a link of the person's own, such as to a folder of settings
+        if self.aside:
+            return f"{text} Put the folder back first, then this file: mv -i {_quoted(to)} {_quoted(home)}"
+        return text + _way_back(to, home)
 
 
-def settle_reporter(spec, scratch, private=None, seen=False):
+def settle_reporter(spec, scratch, private=None, folders=(), seen=False):
     """settle for the folders of one report call: the private one that held its sign-in, and its working folder in
     the reports."""
     from . import spec as specmod
@@ -347,4 +392,4 @@ def settle_reporter(spec, scratch, private=None, seen=False):
                 home = str(auth.sign_in_source())
                 files.append(home)
     trees = [Tree(str(scratch))] + ([Tree(str(private), home=home)] if private else [])
-    settle(spec, files, trees, seen, everything=True)
+    settle(spec, Watch(list(dict.fromkeys(files)), list(folders), seen), trees, everything=True)
