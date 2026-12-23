@@ -36,7 +36,7 @@ func renderFixture(t *testing.T, dir string, withClusters bool) {
 	}
 	clustersV, _ := pyfmt.ReadJSON(filepath.Join(dir, "clusters.json"), nil)
 	saved := synthesize
-	synthesize = func(context.Context, M, string, []M, bool, func(string)) ([]M, error) {
+	synthesize = func(context.Context, M, string, []M, MatrixOpts, func(string)) ([]M, error) {
 		return util.Maps(clustersV), nil
 	}
 	defer func() { synthesize = saved }()

@@ -441,10 +441,12 @@ harness = "fake"
             run2.go(stages=["verify"])
             self.assertEqual(run2.state["stages"]["teardown"]["status"], "done")
             self.assertEqual(run2.state["stages"]["verify"]["status"], "done")
-            first = run2.state["stages"]["verify"]["at"]
+            with self.assertRaisesRegex(specmod.SpecError, r"its \[\[teardown\]\] ran; they would now judge a world"):
+                runner.Run(spec, spec["cells"][0], 1, lambda m: None).go(stages=["verify"])
+            first = run2.state["stages"]["teardown"]["at"]
             run3 = runner.Run(spec, spec["cells"][0], 1, lambda m: None)
-            run3.go(stages=["verify"])  # explicit post-processing stage is redone, not skipped
-            self.assertNotEqual(run3.state["stages"]["verify"]["at"], first)
+            run3.go(stages=["teardown"])  # explicit post-processing stage is redone, not skipped
+            self.assertNotEqual(run3.state["stages"]["teardown"]["at"], first)
             exec_at = run3.state["stages"]["execute"]["at"]
             run4 = runner.Run(spec, spec["cells"][0], 1, lambda m: None)
             run4.go(stages=["execute"])  # a task is never re-run in place
@@ -816,6 +818,34 @@ class ReviewRegressionTest(unittest.TestCase):
             write_json(Path(tmp) / ".lock", {"pid": 2 ** 22 + 12345, "host": __import__("socket").gethostname(), "at": "x"})
             runner.release_lock(runner.acquire_lock(tmp))  # dead pid: stale lock is replaced
 
+    def test_a_record_whose_number_another_process_has_now_holds_nobody_up(self):
+        # A restarted container: the old ajx was pid 1, and so is this one. Or a stranger has the number.
+        import socket
+        import subprocess
+        from ajx import worker_owner
+        from ajx.util import now
+        stranger = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
+        self.addCleanup(lambda: (stranger.kill(), stranger.wait()))
+        host, long_ago = socket.gethostname(), "2026-01-01T00:00:00.000Z"
+        for case, record, reads_as_live, refused in (
+                ("own number, older ajx", {"pid": os.getpid(), "at": now()}, False, False),
+                ("own number", {"pid": os.getpid(), "at": now(), "started": "another boot:1"}, False, False),
+                ("a stranger's", {"pid": stranger.pid, "at": now(), "started": "another boot:1"}, False, False),
+                ("a stranger's, older ajx", {"pid": stranger.pid, "at": long_ago}, False, False),
+                ("a run with no kernel lock", {"pid": stranger.pid, "at": now()}, True, True),
+                # It ran when the record was made and still does, but the kernel says that it holds nothing.
+                ("a live Go process", {"pid": stranger.pid, "at": now(), "owner_token": "x",
+                                       "started": worker_owner.process_start(stranger.pid)[0]}, True, False)):
+            with self.subTest(case), tempfile.TemporaryDirectory() as tmp:
+                write_json(Path(tmp) / ".lock", {"host": host, **record})
+                self.assertEqual("another ajx" in runner.lock_problem(tmp), reads_as_live)
+                self.assertEqual(runner.live_record(tmp) is not None, reads_as_live or case == "own number, older ajx")
+                if refused:
+                    with self.assertRaisesRegex(runner.LockedError, r"another ajx \(pid \d+\).*\.lock only if"):
+                        runner.acquire_lock(tmp)
+                else:
+                    runner.release_lock(runner.acquire_lock(tmp))
+
     def test_two_runners_on_a_stale_lock_leave_one_holder(self):
         # B reads the dead pid and is held up; A takes the lock; B goes on. B must not remove A's lock.
         import socket
@@ -931,7 +961,7 @@ class ReviewRegressionTest(unittest.TestCase):
             lock = Path(tmp) / ".lock"
             write_json(lock, {"pid": 2 ** 22 + 12345, "host": socket.gethostname(), "at": "x", "owner_token": "f" * 64})
             held = runner.acquire_lock(tmp)
-            self.assertEqual(sorted(read_json(lock)), ["at", "host", "pid"])  # valid JSON, nothing left of the old record
+            self.assertEqual(sorted(read_json(lock)), ["at", "host", "pid", "place", "started"])  # valid JSON, nothing left of the old record
             runner.release_lock(held)
 
     def test_release_leaves_a_lock_that_is_not_ours(self):
@@ -1529,7 +1559,7 @@ class DoctorValidateTest(unittest.TestCase):
         code, out = _run_cli(["doctor", str(trial)])
         self.assertEqual(code, 1, out)
         self.assertIn("harness auth identity (model credentials): model-acct", out)
-        self.assertIn("NOT CHECKED f: task identity. It failed here (exit 253: ", out)  # the preflight may sign in
+        self.assertIn("FAILED (exit 253): An error occurred (NoCredentials)", out)  # the preflight does not say that it signs in
         self.assertIn("preflight task creds: FAILED", out)
         self.assertIn("NOT READY", out)
 
@@ -1603,6 +1633,33 @@ class DoctorValidateTest(unittest.TestCase):
         self.assertIn("harness auth identity (model credentials): model-acct", out)
         code, out = self._doctor_with(body.replace("exit 4", "echo reporter-acct"))
         self.assertEqual(code, 0, out)
+
+    def test_a_failed_sign_in_is_a_fault_unless_a_step_says_that_it_signs_in(self):
+        auth = '[auth.m]\ntype = "env"\nidentity_cmd = ["sh", "-c", "echo expired; exit 3"]\n[[setup]]\nrun = "true"\n'
+        code, out = self._doctor_with(auth)
+        self.assertEqual(code, 1, out)
+        self.assertIn("FAILED model identity check: exit 3", out)
+        self.assertIn('write `signs_in = "m"` in it', out)
+        code, out = self._doctor_with(auth + 'signs_in = "task"\n')  # another sign-in than the one that failed
+        self.assertEqual(code, 1, out)
+        code, out = self._doctor_with(auth + 'signs_in = ["task", "m"]\n')
+        self.assertEqual(code, 4, out)
+        self.assertIn("doctor could not settle 1 check(s) here: model sign-in (f).", out)
+        self.assertNotIn("no fault", out)
+        for value in ('true', '""', '[]', '["m", 1]'):
+            with self.assertRaisesRegex(specmod.SpecError, "signs_in must name what the step signs in"):
+                specmod.load(_trial(self.tmp, f'[[setup]]\nrun = "true"\nsigns_in = {value}\n'))
+
+    def test_a_plugin_that_copies_another_sign_in_is_not_asked_where_codex_keeps_its_own(self):
+        from ajx.builtin.codex import CodexChatGPT
+
+        class Vault(CodexChatGPT):
+            def prepare(self, ctx):
+                pass
+        cli = _cli()
+        env, says_where = cli._saved_sign_in_env(CodexChatGPT({"codex_home": "/x"}), {})
+        self.assertEqual((env, says_where), ({"CODEX_HOME": "/x"}, True))
+        self.assertEqual(cli._saved_sign_in_env(Vault(), {}), ({}, False))
 
     def test_doctor_is_not_ready_when_the_version_command_fails(self):
         for script, failure in (("exit 3", "exit 3"), ("echo broken >&2; exit 1", "exit 1")):
@@ -1787,16 +1844,16 @@ class DoctorValidateTest(unittest.TestCase):
         self.assertEqual(code, 4, out)
         self.assertIn("    WARNING NOT CHECKED p: tool frob. It runs inside the container", out)
 
-    def test_doctor_does_not_blame_a_sign_in_that_a_step_of_the_trial_may_make(self):
+    def test_doctor_does_not_blame_a_sign_in_that_a_step_of_the_trial_makes(self):
         who = 'identity_cmd = ["sh", "-c", "exit 3"]\n'
         body = 'identity_cmd = "exit 5"\n%s[auth.m]\ntype = "env"\n' + who
-        step = '[[%s]]\nrun = "true"\n'
+        step = '[[%s]]\nrun = "true"\nsigns_in = ["m", "r", "task"]\n'
         for key in ("setup", "preflight"):
             code, out = self._doctor_with(body % (step % key))
             self.assertEqual(code, 4, out)
             for what in ("model sign-in. It failed here (exit 3)", "task identity. It failed here (exit 5)",
                          "task identity in the verify/teardown shell. It failed here (exit 5)"):
-                self.assertIn(f"    WARNING NOT CHECKED f: {what}, but a run first does [[{key}]], which may sign in. ", out)
+                self.assertIn(f"    WARNING NOT CHECKED f: {what}, but a run first does a [[{key}]] that makes this sign-in. ", out)
         for steps in ("", '[[teardown]]\nrun = "true"\n'):
             code, out = self._doctor_with(body % steps)
             self.assertEqual(code, 1, out)
@@ -1813,15 +1870,16 @@ class DoctorValidateTest(unittest.TestCase):
             self.assertIn("    WARNING NOT CHECKED reporter: model sign-in. It failed here (exit 3), but" if want == 4 else
                           "    PROBLEMS: ['model identity check failed: exit 3']\n", out)
 
-    def test_doctor_does_not_blame_a_saved_sign_in_that_a_step_may_write(self):
+    def test_doctor_does_not_blame_a_saved_sign_in_that_a_step_writes(self):
         body = '%s[auth.m]\ntype = "codex-chatgpt"\n%s' + f'codex_home = "{self.tmp / "no-codex"}"\n'
+        signs = '[[setup]]\nrun = "true"\nsigns_in = "m"\n'
         cell = '[[cells]]\nid = "c"\nharness = "codex"\nauth = "m"\nconfig = "%s"\n'
         codex = plugins.get("harness", "codex")
         with mock.patch.object(codex, "available", lambda self: True), \
                 mock.patch.object(codex, "version_probe", lambda self: unchecked_probe("x")):
-            for setup, env, config, want in (('[[setup]]\nrun = "true"\n', "", "user", 4), ("", "", "user", 1),
-                                             ('[[setup]]\nrun = "true"\n', "", "clean", 1),  # prepare copies it before setup
-                                             ('[[setup]]\nrun = "true"\n', 'env = { A = "${AJX_NOT_SET}" }\n', "user", 1)):
+            for setup, env, config, want in ((signs, "", "user", 4), ("", "", "user", 1),
+                                             (signs, "", "clean", 1),  # prepare copies it before setup
+                                             (signs, 'env = { A = "${AJX_NOT_SET}" }\n', "user", 1)):
                 code, out = self._doctor_with(body % (setup, env), cell % config)
                 self.assertEqual(code, want, out)
                 self.assertIn("NOT CHECKED c: saved sign-in. It failed here (no codex login found at" if want == 4 else
@@ -2481,7 +2539,7 @@ class PortableReporterTest(unittest.TestCase):
                 self.assertTrue(result["proc"]["is_error"])
                 self.assertIsNone(result["structured"])
 
-    def test_failed_reextraction_invalidates_previous_register(self):
+    def test_failed_reextraction_keeps_the_good_register(self):
         from ajx import reporter
         with tempfile.TemporaryDirectory() as tmp:
             tmp = Path(tmp)
@@ -2490,6 +2548,15 @@ class PortableReporterTest(unittest.TestCase):
             (tmp / "digest.md").write_text("Synthetic evidence")
             write_json(tmp / "asks.json", {**self.register(), "extraction_status": "ok"})
             with mock.patch.object(reporter, "_reporter_call", side_effect=RuntimeError("fake failure")):
+                with self.assertRaises(RuntimeError):
+                    reporter.extract(spec, tmp)
+                self.assertEqual(read_json(tmp / "asks.json"), {**self.register(), "extraction_status": "ok",
+                                                                "later_extraction": "failed: reporter call raised RuntimeError"})
+                self.assertEqual(render.review_status(tmp, {"journey_provenance": "self"}), "incomplete")
+                with self.assertRaisesRegex(RuntimeError, "no journey; the asks of the earlier extraction are kept"):
+                    reporter.skip_asks(tmp, "no journey")
+                self.assertEqual(read_json(tmp / "asks.json")["extraction_status"], "ok")
+                (tmp / "asks.json").unlink()
                 with self.assertRaises(RuntimeError):
                     reporter.extract(spec, tmp)
             self.assertIn("failed:", read_json(tmp / "asks.json")["extraction_status"])

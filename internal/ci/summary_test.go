@@ -52,8 +52,9 @@ func TestSummaryIsWrittenBesideTheResultVerdictFirst(t *testing.T) {
 	if code := s.Run(context.Background()); code != ExitPassed {
 		t.Fatalf("exit %d", code)
 	}
+	out, err := filepath.EvalSymlinks(out) // ci follows the links once, at its start
 	path := filepath.Join(out, "ci-summary.md")
-	if s.SummaryPath() != path {
+	if err != nil || s.SummaryPath() != path {
 		t.Fatalf("SummaryPath %q", s.SummaryPath())
 	}
 	data, err := os.ReadFile(path)

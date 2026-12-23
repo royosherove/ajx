@@ -42,6 +42,8 @@ type Options struct {
 	Fixture                    string // as given (relative to the working directory or absolute)
 	Environment, Image         string // "" | "local" | "container"
 	Force                      bool
+	KeepTrial                  bool   // the wizard's answer: go on with the trial that is in Dir (Keep), write nothing
+	KeepPrompt                 bool   // the wizard's answer: Task is the task-prompt.md that is in Dir
 	Template                   string // "" or a name from TemplateNames: a task shape with blanks and a check
 }
 
@@ -501,20 +503,21 @@ func Render(o Options, trialDir string) (string, string, error) {
 	}
 	if o.Environment == "container" {
 		t = replaceLine(t, "# environment = \"developer\"", "environment = \"container\"            # [environments.container] above", false)
-		block := containerProfile(o.Image)
+		block := containerProfile(o.Image, o.Timeout)
 		t = strings.Replace(t, "\n[reporter]", "\n"+block+"\n[reporter]", 1)
 	}
 	return t, renderPrompt(o), nil
 }
 
-func containerProfile(image string) string {
+func containerProfile(image string, timeout int) string {
+	lifetime := min(max(3600, timeout+1800), 86400) // checks, cleanup and narration come after the worker's limit
 	return "[environments.container]          # the worker runs in a local Docker container (see references/environments.md)\n" +
 		"backend = \"container\"\n" +
 		"image = " + tomlString(image) + "\n" +
 		"network = \"bridge\"\n" +
 		"required = [\"filesystem_isolation\", \"non_root\", \"resource_limits\", \"lifetime\"]\n" +
 		"permissions = { filesystem = \"isolated\", root = \"forbid\", package_install = \"user\" }\n" +
-		"limits = { cpus = 1, memory_mb = 1024, pids = 256, tmpfs_mb = 64, lifetime_seconds = 3600 }\n"
+		"limits = { cpus = 1, memory_mb = 1024, pids = 256, tmpfs_mb = 64, lifetime_seconds = " + strconv.Itoa(lifetime) + " }\n"
 }
 
 func renderPrompt(o Options) string {
@@ -643,9 +646,28 @@ func Write(o Options) (*Result, error) {
 		}
 		res.Written = append(res.Written, f.path)
 	}
-	res.PromptSHA256, err = util.Sha256File(res.PromptFile)
+	return res, res.inspect()
+}
+
+// Keep is Write for the trial that is already in dir: nothing is written.
+func Keep(dir string) (*Result, error) {
+	dir, err := ResolvePath(dir)
 	if err != nil {
 		return nil, err
+	}
+	res := &Result{Dir: dir, TrialFile: filepath.Join(dir, "trial.toml"), PromptFile: filepath.Join(dir, "task-prompt.md")}
+	for _, name := range existing(dir) {
+		res.Kept = append(res.Kept, filepath.Join(dir, name))
+	}
+	return res, res.inspect()
+}
+
+// inspect fills in what the files that are there now say.
+func (res *Result) inspect() (err error) {
+	if util.Contains(append(res.Written, res.Kept...), res.PromptFile) {
+		if res.PromptSHA256, err = util.Sha256File(res.PromptFile); err != nil {
+			return err
+		}
 	}
 	if sp, err := spec.Load(res.TrialFile, spec.LoadOpts{SkipReadiness: true}); err != nil {
 		res.Problem = err.Error()
@@ -670,7 +692,7 @@ func Write(o Options) (*Result, error) {
 			}
 		}
 	}
-	return res, nil
+	return nil
 }
 
 // Missing lists the required settings that are still empty (flag names).

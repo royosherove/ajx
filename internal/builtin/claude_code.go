@@ -275,6 +275,20 @@ func (h *ClaudeCode) isolated(ctx *plugin.Ctx) bool {
 	return cellConfig(ctx) == "clean" && (ctx.Auth == nil || ctx.Auth.Base().IsolatesConfig)
 }
 
+// knownIsolated is isolated for the record: nil (not known) when the worker may
+// not get the config folder, because it runs behind a wrapper prefix.
+func (h *ClaudeCode) knownIsolated(ctx *plugin.Ctx) any {
+	if !h.isolated(ctx) {
+		return false
+	}
+	if p := WrapperPrefixOf(ctx.Runner); p != nil {
+		if env, _, _ := p.Reach(); env != "yes" {
+			return nil
+		}
+	}
+	return true
+}
+
 func (h *ClaudeCode) cleanEnv(ctx *plugin.Ctx) (map[string]string, error) {
 	if configuration(ctx) {
 		return launchEnv(ctx, h)
@@ -366,7 +380,7 @@ func (h *ClaudeCode) commonArgs(ctx *plugin.Ctx) ([]string, error) {
 // Plan chooses the session id up front so a crash mid-run still leaves a
 // findable transcript.
 func (h *ClaudeCode) Plan(ctx *plugin.Ctx) M {
-	return M{"session_id": uuid4(), "config_isolated": h.isolated(ctx)}
+	return M{"session_id": uuid4(), "config_isolated": h.knownIsolated(ctx)}
 }
 
 func (h *ClaudeCode) Execute(ctx *plugin.Ctx) (M, error) {
@@ -396,7 +410,7 @@ func (h *ClaudeCode) Execute(ctx *plugin.Ctx) (M, error) {
 	proc, err := run(h, launchContext(ctx), argv, "execute", plugin.RunOpts{StdinData: strp(ctx.PromptText), ExtraEnv: env})
 	if proc != nil {
 		proc["session_id"] = sid
-		proc["config_isolated"] = h.isolated(ctx)
+		proc["config_isolated"] = h.knownIsolated(ctx)
 	}
 	return proc, err
 }
@@ -484,10 +498,30 @@ func (h *ClaudeCode) Report(ctx *plugin.Ctx, prompt string, schema M) (M, error)
 }
 
 func (h *ClaudeCode) projectsDir(ctx *plugin.Ctx) string {
-	if util.Truthy(ctx.StageState("execute")["config_isolated"]) {
-		return filepath.Join(ctx.ConfigDir, "projects")
+	isolated, recorded := ctx.StageState("execute")["config_isolated"]
+	own := filepath.Join(ctx.ConfigDir, "projects")
+	if util.Truthy(isolated) {
+		return own
+	}
+	if recorded && isolated == nil { // not known: the worker's own words are where it wrote them
+		if _, err := os.Stat(own); err == nil {
+			return own
+		}
 	}
 	return filepath.Join(util.Home(), ".claude", "projects")
+}
+
+func (h *ClaudeCode) transcriptsOf(ctx *plugin.Ctx, sid any) (hits []string) {
+	if util.Truthy(sid) {
+		hits, _ = filepath.Glob(filepath.Join(globEscape(h.projectsDir(ctx)), "*", globEscape(util.Str(sid))+".jsonl"))
+	}
+	return hits
+}
+
+// Transcripts are the files in the config folder that Normalize reads.
+func (h *ClaudeCode) Transcripts(ctx *plugin.Ctx) []string {
+	return append(h.transcriptsOf(ctx, ctx.StageState("execute")["session_id"]),
+		h.transcriptsOf(ctx, ctx.StageState("narrate")["session_id"])...)
 }
 
 func idKey(v any) string {
@@ -624,10 +658,7 @@ func (h *ClaudeCode) Normalize(ctx *plugin.Ctx, stage string, excludeMessageIDs 
 		return out
 	}
 
-	var hits []string
-	if util.Truthy(sid) {
-		hits, _ = filepath.Glob(filepath.Join(globEscape(h.projectsDir(ctx)), "*", globEscape(util.Str(sid))+".jsonl"))
-	}
+	hits := h.transcriptsOf(ctx, sid)
 	if len(hits) == 0 {
 		limitations = append(limitations, fmt.Sprintf("%s: transcript for session %s not found "+
 			"(remote runner or moved config); tokens unavailable", stage, s.pyStr(sid)))

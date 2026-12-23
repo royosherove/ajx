@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 	"sort"
 	"strings"
 	"time"
@@ -185,15 +186,29 @@ func (b *BaseHarness) Run(ctx *Ctx, argv []string, stage string, o RunOpts) (M, 
 		timeout = ctx.Timeout
 	}
 	stopper, _ := ctx.Runner.(WorkerStopper)
+	settler, _ := ctx.Runner.(WorkerSettler)
 	if stopper != nil {
 		if fullArgv, err = stopper.PrepareWorker(ctx, fullArgv, fullEnv); err != nil {
 			return nil, err
 		}
 	}
+	began := time.Now()
 	proc, err := util.RunStreaming(ctx.Context(), fullArgv, ctx.Workspace,
 		ctx.RunDir+"/"+stage+".raw.jsonl", ctx.RunDir+"/"+stage+".stderr.txt",
 		time.Duration(timeout)*time.Second,
 		util.StreamOpts{Env: fullEnv, StdinData: o.StdinData, ReapAfterExit: stage != "execute"})
+	problem := ""
+	if settler != nil && err == nil && !util.Truthy(proc["timed_out"]) {
+		var until time.Time
+		if timeout > 0 {
+			until = began.Add(time.Duration(timeout) * time.Second)
+		}
+		if problem, err = settler.SettleWorker(ctx, fullArgv, ctx.RunDir+"/"+stage+".stderr.txt", proc, until); problem != "" && err == nil {
+			problem = util.Hide(problem) // it can repeat the program's arguments
+			proc["runner_problem"], proc["exit_code"] = problem, nil
+			err = errors.New(problem)
+		}
+	}
 	if stopper != nil {
 		// Ending the local process does not end a worker the runner put
 		// elsewhere: after an exit, the time limit and a cancel alike.
@@ -201,7 +216,7 @@ func (b *BaseHarness) Run(ctx *Ctx, argv []string, stage string, o RunOpts) (M, 
 			if proc != nil {
 				proc["runner_stop"] = stopped
 			}
-			if stopped["confirmed"] != true && err == nil {
+			if stopped["confirmed"] != true && (err == nil || problem != "") {
 				err = errors.New(util.OrStr(util.S(stopped["reason"]), "the runner could not confirm that its worker stopped"))
 			}
 		}
@@ -211,6 +226,10 @@ func (b *BaseHarness) Run(ctx *Ctx, argv []string, stage string, o RunOpts) (M, 
 			mr.Abort(ctx)
 		}
 		return proc, err
+	}
+	if lost := util.Map(proc["output_lost"]); lost != nil && stage != "execute" {
+		// The worker's evidence is kept with its hole. An answer with a hole is no answer.
+		return proc, fmt.Errorf("the disk did not take all of the agent's answer (%s); it is not used", util.S(lost["error"]))
 	}
 	if environment && managed && util.Truthy(proc["timed_out"]) {
 		// Killing a Docker client does not stop the process inside its container.
@@ -252,7 +271,38 @@ func (b *BaseHarness) SafeArgv(ctx *Ctx, argv []string, hide []string) []string 
 }
 
 // Redacted stands in a record for a value ajx resolved for an auth setting.
-const Redacted = "<redacted>"
+const Redacted = util.Redacted
+
+// AuthEnv is auth.Env(), and util.Hide gets every value the profile brings: a
+// command can print it.
+func AuthEnv(auth Auth) map[string]string {
+	env, b := auth.Env(), auth.Base()
+	for name, value := range env {
+		util.NoteSecret(name, value, util.LongSecret)
+	}
+	names := append([]string{}, b.RequiredEnv...)
+	for _, name := range b.ModelEnv {
+		if util.NamesASecret(name) {
+			names = append(names, name)
+		}
+	}
+	for _, v := range util.List(b.Conf["args"]) {
+		names = append(names, EnvRefs(util.S(v))...)
+	}
+	for key, v := range util.Map(b.Conf["env"]) {
+		for _, ref := range EnvRefs(util.S(v)) {
+			if util.NamesASecret(key) {
+				util.NoteSecret(key, os.Getenv(ref), 1)
+			} else {
+				names = append(names, ref)
+			}
+		}
+	}
+	for _, name := range names {
+		util.NoteSecret(name, os.Getenv(name), 1)
+	}
+	return env
+}
 
 // AuthRedactor returns a function that hides auth's values in one argument
 // (Python base.auth_redactor). Hidden: every value a ${VAR} in the profile's
@@ -288,7 +338,7 @@ func AuthRedactor(auth Auth) func(string) string {
 		}
 		for _, name := range EnvRefs(text) {
 			if os.Getenv(name) != "" { // with every variable unset, the empty value stays visible
-				written[Resolve(text)] = envRef.ReplaceAllLiteralString(text, Redacted)
+				written[Resolve(text)] = util.EnvRef.ReplaceAllLiteralString(text, Redacted)
 				break
 			}
 		}
@@ -404,6 +454,18 @@ type Auth interface {
 	ModelVars(env map[string]string) []string
 	// Identity is who the model calls authenticate as; ok=false when unknown.
 	Identity(env map[string]string) (string, bool)
+}
+
+// SignInCopier is an Auth whose Prepare copies this sign-in file, which Codex
+// can renew, into ctx.ConfigDir under the same name.
+type SignInCopier interface{ SignInSource() string }
+
+// NoteRenewal is util.NoteRenewal for the copy that auth made in configDir.
+func NoteRenewal(auth Auth, configDir string) string {
+	if a, ok := auth.(SignInCopier); ok && configDir != "" {
+		return util.NoteRenewal(a.SignInSource(), filepath.Join(configDir, filepath.Base(a.SignInSource())))
+	}
+	return ""
 }
 
 // AuthBase holds an auth profile's configuration and default behavior.
@@ -558,6 +620,19 @@ type Runner interface {
 	LocalTranscripts() bool
 	Wrap(argv []string, ctx *Ctx, env map[string]string) ([]string, error)
 	Describe() M
+}
+
+// WorkerSettler is a runner whose launch command is only the client of the
+// place where the worker runs. The end of a client is not the end of a worker,
+// and its exit code is not the worker's until that place was asked.
+//
+// SettleWorker is called when the client ended by itself. It waits (at most
+// until the time limit; zero: none) for a worker that outlived its client, and
+// writes the worker's own exit code, or timed_out, into proc. problem says why
+// the worker has no end of its own: it never started, its place is gone, or
+// nobody answers. A stop returns util.ErrInterrupted.
+type WorkerSettler interface {
+	SettleWorker(ctx *Ctx, argv []string, errPath string, proc M, until time.Time) (problem string, err error)
 }
 
 // WorkerStopper is a runner whose worker a signal to the local process group

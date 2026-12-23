@@ -122,6 +122,74 @@ func purgeCredentialTree(dir *os.Root) error {
 	return failed
 }
 
+// errOwnSignIn: an agent moved the person's own sign-in into its folder.
+var errOwnSignIn = errors.New("your own sign-in lies there; move it back")
+
+// pruneTree removes all below a pinned directory but the regular files in keep
+// (paths below the first one) and the folders that lead to them. It follows no
+// link. What cannot be removed does not keep the rest; the first such error is
+// returned at the end. The person's own sign-in, which an agent can move in
+// here, stays and is such an error. kept: something was kept.
+func pruneTree(dir *os.Root, keep map[string]bool, at string) (kept bool, failed error) {
+	st, err := dir.Stat(".")
+	if err != nil {
+		return false, err
+	}
+	if util.OriginalFolder(st) {
+		return false, &fs.PathError{Op: "remove", Path: util.OrStr(at, "."), Err: errOwnSignIn}
+	}
+	if st.Mode()&0o700 != 0o700 { // a package cache makes its folders read-only
+		if err := dir.Chmod(".", 0o700); err != nil {
+			return false, err
+		}
+	}
+	f, err := dir.Open(".")
+	if err != nil {
+		return false, err
+	}
+	names, err := f.Readdirnames(-1)
+	f.Close()
+	if err != nil {
+		return false, err
+	}
+	for _, name := range names {
+		inside, err := pruneEntry(dir, name, keep, filepath.Join(at, name))
+		kept = kept || inside
+		if err != nil && !errors.Is(err, fs.ErrNotExist) && failed == nil {
+			failed = err
+		}
+	}
+	return kept, failed
+}
+
+func pruneEntry(dir *os.Root, name string, keep map[string]bool, path string) (kept bool, err error) {
+	st, err := dir.Lstat(name)
+	if err != nil {
+		return false, err
+	}
+	if st.IsDir() {
+		if st.Mode()&0o500 != 0o500 { // it could not be opened
+			if err := dir.Chmod(name, 0o700); err != nil {
+				return false, err
+			}
+		}
+		child, _, err := openChildNofollow(dir, name, path)
+		if err != nil {
+			return false, err
+		}
+		kept, err = pruneTree(child, keep, path)
+		child.Close()
+		if kept || err != nil {
+			return kept, err
+		}
+	} else if keep[path] && st.Mode().IsRegular() {
+		return true, nil
+	} else if util.OriginalsLastName(st) {
+		return false, &fs.PathError{Op: "remove", Path: path, Err: errOwnSignIn}
+	}
+	return false, dir.Remove(name)
+}
+
 func purgeCredentialEntry(dir *os.Root, name string) error {
 	st, err := dir.Lstat(name)
 	if err != nil {
@@ -152,7 +220,7 @@ func purgeCredentialEntry(dir *os.Root, name string) error {
 }
 
 // filesIn lists the files below these folders ("" is none).
-func filesIn(dirs ...string) (files []string) {
+func filesUnder(dirs ...string) (files []string) {
 	for _, dir := range dirs {
 		if dir != "" {
 			_ = filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {

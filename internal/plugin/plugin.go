@@ -56,6 +56,7 @@ type Ctx struct {
 	WatchStdout               io.Writer            // given all standard output of a ContextShell command; may be nil
 	LeftRunning               func(*util.Leftover) // given what a host command left running; nil leaves it alone
 	Git                       *util.GitRules       // for host commands of an environment profile after the worker; may be nil
+	Log                       func(string)         // tells the person watching the run; may be nil
 	Extra                     M                    // anything else a plugin needs to stash
 }
 
@@ -71,6 +72,13 @@ func (c *Ctx) Context() context.Context {
 func (c *Ctx) Clone() *Ctx {
 	cp := *c
 	return &cp
+}
+
+// Say tells the person watching the run something, when anybody listens.
+func (c *Ctx) Say(text string) {
+	if c != nil && c.Log != nil {
+		c.Log(util.Hide(text))
+	}
 }
 
 // StageState is ctx["state"][stage] (Python Harness.stage_state).
@@ -217,15 +225,13 @@ func FinishTool(call M, at any, isError bool, output any) {
 	}
 }
 
-var envRef = regexp.MustCompile(`\$\{([A-Za-z_][A-Za-z0-9_]*)\}`)
-
 // Resolve expands ${VAR} references from the caller's environment.
 func Resolve(value any) string {
 	s, ok := value.(string)
 	if !ok {
 		return util.Str(value)
 	}
-	return envRef.ReplaceAllStringFunc(s, func(m string) string {
+	return util.EnvRef.ReplaceAllStringFunc(s, func(m string) string {
 		return os.Getenv(m[2 : len(m)-1])
 	})
 }
@@ -233,7 +239,7 @@ func Resolve(value any) string {
 // EnvRefs lists the ${VAR} names referenced by value.
 func EnvRefs(value string) []string {
 	var out []string
-	for _, m := range envRef.FindAllStringSubmatch(value, -1) {
+	for _, m := range util.EnvRef.FindAllStringSubmatch(value, -1) {
 		out = append(out, m[1])
 	}
 	return out
@@ -274,6 +280,10 @@ func ContextShell(cmd string, ctx *Ctx, timeout int, location string) M {
 	return res
 }
 
+func hideOutput(res M) {
+	res["stdout"], res["stderr"] = util.HideTail(util.S(res["stdout"]), 8000), util.HideTail(util.S(res["stderr"]), 4000)
+}
+
 // ContextShellChecked is ContextShell returning the error a managed
 // environment raises (an invalid or released environment, unsafe host-check
 // variables) instead of running the command, as Python's context_shell does.
@@ -295,6 +305,7 @@ func ContextShellChecked(cmd string, ctx *Ctx, timeout int, location string) (M,
 			var err error
 			if res, err = checked.ShellChecked(cmd, ctx, float64(timeout), extra); err != nil {
 				if res != nil {
+					hideOutput(res)
 					res["location"] = "environment"
 				}
 				return res, err
@@ -302,6 +313,7 @@ func ContextShellChecked(cmd string, ctx *Ctx, timeout int, location string) (M,
 		} else {
 			res = mr.Shell(cmd, ctx, timeout, extra)
 		}
+		hideOutput(res)
 		res["location"] = "environment"
 		return res, nil
 	}
@@ -503,7 +515,40 @@ func PluginDirs(trialDir string) []string {
 	return dirs
 }
 
-var pyRegister = regexp.MustCompile(`@register\(\s*["'](harness|auth|runner|check)["']\s*,\s*["']([^"']+)["']\s*\)`)
+// pyRegister finds a registration in any everyday spelling: an imported alias,
+// a module in front, name=, a constant of the file, a trailing comma. It starts
+// its line, so a comment and a string do not count; long strings are taken out.
+var (
+	pyRegister = regexp.MustCompile(`(?m)^[ \t]*(?:@\s*)?(?:[\w.]+\.)?(\w+)\(\s*(?:kind\s*=\s*)?["'](harness|auth|runner|check)["']\s*,\s*(?:name\s*=\s*)?(?:["']([^"']+)["']|([A-Za-z_]\w*))\s*,?\s*\)`)
+	pyLongText = regexp.MustCompile(`(?s)""".*?"""|\'\'\'.*?\'\'\'`)
+	pyAlias    = regexp.MustCompile(`\bregister\s+as\s+(\w+)`)
+)
+
+type pyRegistration struct{ kind, name string }
+
+func pyRegistrations(source string) []pyRegistration {
+	source = pyLongText.ReplaceAllString(source, "")
+	called := map[string]bool{"register": true}
+	for _, m := range pyAlias.FindAllStringSubmatch(source, -1) {
+		called[m[1]] = true
+	}
+	var out []pyRegistration
+	for _, m := range pyRegister.FindAllStringSubmatch(source, -1) {
+		if !called[m[1]] {
+			continue
+		}
+		name := m[3]
+		if name == "" {
+			constant := regexp.MustCompile(`(?m)^\s*` + m[4] + `\s*(?::\s*\w+\s*)?=\s*["']([^"']+)["']`).FindStringSubmatch(source)
+			if constant == nil {
+				continue
+			}
+			name = constant[1]
+		}
+		out = append(out, pyRegistration{m[2], name})
+	}
+	return out
+}
 
 // NativeEquivalents maps a Python plugin file name (e.g. "console_demo.py") to
 // true when a Go builtin already provides the names it registers.
@@ -543,12 +588,12 @@ func Load(trialDir string) []string {
 			if err != nil {
 				continue
 			}
-			for _, m := range pyRegister.FindAllStringSubmatch(string(data), -1) {
-				kind, name := m[1], m[2]
+			for _, found := range pyRegistrations(string(data)) {
+				kind, name := found.kind, found.name
 				if NativeEquivalents[filepath.Base(f)] && Has(kind, name) {
 					continue
 				}
-				if Has(kind, name) && Source(kind, name) != "python:"+f {
+				if kind != "auth" && Has(kind, name) && Source(kind, name) != "python:"+f { // without its sign-in no agent may start
 					notes = append(notes, fmt.Sprintf("%s plugin %q in %s overrides a built-in in the Python CLI; the Go CLI keeps its built-in", kind, name, f))
 					continue
 				}
@@ -574,6 +619,10 @@ func LoadNotes() []string {
 type PythonPluginError struct{ Kind, Name, Path string }
 
 func (e *PythonPluginError) Error() string {
+	if e.Kind == "auth" {
+		return fmt.Sprintf("auth plugin %q is a Python plugin (%s); the Go CLI cannot load it, and the agent would start "+
+			"without that sign-in. Run this trial with the Python CLI (ajx-python), or use a built-in auth type", e.Name, e.Path)
+	}
 	return fmt.Sprintf("%s plugin %q is a Python plugin (%s); the Go CLI cannot load it. Declare it with "+
 		"[adapters.%s] in trial.toml, or run this trial with the Python CLI", e.Kind, e.Name, e.Path, e.Name)
 }
@@ -609,6 +658,9 @@ type pythonAuth struct {
 	*AuthBase
 	err error
 }
+
+// Prepare keeps an agent from starting without the sign-in, whoever asks for it (`ajx report` too).
+func (a *pythonAuth) Prepare(*Ctx) error { return a.err }
 
 func (a *pythonAuth) Problems(env map[string]string) []string { return []string{a.err.Error()} }
 

@@ -8,11 +8,13 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"io/fs"
 	"math"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -50,9 +52,14 @@ type EnvironmentRunner struct {
 	making            bool // Prepare is at work: a stop gives Docker less time
 	unanswered        bool // Docker never answered the request to make the container: it may still make it
 	released          bool
+	marker            util.M  // the last one written: the run folder that holds it can be removed during a run
 	shielded          bool    // from an interruption or the start of a removal: Docker commands get their own session
 	hurried           float64 // after an interruption: the most seconds one Docker command may take (0: no such limit)
 	dockerBinary      string
+	started           startedExec     // the last command that Wrap made
+	silentLogs        int             // how often in a row Docker's event log said nothing
+	faked             bool            // a test stands in for the docker command
+	ended             map[string]bool // Docker's ids of commands that ended before the last one was started
 	coordinatorPath   string
 
 	docker   DockerFunc
@@ -306,7 +313,7 @@ func insideWorker(path string, roots map[string]bool) bool {
 
 // HostEnvChecked is the private host-check environment; never use worker
 // HOME/PATH for trusted verification (Python host_env). It creates only owned
-// empty 0700 directories under run_dir/host-environment. Explicit auth/task
+// empty 0700 directories under state["host_dir"]. Explicit auth/task
 // values are retained, but startup/configuration controls are rebuilt. No
 // caller credential, proxy, shell-startup, or user config is inherited. The
 // result is for a subprocess, not a durable record.
@@ -322,7 +329,11 @@ func (r *EnvironmentRunner) HostEnvChecked(ctx *plugin.Ctx, overrides map[string
 	if err != nil {
 		return nil, err
 	}
+	// Outside the reports: a host command can sign in there. (In the run folder for a run of an older ajx.)
 	private := pathJoin(runDir, "host-environment")
+	if ctx != nil && util.S(ctx.State["host_dir"]) != "" {
+		private = util.S(ctx.State["host_dir"])
+	}
 	for root := range roots {
 		if overlaps(private, root) {
 			return nil, fail("environment.host_env", "private host context overlaps a worker-owned directory")
@@ -449,7 +460,10 @@ func (r *EnvironmentRunner) HostEnvChecked(ctx *plugin.Ctx, overrides map[string
 			return nil, fail("environment.host_env.unset", "cannot unset the private host control "+key)
 		}
 	}
-	if err := privateHostDirectories(runDir, directories); err != nil {
+	if err := os.MkdirAll(filepath.Dir(private), 0o755); err != nil {
+		return nil, err
+	}
+	if err := privateHostDirectories(filepath.Dir(private), directories); err != nil {
 		return nil, err
 	}
 	out := map[string]string{}
@@ -903,6 +917,9 @@ func (r *EnvironmentRunner) readMarker(ctx *plugin.Ctx, handle util.M) (util.M, 
 	if err == nil {
 		data, err = decodeNumbers(raw)
 	}
+	if errors.Is(err, os.ErrNotExist) && r.marker != nil {
+		data, err = r.marker, nil
+	}
 	if err != nil {
 		return nil, envError("Environment preparation was not confirmed; recovery will not recreate it")
 	}
@@ -960,9 +977,12 @@ func (r *EnvironmentRunner) writeMarker(ctx *plugin.Ctx, handle util.M, status s
 			}
 			return err
 		}
-		return nil
+	} else if err := replaceFile(temporary, marker); err != nil {
+		return err
 	}
-	return replaceFile(temporary, marker)
+	written, _ := decodeNumbers([]byte(pyDumps(data, false)))
+	r.marker = util.Map(written)
+	return nil
 }
 
 func identityEquals(v any, info statInfo) bool {
@@ -1368,6 +1388,32 @@ func (r *EnvironmentRunner) running(ctx *plugin.Ctx, handle util.M) (util.M, err
 	return data, nil
 }
 
+// Ended says why nothing can run in this attempt's container any more, "" when
+// it still runs. A command that the end of the container cut has no answer of
+// its own.
+func (r *EnvironmentRunner) Ended(ctx *plugin.Ctx) string {
+	if r.backend != "container" {
+		return ""
+	}
+	handle, err := r.handle(ctx, true)
+	if err != nil {
+		return err.Error()
+	}
+	expires, _ := util.Num(handle["expires_at"])
+	for try := 0; ; try++ {
+		data, err := r.find(handle, "")
+		switch {
+		case err != nil:
+			return err.Error()
+		case data == nil || util.Get(data, "State", "Running") != true || timeNow() >= expires:
+			return fmt.Sprintf("the container had ended (lifetime_seconds = %d)", r.limitInt("lifetime_seconds"))
+		case try == 4 || timeNow() < expires-2:
+			return ""
+		}
+		time.Sleep(200 * time.Millisecond) // its processes end a moment before Docker says so
+	}
+}
+
 // ------------------------------------------------------------------ execution
 
 // Wrap returns the argv that runs argv in the prepared environment. For
@@ -1421,8 +1467,18 @@ func (r *EnvironmentRunner) Wrap(argv []string, ctx *plugin.Ctx, env map[string]
 		// container, with quoted names generated only from validated identifiers.
 		assignments[i] = `"` + key + "=${" + key + `}"`
 	}
+	if r.started.enough != nil {
+		r.started.enough()
+	}
+	look, enough := context.WithCancel(ctx.Context())
+	r.started = startedExec{mark: "ajx-env-" + uuidHex()[:16], container: util.S(data["Id"]),
+		since: util.S(util.Get(data, "State", "StartedAt")), learned: make(chan string, 1), enough: enough,
+		others: util.Strings(data["ExecIDs"])}
+	if !r.faked {
+		go learnID(look, slices.Clone(prefix), r.started)
+	}
 	script := "umask 077; exec /usr/bin/env -i " + strings.Join(assignments, " ") + ` "$@"`
-	out = append(out, util.S(data["Id"]), "/bin/sh", "-c", script, "ajx-env")
+	out = append(out, util.S(data["Id"]), "/bin/sh", "-c", script, r.started.mark)
 	return append(out, args...), nil
 }
 
@@ -1453,6 +1509,7 @@ func (r *EnvironmentRunner) ShellChecked(command string, ctx *plugin.Ctx, timeou
 	if r.backend == "container" && r.hurried == silentDocker {
 		return nil, envError("Docker gave no answer since the stop, so the command was not started")
 	}
+	began := time.Now()
 	argv, err := r.self().Wrap([]string{"/bin/sh", "-c", command}, ctx, fullEnv)
 	var result util.M
 	if err == nil {
@@ -1462,6 +1519,23 @@ func (r *EnvironmentRunner) ShellChecked(command string, ctx *plugin.Ctx, timeou
 			cwd, watch = ctx.Workspace, ctx.WatchStdout
 		}
 		result, err = tailProcess(ctx.Context(), argv, cwd, timeout, fullEnv, watch)
+	}
+	if code, ended := result["exit_code"].(int64); err == nil && ended {
+		var note, problem string
+		var timedOut bool
+		code, note, problem, timedOut, err = r.settle(ctx, "the command", code, util.S(result["stderr"]), began.Add(time.Duration(timeout*float64(time.Second))))
+		result["exit_code"] = code
+		if note != "" {
+			result["docker_note"], result["stopped_at"] = note, util.Now()
+		}
+		if timedOut || problem != "" || err != nil {
+			result["exit_code"], result["timed_out"] = nil, timedOut
+		}
+		if problem = util.Hide(problem); problem != "" {
+			result["error"] = problem
+			result["stderr"] = strings.TrimLeft(util.S(result["stderr"])+"\najx: "+problem, "\n")
+			err = envError(problem)
+		}
 	}
 	if err != nil {
 		if util.Interrupted(err) || ctx.Context().Err() != nil {
@@ -1806,6 +1880,9 @@ func (r *EnvironmentRunner) Abort(ctx *plugin.Ctx) util.M {
 	}
 	if ctx.Context().Err() != nil {
 		r.Hurry()
+	}
+	if r.started.enough != nil {
+		r.started.enough()
 	}
 	restore := r.stopWith(ctx)
 	data, handle, err := r.stopWorkers(ctx)

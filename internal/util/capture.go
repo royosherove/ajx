@@ -11,6 +11,102 @@ import (
 	"time"
 )
 
+// recording is the file for what a worker prints. What a full disk does not take
+// waits in memory and is tried again. What is lost in the end is counted: a
+// recording with a hole must never pass for a whole one.
+type recording struct {
+	file *os.File
+	room string // the folder whose room (KeepRoom) must not go to what waits here
+
+	mu      sync.Mutex
+	size    int64 // whole lines only once a write failed: half a record is cut off again
+	waiting []byte
+	tried   time.Time // the last write that failed; zero when none did since
+	lines   int       // lost
+	err     error     // why
+}
+
+// waitingBytes is how much may wait for the disk. Tests lower it.
+var waitingBytes = 16 << 20
+
+func (r *recording) Write(p []byte) (int, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.waiting = append(r.waiting, p...)
+	if r.tried.IsZero() || time.Since(r.tried) > 200*time.Millisecond || len(r.waiting) > waitingBytes {
+		r.flush()
+	}
+	if len(r.waiting) > waitingBytes {
+		r.drop()
+	}
+	return len(p), nil
+}
+
+func (r *recording) flush() {
+	if !r.tried.IsZero() && r.room != "" {
+		if err := KeepRoom(r.room, true); err != nil {
+			r.tried, r.err = time.Now(), err
+			return
+		}
+	}
+	n, err := r.file.WriteAt(r.waiting, r.size)
+	if err != nil {
+		n = bytes.LastIndexByte(r.waiting[:n], '\n') + 1
+		_ = r.file.Truncate(r.size + int64(n))
+		r.size, r.waiting = r.size+int64(n), r.waiting[n:]
+		r.tried, r.err = time.Now(), err
+		return
+	}
+	r.size += int64(n)
+	r.waiting, r.tried = r.waiting[:0], time.Time{}
+}
+
+func (r *recording) drop() {
+	r.lines += max(bytes.Count(r.waiting, []byte("\n")), 1)
+	r.waiting = nil
+}
+
+// end closes the file: how many lines it lacks, and why. No error: it is whole.
+func (r *recording) end() (int, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.file == nil {
+		return 0, nil
+	}
+	if len(r.waiting) > 0 {
+		r.flush()
+	}
+	if len(r.waiting) > 0 {
+		r.drop()
+	}
+	err := r.file.Close()
+	if r.lines > 0 {
+		err = r.err
+	}
+	return r.lines, err
+}
+
+// outputLost is what a stage's record says when a recording is not whole, else nil.
+func outputLost(stdout, stderr *recording) any {
+	lines, err := stdout.end()
+	errLines, errErr := 0, error(nil)
+	if stderr != nil {
+		errLines, errErr = stderr.end()
+	}
+	if err == nil {
+		err = errErr
+	}
+	if err == nil {
+		return nil
+	}
+	reason := err.Error()
+	var no syscall.Errno
+	if errors.As(err, &no) {
+		reason = no.Error()
+	}
+	return M{"stdout_lines": int64(lines), "stderr_lines": int64(errLines), "error": reason}
+}
+
 // capture records one output of a recorded worker while its stage runs. Every
 // chunk is read and recorded in one step under mu, so when finish finds the
 // pipe empty, all that was written is recorded.

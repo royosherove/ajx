@@ -37,7 +37,7 @@ var Labels = map[string][2]string{
 
 // StatusNames is the Python STATUSES order.
 var StatusNames = []string{"verified_defect", "observed_friction", "untested_risk", "feature_request",
-	"succeeded", "partial", "failed", "not_run", "worker_failed"}
+	"succeeded", "partial", "failed", "not_run", "worker_failed", "check_cut"}
 
 // Statuses maps an evidence or verification status to [text, tone].
 var Statuses = map[string][2]string{
@@ -45,7 +45,7 @@ var Statuses = map[string][2]string{
 	"untested_risk": {"Untested risk", "info"}, "feature_request": {"Feature request", "info"},
 	"succeeded": {"Verified success", "good"}, "partial": {"Partially verified", "warn"},
 	"failed": {"Verification failed", "bad"}, "not_run": {"Not verified", "warn"},
-	"worker_failed": {"Not verified: the worker failed", "warn"},
+	"worker_failed": {"Not verified: the worker failed", "warn"}, "check_cut": {"Not verified: the last check has not finished", "warn"},
 }
 
 // ExtensionHeadings are the extension-state table headings.
@@ -114,6 +114,15 @@ func Duration(v any) string {
 // Badge is a status pill.
 func Badge(text, tone string) string {
 	return `<span class="badge ` + Esc(tone) + `">` + Esc(text) + `</span>`
+}
+
+// Verdict is the badge for a verified outcome. Checks that hit credential
+// errors measured ajx's access: neither a pass nor a failure is shown for them.
+func Verdict(outcome any, authErrors bool) string {
+	if authErrors {
+		return Badge("Not verified: credential errors", "warn")
+	}
+	return Status(outcome)
 }
 
 // Status is the badge for an evidence or verification status.
@@ -761,7 +770,13 @@ func SimulatedNotice(run M) string {
 func ReviewNotice(run, data M) string {
 	var b strings.Builder
 	b.WriteString(SimulatedNotice(run) + changedNotice(run["changed_since_this_run"]))
-	if pyfmt.Equal(run["review_status"], "incomplete") {
+	stages := rec(run["stages"])
+	told := run["journey_provenance"] != nil && !pyfmt.Equal(run["journey_provenance"], "unavailable")
+	if (stages["narrate"] == "error" || stages["narrate"] == "interrupted") && told {
+		b.WriteString(`<div class="notice bad"><strong>The last try to tell the journey did not end well.</strong> ` +
+			`The journey shown is the one of before.</div>`)
+	}
+	if pyfmt.Equal(run["review_status"], "incomplete") && !(told && pyfmt.Equal(data["extraction_status"], "ok")) {
 		b.WriteString(`<div class="notice bad"><strong>Review incomplete.</strong> The journey or extraction is missing. ` +
 			`The number of asks cannot establish a clean result.</div>`)
 	}
@@ -769,6 +784,9 @@ func ReviewNotice(run, data M) string {
 		b.WriteString(`<div class="notice bad"><strong>Extraction did not complete.</strong> ` +
 			Esc(util.Or(data["extraction_status"], "No extraction recorded")) +
 			`. Regenerate extraction before using this register to prioritize fixes.</div>`)
+	} else if util.Truthy(data["later_extraction"]) {
+		b.WriteString(`<div class="notice bad"><strong>The last extraction did not end well.</strong> ` +
+			`The asks shown are those of an earlier extraction.</div>`)
 	}
 	switch util.S(rec(util.Or(run["teardown"], M{}))["status"]) {
 	case "failed", "auth_errors", "skipped", "unfinished":
@@ -816,7 +834,7 @@ func SummaryStrip(run, summary M) string {
 		usage = util.Or(summary["usage_status"], "Coverage unavailable")
 	}
 	items := []item{
-		{"Task outcome", Status(run["task_outcome_verified"]), util.Or(run["verification_scope"], "No verification recorded")},
+		{"Task outcome", Verdict(run["task_outcome_verified"], len(util.List(run["checks_with_auth_errors"])) > 0), util.Or(run["verification_scope"], "No verification recorded")},
 		{"Product version", Esc(util.Or(product["version"], NotRecorded)), product["name"]},
 		{"Task time", Esc(elapsed), "From task start to task end"},
 		{"Output tokens", Esc(tokens), usage},
@@ -1380,7 +1398,7 @@ func RunBody(run, data, summary M, digest string, journeyExists bool) string {
 	}
 	cov.WriteString("</dl>")
 	agent := rec(run["agent"])
-	checks := `<h3>Task outcome</h3>` + Status(run["task_outcome_verified"]) +
+	checks := `<h3>Task outcome</h3>` + Verdict(run["task_outcome_verified"], len(util.List(run["checks_with_auth_errors"])) > 0) +
 		`<p>` + Esc(run["verification_scope"]) + `</p>` +
 		`<p class="small muted">Stop reason: ` + Esc(util.Or(run["task_stop_reason"], "Unknown")) + `</p>` +
 		`<a href="verify.json">Inspect verification checks</a>`
@@ -1566,7 +1584,7 @@ func MatrixBody(spec M, rows, cells []M, consistency M, registers map[string]M, 
 		}
 		out = append(out, fmt.Sprintf(`<article class="run-card" data-item data-order="%d" data-kinds="%s" `, i, Esc(row["harness"]))+
 			fmt.Sprintf(`data-asks="%d" data-elapsed="%s" data-failed="%s">`, len(asks), Esc(row["elapsed_seconds"]), Esc(row["failed_tool_calls"]))+
-			`<header><p class="run-verdict">`+Status(row["verified"])+`</p>`+pick+`<h3>`+Esc(product)+version+`</h3>`+
+			`<header><p class="run-verdict">`+Verdict(row["verified"], util.Truthy(row["verify_auth_errors"]))+`</p>`+pick+`<h3>`+Esc(product)+version+`</h3>`+
 			`<div class="run-config"><strong>`+Esc(row["harness"])+`</strong><br>`+Esc(model)+`<br>`+
 			Esc(row["config"])+` configuration · `+Esc(row["run_id"])+`<br>`+strings.Join(header, "<br>")+`</div>`+
 			`<dl class="run-facts"><div><dt>Task time</dt>`+
@@ -1582,7 +1600,9 @@ func MatrixBody(spec M, rows, cells []M, consistency M, registers map[string]M, 
 			out = append(out, `<div class="notice bad">Cleanup not confirmed. <a href="`+prefix+`teardown.json">Inspect cleanup</a>.</div>`)
 		}
 		out = append(out, EnvironmentCleanupNotice(row, prefix))
-		if util.Truthy(row["worker_problem"]) {
+		if util.Truthy(row["worker_problem"]) && row["verified"] != "worker_failed" {
+			out = append(out, `<div class="notice warn">Before the checks failed, `+Esc(row["worker_problem"])+`: they judged only what it left behind.</div>`)
+		} else if util.Truthy(row["worker_problem"]) {
 			out = append(out, `<div class="notice warn">Not verified: `+Esc(row["worker_problem"])+`; the checks passed, but they do not show that the worker did the task.</div>`)
 		}
 		if util.Truthy(row["verify_auth_errors"]) {
@@ -1674,7 +1694,7 @@ func MatrixBody(spec M, rows, cells []M, consistency M, registers map[string]M, 
 				`<small><a href="` + prefix + `report.html#configuration">Capabilities and limits</a></small>`,
 			dash(profiles[2]) + extensions,
 			Badge(profiles[6], cleanupTone),
-			Status(row["verified"]), Esc(durationOr(row["elapsed_seconds"], "—")),
+			Verdict(row["verified"], util.Truthy(row["verify_auth_errors"])), Esc(durationOr(row["elapsed_seconds"], "—")),
 			Esc(pairOr(row["tool_calls"], row["failed_tool_calls"], "—")) + `<small>` + Esc(row["tool_status"]) + `</small>`,
 			measure("output_tokens") + `<small>` + Esc(usage) + `</small>`,
 			pyfmt.Str(row["asks"]), measure("cost_estimate_usd"), measure("credits")}

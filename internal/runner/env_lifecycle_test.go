@@ -66,6 +66,10 @@ func (h *envProbe) Narrate(ctx *plugin.Ctx, prompt string) (M, error) {
 	return proc, nil
 }
 
+func (h *envProbe) Transcripts(ctx *plugin.Ctx) []string {
+	return []string{filepath.Join(ctx.ConfigDir, "transcript.jsonl")}
+}
+
 func (h *envProbe) Normalize(ctx *plugin.Ctx, stage string, exclude []string) (M, error) {
 	text := "synthetic task completed"
 	if stage == "narrate" {
@@ -241,7 +245,7 @@ path = "result.json"
 contains = "ready"
 
 [[teardown]]
-run = 'touch "$HOME/teardown-ran"'
+run = 'touch "$HOME/teardown-ran" teardown-ran'
 
 [[cells]]
 id = "local"
@@ -389,7 +393,7 @@ func TestHandledInterruptionArchivesEvidenceAndPurgesAuthWithoutReplay(t *testin
 				if !r.done("teardown") || util.Get(r.State, "teardown", "status") != "ok" {
 					t.Fatalf("teardown %v %v", statuses(r.State), r.State["teardown"])
 				}
-				if !exists(filepath.Join(r.RunDir, "agent-home", "teardown-ran")) {
+				if !exists(filepath.Join(r.RunDir, "workspace", "teardown-ran")) {
 					t.Fatal("teardown did not run in the environment")
 				}
 			}
@@ -578,7 +582,7 @@ func TestFailedEnvironmentTeardownRetainsToolsAndAllowsRetryWithoutReplay(t *tes
 			root := resolvePath(t.TempDir())
 			sp, r, source := copiedAuthRun(t, root)
 			td := util.Maps(sp["teardown"])[0]
-			td["run"] = command + `; touch "$HOME/teardown-ran"`
+			td["run"] = command + `; touch "$HOME/teardown-ran" teardown-ran`
 			td["timeout"] = int64(1)
 			var logs []string
 			r.Log = func(m string) { logs = append(logs, m) }
@@ -626,7 +630,7 @@ func TestFailedEnvironmentTeardownRetainsToolsAndAllowsRetryWithoutReplay(t *tes
 				t.Fatalf("%v %v", statuses(retried.State), retried.State["environment_cleanup"])
 			}
 			if readFile(t, filepath.Join(retried.RunDir, "workspace", "executions.txt")) != "one execution" ||
-				!exists(filepath.Join(retried.RunDir, "agent-home", "teardown-ran")) ||
+				!exists(filepath.Join(retried.RunDir, "workspace", "teardown-ran")) ||
 				exists(filepath.Join(retried.RunDir, "harness-config", "auth.json")) || !exists(source) {
 				t.Fatal("archived evidence")
 			}
@@ -985,7 +989,7 @@ func TestLocalTaskTimeoutStillRunsDefaultEnvironmentTeardown(t *testing.T) {
 		}
 	}
 	if util.Get(r.State, "execute", "stop_reason") != "timeout" || util.Get(r.State, "execute", "timed_out") != true ||
-		!exists(filepath.Join(r.RunDir, "agent-home", "teardown-ran")) || util.Get(r.State, "teardown", "status") != "ok" ||
+		!exists(filepath.Join(r.RunDir, "workspace", "teardown-ran")) || util.Get(r.State, "teardown", "status") != "ok" ||
 		readFile(t, filepath.Join(r.RunDir, "workspace", "task-started")) != "once" {
 		t.Fatalf("%v %v", r.State["execute"], r.State["teardown"])
 	}
@@ -1049,7 +1053,7 @@ func TestLocalLifecycleIsolatedHomeAndEnvironmentSurvivesToNarration(t *testing.
 	if result["home"] == callerHome || result["home"] != util.Get(r.State, "paths", "home_dir") {
 		t.Fatalf("home %v", result["home"])
 	}
-	if !exists(filepath.Join(r.RunDir, "agent-home", "teardown-ran")) || os.Getenv("HOME") != callerHome {
+	if !exists(filepath.Join(r.RunDir, "workspace", "teardown-ran")) || os.Getenv("HOME") != callerHome {
 		t.Fatal("teardown / caller HOME")
 	}
 	if _, ok := readMapT(t, filepath.Join(r.RunDir, "run.json"))["environment_cleanup"]; !ok {
