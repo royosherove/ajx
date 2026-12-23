@@ -596,7 +596,9 @@ def _jobs(entries):
     return started, finished
 
 
-def _job_alive(e):
+def _job_alive(trial, e):
+    if e.get("trial_file") and e["trial_file"] != str(trial):
+        return False  # the journal came along in a copy of that trial's folder
     verb = "report" if e.get("job") == "report" else "run"
     return e.get("host") == socket.gethostname() and _alive(e["pid"]) and _is_ajx(e["pid"], verb) is not False
 
@@ -678,7 +680,7 @@ def reconcile(trial, entries, skip=()):
     started, finished = _jobs(entries)
     changed = False
     for e in started:
-        if e["n"] in finished or int(e["pid"]) in skip or _job_alive(e):
+        if e["n"] in finished or int(e["pid"]) in skip or _job_alive(trial, e):
             continue
         log = state_dir(trial) / "logs" / Path(str(e.get("log") or "none")).name
         if log.exists() and time.time() - log.stat().st_mtime < 3:
@@ -688,8 +690,11 @@ def reconcile(trial, entries, skip=()):
 
 
 def _lock(out):
-    info = read_json(Path(out) / ".lock", None)
-    if not isinstance(info, dict):
+    path = Path(out) / ".lock"
+    info = read_json(path, None)
+    if info is None:
+        info = runner.beside_record(out)   # the folder was removed under a run that goes on
+    if not isinstance(info, dict) or runner.lock_copied(path, info):   # copied: that run is the first folder's
         return None
     same = info.get("host") == socket.gethostname()
     alive = same and _alive(info.get("pid")) and (
@@ -702,7 +707,7 @@ def _foreign_lock(out):
     of another machine, or a file that is no lock record. An empty file that can be written is no
     lock."""
     path = Path(out) / ".lock"
-    if not os.path.lexists(path):
+    if not os.path.lexists(path) or runner.lock_copied(path, runner._lock_record(path)):
         return None
     lock = _lock(out)
     if lock is not None:
@@ -722,7 +727,7 @@ def active_job(trial, entries, out):
     `ajx run` started elsewhere that holds the output directory's lock."""
     started, finished = _jobs(entries)
     for e in reversed(started):
-        if e["n"] not in finished and _job_alive(e):
+        if e["n"] not in finished and _job_alive(trial, e):
             return e
     lock = _lock(out)
     if lock and lock["alive"]:
@@ -739,7 +744,7 @@ def launch(trial, job, args, actor, **fields):
         proc = subprocess.Popen([sys.executable, str(AJX_BIN), *args], cwd=str(Path(trial).parent),
                                 stdin=subprocess.DEVNULL, stdout=fh, stderr=subprocess.STDOUT,
                                 start_new_session=True, env=_job_env())
-    entry = record(trial, actor, "job_started", job=job, pid=proc.pid, host=socket.gethostname(),
+    entry = record(trial, actor, "job_started", trial_file=str(trial), job=job, pid=proc.pid, host=socket.gethostname(),
                    command=_display(args), log=log.name, **fields)
     return proc, entry
 
@@ -1074,9 +1079,9 @@ SKIP_OUTPUTS = {".git", "node_modules", "__pycache__", ".venv", "venv", ".mypy_c
 
 
 def _workspace(d, st):
-    archived = (st.get("archived") or {}).get("workspace")
-    live = (st.get("paths") or {}).get("workspace")
-    for candidate in (archived, live, str(Path(d) / "workspace")):
+    here = str(Path(d) / "workspace")   # the archived copy is always in the run folder
+    live = None if (st.get("archived") or {}).get("workspace") else (st.get("paths") or {}).get("workspace")
+    for candidate in (live, here):
         if candidate and Path(candidate).is_dir():
             return Path(candidate)
     return None
@@ -1294,7 +1299,10 @@ def _output(spec, out, runs):
         since = _inputs_since(spec, out)
         current_profiles = {"schema_version": 1, "environments": spec.get("environments", {}),
                             "agent_configurations": spec.get("agent_configurations", {})}
-        if meta.get("task_prompt_sha256") and meta["task_prompt_sha256"] != spec["task"]["prompt_sha256"]:
+        elsewhere = runner.place_problem(spec)
+        if elsewhere:
+            kind, blocker = "changed", elsewhere
+        elif meta.get("task_prompt_sha256") and meta["task_prompt_sha256"] != spec["task"]["prompt_sha256"]:
             kind = "changed"
             blocker = ("This output folder holds attempts of a different task prompt. Use a fresh output folder "
                        "to run the current task; the recorded attempts keep their original prompt.")
@@ -2222,7 +2230,9 @@ def _release_abandoned(out):
     threads = []
     for record in Path(out).glob("runs/*/execute.process.json"):
         try:
-            launched = ((read_json(record.with_name("state.json"), {}) or {}).get("execute") or {}).get("process_record")
+            state = read_json(record.with_name("state.json"), {}) or {}
+            launched = (state.get("execute") or {}).get("process_record") \
+                and not runner.made_elsewhere(record.parent, state)   # a copy's record leads to another folder's worker
         except (OSError, ValueError, AttributeError):
             continue
         if launched:

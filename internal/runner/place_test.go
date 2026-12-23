@@ -1,0 +1,310 @@
+package runner
+
+// A copied, cloned or renamed trial folder holds a state that names folders, a
+// worker and resources by full paths. They stay with the folder the attempt was
+// made in. skills/ajx/tests/test_place.py has the same cases for the Python twin.
+
+import (
+	"context"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/royosherove/ajx/internal/spec"
+	"github.com/royosherove/ajx/internal/util"
+)
+
+var finishStages = []string{"verify", "teardown", "archive"}
+
+const placeRun = "ajx-reports/p/t/runs/s-r1"
+
+// placeTrial makes <tmp>/first with a check that notes where it ran, a setup and a teardown.
+func placeTrial(t *testing.T, extra string) (tmp, path string) {
+	t.Helper()
+	tmp = resolvePath(t.TempDir())
+	if err := os.Mkdir(filepath.Join(tmp, "first"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	path = archiveTrial(t, filepath.Join(tmp, "first"), filepath.Join(tmp, "ws"), "echo top > top.txt")
+	f, err := os.OpenFile(path, os.O_APPEND|os.O_WRONLY, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	if _, err := f.WriteString("[[verify]]\nname = \"top\"\nrun = \"pwd >> " + tmp + "/checked; grep -q top top.txt\"\n" + extra); err != nil {
+		t.Fatal(err)
+	}
+	return tmp, path
+}
+
+func copyFolder(t *testing.T, from, to string) {
+	t.Helper()
+	if err := copyTreeLinks(from, to); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func matrixError(t *testing.T, path string, o MatrixOpts) error {
+	t.Helper()
+	sp, err := spec.Load(path, spec.LoadOpts{CleanupOnly: CleanupOnly(o.Stages)})
+	if err != nil {
+		return err
+	}
+	o.Log = func(string) {}
+	_, err = RunMatrix(context.Background(), sp, o)
+	return err
+}
+
+func wantRefusal(t *testing.T, err error, words string) {
+	t.Helper()
+	if err == nil || !spec.IsError(err) || !strings.Contains(err.Error(), words) {
+		t.Fatalf("want a refusal with %q, got %v", words, err)
+	}
+}
+
+func TestACopyNeverTakesWhatBelongsToTheFirstFolder(t *testing.T) {
+	finish := map[string][]string{"kept": {"archive"}, "executed": {"verify", "teardown", "archive"},
+		"prepared": {"execute", "verify", "teardown", "archive"}}
+	for name, o := range map[string]MatrixOpts{
+		"kept":     {Stages: archiveStages, KeepWorkspace: true},
+		"executed": {Stages: []string{"prepare", "execute"}},
+		"prepared": {Stages: []string{"prepare"}},
+	} {
+		for _, older := range []bool{false, true} { // older: a state of an ajx that did not record the place
+			tmp, path := placeTrial(t, "[[setup]]\nrun = \"echo x > ../../resource\"\n[[teardown]]\nrun = \"rm ../../resource\"\n")
+			if err := matrixError(t, path, o); err != nil {
+				t.Fatal(name, err)
+			}
+			if older {
+				file := filepath.Join(tmp, "first", placeRun, "state.json")
+				state := readMapT(t, file)
+				delete(state, "place")
+				if err := util.WriteJSON(file, state); err != nil {
+					t.Fatal(err)
+				}
+			}
+			second := filepath.Join(tmp, "second")
+			copyFolder(t, filepath.Join(tmp, "first"), second)
+			resource := exists(filepath.Join(tmp, "resource"))
+			for _, stages := range [][]string{nil, {"verify"}, {"archive"}, {"teardown"}} {
+				err := matrixError(t, filepath.Join(second, "trial.toml"), MatrixOpts{Stages: stages})
+				if err == nil || !spec.IsError(err) || !strings.Contains(err.Error(), filepath.Join(tmp, "first")) {
+					t.Fatalf("%s (older %v): stages %v in the copy: %v", name, older, stages, err)
+				}
+			}
+			if len(dirEntries(t, filepath.Join(tmp, "ws"))) == 0 || exists(filepath.Join(tmp, "resource")) != resource {
+				t.Fatalf("%s: the copy took the first folder's workspace or resource", name)
+			}
+			goMatrix(t, path, finish[name])
+			if out := readMapT(t, filepath.Join(tmp, "first", placeRun, "verify.json"))["outcome"]; out != "succeeded" {
+				t.Fatalf("%s: the first folder's own run: %v", name, out)
+			}
+			if !exists(filepath.Join(tmp, "first", placeRun, "workspace", "top.txt")) || exists(filepath.Join(tmp, "resource")) {
+				t.Fatalf("%s: the first folder did not finish its attempt", name)
+			}
+		}
+	}
+}
+
+func TestChecksRunInThisFolderAfterACopyOrARename(t *testing.T) {
+	tmp, path := placeTrial(t, "")
+	goMatrix(t, path, archiveStages)
+	copyFolder(t, filepath.Join(tmp, "first"), filepath.Join(tmp, "second"))
+	if err := os.Rename(filepath.Join(tmp, "first"), filepath.Join(tmp, "renamed")); err != nil {
+		t.Fatal(err)
+	}
+	// A folder of the old name with other files: nobody may look there.
+	copyFolder(t, filepath.Join(tmp, "second"), filepath.Join(tmp, "first"))
+	if err := os.WriteFile(filepath.Join(tmp, "first", placeRun, "workspace", "top.txt"), []byte("wrong\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"second", "renamed"} {
+		folder := filepath.Join(tmp, name)
+		_ = os.Remove(filepath.Join(tmp, "checked"))
+		goMatrix(t, filepath.Join(folder, "trial.toml"), []string{"verify", "render"})
+		if out := readMapT(t, filepath.Join(folder, placeRun, "verify.json"))["outcome"]; out != "succeeded" {
+			t.Fatalf("%s: %v", name, out)
+		}
+		if ran := strings.TrimSpace(readFile(t, filepath.Join(tmp, "checked"))); ran != filepath.Join(folder, placeRun, "workspace") {
+			t.Fatalf("%s: the check ran in %s", name, ran)
+		}
+	}
+	// The copy's teardown would remove what the first folder's setup made; the renamed folder is that folder.
+	wantRefusal(t, matrixError(t, filepath.Join(tmp, "second", "trial.toml"), MatrixOpts{Stages: []string{"teardown"}}), "belong to that folder")
+	if err := matrixError(t, filepath.Join(tmp, "renamed", "trial.toml"), MatrixOpts{Stages: []string{"teardown"}}); err != nil {
+		t.Fatal(err)
+	}
+	// A clone whose ignore rules left the worker's files out has nothing to check.
+	if err := os.RemoveAll(filepath.Join(tmp, "second", placeRun, "workspace")); err != nil {
+		t.Fatal(err)
+	}
+	wantRefusal(t, matrixError(t, filepath.Join(tmp, "second", "trial.toml"), MatrixOpts{Stages: []string{"verify"}}), "are not in this folder")
+}
+
+func TestARenamedTrialFinishesItsOwnAttempt(t *testing.T) {
+	stages := MatrixOpts{Stages: []string{"prepare", "execute"}}
+	tmp, path := placeTrial(t, "")
+	if err := matrixError(t, path, stages); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(filepath.Join(tmp, "first"), filepath.Join(tmp, "renamed")); err != nil {
+		t.Fatal(err)
+	}
+	goMatrix(t, filepath.Join(tmp, "renamed", "trial.toml"), finishStages)
+	if out := readMapT(t, filepath.Join(tmp, "renamed", placeRun, "verify.json"))["outcome"]; out != "succeeded" {
+		t.Fatal(out)
+	}
+
+	// With the workspaces inside the trial folder the recorded path moved away, or leads into a copy of the old name.
+	tmp, path = placeTrial(t, "")
+	text := strings.ReplaceAll(readFile(t, path), filepath.Join(tmp, "ws"), filepath.Join(tmp, "first", "ws"))
+	if err := os.WriteFile(path, []byte(text), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := matrixError(t, path, stages); err != nil {
+		t.Fatal(err)
+	}
+	renamed := filepath.Join(tmp, "renamed")
+	if err := os.Rename(filepath.Join(tmp, "first"), renamed); err != nil {
+		t.Fatal(err)
+	}
+	wantRefusal(t, matrixError(t, filepath.Join(renamed, "trial.toml"), MatrixOpts{}), "Move the folder back")
+	copyFolder(t, renamed, filepath.Join(tmp, "first"))
+	wantRefusal(t, matrixError(t, filepath.Join(renamed, "trial.toml"), MatrixOpts{}), "Move the folder back")
+	if err := os.RemoveAll(filepath.Join(tmp, "first")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(renamed, filepath.Join(tmp, "first")); err != nil {
+		t.Fatal(err)
+	}
+	goMatrix(t, path, finishStages)
+	if out := readMapT(t, filepath.Join(tmp, "first", placeRun, "verify.json"))["outcome"]; out != "succeeded" {
+		t.Fatal(out)
+	}
+}
+
+// Moved to another disk, or put back from a backup: only a person can say that no other folder is left.
+func TestAPersonCanSayThatACopyTookThePlace(t *testing.T) {
+	tmp, path := placeTrial(t, "")
+	if err := matrixError(t, path, MatrixOpts{Stages: []string{"prepare", "execute"}}); err != nil {
+		t.Fatal(err)
+	}
+	copyFolder(t, filepath.Join(tmp, "first"), filepath.Join(tmp, "second"))
+	if err := os.Rename(filepath.Join(tmp, "first"), filepath.Join(tmp, "backup")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(filepath.Join(tmp, "second"), filepath.Join(tmp, "first")); err != nil {
+		t.Fatal(err)
+	}
+	wantRefusal(t, matrixError(t, path, MatrixOpts{}), "in another folder that was at this path")
+	if err := os.RemoveAll(filepath.Join(tmp, "backup")); err != nil {
+		t.Fatal(err)
+	}
+	file := filepath.Join(tmp, "first", placeRun, "state.json")
+	state := readMapT(t, file)
+	state["place"] = "here"
+	if err := util.WriteJSON(file, state); err != nil {
+		t.Fatal(err)
+	}
+	goMatrix(t, path, finishStages)
+	if out := readMapT(t, filepath.Join(tmp, "first", placeRun, "verify.json"))["outcome"]; out != "succeeded" {
+		t.Fatal(out)
+	}
+}
+
+// The .lock goes with a report folder that is removed during a run.
+func TestASecondRunIsRefusedAfterTheOutputFolderWasRemoved(t *testing.T) {
+	out := filepath.Join(t.TempDir(), "out")
+	first, err := AcquireMatrixLock(out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.RemoveAll(out); err != nil {
+		t.Fatal(err)
+	}
+	if err := LockError(out); err == nil {
+		t.Fatal("doctor would call the folder free")
+	}
+	second, err := AcquireMatrixLock(out)
+	if err == nil {
+		second.Close()
+		t.Fatal("a second run was let in beside the first")
+	}
+	if !strings.Contains(err.Error(), "removed") || exists(filepath.Join(out, ".lock")) {
+		t.Fatalf("%v; .lock left: %v", err, exists(filepath.Join(out, ".lock")))
+	}
+	_ = first.Close() // its .lock is gone: that is an error, and the second lock goes all the same
+	third, err := AcquireMatrixLock(out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := third.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if exists(besidePath(resolvePath(out))) {
+		t.Fatal("a file was left in the temporary folder")
+	}
+}
+
+// A .lock that came along in a copy names a run that is not at work here.
+func TestTheLockInACopyHoldsNobodyUp(t *testing.T) {
+	tmp := t.TempDir()
+	first, err := AcquireMatrixLock(filepath.Join(tmp, "first"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer first.Close()
+	copyFolder(t, filepath.Join(tmp, "first"), filepath.Join(tmp, "second"))
+	if err := LockError(filepath.Join(tmp, "second")); err != nil {
+		t.Fatal(err)
+	}
+	second, err := AcquireMatrixLock(filepath.Join(tmp, "second"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	second.Close()
+}
+
+// The report folder, and the launch record in it, go during a run (`git clean
+// -fdx`, a rename): a stop and the time limit still end the worker, and nothing
+// is called confirmed that was not seen.
+func TestAWorkerIsEndedAfterItsRecordsWereRemoved(t *testing.T) {
+	for _, limit := range []bool{false, true} {
+		tmp := resolvePath(t.TempDir())
+		path := archiveTrial(t, tmp, filepath.Join(tmp, "ws"), "echo $$ > "+tmp+"/pid.tmp; mv "+tmp+"/pid.tmp "+tmp+"/pid; sleep 50")
+		if limit {
+			text := strings.Replace(readFile(t, path), "timeout_seconds = 30", "timeout_seconds = 3", 1)
+			if err := os.WriteFile(path, []byte(text), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}
+		ctx, stop := context.WithCancel(context.Background())
+		defer stop()
+		go func() {
+			for !exists(filepath.Join(tmp, "pid")) {
+				time.Sleep(10 * time.Millisecond)
+			}
+			// Renamed first: the run writes on while the folder is taken away.
+			_ = os.Rename(filepath.Join(tmp, "ajx-reports"), filepath.Join(tmp, "gone"))
+			if !limit {
+				stop()
+			}
+		}()
+		sp := loadSpec(t, path)
+		_, err := RunMatrix(ctx, sp, MatrixOpts{Stages: archiveStages, Log: func(string) {}})
+		if limit != (err == nil) {
+			t.Fatal(err)
+		}
+		pid, _ := strconv.Atoi(strings.TrimSpace(readFile(t, filepath.Join(tmp, "pid"))))
+		if pid < 2 || PidAlive(pid) {
+			t.Fatalf("limit %v: the worker (pid %d) runs on", limit, pid)
+		}
+		state := readMapT(t, filepath.Join(tmp, placeRun, "state.json"))
+		if status := util.Get(state, "worker_cleanup", "status"); status != "stopped" && status != util.WorkerUnproven {
+			t.Fatalf("limit %v: %v", limit, state["worker_cleanup"])
+		}
+	}
+}

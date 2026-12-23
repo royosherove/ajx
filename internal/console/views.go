@@ -697,6 +697,9 @@ func foreignLock(out string) string {
 	if err != nil {
 		return ""
 	}
+	if runner.LockCopied(path, readMap(path)) {
+		return ""
+	}
 	if lock := lockInfo(out); lock != nil {
 		if util.Truthy(lock["same_host"]) {
 			return ""
@@ -838,7 +841,10 @@ func outputView(sp M, out string, runs []M) M {
 		savedInputs, inputsRecorded := meta["task_inputs"]
 		since := inputsSince(sp, out)
 		unsure = since.UnsureLines()
+		elsewhere := runner.PlaceProblem(sp)
 		switch {
+		case elsewhere != "":
+			kind, blocker = "changed", elsewhere
 		case util.Truthy(meta["task_prompt_sha256"]) && !eq(meta["task_prompt_sha256"], util.Get(sp, "task", "prompt_sha256")):
 			kind = "changed"
 			blocker = "This output folder holds attempts of a different task prompt. Use a fresh output folder " +

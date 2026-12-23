@@ -129,15 +129,17 @@ func statusRunner(out string) util.M {
 	if err != nil {
 		return util.M{"state": "unknown", "problem": err.Error()}
 	}
-	if value == nil {
-		return util.M{"state": "unlocked"}
-	}
 	info := util.MapOr(value)
+	if value == nil {
+		if info = runner.BesideRecord(out); info == nil { // else the folder was removed under a run that goes on
+			return util.M{"state": "unlocked"}
+		}
+	}
 	host, _ := os.Hostname()
 	state := "unknown"
 	if info["host"] == host && util.Int(info["pid"], 0) > 0 {
 		state = "stale"
-		if runner.PidAlive(util.Int(info["pid"], 0)) {
+		if !runner.LockCopied(path, info) && runner.PidAlive(util.Int(info["pid"], 0)) {
 			state = "running"
 		}
 	}
@@ -323,7 +325,11 @@ func countBad(rows []runRow) int {
 func clip7(s string) string { return util.Clip(s, 7) }
 
 // noRunsYet explains an empty table and, for a trial file, names the next commands.
-func noRunsYet(path string, sp util.M) string {
+func noRunsYet(path, out string, sp util.M) string {
+	if live := statusRunner(out); live["state"] == "running" {
+		return fmt.Sprintf("No runs recorded here, but ajx (pid %s) is running this matrix now: it has just started, or its output "+
+			"folder was removed or replaced while it ran. Stop it or wait before you start another.", util.Str(live["pid"]))
+	}
 	if sp == nil {
 		return "No runs yet."
 	}
@@ -354,7 +360,7 @@ func status(path string, tail int, _ bool) (int, error) {
 	}
 	outln(header + strings.Join(cols, " ") + "  verified")
 	if len(dirs) == 0 {
-		outln(noRunsYet(path, sp))
+		outln(noRunsYet(path, out, sp))
 	}
 	var rows []runRow
 	var cleanup []string

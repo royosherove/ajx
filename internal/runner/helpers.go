@@ -317,9 +317,9 @@ func removeOwnTree(path string) error {
 
 // treeCovers reports whether every name under old is also under src as the
 // same kind of thing (file, folder, link), so that putting src in old's place
-// drops nothing. With same, a file must also have old's size and modification
-// second and a link old's target: src is then a copy of old, not only a
-// namesake. What cannot be read is not covered.
+// drops nothing: a file must also hold the same bytes and a link old's target.
+// With same, src is known to be a copy of old, and a file's size and modification
+// second stand for its bytes. What cannot be read is not covered.
 func treeCovers(src, old string, same bool) bool {
 	st, err := os.Lstat(old)
 	if err != nil {
@@ -333,13 +333,13 @@ func treeCovers(src, old string, same bool) bool {
 		return false
 	}
 	if !st.IsDir() {
-		if !same {
-			return true
-		}
 		if st.Mode()&os.ModeSymlink != 0 {
 			a, errA := os.Readlink(src)
 			b, errB := os.Readlink(old)
 			return errA == nil && errB == nil && a == b
+		}
+		if !same {
+			return in.Size() == st.Size() && in.Mode().IsRegular() && sameBytes(src, old)
 		}
 		return in.Size() == st.Size() && in.ModTime().Unix() == st.ModTime().Unix()
 	}
@@ -353,6 +353,31 @@ func treeCovers(src, old string, same bool) bool {
 		}
 	}
 	return true
+}
+
+// sameBytes compares two regular files.
+func sameBytes(a, b string) bool {
+	fa, err := os.Open(a)
+	if err != nil {
+		return false
+	}
+	defer fa.Close()
+	fb, err := os.Open(b)
+	if err != nil {
+		return false
+	}
+	defer fb.Close()
+	bufA, bufB := make([]byte, 1<<16), make([]byte, 1<<16)
+	for {
+		n, errA := io.ReadFull(fa, bufA)
+		m, errB := io.ReadFull(fb, bufB)
+		if !bytes.Equal(bufA[:n], bufB[:m]) {
+			return false
+		}
+		if errA != nil || errB != nil {
+			return (errA == io.EOF || errA == io.ErrUnexpectedEOF) && (errB == io.EOF || errB == io.ErrUnexpectedEOF)
+		}
+	}
 }
 
 // readText reads a UTF-8 text file.

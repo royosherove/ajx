@@ -568,8 +568,7 @@ func processName(pid int) string {
 
 // UnprovenReason is what to say when the end of the whole family is not proven.
 func UnprovenReason(record string) string {
-	var rec ProcessRecord
-	if readProcessJSON(record, &rec) == nil && len(rec.Left) > 0 {
+	if rec, err := readLaunch(record); err == nil && len(rec.Left) > 0 {
 		return "the worker's process group has ended, but these processes that it started may still run: " +
 			strings.Join(rec.Left, ", ") + ". ajx does not end them on this system: end them yourself if you do not need them. " +
 			"There may be others that ajx did not see"
@@ -581,8 +580,8 @@ func UnprovenReason(record string) string {
 // that no descendant is left. False for an owner that was killed, that ran on
 // a system without such proof, or that an older ajx started.
 func RecordedFamilyEnded(record string) bool {
-	var rec ProcessRecord
-	return readProcessJSON(record, &rec) == nil && rec.Stopped && rec.Descendants == "none"
+	rec, err := readLaunch(record)
+	return err == nil && rec.Stopped && rec.Descendants == "none"
 }
 
 // lastWord is what the record's owner left when it ended; false when it left

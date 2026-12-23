@@ -206,7 +206,6 @@ def acquire_lock(out_dir):
     path = Path(out_dir) / ".lock"
     if fcntl is None:
         raise LockedError(f"could not take {path}: this platform has no kernel file lock")
-    data = json.dumps({"pid": os.getpid(), "host": socket.gethostname(), "at": now()}, indent=2) + "\n"
     for _ in range(5):
         try:
             fd = os.open(path, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o644)
@@ -238,6 +237,8 @@ def acquire_lock(out_dir):
                 held = _held_by(path)
                 if held:
                     raise LockedError(held)
+            data = json.dumps({"pid": os.getpid(), "host": socket.gethostname(), "at": now(),
+                               "ino": str(pinned.st_ino)}, indent=2) + "\n"
             os.ftruncate(fd, 0)  # stale: its process is gone. A longer old record must not show through.
             written = True
             with os.fdopen(fd, "w", encoding="utf-8", closefd=False) as fh:
@@ -247,7 +248,13 @@ def acquire_lock(out_dir):
                     continue  # a holder with no kernel lock (an older ajx) removed the name meanwhile
             except FileNotFoundError:
                 continue
-            _LOCK_FDS[str(path)], fd = fd, None
+            _LOCK_FDS[str(path)] = fd
+            fd = None
+            try:
+                _lock_beside(path)
+            except LockedError:
+                release_lock(path)
+                raise
             return path
         finally:
             if fd is not None:
@@ -263,9 +270,98 @@ def acquire_lock(out_dir):
 _LOCK_FDS = {}  # lock path -> the open handle that carries the kernel lock
 
 
+def lock_copied(path, info):
+    """The lock file came along in a copy of a folder whose run went on. Its record names that run, which is
+    not at work here."""
+    return bool(info.get("ino")) and info["ino"] != util.file_id(path)[1]
+
+
+# A second lock on the same output folder, kept outside of it. The .lock goes when someone removes the folder
+# during a run (`git clean -fdx`, `rm -rf ajx-reports`), and a second run in the new folder would then end the first
+# one's worker. /tmp, not TMPDIR: every start must look in one place. The same file as in internal/runner/lock.go.
+# shortcut: per user and per /tmp, and none where /tmp cannot be written.
+_BESIDE_DIR = "/tmp"
+
+
+def _beside_path(out):
+    return Path(_BESIDE_DIR) / f".ajx-lock-{os.getuid()}-{sha256_bytes(os.fsencode(Path(out).resolve()))[:16]}"
+
+
+def beside_record(out):
+    """The run that goes on although its output folder, and the .lock in it, were removed or replaced, or None."""
+    info = _lock_record(_beside_path(out))
+    try:
+        alive = info.get("host") == socket.gethostname() and bool(info.get("pid")) and _pid_alive(int(info["pid"]))
+    except (TypeError, ValueError, OverflowError):
+        alive = False
+    return info if alive else None
+
+
+def live_record(out):
+    """The record of the ajx that runs this output folder now, or None."""
+    path = Path(out) / ".lock"
+    if not path.exists():
+        return beside_record(out)
+    return _lock_record(path) if _held_by(path).startswith("another ajx") else None
+
+
+def _beside_held(info):
+    return (f"another ajx (pid {info.get('pid')}) is still running this matrix: its output folder was removed "
+            "or replaced while it ran; stop it or wait")
+
+
+def _lock_beside(lock):
+    path = _beside_path(lock.parent)
+    for _ in range(5):
+        try:
+            fd = os.open(path, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+        except OSError:
+            return
+        kept = False
+        try:
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                raise LockedError(_beside_held(_lock_record(path))) from None
+            if not os.path.samestat(os.fstat(fd), os.stat(path)):
+                continue  # its holder removed the name when it ended
+            # The record only words a refusal: the kernel lock decides.
+            os.ftruncate(fd, 0)
+            os.write(fd, (json.dumps({"pid": os.getpid(), "host": socket.gethostname(), "at": now()}) + "\n").encode())
+            kept = True
+        except FileNotFoundError:
+            continue
+        except OSError:  # a file system that cannot lock, a full disk
+            return
+        finally:
+            if kept:
+                _BESIDE[str(lock)] = path, fd
+            else:
+                os.close(fd)
+        return
+
+
+_BESIDE = {}  # lock path -> (path, open handle) of its second lock
+
+
+def _release_beside(lock):
+    path, fd = _BESIDE.pop(str(lock), (None, None))
+    if fd is None:
+        return
+    try:
+        if os.path.samestat(os.fstat(fd), os.stat(path)):
+            path.unlink()
+    except OSError:
+        pass
+    finally:
+        os.close(fd)
+
+
 def _held_by(path):
     """Why the record in the lock file refuses a run; "" when it is stale."""
     info = _lock_record(path)
+    if lock_copied(path, info):
+        return ""
     if info.get("host") != socket.gethostname():
         return f"lock held by {info.get('host')} (pid {info.get('pid')}); remove {path} if stale"
     try:
@@ -283,9 +379,12 @@ def lock_problem(out_dir):
     reads the lock's record."""
     path = Path(out_dir) / ".lock"
     try:
-        return _held_by(path) if path.lstat().st_size else ""
+        if path.lstat().st_size:
+            return _held_by(path)
     except OSError:
-        return ""
+        pass
+    info = beside_record(out_dir)
+    return _beside_held(info) if info else ""
 
 
 def _lock_record(path):
@@ -299,6 +398,7 @@ def _lock_record(path):
 
 def release_lock(path):
     """Remove .lock only while the name still points at the file this process locked."""
+    _release_beside(path)  # first: who finds .lock free must not be refused by this one
     fd = _LOCK_FDS.pop(str(path), None)
     if fd is None:
         return
@@ -511,24 +611,34 @@ def _remove_own_tree(path):
 
 def _tree_covers(src, old, same=False):
     """Whether every name under old is also under src as the same kind of thing (file, folder,
-    link), so that putting src in old's place drops nothing. With same, a file must also have old's
-    size and modification second and a link old's target: src is then a copy of old, not only a
-    namesake. What cannot be read is not covered."""
+    link), so that putting src in old's place drops nothing: a file must also hold the same bytes and a
+    link old's target. With same, src is known to be a copy of old, and a file's size and modification
+    second stand for its bytes. What cannot be read is not covered."""
     try:
         was, now_ = os.lstat(old), os.lstat(src)
         kind = stat.S_IFMT(was.st_mode)
         if stat.S_IFMT(now_.st_mode) != kind:  # a link to a file or folder holds nothing itself
             return False
         if not stat.S_ISDIR(kind):
-            if not same:
-                return True
             if stat.S_ISLNK(kind):
                 return os.readlink(src) == os.readlink(old)
+            if not same:
+                return now_.st_size == was.st_size and stat.S_ISREG(kind) and _same_bytes(src, old)
             return now_.st_size == was.st_size and int(now_.st_mtime) == int(was.st_mtime)
         names = os.listdir(old)
     except OSError:
         return False
     return all(_tree_covers(os.path.join(src, name), os.path.join(old, name), same) for name in names)
+
+
+def _same_bytes(a, b):
+    with open(a, "rb") as one, open(b, "rb") as other:
+        while True:
+            part = one.read(1 << 16)
+            if part != other.read(1 << 16):
+                return False
+            if not part:
+                return True
 
 
 def _free_name(prefix):
@@ -556,6 +666,46 @@ def _archive_left_message(left, differs):
             ". Something wrote to one of them during or after the copy, or the copy could not keep a file's time. "
             "Compare the two and keep what you need before you remove the original; ajx will not remove it while it differs.")
     return " Also: ".join(parts)
+
+
+def _made_in(run_dir, state, spec=None):
+    """The run folder an attempt's state was made in, for a state without a place record (an older ajx); ""
+    when it does not say."""
+    record = (state.get("execute") or {}).get("process_record")
+    if record:
+        return str(Path(record).parent.resolve())
+    for key in ("workspace", "config_dir", "home_dir"):
+        moved = (state.get("archived") or {}).get(key)
+        if moved:
+            return str(Path(moved).parent.resolve())
+    # Prepared only. The plan names the trial file; an output folder inside the trial folder came along with it.
+    try:
+        plan = read_json(Path(run_dir).parent.parent / "matrix-plan.json", {})
+    except (OSError, ValueError):
+        plan = {}
+    was, here = (plan if isinstance(plan, dict) else {}).get("trial_file"), Path(run_dir).resolve()
+    if not state.get("paths") or not was or not spec or not here.is_relative_to(Path(spec["path"]).parent):
+        return ""
+    return str((Path(was).parent / here.relative_to(Path(spec["path"]).parent)).resolve())
+
+
+def _locate(run_dir, state, spec=None):
+    """Compare a run folder with the one its state was made in: (that folder, "" when it is this one; whether
+    this is a copy of it and not the folder itself, renamed or moved)."""
+    place = state.get("place") if isinstance(state.get("place"), dict) else {}
+    made = place.get("run_dir") or _made_in(run_dir, state, spec)
+    same = not made or Path(made).resolve() == Path(run_dir).resolve()
+    copied = not same and state.get("place") != "here"  # a person says so: see refuse_place
+    if place.get("ino"):
+        dev, ino = util.file_id(run_dir)
+        # The device number of an unmoved folder may change with a restart.
+        copied = place["ino"] != ino or not same and place.get("dev") != dev
+    return ("" if same and not copied else made), copied
+
+
+def made_elsewhere(run_dir, state):
+    """The attempt in run_dir is a copy: its worker, workspace and resources belong to another folder."""
+    return _locate(run_dir, state)[1]
 
 
 class Run:
@@ -588,6 +738,7 @@ class Run:
         if not isinstance(marks, dict):
             raise specmod.SpecError(f"{self.run_id}: state.json has no valid stages object; refusing to treat it as an "
                                     "unstarted attempt")
+        self._settle_place()
         if read_only:   # a cleanup takes what is there
             self._refuse_bad_history(marks)
         self.harness = specmod.harness_for(spec, cell["harness"])
@@ -636,7 +787,69 @@ class Run:
             raise specmod.SpecError(f"{self.run_id}: state.json is missing stage history for an existing attempt; "
                                     "refusing to replay it")
 
+    # Whose attempt this is (Go internal/runner/place.go). The state names folders, a worker and resources by full
+    # paths and tokens. A copy of the trial folder (cp -r, a clone) holds the same state, but they stay with the
+    # folder the attempt was made in. So the state also says which folder that is: state["place"] = {run_dir, dev,
+    # ino}. A rename keeps dev and ino, a copy does not.
+
+    def _settle_place(self):
+        """Find out whose attempt this is, and let the archived paths lead into this run folder: the archive
+        is always inside it."""
+        self.made_in, self.copied = _locate(self.run_dir, self.state, self.spec)
+        if self.copied and not isinstance(self.state.get("place"), dict):
+            self.state["place"] = {"run_dir": self.made_in}
+        if isinstance(self.state.get("archived"), dict):
+            self.state["archived"] = {key: str(self.run_dir / Path(str(path)).name)
+                                      for key, path in self.state["archived"].items()}
+
+    def refuse_place(self, stages):
+        """Raise when these stages (none: a plain run) must not run on an attempt that was made in another
+        folder, or whose folder was moved."""
+        if not self.made_in:
+            return
+        kept = bool(self.state.get("paths")) and not self.done("archive")
+        environment = bool(self.state.get("environment")) \
+            and (self.state.get("environment_cleanup") or {}).get("confirmed") is not True
+        ended = self.status("execute") in TERMINAL
+        if self.copied:
+            owed = (ended and self.status("teardown") not in ("done", "interrupted")
+                    or self._setup_cut() and (self.state.get("teardown") or {}).get("status") != "ok")
+            if kept or environment or owed or {"teardown", "release"} & set(stages or ()):
+                same = Path(self.made_in).resolve() == self.run_dir.resolve()
+                raise specmod.SpecError(
+                    f"{self.run_id} was made {'in another folder that was at this path' if same else f'in {self.made_in}'}. "
+                    "Its workspace, its worker and what its setup made belong to that folder, so nothing was run here. "
+                    "Finish or clean up the attempt there; for attempts of this folder's own, set a new output_dir. Only "
+                    f'if that folder is gone and this one took its place: set "place" to "here" in {self.state_path} and '
+                    "run again")
+        elif environment or kept and self._workspace_moved():
+            raise specmod.SpecError(
+                f"{self.run_id} was made in {self.made_in}. The folder was renamed or moved before the attempt was "
+                "finished, and what it still needs is tied to the old path, so nothing was run. Move the folder back, "
+                "finish the attempt there, then move it")
+        checks = "verify" in stages if stages else ended and self.status("verify") not in ("done", "interrupted")
+        files = (self.state.get("archived") or {}).get("workspace")
+        if checks and files and not os.path.exists(files):
+            raise specmod.SpecError(
+                f"{self.run_id} was made in {self.made_in}, and the files its worker left there are not in this folder, "
+                f"so its checks cannot run here. Copy them to {files}, or set a new output_dir for new attempts")
+
+    def _workspace_moved(self):
+        """The live workspace lay inside the folder that was renamed, so its recorded path leads nowhere, or into
+        a copy that took the old name."""
+        workspace = Path(self.state["paths"].get("workspace") or "")
+        was, here = Path(self.made_in), self.run_dir.resolve()
+        while was.name and was.name == here.name:
+            was, here = was.parent, here.parent
+        if workspace.is_relative_to(was) and os.path.lexists(here / workspace.relative_to(was)):
+            return True
+        return not workspace.exists()
+
     def save(self):
+        if not self.copied:
+            self.run_dir.mkdir(parents=True, exist_ok=True)
+            dev, ino = util.file_id(self.run_dir)
+            self.state["place"] = {"run_dir": str(self.run_dir.resolve()), "dev": dev, "ino": ino}
         write_json(self.state_path, self.state)
 
     def status(self, stage):
@@ -733,6 +946,7 @@ class Run:
             paths["home_dir"] = str((root / _rand()).resolve())
             self.state["environment_contract_sha256"] = self.contract_sha256
         self.state["paths"] = paths
+        self.made_in, self.copied = "", False  # a new attempt, made here
         self.state["owned_paths"] = []
         self.save()
         for p in paths.values():
@@ -900,12 +1114,12 @@ class Run:
         try:
             proc = self.harness.execute({**self.ctx(), "process_record": self.process_record})
         except BaseException:
-            if not self.process_record.exists():
+            if not worker_owner.launched(self.process_record):
                 self._no_worker_started()
             raise
         stop = "timeout" if proc["timed_out"] else ("exit" if proc["exit_code"] == 0 else f"exit_{proc['exit_code']}")
         self.state["execute"] = {**self.state["execute"], **proc, "stop_reason": stop}
-        if not self.process_record.exists():
+        if not worker_owner.launched(self.process_record):
             self._no_worker_started()
         self.save()
 
@@ -969,6 +1183,8 @@ class Run:
     def _stop_runner_worker(self):
         """A runner that keeps its worker elsewhere (the docker runner's container) ends it. Raises
         when the worker is not confirmed gone: cleanup must not be reported as clean."""
+        if self.copied:
+            return  # it is the worker of the folder this one is a copy of
         stop = getattr(self.runner, "stop_worker", None)
         stopped = stop(self.ctx()) if stop else None
         if not stopped:
@@ -1008,9 +1224,9 @@ class Run:
         """End the worker and every process it started, through its owner (Go ensureWorkerStopped). Raises
         ProcessRecoveryError when it may still run. No process is signalled by a number read from disk.
         `recovery`: ajx was gone while the worker ran, so a container worker is stopped too."""
-        if not util.worker_settled(self.state):
+        if not self.copied and not util.worker_settled(self.state):  # a copy's records lead to another folder's worker
             ex = self.state.get("execute") or {}
-            if ex.get("process_record") and not os.path.lexists(self.process_record):
+            if ex.get("process_record") and not worker_owner.launched(self.process_record):
                 self._worker_stopped(False, "there is no launch record, and ajx writes it before it starts a worker; "
                                             "no signal sent")
             elif ex.get("process_record"):
@@ -1436,7 +1652,8 @@ class Run:
             if not copied:
                 if os.path.lexists(target):
                     # A copy the state does not know. Remove it only when nothing is in it
-                    # that the folder coming in lacks (a retried prepare); else keep it.
+                    # that the folder coming in lacks (a retried prepare); else keep it. A name
+                    # is not enough: it can be the result of another worker.
                     if _tree_covers(src, target):
                         _remove_own_tree(target)
                     else:
@@ -1444,8 +1661,8 @@ class Run:
                         _rename_own_tree(target, aside)
                         self.state["archive_kept"] = [*(self.state.get("archive_kept") or []), aside]
                         self.save()
-                        self.log(f"[{self.run_id}] archive: an earlier copy holds files the folder coming in lacks; "
-                                 f"kept it as {aside}")
+                        self.log(f"[{self.run_id}] archive: an earlier copy holds files the folder coming in lacks "
+                                 f"or has otherwise; kept it as {aside}")
                 try:
                     copied = _move_tree(src, target)
                 except OSError as exc:  # shutil.Error is an OSError
@@ -1872,7 +2089,7 @@ def _go_parallel(runs, parallel, stages, keep_workspace):
         future.result()
 
 
-def refuse_output(spec, plan=None, doctor=False, piped=False):
+def refuse_output(spec, plan=None, doctor=False, piped=False, stages=None):
     """Raise when `ajx run` would refuse the output folder for what it holds, in the run's own words. It is the
     run's own inspection and writes nothing; doctor and the console ask it for the whole trial before a start.
     Whether another ajx is at work there is lock_problem's answer. Returns the InputCheck.
@@ -1921,8 +2138,23 @@ def refuse_output(spec, plan=None, doctor=False, piped=False):
             "was run or checked again; use a new output directory, undo the changes, or request only cleanup "
             "stages to recover the original attempts")
     for cell, rep in specmod.run_plan(spec) if plan is None else plan:
-        Run(spec, cell, rep, None, read_only=True)
+        Run(spec, cell, rep, None, read_only=True).refuse_place(stages)
     return inputs
+
+
+def place_problem(spec):
+    """Why a plain run of the trial would refuse an attempt because of the folder it was made in; "" when it would
+    not. It writes nothing."""
+    for cell, rep in specmod.run_plan(spec):
+        try:
+            run = Run(spec, cell, rep, None, read_only=True)
+        except Exception:  # noqa: BLE001 - another problem, told elsewhere
+            continue
+        try:
+            run.refuse_place(None)
+        except specmod.SpecError as exc:
+            return str(exc)
+    return ""
 
 
 def _profiles(spec):
@@ -1961,7 +2193,7 @@ def run_matrix(spec, only_cells=None, stages=None, keep_workspace=False, log=pri
         util.note_originals(spec)
         _purge_old_synthesis_copy(spec, out, log)
         # Cleanup of recorded attempts is not held up by a report file or a change.
-        inputs = None if recovery else refuse_output(spec, plan)
+        inputs = None if recovery else refuse_output(spec, plan, stages=stages)
         meta, profiles = read_json(out / "matrix-plan.json", {}) or {}, _profiles(spec)
         if recovery:
             # Unstarted repetitions own nothing; never create new attempts during recovery.
@@ -1971,6 +2203,8 @@ def run_matrix(spec, only_cells=None, stages=None, keep_workspace=False, log=pri
                 raise specmod.SpecError("no recorded attempts were found for cleanup")
             log("Recovering original attempts with cleanup and offline rendering only.")
         runs = [] if dry_run else [Run(spec, c, r, log) for c, r in plan]
+        for run in runs if recovery else ():
+            run.refuse_place(stages)
         if not recovery:
             meta.update({
                 "trial_id": spec["trial"]["id"], "product": spec["trial"]["product"], "trial_file": spec["path"],

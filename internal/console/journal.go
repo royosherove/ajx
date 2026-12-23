@@ -177,7 +177,10 @@ func hostname() string {
 	return h
 }
 
-func jobAlive(e M) bool {
+func jobAlive(trial string, e M) bool {
+	if of := pstr(e["trial_file"]); of != "" && of != trial {
+		return false // the journal came along in a copy of that trial's folder
+	}
 	verb := "run"
 	if e["job"] == "report" {
 		verb = "report"
@@ -308,7 +311,7 @@ func reconcile(trial string, entries []M, skip map[int]bool) bool {
 	changed := false
 	for _, e := range started {
 		pid, _ := intOf(e["pid"])
-		if finished[entryN(e)] || skip[pid] || jobAlive(e) {
+		if finished[entryN(e)] || skip[pid] || jobAlive(trial, e) {
 			continue
 		}
 		name := filepath.Base(util.OrStr(pstr(e["log"]), "none"))
@@ -324,7 +327,14 @@ func reconcile(trial string, entries []M, skip map[int]bool) bool {
 }
 
 func lockInfo(out string) M {
-	info := readMapOrNil(filepath.Join(out, ".lock"))
+	path := filepath.Join(out, ".lock")
+	info := readMapOrNil(path)
+	if info != nil && runner.LockCopied(path, info) {
+		return nil // it came along in a copy: that run is the first folder's
+	}
+	if info == nil {
+		info = runner.BesideRecord(out) // the folder was removed under a run that goes on
+	}
 	if info == nil {
 		return nil
 	}
@@ -342,7 +352,7 @@ func activeJob(trial string, entries []M, out string) M {
 	started, finished := jobs(entries)
 	for i := len(started) - 1; i >= 0; i-- {
 		e := started[i]
-		if !finished[entryN(e)] && jobAlive(e) {
+		if !finished[entryN(e)] && jobAlive(trial, e) {
 			return e
 		}
 	}
@@ -374,7 +384,7 @@ func launch(trial, job string, args []string, actor string, fields M) (*exec.Cmd
 	if err := cmd.Start(); err != nil {
 		return nil, nil, err
 	}
-	all := M{"job": job, "pid": cmd.Process.Pid, "host": hostname(), "command": display(args), "log": filepath.Base(log)}
+	all := M{"trial_file": trial, "job": job, "pid": cmd.Process.Pid, "host": hostname(), "command": display(args), "log": filepath.Base(log)}
 	for k, v := range fields {
 		all[k] = v
 	}

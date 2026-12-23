@@ -1,0 +1,170 @@
+package runner
+
+import (
+	"os"
+	"path/filepath"
+	"strings"
+
+	"github.com/royosherove/ajx/internal/spec"
+	"github.com/royosherove/ajx/internal/util"
+)
+
+// An attempt's state names folders, a worker and resources by full paths and
+// tokens. A copy of the trial folder (cp -r, a clone) holds the same state, but
+// they stay with the folder the attempt was made in. So the state also says
+// which folder that is: state["place"] = {run_dir, dev, ino}. A rename keeps
+// dev and ino, a copy does not. (Text: an inode can be larger than a float holds.)
+
+// placeOf is the place record of the run folder dir.
+func placeOf(dir string) M {
+	place := M{"run_dir": resolvePath(dir)}
+	if dev, ino := util.FileID(dir); ino != "" {
+		place["dev"], place["ino"] = dev, ino
+	}
+	return place
+}
+
+// madeIn is the run folder an attempt's state was made in, for a state without
+// a place record (an older ajx); "" when it does not say. sp may be nil.
+func madeIn(runDir string, state, sp M) string {
+	if record := util.S(util.Get(state, "execute", "process_record")); record != "" {
+		return resolvePath(filepath.Dir(record))
+	}
+	for _, key := range []string{"workspace", "config_dir", "home_dir"} {
+		if moved := util.S(util.Get(state, "archived", key)); moved != "" {
+			return resolvePath(filepath.Dir(moved))
+		}
+	}
+	// Prepared only. The plan names the trial file; an output folder inside the trial folder came along with it.
+	plan := util.ReadMap(filepath.Join(filepath.Dir(filepath.Dir(runDir)), "matrix-plan.json"))
+	was, is := util.S(plan["trial_file"]), util.S(sp["path"])
+	if !util.Truthy(state["paths"]) || was == "" || is == "" {
+		return ""
+	}
+	rel, err := filepath.Rel(filepath.Dir(is), resolvePath(runDir))
+	if err != nil || rel == ".." || strings.HasPrefix(rel, "../") {
+		return ""
+	}
+	return resolvePath(filepath.Join(filepath.Dir(was), rel))
+}
+
+// locate compares a run folder with the one its state was made in. from is that
+// folder, "" when it is this one; copied: this is not that folder, renamed or moved,
+// but a copy of it.
+func locate(runDir string, state, sp M) (from string, copied bool) {
+	here := resolvePath(runDir)
+	place := util.Map(state["place"])
+	if from = util.S(place["run_dir"]); from == "" {
+		from = madeIn(runDir, state, sp)
+	}
+	same := from == "" || resolvePath(from) == here
+	copied = !same && state["place"] != "here" // a person says so: see placeProblem
+	if ino := util.S(place["ino"]); ino != "" {
+		dev, now := util.FileID(runDir)
+		// The device number of an unmoved folder may change with a restart.
+		copied = ino != now || !same && place["dev"] != dev
+	}
+	if same && !copied {
+		from = ""
+	}
+	return from, copied
+}
+
+// MadeElsewhere reports whether the attempt in runDir is a copy: its worker,
+// workspace and resources belong to another folder.
+func MadeElsewhere(runDir string, state M) bool {
+	_, copied := locate(runDir, state, nil)
+	return copied
+}
+
+// settlePlace finds out whose attempt this is, and lets the archived paths
+// lead into this run folder: the archive is always inside it.
+func (r *Run) settlePlace() {
+	r.madeIn, r.copied = locate(r.RunDir, r.State, r.Spec)
+	if r.copied && util.Map(r.State["place"]) == nil {
+		r.State["place"] = M{"run_dir": r.madeIn}
+	}
+	if archived := util.Map(r.State["archived"]); len(archived) > 0 {
+		here := M{}
+		for key, path := range archived {
+			here[key] = filepath.Join(r.RunDir, filepath.Base(util.S(path)))
+		}
+		r.State["archived"] = here
+	}
+}
+
+// placeProblem is why these stages (none: a plain run) must not run on an
+// attempt that was made in another folder, or whose folder was moved; nil: they may.
+func (r *Run) placeProblem(stages []string) error {
+	if r.madeIn == "" {
+		return nil
+	}
+	kept := util.Truthy(r.State["paths"]) && !r.done("archive")
+	environment := util.Truthy(r.State["environment"]) && !cleanupConfirmed(r.State)
+	if r.copied {
+		cut := r.setupStarted() && !r.done("prepare")
+		owed := isTerminal(r.Status("execute")) && !r.done("teardown") && r.Status("teardown") != "interrupted" ||
+			cut && util.S(util.Get(r.State, "teardown", "status")) != "ok"
+		if kept || environment || owed || util.Contains(stages, "teardown") || util.Contains(stages, "release") {
+			from := "in " + r.madeIn
+			if resolvePath(r.madeIn) == resolvePath(r.RunDir) {
+				from = "in another folder that was at this path"
+			}
+			return spec.Errorf("%s was made %s. Its workspace, its worker and what its setup made belong to that folder, so nothing "+
+				"was run here. Finish or clean up the attempt there; for attempts of this folder's own, set a new output_dir. Only "+
+				"if that folder is gone and this one took its place: set \"place\" to \"here\" in %s and run again",
+				r.RunID, from, r.StatePath)
+		}
+	} else if environment || kept && r.workspaceMoved() {
+		return spec.Errorf("%s was made in %s. The folder was renamed or moved before the attempt was finished, and what it still "+
+			"needs is tied to the old path, so nothing was run. Move the folder back, finish the attempt there, then move it",
+			r.RunID, r.madeIn)
+	}
+	checks := util.Contains(stages, "verify") ||
+		len(stages) == 0 && isTerminal(r.Status("execute")) && !r.done("verify") && r.Status("verify") != "interrupted"
+	if files := util.S(r.archived()["workspace"]); checks && files != "" && !exists(files) {
+		return spec.Errorf("%s was made in %s, and the files its worker left there are not in this folder, so its checks cannot run "+
+			"here. Copy them to %s, or set a new output_dir for new attempts", r.RunID, r.madeIn, files)
+	}
+	return nil
+}
+
+// PlaceProblem is why a plain run of the trial would refuse an attempt because
+// of the folder it was made in; "": it would not. It writes nothing.
+func PlaceProblem(sp M) string {
+	plan, _ := spec.RunPlan(sp, nil)
+	for _, it := range plan {
+		if run, err := loadRun(sp, it.Cell, it.Rep, nil, true); err == nil {
+			if err := run.placeProblem(nil); err != nil {
+				return err.Error()
+			}
+		}
+	}
+	return ""
+}
+
+// workspaceMoved: the live workspace lay inside the folder that was renamed, so
+// its recorded path leads nowhere, or into a copy that took the old name.
+func (r *Run) workspaceMoved() bool {
+	workspace := util.S(r.paths()["workspace"])
+	was, is := r.madeIn, resolvePath(r.RunDir)
+	for filepath.Base(was) == filepath.Base(is) && filepath.Dir(was) != was && filepath.Dir(is) != is {
+		was, is = filepath.Dir(was), filepath.Dir(is)
+	}
+	if rel, err := filepath.Rel(was, workspace); err == nil && rel != ".." && !strings.HasPrefix(rel, "../") &&
+		lexists(filepath.Join(is, rel)) {
+		return true
+	}
+	return !exists(workspace)
+}
+
+// ownFolder makes sure the run folder is there, so that its place can be told.
+func (r *Run) ownFolder() error {
+	if !r.copied {
+		if err := os.MkdirAll(r.RunDir, 0o755); err != nil {
+			return err
+		}
+		r.State["place"] = placeOf(r.RunDir)
+	}
+	return nil
+}
