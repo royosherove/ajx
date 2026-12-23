@@ -174,6 +174,14 @@ func TestParityAStopThenTheAdvisedCommand(t *testing.T) {
 			{"stop-check", "--stages verify", "130 | preflight setup worker check teardown | succeeded, shown as check_cut"},
 			{"", "", "1 | preflight setup worker check teardown | succeeded, shown as check_cut"},
 		}},
+		"in the cleanup after a check that was asked again": {func(s string) string {
+			s = strings.Replace(s, "[[cells]]", "[[verify]]\nrun = 'test -e WORLD/signed-in || "+expired+"'\n[[cells]]", 1)
+			return strings.Replace(s, "echo teardown >> WORLD/did", "test -e WORLD/signed-in || "+strings.ReplaceAll(expired, `"`, `\"`)+"; test ! -e WORLD/stop-end || { rm WORLD/stop-end && kill -INT $PPID && sleep 30; }; echo teardown >> WORLD/did", 1)
+		}, []step{
+			{"", "", "1 | preflight setup worker check | partial"},
+			{"signed-in stop-end", "--stages verify,teardown", "130 | preflight setup worker check | succeeded"},
+			{"", "--stages teardown", "1 | preflight setup worker check teardown | succeeded, saved as succeeded"},
+		}},
 		"in the second attempt": {nil, []step{
 			{"stop-second", "--stages prepare,execute", "130 | preflight setup worker | <nil>, names what still runs"},
 			{"", "--runs s-r1 --stages teardown", "1 | preflight setup worker check teardown | succeeded"},
@@ -223,6 +231,9 @@ func TestParityAStopThenTheAdvisedCommand(t *testing.T) {
 					if strings.Contains(out, "[s-r1] its worker has ended, but what it started still runs until the teardown") && strings.Contains(status, "s-r1: its worker has ended") &&
 						strings.Contains(out, "rerun the same command without --stages") {
 						got += ", names what still runs"
+					}
+					if strings.HasSuffix(s.want, ", saved as succeeded") && readJSON(filepath.Join(run, "run.json"))["task_outcome_verified"] == "succeeded" {
+						got += ", saved as succeeded"
 					}
 					if got != s.want {
 						t.Fatalf("%s, step %d:\n got %s\nwant %s\n%s\n%s", which, i+1, got, s.want, out, status)

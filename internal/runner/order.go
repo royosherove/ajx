@@ -59,6 +59,17 @@ func (r *Run) cleanupCounts(stages []string, keep bool) error {
 	return r.cleanupFailedPrepare(keep)
 }
 
+// CheckStillOwed: a check of this attempt was cut, and a plain rerun asks it
+// again. It reads only.
+func CheckStillOwed(sp, cell M, rep int) bool {
+	r, err := loadRun(sp, cell, rep, func(string) {}, true)
+	if err != nil || r.Status("verify") != "interrupted" && r.Status("verify") != "running" {
+		return false
+	}
+	_, refusal := r.checkAgain()
+	return refusal == ""
+}
+
 const cleanedUpFirst = "this attempt was cleaned up before its worker started, so nothing is prepared for it any more"
 
 func (r *Run) forgetTeardown() error {

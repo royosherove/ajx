@@ -513,6 +513,10 @@ func runView(sp M, out, rid string, planned bool, feedLimit int) M {
 		(teardown != "ok" || util.Get(marks, "teardown", "status") != "done" ||
 			util.Truthy(st["environment"]) && envCleanup["confirmed"] != true)
 	complete := util.Get(marks, "render", "status") == "done" || (neverRan && !cleanupOwed)
+	if complete && cell != nil && envcheck.TaskOutcome("succeeded", st) == "check_cut" {
+		rep, _ := strconv.Atoi(rid[strings.LastIndex(rid, "-r")+2:])
+		complete = !runner.CheckStillOwed(sp, cell, rep)
+	}
 	feedItems, note := []any{}, any(nil)
 	if util.Truthy(execStatus) && feedLimit > 0 {
 		feedItems, note = feed(sp, d, feedLimit)

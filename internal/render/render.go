@@ -999,9 +999,13 @@ func readText(path string) (string, error) {
 // correctOutcome corrects a saved outcome that does not hold: an older ajx
 // saved "succeeded" for a run whose worker did not end well, or a later check
 // did not finish. It reports whether it did so.
-func correctOutcome(run, state M) bool {
+func correctOutcome(run, verify, state M) bool {
 	saved := run["task_outcome_verified"]
-	outcome := envcheck.TaskOutcome(saved, state)
+	now, scope := saved, pyfmt.Str(run["verification_scope"])
+	if saved == "check_cut" { // the checks can have finished since
+		now, scope = util.Or(verify["outcome"], saved), strings.TrimPrefix(scope, envcheck.CheckCut+"; ")
+	}
+	outcome := envcheck.TaskOutcome(now, state)
 	if outcome == saved {
 		return false
 	}
@@ -1010,7 +1014,9 @@ func correctOutcome(run, state M) bool {
 	if outcome == "check_cut" {
 		why = envcheck.CheckCut
 	}
-	run["verification_scope"] = why + "; " + pyfmt.Str(run["verification_scope"])
+	if run["verification_scope"] = scope; why != "" {
+		run["verification_scope"] = why + "; " + scope
+	}
 	return true
 }
 
@@ -1019,7 +1025,7 @@ func correctOutcome(run, state M) bool {
 // copies them. Any other run is left as it is.
 func RefreshOutcome(runDir string) error {
 	run, err := util.ReadMapStrict(filepath.Join(runDir, "run.json"))
-	if err != nil || !correctOutcome(run, util.ReadMap(filepath.Join(runDir, "state.json"))) {
+	if err != nil || !correctOutcome(run, util.ReadMap(filepath.Join(runDir, "verify.json")), util.ReadMap(filepath.Join(runDir, "state.json"))) {
 		return nil // a file that cannot be read is named by its own reader
 	}
 	if err := RunReport(runDir); err != nil {
@@ -1057,7 +1063,7 @@ func RunReport(runDir string, changedSince ...string) (err error) {
 	if err != nil {
 		return err
 	}
-	correctOutcome(run, state)
+	correctOutcome(run, util.ReadMap(filepath.Join(runDir, "verify.json")), state)
 	profiles, err := profileRecords(sc, runDir, state, nil, run)
 	if err != nil {
 		return err

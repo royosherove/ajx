@@ -85,6 +85,15 @@ def setup_may_have_run(spec, state):
     return bool((spec or {}).get("setup"))
 
 
+def check_still_owed(spec, cell, rep):
+    """A check of this attempt was cut, and a plain rerun asks it again. It reads only."""
+    try:
+        run = Run(spec, cell, rep, None, read_only=True)
+        return run.status("verify") in ("interrupted", "running") and not run._check_again()[1]
+    except specmod.SpecError:
+        return False
+
+
 def left_running(state, run_dir):
     """That something the worker of an attempt started still runs, until its teardown; "" when nothing does."""
     def status(stage):
@@ -1962,8 +1971,8 @@ class Run:
     def _cleanup_counts(self, stages, keep_workspace):
         """Drop the mark of a teardown that ran before the worker: it does not speak for what the worker made. An
         attempt that was cleaned up and whose worker is wanted only now is closed: what [[setup]] made is gone."""
-        began = (self.state.get("execute") or {}).get("started_at")
         try:
+            began = (self.state.get("execute") or {}).get("started_at")
             early = seconds_between((self.state["stages"].get("teardown") or {}).get("at"), began)
         except (TypeError, ValueError, AttributeError):
             early = None

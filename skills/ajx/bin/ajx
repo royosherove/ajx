@@ -1674,9 +1674,11 @@ def main(argv=None):
         return 1
     except KeyboardInterrupt:
         # an attempt that ran already refuses the same stages
-        same = "rerun the same command without --stages" if getattr(args, "stages", None) else "rerun the same command"
-        print(f"ajx: interrupted. Captured evidence is kept; {same} to finish the remaining "
-              "stages. A rerun repeats an interrupted cleanup only when the worker never started: `ajx status` shows it.", file=sys.stderr)
+        # (any other list is safe to type again)
+        named = [s.strip() for s in (getattr(args, "stages", None) or "").split(",")]
+        how = ("rerun the same command without --stages to finish the remaining stages, the reports and their model calls included."
+               if "prepare" in named or "execute" in named else "rerun the same command to finish the remaining stages.")
+        print(f"ajx: interrupted. Captured evidence is kept; {how} A rerun repeats an interrupted cleanup only when the worker never started: `ajx status` shows it.", file=sys.stderr)
         return 130
 
 

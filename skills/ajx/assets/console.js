@@ -3535,7 +3535,7 @@
         // As the report says: these results do not show what the worker achieved, pass or fail.
         if (res.could_not_start) return ["warn", `could not start · ${p}/${n}`, "Not verified: the worker could not start, so the checks say little about the product."];
         if (v.outcome === "check_cut" && liveStage(s, r) === "verify") return ["blue", "checking", "Running the success checks again…"];
-        if (v.outcome === "check_cut") return ["warn", "last check not finished", "Not verified: the last check has not finished, so an earlier result does not count. Resume asks again, or says why it cannot."];
+        if (v.outcome === "check_cut") return ["warn", "last check not finished", "Not verified: the last check has not finished, so an earlier result does not count. " + (r.complete ? "It cannot be asked again after the cleanup: add an attempt." : "Resume asks it again.")];
         if (auth) return ["warn", `credential errors · ${p}/${n}`, `Not verified: ${auth === 1 ? "a check" : `${auth} checks`} hit credential errors, so ${p} of ${n} passing reflects AJX's access, not only the worker's work. Inspect the checks before comparing outcomes.`];
         if (v.outcome === "worker_failed") {
           const why = res.timed_out ? "reached the time limit" : res.interrupted ? "was stopped" : "stopped with an error";

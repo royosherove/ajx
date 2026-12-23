@@ -470,10 +470,21 @@ def asks_markdown(run, asks_data, tel):
 
 # ----------------------------------------------------------------------------- run report
 
-def _outcome_does_not_hold(run, state):
+def _outcome_now(run, run_dir, state):
+    """The outcome this run has now: a "check_cut" that is saved can have an answer since."""
+    saved = run.get("task_outcome_verified")
+    if saved == "check_cut":
+        try:
+            saved = (read_json(Path(run_dir) / "verify.json", {}) or {}).get("outcome") or saved
+        except (OSError, ValueError, AttributeError):
+            pass
+    return envcheck.task_outcome(saved, state)
+
+
+def _outcome_does_not_hold(run, run_dir, state):
     """An older ajx saved "succeeded" for a run whose worker did not end well, or a later check did not finish."""
     saved = run.get("task_outcome_verified")
-    return envcheck.task_outcome(saved, state) != saved
+    return _outcome_now(run, run_dir, state) != saved
 
 
 def refresh_outcome(run_dir):
@@ -483,7 +494,7 @@ def refresh_outcome(run_dir):
         run, state = (read_json(Path(run_dir) / name, None) for name in ("run.json", "state.json"))
     except (OSError, ValueError):
         return  # a file that cannot be read is named by its own reader
-    if isinstance(run, dict) and isinstance(state, dict) and _outcome_does_not_hold(run, state):
+    if isinstance(run, dict) and isinstance(state, dict) and _outcome_does_not_hold(run, run_dir, state):
         try:
             run_report(run_dir)
         except Exception as exc:  # noqa: BLE001 - whatever the saved files hold
@@ -503,10 +514,11 @@ def run_report(run_dir, changed_since=""):
     tel = read_json(run_dir / "telemetry.execute.json", {"events": []})
     meas = read_json(run_dir / "measurements.json", {})
     state = read_json(run_dir / "state.json", {}) or {}
-    if _outcome_does_not_hold(run, state):
-        run["task_outcome_verified"] = envcheck.task_outcome(run["task_outcome_verified"], state)
+    if _outcome_does_not_hold(run, run_dir, state):
+        scope = str(run.get("verification_scope")).removeprefix(envcheck.CHECK_CUT + "; ")
+        run["task_outcome_verified"] = _outcome_now(run, run_dir, state)
         why = envcheck.CHECK_CUT if run["task_outcome_verified"] == "check_cut" else envcheck.worker_problem(state)
-        run["verification_scope"] = f"{why}; {run.get('verification_scope')}"
+        run["verification_scope"] = f"{why}; {scope}" if why else scope
     run.update(profile_records(run_dir, state, existing=run))
     declare(run, run_dir, tel)
     run.pop("changed_since_this_run", None)

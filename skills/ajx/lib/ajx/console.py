@@ -1208,6 +1208,8 @@ def _run_view(spec, out, rid, planned, feed_limit):
         teardown != "ok" or (marks.get("teardown") or {}).get("status") != "done"
         or bool(st.get("environment")) and (env_cleanup or {}).get("confirmed") is not True)
     complete = (marks.get("render") or {}).get("status") == "done" or (never_ran and not cleanup_owed)
+    if complete and cell and envcheck.task_outcome("succeeded", st) == "check_cut":
+        complete = not runner.check_still_owed(spec, cell, int(rid.rpartition("-r")[2]))
     feed, note = (_feed(spec, d, feed_limit) if exec_mark.get("status") and feed_limit > 0 else ([], None))
     asks_data = read_json(d / "asks.json", None)
     outputs, truncated = (_outputs(d, st, fixture=((spec or {}).get("task") or {}).get("fixture_dir"))
