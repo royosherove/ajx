@@ -95,7 +95,7 @@ human = "unavailable"             # headless: a required human action is recorde
 # type = "file_exists"            # shell | file_exists | http (plugins can add more)
 # path = "*/package.json"
 
-# [[teardown]]                    # always runs; $AJX_RUN_TOKEN is available for tagging/finding resources
+# [[teardown]]                    # always runs; delete here what the task text asked to tag with $AJX_RUN_TOKEN
 # run = "true"
 
 [reporter]                        # fixed across cells so report quality is not a confounder
@@ -817,6 +817,9 @@ def _doctor_cells(spec, tmp, skipped=None, unchecked=None, failed_sign_ins=None,
         rn = specmod.runner_for(spec, cell)
         probs = [] if offline else auth.problems()
         profile = specmod.environment_for(spec, cell)
+        dropped, late_mounts = specmod.setting_problems(spec, cell), specmod.missing_mounts(spec, cell)
+        if not spec["setup"] and not spec["preflight"]:
+            dropped, late_mounts = dropped + late_mounts, []
         agent = harness.binary
         if profile:
             print(f"cell {cell['id']:16s} harness={cell['harness']} model={cell.get('model') or 'harness default'}")
@@ -884,6 +887,7 @@ def _doctor_cells(spec, tmp, skipped=None, unchecked=None, failed_sign_ins=None,
                     not_proven.append((state, cell["harness"]))
                 if ident_cmd:
                     _uncheck(unchecked, cell["id"], "task identity", WHY_CONTAINER)
+            probs = probs + dropped
             if probs:
                 print(f"    PROBLEMS: {probs}")
                 ok = False
@@ -1026,6 +1030,7 @@ def _doctor_cells(spec, tmp, skipped=None, unchecked=None, failed_sign_ins=None,
         for w in envcheck.warnings(checks, auth, view) + [envcheck.default_identity_warning(checks)]:
             if w:
                 print(f"    WARNING {w}")
+        probs = probs + dropped
         if probs:
             print(f"    PROBLEMS: {probs}")
             ok = False
@@ -1033,6 +1038,11 @@ def _doctor_cells(spec, tmp, skipped=None, unchecked=None, failed_sign_ins=None,
                 late_sign_ins.append(auth.profile) if unsigned else sign_in_failed(auth.profile)
         if not profile:
             print(f"    runner={rn.name} {rn.describe()}")
+            for line in specmod.mount_lines(spec, cell):
+                print(f"    {line}")
+            if late_mounts:
+                _uncheck(unchecked, cell["id"], "mounts", f"{'; '.join(late_mounts)}. A run first does [[setup]] or "
+                         "[[preflight]], which may make it; without it no worker starts")
         if profile:
             add_group(rn.child_env(ctx["check_env"], ctx["unset_env"]), cell, checks["task_identity"], ctx, False, unsigned)
         else:
@@ -1130,6 +1140,9 @@ def _trial_warnings(spec, plan):
 def cmd_validate(args):
     spec = specmod.load(args.trial)
     plan = specmod.run_plan(spec, _cells(args))
+    dropped = [f"cell {c['id']}: {problem}" for c, _ in plan for problem in specmod.setting_problems(spec, c)]
+    if dropped:
+        raise specmod.SpecError("; ".join(sorted(set(dropped))))
     print(f"trial {spec['trial']['id']} product={spec['trial']['product']} trial_sha256={spec['sha256'][:16]}")
     print(f"prompt {spec['task']['prompt_path']} sha256={spec['task']['prompt_sha256']}")
     print(f"cells={len(spec['cells'])} repetitions={spec['trial']['repetitions']} runs={len(plan)} parallel={spec['trial']['parallel']}")
@@ -1629,6 +1642,10 @@ def _console_open(trial, args):
     info = consolemod.open_console(trial, port=getattr(args, "port", 0), open_browser=not args.no_open)
     where = consolemod.short_trial(consolemod.trial_file(trial))
     print(f"AJX Console: {info['url']}")
+    if info.get("not_opened"):
+        print("Not opened in the browser: this console gave no one-time link (an older ajx may have started it), and "
+              "the link above would show its key to other users of this machine. Open the link above yourself, or start a new "
+              f"console: ajx console stop {where}, then ajx console open {where}")
     started, stops = "Already running in the background", "it stops after 30 idle minutes or with"
     if info.get("started"):
         started = "Started in the background"

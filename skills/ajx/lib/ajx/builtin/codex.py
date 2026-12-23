@@ -49,6 +49,8 @@ class Codex(Harness):
     def execute(self, ctx):
         argv = [launch_binary(ctx, self), "exec", "--json", "--skip-git-repo-check",
                 "--cd", str(ctx["workspace"])] + self._common(ctx)
+        if ctx.get("run_token"):  # Codex can keep variables with TOKEN in their name from the commands it runs
+            argv += ["-c", f'shell_environment_policy.set.AJX_RUN_TOKEN="{ctx["run_token"]}"']
         argv += ctx["cell"].get("permission_args") or ["--dangerously-bypass-approvals-and-sandbox"]
         argv += list(ctx["cell"].get("args") or []) + ["-"]
         proc = self.run(launch_context(ctx), argv, "execute", stdin_data=ctx["prompt_text"], extra_env=self.clean_env(ctx))

@@ -13,6 +13,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -276,6 +277,116 @@ m["task"]["prompt_file"] = "ignored.md"`},
 	{"console-demo", `m.pop("envs")`},
 	{"console-demo", `m["checks"] = {}`},
 	{"console-demo", `m["account"]["teardown"] = "x"`},
+}
+
+// commented is a trial file with a comment in every place an edit could lose.
+const commented = `[trial]
+id = "t"
+product = "p"
+
+[task]
+prompt_file = "task-prompt.md"
+
+# all the checks
+[[verify]]  # head one
+# why cmp, not diff
+name = "one"
+run = "true"  # trail one
+# end one
+
+# intro two
+[[verify]]
+name = "two"
+# in two
+type = "http"
+url = "http://127.0.0.1:1/"
+[verify.headers]
+# in headers
+accept = "text/plain"
+
+[environments.box]
+backend = "container"  # trail box
+image = "sha256:0000000000000000000000000000000000000000000000000000000000000000"
+[environments.box.limits]
+# why so much
+memory_mb = 2048
+cpus = 2
+
+[environments.other]
+# in other
+backend = "local"
+
+[[cells]]
+# ask before removing
+id = "w1"
+harness = "claude-code"
+
+[[cells]]
+id = "w2"
+# in w2
+harness = "claude-code"
+environment = "other"
+agent_configuration = "a"
+
+[agent_configurations.a]
+# in a
+skills = { mode = "none" }
+`
+
+// TestEntriesKeepTheirCommentsLikePython: an edit of one check, worker or
+// environment leaves the comments inside the others.
+func TestEntriesKeepTheirCommentsLikePython(t *testing.T) {
+	trial := copyExample(t, "console-demo")
+	writeFile(t, trial, commented)
+	cases := []struct{ name, edit, gone string }{
+		{"add a check", `m["checks"].append({"name": "three", "type": "file", "path": "x", "where": "host"})`, ""},
+		{"change a check", `m["checks"][0]["run"] = "false"`, ""},
+		{"rename a check and add one", `m["checks"][0]["name"] = "uno"; m["checks"].append({"name": "three", "type": "cmd", "run": "x", "where": "host"})`, ""},
+		{"move a check", `m["checks"].reverse()`, ""},
+		{"remove a check", `m["checks"].pop(0)`, "head one|why cmp, not diff|trail one|end one"},
+		{"add a worker", `m["workers"].append({**m["workers"][0], "id": "w3"})`, ""},
+		{"change a worker", `m["workers"][1]["model"] = "opus"`, ""},
+		{"change a limit", `m["envs"][[e["id"] for e in m["envs"]].index("box")]["limits"]["memory_mb"] = 4096`, ""},
+		{"give a skill", `m["workers"][1].update(skills="folders", skillPaths=["s"])`, ""},
+	}
+	var input []any
+	for _, c := range cases {
+		input = append(input, map[string]any{"trial": trial, "edit": c.edit})
+	}
+	got := python(t, `
+out = []
+for case in data:
+    trial = Path(case["trial"])
+    m = plan_edit.read_model(trial)
+    exec(case["edit"], {"m": m})
+    out.append({"model": m, "text": plan_edit.render(trial, m)[0]})
+print(json.dumps(out))
+`, input)
+	for i, c := range cases {
+		want := got.([]any)[i].(*Dict)
+		m, err := DecodeJSON([]byte(Dumps(want.Get("model"))))
+		if err != nil {
+			t.Fatal(err)
+		}
+		out, err := Render(trial, m, RenderOpts{})
+		if err != nil {
+			t.Fatalf("%s: %v", c.name, err)
+		}
+		sameText(t, c.name, out.Text, want.Get("text").(string))
+		for _, line := range strings.Split(commented, "\n") {
+			_, comment, found := strings.Cut(line, "# ")
+			if !found {
+				continue
+			}
+			wanted := 1
+			if slices.Contains(strings.Split(c.gone, "|"), comment) {
+				wanted = 0
+			}
+			if n := strings.Count(out.Text, "# "+comment+"\n"); n != wanted {
+				t.Errorf("%s: comment %q is there %d times, want %d\n%s", c.name, comment, n, wanted, out.Text)
+			}
+		}
+	}
 }
 
 func TestRenderChangesAndDiffMatchPython(t *testing.T) {

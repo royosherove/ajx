@@ -119,6 +119,17 @@ func clip(text any, limit int) string {
 	return util.Clip(s, limit-1) + "…"
 }
 
+// ends is clip for what an agent said: how it ends counts most, so the cut is
+// in the middle.
+func ends(text any, limit int) string {
+	s := pstr(text)
+	if util.RuneLen(s) <= limit {
+		return s
+	}
+	head := limit / 3
+	return util.Clip(s, head) + " […] " + util.Tail(s, limit-head-5)
+}
+
 // clipOrNil is `_clip(x, n) or None`.
 func clipOrNil(text any, limit int) any {
 	if s := clip(text, limit); s != "" {
@@ -423,7 +434,7 @@ func rawTOML(trial string) M {
 
 func parseTOML(text string) (M, error) {
 	var raw map[string]any
-	if _, err := toml.Decode(text, &raw); err != nil {
+	if _, err := toml.Decode(util.TOMLText(text), &raw); err != nil {
 		return nil, err
 	}
 	return util.MapOr(util.Normalize(raw)), nil

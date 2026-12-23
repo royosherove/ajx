@@ -60,8 +60,10 @@ refused with exit code 2 before a run writes anything; `ajx ci --output` is held
 to the same rule. A run, a report and `ajx ci` also refuse to replace a file that
 AJX did not write, such as another tool's `index.html` or `junit.xml` in a shared
 `reports/` folder: name another folder or file, or move that file away. AJX knows
-its own files by their content, so do not keep notes in them: a new report
-replaces them. `ajx doctor` says this before a start, for the trial's own output
+its own files by their content. A new report replaces its pages; one that you
+changed, such as `asks.md` or `matrix.md` with your notes, is kept beside the new
+one as `asks.earlier.md`, and standard error says so. So is a page of an older AJX
+when the new one differs. `ajx doctor` says this before a start, for the trial's own output
 folder; `ajx ci` checks its `--output` and its result files itself.
 Reusing a directory resumes its saved attempt and does not rerun completed work.
 Keep the complete output directory as a CI artifact even when execution fails;

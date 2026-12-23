@@ -290,6 +290,10 @@ func TestStopsEarlyAndMapsExitCodes(t *testing.T) {
 	if _, err := LoadPolicy(policy); err == nil || !strings.Contains(err.Error(), "min_sucess_rate") {
 		t.Fatalf("typo accepted: %v", err)
 	}
+	os.WriteFile(policy, []byte("[acceptance]\r\nrequired_cells = [\"\"\"\r\na\r\nb\"\"\"]\r\n"), 0o644)
+	if p, err := LoadPolicy(policy); err != nil || strings.Contains(fmt.Sprint(p), "\r") {
+		t.Fatalf("Windows line ends: %q %v", fmt.Sprint(p), err)
+	}
 }
 
 func TestAbortWritesAnInconclusiveResult(t *testing.T) {

@@ -144,7 +144,9 @@ writes `report.html`, `journey.html` and `asks.md` to `<output>/share/<run-id>`
 with the worker's local directories replaced by neutral labels and the
 coordinator's home shown as `~`; links to files outside those three become
 plain text. Review the files first: they still quote the agent's commands,
-outputs and any account identifiers or URLs the task involved.
+outputs and any account identifiers or URLs the task involved. On the console
+page, **Export for a team** does the same. If you changed an exported file, it
+names the file and asks before it replaces it.
 
 ## Turn an ask into a follow-up
 
