@@ -30,7 +30,6 @@ type MatrixOpts struct {
 	CleanedByHand bool // the person says the named attempts are cleaned up: teardown runs no command
 	Synthesize    bool
 	Log           func(string) // nil = print to stdout
-	doctor, piped bool         // see DoctorOutputError
 }
 
 // RunMatrix runs (or resumes) every planned attempt of a trial and renders the
@@ -272,20 +271,17 @@ func inspectMatrix(sp M, o MatrixOpts) (*matrixInspection, error) {
 	}
 	var inputs *spec.InputCheck
 	if !recovery {
-		if o.doctor {
-			inputs = spec.CheckInputsForDoctor(sp)
-			inputs.NoteSaved(sp)
-		} else {
-			inputs = spec.CheckInputs(sp)
-		}
-		if o.piped {
-			inputs.Changed = slices.DeleteFunc(inputs.Changed, func(name string) bool { return util.Contains(inputs.Fresh, name) })
-		}
+		inputs = spec.CheckInputs(sp)
 		if len(inputs.Changed) > 0 {
 			return nil, spec.Errorf("the attempts in this output folder are older than these changes: %s. A check, a command or "+
 				"the worker may depend on them, so the recorded results are not today's, and nothing was run or checked again; use a new "+
-				"output directory, undo the changes, or request only cleanup stages to recover the original attempts",
+				"output directory, undo the changes (put a changed or missing file back, move a new file or a saved output away), or request only cleanup stages to recover the original attempts",
 				spec.InputList(inputs.Changed))
+		}
+		if len(inputs.Doubt) > 0 {
+			return nil, spec.Errorf("it is not known whether the attempts in this output folder are about today's files: an older ajx made them "+
+				"and recorded none, and now this is other: %s. Nothing was run or checked again; use a new output directory, put back what was "+
+				"there when this ajx first ran here, or request only cleanup stages to recover the original attempts", spec.InputList(inputs.Doubt))
 		}
 	}
 	if recovery {
@@ -412,14 +408,9 @@ func TrialRefused(err error) bool {
 	return err != nil && !errors.As(err, &worker)
 }
 
-// DoctorOutputError is OutputError for doctor. Like `ajx status` it notes, in a
-// record that is there already, a file that its own output goes to and that
-// the attempts did not know (`2> logs/doctor.err`), and writes nothing else. piped: the output goes into a pipe, and a file
-// beside the trial, new or with an old answer of doctor, that was written since doctor began is where the pipe
-// leads (`ajx doctor trial.toml | tee logs/doctor.txt`). Once it holds the
-// whole answer, the run knows it as doctor's.
-func DoctorOutputError(sp M, piped bool) error {
-	_, err := inspectMatrix(sp, MatrixOpts{doctor: true, piped: piped})
+// DoctorOutputError is OutputError without CheckStart, which doctor asks by itself.
+func DoctorOutputError(sp M) error {
+	_, err := inspectMatrix(sp, MatrixOpts{})
 	return err
 }
 
@@ -468,7 +459,7 @@ func runMatrixLocked(ctx context.Context, sp M, o MatrixOpts) (M, error) {
 		var mu sync.Mutex
 		changed := ""
 		if recovery {
-			if changed = spec.InputList(InputsSince(sp).Changed); changed != "" {
+			if changed = spec.InputList(InputsSince(sp).Refused()); changed != "" {
 				changed = "these changed since the attempt was made: " + changed
 			}
 		}
@@ -604,7 +595,7 @@ func runMatrixLocked(ctx context.Context, sp M, o MatrixOpts) (M, error) {
 	extracted := slices.ContainsFunc(runs, func(r *Run) bool { return r.extracted })
 	if err := render.MatrixReport(sp, render.MatrixOpts{Synthesize: o.Synthesize && !recovery,
 		KeptOnly: len(o.Stages) > 0 && !extracted, Log: log, Ctx: ctx,
-		ChangedSince: spec.InputList(since.Changed)}); err != nil {
+		ChangedSince: since.Since()}); err != nil {
 		if util.Interrupted(err) || ctx.Err() != nil {
 			return meta, &interruptError{}
 		}
@@ -624,7 +615,7 @@ func recordInputs(sp M, checked *matrixInspection, log func(string)) error {
 		if c.Record == nil {
 			log("This output folder has no record of the files and settings its attempts were made with (an older ajx made it), so " +
 				"ajx cannot tell whether a file, an [env] value, the worker's command, its permissions or its sign-in changed since. " +
-				"From now on it can.")
+				"The commands go on saying so; changes from now on are named.")
 		} else if c.Unrecorded(sp) {
 			log("This output folder has no record of the permissions, the [auth] tables and the product version command its attempts " +
 				"were made with (an older ajx made it), so ajx cannot tell whether one of them changed since. From now on it can.")

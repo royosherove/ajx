@@ -23,8 +23,8 @@ import (
 
 // Output streams; tests may replace them.
 var (
-	Stdout io.Writer = os.Stdout
-	Stderr io.Writer = os.Stderr
+	Stdout io.Writer = util.Stdout
+	Stderr io.Writer = util.Stderr
 )
 
 // SchemaVersion is the version of every --json document and ci-result.json.
@@ -321,11 +321,23 @@ func Main(argv []string) int {
 		return 2
 	}
 	resolveTrialDir(ns)
+	defer keepOutput(ns)
 	code, err := f(ns)
 	if err == nil {
 		return code
 	}
 	return reportError(ns, err)
+}
+
+// keepOutput notes what a command printed into a file before the first run
+// (`ajx validate trial.toml > logs/plan.txt`): the run then knows whose words
+// these are. Later commands are noted when they load the trial, also in a pipe;
+// here a pipe is not enough, because these commands leave nothing in the folder.
+func keepOutput(ns *Namespace) {
+	cmd, trial := ns.Str("cmd"), ns.Str("trial")
+	if isFile(trial) && Stdout == util.Stdout && util.PrintsIntoFile() && (cmd == "validate" || cmd == "doctor" || cmd == "status" || cmd == "run" && ns.Bool("dry_run")) {
+		util.KeepPrinted(filepath.Join(filepath.Dir(spec.Resolve(trial)), console.StateDirName))
+	}
 }
 
 // ExitCode maps an error to the CLI's exit code and stderr line.

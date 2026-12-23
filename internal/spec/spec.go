@@ -549,6 +549,9 @@ func load(path string, o LoadOpts, read func(string) string) (M, error) {
 	}
 	outputDir := Resolve(written)
 	trial["output_dir"] = outputDir
+	if _, err := os.Stat(filepath.Join(outputDir, InputsFile)); err == nil { // a run compares the trial's files: what is printed from now on is noted
+		util.KeepPrinted(filepath.Join(base, consoleState))
+	}
 	wr, ok := trial["workspace_root"].(string)
 	if !ok {
 		return nil, &PyError{"TypeError", fmt.Sprintf("argument should be a str or an os.PathLike object where __fspath__ returns a str, not '%s'", pyTypeName(trial["workspace_root"]))}

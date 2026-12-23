@@ -10,7 +10,7 @@ import tomllib
 import urllib.parse
 from pathlib import Path
 
-from . import erroroutput, known_values, plugins
+from . import erroroutput, known_values, plugins, printed
 from .base import env_refs
 from .util import codex_home, env_name_matches, read_json, sha256_bytes, sha256_file
 
@@ -269,6 +269,8 @@ def _load(path, raw, cleanup_only, readiness, starts, output=None):
     if output:
         written = Path(os.path.abspath(output))
     trial["output_dir"] = os.path.realpath(written)   # resolve() of Python 3.11 breaks on a link that leads to itself
+    if os.path.isfile(os.path.join(trial["output_dir"], "input-files.json")):
+        printed.keep(base / ".ajx-console")   # a run compares the trial's files: what is printed from now on is noted
     trial["workspace_root"] = str(Path(trial["workspace_root"]).expanduser().resolve())
 
     saved_plan = (read_json(Path(trial["output_dir"]) / "matrix-plan.json", {}) or {}) if cleanup_only else {}

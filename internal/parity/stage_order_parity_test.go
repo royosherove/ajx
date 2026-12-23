@@ -1,11 +1,13 @@
 package parity
 
 import (
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 // However the stages of one attempt are named, and in however many commands:
@@ -241,6 +243,53 @@ func TestParityAStopThenTheAdvisedCommand(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// In the folder of an older ajx, what changed since this one first saw it is as
+// little what the attempt had: no checks in a cleanup, no Resume in the console.
+func TestParityAChangedFileInAnOlderFolderGivesNoVerdict(t *testing.T) {
+	makers := []string{"py", "go"}
+	dirs := map[string]string{}
+	for _, which := range makers {
+		dir, trial := orderTrial(t)
+		dirs[which] = dir
+		world := filepath.Join(dir, "ws", "world")
+		text, _ := os.ReadFile(trial)
+		put(t, trial, strings.Replace(string(text), `run = "echo check`, `run = "rm `+world+`/kill && kill -9 $PPID && exit 1; echo check`, 1))
+		put(t, filepath.Join(dir, "expected.csv"), "one\n")
+		runCLI(t, which, dir, "run", trial)
+		inputs, _ := filepath.Glob(filepath.Join(dir, "ajx-reports", "*", "*", "input-files.json"))
+		if len(inputs) != 1 {
+			t.Fatal(inputs)
+		}
+		os.Remove(inputs[0])
+		put(t, filepath.Join(world, "kill"), "")
+		text, _ = os.ReadFile(trial)
+		put(t, trial, strings.Replace(string(text), "[task]", "repetitions = 2\n[task]", 1))
+		runCLI(t, which, dir, "run", trial) // ajx dies in the check of the second attempt
+		if readJSON(inputs[0])["adopted_at"] == nil {
+			t.Fatalf("%s: the record does not say that the attempt is older", which)
+		}
+	}
+	time.Sleep(6 * time.Second) // until then the cut check could have changed it
+	for _, which := range makers {
+		dir := dirs[which]
+		trial := filepath.Join(dir, "trial.toml")
+		put(t, filepath.Join(dir, "expected.csv"), "another\n")
+		for _, reader := range makers {
+			var state struct{ Output map[string]any }
+			err := json.Unmarshal([]byte(runCLI(t, reader, dir, "console", "state", trial).stdout), &state)
+			if output := state.Output; err != nil || output["blocker_kind"] != "changed" || output["resumable"] != false {
+				t.Errorf("%s, read by %s: %v, %v, resumable %v", which, reader, err, output["blocker"], output["resumable"])
+			}
+		}
+		res := runCLI(t, which, dir, "run", trial, "--runs", "s-r2", "--stages", "teardown,render")
+		did, _ := os.ReadFile(filepath.Join(dir, "ws", "world", "did"))
+		if got := strings.Join(strings.Fields(string(did)), " "); got != "preflight setup worker check teardown preflight setup worker teardown" ||
+			!strings.Contains(res.stdout, "cleaned up without its checks, so it gets no verdict: these changed since the attempt was made: expected.csv") {
+			t.Errorf("%s: %s\n%s", which, got, res.stdout+res.stderr)
+		}
 	}
 }
 

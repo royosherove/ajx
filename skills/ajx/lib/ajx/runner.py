@@ -226,7 +226,7 @@ def _record_inputs(c, spec, log):
         if c.record is None:
             log("This output folder has no record of the files and settings its attempts were made with (an older ajx "
                 "made it), so ajx cannot tell whether a file, an [env] value, the worker's command, its permissions or its "
-                "sign-in changed since. From now on it can.")
+                "sign-in changed since. The commands go on saying so; changes from now on are named.")
         elif inputfiles.unrecorded(c, spec):
             log("This output folder has no record of the permissions, the [auth] tables and the product version command its "
                 "attempts were made with (an older ajx made it), so ajx cannot tell whether one of them changed since. "
@@ -2109,6 +2109,7 @@ class Run(held_sign_in.Holder):
                                  **({"attempts_at_once": self.crowd.limit} if self.crowd else {}),  # until the task ends
                                  # tells an ajx that records a runner's container from an older one (older.worker)
                                  "runner_stop": None}
+        self.state["agent_folders"] = inputfiles.agent_folders(self.spec, self.cell)
         self.save()
         problems = specmod.setting_problems(self.spec, self.cell)
         try:
@@ -4082,14 +4083,10 @@ def refuse_start(spec, only_cells=None, only_runs=None, stages=None):
         raise specmod.SpecError("; ".join(sorted(set(found))))
 
 
-def refuse_output(spec, plan=None, doctor=False, piped=False, stages=None):
+def refuse_output(spec, plan=None, stages=None):
     """Raise when `ajx run` would refuse the output folder for what it holds, in the run's own words. It is the
     run's own inspection and writes nothing; doctor and the console ask it for the whole trial before a start.
-    Whether another ajx is at work there is lock_problem's answer. Returns the InputCheck.
-    `doctor`: like `ajx status` it notes, in a record that is there already, a file that its own output goes to and
-    that the attempts did not know (`2> logs/doctor.err`), and writes nothing else. `piped`: that output goes into a pipe, and
-    a file beside the trial, new or with an old answer of doctor, that was written since it began is where the pipe leads
-    (`ajx doctor trial.toml | tee logs/doctor.txt`). Once it holds the whole answer, the run knows it as doctor's."""
+    Whether another ajx is at work there is lock_problem's answer. Returns the InputCheck."""
     out = Path(spec["trial"]["output_dir"])
     found = render.foreign_files(out, spec["task"]["prompt_sha256"])
     if found:
@@ -4126,16 +4123,18 @@ def refuse_output(spec, plan=None, doctor=False, piped=False, stages=None):
             raise specmod.SpecError("this output folder holds attempts made with other settings ("
                                     + "; ".join(changed[:6]) + "); use a new trial output directory so the "
                                     "attempts stay comparable, or request only cleanup stages")
-    inputs = inputfiles.check(spec, doctor)
-    if doctor and inputs.started and inputs.saved:
-        inputfiles.note_own_files(spec, inputs.saved)
-    if piped:
-        inputs.changed = [name for name in inputs.changed if name not in inputs.fresh]
+    inputs = inputfiles.check(spec)
     if inputs.changed:
         raise specmod.SpecError(
             f"the attempts in this output folder are older than these changes: {inputfiles.listing(inputs.changed)}. "
             "A check, a command or the worker may depend on them, so the recorded results are not today's, and nothing "
-            "was run or checked again; use a new output directory, undo the changes, or request only cleanup "
+            "was run or checked again; use a new output directory, undo the changes (put a changed or missing "
+            "file back, move a new file or a saved output away), or request only cleanup stages to recover the original attempts")
+    if inputs.doubt:
+        raise specmod.SpecError(
+            "it is not known whether the attempts in this output folder are about today's files: an older ajx made them "
+            f"and recorded none, and now this is other: {inputfiles.listing(inputs.doubt)}. Nothing was run or checked again; "
+            "use a new output directory, put back what was there when this ajx first ran here, or request only cleanup "
             "stages to recover the original attempts")
     for cell, rep in specmod.run_plan(spec) if plan is None else plan:
         run = Run(spec, cell, rep, None, read_only=True)
@@ -4270,7 +4269,7 @@ def run_matrix(spec, only_cells=None, stages=None, keep_workspace=False, log=pri
                 except Exception as exc:  # noqa: BLE001 - the checks matter more
                     log(f"[{run.run_id}] the pages still show the verdict from before these checks: {exc}")
 
-        changed = inputfiles.listing(inputs_since(spec).changed) if recovery else ""
+        changed = inputfiles.listing(inputs_since(spec).refused()) if recovery else ""
         if changed:
             changed = f"these changed since the attempt was made: {changed}"
         for run in runs:
@@ -4359,7 +4358,7 @@ def run_matrix(spec, only_cells=None, stages=None, keep_workspace=False, log=pri
         # Named stages start what they name: the asks are grouped again only when one of them extracted asks.
         kept_only = bool(stages) and not any(run.extracted for run in runs)
         render.matrix_report(spec, synthesize=synthesize and not recovery, kept_only=kept_only, log=log,
-                             changed_since=inputfiles.listing(since.changed))
+                             changed_since=since.since())
     finally:
         release_lock(lock)
     return meta

@@ -5,6 +5,11 @@ or gone, or a new file in a folder that held files then, means the recorded verd
 files: `ajx run` refuses the folder and the other surfaces say so. Another new file (notes, a saved log), and
 a file that was written while the trial's own commands ran, is only mentioned.
 
+A person saves what ajx prints beside the trial (`| tee logs/run.txt`, `>> NOTES.md`). What ajx printed counts as
+nothing there: a file is compared by what is left of it without that, and one with nothing left counts as not
+there (printed.py). Whatever else is in the file is the person's, and so is every byte of a folder that holds
+starting files only.
+
 Not compared: ajx's own folders (spec._fixture_rule), .git, trial files (the tables of this trial's are
 compared by themselves), and any file outside the two folders.
 
@@ -18,18 +23,21 @@ import re
 import secrets
 import socket
 import stat
+import sys
 import time
 import tomllib
 import unicodedata
+from contextlib import suppress
 from pathlib import Path
 
-from . import spec as specmod
-from .util import now, own_folder, parse_ts, read_json, same_process, seconds_between, write_json
+from . import plugins, printed, spec as specmod
+from .util import child_env, now, own_folder, parse_ts, read_json, same_process, seconds_between, write_json
 
 INPUTS_FILE = "input-files.json"
 # the most files one folder may hold to be compared, and how much of it is read whole: one file, and all together
 MAX_FILES, MAX_WHOLE, MAX_BYTES = 100000, 64 << 20, 1 << 30
 CHANGED_SINCE = "Changed since these runs:"
+NOT_KNOWN = "It is not known whether"   # begins the text for attempts of an older ajx (InputCheck.since)
 CHANGED_SINCE_HELP = ("The results are from before that change, and the worker or a check may depend on it. "
                       "To check today's files and settings, run in a new output directory.")
 _STARTED = time.time()
@@ -40,15 +48,15 @@ class InputCheck:
     """What a comparison of the record with today's files found."""
 
     def __init__(self):
-        self.fresh = []       # of changed: a new file or an old answer of doctor, written since this command began, as by `| tee doctor.txt`
         self.changed = []     # the verdicts are older than these: "expected.csv (changed)"
         self.unsure = []      # "notes.md (new)", or a file the trial's own commands may have written
+        self.doubt = []       # of unsure: attempts of an older ajx are there, and these changed since it was first seen
+        self.older = False    # attempts of an older ajx are there: what changed is not known
         self.unknown = ""     # why (some of) the files cannot be compared
         self.record = None    # the record the attempts were made with
         self.started = False  # the output folder holds attempts
         self.now = {}
         self.ended = {}       # "<folder>/<file>" -> [its mark today, or None when gone; "unsure" or "changed"]
-        self.saved = []       # files this command's own output goes to
 
     def note_end(self, spec):
         """Record what differs now that a run has ended. A file that is put back later must not make the verdicts
@@ -61,6 +69,20 @@ class InputCheck:
                                   "ended_at": self.now["recorded_at"]})
         except (OSError, ValueError, TypeError):
             pass   # without the note, one more file is refused or one fewer named
+
+    def refused(self):
+        """What a new run refuses: what changed since the attempts, and in the folder of an older ajx what changed since
+        this one first saw it."""
+        return self.changed + self.doubt
+
+    def since(self):
+        """The text for the pages and for `ajx report` and `ajx export`: what changed since the attempts, or that
+        this is not known. "" for nothing."""
+        if not self.older or self.changed:
+            return listing(self.changed)
+        return (f"{NOT_KNOWN} these results are about today's files and settings: an older ajx made attempts here and recorded "
+                "none of them." + (f" Other than when this ajx first ran here: {listing(self.doubt)}." if self.doubt else "")
+                + " To be sure, run in a new output directory.")
 
     def unsure_lines(self):
         """The sentences for what ajx cannot tell."""
@@ -79,8 +101,12 @@ class InputCheck:
         keyed = _dict(_dict(self.record).get("settings")).get("key")   # by a cell that is out of the plan today
         settings, key = _settings_record(spec, True, secret or bool(keyed))
         record = {**self.now, "settings": settings}
+        if self.record is None and self.started:
+            record["adopted_at"] = record["recorded_at"]
         if self.record is not None:
-            record.update({name: self.record.get(name) for name in ("files", "opened", "doctor_said", "recorded_at", "preflights", "during", "ended_at")})
+            if self.record.get("adopted_at") is not None:
+                record["adopted_at"] = self.record["adopted_at"]
+            record.update({name: self.record.get(name) for name in ("files", "opened", "saved", "doctor_said", "recorded_at", "preflights", "during", "ended_at")})
             before = _dict(self.record.get("settings"))
             cells = _dict(before.get("cells"))
             if before.get("key") != settings["key"]:
@@ -110,6 +136,7 @@ class InputCheck:
                 name: mark if not _secret_file(name) else _seal(key, name, mark) if key else "keyed"
                 for name, mark in files.items()} for label, files in record["files"].items()}
         write_json(Path(spec["trial"]["output_dir"]) / INPUTS_FILE, record)
+        printed.keep(Path(spec["path"]).resolve().parent / ".ajx-console")
 
 
 def own_record(value):
@@ -576,10 +603,24 @@ def _doctor_said(path, info):
     return bool(_VERDICT.match(rest.rstrip(b"\n").rpartition(b"\n")[2]))
 
 
-def check(spec, doctor=False):
-    """Compare today's files with the record in the trial's output folder. Writes nothing.
-    `doctor`: a file that the attempts knew and that the command's own output goes to is a changed one
-    (`ajx doctor t.toml > expected.csv`), never ajx's."""
+def _only_printed(notes, path, info, mark):
+    """Whether all that is in the file (its mark today: mark) was printed by ajx."""
+    return not mark.startswith("part") and notes.only(path, 0, info.st_size)
+
+
+def _printed_after(notes, path, info, was, mark):
+    """Whether the file is the one of mark was, with nothing but ajx's outputs added."""
+    parts = was.split()
+    if len(parts) < 2 or not parts[1].isdecimal() or mark.startswith("part") or was.endswith(" x") != mark.endswith(" x"):
+        return False
+    return notes.only(path, int(parts[1]), info.st_size) and _grown(was, path)
+
+
+def check(spec):
+    """Compare today's files with the record in the trial's output folder. Writes nothing there."""
+    for stream in (sys.stdout, sys.stderr):   # what is said so far may go into one of the files
+        with suppress(OSError, ValueError, AttributeError):
+            stream.flush()
     out = Path(spec["trial"]["output_dir"])
     c = InputCheck()
     record = _read(out / INPUTS_FILE)
@@ -590,16 +631,13 @@ def check(spec, doctor=False):
     base = os.path.dirname(trial_file)
     own = {os.path.realpath(os.path.join(base, p)) for p in _texts(record.get("ajx_files"))}   # files ajx wrote
     outputs = _saved_outputs()
+    state = os.path.join(base, ".ajx-console")
+    if c.record is not None:
+        printed.keep(state)
 
     def skip_but(folder):
         def skip(real, info):
-            if real in (folder, trial_file) or real in own:
-                return True
-            if not doctor and any(os.path.samestat(o, info) for o in outputs):   # doctor's: see _compare_files
-                own.add(real)
-                c.saved.append(real)
-                return True
-            return False
+            return real in (folder, trial_file) or real in own
         return skip
 
     roots = [("trial", base, None)]
@@ -608,35 +646,158 @@ def check(spec, doctor=False):
         fixture = str(Path(fixture).resolve())
         if not specmod._inside(fixture, base):
             roots.append(("fixture", fixture, base))
-    files, opened, times, began = {}, [], None, now()
+    files, opened, saved, times, began = {}, [], [], None, now()
     said = []   # files that hold an answer of doctor
     for label, root, other in roots:
         files[label], seen = _tree(spec, root, skip_but(other))
+        notes = printed.Printed(state)   # after the files were looked at: what ajx had printed into them by then is noted
         if c.record is not None:
             times = times or _CommandTimes(out, c.record)
-            _compare_files(c, label, root, files[label], seen, base, fixture, own, times, outputs, doctor)
+            _compare_files(c, label, root, files[label], seen, base, fixture, own, times, outputs, notes)
             continue
         for key, (path, info) in sorted(seen.items()):
             if _other_trial(path) and not _only_starting(path, base, fixture):
                 del files[label][key]   # never compared, and its digest could be of an [env] value
-            elif label == "trial" and not (fixture and specmod._inside(path, fixture)) and _doctor_said(path, info):
+                continue
+            if label == "trial" and not (fixture and specmod._inside(path, fixture)) and _doctor_said(path, info):
                 said.append(key)   # the next answer has other words: see _compare_files
-            # Written since this command began, or made for it (`ajx run | tee run.txt`): the output of this very
-            # command, or of the one before it in a pipe.
-            elif label == "trial" and "/" not in key and _since_start(info):
-                opened.append(key)
+            size = info.st_size
+            if _since_start(info):   # this command's output may go there already: what was there before counts
+                size = printed.without_own_output(path, size)
+                if size < info.st_size:
+                    digest, _ = _hash_file(path, size)
+                    files[label][key] = f"{digest} {size}{' x' if info.st_mode & 0o111 else ''}"
+            if _only_starting(os.path.join(root, key), base, fixture):
+                continue
+            if not size and (info.st_size or any(os.path.samestat(o, info) for o in outputs) or _just_made(info)):
+                opened.append(f"{label}/{key}")   # made for this command's output (`| tee logs/run.txt`)
+            elif _only_printed(notes, path, info, files[label][key]):
+                saved.append(f"{label}/{key}")   # an earlier command's output
     if c.record is not None:
         _compare_settings(c, spec)
-    c.now = {"schema_version": 1, "recorded_at": began, "files": files, "opened": opened, "doctor_said": said,
+        _adopted(c)
+    elif c.started:
+        c.older, c.unknown = True, _OLDER_ATTEMPTS
+    if c.started:
+        _compare_agent_folders(c, spec)
+    c.now = {"schema_version": 1, "recorded_at": began, "files": files, "opened": opened, "saved": saved, "doctor_said": said,
              "ajx_files": sorted(_key(os.path.relpath(p, base)) for p in own)}
     return c
 
 
+_OLDER_ATTEMPTS = ("an older ajx made the attempts in this output folder and recorded none of their files, [env] values "
+                   "or worker commands; to be sure, run in a new output folder")
+
+
+def _adopted(c):
+    """The attempts are older than their record, which was made by the first later run. Whether a file is still what
+    they had is not known, and stays so: a change since then may have put back what they had, or not. A run refuses it,
+    with these words."""
+    if not isinstance(c.record.get("adopted_at"), str):
+        return
+    c.older = True
+    c.doubt = [f"{name.removesuffix(')')} since ajx first recorded this folder)" for name in c.changed]
+    c.unsure += c.doubt
+    c.changed, c.ended = [], {}
+    c.unknown = (f"{c.unknown}; " if c.unknown else "") + _OLDER_ATTEMPTS
+
+
+# A skill or a memory file in the person's own agent folder (~/.kiro/skills) belongs to no trial, but the worker may
+# load it. An attempt records one digest per such folder as its worker starts, never a name or a text from it, and a
+# change is named later.
+# (path, the variable that sets the folder in place of the first part of path, only read with config = "user")
+_AGENT_FOLDERS = {
+    "codex": (("~/.agents/skills", "", False), ("~/.codex/skills", "CODEX_HOME", True), ("~/.codex/prompts", "CODEX_HOME", True),
+              ("~/.codex/AGENTS.md", "CODEX_HOME", True)),
+    "claude-code": (("~/.claude/skills", "CLAUDE_CONFIG_DIR", True), ("~/.claude/commands", "CLAUDE_CONFIG_DIR", True),
+                    ("~/.claude/agents", "CLAUDE_CONFIG_DIR", True), ("~/.claude/CLAUDE.md", "CLAUDE_CONFIG_DIR", True)),
+    "kiro-cli": (("~/.kiro/skills", "KIRO_HOME", False), ("~/.kiro/agents", "KIRO_HOME", False),
+                 ("~/.kiro/steering", "KIRO_HOME", False)),
+}
+
+
+def _agent_folder_marks(spec, cell, seen):
+    """The digests of today for one cell: "none" where nothing is, None for a folder with too many files. None for a
+    cell whose worker reads folders that ajx does not know: another agent, a container, a machine behind ssh, another HOME."""
+    if cell.get("agent_configuration", spec["trial"].get("agent_configuration")):
+        return {}   # a profile names its skills, and the run copies them
+    environment = specmod.environment_for(spec, cell)
+    conf = cell.get("runner") or spec.get("runner") or "local"
+    kind = conf.get("type") or "local" if isinstance(conf, dict) else conf
+    folders = _AGENT_FOLDERS.get(cell["harness"])
+    if environment:   # a local one has a home folder of its own
+        return {} if environment.get("backend") == "local" else None
+    if kind not in ("local", "wrapper") or folders is None:
+        return None
+    try:
+        if kind == "wrapper":   # ssh, sudo: on another machine or as another user are other folders
+            made = specmod.runner_for(spec, cell)
+            if isinstance(made, plugins.get("runner", "wrapper")) and (not made.prefix().reach()[2] or made.prefix().sets_home()):
+                return None
+        auth = specmod.auth_for(spec, cell)
+        env = child_env(specmod.worker_env(spec, cell, auth), auth.unset())
+    except (specmod.SpecError, KeyError, ValueError):
+        return None
+    out = {}
+    for path, variable, user in folders:
+        if user and cell.get("config") != "user":
+            continue
+        if env.get(variable):
+            real = os.path.join(env[variable], os.path.basename(path))
+        elif env.get("HOME"):
+            real = os.path.join(env["HOME"], path[2:])
+        else:
+            return None
+        if real not in seen:
+            seen[real] = _folder_mark(spec, real)
+        out[path] = seen[real]
+    return out
+
+
+def agent_folders(spec, cell):
+    """The marks for an attempt whose worker starts now; the runner keeps them in its state.json. None: not looked at."""
+    return _agent_folder_marks(spec, cell, {})
+
+
+def _folder_mark(spec, path):
+    try:
+        info = os.stat(path)
+    except OSError:
+        return "none"
+    path = os.path.realpath(path)
+    if not stat.S_ISDIR(info.st_mode):
+        return hashlib.sha256(_mark(path, info, info.st_size <= MAX_WHOLE).encode()).hexdigest()
+    files = _tree(spec, path, lambda real, info: False)[0]
+    if files is None:
+        return None
+    text = "".join(f"{name}\0{files[name]}\n" for name in sorted(files, key=lambda name: name.encode("utf-8", "surrogatepass")))
+    return hashlib.sha256(text.encode("utf-8", "surrogatepass")).hexdigest() if files else "none"
+
+
+def _compare_agent_folders(c, spec):
+    """Names the folders that hold something else now than when the worker of an attempt started."""
+    named, seen = set(), {}
+    for cell, rep in specmod.run_plan(spec):
+        try:
+            state = _dict(read_json(Path(spec["trial"]["output_dir"]) / "runs" / f"{cell['id']}-r{rep}" / "state.json", {}))
+        except (OSError, ValueError, RecursionError):
+            continue
+        was = _dict(state.get("agent_folders"))
+        now = was and _agent_folder_marks(spec, cell, seen) or {}
+        named |= {folder for folder, mark in was.items() if mark is not None and now.get(folder) not in (None, mark)}
+    c.unsure += [f"your own {folder} (changed)" for folder in sorted(named)]
+
+
 def _since_start(info):
-    return info.st_mtime > _STARTED or not info.st_size and info.st_mtime > _STARTED - 2
+    return info.st_mtime > _STARTED
 
 
-def _compare_files(c, label, root, today, seen, base, fixture, own, times, outputs, doctor):
+def _just_made(info):
+    """An empty file from the moment this command began. `| tee logs/run.txt` makes one."""
+    return not info.st_size and info.st_mtime > _STARTED - 2 and time.time() - info.st_mtime < 60
+
+
+def _compare_files(c, label, root, today, seen, base, fixture, own, times, outputs, notes):
     where = _key(os.path.relpath(root, base))
     was = c.record["files"].get(label)
     if not isinstance(was, dict):
@@ -646,6 +807,10 @@ def _compare_files(c, label, root, today, seen, base, fixture, own, times, outpu
     if today is None:
         c.changed.append(f"{where} (holds more files than ajx can compare)")
         return
+    # Files that held ajx's output only when the attempts were made. They count as not there.
+    opened = _keys_of(c.record.get("opened"), label)
+    # Files with an earlier output of ajx. A check may read that: another output there is named, anything else is a change.
+    saved = _keys_of(c.record.get("saved"), label)
     held = set()   # the folders that held files
     for key in was:
         folder = os.path.dirname(key)
@@ -655,21 +820,13 @@ def _compare_files(c, label, root, today, seen, base, fixture, own, times, outpu
     secret = settings_key(os.path.join(base, "x"), False)
     if not secret or _dict(c.record.get("settings")).get("key") != keyed_digest(secret, "key"):
         secret = ""
-    opened, said = set(_texts(c.record.get("opened"))), set(_texts(c.record.get("doctor_said")))
+    said = set(_texts(c.record.get("doctor_said")))
     during = _dict(c.record.get("during"))
     other = {key.removeprefix(f"{label}/") for key in during if key.startswith(f"{label}/")}
-    known = set()   # a file has more names when links lead to it: known or refused by one is no file of doctor's
     for key in sorted(was.keys() | today.keys() | other):
         then, there = key in was, key in today
         old, mark = str(was.get(key) or ""), today.get(key, "")
         name = os.path.normpath(os.path.join(where, key))
-        if then and there and any(os.path.samestat(o, seen[key][1]) for o in outputs):
-            known.add(seen[key][0])
-        if there and old.startswith("keyed"):
-            if not secret or old == "keyed":
-                c.unsure.append(f"{name} (its key is gone from .ajx-console)")
-                continue
-            mark = _seal(secret, key, mark)
         # What the file was when a run ended: its time moves on, by a copy or a neighbour's change.
         ended = during.get(f"{label}/{key}")
         ended = ended if isinstance(ended, list) and len(ended) == 2 else None
@@ -677,27 +834,48 @@ def _compare_files(c, label, root, today, seen, base, fixture, own, times, outpu
             if ended and ended[0] is not None:
                 c.unsure.append(f"{name} (was there when a run ended)")
             continue
+        path = os.path.join(root, key)
+        real, info = seen.get(key, (path, None))
+        only = _only_starting(path, base, fixture)
+        to_it = there and any(os.path.samestat(o, info) for o in outputs)
+        answer = then and key in said   # it held an answer of doctor when the attempts were made
+        new = not then and not ended   # a command of the attempts did not write it either
+        if there and not only and mark != old:
+            if new or answer or key in opened:
+                if not info.st_size and to_it:
+                    printed.note_empty(real)
+                    continue
+                if not info.st_size and (key in opened or answer and _just_made(info) or notes.empty(real)) or _only_printed(notes, real, info, mark):
+                    continue
+                if new and _just_made(info):   # for `| tee logs/run.txt`, or by the person just now
+                    c.unsure.append(f"{name} (new)")
+                    continue
+            if key in saved and (not info.st_size or _only_printed(notes, real, info, mark)):
+                c.unsure.append(f"{name} (another output of ajx)")
+                continue
+            for before in (old, str(ended[0]) if ended else ""):
+                if _printed_after(notes, real, info, before, mark):
+                    mark = before
+                    if before == old:
+                        c.unsure.append(f"{name} (ajx's output was added)")
+                    break
+        if there and mark != old and old.startswith("keyed"):
+            if not secret or old == "keyed":
+                c.unsure.append(f"{name} (its key is gone from .ajx-console)")
+                continue
+            mark = _seal(secret, key, mark)
         if then and there and mark == old:
             if ended and ended[1] == _LOST_KEY:
                 c.unsure.append(f"{name} (not compared when its key was lost)")
             elif ended and ended[0] != mark:
                 c.unsure.append(f"{name} (was different when a run ended)")
             continue
-        path = os.path.join(root, key)
         starting = bool(fixture) and specmod._inside(path, fixture)
-        only = _only_starting(path, base, fixture)
-        real, info = seen.get(key, (path, None))
         if not there and os.path.realpath(path) in own or there and not only and _other_trial(real):
             continue   # ajx writes there now, or it belongs to another trial
         # Where doctor's answer may lie: beside the trial, not in a starting file, also not behind a link.
         beside = there and not starting and label == "trial" and not (fixture and specmod._inside(real, fixture))
-        answer = then and key in said   # it held one when the attempts were made
-        new = not then and not ended   # a command of the attempts did not write it either
-        to_it = there and any(os.path.samestat(o, info) for o in outputs)
-        if beside and ((new or answer) and _doctor_said(real, info) or answer and doctor and to_it):
-            continue
-        if beside and new and to_it:
-            c.saved.append(real)   # new, and no starting file: only what this command says
+        if beside and (new or answer) and _doctor_said(real, info):
             continue
         at = _changed_at(info) if there else _folder_time(path)
         content = not then or not there or old.removesuffix(" x") != mark.removesuffix(" x")
@@ -710,8 +888,8 @@ def _compare_files(c, label, root, today, seen, base, fixture, own, times, outpu
             end = [_seal(secret, key, mark) if secret else "keyed"]
         as_it_ended = bool(ended) and ended[1] == "unsure" and (
             ended[0] == end[0] or there and str(ended[0]).startswith("keyed") and (not secret or ended[0] == "keyed"))
-        if then and there and key in opened:
-            c.unsure.append(f"{name} (written while a run began)")
+        if not there and (key in opened or key in saved):
+            c.unsure.append(f"{name} ({what})")
         elif then and there and log and _grown(old, real):
             c.unsure.append(f"{name} (longer)")
         elif then and there and _same_ends(old, mark):
@@ -722,13 +900,14 @@ def _compare_files(c, label, root, today, seen, base, fixture, own, times, outpu
         elif then or only or not log and _in_held_folder(key, held):
             c.ended[f"{label}/{key}"] = [*end, "changed"]
             c.changed.append(f"{name} ({what})")
-            if to_it:
-                known.add(real)   # refused under this name: not doctor's under another
-            if beside and (new or answer) and _since_start(info):
-                c.fresh.append(f"{name} ({what})")
         else:
             c.unsure.append(f"{name} ({what})")
-    c.saved = [real for real in c.saved if real not in known]
+
+
+def _keys_of(keys, label):
+    """The names in a list of the record that belong to one of the compared folders."""
+    return {key.removeprefix(f"{label}/") for key in _texts(keys)
+            if key.startswith(f"{label}/") or label == "trial" and "/" not in key}   # written before they held their folder
 
 
 def _texts(value):

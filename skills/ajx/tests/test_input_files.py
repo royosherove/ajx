@@ -3,6 +3,8 @@
 import hashlib
 import json
 import os
+import shlex
+import shutil
 import socket
 import subprocess
 import sys
@@ -18,7 +20,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
 import _guard  # noqa: F401, E402  (no test starts a real agent program)
 import _testenv  # noqa: F401, E402  (own HOME, TMPDIR and sign-in variables)
 import test_rerun_inputs  # noqa: E402  (its trial; importing the class would run its tests twice)
-from ajx import inputfiles, runner, spec as specmod  # noqa: E402
+from ajx import inputfiles, printed, runner, spec as specmod  # noqa: E402
 
 AJX = Path(__file__).resolve().parents[1] / "bin" / "ajx"
 
@@ -334,10 +336,89 @@ class InputFilesTest(unittest.TestCase):
             self.assertEqual(self.since().changed, ["expected.csv (changed)"])
 
     def test_a_saved_output_that_is_written_again_does_not_block_the_folder(self):
-        (self.root / "ci.txt").write_text("ci: validate ok\n")   # `ajx ci ... | tee ci.txt`
-        self.run_matrix(began=time.time() - 1)
-        (self.root / "ci.txt").write_text("another line\n")
-        self.assertEqual((self.since().changed, self.since().unsure), ([], ["ci.txt (written while a run began)"]))
+        """Only what ajx printed is its own: the rest of the file is compared."""
+        (self.root / "logs").mkdir()
+        (self.root / "logs" / "kept.txt").write_text("a check can read this\n")
+        (self.root / "NOTES.md").write_text("notes\n")
+        run = f"{sys.executable} -I {AJX} run {self.trial} --no-synthesis"
+        self.assertEqual(subprocess.run(f"{run} 2>&1 | tee {self.root}/logs/run.txt", shell=True, capture_output=True, timeout=120).returncode, 0)
+        for line in (f"{run} > {self.root}/logs/run.txt", f"{run} >> {self.root}/NOTES.md 2>&1", f"{run} | tee -a {self.root}/NOTES.md"):
+            subprocess.run(line, shell=True, capture_output=True, timeout=120)
+            named = ["NOTES.md (ajx's output was added)"] if "NOTES" in line else []
+            self.assertEqual((self.since().changed, self.since().unsure), ([], named), line)
+        error = self.root / "logs" / "err.txt"
+        subprocess.run(f"{sys.executable} -I {AJX} status {self.trial} 2> {error}", shell=True, capture_output=True, timeout=120)
+        os.utime(error, (1, 1))
+        self.assertEqual((error.read_text(), self.since().changed), ("", []))
+        error.write_text("mine\n")
+        self.assertEqual(self.since().changed, ["logs/err.txt (new)"])
+        error.unlink()
+        for name in ("logs/run.txt", "NOTES.md"):
+            saved = (self.root / name).read_text()
+            self.assertGreater(len(saved), 100)
+            for words in (saved + "mine\n", "mine\n" + saved, saved[:-20] + "\u00e9" + saved[-19:]):
+                (self.root / name).write_text(words)
+                self.assertEqual(self.since().changed, [f"{name} (changed)"])
+            (self.root / name).write_text(saved)
+        (self.root / ".ajx-console" / "printed.log").unlink()   # `git clean`: nothing tells whose the words are
+        self.assertEqual(self.since().changed, ["NOTES.md (changed)", "logs/run.txt (changed)"])
+        (self.root / "NOTES.md").write_text("notes\n")
+        (self.root / "logs" / "run.txt").unlink()
+        self.assertEqual((self.since().changed, self.since().unsure), ([], ["logs/run.txt (gone)"]))
+
+    def test_an_empty_file_of_a_person_stays_compared(self):
+        """`| tee` makes an empty file too: only ajx's own lines in it, or its end, are excused."""
+        empty = self.root / "errors.txt"
+        empty.touch()
+        (self.root / "cases").mkdir()
+        (self.root / "cases" / ".gitkeep").touch()
+        self.run_matrix()
+        self.assertEqual((self.since().changed, self.since().unsure), ([], []))
+        empty.write_text("bad row\n")
+        (self.root / "cases" / "new.json").write_text("{}")
+        self.assertEqual(self.since().changed, ["cases/new.json (new)", "errors.txt (changed)"])
+
+    def test_an_output_saved_before_the_first_run_is_known(self):
+        log = self.root / "logs" / "s.txt"
+        log.parent.mkdir()
+        for args in ("status", "validate"):
+            subprocess.run(f"{sys.executable} -I {AJX} {args} {self.trial} > {log}", shell=True, check=True, timeout=120)
+            os.utime(log, (1, 1))
+            if args == "status":
+                self.run_matrix(began=time.time())
+        self.assertEqual((self.since().changed, self.since().unsure), ([], ["logs/s.txt (another output of ajx)"]))
+
+    def test_a_check_can_read_a_saved_output(self):
+        """An output that was there before the attempts: another one is named, a person's words are a change."""
+        self.run_matrix()
+        base = self.root / "base.txt"
+        subprocess.run(f"{sys.executable} -I {AJX} status {self.trial} > {base}", shell=True, check=True, timeout=120)
+        saved = base.read_text()
+        shutil.rmtree(self.out)
+        os.utime(base, (1, 1))
+        self.run_matrix(began=time.time())
+        self.assertEqual((self.since().changed, self.since().unsure), ([], []))
+        subprocess.run(f"{sys.executable} -I {AJX} validate {self.trial} > {base}", shell=True, check=True, timeout=120)
+        self.assertEqual((self.since().changed, self.since().unsure), ([], ["base.txt (another output of ajx)"]))
+        base.write_text(saved + "mine\n")
+        self.assertEqual(self.since().changed, ["base.txt (changed)"])
+        base.unlink()
+        self.assertEqual((self.since().changed, self.since().unsure), ([], ["base.txt (gone)"]))
+
+    def test_only_lines_that_ajx_printed_are_its_own(self):
+        file = self.root / "log.txt"
+        notes = printed.Printed(self.root)
+        code = ("import sys; sys.path.insert(0, sys.argv[1]); from ajx import printed; printed.watch(); printed.keep(sys.argv[2])\n"
+                "print('first line one'); sys.stdout.flush(); print('two', file=sys.stderr); print('}'); sys.stdout.flush()")
+        for redirect in ("2>&1", "2>/dev/null"):
+            subprocess.run(f"{sys.executable} -I -c {shlex.quote(code)} {AJX.parents[1] / 'lib'} {self.root} >> {file} {redirect}", shell=True, check=True)
+        text = file.read_text()
+        self.assertEqual(text, "first line one\ntwo\n}\nfirst line one\n}\n")
+        for end, known in ((len(text), True), (len(text) - 1, True), (len(text) - 4, False), (0, False)):
+            self.assertEqual(notes.only(file, 0, end), known, end)
+        for words in ("mine\n", "\n", "}\n"):
+            file.write_text(words)
+            self.assertFalse(notes.only(file, 0, len(words)), words)
 
     def test_what_doctor_ran_does_not_block_the_folder(self):
         (self.root / "fixture" / "build.txt").write_text("0")
@@ -378,16 +459,82 @@ class InputFilesTest(unittest.TestCase):
             path.write_text(text)
             self.assertEqual(self.since().changed, [])
 
-    def test_a_folder_of_an_older_ajx_is_said_once_and_compared_from_then_on(self):
+    def test_what_an_older_ajx_did_not_record_stays_not_known(self):
         self.run_matrix()
+        expected = self.root / "expected.csv"
+        text = expected.read_text()
         (self.out / inputfiles.INPUTS_FILE).unlink()
+        expected.write_text("corrected\n")   # after the attempts, before the first run of this ajx
+        self.assertIn("an older ajx made the attempts", self.since().unknown)
         said = []
         for _ in range(2):
-            spec = specmod.load(self.trial)
-            runner.run_matrix(spec, stages=None, log=said.append, synthesize=False)
+            runner.run_matrix(specmod.load(self.trial), stages=None, log=said.append, synthesize=False)
+            self.assertIn("an older ajx made the attempts", self.since().unknown)
         self.assertEqual(len([line for line in said if "cannot tell whether a file, an [env]" in line]), 1)
-        (self.root / "expected.csv").write_text("NEVER\n")
-        self.assertEqual(self.since().changed, ["expected.csv (changed)"])
+        self.assertEqual((self.since().changed, self.since().unsure), ([], []))
+        expected.write_text(text)   # as the attempts had it: ajx cannot know that, and does not call it changed
+        for _ in range(2):
+            self.assertEqual((self.since().changed, self.since().unsure),
+                             ([], ["expected.csv (changed since ajx first recorded this folder)"]))
+            with self.assertRaisesRegex(specmod.SpecError, "it is not known whether the attempts"):
+                self.run_matrix()
+        said = self.cli("report", str(self.trial), "--no-synthesis").stderr
+        self.assertIn("It is not known whether these results", said)
+        self.assertNotIn("CHANGED SINCE", said)
+        for page in ("index.html", "matrix.md"):
+            text = (self.out / page).read_text()
+            self.assertIn("It is not known whether these results", text)
+            self.assertNotIn("Changed since these runs", text)
+        expected.write_text("corrected\n")
+        self.run_matrix()
+
+    def test_a_skill_in_the_persons_own_folder_is_named_when_it_changes(self):
+        home = self.root.parent / "own-home"
+        skill = home / ".kiro" / "skills" / "private-name" / "SKILL.md"
+        skill.parent.mkdir(parents=True)
+        skill.write_text("one\n")
+        def marks(**cell):
+            loaded = specmod.load(self.trial)
+            return inputfiles._agent_folder_marks(loaded, {"id": "a", "harness": "kiro-cli", "config": "clean", **cell}, {})
+
+        with mock.patch.dict(os.environ, {"HOME": str(home)}):
+            self.edit("timeout_seconds = 60", "timeout_seconds = 60\nrepetitions = 2")
+            with mock.patch.object(inputfiles, "_AGENT_FOLDERS", {"console-demo": inputfiles._AGENT_FOLDERS["kiro-cli"]}):
+                self.run_matrix(only_runs=["demo-r1"])
+                self.assertEqual(self.since().unsure, [])
+                skill.write_text("two\n")
+                self.assertEqual((self.since().changed, self.since().unsure), ([], ["your own ~/.kiro/skills (changed)"]))
+                self.run_matrix()   # the second attempt has the other skill
+                skill.write_text("one\n")
+                self.assertEqual(self.since().unsure, ["your own ~/.kiro/skills (changed)"])
+                states = [path.read_text() for path in self.out.glob("runs/*/state.json")]
+                self.assertNotIn("private-name", "".join(states))
+                self.assertEqual(len({str(json.loads(state)["agent_folders"]) for state in states}), 2)
+            self.assertEqual({k: v == "none" for k, v in marks().items()},
+                             {"~/.kiro/skills": False, "~/.kiro/agents": True, "~/.kiro/steering": True})
+            self.assertEqual(marks(agent_configuration="x"), {})
+            self.assertEqual(marks(runner={"type": "wrapper"}), marks())
+            self.assertEqual(marks(runner={"type": "wrapper", "prefix": ["nice", "-n", "5"]}), marks())
+            self.assertEqual(marks(runner={"type": "wrapper", "prefix": ["sh", "-c", 'cd "$HOME/x" && exec "$@"', "sh"]}), marks())
+            for cell in ({"runner": {"type": "docker"}}, {"harness": "another"}, {"runner": {"type": "wrapper", "prefix": ["ssh", "host"]}},
+                         {"runner": {"type": "wrapper", "prefix": ["sudo", "-u", "other"]}},
+                         {"runner": {"type": "wrapper", "prefix": ["env", "KIRO_HOME=/x"]}},
+                         {"runner": {"type": "wrapper", "prefix": ["env", "-u", "HOME"]}},
+                         {"runner": {"type": "wrapper", "prefix": ["env", "-uHOME"]}},
+                         {"runner": {"type": "wrapper", "prefix": ["env", "-SKIRO_HOME=/x"]}},
+                         {"runner": {"type": "wrapper", "prefix": ["sh", "-c", 'HOME=/x exec "$@"', "sh"]}}):
+                self.assertIsNone(marks(**cell))
+            other = self.root.parent / "codex-home"
+            (other / "skills" / "s").mkdir(parents=True)
+            (other / "skills" / "s" / "SKILL.md").write_text("x")
+            found = marks(harness="codex", config="user", env={"CODEX_HOME": str(other)})
+            self.assertEqual([k for k, v in found.items() if v != "none"], ["~/.codex/skills"])
+            with mock.patch.dict(os.environ, {"KIRO_HOME": str(self.root.parent / "elsewhere")}):
+                self.assertEqual(marks()["~/.kiro/skills"], "none")
+                self.edit("[trial]", '[auth.u]\ntype = "env"\nunset = ["KIRO_*"]\n\n[trial]')
+                self.assertNotEqual(marks(auth="u")["~/.kiro/skills"], "none")
+        with mock.patch.dict(os.environ, {"HOME": ""}):
+            self.assertIsNone(marks())
 
     def test_a_folder_too_big_to_compare_is_said(self):
         with mock.patch.object(inputfiles, "MAX_FILES", 2):

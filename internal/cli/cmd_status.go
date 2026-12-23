@@ -92,12 +92,13 @@ func inputsSince(out string, sp util.M) *spec.InputCheck {
 	if sp = trialOf(out, sp); sp == nil {
 		return nil
 	}
-	c := runner.InputsSince(sp)
-	c.NoteSaved(sp)
-	return c
+	return runner.InputsSince(sp)
 }
 
 func changedLine(changed string) string {
+	if strings.HasPrefix(changed, spec.NotKnown) {
+		return changed
+	}
 	return "CHANGED SINCE THESE RUNS: " + changed + "\n" + reportui.ChangedSinceHelp
 }
 
@@ -244,7 +245,7 @@ const goesOn = ". Run `ajx run <trial> --runs %s`: it goes on where it stopped, 
 
 // onlyCleansUp corrects such lines once the trial changed: a run refuses to go on then.
 func onlyCleansUp(line, dir string, c *spec.InputCheck) string {
-	if c == nil || len(c.Changed) == 0 {
+	if c == nil || len(c.Refused()) == 0 {
 		return line
 	}
 	plain := "`ajx run <trial> --runs " + filepath.Base(dir)
@@ -487,7 +488,7 @@ func repair(left *runner.Abandoned, path, out, runID string, sp util.M) string {
 		return err.Error() + ". " + left.Repair(nil, abs(path), abs(out), runID, own, false)
 	}
 	util.MapOr(full["trial"])["output_dir"] = abs(out)
-	err = runner.DoctorOutputError(full, false)
+	err = runner.DoctorOutputError(full)
 	return left.Repair(sp, abs(path), abs(out), runID, own, runner.TrialRefused(err))
 }
 
@@ -693,8 +694,8 @@ func statusDoc(path string, tail *int) (int, util.M, error) {
 	}
 	// null: this folder has no record to compare with, or its trial file is gone
 	doc["changed_since"], doc["unsure_since"] = nil, nil
-	if c := since; c != nil && (c.Record != nil || len(c.Changed) > 0) {
-		doc["changed_since"], doc["unsure_since"] = strs(c.Changed), strs(c.UnsureLines())
+	if c := since; c != nil && (c.Record != nil || c.Older || len(c.Changed) > 0) {
+		doc["changed_since"], doc["unsure_since"] = changedList(c), strs(c.UnsureLines())
 		if versions := runner.ProductVersions(trialOf(out, sp)); len(versions) > 0 {
 			doc["product_versions"] = strs(versions)
 		}

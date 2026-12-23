@@ -78,6 +78,36 @@ func compareCondition(key string) any {
 	return cut(compare.Label(key), resultsIDMax)
 }
 
+// The files the attempts of a side were made with: conditions of the output folder, not of a run.
+const (
+	compareCheckFiles    = "files a check can read"
+	compareStartingFiles = "starting files"
+	compareFilesMax      = 5
+	// What a runner has beside its image: its arguments, for example.
+	compareRunnerSettings = "runner settings"
+)
+
+// outputFolderOf is the output folder of a side: <output>/runs/<run_id>. A
+// run folder that was copied out of it has none, and so no record of its files.
+func outputFolderOf(runs []compareRun) string {
+	if dir := filepath.Dir(realDir(runs[0].Dir)); filepath.Base(dir) == "runs" {
+		return filepath.Dir(dir)
+	}
+	return ""
+}
+
+func compareFiles(files []string) []any {
+	out := []any{}
+	for i, file := range files {
+		if i == compareFilesMax {
+			out = append(out, fmt.Sprintf("%d more", len(files)-i))
+			break
+		}
+		out = append(out, cut(file, resultsTitleMax))
+	}
+	return out
+}
+
 // realDir is a folder's path with links resolved, so one folder has one name.
 func realDir(dir string) string {
 	if abs, err := filepath.Abs(dir); err == nil {
@@ -147,6 +177,7 @@ func compareDoc(beforePath, afterPath string) (int, util.M, error) {
 	}
 
 	doc := util.M{"schema_version": SchemaVersion, "command": "compare"}
+	unsure := []string{} // recorded, and what is recorded cannot be compared
 	warnings, reasons, verified := []any{}, []string{}, util.M{}
 	asks := map[string][]compare.Ask{}
 	plain := map[string][]compare.Run{}
@@ -207,7 +238,7 @@ func compareDoc(beforePath, afterPath string) (int, util.M, error) {
 		verified[name] = util.M{"attempts": len(sides[name]), "recorded": recorded, "succeeded": succeeded}
 	}
 
-	differ, unchecked := compare.Conditions(plain["before"], plain["after"])
+	differ, unchecked, same := compare.Conditions(plain["before"], plain["after"])
 	differences := []any{}
 	for _, d := range differ {
 		clean := func(values []string, mark bool) []any {
@@ -224,7 +255,62 @@ func compareDoc(beforePath, afterPath string) (int, util.M, error) {
 		alike := util.Compact(clean(d.Before, false)) == util.Compact(clean(d.After, false))
 		differences = append(differences, util.M{"what": d.What, "before": clean(d.Before, alike), "after": clean(d.After, alike)})
 	}
-	doc["fair"], doc["differences"], doc["not_checked"] = len(differ) == 0, differences, strs(unchecked)
+	if len(sides["before"]) > 0 && len(sides["after"]) > 0 {
+		before, after := outputFolderOf(sides["before"]), outputFolderOf(sides["after"])
+		attempts := func(runs []compareRun) (ids []string) {
+			for _, r := range runs {
+				ids = append(ids, filepath.Base(realDir(r.Dir)))
+			}
+			return ids
+		}
+		settings := spec.CompareSettings(spec.SettingsSide{Out: before, Attempts: attempts(sides["before"])},
+			spec.SettingsSide{Out: after, Attempts: attempts(sides["after"])})
+		differs := map[string]bool{}
+		for _, d := range differ {
+			differs[d.What] = true
+		}
+		rest, known, other := compare.RunnerRest(plain["before"], plain["after"])
+		switch {
+		case !known:
+			unchecked = append(unchecked, compareRunnerSettings)
+		case len(rest) > 0:
+			names := strings.Join(rest, ", ")
+			differences = append(differences, util.M{"what": compareRunnerSettings, "before": []any{cut(names+" as recorded", resultsTitleMax)}, "after": []any{"another"}})
+		case other:
+			same = append(same, compareRunnerSettings)
+		}
+		all := append(slices.Clone(plain["before"]), plain["after"]...)
+		if !differs[compare.Mounts] && !slices.Contains(unchecked, compare.Mounts) && slices.ContainsFunc(all, func(r compare.Run) bool { return r.MountsOpen }) {
+			unchecked = append(unchecked, compare.Mounts)
+		}
+		// Without a name at all it is one more condition that was not recorded.
+		if slices.Contains(unchecked, compare.Image) && !slices.ContainsFunc(all, func(r compare.Run) bool { return r.Image == "" }) {
+			unsure = append(unsure, compare.Image)
+			warnings = append(warnings, "ajx cannot tell whether the image was the same: for some attempt only its name is recorded, and a name can be given to another image. Name it by its sha256 id to be sure.")
+		}
+		for _, what := range settings.Differ {
+			differences = append(differences, util.M{"what": what, "before": []any{"as recorded"}, "after": []any{"another"}})
+		}
+		unchecked = append(unchecked, settings.Unknown...)
+		checked, starting := spec.CompareInputs(before, after)
+		for _, d := range []struct {
+			what string
+			spec.InputDiff
+		}{{compareCheckFiles, checked}, {compareStartingFiles, starting}} {
+			switch {
+			case len(d.Before) > 0:
+				differences = append(differences, util.M{"what": d.what, "before": compareFiles(d.Before), "after": compareFiles(d.After)})
+			case !d.Known || len(d.Unsure) > 0:
+				unchecked = append(unchecked, d.what)
+			}
+			if len(d.Unsure) > 0 {
+				unsure = append(unsure, d.what)
+				warnings = append(warnings, "ajx cannot tell whether these "+d.what+" were the same: "+spec.InputList(d.Unsure)+".")
+			}
+		}
+	}
+	doc["fair"], doc["differences"], doc["not_checked"] = len(differences) == 0, differences, strs(unchecked)
+	doc["not_compared"] = strs(compare.NotCompared)
 
 	code := 0
 	group := util.M{"compared": len(reasons) == 0, "counts": nil, "gone": []any{}, "still_there": []any{}, "may_be_same": []any{}, "new": []any{}}
@@ -304,6 +390,7 @@ func compareDoc(beforePath, afterPath string) (int, util.M, error) {
 		"Gone means the ask was not reported again, not that it was fixed: this command sees asks, not causes.",
 		"Asks are matched by rule on the words of their title and requested behavior; no model is called. An ask written again in all new words shows as one gone and one new.")
 	doc["ok"], doc["exit_code"] = code == 0, code
+	doc["_unsure"], doc["_same"] = strs(unsure), strs(same) // for the text only
 	return code, doc, nil
 }
 
@@ -326,6 +413,10 @@ func cmdCompare(ns *Namespace) (int, error) {
 	if err != nil {
 		return code, err
 	}
+	unsure := util.Strings(doc["_unsure"])
+	equal := util.Strings(doc["_same"])
+	delete(doc, "_unsure")
+	delete(doc, "_same")
 	if ns.Bool("json") {
 		emitJSON(doc)
 		return code, nil
@@ -387,19 +478,29 @@ func cmdCompare(ns *Namespace) (int, error) {
 		settled[what] = true
 	}
 	var same, conditions []string
-	for _, what := range compare.ConditionNames() {
-		if !settled[what] {
+	differs := func(what string) bool {
+		return settled[what] && (util.Contains(unsure, what) || !util.Contains(unchecked, what))
+	}
+	for _, what := range append(equal, compareCheckFiles, compareStartingFiles, spec.EnvValues, spec.WorkerCommand, spec.ShellStart,
+		spec.OwnFolders, spec.OtherInputs) {
+		// A check whose file is another one is not the same check, and settings with another skill are not the same settings.
+		if !settled[what] && !(what == "checks" && differs(compareCheckFiles)) &&
+			!(what == "agent settings" && (differs(compare.SkillsAndProfile) || differs(spec.OwnFolders))) {
 			same = append(same, what)
 		}
 	}
 	if len(same) > 0 {
 		conditions = append(conditions, "Same on both sides: "+strings.Join(same, ", ")+".")
 	}
-	if len(unchecked) > 0 {
-		conditions = append(conditions, "Not recorded, so not checked: "+strings.Join(unchecked, ", ")+".")
+	if lacking := slices.DeleteFunc(slices.Clone(unchecked), func(what string) bool { return util.Contains(unsure, what) }); len(lacking) > 0 {
+		conditions = append(conditions, "Not recorded, so not checked: "+strings.Join(lacking, ", ")+".")
+	}
+	if maybe := slices.DeleteFunc(unsure, func(what string) bool { return !util.Contains(unchecked, what) }); len(maybe) > 0 {
+		conditions = append(conditions, "Not known, see below: "+strings.Join(maybe, ", ")+".")
 	}
 	if len(conditions) > 0 && util.Int(util.Get(doc, "before", "attempts"), 0) > 0 && util.Int(util.Get(doc, "after", "attempts"), 0) > 0 {
 		outln(strings.Join(conditions, " "))
+		outln("Never compared: " + strings.Join(compare.NotCompared, ", ") + ".")
 	}
 	for _, w := range util.Strings(doc["warnings"]) {
 		outln("! " + w)
