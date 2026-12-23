@@ -800,14 +800,15 @@ leaves the plan and comes back is still compared with them.
 in a scratch copy of the starting files, and refuse the folder when the product has another version than
 the recorded attempts had. When they cannot tell, they say so in one line and go on: the command fails or is gone,
 it prints something new each time, it prints something else in an attempt than outside one (it reads what a
-`[[setup]]` makes), the trial itself changes it (attempts of the folder met more than one version), an attempt was cut
+`[[setup]]` makes), the trial itself changes it (attempts of the folder met more than one version), an attempt was cut or failed
 before it was asked again, the cell runs in a container, or an older ajx made the attempts. If your command prints more than the
 version (a date), take it out of the trial file and run again. `status` and `results` do not run it; they
 print the recorded version.
 
 The same three compare the image of `[runner] type = "docker"`: each attempt keeps the id of the image its worker ran in
 (`runner.image.json` in its run folder), and a tag that leads to another image today is refused. When docker cannot be
-asked, the attempts have no recorded id, or attempts of the folder ran in both images (the trial builds them), ajx says so in one line and goes on. An image behind a `wrapper`
+asked, the attempts have no recorded id, or attempts of the folder ran in both images (the trial builds them), or an attempt was cut
+or failed after its setup began, ajx says so in one line and goes on. An image behind a `wrapper`
 prefix (`docker exec`) is not seen.
 
 Undo the change and the folder is usable again. `status`, `results`, `report`,

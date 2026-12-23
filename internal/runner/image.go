@@ -79,10 +79,11 @@ func refuseImage(ctx context.Context, sp M, log func(string)) error {
 		unsure[why] = append(unsure[why], id)
 	}
 	recorded := recordedImages(sp)
-	met := map[string]bool{}
+	cells := map[string]bool{} // with the docker runner
 	for _, r := range recorded {
-		met[r.wasID] = true
+		cells[util.Str(r.cell["id"])] = true
 	}
+	met, cut := metImages(util.S(util.Get(sp, "trial", "output_dir")), cells)
 	for _, r := range recorded {
 		if r.wasID == "" {
 			doubt("its id was not recorded (an older ajx, or docker did not name it)", r.runID)
@@ -104,7 +105,10 @@ func refuseImage(ctx context.Context, sp M, log func(string)) error {
 		}
 		if today.id == "" {
 			doubt("docker does not name it now: "+strings.Join(strings.Fields(today.why), " "), r.runID)
-		} else if today.id != r.wasID && met[today.id] {
+		} else if today.id != r.wasID && cut {
+			doubt(image+" was "+util.Clip(r.wasID, 19)+" then and is "+util.Clip(today.id, 19)+" now, and an attempt in this folder that was cut or "+
+				"failed after its setup began may be why", r.runID)
+		} else if today.id != r.wasID && met[image+"\x00"+today.id] {
 			doubt(image+" was "+util.Clip(r.wasID, 19)+" then and is "+util.Clip(today.id, 19)+" now, and attempts in this folder ran in both: "+
 				"the trial itself may build them", r.runID)
 		} else if today.id != r.wasID {
@@ -119,4 +123,21 @@ func refuseImage(ctx context.Context, sp M, log func(string)) error {
 		log("ajx cannot tell whether the image is still the one in which " + spec.InputList(unsure[why]) + " ran: " + why + ". " + reuse)
 	}
 	return nil
+}
+
+// metImages are the images, as "name\x00id", in which workers of the folder ran,
+// also of attempts that are out of the plan. cut: an attempt was cut or failed
+// after its setup began and before its worker's image was known.
+func metImages(out string, docker map[string]bool) (met map[string]bool, cut bool) {
+	met = map[string]bool{}
+	for _, a := range spec.AllAttempts(out) {
+		record := util.ReadMap(filepath.Join(a.Dir, builtin.ImageRecord))
+		if id := util.S(record["id"]); id != "" {
+			met[util.S(record["image"])+"\x00"+id] = true
+		} else if util.Truthy(a.State["setup_started"]) {
+			prepared := util.MapOr(util.MapOr(a.State["stages"])["prepare"])["status"] == "done"
+			cut = cut || docker[a.Cell] || !prepared
+		}
+	}
+	return met, cut
 }

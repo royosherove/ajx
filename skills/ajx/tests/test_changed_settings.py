@@ -144,8 +144,8 @@ class ChangedSettingsTest(unittest.TestCase):
         record = json.loads(env.read_text())
         self.assertEqual(record["product_version_after"], "tool 1.0")
         for change, words in (({"after": "tool 2.0"}, "attempts in this folder met both"),
-                              ({"after": "tool 1.5"}, "a worker in this folder may have changed it"),
-                              ({"after": None}, "a worker in this folder may have changed it"),   # cut before it was asked
+                              ({"after": "tool 1.5"}, "an attempt in this folder that was cut"),
+                              ({"after": None}, "an attempt in this folder that was cut"),   # cut before it was asked
                               ({"outside": "tool 0.9"}, "the command prints something else outside an attempt"),
                               ({"outside": None}, "it was 'tool 1.0' then, product_version_cmd prints 'tool 2.0' now"),
                               ({"outside": None, "after": "tool 2.0"}, "it was 'tool 1.0' then"),   # an older ajx's cleanup
@@ -167,6 +167,23 @@ class ChangedSettingsTest(unittest.TestCase):
         self.run_matrix()
         self.assertIn("attempts in this folder met both", self.said()[0])
         version.write_text("3.0\n")
+        self.refused("another version of the product")
+        version.write_text("2.0\n")
+        whole = self.trial.read_text()
+        self.trial.write_text(whole[:whole.rindex("[[cells]]")])   # the cell that met it is out of the plan
+        self.assertIn("attempts in this folder met both", self.said()[0])
+        self.trial.write_text(whole)
+        other = self.out / "runs" / "b-r1"   # cut in its setup
+        for path in other.iterdir():
+            if path.is_file() and path.name != "state.json":
+                path.unlink()
+        state = json.loads((other / "state.json").read_text())
+        state["stages"] = {"prepare": {"status": "error", "at": inputfiles.now()}}
+        state.pop("execute"), state.pop("paths")
+        (other / "state.json").write_text(json.dumps(state))
+        self.assertIn("an attempt in this folder that was cut", self.said(only_cells=["demo"])[0])
+        state["setup_started"] = False   # it failed before anything could install a product
+        (other / "state.json").write_text(json.dumps(state))
         self.refused("another version of the product")
         self.trial.write_text(one)
         # a command that reads what the setup makes: a rerun with nothing changed goes on, and says it

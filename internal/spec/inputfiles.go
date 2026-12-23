@@ -326,21 +326,24 @@ type Attempt struct {
 // Attempts are those that keep something of what they were made with. One whose
 // start failed or was cut (a preflight, the setup) has no worker's result.
 func Attempts(out string) []Attempt {
+	return slices.DeleteFunc(AllAttempts(out), func(a Attempt) bool {
+		stages := util.MapOr(a.State["stages"])
+		_, executed := stages["execute"]
+		return !executed && util.Contains([]string{"error", "interrupted", "running"}, util.S(util.MapOr(stages["prepare"])["status"]))
+	})
+}
+
+// AllAttempts are those and the ones whose start failed or was cut.
+func AllAttempts(out string) []Attempt {
 	var found []Attempt
 	paths, _ := filepath.Glob(filepath.Join(out, "runs", "*", "state.json"))
 	for _, path := range paths {
 		dir := filepath.Dir(path)
-		state := util.ReadMap(path) // damaged: it counts
-		stages := util.MapOr(state["stages"])
-		prepare := util.S(util.MapOr(stages["prepare"])["status"])
-		if _, executed := stages["execute"]; !executed && util.Contains([]string{"error", "interrupted", "running"}, prepare) {
-			continue
-		}
 		cell := ""
 		if i := strings.LastIndex(filepath.Base(dir), "-r"); i >= 0 {
 			cell = filepath.Base(dir)[:i]
 		}
-		found = append(found, Attempt{cell, dir, state})
+		found = append(found, Attempt{cell, dir, util.ReadMap(path)}) // a damaged state counts
 	}
 	return found
 }

@@ -91,13 +91,7 @@ func refuseVersion(ctx context.Context, sp M, log func(string)) error {
 		}
 		unsure[why] = append(unsure[why], id)
 	}
-	met, cut := map[string]bool{}, false // cut: what that worker left on the machine is not known
-	for _, attempts := range recorded {
-		for _, was := range attempts {
-			met[was.Before], met[was.After], met[was.Outside] = true, true, true
-			cut = cut || was.After == ""
-		}
-	}
+	met, cut := metVersions(util.S(util.Get(sp, "trial", "output_dir")))
 	for _, cell := range util.Maps(sp["cells"]) {
 		attempts := recorded[util.Str(cell["id"])]
 		for _, id := range slices.Sorted(maps.Keys(attempts)) {
@@ -123,7 +117,7 @@ func refuseVersion(ctx context.Context, sp M, log func(string)) error {
 			case met[today]:
 				doubt("it was "+PyRepr(was.Before)+" then and is "+PyRepr(today)+" now, and attempts in this folder met both: the trial itself may install them", id)
 			case cut || was.After != was.Before:
-				doubt("it was "+PyRepr(was.Before)+" then and is "+PyRepr(today)+" now, and a worker in this folder may have changed it", id)
+				doubt("it was "+PyRepr(was.Before)+" then and is "+PyRepr(today)+" now, and an attempt in this folder that was cut, failed or had a worker that changes it may be why", id)
 			default:
 				second, err := ask(cell, true)
 				if err != nil {
@@ -146,6 +140,25 @@ func refuseVersion(ctx context.Context, sp M, log func(string)) error {
 		log("ajx cannot tell whether the product is still the version of " + spec.InputList(unsure[why]) + ": " + why + ". " + reuse)
 	}
 	return nil
+}
+
+// metVersions are every version that an attempt of the folder met, also of those
+// that are out of the plan. cut: one was cut or failed before ajx asked for the
+// version that it left.
+func metVersions(out string) (met map[string]bool, cut bool) {
+	met = map[string]bool{}
+	for _, a := range spec.AllAttempts(out) {
+		record := util.ReadMap(filepath.Join(a.Dir, "environment.json"))
+		for _, k := range []string{"before", "outside", "after"} {
+			if v := util.S(record["product_version_"+k]); v != "" {
+				met[v] = true
+			}
+		}
+		// Only a setup or a worker can install a product.
+		_, executed := util.MapOr(a.State["stages"])["execute"]
+		cut = cut || (executed || util.Truthy(a.State["setup_started"])) && util.S(record["product_version_after"]) == ""
+	}
+	return met, cut
 }
 
 // versionOutside is what product_version_cmd prints for a cell outside an

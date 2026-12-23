@@ -285,9 +285,9 @@ def _settings(spec):
     return out
 
 
-def _attempts(out):
+def _attempts(out, every=False):
     """[(cell id, run folder, state)] of the attempts that keep something of what they were made with. One whose
-    start failed or was cut (a preflight, the setup) has no worker's result."""
+    start failed or was cut (a preflight, the setup) has no worker's result; every: those too."""
     found = []
     for path in sorted((Path(out) / "runs").glob("*/state.json")):
         try:
@@ -295,7 +295,7 @@ def _attempts(out):
         except (OSError, ValueError, RecursionError):
             state = {}   # damaged: it counts
         stages = _dict(state.get("stages"))
-        if _dict(stages.get("prepare")).get("status") not in ("error", "interrupted", "running") or "execute" in stages:
+        if every or _dict(stages.get("prepare")).get("status") not in ("error", "interrupted", "running") or "execute" in stages:
             found.append((path.parent.name.rpartition("-r")[0], path.parent, state))
     return found
 

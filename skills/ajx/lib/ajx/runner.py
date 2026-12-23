@@ -218,6 +218,43 @@ def recorded_versions(spec):
     return out
 
 
+def _changed_the_machine(state):
+    """Whether an attempt ran something that can install a product or build an image."""
+    return bool(state.get("setup_started")) or "execute" in inputfiles._dict(state.get("stages"))
+
+
+def met_versions(out):
+    """(every version that an attempt of the folder met, whether one of them was cut or failed before ajx asked for the
+    version that it left), also of attempts that are out of the plan."""
+    met, cut = set(), False
+    for _, run, state in inputfiles._attempts(out, every=True):
+        try:
+            record = inputfiles._dict(read_json(run / "environment.json", {}))
+        except (OSError, ValueError):
+            record = {}
+        versions = [record.get(f"product_version_{k}") for k in ("before", "outside", "after")]
+        met.update(v for v in versions if isinstance(v, str))
+        cut = cut or _changed_the_machine(state) and not isinstance(versions[2], str)
+    return met, cut
+
+
+def met_images(out, cells):
+    """({image name: every id under it in which a worker of the folder ran}, whether an attempt was cut or failed after
+    its setup began and before its worker's image was known). cells: those with the docker runner."""
+    met, cut = {}, False
+    for cid, run, state in inputfiles._attempts(out, every=True):
+        try:
+            record = inputfiles._dict(read_json(run / IMAGE_RECORD, {}))
+        except (OSError, ValueError):
+            record = {}
+        if isinstance(record.get("id"), str):
+            met.setdefault(str(record.get("image")), set()).add(record["id"])
+        elif state.get("setup_started"):
+            prepared = inputfiles._dict(inputfiles._dict(state.get("stages")).get("prepare")).get("status") == "done"
+            cut = cut or cid in cells or not prepared
+    return met, cut
+
+
 def version_outside(spec, cell):
     """What product_version_cmd prints for a cell outside an attempt, in a scratch copy of the starting files (the
     command may be one of them); None for a cell in a container, and when no such copy can be made (an environment
@@ -273,9 +310,7 @@ def refuse_version(spec, log):
     def doubt(why, run_id):
         unsure.setdefault(why, []).append(run_id)
 
-    every = [was for attempts in recorded.values() for was in attempts.values()]
-    met = {version for was in every for version in was.values()}
-    cut = any(was["after"] is None for was in every)   # what that worker left on the machine is not known
+    met, cut = met_versions(spec["trial"]["output_dir"])
     for cell in spec["cells"]:
         for rid, was in recorded.get(cell["id"], {}).items():
             before, after, outside = was["before"], was["after"], was["outside"]
@@ -297,7 +332,7 @@ def refuse_version(spec, log):
             elif today in met:
                 doubt(f"it was {before!r} then and is {today!r} now, and attempts in this folder met both: the trial itself may install them", rid)
             elif cut or after != before:
-                doubt(f"it was {before!r} then and is {today!r} now, and a worker in this folder may have changed it", rid)
+                doubt(f"it was {before!r} then and is {today!r} now, and an attempt in this folder that was cut, failed or had a worker that changes it may be why", rid)
             elif ask(cell, again=True) != today:
                 doubt("product_version_cmd prints something new each time", rid)
             else:
@@ -339,7 +374,7 @@ def refuse_image(spec, log):
     """Raise when the docker runner's image name leads to another image today than when the recorded attempts ran. What
     cannot be compared is said through log."""
     known, unsure, changed, recorded = {}, {}, [], recorded_images(spec)
-    met = {was["id"] for _, _, was in recorded}
+    met, cut = met_images(spec["trial"]["output_dir"], {cell["id"] for cell, _, _ in recorded})
     for cell, rid, was in recorded:
         auth, image = specmod.auth_for(spec, cell), str(specmod.runner_for(spec, cell).conf["image"])
         env = child_env(specmod.worker_env(spec, cell, auth), auth.unset())
@@ -352,7 +387,10 @@ def refuse_image(spec, log):
         today, why = known[key]
         if not today:
             unsure.setdefault(f"docker does not name it now: {' '.join(why.split())}", []).append(rid)
-        elif today != was["id"] and today in met:
+        elif today != was["id"] and cut:
+            unsure.setdefault(f"{image} was {was['id'][:19]} then and is {today[:19]} now, and an attempt in this folder that was cut or "
+                              "failed after its setup began may be why", []).append(rid)
+        elif today != was["id"] and today in met.get(image, ()):
             unsure.setdefault(f"{image} was {was['id'][:19]} then and is {today[:19]} now, and attempts in this folder ran in both: "
                               "the trial itself may build them", []).append(rid)
         elif today != was["id"]:
