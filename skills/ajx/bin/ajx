@@ -1518,8 +1518,11 @@ def cmd_console(args):
             except consolemod.ConsoleError as exc:
                 many = f"how many run is not known: {exc}"
             return _fail(f"console stop: name a trial, or stop every console with: ajx console stop --all ({many})")
+        cursor = consolemod.journal_cursor(args.trial)
         if consolemod.stop_console(args.trial):
             print("console stopped; runs keep going")
+            if consolemod.dropped_since(args.trial, cursor):
+                print("a start was still being prepared: it was dropped, and nothing was started for it")
             return 0
         pid, other = consolemod.other_console(args.trial)
         print("no console was running for this trial" + (
@@ -1549,19 +1552,29 @@ def cmd_console(args):
         print(f"posted note #{entry['n']}" + (f" replying to #{args.reply_to}" if args.reply_to else "") + f" {where}")
         return 0
     if act == "start":
+        consolemod.check_quote(args.quote)
         consolemod.preflight_chat_start(args.trial, args.plan)
-        print("checking readiness (ajx validate, then ajx doctor) for this plan...", flush=True)
+        runs, _, _, reports = consolemod.starts(args.trial)
+        print(f"this starts {consolemod.agents(runs)}"
+              + (f" and finishes the report for {consolemod.attempt_list(reports)}" if reports else "")
+              + "; checking readiness first (ajx validate, then ajx doctor) for this plan...", flush=True)
         entry = consolemod.start(args.trial, actor="agent", via="chat", plan=args.plan, quote=args.quote,
                                  accept_warnings=args.accept_warnings)
         print(f"started {entry['command']} (pid {entry['pid']}); the console shows it live, and "
               f"`ajx console wait` returns when it changes")
         return 0
     if act == "again":
+        consolemod.check_quote(args.quote)
         mode = "same-folder" if args.same_folder else "fresh-folder"
-        print(f"run again ({mode}): checking readiness (ajx validate, then ajx doctor)...", flush=True)
+        left, same, fresh, _ = consolemod.starts(args.trial)
+        print(f"run again ({mode}): this starts {consolemod.agents(same if args.same_folder else fresh)}; "
+              "checking readiness first (ajx validate, then ajx doctor)...", flush=True)
         entry = consolemod.run_again(args.trial, actor="agent", via="chat", mode=mode, plan=args.plan,
                                      quote=args.quote, accept_warnings=args.accept_warnings)
         print(f"started {entry['command']} (pid {entry['pid']}); earlier attempts are kept as they were")
+        if args.same_folder and left:
+            print(f"not started: {consolemod.attempt_list(left)}, left from before; `ajx console start`, or Resume on "
+                  "the page, starts them")
         return 0
     return 2
 
@@ -1712,7 +1725,7 @@ def main(argv=None):
     c.add_argument("--plan", required=True, help="plan id from `since`; refuses a plan that changed meanwhile")
     where = c.add_mutually_exclusive_group(required=True)
     where.add_argument("--same-folder", action="store_true",
-                       help="one more attempt in this output folder, same settings (results stay comparable)")
+                       help="one new attempt for each worker in this output folder, same settings (results stay comparable)")
     where.add_argument("--fresh-folder", action="store_true", help="a new, empty output folder (changed settings)")
     c.add_argument("--accept-warnings", action="store_true",
                    help="only when the user accepted the readiness warnings listed by `since`, in their own words")

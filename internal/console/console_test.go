@@ -1326,7 +1326,7 @@ func TestRunAgainHereAddsAComparableAttemptAndAFreshFolderStartsOver(t *testing.
 				n++
 			}
 		}
-		return util.Get(snap, "output", "dir") != first && util.Get(snap, "process", "state") == "idle" && n == 2 && !ts.s.app.checking.Load()
+		return util.Get(snap, "output", "dir") != first && util.Get(snap, "process", "state") == "idle" && n == 1 && !ts.s.app.checking.Load()
 	})
 	for _, r := range util.Maps(snap["runs"]) {
 		if util.Get(r, "verify", "outcome") != "succeeded" {

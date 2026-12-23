@@ -200,8 +200,10 @@ unattended runs or when the user asks to stay in chat. Then follow
 - Never approve, start, stop, restart or run again for the user. If they approve
   in chat, run `ajx console start <trial> --plan <id> --quote "<their words>"`.
   To repeat a finished trial, run `ajx console again <trial> --same-folder` (one
-  more comparable attempt) or `--fresh-folder` (changed settings), with the same
-  `--plan` and `--quote`. Add `--accept-warnings` only when the user accepted the
+  new comparable attempt for each worker) or `--fresh-folder` (changed settings),
+  with the same `--plan` and `--quote`. Before you ask, read how many agents each
+  starts in `since` (`output.to_start`, `output.run_again`) and name that number.
+  Add `--accept-warnings` only when the user accepted the
   listed readiness warnings in their own words.
 - Watch only when asked, with `ajx console wait`. A run started in the console
   needs no `ajx run` from you; deliver its results as in step 4.
