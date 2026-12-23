@@ -256,6 +256,12 @@ func fakeCLI(args []string) int {
 		}
 		return 0
 	case "doctor":
+		if seen := os.Getenv("AJX_FAKE_SEEN"); seen != "" { // the file on disk, then what the check reads instead
+			data, _ := os.ReadFile(args[1])
+			sp, _ := load(args[1])
+			same := !strings.Contains(outputDir(args[1], sp), "-20")
+			_ = os.WriteFile(seen, fmt.Appendf(nil, "%s\n===\n%d %v", data, repetitions(sp), same), 0o600)
+		}
 		fmt.Println("doctor: ready")
 		for _, line := range strings.Split(os.Getenv("AJX_FAKE_DOCTOR"), "|") {
 			if line != "" {

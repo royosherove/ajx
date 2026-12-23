@@ -723,13 +723,11 @@ def reconcile(trial, entries, skip=()):
     their exit codes; others wait a few quiet seconds so a reaper can record the code first."""
     started, finished = _jobs(entries)
     changed = False
-    saved = read_json(_again_path(trial), {}) or {}
-    if saved and not _alive(saved.get("pid")):
-        changed = _undo_again(trial, "console")
     # shortcut: a pid that another process has taken since hides a dropped start; keep the start time too if that is ever seen.
     req = _dropped_start(entries)
     # Read again now that the process is gone: its last line may be the run it started.
-    if req and not _alive(req["pid"]) and _dropped_start(read_entries(trial)[0]):
+    now_ = read_entries(trial)[0] if req and not _alive(req["pid"]) else []
+    if _dropped_start(now_) and not active_job(trial, now_, output_dir(trial)):
         _record_dropped(trial, "the console ended" if req.get("actor") == "user" else "the command that asked for it ended")
         changed = True
     for e in started:
@@ -799,11 +797,11 @@ def launch(trial, job, args, actor, **fields):
     return proc, entry
 
 
-def _run_cli(args, timeout, cwd):
+def _run_cli(args, timeout, cwd, env=None):
     argv = [sys.executable, str(AJX_BIN), *args]
     try:
         p = subprocess.run(argv, cwd=str(cwd), capture_output=True, text=True, timeout=timeout,
-                           stdin=subprocess.DEVNULL, env=_job_env())
+                           stdin=subprocess.DEVNULL, env={**_job_env(), **(env or {})})
         output, code, timed_out = (p.stdout or "") + (p.stderr or ""), p.returncode, False
     except subprocess.TimeoutExpired as exc:
         parts = [x.decode("utf-8", "replace") if isinstance(x, bytes) else (x or "") for x in (exc.stdout, exc.stderr)]
@@ -834,16 +832,16 @@ _PROBLEM = re.compile(r"NOT READY|FAILED|PROBLEMS|WARNING|trial file error|error
 DOCTOR_UNCHECKED = 4  # `ajx doctor`: no check failed, and it could not make them all
 
 
-def check(trial, actor="user"):
-    """`ajx validate` then `ajx doctor`, recorded for the plan they checked."""
+def check(trial, actor="user", plan=None, env=None):
+    """`ajx validate` then `ajx doctor`, recorded for the plan they checked. `env` is added to what the two get."""
     trial = trial_file(trial)
     spec, _ = load(trial)
-    plan = plan_sha(trial, spec)
+    plan = plan or plan_sha(trial, spec)
     _write_private(_readiness_path(trial), {"status": "checking", "plan": plan, "started_at": now(), "pid": os.getpid()})
     record(trial, actor, "check_started", plan=plan[:12])
     steps, ok, unchecked = [], True, False
     for name, timeout in (("validate", 120), ("doctor", 300)):
-        res = _run_cli([name, str(trial)], timeout, trial.parent)
+        res = _run_cli([name, str(trial)], timeout, trial.parent, env)
         steps.append({"name": name, **res})
         if name == "doctor" and res["exit_code"] == DOCTOR_UNCHECKED:
             unchecked = True
@@ -1629,6 +1627,8 @@ def describe(e):
             f" (attempts per worker: {e['attempts']}, as planned)" if e.get("attempts") is not None else "")
     if k in ("message", "note", "progress"):
         return str(e.get("text") or "")  # the actor says who wrote it
+    if k == "attempt_added":
+        return "Added one attempt per worker: " + ", ".join(e.get("changes") or [])
     if k == "exported":
         return f"Exported {e.get('run')} for sharing"
     return str(k)
@@ -1964,10 +1964,32 @@ def preflight_chat_start(trial, plan):
         raise
 
 
-def start(trial, *, actor, via, plan=None, quote=None, accept_warnings=False, again=None, on_launch=None,
-          runs=None, gate=None):
-    """Check readiness when it is missing for this exact plan, record approval, launch `ajx run`: for every
-    attempt that is left, or only for those `runs` names. `gate` is of the console that starts it.
+def _may_start(ready, accept_warnings):
+    """Refuse a start after a setup check that failed, or whose warnings nobody accepted."""
+    if ready.get("status") != "ready":
+        raise ConsoleError("not ready; the readiness check lists what to fix")
+    if ready.get("needs_ack") and ready.get("warnings") and not accept_warnings:
+        raise ConsoleError(("the readiness check could not check everything; what is open needs your acceptance before "
+                            "this task starts: " if ready.get("unchecked") else
+                            "the readiness check passed with warnings that need your acceptance before this task "
+                            "acts in an account: ") + " | ".join(_clip(w, 200) for w in ready["warnings"][:3]))
+
+
+def _approve_and_launch(trial, current, ready, actor, via, quote, accept_warnings, again, runs=None):
+    """Record the approval of exactly this plan and launch it: every attempt that is left, or only `runs`."""
+    entries, _ = read_entries(trial)
+    if _approval(entries, current)["state"] != "valid":
+        record(trial, actor, "approved", plan=current, via=via, quote=_clip(quote, 500) if quote else None,
+               again=again, accepted_warnings=[_clip(w, 300) for w in ready.get("warnings") or []]
+               if accept_warnings else None)
+    return launch(trial, "run", ["run", str(trial), "--expect-plan", current,
+                                 *(["--runs", ",".join(runs)] if runs else [])], actor,
+                  plan=current[:12], via=via, runs=runs or None)
+
+
+def start(trial, *, actor, via, plan=None, quote=None, accept_warnings=False, again=None, on_launch=None, gate=None):
+    """Check readiness when it is missing for this exact plan, record approval, launch `ajx run`. `gate` is
+    of the console that starts it.
     The run itself refuses to start if the plan changes after approval (--expect-plan). On a task that
     acts in an account, readiness warnings must be accepted explicitly."""
     trial = trial_file(trial)
@@ -1976,24 +1998,12 @@ def start(trial, *, actor, via, plan=None, quote=None, accept_warnings=False, ag
         ready = readiness(trial, current)
         if not (ready["current"] and ready.get("status") == "ready"):
             ready = check(trial, actor)
-        if ready.get("status") != "ready":
-            raise ConsoleError("not ready; the readiness check lists what to fix")
-        if ready.get("needs_ack") and ready.get("warnings") and not accept_warnings:
-            raise ConsoleError(("the readiness check could not check everything; what is open needs your acceptance before "
-                                "this task starts: " if ready.get("unchecked") else
-                                "the readiness check passed with warnings that need your acceptance before this task "
-                                "acts in an account: ") + " | ".join(_clip(w, 200) for w in ready["warnings"][:3]))
+        _may_start(ready, accept_warnings)
         with gate or contextlib.nullcontext():
             if plan_sha(trial, load(trial)[0]) != current:
                 raise Conflict("the plan changed during the readiness check; review it and start again")
-            entries, _ = read_entries(trial)
-            if _approval(entries, current)["state"] != "valid":
-                record(trial, actor, "approved", plan=current, via=via, quote=_clip(quote, 500) if quote else None,
-                       again=again, accepted_warnings=[_clip(w, 300) for w in ready.get("warnings") or []]
-                       if accept_warnings else None)
-            proc, entry = launch(trial, "run", ["run", str(trial), "--expect-plan", current,
-                                                *(["--runs", ",".join(runs)] if runs else [])], actor,
-                                 plan=current[:12], via=via, runs=runs or None)
+            _ensure_idle(trial)
+            proc, entry = _approve_and_launch(trial, current, ready, actor, via, quote, accept_warnings, again)
     except ConsoleError as exc:
         record(trial, actor, "start_blocked", reason=_clip(str(exc), 1000))
         raise
@@ -2008,24 +2018,17 @@ def run_again(trial, *, actor, via, mode, plan=None, quote=None, accept_warnings
     folder (the settings must be unchanged, so the attempts stay comparable) and starts only that; attempts
     that were left stay left, unless `left` (Restart here). 'fresh-folder' points output_dir at a new, empty
     folder. Finished and stopped attempts are kept, never run again. When the new attempt does not start, the
-    trial file is put back as it was."""
+    trial file is not changed."""
     trial = trial_file(trial)
     try:
-        with gate or contextlib.nullcontext():
-            following, runs = _prepare_again(trial, actor, mode, plan, left)
+        proc, entry = _again(trial, actor, via, mode, plan, quote, accept_warnings, left, gate)
     except ConsoleError as exc:
-        _undo_again(trial, actor)
         # A new attempt that was asked for and did not start leaves a line, as a refused Start does.
         record(trial, actor, "start_blocked", reason=_clip(str(exc), 1000))
         raise
-    try:
-        return start(trial, actor=actor, via=via, plan=following, quote=quote, accept_warnings=accept_warnings,
-                     again=mode, on_launch=on_launch, runs=None if left or mode != "same-folder" else runs, gate=gate)
-    except Closing:
-        raise   # the closing console puts the file back
-    finally:
-        if not (gate and gate.closed):
-            _undo_again(trial, actor)   # changes nothing once a run started
+    if on_launch:
+        on_launch(proc, entry)
+    return entry
 
 
 def _again_preflight(trial, mode, plan):
@@ -2052,37 +2055,53 @@ def _again_preflight(trial, mode, plan):
         if view["blocker_kind"] == "changed":
             raise ConsoleError(view["blocker"])
         # with the attempt that is asked for
-        _refuse_output(_with_reps(spec, _again_runs(spec, out, mode, [])[0]))
+        reps = _again_runs(spec, out, mode, [])[0]
+        if reps > MAX_ATTEMPTS:
+            raise _too_many()
+        _refuse_output(_with_reps(spec, reps))
     return current, file_sha, rest
 
 
-def _prepare_again(trial, actor, mode, plan, left=False):
-    """Point the trial at the new attempt and return the plan id to start. Its own edit of the trial
-    file changes the plan id, so it proves the new id is the plan the caller named plus that edit and
-    nothing else: the file it edited is the one whose id matched, the file on disk afterwards is the
-    one it wrote, and everything else the id covers is unchanged."""
+def _again(trial, actor, via, mode, plan, quote, accept_warnings, left, gate):
+    """Check the new attempt first, and edit the trial file only when it starts. That edit changes the plan id,
+    so it proves the new id is the plan the caller named plus the edit and nothing else: the file it edits is
+    the one whose id matched, the file on disk afterwards is the one it wrote, and everything else the id
+    covers is unchanged."""
     current, file_sha, rest = _again_preflight(trial, mode, plan)
     spec = _ensure_idle(trial)
     before = Path(trial).read_bytes().decode("utf-8")
-    entries, cursor = read_entries(trial)
-    planned = _planned_reps(spec, entries)
-    reps, runs = _again_runs(spec, output_dir(trial, spec), mode, entries)
-    saved = add_attempt(trial, file_sha, actor) if mode == "same-folder" else fresh_output(trial, file_sha, actor)
-    _write_private(_again_path(trial), {"pid": os.getpid(), "mode": mode, "cursor": cursor, "text": before,
-                                        "after": saved["sha256"], "plan": current,
-                                        "repetitions": spec["trial"]["repetitions"], "planned": planned})
-    spec, error = load(trial)
-    if error:
-        raise ConsoleError(f"the trial file has an error: {error}")
-    info, file_now, rest_now = _plan_parts(trial, spec)
-    if file_now != saved.get("sha256") or rest_now != rest:
-        raise Conflict("the plan changed while the new attempt was being set up; nothing was started. "
-                       "Look at the plan, then run again.")
+    entries, _ = read_entries(trial)
+    text, kind, fields = _build_again(trial, mode, spec, before, entries)
     out = output_dir(trial, spec)
-    named = _output(spec, out, _runs(spec, out, 0))["to_start"] if left else runs
-    record(trial, actor, "run_again", mode=mode, from_plan=current[:12], runs=named, repetitions=reps, planned=planned,
-           pid=os.getpid())
-    return info["sha"], runs
+    runs = named = _again_runs(spec, out, mode, entries)[1]
+    if mode != "same-folder":
+        runs = None
+    elif left:
+        named, runs = _output(spec, out, _runs(spec, out, 0))["to_start"] + named, None
+    record(trial, actor, "run_again", mode=mode, from_plan=current[:12], runs=named, pid=os.getpid())
+    ready = _check_again(trial, actor, current, text)
+    _may_start(ready, accept_warnings)
+    changed = Conflict("the plan changed while the new attempt was being set up; nothing was started. "
+                       "Look at the plan, then run again.")
+    with gate or contextlib.nullcontext():
+        _ensure_idle(trial)
+        if plan_sha(trial, load(trial)[0]) != current:
+            raise changed
+        saved = _write_trial(trial, text, file_sha, actor, kind, **fields)
+        try:
+            info, file_now, rest_now = _plan_parts(trial, load(trial)[0])
+            if file_now != saved or rest_now != rest:
+                raise changed
+            # shortcut: a kill between the edit above and this launch leaves the edit; it is a few milliseconds.
+            proc, entry = _approve_and_launch(trial, info["sha"], ready, actor, via, quote, accept_warnings, mode, runs)
+        except BaseException:
+            with contextlib.suppress(ConsoleError):   # the file goes back, unless somebody changed it in between
+                _write_trial(trial, before, saved, actor, "again_undone")
+            raise
+        _write_private(_readiness_path(trial), {**ready, "plan": info["sha"]})
+        if kind == "fresh_output":
+            _release_abandoned(out)
+    return proc, entry
 
 
 # ---- one yes, what it starts
@@ -2112,17 +2131,25 @@ def _planned_reps(spec, entries):
     now_ = spec["trial"]["repetitions"]
     for e in reversed(entries):
         kind = e.get("kind")
-        if kind in ("run_again", "again_undone"):
+        if kind == "attempt_added":
             planned = e.get("planned")
             return planned if isinstance(planned, int) and planned > 0 and e.get("repetitions") == now_ else now_
-        if kind == "trial_edited" or (kind in ("settings_changed", "plan_changed")
-                                      and any("attempts" in str(c) for c in e.get("changes") or [])):
+        if kind in ("trial_edited", "fresh_output") or (kind in ("settings_changed", "plan_changed")
+                                                        and any("attempts" in str(c) for c in e.get("changes") or [])):
             return now_
     return now_
 
 
 def _with_reps(spec, reps):
     return {**spec, "trial": {**spec["trial"], "repetitions": reps}}
+
+
+MAX_ATTEMPTS = 50   # the most attempts a worker can have in one output folder
+
+
+def _too_many():
+    return ConsoleError(f"this output folder has no room for another attempt: {MAX_ATTEMPTS} per worker is the most. "
+                        "Run again in a fresh folder.")
 
 
 def _again_runs(spec, out, mode, entries):
@@ -2137,6 +2164,8 @@ def _again_runs(spec, out, mode, entries):
     runs_dir = Path(out) / "runs"
     had = [re.fullmatch(r"(.+)-r(\d+)", d.name) for d in runs_dir.iterdir() if d.is_dir()] if runs_dir.is_dir() else []
     top = max([spec["trial"]["repetitions"], *(int(m[2]) for m in had if m and m[1] in cells)]) + 1
+    if top > MAX_ATTEMPTS:
+        return top, []
     return top, [f"{c['id']}-r{r}" for c, r in specmod.run_plan(_with_reps(spec, top)) if r == top]
 
 
@@ -2154,36 +2183,57 @@ def starts(trial):
     return view["to_start"], same, fresh, view["pending_reports"]
 
 
-# Run again edits the trial file first, because the readiness check and the run read it from disk. again.json
-# holds the file as it was, until a run starts. A refusal puts it back, and so does the next look at the trial
-# when the process that edited it is gone.
-def _again_path(trial):
-    return state_dir(trial) / "again.json"
+# Run again's own edit is written only when the run starts: the setup check before that reads the text from a
+# file of its own, so a refusal has nothing to take back.
+def _new_attempt(trial, spec, text, entries):
+    """One more attempt for each worker in this output folder: (text, journal kind, its fields)."""
+    before = spec["trial"]["repetitions"]
+    reps = _again_runs(spec, output_dir(trial, spec), "same-folder", entries)[0]
+    if reps > MAX_ATTEMPTS:
+        raise _too_many()
+    return set_value(text, "trial", "repetitions", reps), "attempt_added", {
+        "changes": [f"attempts {before} -> {reps}"], "repetitions": reps, "planned": _planned_reps(spec, entries)}
 
 
-def _undo_again(trial, actor):
-    saved = read_json(_again_path(trial), {}) or {}
-    if not saved or (saved.get("pid") != os.getpid() and _alive(saved.get("pid"))):
-        return False   # another living process has a new attempt under way: its edit is not ours to touch
+def _new_folder(trial, spec, text, entries):
+    """output_dir at a new, empty folder next to the current one, with the attempts that were planned: those
+    run again added to the old folder are not repeated."""
+    current = output_dir(trial, spec)
+    name = re.sub(r"-\d{8}-\d{6}$", "", current.name) + datetime.now().strftime("-%Y%m%d-%H%M%S")
+    target = current.parent / name
     try:
-        entries, _ = read_entries(trial, int(saved.get("cursor") or 0))
-        if not Path(trial).is_file() or sha256_bytes(Path(trial).read_bytes()) != saved.get("after") \
-                or _last(entries, "job_started"):
-            return False   # started after all, or somebody changed the file since: it is theirs now
-        edited = plan_sha(trial, load(trial)[0])
-        tmp = Path(trial).with_name(f".{Path(trial).name}.console-{os.getpid()}-{threading.get_ident()}.tmp")
-        tmp.write_bytes(saved["text"].encode("utf-8"))
-        os.replace(tmp, trial)
-        # What the check found holds for the plan before AJX's own edit too: the page shows it, with the warnings to accept.
-        before = plan_sha(trial, load(trial)[0])
-        r = read_json(_readiness_path(trial), {}) or {}
-        if r.get("status") != "checking" and r.get("plan") == edited and before == saved.get("plan"):
-            _write_private(_readiness_path(trial), {**r, "plan": before})
-        record(trial, actor, "again_undone", mode=saved.get("mode"), repetitions=saved.get("repetitions"),
-               planned=saved.get("planned"))
-        return True
+        value = os.path.relpath(target, trial.parent)
+    except ValueError:
+        value = str(target)
+    text, attempts = set_value(text, "trial", "output_dir", value), None
+    reps = _planned_reps(spec, entries)
+    if reps != spec["trial"]["repetitions"]:
+        text, attempts = set_value(text, "trial", "repetitions", reps), reps
+    return text, "fresh_output", {"output_dir": value, "attempts": attempts}
+
+
+def _build_again(trial, mode, spec, text, entries):
+    return (_new_attempt if mode == "same-folder" else _new_folder)(trial, spec, text, entries)
+
+
+def _write_again(trial, mode, spec, base_sha, actor):
+    text, kind, fields = _build_again(trial, mode, spec, Path(trial).read_text(encoding="utf-8"), read_entries(trial)[0])
+    sha = _write_trial(trial, text, base_sha, actor, kind, **fields)
+    if kind == "fresh_output":
+        _release_abandoned(output_dir(trial, spec))
+    return {"sha256": sha, "output_dir": fields.get("output_dir"), "attempts": fields.get("attempts")}
+
+
+def _check_again(trial, actor, plan, text):
+    """The setup check for the trial as run again's edit makes it. What it finds is kept for the plan the person
+    named, so the page shows it and its warnings can be accepted."""
+    candidate = state_dir(trial) / f"again-{os.getpid()}-{threading.get_ident()}-{Path(trial).name}"
+    try:
+        candidate.write_text(text, encoding="utf-8")
+        candidate.chmod(0o600)
+        return check(trial, actor, plan, {specmod.CANDIDATE_ENV: str(candidate)})
     finally:
-        _again_path(trial).unlink(missing_ok=True)
+        candidate.unlink(missing_ok=True)
 
 
 def _dropped_start(entries):
@@ -2192,7 +2242,8 @@ def _dropped_start(entries):
     req = _last(entries, "start_requested", "restart_requested", "run_again")
     if not req or not req.get("pid"):
         return None
-    ended = any(e["n"] > req["n"] and (e.get("kind") == "job_started" or e.get("kind") == "start_blocked"
+    # An approval is written right before the launch: from there on the run speaks for itself.
+    ended = any(e["n"] > req["n"] and (e.get("kind") == "approved" or e.get("kind") == "job_started" and e.get("job") == "run" or e.get("kind") == "start_blocked"
                                        and e.get("actor") in (req.get("actor"), "console"))   # not a refusal of somebody else's start
                 for e in entries)
     return None if ended else req
@@ -2205,7 +2256,7 @@ def _own_start(entries):
 
 def _record_dropped(trial, how):
     record(trial, "console", "start_blocked", dropped=True,
-           reason=f"{how} while the setup was still being checked, so nothing was started")
+           reason=f"{how} before the run began, so nothing was started")
 
 
 def _start_waits(trial, entries):
@@ -2216,8 +2267,13 @@ def _start_waits(trial, entries):
 
 def _start_dropped(entries):
     """The last start when it was dropped, until somebody asks for another; else None."""
-    e = _last(entries, "start_blocked", "start_requested", "restart_requested", "run_again", "job_started")
-    return {"at": e.get("at"), "reason": e.get("reason")} if e and e.get("dropped") is True else None
+    for e in reversed(entries):
+        kind = e.get("kind")
+        if kind == "start_blocked":
+            return {"at": e.get("at"), "reason": e.get("reason")} if e.get("dropped") is True else None
+        if kind in ("start_requested", "restart_requested", "run_again") or kind == "job_started" and e.get("job") == "run":
+            return None
+    return None
 
 
 def journal_cursor(trial):
@@ -2241,7 +2297,7 @@ class Closing(Exception):
 
 
 class _Gate:
-    """Keeps a closing console from starting anything: a start passes it to edit the trial or to launch."""
+    """Keeps a closing console from starting anything: a start passes it to edit the trial and launch."""
 
     def __init__(self):
         self.lock, self.closed = threading.Lock(), False
@@ -2343,8 +2399,6 @@ def set_value(text, table, key, value, index=0):
 
 
 def _write_trial(trial, text, base_sha, actor, kind, **fields):
-    if _alive((read_json(_again_path(trial), {}) or {}).get("pid")):
-        raise Conflict("a new attempt is being set up in this trial right now; wait until it started or was refused")
     current = Path(trial).read_bytes()
     if base_sha and base_sha != sha256_bytes(current):
         raise Conflict("trial.toml changed on disk (by your agent or an editor). Reload to see the new version.")
@@ -2467,23 +2521,7 @@ def _number(value, label, low, high):
 
 def fresh_output(trial, base_sha, actor="user"):
     trial = trial_file(trial)
-    spec = _ensure_idle(trial)
-    current = output_dir(trial, spec)
-    name = re.sub(r"-\d{8}-\d{6}$", "", current.name) + datetime.now().strftime("-%Y%m%d-%H%M%S")
-    target = current.parent / name
-    try:
-        value = os.path.relpath(target, trial.parent)
-    except ValueError:
-        value = str(target)
-    text = set_value(Path(trial).read_text(encoding="utf-8"), "trial", "output_dir", value)
-    # The new folder starts over with the attempts that were planned, without those run again added to the old one.
-    reps = _planned_reps(spec, read_entries(trial)[0])
-    attempts = None
-    if reps != spec["trial"]["repetitions"]:
-        text, attempts = set_value(text, "trial", "repetitions", reps), reps
-    sha = _write_trial(trial, text, base_sha, actor, "fresh_output", output_dir=value, attempts=attempts)
-    _release_abandoned(current)
-    return {"sha256": sha, "output_dir": value, "attempts": attempts}
+    return _write_again(trial, "fresh-folder", _ensure_idle(trial), base_sha, actor)
 
 
 def _release_abandoned(out):
@@ -2510,10 +2548,11 @@ def _release_abandoned(out):
 
 
 def add_attempt(trial, base_sha, actor="user"):
-    spec, error = load(trial_file(trial))
-    if error:
-        raise ConsoleError(error)
-    return save_settings(trial, {"repetitions": _again_runs(spec, output_dir(trial, spec), "same-folder", [])[0]}, base_sha, actor)
+    trial = trial_file(trial)
+    spec = _ensure_idle(trial)
+    if not spec:
+        raise ConsoleError(load(trial)[1])
+    return _write_again(trial, "same-folder", spec, base_sha, actor)
 
 
 def _validated(trial, text, prompt=None):
@@ -2804,6 +2843,8 @@ def _handler(app):
                     text = Path(t).read_text(encoding="utf-8", errors="replace")
                     return 200, {"text": text, "sha256": sha256_bytes(Path(t).read_bytes())}
                 return None
+            if path in ("/api/stages", "/api/report") and app.checking.is_set():
+                raise Conflict("a readiness check or start is already in progress")
             if path == "/api/check":
                 if app.checking.is_set():
                     raise Conflict("a readiness check is already running")
@@ -2840,8 +2881,10 @@ def _handler(app):
                 return self._again(t, path, body)
             if path == "/api/shutdown":
                 # Closing ends a start that still checks. The page says so before it asks; one that did not know is told first.
-                if _own_start(read_entries(t)[0]) and not body.get("drops_start"):
-                    raise Conflict("a start is still being checked, and closing the console now would drop it")
+                waits = _own_start(read_entries(t)[0])
+                if waits != bool(body.get("drops_start")):
+                    raise Conflict("a start is still being prepared, and closing the console now would drop it" if waits else
+                                   "the start is no longer being prepared: look whether it runs, then close the console")
                 app.gate.close()   # what has not started by now does not start
                 entries, _ = read_entries(t)
                 record(t, "user", "shutdown_requested")
@@ -3151,13 +3194,11 @@ def _inherited_lock(trial):
 
 
 def _end_starts(trial, app):
-    """A start that still waits or checks ends with the console: the journal says so, and an edit made for it
-    is taken back."""
+    """A start that still waits or checks ends with the console: the journal says so."""
     app.gate.close()
     if Path(trial).exists():
         if _own_start(read_entries(trial)[0]):
             _record_dropped(trial, "the console was closed")
-        _undo_again(trial, "console")
 
 
 def serve(trial, port=0, open_browser=False, idle=IDLE_SECONDS, announce=print, foreground=False):

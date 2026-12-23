@@ -7,8 +7,10 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"time"
 	"unicode"
 
+	"github.com/royosherove/ajx/internal/spec"
 	"github.com/royosherove/ajx/internal/util"
 )
 
@@ -54,12 +56,12 @@ func plannedReps(sp M, entries []M) int {
 	for i := len(entries) - 1; i >= 0; i-- {
 		e := entries[i]
 		switch util.S(e["kind"]) {
-		case "run_again", "again_undone":
+		case "attempt_added":
 			if n, ok := intOf(e["planned"]); ok && n > 0 && util.Int(e["repetitions"], 0) == now {
 				return n
 			}
 			return now
-		case "trial_edited":
+		case "trial_edited", "fresh_output":
 			return now
 		case "settings_changed", "plan_changed":
 			for _, c := range util.List(e["changes"]) {
@@ -92,12 +94,22 @@ func againRuns(sp M, out, mode string, entries []M) (int, []string) {
 		}
 	}
 	ids, last := []string{}, fmt.Sprintf("-r%d", top+1)
+	if top >= maxAttempts {
+		return top + 1, ids
+	}
 	for _, id := range plannedIDs(withReps(sp, top+1)) {
 		if strings.HasSuffix(id, last) {
 			ids = append(ids, id)
 		}
 	}
 	return top + 1, ids
+}
+
+// maxAttempts is the most attempts a worker can have in one output folder.
+const maxAttempts = 50
+
+func tooMany() error {
+	return Errorf("this output folder has no room for another attempt: %d per worker is the most. Run again in a fresh folder.", maxAttempts)
 }
 
 func orNone(ids []string) []string {
@@ -142,51 +154,9 @@ func Starts(trial string) (start, same, fresh, reports []string) {
 	return util.Strings(view["to_start"]), same, fresh, util.Strings(view["pending_reports"])
 }
 
-// ---------------------------------------------------------------- a new attempt that did not start
-
-// Run again edits the trial file first, because the readiness check and the run read it from disk.
-// again.json holds the file as it was, until a run starts. A refusal puts it back, and so does the
-// next look at the trial when the process that edited it is gone.
-func againPath(trial string) string { return filepath.Join(StateDir(trial), "again.json") }
-
-// settingUp is whether another living process has a new attempt under way in this trial: its edit is not ours to touch.
-func settingUp(trial string) bool {
-	pid := readMap(againPath(trial))["pid"]
-	return pid != nil && !eq(pid, os.Getpid()) && alive(pid)
-}
-
-func undoAgain(trial, actor string) bool {
-	saved := readMap(againPath(trial))
-	if len(saved) == 0 || settingUp(trial) {
-		return false
-	}
-	defer os.Remove(againPath(trial))
-	entries, _ := readEntries(trial, util.Int(saved["cursor"], 0))
-	data, err := os.ReadFile(trial)
-	if err != nil || sha256Hex(data) != util.S(saved["after"]) || last(entries, "job_started") != nil {
-		return false // started after all, or somebody changed the file since: it is theirs now
-	}
-	sp, _ := load(trial)
-	edited := planSha(trial, sp)
-	tmp := filepath.Join(filepath.Dir(trial), fmt.Sprintf(".%s.console-%s.tmp", filepath.Base(trial), tmpTag()))
-	defer os.Remove(tmp)
-	if os.WriteFile(tmp, []byte(util.S(saved["text"])), 0o644) != nil || os.Rename(tmp, trial) != nil {
-		return false
-	}
-	// What the check found holds for the plan before AJX's own edit too: the page shows it, with the warnings to accept.
-	sp, _ = load(trial)
-	before := planSha(trial, sp)
-	if r := readMap(readinessPath(trial)); r["status"] != "checking" && util.S(r["plan"]) == edited && before == util.S(saved["plan"]) {
-		r["plan"] = before
-		_ = writePrivate(readinessPath(trial), r)
-	}
-	record(trial, actor, "again_undone", M{"mode": saved["mode"], "repetitions": saved["repetitions"], "planned": saved["planned"]})
-	return true
-}
-
 // ---------------------------------------------------------------- a start that its process did not live to make
 
-const dropped = "%s while the setup was still being checked, so nothing was started"
+const dropped = "%s before the run began, so nothing was started"
 
 // droppedStart is a start somebody asked for that neither ran nor was refused: its process, `pid` in
 // the entry, has to say which it was before it ends.
@@ -196,7 +166,8 @@ func droppedStart(entries []M) M {
 		return nil
 	}
 	for _, e := range entries {
-		if entryN(e) > entryN(req) && (e["kind"] == "job_started" ||
+		// An approval is written right before the launch: from there on the run speaks for itself.
+		if entryN(e) > entryN(req) && (e["kind"] == "approved" || e["kind"] == "job_started" && e["job"] == "run" ||
 			e["kind"] == "start_blocked" && (eq(e["actor"], req["actor"]) || e["actor"] == "console")) { // not a refusal of somebody else's start
 			return nil
 		}
@@ -222,11 +193,23 @@ func startWaits(trial string, entries []M) bool {
 
 // startDropped is the last start when it was dropped, until somebody asks for another; else nil.
 func startDropped(entries []M) any {
-	e := last(entries, "start_blocked", "start_requested", "restart_requested", "run_again", "job_started")
-	if e == nil || e["dropped"] != true {
-		return nil
+	for i := len(entries) - 1; i >= 0; i-- {
+		e := entries[i]
+		switch util.S(e["kind"]) {
+		case "start_blocked":
+			if e["dropped"] == true {
+				return M{"at": e["at"], "reason": e["reason"]}
+			}
+			return nil
+		case "start_requested", "restart_requested", "run_again":
+			return nil
+		case "job_started":
+			if e["job"] == "run" {
+				return nil
+			}
+		}
 	}
-	return M{"at": e["at"], "reason": e["reason"]}
+	return nil
 }
 
 // DroppedSince says whether a start was dropped after the journal's line cursor (`ajx console stop` says so).
@@ -249,7 +232,7 @@ func JournalCursor(trial string) int {
 	return n
 }
 
-// gate keeps a closing console from starting anything: a start passes it to edit the trial or to launch.
+// gate keeps a closing console from starting anything: a start passes it to edit the trial and launch.
 type gate struct {
 	mu     sync.Mutex
 	closed bool
@@ -325,4 +308,66 @@ func treeFiles(root string) M {
 		out[name] = util.Clip(sha256Hex(data), 12)
 	}
 	return out
+}
+
+// ---------------------------------------------------------------- run again's own edit
+
+// againEdit is the trial file as run again wants it. It is written only when the run starts: the setup
+// check before that reads this text from a file of its own, so a refusal has nothing to take back.
+type againEdit struct {
+	text, kind string
+	fields     M
+}
+
+// newAttempt adds one attempt for each worker to this output folder.
+func newAttempt(trial string, sp M, text string, entries []M) (againEdit, error) {
+	before := repetitions(sp)
+	reps, _ := againRuns(sp, outputDir(trial, sp), "same-folder", entries)
+	if reps > maxAttempts {
+		return againEdit{}, tooMany()
+	}
+	text, err := SetValue(text, "trial", "repetitions", int64(reps), 0)
+	return againEdit{text: text, kind: "attempt_added", fields: M{"changes": []any{fmt.Sprintf("attempts %d -> %d", before, reps)},
+		"repetitions": reps, "planned": plannedReps(sp, entries)}}, err
+}
+
+// newFolder points output_dir at a new, empty folder next to the current one, with the attempts that
+// were planned: those run again added to the old folder are not repeated.
+func newFolder(trial string, sp M, text string, entries []M) (againEdit, error) {
+	current := outputDir(trial, sp)
+	name := stampRe.ReplaceAllString(filepath.Base(current), "") + time.Now().Format("-20060102-150405")
+	target := filepath.Join(filepath.Dir(current), name)
+	value, err := filepath.Rel(filepath.Dir(trial), target)
+	if err != nil {
+		value = target
+	}
+	if text, err = SetValue(text, "trial", "output_dir", value, 0); err != nil {
+		return againEdit{}, err
+	}
+	fields := M{"output_dir": value}
+	if reps := plannedReps(sp, entries); reps != repetitions(sp) {
+		if text, err = SetValue(text, "trial", "repetitions", int64(reps), 0); err != nil {
+			return againEdit{}, err
+		}
+		fields["attempts"] = reps
+	}
+	return againEdit{text: text, kind: "fresh_output", fields: fields}, nil
+}
+
+func buildAgain(trial, mode string, sp M, text string, entries []M) (againEdit, error) {
+	if mode == "same-folder" {
+		return newAttempt(trial, sp, text, entries)
+	}
+	return newFolder(trial, sp, text, entries)
+}
+
+// checkAgain runs the setup check for the trial as the edit makes it. What it finds is kept for the plan
+// the person named, so the page shows it and its warnings can be accepted.
+func checkAgain(trial, actor, plan string, edit againEdit) (M, error) {
+	candidate := filepath.Join(StateDir(trial), fmt.Sprintf("again-%s-%s", tmpTag(), filepath.Base(trial)))
+	defer os.Remove(candidate)
+	if err := os.WriteFile(candidate, []byte(edit.text), 0o600); err != nil {
+		return nil, err
+	}
+	return checkPlan(trial, actor, plan, spec.CandidateEnv+"="+candidate)
 }

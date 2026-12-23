@@ -558,7 +558,7 @@ func cmdConsole(ns *Namespace) (int, error) {
 		if stopped {
 			outln("console stopped; runs keep going")
 			if console.DroppedSince(trial, cursor) {
-				outln("a start was still being checked: it was dropped, and nothing was started for it")
+				outln("a start was still being prepared: it was dropped, and nothing was started for it")
 			}
 		} else {
 			line := "no console was running for this trial"

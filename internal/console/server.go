@@ -252,6 +252,9 @@ func (a *app) route(method, path string, body M, raw []byte) (int, any, error) {
 		}
 		return 0, nil, nil
 	}
+	if (path == "/api/stages" || path == "/api/report") && a.checking.Load() {
+		return 0, nil, Conflict("a readiness check or start is already in progress")
+	}
 	switch path {
 	case "/api/check":
 		if a.checking.Load() {
@@ -303,8 +306,11 @@ func (a *app) route(method, path string, body M, raw []byte) (int, any, error) {
 	case "/api/shutdown":
 		// Closing ends a start that still checks. The page says so before it asks; one that did not know is told first.
 		entries, _ := readEntries(t, 0)
-		if ownStart(entries) && !util.Truthy(body["drops_start"]) {
-			return 0, nil, Conflict("a start is still being checked, and closing the console now would drop it")
+		if waits := ownStart(entries); waits != util.Truthy(body["drops_start"]) {
+			if waits {
+				return 0, nil, Conflict("a start is still being prepared, and closing the console now would drop it")
+			}
+			return 0, nil, Conflict("the start is no longer being prepared: look whether it runs, then close the console")
 		}
 		a.gate.close() // what has not started by now does not start
 		entries, _ = readEntries(t, 0)
@@ -753,7 +759,7 @@ func (s *server) shutdown() {
 }
 
 // finish removes server.json when it is still this server's and journals the stop.
-// A start that still waits or checks ends here: the journal says so, and an edit made for it is taken back.
+// A start that still waits or checks ends here: the journal says so.
 func (s *server) finish() {
 	s.app.gate.close()
 	if exists(s.app.trial) {
@@ -761,7 +767,6 @@ func (s *server) finish() {
 		if ownStart(entries) {
 			recordDropped(s.app.trial, "the console was closed")
 		}
-		undoAgain(s.app.trial, "console")
 	}
 	info := readMap(serverPath(s.app.trial))
 	if pid, _ := intOf(info["pid"]); pid == os.Getpid() {

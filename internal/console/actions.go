@@ -143,24 +143,8 @@ func startInner(trial string, o StartOpts, plan *string, again string) (*exec.Cm
 			return nil, nil, err
 		}
 	}
-	if ready["status"] != "ready" {
-		return nil, nil, Errorf("not ready; the readiness check lists what to fix")
-	}
-	warnings := util.List(ready["warnings"])
-	if util.Truthy(ready["needs_ack"]) && len(warnings) > 0 && !o.AcceptWarnings {
-		var shown []string
-		for i, w := range warnings {
-			if i >= 3 {
-				break
-			}
-			shown = append(shown, clip(w, 200))
-		}
-		if util.Truthy(ready["unchecked"]) {
-			return nil, nil, Errorf("the readiness check could not check everything; what is open needs your acceptance before "+
-				"this task starts: %s", strings.Join(shown, " | "))
-		}
-		return nil, nil, Errorf("the readiness check passed with warnings that need your acceptance before this task "+
-			"acts in an account: %s", strings.Join(shown, " | "))
+	if err := mayStart(ready, o.AcceptWarnings); err != nil {
+		return nil, nil, err
 	}
 	leave, err := o.gate.enter()
 	if err != nil {
@@ -171,6 +155,38 @@ func startInner(trial string, o StartOpts, plan *string, again string) (*exec.Cm
 	if planSha(trial, sp) != current {
 		return nil, nil, Conflict("the plan changed during the readiness check; review it and start again")
 	}
+	if _, err := ensureIdle(trial, nil); err != nil {
+		return nil, nil, err
+	}
+	return approveAndLaunch(trial, current, again, ready, o)
+}
+
+// mayStart refuses a start after a setup check that failed, or whose warnings nobody accepted.
+func mayStart(ready M, accept bool) error {
+	if ready["status"] != "ready" {
+		return Errorf("not ready; the readiness check lists what to fix")
+	}
+	warnings := util.List(ready["warnings"])
+	if !util.Truthy(ready["needs_ack"]) || len(warnings) == 0 || accept {
+		return nil
+	}
+	var shown []string
+	for i, w := range warnings {
+		if i >= 3 {
+			break
+		}
+		shown = append(shown, clip(w, 200))
+	}
+	if util.Truthy(ready["unchecked"]) {
+		return Errorf("the readiness check could not check everything; what is open needs your acceptance before "+
+			"this task starts: %s", strings.Join(shown, " | "))
+	}
+	return Errorf("the readiness check passed with warnings that need your acceptance before this task "+
+		"acts in an account: %s", strings.Join(shown, " | "))
+}
+
+// approveAndLaunch records the approval of exactly this plan and launches it.
+func approveAndLaunch(trial, current, again string, ready M, o StartOpts) (*exec.Cmd, M, error) {
 	entries, _ := readEntries(trial, 0)
 	if approval(entries, current)["state"] != "valid" {
 		fields := M{"plan": current, "via": o.Via}
@@ -182,7 +198,7 @@ func startInner(trial string, o StartOpts, plan *string, again string) (*exec.Cm
 		}
 		if o.AcceptWarnings {
 			accepted := []any{}
-			for _, w := range warnings {
+			for _, w := range util.List(ready["warnings"]) {
 				accepted = append(accepted, clip(w, 300))
 			}
 			fields["accepted_warnings"] = accepted
@@ -206,7 +222,7 @@ func startInner(trial string, o StartOpts, plan *string, again string) (*exec.Cm
 // unchanged, so the attempts stay comparable) and starts only that; attempts
 // that were left stay left. "fresh-folder" points output_dir at a new, empty
 // folder. Finished and stopped attempts are kept, never run again. When the
-// new attempt does not start, the trial file is put back as it was.
+// new attempt does not start, the trial file is not changed.
 func RunAgain(trial string, o AgainOpts) (M, error) {
 	plan := o.Plan
 	return runAgain(trial, o, &plan, nil)
@@ -217,30 +233,18 @@ func runAgain(trial string, o AgainOpts, plan *string, launched onLaunch) (M, er
 	if err != nil {
 		return nil, err
 	}
-	leave, err := o.gate.enter()
+	cmd, entry, err := againInner(trial, o, plan)
 	if err != nil {
-		return nil, err
-	}
-	next, runs, err := prepareAgain(trial, o, plan)
-	leave()
-	if err != nil {
-		undoAgain(trial, o.Actor)
 		// A new attempt that was asked for and did not start leaves a line, as a refused Start does.
 		if _, ok := asConsoleError(err); ok {
 			record(trial, o.Actor, "start_blocked", M{"reason": clip(err.Error(), 1000)})
 		}
 		return nil, err
 	}
-	if o.left || o.Mode != "same-folder" {
-		runs = nil
+	if launched != nil {
+		launched(cmd, entry)
 	}
-	entry, err := start(trial, StartOpts{Actor: o.Actor, Via: o.Via, Quote: o.Quote, AcceptWarnings: o.AcceptWarnings,
-		runs: runs, gate: o.gate}, &next, o.Mode, launched)
-	if errors.Is(err, errClosing) {
-		return nil, err // the closing console puts the file back
-	}
-	undoAgain(trial, o.Actor) // changes nothing once a run started
-	return entry, err
+	return entry, nil
 }
 
 // againPreflight is what run again can check without changing anything: the
@@ -274,6 +278,9 @@ func againPreflight(trial, mode string, plan *string) (current, fileSha, rest st
 			return "", "", "", Errorf("%s", py(view["blocker"]))
 		}
 		reps, _ := againRuns(sp, out, mode, nil)
+		if reps > maxAttempts {
+			return "", "", "", tooMany()
+		}
 		if err := runner.OutputError(withReps(sp, reps)); err != nil { // with the attempt that is asked for
 			return "", "", "", Errorf("%s", err.Error())
 		}
@@ -281,59 +288,91 @@ func againPreflight(trial, mode string, plan *string) (current, fileSha, rest st
 	return current, fileSha, rest, nil
 }
 
-// prepareAgain points the trial at the new attempt and returns the plan id to
-// start. Its own edit of the trial file changes the plan id, so it proves the
-// new id is the plan the caller named plus that edit and nothing else: the
-// file it edited is the one whose id matched, the file on disk afterwards is
-// the one it wrote, and everything else the id covers is unchanged.
-func prepareAgain(trial string, o AgainOpts, plan *string) (string, []string, error) {
+// againInner checks the new attempt first, and edits the trial file only when it starts. That edit
+// changes the plan id, so it proves the new id is the plan the caller named plus the edit and nothing
+// else: the file it edits is the one whose id matched, the file on disk afterwards is the one it wrote,
+// and everything else the id covers is unchanged.
+func againInner(trial string, o AgainOpts, plan *string) (*exec.Cmd, M, error) {
 	from, fileSha, rest, err := againPreflight(trial, o.Mode, plan)
 	if err != nil {
-		return "", nil, err
+		return nil, nil, err
 	}
 	sp, err := ensureIdle(trial, nil)
 	if err != nil {
-		return "", nil, err
+		return nil, nil, err
 	}
 	before, err := os.ReadFile(trial)
 	if err != nil {
-		return "", nil, err
+		return nil, nil, err
 	}
-	entries, cursor := readEntries(trial, 0)
-	planned := plannedReps(sp, entries)
-	reps, runs := againRuns(sp, outputDir(trial, sp), o.Mode, entries)
-	var saved M
-	if o.Mode == "same-folder" {
-		saved, err = addAttempt(trial, fileSha, o.Actor)
-	} else {
-		saved, err = freshOutput(trial, fileSha, o.Actor)
-	}
+	entries, _ := readEntries(trial, 0)
+	edit, err := buildAgain(trial, o.Mode, sp, string(before), entries)
 	if err != nil {
-		return "", nil, err
+		return nil, nil, err
 	}
-	if err := writePrivate(againPath(trial), M{"pid": os.Getpid(), "mode": o.Mode, "cursor": cursor, "text": string(before),
-		"after": saved["sha256"], "plan": from, "repetitions": repetitions(sp), "planned": planned}); err != nil {
-		return "", nil, err
+	out := outputDir(trial, sp)
+	_, runs := againRuns(sp, out, o.Mode, entries)
+	named, only := runs, runs
+	if o.Mode != "same-folder" {
+		only = nil
+	} else if o.left {
+		named, only = append(util.Strings(outputView(sp, out, runViews(sp, out, 0))["to_start"]), runs...), nil
 	}
-	sp, loadErr := load(trial)
-	if loadErr != "" {
-		return "", nil, Errorf("the trial file has an error: %s", loadErr)
+	record(trial, o.Actor, "run_again", M{"mode": o.Mode, "from_plan": util.Clip(from, 12), "runs": named, "pid": os.Getpid()})
+	ready, err := checkAgain(trial, o.Actor, from, edit)
+	if err != nil {
+		return nil, nil, err
 	}
+	if err := mayStart(ready, o.AcceptWarnings); err != nil {
+		return nil, nil, err
+	}
+
+	leave, err := o.gate.enter()
+	if err != nil {
+		return nil, nil, err
+	}
+	defer leave()
+	changed := Conflict("the plan changed while the new attempt was being set up; nothing was started. " +
+		"Look at the plan, then run again.")
+	if _, err := ensureIdle(trial, nil); err != nil {
+		return nil, nil, err
+	}
+	sp, _ = load(trial)
+	if planSha(trial, sp) != from {
+		return nil, nil, changed
+	}
+	saved, err := writeTrial(trial, edit.text, fileSha, o.Actor, edit.kind, edit.fields)
+	if err != nil {
+		return nil, nil, err
+	}
+	// The run did not start after all: the file goes back, unless somebody changed it in between.
+	undo := func() {
+		_, _ = writeTrial(trial, string(before), saved, o.Actor, "again_undone", nil)
+	}
+	sp, _ = load(trial)
 	info, fileNow, restNow, err := planParts(trial, sp)
 	if err != nil {
-		return "", nil, err
+		undo()
+		return nil, nil, err
 	}
-	if fileNow != util.S(saved["sha256"]) || restNow != rest {
-		return "", nil, Conflict("the plan changed while the new attempt was being set up; nothing was started. " +
-			"Look at the plan, then run again.")
+	if fileNow != saved || restNow != rest {
+		undo()
+		return nil, nil, changed
 	}
-	named := runs
-	if o.left {
-		named = append(util.Strings(outputView(sp, outputDir(trial, sp), runViews(sp, outputDir(trial, sp), 0))["to_start"]), []string{}...)
+	next := util.S(info["sha"])
+	// shortcut: a kill between the edit above and this launch leaves the edit; it is a few milliseconds.
+	cmd, entry, err := approveAndLaunch(trial, next, o.Mode, ready, StartOpts{Actor: o.Actor, Via: o.Via, Quote: o.Quote,
+		AcceptWarnings: o.AcceptWarnings, runs: only})
+	if err != nil {
+		undo()
+		return nil, nil, err
 	}
-	record(trial, o.Actor, "run_again", M{"mode": o.Mode, "from_plan": util.Clip(from, 12), "runs": named,
-		"repetitions": reps, "planned": planned, "pid": os.Getpid()})
-	return util.S(info["sha"]), runs, nil
+	ready["plan"] = next
+	_ = writePrivate(readinessPath(trial), ready)
+	if edit.kind == "fresh_output" {
+		releaseAbandoned(out)
+	}
+	return cmd, entry, nil
 }
 
 // Stop sends SIGINT to the running `ajx run`: AJX stops the worker of every

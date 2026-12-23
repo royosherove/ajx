@@ -1360,21 +1360,22 @@ class RunAgainTest(ServerCase):
                 console._restart_preflight(self.trial, spec, mode, self.plan())
 
     def test_a_plan_that_changes_while_run_again_sets_up_is_never_approved_or_run(self):
-        for mode, name in (("fresh-folder", "fresh_output"), ("same-folder", "add_attempt")):
+        for mode in console.AGAIN_MODES:
             with self.subTest(mode=mode):
-                edit = getattr(console, name)
+                edit, before = console._write_trial, self.trial.read_text()
 
                 def edit_then_change(*args, **kwargs):
                     saved = edit(*args, **kwargs)
-                    self.change_plan()   # right after AJX's own edit, before the start
+                    if self.trial.read_text() != before:
+                        self.change_plan()   # right after AJX's own edit, before the start
                     return saved
-                with mock.patch.object(console, name, edit_then_change):
+                with mock.patch.object(console, "_write_trial", edit_then_change):
                     with self.assertRaisesRegex(console.Conflict, "changed while the new attempt was being set up"):
                         console.run_again(self.trial, actor="agent", via="chat", mode=mode, plan=self.plan(),
                                           on_launch=self.capture)
                 kinds = self.kinds()
-                self.assertEqual([k for k in kinds if k in ("approved", "job_started", "run_again")], [])
-                self.assertEqual(kinds[-1], "start_blocked")
+                self.assertEqual([k for k in kinds if k in ("approved", "job_started")], [])
+                self.assertEqual((kinds[-1], self.trial.read_text()), ("start_blocked", before))
 
     def test_shutdown_stops_the_server_but_not_runs(self):
         status, _, raw = self.request("/api/shutdown", {})
@@ -1415,8 +1416,8 @@ class OneYesTest(ServerCase):
         before = self.trial.read_text()
         asks = {"status": "ready", "warnings": ["look"], "needs_ack": True}
 
-        def check(trial, actor):
-            found = {**asks, "plan": self.plan()}
+        def check(trial, actor, plan, env):
+            found = {**asks, "plan": plan}
             console._write_private(console._readiness_path(trial), found)
             return found
         for mode in console.AGAIN_MODES:
@@ -1424,21 +1425,49 @@ class OneYesTest(ServerCase):
                 with mock.patch.object(console, "check", check), self.assertRaisesRegex(console.ConsoleError, "need your acceptance"):
                     console.run_again(self.trial, actor="agent", via="chat", mode=mode, plan=self.plan(), on_launch=self.capture)
                 self.assertEqual(self.trial.read_text(), before)
-                self.assertFalse(console._again_path(self.trial).exists())
         self.assertTrue(console.readiness(self.trial, self.plan())["current"])   # its warnings can be accepted
         self.assertEqual(console.starts(self.trial)[1], ["demo-r2"])
 
-    def test_an_attempt_being_set_up_by_another_process_is_left_alone(self):
+    def test_the_trial_is_not_touched_while_a_new_attempt_is_checked(self):
+        before, seen = self.trial.read_text(), []
+
+        def run_cli(args, timeout, cwd, env=None):
+            with mock.patch.dict(os.environ, env):
+                spec = console.load(self.trial)[0]
+            seen.append((self.trial.read_text() == before, spec["trial"]["repetitions"], console.output_dir(self.trial, spec) == out))
+            return {"exit_code": 1, "output": "FAILED", "timed_out": False, "command": ""}
+        out = self.out()
+        for mode, want in (("same-folder", (True, 2, True)), ("fresh-folder", (True, 1, False))):
+            with mock.patch.object(console, "_run_cli", run_cli), self.assertRaisesRegex(console.ConsoleError, "not ready"):
+                console.run_again(self.trial, actor="agent", via="chat", mode=mode, plan=self.plan(), on_launch=self.capture)
+            self.assertEqual(seen.pop(), want, mode)
+        self.assertEqual(list(console.state_dir(self.trial).glob("again-*")), [])
+
+    def test_an_edit_made_during_the_check_is_kept_and_nothing_starts(self):
+        for mode in console.AGAIN_MODES:
+            def check(trial, *_):
+                with open(trial, "a", encoding="utf-8") as f:
+                    f.write("# mine\n")
+                return {"status": "ready"}
+            before = self.trial.read_text()
+            with mock.patch.object(console, "check", check), self.assertRaisesRegex(console.Conflict, "changed while"):
+                console.run_again(self.trial, actor="agent", via="chat", mode=mode, plan=self.plan(), on_launch=self.capture)
+            self.assertEqual(self.trial.read_text(), before + "# mine\n")
+        self.assertNotIn("job_started", self.kinds())
+
+    def test_an_edit_that_cannot_be_followed_by_a_run_is_taken_back(self):
         before = self.trial.read_text()
-        saved = {"pid": os.getppid(), "after": console.sha256_bytes(before.encode()), "text": before + "# as it was\n", "cursor": 0}
-        console._write_private(console._again_path(self.trial), saved)
-        self.assertFalse(console._undo_again(self.trial, "agent"))
-        with self.assertRaisesRegex(console.Conflict, "being set up"):
-            console.add_attempt(self.trial, None)
-        self.assertEqual(self.trial.read_text(), before)
-        console._write_private(console._again_path(self.trial), {**saved, "pid": self._dead_pid()})
-        self.assertTrue(console.reconcile(self.trial, console.read_entries(self.trial)[0]))
-        self.assertEqual(self.trial.read_text(), before + "# as it was\n")
+        for name, boom in (("launch", OSError("no space")), ("_plan_parts", None)):
+            real = getattr(console, name)
+
+            def fail(*args, **kwargs):
+                if boom is None and self.trial.read_text() == before:
+                    return real(*args, **kwargs)
+                raise boom or OSError("no space")
+            with mock.patch.object(console, "check", lambda *_: {"status": "ready"}), mock.patch.object(console, name, fail), \
+                    self.assertRaises(OSError):
+                console.run_again(self.trial, actor="agent", via="chat", mode="same-folder", plan=self.plan())
+            self.assertEqual(self.trial.read_text(), before)
 
     def _dead_pid(self):
         proc = subprocess.Popen(["/bin/sh", "-c", "exit 0"])
@@ -1447,16 +1476,29 @@ class OneYesTest(ServerCase):
 
     def test_a_start_that_died_with_its_console_is_told_later(self):
         console.record(self.trial, "user", "start_requested", pid=self._dead_pid())
-        self.assertIn("A start was dropped: the console ended while the setup was still being checked, so nothing was started.",
+        self.assertIn("A start was dropped: the console ended before the run began, so nothing was started.",
                       console.since(self.trial, touch=False)["headline"])
         self.assertEqual(self.kinds().count("start_blocked"), 1)
         console.record(self.trial, "user", "start_requested", pid=os.getpid())
         self.assertIsNone(console.snapshot(self.trial)["start_dropped"])
 
+    def test_a_full_folder_refuses_before_anything_is_stopped_or_named(self):
+        self._reps(console.MAX_ATTEMPTS)
+        self.assertEqual([len(x) for x in console.starts(self.trial)[1:3]], [0, console.MAX_ATTEMPTS])
+        with self.assertRaisesRegex(console.ConsoleError, "the run goes on: this output folder has no room"):
+            console._restart_preflight(self.trial, console.load(self.trial)[0], "same-folder", self.plan())
+
+    def test_a_start_that_reached_its_launch_is_not_called_dropped(self):
+        console.record(self.trial, "user", "start_requested", pid=self._dead_pid())
+        console.record(self.trial, "user", "approved", plan=self.plan())
+        self.assertIsNone(console.snapshot(self.trial)["start_dropped"])
+        self.assertNotIn("start_blocked", self.kinds())
+
     def test_closing_the_console_drops_a_start_only_when_the_page_said_so(self):
         before, go = self.trial.read_text(), threading.Event()
+        self.assertEqual(self.request("/api/shutdown", {"drops_start": True})[0], 409)   # its question is no longer true
 
-        def check(trial, actor):
+        def check(trial, actor, *_):
             console.record(trial, actor, "check_started")
             go.wait(30)
             return {"status": "ready"}
@@ -1464,6 +1506,7 @@ class OneYesTest(ServerCase):
             self.assertEqual(self.request("/api/again", {"mode": "same-folder", "plan": self.plan()})[0], 202)
             _until(lambda: "check_started" in self.kinds(), 20)
             self.assertTrue(self.state()["start_waits"])
+            self.assertEqual(self.request("/api/report", {})[0], 409)   # no other command beside it
             self.assertEqual(self.request("/api/shutdown", {})[0], 409)
             status, _, raw = self.request("/api/shutdown", {"drops_start": True})
             self.assertEqual((status, json.loads(raw)["dropped"]), (200, True))

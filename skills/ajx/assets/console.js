@@ -269,6 +269,7 @@
   function takeSeen(s) {
     ui.seenPlan = s.plan.sha;
     ui.seen = { parts: s.plan.parts, model: s.plan_model, contents: ui.nowContents && ui.nowContents.sha === s.plan.sha ? ui.nowContents : null };
+    ui.own = {};  // a save counts once: the same text written later by somebody else is a change
     keepSeen(s);
   }
   // A reload in this browser tab must not hide a change: what was seen is kept, without the texts.
@@ -315,7 +316,7 @@
   }
 
   const planChanged = (s) => Boolean(ui.seenPlan) && ui.seenPlan !== s.plan.sha;
-  // While AJX checks a start its own edit of the trial file is on disk: that is no change to show.
+  // While a start is checked nothing can be pressed: a change made now is shown when that ends.
   const planHeld = (s) => planChanged(s) && !["checking", "starting", "busy"].includes(s.process.state);
 
   // Changed lines of a text, "- old" and "+ new", in order.
@@ -480,16 +481,19 @@
   async function stopConsole() {
     const where = ui.snap ? ui.snap.trial.short.replace(/\/trial\.toml$/, "") : "<trial>";
     const drops = Boolean(ui.snap && ui.snap.start_waits);
-    if (!confirm(drops ? `Close this console now?\n\nA start is still being checked. Closing drops it: nothing starts, and the page says so when you open it again. To keep it, wait until the Live tab shows the run.\n\nReopen with:\najx console open ${where}`
+    if (!confirm(drops ? `Close this console now?\n\nA start is still being prepared. Closing drops it: nothing starts, and the page says so when you open it again. To keep it, wait until the Live tab shows the run.\n\nReopen with:\najx console open ${where}`
       : `Close this console?\n\nIts server stops. Runs keep going. Reopen it any time with:\najx console open ${where}`)) return;
     try {
       const res = await api("/api/shutdown", { drops_start: drops });
       ui.stopped = res.reopen || `ajx console open ${where}`;
       ui.stoppedDropped = Boolean(res.dropped);
     } catch (e) {
-      if (e.status === 409 && !drops) {  // a start began after the last update: ask again, with what closing means now
+      if (e.status === 409) {  // a start began, or ended, after the question was asked: ask again, with what closing means now
         await refresh(true);
-        if (ui.snap && ui.snap.start_waits) return stopConsole();
+        if (ui.snap && !ui.offline && Boolean(ui.snap.start_waits) !== drops) {
+          if (drops) toast(ACTIVE.includes(ui.snap.process.state) ? "The run has started meanwhile. It goes on without the console." : "The start is over: the Plan tab says why it did not run.");
+          return stopConsole();
+        }
       }
       toast(e.message, true);
       return;
@@ -509,7 +513,7 @@
     }
     document.getElementById("tab-plan").replaceChildren(h("div", { class: "card empty" },
       h("h2", { text: "The console is closed" }),
-      ui.stoppedDropped ? h("p", { text: "The start that was still being checked was dropped: nothing was started." }) : null,
+      ui.stoppedDropped ? h("p", { text: "The start that was still being prepared was dropped: nothing was started." }) : null,
       h("p", { text: "Runs keep going without it. Reopen it with:" }),
       h("pre", { class: "logtail", text: ui.stopped })));
   }
@@ -889,6 +893,7 @@
     const edits = anyDirty(s), why = edits ? "Save or discard your changes first." : held ? "The plan changed since you looked at it. Read what changed first." : null;
     const where = t.short.replace(/\/trial\.toml$/, "");
     const go = (mode, msg) => act("/api/again", { mode, plan: restartPlan(s), accept_warnings: ui.acceptWarnings }, msg);
+    const full = Boolean(s.output.run_again) && !same.length;
     const each = same.length > 1 ? ", one new attempt for each worker" : "";
     const leftText = left.length ? `Not started by this: ${someIds(left)}, left from before. Resume starts ${left.length === 1 ? "it" : "them"}.` : "";
     const hereAsks = ["Run again in this output folder, with the same settings?", `This starts ${agentsText(same)}${each}. ${callsText(s, same, [], finished(s))}`, leftText,
@@ -901,8 +906,8 @@
         ? [h("b", { text: "Here" }), ` starts ${agentsText(same)}. `, h("b", { text: "In a fresh folder" }), ` starts ${agentsText(fresh)}. ${leftText} The setup is checked first. Earlier attempts stay as they are.`]
         : "This console was started by another version of AJX. Close it and open it again to run again from here."),
       h("div", { class: "row" },
-        h("button", { class: "primary", disabled: changed || blocked || edits ? true : null, "data-clean": "", "data-base-off": changed || blocked ? "1" : null,
-                      title: why || (changed ? "The settings changed since these attempts; run again in a fresh folder." : null),
+        h("button", { class: "primary", disabled: changed || blocked || full || edits ? true : null, "data-clean": "", "data-base-off": changed || blocked || full ? "1" : null,
+                      title: why || (full ? "This output folder has as many attempts as it can hold; run again in a fresh folder." : changed ? "The settings changed since these attempts; run again in a fresh folder." : null),
                       onclick: () => { if (confirm(hereAsks)) go("same-folder", "Run again: checking readiness, then starting\u2026"); } },
           "Run again here"),
         h("button", { disabled: blocked || edits ? true : null, "data-clean": "", "data-base-off": blocked ? "1" : null, title: why,
@@ -2542,7 +2547,7 @@
         if (!first && before) {
           const nodes = changeList(before, P.saved).map((c) => c.node);
           flashNodes(nodes);
-          if (!ours && !ui.inflight && nodes.length) toast("trial.toml changed on disk (by your agent or an editor). The page shows the new version.");
+          if (!ours && !ui.inflight && nodes.length) toast("The plan changed on disk (by your agent or an editor). The page shows the new version.");
         }
         return true;
       }
@@ -3360,7 +3365,7 @@
           h("input", { type: "checkbox", "data-key": "lv-accept", checked: ui.acceptWarnings ? true : null, onchange: (e) => { ui.acceptWarnings = e.target.checked; renderTab("live", true); } }),
           " I accept the setup check's warnings for the new attempt. They are on the Plan tab.") : null,
         h("div", { class: "row" },
-          h("button", { class: "primary", disabled: off || moved || null, onclick: () => { ui.restartOpen = false; act("/api/restart", { mode: "same-folder", plan, accept_warnings: ui.acceptWarnings }, "Stopping, then starting a new attempt here\u2026"); } }, "Restart here (adds an attempt)"),
+          h("button", { class: "primary", disabled: off || moved || (s.output.run_again && !againIds(s, "same_folder").length) || null, onclick: () => { ui.restartOpen = false; act("/api/restart", { mode: "same-folder", plan, accept_warnings: ui.acceptWarnings }, "Stopping, then starting a new attempt here\u2026"); } }, "Restart here (adds an attempt)"),
           h("button", { disabled: off, onclick: () => { ui.restartOpen = false; act("/api/restart", { mode: "fresh-folder", plan, accept_warnings: ui.acceptWarnings }, "Stopping, then starting in a fresh folder\u2026"); } }, "Restart in a fresh folder"),
           h("button", { class: "link", onclick: () => { ui.restartOpen = false; renderTab("live", true); } }, "Cancel"))) : null,
       p.restarting ? h("div", { class: "okbox", text: "Restarting: AJX is cleaning up this run. A new attempt starts when it ends, unless the plan changes first." }) : null,

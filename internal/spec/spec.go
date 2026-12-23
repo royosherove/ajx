@@ -387,6 +387,18 @@ func profileError(err error, prefix string) error {
 	return &Error{Msg: prefix + err.Error()}
 }
 
+// CandidateEnv names a file with the text a trial file would have: the console checks a new attempt with
+// it before it edits the trial. It holds only for the trial beside whose .ajx-console folder it lies.
+const CandidateEnv = "AJX_TRIAL_CANDIDATE"
+
+func candidate(path string) string {
+	c := os.Getenv(CandidateEnv)
+	if c != "" && filepath.Dir(c) == filepath.Join(filepath.Dir(path), ".ajx-console") && strings.HasSuffix(c, "-"+filepath.Base(path)) {
+		return c
+	}
+	return path
+}
+
 // Load parses and validates a trial file.
 func Load(path string, o LoadOpts) (M, error) {
 	readiness := !o.SkipReadiness
@@ -395,7 +407,7 @@ func Load(path string, o LoadOpts) (M, error) {
 	if _, err := os.Stat(path); err != nil {
 		return nil, Errorf("trial file not found: %s", path)
 	}
-	data, err := os.ReadFile(path)
+	data, err := os.ReadFile(candidate(path))
 	if err != nil {
 		return nil, Errorf("cannot read trial file %s: %v", path, err)
 	}

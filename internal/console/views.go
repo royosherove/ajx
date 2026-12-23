@@ -1314,6 +1314,8 @@ func describe(e M) string {
 		return text
 	case "again_undone":
 		return "Put trial.toml back as it was before Run again"
+	case "attempt_added":
+		return "Added one attempt per worker: " + strings.Join(util.Strings(e["changes"]), ", ")
 	case "restart_requested":
 		return "Restart: stop this run (AJX cleans up first), then run again"
 	}

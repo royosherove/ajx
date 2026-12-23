@@ -233,7 +233,7 @@ not copied, so they are not part of the plan and do not count toward its limit o
   that were left before stay left, and **Resume** starts them. **Run again in a fresh folder** points
   `trial.output_dir` at a new, empty folder and starts the attempts you planned; the ones Run again
   added to the old folder are not repeated. Both check readiness first. When the check fails or needs
-  your acceptance, nothing starts and `trial.toml` is put back as it was.
+  your acceptance, nothing starts and `trial.toml` is not touched: it is changed only when the run starts.
 - **Settings are locked once attempts exist.** The task prompt, models, time limit, budget and
   reporter stay as the attempts used them, and `ajx run` refuses a changed configuration for an
   output folder with attempts. You can still change the number of attempts and the output folder,
@@ -289,7 +289,7 @@ In `ajx console since`, `readiness.unchecked` is then `true`.
 ## Stop the console
 
 **Close console** in the page header stops the server for that trial; runs keep going. A start that
-is still checking the setup is not a run yet: closing drops it. The page asks before it does, and
+is still being checked, or waits for a Restart, is not a run yet: closing drops it. The page asks before it does, and
 afterwards the page, the Activity list and `ajx console since` say that a start was dropped, also
 when the console was stopped from a terminal or killed. From a terminal:
 
@@ -431,7 +431,6 @@ The console keeps its state in `<trial-dir>/.ajx-console/`:
 
 - `actions.jsonl`: the journal
 - `readiness.json`: the last readiness check
-- `again.json`: the trial file as it was, while Run again checks a new attempt
 - `agent.json`: the agent's last check-in
 - `server.json`: the port and the page key, mode 0600; `foreground: true` when the console holds a terminal
 - `logs/`: output of the commands the console started

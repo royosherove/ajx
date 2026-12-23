@@ -1442,7 +1442,7 @@ def cmd_console(args):
         if consolemod.stop_console(args.trial):
             print("console stopped; runs keep going")
             if consolemod.dropped_since(args.trial, cursor):
-                print("a start was still being checked: it was dropped, and nothing was started for it")
+                print("a start was still being prepared: it was dropped, and nothing was started for it")
             return 0
         pid, other = consolemod.other_console(args.trial)
         print("no console was running for this trial" + (

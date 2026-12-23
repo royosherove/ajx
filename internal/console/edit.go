@@ -12,7 +12,6 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
-	"time"
 
 	"github.com/royosherove/ajx/internal/modelcatalog"
 	"github.com/royosherove/ajx/internal/planedit"
@@ -42,9 +41,6 @@ var tmpSeq atomic.Int64
 func tmpTag() string { return fmt.Sprintf("%d-%d", os.Getpid(), tmpSeq.Add(1)) }
 
 func writeTrial(trial, text, baseSha, actor, kind string, fields M) (string, error) {
-	if exists(againPath(trial)) && alive(readMap(againPath(trial))["pid"]) {
-		return "", Conflict("a new attempt is being set up in this trial right now; wait until it started or was refused")
-	}
 	current, err := os.ReadFile(trial)
 	if err != nil {
 		return "", err
@@ -389,36 +385,27 @@ func freshOutput(trial, baseSha, actor string) (M, error) {
 	if err != nil {
 		return nil, err
 	}
-	current := outputDir(trial, sp)
-	name := stampRe.ReplaceAllString(filepath.Base(current), "") + time.Now().Format("-20060102-150405")
-	target := filepath.Join(filepath.Dir(current), name)
-	value, err := filepath.Rel(filepath.Dir(trial), target)
-	if err != nil {
-		value = target
-	}
+	return writeAgain(trial, "fresh-folder", sp, baseSha, actor)
+}
+
+func writeAgain(trial, mode string, sp M, baseSha, actor string) (M, error) {
 	data, err := os.ReadFile(trial)
 	if err != nil {
 		return nil, err
 	}
-	text, err := SetValue(string(data), "trial", "output_dir", value, 0)
-	if err != nil {
-		return nil, err
-	}
-	// The new folder starts over with the attempts that were planned, without those run again added to the old one.
 	entries, _ := readEntries(trial, 0)
-	fields := M{"output_dir": value}
-	if reps := plannedReps(sp, entries); reps != repetitions(sp) {
-		if text, err = SetValue(text, "trial", "repetitions", int64(reps), 0); err != nil {
-			return nil, err
-		}
-		fields["attempts"] = reps
-	}
-	sha, err := writeTrial(trial, text, baseSha, actor, "fresh_output", fields)
+	edit, err := buildAgain(trial, mode, sp, string(data), entries)
 	if err != nil {
 		return nil, err
 	}
-	releaseAbandoned(current)
-	return M{"sha256": sha, "output_dir": value, "attempts": fields["attempts"]}, nil
+	sha, err := writeTrial(trial, edit.text, baseSha, actor, edit.kind, edit.fields)
+	if err != nil {
+		return nil, err
+	}
+	if edit.kind == "fresh_output" {
+		releaseAbandoned(outputDir(trial, sp))
+	}
+	return M{"sha256": sha, "output_dir": edit.fields["output_dir"], "attempts": edit.fields["attempts"]}, nil
 }
 
 func addAttempt(trial, baseSha, actor string) (M, error) {
@@ -426,12 +413,15 @@ func addAttempt(trial, baseSha, actor string) (M, error) {
 	if err != nil {
 		return nil, err
 	}
-	sp, loadErr := load(trial)
-	if loadErr != "" {
+	sp, err := ensureIdle(trial, nil)
+	if err != nil {
+		return nil, err
+	}
+	if sp == nil {
+		_, loadErr := load(trial)
 		return nil, Errorf("%s", loadErr)
 	}
-	reps, _ := againRuns(sp, outputDir(trial, sp), "same-folder", nil)
-	return saveSettings(trial, M{"repetitions": int64(reps)}, baseSha, actor)
+	return writeAgain(trial, "same-folder", sp, baseSha, actor)
 }
 
 func savePrompt(trial string, text any, baseSha any, actor string) (M, error) {

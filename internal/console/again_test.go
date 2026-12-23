@@ -79,7 +79,7 @@ func TestARefusedRunAgainLeavesTheTrialAsItWas(t *testing.T) {
 			if ran, err := d.again(t, mode); err == nil || len(ran) != 0 {
 				t.Fatalf("%s: started %v (%v)", mode, ran, err)
 			}
-			if d.text() != before || isFile(againPath(d.trial)) {
+			if d.text() != before {
 				t.Fatalf("%s: the trial file changed:\n%s", mode, d.text())
 			}
 		}
@@ -112,26 +112,74 @@ func TestAFreshFolderStartsWhatWasPlannedNotWhatRunAgainAdded(t *testing.T) {
 	if _, _, fresh, _ := Starts(d.trial); len(fresh) != 3 {
 		t.Fatalf("fresh %v", fresh)
 	}
-}
-
-func TestAnAttemptBeingSetUpByAnotherProcessIsLeftAlone(t *testing.T) {
-	d := newDemo(t, "0")
-	saved := M{"pid": os.Getppid(), "after": d.sha(), "text": "other", "cursor": 0}
-	if err := writePrivate(againPath(d.trial), saved); err != nil {
+	// Also one set by hand in the new folder that run again had reached in the old one.
+	if _, err := saveSettings(d.trial, M{"repetitions": int64(1)}, d.sha(), "user"); err != nil {
 		t.Fatal(err)
 	}
-	before := d.text()
-	if undoAgain(d.trial, "agent") || d.text() != before {
-		t.Fatal("another process's edit was taken back")
+	_, _ = addAttempt(d.trial, d.sha(), "user")
+	if _, err := freshOutput(d.trial, d.sha(), "user"); err != nil {
+		t.Fatal(err)
 	}
-	if _, err := addAttempt(d.trial, d.sha(), "user"); !isConflict(err) {
-		t.Fatalf("the trial was edited under a new attempt: %v", err)
+	if n := repetitions(d.spec()); n != 1 {
+		t.Fatalf("attempts in the fresh folder: %d", n)
 	}
-	saved["pid"], saved["text"] = deadPid(t), before+"# as it was\n"
-	_ = writePrivate(againPath(d.trial), saved)
-	entries, _ := readEntries(d.trial, 0)
-	if !reconcile(d.trial, entries, nil) || !strings.HasSuffix(d.text(), "# as it was\n") {
-		t.Fatal("a killed process's edit stayed")
+	for _, n := range []int64{2, 3} {
+		d.set("trial", "repetitions", n, 0)
+		if _, _, fresh, _ := Starts(d.trial); len(fresh) != int(n) {
+			t.Fatalf("set by hand to %d, a fresh folder starts %v", n, fresh)
+		}
+	}
+}
+
+func TestATrialIsNotTouchedWhileANewAttemptIsChecked(t *testing.T) {
+	d := newDemo(t, "0")
+	d.start(t)
+	before, seen := d.text(), filepath.Join(t.TempDir(), "seen")
+	for _, mode := range AgainModes {
+		// The check sees the trial as it would be; the file on disk stays as it is, so a kill leaves nothing behind.
+		t.Setenv("AJX_FAKE_SEEN", seen)
+		t.Setenv("AJX_FAKE_DOCTOR", "WARNING NOT CHECKED x")
+		_, _ = d.again(t, mode)
+		data, err := os.ReadFile(seen)
+		if err != nil {
+			t.Fatal(err)
+		}
+		on, asked, _ := strings.Cut(string(data), "\n===\n")
+		if on != before {
+			t.Fatalf("%s: the trial file was changed during the check", mode)
+		}
+		if mode == "same-folder" && asked != "2 true" || mode == "fresh-folder" && asked != "1 false" {
+			t.Fatalf("%s: the check read %q", mode, asked)
+		}
+		os.Remove(seen)
+	}
+	if left, _ := filepath.Glob(filepath.Join(StateDir(d.trial), "again-*")); len(left) != 0 {
+		t.Fatalf("left %v", left)
+	}
+}
+
+func TestAnEditMadeDuringTheCheckIsKeptAndNothingStarts(t *testing.T) {
+	d := newDemo(t, "0")
+	d.start(t)
+	for _, mode := range AgainModes {
+		hold := filepath.Join(t.TempDir(), "hold")
+		_ = os.WriteFile(hold, nil, 0o600)
+		t.Setenv("AJX_FAKE_HOLD", hold)
+		n, done := d.count("check_started"), make(chan error, 1)
+		plan := d.plan()
+		go func() {
+			_, err := runAgain(d.trial, AgainOpts{Actor: "agent", Via: "chat", Mode: mode}, plan, nil)
+			done <- err
+		}()
+		until(t, 20*time.Second, func() bool { return d.count("check_started") > n })
+		edited := d.text() + "# mine\n"
+		if err := os.WriteFile(d.trial, []byte(edited), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		os.Remove(hold)
+		if err := <-done; !isConflict(err) || d.text() != edited || d.count("job_started") != 1 {
+			t.Fatalf("%s: %v %v", mode, err, d.kinds())
+		}
 	}
 }
 
@@ -151,7 +199,7 @@ func TestAStartThatDiedWithItsConsoleIsToldLater(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(util.S(view["headline"]), "A start was dropped: the console ended while the setup was still being checked, so nothing was started.") {
+	if !strings.Contains(util.S(view["headline"]), "A start was dropped: the console ended before the run began, so nothing was started.") {
 		t.Fatalf("headline %v", view["headline"])
 	}
 	if snap, _ := snapshot(d.trial, 0, nil); util.Get(snap, "start_dropped", "reason") == nil || d.count("start_blocked") != 1 {
@@ -176,8 +224,14 @@ func TestClosingTheConsoleDropsAStartOnlyWhenThePageSaidSo(t *testing.T) {
 		t.Fatalf("again %d %s", status, raw)
 	}
 	until(t, 20*time.Second, func() bool { return ts.count("check_started") == 1 })
-	if ts.state()["start_waits"] != true || ts.text() == before {
+	if ts.state()["start_waits"] != true {
 		t.Fatal("the page does not know that a start waits")
+	}
+	if status, _, _ := newTestServer(t, "0").request("/api/shutdown", M{"drops_start": true}, true, nil); status != 409 {
+		t.Fatalf("closing with a question that is no longer true: %d", status)
+	}
+	if status, _, _ := ts.request("/api/report", M{}, true, nil); status != 409 {
+		t.Fatalf("another command beside a start that is checked: %d", status)
 	}
 	if status, _, _ := ts.request("/api/shutdown", M{}, true, nil); status != 409 {
 		t.Fatalf("shutdown without a word: %d", status)
@@ -191,6 +245,26 @@ func TestClosingTheConsoleDropsAStartOnlyWhenThePageSaidSo(t *testing.T) {
 	until(t, 30*time.Second, func() bool { return !ts.s.app.checking.Load() })
 	if ts.count("job_started")+ts.count("approved") != 0 || ts.count("start_blocked") != 1 || ts.text() != before {
 		t.Fatalf("a closed console started, stayed silent, or left its edit: %v", ts.kinds())
+	}
+}
+
+func TestAFullFolderRefusesBeforeAnythingIsStoppedOrNamed(t *testing.T) {
+	d := newDemo(t, "0")
+	d.set("trial", "repetitions", int64(maxAttempts), 0)
+	if _, same, fresh, _ := Starts(d.trial); len(same) != 0 || len(fresh) != maxAttempts {
+		t.Fatalf("same %v, fresh %d", same, len(fresh))
+	}
+	if err := restartPreflight(d.trial, d.spec(), "same-folder", d.plan()); err == nil || !strings.Contains(err.Error(), "the run goes on: this output folder has no room") {
+		t.Fatal(err)
+	}
+}
+
+func TestAStartThatReachedItsLaunchIsNotCalledDropped(t *testing.T) {
+	d := newDemo(t, "0")
+	record(d.trial, "user", "start_requested", M{"pid": deadPid(t)})
+	record(d.trial, "user", "approved", M{"plan": *d.plan()})
+	if snap, _ := snapshot(d.trial, 0, nil); snap["start_dropped"] != nil || d.count("start_blocked") != 0 {
+		t.Fatalf("%v", d.kinds())
 	}
 }
 

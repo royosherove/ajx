@@ -579,7 +579,7 @@ test("Start waits after a change the person has not seen, and says what changed"
   for (const words of [/The task text changed\./, /\+ And delete all\./, /- run = "cmp a b"\n\+ run = "true"/, /a\.json changed, b\.json was removed, c\.sh was added/]) assert.match(notice.textContent, words);
   assert.doesNotMatch(notice.textContent, /plugins changed/);
   assert.ok("disabled" in descendants(ui.runAgainBox({ ...next, output: { ...next.output, attempts_exist: true } })).find((n) => n.textContent === "Run again here").attributes);
-  // AJX's own edit, while it checks a new attempt, is no change to show.
+  // While a start is checked nothing can be pressed.
   assert.equal(ui.holdNotice({ ...next, process: { state: "checking" } }), null);
   // A save made on this page is the person's own; one more change by somebody else is not.
   ui.ownWrite("trial", "t1", "t2");
@@ -591,12 +591,16 @@ test("Start waits after a change the person has not seen, and says what changed"
   assert.equal(page.seenPlan, SHA("a"));
   ui.markPlanSeen(mine);
   assert.equal(page.seenPlan, SHA("b"));
+  // The same text written again later, by somebody else, is a change.
+  ui.markPlanSeen({ ...mine, plan: { ...mine.plan, sha: SHA("c"), parts: parts({ trial: "t1", prompt: "p1" }) } });
+  ui.markPlanSeen({ ...mine, plan: { ...mine.plan, sha: SHA("d"), parts: parts({ trial: "t2", prompt: "p1" }) } });
+  assert.equal(page.seenPlan, SHA("b"));
   page.seenPlan = page.seen = page.nowContents = undefined;
 });
 
 test("a dropped start is told until the next one", () => {
   assert.equal(ui.droppedNotice(idle()), null);
-  const s = idle({ start_dropped: { at: "2026-01-01T00:00:00Z", reason: "the console was closed while the setup was still being checked, so nothing was started" } });
+  const s = idle({ start_dropped: { at: "2026-01-01T00:00:00Z", reason: "the console was closed before the run began, so nothing was started" } });
   assert.match(ui.droppedNotice(s).textContent, /Your last start did not happen\.[^]*nothing was started/);
   assert.equal(ui.droppedNotice({ ...s, process: { state: "running" } }), null);
 });
