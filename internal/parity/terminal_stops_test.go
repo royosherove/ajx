@@ -148,6 +148,10 @@ harness = "slow"
 						}
 						time.Sleep(300 * time.Millisecond)
 					}
+					for i := 0; i < 600 && there(dir, "one/ajx-reports/p/t/.lock"); i++ { // it still writes behind a closed terminal
+						time.Sleep(100 * time.Millisecond)
+					}
+					time.Sleep(200 * time.Millisecond)
 					if !there(dir, "one-began") || !there(dir, "one-cleaned") {
 						t.Fatalf("not begun or not cleaned\n%s", out)
 					}
