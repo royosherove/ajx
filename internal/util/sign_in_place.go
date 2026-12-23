@@ -99,7 +99,7 @@ func WatchSignIns(sp M) (places []SignInPlace, away string) {
 			}
 			noted[path] = true
 			if i == 1 {
-				NoteOriginal(path) // keeps it open, for originalLives
+				noteOriginal(path) // keeps it open, for originalLives
 			}
 			was, known := signInPlaces.known[path]
 			now, err := signInPlace(path, i == 0)
@@ -177,6 +177,10 @@ func trialsOwn(path string) bool {
 //   - removed: the places that were there before and are gone. No agent of this
 //     attempt ran meanwhile, so for this attempt that is no loss. An agent of
 //     another attempt can have done it: that attempt still looks for them.
+//
+// A link that they made to lead elsewhere, while what it led to is still there,
+// is own when only the trial names it. A person's own is in removed: its new
+// place is noted next.
 func TrialCommands(sp M) func() (own, removed []string) {
 	var paths []string
 	for _, file := range SignInFiles(sp) {
@@ -186,10 +190,11 @@ func TrialCommands(sp M) func() (own, removed []string) {
 			}
 		}
 	}
-	there := map[string]bool{}
+	there, led := map[string]bool{}, map[string]string{}
 	for _, path := range paths {
 		_, err := os.Lstat(path)
 		there[path] = err == nil
+		led[path], _ = filepath.EvalSymlinks(path)
 	}
 	return func() (own, removed []string) {
 		signInPlaces.mu.Lock()
@@ -202,14 +207,17 @@ func TrialCommands(sp M) func() (own, removed []string) {
 			}
 			personal := home == filepath.Join(Home(), ".codex") || home == OwnCodexHome()
 			_, known := signInPlaces.known[path] // then it was only away for a while
-			if err == nil && !there[path] && !known && !personal {
+			now, leads := filepath.EvalSymlinks(path)
+			_, old := os.Lstat(led[path])
+			switched := there[path] && leads == nil && now != led[path] && (led[path] == "" || old == nil)
+			if err == nil && (!there[path] && !known || switched) && !personal {
 				signInPlaces.trial[path] = true
 			}
 			if signInPlaces.trial[path] {
 				own = append(own, path)
-			} else if there[path] && errors.Is(err, fs.ErrNotExist) {
+			} else if there[path] && errors.Is(err, fs.ErrNotExist) || switched {
 				removed = append(removed, path)
-				if !personal {
+				if !personal || switched {
 					delete(signInPlaces.known, path) // it is no reason to refuse later attempts
 				}
 			}

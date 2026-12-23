@@ -713,6 +713,9 @@ _ORIGINAL_FILES, _ORIGINAL_FOLDERS = {}, {}
 
 def note_original(file):
     """Note a sign-in file, and its folder as named and where its links lead."""
+    from . import held_sign_in
+    if str(file) in held_sign_in._TRIAL:
+        return
     real = os.path.realpath(file)
     for path, noted in ((real, _ORIGINAL_FILES), (os.path.dirname(real), _ORIGINAL_FOLDERS),
                         (os.path.dirname(os.path.abspath(file)), _ORIGINAL_FOLDERS)):
