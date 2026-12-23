@@ -1180,7 +1180,7 @@ class Run:
         if _READS_GIT.search(run) and not _OTHER_REPO.search(run) and os.path.lexists(git):
             perhaps = bool(_GIT_REFUSED.search(stderr))
             if perhaps:
-                refused = "||" not in run  # else something else can have answered
+                refused = "||" not in run and not re.search(r"[;\n]", run.strip())  # else another command can have answered
             elif ">" in run and check_truth.foreign_owner(git) is not None:
                 # Git refuses such a repository, unless the person's settings allow it.
                 perhaps = not check_truth.git_allows_foreign(ctx["workspace"])

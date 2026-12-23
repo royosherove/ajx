@@ -165,7 +165,7 @@ func (r *Run) judge(check, res M, before map[int]util.PortServer, ctx *plugin.Ct
 			perhaps = !r.gitAllowsForeign(ctx)
 			refused = perhaps && hidesError.MatchString(run)
 		} else if perhaps {
-			refused = !strings.Contains(run, "||") // else something else can have answered
+			refused = !strings.Contains(run, "||") && !strings.ContainsAny(strings.TrimSpace(run), ";\n") // else another command can have answered
 		}
 	}
 	switch {
