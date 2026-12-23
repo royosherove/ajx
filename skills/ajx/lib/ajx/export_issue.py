@@ -22,7 +22,7 @@ import re
 from pathlib import Path
 
 from . import issue_names
-from .envcheck import task_outcome
+from .envcheck import task_outcome, verdict_doubt
 from .export import ExportError, _repair, load_rules, make_dest, rewrite_paths
 
 ASK_ID = re.compile("ASK-[0-9]{1,9}")
@@ -1030,6 +1030,9 @@ def ask_issue(run_dir, ask_id, *, home=None):
     ask = asks[ask_id]
     rules, warnings = load_rules(run_dir, home)
     run = _read_object(run_dir / "run.json") or {}
+    verify = _read_object(run_dir / "verify.json") or {}
+    if verify.get("outcome"):  # the checks can have run again since
+        run.update(task_outcome_verified=verify["outcome"], checks_with_auth_errors=verify.get("checks_with_auth_errors"))
     state = _read_object(run_dir / "state.json") or {}
     events = _read_events(run_dir / "events.jsonl")
 
@@ -1062,8 +1065,12 @@ def _write_ask(w, ask_id, ask, name, run, state, events):
         w.add("Note: it is not known how the agent's run ended, so the evidence may be partial.\n")
     elif stop not in ("", "exit", "completed"):
         w.add(f"Note: the agent's run did not complete (stop reason {w.span(stop)}), so the evidence may be partial.\n")
+    auth_errors = run.get("checks_with_auth_errors")
     verified = _str(task_outcome(run.get("task_outcome_verified"), state))
-    if verified and verified != "succeeded":
+    doubt = verdict_doubt(None, auth_errors if isinstance(auth_errors, list) else None, state)
+    if verified and doubt:
+        w.add(f"Note: the task's verified outcome was {w.span(verified)} ({doubt}).\n")
+    elif verified and verified != "succeeded":
         w.add(f"Note: the task's verified outcome was {w.span(verified)}.\n")
 
     w.section("Requested behavior", ask.get("requested_behavior"))

@@ -25,9 +25,11 @@ const (
 // compareRun is one run of a side: what its folder recorded, and where it stands.
 type compareRun struct {
 	compare.Run
-	state    string
-	verified any
-	problem  string // why the worker did not end well ("" = it did)
+	state     string
+	verified  any
+	problem   string // why the worker did not end well ("" = it did)
+	doubt     string // what must stand beside the outcome
+	untrusted bool   // its checks hit credential errors
 }
 
 // compareSide reads the runs of one input: a run folder
@@ -61,7 +63,7 @@ func compareSide(name, path string) ([]compareRun, error) {
 		}
 		if row, _, err := readRun(dir); err == nil {
 			r.state, _ = runState(util.M{"stages": row.stages, "stage_errors": stageErrors(row.state), "started": row.started})
-			r.verified, r.problem = row.outcome, row.problem
+			r.verified, r.problem, r.doubt, r.untrusted = row.outcome, row.problem, row.doubt, len(row.authErrs) > 0
 		}
 		runs = append(runs, r)
 	}
@@ -155,7 +157,7 @@ func compareDoc(beforePath, afterPath string) (int, util.M, error) {
 		for _, r := range sides[name] {
 			id := cut(r.ID, resultsTitleMax)
 			plain[name] = append(plain[name], r.Run)
-			row := util.M{"run_id": id, "state": r.state, "asks_known": r.AsksKnown, "asks": nil, "verified": field(r.verified),
+			row := util.M{"run_id": id, "state": r.state, "asks_known": r.AsksKnown, "asks": nil, "verified": field(r.verified), "verified_doubt": nilIfEmpty(r.doubt),
 				"harness": compareCondition(r.Harness), "model": compareCondition(r.Model), "product_version": field(nilIfEmpty(r.ProductVersion))}
 			if r.AsksKnown {
 				row["asks"] = len(r.Asks)
@@ -166,7 +168,7 @@ func compareDoc(beforePath, afterPath string) (int, util.M, error) {
 			if r.verified != nil {
 				recorded++
 			}
-			if r.verified == "succeeded" {
+			if r.verified == "succeeded" && !r.untrusted {
 				succeeded++
 			}
 			if r.state != "finished" {
@@ -181,7 +183,12 @@ func compareDoc(beforePath, afterPath string) (int, util.M, error) {
 				if r.verified != nil {
 					outcome = cut(r.verified, resultsIDMax)
 				}
+				if r.doubt != "" {
+					outcome += "; " + r.doubt
+				}
 				warnings = append(warnings, fmt.Sprintf("%s: %s did not pass its checks (%s): asks from steps it never reached may be missing.", name, id, outcome))
+			} else if r.untrusted {
+				warnings = append(warnings, fmt.Sprintf("%s: %s is not verified: %s, so passed checks measured ajx's access and not only the product.", name, id, r.doubt))
 			}
 			runs = append(runs, row)
 		}

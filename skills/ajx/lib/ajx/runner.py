@@ -43,7 +43,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 from . import agent_configuration, envcheck, environments, inputfiles, owncopy, plugins, reporter, render, spec as specmod
-from .auth_lines import SEEN, auth_errors_of, check_auth_errors_of
+from .auth_lines import SEEN, auth_errors_of
 from .evidence import assign_ids, build_digest, isolation_scan, measure_run
 from . import known_values, leftout, util, worker_owner
 from .base import TEXT_EVENT_MAX, probe_command
@@ -1810,9 +1810,10 @@ class Run:
                 res = {**res, "passed": False, "not_made": True, "detail": f"could not check: {why}"}
                 self.log(f"[{self.run_id}] could not check {check['name']!r}: {why}")
             # A check that could not authenticate says nothing about the agent's work, pass or fail
-            # (`! aws ... | grep -q i-` passes when aws has no credentials). stderr only: stdout is
-            # often the product's own output (a 401 page, CloudTrail records, lint codes).
-            errors = [] if check.get("allow_auth_errors") else check_auth_errors_of(res, str(check.get("run") or ""))
+            # (`! aws ... | grep -q i-` passes when aws has no credentials). stdout is often the product's
+            # own output (a 401 page, CloudTrail records, lint codes): it counts only where the command sends
+            # its errors there.
+            errors = [] if check.get("allow_auth_errors") else envcheck.check_auth_errors(check, res)
             res.pop(SEEN, None)
             changed, cleaned = self._world_changed()
             if changed and not errors and _answers_for_nothing(check, res, cleaned):
@@ -3292,6 +3293,18 @@ def _profiles(spec):
             "agent_configurations": spec.get("agent_configurations", {})}
 
 
+def unplanned(spec, out):
+    """The recorded attempts that the trial file no longer plans: `repetitions` was lowered, or the cell is
+    gone (then it has only its id)."""
+    planned = {f"{c['id']}-r{r}" for c, r in specmod.run_plan(spec)}
+    cells, found = {c["id"]: c for c in spec["cells"]}, []
+    for folder in sorted((Path(out) / "runs").iterdir()) if (Path(out) / "runs").is_dir() else []:
+        named = re.fullmatch(r"(.+)-r([1-9][0-9]*)", folder.name)
+        if named and folder.name not in planned and (folder / "state.json").is_file():
+            found.append((cells.get(named[1], {"id": named[1]}), int(named[2])))
+    return found
+
+
 def run_matrix(spec, only_cells=None, stages=None, keep_workspace=False, log=print, dry_run=False, synthesize=True,
                only_runs=None):
     log = never_raising(log)
@@ -3318,6 +3331,8 @@ def run_matrix(spec, only_cells=None, stages=None, keep_workspace=False, log=pri
     plan = specmod.run_plan(spec, only_cells)
     if only_runs is not None:
         # Only the named attempts. A name that is not an attempt of the plan refuses the whole request.
+        if recovery:  # an attempt that is no longer planned can still owe its cleanup
+            plan += [(c, r) for c, r in unplanned(spec, out) if "harness" in c and (not only_cells or c["id"] in only_cells)]
         known = [f"{c['id']}-r{r}" for c, r in plan]
         unknown = [r for r in only_runs if r not in known]
         if not only_runs:
@@ -3369,6 +3384,10 @@ def run_matrix(spec, only_cells=None, stages=None, keep_workspace=False, log=pri
             run._pages, run._changed = pages, changed
             if recovery and not changed and (problems := run.auth.problems()):
                 run._changed = f"its sign-in is not ready here: {'; '.join(problems)}"
+        if not stages or "execute" in stages:   # said before a worker starts, as in validate and doctor
+            starts = [item for item, run in zip(plan, runs) if run.status("execute") not in TERMINAL]
+            for warning in specmod.runner_warnings(spec, starts):
+                log(f"WARNING {warning}")
         if not recovery:
             contract = cells_contract(spec)   # a cell that is out of the plan today can come back
             before = inputfiles._dict(meta.get("cells_contract"))

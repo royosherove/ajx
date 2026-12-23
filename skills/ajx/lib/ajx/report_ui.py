@@ -55,6 +55,12 @@ def status(value):
     return badge(text, tone)
 
 
+def verdict(outcome, auth_errors):
+    """The badge for a verified outcome. Checks that hit credential errors measured ajx's access: neither a
+    pass nor a failure is shown for them."""
+    return badge("Not verified: credential errors", "warn") if auth_errors else status(outcome)
+
+
 def labels(names):
     return "".join(badge(f"{LABELS[n][0]} {n}", LABELS[n][1]) for n in names if n in LABELS)
 
@@ -115,7 +121,7 @@ def _pair_or(first, second, missing=NOT_RECORDED):
 def summary_strip(run, summary):
     elapsed, tokens = summary.get("elapsed_seconds"), summary.get("output_tokens")
     items = [
-        ("Task outcome", status(run.get("task_outcome_verified")), run.get("verification_scope") or "No verification recorded"),
+        ("Task outcome", verdict(run.get("task_outcome_verified"), run.get("checks_with_auth_errors")), run.get("verification_scope") or "No verification recorded"),
         ("Product version", esc(run.get("product", {}).get("version") or NOT_RECORDED), run.get("product", {}).get("name")),
         ("Task time", esc(_duration_or(elapsed)), "From task start to task end"),
         ("Output tokens", esc(_number_or(tokens)),
@@ -678,7 +684,7 @@ def run_body(run, data, summary, digest, journey_exists):
                 ("Trial SHA-256", run.get("evaluation_wrapper_sha256")), ("Skill revision", run.get("ajx_skill_revision"))]
     coverage_html = '<dl class="coverage">' + "".join(f"<dt>{esc(k)}</dt><dd>{esc(v or 'Unavailable')}</dd>" for k, v in coverage) + "</dl>"
     agent = run.get("agent") or {}
-    checks = ('<h3>Task outcome</h3>' + status(run.get("task_outcome_verified"))
+    checks = ('<h3>Task outcome</h3>' + verdict(run.get("task_outcome_verified"), run.get("checks_with_auth_errors"))
               + f'<p>{esc(run.get("verification_scope"))}</p>'
               + f'<p class="small muted">Stop reason: {esc(run.get("task_stop_reason") or "Unknown")}</p>'
               + '<a href="verify.json">Inspect verification checks</a>')
@@ -798,7 +804,7 @@ def matrix_body(spec, rows, cells, consistency, registers, markdown, clusters=No
                 f'<label class="select-run js-only"><input type="checkbox" data-select-run checked>{esc(row["run_id"])}</label>')
         out.append(f'<article class="run-card" data-item data-order="{i}" data-kinds="{esc(row["harness"])}" '
                    f'data-asks="{len(asks)}" data-elapsed="{esc(row.get("elapsed_seconds"))}" data-failed="{esc(row.get("failed_tool_calls"))}">'
-                   f'<header><p class="run-verdict">{status(row.get("verified"))}</p>{pick}'
+                   f'<header><p class="run-verdict">{verdict(row.get("verified"), row.get("verify_auth_errors"))}</p>{pick}'
                    f'<h3>{esc(product)}{" " + esc(version) if version else ""}</h3>'
                    f'<div class="run-config"><strong>{esc(row["harness"])}</strong><br>{esc(model)}<br>'
                    f'{esc(row.get("config"))} configuration · {esc(row["run_id"])}<br>{profile_header}</div>'
@@ -813,7 +819,10 @@ def matrix_body(spec, rows, cells, consistency, registers, markdown, clusters=No
         if row.get("teardown") in ("failed", "auth_errors", "skipped", "unfinished"):
             out.append(f'<div class="notice bad">Cleanup not confirmed. <a href="{prefix}teardown.json">Inspect cleanup</a>.</div>')
         out.append(environment_cleanup_notice(row, prefix))
-        if row.get("worker_problem"):
+        if row.get("worker_problem") and row.get("verified") != "worker_failed":
+            out.append(f'<div class="notice warn">Before the checks failed, {esc(row["worker_problem"])}: they judged only '
+                       'what it left behind.</div>')
+        elif row.get("worker_problem"):
             out.append(f'<div class="notice warn">Not verified: {esc(row["worker_problem"])}; the checks passed, but they do '
                        'not show that the worker did the task.</div>')
         if row.get("verify_auth_errors"):
@@ -853,7 +862,7 @@ def matrix_body(spec, rows, cells, consistency, registers, markdown, clusters=No
                   f'<small><a href="{prefix}report.html#configuration">Capabilities and limits</a></small>',
                   dash[profiles[2]] + extensions,
                   badge(profiles[6], "bad" if cleanup_problem(row.get("environment_cleanup")) else ""),
-                  status(row.get("verified")), esc(_duration_or(row.get("elapsed_seconds"), "—")),
+                  verdict(row.get("verified"), row.get("verify_auth_errors")), esc(_duration_or(row.get("elapsed_seconds"), "—")),
                   f'{esc(_pair_or(row.get("tool_calls"), row.get("failed_tool_calls"), "—"))}<small>{esc(row.get("tool_status"))}</small>',
                   f'{measure["output_tokens"]}<small>{esc(usage)}</small>',
                   "—<small>no register</small>" if row["asks"] is None else str(row["asks"]), measure["cost_estimate_usd"], measure["credits"]]

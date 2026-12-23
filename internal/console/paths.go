@@ -37,11 +37,14 @@ const maxText = 4000
 // AgainModes are the two ways to run a trial again.
 var AgainModes = []string{"same-folder", "fresh-folder"}
 
+const stopStages = runner.StopStages // what Stop does for a live attempt
+
 // StageSets are the recovery commands the page offers for one run.
 var StageSets = map[string]string{
 	"teardown,render":                 "Retry task cleanup",
 	"teardown,release,render,archive": "Retry task cleanup in the kept environment",
 	"release,render":                  "Release the environment",
+	stopStages:                        "Stop the worker and clean up",
 	"extract,measure,render":          "Re-run the analysis (makes reporter model calls)",
 }
 

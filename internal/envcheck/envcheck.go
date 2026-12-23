@@ -36,12 +36,112 @@ import (
 	"strings"
 	"time"
 
+	"github.com/royosherove/ajx/internal/builtin"
 	"github.com/royosherove/ajx/internal/plugin"
 	"github.com/royosherove/ajx/internal/spec"
 	"github.com/royosherove/ajx/internal/util"
 )
 
 type M = util.M
+
+// AuthErrorPatterns are the compiled credential and permission patterns.
+var AuthErrorPatterns = compileAll(append(append([]string{}, util.CredentialPatterns...), util.PermissionPatterns...))
+
+// loosePatterns also match what a good product or its test runner prints: the
+// name of a test, a log line, a page. They count on error output, not on
+// standard output.
+var loosePatterns = append([]string{util.CredentialPatterns[0], util.CredentialPatterns[12],
+	`(?i)\b(token|credentials?)( has| have| is)? expired\b`,
+	`(?i)\bno (existing |valid )?credentials (found|provided|available)\b`,
+	`(?i)\bbad credentials\b`}, util.PermissionPatterns...)
+
+// What a program inside a script says about its sign-in, in whole sentences.
+var signInSentence = regexp.MustCompile(`(?i)\btoken has expired and refresh failed\b|\bAn error occurred \([A-Za-z.]+\) when calling the \w+ operation\b`)
+
+// CheckAuthErrors are the credential errors a shell check printed. Error
+// output counts as it is. Standard output is often the product's own, so it
+// counts only where the command sends error output there (`2>&1`), and then not:
+// the line of a passed test, words that expect_stdout asks for, and words that
+// stand in the check's own command. Unless a program that signs in (aws, gcloud,
+// gh, ...) runs in the command, only whole sentences count, not a bare error
+// code: test runners print those for good products.
+func CheckAuthErrors(check, res M) []string {
+	cmd := util.S(check["run"])
+	lines := append(util.PlainLines(util.S(res["stdout"])), util.AuthLinesSeen(res, cmd, "stdout")...)
+	hits := util.CheckAuthErrorsOf(res, cmd)
+	if merged, _ := spec.ErrorOutput(cmd, false); check["type"] != "shell" || !merged {
+		return hits
+	}
+	wanted, err := regexp.Compile("(?m)" + util.S(check["expect_stdout"]))
+	if util.S(check["expect_stdout"]) == "" || err != nil {
+		wanted = nil
+	}
+	own, signsIn := strings.ToLower(cmd), spec.SignsIn(cmd)
+	asked := func(at []int, line string) bool { // expect_stdout names these very words: not only the line, nor just anything (`.+`)
+		if code := awsErrorCode.FindStringSubmatchIndex(line); code != nil {
+			at = code[2:4] // the rest of that sentence shares words with many products ("token", "request")
+		}
+		names := false
+		for _, word := range longWord.FindAllString(strings.ToLower(util.S(check["expect_stdout"])), -1) {
+			names = names || strings.Contains(strings.ToLower(line[at[0]:at[1]]), word)
+		}
+		if !names {
+			return false
+		}
+		for _, w := range allMatches(wanted, line) {
+			if w[0] < at[1] && at[0] < w[1] {
+				return true
+			}
+		}
+		return false
+	}
+	for _, line := range lines {
+		line = strings.TrimSpace(line)
+		if util.PassedTest.MatchString(line) || !signsIn && !strictAuthError(line) {
+			continue
+		}
+		wantedLine, alarm := false, false
+		for _, p := range AuthErrorPatterns {
+			if at := p.FindStringIndex(line); at != nil && !strings.Contains(own, strings.ToLower(line[at[0]:at[1]])) {
+				wantedLine, alarm = wantedLine || asked(at, line), true
+			}
+		}
+		if alarm && !wantedLine {
+			if clipped := util.Clip(line, 240); len(hits) < 5 && !util.Contains(hits, clipped) {
+				hits = append(hits, clipped)
+			}
+		}
+	}
+	return hits
+}
+
+var awsErrorCode = regexp.MustCompile(`\bAn error occurred \(([A-Za-z.]+)\)`)
+
+var longWord = regexp.MustCompile(`[a-z]{4,}`)
+
+func allMatches(p *regexp.Regexp, line string) [][]int {
+	if p == nil {
+		return nil
+	}
+	return p.FindAllStringIndex(line, -1)
+}
+
+func strictAuthError(line string) bool {
+	for _, p := range AuthErrorPatterns {
+		if !util.Contains(loosePatterns, p.String()) && p.MatchString(line) {
+			return true
+		}
+	}
+	return signInSentence.MatchString(line)
+}
+
+func compileAll(patterns []string) []*regexp.Regexp {
+	out := make([]*regexp.Regexp, len(patterns))
+	for i, p := range patterns {
+		out[i] = regexp.MustCompile(p)
+	}
+	return out
+}
 
 const (
 	FixCollision = "The worker has one environment for both, so the task's value either breaks model calls or is replaced " +
@@ -860,6 +960,41 @@ func awsSettingsSources(view M) []any {
 	return out
 }
 
+// runsHere: a wrapper prefix that only starts the worker (nice, timeout), on
+// this machine and as this user.
+func runsHere(runner plugin.Runner) bool {
+	prefix := builtin.WrapperPrefixOf(runner)
+	if prefix == nil {
+		return false
+	}
+	_, _, here := prefix.Reach()
+	return here
+}
+
+// setForWorker is what ajx sets for the worker as {what it is, name}: the
+// trial's [env], the sign-in and the config folder. Names only.
+func setForWorker(sp, cell M, auth plugin.Auth, ctx *plugin.Ctx, view M) (out [][2]string) {
+	add := func(what string, names []string) {
+		for _, name := range names {
+			out = append(out, [2]string{what, name})
+		}
+	}
+	add("[env]", util.SortedKeys(util.MapOr(sp["env"])))
+	add("[env]", util.SortedKeys(util.MapOr(cell["env"])))
+	if auth != nil {
+		names := append(util.SortedKeys(auth.Env()), auth.Base().RequiredEnv...)
+		sort.Strings(names)
+		add("sign-in", names)
+	}
+	launch := viewMap(view, "launch")
+	for _, name := range util.SortedKeys(launch) {
+		if ctx.ConfigDir != "" && launch[name] == ctx.ConfigDir {
+			add("config folder", []string{name})
+		}
+	}
+	return out
+}
+
 // InspectCell is what doctor, validate and prepare report about one cell's
 // environment. Returns (report, view): the report holds no env values except
 // identity output, the view holds secrets. Commands honor ctx.Go.
@@ -902,8 +1037,21 @@ func InspectCell(sp, cell M, h plugin.Harness, auth plugin.Auth, runner plugin.R
 		}
 	}
 	sort.Strings(restored)
+	configuration := ConfigurationControls(cell, h, auth)
+	notPassed, envWarning := []string{}, ""
+	if prefix := builtin.WrapperPrefixOf(runner); prefix != nil {
+		if env, _, _ := prefix.Reach(); env != "yes" {
+			configuration["known_where_worker_runs"] = false
+			configuration["note"] = util.Str(configuration["note"]) + " The worker runs behind runner.prefix: ajx cannot know which " +
+				"configuration it loads there, nor whether that is clean."
+		}
+		envWarning, notPassed = prefix.EnvWarning(setForWorker(sp, cell, auth, ctx, view))
+	}
 	report := M{
 		"local_runner":         local,
+		"runs_here":            local || runsHere(runner),
+		"env_warning":          envWarning,
+		"env_not_passed_on":    util.List(notPassed),
 		"harness_settings":     settings,
 		"tool_shell":           toolShell,
 		"tool_shell_probed":    shellVars != nil,
@@ -911,7 +1059,7 @@ func InspectCell(sp, cell M, h plugin.Harness, auth plugin.Auth, runner plugin.R
 		"collisions":           util.List(CollisionFindings(sp, cell, auth, view)),
 		"snapshot_restored":    util.List(restored),
 		"errors":               util.List(viewErrors(view)),
-		"configuration":        ConfigurationControls(cell, h, auth),
+		"configuration":        configuration,
 		"shell_startup":        ShellStartupControls(cell, ctx),
 		"aws_settings_sources": awsSettingsSources(view),
 	}
@@ -959,6 +1107,9 @@ func Warnings(report M, auth plugin.Auth, view M) []string {
 		out = append(out, name+" is reset before every tool command from the harness's shell snapshot (taken from a login "+
 			"shell with your rc files), so the agent may not see the value ajx sets; not probed")
 	}
+	if w := util.Str(report["env_warning"]); w != "" {
+		out = append(out, w)
+	}
 	if util.Truthy(report["local_runner"]) && !util.Truthy(report["tool_shell_probed"]) {
 		out = append(out, fmt.Sprintf("could not probe the agent's tool shell (%s -c); [env] overrides are unchecked", ViewShell(view)))
 	}
@@ -1002,7 +1153,7 @@ func Record(report M) M {
 		"tool_shell_probed": report["tool_shell_probed"], "collisions": report["collisions"],
 		"snapshot_restored": report["snapshot_restored"], "errors": report["errors"], "overrides": overrides,
 		"configuration": report["configuration"], "shell_startup": report["shell_startup"],
-		"aws_settings_sources": report["aws_settings_sources"]}
+		"aws_settings_sources": report["aws_settings_sources"], "env_not_passed_on": report["env_not_passed_on"]}
 }
 
 // RecordedNotes is one sentence per recorded override or collision
@@ -1169,6 +1320,9 @@ func WorkerProblem(state M) string {
 // ChecksProveNothing follows a WorkerProblem wherever a "worker_failed" outcome is explained.
 const ChecksProveNothing = "the checks passed, but they do not show that the worker did the task"
 
+// ChecksJudgeWhatIsLeft follows a WorkerProblem beside checks that failed.
+const ChecksJudgeWhatIsLeft = "the checks judged only what it left behind"
+
 // TaskOutcome is the verified outcome of a run: what its checks returned,
 // except that checks that all pass after a worker that did not end well are
 // "worker_failed", never "succeeded". They can hold on the starting files
@@ -1185,6 +1339,10 @@ func TaskOutcome(outcome any, state M) any {
 	return CheckedOutcome(outcome, state)
 }
 
+// WasCut reports that no verdict of this run counts, because a later check of
+// it was begun and has not finished.
+func WasCut(state M) bool { return TaskOutcome("succeeded", state) == "check_cut" }
+
 // CheckCut explains a "check_cut" outcome.
 const CheckCut = "the last check has not finished, so an earlier result does not count; `ajx run <trial>` asks again, or says why it cannot"
 
@@ -1194,6 +1352,26 @@ func CheckedOutcome(outcome any, state M) any {
 		return "worker_failed"
 	}
 	return outcome
+}
+
+// VerdictDoubt is what must stand beside a verified outcome wherever it is
+// shown: checks that hit credential errors measured ajx's access, and checks
+// that failed after a worker that did not end well judged only what it left.
+// "" when the outcome needs no such words.
+func VerdictDoubt(outcome any, checksWithAuthErrors int, state M) string {
+	if WasCut(state) {
+		return "" // nor does what the earlier checks met
+	}
+	var parts []string
+	if checksWithAuthErrors > 0 {
+		parts = append(parts, fmt.Sprintf("%d check(s) hit credential errors", checksWithAuthErrors))
+	}
+	if outcome == "failed" || outcome == "partial" {
+		if problem := WorkerProblem(state); problem != "" {
+			parts = append(parts, problem)
+		}
+	}
+	return strings.Join(parts, "; ")
 }
 
 // errTypeName is the Python exception class name a typed error reports

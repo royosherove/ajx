@@ -44,7 +44,8 @@ Exit code 4 (`NOT FULLY CHECKED`) means that no check failed and that one is lef
 which `doctor` cannot make, for example a sign-in inside a container: read its
 `WARNING NOT CHECKED` lines. In the `set -e` script above it ends the job; accept
 it on purpose with `ajx doctor ... || [ $? -eq 4 ]`. `ajx ci` goes on by itself and
-records the warning `doctor_unchecked`.
+records the warning `doctor_unchecked`. A check that throws away the error output of a command
+that signs in gets the warning `check_errors_hidden`.
 
 For [environment profiles](environments.md#what-doctor-checks), `doctor` checks
 prerequisites and what can be asked on this machine; `prepare` checks the actual

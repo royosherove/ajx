@@ -206,6 +206,7 @@ func TestResultsNamesRunningFailedAndUncleanRuns(t *testing.T) {
 		}
 		stages["execute"] = util.M{"status": "running"}
 	})
+	atWork(t, out)
 	edit("demo-r3", "verify.json", func(d util.M) { d["outcome"], d["checks_with_auth_errors"] = "failed", []any{"out.csv check"} })
 	edit("demo-r3", "state.json", func(d util.M) { d["teardown"] = util.M{"status": "auth_errors"} })
 	edit("demo-r3", "asks.json", func(d util.M) {

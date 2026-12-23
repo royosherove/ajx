@@ -811,6 +811,9 @@ func AskIssue(runDir, askID string, o ExportOpts) (string, M, error) {
 		return "", nil, err
 	}
 	run := util.MapOr(readObject(filepath.Join(runDir, "run.json")))
+	if verify := util.ReadMap(filepath.Join(runDir, "verify.json")); util.Truthy(verify["outcome"]) { // the checks can have run again since
+		run["task_outcome_verified"], run["checks_with_auth_errors"] = verify["outcome"], verify["checks_with_auth_errors"]
+	}
 	state := util.MapOr(readObject(filepath.Join(runDir, "state.json")))
 	events := readEvents(filepath.Join(runDir, "events.jsonl"))
 
@@ -858,7 +861,10 @@ func (w *writer) ask(askID string, ask M, name string, run, state M, events map[
 	} else if stop != "" && stop != "exit" && stop != "completed" {
 		w.add("Note: the agent's run did not complete (stop reason " + w.span(stop) + "), so the evidence may be partial.\n")
 	}
-	if verified := str(envcheck.TaskOutcome(run["task_outcome_verified"], state)); verified != "" && verified != "succeeded" {
+	verified := str(envcheck.TaskOutcome(run["task_outcome_verified"], state))
+	if doubt := envcheck.VerdictDoubt(nil, len(util.List(run["checks_with_auth_errors"])), state); verified != "" && doubt != "" {
+		w.add("Note: the task's verified outcome was " + w.span(verified) + " (" + doubt + ").\n")
+	} else if verified != "" && verified != "succeeded" {
 		w.add("Note: the task's verified outcome was " + w.span(verified) + ".\n")
 	}
 
