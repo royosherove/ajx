@@ -138,19 +138,19 @@ class WhoseServer(Folder):
 @unittest.skipUnless(shutil.which("git"), "needs git")
 class SlowStart(Folder):
     def test_a_helper_that_does_not_start_in_time_holds_up_no_other_attempt(self):
-        """Two attempts at once; the owner process of one does not start until ajx gave it up and the other one was judged.
-        Files say who goes on and when, so the speed of the machine does not count."""
+        """Two attempts at once; the owner process of the first does not start. ajx gives it up only after the other one was
+        judged, so that one had to get through beside it. Files say who goes on and when, not the speed of the machine."""
         runs = self.tmp / "ajx-reports/p/t/runs"
         slow = self.tmp / "python"
         slow.write_text(f"""#!/bin/sh
 cd '{self.tmp}'
 case "$*" in *worker_owner*)
     n=0
-    while [ ! -e "first-$$" ] && [ ! -e "held-$$" ] && [ $n -lt 1200 ]; do sleep 0.1; n=$((n + 1)); done
+    while [ ! -e "free-$$" ] && [ ! -e "held-$$" ] && [ $n -lt 3000 ]; do sleep 0.1; n=$((n + 1)); done
     n=0
     while [ -e "held-$$" ] && ! {{ grep -qs 'did not start' '{runs}'/*/state.json && grep -qs succeeded '{runs}'/*/verify.json; }}; do
         sleep 0.1; n=$((n + 1))
-        [ $n -lt 1200 ] || {{ touch late; break; }}
+        [ $n -lt 3000 ] || {{ touch late; break; }}
     done
 esac
 cd "$OLDPWD"
@@ -167,7 +167,7 @@ parallel = 2
 [task]
 prompt_file = "task-prompt.md"
 [adapters.q]
-execute = ["/bin/sh", "-c", "echo hi > out.txt; touch '{self.tmp}/works'"]
+execute = ["/bin/sh", "-c", "echo hi > out.txt"]
 [[verify]]
 run = "test -s out.txt"
 [[cells]]
@@ -182,13 +182,16 @@ harness = "q"
             if not record.get("pid") or path in launched:
                 return
             launched.append(path)  # ajx waits for this owner next
-            first = path == launched[0]
-            (self.tmp / f"{'first' if first else 'held'}-{record['pid']}").touch()
-            if not first:
+            held = path == launched[0]
+            (self.tmp / f"{'held' if held else 'free'}-{record['pid']}").touch()
+            if held:
                 end = time.monotonic() + 300
-                while not (self.tmp / "works").exists() and time.monotonic() < end:
-                    time.sleep(0.05)  # the limit is short only once the other one no longer needs it
-                worker_owner.START_SECONDS = 1
+                while not any("succeeded" in verdict.read_text() for verdict in runs.glob("*/verify.json")):
+                    if time.monotonic() > end:
+                        (self.tmp / "late").touch()
+                        break
+                    time.sleep(0.05)
+                worker_owner.START_SECONDS = 1  # the other one no longer needs a long one
 
         loaded = spec.load(self.tmp / "trial.toml")
         with mock.patch.object(worker_owner, "START_SECONDS", 600), mock.patch.object(worker_owner, "_write_json", written), \
