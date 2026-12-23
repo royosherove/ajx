@@ -241,19 +241,26 @@ func runStateOf(d string) (util.M, error) {
 }
 
 func readRun(d string) (runRow, []string, error) {
-	row := runRow{dir: d}
-	state, err := runStateOf(d)
+	row, out := runRow{dir: d}, filepath.Dir(filepath.Dir(d))
+	inputs := util.MapOr(util.ReadMap(filepath.Join(out, "matrix-plan.json"))["task_inputs"])
+	read := func() (util.M, error) {
+		state, err := runStateOf(d)
+		if err == nil && util.OlderSetupBegan(state, inputs, d) {
+			state["setup_started"] = true
+		}
+		return state, err
+	}
+	state, err := read()
 	if err != nil {
 		return row, nil, err
 	}
 	row.state = state
 	if row.left = runner.AbandonedAttempt(d, state); row.left == nil {
-		if again, err := runStateOf(d); err == nil { // it can have ended since
+		if again, err := read(); err == nil { // it can have ended since
 			row.state = again
 			state = again
 		}
 	}
-	out := filepath.Dir(filepath.Dir(d))
 	row.liveness = util.S(statusRunner(out, nil)["state"])
 	stopped := row.left != nil || nobodys(d, state, row.liveness) // asked of the state as it was read
 	older := util.NoteOlderWorker(state, d, runner.LockError(out) != nil)

@@ -145,6 +145,20 @@ class OlderAjxTest(unittest.TestCase):
         write_json(self.root / "out" / ".lock", {"pid": os.getpid(), "host": socket.gethostname(), "at": "x"})
         self.assertNotIn("an older ajx", self.ajx("status").stdout.lower())
 
+    def test_status_names_the_teardown_that_a_failed_setup_still_owes(self):
+        self.assertEqual(self.ajx("run", "--stages", "prepare").returncode, 0)
+        state = read_json(self.state_path)
+        plan = read_json(self.root / "out" / "matrix-plan.json")
+        plan["task_inputs"].update(setup=[{"run": "false"}], teardown=[{"run": "true"}])
+        write_json(self.root / "out" / "matrix-plan.json", plan)
+        for key in ("setup_started", "prepare_token"):
+            state.pop(key, None)
+        state["stages"] = {"prepare": {"status": "error", "at": START}}
+        write_json(self.state_path, state)
+        self.assertNotIn("no finished teardown", self.ajx("status").stdout, "no setup command ran")
+        write_json(self.run_dir / "setup.json", [{"cmd": "false", "exit_code": 1, "started_at": START}])
+        self.assertIn("CLEANUP NOT CONFIRMED a-r1: no finished teardown is on record", self.ajx("status").stdout)
+
     def test_the_consoles_stop_says_what_to_do_and_signals_nothing(self):
         self.killed_v123()
         with mock.patch.object(consolemod.worker_owner, "stop_recorded", side_effect=AssertionError("no proof")), \

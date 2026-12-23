@@ -1387,11 +1387,22 @@ def cmd_status(args):
     elif not runs and ((out / "runs").is_dir() or (out / "matrix-plan.json").is_file()):
         print("No runs yet.")
     bad, cleanup, states, redo, waiting = 0, [], [], False, 0
-    for d in runs:
+    try:
+        inputs = (read_json(out / "matrix-plan.json", {}) or {}).get("task_inputs") or {}
+    except (OSError, ValueError, AttributeError):
+        inputs = {}
+
+    def read(d):
         st = _run_state(d)
+        if older.setup_began(st, inputs, d):
+            st["setup_started"] = True
+        return st
+
+    for d in runs:
+        st = read(d)
         left = abandoned.look(d, st)
         if not left:
-            st = _run_state(d)  # it can have ended since
+            st = read(d)  # it can have ended since
         states.append((d, st))
         stopped = left or _nobodys(out, d, st)   # asked of the state as it was read
         older_worker = older.note(st, d, live=bool(runner.lock_problem(out)))
