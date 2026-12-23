@@ -129,11 +129,12 @@
     document.body.classList.add("inflight");
     try {
       const res = await api(path, body || {});
+      ownWrite(path === "/api/prompt" ? "prompt" : "trial", (body || {}).base, res.sha256);
       if (okMsg) toast(typeof okMsg === "function" ? okMsg(res) : okMsg);
       await refresh(true);
       return res;
     } catch (e) {
-      if (!(onError && onError(e))) toast(e.message, true);
+      if (!(onError && onError(e))) toast(/^plan mismatch/.test(e.message) ? "Not started: the plan changed a moment ago. The Plan tab says what changed." : e.message, true);
       if (e.status === 409) await refresh(true);
       return null;
     } finally {
@@ -165,8 +166,8 @@
 
   const SIG = {
     plan: (s) => JSON.stringify([s.trial, s.plan, s.readiness, s.process.state, s.process.by, s.process.since,
-                                 s.output, s.locks, s.pending_start, s.plan_model, s.plan_options]),
-    live: (s) => JSON.stringify([s.trial.error, s.trial.output_dir, s.runs, s.process, s.output, s.plan_model, s.plan_options && s.plan_options.harnesses, mustAccept(s.readiness), ui.acceptWarnings, restartPlan(s), restartFailed(s)]),
+                                 s.output, s.locks, s.pending_start, s.start_dropped, s.runs.map((r) => [r.id, r.started, r.complete]), s.plan_model, s.plan_options]),
+    live: (s) => JSON.stringify([s.trial.error, s.trial.output_dir, s.runs, s.process, s.output, s.plan_model, s.plan_options && s.plan_options.harnesses, mustAccept(s.readiness), ui.acceptWarnings, restartPlan(s), restartFailed(s), s.start_dropped]),
     results: (s) => JSON.stringify([s.runs.map((r) => [r.id, r.started, r.asks, r.verify, r.links, r.review_status,
                                                        r.complete, r.declared, r.teardown, r.result, r.strengths, r.gates,
                                                        r.journey, r.journey_provenance, r.cell, r.group, r.model, r.never_ran, r.kept_pages,
@@ -255,10 +256,150 @@
     return Boolean(start) && entries.some((e) => e.n > start.n && (e.kind === "stop_requested" || e.kind === "restart_requested"));
   }
 
-  // The Plan tab is on screen and shows the plan on disk. With unsaved edits it keeps the draft and
-  // only says the file changed, so that plan does not count as seen.
+  // ------------------------------------------------------------------ the plan the person has seen
+  // The Plan tab on screen shows the plan for the first time: it counts as seen. After that a plan that
+  // changed counts only when the person says so (holdNotice), or when the change is a save made on this
+  // page, or when it was approved: in chat, or by a start whose own edit made it.
   function markPlanSeen(s) {
-    if (ui.tab === "plan" && !document.hidden && !anyDirty(s)) ui.seenPlan = s.plan.sha;
+    if (ui.tab !== "plan" || document.hidden) return;
+    if (!ui.seenPlan) recallSeen(s);
+    if (!ui.seenPlan || (ui.seenPlan !== s.plan.sha && (newlyApproved(s) || ownEdit(s)))) takeSeen(s);
+    loadContents(s);
+  }
+
+  // An approval from before the last look says nothing about a plan that somebody put back since.
+  const newlyApproved = (s) => s.plan.approval.state === "valid" && s.plan.approval.at !== (ui.seen || {}).approved;
+
+  const SEEN = "ajx-console-seen";
+  function takeSeen(s) {
+    ui.seenPlan = s.plan.sha;
+    ui.seen = { parts: s.plan.parts, model: s.plan_model, approved: s.plan.approval.at, contents: ui.nowContents && ui.nowContents.sha === s.plan.sha ? ui.nowContents : null };
+    ui.own = {};  // a save counts once: the same text written later by somebody else is a change
+    keepSeen(s);
+  }
+  // A reload in this browser tab must not hide a change: what was seen is kept, without the texts.
+  function keepSeen(s) {
+    const c = ui.seen.contents;
+    try {
+      sessionStorage.setItem(SEEN, JSON.stringify({ trial: s.trial.path, sha: ui.seenPlan, parts: ui.seen.parts, approved: ui.seen.approved, contents: c && { files: c.files, plugins: c.plugins } }));
+    } catch (e) { /* no storage, or it is full: a reload then counts as a first look */ }
+  }
+  function recallSeen(s) {
+    let was = null;
+    try { was = JSON.parse(sessionStorage.getItem(SEEN) || "null"); } catch (e) { was = null; }
+    if (was && was.sha && was.trial === s.trial.path) { ui.seenPlan = was.sha; ui.seen = { parts: was.parts, approved: was.approved, model: null, contents: was.contents }; }
+  }
+
+  function ownWrite(part, from, to) {
+    if (from && to && from !== to) (ui.own = ui.own || {})[`${part}:${to}`] = from;
+  }
+  // Every part that changed goes back to the seen one through saves made on this page.
+  function ownEdit(s) {
+    const now = s.plan.parts, was = ui.seen && ui.seen.parts, own = ui.own || {};
+    if (!now || !was || now.files !== was.files || now.plugins !== was.plugins) return false;
+    return ["trial", "prompt"].every((part) => {
+      let sha = now[part];
+      for (let i = 0; i < 200 && sha && sha !== was[part]; i++) sha = own[`${part}:${sha}`];
+      return sha === was[part];
+    });
+  }
+
+  // The texts and file names of the plan, to say what changed: once for the seen plan, once for each new one.
+  async function loadContents(s) {
+    const seen = ui.seenPlan === s.plan.sha, sha = s.plan.sha;
+    if (ui.contentsLoading || (seen ? ui.seen.contents && "trial" in ui.seen.contents : ui.nowContents && ui.nowContents.sha === sha)) return;
+    ui.contentsLoading = true;
+    try {
+      const c = await api("/api/plan-contents");
+      if (c.sha !== sha) return;  // it changed meanwhile: the next poll asks again
+      if (ui.seenPlan === sha) { ui.seen.contents = c; keepSeen(s); }
+      else { ui.nowContents = c; if (ui.tab === "plan") renderTab("plan", true); }
+    } catch (e) { /* the words then name the part that changed, without its lines */
+    } finally {
+      ui.contentsLoading = false;
+    }
+  }
+
+  const planChanged = (s) => Boolean(ui.seenPlan) && ui.seenPlan !== s.plan.sha;
+  // While a start is checked nothing can be pressed: a change made now is shown when that ends.
+  const planHeld = (s) => planChanged(s) && !["checking", "starting", "busy"].includes(s.process.state);
+
+  // Changed lines of a text, "- old" and "+ new", in order.
+  function changedLines(before, after) {
+    const a = String(before).split("\n"), b = String(after).split("\n");
+    let from = 0, end = 0;
+    while (from < a.length && from < b.length && a[from] === b[from]) from++;
+    while (end < a.length - from && end < b.length - from && a[a.length - 1 - end] === b[b.length - 1 - end]) end++;
+    const x = a.slice(from, a.length - end), y = b.slice(from, b.length - end);
+    if (x.length * y.length > 250000) return [...x.map((l) => "- " + l), ...y.map((l) => "+ " + l)];
+    const n = x.map(() => new Array(y.length + 1).fill(0));  // longest common lines from [i][j] on
+    n.push(new Array(y.length + 1).fill(0));
+    for (let i = x.length - 1; i >= 0; i--) for (let j = y.length - 1; j >= 0; j--) n[i][j] = x[i] === y[j] ? n[i + 1][j + 1] + 1 : Math.max(n[i + 1][j], n[i][j + 1]);
+    const out = [];
+    for (let i = 0, j = 0; i < x.length || j < y.length;) {
+      if (i < x.length && j < y.length && x[i] === y[j]) { i++; j++; }
+      else if (j >= y.length || (i < x.length && n[i + 1][j] >= n[i][j + 1])) out.push("- " + x[i++]);
+      else out.push("+ " + y[j++]);
+    }
+    return out;
+  }
+
+  function changedFiles(was, now) {  // "orders.json changed, run.sh added", or "" when the names are not known
+    if (!was || !now) return "";
+    const all = [...new Set([...Object.keys(was), ...Object.keys(now)])].filter((f) => was[f] !== now[f]).sort()
+      .map((f) => `${f} ${!(f in was) ? "was added" : !(f in now) ? "was removed" : "changed"}`);
+    return all.slice(0, 8).join(", ") + (all.length > 8 ? ` and ${all.length - 8} more` : "");
+  }
+
+  // What changed since the person looked: [{ text, lines }], in plain words, the exact lines beside them.
+  function planChanges(s) {
+    const seen = ui.seen || {}, was = seen.parts, now = s.plan.parts, a = seen.contents || {}, b = ui.nowContents && ui.nowContents.sha === s.plan.sha ? ui.nowContents : {};
+    const out = [], differs = (part) => was && now && was[part] !== now[part];
+    const lines = (part) => (part in a && part in b ? changedLines(a[part], b[part]) : []);
+    if (differs("prompt")) out.push({ text: "The task text changed.", lines: lines("prompt") });
+    if (differs("trial")) {
+      const about = seen.model && s.plan_model ? Coach.shared.changedAreas(seen.model, s.plan_model) : null;
+      out.push({ text: !about ? "Settings in trial.toml changed." : about.length ? `Settings in trial.toml changed: ${about.join(", ")}.` : "trial.toml changed in a place the rows on this page do not show.", lines: lines("trial") });
+    }
+    if (differs("files")) { const f = changedFiles(a.files, b.files); out.push({ text: `The starting files changed${f ? `: ${f}` : ""}. The worker gets a copy of them.`, lines: [] }); }
+    if (differs("plugins")) { const f = changedFiles(a.plugins, b.plugins); out.push({ text: `The trial's plugins changed${f ? `: ${f}` : ""}. Plugins are code that AJX runs.`, lines: [] }); }
+    return out.length ? out : [{ text: "Part of the plan changed. Look at all of it again.", lines: [] }];
+  }
+
+  // Start and Run again wait until the person has read what changed: this says it, and its button is the first press.
+  function holdNotice(s) {
+    if (!planHeld(s)) return null;
+    return h("div", { class: "warnbox", "data-key": "plan-changed" }, h("b", { text: "The plan changed since you looked at it" }),
+      h("ul", { class: "list" }, planChanges(s).map((c) => h("li", {}, c.text,
+        c.lines.length ? h("pre", { class: "logtail", "data-scroll": "plan-lines", tabindex: "0", text: c.lines.slice(0, 200).join("\n") + (c.lines.length > 200 ? `\n… and ${c.lines.length - 200} more lines` : "") }) : null))),
+      h("p", { class: "small", style: "margin:4px 0 8px", text: (Object.keys(ui.own || {}).length ? "This lists what you saved here together with what changed beside it: by your agent, an editor or another tab, or because a setting you saved leads to other files."
+        : "The change was not made on this page: your agent, an editor or another tab made it.") + " Nothing starts from this page until you have seen it." }),
+      h("button", { type: "button", "data-key": "plan-seen", "data-fk": "plan-seen", onclick: () => { takeSeen(s); render(true); } }, "I have seen the changes"));
+  }
+
+  // ------------------------------------------------------------------ what one yes starts
+  const someIds = (ids) => ids.slice(0, 6).join(", ") + (ids.length > 6 ? ` and ${ids.length - 6} more` : "");
+  const agentsText = (ids) => (ids.length ? `${ids.length} agent${ids.length === 1 ? "" : "s"} (${someIds(ids)})` : "no agent");
+  const toStart = (s) => s.output.to_start || s.output.unstarted || [];
+  const againIds = (s, where) => (s.output.run_again || {})[where] || [];
+  // Attempts whose worker ended, or was cut, before the report was written: a start finishes that.
+  const owedReports = (s) => (s.runs || []).filter((r) => r.planned && r.started && !r.complete && !r.to_start && !r.never_ran).map((r) => r.id);
+  // Every model call that a yes can lead to. An attempt's report takes up to three: the worker's own account, a
+  // reconstruction when there is none, and the asks. From two attempts on, one more compares them.
+  function callsText(s, ids, reports, others) {
+    if (s.plan_model && Coach.shared.simulated(s.plan_model)) return "The demo calls no model, so this costs nothing.";
+    const n = ids.length + reports.length;
+    if (!n) return "";
+    return `Model calls: ${ids.length ? `${ids.length} worker run${ids.length === 1 ? "" : "s"}, then ` : ""}up to ${3 * n} for the report${n === 1 ? "" : "s"}${n + others > 1 ? ", and 1 that compares the attempts" : ""}.`;
+  }
+  const callsPer = (s) => (s.plan_model && Coach.shared.simulated(s.plan_model) ? "The demo calls no model, so this costs nothing."
+    : "Each agent is one worker run, then up to 3 model calls for its report; 1 more compares the attempts.");
+  const finished = (s) => (s.runs || []).filter((r) => r.started && r.complete && !r.never_ran).length;
+
+  function droppedNotice(s) {
+    const d = s.start_dropped;
+    return !d || ACTIVE.includes(s.process.state) ? null : h("div", { class: "warnbox", "data-key": "start-dropped" },
+      h("b", { text: "Your last start did not happen. " }), `At ${clock(d.at)}: ${d.reason}. If you still want it, ask for it again on the Plan tab.`);
   }
 
   // The plan Restart names: the one the Plan tab last showed, or the one last approved (after a
@@ -346,11 +487,21 @@
   async function stopConsole() {
     const where = ui.snap ? ui.snap.trial.short.replace(/\/trial\.toml$/, "") : "<trial>";
     const unsaved = unsavedText() ? "You have text on this page that is not saved. Closing drops it.\n\n" : "";
-    if (!confirm(`Close this console?\n\n${unsaved}Its server stops. Runs keep going. Reopen it any time with:\najx console open ${where}`)) return;
+    const drops = Boolean(ui.snap && ui.snap.start_waits);
+    if (!confirm(drops ? `Close this console now?\n\n${unsaved}A start is still being prepared. Closing drops it: nothing starts, and the page says so when you open it again. To keep it, wait until the Live tab shows the run.\n\nReopen with:\najx console open ${where}`
+      : `Close this console?\n\n${unsaved}Its server stops. Runs keep going. Reopen it any time with:\najx console open ${where}`)) return;
     try {
-      const res = await api("/api/shutdown", {});
+      const res = await api("/api/shutdown", { drops_start: drops });
       ui.stopped = res.reopen || `ajx console open ${where}`;
+      ui.stoppedDropped = Boolean(res.dropped);
     } catch (e) {
+      if (e.status === 409) {  // a start began, or ended, after the question was asked: ask again, with what closing means now
+        await refresh(true);
+        if (ui.snap && !ui.offline && Boolean(ui.snap.start_waits) !== drops) {
+          if (drops) toast(ACTIVE.includes(ui.snap.process.state) ? "The run has started meanwhile. It goes on without the console." : "The start is over: the Plan tab says why it did not run.");
+          return stopConsole();
+        }
+      }
       toast(e.message, true);
       return;
     }
@@ -369,6 +520,7 @@
     }
     document.getElementById("tab-plan").replaceChildren(h("div", { class: "card empty" },
       h("h2", { text: "The console is closed" }),
+      ui.stoppedDropped ? h("p", { text: "The start that was still being prepared was dropped: nothing was started." }) : null,
       h("p", { text: "Runs keep going without it. Reopen it with:" }),
       h("pre", { class: "logtail", text: ui.stopped })));
   }
@@ -460,6 +612,7 @@
     if (p.state === "starting") return { disabled: true, label: "Checking, then starting\u2026", reason: "It starts by itself if both checks pass." };
     if (p.state === "busy") return { disabled: true, label: "Busy", reason: "Rebuilding the reports." };
     if (anyDirty(s)) return { disabled: true, label: "Check and start", reason: "Save or discard your changes first." };
+    if (planHeld(s)) return { disabled: true, label: "Check and start", reason: "The plan changed since you looked at it. Read what changed above, then press \u201cI have seen the changes\u201d." };
     if (out.blocker) {
       return { disabled: true, label: out.blocker_kind === "complete" ? "Finished" : "Check and start",
                reason: out.blocker_kind === "complete" ? "Every planned attempt has finished. Use Run again to start another." : out.blocker };
@@ -469,14 +622,15 @@
     if (r.current && r.needs_ack && (r.warnings || []).length && !ui.acceptWarnings) {
       return { disabled: true, label: "Check and start", reason: `${r.unchecked ? "The setup check could not check everything." : "This task acts in an account."} To start, tick “I accept these warnings for this run” above.` };
     }
+    const go = toStart(s), owed = owedReports(s), calls = callsText(s, go, owed, finished(s));
     if (out.resumable) {
-      if ((out.unstarted || []).length) {
-        return { disabled: false, label: `Resume: ${out.unstarted.length} attempt(s) left`,
-                 reason: "Runs the attempts that have not started, and finishes any unfinished report. Finished or stopped attempts are never run again." };
+      if (go.length) {
+        return { disabled: false, label: `Resume: ${go.length} attempt(s) left`,
+                 reason: `Starts ${agentsText(go)}${owed.length ? `, and finishes the report for ${someIds(owed)}` : ""}. ${calls} Finished or stopped attempts are never run again.` };
       }
       if ((out.pending_reports || []).length) {
-        return { disabled: false, label: `Finish the report for ${out.pending_reports.join(", ")}`,
-                 reason: "The worker already stopped. This writes the missing report; it does not run the task again (Run again does)." };
+        return { disabled: false, label: `Finish the report for ${someIds(out.pending_reports)}`,
+                 reason: `The worker already stopped. This writes the missing report and starts no agent for the task (Run again does). ${calls}` };
       }
       return { disabled: false, label: "Resume", reason: "Finishes the remaining stages; a finished or stopped attempt is never run again." };
     }
@@ -485,6 +639,7 @@
       reason: ready ? `${r.unchecked ? "Not fully checked, and accepted," : "Ready"} for this plan (checked at ${clock(r.checked_at)}).`
         : r.current && r.status === "not_ready" ? "The last check failed. This checks again and starts only if it passes."
           : "Checks the setup first, and starts only if the check passes.",
+      calls: `This starts ${agentsText(go)}. ${calls}`,
     };
   }
 
@@ -762,7 +917,7 @@
                    oninput: (e) => { typedSetting(s); ui.drafts.settings[key] = e.target.value; updateDirty(); } }),
       hint ? h("small", { text: hint }) : null);
     const budgetHint = (t.cells || []).some((c) => c.budget_enforced)
-      ? "Optional. Claude Code enforces it; other agents ignore it." : "Optional. None of these agents enforces a budget.";
+      ? "Optional. Claude Code enforces it for the worker's run, not for the report's calls; other agents ignore it." : "Optional. None of these agents enforces a budget.";
     const outStatus = !out.started ? "Not started yet."
       : `${out.complete} of ${out.planned} planned attempt(s) finished` + (out.started > out.complete ? `, ${out.started - out.complete} in progress or stopped.` : ".");
     const st = startState(s);
@@ -772,7 +927,7 @@
         num("timeout_minutes", "Time limit (minutes)", null, { min: 1, step: 1 }),
         num("repetitions", "Attempts", null, { min: 1, step: 1 })),
       h("p", { class: "note", text: "AJX stops the worker at the time limit. Each attempt is a separate fresh run of the same task. Reporting adds time afterwards." }),
-      num("max_budget_usd", "Budget per attempt (USD)", budgetHint, { min: 0, step: 0.5, placeholder: "none" }),
+      num("max_budget_usd", "Budget per worker run (USD)", budgetHint, { min: 0, step: 0.5, placeholder: "none" }),
       lock ? h("p", { class: "lock", text: lock }) : null,
       h("div", { class: "row", id: "settings-actions", hidden: true },
         h("button", { class: "primary", onclick: () => saveSettings(s) }, "Save changes"),
@@ -785,8 +940,10 @@
       h("div", { class: "hr" }),
       h("h3", { text: "Readiness" }),
       readinessView(s),
+      droppedNotice(s), holdNotice(s),
       h("button", { id: "start-btn", class: "primary start-btn", disabled: st.disabled ? true : null, "aria-describedby": "start-reason",
-                    onclick: (e) => { e.currentTarget.disabled = true; act("/api/start", { plan: s.plan.sha, accept_warnings: ui.acceptWarnings }, "Checking readiness, then starting\u2026"); } }, st.label),
+                    onclick: (e) => { e.currentTarget.disabled = true; act("/api/start", { plan: restartPlan(s), accept_warnings: ui.acceptWarnings }, "Checking readiness, then starting\u2026"); } }, st.label),
+      st.calls ? h("p", { class: "note", text: st.calls }) : null,
       h("p", { id: "start-reason", class: "reason" + (st.disabled ? " block" : ""), text: st.reason }),
       !s.plan.complete ? null : h("p", { class: "note" }, "Starting approves plan ",
         h("span", { class: "mono", title: "A fingerprint of " + (s.plan.covers || []).join(", ") + ". Any change to them gives a new plan id.", text: s.plan.short.slice(0, 7) }),
@@ -803,25 +960,35 @@
     const out = s.output, t = s.trial;
     if (!out.attempts_exist || ACTIVE.includes(s.process.state)) return null;
     const changed = out.blocker_kind === "changed";
-    const blocked = Boolean(s.trial.error) || !s.plan.complete || (s.readiness.current && s.readiness.needs_ack && (s.readiness.warnings || []).length && !ui.acceptWarnings);
-    const edits = anyDirty(s), why = edits ? "Save or discard your changes first." : null;
+    const held = planHeld(s), same = againIds(s, "same_folder"), fresh = againIds(s, "fresh_folder"), left = toStart(s);
+    const blocked = Boolean(s.trial.error) || !s.plan.complete || held || !s.output.run_again || (s.readiness.current && s.readiness.needs_ack && (s.readiness.warnings || []).length && !ui.acceptWarnings);
+    const edits = anyDirty(s), why = edits ? "Save or discard your changes first." : held ? "The plan changed since you looked at it. Read what changed first." : null;
     const where = t.short.replace(/\/trial\.toml$/, "");
-    const go = (mode, msg) => act("/api/again", { mode, plan: s.plan.sha, accept_warnings: ui.acceptWarnings }, msg);
+    const go = (mode, msg) => act("/api/again", { mode, plan: restartPlan(s), accept_warnings: ui.acceptWarnings }, msg);
+    const full = Boolean(s.output.run_again) && !same.length;
+    const each = same.length > 1 ? ", one new attempt for each worker" : "";
+    const leftText = left.length ? `Not started by this: ${someIds(left)}, left from before. Resume starts ${left.length === 1 ? "it" : "them"}.` : "";
+    const hereAsks = ["Run again in this output folder, with the same settings?", `This starts ${agentsText(same)}${each}. ${callsText(s, same, [], finished(s))}`, leftText,
+                      "The results sit next to the earlier attempts, so they compare directly."].filter(Boolean).join("\n\n");
+    const freshAsks = ["Run again in a new, empty output folder?", `This starts ${agentsText(fresh)}. ${callsText(s, fresh, [], 0)}`,
+                       "Use this after changing the task or settings. The current folder and its attempts stay where they are."].join("\n\n");
     return h("div", { class: "againbox" },
       h("h3", { text: "Run again" }),
-      h("p", { class: "small", style: "margin:0 0 8px", text: "Starts a new attempt of the same task after the readiness check. Earlier attempts stay exactly as they are; nothing runs twice." }),
+      h("p", { class: "small", style: "margin:0 0 8px", "data-key": "again-says" }, s.output.run_again
+        ? [h("b", { text: "Here" }), ` starts ${agentsText(same)}. `, h("b", { text: "In a fresh folder" }), ` starts ${agentsText(fresh)}. ${leftText} The setup is checked first. Earlier attempts stay as they are.`]
+        : "This console was started by another version of AJX. Close it and open it again to run again from here."),
       h("div", { class: "row" },
-        h("button", { class: "primary", disabled: changed || blocked || edits ? true : null, "data-clean": "", "data-base-off": changed || blocked ? "1" : null,
-                      title: why || (changed ? "The settings changed since these attempts; run again in a fresh folder." : null),
-                      onclick: () => { if (confirm(`Run attempt ${out.planned + 1} in this output folder, with the same settings? It sits next to the earlier attempts, so their results compare directly.`)) go("same-folder", "Run again: checking readiness, then starting\u2026"); } },
+        h("button", { class: "primary", disabled: changed || blocked || full || edits ? true : null, "data-clean": "", "data-base-off": changed || blocked || full ? "1" : null,
+                      title: why || (full ? "This output folder has as many attempts as it can hold; run again in a fresh folder." : changed ? "The settings changed since these attempts; run again in a fresh folder." : null),
+                      onclick: () => { if (confirm(hereAsks)) go("same-folder", "Run again: checking readiness, then starting\u2026"); } },
           "Run again here"),
         h("button", { disabled: blocked || edits ? true : null, "data-clean": "", "data-base-off": blocked ? "1" : null, title: why,
-                      onclick: () => { if (confirm("Run again in a new, empty output folder? Use this after changing the task or settings. The current folder and its attempts stay where they are.")) go("fresh-folder", "Run again in a fresh folder: checking readiness, then starting\u2026"); } },
+                      onclick: () => { if (confirm(freshAsks)) go("fresh-folder", "Run again in a fresh folder: checking readiness, then starting\u2026"); } },
           "Run again in a fresh folder")),
       h("p", { class: "tiny muted", style: "margin:8px 0 0" }, "To change settings before starting, ",
         h("button", { class: "link", disabled: s.locks.prompt === "Locked while a run or command is in progress." || edits ? true : null, "data-clean": "",
                       "data-base-off": s.locks.prompt === "Locked while a run or command is in progress." ? "1" : null, title: why,
-                      onclick: () => { if (confirm("Point trial.output_dir at a new, empty folder without starting? The recorded attempts stay where they are; the task and settings unlock.")) act("/api/fresh-output", { base: t.sha256 }, (r) => `Fresh output folder: ${r.output_dir}. Settings are editable again.`); } },
+                      onclick: () => { if (confirm("Point trial.output_dir at a new, empty folder without starting? The recorded attempts stay where they are; the task and settings unlock.")) act("/api/fresh-output", { base: t.sha256 }, (r) => `Fresh output folder: ${r.output_dir}. Settings are editable again.${r.attempts ? ` Attempts per worker: ${r.attempts}, as planned.` : ""}`); } },
           "switch to a fresh output folder"), " first."),
       h("p", { class: "reason block", "data-clean-note": "", hidden: !edits || null, text: "Save or discard your changes first." }),
       h("p", { class: "cmd", text: `agents: ajx console again ${where} --same-folder | --fresh-folder` }));
@@ -974,7 +1141,8 @@
     }
     function budgetHint(m) {
       const some = m.workers.some((w) => w.cli === "claude-code"), all = m.workers.every((w) => w.cli === "claude-code");
-      return all ? "Optional. Claude Code stops at this amount." : some ? "Optional. Claude Code stops at this amount; the other agents ignore it, so for them the time limit is the cap."
+      const only = " It covers the worker's own run, not the model calls for its journey and report.";
+      return all ? "Optional. Claude Code stops at this amount." + only : some ? "Optional. Claude Code stops at this amount; the other agents ignore it, so for them the time limit is the cap." + only
         : "Optional. These agents do not enforce a budget: it is recorded, and the time limit is the cap.";
     }
     function containerSays(e) {
@@ -1216,6 +1384,9 @@
       }
       return out;
     }
+
+    // The rows a change touches, in words; the task text has a line of its own.
+    const changedAreas = (a, b) => [...new Set(changeList(a, b).filter((c) => c.text !== "Task · prompt edited").map((c) => nodeWord(c.node)))];
 
     function shown(v) {
       if (v === "" || v === null || v === undefined) return "(empty)";
@@ -1538,6 +1709,8 @@
       try {
         const res = await api("/api/plan/save", { model: P.cur, base: P.base.sha, prompt_base: P.base.prompt });
         P.adoptNext = true;
+        ownWrite("trial", P.base.sha, res.sha256);
+        ownWrite("prompt", P.base.prompt, res.prompt_sha256);
         const n = (res.changes || []).length;
         toast(`Saved${n ? " " + plural(n, "change") : ""}. The plan changed, so readiness is checked again before it starts.`);
         await refresh(true);
@@ -1560,7 +1733,7 @@
     function freshOutput() {
       if (dirty() || ui.inflight) return;
       if (!confirm("Point trial.output_dir at a new, empty folder? The recorded attempts stay where they are, and the task and settings unlock.")) return;
-      act("/api/fresh-output", { base: P.snap.trial.sha256 }, (r) => `Fresh output folder: ${r.output_dir}. Settings are editable again.`);
+      act("/api/fresh-output", { base: P.snap.trial.sha256 }, (r) => `Fresh output folder: ${r.output_dir}. Settings are editable again.${r.attempts ? ` Attempts per worker: ${r.attempts}, as planned.` : ""}`);
     }
 
     function addWorker(envId) {
@@ -1818,7 +1991,7 @@
           F("Time limit per attempt (minutes)", inp("run.minutes", { num: 1, min: 0.1, live: () => { total.textContent = totalText(P.cur); } }), "AJX stops the worker at this time."),
           F("Attempts per worker", inp("run.attempts", { num: 1, min: 1, step: 1, live: () => { total.textContent = totalText(P.cur); } }), "Each attempt is a fresh run of the same task. 3 shows how much the result varies.")),
         total,
-        F("Budget per attempt (USD)", inp("run.budget", { num: 1, min: 0, ph: "no budget" }), budgetHint(m)),
+        F("Budget per worker run (USD)", inp("run.budget", { num: 1, min: 0, ph: "no budget" }), budgetHint(m)),
         h("details", { class: "cp-adv", "data-key": "cp-adv-run" }, h("summary", { text: "Advanced" }),
           F("Attempts at the same time", inp("run.parallel", { num: 1, min: 1, step: 1 }), "1 by default. With more, timings cannot be compared."),
           F("Reporting time limit (minutes)", inp("run.report_minutes", { num: 1, min: 0.1 }), "Time for writing the report after each attempt. It is not part of the time limit above."),
@@ -2059,7 +2232,7 @@
     }
     function paintMap() {
       const m = P.cur, s = P.snap, t = m.task, r = m.run, ac = m.account, nc = m.checks.length, lint = lintOf(t.prompt).length, E = effW(m);
-      const budget = String(r.budget ?? "").trim() === "" ? "no budget limit" : `budget $${r.budget} per attempt`, par = Number(r.parallel) || 1;
+      const budget = String(r.budget ?? "").trim() === "" ? "no budget limit" : `budget $${r.budget} per worker run`, par = Number(r.parallel) || 1;
       const att = Number(r.attempts) || r.attempts, lk = lockKind();
       const prompt = String(t.prompt || "").trim();
       const taskSub = [t.materials.length ? plural(t.materials.length, "material") : null, t.fixture ? "starting files" : null, t.setup.length ? plural(t.setup.length, "setup command") : null].filter(Boolean).join(" · ");
@@ -2242,19 +2415,19 @@
              : h("li", { text: "It runs in a container. It still has the credentials you give it, and the network unless that is set to none." }),
         h("li", { text: "The worker runs commands without asking you first." }),
         sim ? h("li", { text: "This demo's worker is simulated: no agent or model is called, so it costs nothing." })
-            : h("li", {}, `Model calls can cost money. ${budget ? `Budget: $${budget} per attempt (${budgetHint(m).replace(/^Optional\. /, "")})` : "No budget is set; the time limit is the cap."} `,
+            : h("li", {}, `Model calls can cost money. ${budget ? `Budget: $${budget} per worker run. ${budgetHint(m).replace(/^Optional\. /, "")}` : "No budget is set; the time limit is the worker's cap, and the calls for the reports have none."} `,
                 h("button", { type: "button", class: "link", onclick: () => openNode("run", { force: true }) }, budget ? "Change the limits" : "Set the limits")),
         h("li", { text: "You can stop it on the Live tab. Closing this page does not stop it." }));
       const done = !active && s.output.blocker_kind === "complete";
       swap(P.startEl, [
         h("div", { class: "cp-srow" }, h("h3", { text: running ? "Running" : done ? "Finished" : "Start" })),
-        head, warnBox,
+        droppedNotice(s), holdNotice(s), head, warnBox,
         // one main button: Start; while it runs, the way to the Live tab; when all is done, the way to the results
         running || done
           ? h("button", { type: "button", class: "cp-btn", "data-fk": "start", "aria-describedby": "cp-why", onclick: () => setTab(running ? "live" : "results") }, running ? "Follow it on the Live tab" : "See the results")
           : h("button", { type: "button", class: "cp-btn", "data-fk": "start", disabled: st.disabled || null, "aria-describedby": "cp-why",
-                          onclick: (e) => { e.currentTarget.disabled = true; act("/api/start", { plan: P.snap.plan.sha, accept_warnings: ui.acceptWarnings }, "Checking the setup, then starting…"); } }, st.label),
-        h("div", { id: "cp-why", class: "cp-why" + (st.disabled && !running && !done ? " cp-block" : ""), text: running ? `${st.reason.replace(/ Watch it in Live\.$/, "")} Stop is on the Live tab.` : st.reason }),
+                          onclick: (e) => { e.currentTarget.disabled = true; act("/api/start", { plan: restartPlan(P.snap), accept_warnings: ui.acceptWarnings }, "Checking the setup, then starting…"); } }, st.label),
+        h("div", { id: "cp-why", class: "cp-why" + (st.disabled && !running && !done ? " cp-block" : ""), text: running ? `${st.reason.replace(/ Watch it in Live\.$/, "")} Stop is on the Live tab.` : [st.reason, st.calls].filter(Boolean).join(" ") }),
         done ? runAgainBox(s) : null,
         running ? null : [h("div", { class: "cp-gh", text: done ? "When it runs again" : "Before you start" }), facts],
         h("div", { class: "cp-small cp-checkrow" },
@@ -2508,7 +2681,7 @@
         if (!first && before) {
           const nodes = changeList(before, P.saved).map((c) => c.node);
           flashNodes(nodes);
-          if (!ours && !ui.inflight && nodes.length) toast("trial.toml changed on disk (by your agent or an editor). The page shows the new version.");
+          if (!ours && !ui.inflight && nodes.length) toast("The plan changed on disk (by your agent or an editor). The page shows the new version.");
         }
         return true;
       }
@@ -2597,7 +2770,7 @@
     function touch() { if (P.el && P.el.isConnected && P.snap) { paintStart(); paintBar(); } }
     return { render, touch, dirty: () => Boolean(P.cur) && (dirty() || P.stale),
              drop: () => { P.serverSig = null; P.cur = clone(P.saved); P.stale = false; P.adds = {}; },
-             shared: { envName, envFacts, modelsOf, simulated, plural, stable, FOLDER, BOUNDARY } };  // pure helpers the Live map reuses
+             shared: { changedAreas, envName, envFacts, modelsOf, simulated, plural, stable, FOLDER, BOUNDARY } };  // pure helpers the Live map reuses
   })();
 
   // ------------------------------------------------------------------ live tab
@@ -2742,7 +2915,7 @@
         return { tone: "now", text: (s.process.state === "stopping" ? "stopping: " : "") + (DOING[now] || now) + t, live: true };
       }
       if (!r.started) {
-        return { tone: "idle", text: r.planned && s.process.state === "running" && s.process.job === "run" ? "waiting its turn" : "not started" };
+        return { tone: "idle", text: r.planned && s.process.state === "running" && s.process.job === "run" && (!s.process.runs || s.process.runs.includes(r.id)) ? "waiting its turn" : "not started" };
       }
       let out;
       const err = r.stages.find((x) => x.status === "error"), v = r.verify;
@@ -3247,7 +3420,7 @@
       if (L.preview && (L.preview.dir !== s.output.dir || !s.runs.some((r) => r.id === L.preview.run))) L.preview = null;
       refreshPreview(s);
       const root = L.root || (L.root = h("div", { class: "lv-page" }));
-      const head = part("head", C.stable([liveCounts(s), s.trial.error, s.trial.output_dir, s.output.dir, s.process, ui.restartOpen, ui.acceptWarnings, mustAccept(s.readiness), restartPlan(s), restartFailed(s), s.runs.map((r) => [r.current, r.started])]), "div", {},
+      const head = part("head", C.stable([s.start_dropped, liveCounts(s), s.trial.error, s.trial.output_dir, s.output.dir, s.process, ui.restartOpen, ui.acceptWarnings, mustAccept(s.readiness), restartPlan(s), restartFailed(s), s.runs.map((r) => [r.current, r.started])]), "div", {},
         () => [h("h1", { text: "Live" }), h("p", { class: "sub", text: liveCounts(s) }), processCard(s), nothingYet(s)]);
       const map = part("map", C.stable([s.plan_model, (s.plan_options || {}).harnesses, s.output, s.process.state, s.process.since || null, s.process.job || null, s.runs.map(lean)]),
         "div", {}, () => mapCard(s));
@@ -3271,7 +3444,7 @@
   // checks or a cleanup that a stop cuts short, attempts that wait their turn, or only the report.
   function stopWords(s) {
     const now = s.runs.filter((r) => liveStage(s, r)), at = (stage) => now.filter((r) => r.current === stage).map((r) => r.id);
-    const whole = s.process.job === "run", waiting = whole ? (s.output.unstarted || []).length : 0;
+    const whole = s.process.job === "run", waiting = whole ? (s.output.unstarted || []).filter((id) => !s.process.runs || s.process.runs.includes(id)).length : 0;
     const setup = whole ? at("prepare") : [], checks = at("verify");
     // A trial file that cannot be read does not say whether there are cleanup commands: assume there are.
     const cleaning = !s.plan_model || ((s.plan_model.account || {}).teardown || []).length ? at("teardown") : [];
@@ -3298,6 +3471,7 @@
                    checking: "Checking readiness.", starting: "Checking readiness, then starting.", busy: "Rebuilding the reports." }[p.state] || p.state;
     const lines = p.log_tail || [];
     const plan = restartPlan(s), failed = restartFailed(s);
+    const running = new Set(s.runs.filter((r) => r.current).map((r) => r.id)), left = toStart(s).filter((id) => !running.has(id));
     const off = !plan || (mustAccept(s.readiness) && !ui.acceptWarnings) ? true : null;
     return h("div", { class: "card" + (p.state === "stopping" ? " attn" : "") },
       h("div", { class: "row spread" },
@@ -3321,18 +3495,22 @@
         h("p", { class: "small", style: "margin:0 0 8px", text: "Restart stops this run (AJX cleans up first and keeps its evidence), then starts a new attempt of the plan you last saw or approved. If the plan changes before the new attempt starts, nothing new starts and this page says why." }),
         h("p", { class: "small", style: "margin:0 0 8px", "data-key": "restart-calls", text: "\u201cRestart here\u201d also finishes the report of each stopped attempt whose worker had started"
           + (s.plan_model && Coach.shared.simulated(s.plan_model) ? "." : ", and that calls the model again: the worker's agent for the journey, the reporter for the asks.")
-          + ((s.output.unstarted || []).length ? " It also runs the attempts that did not start yet." : "") + " \u201cRestart in a fresh folder\u201d leaves those reports unfinished." }),
+          + " \u201cRestart in a fresh folder\u201d leaves those reports unfinished." }),
+        h("p", { class: "small", style: "margin:0 0 8px", "data-key": "restart-starts" }, h("b", { text: "Here" }), s.output.run_again && !againIds(s, "same_folder").length ? " is off: this output folder has as many attempts as it can hold. "
+          : ` starts ${agentsText([...left, ...againIds(s, "same_folder")])}` + `${left.length ? `: the new attempt, and ${left.length} that did not start yet` : ""}. `, h("b", { text: "In a fresh folder" }), ` starts ${agentsText(againIds(s, "fresh_folder"))}. `
+          + callsPer(s)),
         stop.cut.map((line) => h("div", { class: "warnbox", style: "margin:0 0 8px", "data-key": "restart-cuts", text: line })),
-        plan ? null : h("div", { class: "errbox", "data-key": "restart-plan-changed", text: (ui.seenPlan || s.plan.approval.state !== "none" ? "The plan changed since you last looked at it, so Restart is off." : "You have not looked at the plan on this page yet, so Restart is off.") + " Look at the Plan tab, then come back and restart. The run goes on." }),
+        plan ? null : h("div", { class: "errbox", "data-key": "restart-plan-changed", text: (ui.seenPlan || s.plan.approval.state !== "none" ? "The plan changed since you last looked at it, so Restart is off." : "You have not looked at the plan on this page yet, so Restart is off.") + " Look at the Plan tab: it says what changed. Then come back and restart. The run goes on." }),
         // The Start card has no box to tick while a run is on, so the new attempt's acceptance is asked for here.
         mustAccept(s.readiness) ? h("label", { class: "small", style: "display:block;margin:0 0 8px" },
           h("input", { type: "checkbox", "data-key": "lv-accept", checked: ui.acceptWarnings ? true : null, onchange: (e) => { ui.acceptWarnings = e.target.checked; renderTab("live", true); } }),
           " I accept the setup check's warnings for the new attempt. They are on the Plan tab.") : null,
         h("div", { class: "row" },
-          h("button", { class: "primary", disabled: off || moved || null, onclick: () => { ui.restartOpen = false; act("/api/restart", { mode: "same-folder", plan, accept_warnings: ui.acceptWarnings }, "Stopping, then starting a new attempt here\u2026"); } }, "Restart here (adds an attempt)"),
+          h("button", { class: "primary", disabled: off || moved || (s.output.run_again && !againIds(s, "same_folder").length) || null, onclick: () => { ui.restartOpen = false; act("/api/restart", { mode: "same-folder", plan, accept_warnings: ui.acceptWarnings }, "Stopping, then starting a new attempt here\u2026"); } }, "Restart here (adds an attempt)"),
           h("button", { disabled: off, onclick: () => { ui.restartOpen = false; act("/api/restart", { mode: "fresh-folder", plan, accept_warnings: ui.acceptWarnings }, "Stopping, then starting in a fresh folder\u2026"); } }, "Restart in a fresh folder"),
           h("button", { class: "link", onclick: () => { ui.restartOpen = false; renderTab("live", true); } }, "Cancel"))) : null,
       p.restarting ? h("div", { class: "okbox", text: "Restarting: AJX is cleaning up this run. A new attempt starts when it ends, unless the plan changes first." }) : null,
+      failed ? null : droppedNotice(s),
       failed && !active ? h("div", { class: "errbox", "data-key": "restart-failed", text: `The run was stopped, and the new attempt did not start: ${failed}. Look at the Plan tab, then start from there.` }) : null,
       (p.state === "running" || p.state === "stopping") ? h("p", { class: "note", text: p.state === "stopping" && stop.cleaning.length
         ? `The run ends when the cleanup commands of ${stop.cleaning.join(", ")} are done.`

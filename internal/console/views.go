@@ -513,6 +513,8 @@ func runView(sp M, out, rid string, planned bool, feedLimit int) M {
 	cleanupOwed := neverRan && util.Truthy(st["setup_started"]) &&
 		(teardown != "ok" || util.Get(marks, "teardown", "status") != "done" ||
 			util.Truthy(st["environment"]) && envCleanup["confirmed"] != true)
+	// A start runs the worker of an attempt that has none yet, also after a preparation that ended before its [[setup]].
+	toStart := !util.Truthy(execMark["status"]) && !neverRan && !(prepared == "running" && (ownedEnv || util.Truthy(st["setup_started"])))
 	complete := util.Get(marks, "render", "status") == "done" || (neverRan && !cleanupOwed)
 	if complete && cell != nil && envcheck.TaskOutcome("succeeded", st) == "check_cut" {
 		rep, _ := strconv.Atoi(rid[strings.LastIndex(rid, "-r")+2:])
@@ -603,7 +605,7 @@ func runView(sp M, out, rid string, planned bool, feedLimit int) M {
 	}
 	return M{
 		"id": rid, "planned": planned, "started": started, "has_state": isFile(filepath.Join(d, "state.json")),
-		"complete": complete, "never_ran": neverRan, "current": current,
+		"complete": complete, "never_ran": neverRan, "to_start": toStart, "current": current,
 		"stages": stageViews,
 		"execute": M{"status": execStatus, "started_at": execStarted, "stopped_at": execution_["stopped_at"],
 			"elapsed": elapsed, "timeout_seconds": timeout, "timed_out": execution_["timed_out"],
@@ -886,7 +888,7 @@ func outputView(sp M, out string, runs []M) M {
 				"comparable conditions) or use a fresh output folder."
 		}
 	}
-	pending, unstarted := []any{}, []any{}
+	pending, unstarted, toStart := []any{}, []any{}, []any{}
 	for _, r := range started {
 		if !util.Truthy(r["complete"]) && isTerminal(pstr(util.Get(r, "execute", "status"))) {
 			pending = append(pending, r["id"])
@@ -896,6 +898,9 @@ func outputView(sp M, out string, runs []M) M {
 		if !util.Truthy(r["has_state"]) {
 			unstarted = append(unstarted, r["id"])
 		}
+		if util.Truthy(r["to_start"]) {
+			toStart = append(toStart, r["id"])
+		}
 	}
 	var index any
 	if isFile(filepath.Join(out, "index.html")) {
@@ -903,7 +908,7 @@ func outputView(sp M, out string, runs []M) M {
 	}
 	return M{"dir": out, "short": Short(out), "exists": isDir(out), "started": len(started),
 		"planned": len(planned), "complete": len(done), "blocker": blocker, "blocker_kind": kind,
-		"resumable": len(started) > 0 && blocker == nil, "pending_reports": pending, "unstarted": unstarted,
+		"resumable": len(started) > 0 && blocker == nil, "pending_reports": pending, "unstarted": unstarted, "to_start": toStart,
 		"attempts_exist": attempts, "index": index, "kept_pages": util.KeptPages(out), "unsure": listOr(unsure)}
 }
 
@@ -1238,7 +1243,7 @@ func processView(trial string, entries []M, job M, out string, ready M) M {
 			state = "running"
 		}
 		view["state"], view["job"], view["pid"], view["since"], view["by"] = state, job["job"], job["pid"], job["at"], job["actor"]
-		view["command"], view["outside"] = job["command"], util.Truthy(job["outside"])
+		view["command"], view["outside"], view["runs"] = job["command"], util.Truthy(job["outside"]), job["runs"]
 		restart := last(entries, "restart_requested")
 		view["restarting"] = restart != nil && eq(restart["job_n"], job["n"])
 	} else if ready["status"] == "checking" {
@@ -1300,10 +1305,28 @@ func describe(e M) string {
 		}
 		return what + " ended with exit " + py(code)
 	case "run_again":
+		text := "Run again: a fresh output folder"
 		if e["mode"] == "same-folder" {
-			return "Run again: one more attempt in this output folder"
+			text = "Run again: one more attempt in this output folder"
 		}
-		return "Run again: a fresh output folder"
+		if runs := util.Strings(e["runs"]); len(runs) > 0 {
+			where := "a fresh output folder"
+			if e["mode"] == "same-folder" {
+				where = "this output folder"
+			}
+			text = "Run again in " + where + ": " + Agents(runs)
+		}
+		return text
+	case "fresh_output":
+		text := "Switched to a fresh output folder: " + py(e["output_dir"])
+		if e["attempts"] != nil {
+			text += " (attempts per worker: " + py(e["attempts"]) + ", as planned)"
+		}
+		return text
+	case "again_undone":
+		return "Put trial.toml back as it was before Run again"
+	case "attempt_added":
+		return "Added one attempt per worker: " + strings.Join(util.Strings(e["changes"]), ", ")
 	case "restart_requested":
 		return "Restart: stop this run (AJX cleans up first), then run again"
 	}
@@ -1355,8 +1378,6 @@ func describe(e M) string {
 			text += fmt.Sprintf("; and %d more", len(items)-3)
 		}
 		return text
-	case "fresh_output":
-		return "Switched to a fresh output folder: " + py(e["output_dir"])
 	case "message", "note", "progress":
 		return pstr(e["text"]) // the actor says who wrote it
 	case "exported":
@@ -1417,6 +1438,9 @@ func snapshot(trial string, feedLimit int, skip map[int]bool) (M, error) {
 	journalProgress(trial, out, sp)
 	entries, _ = readEntries(trial, 0)
 	output := outputView(sp, out, runs)
+	_, same := againRuns(sp, out, "same-folder", entries)
+	_, fresh := againRuns(sp, out, "fresh-folder", entries)
+	output["run_again"] = M{"same_folder": same, "fresh_folder": fresh}
 	process := processView(trial, entries, job, out, ready)
 	started := false
 	for _, r := range runs {
@@ -1471,7 +1495,7 @@ func snapshot(trial string, feedLimit int, skip map[int]bool) (M, error) {
 	return M{
 		"schema": Schema, "generated_at": util.Now(),
 		"trial": trialView(trial, sp, loadErr, out),
-		"plan": M{"sha": sha, "short": util.Clip(sha, 12), "complete": plan["complete"], "covers": plan["covers"],
+		"plan": M{"sha": sha, "short": util.Clip(sha, 12), "complete": plan["complete"], "covers": plan["covers"], "parts": plan["parts"],
 			"approval": approval(entries, sha), "ready_to_start": readyToStart, "not_ready": notReady},
 		"readiness":     ready,
 		"process":       process,
@@ -1481,6 +1505,8 @@ func snapshot(trial string, feedLimit int, skip map[int]bool) (M, error) {
 		"agent":         presence(trial),
 		"console":       consoleView(trial),
 		"pending_start": pendingStart(entries, ready),
+		"start_dropped": startDropped(entries),
+		"start_waits":   startWaits(trial, entries),
 		"locks":         M{"prompt": lockReason, "settings": settingsLock, "kind": lockKind},
 		"plan_model":    planModel,
 		"plan_options":  planOptions,
