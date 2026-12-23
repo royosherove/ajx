@@ -23,6 +23,7 @@ import threading
 import time
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from unittest import mock
 
 import _guard  # noqa: F401, E402  (no test starts a real agent program)
@@ -192,6 +193,14 @@ class FakeRunner(EnvironmentRunner):
 
     def _learn(self, prefix, started):
         pass  # no real Docker is asked
+
+    def _events(self, ctx, handle, started):
+        def text():
+            try:
+                return self._docker(["events"], ctx=ctx, handle=handle)["stdout"]
+            except EnvironmentError:
+                return ""
+        return SimpleNamespace(live=False, close=lambda: None, text=text)
 
     def _docker(self, args, **kwargs):
         return self.engine.call(args, **kwargs)

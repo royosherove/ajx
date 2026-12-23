@@ -1,13 +1,17 @@
 package environments
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
 	"os"
+	"os/exec"
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
+	"syscall"
 	"time"
 
 	"github.com/royosherove/ajx/internal/plugin"
@@ -39,22 +43,66 @@ type startedExec struct {
 const learnIn = time.Second
 
 // learnID finds Docker's id of e while it runs.
-func learnID(ctx context.Context, prefix []string, e startedExec, skew time.Duration) {
-	for range 5 {
-		select {
-		case <-ctx.Done():
-			return
-		case <-time.After(learnIn):
-		}
-		result, err := runManagement(ctx, append(slices.Clone(prefix), eventsArgv(e, skew)...), managerEnv(), 5, "events", true)
-		if err != nil || result.Code != 0 {
-			continue
-		}
-		if ends := readEvents(result.Stdout, e); ends.id != "" {
+func learnID(ctx context.Context, prefix []string, e startedExec) {
+	select {
+	case <-ctx.Done():
+		return
+	case <-time.After(learnIn):
+	}
+	log := followEvents(prefix, e)
+	defer log.stop()
+	for range 50 {
+		if ends := readEvents(log.text(), e); ends.id != "" {
 			e.learned <- ends.id
 			return
 		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(100 * time.Millisecond):
+		}
 	}
+}
+
+// eventLog is Docker's event log of one container's commands: what it holds
+// and what comes. It is read as a stream, without an end in time, for that
+// would need Docker's clock, and a virtual machine has a clock of its own.
+type eventLog struct {
+	mu     sync.Mutex
+	data   bytes.Buffer
+	cancel context.CancelFunc
+	ended  chan struct{} // closed when the docker client ended
+}
+
+func (l *eventLog) Write(p []byte) (int, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.data.Write(p)
+}
+
+func (l *eventLog) text() string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.data.String()
+}
+
+func (l *eventLog) stop() {
+	l.cancel()
+	<-l.ended
+}
+
+func followEvents(prefix []string, e startedExec) *eventLog {
+	ctx, cancel := context.WithCancel(context.Background())
+	l := &eventLog{cancel: cancel, ended: make(chan struct{})}
+	argv := append(slices.Clone(prefix), eventsArgv(e)...)
+	cmd := exec.CommandContext(ctx, argv[0], argv[1:]...)
+	cmd.Env, cmd.Stdout, cmd.WaitDelay = util.EnvList(managerEnv()), l, time.Second
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true} // a terminal's Ctrl-C reaches ajx only
+	go func() {
+		defer close(l.ended)
+		_ = cmd.Run()
+	}()
+	return l
 }
 
 // execEnds is what Docker's event log says of a container's commands.
@@ -67,19 +115,40 @@ type execEnds struct {
 	any     bool             // the log holds something about this container's commands
 }
 
-func eventsArgv(e startedExec, skew time.Duration) []string {
-	until := time.Now().Add(skew)
-	return []string{"events", "--since", "0", "--until", fmt.Sprintf("%d.%09d", until.Unix(), until.Nanosecond()),
-		"--filter", "container=" + e.container, "--filter", "event=exec_create", "--filter", "event=exec_die",
-		"--format", "{{json .}}"}
+// eventsArgv asks for the removal of the container too: a client that a kill
+// of ajx left alone ends when it has something to write.
+func eventsArgv(e startedExec) []string {
+	return []string{"events", "--since", "0", "--filter", "container=" + e.container, "--filter", "event=exec_create",
+		"--filter", "event=exec_die", "--filter", "event=destroy", "--format", "{{json .}}"}
 }
 
-func (r *EnvironmentRunner) execEnds(handle util.M, e startedExec) execEnds {
-	result, err := r.docker(eventsArgv(e, r.clockSkew), handle, 5)
-	if err != nil || result.Code != 0 {
-		return execEnds{id: e.id}
+// events gives a function that reads the log so far, and one that ends that.
+func (r *EnvironmentRunner) events(handle util.M, e startedExec) (func() string, func()) {
+	if r.faked {
+		return func() string {
+			result, err := r.docker(eventsArgv(e), handle, 5)
+			if err != nil || result.Code != 0 {
+				return ""
+			}
+			return result.Stdout
+		}, func() {}
 	}
-	return readEvents(result.Stdout, e)
+	prefix, err := r.dockerPrefix(handle)
+	if r.noLog || err != nil {
+		return func() string { return "" }, func() {}
+	}
+	log, since := followEvents(prefix, e), time.Now()
+	return func() string {
+		select {
+		case <-log.ended: // it lost Docker too
+			if text := log.text(); time.Since(since) < time.Second || text != "" && readEvents(text, e).code != nil {
+				return text
+			}
+			log, since = followEvents(prefix, e), time.Now()
+		default:
+		}
+		return log.text()
+	}, func() { log.stop() }
 }
 
 func readEvents(log string, e startedExec) execEnds {
@@ -113,19 +182,6 @@ func readEvents(log string, e startedExec) execEnds {
 	return ends
 }
 
-// daemonSkew learns how far Docker's clock is from this one (a virtual machine
-// can lag): its event log is asked by its own time.
-func (r *EnvironmentRunner) daemonSkew(handle util.M) {
-	r.skewKnown = true
-	result, err := r.docker([]string{"info", "--format", "{{.SystemTime}}"}, handle, 10)
-	if err != nil || result.Code != 0 {
-		return
-	}
-	if at, err := time.Parse(time.RFC3339Nano, strings.TrimSpace(result.Stdout)); err == nil {
-		r.clockSkew = time.Until(at)
-	}
-}
-
 // settle asks Docker how the last wrapped command really ended. The exit code
 // of the docker client is not the command's: a client that loses its stream
 // ends with 0 while the command goes on, and one that loses Docker ends with a
@@ -147,7 +203,7 @@ func (r *EnvironmentRunner) settle(ctx *plugin.Ctx, what string, code int64, std
 		e.enough()
 	}
 	defer r.stopWith(ctx)()
-	var silent, seen time.Time
+	var silent, seen, idle time.Time
 	waited, lost, ends := false, false, execEnds{}
 	defer func() {
 		if r.ended == nil {
@@ -157,6 +213,9 @@ func (r *EnvironmentRunner) settle(ctx *plugin.Ctx, what string, code int64, std
 			r.ended[id] = true
 		}
 	}()
+	log, enough := r.events(handle, e)
+	defer enough()
+	began := time.Now()
 	for looks := 0; ; looks++ {
 		if e.id == "" && e.learned != nil {
 			select {
@@ -164,7 +223,11 @@ func (r *EnvironmentRunner) settle(ctx *plugin.Ctx, what string, code int64, std
 			default:
 			}
 		}
-		ends = r.execEnds(handle, e)
+		ends = readEvents(log(), e)
+		for ends.code == nil && looks == 0 && !r.faked && !r.noLog && time.Since(began) < time.Second && ctx.Context().Err() == nil {
+			time.Sleep(5 * time.Millisecond) // the usual case: the log is about to say it
+			ends = readEvents(log(), e)
+		}
 		e.id = ends.id     // the log forgets
 		if ends.id == "" { // it can only be one that ended since the last command
 			for id := range r.ended {
@@ -205,12 +268,16 @@ func (r *EnvironmentRunner) settle(ctx *plugin.Ctx, what string, code int64, std
 		} else {
 			silent = time.Time{}
 			live := util.Strings(data["ExecIDs"])
+			young := time.Since(began) < 2*time.Second && !r.noLog && !r.faked
+			if idle.IsZero() || len(live) > 0 {
+				idle = time.Now()
+			}
 			latest, one := ends.unnamed[ends.last]
 			switch {
 			case len(live) > 0 && (ends.id == "" || util.Contains(live, ends.id)):
 				if seen.IsZero() {
 					seen = time.Now()
-				} else if !waited && time.Since(seen) > 300*time.Millisecond { // it can end a moment after its client
+				} else if !waited && time.Since(seen) > 300*time.Millisecond && (ends.id != "" || ends.any || !young) { // it can end a moment after its client
 					waited = true
 					ctx.Say("the connection to Docker was lost, but " + what + " still runs in the container; ajx waits for its end or its time limit")
 				}
@@ -223,11 +290,9 @@ func (r *EnvironmentRunner) settle(ctx *plugin.Ctx, what string, code int64, std
 				}
 			case strings.Contains(stderr, "OCI runtime exec failed"):
 				return code, "", "Docker could not start " + what + ": " + util.DockerClientWords(stderr), false, nil
-			case !r.skewKnown:
-				r.daemonSkew(handle)
-				continue
-			case ends.id != "" && looks < 20: // the log is written a moment after the stream closes
+			case time.Since(idle) < 2*time.Second && !r.noLog && !r.faked: // the log can still be on its way
 			case code > 0 && !waited && util.DockerClientWords(stderr) == "":
+				r.noLog = !ends.any && !lost
 				return code, "", "", false, nil
 			case ends.id == "" && one: // the log is too short to name the command: this one ended last
 				if waited {
@@ -235,6 +300,7 @@ func (r *EnvironmentRunner) settle(ctx *plugin.Ctx, what string, code int64, std
 				}
 				return latest, note, "", false, nil
 			case !ends.any && code == 0 && !waited: // an engine without such a log
+				r.noLog = !lost
 				return code, "", "", false, nil
 			default:
 				return code, "", "Docker does not say how " + what + " ended: " + util.OrStr(util.DockerClientWords(stderr), "the connection to it was lost"), false, nil

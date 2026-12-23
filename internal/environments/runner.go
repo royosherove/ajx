@@ -54,9 +54,8 @@ type EnvironmentRunner struct {
 	shielded          bool    // from an interruption or the start of a removal: Docker commands get their own session
 	hurried           float64 // after an interruption: the most seconds one Docker command may take (0: no such limit)
 	dockerBinary      string
-	started           startedExec   // the last command that Wrap made
-	clockSkew         time.Duration // how far Docker's clock is ahead of this one
-	skewKnown         bool
+	started           startedExec     // the last command that Wrap made
+	noLog             bool            // Docker's event log says nothing about commands
 	faked             bool            // a test stands in for the docker command
 	ended             map[string]bool // Docker's ids of commands that ended before the last one was started
 	coordinatorPath   string
@@ -1458,7 +1457,7 @@ func (r *EnvironmentRunner) Wrap(argv []string, ctx *plugin.Ctx, env map[string]
 	r.started = startedExec{mark: "ajx-env-" + uuidHex()[:16], container: util.S(data["Id"]),
 		since: util.S(util.Get(data, "State", "StartedAt")), learned: make(chan string, 1), enough: enough}
 	if !r.faked {
-		go learnID(look, slices.Clone(prefix), r.started, r.clockSkew)
+		go learnID(look, slices.Clone(prefix), r.started)
 	}
 	script := "umask 077; exec /usr/bin/env -i " + strings.Join(assignments, " ") + ` "$@"`
 	out = append(out, util.S(data["Id"]), "/bin/sh", "-c", script, r.started.mark)

@@ -116,6 +116,30 @@ class CommandInAContainerTest(fakes.TempTest):
                 time.sleep(0.05)
         self.assertEqual(started["id"], "mine")
 
+    def test_the_log_is_read_as_a_stream_and_may_come_late(self):
+        """After a wait too: the command is no longer live, and its end is not in the log yet."""
+        log = self.root / "log"
+        log.write_text(self.runner._started and self.mine())
+        docker = self.root / "docker"
+        docker.write_text(f"#!/bin/sh\nexec tail -n +1 -f {log}\n")
+        docker.chmod(0o755)
+        self.engine.events, began, late = None, time.monotonic(), []
+        find = self.engine.call
+
+        def call(args, **kwargs):
+            if args[:2] == ["container", "inspect"]:
+                self.container["ExecIDs"] = ["mine"] if time.monotonic() - began < 2.5 else None
+                if time.monotonic() - began > 2.5 and not late:
+                    late.append(threading.Timer(0.5, lambda: log.open("a").write(event("exec_die", "mine", "4"))))
+                    late[0].start()
+            return find(args, **kwargs)
+        self.engine.call = call
+        self.client = (0, "")
+        with mock.patch.object(fakes.FakeRunner, "_events",
+                               lambda *a: envmod._EventLog([str(docker)], "c")), \
+                mock.patch.object(self.runner, "wrap", lambda argv, ctx, env: argv):
+            self.assertEqual(self.runner.shell("x", self.ctx, timeout=20)["exit_code"], 4)
+
     def test_a_command_without_an_end_of_its_own_is_no_answer(self):
         self.refused("Docker does not say how the command ended", 1, "Cannot connect to the Docker daemon at unix:///x")
         self.refused("Docker could not start the command: OCI", 126, "OCI runtime exec failed: exec failed: cannot fork")

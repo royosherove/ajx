@@ -334,7 +334,7 @@ class DockerRunner(Runner):
             elif not any(state.get(key) for key in ("Running", "Paused", "Restarting")):
                 printed = Path(err_path).read_text(encoding="utf-8", errors="replace")[-4000:]
                 lost = lost or waited or docker_client_words(printed)
-                if lost and not state.get("OOMKilled") and state.get("ExitCode") in (137, 143, 255):
+                if lost and proc["exit_code"] != state.get("ExitCode") and not state.get("OOMKilled") and state.get("ExitCode") in (137, 143, 255):
                     # Docker itself ends a container so, for example when it restarts.
                     return (f"the worker's container was stopped while the connection to Docker was lost (exit {state['ExitCode']})")
                 if lost or proc["exit_code"] != state.get("ExitCode"):

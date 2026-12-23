@@ -1218,10 +1218,14 @@ class Run:
             for cmd in self.spec["teardown"]:
                 try:
                     res = self._command(cmd, ctx)
-                except ValueError as exc:  # the environment refuses the attempt's paths, as once it is archived
+                except (ValueError, environments.EnvironmentError) as exc:
+                    # The environment refuses the attempt's paths, as once it is archived, or its container is gone.
+                    gone = getattr(self.runner, "gone", None)
+                    if not isinstance(exc, ValueError) and not (gone and gone(ctx)):
+                        raise
                     at = now()
                     res = {"cmd": cmd["run"], "exit_code": None, "timed_out": False, "started_at": at, "stopped_at": at,
-                           "stdout": "", "stderr": f"ValueError: {exc}", "location": "environment"}
+                           "stdout": "", "stderr": f"{type(exc).__name__}: {exc}", "location": "environment"}
                 errors = auth_errors_of(res, "stdout", "stderr")
                 allowed = cmd.get("allow_auth_errors") and errors  # without the permission this cleanup is not settled
                 results.append({**{k: res[k] for k in ("cmd", "exit_code", "timed_out", "started_at", "stopped_at",

@@ -69,7 +69,7 @@ func (r *DockerRunner) SettleWorker(ctx *plugin.Ctx, argv []string, errPath stri
 		case !state.Running && !state.Paused && !state.Restarting:
 			data, _ := os.ReadFile(errPath)
 			lost = lost || waited || util.DockerClientWords(util.Tail(string(data), 4000)) != ""
-			if code := state.ExitCode; lost && !state.OOMKilled && (code == 137 || code == 143 || code == 255) {
+			if code := state.ExitCode; lost && util.Int(proc["exit_code"], -1) != int(code) && !state.OOMKilled && (code == 137 || code == 143 || code == 255) {
 				// Docker itself ends a container so, for example when it restarts.
 				return fmt.Sprintf("the worker's container was stopped while the connection to Docker was lost (exit %d)", code), nil
 			}

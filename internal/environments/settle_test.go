@@ -155,7 +155,7 @@ func TestTheIDOfALongCommandIsLearnedWhileItRuns(t *testing.T) {
 	if err := os.Chmod(docker, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	learnID(context.Background(), []string{docker}, e, 0)
+	learnID(context.Background(), []string{docker}, e)
 	select {
 	case id := <-e.learned:
 		if id != "mine" {
