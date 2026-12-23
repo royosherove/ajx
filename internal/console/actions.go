@@ -587,7 +587,7 @@ func runStages(trial, actor string, runID, stageSet any, launched onLaunch, sure
 		return nil, Errorf("run %s not found", pyRepr(runID))
 	}
 	d := filepath.Join(out, "runs", rid)
-	if left := runner.AbandonedAttempt(d, readMap(filepath.Join(d, "state.json"))); left.MayRun() { // it would end the worker
+	if left := runner.AbandonedAttempt(d, readMap(filepath.Join(d, "state.json"))); left.MayRun() && left.Older == "" { // it would end the worker
 		if err := askLeft(out, []string{rid}, sure); err != nil {
 			return nil, err
 		}

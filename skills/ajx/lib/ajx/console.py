@@ -2598,8 +2598,9 @@ def _unplaced(out, run, what):
     it belongs to: an older ajx made them, and in a copy (`cp -r`) of its folder they are the same. They name the trial
     file by its path, which a renamed folder lost and a copy in its place has: it is told, and the person decides.
     `run`: what the answer is for."""
-    named = (read_json(Path(out) / "matrix-plan.json", None) or {}).get("trial_file")
-    named = f"They name the trial file {named}. " if named else ""
+    plan = read_json(Path(out) / "matrix-plan.json", None)
+    named = plan.get("trial_file") if isinstance(plan, dict) else None
+    named = f"They name the trial file {named}. " if named and isinstance(named, str) else ""
     return {"run": run, "text": f"An older ajx started {what}, and its records do not prove which folder it belongs to. {named}"
                                 "If this folder is a copy of another one, made while the run went on, the run belongs to that "
                                 "folder, and a stop here can end it there. If this folder is no copy, the run is its own."}
@@ -2631,7 +2632,8 @@ def _ask_left(runs, rids, sure):
         place = state.get("place")
         if place != "here" and not (isinstance(place, dict) and place.get("ino")):
             asked.append(rid)
-            workers.append(f"{rid} {(state.get('execute') or {}).get('started_at')}")   # a later one has the same id
+            began = (state.get("execute") or {}).get("started_at")
+            workers.append(f"{rid} {began if isinstance(began, str) else ''}")   # a later one has the same id
     if asked:
         _ask_unplaced(_unplaced(runs.parent, ", ".join(workers), f"the worker of {', '.join(asked)}"), sure)
 
@@ -2723,7 +2725,8 @@ def run_stages(trial, actor, run_id, stages, on_launch=None, sure=None):
     out = output_dir(trial, spec)
     if not re.fullmatch(r"[a-z0-9][a-z0-9._-]*-r\d+", str(run_id)) or not (out / "runs" / run_id / "state.json").is_file():
         raise ConsoleError(f"run {run_id!r} not found")
-    if abandoned.may_run(abandoned.look(out / "runs" / run_id, _run_state(out / "runs" / run_id))):   # it would end the worker
+    left = abandoned.look(out / "runs" / run_id, _run_state(out / "runs" / run_id))
+    if abandoned.may_run(left) and not left["older"]:   # it would end the worker
         _ask_left(out / "runs", [run_id], sure)
     # One attempt only: its siblings in the cell keep their files, and no model call or cleanup command is repeated for them.
     proc, entry = launch(trial, "stages", ["run", str(trial), "--runs", run_id, "--stages", stages], actor,

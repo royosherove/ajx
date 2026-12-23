@@ -978,6 +978,10 @@ class ProcessIdentityTest(DemoCase):
         console.record(self.trial, "console", "job_finished", job_n=console._last(console.read_entries(self.trial)[0], "job_started")["n"])
         asks("the lock of an older ajx", str(proc.pid))
         asks("a yes to another run", str(proc.pid), "1")
+        for odd in ([1], "x", {"trial_file": 5}):
+            write_json(out / "matrix-plan.json", odd)
+            asks(f"matrix-plan.json holds {odd}", str(proc.pid))
+        (out / "matrix-plan.json").unlink()
         self.assertIn(f"process {proc.pid}", console.snapshot(self.trial)["process"]["unplaced"])
         console.stop(self.trial, "user", sure=str(proc.pid))
         proc.wait(10)
