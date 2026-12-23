@@ -48,6 +48,9 @@ type StartOpts struct {
 	Ctx                     context.Context // its end ends the readiness check; nil: only the check's own time limits do
 	Actor, Via, Plan, Quote string
 	AcceptWarnings          bool
+
+	runs []string // only these attempts; none = every attempt that is left
+	gate *gate    // of the console that starts it
 }
 
 // AgainOpts are RunAgain's arguments; Mode is "same-folder" or "fresh-folder".
@@ -55,6 +58,9 @@ type AgainOpts struct {
 	Ctx                           context.Context // as in StartOpts
 	Actor, Via, Mode, Plan, Quote string
 	AcceptWarnings                bool
+
+	left bool  // also start the attempts that are left in this folder (Restart here)
+	gate *gate // of the console that starts it
 }
 
 // ServeOpts configure Serve.

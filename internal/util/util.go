@@ -182,12 +182,17 @@ func Dropped(key string, drop []string) bool {
 	return false
 }
 
-// ChildEnv inherits the caller's environment minus `drop` (names or 'PREFIX*'),
-// then applies extra (Python util.child_env).
+// gitElsewhere are the variables that make git work on another repository than
+// the one of its folder. Git sets them for a hook, so an ajx started by a hook has them.
+var gitElsewhere = []string{"GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_INDEX_FILE", "GIT_OBJECT_DIRECTORY",
+	"GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_NAMESPACE", "GIT_PREFIX", "GIT_QUARANTINE_PATH"}
+
+// ChildEnv inherits the caller's environment minus `drop` (names or 'PREFIX*')
+// and gitElsewhere, then applies extra (Python util.child_env).
 func ChildEnv(extra map[string]string, drop []string) map[string]string {
 	env := map[string]string{}
 	for k, v := range Environ() {
-		if !Dropped(k, drop) {
+		if !Dropped(k, drop) && !Contains(gitElsewhere, k) {
 			env[k] = v
 		}
 	}

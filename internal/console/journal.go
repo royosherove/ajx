@@ -10,6 +10,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"syscall"
@@ -225,10 +226,14 @@ func refusal(trial string, log any) (reason string, touched bool) {
 
 // verifiedWords is an attempt's verified outcome for a sentence.
 func verifiedWords(run M) string {
-	if outcome := pstr(util.Get(run, "verify", "outcome")); outcome != "worker_failed" {
+	switch outcome := pstr(util.Get(run, "verify", "outcome")); outcome {
+	case "worker_failed":
+		return "not verified (the worker failed)"
+	case "check_cut":
+		return "not verified (the last check has not finished)"
+	default:
 		return util.OrStr(outcome, "not verified")
 	}
-	return "not verified (the worker failed)"
 }
 
 // jobSummary is what a finished command left behind, in words, rather than its exit code.
@@ -314,6 +319,18 @@ func finishJob(trial string, jobN, pid int, exitCode, job, log any) bool {
 func reconcile(trial string, entries []M, skip map[int]bool) bool {
 	started, finished := jobs(entries)
 	changed := false
+	// shortcut: a pid that another process has taken since hides a dropped start; keep the start time too if that is ever seen.
+	if req := droppedStart(entries, nil); req != nil && !alive(req["pid"]) {
+		// Read again now that the process is gone: its last line may be the run it started.
+		if now, _ := readEntries(trial, 0); droppedStart(now, req["pid"]) != nil && activeJob(trial, now, outputDir(trial, nil)) == nil {
+			how := "the console ended"
+			if req["actor"] != "user" {
+				how = "the command that asked for it ended"
+			}
+			recordDropped(trial, how, req["pid"])
+			changed = true
+		}
+	}
 	for _, e := range started {
 		pid, _ := intOf(e["pid"])
 		if finished[entryN(e)] || skip[pid] || !ownJob(trial, e) || jobAlive(e) {
@@ -399,7 +416,7 @@ const checkEnds = 3 * time.Second
 
 // runCLI runs `ajx <args>` to completion, or until ctx ends, and returns
 // M{command, exit_code, timed_out, output}. started (or nil) is given its pid.
-func runCLI(ctx context.Context, args []string, timeout time.Duration, cwd string, started func(pid int)) M {
+func runCLI(ctx context.Context, args []string, timeout time.Duration, cwd string, started func(pid int), env ...string) M {
 	argv := append(ajxCommand(), args...)
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
@@ -412,7 +429,7 @@ func runCLI(ctx context.Context, args []string, timeout time.Duration, cwd strin
 		return err
 	}
 	cmd.Dir = cwd
-	cmd.Env = util.EnvList(jobEnv())
+	cmd.Env = append(util.EnvList(jobEnv()), env...)
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
@@ -454,7 +471,7 @@ func readiness(trial, currentPlan string) M {
 		return M{"status": "unknown", "current": false}
 	}
 	if r["status"] == "checking" && !recordRuns(r) && !recordRuns(util.MapOr(r["step"])) {
-		r["status"] = "unknown"
+		r["status"], currentPlan = "unknown", "" // it never said anything about this plan
 	}
 	r["current"] = currentPlan != "" && util.S(r["plan"]) == currentPlan
 	return r
@@ -495,20 +512,25 @@ func otherCheck(trial string) error {
 // check runs `ajx validate` then `ajx doctor`, recorded for the plan they
 // checked. The end of ctx (nil: none) ends it, and what it runs.
 func check(ctx context.Context, trial, actor string) (M, error) {
+	trial, err := TrialFile(trial)
+	if err != nil {
+		return nil, err
+	}
+	sp, _ := load(trial)
+	return checkPlan(ctx, trial, actor, planSha(trial, sp))
+}
+
+// checkPlan is check for the plan with this id; env is added to what the two commands get.
+func checkPlan(ctx context.Context, trial, actor, plan string, env ...string) (M, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
 	checksRunning.Add(1)
 	defer checksRunning.Add(-1)
-	trial, err := TrialFile(trial)
-	if err != nil {
-		return nil, err
-	}
 	if err := otherCheck(trial); err != nil {
 		return nil, err
 	}
 	sp, _ := load(trial)
-	plan := planSha(trial, sp)
 	since, _ := util.ProcessStart(os.Getpid())
 	checking := M{"status": "checking", "plan": plan, "started_at": util.Now(), "pid": os.Getpid(), "started": since}
 	_ = writePrivate(readinessPath(trial), checking)
@@ -524,11 +546,11 @@ func check(ctx context.Context, trial, actor string) (M, error) {
 			since, _ := util.ProcessStart(pid)
 			checking["step"] = M{"name": step.name, "pid": pid, "started": since, "at": util.Now()}
 			_ = writePrivate(readinessPath(trial), checking)
-		})
+		}, env...)
 		if ctx.Err() != nil {
 			_ = os.Remove(readinessPath(trial))
 			record(trial, "console", "check_stopped", M{"plan": util.Clip(plan, 12)})
-			return nil, Errorf("the readiness check was ended, because the console was closed")
+			return nil, errClosing
 		}
 		entry := M{"name": step.name}
 		for k, v := range res {
@@ -553,9 +575,9 @@ func check(ctx context.Context, trial, actor string) (M, error) {
 	for _, line := range lines {
 		if strings.HasPrefix(line, "WARNING NOT CHECKED ") { // these come first: a start hangs on them
 			open = append(open, line[len("WARNING "):])
-		} else if strings.HasPrefix(line, "WARNING ") {
+		} else if strings.HasPrefix(line, "WARNING ") && !slices.Contains(warnings, any(line[len("WARNING "):])) { // validate and doctor can say the same
 			warnings = append(warnings, line[len("WARNING "):])
-		} else if problemRe.MatchString(line) && len(problems) < 12 {
+		} else if !strings.HasPrefix(line, "WARNING ") && problemRe.MatchString(line) && len(problems) < 12 {
 			problems = append(problems, line)
 		}
 	}

@@ -158,6 +158,12 @@ class WrapperPrefixTest(unittest.TestCase):
             self.assertEqual(len(specmod.runner_warnings(spec, specmod.run_plan(spec, ["b"]))), 1)
             spec = load('[runner]\ntype = "wrapper"\nprefix = ["ssh", "h", "cd {workspace} &&"]')
             self.assertEqual(specmod.runner_warnings(spec, specmod.run_plan(spec)), [])
+            spec["trial"]["workspace_root"] = str(Path(tmp) / "repo" / "ws")
+            (Path(tmp) / "repo" / ".git").mkdir(parents=True)
+            [warning] = specmod.runner_warnings(spec, specmod.run_plan(spec))
+            self.assertRegex(warning, r"^cells a, b: trial.workspace_root .* is inside the git repository .*/repo\. ")
+            spec["task"]["fixture_dir"] = str(Path(tmp) / "repo")   # the workspace gets a repository of its own
+            self.assertEqual(specmod.runner_warnings(spec, specmod.run_plan(spec)), [])
 
 
 if __name__ == "__main__":

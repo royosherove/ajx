@@ -23,7 +23,7 @@ from contextlib import contextmanager, suppress
 from datetime import datetime, timezone
 from pathlib import Path
 
-from . import worker_owner
+from . import auth_lines, known_values, worker_owner
 
 SKILL_ROOT = Path(__file__).resolve().parents[2]
 # Only these parts of the skill define its behavior; examples, tests and generated reports do not.
@@ -32,6 +32,36 @@ FINGERPRINT_PARTS = ("SKILL.md", "bin", "lib", "prompts", "schemas", "references
 
 def now():
     return datetime.now(timezone.utc).isoformat(timespec="milliseconds").replace("+00:00", "Z")
+
+
+def say(ctx, text):
+    """Tell the person watching the run something, when anybody listens."""
+    if ctx.get("log"):
+        ctx["log"](known_values.hide(text))
+
+
+def one_line(text, limit):
+    text = " ".join(str(text or "").split())
+    return text if len(text) <= limit else text[:limit - 3] + "..."
+
+
+def end_of(path, limit):
+    """The last `limit` characters of a text file, "" when it cannot be read."""
+    try:
+        return Path(path).read_text(encoding="utf-8", errors="replace")[-limit:]
+    except OSError:
+        return ""
+
+
+_DOCKER_TROUBLE = re.compile(
+    r'(?m)^(?:time="[^"]*" level=error msg=")?(?:Error response from daemon|error during connect|'
+    r"Cannot connect to the Docker daemon|error waiting for|unexpected EOF|OCI runtime exec failed|(?:read|write) unix ).*$")
+
+
+def docker_client_words(stderr):
+    """The lines of an error output that the docker client itself writes when a container or a command did not end
+    by its own, in one line; "" when there are none. Nothing of what the program wrote is in it."""
+    return one_line(" ".join(_DOCKER_TROUBLE.findall(stderr or "")), 600)
 
 
 def parse_ts(value):
@@ -249,10 +279,16 @@ def env_name_matches(name, patterns):
                for pattern in patterns)
 
 
+# Variables that make git work on another repository than the one of its folder. Git sets them for a hook,
+# so an ajx started by a hook has them.
+GIT_ELSEWHERE = ("GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_INDEX_FILE", "GIT_OBJECT_DIRECTORY",
+                 "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_NAMESPACE", "GIT_PREFIX", "GIT_QUARANTINE_PATH")
+
+
 def child_env(extra=None, drop=()):
-    """Inherit the caller's environment (credentials are the auth profile's concern), minus
+    """Inherit the caller's environment (credentials are the auth profile's concern), minus GIT_ELSEWHERE and
     variables an adapter or auth profile declares. Entries in `drop` ending in '*' are prefixes."""
-    drop = tuple(drop)
+    drop = (*drop, *GIT_ELSEWHERE)
     env = {k: v for k, v in os.environ.items() if not env_name_matches(k, drop)}
     env.update(extra or {})
     return env
@@ -653,9 +689,11 @@ PIPE_BYTES = 1 << 18  # more than an ended command can have left in its pipe
 
 
 class _Tail:
-    """The end of an output: enough bytes for its last `chars` characters. `watch` is given all of it."""
+    """The end of an output: enough bytes for its last `chars` characters. `watch` and `auth`, an AuthScan, are
+    given all of it."""
 
-    def __init__(self, chars, watch=None):
+    def __init__(self, chars, watch=None, auth=None):
+        self.auth = auth
         self.size, self.watch, self.data = 4 * chars + 4, watch, bytearray()
         self.count, self.busy, self.waited = 0, None, 0.0
 
@@ -664,6 +702,8 @@ class _Tail:
         self.data += chunk
         if len(self.data) > 2 * self.size:
             del self.data[:-self.size]
+        if self.auth:
+            self.auth.feed(chunk)
         if self.watch:
             self.busy = time.monotonic()
             self.watch(chunk)
@@ -1162,6 +1202,98 @@ def renewal_notes():
     return sorted(notes)
 
 
+# What a run writes can hold a copy of a file that git ignores by its path, a sign-in, or what the agent printed. So
+# a folder that ajx makes says itself that git leaves it out. The same texts and rules as internal/util/gitignore.go.
+_IGNORE_MARK = "# ajx made this file"
+_IGNORE_ALL = (_IGNORE_MARK + ": what ajx keeps here can hold secrets, such as copies of your files and what the\n"
+               "# agent printed, so git leaves this folder out. To commit it, delete the line below and keep this file.\n*\n")
+_IGNORE_AGENT = _IGNORE_MARK + ": git leaves out the agent's own folders here, which can hold a sign-in.\n"
+_IGNORE_LOCK = threading.Lock()
+
+
+def own_folder(folder, ours=False, top=None, mode=0o777, siblings=False):
+    """Make a folder of ajx's own, and have git leave it out. A folder that was there already stays as it is, unless
+    `ours`: its name or its records say that ajx made it. A .gitignore that is there is never changed, and a folder
+    git tracks files of is a person's choice. `top`: the output folder it lies in; the choice made for that one counts.
+    `siblings`: reports tracked in a folder beside it are that choice too. Returns what a person should hear, or ""."""
+    folder, made = Path(folder), False
+    folder.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        folder.mkdir(mode)
+        made = True
+    except FileExistsError:
+        if not folder.is_dir():
+            raise
+    if not (made or ours) or os.path.lexists(folder / ".gitignore") or top and _ignore_marked(top):
+        return ""
+    tracked = _tracked_by_git(top or folder, siblings)
+    if tracked:
+        return (f"git tracks reports in or beside {folder}, so ajx does not keep it out of git; look for secrets in it "
+                "before you commit it" if made else "")
+    try:
+        fh = open(folder / ".gitignore", "x", encoding="ascii")
+    except FileExistsError:   # another ajx was faster
+        return ""
+    try:
+        with fh:
+            fh.write(_IGNORE_ALL)
+    except BaseException:   # an empty one, as on a full disk, would stand for a person's choice
+        (folder / ".gitignore").unlink()
+        raise
+    return (f"git leaves {folder} out, as reports can hold secrets. To commit them, see the .gitignore in it"
+            if tracked is False else "")
+
+
+def default_output(out):
+    """`ajx-reports/<product>/<id>` is ajx's own place, also when an older ajx made it. A repository of that name is not."""
+    place = Path(out).parent.parent
+    return place.name == "ajx-reports" and not os.path.lexists(place / ".git")
+
+
+def agent_folders(root, folders):
+    """Make the workspace root. When ajx made it, inside a repository, git leaves out the agent's own folders in it.
+    The workspace is not among them: git would then find nothing in it for the agent either."""
+    root = Path(root)
+    with _IGNORE_LOCK:   # attempts prepare in parallel
+        made = not root.exists()
+        root.mkdir(parents=True, exist_ok=True)
+        if made and in_repository(root) or _ignore_marked(root):
+            with open(root / ".gitignore", "a", encoding="utf-8") as fh:
+                fh.write(("" if fh.tell() else _IGNORE_AGENT) + "".join(f"/{Path(f).name}/\n" for f in folders))
+
+
+def _ignore_marked(folder):
+    try:
+        with open(Path(folder) / ".gitignore", "rb") as fh:
+            return fh.read(len(_IGNORE_MARK)) == _IGNORE_MARK.encode()
+    except OSError:
+        return False
+
+
+def in_repository(folder):
+    folder = Path(os.path.realpath(folder))   # resolve() fails on a link to itself before Python 3.13
+    return any(os.path.lexists(above / ".git") for above in (folder, *folder.parents))
+
+
+def _tracked_by_git(folder, siblings):
+    """Whether git tracks a file in folder, or with `siblings` the reports in a folder beside it. None: git was not
+    asked or gave no answer, as outside a repository."""
+    folder = Path(os.path.realpath(folder))   # resolve() fails on a link to itself before Python 3.13
+    if not in_repository(folder.parent):
+        return None   # and no question: on a Mac without its developer tools `git` opens a window
+    env = {k: v for k, v in os.environ.items() if not re.fullmatch("GIT_(DIR|WORK_TREE|INDEX_FILE|PREFIX|COMMON_DIR)", k)}   # a hook's
+    try:
+        listed = subprocess.run(["git", "-c", "core.fsmonitor=false", "ls-files", "-z"], cwd=folder.parent, env=env,
+                                stdin=subprocess.DEVNULL, capture_output=True, timeout=20)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if listed.returncode != 0:
+        return None
+    names = [os.fsdecode(name).split("/") for name in listed.stdout.split(b"\0")]
+    return any(len(n) > 1 and n[0] == folder.name or siblings and len(n) == 2 and n[1] == "matrix-plan.json"
+               for n in names)
+
+
 def _drain(stream, tail, over):
     """Read a command's output until it is closed or `over` is set, then close this end: a child
     that left the group and still writes gets a broken pipe, and nothing is read for it."""
@@ -1251,9 +1383,52 @@ def noted_stops(gate=None):
         raise failed
 
 
-def run_shell(cmd, cwd, timeout=600, env=None, shell=None, watch=None, left=None, keep=8000):
+def files_in(folder):
+    """{path below folder: what tells a change} of every file and link there; {} when there is no folder."""
+    found = {}
+    for place, dirs, files in os.walk(folder):
+        for name in files + [d for d in dirs if os.path.islink(os.path.join(place, d))]:
+            path = os.path.join(place, name)
+            try:
+                st = os.lstat(path)
+            except OSError:
+                continue
+            found[os.path.relpath(path, folder)] = (st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns)
+    return found
+
+
+def files_made(folder, before):
+    """The files that are new or changed since files_in gave `before`."""
+    return sorted(name for name, mark in files_in(folder).items() if before.get(name) != mark)
+
+
+def remove_files(folder, names):
+    """Unlink names below folder, never through a link, never the person's own sign-in. Returns (removed, still there)."""
+    removed, left = [], []
+    flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+    for name in names:
+        opened = []
+        try:
+            *parents, last = Path(name).parts
+            opened.append(os.open(folder, flags))
+            for part in parents:
+                opened.append(os.open(part, flags, dir_fd=opened[-1]))
+            if not originals_last_name(os.stat(last, dir_fd=opened[-1], follow_symlinks=False)):   # keep_original tells of it
+                os.unlink(last, dir_fd=opened[-1])
+                removed.append(name)
+        except FileNotFoundError:
+            pass
+        except OSError:
+            left.append(name)
+        finally:
+            for fd in opened:
+                os.close(fd)
+    return removed, left
+
+
+def run_shell(cmd, cwd, timeout=600, env=None, shell=None, watch=None, left=None, keep=8000, raw=False):
     """`/bin/sh -c cmd` (or `<shell> -c cmd`), non-interactive, output tails kept: the last `keep`
-    characters of stdout.
+    characters of stdout. The values that known_values has are taken out of both, unless `raw`.
 
     The command runs in a session of its own, like the Go CLI's RunShell. At the time limit, or when
     ajx is interrupted, its whole process group is stopped: a pipe, `make`, a script's children and
@@ -1264,23 +1439,24 @@ def run_shell(cmd, cwd, timeout=600, env=None, shell=None, watch=None, left=None
     The answer is the command's own exit code. A background child that keeps the output open holds it
     for at most 5 seconds. What the command left running is not signalled here: a server that `[[setup]]`
     started stays up. With `left` (a list) it is added there as a Leftover, for the caller to stop.
-    `watch` is called with every piece of the standard output; the result holds only its end.
+    `watch` is called with every piece of the standard output; the result holds only its end, and what
+    auth_lines.auth_errors_of reads: credential errors anywhere in the two outputs.
 
     While the shell is not collected its pid, which is the group's id, cannot be reused, so the group
     signal can only reach this command. After that Leftover keeps watch."""
     with noted_stops() as raise_noted:
         if threading.current_thread() is threading.main_thread():
-            return _run_shell(cmd, cwd, timeout, env, shell, raise_noted, watch, left, keep)
+            return _run_shell(cmd, cwd, timeout, env, shell, raise_noted, watch, left, keep, raw)
         # In a pool thread a stop is passed on by request_stop(). A command started after the stop is
         # cleanup (the runner starts nothing else then), so it runs to its end.
         return _run_shell(cmd, cwd, timeout, env, shell, (lambda: None) if stop_requested() else check_stop,
-                          watch, left, keep)
+                          watch, left, keep, raw)
 
 
-def _run_shell(cmd, cwd, timeout, env, shell, check, watch, left, keep):
+def _run_shell(cmd, cwd, timeout, env, shell, check, watch, left, keep, raw):
     """`check` raises when ajx was told to stop; nothing else interrupts this."""
     started = now()
-    code, timed_out, tails = None, False, (_Tail(keep, watch), _Tail(4000))
+    code, timed_out, tails = None, False, (_Tail(keep, watch, auth_lines.AuthScan()), _Tail(4000, None, auth_lines.AuthScan()))
     left_of = tails[0].clock(math.inf if timeout is None else timeout)
     try:
         proc = subprocess.Popen(cmd, shell=True, executable=shell, cwd=str(cwd), stdout=subprocess.PIPE,
@@ -1343,10 +1519,13 @@ def _run_shell(cmd, cwd, timeout, env, shell, check, watch, left, keep):
                 if reader.ident:
                     reader.join(1)
     out, err = (_shell_text(bytes(tail.data), timed_out) for tail in tails)
+    if not raw:
+        out, err = known_values.hide_tail(out, keep), known_values.hide_tail(err, 4000)
     # Said only when it happened: 5 seconds after the command ended, its standard output was still open.
     late = {"output_held_open": True} if cut_off else {}
-    return {"cmd": cmd, "exit_code": code, "timed_out": timed_out, "stdout": out[-keep:],
-            "stderr": err[-4000:], "started_at": started, "stopped_at": now(), **late}
+    return auth_lines.note({"cmd": cmd, "exit_code": code, "timed_out": timed_out, "stdout": out[-keep:],
+                            "stderr": err[-4000:], "started_at": started, "stopped_at": now(), **late},
+                           *(tail.auth for tail in tails))
 
 
 def _shell_text(data, cut_short):
@@ -1371,7 +1550,8 @@ def context_shell(cmd, ctx, timeout=600, location="host"):
     extra = dict(ctx.get("check_env") or ctx.get("env") or {})
     if managed and location == "environment":
         result = runner.shell(cmd, ctx, timeout, env=extra)
-        return {**result, "location": "environment"}
+        return {**result, "stdout": known_values.hide_tail(result["stdout"], 8000),
+                "stderr": known_values.hide_tail(result["stderr"], 4000), "location": "environment"}
     env = (runner.host_env(ctx, extra, ctx.get("unset_env") or ()) if managed else
            child_env(extra, ctx.get("unset_env") or ()))
     return {**run_shell(cmd, ctx["workspace"], timeout=timeout, env=env, watch=ctx.get("watch_stdout"),

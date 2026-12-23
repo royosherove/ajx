@@ -54,9 +54,15 @@ type Run struct {
 	stopped         bool // this run was interrupted: what follows is clean-up
 	goctx           context.Context
 	signInGone      func()           // ends holdsSignIn
+	gitAsked        bool             // whether git leaves the run folder out is settled
 	authCleaned     bool             // the auth plugin's own cleanup was called: once per copy
 	checkLeftovers  []*util.Leftover // what the checks left running
 	wanted          []string         // the stages of this call
+	changed         string           // recovery: what changed since the attempt, so its checks cannot be asked
+	pages           func()           // makes the report pages again, offline
+	extracted       bool             // this call got asks from the reporter
+	retold          bool             // this call wrote a journey
+	remade          bool             // this call did narrate or extract again
 	madeIn          string           // the run folder the attempt was made in, when it is not this one now (place.go)
 	copied          bool             // this folder is a copy: the worker, folders and resources belong to madeIn
 }
@@ -150,16 +156,20 @@ func loadRun(sp, cell M, rep int, log func(string), readOnly bool) (*Run, error)
 			"cell":                cell, "prompt_sha256": util.Get(sp, "task", "prompt_sha256")}
 	}
 	contract := contractOf(sp, cell)
-	r.ContractSHA256 = util.Sha256Bytes([]byte(PyDumps(contract)))
-	if saved := util.S(r.State["environment_contract_sha256"]); saved != "" {
-		if !contractMatches(saved, contract) {
+	saved, key := util.S(r.State["environment_contract_sha256"]), ""
+	if util.Truthy(cell["env"]) && (saved != "" || r.EnvironmentProfile != nil) {
+		key = spec.SettingsKey(spec.Resolve(util.S(sp["path"])), !readOnly)
+	}
+	r.ContractSHA256 = contractMark(PyDumps, contract, key)
+	if saved != "" {
+		if !contractMatches(saved, contract, key) {
 			// Upgrade old fingerprints only when every original field still matches.
 			legacy := util.Copy(contract)
 			legacy["agent_configuration"] = nilIfEmpty(r.ConfigurationProfile)
-			matches := contractMatches(saved, legacy)
+			matches := contractMatches(saved, legacy, key)
 			if older := spec.Older(sp); older != nil && !matches {
 				for _, c := range util.Maps(older["cells"]) {
-					matches = matches || c["id"] == cell["id"] && contractMatches(saved, contractOf(older, c))
+					matches = matches || c["id"] == cell["id"] && contractMatches(saved, contractOf(older, c), key)
 				}
 			}
 			if !matches {
@@ -167,7 +177,7 @@ func loadRun(sp, cell M, rep int, log func(string), readOnly bool) (*Run, error)
 					"use a new trial output directory for a new comparison", r.RunID)
 			}
 		}
-		if saved != r.ContractSHA256 && !readOnly {
+		if saved != r.ContractSHA256 && !readOnly && !strings.HasPrefix(r.ContractSHA256, "names ") {
 			r.State["environment_contract_sha256"] = r.ContractSHA256
 			if err := r.save(); err != nil {
 				return nil, err
@@ -180,11 +190,49 @@ func loadRun(sp, cell M, rep int, log func(string), readOnly bool) (*Run, error)
 	return r, nil
 }
 
+// contractMark is what state.json keeps of the conditions an attempt was made
+// with. The output folder is shared and holds all of them but the values of the
+// cell's `env`, so with a plain digest a short password could be guessed. With
+// such values the digest is made with the key of input-files.json ("keyed <the
+// key's own digest> <digest> <digest without the values>"); without a key
+// ("names <digest without the values>") only the names count.
+func contractMark(dump func(any) string, contract M, key string) string {
+	text, cell := dump(contract), util.MapOr(contract["cell"])
+	env := util.MapOr(cell["env"])
+	if len(env) == 0 {
+		return util.Sha256Bytes([]byte(text))
+	}
+	bare, without := util.Copy(cell), util.Copy(contract)
+	bare["env"] = anyList(util.SortedKeys(env))
+	without["cell"] = bare
+	names := util.Sha256Bytes([]byte(dump(without)))
+	if key == "" {
+		return "names " + names
+	}
+	return strings.Join([]string{"keyed", spec.KeyedDigest(key, "key"), spec.KeyedDigest(key, "contract\x00"+text), names}, " ")
+}
+
 // contractMatches compares a saved fingerprint with the exact Python bytes,
-// then with integral numbers normalized (profiles reloaded from JSON).
-func contractMatches(saved string, contract M) bool {
-	return saved == util.Sha256Bytes([]byte(PyDumps(contract))) ||
-		saved == util.Sha256Bytes([]byte(CanonicalJSON(contract, true)))
+// then with integral numbers normalized (profiles reloaded from JSON). When the
+// key is another one, the values cannot be compared here; the matrix refuses
+// then, through input-files.json, when the trial file changed.
+func contractMatches(saved string, contract M, key string) bool {
+	for _, dump := range []func(any) string{PyDumps, func(v any) string { return CanonicalJSON(v, true) }} {
+		if !strings.HasPrefix(saved, "keyed ") && !strings.HasPrefix(saved, "names ") { // an older ajx
+			if saved == util.Sha256Bytes([]byte(dump(contract))) {
+				return true
+			}
+			continue
+		}
+		then, today := strings.Fields(saved), strings.Fields(contractMark(dump, contract, key))
+		if then[len(then)-1] != today[len(today)-1] {
+			continue
+		}
+		if len(then) != 4 || len(today) != 4 || then[1] != today[1] || then[2] == today[2] {
+			return true
+		}
+	}
+	return false
 }
 
 func nilIfEmpty(m M) any {
@@ -200,7 +248,12 @@ func (r *Run) save() error {
 	if err := r.ownFolder(); err != nil {
 		return err
 	}
-	return util.WriteJSON(r.StatePath, r.State)
+	if err := util.WriteJSON(r.StatePath, r.State); err != nil || r.gitAsked {
+		return err
+	}
+	r.gitAsked = true // after the state: a folder with another file and no state is a damaged attempt
+	_, err := util.OwnFolder{Ours: true, Top: r.OutDir, Siblings: true}.Make(r.RunDir)
+	return err
 }
 
 func (r *Run) stages() M {
@@ -265,6 +318,9 @@ func (r *Run) syncRunRecord() error {
 	// The cleanup result can change after the last render (a redo that was cut, a redo
 	// without render): `ajx report` and the pages it rebuilds read it from here.
 	record["teardown"] = render.TeardownRecord(r.State, r.Spec)
+	if render.ReviewStatus(r.RunDir, r.State) != "ready" { // only a report that is written again makes it ready
+		record["review_status"] = "incomplete"
+	}
 	return util.WriteJSON(path, record)
 }
 
@@ -300,6 +356,7 @@ func (r *Run) Ctx() *plugin.Ctx {
 		}
 	}
 	workspace := util.OrStr(util.S(archived["workspace"]), util.S(paths["workspace"]), filepath.Join(r.RunDir, "workspace"))
+	spec.OwnEnv(r.Spec, workspace, env, r.EnvironmentProfile == nil && r.Runner.Name() != "docker")
 	configDir := util.OrStr(util.S(archived["config_dir"]), util.S(paths["config_dir"]))
 	runToken := util.S(r.State["run_token"])
 	if runToken != "" { // what the worker tags with it, a teardown finds by it
@@ -316,6 +373,10 @@ func (r *Run) Ctx() *plugin.Ctx {
 		CheckEnv:                  util.MergeEnv(env, envcheck.CheckVars(r.Spec, runToken)),
 		EnvironmentProfile:        r.EnvironmentProfile,
 		AgentConfigurationProfile: r.ConfigurationProfile,
+		Log:                       func(text string) { r.Log(fmt.Sprintf("[%s] %s", r.RunID, text)) },
+	}
+	if r.EnvironmentProfile == nil { // with the docker runner these run on the host
+		spec.OwnEnv(r.Spec, workspace, ctx.CheckEnv, true)
 	}
 	if r.EnvironmentProfile != nil && ctx.HomeDir != "" && len(archived) == 0 {
 		if mr, ok := r.Runner.(plugin.ManagedRunner); ok {
@@ -465,11 +526,14 @@ func (r *Run) stagePrepare() error {
 		return runtimeErr("harness binary %s not found on PATH", binaryRepr(r.Harness))
 	}
 	root := util.S(util.Get(r.Spec, "trial", "workspace_root"))
-	if err := os.MkdirAll(root, 0o755); err != nil {
+	if err := util.AgentFolders(root, nil); err != nil {
 		return err
 	}
 	if util.Truthy(r.State["paths"]) { // ajx was killed in an earlier prepare: its folders are about to be forgotten
 		r.leaveNoSignIn()
+	}
+	if !r.setupStarted() {
+		r.State["setup_started"] = false // on record: until it is true, this attempt can be prepared again
 	}
 	// Unnamed random dirs: nothing in the path reveals an evaluation, a cell, or a sibling run.
 	keys := []string{"workspace", "config_dir", "cache_dir"}
@@ -489,6 +553,14 @@ func (r *Run) stagePrepare() error {
 		keys = append(keys, "home_dir")
 		paths["home_dir"] = resolvePath(filepath.Join(signInRoot, randHex()))
 		r.State["environment_contract_sha256"] = r.ContractSHA256
+	}
+	var agents []string
+	for _, k := range keys[1:] {
+		agents = append(agents, util.S(paths[k]))
+	}
+	r.State["host_dir"] = resolvePath(filepath.Join(signInRoot, randHex())) // made when a host command first needs it
+	if err := util.AgentFolders(root, append(agents, util.S(r.State["host_dir"]))); err != nil {
+		return err
 	}
 	r.State["paths"] = paths
 	r.madeIn, r.copied = "", false // a new attempt, made here
@@ -548,6 +620,10 @@ func (r *Run) stagePrepare() error {
 		if err := copyTree(fixture, workspace, leaveOut); err != nil {
 			return err
 		}
+		if err := spec.OwnCopy(r.Spec, workspace); err != nil {
+			return err
+		}
+		r.State["fixture_in_git"] = util.InRepository(fixture)
 	}
 	ctx := r.Ctx()
 	var problems []string
@@ -668,7 +744,11 @@ func (r *Run) stagePrepare() error {
 			return err
 		}
 		if !exitZero(res) {
-			return runtimeErr("setup command failed: %s exit=%s", PyRepr(cmd["run"]), pyStr(res["exit_code"]))
+			why := "exit=" + pyStr(res["exit_code"])
+			if problem := util.S(res["error"]); problem != "" {
+				why = problem
+			}
+			return runtimeErr("setup command failed: %s %s", PyRepr(cmd["run"]), why)
 		}
 		if r.EnvironmentProfile != nil && util.S(cmd["location"]) == "host" {
 			if _, err := r.managed().RestoreWorkerOwnership(ctx); err != nil {
@@ -830,8 +910,13 @@ func (r *Run) harnessFacts(ctx *plugin.Ctx, refresh bool) (M, error) {
 	}
 	var version any
 	if va := r.Harness.Base().VersionArgv; exitZero(available) && len(va) > 0 {
-		argv := append([]string{binary}, va[1:]...)
-		result, err := r.contextShell(util.ShellJoin(argv), ctx, 20, "environment")
+		// The worker's own program is asked where it was found. Another one is run as it is written, outside the
+		// workspace: never the worker's program with its arguments, which it could take for a task.
+		command := "cd / && " + util.ShellJoin(va)
+		if va[0] == r.Harness.Base().BinaryName {
+			command = util.ShellJoin(append([]string{binary}, va[1:]...))
+		}
+		result, err := r.contextShell(command, ctx, 20, "environment")
 		if err != nil {
 			return nil, err
 		}
@@ -891,6 +976,9 @@ func (r *Run) stageExecute() error {
 	for k, v := range proc {
 		merged[k] = v
 	}
+	if util.S(proc["runner_problem"]) != "" {
+		stop = "unknown"
+	}
 	merged["stop_reason"] = stop
 	r.State["execute"] = merged
 	if util.Truthy(proc["argument_problem"]) {
@@ -904,6 +992,10 @@ func (r *Run) stageExecute() error {
 	}
 	if err := r.save(); err != nil {
 		return err
+	}
+	if util.S(merged["runner_problem"]) != "" {
+		r.Log(fmt.Sprintf("[%s] this attempt has no end of the worker, so its checks are not made. For a new attempt raise "+
+			"repetitions, or use a new output_dir", r.RunID))
 	}
 	return executeErr
 }
@@ -926,14 +1018,40 @@ func (r *Run) stageVerify() (err error) {
 	}()
 	ctx := r.Ctx()
 	ctx.LeftRunning = func(left *util.Leftover) { r.checkLeftovers = append(r.checkLeftovers, left) }
+	first, refusal := r.checkAgain()
+	if refusal != "" {
+		return runtimeErr("%s", refusal)
+	}
+	if verify, _ := r.readMap("verify.json"); util.Truthy(verify["outcome"]) && isFile(filepath.Join(r.RunDir, "run.json")) && r.pages != nil {
+		r.pages() // from here on no page shows the older verdict, also when these checks are cut
+	}
+	back, err := r.workspaceAtHome()
+	if err != nil {
+		return err
+	}
+	defer back()
 	results := []M{}
 	started := util.Now()
-	for _, check := range util.Maps(r.Spec["verify"]) {
+	unknown := util.S(util.Get(r.State, "execute", "runner_problem")) // no end of the worker: nothing to judge
+	for i, check := range util.Maps(r.Spec["verify"]) {
+		settled := len(first) > 0 && !noVerdict(first[i])
+		if settled && !util.Truthy(first[i]["left_running"]) {
+			results = append(results, first[i]) // it judged the world the worker left; that is gone
+			continue
+		}
 		plug, err := plugin.NewCheck(util.S(check["type"]))
 		if err != nil {
 			return err // Python: plugins.get raises outside the check's own error handling
 		}
-		res, err := runCheck(plug, check, ctx)
+		var res M
+		servers := len(r.checkLeftovers)
+		if unknown != "" {
+			res = M{"passed": false, "not_made": true, "detail": "could not check: " + unknown}
+		} else if r.needsReleased(check) {
+			res = M{"passed": false, "not_made": true, "detail": "could not check: the attempt's environment is released"}
+		} else {
+			res, err = runCheck(plug, check, ctx)
+		}
 		if util.Interrupted(err) || r.interrupted() {
 			return util.ErrInterrupted
 		}
@@ -943,12 +1061,32 @@ func (r *Run) stageVerify() (err error) {
 		if res == nil {
 			res = M{}
 		}
+		if settled { // asked only for the server it starts, which a later check may need
+			results = append(results, first[i])
+			continue
+		}
+		if len(r.checkLeftovers) > servers {
+			res["left_running"] = true
+		}
+		if why := r.couldNotCheck(check, res, ctx); why != "" && !util.Truthy(res["not_made"]) {
+			res["passed"], res["not_made"], res["detail"] = false, true, "could not check: "+why
+			r.Log(fmt.Sprintf("[%s] could not check %s: %s", r.RunID, PyRepr(check["name"]), why))
+		}
 		// A check that could not authenticate says nothing about the agent's work, pass or fail
 		// (`! aws ... | grep -q i-` passes when aws has no credentials). stderr only: stdout is
 		// often the product's own output (a 401 page, CloudTrail records, lint codes).
 		var errs []string
 		if !util.Truthy(check["allow_auth_errors"]) {
-			errs = envcheck.AuthErrorLines(util.S(res["stderr"]))
+			errs = util.CheckAuthErrorsOf(res, util.S(check["run"]))
+		}
+		if changed, cleaned := r.worldChanged(); changed && len(errs) == 0 && answersForNothing(check, res, cleaned) {
+			said := "failed"
+			if util.Truthy(res["passed"]) {
+				said = "passed"
+			}
+			res["passed"], res["not_made"] = false, true
+			res["detail"] = "could not check: before it was asked, ajx had ended or cleaned up what the worker left, " +
+				"so it means nothing that it " + said + " (" + util.Str(res["detail"]) + ")"
 		}
 		definition := M{}
 		for k, v := range check {
@@ -958,15 +1096,16 @@ func (r *Run) stageVerify() (err error) {
 		}
 		rec := M{"name": check["name"], "type": check["type"], "scope": check["scope"], "definition": definition}
 		for k, v := range res {
-			rec[k] = v
+			rec[k] = util.HideAll(v)
 		}
+		delete(rec, util.AuthSeen)
 		if len(errs) > 0 {
 			rec["auth_errors"] = anyList(errs)
 		}
 		results = append(results, rec)
 	}
 	passed := 0
-	withAuthErrors := []any{}
+	withAuthErrors, notMade := []any{}, []any{}
 	for _, rec := range results {
 		if util.Truthy(rec["passed"]) {
 			passed++
@@ -974,12 +1113,15 @@ func (r *Run) stageVerify() (err error) {
 		if util.Truthy(rec["auth_errors"]) {
 			withAuthErrors = append(withAuthErrors, rec["name"])
 		}
+		if util.Truthy(rec["not_made"]) {
+			notMade = append(notMade, rec["name"])
+		}
 	}
 	total := len(results)
 	outcome := "failed"
 	switch {
-	case total == 0:
-		outcome = "not_run"
+	case total == 0 || len(notMade) > 0 && passed+len(notMade) == total:
+		outcome = "not_run" // no check failed, and not every one could be made
 	case passed == total:
 		outcome = "succeeded"
 	case passed > 0:
@@ -987,11 +1129,11 @@ func (r *Run) stageVerify() (err error) {
 	}
 	return r.writeJSON("verify.json", M{
 		"window": M{"start": started, "end": util.Now()}, "passed": int64(passed), "total": int64(total),
-		"outcome":                 envcheck.TaskOutcome(outcome, r.State),
+		"outcome":                 envcheck.CheckedOutcome(outcome, r.State),
 		"worker_problem":          util.Or(envcheck.WorkerProblem(r.State), nil),
 		"note":                    "ajx reporter verification, run after the task agent stopped; not part of the task",
-		"checks_with_auth_errors": withAuthErrors,
-		"checks":                  mapsList(results)})
+		"checks_with_auth_errors": withAuthErrors, "checks_not_made": notMade,
+		"checks": mapsList(results)})
 }
 
 // runCheck runs a check plugin, turning a panic into a crash record (Python
@@ -1023,7 +1165,7 @@ func (r *Run) teardownSettled() bool {
 	inside := len(commands) == 0
 	for i, cmd := range commands {
 		if spec.AsToday(r.Spec, ran[i]["cmd"]) != cmd["run"] || ran[i]["location"] != cmd["location"] || !util.Truthy(cmd["allow_auth_errors"]) &&
-			len(envcheck.AuthErrorLines(util.S(ran[i]["stdout"]), util.S(ran[i]["stderr"]))) > 0 {
+			(util.Truthy(ran[i]["allowed_auth_errors"]) || len(util.AuthErrorsOf(ran[i], "stdout", "stderr")) > 0) {
 			return false
 		}
 		inside = inside || util.S(cmd["location"]) == "environment"
@@ -1102,11 +1244,14 @@ func (r *Run) stageTeardown() error {
 				unrun = util.S(res["error"])
 			}
 			rec := pick(res, "cmd", "exit_code", "timed_out", "started_at", "stopped_at", "stdout", "stderr", "location")
+			errs := anyList(util.AuthErrorsOf(res, "stdout", "stderr"))
 			if util.Truthy(cmd["allow_auth_errors"]) {
-				rec["auth_errors"] = []any{}
-			} else {
-				rec["auth_errors"] = anyList(envcheck.AuthErrorLines(util.S(res["stdout"]), util.S(res["stderr"])))
+				if len(errs) > 0 {
+					rec["allowed_auth_errors"] = errs // without the permission this cleanup is not settled
+				}
+				errs = []any{}
 			}
+			rec["auth_errors"] = errs
 			results = append(results, rec)
 			// each finished command is on record before the next starts
 			if err := r.writeJSON("teardown.json", mapsList(results)); err != nil {
@@ -1217,11 +1362,12 @@ func (r *Run) writeJourney(text, provenance string) error {
 	if err := writeText(filepath.Join(r.RunDir, "journey.md"), header+strings.TrimSpace(text)+"\n"); err != nil {
 		return err
 	}
-	r.State["journey_provenance"] = provenance
+	r.State["journey_provenance"], r.retold = provenance, true
 	return r.save()
 }
 
 func (r *Run) stageNarrate() error {
+	r.remade = true
 	ctx := r.Ctx()
 	telV, err := ReadJSON(filepath.Join(r.RunDir, "telemetry.execute.json"), nil)
 	if err != nil {
@@ -1229,9 +1375,34 @@ func (r *Run) stageNarrate() error {
 	}
 	tel := util.Map(telV)
 	if st := r.Status("execute"); (st != "done" && st != "interrupted") || telV == nil {
+		if r.hasJourney() {
+			return runtimeErr("telemetry.execute.json is missing; the journey of before is kept")
+		}
 		return r.writeJourney(fmt.Sprintf("# Journey unavailable\n\nThe task never ran to a recordable stopping point "+
 			"(execute stage status: %s). There is no agent experience to narrate; see state.json and digest.md.",
 			r.statusRepr("execute")), JourneyUnavailable)
+	}
+	// A good journey is replaced only by a better or an equal one: the worker's own account only by a new own account.
+	own := r.hasJourney() && strings.HasPrefix(util.S(r.State["journey_provenance"]), "self-narrated")
+	if own && (util.Truthy(r.State["archived"]) || util.Truthy(r.State["environment_cleanup"])) {
+		r.Log(fmt.Sprintf("[%s] the worker's session is gone, so its own account of before is kept; no model call", r.RunID))
+		return nil
+	}
+	earlier, earlierTel := r.State["narrate"], any(nil)
+	if earlierTel, err = ReadJSON(filepath.Join(r.RunDir, "telemetry.narrate.json"), nil); err != nil {
+		return err
+	}
+	keep := func(why string) error {
+		r.State["narrate"] = earlier
+		if earlierTel != nil {
+			if err := r.writeJSON("telemetry.narrate.json", earlierTel); err != nil {
+				return err
+			}
+		}
+		if err := r.save(); err != nil {
+			return err
+		}
+		return runtimeErr("%s; the journey of before is kept", why)
 	}
 	digestPath := filepath.Join(r.RunDir, "digest.narrator.md")
 	if !exists(digestPath) {
@@ -1307,6 +1478,13 @@ func (r *Run) stageNarrate() error {
 		}
 		return r.writeJourney(JourneyText(text), "self-narrated: the original task agent, resumed after the task; "+restriction)
 	}
+	if own {
+		why := util.S(failure["message"])
+		if rejected != "" {
+			why = NarrationRejected[rejected]
+		}
+		return keep("the worker could not tell its journey again (" + why + "), and no reporter was asked")
+	}
 	if len(proc) > 0 {
 		r.Log(fmt.Sprintf("[%s] %s; falling back to a labeled reconstruction", r.RunID, NarrationRejected[rejected]))
 		failure = M{"category": rejected, "message": NarrationRejected[rejected]}
@@ -1323,11 +1501,18 @@ func (r *Run) stageNarrate() error {
 		return util.ErrInterrupted
 	}
 	if err != nil {
+		if r.hasJourney() {
+			return keep("the reporter could not tell the journey again (" + pyErrString(err) + ")")
+		}
 		if jerr := r.writeJourney(fmt.Sprintf("# Journey unavailable\n\nSelf-narration was not possible and the reporter "+
 			"reconstruction failed: %s. The evidence digest is in digest.md.", pyErrString(err)), JourneyUnavailable); jerr != nil {
 			return jerr
 		}
 		return err
+	}
+	silent := strings.TrimSpace(util.S(result["text"])) == ""
+	if silent && r.hasJourney() {
+		return keep("the reporter returned no text")
 	}
 	narrate := util.Copy(util.MapOr(result["proc"]))
 	narrate["reconstruction"] = true
@@ -1335,7 +1520,7 @@ func (r *Run) stageNarrate() error {
 		narrate["self_narration_rejected"] = rejected
 	}
 	r.State["narrate"] = narrate
-	if strings.TrimSpace(util.S(result["text"])) != "" {
+	if !silent {
 		// The full message remains structured in state/run.json. Keep the
 		// provenance comment on one line and prevent closing its HTML comment.
 		reason := narrationFailureSummary(util.S(failure["message"]))
@@ -1343,7 +1528,10 @@ func (r *Run) stageNarrate() error {
 			"EDITORIAL RECONSTRUCTION by the reporter agent from recorded evidence; the original "+
 				"agent could not narrate ("+util.S(failure["category"])+": "+reason+"). No recollection is claimed.")
 	}
-	return r.writeJourney("# Journey unavailable\n\nThe reporter returned no text.", JourneyUnavailable)
+	if err := r.writeJourney("# Journey unavailable\n\nThe reporter returned no text.", JourneyUnavailable); err != nil {
+		return err
+	}
+	return runtimeErr("the reporter returned no text")
 }
 
 func narrationFailureSummary(message string) string {
@@ -1358,8 +1546,9 @@ func narrationFailureSummary(message string) string {
 }
 
 func (r *Run) stageExtract() error {
+	r.remade = true
 	if util.S(r.State["journey_provenance"]) == JourneyUnavailable {
-		return reporter.WriteAsksStub(r.RunDir, "skipped: no journey to extract from", nil)
+		return reporter.SkipAsks(r.RunDir, "no journey to extract from")
 	}
 	var missing []string
 	for _, n := range []string{"journey.md", "digest.md"} {
@@ -1368,15 +1557,24 @@ func (r *Run) stageExtract() error {
 		}
 	}
 	if len(missing) > 0 {
-		return reporter.WriteAsksStub(r.RunDir, "skipped: "+strings.Join(missing, " and ")+
-			" missing (narration did not finish)", nil)
+		return reporter.SkipAsks(r.RunDir, strings.Join(missing, " and ")+" missing (narration did not finish)")
 	}
 	result, err := reporter.Extract(r.goctx, r.Spec, r.RunDir)
+	if util.Interrupted(err) && util.Truthy(util.ReadMap(filepath.Join(r.RunDir, "asks.json"))["later_extraction"]) {
+		r.Log(fmt.Sprintf("[%s] the extraction was stopped; the asks of the earlier one are kept", r.RunID))
+	}
 	if err != nil {
 		return err
 	}
 	r.State["extract"] = util.MapOr(result)["proc"]
-	return r.save()
+	if err := r.save(); err != nil {
+		return err
+	}
+	if failed := util.S(result["failed"]); failed != "" {
+		return runtimeErr("%s", failed)
+	}
+	r.extracted = true
+	return nil
 }
 
 // teardownNeedsEnvironment: a teardown retry repeats every command, including
@@ -1469,12 +1667,16 @@ func (r *Run) stageRelease() error {
 	needed := r.teardownNeedsEnvironment()
 	// Someone stopped the teardown: a container kept for a retry would only idle until its lifetime ends.
 	cut := r.inContainer() && r.Status("teardown") == "interrupted"
-	if needed && !cut && !r.explicitRelease {
+	asker, _ := r.Runner.(interface{ Gone(*plugin.Ctx) bool })
+	if needed && !cut && !r.explicitRelease && !(asker != nil && asker.Gone(r.Ctx())) { // nothing to keep when it is gone
 		result = M{
 			"status": "deferred_teardown", "confirmed": false, "backend": r.EnvironmentProfile["backend"],
 			"reason": "Task teardown needs its original environment. Retry teardown,release,render,archive; " +
 				"explicit release,render,archive discards the environment without confirming task cleanup.",
 			"expires_at": util.Get(r.State, "environment", "expires_at"),
+		}
+		if r.inContainer() {
+			result["name"] = util.Get(r.State, "environment", "name")
 		}
 	} else {
 		mr, err := r.needManaged()
@@ -1625,7 +1827,14 @@ func (r *Run) purgeCredentials(again bool) error {
 // remove the copy in good order; this is for all the ways past them.
 func (r *Run) leaveNoSignIn() {
 	if err := r.purgeCredentials(r.authCleaned || util.Truthy(r.State["archived"])); err != nil {
-		r.Log(fmt.Sprintf("[%s] a copy of the sign-in may still be in %s; delete it there: %v", r.RunID, util.S(r.paths()["config_dir"]), err))
+		r.Log(fmt.Sprintf("[%s] a copy of the sign-in may still be in %s; delete it there: %s", r.RunID, util.S(r.paths()["config_dir"]), pyMessage(err)))
+	}
+	if util.Get(r.State, "teardown", "status") == "ok" || r.done("teardown") && len(util.List(r.Spec["teardown"])) == 0 {
+		// With --keep-workspace no archive does it; a failed teardown needs it again.
+		if err := r.removeHostContext(); err != nil {
+			r.Log(fmt.Sprintf("[%s] a sign-in made by a host command may still be in %s; delete it there: %v",
+				r.RunID, util.OrStr(util.S(r.State["host_dir"]), filepath.Join(r.RunDir, "host-environment")), err))
+		}
 	}
 	// A killed ajx left it; this run holds the lock.
 	for _, dir := range reporterFolders(r.RunDir) {
@@ -1752,11 +1961,74 @@ func callCleanup(a plugin.Auth, ctx *plugin.Ctx) (err error) {
 	return a.Cleanup(ctx)
 }
 
-// stageArchive moves the workspace and harness config under the run dir so
-// later workers cannot discover them; purges copied credentials; drops
+// removeHostContext removes the home and config folders of the commands that
+// ran on the host (HostEnv).
+func (r *Run) removeHostContext() error {
+	for _, hostContext := range []string{filepath.Join(r.RunDir, "host-environment"), util.S(r.State["host_dir"])} { // the first is that of an older ajx
+		if r.EnvironmentProfile == nil || hostContext == "" || r.copied && hostContext == r.State["host_dir"] || !exists(hostContext) {
+			continue
+		}
+		if st, err := os.Lstat(hostContext); err == nil && st.Mode()&os.ModeSymlink != 0 {
+			return runtimeErr("host check context was replaced by a symlink; refusing to archive it")
+		}
+		if err := removeOwnTree(hostContext); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// keptFiles are the files of the agent's home and config folder that a report
+// is made from, per folder and relative to it. A harness names what its
+// Normalize reads (Transcripts), or the transcript_path it returned.
+func (r *Run) keptFiles() (map[string]map[string]bool, error) {
+	var named []string
+	if h, ok := r.Harness.(interface{ Transcripts(*plugin.Ctx) []string }); ok {
+		named = h.Transcripts(r.Ctx())
+	}
+	for _, name := range []string{"telemetry.execute.json", "telemetry.narrate.json"} {
+		tel, err := ReadJSON(filepath.Join(r.RunDir, name), nil)
+		if err != nil {
+			return nil, err
+		}
+		named = append(named, util.S(util.Map(tel)["transcript_path"]))
+	}
+	kept := map[string]map[string]bool{}
+	for _, key := range []string{"config_dir", "home_dir"} {
+		kept[key] = map[string]bool{}
+		for _, root := range []string{util.S(r.paths()[key]), util.S(r.archived()[key])} {
+			for _, path := range named {
+				if rel, below := strings.CutPrefix(path, root+"/"); below && root != "" {
+					kept[key][rel] = true
+				}
+			}
+		}
+	}
+	return kept, nil
+}
+
+// prune removes from src all but the files in keep, and src itself when none
+// is left.
+func prune(src string, keep map[string]bool) (kept bool, err error) {
+	dir, err := openDirectoryNofollow(src)
+	if err != nil {
+		return false, err
+	}
+	kept, err = pruneTree(dir.root, keep, "")
+	dir.Close()
+	if err != nil || kept {
+		return kept, err
+	}
+	return false, os.Remove(src)
+}
+
+// stageArchive moves the workspace, and what a report is made from of the
+// agent's home and config folder, under the run dir so later workers cannot
+// discover them; removes the rest of both, which can hold any sign-in; drops
 // package caches; repoints evidence paths.
 func (r *Run) stageArchive() error {
 	r.stopCheckLeftovers() // a stop can come before the teardown began
+	r.dropWorkspaceLink()  // left by an ajx that was killed while it asked checks again
 	if err := r.ensureWorkerStopped(); err != nil {
 		return err
 	}
@@ -1778,12 +2050,37 @@ func (r *Run) stageArchive() error {
 	if err := r.purgeCredentials(false); err != nil {
 		return err
 	}
-	var left, differs []string
+	var left, differs, unpruned []string
+	keptFiles, err := r.keptFiles()
+	if err != nil {
+		return err
+	}
+	stays, err := r.leaveOut()
+	if err != nil {
+		return err
+	}
 	for _, pair := range [][2]string{{"workspace", "workspace"}, {"config_dir", "harness-config"}, {"home_dir", "agent-home"}} {
 		key, dest := pair[0], pair[1]
 		src := util.S(paths[key])
 		if src == "" || !r.ownedPath(src) || !exists(src) {
 			continue
+		}
+		if key == "workspace" && stays {
+			moved[key] = src
+			continue
+		}
+		if keep, ok := keptFiles[key]; ok {
+			kept, err := prune(src, keep)
+			if err != nil {
+				reason := err.Error()
+				if pe := (*os.PathError)(nil); errors.As(err, &pe) {
+					reason = pe.Path + ": " + pe.Err.Error()
+				}
+				unpruned = append(unpruned, fmt.Sprintf("%s (%s)", src, reason))
+			}
+			if err != nil || !kept {
+				continue
+			}
 		}
 		target := filepath.Join(r.RunDir, dest)
 		// A recorded copy is complete: an earlier archive made it and then could not
@@ -1815,8 +2112,8 @@ func (r *Run) stageArchive() error {
 			var err error
 			if copied, err = moveTree(src, target); err != nil {
 				message := fmt.Sprintf("could not move %s into the run folder: %s. That folder is untouched.", src, pyMessage(err))
-				if len(left)+len(differs) > 0 {
-					message += " Also: " + archiveLeftMessage(left, differs)
+				if len(left)+len(differs)+len(unpruned) > 0 {
+					message += " Also: " + archiveLeftMessage(r.RunID, left, differs, unpruned)
 				}
 				return runtimeErr("%s", message)
 			}
@@ -1843,21 +2140,14 @@ func (r *Run) stageArchive() error {
 	if cache := util.S(paths["cache_dir"]); cache != "" && exists(cache) && r.ownedPath(cache) {
 		_ = os.RemoveAll(cache)
 	}
-	hostContext := filepath.Join(r.RunDir, "host-environment")
-	if r.EnvironmentProfile != nil && exists(hostContext) {
-		if st, err := os.Lstat(hostContext); err == nil && st.Mode()&os.ModeSymlink != 0 {
-			return runtimeErr("host check context was replaced by a symlink; refusing to archive it")
-		}
-		if err := os.RemoveAll(hostContext); err != nil {
-			return err
-		}
+	if err := r.removeHostContext(); err != nil {
+		return err
 	}
 	r.State["archived"] = moved
 	if err := r.save(); err != nil {
 		return err
 	}
 	// evidence pointers recorded before the move
-	configDir, movedConfig := util.S(paths["config_dir"]), util.S(moved["config_dir"])
 	for _, name := range []string{"telemetry.execute.json", "telemetry.narrate.json", "run.json"} {
 		v, err := ReadJSON(filepath.Join(r.RunDir, name), nil)
 		if err != nil {
@@ -1874,9 +2164,12 @@ func (r *Run) stageArchive() error {
 		}
 		for _, holder := range holders {
 			old := util.S(holder["transcript_path"])
-			if old != "" && configDir != "" && strings.HasPrefix(old, configDir) && movedConfig != "" {
-				holder["transcript_path"] = movedConfig + old[len(configDir):]
-				changed = true
+			for _, key := range []string{"config_dir", "home_dir"} {
+				from, to := util.S(paths[key]), util.S(moved[key])
+				if old != "" && from != "" && strings.HasPrefix(old, from) && to != "" {
+					holder["transcript_path"] = to + old[len(from):]
+					changed = true
+				}
 			}
 		}
 		if changed {
@@ -1885,21 +2178,27 @@ func (r *Run) stageArchive() error {
 			}
 		}
 	}
-	if len(left)+len(differs) > 0 {
-		return runtimeErr("%s", archiveLeftMessage(left, differs))
+	if len(left)+len(differs)+len(unpruned) > 0 {
+		return runtimeErr("%s", archiveLeftMessage(r.RunID, left, differs, unpruned))
 	}
 	return nil
 }
 
 // archiveLeftMessage says what a finished copy left behind (Python
 // runner._archive_left_message).
-func archiveLeftMessage(left, differs []string) string {
+func archiveLeftMessage(runID string, left, differs, unpruned []string) string {
 	var parts []string
+	if len(unpruned) > 0 {
+		parts = append(parts, "ajx keeps nothing of the agent's own home and config folder but the transcript a report is made "+
+			"from, and could not remove the rest: "+strings.Join(unpruned, ", ")+". It stays there, outside the reports, and "+
+			"can hold a sign-in. Take out what is yours; then remove it, or make it removable (files made by another user, "+
+			"such as root in a container, need that user) and run `ajx run <trial> --runs "+runID+" --stages archive`.")
+	}
 	if len(left) > 0 {
 		parts = append(parts, "a complete copy is in the run folder, but the original could not be removed: "+
 			strings.Join(left, ", ")+". Nothing is lost. To finish, make the original removable (`chmod -R u+w` for "+
-			"read-only folders; files made by another user, such as root in a container, need that user) and run the "+
-			"trial again with `--stages archive`: ajx compares the original with the copy first and removes it only "+
+			"read-only folders; files made by another user, such as root in a container, need that user) and run "+
+			"`ajx run <trial> --runs "+runID+" --stages archive`: ajx compares the original with the copy first and removes it only "+
 			"when the copy holds all of it. That run is always safe to repeat.")
 	}
 	if len(differs) > 0 {

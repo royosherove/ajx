@@ -83,7 +83,8 @@ func MadeElsewhere(runDir string, state M) bool {
 }
 
 // settlePlace finds out whose attempt this is, and lets the archived paths
-// lead into this run folder: the archive is always inside it.
+// lead into this run folder: the archive is always inside it. A workspace that is
+// not kept with the reports lies elsewhere, under its own name.
 func (r *Run) settlePlace() {
 	r.madeIn, r.copied = locate(r.RunDir, r.State, r.Spec)
 	if r.copied && util.Map(r.State["place"]) == nil {
@@ -92,7 +93,10 @@ func (r *Run) settlePlace() {
 	if archived := util.Map(r.State["archived"]); len(archived) > 0 {
 		here := M{}
 		for key, path := range archived {
-			here[key] = filepath.Join(r.RunDir, filepath.Base(util.S(path)))
+			here[key] = path
+			if name := filepath.Base(util.S(path)); key != "workspace" || name == key {
+				here[key] = filepath.Join(r.RunDir, name)
+			}
 		}
 		r.State["archived"] = here
 	}
@@ -133,7 +137,7 @@ func (r *Run) placeProblem(stages []string) error {
 			"needs is tied to the old path, so nothing was run. %s", r.RunID, r.madeIn, advice)
 	}
 	checks := util.Contains(stages, "verify") ||
-		len(stages) == 0 && isTerminal(r.Status("execute")) && !r.done("verify") && r.Status("verify") != "interrupted"
+		len(stages) == 0 && isTerminal(r.Status("execute")) && !r.done("verify") && (r.Status("verify") != "interrupted" || r.checksRefused() == "")
 	if files := util.S(r.archived()["workspace"]); checks && files != "" && !exists(files) {
 		return spec.Errorf("%s was made in %s, and the files its worker left there are not in this folder, so its checks cannot run "+
 			"here. Copy them to %s, or set a new output_dir for new attempts", r.RunID, r.madeIn, files)

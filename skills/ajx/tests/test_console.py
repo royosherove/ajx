@@ -120,6 +120,14 @@ class CheckEndTest(DemoCase):
         return note
 
     def test_a_closed_console_ends_its_readiness_check(self):
+        self.closed_during("/api/check", {})
+        self.assertNotIn("start_blocked", self.kinds())
+
+    def test_a_closed_console_ends_the_check_of_a_start(self):
+        self.closed_during("/api/start", {"plan": self.plan()})
+        self.assertEqual([e.get("dropped") for e in console.read_entries(self.trial)[0] if e["kind"] == "start_blocked"], [True])
+
+    def closed_during(self, path, body):
         note, links = self.hanging_doctor(), []
         server = threading.Thread(target=console.serve, args=(self.trial,), kwargs={"announce": links.append})
         server.start()
@@ -127,19 +135,19 @@ class CheckEndTest(DemoCase):
             time.sleep(0.01)
         info = console.server_info(self.trial)
 
-        def post(path):
-            request = urllib.request.Request(f"http://127.0.0.1:{info['port']}{path}", data=b"{}", method="POST",
+        def post(path, body):
+            request = urllib.request.Request(f"http://127.0.0.1:{info['port']}{path}", data=json.dumps(body).encode(), method="POST",
                                              headers={"X-AJX-Token": info["token"], "Content-Type": "application/json"})
             with urllib.request.urlopen(request, timeout=20) as answer:
                 return answer.status
-        self.assertEqual(post("/api/check"), 202)
+        self.assertEqual(post(path, body), 202)
         end = time.time() + 30
         while not note.exists() and time.time() < end:
             time.sleep(0.02)
         self.assertEqual(console.readiness(self.trial)["status"], "checking")
         os.kill(int(note.read_text()), signal.SIGSTOP)  # Ctrl-Z of a foreground console freezes doctor too
         began = time.monotonic()
-        post("/api/shutdown")
+        post("/api/shutdown", {"drops_start": path == "/api/start"})
         server.join(20)
         self.assertLess(time.monotonic() - began, console.CHECK_ENDS, "doctor was killed: what it runs goes on")
         self.assertFalse(server.is_alive())
@@ -1161,6 +1169,10 @@ class RunnerFixesTest(DemoCase):
         self.assertEqual(self._run().returncode, 0)
         rd = self.out() / "runs" / "demo-r1"
         (rd / "journey.md").unlink()
+        self._run("--stages", "extract,measure,render")   # the good asks stay, and it is an error
+        self.assertEqual(read_json(rd / "asks.json")["extraction_status"], "ok")
+        self.assertEqual(read_json(rd / "state.json")["stages"]["extract"]["status"], "error")
+        (rd / "asks.json").unlink()
         self._run("--stages", "extract,measure,render")
         self.assertTrue(read_json(rd / "asks.json")["extraction_status"].startswith("skipped: journey.md missing"))
         self.assertEqual(read_json(rd / "state.json")["stages"]["extract"]["status"], "done")
@@ -1395,7 +1407,8 @@ class RunAgainTest(ServerCase):
         self.assertEqual([r["id"] for r in snap["runs"] if r["complete"]], ["demo-r1", "demo-r2"])
         self.assertEqual(self.request("/api/again", {"mode": "fresh-folder", "plan": self.state()["plan"]["sha"]})[0], 202)
         snap = _until(lambda: (lambda s: s if s["output"]["dir"] != str(first) and s["process"]["state"] == "idle"
-                               and sum(r["complete"] for r in s["runs"]) == 2 else None)(self.state()), 180)
+                               and s["runs"] and all(r["complete"] for r in s["runs"]) else None)(self.state()), 180)
+        self.assertEqual([r["id"] for r in snap["runs"]], ["demo-r1"])   # as planned, without the attempt run again added
         self.assertTrue(all(r["verify"]["outcome"] == "succeeded" for r in snap["runs"]))
         kinds = self.kinds()
         self.assertEqual(kinds.count("run_again"), 2)
@@ -1540,27 +1553,189 @@ class RunAgainTest(ServerCase):
                 console._restart_preflight(self.trial, spec, mode, self.plan())
 
     def test_a_plan_that_changes_while_run_again_sets_up_is_never_approved_or_run(self):
-        for mode, name in (("fresh-folder", "fresh_output"), ("same-folder", "add_attempt")):
+        for mode in console.AGAIN_MODES:
             with self.subTest(mode=mode):
-                edit = getattr(console, name)
+                edit, before = console._write_trial, self.trial.read_text()
 
                 def edit_then_change(*args, **kwargs):
                     saved = edit(*args, **kwargs)
-                    self.change_plan()   # right after AJX's own edit, before the start
+                    if self.trial.read_text() != before:
+                        self.change_plan()   # right after AJX's own edit, before the start
                     return saved
-                with mock.patch.object(console, name, edit_then_change):
+                with mock.patch.object(console, "_write_trial", edit_then_change):
                     with self.assertRaisesRegex(console.Conflict, "changed while the new attempt was being set up"):
                         console.run_again(self.trial, actor="agent", via="chat", mode=mode, plan=self.plan(),
                                           on_launch=self.capture)
                 kinds = self.kinds()
-                self.assertEqual([k for k in kinds if k in ("approved", "job_started", "run_again")], [])
-                self.assertEqual(kinds[-1], "start_blocked")
+                self.assertEqual([k for k in kinds if k in ("approved", "job_started")], [])
+                self.assertEqual((kinds[-1], self.trial.read_text()), ("start_blocked", before))
 
     def test_shutdown_stops_the_server_but_not_runs(self):
         status, _, raw = self.request("/api/shutdown", {})
         self.assertEqual(status, 200)
         self.assertIn("ajx console open", json.loads(raw)["reopen"])
         _until(lambda: not self.thread.is_alive(), 10)
+
+
+class OneYesTest(ServerCase):
+    """One yes starts what it names: the counts, a refusal that leaves no trace, and a start that is dropped."""
+
+    def _again(self, mode):
+        out, before = self.out(), {p.name for p in self.out().glob("runs/*")}
+        entry = console.run_again(self.trial, actor="agent", via="chat", mode=mode, plan=self.plan(), on_launch=self.capture)
+        self.assertEqual(self.procs[-1].wait(120), 0, entry)
+        return sorted(p.name for p in self.out().glob("runs/*") if self.out() != out or p.name not in before)
+
+    def _start(self):
+        console.start(self.trial, actor="agent", via="chat", plan=self.plan(), on_launch=self.capture)
+        self.procs[-1].wait(120)
+
+    def _reps(self, n):
+        self.trial.write_text(console.set_value(self.trial.read_text(), "trial", "repetitions", n))
+
+    def test_run_again_starts_only_the_new_attempt_and_a_fresh_folder_what_was_planned(self):
+        self._start()
+        self.assertEqual(self._again("same-folder"), ["demo-r2"])
+        self.assertEqual(self._again("same-folder"), ["demo-r3"])
+        self.assertEqual(self._again("fresh-folder"), ["demo-r1"])
+        self._reps(3)   # raised by hand: two are left
+        self.assertEqual([len(x) for x in console.starts(self.trial)], [2, 1, 3, 0])
+        self.assertEqual(self._again("same-folder"), ["demo-r4"])
+        self.assertEqual(console.starts(self.trial)[0], ["demo-r2", "demo-r3"])
+        self._reps(1)   # lowered: a new attempt takes a number none has had
+        self.assertEqual(self._again("same-folder"), ["demo-r5"])
+
+    def test_a_refused_run_again_leaves_the_trial_as_it_was(self):
+        before = self.trial.read_text()
+        asks = {"status": "ready", "warnings": ["look"], "needs_ack": True}
+
+        def check(trial, actor, plan, *_):
+            found = {**asks, "plan": plan}
+            console._write_private(console._readiness_path(trial), found)
+            return found
+        for mode in console.AGAIN_MODES:
+            for _ in range(2):
+                with mock.patch.object(console, "check", check), self.assertRaisesRegex(console.ConsoleError, "need your acceptance"):
+                    console.run_again(self.trial, actor="agent", via="chat", mode=mode, plan=self.plan(), on_launch=self.capture)
+                self.assertEqual(self.trial.read_text(), before)
+        self.assertTrue(console.readiness(self.trial, self.plan())["current"])   # its warnings can be accepted
+        self.assertEqual(console.starts(self.trial)[1], ["demo-r2"])
+
+    def test_the_trial_is_not_touched_while_a_new_attempt_is_checked(self):
+        before, seen = self.trial.read_text(), []
+
+        def run_cli(args, timeout, cwd, env=None, *_):
+            with mock.patch.dict(os.environ, env):
+                spec = console.load(self.trial)[0]
+            seen.append((self.trial.read_text() == before, spec["trial"]["repetitions"], console.output_dir(self.trial, spec) == out))
+            return {"exit_code": 1, "output": "FAILED", "timed_out": False, "command": ""}
+        out = self.out()
+        for mode, want in (("same-folder", (True, 2, True)), ("fresh-folder", (True, 1, False))):
+            with mock.patch.object(console, "_run_cli", run_cli), self.assertRaisesRegex(console.ConsoleError, "not ready"):
+                console.run_again(self.trial, actor="agent", via="chat", mode=mode, plan=self.plan(), on_launch=self.capture)
+            self.assertEqual(seen.pop(), want, mode)
+        self.assertEqual(list(console.state_dir(self.trial).glob("again-*")), [])
+
+    def test_an_edit_made_during_the_check_is_kept_and_nothing_starts(self):
+        for mode in console.AGAIN_MODES:
+            def check(trial, *_):
+                with open(trial, "a", encoding="utf-8") as f:
+                    f.write("# mine\n")
+                return {"status": "ready"}
+            before = self.trial.read_text()
+            with mock.patch.object(console, "check", check), self.assertRaisesRegex(console.Conflict, "changed while"):
+                console.run_again(self.trial, actor="agent", via="chat", mode=mode, plan=self.plan(), on_launch=self.capture)
+            self.assertEqual(self.trial.read_text(), before + "# mine\n")
+        self.assertNotIn("job_started", self.kinds())
+
+    def test_an_edit_that_cannot_be_followed_by_a_run_is_taken_back(self):
+        before = self.trial.read_text()
+        for name, boom in (("launch", OSError("no space")), ("_plan_parts", None)):
+            real = getattr(console, name)
+
+            def fail(*args, **kwargs):
+                if boom is None and self.trial.read_text() == before:
+                    return real(*args, **kwargs)
+                raise boom or OSError("no space")
+            with mock.patch.object(console, "check", lambda *_: {"status": "ready"}), mock.patch.object(console, name, fail), \
+                    self.assertRaises(OSError):
+                console.run_again(self.trial, actor="agent", via="chat", mode="same-folder", plan=self.plan())
+            self.assertEqual(self.trial.read_text(), before)
+
+    def _dead_pid(self):
+        proc = subprocess.Popen(["/bin/sh", "-c", "exit 0"])
+        proc.wait()
+        return proc.pid
+
+    def test_a_start_that_died_with_its_console_is_told_later(self):
+        console.record(self.trial, "user", "start_requested", pid=self._dead_pid())
+        self.assertIn("A start was dropped: the console ended before the run began, so nothing was started.",
+                      console.since(self.trial, touch=False)["headline"])
+        self.assertEqual(self.kinds().count("start_blocked"), 1)
+        console.record(self.trial, "user", "start_requested", pid=os.getpid())
+        self.assertIsNone(console.snapshot(self.trial)["start_dropped"])
+
+    def test_each_process_owes_its_own_start(self):
+        gone = self._dead_pid()
+        console.record(self.trial, "user", "run_again", pid=os.getpid())
+        console.record(self.trial, "agent", "run_again", pid=gone)
+        stray = console.state_dir(self.trial) / f"again-{gone}-1-trial.toml"
+        stray.write_text("")
+        entries = lambda: console.read_entries(self.trial)[0]  # noqa: E731
+        self.assertTrue(console.reconcile(self.trial, entries()))
+        self.assertEqual((stray.exists(), console._own_start(entries())), (False, True))
+        console.record(self.trial, "user", "start_blocked", reason="not ready")
+        self.assertEqual((console._own_start(entries()), console.reconcile(self.trial, entries())), (False, False))
+
+    def test_an_edit_that_was_taken_back_does_not_count(self):
+        spec = {"trial": {"repetitions": 2}}
+        for undone in ("attempt_added", "fresh_output"):
+            self.assertEqual(console._planned_reps(spec, [
+                {"kind": "attempt_added", "repetitions": 2, "planned": 1},
+                {"kind": undone, "repetitions": 3, "planned": 1}, {"kind": "again_undone"}]), 1)
+
+    def test_a_full_folder_refuses_before_anything_is_stopped_or_named(self):
+        self._reps(console.MAX_ATTEMPTS)
+        self.assertEqual([len(x) for x in console.starts(self.trial)[1:3]], [0, console.MAX_ATTEMPTS])
+        with self.assertRaisesRegex(console.ConsoleError, "the run goes on: this output folder has no room"):
+            console._restart_preflight(self.trial, console.load(self.trial)[0], "same-folder", self.plan())
+
+    def test_a_start_that_reached_its_launch_is_not_called_dropped(self):
+        console.record(self.trial, "user", "start_requested", pid=self._dead_pid())
+        console.record(self.trial, "user", "approved", plan=self.plan())
+        self.assertIsNone(console.snapshot(self.trial)["start_dropped"])
+        self.assertNotIn("start_blocked", self.kinds())
+
+    def test_closing_the_console_drops_a_start_only_when_the_page_said_so(self):
+        before, go = self.trial.read_text(), threading.Event()
+        self.assertEqual(self.request("/api/shutdown", {"drops_start": True})[0], 409)   # its question is no longer true
+
+        def check(trial, actor, *_):
+            console.record(trial, actor, "check_started")
+            go.wait(30)
+            return {"status": "ready"}
+        with mock.patch.object(console, "check", check):
+            self.assertEqual(self.request("/api/again", {"mode": "same-folder", "plan": self.plan()})[0], 202)
+            _until(lambda: "check_started" in self.kinds(), 20)
+            self.assertTrue(self.state()["start_waits"])
+            self.assertEqual(self.request("/api/report", {})[0], 409)   # no other command beside it
+            self.assertEqual(self.request("/api/shutdown", {})[0], 409)
+            status, _, raw = self.request("/api/shutdown", {"drops_start": True})
+            self.assertEqual((status, json.loads(raw)["dropped"]), (200, True))
+            console._end_starts(self.trial, self.app)
+            go.set()
+            _until(lambda: not self.app.checking.is_set(), 30)
+        kinds = self.kinds()
+        self.assertEqual((kinds.count("job_started"), kinds.count("approved"), kinds.count("start_blocked")), (0, 0, 1))
+        self.assertEqual(self.trial.read_text(), before)
+
+    def test_an_approval_needs_words(self):
+        for quote, ok in {"": False, "  \t\n": False, "\u200b\u00a0": False, None: False, "ok": True, "\U0001f44d": True, "\u306f\u3044": True}.items():
+            with self.subTest(quote=quote):
+                if ok:
+                    console.check_quote(quote)
+                else:
+                    self.assertRaises(console.ConsoleError, console.check_quote, quote)
 
 
 class StopProofTest(DemoCase):

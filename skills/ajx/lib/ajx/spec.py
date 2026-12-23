@@ -7,10 +7,12 @@ import re
 import shlex
 import stat
 import tomllib
+import urllib.parse
 from pathlib import Path
 
-from . import plugins
-from .util import codex_home, read_json, sha256_bytes, sha256_file
+from . import known_values, plugins
+from .base import env_refs
+from .util import codex_home, env_name_matches, read_json, sha256_bytes, sha256_file
 
 CONFIGS = ("clean", "user")
 SHELL_STARTUP = ("inherit", "skip")
@@ -95,6 +97,16 @@ def output_dir_problem(trial_file, prompt_path, output_dir):
     return ""
 
 
+# A file with the text a trial file would have: the console checks a new attempt with it before it edits the
+# trial. It holds only for the trial beside whose .ajx-console folder it lies.
+CANDIDATE_ENV = "AJX_TRIAL_CANDIDATE"
+
+
+def _candidate(path):
+    named = Path(os.environ.get(CANDIDATE_ENV) or "/")
+    return named if named.parent == path.parent / ".ajx-console" and named.name.endswith("-" + path.name) else path
+
+
 def load(path, *, cleanup_only=False, readiness=True, starts=True):
     """Parse and validate a trial file. `readiness=False` skips only the checks that resolve the
     caller's credentials (`ajx console` validates edits without the trial's secrets exported).
@@ -108,7 +120,7 @@ def load(path, *, cleanup_only=False, readiness=True, starts=True):
     except OSError:   # a folder on the way may not be searched
         found = False
     _need(found, f"trial file not found: {path}")
-    text = _text(_read(path, "trial file"), path, "trial file").removeprefix("\ufeff")   # a byte order mark is not TOML
+    text = _text(_read(_candidate(path), "trial file"), path, "trial file").removeprefix("\ufeff")   # a byte order mark is not TOML
     try:
         raw = tomllib.loads(text)
     except (tomllib.TOMLDecodeError, RecursionError) as exc:
@@ -439,11 +451,79 @@ def harness_names(spec):
     return sorted(set(plugins.names("harness")) | set(spec.get("adapters") or {}))
 
 
+def note_url(url):
+    """A server can print a url's value as it came or decoded."""
+    for name in env_refs(url):
+        value = os.environ.get(name, "")
+        known_values.note(name, value)
+        known_values.note(name, urllib.parse.unquote(value))
+
+
+def auth_env(auth):
+    """auth.env(), and known_values gets every value the profile brings: a command can print it."""
+    env = auth.env()
+    for name, value in env.items():
+        known_values.note(name, value, known_values.LONG)
+    typed = _note_named(auth)
+    if not type(auth).__module__.startswith("ajx."):   # a plugin can put a value of its own into an argument
+        try:
+            for arg in auth.extra_args():
+                if arg not in typed:
+                    known_values.note("", arg.partition("=")[2] if str(arg).startswith("-") else arg, known_values.LONG)
+        except Exception:  # noqa: BLE001 - it may need what prepare() makes; the launch asks again and says so
+            pass
+    return env
+
+
+def _note_named(auth):
+    """The values of the variables that the profile names. Runs nothing of a plugin. Returns the typed arguments."""
+    conf = getattr(auth, "conf", None)   # a plugin's own Auth may keep no conf, or its own kind
+    conf = conf if isinstance(conf, dict) else {}
+    typed = conf.get("args") if isinstance(conf.get("args"), list) else []
+    for key, raw in [("", a) for a in typed] + list(conf["env"].items() if isinstance(conf.get("env"), dict) else ()):
+        for ref in env_refs(raw):
+            known_values.note(key if known_values.names_a_secret(key) else ref, os.environ.get(ref))
+    listed = [n for names in (auth.required_env, auth.model_env) if isinstance(names, (tuple, list)) for n in names]
+    for name in listed:
+        if name in auth.required_env or known_values.names_a_secret(name):
+            known_values.note(name, os.environ.get(name))
+    return typed
+
+
+def note_typed(spec, env):
+    """known_values gets what the trial file itself names: the secrets of `env`, and those in a check's url."""
+    for name, value in env.items():
+        if known_values.typed_secret(name):   # typed into the trial file: "true" or "none" is none
+            known_values.note(name, str(value), 6)
+    for check in spec.get("verify") or []:
+        if check.get("type") == "http":
+            note_url(check.get("url"))
+
+
+def note_secrets(spec):
+    """Before the first command: one cell's command can print what another cell or the reporter signs in with, and
+    what the caller's shell has for the sign-ins that ajx knows. A plugin's env() is not asked: it can sign in,
+    and this command may not need that cell."""
+    known = [n for name in plugins.names("auth") for cls in [plugins.get("auth", name)] if cls.__module__.startswith("ajx.")
+             for n in (*cls.required_env, *cls.model_env)]
+    for name, value in os.environ.items():
+        if known_values.names_a_secret(name) and env_name_matches(name, known):
+            known_values.note(name, value, known_values.LONG)
+    for cell in (*spec["cells"], {**spec["reporter"], "id": "reporter"}):
+        note_typed(spec, {**spec["env"], **(cell.get("env") or {})})
+        try:
+            auth = auth_for(spec, cell)
+            (auth_env if type(auth).__module__.startswith("ajx.") else _note_named)(auth)
+        except Exception:  # noqa: BLE001 - whoever needs it says so
+            pass
+
+
 def worker_env(spec, cell, auth):
     """Variables ajx sets for a worker: trial [env], then the cell's env, then the auth profile's."""
     env = dict(spec["env"])
     env.update({k: str(v) for k, v in (cell.get("env") or {}).items()})
-    env.update(auth.env())
+    note_typed(spec, env)
+    env.update(auth_env(auth))
     if environment_for(spec, cell):
         # Selecting an auth profile authorizes its explicitly required variables,
         # without inheriting unrelated caller credentials or harness settings.
@@ -612,6 +692,21 @@ def wrapper_prefix(spec, cell):
     return prefix() if callable(prefix) else None
 
 
+def _workspace_in_repository(spec):
+    """A workspace root inside a git repository when the workspace gets none of its own. owncopy.own_env keeps
+    git out of it with a variable, and a wrapper's program may drop that."""
+    fixture = spec["task"].get("fixture_dir")
+    if fixture and os.path.lexists(os.path.join(fixture, ".git")):
+        return ""
+    root = Path(spec["trial"]["workspace_root"]).resolve()
+    for folder in (root, *root.parents):
+        if os.path.lexists(folder / ".git"):
+            return (f"trial.workspace_root ({root}) is inside the git repository {folder}. If the runner's prefix does not "
+                    "pass variables on (sudo and ssh do not), git commands of the worker change that repository: set "
+                    "trial.workspace_root to a folder outside it")
+    return ""
+
+
 def _token_warning(spec, cell):
     """The trial tags or cleans up with the run token, and nothing in the wrapper prefix carries it to where the worker
     runs."""
@@ -627,11 +722,13 @@ def _token_warning(spec, cell):
 
 
 def runner_warnings(spec, plan):
-    """Wrapper prefixes of which ajx cannot tell how they pass the worker's command on, each with its cells."""
+    """Wrapper prefixes of which ajx cannot tell how they pass the worker's command on, or that may let git
+    leave the workspace, each with its cells."""
     planned, cells = {c["id"] for c, _ in plan}, {}
     for c in spec["cells"]:
         prefix = wrapper_prefix(spec, c)
-        for text in filter(None, (prefix.warning(), _token_warning(spec, c)) if prefix and c["id"] in planned else ()):
+        for text in filter(None, (prefix.warning(), _token_warning(spec, c), _workspace_in_repository(spec))
+                           if prefix and c["id"] in planned else ()):
             cells.setdefault(text, []).append(c["id"])
     return [f"{'cells' if len(ids) > 1 else 'cell'} {', '.join(ids)}: {text}" for text, ids in cells.items()]
 
@@ -865,6 +962,42 @@ def check_warnings(spec):
     # A check that expects another exit code or reads the output can fail.
     return [never_fails_warning(c["run"]) for c in spec["verify"]
             if c["type"] == "shell" and not c.get("expect_exit") and not c.get("expect_stdout") and never_fails(c["run"])]
+
+
+def lifetime_warnings(spec, plan):
+    """Each container environment of the plan that can end before its attempt does: the worker's time limit and the
+    narration after it need the container, and checks inside it do too."""
+    worker = int(spec["trial"]["timeout_seconds"])
+    need, out = worker + int(spec["trial"]["narrate_timeout_seconds"]), []
+    for cell, _ in plan:
+        profile = environment_for(spec, cell) or {}
+        life = (profile.get("limits") or {}).get("lifetime_seconds") or 0
+        if profile.get("backend") == "container" and life < min(need, 86400):
+            out.append(f"the container of environment {profile['id']!r} ends after {life} seconds (lifetime_seconds), and the "
+                       f"worker may take {worker} of them (timeout_seconds): a check inside it, the cleanup or the narration "
+                       f"can come too late. Set lifetime_seconds to {min(need + 600, 86400)} or more")
+    return list(dict.fromkeys(out))
+
+
+_HERE_URL = re.compile(r"(?i)^[^:/]+://(?:[^/@]*@)?(?:localhost|127(?:\.\d+){3}|0\.0\.0\.0|\[::1?\])(?::([^/?#]*))?(?:[/?#]|$)")
+
+
+def http_check_warnings(spec, plan):
+    """Each http check that asks this machine by a local address for a planned worker that lives in a container: no
+    port of such a container is open here. Silent when a setup command on this machine names the port, for the
+    server can then be here."""
+    cells = sorted({c["id"] for c, _ in plan if (environment_for(spec, c) or {}).get("backend") == "container"})
+    out = []
+    for check in spec["verify"] if cells else ():
+        found = _HERE_URL.match(str(check.get("url") or "")) if check["type"] == "http" else None
+        if not found or any(cmd.get("location") == "host" and (found[1] or "") in cmd["run"] for cmd in spec["setup"]):
+            continue
+        out.append(f"the http check {check['name']!r} asks {check['url']} on this machine, but the worker of "
+                   f"{'cells' if len(cells) > 1 else 'cell'} {', '.join(cells)} is in a container, and no port of it is open "
+                   "here: a server inside it is never reached, so right work counts as wrong. Ask from inside: "
+                   f"type = \"shell\", location = \"environment\", run = \"curl -fsS {check['url']}\" (with a program that "
+                   "the image has)")
+    return out
 
 
 def run_plan(spec, only_cells=None):

@@ -11,6 +11,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/royosherove/ajx/internal/spec"
 	"github.com/royosherove/ajx/internal/util"
 )
 
@@ -24,6 +25,7 @@ type MatrixLock struct {
 	path   string
 	token  string
 	closed bool
+	note   string // what a person should hear about the folder: whether git leaves it out
 	file   *os.File
 	beside *besideLock
 }
@@ -31,9 +33,17 @@ type MatrixLock struct {
 // lockStep lets a test hold a coordinator between two steps. It does nothing in a build.
 var lockStep = func(string) {}
 
+// OwnOutput makes the output folder and has git leave it out. A folder that was
+// there already is the person's, unless it is in the place ajx names itself.
+func OwnOutput(output string) (string, error) {
+	place := filepath.Dir(filepath.Dir(output)) // ajx-reports/<product>/<id>, unless it is a repository of that name
+	return util.OwnFolder{Ours: filepath.Base(place) == "ajx-reports" && !lexists(filepath.Join(place, ".git")), Siblings: true}.Make(output)
+}
+
 func AcquireMatrixLock(output string) (*MatrixLock, error) {
 	output = resolvePath(output)
-	if err := os.MkdirAll(output, 0o755); err != nil {
+	note, err := OwnOutput(output)
+	if err != nil {
 		return nil, err
 	}
 	path := filepath.Join(output, ".lock")
@@ -62,7 +72,7 @@ func AcquireMatrixLock(output string) (*MatrixLock, error) {
 				return nil, err
 			}
 		}
-		l := &MatrixLock{output: output, path: path, token: randHex(), file: f}
+		l := &MatrixLock{output: output, path: path, token: randHex(), file: f, note: note}
 		data, err := util.MarshalIndent(lockRecord(M{"owner_token": l.token, "place": placeOf(output)}))
 		if err == nil {
 			err = f.Truncate(0)
@@ -343,7 +353,12 @@ func RunMatrixLocked(ctx context.Context, sp M, o MatrixOpts, l *MatrixLock) (M,
 	if log == nil {
 		log = func(string) {}
 	}
+	if l.note != "" {
+		log(l.note)
+		l.note = ""
+	}
 	util.NoteOriginals(sp)
+	spec.NoteSecrets(sp)
 	purgeOldSynthesisCopy(sp, output, log)
 	return runMatrixLocked(ctx, sp, o)
 }
