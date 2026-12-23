@@ -932,7 +932,7 @@ func Serve(trial string, o ServeOpts) error {
 	if o.Announce != nil {
 		o.Announce(link)
 	} else {
-		fmt.Println(link)
+		fmt.Fprintln(util.Stdout, link)
 	}
 	if o.OpenBrowser {
 		openBrowser(ticketLink(s.app.port, s.app.newTicket()))
