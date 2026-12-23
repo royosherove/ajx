@@ -84,19 +84,30 @@ class HeldSignInTest(unittest.TestCase):
         self.assertEqual([set(one) for one in recorded], [{"path", "real", "number"}] * 2)
         self.assertEqual(recorded[1]["number"], "", "the number of the file itself is written down")
 
-    def test_a_place_of_the_trials_own(self):
-        """Its setup made it, so it may go. The person's own places never count as that."""
-        for personal in (False, True):
-            with self.subTest(personal=personal), mock.patch.object(util, "own_codex_home", return_value=str(self.file.parent) if personal else "/none"):
-                held_sign_in._KNOWN.clear()
-                held_sign_in._TRIAL.clear()
-                places, _ = held_sign_in.watch({})
-                done = held_sign_in.trial_commands({})
-                self.file.write_text(sign_in(1))
-                own = done()
-                self.file.unlink()
-                self.assertEqual((own, bool(held_sign_in.away(places))), ([], True) if personal else ([str(self.file)], False))
-                self.file.write_text(sign_in(2))
+    def test_the_trials_own_commands(self):
+        """What its setup made is its own. What was there stays the person's, however it changed meanwhile."""
+        def made():
+            self.file.write_text(sign_in(1))
+
+        cases = {   # there before, what the commands do, own, removed
+            "made": (False, made, True, False),
+            "renewed": (True, lambda: self.file.write_text(sign_in(3)), False, False),
+            "removed": (True, self.file.unlink, False, True),
+        }
+        for name, (before, act, own, removed) in cases.items():
+            for personal in (False, True):
+                with self.subTest(name, personal=personal), \
+                        mock.patch.object(util, "own_codex_home", return_value=str(self.file.parent) if personal else "/none"):
+                    held_sign_in._KNOWN.clear()
+                    held_sign_in._TRIAL.clear()
+                    self.file.unlink(missing_ok=True)
+                    if before:
+                        self.file.write_text(sign_in(2))
+                    held_sign_in.watch({})
+                    done = held_sign_in.trial_commands({})
+                    act()
+                    self.assertEqual(done(), ([str(self.file)] if own and not personal else [], [str(self.file)] if removed else []))
+                    self.assertEqual(held_sign_in.watch({})[1], str(self.file) if removed and personal else "")
 
     def test_no_attempt_begins_while_it_is_away(self):
         held_sign_in.watch({})

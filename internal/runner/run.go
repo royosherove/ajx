@@ -676,8 +676,20 @@ func (r *Run) stagePrepare() error {
 		}
 	}
 	setupResults := []any{}
-	setupDone := r.trialCommands()
-	defer setupDone() // also when a command fails
+	setupDone := func(done func()) func() {
+		return func() {
+			done()
+			if places, away := util.WatchSignIns(r.Spec); away == "" {
+				r.noteSignIns(places)
+			}
+		}
+	}(r.trialCommands())
+	setupEnded := false
+	defer func() {
+		if !setupEnded { // a command failed
+			setupDone()
+		}
+	}()
 	for _, cmd := range util.Maps(r.Spec["setup"]) {
 		// A setup command can mutate resources before it fails or AJX dies.
 		// Persist that cleanup is owed before invoking the first command.
@@ -706,11 +718,9 @@ func (r *Run) stagePrepare() error {
 	if err := r.writeJSON("setup.json", setupResults); err != nil {
 		return err
 	}
+	setupEnded = true
 	if len(setupResults) > 0 {
 		setupDone()
-		if places, away := util.WatchSignIns(r.Spec); away == "" {
-			r.noteSignIns(places)
-		}
 	}
 	var probes M
 	var harnessFacts M

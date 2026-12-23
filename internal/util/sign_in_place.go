@@ -34,7 +34,7 @@ var signInPlaces = struct {
 	mu    sync.Mutex
 	known map[string]SignInPlace // as this process first saw them, or as they were when the last attempt began
 	sums  map[[32]byte]bool      // all that a sign-in held while this process looked
-	trial map[string]bool        // places that a command of the trial made or changed: not the person's
+	trial map[string]bool        // places that a command of the trial made: not the person's
 }{known: map[string]SignInPlace{}, sums: map[[32]byte]bool{}, trial: map[string]bool{}}
 
 // readSignIn reads what can be a sign-in: a regular file, not large.
@@ -103,7 +103,7 @@ func WatchSignIns(sp M) (places []SignInPlace, away string) {
 			}
 			was, known := signInPlaces.known[path]
 			now, err := signInPlace(path, i == 0)
-			if known && (err != nil || now.Real != was.Real) {
+			if known && (err != nil || now.Real != was.Real && was.Away("") != "") {
 				away = path
 			} else if err == nil {
 				signInPlaces.known[path] = now
@@ -171,41 +171,50 @@ func trialsOwn(path string) bool {
 }
 
 // TrialCommands is called before commands of the trial's own run, as its setup,
-// and what it returns after them. A place that is named only in the trial and
-// that they made or changed is the trial's own from then on, also for the other
-// attempts: nobody's sign-in is lost with it. One that is gone after them does
-// not count: an agent of another attempt can have it. It returns all of those.
-func TrialCommands(sp M) func() []string {
-	look := func() map[string]SignInPlace {
-		found := map[string]SignInPlace{}
-		for _, file := range SignInFiles(sp) {
-			for i, path := range []string{filepath.Dir(file), file} {
-				if p, err := signInPlace(path, i == 0); err == nil {
-					p.info = nil
-					found[path] = p
-				}
+// and what it returns after them.
+//   - own: the places that were not there before and that they made. Those are the
+//     trial's own from then on, also for the other attempts.
+//   - removed: the places that were there before and are gone. No agent of this
+//     attempt ran meanwhile, so for this attempt that is no loss. An agent of
+//     another attempt can have done it: that attempt still looks for them.
+func TrialCommands(sp M) func() (own, removed []string) {
+	var paths []string
+	for _, file := range SignInFiles(sp) {
+		for _, path := range []string{filepath.Dir(file), file} {
+			if !Contains(paths, path) {
+				paths = append(paths, path)
 			}
 		}
-		return found
 	}
-	before := look()
-	return func() (own []string) {
-		after := look()
+	there := map[string]bool{}
+	for _, path := range paths {
+		_, err := os.Lstat(path)
+		there[path] = err == nil
+	}
+	return func() (own, removed []string) {
 		signInPlaces.mu.Lock()
 		defer signInPlaces.mu.Unlock()
-		for _, file := range SignInFiles(sp) {
-			for _, path := range []string{filepath.Dir(file), file} {
-				home := filepath.Dir(file)
-				if now, there := after[path]; there && before[path] != now && home != filepath.Join(Home(), ".codex") && home != OwnCodexHome() {
-					signInPlaces.trial[path] = true
-					delete(signInPlaces.known, path)
-				}
-				if signInPlaces.trial[path] && !Contains(own, path) {
-					own = append(own, path)
+		for _, path := range paths {
+			_, err := os.Lstat(path)
+			home := path
+			if filepath.Base(path) == "auth.json" {
+				home = filepath.Dir(path)
+			}
+			personal := home == filepath.Join(Home(), ".codex") || home == OwnCodexHome()
+			_, known := signInPlaces.known[path] // then it was only away for a while
+			if err == nil && !there[path] && !known && !personal {
+				signInPlaces.trial[path] = true
+			}
+			if signInPlaces.trial[path] {
+				own = append(own, path)
+			} else if there[path] && errors.Is(err, fs.ErrNotExist) {
+				removed = append(removed, path)
+				if !personal {
+					delete(signInPlaces.known, path) // it is no reason to refuse later attempts
 				}
 			}
 		}
-		return own
+		return own, removed
 	}
 }
 
@@ -246,6 +255,13 @@ func PlacesFrom(record any) (places []SignInPlace) {
 		places = append(places, SignInPlace{Path: S(one["path"]), Real: S(one["real"]), Number: S(one["number"])})
 	}
 	return places
+}
+
+// OtherContent: file is not there, or holds something else than data that has no
+// date of a renewal. With a date it is a sign-in that came before or after data.
+func OtherContent(file string, data []byte) bool {
+	now, err := signInPlace(file, false)
+	return err != nil || now.sum != sha256.Sum256(data) && now.renewed.IsZero()
 }
 
 // SignInContent is what a sign-in file holds, for CopiesIn; nil when it is not

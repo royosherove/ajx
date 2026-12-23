@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 
@@ -51,8 +52,16 @@ func (r *Run) noteSignIns(places []util.SignInPlace) {
 func (r *Run) trialCommands() func() {
 	done := util.TrialCommands(r.Spec)
 	return func() {
-		if own := done(); len(own) > 0 {
+		own, removed := done()
+		if len(own) > 0 {
 			r.State["trial_sign_ins"] = anyList(own)
+		}
+		drop := func(p util.SignInPlace) bool {
+			return util.Contains(removed, p.Path) || util.Contains(removed, filepath.Dir(p.Path))
+		}
+		if len(removed) > 0 {
+			r.signIns = slices.DeleteFunc(slices.Clone(r.signIns), drop)
+			r.State["sign_in_places"] = util.PlacesRecord(slices.DeleteFunc(util.PlacesFrom(r.State["sign_in_places"]), drop))
 		}
 	}
 }
@@ -82,7 +91,9 @@ func (r *Run) takeUpSignIns() {
 			gone = append(gone, p.Path)
 		}
 	}
-	r.State["sign_ins_gone"] = gone
+	if len(gone) > 0 {
+		r.State["sign_ins_gone"] = gone
+	}
 }
 
 // signInsChecked writes down at the end of a process that all is as it was.
@@ -183,6 +194,9 @@ func (r *Run) signInCopies(copied []byte) (names []string, err error) {
 			return nil, r.holdAttempt(path + " is gone, and a copy of a sign-in is in the workspace")
 		}
 	}
+	if copyOf := util.S(r.State["sign_in_copy_of"]); len(copies) > 0 && copyOf != "" && len(copied) > 0 && util.OtherContent(copyOf, copied) {
+		return nil, r.holdAttempt(copyOf + " does not hold any more what it held, and a copy of that is in the workspace")
+	}
 	for _, name := range util.Strings(r.State["sign_in_copies"]) { // found by an archive that waited: what they hold may be known no more
 		if lexists(filepath.Join(workspace, name)) {
 			names = append(names, name)
@@ -194,7 +208,7 @@ func (r *Run) signInCopies(copied []byte) (names []string, err error) {
 		}
 	}
 	if len(names) > 0 {
-		r.Log(fmt.Sprintf("[%s] copies of your Codex sign-in in the workspace, which stay out of the reports: %s", r.RunID, strings.Join(names, ", ")))
+		r.Log(fmt.Sprintf("[%s] copies of your Codex sign-in in the workspace, which stay out of the reports: %s", r.RunID, leftOutListing(names)))
 		r.State["sign_in_copies"] = anyList(names)
 	}
 	return names, nil

@@ -15,14 +15,14 @@ from contextlib import contextmanager, suppress
 from dataclasses import dataclass
 from pathlib import Path
 
-from . import util
+from . import leftout, util
 
 HELD_FILE = "SIGN-IN-MOVED.txt"
 AT_WORK = "at-work.json"   # in the folder of a report call: what its killed ajx knew of the person's sign-ins
 # Beside the folder of a report call that was moved out: where it is now, one path in a line.
 HELD_CALLS_FILE = "SIGN-IN-MOVED-REPORT-CALLS.txt"
 # The places as this process first saw them, or as they were when the last attempt began. _SUMS: all that a sign-in held
-# while this process looked. _TRIAL: places that a command of the trial made or changed: not the person's.
+# while this process looked. _TRIAL: places that a command of the trial made: not the person's.
 _KNOWN, _SUMS, _TRIAL, _LOCK = {}, set(), set(), threading.Lock()
 
 
@@ -122,7 +122,7 @@ def watch(spec):
                 was, now = _KNOWN.get(path), None
                 with suppress(OSError):
                     now = Place.now(path, folder)
-                if was and (now is None or now.real != was.real):
+                if was and (now is None or now.real != was.real and was.away()):
                     away = path
                 elif now:
                     _KNOWN[path] = now
@@ -138,34 +138,29 @@ def away(places, copy_of="", copied=""):
 
 
 def trial_commands(spec):
-    """Called before commands of the trial's own run, as its setup, and what it returns after them. A place that is named
-    only in the trial and that they made or changed is the trial's own from then on, also for the other attempts: nobody's
-    sign-in is lost with it. One that is gone after them does not count: an agent of another attempt can have it. It returns
-    all of those."""
-    files = list(dict.fromkeys(util.sign_in_files(spec)))
-
-    def look():
-        found = {}
-        for file in files:
-            for path, folder in ((os.path.dirname(file), True), (file, False)):
-                with suppress(OSError):
-                    place = Place.now(path, folder)
-                    found[path] = (place.real, place.number, place.sum)
-        return found
-    before = look()
+    """Called before commands of the trial's own run, as its setup, and what it returns after them: (own, removed).
+    own: the places that were not there before and that they made. Those are the trial's own from then on, also for the other
+    attempts. removed: the places that were there before and are gone. No agent of this attempt ran meanwhile, so for this
+    attempt that is no loss. An agent of another attempt can have done it: that attempt still looks for them."""
+    paths = list(dict.fromkeys(path for file in util.sign_in_files(spec) for path in (os.path.dirname(file), file)))
+    there = {path: os.path.lexists(path) for path in paths}
 
     def done():
-        after, own = look(), []
+        own, removed = [], []
         with _LOCK:
-            for file in files:
-                home = os.path.dirname(file)
-                for path in (home, file):
-                    if path in after and after[path] != before.get(path) and home not in (str(Path.home() / ".codex"), util.own_codex_home()):
-                        _TRIAL.add(path)
-                        _KNOWN.pop(path, None)
-                    if path in _TRIAL:
-                        own.append(path)
-        return list(dict.fromkeys(own))
+            for path in paths:
+                home = os.path.dirname(path) if os.path.basename(path) == "auth.json" else path
+                personal = home in (str(Path.home() / ".codex"), util.own_codex_home())
+                # One that is known was only away for a while.
+                if os.path.lexists(path) and not there[path] and path not in _KNOWN and not personal:
+                    _TRIAL.add(path)
+                if path in _TRIAL:
+                    own.append(path)
+                elif there[path] and not os.path.lexists(path):
+                    removed.append(path)
+                    if not personal:
+                        _KNOWN.pop(path, None)   # it is no reason to refuse later attempts
+        return own, removed
     return done
 
 
@@ -185,6 +180,16 @@ def record(places):
 def places_from(recorded):
     return [Place(str(one.get("path") or ""), str(one.get("real") or ""), str(one.get("number") or ""))
             for one in recorded or [] if isinstance(one, dict)]
+
+
+def other_content(file, data):
+    """file is not there, or holds something else than data that has no date of a renewal. With a date it is a sign-in that
+    came before or after data."""
+    try:
+        now = Place.now(file, False)
+    except OSError:
+        return True
+    return now.sum != _sum(data) and not now.renewed
 
 
 def content(file):
@@ -351,9 +356,14 @@ class Holder:
         try:
             yield
         finally:
-            own = done()
+            own, removed = done()
             if own:
                 self.state["trial_sign_ins"] = own
+            if removed:
+                def stays(place):
+                    return place.path not in removed and os.path.dirname(place.path) not in removed
+                self._sign_ins = [place for place in self._sign_ins or [] if stays(place)]
+                self.state["sign_in_places"] = record(place for place in places_from(self.state.get("sign_in_places")) if stays(place))
 
     def _take_up_sign_ins(self):
         """For a process that goes on with an attempt, before any agent of it runs. When the last process checked all at its
@@ -372,7 +382,8 @@ class Holder:
         self._note_sign_ins(places)
         own, gone = self.state.get("trial_sign_ins") or [], list(self.state.get("sign_ins_gone") or [])   # see _sign_in_copies
         gone += [place.path for place in before if not place.number and not os.path.lexists(place.path) and place.path not in own]
-        self.state["sign_ins_gone"] = list(dict.fromkeys(gone))
+        if gone:
+            self.state["sign_ins_gone"] = list(dict.fromkeys(gone))
 
     def _sign_ins_checked(self):
         """Write down at the end of a process that all is as it was."""
@@ -451,10 +462,13 @@ class Holder:
         for path in self.state.get("sign_ins_gone") or () if copies else ():
             if not os.path.lexists(path):
                 self._hold(f"{path} is gone, and a copy of a sign-in is in the workspace")
+        copy_of = str(self.state.get("sign_in_copy_of") or "")
+        if copies and copied and copy_of and other_content(copy_of, copied):
+            self._hold(f"{copy_of} does not hold any more what it held, and a copy of that is in the workspace")
         # Found by an archive that waited: what they hold may be known no more.
         names = [name for name in self.state.get("sign_in_copies") or [] if os.path.lexists(os.path.join(workspace, name))]
         names = list(dict.fromkeys([*names, *(os.path.relpath(path, workspace) for path in copies)]))
         if names:
-            self.log(f"[{self.run_id}] copies of your Codex sign-in in the workspace, which stay out of the reports: {', '.join(names)}")
-            self.state["sign_in_copies"] = names
+            self.log(f"[{self.run_id}] copies of your Codex sign-in in the workspace, which stay out of the reports: {leftout.listing(names)}")
+            self.state["sign_in_copies"] = [name for name in names if name.isprintable()]   # state.json holds no broken text
         return names

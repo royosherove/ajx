@@ -1223,25 +1223,26 @@ class Run(held_sign_in.Holder):
             self.state["stages"].pop("teardown", None)
             self.save()
         setup_results = []
-        with self._trial_commands():   # also when one fails
-            for cmd in self.spec["setup"]:
-                check_stop()  # a parallel run was stopped: start no further command
-                if not self.state.get("setup_started"):
-                    self.state["setup_started"] = True  # on disk first: a command can make something and then fail
-                    self.save()
-                res = self._command(cmd, ctx)
-                setup_results.append({k: res[k] for k in ("cmd", "exit_code", "timed_out", "started_at",
-                                                           "stopped_at", "stdout", "stderr", "location")})
-                write_json(self.run_dir / "setup.json", setup_results)
-                if res["exit_code"] != 0:
-                    raise RuntimeError(f"setup command failed: {cmd['run']!r} exit={res['exit_code']}")
-                if self.environment_profile and cmd["location"] == "host":
-                    self.runner.restore_worker_ownership(ctx)
-        write_json(self.run_dir / "setup.json", setup_results)
-        if setup_results:
+        try:
+            with self._trial_commands():
+                for cmd in self.spec["setup"]:
+                    check_stop()  # a parallel run was stopped: start no further command
+                    if not self.state.get("setup_started"):
+                        self.state["setup_started"] = True  # on disk first: a command can make something and then fail
+                        self.save()
+                    res = self._command(cmd, ctx)
+                    setup_results.append({k: res[k] for k in ("cmd", "exit_code", "timed_out", "started_at",
+                                                               "stopped_at", "stdout", "stderr", "location")})
+                    write_json(self.run_dir / "setup.json", setup_results)
+                    if res["exit_code"] != 0:
+                        raise RuntimeError(f"setup command failed: {cmd['run']!r} exit={res['exit_code']}")
+                    if self.environment_profile and cmd["location"] == "host":
+                        self.runner.restore_worker_ownership(ctx)
+        finally:   # also when one fails
             places, missing = held_sign_in.watch(self.spec)
             if not missing:
                 self._note_sign_ins(places)
+        write_json(self.run_dir / "setup.json", setup_results)
         if self.environment_profile:
             report = self.state.get("environment_report") or {}
             actual_platform = report.get("platform") or {}
@@ -1929,7 +1930,8 @@ class Run(held_sign_in.Holder):
                      f"ignores ({reason}). It stays at {workspace} and can hold secrets; delete it when you do not need it")
             return True
         if names:
-            self.state["left_out"] = sorted({*(self.state.get("left_out") or []), *names})
+            shown = [os.fsencode(name).decode("utf-8", "replace") for name in names]   # state.json holds no broken text
+            self.state["left_out"] = sorted({*(self.state.get("left_out") or []), *shown})
             self.save()
             self.log(f"[{self.run_id}] not kept with the reports, as it can hold secrets: {leftout.listing(names)}. The worker "
                      "and the checks had all of it; --keep-workspace keeps it, outside the reports")
