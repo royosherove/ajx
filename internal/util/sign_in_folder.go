@@ -59,6 +59,23 @@ func SignInRoot(sp M) (string, error) {
 		"written; set trial.workspace_root to a folder outside of both", strings.Join(roots, ", "))
 }
 
+// NearestFolders are the folders above path to which a rename can move it, out of
+// the output folder and of any git repository, the nearest first.
+func NearestFolders(sp M, path string) (folders []string) {
+	disk := func(path string) (string, bool) {
+		number, err := FolderNumber(path)
+		disk, _, _ := strings.Cut(number, ":")
+		return disk, err == nil
+	}
+	mine, ok := disk(path)
+	for at := filepath.Dir(RealPath(path)); ok && at != filepath.Dir(at); at = filepath.Dir(at) {
+		if other, there := disk(at); there && other == mine && !takenAlong(at, S(Get(sp, "trial", "output_dir"))) && syscall.Access(at, 2|1) == nil {
+			folders = append(folders, at)
+		}
+	}
+	return folders
+}
+
 // ReporterFolder is the private folder that holds the sign-in of one report
 // call. Its maker holds a lock on it, so that another ajx can tell a call that
 // runs from what a killed ajx left.

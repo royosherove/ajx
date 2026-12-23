@@ -642,7 +642,7 @@ func (r *Run) stillNeeded() (waits []string) {
 // leaveOut takes out of the workspace what is not kept with the reports, and
 // says so once. stays: that could not be done, so the whole workspace stays
 // where it is, outside the reports.
-func (r *Run) leaveOut(copies, unread []string) (stays bool, err error) {
+func (r *Run) leaveOut(found foundInWorkspace) (stays bool, err error) {
 	workspace := util.S(r.paths()["workspace"])
 	delete(r.State, "workspace_waits")
 	if st, err := os.Lstat(workspace); workspace == "" || err != nil || !st.IsDir() || !r.ownedPath(workspace) {
@@ -671,7 +671,7 @@ func (r *Run) leaveOut(copies, unread []string) (stays bool, err error) {
 			return path == name || strings.HasPrefix(path, strings.TrimSuffix(name, "/")+"/")
 		})
 	}
-	for _, path := range copies {
+	for _, path := range found.copies {
 		if !goes(path) {
 			names = append(names, path)
 		}
@@ -685,10 +685,16 @@ func (r *Run) leaveOut(copies, unread []string) (stays bool, err error) {
 			"workspace stays at %s until then. Run the trial again with `--runs %s --stages %s,render`",
 			strings.Join(waits, " and "), leftOutListing(names), workspace, r.RunID, strings.Join(waits, ","))
 	}
-	not := "take out what your git ignores"
-	if i := slices.IndexFunc(unread, func(path string) bool { return !goes(path) }); err == nil && i >= 0 {
-		not = "look for a copy of your Codex sign-in in all of it"
-		err = &fs.PathError{Path: filepath.Join(workspace, unread[i]), Err: errors.New("cannot be read")}
+	not, then := "take out what your git ignores", ""
+	unsure := func(path, why string) {
+		not = "rule out that a Codex sign-in is in it"
+		then = fmt.Sprintf(". To keep the rest, take that file out and run the trial again with `--runs %s --stages archive,render`", r.RunID)
+		err = &fs.PathError{Path: filepath.Join(workspace, path), Err: errors.New(why)}
+	}
+	if i := slices.IndexFunc(found.unread, func(path string) bool { return !goes(path) }); err == nil && len(found.alike) > 0 {
+		unsure(found.alike[0], "looks like one, and is not the one that ajx knows")
+	} else if err == nil && i >= 0 {
+		unsure(found.unread[i], "cannot be read")
 	}
 	for _, name := range names {
 		if err == nil {
@@ -702,7 +708,7 @@ func (r *Run) leaveOut(copies, unread []string) (stays bool, err error) {
 			why = pe.Path + ": " + pe.Err.Error()
 		}
 		r.Log(fmt.Sprintf("[%s] the workspace is not kept with the reports, because ajx could not %s (%s). "+
-			"It stays at %s and can hold secrets; delete it when you do not need it", r.RunID, not, why, workspace))
+			"It stays at %s and can hold secrets; delete it when you do not need it%s", r.RunID, not, why, workspace, then))
 		return true, nil
 	}
 	if err != nil {

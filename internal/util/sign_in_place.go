@@ -284,12 +284,14 @@ func SignInContent(file string) []byte {
 	return data
 }
 
-// CopiesIn are the files in dir that hold one of contents, or what a sign-in had
-// while this process looked, or that have the form of one: what a copy held as an
-// agent made it can be known no more. It follows no link, and leaves out the
-// sign-in in its place, and a file that fixture, the person's folder that dir was
-// made from, has too. unread is what it could not look into.
-func CopiesIn(dir, fixture string, places []SignInPlace, contents ...[]byte) (copies, unread []string) {
+// CopiesIn looks through the files in dir. It follows no link, and leaves out the
+// sign-in in its place.
+//   - copies hold one of contents, or what a sign-in had while this process looked.
+//   - alike only have the form of a sign-in: a copy whose content is known no more,
+//     or another account, of which this can be the only file. So those never go.
+//     One that fixture has too, the person's folder that dir was made from, is left out.
+//   - unread is what it could not look into.
+func CopiesIn(dir, fixture string, places []SignInPlace, contents ...[]byte) (copies, alike, unread []string) {
 	signInPlaces.mu.Lock()
 	sums := maps.Clone(signInPlaces.sums)
 	signInPlaces.mu.Unlock()
@@ -305,21 +307,26 @@ func CopiesIn(dir, fixture string, places []SignInPlace, contents ...[]byte) (co
 		}
 	}
 	unread = eachFile(dir, func(path string, data []byte) {
-		if known := sums[sha256.Sum256(data)]; !known && !looksLikeSignIn(data) || own[RealPath(path)] {
-			return
-		} else if rel, err := filepath.Rel(dir, path); !known && fixture != "" && err == nil && bytes.Equal(SignInContent(filepath.Join(fixture, rel)), data) {
+		known := sums[sha256.Sum256(data)]
+		if !known && !looksLikeSignIn(data) || own[RealPath(path)] {
 			return
 		}
-		copies = append(copies, path)
+		if known {
+			copies = append(copies, path)
+		} else if rel, err := filepath.Rel(dir, path); fixture == "" || err != nil || !bytes.Equal(SignInContent(filepath.Join(fixture, rel)), data) {
+			alike = append(alike, path)
+		}
 	})
 	slices.Sort(copies)
+	slices.Sort(alike)
 	slices.Sort(unread)
-	return copies, unread
+	return copies, alike, unread
 }
 
-// looksLikeSignIn: data has the form of a Codex sign-in.
+// looksLikeSignIn: data has the form of a sign-in that Codex renews. An API key is
+// not renewed, so a copy of one is known by its content.
 func looksLikeSignIn(data []byte) bool {
-	if !bytes.Contains(data, []byte(`_token"`)) && !bytes.Contains(data, []byte(`"OPENAI_API_KEY"`)) {
+	if !bytes.Contains(data, []byte(`"last_refresh"`)) {
 		return false
 	}
 	var form map[string]any
@@ -327,7 +334,21 @@ func looksLikeSignIn(data []byte) bool {
 		return false
 	}
 	tokens := MapOr(form["tokens"])
-	return S(form["OPENAI_API_KEY"])+S(tokens["access_token"])+S(tokens["refresh_token"])+S(tokens["id_token"]) != ""
+	return S(form["last_refresh"]) != "" && S(tokens["access_token"])+S(tokens["refresh_token"])+S(tokens["id_token"]) != ""
+}
+
+// FileMark tells later whether a file is still the one it was, without a word of
+// what it holds. It has no number of the disk: a restart can change that.
+func FileMark(path string) string {
+	info, err := os.Lstat(path)
+	if err != nil {
+		return ""
+	}
+	st, ok := info.Sys().(*syscall.Stat_t)
+	if !ok || !info.Mode().IsRegular() {
+		return ""
+	}
+	return fmt.Sprintf("%d:%d", st.Ino, info.ModTime().UnixNano())
 }
 
 // eachFile calls visit with the files below dir that can be a sign-in by their
@@ -394,23 +415,34 @@ func eachFile(dir string, visit func(path string, data []byte)) (unread []string
 	return unread
 }
 
-// UnreadCall begins what TakeCopiesOut says of what it could not look into.
-const UnreadCall = "ajx cannot look into or clean "
+// UnsureCall begins what TakeCopiesOut says.
+const UnsureCall = "ajx cannot tell whether it is one: "
 
 // TakeCopiesOut takes the copies of a sign-in out of the folder of a report call,
-// and says so. why is not empty when one can still be there.
+// and says so. why is not empty when there can still be one.
 func TakeCopiesOut(dir string, places []SignInPlace, contents ...[]byte) (why string) {
-	copies, unread := CopiesIn(dir, "", places, contents...)
-	if err := RemoveCopies(copies); err != nil {
-		return UnreadCall + strings.Join(copies, ", ")
+	copies, unsure, unread := CopiesIn(dir, "", places, contents...)
+	if RemoveCopies(copies) != nil {
+		return UnsureCall + listed(copies)
 	}
 	if len(copies) > 0 {
-		TellSignIn("An agent copied your Codex sign-in into the folder of a report call. ajx took the copy out: " + strings.Join(copies, ", ") + ".")
+		TellSignIn("An agent copied your Codex sign-in into the folder of a report call. ajx took the copy out: " + listed(copies) + ".")
 	}
-	if len(unread) > 0 && len(places) > 0 {
-		return UnreadCall + strings.Join(unread, ", ")
+	if slices.ContainsFunc(places, func(p SignInPlace) bool { return p.Number == "" }) {
+		unsure = append(unsure, unread...)
+	}
+	if len(unsure) > 0 {
+		return UnsureCall + listed(unsure)
 	}
 	return ""
+}
+
+func listed(paths []string) string {
+	shown := strings.ToValidUTF8(strings.Join(paths[:min(5, len(paths))], ", "), "\ufffd")
+	if len(paths) > 5 {
+		shown += fmt.Sprintf(" and %d more", len(paths)-5)
+	}
+	return shown
 }
 
 // RemoveCopies removes what CopiesIn found.

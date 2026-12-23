@@ -72,6 +72,7 @@ type Run struct {
 	remade          bool               // this call did narrate or extract again
 	madeIn          string             // the run folder the attempt was made in, when it is not this one now (place.go)
 	signIns         []util.SignInPlace // where the person's sign-ins were when this process took up the attempt
+	found           *foundInWorkspace  // what the last look before the end of ajx's own copy found
 	copied          bool               // this folder is a copy: the worker, folders and resources belong to madeIn
 }
 
@@ -2476,6 +2477,7 @@ func (r *Run) stageArchive() error {
 		}
 	}
 	copied := util.SignInContent(filepath.Join(r.liveRoot("config_dir"), "auth.json")) // Codex can have renewed it
+	r.found = nil
 	if err := r.purgeCredentials(false); err != nil {
 		return err
 	}
@@ -2493,11 +2495,15 @@ func (r *Run) stageArchive() error {
 	stays := false
 	oldCopy := filepath.Join(r.RunDir, "workspace") // stays as it is; what changed in the original since is told, not taken out
 	if !(older && util.S(moved["workspace"]) == oldCopy) && !holds(oldCopy, util.S(paths["workspace"])) {
-		copies, unread, err := r.signInCopies(copied)
-		if err != nil {
-			return err
+		found := r.found // just now, before ajx's own copy went
+		if found == nil {
+			now, err := r.signInCopies(copied)
+			if err != nil {
+				return err
+			}
+			found = &now
 		}
-		if stays, err = r.leaveOut(copies, unread); err != nil {
+		if stays, err = r.leaveOut(*found); err != nil {
 			return err
 		}
 	}

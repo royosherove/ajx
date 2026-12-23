@@ -1227,6 +1227,17 @@ def sign_in_root(spec):
                        "repository, or cannot be written; set trial.workspace_root to a folder outside of both")
 
 
+def nearest_folders(spec, path):
+    """The folders above path to which a rename can move it, out of the output folder and of any git repository, the nearest
+    first."""
+    path, found = Path(os.path.realpath(path)), []
+    with suppress(OSError):
+        disk = os.stat(path).st_dev
+        found = [str(at) for at in list(path.parents)[:-1] if os.stat(at).st_dev == disk
+                 and not _taken_along(at, spec["trial"].get("output_dir") or "") and os.access(at, os.W_OK | os.X_OK)]
+    return found
+
+
 _REPORTER_FOLDER = re.compile(r"ajx-reporter-[0-9a-f]{10}-[0-9A-Za-z_]+")
 _SIGN_IN_NOTES = []
 
