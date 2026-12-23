@@ -695,15 +695,15 @@ func (r *Run) leaveOut(found foundInWorkspace) (stays bool, err error) {
 		not = "rule out that a Codex sign-in is in it"
 		err = &fs.PathError{Path: workspace, Err: fmt.Errorf("%s %w", leftOutListing(paths), why)}
 	}
-	if unread := slices.DeleteFunc(slices.Clone(found.unread), goes); err == nil && len(found.alike) > 0 {
+	if err == nil && len(found.alike) > 0 {
 		unsure(found.alike, errors.New("looks like one that ajx does not know"))
 		first := ""
 		if holdsForeign(workspace) { // the person cannot move a file out of root's folder
 			first = fmt.Sprintf(" run `%s`,", r.takeBack(workspace))
 		}
 		then = fmt.Sprintf(". To keep the rest,%s take that out and run the trial again with `--runs %s --stages archive,render`", first, r.RunID)
-	} else if err == nil && len(unread) > 0 {
-		unsure(unread, errUnread)
+	} else if err == nil && len(found.unread) > 0 { // also what git ignores: it would be deleted
+		unsure(found.unread, errUnread)
 	}
 	for _, name := range names {
 		if err == nil {

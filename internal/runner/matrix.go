@@ -66,7 +66,8 @@ func CheckFixture(sp M, o MatrixOpts) error {
 }
 
 // CheckStart refuses to start an attempt whose cell asks for something ajx
-// would drop, lacks its OpenAI key, or mounts a folder that is not there. An attempt whose worker,
+// would drop, lacks its OpenAI key, or mounts a folder that is not there, or whose
+// starting files lead back to the person's folder. An attempt whose worker,
 // setup or environment profile began is not asked: a rerun only cleans it up. One
 // whose worker would still start is. A folder that [[setup]] or [[preflight]] may
 // still make is asked for right before the worker starts.
@@ -83,6 +84,7 @@ func CheckStart(sp M, o MatrixOpts) error {
 		return err
 	}
 	var found []string
+	begins := false
 	for _, it := range plan {
 		id := util.Str(it.Cell["id"])
 		state := util.ReadMap(filepath.Join(util.S(util.Get(sp, "trial", "output_dir")), "runs", fmt.Sprintf("%s-r%d", id, it.Rep), "state.json"))
@@ -91,12 +93,20 @@ func CheckStart(sp M, o MatrixOpts) error {
 			(util.Truthy(state["setup_started"]) || util.Truthy(state["environment_contract_sha256"])) {
 			continue
 		}
+		begins = true
 		problems := append(spec.SettingProblems(sp, it.Cell), spec.MissingKeys(sp, it.Cell, o.Stages)...)
 		if prepare == "done" || len(util.List(sp["setup"]))+len(util.List(sp["preflight"])) == 0 {
 			problems = append(problems, spec.MissingMounts(sp, it.Cell)...)
 		}
 		if len(problems) > 0 {
 			found = append(found, "cell "+id+": "+strings.Join(problems, "; "))
+		}
+	}
+	if begins && len(util.List(sp["setup"])) == 0 { // else asked again after it, in prepare
+		for _, f := range spec.StartingFiles(sp) {
+			if f.Stops {
+				found = append(found, f.Text)
+			}
 		}
 	}
 	if len(found) > 0 {
@@ -481,7 +491,11 @@ func runMatrixLocked(ctx context.Context, sp M, o MatrixOpts) (M, error) {
 				starts = append(starts, plan[i])
 			}
 		}
-		for _, w := range spec.RunnerWarnings(sp, starts) {
+		warnings := spec.RunnerWarnings(sp, starts)
+		if len(starts) > 0 {
+			warnings = append(warnings, spec.StartingFileWarnings(sp)...)
+		}
+		for _, w := range warnings {
 			log("WARNING " + w)
 		}
 	}

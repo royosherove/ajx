@@ -119,6 +119,23 @@ func originalLives(info os.FileInfo) bool {
 	return true
 }
 
+// originalMoved: a file that NoteOriginal noted has all the names it had, so
+// nothing removed it or was moved over it.
+func originalMoved(info os.FileInfo) bool {
+	originals.mu.Lock()
+	defer originals.mu.Unlock()
+	was, _ := info.Sys().(*syscall.Stat_t)
+	for _, one := range originals.files {
+		if os.SameFile(one.info, info) {
+			if now, err := one.held.Stat(); err == nil && was != nil {
+				st, ok := now.Sys().(*syscall.Stat_t)
+				return ok && st.Nlink > 0 && st.Nlink >= was.Nlink
+			}
+		}
+	}
+	return false
+}
+
 // CopySignIn makes dst a new file with the contents, mode and time of src. What
 // lies at dst, a link or a second name of another file, is not written through.
 func CopySignIn(src, dst string) error {

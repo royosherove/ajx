@@ -766,7 +766,7 @@ func (r *Run) stagePrepare() error {
 		if err := copyTree(fixture, workspace, leaveOut); err != nil {
 			return err
 		}
-		if err := spec.OwnCopy(r.Spec, workspace); err != nil {
+		if err := spec.OwnCopy(r.Spec, workspace, r.EnvironmentProfile == nil); err != nil {
 			return err
 		}
 		r.State["fixture_in_git"] = util.InRepository(fixture)
@@ -795,6 +795,9 @@ func (r *Run) stagePrepare() error {
 		ctx = r.Ctx()
 		report, err := mr.Prepare(ctx)
 		if err != nil {
+			return err
+		}
+		if err := spec.OwnLinks(r.Spec, workspace); err != nil {
 			return err
 		}
 		r.State["environment_report"] = report
@@ -933,6 +936,9 @@ func (r *Run) stagePrepare() error {
 	setupEnded = true
 	if len(setupResults) > 0 {
 		setupDone()
+	}
+	if why := spec.LeadsBack(r.Spec, ctx.Workspace); why != "" {
+		return runtimeErr("%s; the worker was not started", why)
 	}
 	var probes M
 	var harnessFacts M
@@ -1283,6 +1289,9 @@ func (r *Run) stageVerify() (err error) {
 	results := []M{}
 	started := util.Now()
 	unknown := util.S(util.Get(r.State, "execute", "runner_problem")) // no end of the worker: nothing to judge
+	if unknown == "" { // a Meson build folder goes back to its source when meson.build changes
+		unknown = spec.LeadsBack(r.Spec, ctx.Workspace)
+	}
 	for i, check := range util.Maps(r.Spec["verify"]) {
 		settled := len(first) > 0 && !noVerdict(first[i])
 		if settled && !util.Truthy(first[i]["left_running"]) {

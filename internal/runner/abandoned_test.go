@@ -22,7 +22,7 @@ func TestARunWithoutItsLockFileIsNotAbandoned(t *testing.T) {
 	if err := util.WriteJSON(filepath.Join(run, "state.json"), state); err != nil {
 		t.Fatal(err)
 	}
-	for _, content := range []string{"-", ""} {
+	for _, content := range []string{"-", "", "{", "{}"} {
 		os.Remove(filepath.Join(out, ".lock"))
 		if content != "-" {
 			os.WriteFile(filepath.Join(out, ".lock"), []byte(content), 0o644)
@@ -58,7 +58,8 @@ func TestAbandonedAttempt(t *testing.T) {
 		{"an ajx that came later", record(here, os.Getpid(), "2026-01-02T10:00:01.000Z"), true},
 		{"a live ajx, no time", record(here, os.Getpid(), ""), false},
 		{"another machine", record("elsewhere", dead, "2026-01-02T10:00:01.000Z"), false},
-		{"a lock that cannot be read", "{", false},
+		{"a lock that was cut", "{", true}, // a full disk or a crash: it proves no ajx at work
+		{"a lock with no record in it", "{}", true},
 	} {
 		out := t.TempDir()
 		run := filepath.Join(out, "runs", "a-r1")
