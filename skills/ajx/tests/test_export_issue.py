@@ -2,6 +2,7 @@
 into a public tracker. Synthetic run directories only; every planted secret, name and address is
 invented and built from pieces."""
 
+import base64
 import hashlib
 import json
 import re
@@ -416,6 +417,44 @@ class AskIssueTest(unittest.TestCase):
         self.assertIn('["docker", "login", "-u", "bob", "-p", <secret removed>]', text)
         self.assertIn("echo <secret removed> | docker login --password-stdin\n> X-Acme-Key: <secret removed>\nmongosh -u bob -p <secret removed> shop", text)
 
+    def test_a_value_is_hidden_where_its_name_does_not_stand(self):
+        """What a command that names a secret prints, a value shown once beside its name and again without it, also
+        as base64, and a value that was cut off when the run was recorded."""
+        value, other = MADE_UP_VALUES[1], "Kq8wFakePw7"
+        with tempfile.TemporaryDirectory() as tmp:
+            run_dir, lay = _issue_run(tmp, [_ask("ASK-001", "Login fails", "E-001", "E-002", "E-003", "E-004", "E-005")], [
+                _tool("E-001", "kubectl get secret db -o jsonpath='{.data.password}' | base64 -d", value, True),
+                _tool("E-002", f"DB_PASSWORD={other}", "", True),
+                _tool("E-003", "./run.sh", f"started with {other}\nand {base64.b64encode(other.encode()).decode()}", True),
+                _tool("E-004", "./dump.sh", "x " * 700 + "psql postgres://bob:hunter... [40 more chars]", True),
+                _tool("E-005", "kubectl get pods", "api-6d5f7c9b8-x2x7q   1/1   Running", True)])
+            text, _ = export_issue.ask_issue(run_dir, "ASK-001", home=lay["home"])
+        for bad in (value, other, base64.b64encode(other.encode()).decode(), "hunter"):
+            self.assertNotIn(bad, text)
+        self.assertIn("started with <secret removed>\nand <secret removed>\n", text)
+        self.assertIn("api-6d5f7c9b8-x2x7q   1/1   Running", text)
+        self.assertTrue(text.startswith("> **Read all of this text before you post it.** AJX removed what looked like a secret, but it can miss one.\n"))
+
+    def test_what_is_found_once_is_known_in_other_forms_and_counted_once(self):
+        value = "Kq8wFakePw7"
+        encoded = base64.b64encode(f"bob:{value}".encode()).decode()
+        self.assertIn(value, export_issue._known([encoded]))
+        self.assertEqual(export_issue._known(["see build api2server9 createOAuth2Client(x)"]), [])
+        self.assertEqual(export_issue._known(["hunter22!"])[-1], "hunter22")
+        counts = {}
+        self.assertEqual(export_issue.mask(f"was <secret removed>\ue001\napi_token {value}", counts), "was <secret removed>\ufffd\napi_token <secret removed>")
+        self.assertEqual(counts, {"secret": 1})
+        self.assertEqual(export_issue.mask(f"done\n {value} x\n", None, None, True), "done\n <secret removed> x\n")
+
+    def test_the_middle_of_a_very_long_text_is_left_out_before_the_mask(self):
+        got = export_issue.shorten("a b" * 30000)
+        self.assertLess(len(got), 41000)
+        self.assertRegex(got, r"\n\[\.\.\. [0-9]+ characters cut by ajx \.\.\.\]\n")
+        # A line of the tail whose name went with the middle is not shown.
+        got = export_issue.shorten("é " * 6000 + "password:\n" + "x" * 9990 + "\nend of it\nlast\n")
+        self.assertTrue(got.endswith(" characters cut by ajx ...]\nlast\n"), got[-60:])
+        self.assertEqual(export_issue.shorten("curl -u 'bob:hunt... [7 more chars]"), "curl -u '... [15 more chars]")
+
     def test_a_uuid_keeps_its_last_group(self):
         for text in ("request id 123e4567-e89b-12d3-a456-426614174000 failed",
                      "X-Request-Id: 00000000-0000-4000-8000-123456789012", "trace=ABCDEF01-2345-6789-ABCD-123456789012."):
@@ -440,7 +479,12 @@ class AskIssueTest(unittest.TestCase):
 
     def test_long_unbroken_text_is_masked_in_linear_time(self):
         import time
-        start = time.monotonic()
+
+        def cpu(text):  # not the clock: other programs on the machine do not count
+            start = time.process_time()
+            export_issue.mask(text)
+            return time.process_time() - start
+
         for text in ("x" * 200000, "-" * 200000, "token" * 40000, "a.b" * 60000 + "@", "ab://" * 40000, "\\" * 200000,
                      "ey" + "Jaaaaaaaa" * 20000, "user" * 50000, "-u" * 150000,
                      ("://" + ":" * 199) * 1485, "-----BEGIN " * 20000, "auth=\"" * 30000, "a@b" * 60000,
@@ -456,9 +500,13 @@ class AskIssueTest(unittest.TestCase):
                      "redis-cli " * 4000, "redis-cli -a \\\"" * 3000, "redis-cli " + "a " * 15000, "\"mongosh\",\"-p\"," * 3000,
                      "docker login -p " * 3000, "-u \"a:b" * 6000, "curl -" + "s" * 15000, "redis-cli " + "\\" * 15000, "redis-cli\\\\\\n" * 3000, "mongosh =\\''" * 2500,
                      "redis-cli a\\'b'c " * 2500, 'redis-cli", a\\\\"' * 2500, "\\\\\"\"mongosh -a " * 1500, "mysql -e '\\''x'\\'' " * 2500,
+                     "mysql -e '\\''x " * 13400, "password,a\n" * 18000, "| password | a |\n" * 11000, "secret  a\n" * 20000, "value: a\n" * 20000,
+                     "password: {\n" * 15000, "a password b " * 15000, "<password>x</" * 15000, "a:b@c " * 30000, "kind: secret\ndata:\n" * 10000,
                      "SG." * 60000, "0a0a-" * 40000, " login <secret removed>" * 8000):
-            export_issue.mask(text)
-        self.assertLess(time.monotonic() - start, 60)   # 67 strings; one that is not linear takes minutes
+            took = cpu(text)
+            self.assertLess(took, 60, text[:40])  # the slowest takes about 13 seconds on a slow Mac
+            if took > 1 and len(text) >= 100000:  # growth of a long text: 4 when linear, 16 when not
+                self.assertLess(took / cpu(text[:len(text) // 4]), 9, text[:40])
 
     def test_deeply_nested_state_file_is_a_warning_not_a_traceback(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -498,7 +546,7 @@ class ExportAskCliTest(unittest.TestCase):
             self.assertEqual(code, 0, stderr)
             share = out / "share" / "baseline-codex-r1"
             self.assertEqual(stdout.splitlines()[0], str(share / "ASK-001-issue.md"))
-            self.assertIn("masked by pattern: nothing matched\n", stderr)
+            self.assertIn("masked by pattern: 0 values (this does not mean that the text holds no secret)\n", stderr)
             self.assertIn("Read ASK-001-issue.md before you paste it anywhere: AJX masks by pattern only", stderr)
             self.assertIn("It can miss a secret", stderr)
             self.assertEqual([p.name for p in share.iterdir()], ["ASK-001-issue.md"])

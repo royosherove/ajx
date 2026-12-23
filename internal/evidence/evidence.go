@@ -570,7 +570,10 @@ func BuildDigest(sp, cell, state, tel, verify, environment M, o DigestOpts) stri
 	ex := util.MapOr(state["execute"])
 	s := TaskSummary(state, tel)
 	start := ex["started_at"]
-	model := util.Str(util.Or(cell["model"], "harness default"))
+	model := "harness default"
+	if util.Truthy(cell["model"]) && spec.Takes(sp, cell, "model") {
+		model = util.Str(cell["model"])
+	}
 	ids := strings.Join(util.Strings(s["model_ids"]), ", ")
 	if ids == "" {
 		ids = "not exposed"
@@ -688,6 +691,8 @@ func BuildDigest(sp, cell, state, tel, verify, environment M, o DigestOpts) stri
 				mark := "FAIL"
 				if util.Truthy(c["passed"]) {
 					mark = "PASS"
+				} else if util.Truthy(c["not_made"]) {
+					mark = "NOT MADE (no result, not a failure)"
 				}
 				line := fmt.Sprintf("- %s: %s (%s; %s)", mark, spec.PyStr(c["name"]), spec.PyStr(c["type"]), spec.PyStr(c["detail"]))
 				if util.Truthy(c["scope"]) {

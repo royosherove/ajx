@@ -1228,7 +1228,7 @@ func TestACheckWithWarningsOnAnAccountTaskNeedsAcceptance(t *testing.T) {
 	d := newDemo(t, "0")
 	d.set("task", "identity_cmd", "aws sts get-caller-identity", 0)
 	t.Setenv("AJX_FAKE_DOCTOR", "WARNING the tool shell sets AWS_PROFILE|doctor: 1 PROBLEMS")
-	res, err := check(d.trial, "user")
+	res, err := check(nil, d.trial, "user")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1261,7 +1261,7 @@ func TestACheckWithWarningsOnAnAccountTaskNeedsAcceptance(t *testing.T) {
 func TestReadySaysWhatItDidNotProve(t *testing.T) {
 	d := newDemo(t, "0")
 	t.Setenv("AJX_FAKE_DOCTOR", "READY: the checked prerequisites passed. Not checked: whether the provider accepts the sign-in of codex.")
-	res, err := check(d.trial, "user")
+	res, err := check(nil, d.trial, "user")
 	if err != nil || res["status"] != "ready" || res["needs_ack"] != false {
 		t.Fatalf("%v %v", res, err)
 	}
@@ -1275,8 +1275,8 @@ func TestReadySaysWhatItDidNotProve(t *testing.T) {
 // task account, and a start waits until a person accepts it.
 func TestACheckThatCouldNotCheckEverythingNeedsAcceptance(t *testing.T) {
 	d := newDemo(t, "0")
-	t.Setenv("AJX_FAKE_DOCTOR", strings.Repeat("WARNING other|", 12)+"WARNING NOT CHECKED a: model sign-in. Only the container can answer|NOT FULLY CHECKED: doctor could not settle 1 check(s) here: model sign-in (a).")
-	res, err := check(d.trial, "user")
+	t.Setenv("AJX_FAKE_DOCTOR", "WARNING "+strings.Join(strings.Fields("a b c d e f g h i j k l"), " other|WARNING ")+" other|WARNING other|WARNING other|WARNING NOT CHECKED a: model sign-in. Only the container can answer|NOT FULLY CHECKED: doctor could not settle 1 check(s) here: model sign-in (a).")
+	res, err := check(nil, d.trial, "user")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1340,7 +1340,7 @@ func TestRunAgainHereAddsAComparableAttemptAndAFreshFolderStartsOver(t *testing.
 				n++
 			}
 		}
-		return util.Get(snap, "output", "dir") != first && util.Get(snap, "process", "state") == "idle" && n == 2 && !ts.s.app.checking.Load()
+		return util.Get(snap, "output", "dir") != first && util.Get(snap, "process", "state") == "idle" && n == 1 && !ts.s.app.checking.Load()
 	})
 	for _, r := range util.Maps(snap["runs"]) {
 		if util.Get(r, "verify", "outcome") != "succeeded" {
@@ -1782,10 +1782,19 @@ func TestAFreshOutputFolderReleasesWhatAKilledAttemptLeft(t *testing.T) {
 		}
 		return record
 	}
-	launched := func(record string) M { return M{"execute": M{"process_record": record}} }
+	// Its folder was moved since: the place record says that it is still the same one.
+	launched := func(run string) M {
+		was := "/where/the/folder/was/before/it/moved"
+		dir := filepath.Join(out, "runs", run)
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		dev, ino := util.FileID(dir)
+		return M{"execute": M{"process_record": was + "/execute.process.json"}, "place": M{"run_dir": was, "dev": dev, "ino": ino}}
+	}
 	var want []string
 	for _, run := range []string{"demo-r1", "demo-r2"} {
-		want = append(want, attempt(run, launched("/where/the/folder/was/before/it/moved/execute.process.json")))
+		want = append(want, attempt(run, launched(run)))
 	}
 	// Not an attempt of this folder: a record with no state beside it (a copy
 	// of another trial's record, say), and one whose state never launched a worker.

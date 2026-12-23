@@ -22,13 +22,14 @@ func TestExportOneAskAsIssueText(t *testing.T) {
 	if code != 0 || !strings.HasSuffix(strings.SplitN(text, "\n", 2)[0], "/share/baseline-codex-r1/ASK-001-issue.md") {
 		t.Fatalf("issue export: %d\n%s\n%s", code, text, errText)
 	}
-	if !strings.Contains(errText, "masked by pattern: nothing matched\n") ||
+	if !strings.Contains(errText, "masked by pattern: 0 values (this does not mean that the text holds no secret)\n") ||
 		!strings.Contains(errText, "Read ASK-001-issue.md before you paste it anywhere: AJX masks by pattern only") ||
 		!strings.Contains(errText, "It can miss a secret") {
 		t.Errorf("stderr must say what was masked and that the text has to be read:\n%s", errText)
 	}
 	data, err := os.ReadFile(file)
-	if err != nil || !strings.HasPrefix(string(data), "# `Make the quick-start export command executable`\n") {
+	if err != nil || !strings.HasPrefix(string(data), "> **Read all of this text before you post it.**") ||
+		!strings.Contains(string(data), "\n\n# `Make the quick-start export command executable`\n") {
 		t.Fatalf("issue file: %v\n%s", err, data)
 	}
 	if entries, _ := os.ReadDir(share); len(entries) != 1 {

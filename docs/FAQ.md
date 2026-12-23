@@ -184,5 +184,8 @@ Review and redact it first. A report or archived workspace may contain prompts,
 command output, account details, private paths, or source files. Record
 redactions and their effect on reproducibility.
 
+Git leaves out the output folders AJX makes. To commit reports, see
+[Git and the output folder](../skills/ajx/references/artifacts.md#git-and-the-output-folder).
+
 Only share material you are authorized to publish. See [SECURITY.md](../SECURITY.md)
 for output handling and private vulnerability reporting.
