@@ -850,12 +850,12 @@ func TestCompareSeesOtherSkillsAndSettings(t *testing.T) {
 	}
 	side := func(change func(run, plan, record util.M)) string {
 		dir := filepath.Join(t.TempDir(), "o")
-		copyTree(t, before, filepath.Join(dir, "runs", "r1"))
+		copyTree(t, before, filepath.Join(dir, "runs", "c-r1"))
 		plan := util.M{"task_inputs": util.M{"fixture_dir": nil, "setup": []any{}}}
 		record := util.M{"recorded_at": "2026-01-01T00:00:00.000Z", "files": util.M{"trial": util.M{"a": "a 1"}}, "ajx_files": []any{},
-			"agent_folders": util.M{"~/.kiro/skills": "one"},
+			"agent_folders": util.M{"c-r1": util.M{"~/.kiro/skills": "one"}},
 			"settings":      util.M{"key": "k", "cells": util.M{"c": util.M{"env": "e1", "worker": nil, "runner": nil}}}}
-		editJSON(t, filepath.Join(dir, "runs", "r1", "run.json"), func(run util.M) {
+		editJSON(t, filepath.Join(dir, "runs", "c-r1", "run.json"), func(run util.M) {
 			run["agent_configuration"], run["constraints"] = skill("aaa"), util.M{"time_limit_seconds": 60}
 			change(run, plan, record)
 		})
@@ -881,9 +881,10 @@ func TestCompareSeesOtherSkillsAndSettings(t *testing.T) {
 		"an [env] value":        {func(_, _, r util.M) { cell(r)["env"] = "e2" }, "[env] values", ""},
 		"a [runner]":            {func(_, _, r util.M) { cell(r)["runner"] = "r" }, "runner", ""},
 		"another key":           {func(_, _, r util.M) { util.MapOr(r["settings"])["key"] = "k2"; cell(r)["env"] = "e2" }, "", "[env] values"},
-		"the person's skills":   {func(_, _, r util.M) { r["agent_folders"] = util.M{"~/.kiro/skills": "two"} }, "own agent folders", ""},
+		"the person's skills":   {func(_, _, r util.M) { r["agent_folders"] = util.M{"c-r1": util.M{"~/.kiro/skills": "two"}} }, "own agent folders", ""},
+		"skills not looked at":  {func(_, _, r util.M) { r["agent_folders"] = util.M{"c-r1": nil} }, "", "own agent folders"},
 		"a setup command":       {func(_, p, _ util.M) { util.MapOr(p["task_inputs"])["setup"] = []any{"x"} }, "setup and task inputs", ""},
-		"an older ajx made one": {func(_, _, r util.M) { r["adopted_at"] = "2026-01-02T00:00:00.000Z" }, "", "[env] values+worker command+runner+own agent folders+files a check can read+starting files"},
+		"an older ajx made one": {func(_, _, r util.M) { r["adopted_at"] = "2026-01-02T00:00:00.000Z" }, "", "[env] values+worker command+runner+files a check can read+starting files"},
 	} {
 		dir := side(c.change)
 		doc := compareJSON(t, 0, b, dir)
@@ -901,6 +902,18 @@ func TestCompareSeesOtherSkillsAndSettings(t *testing.T) {
 		if strings.Join(differ, "+") != c.differ || strings.Join(notChecked, "+") != c.notChecked || doc["fair"] != (c.differ == "") ||
 			same != (c.differ != "skills and agent profile" && c.differ != "own agent folders") {
 			t.Errorf("%s: fair %v, differ %v, not checked %v\n%s", name, doc["fair"], differ, notChecked, text)
+		}
+	}
+	// Two attempts of one folder: each has its own cell's settings and its own skills.
+	dir := side(func(_, _, r util.M) {
+		util.MapOr(util.MapOr(r["settings"])["cells"])["d"] = util.M{"env": "e2", "worker": nil, "runner": nil}
+		r["agent_folders"] = util.M{"c-r1": util.M{"~/.kiro/skills": "one"}, "c-r2": util.M{"~/.kiro/skills": "two"}, "d-r1": util.M{"~/.kiro/skills": "one"}}
+	})
+	for id, want := range map[string]string{"c-r2": "own agent folders", "d-r1": "[env] values"} {
+		copyTree(t, filepath.Join(dir, "runs", "c-r1"), filepath.Join(dir, "runs", id))
+		doc := compareJSON(t, 0, filepath.Join(dir, "runs", "c-r1"), filepath.Join(dir, "runs", id))
+		if got := util.Maps(doc["differences"]); len(got) != 1 || got[0]["what"] != want {
+			t.Errorf("c-r1 and %s: %v", id, got)
 		}
 	}
 }

@@ -476,42 +476,46 @@ class InputFilesTest(unittest.TestCase):
         for _ in range(2):
             self.assertEqual((self.since().changed, self.since().unsure),
                              ([], ["expected.csv (changed since ajx first recorded this folder)"]))
-            self.run_matrix()
+            with self.assertRaisesRegex(specmod.SpecError, "it is not known whether the attempts"):
+                self.run_matrix()
+        expected.write_text("corrected\n")
+        self.run_matrix()
 
     def test_a_skill_in_the_persons_own_folder_is_named_when_it_changes(self):
         home = self.root.parent / "own-home"
         skill = home / ".kiro" / "skills" / "private-name" / "SKILL.md"
         skill.parent.mkdir(parents=True)
         skill.write_text("one\n")
-        spec = {"cells": [{"id": "a", "harness": "kiro-cli", "config": "clean"}], "trial": {}, "env": {}}
-
-        real = inputfiles._agent_folder_marks
-
         def marks(**cell):
-            return real({**specmod.load(self.trial), "cells": [{**spec["cells"][0], **cell}]})
+            loaded = specmod.load(self.trial)
+            return inputfiles._agent_folder_marks(loaded, {"id": "a", "harness": "kiro-cli", "config": "clean", **cell}, {})
 
         with mock.patch.dict(os.environ, {"HOME": str(home)}):
-            self.run_matrix()
-            before = marks()
-            self.assertEqual({k: v == "none" for k, v in before.items()},
-                             {"~/.kiro/skills": False, "~/.kiro/agents": True, "~/.kiro/steering": True})
-            path = self.out / inputfiles.INPUTS_FILE
-            record = json.loads(path.read_text())
-            self.assertEqual(record["agent_folders"], {})   # the simulated agent has none
-            path.write_text(json.dumps({**record, "agent_folders": before}))
-            self.assertNotIn("private-name", path.read_text())
-            with mock.patch.object(inputfiles, "_agent_folder_marks", lambda _: marks()):
+            self.edit("timeout_seconds = 60", "timeout_seconds = 60\nrepetitions = 2")
+            with mock.patch.object(inputfiles, "_AGENT_FOLDERS", {"console-demo": inputfiles._AGENT_FOLDERS["kiro-cli"]}):
+                self.run_matrix(only_runs=["demo-r1"])
                 self.assertEqual(self.since().unsure, [])
                 skill.write_text("two\n")
-                since = self.since()
-                self.assertEqual((since.changed, since.unsure), ([], ["your own ~/.kiro/skills (changed)"]))
-            for cell in ({"agent_configuration": "x"}, {"runner": {"type": "docker"}}, {"harness": "claude-code"}):
-                self.assertEqual(marks(**cell), {})
+                self.assertEqual((self.since().changed, self.since().unsure), ([], ["your own ~/.kiro/skills (changed)"]))
+                self.run_matrix()   # the second attempt has the other skill
+                skill.write_text("one\n")
+                self.assertEqual(self.since().unsure, ["your own ~/.kiro/skills (changed)"])
+                record = (self.out / inputfiles.INPUTS_FILE).read_text()
+                self.assertNotIn("private-name", record)
+                self.assertEqual(len({str(v) for v in json.loads(record)["agent_folders"].values()}), 2)
+            self.assertEqual({k: v == "none" for k, v in marks().items()},
+                             {"~/.kiro/skills": False, "~/.kiro/agents": True, "~/.kiro/steering": True})
+            self.assertEqual(marks(agent_configuration="x"), {})
+            self.assertEqual(marks(runner={"type": "wrapper"}), marks())
+            for cell in ({"runner": {"type": "docker"}}, {"harness": "another"}):
+                self.assertIsNone(marks(**cell))
             other = self.root.parent / "codex-home"
             (other / "skills" / "s").mkdir(parents=True)
             (other / "skills" / "s" / "SKILL.md").write_text("x")
             found = marks(harness="codex", config="user", env={"CODEX_HOME": str(other)})
             self.assertEqual([k for k, v in found.items() if v != "none"], ["~/.codex/skills"])
+        with mock.patch.dict(os.environ, {"HOME": ""}):
+            self.assertIsNone(marks())
 
     def test_a_folder_too_big_to_compare_is_said(self):
         with mock.patch.object(inputfiles, "MAX_FILES", 2):

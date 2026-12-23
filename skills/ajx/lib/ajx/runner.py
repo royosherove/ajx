@@ -1912,6 +1912,12 @@ def refuse_output(spec, plan=None):
             "A check, a command or the worker may depend on them, so the recorded results are not today's, and nothing "
             "was run or checked again; use a new output directory, undo the changes (put a changed or missing "
             "file back, move a new file or a saved output away), or request only cleanup stages to recover the original attempts")
+    if inputs.doubt:
+        raise specmod.SpecError(
+            "it is not known whether the attempts in this output folder are about today's files: an older ajx made them "
+            f"and recorded none, and now this is other: {inputfiles.listing(inputs.doubt)}. Nothing was run or checked again; "
+            "use a new output directory, put back what was there when this ajx first ran here, or request only cleanup "
+            "stages to recover the original attempts")
     for cell, rep in specmod.run_plan(spec) if plan is None else plan:
         Run(spec, cell, rep, None, read_only=True)
     return inputs

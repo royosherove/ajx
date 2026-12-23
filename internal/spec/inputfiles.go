@@ -78,6 +78,7 @@ func readInputs(out string) M {
 type InputCheck struct {
 	Changed []string // the verdicts are older than these: "expected.csv (changed)"
 	Unsure  []string // files ajx cannot tell about: "notes.md (new)", or one the trial's own commands may have written
+	Doubt   []string // of Unsure: attempts of an older ajx are there, and these changed since it was first seen
 	Unknown string   // why (some of) the files cannot be compared; "" when all were
 	Record  M        // the record the attempts were made with, nil when there is none
 	Started bool     // the output folder holds attempts
@@ -544,16 +545,17 @@ const olderAttempts = "an older ajx made the attempts in this output folder and 
 
 // adopted: the attempts are older than their record, which was made by the first
 // later run. Whether a file is still what they had is not known, and stays so:
-// also a change since then may have put back what they had.
+// a change since then may have put back what they had, or not. A run refuses
+// it, with these words.
 func (c *InputCheck) adopted() {
 	at := util.S(c.Record["adopted_at"])
 	if at == "" {
 		return
 	}
 	for _, name := range c.Changed {
-		c.Unsure = append(c.Unsure, strings.TrimSuffix(name, ")")+" since ajx first recorded this folder)")
+		c.Doubt = append(c.Doubt, strings.TrimSuffix(name, ")")+" since ajx first recorded this folder)")
 	}
-	c.Changed, c.ended = nil, nil
+	c.Unsure, c.Changed, c.ended = append(c.Unsure, c.Doubt...), nil, nil
 	c.Unknown = strings.TrimPrefix(c.Unknown+"; ", "; ") + olderAttempts
 }
 
@@ -867,17 +869,13 @@ func (c *InputCheck) Save(sp M) error {
 	}
 	keyed := util.MapOr(util.MapOr(c.Record)["settings"])["key"] != nil // by a cell that is out of the plan today
 	settings, key := settingsRecord(sp, true, secret || keyed)
-	record["settings"], record["agent_folders"] = settings, agentFolderMarks(sp)
+	record["settings"], record["agent_folders"] = settings, attemptFolders(sp, util.MapOr(util.MapOr(c.Record)["agent_folders"]))
 	if c.Record == nil && c.Started {
 		record["adopted_at"] = record["recorded_at"]
 	}
 	if c.Record != nil {
 		if at := c.Record["adopted_at"]; at != nil {
 			record["adopted_at"] = at
-		}
-		folders := util.MapOr(record["agent_folders"])
-		for folder, mark := range util.MapOr(c.Record["agent_folders"]) {
-			folders[folder] = mark
 		}
 		today := util.MapOr(record["files"])
 		for _, name := range []string{"files", "opened", "saved", "doctor_said", "recorded_at", "preflights", "during", "ended_at"} {

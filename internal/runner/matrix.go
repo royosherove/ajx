@@ -168,6 +168,11 @@ func inspectMatrix(sp M, o MatrixOpts) (*matrixInspection, error) {
 				"output directory, undo the changes (put a changed or missing file back, move a new file or a saved output away), or request only cleanup stages to recover the original attempts",
 				spec.InputList(inputs.Changed))
 		}
+		if len(inputs.Doubt) > 0 {
+			return nil, spec.Errorf("it is not known whether the attempts in this output folder are about today's files: an older ajx made them "+
+				"and recorded none, and now this is other: %s. Nothing was run or checked again; use a new output directory, put back what was "+
+				"there when this ajx first ran here, or request only cleanup stages to recover the original attempts", spec.InputList(inputs.Doubt))
+		}
 	}
 	if recovery {
 		// Unstarted repetitions own nothing; never create new attempts during recovery.

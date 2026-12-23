@@ -246,7 +246,14 @@ func compareDoc(beforePath, afterPath string) (int, util.M, error) {
 	}
 	if len(sides["before"]) > 0 && len(sides["after"]) > 0 {
 		before, after := outputFolderOf(sides["before"]), outputFolderOf(sides["after"])
-		settings := spec.CompareSettings(before, after)
+		attempts := func(runs []compareRun) (ids []string) {
+			for _, r := range runs {
+				ids = append(ids, filepath.Base(realDir(r.Dir)))
+			}
+			return ids
+		}
+		settings := spec.CompareSettings(spec.SettingsSide{Out: before, Attempts: attempts(sides["before"])},
+			spec.SettingsSide{Out: after, Attempts: attempts(sides["after"])})
 		for _, what := range settings.Differ {
 			differences = append(differences, util.M{"what": what, "before": []any{"as recorded"}, "after": []any{"another"}})
 		}
