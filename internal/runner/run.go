@@ -474,8 +474,8 @@ func EnvironmentFixture(sp M, workspace string) error {
 			}
 		}
 		rel, _ := filepath.Rel(fixture, p)
-		return runtimeErr("environment fixtures must contain only regular files and directories, and links to files among them; "+
-			"%s is something else", rel)
+		return runtimeErr("environment fixtures must contain only regular files and directories; "+
+			"symlinks must lead to a file among them, and special files are not copied: %s", rel)
 	})
 }
 

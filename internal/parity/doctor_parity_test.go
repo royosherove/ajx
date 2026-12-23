@@ -404,7 +404,7 @@ func doctorCases() []doctorCase {
 			files: map[string]string{"fx/tool.js": "x"}, want: "READY", says: "agent program in this environment: <dir>/bin/claude\n"},
 		{check: "starting files", way: "a link that leads out", cells: profileCells, task: "fixture_dir = \"fx\"\n", bins: ok, links: map[string]string{"fx/bin/run": "../../task-prompt.md"},
 			files: map[string]string{"fx/tool.js": "x"}, want: "NOT READY", code: 1,
-			says: "FAILED starting files: environment fixtures must contain only regular files and directories, and links to files among them; bin/run is something else\n"},
+			says: "FAILED starting files: environment fixtures must contain only regular files and directories; symlinks must lead to a file among them, and special files are not copied: bin/run\n"},
 		{check: "chosen cells", way: "another cell is broken", cells: claudeCells + "\n[[cells]]\nid = \"other\"\nharness = \"codex\"\n", bins: ok, args: []string{"--cells", "cc"},
 			want: "READY", says: "harness auth identity (model credentials): me@example.com\n"},
 		// A step that does not say that it signs in is no reason to call a failed sign-in open.
@@ -420,9 +420,19 @@ func doctorCases() []doctorCase {
 			bins: with("model-who", standInSilent), want: "NOT READY", code: 1, says: "FAILED model identity check: exit 3\n", hint: "mine"},
 		{check: "plain step", way: "a missing key is not a sign-in that a step makes", cells: strings.Replace(claudeCells, "identity_cmd", "required_env = [\"AJX_NOT_SET\"]\nidentity_cmd", 1),
 			task: plainSetup, bins: ok, want: "NOT READY", code: 1, says: "PROBLEMS: ['missing env var AJX_NOT_SET']\n"},
+		{check: "plain step", way: "a host step signs the reporter in", cells: strings.Replace(profileCells, "harness = \"claude-code\"\n",
+			"harness = \"claude-code\"\nauth = \"rep\"\n[auth.rep]\ntype = \"env\"\nidentity_cmd = [\"sh\", \"-c\", \"exit 3\"]\n", 1), task: plainSetup + "location = \"host\"\n",
+			bins: ok, want: "NOT READY", code: 1, says: "PROBLEMS: ['model identity check failed: exit 3']\n", hint: "rep"},
 		{check: "plain step", way: "a step in the environment does not sign the reporter in", cells: strings.Replace(profileCells, "harness = \"claude-code\"\n",
 			"harness = \"claude-code\"\nauth = \"rep\"\n[auth.rep]\ntype = \"env\"\nidentity_cmd = [\"sh\", \"-c\", \"exit 3\"]\n", 1), task: plainSetup,
 			bins: ok, want: "NOT READY", code: 1, says: "PROBLEMS: ['model identity check failed: exit 3']\n"},
+		{check: "plain step", way: "the step names one sign-in, and another failed too", cells: claudeCells, task: taskWho + plainSetup + "signs_in = \"mine\"\n",
+			bins: with("task-who", standInSilent), want: "NOT READY", code: 1, says: "task identity (worker tool shell, ", hint: "mine\", \"task"},
+		{check: "plain step", way: "a clean cell shares the profile", cells: strings.Replace(codexCells, "config = \"user\"", "config = \"user\"\n[[cells]]\nid = \"clean\"\nharness = \"codex\"\nauth = \"saved\"", 1),
+			task: plainSetup, bins: codex, want: "NOT READY", code: 1, says: "PROBLEMS: ['no codex login found at "},
+		{check: "plain step", way: "the saved sign-in of a worker elsewhere is not looked for here", cells: "[runner]\nprefix = [\"env\"]\ntype = \"wrapper\"\n" +
+			strings.Replace(codexCells, "harness = \"codex\"\nauth = \"saved\"\n\n[auth", "harness = \"claude-code\"\n\n[auth", 1), task: plainSetup, bins: codex,
+			want: "NOT FULLY CHECKED", code: 4, says: "WARNING NOT CHECKED cx: saved sign-in where the worker runs. Not on this machine (no codex login"},
 		{check: "plain step", way: "the sign-in of a worker elsewhere is not asked here", cells: "[runner]\nprefix = [\"env\"]\ntype = \"wrapper\"\n" +
 			strings.Replace(claudeCells, "auth = \"mine\"\n", "", 1), task: plainSetup, bins: with("model-who", standInSilent),
 			want: "NOT FULLY CHECKED", code: 4, says: "WARNING NOT CHECKED cc: model sign-in where the worker runs. "},
@@ -574,7 +584,7 @@ func TestParityDoctorFailedChecks(t *testing.T) {
 					t.Errorf("%s: no %q in\n%s", which, c.ends, r.stdout)
 				}
 				if hint := strings.Contains(r.stdout, "write `signs_in = "); hint != (c.hint != "") ||
-					hint && !strings.Contains(r.stdout, "write `signs_in = \""+c.hint+"\"` in it") {
+					hint && !strings.Contains(r.stdout, "\""+c.hint+"\"") {
 					t.Errorf("%s: want the way out %q in\n%s", which, c.hint, r.stdout)
 				}
 				if !strings.Contains(r.stdout, "\n    "+c.says) {

@@ -577,8 +577,9 @@ def environment_fixture(spec, workspace):
             target = os.path.realpath(source)
             if stat.S_ISLNK(mode) and target.startswith(root + os.sep) and os.path.isfile(target):
                 continue
-            raise RuntimeError("environment fixtures must contain only regular files and directories, and links to files "
-                               f"among them; {os.path.relpath(source, fixture)} is something else")
+            raise RuntimeError("environment fixtures must contain only regular files and directories; "
+                               "symlinks must lead to a file among them, and special files are not copied: "
+                               + os.path.relpath(source, fixture))
 
 
 class Run:

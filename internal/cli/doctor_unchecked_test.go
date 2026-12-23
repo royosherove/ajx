@@ -34,12 +34,12 @@ func TestDoctorListsWhatOnlyTheContainerCanAnswer(t *testing.T) {
 	path, marks := offlineDoctorFixture(t, "#!/bin/sh\necho synthetic-v1\n")
 	rewrite(t, path, func(text string) string {
 		text = strings.Replace(text, "[reporter]\nharness='codex'\nauth='synthetic'\n", "[environments.box]\nbackend='container'\nimage='sha256:"+
-			strings.Repeat("a", 64)+"'\n[reporter]\nharness='codex'\nauth='quiet'\n[auth.quiet]\ntype='env'\n", 1)
+			strings.Repeat("a", 64)+"'\n[reporter]\nharness='codex'\nauth='quiet'\n[auth.quiet]\ntype='env'\nenv={OPENAI_API_KEY='made-up'}\n", 1)
 		text = strings.Replace(text, "id='worker'\n", "id='worker'\nenvironment='box'\n", 1)
 		return text + "[[preflight]]\nname='hosted'\nlocation='host'\nrun='/usr/bin/touch " + filepath.Join(marks, "hosted") + "'\n"
 	})
 	code, out, diagnostic := run(t, "doctor", path, "--json")
-	if want := "worker:model_identity worker:task_identity worker:preflight:reach"; code != 1 || uncheckedChecks(t, out) != want {
+	if want := "worker:harness:codex worker:model_identity worker:task_identity worker:preflight:reach"; code != 1 || uncheckedChecks(t, out) != want {
 		t.Fatalf("exit %d, unchecked %q, want %q\n%s%s", code, uncheckedChecks(t, out), want, out, diagnostic)
 	}
 	if left, _ := os.ReadDir(marks); len(left) != 1 || left[0].Name() != "hosted" {
@@ -55,8 +55,8 @@ func TestDoctorNotFullyCheckedIsNotReadyInJSON(t *testing.T) {
 	offline(t)
 	path := headlessDoctorFixture(t, `['ajx-no-such-program']`, "#!/bin/sh\necho synthetic-v1\n", "", "")
 	rewrite(t, path, func(text string) string {
-		text = strings.Replace(text, "[reporter]\nharness='codex'\nauth='synthetic'\n", "[environments.here]\nbackend='local'\n[reporter]\nharness='codex'\nauth='quiet'\n[auth.quiet]\ntype='env'\n", 1)
-		return strings.Replace(text, "id='worker'\n", "id='worker'\nenvironment='here'\n", 1)
+		text = strings.Replace(text, "[reporter]\nharness='codex'\nauth='synthetic'\n", "[environments.here]\nbackend='local'\n[reporter]\nharness='codex'\nauth='quiet'\n[auth.quiet]\ntype='env'\nenv={OPENAI_API_KEY='made-up'}\n", 1)
+		return strings.Replace(text, "id='worker'\n", "id='worker'\nenvironment='here'\nenv={PATH='"+filepath.Dir(path)+":/usr/bin:/bin'}\n", 1)
 	})
 	code, out, diagnostic := run(t, "doctor", path, "--json")
 	doc := decode(t, out)
@@ -86,7 +86,7 @@ func TestAStopTakesAHungProbeAlong(t *testing.T) {
 					}
 					path := headlessDoctorFixture(t, identity, "#!/bin/sh\n"+version+"\n", "", "")
 					rewrite(t, path, func(text string) string { // the reporter has nothing to ask, so the cell is asked
-						text = strings.Replace(text, "[reporter]\nharness='codex'\nauth='synthetic'\n", "[reporter]\nharness='codex'\nauth='quiet'\n[auth.quiet]\ntype='env'\n", 1)
+						text = strings.Replace(text, "[reporter]\nharness='codex'\nauth='synthetic'\n", "[reporter]\nharness='codex'\nauth='quiet'\n[auth.quiet]\ntype='env'\nenv={OPENAI_API_KEY='made-up'}\n", 1)
 						if where == "preflight" {
 							text += "[[preflight]]\nname='reach'\nrun='" + hang + "'\n"
 						}
@@ -158,8 +158,8 @@ func TestDoctorRemovesItsScratchFolderAlsoWhenACommandMadeItReadOnly(t *testing.
 	path := headlessDoctorFixture(t, `['/bin/sh','-c','mkdir $HOME/mod && touch $HOME/mod/f && chmod 500 $HOME/mod && echo me']`,
 		"#!/bin/sh\necho synthetic-v1\n", "", "")
 	rewrite(t, path, func(text string) string {
-		text = strings.Replace(text, "[reporter]\nharness='codex'\nauth='synthetic'\n", "[environments.here]\nbackend='local'\n[reporter]\nharness='codex'\nauth='quiet'\n[auth.quiet]\ntype='env'\n", 1)
-		return strings.Replace(text, "id='worker'\n", "id='worker'\nenvironment='here'\n", 1)
+		text = strings.Replace(text, "[reporter]\nharness='codex'\nauth='synthetic'\n", "[environments.here]\nbackend='local'\n[reporter]\nharness='codex'\nauth='quiet'\n[auth.quiet]\ntype='env'\nenv={OPENAI_API_KEY='made-up'}\n", 1)
+		return strings.Replace(text, "id='worker'\n", "id='worker'\nenvironment='here'\nenv={PATH='"+filepath.Dir(path)+":/usr/bin:/bin'}\n", 1)
 	})
 	if code, out, diagnostic := run(t, "doctor", path); code != 0 {
 		t.Fatalf("%d %s %s", code, out, diagnostic)
@@ -177,8 +177,12 @@ func TestDoctorDoesNotTakeThisMachineForTheDockerRunner(t *testing.T) {
 	rewrite(t, path, func(text string) string {
 		return strings.Replace(text, "[reporter]\n", "[runner]\ntype='docker'\nimage='example/none:1'\n[reporter]\n", 1)
 	})
+	docker := "#!/bin/sh\n[ \"$1\" = ps ] || [ \"$1 $2\" = 'image inspect' ]\n" // it answers; nothing else is asked of it
+	if err := os.WriteFile(filepath.Join(filepath.Dir(path), "docker"), []byte(docker), 0o700); err != nil {
+		t.Fatal(err)
+	}
 	code, out, diagnostic := run(t, "doctor", path, "--json")
-	if code != doctorUnchecked || uncheckedChecks(t, out) != "worker:model_identity" {
+	if code != doctorUnchecked || uncheckedChecks(t, out) != "worker:model_identity worker:harness:codex" {
 		t.Fatalf("%d %s %s", code, out, diagnostic)
 	}
 }
