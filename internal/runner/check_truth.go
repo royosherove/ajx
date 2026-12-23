@@ -43,6 +43,41 @@ func (r *Run) askedPorts(check M) []int {
 	return nil
 }
 
+// notePorts keeps which servers held the checks' ports before the attempt
+// began: before its worker, [[setup]] and [[preflight]].
+func (r *Run) notePorts() {
+	held := M{}
+	for _, check := range util.Maps(r.Spec["verify"]) {
+		for _, port := range r.askedPorts(check) {
+			if marks := util.ServerMarks(port); len(marks) > 0 {
+				held[fmt.Sprint(port)] = anyList(marks)
+			}
+		}
+	}
+	r.State["ports_held_before"] = held
+}
+
+// meant: a [[setup]] or [[preflight]] names the port, so what answers there
+// before the worker comes is there on purpose.
+func (r *Run) meant(port int) bool {
+	for _, command := range append(util.Maps(r.Spec["setup"]), util.Maps(r.Spec["preflight"])...) {
+		if slices.Contains(spec.LocalPorts(util.S(command["run"])), port) {
+			return true
+		}
+	}
+	return false
+}
+
+// wasThere says what held the port before the attempt began and still does.
+func (r *Run) wasThere(port int) string {
+	before, now := util.Strings(util.Get(r.State, "ports_held_before", fmt.Sprint(port))), util.ServerMarks(port)
+	if len(now) == 0 || slices.ContainsFunc(now, func(mark string) bool { return !slices.Contains(before, mark) }) {
+		return ""
+	}
+	return fmt.Sprintf("port %d was in use before this attempt began, by %s: that program can have answered, and not what the worker made. "+
+		"If it is your own service, name its address in a [[preflight]] command, and ajx does not say this again", port, util.ServerNames(port))
+}
+
 // checkServers are what the checks of ended attempts may have left while
 // another attempt was at work, and could be using it.
 var checkServers struct {
@@ -120,7 +155,10 @@ func (r *Run) judge(check, res M, before map[int]util.PortServer, ctx *plugin.Ct
 			return othersServer(port, owner)
 		case owner != "":
 			return perhapsOthers(port, owner)
-		case util.Truthy(server["unknown"]) && passed && together:
+		case !util.Truthy(server["unknown"]) || r.meant(port):
+		case r.wasThere(port) != "":
+			return r.wasThere(port)
+		case passed && together:
 			return cannotTell(port)
 		}
 	}
@@ -139,7 +177,10 @@ func (r *Run) judge(check, res M, before map[int]util.PortServer, ctx *plugin.Ct
 				return othersServer(port, owner)
 			case owner != "":
 				return perhapsOthers(port, owner)
-			case passed && together && (was.Listening || is.Listening):
+			case !was.Listening && !is.Listening || r.meant(port):
+			case r.wasThere(port) != "":
+				return r.wasThere(port)
+			case passed && together:
 				return cannotTell(port)
 			}
 		}

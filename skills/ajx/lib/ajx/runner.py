@@ -1823,6 +1823,7 @@ class Run(held_sign_in.Holder):
         self.state["archive_tried"] = False
         self.state.setdefault("setup_started", False)   # its absence marks an older ajx (older.setup_began)
         self.state["run_token"] = self.state["prepare_token"] = _rand()   # see older.key_known
+        self._note_ports()
         self.save()
         if self.spec["task"]["fixture_dir"]:
             # ajx's own folders inside the fixture (reports, earlier workspaces) are not the person's files.
@@ -2236,6 +2237,24 @@ class Run(held_sign_in.Holder):
             return {}  # an http check looks while it is connected
         return {port: check_truth.server_owner(self.run_dir, None, port) for port in self._asked_ports(check)}
 
+    def _note_ports(self):
+        """Keep which servers held the checks' ports before the attempt began: before its worker, [[setup]] and [[preflight]]."""
+        ports = {port for check in self.spec["verify"] for port in self._asked_ports(check)}
+        self.state["ports_held_before"] = {str(port): marks for port in sorted(ports) if (marks := check_truth.server_marks(port))}
+
+    def _meant(self, port):
+        """A [[setup]] or [[preflight]] names the port, so what answers there before the worker comes is there on purpose."""
+        return any(port in specmod.local_ports(command["run"]) for command in [*self.spec["setup"], *self.spec["preflight"]])
+
+    def _was_there(self, port):
+        """What to say of a server that held the port before the attempt began and still does, or ""."""
+        before, now_ = (self.state.get("ports_held_before") or {}).get(str(port)) or (), check_truth.server_marks(port)
+        if not now_ or not set(now_) <= set(before):
+            return ""
+        return (f"port {port} was in use before this attempt began, by {check_truth.server_names(port)}: that program can have "
+                "answered, and not what the worker made. If it is your own service, name its address in a [[preflight]] "
+                "command, and ajx does not say this again")
+
     def _judge(self, check, res, before, ctx):
         """Look at a check's answer again; the note to it, or "". `before` is what listened on its ports when it began.
         It turns a verdict only on certain evidence, and starts no program."""
@@ -2260,8 +2279,11 @@ class Run(held_sign_in.Holder):
                 return others(server["port"], server["owner"])
             if server["owner"]:
                 return perhaps_others(server["port"], server["owner"])
-            if server["unknown"] and res["passed"] and together:
-                return cannot_tell(server["port"])
+            if server["unknown"] and not self._meant(server["port"]):
+                if note := self._was_there(server["port"]):
+                    return note
+                if res["passed"] and together:
+                    return cannot_tell(server["port"])
         after = self._ports(check) if check["type"] == "shell" else {}
         for port in after:
             was, now_ = before[port], after[port]
@@ -2274,8 +2296,11 @@ class Run(held_sign_in.Holder):
                 return others(port, was.owner)
             if owner := was.owner or now_.owner:
                 return perhaps_others(port, owner)
-            if res["passed"] and together and (was.listening or now_.listening):
-                return cannot_tell(port)
+            if (was.listening or now_.listening) and not self._meant(port):
+                if note := self._was_there(port):
+                    return note
+                if res["passed"] and together:
+                    return cannot_tell(port)
         run = check["run"] if check["type"] == "shell" else ""
         if run and check.get("location") != "environment" and ctx.get("git") and (note := ctx["git"].note(run, res["passed"])):
             return note

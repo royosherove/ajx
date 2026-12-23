@@ -48,6 +48,16 @@ func listeners(ip netip.Addr, port int) (pids []int, listening bool) {
 	return exact, len(exact) > 0 || ip.IsValid()
 }
 
+// ServerMarks tell the servers on port from later ones. lsof shows the person's own programs only.
+func ServerMarks(port int) (marks []string) {
+	for _, pid := range Listeners(port) {
+		if r, ok := relativeOf(pid); ok {
+			marks = append(marks, "process "+strconv.FormatUint(r.id, 10))
+		}
+	}
+	return marks
+}
+
 func processEnviron(pid int) string {
 	return ask("/bin/ps", "-Eww", "-o", "command=", "-p", strconv.Itoa(pid))
 }

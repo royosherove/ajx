@@ -1,5 +1,6 @@
 """An attempt is not judged by what another one left: whose server answered, what git may start, what may keep the archive."""
 
+import json
 import os
 import shutil
 import signal
@@ -16,7 +17,7 @@ import _guard  # noqa: F401, E402  (no test starts a real agent program)
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
 
-from ajx import check_truth, console, runner, spec, util  # noqa: E402
+from ajx import check_truth, console, runner, spec, util, worker_owner  # noqa: E402
 
 LINUX = sys.platform.startswith("linux")
 SERVER = """import os, socket, sys, time
@@ -106,6 +107,47 @@ class WhoseServer(Folder):
 
 
 @unittest.skipUnless(shutil.which("git"), "needs git")
+class SlowStart(Folder):
+    def test_a_helper_that_does_not_start_in_time_holds_up_no_other_attempt(self):
+        """Two attempts at once; the owner process of one stalls longer than ajx waits for it, and longer than for its end."""
+        slow = self.tmp / "python"
+        slow.write_text(f"""#!/bin/sh
+mkdir '{self.tmp}/first' 2>/dev/null || sleep 9
+exec '{sys.executable}' "$@"
+""")
+        slow.chmod(0o755)
+        (self.tmp / "task-prompt.md").write_text("x\n")
+        (self.tmp / "trial.toml").write_text(f"""[trial]
+id = "t"
+product = "p"
+workspace_root = "{self.tmp}/ws"
+repetitions = 2
+parallel = 2
+[task]
+prompt_file = "task-prompt.md"
+[adapters.q]
+execute = ["/bin/sh", "-c", "echo hi > out.txt"]
+[[verify]]
+run = "test -s out.txt"
+[[cells]]
+id = "c"
+harness = "q"
+""")
+        loaded, began = spec.load(self.tmp / "trial.toml"), time.monotonic()
+        with mock.patch.object(worker_owner, "START_SECONDS", 1), mock.patch.object(worker_owner.sys, "executable", str(slow)):
+            try:
+                runner.run_matrix(loaded, stages=["prepare", "execute", "verify", "teardown"])
+            except Exception as exc:  # noqa: BLE001 - the end of the slow one is not confirmed, and the run says so
+                self.assertIn("cleanup", str(exc))
+        self.assertLess(time.monotonic() - began, 60)
+        runs = [json.loads(path.read_text()) for path in sorted((self.tmp / "ajx-reports/p/t/runs").glob("*/state.json"))]
+        self.assertEqual(sorted(run["stages"]["execute"]["status"] for run in runs), ["done", "error"])
+        verdicts = [json.loads(path.read_text())["outcome"] for path in (self.tmp / "ajx-reports/p/t/runs").glob("*/verify.json")]
+        self.assertIn("succeeded", verdicts)
+        error = next(run for run in runs if run["stages"]["execute"]["status"] == "error")
+        self.assertIn("did not start", error["stages"]["execute"]["error"])
+
+
 class SafeGit(Folder):
     def test_a_repository_starts_nothing(self):
         base = {"PATH": os.environ["PATH"], "HOME": str(self.tmp), "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_COUNT": "1",

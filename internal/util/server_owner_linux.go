@@ -10,9 +10,8 @@ import (
 	"syscall"
 )
 
-// listeners finds who listens on port. pids is empty when somebody does and
-// not every one of them can be seen (another user's server, a container's).
-func listeners(ip netip.Addr, port int) (pids []int, listening bool) {
+// listening gives the sockets that listen on port, by their numbers.
+func listening(ip netip.Addr, port int) map[string]bool {
 	exact, wild := map[string]bool{}, map[string]bool{}
 	for _, name := range []string{"/proc/net/tcp", "/proc/net/tcp6"} {
 		data, _ := os.ReadFile(name)
@@ -44,6 +43,22 @@ func listeners(ip netip.Addr, port int) (pids []int, listening bool) {
 	if len(exact) == 0 {
 		exact = wild
 	}
+	return exact
+}
+
+// ServerMarks tell the servers on port from later ones: whose they are need not
+// be known for that.
+func ServerMarks(port int) (marks []string) {
+	for inode := range listening(netip.Addr{}, port) {
+		marks = append(marks, "socket "+inode)
+	}
+	return marks
+}
+
+// listeners finds who listens on port. pids is empty when somebody does and
+// not every one of them can be seen (another user's server, a container's).
+func listeners(ip netip.Addr, port int) (pids []int, found bool) {
+	exact := listening(ip, port)
 	if len(exact) == 0 {
 		return nil, false
 	}

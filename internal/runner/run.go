@@ -747,6 +747,7 @@ func (r *Run) stagePrepare() error {
 	}
 	r.State["run_token"] = randHex()
 	r.State["prepare_token"] = r.State["run_token"] // see util.OlderKeyKnown
+	r.notePorts()
 	if err := r.save(); err != nil {
 		return err
 	}

@@ -1432,9 +1432,8 @@ def cmd_status(args):
                     lost = td == "skipped" and st.get("files_gone") and st.get("environment")
                     redo = redo or not lost and not render.teardown_gone(st) and not render.left_container(st, d.name)  # that line has the command
             marks.append(mark)
-            # an interrupted prepare: the worker never ran; interrupted checks: no verdict; an interrupted report: what is shown is of before, or nothing
-            bad += (v == "error" or v == "interrupted" and (s in ("prepare", "verify", "narrate", "extract", "archive") or bool(left) and s == left["stage"])
-                    or s == "teardown" and mark in TEARDOWN_MARKS.values())
+            # a stage that was cut, the worker's too: the attempt is not a whole one, also when a rerun finished the rest
+            bad += v in ("error", "interrupted") or s == "teardown" and mark in TEARDOWN_MARKS.values()
         # an interruption was cleaned up, and the report still waits for a run
         stages = {name: (rec or {}).get("status") for name, rec in st["stages"].items()}
         waits = (st.get("interruption_cleanup") and stages.get("execute") and stages.get("render") != "done"

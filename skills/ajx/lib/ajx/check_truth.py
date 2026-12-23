@@ -23,6 +23,7 @@ CHECK_MARK = "AJX_CHECK"
 SETUP_MARK = "setup"
 _CHECK_MARK = re.compile(rf"(?:^|[\x00 ]){CHECK_MARK}=([0-9A-Za-z_-]+)")
 _TOKEN_MARK = re.compile(r"(?:^|[\x00 ])AJX_RUN_TOKEN=([0-9A-Za-z_-]+)")  # a worker has it too
+_OTHER_WORKSPACE = re.compile(r"/[0-9a-f]{10}(?:/| \(deleted\)|$)")
 # Servers that came up during a check of an attempt and carry no mark (a program that rewrites its environment, as
 # nginx does): (process, port) -> the run folder. It is a guess: one process can hold ports for many (Docker's own proxy does).
 _SEEN_SERVERS = {}
@@ -49,26 +50,8 @@ def _plain(ip):
     return getattr(ip, "ipv4_mapped", None) or ip
 
 
-def _listeners(ip, port):
-    """(pids, whether somebody listens). No pids when somebody does and not every one of them can be seen (another
-    user's server, a container's). `ip` None: any address of this machine."""
-    ip = _plain(ip) if ip else None
-    if sys.platform == "darwin":  # lsof shows the person's own programs only
-        exact, wild, pid = [], [], 0
-        for line in _ask("/usr/sbin/lsof", "-nP", "-a", f"-iTCP:{port}", "-sTCP:LISTEN", "-Fpn").splitlines():
-            if line[:1] == "p":
-                pid = int(line[1:])
-            elif line[:1] == "n" and pid:
-                host = line[1:].rpartition(":")[0].strip("[]")
-                try:
-                    same = ip is None or _plain(host) == ip
-                except ValueError:
-                    same = False
-                (exact if same else wild if host == "*" else []).append(pid)
-        found = exact or wild
-        return found, bool(found or ip)
-    if not sys.platform.startswith("linux"):
-        return [], bool(ip)
+def _listening(ip, port):
+    """The sockets that listen on port, by their numbers (Linux)."""
     exact, wild = set(), set()
     for name in ("/proc/net/tcp", "/proc/net/tcp6"):
         try:
@@ -89,7 +72,43 @@ def _listeners(ip, port):
                 exact.add(fields[9])
             elif addr.is_unspecified and (addr.version == ip.version or addr.version == 6):
                 wild.add(fields[9])
-    exact = exact or wild
+    return exact or wild
+
+
+def server_marks(port):
+    """What tells the servers on port from later ones: whose they are need not be known for that."""
+    if sys.platform.startswith("linux"):
+        return [f"socket {inode}" for inode in _listening(None, port)]
+    return [f"process {number}" for pid in listeners(port) if (number := _identity(pid)) is not None]
+
+
+def server_names(port):
+    """The programs that listen on port, for a sentence."""
+    return ", ".join(f"pid {worker_owner._name(pid)}" for pid in listeners(port)) \
+        or "a program that ajx cannot see, as a container's or another user's"
+
+
+def _listeners(ip, port):
+    """(pids, whether somebody listens). No pids when somebody does and not every one of them can be seen (another
+    user's server, a container's). `ip` None: any address of this machine."""
+    ip = _plain(ip) if ip else None
+    if sys.platform == "darwin":  # lsof shows the person's own programs only
+        exact, wild, pid = [], [], 0
+        for line in _ask("/usr/sbin/lsof", "-nP", "-a", f"-iTCP:{port}", "-sTCP:LISTEN", "-Fpn").splitlines():
+            if line[:1] == "p":
+                pid = int(line[1:])
+            elif line[:1] == "n" and pid:
+                host = line[1:].rpartition(":")[0].strip("[]")
+                try:
+                    same = ip is None or _plain(host) == ip
+                except ValueError:
+                    same = False
+                (exact if same else wild if host == "*" else []).append(pid)
+        found = exact or wild
+        return found, bool(found or ip)
+    if not sys.platform.startswith("linux"):
+        return [], bool(ip)
+    exact = _listening(ip, port)
     if not exact:
         return [], False
     pids, seen = [], set()
@@ -155,6 +174,24 @@ def _in_workspace(folder, run_dir):
     state = _state(run_dir)
     roots = [(state.get(key) or {}).get("workspace") for key in ("paths", "archived")]
     return bool(folder) and any(root and (folder + os.sep).startswith(os.path.realpath(root) + os.sep) for root in roots)
+
+
+def _run_of_folder(folder, run_dir):
+    """The attempt in whose workspace folder lies; "*" when it is one of another output folder, "" when it is none."""
+    if not folder:
+        return ""
+    for path in [run_dir / "state.json", *run_dir.parent.glob("*/state.json")]:
+        if _in_workspace(folder, path.parent):
+            return path.parent.name
+    own = (_state(run_dir).get("paths") or {}).get("workspace")
+    if own:
+        root = os.path.realpath(os.path.dirname(own)).rstrip("/")
+        if folder.startswith(root) and _OTHER_WORKSPACE.match(folder[len(root):]):
+            return "*"
+    for at in (Path(folder), *Path(folder).parents):  # archived: .../runs/<attempt>/workspace
+        if at.name == "workspace" and at.parent.parent.name == "runs" and (at.parent / "state.json").exists():
+            return "*"
+    return ""
 
 
 def other_attempt_ran(run_dir):
@@ -262,6 +299,8 @@ def server_owner(run_dir, ip, port):
                 name, certain = _run_of_token(run_dir, check[1]), False
             elif token:  # a worker's that left its family, as on macOS, or of another trial
                 name, certain = _run_of_token(run_dir, token[1]), False
+            elif at_work := _run_of_folder(_folder(pid), run_dir):  # no mark, as with a cleaned environment
+                name, certain = at_work, False
             elif (seen := _SEEN_SERVERS.get((_identity(pid), port))) and seen.parent == run_dir.parent:
                 name, certain = seen.name, False
         if not name or found not in ("", name):

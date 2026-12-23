@@ -144,6 +144,9 @@ func ServerOwner(runDir string, ip netip.Addr, port int) PortServer {
 			case token != nil: // a worker's that left its family, as on macOS, or of another trial
 				dir, certain = runOfToken(runs, filepath.Base(runDir), token[1]), false
 			}
+			if dir == "" { // no mark, as with a cleaned environment: the folder it works in can still tell
+				dir, certain = runOfFolder(processFolder(pid), runDir), false
+			}
 			if r, ok := relativeOf(pid); ok && dir == "" {
 				if run, ok := seenServers.Load(seenServer{r.id, port}); ok && filepath.Dir(run.(string)) == runs {
 					dir, certain = filepath.Base(run.(string)), false
@@ -160,6 +163,47 @@ func ServerOwner(runDir string, ip netip.Addr, port int) PortServer {
 		out.Owner = "another ajx run"
 	}
 	return out
+}
+
+var otherWorkspace = regexp.MustCompile(`^/[0-9a-f]{10}(/| \(deleted\)|$)`)
+
+// runOfFolder names the attempt in whose workspace folder lies; "*" when it is
+// one of another output folder, "" when it is none.
+func runOfFolder(folder, runDir string) string {
+	if folder == "" {
+		return ""
+	}
+	states, _ := filepath.Glob(filepath.Join(globQuote(filepath.Dir(runDir)), "*", "state.json"))
+	for _, path := range append([]string{filepath.Join(runDir, "state.json")}, states...) {
+		if inWorkspace(folder, filepath.Dir(path)) {
+			return filepath.Base(filepath.Dir(path))
+		}
+	}
+	if own := S(Get(ReadMap(filepath.Join(runDir, "state.json")), "paths", "workspace")); own != "" {
+		root, err := filepath.EvalSymlinks(filepath.Dir(own))
+		if rest, under := strings.CutPrefix(folder, strings.TrimSuffix(root, "/")); err == nil && under && otherWorkspace.MatchString(rest) {
+			return "*"
+		}
+	}
+	for at := folder; len(at) > 1; at = filepath.Dir(at) { // archived: .../runs/<attempt>/workspace
+		run := filepath.Dir(at)
+		if filepath.Base(at) == "workspace" && filepath.Base(filepath.Dir(run)) == "runs" && exists(filepath.Join(run, "state.json")) {
+			return "*"
+		}
+	}
+	return ""
+}
+
+// ServerNames are the programs that listen on port, for a sentence.
+func ServerNames(port int) string {
+	var names []string
+	for _, pid := range Listeners(port) {
+		names = append(names, "pid "+processName(pid))
+	}
+	if len(names) == 0 {
+		return "a program that ajx cannot see, as a container's or another user's"
+	}
+	return strings.Join(names, ", ")
 }
 
 // inWorkspace: folder lies in the workspace of the attempt of runDir.
