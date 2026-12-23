@@ -130,6 +130,7 @@ func loadRun(sp, cell M, rep int, log func(string), readOnly bool) (*Run, error)
 	r.State = state
 	if util.OlderSetupBegan(state, sp, r.RunDir) {
 		state["setup_started"], state["setup_by_older"] = true, true
+		util.DropOlderTeardown(state, r.RunDir)
 	}
 	if !readOnly {
 		if r.Harness, err = spec.HarnessFor(sp, util.S(cell["harness"])); err != nil {
@@ -1712,8 +1713,10 @@ func (r *Run) stageArchive() error {
 		}
 		target := filepath.Join(r.RunDir, dest)
 		if !exists(src) {
-			if st, err := os.Lstat(target); older && util.S(moved[key]) == "" && err == nil && st.IsDir() {
-				moved[key] = target // the person removed what the older ajx could not: its copy is what there is
+			if st, err := os.Lstat(target); older && util.S(moved[key]) == "" && err == nil && st.IsDir() &&
+				util.OlderCopied(util.S(r.State["archive_error"]), src, r.RunDir) {
+				moved[key] = target // the person removed what the older ajx could not
+				r.Log(fmt.Sprintf("[%s] archive: %s is gone; the copy that an older ajx made of it is in %s", r.RunID, src, target))
 			}
 			continue
 		}

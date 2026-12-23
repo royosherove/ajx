@@ -204,6 +204,24 @@ class OlderAjxTest(unittest.TestCase):
                 state = {"stages": {"prepare": {"status": status}}, "owned_paths": [], "run_token": "a", **state}
                 self.assertEqual(older.setup_began(state, spec, folder), began)
 
+    def test_an_older_teardown_does_not_answer_for_a_later_setup(self):
+        for at, kept in (("2026-01-01T00:00:05Z", False), ("2026-01-01T00:00:12Z", True)):
+            with self.subTest(at), tempfile.TemporaryDirectory() as folder:
+                write_json(Path(folder) / "setup.json", [{"cmd": "x", "started_at": "2026-01-01T00:00:09Z"}])
+                state = {"stages": {"prepare": {"status": "error"}, "teardown": {"status": "done", "at": at}},
+                         "teardown": {"status": "ok"}}
+                older.drop_teardown(state, folder)
+                self.assertEqual(("teardown" in state, "teardown" in state["stages"]), (kept, kept))
+
+    def test_which_error_of_an_older_archive_means_that_its_copy_is_whole(self):
+        for text, whole in (("unlinkat /ws/ab/ro/f: permission denied", True),
+                            ("PermissionError: [Errno 13] Permission denied: '/ws/ab/ro'", True),
+                            ("open /ws/ab/secret: permission denied", False),
+                            ("Error: [('/ws/ab/f', '/out/runs/a-r1/workspace/f', '[Errno 28] No space left')]", False),
+                            ("PermissionError: [Errno 13] Permission denied: '/out/runs/a-r1/workspace/ro'", False), (None, False)):
+            with self.subTest(text):
+                self.assertEqual(older.copied(text, "/ws/ab", Path("/out/runs/a-r1")), whole)
+
     def test_a_failed_archive_of_this_ajx_does_not_speak_of_an_older_one(self):
         self.ajx("run")
         spec = specmod.load(self.trial)

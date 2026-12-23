@@ -128,3 +128,34 @@ func TestWhetherAnOlderSetupHadBegun(t *testing.T) {
 		}
 	}
 }
+
+func TestAnOlderTeardownDoesNotAnswerForALaterSetup(t *testing.T) {
+	for _, c := range []struct {
+		at, began string
+		kept      bool
+	}{{"2026-01-01T00:00:05Z", "2026-01-01T00:00:09Z", false}, {"2026-01-01T00:00:12Z", "2026-01-01T00:00:09Z", true}} {
+		dir := t.TempDir()
+		if err := WriteJSON(filepath.Join(dir, "setup.json"), []any{M{"cmd": "x", "started_at": c.began}}); err != nil {
+			t.Fatal(err)
+		}
+		state := M{"stages": M{"prepare": M{"status": "error"}, "teardown": M{"status": "done", "at": c.at}}, "teardown": M{"status": "ok"}}
+		if DropOlderTeardown(state, dir); (state["teardown"] != nil) != c.kept || (Get(state, "stages", "teardown") != nil) != c.kept {
+			t.Errorf("teardown at %s, setup at %s: %v", c.at, c.began, state)
+		}
+	}
+}
+
+func TestWhichErrorOfAnOlderArchiveMeansThatItsCopyIsWhole(t *testing.T) {
+	for text, whole := range map[string]bool{
+		"unlinkat /ws/ab/ro/f: permission denied":                                                   true,
+		"PermissionError: [Errno 13] Permission denied: '/ws/ab/ro'":                                true,
+		"open /ws/ab/secret: permission denied":                                                     false,
+		"Error: [('/ws/ab/f', '/out/runs/a-r1/workspace/f', '[Errno 28] No space left on device')]": false,
+		"PermissionError: [Errno 13] Permission denied: '/out/runs/a-r1/workspace/ro'":              false,
+		"": false,
+	} {
+		if OlderCopied(text, "/ws/ab", "/out/runs/a-r1") != whole {
+			t.Errorf("%q", text)
+		}
+	}
+}

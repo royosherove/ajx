@@ -618,6 +618,7 @@ class Run:
                                     "new output directory")
         if older.setup_began(self.state, spec, self.run_dir):
             self.state["setup_started"] = self.state["setup_by_older"] = True
+            older.drop_teardown(self.state, self.run_dir)
         marks = self.state.get("stages")
         if not isinstance(marks, dict):
             raise specmod.SpecError(f"{self.run_id}: state.json has no valid stages object; refusing to treat it as an "
@@ -1491,8 +1492,10 @@ class Run:
                 continue
             target = str(self.run_dir / dest)
             if not Path(src).exists():
-                if older_tried and not moved.get(key) and os.path.isdir(target) and not os.path.islink(target):
-                    moved[key] = target   # the person removed what the older ajx could not: its copy is what there is
+                if older_tried and not moved.get(key) and os.path.isdir(target) and not os.path.islink(target) \
+                        and older.copied(self.state.get("archive_error"), src, self.run_dir):
+                    moved[key] = target   # the person removed what the older ajx could not
+                    self.log(f"[{self.run_id}] archive: {src} is gone; the copy that an older ajx made of it is in {target}")
                 continue
             # A recorded copy is complete: an earlier archive made it and then could not
             # remove the original. What is left of that original must never replace it.
@@ -1634,6 +1637,7 @@ class Run:
         # An older one that prepared again after this ajx kept its keys, but made a new run_token.
         if not older.key_known(self.state, "archive_tried") and self.status("archive") not in (None, "done"):
             self.state["archive_tried"] = True
+            self.state["archive_error"] = self.state["stages"]["archive"].get("error")
         if self.state.get("run_token"):
             self.state["prepare_token"] = self.state["run_token"]
 

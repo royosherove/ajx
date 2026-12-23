@@ -113,6 +113,7 @@ func NoteOlderWorker(state M, runDir string, live bool) string {
 	if live && (Get(state, "stages", "execute", "status") == "running" || Get(state, "stages", "narrate", "status") == "running") {
 		return ""
 	}
+	DropOlderTeardown(state, runDir)
 	reason := OlderWorker(state, runDir)
 	if reason != "" {
 		state["worker_cleanup"] = M{"status": "unconfirmed", "confirmed": false, "reason": reason}
@@ -132,12 +133,40 @@ func OlderKeyKnown(state M, key string) bool {
 	return known && (token == "" || token == S(state["run_token"]))
 }
 
+// DropOlderTeardown forgets a teardown that ended before the setup it would
+// answer for: v1.2.3 kept its result when it prepared the attempt once more.
+func DropOlderTeardown(state M, runDir string) {
+	stages := MapOr(state["stages"])
+	if S(Get(stages, "prepare", "status")) == "done" {
+		return
+	}
+	began := S(Get(stages, "prepare", "at"))
+	setup, _ := ReadJSON(filepath.Join(runDir, "setup.json"), nil)
+	if ran := Maps(setup); len(ran) > 0 {
+		began = S(ran[0]["started_at"])
+	} else if S(Get(stages, "prepare", "status")) != "running" {
+		return
+	}
+	if later := SecondsBetween(S(Get(stages, "teardown", "at")), began); later != nil && *later > 0 {
+		delete(stages, "teardown")
+		delete(state, "teardown")
+	}
+}
+
+// OlderCopied: the older ajx had copied the folder src into the run folder and
+// failed when it removed the original. Its error names the original alone; an
+// error of the copy itself names both, or the file it could not read.
+func OlderCopied(archiveError, src, runDir string) bool {
+	return src != "" && strings.Contains(archiveError, src) && !strings.Contains(archiveError, runDir) &&
+		(strings.Contains(archiveError, "unlinkat ") || strings.Contains(archiveError, "[Errno "))
+}
+
 // OlderSetupBegan: the Python CLI of v1.2.3 did not record that [[setup]] had
 // begun, so a failed or cut attempt looked as if nothing had to be torn down.
 // Its files say it. Every ajx since writes setup_started when prepare begins.
 func OlderSetupBegan(state, sp M, runDir string) bool {
 	status := S(Get(state, "stages", "prepare", "status"))
-	if OlderKeyKnown(state, "setup_started") || Truthy(state["setup_started"]) || len(List(sp["setup"])) == 0 || status == "" || status == "done" {
+	if OlderKeyKnown(state, "setup_started") || len(List(sp["setup"])) == 0 || status == "" || status == "done" {
 		return false
 	}
 	setup, _ := ReadJSON(filepath.Join(runDir, "setup.json"), nil)

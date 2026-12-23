@@ -179,7 +179,7 @@ func (r *Run) detectInterrupted() error {
 	// An older one that prepared again after this ajx kept its keys, but made a
 	// new run_token.
 	if !util.OlderKeyKnown(r.State, "archive_tried") && r.Status("archive") != "" && r.Status("archive") != "done" {
-		r.State["archive_tried"] = true
+		r.State["archive_tried"], r.State["archive_error"] = true, util.Get(r.stages(), "archive", "error")
 	}
 	if token := util.S(r.State["run_token"]); token != "" {
 		r.State["prepare_token"] = token

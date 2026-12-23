@@ -118,6 +118,7 @@ def note(state, run_dir, live=False):
     stages = _dict(state.get("stages"))
     if live and "running" in (_dict(stages.get(stage)).get("status") for stage in ("execute", "narrate")):
         return ""
+    drop_teardown(state, run_dir)
     reason = worker(state, run_dir)
     if reason:
         state["worker_cleanup"] = {"status": "unconfirmed", "confirmed": False, "reason": reason}
@@ -132,11 +133,36 @@ def key_known(state, key):
     return key in state and state.get("prepare_token") in (None, "", state.get("run_token"))
 
 
+def drop_teardown(state, run_dir):
+    """Forget a teardown that ended before the setup it would answer for: v1.2.3 kept its result when it prepared the
+    attempt once more."""
+    stages = _dict(state.get("stages"))
+    prepare = _dict(stages.get("prepare"))
+    if prepare.get("status") == "done":
+        return
+    try:
+        ran = read_json(Path(run_dir) / "setup.json", None)
+        began = ran[0]["started_at"] if ran else prepare.get("at") if prepare.get("status") == "running" else None
+        later = seconds_between(_dict(stages.get("teardown")).get("at"), began)
+    except (OSError, ValueError, RecursionError, KeyError, IndexError, TypeError, AttributeError):
+        return
+    if later is not None and later > 0:
+        stages.pop("teardown", None)
+        state.pop("teardown", None)
+
+
+def copied(archive_error, src, run_dir):
+    """The older ajx had copied the folder src into the run folder and failed when it removed the original. Its error
+    names the original alone; an error of the copy itself names both, or the file it could not read."""
+    text = str(archive_error or "")
+    return bool(src) and src in text and str(run_dir) not in text and ("unlinkat " in text or "[Errno " in text)
+
+
 def setup_began(state, spec, run_dir):
     """The Python CLI of v1.2.3 did not record that [[setup]] had begun, so a failed or cut attempt looked as if
     nothing had to be torn down. Its files say it. Every ajx since writes setup_started when prepare begins."""
     status = _dict(_dict(state.get("stages")).get("prepare")).get("status")
-    if key_known(state, "setup_started") or state.get("setup_started") or not spec.get("setup") or status in (None, "", "done"):
+    if key_known(state, "setup_started") or not spec.get("setup") or status in (None, "", "done"):
         return False
     try:
         if read_json(Path(run_dir) / "setup.json", None):   # the commands that ended
