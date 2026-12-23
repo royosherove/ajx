@@ -284,9 +284,9 @@ func TellSignIn(note string) {
 	}
 }
 
-// SignInNotes are the notes of TellSignIn.
+// SignInNotes are the notes of TellSignIn and of NoteRenewal.
 func SignInNotes() []string {
 	signInTold.mu.Lock()
 	defer signInTold.mu.Unlock()
-	return append([]string{}, signInTold.notes...)
+	return append(append([]string{}, signInTold.notes...), RenewalNotes()...)
 }

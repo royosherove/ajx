@@ -218,6 +218,7 @@ func ReporterCall(goCtx context.Context, sp M, runDir, stage, prompt string, sch
 			if now, gone := filepath.EvalSymlinks(ctx.ConfigDir); gone != nil || now != place {
 				return // the agent put a link on the way: not ajx's folder
 			}
+			plugin.NoteRenewal(ctx.Auth, place) // the command says it when it ends
 			if cleanupErr := ctx.Auth.Cleanup(ctx); cleanupErr != nil {
 				result, err = nil, cleanupErr
 			}

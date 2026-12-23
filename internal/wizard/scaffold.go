@@ -42,6 +42,8 @@ type Options struct {
 	Fixture                    string // as given (relative to the working directory or absolute)
 	Environment, Image         string // "" | "local" | "container"
 	Force                      bool
+	KeepTrial                  bool   // the wizard's answer: go on with the trial that is in Dir (Keep), write nothing
+	KeepPrompt                 bool   // the wizard's answer: Task is the task-prompt.md that is in Dir
 	Template                   string // "" or a name from TemplateNames: a task shape with blanks and a check
 }
 
@@ -643,9 +645,28 @@ func Write(o Options) (*Result, error) {
 		}
 		res.Written = append(res.Written, f.path)
 	}
-	res.PromptSHA256, err = util.Sha256File(res.PromptFile)
+	return res, res.inspect()
+}
+
+// Keep is Write for the trial that is already in dir: nothing is written.
+func Keep(dir string) (*Result, error) {
+	dir, err := ResolvePath(dir)
 	if err != nil {
 		return nil, err
+	}
+	res := &Result{Dir: dir, TrialFile: filepath.Join(dir, "trial.toml"), PromptFile: filepath.Join(dir, "task-prompt.md")}
+	for _, name := range existing(dir) {
+		res.Kept = append(res.Kept, filepath.Join(dir, name))
+	}
+	return res, res.inspect()
+}
+
+// inspect fills in what the files that are there now say.
+func (res *Result) inspect() (err error) {
+	if util.Contains(append(res.Written, res.Kept...), res.PromptFile) {
+		if res.PromptSHA256, err = util.Sha256File(res.PromptFile); err != nil {
+			return err
+		}
 	}
 	if sp, err := spec.Load(res.TrialFile, spec.LoadOpts{SkipReadiness: true}); err != nil {
 		res.Problem = err.Error()
@@ -670,7 +691,7 @@ func Write(o Options) (*Result, error) {
 			}
 		}
 	}
-	return res, nil
+	return nil
 }
 
 // Missing lists the required settings that are still empty (flag names).

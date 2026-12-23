@@ -12,6 +12,7 @@ import sys
 import tempfile
 import time
 import unittest
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from unittest import mock
 
@@ -382,6 +383,63 @@ timeout = 100
                                  cwd=root, capture_output=True, text=True, timeout=60)
             self.assertEqual([p.parent.parent for p in root.rglob("auth.json")], [root / "ws"], run.stdout + run.stderr)
             self.assertIn("SIGN-IN: An agent moved your own sign-in", run.stderr) if _ == 0 else None
+
+    def test_when_a_renewal_is_likely(self):
+        root = self.make()
+        file = root / "login" / "auth.json"
+
+        def ago(days):
+            return (datetime.now(timezone.utc) - timedelta(days=days)).isoformat()
+
+        for text, want in ((json.dumps({"last_refresh": ago(1)}), ""), (json.dumps({"last_refresh": ago(-1)}), ""),
+                           (json.dumps({"tokens": "MADE-UP", "last_refresh": ago(7.1)}), "likely"),
+                           ('{"last_refresh": "2020-01-01T00:00:00.123456789Z"}', "likely"),
+                           ('{"key": "MADE-UP"}', "does not know"), ('{"last_refresh": 5}', "does not know"),
+                           ('{"last_refresh": "2020-13-41T00:00:00Z"}', "does not know"), ("MADE-UP", "does not know"),
+                           ('{"a": NaN, "last_refresh": "2020-01-01T00:00:00Z"}', "does not know"),
+                           ('{"a": ' + "9" * 5000 + ', "last_refresh": "2020-01-01T00:00:00Z"}', "likely"),
+                           ('{"last_refresh": "2020-01-01T00:00:00Z", "Last_Refresh": 1}', "likely"),
+                           ('["MADE-UP"]', "does not know")):
+            with self.subTest(text):
+                file.write_text(text)
+                got = util.renewal_due(file)
+                self.assertTrue(want in got if want else got == "", got)
+                self.assertNotIn("MADE-UP", got)
+                self.assertNotIn("2020", got)
+        file.unlink()
+        self.assertEqual(util.renewal_due(file), "")
+
+    def test_a_renewed_copy_is_told_once_until_the_person_signs_in_again(self):
+        root = self.make()
+        spec = specmod.load(root / "trial.toml")
+        auth, file, copied = specmod.auth_for(spec, spec["cells"][0]), root / "login" / "auth.json", root / "ws" / "auth.json"
+
+        def day(path, n):
+            path.write_text(json.dumps({"last_refresh": f"2026-01-0{n}T00:00:00Z"}))
+        with mock.patch.dict(util._RENEWALS, clear=True):
+            day(file, 1), day(copied, 1)
+            self.assertEqual(util.note_renewal(auth, root / "ws"), "")
+            day(copied, 2)
+            told = util.note_renewal(auth, root / "ws")
+            self.assertIn(f"run `CODEX_HOME='{root}/login' codex login`", told)
+            self.assertEqual(util.note_renewal(auth, root / "ws"), "", "told twice")
+            self.assertEqual(util.renewal_notes(), [told])
+            day(file, 3)   # codex login
+            self.assertEqual(util.renewal_notes(), [])
+            self.assertEqual(util.note_renewal(auth, root / "ws"), "")
+            day(copied, 4)
+            self.assertNotEqual(util.note_renewal(auth, root / "ws"), "", "a second renewal was not told")
+        self.assertEqual(json.loads(file.read_text())["last_refresh"], "2026-01-03T00:00:00Z")
+
+    def test_the_folder_of_the_codex_account(self):
+        with mock.patch.dict(os.environ, {"HOME": "/h", "WORK": "/w"}):
+            for values, want in (((None, None), ""), (("", None), ""), (("~/x", "/y"), "/h/x"), ((None, None, "/y/"), "/y"),
+                                 (("${WORK}/a",), "/w/a"), ((None, "", "/y"), "/h/.codex"), ((None, "${NOT_SET_HERE}"), "/h/.codex"),
+                                 (("x",), os.path.abspath("x"))):
+                self.assertEqual(util.codex_home(*values), want)
+            for value in ("~other/x", "${NOT_SET_HERE}"):
+                with self.assertRaisesRegex(ValueError, "names no folder"):
+                    util.codex_home(value)
 
     def test_whatever_a_reporter_puts_in_place_of_its_folder(self):
         """Three calls in a row. Neither the person's sign-in nor another file of the person's is removed or

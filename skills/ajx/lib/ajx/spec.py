@@ -10,7 +10,7 @@ import tomllib
 from pathlib import Path
 
 from . import plugins
-from .util import read_json, sha256_bytes, sha256_file
+from .util import codex_home, read_json, sha256_bytes, sha256_file
 
 CONFIGS = ("clean", "user")
 SHELL_STARTUP = ("inherit", "skip")
@@ -419,6 +419,13 @@ def auth_for(spec, cell, override=None):
         cls, conf = plugins.get("auth", ref), {}
     _need("*" in cls.harnesses or cell["harness"] in cls.harnesses or cell["harness"] in (spec.get("adapters") or {}),
           f"cell {cell['id']}: auth type {cls.plugin_name!r} is for {cls.harnesses}, not {cell['harness']}")
+    if cls.plugin_name == "codex-chatgpt":   # worker, reporter and doctor: one account
+        try:
+            home = codex_home(conf.get("codex_home"), *((holder.get("env") or {}).get("CODEX_HOME") for holder in (conf, cell, spec)))
+        except ValueError as exc:
+            raise SpecError(f"cell {cell['id']}: {exc}") from None
+        if home:
+            conf = {**conf, "codex_home": home}
     auth = cls(conf)
     auth.profile = ref
     auth.harness = cell["harness"]

@@ -259,6 +259,8 @@ func (r *Run) Go(ctx context.Context, stages []string, keepWorkspace bool) (stat
 		var refused *StageRefusalError
 		if !((ended || errors.As(err, &refused)) && len(stages) > 0 && !util.Contains(stages, "archive") && r.done("prepare") && !isTerminal(r.Status("narrate"))) {
 			r.leaveNoSignIn()
+		} else {
+			r.noteRenewal(util.S(r.paths()["config_dir"]))
 		}
 		r.signInGone()
 	}()

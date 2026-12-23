@@ -48,11 +48,22 @@ func NoteOriginal(file string) {
 
 // NoteOriginals notes every sign-in that a trial can copy.
 func NoteOriginals(sp M) {
-	NoteOriginal(filepath.Join(Home(), ".codex", "auth.json"))
-	for _, conf := range MapOr(sp["auth"]) {
-		if home := S(MapOr(conf)["codex_home"]); home != "" {
-			NoteOriginal(filepath.Join(home, "auth.json"))
+	homes := []string{filepath.Join(Home(), ".codex"), OwnCodexHome()}
+	named := func(codexHome, env any) {
+		if home, err := CodexHome(codexHome, env); err == nil && home != "" {
+			homes = append(homes, home)
 		}
+	}
+	named(nil, Get(sp, "env", "CODEX_HOME"))
+	for _, conf := range MapOr(sp["auth"]) {
+		named(MapOr(conf)["codex_home"], nil)
+		named(nil, Get(MapOr(conf), "env", "CODEX_HOME"))
+	}
+	for _, cell := range Maps(sp["cells"]) {
+		named(nil, Get(cell, "env", "CODEX_HOME"))
+	}
+	for _, home := range homes {
+		NoteOriginal(filepath.Join(home, "auth.json"))
 	}
 }
 
@@ -122,5 +133,8 @@ func CopySignIn(src, dst string) error {
 	if err != nil {
 		return err
 	}
+	renewals.mu.Lock()
+	renewals.made[dst] = src
+	renewals.mu.Unlock()
 	return os.Chtimes(dst, info.ModTime(), info.ModTime())
 }

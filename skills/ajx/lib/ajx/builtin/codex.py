@@ -15,9 +15,16 @@ from ..base import auth_args, Auth, Harness, empty_telemetry, finish_tool, strea
 from ..agent_configuration import (configuration, ensure_reporter_context, launch_args, launch_binary,
                                    launch_context, launch_env)
 from ..plugins import register
-from ..util import copy_sign_in, note_original, original_folder, originals_last_name
+from ..util import copy_sign_in, note_original, original_folder, originals_last_name, own_codex_home
 
 _TOOL_ITEMS = ("command_execution", "file_change", "mcp_tool_call", "web_search", "todo_list")
+
+
+def codex_account(ctx):
+    """Lead a worker with the person's own settings to the account that the trial names."""
+    auth = ctx.get("auth")
+    named = isinstance(auth, CodexChatGPT) and auth.conf.get("codex_home")
+    return {"CODEX_HOME": named} if named else {}
 
 
 @register("harness", "codex")
@@ -36,7 +43,9 @@ class Codex(Harness):
     def clean_env(self, ctx):
         if configuration(ctx):
             return launch_env(ctx, self)
-        return {"CODEX_HOME": ctx["config_dir"]} if self._isolated(ctx) else {}
+        if self._isolated(ctx):
+            return {"CODEX_HOME": ctx["config_dir"]}
+        return codex_account(ctx)
 
     def _common(self, ctx):
         cell, args = ctx["cell"], []
@@ -145,14 +154,16 @@ class Codex(Harness):
 @register("auth", "codex-chatgpt")
 class CodexChatGPT(Auth):
     harnesses = ("codex",)
-    description = "ChatGPT sign-in (auth.json in ~/.codex); copied into an isolated CODEX_HOME for clean runs"
+    description = "ChatGPT sign-in (auth.json in codex_home, else in $CODEX_HOME or ~/.codex); copied into an isolated CODEX_HOME for clean runs"
     model_env = ("CODEX_HOME",)
 
-    def _own(self):
-        return Path(self.conf.get("codex_home") or Path.home() / ".codex") / "auth.json"
+    def sign_in_source(self):
+        """The person's own file, which prepare() copies. spec.auth_for put the folder that the trial names into
+        codex_home, as a whole path."""
+        return Path(self.conf.get("codex_home") or own_codex_home()) / "auth.json"
 
     def prepare(self, ctx):
-        src = self._own()
+        src = self.sign_in_source()
         if src.exists() and ctx.get("config_dir"):
             note_original(src)
             Path(ctx["config_dir"]).mkdir(parents=True, exist_ok=True)
@@ -166,14 +177,14 @@ class CodexChatGPT(Auth):
 
     def cleanup(self, ctx):
         """Whatever the agent put in place of ajx's folder or file: never the person's own sign-in."""
-        note_original(self._own())
+        note_original(self.sign_in_source())
         copied = Path(ctx.get("config_dir") or "") / "auth.json"
         if ctx.get("config_dir") and copied.exists() and not original_folder(copied.parent.stat()) \
                 and not originals_last_name(copied.lstat()):
             copied.unlink()
 
     def problems(self):
-        src = Path(self.conf.get("codex_home") or Path.home() / ".codex") / "auth.json"
+        src = self.sign_in_source()
         return [] if src.exists() else [f"no codex login found at {src} (run `codex login`)"]
 
 

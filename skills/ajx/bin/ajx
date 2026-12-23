@@ -464,6 +464,8 @@ def cmd_doctor(args):
             print(f"    WARNING {warning}")
         with _doctor_scratch(spec) as tmp:
             ok &= _doctor_cells(spec, Path(tmp), skipped if offline else None, unchecked)
+        if not offline:
+            _doctor_codex_sign_ins(spec, unchecked)
         for cmd in spec["verify"]:
             print(f"verify  {cmd['type']:10s} {cmd['name']}")
         print(f"workspace_root={spec['trial']['workspace_root']} output_dir={spec['trial']['output_dir']}")
@@ -495,6 +497,23 @@ def cmd_doctor(args):
     print("READY: the checked prerequisites passed. Run only within the authorized scope." if ok else
           "NOT READY: fix the FAILED/PROBLEMS or missing harnesses above before `ajx run`.")
     return 0 if ok else 1
+
+
+def _doctor_codex_sign_ins(spec, unchecked):
+    """Name, once for each, the Codex sign-in files that the trial uses, and say when Codex is likely to renew one
+    in a copy."""
+    users, copied = {}, {}
+    for cell in [{**spec["reporter"], "id": "reporter", "config": "clean"}, *spec["cells"]]:
+        source = getattr(specmod.auth_for(spec, cell), "sign_in_source", None)
+        if source:
+            users.setdefault(str(source()), []).append(cell["id"])
+            if cell.get("config") == "clean" or specmod.environment_for(spec, cell):
+                copied.setdefault(str(source()), []).append(cell["id"])
+    for file, scopes in users.items():
+        print(f"Codex sign-in of {', '.join(scopes)}: {file}")
+        due = util.renewal_due(file) if file in copied else ""
+        if due:
+            _uncheck(unchecked, ", ".join(copied[file]), "whether the Codex sign-in stays as it is", due)
 
 
 def _doctor_scratch(spec):

@@ -95,10 +95,12 @@ func cmdInit(ns *Namespace) (int, error) {
 	} else if err := ns.RequireDeferred(nil); err != nil {
 		return 2, err
 	}
-	if err := wizard.Resolve(&o); err != nil {
-		return 2, err
+	if !o.KeepTrial {
+		if err := wizard.Resolve(&o); err != nil {
+			return 2, err
+		}
 	}
-	if asked {
+	if asked && !o.KeepTrial {
 		ok, err := wizard.Confirm(o, wizardIO)
 		if err != nil {
 			return 1, err
@@ -107,8 +109,17 @@ func cmdInit(ns *Namespace) (int, error) {
 			fmt.Fprintln(Stderr, wizard.ErrAborted.Error())
 			return 1, nil
 		}
+		if names := wizard.Appeared(o); len(names) > 0 {
+			fmt.Fprintf(Stderr, "%s appeared in %s while you answered; nothing was written. Run ajx init again.\n", strings.Join(names, " and "), o.Dir)
+			return 1, nil
+		}
 	}
-	r, err := wizard.Write(o)
+	write := wizard.Write
+	if o.KeepTrial {
+		write = func(o wizard.Options) (*wizard.Result, error) { return wizard.Keep(o.Dir) }
+		o.Checks = nil // of flags that are not used
+	}
+	r, err := write(o)
 	if err != nil {
 		return 1, err
 	}
@@ -186,11 +197,11 @@ func cmdInit(ns *Namespace) (int, error) {
 	for _, path := range []string{r.TrialFile, r.PromptFile} {
 		if util.Contains(r.Kept, path) {
 			outf("exists, not overwritten: %s\n", path)
-		} else {
+		} else if util.Contains(r.Written, path) {
 			outf("wrote %s\n", path)
 		}
 	}
-	if ns.Has("task_file") {
+	if ns.Has("task_file") && !o.KeepTrial && !o.KeepPrompt {
 		outf("task-prompt.md sha256: %s\n", r.PromptSHA256)
 	}
 	// In a kept trial a worker from a Python plugin may write the reports itself; this CLI cannot tell.
@@ -208,7 +219,9 @@ func cmdInit(ns *Namespace) (int, error) {
 	if !asked {
 		return 0, nil
 	}
-	if !wizardIO.Accessible && os.Getenv("ACCESSIBLE") == "" {
+	if o.KeepTrial {
+		outf("\nNothing was written. The trial in %s:\n%s\n", r.Dir, wizard.Describe(r.Dir))
+	} else if !wizardIO.Accessible && os.Getenv("ACCESSIBLE") == "" {
 		// The full-screen form clears its Review step; keep the plan on screen.
 		fmt.Fprintln(Stdout)
 		fmt.Fprintln(Stdout, wizard.Summary(o, ColorEnabled(os.Stdout)))
