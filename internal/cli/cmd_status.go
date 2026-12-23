@@ -504,6 +504,14 @@ func runsElsewhere(out string, live util.M) string {
 		util.Str(live["pid"]), runner.BesideWhy(out, util.M{"output": at}))
 }
 
+// namer completes the commands in a line; a trial file that was given names out itself.
+func namer(out string, sp util.M) func(string) string {
+	if sp != nil {
+		return func(text string) string { return text }
+	}
+	return func(text string) string { return spec.NameOutputOf(out, text) }
+}
+
 // noRunsYet explains an empty table and, for a trial file, names the next commands.
 func noRunsYet(path, out string, sp util.M) string {
 	if live := statusRunner(out, sp); live["state"] == "running" {
@@ -549,7 +557,7 @@ func status(path string, tail int, _ bool) (int, error) {
 	}
 	var rows []runRow
 	var cleanup []string
-	name := func(text string) string { return spec.NameOutputOf(out, text) } // sp names its own folder
+	name := namer(out, sp)
 	since := inputsSince(out, sp)
 	for _, d := range dirs {
 		row, c, err := readRun(d)
@@ -640,7 +648,7 @@ func statusDoc(path string, tail *int) (int, util.M, error) {
 	var runs []any
 	var cleanup []any
 	var rows []runRow
-	name := func(text string) string { return spec.NameOutputOf(out, text) }
+	name := namer(out, sp)
 	since := inputsSince(out, sp)
 	for _, d := range dirs {
 		row, c, err := readRun(d)

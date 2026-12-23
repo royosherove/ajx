@@ -1421,7 +1421,7 @@ def cmd_status(args):
                     (f"{plain}` checks, ends it and finishes the report; {plain} --stages teardown` only checks and ends it",
                      f"The trial changed since, so it gets no verdict: {plain} --stages teardown` ends it")):
                 text = text.replace(line, now_true)
-        return specmod.name_output_of(out, text)
+        return text if spec else specmod.name_output_of(out, text)   # a trial file that was given names out itself
 
     def read(d):
         st = _run_state(d)

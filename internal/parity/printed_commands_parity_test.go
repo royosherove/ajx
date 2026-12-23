@@ -152,6 +152,8 @@ func TestParityOwedCleanupWithOtherValues(t *testing.T) {
 		{"an older ajx", `"one"`, `"two"`, "", "an older ajx did not record its [env] and [auth] values"},
 		{"an older ajx again", `"one"`, `"two"`, "", "an older ajx ran since without a record"},
 		{"an older ajx gone", `NAME = "one", PIN = "hunter-one"`, "", "", "an older ajx did not record its [env] and [auth] values"},
+		{"cache", "[trial]\n", "[trial]\ncache = \"shared\"\n", "", "trial.cache changed since"},
+		{"sign-in kind", "auth = \"gw\"\n", "auth = \"inherit\"\n", "", "of a changed since"},
 		{"no key", "[trial]\n", "[trial]\n# note\n", "", "the key to compare its [env] and [auth] values with is gone"},
 		{"setup failed", `"one"`, `"two"`, "[[setup]]\nrun = \"false\"\n", "the [env] values of a changed since"},
 	} {

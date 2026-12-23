@@ -418,7 +418,27 @@ def command_values(spec, cell):
     now = _settings_record(spec, False)[0]
     return {"trial_sha256": spec["sha256"], "key": now["key"],
             "values": {name: tag for name, tag in _dict(now["cells"].get(cell["id"])).items()
-                       if name in ("env", "auth") or name.startswith("auth ")}}
+                       if name in ("env", "auth") or name.startswith("auth ")},
+            "chosen": _chosen_values(spec, cell)}
+
+
+def _chosen_values(spec, cell):
+    """The settings that make ajx set variables of its own, over those of the trial: the cache folders, ZDOTDIR, and
+    those of a sign-in."""
+    ref, table = _sign_in(spec, cell)
+    return {"cache": spec["trial"].get("cache"), "sign_in": table.get("type") or ref,
+            **({} if specmod.environment_for(spec, cell) else {"shell_startup": cell.get("shell_startup")})}
+
+
+def _recorded_choice(run_dir):
+    """What an older ajx recorded of them for the attempt in run_dir."""
+    try:
+        record = _dict(read_json(Path(run_dir) / "environment.json", {}))
+    except (OSError, ValueError):
+        return {}
+    cache = str(record.get("cache_state") or "").partition(" ")[0]
+    return {"cache": cache and ("isolated" if cache == "isolated" else "shared"), "sign_in": _dict(record.get("auth")).get("type"),
+            "shell_startup": _dict(_dict(record.get("env_checks")).get("shell_startup")).get("requested_mode")}
 
 
 # What matrix-plan.json keeps of the trial file that attempts of an older ajx were made with: its own trial_sha256 is
@@ -438,8 +458,10 @@ def _gives_values(run_dir):
     except (OSError, ValueError):
         record = {}
     names = record.get("worker_env_names")
-    # Only what ajx set itself, over any value of the trial; and a switch, which names no resource.
-    own = {"AJX_RUN_TOKEN", "AJX_TRIAL_DIR", "CLAUDE_CODE_USE_BEDROCK"}
+    # Only what ajx set itself, over any value of the trial.
+    own = {"AJX_RUN_TOKEN", "AJX_TRIAL_DIR"}
+    if _dict(record.get("auth")).get("type") == "claude-bedrock":
+        own.add("CLAUDE_CODE_USE_BEDROCK")
     if str(record.get("cache_state") or "").startswith("isolated"):
         own.update(CACHE_VARS)
     if _dict(_dict(record.get("env_checks")).get("shell_startup")).get("requested_mode") == "skip":
@@ -451,13 +473,15 @@ def _older_plan_lies(spec, plan, run_dir):
     """The plan was written after the attempt was made, so its hash can be of another trial file, unless that file is
     older than the attempt."""
     try:
-        made = read_json(Path(run_dir) / "state.json", {})["stages"]["prepare"]["at"]
+        # of the folder's first attempt: a later one can have waited with values that were read before
+        made = min((state["stages"]["prepare"]["at"] for _, _, state in _attempts(Path(run_dir).parent.parent, every=True)
+                    if (_dict(state.get("stages")).get("prepare") or {}).get("at")), key=parse_ts)
         if seconds_between(made, plan.get(OLDER_PLAN) or plan.get("planned_at")) <= 0:
             return False
     except (OSError, ValueError, TypeError, KeyError, AttributeError):
         return False
     try:
-        return os.stat(spec["path"]).st_mtime > parse_ts(made).timestamp()
+        return _changed_at(os.stat(spec["path"])) > parse_ts(made).timestamp()
     except OSError:
         return True
 
@@ -466,10 +490,13 @@ def values_change(spec, cell, kept, run_dir):
     """Why the variables that a command of the trial gets today may not be those that the attempt with these
     command_values ran with; "" when they are the same. An older ajx kept none (None): then the records of the output
     folder and of the attempt in run_dir say it. What the shell itself sets is on no record. The native CLI's ValuesChange is the same."""
-    file = Path(spec["path"]).name
-    if not isinstance(kept, dict):
+    file, lies = Path(spec["path"]).name, False
+    if isinstance(kept, dict):
+        chosen = _dict(kept.get("chosen"))
+    else:
+        chosen = _recorded_choice(run_dir)
         out = Path(spec["trial"]["output_dir"])
-        saved = _dict(_read(out).get("settings"))
+        saved = _dict(_read(out / INPUTS_FILE).get("settings"))
         kept = {**saved, "values": _dict(saved.get("cells")).get(cell["id"])}
         try:
             plan = _dict(read_json(out / "matrix-plan.json", {}))
@@ -477,16 +504,18 @@ def values_change(spec, cell, kept, run_dir):
             plan = {}
         if plan.get(OLDER_TRIAL) or kept["values"] is None:
             kept = {"trial_sha256": plan.get(OLDER_TRIAL) or plan.get("trial_sha256")}
-            if _older_plan_lies(spec, plan, run_dir):
-                today = command_values(spec, cell)["values"]
-                gives = _gives_values(run_dir) or today.get("env") is not None or len(today) > 2
-                return f"{CANNOT_TELL}{file} {OLDER_RAN}" if gives else ""
-    if kept.get("trial_sha256") in (None, spec["sha256"]):   # nothing says that the file changed
+            lies = _older_plan_lies(spec, plan, run_dir)
+    if kept.get("trial_sha256") is None or kept["trial_sha256"] == spec["sha256"] and not lies:   # nothing says that the file changed
         return ""
     now, before = command_values(spec, cell), _dict(kept.get("values"))
+    for name, what in (("cache", "trial.cache"), ("shell_startup", f"the shell_startup of {cell['id']}"), ("sign_in", f"the sign-in of {cell['id']}")):
+        if chosen.get(name) and now["chosen"].get(name) and chosen[name] != now["chosen"][name]:
+            return f"{what} changed since"
     if not before:
         today = now["values"]
         if _gives_values(run_dir) or today.get("env") is not None or len(today) > 2:   # more than "env" and "auth"
+            if lies:
+                return f"{CANNOT_TELL}{file} {OLDER_RAN}"
             return f"{CANNOT_TELL}{file} changed since, and an older ajx did not record its [env] and [auth] values"
         return ""
     old = command_values(spec["_older"], cell)["values"] if spec.get("_older") else {}

@@ -623,7 +623,36 @@ func CommandValues(sp, cell M) M {
 			values[name] = tag
 		}
 	}
-	return M{"trial_sha256": sp["sha256"], "key": now["key"], "values": values}
+	return M{"trial_sha256": sp["sha256"], "key": now["key"], "values": values, "chosen": chosenValues(sp, cell)}
+}
+
+// chosenValues are the settings that make ajx set variables of its own, over
+// those of the trial: the cache folders, ZDOTDIR, and those of a sign-in.
+func chosenValues(sp, cell M) M {
+	ref, table := signIn(sp, cell)
+	chosen := M{"cache": util.Get(sp, "trial", "cache"), "sign_in": util.OrStr(util.S(table["type"]), ref)}
+	if EnvironmentFor(sp, cell) == nil {
+		chosen["shell_startup"] = cell["shell_startup"]
+	}
+	return chosen
+}
+
+// recordedChoice is what an older ajx recorded of them for the attempt in runDir.
+func recordedChoice(runDir string) M {
+	record := util.ReadMap(filepath.Join(runDir, "environment.json"))
+	cache, _, _ := strings.Cut(util.S(record["cache_state"]), " ")
+	if cache != "" && cache != "isolated" {
+		cache = "shared"
+	}
+	return M{"cache": nilIfEmpty(cache), "sign_in": util.Get(record, "auth", "type"),
+		"shell_startup": util.Get(record, "env_checks", "shell_startup", "requested_mode")}
+}
+
+func nilIfEmpty(s string) any {
+	if s == "" {
+		return nil
+	}
+	return s
 }
 
 // OlderTrial is what matrix-plan.json keeps of the trial file that attempts of
@@ -641,14 +670,20 @@ func CanPutBack(why string) bool { return !strings.HasSuffix(why, olderRan) }
 // olderPlanLies: the plan was written after the attempt was made, so its hash
 // can be of another trial file, unless that file is older than the attempt.
 func olderPlanLies(sp, plan M, runDir string) bool {
-	made := util.S(util.Get(util.ReadMap(filepath.Join(runDir, "state.json")), "stages", "prepare", "at"))
+	made := "" // of the folder's first attempt: a later one can have waited with values that were read before
+	for _, state := range util.GlobIn(filepath.Dir(runDir), "*/state.json") {
+		at := util.S(util.Get(util.ReadMap(state), "stages", "prepare", "at"))
+		if first := util.SecondsBetween(made, at); made == "" || first != nil && *first < 0 {
+			made = util.OrStr(at, made)
+		}
+	}
 	late := util.SecondsBetween(made, util.S(util.Or(plan[OlderPlan], plan["planned_at"])))
 	if late == nil || *late <= 0 {
 		return false
 	}
 	at, err := util.ParseTS(made)
 	file, statErr := os.Stat(util.S(sp["path"]))
-	return err != nil || statErr != nil || file.ModTime().After(at)
+	return err != nil || statErr != nil || changedAt(file).After(at)
 }
 
 const cannotTell = "ajx cannot tell whether its commands would get the same values: "
@@ -661,8 +696,11 @@ func CannotTell(why string) bool { return strings.HasPrefix(why, cannotTell) }
 func givesValues(runDir string) bool {
 	record := util.ReadMap(filepath.Join(runDir, "environment.json"))
 	names, known := record["worker_env_names"]
-	// Only what ajx set itself, over any value of the trial; and a switch, which names no resource.
-	own := []string{"AJX_RUN_TOKEN", "AJX_TRIAL_DIR", "CLAUDE_CODE_USE_BEDROCK"}
+	// Only what ajx set itself, over any value of the trial.
+	own := []string{"AJX_RUN_TOKEN", "AJX_TRIAL_DIR"}
+	if util.Get(record, "auth", "type") == "claude-bedrock" {
+		own = append(own, "CLAUDE_CODE_USE_BEDROCK")
+	}
 	if strings.HasPrefix(util.S(record["cache_state"]), "isolated") {
 		own = append(own, CacheVars...)
 	}
@@ -681,30 +719,35 @@ func givesValues(runDir string) bool {
 // is on no record.
 func ValuesChange(sp, cell, kept M, runDir string) string {
 	id, file := util.Str(cell["id"]), filepath.Base(util.S(sp["path"]))
+	lies, chosen := false, util.MapOr(kept["chosen"])
 	if kept == nil {
+		chosen = recordedChoice(runDir)
 		out := util.S(util.Get(sp, "trial", "output_dir"))
 		saved, plan := util.MapOr(readInputs(out)["settings"]), util.ReadMap(filepath.Join(out, "matrix-plan.json"))
 		kept = M{"trial_sha256": saved["trial_sha256"], "key": saved["key"], "values": util.MapOr(saved["cells"])[id]}
 		if first := plan[OlderTrial]; first != nil || kept["values"] == nil {
 			kept = M{"trial_sha256": util.Or(first, plan["trial_sha256"])}
-			if olderPlanLies(sp, plan, runDir) {
-				if today := util.MapOr(CommandValues(sp, cell)["values"]); givesValues(runDir) || today["env"] != nil || len(today) > 2 {
-					return cannotTell + file + " " + olderRan
-				}
-				return ""
-			}
+			lies = olderPlanLies(sp, plan, runDir)
 		}
 	}
-	if kept["trial_sha256"] == nil || kept["trial_sha256"] == sp["sha256"] { // nothing says that the file changed
+	if kept["trial_sha256"] == nil || kept["trial_sha256"] == sp["sha256"] && !lies { // nothing says that the file changed
 		return ""
 	}
 	now, older := CommandValues(sp, cell), M{}
+	for _, name := range []string{"cache", "shell_startup", "sign_in"} {
+		if was, is := chosen[name], util.MapOr(now["chosen"])[name]; was != nil && is != nil && was != is {
+			return map[string]string{"cache": "trial.cache", "shell_startup": "the shell_startup of " + id, "sign_in": "the sign-in of " + id}[name] + " changed since"
+		}
+	}
 	if o := Older(sp); o != nil {
 		older = util.MapOr(CommandValues(o, cell)["values"])
 	}
 	before, today := util.MapOr(kept["values"]), util.MapOr(now["values"])
 	if len(before) == 0 {
 		if givesValues(runDir) || today["env"] != nil || len(today) > 2 { // more than "env" and "auth"
+			if lies {
+				return cannotTell + file + " " + olderRan
+			}
 			return cannotTell + file + " changed since, and an older ajx did not record its [env] and [auth] values"
 		}
 		return ""
