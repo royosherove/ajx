@@ -149,6 +149,8 @@ class DockerRunnerImageTest(StandInDockerCase):
         self.assertIn("docker does not name it now: Cannot connect to the Docker daemon", said[0])
         other = run.parent / "c-r2"   # the setup of each attempt built its own image under the name
         shutil.copytree(run, other)
+        state = json.loads((other / "state.json").read_text())
+        (other / "state.json").write_text(json.dumps({**state, "place": "here"}))   # it stands for one made here
         (other / "runner.image.json").write_text('{"image": "img:1", "id": "sha256:two"}')
         (self.docker / "image").write_text("sha256:two\n")
         (self.docker / "image-fails").unlink()
