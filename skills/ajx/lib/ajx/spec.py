@@ -599,8 +599,10 @@ def auth_for(spec, cell, override=None):
     from .builtin.codex import Codex, OpenAIApi
     if isinstance(auth, OpenAIApi):
         auth.codex = isinstance(harness, Codex)
+        auth.own_folder = cell.get("config") == "user" and not cell.get("agent_configuration")
         auth.trial = (cell.get("env") or {}, spec.get("env") or {})
-        auth.unsure = _lost_address(spec, cell, auth)
+        auth.keeps_back = lambda: _keeps_back(spec, cell)
+        auth.unsure = lambda: _lost_address(spec, cell, auth)
     if cell.get("environment") or cell.get("agent_configuration"):
         environment = environment_for(spec, cell)
         # Resolve again at preparation, without caching secrets or binding host reporters
@@ -622,8 +624,16 @@ def _names_address(part):
         return (_names_address(_TAKES_ADDRESS.sub(" ", " ".join(item for item in part if isinstance(item, str))))
                 or any(_names_address(item) for item in part if not isinstance(item, str)))
     return isinstance(part, str) and ("--env-file" in part or any(
-        name.upper() == "OPENAI_BASE_URL" or name.lower().endswith("base_url") and name != name.upper()
+        name.upper() == "OPENAI_BASE_URL" or name == "base_url"
         for name in _ADDRESS_NAME.findall(part)))
+
+
+def _keeps_back(spec, cell):
+    """The program in the worker's runner.prefix that takes away what Codex needs beside an address, or may do so; "" for none.
+    The reporter has no prefix."""
+    from .builtin.generic import WrapperRunner
+    runner = runner_for(spec, cell) if any(one["id"] == cell["id"] for one in spec["cells"]) else None
+    return runner.prefix().keeps_back(("CODEX_API_KEY", "OPENAI_API_KEY", "CODEX_HOME")) if isinstance(runner, WrapperRunner) else ""
 
 
 def _lost_address(spec, cell, auth):
@@ -657,11 +667,31 @@ def runner_for(spec, cell):
     return plugins.get("runner", conf.get("type", "local"))(conf)
 
 
+def _openai_problems(spec, cell, ask, stages=None):
+    """What ask says of the auth type openai-api, of the worker's profile and of the reporter's, for the stages that use it."""
+    from .builtin.codex import OpenAIApi
+    out = []
+    for who, stage, item in (("", "execute", cell), ("reporter: ", "extract", {**(spec.get("reporter") or {}), "id": "reporter"})):
+        if stages and stage not in stages:
+            continue
+        try:
+            auth = auth_for(spec, item)
+            why = ask(auth) if isinstance(auth, OpenAIApi) else ""
+        except Exception:  # noqa: BLE001 - a wrong setting or a plugin's own error: whoever needs the profile says it
+            why = ""
+        out += [who + why] if why else []
+    return out
+
+
+def missing_keys(spec, cell, stages=None):
+    """What a start lacks and `ajx validate` does not ask for: the key of the auth type openai-api."""
+    return _openai_problems(spec, cell, lambda auth: auth.missing_key({}, auth.unset()), stages)
+
+
 def setting_problems(spec, cell):
     """What a cell asks for and ajx would drop, so the worker would run somewhere else, or with other limits, than the
     trial file says. A trial with one loads (its recorded results stay readable), but `ajx validate`, `ajx doctor`
     and every start refuse it. The Go CLI's SettingProblems says the same."""
-    from .builtin.codex import OpenAIApi
     from .builtin.generic import docker_problems
     def right(table, want):
         return "a [runner] table, or runner in the cell" if (table, want) == ("[trial]", "runner") else want
@@ -670,14 +700,7 @@ def setting_problems(spec, cell):
            for table, items in (("cell", cell), ("[trial]", spec.get("trial") or {})) for key in sorted(items)
            for want in ("environment", "agent_configuration", "runner") if _misspelt(key, want) or (table, key, want) == ("[trial]", "runner", "runner")]
     out += spec.get("_misspelt_tables") or []
-    for who, item in (("", cell), ("reporter: ", {**(spec.get("reporter") or {}), "id": "reporter"})):
-        try:
-            auth = auth_for(spec, item)
-            why = auth.refusal() if isinstance(auth, OpenAIApi) else ""
-        except (SpecError, KeyError):   # whoever needs it says so
-            why = ""
-        out += [who + why] if why else []
-    out.sort()
+    out = sorted(out + _openai_problems(spec, cell, lambda auth: auth.refusal()))
     if environment_for(spec, cell):
         return out
     conf = cell.get("runner") or spec.get("runner") or {}

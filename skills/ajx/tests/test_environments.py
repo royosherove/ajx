@@ -1181,7 +1181,7 @@ class ContainerEnvironmentTest(TempTest):
 
         # A rerun right after the stop: Docker makes the container while it looks.
         ctx["state"]["environment_cleanup"] = {"confirmed": False, "unanswered_at": time.time()}
-        with mock.patch.object(envmod.time, "sleep", lambda seconds: engine.call(creates[0])):
+        with _guard.own_sleep(lambda seconds: engine.call(creates[0])):
             self.assertEqual(FakeRunner(profile(self.base), engine).release(ctx)["status"], "released")
         self.assertEqual(engine.containers, {})
         self.addCleanup(util.clear_stop)
@@ -1218,7 +1218,7 @@ class ContainerEnvironmentTest(TempTest):
     def _looked(self, ctx, engine):
         clock = [time.time()]
         begin = clock[0]
-        with mock.patch.object(envmod.time, "sleep", lambda seconds: clock.__setitem__(0, clock[0] + seconds)), \
+        with _guard.own_sleep(lambda seconds: clock.__setitem__(0, clock[0] + seconds)), \
                 mock.patch.object(envmod.time, "time", lambda: clock[0]):
             FakeRunner(profile(self.base), engine).release(ctx)
         return clock[0] - begin

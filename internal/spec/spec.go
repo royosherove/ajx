@@ -1268,6 +1268,12 @@ func AuthFor(spec, cell M, override string) (plugin.Auth, error) {
 	b.Harness = harnessName
 	if a, ok := auth.(*builtin.OpenAIAPI); ok {
 		_, a.Codex = h.(*builtin.Codex)
+		if slices.ContainsFunc(util.List(spec["cells"]), func(c any) bool { return util.Str(util.MapOr(c)["id"]) == util.Str(cell["id"]) }) { // the reporter has no prefix
+			if prefix, err := wrapperPrefix(spec, cell); err == nil && prefix != nil {
+				a.KeepsBack = prefix.KeepsBack("CODEX_API_KEY", "OPENAI_API_KEY", "CODEX_HOME")
+			}
+		}
+		a.OwnFolder = util.S(cell["config"]) == "user" && !util.Truthy(cell["agent_configuration"])
 		a.Trial = []map[string]string{util.StrMap(cell["env"]), util.StrMap(spec["env"])}
 		a.Unsure = lostAddress(spec, cell, a)
 	}
@@ -1305,7 +1311,7 @@ func namesAddress(v any) bool {
 		})
 	case string:
 		return strings.Contains(v, "--env-file") || slices.ContainsFunc(addressName.FindAllString(v, -1), func(name string) bool {
-			return strings.EqualFold(name, "OPENAI_BASE_URL") || strings.HasSuffix(strings.ToLower(name), "base_url") && name != strings.ToUpper(name)
+			return strings.EqualFold(name, "OPENAI_BASE_URL") || name == "base_url"
 		})
 	}
 	return false

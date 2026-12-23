@@ -51,6 +51,11 @@ def _at_least(version, words, since):
     return bool(found) and tuple(map(int, found.groups())) >= since
 
 
+def old_codex(version):
+    """A Codex that does not read CODEX_API_KEY yet."""
+    return bool(CODEX_VERSION.search(version)) and not _at_least(version, CODEX_VERSION, CODEX_KEY_SINCE)
+
+
 def _given(env, *names):
     return next(((GIVEN, f"{name} is set") for name in names if env.get(name)), None)
 
@@ -259,17 +264,18 @@ def _codex(query):
     if not saved and type(auth).prepare is not Auth.prepare:
         return OPEN, "The auth plugin copies a sign-in of its own, and only a run does that"
     openai, old_key = auth.name == "openai-api", False
-    if why := getattr(auth, "refusal", str)():
+    if why := getattr(auth, "refusal", str)() or getattr(auth, "missing_key", lambda *_: "")(env, auth.unset()):
         return OUT, why
     key = next((name for name in ("CODEX_API_KEY", "CODEX_ACCESS_TOKEN") if env.get(name)), "")
     if openai and (key or query.run is None and env.get("OPENAI_API_KEY")):
         key = "OPENAI_API_KEY"  # ajx gives it to Codex as CODEX_API_KEY
     if key:
         if query.run is not None and key != "CODEX_ACCESS_TOKEN":
-            said = query.ask(query.binary, "--version")["output"]
-            old_key = bool(CODEX_VERSION.search(said)) and not _at_least(said, CODEX_VERSION, CODEX_KEY_SINCE)
+            old_key = old_codex(query.ask(query.binary, "--version")["output"])
         if not old_key:
             return GIVEN, f"{key} is set"  # it wins over a saved sign-in
+    elif openai and query.run is not None:
+        return OUT, "Codex gets no CODEX_API_KEY, the name by which it reads the key: a command of your own has an address"
     if query.run is None:
         return OPEN, ""
     if saved and query.clean:  # ajx copies the file from there
@@ -280,8 +286,6 @@ def _codex(query):
     if not _at_least(version["output"], CODEX_VERSION, CODEX_STATUS_SINCE):
         return OPEN, "`codex login status` can say it, but this Codex is older than 0.30.0, where asking is safe: update it"
     state, text = _status(query, query.binary, "login", "status")
-    if openai and _at_least(version["output"], CODEX_VERSION, CODEX_KEY_SINCE):
-        return OUT, "Codex gets no CODEX_API_KEY, the name by which it reads the key: `unset` takes it away, or a command of your own has an address"
     if state == OUT:
         if old_key:
             text += ". This Codex is older than 0.44.0, the first that reads CODEX_API_KEY: update it"

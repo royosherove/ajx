@@ -415,8 +415,9 @@ class ReinspectionTest(unittest.TestCase):
             discarded.append((partial, removed, Path(destination).exists()))
             return removed
 
+        sleep = mock.Mock()
         with self.altered_fstat(self.source / "sub" / "nested.txt", "st_ctime_ns", {1}), \
-                mock.patch.object(envmod.time, "sleep") as sleep, \
+                _guard.own_sleep(sleep), \
                 mock.patch.object(envmod, "_discard_partial_copy", side_effect=discard):
             result = envmod._tree_manifest(self.source, "environment.mount.snapshot", destination=self.destination)
         self.assertEqual(result, clean)
@@ -428,8 +429,9 @@ class ReinspectionTest(unittest.TestCase):
             self.assertEqual((self.destination / name).read_bytes(), (self.source / name).read_bytes())
 
     def test_reproduced_change_fails_with_the_entry_attribute_and_reinspection_marker(self):
+        sleep = mock.Mock()
         with self.altered_fstat(self.source / "input.txt", "st_mtime_ns", {1, 2}), \
-                mock.patch.object(envmod.time, "sleep") as sleep:
+                _guard.own_sleep(sleep):
             with self.assertRaises(envmod._InspectionChanged) as raised:
                 envmod._tree_manifest(self.source, self.field, destination=self.destination)
         self.assertIsInstance(raised.exception, ValueError)
