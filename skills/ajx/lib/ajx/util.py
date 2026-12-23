@@ -258,8 +258,18 @@ def _stop_owned(record, stopped):
 
 
 def _run_owned(argv, cwd, out_path, err_path, timeout, env, stdin_data, grace, record, check):
+    cap = _capture(out_path, err_path, stdin_data, owned=True)
+    try:
+        return _run_captured(cap, argv, cwd, timeout, env, grace, record, check)
+    except BaseException as stopped:  # what the recording lacks is told also then
+        if len(cap.outputs) == 2:
+            stopped.output_lost = _output_lost(cap).get("output_lost")
+        raise
+
+
+def _run_captured(cap, argv, cwd, timeout, env, grace, record, check):
     started = now()
-    with _capture(out_path, err_path, stdin_data, owned=True) as cap:
+    with cap:
         try:
             try:
                 worker = worker_owner.OwnedWorker(record, argv, cwd, env, cap.stdin, cap.stdout, cap.stderr)
@@ -357,8 +367,9 @@ class _Recording:
     """The file for what a worker prints. What a full disk does not take waits in memory and is tried again. What is
     lost in the end is counted: a recording with a hole must never pass for a whole one."""
 
-    def __init__(self, path):
-        self.file = path.open("wb", buffering=0)
+    def __init__(self, path, room=None):
+        """`room`: the folder whose room (worker_owner.keep_room) must not go to what waits here."""
+        self.file, self.room = path.open("wb", buffering=0), room
         self.size = 0  # whole lines only once a write failed: half a record is cut off again
         self.waiting = bytearray()
         self.tried = None  # the last write that failed; None when none did since
@@ -374,6 +385,8 @@ class _Recording:
     def _flush(self):
         done = 0
         try:
+            if self.tried is not None and self.room:
+                worker_owner.keep_room(self.room, again=True)
             with memoryview(self.waiting) as data:
                 while done < len(data):
                     done += os.pwrite(self.file.fileno(), data[done:], self.size + done)
@@ -423,14 +436,14 @@ class _Output:
     under `recording`, so when finish() finds the pipe empty, all that was written is recorded. The Go CLI
     has the same (internal/util/capture.go)."""
 
-    def __init__(self, path, lines):
+    def __init__(self, path, lines, room=None):
         """`lines`: one {"at", "line"} record per line; else the bytes as they are."""
         self.lines, self.rest, self.over = lines, "", False  # rest: the start of a line that has no end yet
         self.left = math.inf  # after worker_ended(): how much more is recorded
         self.recording = threading.Lock()
         # The same text rules as a text-mode pipe: UTF-8 with replacement, any newline form.
         self.decoder = io.IncrementalNewlineDecoder(codecs.getincrementaldecoder("utf-8")("replace"), translate=True)
-        self.file = _Recording(path)
+        self.file = _Recording(path, room)
         try:
             self.fd, self.worker_end = os.pipe()
         except OSError:
@@ -517,9 +530,10 @@ class _capture:
 
     def __enter__(self):
         try:
-            self.outputs.append(_Output(self.out_path, lines=True))
+            room = self.out_path.parent if self.owned else None
+            self.outputs.append(_Output(self.out_path, lines=True, room=room))
             if self.owned:
-                self.outputs.append(_Output(self.err_path, lines=False))
+                self.outputs.append(_Output(self.err_path, lines=False, room=room))
             else:
                 self.err_file = self.err_path.open("wb")
             if self.stdin_data is not None:

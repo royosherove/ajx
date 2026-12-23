@@ -824,7 +824,7 @@ func stopRecordedProcess(path string, ask time.Duration) error {
 	if rec.lastWord() {
 		rec.Stopped = true
 		if err := writeProcessJSON(path, rec); err != nil {
-			return err
+			return unlessFull(err)
 		}
 		removeProcessControl(rec)
 		return nil
@@ -880,7 +880,7 @@ func stopRecordedProcess(path string, ask time.Duration) error {
 				rec.Stopped, rec.Descendants = true, "unproven"
 				told := rec.lastWord()
 				if err := writeProcessJSON(path, rec); err != nil {
-					return err
+					return unlessFull(err)
 				}
 				// A stale/corrupted record cannot authorize filesystem deletion.
 				if authenticated || told {
@@ -914,6 +914,15 @@ func stopRecordedProcess(path string, ask time.Duration) error {
 		}
 		time.Sleep(25 * time.Millisecond)
 	}
+}
+
+// unlessFull: the worker has ended, and a full disk that takes no note of it does
+// not change that. Its owner's folder stays, so the next look finds the same.
+func unlessFull(err error) error {
+	if DiskFull(err) {
+		return nil
+	}
+	return err
 }
 
 func wayOut(path, when string) string {
@@ -1195,7 +1204,7 @@ func runRecordedStreaming(ctx context.Context, path string, argv []string, cwd, 
 		return result, err
 	}
 	// Read from the start: a worker can run and write although the answer to its start is late.
-	outRecord, errRecord := &recording{file: out}, &recording{file: errFile}
+	outRecord, errRecord := &recording{file: out, room: filepath.Dir(path)}, &recording{file: errFile, room: filepath.Dir(path)}
 	stdout, err := newCapture(pr, outRecord, true)
 	if err != nil {
 		return result, err

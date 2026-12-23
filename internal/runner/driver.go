@@ -256,6 +256,11 @@ func (r *Run) skip(stage string) bool {
 // is an interruption: the worker is stopped, cleanup runs, and the returned
 // error satisfies util.Interrupted.
 func (r *Run) Go(ctx context.Context, stages []string, keepWorkspace bool) (state M, err error) {
+	if r.done("prepare") && r.Status("execute") == "" && (len(stages) == 0 || util.Contains(stages, "execute")) {
+		if err := r.hasRoom(); err != nil { // before anything is marked: the attempt can still start
+			return r.State, err
+		}
+	}
 	ended := false
 	defer func() {
 		// Who runs stage by stage needs the sign-in once more: narrate resumes the agent's session.
@@ -433,7 +438,11 @@ func (r *Run) Go(ctx context.Context, stages []string, keepWorkspace bool) (stat
 		if stage == "execute" {
 			// A lost process owner is not a normal task failure. Verification
 			// and reporting must not race a worker whose stop is uncertain.
-			if serr := r.ensureWorkerStopped(); serr != nil {
+			serr := r.ensureWorkerStopped()
+			if serr != nil && util.DiskFull(serr) { // it is stopped, only not on record: the teardown is owed
+				serr = nil
+			}
+			if serr != nil {
 				return r.State, serr
 			}
 		}
@@ -497,9 +506,10 @@ func (r *Run) begin(stage string) error {
 
 // hasRoom sets disk space aside for the records of the clean-up (util.KeepRoom).
 func (r *Run) hasRoom() error {
-	if util.KeepRoom(r.RunDir) != nil {
+	if util.KeepRoom(r.RunDir, r.hadRoom) != nil {
 		return runtimeErr("not started: the disk that holds %s is full. Make room there, then run the same command again", r.RunDir)
 	}
+	r.hadRoom = true
 	return nil
 }
 
@@ -512,14 +522,14 @@ func (r *Run) lastSave() error {
 	}
 	err := r.save()
 	if err != nil {
-		r.Log(fmt.Sprintf("[%s] the end of this run is not on record: %v. Make room there, then run the same command again", r.RunID, err))
+		r.Log(fmt.Sprintf("[%s] the end of this run is not on record: %v. Once it can be written again, run the same command", r.RunID, err))
 	}
 	return err
 }
 
 // filesLeft names the workspace that an archive did not get to.
 func (r *Run) filesLeft() {
-	if src := util.S(r.paths()["workspace"]); !r.done("archive") && r.archived()["workspace"] == nil && src != "" && exists(src) {
+	if src := util.S(r.paths()["workspace"]); !r.done("archive") && src != "" && exists(src) && !util.Truthy(r.State["files_gone"]) {
 		r.Log(fmt.Sprintf("[%s] the worker's files are still in %s; run the same command again to move them into the run folder", r.RunID, src))
 	}
 }

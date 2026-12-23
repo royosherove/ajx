@@ -536,6 +536,10 @@ func emptyValue(v any) bool {
 // BuildDigest is the factual evidence digest handed to the reporting passes.
 func BuildDigest(sp, cell, state, tel, verify, environment M, o DigestOpts) string {
 	includeVerification := !o.OmitVerification
+	noVerdict := envcheck.NoVerdict(state)
+	if noVerdict != "" {
+		verify = nil
+	}
 	ex := util.MapOr(state["execute"])
 	s := TaskSummary(state, tel)
 	start := ex["started_at"]
@@ -655,6 +659,8 @@ func BuildDigest(sp, cell, state, tel, verify, environment M, o DigestOpts) stri
 				}
 				lines = append(lines, line)
 			}
+		} else if noVerdict != "" {
+			lines = append(lines, "No verdict: "+noVerdict)
 		} else {
 			lines = append(lines, "No verification checks were defined.")
 		}

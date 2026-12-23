@@ -1261,6 +1261,21 @@ func WorkerProblem(state M) string {
 	return ""
 }
 
+// NoVerdict says why the checks of a run gave no result: their stage ended in an
+// error. "" means that they did, or did not run. A verify.json beside it is the
+// answer of an earlier check.
+func NoVerdict(state M) string {
+	stage := util.MapOr(util.Get(state, "stages", "verify"))
+	if stage["status"] != "error" {
+		return ""
+	}
+	why := util.S(stage["error"])
+	if _, text, ok := strings.Cut(why, "Error: "); ok {
+		why = text
+	}
+	return "the checks gave no result: " + util.Clip(why, 600)
+}
+
 // OutputLost says that the recording of what the worker printed has a hole: the
 // disk did not take a part of it. "" means that it is whole.
 func OutputLost(state M) string {

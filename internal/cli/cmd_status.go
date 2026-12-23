@@ -273,7 +273,8 @@ func readRun(d string) (runRow, []string, error) {
 			if m, problem := TeardownMarks[td]; problem {
 				mark = m
 				row.bad = true
-				row.redo = !render.TeardownGone(row.state)
+				// With an environment, a folder made again is not the one its commands may run in.
+				row.redo = !render.TeardownGone(row.state) && !(td == "skipped" && util.Truthy(state["files_gone"]) && util.Truthy(state["environment"]))
 				cleanup = append(cleanup, fmt.Sprintf("%s: %s; see %s", filepath.Base(d), render.TeardownProblem(td, row.state),
 					filepath.Join(d, "teardown.json")))
 			}
@@ -288,11 +289,11 @@ func readRun(d string) (runRow, []string, error) {
 		cleanup = append(cleanup, fmt.Sprintf("%s: %s. Run the trial again (`ajx run <trial>`): it goes on where it stopped, clean-up included",
 			filepath.Base(d), owed))
 	}
-	if row.died != "" {
+	if row.died != "" && (row.died != "prepare" || !util.Truthy(state["setup_started"])) {
 		row.note = fmt.Sprintf("%s: ajx ended while %s ran; run the trial again to go on from there", filepath.Base(d), row.died)
 	}
-	if src := util.S(util.Get(state, "paths", "workspace")); src != "" && util.Get(state, "archived", "workspace") == nil {
-		if s := row.stages["archive"]; (s == "interrupted" || s == "error") && isDir(src) {
+	if src := util.S(util.Get(state, "paths", "workspace")); isDir(src) && !util.Truthy(state["files_gone"]) {
+		if s := row.stages["archive"]; s == "interrupted" || s == "error" && util.Get(state, "archived", "workspace") == nil {
 			row.note = filepath.Base(d) + ": the worker's files are still in " + src + "; run the trial again to move them into the run folder"
 		}
 	}
@@ -308,6 +309,9 @@ func readRun(d string) (runRow, []string, error) {
 	outcome := verify["outcome"]
 	if !util.Truthy(outcome) {
 		outcome = util.ReadMap(filepath.Join(d, "run.json"))["task_outcome_verified"]
+	}
+	if row.stages["verify"] == "error" { // what is saved is the answer of an earlier check
+		outcome = nil
 	}
 	row.outcome, row.problem = envcheck.TaskOutcome(outcome, state), envcheck.WorkerProblem(state)
 	if util.Truthy(outcome) {

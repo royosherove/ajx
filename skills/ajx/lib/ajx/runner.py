@@ -567,6 +567,7 @@ NO_VERDICT = "A check has nothing to look at, so none is recorded as failed and 
 class Run:
     _check_leftovers = ()  # what the checks left running (util.Leftover)
     _wanted = STAGES  # the stages of this call
+    _had_room = False  # disk space was set aside; when it is gone, the disk was full
     _unsaved = False  # state.json is older than self.state: the last write of it failed
 
     def __init__(self, spec, cell, rep, log, read_only=False):
@@ -691,7 +692,8 @@ class Run:
     def _has_room(self):
         """Set disk space aside for the records of the clean-up."""
         try:
-            worker_owner.keep_room(self.run_dir)
+            worker_owner.keep_room(self.run_dir, self._had_room)
+            self._had_room = True
         except OSError:
             raise RuntimeError(f"not started: the disk that holds {self.run_dir} is full. Make room there, then run the "
                                "same command again") from None
@@ -702,8 +704,8 @@ class Run:
             if self._unsaved:
                 self.save()
         except OSError as exc:
-            self.log(f"[{self.run_id}] the end of this run is not on record: {exc}. Make room there, then run the same "
-                     "command again")
+            self.log(f"[{self.run_id}] the end of this run is not on record: {exc}. Once it can be written again, "
+                     "run the same command")
             raise
         finally:
             worker_owner.drop_room(self.run_dir)
@@ -713,20 +715,27 @@ class Run:
         anyway, a rerun would check the result after what it needs was removed."""
         if self.spec["teardown"]:
             self.log(f"[{self.run_id}] TEARDOWN WAS NOT RUN: {self.run_dir} cannot be written ({exc}). Resources the task "
-                     "created may still exist. Make room there, then run the same command again: it goes on where this "
-                     "run stopped, teardown included")
+                     "created may still exist. Once it can be written again, run the same command: it goes on where "
+                     "this run stopped, teardown included")
 
     def _files_gone(self, ctx, so):
-        """Raise when the folder of the worker's files is not there any more."""
-        if not Path(ctx["workspace"]).exists():
-            raise RuntimeError(f"the worker's files are gone: {ctx['workspace']} does not exist any more (a temporary "
+        """Raise when the worker's files are lost."""
+        if self._lost(ctx["workspace"]):
+            raise RuntimeError(f"the worker's files are gone: {ctx['workspace']} did not exist any more (a temporary "
                                f"folder that was emptied, a restart, or a command that removed it). {so}. For a new "
-                               "attempt at the task, use a new output_dir or more repetitions")
+                               "attempt at the task, use a new output_dir")
+
+    def _lost(self, workspace):
+        """The worker's folder is not there, or was not once: an empty folder made in its place, for the teardown,
+        does not bring the files back."""
+        if not Path(workspace).exists():
+            self.state["files_gone"] = True
+        return bool(self.state.get("files_gone"))
 
     def _files_left(self):
         """Name the workspace that an archive did not get to."""
         src = (self.state.get("paths") or {}).get("workspace")
-        if src and not self.done("archive") and not (self.state.get("archived") or {}).get("workspace") and Path(src).exists():
+        if src and not self.done("archive") and Path(src).exists() and not self.state.get("files_gone"):
             self.log(f"[{self.run_id}] the worker's files are still in {src}; run the same command again to move them into "
                      "the run folder")
 
@@ -816,6 +825,7 @@ class Run:
         # ctx() prefers archived paths (this worker would land inside the report dir), and a done
         # archive stage would leave these new dirs, and any copied credentials, in workspace_root.
         self.state.pop("archived", None)
+        self.state.pop("files_gone", None)
         self.state["stages"].pop("archive", None)
         self.state["run_token"] = _rand()
         self.save()
@@ -979,7 +989,10 @@ class Run:
         self.save()
         try:
             proc = self.harness.execute({**self.ctx(), "process_record": self.process_record})
-        except BaseException:
+        except BaseException as exc:
+            if getattr(exc, "output_lost", None):
+                self.state["execute"]["output_lost"] = exc.output_lost
+                self.log(f"[{self.run_id}] {envcheck.output_lost(self.state)}")
             if not self.process_record.exists():
                 self._no_worker_started()
             raise
@@ -987,6 +1000,8 @@ class Run:
         self.state["execute"] = {**self.state["execute"], **proc, "stop_reason": stop}
         if not self.process_record.exists():
             self._no_worker_started()
+        if not Path(ctx["workspace"]).exists():
+            self.state["execute"]["removed_workspace"] = True  # by the worker itself: nothing of its work holds
         if lost := envcheck.output_lost(self.state):
             self.log(f"[{self.run_id}] {lost}")
         self.save()
@@ -1027,11 +1042,16 @@ class Run:
         for check in self.spec["verify"]:
             check_stop()
             plugin = plugins.get("check", check["type"])()
-            self._files_gone(ctx, NO_VERDICT)
-            try:
-                res = plugin.run(check, ctx)
-            except Exception as exc:  # noqa: BLE001
-                res = {"passed": False, "detail": f"check crashed: {type(exc).__name__}: {exc}"}
+            if (self.state.get("execute") or {}).get("removed_workspace"):
+                res = {"passed": False, "detail": "not run: the worker removed its workspace"}
+            else:
+                self._files_gone(ctx, NO_VERDICT)
+                try:
+                    res = plugin.run(check, ctx)
+                except Exception as exc:  # noqa: BLE001
+                    res = {"passed": False, "detail": f"check crashed: {type(exc).__name__}: {exc}"}
+                if res.get("exit_code") is None and not res.get("timed_out") and not res["passed"]:
+                    self._files_gone(ctx, NO_VERDICT)  # they went just before it could start
             # A check that could not authenticate says nothing about the agent's work, pass or fail
             # (`! aws ... | grep -q i-` passes when aws has no credentials). stderr only: stdout is
             # often the product's own output (a 401 page, CloudTrail records, lint codes).
@@ -1041,8 +1061,6 @@ class Run:
                             **({"auth_errors": errors} if errors else {})})
         passed = sum(1 for r in results if r["passed"])
         total = len(results)
-        if passed < total:
-            self._files_gone(ctx, NO_VERDICT)  # also when they went while a check ran
         outcome = "not_run" if total == 0 else "succeeded" if passed == total else "partial" if passed else "failed"
         write_record(self.run_dir / "verify.json", {
             "window": {"start": started, "end": now()}, "passed": passed, "total": total,
@@ -1124,6 +1142,8 @@ class Run:
     def _teardown_commands(self, ctx, results):
         """Run each [[teardown]] command. False: no workspace."""
         ran = Path(ctx["workspace"]).exists()
+        if not ran:
+            self._lost(ctx["workspace"])
         if ran:
             # the record of an earlier attempt is replaced only once this one really starts
             write_record(self.run_dir / "teardown.json", results)
@@ -1231,7 +1251,12 @@ class Run:
         except OSError as exc:
             raise RuntimeError(f"{len(results)} of {len(self.spec['teardown'])} teardown command(s) ran, but that could not "
                                f"be recorded (a rerun runs them again): {exc}") from exc
-        if self.state["teardown"]["status"] == "skipped":
+        if self.state["teardown"]["status"] == "skipped" and self.environment_profile:
+            self.log(f"[{self.run_id}] teardown skipped: its commands run in {ctx['workspace']}, and that folder is gone, so "
+                     "they cannot be run any more. Resources the task created may still exist: look for them and remove "
+                     f"them yourself. Then `ajx run <trial> --runs {self.run_id} --stages release,render,archive` gives up "
+                     "the environment")
+        elif self.state["teardown"]["status"] == "skipped":
             folder = shlex.quote(str(ctx["workspace"]))
             self.log(f"[{self.run_id}] teardown skipped: its commands run in {ctx['workspace']}, and that folder is gone. "
                      f"Resources the task created may still exist. Make the folder again (`mkdir -p {folder}`), then `ajx "
@@ -1539,8 +1564,8 @@ class Run:
         for key, dest in (("workspace", "workspace"), ("config_dir", "harness-config"), ("home_dir", "agent-home")):
             src = paths.get(key)
             owned = self.state.get("owned_paths")
-            if key == "workspace" and src and not moved.get(key) and not Path(src).exists():
-                self.log(f"[{self.run_id}] archive: the worker's files are gone, nothing was kept: {src} does not exist any more")
+            if key == "workspace" and src and not moved.get(key) and not os.path.lexists(self.run_dir / dest) and self._lost(src):
+                self.log(f"[{self.run_id}] archive: the worker's files are gone, nothing was kept: {src} did not exist any more")
             if not src or not (owned is None or src in owned) or not Path(src).exists():
                 continue
             target = str(self.run_dir / dest)
@@ -1724,6 +1749,11 @@ class Run:
         stop, a further one cuts only a clean-up step that runs, never the removal of the container
         (_cleanup_interrupted opens the gate for a step). Elsewhere it is only noted: it must not end the clean-up.
         The raise itself does not close the gate: Python can drop it, in a __del__ for one."""
+        if self.done("prepare") and not self.status("execute") and (not stages or "execute" in stages):
+            try:
+                self._has_room()  # before anything is marked: the attempt can still start
+            except RuntimeError as exc:
+                raise OSError(str(exc)) from None
         self._gate.open = True
         with noted_stops(self._gate):
             return self._go_recorded(stages, keep_workspace)

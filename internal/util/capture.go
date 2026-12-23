@@ -16,6 +16,7 @@ import (
 // recording with a hole must never pass for a whole one.
 type recording struct {
 	file *os.File
+	room string // the folder whose room (KeepRoom) must not go to what waits here
 
 	mu      sync.Mutex
 	size    int64 // whole lines only once a write failed: half a record is cut off again
@@ -42,6 +43,12 @@ func (r *recording) Write(p []byte) (int, error) {
 }
 
 func (r *recording) flush() {
+	if !r.tried.IsZero() && r.room != "" {
+		if err := KeepRoom(r.room, true); err != nil {
+			r.tried, r.err = time.Now(), err
+			return
+		}
+	}
 	n, err := r.file.WriteAt(r.waiting, r.size)
 	if err != nil {
 		n = bytes.LastIndexByte(r.waiting[:n], '\n') + 1

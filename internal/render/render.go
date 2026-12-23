@@ -381,6 +381,10 @@ func WriteRunJSON(sp, cellM M, rep int, runDir string, state M, h plugin.Harness
 	if err != nil {
 		return nil, err
 	}
+	noVerdict := envcheck.NoVerdict(state)
+	if noVerdict != "" {
+		verify = M{}
+	}
 	tel, err := readMap(sc, filepath.Join(runDir, "telemetry.execute.json"), M{})
 	if err != nil {
 		return nil, err
@@ -496,6 +500,9 @@ func WriteRunJSON(sp, cellM M, rep int, runDir string, state M, h plugin.Harness
 		declared = text
 	}
 	scope := "no checks defined"
+	if noVerdict != "" {
+		scope = noVerdict
+	}
 	if checks := util.List(getd(verify, "checks", []any{})); util.Truthy(verify["checks"]) {
 		var names []string
 		for _, c := range checks {

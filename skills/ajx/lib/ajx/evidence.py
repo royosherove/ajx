@@ -7,7 +7,7 @@ import re
 from datetime import timedelta
 from pathlib import Path
 
-from .envcheck import recorded_notes, task_outcome, worker_problem
+from .envcheck import no_verdict, recorded_notes, task_outcome, worker_problem
 from .measure import measure as measure_events
 from .util import SKILL_ROOT, parse_ts, read_json, seconds_between, write_json
 
@@ -193,6 +193,8 @@ def build_digest(spec, cell, state, tel, verify, environment, include_verificati
     """Factual digest. The narrator gets include_verification=False so the agent's own account of
     its outcome is not colored by checks it never ran; extract/reconstruct see the full digest."""
     ex = state.get("execute", {})
+    why = no_verdict(state)
+    verify = {} if why else verify
     s = task_summary(state, tel)
     start = ex.get("started_at")
     lines = [
@@ -257,7 +259,7 @@ def build_digest(spec, cell, state, tel, verify, environment, include_verificati
                              + (" [this check's own output shows credential errors: the result reflects ajx's "
                                 "verification credentials, not the agent's work]" if c.get("auth_errors") else ""))
         else:
-            lines.append("No verification checks were defined.")
+            lines.append(f"No verdict: {why}" if why else "No verification checks were defined.")
     if include_verification and tel.get("isolation_flags"):
         lines += ["", "## Isolation flags", ""]
         lines += [f"- {f['eid']}: {', '.join(f['reasons'])}" for f in tel["isolation_flags"]]

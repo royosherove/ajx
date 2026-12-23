@@ -1002,17 +1002,19 @@ def cmd_status(args):
         owed = gone and _cleanup_owed(out, st)
         marks, bad_before = [], bad
         for s in runner.STAGES:
-            v = st["stages"].get(s, {}).get("status")
+            v = recorded = st["stages"].get(s, {}).get("status")
             if v == "running" and gone:
                 v, died = "interrupted", s
                 bad += 1
             mark = {"done": "ok", "error": "ERR", "running": "run", "interrupted": "INT", None: "-"}.get(v, v or "-")
             # "ran" is not "cleaned up": a teardown that failed or could not authenticate is not ok
             td = (st.get("teardown") or {}).get("status")
-            if s == "teardown" and v in ("done", "interrupted") and td in TEARDOWN_MARKS:
+            if s == "teardown" and recorded in ("done", "interrupted") and td in TEARDOWN_MARKS:
                 mark = TEARDOWN_MARKS[td]
                 cleanup.append(f"{d.name}: {render.teardown_problem(td, st)}; see {d / 'teardown.json'}")
-                redo = redo or not render.teardown_gone(st) and not render.left_container(st, d.name)  # that line has the command
+                # With an environment, a folder made again is not the one its commands may run in.
+                lost = td == "skipped" and st.get("files_gone") and st.get("environment")
+                redo = redo or not lost and not render.teardown_gone(st) and not render.left_container(st, d.name)  # that line has the command
             marks.append(mark)
             # an interrupted prepare: the worker never ran
             bad += v == "error" or (s, v) in (("prepare", "interrupted"), ("archive", "interrupted")) or (s == "teardown" and mark in TEARDOWN_MARKS.values())
@@ -1024,12 +1026,15 @@ def cmd_status(args):
         waits = waits and not died and "interrupted" not in stages.values()  # else the INT mark says it
         if owed:
             waiting += 1
+            bad += 1
             cleanup.append(f"{d.name}: {owed}. Run the trial again (`ajx run <trial>`): it goes on where it stopped, clean-up "
                            "included")
         if left := render.left_container(st, d.name):
             cleanup.append(f"{d.name}: {left}")
         verify = read_json(d / "verify.json", {})
         verified = verify.get("outcome") or read_json(d / "run.json", {}).get("task_outcome_verified") or ""
+        if stages.get("verify") == "error":   # what is saved is the answer of an earlier check
+            verify, verified = {}, ""
         if envcheck.task_outcome(verified, st) == "worker_failed":
             verified = f"worker_failed: {envcheck.worker_problem(st)}; {envcheck.CHECKS_PROVE_NOTHING}"
         if verify.get("checks_with_auth_errors"):
@@ -1041,12 +1046,13 @@ def cmd_status(args):
             print(f"  {active['stage']}: started {active['started_at'] or 'unknown'}; elapsed {elapsed}"
                   " (stage marker age; process liveness unverified)")
         files = (st.get("paths") or {}).get("workspace")
-        if stages.get("archive") in ("error", "interrupted") and files and Path(files).is_dir() \
-                and not (st.get("archived") or {}).get("workspace"):
+        cut = stages.get("archive")
+        if files and Path(files).is_dir() and not st.get("files_gone") \
+                and (cut == "interrupted" or cut == "error" and not (st.get("archived") or {}).get("workspace")):
             print(f"  {d.name}: the worker's files are still in {files}; run the trial again to move them into the run folder")
         if lost := envcheck.output_lost(st):
             print(f"  {d.name}: {lost}")
-        if died:
+        if died and (died != "prepare" or not st.get("setup_started")):
             print(f"  {d.name}: ajx ended while {died} ran; run the trial again to go on from there")
         if waits:
             print(f"  {d.name}: stopped before its report was written; run the trial again to finish it")
@@ -1111,6 +1117,11 @@ def _abandoned(out, run_dir, state):
     """No ajx is at work in the output folder, and none was when `state` was read. A run holds the lock from before its
     first mark to after its last, so marks that are the same before and after the lock was seen free are nobody's any
     more."""
+    try:
+        if not (out / ".lock").stat().st_size:
+            return False   # one is just taking it
+    except OSError:
+        pass
     return not runner.lock_problem(out) and _run_state(run_dir)["stages"] == state["stages"]
 
 

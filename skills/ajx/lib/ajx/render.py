@@ -156,7 +156,8 @@ def write_run_json(spec, cell, rep, run_dir, state, harness, auth, runner):
                            "listing does not establish their origin, activation, or exposure to evaluation instructions")
     inventory = {key: hr[key] for key in ("skills_visible", "skills_inventory", "slash_commands_visible",
                                         "ajx_skills_visible", "ajx_slash_commands_visible") if key in hr}
-    problem = envcheck.worker_problem(state)
+    problem, no_verdict = envcheck.worker_problem(state), envcheck.no_verdict(state)
+    verify = {} if no_verdict else verify
     limitations += credential_limitations(env, verify, state.get("teardown"))
     profiles = profile_records(run_dir, state, cell)
     limitations += report_ui.profile_limitations(profiles)
@@ -219,7 +220,7 @@ def write_run_json(spec, cell, rep, run_dir, state, harness, auth, runner):
         "task_outcome_declared": (tel.get("final_text") or "")[:2000] or None,
         "task_outcome_verified": envcheck.task_outcome(verify.get("outcome"), state),
         "verification_scope": f"{problem + '; ' if problem else ''}{verify.get('passed', 0)}/{verify.get('total', 0)} ajx checks passed; "
-                              + "; ".join(c["name"] for c in verify.get("checks", [])) if verify.get("checks") else "no checks defined",
+                              + "; ".join(c["name"] for c in verify.get("checks", [])) if verify.get("checks") else no_verdict or "no checks defined",
         "journey_provenance": state.get("journey_provenance"),
         "narration_failure": state.get("narration_failure"),
         "reporter": {k: spec["reporter"].get(k) for k in ("harness", "model", "effort")},

@@ -1185,7 +1185,7 @@ def _run_view(spec, out, rid, planned, feed_limit):
     execution = st.get("execute") or {}
     exec_mark = marks.get("execute") or {}
     exec_started = execution.get("started_at") or (exec_mark.get("at") if exec_mark.get("status") == "running" else None)
-    verify = read_json(d / "verify.json", None)
+    verify = None if envcheck.no_verdict(st) else read_json(d / "verify.json", None)
     run_json = read_json(d / "run.json", None) or {}
     teardown = (st.get("teardown") or {}).get("status")
     env_cleanup = st.get("environment_cleanup")

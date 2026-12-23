@@ -451,7 +451,7 @@ func (s *Session) run(ctx context.Context) int {
 	}
 	decision, code, reasons := s.evaluate()
 	if exitOverride == ExitInterrupted && slices.ContainsFunc(reasons, func(r util.M) bool { return r["code"] == "cleanup_not_confirmed" }) {
-		extra[0]["message"] = "the run was cancelled, and its cleanup is NOT confirmed (see cleanup_not_confirmed)"
+		extra[0]["message"] = "the run was cancelled, and its cleanup is NOT confirmed: `ajx status` says what may be left"
 	}
 	if len(since.Changed) > 0 {
 		reasons = append(reasons, reason("inputs_changed", SevWarning,

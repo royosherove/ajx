@@ -41,7 +41,7 @@ func both(t *testing.T, test func(t *testing.T, which string)) {
 // at did not fail.
 func TestParityFilesGoneIsNoVerdict(t *testing.T) {
 	both(t, func(t *testing.T, which string) {
-		dir := lostTrial(t, "echo ok > result.txt\n", "test -s result.txt\n")
+		dir := lostTrial(t, "echo ok > result.txt\n", "! test -e forbidden\n")
 		runCLI(t, which, dir, "run", "trial.toml", "--no-synthesis", "--stages", "prepare,execute")
 		if err := os.RemoveAll(filepath.Join(dir, "ws")); err != nil {
 			t.Fatal(err)
@@ -56,6 +56,32 @@ func TestParityFilesGoneIsNoVerdict(t *testing.T) {
 		}
 		if _, err := os.Stat(filepath.Join(dir, "torn-down")); err == nil {
 			t.Error("the teardown ran without its folder")
+		}
+		// The advice for the teardown, followed: the folder is there again, the files are not.
+		place := readJSON(filepath.Join(dir, attempt, "state.json"))["paths"].(map[string]any)["workspace"].(string)
+		if err := os.MkdirAll(place, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		runCLI(t, which, dir, "run", "trial.toml", "--no-synthesis", "--runs", "s-r1", "--stages", "teardown,render")
+		if data, _ := os.ReadFile(filepath.Join(dir, "torn-down")); string(data) != "x\n" {
+			t.Errorf("the advised command ran the teardown %d times", strings.Count(string(data), "x"))
+		}
+		if r := runCLI(t, which, dir, "run", "trial.toml", "--no-synthesis"); r.code != 1 {
+			t.Errorf("exit %d\n%s", r.code, r.stdout+r.stderr)
+		}
+		if v := readJSON(filepath.Join(dir, attempt, "verify.json")); v["outcome"] != nil {
+			t.Errorf("a verdict on an empty folder: %v", v)
+		}
+	})
+}
+
+// TestParityWorkerRemovesItsWorkspace: that is the worker's own failure, not a lost folder.
+func TestParityWorkerRemovesItsWorkspace(t *testing.T) {
+	both(t, func(t *testing.T, which string) {
+		dir := lostTrial(t, "rm -rf \"$PWD\"\n", "! test -e forbidden\n")
+		runCLI(t, which, dir, "run", "trial.toml", "--no-synthesis")
+		if v := readJSON(filepath.Join(dir, attempt, "verify.json")); v["outcome"] != "failed" {
+			t.Errorf("verdict: %v", v["outcome"])
 		}
 	})
 }

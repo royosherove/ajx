@@ -52,6 +52,7 @@ class WorkerStopError(RuntimeError):
 # records a clean-up depends on (state.json, verify.json, teardown.json) can still be written.
 ROOM_FILE = ".ajx-room"
 ROOM_BYTES = 1 << 19
+LEAST_ROOM = 1 << 16  # a disk that has less than ROOM_BYTES and more than this is small, not full
 
 
 def disk_full(exc):
@@ -59,28 +60,40 @@ def disk_full(exc):
     return isinstance(exc, OSError) and exc.errno in (errno.ENOSPC, errno.EDQUOT)
 
 
-def keep_room(folder):
-    """Set the space aside, unless it is there. Raises on a full disk; anything else that prevents it (a file size
-    limit) is no reason to stop."""
+def keep_room(folder, again=False):
+    """Set the space aside, unless it is there. `again`: it was given up before, so the disk was full, and only the
+    whole size will do. Raises on a full disk; anything else that prevents it (a file size limit) is no reason to
+    stop."""
     path = os.path.join(folder, ROOM_FILE)
     try:
         info = os.lstat(path)
-        if stat.S_ISREG(info.st_mode) and info.st_size == ROOM_BYTES:
+        if stat.S_ISREG(info.st_mode) and info.st_size in (ROOM_BYTES, LEAST_ROOM):
             return
+    except OSError:
+        pass
+    for size in (ROOM_BYTES,) if again else (ROOM_BYTES, LEAST_ROOM):
+        try:
+            _set_aside(path, size)
+            return
+        except OSError as exc:
+            if not disk_full(exc):
+                return
+            full = exc
+    raise full
+
+
+def _set_aside(path, size):
+    try:
         os.unlink(path)
     except OSError:
         pass
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
     try:
-        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-        try:
-            with open(fd, "wb") as fh:
-                fh.write(os.urandom(ROOM_BYTES))  # a disk that packs its files would keep no room for zeros
-        except BaseException:
-            os.unlink(path)
-            raise
-    except OSError as exc:
-        if disk_full(exc):
-            raise
+        with open(fd, "wb") as fh:
+            fh.write(os.urandom(size))  # a disk that packs its files would keep no room for zeros
+    except BaseException:
+        os.unlink(path)
+        raise
 
 
 def drop_room(folder):
@@ -836,6 +849,18 @@ def _close_record(record, ended):
                   left=[str(one) for one in left] if isinstance(left, list) else [])
 
 
+def _noted(path, record):
+    """Write the record of an ended worker. False on a full disk: that the worker ended stays true, and the owner's
+    folder stays, so the next look finds the same."""
+    try:
+        _write_json(path, record)
+    except OSError as exc:
+        if not disk_full(exc):
+            raise
+        return False
+    return True
+
+
 def unproven_reason(path):
     """What to say when the end of the whole family is not proven."""
     try:
@@ -866,8 +891,8 @@ def stop_recorded(path, ask=ASK_SECONDS):
     own = _OWNERS.get(record["socket"])
     if not own and (ended := _last_word(record)):  # whatever this machine is called now, or who has that pid
         _close_record(record, ended)
-        _write_json(path, record)
-        _remove_control(record)
+        if _noted(path, record):
+            _remove_control(record)
         return record["descendants"] == "none"
     host = socket.gethostname()
     if not host or record.get("host") != host:
@@ -906,12 +931,12 @@ def stop_recorded(path, ask=ASK_SECONDS):
                 except (OSError, ValueError):
                     pass
             _close_record(record, ended or {})
-            _write_json(path, record)
+            noted = _noted(path, record)
             if own:
                 del _OWNERS[record["socket"]]
                 collect(own.process)  # its group has no live member: this only collects it
                 own.close()
-            if reached or ended:
+            if noted and (reached or ended):
                 _remove_control(record)
             return record["descendants"] == "none"
         if time.monotonic() > deadline:

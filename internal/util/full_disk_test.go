@@ -81,7 +81,7 @@ func TestARecordIsWrittenWithTheRoomThatWasKept(t *testing.T) {
 	if err := withRoom(path, write); !errors.Is(err, syscall.ENOSPC) || writes != 1 {
 		t.Errorf("without room: %v after %d writes", err, writes)
 	}
-	if err := KeepRoom(dir); err != nil {
+	if err := KeepRoom(dir, false); err != nil {
 		t.Fatal(err)
 	}
 	if err := withRoom(path, write); err != nil {
