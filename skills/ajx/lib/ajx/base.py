@@ -29,7 +29,7 @@ import time
 from pathlib import Path
 
 from . import known_values
-from .util import check_stop, child_env, end_session, fill, now, read_jsonl, run_streaming
+from .util import check_stop, child_env, end_session, fill, loads, now, read_jsonl, run_streaming
 
 
 # --------------------------------------------------------------------------- helpers
@@ -197,7 +197,7 @@ def stream_records(raw_path):
     for rec in read_jsonl(raw_path):
         line = rec.get("line", "")
         try:
-            parsed = json.loads(line)
+            parsed = loads(line)
         except (json.JSONDecodeError, TypeError):
             parsed = None
         yield rec.get("at"), parsed, line

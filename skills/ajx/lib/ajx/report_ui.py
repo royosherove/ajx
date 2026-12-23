@@ -510,8 +510,11 @@ def asks_section(run, data):
         "verified_defect", "observed_friction", "untested_risk", "feature_request")],
         [("span", "Longest linked span"), ("tokens", "Most output tokens"),
          ("calls", "Most tool calls"), ("failed", "Most failed calls")])
+    count = f'{len(asks)} requested change{"s" if len(asks) != 1 else ""}'
+    if not asks and data.get("extraction_status") != "ok":
+        count = "Not known"
     return ('<section class="section" id="asks" data-filter-scope="asks"><div class="section-heading">'
-            f'<h2>Product asks</h2><p>{len(asks)} requested change{"s" if len(asks) != 1 else ""}</p></div>'
+            f'<h2>Product asks</h2><p>{count}</p></div>'
             '<p class="section-intro">Ordered by the reporter’s priority rationale. Costs belong to the linked events; '
             'overlapping costs are not additive.</p>' + (controls if asks else "")
             + '<div class="asks" data-items>' + "".join(ask_card(a, i) for i, a in enumerate(asks)) + "</div>"
@@ -727,6 +730,29 @@ def _consistency_label(key):
     return "run times can be compared" if key == "wall_clock_comparable" else key.replace("_", " ")
 
 
+def timed(rows):
+    """The number of runs with a time: one alone has nothing to be compared with."""
+    return sum(row.get("elapsed_seconds") is not None for row in rows)
+
+
+def at_once(rows):
+    """How many attempts ran at the same time while each timed run did its task, and whether the run times can be
+    compared: True when each ran alone, False when some ran beside others, None when that is not known."""
+    runs = {}
+    for row in rows:
+        n = row.get("attempts_at_once")
+        n = n if type(n) is int and n > 0 else 0
+        if n or row.get("elapsed_seconds") is not None:  # else its task did not run, or left no time to compare
+            runs.setdefault(n, []).append(str(row["run_id"]))
+    if not runs:
+        return "no run has a time", None
+    parts = []
+    for n in sorted(runs, reverse=True):
+        ids = runs[n] if len(runs[n]) <= 6 else [*runs[n][:5], f"and {len(runs[n]) - 5} more"]
+        parts.append(str(n or "not recorded") + (f" ({', '.join(ids)})" if len(runs) > 1 else ""))
+    return "; ".join(parts), False if max(runs) > 1 else None if 0 in runs else True
+
+
 def matrix_body(spec, rows, cells, consistency, registers, markdown, clusters=None):
     product = spec["trial"]["product"]
     # One run has nothing to compare it with: the page then speaks of that run.
@@ -744,8 +770,12 @@ def matrix_body(spec, rows, cells, consistency, registers, markdown, clusters=No
                'agent, evidence status, and measured costs.</p>']
     if consistency.get("changed_since_these_runs"):
         out.append(changed_notice(consistency["changed_since_these_runs"]))
-    if not consistency["wall_clock_comparable"]:
-        out.append('<div class="notice warn"><strong>Concurrent runs.</strong> Run times are shown for context and cannot be compared.</div>')
+    if consistency["wall_clock_comparable"] is False:
+        out.append('<div class="notice warn"><strong>Concurrent runs.</strong> Run times are shown for context and cannot be compared. '
+                   f'How many ran at the same time: {esc(consistency.get("attempts_at_once"))}.</div>')
+    elif consistency["wall_clock_comparable"] is None and timed(rows) > 1:
+        out.append('<div class="notice warn"><strong>Run times may not be comparable.</strong> '
+                   f'How many ran at the same time: {esc(consistency.get("attempts_at_once"))}.</div>')
     if len(consistency["product_versions"]) > 1:
         out.append('<div class="notice">Multiple product versions are present. Compare equivalent tasks and starting conditions; '
                    'a version change and an agent change are separate factors.</div>')
@@ -783,7 +813,7 @@ def matrix_body(spec, rows, cells, consistency, registers, markdown, clusters=No
                    + (f'<dd>{NOT_RECORDED}{missing_usage}</dd></div>' if tokens is None else
                       f'<dd>{esc(number(tokens))} <span class="small muted">({esc(row.get("usage_status") or "unavailable")})</span></dd></div>')
                    + f'<div><dt>Tool calls / failed</dt><dd>{esc(_pair_or(row.get("tool_calls"), row.get("failed_tool_calls")))}</dd></div>'
-                   f'<div><dt>Times a person was needed</dt><dd>{row["gates"]}</dd></div></dl></header><div class="run-asks">')
+                   f'<div><dt>Times a person was needed</dt><dd>{NOT_RECORDED if row["gates"] is None else row["gates"]}</dd></div></dl></header><div class="run-asks">')
         if row.get("review_status") == "incomplete":
             out.append('<div class="notice bad">Review incomplete. Do not interpret an empty register as a clean run.</div>')
         if row.get("teardown") in ("failed", "auth_errors", "skipped", "unfinished"):
@@ -835,12 +865,16 @@ def matrix_body(spec, rows, cells, consistency, registers, markdown, clusters=No
                   verdict(row.get("verified"), row.get("verify_auth_errors")), esc(_duration_or(row.get("elapsed_seconds"), "—")),
                   f'{esc(_pair_or(row.get("tool_calls"), row.get("failed_tool_calls"), "—"))}<small>{esc(row.get("tool_status"))}</small>',
                   f'{measure["output_tokens"]}<small>{esc(usage)}</small>',
-                  str(row["asks"]), measure["cost_estimate_usd"], measure["credits"]]
+                  "—<small>no register</small>" if row["asks"] is None else str(row["asks"]), measure["cost_estimate_usd"], measure["credits"]]
         out.append("<tr>" + "".join(f"<td>{value}</td>" for value in values) + "</tr>")
     out.append("</tbody></table></div></section>")
     if clusters:
         out.append('<section class="section"><h2>Related asks across runs</h2>'
                    '<p class="section-intro">Reporter-inferred groups. Inspect each member before treating them as the same defect.</p>')
+        unread = ", ".join(str(row["run_id"]) for row in rows if row["asks"] is None)
+        if unread:
+            out.append('<div class="notice warn">Not in these groups, because there is no register of what they asked for: '
+                       f'{esc(unread)}.</div>')
         for cluster in clusters:
             links = " ".join(f'<a href="runs/{quote(str(m["run_id"]), safe="")}/report.html#{quote(str(m["ask_id"]), safe="")}">'
                              f'{esc(m["run_id"])}/{esc(m["ask_id"])}</a>' for m in cluster["members"])

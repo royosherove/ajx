@@ -38,6 +38,7 @@ func slug(text string) string {
 // Inline renders inline markdown (code, links, bold, italic); all text is escaped.
 func Inline(text string) string {
 	var codes []string
+	text = strings.ReplaceAll(text, "\x00", "\uFFFD") // NUL marks a stashed code below
 	text = inlineCode.ReplaceAllStringFunc(text, func(m string) string {
 		codes = append(codes, "<code>"+pyfmt.Escape(m[1:len(m)-1], true)+"</code>")
 		return fmt.Sprintf("\x00%d\x00", len(codes)-1)

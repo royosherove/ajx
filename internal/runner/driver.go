@@ -177,6 +177,22 @@ func (r *Run) cleanupInterrupted(stage string, keepWorkspace bool) error {
 }
 
 func (r *Run) detectInterrupted() error {
+	if ex := r.execState(); len(ex) > 0 && util.OlderWorker(r.State, r.RunDir) == "" {
+		if _, known := ex["runner_stop"]; !known { // from here on this ajx records the containers of an older one's attempt
+			ex["runner_stop"] = nil
+		}
+	}
+	// Every ajx since v1.2.3 writes archive_tried when it begins to archive. An
+	// archive that failed without it was the older ajx's: what is left of the
+	// original can be less than its copy.
+	// An older one that prepared again after this ajx kept its keys, but made a
+	// new run_token.
+	if !util.OlderKeyKnown(r.State, "archive_tried") && r.Status("archive") != "" && r.Status("archive") != "done" {
+		r.State["archive_tried"], r.State["archive_error"] = true, util.Get(r.stages(), "archive", "error")
+	}
+	if token := util.S(r.State["run_token"]); token != "" {
+		r.State["prepare_token"] = token
+	}
 	// A stage that still runs was cut by a kill: since when, and when that was found. A command of the
 	// trial may have written a file in that time (spec.commandTimes), whatever becomes of the stage's mark.
 	cut := util.List(r.State["cut"])
@@ -294,6 +310,9 @@ func (r *Run) hasJourney() bool {
 // is an interruption: the worker is stopped, cleanup runs, and the returned
 // error satisfies util.Interrupted.
 func (r *Run) Go(ctx context.Context, stages []string, keepWorkspace bool) (state M, err error) {
+	if r.crowd != nil {
+		defer r.crowd.leaves(r)
+	}
 	if r.Status("execute") == "" && !isTerminal(r.Status("prepare")) && (len(stages) == 0 || util.Contains(stages, "prepare")) {
 		// Before anything is marked: a prepare that failed cannot always be repeated. In the folder
 		// above: a run folder that holds something and no state is refused.

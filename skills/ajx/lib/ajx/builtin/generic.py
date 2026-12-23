@@ -28,7 +28,7 @@ from ..environments import _run_docker
 from ..outsearch import ABSENT, NOTES, OutputSearch, names_cr, without_mark
 from ..plugins import names as plugin_names, register
 from .codex import codex_account
-from ..util import check_stop, child_env, context_shell, fill_all, docker_client_words, end_of, now, one_line, run_shell, say, write_json
+from ..util import check_stop, child_env, context_shell, fill_all, docker_client_words, end_of, now, one_line, run_shell, say, whole, write_json
 from ..wrapper_prefix import Prefix
 
 
@@ -784,10 +784,10 @@ class FileExistsCheck(Check):
         except OSError:
             pass  # Missing, replaced, or inaccessible workspaces cannot supply file evidence.
         passed = len(hits) >= int(check.get("min_count", 1))
-        rel = [str(p.relative_to(workspace)) for p in hits[:20]]
+        rel = [whole(str(p.relative_to(workspace))) for p in hits[:20]]
         detail = f"{len(hits)} match(es): {rel}"
         for note in dict.fromkeys(note for note, _ in notes if not passed):
-            detail += f"; {note} of {[name for other, name in notes if other == note][:5]}"
+            detail += f"; {note} of {[whole(name) for other, name in notes if other == note][:5]}"
         return {"passed": passed, "detail": detail, "started_at": started,
                 "stopped_at": now()}
 

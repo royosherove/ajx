@@ -66,7 +66,7 @@ print("same environment available for narration")
                         "in the workspace, and reused the same environment for narration after "
                         "verification and teardown. No model provider was called.")
             if stage == "narrate" else "synthetic task completed",
-            stop_reason="completed",
+            stop_reason="exit",
         )
 
     def transcripts(self, ctx):

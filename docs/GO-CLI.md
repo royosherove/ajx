@@ -128,9 +128,9 @@ Both CLIs:
 
 Both record ownership of running workers, so either can end the worker of a
 run that was killed. Native AJX additionally rejects malformed input and
-incompatible reuse. An older attempt
-without a launch record may need manual cleanup; AJX refuses to claim it stopped
-a worker it cannot identify. Python plugins require the Python launcher.
+incompatible reuse. An attempt that an older AJX made may lack such a record:
+see [After an update](ARCHITECTURE.md#attempts-of-an-older-ajx). Python plugins
+require the Python launcher.
 
 The repository's parity tests run both CLIs side by side; see
 [Testing](#testing).
@@ -412,7 +412,8 @@ interrupted or is still running, a report that was not rendered, report files
 or a `run.json` that are missing, no recorded outcome, a recorded cleanup that
 is not confirmed, credential errors in checks, a worker that did not end well,
 an attempt whose ajx is gone, or an `asks.json` that is
-missing or unreadable (then `asks_total` is `null`, not `0`). A failed check alone is not a problem: read
+missing or unreadable or holds no register because the reporter failed (then
+`asks_total` is `null`, not `0`). A failed check alone is not a problem: read
 `verified`. `cleanup` is `null` when the run recorded no cleanup. It is `unfinished` from the moment the cleanup starts until its last command ends, so also after a cleanup that was interrupted. `console since` and `wait` retain `trial_error` and
 `process.stale_lock`, so invalid configuration or a vanished runner cannot
 look like an ordinary idle trial.
@@ -448,7 +449,9 @@ value of each side and every ask says in how many attempts it was seen.
 When the sides differ in product, harness, harness version, model, agent
 settings, task text, checks or reporter, or in the share of attempts with each
 value, the first line says so (`fair` is `false`): such a pair is not a
-fair compare. The text then names the conditions that are the same and the
+fair compare. So it does when the attempts of one side ran side by side
+(`parallel`) and those of the other did not: then the times have no `change`,
+because attempts that run at the same time can slow each other down. The text then names the conditions that are the same and the
 ones some run did not record (`not_checked[]`), and shows a hash by its first
 12 characters, or whole when two hashes start alike; the JSON holds it whole. A run that did not finish or did not pass its checks is named in
 `warnings[]`. Exit code 1 means a side cannot say what its asks were (no run,

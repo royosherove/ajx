@@ -62,6 +62,7 @@ type Run struct {
 	authCleaned     bool             // the auth plugin's own cleanup was called: once per copy
 	checkLeftovers  []*util.Leftover // what the checks left running
 	wanted          []string         // the stages of this call
+	crowd           *crowd           // the attempts of this call; nil: this one runs outside RunMatrix
 	hadRoom         bool             // disk space was set aside; when it is gone, the disk was full
 	unsaved         error            // why state.json is older than State; nil when it is not
 	changed         string           // recovery: what changed since the attempt, so its checks cannot be asked
@@ -142,6 +143,10 @@ func loadRun(sp, cell M, rep int, log func(string), readOnly bool) (*Run, error)
 		return nil, spec.Errorf("%s: state.json is missing stage history for an existing attempt; refusing to replay it", r.RunID)
 	}
 	r.State = state
+	if util.OlderSetupBegan(state, sp, r.RunDir) {
+		state["setup_started"], state["setup_by_older"] = true, true
+		util.DropOlderTeardown(state, r.RunDir)
+	}
 	r.settlePlace()
 	if !readOnly {
 		if r.Harness, err = spec.HarnessFor(sp, util.S(cell["harness"])); err != nil {
@@ -287,6 +292,9 @@ func (r *Run) statusRepr(stage string) string {
 func (r *Run) done(stage string) bool { return r.Status(stage) == "done" }
 
 func (r *Run) mark(stage, status string, extra M) error {
+	if status == "running" && r.crowd != nil {
+		r.crowd.starts(r, stage)
+	}
 	rec := M{"status": status, "at": util.Now()}
 	if before := util.MapOr(r.stages()[stage]); before["status"] == "running" {
 		rec["started_at"] = before["at"]
@@ -723,7 +731,12 @@ func (r *Run) stagePrepare() error {
 	delete(r.State, "archived")
 	delete(r.State, "files_gone")
 	delete(r.stages(), "archive")
+	r.State["archive_tried"] = false
+	if _, known := r.State["setup_started"]; !known {
+		r.State["setup_started"] = false // its absence marks an older ajx (util.OlderSetupBegan)
+	}
 	r.State["run_token"] = randHex()
+	r.State["prepare_token"] = r.State["run_token"] // see util.OlderKeyKnown
 	if err := r.save(); err != nil {
 		return err
 	}
@@ -1101,6 +1114,10 @@ func (r *Run) stageExecute() error {
 	exec["stopped_at"] = nil
 	exec["stop_reason"] = "running"
 	exec["process_record"] = r.processRecordPath()
+	if r.crowd != nil {
+		exec["attempts_at_once"] = int64(r.crowd.limit) // until the task ends and it is known
+	}
+	exec["runner_stop"] = nil // tells an ajx that records a runner's container from an older one (util.OlderWorker)
 	r.State["execute"] = exec
 	if err := r.save(); err != nil {
 		return err
@@ -1131,6 +1148,9 @@ func (r *Run) stageExecute() error {
 		stop = "unknown"
 	}
 	merged["stop_reason"] = stop
+	if r.crowd != nil {
+		merged["attempts_at_once"] = int64(r.crowd.taskEnded(r))
+	}
 	r.State["execute"] = merged
 	if util.Truthy(proc["argument_problem"]) {
 		r.Log(fmt.Sprintf("[%s] %s", r.RunID, envcheck.WorkerProblem(r.State)))
@@ -1223,6 +1243,9 @@ func (r *Run) stageVerify() (err error) {
 		if err != nil {
 			return err // Python: plugins.get raises outside the check's own error handling
 		}
+		definition := util.MapOr(spec.DatesAsText(check)) // as in TaskInputs, and before the check could change it
+		name := definition["name"]
+		delete(definition, "name")
 		var res M
 		servers := len(r.checkLeftovers)
 		removed := unknown == "" && util.Truthy(r.execState()["removed_workspace"])
@@ -1284,16 +1307,11 @@ func (r *Run) stageVerify() (err error) {
 			res["detail"] = "could not check: before it was asked, ajx had ended or cleaned up what the worker left, " +
 				"so it means nothing that it " + said + " (" + util.Str(res["detail"]) + ")"
 		}
-		definition := M{}
-		for k, v := range check {
-			if k != "name" {
-				definition[k] = v
-			}
-		}
-		rec := M{"name": check["name"], "type": check["type"], "scope": check["scope"], "definition": definition}
+		rec := M{"type": check["type"], "scope": check["scope"]}
 		for k, v := range res {
 			rec[k] = util.HideAll(v)
 		}
+		rec["name"], rec["definition"] = name, definition
 		delete(rec, util.AuthSeen)
 		if len(errs) > 0 {
 			rec["auth_errors"] = anyList(errs)
@@ -2382,14 +2400,23 @@ func (r *Run) stageArchive() error {
 	if err := r.purgeCredentials(false); err != nil {
 		return err
 	}
+	if _, known := r.State["archive_tried"]; !known {
+		r.State["archive_tried"] = false // see takeOverOlder
+	}
+	older := r.State["archive_tried"] == true
+	// The older ajx copied first and then removed the original piece by piece.
+	holds := func(target, src string) bool { return older && treeCovers(target, src, true) }
 	var left, differs, unpruned []string
 	keptFiles, err := r.keptFiles()
 	if err != nil {
 		return err
 	}
-	stays, err := r.leaveOut()
-	if err != nil {
-		return err
+	stays := false
+	oldCopy := filepath.Join(r.RunDir, "workspace") // stays as it is; what changed in the original since is told, not taken out
+	if !(older && util.S(moved["workspace"]) == oldCopy) && !holds(oldCopy, util.S(paths["workspace"])) {
+		if stays, err = r.leaveOut(); err != nil {
+			return err
+		}
 	}
 	for _, pair := range [][2]string{{"workspace", "workspace"}, {"config_dir", "harness-config"}, {"home_dir", "agent-home"}} {
 		key, dest := pair[0], pair[1]
@@ -2397,7 +2424,16 @@ func (r *Run) stageArchive() error {
 		if key == "workspace" && src != "" && moved[key] == nil && !lexists(filepath.Join(r.RunDir, dest)) && r.lost(src) {
 			r.Log(fmt.Sprintf("[%s] archive: the worker's files are gone, nothing was kept: %s did not exist any more", r.RunID, src))
 		}
-		if src == "" || !r.ownedPath(src) || !exists(src) {
+		if src == "" || !r.ownedPath(src) {
+			continue
+		}
+		target := filepath.Join(r.RunDir, dest)
+		if !exists(src) {
+			if st, err := os.Lstat(target); older && util.S(moved[key]) == "" && err == nil && st.IsDir() &&
+				util.OlderCopied(util.S(r.State["archive_error"]), src, r.RunDir) {
+				moved[key] = target // the person removed what the older ajx could not
+				r.Log(fmt.Sprintf("[%s] archive: %s is gone; the copy that an older ajx made of it is in %s", r.RunID, src, target))
+			}
 			continue
 		}
 		if key == "workspace" && stays {
@@ -2417,14 +2453,14 @@ func (r *Run) stageArchive() error {
 				continue
 			}
 		}
-		target := filepath.Join(r.RunDir, dest)
 		// A recorded copy is complete: an earlier archive made it and then could not
 		// remove the original. What is left of that original must never replace it.
 		// (prepare clears the record, so it always belongs to these originals.)
 		st, statErr := os.Lstat(target)
 		copied := util.S(moved[key]) != "" && statErr == nil && st.IsDir()
 		if !copied {
-			if lexists(target) {
+			copied = holds(target, src)
+			if !copied && lexists(target) {
 				// A copy the state does not know. Remove it only when nothing is in it
 				// that the folder coming in lacks (a retried prepare); else keep it. A name
 				// is not enough: it can be the result of another worker.
@@ -2445,10 +2481,12 @@ func (r *Run) stageArchive() error {
 				}
 			}
 			var err error
-			if copied, err = moveTree(src, target); err != nil {
+			if copied {
+				r.Log(fmt.Sprintf("[%s] archive: %s holds all that is left in %s; kept it", r.RunID, target, src))
+			} else if copied, err = moveTree(src, target); err != nil {
 				message := fmt.Sprintf("could not move %s into the run folder: %s. That folder is untouched.", src, pyMessage(err))
 				if len(left)+len(differs)+len(unpruned) > 0 {
-					message += " Also: " + archiveLeftMessage(r.RunID, left, differs, unpruned)
+					message += " Also: " + archiveLeftMessage(r.RunID, left, differs, unpruned, older)
 				}
 				return runtimeErr("%s", message)
 			}
@@ -2514,14 +2552,14 @@ func (r *Run) stageArchive() error {
 		}
 	}
 	if len(left)+len(differs)+len(unpruned) > 0 {
-		return runtimeErr("%s", archiveLeftMessage(r.RunID, left, differs, unpruned))
+		return runtimeErr("%s", archiveLeftMessage(r.RunID, left, differs, unpruned, older))
 	}
 	return nil
 }
 
 // archiveLeftMessage says what a finished copy left behind (Python
 // runner._archive_left_message).
-func archiveLeftMessage(runID string, left, differs, unpruned []string) string {
+func archiveLeftMessage(runID string, left, differs, unpruned []string, older bool) string {
 	var parts []string
 	if len(unpruned) > 0 {
 		parts = append(parts, "ajx keeps nothing of the agent's own home and config folder but the transcript a report is made "+
@@ -2530,8 +2568,12 @@ func archiveLeftMessage(runID string, left, differs, unpruned []string) string {
 			"such as root in a container, need that user) and run `ajx run <trial> --runs "+runID+" --stages archive`.")
 	}
 	if len(left) > 0 {
-		parts = append(parts, "a complete copy is in the run folder, but the original could not be removed: "+
-			strings.Join(left, ", ")+". Nothing is lost. To finish, make the original removable (`chmod -R u+w` for "+
+		has := "a complete copy is in the run folder, but the original could not be removed: " + strings.Join(left, ", ") + ". Nothing is lost."
+		if older {
+			has = "the copy in the run folder holds all that is left of the original, which could not be removed: " + strings.Join(left, ", ") +
+				". An older ajx tried to archive it before: if it tried more than once, files may be missing in both."
+		}
+		parts = append(parts, has+" To finish, make the original removable (`chmod -R u+w` for "+
 			"read-only folders; files made by another user, such as root in a container, need that user) and run "+
 			"`ajx run <trial> --runs "+runID+" --stages archive`: ajx compares the original with the copy first and removes it only "+
 			"when the copy holds all of it. That run is always safe to repeat.")
