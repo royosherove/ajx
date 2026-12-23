@@ -15,6 +15,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"syscall"
 
@@ -410,6 +411,7 @@ func (a *OpenAIAPI) value(name string, env map[string]string, drop []string) (va
 func (a *OpenAIAPI) route(env map[string]string, drop []string) (key, base, why string) {
 	key, _ = a.value(openaiKey, env, drop)
 	base, named := a.value(openaiBase, env, drop)
+	_, own := a.own(env)
 	switch {
 	case named && base == "":
 		why = openaiBase + " is named but empty, so ajx does not know where the key may go: write the address, " + openaiItself
@@ -417,34 +419,47 @@ func (a *OpenAIAPI) route(env map[string]string, drop []string) (key, base, why 
 		why = a.Unsure
 	case base != "" && !plainAddress.MatchString(base):
 		why = openaiBase + " is not a plain http address: write http:// or https://, a host and a path. It stands on Codex's command line, so it may hold no user, password or query. For a gateway that asks for one use the auth type codex-provider, with the secret in a variable that its env_key or env_http_headers names"
-	case a.Codex && util.Dropped(codexKey, drop) && a.own(env) == "":
-		why = "`unset` takes CODEX_API_KEY away, the name by which Codex reads the key: take it out of `unset`. The key of this profile stands in place of the caller's CODEX_API_KEY anyway"
+	case a.Codex && util.Dropped(codexKey, drop) && !own:
+		found := drop[slices.IndexFunc(drop, func(name string) bool { return util.Dropped(codexKey, []string{name}) })]
+		why = "`unset` takes CODEX_API_KEY away, the name by which Codex reads the key: take " + found + " out of `unset`. The key of this profile stands in place of the caller's CODEX_API_KEY anyway"
 	}
 	return key, base, why
 }
 
-// own is a CODEX_API_KEY that the profile itself names.
-func (a *OpenAIAPI) own(env map[string]string) string {
+// own is a CODEX_API_KEY that the profile itself names, and whether it does.
+func (a *OpenAIAPI) own(env map[string]string) (string, bool) {
 	own, named := a.Env()[codexKey]
 	if v, ok := env[codexKey]; ok && named {
 		own = v
 	}
-	return strings.TrimSpace(own)
+	return strings.TrimSpace(own), named
 }
 
 // MissingKey is why Codex may not start without a key: it would take another
 // sign-in to the address of this one. "" for none.
 func (a *OpenAIAPI) MissingKey(env map[string]string, drop []string) string {
-	if key, _ := a.value(openaiKey, env, drop); !a.Codex || key != "" || a.own(env) != "" {
+	name := codexKey
+	key, own := a.own(env)
+	if !own {
+		name = openaiKey
+		key, _ = a.value(openaiKey, env, drop)
+	}
+	if !a.Codex || key != "" {
 		return ""
 	}
-	var names []string
-	for _, name := range plugin.EnvRefs(util.S(util.MapOr(a.Conf["env"])[openaiKey])) {
-		if strings.TrimSpace(os.Getenv(name)) == "" {
-			names = append(names, name)
+	var empty []string
+	for _, ref := range plugin.EnvRefs(util.S(util.MapOr(a.Conf["env"])[name])) {
+		if strings.TrimSpace(os.Getenv(ref)) == "" {
+			empty = append(empty, ref)
 		}
 	}
-	return "auth " + a.Profile + " has no key, and Codex could use another sign-in: set " + util.OrStr(strings.Join(names, ", "), openaiKey)
+	cure := "set " + util.OrStr(strings.Join(empty, ", "), name)
+	if own && len(empty) == 0 {
+		cure = "take the empty CODEX_API_KEY out of its env"
+	} else if len(empty) == 0 && strings.TrimSpace(os.Getenv(name)) != "" {
+		cure = "the trial leaves " + name + " empty or takes it away. Write " + name + ` = "${` + name + `}" in the env of [auth.` + a.Profile + "]"
+	}
+	return "auth " + a.Profile + " has no key, and Codex could use another sign-in: " + cure
 }
 
 const openaiItself = "or https://api.openai.com/v1 for OpenAI itself"
@@ -469,7 +484,7 @@ func (a *OpenAIAPI) ForAgent(env map[string]string, drop []string) map[string]st
 	if base != "" {
 		out[openaiBase] = base
 	}
-	if a.own(env) == "" {
+	if _, own := a.own(env); !own {
 		out[codexKey] = key
 	}
 	return out

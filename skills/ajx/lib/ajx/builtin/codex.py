@@ -236,22 +236,29 @@ class OpenAIApi(Auth):
             why = ("OPENAI_BASE_URL is not a plain http address: write http:// or https://, a host and a path. It stands on Codex's "
                    "command line, so it may hold no user, password or query. For a gateway that asks for one use the auth type "
                    "codex-provider, with the secret in a variable that its env_key or env_http_headers names")
-        elif self.codex and env_name_matches("CODEX_API_KEY", drop) and not self._own(env):
-            why = ("`unset` takes CODEX_API_KEY away, the name by which Codex reads the key: take it out of `unset`. The key of this "
-                   "profile stands in place of the caller's CODEX_API_KEY anyway")
+        elif self.codex and self._own(env) is None and (found := [name for name in drop if env_name_matches("CODEX_API_KEY", (name,))]):
+            why = (f"`unset` takes CODEX_API_KEY away, the name by which Codex reads the key: take {found[0]} out of `unset`. The key of "
+                   "this profile stands in place of the caller's CODEX_API_KEY anyway")
         return key, base, why
 
     def _own(self, env):
-        """A CODEX_API_KEY that the profile itself names."""
+        """A CODEX_API_KEY that the profile itself names, else None."""
         own = self.env()
-        return str({**own, **env}["CODEX_API_KEY"]).strip() if "CODEX_API_KEY" in own else ""
+        return str({**own, **env}["CODEX_API_KEY"]).strip() if "CODEX_API_KEY" in own else None
 
     def missing_key(self, env, drop):
         """Why Codex may not start without a key: it would take another sign-in to the address of this one. "" for none."""
-        if not self.codex or self._value("OPENAI_API_KEY", env, drop)[0] or self._own(env):
+        own = self._own(env)
+        if not self.codex or own or own is None and self._value("OPENAI_API_KEY", env, drop)[0]:
             return ""
-        names = [name for name in env_refs((self.conf.get("env") or {}).get("OPENAI_API_KEY")) if not os.environ.get(name, "").strip()]
-        return f"auth {self.profile} has no key, and Codex could use another sign-in: set {', '.join(names) or 'OPENAI_API_KEY'}"
+        name = "OPENAI_API_KEY" if own is None else "CODEX_API_KEY"
+        empty = [ref for ref in env_refs((self.conf.get("env") or {}).get(name)) if not os.environ.get(ref, "").strip()]
+        cure = f"set {', '.join(empty) or name}"
+        if own is not None and not empty:
+            cure = "take the empty CODEX_API_KEY out of its env"
+        elif not empty and os.environ.get(name, "").strip():
+            cure = f'the trial leaves {name} empty or takes it away. Write {name} = "${{{name}}}" in the env of [auth.{self.profile}]'
+        return f"auth {self.profile} has no key, and Codex could use another sign-in: {cure}"
 
     def refusal(self):
         """What the trial has to change before any call of this profile; "" for nothing. A missing key is no part of it."""
@@ -262,7 +269,7 @@ class OpenAIApi(Auth):
         key, base, why = self._route(env, drop)
         if why or not key or base and not self.codex:  # ajx cannot tell a command of the trial's own the address
             return {}
-        return {"OPENAI_API_KEY": key, **({"OPENAI_BASE_URL": base} if base else {}), **({} if self._own(env) else {"CODEX_API_KEY": key})}
+        return {"OPENAI_API_KEY": key, **({"OPENAI_BASE_URL": base} if base else {}), **({"CODEX_API_KEY": key} if self._own(env) is None else {})}
 
     def base_args(self, ctx):
         env, drop = ctx["env"], tuple(ctx.get("unset_env") or ())
