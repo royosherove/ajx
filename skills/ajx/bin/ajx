@@ -781,11 +781,12 @@ def _doctor_cells(spec, tmp, skipped=None, unchecked=None, failed_sign_ins=None,
         elsewhere = not checks.get("runs_here", checks["local_runner"])
         if elsewhere and rn.name == "wrapper":
             unsigned = False  # behind ssh or sudo it signs in with what its own side has, not with the copy
+        here = checks["local_runner"]  # behind any prefix not: `env HOME=...` stays on this machine and changes the sign-in
         ask_env, says_where = _saved_sign_in_env(auth, eff) if unsigned else (eff, False)
         # Elsewhere another sign-in answers, but for a copied one.
-        auth_probe = unchecked_probe() if offline or elsewhere and not says_where else once(
+        auth_probe = unchecked_probe() if offline or not (here or says_where) else once(
             ("auth", auth.profile, auth.harness, sig(ask_env)), lambda: envcheck.probe_auth_identity(auth, ask_env))
-        if elsewhere and (auth_probe["error"] or "").startswith(NO_PROGRAM):
+        if not here and (auth_probe["error"] or "").startswith(NO_PROGRAM):
             auth_probe = unchecked_probe()  # nothing was asked: the program is where the worker runs
         checks["auth_identity"] = auth_probe["output"] or None
         if not profile:
@@ -808,7 +809,7 @@ def _doctor_cells(spec, tmp, skipped=None, unchecked=None, failed_sign_ins=None,
         first, _ = _sign_in_first(spec, auth.profile)
         if unsigned:  # the copy is made before every step; without says_where the answer needs it
             first = "" if says_where else COPIES_FIRST
-        if probs and elsewhere and not unsigned and envcheck.only_the_saved_sign_in_is_missing(auth):
+        if probs and not here and not unsigned and envcheck.only_the_saved_sign_in_is_missing(auth):
             _uncheck(unchecked, cell["id"], "saved sign-in where the worker runs",
                      f"Not on this machine ({'; '.join(probs)}). {WHY_ELSEWHERE}")
             probs = []
@@ -825,7 +826,7 @@ def _doctor_cells(spec, tmp, skipped=None, unchecked=None, failed_sign_ins=None,
             print(f"    FAILED model identity check: {failure}")
             ok = False
             late_sign_ins.append(auth.profile) if unsigned else sign_in_failed(auth.profile)
-        elif not offline and elsewhere and envcheck.asks_identity(auth, eff):
+        elif not offline and not here and envcheck.asks_identity(auth, eff):
             _uncheck(unchecked, cell["id"], "model sign-in where the worker runs", WHY_ELSEWHERE)
         checks["task_identity"] = None
         if ident_cmd and checks["local_runner"] and offline:

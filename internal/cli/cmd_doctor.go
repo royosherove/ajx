@@ -933,15 +933,16 @@ func doctorCells(sp util.M, tmp string, r *report, offline bool) (bool, error) {
 		if elsewhere && rn.Name() == "wrapper" {
 			unsigned = false // behind ssh or sudo it signs in with what its own side has, not with the copy
 		}
-		asksCopy := unsigned // the answer needs the copy that only a run makes
+		here := util.Truthy(checks["local_runner"]) // behind any prefix not: `env HOME=...` stays on this machine and changes the sign-in
+		asksCopy := unsigned                        // the answer needs the copy that only a run makes
 		env, asked := eff, false
 		if unsigned {
 			env, asked = savedSignInEnv(auth, eff)
 		}
-		if !offline && (asked || !elsewhere) { // elsewhere another sign-in answers, but for a copied one
+		if !offline && (asked || here) { // elsewhere another sign-in answers, but for a copied one
 			authProbe = probeAuth(auth, env)
 			asksCopy = unsigned && !asked
-			if elsewhere && strings.HasPrefix(authProbe.Error, plugin.NoProgram) {
+			if !here && strings.HasPrefix(authProbe.Error, plugin.NoProgram) {
 				authProbe = plugin.CommandProbe{} // nothing was asked: the program is where the worker runs
 			}
 		}
@@ -974,7 +975,7 @@ func doctorCells(sp util.M, tmp string, r *report, offline bool) (bool, error) {
 		} else if unsigned { // the copy is made before every step
 			first = ""
 		}
-		if len(probs) > 0 && onlySavedSignInMissing(auth) && elsewhere && !unsigned && !offline {
+		if len(probs) > 0 && onlySavedSignInMissing(auth) && !here && !unsigned && !offline {
 			r.uncheck(id, "sign_in", "saved sign-in where the worker runs", nil, "Not on this machine ("+strings.Join(probs, "; ")+"). "+whyElsewhere)
 			probs = nil
 		} else if len(probs) > 0 && first != "" && onlySavedSignInMissing(auth) && !unsigned && !offline {
@@ -997,7 +998,7 @@ func doctorCells(sp util.M, tmp string, r *report, offline bool) (bool, error) {
 			} else {
 				r.signInFailed(sp, ab.Profile, false)
 			}
-		} else if !offline && elsewhere && plugin.AsksIdentity(auth, eff) {
+		} else if !offline && !here && plugin.AsksIdentity(auth, eff) {
 			r.uncheck(id, "model_identity", "model sign-in where the worker runs", nil, whyElsewhere)
 		}
 		checks["task_identity"] = nil

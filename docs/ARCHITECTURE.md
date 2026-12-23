@@ -93,7 +93,7 @@ So AJX cannot answer for a worker on another machine or of another user:
 | `[[preflight]]` | It runs on this machine, in `doctor` and in the run. One that fails stops the run. One that passes is `NOT CHECKED` for the worker, unless you write `location = "host"`: then it is about this machine, or reaches the other side itself (`run = "ssh user@host aws sts get-caller-identity"`) |
 | Clean configuration | `config_isolated` in `state.json` is `null`, and `run.json` and the report say `clean asked for, not known` |
 
-`nice`, `timeout`, `env` and the like only start the worker here, so none of this applies to them, except that `doctor` still lists the task identity as `NOT CHECKED`.
+`nice`, `timeout`, `env` and the like only start the worker here, so none of this applies to them, except that `doctor` still lists the sign-in and the task identity as `NOT CHECKED`: such a prefix can change them (`env HOME=...`).
 
 ## Environment and agent profiles
 
