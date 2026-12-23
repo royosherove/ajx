@@ -373,14 +373,19 @@ func TestFailedPreparationDoesNotConfirmUnattemptedCleanup(t *testing.T) {
 }
 
 func TestUnconfirmedWorkerOverridesSuccessfulTaskCleanup(t *testing.T) {
-	for _, teardown := range []bool{true, false} {
-		t.Run(fmt.Sprint(teardown), func(t *testing.T) {
+	for i := 0; i < 4; i++ {
+		teardown, stray := i%2 == 0, i > 1
+		t.Run(fmt.Sprint(teardown, stray), func(t *testing.T) {
 			body := oneCheck
 			if !teardown {
 				body = "[[verify]]\nrun = \"true\"\n"
 			}
 			trial := writeTrial(t, 1, body)
 			h := hooks(0, mutateRun(t, func(_ string, state util.M) {
+				if stray { // of a command that ajx stopped, and could not end
+					state["still_running"] = []any{util.M{"pid": int64(7), "id": "", "name": "7 (sudo)"}}
+					return
+				}
 				state["worker_cleanup"] = util.M{"confirmed": false, "status": "unconfirmed"}
 			}))
 			code, res, _ := evaluate(t, Options{Trial: trial, RequireCleanup: true}, h)

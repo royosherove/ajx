@@ -138,7 +138,7 @@ func dockerCall(c context.Context, limit time.Duration, env map[string]string, a
 	util.OwnGroup(cmd) // `docker` can be a script, and has helpers of its own
 	var o, e bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &o, &e
-	if err = cmd.Run(); err != nil && e.Len() == 0 {
+	if err = util.Answered(cmd.Run()); err != nil && e.Len() == 0 {
 		e.WriteString(err.Error())
 	}
 	return strings.TrimSpace(o.String()), util.Tail(strings.TrimSpace(e.String()), 600), err
