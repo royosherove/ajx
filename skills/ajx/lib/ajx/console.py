@@ -41,7 +41,8 @@ from pathlib import Path
 from . import abandoned, base, envcheck, export as exportmod, inputfiles, known_values, older, plan_edit, plugins, runner, spec as specmod
 from . import model_catalog, worker_owner
 from .report_ui import LABELS, STATUSES
-from .util import SKILL_ROOT, edited_page, file_id, kept_pages, now, own_folder, parse_ts, same_process, sha256_bytes, worker_may_run
+from .util import (SKILL_ROOT, clean, decode, edited_page, file_id, kept_pages, loads, now, own_folder, parse_ts, same_process,
+                   sha256_bytes, whole, worker_may_run)
 
 # This program's own launcher. A release package keeps it as bin/ajx-python; bin/ajx is the native program there.
 AJX_BIN = SKILL_ROOT / "bin" / "ajx-python"
@@ -600,7 +601,7 @@ def _journal(trial):
 def record(trial, actor, kind, **fields):
     """Append one action and return it with its line number `n`. A single O_APPEND write keeps lines
     whole across processes."""
-    entry = {"at": now(), "actor": actor, "kind": kind, **{k: v for k, v in fields.items() if v is not None}}
+    entry = clean({"at": now(), "actor": actor, "kind": kind, **{k: v for k, v in fields.items() if v is not None}})
     raw = json.dumps(entry, ensure_ascii=False, sort_keys=True).encode("utf-8")
     path = _journal(trial)
     fd = os.open(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600)
@@ -1078,8 +1079,7 @@ def read_json(path, default=None):
     gives the default, and each byte that is no UTF-8 becomes one U+FFFD. The console shows a broken
     run folder; it does not stop on one. (The runner reads with util.read_json and still refuses it.)"""
     try:
-        text = Path(path).read_bytes().decode("utf-8", "surrogateescape")
-        return json.loads(re.sub("[\udc80-\udcff]", "\ufffd", text), parse_constant=_no_constant)
+        return loads(decode(Path(path).read_bytes()), parse_constant=_no_constant)
     except (OSError, ValueError, RecursionError):
         return default
 
@@ -1281,7 +1281,7 @@ def _outputs(d, st, limit=200, budget=4000, fixture=None):
                 continue
             if stat.S_ISREG(info.st_mode):
                 # A name that is not UTF-8 (possible on Linux) must not break the JSON of every poll.
-                rel = str(path.relative_to(root)).encode("utf-8", "surrogateescape").decode("utf-8", "replace")
+                rel = whole(str(path.relative_to(root)))
                 found.append({"path": rel, "size": info.st_size, "mtime": info.st_mtime,
                               "starting_file": _same_file(path, info, Path(fixture) / rel) if fixture else False})
     return found, False
@@ -3318,7 +3318,7 @@ def _handler(app):
             if not 0 <= length <= 2_000_000:
                 raise ConsoleError("request too large or malformed")
             try:
-                data = json.loads(self.rfile.read(length) or b"{}")
+                data = loads(decode(self.rfile.read(length)) or "{}")
             except (ValueError, RecursionError):
                 raise ConsoleError("the request body is not valid JSON") from None
             if not isinstance(data, dict):

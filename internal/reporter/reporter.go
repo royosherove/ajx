@@ -55,7 +55,7 @@ func Prompt(name string, kv ...string) (string, error) {
 	for i := 0; i+1 < len(kv); i += 2 {
 		text = strings.ReplaceAll(text, "{{"+kv[i]+"}}", kv[i+1])
 	}
-	return text, nil
+	return strings.ReplaceAll(text, "\x00", "\uFFFD"), nil // an agent can print it, and no command line takes it
 }
 
 func vocabulary() (string, error) {

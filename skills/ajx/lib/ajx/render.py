@@ -168,7 +168,7 @@ def declare(run, run_dir, tel):
         return
     run["task_outcome_declared"] = shown or None
     run.pop("final_message", None)
-    (Path(run_dir) / FINAL_MESSAGE_FILE).write_text(whole + "\n" if whole else "", encoding="utf-8", errors="replace")
+    (Path(run_dir) / FINAL_MESSAGE_FILE).write_text(whole + "\n" if whole else "", encoding="utf-8")
     if shown != whole or before:
         run["final_message"] = {"characters": len(whole), "file": FINAL_MESSAGE_FILE if shown != whole else None,
                                 "earlier_lines": before}

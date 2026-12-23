@@ -13,7 +13,7 @@ from pathlib import Path
 from . import known_values, plugins
 from .envcheck import stages_sign_in
 from .evidence import both_ends
-from .util import (SKILL_ROOT, ReporterFolder, files_in, files_made, note_originals, note_renewal, read_json, remove_files,
+from .util import (SKILL_ROOT, ReporterFolder, clean, files_in, files_made, loads, note_originals, note_renewal, read_json, remove_files,
                    write_json)
 
 PROMPTS = SKILL_ROOT / "prompts"
@@ -25,7 +25,7 @@ def _prompt(name, **values):
     text = (PROMPTS / name).read_text(encoding="utf-8")
     for k, v in values.items():
         text = text.replace("{{" + k + "}}", str(v))
-    return text
+    return text.replace("\0", "\ufffd")   # an agent can print it, and no command line takes it
 
 
 def narrate_prompt(spec, cell, run_id, digest):
@@ -113,6 +113,7 @@ def _reporter_call(spec, run_dir, stage, prompt, schema=None):
             finally:
                 if private:
                     private.remove()
+    result.update(clean({k: result.get(k) for k in (("text", "structured") if schema else ("text",))}))   # a plugin can parse by itself
     proc = result["proc"]
     proc.update(role="reporter", harness=harness.name)
     proc["is_error"] = bool(proc.get("is_error") or proc.get("timed_out")
@@ -123,7 +124,7 @@ def _reporter_call(spec, run_dir, stage, prompt, schema=None):
             text = (result.get("text") or "").strip()
             fenced = re.fullmatch(r"```(?:json)?\s*\n(.*?)\n```", text, re.DOTALL)
             try:
-                data = json.loads(fenced.group(1) if fenced else text)
+                data = loads(fenced.group(1) if fenced else text)
             except (ValueError, TypeError):
                 data = None
         if not schema_valid(data, schema):
@@ -256,7 +257,7 @@ def extract(spec, run_dir):
     data = res["structured"] or {}
     if not data and res["text"] and not res["proc"].get("is_error"):
         try:
-            data = json.loads(res["text"])
+            data = loads(res["text"])
         except json.JSONDecodeError:
             data = {}
     extractor = {"model_ids": res["proc"].get("model_ids"), "output_tokens": res["proc"].get("output_tokens")}

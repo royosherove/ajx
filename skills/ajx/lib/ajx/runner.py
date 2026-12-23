@@ -49,7 +49,7 @@ from .evidence import assign_ids, build_digest, isolation_scan, measure_run
 from . import known_values, leftout, util, worker_owner
 from .base import TEXT_EVENT_MAX, probe_command
 from .builtin.generic import IMAGE_RECORD, DockerRunner, image_id
-from .util import (check_stop, child_env, clear_stop, context_shell, noted_stops, now, read_json, request_stop,
+from .util import (check_stop, child_env, clean, clear_stop, context_shell, noted_stops, now, read_json, request_stop,
                    run_shell, seconds_between, sha256_bytes, skill_fingerprint, stop_requested, stop_waits, write_json,
                    write_record)
 
@@ -2474,7 +2474,7 @@ class Run:
 
     def stage_normalize(self):
         ctx = self.ctx()
-        tel = self.harness.normalize(ctx, "execute")
+        tel = clean(self.harness.normalize(ctx, "execute"))   # a plugin can parse by itself
         if lost := envcheck.output_lost(self.state):
             tel["limitations"].append(lost)
             for count in ("tool_status", "usage_status"):
@@ -2548,7 +2548,7 @@ class Run:
             if proc:
                 self.state["narrate"] = proc
                 self.save()
-                ntel = self.harness.normalize(ctx, "narrate", exclude_message_ids=tel.get("message_ids") or [])
+                ntel = clean(self.harness.normalize(ctx, "narrate", exclude_message_ids=tel.get("message_ids") or []))
                 write_json(self.run_dir / "telemetry.narrate.json", ntel)
                 text = (ntel.get("final_text") or "").strip()
         rejected = narration_rejection(text, ntel) if proc else None
