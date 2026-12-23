@@ -7,6 +7,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -391,32 +392,91 @@ func againInner(trial string, o AgainOpts, plan *string) (*exec.Cmd, M, error) {
 // suspended (Ctrl-Z), stops the worker of every running attempt, runs task cleanup, releases the environment and archives the
 // evidence; an attempt that waits its turn never starts. Returns M{pid}.
 // When no ajx runs, it ends the workers that a killed one left.
-func Stop(trial, actor string) (M, error) { return stopRun(trial, actor, nil) }
+func Stop(trial, actor string) (M, error) { return stopRun(trial, actor, nil, nil) }
 
-func stopRun(trial, actor string, launched onLaunch) (M, error) {
+// unplaced is what a person has to hear before a stop ends a run, or a left
+// worker, whose records do not prove which folder it belongs to: an older ajx made
+// them, and in a copy (`cp -r`) of its folder they are the same. They name the trial
+// file by its path, which a renamed folder lost and a copy in its place has: it is
+// told, and the person decides. run: what the answer is for.
+func unplaced(out, run, what string) M {
+	named := util.S(readMap(filepath.Join(out, "matrix-plan.json"))["trial_file"])
+	if named != "" {
+		named = "They name the trial file " + named + ". "
+	}
+	return M{"run": run, "text": "An older ajx started " + what + ", and its records do not prove which folder it belongs to. " + named +
+		"If this folder is a copy of another one, made while the run went on, the run belongs to that folder, and a stop here can end it there. " +
+		"If this folder is no copy, the run is its own."}
+}
+
+// askLeft is askUnplaced for the workers that a killed ajx left in these attempts.
+func askLeft(out string, rids []string, sure any) error {
+	var asked, workers []string
+	for _, rid := range rids {
+		state := readMap(filepath.Join(out, "runs", rid, "state.json"))
+		if state["place"] != "here" && util.S(util.Get(state, "place", "ino")) == "" {
+			asked = append(asked, rid)
+			workers = append(workers, rid+" "+util.S(util.Get(state, "execute", "started_at"))) // a later one has the same id
+		}
+	}
+	if len(asked) == 0 {
+		return nil
+	}
+	return askUnplaced(unplaced(out, strings.Join(workers, ", "), "the worker of "+strings.Join(asked, ", ")), sure)
+}
+
+// unplacedJob is unplaced for the job of activeJob; nil: its folder is known.
+func unplacedJob(trial, out string, job M) M {
+	if job["journal_ino"] != nil { // see ownJob
+		return nil
+	}
+	pid, _ := intOf(job["pid"])
+	lock := lockInfo(out, lockName(trial)) // not that of a copy; the second lock names its folder in output
+	if holder, ok := intOf(lock["pid"]); ok && holder == pid && (util.Map(lock["place"]) != nil || util.S(lock["output"]) != "") {
+		return nil
+	}
+	return unplaced(out, strconv.Itoa(pid), "this run (process "+strconv.Itoa(pid)+")")
+}
+
+// askUnplaced refuses a stop until the person was told: sure is the run they said yes to.
+func askUnplaced(ask M, sure any) error {
+	if ask == nil || util.S(sure) == ask["run"] {
+		return nil
+	}
+	return &Error{Status: 409, Extra: M{"unplaced": ask}, Msg: "Nothing was stopped. " + util.S(ask["text"])}
+}
+
+func stopRun(trial, actor string, launched onLaunch, sure any) (M, error) {
 	trial, err := watchedTrial(trial)
 	if err != nil {
 		return nil, err
 	}
 	sp, _ := load(trial)
 	entries, _ := readEntries(trial, 0)
-	job := activeJob(trial, entries, outputDir(trial, sp))
+	out := outputDir(trial, sp)
+	job := activeJob(trial, entries, out)
 	if job == nil {
-		return stopLeft(trial, actor, sp, entries, launched)
+		return stopLeft(trial, actor, sp, entries, launched, sure)
 	}
 	if job["job"] != "run" && job["job"] != "stages" {
 		return nil, Errorf("no run is in progress")
 	}
 	pid, _ := intOf(job["pid"])
+	stopping := false
 	if l := last(entries, "stop_requested"); l != nil {
-		if lp, _ := intOf(l["pid"]); lp == pid && eq(l["job_n"], job["n"]) {
-			if util.Suspended(pid) { // Ctrl-Z again, in the middle of the cleanup: it only goes on
-				_ = syscall.Kill(pid, syscall.SIGCONT)
-				return M{"pid": pid}, nil
-			}
-			return nil, Conflict("already stopping: AJX is stopping the worker and cleaning up, and a second signal could cut " +
-				"that cleanup short")
-		}
+		lp, _ := intOf(l["pid"])
+		stopping = lp == pid && eq(l["job_n"], job["n"])
+	}
+	if stopping && !util.Suspended(pid) {
+		return nil, Conflict("already stopping: AJX is stopping the worker and cleaning up, and a second signal could cut " +
+			"that cleanup short")
+	}
+	if err := askUnplaced(unplacedJob(trial, out, job), sure); err != nil {
+		return nil, err
+	}
+	if stopping { // Ctrl-Z again, in the middle of the cleanup: it only goes on
+		_ = syscall.Kill(pid, syscall.SIGCONT)
+		return M{"pid": pid}, nil
 	}
 	// SIGINT takes the runner's handled interruption: stop every running worker, tear down, release, archive.
 	// A run suspended with Ctrl-Z is woken first, not after it: on macOS a Go program never sees a signal that
@@ -436,12 +496,12 @@ func stopRun(trial, actor string, launched onLaunch) (M, error) {
 // process is the worker's is the launch record's, as for every stop: nothing
 // else is signalled. `ajx run` does it, for it also runs the cleanup. Of an
 // attempt that the trial file cannot name any more, only the worker is ended.
-func stopLeft(trial, actor string, sp M, entries []M, launched onLaunch) (M, error) {
+func stopLeft(trial, actor string, sp M, entries []M, launched onLaunch, sure any) (M, error) {
 	if ready := readiness(trial, ""); ready["status"] == "checking" || pendingStart(entries, ready) != nil {
 		return nil, Conflict("a start is being checked; stop the run when it runs")
 	}
 	out := outputDir(trial, sp)
-	var named, unnamed, failed []string
+	var named, unnamed, failed, ids []string
 	for _, rid := range runDirs(out) {
 		d := filepath.Join(out, "runs", rid)
 		left := runner.AbandonedAttempt(d, readMap(filepath.Join(d, "state.json")))
@@ -452,6 +512,7 @@ func stopLeft(trial, actor string, sp M, entries []M, launched onLaunch) (M, err
 			failed = append(failed, rid+": "+left.Older)
 			continue
 		}
+		ids = append(ids, rid)
 		if cellForRun(sp, rid) != nil {
 			named = append(named, rid)
 		} else {
@@ -460,6 +521,9 @@ func stopLeft(trial, actor string, sp M, entries []M, launched onLaunch) (M, err
 	}
 	if len(named)+len(unnamed)+len(failed) == 0 {
 		return nil, Errorf("no run is in progress")
+	}
+	if err := askLeft(out, ids, sure); err != nil {
+		return nil, err
 	}
 	answer := M{"stopped": util.List(unnamed)}
 	var wg sync.WaitGroup
@@ -504,7 +568,7 @@ func stopLeft(trial, actor string, sp M, entries []M, launched onLaunch) (M, err
 
 var runIDRe = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]*-r[0-9]+$`)
 
-func runStages(trial, actor string, runID, stageSet any, launched onLaunch) (M, error) {
+func runStages(trial, actor string, runID, stageSet any, launched onLaunch, sure any) (M, error) {
 	trial, err := TrialFile(trial)
 	if err != nil {
 		return nil, err
@@ -521,6 +585,12 @@ func runStages(trial, actor string, runID, stageSet any, launched onLaunch) (M, 
 	rid := pstr(runID)
 	if _, isS := runID.(string); !isS || !runIDRe.MatchString(rid) || !isFile(filepath.Join(out, "runs", rid, "state.json")) {
 		return nil, Errorf("run %s not found", pyRepr(runID))
+	}
+	d := filepath.Join(out, "runs", rid)
+	if left := runner.AbandonedAttempt(d, readMap(filepath.Join(d, "state.json"))); left.MayRun() && left.Older == "" { // it would end the worker
+		if err := askLeft(out, []string{rid}, sure); err != nil {
+			return nil, err
+		}
 	}
 	// One attempt only: its siblings in the cell keep their files, and no model call or cleanup command is repeated for them.
 	cmd, entry, err := launch(trial, "stages", []string{"run", trial, "--runs", rid, "--stages", set}, actor,

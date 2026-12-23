@@ -34,7 +34,7 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent / "lib"))
 
 from ajx import console, envcheck, plan_edit, plugins, runner, spec as specmod  # noqa: E402
-from ajx.util import now, read_json, sha256_bytes, write_json  # noqa: E402
+from ajx.util import file_id, now, read_json, sha256_bytes, write_json  # noqa: E402
 
 plan_edit._DOCKER.update(at=float("inf"), info={"images": [], "host": ""})  # never ask Docker in tests
 
@@ -954,6 +954,59 @@ class ProcessIdentityTest(DemoCase):
         with self.assertRaisesRegex(console.ConsoleError, "no run is in progress"):
             console.stop(self.trial, "user")
 
+    def test_a_stop_asks_when_the_run_may_belong_to_another_folder(self):
+        """An older ajx wrote no folder into its records, so in a copy of that folder they are the same: nothing is
+        stopped before the person was told, and said yes to that run."""
+        out, proc = self.out(), self._sleeper("ajx", "run")
+        (out / "runs").mkdir(parents=True)
+        dev, ino = file_id(out)
+        lock = {"pid": proc.pid, "host": socket.gethostname(), "at": now(), "place": {"run_dir": str(out), "dev": dev, "ino": ino}}
+
+        def asks(name, run, sure=None):
+            with self.subTest(name):
+                with self.assertRaisesRegex(console.Conflict, "the run belongs to that folder") as refused:
+                    console.stop(self.trial, "user", sure=sure)
+                self.assertEqual(refused.exception.extra["unplaced"]["run"], run)
+                self.assertIsNone(console._last(console.read_entries(self.trial)[0], "stop_requested"))
+                self.assertIsNone(proc.poll())
+
+        write_json(out / ".lock", lock)
+        self._journal_job(proc)   # by the console of an older ajx, of a run that names its folder
+        process = console.snapshot(self.trial)["process"]
+        self.assertEqual((process["state"], process["outside"], process["unplaced"]), ("running", False, None))
+        del lock["place"]
+        write_json(out / ".lock", lock)
+        asks("the journal of an older ajx", str(proc.pid))
+        console.record(self.trial, "console", "job_finished", job_n=console._last(console.read_entries(self.trial)[0], "job_started")["n"])
+        asks("the lock of an older ajx", str(proc.pid))
+        asks("a yes to another run", str(proc.pid), "1")
+        for odd in ([1], "x", {"trial_file": 5}):
+            write_json(out / "matrix-plan.json", odd)
+            asks(f"matrix-plan.json holds {odd}", str(proc.pid))
+        (out / "matrix-plan.json").unlink()
+        self.assertIn(f"process {proc.pid}", console.snapshot(self.trial)["process"]["unplaced"])
+        console.stop(self.trial, "user", sure=str(proc.pid))
+        proc.wait(10)
+
+    def test_a_stop_asks_about_a_left_worker_too(self):
+        run = self.out() / "runs" / "gone-r1"   # not in the plan: the console ends the worker itself
+        run.mkdir(parents=True)
+        write_json(run / "execute.process.json", {})
+        at, stopped = "2026-01-01T00:00:00.000Z", []
+        state = {"execute": {"started_at": at, "process_record": str(run / "execute.process.json")},
+                 "stages": {"execute": {"status": "running", "at": at}}}
+        with mock.patch.object(console.worker_owner, "stop_recorded", lambda path: stopped.append(path)):
+            for place in (None, {"run_dir": "/elsewhere"}):   # the second: a later ajx looked at the copy
+                write_json(run / "state.json", {**state, "place": place})
+                for sure in (None, "gone-r1 2025-01-01T00:00:00.000Z"):   # a yes to an earlier worker of that name
+                    with self.assertRaisesRegex(console.Conflict, "the worker of gone-r1,"):
+                        console.stop(self.trial, "user", sure=sure)
+            with self.assertRaisesRegex(console.Conflict, "the worker of gone-r1"):   # the cleanup button
+                console.run_stages(self.trial, "user", "gone-r1", console.STOP_STAGES)
+            self.assertEqual(stopped, [])
+            console.stop(self.trial, "user", sure=f"gone-r1 {at}")
+        self.assertEqual(len(stopped), 1)
+
     def test_ajx_run_refuses_a_plan_that_changed_after_approval(self):
         res = subprocess.run([sys.executable, str(AJX), "run", str(self.trial), "--expect-plan", "0" * 64],
                              capture_output=True, text=True, timeout=60)
@@ -991,7 +1044,9 @@ class BrokenTrialFileTest(DemoCase):
         out, proc = self.out(), self._sleeper("ajx", "run")
         (out / "runs").mkdir(parents=True)
         write_json(out / "matrix-plan.json", {"trial_file": str(trial or self.trial), "order": ["demo-r1"]})
-        write_json(out / ".lock", {"pid": proc.pid, "host": socket.gethostname(), "at": now()})
+        dev, ino = file_id(out)
+        write_json(out / ".lock", {"pid": proc.pid, "host": socket.gethostname(), "at": now(),
+                                   "place": {"run_dir": str(out), "dev": dev, "ino": ino}})
         console.snapshot(self.trial)  # a console has looked once
         return out, proc
 
