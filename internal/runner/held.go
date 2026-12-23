@@ -306,6 +306,9 @@ func holdCall(sp M, scratch, config, why string) error {
 // moveCall moves the own folder of a report call to kept, or, when that is on
 // another disk and a file cannot be read, beside the reports: there a rename will do.
 func moveCall(sp M, scratch, kept string) error {
+	if !lexists(scratch) { // the agent removed it
+		return os.Mkdir(filepath.Join(kept, "call"), 0o700)
+	}
 	copied, err := moveTree(scratch, filepath.Join(kept, "call"))
 	if err == nil && copied {
 		err = removeOwnTree(scratch)
@@ -370,10 +373,7 @@ func tellHeldCalls(dir string) {
 // nothing of the call may go, also as it is still at work.
 func holdLeftCall(sp M, scratch string) bool {
 	path := filepath.Join(scratch, reporter.AtWork)
-	if st, err := os.Lstat(scratch); err != nil || !st.IsDir() {
-		return false
-	}
-	if !lexists(path) { // no call was cut, or its agent removed the note too
+	if st, err := os.Lstat(scratch); err != nil || !st.IsDir() || !lexists(path) { // no call was cut, or its agent removed the note too
 		return holdUnnotedCall(sp, scratch)
 	}
 	lock, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
@@ -402,6 +402,16 @@ func holdLeftCall(sp M, scratch string) bool {
 		copyOf = ""
 	}
 	places := util.PlacesFrom(record["places"])
+	if len(places) == 0 { // none was there, or the agent wrote over the note
+		for _, folder := range left {
+			folder.Close()
+		}
+		if holdUnnotedCall(sp, scratch) {
+			return true
+		}
+		_ = os.Remove(path)
+		return false
+	}
 	why := util.SignInAway(places, copyOf, filepath.Join(config, "auth.json"))
 	if why == "" {
 		why = util.TakeCopiesOut(scratch, places, util.SignInContent(filepath.Join(config, "auth.json")))
@@ -415,23 +425,24 @@ func holdLeftCall(sp M, scratch string) bool {
 }
 
 // holdUnnotedCall: what the sign-in was as that call began is not known, so ajx
-// deletes nothing that can be one.
+// deletes only what is the same as the one in its place. True also when that call
+// is still at work.
 func holdUnnotedCall(sp M, scratch string) bool {
+	left := util.LeftReporterFolders(sp, scratch)
 	config, why := "", ""
-	for _, folder := range util.LeftReporterFolders(sp, scratch) {
+	for _, folder := range left {
 		defer folder.Close()
 		config = folder.Path
-		if !folder.HasNote() {
+		if !folder.HasNote() && lexists(scratch) {
 			why = util.UnsureCall + "the agent removed ajx's own notes in " + scratch
 		}
 	}
+	if util.ReporterAtWork(sp, scratch, left) {
+		return true
+	}
 	if why == "" {
 		places, _ := util.WatchSignIns(sp)
-		var copied []byte
-		if config != "" {
-			copied = util.SignInContent(filepath.Join(config, "auth.json"))
-		}
-		why = util.LeftInCall(scratch, places, copied)
+		why = util.UnnotedCall(scratch, config, places)
 	}
 	if why == "" {
 		return false

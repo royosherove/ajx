@@ -328,11 +328,33 @@ def _listed(paths):
     return os.fsencode(leftout.listing(paths)).decode("utf-8", "replace")
 
 
-def left_in_call(folder, places, *contents):
-    """What can be a sign-in in the folder of a report call of which nothing is noted."""
-    copies, alike, unread = copies_in(folder, places, *contents)
-    found = copies + alike + (unread if any(not place.number for place in places) else [])
-    found = [path for path in found if path != os.path.join(folder, "config", "auth.json")]   # of version 1.2.3, which goes
+def unnoted_call(folder, config, places):
+    """For a report call that was cut, and of which no good note says what the sign-in was as it began. folder is its own
+    folder, config the private one, "" when there is none. Not empty when one of them holds what can be a sign-in and is not
+    the same as one that is in its place now."""
+    in_place = {_sum(data) for data in (content(place.path) for place in places if not place.number) if data}
+
+    def same(path):
+        try:
+            return _sum(_read(path)) in in_place
+        except FileNotFoundError:
+            return True
+        except OSError:
+            return False
+    if config:
+        if not in_place:
+            return f"{UNSURE_CALL}your own is not in its place, and that call left {config}"
+        copied = os.path.join(config, "auth.json")
+        if not same(copied):
+            return UNSURE_CALL + copied
+        _, alike, unread = copies_in(config, places)
+        if alike or unread:
+            return UNSURE_CALL + _listed(alike + unread)
+    old = os.path.join(folder, "config", "auth.json")   # there version 1.2.3 had its copy, and no private folder
+    goes = not config and in_place or same(old)
+    found = [path for one in copies_in(folder, places) for path in one if path != old or not goes]
+    if not found and not goes:
+        found = [old]
     return UNSURE_CALL + _listed(found) if found else ""
 
 
@@ -413,6 +435,9 @@ def _move_call(spec, scratch, kept):
     """Move the own folder of a report call to kept, or, when that is on another disk and a file cannot be read, beside the
     reports: there a rename will do."""
     from .runner import _move_tree, _remove_own_tree
+    if not os.path.lexists(scratch):   # the agent removed it
+        os.mkdir(os.path.join(kept, "call"), 0o700)
+        return
     try:
         if _move_tree(scratch, os.path.join(kept, "call")):
             _remove_own_tree(scratch)
@@ -474,9 +499,7 @@ def _at_work(path):
 def hold_left_call(spec, scratch):
     """Do that for a call that a killed ajx left. True when nothing of the call may go, also as it is still at work."""
     path = Path(scratch) / AT_WORK
-    if os.path.islink(scratch) or not os.path.isdir(scratch):
-        return False
-    if not os.path.lexists(path):   # no call was cut, or its agent removed the note too
+    if os.path.islink(scratch) or not os.path.lexists(path):   # no call was cut, or its agent removed the note too
         return _hold_unnoted_call(spec, str(scratch))
     if _at_work(path):
         return True
@@ -488,6 +511,11 @@ def hold_left_call(spec, scratch):
             return True
     recorded = util.read_json(path)
     recorded = recorded if isinstance(recorded, dict) else {}
+    if not places_from(recorded.get("places")):   # none was there, or the agent wrote over the note
+        if _hold_unnoted_call(spec, str(scratch)):
+            return True
+        path.unlink(missing_ok=True)
+        return False
     left = util.ReporterFolder.left(spec, scratch)
     try:
         config = str(left[-1].path) if left else ""
@@ -505,14 +533,17 @@ def hold_left_call(spec, scratch):
 
 
 def _hold_unnoted_call(spec, scratch):
-    """What the sign-in was as that call began is not known, so ajx deletes nothing that can be one."""
+    """What the sign-in was as that call began is not known, so ajx deletes only what is the same as the one in its place.
+    True also when that call is still at work."""
     left = util.ReporterFolder.left(spec, scratch)
     try:
+        if util.ReporterFolder.at_work(spec, scratch, left):
+            return True
         config = str(left[-1].path) if left else ""
-        if any(not os.path.lexists(folder.pointer) for folder in left):
+        if os.path.lexists(scratch) and any(not os.path.lexists(folder.pointer) for folder in left):
             why = f"{UNSURE_CALL}the agent removed ajx's own notes in {scratch}"
         else:
-            why = left_in_call(scratch, watch(spec)[0], content(os.path.join(config, "auth.json")) if config else b"")
+            why = unnoted_call(scratch, config, watch(spec)[0])
         if why:
             hold_call(spec, scratch, config, why)
         return bool(why)

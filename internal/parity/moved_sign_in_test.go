@@ -57,6 +57,7 @@ func TestParityMovedSignIn(t *testing.T) {
 		{name: "a second name", act: `ln "$OWN" x`, stays: true},
 		{name: "by a report call", act: `mv "$OWN" auth.json`, stage: "extract"},
 		{name: "by a report call over its copy", act: `mv -f "$OWN" "$CODEX_HOME/auth.json"`, stage: "extract"},
+		{name: "killed in a report call whose note went", act: `mv -f "$OWN" "$CODEX_HOME/auth.json"; rm -f *.json`, stage: "extract", kill: true},
 		{name: "keep the workspace", act: `mv "$OWN" auth.json`, more: []string{"--keep-workspace"}},
 		{name: "by stages", act: `mv "$OWN" auth.json`, more: []string{"--stages", "prepare,execute"}},
 		{name: "killed after it went over the copy", act: `mv -f "$OWN" "$CODEX_HOME/auth.json"`, kill: true},

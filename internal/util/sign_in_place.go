@@ -438,19 +438,46 @@ func eachFile(dir string, mayOpen bool, visit func(path string, data []byte)) (u
 // UnsureCall begins what TakeCopiesOut says.
 const UnsureCall = "ajx cannot tell whether it is one: "
 
-// LeftInCall is what can be a sign-in in the folder of a report call of which
-// nothing is noted.
-func LeftInCall(dir string, places []SignInPlace, contents ...[]byte) (why string) {
-	copies, alike, unread := CopiesIn(dir, "", places, contents...)
-	all := append(copies, alike...)
-	if hasFile(places) {
-		all = append(all, unread...)
+// UnnotedCall is for a report call that was cut, and of which no good note says
+// what the sign-in was as it began. dir is its own folder, config the private one,
+// "" when there is none. why is not empty when one of them holds what can be a
+// sign-in and is not the same as one that is in its place now.
+func UnnotedCall(dir, config string, places []SignInPlace) (why string) {
+	inPlace := map[[32]byte]bool{}
+	for _, p := range places {
+		if data := SignInContent(p.Path); p.Number == "" && len(data) > 0 {
+			inPlace[sha256.Sum256(data)] = true
+		}
 	}
-	all = slices.DeleteFunc(all, func(path string) bool { return path == filepath.Join(dir, "config", "auth.json") }) // of version 1.2.3, which goes
-	if len(all) == 0 {
-		return ""
+	same := func(path string) bool {
+		data, err := readSignIn(path)
+		return errors.Is(err, fs.ErrNotExist) || err == nil && inPlace[sha256.Sum256(data)]
 	}
-	return UnsureCall + listed(all)
+	if config != "" {
+		if len(inPlace) == 0 {
+			return UnsureCall + "your own is not in its place, and that call left " + config
+		}
+		if copied := filepath.Join(config, "auth.json"); !same(copied) {
+			return UnsureCall + copied
+		}
+		_, alike, unread := CopiesIn(config, "", places)
+		if all := append(alike, unread...); len(all) > 0 {
+			return UnsureCall + listed(all)
+		}
+	}
+	copies, alike, unread := CopiesIn(dir, "", places)
+	old := filepath.Join(dir, "config", "auth.json") // there version 1.2.3 had its copy, and no private folder
+	if config == "" && len(inPlace) > 0 {
+		same = func(string) bool { return true }
+	}
+	all := slices.DeleteFunc(slices.Concat(copies, alike, unread), func(path string) bool { return path == old && same(old) })
+	if len(all) == 0 && !same(old) {
+		all = []string{old}
+	}
+	if len(all) > 0 {
+		return UnsureCall + listed(all)
+	}
+	return ""
 }
 
 func hasFile(places []SignInPlace) bool {

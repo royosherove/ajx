@@ -1303,6 +1303,28 @@ class ReporterFolder:
     def left(cls, spec, scratch):
         """The private folders that killed ajx left of calls whose own folder is scratch. Each is locked now: end
         with remove_left."""
+        found = []
+        for path, pointer in sorted(cls._all_of(spec, scratch).items()):
+            try:
+                found.append(cls(path, pointer))
+            except OSError:
+                continue
+        return found
+
+    @classmethod
+    def at_work(cls, spec, scratch, left):
+        """An ajx that is at work holds a private folder of a call whose own folder is scratch. left: those that this
+        process took."""
+        for path in set(cls._all_of(spec, scratch)) - {str(folder.path) for folder in left}:
+            with suppress(OSError):
+                info = os.lstat(path)
+                if stat.S_ISDIR(info.st_mode) and info.st_uid == os.geteuid():
+                    return True
+        return False
+
+    @staticmethod
+    def _all_of(spec, scratch):
+        """All private folders of such calls, each with the note in scratch that names it."""
         scratch, pointers = Path(scratch), {}
         for note in scratch.glob("*.at") if scratch.is_dir() and not scratch.is_symlink() else ():
             if _REPORTER_FOLDER.fullmatch(note.stem) and note.is_file() and not note.is_symlink():
@@ -1324,13 +1346,7 @@ class ReporterFolder:
                 continue
             for name in names:
                 pointers.setdefault(os.path.join(root, name), scratch / f"{name}.at")
-        found = []
-        for path, pointer in sorted(pointers.items()):
-            try:
-                found.append(cls(path, pointer))
-            except OSError:
-                continue
-        return found
+        return pointers
 
     def close(self):
         """Leave the folder as it is."""

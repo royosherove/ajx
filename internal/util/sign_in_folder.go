@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"syscall"
@@ -175,6 +176,34 @@ func opened(dir string, info os.FileInfo) {
 // LeftReporterFolders are the private folders that killed ajx left of calls
 // whose own folder is scratch. Each is locked now: end with RemoveLeft.
 func LeftReporterFolders(sp M, scratch string) (left []*ReporterFolder) {
+	pointers := reporterFoldersOf(sp, scratch)
+	for _, dir := range SortedKeys(pointers) {
+		if f := lockReporterFolder(dir, false); f != nil {
+			f.pointer = pointers[dir]
+			left = append(left, f)
+		}
+	}
+	return left
+}
+
+// ReporterAtWork: an ajx that is at work holds a private folder of a call whose
+// own folder is scratch. left are those that this process took.
+func ReporterAtWork(sp M, scratch string, left []*ReporterFolder) bool {
+	for dir := range reporterFoldersOf(sp, scratch) {
+		info, err := os.Lstat(dir)
+		if err != nil || slices.ContainsFunc(left, func(f *ReporterFolder) bool { return f.Path == dir }) {
+			continue
+		}
+		if st, ok := info.Sys().(*syscall.Stat_t); ok && info.IsDir() && int(st.Uid) == os.Geteuid() {
+			return true
+		}
+	}
+	return false
+}
+
+// reporterFoldersOf are all private folders of such calls, each with the note in
+// scratch that names it.
+func reporterFoldersOf(sp M, scratch string) map[string]string {
 	pointers := map[string]string{}
 	if st, err := os.Lstat(scratch); err == nil && st.IsDir() {
 		notes, _ := os.ReadDir(scratch)
@@ -202,13 +231,7 @@ func LeftReporterFolders(sp M, scratch string) (left []*ReporterFolder) {
 			}
 		}
 	}
-	for _, dir := range SortedKeys(pointers) {
-		if f := lockReporterFolder(dir, false); f != nil {
-			f.pointer = pointers[dir]
-			left = append(left, f)
-		}
-	}
-	return left
+	return pointers
 }
 
 // Remove ends the folder of a call that is over. The sign-in of the person is in

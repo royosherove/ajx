@@ -251,6 +251,33 @@ class HeldSignInTest(unittest.TestCase):
         [kept] = (self.root / "ws").iterdir()
         self.assertEqual((kept / "call" / "a").read_text(), sign_in(2))
 
+    def test_a_cut_report_call_that_has_the_only_file(self):
+        """Its agent moved the sign-in into the private folder, and removed or overwrote ajx's note."""
+        scratch = self.root / "trials" / "t" / "ajx-reports" / "p" / "t" / "extract.reporter"
+        spec = {"trial": {"workspace_root": str(self.root / "ws"), "output_dir": str(scratch.parent)}}
+        (self.root / "ws").mkdir()
+        for note in (None, "{}", '{"places": []}'):
+            for back in (False, True):   # the person signed in again, or put it back
+                with self.subTest(note=note, back=back):
+                    scratch.mkdir(parents=True)
+                    self.file.write_text(sign_in(2))
+                    held_sign_in._KNOWN.clear()
+                    private = util.ReporterFolder.new(spec, scratch)
+                    self.file.rename(private.path / "auth.json")
+                    if note:
+                        (scratch / held_sign_in.AT_WORK).write_text(note)
+                    if back:
+                        shutil.copyfile(private.path / "auth.json", self.file)
+                    if not note:
+                        self.assertTrue(held_sign_in.hold_left_call(spec, scratch), "it is at work")
+                        self.assertTrue((private.path / "auth.json").exists())
+                    private.close()
+                    self.assertEqual(held_sign_in.hold_left_call(spec, scratch), not back)
+                    self.assertEqual([path.read_text() for path in (self.root / "ws").rglob("auth.json")], [sign_in(2)])
+                    shutil.rmtree(self.root / "trials")
+                    for folder in (self.root / "ws").iterdir():
+                        shutil.rmtree(folder)
+
     def test_a_report_call_that_is_at_work_is_left_alone(self):
         import subprocess
         scratch = self.root / "out" / "synthesize.reporter"
