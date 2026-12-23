@@ -31,7 +31,10 @@ def look(run_dir, state):
 def _worker(run_dir, state):
     if util.worker_settled(state):
         return worker_owner.HAS_ENDED, 0
-    worker, pid = worker_owner.recorded_worker(run_dir / "execute.process.json")
+    record = run_dir / "execute.process.json"
+    worker, pid = worker_owner.recorded_worker(record)
+    if state["stages"]["execute"].get("status") != "running" and not record.is_file():
+        worker = worker_owner.HAS_ENDED  # it came back, and no launch is on record
     try:
         kind = ((util.read_json(run_dir / "environment.json", {}) or {}).get("runner") or {}).get("type")
     except (OSError, ValueError, AttributeError):
