@@ -435,7 +435,7 @@ print(json.dumps(spec._older_raw(sys.argv[2])))`, filepath.Join(root, "skills", 
 // cleaned up by a plain rerun once its setup ran; before that nothing starts.
 func TestParityABegunAttemptIsCleanedUpAndNotStarted(t *testing.T) {
 	for _, which := range []string{"py", "go"} {
-		for _, inSetup := range []bool{true, false} {
+		for _, inSetup := range []bool{true, false} { // killed in setup; or prepared, so its worker would start
 			f := newTrialFile(t, "", "[[setup]]\nrun = 'true'\n[[teardown]]\nrun = 'echo x >> \"$AJX_TRIAL_DIR/torn\"'\n", "")
 			good := f.text()
 			runCLI(t, which, f.dir, "run", f.trial, "--stages", "prepare")
@@ -453,6 +453,13 @@ func TestParityABegunAttemptIsCleanedUpAndNotStarted(t *testing.T) {
 			if torn != inSetup || !inSetup && res.code != 2 || readFile(filepath.Join(f.run(), "execute.raw.jsonl")) != "" ||
 				!inSetup && !strings.Contains(res.stderr, "cell has no setting enviroment") {
 				t.Errorf("%s: %+v\n%s", which, res, readFile(path))
+			}
+			if !inSetup { // corrected, it runs
+				f.write(good)
+				runCLI(t, which, f.dir, "run", f.trial)
+				if readFile(filepath.Join(f.run(), "execute.raw.jsonl")) == "" {
+					t.Errorf("%s: the corrected trial does not start: %s", which, readFile(path))
+				}
 			}
 		}
 	}

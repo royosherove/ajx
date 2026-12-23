@@ -134,7 +134,10 @@ def _older_raw(text):
     if "\r\n" not in text:
         return None
     lower = text.lower()
-    mark, joined = (c for c, _ in zip((c for c in map(chr, range(0xE000, 0xF8FF)) if c not in text and f"{ord(c):04x}" not in lower), "12"))
+    free = (c for c in map(chr, range(0xE000, 0xF8FF)) if c not in text and f"\\u{ord(c):04x}" not in lower and f"\\u0000{ord(c):04x}" not in lower)
+    mark, joined = next(free, None), next(free, None)
+    if not joined:
+        return None
 
     def kept(found):
         token = found[0]

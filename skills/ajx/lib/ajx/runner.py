@@ -1897,7 +1897,7 @@ def _go_parallel(runs, parallel, stages, keep_workspace):
 def refuse_start(spec, only_cells=None, only_runs=None, stages=None):
     """Raise when an attempt that would start has a cell that asks for something ajx would drop, or that mounts a folder
     that is not there. An attempt whose worker, setup or environment profile
-    began is not asked: a rerun only cleans it up. One that would be prepared again is. A folder that [[setup]] or [[preflight]]
+    began is not asked: a rerun only cleans it up. One whose worker would still start is. A folder that [[setup]] or [[preflight]]
     may still make is asked for right before the worker starts."""
     if spec.get("_cleanup_only") or stages and not {"prepare", "execute"} & set(stages):
         return
@@ -1907,13 +1907,15 @@ def refuse_start(spec, only_cells=None, only_runs=None, stages=None):
         state = Path(spec["trial"]["output_dir"]) / "runs" / attempt / "state.json"
         try:
             state = read_json(state, {}) or {}
-            began = bool(state.get("setup_started") or state.get("environment_contract_sha256")) or state["stages"]["execute"]["status"] in (*TERMINAL, "running")
-        except (OSError, ValueError, KeyError, TypeError, AttributeError):   # not started; a damaged record is refused by itself
-            began = False
+            prepare, execute = ((state.get("stages") or {}).get(name, {}).get("status") for name in ("prepare", "execute"))
+        except (OSError, ValueError, TypeError, AttributeError):   # a damaged record is refused by itself
+            state, prepare, execute = {}, None, None
+        began = execute in (*TERMINAL, "running") or prepare == "interrupted" or prepare != "done" and bool(
+            state.get("setup_started") or state.get("environment_contract_sha256"))
         if began or only_runs is not None and attempt not in only_runs:
             continue
         problems = specmod.setting_problems(spec, cell)
-        if not spec["setup"] and not spec["preflight"]:
+        if prepare == "done" or not spec["setup"] and not spec["preflight"]:
             problems += specmod.missing_mounts(spec, cell)
         if problems:
             found.append(f"cell {cell['id']}: {'; '.join(problems)}")
