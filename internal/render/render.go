@@ -549,6 +549,12 @@ func WriteRunJSON(sp, cellM M, rep int, runDir string, state M, h plugin.Harness
 	if reportui.CleanupProblem(profiles["environment_cleanup"]) {
 		limitations = append(limitations, "environment cleanup not confirmed; owned resources may still exist (see run.json)")
 	}
+	// A worker behind ssh or sudo loads what its own side has.
+	unknownConfig := util.Get(env, "env_checks", "configuration", "known_where_worker_runs") == false
+	if unknownConfig {
+		limitations = append(limitations, "the worker ran behind runner.prefix: ajx cannot know which harness configuration it "+
+			"loaded there, nor whether that was clean")
+	}
 	var prior string
 	switch {
 	case profiles["agent_configuration"] != nil:
@@ -559,7 +565,9 @@ func WriteRunJSON(sp, cellM M, rep int, runDir string, state M, h plugin.Harness
 			"adapter; no explicit agent configuration profile selected"
 	default:
 		prior = "fresh session; no AJX material; unnamed workspace; "
-		if util.Truthy(ex["config_isolated"]) {
+		if unknownConfig {
+			prior += "harness config of the worker's own side, not known to ajx"
+		} else if util.Truthy(ex["config_isolated"]) {
 			prior += "isolated harness config"
 		} else {
 			prior += "harness user config loaded"
@@ -586,6 +594,9 @@ func WriteRunJSON(sp, cellM M, rep int, runDir string, state M, h plugin.Harness
 		if util.Truthy(v) {
 			settings[k] = v
 		}
+	}
+	if unknownConfig && settings["config"] == "clean" {
+		settings["config"] = "clean asked for, not known"
 	}
 	var modelID any
 	if ids := strs(tel["model_ids"]); len(ids) > 0 && strings.Join(ids, ",") != "" {

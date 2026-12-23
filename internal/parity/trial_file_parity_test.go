@@ -394,6 +394,8 @@ func TestParityOlderAttemptsWithoutTheMountedFolder(t *testing.T) {
 			t.Fatalf("%s: the plan does not say what the mounts mean: %s", which, text)
 		}
 		os.WriteFile(plan, []byte(older), 0o644)
+		state := filepath.Join(f.run(), "state.json") // an older ajx kept no settings with the attempt
+		os.WriteFile(state, []byte(strings.Replace(readFile(state), `"cell_contract"`, `"-"`, 1)), 0o644)
 		if res := again(); res.code != 2 || !strings.Contains(res.stderr, "an older ajx did not give docker the folders") {
 			t.Errorf("%s: joined the attempts of an older ajx: %+v", which, res)
 		}
