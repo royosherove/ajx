@@ -90,14 +90,33 @@ def task_inputs(spec):
     return json.loads(json.dumps(out, default=str))
 
 
+def _plain_ends(value):
+    """An older Go ajx kept the carriage returns of a trial file with Windows line ends in its commands and wrote
+    them into matrix-plan.json. A line end is a line end on both sides of a comparison: that folder is no changed one."""
+    if isinstance(value, str):
+        return value.replace("\r\n", "\n")
+    if isinstance(value, dict):
+        out = {k: _plain_ends(v) for k, v in value.items()}
+        run = value.get("run")
+        # A command without a name is named after its first 60 characters, counted with the carriage returns.
+        if isinstance(run, str) and value.get("name") == run[:60]:
+            out["name"] = out["run"][:60]
+        return out
+    return [_plain_ends(v) for v in value] if isinstance(value, list) else value
+
+
 def same_inputs(saved, current):
     """== for JSON values, as the Go CLI compares them: 1 equals 1.0, true does not equal 1."""
+    return _same(_plain_ends(saved), _plain_ends(current))
+
+
+def _same(saved, current):
     if isinstance(saved, bool) or isinstance(current, bool):
         return isinstance(saved, bool) and isinstance(current, bool) and saved == current
     if isinstance(saved, dict) and isinstance(current, dict):
-        return saved.keys() == current.keys() and all(same_inputs(v, current[k]) for k, v in saved.items())
+        return saved.keys() == current.keys() and all(_same(v, current[k]) for k, v in saved.items())
     if isinstance(saved, list) and isinstance(current, list):
-        return len(saved) == len(current) and all(map(same_inputs, saved, current))
+        return len(saved) == len(current) and all(map(_same, saved, current))
     return saved == current
 
 
@@ -148,22 +167,24 @@ def contract_changes(saved, current):
         after = (current.get("cells") or {}).get(cid)
         if after is None:
             continue
-        out += [f"cell {cid} {k}: {before.get(k)!r} -> {after.get(k)!r}" for k in before if before.get(k) != after.get(k)]
+        out += [f"cell {cid} {k}: {before.get(k)!r} -> {after.get(k)!r}" for k in before
+                if not same_inputs(before.get(k), after.get(k))]
     for part in ("reporter", "limits"):
         before, after = saved.get(part) or {}, current.get(part) or {}
-        out += [f"{part} {k}: {before.get(k)!r} -> {after.get(k)!r}" for k in before if before.get(k) != after.get(k)]
+        out += [f"{part} {k}: {before.get(k)!r} -> {after.get(k)!r}" for k in before
+                if not same_inputs(before.get(k), after.get(k))]
     return out
 
 
 def _profile_contract(profiles):
     """Ignore volatile source identities when comparing the matrix's saved inputs."""
-    return json.dumps({
+    return json.dumps(_plain_ends({
         "environments": profiles["environments"],
         "agent_configurations": {
             name: agent_configuration.resume_contract(profile)
             for name, profile in profiles["agent_configurations"].items()
         },
-    }, sort_keys=True)
+    }), sort_keys=True)
 
 
 class LockedError(RuntimeError):
@@ -675,6 +696,8 @@ class Run:
         paths = self.state.get("paths", {})
         archived = self.state.get("archived", {})
         env = specmod.worker_env(self.spec, self.cell, self.auth)
+        if self.state.get("run_token"):  # what the worker tags with it, a teardown finds by it
+            env[envcheck.RUN_TOKEN_VAR] = self.state["run_token"]
         unset = list(self.auth.unset())
         if not self.environment_profile and self.cell.get("shell_startup") == "skip":
             quiet = self.run_dir / "no-shell-startup"
@@ -1044,7 +1067,13 @@ class Run:
             write_json(self.run_dir / "teardown.json", results)
             for cmd in self.spec["teardown"]:
                 try:
-                    res = self._command(cmd, ctx)
+                    if not ctx["run_token"] and envcheck.RUN_TOKEN_VAR in cmd["run"]:
+                        at = now()
+                        res = {"cmd": cmd["run"], "exit_code": None, "timed_out": False, "started_at": at, "stopped_at": at,
+                               "stdout": "", "stderr": "ajx did not run this command: the attempt has no run token on record, "
+                               "so it could only delete by a wrong tag", "location": cmd["location"]}
+                    else:
+                        res = self._command(cmd, ctx)
                 except ValueError as exc:  # the environment refuses the attempt's paths, as once it is archived
                     at = now()
                     res = {"cmd": cmd["run"], "exit_code": None, "timed_out": False, "started_at": at, "stopped_at": at,
@@ -1872,6 +1901,28 @@ def _go_parallel(runs, parallel, stages, keep_workspace):
         future.result()
 
 
+def refuse_start(spec, only_cells=None, only_runs=None, stages=None):
+    """Raise when an attempt that would start has a cell that asks for something ajx would drop, or that mounts a folder
+    that is not there. Finished attempts are not asked: nothing starts for them. A folder that [[setup]] or [[preflight]]
+    may still make is asked for right before the worker starts."""
+    if spec.get("_cleanup_only") or stages and not {"prepare", "execute"} & set(stages):
+        return
+    found = []
+    for cell, rep in specmod.run_plan(spec, only_cells):
+        attempt = f"{cell['id']}-r{rep}"
+        state = Path(spec["trial"]["output_dir"]) / "runs" / attempt / "state.json"
+        stage = ((read_json(state, {}) or {}).get("stages") or {}).get("execute") or {}
+        if stage.get("status") in TERMINAL or only_runs is not None and attempt not in only_runs:
+            continue
+        problems = specmod.setting_problems(spec, cell)
+        if not spec["setup"] and not spec["preflight"]:
+            problems += specmod.missing_mounts(spec, cell)
+        if problems:
+            found.append(f"cell {cell['id']}: {'; '.join(problems)}")
+    if found:
+        raise specmod.SpecError("; ".join(sorted(set(found))))
+
+
 def refuse_output(spec, plan=None, doctor=False, piped=False):
     """Raise when `ajx run` would refuse the output folder for what it holds, in the run's own words. It is the
     run's own inspection and writes nothing; doctor and the console ask it for the whole trial before a start.
@@ -1941,6 +1992,7 @@ def run_matrix(spec, only_cells=None, stages=None, keep_workspace=False, log=pri
         raise specmod.SpecError("cleanup requires an existing matrix output directory")
     if not recovery and not cleanup_only(stages):
         specmod.fixture_filter(spec)  # refuse a fixture that cannot be copied before anything is made
+        refuse_start(spec, only_cells, only_runs, stages)
     out.mkdir(parents=True, exist_ok=True)
     unknown = [s for s in (stages or []) if s not in STAGES]
     if unknown:

@@ -285,6 +285,9 @@ func (r *Run) Ctx() *plugin.Ctx {
 	workspace := util.OrStr(util.S(archived["workspace"]), util.S(paths["workspace"]), filepath.Join(r.RunDir, "workspace"))
 	configDir := util.OrStr(util.S(archived["config_dir"]), util.S(paths["config_dir"]))
 	runToken := util.S(r.State["run_token"])
+	if runToken != "" { // what the worker tags with it, a teardown finds by it
+		env[envcheck.RunTokenVar] = runToken
+	}
 	ctx := &plugin.Ctx{
 		Go: r.goctx, Spec: r.Spec, Cell: r.Cell, RunDir: r.RunDir, Workspace: workspace,
 		ConfigDir: configDir, CacheDir: util.S(paths["cache_dir"]),
@@ -1050,8 +1053,14 @@ func (r *Run) stageTeardown() error {
 			return err
 		}
 		for _, cmd := range teardown {
-			res, err := r.command(cmd, ctx, "environment")
-			if err != nil {
+			var res M
+			var err error
+			if ctx.RunToken == "" && strings.Contains(util.S(cmd["run"]), envcheck.RunTokenVar) {
+				at := util.Now()
+				res = M{"cmd": cmd["run"], "exit_code": nil, "timed_out": false, "started_at": at, "stopped_at": at, "stdout": "",
+					"stderr":   "ajx did not run this command: the attempt has no run token on record, so it could only delete by a wrong tag",
+					"location": cmd["location"]}
+			} else if res, err = r.command(cmd, ctx, "environment"); err != nil {
 				return cut(err)
 			}
 			if r.stopped && unrun == "" { // go on: a command on this machine can still run

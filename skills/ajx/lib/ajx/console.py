@@ -1879,6 +1879,7 @@ def preflight_start(trial, plan=None):
 def _refuse_output(spec):
     """What `ajx run` would refuse in the output folder, before a start."""
     try:
+        runner.refuse_start(spec)
         runner.refuse_output(spec)
     except specmod.SpecError as exc:
         raise ConsoleError(str(exc)) from None
@@ -2072,10 +2073,24 @@ def set_value(text, table, key, value, index=0):
         raise ConsoleError(str(exc)) from None
 
 
+def _like_file(text, current):
+    """`text` with the kind of line end that `current`, the bytes of the file it replaces, has on most of its lines.
+    The page edits with plain ones. A text that brings its own Windows ones was edited line by line and stays."""
+    if "\r\n" in text or 2 * current.count(b"\r\n") <= current.count(b"\n"):
+        return text
+    return text.replace("\n", "\r\n")
+
+
+def _file_text(trial):
+    """The file with its own line ends, which set_value keeps line by line."""
+    return Path(trial).read_bytes().decode("utf-8")
+
+
 def _write_trial(trial, text, base_sha, actor, kind, **fields):
     current = Path(trial).read_bytes()
     if base_sha and base_sha != sha256_bytes(current):
         raise Conflict("trial.toml changed on disk (by your agent or an editor). Reload to see the new version.")
+    text = _like_file(text, current)
     try:
         tomllib.loads(text)
     except tomllib.TOMLDecodeError as exc:
@@ -2137,7 +2152,7 @@ def save_settings(trial, changes, base_sha, actor="user"):
     old = (spec or {}).get("trial") or {}
     raw_cells = _raw(trial).get("cells") or []
     cells_before = {i: c.get("model") for i, c in enumerate(raw_cells)}
-    text, notes = Path(trial).read_text(encoding="utf-8"), []
+    text, notes = _file_text(trial), []
     if "timeout_minutes" in changes:
         minutes = _number(changes["timeout_minutes"], "time limit", 1, 24 * 60)
         text = set_value(text, "trial", "timeout_seconds", int(round(minutes * 60)))
@@ -2203,7 +2218,7 @@ def fresh_output(trial, base_sha, actor="user"):
         value = os.path.relpath(target, trial.parent)
     except ValueError:
         value = str(target)
-    text = set_value(Path(trial).read_text(encoding="utf-8"), "trial", "output_dir", value)
+    text = set_value(_file_text(trial), "trial", "output_dir", value)
     sha = _write_trial(trial, text, base_sha, actor, "fresh_output", output_dir=value)
     _release_abandoned(current)
     return {"sha256": sha, "output_dir": value}
@@ -2291,10 +2306,10 @@ def _folder_lock(trial, new_spec, before_text, text, prompt_bytes):
         now = runner.task_inputs(new_spec)
         for key, label in (("verify", "the success checks"), ("setup", "the setup commands"),
                            ("preflight", "the preflight commands"), ("teardown", "the cleanup commands")):
-            if (inputs.get(key) or []) != (now.get(key) or []):
+            if not runner.same_inputs(inputs.get(key) or [], now.get(key) or []):
                 found.append(label)
         for key in runner.TASK_INPUT_KEYS:
-            if inputs.get(key) != now.get(key):
+            if not runner.same_inputs(inputs.get(key), now.get(key)):
                 found.append(f"task {key.replace('_', ' ')}")
     elif same:  # folders made before task_inputs were recorded: compare with the current file
         old, new = tomllib.loads(before_text), tomllib.loads(text)
@@ -2318,7 +2333,7 @@ def save_plan(trial, model, base_sha=None, prompt_sha=None, actor="user", dry_ru
     if not dry_run:
         _ensure_idle(trial)
     before_bytes = Path(trial).read_bytes()
-    before_text = before_bytes.decode("utf-8").replace("\r\n", "\n")  # edited and written with LF
+    before_text = before_bytes.decode("utf-8").replace("\r\n", "\n")  # edited with LF; _write_trial gives the file its own line ends
     try:
         current = plan_edit.read_model(trial, before_text)
         text, prompt, added = plan_edit.render(trial, model, before_text, current)
@@ -2330,7 +2345,9 @@ def save_plan(trial, model, base_sha=None, prompt_sha=None, actor="user", dry_ru
     prompt_file = Path(trial).parent / (current["task"]["prompt_file"] or "task-prompt.md")
     with_nl = lambda t: t if t.endswith("\n") else t + "\n"  # noqa: E731 - the prompt is saved with one
     prompt_changed = prompt is not None and with_nl(prompt) != with_nl(current["task"]["prompt"] or "")
-    body = with_nl(prompt) if prompt_changed else None
+    body = None
+    if prompt_changed:
+        body = _like_file(with_nl(prompt).replace("\r\n", "\n"), prompt_file.read_bytes() if prompt_file.is_file() else b"")
     problems = []
     if prompt is not None and not prompt.strip():
         problems.append("the task prompt cannot be empty")
@@ -2402,7 +2419,7 @@ def save_prompt(trial, text, base_sha, actor="user"):
     text = str(text).replace("\r\n", "\n")
     if not text.strip():
         raise ConsoleError("the task prompt cannot be empty")
-    text = text if text.endswith("\n") else text + "\n"
+    text = _like_file(text if text.endswith("\n") else text + "\n", current)
     tmp = path.with_name(f".{path.name}.console-{os.getpid()}-{threading.get_ident()}.tmp")
     tmp.write_text(text, encoding="utf-8")
     os.replace(tmp, path)

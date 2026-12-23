@@ -860,7 +860,7 @@ func outputView(sp M, out string, runs []M) M {
 			kind = "changed"
 			blocker = "These attempts carry no record of the checks and task inputs they were made with, so no " +
 				"attempt can be added to them. Use a fresh output folder."
-		case !runner.PyEqual(savedInputs, jsonRoundTrip(runner.TaskInputs(sp))):
+		case !runner.SameInputs(savedInputs, jsonRoundTrip(runner.TaskInputs(sp))):
 			kind = "changed"
 			blocker = "The success checks, the setup, preflight or cleanup commands, or the task inputs changed " +
 				"after this output folder was started. Use a fresh output folder; the recorded attempts " +

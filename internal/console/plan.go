@@ -103,12 +103,12 @@ func folderLock(trial string, newSpec M, beforeText, text string, promptBytes []
 	if inputs := util.Map(meta["task_inputs"]); len(inputs) > 0 { // recorded by `ajx run`: comparable for any folder
 		now := jsonRoundTrip(runner.TaskInputs(newSpec))
 		for _, k := range lockedInputs {
-			if !runner.PyEqual(orEmptyList(inputs[k[0]]), orEmptyList(now[k[0]])) {
+			if !runner.SameInputs(orEmptyList(inputs[k[0]]), orEmptyList(now[k[0]])) {
 				found = append(found, k[1])
 			}
 		}
 		for _, key := range runner.TaskInputKeys {
-			if !runner.PyEqual(inputs[key], now[key]) {
+			if !runner.SameInputs(inputs[key], now[key]) {
 				found = append(found, "task "+strings.ReplaceAll(key, "_", " "))
 			}
 		}
@@ -185,7 +185,7 @@ func savePlan(trial string, model any, baseSha, promptSha any, actor string, dry
 	if !utf8.Valid(beforeBytes) {
 		return nil, fmt.Errorf("'utf-8' codec can't decode %s", trial)
 	}
-	beforeText := strings.ReplaceAll(string(beforeBytes), "\r\n", "\n") // edited and written with LF
+	beforeText := strings.ReplaceAll(string(beforeBytes), "\r\n", "\n") // edited with LF; writeTrial gives the file its own line ends
 	current, err := planedit.ReadModelText(trial, beforeText)
 	var rendered *planedit.Rendered
 	var changeList []planedit.Change
@@ -227,7 +227,8 @@ func savePlan(trial string, model any, baseSha, promptSha any, actor string, dry
 	promptChanged := prompt != nil && withNewline(*prompt) != withNewline(currentPrompt)
 	var body *string
 	if promptChanged {
-		b := withNewline(*prompt) // the prompt is saved with one final newline
+		onDisk, _ := os.ReadFile(promptFile)
+		b := likeFile(strings.ReplaceAll(withNewline(*prompt), "\r\n", "\n"), onDisk) // the prompt is saved with one final newline
 		body = &b
 	}
 	problems := []any{}

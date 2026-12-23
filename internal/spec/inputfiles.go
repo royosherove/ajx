@@ -391,6 +391,28 @@ func settingsRecord(sp M, create, used bool) (M, string) {
 	return record, key
 }
 
+// windowsEnds is v with every line end in its strings as Windows writes it.
+func windowsEnds(v any) any {
+	switch t := v.(type) {
+	case string:
+		return strings.ReplaceAll(util.TOMLText(t), "\n", "\r\n")
+	case M:
+		out := M{}
+		for k, x := range t {
+			out[k] = windowsEnds(x)
+		}
+		return out
+	}
+	if l := util.List(v); l != nil {
+		out := make([]any, len(l))
+		for i, x := range l {
+			out[i] = windowsEnds(x)
+		}
+		return out
+	}
+	return v
+}
+
 // compareSettings adds the settings that changed.
 func (c *InputCheck) compareSettings(sp M) {
 	saved := util.MapOr(c.Record["settings"])
@@ -399,6 +421,15 @@ func (c *InputCheck) compareSettings(sp M) {
 	}
 	now, _ := settingsRecord(sp, false, false)
 	comparable := saved["key"] != nil && saved["key"] == now["key"]
+	windows := M{} // the digests an older Go ajx made of a file with Windows line ends: it kept the carriage returns
+	if comparable {
+		older := util.Copy(sp)
+		for _, key := range []string{"env", "adapters", "runner", "cells"} {
+			older[key] = windowsEnds(sp[key])
+		}
+		record, _ := settingsRecord(older, false, false)
+		windows = util.MapOr(record["cells"])
+	}
 	unknown := false
 	savedCells, cells := util.MapOr(saved["cells"]), util.MapOr(now["cells"])
 	for _, setting := range settingNames {
@@ -410,7 +441,7 @@ func (c *InputCheck) compareSettings(sp M) {
 			was, is := util.MapOr(savedCells[cell])[setting[0]], util.MapOr(cells[cell])[setting[0]]
 			switch {
 			case was == nil && is == nil:
-			case was == nil || is == nil || comparable && was != is:
+			case was == nil || is == nil || comparable && was != is && was != util.MapOr(windows[cell])[setting[0]]:
 				changed = append(changed, cell)
 			case !comparable:
 				unknown = true

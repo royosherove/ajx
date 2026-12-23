@@ -441,6 +441,63 @@ def runner_for(spec, cell):
     return plugins.get("runner", conf.get("type", "local"))(conf)
 
 
+def setting_problems(spec, cell):
+    """What a cell asks for and ajx would drop, so the worker would run somewhere else, or with other limits, than the
+    trial file says. A trial with one loads (its recorded results stay readable), but `ajx validate`, `ajx doctor`
+    and every start refuse it. The Go CLI's SettingProblems says the same."""
+    from .builtin.generic import docker_problems
+    out = [f"{table} has no setting {key}, so ajx would not use it: write {want}"
+           for table, items in (("cell", cell), ("[trial]", spec["trial"])) for key in sorted(items)
+           for want in ("environment", "agent_configuration", "runner") if _misspelt(key, want)]
+    if environment_for(spec, cell):
+        return out
+    conf = cell.get("runner") or spec.get("runner") or {}
+    if isinstance(conf, str):
+        conf = {"type": conf}
+    if "type" not in conf and conf.get("image") is not None:
+        out.append('runner names an image but no type, so the worker would run on this machine: write type = "docker"')
+    if _own_docker(conf):
+        out += docker_problems(conf, Path(spec["path"]).parent)
+    return out
+
+
+def missing_mounts(spec, cell):
+    """The folders a docker cell mounts that are not there now."""
+    from .builtin import generic
+    return _of_docker(spec, cell, generic.missing_mounts)
+
+
+def mount_lines(spec, cell):
+    """What each mount of a docker cell is on this machine."""
+    from .builtin import generic
+    return _of_docker(spec, cell, generic.mount_lines)
+
+
+def _of_docker(spec, cell, ask):
+    conf = cell.get("runner") or spec.get("runner") or {}
+    return [] if environment_for(spec, cell) or not _own_docker(conf) else ask(conf, Path(spec["path"]).parent)
+
+
+def _own_docker(conf):
+    """The docker runner is ajx's own, not a plugin of that name."""
+    from .builtin.generic import DockerRunner
+    return isinstance(conf, dict) and conf.get("type") == "docker" and plugins.get("runner", "docker") is DockerRunner
+
+
+def _misspelt(key, want):
+    """`key` is `want` but for its case, its separators or up to two letters (one in a short name)."""
+    if key == want:
+        return False
+    a, b = re.sub(r"[_\- ]", "", key.lower()), want.replace("_", "")
+    row = list(range(len(b) + 1))
+    for i, x in enumerate(a):
+        last, row[0] = row[0], i + 1
+        for j, y in enumerate(b):
+            cost, last = last + (x != y), row[j + 1]
+            row[j + 1] = min(cost, row[j] + 1, last + 1)
+    return row[-1] <= min(2, len(b) // 6)
+
+
 def wrapper_prefix(spec, cell):
     """The parsed prefix of a cell that uses the built-in wrapper runner, else None."""
     conf = cell.get("runner") or spec.get("runner")
@@ -450,13 +507,26 @@ def wrapper_prefix(spec, cell):
     return prefix() if callable(prefix) else None
 
 
+def _token_warning(spec, cell):
+    """The trial tags or cleans up with the run token, and nothing in the wrapper prefix carries it to where the worker
+    runs."""
+    name, conf = "AJX_RUN_TOKEN", cell.get("runner") or spec.get("runner")
+    texts = [spec["task"]["prompt_text"]] + [str(cmd.get("run") or "") for key in ("setup", "verify", "teardown") for cmd in spec[key]]
+    prefix = conf.get("prefix") or []
+    prefix = prefix if isinstance(prefix, str) else " ".join(map(str, prefix))
+    if not any(name in text for text in texts) or "{run_token}" in prefix or name in prefix:
+        return ""
+    return (f"the trial uses ${name}, and a wrapper passes it to the worker only if its program passes variables on, which ssh "
+            "and sudo do not. What the worker tags would have an empty tag, and the cleanup would not find it: put {run_token} into "
+            f'the prefix, as in ["ssh", "me@host", "cd {{workspace}} && env {name}={{run_token}}"] or ["sudo", "-u", "agent", "env", "{name}={{run_token}}"]')
+
+
 def runner_warnings(spec, plan):
     """Wrapper prefixes of which ajx cannot tell how they pass the worker's command on, each with its cells."""
     planned, cells = {c["id"] for c, _ in plan}, {}
     for c in spec["cells"]:
         prefix = wrapper_prefix(spec, c)
-        text = prefix.warning() if prefix and c["id"] in planned else ""
-        if text:
+        for text in filter(None, (prefix.warning(), _token_warning(spec, c)) if prefix and c["id"] in planned else ()):
             cells.setdefault(text, []).append(c["id"])
     return [f"{'cells' if len(ids) > 1 else 'cell'} {', '.join(ids)}: {text}" for text, ids in cells.items()]
 

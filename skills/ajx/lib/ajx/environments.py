@@ -705,7 +705,7 @@ def _redact_env_output(text, env):
     """Inventory is a durable record: mask known supplied values, never serialize its env."""
     replacements = []
     for key, value in env.items():
-        if key in _ISOLATION_ENV or key in _BASE_ENV or not value:
+        if key in _ISOLATION_ENV or key in _BASE_ENV or not value or key == "AJX_RUN_TOKEN":  # the token is no secret
             continue
         if len(value) >= 8 or re.search(r"TOKEN|SECRET|PASSWORD|CREDENTIAL|(?:^|_)KEY$", key, re.I):
             replacements.append((value, f"<redacted env:{key}>"))
