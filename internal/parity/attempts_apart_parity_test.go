@@ -1,6 +1,7 @@
 package parity
 
 import (
+	"encoding/json"
 	"fmt"
 	"net"
 	"os"
@@ -171,6 +172,147 @@ harness = "quick"
 				}
 			}
 		})
+	}
+}
+
+// A server that was there before the attempt began is not the worker's work,
+// also when nothing says who started it. The person's own service is said once
+// and then named in [[preflight]].
+func TestParityAServerThatWasThereBefore(t *testing.T) {
+	const own = `echo GOOD > page.txt; env -i PATH="$PATH" python3 "$DIR/server.py" $PORT "$DIR/new" detach >/dev/null 2>&1; sleep 1`
+	for name, c := range map[string]struct {
+		folder, worker, more string // where the server before works, "" for none
+		note                 string
+	}{
+		"a service of the person":             {"own", "true", "", "was in use before this attempt began, by pid "},
+		"one that a preflight names":          {"own", "true", "[[preflight]]\nrun = 'curl -s http://127.0.0.1:$PORT/'\n", ""},
+		"left by another trial":               {"ws/0123456789", "true", "", "the server of another ajx run held port "},
+		"left by an archived one":             {"other/runs/a-r1/workspace", "true", "", "the server of another ajx run held port "},
+		"the worker puts its own there":       {"own", `kill "$(cat "$DIR/pids")"; sleep 0.3; ` + own, "", ""},
+		"its own without a mark":              {"", own, "", ""},
+		"an unrelated one on another address": {"other", `echo GOOD > page.txt; env -i PATH="$PATH" python3 "$DIR/server.py" $PORT "$DIR/new" detach >/dev/null 2>&1; sleep 1`, "", ""},
+		"a setup only names its address":      {"own", "true", "[[setup]]\nrun = 'echo URL=http://localhost:$PORT > .env'\n", "was in use before this attempt began, by pid "},
+		"beside one on another address": {"own", `python3 -c 'import os, socket, time
+s = socket.create_server(("127.0.0.2", $PORT)); os.fork() and os._exit(0); os.setsid(); open("$DIR/new", "w").write(str(os.getpid())); time.sleep(600)' > /dev/null 2>&1`, "", "was in use before this attempt began, by "},
+		"a service that a setup looks at": {"own", "true", "[[setup]]\nrun = 'curl -s http://127.0.0.1:$PORT/ || exit 1'\n", ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			if _, err := exec.LookPath("curl"); err != nil || strings.HasSuffix(name, "on another address") && runtime.GOOS != "linux" {
+				t.Skip("needs curl, and for 127.0.0.2 Linux")
+			}
+			for _, which := range []string{"py", "go"} {
+				dir := realpath(t.TempDir())
+				port := fmt.Sprint(freePort(t))
+				fill := strings.NewReplacer("$DIR", dir, "$PORT", port).Replace
+				write := func(name, text string) {
+					os.MkdirAll(filepath.Dir(filepath.Join(dir, name)), 0o755)
+					if err := os.WriteFile(filepath.Join(dir, name), []byte(text), 0o644); err != nil {
+						t.Fatal(err)
+					}
+				}
+				write("server.py", apartServer)
+				write("task-prompt.md", "x\n")
+				write("worker.sh", fill(c.worker)+"\n")
+				write("other/runs/a-r1/state.json", "{}")
+				write("trial.toml", fill(`[trial]
+id = "t"
+product = "p"
+workspace_root = "$DIR/ws"
+[task]
+prompt_file = "task-prompt.md"
+[adapters.quick]
+execute = ["/bin/sh", "$DIR/worker.sh"]
+[[verify]]
+name = "command"
+run = "curl -s http://127.0.0.1:$PORT/ | grep GOOD"
+[[verify]]
+name = "http"
+type = "http"
+url = "http://127.0.0.1:$PORT/"
+expect_body = "GOOD"
+`+c.more+`[[cells]]
+id = "s"
+harness = "quick"
+`))
+				if c.folder != "" {
+					write(c.folder+"/page.txt", "GOOD\n")
+					server := filepath.Join(dir, "server.py")
+					if strings.HasPrefix(name, "an unrelated") {
+						write("other.py", strings.Replace(apartServer, `S(("127.0.0.1"`, `S(("127.0.0.2"`, 1))
+						server = filepath.Join(dir, "other.py")
+					}
+					before := exec.Command(python, server, port, filepath.Join(dir, "pids"))
+					before.Dir, before.Env = filepath.Join(dir, c.folder), []string{"PATH=" + os.Getenv("PATH")}
+					if err := before.Start(); err != nil {
+						t.Fatal(err)
+					}
+					t.Cleanup(func() { before.Process.Kill(); before.Wait() })
+					for end := time.Now().Add(20 * time.Second); len(pidsIn(filepath.Join(dir, "pids"))) == 0; time.Sleep(50 * time.Millisecond) {
+						if time.Now().After(end) {
+							t.Fatal("the server did not start")
+						}
+					}
+				}
+				res := runWatched(t, which, dir, "run", filepath.Join(dir, "trial.toml"), "--no-synthesis", "--stages", "prepare,execute,verify,teardown")
+				for _, pid := range pidsIn(filepath.Join(dir, "new")) {
+					if p, err := os.FindProcess(pid); err == nil {
+						p.Kill()
+					}
+				}
+				verify := readJSON(filepath.Join(dir, "ajx-reports", "p", "t", "runs", "s-r1", "verify.json"))
+				notes, _ := verify["check_notes"].([]any)
+				if verify["outcome"] != "succeeded" || res.code != 0 {
+					t.Errorf("%s: exit %d, %v\n%s%s", which, res.code, verify["checks"], res.stdout, res.stderr)
+				}
+				if theirs := pidsIn(filepath.Join(dir, "new")); len(theirs) > 0 && strings.Contains(fmt.Sprint(notes), fmt.Sprintf("pid %d ", theirs[0])) {
+					t.Errorf("%s: the worker's own server is named as one from before: %q", which, notes)
+				}
+				if c.note == "" && len(notes) > 0 || c.note != "" && (len(notes) != 2 || strings.Count(fmt.Sprint(notes), c.note) != 2 || !strings.Contains(res.stdout, c.note)) {
+					t.Errorf("%s: notes %q, want %q twice", which, notes, c.note)
+				}
+			}
+		})
+	}
+}
+
+// After a hard kill while the worker ran, a rerun finishes the rest. The
+// attempt stays a cut one: status and the rerun say so with their exit code.
+func TestParityAnAttemptCutByAKillIsNeverExitZero(t *testing.T) {
+	for _, impl := range []string{"py", "go"} {
+		base := realpath(t.TempDir())
+		copyTree(t, example("console-demo"), base)
+		trial := filepath.Join(base, "trial.toml")
+		if err := os.WriteFile(trial, []byte(fmt.Sprintf(deadWorkerTrial, filepath.Join(base, "ws"), 60, "true")), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if res := runCLI(t, impl, base, "run", trial, "--no-synthesis", "--stages", "prepare,execute,verify,teardown"); res.code != 0 {
+			t.Fatalf("%s: %+v", impl, res)
+		}
+		file := filepath.Join(base, "out", "runs", "a-r1", "state.json")
+		for _, stage := range []string{"normalize", "measure", "render", "execute"} { // what a kill in each leaves
+			state := readJSON(file)
+			state["stages"].(map[string]any)[stage] = map[string]any{"status": "running", "at": "2026-01-01T00:00:00.000Z"}
+			data, _ := json.Marshal(state)
+			os.WriteFile(file, data, 0o644)
+			for _, other := range []string{"py", "go"} {
+				if res := runCLI(t, other, base, "status", trial); res.code != 1 {
+					t.Errorf("%s: cut in %s, before the rerun: status of %s exits %d\n%s", impl, stage, other, res.code, res.stdout)
+				}
+			}
+			want := 0
+			res := runCLI(t, impl, base, "run", trial, "--no-synthesis", "--stages", "normalize,measure,render")
+			if strings.Contains(stageStatuses(t, filepath.Dir(file)), "interrupted") {
+				want = 1
+			}
+			if stage == "execute" && want != 1 || res.code != want {
+				t.Errorf("%s: cut in %s: the rerun exits %d, want %d\n%s%s", impl, stage, res.code, want, res.stdout, res.stderr)
+			}
+			for _, other := range []string{"py", "go"} {
+				if res := runCLI(t, other, base, "status", trial); res.code != want {
+					t.Errorf("%s: cut in %s, after the rerun: status of %s exits %d, want %d\n%s", impl, stage, other, res.code, want, res.stdout)
+				}
+			}
+		}
 	}
 }
 

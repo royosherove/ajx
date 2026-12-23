@@ -22,6 +22,46 @@ func TestLocalPorts(t *testing.T) {
 	}
 }
 
+func TestAsksPort(t *testing.T) {
+	for command, want := range map[string]bool{
+		"curl -fs http://localhost:3000/":                          true,
+		"pg_isready -h localhost -p 5432 || nc -z localhost 3000":  true,
+		"until curl -s localhost:3000; do sleep 1; done":           true,
+		"while ! nc -z localhost 3000; do sleep 1; done":           true,
+		"bash -c 'exec 3<>/dev/tcp/localhost/3000'":                true,
+		"echo > /dev/tcp/localhost/3000":                           true,
+		"DB=x psql postgres://u@localhost:3000/db -c 'select 1'":   true,
+		"if curl -s localhost:3000; then true; fi":                 true,
+		"curl -s http://localhost:3000/ || true":                   true,
+		"if ! curl -sf http://localhost:3000/; then exit 1; fi":    true,
+		"python3 - <<E\nopen('http://localhost:3000')\nE":          true,
+		"echo URL=http://localhost:3000 > .env":                    false,
+		"export URL=http://localhost:3000":                         false,
+		"URL=http://localhost:3000":                                false,
+		"command -v curl && echo URL=http://localhost:3000 > .env": false,
+		"! curl -s http://localhost:3000/":                         false,
+		"cat > .env <<E\nURL=http://localhost:3000\nE":             false,
+		"sed -i s,@,http://localhost:3000, .env":                   false,
+		"curl http://localhost:3001":                               false,
+	} {
+		if got := AsksPort(command, 3000); got != want {
+			t.Errorf("%s: %v", command, got)
+		}
+	}
+	for command, want := range map[string]string{
+		"curl -s http://127.0.0.1:3000/x | grep a":         "127.0.0.1",
+		"curl http://[::1]:3000/":                          "::1",
+		"curl http://localhost:3000/":                      "",
+		"curl http://127.0.0.1:3000 http://[::1]:3000":     "",
+		"curl http://127.0.0.1:3000 http://localhost:4000": "127.0.0.1",
+		"nc -z 0.0.0.0 3000":                               "",
+	} {
+		if got := PortAddress(command, 3000); got != want {
+			t.Errorf("%s: %q, want %q", command, got, want)
+		}
+	}
+}
+
 func TestDockerUser(t *testing.T) {
 	for _, c := range []struct {
 		args []string
