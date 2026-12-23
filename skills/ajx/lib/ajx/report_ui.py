@@ -22,7 +22,7 @@ STATUSES = {
     "untested_risk": ("Untested risk", "info"), "feature_request": ("Feature request", "info"),
     "succeeded": ("Verified success", "good"), "partial": ("Partially verified", "warn"),
     "failed": ("Verification failed", "bad"), "not_run": ("Not verified", "warn"),
-    "worker_failed": ("Not verified: the worker failed", "warn"),
+    "worker_failed": ("Not verified: the worker failed", "warn"), "check_cut": ("Not verified: the last check has not finished", "warn"),
 }
 JOURNEY_PAGE_MAX = 200000   # characters of the account on the journey page
 EVENT_ID = re.compile(r"^E-\d{3,}$")
@@ -53,6 +53,12 @@ def badge(text, tone=""):
 def status(value):
     text, tone = STATUSES.get(value, (value or "Unknown", ""))
     return badge(text, tone)
+
+
+def verdict(outcome, auth_errors):
+    """The badge for a verified outcome. Checks that hit credential errors measured ajx's access: neither a
+    pass nor a failure is shown for them."""
+    return badge("Not verified: credential errors", "warn") if auth_errors else status(outcome)
 
 
 def labels(names):
@@ -115,7 +121,7 @@ def _pair_or(first, second, missing=NOT_RECORDED):
 def summary_strip(run, summary):
     elapsed, tokens = summary.get("elapsed_seconds"), summary.get("output_tokens")
     items = [
-        ("Task outcome", status(run.get("task_outcome_verified")), run.get("verification_scope") or "No verification recorded"),
+        ("Task outcome", verdict(run.get("task_outcome_verified"), run.get("checks_with_auth_errors")), run.get("verification_scope") or "No verification recorded"),
         ("Product version", esc(run.get("product", {}).get("version") or NOT_RECORDED), run.get("product", {}).get("name")),
         ("Task time", esc(_duration_or(elapsed)), "From task start to task end"),
         ("Output tokens", esc(_number_or(tokens)),
@@ -401,13 +407,20 @@ def simulated_notice(run):
 
 def review_notice(run, data):
     out = [simulated_notice(run), changed_notice(run.get("changed_since_this_run"))]
-    if run.get("review_status") == "incomplete":
+    stages, told = run.get("stages") or {}, run.get("journey_provenance") not in (None, "unavailable")
+    if told and stages.get("narrate") in ("error", "interrupted"):
+        out.append('<div class="notice bad"><strong>The last try to tell the journey did not end well.</strong> '
+                   'The journey shown is the one of before.</div>')
+    if run.get("review_status") == "incomplete" and not (told and data.get("extraction_status") == "ok"):
         out.append('<div class="notice bad"><strong>Review incomplete.</strong> The journey or extraction is missing. '
                    'The number of asks cannot establish a clean result.</div>')
     if data.get("extraction_status") != "ok":
         out.append(f'<div class="notice bad"><strong>Extraction did not complete.</strong> '
                    f'{esc(data.get("extraction_status") or "No extraction recorded")}. '
                    'Regenerate extraction before using this register to prioritize fixes.</div>')
+    elif data.get("later_extraction"):
+        out.append('<div class="notice bad"><strong>The last extraction did not end well.</strong> '
+                   'The asks shown are those of an earlier extraction.</div>')
     if (run.get("teardown") or {}).get("status") in ("failed", "auth_errors", "skipped", "unfinished"):
         out.append('<div class="notice bad"><strong>Cleanup not confirmed.</strong> Resources may still exist. '
                    'Inspect this run’s <a href="teardown.json">teardown record</a>.</div>')
@@ -668,7 +681,7 @@ def run_body(run, data, summary, digest, journey_exists):
                 ("Trial SHA-256", run.get("evaluation_wrapper_sha256")), ("Skill revision", run.get("ajx_skill_revision"))]
     coverage_html = '<dl class="coverage">' + "".join(f"<dt>{esc(k)}</dt><dd>{esc(v or 'Unavailable')}</dd>" for k, v in coverage) + "</dl>"
     agent = run.get("agent") or {}
-    checks = ('<h3>Task outcome</h3>' + status(run.get("task_outcome_verified"))
+    checks = ('<h3>Task outcome</h3>' + verdict(run.get("task_outcome_verified"), run.get("checks_with_auth_errors"))
               + f'<p>{esc(run.get("verification_scope"))}</p>'
               + f'<p class="small muted">Stop reason: {esc(run.get("task_stop_reason") or "Unknown")}</p>'
               + '<a href="verify.json">Inspect verification checks</a>')
@@ -761,7 +774,7 @@ def matrix_body(spec, rows, cells, consistency, registers, markdown, clusters=No
                 f'<label class="select-run js-only"><input type="checkbox" data-select-run checked>{esc(row["run_id"])}</label>')
         out.append(f'<article class="run-card" data-item data-order="{i}" data-kinds="{esc(row["harness"])}" '
                    f'data-asks="{len(asks)}" data-elapsed="{esc(row.get("elapsed_seconds"))}" data-failed="{esc(row.get("failed_tool_calls"))}">'
-                   f'<header><p class="run-verdict">{status(row.get("verified"))}</p>{pick}'
+                   f'<header><p class="run-verdict">{verdict(row.get("verified"), row.get("verify_auth_errors"))}</p>{pick}'
                    f'<h3>{esc(product)}{" " + esc(version) if version else ""}</h3>'
                    f'<div class="run-config"><strong>{esc(row["harness"])}</strong><br>{esc(model)}<br>'
                    f'{esc(row.get("config"))} configuration · {esc(row["run_id"])}<br>{profile_header}</div>'
@@ -776,7 +789,10 @@ def matrix_body(spec, rows, cells, consistency, registers, markdown, clusters=No
         if row.get("teardown") in ("failed", "auth_errors", "skipped", "unfinished"):
             out.append(f'<div class="notice bad">Cleanup not confirmed. <a href="{prefix}teardown.json">Inspect cleanup</a>.</div>')
         out.append(environment_cleanup_notice(row, prefix))
-        if row.get("worker_problem"):
+        if row.get("worker_problem") and row.get("verified") != "worker_failed":
+            out.append(f'<div class="notice warn">Before the checks failed, {esc(row["worker_problem"])}: they judged only '
+                       'what it left behind.</div>')
+        elif row.get("worker_problem"):
             out.append(f'<div class="notice warn">Not verified: {esc(row["worker_problem"])}; the checks passed, but they do '
                        'not show that the worker did the task.</div>')
         if row.get("verify_auth_errors"):
@@ -816,7 +832,7 @@ def matrix_body(spec, rows, cells, consistency, registers, markdown, clusters=No
                   f'<small><a href="{prefix}report.html#configuration">Capabilities and limits</a></small>',
                   dash[profiles[2]] + extensions,
                   badge(profiles[6], "bad" if cleanup_problem(row.get("environment_cleanup")) else ""),
-                  status(row.get("verified")), esc(_duration_or(row.get("elapsed_seconds"), "—")),
+                  verdict(row.get("verified"), row.get("verify_auth_errors")), esc(_duration_or(row.get("elapsed_seconds"), "—")),
                   f'{esc(_pair_or(row.get("tool_calls"), row.get("failed_tool_calls"), "—"))}<small>{esc(row.get("tool_status"))}</small>',
                   f'{measure["output_tokens"]}<small>{esc(usage)}</small>',
                   str(row["asks"]), measure["cost_estimate_usd"], measure["credits"]]

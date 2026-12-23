@@ -7,6 +7,7 @@ import re
 import shlex
 import stat
 import statistics
+import time
 from contextlib import contextmanager
 from pathlib import Path
 from urllib.parse import quote
@@ -16,11 +17,12 @@ try:
 except ImportError:  # no kernel file lock on this platform
     fcntl = None
 
-from . import __version__, envcheck, inputfiles, mdlite, plugins, report_ui
+from . import __version__, envcheck, evidence, inputfiles, known_values, mdlite, plugins, report_ui
 from .base import auth_redactor
 from .evidence import FINAL_MESSAGE_FILE, final_message
 from .spec import SpecError, takes
-from .util import SKILL_ROOT, now, read_json, sha256_bytes, sha256_file, skill_fingerprint, write_json, write_page
+from .util import (SKILL_ROOT, now, own_folder, read_json, sha256_bytes, sha256_file, skill_fingerprint, write_json,
+                   write_page)
 
 page = report_ui.page
 
@@ -197,12 +199,21 @@ def write_run_json(spec, cell, rep, run_dir, state, harness, auth, runner):
                            "listing does not establish their origin, activation, or exposure to evaluation instructions")
     inventory = {key: hr[key] for key in ("skills_visible", "skills_inventory", "slash_commands_visible",
                                         "ajx_skills_visible", "ajx_slash_commands_visible") if key in hr}
-    problem = envcheck.worker_problem(state)
-    limitations += credential_limitations(env, verify, state.get("teardown"))
+    verify = {} if envcheck.no_verdict(state) else verify
+    if ex.get("docker_note"):
+        limitations.append(ex["docker_note"])
+    cleanup = "teardown,release,render,archive" if state.get("environment") else "teardown,render"
+    limitations += credential_limitations(env, {} if envcheck.was_cut(state) else verify, state.get("teardown"),
+                                          f"redo with ajx run trial.toml --runs {cell['id']}-r{rep} --stages {cleanup}")
     profiles = profile_records(run_dir, state, cell)
     limitations += report_ui.profile_limitations(profiles)
     if report_ui.cleanup_problem(profiles.get("environment_cleanup")):
         limitations.append("environment cleanup not confirmed; owned resources may still exist (see run.json)")
+    # A worker behind ssh or sudo loads what its own side has.
+    unknown_config = ((env.get("env_checks") or {}).get("configuration") or {}).get("known_where_worker_runs") is False
+    if unknown_config:
+        limitations.append("the worker ran behind runner.prefix: ajx cannot know which harness configuration it "
+                           "loaded there, nor whether that was clean")
     if profiles.get("agent_configuration"):
         prior_context = ("fresh session; pinned agent profile in isolated directories; "
                          "managed/built-in discovery and observed use are recorded separately")
@@ -211,6 +222,7 @@ def write_run_json(spec, cell, rep, run_dir, state, harness, auth, runner):
                          "adapter; no explicit agent configuration profile selected")
     else:
         prior_context = "fresh session; no AJX material; unnamed workspace; " + (
+            "harness config of the worker's own side, not known to ajx" if unknown_config else
             "isolated harness config" if ex.get("config_isolated") else "harness user config loaded")
     run = {
         "schema_version": 1,
@@ -231,7 +243,9 @@ def write_run_json(spec, cell, rep, run_dir, state, harness, auth, runner):
             "model_requested": (ex.get("requested") or {}).get("model", cell.get("model")) if takes(spec, cell, "model", harness) else None, "model_version": None,
             "harness_name": harness.name, "harness_version": env.get("harness", {}).get("version_before"),
             "harness_version_after": env.get("harness_version_after"),
-            "settings": {k: v for k, v in {"effort": cell.get("effort") if takes(spec, cell, "effort", harness) else None, "config": cell["config"],
+            "settings": {k: v for k, v in {"effort": cell.get("effort") if takes(spec, cell, "effort", harness) else None,
+                                           "config": "clean asked for, not known" if unknown_config and cell["config"] == "clean"
+                                                     else cell["config"],
                                            "permission_mode": tel.get("harness_reported", {}).get("permission_mode"),
                                            "args": cell.get("args")}.items() if v},
         },
@@ -258,8 +272,8 @@ def write_run_json(spec, cell, rep, run_dir, state, harness, auth, runner):
         "task_started_at": ex.get("started_at"), "task_stopped_at": ex.get("stopped_at"),
         "task_stop_reason": ex.get("stop_reason"), "task_outcome_declared": None,
         "task_outcome_verified": envcheck.task_outcome(verify.get("outcome"), state),
-        "verification_scope": f"{problem + '; ' if problem else ''}{verify.get('passed', 0)}/{verify.get('total', 0)} ajx checks passed; "
-                              + "; ".join(c["name"] for c in verify.get("checks", [])) if verify.get("checks") else "no checks defined",
+        "verification_scope": _verification_scope(verify, state),
+        **({"checks_with_auth_errors": _auth_error_checks(verify, state)} if _auth_error_checks(verify, state) else {}),
         "journey_provenance": state.get("journey_provenance"),
         "narration_failure": state.get("narration_failure"),
         "reporter": {k: spec["reporter"].get(k) for k in ("harness", "model", "effort")},
@@ -290,6 +304,15 @@ TEARDOWN_PROBLEMS = {
 }
 
 
+def repair_command(stages, run_id, named):
+    """The command that makes again what is missing of one attempt's report, and starts nothing for another attempt:
+    the named stages when what they are made from is there, else what is left of a report that was stopped. "" when
+    the attempt's task never ran. `stages` maps each stage to its status."""
+    if stages.get("narrate" if named.startswith("extract") else "measure") == "done":
+        return f"ajx run <trial> --runs {run_id} --stages {named}"
+    return f"ajx run <trial> --runs {run_id}" if stages.get("execute") in ("done", "error", "interrupted") else ""
+
+
 _CONTAINER_GONE = "its container is removed, so the commands that ran in it cannot be repeated"
 
 
@@ -302,19 +325,33 @@ def teardown_problem(status, state):
     return TEARDOWN_PROBLEMS[status] + (f"; {_CONTAINER_GONE}" if teardown_gone(state) else "")
 
 
+def _kept_container(name, environment, run_id):
+    """Its [[teardown]] is not done, and only that container can run it again. "" once its lifetime is over."""
+    expires = environment.get("expires_at")
+    if environment.get("backend") != "container" or expires and time.time() >= expires:
+        return ""
+    until = f" It ends by itself at {time.strftime('%Y-%m-%d %H:%M', time.gmtime(expires))} UTC." if expires else ""
+    return (f"container {name} was left running on purpose: its [[teardown]] did not succeed, and only this container can run it "
+            f"again. After fixing the cause: `ajx run <trial> --runs {run_id} --stages teardown,release,render,archive`. To end "
+            f"the container without that cleanup: `ajx run <trial> --runs {run_id} --stages release,render,archive`.{until}")
+
+
 def left_container(state, run_id):
-    """Names the container a run could not confirm removed, and the one command that removes it.
-    "" when there is none, or it is kept on purpose."""
+    """Names the container a run could not confirm removed, or keeps for its cleanup, and the one command that
+    ends it. "" when there is none."""
     environment, cleanup = state.get("environment") or {}, state.get("environment_cleanup") or {}
     name = environment.get("name")
-    if not name or not cleanup or cleanup.get("confirmed") is True or cleanup.get("status") == "deferred_teardown":
+    if not name or not cleanup or cleanup.get("confirmed") is True:
         return ""
+    if cleanup.get("status") == "deferred_teardown":
+        return _kept_container(name, environment, run_id)
     if "ownership labels do not match" in (cleanup.get("error") or ""):
         return f"container {name} does not carry this run's labels, so ajx did not touch it; look at it before you remove it"
     host = environment.get("docker_host")
     docker = "docker" if host in (None, "", "unix:///var/run/docker.sock") else f"docker --host {shlex.quote(host)}"
-    # A teardown that never ran: a plain rerun runs it first.
-    again = "" if ((state.get("stages") or {}).get("teardown") or {}).get("status") == "error" else " --stages release,archive"
+    # A teardown that never ran comes first.
+    again = " --stages " + ("teardown,release,render,archive" if
+                            ((state.get("stages") or {}).get("teardown") or {}).get("status") == "error" else "release,archive")
     return (f"container {name} is not confirmed removed and may still run: remove it with `{docker} rm -f {name}`, "
             f"or let ajx try again: `ajx run <trial> --runs {run_id}{again}`")
 
@@ -330,18 +367,16 @@ def teardown_record(state, spec):
     return {k: summary.get(k) for k in ("status", "commands", "failed")} | {"auth_error_lines": len(summary.get("auth_errors") or [])}
 
 
-def credential_limitations(env, verify, teardown):
+def credential_limitations(env, verify, teardown, redo):
     """Limitations for anything that makes the recorded environment, verification or cleanup untrustworthy."""
     out = []
     problem = TEARDOWN_PROBLEMS.get((teardown or {}).get("status"))
     if problem:
-        redo = _CONTAINER_GONE if teardown_gone(env) else "redo with --stages teardown,render"
+        redo = _CONTAINER_GONE if teardown_gone(env) else redo
         out.append(f"cleanup: {problem}; resources the task created outside the workspace may still exist "
                    f"(see teardown.json; {redo})")
-    names = verify.get("checks_with_auth_errors") or []
-    if names:
-        out.append(f"verify: {len(names)} check(s) printed credential or permission errors ({'; '.join(names)}); "
-                   "their pass/fail reflects ajx's verification credentials, not only the agent's work")
+    if text := _verify_limitation(verify):
+        out.append(text)
     out += [f"env: {note}" for note in envcheck.recorded_notes(env)]
     ident = env.get("task_identity")
     if ident and not ident.get("ok"):
@@ -349,12 +384,42 @@ def credential_limitations(env, verify, teardown):
     return out
 
 
+_VERIFY_LIMITATION_END = "their pass/fail reflects ajx's verification credentials, not only the agent's work"
+
+
+def _verify_limitation(verify):
+    names = verify.get("checks_with_auth_errors") or []
+    return (f"verify: {len(names)} check(s) printed credential or permission errors ({'; '.join(names)}); "
+            + _VERIFY_LIMITATION_END) if names else ""
+
+
+def _auth_error_checks(verify, state):
+    """The checks whose result measured ajx's access. When a later check was cut, no earlier result counts, nor
+    what it met."""
+    return [] if envcheck.was_cut(state) else verify.get("checks_with_auth_errors") or []
+
+
+def _verification_scope(verify, state):
+    """What the outcome of a run rests on, with every doubt first: the report, asks.md and run.json show it
+    beside the outcome."""
+    if why := envcheck.no_verdict(state):
+        return why
+    if not verify.get("checks"):
+        return "no checks defined"
+    doubts = [envcheck.CHECK_CUT] if envcheck.was_cut(state) else [
+        envcheck.worker_problem(state), envcheck.verdict_doubt(None, verify.get("checks_with_auth_errors"), state)]
+    left = f", {len(verify['checks_not_made'])} could not be made" if verify.get("checks_not_made") and not envcheck.was_cut(state) else ""
+    return "; ".join([*filter(None, doubts), f"{verify.get('passed', 0)}/{verify.get('total', 0)} ajx checks passed{left}",
+                      "; ".join(c["name"] for c in verify["checks"])])
+
+
 def review_status(run_dir, state):
     """ready = both primary artifacts are usable; a stub journey or a failed extraction is not."""
     run_dir = Path(run_dir)
     asks = read_json(run_dir / "asks.json", {})
     journey_ok = (run_dir / "journey.md").exists() and state.get("journey_provenance") not in (None, "unavailable")
-    asks_ok = asks.get("extraction_status") == "ok"
+    # later_extraction: a later try brought nothing, so these asks are those of before
+    asks_ok = asks.get("extraction_status") == "ok" and not asks.get("later_extraction")
     return "ready" if journey_ok and asks_ok else "incomplete"
 
 
@@ -425,10 +490,19 @@ def asks_markdown(run, asks_data, tel):
              "sums over the referenced events, computed by ajx, per ask; events shared between asks are listed so the "
              "overlap is visible (run-level totals in measurements.json count each event once). Priorities are "
              "rationales, not scores.", ""]
-    status = asks_data.get("extraction_status", "unknown")
-    if status != "ok":
+    status, stages = asks_data.get("extraction_status", "unknown"), run.get("stages") or {}
+    again = (f"Extract them again with `ajx run <trial> --runs {run['run_id']} --stages extract,measure,render`: one reporter "
+             "model call for this attempt, and one more to group the asks when two or more attempts have some.")
+    if stages.get("narrate") not in (None, "done") and not (status == "ok" and not asks_data.get("later_extraction")):
+        again = (f"Try the journey and the asks again with `ajx run <trial> --runs {run['run_id']}`: up to three model calls for "
+                 "this attempt, and one more to group the asks when two or more attempts have some.")
+    elif str(status).startswith("skipped"):
+        again = "There is no journey to extract them from, so a rerun makes none."
+    if status == "ok" and asks_data.get("later_extraction"):
+        lines += ["## The last extraction did not end well", "", f"The asks below are those of an earlier extraction. {again}", ""]
+    elif status != "ok":
         lines += ["## Extraction did not complete", "", f"Status: **{status}**. No asks were extracted; this is a reporting "
-                  "failure, not evidence of a clean run. Rerun with `ajx run <trial> --stages extract,measure,render`.", ""]
+                  f"failure, not evidence of a clean run. {again}", ""]
     elif asks_data.get("no_obstacles_observed") and not asks:
         lines += ["## No obstacles observed", "", "The journey and telemetry show no supported ask. This is a legitimate result.", ""]
     elif not asks:
@@ -490,29 +564,54 @@ def asks_markdown(run, asks_data, tel):
 
 # ----------------------------------------------------------------------------- run report
 
-def _saved_as_succeeded(run, state):
-    """An older ajx saved "succeeded" for a run whose worker did not end well."""
-    saved = run.get("task_outcome_verified")
-    return envcheck.task_outcome(saved, state) != saved
+def _refresh_verdict(run, verify, state):
+    """Give a saved run the verdict that verify.json and the worker's end have now; True when the run said
+    something else. The checks can run again without the pages (`--stages verify`), and an older ajx saved
+    "succeeded" for a worker that did not end well."""
+    keys = ("task_outcome_verified", "verification_scope", "checks_with_auth_errors")
+    before = [run.get(key) for key in keys]
+    if not verify or run.get("example"):  # the example report counts "fictional checks"
+        run["task_outcome_verified"] = envcheck.task_outcome(before[0], state)
+        if run["task_outcome_verified"] == before[0]:
+            return False
+        why = envcheck.CHECK_CUT if envcheck.was_cut(state) else envcheck.worker_problem(state)
+        run["verification_scope"] = f"{why}; {before[1]}"
+        return True
+    run["task_outcome_verified"] = envcheck.task_outcome(verify.get("outcome"), state)
+    run["verification_scope"] = _verification_scope(verify, state)
+    run.pop("checks_with_auth_errors", None)
+    if _auth_error_checks(verify, state):
+        run["checks_with_auth_errors"] = _auth_error_checks(verify, state)
+    limitations, now_text = [], _verify_limitation({} if envcheck.was_cut(state) else verify)
+    for item in run.get("limitations") or []:
+        if not (isinstance(item, str) and item.startswith("verify: ") and item.endswith(_VERIFY_LIMITATION_END)):
+            limitations.append(item)
+        elif now_text:  # in its old place
+            limitations.append(now_text)
+            now_text = ""
+    run["limitations"] = limitations + ([now_text] if now_text else [])
+    return before != [run.get(key) for key in keys]
 
 
 def refresh_outcome(run_dir):
-    """Render the pages of such a run again: the matrix links to them and an export copies them. Any
-    other run is left as it is."""
+    """Render the pages of a run again when they show another verdict than verify.json: the matrix links to
+    them and an export copies them. Any other run is left as it is."""
     try:
-        run, state = (read_json(Path(run_dir) / name, None) for name in ("run.json", "state.json"))
+        run, state, verify = (read_json(Path(run_dir) / name, None) for name in ("run.json", "state.json", "verify.json"))
     except (OSError, ValueError):
         return  # a file that cannot be read is named by its own reader
-    if isinstance(run, dict) and isinstance(state, dict) and _saved_as_succeeded(run, state):
-        try:
-            run_report(run_dir)
-        except Exception as exc:  # noqa: BLE001 - whatever the saved files hold
-            raise RefreshError("an older ajx saved this run as succeeded although its worker failed, and its "
-                               f"pages could not be rendered again: {exc}") from exc
+    if not run or not isinstance(run, dict) or not isinstance(state, dict):
+        return
+    try:
+        if _refresh_verdict(run, verify if isinstance(verify, dict) else {}, state):
+            run_report(run_dir, run.get("changed_since_this_run") or "")
+    except Exception as exc:  # noqa: BLE001 - whatever the saved files hold
+        raise RefreshError("the pages of this run show another verdict than its checks, and could not be "
+                           f"rendered again: {exc}") from exc
 
 
 class RefreshError(Exception):
-    """The pages of a run still say what an older ajx got wrong."""
+    """The pages of a run still show another verdict than its checks."""
 
 
 def run_report(run_dir, changed_since=""):
@@ -523,9 +622,8 @@ def run_report(run_dir, changed_since=""):
     tel = read_json(run_dir / "telemetry.execute.json", {"events": []})
     meas = read_json(run_dir / "measurements.json", {})
     state = read_json(run_dir / "state.json", {}) or {}
-    if _saved_as_succeeded(run, state):
-        run["task_outcome_verified"] = envcheck.task_outcome(run["task_outcome_verified"], state)
-        run["verification_scope"] = f"{envcheck.worker_problem(state)}; {run.get('verification_scope')}"
+    verify = read_json(run_dir / "verify.json", {}) or {}
+    _refresh_verdict(run, verify, state)
     run.update(profile_records(run_dir, state, existing=run))
     declare(run, run_dir, tel)
     run.pop("changed_since_this_run", None)
@@ -542,8 +640,10 @@ def run_report(run_dir, changed_since=""):
     journey = journey_path.read_text(encoding="utf-8") if journey_path.exists() else ""
     digest_path = run_dir / "digest.md"
     digest = digest_path.read_text(encoding="utf-8") if digest_path.exists() else ""
-    if envcheck.worker_problem(state):  # digest.md of an older ajx
-        digest = digest.replace(" checks passed -> succeeded\n", " checks passed -> worker_failed\n", 1)
+    fresh = evidence.with_verification(digest, verify, state)
+    if fresh != digest and not run.get("example"):
+        digest = fresh
+        digest_path.write_text(digest, encoding="utf-8")
     summary = meas.get("task_summary") or {}
     agent = run.get("agent") or {}
     product = run.get("product") or {}
@@ -569,6 +669,7 @@ def _cell_row(run_dir):
     s = meas.get("task_summary", {})
     hr = s.get("harness_reported") or {}
     verified = envcheck.task_outcome(run.get("task_outcome_verified"), state)
+    auth_errors = _auth_error_checks(read_json(run_dir / "verify.json", {}), state)
     return {
         "run_id": run.get("run_id") or run_dir.name, "dir": run_dir.name,
         "harness": run.get("agent", {}).get("harness_name"),
@@ -578,7 +679,8 @@ def _cell_row(run_dir):
         "runner": run.get("runner"),
         "product_version": run.get("product", {}).get("version"),
         "declared": _short_text(run.get("task_outcome_declared") or "", 160), "verified": verified,
-        "worker_problem": envcheck.worker_problem(state) if verified == "worker_failed" else None,
+        "verified_doubt": envcheck.verdict_doubt(verified, auth_errors, state) or None,
+        "worker_problem": envcheck.worker_problem(state) if verified in ("worker_failed", "failed", "partial") else None,
         "stop_reason": run.get("task_stop_reason"), "elapsed_seconds": s.get("elapsed_seconds"),
         "tool_calls": s.get("tool_calls"), "tool_status": s.get("tool_status"), "failed_tool_calls": s.get("failed_tool_calls"),
         "retries": s.get("retries_after_error"), "output_tokens": s.get("output_tokens"), "usage_status": s.get("usage_status"),
@@ -596,7 +698,7 @@ def _cell_row(run_dir):
         "teardown": (run.get("teardown") or {}).get("status"),
         **profile_records(run_dir, state, existing=run),
         "artifacts": profile_artifacts(run_dir),
-        "verify_auth_errors": len(read_json(run_dir / "verify.json", {}).get("checks_with_auth_errors") or []),
+        "verify_auth_errors": len(auth_errors),
         "limitations": len(run.get("limitations") or []),
     }
 
@@ -762,13 +864,18 @@ def report_lock(out, log):
             os.close(fd)
 
 
-def matrix_report(spec, synthesize=True, log=print, fresh=False, changed_since=""):
-    """Write matrix.json, matrix.md and index.html. `fresh` makes a new synthesis even when the kept one is current."""
+def matrix_report(spec, synthesize=True, log=print, fresh=False, changed_since="", kept_only=False):
+    """Write matrix.json, matrix.md and index.html. `fresh` makes a new synthesis even when the kept one is current;
+    `kept_only` shows the kept one when it is current and never calls the model."""
     with report_lock(Path(spec["trial"]["output_dir"]), log):
-        return _matrix_report(spec, synthesize, log, fresh, changed_since)
+        return _matrix_report(spec, synthesize, log, fresh, changed_since, kept_only)
 
 
-def _matrix_report(spec, synthesize, log, fresh, changed_since):
+def _beside(doubt):
+    return f" ({doubt})" if doubt else ""
+
+
+def _matrix_report(spec, synthesize, log, fresh, changed_since, kept_only):
     out = Path(spec["trial"]["output_dir"])
     found = _foreign_reports(out)
     if found:
@@ -793,6 +900,7 @@ def _matrix_report(spec, synthesize, log, fresh, changed_since):
                       "execution_environments": _profile_variants(cr, "execution_environment"),
                       "agent_configurations": _profile_variants(cr, "agent_configuration"),
                       "verified": [r["verified"] for r in cr],
+                      "verified_doubts": [r["verified_doubt"] for r in cr],
                       "elapsed_seconds": _variance(cr, "elapsed_seconds"), "tool_calls": _variance(cr, "tool_calls"),
                       "failed_tool_calls": _variance(cr, "failed_tool_calls"), "output_tokens": _variance(cr, "output_tokens"),
                       "asks": _variance(cr, "asks")})
@@ -816,9 +924,9 @@ def _matrix_report(spec, synthesize, log, fresh, changed_since):
     clusters = None
     if synthesize and (len(rows) > 1 or fresh):
         try:
-            clusters = synthesize_clusters(spec, out, rows, log, fresh)
+            clusters = synthesize_clusters(spec, out, rows, log, fresh, kept_only)
         except Exception as exc:  # noqa: BLE001
-            log(f"synthesis skipped: {exc}")
+            log(f"synthesis skipped: {known_values.message(exc)}")
     matrix = {"schema_version": 1, "trial": {k: spec["trial"][k] for k in ("id", "product", "repetitions", "parallel", "order_seed")},
               "plan": plan, "consistency": consistency, "runs": rows, "cells": cells, "clusters": clusters, "generated_at": now()}
     # Asked again: the reporter call takes a while, and another step may have written here meanwhile.
@@ -840,7 +948,7 @@ def _matrix_report(spec, synthesize, log, fresh, changed_since):
         profiles = [value for _, value in report_ui.configuration_values(r)]
         md.append(f"| {_cell(r['run_id'])} | {_cell(r['harness'])} {_cell(r['harness_version'])} | {_cell(r['model_id'] or r['model_requested'] or 'default')} | {r['config']} | "
                   f"{_profile_md(' / '.join(profiles[:2]))} | {_profile_md(' / '.join(profiles[2:6]))} | {_profile_md(profiles[6])} | "
-                  f"**{r['verified']}** | {_cell(r['declared'], 90)} | {r['stop_reason']} | {_mm(r['elapsed_seconds'])} | "
+                  f"**{r['verified']}**{_beside(r['verified_doubt'])} | {_cell(r['declared'], 90)} | {r['stop_reason']} | {_mm(r['elapsed_seconds'])} | "
                   f"{_fmt(r['tool_calls'])} ({r['tool_status']}) | {_fmt(r['failed_tool_calls'])} | {_fmt(r['retries'])} | {_fmt(r['output_tokens'])} ({r['usage_status']}) | "
                   f"{r['asks']} ({r['defects']}) | {r['gates']} | {r['journey_provenance'] or 'missing'} | [report](runs/{quote(r['dir'], safe='')}/report.html) |")
     if any(r["errors"] for r in rows):
@@ -858,17 +966,21 @@ def _matrix_report(spec, synthesize, log, fresh, changed_since):
     if creds:
         md += ["", "Verify checks that hit credential errors (their result reflects ajx's credentials, not the agent's work):", ""]
         md += [f"- {r['run_id']}: {r['verify_auth_errors']} check(s); see verify.json" for r in creds]
-    dead = [r for r in rows if r["worker_problem"]]
+    dead = [r for r in rows if r["worker_problem"] and r["verified"] == "worker_failed"]
     if dead:
         md += ["", "Not verified (the checks passed, but they do not show that the worker did the task):", ""]
         md += [f"- {r['run_id']}: {r['worker_problem']}" for r in dead]
+    late = [r for r in rows if r["worker_problem"] and r not in dead]
+    if late:
+        md += ["", "Failed checks after a worker that did not end well (they judged only what it left behind):", ""]
+        md += [f"- {r['run_id']}: {r['worker_problem']}" for r in late]
     if int(spec["trial"]["repetitions"]) > 1:
         md += ["", "## Per-cell variance (min / median / max)", "",
                "| Cell | Runs | Verified outcomes | Wall clock s | Tool calls | Failed | Output tokens | Asks |", "|---|---|---|---|---|---|---|---|"]
         for c in cells:
             def v(x):
                 return f"{_fmt(x['min'])} / {_fmt(x['median'])} / {_fmt(x['max'])}" if x else "n/a"
-            md.append(f"| {c['cell']} | {c['runs']} | {', '.join(map(str, c['verified']))} | {v(c['elapsed_seconds'])} | {v(c['tool_calls'])} | "
+            md.append(f"| {c['cell']} | {c['runs']} | {', '.join(f'{o}{_beside(d)}' for o, d in zip(c['verified'], c['verified_doubts']))} | {v(c['elapsed_seconds'])} | {v(c['tool_calls'])} | "
                       f"{v(c['failed_tool_calls'])} | {v(c['output_tokens'])} | {v(c['asks'])} |")
     md += ["", "## Configuration evidence", ""]
     for r in rows:
@@ -957,10 +1069,10 @@ def _number_clusters(data, known):
     return clusters
 
 
-def synthesize_clusters(spec, out, rows, log, fresh=False):
+def synthesize_clusters(spec, out, rows, log, fresh=False, kept_only=False):
     """Group related asks across runs. The synthesis an earlier report kept is used when nothing it was
     made from has changed; otherwise, or with `fresh`, the reporter is asked (one model call) and a
-    good answer is kept. None when fewer than two runs have asks to compare."""
+    good answer is kept. With `kept_only` it is never asked. None when fewer than two runs have asks to compare."""
     from . import reporter
     registers, known = [], set()
     for r in rows:
@@ -983,9 +1095,12 @@ def synthesize_clusters(spec, out, rows, log, fresh=False):
     if kept is not None and not fresh:
         log("synthesis: nothing it was made from has changed; the kept one is used, no model call")
         return kept
+    if kept_only:
+        log("synthesis: not made, the named stages make no model call for it; `ajx report <trial>` makes it with one")
+        return None
     log("synthesis: one reporter model call to group the asks across runs")
     try:
-        syn_dir.mkdir(exist_ok=True)
+        own_folder(syn_dir, ours=(syn_dir / "clusters.json").is_file(), top=out, siblings=True)
         res = reporter._reporter_call(spec, syn_dir, "synthesize", prompt, schema)
         if res["proc"].get("is_error"):
             raise ValueError("reporter returned an invalid clustering response")
@@ -999,6 +1114,6 @@ def synthesize_clusters(spec, out, rows, log, fresh=False):
     except Exception as exc:  # noqa: BLE001
         if kept is None:
             raise
-        log(f"synthesis: the new call failed ({exc}); the kept one is used")
+        log(f"synthesis: the new call failed ({known_values.message(exc)}); the kept one is used")
         return kept
     return clusters

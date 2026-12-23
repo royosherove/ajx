@@ -13,12 +13,10 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
-	"time"
 
 	"github.com/royosherove/ajx/internal/modelcatalog"
 	"github.com/royosherove/ajx/internal/planedit"
 	"github.com/royosherove/ajx/internal/runner"
-	"github.com/royosherove/ajx/internal/spec"
 	"github.com/royosherove/ajx/internal/util"
 )
 
@@ -97,7 +95,7 @@ func contractGuard(trial, text string) error {
 	sp, _ := load(trial)
 	out := outputDir(trial, sp)
 	meta := readMap(filepath.Join(out, "matrix-plan.json"))
-	saved := runner.SavedContract(meta, out)
+	saved := util.Map(meta["cells_contract"])
 	if len(saved) == 0 || !anyStateFile(out) {
 		return nil
 	}
@@ -114,7 +112,7 @@ func contractGuard(trial, text string) error {
 	if util.S(util.Get(newSpec, "trial", "output_dir")) != out {
 		return nil // a new output folder starts a new set of attempts
 	}
-	changed := runner.ContractChanges(util.MapOr(spec.AsToday(newSpec, saved)), runner.CellsContract(newSpec))
+	changed := runner.ContractChanges(runner.SavedContract(out, meta, newSpec), runner.CellsContract(newSpec))
 	if len(changed) > 0 {
 		if len(changed) > 3 {
 			changed = changed[:3]
@@ -401,27 +399,27 @@ func freshOutput(trial, baseSha, actor string) (M, error) {
 	if err != nil {
 		return nil, err
 	}
-	current := outputDir(trial, sp)
-	name := stampRe.ReplaceAllString(filepath.Base(current), "") + time.Now().Format("-20060102-150405")
-	target := filepath.Join(filepath.Dir(current), name)
-	value, err := filepath.Rel(filepath.Dir(trial), target)
-	if err != nil {
-		value = target
-	}
+	return writeAgain(trial, "fresh-folder", sp, baseSha, actor)
+}
+
+func writeAgain(trial, mode string, sp M, baseSha, actor string) (M, error) {
 	data, err := os.ReadFile(trial)
 	if err != nil {
 		return nil, err
 	}
-	text, err := SetValue(string(data), "trial", "output_dir", value, 0)
+	entries, _ := readEntries(trial, 0)
+	edit, err := buildAgain(trial, mode, sp, string(data), entries)
 	if err != nil {
 		return nil, err
 	}
-	sha, err := writeTrial(trial, text, baseSha, actor, "fresh_output", M{"output_dir": value})
+	sha, err := writeTrial(trial, edit.text, baseSha, actor, edit.kind, edit.fields)
 	if err != nil {
 		return nil, err
 	}
-	releaseAbandoned(current)
-	return M{"sha256": sha, "output_dir": value}, nil
+	if edit.kind == "fresh_output" {
+		releaseAbandoned(outputDir(trial, sp))
+	}
+	return M{"sha256": sha, "output_dir": edit.fields["output_dir"], "attempts": edit.fields["attempts"]}, nil
 }
 
 func addAttempt(trial, baseSha, actor string) (M, error) {
@@ -429,12 +427,15 @@ func addAttempt(trial, baseSha, actor string) (M, error) {
 	if err != nil {
 		return nil, err
 	}
-	sp, loadErr := load(trial)
-	if loadErr != "" {
+	sp, err := ensureIdle(trial, nil)
+	if err != nil {
+		return nil, err
+	}
+	if sp == nil {
+		_, loadErr := load(trial)
 		return nil, Errorf("%s", loadErr)
 	}
-	reps := util.Int(util.Get(sp, "trial", "repetitions"), 1)
-	return saveSettings(trial, M{"repetitions": int64(reps + 1)}, baseSha, actor)
+	return writeAgain(trial, "same-folder", sp, baseSha, actor)
 }
 
 func savePrompt(trial string, text any, baseSha any, actor string) (M, error) {

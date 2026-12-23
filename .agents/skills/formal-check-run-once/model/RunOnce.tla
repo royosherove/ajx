@@ -54,8 +54,14 @@ vars == <<path, content, flock, nextInode, stateFile, launches, pc, fd, sizePos,
 Gone == {"idle", "exited", "crashed"}
 
 \* util.PidAlive / _pid_alive: the recorded pid names a running process.
-\* Pid reuse by an unrelated process is left out: it can only make ajx refuse.
 PidAlive(who) == who \in Procs /\ pc[who] \notin Gone
+
+\* heldBy / _held_by, asked by a coordinator that has the kernel lock on the file:
+\* a record with a token or a start was written by an ajx that takes that lock, so
+\* its writer holds nothing now, alive or not. Only a live ajx of an older Python
+\* kind, which takes none, refuses. (util.SameProcess / same_process: a later process
+\* with a recorded number is not the one recorded. The model has no such reuse.)
+HoldsWithoutKernel(who) == who \in OldHolding /\ PidAlive(who)
 
 \* Inside the matrix: from the moment acquire returned a lock until release
 \* starts. For Go that includes the validate steps of RunMatrixLocked, because
@@ -165,11 +171,11 @@ GoReadOpen(p) ==
 
 \* util.ReadMap(path), second half, then the checks on the record. Only when
 \* pinned.Size() > 0: a record from another host (also: no readable record)
-\* or a live pid refuses.
+\* or a live older ajx without the kernel lock refuses.
 GoRead(p) ==
   /\ pc[p] = "g_read"
   /\ LET rec == IF rd[p] = 0 THEN "empty" ELSE content[rd[p]] IN
-     IF sizePos[p] /\ (rec = "empty" \/ PidAlive(rec))
+     IF sizePos[p] /\ (rec = "empty" \/ HoldsWithoutKernel(rec))
        THEN Leave(p)
        ELSE /\ Goto(p, "g_trunc")
             /\ UNCHANGED flock
@@ -328,12 +334,12 @@ PyReadOpen(p) ==
             /\ UNCHANGED flock
   /\ UNCHANGED <<path, content, nextInode, stateFile, launches, fd, sizePos, tries, loc, wants>>
 
-\* _lock_record, then the checks: no readable record or a live pid raises
-\* LockedError; a dead pid means stale.
+\* _lock_record, then the checks: no readable record or a live older ajx without
+\* the kernel lock raises LockedError; every other record is stale.
 PyRead(p) ==
   /\ pc[p] = "y_read"
   /\ LET rec == content[rd[p]] IN
-     IF rec = "empty" \/ PidAlive(rec)
+     IF rec = "empty" \/ HoldsWithoutKernel(rec)
        THEN Leave(p)
        ELSE /\ Goto(p, "y_trunc")
             /\ UNCHANGED flock

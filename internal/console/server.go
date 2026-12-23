@@ -54,6 +54,9 @@ type app struct {
 	lastRequest atomic.Int64 // unix nanoseconds
 	lock        sync.Mutex   // serializes start/again decisions
 	checking    atomic.Bool
+	ctx         context.Context // ends when the console does, and a readiness check with it
+	cancel      context.CancelFunc
+	gate        gate           // closed once the console is: nothing starts after that
 	wg          sync.WaitGroup // background actions
 	shutdown    func()
 }
@@ -108,7 +111,7 @@ func (a *app) background(fn func() error) {
 			}
 		}()
 		err := fn()
-		if err == nil {
+		if err == nil || errors.Is(err, errClosing) {
 			return
 		}
 		if _, ok := asConsoleError(err); ok {
@@ -251,6 +254,9 @@ func (a *app) route(method, path string, body M, raw []byte) (int, any, error) {
 		case "/api/state":
 			snap, err := snapshot(t, 14, a.childPids())
 			return 200, snap, err
+		case "/api/plan-contents":
+			res, err := planContents(t)
+			return 200, res, err
 		case "/api/trial-text":
 			data, err := os.ReadFile(t)
 			if err != nil {
@@ -259,6 +265,9 @@ func (a *app) route(method, path string, body M, raw []byte) (int, any, error) {
 			return 200, M{"text": strings.ToValidUTF8(string(data), "�"), "sha256": sha256Hex(data)}, nil
 		}
 		return 0, nil, nil
+	}
+	if (path == "/api/stages" || path == "/api/report") && a.checking.Load() {
+		return 0, nil, Conflict("a readiness check or start is already in progress")
 	}
 	switch path {
 	case "/api/ticket":
@@ -270,10 +279,13 @@ func (a *app) route(method, path string, body M, raw []byte) (int, any, error) {
 		if _, err := ensureIdle(t, nil); err != nil {
 			return 0, nil, err
 		}
+		if err := otherCheck(t); err != nil {
+			return 0, nil, err
+		}
 		a.checking.Store(true)
 		a.background(func() error {
 			defer a.checking.Store(false)
-			_, err := check(t, "user")
+			_, err := check(a.ctx, t, "user")
 			return err
 		})
 		return 202, M{"ok": true}, nil
@@ -287,7 +299,7 @@ func (a *app) route(method, path string, body M, raw []byte) (int, any, error) {
 			if _, _, err := preflightStart(t, plan); err != nil {
 				return err
 			}
-			record(t, "user", "start_requested", M{"plan": util.Clip(pstr(body["plan"]), 12)})
+			record(t, "user", "start_requested", M{"plan": util.Clip(pstr(body["plan"]), 12), "pid": os.Getpid()})
 			a.checking.Store(true)
 			return nil
 		}()
@@ -298,7 +310,7 @@ func (a *app) route(method, path string, body M, raw []byte) (int, any, error) {
 		accept := util.Truthy(body["accept_warnings"])
 		a.background(func() error {
 			defer a.checking.Store(false)
-			_, err := start(t, StartOpts{Actor: "user", Via: "console", AcceptWarnings: accept}, plan, "", a.watch)
+			_, err := start(t, StartOpts{Ctx: a.ctx, Actor: "user", Via: "console", AcceptWarnings: accept, gate: &a.gate}, plan, "", a.watch)
 			return err
 		})
 		return 202, M{"ok": true}, nil
@@ -306,14 +318,24 @@ func (a *app) route(method, path string, body M, raw []byte) (int, any, error) {
 		// One at a time: of two Stops at once the second is refused, for its signal could cut the cleanup short.
 		a.lock.Lock()
 		defer a.lock.Unlock()
-		res, err := Stop(t, "user")
+		res, err := stopRun(t, "user", a.watch)
 		return 200, res, err
 	case "/api/again", "/api/restart":
 		return a.again(t, path, body)
 	case "/api/shutdown":
+		// Closing ends a start that still checks. The page says so before it asks; one that did not know is told first.
+		entries, _ := readEntries(t, 0)
+		if waits := ownStart(entries); waits != util.Truthy(body["drops_start"]) {
+			if waits {
+				return 0, nil, Conflict("a start is still being prepared, and closing the console now would drop it")
+			}
+			return 0, nil, Conflict("the start is no longer being prepared: look whether it runs, then close the console")
+		}
+		a.gate.close() // what has not started by now does not start
+		entries, _ = readEntries(t, 0)
 		record(t, "user", "shutdown_requested", nil)
 		time.AfterFunc(300*time.Millisecond, a.shutdown)
-		return 200, M{"ok": true, "reopen": "ajx console open " + ShortTrial(t)}, nil
+		return 200, M{"ok": true, "reopen": "ajx console open " + ShortTrial(t), "dropped": ownStart(entries)}, nil
 	case "/api/stages":
 		entry, err := runStages(t, "user", body["run"], body["stages"], a.watch)
 		return 200, M{"ok": true, "entry": entry}, err
@@ -398,9 +420,12 @@ func (a *app) again(t, path string, body M) (int, any, error) {
 			if _, err := Stop(t, "user"); err != nil {
 				return err
 			}
-			record(t, "user", "restart_requested", M{"mode": mode, "job_n": job["n"], "plan": util.Clip(pstr(body["plan"]), 12)})
+			record(t, "user", "restart_requested", M{"mode": mode, "job_n": job["n"], "plan": util.Clip(pstr(body["plan"]), 12), "pid": os.Getpid()})
 		} else {
 			if _, err := ensureIdle(t, nil); err != nil {
+				return err
+			}
+			if err := otherCheck(t); err != nil {
 				return err
 			}
 			if _, _, _, err := againPreflight(t, mode, plan); err != nil {
@@ -426,7 +451,8 @@ func (a *app) again(t, path string, body M) (int, any, error) {
 			}
 			time.Sleep(time.Second)
 		}
-		_, err := runAgain(t, AgainOpts{Actor: "user", Via: "console", Mode: mode, AcceptWarnings: accept}, plan, a.watch)
+		_, err := runAgain(t, AgainOpts{Ctx: a.ctx, Actor: "user", Via: "console", Mode: mode, AcceptWarnings: accept,
+			left: restart, gate: &a.gate}, plan, a.watch)
 		return err
 	})
 	return 202, M{"ok": true}, nil
@@ -444,8 +470,8 @@ func restartPreflight(t string, sp M, mode string, plan *string) error {
 			"Look at the Plan tab, then restart.", shown, util.Clip(planSha(t, sp), 12))
 	}
 	if mode == "same-folder" && outputDir(t, sp) != configuredOutput(t, sp) {
-		return Errorf(goesOn + "the trial file names another output folder now, so a restart here would start " +
-			"the whole trial there. Put the old output_dir back, or restart in a fresh folder.")
+		return Errorf(goesOn + "the trial file names another output folder now, or a link on the way there was changed, so a restart here would start " +
+			"the whole trial there. Put the old output_dir or link back, or restart in a fresh folder.")
 	}
 	if _, _, _, err := againPreflight(t, mode, plan); err != nil {
 		if ce, ok := asConsoleError(err); ok {
@@ -762,6 +788,7 @@ func newServer(trial string, port int, idle time.Duration, foreground bool) (*se
 		return nil, err
 	}
 	a := &app{trial: trial, token: newToken(), view: newToken(), idle: idle, tickets: map[string]time.Time{}, children: map[int]*exec.Cmd{}}
+	a.ctx, a.cancel = context.WithCancel(context.Background())
 	a.touch()
 	a.port = ln.Addr().(*net.TCPAddr).Port
 	srv := &http.Server{Handler: a, ReadHeaderTimeout: 30 * time.Second}
@@ -803,8 +830,20 @@ func (s *server) shutdown() {
 	})
 }
 
-// finish removes server.json when it is still this server's and journals the stop.
+// finish ends the readiness check that still runs, removes server.json when it is still this server's and journals the stop.
+// A start that still waits or checks ends here: the journal says so.
 func (s *server) finish() {
+	s.app.gate.close()
+	s.app.cancel()
+	for end := time.Now().Add(checkEnds + time.Second); checksRunning.Load() > 0 && time.Now().Before(end); {
+		time.Sleep(20 * time.Millisecond)
+	}
+	if exists(s.app.trial) {
+		entries, _ := readEntries(s.app.trial, 0)
+		if ownStart(entries) {
+			recordDropped(s.app.trial, "the console was closed", os.Getpid())
+		}
+	}
 	info := readMap(serverPath(s.app.trial))
 	if pid, _ := intOf(info["pid"]); pid == os.Getpid() {
 		os.Remove(serverPath(s.app.trial))

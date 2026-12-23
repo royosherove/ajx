@@ -63,7 +63,8 @@ variables and the selected auth profile's required variables. Other caller
 credentials, proxies and startup variables are not inherited. Declare any extra
 provider or task variables in the trial or auth profile. An explicit `PATH` can
 select additional local tools; otherwise the environment uses its own install
-paths and a small system path.
+paths and a small system path. An agent installed in `~/.local/bin` is not on that
+path: `doctor` says so, and prints the `PATH` line that cures it.
 
 Authentication must work with these fresh directories even when no agent skill
 profile is selected. AJX rejects auth profiles that depend on the caller's home
@@ -96,6 +97,12 @@ required = ["filesystem_isolation", "non_root", "resource_limits", "lifetime"]
 permissions = { filesystem = "isolated", root = "forbid", package_install = "user" }
 limits = { cpus = 1, memory_mb = 1024, pids = 256, tmpfs_mb = 64, lifetime_seconds = 3600 }
 ```
+
+`lifetime_seconds` counts from the preparation, for everything: the worker, the
+checks inside, the cleanup and the narration. Give it more than `timeout_seconds` plus
+`narrate_timeout_seconds`; `ajx validate` warns when it is less, and `ajx init` writes
+a fitting number. A check that the end of the container cut is recorded as "could not
+check", never as failed.
 
 Images must already exist on the local Linux Docker daemon. Mutable tags,
 implicit pulls, privileged containers, arbitrary Docker arguments and remote
@@ -164,12 +171,13 @@ while a trial runs.
 
 ### What doctor checks
 
-`ajx doctor` does not say `READY` while a declared sign-in check, required tool or preflight is open.
-A cell whose auth profile has no `identity_cmd` has nothing to ask: its line says `n/a`.
+`ajx doctor` does not say `READY` while the agent's program, its sign-in, a required tool or a preflight is open.
 
 | Check | `backend = "local"` | `backend = "container"` |
 |---|---|---|
-| model sign-in (`[auth.*] identity_cmd`) | asked in the profile's environment, with a fresh home | `NOT CHECKED`: only the container can answer |
+| the agent's program | looked for as `prepare` does: on the `PATH` of the environment, or on yours with an `agent_configuration` | `NOT CHECKED`: `prepare` looks in the image, and starts no worker without it |
+| model sign-in | asked in the profile's environment, with a fresh home | `NOT CHECKED`: only the container can answer. A key that is passed in is named |
+| starting files | a link that leads out of them, or to a folder, is `NOT READY` | the same |
 | task identity (`[task] identity_cmd`) | asked the same way | `NOT CHECKED` |
 | a required tool (`tools`) | run first, as `prepare` does; a missing one is `NOT READY` | `NOT CHECKED`: `prepare` runs it before the worker starts |
 | `[[preflight]]`, `location = "environment"` | run the same way | `NOT CHECKED`: `prepare` runs it before the worker starts |
@@ -186,10 +194,33 @@ run = "my-cli whoami"
 ```
 
 With a local profile, or with none, a sign-in that fails here is also only `NOT CHECKED` when
-the run does something first that may sign in: it copies the sign-in of the
-auth profile (`codex-chatgpt`), or it runs `[[preflight]]` or `[[setup]]`. So is a
+a `[[preflight]]` or `[[setup]]` of the trial says that it makes that sign-in: `signs_in = "task"`
+for the task's account, or the name of the auth profile, or a list. Without that it is `NOT READY`.
+An `identity_cmd` for the sign-in that `codex-chatgpt` copies is asked where that lies now; a step
+comes after the copy, so none can mend it. An auth plugin that copies a sign-in of its own is asked
+only in the run, and `NOT CHECKED` here. Also only `NOT CHECKED` is a
 sign-in whose program is not on the `PATH` of the environment, and a failing preflight
 of a cell with an `agent_configuration`: the run installs that before the preflight.
+
+### How doctor asks a sign-in
+
+An `identity_cmd` in the auth profile is asked when there is one. Else a built-in agent is asked by itself.
+No model is called, and no secret is read or printed.
+
+| Agent | What doctor asks | When it cannot tell (`NOT CHECKED`) |
+|---|---|---|
+| Claude Code | `claude auth status`; with Bedrock `aws sts get-caller-identity` | before version 2.1.325, where asking is not safe; Vertex AI and Foundry without a key; Bedrock without `aws`, or with `awsCredentialExport` or `awsAuthRefresh` in its settings |
+| Codex | `codex login status`, for `codex-chatgpt` where the saved sign-in lies | a `codex-provider` without a key; `OPENAI_API_KEY` alone, which newer versions do not read |
+| Kiro CLI | `kiro-cli whoami` | |
+| Cursor Agent | `cursor-agent status` | |
+| Gemini CLI | whether `~/.gemini` is there at all | always, when it is |
+| Copilot CLI | nothing | without a token in the environment |
+
+An agent that says it is signed out, or whose sign-in has ended, is `NOT READY`. A sign-in that is there, or a
+key that is set, is `READY`: whether the provider accepts it shows only in a model call, so the `READY` line says
+that this was not checked. An agent from `[adapters.*]` or a plugin is named there too: AJX has no way to ask it.
+The sign-in of a worker that a docker or wrapper runner starts is not asked on this machine, but for the saved one that
+a docker runner gets a copy of. It is `NOT CHECKED`, also when AJX has no way to ask it, unless a key is passed in.
 
 ## Select skills without changing your installation
 
@@ -345,7 +376,25 @@ ends together with everything it started.
 
 HTTP checks use a fresh direct connection with ambient and global-opener proxies
 disabled, recorded as `proxy_policy = "disabled"` in verification results.
-The coordinator's normal TLS certificate trust still applies. An HTTP check
+They ask from the host. No port of an AJX container is open there, so
+`url = "http://localhost:3000/"` never reaches a server that the worker started
+in its container: right work would count as wrong. `ajx validate`, `ajx doctor`
+and the console's Start card warn about such a check, unless a `[[setup]]`
+command with `location = "host"` names the port. Ask from inside instead, with a
+program that the image has:
+
+```toml
+[[verify]]
+name = "the page answers"
+type = "shell"
+location = "environment"
+run = "curl -fsS http://localhost:3000/"
+```
+
+The coordinator's normal TLS certificate trust still applies. The `url` may hold
+`${VAR}` references and a sign-in (`https://user:${PASSWORD}@host/health`), which
+is sent as basic authentication; percent-encode a value that holds a space, `%`
+or one of `/ ? # @ : [ ]`. Records show the url as it is written. An HTTP check
 that needs a proxy must use an explicitly configured host shell check.
 
 With a root coordinator, AJX restores the planned non-root worker's ownership
@@ -380,6 +429,10 @@ inputs and retry the full sequence in the same environment:
 ```sh
 ajx run trial.toml --runs ATTEMPT --stages teardown,release,render,archive
 ```
+
+`ajx run` and `ajx status` name the container that waits, until when it lives,
+and the command that ends it without that cleanup
+(`--stages release,render,archive`).
 
 `--runs` names attempts by id (`mycell-r2`, as `ajx status` lists them) and acts on those only.
 `--cells CELL` repeats the stages for every attempt of the cell.
@@ -417,7 +470,9 @@ cleanup merely because the task succeeded. Retry release with the unchanged
 trial using `--stages release,render`.
 
 `--keep-workspace` retains local files for inspection, but no copied sign-in; a full run still releases
-its container. Known copied credentials are removed during archival. Real
+its container. A sign-in that `[[setup]]` made stays in the retained agent home. Without the flag the agent's
+home and configuration folder are removed during archival, but for the transcript a report
+is made from. Real
 outputs can contain sensitive data and require review before sharing.
 
 AJX makes a copy of a sign-in (`codex-chatgpt`), for a worker or for a report call, only outside the

@@ -138,7 +138,7 @@ func KeepPrinted(dir string) {
 	if err == nil && st.Size() > maxPrinted {
 		trimPrinted(path)
 	}
-	StateDir(dir)
+	_, _ = OwnFolder{Ours: true, Mode: 0o700}.Make(dir) // the list must not be committed beside the reports
 	printedPath, printedKnown = path, readPrinted(path)
 	appendPrinted(SortedKeys(printedOwn))
 }
@@ -159,16 +159,6 @@ func trimPrinted(path string) {
 		if cerr := tmp.Close(); err != nil || cerr != nil || os.Rename(tmp.Name(), path) != nil {
 			os.Remove(tmp.Name())
 		}
-	}
-}
-
-// StateDir makes a console's state folder, with a .gitignore: what it holds
-// must not be committed beside the reports.
-func StateDir(dir string) {
-	_ = os.Mkdir(dir, 0o700)
-	if f, err := os.OpenFile(filepath.Join(dir, ".gitignore"), os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644); err == nil {
-		_, _ = f.WriteString("*\n")
-		f.Close()
 	}
 }
 

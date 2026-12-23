@@ -19,9 +19,11 @@ type tailBuffer struct {
 	mu    sync.Mutex
 	limit int
 	data  []byte
+	auth  util.AuthScan
 }
 
 func (t *tailBuffer) Write(p []byte) (int, error) {
+	_, _ = t.auth.Write(p)
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	t.data = append(t.data, p...)
@@ -52,7 +54,8 @@ const toolSeconds = 15
 // every piece of the standard output. Even after a normal exit the
 // group is killed, so no local descendants are left; this kills the Docker
 // client only, and the runner separately stops container workers. Returns
-// M{exit_code, timed_out, stdout, stderr, started_at, stopped_at}; exit_code
+// M{exit_code, timed_out, stdout, stderr, started_at, stopped_at}, and what
+// util.AuthErrorsOf reads when an output held a credential error; exit_code
 // is nil on a timeout. Cancelling ctx kills the group and returns
 // util.ErrInterrupted with the partial record.
 func runTailProcess(ctx context.Context, argv []string, cwd string, timeout float64, env map[string]string, watch io.Writer) (util.M, error) {
@@ -165,6 +168,7 @@ func runTailProcess(ctx context.Context, argv []string, cwd string, timeout floa
 	errR.Close()
 	result["stdout"] = stdout.String()
 	result["stderr"] = stderr.String()
+	util.NoteAuthLines(result, &stdout.auth, &stderr.auth)
 	result["stopped_at"] = util.Now()
 	if interrupted {
 		result["interrupted"] = true

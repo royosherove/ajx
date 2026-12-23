@@ -14,6 +14,8 @@ import tempfile
 import threading
 from pathlib import Path
 
+from .util import own_folder
+
 PRINTED_FILE = "printed.log"
 # the size at which the older half of the list is dropped; a file that holds an output from before that is compared
 # like any other
@@ -110,14 +112,6 @@ def watch():
         setattr(sys, f"__{name}__", noted)   # Python flushes this one as it exits
 
 
-def make_state_dir(folder):
-    """A console's state folder, with a .gitignore: what it holds must not be committed beside the reports."""
-    folder = Path(folder)
-    folder.mkdir(mode=0o700, exist_ok=True)
-    if not (folder / ".gitignore").exists():
-        (folder / ".gitignore").write_text("*\n", encoding="ascii")
-
-
 def keep(folder):
     """Save the digests of what this process printed, and will print, in a console's state folder."""
     global _PATH, _KNOWN
@@ -130,7 +124,7 @@ def keep(folder):
                 return
             if path.exists() and path.stat().st_size > MAX_PRINTED:
                 _trim(path)
-            make_state_dir(folder)
+            own_folder(folder, ours=True, mode=0o700)   # the list must not be committed beside the reports
         except OSError:
             return
         _PATH, _KNOWN = path, _read(path)

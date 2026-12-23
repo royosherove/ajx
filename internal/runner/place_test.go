@@ -7,6 +7,7 @@ package runner
 import (
 	"context"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -111,8 +112,17 @@ func TestACopyNeverTakesWhatBelongsToTheFirstFolder(t *testing.T) {
 }
 
 func TestChecksRunInThisFolderAfterACopyOrARename(t *testing.T) {
+	// A check with a verdict is not asked again after the attempt ended. This one could not sign in at first.
 	tmp, path := placeTrial(t, "")
+	signIn := filepath.Join(tmp, "signed-in")
+	text := strings.Replace(readFile(t, path), "; grep -q top", "; test -e "+signIn+" || { echo ExpiredToken >&2; exit 254; }; grep -q top", 1)
+	if err := os.WriteFile(path, []byte(text), 0o644); err != nil {
+		t.Fatal(err)
+	}
 	goMatrix(t, path, archiveStages)
+	if err := os.WriteFile(signIn, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
 	copyFolder(t, filepath.Join(tmp, "first"), filepath.Join(tmp, "second"))
 	if err := os.Rename(filepath.Join(tmp, "first"), filepath.Join(tmp, "renamed")); err != nil {
 		t.Fatal(err)
@@ -139,8 +149,10 @@ func TestChecksRunInThisFolderAfterACopyOrARename(t *testing.T) {
 		t.Fatal(err)
 	}
 	// A clone whose ignore rules left the worker's files out has nothing to check.
-	if err := os.RemoveAll(filepath.Join(tmp, "second", placeRun, "workspace")); err != nil {
-		t.Fatal(err)
+	for _, name := range []string{"workspace", "verify.json"} {
+		if err := os.RemoveAll(filepath.Join(tmp, "second", placeRun, name)); err != nil {
+			t.Fatal(err)
+		}
 	}
 	wantRefusal(t, matrixError(t, filepath.Join(tmp, "second", "trial.toml"), MatrixOpts{Stages: []string{"verify"}}), "are not in this folder")
 }
@@ -363,4 +375,196 @@ func TestARunIsNamedWhenItsFolderWasReplacedByACopy(t *testing.T) {
 	if record, _ := LockRecord(out); util.Int(record["pid"], 0) != os.Getpid() || LockError(out) == nil {
 		t.Fatalf("the live run is not named: %v", record)
 	}
+}
+
+// A link on the way to the output folder is removed or changed during a run: the
+// next start comes to another folder, whose .lock is free.
+func TestASecondRunIsRefusedAfterALinkToTheOutputFolderWasChanged(t *testing.T) {
+	link := func(t *testing.T, target, name string) {
+		t.Helper()
+		_ = os.RemoveAll(name)
+		if err := os.Symlink(target, name); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for name, change := range map[string]func(t *testing.T, tmp string){
+		"removed":   func(t *testing.T, tmp string) { _ = os.Remove(filepath.Join(tmp, "t", "reports")) },
+		"elsewhere": func(t *testing.T, tmp string) { link(t, "../other", filepath.Join(tmp, "t", "reports")) },
+		"real folder": func(t *testing.T, tmp string) {
+			link(t, "x", filepath.Join(tmp, "t", "reports"))
+			_ = os.Remove(filepath.Join(tmp, "t", "reports"))
+			_ = os.MkdirAll(filepath.Join(tmp, "t", "reports", "p"), 0o755)
+		},
+		"in a chain": func(t *testing.T, tmp string) { link(t, "other", filepath.Join(tmp, "middle")) },
+		"to itself":  func(t *testing.T, tmp string) { link(t, "reports", filepath.Join(tmp, "t", "reports")) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			tmp := t.TempDir()
+			for _, dir := range []string{"t", "real", "other"} {
+				if err := os.Mkdir(filepath.Join(tmp, dir), 0o755); err != nil {
+					t.Fatal(err)
+				}
+			}
+			link(t, "real", filepath.Join(tmp, "middle"))
+			link(t, "../middle", filepath.Join(tmp, "t", "reports"))
+			written := filepath.Join(tmp, "t", "reports", "p")
+			named := spec.OutputName(filepath.Join(tmp, "t", "trial.toml"), written)
+			first, err := AcquireMatrixLock(resolvePath(written), named)
+			if err != nil {
+				t.Fatal(err)
+			}
+			was := first.output
+			change(t, tmp)
+			now := resolvePath(written)
+			if now == was {
+				t.Fatal("the link still leads to the first folder")
+			}
+			if record, _ := LockRecord(now, named); util.Int(record["pid"], 0) != os.Getpid() || record["output"] != was {
+				t.Fatalf("the live run is not named: %v", record)
+			}
+			second, err := AcquireMatrixLock(now, named)
+			if err == nil {
+				second.Close()
+				t.Fatal("a second run was let in beside the first")
+			}
+			if text := err.Error(); !strings.Contains(text, was) || !strings.Contains(text, "link") || LockError(now, named) == nil {
+				t.Fatal(text)
+			}
+			if err := first.Close(); err != nil {
+				t.Fatal(err)
+			}
+			if name != "to itself" {
+				if second, err = AcquireMatrixLock(now, named); err != nil {
+					t.Fatal(err)
+				}
+				if err := second.Close(); err != nil {
+					t.Fatal(err)
+				}
+			}
+			for _, path := range outputNames(now, []string{named}) {
+				if exists(besidePath(path)) {
+					t.Fatal("a file was left in the temporary folder for " + path)
+				}
+			}
+		})
+	}
+}
+
+// Two trials write by one link. When it is changed, the second one comes to a
+// folder of its own. It is not held up, and never shown the run of the first,
+// which its page could stop. (A copy of a trial shares such a link too.)
+func TestALinkThatTwoTrialsShareHoldsNobodyUp(t *testing.T) {
+	tmp := resolvePath(t.TempDir())
+	link := filepath.Join(tmp, "current")
+	for _, dir := range []string{"one", "two"} {
+		if err := os.Mkdir(filepath.Join(tmp, dir), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	a, b := spec.OutputName("/a/trial.toml", link), spec.OutputName("/b/trial.toml", link)
+	if err := os.Symlink("one", link); err != nil {
+		t.Fatal(err)
+	}
+	first, err := AcquireMatrixLock(resolvePath(link), a)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer first.Close()
+	_ = os.Remove(link)
+	if err := os.Symlink("two", link); err != nil {
+		t.Fatal(err)
+	}
+	if record, _ := LockRecord(resolvePath(link), b); record != nil {
+		t.Fatalf("the second trial is shown the run of the first: %v", record)
+	}
+	second, err := AcquireMatrixLock(resolvePath(link), b)
+	if err != nil {
+		t.Fatal(err)
+	}
+	second.Close()
+}
+
+// The path as written goes from the trial file to the lock, and a refused start
+// makes no folder where the link was.
+func TestARunIsRefusedAfterItsReportsLinkWasRemoved(t *testing.T) {
+	tmp := resolvePath(t.TempDir())
+	path := archiveTrial(t, tmp, filepath.Join(tmp, "ws"), "true")
+	link := filepath.Join(tmp, "ajx-reports")
+	if err := os.Mkdir(filepath.Join(tmp, "real"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("real", link); err != nil {
+		t.Fatal(err)
+	}
+	sp := loadSpec(t, path)
+	l, err := AcquireMatrixLock(util.S(util.Get(sp, "trial", "output_dir")), util.S(sp["_output_name"]))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer l.Close()
+	if err := os.Remove(link); err != nil {
+		t.Fatal(err)
+	}
+	_, err = RunMatrix(context.Background(), loadSpec(t, path), MatrixOpts{Stages: archiveStages, Log: func(string) {}})
+	if err == nil || !strings.Contains(err.Error(), "a link that led there") || lexists(link) {
+		t.Fatalf("%v; a folder was made: %v", err, lexists(link))
+	}
+}
+
+// The folder that a changed link leads to holds the lock of a run that was
+// killed, and another program has its number now. That record names nobody: the
+// run to name is the one that goes on in the first folder.
+func TestAStaleLockBehindAChangedLinkDoesNotHideTheRun(t *testing.T) {
+	tmp := resolvePath(t.TempDir())
+	link, other := filepath.Join(tmp, "reports"), filepath.Join(tmp, "two")
+	for _, dir := range []string{"one", "two"} {
+		if err := os.Mkdir(filepath.Join(tmp, dir), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Symlink("one", link); err != nil {
+		t.Fatal(err)
+	}
+	stranger := exec.Command("sleep", "60")
+	if err := stranger.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = stranger.Process.Kill(); _ = stranger.Wait() }()
+	stale, err := util.MarshalIndent(M{"pid": stranger.Process.Pid, "started": "another start", "host": hostname(), "at": util.Now(), "owner_token": "x"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(other, ".lock"), stale, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	named := spec.OutputName(filepath.Join(tmp, "trial.toml"), link)
+	first, err := AcquireMatrixLock(resolvePath(link), named)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer first.Close()
+	_ = os.Remove(link)
+	if err := os.Symlink("two", link); err != nil {
+		t.Fatal(err)
+	}
+	record, _ := LockRecord(other, named)
+	if util.Int(record["pid"], 0) != os.Getpid() || record["output"] != first.output || !RecordRuns(record) {
+		t.Fatalf("the live run is not named: %v", record)
+	}
+	why := LockError(other, named)
+	if why == nil || !strings.Contains(why.Error(), "in "+first.output+": a link") {
+		t.Fatal(why)
+	}
+	if second, err := AcquireMatrixLock(other, named); err == nil {
+		second.Close()
+		t.Fatal("a second run was let in beside the first")
+	}
+	if err := first.Close(); err != nil {
+		t.Fatal(err)
+	}
+	second, err := AcquireMatrixLock(other, named)
+	if err != nil {
+		t.Fatalf("the number of another program holds the trial up: %v", err)
+	}
+	second.Close()
 }

@@ -37,11 +37,14 @@ const maxText = 4000
 // AgainModes are the two ways to run a trial again.
 var AgainModes = []string{"same-folder", "fresh-folder"}
 
+const stopStages = runner.StopStages // what Stop does for a live attempt
+
 // StageSets are the recovery commands the page offers for one run.
 var StageSets = map[string]string{
 	"teardown,render":                 "Retry task cleanup",
 	"teardown,release,render,archive": "Retry task cleanup in the kept environment",
 	"release,render":                  "Release the environment",
+	stopStages:                        "Stop the worker and clean up",
 	"extract,measure,render":          "Re-run the analysis (makes reporter model calls)",
 }
 
@@ -279,9 +282,16 @@ const StateDirName = ".ajx-console"
 // StateDir is <trial-dir>/.ajx-console, created (mode 0700) when missing.
 func StateDir(trial string) string {
 	d := filepath.Join(filepath.Dir(trial), StateDirName)
-	_ = os.Mkdir(d, 0o700)
+	if _, known := knownStateDirs.Load(d); !known || !isDir(d) {
+		_, _ = util.OwnFolder{Ours: true, Mode: 0o700}.Make(d) // the page's key and what the runs printed lie here
+		knownStateDirs.Store(d, true)
+	}
 	return d
 }
+
+// knownStateDirs: where it is settled whether git leaves the folder out. A page
+// asks for the folder all the time.
+var knownStateDirs sync.Map
 
 // writePrivate writes JSON readable only by the user (the server file carries the page's session key).
 func writePrivate(path string, data any) error {
@@ -327,6 +337,13 @@ func Short(path string) string {
 func alive(pid any) bool {
 	n, ok := intOf(pid)
 	return ok && n != 0 && util.PidAlive(n)
+}
+
+// recordRuns: the process that a record of ajx names (pid, started, at) is
+// still that process, and not a later one with its number.
+func recordRuns(record M) bool {
+	pid, ok := intOf(record["pid"])
+	return ok && pid != 0 && util.SameProcess(pid, util.S(record["started"]), util.OrStr(util.S(record["at"]), util.S(record["started_at"])))
 }
 
 // psEnv makes `ps` print a path as it is: in the C locale (ssh, cron) it shows
@@ -464,7 +481,10 @@ func load(trial string) (M, string) {
 // folder, and with a file that cannot be read the last run's.
 func outputDir(trial string, sp M) string {
 	out := configuredOutput(trial, sp)
-	if util.Truthy(lockInfo(out)["alive"]) {
+	if lock := lockInfo(out, lockName(trial)); util.Truthy(lock["alive"]) {
+		if at := util.S(lock["output"]); isDir(at) { // a link that led there was changed under the run
+			return at
+		}
 		return out
 	}
 	if live := liveOutput(trial); live != "" {
@@ -553,6 +573,13 @@ func configuredOutput(trial string, sp M) string {
 	if sp != nil {
 		return util.Str(util.Get(sp, "trial", "output_dir"))
 	}
+	return resolvePath(outputName(trial))
+}
+
+func lockName(trial string) string { return spec.OutputName(trial, outputName(trial)) }
+
+// outputName is the path that the trial file names, before its links are followed.
+func outputName(trial string) string {
 	raw := util.MapOr(rawTOML(trial)["trial"])
 	base := filepath.Dir(trial)
 	product, id := util.OrStr(pstr(raw["product"]), "product"), util.OrStr(pstr(raw["id"]), "trial")
@@ -562,12 +589,12 @@ func configuredOutput(trial string, sp M) string {
 	def := filepath.Join(base, "ajx-reports", product, id)
 	od := pstr(raw["output_dir"])
 	if od == "" {
-		return resolvePath(def)
+		return def
 	}
 	if filepath.IsAbs(od) {
-		return resolvePath(od)
+		return od
 	}
-	return resolvePath(filepath.Join(base, od))
+	return filepath.Join(base, od)
 }
 
 func promptPath(trial string, sp M) string {
@@ -763,35 +790,52 @@ func planParts(trial string, sp M) (M, string, string, error) {
 	h := io.MultiWriter(plan, rest)
 	plan.Write([]byte("ajx-console-plan-2\x00trial\x00"))
 	plan.Write(data)
+	parts := M{"trial": sha256Hex(data), "prompt": sha256Hex(nil), "files": "", "plugins": ""}
 	h.Write([]byte("\x00prompt\x00"))
 	if pp := promptPath(trial, sp); pp != "" && isFile(pp) {
 		if b, err := os.ReadFile(pp); err == nil {
 			h.Write(b)
+			parts["prompt"] = sha256Hex(b)
 		}
 	}
 	complete, covers := true, []any{"trial.toml", "the task prompt"}
-	fixture, notCopied := "", pluginCache
+	roots, notCopied := planRoots(trial, sp), pluginCache
 	if sp != nil {
-		fixture, notCopied = util.S(util.Get(sp, "task", "fixture_dir")), spec.FixtureLeavesOut(sp)
+		notCopied = spec.FixtureLeavesOut(sp)
 	}
 	for _, part := range []struct {
-		label, root string
-		leaveOut    func(path string) bool
+		label, key string
+		leaveOut   func(path string) bool
 	}{
-		{"the starting files", fixture, notCopied},
-		{"the trial's plugins", filepath.Join(filepath.Dir(trial), "plugins"), pluginCache},
+		{"the starting files", "files", notCopied},
+		{"the trial's plugins", "plugins", pluginCache},
 	} {
-		if part.root != "" && isDir(part.root) {
+		if root := roots[part.key]; root != "" {
 			// The trial file is covered above; inside the fixture it must not count twice, or run again's
 			// own edit of it would look like a change to the starting files.
-			digest, ok := treeDigest(part.root, part.leaveOut, resolvePath(trial))
+			digest, ok := treeDigest(root, part.leaveOut, resolvePath(trial))
 			h.Write([]byte("\x00" + part.label + "\x00" + digest))
+			parts[part.key] = digest
 			complete = complete && ok
 			covers = append(covers, part.label)
 		}
 	}
-	return M{"sha": hex.EncodeToString(plan.Sum(nil)), "complete": complete, "covers": covers},
+	return M{"sha": hex.EncodeToString(plan.Sum(nil)), "complete": complete, "covers": covers, "parts": parts},
 		sha256Hex(data), hex.EncodeToString(rest.Sum(nil)), nil
+}
+
+// planRoots are the folders a plan covers, by the name of their part; one that is not there is left out.
+func planRoots(trial string, sp M) map[string]string {
+	roots := map[string]string{"plugins": filepath.Join(filepath.Dir(trial), "plugins")}
+	if sp != nil {
+		roots["files"] = util.S(util.Get(sp, "task", "fixture_dir"))
+	}
+	for key, root := range roots {
+		if root == "" || !isDir(root) {
+			delete(roots, key)
+		}
+	}
+	return roots
 }
 
 // PlanSha is the plan id as proof of what was looked at: `ajx run

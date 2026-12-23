@@ -92,7 +92,7 @@ func TestCompareJSONContract(t *testing.T) {
 		t.Errorf("sides: %v %v", side, doc["after"])
 	}
 	r := util.Maps(side["runs"])[0]
-	if got := keys(r); got != "asks asks_known harness model product_version run_id state verified" {
+	if got := keys(r); got != "asks asks_known harness model product_version run_id state verified verified_doubt" {
 		t.Errorf("run keys: %s", got)
 	}
 	if r["run_id"] != "baseline-codex-r1" || r["state"] != "finished" || r["asks_known"] != true || util.Int(r["asks"], 0) != 3 ||
@@ -282,7 +282,7 @@ func TestCompareWarnsWhenARunDidNotFinishOrFailed(t *testing.T) {
 	editJSON(t, filepath.Join(after, "verify.json"), func(doc util.M) { doc["outcome"] = "failed" })
 	doc := compareJSON(t, 0, before, after)
 	warnings := strings.Join(util.Strings(doc["warnings"]), "\n")
-	for _, want := range []string{"after: revised-codex-r1 is interrupted", "after: revised-codex-r1 did not pass its checks (failed)"} {
+	for _, want := range []string{"after: revised-codex-r1 is interrupted", "after: revised-codex-r1 did not pass its checks (failed; the worker was interrupted)"} {
 		if !strings.Contains(warnings, want) {
 			t.Errorf("warnings lack %q: %s", want, warnings)
 		}

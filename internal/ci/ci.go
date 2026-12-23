@@ -14,6 +14,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -180,7 +181,7 @@ func (s *Session) Abort(graceSeconds int) int {
 	s.result["exit_code"] = ExitInterrupted
 	s.result["reasons"] = append(util.List(s.result["reasons"]),
 		reason("interrupted", SevInconclusive, fmt.Sprintf("cancelled; cleanup had not finished %ds after the signal, so ajx ci exited without waiting", graceSeconds), nil),
-		reason("cleanup_not_confirmed", SevInconclusive, "cleanup was still running when ajx ci exited; check the output folder and rerun the same ajx command to finish it", nil))
+		reason("cleanup_not_confirmed", SevInconclusive, "cleanup was still running when ajx ci exited; check the output folder, and finish it with the same ajx command and --allow-reuse", nil))
 	s.result["finished_at"] = util.Now()
 	s.writeLocked(ExitInterrupted)
 	return ExitInterrupted
@@ -228,15 +229,19 @@ func (s *Session) set(key string, v any) {
 
 func (s *Session) run(ctx context.Context) int {
 	o := s.o
+	output := "" // its links are followed once: one that is changed later must not lead the run elsewhere
+	if o.Output != "" {
+		output = spec.Resolve(o.Output)
+	}
 	// Where the result goes is known before anything can fail.
 	s.mu.Lock()
 	s.paths.result, s.paths.junit = abs(o.Result), abs(o.JUnit)
 	if o.Output != "" {
 		if s.paths.result == "" {
-			s.paths.result = filepath.Join(abs(o.Output), "ci-result.json")
+			s.paths.result = filepath.Join(output, "ci-result.json")
 		}
 		if s.paths.junit == "" {
-			s.paths.junit = filepath.Join(abs(o.Output), "junit.xml")
+			s.paths.junit = filepath.Join(output, "junit.xml")
 		}
 	}
 	s.mu.Unlock()
@@ -246,13 +251,13 @@ func (s *Session) run(ctx context.Context) int {
 	if o.Output != "" {
 		// Before the folder is claimed: a refusal for any reason must not put
 		// its result files among the trial's own.
-		if problem := spec.OutputDirProblem(o.Trial, "", abs(o.Output)); problem != "" {
+		if problem := spec.OutputDirProblem(o.Trial, "", output); problem != "" {
 			s.mu.Lock()
-			s.paths.out = abs(o.Output) // a refused output folder gets no result file
+			s.paths.out = output // a refused output folder gets no result file
 			s.mu.Unlock()
 			return s.refuseOutput(spec.Errorf("--output %s", problem))
 		}
-		if err := s.claimOutput(abs(o.Output)); err != nil {
+		if err := s.claimOutput(output); err != nil {
 			return s.refuseOutput(err)
 		}
 	}
@@ -286,7 +291,7 @@ func (s *Session) run(ctx context.Context) int {
 		return s.finish(Inconclusive, ExitInvalid, reason("invalid_config", SevInconclusive, err.Error(), nil))
 	}
 	s.sp = sp
-	out := abs(o.Output)
+	out := output
 	if out == "" {
 		out = util.S(util.Get(sp, "trial", "output_dir"))
 	}
@@ -360,6 +365,10 @@ func (s *Session) run(ctx context.Context) int {
 	if err := runner.ValidateMatrixLocked(sp, matrixOpts, s.lock); err != nil {
 		return s.refuseOutput(err)
 	}
+	if err := runner.RefuseToday(ctx, sp, func(line string) { s.o.Say("ci: " + line) }); err != nil && !util.Interrupted(err) {
+		return s.refuseOutput(err)
+	}
+	sp["_version_asked"] = true // the run does not ask again
 	s.mu.Lock()
 	if s.done {
 		code := util.Int(s.result["exit_code"], ExitInterrupted)
@@ -400,7 +409,7 @@ func (s *Session) run(ctx context.Context) int {
 	if ctx.Err() != nil {
 		return s.finish(Inconclusive, ExitInterrupted, reason("interrupted", SevInconclusive, "cancelled before the run started", nil))
 	}
-	unchecked := err == nil && code == ExitInconclusive // every check doctor made passed, and it could not make them all
+	unchecked := err == nil && code == ExitInconclusive // doctor found nothing that must stop the run, and could not settle every check; a sign-in that was asked and failed is not among them, unless a step of the trial says that it makes that one
 	doctorFile := filepath.Join(out, "ci-doctor.txt")
 	if err := writeArtifact(doctorFile, []byte(strings.Join(dlines, "\n")+"\n"), ownDoctor); err != nil {
 		return s.finish(Inconclusive, ExitInconclusive, reason("artifact_write_error", SevInconclusive, err.Error(), nil))
@@ -418,8 +427,13 @@ func (s *Session) run(ctx context.Context) int {
 	} else if code != 0 {
 		if !o.SkipDoctor {
 			s.o.Say("ci: doctor reported problems; see " + doctorFile)
-			return s.finish(Inconclusive, ExitInconclusive, reason("not_ready", SevInconclusive,
-				"ajx doctor reported problems (harness, credentials, identity or preflight); nothing was run", util.M{"file": doctorFile}))
+			message := "ajx doctor reported problems (harness, credentials, identity or preflight); nothing was run"
+			for _, line := range dlines {
+				if strings.Contains(line, "`signs_in = ") {
+					message += ". " + line
+				}
+			}
+			return s.finish(Inconclusive, ExitInconclusive, reason("not_ready", SevInconclusive, message, util.M{"file": doctorFile}))
 		}
 		s.o.Say("ci: doctor reported problems (--skip-doctor: running anyway)")
 	} else {
@@ -451,7 +465,17 @@ func (s *Session) run(ctx context.Context) int {
 	for _, line := range since.UnsureLines() {
 		s.o.Say("ci: " + line)
 	}
+	hidden := spec.HiddenErrorChecks(sp)
+	for _, line := range hidden {
+		s.o.Say("ci: WARNING " + line)
+	}
 	decision, code, reasons := s.evaluate()
+	if exitOverride == ExitInterrupted && slices.ContainsFunc(reasons, func(r util.M) bool { return r["code"] == "cleanup_not_confirmed" }) {
+		extra[0]["message"] = "the run was cancelled, and its cleanup is NOT confirmed: `ajx status` says what may be left"
+	}
+	for _, line := range hidden {
+		reasons = append(reasons, reason("check_errors_hidden", SevWarning, line, nil))
+	}
 	if len(since.Changed) > 0 {
 		reasons = append(reasons, reason("inputs_changed", SevWarning,
 			"files or settings changed while the attempts were made: "+spec.InputList(since.Changed), nil))
@@ -508,7 +532,8 @@ type RunRecord struct {
 	ID, Cell       string
 	Rep            int
 	Dir            string
-	Outcome        string // passed | failed | error | missing | interrupted | untrusted | not_run | worker_failed
+	Outcome        string // passed | failed | error | missing | interrupted | untrusted | not_run | worker_failed | check_cut
+	OutputLost     string // the recording of the worker's output has a hole ("" = it is whole)
 	WorkerProblem  string // why the worker did not end well ("" = it did)
 	Verify         util.M
 	StageErrors    []util.M
@@ -577,13 +602,20 @@ func readRecord(sp util.M, out string, it spec.PlanItem) RunRecord {
 		r.CleanupOK = false
 		r.Cleanup += "; environment release not confirmed"
 	}
+	if left := runner.AbandonedAttempt(dir, st); left.MayRun() {
+		r.CleanupOK = false
+		r.Cleanup += "; the ajx that ran it is gone and " + left.Short()
+	}
 	r.ReportProblems = reportProblems(dir, st)
 	r.ReportDone = len(r.ReportProblems) == 0
 	verify := util.ReadMap(filepath.Join(dir, "verify.json"))
 	if len(verify) > 0 {
 		verify["outcome"] = envcheck.TaskOutcome(verify["outcome"], st)
+		if verify["outcome"] == "check_cut" { // nor does what the earlier checks met count
+			verify["checks_with_auth_errors"], verify["checks"] = []any{}, []any{}
+		}
 	}
-	r.Verify, r.WorkerProblem = verify, envcheck.WorkerProblem(st)
+	r.Verify, r.WorkerProblem, r.OutputLost = verify, envcheck.WorkerProblem(st), envcheck.OutputLost(st)
 	outcome := util.S(verify["outcome"])
 	switch {
 	case verificationHasAuthErrors(verify):
@@ -593,14 +625,16 @@ func readRecord(sp util.M, out string, it spec.PlanItem) RunRecord {
 		r.Outcome = "interrupted"
 	case util.S(util.Get(stages, "prepare", "status")) == "error" || util.S(util.Get(stages, "execute", "status")) == "error":
 		r.Outcome = "error"
+	case util.S(util.Get(stages, "verify", "status")) == "error": // verify.json, if any, is an earlier one
+		r.Outcome = "error"
 	case outcome == "worker_failed":
 		r.Outcome = "worker_failed"
 	case outcome == "succeeded":
 		r.Outcome = "passed"
 	case outcome == "failed" || outcome == "partial":
 		r.Outcome = "failed"
-	case outcome == "not_run":
-		r.Outcome = "not_run"
+	case outcome == "not_run", outcome == "check_cut":
+		r.Outcome = outcome
 	case interrupted:
 		r.Outcome = "interrupted"
 	default:
@@ -648,7 +682,7 @@ func (r RunRecord) doc() util.M {
 	checks := []any{}
 	for _, c := range util.Maps(r.Verify["checks"]) {
 		checks = append(checks, util.M{"name": c["name"], "type": c["type"], "passed": util.Truthy(c["passed"]),
-			"detail": c["detail"]})
+			"not_made": util.Truthy(c["not_made"]), "detail": c["detail"]})
 	}
 	errs := []any{}
 	for _, e := range r.StageErrors {
@@ -678,12 +712,31 @@ func fileExists(p string) bool {
 }
 
 var unknownReason = map[string][2]string{
-	"missing":       {"run_missing", "no attempt was recorded for this planned run"},
-	"error":         {"stage_error", "the attempt stopped with a stage error before verification produced an outcome"},
-	"interrupted":   {"interrupted", "the attempt was interrupted before verification produced an outcome"},
-	"untrusted":     {"verification_untrusted", "the checks printed credential or permission errors; their outcome is not trustworthy"},
+	"missing":     {"run_missing", "no attempt was recorded for this planned run"},
+	"error":       {"stage_error", "the attempt stopped with a stage error before verification produced an outcome"},
+	"interrupted": {"interrupted", "the attempt was interrupted before verification produced an outcome"},
+	"untrusted": {"verification_untrusted", "the checks printed credential or permission errors; their outcome is not trustworthy " +
+		"(a check that prints such words on purpose: set allow_auth_errors = true on it)"},
 	"not_run":       {"verification_missing", "no verification checks ran for this attempt"},
 	"worker_failed": {"worker_failed", envcheck.ChecksProveNothing},
+	"check_cut":     {"verification_cut", envcheck.CheckCut},
+}
+
+// notMade names the checks that could not be made, and why the first was not; "" when all were.
+func notMade(checks any) string {
+	var names []string
+	why := ""
+	for _, c := range util.Maps(checks) {
+		if util.Truthy(c["not_made"]) {
+			names = append(names, util.Str(c["name"]))
+			why = util.OrStr(why, util.Str(c["detail"]))
+		}
+	}
+	if names == nil {
+		return ""
+	}
+	return fmt.Sprintf("%d check(s) could not be made, so this attempt has no verdict (%s): %s", len(names),
+		util.OneLine(strings.Join(names, "; "), 200), util.OneLine(why, 300))
 }
 
 func (s *Session) evaluate() (string, int, []util.M) {
@@ -713,7 +766,7 @@ func (s *Session) evaluate() (string, int, []util.M) {
 			inc("verified")
 			inc("failed")
 			reasons = append(reasons, reason("verification_failed", SevWarning,
-				fmt.Sprintf("%s: %s of %s check(s) passed%s", r.ID, util.Str(r.Verify["passed"]), util.Str(r.Verify["total"]), after(r.WorkerProblem)),
+				fmt.Sprintf("%s: %s of %s check(s) passed%s", r.ID, util.Str(r.Verify["passed"]), util.Str(r.Verify["total"]), left(r.WorkerProblem)),
 				util.M{"run_id": r.ID, "cell": r.Cell}))
 		default:
 			inc("unknown")
@@ -722,11 +775,17 @@ func (s *Session) evaluate() (string, int, []util.M) {
 			if r.Outcome == "worker_failed" {
 				msg = r.WorkerProblem + "; " + msg
 			}
+			if cut := notMade(r.Verify["checks"]); r.Outcome == "not_run" && cut != "" {
+				msg = cut
+			}
 			if len(r.StageErrors) > 0 {
 				first := r.StageErrors[0]
 				msg += fmt.Sprintf(" (%s: %s)", util.Str(first["stage"]), util.OneLine(util.Str(first["error"]), 300))
 			}
 			reasons = append(reasons, reason(why[0], SevInconclusive, r.ID+": "+msg, util.M{"run_id": r.ID, "cell": r.Cell}))
+		}
+		if r.OutputLost != "" {
+			reasons = append(reasons, reason("transcript_incomplete", SevWarning, r.ID+": "+r.OutputLost, util.M{"run_id": r.ID, "cell": r.Cell}))
 		}
 		if r.CleanupOK {
 			inc("cleanup_confirmed")
@@ -748,6 +807,34 @@ func (s *Session) evaluate() (string, int, []util.M) {
 			}
 			reasons = append(reasons, reason("reporting_incomplete", sev,
 				r.ID+": the report was not completed ("+strings.Join(r.ReportProblems, "; ")+")", util.M{"run_id": r.ID, "cell": r.Cell}))
+		}
+	}
+	// An attempt that the trial no longer plans has no verdict here, but it can still owe its cleanup.
+	// Nor has one outside --cells: that one counts when its worker may still run.
+	others, unplanned := runner.Unplanned(s.sp, s.paths.out), map[string]bool{}
+	for _, it := range others {
+		unplanned[fmt.Sprintf("%s-r%d", util.Str(it.Cell["id"]), it.Rep)] = true
+	}
+	if full, err := spec.RunPlan(s.sp, nil); err == nil && len(s.o.Cells) > 0 {
+		others = append(others, full...)
+	}
+	for _, it := range others {
+		r := readRecord(s.sp, s.paths.out, it)
+		why := "is no longer in the plan"
+		if !unplanned[r.ID] {
+			if byCell[r.Cell] != nil || !runner.AbandonedAttempt(r.Dir, util.ReadMap(filepath.Join(r.Dir, "state.json"))).MayRun() {
+				continue
+			}
+			why = "is not in this evaluation"
+		}
+		if !r.CleanupOK {
+			sev := SevWarning
+			if pol.RequireCleanup {
+				sev = SevFailure
+			}
+			reasons = append(reasons, reason("cleanup_not_confirmed", sev,
+				fmt.Sprintf("%s %s, and its cleanup is %s; its worker and resources the task created may still exist: `ajx status` shows it", r.ID, why, r.Cleanup),
+				util.M{"run_id": r.ID, "cell": r.Cell}))
 		}
 	}
 	var cells []any
@@ -816,6 +903,13 @@ func (s *Session) evaluate() (string, int, []util.M) {
 		}
 	}
 	return decision, code, reasons
+}
+
+func left(problem string) string {
+	if problem == "" {
+		return ""
+	}
+	return after(problem + "; " + envcheck.ChecksJudgeWhatIsLeft)
 }
 
 // after adds a worker's problem to a sentence about its checks.

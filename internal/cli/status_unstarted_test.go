@@ -9,6 +9,17 @@ import (
 	"github.com/royosherove/ajx/internal/util"
 )
 
+// atWork takes the lock of an output folder as an ajx at work does: without
+// it a stage that says "running" is one that a dead ajx left.
+func atWork(t *testing.T, out string) {
+	t.Helper()
+	host, _ := os.Hostname()
+	started, _ := util.ProcessStart(os.Getpid())
+	if err := util.WriteJSON(filepath.Join(out, ".lock"), util.M{"host": host, "pid": os.Getpid(), "at": "2020-01-01T00:00:00.000Z", "started": started}); err != nil {
+		t.Fatal(err)
+	}
+}
+
 // liveTrialOutput is what a runner leaves while the first of two runs
 // executes: every planned run folder exists, only the first has a state.
 func liveTrialOutput(t *testing.T) (out, next string) {
@@ -25,6 +36,7 @@ func liveTrialOutput(t *testing.T) (out, next string) {
 		"prepare": util.M{"status": "done"}, "execute": util.M{"status": "running"}}}); err != nil {
 		t.Fatal(err)
 	}
+	atWork(t, out)
 	return out, next
 }
 

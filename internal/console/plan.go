@@ -82,7 +82,7 @@ func folderLock(trial string, newSpec M, beforeText, text string, promptBytes []
 	}
 	promptSha := meta["task_prompt_sha256"]
 	recorded := util.Map(spec.AsToday(newSpec, meta["normalized_profiles"]))
-	contract := util.Map(spec.AsToday(newSpec, runner.SavedContract(meta, out)))
+	contract := runner.SavedContract(out, meta, newSpec)
 	if same {
 		promptSha = util.Or(promptSha, util.Get(current, "task", "prompt_sha256"))
 		if len(recorded) == 0 {
@@ -305,6 +305,10 @@ func savePlan(trial string, model any, baseSha, promptSha any, actor string, dry
 		}
 		tmp, replaced = "", true
 	}
+	promptNow := any(nil)
+	if replaced {
+		promptNow = sha256Hex([]byte(*body))
+	}
 	sha := base
 	if text != beforeText {
 		sha, err = writeTrialHook(trial, text, base, actor, "plan_changed", M{"changes": listOr(texts)})
@@ -321,7 +325,7 @@ func savePlan(trial string, model any, baseSha, promptSha any, actor string, dry
 		}
 		return nil, err
 	}
-	return M{"sha256": sha, "changes": changes}, nil
+	return M{"sha256": sha, "prompt_sha256": promptNow, "changes": changes}, nil
 }
 
 // ---------------------------------------------------------------- the worker's files and journey
