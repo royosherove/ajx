@@ -50,7 +50,7 @@ const toolSeconds = 15
 // with a timeout and bounded in-memory output: the last 8000 bytes of stdout
 // and 4000 of stderr (Python _tail_process). watch, when not nil, is given
 // every piece of the standard output. Even after a normal exit the
-// session is killed, so no local descendants are left; this kills the Docker
+// group is killed, so no local descendants are left; this kills the Docker
 // client only, and the runner separately stops container workers. Returns
 // M{exit_code, timed_out, stdout, stderr, started_at, stopped_at}; exit_code
 // is nil on a timeout. Cancelling ctx kills it all and returns
@@ -144,8 +144,15 @@ func runTailProcess(ctx context.Context, argv []string, cwd string, timeout floa
 		interrupted = true
 	}
 	stopClock()
-	// Even after a normal shell exit, do not leave local shell descendants.
-	strays := util.EndSession(cmd.Process.Pid)
+	// Even after a normal shell exit, do not leave local shell descendants. One
+	// in a group of its own stays then: a server that `timeout` or `setsid` runs
+	// for the worker and the checks.
+	var strays []util.Stray
+	if result["exit_code"] == nil {
+		strays = util.EndSession(cmd.Process.Pid)
+	} else {
+		_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+	}
 	if result["exit_code"] == nil {
 		<-waited
 	}

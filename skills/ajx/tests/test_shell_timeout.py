@@ -19,7 +19,8 @@ SKILL = Path(__file__).resolve().parents[1]
 
 sys.path.insert(0, str(SKILL / "lib"))
 
-from ajx import util  # noqa: E402
+from ajx import environments, util  # noqa: E402
+from ajx.base import probe_command  # noqa: E402
 from ajx.util import run_shell  # noqa: E402
 
 NAP = "sleep 613"  # the long-lived child every shape ends in
@@ -132,6 +133,20 @@ class TimeLimitLeavesNothing(ShellTimeoutCase):
                   self.tmp, timeout=60, left=left)
         self.assertTrue(_alive(self._child_pid()))
         self.assertEqual([one.stop() for one in left], [[]])
+        self.assertTrue(_gone(self._child_pid()))
+
+    def test_a_profiles_setup_command_may_leave_a_server_in_a_group_of_its_own(self):
+        start = f"set -m; {self.child} >/dev/null 2>&1 & while [ ! -s {self.pidfile} ]; do sleep 0.05; done"
+        for end, stays in (("", True), ("; sleep 30", False)):
+            res = environments._tail_process(["/bin/sh", "-c", start + end], self.tmp, 2 if end else 60, dict(os.environ))
+            self.assertEqual(res["timed_out"], not stays)
+            self.assertEqual(_alive(self._child_pid()), stays)
+            self._stop_leftover()
+            self.pidfile.unlink()
+
+    def test_a_version_command_takes_its_other_groups_along(self):
+        probe = probe_command(["sh", "-c", f"set -m; {self.child} & wait"], 2)
+        self.assertTrue(probe["timed_out"])
         self.assertTrue(_gone(self._child_pid()))
 
     def test_nobody_else_is_signalled(self):

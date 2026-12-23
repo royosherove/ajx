@@ -117,7 +117,7 @@ import uuid
 from pathlib import Path, PurePosixPath
 
 from .base import Runner
-from .util import PIPE_BYTES, _Tail, check_stop, end_session, env_name_matches, noted_stops, now, stop_pressed
+from .util import PIPE_BYTES, _killpg, _Tail, check_stop, end_session, env_name_matches, noted_stops, now, stop_pressed
 from .worker_owner import collect
 
 
@@ -867,9 +867,13 @@ def _tail_noted(argv, cwd, timeout, env, watch, raise_noted, stray):
     finally:
         # Even after a normal shell exit, do not leave local shell descendants.
         # This kills the Docker client only; the runner separately stops container workers.
-        for one in end_session(proc.pid):
-            if stray and result["exit_code"] is None:
-                stray(one)
+        # One in a group of its own stays then: a server that `timeout` or `setsid` runs for the worker and the checks.
+        if result["exit_code"] is None:
+            for one in end_session(proc.pid):
+                if stray:
+                    stray(one)
+        else:
+            _killpg(proc.pid, signal.SIGKILL)
         collect(proc)
         for thread in readers:
             # Stopped or out of time: do not wait for the search as well.

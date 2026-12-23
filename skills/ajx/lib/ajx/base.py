@@ -27,7 +27,7 @@ import threading
 import time
 from pathlib import Path
 
-from .util import check_stop, child_env, fill, read_jsonl, run_streaming
+from .util import check_stop, child_env, end_session, fill, read_jsonl, run_streaming
 
 
 # --------------------------------------------------------------------------- helpers
@@ -55,7 +55,7 @@ def probe_command(argv, timeout, env=None):
         return probe
     # The program gets a session of its own, so a stop sent to ajx's group does not reach it: from
     # before it starts, a plain TERM or HUP ends ajx through the finally below, which takes it along.
-    stops, proc, out, err = {}, None, b"", b""
+    stops, proc, out, err, ended = {}, None, b"", b"", False
     stop = {"held": True, "signal": None}
 
     def stopped(signum, frame):
@@ -90,6 +90,7 @@ def probe_command(argv, timeout, env=None):
         while True:
             try:
                 out, err = proc.communicate(timeout=max(0, min(0.2, end - time.monotonic())))
+                ended = True
                 break
             except subprocess.TimeoutExpired as exc:
                 check_stop()  # one that is passed on to this pool thread
@@ -99,6 +100,7 @@ def probe_command(argv, timeout, env=None):
                     out, err = exc.output or b"", exc.stderr or b""  # it ended; a child it left holds the output
                     if not (out.strip() or err.strip()):  # without an answer nothing is checked
                         probe["error"] = "it printed nothing, and a process it left still holds its output"
+                    ended = True
                     break
                 if over is None and time.monotonic() >= end:
                     probe["timed_out"] = True
@@ -106,6 +108,8 @@ def probe_command(argv, timeout, env=None):
     finally:
         stop["held"] = True
         if proc:
+            if not ended:  # stopped or out of time: all of it, also what `timeout` put in a group of its own
+                end_session(proc.pid)
             try:  # the whole group: a probe must not leave descendants, and one may hold the pipes open
                 os.killpg(proc.pid, signal.SIGKILL)
             except OSError:
