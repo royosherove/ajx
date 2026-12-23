@@ -398,10 +398,9 @@ func doctor(trial string, r *report, offline bool) (int, error) {
 			if problem == "" && key == "output_dir" && !r.ci {
 				err := runner.LockError(path, util.S(sp["_output_name"]))
 				if err == nil {
-					st, statErr := os.Stdout.Stat()
 					whole := util.Copy(sp) // the folder may hold attempts of the other cells
 					whole["cells"] = allCells
-					err = runner.DoctorOutputError(whole, statErr == nil && st.Mode()&os.ModeNamedPipe != 0)
+					err = runner.DoctorOutputError(whole)
 					if err == nil && !offline {
 						err = runner.RefuseToday(r.ctx, whole, func(line string) { r.line("    NOTE %s", line) })
 					}
