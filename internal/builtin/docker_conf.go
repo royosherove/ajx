@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"sort"
 	"strings"
 	"syscall"
 
@@ -19,8 +20,10 @@ import (
 var dockerKeys = []string{"type", "image", "mounts", "args", "local_transcripts"}
 
 // dockerFlags are docker options people write as a [runner] key.
-var dockerFlags = []string{"network", "user", "memory", "cpus", "platform", "hostname", "entrypoint", "gpus", "read_only",
-	"privileged", "init"}
+var dockerFlags = []string{"network", "user", "memory", "cpus", "platform", "hostname", "entrypoint", "gpus"}
+
+// dockerSwitches are the ones that take no value.
+var dockerSwitches = []string{"read_only", "privileged", "init"}
 
 var (
 	volumeName = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_.-]+$`)
@@ -43,7 +46,7 @@ func DockerProblems(conf M, base string) []string {
 			hint = "the worker's variables go into [env], or into env of the cell"
 		case key == "volumes" || key == "mount" || key == "volume":
 			hint = `folders go into mounts = ["./data:/data"]`
-		case conf[key] == true && util.Contains(dockerFlags, key):
+		case util.Contains(dockerSwitches, key):
 			hint = fmt.Sprintf(`write args = ["--%s"]`, strings.ReplaceAll(key, "_", "-"))
 		case isText && util.Contains(dockerFlags, key):
 			hint = fmt.Sprintf(`write args = ["--%s", "%s"]`, strings.ReplaceAll(key, "_", "-"), value)
@@ -114,6 +117,16 @@ func mountSource(m, base string) (source, path string, err error) {
 // empty one in its place, owned by root.
 func MissingMounts(conf M, base string) []string {
 	var out []string
+	for m, path := range missingMounts(conf, base) {
+		out = append(out, fmt.Sprintf(`the mount "%s": %s does not exist`, m, path))
+	}
+	sort.Strings(out)
+	return out
+}
+
+// missingMounts is the path of each mount that is not there.
+func missingMounts(conf M, base string) map[string]string {
+	out := map[string]string{}
 	mounts, _ := stringList(conf["mounts"])
 	for _, m := range mounts {
 		_, path, err := mountSource(m, base)
@@ -121,10 +134,22 @@ func MissingMounts(conf M, base string) []string {
 			continue
 		}
 		if _, err := os.Stat(path); errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ENOTDIR) {
-			out = append(out, fmt.Sprintf(`the mount "%s": %s does not exist`, m, path))
+			out[m] = path
 		}
 	}
 	return out
+}
+
+// MountsBeside reports a mount of a folder named from trial.toml (./x, ../x).
+// An older ajx gave docker something else for it.
+func MountsBeside(conf M) bool {
+	mounts, _ := stringList(conf["mounts"])
+	for _, m := range mounts {
+		if strings.HasPrefix(m, ".") {
+			return true
+		}
+	}
+	return false
 }
 
 // MountLines say what each mount is on this machine: a path, or a docker volume.

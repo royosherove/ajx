@@ -94,10 +94,19 @@ func (r *DockerRunner) Wrap(argv []string, ctx *plugin.Ctx, env map[string]strin
 		}
 	}
 	base := trialDir(ctx)
-	if problems := append(DockerProblems(r.Conf, base), MissingMounts(r.Conf, base)...); len(problems) > 0 {
+	problems, missing := DockerProblems(r.Conf, base), missingMounts(r.Conf, base)
+	// The worker tells its journey after [[teardown]], which may have removed a folder again: it goes on without it.
+	worked := util.Contains([]string{"done", "error", "interrupted"}, util.S(util.Get(ctx.State, "stages", "execute", "status")))
+	if !worked {
+		problems = append(problems, MissingMounts(r.Conf, base)...)
+	}
+	if len(problems) > 0 {
 		return nil, errors.New(strings.Join(problems, "; "))
 	}
 	for _, m := range util.Strings(r.Conf["mounts"]) {
+		if missing[m] != "" {
+			continue
+		}
 		source, _, _ := mountSource(m, base)
 		out = append(out, "-v", source+m[strings.Index(m, ":"):])
 	}

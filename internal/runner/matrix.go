@@ -64,8 +64,8 @@ func CheckFixture(sp M, o MatrixOpts) error {
 }
 
 // CheckStart refuses to start an attempt whose cell asks for something ajx
-// would drop, or mounts a folder that is not there. Finished attempts are not
-// asked: nothing starts for them. A folder that [[setup]] or [[preflight]] may
+// would drop, or mounts a folder that is not there. Attempts whose worker ran
+// are not asked: nothing starts for them. A folder that [[setup]] or [[preflight]] may
 // still make is asked for right before the worker starts.
 func CheckStart(sp M, o MatrixOpts) error {
 	starts := len(o.Stages) == 0 || util.Contains(o.Stages, "execute") || util.Contains(o.Stages, "prepare")
@@ -83,7 +83,7 @@ func CheckStart(sp M, o MatrixOpts) error {
 	for _, it := range plan {
 		id := util.Str(it.Cell["id"])
 		state := util.ReadMap(filepath.Join(util.S(util.Get(sp, "trial", "output_dir")), "runs", fmt.Sprintf("%s-r%d", id, it.Rep), "state.json"))
-		if isTerminal(util.S(util.Get(state, "stages", "execute", "status"))) {
+		if status := util.S(util.Get(state, "stages", "execute", "status")); isTerminal(status) || status == "running" {
 			continue
 		}
 		problems := spec.SettingProblems(sp, it.Cell)

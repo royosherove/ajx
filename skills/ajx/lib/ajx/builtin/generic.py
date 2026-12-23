@@ -225,8 +225,8 @@ class LocalRunner(Runner):
 # The docker runner's own settings. internal/builtin/docker_conf.go has the same rules and words.
 _DOCKER_KEYS = ("type", "image", "mounts", "args", "local_transcripts")
 # docker options people write as a [runner] key
-_DOCKER_FLAGS = ("network", "user", "memory", "cpus", "platform", "hostname", "entrypoint", "gpus", "read_only", "privileged",
-                 "init")
+_DOCKER_FLAGS = ("network", "user", "memory", "cpus", "platform", "hostname", "entrypoint", "gpus")
+_DOCKER_SWITCHES = ("read_only", "privileged", "init")   # the ones that take no value
 _VOLUME_NAME = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9_.-]+")
 _HOST_PATH = re.compile(r"(~|\.\.?)?(/|\Z)")
 
@@ -242,7 +242,7 @@ def docker_problems(conf, base):
             hint = "the worker's variables go into [env], or into env of the cell"
         elif key in ("volumes", "mount", "volume"):
             hint = 'folders go into mounts = ["./data:/data"]'
-        elif value is True and key in _DOCKER_FLAGS:
+        elif key in _DOCKER_SWITCHES:
             hint = f'write args = ["{flag}"]'
         elif isinstance(value, str) and key in _DOCKER_FLAGS:
             hint = f'write args = ["{flag}", "{value}"]'
@@ -289,17 +289,27 @@ def _mount_source(m, base):
 
 def missing_mounts(conf, base):
     """The mounts whose folder is not there. docker would make an empty one in its place, owned by root."""
-    out = []
+    return sorted(f'the mount "{m}": {path} does not exist' for m, path in _missing_mounts(conf, base).items())
+
+
+def _missing_mounts(conf, base):
+    """The path of each mount that is not there."""
+    out = {}
     for m in (conf.get("mounts") or []) if _string_list(conf.get("mounts")) else []:
         try:
             path = _mount_source(m, base)[1]
             if path:
                 os.stat(path)
         except (FileNotFoundError, NotADirectoryError):
-            out.append(f'the mount "{m}": {path} does not exist')
+            out[m] = path
         except (OSError, ValueError):
             pass
     return out
+
+
+def mounts_beside(conf):
+    """A mount of a folder named from trial.toml (./x, ../x). An older ajx gave docker something else for it."""
+    return _string_list(conf.get("mounts")) and any(m.startswith(".") for m in conf.get("mounts") or [])
 
 
 def mount_lines(conf, base):
@@ -347,10 +357,16 @@ class DockerRunner(Runner):
             if extra and Path(extra).exists():
                 out += ["-v", f"{extra}:{extra}"]
         base = Path(ctx["spec"]["path"]).parent if (ctx.get("spec") or {}).get("path") else Path(ws)
-        problems = docker_problems(self.conf, base) + missing_mounts(self.conf, base)
+        problems, missing = docker_problems(self.conf, base), _missing_mounts(self.conf, base)
+        # The worker tells its journey after [[teardown]], which may have removed a folder again: it goes on without it.
+        execute = ((ctx.get("state") or {}).get("stages") or {}).get("execute") or {}
+        if execute.get("status") not in ("done", "error", "interrupted"):
+            problems += missing_mounts(self.conf, base)
         if problems:
             raise RuntimeError("; ".join(problems))
         for m in self.conf.get("mounts") or []:
+            if m in missing:
+                continue
             out += ["-v", _mount_source(m, base)[0] + m[m.index(":"):]]
         for name in sorted(env):
             out += ["-e", name]

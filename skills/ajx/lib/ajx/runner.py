@@ -153,7 +153,8 @@ def cells_contract(spec):
             "shell_startup")
     trial = spec["trial"]
     return {
-        "cells": {c["id"]: {k: c.get(k) for k in keys} | {"env": sorted(c.get("env") or {})} for c in spec["cells"]},
+        "cells": {c["id"]: {k: c.get(k) for k in keys} | {"env": sorted(c.get("env") or {})}
+                  | ({"mounts": "beside trial.toml"} if specmod.mounts_beside(spec, c) else {}) for c in spec["cells"]},
         "reporter": {k: spec["reporter"].get(k) for k in ("harness", "model", "effort", "auth")},
         "limits": {k: trial.get(k) for k in ("timeout_seconds", "narrate_timeout_seconds", "max_budget_usd", "cache",
                                              "shell_startup")},
@@ -167,6 +168,8 @@ def contract_changes(saved, current):
         after = (current.get("cells") or {}).get(cid)
         if after is None:
             continue
+        if after.get("mounts") and not before.get("mounts"):
+            out.append(f"cell {cid} mounts: an older ajx did not give docker the folders of ./ and ../, this one does")
         out += [f"cell {cid} {k}: {before.get(k)!r} -> {after.get(k)!r}" for k in before
                 if not same_inputs(before.get(k), after.get(k))]
     for part in ("reporter", "limits"):
@@ -1911,8 +1914,11 @@ def refuse_start(spec, only_cells=None, only_runs=None, stages=None):
     for cell, rep in specmod.run_plan(spec, only_cells):
         attempt = f"{cell['id']}-r{rep}"
         state = Path(spec["trial"]["output_dir"]) / "runs" / attempt / "state.json"
-        stage = ((read_json(state, {}) or {}).get("stages") or {}).get("execute") or {}
-        if stage.get("status") in TERMINAL or only_runs is not None and attempt not in only_runs:
+        try:
+            status = read_json(state, {})["stages"]["execute"]["status"]
+        except (OSError, ValueError, KeyError, TypeError):   # not started; a damaged record is refused by itself
+            status = None
+        if status in TERMINAL or status == "running" or only_runs is not None and attempt not in only_runs:
             continue
         problems = specmod.setting_problems(spec, cell)
         if not spec["setup"] and not spec["preflight"]:

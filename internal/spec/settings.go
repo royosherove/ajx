@@ -23,24 +23,48 @@ func SettingProblems(sp, cell M) []string {
 	}{{"cell", cell}, {"[trial]", util.MapOr(sp["trial"])}} {
 		for _, key := range util.SortedKeys(table.items) {
 			for _, want := range []string{"environment", "agent_configuration", "runner"} {
-				if misspelt(key, want) {
+				if inTrial := table.name == "[trial]"; inTrial && want == "runner" && (key == want || misspelt(key, want)) {
+					out = append(out, fmt.Sprintf("[trial] has no setting %s, so ajx would not use it: write a [runner] table, or runner in the cell", key))
+				} else if misspelt(key, want) {
 					out = append(out, fmt.Sprintf("%s has no setting %s, so ajx would not use it: write %s", table.name, key, want))
 				}
 			}
 		}
 	}
+	out = append(out, util.Strings(sp["_misspelt_tables"])...)
 	if EnvironmentFor(sp, cell) != nil {
 		return out
 	}
-	conf, _ := util.Or(cell["runner"], sp["runner"]).(M)
-	if name, ok := util.Or(cell["runner"], sp["runner"]).(string); ok {
+	given := util.Or(cell["runner"], sp["runner"])
+	conf, isTable := given.(M)
+	if name, ok := given.(string); ok {
 		conf = M{"type": name}
+	} else if !isTable && util.Truthy(given) {
+		out = append(out, `runner must be a table, as in runner = { type = "docker", image = "..." }`)
 	}
-	if _, typed := conf["type"]; !typed && conf["image"] != nil {
-		out = append(out, `runner names an image but no type, so the worker would run on this machine: write type = "docker"`)
+	if _, typed := conf["type"]; !typed {
+		for _, key := range []string{"image", "mounts", "args", "prefix"} {
+			if kind := map[bool]string{true: "wrapper", false: "docker"}[key == "prefix"]; conf[key] != nil {
+				out = append(out, fmt.Sprintf(`runner has %s but no type, so the worker would run on this machine: write type = "%s"`, key, kind))
+				break
+			}
+		}
 	}
 	if ownDocker(conf) {
 		out = append(out, builtin.DockerProblems(conf, filepath.Dir(util.S(sp["path"])))...)
+	}
+	return out
+}
+
+// misspeltTables names top-level tables that are close to one ajx reads.
+func misspeltTables(raw M) []any {
+	out := []any{}
+	for _, key := range util.SortedKeys(raw) {
+		for _, want := range []string{"environments", "agent_configurations", "runner"} {
+			if misspelt(key, want) {
+				out = append(out, fmt.Sprintf("the trial file has no table [%s], so ajx would not use it: write [%s]", key, want))
+			}
+		}
 	}
 	return out
 }
@@ -50,6 +74,13 @@ func MissingMounts(sp, cell M) []string { return ofDocker(sp, cell, builtin.Miss
 
 // MountLines say what each mount of a docker cell is on this machine.
 func MountLines(sp, cell M) []string { return ofDocker(sp, cell, builtin.MountLines) }
+
+// MountsBeside: a docker cell mounts a folder named from trial.toml, which an
+// older ajx gave docker as something else.
+func MountsBeside(sp, cell M) bool {
+	conf, _ := util.Or(cell["runner"], sp["runner"]).(M)
+	return EnvironmentFor(sp, cell) == nil && ownDocker(conf) && builtin.MountsBeside(conf)
+}
 
 func ofDocker(sp, cell M, ask func(conf M, base string) []string) []string {
 	conf, _ := util.Or(cell["runner"], sp["runner"]).(M)
@@ -88,5 +119,5 @@ func misspelt(key, want string) bool {
 			row[j+1] = min(cost, row[j]+1, last+1)
 		}
 	}
-	return row[len(b)] <= min(2, len(b)/6)
+	return row[len(b)] <= min(2, len(b)/5)
 }

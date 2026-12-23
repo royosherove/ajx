@@ -742,6 +742,7 @@ func Load(path string, o LoadOpts) (M, error) {
 		"environments": profiles["environments"], "agent_configurations": profiles["agent_configurations"],
 		"_configuration_environment": util.Map(local["ajx-local"]),
 		"_cleanup_only":              cleanupOnly,
+		"_misspelt_tables":           misspeltTables(raw),
 	}
 
 	_, rawHasRunner := raw["runner"]

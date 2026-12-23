@@ -131,9 +131,9 @@ var contractCellKeys = []string{"harness", "model", "effort", "config", "auth", 
 // CellsContract is what every attempt in one output folder must share: cell
 // definitions, the fixed reporter and the limits. New cells and repetitions may
 // be added; changing these means a new output folder.
-func CellsContract(spec M) M {
+func CellsContract(sp M) M {
 	cells := M{}
-	for _, c := range util.Maps(spec["cells"]) {
+	for _, c := range util.Maps(sp["cells"]) {
 		entry := M{}
 		for _, k := range contractCellKeys {
 			entry[k] = c[k]
@@ -144,14 +144,17 @@ func CellsContract(spec M) M {
 			envList[i] = k
 		}
 		entry["env"] = envList
+		if spec.MountsBeside(sp, c) {
+			entry["mounts"] = "beside trial.toml"
+		}
 		cells[util.Str(c["id"])] = entry
 	}
-	reporterSpec := util.MapOr(spec["reporter"])
+	reporterSpec := util.MapOr(sp["reporter"])
 	reporter := M{}
 	for _, k := range []string{"harness", "model", "effort", "auth"} {
 		reporter[k] = reporterSpec[k]
 	}
-	trial := util.MapOr(spec["trial"])
+	trial := util.MapOr(sp["trial"])
 	limits := M{}
 	for _, k := range []string{"timeout_seconds", "narrate_timeout_seconds", "max_budget_usd", "cache", "shell_startup"} {
 		limits[k] = trial[k]
@@ -205,6 +208,9 @@ func ContractChanges(saved, current M) []string {
 			continue
 		}
 		after := util.MapOr(afterV)
+		if after["mounts"] != nil && before["mounts"] == nil {
+			out = append(out, fmt.Sprintf("cell %s mounts: an older ajx did not give docker the folders of ./ and ../, this one does", cid))
+		}
 		for _, k := range orderedKeys(before, append(append([]string{}, contractCellKeys...), "env")) {
 			if !SameInputs(before[k], after[k]) {
 				out = append(out, fmt.Sprintf("cell %s %s: %s -> %s", cid, k, PyRepr(before[k]), PyRepr(after[k])))

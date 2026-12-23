@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 )
@@ -244,6 +245,13 @@ func TestParityDroppedSettings(t *testing.T) {
 		{"", `enviroment = "e"`, "cell has no setting enviroment"},
 		{"", `Environments = "e"`, "cell has no setting Environments"},
 		{`enviroment = "e"`, "", "[trial] has no setting enviroment"},
+		{"", `enviornment = "e"`, "cell has no setting enviornment"},
+		{`runner = { type = "docker", image = "i" }`, "", "write a [runner] table, or runner in the cell"},
+		{`runer = "docker"`, "", "write a [runner] table, or runner in the cell"},
+		{"", `runner = { prefix = ["sudo", "-u", "x"] }`, `runner has prefix but no type`},
+		{"", `runner = { mounts = ["./x:/x"] }`, `runner has mounts but no type`},
+		{"", `runner = { type = "docker", image = "i", init = "true" }`, `write args = ["--init"]`},
+		{"", "[runer]\ntype = \"docker\"", "write [runner]"},
 	} {
 		var res [2][3]result
 		var dirs [2]map[string]string
@@ -330,5 +338,58 @@ func TestParityRunTokenWarningForAWrapper(t *testing.T) {
 			}
 		}
 		diff(t, "wrapper warning", out[0], out[1])
+	}
+}
+
+// A folder that setup made and teardown removed: the worker still tells its
+// journey, and docker is not asked for the folder that is gone.
+func TestParityDockerMountGoneBeforeTheJourney(t *testing.T) {
+	withDocker(t)
+	for _, which := range []string{"py", "go"} {
+		f := newTrialFile(t, "", "[[setup]]\nrun = 'mkdir \"$AJX_TRIAL_DIR/data\"'\n[[teardown]]\nrun = 'rmdir \"$AJX_TRIAL_DIR/data\"'\n",
+			`runner = { type = "docker", image = "i", mounts = ["./data:/data"] }`)
+		f.write(strings.Replace(f.text(), "[[setup]]", "resume = [\"/bin/sh\", \"-c\", \"echo journey {session_id}\"]\n[[setup]]", 1))
+		f.write(strings.Replace(f.text(), `tee token.txt"]`, `tee token.txt", "{session_id}"]`, 1))
+		run := func(stages string) string {
+			os.Remove(filepath.Join(home, "docker-create.txt"))
+			runCLI(t, which, f.dir, "run", f.trial, "--stages", stages)
+			return readFile(filepath.Join(home, "docker-create.txt"))
+		}
+		if created := run(shortRun); !strings.Contains(created, ":/data") {
+			t.Fatalf("%s: the worker did not get the folder: %s", which, created)
+		}
+		created := run("normalize,narrate")
+		if state := readFile(filepath.Join(f.run(), "state.json")); !strings.Contains(created, "journey") || strings.Contains(created, ":/data") || strings.Contains(state, "does not exist") {
+			t.Errorf("%s: the journey: %s\n%s", which, created, state)
+		}
+	}
+}
+
+// The attempts of an older ajx did not see ./data, so new ones do not join them.
+func TestParityOlderAttemptsWithoutTheMountedFolder(t *testing.T) {
+	withDocker(t)
+	for _, which := range []string{"py", "go"} {
+		f := newTrialFile(t, "", "", `runner = { type = "docker", image = "i", mounts = ["./data:/data"] }`)
+		os.Mkdir(filepath.Join(f.dir, "data"), 0o755)
+		runCLI(t, which, f.dir, "run", f.trial, "--stages", shortRun)
+		again := func() result { return runCLI(t, which, f.dir, "run", f.trial, "--stages", "verify") }
+		if res := again(); strings.Contains(res.stderr, "trial file error") {
+			t.Errorf("%s: refused its own folder: %+v", which, res)
+		}
+		plan := filepath.Join(filepath.Dir(filepath.Dir(f.run())), "matrix-plan.json")
+		text := readFile(plan)
+		older := regexp.MustCompile(`,\s*"mounts": "beside trial.toml"|"mounts": "beside trial.toml",`).ReplaceAllString(text, "")
+		if older == text {
+			t.Fatalf("%s: the plan does not say what the mounts mean: %s", which, text)
+		}
+		os.WriteFile(plan, []byte(older), 0o644)
+		if res := again(); res.code != 2 || !strings.Contains(res.stderr, "an older ajx did not give docker the folders") {
+			t.Errorf("%s: joined the attempts of an older ajx: %+v", which, res)
+		}
+		// A damaged record is refused by itself, not by a crash.
+		os.WriteFile(filepath.Join(f.run(), "state.json"), nil, 0o644)
+		if res := again(); strings.Contains(res.stderr, "Traceback") {
+			t.Errorf("%s: %+v", which, res)
+		}
 	}
 }

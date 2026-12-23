@@ -261,6 +261,7 @@ def _load(path, raw, cleanup_only, readiness):
         "preflight": commands("preflight"),
         "reporter": reporter, "env": {str(k): str(v) for k, v in (raw.get("env") or {}).items()},
         "adapters": adapters, "auth": auth_profiles, "runner": runner, "cells": [], **profiles,
+        "_misspelt_tables": _misspelt_tables(raw),
         "_configuration_environment": environments.normalize_profiles(
             {"ajx-local": {"backend": "local"}}, base)["ajx-local"],
         "_cleanup_only": cleanup_only,
@@ -446,25 +447,45 @@ def setting_problems(spec, cell):
     trial file says. A trial with one loads (its recorded results stay readable), but `ajx validate`, `ajx doctor`
     and every start refuse it. The Go CLI's SettingProblems says the same."""
     from .builtin.generic import docker_problems
-    out = [f"{table} has no setting {key}, so ajx would not use it: write {want}"
-           for table, items in (("cell", cell), ("[trial]", spec["trial"])) for key in sorted(items)
-           for want in ("environment", "agent_configuration", "runner") if _misspelt(key, want)]
+    def right(table, want):
+        return "a [runner] table, or runner in the cell" if (table, want) == ("[trial]", "runner") else want
+
+    out = [f"{table} has no setting {key}, so ajx would not use it: write {right(table, want)}"
+           for table, items in (("cell", cell), ("[trial]", spec.get("trial") or {})) for key in sorted(items)
+           for want in ("environment", "agent_configuration", "runner") if _misspelt(key, want) or (table, key, want) == ("[trial]", "runner", "runner")]
+    out += spec.get("_misspelt_tables") or []
     if environment_for(spec, cell):
         return out
     conf = cell.get("runner") or spec.get("runner") or {}
     if isinstance(conf, str):
         conf = {"type": conf}
-    if "type" not in conf and conf.get("image") is not None:
-        out.append('runner names an image but no type, so the worker would run on this machine: write type = "docker"')
+    elif not isinstance(conf, dict):
+        return [*out, 'runner must be a table, as in runner = { type = "docker", image = "..." }']
+    given = [key for key in ("image", "mounts", "args", "prefix") if conf.get(key) is not None]
+    if "type" not in conf and given:
+        kind = "wrapper" if given[0] == "prefix" else "docker"
+        out.append(f'runner has {given[0]} but no type, so the worker would run on this machine: write type = "{kind}"')
     if _own_docker(conf):
         out += docker_problems(conf, Path(spec["path"]).parent)
     return out
+
+
+def _misspelt_tables(raw):
+    """Top-level tables that are close to one ajx reads."""
+    return [f"the trial file has no table [{key}], so ajx would not use it: write [{want}]" for key in sorted(raw)
+            for want in ("environments", "agent_configurations", "runner") if _misspelt(key, want)]
 
 
 def missing_mounts(spec, cell):
     """The folders a docker cell mounts that are not there now."""
     from .builtin import generic
     return _of_docker(spec, cell, generic.missing_mounts)
+
+
+def mounts_beside(spec, cell):
+    """A docker cell mounts a folder named from trial.toml, which an older ajx gave docker as something else."""
+    from .builtin import generic
+    return bool(_of_docker(spec, cell, lambda conf, base: generic.mounts_beside(conf)))
 
 
 def mount_lines(spec, cell):
@@ -495,7 +516,7 @@ def _misspelt(key, want):
         for j, y in enumerate(b):
             cost, last = last + (x != y), row[j + 1]
             row[j + 1] = min(cost, row[j] + 1, last + 1)
-    return row[-1] <= min(2, len(b) // 6)
+    return row[-1] <= min(2, len(b) // 5)
 
 
 def wrapper_prefix(spec, cell):
