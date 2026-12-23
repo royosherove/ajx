@@ -24,6 +24,13 @@ func placeOf(dir string) M {
 	return place
 }
 
+// copyOf: dir is a copy of the folder that place was written in, not that
+// folder. The device number of an unmoved folder may change with a restart.
+func copyOf(place M, dir string) bool {
+	dev, ino := util.FileID(dir)
+	return util.S(place["ino"]) != ino || place["dev"] != dev && util.S(place["run_dir"]) != resolvePath(dir)
+}
+
 // madeIn is the run folder an attempt's state was made in, for a state without
 // a place record (an older ajx); "" when it does not say. sp may be nil.
 func madeIn(runDir string, state, sp M) string {
@@ -59,10 +66,8 @@ func locate(runDir string, state, sp M) (from string, copied bool) {
 	}
 	same := from == "" || resolvePath(from) == here
 	copied = !same && state["place"] != "here" // a person says so: see placeProblem
-	if ino := util.S(place["ino"]); ino != "" {
-		dev, now := util.FileID(runDir)
-		// The device number of an unmoved folder may change with a restart.
-		copied = ino != now || !same && place["dev"] != dev
+	if util.S(place["ino"]) != "" {
+		copied = copyOf(place, runDir)
 	}
 	if same && !copied {
 		from = ""
@@ -110,15 +115,22 @@ func (r *Run) placeProblem(stages []string) error {
 			if resolvePath(r.madeIn) == resolvePath(r.RunDir) {
 				from = "in another folder that was at this path"
 			}
+			gone := "Only if that folder is gone and this one took its place"
+			if !lexists(r.madeIn) {
+				gone = "That folder is not there now. If this is it, only renamed or moved, move it back, or"
+			}
 			return spec.Errorf("%s was made %s. Its workspace, its worker and what its setup made belong to that folder, so nothing "+
-				"was run here. Finish or clean up the attempt there; for attempts of this folder's own, set a new output_dir. Only "+
-				"if that folder is gone and this one took its place: set \"place\" to \"here\" in %s and run again",
-				r.RunID, from, r.StatePath)
+				"was run here. Finish or clean up the attempt there; for attempts of this folder's own, set a new output_dir. "+
+				"%s: set \"place\" to \"here\" in %s and run again", r.RunID, from, gone, r.StatePath)
 		}
 	} else if environment || kept && r.workspaceMoved() {
+		advice := "Move the folder back, finish the attempt there, then move it"
+		if lexists(r.madeIn) {
+			advice = "There is a new folder at the old path: a run that goes on while its folder is renamed finishes there, so look " +
+				"there first. If it is not finished there, put this folder back in its place"
+		}
 		return spec.Errorf("%s was made in %s. The folder was renamed or moved before the attempt was finished, and what it still "+
-			"needs is tied to the old path, so nothing was run. Move the folder back, finish the attempt there, then move it",
-			r.RunID, r.madeIn)
+			"needs is tied to the old path, so nothing was run. %s", r.RunID, r.madeIn, advice)
 	}
 	checks := util.Contains(stages, "verify") ||
 		len(stages) == 0 && isTerminal(r.Status("execute")) && !r.done("verify") && r.Status("verify") != "interrupted"

@@ -910,6 +910,7 @@ class EnvironmentRunner(Runner):
         self._preparation_failed = False
         self._creation_failure = None
         self._released = False
+        self._marker = None  # the last one written
         self._hurried = None  # after an interruption: the most seconds one Docker command may take
         self._making = False  # prepare is at work: a stop gives Docker less time
         self._unanswered = False  # Docker never answered the request to make the container: it may still make it
@@ -1392,6 +1393,10 @@ class EnvironmentRunner(Runner):
             raise EnvironmentError("Environment lifecycle marker must not be a symlink")
         try:
             data = json.loads(marker.read_text(encoding="utf-8"))
+        except FileNotFoundError as gone:
+            data = self._marker   # the run folder that holds it can be removed during a run
+            if data is None:
+                raise EnvironmentError("Environment preparation was not confirmed; recovery will not recreate it") from gone
         except (OSError, ValueError):
             raise EnvironmentError("Environment preparation was not confirmed; recovery will not recreate it") from None
         if (not isinstance(data, dict) or data.get("owner") != handle["owner"]
@@ -1427,6 +1432,7 @@ class EnvironmentRunner(Runner):
                         "Environment preparation was already attempted; it cannot be replayed") from None
             else:
                 os.replace(temporary, marker)
+            self._marker = data
         finally:
             temporary.unlink(missing_ok=True)
 

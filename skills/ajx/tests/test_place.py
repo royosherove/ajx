@@ -1,8 +1,11 @@
 """A copied, cloned or renamed trial folder holds a state that names folders, a worker and resources by full
 paths. They stay with the folder the attempt was made in. internal/runner/place_test.go has the same cases."""
 
+import json
+import os
 import shutil
 import signal
+import socket
 import subprocess
 import sys
 import tempfile
@@ -107,7 +110,7 @@ class PlaceTest(unittest.TestCase):
         self.first.rename(self.tmp / "renamed")
         self.refused(self.tmp / "renamed", "Move the folder back")
         shutil.copytree(self.tmp / "renamed", self.first)
-        self.refused(self.tmp / "renamed", "Move the folder back")
+        self.refused(self.tmp / "renamed", "There is a new folder at the old path")
         shutil.rmtree(self.first)
         (self.tmp / "renamed").rename(self.first)
         self.go(self.first, FINISH)
@@ -143,6 +146,37 @@ class PlaceTest(unittest.TestCase):
         runner.release_lock(first)
         runner.release_lock(runner.acquire_lock(out))
         self.assertFalse(runner._beside_path(out).exists())
+
+    def test_the_second_lock_is_believed_only_while_it_is_held(self):
+        # What lies under its name in /tmp may be anybody's: a pipe must not hang status, a stale file names no run.
+        out = self.tmp / "out"
+        out.mkdir()
+        path = runner._beside_path(out)
+        self.addCleanup(path.unlink, missing_ok=True)
+        path.write_text(json.dumps({"pid": 1, "host": socket.gethostname()}))
+        self.assertEqual((runner.lock_problem(out), runner.live_record(out)), ("", None))
+        path.unlink()
+        os.mkfifo(path)
+        self.assertEqual((runner.lock_problem(out), runner.live_record(out)), ("", None))
+        runner.release_lock(runner.acquire_lock(out))
+
+    def test_a_run_is_named_when_its_folder_was_replaced_by_a_copy(self):
+        self.first.mkdir()
+        lock = runner.acquire_lock(self.first)
+        self.addCleanup(runner.release_lock, lock)
+        shutil.copytree(self.first, self.second)
+        self.assertIsNone(runner.live_record(self.second))
+        shutil.rmtree(self.first)
+        self.second.rename(self.first)
+        self.assertEqual(runner.live_record(self.first)["pid"], os.getpid())
+        self.assertIn("still running", runner.lock_problem(self.first))
+
+    def test_another_folders_command_is_never_recorded_as_finished(self):
+        self.trial()
+        trial = str(self.first / "trial.toml")
+        for ino, ended in ((console.file_id(console.state_dir(trial))[1], True), ("1", False)):
+            entry = {"n": 1, "kind": "job_started", "job": "run", "pid": 2 ** 22 + 12345, "host": "x", "journal_ino": ino}
+            self.assertEqual(console.reconcile(trial, [entry]), ended)
 
     def test_the_lock_in_a_copy_holds_nobody_up(self):
         self.first.mkdir()
@@ -195,11 +229,11 @@ class PlaceTest(unittest.TestCase):
             self.assertEqual(asked, [])
             console._release_abandoned(self.first / "ajx-reports" / "p" / "t")
             self.assertEqual(asked, [str(self.first / RUN / "execute.process.json")])
-        entry = {"job": "run", "pid": 1, "host": "x", "trial_file": str(self.first / "trial.toml")}
+        entry = {"job": "run", "pid": 1, "host": "x", "journal_ino": util.file_id(console.state_dir(self.first / "trial.toml"))[1]}
         with unittest.mock.patch.multiple(console, _alive=lambda _: True, _is_ajx=lambda *_: True):
             entry["host"] = console.socket.gethostname()
-            self.assertTrue(console._job_alive(self.first / "trial.toml", entry))
-            self.assertFalse(console._job_alive(self.second / "trial.toml", entry))
+            self.assertTrue(console._job_alive(entry) and console._own_job(self.first / "trial.toml", entry))
+            self.assertFalse(console._own_job(self.second / "trial.toml", entry))
 
 
 if __name__ == "__main__":

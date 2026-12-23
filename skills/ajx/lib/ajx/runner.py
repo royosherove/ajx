@@ -237,7 +237,7 @@ def acquire_lock(out_dir):
                 held = _held_by(path, locked=True)
                 if held:
                     raise LockedError(held)
-            data = json.dumps({**_record_of_this(), "ino": str(pinned.st_ino)}, indent=2) + "\n"
+            data = json.dumps({**_record_of_this(), "place": _place_of(path.parent)}, indent=2) + "\n"
             os.ftruncate(fd, 0)  # stale: its process is gone. A longer old record must not show through.
             written = True
             with os.fdopen(fd, "w", encoding="utf-8", closefd=False) as fh:
@@ -271,8 +271,9 @@ _LOCK_FDS = {}  # lock path -> the open handle that carries the kernel lock
 
 def lock_copied(path, info):
     """The lock file came along in a copy of a folder whose run went on. Its record names that run, which is
-    not at work here."""
-    return bool(info.get("ino")) and info["ino"] != util.file_id(path)[1]
+    not at work here. Another machine can see other numbers for the same folder: its lock always counts."""
+    place = info.get("place")
+    return isinstance(place, dict) and info.get("host") == socket.gethostname() and _copy_of(place, Path(path).parent)
 
 
 # A second lock on the same output folder, kept outside of it. The .lock goes when someone removes the folder
@@ -283,21 +284,57 @@ _BESIDE_DIR = "/tmp"
 
 
 def _beside_path(out):
-    return Path(_BESIDE_DIR) / f".ajx-lock-{os.getuid()}-{sha256_bytes(os.fsencode(Path(out).resolve()))[:16]}"
+    return Path(_BESIDE_DIR) / f".ajx-lock-{os.geteuid()}-{sha256_bytes(os.fsencode(Path(out).resolve()))[:16]}"
 
 
 def beside_record(out):
     """The run that goes on although its output folder, and the .lock in it, were removed or replaced, or None."""
-    info = _lock_record(_beside_path(out))
-    return info if _record_runs(info) else None
+    fd = _open_beside(_beside_path(out), os.O_RDONLY)
+    if fd is None:
+        return None
+    try:
+        fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
+        return None  # nobody holds it: a killed run left the file
+    except BlockingIOError:
+        try:
+            info = json.loads(os.read(fd, 1 << 16))
+        except (OSError, ValueError):
+            info = None
+        return info if isinstance(info, dict) else None
+    except OSError:
+        return None
+    finally:
+        os.close(fd)
+
+
+def _open_beside(path, flags):
+    """A file that is surely this user's, or None: anybody can put something under a name in /tmp, also a pipe
+    that nobody writes to."""
+    try:
+        fd = os.open(path, flags | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600)
+    except OSError:
+        return None
+    info = os.fstat(fd)
+    if stat.S_ISREG(info.st_mode) and info.st_uid == os.geteuid() and info.st_nlink < 2:
+        return fd
+    os.close(fd)
+    return None
 
 
 def live_record(out):
     """The record of the ajx that runs this output folder now, or None."""
+    info = lock_record(out)
+    return info if info and _record_runs(info) else None
+
+
+def lock_record(out, read=read_json):
+    """The record of the run that holds `out`: that of its .lock, or, when the folder was removed or replaced under
+    a run that goes on, that of the second lock. None: neither. A .lock that is no record is given as it is."""
     path = Path(out) / ".lock"
-    if not path.exists():
+    info = read(path, None)
+    if info is None or isinstance(info, dict) and lock_copied(path, info):
         return beside_record(out)
-    return _lock_record(path) if _held_by(path).startswith("another ajx") else None
+    return info
 
 
 def _beside_held(info):
@@ -307,17 +344,19 @@ def _beside_held(info):
 
 def _lock_beside(lock):
     path = _beside_path(lock.parent)
-    for _ in range(5):
-        try:
-            fd = os.open(path, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
-        except OSError:
+    for attempt in range(10):
+        fd = _open_beside(path, os.O_RDWR | os.O_CREAT)
+        if fd is None:
             return
         kept = False
         try:
             try:
                 fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
             except BlockingIOError:
-                raise LockedError(_beside_held(_lock_record(path))) from None
+                if attempt < 5:
+                    time.sleep(0.02)  # status or a page can be looking at it
+                    continue
+                raise LockedError(_beside_held(beside_record(lock.parent) or {})) from None
             if not os.path.samestat(os.fstat(fd), os.stat(path)):
                 continue  # its holder removed the name when it ended
             # The record only words a refusal: the kernel lock decides.
@@ -367,13 +406,11 @@ def _held_by(path, locked=False):
     """Why the record in the lock file refuses a run; "" when it is stale.
 
     locked: the caller has the kernel's lock on the file. Then no ajx that takes that lock is at work here, whatever
-    the record says. Only an older Python ajx takes none; its records have neither a token nor an inode number."""
+    the record says. Only an older Python ajx takes none; its record has neither a token nor a start."""
     info = _lock_record(path)
-    if lock_copied(path, info):
-        return ""
     if info.get("host") != socket.gethostname():
         return f"lock held by {info.get('host')} (pid {info.get('pid')}); remove {path} if stale"
-    if locked and (info.get("owner_token") or info.get("ino")):
+    if lock_copied(path, info) or locked and ("owner_token" in info or "started" in info):
         return ""
     if _record_runs(info) and int(info["pid"]) != os.getpid():
         return (f"another ajx (pid {info['pid']}) is running this matrix since {info.get('at')}; "
@@ -386,7 +423,7 @@ def lock_problem(out_dir):
     reads the lock's record."""
     path = Path(out_dir) / ".lock"
     try:
-        if path.lstat().st_size:
+        if path.lstat().st_size and not lock_copied(path, _lock_record(path)):
             return _held_by(path)
     except OSError:
         pass
@@ -675,6 +712,19 @@ def _archive_left_message(left, differs):
     return " Also: ".join(parts)
 
 
+def _place_of(folder):
+    """The place record of a folder."""
+    dev, ino = util.file_id(folder)
+    return {"run_dir": str(Path(folder).resolve()), "dev": dev, "ino": ino}
+
+
+def _copy_of(place, folder):
+    """`folder` is a copy of the one that `place` was written in, not that folder. The device number of an
+    unmoved folder may change with a restart."""
+    here = _place_of(folder)
+    return place.get("ino") != here["ino"] or place.get("dev") != here["dev"] and place.get("run_dir") != here["run_dir"]
+
+
 def _made_in(run_dir, state, spec=None):
     """The run folder an attempt's state was made in, for a state without a place record (an older ajx); ""
     when it does not say."""
@@ -704,9 +754,7 @@ def _locate(run_dir, state, spec=None):
     same = not made or Path(made).resolve() == Path(run_dir).resolve()
     copied = not same and state.get("place") != "here"  # a person says so: see refuse_place
     if place.get("ino"):
-        dev, ino = util.file_id(run_dir)
-        # The device number of an unmoved folder may change with a restart.
-        copied = place["ino"] != ino or not same and place.get("dev") != dev
+        copied = _copy_of(place, run_dir)
     return ("" if same and not copied else made), copied
 
 
@@ -823,17 +871,22 @@ class Run:
                     or self._setup_cut() and (self.state.get("teardown") or {}).get("status") != "ok")
             if kept or environment or owed or {"teardown", "release"} & set(stages or ()):
                 same = Path(self.made_in).resolve() == self.run_dir.resolve()
+                gone = "Only if that folder is gone and this one took its place"
+                if not os.path.lexists(self.made_in):
+                    gone = "That folder is not there now. If this is it, only renamed or moved, move it back, or"
                 raise specmod.SpecError(
                     f"{self.run_id} was made {'in another folder that was at this path' if same else f'in {self.made_in}'}. "
                     "Its workspace, its worker and what its setup made belong to that folder, so nothing was run here. "
-                    "Finish or clean up the attempt there; for attempts of this folder's own, set a new output_dir. Only "
-                    f'if that folder is gone and this one took its place: set "place" to "here" in {self.state_path} and '
-                    "run again")
+                    "Finish or clean up the attempt there; for attempts of this folder's own, set a new output_dir. "
+                    f'{gone}: set "place" to "here" in {self.state_path} and run again')
         elif environment or kept and self._workspace_moved():
+            advice = "Move the folder back, finish the attempt there, then move it"
+            if os.path.lexists(self.made_in):
+                advice = ("There is a new folder at the old path: a run that goes on while its folder is renamed finishes "
+                          "there, so look there first. If it is not finished there, put this folder back in its place")
             raise specmod.SpecError(
                 f"{self.run_id} was made in {self.made_in}. The folder was renamed or moved before the attempt was "
-                "finished, and what it still needs is tied to the old path, so nothing was run. Move the folder back, "
-                "finish the attempt there, then move it")
+                f"finished, and what it still needs is tied to the old path, so nothing was run. {advice}")
         checks = "verify" in stages if stages else ended and self.status("verify") not in ("done", "interrupted")
         files = (self.state.get("archived") or {}).get("workspace")
         if checks and files and not os.path.exists(files):
@@ -844,7 +897,7 @@ class Run:
     def _workspace_moved(self):
         """The live workspace lay inside the folder that was renamed, so its recorded path leads nowhere, or into
         a copy that took the old name."""
-        workspace = Path(self.state["paths"].get("workspace") or "")
+        workspace = Path(self.state["paths"].get("workspace") or "/nowhere")
         was, here = Path(self.made_in), self.run_dir.resolve()
         while was.name and was.name == here.name:
             was, here = was.parent, here.parent
@@ -855,8 +908,7 @@ class Run:
     def save(self):
         if not self.copied:
             self.run_dir.mkdir(parents=True, exist_ok=True)
-            dev, ino = util.file_id(self.run_dir)
-            self.state["place"] = {"run_dir": str(self.run_dir.resolve()), "dev": dev, "ino": ino}
+            self.state["place"] = _place_of(self.run_dir)
         write_json(self.state_path, self.state)
 
     def status(self, stage):
