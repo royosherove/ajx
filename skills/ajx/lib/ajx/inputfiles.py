@@ -392,6 +392,7 @@ def _compare_settings(c, spec):
              for cell in sorted(spec["cells"], key=lambda cell: cell["id"]) if cell["id"] in cells and cell["id"] in used]
     if isinstance(saved.get("reporter"), dict) and _reporter_used(spec["trial"]["output_dir"]):
         pairs.append(("the reporter", spec["reporter"], saved["reporter"], today["reporter"]))
+    older = _settings_record(spec["_older"], False)[0]["cells"] if comparable and spec.get("_older") else {}
     words = dict(SETTINGS)
     for name in [*words, *sorted({name for _, _, was, is_ in pairs for name in (*was, *is_)} - words.keys())]:
         changed = {}
@@ -399,7 +400,7 @@ def _compare_settings(c, spec):
             was, is_ = before.get(name), after.get(name)
             if was is None and is_ is None or name == VERSION_CMD and is_ is None or name not in words and "auth" not in before:   # an older ajx made the attempts
                 continue
-            if was is None or is_ is None or comparable and was != is_:
+            if was is None or is_ is None or comparable and was not in (is_, (older.get(who) or {}).get(name)):
                 kind, _, key = name.partition(" ")
                 what = (words.get(name) or (f"[auth.{_sign_in(spec, cell)[0]}] {key}" if kind == "auth" else key if kind == "trial" else f"the cell key {key}"))
                 changed.setdefault(what, []).append(who)

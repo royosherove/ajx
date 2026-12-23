@@ -834,7 +834,7 @@ func outputView(sp M, out string, runs []M) M {
 	if sp != nil && attempts {
 		currentProfiles := M{"schema_version": 1, "environments": util.MapOr(sp["environments"]),
 			"agent_configurations": util.MapOr(sp["agent_configurations"])}
-		changes := runner.ContractChanges(runner.SavedContract(out, meta), runner.CellsContract(sp))
+		changes := runner.ContractChanges(runner.SavedContract(out, meta, sp), runner.CellsContract(sp))
 		savedInputs, inputsRecorded := meta["task_inputs"]
 		since := inputsSince(sp, out)
 		unsure = since.UnsureLines()
@@ -844,7 +844,7 @@ func outputView(sp M, out string, runs []M) M {
 			blocker = "This output folder holds attempts of a different task prompt. Use a fresh output folder " +
 				"to run the current task; the recorded attempts keep their original prompt."
 		case util.Truthy(meta["normalized_profiles"]) &&
-			runner.ProfileContract(util.MapOr(meta["normalized_profiles"])) != runner.ProfileContract(currentProfiles):
+			runner.ProfileContract(util.MapOr(spec.AsToday(sp, meta["normalized_profiles"]))) != runner.ProfileContract(currentProfiles):
 			kind = "changed"
 			blocker = "The environment or agent profiles changed after this output folder was started. " +
 				"Use a fresh output folder."
@@ -859,7 +859,7 @@ func outputView(sp M, out string, runs []M) M {
 			kind = "changed"
 			blocker = "These attempts carry no record of the checks and task inputs they were made with, so no " +
 				"attempt can be added to them. Use a fresh output folder."
-		case !runner.PyEqual(savedInputs, jsonRoundTrip(runner.TaskInputs(sp))):
+		case !runner.PyEqual(spec.AsToday(sp, savedInputs), jsonRoundTrip(runner.TaskInputs(sp))):
 			kind = "changed"
 			blocker = "The success checks, the setup, preflight or cleanup commands, or the task inputs changed " +
 				"after this output folder was started. Use a fresh output folder; the recorded attempts " +

@@ -535,6 +535,11 @@ func (c *InputCheck) compareSettings(sp M) {
 	}
 	now, _ := settingsRecord(sp, false, false)
 	comparable := saved["key"] != nil && saved["key"] == now["key"]
+	olderCells := M{}
+	if older := Older(sp); comparable && older != nil {
+		record, _ := settingsRecord(older, false, false)
+		olderCells = util.MapOr(record["cells"])
+	}
 	unknown := false
 	type pair struct {
 		who               string
@@ -577,7 +582,7 @@ func (c *InputCheck) compareSettings(sp M) {
 				unknown = true
 				continue
 			}
-			if was == is {
+			if was == is || was != nil && was == util.MapOr(olderCells[p.who])[name] {
 				continue
 			}
 			what := words[name]

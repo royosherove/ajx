@@ -811,6 +811,14 @@ asked, the attempts have no recorded id, or attempts of the folder ran in both i
 or failed after its setup began, ajx says so in one line and goes on. An image behind a `wrapper`
 prefix (`docker exec`) is not seen.
 
+Windows line ends in `trial.toml` or a CI policy mean what plain ones mean: a
+command in `"""` never gets a carriage return, and changing only the line ends
+is no change. An output folder that an older Go CLI made from such a file, with
+the carriage returns in its commands, stays usable as long as the file keeps those line ends; its recorded verdicts are what they were. The task
+prompt is different: the worker gets its bytes as you wrote them, Windows line
+ends included, and changing them is a changed prompt. The console saves both
+files with the kind of line end they had.
+
 Undo the change and the folder is usable again. `status`, `results`, `report`,
 `export` and the console say `CHANGED SINCE THESE RUNS` with the same names; their exit codes stay as
 they are, because the attempts themselves are what they were. A file whose time alone

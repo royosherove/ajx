@@ -146,6 +146,9 @@ func CellsContract(sp M) M {
 			envList[i] = k
 		}
 		entry["env"] = envList
+		if spec.MountsBeside(sp, c) {
+			entry["mounts"] = "beside trial.toml"
+		}
 		cells[util.Str(c["id"])] = entry
 	}
 	reporterSpec := util.MapOr(sp["reporter"])
@@ -167,7 +170,7 @@ func CellsContract(sp M) M {
 // state (an older ajx: the model and a few more), because the plan's own record
 // is written by every run. It is without the cells that no attempt was made
 // with: nothing depends on them.
-func SavedContract(out string, meta M) M {
+func SavedContract(out string, meta, sp M) M {
 	saved := util.Map(meta["cells_contract"])
 	if len(saved) == 0 {
 		return nil
@@ -196,7 +199,7 @@ func SavedContract(out string, meta M) M {
 		}
 		saved["trial"] = about
 	}
-	return saved
+	return util.MapOr(spec.AsToday(sp, saved))
 }
 
 // otherTrial is the trial folder that uses this output folder already, when it
@@ -239,6 +242,9 @@ func ContractChanges(saved, current M) []string {
 			continue
 		}
 		after := util.MapOr(afterV)
+		if after["mounts"] != nil && before["mounts"] == nil {
+			out = append(out, fmt.Sprintf("cell %s mounts: an older ajx did not give docker the folders of ./ and ../, this one does", cid))
+		}
 		for _, k := range orderedKeys(before, append(append([]string{}, spec.ContractKeys...), "env")) {
 			if !PyEqual(before[k], after[k]) {
 				out = append(out, fmt.Sprintf("cell %s %s: %s -> %s", cid, k, PyRepr(before[k]), PyRepr(after[k])))
@@ -288,7 +294,7 @@ func ProfileContract(profiles M) string {
 	for name, profile := range util.MapOr(profiles["agent_configurations"]) {
 		configs[name] = nilIfEmpty(agentconfig.ResumeContract(util.Map(profile)))
 	}
-	return CanonicalJSON(M{"environments": util.MapOr(profiles["environments"]), "agent_configurations": configs}, true)
+	return CanonicalJSON((M{"environments": util.MapOr(profiles["environments"]), "agent_configurations": configs}), true)
 }
 
 // ---------------------------------------------------------------- lock
