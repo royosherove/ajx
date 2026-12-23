@@ -82,6 +82,9 @@ func (h *Codex) commonArgs(ctx *plugin.Ctx) ([]string, error) {
 		if err != nil {
 			return nil, err
 		}
+		if len(base) > 0 && !h.isolated(ctx) && oldCodex(h.Version()) {
+			return nil, errors.New("This Codex is older than 0.44.0 and takes a sign-in saved in your Codex folder before this key, so that would go to OPENAI_BASE_URL: update it, or write config = \"clean\" in the cell")
+		}
 		args = append(args, base...)
 	}
 	args = append(args, plugin.AuthArgs(ctx)...)

@@ -15,6 +15,7 @@ from pathlib import Path
 from ..base import auth_args, Auth, Harness, empty_telemetry, env_refs, finish_tool, permission_args, stream_records, text_event, tool_event
 from ..agent_configuration import (configuration, ensure_reporter_context, launch_args, launch_binary,
                                    launch_context, launch_env)
+from .. import sign_in
 from ..plugins import register
 from ..util import (copy_sign_in, decode, env_name_matches, note_original, original_folder, originals_last_name,
                     own_codex_home)
@@ -57,7 +58,11 @@ class Codex(Harness):
         if cell.get("effort"):
             args += ["-c", f"model_reasoning_effort={cell['effort']}"]
         if isinstance(ctx.get("auth"), OpenAIApi):
-            args += ctx["auth"].base_args(ctx)
+            address = ctx["auth"].base_args(ctx)
+            if address and not self._isolated(ctx) and sign_in.old_codex(self.version() or ""):
+                raise RuntimeError("This Codex is older than 0.44.0 and takes a sign-in saved in your Codex folder before this key, so "
+                                   "that would go to OPENAI_BASE_URL: update it, or write config = \"clean\" in the cell")
+            args += address
         return args + auth_args(ctx) + launch_args(ctx, self)
 
     def execute(self, ctx):

@@ -63,6 +63,11 @@ var (
 	codexVersion  = regexp.MustCompile(`codex(?:-cli)? v?(\d{1,9})\.(\d{1,9})\.(\d{1,9})`)
 )
 
+// oldCodex: a Codex that does not read CODEX_API_KEY yet.
+func oldCodex(version string) bool {
+	return codexVersion.MatchString(version) && !atLeast(version, codexVersion, codexKeySince)
+}
+
 func atLeast(version string, words *regexp.Regexp, since [3]int) bool {
 	m := words.FindStringSubmatch(version)
 	if m == nil {
@@ -310,8 +315,10 @@ func codexSignIn(q SignInQuery) SignIn {
 		return SignIn{SignInOpen, "AJX does not know whether this model provider needs a sign-in, and has nothing to ask"}
 	}
 	openai := q.Auth.Name() == "openai-api"
-	if a, ok := q.Auth.(*OpenAIAPI); ok && a.Refusal() != "" {
-		return SignIn{SignInOut, a.Refusal()}
+	if a, ok := q.Auth.(*OpenAIAPI); ok {
+		if why := util.OrStr(a.Refusal(), a.MissingKey(q.Env, a.Unset())); why != "" {
+			return SignIn{SignInOut, why}
+		}
 	}
 	key, oldKey := isSet(q.Env, "CODEX_API_KEY", "CODEX_ACCESS_TOKEN"), false
 	if openai && (key != "" || q.Run == nil && q.Env["OPENAI_API_KEY"] != "") {
@@ -319,16 +326,12 @@ func codexSignIn(q SignInQuery) SignIn {
 	}
 	if key != "" {
 		if q.Run != nil && key != "CODEX_ACCESS_TOKEN" {
-			said := q.run(q.Binary, "--version").Output
-			oldKey = codexVersion.MatchString(said) && !atLeast(said, codexVersion, codexKeySince)
+			oldKey = oldCodex(q.run(q.Binary, "--version").Output)
 		}
 		if !oldKey {
 			return given(key) // it wins over a saved sign-in
 		}
 	} else if openai && q.Run != nil {
-		if a, ok := q.Auth.(*OpenAIAPI); ok && a.MissingKey(nil, a.Unset()) != "" {
-			return SignIn{SignInOut, a.MissingKey(nil, a.Unset())}
-		}
 		return SignIn{SignInOut, "Codex gets no CODEX_API_KEY, the name by which it reads the key: a command of your own has an address"}
 	}
 	if q.Run == nil {

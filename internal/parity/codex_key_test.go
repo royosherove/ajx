@@ -102,11 +102,17 @@ func TestParityOpenAIKeyReachesCodex(t *testing.T) {
 			auth: strings.Replace(profile, " }", ", OPENAI_BASE_URL = \"https://gateway.example/v1\", CODEX_API_KEY = \"${NO_SUCH_KEY}\" }\nunset = [\"CODEX_API_KEY\"]", 1)},
 		{name: "a trial that takes the caller's key away", version: "180", doctor: 1, says: "auth a has no key", run: "Write OPENAI_API_KEY = \"${OPENAI_API_KEY}\" in the env of [auth.a]",
 			auth: "[auth.a]\ntype = \"openai-api\"\nunset = [\"OPENAI_API_KEY\"]\n"},
+		{name: "a cell that blanks the key beside another of the caller's", version: "180", env: []string{"CODEX_API_KEY=made-up-codex"}, auth: "[auth.a]\ntype = \"openai-api\"\n",
+			cell: "env = { OPENAI_API_KEY = \"\" }\n", doctor: 1, says: "auth a has no key", run: "Write OPENAI_API_KEY = \"${OPENAI_API_KEY}\" in the env of [auth.a]"},
 		{name: "an unset of the name that Codex reads", version: "180", cell: "config = \"user\"\n", saved: true, auth: profile + "unset = [\"CODEX_API_KEY\"]\n",
 			doctor: 1, says: "`unset` takes CODEX_API_KEY away"},
 		{name: "a name that only ends like an address", version: "180", more: "[env]\ndatabase_url = \"postgres://db\"\nknowledge_base_url = \"http://kb\"\n", who: "openai at openai.com"},
 		{name: "an old Codex", version: "30", who: "openai at openai.com"},
 		{name: "an old Codex that takes the saved sign-in first", version: "30", cell: "config = \"user\"\n", saved: true, doctor: 4, says: "takes a sign-in saved in your Codex folder before this key: update it"},
+		{name: "an old Codex with a saved sign-in and a gateway", version: "30", cell: "config = \"user\"\n", saved: true, env: []string{"OPENAI_BASE_URL=https://gateway.example/v1"},
+			doctor: 4, says: "takes a sign-in saved in your Codex folder before this key: update it"},
+		{name: "a Codex of no key with a saved sign-in and a gateway", version: "40", cell: "config = \"user\"\n", saved: true, env: []string{"OPENAI_BASE_URL=https://gateway.example/v1"},
+			doctor: 1, says: "This Codex is older than 0.44.0"},
 		{name: "a Codex that reads no key", version: "40", doctor: 1, says: "This Codex is older than 0.44.0, the first that reads CODEX_API_KEY: update it"},
 		{name: "a plain key without the auth type", version: "180", auth: "[auth.a]\ntype = \"env\"\nenv = { OPENAI_API_KEY = \"${OPENAI_API_KEY}\" }\n", doctor: 1,
 			says: "Codex does not read OPENAI_API_KEY by itself: use the auth type openai-api, and ajx gives it that key"},
@@ -169,6 +175,9 @@ func TestParityOpenAIKeyReachesCodex(t *testing.T) {
 				if c.who == "" { // whatever is wrong: no call takes the key to an address that the trial did not mean
 					code, out = ajx("run")
 					who, _ := os.ReadFile(at("who"))
+					if regexp.MustCompile(`(saved|codex) at https`).Match(who) {
+						t.Errorf("another sign-in went to the gateway: %q\n%s", who, out)
+					}
 					if strings.Contains(c.says, "OPENAI_BASE_URL") && strings.Contains(string(who), "openai at openai.com") {
 						t.Errorf("the key went out without its address: %q\n%s", who, out)
 					}
