@@ -18,6 +18,7 @@ import (
 type Error struct {
 	Msg    string
 	Status int
+	Extra  M // more for the page, beside the message
 }
 
 func (e *Error) Error() string { return e.Msg }

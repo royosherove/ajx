@@ -45,7 +45,7 @@ function components() {
   const shared = "shared: { changedAreas, envName,";
   assert.equal(script.split(shared).length, 2, "expected the Plan module's shared helpers");
   script = script.replace(shared, "plan: { warnLines, gloss, totalText, budgetHint, simulated, warnKind, popRoof, cleanItem, ownSetup }, " + shared);
-  script += "\nglobalThis.components = { pageState: ui, planChanges, holdNotice, ownWrite, markPlanSeen, changedLines, startState, runAgainBox, droppedNotice, owedReports, mustAccept, restartPlan, restartFailed, stopWords, processCard, runStage, stageStatus, verificationBadge, verificationWarning, verifyText, modelHint, Live, Results, Coach };\n})();";
+  script += "\nglobalThis.components = { pageState: ui, planChanges, holdNotice, ownWrite, markPlanSeen, changedLines, startState, runAgainBox, droppedNotice, owedReports, exportRow, promptCard, settingsMoved, mustAccept, restartPlan, restartFailed, stopWords, processCard, runStage, stageStatus, verificationBadge, verificationWarning, verifyText, modelHint, Live, Results, Coach };\n})();";
   const context = {
     Node, URLSearchParams, location: { hash: "" },
     sessionStorage: { getItem: () => null, setItem() {} }, fetch: () => Promise.reject(new Error("no network here")),
@@ -605,4 +605,39 @@ test("a dropped start is told until the next one", () => {
   const s = idle({ start_dropped: { at: "2026-01-01T00:00:00Z", reason: "the console was closed before the run began, so nothing was started" } });
   assert.match(ui.droppedNotice(s).textContent, /Your last start did not happen\.[^]*nothing was started/);
   assert.equal(ui.droppedNotice({ ...s, process: { state: "running" } }), null);
+});
+
+test("an export line and its question belong to the attempt they are about", () => {
+  const run = (at) => ({ id: "demo-r1", complete: true, execute: { started_at: at }, kept_pages: ["asks.earlier.md"] });
+  const s = (dir) => ({ output: { dir }, process: { state: "idle" } });
+  const text = (dir, at) => ui.exportRow(s(dir), run(at)).filter(Boolean).map((n) => n.textContent).join("|");
+  ui.pageState.exports["/out|demo-r1|T1"] = { dest: "/out/share/demo-r1", files: ["share/demo-r1/asks.md"] };
+  assert.match(text("/out", "T1"), /Exported to \/out\/share\/demo-r1/);
+  assert.doesNotMatch(text("/out-2", "T2"), /Exported to/);
+  assert.match(text("/out-2", "T2"), /asks\.earlier\.md/);
+  ui.pageState.exportAsks["/out|demo-r1|T1"] = [{ name: "report.html", sha256: "a" }, { name: "asks.md", sha256: "b" }];
+  assert.match(text("/out", "T1"), /Did you change report\.html and asks\.md\?/);
+  assert.doesNotMatch(text("/out-2", "T2"), /Did you change/);
+});
+
+test("a task that changed on disk while a person typed has no plain Save", () => {
+  const s = (sha256, text) => ({ locks: {}, trial: { cells: [], prompt: { text, sha256, short: "task-prompt.md" } } });
+  Object.assign(ui.pageState.drafts, { prompt: "mine", promptBase: "one" });
+  const card = (snap) => ui.promptCard(snap);
+  const actions = (node) => node.children.find((n) => n.attributes.id === "prompt-actions");
+  assert.equal("hidden" in actions(card(s("one", "first"))).attributes, false);
+  const moved = card(s("two", "theirs"));
+  assert.equal("hidden" in actions(moved).attributes, true);
+  assert.match(moved.textContent, /changed somewhere else while you typed\. Your text is still in the box/);
+  delete ui.pageState.drafts.prompt;
+});
+
+test("a command field never is a one-line input", () => {
+  // A one-line field turns a pasted line break into a space: another command.
+  const source = fs.readFileSync(path.resolve(__dirname, "../../skills/ajx/assets/console.js"), "utf8");
+  for (const field of ['inp(`${path}.${i}.run`, { cmd: 1', 'inp(p("run"), { cmd: 1', 'inp("account.identity", { cmd: 1', '{ cmd: 1, label: "Added a command" }'])
+    assert.ok(source.includes(field), field);
+  assert.ok(source.indexOf("o.check(v) : null };  // before") < source.indexOf("if (v) push(P.cur, v);"), "a typed name is not compared with itself");
+  assert.match(source, /if \(o\.cmd\) o = \{ mono: 1, area: 1,/);
+  assert.match(source, /h\(o\.cmd \? "textarea" : "input"/);
 });
