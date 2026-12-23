@@ -128,7 +128,8 @@ harness = "fake"
             start = (datetime.now(timezone.utc) - timedelta(minutes=2)).isoformat()
             state = {"stages": {"execute": {"status": "done"}, "extract": {"status": "running", "at": start}}}
             write_json(run_dir / "state.json", state)
-            write_json(root / ".lock", {"host": socket.gethostname(), "pid": os.getpid(), "at": "2020-01-01T00:00:00.000Z"})
+            write_json(root / ".lock", {"host": socket.gethostname(), "pid": os.getpid(), "at": "2020-01-01T00:00:00.000Z",
+                                            "started": runner.worker_owner.process_start(os.getpid())[0]})
             output = io.StringIO()
             with contextlib.redirect_stdout(output):
                 code = cli.main(["status", str(root)])

@@ -14,7 +14,8 @@ import (
 func TestAbandonedAttempt(t *testing.T) {
 	const began = "2026-01-02T10:00:00.000Z"
 	record := func(host string, pid int, at string) string {
-		return fmt.Sprintf(`{"host": %q, "pid": %d, "at": %q}`, host, pid, at)
+		started, _ := util.ProcessStart(pid)
+		return fmt.Sprintf(`{"host": %q, "pid": %d, "at": %q, "started": %q}`, host, pid, at, started)
 	}
 	plan := M{"cells": []any{M{"id": "a", "harness": "h"}}, "trial": M{"order_seed": int64(0), "repetitions": int64(1)}}
 	here, dead := hostname(), 1<<22+7 // above the highest pid of either system
@@ -26,6 +27,7 @@ func TestAbandonedAttempt(t *testing.T) {
 		{"an empty lock", "", true},
 		{"the lock of a dead ajx", record(here, dead, "2026-01-02T09:59:59.000Z"), true},
 		{"the ajx that began the stage", record(here, os.Getpid(), "2026-01-02T09:59:59.000Z"), false},
+		{"another process that has its pid now", fmt.Sprintf(`{"host": %q, "pid": %d, "at": "2026-01-02T09:59:59.000Z", "started": "1"}`, here, os.Getpid()), true},
 		{"an ajx that came later", record(here, os.Getpid(), "2026-01-02T10:00:01.000Z"), true},
 		{"a live ajx, no time", record(here, os.Getpid(), ""), false},
 		{"another machine", record("elsewhere", dead, "2026-01-02T10:00:01.000Z"), false},

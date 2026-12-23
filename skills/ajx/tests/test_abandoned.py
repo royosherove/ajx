@@ -11,14 +11,14 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
 
 import _guard  # noqa: F401, E402  (no test starts a real agent program)
-from ajx import abandoned  # noqa: E402
+from ajx import abandoned, envcheck, worker_owner  # noqa: E402
 from ajx.util import write_json  # noqa: E402
 
 
 class AbandonedTest(unittest.TestCase):
     def test_only_a_lock_that_an_ajx_at_work_could_hold_counts(self):
         def lock(host, pid, at):
-            return json.dumps({"host": host, "pid": pid, "at": at})
+            return json.dumps({"host": host, "pid": pid, "at": at, "started": worker_owner.process_start(pid)[0]})
 
         plan = {"cells": [{"id": "a", "harness": "h"}], "trial": {"order_seed": 0, "repetitions": 1}}
         here, dead = socket.gethostname(), (1 << 22) + 7  # above the highest pid of either system
@@ -27,6 +27,8 @@ class AbandonedTest(unittest.TestCase):
                 ("an empty lock", "", True),
                 ("the lock of a dead ajx", lock(here, dead, "2026-01-02T09:59:59.000Z"), True),
                 ("the ajx that began the stage", lock(here, os.getpid(), "2026-01-02T09:59:59.000Z"), False),
+                ("another process that has its pid now", json.dumps({"host": here, "pid": os.getpid(), "started": "1",
+                                                                     "at": "2026-01-02T09:59:59.000Z"}), True),
                 ("an ajx that came later", lock(here, os.getpid(), "2026-01-02T10:00:01.000Z"), True),
                 ("a live ajx, no time", lock(here, os.getpid(), ""), False),
                 ("another machine", lock("elsewhere", dead, "2026-01-02T10:00:01.000Z"), False),
@@ -46,6 +48,16 @@ class AbandonedTest(unittest.TestCase):
                                   "ajx run 't' --runs a-r1", abandoned.text(found, "a-r1", abandoned.repair(found, plan, "t", temp, "a-r1", True)))
                 write_json(run / "state.json", {"stages": {"execute": {"status": "done"}}})
                 self.assertIsNone(abandoned.look(run, state), "it finished between the two reads")
+
+    def test_a_cut_check_takes_the_older_doubt_along(self):  # the same table as internal/envcheck/was_cut_test.go
+        doubt = "2 check(s) hit credential errors; the worker reached the time limit"
+        for status, outcome, words in (("done", "failed", doubt), ("running", "check_cut", ""),
+                                       ("interrupted", "check_cut", ""), ("error", "check_cut", "")):
+            with self.subTest(status):
+                state = {"execute": {"timed_out": True}, "stages": {"verify": {"status": status}}}
+                self.assertEqual(envcheck.task_outcome("failed", state), outcome)
+                self.assertEqual(envcheck.verdict_doubt("failed", ["a", "b"], state), words)
+                self.assertEqual(envcheck.was_cut(state), outcome == "check_cut")
 
 
 if __name__ == "__main__":

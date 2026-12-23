@@ -14,7 +14,8 @@ import (
 func atWork(t *testing.T, out string) {
 	t.Helper()
 	host, _ := os.Hostname()
-	if err := util.WriteJSON(filepath.Join(out, ".lock"), util.M{"host": host, "pid": os.Getpid(), "at": "2020-01-01T00:00:00.000Z"}); err != nil {
+	started, _ := util.ProcessStart(os.Getpid())
+	if err := util.WriteJSON(filepath.Join(out, ".lock"), util.M{"host": host, "pid": os.Getpid(), "at": "2020-01-01T00:00:00.000Z", "started": started}); err != nil {
 		t.Fatal(err)
 	}
 }
