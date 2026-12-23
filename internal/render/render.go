@@ -544,7 +544,11 @@ func WriteRunJSON(sp, cellM M, rep int, runDir string, state M, h plugin.Harness
 		}
 		scope = fmt.Sprintf("%s/%s ajx checks passed%s; ", pyfmt.Str(getd(verify, "passed", int64(0))),
 			pyfmt.Str(getd(verify, "total", int64(0))), left) + strings.Join(names, "; ")
-		if problem := envcheck.WorkerProblem(state); problem != "" {
+		problem := envcheck.WorkerProblem(state)
+		if envcheck.TaskOutcome(verify["outcome"], state) == "check_cut" {
+			problem = envcheck.CheckCut
+		}
+		if problem != "" {
 			scope = problem + "; " + scope
 		}
 	}

@@ -26,13 +26,14 @@ func SetupMayHaveRun(sp, state M) bool {
 // whose worker is wanted only now is closed: what [[setup]] made is gone.
 func (r *Run) cleanupCounts(stages []string, keep bool) error {
 	began := util.S(util.Get(r.State, "execute", "started_at"))
-	if early := util.SecondsBetween(util.S(util.Get(r.stages(), "teardown", "at")), began); early != nil && *early > 0 {
+	if early := util.SecondsBetween(util.S(util.Get(r.stages(), "teardown", "at")), began); early != nil && *early > 0 &&
+		!util.Truthy(r.State["environment_cleanup"]) && util.S(util.Get(r.State, "worker_cleanup", "status")) != "not_started" {
 		return r.forgetTeardown() // an older ajx started the worker after it
 	}
 	if r.Status("execute") != "" || len(stages) > 0 && !util.Contains(stages, "execute") {
 		return nil
 	}
-	if _, recorded := r.State["setup_started"]; r.Status("prepare") == "interrupted" && !recorded && SetupMayHaveRun(r.Spec, r.State) {
+	if _, recorded := r.State["setup_started"]; r.Status("prepare") == "interrupted" && !recorded && r.EnvironmentProfile == nil && SetupMayHaveRun(r.Spec, r.State) {
 		r.State["setup_started"] = true // by an older ajx: what it may have set up is cleaned up, and the way on is named
 	}
 	if !r.done("prepare") {

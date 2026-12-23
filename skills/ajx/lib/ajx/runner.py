@@ -1976,12 +1976,14 @@ class Run:
             early = seconds_between((self.state["stages"].get("teardown") or {}).get("at"), began)
         except (TypeError, ValueError, AttributeError):
             early = None
-        if early is not None and early > 0:
+        if (early is not None and early > 0 and not self.state.get("environment_cleanup")
+                and (self.state.get("worker_cleanup") or {}).get("status") != "not_started"):
             self._forget_teardown()  # an older ajx started the worker after it
             return
         if self.status("execute") or stages and "execute" not in stages:
             return
-        if self.status("prepare") == "interrupted" and "setup_started" not in self.state and setup_may_have_run(self.spec, self.state):
+        if (self.status("prepare") == "interrupted" and "setup_started" not in self.state and not self.environment_profile
+                and setup_may_have_run(self.spec, self.state)):
             self.state["setup_started"] = True  # by an older ajx: what it may have set up is cleaned up, and the way on is named
         if not self.done("prepare"):
             return

@@ -359,8 +359,11 @@ func reportError(ns *Namespace, err error) int {
 	var ue *UsageError
 	code, kind, line := ExitCode(err)
 	if kind == "interrupted" && ns != nil {
-		if stages := ns.Str("stages"); util.Contains(splitList(stages), "prepare") || util.Contains(splitList(stages), "execute") {
-			// An attempt that ran already refuses the same stages. (Any other list is safe to type again.)
+		// An attempt that is past them refuses prepare and execute. (Any other list is safe to type again.)
+		if stages := splitList(ns.Str("stages")); util.Contains(stages, "prepare") && !util.Contains(stages, "execute") {
+			line = strings.Replace(line, "rerun the same command to finish the remaining stages.", "rerun the same command with "+
+				"--runs <attempt> for an attempt that is not prepared yet.", 1)
+		} else if util.Contains(stages, "execute") {
 			line = strings.Replace(line, "rerun the same command to finish the remaining stages.", "rerun the same command without --stages to "+
 				"finish the remaining stages, the reports and their model calls included.", 1)
 		}

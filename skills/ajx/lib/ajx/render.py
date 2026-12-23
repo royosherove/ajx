@@ -177,6 +177,8 @@ def write_run_json(spec, cell, rep, run_dir, state, harness, auth, runner):
     inventory = {key: hr[key] for key in ("skills_visible", "skills_inventory", "slash_commands_visible",
                                         "ajx_skills_visible", "ajx_slash_commands_visible") if key in hr}
     problem = envcheck.worker_problem(state)
+    if envcheck.task_outcome(verify.get("outcome"), state) == "check_cut":
+        problem = envcheck.CHECK_CUT
     limitations += credential_limitations(env, verify, state.get("teardown"))
     profiles = profile_records(run_dir, state, cell)
     limitations += report_ui.profile_limitations(profiles)
