@@ -71,7 +71,7 @@ class AbandonedTest(unittest.TestCase):
             with self.subTest(status):
                 state = {"execute": {"timed_out": True}, "stages": {"verify": {"status": status}}}
                 self.assertEqual(envcheck.task_outcome("failed", state), outcome)
-                self.assertEqual(envcheck.verdict_doubt("failed", ["a", "b"], state, ["n"]), words)
+                self.assertEqual(envcheck.verdict_doubt("failed", ["a", "b"], state, {"check_notes": ["n"]}), words)
                 self.assertEqual(envcheck.was_cut(state), outcome == "check_cut")
 
 

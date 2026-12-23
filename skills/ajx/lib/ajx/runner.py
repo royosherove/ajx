@@ -43,10 +43,10 @@ from datetime import date, time as clock
 from pathlib import Path
 from types import SimpleNamespace
 
-from . import agent_configuration, envcheck, environments, inputfiles, older, owncopy, plugins, reporter, render, spec as specmod
+from . import agent_configuration, envcheck, environments, inputfiles, older, owncopy, plugins, waysback, reporter, render, spec as specmod
 from .auth_lines import SEEN, auth_errors_of
 from .evidence import assign_ids, build_digest, isolation_scan, measure_run
-from . import check_truth, held_sign_in, known_values, leftout, util, worker_owner
+from . import check_truth, held_sign_in, known_values, leftout, shellchecks, util, worker_owner
 from .base import TEXT_EVENT_MAX, probe_command, resolve
 from .builtin.generic import IMAGE_RECORD, DockerRunner, image_id
 from .util import (check_stop, child_env, clean, clear_stop, context_shell, noted_stops, now, read_json, request_stop,
@@ -1891,7 +1891,7 @@ class Run(held_sign_in.Holder):
             if self.environment_profile:
                 environment_fixture(self.spec, paths["workspace"])
             shutil.copytree(self.spec["task"]["fixture_dir"], paths["workspace"], dirs_exist_ok=True, ignore=leave_out)
-            owncopy.own_copy(self.spec, paths["workspace"])
+            owncopy.own_copy(self.spec, paths["workspace"], links=not self.environment_profile)
             self.state["fixture_in_git"] = util.in_repository(self.spec["task"]["fixture_dir"])
         ctx = self.ctx()
         problems = known_values.plugin_text(self.auth.problems())
@@ -1902,6 +1902,7 @@ class Run(held_sign_in.Holder):
             self.save()  # Durable ownership intent precedes any backend side effect.
             ctx = self.ctx()
             self.state["environment_report"] = self.runner.prepare(ctx)
+            owncopy.own_copy(self.spec, paths["workspace"], rest=False)
             write_record(self.run_dir / "environment.json",
                        {"execution_environment": self.state["environment_report"],
                         "agent_configuration": self.state.get("agent_configuration")})
@@ -1959,6 +1960,8 @@ class Run(held_sign_in.Holder):
             if not missing:
                 self._note_sign_ins(places)
         write_record(self.run_dir / "setup.json", setup_results)
+        if why := waysback.leads_back(self.spec, ctx["workspace"]):
+            raise RuntimeError(f"{why}; the worker was not started")
         if self.environment_profile:
             report = self.state.get("environment_report") or {}
             actual_platform = report.get("platform") or {}
@@ -2211,6 +2214,7 @@ class Run(held_sign_in.Holder):
         first, refusal = self._check_again()
         if refusal:
             raise RuntimeError(refusal)
+        leads_back = waysback.leads_back(self.spec, ctx["workspace"])  # a Meson build folder does when meson.build changes
         for i, check in enumerate(self.spec["verify"]):
             settled = first and not _no_verdict(first[i])
             if settled and not first[i].get("left_running"):
@@ -2220,6 +2224,7 @@ class Run(held_sign_in.Holder):
             before, asked, note = {}, False, ""
             plugin, servers = plugins.get("check", check["type"])(), len(self._check_leftovers)
             unknown = (self.state.get("execute") or {}).get("runner_problem")  # no end of the worker: nothing to judge
+            unknown = unknown or leads_back
             removed = not unknown and (self.state.get("execute") or {}).get("removed_workspace")
             if not unknown and not removed and self._needs_released(check):
                 unknown = "the attempt's environment is released"
@@ -2254,6 +2259,10 @@ class Run(held_sign_in.Holder):
             if why and not res.get("not_made"):
                 res = {**res, "passed": False, "not_made": True, "detail": f"could not check: {why}"}
                 self.log(f"[{self.run_id}] could not check {check['name']!r}: {why}")
+            missing = shellchecks.program_missing(check, res) if asked and not res.get("not_made") else ""
+            if missing:
+                res = {**res, "detail": f"{res.get('detail', '')}; {missing}", "no_program": missing}
+                self.log(f"[{self.run_id}] check {check['name']}: {known_values.hide_all(missing)}")
             if note and not res.get("not_made"):
                 res = {**res, "detail": f"{res.get('detail', '')}; {note}", "note": note}
                 self.log(f"[{self.run_id}] check {check['name']}: {note}")
@@ -2282,7 +2291,8 @@ class Run(held_sign_in.Holder):
             "note": "ajx reporter verification, run after the task agent stopped; not part of the task",
             "checks_with_auth_errors": [r["name"] for r in results if r.get("auth_errors")],
             "checks_not_made": not_made,
-            "check_notes": [f"{r['name']}: {r['note']}" for r in results if r.get("note")],
+            "check_notes": [f"{r['name']}: {r[key]}" for r in results for key in ("no_program", "note") if r.get(key)],
+            "checks_without_program": [r["name"] for r in results if r.get("no_program")],
             "checks": results})
 
     def _asked_ports(self, check):
@@ -4035,12 +4045,12 @@ def _go_parallel(runs, parallel, stages, keep_workspace):
 
 def refuse_start(spec, only_cells=None, only_runs=None, stages=None):
     """Raise when an attempt that would start has a cell that asks for something ajx would drop, that lacks its OpenAI
-    key, or that mounts a folder that is not there. An attempt whose worker, setup or environment profile
+    key, or that mounts a folder that is not there, or whose starting files lead back to the person's folder. An attempt whose worker, setup or environment profile
     began is not asked: a rerun only cleans it up. One whose worker would still start is. A folder that [[setup]] or [[preflight]]
     may still make is asked for right before the worker starts."""
     if spec.get("_cleanup_only") or stages and not {"prepare", "execute"} & set(stages):
         return
-    found = []
+    found, begins = [], False
     for cell, rep in specmod.run_plan(spec, only_cells):
         attempt = f"{cell['id']}-r{rep}"
         state = Path(spec["trial"]["output_dir"]) / "runs" / attempt / "state.json"
@@ -4053,11 +4063,14 @@ def refuse_start(spec, only_cells=None, only_runs=None, stages=None):
             state.get("setup_started") or state.get("environment_contract_sha256"))
         if began or only_runs is not None and attempt not in only_runs:
             continue
+        begins = True
         problems = specmod.setting_problems(spec, cell) + specmod.missing_keys(spec, cell, stages)
         if prepare == "done" or not spec["setup"] and not spec["preflight"]:
             problems += specmod.missing_mounts(spec, cell)
         if problems:
             found.append(f"cell {cell['id']}: {'; '.join(problems)}")
+    if begins and not spec["setup"]:   # else asked again after it, in prepare
+        found += [f.text for f in waysback.starting_files(spec) if f.stops]
     if found:
         raise specmod.SpecError("; ".join(sorted(set(found))))
 
@@ -4252,7 +4265,7 @@ def run_matrix(spec, only_cells=None, stages=None, keep_workspace=False, log=pri
                 run._changed = f"its sign-in is not ready here: {'; '.join(problems)}"
         if not stages or "execute" in stages:   # said before a worker starts, as in validate and doctor
             starts = [item for item, run in zip(plan, runs) if run.status("execute") not in TERMINAL]
-            for warning in specmod.runner_warnings(spec, starts):
+            for warning in specmod.runner_warnings(spec, starts) + (waysback.starting_file_warnings(spec) if starts else []):
                 log(f"WARNING {warning}")
         if not recovery:
             contract = cells_contract(spec)   # a cell that is out of the plan today can come back
