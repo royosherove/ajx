@@ -80,11 +80,19 @@ def may_run(found):
     return bool(found) and found["worker"] not in (worker_owner.HAS_ENDED, "not_started")
 
 
+def _command(found):
+    """A dead ajx leaves more than the worker. What a setup, check, cleanup or reporter command does now is on
+    no record, so it is only named."""
+    if found["stage"] in ("prepare", "verify", "teardown"):
+        return "; a command of that stage may still run"
+    return "; a call of its reporting agent may still run" if found["stage"] in ("narrate", "extract") else ""
+
+
 def short(found):
     """What became of the worker, for a list."""
     return {"not_started": "its worker never started", worker_owner.RUNS: "its worker still runs",
             worker_owner.CHILD_RUNS: "a program its worker started still runs", worker_owner.HAS_ENDED: "its worker has ended",
-            worker_owner.NOT_CERTAIN: "its worker may still run"}[found["worker"]]
+            worker_owner.NOT_CERTAIN: "its worker may still run"}[found["worker"]] + _command(found)
 
 
 # These do for an attempt that a dead ajx left what a stop does for a live one: they end its worker, with the
@@ -123,6 +131,4 @@ def text(found, run_id, how):
               worker_owner.HAS_ENDED: "its worker has ended",
               worker_owner.NOT_CERTAIN: "ajx cannot tell whether its worker still runs"}[found["worker"]]
     cleanup = {"not_run": "its cleanup did not run", "cut": "its cleanup did not finish", "ran": "its cleanup ran"}[found["cleanup"]]
-    if found["stage"] in ("prepare", "verify", "teardown"):
-        worker += "; a command of that stage may still run"
-    return f"{run_id} was abandoned during {found['stage']}, the ajx that ran it is gone: {worker}; {cleanup}. {how}"
+    return f"{run_id} was abandoned during {found['stage']}, the ajx that ran it is gone: {worker}{_command(found)}; {cleanup}. {how}"

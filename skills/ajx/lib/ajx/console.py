@@ -2025,7 +2025,7 @@ def stop(trial, actor, on_launch=None):
     entries, _ = read_entries(trial)
     job = active_job(trial, entries, output_dir(trial, spec))
     if not job:
-        return _stop_left(trial, actor, spec, on_launch)
+        return _stop_left(trial, actor, spec, entries, on_launch)
     if job.get("job") not in ("run", "stages"):
         raise ConsoleError("no run is in progress")
     pid = int(job["pid"])
@@ -2042,40 +2042,46 @@ def stop(trial, actor, on_launch=None):
     return {"pid": pid}
 
 
-def _stop_left(trial, actor, spec, on_launch):
+def _stop_left(trial, actor, spec, entries, on_launch):
     """End the workers of attempts whose ajx is gone. The proof that a process is the worker's is the launch
     record's, as for every stop: nothing else is signalled. `ajx run` does it, for it also runs the cleanup.
-    When the trial file cannot name the attempts any more, only the workers are ended."""
+    Of an attempt that the trial file cannot name any more, only the worker is ended."""
+    ready = readiness(trial, "")
+    if ready.get("status") == "checking" or _pending_start(entries, ready):
+        raise Conflict("a start is being checked; stop the run when it runs")
     runs = output_dir(trial, spec) / "runs"
     ids = [d.name for d in sorted(runs.iterdir()) if d.is_dir()
            and abandoned.may_run(abandoned.look(d, _run_state(d)))] if runs.is_dir() else []
     if not ids:
         raise ConsoleError("no run is in progress")
-    if spec and all(_cell_for_run(spec, rid) for rid in ids):
-        proc, entry = launch(trial, "stages", ["run", str(trial), "--runs", ",".join(ids), "--stages", STOP_STAGES], actor,
-                             run=", ".join(ids), stages=STOP_STAGES)
-        # It is the stop: another one must not cut its cleanup short.
-        record(trial, actor, "stop_requested", pid=proc.pid, job_n=entry["n"])
-        if on_launch:
-            on_launch(proc, entry)
-        return {"pid": proc.pid}
-    problems = []
+    named = [rid for rid in ids if spec and _cell_for_run(spec, rid)]
+    unnamed, problems = [rid for rid in ids if rid not in named], {}
 
     def end(rid):
         try:
             worker_owner.stop_recorded(runs / rid / "execute.process.json")
         except (OSError, RuntimeError) as exc:
-            problems.append(f"{rid}: {exc}")
+            problems[rid] = f"{rid}: {exc}"
 
-    threads = [threading.Thread(target=end, args=(rid,)) for rid in ids]
+    threads = [threading.Thread(target=end, args=(rid,)) for rid in unnamed]
     for thread in threads:
         thread.start()
     for thread in threads:
         thread.join()
+    ended, answer = [rid for rid in unnamed if rid not in problems], {"stopped": unnamed}
+    if ended:
+        record(trial, actor, "left_stopped", run=", ".join(ended))
+    if named:
+        proc, entry = launch(trial, "stages", ["run", str(trial), "--runs", ",".join(named), "--stages", STOP_STAGES], actor,
+                             run=", ".join(named), stages=STOP_STAGES)
+        answer["pid"] = proc.pid
+        # It is the stop: another one must not cut its cleanup short.
+        record(trial, actor, "stop_requested", pid=proc.pid, job_n=entry["n"])
+        if on_launch:
+            on_launch(proc, entry)
     if problems:
-        raise ConsoleError("; ".join(sorted(problems)))
-    record(trial, actor, "left_stopped", run=", ".join(ids))
-    return {"stopped": ids}
+        raise ConsoleError("; ".join(problems[rid] for rid in sorted(problems)))
+    return answer
 
 
 def run_stages(trial, actor, run_id, stages, on_launch=None):

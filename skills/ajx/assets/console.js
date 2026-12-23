@@ -3166,8 +3166,11 @@
     const active = ACTIVE.includes(p.state), stop = stopWords(s);
     const broken = s.trial && s.trial.error;
     const moved = !broken && p.job === "run" && s.trial && s.trial.output_dir && s.output.dir && s.trial.output_dir !== s.output.dir;
-    const left = active ? [] : leftRunning(s), names = left.map((r) => r.id).join(", ");
-    const text = left.length ? `AJX is gone, but ${left.every((r) => r.abandoned.worker === "unknown") ? "a worker it left may still run" : "a worker it left still runs"}: ${names}.` : { idle: broken ? "AJX sees no run in progress." : "Nothing is running.", running: "AJX is running the trial.", stopping: "Stopping. AJX stops what is running, cleans up and keeps the evidence.",
+    const dead = active ? [] : s.runs.filter((r) => r.abandoned), left = active ? [] : leftRunning(s);
+    const jobs = s.journal.entries.filter((e) => e.kind === "job_finished" || e.kind === "job_started").slice(-2);
+    const tried = left.length && jobs.length === 2 && jobs[1].kind === "job_finished" && jobs[0].text.startsWith("Started: Stop the worker") ? jobs[1].text : "";
+    const names = left.map((r) => r.id).join(", ");
+    const text = left.length ? `AJX is gone, but ${left.every((r) => r.abandoned.worker === "unknown") ? "a worker it left may still run" : "a worker it left still runs"}: ${names}.` : { idle: broken || dead.length ? "AJX sees no run in progress." : "Nothing is running.", running: "AJX is running the trial.", stopping: "Stopping. AJX stops what is running, cleans up and keeps the evidence.",
                    checking: "Checking readiness.", starting: "Checking readiness, then starting.", busy: "Rebuilding the reports." }[p.state] || p.state;
     const lines = p.log_tail || [];
     const plan = restartPlan(s), failed = restartFailed(s);
@@ -3184,9 +3187,11 @@
                             onclick: () => { if (confirm(stop.ask)) act("/api/stop", {}, "Stop requested. Cleanup runs before AJX exits."); } },
                 p.state === "stopping" ? "Stopping\u2026" : stop.label))
           : left.length ? h("button", { class: "danger", "data-key": "stop-left",
-              onclick: () => { if (confirm(`Stop the worker of ${names}?\n\nAJX ends it, runs the cleanup and keeps the evidence captured so far. No model is called. The report can be written later from the Plan tab.`)) act("/api/stop", {}, "Stopping the worker, then cleaning up\u2026"); } }, "Stop it and clean up") : null),
+              onclick: () => { if (confirm(`Stop the worker of ${names}?\n\n${broken ? "AJX ends it and keeps the evidence captured so far. The trial file cannot be used now, so its cleanup does not run: repair the file, then resume." : "AJX ends it, runs the cleanup and keeps the evidence captured so far. No model is called. The report can be written later from the Plan tab."}`)) act("/api/stop", {}, "Stopping the worker, then cleaning up\u2026"); } }, "Stop it and clean up") : null),
       left.length ? h("div", { class: "warnbox", "data-key": "left-running", style: "margin:8px 0" },
         "The ajx that ran it was killed or crashed. No time limit holds for this worker now, its cleanup did not run, and if it is an agent it goes on using the model.") : null,
+      tried ? h("div", { class: "errbox", "data-key": "left-not-stopped", style: "margin:8px 0" }, `The last try did not end it. ${tried}`) : null,
+      dead.filter((r) => !r.abandoned.may_run).map((r) => h("div", { class: "warnbox", "data-key": `dead-${r.id}`, style: "margin:8px 0" }, `${r.abandoned.text}.`)),
       broken ? h("div", { class: "errbox", "data-key": "trial-broken", style: "margin:8px 0" },
         p.state === "running" || p.state === "stopping" ? "The trial file cannot be used now. This run goes on with the settings it started with, and you can stop it here. A new start needs a trial file that works."
           : "The trial file cannot be used, so a run that writes to a folder AJX has not seen before would not show here.",
@@ -3247,7 +3252,7 @@
     else if (td === "unfinished" && stageStatus(r, "teardown") === "running") parts.push(h("span", { class: "muted", text: "Task cleanup is running." }));
     else if (td === "unfinished") parts.push(h("span", { class: "badge bad", text: "task cleanup was interrupted" }));
     else if (stageStatus(r, "teardown") === "done") parts.push(h("span", { class: "badge good", text: "nothing to clean up" }));
-    else parts.push(h("span", { class: "muted", text: "Runs after verification." }));
+    else parts.push(h("span", { class: "muted", text: r.abandoned ? "Did not run: the ajx that ran it is gone." : "Runs after verification." }));
     if (env) parts.push(h("div", { class: "tiny", text: env.confirmed ? "Environment removed." : `Environment: ${env.status}` }));
     if (["failed", "auth_errors", "skipped"].includes(td) || (td === "unfinished" && stageStatus(r, "teardown") !== "running")) parts.push(h("div", { class: "errbox", text: "Resources the task created may still exist." }));
     return parts;

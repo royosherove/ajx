@@ -312,7 +312,7 @@ func stopRun(trial, actor string, launched onLaunch) (M, error) {
 	entries, _ := readEntries(trial, 0)
 	job := activeJob(trial, entries, outputDir(trial, sp))
 	if job == nil {
-		return stopLeft(trial, actor, sp, launched)
+		return stopLeft(trial, actor, sp, entries, launched)
 	}
 	if job["job"] != "run" && job["job"] != "stages" {
 		return nil, Errorf("no run is in progress")
@@ -337,40 +337,32 @@ func stopRun(trial, actor string, launched onLaunch) (M, error) {
 
 // stopLeft ends the workers of attempts whose ajx is gone. The proof that a
 // process is the worker's is the launch record's, as for every stop: nothing
-// else is signalled. `ajx run` does it, for it also runs the cleanup. When the
-// trial file cannot name the attempts any more, only the workers are ended.
-func stopLeft(trial, actor string, sp M, launched onLaunch) (M, error) {
+// else is signalled. `ajx run` does it, for it also runs the cleanup. Of an
+// attempt that the trial file cannot name any more, only the worker is ended.
+func stopLeft(trial, actor string, sp M, entries []M, launched onLaunch) (M, error) {
+	if ready := readiness(trial, ""); ready["status"] == "checking" || pendingStart(entries, ready) != nil {
+		return nil, Conflict("a start is being checked; stop the run when it runs")
+	}
 	out := outputDir(trial, sp)
-	known := sp != nil
-	var ids []string
+	var named, unnamed []string
 	for _, rid := range runDirs(out) {
 		d := filepath.Join(out, "runs", rid)
-		if runner.AbandonedAttempt(d, readMap(filepath.Join(d, "state.json"))).MayRun() {
-			ids = append(ids, rid)
-			known = known && cellForRun(sp, rid) != nil
+		if !runner.AbandonedAttempt(d, readMap(filepath.Join(d, "state.json"))).MayRun() {
+			continue
+		}
+		if cellForRun(sp, rid) != nil {
+			named = append(named, rid)
+		} else {
+			unnamed = append(unnamed, rid)
 		}
 	}
-	names := strings.Join(ids, ", ")
-	if len(ids) == 0 {
+	if len(named)+len(unnamed) == 0 {
 		return nil, Errorf("no run is in progress")
 	}
-	if known {
-		cmd, entry, err := launch(trial, "stages", []string{"run", trial, "--runs", strings.Join(ids, ","), "--stages", stopStages}, actor,
-			M{"run": names, "stages": stopStages})
-		if err != nil {
-			return nil, err
-		}
-		pid := cmd.Process.Pid
-		// It is the stop: another one must not cut its cleanup short.
-		record(trial, actor, "stop_requested", M{"pid": pid, "job_n": entry["n"]})
-		if launched != nil {
-			launched(cmd, entry)
-		}
-		return M{"pid": pid}, nil
-	}
+	answer := M{"stopped": util.List(unnamed)}
 	var wg sync.WaitGroup
-	problems := make([]error, len(ids))
-	for i, rid := range ids {
+	problems := make([]error, len(unnamed))
+	for i, rid := range unnamed {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
@@ -378,13 +370,34 @@ func stopLeft(trial, actor string, sp M, launched onLaunch) (M, error) {
 		}()
 	}
 	wg.Wait()
+	var ended, failed []string
 	for i, err := range problems {
 		if err != nil {
-			return nil, Errorf("%s: %s", ids[i], err.Error())
+			failed = append(failed, unnamed[i]+": "+err.Error())
+		} else {
+			ended = append(ended, unnamed[i])
 		}
 	}
-	record(trial, actor, "left_stopped", M{"run": names})
-	return M{"stopped": util.List(ids)}, nil
+	if len(ended) > 0 {
+		record(trial, actor, "left_stopped", M{"run": strings.Join(ended, ", ")})
+	}
+	if len(named) > 0 {
+		cmd, entry, err := launch(trial, "stages", []string{"run", trial, "--runs", strings.Join(named, ","), "--stages", stopStages}, actor,
+			M{"run": strings.Join(named, ", "), "stages": stopStages})
+		if err != nil {
+			return nil, err
+		}
+		answer["pid"] = cmd.Process.Pid
+		// It is the stop: another one must not cut its cleanup short.
+		record(trial, actor, "stop_requested", M{"pid": cmd.Process.Pid, "job_n": entry["n"]})
+		if launched != nil {
+			launched(cmd, entry)
+		}
+	}
+	if len(failed) > 0 {
+		return nil, Errorf("%s", strings.Join(failed, "; "))
+	}
+	return answer, nil
 }
 
 var runIDRe = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]*-r[0-9]+$`)

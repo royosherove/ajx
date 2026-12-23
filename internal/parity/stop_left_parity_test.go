@@ -55,6 +55,7 @@ func killedCommand(t *testing.T, base string, argv ...string) (worker int) {
 func TestParityStopEndsTheWorkerOfAKilledRun(t *testing.T) {
 	for _, impl := range []string{"py", "go"} {
 		for _, broken := range []bool{false, true} {
+			// broken: only the worker can be ended, and every place says that the cleanup is owed
 			base, trial, run := verdictFolder(t, "true", "test -d .", "slow", 60)
 			worker := killedRun(t, impl, base, trial)
 			for _, reader := range []string{"py", "go"} {
@@ -99,6 +100,9 @@ func TestParityStopEndsTheWorkerOfAKilledRun(t *testing.T) {
 			if syscall.Kill(worker, 0) == nil {
 				syscall.Kill(worker, syscall.SIGKILL)
 				t.Fatalf("%s, broken %v: Stop left the worker running", impl, broken)
+			}
+			if headline, _ := since(t, impl, base, trial); broken && !strings.Contains(headline, "its worker has ended; its cleanup did not run") {
+				t.Errorf("%s: a broken trial file, after Stop: %s", impl, headline)
 			}
 			if got := fmt.Sprint(util.Get(state(), "teardown", "status")); !broken && got != "ok" {
 				t.Errorf("%s: the cleanup after Stop: %s", impl, got)

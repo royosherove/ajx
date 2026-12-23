@@ -107,7 +107,19 @@ func (a *Abandoned) MayRun() bool {
 func (a *Abandoned) Short() string {
 	return map[string]string{"not_started": "its worker never started", util.WorkerRuns: "its worker still runs",
 		util.WorkerChildRuns: "a program its worker started still runs", util.WorkerHasEnded: "its worker has ended",
-		util.WorkerNotCertain: "its worker may still run"}[a.Worker]
+		util.WorkerNotCertain: "its worker may still run"}[a.Worker] + a.command()
+}
+
+// command: a dead ajx leaves more than the worker. What a setup, check, cleanup
+// or reporter command does now is on no record, so it is only named.
+func (a *Abandoned) command() string {
+	switch a.Stage {
+	case "prepare", "verify", "teardown":
+		return "; a command of that stage may still run"
+	case "narrate", "extract":
+		return "; a call of its reporting agent may still run"
+	}
+	return ""
 }
 
 // Repair says how to finish this attempt, with the command. trial and out are
@@ -156,8 +168,5 @@ func (a *Abandoned) Text(runID, repair string) string {
 		util.WorkerNotCertain: "ajx cannot tell whether its worker still runs",
 	}[a.Worker]
 	cleanup := map[string]string{"not_run": "its cleanup did not run", "cut": "its cleanup did not finish", "ran": "its cleanup ran"}[a.Cleanup]
-	if a.Stage == "prepare" || a.Stage == "verify" || a.Stage == "teardown" {
-		worker += "; a command of that stage may still run"
-	}
-	return fmt.Sprintf("%s was abandoned during %s, the ajx that ran it is gone: %s; %s. %s", runID, a.Stage, worker, cleanup, repair)
+	return fmt.Sprintf("%s was abandoned during %s, the ajx that ran it is gone: %s%s; %s. %s", runID, a.Stage, worker, a.command(), cleanup, repair)
 }
