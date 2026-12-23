@@ -900,8 +900,9 @@ such as a background job of a non-interactive shell, does not prevent this. A
 SIGHUP that was ignored at the start stays ignored: `nohup ajx run trial.toml &`
 lives on when its terminal closes.
 After a Ctrl-C at a terminal, ajx ends by SIGINT itself once the cleanup is done:
-the shell still shows 130, and it does not go on with a loop or with what follows
-a `;`. Without a terminal (CI, a service) the exit code is a plain 130.
+the shell still shows 130, and it stops there as after any program that Ctrl-C
+ends, also in a loop over trials. (The bash 3.2 of macOS goes on after a `;`,
+whatever the program was; its loops stop.) Without a terminal (CI, a service) the exit code is a plain 130.
 After SIGHUP, output goes to `/dev/null` so cleanup cannot fail on a closed
 terminal, and a closed pipe on stdout (`ajx run trial.toml | head`) does not end
 the run before cleanup.

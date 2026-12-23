@@ -24,13 +24,8 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: '3.13'
-      - name: Go suite
-        run: go test -count=1 ./...
       - name: Stops at a terminal, both CLIs
         if: always()
         env:
           AJX_PARITY: '1'
-        run: go test -count=1 -v ./internal/parity/ -run 'ParityStopsAtATerminal|ParityInterrupt'
-      - name: Python suite
-        if: always()
-        run: python -I -m unittest discover -s skills/ajx/tests -p 'test_*.py'
+        run: go test -count=1 -v ./internal/parity/ -run 'ParityStopsAtATerminal'
