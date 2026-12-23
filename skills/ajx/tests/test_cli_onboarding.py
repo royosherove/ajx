@@ -282,7 +282,7 @@ class OnboardingTest(unittest.TestCase):
         spec = {
             "reporter": {"harness": "synthetic"},
             "cells": [{"id": "worker", "harness": "synthetic", "config": "clean"}],
-            "task": {}, "preflight": [],
+            "task": {}, "preflight": [], "setup": [],
         }
         checks = {
             "harness_settings": [], "local_runner": True, "tool_shell": "/bin/sh",
