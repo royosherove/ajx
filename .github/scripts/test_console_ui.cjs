@@ -80,7 +80,7 @@ test("shared stage lookup preserves absent and first matching stage behavior", (
 test("shared verification badges retain every label, tone, and count", () => {
   for (const [outcome, label, tone] of [
     ["succeeded", "Verified", "good"], ["partial", "Some checks failed", "warn"],
-    ["failed", "Checks failed", "bad"], ["not_run", "No checks", ""],
+    ["failed", "Checks failed", "bad"], ["not_run", "Could not check", ""],
     ["worker_failed", "Not verified: the worker failed", "warn"],
     ["check_cut", "Not verified: the last check has not finished", "warn"], ["unrecognized", "unrecognized", ""],
   ]) {
@@ -88,6 +88,7 @@ test("shared verification badges retain every label, tone, and count", () => {
     assert.equal(badge.className, "badge " + tone);
     assert.equal(badge.textContent, `${label} (1/2)`);
   }
+  assert.equal(ui.verificationBadge({ outcome: "not_run", passed: 0, total: 0 }).textContent, "No checks (0/0)");
 });
 
 test("classic and live views render the same badge and credential warning", () => {

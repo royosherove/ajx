@@ -2250,7 +2250,8 @@ def run_matrix(spec, only_cells=None, stages=None, keep_workspace=False, log=pri
             log("Recovering original attempts with cleanup and offline rendering only.")
         runs = [] if dry_run else [Run(spec, c, r, log) for c, r in plan]
         for run in runs if "verify" in (stages or ()) else ():  # before anything is done for the others
-            refusal = run._check_again()[1]
+            replay = any(s in NOT_REDOABLE and run.status(s) in TERMINAL for s in stages)  # passes over this attempt
+            refusal = "" if replay else run._check_again()[1]
             if refusal:
                 raise specmod.SpecError(f"{run.run_id}: {refusal}" + (". Nothing was done for the other attempts: name "
                                         "those you mean with --runs" if len(runs) > 1 else ""))
