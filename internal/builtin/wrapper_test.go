@@ -363,6 +363,10 @@ func TestAScriptThatHandsTheTextToAShellIsRefused(t *testing.T) {
 		"#!/bin/sh\nssh h \"echo \\$*\"; exec \"$@\"\n":                                                                      "",
 		"#!/bin/sh\nc=\"$*\"; set -- -N h; ssh \"$@\" & exec $c\n":                                                           "",
 		"#!/bin/sh\ncat x | ssh h \"$@\"\n":                                                                                  "ssh",
+		"#!/bin/bash\nset -euo pipefail\nssh build@h \"$@\"\n":                                                               "ssh",
+		"#!/bin/sh\nset -x\nssh h \"cd /srv && $*\"\n":                                                                       "ssh",
+		"#!/bin/sh\necho \"usage()\"\nssh h \"$@\"\n":                                                                        "ssh",
+		"#!/bin/sh\nset -e -- nice \"$@\"\nssh h true; exec \"$@\"\n":                                                        "",
 		"#!/usr/bin/env python3\nssh \"$@\"\n":                                                                               "",
 		"ssh h \"$@\"\n":                                                                                                     "",
 	} {

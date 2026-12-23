@@ -76,7 +76,7 @@ var (
 	redirection  = regexp.MustCompile(`\d*[<>]+&?\s*[^\s;]*`)
 	opensStep    = regexp.MustCompile(`^\s*(?:\{|if\s|while\s|until\s|!\s)`)
 	// in a script that has a function or sets "$@" itself, "$@" can be something else than the worker's command
-	otherArguments = regexp.MustCompile(`\w\s*\(\s*\)|\bfunction\s|\bset\s+-`)
+	otherArguments = regexp.MustCompile(`(?m)(?:^|[;&|{])\s*[\w-]+\s*\(\s*\)|\bfunction\s|\bset\s+(?:-\w+\s+)*--(?:\s|$)`)
 	continued      = regexp.MustCompile(`\\\n`)
 	notPlain       = regexp.MustCompile(`[^A-Za-z0-9_]`)
 
@@ -778,6 +778,9 @@ func (p *WrapperPrefix) Reach() (env, by string, here bool) {
 				return "", p.program, false
 			}
 			own := commandWords(shellWords(redirection.ReplaceAllString(step, " ")))
+			if allArguments.MatchString(step) && len(own) > 0 && (own[0] == "set" || own[0] == "eval") { // `set -- sudo -u x "$@"; exec "$@"`
+				return "", p.program, false
+			}
 			if allArguments.MatchString(step) && len(own) > 0 && !namesOnly[own[0]] {
 				words, found = append(words, own...), true
 			}

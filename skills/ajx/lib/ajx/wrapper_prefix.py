@@ -71,7 +71,8 @@ _MASKED_VALUE = re.compile("=(?:\"_*\"|'_*')")
 _REDIRECTION = re.compile(r"[0-9]*[<>]+&?[ \t\n\r\f]*[^ \t\n\r\f;]*")
 _OPENS_STEP = re.compile(r"[ \t\n\r\f]*(?:\{|(?:if|while|until|!)[ \t\n\r\f])")
 # in a script that has a function or sets "$@" itself, "$@" can be something else than the worker's command
-_OTHER_ARGUMENTS = re.compile(r"\w[ \t\n\r\f]*\([ \t\n\r\f]*\)|\bfunction[ \t\n\r\f]|\bset[ \t\n\r\f]+-", re.A)
+_OTHER_ARGUMENTS = re.compile(r"(?m)(?:^|[;&|{])[ \t\n\r\f]*[\w-]+[ \t\n\r\f]*\([ \t\n\r\f]*\)|\bfunction[ \t\n\r\f]"
+                              r"|\bset[ \t\n\r\f]+(?:-\w+[ \t\n\r\f]+)*--(?:[ \t\n\r\f]|$)", re.A)
 _OPTION_LIKE = re.compile(r"-|\d|[A-Za-z_]\w*=", re.A)
 _KEEPS_ENV = re.compile("-[A-Za-z]*E|--preserve-env|--scope")
 # sudo's options: `-i`, `-Hiu x`; and those that take the next word as their value
@@ -487,8 +488,8 @@ class Prefix:
             if any(map(_ARRAY_OR_SAVED.search, steps)):
                 return "", self.program, False
             starts = [own for step in steps if _ALL_ARGUMENTS.search(step)
-                      and (own := _command(_words(_REDIRECTION.sub(" ", step)))) and own[0] not in NAMES_ONLY]
-            if not starts:
+                      and (own := _command(_words(_REDIRECTION.sub(" ", step)))) and own[0] not in NAMES_ONLY - {"set", "eval"}]
+            if not starts or any(own[0] in ("set", "eval") for own in starts):   # `set -- sudo -u x "$@"; exec "$@"`
                 return "", self.program, False
             shell = next((i for i in range(self.script - 1, 0, -1) if _is_shell(self.items[i])), 0)
             # behind the script: `sh -c '... "$@"' sh sudo -u x`

@@ -234,6 +234,8 @@
     {"prefix": ["bash", "-c", "if ! \"$@\"; then exit 3; fi", "sh"], "env": "yes", "by": "bash", "here": true, "packed": false},
     {"prefix": ["bash", "-c", "FOO=\"a b\" \"$@\" # not sudo $@", "sh"], "env": "yes", "by": "bash", "here": true, "packed": false},
     {"prefix": ["bash", "-euo", "pipefail", "-c", "exec \"$@\"", "sh"], "env": "yes", "by": "bash", "here": true, "packed": false},
-    {"prefix": ["bash", "-c", "Xvfb :99 & DISPLAY=:99 exec \"$@\"", "sh"], "env": "yes", "by": "bash", "here": true, "packed": false}
+    {"prefix": ["bash", "-c", "Xvfb :99 & DISPLAY=:99 exec \"$@\"", "sh"], "env": "yes", "by": "bash", "here": true, "packed": false},
+    {"prefix": ["bash", "-c", "set -- sudo -u w \"$@\"; exec \"$@\"", "sh"], "env": "", "by": "bash", "here": false, "packed": false},
+    {"prefix": ["bash", "-c", "set -e; exec \"$@\"", "sh"], "env": "yes", "by": "bash", "here": true, "packed": false}
   ]
 }
