@@ -79,7 +79,7 @@
 
   function verificationBadge(verify) {
     const cls = { succeeded: "good", partial: "warn", failed: "bad", worker_failed: "warn" }[verify.outcome] || "";
-    const label = { succeeded: "Verified", partial: "Some checks failed", failed: "Checks failed", not_run: "No checks",
+    const label = { succeeded: "Verified", partial: "Some checks failed", failed: "Checks failed", not_run: verify.total ? "Could not check" : "No checks",
                     worker_failed: "Not verified: the worker failed" }[verify.outcome] || verify.outcome;
     return h("span", { class: "badge " + cls, text: `${label} (${verify.passed}/${verify.total})` });
   }
@@ -2919,9 +2919,9 @@
       }
       let out;
       const err = r.stages.find((x) => x.status === "error"), v = r.verify;
-      const checks = !v || v.outcome === "not_run" ? "" : v.outcome === "succeeded" ? `verified ${v.passed}/${v.total}` : `checks ${v.passed}/${v.total}`;
+      const checks = !v || v.outcome === "not_run" && !v.total ? "" : v.outcome === "not_run" ? "could not check" : v.outcome === "succeeded" ? `verified ${v.passed}/${v.total}` : `checks ${v.passed}/${v.total}`;
       if (r.never_ran) out = { tone: "bad", text: "never ran" };
-      else if (r.complete && !err) out = { tone: v && ["failed", "partial", "worker_failed"].includes(v.outcome) ? "warn" : "ok",
+      else if (r.complete && !err) out = { tone: v && (["failed", "partial", "worker_failed"].includes(v.outcome) || v.outcome === "not_run" && v.total) ? "warn" : "ok",
                                                    text: ["finished", v && v.outcome === "worker_failed" ? "the worker failed" : "", checks].filter(Boolean).join(" · ") };
       else if (r.execute.interrupted) out = { tone: "warn", text: r.complete ? "stopped; report written" : "stopped; resume to write the report" };
       else if (err) out = { tone: "bad", text: `error in ${err.name}` };
@@ -2971,9 +2971,9 @@
       const m = s.plan_model, t = m.task || {}, nc = m.checks.length, inside = m.checks.filter((c) => c.where === "worker").length;
       const preparing = started.filter((r) => cur(r) === "prepare");
       const checking = started.filter((r) => cur(r) === "verify");
-      const verified = started.filter((r) => r.verify && r.verify.outcome !== "not_run");
+      const verified = started.filter((r) => r.verify && (r.verify.outcome !== "not_run" || r.verify.total));
       const passed = verified.filter((r) => r.verify.outcome === "succeeded").length;
-      const dead = verified.filter((r) => r.verify.outcome === "worker_failed").length, failed = verified.length - passed - dead;
+      const dead = verified.filter((r) => r.verify.outcome === "worker_failed").length, open = verified.filter((r) => r.verify.outcome === "not_run").length, failed = verified.length - passed - dead - open;
       const reporting = started.filter((r) => REPORTING.includes(cur(r)));
       const reporter = m.reporter || {}, rep = reporter.cli || (m.workers.find((w) => (harnessOf(s, w.cli) || {}).reporter) || { cli: "claude-code" }).cli;
       const analysisFailed = started.filter((r) => stageStatus(r, "extract") === "error");
@@ -2991,8 +2991,8 @@
           zNode("Success checks", checking.length ? `running for ${ids(checking)}`
             : verified.length ? `${passed} of ${C.plural(verified.length, "attempt")} verified` + (inside ? ` · ${inside} inside its environment` : "")
               : nc ? `${C.plural(nc, "check")} · after the worker stops` + (inside ? ` · ${inside} inside its environment` : "") : "none: results unverified",
-            checking.length ? "checking" : failed ? "failed" : dead ? "worker failed" : verified.length ? "passed" : nc ? "after" : "none",
-            checking.length ? "b" : failed ? "r" : dead ? "a" : verified.length ? "g" : nc ? "m" : "r", checking.length > 0),
+            checking.length ? "checking" : failed ? "failed" : dead ? "worker failed" : open ? "could not check" : verified.length ? "passed" : nc ? "after" : "none",
+            checking.length ? "b" : failed ? "r" : dead || open ? "a" : verified.length ? "g" : nc ? "m" : "r", checking.length > 0),
           zNode("Reporter", reporting.length ? `${DOING[cur(reporting[0])]} · ${ids(reporting)}`
             : `${harnessLabel(s, rep)}${reporter.cli ? "" : " (automatic)"} · ${reporter.model || "agent default"}`,
             reporting.length ? "reporting" : analysisFailed.length ? "failed" : "after", reporting.length ? "b" : analysisFailed.length ? "r" : "m", reporting.length > 0),
@@ -3886,6 +3886,7 @@
         if (v.outcome === "succeeded") return ["good", `verified ${p}/${n}`, n === 1 ? "Verified: the success check passed." : `Verified: all ${n} success checks passed.`];
         if (v.outcome === "partial") return ["warn", `${p}/${n} checks passed`, `Not verified: ${p} of ${n} success checks passed.`];
         if (v.outcome === "failed") return ["bad", `checks failed 0/${n}`, n === 1 ? "Not verified: the success check failed." : `Not verified: none of the ${n} success checks passed.`];
+        if (v.outcome === "not_run" && n) return ["warn", "could not check", n === 1 ? "Not verified: the success check could not be made." : `Not verified: no check failed, but not all ${n} could be made.`];
         if (v.outcome === "not_run") return ["warn", "no checks", "Not verified: the trial has no success checks, so nothing confirmed the result."];
         return ["", String(v.outcome || "unknown"), `Verification: ${v.outcome || "unknown"} (${p}/${n}).`];
       }
@@ -3907,7 +3908,7 @@
         h("div", { class: "rs-ol" }, h("span", { class: "rs-oi", "aria-hidden": "true", text: icon }),
           h("div", {}, h("div", { class: "rs-big", text: sentence }), where ? h("div", { class: "tiny rs-where", text: where }) : null)),
         checks.length ? h("ul", { class: "rs-checks" }, checks.map((c) => h("li", { class: c.passed ? "rs-pass" : "rs-fail" },
-          h("span", { class: "rs-ck", "aria-hidden": "true", text: c.passed ? "✓" : "×" }), h("span", { class: "rs-sr", text: c.passed ? "Passed: " : "Failed: " }),
+          h("span", { class: "rs-ck", "aria-hidden": "true", text: c.passed ? "✓" : c.not_made ? "?" : "×" }), h("span", { class: "rs-sr", text: c.passed ? "Passed: " : c.not_made ? "Not made: " : "Failed: " }),
           h("span", { text: c.name || "check" }),
           !c.passed && c.detail ? h("span", { class: "tiny rs-cd", text: c.detail }) : null,
           v && (v.auth_errors || []).map(String).includes(String(c.name)) ? h("span", { class: "tiny rs-cd rs-cred", text: "hit credential errors" }) : null,

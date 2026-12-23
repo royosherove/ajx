@@ -23,7 +23,7 @@ from contextlib import contextmanager, suppress
 from datetime import datetime, timezone
 from pathlib import Path
 
-from . import known_values, worker_owner
+from . import auth_lines, known_values, worker_owner
 
 SKILL_ROOT = Path(__file__).resolve().parents[2]
 # Only these parts of the skill define its behavior; examples, tests and generated reports do not.
@@ -629,9 +629,11 @@ PIPE_BYTES = 1 << 18  # more than an ended command can have left in its pipe
 
 
 class _Tail:
-    """The end of an output: enough bytes for its last `chars` characters. `watch` is given all of it."""
+    """The end of an output: enough bytes for its last `chars` characters. `watch` and `auth`, an AuthScan, are
+    given all of it."""
 
-    def __init__(self, chars, watch=None):
+    def __init__(self, chars, watch=None, auth=None):
+        self.auth = auth
         self.size, self.watch, self.data = 4 * chars + 4, watch, bytearray()
         self.count, self.busy, self.waited = 0, None, 0.0
 
@@ -640,6 +642,8 @@ class _Tail:
         self.data += chunk
         if len(self.data) > 2 * self.size:
             del self.data[:-self.size]
+        if self.auth:
+            self.auth.feed(chunk)
         if self.watch:
             self.busy = time.monotonic()
             self.watch(chunk)
@@ -1375,7 +1379,8 @@ def run_shell(cmd, cwd, timeout=600, env=None, shell=None, watch=None, left=None
     The answer is the command's own exit code. A background child that keeps the output open holds it
     for at most 5 seconds. What the command left running is not signalled here: a server that `[[setup]]`
     started stays up. With `left` (a list) it is added there as a Leftover, for the caller to stop.
-    `watch` is called with every piece of the standard output; the result holds only its end.
+    `watch` is called with every piece of the standard output; the result holds only its end, and what
+    auth_lines.auth_errors_of reads: credential errors anywhere in the two outputs.
 
     While the shell is not collected its pid, which is the group's id, cannot be reused, so the group
     signal can only reach this command. After that Leftover keeps watch."""
@@ -1391,7 +1396,7 @@ def run_shell(cmd, cwd, timeout=600, env=None, shell=None, watch=None, left=None
 def _run_shell(cmd, cwd, timeout, env, shell, check, watch, left, keep, raw):
     """`check` raises when ajx was told to stop; nothing else interrupts this."""
     started = now()
-    code, timed_out, tails = None, False, (_Tail(keep, watch), _Tail(4000))
+    code, timed_out, tails = None, False, (_Tail(keep, watch, auth_lines.AuthScan()), _Tail(4000, None, auth_lines.AuthScan()))
     left_of = tails[0].clock(math.inf if timeout is None else timeout)
     try:
         proc = subprocess.Popen(cmd, shell=True, executable=shell, cwd=str(cwd), stdout=subprocess.PIPE,
@@ -1458,8 +1463,9 @@ def _run_shell(cmd, cwd, timeout, env, shell, check, watch, left, keep, raw):
         out, err = known_values.hide_tail(out, keep), known_values.hide_tail(err, 4000)
     # Said only when it happened: 5 seconds after the command ended, its standard output was still open.
     late = {"output_held_open": True} if cut_off else {}
-    return {"cmd": cmd, "exit_code": code, "timed_out": timed_out, "stdout": out[-keep:],
-            "stderr": err[-4000:], "started_at": started, "stopped_at": now(), **late}
+    return auth_lines.note({"cmd": cmd, "exit_code": code, "timed_out": timed_out, "stdout": out[-keep:],
+                            "stderr": err[-4000:], "started_at": started, "stopped_at": now(), **late},
+                           *(tail.auth for tail in tails))
 
 
 def _shell_text(data, cut_short):

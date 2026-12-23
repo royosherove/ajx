@@ -26,6 +26,7 @@ import sys
 from pathlib import Path
 
 from . import known_values, owncopy, spec as specmod
+from .auth_lines import ANSI, auth_errors_of
 from .base import AWS_CREDENTIAL_ENV, Auth, excerpt, probe_failure, unchecked_probe
 from .util import child_env, env_name_matches, run_shell
 
@@ -82,7 +83,7 @@ def auth_error_lines(*texts, limit=5):
     """Lines of command output that look like a credential or permission failure (heuristic)."""
     hits = []
     for text in texts:
-        for line in (text or "").splitlines():
+        for line in ANSI.sub("", text or "").splitlines():
             line = line.strip()
             if line and line[:240] not in hits and any(p.search(line) for p in AUTH_ERROR_PATTERNS):
                 hits.append(line[:240])
@@ -375,7 +376,7 @@ def auth_probe_failure(probe):
 def identity_result(cmd, cwd, env, shell=None, timeout=60):
     """Run an identity command as `<shell> -c` (shell None: /bin/sh, like verify and teardown)."""
     res = run_shell(cmd, cwd, timeout=timeout, env=env, shell=shell)
-    errors = auth_error_lines(res["stdout"], res["stderr"])
+    errors = auth_errors_of(res, "stdout", "stderr")
     ok = res["exit_code"] == 0 and not res["timed_out"] and not errors
     text = res["stdout"].strip() if ok else "\n".join(errors) or (res["stderr"] or res["stdout"]).strip()
     return {"cmd": cmd, "shell": f"{shell or '/bin/sh'} -c", "exit_code": res["exit_code"],
@@ -545,7 +546,7 @@ def run_preflight(commands, cwd, env, stop_on_failure=False, executor=None):
         res = executor(cmd) if executor else run_shell(cmd["run"], cwd, timeout=cmd["timeout"], env=env)
         rec = {"name": cmd["name"], **{k: res[k] for k in ("cmd", "exit_code", "timed_out", "started_at",
                                                             "stopped_at", "stdout", "stderr")},
-               "auth_errors": [] if cmd.get("allow_auth_errors") else auth_error_lines(res["stdout"], res["stderr"])}
+               "auth_errors": [] if cmd.get("allow_auth_errors") else auth_errors_of(res, "stdout", "stderr")}
         if "location" in res:
             rec["location"] = res["location"]
         rec["passed"] = res["exit_code"] == 0 and not res["timed_out"] and not rec["auth_errors"]

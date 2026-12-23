@@ -300,6 +300,9 @@ func readRun(d string) (runRow, []string, error) {
 		row.authErrs = errs
 		row.verified += fmt.Sprintf(" (%d check(s) hit credential errors)", len(errs))
 	}
+	if n := len(util.List(verify["checks_not_made"])); n > 0 {
+		row.verified += fmt.Sprintf(" (%d check(s) could not be made)", n)
+	}
 	return row, cleanup, nil
 }
 

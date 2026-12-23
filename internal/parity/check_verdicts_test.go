@@ -58,11 +58,6 @@ harness = "quick"
 		if left := stillRunning(t, pidsIn(pidFile)); len(left) > 0 {
 			t.Errorf("%s: the server of a check outlived the run: %v", which, left)
 		}
-		// The checks alone, after the teardown: nothing else stops the servers then.
-		runCLI(t, which, dir, "run", trial, "--stages", "verify")
-		if pids := pidsIn(pidFile); len(pids) != 2 || len(stillRunning(t, pids)) > 0 {
-			t.Errorf("%s: a server outlived --stages verify: %v", which, pids)
-		}
 		os.WriteFile(trial, []byte(strings.Replace(body, "[[teardown]]", "location = \"environment\"\n[runner]\ntype = \"docker\"\n"+
 			"image = \"i\"\n[[teardown]]", 1)), 0o644)
 		refused := runCLI(t, which, dir, "validate", trial)
@@ -160,7 +155,8 @@ harness = "quick"
 }
 
 // Checks without a teardown: what their server writes while ajx ends it was
-// written by the trial, so the next run is not refused for a changed file.
+// written by the trial, so the next run is not refused for a changed file. (The
+// check could not sign in, so it may be asked again after the teardown.)
 func TestParityCheckServerWritesAsItEnds(t *testing.T) {
 	for _, which := range []string{"py", "go"} {
 		dir := realpath(t.TempDir())
@@ -181,7 +177,7 @@ prompt_file = "task-prompt.md"
 [adapters.quick]
 execute = ["/bin/sh", "-c", "true"]
 [[verify]]
-run = 'rm -f ready; sh `+filepath.Join(dir, "server.sh")+` ready >/dev/null 2>&1 & while [ ! -s ready ]; do sleep 0.05; done'
+run = 'rm -f ready; sh `+filepath.Join(dir, "server.sh")+` ready >/dev/null 2>&1 & while [ ! -s ready ]; do sleep 0.05; done; echo ExpiredToken >&2'
 [[cells]]
 id = "s"
 harness = "quick"

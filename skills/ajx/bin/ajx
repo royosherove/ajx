@@ -878,7 +878,8 @@ def _task_warnings(spec):
 def _trial_warnings(spec, plan):
     """The warnings about the trial as a whole, in the order validate and the dry run print them."""
     return (_task_warnings(spec) + specmod.check_warnings(spec) + specmod.budget_warnings(spec, plan)
-            + specmod.runner_warnings(spec, plan) + specmod.cell_warnings(spec, plan))
+            + specmod.runner_warnings(spec, plan) + specmod.cell_warnings(spec, plan)
+            + specmod.lifetime_warnings(spec, plan))
 
 
 def cmd_validate(args):
@@ -1097,6 +1098,8 @@ def cmd_status(args):
             verified += f": {envcheck.worker_problem(st)}"
         if verify.get("checks_with_auth_errors"):
             verified += f" ({len(verify['checks_with_auth_errors'])} check(s) hit credential errors)"
+        if verify.get("checks_not_made"):
+            verified += f" ({len(verify['checks_not_made'])} check(s) could not be made)"
         print(f"{d.name:20s} " + " ".join(f"{m:>7s}" for m in marks) + f"  {verified}")
         for active in _active_stages(st):
             elapsed = active["elapsed_seconds"]

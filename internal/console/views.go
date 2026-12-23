@@ -534,7 +534,7 @@ func runView(sp M, out, rid string, planned bool, feedLimit int) M {
 				location = util.Get(c, "definition", "location")
 			}
 			checks = append(checks, M{"name": c["name"], "passed": c["passed"], "detail": clip(c["detail"], 200),
-				"location": location})
+				"not_made": util.Truthy(c["not_made"]), "location": location})
 		}
 		verifyView = M{"outcome": envcheck.TaskOutcome(verify["outcome"], st), "passed": verify["passed"], "total": verify["total"],
 			"auth_errors": listOr(verify["checks_with_auth_errors"]), "checks": checks}

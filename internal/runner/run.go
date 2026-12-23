@@ -1001,14 +1001,34 @@ func (r *Run) stageVerify() (err error) {
 	}()
 	ctx := r.Ctx()
 	ctx.LeftRunning = func(left *util.Leftover) { r.checkLeftovers = append(r.checkLeftovers, left) }
+	first, refusal := r.checkAgain()
+	if refusal != "" {
+		return runtimeErr("%s", refusal)
+	}
+	back, err := r.workspaceAtHome()
+	if err != nil {
+		return err
+	}
+	defer back()
 	results := []M{}
 	started := util.Now()
-	for _, check := range util.Maps(r.Spec["verify"]) {
+	for i, check := range util.Maps(r.Spec["verify"]) {
+		settled := len(first) > 0 && !noVerdict(first[i])
+		if settled && !util.Truthy(first[i]["left_running"]) {
+			results = append(results, first[i]) // it judged the world the worker left; that is gone
+			continue
+		}
 		plug, err := plugin.NewCheck(util.S(check["type"]))
 		if err != nil {
 			return err // Python: plugins.get raises outside the check's own error handling
 		}
-		res, err := runCheck(plug, check, ctx)
+		var res M
+		servers := len(r.checkLeftovers)
+		if r.needsReleased(check) {
+			res = M{"passed": false, "not_made": true, "detail": "could not check: the attempt's environment is released"}
+		} else {
+			res, err = runCheck(plug, check, ctx)
+		}
 		if util.Interrupted(err) || r.interrupted() {
 			return util.ErrInterrupted
 		}
@@ -1018,12 +1038,31 @@ func (r *Run) stageVerify() (err error) {
 		if res == nil {
 			res = M{}
 		}
+		if settled { // asked only for the server it starts, which a later check may need
+			results = append(results, first[i])
+			continue
+		}
+		if len(r.checkLeftovers) > servers {
+			res["left_running"] = true
+		}
+		if why := r.couldNotCheck(check, res, ctx); why != "" && !util.Truthy(res["not_made"]) {
+			res["passed"], res["not_made"], res["detail"] = false, true, "could not check: "+why
+		}
 		// A check that could not authenticate says nothing about the agent's work, pass or fail
 		// (`! aws ... | grep -q i-` passes when aws has no credentials). stderr only: stdout is
 		// often the product's own output (a 401 page, CloudTrail records, lint codes).
 		var errs []string
 		if !util.Truthy(check["allow_auth_errors"]) {
-			errs = envcheck.AuthErrorLines(util.S(res["stderr"]))
+			errs = util.CheckAuthErrorsOf(res, util.S(check["run"]))
+		}
+		if changed, cleaned := r.worldChanged(); changed && len(errs) == 0 && answersForNothing(check, res, cleaned) {
+			said := "failed"
+			if util.Truthy(res["passed"]) {
+				said = "passed"
+			}
+			res["passed"], res["not_made"] = false, true
+			res["detail"] = "could not check: before it was asked, ajx had ended or cleaned up what the worker left, " +
+				"so it means nothing that it " + said + " (" + util.Str(res["detail"]) + ")"
 		}
 		definition := M{}
 		for k, v := range check {
@@ -1035,13 +1074,14 @@ func (r *Run) stageVerify() (err error) {
 		for k, v := range res {
 			rec[k] = util.HideAll(v)
 		}
+		delete(rec, util.AuthSeen)
 		if len(errs) > 0 {
 			rec["auth_errors"] = anyList(errs)
 		}
 		results = append(results, rec)
 	}
 	passed := 0
-	withAuthErrors := []any{}
+	withAuthErrors, notMade := []any{}, []any{}
 	for _, rec := range results {
 		if util.Truthy(rec["passed"]) {
 			passed++
@@ -1049,12 +1089,15 @@ func (r *Run) stageVerify() (err error) {
 		if util.Truthy(rec["auth_errors"]) {
 			withAuthErrors = append(withAuthErrors, rec["name"])
 		}
+		if util.Truthy(rec["not_made"]) {
+			notMade = append(notMade, rec["name"])
+		}
 	}
 	total := len(results)
 	outcome := "failed"
 	switch {
-	case total == 0:
-		outcome = "not_run"
+	case total == 0 || len(notMade) > 0 && passed+len(notMade) == total:
+		outcome = "not_run" // no check failed, and not every one could be made
 	case passed == total:
 		outcome = "succeeded"
 	case passed > 0:
@@ -1065,8 +1108,8 @@ func (r *Run) stageVerify() (err error) {
 		"outcome":                 envcheck.TaskOutcome(outcome, r.State),
 		"worker_problem":          util.Or(envcheck.WorkerProblem(r.State), nil),
 		"note":                    "ajx reporter verification, run after the task agent stopped; not part of the task",
-		"checks_with_auth_errors": withAuthErrors,
-		"checks":                  mapsList(results)})
+		"checks_with_auth_errors": withAuthErrors, "checks_not_made": notMade,
+		"checks": mapsList(results)})
 }
 
 // runCheck runs a check plugin, turning a panic into a crash record (Python
@@ -1098,7 +1141,7 @@ func (r *Run) teardownSettled() bool {
 	inside := len(commands) == 0
 	for i, cmd := range commands {
 		if spec.AsToday(r.Spec, ran[i]["cmd"]) != cmd["run"] || ran[i]["location"] != cmd["location"] || !util.Truthy(cmd["allow_auth_errors"]) &&
-			len(envcheck.AuthErrorLines(util.S(ran[i]["stdout"]), util.S(ran[i]["stderr"]))) > 0 {
+			(util.Truthy(ran[i]["allowed_auth_errors"]) || len(util.AuthErrorsOf(ran[i], "stdout", "stderr")) > 0) {
 			return false
 		}
 		inside = inside || util.S(cmd["location"]) == "environment"
@@ -1177,11 +1220,14 @@ func (r *Run) stageTeardown() error {
 				unrun = util.S(res["error"])
 			}
 			rec := pick(res, "cmd", "exit_code", "timed_out", "started_at", "stopped_at", "stdout", "stderr", "location")
+			errs := anyList(util.AuthErrorsOf(res, "stdout", "stderr"))
 			if util.Truthy(cmd["allow_auth_errors"]) {
-				rec["auth_errors"] = []any{}
-			} else {
-				rec["auth_errors"] = anyList(envcheck.AuthErrorLines(util.S(res["stdout"]), util.S(res["stderr"])))
+				if len(errs) > 0 {
+					rec["allowed_auth_errors"] = errs // without the permission this cleanup is not settled
+				}
+				errs = []any{}
 			}
+			rec["auth_errors"] = errs
 			results = append(results, rec)
 			// each finished command is on record before the next starts
 			if err := r.writeJSON("teardown.json", mapsList(results)); err != nil {
@@ -1954,6 +2000,7 @@ func prune(src string, keep map[string]bool) (kept bool, err error) {
 // package caches; repoints evidence paths.
 func (r *Run) stageArchive() error {
 	r.stopCheckLeftovers() // a stop can come before the teardown began
+	r.dropWorkspaceLink()  // left by an ajx that was killed while it asked checks again
 	if err := r.ensureWorkerStopped(); err != nil {
 		return err
 	}

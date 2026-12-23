@@ -44,6 +44,7 @@ var known struct {
 	long   *strings.Replacer // made when first needed, as are the two below
 	forms  []string
 	short  []string
+	lines  []string // of the values that have more than one
 }
 
 // NamesASecret reports whether a variable's name says that it holds one.
@@ -221,6 +222,17 @@ func knownSecrets() (*strings.Replacer, []string, []string) {
 				long[f] = true
 			}
 		}
+		lines := map[string]bool{}
+		for v := range known.values {
+			if parts := SplitLines(v); len(parts) > 1 {
+				for _, part := range parts {
+					if part = strings.TrimSpace(part); RuneLen(part) >= 4 {
+						lines[part] = true
+					}
+				}
+			}
+		}
+		known.lines = longestFirst(lines)
 		known.forms = longestFirst(long)
 		pairs := make([]string, 0, 2*len(long))
 		for _, f := range known.forms {
@@ -299,6 +311,43 @@ func HideTail(text string, keep int) string {
 		}
 	}
 	return Hide(text)
+}
+
+// HideCut is Hide for a text that can end inside a value: the part of the value
+// that is there goes too.
+func HideCut(text string) string {
+	_, _, forms := knownSecrets()
+	body := strings.TrimRight(text, "\ufffd") // a character that was cut
+	first := len(body)
+	for _, form := range forms {
+		for at := max(0, len(body)-len(form)); at < first; at++ {
+			next := strings.Index(body[at:], form[:4])
+			if next < 0 {
+				break
+			}
+			if at += next; strings.HasPrefix(form, body[at:]) {
+				first = min(first, at)
+			}
+		}
+	}
+	if first < len(body) {
+		text = body[:first] + Redacted
+	}
+	return Hide(text)
+}
+
+// HideLine is Hide for one line of an output, or a piece of a long one: it can
+// begin and end inside a value, or be one line of a value that has several.
+func HideLine(line string) string {
+	line = HideCut(line)
+	line = HideTail(line, RuneLen(line))
+	known.Lock()
+	lines := known.lines
+	known.Unlock()
+	for _, part := range lines {
+		line = strings.ReplaceAll(line, part, Redacted)
+	}
+	return line
 }
 
 // HideAll is Hide for every text in a JSON-like value.

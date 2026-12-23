@@ -261,8 +261,9 @@ def write_run_json(spec, cell, rep, run_dir, state, harness, auth, runner):
         "task_started_at": ex.get("started_at"), "task_stopped_at": ex.get("stopped_at"),
         "task_stop_reason": ex.get("stop_reason"), "task_outcome_declared": None,
         "task_outcome_verified": envcheck.task_outcome(verify.get("outcome"), state),
-        "verification_scope": f"{problem + '; ' if problem else ''}{verify.get('passed', 0)}/{verify.get('total', 0)} ajx checks passed; "
-                              + "; ".join(c["name"] for c in verify.get("checks", [])) if verify.get("checks") else "no checks defined",
+        "verification_scope": f"{problem + '; ' if problem else ''}{verify.get('passed', 0)}/{verify.get('total', 0)} ajx checks passed"
+                              + (f", {len(verify['checks_not_made'])} could not be made" if verify.get("checks_not_made") else "")
+                              + "; " + "; ".join(c["name"] for c in verify.get("checks", [])) if verify.get("checks") else "no checks defined",
         "journey_provenance": state.get("journey_provenance"),
         "narration_failure": state.get("narration_failure"),
         "reporter": {k: spec["reporter"].get(k) for k in ("harness", "model", "effort")},

@@ -259,6 +259,14 @@ func inspectMatrix(sp M, o MatrixOpts) (*matrixInspection, error) {
 		if len(blocked) > 0 {
 			return nil, &StageRefusalError{RunID: run.RunID, Stages: blocked}
 		}
+		if util.Contains(o.Stages, "verify") {
+			if _, refusal := run.checkAgain(); refusal != "" {
+				if len(plan) > 1 {
+					refusal += ". Nothing was done for the other attempts: name those you mean with --runs"
+				}
+				return nil, &StageRefusalError{RunID: run.RunID, Stages: []string{"verify"}, Reason: refusal}
+			}
+		}
 	}
 	return &matrixInspection{trial: trial, meta: meta, profiles: profiles,
 		out: out, plan: plan, parallel: parallel, recovery: recovery, inputs: inputs}, nil

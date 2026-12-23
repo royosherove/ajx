@@ -541,6 +541,10 @@ Each cell is judged separately, so a good average cannot hide a failing cell:
   checks, doctor reported a problem, or the run stopped early.
 - **passed**: every cell reaches the target and nothing above applies.
 
+A check that could not be made (`not_made` in `verification.checks[]`: its container
+had ended, for example) is not a failed one: when no other check failed, the attempt has
+no outcome and the evaluation is `inconclusive`.
+
 An empty asks list, a zero exit code from the worker or a finished report never
 counts as success.
 
@@ -884,6 +888,38 @@ call. So `--runs ONE --stages extract,measure,render`
 makes at most two model calls. The synthesis reads the other attempts' asks and
 does not change their files. The console's per-attempt buttons run exactly this
 command, and the confirm box states these calls.
+
+### Asking the checks again
+
+`--stages verify` judges the world as it is now, and the cleanup takes the worker's
+world away: servers end, `[[teardown]]` removes what was made, an environment is
+released. So after the cleanup began a verdict stays, and the request is refused with
+exit code 2 before anything runs. The exceptions are checks that gave no verdict:
+
+| What happened | `ajx run <trial> --runs <attempt> --stages verify,render` |
+|---|---|
+| no cleanup yet (`--stages prepare,execute,verify`) | asks every check again |
+| a check could not sign in (`AUTH`), there is no `[[teardown]]` | after you signed in: asks only the checks without a verdict |
+| a check could not sign in, and each `[[teardown]]` command could not either | the same; add `teardown`: `--stages verify,teardown,render` asks first and cleans up then |
+| Ctrl-C in a check, and there is no `[[teardown]]` | asks every check (a plain `ajx run` before it finishes the report) |
+| a `[[teardown]]` command ran | refused: what the check looks at may be gone |
+| the environment was released | a check with `location = "environment"` cannot be made any more; the others are asked by the rules above |
+| every check gave a verdict | refused |
+
+Where it is refused, a new verdict needs a new attempt: raise `repetitions`, or use a
+new output directory. While the checks run, the workspace has its old path again (a
+link to the saved folder), so programs that hold it, as those of a Python venv do, still
+start. The checks run in the saved folder.
+
+An answer that the cleanup may have caused is not taken as a verdict: when ajx has ended
+something that the worker left running, removed its container, or started a
+`[[teardown]]` command, a check that fails then counts as one that could not be made, and
+so does one that wants something gone (a `!` before a command, `test -z`, or another
+`expect_exit` than 0). A `file_exists` check counts as long as no `[[teardown]]` command was
+started: the saved files are as the worker left them.
+
+If a sign-in may expire during a long task, run `--stages prepare,execute,verify`
+first, look, and then the rest with a plain `ajx run`.
 
 ## The synthesis and its model call
 

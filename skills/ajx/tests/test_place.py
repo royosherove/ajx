@@ -81,20 +81,21 @@ class PlaceTest(unittest.TestCase):
 
     def test_checks_run_in_this_folder_after_a_copy_or_a_rename(self):
         self.trial()
-        self.go(self.first, STAGES)
+        self.go(self.first, [s for s in STAGES if s != "verify"])  # a verdict is not asked for again after the cleanup
         renamed = self.tmp / "renamed"
         shutil.copytree(self.first, self.second)
         self.first.rename(renamed)
         shutil.copytree(self.second, self.first)   # a folder of the old name: nobody may look there
         (self.first / RUN / "workspace" / "top.txt").write_text("wrong\n")
         for folder in (self.second, renamed):
-            (self.tmp / "checked").unlink()
+            (self.tmp / "checked").unlink(missing_ok=True)
             self.go(folder, ["verify", "render"])
             self.assertEqual(self.outcome(folder), "succeeded")
             self.assertEqual((self.tmp / "checked").read_text().strip(), str(folder / RUN / "workspace"))
         self.refused(self.second, "belong to that folder", ["teardown"])
         self.go(renamed, ["teardown"])
         shutil.rmtree(self.second / RUN / "workspace")   # a clone whose ignore rules left it out
+        (self.second / RUN / "verify.json").unlink()
         self.refused(self.second, "are not in this folder", ["verify"])
 
     def test_a_renamed_trial_finishes_its_own_attempt(self):

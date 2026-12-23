@@ -30,7 +30,7 @@ LONG = 8      # hidden wherever it stands; a shorter value only as a word of its
 _BEFORE, _AFTER = " \t\r\n\"'`=:,;([{<>&@", " \t\r\n\"'`,;)]}<>&@\\"
 _lock = threading.Lock()
 _values = set()
-_ready = None   # (pattern of the long values' forms, the short values, these forms), made when first needed
+_ready = None   # what _compiled answers, made when first needed
 # Everyday words that a variable can hold: hiding them blanks ordinary output and protects nothing.
 _WORDS = ("true", "false", "null", "none", "localhost", "default", "production", "staging", "development")
 
@@ -97,13 +97,16 @@ def forms(value):
 
 
 def _compiled():
+    """(pattern of the long values' forms, the short values, these forms, the lines of values that have several)"""
     global _ready
     with _lock:
         if _ready is None:
             found = {f for v in _values if len(v) >= LONG for f in forms(v)}
             order = lambda items: sorted(items, key=lambda v: (-len(v), v))  # noqa: E731  (the longest first)
             _ready = (re.compile("|".join(map(re.escape, order(found)))) if found else None,
-                      order(v for v in _values if len(v) < LONG), found)
+                      order(v for v in _values if len(v) < LONG), found,
+                      order({part.strip() for v in _values if len(v.splitlines()) > 1 for part in v.splitlines()
+                             if len(part.strip()) >= 4}))
         return _ready
 
 
@@ -115,7 +118,7 @@ def hide(text):
     inside longer words matter."""
     if not isinstance(text, str) or not text:
         return text
-    pattern, short, _ = _compiled()
+    pattern, short = _compiled()[:2]
     if pattern:
         text = pattern.sub(REDACTED, text)
     for value in short:
@@ -147,6 +150,29 @@ def hide_tail(text, keep):
         if most:
             text = REDACTED + text[start + most:]
     return hide(text)
+
+
+def hide_cut(text):
+    """`hide` for a text that can end inside a value: the part of the value that is there goes too."""
+    body = text.rstrip("\ufffd")   # a character that was cut
+    first = len(body)
+    for form in _compiled()[2]:
+        at = body.find(form[:4], max(0, len(body) - len(form)))
+        while 0 <= at < first:
+            if form.startswith(body[at:]):
+                first = at
+            at = body.find(form[:4], at + 1)
+    return hide(body[:first] + REDACTED if first < len(body) else text)
+
+
+def hide_line(line):
+    """`hide` for one line of an output, or a piece of a long one: it can begin and end inside a value, or be one
+    line of a value that has several."""
+    line = hide_cut(line)
+    line = hide_tail(line, len(line)) if line else line
+    for part in _compiled()[3]:
+        line = line.replace(part, REDACTED)
+    return line
 
 
 def hide_all(value):

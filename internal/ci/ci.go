@@ -648,7 +648,7 @@ func (r RunRecord) doc() util.M {
 	checks := []any{}
 	for _, c := range util.Maps(r.Verify["checks"]) {
 		checks = append(checks, util.M{"name": c["name"], "type": c["type"], "passed": util.Truthy(c["passed"]),
-			"detail": c["detail"]})
+			"not_made": util.Truthy(c["not_made"]), "detail": c["detail"]})
 	}
 	errs := []any{}
 	for _, e := range r.StageErrors {
@@ -678,12 +678,30 @@ func fileExists(p string) bool {
 }
 
 var unknownReason = map[string][2]string{
-	"missing":       {"run_missing", "no attempt was recorded for this planned run"},
-	"error":         {"stage_error", "the attempt stopped with a stage error before verification produced an outcome"},
-	"interrupted":   {"interrupted", "the attempt was interrupted before verification produced an outcome"},
-	"untrusted":     {"verification_untrusted", "the checks printed credential or permission errors; their outcome is not trustworthy"},
+	"missing":     {"run_missing", "no attempt was recorded for this planned run"},
+	"error":       {"stage_error", "the attempt stopped with a stage error before verification produced an outcome"},
+	"interrupted": {"interrupted", "the attempt was interrupted before verification produced an outcome"},
+	"untrusted": {"verification_untrusted", "the checks printed credential or permission errors; their outcome is not trustworthy " +
+		"(a check that prints such words on purpose: set allow_auth_errors = true on it)"},
 	"not_run":       {"verification_missing", "no verification checks ran for this attempt"},
 	"worker_failed": {"worker_failed", envcheck.ChecksProveNothing},
+}
+
+// notMade names the checks that could not be made, and why the first was not; "" when all were.
+func notMade(checks any) string {
+	var names []string
+	why := ""
+	for _, c := range util.Maps(checks) {
+		if util.Truthy(c["not_made"]) {
+			names = append(names, util.Str(c["name"]))
+			why = util.OrStr(why, util.Str(c["detail"]))
+		}
+	}
+	if names == nil {
+		return ""
+	}
+	return fmt.Sprintf("%d check(s) could not be made, so this attempt has no verdict (%s): %s", len(names),
+		util.OneLine(strings.Join(names, "; "), 200), util.OneLine(why, 300))
 }
 
 func (s *Session) evaluate() (string, int, []util.M) {
@@ -721,6 +739,9 @@ func (s *Session) evaluate() (string, int, []util.M) {
 			msg := why[1]
 			if r.Outcome == "worker_failed" {
 				msg = r.WorkerProblem + "; " + msg
+			}
+			if cut := notMade(r.Verify["checks"]); r.Outcome == "not_run" && cut != "" {
+				msg = cut
 			}
 			if len(r.StageErrors) > 0 {
 				first := r.StageErrors[0]
