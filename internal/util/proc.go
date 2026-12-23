@@ -18,6 +18,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 )
@@ -159,6 +160,7 @@ func RunStreaming(ctx context.Context, argv []string, cwd, outPath, errPath stri
 	pw.Close()
 	pid := cmd.Process.Pid
 
+	record := &recording{file: out}
 	readerDone := make(chan struct{})
 	go func() {
 		defer close(readerDone)
@@ -166,7 +168,7 @@ func RunStreaming(ctx context.Context, argv []string, cwd, outPath, errPath stri
 		for {
 			line, err := r.ReadString('\n')
 			if len(line) > 0 {
-				_, _ = out.WriteString(Compact(M{"at": Now(), "line": trimNewline(line)}) + "\n")
+				_, _ = io.WriteString(record, Compact(M{"at": Now(), "line": trimNewline(line)})+"\n")
 			}
 			if err != nil {
 				return
@@ -253,6 +255,9 @@ func RunStreaming(ctx context.Context, argv []string, cwd, outPath, errPath stri
 	timedMu.Unlock()
 	res := M{"exit_code": int64(ExitCode(cmd.ProcessState)), "timed_out": to, "pid": int64(pid),
 		"started_at": started, "stopped_at": Now()}
+	if lost := outputLost(record, nil); lost != nil {
+		res["output_lost"] = lost
+	}
 	if interrupted {
 		return res, ErrInterrupted
 	}
@@ -714,6 +719,9 @@ type processReply struct {
 	Left  []int  `json:"left,omitempty"` // what the last stop could not end
 	Error string `json:"error,omitempty"`
 	N     string `json:"n,omitempty"` // the request it answers, on a workerLine
+	// Ended: the worker itself has ended. The Python CLI's owner gives its result.
+	Ended  bool            `json:"ended,omitempty"`
+	Result json.RawMessage `json:"result,omitempty"`
 }
 
 type processIdentityError struct{ message string }
@@ -752,12 +760,17 @@ func writeProcessJSON(path string, value any) error {
 	if err != nil {
 		return err
 	}
+	return withRoom(path, func() error { return writeSynced(path, append(data, '\n')) })
+}
+
+// writeSynced writes a whole file or none, on disk before it counts.
+func writeSynced(path string, data []byte) error {
 	f, err := os.CreateTemp(filepath.Dir(path), ".process-*")
 	if err != nil {
 		return err
 	}
 	defer os.Remove(f.Name())
-	if _, err = f.Write(append(data, '\n')); err == nil {
+	if _, err = f.Write(data); err == nil {
 		err = f.Sync()
 	}
 	closeErr := f.Close()
@@ -973,6 +986,40 @@ func processSend(rec ProcessRecord, message map[string]string, deadline time.Tim
 	return reply, nil
 }
 
+// What RecordedWorker answers.
+const (
+	WorkerRuns       = "runs"
+	WorkerChildRuns  = "child_runs" // the worker itself ended, a process it started has not
+	WorkerHasEnded   = "ended"
+	WorkerNotCertain = "unknown"
+)
+
+// RecordedWorker says whether the worker of a launch record still runs,. It only
+// looks: it signals nothing and writes nothing.
+// A process that merely has the recorded pid is "unknown", never "runs".
+func RecordedWorker(path string) string {
+	var rec ProcessRecord
+	if readProcessJSON(path, &rec) != nil || rec.Version != 1 || rec.PID < 0 || rec.PID == 1 || len(rec.Token) != 64 || filepath.Base(rec.Socket) != "control.sock" {
+		return WorkerNotCertain
+	}
+	if rec.Stopped || rec.lastWord() {
+		return WorkerHasEnded
+	}
+	if reply, err := processCall(rec, "status"); err == nil {
+		_, err := os.Stat(filepath.Join(filepath.Dir(rec.Socket), "result.json")) // of an older ajx
+		if reply.Ended || len(reply.Result) > 0 || err == nil {
+			return WorkerChildRuns
+		}
+		return WorkerRuns
+	}
+	if host, err := os.Hostname(); err == nil && rec.Host == host && rec.PID > 1 {
+		if active, err := rec.active(); err == nil && !active {
+			return WorkerHasEnded
+		}
+	}
+	return WorkerNotCertain
+}
+
 // StopRecordedProcess asks the recorded owner to end the worker and every
 // process it started, and waits until no live group member remains.
 // RecordedFamilyEnded then says whether that is proven. Missing identity or a lost owner with live
@@ -996,7 +1043,7 @@ func stopRecordedProcess(path string, ask time.Duration) error {
 	if lineTo(rec) == nil && rec.lastWord() {
 		rec.Stopped = true
 		if err := writeLaunch(path, rec); err != nil {
-			return err
+			return unlessFull(err)
 		}
 		removeProcessControl(rec)
 		return nil
@@ -1052,7 +1099,7 @@ func stopRecordedProcess(path string, ask time.Duration) error {
 				rec.Stopped, rec.Descendants = true, "unproven"
 				told := rec.lastWord()
 				if err := writeLaunch(path, rec); err != nil {
-					return err
+					return unlessFull(err)
 				}
 				if line := lineTo(rec); line != nil {
 					workerLines.Delete(rec.Socket)
@@ -1090,6 +1137,15 @@ func stopRecordedProcess(path string, ask time.Duration) error {
 		}
 		time.Sleep(25 * time.Millisecond)
 	}
+}
+
+// unlessFull: the worker has ended, and a full disk that takes no note of it does
+// not change that. Its owner's folder stays, so the next look finds the same.
+func unlessFull(err error) error {
+	if DiskFull(err) {
+		return nil
+	}
+	return err
 }
 
 func wayOut(path, when string) string {
@@ -1201,6 +1257,7 @@ func serveRecordedProcess(socket, token string, argv []string, follow bool) {
 	// starts and the idle owner cannot remain forever.
 	idle := time.AfterFunc(10*time.Second, func() { os.Exit(1) })
 	started := false
+	var workerEnded atomic.Bool
 	var turn sync.Mutex // requests come through the line and through the socket
 	answer := func(req map[string]string, c net.Conn) {
 		turn.Lock()
@@ -1212,7 +1269,7 @@ func serveRecordedProcess(socket, token string, argv []string, follow bool) {
 		} else {
 			switch req["action"] {
 			case "status":
-				reply.Left = kin.left
+				reply.Left, reply.Ended = kin.left, workerEnded.Load()
 			case "stop":
 				stopNow = true
 			case "start":
@@ -1222,6 +1279,7 @@ func serveRecordedProcess(socket, token string, argv []string, follow bool) {
 					child.Stdin, child.Stdout, child.Stderr = os.Stdin, os.Stdout, os.Stderr
 					began := Now()
 					ended := func(result processResult) {
+						workerEnded.Store(true)
 						result.StartedAt, result.StoppedAt = began, Now()
 						send(line, lineMessage{Result: &result})
 						for line == nil && writeProcessJSON(filepath.Join(control, "result.json"), result) != nil {
@@ -1472,11 +1530,12 @@ func runRecordedStreaming(ctx context.Context, path string, argv []string, cwd, 
 		return result, err
 	}
 	// Read from the start: a worker can run and write although the answer to its start is late.
-	stdout, err := newCapture(pr, out, true)
+	outRecord, errRecord := &recording{file: out, room: filepath.Dir(path)}, &recording{file: errFile, room: filepath.Dir(path)}
+	stdout, err := newCapture(pr, outRecord, true)
 	if err != nil {
 		return result, err
 	}
-	stderr, err := newCapture(errRead, errFile, false)
+	stderr, err := newCapture(errRead, errRecord, false)
 	if err != nil {
 		return result, err
 	}
@@ -1558,10 +1617,14 @@ func runRecordedStreaming(ctx context.Context, path string, argv []string, cwd, 
 	}
 	stdout.finish()
 	stderr.finish()
+	hole := outputLost(outRecord, errRecord)
 	if lost != nil {
 		return result, lost
 	}
 	result = M{"pid": int64(rec.PID), "worker_pid": int64(proc.PID), "exit_code": int64(proc.ExitCode), "timed_out": timedOut, "started_at": proc.StartedAt, "stopped_at": proc.StoppedAt, "process_record": path}
+	if hole != nil {
+		result["output_lost"] = hole
+	}
 	if interrupted || timedOut {
 		result["exit_code"] = int64(-int(syscall.SIGKILL))
 		result["started_at"] = startedAt

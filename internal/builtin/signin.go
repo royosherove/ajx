@@ -349,11 +349,14 @@ func googleSignIn(q SignInQuery) SignIn {
 		return given(v)
 	}
 	if file := env["GOOGLE_APPLICATION_CREDENTIALS"]; file != "" {
+		if q.Run == nil { // the name gets there; whether the file does, only that place can say
+			return SignIn{State: SignInOpen}
+		}
 		at := file
 		if !filepath.IsAbs(at) {
 			at = filepath.Join(q.Dir, at) // the agent looks from its own folder
 		}
-		if _, err := os.Stat(at); q.Run != nil && os.IsNotExist(err) {
+		if _, err := os.Stat(at); os.IsNotExist(err) {
 			return SignIn{SignInOut, "GOOGLE_APPLICATION_CREDENTIALS names a file that is not there: " + file}
 		}
 		return given("GOOGLE_APPLICATION_CREDENTIALS")

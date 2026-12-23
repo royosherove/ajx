@@ -47,6 +47,8 @@ it on purpose with `ajx doctor ... || [ $? -eq 4 ]`. `ajx ci` goes on by itself 
 records the warning `doctor_unchecked`. A sign-in that was asked and failed stops both
 (`NOT READY`), unless a `[[setup]]` or `[[preflight]]` that makes that sign-in names it
 in `signs_in` ([the rule](environments.md#what-doctor-checks)).
+A check that throws away the error output of a command
+that signs in gets the warning `check_errors_hidden`.
 
 For [environment profiles](environments.md#what-doctor-checks), `doctor` checks
 prerequisites and what can be asked on this machine; `prepare` checks the actual

@@ -37,6 +37,7 @@ An older artifact may lack fields introduced by a later AJX version.
 | `run.json` | `task_outcome_declared` | The worker's own result statement, not independent verification. Of a text over 6,000 characters or 200 lines: its beginning and its end, with a line between them that says how much is left out |
 | `run.json` | `final_message` | Present when `task_outcome_declared` is not all the worker said: `characters` in the whole text, `file` that holds it (`final-message.txt`), and `earlier_lines` that a worker with plain-text output printed before it (they are in `execute.raw.jsonl`) |
 | `run.json` | `task_outcome_verified`, `verification_scope` | Outcome and scope of the configured checks |
+| `run.json` | `checks_with_auth_errors` | When present, checks that hit credential errors: they measured AJX's access, so the outcome beside them proves nothing |
 | `run.json` | `review_status` | Reporting completeness; `ready` does not mean the task succeeded |
 | `run.json` | `journey_provenance` | Whether the journey was self-narrated or reconstructed |
 | `run.json` | `narration_failure` | When present, the fallback's `category`, `message`, and any recorded `stop_reason` |
@@ -319,6 +320,10 @@ AJX's captured process streams, such as `execute.raw.jsonl` and
 as a string. It can contain a harness JSON event or ordinary text. Parsing the
 outer record does not parse the inner line. These files differ from
 `events.jsonl`, which already contains normalized AJX events.
+
+The recording can have a hole when the disk was full: `execute.output_lost` in
+`state.json` then holds how many lines were lost and why, and counts made from
+the recording can be too low.
 
 To inspect original lines without assuming they are JSON:
 

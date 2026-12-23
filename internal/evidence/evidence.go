@@ -679,34 +679,7 @@ func BuildDigest(sp, cell, state, tel, verify, environment M, o DigestOpts) stri
 	f := fence(final)
 	lines = append(lines, "", "## Final message at the stopping point ("+what+")", "", f+"text", final, f, "")
 	if includeVerification {
-		lines = append(lines, "## Reporter verification (run by ajx AFTER the task agent stopped; not done by the task agent)", "")
-		if checks := util.Maps(verify["checks"]); len(checks) > 0 {
-			lines = append(lines, fmt.Sprintf("Result: %s/%s checks passed -> %s", number(verify["passed"]),
-				number(verify["total"]), spec.PyStr(envcheck.TaskOutcome(verify["outcome"], state))))
-			if problem := envcheck.WorkerProblem(state); problem != "" {
-				lines = append(lines, "Note: "+problem+"; a check that passes does not show that the worker did the task.")
-			}
-			lines = append(lines, "")
-			for _, c := range checks {
-				mark := "FAIL"
-				if util.Truthy(c["passed"]) {
-					mark = "PASS"
-				} else if util.Truthy(c["not_made"]) {
-					mark = "NOT MADE (no result, not a failure)"
-				}
-				line := fmt.Sprintf("- %s: %s (%s; %s)", mark, spec.PyStr(c["name"]), spec.PyStr(c["type"]), spec.PyStr(c["detail"]))
-				if util.Truthy(c["scope"]) {
-					line += " scope: " + spec.PyStr(c["scope"])
-				}
-				if util.Truthy(c["auth_errors"]) {
-					line += " [this check's own output shows credential errors: the result reflects ajx's " +
-						"verification credentials, not the agent's work]"
-				}
-				lines = append(lines, line)
-			}
-		} else {
-			lines = append(lines, "No verification checks were defined.")
-		}
+		lines = append(lines, verificationSection(verify, state)...)
 	}
 	if flags := util.Maps(tel["isolation_flags"]); includeVerification && len(flags) > 0 {
 		lines = append(lines, "", "## Isolation flags", "")
@@ -733,6 +706,60 @@ func BuildDigest(sp, cell, state, tel, verify, environment M, o DigestOpts) stri
 		lines = append(lines, "- "+spec.PyStr(l))
 	}
 	return strings.Join(lines, "\n") + "\n"
+}
+
+const verificationHeading = "## Reporter verification (run by ajx AFTER the task agent stopped; not done by the task agent)"
+
+func verificationSection(verify, state M) []string {
+	var lines []string
+	lines = append(lines, verificationHeading, "")
+	if why := envcheck.NoVerdict(state); why != "" { // verify.json, if any, is the answer of an earlier check
+		return append(lines, "No verdict: "+why)
+	}
+	if checks := util.Maps(verify["checks"]); len(checks) > 0 {
+		lines = append(lines, fmt.Sprintf("Result: %s/%s checks passed -> %s", number(verify["passed"]),
+			number(verify["total"]), spec.PyStr(envcheck.TaskOutcome(verify["outcome"], state))))
+		if envcheck.WasCut(state) {
+			return append(lines, "Note: "+envcheck.CheckCut) // nor does what each earlier check said
+		} else if problem := envcheck.WorkerProblem(state); problem != "" {
+			lines = append(lines, "Note: "+problem+"; a check that passes does not show that the worker did the task.")
+		}
+		lines = append(lines, "")
+		for _, c := range checks {
+			mark := "FAIL"
+			if util.Truthy(c["passed"]) {
+				mark = "PASS"
+			} else if util.Truthy(c["not_made"]) {
+				mark = "NOT MADE (no result, not a failure)"
+			}
+			line := fmt.Sprintf("- %s: %s (%s; %s)", mark, spec.PyStr(c["name"]), spec.PyStr(c["type"]), spec.PyStr(c["detail"]))
+			if util.Truthy(c["scope"]) {
+				line += " scope: " + spec.PyStr(c["scope"])
+			}
+			if util.Truthy(c["auth_errors"]) {
+				line += " [this check's own output shows credential errors: the result reflects ajx's " +
+					"verification credentials, not the agent's work]"
+			}
+			lines = append(lines, line)
+		}
+	} else {
+		lines = append(lines, "No verification checks were defined.")
+	}
+	return lines
+}
+
+// WithVerification is the digest with the verdict verify.json has now: the
+// checks can run again after the digest was made.
+func WithVerification(digest string, verify, state M) string {
+	start := strings.LastIndex(digest, "\n"+verificationHeading+"\n") + 1
+	if start == 0 || len(verify) == 0 {
+		return digest
+	}
+	end := strings.Index(digest[start:], "\n\n## ")
+	if end < 0 {
+		return digest
+	}
+	return digest[:start] + strings.Join(verificationSection(verify, state), "\n") + digest[start+end:]
 }
 
 // DigestEvents bounds the digest for very long tasks: the first and last

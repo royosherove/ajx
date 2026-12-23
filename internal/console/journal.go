@@ -226,14 +226,20 @@ func refusal(trial string, log any) (reason string, touched bool) {
 
 // verifiedWords is an attempt's verified outcome for a sentence.
 func verifiedWords(run M) string {
-	switch outcome := pstr(util.Get(run, "verify", "outcome")); outcome {
-	case "worker_failed":
-		return "not verified (the worker failed)"
-	case "check_cut":
-		return "not verified (the last check has not finished)"
-	default:
-		return util.OrStr(outcome, "not verified")
+	outcome, doubt := pstr(util.Get(run, "verify", "outcome")), pstr(util.Get(run, "verify", "doubt"))
+	if outcome == "worker_failed" {
+		if doubt != "" {
+			doubt = "; " + doubt
+		}
+		return "not verified (the worker failed" + doubt + ")"
 	}
+	if outcome == "check_cut" {
+		return "not verified (the last check has not finished)"
+	}
+	if doubt != "" {
+		doubt = " (" + doubt + ")"
+	}
+	return util.OrStr(outcome, "not verified") + doubt
 }
 
 // jobSummary is what a finished command left behind, in words, rather than its exit code.
@@ -256,6 +262,7 @@ func jobSummary(trial string, job, code, log any) string {
 		}
 	}
 	var parts []string
+	killed := false
 	func() {
 		defer func() { _ = recover() }() // a summary is a courtesy; never fail the record
 		sp, _ := load(trial)
@@ -266,6 +273,9 @@ func jobSummary(trial string, job, code, log any) string {
 			result := util.MapOr(r["result"])
 			var worker string
 			switch {
+			case r["abandoned"] != nil:
+				killed = true
+				worker = "abandoned (" + util.S(util.Get(r, "abandoned", "short")) + ")"
 			case util.Truthy(result["could_not_start"]):
 				worker = "could not start"
 			case util.Truthy(result["interrupted"]):
@@ -287,6 +297,8 @@ func jobSummary(trial string, job, code, log any) string {
 	lead := "finished with problems"
 	if reason != "" {
 		lead = "ended with an error: " + clip(reason, 1000)
+	} else if killed && job != "report" {
+		lead = "ended without cleaning up"
 	} else if code == nil || c == 0 || job == "report" {
 		lead = "finished"
 	}

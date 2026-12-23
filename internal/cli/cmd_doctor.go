@@ -607,7 +607,7 @@ func (r *report) signsInHint(sp util.M) string {
 	host := ""
 	for _, key := range []string{"preflight", "setup"} {
 		for _, cmd := range util.Maps(sp[key]) {
-			names = append(names, spec.SignsIn(cmd)...)
+			names = append(names, spec.SignInsOf(cmd)...)
 		}
 	}
 	mends := false
@@ -659,7 +659,7 @@ func signInFirst(sp util.M, name string, hostOnly bool) (first string, may bool)
 				continue
 			}
 			may = true
-			if first == "" && util.Contains(spec.SignsIn(cmd), name) {
+			if first == "" && util.Contains(spec.SignInsOf(cmd), name) {
 				first = "a run first does a [[" + key + "]] that makes this sign-in"
 			}
 		}
@@ -773,10 +773,20 @@ func (q signInAsk) there() builtin.SignIn {
 	if plugin.AsksIdentity(q.Auth, q.Env) && !(own && in.State == builtin.SignInGiven) {
 		return builtin.SignIn{State: builtin.SignInOpen}
 	}
-	if in.State == builtin.SignInUnknown && q.Auth.Name() != "inherit" {
-		return builtin.SignIn{State: builtin.SignInOpen} // the trial names a sign-in, and nobody asked that place
+	if in.State == builtin.SignInUnknown {
+		return builtin.SignIn{State: builtin.SignInOpen} // nobody asked that place
 	}
 	return in
+}
+
+// passesVariables: the docker runner's own args hand over variables that ajx does not follow.
+func passesVariables(rn plugin.Runner) bool {
+	for _, arg := range util.Strings(rn.Base().Conf["args"]) {
+		if strings.HasPrefix(arg, "-e") || strings.HasPrefix(arg, "--env") {
+			return true
+		}
+	}
+	return false
 }
 
 // ask runs the identity command of the auth profile when it has one, and else
@@ -1221,14 +1231,17 @@ func doctorCells(sp util.M, tmp string, r *report, offline bool) (bool, error) {
 		ab := auth.Base()
 		authProbe := plugin.CommandProbe{}
 		elsewhere := !util.Truthy(checks["runs_here"])
-		if elsewhere && rn.Name() == "wrapper" {
-			unsigned = false // behind ssh or sudo it signs in with what its own side has, not with the copy
+		if rn.Name() == "wrapper" || rn.Name() == "docker" && passesVariables(rn) {
+			unsigned = false // the prefix, its other side or these variables can sign it in without the copy
 		}
 		here := util.Truthy(checks["local_runner"]) // behind any prefix not: `env HOME=...` stays on this machine and changes the sign-in
 		asksCopy := unsigned                        // the answer needs the copy that only a run makes
 		var signIn builtin.SignIn
 		ask := signInAsk{SignInQuery: builtin.SignInQuery{Harness: harness, Auth: auth, Clean: util.S(cell["config"]) == "clean", Env: eff,
 			Args: util.Strings(cell["args"]), Binary: agentPath, Dir: ws, Run: run}, identityEnv: eff, identity: probeAuth}
+		if rn.Name() == "docker" { // the caller's own keys stay here
+			ask.Env = util.MergeEnv(map[string]string{"PATH": eff["PATH"], "HOME": eff["HOME"]}, envcheck.Intended(view))
+		}
 		asked := false
 		if unsigned {
 			ask.identityEnv, asked = savedSignInEnv(auth, eff)

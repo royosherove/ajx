@@ -13,7 +13,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -483,6 +482,9 @@ func WriteRunJSON(sp, cellM M, rep int, runDir string, state M, h plugin.Harness
 	if err != nil {
 		return nil, err
 	}
+	if envcheck.NoVerdict(state) != "" {
+		verify = M{}
+	}
 	tel, err := readMap(sc, filepath.Join(runDir, "telemetry.execute.json"), M{})
 	if err != nil {
 		return nil, err
@@ -536,7 +538,11 @@ func WriteRunJSON(sp, cellM M, rep int, runDir string, state M, h plugin.Harness
 		cleanup = "teardown,release,render,archive"
 	}
 	redo := fmt.Sprintf("redo with ajx run trial.toml --runs %s-r%d --stages %s", util.Str(cellM["id"]), rep, cleanup)
-	for _, l := range CredentialLimitations(env, verify, rec(state["teardown"]), redo) {
+	counted := verify
+	if envcheck.WasCut(state) {
+		counted = nil // see authErrorChecks
+	}
+	for _, l := range CredentialLimitations(env, counted, rec(state["teardown"]), redo) {
 		limitations = append(limitations, l)
 	}
 	profiles, err := profileRecords(sc, runDir, state, cellM, nil)
@@ -628,26 +634,6 @@ func WriteRunJSON(sp, cellM M, rep int, runDir string, state M, h plugin.Harness
 	for _, s := range util.List(setupV) {
 		setup = append(setup, pyfmt.Index(s, "cmd"))
 	}
-	scope := "no checks defined"
-	if checks := util.List(getd(verify, "checks", []any{})); util.Truthy(verify["checks"]) {
-		var names []string
-		for _, c := range checks {
-			names = append(names, pyfmt.Str(pyfmt.Index(c, "name")))
-		}
-		left := ""
-		if n := len(util.List(verify["checks_not_made"])); n > 0 {
-			left = fmt.Sprintf(", %d could not be made", n)
-		}
-		scope = fmt.Sprintf("%s/%s ajx checks passed%s; ", pyfmt.Str(getd(verify, "passed", int64(0))),
-			pyfmt.Str(getd(verify, "total", int64(0))), left) + strings.Join(names, "; ")
-		problem := envcheck.WorkerProblem(state)
-		if envcheck.TaskOutcome(verify["outcome"], state) == "check_cut" {
-			problem = envcheck.CheckCut
-		}
-		if problem != "" {
-			scope = problem + "; " + scope
-		}
-	}
 	reporterRec := M{}
 	rp := rec(pyfmt.Index(sp, "reporter"))
 	for _, k := range []string{"harness", "model", "effort"} {
@@ -717,7 +703,7 @@ func WriteRunJSON(sp, cellM M, rep int, runDir string, state M, h plugin.Harness
 		"task_stop_reason":      ex["stop_reason"],
 		"task_outcome_declared": nil,
 		"task_outcome_verified": envcheck.TaskOutcome(verify["outcome"], state),
-		"verification_scope":    scope,
+		"verification_scope":    verificationScope(verify, state),
 		"journey_provenance":    state["journey_provenance"],
 		"narration_failure":     state["narration_failure"],
 		"reporter":              reporterRec,
@@ -734,6 +720,9 @@ func WriteRunJSON(sp, cellM M, rep int, runDir string, state M, h plugin.Harness
 	}
 	for k, v := range profiles {
 		run[k] = v
+	}
+	if names := authErrorChecks(verify, state); len(names) > 0 {
+		run["checks_with_auth_errors"] = names
 	}
 	if err := declare(run, runDir, tel); err != nil {
 		return nil, err
@@ -775,9 +764,8 @@ func CredentialLimitations(env, verify, teardown M, redo string) []string {
 		out = append(out, "cleanup: "+problem+"; resources the task created outside the workspace may still exist "+
 			"(see teardown.json; "+redo+")")
 	}
-	if names := strs(rec(verify)["checks_with_auth_errors"]); len(names) > 0 {
-		out = append(out, fmt.Sprintf("verify: %d check(s) printed credential or permission errors (%s); "+
-			"their pass/fail reflects ajx's verification credentials, not only the agent's work", len(names), strings.Join(names, "; ")))
+	if text := verifyLimitation(rec(verify), nil); text != "" {
+		out = append(out, text)
 	}
 	for _, note := range envcheck.RecordedNotes(rec(env)) {
 		out = append(out, "env: "+note)
@@ -786,6 +774,56 @@ func CredentialLimitations(env, verify, teardown M, redo string) []string {
 		out = append(out, "task identity check ("+pyfmt.Str(rec(ident)["cmd"])+") failed in the worker's tool shell before the task started")
 	}
 	return out
+}
+
+const verifyLimitationEnd = "their pass/fail reflects ajx's verification credentials, not only the agent's work"
+
+func verifyLimitation(verify, state M) string {
+	names := strs(authErrorChecks(verify, state))
+	if len(names) == 0 {
+		return ""
+	}
+	return fmt.Sprintf("verify: %d check(s) printed credential or permission errors (%s); ", len(names), strings.Join(names, "; ")) + verifyLimitationEnd
+}
+
+// authErrorChecks are the checks whose result measured ajx's access. When a
+// later check was cut, no earlier result counts, nor what it met.
+func authErrorChecks(verify, state M) []any {
+	if envcheck.WasCut(state) {
+		return nil
+	}
+	return util.List(verify["checks_with_auth_errors"])
+}
+
+// verificationScope is what the outcome of a run rests on, with every doubt
+// first: the report, asks.md and run.json show it beside the outcome.
+func verificationScope(verify, state M) string {
+	if why := envcheck.NoVerdict(state); why != "" {
+		return why
+	}
+	if !util.Truthy(verify["checks"]) {
+		return "no checks defined"
+	}
+	var names []string
+	for _, c := range util.List(verify["checks"]) {
+		names = append(names, pyfmt.Str(pyfmt.Index(c, "name")))
+	}
+	left := ""
+	if n := len(util.List(verify["checks_not_made"])); n > 0 && !envcheck.WasCut(state) {
+		left = fmt.Sprintf(", %d could not be made", n)
+	}
+	scope := fmt.Sprintf("%s/%s ajx checks passed%s; ", pyfmt.Str(getd(verify, "passed", int64(0))),
+		pyfmt.Str(getd(verify, "total", int64(0))), left) + strings.Join(names, "; ")
+	if envcheck.WasCut(state) {
+		return envcheck.CheckCut + "; " + scope
+	}
+	if doubt := envcheck.VerdictDoubt(nil, len(authErrorChecks(verify, state)), state); doubt != "" {
+		scope = doubt + "; " + scope
+	}
+	if problem := envcheck.WorkerProblem(state); problem != "" {
+		scope = problem + "; " + scope
+	}
+	return scope
 }
 
 func reviewStatus(sc *pyfmt.Scope, runDir string, state M) (string, error) {
@@ -1108,45 +1146,61 @@ func readText(path string) (string, error) {
 	return string(data), nil
 }
 
-// correctOutcome corrects a saved outcome that does not hold: an older ajx
-// saved "succeeded" for a run whose worker did not end well, or a later check
-// did not finish. It reports whether it did so.
-func correctOutcome(run, verify, state M) bool {
-	saved := run["task_outcome_verified"]
-	now, scope := saved, pyfmt.Str(run["verification_scope"])
-	if saved == "check_cut" { // the checks can have finished since
-		now, scope = util.Or(verify["outcome"], saved), strings.TrimPrefix(scope, envcheck.CheckCut+"; ")
+// refreshVerdict gives a saved run the verdict that verify.json and the
+// worker's end have now; it reports whether the run said something else. The
+// checks can run again without the pages (`--stages verify`), and an older ajx
+// saved "succeeded" for a worker that did not end well.
+func refreshVerdict(run, verify, state M) bool {
+	before := []any{run["task_outcome_verified"], run["verification_scope"], util.List(run["checks_with_auth_errors"])}
+	if len(verify) == 0 || util.Truthy(run["example"]) { // the example report counts "fictional checks"
+		run["task_outcome_verified"] = envcheck.TaskOutcome(before[0], state)
+		if run["task_outcome_verified"] == before[0] {
+			return false
+		}
+		why := envcheck.WorkerProblem(state)
+		if envcheck.WasCut(state) {
+			why = envcheck.CheckCut
+		}
+		run["verification_scope"] = why + "; " + pyfmt.Str(run["verification_scope"])
+		return true
 	}
-	outcome := envcheck.TaskOutcome(now, state)
-	if outcome == saved {
-		return false
+	run["task_outcome_verified"] = envcheck.TaskOutcome(verify["outcome"], state)
+	run["verification_scope"] = verificationScope(verify, state)
+	delete(run, "checks_with_auth_errors")
+	names := authErrorChecks(verify, state)
+	if len(names) > 0 {
+		run["checks_with_auth_errors"] = names
 	}
-	run["task_outcome_verified"] = outcome
-	why := envcheck.WorkerProblem(state)
-	if outcome == "check_cut" {
-		why = envcheck.CheckCut
+	limitations, now := []any{}, verifyLimitation(verify, state)
+	for _, l := range util.List(run["limitations"]) {
+		if text := util.S(l); !strings.HasPrefix(text, "verify: ") || !strings.HasSuffix(text, verifyLimitationEnd) {
+			limitations = append(limitations, l)
+		} else if now != "" { // in its old place
+			limitations, now = append(limitations, now), ""
+		}
 	}
-	if run["verification_scope"] = scope; why != "" {
-		run["verification_scope"] = why + "; " + scope
+	if now != "" {
+		limitations = append(limitations, now)
 	}
-	return true
+	run["limitations"] = limitations
+	return !pyfmt.Equal(before, []any{run["task_outcome_verified"], run["verification_scope"], names})
 }
 
-// RefreshOutcome renders the pages of a run again when the outcome they show
-// does not hold (see correctOutcome): the matrix links to them and an export
-// copies them. Any other run is left as it is.
-func RefreshOutcome(runDir string) error {
-	run, err := util.ReadMapStrict(filepath.Join(runDir, "run.json"))
-	if err != nil || !correctOutcome(run, util.ReadMap(filepath.Join(runDir, "verify.json")), util.ReadMap(filepath.Join(runDir, "state.json"))) {
+// RefreshOutcome renders the pages of a run again when they show another
+// verdict than verify.json: the matrix links to them and an export copies
+// them. Any other run is left as it is.
+func RefreshOutcome(runDir string) (err error) {
+	defer pyfmt.Recover(&err)
+	run, readErr := util.ReadMapStrict(filepath.Join(runDir, "run.json"))
+	if readErr != nil || len(run) == 0 ||
+		!refreshVerdict(run, util.ReadMap(filepath.Join(runDir, "verify.json")), util.ReadMap(filepath.Join(runDir, "state.json"))) {
 		return nil // a file that cannot be read is named by its own reader
 	}
-	if err := RunReport(runDir); err != nil {
-		return fmt.Errorf("the saved outcome of this run does not hold (its worker failed, or its last check has not finished), and its pages could not be rendered again: %w", err)
+	if err := RunReport(runDir, util.S(run["changed_since_this_run"])); err != nil {
+		return fmt.Errorf("the pages of this run show another verdict than its checks, and could not be rendered again: %w", err)
 	}
 	return nil
 }
-
-var digestOutcome = regexp.MustCompile(`(?m)( checks passed -> )\w+$`)
 
 // RunReport renders asks.md, report.html and pretty-journey.html for a run
 // and refreshes run.json's profile records, artifacts and review status.
@@ -1175,7 +1229,11 @@ func RunReport(runDir string, changedSince ...string) (err error) {
 	if err != nil {
 		return err
 	}
-	correctOutcome(run, util.ReadMap(filepath.Join(runDir, "verify.json")), state)
+	verify, err := readMap(sc, filepath.Join(runDir, "verify.json"), M{})
+	if err != nil {
+		return err
+	}
+	refreshVerdict(run, verify, state)
 	profiles, err := profileRecords(sc, runDir, state, nil, run)
 	if err != nil {
 		return err
@@ -1224,11 +1282,11 @@ func RunReport(runDir string, changedSince ...string) (err error) {
 	if err != nil {
 		return err
 	}
-	switch envcheck.TaskOutcome("succeeded", state) { // the digest was made before
-	case "worker_failed":
-		digest = strings.Replace(digest, " checks passed -> succeeded\n", " checks passed -> worker_failed\n", 1)
-	case "check_cut":
-		digest = digestOutcome.ReplaceAllString(digest, "${1}check_cut")
+	if fresh := evidence.WithVerification(digest, verify, state); fresh != digest && !util.Truthy(run["example"]) {
+		digest = fresh
+		if err := os.WriteFile(filepath.Join(runDir, "digest.md"), []byte(digest), 0o644); err != nil {
+			return err
+		}
 	}
 	summary := rec(meas["task_summary"])
 	agent, product := rec(run["agent"]), rec(run["product"])
@@ -1314,8 +1372,13 @@ func cellRow(sc *pyfmt.Scope, runDir string) (M, error) {
 		register = []any{}
 	}
 	verified, workerProblem := envcheck.TaskOutcome(run["task_outcome_verified"], state), any(nil)
-	if verified == "worker_failed" {
-		workerProblem = envcheck.WorkerProblem(state)
+	if problem := envcheck.WorkerProblem(state); problem != "" && (verified == "worker_failed" || verified == "failed" || verified == "partial") {
+		workerProblem = problem
+	}
+	authErrors := len(authErrorChecks(verify, state))
+	var doubt any
+	if text := envcheck.VerdictDoubt(verified, authErrors, state); text != "" {
+		doubt = text
 	}
 	row := M{
 		"run_id": util.Or(run["run_id"], filepath.Base(runDir)), "dir": filepath.Base(runDir),
@@ -1325,7 +1388,7 @@ func cellRow(sc *pyfmt.Scope, runDir string) (M, error) {
 		"config": rec(getd(agent, "settings", M{}))["config"], "auth": rec(getd(run, "auth", M{}))["type"],
 		"runner":          run["runner"],
 		"product_version": rec(getd(run, "product", M{}))["version"],
-		"declared":        shortText(pyfmt.Str(util.Or(run["task_outcome_declared"], "")), 160), "verified": verified, "worker_problem": workerProblem,
+		"declared":        shortText(pyfmt.Str(util.Or(run["task_outcome_declared"], "")), 160), "verified": verified, "verified_doubt": doubt, "worker_problem": workerProblem,
 		"stop_reason": run["task_stop_reason"], "elapsed_seconds": s["elapsed_seconds"],
 		"tool_calls": s["tool_calls"], "tool_status": s["tool_status"], "failed_tool_calls": s["failed_tool_calls"],
 		"retries": s["retries_after_error"], "output_tokens": s["output_tokens"], "usage_status": s["usage_status"],
@@ -1340,7 +1403,7 @@ func cellRow(sc *pyfmt.Scope, runDir string) (M, error) {
 		"errors":             errs,
 		"teardown":           rec(util.Or(run["teardown"], M{}))["status"],
 		"artifacts":          ProfileArtifacts(runDir),
-		"verify_auth_errors": int64(len(util.List(verify["checks_with_auth_errors"]))),
+		"verify_auth_errors": int64(authErrors),
 		"limitations":        int64(len(util.List(run["limitations"]))),
 	}
 	for k, v := range profiles {
@@ -1517,13 +1580,13 @@ func MatrixData(sp M, o MatrixOpts) (matrix M, err error) {
 	var cells []M
 	for _, cid := range cellOrder {
 		cr := byCell[cid]
-		var models, verified []any
+		var models, verified, doubts []any
 		var ids []string
 		for _, r := range cr {
 			if util.Truthy(r["model_id"]) {
 				ids = append(ids, pyfmt.Str(r["model_id"]))
 			}
-			verified = append(verified, r["verified"])
+			verified, doubts = append(verified, r["verified"]), append(doubts, r["verified_doubt"])
 		}
 		models = sortedSet(ids)
 		cells = append(cells, M{"cell": cid, "runs": int64(len(cr)), "harness": cr[0]["harness"], "model_requested": cr[0]["model_requested"],
@@ -1531,6 +1594,7 @@ func MatrixData(sp M, o MatrixOpts) (matrix M, err error) {
 			"execution_environments": profileVariants(cr, "execution_environment"),
 			"agent_configurations":   profileVariants(cr, "agent_configuration"),
 			"verified":               verified,
+			"verified_doubts":        doubts,
 			"elapsed_seconds":        variance(cr, "elapsed_seconds"), "tool_calls": variance(cr, "tool_calls"),
 			"failed_tool_calls": variance(cr, "failed_tool_calls"), "output_tokens": variance(cr, "output_tokens"),
 			"asks": variance(cr, "asks")})
@@ -1629,7 +1693,7 @@ func MatrixData(sp M, o MatrixOpts) (matrix M, err error) {
 		md = append(md, "| "+cell(r["run_id"], 0)+" | "+cell(r["harness"], 0)+" "+cell(r["harness_version"], 0)+" | "+
 			cell(util.Or(r["model_id"], r["model_requested"], "default"), 0)+" | "+pyfmt.Str(r["config"])+" | "+
 			ProfileMD(strings.Join(profiles[:2], " / "))+" | "+ProfileMD(strings.Join(profiles[2:6], " / "))+" | "+ProfileMD(profiles[6])+" | "+
-			"**"+pyfmt.Str(r["verified"])+"** | "+cell(r["declared"], 90)+" | "+pyfmt.Str(r["stop_reason"])+" | "+mm(r["elapsed_seconds"])+" | "+
+			"**"+pyfmt.Str(r["verified"])+"**"+besideVerdict(r["verified_doubt"])+" | "+cell(r["declared"], 90)+" | "+pyfmt.Str(r["stop_reason"])+" | "+mm(r["elapsed_seconds"])+" | "+
 			fmtv(r["tool_calls"], "")+" ("+pyfmt.Str(r["tool_status"])+") | "+fmtv(r["failed_tool_calls"], "")+" | "+fmtv(r["retries"], "")+" | "+
 			fmtv(r["output_tokens"], "")+" ("+pyfmt.Str(r["usage_status"])+") | "+
 			pyfmt.Str(r["asks"])+" ("+pyfmt.Str(r["defects"])+") | "+pyfmt.Str(r["gates"])+" | "+pyfmt.Str(util.Or(r["journey_provenance"], "missing"))+
@@ -1685,15 +1749,23 @@ func MatrixData(sp M, o MatrixOpts) (matrix M, err error) {
 			md = append(md, "- "+pyfmt.Str(r["run_id"])+": "+pyfmt.Str(r["verify_auth_errors"])+" check(s); see verify.json")
 		}
 	}
-	var dead []M
+	var dead, late []M
 	for _, r := range rows {
-		if util.Truthy(r["worker_problem"]) {
+		if util.Truthy(r["worker_problem"]) && r["verified"] == "worker_failed" {
 			dead = append(dead, r)
+		} else if util.Truthy(r["worker_problem"]) {
+			late = append(late, r)
 		}
 	}
 	if len(dead) > 0 {
 		md = append(md, "", "Not verified (the checks passed, but they do not show that the worker did the task):", "")
 		for _, r := range dead {
+			md = append(md, "- "+pyfmt.Str(r["run_id"])+": "+pyfmt.Str(r["worker_problem"]))
+		}
+	}
+	if len(late) > 0 {
+		md = append(md, "", "Failed checks after a worker that did not end well (they judged only what it left behind):", "")
+		for _, r := range late {
 			md = append(md, "- "+pyfmt.Str(r["run_id"])+": "+pyfmt.Str(r["worker_problem"]))
 		}
 	}
@@ -1708,7 +1780,11 @@ func MatrixData(sp M, o MatrixOpts) (matrix M, err error) {
 			return fmtv(m["min"], "") + " / " + fmtv(m["median"], "") + " / " + fmtv(m["max"], "")
 		}
 		for _, c := range cells {
-			md = append(md, "| "+pyfmt.Str(c["cell"])+" | "+pyfmt.Str(c["runs"])+" | "+join(c["verified"], ", ")+" | "+v(c["elapsed_seconds"])+" | "+
+			var outcomes []any
+			for i, outcome := range util.List(c["verified"]) {
+				outcomes = append(outcomes, pyfmt.Str(outcome)+besideVerdict(util.List(c["verified_doubts"])[i]))
+			}
+			md = append(md, "| "+pyfmt.Str(c["cell"])+" | "+pyfmt.Str(c["runs"])+" | "+join(outcomes, ", ")+" | "+v(c["elapsed_seconds"])+" | "+
 				v(c["tool_calls"])+" | "+v(c["failed_tool_calls"])+" | "+v(c["output_tokens"])+" | "+v(c["asks"])+" |")
 		}
 	}
@@ -1799,6 +1875,13 @@ func MatrixData(sp M, o MatrixOpts) (matrix M, err error) {
 		return nil, err
 	}
 	return matrix, nil
+}
+
+func besideVerdict(doubt any) string {
+	if !util.Truthy(doubt) {
+		return ""
+	}
+	return " (" + pyfmt.Str(doubt) + ")"
 }
 
 func repetitions(v any) int {

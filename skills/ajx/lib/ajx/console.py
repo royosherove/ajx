@@ -38,7 +38,7 @@ import webbrowser
 from datetime import datetime
 from pathlib import Path
 
-from . import base, envcheck, export as exportmod, inputfiles, known_values, plan_edit, plugins, runner, spec as specmod
+from . import abandoned, base, envcheck, export as exportmod, inputfiles, known_values, plan_edit, plugins, runner, spec as specmod
 from . import model_catalog, worker_owner
 from .report_ui import LABELS, STATUSES
 from .util import SKILL_ROOT, edited_page, file_id, kept_pages, now, own_folder, parse_ts, same_process, sha256_bytes
@@ -58,11 +58,14 @@ MAX_TEXT = 4000
 KNOWN_MODELS = model_catalog.KNOWN_MODELS
 AGAIN_MODES = ("same-folder", "fresh-folder")
 
+STOP_STAGES = abandoned.STOP_STAGES  # what Stop does for a live attempt
+
 # Recovery commands the page offers for one run. Anything else stays a CLI decision.
 STAGE_SETS = {
     "teardown,render": "Retry task cleanup",
     "teardown,release,render,archive": "Retry task cleanup in the kept environment",
     "release,render": "Release the environment",
+    STOP_STAGES: "Stop the worker and clean up",
     "extract,measure,render": "Re-run the analysis (makes reporter model calls)",
 }
 
@@ -701,9 +704,13 @@ def _refusal(trial, log):
 
 def _verified_words(run):
     """An attempt's verified outcome for a sentence."""
-    outcome = (run.get("verify") or {}).get("outcome") or "not verified"
-    return {"worker_failed": "not verified (the worker failed)",
-            "check_cut": "not verified (the last check has not finished)"}.get(outcome, outcome)
+    verify = run.get("verify") or {}
+    outcome, doubt = verify.get("outcome") or "not verified", verify.get("doubt")
+    if outcome == "worker_failed":
+        return "not verified (the worker failed" + (f"; {doubt}" if doubt else "") + ")"
+    if outcome == "check_cut":
+        return "not verified (the last check has not finished)"
+    return outcome + (f" ({doubt})" if doubt else "")
 
 
 def _job_summary(trial, job, code, log=None):
@@ -728,11 +735,12 @@ def _job_summary(trial, job, code, log=None):
     parts = []
     for r in runs:
         result = r.get("result") or {}
-        worker = ("could not start" if result.get("could_not_start") else
+        worker = (f"abandoned ({r['abandoned']['short']})" if r["abandoned"] else "could not start" if result.get("could_not_start") else
                   "stopped" if result.get("interrupted") else _verified_words(r))
         report = {"ready": "report ready", "incomplete": "report incomplete"}.get(r.get("review_status"), "no report yet")
         parts.append(f"{r['id']} {worker}, {report}")
     lead = ("ended with an error: " + _clip(reason, 1000) if reason else
+            "ended without cleaning up" if job != "report" and any(r["abandoned"] for r in runs) else
             "finished" if code in (0, None) or job == "report" else "finished with problems")
     return lead + ((". " if reason else ": ") + "; ".join(parts) if parts else "")
 
@@ -1178,9 +1186,11 @@ def _progress_text(rid, stage, status, d, st, mark, spec=None):
         v = read_json(d / "verify.json", {}) or {}
         if not v:
             return f"{rid}: verification recorded no results"
+        doubt = envcheck.verdict_doubt(v.get("outcome"), v.get("checks_with_auth_errors"), st)
+        passed = f"({v.get('passed')}/{v.get('total')} checks passed{'; ' if doubt else ''}{doubt})"
         if envcheck.task_outcome(v.get("outcome"), st) == "worker_failed":
-            return f"{rid}: not verified: {envcheck.worker_problem(st)} ({v.get('passed')}/{v.get('total')} checks passed)"
-        return f"{rid}: verification {v.get('outcome')} ({v.get('passed')}/{v.get('total')} checks passed)"
+            return f"{rid}: not verified: {envcheck.worker_problem(st)} {passed}"
+        return f"{rid}: verification {v.get('outcome')} {passed}"
     if stage == "teardown":
         td = (st.get("teardown") or {}).get("status")
         return f"{rid}: task cleanup " + {"ok": "ok", "failed": "failed; resources may still exist",
@@ -1348,7 +1358,7 @@ def _run_view(spec, out, rid, planned, feed_limit):
     execution = st.get("execute") or {}
     exec_mark = marks.get("execute") or {}
     exec_started = execution.get("started_at") or (exec_mark.get("at") if exec_mark.get("status") == "running" else None)
-    verify = read_json(d / "verify.json", None)
+    verify = None if envcheck.no_verdict(st) else read_json(d / "verify.json", None)
     run_json = read_json(d / "run.json", None) or {}
     teardown = (st.get("teardown") or {}).get("status")
     env_cleanup = st.get("environment_cleanup")
@@ -1370,6 +1380,15 @@ def _run_view(spec, out, rid, planned, feed_limit):
         complete = not runner.check_still_owed(spec, cell, int(rid.rpartition("-r")[2]))
     feed, note = (_feed(spec, d, feed_limit) if exec_mark.get("status") and feed_limit > 0 else ([], None))
     asks_data = read_json(d / "asks.json", None)
+    recovery = _recovery(d, marks, teardown, env_cleanup)
+    left = abandoned.look(d, st)
+    if left:
+        left = {**left, "may_run": abandoned.may_run(left), "short": abandoned.short(left),
+                "text": abandoned.text(left, rid, abandoned.repair(left, spec, _trial_path(spec, out), out, rid, True, _refused(spec, out), CLI))}
+        if left["may_run"]:
+            recovery.insert(0, {"stages": STOP_STAGES, "label": STAGE_SETS[STOP_STAGES],
+                                "command": f"ajx run <trial> --runs {rid} --stages {STOP_STAGES}",
+                                "why": f"The ajx that ran this attempt is gone; {left['short']}, with no time limit."})
     outputs, truncated = (_outputs(d, st, fixture=((spec or {}).get("task") or {}).get("fixture_dir"))
                           if started and feed_limit > 0 else ([], False))
     view = {
@@ -1384,10 +1403,12 @@ def _run_view(spec, out, rid, planned, feed_limit):
                     "interrupted": bool(execution.get("interrupted"))},
         "verify": None if verify is None else {
             "outcome": envcheck.task_outcome(verify.get("outcome"), st), "passed": verify.get("passed"), "total": verify.get("total"),
-            "auth_errors": verify.get("checks_with_auth_errors") or [],
+            # when a later check was cut, the earlier ones do not count, nor does what they met
+            "auth_errors": [] if envcheck.was_cut(st) else verify.get("checks_with_auth_errors") or [],
+            "doubt": envcheck.verdict_doubt(verify.get("outcome"), verify.get("checks_with_auth_errors"), st) or None,
             "checks": [{"name": c.get("name"), "passed": c.get("passed"), "detail": _clip(c.get("detail"), 200),
                         "not_made": bool(c.get("not_made")), "location": c.get("location") or (c.get("definition") or {}).get("location")}
-                       for c in verify.get("checks") or []]},
+                       for c in ([] if envcheck.was_cut(st) else verify.get("checks") or [])]},
         "teardown": teardown,
         "teardown_commands": [{"cmd": _clip(c.get("cmd"), 200), "exit_code": c.get("exit_code"),
                                "timed_out": bool(c.get("timed_out")), "location": c.get("location"),
@@ -1419,9 +1440,35 @@ def _run_view(spec, out, rid, planned, feed_limit):
             ("report", "report.html"), ("journey", "pretty-journey.html"), ("asks", "asks.md"),
             ("journey_md", "journey.md")) if (d / name).is_file()},
         "kept_pages": kept_pages(d),
-        "recovery": _recovery(d, marks, teardown, env_cleanup),
+        "recovery": recovery, "abandoned": left,
     }
     return view
+
+
+_REFUSED = {}  # (output folder, trial id) -> (when, how long it took, answer): of the last question only
+
+
+def _refused(spec, out):
+    """`ajx run` would refuse to go on in out, because the trial changed. Asked as seldom as _inputs_since."""
+    if not spec:
+        return False
+    key = (str(out), spec["sha256"])
+    known = _REFUSED.get(key)
+    if known and time.monotonic() - known[0] < 5 * known[1]:
+        return known[2]
+    start, answer = time.monotonic(), False
+    try:
+        runner.refuse_output(spec)
+    except Exception:  # noqa: BLE001 - whatever it is, the run would stop there too
+        answer = True
+    _REFUSED.clear()
+    _REFUSED[key] = (time.monotonic(), time.monotonic() - start, answer)
+    return answer
+
+
+def _trial_path(spec, out):
+    """The trial's file, also when it cannot be read now."""
+    return str((spec or {}).get("path") or (read_json(Path(out) / "matrix-plan.json", {}) or {}).get("trial_file") or "")
 
 
 def _runs(spec, out, feed_limit):
@@ -1715,6 +1762,9 @@ def describe(e):
             return f"Run again in {where}: {agents(e['runs'])}"
         return ("Run again: one more attempt in this output folder" if e.get("mode") == "same-folder"
                 else "Run again: a fresh output folder")
+    if k == "left_stopped":
+        return (f"Stopped the worker that a dead ajx left ({e.get('run')}). Its cleanup did not run: the trial file cannot "
+                "name the attempt now")
     if k == "restart_requested":
         return "Restart: stop this run (AJX cleans up first), then run again"
     labels = {
@@ -1886,7 +1936,7 @@ def _headline(snap):
     elif proc.get("stale_lock"):
         head = "The runner is no longer active; inspect the interrupted attempt and resume cleanup before trusting its results"
     elif proc["state"] in ("running", "stopping"):
-        active = [f"{r['id']} at {r['current']}" for r in runs if r.get("current")]
+        active = [f"{r['id']} at {r['current']}" for r in runs if r.get("current") and not r["abandoned"]]
         head = ("Stopping the run" if proc["state"] == "stopping" else "A run is in progress") + \
                (": " + ", ".join(active) if active else "")
         if snap["trial"].get("error"):
@@ -1900,7 +1950,7 @@ def _headline(snap):
         for r in runs:
             if not r["started"]:
                 continue
-            verified = _verified_words(r)
+            verified = f"abandoned, {r['abandoned']['short']}" if r["abandoned"] else _verified_words(r)
             asks = r["asks"]
             parts.append(f"{r['id']}: {verified}, " + (f"{asks['count']} asks" if asks["status"] == "ready" else f"asks {asks['status']}"))
         head = f"{out['complete']} of {out['planned']} attempts finished" + ("; " + "; ".join(parts) if parts else "")
@@ -1949,7 +1999,7 @@ def since(trial, cursor=0, touch=True):
     out = Path(snap["output"]["dir"])
     return {
         "schema": SCHEMA, "trial": str(trial), "trial_error": trial_error, "since": cursor, "cursor": new_cursor,
-        "headline": _headline(snap).rstrip(".") + "."
+        "headline": _headline(snap).rstrip(".") + "." + "".join(f" {r['abandoned']['text']}." for r in snap["runs"] if r["abandoned"])
         + (f" A start was dropped: {snap['start_dropped']['reason']}." if snap["start_dropped"] else "") + (f" {len(messages)} message(s) for you." if messages else ""),
         "changes": [{"n": e["n"], "at": e.get("at"), "actor": e.get("actor"), "kind": e.get("kind"),
                      "text": _clip(describe(e), 600)} for e in entries],
@@ -1965,14 +2015,15 @@ def since(trial, cursor=0, touch=True):
         "output": {k: snap["output"][k] for k in ("dir", "started", "planned", "complete", "blocker", "blocker_kind",
                                                    "index", "pending_reports", "unstarted", "to_start", "run_again")},
         "runs": [{"id": r["id"], "stage": r["current"], "complete": r["complete"], "model": r.get("model"),
-                  "verified": (r.get("verify") or {}).get("outcome"), "cleanup": r["teardown"],
+                  "verified": (r.get("verify") or {}).get("outcome"),
+                  "verified_doubt": (r.get("verify") or {}).get("doubt"), "cleanup": r["teardown"],
                   "exit_code": (r.get("result") or {}).get("exit_code"),
                   "stop_reason": (r.get("result") or {}).get("stop_reason"),
                   "error": (r.get("result") or {}).get("error"),
                   "could_not_start": (r.get("result") or {}).get("could_not_start"),
                   "asks": r["asks"].get("count") if r["asks"]["status"] == "ready" else r["asks"]["status"],
                   "review_status": r["review_status"],
-                  "files": {k: str(out / v) for k, v in r["links"].items()}} for r in snap["runs"] if r["started"]],
+                  "files": {k: str(out / v) for k, v in r["links"].items()}, "abandoned": r["abandoned"]} for r in snap["runs"] if r["started"]],
         "console": {"running": info is not None, "url": info["url"] if info else None,
                     "results_url": info["url"] + "&tab=results" if info else None},
         "do_not": do_not,
@@ -2452,12 +2503,15 @@ class _Gate:
             self.closed = True
 
 
-def stop(trial, actor):
+def stop(trial, actor, on_launch=None):
+    """End the run in progress. When no ajx runs, end the workers that a killed one left."""
     trial = trial_file(trial, gone_ok=True)
     spec, _ = load(trial)
     entries, _ = read_entries(trial)
     job = active_job(trial, entries, output_dir(trial, spec))
-    if not job or job.get("job") not in ("run", "stages"):
+    if not job:
+        return _stop_left(trial, actor, spec, entries, on_launch)
+    if job.get("job") not in ("run", "stages"):
         raise ConsoleError("no run is in progress")
     pid = int(job["pid"])
     last = _last(entries, "stop_requested")
@@ -2471,6 +2525,48 @@ def stop(trial, actor):
         raise ConsoleError("the run already ended") from None
     record(trial, actor, "stop_requested", pid=pid, job_n=job.get("n"))
     return {"pid": pid}
+
+
+def _stop_left(trial, actor, spec, entries, on_launch):
+    """End the workers of attempts whose ajx is gone. The proof that a process is the worker's is the launch
+    record's, as for every stop: nothing else is signalled. `ajx run` does it, for it also runs the cleanup.
+    Of an attempt that the trial file cannot name any more, only the worker is ended."""
+    ready = readiness(trial, "")
+    if ready.get("status") == "checking" or _pending_start(entries, ready):
+        raise Conflict("a start is being checked; stop the run when it runs")
+    runs = output_dir(trial, spec) / "runs"
+    ids = [d.name for d in sorted(runs.iterdir()) if d.is_dir()
+           and abandoned.may_run(abandoned.look(d, _run_state(d)))] if runs.is_dir() else []
+    if not ids:
+        raise ConsoleError("no run is in progress")
+    named = [rid for rid in ids if spec and _cell_for_run(spec, rid)]
+    unnamed, problems = [rid for rid in ids if rid not in named], {}
+
+    def end(rid):
+        try:
+            worker_owner.stop_recorded(runs / rid / "execute.process.json")
+        except (OSError, RuntimeError) as exc:
+            problems[rid] = f"{rid}: {exc}"
+
+    threads = [threading.Thread(target=end, args=(rid,)) for rid in unnamed]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+    ended, answer = [rid for rid in unnamed if rid not in problems], {"stopped": unnamed}
+    if ended:
+        record(trial, actor, "left_stopped", run=", ".join(ended))
+    if named:
+        proc, entry = launch(trial, "stages", ["run", str(trial), "--runs", ",".join(named), "--stages", STOP_STAGES], actor,
+                             run=", ".join(named), stages=STOP_STAGES)
+        answer["pid"] = proc.pid
+        # It is the stop: another one must not cut its cleanup short.
+        record(trial, actor, "stop_requested", pid=proc.pid, job_n=entry["n"])
+        if on_launch:
+            on_launch(proc, entry)
+    if problems:
+        raise ConsoleError("; ".join(problems[rid] for rid in sorted(problems)))
+    return answer
 
 
 def run_stages(trial, actor, run_id, stages, on_launch=None):
@@ -3074,7 +3170,7 @@ def _handler(app):
                 return 202, {"ok": True}
             if path == "/api/stop":
                 with app.lock:  # of two Stops at once the second is refused: its signal could cut the cleanup short
-                    return 200, stop(t, "user")
+                    return 200, stop(t, "user", app.watch)
             if path in ("/api/again", "/api/restart"):
                 return self._again(t, path, body)
             if path == "/api/shutdown":

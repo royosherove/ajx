@@ -217,9 +217,10 @@ No model is called, and no secret is read or printed.
 | Copilot CLI | nothing | without a token in the environment |
 
 An agent that says it is signed out, or whose sign-in has ended, is `NOT READY`. A sign-in that is there, or a
-key that is set, is `READY`: whether the provider accepts it shows only in a model call, so the last line says
+key that is set, is `READY`: whether the provider accepts it shows only in a model call, so the `READY` line says
 that this was not checked. An agent from `[adapters.*]` or a plugin is named there too: AJX has no way to ask it.
-The sign-in of a worker that a docker or wrapper runner starts is not asked on this machine.
+The sign-in of a worker that a docker or wrapper runner starts is not asked on this machine, but for the saved one that
+a docker runner gets a copy of. It is `NOT CHECKED`, also when AJX has no way to ask it, unless a key is passed in.
 
 ## Select skills without changing your installation
 

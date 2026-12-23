@@ -185,7 +185,11 @@ func SummaryMarkdown(result util.M) string {
 			if r["report_complete"] != true {
 				report = "incomplete"
 			}
-			line("| %s | %s | %s | %s | %s |", mdCode(r["run_id"]), mdText(r["outcome"], summaryText), checks, cleanup, report)
+			outcome := util.Str(r["outcome"])
+			if problem := util.S(r["worker_problem"]); problem != "" {
+				outcome += ": " + problem
+			}
+			line("| %s | %s | %s | %s | %s |", mdCode(r["run_id"]), mdText(outcome, summaryText), checks, cleanup, report)
 			for _, c := range util.Maps(v["checks"]) {
 				if c["passed"] != true {
 					item := "- " + mdCode(r["run_id"]) + ": " + mdText(c["name"], summaryText)

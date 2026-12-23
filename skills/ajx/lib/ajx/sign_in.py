@@ -288,8 +288,10 @@ def _google(query):
     if found := _given(env, "GOOGLE_API_KEY"):
         return found
     if file := env.get("GOOGLE_APPLICATION_CREDENTIALS"):
+        if query.run is None:  # the name gets there; whether the file does, only that place can say
+            return OPEN, ""
         # The agent looks from its own folder.
-        if query.run is not None and not os.path.exists(os.path.join(query.folder, file)):
+        if not os.path.exists(os.path.join(query.folder, file)):
             return OUT, f"GOOGLE_APPLICATION_CREDENTIALS names a file that is not there: {file}"
         return _given(env, "GOOGLE_APPLICATION_CREDENTIALS")
     return OPEN, "Vertex AI signs in with Google's Application Default Credentials, which AJX does not ask"

@@ -25,8 +25,8 @@ import shutil
 import sys
 from pathlib import Path
 
-from . import known_values, owncopy, plugins, spec as specmod
-from .auth_lines import ANSI, auth_errors_of
+from . import erroroutput, known_values, owncopy, plugins, spec as specmod
+from .auth_lines import ANSI, PASSED_TEST, auth_errors_of, auth_lines_seen, check_auth_errors_of
 from .base import AWS_CREDENTIAL_ENV, Auth, excerpt, probe_failure, unchecked_probe
 from .util import child_env, env_name_matches, run_shell
 
@@ -65,7 +65,7 @@ PERMISSION_PATTERNS = (
     r"(?i)\bauthentication (failed|required)\b",
     r"(?i)\b(401 Unauthorized|403 Forbidden|HTTP 40[13])\b",
 )
-AUTH_ERROR_PATTERNS = tuple(re.compile(p) for p in CREDENTIAL_PATTERNS + PERMISSION_PATTERNS)
+AUTH_ERROR_PATTERNS = tuple(re.compile(p, re.A) for p in CREDENTIAL_PATTERNS + PERMISSION_PATTERNS)
 
 FIX_COLLISION = (
     "The worker has one environment for both, so the task's value either breaks model calls or is replaced "
@@ -88,6 +88,57 @@ def auth_error_lines(*texts, limit=5):
             if line and line[:240] not in hits and any(p.search(line) for p in AUTH_ERROR_PATTERNS):
                 hits.append(line[:240])
     return hits[:limit]
+
+
+# These also match what a good product or its test runner prints: the name of a test, a log line, a page.
+# They count on error output, not on standard output.
+_LOOSE = (CREDENTIAL_PATTERNS[0], CREDENTIAL_PATTERNS[12],
+    r"(?i)\b(token|credentials?)( has| have| is)? expired\b",
+    r"(?i)\bno (existing |valid )?credentials (found|provided|available)\b",
+    r"(?i)\bbad credentials\b", *PERMISSION_PATTERNS)
+# What a program inside a script says about its sign-in, in whole sentences.
+_SIGN_IN_SENTENCE = re.compile(r"(?i)\btoken has expired and refresh failed\b|\bAn error occurred \([A-Za-z.]+\) when calling the \w+ operation\b", re.A)
+
+
+def check_auth_errors(check, res):
+    """The credential errors a shell check printed. Error output counts as it is. Standard output is often the
+    product's own, so it counts only where the command sends error output there (`2>&1`), and then not: the
+    line of a passed test, words that expect_stdout asks for, and words that stand in the check's own command.
+    Unless a program that signs in (aws, gcloud, gh, ...) runs in the command, only whole sentences count, not a
+    bare error code: test runners print those for good products."""
+    cmd = check.get("run") or ""
+    lines = known_values.hide(ANSI.sub("", str(res.get("stdout") or ""))).splitlines() + auth_lines_seen(res, str(cmd), "stdout")
+    hits = check_auth_errors_of(res, str(cmd))
+    if check.get("type") != "shell" or not isinstance(cmd, str) or not erroroutput.error_output(cmd)[0]:
+        return hits
+    try:
+        wanted = re.compile(check["expect_stdout"], re.M) if check.get("expect_stdout") else None
+    except (re.error, TypeError):
+        wanted = None
+    own, signs_in = cmd.lower(), erroroutput.signs_in(cmd)
+    for line in lines:
+        line = line.strip()
+        if PASSED_TEST.search(line) or not signs_in and not _strict_auth_error(line):
+            continue
+        found = [m for m in (p.search(line) for p in AUTH_ERROR_PATTERNS) if m and m[0].lower() not in own]
+        # expect_stdout names these very words: not only the line, nor just anything (`.+`)
+        names = re.findall("[a-z]{4,}", (check.get("expect_stdout") or "").lower()) if wanted else []
+        spans = [m.span() for m in found]
+        if code := _AWS_ERROR_CODE.search(line):
+            spans = [code.span(1)] if found else []  # the rest of that sentence shares words with many products ("token", "request")
+        found = [(span, any(word in line[slice(*span)].lower() for word in names)) for span in spans]
+        asked = [m.span() for m in wanted.finditer(line)] if any(named for _, named in found) else []
+        met = any(named and any(start < span[1] and span[0] < end for start, end in asked) for span, named in found)
+        if found and not met and len(hits) < 5 and line[:240] not in hits:
+            hits.append(line[:240])
+    return hits
+
+
+_AWS_ERROR_CODE = re.compile(r"\bAn error occurred \(([A-Za-z.]+)\)", re.A)
+
+
+def _strict_auth_error(line):
+    return bool(_SIGN_IN_SENTENCE.search(line) or any(p.search(line) for p in AUTH_ERROR_PATTERNS if p.pattern not in _LOOSE))
 
 
 def shown(name, value):
@@ -585,6 +636,31 @@ def preflight_failure(rec):
     return f"{why}" + (f": {detail}" if detail else "")
 
 
+def no_verdict(state):
+    """Why the checks of a run gave no result: their stage ended in an error. None: they did, or did not run. A
+    verify.json beside it is the answer of an earlier check. The native CLI's envcheck.NoVerdict is the same."""
+    stage = ((state or {}).get("stages") or {}).get("verify") or {}
+    if stage.get("status") != "error":
+        return None
+    why = str(stage.get("error") or "")
+    return "the checks gave no result: " + (why.partition("Error: ")[2] or why)[:600]
+
+
+def output_lost(state):
+    """Says that the recording of what the worker printed has a hole: the disk did not take a part of it. None: it is
+    whole. The native CLI's envcheck.OutputLost is the same."""
+    lost = ((state or {}).get("execute") or {}).get("output_lost")
+    if not isinstance(lost, dict):
+        return None
+    what = "the recording of the worker's output is not whole"
+    if lost.get("stdout_lines"):
+        what = f"{lost['stdout_lines']} line(s) of the worker's output were lost"
+    if lost.get("stderr_lines"):
+        what += f"; {lost['stderr_lines']} line(s) of its error output were lost"
+    return (f"{what} ({lost.get('error')}): the transcript is incomplete, and what is counted from it (tool calls, "
+            "failures, tokens) can be too low")
+
+
 CHECKS_PROVE_NOTHING = "the checks passed, but they do not show that the worker did the task"
 
 
@@ -629,6 +705,11 @@ def task_outcome(outcome, state):
     return checked_outcome(outcome, state)
 
 
+def was_cut(state):
+    """Whether no verdict of this run counts, because a later check of it was begun and has not finished."""
+    return task_outcome("succeeded", state) == "check_cut"
+
+
 CHECK_CUT = ("the last check has not finished, so an earlier result does not count; `ajx run <trial>` asks again, or says "
              "why it cannot")
 
@@ -636,6 +717,17 @@ CHECK_CUT = ("the last check has not finished, so an earlier result does not cou
 def checked_outcome(outcome, state):
     """The outcome that finished checks give."""
     return "worker_failed" if outcome == "succeeded" and worker_problem(state) else outcome
+
+
+def verdict_doubt(outcome, checks_with_auth_errors, state):
+    """What must stand beside a verified outcome wherever it is shown: checks that hit credential errors
+    measured ajx's access, and checks that failed after a worker that did not end well judged only what it
+    left. "" when the outcome needs no such words. The native CLI's envcheck.VerdictDoubt is the same rule."""
+    if was_cut(state):
+        return ""  # nor does what the earlier checks met
+    count = len(checks_with_auth_errors or [])
+    problem = worker_problem(state) if outcome in ("failed", "partial") else None
+    return "; ".join(([f"{count} check(s) hit credential errors"] if count else []) + ([problem] if problem else []))
 
 
 def teardown_summary(results, defined, ran):
