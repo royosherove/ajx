@@ -14,6 +14,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"syscall"
 	"unicode"
 	"unicode/utf8"
 
@@ -480,7 +481,8 @@ func load(path string, o LoadOpts, read func(string) string) (M, error) {
 	if err != nil {
 		return nil, err
 	}
-	outputDir := Resolve(joinBase(base, od))
+	outputName := joinBase(base, od)
+	outputDir := Resolve(outputName)
 	trial["output_dir"] = outputDir
 	wr, ok := trial["workspace_root"].(string)
 	if !ok {
@@ -491,7 +493,7 @@ func load(path string, o LoadOpts, read func(string) string) (M, error) {
 	savedPlan := M{}
 	if cleanupOnly {
 		v, err := util.ReadJSON(filepath.Join(outputDir, "matrix-plan.json"), M{})
-		if err != nil {
+		if err != nil && !errors.Is(err, syscall.ELOOP) { // a link that leads to itself: nothing is saved there
 			return nil, err
 		}
 		if util.Truthy(v) {
@@ -747,6 +749,7 @@ func load(path string, o LoadOpts, read func(string) string) (M, error) {
 		"environments": profiles["environments"], "agent_configurations": profiles["agent_configurations"],
 		"_configuration_environment": util.Map(local["ajx-local"]),
 		"_cleanup_only":              cleanupOnly,
+		"_output_name":               outputName, // before its links are followed: runner.AcquireMatrixLock
 		"_misspelt_tables":           misspeltTables(raw),
 	}
 

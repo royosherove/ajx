@@ -83,6 +83,40 @@ def file_id(path):
     return str(info.st_dev), str(info.st_ino)
 
 
+def link_names(path):
+    """All names under which path leads to its place now: path itself, and the path after each link on the way.
+    Someone can remove or change one of the links later; the others then still lead there."""
+    names, done, rest, links = [], "/", str(path).split("/"), 0
+
+    def note():
+        if ".." not in rest:   # else no plain name yet: what comes before can be a link
+            name = "/" + os.path.normpath(os.path.join(done, *filter(None, rest))).lstrip("/")
+            if name not in names:
+                names.append(name)
+    note()
+    while rest:
+        part = rest.pop(0)
+        if part == "..":
+            done = os.path.dirname(done)
+            note()
+            continue
+        if not part:
+            continue
+        step = os.path.join(done, part)
+        try:
+            target = os.readlink(step) if links < 40 else None   # 40: links that lead in a circle
+        except (OSError, ValueError):
+            target = None
+        if target is None:
+            done = step
+            continue
+        links += 1
+        done = "/" if target.startswith("/") else done
+        rest = target.split("/") + rest
+        note()
+    return names
+
+
 def write_json(path, data):
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)

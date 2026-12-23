@@ -7,7 +7,9 @@ import (
 	"math"
 	"math/big"
 	"os"
+	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -257,6 +259,45 @@ func ShortPath(p string) string {
 		}
 	}
 	return p
+}
+
+// LinkNames are all names under which path leads to its place now: path itself,
+// and the path after each link on the way. Someone can remove or change one of
+// the links later; the others then still lead there.
+func LinkNames(path string) []string {
+	var names []string
+	done, rest := "/", strings.Split(path, "/")
+	note := func() {
+		if slices.Contains(rest, "..") { // no plain name yet: what comes before can be a link
+			return
+		}
+		if name := filepath.Join(append([]string{done}, rest...)...); !slices.Contains(names, name) {
+			names = append(names, name)
+		}
+	}
+	note()
+	for links := 0; len(rest) > 0; {
+		part := rest[0]
+		rest = rest[1:]
+		if part == ".." {
+			done = filepath.Dir(done)
+			note()
+			continue
+		}
+		next := filepath.Join(done, part)
+		target, err := os.Readlink(next)
+		if err != nil || links == 40 { // no link, or links that lead in a circle
+			done = next
+			continue
+		}
+		links++
+		if filepath.IsAbs(target) {
+			done = "/"
+		}
+		rest = append(strings.Split(target, "/"), rest...)
+		note()
+	}
+	return names
 }
 
 // FileID is the device and the inode number of the file or folder at path, as

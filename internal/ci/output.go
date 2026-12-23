@@ -37,7 +37,11 @@ func (s *Session) claimOutput(out string) error {
 	if err := os.MkdirAll(out, 0o755); err != nil {
 		return err
 	}
-	lock, err := runner.AcquireMatrixLock(out)
+	name := ""
+	if s.o.Output == "" {
+		name = util.S(s.sp["_output_name"])
+	}
+	lock, err := runner.AcquireMatrixLock(out, name)
 	if err != nil {
 		return err
 	}

@@ -444,8 +444,8 @@ func restartPreflight(t string, sp M, mode string, plan *string) error {
 			"Look at the Plan tab, then restart.", shown, util.Clip(planSha(t, sp), 12))
 	}
 	if mode == "same-folder" && outputDir(t, sp) != configuredOutput(t, sp) {
-		return Errorf(goesOn + "the trial file names another output folder now, so a restart here would start " +
-			"the whole trial there. Put the old output_dir back, or restart in a fresh folder.")
+		return Errorf(goesOn + "the trial file, or a link in its output path, leads to another output folder now, so a restart here would start " +
+			"the whole trial there. Put the old output_dir or link back, or restart in a fresh folder.")
 	}
 	if _, _, _, err := againPreflight(t, mode, plan); err != nil {
 		if ce, ok := asConsoleError(err); ok {

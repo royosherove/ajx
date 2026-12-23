@@ -253,7 +253,7 @@ Not checked. A pass says nothing about these:
 - a file write that fails (disk full): the code then stops before the launch
 - the second lock outside the output folder (`lockBeside`, `_lock_beside`): it is taken last
   and released first, and can only refuse one more start. It is for a folder that is removed
-  or replaced during a run, which the model does not have. Nor does it have a copied `.lock`
+  or replaced during a run, or a link to it that is, which the model does not have. Nor does it have a copied `.lock`
   (`LockCopied`, `lock_copied`: the record names another inode, so it holds nobody up).
 - early exits that only stop a run: dry run, changed trial inputs, cleanup-only
   mode, an unfinished or failed prepare, an interrupt between two stages

@@ -330,8 +330,8 @@ func reconcile(trial string, entries []M, skip map[int]bool) bool {
 	return changed
 }
 
-func lockInfo(out string) M {
-	info, err := runner.LockRecord(out)
+func lockInfo(out string, named ...string) M {
+	info, err := runner.LockRecord(out, named...)
 	if err != nil || info == nil {
 		return nil
 	}
@@ -353,7 +353,7 @@ func activeJob(trial string, entries []M, out string) M {
 			return e
 		}
 	}
-	if lock := lockInfo(out); lock != nil && util.Truthy(lock["alive"]) {
+	if lock := lockInfo(out, outputName(trial)); lock != nil && util.Truthy(lock["alive"]) {
 		return M{"job": "run", "pid": lock["pid"], "at": lock["at"], "actor": "outside",
 			"command": "ajx run (started outside the console)", "outside": true}
 	}

@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"testing"
 
+	"github.com/royosherove/ajx/internal/runner"
 	"github.com/royosherove/ajx/internal/util"
 )
 
@@ -43,5 +44,35 @@ func TestTheConsoleOfACopyLeavesTheFirstFoldersRunAlone(t *testing.T) {
 		if releaseAbandoned(out); len(asked) != want {
 			t.Fatalf("made in %s: asked %v", made, asked)
 		}
+	}
+}
+
+// The page still names the run, and can stop it, after the link to the reports
+// was removed under it; it shows the folder that run works in.
+func TestThePageNamesTheRunWhoseReportsLinkWasRemoved(t *testing.T) {
+	d := newDemo(t, "0")
+	sp, _ := load(d.trial)
+	named, real := outputName(d.trial), resolvePath(t.TempDir())
+	if named != configuredOutput(d.trial, sp) {
+		t.Fatal(named)
+	}
+	if err := os.MkdirAll(filepath.Dir(named), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	_ = os.RemoveAll(named)
+	if err := os.Symlink(real, named); err != nil {
+		t.Fatal(err)
+	}
+	l, err := runner.AcquireMatrixLock(real, named)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer l.Close()
+	if err := os.Remove(named); err != nil {
+		t.Fatal(err)
+	}
+	sp, _ = load(d.trial)
+	if lock := lockInfo(configuredOutput(d.trial, sp), named); util.Int(lock["pid"], 0) != os.Getpid() || lock["output"] != real {
+		t.Fatalf("the live run is not named: %v", lock)
 	}
 }

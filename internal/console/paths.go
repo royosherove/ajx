@@ -464,7 +464,10 @@ func load(trial string) (M, string) {
 // folder, and with a file that cannot be read the last run's.
 func outputDir(trial string, sp M) string {
 	out := configuredOutput(trial, sp)
-	if util.Truthy(lockInfo(out)["alive"]) {
+	if lock := lockInfo(out, outputName(trial)); util.Truthy(lock["alive"]) {
+		if at := util.S(lock["output"]); isDir(at) { // a link that led there was changed under the run
+			return at
+		}
 		return out
 	}
 	if live := liveOutput(trial); live != "" {
@@ -553,6 +556,11 @@ func configuredOutput(trial string, sp M) string {
 	if sp != nil {
 		return util.Str(util.Get(sp, "trial", "output_dir"))
 	}
+	return resolvePath(outputName(trial))
+}
+
+// outputName is the path that the trial file names, before its links are followed.
+func outputName(trial string) string {
 	raw := util.MapOr(rawTOML(trial)["trial"])
 	base := filepath.Dir(trial)
 	product, id := util.OrStr(pstr(raw["product"]), "product"), util.OrStr(pstr(raw["id"]), "trial")
@@ -562,12 +570,12 @@ func configuredOutput(trial string, sp M) string {
 	def := filepath.Join(base, "ajx-reports", product, id)
 	od := pstr(raw["output_dir"])
 	if od == "" {
-		return resolvePath(def)
+		return def
 	}
 	if filepath.IsAbs(od) {
-		return resolvePath(od)
+		return od
 	}
-	return resolvePath(filepath.Join(base, od))
+	return filepath.Join(base, od)
 }
 
 func promptPath(trial string, sp M) string {

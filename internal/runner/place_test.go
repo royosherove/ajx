@@ -364,3 +364,82 @@ func TestARunIsNamedWhenItsFolderWasReplacedByACopy(t *testing.T) {
 		t.Fatalf("the live run is not named: %v", record)
 	}
 }
+
+// A link on the way to the output folder is removed or changed during a run: the
+// next start comes to another folder, whose .lock is free.
+func TestASecondRunIsRefusedAfterALinkToTheOutputFolderWasChanged(t *testing.T) {
+	link := func(t *testing.T, target, name string) {
+		t.Helper()
+		_ = os.RemoveAll(name)
+		if err := os.Symlink(target, name); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for name, change := range map[string]func(t *testing.T, tmp string){
+		"removed":   func(t *testing.T, tmp string) { _ = os.Remove(filepath.Join(tmp, "t", "reports")) },
+		"elsewhere": func(t *testing.T, tmp string) { link(t, "../other", filepath.Join(tmp, "t", "reports")) },
+		"real folder": func(t *testing.T, tmp string) {
+			link(t, "x", filepath.Join(tmp, "t", "reports"))
+			_ = os.Remove(filepath.Join(tmp, "t", "reports"))
+			_ = os.MkdirAll(filepath.Join(tmp, "t", "reports", "p"), 0o755)
+		},
+		"in a chain": func(t *testing.T, tmp string) { link(t, "other", filepath.Join(tmp, "middle")) },
+		"to itself":  func(t *testing.T, tmp string) { link(t, "reports", filepath.Join(tmp, "t", "reports")) },
+		"by another name": func(t *testing.T, tmp string) {
+			link(t, "t", filepath.Join(tmp, "also-t"))
+			link(t, "../other", filepath.Join(tmp, "t", "reports"))
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			tmp := t.TempDir()
+			for _, dir := range []string{"t", "real", "other"} {
+				if err := os.Mkdir(filepath.Join(tmp, dir), 0o755); err != nil {
+					t.Fatal(err)
+				}
+			}
+			link(t, "real", filepath.Join(tmp, "middle"))
+			link(t, "../middle", filepath.Join(tmp, "t", "reports"))
+			named := filepath.Join(tmp, "t", "reports", "p")
+			first, err := AcquireMatrixLock(resolvePath(named), named)
+			if err != nil {
+				t.Fatal(err)
+			}
+			was := first.output
+			change(t, tmp)
+			if name == "by another name" {
+				named = filepath.Join(tmp, "also-t", "reports", "p")
+			}
+			now := resolvePath(named)
+			if now == was {
+				t.Fatal("the link still leads to the first folder")
+			}
+			if record, _ := LockRecord(now, named); util.Int(record["pid"], 0) != os.Getpid() || record["output"] != was {
+				t.Fatalf("the live run is not named: %v", record)
+			}
+			second, err := AcquireMatrixLock(now, named)
+			if err == nil {
+				second.Close()
+				t.Fatal("a second run was let in beside the first")
+			}
+			if text := err.Error(); !strings.Contains(text, was) || !strings.Contains(text, "link") || LockError(now, named) == nil {
+				t.Fatal(text)
+			}
+			if err := first.Close(); err != nil {
+				t.Fatal(err)
+			}
+			if name != "to itself" {
+				if second, err = AcquireMatrixLock(now, named); err != nil {
+					t.Fatal(err)
+				}
+				if err := second.Close(); err != nil {
+					t.Fatal(err)
+				}
+			}
+			for _, path := range outputNames(now, []string{named}) {
+				if exists(besidePath(path)) {
+					t.Fatal("a file was left in the temporary folder for " + path)
+				}
+			}
+		})
+	}
+}
