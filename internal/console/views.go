@@ -853,7 +853,7 @@ func outputView(sp M, out string, runs []M) M {
 	if sp != nil && attempts {
 		currentProfiles := M{"schema_version": 1, "environments": util.MapOr(sp["environments"]),
 			"agent_configurations": util.MapOr(sp["agent_configurations"])}
-		savedContract := util.Map(meta["cells_contract"])
+		savedContract := runner.SavedContract(meta, out)
 		savedInputs, inputsRecorded := meta["task_inputs"]
 		since := inputsSince(sp, out)
 		unsure = since.UnsureLines()
