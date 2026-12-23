@@ -337,7 +337,7 @@ func runMatrixLocked(ctx context.Context, sp M, o MatrixOpts) (M, error) {
 		return meta, &interruptError{}
 	}
 	if err := render.MatrixReport(sp, render.MatrixOpts{Synthesize: o.Synthesize && !recovery, Log: log, Ctx: ctx,
-		ChangedSince: spec.InputList(since.Changed)}); err != nil {
+		ChangedSince: since.Since()}); err != nil {
 		if util.Interrupted(err) || ctx.Err() != nil {
 			return meta, &interruptError{}
 		}

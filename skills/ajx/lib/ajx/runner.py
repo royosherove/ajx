@@ -903,6 +903,7 @@ class Run:
         requested = {k: self.cell.get(k) for k in ("harness", "model", "effort", "config", "auth")}
         self.state["execute"] = {**planned, "requested": requested, "started_at": now(), "stopped_at": None,
                                  "stop_reason": "running", "process_record": str(self.process_record)}
+        self.state["agent_folders"] = inputfiles.agent_folders(self.spec, self.cell)
         self.save()
         try:
             proc = self.harness.execute({**self.ctx(), "process_record": self.process_record})
@@ -2030,7 +2031,7 @@ def run_matrix(spec, only_cells=None, stages=None, keep_workspace=False, log=pri
             if not recovery:   # cleanup makes no verdict
                 since.note_end(spec)
         render.matrix_report(spec, synthesize=synthesize and not recovery, log=log,
-                             changed_since=inputfiles.listing(since.changed))
+                             changed_since=since.since())
     finally:
         release_lock(lock)
     return meta

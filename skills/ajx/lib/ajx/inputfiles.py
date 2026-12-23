@@ -35,6 +35,7 @@ INPUTS_FILE = "input-files.json"
 # the most files one folder may hold to be compared, and how much of it is read whole: one file, and all together
 MAX_FILES, MAX_WHOLE, MAX_BYTES = 100000, 64 << 20, 1 << 30
 CHANGED_SINCE = "Changed since these runs:"
+NOT_KNOWN = "It is not known whether"   # begins the text for attempts of an older ajx (InputCheck.since)
 CHANGED_SINCE_HELP = ("The results are from before that change, and the worker or a check may depend on it. "
                       "To check today's files and settings, run in a new output directory.")
 _STARTED = time.time()
@@ -48,6 +49,7 @@ class InputCheck:
         self.changed = []     # the verdicts are older than these: "expected.csv (changed)"
         self.unsure = []      # "notes.md (new)", or a file the trial's own commands may have written
         self.doubt = []       # of unsure: attempts of an older ajx are there, and these changed since it was first seen
+        self.older = False    # attempts of an older ajx are there: what changed is not known
         self.unknown = ""     # why (some of) the files cannot be compared
         self.record = None    # the record the attempts were made with
         self.started = False  # the output folder holds attempts
@@ -66,6 +68,15 @@ class InputCheck:
         except (OSError, ValueError, TypeError):
             pass   # without the note, one more file is refused or one fewer named
 
+    def since(self):
+        """The text for the pages and for `ajx report` and `ajx export`: what changed since the attempts, or that
+        this is not known. "" for nothing."""
+        if not self.older or self.changed:
+            return listing(self.changed)
+        return (f"{NOT_KNOWN} these results are about today's files and settings: an older ajx made attempts here and recorded "
+                "none of them." + (f" Other than when this ajx first ran here: {listing(self.doubt)}." if self.doubt else "")
+                + " To be sure, run in a new output directory.")
+
     def unsure_lines(self):
         """The sentences for what ajx cannot tell."""
         lines = []
@@ -82,8 +93,7 @@ class InputCheck:
         secret = any(_secret_file(name) for files in self.now["files"].values() for name in files or {})
         keyed = _dict(_dict(self.record).get("settings")).get("key")   # by a cell that is out of the plan today
         settings, key = _settings_record(spec, True, secret or bool(keyed))
-        record = {**self.now, "settings": settings,
-                  "agent_folders": _attempt_folders(spec, _dict(_dict(self.record).get("agent_folders")))}
+        record = {**self.now, "settings": settings}
         if self.record is None and self.started:
             record["adopted_at"] = record["recorded_at"]
         if self.record is not None:
@@ -457,9 +467,10 @@ def check(spec):
     if c.record is not None:
         _compare_settings(c, spec)
         _adopted(c)
-        _compare_agent_folders(c, spec)
     elif c.started:
-        c.unknown = _OLDER_ATTEMPTS
+        c.older, c.unknown = True, _OLDER_ATTEMPTS
+    if c.started:
+        _compare_agent_folders(c, spec)
     c.now = {"schema_version": 1, "recorded_at": began, "files": files, "opened": opened, "saved": saved, "doctor_said": said,
              "ajx_files": sorted(_key(os.path.relpath(p, base)) for p in own)}
     return c
@@ -473,8 +484,9 @@ def _adopted(c):
     """The attempts are older than their record, which was made by the first later run. Whether a file is still what
     they had is not known, and stays so: a change since then may have put back what they had, or not. A run refuses it,
     with these words."""
-    if not c.record.get("adopted_at"):
+    if not isinstance(c.record.get("adopted_at"), str):
         return
+    c.older = True
     c.doubt = [f"{name.removesuffix(')')} since ajx first recorded this folder)" for name in c.changed]
     c.unsure += c.doubt
     c.changed, c.ended = [], {}
@@ -482,7 +494,8 @@ def _adopted(c):
 
 
 # A skill or a memory file in the person's own agent folder (~/.kiro/skills) belongs to no trial, but the worker may
-# load it. A run records one digest per such folder and attempt, never a name or a text from it, and a change is named later.
+# load it. An attempt records one digest per such folder as its worker starts, never a name or a text from it, and a
+# change is named later.
 # (path, the variable that sets the folder in place of the first part of path, only read with config = "user")
 _AGENT_FOLDERS = {
     "codex": (("~/.agents/skills", "", False), ("~/.codex/skills", "CODEX_HOME", True), ("~/.codex/prompts", "CODEX_HOME", True),
@@ -503,7 +516,9 @@ def _agent_folder_marks(spec, cell, seen):
     conf = cell.get("runner") or spec.get("runner") or "local"
     kind = conf.get("type") or "local" if isinstance(conf, dict) else conf
     folders = _AGENT_FOLDERS.get(cell["harness"])
-    if environment and environment.get("backend") != "local" or kind not in ("local", "wrapper") or folders is None:
+    if environment:   # a local one has a home folder of its own
+        return {} if environment.get("backend") == "local" else None
+    if kind not in ("local", "wrapper") or folders is None:
         return None
     env = {**os.environ, **{k: v for k, v in {**spec["env"], **(cell.get("env") or {})}.items() if isinstance(v, str) and v}}
     out = {}
@@ -522,22 +537,9 @@ def _agent_folder_marks(spec, cell, seen):
     return out
 
 
-def _attempt_folders(spec, recorded):
-    """The marks per attempt: of today for one that did not start its worker yet, else those it was started with;
-    None where that is not known."""
-    out, seen = dict(recorded), {}
-    for cell, rep in specmod.run_plan(spec):
-        run_id = f"{cell['id']}-r{rep}"
-        out[run_id] = out.get(run_id) if _worker_started(spec, run_id) else _agent_folder_marks(spec, cell, seen)
-    return out
-
-
-def _worker_started(spec, run_id):
-    try:
-        state = _dict(read_json(Path(spec["trial"]["output_dir"]) / "runs" / run_id / "state.json", {}))
-    except (OSError, ValueError, RecursionError):
-        return False
-    return _dict(state.get("stages")).get("execute") is not None
+def agent_folders(spec, cell):
+    """The marks for an attempt whose worker starts now; the runner keeps them in its state.json. None: not looked at."""
+    return _agent_folder_marks(spec, cell, {})
 
 
 def _folder_mark(spec, path):
@@ -556,17 +558,16 @@ def _folder_mark(spec, path):
 
 
 def _compare_agent_folders(c, spec):
-    """Names the folders that hold something else now than when an attempt was started."""
+    """Names the folders that hold something else now than when the worker of an attempt started."""
     named, seen = set(), {}
-    attempts = _dict(c.record.get("agent_folders"))
-    for cell in spec["cells"]:
-        now = None
-        for run_id, was in attempts.items():
-            if run_id.rpartition("-r")[0] != cell["id"] or not isinstance(was, dict) or not _worker_started(spec, run_id):
-                continue
-            if now is None:
-                now = _agent_folder_marks(spec, cell, seen) or {}
-            named |= {folder for folder, mark in was.items() if mark is not None and now.get(folder) not in (None, mark)}
+    for cell, rep in specmod.run_plan(spec):
+        try:
+            state = _dict(read_json(Path(spec["trial"]["output_dir"]) / "runs" / f"{cell['id']}-r{rep}" / "state.json", {}))
+        except (OSError, ValueError, RecursionError):
+            continue
+        was = _dict(state.get("agent_folders"))
+        now = was and _agent_folder_marks(spec, cell, seen) or {}
+        named |= {folder for folder, mark in was.items() if mark is not None and now.get(folder) not in (None, mark)}
     c.unsure += [f"your own {folder} (changed)" for folder in sorted(named)]
 
 

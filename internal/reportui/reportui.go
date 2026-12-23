@@ -17,6 +17,7 @@ import (
 	"github.com/royosherove/ajx/internal/measure"
 	"github.com/royosherove/ajx/internal/render/pyfmt"
 	"github.com/royosherove/ajx/internal/res"
+	"github.com/royosherove/ajx/internal/spec"
 	"github.com/royosherove/ajx/internal/util"
 )
 
@@ -788,6 +789,9 @@ const (
 func changedNotice(files any) string {
 	if !util.Truthy(files) {
 		return ""
+	}
+	if text := util.S(files); strings.HasPrefix(text, spec.NotKnown) {
+		return `<div class="notice bad">` + Esc(text) + `</div>`
 	}
 	return `<div class="notice bad"><strong>` + ChangedSince + `</strong> ` + Esc(files) + `. ` + ChangedSinceHelp + `</div>`
 }

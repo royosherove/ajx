@@ -79,6 +79,7 @@ type InputCheck struct {
 	Changed []string // the verdicts are older than these: "expected.csv (changed)"
 	Unsure  []string // files ajx cannot tell about: "notes.md (new)", or one the trial's own commands may have written
 	Doubt   []string // of Unsure: attempts of an older ajx are there, and these changed since it was first seen
+	Older   bool     // attempts of an older ajx are there: Changed is not known
 	Unknown string   // why (some of) the files cannot be compared; "" when all were
 	Record  M        // the record the attempts were made with, nil when there is none
 	Started bool     // the output folder holds attempts
@@ -526,9 +527,11 @@ func CheckInputs(sp M) *InputCheck {
 	if c.Record != nil {
 		c.compareSettings(sp)
 		c.adopted()
-		c.compareAgentFolders(sp)
 	} else if c.Started {
-		c.Unknown = olderAttempts
+		c.Older, c.Unknown = true, olderAttempts
+	}
+	if c.Started {
+		c.compareAgentFolders(sp)
 	}
 	paths := []string{}
 	for real := range own {
@@ -555,7 +558,7 @@ func (c *InputCheck) adopted() {
 	for _, name := range c.Changed {
 		c.Doubt = append(c.Doubt, strings.TrimSuffix(name, ")")+" since ajx first recorded this folder)")
 	}
-	c.Unsure, c.Changed, c.ended = append(c.Unsure, c.Doubt...), nil, nil
+	c.Unsure, c.Changed, c.ended, c.Older = append(c.Unsure, c.Doubt...), nil, nil, true
 	c.Unknown = strings.TrimPrefix(c.Unknown+"; ", "; ") + olderAttempts
 }
 
@@ -869,7 +872,7 @@ func (c *InputCheck) Save(sp M) error {
 	}
 	keyed := util.MapOr(util.MapOr(c.Record)["settings"])["key"] != nil // by a cell that is out of the plan today
 	settings, key := settingsRecord(sp, true, secret || keyed)
-	record["settings"], record["agent_folders"] = settings, attemptFolders(sp, util.MapOr(util.MapOr(c.Record)["agent_folders"]))
+	record["settings"] = settings
 	if c.Record == nil && c.Started {
 		record["adopted_at"] = record["recorded_at"]
 	}
@@ -1161,6 +1164,22 @@ func (t *commandTimes) beforeChecks(at time.Time) bool {
 		return false
 	}
 	return !t.recorded.IsZero() && !at.Before(t.recorded.Add(-25*time.Millisecond)) && (t.firstVerify.IsZero() || at.Before(t.firstVerify))
+}
+
+// NotKnown begins the text that Since gives for attempts of an older ajx.
+const NotKnown = "It is not known whether"
+
+// Since is the text for the pages and for `ajx report` and `ajx export`: what
+// changed since the attempts, or that this is not known. "" for nothing.
+func (c *InputCheck) Since() string {
+	if !c.Older || len(c.Changed) > 0 {
+		return InputList(c.Changed)
+	}
+	text := NotKnown + " these results are about today's files and settings: an older ajx made attempts here and recorded none of them."
+	if len(c.Doubt) > 0 {
+		text += " Other than when this ajx first ran here: " + InputList(c.Doubt) + "."
+	}
+	return text + " To be sure, run in a new output directory."
 }
 
 // UnsureLines are the sentences for what ajx cannot tell; nil for none.

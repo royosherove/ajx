@@ -36,8 +36,8 @@ func reportCmd(ctx context.Context, ns *Namespace) (int, error) {
 	}
 	jsonMode := ns.Bool("json")
 	out := util.S(util.Get(sp, "trial", "output_dir"))
-	since := inputsSince(out, sp).Changed
-	changed := spec.InputList(since)
+	since := inputsSince(out, sp)
+	changed := since.Since()
 	log := func(m string) { fmt.Fprintln(Stderr, m) } // stdout is the path or the JSON document only
 	unlock, err := render.LockReport(ctx, out, log)
 	if err != nil {
@@ -68,7 +68,7 @@ func reportCmd(ctx context.Context, ns *Namespace) (int, error) {
 		}
 		emitJSON(util.M{"schema_version": SchemaVersion, "command": "report", "ok": true, "exit_code": 0, "output_dir": out,
 			"index": index, "matrix_markdown": filepath.Join(out, "matrix.md"), "matrix_json": filepath.Join(out, "matrix.json"),
-			"runs_rendered": rendered, "synthesis": !ns.Bool("no_synthesis"), "changed_since": strs(since)})
+			"runs_rendered": rendered, "synthesis": !ns.Bool("no_synthesis"), "changed_since": changedList(since)})
 		return 0, nil
 	}
 	if changed != "" {
@@ -160,7 +160,7 @@ func cmdExport(ns *Namespace) (int, error) {
 	changed := ""
 	since := inputsSince(out, sp)
 	if since != nil {
-		changed = spec.InputList(since.Changed)
+		changed = since.Since()
 	}
 	if changed != "" {
 		fmt.Fprintln(Stderr, changedLine(changed))
@@ -223,7 +223,7 @@ func cmdExport(ns *Namespace) (int, error) {
 
 // changedList is what changed since the runs, for a JSON document; null when that is not known.
 func changedList(c *spec.InputCheck) any {
-	if c == nil || c.Record == nil && len(c.Changed) == 0 {
+	if c == nil || (c.Record == nil || c.Older) && len(c.Changed) == 0 {
 		return nil
 	}
 	return strs(c.Changed)

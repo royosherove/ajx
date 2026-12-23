@@ -478,6 +478,13 @@ class InputFilesTest(unittest.TestCase):
                              ([], ["expected.csv (changed since ajx first recorded this folder)"]))
             with self.assertRaisesRegex(specmod.SpecError, "it is not known whether the attempts"):
                 self.run_matrix()
+        said = self.cli("report", str(self.trial), "--no-synthesis").stderr
+        self.assertIn("It is not known whether these results", said)
+        self.assertNotIn("CHANGED SINCE", said)
+        for page in ("index.html", "matrix.md"):
+            text = (self.out / page).read_text()
+            self.assertIn("It is not known whether these results", text)
+            self.assertNotIn("Changed since these runs", text)
         expected.write_text("corrected\n")
         self.run_matrix()
 
@@ -500,9 +507,9 @@ class InputFilesTest(unittest.TestCase):
                 self.run_matrix()   # the second attempt has the other skill
                 skill.write_text("one\n")
                 self.assertEqual(self.since().unsure, ["your own ~/.kiro/skills (changed)"])
-                record = (self.out / inputfiles.INPUTS_FILE).read_text()
-                self.assertNotIn("private-name", record)
-                self.assertEqual(len({str(v) for v in json.loads(record)["agent_folders"].values()}), 2)
+                states = [path.read_text() for path in self.out.glob("runs/*/state.json")]
+                self.assertNotIn("private-name", "".join(states))
+                self.assertEqual(len({str(json.loads(state)["agent_folders"]) for state in states}), 2)
             self.assertEqual({k: v == "none" for k, v in marks().items()},
                              {"~/.kiro/skills": False, "~/.kiro/agents": True, "~/.kiro/steering": True})
             self.assertEqual(marks(agent_configuration="x"), {})

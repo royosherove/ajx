@@ -79,15 +79,13 @@ func CompareSettings(before, after SettingsSide) (d SettingsDiff) {
 		}
 	}
 	sides := [2]SettingsSide{before, after}
-	var settings, folders [2]M
+	var settings [2]M
 	for i, side := range sides {
 		if side.Out == "" {
 			continue
 		}
 		if record := readInputs(side.Out); record["adopted_at"] == nil {
-			settings[i], folders[i] = util.MapOr(record["settings"]), util.MapOr(record["agent_folders"])
-		} else {
-			folders[i] = util.MapOr(record["agent_folders"]) // of the attempts that this ajx added
+			settings[i] = util.MapOr(record["settings"])
 		}
 	}
 	// compared tells the values of the attempts apart: nil is "not known", "" is "not set".
@@ -111,8 +109,10 @@ func CompareSettings(before, after SettingsSide) (d SettingsDiff) {
 		}
 		return known, same
 	}
-	sameKey := settings[0]["key"] != nil && settings[0]["key"] == settings[1]["key"] ||
-		settings[0]["trial_sha256"] != nil && settings[0]["trial_sha256"] == settings[1]["trial_sha256"]
+	sameKey := util.S(settings[0]["key"]) != "" && util.S(settings[0]["key"]) == util.S(settings[1]["key"])
+	if sha := util.S(settings[0]["trial_sha256"]); !sameKey && sha != "" && sha == util.S(settings[1]["trial_sha256"]) {
+		settings[1], sameKey = settings[0], true // two checkouts of one trial file: only the keys of the digests differ
+	}
 	for _, setting := range [][2]string{{"env", EnvValues}, {"worker", WorkerCommand}, {"runner", RunnerSetting}} {
 		tag := func(i int, attempt string) any {
 			cell, ok := util.MapOr(settings[i]["cells"])[attemptCell(attempt)].(M)
@@ -134,8 +134,8 @@ func CompareSettings(before, after SettingsSide) (d SettingsDiff) {
 		add(setting[1], known, same)
 	}
 	known, same := compared(func(i int, attempt string) any {
-		marks, ok := folders[i][attempt].(M)
-		if !ok {
+		marks := attemptFolders(sides[i].Out, attempt)
+		if marks == nil || sides[i].Out == "" {
 			return nil
 		}
 		for _, mark := range marks {

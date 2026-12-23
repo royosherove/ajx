@@ -118,6 +118,11 @@ func JUnit(result util.M) string {
 		if rep := util.Str(util.Get(r, "artifacts", "report")); rep != "" {
 			outLines = append(outLines, "report: "+rep)
 		}
+		for _, r := range util.Maps(result["reasons"]) {
+			if r["code"] == "inputs_unsure" {
+				outLines = append(outLines, "note: "+util.Str(r["message"]))
+			}
+		}
 		tc.out = strings.Join(outLines, "\n")
 		switch util.S(r["outcome"]) {
 		case "passed":

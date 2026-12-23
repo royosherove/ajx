@@ -12,10 +12,11 @@ import (
 )
 
 // A skill or a memory file in the person's own agent folder (~/.kiro/skills)
-// belongs to no trial, but the worker may load it. A run records one digest per
-// such folder and attempt, never a name or a text from it, and a change is named later.
+// belongs to no trial, but the worker may load it. An attempt records one digest
+// per such folder as its worker starts, never a name or a text from it, and a
+// change is named later.
 //
-// skills/ajx/lib/ajx/inputfiles.py has the same table; the record is shared.
+// skills/ajx/lib/ajx/inputfiles.py has the same table; the state is shared.
 var agentFolders = map[string][]struct {
 	path string
 	env  string // sets the folder in place of the first part of path
@@ -33,7 +34,10 @@ func agentFolderMarks(sp, cell M, seen M) M {
 	if util.Truthy(cellOrTrial(sp, cell, "agent_configuration")) { // a profile names its skills, and the run copies them
 		return M{}
 	}
-	if env := EnvironmentFor(sp, cell); env != nil && env["backend"] != "local" {
+	if env := EnvironmentFor(sp, cell); env != nil {
+		if env["backend"] == "local" {
+			return M{} // it has a home folder of its own
+		}
 		return nil
 	}
 	runner := util.Or(cell["runner"], sp["runner"])
@@ -72,37 +76,6 @@ func agentFolderMarks(sp, cell M, seen M) M {
 	return out
 }
 
-// attemptFolders are the marks per attempt: of today for one that did not start
-// its worker yet, else those it was started with; nil where that is not known.
-func attemptFolders(sp M, recorded M) M {
-	plan, err := RunPlan(sp, nil)
-	if err != nil {
-		return recorded
-	}
-	out, seen := M{}, M{}
-	for id, marks := range recorded {
-		out[id] = marks
-	}
-	for _, it := range plan {
-		id := fmt.Sprintf("%s-r%d", util.Str(it.Cell["id"]), it.Rep)
-		if workerStarted(sp, id) {
-			if _, ok := out[id]; !ok {
-				out[id] = nil
-			}
-		} else if marks := agentFolderMarks(sp, it.Cell, seen); marks != nil {
-			out[id] = marks
-		} else {
-			out[id] = nil
-		}
-	}
-	return out
-}
-
-func workerStarted(sp M, id string) bool {
-	state := util.ReadMap(filepath.Join(util.S(util.Get(sp, "trial", "output_dir")), "runs", id, "state.json"))
-	return util.MapOr(state["stages"])["execute"] != nil
-}
-
 func folderMark(sp M, path string) any {
 	info, err := os.Stat(path)
 	if err != nil {
@@ -127,24 +100,39 @@ func folderMark(sp M, path string) any {
 	return hex.EncodeToString(h.Sum(nil))
 }
 
+// AgentFolders are the marks for an attempt whose worker starts now; the runner
+// keeps them in its state.json.
+func AgentFolders(sp, cell M) any {
+	if marks := agentFolderMarks(sp, cell, M{}); marks != nil {
+		return marks
+	}
+	return nil // not looked at
+}
+
+// attemptFolders is what AgentFolders gave when the attempt's worker started; nil when that is not known.
+func attemptFolders(out, id string) M {
+	marks, _ := util.ReadMap(filepath.Join(out, "runs", id, "state.json"))["agent_folders"].(M)
+	return marks
+}
+
 // compareAgentFolders names the folders that hold something else now than
-// when an attempt was started.
+// when the worker of an attempt started.
 func (c *InputCheck) compareAgentFolders(sp M) {
-	attempts, seen, named := util.MapOr(c.Record["agent_folders"]), M{}, map[string]bool{}
-	for _, cell := range util.Maps(sp["cells"]) {
-		var now M
-		for id, was := range attempts {
-			was, ok := was.(M)
-			if attemptCell(id) != util.Str(cell["id"]) || !ok || !workerStarted(sp, id) {
-				continue
-			}
-			if now == nil {
-				now = agentFolderMarks(sp, cell, seen)
-			}
-			for folder, mark := range was {
-				if mark != nil && now[folder] != nil && mark != now[folder] {
-					named[folder] = true
-				}
+	out := util.S(util.Get(sp, "trial", "output_dir"))
+	plan, err := RunPlan(sp, nil)
+	if err != nil {
+		return
+	}
+	seen, named := M{}, map[string]bool{}
+	for _, it := range plan {
+		was := attemptFolders(out, fmt.Sprintf("%s-r%d", util.Str(it.Cell["id"]), it.Rep))
+		if len(was) == 0 {
+			continue
+		}
+		now := agentFolderMarks(sp, it.Cell, seen)
+		for folder, mark := range was {
+			if mark != nil && now[folder] != nil && util.S(mark) != util.S(now[folder]) {
+				named[folder] = true
 			}
 		}
 	}
