@@ -200,7 +200,7 @@ var (
 func AWSFromSettings(q SignInQuery) bool {
 	folder := util.OrStr(q.Env["CLAUDE_CONFIG_DIR"], filepath.Join(q.Env["HOME"], ".claude"))
 	for _, file := range []string{filepath.Join(folder, "settings.json"), filepath.Join(q.Dir, ".claude", "settings.json"),
-		filepath.Join(q.Dir, ".claude", "settings.local.json")} {
+		filepath.Join(q.Dir, ".claude", "settings.local.json"), ClaudeManagedSettings} {
 		settings := util.ReadMap(file)
 		if util.Truthy(settings["awsCredentialExport"]) || util.Truthy(settings["awsAuthRefresh"]) {
 			return true
@@ -312,6 +312,13 @@ func codexSignIn(q SignInQuery) SignIn {
 		return given(v) // it wins over a saved sign-in
 	}
 	if saved == nil && q.Env["OPENAI_API_KEY"] != "" {
+		if q.Run != nil {
+			q.Env = util.MergeEnv(q.Env)
+			delete(q.Env, "OPENAI_API_KEY")
+			if in := codexSignIn(q); in.State == SignInGiven {
+				return in // a saved sign-in, which counts in every version
+			}
+		}
 		return SignIn{SignInOpen, "OPENAI_API_KEY is set, and newer Codex versions read only CODEX_API_KEY or a saved sign-in"}
 	}
 	if q.Run == nil {

@@ -636,6 +636,20 @@ func onlySavedSignInMissing(auth plugin.Auth) bool {
 	return auth.Base().StagesSignIn && len(auth.Base().Problems(nil)) == 0
 }
 
+// savedSignInMissing: the missing file is still among problems, which may hold
+// other faults of the cell too.
+func savedSignInMissing(auth plugin.Auth, problems []string) bool {
+	if !onlySavedSignInMissing(auth) {
+		return false
+	}
+	for _, p := range auth.Problems(nil) {
+		if util.Contains(problems, p) {
+			return true
+		}
+	}
+	return false
+}
+
 // doctorTools asks the declared starting tools of an environment profile as
 // prepare does, before anything else runs there: without a required one the
 // run stops. Only the container can answer for its own. Cells that share an
@@ -1115,7 +1129,7 @@ func doctorCells(sp util.M, tmp string, r *report, offline bool) (bool, error) {
 			if len(probs) > 0 {
 				r.line("    PROBLEMS: %s", spec.ReprList(probs))
 				ok = false
-				if onlySavedSignInMissing(auth) {
+				if savedSignInMissing(auth, probs) {
 					r.lateSignIns = append(r.lateSignIns, auth.Base().Profile)
 				}
 			}
@@ -1342,9 +1356,9 @@ func doctorCells(sp util.M, tmp string, r *report, offline bool) (bool, error) {
 		if len(probs) > 0 {
 			r.line("    PROBLEMS: %s", spec.ReprList(probs))
 			ok = false
-			if onlySavedSignInMissing(auth) && unsigned { // a clean cell gets its copy before any step
+			if saved := savedSignInMissing(auth, probs); saved && unsigned { // a clean cell gets its copy before any step
 				r.lateSignIns = append(r.lateSignIns, ab.Profile)
-			} else if onlySavedSignInMissing(auth) {
+			} else if saved {
 				r.signInFailed(sp, ab.Profile, false)
 			}
 		}

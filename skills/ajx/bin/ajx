@@ -527,6 +527,11 @@ def _one_line(text):
     return text if len(text) <= 200 else text[:197] + "..."
 
 
+def _saved_sign_in_missing(auth, problems):
+    """The missing file is still among problems, which may hold other faults of the cell too."""
+    return envcheck.only_the_saved_sign_in_is_missing(auth) and any(p in problems for p in auth.problems())
+
+
 def _doctor_tools(cell, profile, rn, ctx, skipped, unchecked, once):
     """Ask the declared starting tools of an environment profile as prepare does, before anything else runs
     there: without a required one the run stops. Only the container can answer for its own. Cells that share
@@ -749,9 +754,6 @@ def _doctor_cells(spec, tmp, skipped=None, unchecked=None, failed_sign_ins=None,
     # The reporter works on this machine: a step inside an environment does not sign it in.
     host_only = all(specmod.environment_for(spec, cell) for cell in spec["cells"])
     first, _ = _sign_in_first(spec, reporter_auth.profile, host_only)
-    if reporter_problems and first and envcheck.only_the_saved_sign_in_is_missing(reporter_auth):
-        _uncheck(unchecked, "reporter", "saved sign-in", f"{_failed_here('; '.join(reporter_problems), '', first)}. {WHY_REPORT}")
-        reporter_problems = []
     if not offline:  # the report is a model call too: its sign-in is checked like a cell's
         reporter_env, says_where = sign_in.saved_env(reporter_auth, child_env(reporter_auth.env(), reporter_auth.unset()))
         if not says_where and envcheck.stages_sign_in(reporter_auth):
@@ -766,6 +768,9 @@ def _doctor_cells(spec, tmp, skipped=None, unchecked=None, failed_sign_ins=None,
         if reporter_problems and envcheck.only_the_saved_sign_in_is_missing(reporter_auth) and sign_in.sign_in_of(
                 query._replace(run=None))[0] == sign_in.GIVEN:
             reporter_problems, reporter_ready = [], True  # a key: it needs no saved sign-in
+        if reporter_problems and first and envcheck.only_the_saved_sign_in_is_missing(reporter_auth):
+            _uncheck(unchecked, "reporter", "saved sign-in", f"{_failed_here('; '.join(reporter_problems), '', first)}. {WHY_REPORT}")
+            reporter_problems = []
         reporter_probe, (state, text) = _ask_sign_in(query, reporter_ready, lambda: once(
             ("auth", reporter_auth.profile, reporter_auth.harness, sig(reporter_env)),
             lambda: envcheck.probe_auth_identity(reporter_auth, reporter_env)))
@@ -891,7 +896,7 @@ def _doctor_cells(spec, tmp, skipped=None, unchecked=None, failed_sign_ins=None,
             if probs:
                 print(f"    PROBLEMS: {probs}")
                 ok = False
-                if envcheck.only_the_saved_sign_in_is_missing(auth):
+                if _saved_sign_in_missing(auth, probs):
                     late_sign_ins.append(auth.profile)
             add_group(rn.child_env(ctx["check_env"], ctx["unset_env"]), cell, None, ctx, True, unsigned)
             continue
@@ -1034,14 +1039,14 @@ def _doctor_cells(spec, tmp, skipped=None, unchecked=None, failed_sign_ins=None,
         if probs:
             print(f"    PROBLEMS: {probs}")
             ok = False
-            if envcheck.only_the_saved_sign_in_is_missing(auth):  # a clean cell gets its copy before any step
+            if _saved_sign_in_missing(auth, probs):  # a clean cell gets its copy before any step
                 late_sign_ins.append(auth.profile) if unsigned else sign_in_failed(auth.profile)
         if not profile:
             print(f"    runner={rn.name} {rn.describe()}")
             for line in specmod.mount_lines(spec, cell):
                 print(f"    {line}")
             if late_mounts:
-                _uncheck(unchecked, cell["id"], "mounts", f"{'; '.join(late_mounts)}. A run first does [[setup]] or "
+                uncheck(cell["id"], "mounts", f"{'; '.join(late_mounts)}. A run first does [[setup]] or "
                          "[[preflight]], which may make it; without it no worker starts")
         if profile:
             add_group(rn.child_env(ctx["check_env"], ctx["unset_env"]), cell, checks["task_identity"], ctx, False, unsigned)

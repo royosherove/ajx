@@ -155,7 +155,7 @@ def aws_from_settings(query):
     Only the names of the settings are looked at."""
     folder = query.env.get("CLAUDE_CONFIG_DIR") or os.path.join(query.env.get("HOME", ""), ".claude")
     for file in (os.path.join(folder, "settings.json"), os.path.join(query.folder, ".claude", "settings.json"),
-                 os.path.join(query.folder, ".claude", "settings.local.json")):
+                 os.path.join(query.folder, ".claude", "settings.local.json"), query.harness.managed_settings):
         try:
             with open(file, encoding="utf-8") as text:
                 settings = json.load(text)
@@ -260,6 +260,10 @@ def _codex(query):
     if found := _given(env, "CODEX_API_KEY", "CODEX_ACCESS_TOKEN"):
         return found  # it wins over a saved sign-in
     if not saved and env.get("OPENAI_API_KEY"):
+        if query.run is not None:
+            kept = _codex(query._replace(env={k: v for k, v in env.items() if k != "OPENAI_API_KEY"}))
+            if kept[0] == GIVEN:
+                return kept  # a saved sign-in, which counts in every version
         return OPEN, "OPENAI_API_KEY is set, and newer Codex versions read only CODEX_API_KEY or a saved sign-in"
     if query.run is None:
         return OPEN, ""
