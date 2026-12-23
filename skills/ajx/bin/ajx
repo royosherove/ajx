@@ -1212,8 +1212,6 @@ def cmd_status(args):
             cleanup.append(f"{d.name}: {container}")
         verify = read_json(d / "verify.json", {})
         verified = verify.get("outcome") or read_json(d / "run.json", {}).get("task_outcome_verified") or ""
-        if stages.get("verify") == "error":   # what is saved is the answer of an earlier check
-            verify, verified = {}, ""
         if envcheck.task_outcome(verified, st) == "worker_failed":
             verified = f"worker_failed: {envcheck.worker_problem(st)}; {envcheck.CHECKS_PROVE_NOTHING}"
         elif envcheck.task_outcome(verified, st) == "check_cut":
@@ -1231,7 +1229,7 @@ def cmd_status(args):
             print(f"  {active['stage']}: started {active['started_at'] or 'unknown'}; elapsed {elapsed}"
                   " (stage marker age; process liveness unverified)")
         files = (st.get("paths") or {}).get("workspace")
-        cut = stages.get("archive")
+        cut = "interrupted" if left and left["stage"] == "archive" else stages.get("archive")
         if files and stages.get("execute") and Path(files).is_dir() and not st.get("files_gone") and files != (st.get("archived") or {}).get("workspace") \
                 and (cut == "interrupted" or cut == "error" and not (st.get("archived") or {}).get("workspace")):
             print(f"  {d.name}: the worker's files are still in {files}; move them into the run folder with `ajx run <trial> --runs {d.name}`")
