@@ -991,27 +991,27 @@ RUNS, CHILD_RUNS, HAS_ENDED, NOT_CERTAIN = "runs", "child_runs", "ended", "unkno
 
 
 def recorded_worker(path):
-    """(answer, pid of the owner): whether the worker of a launch record still runs. CHILD_RUNS: the worker
+    """Whether the worker of a launch record still runs. CHILD_RUNS: the worker
     itself ended, a process it started has not. It only looks: it signals nothing and writes nothing. A
     process that merely has the recorded pid is NOT_CERTAIN, never RUNS."""
     try:
         record = _read_record(path)
     except WorkerStopError:
-        return NOT_CERTAIN, 0
+        return NOT_CERTAIN
     if record.get("stopped") is True or _last_word(record):
-        return HAS_ENDED, 0
+        return HAS_ENDED
     try:
         reply = _call(record, "status", time.monotonic() + 2)  # "ended": an owner of the Go CLI; the file: an older one
         ended = reply.get("result") or reply.get("ended") or Path(record["socket"]).with_name("result.json").exists()
-        return (CHILD_RUNS if ended else RUNS), reply["pid"]
+        return CHILD_RUNS if ended else RUNS
     except (OSError, ValueError, WorkerStopError):
         pass
     try:
         if record.get("host") == socket.gethostname() and record["pid"] > 1 and not _owner_active(record):
-            return HAS_ENDED, 0
+            return HAS_ENDED
     except WorkerStopError:
         pass
-    return NOT_CERTAIN, 0
+    return NOT_CERTAIN
 
 
 def stop_recorded(path, ask=ASK_SECONDS):

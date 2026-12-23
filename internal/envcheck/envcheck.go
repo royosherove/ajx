@@ -77,6 +77,9 @@ func CheckAuthErrors(check, res M) []string {
 	}
 	own, signsIn := strings.ToLower(cmd), spec.SignsIn(cmd)
 	asked := func(at []int, line string) bool { // expect_stdout names these very words: not only the line, nor just anything (`.+`)
+		if code := awsErrorCode.FindStringSubmatchIndex(line); code != nil {
+			at = code[2:4] // the rest of that sentence shares words with many products ("token", "request")
+		}
 		names := false
 		for _, word := range longWord.FindAllString(strings.ToLower(util.S(check["expect_stdout"])), -1) {
 			names = names || strings.Contains(strings.ToLower(line[at[0]:at[1]]), word)
@@ -110,6 +113,8 @@ func CheckAuthErrors(check, res M) []string {
 	}
 	return hits
 }
+
+var awsErrorCode = regexp.MustCompile(`\bAn error occurred \(([A-Za-z.]+)\)`)
 
 var longWord = regexp.MustCompile(`[a-z]{4,}`)
 

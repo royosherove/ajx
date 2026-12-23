@@ -507,11 +507,8 @@ func statusDoc(path string, tail *int) (int, util.M, error) {
 			"cleanup_confirmed": confirmed, "started": row.started, "runner_state": row.liveness, "left_running": nilIfEmpty(row.servers), "stage_errors": stageErrors(row.state),
 			"active_stages": activeStages(row, time.Now()), "abandoned": nil}
 		if row.left != nil {
-			rec["abandoned"] = util.M{"stage": row.left.Stage, "worker": row.left.Worker, "pid": nil, "cleanup": row.left.Cleanup,
+			rec["abandoned"] = util.M{"stage": row.left.Stage, "worker": row.left.Worker, "left": strs(row.left.Left), "cleanup": row.left.Cleanup,
 				"text": row.left.Text(filepath.Base(d), repair(row.left, path, out, filepath.Base(d), sp))}
-			if row.left.PID > 0 {
-				util.MapOr(rec["abandoned"])["pid"] = row.left.PID
-			}
 		}
 		if tail != nil && *tail > 0 {
 			rec["events"] = tailEvents(sp, row, *tail)

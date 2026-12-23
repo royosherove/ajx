@@ -207,7 +207,7 @@ func TestParityAServerOfAnEndedWorkerIsNotItsWorker(t *testing.T) {
 		for _, reader := range []string{"py", "go"} {
 			status := runCLI(t, reader, base, "status", trial)
 			if status.code != 1 || !strings.Contains(status.stdout, "a-r1 was abandoned during verify") ||
-				!strings.Contains(status.stdout, "its worker ended, but a program it started STILL RUNS") {
+				!strings.Contains(status.stdout, fmt.Sprintf("its worker ended, but what it started STILL RUNS: %d (sleep)", server)) {
 				t.Errorf("%s run, %s status: exit %d\n%s", impl, reader, status.code, status.stdout)
 			}
 		}

@@ -2828,13 +2828,17 @@
 
   // Attempts whose ajx is gone while their worker runs, or may run.
   const leftRunning = (s) => s.runs.filter((r) => r.abandoned && r.abandoned.may_run);
+  // What of them still runs: the worker, or only what it started.
+  const onlyServers = (runs) => runs.every((r) => r.abandoned.worker === "child_runs");
+  const leftWords = (runs) => runs.every((r) => r.abandoned.worker === "unknown") ? "a worker that may still run"
+    : onlyServers(runs) ? "a program that its worker started and that still runs" : "a worker that still runs";
 
   function liveCounts(s) {
     const out = s.output;
     const running = s.runs.filter((r) => liveStage(s, r)).length;
     const ready = s.runs.filter((r) => r.complete && r.links.report).length;
     const left = leftRunning(s).length;
-    return `${running} running \u00b7 ${left ? `${left} abandoned with a worker that ${leftRunning(s).every((r) => r.abandoned.worker === "unknown") ? "may still run" : "still runs"} \u00b7 ` : ""}${out.complete} of ${out.planned} planned attempt(s) finished \u00b7 ${ready} report(s) ready`;
+    return `${running} running \u00b7 ${left ? `${left} abandoned with ${leftWords(leftRunning(s))} \u00b7 ` : ""}${out.complete} of ${out.planned} planned attempt(s) finished \u00b7 ${ready} report(s) ready`;
   }
 
   function nothingYet(s) {
@@ -3481,7 +3485,7 @@
     const jobs = s.journal.entries.filter((e) => e.kind === "job_finished" || e.kind === "job_started").slice(-2);
     const tried = gone.length && jobs.length === 2 && jobs[1].kind === "job_finished" && jobs[0].text.startsWith("Started: Stop the worker") ? jobs[1].text : "";
     const names = gone.map((r) => r.id).join(", ");
-    const text = gone.length ? `AJX is gone, but ${gone.every((r) => r.abandoned.worker === "unknown") ? "a worker it left may still run" : "a worker it left still runs"}: ${names}.` : { idle: broken || dead.length ? "AJX sees no run in progress." : "Nothing is running.", running: "AJX is running the trial.", stopping: "Stopping. AJX stops what is running, cleans up and keeps the evidence.",
+    const text = gone.length ? `AJX is gone and left ${leftWords(gone)}: ${names}.` : { idle: broken || dead.length ? "AJX sees no run in progress." : "Nothing is running.", running: "AJX is running the trial.", stopping: "Stopping. AJX stops what is running, cleans up and keeps the evidence.",
                    checking: "Checking readiness.", starting: "Checking readiness, then starting.", busy: "Rebuilding the reports." }[p.state] || p.state;
     const lines = p.log_tail || [];
     const plan = restartPlan(s), failed = restartFailed(s);
@@ -3499,9 +3503,10 @@
                             onclick: () => { if (confirm(stop.ask)) act("/api/stop", {}, "Stop requested. Cleanup runs before AJX exits."); } },
                 p.state === "stopping" ? "Stopping\u2026" : stop.label))
           : gone.length ? h("button", { class: "danger", "data-key": "stop-left",
-              onclick: () => { if (confirm(`Stop the worker of ${names}?\n\n${broken ? "AJX ends it and keeps the evidence captured so far. The trial file cannot be used now, so its cleanup does not run: repair the file, then resume." : "AJX ends it, runs the cleanup and keeps the evidence captured so far. No model is called. The report can be written later from the Plan tab."}`)) act("/api/stop", {}, "Stopping the worker, then cleaning up\u2026"); } }, "Stop it and clean up") : null),
+              onclick: () => { if (confirm(`Stop ${onlyServers(gone) ? `what the worker of ${names} started` : `the worker of ${names}`}?\n\n${broken ? "AJX ends it and keeps the evidence captured so far. The trial file cannot be used now, so its cleanup does not run: repair the file, then resume." : "AJX ends it, runs the cleanup and keeps the evidence captured so far. No model is called. The report can be written later from the Plan tab."}`)) act("/api/stop", {}, "Stopping the worker, then cleaning up\u2026"); } }, "Stop it and clean up") : null),
       gone.length ? h("div", { class: "warnbox", "data-key": "left-running", style: "margin:8px 0" },
-        "The ajx that ran it was killed or crashed. No time limit holds for this worker now, its cleanup did not run, and if it is an agent it goes on using the model.") : null,
+        "The ajx that ran it was killed or crashed. " + (onlyServers(gone) ? "The worker itself has ended, and what it started runs on until the cleanup."
+          : "No time limit holds for this worker now, its cleanup did not run, and if it is an agent it goes on using the model.")) : null,
       tried ? h("div", { class: "errbox", "data-key": "left-not-stopped", style: "margin:8px 0" }, `The last try did not end it. ${tried}`) : null,
       dead.filter((r) => !r.abandoned.may_run).map((r) => h("div", { class: "warnbox", "data-key": `dead-${r.id}`, style: "margin:8px 0" }, `${r.abandoned.text}.`)),
       broken ? h("div", { class: "errbox", "data-key": "trial-broken", style: "margin:8px 0" },

@@ -195,7 +195,6 @@ func TestParityChecksRunAgainAlone(t *testing.T) {
 // does to its lock changes nothing: the attempt is named with its live
 // worker, its missing cleanup and the command that repairs it.
 func TestParityADeadAttemptIsNotRunning(t *testing.T) {
-	pids := regexp.MustCompile(`pid \d+`)
 	for _, impl := range []string{"py", "go"} {
 		base, trial, run := verdictFolder(t, "true", "test -d .", "slow", 60)
 		argv := []string{goBin}
@@ -223,10 +222,11 @@ func TestParityADeadAttemptIsNotRunning(t *testing.T) {
 			t.Helper()
 			rp, rg := runCLI(t, "py", base, "status", trial), runCLI(t, "go", base, "status", trial)
 			for _, r := range []*result{&rp, &rg} {
-				r.stdout = regexp.MustCompile(`Repair it with: .* run '`).ReplaceAllString(pids.ReplaceAllString(r.stdout, "pid N"), "Repair it with: ajx run '")
+				r.stdout = regexp.MustCompile(`Repair it with: .* run '`).ReplaceAllString(r.stdout, "Repair it with: ajx run '")
 			}
 			same(t, what+": status", rp, rg, nil)
-			want := "a-r1 was abandoned during execute, the ajx that ran it is gone: its worker STILL RUNS (pid N), with no time limit; " +
+			worker, _ := os.ReadFile(pidFile) // the worker itself is named, not ajx's own process beside it
+			want := "a-r1 was abandoned during execute, the ajx that ran it is gone: its worker STILL RUNS, with no time limit: " + strings.TrimSpace(string(worker)) + " (sleep); " +
 				"its cleanup did not run. Repair it with: ajx run '" + trial + "' --runs a-r1\n"
 			if rg.code != 1 || !strings.Contains(rg.stdout, want) || strings.Contains(rg.stdout, "elapsed") {
 				t.Errorf("%s run, %s: exit %d\n%s", impl, what, rg.code, rg.stdout)

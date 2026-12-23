@@ -5,7 +5,9 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
+	"github.com/royosherove/ajx/internal/spec"
 	"github.com/royosherove/ajx/internal/util"
 )
 
@@ -18,10 +20,10 @@ const StopStages = "teardown,release,archive"
 // a crash, a lost machine): its state still says "running".
 type Abandoned struct {
 	Stage   string
-	Worker  string // what util.RecordedWorker says, or "not_started"
-	PID     int    // of what still runs
-	Cleanup string // "not_run", "cut" or "ran"
-	NoRetry bool   // a setup command had begun: the attempt cannot start again
+	Worker  string   // what util.RecordedWorker says, or "not_started"
+	Left    []string // what still runs, "12 (node)" each
+	Cleanup string   // "not_run", "cut" or "ran"
+	NoRetry bool     // a setup command had begun: the attempt cannot start again
 }
 
 // AbandonedAttempt looks at an attempt whose state says "running"; nil when an
@@ -45,17 +47,25 @@ func AbandonedAttempt(runDir string, state M) *Abandoned {
 		a.Cleanup = "cut"
 	}
 	if util.Truthy(util.Get(state, "stages", "execute", "status")) {
-		a.Worker, a.PID = attemptWorker(runDir, state)
+		a.Worker, a.Left = attemptWorker(runDir, state)
 	}
 	return a
 }
 
-func attemptWorker(runDir string, state M) (string, int) {
+func attemptWorker(runDir string, state M) (string, []string) {
 	if util.WorkerSettled(state) {
-		return util.WorkerHasEnded, 0
+		return util.WorkerHasEnded, nil
 	}
 	record := filepath.Join(runDir, "execute.process.json")
-	worker, pid := util.RecordedWorker(record)
+	worker := util.RecordedWorker(record)
+	left := util.RecordedWorkerLeft(record)
+	if worker == util.WorkerChildRuns && len(left) == 0 { // the last of it can have ended just now
+		time.Sleep(300 * time.Millisecond)
+		worker, left = util.RecordedWorker(record), util.RecordedWorkerLeft(record)
+	}
+	if worker != util.WorkerRuns && worker != util.WorkerChildRuns {
+		left = nil // whose they are is not proven
+	}
 	if util.Get(state, "stages", "execute", "status") != "running" && !isFile(record) { // it came back, and no launch is on record
 		worker = util.WorkerHasEnded
 	}
@@ -63,9 +73,9 @@ func attemptWorker(runDir string, state M) (string, int) {
 	contained := util.Get(util.ReadMap(filepath.Join(runDir, "environment.json")), "runner", "type") == "docker" ||
 		backend != "" && backend != "local"
 	if worker == util.WorkerHasEnded && contained { // only the client on this side has ended
-		return util.WorkerNotCertain, 0
+		return util.WorkerNotCertain, nil
 	}
-	return worker, pid
+	return worker, left
 }
 
 func runningStage(state M) (stage, began string) {
@@ -176,10 +186,14 @@ func (a *Abandoned) Repair(sp M, trial, out, runID string, own, refused bool) st
 
 // Text says what the attempt is; repair is what Repair says.
 func (a *Abandoned) Text(runID, repair string) string {
+	left := ""
+	if len(a.Left) > 0 {
+		left = ": " + spec.InputList(a.Left)
+	}
 	worker := map[string]string{
 		"not_started":         "its worker never started",
-		util.WorkerRuns:       fmt.Sprintf("its worker STILL RUNS (pid %d), with no time limit", a.PID),
-		util.WorkerChildRuns:  fmt.Sprintf("its worker ended, but a program it started STILL RUNS (pid %d)", a.PID),
+		util.WorkerRuns:       "its worker STILL RUNS, with no time limit" + left,
+		util.WorkerChildRuns:  "its worker ended, but what it started STILL RUNS" + left,
 		util.WorkerHasEnded:   "its worker has ended",
 		util.WorkerNotCertain: "ajx cannot tell whether its worker still runs",
 	}[a.Worker]

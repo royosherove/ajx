@@ -985,30 +985,30 @@ const (
 	WorkerNotCertain = "unknown"
 )
 
-// RecordedWorker says whether the worker of a launch record still runs, and
-// the pid of its owner. It only looks: it signals nothing and writes nothing.
+// RecordedWorker says whether the worker of a launch record still runs,. It only
+// looks: it signals nothing and writes nothing.
 // A process that merely has the recorded pid is "unknown", never "runs".
-func RecordedWorker(path string) (string, int) {
+func RecordedWorker(path string) string {
 	var rec ProcessRecord
 	if readProcessJSON(path, &rec) != nil || rec.Version != 1 || rec.PID < 0 || rec.PID == 1 || len(rec.Token) != 64 || filepath.Base(rec.Socket) != "control.sock" {
-		return WorkerNotCertain, 0
+		return WorkerNotCertain
 	}
 	if rec.Stopped || rec.lastWord() {
-		return WorkerHasEnded, 0
+		return WorkerHasEnded
 	}
 	if reply, err := processCall(rec, "status"); err == nil {
 		_, err := os.Stat(filepath.Join(filepath.Dir(rec.Socket), "result.json")) // of an older ajx
 		if reply.Ended || len(reply.Result) > 0 || err == nil {
-			return WorkerChildRuns, reply.PID
+			return WorkerChildRuns
 		}
-		return WorkerRuns, reply.PID
+		return WorkerRuns
 	}
 	if host, err := os.Hostname(); err == nil && rec.Host == host && rec.PID > 1 {
 		if active, err := rec.active(); err == nil && !active {
-			return WorkerHasEnded, 0
+			return WorkerHasEnded
 		}
 	}
-	return WorkerNotCertain, 0
+	return WorkerNotCertain
 }
 
 // StopRecordedProcess asks the recorded owner to end the worker and every

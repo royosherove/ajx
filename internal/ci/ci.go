@@ -593,11 +593,14 @@ func readRecord(sp util.M, out string, it spec.PlanItem) RunRecord {
 	verify := util.ReadMap(filepath.Join(dir, "verify.json"))
 	if len(verify) > 0 {
 		verify["outcome"] = envcheck.TaskOutcome(verify["outcome"], st)
+		if verify["outcome"] == "check_cut" { // nor does what the earlier checks met count
+			verify["checks_with_auth_errors"], verify["checks"] = []any{}, []any{}
+		}
 	}
 	r.Verify, r.WorkerProblem = verify, envcheck.WorkerProblem(st)
 	outcome := util.S(verify["outcome"])
 	switch {
-	case outcome != "check_cut" && verificationHasAuthErrors(verify):
+	case verificationHasAuthErrors(verify):
 		r.Outcome = "untrusted"
 	case util.S(util.Get(stages, "execute", "status")) == "interrupted" ||
 		util.Truthy(util.Get(st, "execute", "interrupted")) || util.S(util.Get(st, "execute", "stop_reason")) == "interrupted":

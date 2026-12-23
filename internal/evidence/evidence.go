@@ -717,7 +717,7 @@ func verificationSection(verify, state M) []string {
 		lines = append(lines, fmt.Sprintf("Result: %s/%s checks passed -> %s", number(verify["passed"]),
 			number(verify["total"]), spec.PyStr(envcheck.TaskOutcome(verify["outcome"], state))))
 		if envcheck.WasCut(state) {
-			lines = append(lines, "Note: "+envcheck.CheckCut)
+			return append(lines, "Note: "+envcheck.CheckCut) // nor does what each earlier check said
 		} else if problem := envcheck.WorkerProblem(state); problem != "" {
 			lines = append(lines, "Note: "+problem+"; a check that passes does not show that the worker did the task.")
 		}

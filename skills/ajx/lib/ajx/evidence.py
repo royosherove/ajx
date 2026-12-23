@@ -294,8 +294,8 @@ def _verification_section(verify, state):
         lines.append(f"Result: {verify.get('passed')}/{verify.get('total')} checks passed -> "
                      f"{task_outcome(verify.get('outcome'), state)}")
         if was_cut(state):
-            lines.append(f"Note: {CHECK_CUT}")
-        elif worker_problem(state):
+            return [*lines, f"Note: {CHECK_CUT}"]  # nor does what each earlier check said
+        if worker_problem(state):
             lines.append(f"Note: {worker_problem(state)}; a check that passes does not show that the worker did the task.")
         lines.append("")
         for c in verify["checks"]:

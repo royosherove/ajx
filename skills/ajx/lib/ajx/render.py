@@ -397,7 +397,7 @@ def _verification_scope(verify, state):
         return "no checks defined"
     doubts = [envcheck.CHECK_CUT] if envcheck.was_cut(state) else [
         envcheck.worker_problem(state), envcheck.verdict_doubt(None, verify.get("checks_with_auth_errors"), state)]
-    left = f", {len(verify['checks_not_made'])} could not be made" if verify.get("checks_not_made") else ""
+    left = f", {len(verify['checks_not_made'])} could not be made" if verify.get("checks_not_made") and not envcheck.was_cut(state) else ""
     return "; ".join([*filter(None, doubts), f"{verify.get('passed', 0)}/{verify.get('total', 0)} ajx checks passed{left}",
                       "; ".join(c["name"] for c in verify["checks"])])
 

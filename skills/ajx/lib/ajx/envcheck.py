@@ -65,7 +65,7 @@ PERMISSION_PATTERNS = (
     r"(?i)\bauthentication (failed|required)\b",
     r"(?i)\b(401 Unauthorized|403 Forbidden|HTTP 40[13])\b",
 )
-AUTH_ERROR_PATTERNS = tuple(re.compile(p) for p in CREDENTIAL_PATTERNS + PERMISSION_PATTERNS)
+AUTH_ERROR_PATTERNS = tuple(re.compile(p, re.A) for p in CREDENTIAL_PATTERNS + PERMISSION_PATTERNS)
 
 FIX_COLLISION = (
     "The worker has one environment for both, so the task's value either breaks model calls or is replaced "
@@ -123,12 +123,18 @@ def check_auth_errors(check, res):
         found = [m for m in (p.search(line) for p in AUTH_ERROR_PATTERNS) if m and m[0].lower() not in own]
         # expect_stdout names these very words: not only the line, nor just anything (`.+`)
         names = re.findall("[a-z]{4,}", (check.get("expect_stdout") or "").lower()) if wanted else []
-        found = [(m, any(word in m[0].lower() for word in names)) for m in found]
+        spans = [m.span() for m in found]
+        if code := _AWS_ERROR_CODE.search(line):
+            spans = [code.span(1)] if found else []  # the rest of that sentence shares words with many products ("token", "request")
+        found = [(span, any(word in line[slice(*span)].lower() for word in names)) for span in spans]
         asked = [m.span() for m in wanted.finditer(line)] if any(named for _, named in found) else []
-        met = any(named and any(start < m.end() and m.start() < end for start, end in asked) for m, named in found)
+        met = any(named and any(start < span[1] and span[0] < end for start, end in asked) for span, named in found)
         if found and not met and len(hits) < 5 and line[:240] not in hits:
             hits.append(line[:240])
     return hits
+
+
+_AWS_ERROR_CODE = re.compile(r"\bAn error occurred \(([A-Za-z.]+)\)", re.A)
 
 
 def _strict_auth_error(line):

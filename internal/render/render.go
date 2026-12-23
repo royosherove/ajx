@@ -792,7 +792,7 @@ func verificationScope(verify, state M) string {
 		names = append(names, pyfmt.Str(pyfmt.Index(c, "name")))
 	}
 	left := ""
-	if n := len(util.List(verify["checks_not_made"])); n > 0 {
+	if n := len(util.List(verify["checks_not_made"])); n > 0 && !envcheck.WasCut(state) {
 		left = fmt.Sprintf(", %d could not be made", n)
 	}
 	scope := fmt.Sprintf("%s/%s ajx checks passed%s; ", pyfmt.Str(getd(verify, "passed", int64(0))),

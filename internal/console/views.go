@@ -549,7 +549,7 @@ func runView(sp M, out, rid string, planned bool, feedLimit int) M {
 		}
 		outcome, authErrors := envcheck.TaskOutcome(verify["outcome"], st), listOr(verify["checks_with_auth_errors"])
 		if outcome == "check_cut" {
-			authErrors = []any{} // the earlier checks do not count, nor does what they met
+			authErrors, checks = []any{}, []any{} // the earlier checks do not count, nor does what they met
 		}
 		verifyView = M{"outcome": outcome, "passed": verify["passed"], "total": verify["total"], "auth_errors": authErrors, "checks": checks, "doubt": nil}
 		if doubt := envcheck.VerdictDoubt(outcome, len(authErrors), st); doubt != "" {
@@ -611,11 +611,8 @@ func runView(sp M, out, rid string, planned bool, feedLimit int) M {
 	repair := recovery(out, rid, marks, teardown, envCleanup)
 	var abandoned any
 	if left := runner.AbandonedAttempt(d, st); left != nil {
-		what := M{"stage": left.Stage, "worker": left.Worker, "pid": nil, "cleanup": left.Cleanup, "may_run": left.MayRun(), "short": left.Short(),
+		what := M{"stage": left.Stage, "worker": left.Worker, "left": append([]string{}, left.Left...), "cleanup": left.Cleanup, "may_run": left.MayRun(), "short": left.Short(),
 			"text": left.Text(rid, left.Repair(sp, trialPath(sp, out), out, rid, true, refused(sp, out)))}
-		if left.PID > 0 {
-			what["pid"] = left.PID
-		}
 		abandoned = what
 		if left.MayRun() {
 			repair = append([]any{M{"stages": stopStages, "label": StageSets[stopStages],

@@ -2,13 +2,14 @@
 says "running". The Go CLI has the same rule (internal/runner/abandoned.go)."""
 
 import socket
+import time
 from pathlib import Path
 
-from . import runner, util, worker_owner
+from . import inputfiles, runner, util, worker_owner
 
 
 def look(run_dir, state):
-    """What became of an attempt whose state says "running": {stage, worker, pid, cleanup}; None when an ajx
+    """What became of an attempt whose state says "running": {stage, worker, left, cleanup}; None when an ajx
     may be at work on it, or when nothing is running. The lock of the output folder is what an ajx at work
     holds, so what became of a dead one's lock does not matter: another command may have replaced or removed
     it since."""
@@ -23,17 +24,22 @@ def look(run_dir, state):
     if _running(again) != (stage, began):  # the ajx finished between the two reads
         return None
     status = lambda name: ((state.get("stages") or {}).get(name) or {}).get("status")  # noqa: E731
-    worker, pid = _worker(run_dir, state) if status("execute") else ("not_started", 0)
+    worker, left = _worker(run_dir, state) if status("execute") else ("not_started", [])
     cleanup = {"done": "ran", "running": "cut", "interrupted": "cut", "error": "cut"}.get(status("teardown"), "not_run")
-    return {"stage": stage, "worker": worker, "pid": pid or None, "cleanup": cleanup,
+    return {"stage": stage, "worker": worker, "left": left, "cleanup": cleanup,
             "no_retry": stage == "prepare" and bool(state.get("setup_started"))}
 
 
 def _worker(run_dir, state):
     if isinstance(state.get("worker_cleanup"), (dict, type(None))) and util.worker_settled(state):
-        return worker_owner.HAS_ENDED, 0
+        return worker_owner.HAS_ENDED, []
     record = run_dir / "execute.process.json"
-    worker, pid = worker_owner.recorded_worker(record)
+    worker, left = worker_owner.recorded_worker(record), worker_owner.worker_left(record)
+    if worker == worker_owner.CHILD_RUNS and not left:  # the last of it can have ended just now
+        time.sleep(0.3)
+        worker, left = worker_owner.recorded_worker(record), worker_owner.worker_left(record)
+    if worker not in (worker_owner.RUNS, worker_owner.CHILD_RUNS):
+        left = []  # whose they are is not proven
     if state["stages"]["execute"].get("status") != "running" and not record.is_file():
         worker = worker_owner.HAS_ENDED  # it came back, and no launch is on record
     try:
@@ -42,8 +48,8 @@ def _worker(run_dir, state):
         kind = None
     backend = (state.get("environment") or {}).get("backend")
     if worker == worker_owner.HAS_ENDED and (kind == "docker" or backend not in (None, "", "local")):
-        return worker_owner.NOT_CERTAIN, 0  # only the client on this side has ended
-    return worker, pid
+        return worker_owner.NOT_CERTAIN, []  # only the client on this side has ended
+    return worker, left
 
 
 def _running(state):
@@ -133,10 +139,10 @@ def repair(found, spec, trial, out, run_id, own, refused=False, cli="ajx"):
 
 def text(found, run_id, how):
     """What the attempt is; how is what repair() says."""
-    pid = found["pid"]
+    left = f": {inputfiles.listing(found['left'])}" if found["left"] else ""
     worker = {"not_started": "its worker never started",
-              worker_owner.RUNS: f"its worker STILL RUNS (pid {pid}), with no time limit",
-              worker_owner.CHILD_RUNS: f"its worker ended, but a program it started STILL RUNS (pid {pid})",
+              worker_owner.RUNS: f"its worker STILL RUNS, with no time limit{left}",
+              worker_owner.CHILD_RUNS: f"its worker ended, but what it started STILL RUNS{left}",
               worker_owner.HAS_ENDED: "its worker has ended",
               worker_owner.NOT_CERTAIN: "ajx cannot tell whether its worker still runs"}[found["worker"]]
     cleanup = {"not_run": "its cleanup did not run", "cut": "its cleanup did not finish", "ran": "its cleanup ran"}[found["cleanup"]]
