@@ -296,16 +296,19 @@ class DockerRunner(Runner):
                 raise
         return ["docker", "start", "-a", "-i", cid]
 
-    @staticmethod
-    def problem(env):
-        """Why this runner cannot start a worker here: no docker, or a Docker that does not answer. None when it answers."""
+    def ask(self, env):
+        """(problem, missing): why this runner cannot start a worker here: no docker, or a Docker that does not
+        answer. missing says that a run will pull the image. Starts no container and pulls nothing."""
         if not which("docker"):
-            return "docker is not on the PATH"
+            return "docker is not on the PATH", ""
         code, _, err = _docker(env, 10, "ps", "-q")
         if code != 0:
             err = " ".join(err.split())
-            return "Docker does not answer: " + (err if len(err) <= 300 else err[:297] + "...")
-        return None
+            return "Docker does not answer: " + (err if len(err) <= 300 else err[:297] + "..."), ""
+        image = str(self.conf.get("image") or "")
+        if _docker(env, 10, "image", "inspect", image)[0] != 0:
+            return "", f"Docker does not have the image {image} yet: `ajx run` pulls it. "
+        return "", ""
 
     def stop_worker(self, ctx):
         """Remove the container this run recorded, by its id, and prove it is gone. None: no container

@@ -222,7 +222,9 @@ def _load(path, raw, cleanup_only, readiness):
                           and not Path(pattern).is_absolute() and ".." not in Path(pattern).parts,
                           f"verify[{i}].path must be a non-empty glob beneath the workspace, without '..'")
             if key in ("setup", "preflight"):
-                _need(isinstance(item.get("signs_in", False), bool), f"{key}[{i}].signs_in must be true or false")
+                _need("signs_in" not in item or (names := item["signs_in"] if isinstance(item["signs_in"], list) else [item["signs_in"]])
+                      and all(isinstance(name, str) and name for name in names),
+                      f'{key}[{i}].signs_in must name what the step signs in: "task", an auth profile, or a list of them')
             entry.setdefault("location", "host" if key == "verify" else "environment")
             _need(entry["location"] in ("host", "environment"),
                   f"{key}[{i}].location must be host|environment")

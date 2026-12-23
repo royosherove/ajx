@@ -269,14 +269,19 @@ func geminiSignIn(env map[string]string, here bool) SignIn {
 	return SignIn{SignInOpen, "Gemini CLI has no command that says whether it is signed in"}
 }
 
-// DockerProblem is why the docker runner cannot start a worker here: no docker,
-// or a Docker that does not answer. "" when it answers.
-func DockerProblem(ctx *plugin.Ctx, env map[string]string) string {
+// AskDocker is why the docker runner cannot start a worker here: no docker, or
+// a Docker that does not answer. missing says that a run will pull the image.
+// It starts no container and pulls nothing.
+func AskDocker(ctx *plugin.Ctx, env map[string]string) (problem, missing string) {
 	if util.Which("docker") == "" {
-		return "docker is not on the PATH"
+		return "docker is not on the PATH", ""
 	}
 	if _, errText, err := dockerCall(ctx.Context(), 10*time.Second, env, "ps", "-q"); err != nil {
-		return "Docker does not answer: " + util.OneLine(errText, 300)
+		return "Docker does not answer: " + util.OneLine(errText, 300), ""
 	}
-	return ""
+	image := util.Str(ctx.Runner.Base().Conf["image"])
+	if _, _, err := dockerCall(ctx.Context(), 10*time.Second, env, "image", "inspect", image); err != nil {
+		return "", "Docker does not have the image " + image + " yet: `ajx run` pulls it. "
+	}
+	return "", ""
 }

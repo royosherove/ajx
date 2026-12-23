@@ -774,7 +774,7 @@
     let head;
     if (r.status === "checking") head = h("div", { class: "okbox", text: "Checking: ajx validate, then ajx doctor\u2026" });
     else if (!r.current) head = h("p", { class: "small", text: r.status === "unknown" ? "Not checked for this plan yet." : "Last checked for an earlier version of the plan." });
-    else if (r.status === "ready" && r.unchecked) head = h("p", { class: "small", text: `Not fully checked: no check failed at ${clock(r.checked_at)}, but doctor could not make them all.` });
+    else if (r.status === "ready" && r.unchecked) head = h("p", { class: "small", text: `Not fully checked: doctor could not settle every check at ${clock(r.checked_at)}.` });
     else if (r.status === "ready") head = h("div", { class: "okbox", text: `Ready: validate and doctor passed at ${clock(r.checked_at)}.` });
     else head = h("div", { class: "errbox" }, h("b", { text: "Not ready." }), " Fix these, then check again:",
       h("ul", { class: "list" }, (r.problems || []).map((p) => h("li", { class: "mono", text: p }))));
@@ -2085,7 +2085,7 @@
       let head;
       if (r.status === "checking") head = h("div", { class: "okbox", text: "Checking the setup…" });
       else if (!r.current) head = h("div", { class: "cp-small", text: r.status === "unknown" ? "Not checked yet. Start checks the setup first." : "The plan changed since the last check. Start checks it again first." });
-      else if (r.status === "ready" && r.unchecked) head = ack ? null : h("div", { class: "cp-small", text: `Not fully checked: no check failed at ${clock(r.checked_at)}, but some could not be made.` });
+      else if (r.status === "ready" && r.unchecked) head = ack ? null : h("div", { class: "cp-small", text: `Not fully checked: some checks were still open at ${clock(r.checked_at)}.` });
       else if (r.status === "ready") head = ack ? null : h("div", { class: "okbox", text: `✓ Ready: the setup check passed at ${clock(r.checked_at)}.` });
       else head = h("div", { class: "errbox" }, h("b", { text: "Not ready yet. " }), "Fix these, then check again:", h("ul", { class: "list" }, (r.problems || []).slice(0, 6).map((p) => h("li", { class: "mono", text: p }))));
       // With plain words for it, the check's own text (account numbers and all) folds away; without, it stays in view.
@@ -2096,7 +2096,7 @@
       const ask = h("button", { type: "button", class: "link", onclick: () => askAgent(`About this readiness warning: “${String(warns[0]).slice(0, 300)}” What does it mean for this run, and what should I do? `) }, "Ask my agent what this means for this run");
       const warnBox = !warns.length ? null : ack
         ? h("div", { class: "warnbox" }, h("b", { text: `${warns.length === 1 ? "A warning" : `${warns.length} warnings`} to read before you start` }),
-            r.unchecked ? h("div", { class: "cp-h2" }, "No check failed, but the setup check could not make every check here. Read what is still open. AJX starts only when you accept it.")
+            r.unchecked ? h("div", { class: "cp-h2" }, "The setup check could not settle every check here. Read what is still open. AJX starts only when you accept it.")
             : h("div", { class: "cp-h2" }, "The setup itself is in order. This trial names an account the task works in (",
               h("button", { type: "button", class: "link", onclick: () => openNode("account", { force: true }) }, "Task account"),
               "), so AJX shows you what it noticed about accounts and starts only when you accept it."),

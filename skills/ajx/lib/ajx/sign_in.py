@@ -7,7 +7,7 @@ import shutil
 from datetime import datetime, timezone
 from pathlib import Path
 
-from .base import _ENV_REF, probe_failure
+from .base import _ENV_REF, Auth, probe_failure
 
 UNKNOWN = "unknown"  # not a built-in agent: AJX knows no way to ask it
 NONE = "none"        # the simulated agent: there is no sign-in
@@ -27,6 +27,17 @@ def asks_own_status(auth):
     """The identity of auth is the agent's own status command, not a command of the trial. Ask it before
     identity(), which fills it in."""
     return auth.name in ("kiro-login", "cursor-login") and not auth.conf.get("identity_cmd")
+
+
+def saved_env(auth, env):
+    """(env with the sign-in that a run copies, where it lies now; whether the auth type says where). A plugin
+    that copies another sign-in than its base class does not say it by inheriting the base class's answer."""
+    kinds = type(auth).__mro__
+    says, copies = (next((i for i, kind in enumerate(kinds) if name in vars(kind)), len(kinds))
+                    for name in ("saved_sign_in_env", "prepare"))
+    if says == len(kinds) or says > copies:
+        return env, False
+    return {**env, **auth.saved_sign_in_env()}, True
 
 
 def _at_least(version, since):
@@ -140,14 +151,16 @@ def _claude(env, binary, run):
 def _codex(auth, clean, env, binary, run):
     if auth.name == "codex-provider":
         return OPEN, "AJX does not know whether this model provider needs a sign-in, and has nothing to ask"
-    saved = hasattr(auth, "saved_sign_in_env")
+    there, saved = saved_env(auth, env)
+    if not saved and type(auth).prepare is not Auth.prepare:
+        return OPEN, "The auth plugin copies a sign-in of its own, and only a run does that"
     if not saved:
         if found := _given(env, "CODEX_API_KEY", "OPENAI_API_KEY"):
             return found
     if run is None:
         return OPEN, ""
     if saved and clean:  # ajx copies the file from there
-        env = {**env, **auth.saved_sign_in_env()}
+        env = there
     if not _at_least(run(env, binary, "--version")["output"], CODEX_STATUS_SINCE):
         return OPEN, "`codex login status` can say it, but this Codex is older than 0.30.0, where asking is safe: update it"
     state, text = _status(env, run, binary, "login", "status")
