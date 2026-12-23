@@ -39,7 +39,7 @@ from pathlib import Path
 from . import base, envcheck, inputfiles, plan_edit, plugins, runner, spec as specmod
 from . import model_catalog, worker_owner
 from .report_ui import LABELS, STATUSES
-from .util import SKILL_ROOT, file_id, now, parse_ts, sha256_bytes
+from .util import SKILL_ROOT, file_id, now, parse_ts, same_process, sha256_bytes
 
 # This program's own launcher. A release package keeps it as bin/ajx-python; bin/ajx is the native program there.
 AJX_BIN = SKILL_ROOT / "bin" / "ajx-python"
@@ -604,7 +604,7 @@ def _own_job(trial, e):
 
 def _job_alive(e):
     verb = "report" if e.get("job") == "report" else "run"
-    return e.get("host") == socket.gethostname() and worker_owner.same_process(e) and _is_ajx(e["pid"], verb) is not False
+    return e.get("host") == socket.gethostname() and same_process(e) and _is_ajx(e["pid"], verb) is not False
 
 
 _ATTEMPT_LINE = re.compile(r"(?m)^(\[[0-9:]+\] )?\[[^\]\s]+-r[0-9]+\] ")
@@ -698,7 +698,7 @@ def _lock(out):
     if not isinstance(info, dict):
         return None
     same = info.get("host") == socket.gethostname()
-    alive = same and worker_owner.same_process(info) and (
+    alive = same and same_process(info) and (
         _is_ajx(info.get("pid"), "run") is not False or _is_ajx(info.get("pid"), "ci") is not False)
     return {**info, "alive": alive, "same_host": same}
 
@@ -800,7 +800,7 @@ def readiness(trial, current_plan=None):
     r = dict(r) if isinstance(r, dict) else {}
     if not r:
         return {"status": "unknown", "current": False}
-    if r.get("status") == "checking" and not worker_owner.same_process(r) and not worker_owner.same_process(_step(r)):
+    if r.get("status") == "checking" and not same_process(r) and not same_process(_step(r)):
         r["status"] = "unknown"
     r["current"] = bool(current_plan) and r.get("plan") == current_plan
     return r
@@ -825,12 +825,12 @@ def other_check(trial):
     r = read_json(_readiness_path(trial), {})
     if not isinstance(r, dict) or r.get("status") != "checking":
         return
-    if worker_owner.same_process(r):
+    if same_process(r):
         if r["pid"] != os.getpid():
             raise Conflict(f"a readiness check is already running (pid {r['pid']})")
         return
     step = _step(r)
-    if worker_owner.same_process(step):
+    if same_process(step):
         raise Conflict(f"the readiness check of a console that is gone still runs (ajx {step.get('name')}, pid "
                        f"{step['pid']}). It ends by itself: check again then, or end it now with: kill {step['pid']}")
 

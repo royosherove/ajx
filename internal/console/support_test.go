@@ -254,6 +254,10 @@ func fakeCLI(args []string) int {
 		}
 		return 0
 	case "doctor":
+		if file := os.Getenv("AJX_FAKE_DOCTOR_HANGS"); file != "" {
+			_ = os.WriteFile(file, []byte(strconv.Itoa(os.Getpid())), 0o600)
+			time.Sleep(time.Minute)
+		}
 		fmt.Println("doctor: ready")
 		for _, line := range strings.Split(os.Getenv("AJX_FAKE_DOCTOR"), "|") {
 			if line != "" {

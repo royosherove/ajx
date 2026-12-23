@@ -41,6 +41,36 @@ def seconds_between(a, b):
     return round((parse_ts(b) - parse_ts(a)).total_seconds(), 3)
 
 
+def same_process(record):
+    """Whether the process that a record of ajx names (pid, started, at) still runs. Its number alone says nothing:
+    after a restart of the machine or the container, or some time later, another process has it, this one perhaps.
+    `started` is what worker_owner.process_start gave when the record was made. A record of an older ajx has none;
+    what started after it was made is then another process."""
+    try:
+        pid = int(record.get("pid") or 0)
+        if pid <= 0:
+            return False
+        os.kill(pid, 0)
+    except PermissionError:
+        pass
+    except (OSError, TypeError, ValueError, OverflowError):
+        return False
+    try:  # ended, and its parent has not collected it: in a container whose first process collects nobody, for good
+        with open(f"/proc/{pid}/stat", "rb") as fh:
+            if fh.read().rpartition(b")")[2].split()[0] in (b"Z", b"X"):
+                return False
+    except (OSError, IndexError):
+        pass  # no /proc, or it ended just now
+    began, since = worker_owner.process_start(pid)
+    if not began or record.get("started"):
+        return not began or began == record["started"]
+    try:
+        made = parse_ts(str(record.get("at"))).timestamp()
+    except (ValueError, OverflowError):
+        return True
+    return since < made + 10  # the system's own start times are rounded, and a clock is set
+
+
 def sha256_bytes(data):
     return hashlib.sha256(data).hexdigest()
 

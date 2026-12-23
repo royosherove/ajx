@@ -108,6 +108,63 @@ class DemoCase(unittest.TestCase):
             f.write("ALSO: something the person never read\n")
 
 
+class CheckEndTest(DemoCase):
+    def hanging_doctor(self):
+        """Commands of the console now run a program that notes its pid and hangs."""
+        script, note = self.tmp / "ajx", self.tmp / "doctor.pid"
+        script.write_text(f"import os, sys, time\nif sys.argv[1] == 'doctor':\n    open({str(note)!r} + '~', 'w').write(str(os.getpid()))\n"
+                          f"    os.rename({str(note)!r} + '~', {str(note)!r})\n    time.sleep(60)\n")
+        patch = mock.patch.object(console, "AJX_BIN", script)
+        patch.start()
+        self.addCleanup(patch.stop)
+        return note
+
+    def test_a_closed_console_ends_its_readiness_check(self):
+        note, links = self.hanging_doctor(), []
+        server = threading.Thread(target=console.serve, args=(self.trial,), kwargs={"announce": links.append})
+        server.start()
+        while not links:
+            time.sleep(0.01)
+        info = console.server_info(self.trial)
+
+        def post(path):
+            request = urllib.request.Request(f"http://127.0.0.1:{info['port']}{path}", data=b"{}", method="POST",
+                                             headers={"X-AJX-Token": info["token"], "Content-Type": "application/json"})
+            with urllib.request.urlopen(request, timeout=20) as answer:
+                return answer.status
+        self.assertEqual(post("/api/check"), 202)
+        end = time.time() + 30
+        while not note.exists() and time.time() < end:
+            time.sleep(0.02)
+        self.assertEqual(console.readiness(self.trial)["status"], "checking")
+        post("/api/shutdown")
+        server.join(20)
+        self.assertFalse(server.is_alive())
+        self.assertFalse(console._alive(int(note.read_text())))
+        self.assertIn("check_stopped", self.kinds())
+        self.assertEqual(console.readiness(self.trial)["status"], "unknown")
+
+    def test_a_check_that_outlives_its_console_holds_up_the_next(self):
+        doctor = subprocess.Popen(["sleep", "60"])
+        self.addCleanup(lambda: (doctor.kill(), doctor.wait()))
+        since = console.worker_owner.process_start(doctor.pid)[0]
+
+        def left(started):
+            console._write_private(console._readiness_path(self.trial), {
+                "status": "checking", "pid": 2 ** 22 + 12345, "started": "x",
+                "step": {"name": "doctor", "pid": doctor.pid, "started": started, "at": console.now()}})
+        left(since)
+        for attempt in (lambda: console.check(self.trial),
+                        lambda: console.start(self.trial, actor="user", via="console", plan=self.plan())):
+            with self.assertRaisesRegex(console.Conflict, r"still runs \(ajx doctor, pid \d+\)"):
+                attempt()
+        self.assertNotIn("check_started", self.kinds())
+        self.assertEqual(console.readiness(self.trial)["status"], "checking")
+        left("another boot:1")  # the number belongs to somebody else now
+        console.other_check(self.trial)
+        self.assertEqual(console.readiness(self.trial)["status"], "unknown")
+
+
 class JournalTest(DemoCase):
     def test_cursor_counts_complete_lines_only(self):
         console.record(self.trial, "user", "message", text="one")

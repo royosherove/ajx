@@ -399,7 +399,7 @@ def _record_of_this():
 
 def _record_runs(info):
     """Whether the ajx that made this lock record still runs on this machine. The number alone does not show it."""
-    return info.get("host") == socket.gethostname() and worker_owner.same_process(info)
+    return info.get("host") == socket.gethostname() and util.same_process(info)
 
 
 def _held_by(path, locked=False):

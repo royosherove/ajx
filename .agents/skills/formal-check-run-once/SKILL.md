@@ -25,7 +25,7 @@ Yes, when it changes anything listed under `covered` in `record.json`. In short:
 - the lock: `AcquireMatrixLock`, `heldBy`, `validate`, `Close`, `RunMatrixLocked`,
   `ValidateMatrixLocked` in `internal/runner/lock.go`; `RunMatrix` in
   `internal/runner/matrix.go`; `claimOutput` in `internal/ci/output.go`;
-  `acquire_lock`, `_held_by`, `_lock_record`, `release_lock`, `run_matrix`, `refuse_output` in
+  `lockRecord`, `RecordRuns` there; `acquire_lock`, `_held_by`, `_lock_record`, `release_lock`, `run_matrix`, `refuse_output` in
   `skills/ajx/lib/ajx/runner.py`
 - resume and skipping: `Run.Go`, `detectInterrupted`, `skip`, `ready`,
   `handleInterrupt` in `internal/runner/driver.go`; `inspectMatrix`; `_go`,
@@ -34,7 +34,8 @@ Yes, when it changes anything listed under `covered` in `record.json`. In short:
 - state on disk: `loadRun`, `mark`, `save`, `callStage`, `stageExecute` in
   `internal/runner/run.go`; `Run.__init__`, `mark`, `save`, `stage_execute` in
   Python; `ReadJSON`, `ReadMap`, `WriteJSON`, `WriteFileAtomic`, `read_json`,
-  `write_json`; `PidAlive`, `_pid_alive`; `ensureWorkerStopped`
+  `write_json`; `PidAlive`, `_pid_alive`, and what tells a process from a later
+  one with its number: `SameProcess`, `ProcessStart`, `same_process`, `process_start`; `ensureWorkerStopped`
 
 Also yes when you add a new way to reach the same things: another caller of
 `Harness.Execute` / `harness.execute`, another writer of `state.json` or
@@ -237,7 +238,9 @@ Not checked. A pass says nothing about these:
   Go opens the file close-on-exec and Python handles are not inherited, so
   this needs a fork without exec.
 - more coordinators than listed, or two hosts sharing one folder
-- a recorded pid reused by an unrelated live process (ajx then refuses to start)
+- a recorded pid reused by an unrelated live process. The kernel lock decides, so
+  such a record holds nobody up. For the record of an older Python twin the process's
+  start is compared with the record's time; the model has no clock.
 - power loss. A save is a temp file and a rename with no sync to disk, so a
   power cut can undo a saved `execute = running` after the worker started.
   The model only has a killed process, where files stay as they are.
@@ -280,9 +283,9 @@ Not checked. A pass says nothing about these:
   until someone looks at the file. No model rule depends on the truncate: it
   is guarded by `test_lock_replaces_a_longer_stale_record_whole` and the drift
   guard only.
-- a killed holder that its parent has not yet reaped (a zombie): its pid
-  still counts as alive, so both CLIs refuse until the parent reaps it. The
-  model counts a killed coordinator as dead at once.
+- a killed holder that its parent has not yet reaped (a zombie). On Linux it
+  counts as dead, as in the model; on macOS an older ajx's record can refuse until
+  the parent reaps it.
 - a `.lock` this user may not open for writing, and a file system where
   `flock` fails with an error: the Python twin refuses (`LockedError`); the Go
   CLI returns the error. An error after the record was written empties the

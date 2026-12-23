@@ -816,6 +816,34 @@ class ReviewRegressionTest(unittest.TestCase):
             write_json(Path(tmp) / ".lock", {"pid": 2 ** 22 + 12345, "host": __import__("socket").gethostname(), "at": "x"})
             runner.release_lock(runner.acquire_lock(tmp))  # dead pid: stale lock is replaced
 
+    def test_a_record_whose_number_another_process_has_now_holds_nobody_up(self):
+        # A restarted container: the old ajx was pid 1, and so is this one. Or a stranger has the number.
+        import socket
+        import subprocess
+        from ajx import worker_owner
+        from ajx.util import now
+        stranger = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
+        self.addCleanup(lambda: (stranger.kill(), stranger.wait()))
+        host, long_ago = socket.gethostname(), "2026-01-01T00:00:00.000Z"
+        for case, record, reads_as_live, refused in (
+                ("own number, older ajx", {"pid": os.getpid(), "at": now()}, False, False),
+                ("own number", {"pid": os.getpid(), "at": now(), "started": "another boot:1"}, False, False),
+                ("a stranger's", {"pid": stranger.pid, "at": now(), "started": "another boot:1"}, False, False),
+                ("a stranger's, older ajx", {"pid": stranger.pid, "at": long_ago}, False, False),
+                ("a run with no kernel lock", {"pid": stranger.pid, "at": now()}, True, True),
+                # It ran when the record was made and still does, but the kernel says that it holds nothing.
+                ("a live Go process", {"pid": stranger.pid, "at": now(), "owner_token": "x",
+                                       "started": worker_owner.process_start(stranger.pid)[0]}, True, False)):
+            with self.subTest(case), tempfile.TemporaryDirectory() as tmp:
+                write_json(Path(tmp) / ".lock", {"host": host, **record})
+                self.assertEqual("another ajx" in runner.lock_problem(tmp), reads_as_live)
+                self.assertEqual(runner.live_record(tmp) is not None, reads_as_live or case == "own number, older ajx")
+                if refused:
+                    with self.assertRaisesRegex(runner.LockedError, r"another ajx \(pid \d+\).*\.lock only if"):
+                        runner.acquire_lock(tmp)
+                else:
+                    runner.release_lock(runner.acquire_lock(tmp))
+
     def test_two_runners_on_a_stale_lock_leave_one_holder(self):
         # B reads the dead pid and is held up; A takes the lock; B goes on. B must not remove A's lock.
         import socket
@@ -931,7 +959,7 @@ class ReviewRegressionTest(unittest.TestCase):
             lock = Path(tmp) / ".lock"
             write_json(lock, {"pid": 2 ** 22 + 12345, "host": socket.gethostname(), "at": "x", "owner_token": "f" * 64})
             held = runner.acquire_lock(tmp)
-            self.assertEqual(sorted(read_json(lock)), ["at", "host", "pid", "place"])  # valid JSON, nothing left of the old record
+            self.assertEqual(sorted(read_json(lock)), ["at", "host", "pid", "place", "started"])  # valid JSON, nothing left of the old record
             runner.release_lock(held)
 
     def test_release_leaves_a_lock_that_is_not_ours(self):

@@ -112,6 +112,54 @@ class FamilyTest(unittest.TestCase):
                                self.tmp / f"{name}.jsonl", self.tmp / f"{name}.err", record=record, **options)
         return result, record, pids
 
+    def test_a_removed_temp_folder_harms_no_worker(self):
+        # `rm -rf "$TMPDIR"` at the end of a task: the control socket is in that folder. Others start beside it.
+        shared = self.tmp / "shared"
+        with mock.patch.object(tempfile, "tempdir", str(shared)):
+            for name, mkdir in (("removes", True), ("starts without", False)):
+                with self.subTest(name):
+                    if mkdir:
+                        shared.mkdir()
+                    record = self.tmp / f"{name[:3]}.json"
+                    self.records.append(record)
+                    result = run_streaming(["/bin/sh", "-c", f'rm -rf "{shared}"; exit 7'], self.tmp, self.tmp / "o",
+                                           self.tmp / "e", timeout=60, record=record, reap_after_exit=False)
+                    self.assertEqual((result["exit_code"], shared.exists()), (7, False))
+                    self.assertEqual(worker_owner.stop_recorded(record), LINUX)
+
+    def test_an_owner_whose_folder_went_before_it_listened_still_works(self):
+        real = subprocess.Popen
+
+        def late(argv, **kw):
+            if argv[-2:-1] == [worker_owner.__file__]:
+                for folder in self.tmp.glob(".ajx-worker-*"):
+                    os.rmdir(folder)
+            return real(argv, **kw)
+        record = self.tmp / "late.json"
+        self.records.append(record)
+        with mock.patch.object(tempfile, "tempdir", str(self.tmp)), mock.patch.object(subprocess, "Popen", late):
+            result = run_streaming(["/bin/sh", "-c", "exit 7"], self.tmp, self.tmp / "o", self.tmp / "e", timeout=60,
+                                   record=record, reap_after_exit=False)
+        self.assertEqual((result["exit_code"], list(self.tmp.glob(".ajx-worker-*"))), (7, []))
+        self.assertEqual(worker_owner.stop_recorded(record), LINUX)
+
+    def test_a_process_is_known_by_its_start(self):
+        child = subprocess.Popen(["sleep", "600"])
+        self.addCleanup(lambda: (child.kill(), child.wait()))
+        since, at = worker_owner.process_start(child.pid)
+        self.assertLess(abs(time.time() - at), 5)
+        now, before = util.now(), "2026-01-01T00:00:00.000Z"
+        for record, same in (({"started": since, "at": before}, True), ({"started": "another boot:1", "at": now}, False),
+                             ({"at": now}, True), ({"at": before}, False), ({"at": "x"}, True), ({}, True)):
+            self.assertEqual((record, util.same_process({"pid": child.pid, **record})), (record, same))
+        for odd in (None, 0, -1, "x", [], 10 ** 30):
+            self.assertFalse(util.same_process({"pid": odd}), odd)
+        # The owner's number belongs to a stranger: its whole group has ended.
+        self.assertFalse(worker_owner._owner_active({"pid": os.getpid(), "started": since}))
+        child.kill()
+        os.waitid(os.P_PID, child.pid, os.WEXITED | os.WNOWAIT)
+        self.assertFalse(LINUX and util.same_process({"pid": child.pid, "started": since}))  # ended, not collected
+
     def test_every_shape_ends_with_the_worker(self):
         for follow in (False, True):  # True: as on macOS, by parent links
             with self.subTest(follow=follow), mock.patch.object(worker_owner, "FOLLOW", follow), \

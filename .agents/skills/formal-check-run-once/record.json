@@ -193,10 +193,10 @@
     },
     {
       "id": "go-ignores-live-pid",
-      "stands_for": "lock.go AcquireMatrixLock no longer refuses a lock whose recorded pid is alive",
+      "stands_for": "lock.go AcquireMatrixLock no longer refuses a lock of a live older ajx that takes no kernel lock",
       "config": "old-python-holder.cfg",
       "breaks": "OneRunning",
-      "find": "IF sizePos[p] /\\ (rec = \"empty\" \\/ PidAlive(rec))",
+      "find": "IF sizePos[p] /\\ (rec = \"empty\" \\/ HoldsWithoutKernel(rec))",
       "put": "IF sizePos[p] /\\ rec = \"empty\""
     },
     {
@@ -209,10 +209,10 @@
     },
     {
       "id": "python-ignores-live-pid",
-      "stands_for": "runner.py acquire_lock no longer refuses a lock whose recorded pid is alive",
+      "stands_for": "runner.py acquire_lock no longer refuses a lock of a live older ajx that takes no kernel lock",
       "config": "old-python-holder.cfg",
       "breaks": "OneRunning",
-      "find": "     IF rec = \"empty\" \\/ PidAlive(rec)\n",
+      "find": "     IF rec = \"empty\" \\/ HoldsWithoutKernel(rec)\n",
       "put": "     IF rec = \"empty\"\n"
     },
     {
@@ -295,8 +295,8 @@
       "code": "internal/runner/lock.go AcquireMatrixLock: util.ReadMap"
     },
     "GoRead": {
-      "says": "reads the record; goes on when the file was empty or its pid is dead",
-      "code": "internal/runner/lock.go AcquireMatrixLock: host and PidAlive checks"
+      "says": "reads the record; goes on unless it names another host or a live older ajx without the kernel lock",
+      "code": "internal/runner/lock.go heldBy: the host, the kernel lock's word, RecordRuns"
     },
     "GoTruncate": {
       "says": "empties the lock file",
@@ -347,8 +347,8 @@
       "code": "skills/ajx/lib/ajx/runner.py _lock_record -> util.py read_json"
     },
     "PyRead": {
-      "says": "reads the record; goes on when its pid is dead",
-      "code": "skills/ajx/lib/ajx/runner.py acquire_lock: host and _pid_alive checks"
+      "says": "reads the record; goes on unless it names another host or a live older ajx without the kernel lock",
+      "code": "skills/ajx/lib/ajx/runner.py _held_by: the host, the kernel lock's word, _record_runs"
     },
     "PyUnlink": {
       "says": "release: removes .lock",
@@ -874,6 +874,51 @@
       "file": "skills/ajx/lib/ajx/spec.py",
       "function": "run_plan",
       "sha256": "1c76b74251373851a3a37c821ddec80524ac835ad07dd0a1769b8a6c545a6d85"
+    },
+    {
+      "file": "internal/runner/lock.go",
+      "function": "lockRecord",
+      "sha256": "0000000000000000000000000000000000000000000000000000000000000000"
+    },
+    {
+      "file": "internal/runner/lock.go",
+      "function": "RecordRuns",
+      "sha256": "0000000000000000000000000000000000000000000000000000000000000000"
+    },
+    {
+      "file": "internal/util/proc.go",
+      "function": "SameProcess",
+      "sha256": "0000000000000000000000000000000000000000000000000000000000000000"
+    },
+    {
+      "file": "internal/util/family_linux.go",
+      "function": "ProcessStart",
+      "sha256": "0000000000000000000000000000000000000000000000000000000000000000"
+    },
+    {
+      "file": "internal/util/family_darwin.go",
+      "function": "ProcessStart",
+      "sha256": "0000000000000000000000000000000000000000000000000000000000000000"
+    },
+    {
+      "file": "skills/ajx/lib/ajx/runner.py",
+      "function": "_record_of_this",
+      "sha256": "0000000000000000000000000000000000000000000000000000000000000000"
+    },
+    {
+      "file": "skills/ajx/lib/ajx/runner.py",
+      "function": "_record_runs",
+      "sha256": "0000000000000000000000000000000000000000000000000000000000000000"
+    },
+    {
+      "file": "skills/ajx/lib/ajx/util.py",
+      "function": "same_process",
+      "sha256": "0000000000000000000000000000000000000000000000000000000000000000"
+    },
+    {
+      "file": "skills/ajx/lib/ajx/worker_owner.py",
+      "function": "process_start",
+      "sha256": "0000000000000000000000000000000000000000000000000000000000000000"
     }
   ],
   "model_sha256": "a7ca5209de4f690affbb88214050f9e9561e61db45faa7d229aa5a2d38ecab60"
