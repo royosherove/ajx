@@ -241,7 +241,13 @@ func stringEnd(line string, i int, delim string) int {
 // StringLines reports, for each line, whether it begins inside a multi-line
 // string (it is then neither a key nor a header).
 func StringLines(lines []string) []bool {
-	inside := make([]bool, len(lines))
+	inside, _ := scan(lines)
+	return inside
+}
+
+// scan is StringLines, and the comment on each line or "".
+func scan(lines []string) ([]bool, []string) {
+	inside, comments := make([]bool, len(lines)), make([]string, len(lines))
 	state := ""
 	for n, line := range lines {
 		inside[n] = state != ""
@@ -257,6 +263,7 @@ func StringLines(lines []string) []bool {
 			}
 			ch := line[i]
 			if ch == '#' {
+				comments[n] = pyfmt.Strip(line[i:])
 				break
 			}
 			if strings.HasPrefix(line[i:], `"""`) || strings.HasPrefix(line[i:], "'''") {
@@ -287,7 +294,7 @@ func StringLines(lines []string) []bool {
 			i++
 		}
 	}
-	return inside
+	return inside, comments
 }
 
 // Section is one table of a trial file: its header line and the line after
@@ -407,8 +414,10 @@ func isBlank(s string) bool { return pyfmt.Strip(s) == "" }
 
 func isComment(s string) bool { return strings.HasPrefix(pyfmt.LStrip(s), "#") }
 
+var arrays = map[string]bool{"cells": true, "setup": true, "preflight": true, "teardown": true, "verify": true}
+
 // SetValue sets (or with nil, removes) name in [table], or in the index-th
-// [[cells]], keeping the rest of the file as written: the comment after the
+// [[cells]] (or other of arrays), keeping the rest of the file as written: the comment after the
 // value stays on its line, also when the line is a commented-out example
 // that gets a value or a value that is removed. The result is parsed
 // and compared before it is returned; problems are *Error.
@@ -424,9 +433,10 @@ func SetValue(text, table, name string, value any, index int) (string, error) {
 func setValue(text, table, name string, value any, index int) string {
 	lines := strings.Split(text, "\n")
 	quoted := StringLines(lines)
+	array := arrays[table]
 	var found []Section
 	for _, s := range Sections(lines) {
-		if !s.Root && s.Name == table && s.Array == (table == "cells") {
+		if !s.Root && s.Name == table && s.Array == array {
 			found = append(found, s)
 		}
 	}
@@ -441,12 +451,12 @@ func setValue(text, table, name string, value any, index int) string {
 		}
 		return ""
 	}
-	if table == "cells" && index >= len(found) {
-		fail("cells[%d] not found", index)
+	if array && index >= len(found) {
+		fail("%s[%d] not found", table, index)
 	}
 	if len(found) > 0 {
 		s := found[0]
-		if table == "cells" {
+		if array {
 			s = found[index]
 		}
 		start, end := s.Header+1, s.End
@@ -514,8 +524,8 @@ func setValue(text, table, name string, value any, index int) string {
 		fail("could not update %s.%s safely (%s); edit trial.toml directly", table, name, err.Error())
 	}
 	var holder any
-	if table == "cells" {
-		cells := orList(parsed.Get("cells"))
+	if array {
+		cells := orList(parsed.Get(table))
 		if len(cells) == 0 {
 			cells = []any{NewDict()}
 		}
@@ -524,7 +534,14 @@ func setValue(text, table, name string, value any, index int) string {
 		}
 		holder = cells[index]
 	} else {
-		holder = orDict(parsed.Get(table))
+		holder = parsed
+		for _, part := range strings.Split(table, ".") { // [verify.headers] belongs to the last [[verify]]
+			holder = get(holder, part)
+			if list, ok := holder.([]any); ok && len(list) > 0 {
+				holder = list[len(list)-1]
+			}
+			holder = orDict(holder)
+		}
 	}
 	if (remove && has(holder, name)) || (!remove && !Equal(get(holder, name), value)) {
 		fail("could not update %s.%s safely; edit trial.toml directly", table, name)
