@@ -82,9 +82,6 @@ func (h *Codex) commonArgs(ctx *plugin.Ctx) ([]string, error) {
 		if err != nil {
 			return nil, err
 		}
-		if len(base) > 0 && !h.isolated(ctx) && oldCodex(h.Version()) {
-			return nil, errors.New("This Codex is older than 0.44.0 and takes a sign-in saved in your Codex folder before this key, so that would go to OPENAI_BASE_URL: update it, or write config = \"clean\" in the cell")
-		}
 		args = append(args, base...)
 	}
 	args = append(args, plugin.AuthArgs(ctx)...)
@@ -386,12 +383,15 @@ func runnerBackend(ctx *plugin.Ctx) string {
 type OpenAIAPI struct {
 	*simpleAuth
 	// What spec.AuthFor knows of the trial.
-	Trial  []map[string]string // the cell's env, then [env]
-	Codex  bool                // the built-in agent, not a command of the trial's own
-	Unsure string              // an address is named where ajx cannot follow it
+	Trial     []map[string]string // the cell's env, then [env]
+	Codex     bool                // the built-in agent, not a command of the trial's own
+	OwnFolder bool                // the cell runs in the person's own Codex folder
+	Unsure    string              // an address is named where ajx cannot follow it
 }
 
 const openaiKey, openaiBase, codexKey = "OPENAI_API_KEY", "OPENAI_BASE_URL", "CODEX_API_KEY"
+
+var openaiAddress = regexp.MustCompile(`^(?i:https://api\.openai\.com)(:443)?(/.*)?$`)
 
 var plainAddress = regexp.MustCompile(`^(?i:https?)://[!#-;=A-Z\[\]_a-z~]+$`) // no user, query or quote
 
@@ -422,6 +422,11 @@ func (a *OpenAIAPI) route(env map[string]string, drop []string) (key, base, why 
 		why = a.Unsure
 	case base != "" && !plainAddress.MatchString(base):
 		why = openaiBase + " is not a plain http address: write http:// or https://, a host and a path. It stands on Codex's command line, so it may hold no user, password or query. For a gateway that asks for one use the auth type codex-provider, with the secret in a variable that its env_key or env_http_headers names"
+	case base != "" && a.OwnFolder && a.Codex && !openaiAddress.MatchString(base):
+		why = openaiBase + ` is not OpenAI's own address, and with config = "user" a Codex before 0.44.0 would send the sign-in saved in your Codex folder there: write config = "clean" in the cell`
+		if !named {
+			why += `, or unset = ["` + openaiBase + `"] in [auth.` + a.Profile + "]"
+		}
 	case a.Codex && util.Dropped(codexKey, drop) && !own:
 		found := drop[slices.IndexFunc(drop, func(name string) bool { return util.Dropped(codexKey, []string{name}) })]
 		why = "`unset` takes CODEX_API_KEY away, the name by which Codex reads the key: take " + found + " out of `unset`. The key of this profile stands in place of the caller's CODEX_API_KEY anyway"
@@ -480,15 +485,19 @@ func (a *OpenAIAPI) Refusal() string {
 // ForAgent gives Codex the key and the address under the names that it reads.
 func (a *OpenAIAPI) ForAgent(env map[string]string, drop []string) map[string]string {
 	key, base, why := a.route(env, drop)
+	own, named := a.own(env)
+	if named { // also as OPENAI_API_KEY: a Codex before 0.35.0 reads only that, and the caller's own is not for this address
+		key = own
+		if !a.Codex {
+			return nil
+		}
+	}
 	if why != "" || key == "" || base != "" && !a.Codex { // ajx cannot tell a command of the trial's own the address
 		return nil
 	}
-	out := map[string]string{openaiKey: key}
+	out := map[string]string{openaiKey: key, codexKey: key}
 	if base != "" {
 		out[openaiBase] = base
-	}
-	if _, own := a.own(env); !own {
-		out[codexKey] = key
 	}
 	return out
 }

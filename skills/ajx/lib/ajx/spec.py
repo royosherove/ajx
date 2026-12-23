@@ -599,6 +599,7 @@ def auth_for(spec, cell, override=None):
     from .builtin.codex import Codex, OpenAIApi
     if isinstance(auth, OpenAIApi):
         auth.codex = isinstance(harness, Codex)
+        auth.own_folder = cell.get("config") == "user" and not cell.get("agent_configuration")
         auth.trial = (cell.get("env") or {}, spec.get("env") or {})
         auth.unsure = lambda: _lost_address(spec, cell, auth)
     if cell.get("environment") or cell.get("agent_configuration"):

@@ -15,7 +15,6 @@ from pathlib import Path
 from ..base import auth_args, Auth, Harness, empty_telemetry, env_refs, finish_tool, permission_args, stream_records, text_event, tool_event
 from ..agent_configuration import (configuration, ensure_reporter_context, launch_args, launch_binary,
                                    launch_context, launch_env)
-from .. import sign_in
 from ..plugins import register
 from ..util import (copy_sign_in, decode, env_name_matches, note_original, original_folder, originals_last_name,
                     own_codex_home)
@@ -58,11 +57,7 @@ class Codex(Harness):
         if cell.get("effort"):
             args += ["-c", f"model_reasoning_effort={cell['effort']}"]
         if isinstance(ctx.get("auth"), OpenAIApi):
-            address = ctx["auth"].base_args(ctx)
-            if address and not self._isolated(ctx) and sign_in.old_codex(self.version() or ""):
-                raise RuntimeError("This Codex is older than 0.44.0 and takes a sign-in saved in your Codex folder before this key, so "
-                                   "that would go to OPENAI_BASE_URL: update it, or write config = \"clean\" in the cell")
-            args += address
+            args += ctx["auth"].base_args(ctx)
         return args + auth_args(ctx) + launch_args(ctx, self)
 
     def execute(self, ctx):
@@ -202,6 +197,7 @@ class CodexChatGPT(Auth):
         return [] if src.exists() else [f"no codex login found at {src} (run `codex login`)"]
 
 
+_OPENAI_ITSELF = re.compile(r"(?i:https://api\.openai\.com)(:443)?(/.*)?")
 _PLAIN_ADDRESS = re.compile(r"(?i:https?)://[!#-;=A-Z\[\]_a-z~]+")  # no user, query or quote
 
 
@@ -217,6 +213,7 @@ class OpenAIApi(Auth):
     # What spec.auth_for knows of the trial.
     trial = ()       # the cell's env, then [env]
     codex = False    # the built-in agent, not a command of the trial's own
+    own_folder = False   # the cell runs in the person's own Codex folder
     unsure = str     # says why, when an address is named where ajx cannot follow it. Asked late: env() of a plugin can sign in
 
     def _value(self, name, env, drop):
@@ -241,6 +238,10 @@ class OpenAIApi(Auth):
             why = ("OPENAI_BASE_URL is not a plain http address: write http:// or https://, a host and a path. It stands on Codex's "
                    "command line, so it may hold no user, password or query. For a gateway that asks for one use the auth type "
                    "codex-provider, with the secret in a variable that its env_key or env_http_headers names")
+        elif base and self.own_folder and self.codex and not _OPENAI_ITSELF.fullmatch(base):
+            why = ("OPENAI_BASE_URL is not OpenAI's own address, and with config = \"user\" a Codex before 0.44.0 would send the sign-in "
+                   "saved in your Codex folder there: write config = \"clean\" in the cell"
+                   + ("" if named else f', or unset = ["OPENAI_BASE_URL"] in [auth.{self.profile}]'))
         elif self.codex and self._own(env) is None and (found := [name for name in drop if env_name_matches("CODEX_API_KEY", (name,))]):
             why = (f"`unset` takes CODEX_API_KEY away, the name by which Codex reads the key: take {found[0]} out of `unset`. The key of "
                    "this profile stands in place of the caller's CODEX_API_KEY anyway")
@@ -272,9 +273,12 @@ class OpenAIApi(Auth):
     def for_agent(self, env, drop):
         """Give Codex the key and the address under the names that it reads."""
         key, base, why = self._route(env, drop)
+        own = self._own(env)
+        if own is not None:   # also as OPENAI_API_KEY: a Codex before 0.35.0 reads only that, and the caller's own is not for this address
+            key = own if self.codex else ""
         if why or not key or base and not self.codex:  # ajx cannot tell a command of the trial's own the address
             return {}
-        return {"OPENAI_API_KEY": key, **({"OPENAI_BASE_URL": base} if base else {}), **({"CODEX_API_KEY": key} if self._own(env) is None else {})}
+        return {"OPENAI_API_KEY": key, "CODEX_API_KEY": key, **({"OPENAI_BASE_URL": base} if base else {})}
 
     def base_args(self, ctx):
         env, drop = ctx["env"], tuple(ctx.get("unset_env") or ())

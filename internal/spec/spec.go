@@ -1268,6 +1268,7 @@ func AuthFor(spec, cell M, override string) (plugin.Auth, error) {
 	b.Harness = harnessName
 	if a, ok := auth.(*builtin.OpenAIAPI); ok {
 		_, a.Codex = h.(*builtin.Codex)
+		a.OwnFolder = util.S(cell["config"]) == "user" && !util.Truthy(cell["agent_configuration"])
 		a.Trial = []map[string]string{util.StrMap(cell["env"]), util.StrMap(spec["env"])}
 		a.Unsure = lostAddress(spec, cell, a)
 	}
