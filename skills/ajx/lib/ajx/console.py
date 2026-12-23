@@ -38,10 +38,10 @@ import webbrowser
 from datetime import datetime
 from pathlib import Path
 
-from . import abandoned, base, envcheck, export as exportmod, inputfiles, known_values, plan_edit, plugins, runner, spec as specmod
+from . import abandoned, base, envcheck, export as exportmod, inputfiles, known_values, older, plan_edit, plugins, runner, spec as specmod
 from . import model_catalog, worker_owner
 from .report_ui import LABELS, STATUSES
-from .util import SKILL_ROOT, edited_page, file_id, kept_pages, now, own_folder, parse_ts, same_process, sha256_bytes
+from .util import SKILL_ROOT, edited_page, file_id, kept_pages, now, own_folder, parse_ts, same_process, sha256_bytes, worker_may_run
 
 # This program's own launcher. A release package keeps it as bin/ajx-python; bin/ajx is the native program there.
 AJX_BIN = SKILL_ROOT / "bin" / "ajx-python"
@@ -1166,6 +1166,8 @@ def _progress_text(rid, stage, status, d, st, mark, spec=None):
     if stage == "execute":
         if status == "running":
             return f"{rid}: the worker started"
+        if status == "interrupted" and worker_may_run(st):
+            return f"{rid}: the run was stopped; the worker is not confirmed stopped and may still run"
         if status == "interrupted":
             return f"{rid}: the worker was stopped; its evidence is kept"
         if status != "done":
@@ -1193,6 +1195,8 @@ def _progress_text(rid, stage, status, d, st, mark, spec=None):
         return f"{rid}: verification {v.get('outcome')} {passed}"
     if stage == "teardown":
         td = (st.get("teardown") or {}).get("status")
+        if worker_may_run(st):
+            return f"{rid}: task cleanup is not confirmed: the worker may still run"
         return f"{rid}: task cleanup " + {"ok": "ok", "failed": "failed; resources may still exist",
                                            "auth_errors": "hit credential errors; resources may still exist",
                                            "skipped": "did not run"}.get(td, "had nothing to do")
@@ -1225,6 +1229,7 @@ def journal_progress(trial, out, spec=None):
     changed = False
     for d in sorted(p for p in runs.iterdir() if p.is_dir()):
         st = _run_state(d)
+        older.note(st, d, live=bool(runner.lock_problem(out)))
         marks = st.get("stages") or {}
         for stage in runner.STAGES:
             mark = marks.get(stage) or {}
@@ -1350,6 +1355,9 @@ def _journey_view(d, st):
 def _run_view(spec, out, rid, planned, feed_limit):
     d = Path(out) / "runs" / rid
     st = _run_state(d)
+    may_run = older.note(st, d, live=bool(runner.lock_problem(out)))
+    if older.setup_began(st, spec or {}, d):
+        st["setup_started"] = True
     marks = st.get("stages") or {}
     stages = [{"name": s, "status": (marks.get(s) or {}).get("status"), "at": (marks.get(s) or {}).get("at"),
                "error": _clip((marks.get(s) or {}).get("error"), 300) or None} for s in runner.STAGES]
@@ -1380,12 +1388,13 @@ def _run_view(spec, out, rid, planned, feed_limit):
         complete = not runner.check_still_owed(spec, cell, int(rid.rpartition("-r")[2]))
     feed, note = (_feed(spec, d, feed_limit) if exec_mark.get("status") and feed_limit > 0 else ([], None))
     asks_data = read_json(d / "asks.json", None)
-    recovery = _recovery(d, marks, teardown, env_cleanup)
+    # no command helps before the person has looked for the worker
+    recovery = _recovery(d, marks, None if may_run else teardown, env_cleanup)
     left = abandoned.look(d, st)
     if left:
         left = {**left, "may_run": abandoned.may_run(left), "short": abandoned.short(left),
                 "text": abandoned.text(left, rid, abandoned.repair(left, spec, _trial_path(spec, out), out, rid, True, _refused(spec, out), CLI))}
-        if left["may_run"]:
+        if left["may_run"] and not may_run:
             recovery.insert(0, {"stages": STOP_STAGES, "label": STAGE_SETS[STOP_STAGES],
                                 "command": f"ajx run <trial> --runs {rid} --stages {STOP_STAGES}",
                                 "why": f"The ajx that ran this attempt is gone; {left['short']}, with no time limit."})
@@ -1440,7 +1449,9 @@ def _run_view(spec, out, rid, planned, feed_limit):
             ("report", "report.html"), ("journey", "pretty-journey.html"), ("asks", "asks.md"),
             ("journey_md", "journey.md")) if (d / name).is_file()},
         "kept_pages": kept_pages(d),
-        "recovery": recovery, "abandoned": left,
+        "recovery": recovery, "abandoned": left, "worker_may_run": may_run or None,
+        "teardown_owed": (st.get("teardown") or {}).get("owed") or [],
+        "teardown_by_hand": bool((st.get("teardown") or {}).get("by_hand")),
     }
     return view
 
@@ -1459,6 +1470,8 @@ def _refused(spec, out):
     start, answer = time.monotonic(), False
     try:
         runner.refuse_output(spec)
+    except runner.ProcessRecoveryError:
+        pass   # the trial did not change: an attempt waits for a person to look for its worker
     except Exception:  # noqa: BLE001 - whatever it is, the run would stop there too
         answer = True
     _REFUSED.clear()
@@ -1532,11 +1545,15 @@ def _output(spec, out, runs):
             kind = "changed"
             blocker = ("These attempts carry no record of the checks and task inputs they were made with, so no "
                        "attempt can be added to them. Use a fresh output folder.")
-        elif not runner.same_inputs(specmod.as_today(spec, meta["task_inputs"]), runner.task_inputs(spec)):
+        elif not runner.same_inputs(specmod.as_today(spec, meta["task_inputs"]), runner.task_inputs(spec)) \
+                or runner.checked_otherwise(spec):
             kind = "changed"
             blocker = ("The success checks, the setup, preflight or cleanup commands, or the task inputs changed "
                        "after this output folder was started. Use a fresh output folder; the recorded attempts "
                        "keep their original checks.")
+        elif may_run := [f"{r['id']}: {r['worker_may_run']}" for r in runs if r["worker_may_run"]]:
+            kind = "worker"
+            blocker = "Worker cleanup is not confirmed. " + "\n".join(may_run)
         elif since.refused():
             kind = "changed"
             blocker = (f"This changed after this output folder was started: {inputfiles.listing(since.refused())}. The worker or a "
@@ -1990,6 +2007,8 @@ def since(trial, cursor=0, touch=True):
                       f"(starts {agents(snap['output']['run_again']['fresh_folder'])}), with the user's approval of that number")
     elif kind == "changed":
         do_not.append("start in this output folder: the task, its files or profiles changed. Offer a fresh output folder")
+    elif kind == "worker":
+        do_not.append("start in this output folder or say that its worker has ended: only the user can look. Show them the blocker")
     if snap["output"]["started"] and kind != "changed":
         do_not.append("edit the task prompt, models or limits for this output folder; to change them, offer "
                       f"`{CLI} console again {where} --fresh-folder`")
@@ -2118,12 +2137,16 @@ def preflight_start(trial, plan=None):
 
 
 def _refuse_output(spec):
-    """What `ajx run` would refuse in the output folder, before a start."""
+    """What `ajx run` would refuse in the output folder, before a start. A restart asks while the run still works: how
+    that run ends its worker is seen afterwards, by the start."""
     try:
         runner.refuse_start(spec)
         runner.refuse_output(spec)
     except specmod.SpecError as exc:
         raise ConsoleError(str(exc)) from None
+    except runner.ProcessRecoveryError as exc:
+        if not runner.lock_problem(spec["trial"]["output_dir"]):
+            raise ConsoleError(str(exc)) from None
 
 
 def preflight_chat_start(trial, plan):
@@ -2535,12 +2558,15 @@ def _stop_left(trial, actor, spec, entries, on_launch):
     if ready.get("status") == "checking" or _pending_start(entries, ready):
         raise Conflict("a start is being checked; stop the run when it runs")
     runs = output_dir(trial, spec) / "runs"
-    ids = [d.name for d in sorted(runs.iterdir()) if d.is_dir()
-           and abandoned.may_run(abandoned.look(d, _run_state(d)))] if runs.is_dir() else []
-    if not ids:
+    lefts = {d.name: abandoned.look(d, _run_state(d)) for d in sorted(runs.iterdir()) if d.is_dir()} if runs.is_dir() else {}
+    lefts = {rid: left for rid, left in lefts.items() if abandoned.may_run(left)}
+    # of an older ajx's worker there is no proof which process it is
+    problems = {rid: f"{rid}: {left['older']}" for rid, left in lefts.items() if left["older"]}
+    ids = [rid for rid in lefts if rid not in problems]
+    if not lefts:
         raise ConsoleError("no run is in progress")
     named = [rid for rid in ids if spec and _cell_for_run(spec, rid)]
-    unnamed, problems = [rid for rid in ids if rid not in named], {}
+    unnamed = [rid for rid in ids if rid not in named]
 
     def end(rid):
         try:

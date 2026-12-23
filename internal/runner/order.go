@@ -15,8 +15,8 @@ import (
 // did not record that cannot say; then a trial with [[setup]] may have run it.
 // Such an attempt is never prepared again.
 func SetupMayHaveRun(sp, state M) bool {
-	if started, recorded := state["setup_started"]; recorded {
-		return util.Truthy(started)
+	if util.OlderKeyKnown(state, "setup_started") {
+		return util.Truthy(state["setup_started"])
 	}
 	return len(util.List(sp["setup"])) > 0
 }
