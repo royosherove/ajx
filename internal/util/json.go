@@ -15,7 +15,6 @@ import (
 	"sort"
 	"strconv"
 	"strings"
-	"syscall"
 	"unicode/utf8"
 )
 
@@ -220,23 +219,6 @@ func WriteJSON(path string, data any) error {
 		return err
 	}
 	return WriteFileAtomic(path, out, 0o644)
-}
-
-// WritePage writes a page whole or not at all: one that a full disk cut would be
-// refused later as a file that is not ajx's. What the person made of the file
-// stays: its mode; and a link, a second name or a write protection is met as before.
-func WritePage(path string, data []byte) error {
-	st, err := os.Lstat(path)
-	if err != nil {
-		return WriteFileAtomic(path, data, 0o644)
-	}
-	if own, ok := st.Sys().(*syscall.Stat_t); !st.Mode().IsRegular() || st.Mode().Perm()&0o200 == 0 || !ok || own.Nlink > 1 {
-		return os.WriteFile(path, data, 0o644)
-	}
-	if err := WriteFileAtomic(path, data, st.Mode().Perm()); err != nil {
-		return err
-	}
-	return os.Chmod(path, st.Mode().Perm()) // the umask can have taken a bit
 }
 
 // WriteFileAtomic writes via a sibling temporary file and rename. The temporary

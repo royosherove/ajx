@@ -1084,7 +1084,7 @@ func RunReport(runDir string, changedSince ...string) (err error) {
 	if err != nil {
 		return err
 	}
-	if err := util.WritePage(filepath.Join(runDir, "asks.md"), []byte(md)); err != nil {
+	if err := util.WritePage(filepath.Join(runDir, "asks.md"), md); err != nil {
 		return err
 	}
 	review, err := reviewStatus(sc, runDir, M{"journey_provenance": run["journey_provenance"]})
@@ -1111,12 +1111,12 @@ func RunReport(runDir string, changedSince ...string) (err error) {
 	example := util.Truthy(run["example"])
 	body := reportui.RunBody(run, asksData, summary, digest, journey != "")
 	page := reportui.Page(pyfmt.Str(product["name"])+": product asks", body, subtitle, "report", example)
-	if err := util.WritePage(filepath.Join(runDir, "report.html"), []byte(page)); err != nil {
+	if err := util.WritePage(filepath.Join(runDir, "report.html"), page); err != nil {
 		return err
 	}
 	body = reportui.JourneyBody(run, asksData, tel, summary, journey)
 	page = reportui.Page(pyfmt.Str(product["name"])+": agent journey", body, subtitle, "journey", example)
-	if err := util.WritePage(filepath.Join(runDir, "pretty-journey.html"), []byte(page)); err != nil {
+	if err := util.WritePage(filepath.Join(runDir, "pretty-journey.html"), page); err != nil {
 		return err
 	}
 	// last: RefreshOutcome reads here whether the pages still need it
@@ -1653,7 +1653,7 @@ func MatrixData(sp M, o MatrixOpts) (matrix M, err error) {
 		}
 	}
 	mdText := strings.Join(md, "\n")
-	if err := util.WritePage(filepath.Join(out, "matrix.md"), []byte(mdText+"\n")); err != nil {
+	if err := util.WritePage(filepath.Join(out, "matrix.md"), mdText+"\n"); err != nil {
 		return nil, err
 	}
 	registers := map[string]M{}
@@ -1668,7 +1668,7 @@ func MatrixData(sp M, o MatrixOpts) (matrix M, err error) {
 	page := reportui.Page(reportui.OverviewTitle(ix(trial, "product"), len(rows)), body,
 		reportui.OverviewSubtitle(ix(trial, "id"), len(rows), len(cells)),
 		"matrix", util.Truthy(rec(trial)["example"]))
-	if err := util.WritePage(filepath.Join(out, "index.html"), []byte(page)); err != nil {
+	if err := util.WritePage(filepath.Join(out, "index.html"), page); err != nil {
 		return nil, err
 	}
 	return matrix, nil

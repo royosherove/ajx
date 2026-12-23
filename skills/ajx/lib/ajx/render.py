@@ -886,8 +886,8 @@ def _matrix_report(spec, synthesize, log, fresh, changed_since):
     registers = {r["dir"]: read_json(runs_dir / r["dir"] / "asks.json", {"asks": []}) for r in rows}
     body = report_ui.matrix_body(spec, rows, cells, consistency, registers, "\n".join(md), clusters)
     write_page(out / "index.html", page(report_ui.overview_title(spec["trial"]["product"], len(rows)), body,
-                                       report_ui.overview_subtitle(spec["trial"]["id"], len(rows), len(cells)),
-                                       view="matrix", example=bool(spec["trial"].get("example"))))
+                                        report_ui.overview_subtitle(spec["trial"]["id"], len(rows), len(cells)),
+                                        view="matrix", example=bool(spec["trial"].get("example"))))
     return matrix
 
 
