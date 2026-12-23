@@ -395,14 +395,8 @@ def _signs_in_hint(spec, failed, late):
     names = [*dict.fromkeys(names + [name for name, _ in failed])]
     value = json.dumps(names[0] if len(names) == 1 else names, ensure_ascii=False)
     return ("A sign-in failed here, and this trial has a [[setup]] or [[preflight]]. If that step makes the sign-in, "
-            f"write `signs_in = {value}` in it: doctor then calls the sign-in NOT CHECKED, and `ajx ci` goes on."
+            f"write `signs_in = {value}` in it: doctor then calls that sign-in NOT CHECKED, and `ajx ci` goes on when nothing else failed."
             + (" A step makes the reporter's sign-in only with `location = \"host\"`." if any(host for _, host in failed) else ""))
-
-
-def _sign_ins_elsewhere(problems):
-    """The problems are about a sign-in alone, and not about the trial file. The place where the worker runs may
-    have what this machine lacks."""
-    return all(p.startswith(("missing env var ", "no codex login found", "none of ")) for p in problems)
 
 
 TASK_SIGN_IN = "task"  # names the account of [task] identity_cmd in signs_in
@@ -622,7 +616,9 @@ def _doctor_cells(spec, tmp, skipped=None, unchecked=None, failed_sign_ins=None,
 
     def sign_in_failed(name, host_only=False):
         first, may = _sign_in_first(spec, name, host_only)
-        if may and not first:
+        if host_only and not may:
+            late_sign_ins.append(name)  # no step here can make it for the reporter
+        elif may and not first:
             failed_sign_ins.append((name, host_only))
 
     rep = spec["reporter"]
@@ -727,13 +723,15 @@ def _doctor_cells(spec, tmp, skipped=None, unchecked=None, failed_sign_ins=None,
             if probs:
                 print(f"    PROBLEMS: {probs}")
                 ok = False
+                if envcheck.only_the_saved_sign_in_is_missing(auth):
+                    late_sign_ins.append(auth.profile)
             add_group(rn.child_env(ctx["check_env"], ctx["unset_env"]), cell, None, ctx, True, unsigned)
             continue
         checks, view = envcheck.inspect_cell(spec, cell, harness, auth, rn, ws, ctx)
         eff = view["effective"]
         ask_env, says_where = _saved_sign_in_env(auth, eff) if unsigned else (eff, False)
-        # Elsewhere another sign-in answers.
-        auth_probe = unchecked_probe() if offline or not checks["local_runner"] else once(
+        # Elsewhere another sign-in answers, but for a copied one.
+        auth_probe = unchecked_probe() if offline or not (says_where or checks["local_runner"]) else once(
             ("auth", auth.profile, auth.harness, sig(ask_env)), lambda: envcheck.probe_auth_identity(auth, ask_env))
         checks["auth_identity"] = auth_probe["output"] or None
         if not profile:
@@ -756,7 +754,7 @@ def _doctor_cells(spec, tmp, skipped=None, unchecked=None, failed_sign_ins=None,
         first, _ = _sign_in_first(spec, auth.profile)
         if unsigned:  # the copy is made before every step; without says_where the answer needs it
             first = "" if says_where else COPIES_FIRST
-        if probs and not checks["local_runner"] and not unsigned and _sign_ins_elsewhere(probs):
+        if probs and not checks["local_runner"] and not unsigned and envcheck.only_the_saved_sign_in_is_missing(auth):
             _uncheck(unchecked, cell["id"], "saved sign-in where the worker runs",
                      f"Not on this machine ({'; '.join(probs)}). {WHY_ELSEWHERE}")
             probs = []

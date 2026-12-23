@@ -337,6 +337,11 @@ func doctorCases() []doctorCase {
 		{check: "plain step", way: "the saved sign-in of a worker elsewhere is not looked for here", cells: "[runner]\nprefix = [\"env\"]\ntype = \"wrapper\"\n" +
 			strings.Replace(codexCells, "harness = \"codex\"\nauth = \"saved\"\n\n[auth", "harness = \"claude-code\"\n\n[auth", 1), task: plainSetup, bins: codex,
 			want: "NOT FULLY CHECKED", code: 4, says: "WARNING NOT CHECKED cx: saved sign-in where the worker runs. Not on this machine (no codex login"},
+		{check: "plain step", way: "a missing key stays a fault for a worker elsewhere", cells: "[runner]\nprefix = [\"env\"]\ntype = \"wrapper\"\n" +
+			strings.Replace(strings.Replace(claudeCells, "identity_cmd", "required_env = [\"AJX_NOT_SET\"]\nidentity_cmd", 1), "auth = \"mine\"\n", "", 1),
+			task: plainSetup, bins: ok, want: "NOT READY", code: 1, says: "PROBLEMS: ['missing env var AJX_NOT_SET']\n"},
+		{check: "copied sign-in", way: "it has ended, for a worker elsewhere", cells: "[runner]\nprefix = [\"env\"]\ntype = \"wrapper\"\n" + strings.Replace(copiedCells, "echo me", "exit 3; echo", 1),
+			bins: codex, want: "NOT READY", code: 1, says: "FAILED model identity check: exit 3\n"},
 		{check: "plain step", way: "the sign-in of a worker elsewhere is not asked here", cells: "[runner]\nprefix = [\"env\"]\ntype = \"wrapper\"\n" +
 			strings.Replace(claudeCells, "auth = \"mine\"\n", "", 1), task: plainSetup, bins: with("model-who", standInSilent),
 			want: "NOT FULLY CHECKED", code: 4, says: "WARNING NOT CHECKED cc: model sign-in where the worker runs. "},

@@ -501,7 +501,7 @@ func (r *report) signsInHint(sp util.M) string {
 		value = "[" + value + "]"
 	}
 	return "A sign-in failed here, and this trial has a [[setup]] or [[preflight]]. If that step makes the sign-in, " +
-		"write `signs_in = " + value + "` in it: doctor then calls the sign-in NOT CHECKED, and `ajx ci` goes on." + host
+		"write `signs_in = " + value + "` in it: doctor then calls that sign-in NOT CHECKED, and `ajx ci` goes on when nothing else failed." + host
 }
 
 // failedSignIn is a sign-in that failed: its name for signs_in, and whether
@@ -538,7 +538,9 @@ const taskSignIn = "task"
 // signInFailed notes a failed sign-in: the verdict names the way out when the
 // trial has a step that may make it.
 func (r *report) signInFailed(sp util.M, name string, hostOnly bool) {
-	if first, may := signInFirst(sp, name, hostOnly); may && first == "" {
+	if first, may := signInFirst(sp, name, hostOnly); !may && hostOnly {
+		r.lateSignIns = append(r.lateSignIns, name) // no step here can make it for the reporter
+	} else if may && first == "" {
 		r.failedSignIns = append(r.failedSignIns, failedSignIn{name, hostOnly})
 	}
 }
@@ -604,17 +606,6 @@ func doctorTools(ctx context.Context, r *report, id string, profile util.M, mana
 		}
 	}
 	return problems, nil
-}
-
-// signInsElsewhere: the problems are about a sign-in alone, and not about the
-// trial file. The place where the worker runs may have what this machine lacks.
-func signInsElsewhere(problems []string) bool {
-	for _, p := range problems {
-		if !strings.HasPrefix(p, "missing env var ") && !strings.HasPrefix(p, "no codex login found") && !strings.HasPrefix(p, "none of ") {
-			return false
-		}
-	}
-	return true
 }
 
 // failedHere words an answer that a run may not get: how it failed, what it
@@ -836,6 +827,9 @@ func doctorCells(sp util.M, tmp string, r *report, offline bool) (bool, error) {
 			if len(probs) > 0 {
 				r.line("    PROBLEMS: %s", spec.ReprList(probs))
 				ok = false
+				if onlySavedSignInMissing(auth) {
+					r.lateSignIns = append(r.lateSignIns, auth.Base().Profile)
+				}
 			}
 			addGroup(env, cell, nil, pctx, true, unsigned)
 			cellDoc["problems"] = strs(append(cellProblems, probs...))
@@ -848,12 +842,12 @@ func doctorCells(sp util.M, tmp string, r *report, offline bool) (bool, error) {
 		shell := envcheck.ViewShell(view)
 		ab := auth.Base()
 		authProbe := plugin.CommandProbe{}
-		asksCopy := unsigned                                 // the answer needs the copy that only a run makes
-		if !offline && util.Truthy(checks["local_runner"]) { // elsewhere another sign-in answers
-			env, asked := eff, false
-			if unsigned {
-				env, asked = savedSignInEnv(auth, eff)
-			}
+		asksCopy := unsigned // the answer needs the copy that only a run makes
+		env, asked := eff, false
+		if unsigned {
+			env, asked = savedSignInEnv(auth, eff)
+		}
+		if !offline && (asked || util.Truthy(checks["local_runner"])) { // elsewhere another sign-in answers, but for a copied one
 			authProbe = probeAuth(auth, env)
 			asksCopy = unsigned && !asked
 		}
@@ -886,7 +880,7 @@ func doctorCells(sp util.M, tmp string, r *report, offline bool) (bool, error) {
 		} else if unsigned { // the copy is made before every step
 			first = ""
 		}
-		if len(probs) > 0 && signInsElsewhere(probs) && !util.Truthy(checks["local_runner"]) && !unsigned && !offline {
+		if len(probs) > 0 && onlySavedSignInMissing(auth) && !util.Truthy(checks["local_runner"]) && !unsigned && !offline {
 			r.uncheck(id, "sign_in", "saved sign-in where the worker runs", nil, "Not on this machine ("+strings.Join(probs, "; ")+"). "+whyElsewhere)
 			probs = nil
 		} else if len(probs) > 0 && first != "" && onlySavedSignInMissing(auth) && !unsigned && !offline {
