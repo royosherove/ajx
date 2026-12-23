@@ -8,7 +8,9 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"syscall"
 	"testing"
+	"time"
 )
 
 // apartServer answers with the file its own folder holds, on the first free
@@ -43,10 +45,50 @@ func freePort(t *testing.T) int {
 	return l.Addr().(*net.TCPAddr).Port
 }
 
+// runWatched is runCLI for a run that should take seconds: after 100 of them the
+// test ends with the stacks of the CLI and with what each attempt had come to.
+func runWatched(t *testing.T, which, dir string, args ...string) result {
+	t.Helper()
+	cmd, stop := exec.Command(goBin, args...), syscall.SIGQUIT
+	if which == "py" { // -X faulthandler: SIGABRT writes the stack of every thread
+		cmd = exec.Command(python, append([]string{"-I", "-X", "faulthandler", filepath.Join(root, "skills", "ajx", "bin", "ajx")}, args...)...)
+		stop = syscall.SIGABRT
+	}
+	cmd.Dir, cmd.Env, cmd.WaitDelay = dir, append(env(), "GOTRACEBACK=all"), 5*time.Second
+	var out, errb strings.Builder
+	cmd.Stdout, cmd.Stderr = &out, &errb
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	stuck := make(chan string, 1)
+	timer := time.AfterFunc(100*time.Second, func() {
+		seen, _ := exec.Command("ps", "-A", "-o", "pid,ppid,stat,etime,args").Output()
+		mine := ""
+		for _, line := range strings.Split(string(seen), "\n") {
+			if strings.Contains(line, dir) {
+				mine += line + "\n"
+			}
+		}
+		stuck <- mine
+		_ = cmd.Process.Signal(stop)
+	})
+	err := cmd.Wait()
+	if !timer.Stop() {
+		states := ""
+		for _, r := range []string{"s-r1", "s-r2"} {
+			states += fmt.Sprintf("\n%s %v", r, readJSON(filepath.Join(dir, "ajx-reports", "p", "t", "runs", r, "state.json"))["stages"])
+		}
+		t.Fatalf("%s %v did not end in 100 s: %v%s\n%s\n%s%s", which, args, err, states, <-stuck, out.String(), errb.String())
+	}
+	return result{cmd.ProcessState.ExitCode(), out.String(), errb.String()}
+}
+
 // Whose server answered: another attempt's never makes a check pass, and what
 // a check leaves running, also in a session of its own, ends with its attempt.
 func TestParityAnotherAttemptsServerDoesNotCount(t *testing.T) {
 	const wait = `i=0; while [ ! -s "$DIR/pids" ] && [ $i -lt 100 ]; do sleep 0.1; i=$((i+1)); done; `
+	// With an end: when the other attempt never comes to its checks, the run ends and says why.
+	const look = `i=0; while [ ! -e "$DIR/looked" ] && [ $i -lt 600 ]; do sleep 0.1; i=$((i+1)); done; `
 	for name, c := range map[string]struct {
 		trial, worker, check string
 		first                []string // stages of a run before the plain one
@@ -56,10 +98,10 @@ func TestParityAnotherAttemptsServerDoesNotCount(t *testing.T) {
 		stays                bool // the server is not ajx's to end
 	}{
 		"at once by http": {"parallel = 2", `if mkdir "$DIR/first" 2>/dev/null; then echo GOOD > page.txt; python3 "$DIR/server.py" $PORT "$DIR/pids" & ` + wait +
-			`while [ ! -e "$DIR/looked" ]; do sleep 0.1; done; sleep 1; else ` + wait + `fi`,
+			look + `sleep 1; else ` + wait + `fi`,
 			"type = \"http\"\nurl = \"http://127.0.0.1:$PORT/\"\nexpect_body = \"GOOD\"", nil, "belongs to the server of attempt", false, 1, false},
 		"at once by a command": {"parallel = 2", `if mkdir "$DIR/first" 2>/dev/null; then echo GOOD > page.txt; python3 "$DIR/server.py" $PORT "$DIR/pids" & ` + wait +
-			`while [ ! -e "$DIR/looked" ]; do sleep 0.1; done; sleep 1; else ` + wait + `fi`,
+			look + `sleep 1; else ` + wait + `fi`,
 			"run = 'curl -s http://127.0.0.1:$PORT/ | grep GOOD'", nil, "belongs to the server of attempt", false, 1, false},
 		"stage by stage": {"", `mkdir "$DIR/first" 2>/dev/null && echo GOOD > page.txt || echo BROKEN > page.txt; python3 "$DIR/server.py" $PORT "$DIR/pids" 2>/dev/null & ` + wait,
 			"run = 'curl -s http://localhost:$PORT/ | grep GOOD'", []string{"--stages", "prepare,execute,verify"}, "belongs to the server of attempt", false, 1, false},
@@ -72,7 +114,7 @@ func TestParityAnotherAttemptsServerDoesNotCount(t *testing.T) {
 			"run = '[ -s \"$DIR/pids\" ] || { echo GOOD > page.txt; python3 \"$DIR/server.py\" $PORT \"$DIR/pids\" detach >/dev/null 2>&1; sleep 1; }'",
 			nil, "", false, 2, true},
 		"an address that is only a word": {"parallel = 2", `if mkdir "$DIR/first" 2>/dev/null; then echo GOOD > page.txt; python3 "$DIR/server.py" $PORT "$DIR/pids" & ` + wait +
-			`while [ ! -e "$DIR/looked" ]; do sleep 0.1; done; sleep 1; else ` + wait + `fi`,
+			look + `sleep 1; else ` + wait + `fi`,
 			"run = 'echo see http://127.0.0.1:$PORT/ | grep see'", nil, "can be that one's", false, 2, false},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -109,9 +151,9 @@ id = "s"
 harness = "quick"
 `)), 0o644)
 				if c.first != nil {
-					runCLI(t, which, dir, append([]string{"run", trial}, c.first...)...)
+					runWatched(t, which, dir, append([]string{"run", trial}, c.first...)...)
 				}
-				res := runCLI(t, which, dir, "run", trial, "--no-synthesis")
+				res := runWatched(t, which, dir, "run", trial, "--no-synthesis")
 				good, notes, checks := 0, "", ""
 				for _, r := range []string{"s-r1", "s-r2"} {
 					verify := readJSON(filepath.Join(dir, "ajx-reports", "p", "t", "runs", r, "verify.json"))
