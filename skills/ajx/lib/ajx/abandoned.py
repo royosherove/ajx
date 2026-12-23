@@ -100,26 +100,33 @@ def short(found):
 STOP_STAGES = "teardown,release,archive"
 
 
-def repair(found, spec, trial, out, run_id, own, cli="ajx"):
+def repair(found, spec, trial, out, run_id, own, refused=False, cli="ajx"):
     """How to finish this attempt, with the command. trial and out are paths; own says that out is the output
     folder the trial file names. `ajx run` only knows that one: anywhere else it would start a new attempt.
-    An attempt that the trial spec no longer plans can only be cleaned up."""
+    An attempt that the trial spec no longer plans, or that a run would refuse because the trial changed since
+    (refused), can only be cleaned up."""
     quoted = lambda path: "'" + str(path).replace("'", "'\"'\"'") + "'"  # noqa: E731
-    does, again = "Repair it with: ", "The trial file no longer plans it: "
+    does, again = "Repair it with: ", ""
     if found["no_retry"]:
         does = "Its setup had begun, so its worker never starts; finish its cleanup with: "
     if not trial:
         return f"{does}{cli} run <trial> --runs {run_id}"
     cell = next((c for c, r in (runner.unplanned(spec, out) if spec else ()) if f"{c['id']}-r{r}" == run_id), None)
+    if refused:
+        again = "The trial changed since, so it cannot be finished: " if own else "The trial changed since: undo that, then "
+    elif cell:
+        again = "The trial file no longer plans it: "
     if cell and "harness" not in cell:
         again += "put back the cell or model that made it, then "
     elif cell and not own:
         again += "raise `repetitions` again, then "
     if not own:  # `ajx ci` has no way to name one attempt
-        does = (again + "finish it" if cell else "Finish it") + ", and the attempts of its cell that did not run yet, with: "
+        does = (again + "finish it" if again else "Finish it") + ", and the attempts of its cell that did not run yet, with: "
         return f"{does}ajx ci {quoted(trial)} --output {quoted(out)} --allow-reuse --cells {run_id.rpartition('-r')[0]}"
     command = f"{cli} run {quoted(trial)} --runs {run_id}"
-    return f"{again}end its worker and clean up with: {command} --stages {STOP_STAGES}" if cell else does + command
+    if again and found["cleanup"] == "ran" and not may_run(found):
+        return again + "nothing of it is left to clean up"
+    return f"{again}end its worker and clean up with: {command} --stages {STOP_STAGES}" if again else does + command
 
 
 def text(found, run_id, how):

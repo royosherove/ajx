@@ -69,6 +69,13 @@ class _Part:
             launched = launched or launches
             words.pop(0)
             self.negated = self.negated or word in _NEGATES
+        if len(words) > 2 and (words[0] in ("npm", "pnpm", "yarn", "bun") and words[1] in ("dlx", "exec", "x")
+                               or words[0] in ("uv", "poetry", "pipx") and words[1] == "run"):
+            del words[:2]
+            while len(words) > 1 and words[0].startswith("-"):
+                words.pop(0)
+        if words and words[0].partition("@")[0]:  # vercel@latest
+            words[0] = words[0].partition("@")[0]
         if words and words[0].startswith("/"):  # the program, wherever it is installed
             words[0] = words[0].rpartition("/")[2]
         self.words = words
@@ -131,7 +138,8 @@ def _stays_local(words):
     if words[0] in SIGNS_NOWHERE_IN:
         return True
     if words[0] in SIGNS_IN:
-        return second in ("--version", "--help", "-h", "version", "help", "fmt", "validate", "lint", "template", "completion")
+        return second in ("--version", "--help", "-h", "version", "help", "fmt", "validate", "lint", "template", "completion",
+                          "synth", "build", "local", "bicep") or "-backend=false" in words
     if words[0] == "git":
         return second not in ("ls-remote", "fetch", "pull", "push", "clone")
     return bool(_INTERPRETER.fullmatch(words[0])) and len(words) > 1 and words[1].startswith("-")  # a one-line test

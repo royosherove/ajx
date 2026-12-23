@@ -1214,7 +1214,7 @@ def _run_view(spec, out, rid, planned, feed_limit):
     left = abandoned.look(d, st)
     if left:
         left = {**left, "may_run": abandoned.may_run(left), "short": abandoned.short(left),
-                "text": abandoned.text(left, rid, abandoned.repair(left, spec, _trial_path(spec, out), out, rid, True, CLI))}
+                "text": abandoned.text(left, rid, abandoned.repair(left, spec, _trial_path(spec, out), out, rid, True, _refused(spec, out), CLI))}
         if left["may_run"]:
             recovery.insert(0, {"stages": STOP_STAGES, "label": STAGE_SETS[STOP_STAGES],
                                 "command": f"ajx run <trial> --runs {rid} --stages {STOP_STAGES}",
@@ -1271,6 +1271,27 @@ def _run_view(spec, out, rid, planned, feed_limit):
         "recovery": recovery, "abandoned": left,
     }
     return view
+
+
+_REFUSED = {}  # (output folder, trial id) -> (when, how long it took, answer): of the last question only
+
+
+def _refused(spec, out):
+    """`ajx run` would refuse to go on in out, because the trial changed. Asked as seldom as _inputs_since."""
+    if not spec:
+        return False
+    key = (str(out), spec["sha256"])
+    known = _REFUSED.get(key)
+    if known and time.monotonic() - known[0] < 5 * known[1]:
+        return known[2]
+    start, answer = time.monotonic(), False
+    try:
+        runner.refuse_output(spec)
+    except Exception:  # noqa: BLE001 - whatever it is, the run would stop there too
+        answer = True
+    _REFUSED.clear()
+    _REFUSED[key] = (time.monotonic(), time.monotonic() - start, answer)
+    return answer
 
 
 def _trial_path(spec, out):

@@ -119,6 +119,35 @@ func TestParityStopEndsTheWorkerOfAKilledRun(t *testing.T) {
 	}
 }
 
+// TestParityADeadAttemptOfAChangedTrial: the check was tightened after ajx was
+// killed. A run would refuse to go on, so the command named only cleans up.
+func TestParityADeadAttemptOfAChangedTrial(t *testing.T) {
+	for _, impl := range []string{"py", "go"} {
+		base, trial, _ := verdictFolder(t, "true", "test -d .", "slow", 60)
+		worker := killedRun(t, impl, base, trial)
+		defer syscall.Kill(worker, syscall.SIGKILL)
+		data, _ := os.ReadFile(trial)
+		if err := os.WriteFile(trial, bytes.Replace(data, []byte("test -d ."), []byte("test -d . && true"), 1), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		want := "The trial changed since, so it cannot be finished: end its worker and clean up with: "
+		command := " run '" + trial + "' --runs a-r1 --stages teardown,release,archive"
+		for _, reader := range []string{"py", "go"} {
+			status := runCLI(t, reader, base, "status", trial)
+			headline, _ := since(t, reader, base, trial)
+			for what, text := range map[string]string{"status": status.stdout, "since": headline} {
+				if !strings.Contains(text, want) || !strings.Contains(text, command) {
+					t.Errorf("%s run, %s %s: %s", impl, reader, what, text)
+				}
+			}
+		}
+		runCLI(t, impl, base, "run", trial, "--runs", "a-r1", "--stages", "teardown,release,archive")
+		if after := runCLI(t, "go", base, "status", trial); syscall.Kill(worker, 0) == nil || strings.Contains(after.stdout, "abandoned") {
+			t.Errorf("%s: the named command did not end it\n%s", impl, after.stdout)
+		}
+	}
+}
+
 // TestParityAnAttemptThatIsNoLongerPlannedStillOwesItsCleanup: `repetitions`
 // was lowered after ajx was killed. The attempt is named, its command ends the
 // worker and cleans up, and `ci --require-cleanup` does not pass over it.

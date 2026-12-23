@@ -146,15 +146,16 @@ func CheckAuthErrors(check M, stdout, stderr string) []string {
 		if passedTest.MatchString(line) || !signsIn && !strictAuthError(line) {
 			continue
 		}
+		wantedLine, alarm := false, false
 		for _, p := range AuthErrorPatterns {
-			at := p.FindStringIndex(line)
-			if at == nil || strings.Contains(own, strings.ToLower(line[at[0]:at[1]])) || asked(at, line) {
-				continue
+			if at := p.FindStringIndex(line); at != nil && !strings.Contains(own, strings.ToLower(line[at[0]:at[1]])) {
+				wantedLine, alarm = wantedLine || asked(at, line), true
 			}
+		}
+		if alarm && !wantedLine {
 			if clipped := util.Clip(line, 240); len(hits) < 5 && !util.Contains(hits, clipped) {
 				hits = append(hits, clipped)
 			}
-			break
 		}
 	}
 	return hits

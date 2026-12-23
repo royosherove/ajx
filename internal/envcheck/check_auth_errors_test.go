@@ -22,6 +22,7 @@ func TestCheckAuthErrors(t *testing.T) {
 		{"words the check asks for in its command", "./tool delete x 2>&1 | tee log; grep -q AccessDenied log", "", "AccessDenied: not yours", "", 0},
 		{"a denial that only names what the check asks for", "aws s3 ls s3://my-bucket 2>&1 || true", "my-bucket", "An error occurred (AccessDenied) when calling the ListObjectsV2 operation: no access to my-bucket", "", 1},
 		{"an expectation that anything meets", "aws s3api list-buckets 2>&1 | tail -1", `\S`, expired, "", 1},
+		{"the exact code the check asks for", "! aws s3 ls 2>&1", "ExpiredToken", expired, "", 0},
 		{"a local call of a program that can sign in", "terraform fmt -check 2>&1 && go test -v ./... 2>&1", "", "GET /admin 403 Forbidden", "", 0},
 		{"behind a launcher", "! npx -y vercel ls 2>&1", "", "Error: not logged in", "", 1},
 		{"the name of a running test", "go test -v ./... 2>&1", "", "=== RUN   TestStatus/AccessDenied\n    x_test.go:9: ExpiredToken is told apart\nreturns AccessDenied for a stranger", "", 0},

@@ -341,7 +341,7 @@ func repair(left *runner.Abandoned, path, out, runID string, sp util.M) string {
 		path = filepath.Join(path, "trial.toml")
 	}
 	if !isFile(path) {
-		return left.Repair(nil, "", out, runID, true)
+		return left.Repair(nil, "", out, runID, true, false)
 	}
 	abs := func(p string) string {
 		if full, err := filepath.Abs(p); err == nil {
@@ -350,7 +350,12 @@ func repair(left *runner.Abandoned, path, out, runID string, sp util.M) string {
 		return p
 	}
 	own := sp == nil || realDir(util.S(util.Get(sp, "trial", "output_dir"))) == realDir(out)
-	return left.Repair(sp, abs(path), abs(out), runID, own)
+	full, err := spec.Load(path, spec.LoadOpts{})
+	if err == nil {
+		util.MapOr(full["trial"])["output_dir"] = abs(out)
+		err = runner.DoctorOutputError(full, false)
+	}
+	return left.Repair(sp, abs(path), abs(out), runID, own, err != nil)
 }
 
 func clip7(s string) string { return util.Clip(s, 7) }

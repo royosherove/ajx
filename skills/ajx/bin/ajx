@@ -1072,7 +1072,15 @@ def _repair(left, path, out, run_id, spec):
         except Exception:  # noqa: BLE001 - the command itself will name what is wrong with the file
             spec = None
     own = not spec or os.path.realpath(spec["trial"]["output_dir"]) == os.path.realpath(out)
-    return abandoned.repair(left, spec, os.path.abspath(path) if path.is_file() else "", os.path.abspath(out), run_id, own, consolemod.CLI)
+    refused = False
+    if path.is_file():
+        try:
+            full = specmod.load(path)
+            full["trial"]["output_dir"] = os.path.abspath(out)
+            runner.refuse_output(full, doctor=True)
+        except (specmod.SpecError, render.ForeignFileError, OSError, ValueError):
+            refused = True
+    return abandoned.repair(left, spec, os.path.abspath(path) if path.is_file() else "", os.path.abspath(out), run_id, own, refused, consolemod.CLI)
 
 
 def _trial_of(out, spec):

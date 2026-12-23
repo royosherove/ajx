@@ -599,7 +599,7 @@ func runView(sp M, out, rid string, planned bool, feedLimit int) M {
 	var abandoned any
 	if left := runner.AbandonedAttempt(d, st); left != nil {
 		what := M{"stage": left.Stage, "worker": left.Worker, "pid": nil, "cleanup": left.Cleanup, "may_run": left.MayRun(), "short": left.Short(),
-			"text": left.Text(rid, left.Repair(sp, trialPath(sp, out), out, rid, true))}
+			"text": left.Text(rid, left.Repair(sp, trialPath(sp, out), out, rid, true, refused(sp, out)))}
 		if left.PID > 0 {
 			what["pid"] = left.PID
 		}
@@ -648,6 +648,31 @@ func runView(sp M, out, rid string, planned bool, feedLimit int) M {
 		"links":    links,
 		"recovery": repair, "abandoned": abandoned,
 	}
+}
+
+var refusals = map[string]inputsAnswer{} // under inputsMu; check is set when a run would be refused
+
+// refused: `ajx run` would refuse to go on in out, because the trial changed.
+// Asked as seldom as inputsSince.
+func refused(sp M, out string) bool {
+	if sp == nil {
+		return false
+	}
+	key := out + "\x00" + util.S(sp["sha256"])
+	inputsMu.Lock()
+	a, ok := refusals[key]
+	inputsMu.Unlock()
+	if !ok || time.Since(a.at) >= 5*a.took {
+		start := time.Now()
+		if a = (inputsAnswer{}); runner.OutputError(sp) != nil {
+			a.check = &spec.InputCheck{}
+		}
+		a.at, a.took = time.Now(), time.Since(start)
+		inputsMu.Lock()
+		refusals = map[string]inputsAnswer{key: a}
+		inputsMu.Unlock()
+	}
+	return a.check != nil
 }
 
 // trialPath is the trial's file, also when it cannot be read now.

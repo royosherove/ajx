@@ -131,7 +131,8 @@ def check_auth_errors(check, stdout, stderr):
         names = re.findall("[a-z]{4,}", (check.get("expect_stdout") or "").lower()) if wanted else []
         found = [(m, any(word in m[0].lower() for word in names)) for m in found]
         asked = [m.span() for m in wanted.finditer(line)] if any(named for _, named in found) else []
-        if any(not named or not any(start < m.end() and m.start() < end for start, end in asked) for m, named in found) and len(hits) < 5 and line[:240] not in hits:
+        met = any(named and any(start < m.end() and m.start() < end for start, end in asked) for m, named in found)
+        if found and not met and len(hits) < 5 and line[:240] not in hits:
             hits.append(line[:240])
     return hits
 

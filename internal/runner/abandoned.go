@@ -125,10 +125,11 @@ func (a *Abandoned) command() string {
 // Repair says how to finish this attempt, with the command. trial and out are
 // paths; own says that out is the output folder the trial file names. `ajx run`
 // only knows that one: anywhere else it would start a new attempt. An attempt
-// that the trial sp no longer plans can only be cleaned up.
-func (a *Abandoned) Repair(sp M, trial, out, runID string, own bool) string {
+// that the trial sp no longer plans, or that a run would refuse because the
+// trial changed since (refused), can only be cleaned up.
+func (a *Abandoned) Repair(sp M, trial, out, runID string, own, refused bool) string {
 	quote := func(path string) string { return "'" + strings.ReplaceAll(path, "'", `'"'"'`) + "'" }
-	does, again := "Repair it with: ", "The trial file no longer plans it: "
+	does, again := "Repair it with: ", ""
 	if a.NoRetry {
 		does = "Its setup had begun, so its worker never starts; finish its cleanup with: "
 	}
@@ -136,8 +137,17 @@ func (a *Abandoned) Repair(sp M, trial, out, runID string, own bool) string {
 		return does + "ajx run <trial> --runs " + runID
 	}
 	planned := true
+	if refused {
+		planned, again = false, "The trial changed since, so it cannot be finished: "
+		if !own {
+			again = "The trial changed since: undo that, then "
+		}
+	}
 	for _, it := range Unplanned(sp, out) {
 		if fmt.Sprintf("%s-r%d", util.Str(it.Cell["id"]), it.Rep) == runID {
+			if !refused {
+				again = "The trial file no longer plans it: "
+			}
 			if planned = false; it.Cell["harness"] == nil {
 				again += "put back the cell or model that made it, then "
 			} else if !own {
@@ -152,6 +162,9 @@ func (a *Abandoned) Repair(sp M, trial, out, runID string, own bool) string {
 		return does + "ajx ci " + quote(trial) + " --output " + quote(out) + " --allow-reuse --cells " + runID[:max(strings.LastIndex(runID, "-r"), 0)]
 	}
 	command := "ajx run " + quote(trial) + " --runs " + runID
+	if !planned && a.Cleanup == "ran" && !a.MayRun() {
+		return again + "nothing of it is left to clean up"
+	}
 	if !planned {
 		return again + "end its worker and clean up with: " + command + " --stages " + StopStages
 	}

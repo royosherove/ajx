@@ -108,7 +108,8 @@ func staysLocal(words []string) bool {
 	case slices.Contains(signsNowhereIn, words[0]):
 		return true
 	case slices.Contains(signsIn, words[0]):
-		return slices.Contains([]string{"--version", "--help", "-h", "version", "help", "fmt", "validate", "lint", "template", "completion"}, second)
+		return slices.Contains([]string{"--version", "--help", "-h", "version", "help", "fmt", "validate", "lint", "template", "completion",
+			"synth", "build", "local", "bicep"}, second) || slices.Contains(words, "-backend=false")
 	case words[0] == "git":
 		return !slices.Contains([]string{"ls-remote", "fetch", "pull", "push", "clone"}, second)
 	case interpreter.MatchString(words[0]): // `python3 -c ...`, `node -e ...`: a one-line test
@@ -191,6 +192,16 @@ func shellParts(cmd string) []shellPart {
 				p.words = p.words[1:]
 			}
 			p.negated = p.negated || slices.Contains([]string{"!", "if", "elif", "while", "until"}, w)
+		}
+		if len(p.words) > 2 && (slices.Contains([]string{"npm", "pnpm", "yarn", "bun"}, p.words[0]) && slices.Contains([]string{"dlx", "exec", "x"}, p.words[1]) ||
+			slices.Contains([]string{"uv", "poetry", "pipx"}, p.words[0]) && p.words[1] == "run") {
+			for p.words = p.words[2:]; len(p.words) > 1 && strings.HasPrefix(p.words[0], "-"); p.words = p.words[1:] {
+			}
+		}
+		if len(p.words) > 0 { // vercel@latest
+			if name, _, found := strings.Cut(p.words[0], "@"); found && name != "" {
+				p.words[0] = name
+			}
 		}
 		if len(p.words) > 0 && strings.HasPrefix(p.words[0], "/") { // the program, wherever it is installed
 			p.words[0] = p.words[0][strings.LastIndex(p.words[0], "/")+1:]
