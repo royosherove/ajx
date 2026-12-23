@@ -393,13 +393,13 @@ func TestLocalAbortPreservesCleanupContextUntilFinalRelease(t *testing.T) {
 // A server that setup starts under `timeout` or job control is for the worker
 // and the checks: it outlives a command that ended well, not one that is stopped.
 func TestAServerInAGroupOfItsOwnOutlivesItsSetupCommand(t *testing.T) {
-	for _, stopped := range []bool{false, true} {
+	for _, stopped := range []bool{false, true} { // bash: without a terminal dash has no `set -m`
 		dir, end, limit := t.TempDir(), "", 60.0
 		if stopped {
 			end, limit = "; sleep 30", 2
 		}
 		command := "set -m; sh -c 'echo $$ > pid; exec sleep 60' >/dev/null 2>&1 & while [ ! -s pid ]; do sleep 0.05; done" + end
-		res, err := runTailProcess(context.Background(), []string{"/bin/sh", "-c", command}, dir, limit, map[string]string{"PATH": os.Getenv("PATH")}, nil)
+		res, err := runTailProcess(context.Background(), []string{"/bin/bash", "-c", command}, dir, limit, map[string]string{"PATH": os.Getenv("PATH")}, nil)
 		noErr(t, err)
 		if util.Truthy(res["timed_out"]) != stopped {
 			t.Fatal(res)
