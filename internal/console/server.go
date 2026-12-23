@@ -48,6 +48,8 @@ type app struct {
 	lastRequest atomic.Int64 // unix nanoseconds
 	lock        sync.Mutex   // serializes start/again decisions
 	checking    atomic.Bool
+	ctx         context.Context // ends when the console does, and a readiness check with it
+	cancel      context.CancelFunc
 	wg          sync.WaitGroup // background actions
 	shutdown    func()
 }
@@ -256,10 +258,13 @@ func (a *app) route(method, path string, body M, raw []byte) (int, any, error) {
 		if _, err := ensureIdle(t, nil); err != nil {
 			return 0, nil, err
 		}
+		if err := otherCheck(t); err != nil {
+			return 0, nil, err
+		}
 		a.checking.Store(true)
 		a.background(func() error {
 			defer a.checking.Store(false)
-			_, err := check(t, "user")
+			_, err := check(a.ctx, t, "user")
 			return err
 		})
 		return 202, M{"ok": true}, nil
@@ -284,7 +289,7 @@ func (a *app) route(method, path string, body M, raw []byte) (int, any, error) {
 		accept := util.Truthy(body["accept_warnings"])
 		a.background(func() error {
 			defer a.checking.Store(false)
-			_, err := start(t, StartOpts{Actor: "user", Via: "console", AcceptWarnings: accept}, plan, "", a.watch)
+			_, err := start(t, StartOpts{Ctx: a.ctx, Actor: "user", Via: "console", AcceptWarnings: accept}, plan, "", a.watch)
 			return err
 		})
 		return 202, M{"ok": true}, nil
@@ -389,6 +394,9 @@ func (a *app) again(t, path string, body M) (int, any, error) {
 			if _, err := ensureIdle(t, nil); err != nil {
 				return err
 			}
+			if err := otherCheck(t); err != nil {
+				return err
+			}
 			if _, _, _, err := againPreflight(t, mode, plan); err != nil {
 				return err
 			}
@@ -412,7 +420,7 @@ func (a *app) again(t, path string, body M) (int, any, error) {
 			}
 			time.Sleep(time.Second)
 		}
-		_, err := runAgain(t, AgainOpts{Actor: "user", Via: "console", Mode: mode, AcceptWarnings: accept}, plan, a.watch)
+		_, err := runAgain(t, AgainOpts{Ctx: a.ctx, Actor: "user", Via: "console", Mode: mode, AcceptWarnings: accept}, plan, a.watch)
 		return err
 	})
 	return 202, M{"ok": true}, nil
@@ -699,6 +707,7 @@ func newServer(trial string, port int, idle time.Duration, foreground bool) (*se
 		return nil, err
 	}
 	a := &app{trial: trial, token: newToken(), idle: idle, children: map[int]*exec.Cmd{}}
+	a.ctx, a.cancel = context.WithCancel(context.Background())
 	a.touch()
 	a.port = ln.Addr().(*net.TCPAddr).Port
 	srv := &http.Server{Handler: a, ReadHeaderTimeout: 30 * time.Second}
@@ -740,8 +749,12 @@ func (s *server) shutdown() {
 	})
 }
 
-// finish removes server.json when it is still this server's and journals the stop.
+// finish ends the readiness check that still runs, removes server.json when it is still this server's and journals the stop.
 func (s *server) finish() {
+	s.app.cancel()
+	for end := time.Now().Add(checkEnds + time.Second); checksRunning.Load() > 0 && time.Now().Before(end); {
+		time.Sleep(20 * time.Millisecond)
+	}
 	info := readMap(serverPath(s.app.trial))
 	if pid, _ := intOf(info["pid"]); pid == os.Getpid() {
 		os.Remove(serverPath(s.app.trial))

@@ -1,6 +1,7 @@
 package console
 
 import (
+	"context"
 	"errors"
 	"maps"
 	"os/exec"
@@ -94,6 +95,9 @@ func preflightStart(trial string, plan *string) (M, string, error) {
 	if _, err := ensureIdle(trial, nil); err != nil {
 		return nil, "", err
 	}
+	if err := otherCheck(trial); err != nil {
+		return nil, "", err
+	}
 	out := outputDir(trial, sp)
 	if blocked := outputView(sp, out, runViews(sp, out, 0)); blocked["blocker"] != nil {
 		return nil, "", Errorf("%s", py(blocked["blocker"]))
@@ -139,7 +143,7 @@ func startInner(trial string, o StartOpts, plan *string, again string) (*exec.Cm
 	}
 	ready := readiness(trial, current)
 	if !(ready["current"] == true && ready["status"] == "ready") {
-		if ready, err = check(trial, o.Actor); err != nil {
+		if ready, err = check(o.Ctx, trial, o.Actor); err != nil {
 			return nil, nil, err
 		}
 	}
@@ -214,7 +218,7 @@ func runAgain(trial string, o AgainOpts, plan *string, launched onLaunch) (M, er
 		}
 		return nil, err
 	}
-	return start(trial, StartOpts{Actor: o.Actor, Via: o.Via, Quote: o.Quote, AcceptWarnings: o.AcceptWarnings},
+	return start(trial, StartOpts{Ctx: o.Ctx, Actor: o.Actor, Via: o.Via, Quote: o.Quote, AcceptWarnings: o.AcceptWarnings},
 		&next, o.Mode, launched)
 }
 
@@ -269,6 +273,9 @@ func prepareAgain(trial string, o AgainOpts, plan *string) (string, error) {
 		return "", err
 	}
 	if _, err := ensureIdle(trial, nil); err != nil {
+		return "", err
+	}
+	if err := otherCheck(trial); err != nil {
 		return "", err
 	}
 	var saved M
@@ -389,7 +396,7 @@ func exportRun(trial, actor string, runID any) (M, error) {
 	if !isStr || !runIDRe.MatchString(rid) {
 		return nil, Errorf("export needs a run id")
 	}
-	res := runCLI([]string{"export", out, "--run", rid, "--force"}, 120*time.Second, filepath.Dir(trial))
+	res := runCLI(context.Background(), []string{"export", out, "--run", rid, "--force"}, 120*time.Second, filepath.Dir(trial), nil)
 	if c, ok := intOf(res["exit_code"]); res["exit_code"] == nil || !ok || c != 0 {
 		return nil, Errorf("%s", util.OrStr(strings.TrimSpace(util.S(res["output"])), "export failed"))
 	}

@@ -3,6 +3,7 @@ package util
 import (
 	"bytes"
 	"encoding/binary"
+	"fmt"
 	"syscall"
 	"time"
 	"unsafe"
@@ -14,6 +15,8 @@ func becomeSubreaper() bool { return false }
 func uncollected(int) bool { return false }
 func childEnded(int) bool  { return false }
 func childless() bool      { return false }
+
+func processEnded(int) bool { return false }
 
 // relatives asks the kernel (libproc's proc_pidinfo) for every process: its
 // unique number, which is never used again, and that of the process that
@@ -51,6 +54,20 @@ func relativeOf(pid int) (relative, bool) {
 		return relative{}, false // it ended, or is another user's
 	}
 	return relative{pid, binary.LittleEndian.Uint64(info[16:]), binary.LittleEndian.Uint64(info[24:])}, true
+}
+
+// ProcessStart: see family_linux.go. It reads pbi_start_tvsec and
+// pbi_start_tvusec of struct proc_bsdinfo, which another user's process hides.
+func ProcessStart(pid int) (string, time.Time) {
+	const pidInfo, bsdInfo = 2, 3
+	var info [136]byte
+	n, _, errno := syscall.Syscall6(syscall.SYS_PROC_INFO, pidInfo, uintptr(pid), bsdInfo, 0,
+		uintptr(unsafe.Pointer(&info)), uintptr(len(info)))
+	if errno != 0 || n != uintptr(len(info)) {
+		return "", time.Time{}
+	}
+	sec, usec := binary.LittleEndian.Uint64(info[120:]), binary.LittleEndian.Uint64(info[128:])
+	return fmt.Sprintf("%d.%06d", sec, usec), time.Unix(int64(sec), int64(usec)*1000)
 }
 
 // programName reads pbi_name of struct proc_bsdinfo, or for another user's

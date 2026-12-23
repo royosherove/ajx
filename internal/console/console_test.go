@@ -1203,7 +1203,7 @@ func TestACheckWithWarningsOnAnAccountTaskNeedsAcceptance(t *testing.T) {
 	d := newDemo(t, "0")
 	d.set("task", "identity_cmd", "aws sts get-caller-identity", 0)
 	t.Setenv("AJX_FAKE_DOCTOR", "WARNING the tool shell sets AWS_PROFILE|doctor: 1 PROBLEMS")
-	res, err := check(d.trial, "user")
+	res, err := check(nil, d.trial, "user")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1237,7 +1237,7 @@ func TestACheckWithWarningsOnAnAccountTaskNeedsAcceptance(t *testing.T) {
 func TestACheckThatCouldNotCheckEverythingNeedsAcceptance(t *testing.T) {
 	d := newDemo(t, "0")
 	t.Setenv("AJX_FAKE_DOCTOR", strings.Repeat("WARNING other|", 12)+"WARNING NOT CHECKED a: model sign-in. Only the container can answer|NOT FULLY CHECKED: doctor found no fault, but could not settle 1 check(s) here.")
-	res, err := check(d.trial, "user")
+	res, err := check(nil, d.trial, "user")
 	if err != nil {
 		t.Fatal(err)
 	}

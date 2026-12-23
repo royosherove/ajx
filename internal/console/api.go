@@ -9,6 +9,7 @@
 package console
 
 import (
+	"context"
 	"fmt"
 	"time"
 )
@@ -43,12 +44,14 @@ type SnapshotOpts struct {
 
 // StartOpts are Start's arguments (Python keyword arguments).
 type StartOpts struct {
+	Ctx                     context.Context // its end ends the readiness check; nil: only the check's own time limits do
 	Actor, Via, Plan, Quote string
 	AcceptWarnings          bool
 }
 
 // AgainOpts are RunAgain's arguments; Mode is "same-folder" or "fresh-folder".
 type AgainOpts struct {
+	Ctx                           context.Context // as in StartOpts
 	Actor, Via, Mode, Plan, Quote string
 	AcceptWarnings                bool
 }

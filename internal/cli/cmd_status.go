@@ -139,7 +139,7 @@ func statusRunner(out string) util.M {
 	state := "unknown"
 	if info["host"] == host && util.Int(info["pid"], 0) > 0 {
 		state = "stale"
-		if !runner.LockCopied(path, info) && runner.PidAlive(util.Int(info["pid"], 0)) {
+		if !runner.LockCopied(path, info) && runner.RecordRuns(info) {
 			state = "running"
 		}
 	}

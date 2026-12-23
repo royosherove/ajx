@@ -234,11 +234,10 @@ def acquire_lock(out_dir):
             except FileNotFoundError:
                 continue
             if pinned.st_size > 0:
-                held = _held_by(path)
+                held = _held_by(path, locked=True)
                 if held:
                     raise LockedError(held)
-            data = json.dumps({"pid": os.getpid(), "host": socket.gethostname(), "at": now(),
-                               "ino": str(pinned.st_ino)}, indent=2) + "\n"
+            data = json.dumps({**_record_of_this(), "ino": str(pinned.st_ino)}, indent=2) + "\n"
             os.ftruncate(fd, 0)  # stale: its process is gone. A longer old record must not show through.
             written = True
             with os.fdopen(fd, "w", encoding="utf-8", closefd=False) as fh:
@@ -290,11 +289,7 @@ def _beside_path(out):
 def beside_record(out):
     """The run that goes on although its output folder, and the .lock in it, were removed or replaced, or None."""
     info = _lock_record(_beside_path(out))
-    try:
-        alive = info.get("host") == socket.gethostname() and bool(info.get("pid")) and _pid_alive(int(info["pid"]))
-    except (TypeError, ValueError, OverflowError):
-        alive = False
-    return info if alive else None
+    return info if _record_runs(info) else None
 
 
 def live_record(out):
@@ -327,7 +322,7 @@ def _lock_beside(lock):
                 continue  # its holder removed the name when it ended
             # The record only words a refusal: the kernel lock decides.
             os.ftruncate(fd, 0)
-            os.write(fd, (json.dumps({"pid": os.getpid(), "host": socket.gethostname(), "at": now()}) + "\n").encode())
+            os.write(fd, (json.dumps(_record_of_this()) + "\n").encode())
             kept = True
         except FileNotFoundError:
             continue
@@ -357,18 +352,30 @@ def _release_beside(lock):
         os.close(fd)
 
 
-def _held_by(path):
-    """Why the record in the lock file refuses a run; "" when it is stale."""
+def _record_of_this():
+    """Who holds a lock: this process, and since when it runs."""
+    return {"pid": os.getpid(), "started": worker_owner.process_start(os.getpid())[0], "host": socket.gethostname(),
+            "at": now()}
+
+
+def _record_runs(info):
+    """Whether the ajx that made this lock record still runs on this machine. The number alone does not show it."""
+    return info.get("host") == socket.gethostname() and worker_owner.same_process(info)
+
+
+def _held_by(path, locked=False):
+    """Why the record in the lock file refuses a run; "" when it is stale.
+
+    locked: the caller has the kernel's lock on the file. Then no ajx that takes that lock is at work here, whatever
+    the record says. Only an older Python ajx takes none; its records have neither a token nor an inode number."""
     info = _lock_record(path)
     if lock_copied(path, info):
         return ""
     if info.get("host") != socket.gethostname():
         return f"lock held by {info.get('host')} (pid {info.get('pid')}); remove {path} if stale"
-    try:
-        alive = bool(info.get("pid")) and _pid_alive(int(info["pid"]))
-    except (TypeError, ValueError, OverflowError):
-        alive = False   # no number, so no process
-    if alive:
+    if locked and (info.get("owner_token") or info.get("ino")):
+        return ""
+    if _record_runs(info) and int(info["pid"]) != os.getpid():
         return (f"another ajx (pid {info['pid']}) is running this matrix since {info.get('at')}; "
                 f"stop it or wait. Remove {path} only if that process is gone.")
     return ""

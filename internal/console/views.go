@@ -1305,6 +1305,7 @@ func describe(e M) string {
 	fixed := map[string]string{
 		"stop_requested":     "Asked the run to stop. AJX cleans up (teardown, release, archive) before it exits.",
 		"check_started":      "Checking readiness (ajx validate, then ajx doctor)",
+		"check_stopped":      "Ended the readiness check, because the console was closed",
 		"start_requested":    "Asked to check readiness, then start",
 		"prompt_edited":      "Changed the task prompt",
 		"trial_edited":       "Edited trial.toml",

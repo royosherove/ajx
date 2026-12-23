@@ -23,7 +23,7 @@ import tomllib
 import unicodedata
 from pathlib import Path
 
-from . import spec as specmod
+from . import spec as specmod, worker_owner
 from .util import now, parse_ts, read_json, write_json
 
 INPUTS_FILE = "input-files.json"
@@ -720,13 +720,7 @@ class _CommandTimes:
         pid = lock.get("pid")
         if not isinstance(pid, int) or pid <= 0 or pid == os.getpid() or lock.get("host") != socket.gethostname():
             return False
-        try:
-            os.kill(pid, 0)
-        except PermissionError:
-            return True
-        except (OSError, OverflowError):
-            return False
-        return True
+        return worker_owner.same_process(lock)
 
     def during(self, at):
         # How long a killed command went on is not known: while no attempt has a verdict from before, a change since

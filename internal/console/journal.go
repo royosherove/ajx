@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -185,7 +186,7 @@ func jobAlive(trial string, e M) bool {
 	if e["job"] == "report" {
 		verb = "report"
 	}
-	return util.S(e["host"]) == hostname() && alive(e["pid"]) && isAjx(e["pid"], verb) != 0
+	return util.S(e["host"]) == hostname() && recordRuns(e) && isAjx(e["pid"], verb) != 0
 }
 
 var (
@@ -339,7 +340,7 @@ func lockInfo(out string) M {
 		return nil
 	}
 	same := util.S(info["host"]) == hostname()
-	isAlive := same && alive(info["pid"]) && (isAjx(info["pid"], "run") != 0 || isAjx(info["pid"], "ci") != 0)
+	isAlive := same && recordRuns(info) && (isAjx(info["pid"], "run") != 0 || isAjx(info["pid"], "ci") != 0)
 	res := util.Copy(info)
 	res["alive"] = isAlive
 	res["same_host"] = same
@@ -384,7 +385,8 @@ func launch(trial, job string, args []string, actor string, fields M) (*exec.Cmd
 	if err := cmd.Start(); err != nil {
 		return nil, nil, err
 	}
-	all := M{"trial_file": trial, "job": job, "pid": cmd.Process.Pid, "host": hostname(), "command": display(args), "log": filepath.Base(log)}
+	since, _ := util.ProcessStart(cmd.Process.Pid)
+	all := M{"started": since, "trial_file": trial, "job": job, "pid": cmd.Process.Pid, "host": hostname(), "command": display(args), "log": filepath.Base(log)}
 	for k, v := range fields {
 		all[k] = v
 	}
@@ -392,19 +394,31 @@ func launch(trial, job string, args []string, actor string, fields M) (*exec.Cmd
 	return cmd, entry, nil
 }
 
-// runCLI runs `ajx <args>` to completion and returns M{command, exit_code, timed_out, output}.
-func runCLI(args []string, timeout time.Duration, cwd string) M {
+// checkEnds is how long a command of runCLI gets to end what it runs itself
+// (doctor: the person's [[preflight]]). `ajx console stop` waits for 5 seconds.
+const checkEnds = 3 * time.Second
+
+// runCLI runs `ajx <args>` to completion, or until ctx ends, and returns
+// M{command, exit_code, timed_out, output}. started (or nil) is given its pid.
+func runCLI(ctx context.Context, args []string, timeout time.Duration, cwd string, started func(pid int)) M {
 	argv := append(ajxCommand(), args...)
-	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, argv[0], argv[1:]...)
+	cmd.Cancel = func() error { return cmd.Process.Signal(syscall.SIGTERM) } // KILL would leave its commands running
 	cmd.Dir = cwd
 	cmd.Env = util.EnvList(jobEnv())
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
-	cmd.WaitDelay = 5 * time.Second
-	err := cmd.Run()
+	cmd.WaitDelay = checkEnds
+	err := cmd.Start()
+	if err == nil {
+		if started != nil {
+			started(cmd.Process.Pid)
+		}
+		err = cmd.Wait()
+	}
 	output := strings.ToValidUTF8(stdout.String()+stderr.String(), "�")
 	var code any
 	timedOut := false
@@ -434,7 +448,7 @@ func readiness(trial, currentPlan string) M {
 	if len(r) == 0 {
 		return M{"status": "unknown", "current": false}
 	}
-	if r["status"] == "checking" && !alive(r["pid"]) {
+	if r["status"] == "checking" && !recordRuns(r) && !recordRuns(util.MapOr(r["step"])) {
 		r["status"] = "unknown"
 	}
 	r["current"] = currentPlan != "" && util.S(r["plan"]) == currentPlan
@@ -447,15 +461,52 @@ var problemRe = regexp.MustCompile(`(?i)NOT READY|FAILED|PROBLEMS|WARNING|trial 
 // could not make them all.
 const doctorUnchecked = 4
 
-// check runs `ajx validate` then `ajx doctor`, recorded for the plan they checked.
-func check(trial, actor string) (M, error) {
+// checksRunning counts the checks of this process: a console waits for their end.
+var checksRunning atomic.Int32
+
+// otherCheck refuses a check while one of another process runs: the person's
+// [[preflight]] would run twice at once.
+// shortcut: two processes that start one in the same instant both go on; a lock
+// that the console and doctor share if that is ever seen.
+func otherCheck(trial string) error {
+	r := readMap(readinessPath(trial))
+	if r["status"] != "checking" {
+		return nil
+	}
+	if recordRuns(r) {
+		if pid, _ := intOf(r["pid"]); pid == os.Getpid() {
+			return nil
+		}
+		return Conflict("a readiness check is already running (pid %s)", py(r["pid"]))
+	}
+	step := util.MapOr(r["step"])
+	if !recordRuns(step) {
+		return nil
+	}
+	return Conflict("the readiness check of a console that is gone still runs (ajx %s, pid %s). It ends by itself: "+
+		"check again then, or end it now with: kill %s", py(step["name"]), py(step["pid"]), py(step["pid"]))
+}
+
+// check runs `ajx validate` then `ajx doctor`, recorded for the plan they
+// checked. The end of ctx (nil: none) ends it, and what it runs.
+func check(ctx context.Context, trial, actor string) (M, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	checksRunning.Add(1)
+	defer checksRunning.Add(-1)
 	trial, err := TrialFile(trial)
 	if err != nil {
 		return nil, err
 	}
+	if err := otherCheck(trial); err != nil {
+		return nil, err
+	}
 	sp, _ := load(trial)
 	plan := planSha(trial, sp)
-	_ = writePrivate(readinessPath(trial), M{"status": "checking", "plan": plan, "started_at": util.Now(), "pid": os.Getpid()})
+	since, _ := util.ProcessStart(os.Getpid())
+	checking := M{"status": "checking", "plan": plan, "started_at": util.Now(), "pid": os.Getpid(), "started": since}
+	_ = writePrivate(readinessPath(trial), checking)
 	record(trial, actor, "check_started", M{"plan": util.Clip(plan, 12)})
 	var steps []any
 	ok, unchecked := true, false
@@ -463,7 +514,17 @@ func check(trial, actor string) (M, error) {
 		name    string
 		timeout time.Duration
 	}{{"validate", 120 * time.Second}, {"doctor", 300 * time.Second}} {
-		res := runCLI([]string{step.name, trial}, step.timeout, filepath.Dir(trial))
+		res := runCLI(ctx, []string{step.name, trial}, step.timeout, filepath.Dir(trial), func(pid int) {
+			// It outlives a console that is killed: the next one finds it by this.
+			since, _ := util.ProcessStart(pid)
+			checking["step"] = M{"name": step.name, "pid": pid, "started": since, "at": util.Now()}
+			_ = writePrivate(readinessPath(trial), checking)
+		})
+		if ctx.Err() != nil {
+			_ = os.Remove(readinessPath(trial))
+			record(trial, "console", "check_stopped", M{"plan": util.Clip(plan, 12)})
+			return nil, Errorf("the readiness check was ended, because the console was closed")
+		}
 		entry := M{"name": step.name}
 		for k, v := range res {
 			entry[k] = v

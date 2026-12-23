@@ -34,6 +34,7 @@ import subprocess
 import sys
 import tempfile
 import time
+from datetime import datetime
 from pathlib import Path
 
 ASK_SECONDS = 1.0    # from TERM to KILL; ends as soon as nothing is left
@@ -156,6 +157,63 @@ def _relative(pid):
         return None
 
 
+def process_start(pid):
+    """When a process started: a text that no later process with its pid has, and the time in seconds. ("", 0) when
+    that cannot be told. The Go CLI writes the same text (ProcessStart in internal/util/family_*.go)."""
+    if sys.platform == "darwin":
+        import ctypes
+        _relative(pid)  # makes _libproc ready
+        info = ctypes.create_string_buffer(136)  # struct proc_bsdinfo, which another user's process hides
+        if _libproc.proc_pidinfo(pid, 3, 0, info, 136) != 136:
+            return "", 0
+        sec, usec = struct.unpack_from("<QQ", info, 120)  # pbi_start_tvsec, pbi_start_tvusec
+        return f"{sec}.{usec:06d}", sec + usec / 1e6
+    try:
+        if os.readlink("/proc/self") != str(os.getpid()):
+            return "", 0  # another pid namespace's /proc
+        with open(f"/proc/{pid}/stat", "rb") as fh:
+            ticks = int(fh.read().rpartition(b")")[2].split()[19])
+        with open("/proc/stat", "rb") as fh:
+            booted = next((int(line.split()[1]) for line in fh if line.startswith(b"btime ")), 0)
+    except (OSError, IndexError, ValueError):
+        return "", 0
+    try:
+        boot = Path("/proc/sys/kernel/random/boot_id").read_text().strip()  # the ticks count from the machine's start
+    except OSError:
+        boot = ""
+    return f"{boot}:{ticks}", booted + ticks // 100  # 100 a second in /proc on every Linux
+
+
+def same_process(record):
+    """Whether the process that a record of ajx names (pid, started, at) still runs. Its number alone says nothing:
+    after a restart of the machine or the container, or some time later, another process has it, this one perhaps.
+    `started` is what process_start gave when the record was made. A record of an older ajx has none; what started
+    after it was made is then another process."""
+    try:
+        pid = int(record.get("pid") or 0)
+        if pid <= 0:
+            return False
+        os.kill(pid, 0)
+    except PermissionError:
+        pass
+    except (OSError, TypeError, ValueError, OverflowError):
+        return False
+    try:  # ended, and its parent has not collected it: in a container whose first process collects nobody, for good
+        with open(f"/proc/{pid}/stat", "rb") as fh:
+            if fh.read().rpartition(b")")[2].split()[0] in (b"Z", b"X"):
+                return False
+    except (OSError, IndexError):
+        pass  # no /proc, or it ended just now
+    began, since = process_start(pid)
+    if not began or record.get("started"):
+        return not began or began == record["started"]
+    try:
+        made = datetime.fromisoformat(str(record.get("at")).replace("Z", "+00:00")).timestamp()
+    except (ValueError, OverflowError):
+        return True
+    return since < made + 10  # the system's own start times are rounded, and a clock is set
+
+
 def _relatives():
     """{pid: (unique number, that of the process that started it)}, or None where that cannot be known."""
     if sys.platform == "darwin":
@@ -173,6 +231,15 @@ def _relatives():
         return None
     found = {int(name): row for name in os.listdir("/proc") if name.isdigit() and (row := _relative(int(name)))}
     return {pid: (own, found.get(parent, (0,))[0]) for pid, (own, parent) in found.items()}
+
+
+def _owner_active(record):
+    """Whether a process of the owner's group can still act. No new process gets a number that a living group has, so
+    a stranger with the owner's pid (after a restart of the machine or the container) shows that all of it ended."""
+    now = process_start(record["pid"])[0]
+    if record.get("started") and now and now != record["started"]:
+        return False
+    return group_active(record["pid"])
 
 
 def group_active(group):
@@ -529,8 +596,12 @@ def _serve(spec, line, lines):
             signal.signal(signum, lambda *_: None)
     family = _Family()
     server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-    server.bind(spec["socket"])
-    server.listen(8)
+    try:
+        server.bind(spec["socket"])
+        server.listen(8)
+    except OSError:  # a worker beside this one removed the folder: only the line leads here then
+        server.close()
+        server = None
     line.sendall(json.dumps({"pid": family.me}).encode() + b"\n")
     started_at, proc, result, began = None, None, None, time.monotonic()
     parent, next_check = os.getppid(), 0.0
@@ -552,7 +623,7 @@ def _serve(spec, line, lines):
         return {"started_at": started_at, "stopped_at": _stamp(), "worker_pid": 0, **fields}
 
     while True:
-        watch = [server, wake_read] + ([line] if line else []) + ([family.forks] if family.forks is not None else [])
+        watch = [wake_read] + ([server] if server else []) + ([line] if line else []) + ([family.forks] if family.forks is not None else [])
         ready = select.select(watch, [], [], 0.2)[0]
         if wake_read in ready:
             try:
@@ -573,7 +644,7 @@ def _serve(spec, line, lines):
                 return
         if line in ready:
             client, reader = line, lines
-        elif server in ready:
+        elif server and server in ready:
             client = server.accept()[0]
             reader = client.makefile("rb")
         else:
@@ -828,7 +899,7 @@ def stop_recorded(path, ask=ASK_SECONDS):
                 pass
         if own:
             own.process.poll()  # collected, so that an ended owner does not look like a live group
-        if record["pid"] > 1 and not group_active(record["pid"]):
+        if record["pid"] > 1 and not _owner_active(record):
             ended = _last_word(record)
             if not ended and own and own.line:  # the worker emptied or filled the temporary folder
                 try:
@@ -873,10 +944,14 @@ class OwnedWorker:
         self.path = str(path)
         if os.path.lexists(self.path):
             raise WorkerStopError("refusing to replace an existing worker launch record")
-        self.folder = tempfile.mkdtemp(prefix=".ajx-worker-")
-        if len(os.fsencode(os.path.join(self.folder, "control.sock"))) >= 104:  # the limit on macOS
-            os.rmdir(self.folder)
-            self.folder = tempfile.mkdtemp(prefix=".ajx-worker-", dir="/tmp")
+        try:
+            self.folder = tempfile.mkdtemp(prefix=".ajx-worker-")
+            if len(os.fsencode(os.path.join(self.folder, "control.sock"))) >= 104:  # the limit on macOS
+                os.rmdir(self.folder)
+                self.folder = None
+        except OSError:  # it is not there: a worker can remove it
+            self.folder = None
+        self.folder = self.folder or tempfile.mkdtemp(prefix=".ajx-worker-", dir="/tmp")
         self.record = {"version": 1, "pid": 0, "host": socket.gethostname(), "token": secrets.token_hex(32),
                        "socket": os.path.join(self.folder, "control.sock"), "stopped": False}
         self.worker_pid = 0
@@ -894,6 +969,7 @@ class OwnedWorker:
             # It outlives this object: servers stay up for the checks.
             own = _OWNERS[self.record["socket"]] = _Owner(process, mine)
             self.pid = self.record["pid"] = process.pid
+            self.record["started"] = process_start(process.pid)[0]
             _LAUNCHES[self.path] = dict(self.record)
             its.close()
             _write_json(self.path, self.record)

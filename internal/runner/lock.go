@@ -55,14 +55,14 @@ func AcquireMatrixLock(output string) (*MatrixLock, error) {
 		record := util.ReadMap(path)
 		lockStep("record read")
 		if pinned.Size() > 0 {
-			if err := heldBy(path, record); err != nil {
+			if err := heldBy(path, record, true); err != nil {
 				f.Close()
 				return nil, err
 			}
 		}
 		l := &MatrixLock{output: output, path: path, token: randHex(), file: f}
 		_, ino := util.FileID(path)
-		data, err := util.MarshalIndent(M{"pid": int64(os.Getpid()), "host": hostname(), "at": util.Now(), "owner_token": l.token, "ino": ino})
+		data, err := util.MarshalIndent(lockRecord(M{"owner_token": l.token, "ino": ino}))
 		if err == nil {
 			err = f.Truncate(0)
 		}
@@ -91,16 +91,38 @@ func AcquireMatrixLock(output string) (*MatrixLock, error) {
 	return nil, &LockedError{"matrix lock changed while acquiring ownership; retry"}
 }
 
+// lockRecord adds who holds the lock: this process, and since when it runs.
+func lockRecord(record M) M {
+	record["pid"], record["host"], record["at"] = int64(os.Getpid()), hostname(), util.Now()
+	record["started"], _ = util.ProcessStart(os.Getpid())
+	return record
+}
+
+// RecordRuns reports whether the ajx that made this lock record still runs on
+// this machine. The number alone does not show it: util.SameProcess.
+func RecordRuns(record M) bool {
+	pid := lockPid(record["pid"])
+	return pid != 0 && util.S(record["host"]) == hostname() &&
+		util.SameProcess(pid, util.S(record["started"]), util.S(record["at"]))
+}
+
 // heldBy is why the record in the lock file at path refuses a run; nil: it is stale.
-func heldBy(path string, record M) error {
+// locked: the caller has the kernel's lock on the file. Then no ajx that takes
+// that lock is at work here, whatever the record says. Only an older Python ajx
+// takes none; its records have neither a token nor an inode number.
+func heldBy(path string, record M, locked bool) error {
 	if LockCopied(path, record) {
 		return nil
 	}
 	if util.S(record["host"]) != hostname() {
 		return &LockedError{fmt.Sprintf("lock held by %s; inspect %s before removing a stale lock", util.S(record["host"]), path)}
 	}
-	if pid := lockPid(record["pid"]); pid != 0 && PidAlive(pid) {
-		return &LockedError{fmt.Sprintf("another ajx (pid %d) is running this matrix; stop it or wait", pid)}
+	if locked && (util.S(record["owner_token"]) != "" || util.S(record["ino"]) != "") {
+		return nil
+	}
+	if RecordRuns(record) && lockPid(record["pid"]) != os.Getpid() {
+		return &LockedError{fmt.Sprintf("another ajx (pid %s) is running this matrix since %s; stop it or wait. "+
+			"Remove %s only if that process is gone.", pyStr(record["pid"]), pyStr(record["at"]), path)}
 	}
 	return nil
 }
@@ -115,7 +137,7 @@ func LockError(output string) error {
 		}
 		return nil
 	}
-	return heldBy(path, util.ReadMap(path))
+	return heldBy(path, util.ReadMap(path), false)
 }
 
 // LockCopied: the lock file came along in a copy of a folder whose run went on.
@@ -146,7 +168,7 @@ func besidePath(output string) string {
 // .lock in it, were removed or replaced; nil: there is none.
 func BesideRecord(output string) M {
 	record := util.ReadMap(besidePath(resolvePath(output)))
-	if pid := lockPid(record["pid"]); pid == 0 || util.S(record["host"]) != hostname() || !PidAlive(pid) {
+	if !RecordRuns(record) {
 		return nil
 	}
 	return record
@@ -178,7 +200,7 @@ func lockBeside(output string) (*besideLock, error) {
 			continue
 		}
 		// The record only words a refusal: the kernel lock decides.
-		if data, err := util.MarshalIndent(M{"pid": int64(os.Getpid()), "host": hostname(), "at": util.Now()}); err == nil && f.Truncate(0) == nil {
+		if data, err := util.MarshalIndent(lockRecord(M{})); err == nil && f.Truncate(0) == nil {
 			_, _ = f.Write(data)
 		}
 		return &besideLock{path, f}, nil
