@@ -130,7 +130,7 @@ class CommandInAContainerTest(fakes.TempTest):
             if args[:2] == ["container", "inspect"]:
                 self.container["ExecIDs"] = ["mine"] if time.monotonic() - began < 2.5 else None
                 if time.monotonic() - began > 2.5 and not late:
-                    late.append(threading.Timer(0.5, lambda: log.open("a").write(event("exec_die", "mine", "4"))))
+                    late.append(threading.Timer(0.5, log.write_text, [self.mine(4)]))
                     late[0].start()
             return find(args, **kwargs)
         self.engine.call = call

@@ -24,7 +24,9 @@ image) exit 0 ;;
 create) for a; do printf '%s\n' "$a"; done > "$HOME/docker-create.txt"
   echo "token=$AJX_RUN_TOKEN" > "$HOME/docker-token.txt"; printf '%064d\n' 7 ;;
 start) echo worked ;;
-container) echo "Error: No such container: x" >&2; exit 1 ;;
+container) # how the worker ended; after that it is gone
+  [ "$4" = "{{json .State}}" ] && { echo '{"ExitCode":0,"StartedAt":"2026-01-01T00:00:00Z","FinishedAt":"2026-01-01T00:00:01Z"}'; exit 0; }
+  echo "Error: No such container: x" >&2; exit 1 ;;
 esac
 `
 
