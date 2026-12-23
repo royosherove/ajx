@@ -234,6 +234,10 @@ def _load(path, raw, cleanup_only, readiness, starts):
     _need(trial["repetitions"] >= 1, "trial.repetitions must be >= 1")
     _need(trial["parallel"] >= 1, "trial.parallel must be >= 1")
     _need(trial["timeout_seconds"] >= 1 and trial["narrate_timeout_seconds"] >= 1, "timeouts must be >= 1 second")
+    budget = trial["max_budget_usd"]
+    if budget is not None and starts and not cleanup_only:
+        _need(type(budget) in (int, float) and 0 < budget < float("inf"),   # a bool and nan are no amount
+              "trial.max_budget_usd must be a finite positive number; remove the line for no cap")
     written = base / trial["output_dir"]
     trial["output_dir"] = os.path.realpath(written)   # resolve() of Python 3.11 breaks on a link that leads to itself
     if os.path.isfile(os.path.join(trial["output_dir"], "input-files.json")):
@@ -598,12 +602,61 @@ def auth_for(spec, cell, override=None):
     auth = cls(conf)
     auth.profile = ref
     auth.harness = cell["harness"]
+    from .builtin.codex import Codex, OpenAIApi
+    if isinstance(auth, OpenAIApi):
+        auth.codex = isinstance(harness, Codex)
+        auth.own_folder = cell.get("config") == "user" and not cell.get("agent_configuration")
+        auth.trial = (cell.get("env") or {}, spec.get("env") or {})
+        auth.keeps_back = lambda: _keeps_back(spec, cell)
+        auth.unsure = lambda: _lost_address(spec, cell, auth)
     if cell.get("environment") or cell.get("agent_configuration"):
         environment = environment_for(spec, cell)
         # Resolve again at preparation, without caching secrets or binding host reporters
         # to the trial's worker environment.
         auth.environment_check = lambda: auth.environment_problems(worker_env(spec, cell, auth), environment)
     return auth
+
+
+_ADDRESS_NAME = re.compile("[A-Za-z0-9_]*[Bb][Aa][Ss][Ee]_[Uu][Rr][Ll][A-Za-z0-9_]*")
+_TAKES_ADDRESS = re.compile("(-u|unset)[ \\t='\"]*OPENAI_BASE_URL([^A-Za-z0-9_=]|$)")
+
+
+def _names_address(part):
+    """A part of the trial names an address that a key of OpenAI can be for: OPENAI_BASE_URL, Codex's own setting, one of
+    a provider, or a file of variables. Another product's variable is none, nor is taking it away."""
+    if isinstance(part, dict):
+        return any(_names_address(key) or _names_address(item) for key, item in part.items())
+    if isinstance(part, (list, tuple)):
+        return (_names_address(_TAKES_ADDRESS.sub(" ", " ".join(item for item in part if isinstance(item, str))))
+                or any(_names_address(item) for item in part if not isinstance(item, str)))
+    return isinstance(part, str) and ("--env-file" in part or any(
+        name.upper() == "OPENAI_BASE_URL" or name == "base_url"
+        for name in _ADDRESS_NAME.findall(part)))
+
+
+def _keeps_back(spec, cell):
+    """The program in the worker's runner.prefix that takes away what Codex needs beside an address, or may do so; "" for none.
+    The reporter has no prefix."""
+    from .builtin.generic import WrapperRunner
+    runner = runner_for(spec, cell) if any(one["id"] == cell["id"] for one in spec["cells"]) else None
+    return runner.prefix().keeps_back(("CODEX_API_KEY", "OPENAI_API_KEY", "CODEX_HOME")) if isinstance(runner, WrapperRunner) else ""
+
+
+def _lost_address(spec, cell, auth):
+    """Why ajx does not know the address that a key of openai-api is for."""
+    name = "OPENAI_BASE_URL"
+    cure = (f": write {name} in the env of [auth.{auth.profile}], with a profile of its own for each address "
+            "(https://api.openai.com/v1 is OpenAI itself)")
+    own, mine = auth.env(), cell.get("env") or {}
+    if name in own:
+        if name in mine and str(mine[name]).strip() != own[name].strip():   # in [env] it can be for the task: the profile's counts
+            return f"the trial names one {name} for this agent, and auth {auth.profile} another{cure}, or take it out of the env of the cell"
+        return ""
+    profiles = [{k: v for k, v in profile.items() if k != "unset"} for profile in (spec.get("auth") or {}).values()]
+    if not any(map(_names_address, [*profiles, *(spec.get(key) for key in ("env", "cells", "adapters", "runner", "reporter"))])):
+        return ""
+    return (f"the trial names an address that an OpenAI key can be for ({name}, a base_url or --env-file), and auth {auth.profile} "
+            f"has none, so its key could go to the wrong place{cure}")
 
 
 def runner_for(spec, cell):
@@ -620,6 +673,33 @@ def runner_for(spec, cell):
     return plugins.get("runner", conf.get("type", "local"))(conf)
 
 
+def runner_type(spec, cell):
+    """"local", "docker", "wrapper" or a plugin's name, for a cell without an environment profile."""
+    conf = cell.get("runner") or spec.get("runner") or "local"
+    return conf if isinstance(conf, str) else conf.get("type", "local")
+
+
+def _openai_problems(spec, cell, ask, stages=None):
+    """What ask says of the auth type openai-api, of the worker's profile and of the reporter's, for the stages that use it."""
+    from .builtin.codex import OpenAIApi
+    out = []
+    for who, stage, item in (("", "execute", cell), ("reporter: ", "extract", {**(spec.get("reporter") or {}), "id": "reporter"})):
+        if stages and stage not in stages:
+            continue
+        try:
+            auth = auth_for(spec, item)
+            why = ask(auth) if isinstance(auth, OpenAIApi) else ""
+        except Exception:  # noqa: BLE001 - a wrong setting or a plugin's own error: whoever needs the profile says it
+            why = ""
+        out += [who + why] if why else []
+    return out
+
+
+def missing_keys(spec, cell, stages=None):
+    """What a start lacks and `ajx validate` does not ask for: the key of the auth type openai-api."""
+    return _openai_problems(spec, cell, lambda auth: auth.missing_key({}, auth.unset()), stages)
+
+
 def setting_problems(spec, cell):
     """What a cell asks for and ajx would drop, so the worker would run somewhere else, or with other limits, than the
     trial file says. A trial with one loads (its recorded results stay readable), but `ajx validate`, `ajx doctor`
@@ -632,6 +712,7 @@ def setting_problems(spec, cell):
            for table, items in (("cell", cell), ("[trial]", spec.get("trial") or {})) for key in sorted(items)
            for want in ("environment", "agent_configuration", "runner") if _misspelt(key, want) or (table, key, want) == ("[trial]", "runner", "runner")]
     out += spec.get("_misspelt_tables") or []
+    out = sorted(out + _openai_problems(spec, cell, lambda auth: auth.refusal()))
     if environment_for(spec, cell):
         return out
     conf = cell.get("runner") or spec.get("runner") or {}
@@ -1019,6 +1100,85 @@ def http_check_warnings(spec, plan):
                    f"type = \"shell\", location = \"environment\", run = \"curl -fsS {check['url']}\" (with a program that "
                    "the image has)")
     return out
+
+
+# The addresses of this machine in a shell command, with the port: localhost:3000, 127.0.0.1 3000,
+# /dev/tcp/localhost/3000, and https://localhost without one.
+_LOCAL_PORT = re.compile(
+    r"(?:\blocalhost|\b127\.\d+\.\d+\.\d+|\b0\.0\.0\.0|\[::1?\])(?::|\s+)(\d{1,5})\b"
+    r"|/dev/tcp/(?:localhost|127\.\d+\.\d+\.\d+|::1)/(\d{1,5})\b"
+    r"""|(https?)://(?:[^\s/@'"]*@)?(?:localhost|127\.\d+\.\d+\.\d+|\[::1\])(?:$|[^\w.:-])""", re.I | re.A)
+_PLAIN_ASK = re.compile(r"""^\s*(?:curl|wget)(?:\s+-[\w-]+(?:[= ](?:'[^']*'|[\w./][\w./-]*))?)*\s+['"]?((?:https?://)?[^\s'"|;&<>()$`]+)['"]?\s*(?:\|[^|;&\n]+)*\s*\Z""",
+                        re.A)
+_ELSEWHERE = re.compile(r"\s-x|proxy|--resolve|--connect-to|--unix-socket")
+
+
+def local_ports(command):
+    """The ports of this machine that a shell command or an address names.
+    shortcut: only an address in the text itself is read. A port in a script, a variable or an option (--port 3000)
+    is not seen."""
+    ports = [int(one or two or {"http": 80, "https": 443}[scheme.lower()]) for one, two, scheme in _LOCAL_PORT.findall(command)]
+    return [port for port in dict.fromkeys(ports) if 0 < port < 65536]
+
+
+def only_asks(command, port):
+    """Whether the command is one plain `curl ADDRESS` or wget, with what reads its answer (`| grep x`), and the address
+    has this port of this machine. Anything more can ask another server, or none."""
+    plain = _PLAIN_ASK.search(command)
+    return bool(plain) and not _ELSEWHERE.search(command) and port in local_ports(plain[1])
+
+
+def port_warnings(spec, plan):
+    """The checks that another attempt's server can answer when attempts run at once."""
+    parallel = int(spec["trial"].get("parallel") or 1)
+    names = [repr(c["name"]) for c in spec["verify"]
+             if (c["type"] == "http" and (local_ports(c["url"]) or c["url"].startswith("${")))
+             or (c["type"] == "shell" and c.get("location") != "environment" and local_ports(c["run"]))]
+    if parallel < 2 or len(plan) < 2 or not names:
+        return []
+    word, asks, verdict = ("checks", "ask", "their verdict") if len(names) > 1 else ("check", "asks", "its verdict")
+    return [f"parallel = {parallel}, and the {word} {', '.join(names)} {asks} the same address in every attempt: the server of "
+            f"another attempt can answer, and {verdict} is then wrong. Set parallel = 1 under [trial], unless [[setup]] starts "
+            "one server for all of them"]
+
+
+def shares_home(spec, cell):
+    """A cell whose attempts all use the same home folder: the caller's, or on the far side of a wrapper that of the
+    account there. The docker runner's worker has the container's."""
+    return not environment_for(spec, cell) and runner_type(spec, cell) != "docker"
+
+
+SHARED_HOME_RESULT = (
+    "These attempts are not independent of each other: they used the same home folder, so one can have found a tool or "
+    "a setting that an earlier one installed there. An environment profile gives each attempt a home of its own.")
+
+
+def shared_home_notes(spec, plan):
+    """Attempts can find what an earlier one installed."""
+    shared = sum(shares_home(spec, cell) for cell, _ in plan)
+    if shared < 2:
+        return []
+    return [f"{shared} attempts use the same home folder: what one installs there (a tool in ~/.local/bin, a setting) "
+            "the next one finds, so it can pass or be faster for that reason. For a home per attempt, give the cells an "
+            "[environments.<name>] profile (ajx docs environments)"]
+
+
+def run_as_you():
+    """The setting that makes a container's worker use the caller's ids."""
+    return f'"--user", "{os.getuid()}:{os.getgid()}" in args'
+
+
+def docker_user(args):
+    """The user that the runner's own arguments choose, "" when they leave it to the image."""
+    user = ""
+    for i, arg in enumerate(args):
+        if arg in ("--user", "-u") and i + 1 < len(args):
+            user = args[i + 1]
+        elif arg.startswith("--user="):
+            user = arg[len("--user="):]
+        elif arg.startswith("-u") and len(arg) > 2:
+            user = arg[2:].removeprefix("=")
+    return user
 
 
 def run_plan(spec, only_cells=None):

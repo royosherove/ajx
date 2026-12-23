@@ -24,10 +24,11 @@ from pathlib import Path
 from .. import known_values
 from ..base import (AWS_CREDENTIAL_ENV, Auth, Check, Harness, Runner, auth_args, empty_telemetry, env_refs, fill, plain_output,
                     probe_failure, read_jsonl, resolve, version_of, which)
+from ..environments import _run_docker
 from ..outsearch import ABSENT, NOTES, OutputSearch, names_cr, without_mark
 from ..plugins import names as plugin_names, register
 from .codex import codex_account
-from ..util import check_stop, child_env, context_shell, fill_all, docker_client_words, end_of, now, one_line, run_shell, say, write_json
+from ..util import check_stop, child_env, context_shell, fill_all, docker_client_words, end_of, now, one_line, run_shell, say, whole, write_json
 from ..wrapper_prefix import Prefix
 
 
@@ -52,7 +53,8 @@ class InheritAuth(Auth):
                ("CLOUD_ML_REGION", "ANTHROPIC_VERTEX_*", "VERTEX_REGION_*", "GOOGLE_APPLICATION_CREDENTIALS", "CLOUDSDK_*")),
               ("CLAUDE_CODE_USE_FOUNDRY", "claude via Microsoft Foundry", ("claude-code",), ("ANTHROPIC_FOUNDRY_*", "AZURE_*")),
               ("ANTHROPIC_API_KEY", "Anthropic API key", ("claude-code",), ("ANTHROPIC_BASE_URL",)),
-              ("OPENAI_API_KEY", "OpenAI API key", ("codex",), ("OPENAI_*",)),
+              ("CODEX_API_KEY", "OpenAI API key", ("codex",), ("OPENAI_*",)),
+              ("OPENAI_API_KEY", "OpenAI API key", (), ("OPENAI_*",)),  # Codex does not read it since 0.35.0
               ("GEMINI_API_KEY", "Gemini API key", ("gemini-cli",), ()),
               ("GOOGLE_GENAI_USE_VERTEXAI", "Gemini via Vertex AI", ("gemini-cli",), ("GOOGLE_*", "CLOUDSDK_*")),
               ("CURSOR_API_KEY", "Cursor API key", ("cursor-agent",), ()),
@@ -100,7 +102,7 @@ class EnvAuth(Auth):
 
     [auth.my-gateway]
     type = "env"
-    env = { OPENAI_BASE_URL = "https://gateway.example", OPENAI_API_KEY = "${GATEWAY_KEY}" }
+    env = { ANTHROPIC_BASE_URL = "https://gateway.example", ANTHROPIC_AUTH_TOKEN = "${GATEWAY_KEY}" }
     unset = ["ANTHROPIC_API_KEY"]
     args = []
     required_env = ["GATEWAY_KEY"]
@@ -442,7 +444,7 @@ class DockerRunner(Runner):
         if not image_id(env, image)[0]:
             # Pull first, where a cancel can end the docker client and leave nothing behind.
             # A failed pull is reported by create below.
-            _docker(env, ctx.get("timeout") or 3600, "pull", image)
+            _pull(env, ctx.get("timeout") or 3600, image)
         # Not cancelled part way: a docker client killed while the daemon creates the container
         # would leave one that nothing knows about.
         with _signals_held():
@@ -632,6 +634,14 @@ def _docker(env, limit, *args):
     return proc.returncode, proc.stdout.strip(), proc.stderr.strip()[-600:]
 
 
+def _pull(env, limit, image):
+    """`docker pull`, ended at once by a stop, also one that is passed on to a pool thread (`parallel` above 1)."""
+    try:
+        _run_docker(["docker", "pull", image], env=env, timeout=limit, grace=0, watch=True)
+    except (OSError, subprocess.TimeoutExpired):
+        pass
+
+
 @contextmanager
 def _signals_held():
     """Hold SIGINT, SIGTERM and SIGHUP back until the block ends; they are then delivered."""
@@ -775,12 +785,27 @@ class FileExistsCheck(Check):
         except OSError:
             pass  # Missing, replaced, or inaccessible workspaces cannot supply file evidence.
         passed = len(hits) >= int(check.get("min_count", 1))
-        rel = [str(p.relative_to(workspace)) for p in hits[:20]]
+        rel = [whole(str(p.relative_to(workspace))) for p in hits[:20]]
         detail = f"{len(hits)} match(es): {rel}"
         for note in dict.fromkeys(note for note, _ in notes if not passed):
-            detail += f"; {note} of {[name for other, name in notes if other == note][:5]}"
+            detail += f"; {note} of {[whole(name) for other, name in notes if other == note][:5]}"
         return {"passed": passed, "detail": detail, "started_at": started,
                 "stopped_at": now()}
+
+
+def _server_of(ctx, sock):
+    """Whose server a check reached, while the connection is open: {"port", "owner" (or None), "mine", "sure", "unknown"}.
+    unknown: it is a server of this machine and ajx cannot tell whose."""
+    from ..check_truth import PortServer, server_owner
+    try:
+        there, here = sock.getpeername(), sock.getsockname()
+    except OSError:
+        return None
+    found = PortServer()
+    if ctx.get("run_dir") and (there[0] == here[0] or there[0].startswith("127.")):  # this machine
+        found = server_owner(ctx["run_dir"], there[0], there[1])
+    return {"port": there[1], "owner": found.owner or None, "mine": found.mine, "sure": found.sure,
+            "unknown": found.listening and not found.owner}
 
 
 @register("check", "http")
@@ -900,12 +925,22 @@ class HttpCheck(Check):
         proxy_policy = "disabled" if isolated else "urllib_default"
         # A fresh opener avoids both ambient proxy discovery and any global opener
         # another coordinator component installed. Never mutate urllib's global state.
+        server = []  # of the last connection: a redirect can lead to another one
+
+        class Seen:
+            def do_open(self, http_class, req, **kwargs):
+                class Connection(http_class):
+                    def connect(self):
+                        super().connect()
+                        server[:] = [_server_of(ctx, self.sock)]
+                return super().do_open(Connection, req, **kwargs)
+
+        handlers = [type("Http", (Seen, urllib.request.HTTPHandler), {}), type("Https", (Seen, urllib.request.HTTPSHandler), {})]
+        proxies = [urllib.request.ProxyHandler({})] if isolated else []
         pattern = check.get("expect_body")
         try:
             request = self._request(resolve(check["url"]))
-            open_url = (urllib.request.build_opener(urllib.request.ProxyHandler({}), self._SameHost()).open if isolated
-                        else urllib.request.build_opener(self._SameHost()).open if request.unredirected_hdrs
-                        else urllib.request.urlopen)
+            open_url = urllib.request.build_opener(*handlers, self._SameHost(), *proxies).open
         except Exception as exc:  # noqa: BLE001
             status, broke = None, exc
         else:
@@ -919,7 +954,7 @@ class HttpCheck(Check):
             detail += note
         return {"passed": passed, "detail": detail,
                 "stdout": known_values.hide_cut(body[:self.HEAD].decode(errors="replace"))[:2000],
-                "proxy_policy": proxy_policy, "started_at": started, "stopped_at": now()}
+                "server": server[0] if server else None, "proxy_policy": proxy_policy, "started_at": started, "stopped_at": now()}
 
 
 __all__ = ["Declarative", "version_of", "which"]

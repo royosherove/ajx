@@ -1597,6 +1597,9 @@ func MatrixBody(spec M, rows, cells []M, consistency M, registers map[string]M, 
 		out = append(out, `<div class="notice warn"><strong>Run times may not be comparable.</strong> `+
 			`How many ran at the same time: `+Esc(consistency["attempts_at_once"])+`.</div>`)
 	}
+	if note := util.S(consistency["shared_home"]); note != "" {
+		out = append(out, `<div class="notice"><strong>Same home folder.</strong> `+Esc(note)+`</div>`)
+	}
 	if len(util.List(consistency["product_versions"])) > 1 {
 		out = append(out, `<div class="notice">Multiple product versions are present. Compare equivalent tasks and starting conditions; `+
 			`a version change and an agent change are separate factors.</div>`)

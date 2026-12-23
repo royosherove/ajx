@@ -109,6 +109,18 @@ func TeardownGone(record M) bool {
 	return rec(rec(record)["environment_cleanup"])["teardown_repeatable"] == false
 }
 
+func teardownWords(status string, teardown M) string {
+	left := util.Strings(teardown["still_running"])
+	if len(left) == 0 {
+		return TeardownProblems[status]
+	}
+	text := "a command that ajx stopped still runs and can still make things: " + strings.Join(left, ", ") + "; end it, then run the teardown again"
+	if status == "failed" && len(util.List(teardown["failed"])) == 0 {
+		return text
+	}
+	return TeardownProblems[status] + "; " + text
+}
+
 // TeardownOwed names the cleanup commands that an unconfirmed cleanup still
 // waits for and that the trial file no longer has; "" when there is none.
 func TeardownOwed(state M) string {
@@ -122,16 +134,17 @@ func TeardownOwed(state M) string {
 
 // TeardownProblem is the text of TeardownProblems for one attempt.
 func TeardownProblem(status string, state M) string {
+	problem := teardownWords(status, rec(state["teardown"]))
 	if TeardownGone(state) {
-		return TeardownProblems[status] + "; " + containerGone
+		return problem + "; " + containerGone
 	}
-	return TeardownProblems[status] + TeardownOwed(state)
+	return problem + TeardownOwed(state)
 }
 
 // TeardownProblems maps a teardown status to the problem it reports.
 var TeardownProblems = map[string]string{
 	"auth_errors": "teardown printed credential or permission errors",
-	"failed":      "a teardown command failed or timed out",
+	"failed":      "a teardown command failed or timed out, or a command that ajx stopped still runs",
 	"skipped":     "teardown did not run (the workspace was missing, or the worker was not confirmed stopped)",
 	"unfinished":  "teardown was interrupted before it finished",
 }
@@ -768,7 +781,7 @@ func TeardownRecord(state, sp M) M {
 	}
 	record := M{"status": summary["status"], "commands": summary["commands"], "failed": summary["failed"],
 		"auth_error_lines": int64(len(util.List(summary["auth_errors"])))}
-	for _, k := range []string{"owed", "by_hand"} {
+	for _, k := range []string{"owed", "by_hand", "still_running"} {
 		if util.Truthy(summary[k]) {
 			record[k] = summary[k]
 		}
@@ -780,7 +793,8 @@ func TeardownRecord(state, sp M) M {
 // environment, verification or cleanup untrustworthy.
 func CredentialLimitations(env, verify, teardown M, redo string) []string {
 	var out []string
-	if problem, ok := TeardownProblems[util.S(rec(teardown)["status"])]; ok {
+	if status := util.S(rec(teardown)["status"]); TeardownProblems[status] != "" {
+		problem := teardownWords(status, rec(teardown))
 		redo += TeardownOwed(M{"teardown": teardown})
 		if TeardownGone(env) {
 			redo = containerGone
@@ -790,6 +804,9 @@ func CredentialLimitations(env, verify, teardown M, redo string) []string {
 	}
 	if text := verifyLimitation(rec(verify), nil); text != "" {
 		out = append(out, text)
+	}
+	for _, note := range strs(rec(verify)["check_notes"]) {
+		out = append(out, "verify: "+note)
 	}
 	for _, note := range envcheck.RecordedNotes(rec(env)) {
 		out = append(out, "env: "+note)
@@ -841,7 +858,7 @@ func verificationScope(verify, state M) string {
 	if envcheck.WasCut(state) {
 		return envcheck.CheckCut + "; " + scope
 	}
-	if doubt := envcheck.VerdictDoubt(nil, len(authErrorChecks(verify, state)), state); doubt != "" {
+	if doubt := envcheck.VerdictDoubt(nil, len(authErrorChecks(verify, state)), len(util.List(verify["check_notes"])), state); doubt != "" {
 		scope = doubt + "; " + scope
 	}
 	if problem := envcheck.WorkerProblem(state); problem != "" {
@@ -1419,7 +1436,7 @@ func cellRow(sc *pyfmt.Scope, runDir string) (M, error) {
 	}
 	authErrors := len(authErrorChecks(verify, state))
 	var doubt any
-	if text := envcheck.VerdictDoubt(verified, authErrors, state); text != "" {
+	if text := envcheck.VerdictDoubt(verified, authErrors, len(util.List(verify["check_notes"])), state); text != "" {
 		doubt = text
 	}
 	row := M{
@@ -1679,6 +1696,15 @@ func MatrixData(sp M, o MatrixOpts) (matrix M, err error) {
 	if o.ChangedSince != "" {
 		consistency["changed_since_these_runs"] = o.ChangedSince
 	}
+	sharing := 0
+	for _, c := range util.Maps(sp["cells"]) {
+		if spec.SharesHome(sp, c) {
+			sharing += len(byCell[pyfmt.Str(c["id"])])
+		}
+	}
+	if sharing > 1 {
+		consistency["shared_home"] = spec.SharedHomeResult
+	}
 	var clusters []M
 	clustersSet := false
 	if o.Synthesize && (len(rows) > 1 || o.Fresh) {
@@ -1737,6 +1763,9 @@ func MatrixData(sp M, o MatrixOpts) (matrix M, err error) {
 		md = append(md, "**"+ProfileMD(o.ChangedSince)+"**", "")
 	} else if o.ChangedSince != "" {
 		md = append(md, "**"+reportui.ChangedSince+"** "+ProfileMD(o.ChangedSince)+". "+reportui.ChangedSinceHelp, "")
+	}
+	if note := consistency["shared_home"]; note != nil {
+		md = append(md, "**Same home folder.** "+util.S(note), "")
 	}
 	md = append(md,
 		"## Runs", "",

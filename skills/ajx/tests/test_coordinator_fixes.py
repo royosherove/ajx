@@ -220,6 +220,39 @@ class StatusWithoutSecretsTest(OfflineTrialCase):
             self.assertEqual((code, out, err), (
                 2, "", f"trial file error: cannot read trial file {resolved}: open {resolved}: permission denied\n"))
 
+    def test_a_spend_cap_that_is_no_amount_is_refused_before_a_start_but_not_for_reading_or_cleanup(self):
+        path = self.root / "trial.toml"
+        (self.root / "task.md").write_text("Do the task.\n")
+        good = ('[trial]\nid = "t"\nproduct = "demo"\n[task]\nprompt_file = "task.md"\n'
+                '[[cells]]\nid = "a"\nharness = "claude-code"\n')
+        problem = "trial.max_budget_usd must be a finite positive number; remove the line for no cap"
+
+        def write(value):
+            path.write_text(good.replace("[trial]", f"[trial]\nmax_budget_usd = {value}", 1))
+
+        for value in ("0", "0.0", "-1", "nan", "inf", "-inf", "true", "false", '"5"', '""', "[1]", "{}", "2026-01-01"):
+            write(value)
+            for command in (["validate"], ["run", "--dry-run"], ["doctor", "--offline"]):
+                with self.subTest(value=value, command=command[0]):
+                    self.assertEqual(self._run_cli(command[0], str(path), *command[1:]),
+                                     (2, "", f"trial file error: {problem}\n"))
+            with self.subTest(value=value, command="a console edit"), self.assertRaises(specmod.SpecError) as raised:
+                specmod.load(path, readiness=False)
+            self.assertEqual(str(raised.exception), problem)
+            specmod.load(path, starts=False)
+            specmod.load(path, cleanup_only=True)
+        for value in ("5", "0.01", "2.5"):
+            write(value)
+            specmod.load(path)
+
+    def test_a_recorded_budget_of_zero_is_no_cap(self):
+        from ajx import runner
+        for before, after, changed in ((0, None, False), (0.0, None, False), (None, 0, False), (0, 0, False),
+                                       (None, None, False), (0, 5, True), (5, None, True), (-1, None, True)):
+            with self.subTest(before=before, after=after):
+                got = runner.contract_changes({"limits": {"max_budget_usd": before}}, {"limits": {"max_budget_usd": after}})
+                self.assertEqual(bool(got), changed, got)
+
     def test_a_task_prompt_that_cannot_be_read_is_a_trial_file_error(self):
         path = bedrock_trial(self.root, auth_env=self.REFERENCES)
         prompt = (self.root / "task.md").resolve()

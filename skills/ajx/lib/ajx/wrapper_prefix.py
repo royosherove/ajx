@@ -516,6 +516,12 @@ class Prefix:
                 return "", self.program, False
         return "yes", self.program, here
 
+    def keeps_back(self, names):
+        """The program of this prefix that does not pass on one of these variables that ajx sets, or where ajx cannot tell; "" when all
+        get through. A prefix that mentions one sets it or takes it away."""
+        env, by, _ = self.reach()
+        return "" if env == "yes" and not set(re.split("[^A-Za-z0-9_]+", " ".join(self.items))) & set(names) else by or self.program
+
     def env_warning(self, groups):
         """(text, names): which of the names that ajx sets for the worker do not get through this prefix. groups are
         (what it is, name). A name that the prefix itself mentions is left out."""

@@ -353,6 +353,12 @@ func doctor(trial string, r *report, offline bool) (int, error) {
 			r.line("    WARNING %s", w)
 		}
 		r.doc["runner_warnings"] = strs(prefixes)
+		for _, w := range spec.PortWarnings(sp, plan) {
+			r.line("    WARNING %s", w)
+		}
+		for _, n := range spec.SharedHomeNotes(sp, plan) {
+			r.line("    NOTE %s", n)
+		}
 		tmp := ""
 		if runner.BrokenLink(sp) == "" {
 			tmp, err = doctorScratch(sp)
@@ -1430,6 +1436,11 @@ func doctorCells(sp util.M, tmp string, r *report, offline bool) (bool, error) {
 		ws2 := envcheck.Warnings(checks, auth, view)
 		if w := envcheck.DefaultIdentityWarning(checks); w != "" {
 			ws2 = append(ws2, w)
+		}
+		if !offline {
+			if w := envcheck.RootImageWarning(ctx, sp, cell); w != "" {
+				ws2 = append(ws2, w)
+			}
 		}
 		for _, w := range ws2 {
 			r.line("    WARNING %s", w)

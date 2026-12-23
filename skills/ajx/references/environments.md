@@ -210,11 +210,31 @@ No model is called, and no secret is read or printed.
 | Agent | What doctor asks | When it cannot tell (`NOT CHECKED`) |
 |---|---|---|
 | Claude Code | `claude auth status`; with Bedrock `aws sts get-caller-identity` | before version 2.1.325, where asking is not safe; Vertex AI and Foundry without a key; Bedrock without `aws`, or with `awsCredentialExport` or `awsAuthRefresh` in its settings |
-| Codex | `codex login status`, for `codex-chatgpt` where the saved sign-in lies | a `codex-provider` without a key; `OPENAI_API_KEY` alone, which newer versions do not read |
+| Codex | `codex login status`, for `codex-chatgpt` where the saved sign-in lies | a `codex-provider` without a key; before version 0.44.0 a key beside a saved sign-in |
 | Kiro CLI | `kiro-cli whoami` | |
 | Cursor Agent | `cursor-agent status` | |
 | Gemini CLI | whether `~/.gemini` is there at all | always, when it is |
 | Copilot CLI | nothing | without a token in the environment |
+
+An OpenAI API key for Codex needs the auth type `openai-api`. Codex itself reads `OPENAI_API_KEY` only before version
+0.35.0, and `CODEX_API_KEY` from 0.44.0. With that type AJX gives your `OPENAI_API_KEY` to Codex as `CODEX_API_KEY` too. It
+stands in place of a `CODEX_API_KEY` of your own and wins over a saved sign-in. Setup, preflight, checks and cleanup do not
+get that second name. Without the key `doctor` says `NOT READY` and `run` refuses, so that Codex takes no other sign-in in its
+place; `validate` does not ask for it. A Codex from 0.35.0 to 0.43.0 reads no key at all: update it.
+With `config = "user"` an `OPENAI_BASE_URL` that is not OpenAI's own is refused: a Codex before 0.44.0 would send your saved sign-in there.
+So is one behind a `runner.prefix` that may not pass the key on (ssh, sudo, `env -i`, a script that AJX does not know): Codex could send a sign-in of that side
+there. Set key and address up on that side and use the auth type `inherit`.
+
+An `OPENAI_BASE_URL` (a gateway) goes to Codex as its setting `openai_base_url` too, because newer versions do not read the
+variable. (Behind a `runner.prefix` or in a docker runner it stands, as a model provider `ajx`, in the `config.toml` of the clean Codex folder of the attempt
+while Codex runs, so it is lost together with that folder. A prefix that passes variables on
+by name has to name `CODEX_HOME` and `AJX_OPENAI_API_KEY`, the key for that provider.) It stands in the process list, so one that holds a user, a password or a query is refused: use `codex-provider`, with the secret in a
+variable that its `env_key` or `env_http_headers` names.
+AJX does not give Codex a gateway's key without its address, so the address belongs beside the key: write `OPENAI_BASE_URL` in
+the `env` of the auth profile, with a profile of its own for each address (OpenAI's own is `https://api.openai.com/v1`).
+`validate`, `doctor` and `run` refuse before any start when that is empty, when a cell's `env` names another one, or when the
+profile has none and the trial names one anywhere else (`OPENAI_BASE_URL`, a `base_url`, `--env-file`). AJX does not see an address that is only in your own `~/.codex/config.toml`, in an
+image, or in a script that a runner starts. A command of your own from `[adapters.*]` gets the second name only when there is no address.
 
 An agent that says it is signed out, or whose sign-in has ended, is `NOT READY`. A sign-in that is there, or a
 key that is set, is `READY`: whether the provider accepts it shows only in a model call, so the `READY` line says
@@ -370,7 +390,9 @@ symlinks in the workspace or any path component can satisfy a file check.
 
 A check on the host may start a server in the background for the checks after
 it. The check is judged by its own exit code, and ajx stops the server after
-teardown. In a container environment such a server lives until the container is
+teardown. On Linux that holds also for one that detached itself (`setsid`, a
+daemon) when it listens on a port that your checks name. Other detached
+programs, and all of them on macOS, stay and are named. In a container environment such a server lives until the container is
 removed; with the `local` backend a command with `location = "environment"`
 ends together with everything it started.
 
@@ -408,6 +430,40 @@ from the coordinator's absolute search paths outside worker directories. A
 worker-installed tool cannot replace the host check's executable through its
 `PATH`. Checks still read worker-controlled output; use trusted validation code
 and an isolated interpreter mode when applicable, such as Python's `-I`.
+
+Git is such a tool, and the worker's repository can name programs that git
+starts. In the `[[verify]]` commands of a host check AJX switches off those that
+`git status`, `git diff` and `git log` would start, through git's environment
+variables. The repository is not changed, and neither is what it does not name.
+
+| The repository names | In a host check |
+|---|---|
+| `core.fsmonitor` | off |
+| hooks (`core.hooksPath`, `.git/hooks`, `hook.*`) | off, unless the command itself asks for hooks: `git commit`, `merge`, `rebase`, `push`, `pull`, `checkout` and the like |
+| `filter.*.clean`, `smudge`, `process` | off: the file counts as it is. Git LFS that your starting files have (`git lfs install --local`) stays on while the worker changed no setting of that repository |
+| `diff.external`, `diff.*.command` | replaced by plain `diff -u` |
+| `diff.*.textconv` | off: the file's own text |
+| `gpg.program`, `gpg.*.program` | git's defaults, from your own `PATH` |
+| missing objects of a partial clone | not fetched (git 2.45 or newer) |
+
+When a filter or a diff program was off, a note beside the verdict says so:
+git can then call a file changed that is not, or the other way round (`nbstripout`,
+LFS that the worker installed). `location = "environment"` runs the check with it. A command
+that does nothing but read settings (`git config`) sees the repository as it is. When AJX cannot
+know what a repository names, a check that calls git is not run and fails with
+the reason: a folder that git can enter and nobody can list, or settings for
+some branches only (`includeIf "onbranch:..."`).
+
+Not covered: teardown commands; a check that itself asks for a hook, or runs
+the worker's code (`make test`); other git commands that start programs of their
+own (`git merge` drivers, `git fetch` helpers, `git commit` editors, submodule
+`update` commands); git older than 2.31; a worker's process that still runs and
+changes the repository meanwhile; and settings that change what git reports
+without a program (`info/exclude`, `status.showUntrackedFiles`). A legacy
+`docker` or `wrapper` runner has no such protection: its checks run with your
+own git and settings. A repository that belongs to another user, such as root in
+the container, git refuses to read; a check that passed only because of that
+fails, and says why.
 
 A shell check inside the environment shares its potentially modified tools and
 files. Its result has that trust limit. Specify the task's success checks,
@@ -480,8 +536,33 @@ output folder and outside any git repository, so that neither an upload of the r
 takes it: in a private folder under `trial.workspace_root`, or, when that lies in one of the two, under
 `/tmp`, `TMPDIR` or `/var/tmp`. If none of them will do, the run says so and stops. The copy is removed
 when the attempt or the call ends. After a hard kill (`kill -9`) it stays there until the next `ajx run`
-of the same trial. If an agent moved your own sign-in into that folder, AJX keeps it, and a `SIGN-IN:` line
-at the end of the command says where. Versions up to 1.2.3 made the copy of a report call inside the output folder: if you
+of the same trial.
+
+An agent that runs on your machine can move or change your own Codex sign-in. AJX notes where it is before
+an attempt or a report call begins, and looks again before it archives or removes anything. When the file or
+its folder is not as it was (missing, another file, or other content without a later renewal date), AJX does not search for it: it takes nothing of that attempt into the reports,
+deletes nothing, and an `ajx run` that should finish it ends with exit code 1. A `SIGN-IN:` line and the file `SIGN-IN-MOVED.txt` in the
+attempt's folder name the folders to look in. Put back all that was moved, also the rest of
+`~/.codex`. If you sign in again instead, still take every old sign-in and every file of yours out of those
+folders: what stays there goes into the reports or is deleted. Then delete `SIGN-IN-MOVED.txt`: the next
+`ajx run` finishes the attempt. As nobody can
+tell whose agent it was, attempts that ran at the same time are held too, and no new one begins while the
+sign-in is away. The folders of a report call lie in the output folder, so they are moved out of it, whole;
+`SIGN-IN-MOVED-REPORT-CALLS.txt` beside them says where to, and each run says it again until you delete that folder.
+The trial's own `[[teardown]]` runs also while an attempt is held, and can delete files in the workspace. A
+`CODEX_HOME` that only the trial names, and that its own setup made or its own teardown removes, may go. When a setup or teardown makes a link that was there
+lead elsewhere, AJX cannot tell that from an agent's doing, so it holds the attempt.
+A renewal of the sign-in in its place, or a new `codex login`, is no change; a new API key during a run is.
+While your sign-in is in its place, copies of it are left out of the reports, also when a later command archives a
+workspace that `--keep-workspace` or a stopped run left. A file that AJX cannot read, as one that belongs to root, or that
+has the form of a Codex sign-in that AJX does not know, can be a sign-in too, perhaps the only file of another account. AJX
+does not delete it: the whole workspace stays outside the reports, and the run says where, and what to do to keep the rest. The folders of a report call are then moved out.
+A sample of such a file that lies in your fixture is no reason for that; one that a `[[setup]]` makes is.
+AJX cannot tell a changed file from yours after a hard kill when it had made no copy, notices nothing when
+the sign-in was away already as `ajx` began, does not notice when only another file of `~/.codex` was moved,
+and does not find a copy that is packed, part of another file or in another form.
+
+Versions up to 1.2.3 made the copy of a report call inside the output folder: if you
 committed or uploaded that folder while a run was at work, or after a hard kill, look for an `auth.json`
 in it, and sign out and in again if there is one.
 

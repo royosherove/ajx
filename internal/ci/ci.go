@@ -626,6 +626,10 @@ func readRecord(sp util.M, out string, it spec.PlanItem) RunRecord {
 		r.CleanupOK = false
 		r.Cleanup += "; worker termination not confirmed"
 	}
+	if left := util.Maps(st["still_running"]); len(left) > 0 { // also when no teardown ran, after a preflight say
+		r.CleanupOK = false
+		r.Cleanup += "; a stopped command may still run: " + util.S(left[0]["name"])
+	}
 	if util.Truthy(st["environment"]) && !util.Truthy(util.Get(st, "environment_cleanup", "confirmed")) {
 		r.CleanupOK = false
 		r.Cleanup += "; environment release not confirmed"

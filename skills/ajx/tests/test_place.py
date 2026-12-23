@@ -259,6 +259,25 @@ class PlaceTest(unittest.TestCase):
         gone.rmdir()
         self.assertEqual(runner.lock_problem(self.tmp / "out", specmod.output_name("/t", self.tmp / "out")), "")
 
+    def test_without_a_trials_name_only_the_folder_counts(self):
+        """`ajx status <folder>` has no second name to ask by. All that have none must not share one lock (Go did)."""
+        one, two, beside = self.tmp / "one", self.tmp / "two", self.tmp / "beside"
+        beside.mkdir()
+        for name in (None, ""):
+            with self.subTest(name=name), unittest.mock.patch.object(runner, "_BESIDE_DIR", str(beside)):
+                for folder in (one, two):
+                    folder.mkdir(exist_ok=True)
+                lock = runner.acquire_lock(one, name)
+                try:
+                    self.assertIsNone(runner.lock_record(two, named=name))
+                    self.assertEqual(runner.lock_problem(two, name), "")
+                    runner.release_lock(runner.acquire_lock(two, name))
+                    shutil.rmtree(one)
+                    self.assertEqual(runner.live_record(one, name)["pid"], os.getpid())
+                    self.assertIn("removed or replaced", runner.lock_problem(one, name))
+                finally:
+                    runner.release_lock(lock)
+
     def test_a_link_that_two_trials_share_holds_nobody_up(self):
         # When the link is changed, the second trial comes to a folder of its own. It is not held up, and never shown
         # the run of the first one, which its page could stop.

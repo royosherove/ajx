@@ -151,8 +151,9 @@ type RunOpts struct {
 // state.json). Interruption returns util.ErrInterrupted after aborting a
 // managed environment's worker.
 func (b *BaseHarness) Run(ctx *Ctx, argv []string, stage string, o RunOpts) (M, error) {
-	env := util.MergeEnv(ctx.Env, o.ExtraEnv)
 	drop := append(append([]string{}, b.StripEnv...), ctx.UnsetEnv...)
+	env := util.MergeEnv(ctx.Env, o.ExtraEnv)
+	env = util.MergeEnv(env, ForAgent(ctx.Auth, env, drop))
 	environment := ctx.EnvironmentProfile != nil
 	mr, managed := ctx.Runner.(ManagedRunner)
 	var fullEnv map[string]string
@@ -273,6 +274,18 @@ func (b *BaseHarness) SafeArgv(ctx *Ctx, argv []string, hide []string) []string 
 // Redacted stands in a record for a value ajx resolved for an auth setting.
 const Redacted = util.Redacted
 
+// ForAgent is what the auth type gives the agent's own program beside its
+// environment env, and no setup, check or cleanup command. drop are the
+// caller's variables that the launch takes away.
+func ForAgent(auth Auth, env map[string]string, drop []string) map[string]string {
+	if a, ok := auth.(interface {
+		ForAgent(env map[string]string, drop []string) map[string]string
+	}); ok {
+		return a.ForAgent(env, drop)
+	}
+	return nil
+}
+
 // AuthEnv is auth.Env(), and util.Hide gets every value the profile brings: a
 // command can print it.
 func AuthEnv(auth Auth) map[string]string {
@@ -324,6 +337,11 @@ func AuthRedactor(auth Auth) func(string) string {
 	for _, a := range auth.ExtraArgs() {
 		if !strings.HasPrefix(a, "-") {
 			whole[a] = true
+		}
+	}
+	if a, ok := auth.(interface{ Unrecorded() []string }); ok {
+		for _, v := range a.Unrecorded() {
+			values[v] = true
 		}
 	}
 	conf := auth.Base().Conf

@@ -67,7 +67,7 @@ func probe(parent context.Context, argv []string) any {
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
 	cmd.WaitDelay = 2 * time.Second
-	err := cmd.Run()
+	err := util.Answered(cmd.Run())
 	if ctx.Err() != nil {
 		return nil
 	}
@@ -213,13 +213,11 @@ func copyTreeLinks(src, dst string) error {
 		return os.Symlink(target, dst)
 	}
 	if !st.IsDir() {
+		if holdsNothing(st) {
+			return nil
+		}
 		if !st.Mode().IsRegular() {
-			// Opening a named pipe waits for a writer that never comes.
-			kind := "a special file"
-			if st.Mode()&os.ModeNamedPipe != 0 {
-				kind = "a named pipe"
-			}
-			return runtimeErr("%s is %s and cannot be copied", src, kind)
+			return runtimeErr("%s is a special file and cannot be copied", src)
 		}
 		return copyFile(src, dst, st)
 	}
@@ -238,6 +236,35 @@ func copyTreeLinks(src, dst string) error {
 	_ = os.Chmod(dst, st.Mode().Perm())
 	_ = os.Chtimes(dst, st.ModTime(), st.ModTime())
 	return nil
+}
+
+// holdsNothing: a socket or a named pipe is only a place where programs meet.
+// A copy leaves it out. (Opening a pipe waits for a writer that never comes.)
+func holdsNothing(st os.FileInfo) bool { return st.Mode()&(os.ModeSocket|os.ModeNamedPipe) != 0 }
+
+// unlockTree lets the caller read what is theirs in the tree and was closed to
+// them too. It reports whether it changed something.
+func unlockTree(root string) (changed bool) {
+	_ = filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
+		st, serr := os.Lstat(path)
+		if serr != nil || st.Mode()&os.ModeSymlink != 0 {
+			return nil
+		}
+		need := os.FileMode(0o400)
+		if st.IsDir() {
+			need = 0o700
+		} else if own, ok := st.Sys().(*syscall.Stat_t); !st.Mode().IsRegular() || !ok || own.Nlink > 1 {
+			return nil // one with a second name can be the person's file elsewhere
+		}
+		if st.Mode().Perm()&need != need && os.Chmod(path, st.Mode().Perm()|need) == nil {
+			changed = true
+			if err != nil && st.IsDir() && unlockTree(path) { // WalkDir could not list it
+				changed = true
+			}
+		}
+		return nil
+	})
+	return changed
 }
 
 // moveTree moves src to dst, which must not exist. A rename is tried first.
@@ -311,7 +338,7 @@ func treeCovers(src, old string, same bool) bool {
 	}
 	in, err := os.Lstat(src)
 	if err != nil {
-		return false
+		return same && holdsNothing(st) && errors.Is(err, fs.ErrNotExist)
 	}
 	if in.Mode().Type() != st.Mode().Type() { // a link to a file or folder holds nothing itself
 		return false

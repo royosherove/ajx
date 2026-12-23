@@ -55,6 +55,7 @@ An older artifact may lack fields introduced by a later AJX version.
 | `run.json` | `changed_since_this_run` | When present, files or settings that changed after the run (the verdict is not about today's), or that this is not known because an older ajx made the attempt |
 | `verify.json` | `outcome`, `passed`, `total` | Verification outcome (`succeeded`, `partial`, `failed`, `not_run` or `worker_failed`; read as `check_cut` when the `verify` stage in `state.json` is not `done`, because a later check did not finish) and number of passing/total checks. `worker_failed`: every check passed, but the worker did not end well, so they do not show that it did the task |
 | `verify.json` | `worker_problem` | Why the worker did not end well (error exit, signal, time limit, interruption); `null` when it exited 0. A file from an older AJX lacks it and can say `succeeded` for such a run: read `ajx status`, or `state.execute` |
+| `verify.json` | `check_notes` | What makes a check's answer say something else than it seems to: another attempt's server answered (the check then fails), it can have answered, ajx cannot tell whose server it was, git could not read the repository (the check then fails), a filter of the repository was switched off, files that belong to the container's user. The same words stand in the check's `note` and `detail`; how many checks have one stands beside the verdict |
 | `verify.json` | `checks`, `checks_with_auth_errors` | Individual check evidence and credential-related problems |
 | `verify.json` | `checks_not_made` | Checks inside an environment that could not be made, or were cut by the end of the container, and checks asked after the cleanup whose answer the cleanup may have caused. They are not failures; `outcome` is `not_run` when no other check failed |
 | `measurements.json` | `task_summary.elapsed_seconds` | Task process start-to-stop duration; not total trial duration |
@@ -168,6 +169,12 @@ the time limit and on a cancel, then deletes the file. A file that is still
 there after `ajx run` ended means the removal was not confirmed; running the
 same command again retries it. `state.execute.runner_stop` records the last
 result (`confirmed`, the container id, and `status` or `reason`).
+
+Most images run as root. On Linux what the worker makes then belongs to root,
+and your checks, which run as you, cannot write there. AJX never changes who
+owns the files. It warns in `doctor` and names the cause beside the verdict;
+`"--user", "<uid>:<gid>"` in the runner's `args` prevents it when the agent in
+the image can work as that user.
 
 `state.execute.runner_problem` says why a worker in a container has no end of its
 own: it never started there, its container is gone, or Docker gives no answer.

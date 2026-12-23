@@ -74,7 +74,8 @@ func taskWarnings(sp util.M) []string {
 func trialWarnings(sp util.M, plan []spec.PlanItem) []string {
 	warnings := append(append(taskWarnings(sp), spec.CheckWarnings(sp)...), spec.BudgetWarnings(sp, plan)...)
 	warnings = append(append(warnings, spec.RunnerWarnings(sp, plan)...), spec.CellWarnings(sp, plan)...)
-	return append(append(warnings, spec.LifetimeWarnings(sp, plan)...), spec.HTTPCheckWarnings(sp, plan)...)
+	warnings = append(append(warnings, spec.LifetimeWarnings(sp, plan)...), spec.HTTPCheckWarnings(sp, plan)...)
+	return append(warnings, spec.PortWarnings(sp, plan)...)
 }
 
 func runID(cell util.M, rep int) string { return fmt.Sprintf("%s-r%d", util.Str(cell["id"]), rep) }
@@ -147,6 +148,11 @@ func validate(trial string, cells []string, r *report) (int, error) {
 	for _, w := range append(trialWarnings(sp, plan), envcheck.ShellSyntaxWarnings(sp)...) {
 		r.line("WARNING %s", w)
 		r.list("warnings", util.M{"cell": nil, "text": w})
+	}
+	r.doc["notes"] = []any{}
+	for _, n := range spec.SharedHomeNotes(sp, plan) {
+		r.line("NOTE %s", n)
+		r.list("notes", n)
 	}
 	r.doc["profiles"] = []any{}
 	tmp, err := os.MkdirTemp("", "ajx-validate-")

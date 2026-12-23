@@ -64,13 +64,13 @@ class AbandonedTest(unittest.TestCase):
             self.assertTrue(abandoned.look(run, state))
 
     def test_a_cut_check_takes_the_older_doubt_along(self):  # the same table as internal/envcheck/was_cut_test.go
-        doubt = "2 check(s) hit credential errors; the worker reached the time limit"
+        doubt = "2 check(s) hit credential errors; 1 check(s) have a note on what they saw; the worker reached the time limit"
         for status, outcome, words in (("done", "failed", doubt), ("running", "check_cut", ""),
                                        ("interrupted", "check_cut", ""), ("error", "check_cut", "")):
             with self.subTest(status):
                 state = {"execute": {"timed_out": True}, "stages": {"verify": {"status": status}}}
                 self.assertEqual(envcheck.task_outcome("failed", state), outcome)
-                self.assertEqual(envcheck.verdict_doubt("failed", ["a", "b"], state), words)
+                self.assertEqual(envcheck.verdict_doubt("failed", ["a", "b"], state, ["n"]), words)
                 self.assertEqual(envcheck.was_cut(state), outcome == "check_cut")
 
 

@@ -48,6 +48,14 @@ func NoteOriginal(file string) {
 
 // NoteOriginals notes every sign-in that a trial can copy.
 func NoteOriginals(sp M) {
+	WatchSignIns(sp)
+	for _, file := range SignInFiles(sp) {
+		NoteOriginal(file)
+	}
+}
+
+// SignInFiles are where the sign-ins that a trial can copy would lie.
+func SignInFiles(sp M) (files []string) {
 	homes := []string{filepath.Join(Home(), ".codex"), OwnCodexHome()}
 	named := func(codexHome, env any) {
 		if home, err := CodexHome(codexHome, env); err == nil && home != "" {
@@ -63,8 +71,9 @@ func NoteOriginals(sp M) {
 		named(nil, Get(cell, "env", "CODEX_HOME"))
 	}
 	for _, home := range homes {
-		NoteOriginal(filepath.Join(home, "auth.json"))
+		files = append(files, filepath.Join(home, "auth.json"))
 	}
+	return files
 }
 
 func among(list []original, info os.FileInfo) bool {
@@ -92,11 +101,22 @@ func OriginalsLastName(info os.FileInfo) bool {
 	return among(originals.files, info) && (!ok || uint64(st.Nlink) < 2)
 }
 
-// originalFile: the person's own sign-in, under any name.
-func originalFile(info os.FileInfo) bool {
+// originalLives: a file that NoteOriginal noted still has a name. One that a
+// program wrote anew, and moved over the old one, does not.
+func originalLives(info os.FileInfo) bool {
 	originals.mu.Lock()
 	defer originals.mu.Unlock()
-	return among(originals.files, info)
+	for _, one := range originals.files {
+		if os.SameFile(one.info, info) {
+			now, err := one.held.Stat()
+			if err != nil {
+				return true
+			}
+			st, ok := now.Sys().(*syscall.Stat_t)
+			return !ok || st.Nlink > 0
+		}
+	}
+	return true
 }
 
 // CopySignIn makes dst a new file with the contents, mode and time of src. What

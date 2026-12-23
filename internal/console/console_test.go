@@ -1282,7 +1282,11 @@ func TestReadySaysWhatItDidNotProve(t *testing.T) {
 // task account, and a start waits until a person accepts it.
 func TestACheckThatCouldNotCheckEverythingNeedsAcceptance(t *testing.T) {
 	d := newDemo(t, "0")
-	t.Setenv("AJX_FAKE_DOCTOR", "WARNING "+strings.Join(strings.Fields("a b c d e f g h i j k l"), " other|WARNING ")+" other|WARNING other|WARNING other|WARNING NOT CHECKED a: model sign-in. Only the container can answer|NOT FULLY CHECKED: doctor could not settle 1 check(s) here: model sign-in (a).")
+	var others []string // one that is said twice is shown once
+	for i := range 24 {
+		others = append(others, fmt.Sprintf("WARNING other %d", i/2))
+	}
+	t.Setenv("AJX_FAKE_DOCTOR", strings.Join(others, "|")+"|"+"WARNING NOT CHECKED a: model sign-in. Only the container can answer|NOT FULLY CHECKED: doctor found no fault, but could not settle 1 check(s) here: model sign-in (a).")
 	res, err := check(nil, d.trial, "user")
 	if err != nil {
 		t.Fatal(err)
@@ -2105,6 +2109,12 @@ func TestARunIsSeenAndStoppedWhateverTheTrialFileSays(t *testing.T) {
 				if since, err := Since(d.trial, 0, false); err != nil || !strings.HasPrefix(util.S(since["headline"]), "A run is in progress") {
 					t.Errorf("%s: since %v %v", name, since["headline"], err)
 				}
+			}
+			// Ctrl-Z in the run's terminal: the page says it, and Stop wakes the run.
+			_ = sleeper.Process.Signal(syscall.SIGSTOP)
+			until(t, 10*time.Second, func() bool { return util.Get(d.snap(), "process", "paused") == true })
+			if since, err := Since(d.trial, 0, false); err != nil || !strings.Contains(util.S(since["headline"]), "time limit does not end it") {
+				t.Errorf("paused: %v %v", since["headline"], err)
 			}
 			_ = os.Remove(d.trial)
 			if _, err := Stop(d.trial, "user"); err != nil {

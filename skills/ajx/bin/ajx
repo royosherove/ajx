@@ -527,11 +527,6 @@ def _doctor_agent(spec, cell, harness, rn, ctx, under, may_install):
     return path, "", ""
 
 
-def _one_line(text):
-    text = " ".join(text.split())
-    return text if len(text) <= 200 else text[:197] + "..."
-
-
 def _saved_sign_in_missing(auth, problems):
     """The missing file is still among problems, which may hold other faults of the cell too."""
     return envcheck.only_the_saved_sign_in_is_missing(auth) and any(p in problems for p in _problems(auth))
@@ -617,8 +612,13 @@ def cmd_doctor(args):
             print(f"    WARNING {warning}")
         for warning in specmod.http_check_warnings(spec, specmod.run_plan(spec)):
             print(f"    WARNING {warning}")
-        for warning in specmod.runner_warnings(spec, specmod.run_plan(spec, None)):
+        for warning in specmod.runner_warnings(spec, specmod.run_plan(spec)):
             print(f"    WARNING {warning}")
+        plan = specmod.run_plan(spec)
+        for warning in specmod.port_warnings(spec, plan):
+            print(f"    WARNING {warning}")
+        for note in specmod.shared_home_notes(spec, plan):
+            print(f"    NOTE {note}")
         link = runner.broken_link(spec)
         if link:  # no copy of the starting files can be made, here or in a run
             print(f"    FAILED starting files: {link} is a link that leads nowhere")
@@ -1073,7 +1073,8 @@ def _doctor_cells(spec, tmp, skipped=None, unchecked=None, failed_sign_ins=None,
             d = checks["default_aws_identity"]
             print("    default AWS identity in the agent's tool shell (any aws/SDK call without --profile): "
                   + (d["output"] if d["ok"] else f"none ({_why(d)}: {d['output']})"))
-        for w in envcheck.warnings(checks, auth, view) + [envcheck.default_identity_warning(checks)]:
+        for w in envcheck.warnings(checks, auth, view) + [envcheck.default_identity_warning(checks),
+                                                               None if offline else envcheck.root_image_warning(spec, cell)]:
             if w:
                 print(f"    WARNING {w}")
         probs = probs + dropped
@@ -1186,7 +1187,8 @@ def _trial_warnings(spec, plan):
     """The warnings about the trial as a whole, in the order validate and the dry run print them."""
     return (_task_warnings(spec) + specmod.check_warnings(spec) + specmod.budget_warnings(spec, plan)
             + specmod.runner_warnings(spec, plan) + specmod.cell_warnings(spec, plan)
-            + specmod.lifetime_warnings(spec, plan) + specmod.http_check_warnings(spec, plan))
+            + specmod.lifetime_warnings(spec, plan) + specmod.http_check_warnings(spec, plan)
+            + specmod.port_warnings(spec, plan))
 
 
 def cmd_validate(args):
@@ -1210,6 +1212,8 @@ def cmd_validate(args):
     print(f"output_dir={spec['trial']['output_dir']}")
     for warning in _trial_warnings(spec, plan) + envcheck.shell_syntax_warnings(spec):
         print(f"WARNING {warning}")
+    for note in specmod.shared_home_notes(spec, plan):
+        print(f"NOTE {note}")
     wanted = {c["id"] for c, _ in plan}
     with tempfile.TemporaryDirectory() as tmp:  # probes the agent's tool shell; runs no identity commands
         ws = envcheck.scratch_workspace(spec, tmp)
@@ -1306,6 +1310,8 @@ def _with_signals(fn, *args):
         # down, releases the environment and purges copied credentials.
         for sig, handler in ((signal.SIGINT, signal.default_int_handler), (signal.SIGTERM, _interrupt),
                              (signal.SIGHUP, _hangup)):
+            if sig == signal.SIGHUP and signal.getsignal(sig) is signal.SIG_IGN:
+                continue  # nohup: it is to live on when the terminal closes
             previous[sig] = signal.signal(sig, handler)
     try:
         return fn(*args)
@@ -1351,6 +1357,8 @@ def _run(args):
         # must not be edited: it gets no such warning.
         for warning in ([] if runner.cleanup_only(stages) else _trial_warnings(spec, specmod.run_plan(spec, _cells(args)))):
             print(f"WARNING {warning}", file=sys.stderr)
+        for note in ([] if runner.cleanup_only(stages) else specmod.shared_home_notes(spec, specmod.run_plan(spec, _cells(args)))):
+            print(f"NOTE {note}", file=sys.stderr)
         print(json.dumps(meta, indent=2))
         return 0
     out = Path(spec["trial"]["output_dir"])
@@ -1460,6 +1468,8 @@ def cmd_status(args):
             verified += f" ({doubt})"
         if verify.get("checks_not_made") and not envcheck.was_cut(st):
             verified += f" ({len(verify['checks_not_made'])} check(s) could not be made)"
+        if (notes := verify.get("check_notes")) and not envcheck.was_cut(st):
+            verified += f"; check {notes[0][:400]}" + (f" (and {len(notes) - 1} more: verify.json)" if len(notes) > 1 else "")
         print(f"{d.name:20s} " + " ".join(f"{m:>7s}" for m in marks) + f"  {verified}")
         for active in [] if left else _active_stages(st):
             elapsed = active["elapsed_seconds"]
@@ -1516,6 +1526,10 @@ def _repair(left, path, out, run_id, spec):
     if path.is_file():
         try:
             full = specmod.load(path)
+        except (specmod.SpecError, OSError, ValueError) as exc:
+            # no change of the trial: the file, or what it needs here, has to be put right first
+            return f"{exc}. {abandoned.repair(left, None, os.path.abspath(path), os.path.abspath(out), run_id, own, cli=consolemod.CLI)}"
+        try:
             full["trial"]["output_dir"] = os.path.abspath(out)
             runner.refuse_output(full)
         except runner.ProcessRecoveryError:
@@ -2190,7 +2204,9 @@ def main(argv=None):
     except OSError as exc:  # a full disk, a folder that may not be written: no traceback, as in the Go CLI
         print(f"ajx: error: {exc}", file=sys.stderr)
         return 1
-    except KeyboardInterrupt:
+    except KeyboardInterrupt as stop:
+        global _ctrl_c
+        _ctrl_c = not stop.args  # TERM and HUP bring their name along
         # (an attempt that is past them refuses prepare and execute; any other list is safe to type again)
         named = [s.strip() for s in (getattr(args, "stages", None) or "").split(",")]
         how = ("rerun the same command without --stages to finish the remaining stages, the reports and their model calls included."
@@ -2200,6 +2216,39 @@ def main(argv=None):
         return 130
 
 
+_ctrl_c = False
+
+
+def _at_terminal():
+    """ajx runs in the foreground of a terminal, where Ctrl-C reaches it."""
+    try:
+        tty = os.open("/dev/tty", os.O_RDONLY | os.O_NOCTTY | os.O_NONBLOCK)
+    except OSError:
+        return False
+    try:
+        return os.tcgetpgrp(tty) == os.getpgrp()
+    except OSError:
+        return False
+    finally:
+        os.close(tty)
+
+
+def _exit(code):
+    """End ajx. After a Ctrl-C at a terminal (code 130) it ends by the signal itself: a shell goes on with its loop,
+    or with what follows a ";", when a program only exits with 130. The shell sees 130 either way. Without a
+    terminal it is always the plain code."""
+    ignored = signal.signal(signal.SIGINT, signal.SIG_IGN)  # all is done: one more Ctrl-C must not change the exit code
+    if code == 130 and _ctrl_c and ignored is not signal.SIG_IGN and _at_terminal():
+        for stream in (sys.stdout, sys.stderr):
+            try:
+                stream.flush()
+            except (OSError, ValueError, AttributeError):
+                pass
+        signal.signal(signal.SIGINT, signal.SIG_DFL)
+        os.kill(os.getpid(), signal.SIGINT)
+    sys.exit(code)
+
+
 if __name__ == "__main__":
     printed.watch()
     try:
@@ -2207,5 +2256,4 @@ if __name__ == "__main__":
     except Exception as exc:  # noqa: BLE001 - as Python prints it, without a secret that ajx or a plugin's command held
         sys.stderr.write(known_values.trace(exc))
         code = 1
-    signal.signal(signal.SIGINT, signal.SIG_IGN)  # all is done: one more Ctrl-C must not change the exit code
-    sys.exit(code)
+    _exit(code)
