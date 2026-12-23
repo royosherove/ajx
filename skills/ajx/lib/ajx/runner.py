@@ -1650,7 +1650,8 @@ class Run(held_sign_in.Holder):
                 self.save()
         elif self.done("execute") and not self._cleanup_began():
             if (worker_owner.lost_since(self.process_record, self.state.get("worker_left"))
-                    or self._in_container() and self.state.get("container_left") is not False and (self.runner.ended(self.ctx()) or self._began_again())):
+                    or self._in_container() and (self._began_again()   # its /tmp is empty then, too
+                                                  or self.state.get("container_left") is not False and self.runner.ended(self.ctx()))):
                 self.state["worker_left_running"] = True
 
     def _workspace_moved(self):

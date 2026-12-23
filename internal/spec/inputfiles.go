@@ -661,15 +661,16 @@ func CannotTell(why string) bool { return strings.HasPrefix(why, cannotTell) }
 func givesValues(runDir string) bool {
 	record := util.ReadMap(filepath.Join(runDir, "environment.json"))
 	names, known := record["worker_env_names"]
-	own := CacheVars                                                                                // what ajx is known to have set itself; no name that a trial could have set too
-	if auth := util.MapOr(record["auth"]); auth["type"] != nil && auth["type"] == auth["profile"] { // no table of the trial
-		own = append(slices.Clone(own), util.Strings(auth["env_names"])...)
+	// Only what ajx set itself, over any value of the trial; and a switch, which names no resource.
+	own := []string{"AJX_RUN_TOKEN", "AJX_TRIAL_DIR", "CLAUDE_CODE_USE_BEDROCK"}
+	if strings.HasPrefix(util.S(record["cache_state"]), "isolated") {
+		own = append(own, CacheVars...)
 	}
 	if util.Get(record, "env_checks", "shell_startup", "requested_mode") == "skip" {
-		own = append(slices.Clone(own), "ZDOTDIR")
+		own = append(own, "ZDOTDIR")
 	}
 	return !known || slices.ContainsFunc(util.Strings(names), func(name string) bool {
-		return !util.Contains(own, name) && !strings.HasPrefix(name, "AJX_")
+		return !util.Contains(own, name)
 	})
 }
 

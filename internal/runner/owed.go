@@ -122,7 +122,7 @@ func (r *Run) missesWorld(ctx *plugin.Ctx) {
 		gone = gone || runner.Ended(ctx) != ""
 	}
 	began := util.S(r.State["container_began"])
-	if runner, ok := r.Runner.(interface{ Began(*plugin.Ctx) string }); ok && !gone && began != "" && r.inContainer() && r.State["container_left"] != false {
+	if runner, ok := r.Runner.(interface{ Began(*plugin.Ctx) string }); ok && !gone && began != "" && r.inContainer() { // its /tmp is empty then, too
 		now := runner.Began(ctx)
 		gone = now != "" && now != began
 	}

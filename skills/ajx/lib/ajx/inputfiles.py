@@ -437,13 +437,14 @@ def _gives_values(run_dir):
         record = _dict(read_json(Path(run_dir) / "environment.json", {}))
     except (OSError, ValueError):
         record = {}
-    names, auth = record.get("worker_env_names"), _dict(record.get("auth"))
-    own = {*CACHE_VARS}   # what ajx is known to have set itself; no name that a trial could have set too
-    if auth.get("type") and auth["type"] == auth.get("profile"):   # no table of the trial
-        own.update(auth.get("env_names") or ())
+    names = record.get("worker_env_names")
+    # Only what ajx set itself, over any value of the trial; and a switch, which names no resource.
+    own = {"AJX_RUN_TOKEN", "AJX_TRIAL_DIR", "CLAUDE_CODE_USE_BEDROCK"}
+    if str(record.get("cache_state") or "").startswith("isolated"):
+        own.update(CACHE_VARS)
     if _dict(_dict(record.get("env_checks")).get("shell_startup")).get("requested_mode") == "skip":
         own.add("ZDOTDIR")
-    return not isinstance(names, list) or any(n not in own and not str(n).startswith("AJX_") for n in names)
+    return not isinstance(names, list) or any(n not in own for n in names)
 
 
 def _older_plan_lies(spec, plan, run_dir):
