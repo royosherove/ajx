@@ -453,6 +453,10 @@ func consoleOpen(trial string, o consoleOpenOpts) (int, error) {
 	}
 	where := console.ShortTrial(tf)
 	outf("AJX Console: %s\n", util.Str(info["url"]))
+	if util.Truthy(info["not_opened"]) {
+		outf("Not opened in the browser: this console gave no one-time link (an older ajx may have started it), and the link above would show its key to other users of this machine. "+
+			"Open the link above yourself, or start a new console: ajx console stop %s, then ajx console open %s\n", where, where)
+	}
 	started, stops := "Already running in the background", "it stops after 30 idle minutes or with"
 	if util.Truthy(info["started"]) {
 		started = "Started in the background"

@@ -582,7 +582,7 @@ func redactEnvOutput(text string, env map[string]string) string {
 	var replacements []pair
 	for _, key := range util.SortedKeys(env) {
 		value := env[key]
-		if _, base := baseEnv[key]; base || isolationEnv[key] || value == "" {
+		if _, base := baseEnv[key]; base || isolationEnv[key] || value == "" || key == "AJX_RUN_TOKEN" { // the token is no secret
 			continue
 		}
 		if util.RuneLen(value) >= 8 || secretNameRE.MatchString(key) {

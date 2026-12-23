@@ -88,6 +88,9 @@ func (h *Codex) Execute(ctx *plugin.Ctx) (M, error) {
 		return nil, err
 	}
 	argv = append(argv, common...)
+	if ctx.RunToken != "" { // Codex can keep variables with TOKEN in their name from the commands it runs
+		argv = append(argv, "-c", fmt.Sprintf("shell_environment_policy.set.AJX_RUN_TOKEN=%q", ctx.RunToken))
+	}
 	if perm := cellList(ctx, "permission_args"); len(perm) > 0 {
 		argv = append(argv, perm...)
 	} else {
